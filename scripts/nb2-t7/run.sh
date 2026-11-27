@@ -7,13 +7,17 @@ cd "$(dirname "$0")/../.."
 : "${NB2_PLUGIN:?pinned plug-in source checkout}"
 : "${AGG_BIN:?pinned aggregator executable}"
 : "${URETH_BIN:?pinned ureth executable}"
+: "${NB2_URETH_SOURCE:?checkout containing the pinned Ureth source}"
+NB2_LANE_SLOT=${NB2_LANE_SLOT:-2}
+[[ "$NB2_LANE_SLOT" = 0 || "$NB2_LANE_SLOT" = 2 ]] ||
+  { echo "NB2 T7 requires private slot 0 or 2" >&2; exit 2; }
 [[ "$NB2_OUT" = /* && ! -e "$NB2_OUT" && ! -e test-nodes ]] ||
   { echo "T7 requires a new absolute evidence path and a fresh checkout" >&2; exit 2; }
 if [[ -n "${NB2_SCENARIO_DRIVER:-}" ]]; then
   [[ "$NB2_SCENARIO_DRIVER" = /* && -f "$NB2_SCENARIO_DRIVER" && -x "$NB2_SCENARIO_DRIVER" ]] ||
     { echo "NB2_SCENARIO_DRIVER must be an absolute path to a local executable" >&2; exit 2; }
 fi
-pins=scripts/nb2-t7/pins.json
+pins=scripts/nb2-t7/qualification-pins.json
 for component in contracts plugin; do
   case "$component" in contracts) checkout=$NB2_CONTRACTS;; plugin) checkout=$NB2_PLUGIN;; esac
   [[ "$(git -C "$checkout" rev-parse HEAD)" = "$(jq -r ".$component" "$pins")" ]]
@@ -70,7 +74,7 @@ lane_token=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen)
 # Let the helper finish even when the terminal signals the whole process group.
 claim=$(
   trap '' TERM HUP INT
-  scripts/lane-slot.sh acquire --owner nb2-t7 --profile paired-default --token "$lane_token"
+  scripts/lane-slot.sh acquire --owner nb2-t7 --profile paired-default --token "$lane_token" --slot "$NB2_LANE_SLOT"
 )
 read -r LANE_SLOT _ <<<"$claim"
 export LANE_SLOT
