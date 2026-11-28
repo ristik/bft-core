@@ -117,7 +117,9 @@ case "$1" in
            printf '%s\\n' "$7" > acquired-token
            echo "0 $7";;
   release) test "$*" = "release --owner nb2-t7 --token $(cat acquired-token)" || exit 1
-           echo release-our-token >>"$TRACE";;
+           echo release-our-token >>"$TRACE"
+           if [ -n "${RELEASE_FAILURE:-}" ]; then exit "$RELEASE_FAILURE"; fi
+           rm acquired-token;;
 esac
 ''')
 
@@ -143,6 +145,18 @@ echo child-ready'''))
         self.env['MONGO_RUNNING'] = '1'
         self.assertEqual(self.interrupt_twice('run.sh', status=1), [
             'mongo-up', 'child-ready', 'child-term', 'child-exit', 'mongo-down'])
+
+    def test_failed_release_returns_nonzero_and_reports_our_claim(self):
+        self.stub_stalled_lane('#!/bin/sh\necho lane-exit >>"$TRACE"\n')
+        run = subprocess.run(['bash', 'scripts/nb2-t7/run.sh'], cwd=self.root,
+                             env={**self.env, 'RELEASE_FAILURE': '23'}, capture_output=True, text=True,
+                             start_new_session=True, timeout=15)
+        self.assertEqual(run.returncode, 23, run.stderr)
+        token = (self.root / 'acquired-token').read_text().strip()
+        self.assertIn(f'slot 0 claim (owner nb2-t7, token {token})', run.stderr)
+        self.assertEqual((self.root / 'trace').read_text().splitlines(), [
+            'mongo-up', 'lane-exit', 'mongo-down', 'release-our-token'])
+        self.assertEqual(list((self.root / 'output').glob('.plugin.*')), [])
 
     @unittest.skipUnless(shutil.which('flock'), 'real slot acquisition requires flock')
     def test_interrupt_during_slot_acquisition_releases_claim_before_mongo(self):

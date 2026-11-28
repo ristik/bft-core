@@ -47,12 +47,13 @@ export NB2_T7_LANE=1 M2_PROFILE2=1 Q3_B1=1 UTB_LANE=1 SIGNING=authority DNB_AGG_
 export M2_RUN_LOG_DIR="$NB2_OUT/paired" UTB_VERIFIER="$NB2_OUT/utb-evidence"
 export CI_MONGO_NAME="nb2-t7-$$"
 lane_token=
+claim=
 lane_pid=
 mongo_started=
 plugin_build=$(mktemp -d "$NB2_OUT/.plugin.XXXXXX")
 cleanup() {
   trap '' TERM HUP INT
-  local pid remaining groups=()
+  local pid remaining release_status=0 slot=${claim%% *} groups=()
   [[ -z "$lane_pid" ]] || groups+=("-$lane_pid")
   # Include a job started just before a signal arrived, even before $! was saved.
   for pid in $(jobs -p); do groups+=("-$pid"); done
@@ -68,9 +69,15 @@ cleanup() {
     fi
   fi
   if [[ -n "$lane_token" ]]; then
-    (unset LANE_SLOT; scripts/lane-slot.sh release --owner nb2-t7 --token "$lane_token") || true
+    (unset LANE_SLOT; scripts/lane-slot.sh release --owner nb2-t7 --token "$lane_token") || release_status=$?
   fi
   rm -rf -- "$plugin_build"
+  # A token-only lookup returns 2 if acquisition never published a claim.
+  if [[ "$release_status" -ne 0 && ( -n "$claim" || "$release_status" -ne 2 ) ]]; then
+    printf 'NB2 could not release slot %s claim (owner nb2-t7, token %s). The claim may still be held.\n' \
+      "${slot:-unknown}" "$lane_token" >&2
+    exit "$release_status"
+  fi
 }
 trap cleanup EXIT
 trap 'exit 143' HUP INT TERM
