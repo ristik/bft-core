@@ -72,15 +72,19 @@ func buildRetryRestoreFixture(t *testing.T, failures int64, retry FetchRetry, ta
 // serves them unchanged); the pinned tip stays the genuine certificate.
 func buildRetryRestoreFixtureMutating(t *testing.T, failures int64, retry FetchRetry, mutate func(*wiringFixture, *types.UnicityCertificate), refusals *atomic.Int64) *retryRestoreFixture {
 	t.Helper()
-	return serveRetryRestoreFixture(t, newWiringFixture(t, 5), failures, retry, mutate, refusals)
+	var mutateReplica func(int, *wiringFixture, *types.UnicityCertificate)
+	if mutate != nil {
+		mutateReplica = func(_ int, f *wiringFixture, uc *types.UnicityCertificate) { mutate(f, uc) }
+	}
+	return serveRetryRestoreFixture(t, newWiringFixture(t, 5), failures, retry, mutateReplica, refusals)
 }
 
-func serveRetryRestoreFixture(t *testing.T, f *wiringFixture, failures int64, retry FetchRetry, mutate func(*wiringFixture, *types.UnicityCertificate), refusals *atomic.Int64) *retryRestoreFixture {
+func serveRetryRestoreFixture(t *testing.T, f *wiringFixture, failures int64, retry FetchRetry, mutate func(int, *wiringFixture, *types.UnicityCertificate), refusals *atomic.Int64) *retryRestoreFixture {
 	t.Helper()
 	sender := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
 	var replicas []*peer.ID
 	var stores []*archive.Store
-	for range 2 {
+	for i := range 2 {
 		remote := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
 		sender.Network().Peerstore().AddAddrs(remote.ID(), remote.MultiAddresses(), peerstore.PermanentAddrTTL)
 		store, err := archive.Open(t.TempDir())
@@ -91,7 +95,7 @@ func serveRetryRestoreFixture(t *testing.T, f *wiringFixture, failures int64, re
 			if mutate != nil {
 				var uc types.UnicityCertificate
 				require.NoError(t, types.Cbor.Unmarshal(rec.ResultingUC, &uc))
-				mutate(f, &uc)
+				mutate(i, f, &uc)
 				rec.ResultingUC, err = types.Cbor.Marshal(&uc)
 				require.NoError(t, err)
 			}

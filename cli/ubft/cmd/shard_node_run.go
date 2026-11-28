@@ -1692,6 +1692,13 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				if err := catcher.CatchUp(ctx, uc.GetRootEpoch()); err != nil {
 					return err
 				}
+				bodyID, err := hexToHash(flags.RestoreTrustBodyID)
+				if err != nil {
+					return err
+				}
+				if err := checkRestoreTrustBodyID(bodyID, epochTrust, uc.GetRootEpoch()); err != nil {
+					return err
+				}
 				// Every step up to the pinned epoch is verified and installed: the set is rebuilt. The configured replicas are validated
 				// against it before the hold ends; a failed catch-up or validation never releases the hold.
 				if err := admitArchivePeers(activePeers, explicitArchiveReplicas, archiveLocal != nil, true); err != nil {
@@ -1700,14 +1707,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				if err := deriveArchivePolicy(ctx); err != nil {
 					return err
 				}
-				if err := finishJoinerKey(signing); err != nil {
-					return err
-				}
-				pin, err := hexToHash(flags.RestoreTrustBodyID)
-				if err != nil {
-					return err
-				}
-				return checkRestoreTrustBodyID(pin, epochTrust, uc.GetRootEpoch())
+				return finishJoinerKey(signing)
 			}
 			restoreArchive := func(ctx context.Context) error {
 				genesis, genesisErr := executor.GenesisBlock(ctx)

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/archive"
 	"github.com/unicitynetwork/bft-core/configuredprogress"
@@ -184,7 +186,7 @@ func TestSingleEpochArchiveRestoreResumesInterruptedTip(t *testing.T) {
 
 func TestCrossEpochArchiveRestoreResumes(t *testing.T) {
 	t.Parallel()
-	for _, stage := range []string{"replay", "lost finality response"} {
+	for _, stage := range []string{"replay", "lost finality response", "before anchor commit"} {
 		t.Run(stage, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
@@ -230,6 +232,14 @@ func TestCrossEpochArchiveRestoreResumes(t *testing.T) {
 
 			e := &interruptedRestoreExecutor{restoreExecutorFixture: f.executor, stage: stage}
 			r.Adapter = e
+			if stage == "before anchor commit" {
+				r.Journal.SetFaultHook(func(point string) error {
+					if point == "before-replayed-tip-commit" {
+						return errRestoreInterrupted
+					}
+					return nil
+				})
+			}
 			require.ErrorIs(t, r.Restore(ctx), errRestoreInterrupted)
 			checkpoint, err = r.Journal.RestoreCheckpoint()
 			require.NoError(t, err)
@@ -237,11 +247,22 @@ func TestCrossEpochArchiveRestoreResumes(t *testing.T) {
 			require.Equal(t, [32]byte(r.TipUC.InputRecord.BlockHash), checkpoint.Target)
 			require.Equal(t, e.head.Number, checkpoint.VerifiedHeight)
 			require.NotZero(t, checkpoint.VerifiedPrefix)
-			require.Equal(t, stage == "lost finality response", checkpoint.Finalizing)
+			require.Equal(t, stage != "replay", checkpoint.Finalizing)
+			require.ErrorIs(t, r.Journal.CheckArchiveRestoreComplete(), configuredprogress.ErrUnavailable)
 
 			f.reopenRestoreStores(t)
 			e.stage = ""
 			verified := e.verifies
+			if stage == "replay" {
+				head := e.head
+				e.head.Hash = bytes.Repeat([]byte{1}, 32)
+				require.ErrorContains(t, r.Restore(ctx), "EL head is outside")
+				e.head = head
+				e.finalized = head
+				require.ErrorContains(t, r.Restore(ctx), "EL finality is outside")
+				e.finalized = e.genesis
+				require.Equal(t, verified, e.verifies)
+			}
 			require.NoError(t, r.Restore(ctx))
 			require.Equal(t, 5-verified, e.verifies-verified, "only the unverified suffix is replayed")
 			require.EqualValues(t, 5, e.finalized.Number)
@@ -251,6 +272,133 @@ func TestCrossEpochArchiveRestoreResumes(t *testing.T) {
 			require.Equal(t, 5, e.verifies, "completed replay does not execute again")
 		})
 	}
+}
+
+func TestCrossEpochArchiveRestoreResumesInterruptedQuietTipLookup(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := serveRetryRestoreFixture(t, newWiringFixtureOpts(t, wiringOpts{
+		blocks: 5, epochs: joinerEpochs,
+		limits: configuredprogress.JournalLimits{Candidates: 16, Observations: 32, Bytes: 16 << 20},
+	}), 0, fastRetry(time.Second), nil, nil)
+	r := f.restore
+	result := r.TipUC
+	quiet := *result.InputRecord
+	quiet.RoundNumber++
+	quiet.PreviousHash, quiet.BlockHash = bytes.Clone(quiet.Hash), nil
+	r.TipUC, r.TipTR = signWiringEpoch(t, f.wf.chain, &quiet, quiet.RoundNumber+1, result.GetRootRoundNumber()+1, result.GetRootEpoch())
+	require.NoError(t, f.journal.Close())
+	f.journalPath = filepath.Join(t.TempDir(), "quiet.db")
+	intent, err := CrossEpochRestoreIntent(r.TipUC, r.TipTR, r.ResumeScope)
+	require.NoError(t, err)
+	stored, err := configuredprogress.CreateCrossEpochRestore(ctx, f.journalPath, configuredprogress.Settings{Retain: 16}, r.Context, intent)
+	require.NoError(t, err)
+	f.journal, err = configuredprogress.OpenConfiguredV2(f.journalPath, configuredprogress.Settings{Retain: 16})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = f.journal.Close() })
+	r.Journal = f.journal
+	require.NoError(t, r.Journal.EnableJournal(ctx, r.Context, r.JournalLimits))
+	host := &sourceHost{EvidenceHost: r.Host, route: func(ctx context.Context, _ peer.ID, _ int64) (libp2pnetwork.Stream, error, bool) {
+		cancel()
+		return nil, ctx.Err(), true
+	}}
+	r.Host = host
+	require.ErrorIs(t, r.Restore(ctx), context.Canceled)
+	require.Positive(t, host.total(), "the quiet-tip lookup reached a replica")
+	checkpoint, err := r.Journal.RestoreCheckpoint()
+	require.NoError(t, err)
+	require.Equal(t, stored, checkpoint)
+	require.Equal(t, f.executor.genesis, f.executor.head)
+	require.Equal(t, f.executor.genesis, f.executor.finalized)
+
+	f.reopenRestoreStores(t)
+	r.Host = host.EvidenceHost
+	require.NoError(t, r.Restore(context.Background()))
+	require.NoError(t, r.Journal.Close())
+	checkpoint, anchor, err := configuredprogress.ReadArchiveRestoreState(f.journalPath)
+	require.NoError(t, err)
+	require.Equal(t, [32]byte(result.InputRecord.BlockHash), checkpoint.Target)
+	require.NotNil(t, anchor)
+	require.Equal(t, checkpoint.Target, anchor.Hash)
+	require.EqualValues(t, 5, f.executor.finalized.Number)
+}
+
+func TestCrossEpochArchiveRestoreDistinguishesMirrorVariantsAfterLocalLoss(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	chain := newWiringFixtureOpts(t, wiringOpts{
+		blocks: 5, epochs: joinerEpochs,
+		limits: configuredprogress.JournalLimits{Candidates: 16, Observations: 32, Bytes: 16 << 20},
+	})
+	f := serveRetryRestoreFixture(t, chain, 0, fastRetry(time.Second), func(replica int, f *wiringFixture, uc *types.UnicityCertificate) {
+		if replica == 1 && uc.GetRoundNumber() == 1 {
+			// Same certified input record under a different genuine root seal.
+			signers := uc.UnicitySeal.Signatures
+			uc.UnicitySeal.Signatures = nil
+			uc.UnicitySeal.RootChainRoundNumber++
+			for signer := range signers {
+				require.NoError(t, uc.UnicitySeal.Sign(signer, f.chain.Signer))
+			}
+		}
+	}, nil)
+	r := f.restore
+	host := r.Host
+	useOnly := func(id peer.ID) {
+		r.Host = &sourceHost{EvidenceHost: host, route: func(_ context.Context, peerID peer.ID, _ int64) (libp2pnetwork.Stream, error, bool) {
+			return nil, archive.ErrUnavailable, peerID != id
+		}}
+	}
+	first := archive.Request{Context: r.Subject, BlockHash: blockHashes(t, f)[1]}
+	base, err := f.stores[0].Get(first)
+	require.NoError(t, err)
+	variant, err := f.stores[1].Get(first)
+	require.NoError(t, err)
+	require.NotEqual(t, base.ResultingUC, variant.ResultingUC)
+	baseDigest, err := archive.ManifestDigest(first, base)
+	require.NoError(t, err)
+	variantDigest, err := archive.ManifestDigest(first, variant)
+	require.NoError(t, err)
+	require.NotEqual(t, baseDigest, variantDigest)
+
+	useOnly(r.Replicas[0])
+	e := &interruptedRestoreExecutor{restoreExecutorFixture: f.executor, stage: "replay"}
+	r.Adapter = e
+	require.ErrorIs(t, r.Restore(ctx), errRestoreInterrupted)
+	require.NoError(t, os.Rename(f.archivePath, f.archivePath+"-lost"))
+	f.reopenRestoreStores(t)
+	e.stage, e.forkchoiceCalls = "", 0
+
+	useOnly(r.Replicas[1])
+	require.ErrorContains(t, r.Restore(ctx), "checkpointed representations or restore into fresh")
+	require.Zero(t, e.forkchoiceCalls)
+	_, err = r.Archive.Get(first)
+	require.ErrorIs(t, err, archive.ErrUnavailable, "refusal leaves the missing prefix free for an exact copy")
+
+	// The alternate mirror is independently sufficient for a clean join.
+	clean := *r
+	clean.Journal, err = configuredprogress.OpenConfiguredV2(filepath.Join(t.TempDir(), "clean.db"), configuredprogress.Settings{Retain: 16})
+	require.NoError(t, err)
+	defer clean.Journal.Close()
+	_, _, err = clean.Journal.Initialize(ctx, clean.Context)
+	require.NoError(t, err)
+	require.NoError(t, clean.Journal.EnableJournal(ctx, clean.Context, clean.JournalLimits))
+	clean.Archive, err = archive.Open(t.TempDir())
+	require.NoError(t, err)
+	cleanEL := newRestoreExecutorFixture(r.Genesis)
+	clean.Adapter = cleanEL
+	require.NoError(t, clean.Restore(ctx))
+	require.EqualValues(t, 5, cleanEL.finalized.Number)
+	_, err = clean.Archive.GetExact(first, variantDigest)
+	require.NoError(t, err)
+
+	// Restoring the exact source lets the interrupted request resume.
+	useOnly(r.Replicas[0])
+	require.NoError(t, r.Restore(ctx))
+	require.EqualValues(t, 5, e.finalized.Number)
+	require.Equal(t, cleanEL.finalized, e.finalized)
+	_, err = r.Archive.GetExact(first, baseDigest)
+	require.NoError(t, err)
 }
 
 func TestSingleEpochArchiveRestoreRefusesMismatchedResume(t *testing.T) {

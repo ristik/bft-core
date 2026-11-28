@@ -94,10 +94,11 @@ type RestoreExecutor interface {
 }
 
 type restoredBlock struct {
-	q        archive.Request
-	height   uint64
-	state    [32]byte
-	manifest [32]byte
+	q             archive.Request
+	height        uint64
+	state         [32]byte
+	manifest      [32]byte
+	missingPrefix bool
 }
 
 // RestorePinID identifies the exact UC/TR pair and the caller's restore scope.
@@ -246,7 +247,7 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 			return err
 		}
 		fetchStarted := time.Now()
-		q, rec, result, _, header, err := r.fetchChecked(ctx, current, resuming)
+		q, rec, result, header, local, err := r.fetchChecked(ctx, current, resuming)
 		fetching += time.Since(fetchStarted)
 		if err != nil {
 			return fmt.Errorf("%w: block %x: %w", ErrRestore, current, err)
@@ -260,8 +261,14 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 		// Each record is authenticated above; they are retained in batches, which share the store's device flushes (the flushes, not
 		// the fetch or the verification, are what a long restore spends its time on). Nothing below reads a record back before the
 		// last batch is durable.
-		pendingQ, pendingRec = append(pendingQ, q), append(pendingRec, rec)
 		item := restoredBlock{q: q, height: header.Number.Uint64(), state: [32]byte(header.Root)}
+		// A fresh restore may pick any valid representation. On a cross-epoch
+		// resume, keep a missing prefix record out of the immutable base store
+		// until its manifest has passed the saved prefix check.
+		item.missingPrefix = crossEpoch && !local && item.height <= checkpoint.VerifiedHeight
+		if !item.missingPrefix {
+			pendingQ, pendingRec = append(pendingQ, q), append(pendingRec, rec)
+		}
 		item.manifest, err = archive.ManifestDigest(q, rec)
 		if err != nil {
 			return restoreCause(err, "hashing archived block %d: %v", item.height, err)
@@ -276,7 +283,7 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 		if last && !bytes.Equal(header.ParentHash[:], r.Genesis.Hash) {
 			return fmt.Errorf("%w: archive does not reach configured genesis", ErrRestore)
 		}
-		if last || len(pendingQ) == restorePutBatch {
+		if len(pendingQ) == restorePutBatch || last && len(pendingQ) != 0 {
 			putStarted := time.Now()
 			if err := r.Archive.PutBatch(pendingQ, pendingRec); err != nil {
 				return fmt.Errorf("%w: retaining authenticated blocks: %v", ErrRestore, err)
@@ -319,7 +326,17 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 		verifiedPrefix = appendRestorePrefix(verifiedPrefix, reverse[tip.Number-height].manifest)
 	}
 	if verifiedPrefix != checkpoint.VerifiedPrefix {
+		if crossEpoch {
+			return fmt.Errorf("%w: retained archive differs from the verified restore prefix; retry with the checkpointed representations or restore into fresh BFT, archive and execution stores", ErrRestore)
+		}
 		return fmt.Errorf("%w: retained archive differs from the verified restore prefix", ErrRestore)
+	}
+	for i := len(reverse) - 1; i >= 0; i-- {
+		if item := reverse[i]; item.missingPrefix {
+			if err := r.retainRestoredPrefix(ctx, item); err != nil {
+				return fmt.Errorf("%w: restoring verified archive block %d: %w", ErrRestore, item.height, err)
+			}
+		}
 	}
 	if image.RestoreBase != nil && alreadyFinalized {
 		return r.backfillRestoredObservations(ctx)
@@ -713,27 +730,44 @@ func (r *ArchiveRestore) findTarget(ctx context.Context) ([32]byte, error) {
 	return found, nil
 }
 
-func (r *ArchiveRestore) fetchChecked(ctx context.Context, hash [32]byte, resuming bool) (q archive.Request, rec *archive.Record, uc *types.UnicityCertificate, tr *certification.TechnicalRecord, header *gethtypes.Header, err error) {
+func (r *ArchiveRestore) fetchChecked(ctx context.Context, hash [32]byte, resuming bool) (q archive.Request, rec *archive.Record, uc *types.UnicityCertificate, header *gethtypes.Header, local bool, err error) {
 	if resuming {
 		q := archive.Request{Context: r.Subject, BlockHash: hash}
 		rec, err := r.Archive.Get(q)
 		if err == nil {
-			uc, tr, header, err := r.checkRecord(q, rec)
-			return q, rec, uc, tr, header, err
+			uc, _, header, err := r.checkRecord(q, rec)
+			return q, rec, uc, header, true, err
 		}
 		if !errors.Is(err, archive.ErrUnavailable) {
-			return archive.Request{}, nil, nil, nil, nil, err
+			return archive.Request{}, nil, nil, nil, false, err
 		}
 	}
 	err = r.retryFetch(ctx, fmt.Sprintf("archive record %x", hash), func() (bool, error) {
 		var transient bool
-		q, rec, uc, tr, header, transient, err = r.fetchCheckedOnce(ctx, hash)
+		q, rec, uc, _, header, transient, err = r.fetchCheckedOnce(ctx, hash)
 		return transient, err
 	})
 	if err != nil {
-		return archive.Request{}, nil, nil, nil, nil, err
+		return archive.Request{}, nil, nil, nil, false, err
 	}
-	return q, rec, uc, tr, header, nil
+	return q, rec, uc, header, false, nil
+}
+
+// retainRestoredPrefix retrieves the exact record again after the manifest
+// walk authenticated it. Holding only the digests keeps memory bounded by the
+// same batch size as fresh replay.
+func (r *ArchiveRestore) retainRestoredPrefix(ctx context.Context, item restoredBlock) error {
+	return r.retryFetch(ctx, fmt.Sprintf("verified archive record %x", item.q.BlockHash), func() (bool, error) {
+		var lastErr error
+		for _, id := range r.Replicas {
+			rec, err := FetchExact(ctx, r.Host, id, item.q, item.manifest, r.Limits)
+			if err == nil {
+				return false, r.Archive.Put(item.q, rec)
+			}
+			lastErr = err
+		}
+		return transientFetchError(ctx, lastErr), unavailableBecause(lastErr)
+	})
 }
 
 func (r *ArchiveRestore) fetchCheckedOnce(ctx context.Context, hash [32]byte) (archive.Request, *archive.Record, *types.UnicityCertificate, *certification.TechnicalRecord, *gethtypes.Header, bool, error) {
