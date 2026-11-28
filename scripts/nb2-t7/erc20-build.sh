@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Sourced by run.sh to build before claiming the slot.
 : "${NB2_ERC20_CONTRACTS:?path to contracts #107 merge checkout}"
-: "${NB2_ERC20_PLUGIN:?path to plug-ins #99 merge checkout}"
+: "${NB2_ERC20_PLUGIN:?path to pinned plug-ins checkout}"
 : "${NB2_ERC20_ORACLE_SOURCE:?path to the bft-core #1338 merge checkout}"
 : "${NB2_ERC20_ORACLE_REV:?pinned bft-core #1338 merge commit}"
 export NB2_ERC20_CONTRACTS_REV=de62921f10be506f3cd7a559ae8541bcb644d0f4
-NB2_ERC20_PLUGIN_REV=$(jq -er .erc20Plugin "$pins")
+NB2_ERC20_PLUGIN_REV=${NB2_ERC20_PLUGIN_REV:-$(jq -er .erc20Plugin "$pins")}
 export NB2_ERC20_PLUGIN_REV
 test "$(git -C "$NB2_ERC20_CONTRACTS" rev-parse HEAD)" = "$NB2_ERC20_CONTRACTS_REV"
 test "$(git -C "$NB2_ERC20_PLUGIN" rev-parse HEAD)" = "$NB2_ERC20_PLUGIN_REV"
