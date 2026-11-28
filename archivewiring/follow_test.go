@@ -95,6 +95,56 @@ func TestHeadFollowerGivesSlowSourcesTheSharedPollBudget(t *testing.T) {
 	}
 }
 
+type observedBootstrapStream struct {
+	libp2pnetwork.Stream
+	reading chan struct{}
+	reset   chan struct{}
+}
+
+func (s *observedBootstrapStream) Read(p []byte) (int, error) {
+	close(s.reading)
+	return s.Stream.Read(p)
+}
+
+func (s *observedBootstrapStream) Reset() error {
+	err := s.Stream.Reset()
+	close(s.reset)
+	return err
+}
+
+func TestHeadFollowerBootstrapResetsOpenReadsBeforeReturning(t *testing.T) {
+	t.Parallel()
+	f := newWiringFixture(t, 2)
+	follower := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+	q, record := f.record(t, 0)
+	live := followSource(t, follower, f, []followRecord{{q, record}})
+	slowID := peer.ID("slow-bootstrap")
+	h := HeadFollower{Binding: CertifiedBinding{Context: f.context, Subject: f.subject}, Limits: DefaultLimits(),
+		Sources: func() []peer.ID { return []peer.ID{slowID, live} }, NeedsBootstrap: func() bool { return true },
+		Offer: func(*types.UnicityCertificate, *certification.TechnicalRecord) bool { return true }}
+	for range 2 {
+		slow := &observedBootstrapStream{Stream: silentSourceStream(), reading: make(chan struct{}), reset: make(chan struct{})}
+		t.Cleanup(func() { _ = slow.Close() })
+		h.Host = &sourceHost{EvidenceHost: follower, route: func(ctx context.Context, id peer.ID, _ int64) (libp2pnetwork.Stream, error, bool) {
+			if id == slowID {
+				return slow, nil, true
+			}
+			select {
+			case <-slow.reading: // The verified response comes only after the other stream starts reading.
+				return nil, nil, false
+			case <-ctx.Done():
+				return nil, ctx.Err(), true
+			}
+		}}
+		require.True(t, h.Poll(context.Background()))
+		select {
+		case <-slow.reset:
+		default:
+			t.Fatal("bootstrap returned with a slow stream still open")
+		}
+	}
+}
+
 // The root-free head follower offers the newest certificate it can verify from any source, ignores a source whose newer head is forged,
 // offers nothing twice, and offers nothing while the node is active.
 func TestHeadFollowerOffersTheNewestVerifiedHeadOnly(t *testing.T) {

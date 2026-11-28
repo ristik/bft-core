@@ -972,6 +972,8 @@ def recover(a, pins):
         if not cfg.get('evmAuthority') or not cfg.get('id'):
             raise ValueError('recover is for a registered and bonded identity whose authority was lost (no identity in the config)')
         rec = recovery()
+        if rec and rec['phase'] == 'activated' and rec['new'] == slot() and not authority_lost(auth_dir(rec['new'])):
+            return observe_recovery(a, pins)
         fresh = rec is None or rec['phase'] not in RECOVERING or (
             (auth_dir(rec['new'])/'lifetime').exists() and authority_lost(auth_dir(rec['new'])))
         if fresh:
@@ -1031,10 +1033,14 @@ def recover(a, pins):
             authority('complete-enrollment', '--shard-conf', conf, home=d)
         advance(target)
         journal(HOME/RECOVERY, 'activated', target=target, **{k: rec[k] for k in ('id', 'old', 'new', 'scope')})
-        wait_for('committee membership', lambda: json.loads(local_status().stdout).get('member'),
-                 limit=recovery_election.WAIT_SECONDS)
-        show_status(a, pins)
-        return 0
+        return observe_recovery(a, pins)
+
+
+def observe_recovery(a, pins):
+    wait_for('committee membership after recovery activated', lambda: json.loads(local_status().stdout).get('member'),
+             limit=recovery_election.WAIT_SECONDS)
+    show_status(a, pins)
+    return 0
 
 
 def check_activated_conf(conf, info):

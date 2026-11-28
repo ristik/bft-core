@@ -462,8 +462,7 @@ class Recovery:
         refused = [l for l in handoff.splitlines() if any(x in l for x in REFUSAL)]
         r.expect(not refused, f'the roots admitted the recovered committee\'s Freeze and activated root epoch {target} (no refusal logged)',
                  f'{sum("ordering the" in l for l in handoff.splitlines())} ordering lines; root-handoff.log')
-        activation = r.wait(f'the verified activation proof of root epoch {target}', lambda: json.loads(
-            self.fetch(f'root{live}', 'root', 'handoff', 'q3-activation', '--root-rpc', self.root_rpc, '--epoch', str(target))), 180)
+        activation = r.wait(f'the verified activation proof of root epoch {target}', lambda: self.activation_record(live, target), 180)
         (self.ev / 'activation-record.json').write_text(json.dumps(activation, indent=1) + '\n')
         parent = certified_freeze_parent(activation, target)
         frozen = r.wait('the execution node serves the certified Freeze parent', lambda: self.block(parent), 180)
@@ -598,7 +597,7 @@ class Recovery:
         return uc | {'block': {k: block[k] for k in ('number', 'hash', 'parentHash', 'transactions')}}
 
     def recovery_epoch(self, pod, scope, info, *, joining=None):
-        """Check the live root before linking or accepting a recovery activation."""
+        """Check the fixed scope and, after linking, return the activation that installed it."""
         view = self.root_view(pod)
         if view.get('switch') and view['switch']['phase'] not in ('running', 'following'):
             return None
@@ -610,11 +609,32 @@ class Recovery:
                 return None
             recovery_election.require_scope_member(conf, info)
             if joining is not None:
+                # The installed configuration starts at the round of its verified activation.
+                # The live root may already have moved on to another root or shard epoch.
+                epoch = self.activation_at_round(pod, scope['rootEpoch'], epoch, conf['epochStart'])
+                if epoch is None:
+                    return None
                 local = self.root_view(joining)
                 if (local['activeEpoch'] < epoch or local.get('follower', False)
                         or (local.get('switch') and local['switch']['phase'] != 'running')):
                     return None
         return epoch
+
+    def activation_record(self, pod, epoch):
+        activation = json.loads(self.fetch(f'root{pod}', 'root', 'handoff', 'q3-activation', '--root-rpc', self.root_rpc,
+                                           '--epoch', str(epoch)))
+        if activation['epoch'] != epoch:
+            raise ValueError(f'the root returned the wrong activation for epoch {epoch}')
+        return activation
+
+    def activation_at_round(self, pod, previous, latest, start):
+        for epoch in range(previous + 1, latest + 1):
+            round_number = self.activation_record(pod, epoch)['activationRound']
+            if round_number == start:
+                return epoch
+            if round_number > start:
+                break
+        return None
 
     def block(self, block_hash):
         b = self.r.call('eth_getBlockByHash', [block_hash, False])

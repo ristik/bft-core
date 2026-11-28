@@ -158,6 +158,8 @@ const maxBootstrapRound = 16
 // to them). The journal then admits it only as the configured bootstrap certificate: a fresh journal refuses anything else. It reports
 // whether one was offered.
 func (f *HeadFollower) bootstrap(ctx context.Context, sources []peer.ID) bool {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	type bootstrapResult struct {
 		source peer.ID
 		uc     *types.UnicityCertificate
@@ -172,10 +174,15 @@ func (f *HeadFollower) bootstrap(ctx context.Context, sources []peer.ID) bool {
 			results <- bootstrapResult{id, uc, tr}
 		}()
 	}
-	for range sources {
+	for remaining := len(sources); remaining > 0; remaining-- {
 		result := <-results
 		original, tr := result.uc, result.tr
 		if original != nil {
+			// Finish cancelling these reads before the next poll can open more streams.
+			cancel()
+			for range remaining - 1 {
+				<-results
+			}
 			if f.Offer(original, tr) {
 				if f.Log != nil {
 					f.Log.InfoContext(ctx, "bootstrap certificate offered from a follow source", "source", result.source.String(), "rootRound", original.GetRootRoundNumber())

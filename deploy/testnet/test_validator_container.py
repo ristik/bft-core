@@ -429,6 +429,45 @@ class ValidatorContainer(unittest.TestCase):
             self.assertEqual(json.loads(journal.read_text())['phase'], 'linking')
             self.assertFalse((home/'node-slot').exists())
 
+    def test_recover_resumes_the_membership_wait_after_activation(self):
+        with tempfile.TemporaryDirectory() as path:
+            home, calls = self.volume(path), []
+            authority = home/'authority-2'
+            authority.mkdir()
+            info = {'nodeId':'16Uiu2new', 'sigKey':'0x02ab'}
+            (authority/'node-info.json').write_text(json.dumps(info))
+            (authority/'lifetime').write_text('fail-stop\n')
+            (home/'node-slot').write_text('2\n')
+            journal = home/'recover.json'
+            rec = {'id':3, 'old':1, 'new':2, 'scope':{'rootEpoch':2, 'shardEpoch':2}, 'target':3}
+            journal.write_text(json.dumps({'phase':'activation', **rec}))
+
+            def shard_conf(*args, **_):
+                calls.append(args[:2])
+                self.assertEqual(args[:2], ('q3', 'shard-conf'))
+                Path(args[args.index('--out') + 1]).write_text(json.dumps({'epoch':2, 'validators':[info]}))
+
+            def wait(description, read_value, *, limit):
+                self.assertEqual(description, 'committee membership after recovery activated')
+                self.assertEqual(limit, recovery_election.WAIT_SECONDS)
+                self.assertEqual(json.loads(journal.read_text()), {'phase':'activated', **rec})
+                if not read_value():
+                    raise RuntimeError(f'timed out waiting for {description}')
+
+            report = Mock(side_effect=[SimpleNamespace(stdout='{"member":false}'), SimpleNamespace(stdout='{"member":true}')])
+            advance, status, prepare = Mock(), Mock(), Mock()
+            patches = self.patched(home, calls, ubft=shard_conf, wait_for=wait, local_status=report, advance=advance,
+                                   authority_status=Mock(return_value={'enrollmentComplete':True}),
+                                   show_status=status, prepare_recovery=prepare)
+            with self.assertRaisesRegex(RuntimeError, 'timed out waiting for committee membership after recovery activated'):
+                self.run_patched(patches, validator.recover, self.settings(), {})
+            status.assert_not_called()
+            self.assertEqual(self.run_patched(patches, validator.recover, self.settings(), {}), 0)
+            status.assert_called_once()
+            advance.assert_called_once_with(3)
+            prepare.assert_not_called()
+            self.assertEqual(calls, [('q3', 'shard-conf')])
+
     def test_compose_publishes_only_the_announced_p2p_ports(self):
         images = {role:'sha256:' + '0'*64 for role in ('node', 'rpc', 'signer', 'guard')}
         ids = {'root':['r']*4, 'evm':['s']*4}
@@ -572,17 +611,29 @@ class VRRecoverStage(unittest.TestCase):
         with self.assertRaisesRegex(recovery_election.ScopeConsumed, 'another election activated first'):
             rec.recovery_epoch(1, scope, info)
 
-    def test_compose_recovery_waits_for_the_joining_root_after_scope_activates(self):
+    def test_compose_recovery_pins_the_scope_activation_when_live_root_has_advanced(self):
         rec = object.__new__(vr_recover.Recovery)
         rec.root_rpc = 'http://root'
         scope = {'rootEpoch':2, 'shardEpoch':2}
         info = {'nodeId':'16Uiu2fresh', 'sigKey':'0x02ab'}
         joining = {'activeEpoch':2}
-        rec.root_view = lambda pod: {'activeEpoch':3} if pod == 1 else joining
-        rec.fetch = Mock(return_value=json.dumps({'epoch':2, 'validators':[info]}))
+        rec.root_view = lambda pod: {'activeEpoch':4} if pod == 1 else joining
+        configurations = {2: {'epoch':2, 'epochStart':300, 'validators':[info]},
+                          3: {'epoch':3, 'epochStart':400, 'validators':[]}}
+        activations = {3: {'epoch':3, 'activationRound':300}, 4: {'epoch':4, 'activationRound':400}}
+
+        def fetch(service, *args):
+            self.assertEqual(service, 'root1')
+            source = configurations if args[0:2] == ('q3', 'shard-conf') else activations
+            return json.dumps(source[int(args[-1])])
+
+        rec.fetch = Mock(side_effect=fetch)
         self.assertIsNone(rec.recovery_epoch(1, scope, info, joining=4))
         joining['activeEpoch'] = 3
         self.assertEqual(rec.recovery_epoch(1, scope, info, joining=4), 3)
+        joining['activeEpoch'] = 4
+        self.assertEqual(rec.recovery_epoch(1, scope, info, joining=4), 3)
+        self.assertEqual(rec.fetch.call_args.args[-4:], ('--root-rpc', 'http://root', '--epoch', '3'))
 
     def test_recovery_reads_the_frozen_binding_at_one_finalized_block(self):
         make_words = lambda *words: b''.join(v.to_bytes(32, 'big') if isinstance(v, int) else v for v in words)
