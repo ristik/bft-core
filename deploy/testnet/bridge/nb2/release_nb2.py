@@ -101,14 +101,19 @@ def key_preflight():
     return head
 
 
-def execution_pod(name, service):
-    """Validate the execution service's exact generated shape and identify its network holder, if any."""
-    keys = URETH_POD_KEYS if isinstance(service, dict) and 'network_mode' in service else URETH_KEYS
+def is_vr_package(package):
+    return (package.get('pos') or {}).get('profile') == 'vr-pos16'
+
+
+def execution_pod(name, service, *, vr_pos):
+    """Validate the execution service's generated shape for the manifest's profile and identify its network holder, if any."""
+    keys = URETH_POD_KEYS if vr_pos else URETH_KEYS
     if not isinstance(service, dict) or set(service) != keys:
         extra = sorted(set(service) - keys) if isinstance(service, dict) else []
         missing = sorted(keys - set(service)) if isinstance(service, dict) else []
-        raise SystemExit(f'{name} is not the generated service form (extra keys {extra}, missing {missing}): refused')
-    if keys == URETH_POD_KEYS:
+        layout = 'VR pod' if vr_pos else 'plain'
+        raise SystemExit(f'{name} is not the generated service form for the {layout} layout (extra keys {extra}, missing {missing}): refused')
+    if vr_pos:
         pod = 'pod' + name.removeprefix('ureth')
         if not URETH_SERVICE.fullmatch(name) or service['network_mode'] != 'service:' + pod:
             raise SystemExit(f'{name} must use network_mode service:{pod}: refused')
@@ -116,11 +121,11 @@ def execution_pod(name, service):
     return None
 
 
-def effective_argv(name, service):
+def effective_argv(name, service, *, vr_pos):
     """The arguments SERVICE runs with, in the forms generate.py writes: exactly its keys, `entrypoint` a list of plain strings, behind
     the node key preflight (key_preflight: exactly ureth_key's text, stripped) or bare. Anything else is refused, so Compose is never emulated: no extends
     or command, no string entrypoint, no other argument holding `$`, a backslash or a quote (a `$$` too: Compose would render it `$`)."""
-    pod = execution_pod(name, service)
+    pod = execution_pod(name, service, vr_pos=vr_pos)
     ep = service['entrypoint']
     if not isinstance(ep, list) or not all(isinstance(x, str) for x in ep):
         raise SystemExit(f'{name}\'s entrypoint is not a list of strings ({type(ep).__name__}): refused')
@@ -134,12 +139,14 @@ def effective_argv(name, service):
     odd = [x for x in ep if any(c in x for c in '$\\\'"')]
     if odd:
         raise SystemExit(f'{name}\'s entrypoint has arguments Compose would rewrite (interpolation, escapes or quotes): {odd[:3]} (refused)')
+    if '--http' not in ep:
+        raise SystemExit(f'{name} must enable the execution RPC with --http: refused')
     if pod and (flag(ep, '--http.addr'), flag(ep, '--http.port')) != ('127.0.0.1', '8545'):
         raise SystemExit(f'{name} must serve the VR execution RPC on pod loopback port 8545: refused')
     return list(ep)
 
 
-def active_services(gen):
+def active_services(gen, *, vr_pos):
     """Every execution-client service of the generation's Compose files: compose.yaml, and every override beside it (compose*.json/yaml: the joiner and
     restore overrides handoff_ops.compose_files selects, the install-epoch ones, the protocol 6/7 bridge overlay). Only the joiner override may add an
     execution client (the joiner's clone of a genesis one, a new name); no override may touch one the base defines, and no other override may define
@@ -155,7 +162,7 @@ def active_services(gen):
     pods = set()
 
     def add(name, service, siblings):
-        pod = execution_pod(name, service)
+        pod = execution_pod(name, service, vr_pos=vr_pos)
         if pod:
             if siblings is not base and pod in base:
                 raise SystemExit(f'the joiner overrides {pod}, an existing network holder (refused)')
@@ -217,12 +224,13 @@ def admission(gen, package, image_id, services):
         raise SystemExit(f'artifacts/bridge-images.json records {images["images"]["bridge"]}, but the deploy ran {image_id}')
     profile_bytes = (gen / 'network/b1-profile.json').read_bytes()
     b1 = json.loads(profile_bytes)
+    vr_pos = is_vr_package(package)
     per = {}
     for i in range(1, package['validators'] + 1):
         if not isinstance(services.get(f'ureth{i}'), dict):
             raise SystemExit(f'compose.yaml has no ureth{i}: the manifest describes every validator\'s pool')
     for name in sorted(services, key=lambda n: int(n[5:])):
-        per[name] = validator_pins(name, effective_argv(name, services[name]), b1)
+        per[name] = validator_pins(name, effective_argv(name, services[name], vr_pos=vr_pos), b1)
     if len(set(per.values())) != 1:
         raise SystemExit(f'the validators\' pools differ ({per}): one admission policy per deployment')
     pool, pool_gas = next(iter(per.values()))

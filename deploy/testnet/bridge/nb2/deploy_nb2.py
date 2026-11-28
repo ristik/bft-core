@@ -53,8 +53,8 @@ def cast(gen, *args):
     return tools(gen, 'cast', *args, capture=True).strip()
 
 
-def execution_rpc(gen, name, service):
-    pod = release_nb2.execution_pod(name, service)
+def execution_rpc(gen, name, service, *, vr_pos):
+    pod = release_nb2.execution_pod(name, service, vr_pos=vr_pos)
     if pod is None:
         return ExecutionRPC(f'http://{name}:8545')
 
@@ -327,14 +327,15 @@ def run_deployment(gen, evidence_bin, qmax, output):
     if not 0 < qmax < 2 ** 144:
         raise SystemExit('Qmax must be positive and below 2^144')
     bridge = image(gen)
-    services = release_nb2.active_services(gen)
+    vr_pos = release_nb2.is_vr_package(manifest)
+    services = release_nb2.active_services(gen, vr_pos=vr_pos)
     limits = release_nb2.admission(gen, manifest, bridge, services)
     sources = limits[0]
     pins = json.loads((HERE.parent / 'pins.json').read_text())
     for name in ('contracts', 'native-bridge-plugins'):
         same(f'bridge image {name} pin', sources.get(name), pins[name])
     same('bridge dnb-tool bft pin', sources.get('bft'), manifest['artifacts']['sources']['bft'])
-    targets = [execution_rpc(gen, f'ureth{i}', services[f'ureth{i}']) for i in range(1, manifest['validators'] + 1)]
+    targets = [execution_rpc(gen, f'ureth{i}', services[f'ureth{i}'], vr_pos=vr_pos) for i in range(1, manifest['validators'] + 1)]
     record_image(gen, bridge)
     tools(gen, 'dnb-tool', 'trust-bundle', '--trust-base', '/gen/network/trust-base.json',
           '--out', '/work/nb2/public/trust-base.bundle.cbor', '--out-pin', '/work/nb2/public/trust-base.genesis.entryid')
