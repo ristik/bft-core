@@ -1620,6 +1620,10 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	if err := x.fetchWitnesses(ctx, x.blockStore(), proposal.Block); err != nil {
 		return fmt.Errorf("proposal controls: %w", err)
 	}
+	// a Commit's assignment evidence, when this root does not hold the candidate its endorsed parent binds (#1381)
+	if err := x.fetchBlockCommitEvidence(ctx, x.blockStore(), proposal.Block); err != nil {
+		return fmt.Errorf("proposal commit evidence: %w", err)
+	}
 	// execute proposed payload
 	start := time.Now()
 	execStateId, err := x.blockStore().Add(proposal.Block, x.irReqVerifier)
@@ -2288,6 +2292,13 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 			return fmt.Errorf("recovery block %d controls: %w", i, err)
 		}
 	}
+	// A head past an assignment-bearing Freeze binds a candidate this root may never have retained (it did not execute the Freeze): it is
+	// fetched into the live store before the staging, which reads it from there as the replay does when it executes a pending H (#1381).
+	// A failed fetch does not refuse the recovery: only a pending H needs the candidate, and the staging refuses that one.
+	if err := x.fetchCommitEvidence(ctx, x.blockStore(), rsp.CommittedHead.Control,
+		func() []peer.ID { return x.witnessPeers(rsp.CommittedHead.Block) }); err != nil {
+		x.log.WarnContext(ctx, "recovery: the candidate the committed head's endorsed Freeze binds is unavailable", logger.Error(err))
+	}
 	if rsp.CommittedHead.Anchor == nil {
 		stage := x.validateRecoveryState
 		if x.stageRecovery != nil {
@@ -2542,6 +2553,9 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	if _, berr := x.blockStore().Block(prop.Block.Round); berr != nil {
 		// not stored: the witnesses of its payload are fetched before it is executed
 		if err := x.fetchWitnesses(ctx, x.blockStore(), prop.Block); err != nil {
+			return fmt.Errorf("recovery failed to execute proposal: %w", err)
+		}
+		if err := x.fetchBlockCommitEvidence(ctx, x.blockStore(), prop.Block); err != nil {
 			return fmt.Errorf("recovery failed to execute proposal: %w", err)
 		}
 	}

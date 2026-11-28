@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"crypto"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -380,6 +381,9 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 						shardConfs, orchestration, authority, frozen); err != nil {
 						return nil, err
 					}
+					// a Freeze v5 binds the canonical candidate v6: its digest, not its v5 view's, is the assignment evidence of H (#1381)
+					digest := sha256.Sum256(vr.fv5.Candidate)
+					control.CandidateDigest = digest[:]
 				} else if len(companion) != 0 && control.Phase == "endorsed" {
 					if err := verifyFreezeAssignment(companion, nextShardState.States[frozen], shardConfs[frozen], orchestration, authority.CurrentRoot(), nextShardState.States, shardConfs, services, v3RulesOf(authority)); err != nil {
 						return nil, err
@@ -393,13 +397,19 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 							return nil, err
 						}
 					}
+					// so does the digest of the candidate an assignment-bearing Freeze binds: H reads its kind from there (#1381)
+					if control.CandidateDigest, err = freezeCandidateDigest(companion); err != nil {
+						return nil, err
+					}
 				}
 				if control.Phase == "committed" && nextShardState.Control.Phase == "endorsed" {
 					committed, err := decodeOrderedRecord(newBlock.Payload.HandoffRecords[0])
 					if err != nil {
 						return nil, err
 					}
-					want, err := expectedCommitSuccessorTR(candidates, committed, nextShardState.States[frozen], hash)
+					// the assignment kind is the endorsed state's (CandidateDigest), never this root's retention: a root without the bound
+					// candidate refuses H, writing nothing, rather than executing it as root-only (#1381)
+					want, err := expectedCommitSuccessorTR(candidates, nextShardState.Control, committed, nextShardState.States[frozen], hash)
 					if err != nil {
 						return nil, err
 					}

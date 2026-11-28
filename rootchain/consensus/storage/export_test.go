@@ -137,8 +137,8 @@ func (a testArtifacts) HandoffVRCandidate(id []byte) ([]byte, error) {
 }
 
 // ExpectedCommitTRForTest is the successor technical record hash a Commit of record must bind for the frozen shard state si.
-func ExpectedCommitTRForTest(candidates interface{ HandoffCandidate([]byte) ([]byte, error) }, record evmroot.OrderedHandoffRecord, si *ShardInfo) ([]byte, error) {
-	return expectedCommitSuccessorTR(candidates, record, si, crypto.SHA256)
+func ExpectedCommitTRForTest(candidates interface{ HandoffCandidate([]byte) ([]byte, error) }, endorsed *evmroot.ControlState, record evmroot.OrderedHandoffRecord, si *ShardInfo) ([]byte, error) {
+	return expectedCommitSuccessorTR(candidates, endorsed, record, si, crypto.SHA256)
 }
 
 // DerivedChangeShardsForTest names the existing shards the committed candidate of record replaces the configuration of, read from the
