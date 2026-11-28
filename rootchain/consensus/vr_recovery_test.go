@@ -733,7 +733,10 @@ func TestLeaderWithItsPlanFetchesTheEvidenceBeforeH(t *testing.T) {
 	holder := w.f.NewNodes[1].PeerConf.ID
 	x.evidencePeers = func(*rctypes.BlockData) []peer.ID { return []peer.ID{holder} }
 	asked := 0
-	x.witnesses = func(context.Context, [32]byte, []peer.ID, int) ([]byte, error) { asked++; return nil, errors.New("unreachable") }
+	x.witnesses = func(context.Context, [32]byte, []peer.ID, int) ([]byte, error) {
+		asked++
+		return nil, errors.New("unreachable")
+	}
 	fromPlan, err := x.handoffRecordsForRound(freeze.OrderedRound+2, qc)
 	require.NoError(t, err)
 	require.Len(t, fromPlan, 1, "H from the plan")

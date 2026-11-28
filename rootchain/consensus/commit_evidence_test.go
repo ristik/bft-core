@@ -283,7 +283,9 @@ func TestRecoveryEvidenceIsPromotedBeforeTheHeadIsReplaced(t *testing.T) {
 
 	id := bytes.Repeat([]byte{0x61}, 32)
 	evidence := storage.StagedEvidence{BodyID: id, Body: []byte("the successor body")}
-	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *evmroot.ControlState) storage.StagedEvidence { return evidence }
+	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *evmroot.ControlState) storage.StagedEvidence {
+		return evidence
+	}
 	failures := 1
 	var promoted []storage.StagedEvidence
 	cm.retainEvidence = func(e storage.StagedEvidence) error {
@@ -313,10 +315,14 @@ func TestRecoveryEvidenceIsPromotedBeforeTheHeadIsReplaced(t *testing.T) {
 
 	// a fetched body conflicting with the durable one: dropped, the durable value is what is staged and kept
 	conflicting := storage.StagedEvidence{BodyID: id, Body: []byte("another body")}
-	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *evmroot.ControlState) storage.StagedEvidence { return conflicting }
+	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *evmroot.ControlState) storage.StagedEvidence {
+		return conflicting
+	}
 	require.ErrorIs(t, conflicting.ConflictsWith(cm.blockStore().GetDB()), storage.ErrAssignmentHistory)
 	require.True(t, cm.recoveryEvidenceFor(context.Background(), state).Empty(), "the conflicting evidence is neither staged nor promoted")
-	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *evmroot.ControlState) storage.StagedEvidence { return evidence }
+	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *evmroot.ControlState) storage.StagedEvidence {
+		return evidence
+	}
 	require.Equal(t, evidence, cm.recoveryEvidenceFor(context.Background(), state), "evidence equal to the durable value is no conflict")
 	raw, err = cm.blockStore().HandoffBody(id)
 	require.NoError(t, err)
