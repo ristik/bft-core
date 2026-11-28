@@ -2722,6 +2722,7 @@ class NB2DriverKeys(unittest.TestCase):
             self.assertEqual(gateway.read_proof_vaults(path, 31337, genesis), {vault.lower()})
             self.assertEqual(gateway.read_proof_vaults(path, 31338, genesis), set())
             self.assertEqual(list(network.iterdir()), [path], 'deployment publishes only the final config file')
+            self.assertEqual(path.stat().st_mode & 0o777, 0o644, 'unprivileged listeners can read the public pins')
 
     def test_nb2_deployment_binds_the_imported_tip_profile(self):
         m = self.deploy_module()

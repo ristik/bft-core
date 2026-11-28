@@ -132,6 +132,7 @@ def pin_proof_vault(gen, release):
     package = release['package']
     write_json(temp, {'chainId': package['chainId'], 'genesisHash': package['genesisHash'],
                       'vaults': [release['deployment']['contracts']['vault']['address']]})
+    temp.chmod(0o644)
     temp.replace(path)
 
 
