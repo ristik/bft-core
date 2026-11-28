@@ -221,7 +221,7 @@ func TestCrossEpochArchiveRestoreResumes(t *testing.T) {
 			r.Journal = f.journal
 			require.ErrorIs(t, r.Journal.CheckArchiveRestoreComplete(), configuredprogress.ErrUnavailable)
 			require.NoError(t, r.Journal.EnableJournal(ctx, r.Context, r.JournalLimits))
-			_, err = r.Journal.AdvanceArchiveRestore(stored, [32]byte{1})
+			_, err = r.Journal.AdvanceCrossEpochArchiveRestore(stored, [32]byte{1}, [32]byte{2}, [32]byte{3})
 			require.ErrorIs(t, err, configuredprogress.ErrSettings, "unresolved intent cannot advance")
 			chain.epoch.epoch.Store(1)
 			require.ErrorContains(t, r.Restore(ctx), "tip pin")
@@ -365,12 +365,15 @@ func TestCrossEpochArchiveRestoreDistinguishesMirrorVariantsAfterLocalLoss(t *te
 	e := &interruptedRestoreExecutor{restoreExecutorFixture: f.executor, stage: "replay"}
 	r.Adapter = e
 	require.ErrorIs(t, r.Restore(ctx), errRestoreInterrupted)
+	manifest, err := r.Journal.ArchiveRestoreManifest(first.BlockHash)
+	require.NoError(t, err)
+	require.Equal(t, baseDigest, manifest)
 	require.NoError(t, os.Rename(f.archivePath, f.archivePath+"-lost"))
 	f.reopenRestoreStores(t)
 	e.stage, e.forkchoiceCalls = "", 0
 
 	useOnly(r.Replicas[1])
-	require.ErrorContains(t, r.Restore(ctx), "checkpointed representations or restore into fresh")
+	require.ErrorContains(t, r.Restore(ctx), "checkpointed representation")
 	require.Zero(t, e.forkchoiceCalls)
 	_, err = r.Archive.Get(first)
 	require.ErrorIs(t, err, archive.ErrUnavailable, "refusal leaves the missing prefix free for an exact copy")
@@ -392,13 +395,19 @@ func TestCrossEpochArchiveRestoreDistinguishesMirrorVariantsAfterLocalLoss(t *te
 	_, err = clean.Archive.GetExact(first, variantDigest)
 	require.NoError(t, err)
 
-	// Restoring the exact source lets the interrupted request resume.
-	useOnly(r.Replicas[0])
+	// The same mirror still defaults to the alternate certificate. Once it
+	// serves the exact copy too, no source change is necessary. A different
+	// local base is kept alongside the recovered representation.
+	require.NoError(t, f.stores[1].PutVariant(first, base))
+	require.NoError(t, r.Archive.Put(first, variant))
 	require.NoError(t, r.Restore(ctx))
 	require.EqualValues(t, 5, e.finalized.Number)
 	require.Equal(t, cleanEL.finalized, e.finalized)
 	_, err = r.Archive.GetExact(first, baseDigest)
 	require.NoError(t, err)
+	got, err := r.Archive.Get(first)
+	require.NoError(t, err)
+	require.Equal(t, variant.ResultingUC, got.ResultingUC)
 }
 
 func TestSingleEpochArchiveRestoreRefusesMismatchedResume(t *testing.T) {
@@ -494,8 +503,23 @@ func TestSingleEpochArchiveRestoreRefusesChangedVerifiedArchive(t *testing.T) {
 
 func TestSingleEpochArchiveRestoreEquivalentBlockTipPin(t *testing.T) {
 	t.Parallel()
+	testEquivalentBlockTipPin(t, newRetryRestoreFixture(t, 0, fastRetry(time.Second)), 2)
+}
+
+func TestCrossEpochArchiveRestoreEquivalentBlockTipPin(t *testing.T) {
+	t.Parallel()
+	chain := newWiringFixtureOpts(t, wiringOpts{
+		blocks: 5, epochs: joinerEpochs,
+		limits: configuredprogress.JournalLimits{Candidates: 16, Observations: 32, Bytes: 16 << 20},
+	})
+	f := serveRetryRestoreFixture(t, chain, 0, fastRetry(time.Second), nil, nil)
+	require.EqualValues(t, 2, f.restore.TipUC.GetRootEpoch())
+	testEquivalentBlockTipPin(t, f, 1)
+}
+
+func testEquivalentBlockTipPin(t *testing.T, f *retryRestoreFixture, observations int) {
+	t.Helper()
 	ctx := context.Background()
-	f := newRetryRestoreFixture(t, 0, fastRetry(time.Second))
 	archived := f.restore.TipUC
 	original := f.wf.chain.TrustBase.RootNodes[0]
 	extra, err := abcrypto.NewInMemorySecp256K1Signer()
@@ -511,8 +535,13 @@ func TestSingleEpochArchiveRestoreEquivalentBlockTipPin(t *testing.T) {
 		{NodeID: id.String(), SigKey: publicKey, Stake: 1},
 	})
 	require.NoError(t, err)
-	f.restore.Context.Observation.TrustBases = fixtureTrust{tb}
-	f.restore.Context.Record.TrustBases = fixtureTrust{tb}
+	tb.Epoch = archived.GetRootEpoch()
+	if trust, ok := f.restore.Context.Observation.TrustBases.(fixtureEpochTrust); ok {
+		trust[tb.Epoch] = tb
+	} else {
+		f.restore.Context.Observation.TrustBases = fixtureTrust{tb}
+		f.restore.Context.Record.TrustBases = fixtureTrust{tb}
+	}
 
 	archivedRaw, err := types.Cbor.Marshal(archived)
 	require.NoError(t, err)
@@ -536,20 +565,28 @@ func TestSingleEpochArchiveRestoreEquivalentBlockTipPin(t *testing.T) {
 	checkpoint, err := f.journal.RestoreCheckpoint()
 	require.NoError(t, err)
 	require.Equal(t, wantPin, checkpoint.Pin)
+	if checkpoint.CrossEpoch() {
+		u, err := types.Cbor.Marshal(&pin)
+		require.NoError(t, err)
+		tr, err := types.Cbor.Marshal(f.restore.TipTR)
+		require.NoError(t, err)
+		require.Equal(t, string(u), checkpoint.UC)
+		require.Equal(t, string(tr), checkpoint.TR)
+	}
 	require.NoError(t, f.restore.Restore(ctx))
 
 	image, err := f.journal.LoadJournal(ctx, f.restore.Context, f.limits)
 	require.NoError(t, err)
 	require.NotNil(t, image.RestoreBase)
 	require.Len(t, image.Candidates, 1)
-	require.Len(t, image.Observations, 2)
+	require.Len(t, image.Observations, observations)
 	state, _, err := f.journal.Load(ctx, f.restore.Context)
 	require.NoError(t, err)
 	observed, ok := state.Observed()
 	require.True(t, ok)
 	first, ok := state.FirstOrdinary()
 	require.True(t, ok)
-	for _, uc := range []*types.UnicityCertificate{image.Candidates[0].ResultingUC, image.Observations[1].UC, first.Certificate(), observed.Certificate()} {
+	for _, uc := range []*types.UnicityCertificate{image.Candidates[0].ResultingUC, image.Observations[observations-1].UC, first.Certificate(), observed.Certificate()} {
 		raw, err := types.Cbor.Marshal(uc)
 		require.NoError(t, err)
 		require.Equal(t, archivedRaw, raw)

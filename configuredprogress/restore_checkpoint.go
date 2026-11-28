@@ -307,20 +307,59 @@ func (s *Store) BindArchiveRestoreTarget(before RestoreCheckpoint, target [32]by
 	}
 	next := before
 	next.Target = target
-	return s.updateRestoreCheckpoint(before, next)
+	return s.updateRestoreCheckpoint(before, next, nil)
 }
 
 // AdvanceArchiveRestore records the next verified block before forkchoice can
 // make it the EL head. The prefix binds the exact archive representations
 // that passed paired verification. Compare-and-swap prevents stale writers.
 func (s *Store) AdvanceArchiveRestore(before RestoreCheckpoint, prefix [32]byte) (RestoreCheckpoint, error) {
+	return s.advanceArchiveRestore(before, prefix, nil)
+}
+
+type restoreManifest struct{ block, digest [32]byte }
+
+func restoreManifestKey(block [32]byte) []byte {
+	return append([]byte("archive-restore-manifest/v2/"), block[:]...)
+}
+
+// AdvanceCrossEpochArchiveRestore also records the exact manifest locator
+// for this block, atomically with the prefix that authenticates it on retry.
+func (s *Store) AdvanceCrossEpochArchiveRestore(before RestoreCheckpoint, prefix, block, digest [32]byte) (RestoreCheckpoint, error) {
+	if block == ([32]byte{}) || digest == ([32]byte{}) {
+		return before, ErrSettings
+	}
+	return s.advanceArchiveRestore(before, prefix, &restoreManifest{block: block, digest: digest})
+}
+
+// ArchiveRestoreManifest returns a locator for an already verified record.
+// Earlier checkpoints may lack locators. The cumulative prefix still governs
+// acceptance in either case.
+func (s *Store) ArchiveRestoreManifest(block [32]byte) ([32]byte, error) {
+	var digest [32]byte
+	err := s.db.View(func(tx *bolt.Tx) error {
+		if b := tx.Bucket(bucketName); b != nil {
+			if raw := b.Get(restoreManifestKey(block)); raw != nil {
+				if len(raw) != len(digest) || [32]byte(raw) == ([32]byte{}) {
+					return ErrUntrusted
+				}
+				digest = [32]byte(raw)
+			}
+		}
+		return nil
+	})
+	return digest, err
+}
+
+func (s *Store) advanceArchiveRestore(before RestoreCheckpoint, prefix [32]byte, manifest *restoreManifest) (RestoreCheckpoint, error) {
 	next := before
 	next.VerifiedHeight++
 	next.VerifiedPrefix = prefix
-	if !s.journal || before.Pin == ([32]byte{}) || before.Target == ([32]byte{}) || before.Finalizing || next.VerifiedHeight == 0 || prefix == ([32]byte{}) {
+	if !s.journal || before.CrossEpoch() != (manifest != nil) || before.Pin == ([32]byte{}) || before.Target == ([32]byte{}) ||
+		before.Finalizing || next.VerifiedHeight == 0 || prefix == ([32]byte{}) {
 		return before, ErrSettings
 	}
-	return s.updateRestoreCheckpoint(before, next)
+	return s.updateRestoreCheckpoint(before, next, manifest)
 }
 
 // AuthorizeRestoreFinality records intent before committing the execution
@@ -331,10 +370,10 @@ func (s *Store) AuthorizeRestoreFinality(before RestoreCheckpoint) (RestoreCheck
 	}
 	next := before
 	next.Finalizing = true
-	return s.updateRestoreCheckpoint(before, next)
+	return s.updateRestoreCheckpoint(before, next, nil)
 }
 
-func (s *Store) updateRestoreCheckpoint(before, next RestoreCheckpoint) (RestoreCheckpoint, error) {
+func (s *Store) updateRestoreCheckpoint(before, next RestoreCheckpoint, manifest *restoreManifest) (RestoreCheckpoint, error) {
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketName)
 		current, err := readRestoreCheckpoint(b)
@@ -343,6 +382,15 @@ func (s *Store) updateRestoreCheckpoint(before, next RestoreCheckpoint) (Restore
 		}
 		if current != before || b.Get(restoreAnchorKey) != nil {
 			return ErrStale
+		}
+		if manifest != nil {
+			key := restoreManifestKey(manifest.block)
+			if b.Get(key) != nil {
+				return ErrConflict
+			}
+			if err := b.Put(key, manifest.digest[:]); err != nil {
+				return err
+			}
 		}
 		return writeRestoreCheckpoint(b, next)
 	})

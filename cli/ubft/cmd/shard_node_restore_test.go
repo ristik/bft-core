@@ -182,11 +182,12 @@ func newRestoreFixture(t *testing.T, epoch uint64, checkpoint string) *restoreFi
 		if crossEpoch {
 			cp, err = journal.BindArchiveRestoreTarget(cp, [32]byte{1})
 			require.NoError(t, err)
+			cp, err = journal.AdvanceCrossEpochArchiveRestore(cp, [32]byte{2}, [32]byte{1}, [32]byte{3})
 		} else {
 			cp = configuredprogress.RestoreCheckpoint{Pin: f.pin, Target: [32]byte{1}}
 			require.NoError(t, journal.BeginArchiveRestore(ctx, c, limits, cp))
+			cp, err = journal.AdvanceArchiveRestore(cp, [32]byte{2})
 		}
-		cp, err = journal.AdvanceArchiveRestore(cp, [32]byte{2})
 		require.NoError(t, err)
 		_, err = journal.AuthorizeRestoreFinality(cp)
 		require.NoError(t, err)
