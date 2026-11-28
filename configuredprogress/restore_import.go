@@ -28,10 +28,28 @@ func (s *Store) InstallSameEpochReplayedTip(ctx context.Context, c Context, limi
 	resultUC *types.UnicityCertificate, resultTR *certification.TechnicalRecord,
 	tipUC *types.UnicityCertificate, tipTR *certification.TechnicalRecord, anchor RestoreAnchor,
 	checkpoint RestoreCheckpoint, firstUC *types.UnicityCertificate, firstTR *certification.TechnicalRecord) error {
-	if checkpoint.Pin == ([32]byte{}) || checkpoint.Target != anchor.Hash || checkpoint.VerifiedHeight != anchor.Height || !checkpoint.Finalizing || firstUC == nil || firstTR == nil {
+	if checkpoint.CrossEpoch() || !checkpoint.names(anchor) || firstUC == nil || firstTR == nil {
 		return ErrConflict
 	}
 	return s.installReplayedTip(ctx, c, limits, candidate, resultUC, resultTR, tipUC, tipTR, anchor, checkpoint, firstUC, firstTR)
+}
+
+// InstallCrossEpochReplayedTip binds completion of this exact restore request
+// to the new recovery anchor, using the historical tip installation path.
+func (s *Store) InstallCrossEpochReplayedTip(ctx context.Context, c Context, limits JournalLimits, candidate JournalCandidate,
+	resultUC *types.UnicityCertificate, resultTR *certification.TechnicalRecord,
+	tipUC *types.UnicityCertificate, tipTR *certification.TechnicalRecord, anchor RestoreAnchor, checkpoint RestoreCheckpoint) error {
+	if !checkpoint.CrossEpoch() || !checkpoint.names(anchor) || tipUC == nil || tipUC.GetRootEpoch() <= c.Observation.RootEpoch {
+		return ErrConflict
+	}
+	uc, tr, err := pairBytes(tipUC, tipTR)
+	if err != nil {
+		return err
+	}
+	if string(uc) != checkpoint.UC || string(tr) != checkpoint.TR {
+		return ErrConflict
+	}
+	return s.installReplayedTip(ctx, c, limits, candidate, resultUC, resultTR, tipUC, tipTR, anchor, checkpoint, nil, nil)
 }
 
 func (s *Store) installReplayedTip(ctx context.Context, c Context, limits JournalLimits, candidate JournalCandidate,

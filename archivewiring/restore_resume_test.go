@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -177,6 +178,77 @@ func TestSingleEpochArchiveRestoreResumesInterruptedTip(t *testing.T) {
 			require.Len(t, image.Observations, 3)
 			require.Len(t, image.Candidates, 1)
 			require.True(t, image.Candidates[0].Certified)
+		})
+	}
+}
+
+func TestCrossEpochArchiveRestoreResumes(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"replay", "lost finality response"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			chain := newWiringFixtureOpts(t, wiringOpts{
+				blocks: 5, epochs: joinerEpochs,
+				limits: configuredprogress.JournalLimits{Candidates: 16, Observations: 32, Bytes: 16 << 20},
+			})
+			f := serveRetryRestoreFixture(t, chain, 0, fastRetry(time.Second), nil, nil)
+			r := f.restore
+			require.EqualValues(t, 1, r.Context.Observation.RootEpoch)
+			require.EqualValues(t, 2, r.TipUC.GetRootEpoch())
+			r.ResumeScope = [32]byte{1}
+			intent, err := CrossEpochRestoreIntent(r.TipUC, r.TipTR, r.ResumeScope)
+			require.NoError(t, err)
+			require.NoError(t, f.journal.Close())
+
+			// The CLI creates its intent before discovering the lineage. Emulate
+			// a restart at that point, then install the fixture's epoch 2.
+			f.journalPath = filepath.Join(t.TempDir(), "later.db")
+			stored, err := configuredprogress.CreateCrossEpochRestore(ctx, f.journalPath, configuredprogress.Settings{Retain: 16}, r.Context, intent)
+			require.NoError(t, err)
+			require.NotZero(t, stored.Descriptor)
+			require.Zero(t, stored.Target)
+			wrongContext := r.Context
+			wrongContext.ExecutionConfigV2[0] ^= 1
+			require.ErrorIs(t, stored.CheckDescriptor(wrongContext), configuredprogress.ErrContext)
+			_, err = configuredprogress.CreateCrossEpochRestore(ctx, f.journalPath, configuredprogress.Settings{Retain: 16}, r.Context, intent)
+			require.ErrorIs(t, err, os.ErrExist, "fresh intent cannot replace the existing journal")
+			f.journal, err = configuredprogress.OpenConfiguredV2(f.journalPath, configuredprogress.Settings{Retain: 16})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = f.journal.Close() })
+			r.Journal = f.journal
+			require.ErrorIs(t, r.Journal.CheckArchiveRestoreComplete(), configuredprogress.ErrUnavailable)
+			require.NoError(t, r.Journal.EnableJournal(ctx, r.Context, r.JournalLimits))
+			_, err = r.Journal.AdvanceArchiveRestore(stored, [32]byte{1})
+			require.ErrorIs(t, err, configuredprogress.ErrSettings, "unresolved intent cannot advance")
+			chain.epoch.epoch.Store(1)
+			require.ErrorContains(t, r.Restore(ctx), "tip pin")
+			checkpoint, err := r.Journal.RestoreCheckpoint()
+			require.NoError(t, err)
+			require.Equal(t, stored, checkpoint)
+			chain.epoch.epoch.Store(2)
+
+			e := &interruptedRestoreExecutor{restoreExecutorFixture: f.executor, stage: stage}
+			r.Adapter = e
+			require.ErrorIs(t, r.Restore(ctx), errRestoreInterrupted)
+			checkpoint, err = r.Journal.RestoreCheckpoint()
+			require.NoError(t, err)
+			require.True(t, checkpoint.MatchesRequest(intent))
+			require.Equal(t, [32]byte(r.TipUC.InputRecord.BlockHash), checkpoint.Target)
+			require.Equal(t, e.head.Number, checkpoint.VerifiedHeight)
+			require.NotZero(t, checkpoint.VerifiedPrefix)
+			require.Equal(t, stage == "lost finality response", checkpoint.Finalizing)
+
+			f.reopenRestoreStores(t)
+			e.stage = ""
+			verified := e.verifies
+			require.NoError(t, r.Restore(ctx))
+			require.Equal(t, 5-verified, e.verifies-verified, "only the unverified suffix is replayed")
+			require.EqualValues(t, 5, e.finalized.Number)
+			require.Equal(t, []byte(r.TipUC.InputRecord.Hash), []byte(e.finalized.StateRoot))
+			require.NoError(t, r.Journal.CheckArchiveRestoreComplete())
+			require.NoError(t, r.Restore(ctx))
+			require.Equal(t, 5, e.verifies, "completed replay does not execute again")
 		})
 	}
 }

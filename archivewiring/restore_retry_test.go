@@ -72,7 +72,11 @@ func buildRetryRestoreFixture(t *testing.T, failures int64, retry FetchRetry, ta
 // serves them unchanged); the pinned tip stays the genuine certificate.
 func buildRetryRestoreFixtureMutating(t *testing.T, failures int64, retry FetchRetry, mutate func(*wiringFixture, *types.UnicityCertificate), refusals *atomic.Int64) *retryRestoreFixture {
 	t.Helper()
-	f := newWiringFixture(t, 5)
+	return serveRetryRestoreFixture(t, newWiringFixture(t, 5), failures, retry, mutate, refusals)
+}
+
+func serveRetryRestoreFixture(t *testing.T, f *wiringFixture, failures int64, retry FetchRetry, mutate func(*wiringFixture, *types.UnicityCertificate), refusals *atomic.Int64) *retryRestoreFixture {
+	t.Helper()
 	sender := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
 	var replicas []*peer.ID
 	var stores []*archive.Store

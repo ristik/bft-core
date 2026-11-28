@@ -61,6 +61,7 @@ func TestCrossEpochReplayedTipOpensAsCurrentJournal(t *testing.T) {
 	s, err = OpenConfiguredV2(path, Settings{Retain: 3})
 	require.NoError(t, err)
 	defer s.Close()
+	require.NoError(t, s.CheckArchiveRestoreComplete(), "a legacy cross-epoch journal can run with no restore checkpoint")
 	require.NoError(t, s.EnableJournal(context.Background(), c, limits))
 	_, err = s.LoadJournal(context.Background(), c, limits)
 	require.NoError(t, err)
