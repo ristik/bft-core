@@ -486,20 +486,7 @@ class Recovery:
 
         # 6. the fresh authority: enrolled under the activated configuration, advanced with the verified activation proofs
         self.exec(f'authority{i}', 'ubft', 'signing-authority', 'complete-enrollment', *OPERATOR, '--shard-conf', '/authority/activated-shard.json')
-        with tempfile.TemporaryDirectory(prefix='advance-', dir=auth) as tmp:
-            work = Path(tmp)
-            work.chmod(0o755)
-            proofs = []
-            for e in range(2, target + 1):
-                f = work / f'activation-{e}.cbor'
-                f.write_bytes(self.fetch(f'root{i}', 'q3', 'proof-envelope', '--root-rpc', self.root_rpc, '--epoch', str(e)))
-                f.chmod(0o644)
-                proofs += ['--proof', f'/authority/{work.name}/{f.name}']
-            chown(work)
-            advanced = json.loads(self.exec(f'authority{i}', 'ubft', 'signing-authority', 'advance-with-proof', *OPERATOR,
-                                            '--client-socket', '/authority/client.sock', '--out', '/authority/client.cred', *proofs).stdout)
-        (self.ev / 'authority-advanced.json').write_text(json.dumps(advanced, indent=1) + '\n')
-        r.expect(advanced['rootEpoch'] == target and not advanced['retired'], f'the fresh authority serves root epoch {target}', str(advanced))
+        signing_epoch, signing_shard = self.advance_live_authority(i, auth, target, info)
         lagging = []
         for m in members:
             if m == i:
@@ -507,13 +494,13 @@ class Recovery:
             try:
                 if not self.follows(m):
                     raise ValueError('no root-follow mode')
-                r.wait(f'authority {m} follows root epoch {target} itself', lambda m=m: self.auth_status(m)['rootEpoch'] >= target or None, 120)
+                r.wait(f'authority {m} follows root epoch {signing_epoch} itself', lambda m=m: self.auth_status(m)['rootEpoch'] >= signing_epoch or None, 120)
             except Exception:   # rehearse.Failure: not within the wait (the module runs as __main__, its class is not importable here)
                 lagging.append(m)
         if lagging:
             import vr_advance   # an authority without root-follow mode: the operator's advance, as vr-pos-advance
-            r.say(f'  advancing authorities {lagging} to root epoch {target}')
-            vr_advance.advance(gen, target, self.ev / 'advance', only=lagging)
+            r.say(f'  advancing authorities {lagging} to root epoch {signing_epoch}')
+            vr_advance.advance(gen, signing_epoch, self.ev / 'advance', only=lagging)
 
         # 7. a user block in the new shard epoch: a plain value transfer through the gateway, mined and certified, the fresh authority signing
         times['advanced'] = utc()
@@ -521,17 +508,26 @@ class Recovery:
         receipt = self.transfer()
         times['userMined'] = utc()
         mined = int(receipt['blockNumber'], 16)
-        user = r.wait(f'a verified UC of shard epoch {shard_epoch} certifies the user block {mined}', lambda: (lambda u: u if u and u['shardEpoch'] >= shard_epoch
-            and int(self.block(u['blockHash'])['number'], 16) >= mined else None)(self.newest_uc(live)), 600, every=3)
+
+        def certified_user():
+            uc = self.newest_uc(live, signing_epoch)
+            if (uc and (uc['rootEpoch'], uc['shardEpoch']) == (signing_epoch, signing_shard)
+                    and int(self.block(uc['blockHash'])['number'], 16) >= mined):
+                return uc
+            return None
+
+        user = r.wait(f'a verified UC of root epoch {signing_epoch} and shard epoch {signing_shard} certifies the user block {mined}',
+                      certified_user, 600, every=3)
         times['userCertified'] = utc()
         user['block'] = self.block(user['blockHash'])
         user['transfer'] = receipt['transactionHash']
         (self.ev / 'user-block-uc.json').write_text(json.dumps(user, indent=1) + '\n')
         r.expect(receipt['status'] == '0x1', f'the transfer is mined in block {mined} and certified in shard epoch {user["shardEpoch"]}',
                  f'{receipt["transactionHash"]}, UC shard round {user["shardRound"]}')
-        rose = r.wait('the fresh authority\'s reserved round rises across the user block',
-                      lambda: (lambda s: s if s['reservedRound'] > before_user['reservedRound'] else None)(self.auth_status(i)), 300)
-        r.expect(True, 'the fresh authority signs in the new shard epoch', f'reserved round {before_user["reservedRound"]} -> {rose["reservedRound"]}')
+        rose = self.wait_for_reserved_round(i, signing_epoch, signing_shard, before_user,
+                                            "the fresh authority's reserved round rises across the user block")
+        r.expect(True, f'the fresh authority signs in shard epoch {signing_shard}',
+                 f'reserved round {before_user["reservedRound"]} -> {rose["reservedRound"]}')
         r.keep_redacted(self.ev / f'shard{i}-recovered.log', self.logs(f'shard{i}'))
 
         # 8. the assertions
@@ -542,17 +538,8 @@ class Recovery:
                  str(after.get('localKeys')))
         r.expect(after.get('generation') == before.get('generation'), 'the binding is installed at the unchanged custody generation', str(after.get('generation')))
         r.expect(self.position(ident) == lots_before, 'custody\'s position (generation, lots, root key) is unchanged: nothing unbonded', str(lots_before))
-        first = self.auth_status(i)
-        signed = r.wait('the fresh authority signs certification requests (its reserved round rises)',
-                        lambda: (lambda s: s if s['reservedRound'] > first['reservedRound'] else None)(self.auth_status(i)), 300)
-        r.expect(signed['rootEpoch'] == target and signed['sessionIssued'], 'the fresh authority holds a session of the activated epoch',
-                 f'fingerprint {signed["signingKeyFingerprint"]}, reserved round {signed["reservedRound"]}')
-        uc = r.wait(f'a verified UC of root epoch {target} carries root {i}\'s signature', lambda: json.loads(self.exec(
-            f'root{i}', 'ubft', 'validator', 'last-signed-uc', '--execution', 'http://127.0.0.1:8545', '--root-rpc', self.root_rpc,
-            '--signer', root_node, '--epoch', str(target)).stdout or 'null'), 300)
+        signed, uc = self.observe_live_signing(i, root_node, signing_epoch, signing_shard)
         (self.ev / 'last-signed-uc.json').write_text(json.dumps(uc, indent=1) + '\n')
-        r.expect(uc['signer'] == root_node and uc['shardEpoch'] >= shard_epoch, 'last-signed-uc names the recovered validator\'s root, verified individually',
-                 f'root round {uc["rootRound"]}, shard epoch {uc["shardEpoch"]} round {uc["shardRound"]}')
         r.expect(marker.read_text() == 'fail-stop\n' and tree(old_auth) == old_tree, 'the old authority directory and its fail-stop marker are unchanged', str(old_auth))
         r.expect(sorted(p.name for p in old_evm_dir.iterdir()) == old_evm_tree, 'the old shard home is kept', str(old_evm_dir))
         used = set()
@@ -563,10 +550,70 @@ class Recovery:
         r.expect(old_auth not in used and (old_auth / 'pop') not in used and old_evm_dir not in used and old_ureth_dir not in used,
                  'no container mounts the old authority directory, the old shard home or the old execution data')
         (self.ev / 'summary.json').write_text(json.dumps({'validator': i, 'identity': ident, 'oldEvmNode': old_evm, 'newEvmNode': new_evm,
-            'slot': f'recover-{k}', 'rootEpoch': target, 'shardEpoch': shard_epoch, 'generation': after.get('generation'),
+            'slot': f'recover-{k}', 'rootEpoch': target, 'shardEpoch': shard_epoch,
+            'signingRootEpoch': signing_epoch, 'signingShardEpoch': signing_shard, 'generation': after.get('generation'),
             'oldFingerprint': old_status['signingKeyFingerprint'], 'newFingerprint': signed['signingKeyFingerprint'],
             'ackBlock': ack['block']['number'], 'userBlock': mined, 'times': times}, indent=1) + '\n')
         r.say('  timings: ' + ', '.join(f'{k} {v}' for k, v in times.items()))
+
+    def advance_live_authority(self, i, auth, historical_epoch, info):
+        """Advance through the joining root's current verified activation and check its signing scope."""
+        r = self.r
+
+        def verified_current_epoch():
+            view = self.root_view(i)
+            epoch = view['activeEpoch']
+            if (epoch < historical_epoch or view.get('follower')
+                    or (view.get('switch') and view['switch']['phase'] != 'running')):
+                return None
+            return self.activation_record(i, epoch)['epoch']
+
+        epoch = r.wait("the joining root's verified current activation", verified_current_epoch, 180)
+        with tempfile.TemporaryDirectory(prefix='advance-', dir=auth) as tmp:
+            work = Path(tmp)
+            work.chmod(0o755)
+            proofs = []
+            for e in range(2, epoch + 1):
+                f = work / f'activation-{e}.cbor'
+                f.write_bytes(self.fetch(f'root{i}', 'q3', 'proof-envelope', '--root-rpc', self.root_rpc, '--epoch', str(e)))
+                f.chmod(0o644)
+                proofs += ['--proof', f'/authority/{work.name}/{f.name}']
+            chown(work)
+            advanced = json.loads(self.exec(f'authority{i}', 'ubft', 'signing-authority', 'advance-with-proof', *OPERATOR,
+                                            '--client-socket', '/authority/client.sock', '--out', '/authority/client.cred', *proofs).stdout)
+        (self.ev / 'authority-advanced.json').write_text(json.dumps(advanced, indent=1) + '\n')
+        if advanced['retired']:
+            raise ValueError(f'the replacement authority for {info["nodeId"]} was retired by the verified lineage '
+                             f'through root epoch {advanced["lineageEpoch"]}. A fresh authority is required to sign.')
+        r.expect(advanced['rootEpoch'] == advanced['lineageEpoch'] == epoch,
+                 f'the fresh authority serves verified root epoch {epoch}', str(advanced))
+        shard = advanced['shardEpoch']
+        conf = json.loads(self.fetch(f'root{i}', 'q3', 'shard-conf', '--root-rpc', self.root_rpc, '--epoch', str(shard)))
+        r.expect(conf.get('epoch') == shard and recovery_election.names_node(conf, info),
+                 f'root epoch {epoch} shard configuration {shard} names the replacement node and key', info['nodeId'])
+        return epoch, shard
+
+    def wait_for_reserved_round(self, i, epoch, shard, before, description):
+        def signed():
+            status = self.auth_status(i)
+            if ((status['rootEpoch'], status['shardEpoch']) == (epoch, shard)
+                    and status['sessionIssued'] and status['reservedRound'] > before['reservedRound']):
+                return status
+            return None
+
+        return self.r.wait(description, signed, 300)
+
+    def observe_live_signing(self, i, root_node, epoch, shard):
+        signed = self.wait_for_reserved_round(i, epoch, shard, self.auth_status(i),
+                                             'the fresh authority signs certification requests (its reserved round rises)')
+        self.r.expect(True, f'the fresh authority holds a signing session of root epoch {epoch} and shard epoch {shard}',
+                      f'fingerprint {signed["signingKeyFingerprint"]}, reserved round {signed["reservedRound"]}')
+        uc = self.r.wait(f"a verified UC of root epoch {epoch} carries root {i}'s signature",
+                         lambda: self.verified_uc(i, epoch=epoch, signer=root_node), 300)
+        self.r.expect((uc['rootEpoch'], uc['shardEpoch'], uc['signer']) == (epoch, shard, root_node),
+                      'last-signed-uc names the recovered validator in the live signing scope, verified individually',
+                      f'root round {uc["rootRound"]}, shard epoch {uc["shardEpoch"]} round {uc["shardRound"]}')
+        return signed, uc
 
     def logs(self, service):
         return self.dc('logs', '--no-color', '--timestamps', '--since', self.since, service, check=False).stdout

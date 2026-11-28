@@ -619,21 +619,77 @@ class VRRecoverStage(unittest.TestCase):
         joining = {'activeEpoch':2}
         rec.root_view = lambda pod: {'activeEpoch':4} if pod == 1 else joining
         configurations = {2: {'epoch':2, 'epochStart':300, 'validators':[info]},
-                          3: {'epoch':3, 'epochStart':400, 'validators':[]}}
+                          3: {'epoch':3, 'epochStart':400, 'validators':[info]}}
         activations = {3: {'epoch':3, 'activationRound':300}, 4: {'epoch':4, 'activationRound':400}}
 
         def fetch(service, *args):
-            self.assertEqual(service, 'root1')
+            action, epoch = args[:2], int(args[-1])
+            if action == ('q3', 'proof-envelope'):
+                self.assertEqual(service, 'root4')
+                return f'proof-{epoch}'.encode()
+            if service == 'root4':
+                self.assertIn((action, epoch), ((('root', 'handoff'), 4), (('q3', 'shard-conf'), 3)))
+            else:
+                self.assertEqual(service, 'root1')
             source = configurations if args[0:2] == ('q3', 'shard-conf') else activations
-            return json.dumps(source[int(args[-1])])
+            return json.dumps(source[epoch])
 
         rec.fetch = Mock(side_effect=fetch)
         self.assertIsNone(rec.recovery_epoch(1, scope, info, joining=4))
         joining['activeEpoch'] = 3
         self.assertEqual(rec.recovery_epoch(1, scope, info, joining=4), 3)
         joining['activeEpoch'] = 4
-        self.assertEqual(rec.recovery_epoch(1, scope, info, joining=4), 3)
+        historical = rec.recovery_epoch(1, scope, info, joining=4)
+        self.assertEqual(historical, 3)
         self.assertEqual(rec.fetch.call_args.args[-4:], ('--root-rpc', 'http://root', '--epoch', '3'))
+
+        def wait(description, probe, _seconds):
+            for _ in range(4):
+                result = probe()
+                if result:
+                    return result
+            self.fail(description)
+
+        rec.r = SimpleNamespace(wait=wait, expect=lambda ok, message, _: self.assertTrue(ok, message))
+        advanced = {'rootEpoch':4, 'lineageEpoch':4, 'shardEpoch':3, 'retired':False}
+        with tempfile.TemporaryDirectory() as temp, patch.object(vr_recover, 'chown'):
+            rec.ev = Path(temp)
+
+            def execute(service, *args):
+                self.assertEqual(service, 'authority4')
+                self.assertEqual(args[:3], ('ubft', 'signing-authority', 'advance-with-proof'))
+                proofs = [rec.ev / p.removeprefix('/authority/') for p in args[args.index('--proof') + 1::2]]
+                self.assertEqual([p.read_bytes() for p in proofs], [b'proof-2', b'proof-3', b'proof-4'])
+                return SimpleNamespace(stdout=json.dumps(advanced))
+
+            rec.exec = Mock(side_effect=execute)
+            signing_scope = rec.advance_live_authority(4, rec.ev, historical, info)
+            self.assertEqual(signing_scope, (4, 3))
+            self.assertEqual(rec.fetch.call_args_list[-5].args,
+                             ('root4', 'root', 'handoff', 'q3-activation', '--root-rpc', 'http://root', '--epoch', '4'))
+
+            at_four = advanced | {'sessionIssued':True, 'reservedRound':20, 'signingKeyFingerprint':'fresh'}
+            rising = at_four | {'reservedRound':21}
+            rec.auth_status = Mock(side_effect=[at_four, rising | {'rootEpoch':3, 'shardEpoch':2},
+                                               rising | {'sessionIssued':False}, rising])
+            uc = {'rootEpoch':4, 'shardEpoch':3, 'signer':'root4', 'rootRound':402, 'shardRound':21}
+            rec.verified_uc = Mock(return_value=uc)
+            self.assertEqual(rec.observe_live_signing(4, 'root4', *signing_scope), (rising, uc))
+            rec.verified_uc.assert_called_once_with(4, epoch=4, signer='root4')
+            self.assertEqual(rec.auth_status.call_count, 4)
+
+            rec.auth_status.side_effect = [at_four, rising]
+            rec.verified_uc.return_value = uc | {'rootEpoch':3, 'shardEpoch':2}
+            with self.assertRaisesRegex(AssertionError, 'live signing scope'):
+                rec.observe_live_signing(4, 'root4', *signing_scope)
+
+            configurations[3]['validators'] = []
+            with self.assertRaisesRegex(AssertionError, 'shard configuration 3 names the replacement node and key'):
+                rec.advance_live_authority(4, rec.ev, historical, info)
+            advanced.update(rootEpoch=3, shardEpoch=2, retired=True)
+            with self.assertRaisesRegex(ValueError, 'replacement authority .* was retired .* root epoch 4'):
+                rec.advance_live_authority(4, rec.ev, historical, info)
+            self.assertTrue(json.loads((rec.ev / 'authority-advanced.json').read_text())['retired'])
 
     def test_recovery_reads_the_frozen_binding_at_one_finalized_block(self):
         make_words = lambda *words: b''.join(v.to_bytes(32, 'big') if isinstance(v, int) else v for v in words)
