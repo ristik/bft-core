@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent))
 from deploy_bridge import image, record_image, tools   # noqa: E402  (the bridge tools image by its recorded ID, #1092)
 import release_nb2   # noqa: E402
+from gateway import VAULT_PROOF_CONFIG   # noqa: E402
 
 ETH = 'http://ureth1:8545'
 CONTRACTS = '/opt/bridge/contracts'
@@ -122,6 +123,16 @@ def create(gen, initcode, label, *, transport=None):
 
 def write_json(path, doc):
     path.write_text(json.dumps(doc, indent=2) + '\n')
+
+
+def pin_proof_vault(gen, release):
+    # The edge and each execution guard already mount the generation's network directory read-only.
+    path = gen / 'network' / VAULT_PROOF_CONFIG
+    temp = path.with_suffix('.tmp')
+    package = release['package']
+    write_json(temp, {'chainId': package['chainId'], 'genesisHash': package['genesisHash'],
+                      'vaults': [release['deployment']['contracts']['vault']['address']]})
+    temp.replace(path)
 
 
 def descriptors(gen, manifest, bridge, work):
@@ -330,6 +341,7 @@ def run_deployment(gen, evidence_bin, qmax, output):
     path = output / 'public/nb2-release.json'
     temp = path.with_suffix('.tmp')
     write_json(temp, doc)
+    pin_proof_vault(gen, doc)
     temp.replace(path)
     if os.getuid() == 0:
         subprocess.run(['chown', '-R', '10001:10001', str(gen / 'bridge')], check=True)
