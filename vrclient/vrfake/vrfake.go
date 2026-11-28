@@ -76,13 +76,14 @@ type Chain struct {
 
 	Progress, UcTime, RecordCount, RecordCursor uint64
 
-	Head     uint64
-	HeadTime uint64
-	BaseFee  *big.Int
-	Nonces   map[ethcommon.Address]uint64
-	Balances map[ethcommon.Address]*big.Int
-	Receipts map[ethcommon.Hash]map[string]any
-	Logs     []map[string]any
+	Head         uint64
+	HeadTime     uint64
+	BaseFee      *big.Int
+	Nonces       map[ethcommon.Address]uint64
+	Balances     map[ethcommon.Address]*big.Int
+	Receipts     map[ethcommon.Hash]map[string]any
+	HideReceipts bool // a receipt endpoint that lags the execution state
+	Logs         []map[string]any
 	// Sent records every accepted transaction's calldata, in order.
 	Sent [][]byte
 	// NoLogs makes eth_getLogs fail, as an endpoint that refuses wide log queries.
@@ -392,6 +393,9 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 			"logs": append([]map[string]any(nil), c.Logs[start:]...)}
 		return tx.Hash(), nil
 	case "eth_getTransactionReceipt":
+		if c.HideReceipts {
+			return nil, nil
+		}
 		var h ethcommon.Hash
 		_ = json.Unmarshal(req.Params[0], &h)
 		if r, ok := c.Receipts[h]; ok {

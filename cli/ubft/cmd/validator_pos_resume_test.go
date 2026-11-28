@@ -92,21 +92,22 @@ type fakePosChain struct {
 	vrState   uint8
 	commit    [32]byte // VR's publication commitment for the result
 	// what each transaction does to the state; publishState is the VR output state after VR.publish (Published unless the result was invalidated)
-	publishState   uint8
-	publishCommit  [32]byte
-	noProofs       bool // submitAssignmentPoPs mines without storing the proofs
-	sent           []string
-	nonces         []uint64
-	holdFinalize   bool
-	heldFinalize   common.Hash
-	staleFinalized bool // one publication read lags the receipt
+	publishState        uint8
+	publishCommit       [32]byte
+	noProofs            bool // submitAssignmentPoPs mines without storing the proofs
+	sent                []string
+	nonces              []uint64
+	holdFinalize        bool
+	heldFinalize        common.Hash
+	staleFinalizedReads int // number of publication reads that lag the receipt
+	startNonce          uint64
 }
 
 func (f *fakePosChain) Publication(_ context.Context, _ [32]byte) (vrclient.PublicationRecord, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.finalized && f.staleFinalized {
-		f.staleFinalized = false
+	if f.finalized && f.staleFinalizedReads > 0 {
+		f.staleFinalizedReads--
 		return vrclient.PublicationRecord{PopCount: f.pops}, nil
 	}
 	return vrclient.PublicationRecord{PopCount: f.pops, Published: f.finalized}, nil
@@ -134,7 +135,9 @@ func (f *fakePosChain) serve(t *testing.T, members uint32) *rpc.Client {
 		case "eth_estimateGas":
 			res = "0x5208"
 		case "eth_getTransactionCount":
-			res = "0x0"
+			f.mu.Lock()
+			res = hexutil.Uint64(f.startNonce + uint64(len(f.nonces)))
+			f.mu.Unlock()
 		case "eth_sendRawTransaction":
 			var raw hexutil.Bytes
 			require.NoError(t, json.Unmarshal(req.Params[0], &raw))
@@ -283,11 +286,51 @@ func TestPosPublishResumesMinedFinalizeBeforePlanning(t *testing.T) {
 	_, err = run()
 	require.ErrorContains(t, err, "was not mined")
 	f.mu.Lock()
-	f.holdFinalize, f.finalized, f.staleFinalized = false, true, true
+	f.holdFinalize, f.finalized, f.staleFinalizedReads = false, true, 1
 	f.mu.Unlock()
 	out, err := run()
 	require.NoError(t, err)
 	require.Contains(t, out, "already mined")
 	require.Equal(t, []string{"finalize", "publish"}, f.sent)
 	require.Equal(t, []uint64{0, 1}, f.nonces, "only the new publish step uses the next nonce")
+}
+
+func TestPosPublishRetainsReceiptAcrossFailedEffectCheck(t *testing.T) {
+	f := &fakePosChain{pops: 4, vrState: 1, publishState: 2, holdFinalize: true, startNonce: 7}
+	key, err := ethcrypto.GenerateKey()
+	require.NoError(t, err)
+	sender := vrclient.Sender{RPC: f.serve(t, 4), Key: key, ChainID: big.NewInt(1), Wait: 50 * time.Millisecond, Poll: time.Millisecond}
+	dir := t.TempDir()
+	run := func() (string, error) {
+		s, err := sender.WithJournal(dir)
+		require.NoError(t, err)
+		defer s.CloseJournal()
+		var out strings.Builder
+		err = runPosPublish(context.Background(), &out, posPublishRun{
+			Election: common.Address{0xe1}, Registry: common.Address{3}, Rid: [32]byte{1}, Members: frozen(1, 2, 3, 4), Chain: f, Sender: s,
+		})
+		return out.String(), err
+	}
+	_, err = run()
+	require.ErrorContains(t, err, "was not mined")
+	f.mu.Lock()
+	f.holdFinalize, f.finalized, f.staleFinalizedReads = false, true, 2
+	f.mu.Unlock()
+
+	out, err := run()
+	require.ErrorContains(t, err, "candidate is not published")
+	require.Contains(t, out, "already mined")
+	require.Equal(t, []string{"finalize"}, f.sent)
+	require.Equal(t, []uint64{7}, f.nonces)
+
+	// The third invocation still starts from a stale view and the RPC no longer has a
+	// receipt for the original hash. It must reuse the saved receipt, then send only VR.publish.
+	f.mu.Lock()
+	f.holdFinalize, f.staleFinalizedReads = true, 1
+	f.mu.Unlock()
+	out, err = run()
+	require.NoError(t, err, out)
+	require.Contains(t, out, "already mined")
+	require.Equal(t, []string{"finalize", "publish"}, f.sent)
+	require.Equal(t, []uint64{7, 8}, f.nonces)
 }

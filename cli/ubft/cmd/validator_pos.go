@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
@@ -82,14 +83,9 @@ func checkPosPolicyTemplate(p signingauthority.PosPolicy, network [32]byte, chai
 	return nil
 }
 
-func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
+func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedValidator, keys *validatorKeys, ch *validatorChain, s vrclient.Sender) error {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
-	v, keys, ch, s, err := openTx(cmd, f)
-	if err != nil {
-		return err
-	}
-	defer ch.close()
 	custody, election, err := ch.posAddrs(ctx)
 	if err != nil {
 		return err
@@ -133,12 +129,8 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
 	if err != nil {
 		return err
 	}
-	if have && !f.DryRun {
-		// a resumed apply (the VR registration committed in an earlier run) saves the verified id too, so a caller can always read it back
-		if err := v.rememberID(id); err != nil {
-			return err
-		}
-	}
+	want := vrclient.Registration{RootNodeID: root.NodeID, RootKey: root.Public(), EvmNodeID: evmNode, EvmKey: evmPub, Payee: payee}
+	regTx, regReceipt, registered := recoveredRegistration(s, ch.vr.Registry, want)
 	var network [32]byte
 	if err := ch.vr.CallPos(ctx, custody, vrclient.CustodyABI, "network", &network); err != nil {
 		return err
@@ -150,7 +142,19 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
 			return err
 		}
 	}
+	if have && !f.DryRun {
+		if registered {
+			if err := rememberRegistration(v, s, regTx, regReceipt, id); err != nil {
+				return err
+			}
+		} else if err := v.rememberID(id); err != nil {
+			return err
+		}
+	}
 	registerVR := func() ([]step, error) {
+		if registered {
+			return []step{{what: "register the validator's keys and payee in VR", tx: regTx}}, nil
+		}
 		nonce, err := ch.vr.RegistrationNonce(ctx, owner)
 		if err != nil {
 			return nil, err
@@ -169,7 +173,12 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
 		}
 		return []step{{what: "register the validator's keys and payee in VR", tx: vrclient.Tx{To: ch.vr.Registry, Data: data}}}, nil
 	}
+	custodyTx, custodyReceipt, custodyCall, custodyRegistered := recoveredCall(s, custody, "StakeCustody", "register")
+	custodyRegistered = custodyRegistered && bytes.Equal(custodyCall.Args[0].Value.([]byte), root.Public()) && custodyCall.Args[2].Value == withdrawal
 	custodyRegister := func() ([]step, error) {
+		if custodyRegistered {
+			return []step{{what: "register the root key in custody (VR id = custody StakingID)", tx: custodyTx}}, nil
+		}
 		var nonce uint64
 		if err := ch.vr.CallPos(ctx, custody, vrclient.CustodyABI, "registerNonce", &nonce, owner); err != nil {
 			return nil, err
@@ -224,7 +233,6 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
 			if err != nil {
 				return nil, err
 			}
-			want := vrclient.Registration{RootNodeID: root.NodeID, RootKey: root.Public(), EvmNodeID: evmNode, EvmKey: evmPub, Payee: payee}
 			if err := refuseBondedMismatch(idn, id, want); err != nil {
 				return nil, err
 			}
@@ -232,8 +240,15 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
 		req := vrclient.DelegationRequest{Id: id, Generation: pos.Generation, RoleNonce: pos.RoleNonce, DelegationNonce: d.NextNonce, Expiry: math.MaxUint64,
 			Binding: vrclient.Delegation{RootNodeID: vrclient.NodeIDWord(root.NodeID), RootKey: root.Public(), EvmNodeID: vrclient.NodeIDWord(evmNode),
 				EvmKey: evmPub, OperatorPayee: payee}}
+		if tx, ok := recoveredDelegation(s, election, id, pos.Generation, req.Binding); ok {
+			if !sameDelegation(d.Binding, req.Binding) {
+				return nil, fmt.Errorf("%w: the journaled delegation of identity %d is not staged yet; re-run apply to check its effect", ErrValidator, id)
+			}
+			if err := s.Confirm(tx); err != nil {
+				return nil, err
+			}
+		}
 		if sameDelegation(d.Binding, req.Binding) {
-			// a retry after the final receipt was lost: the election already stages this binding; another admission would only burn a nonce
 			fmt.Fprintf(w, "identity %d's delegation is already staged as configured\n", id)
 			return nil, nil
 		}
@@ -305,6 +320,25 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
 			return err
 		}
 		fmt.Fprintf(w, "identity %d is registered in VR\n", id)
+		if pos.Owner == owner {
+			if custodyRegistered {
+				if cid, ok := vrclient.CustodyRegisteredID(custodyReceipt, custody); !ok || cid != id {
+					return fmt.Errorf("%w: journaled custody registration does not name identity %d", ErrValidator, id)
+				}
+				if err := s.Confirm(custodyTx); err != nil {
+					return err
+				}
+			}
+			if pos.OpenLots != 0 {
+				bonded, err := bondStep(id)
+				if err != nil {
+					return err
+				}
+				if err := s.Confirm(bonded[0].tx); err != nil {
+					return err
+				}
+			}
+		}
 		switch {
 		case pos.Owner == (common.Address{}):
 			stage = doCustodyRegister
@@ -404,14 +438,9 @@ func posKeys(v *loadedValidator, keys *validatorKeys) (root, evm vrclient.NodeKe
 
 // validatorExitPoS is the PoS voluntary exit: custody.requestRetirement(id). The identity is excluded at the next election, the
 // HolderRetirement follows its closure, then `validator claim`.
-func validatorExitPoS(cmd *cobra.Command, f *txFlags) error {
+func validatorExitPoS(cmd *cobra.Command, f *txFlags, v *loadedValidator, ch *validatorChain, s vrclient.Sender) error {
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()
-	v, _, ch, s, err := openTx(cmd, f)
-	if err != nil {
-		return err
-	}
-	defer ch.close()
 	custody, _, err := ch.posAddrs(ctx)
 	if err != nil {
 		return err
@@ -464,6 +493,12 @@ goes to the address that received it (the withdrawal address); this command clai
 			if !have {
 				return fmt.Errorf("%w: the operator account owns no VR identity", ErrValidator)
 			}
+			if tx, r, call, ok := recoveredCall(s, custody, "StakeCustody", "claim"); ok && call.Args[1].Value == s.From() {
+				if err := reportClaim(w, r, custody, s.From()); err != nil {
+					return err
+				}
+				return s.Confirm(tx)
+			}
 			var generation struct {
 				Owner               common.Address
 				Withdrawal          common.Address
@@ -484,8 +519,14 @@ goes to the address that received it (the withdrawal address); this command clai
 			}
 			var steps []step
 			maturing := generation.OpenLots != 0 && len(lots) > 0
+			matureTx, _, _, recoveredMaturity := recoveredCall(s, custody, "StakeCustody", "mature")
 			anchoredInDryRun := false
-			if maturing {
+			if recoveredMaturity {
+				// Receipt success confirms the original lots were matured. If the credit
+				// read still lags, keep the receipt so the next run can retry that check.
+				maturing = true
+				steps = []step{{what: fmt.Sprintf("confirm maturity for identity %d", id), tx: matureTx}}
+			} else if maturing {
 				// #1297/#1298: custody refuses mature while a closed term of the lots has no report anchors (TermAnchorPending). anchorTerm
 				// is permissionless (no keeper or relay): the exit sends it first for each closed term its own lots back, with the words of the
 				// term's Closure record. Each is previewed: one that is not anchorable yet (its successor epoch is not installed) or that
@@ -513,12 +554,7 @@ goes to the address that received it (the withdrawal address); this command clai
 				if maturing && i == 0 {
 					return claimStep(ctx, ch, custody, s)
 				}
-				amount, ok := vrclient.CustodyClaimedAmount(r, custody, s.From(), s.From())
-				if !ok {
-					return nil, fmt.Errorf("%w: claim transaction confirmed, but its receipt has no unique valid CreditClaimed event", ErrValidator)
-				}
-				fmt.Fprintf(w, "claimed %s base units to %s\n", amount, s.From().Hex())
-				return nil, nil
+				return nil, reportClaim(w, r, custody, s.From())
 			}
 			return runSteps(ctx, w, s, f.DryRun, steps, after)
 		},
@@ -531,6 +567,17 @@ goes to the address that received it (the withdrawal address); this command clai
 // reverts (not anchorable yet, or anchored meanwhile) is reported and skipped; a send that fails is accepted when the term turns out anchored
 // (a concurrent anchor). planned reports, for a dry run, whether any anchor was planned (mature cannot be simulated before it lands).
 func anchorTerms(ctx context.Context, w io.Writer, ch *validatorChain, s vrclient.Sender, custody common.Address, lots []*big.Int, dry bool) (planned bool, err error) {
+	if tx, _, call, ok := recoveredCall(s, custody, "StakeCustody", "anchorTerm"); ok {
+		anchored, err := ch.vr.TermAnchored(ctx, custody, call.Args[0].Value.([32]byte))
+		if err != nil {
+			return false, err
+		}
+		if anchored {
+			if err := s.Confirm(tx); err != nil {
+				return false, err
+			}
+		}
+	}
 	terms, _, err := ch.vr.PendingTerms(ctx, custody, lots)
 	if err != nil {
 		return false, err
@@ -564,8 +611,20 @@ func anchorTerms(ctx context.Context, w io.Writer, ch *validatorChain, s vrclien
 			return false, fmt.Errorf("%w: %s: %w", ErrValidator, what, err)
 		}
 		fmt.Fprintf(w, "  sent: %s, included in block %d (gas used %d)\n", h.Hex(), r.BlockNumber, r.GasUsed)
+		if err := s.Confirm(p.Tx); err != nil {
+			return false, err
+		}
 	}
 	return planned, nil
+}
+
+func reportClaim(w io.Writer, r *vrclient.Receipt, custody, owner common.Address) error {
+	amount, ok := vrclient.CustodyClaimedAmount(r, custody, owner, owner)
+	if !ok {
+		return fmt.Errorf("%w: claim transaction confirmed, but its receipt has no unique valid CreditClaimed event", ErrValidator)
+	}
+	fmt.Fprintf(w, "claimed %s base units to %s\n", amount, owner.Hex())
+	return nil
 }
 
 func claimStep(ctx context.Context, ch *validatorChain, custody common.Address, s vrclient.Sender) ([]step, error) {
@@ -836,16 +895,26 @@ func publishOwnPosProof(ctx context.Context, w io.Writer, v *loadedValidator, ke
 func submitMemberProof(ctx context.Context, w io.Writer, keys *validatorKeys, ch *validatorChain, sender vrclient.Sender,
 	election common.Address, result [32]byte, member vrclient.FrozenMember, dryRun bool) error {
 	tx := vrclient.Tx{To: election, Purpose: fmt.Sprintf("%s/%x/pos-proof/%d", election, result, member.Id)}
-	if sender.Reconciled(tx) {
-		return nil
-	}
 	recorded := func() (bool, error) {
 		var accepted [32]byte
 		err := ch.vr.CallPos(ctx, election, vrclient.PosPublishABI, "popHash", &accepted, result, member.Id)
 		return accepted != ([32]byte{}), err
 	}
-	if hasProof, err := recorded(); err != nil || hasProof {
+	if hasProof, err := recorded(); err != nil {
 		return err
+	} else if hasProof {
+		return sender.Confirm(tx)
+	}
+	verify := func(_ int, _ *vrclient.Receipt) ([]step, error) {
+		hasProof, err := recorded()
+		if err == nil && !hasProof {
+			err = fmt.Errorf("%w: the election has not recorded identity %d's possession proof", ErrValidator, member.Id)
+		}
+		return nil, err
+	}
+	proofStep := step{what: fmt.Sprintf("submit identity %d's possession proof for result %x", member.Id, result), tx: tx}
+	if sender.Journaled(tx) {
+		return runSteps(ctx, w, sender, dryRun, []step{proofStep}, verify)
 	}
 	if keys.EVMAuth == nil {
 		return fmt.Errorf("%w: publishing a member proof requires its configured signing authority", ErrValidator)
@@ -862,11 +931,11 @@ func submitMemberProof(ctx context.Context, w io.Writer, keys *validatorKeys, ch
 	if err != nil {
 		return err
 	}
-	tx.Data = data
-	err = runSteps(ctx, w, sender, dryRun, []step{{what: fmt.Sprintf("submit identity %d's possession proof for result %x", member.Id, result), tx: tx}}, nil)
+	proofStep.tx.Data = data
+	err = runSteps(ctx, w, sender, dryRun, []step{proofStep}, verify)
 	if err != nil {
 		if accepted, checkErr := recorded(); checkErr == nil && accepted {
-			return nil
+			return sender.Confirm(tx)
 		}
 	}
 	return err
@@ -927,6 +996,15 @@ func vrOutputState(s uint8) string {
 }
 
 // sameDelegation reports whether two delegation bindings are the same node words, keys and payee.
+func recoveredDelegation(s vrclient.Sender, election common.Address, id, generation uint64, want vrclient.Delegation) (vrclient.Tx, bool) {
+	tx, _, call, ok := recoveredCall(s, election, "ElectionPolicy", "admitDelegation")
+	if !ok {
+		return vrclient.Tx{}, false
+	}
+	req := abi.ConvertType(call.Args[0].Value, new(vrclient.DelegationRequest)).(*vrclient.DelegationRequest)
+	return tx, req.Id == id && req.Generation == generation && sameDelegation(req.Binding, want)
+}
+
 func sameDelegation(a, b vrclient.Delegation) bool {
 	return a.RootNodeID == b.RootNodeID && a.EvmNodeID == b.EvmNodeID && a.OperatorPayee == b.OperatorPayee &&
 		bytes.Equal(a.RootKey, b.RootKey) && bytes.Equal(a.EvmKey, b.EvmKey)
@@ -1021,7 +1099,7 @@ func publishReadyResult(ctx context.Context, w io.Writer, r posPublishRun) error
 	if view.Published {
 		// finalized in P85: done once VR holds the publication too (quietly: every member polls until the result activates)
 		if out, err := r.Chain.Output(ctx, r.Rid); err == nil && requireVRPublished(out) == nil {
-			return nil
+			return confirmPublishedResult(r)
 		}
 	}
 	if due, err := awaitFinalizerTurn(ctx, w, r.Order, r.Rid, r.Members); err != nil || !due {
@@ -1034,16 +1112,45 @@ func publishReadyResult(ctx context.Context, w io.Writer, r posPublishRun) error
 	err = runPosPublish(ctx, w, r)
 	if err != nil {
 		if out, readErr := r.Chain.Output(ctx, r.Rid); readErr == nil && requireVRPublished(out) == nil {
-			return nil
+			return confirmPublishedResult(r)
 		}
 	}
 	return err
 }
 
+func posPublishSteps(r posPublishRun) ([]step, error) {
+	fin, err := vrclient.PosCalldata(vrclient.PosPublishABI, "finalizeCandidate", r.Rid)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := vrclient.PosCalldata(vrclient.PosPublishABI, "publish", r.Rid)
+	if err != nil {
+		return nil, err
+	}
+	return []step{
+		{what: "submit every frozen member's possession proof", tx: vrclient.Tx{To: r.Election, Purpose: fmt.Sprintf("%s/%x/pos-proof-batch", r.Election, r.Rid)}},
+		{what: "finalize the candidate (publish it in P85)", tx: vrclient.Tx{To: r.Election, Data: fin}},
+		{what: "publish the result in VR", tx: vrclient.Tx{To: r.Registry, Data: pub}},
+	}, nil
+}
+
+func confirmPublishedResult(r posPublishRun) error {
+	steps, err := posPublishSteps(r)
+	if err != nil {
+		return err
+	}
+	for _, step := range steps {
+		if err := r.Sender.Confirm(step.tx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // runPosPublish plans from the chain's state, sends the unfinished steps and, after each mined transaction, reads the state again and requires
 // its intended effect: a successful receipt is not enough (VR.publish returns a status without reverting when the result was invalidated).
 func runPosPublish(ctx context.Context, w io.Writer, r posPublishRun) error {
-	if err := r.Sender.Resume(ctx); err != nil {
+	if err := r.Sender.Reconcile(ctx); err != nil {
 		return err
 	}
 	pubRec, err := r.Chain.Publication(ctx, r.Rid)
@@ -1058,32 +1165,21 @@ func runPosPublish(ctx context.Context, w io.Writer, r posPublishRun) error {
 	if err != nil {
 		return err
 	}
-	batch := vrclient.Tx{To: r.Election, Purpose: fmt.Sprintf("%s/%x/pos-proof-batch", r.Election, r.Rid)}
-	var pops []vrclient.PoPInput
-	if plan[0] && !r.Sender.Reconciled(batch) { // holders are read only when proofs must still be submitted
-		if pops, err = r.Pops(ctx); err != nil {
+	all, err := posPublishSteps(r)
+	if err != nil {
+		return err
+	}
+	if plan[0] && !r.Sender.Journaled(all[0].tx) { // holders are read only when proofs must still be submitted
+		pops, err := r.Pops(ctx)
+		if err != nil {
+			return err
+		}
+		all[0].tx.Data, err = vrclient.PosCalldata(vrclient.PosPublishABI, "submitAssignmentPoPs", r.Rid, pops)
+		if err != nil {
 			return err
 		}
 	}
-	sub, err := vrclient.PosCalldata(vrclient.PosPublishABI, "submitAssignmentPoPs", r.Rid, pops)
-	if err != nil {
-		return err
-	}
-	batch.Data = sub
-	fin, err := vrclient.PosCalldata(vrclient.PosPublishABI, "finalizeCandidate", r.Rid)
-	if err != nil {
-		return err
-	}
-	pub, err := vrclient.PosCalldata(vrclient.PosPublishABI, "publish", r.Rid)
-	if err != nil {
-		return err
-	}
 	fmt.Fprintf(w, "result %x with %d members\n", r.Rid, len(r.Members))
-	all := []step{
-		{what: "submit every frozen member's possession proof", tx: batch},
-		{what: "finalize the candidate (publish it in P85)", tx: vrclient.Tx{To: r.Election, Data: fin}},
-		{what: "publish the result in VR", tx: vrclient.Tx{To: r.Registry, Data: pub}},
-	}
 	var steps []step
 	var kinds []int
 	for i, st := range all {
@@ -1091,6 +1187,9 @@ func runPosPublish(ctx context.Context, w io.Writer, r posPublishRun) error {
 			steps = append(steps, st)
 			kinds = append(kinds, i)
 		} else {
+			if err := r.Sender.Confirm(st.tx); err != nil {
+				return err
+			}
 			fmt.Fprintf(w, "already done: %s\n", st.what)
 		}
 	}

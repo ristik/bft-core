@@ -272,10 +272,22 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 	if plan, err = planPosKeyChange(latest, operator, r.want, r.evmOnly); err != nil {
 		return err
 	}
+	proposalTx, recoveredProposal := recoveredBindingProposal(r.sender, r.ch.vr.Registry, r.id, r.want)
+	delegateTx, recoveredAdmit := recoveredDelegation(r.sender, r.election, r.id, latest.Position.Generation, delegationOf(r.want))
 	if !plan.Stage {
+		if recoveredProposal {
+			if err := r.sender.Confirm(proposalTx); err != nil {
+				return err
+			}
+		}
 		fmt.Fprintf(w, "already done: VR's binding of identity %d is the new words\n", r.id)
 	}
 	if !plan.Admit {
+		if recoveredAdmit {
+			if err := r.sender.Confirm(delegateTx); err != nil {
+				return err
+			}
+		}
 		fmt.Fprintf(w, "already done: identity %d's delegation at generation %d is the new words\n", r.id, latest.Position.Generation)
 	}
 	if !plan.Admit && !plan.Stage {
@@ -311,6 +323,9 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 			}
 			return nil, err
 		}
+		if recoveredAdmit && now.Position.Generation == latest.Position.Generation {
+			return []step{{what: fmt.Sprintf("confirm the delegation of identity %d", r.id), tx: delegateTx}}, nil
+		}
 		if r.pin != nil && !r.dry {
 			p := *r.pin
 			p.IDs = []uint64{r.id}
@@ -340,11 +355,15 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 	var steps []step
 	switch {
 	case plan.Stage:
-		s, err := r.stageStep(ctx)
-		if err != nil {
-			return err
+		if recoveredProposal {
+			steps = append(steps, step{what: fmt.Sprintf("confirm the binding proposal for identity %d", r.id), tx: proposalTx})
+		} else {
+			s, err := r.stageStep(ctx)
+			if err != nil {
+				return err
+			}
+			steps = append(steps, s)
 		}
-		steps = append(steps, s)
 		if plan.Admit && r.dry {
 			defer fmt.Fprintf(w, "then: admit identity %d's delegation to the new EVM key at custody's current generation, after VR's binding confirms "+
 				"(the new key's authority signs its possession only once it verifies that binding): not simulated\n", r.id)

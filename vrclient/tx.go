@@ -3,6 +3,7 @@ package vrclient
 import (
 	"context"
 	"crypto/ecdsa"
+	"errors"
 	"fmt"
 	"math/big"
 	"strings"
@@ -36,8 +37,9 @@ type Plan struct {
 	BaseFee *big.Int
 	// SimErr is why the simulation refused the transaction (a revert, decoded where VR or the module knows the error). A plan with a
 	// SimErr is never sent.
-	SimErr error
-	mined  *minedTx
+	SimErr  error
+	mined   *minedTx
+	pending bool
 }
 
 // Sender signs and sends owner transactions with the operator's EVM key.
@@ -49,7 +51,7 @@ type Sender struct {
 	Wait time.Duration
 	// Poll is the receipt poll interval (default 500 ms).
 	Poll time.Duration
-	// ReplacementFeeCap permits one same-nonce replacement up to this many wei per gas. Zero only waits for an accepted send.
+	// ReplacementFeeCap permits a replacement during explicit recovery up to this many wei per gas. Zero resends the same bytes.
 	ReplacementFeeCap uint64
 	journal           *txJournal
 }
@@ -63,10 +65,17 @@ const transientEstimate = "bound execution input rejected the block"
 // Plan decodes, simulates (eth_estimateGas) and prices tx. The returned error is a transport failure; a refusal is Plan.SimErr.
 func (s Sender) Plan(ctx context.Context, tx Tx) (Plan, error) {
 	p := Plan{From: s.From(), Tx: tx, Tip: big.NewInt(1_000_000_000)}
-	if err := s.Resume(ctx); err != nil {
+	if err := s.Reconcile(ctx); err != nil {
 		return p, err
 	}
 	if p.mined = s.reconciled(tx); p.mined != nil {
+		return p, nil
+	}
+	if err := s.checkOperation(tx); err != nil {
+		return p, err
+	}
+	if s.Journaled(tx) {
+		p.pending = true
 		return p, nil
 	}
 	call, err := DecodeCall(tx.Data)
@@ -121,7 +130,10 @@ func (p Plan) MaxCost() *big.Int {
 func (p Plan) String() string {
 	var b strings.Builder
 	if p.mined != nil {
-		return fmt.Sprintf("  transaction %s already mined in block %d\n", p.mined.hash, p.mined.receipt.BlockNumber)
+		return fmt.Sprintf("  transaction %s already mined in block %d\n", p.mined.Hash, p.mined.Receipt.BlockNumber)
+	}
+	if p.pending {
+		return "  waiting for the journaled transaction\n"
 	}
 	fmt.Fprintf(&b, "  from: %s\n  to:   %s\n  call: %s\n", p.From.Hex(), p.Tx.To.Hex(), strings.ReplaceAll(p.Call.String(), "\n", "\n  "))
 	if p.SimErr != nil {
@@ -149,11 +161,24 @@ type Receipt struct {
 
 // Send signs and sends a simulated plan as an EIP-1559 transaction and waits for its receipt; it fails unless the transaction succeeded.
 func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, error) {
-	if err := s.Resume(ctx); err != nil {
+	if err := s.Reconcile(ctx); err != nil {
 		return ethcommon.Hash{}, nil, err
 	}
 	if mined := s.reconciled(p.Tx); mined != nil {
-		return mined.hash, mined.receipt, nil
+		return mined.Hash, mined.Receipt, nil
+	}
+	if err := s.checkOperation(p.Tx); err != nil {
+		return ethcommon.Hash{}, nil, err
+	}
+	if s.Journaled(p.Tx) {
+		txs, err := s.decodeAttempts(s.journal.pending)
+		if err != nil {
+			return ethcommon.Hash{}, nil, err
+		}
+		return s.waitJournaled(ctx, txs)
+	}
+	if p.pending || p.mined != nil {
+		return ethcommon.Hash{}, nil, errors.New("the journal changed after planning the transaction")
 	}
 	if p.SimErr != nil {
 		return ethcommon.Hash{}, nil, fmt.Errorf("not sent: the simulation refused it: %w", p.SimErr)
@@ -179,7 +204,7 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 		if err := s.journal.save(entry); err != nil {
 			return tx.Hash(), nil, err
 		}
-		return s.finish(ctx, false)
+		return s.sendJournaled(ctx, []*types.Transaction{tx})
 	}
 	if err := s.broadcast(ctx, raw); err != nil {
 		return tx.Hash(), nil, err

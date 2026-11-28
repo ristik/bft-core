@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
@@ -104,9 +105,8 @@ func (ch *validatorChain) domain() vrclient.Domain {
 // txFlags are the state-changing commands' flags.
 type txFlags struct {
 	validatorFlags
-	DryRun            bool
-	Wait              time.Duration
-	ReplacementFeeCap uint64
+	DryRun bool
+	Wait   time.Duration
 	// RetiredRootKeys is the release's published list of earlier root histories' root key hashes (#1297): a configured root key on it is refused.
 	// enrollsRootKey (apply, rotate) reads the release's shipped list by default (release/retired-root-keys.json under the validator home) when
 	// RetiredRootKeys is empty; NoRetiredRootKeys opts out of that default.
@@ -119,7 +119,6 @@ func (f *txFlags) add(cmd *cobra.Command) {
 	f.validatorFlags.add(cmd)
 	cmd.Flags().BoolVar(&f.DryRun, "dry-run", false, "build, decode and simulate the transactions, send nothing")
 	cmd.Flags().DurationVar(&f.Wait, "wait", 2*time.Minute, "how long to wait for each receipt")
-	cmd.Flags().Uint64Var(&f.ReplacementFeeCap, "replacement-fee-cap", 0, "maximum wei per gas for one same-nonce replacement of an outstanding transaction (0 keeps waiting for the original)")
 	cmd.Flags().StringVar(&f.RetiredRootKeys, "retired-root-keys", "", "the release's published retired-root-keys.json: refuse a root signing key of an earlier root history (a root key signs one root history only, #1297); apply and rotate default to "+releaseRetiredRootKeys+" under the validator home when it exists")
 	cmd.Flags().BoolVar(&f.NoRetiredRootKeys, "no-retired-root-keys", false, "apply and rotate: do not read the release's shipped retired-root-keys list (an explicit --retired-root-keys is still checked)")
 }
@@ -175,6 +174,9 @@ func runStepsAs(ctx context.Context, base error, w io.Writer, s vrclient.Sender,
 			}
 			steps = append(steps[:i+1], more...)
 		}
+		if err := s.Confirm(st.tx); err != nil {
+			return fmt.Errorf("%w: %s: confirming the journaled effect: %w", base, st.what, err)
+		}
 	}
 	if dry {
 		fmt.Fprintln(w, "dry run: nothing sent")
@@ -210,7 +212,7 @@ func openTx(cmd *cobra.Command, f *txFlags) (*loadedValidator, *validatorKeys, *
 	if err != nil {
 		return nil, nil, nil, vrclient.Sender{}, err
 	}
-	s := vrclient.Sender{RPC: ch.rpc, Key: keys.Operator, ChainID: ch.chainID, Wait: f.Wait, ReplacementFeeCap: f.ReplacementFeeCap}
+	s := vrclient.Sender{RPC: ch.rpc, Key: keys.Operator, ChainID: ch.chainID, Wait: f.Wait}
 	if !f.DryRun {
 		dataDir := v.abs(v.cfg.DataDir)
 		if dataDir == "" {
@@ -219,7 +221,7 @@ func openTx(cmd *cobra.Command, f *txFlags) (*loadedValidator, *validatorKeys, *
 		s, err = s.WithJournal(filepath.Join(dataDir, "vr-transactions", fmt.Sprintf("%x", ch.cfg.Network)))
 		if err == nil {
 			ch.closeTx = s.CloseJournal
-			err = s.Resume(cmd.Context())
+			err = s.Reconcile(cmd.Context())
 		}
 		if err != nil {
 			ch.close()
@@ -287,6 +289,46 @@ func registration(v *loadedValidator, keys *validatorKeys, nonce uint64) (vrclie
 	return r, root, evm, err
 }
 
+// recoveredRegistration matches the original registration's binding before using its receipt.
+func recoveredRegistration(s vrclient.Sender, registry common.Address, want vrclient.Registration) (vrclient.Tx, *vrclient.Receipt, bool) {
+	tx, receipt, call, ok := recoveredCall(s, registry, "ValidatorRegistry", "register")
+	if !ok {
+		return vrclient.Tx{}, nil, false
+	}
+	return tx, receipt, matchesRegistration(call.Args[0].Value, want)
+}
+
+func recoveredBindingProposal(s vrclient.Sender, registry common.Address, id uint64, want vrclient.Registration) (vrclient.Tx, bool) {
+	tx, _, call, ok := recoveredCall(s, registry, "ValidatorRegistry", "proposeBinding")
+	return tx, ok && call.Args[0].Value == id && matchesRegistration(call.Args[1].Value, want)
+}
+
+func matchesRegistration(arg any, want vrclient.Registration) bool {
+	got := abi.ConvertType(arg, new(vrclient.Registration)).(*vrclient.Registration)
+	binding := vrclient.Binding{RootNodeID: got.RootNodeID, RootKey: got.RootKey, EvmNodeID: got.EvmNodeID, EvmKey: got.EvmKey, Payee: got.Payee}
+	return vrclient.BindingMatches(binding, want)
+}
+
+func recoveredCall(s vrclient.Sender, to common.Address, contract, method string) (vrclient.Tx, *vrclient.Receipt, vrclient.Call, bool) {
+	tx, receipt, ok := s.ReconciledCall(to)
+	if !ok {
+		return vrclient.Tx{}, nil, vrclient.Call{}, false
+	}
+	call, err := vrclient.DecodeCall(tx.Data)
+	return tx, receipt, call, err == nil && call.Contract == contract && call.Method == method
+}
+
+func rememberRegistration(v *loadedValidator, s vrclient.Sender, tx vrclient.Tx, receipt *vrclient.Receipt, id uint64) error {
+	registered, ok := vrclient.RegisteredID(receipt, tx.To)
+	if !ok || registered != id {
+		return fmt.Errorf("%w: journaled register receipt does not name identity %d", ErrValidator, id)
+	}
+	if err := v.rememberID(id); err != nil {
+		return err
+	}
+	return s.Confirm(tx)
+}
+
 // ---- apply ---------------------------------------------------------------------------------------------------------------------------
 
 func validatorApplyCmd(base *baseFlags) *cobra.Command {
@@ -313,11 +355,10 @@ func validatorApply(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
 	if err != nil {
 		return err
 	}
-	if ch.isPoS() { // the PoS adapter: register, bond and admit the delegation (design 3.5.6)
-		ch.close()
-		return validatorApplyPoS(cmd, f, pf)
-	}
 	defer ch.close()
+	if ch.isPoS() { // the PoS adapter: register, bond and admit the delegation (design 3.5.6)
+		return validatorApplyPoS(cmd, f, pf, v, keys, ch, s)
+	}
 	module, err := ch.poa()
 	if err != nil {
 		return err
@@ -328,31 +369,40 @@ func validatorApply(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
 		return err
 	}
 	var steps []step
+	want, _, _, err := registration(v, keys, 0)
+	if err != nil {
+		return err
+	}
+	recovered, receipt, haveReceipt := recoveredRegistration(s, ch.vr.Registry, want)
 	if have {
 		idn, err := ch.vr.Identity(ctx, id)
 		if err != nil {
 			return err
 		}
-		r, _, _, err := registration(v, keys, 0)
-		if err != nil {
-			return err
-		}
-		if !vrclient.BindingMatches(idn.Current, r) && !(idn.StagedRef != [32]byte{} && vrclient.BindingMatches(idn.Staged, r)) {
+		if !vrclient.BindingMatches(idn.Current, want) && !(idn.StagedRef != [32]byte{} && vrclient.BindingMatches(idn.Staged, want)) {
 			return fmt.Errorf("%w: identity %d is registered with other keys or another payee; use `ubft validator rotate` to change them", ErrValidator, id)
 		}
 		state, _, err := ch.vr.PoaStatus(ctx, module, id)
 		if err != nil {
 			return err
 		}
-		if state != vrclient.PoaNone && state != vrclient.PoaExited {
-			return fmt.Errorf("%w: identity %d is %s; apply needs None or Exited", ErrValidator, id, vrclient.PoaState(state))
+		if haveReceipt {
+			if err := rememberRegistration(v, s, recovered, receipt, id); err != nil {
+				return err
+			}
 		}
-		fmt.Fprintf(w, "identity %d is already registered with these keys: applying only\n", id)
 		data, err := vrclient.PoaCalldata(vrclient.MethodSubmitApplication, id)
 		if err != nil {
 			return err
 		}
-		steps = append(steps, step{what: fmt.Sprintf("apply identity %d to the PoA committee", id), tx: vrclient.Tx{To: module, Data: data}})
+		tx := vrclient.Tx{To: module, Data: data}
+		if state != vrclient.PoaNone && state != vrclient.PoaExited && !s.Reconciled(tx) {
+			return fmt.Errorf("%w: identity %d is %s; apply needs None or Exited", ErrValidator, id, vrclient.PoaState(state))
+		}
+		fmt.Fprintf(w, "identity %d is already registered with these keys: applying only\n", id)
+		steps = append(steps, step{what: fmt.Sprintf("apply identity %d to the PoA committee", id), tx: tx})
+	} else if haveReceipt {
+		steps = []step{{what: "register the validator's keys and payee in VR", tx: recovered}}
 	} else {
 		nonce, err := ch.vr.RegistrationNonce(ctx, owner)
 		if err != nil {
@@ -434,11 +484,10 @@ func ownerAction(cmd *cobra.Command, f *txFlags, choose func(id uint64, state ui
 	if err != nil {
 		return err
 	}
-	if ch.isPoS() && cmd.Name() == "exit" {
-		ch.close()
-		return validatorExitPoS(cmd, f)
-	}
 	defer ch.close()
+	if ch.isPoS() && cmd.Name() == "exit" {
+		return validatorExitPoS(cmd, f, v, ch, s)
+	}
 	module, err := ch.poa()
 	if err != nil {
 		return err
@@ -455,6 +504,20 @@ func ownerAction(cmd *cobra.Command, f *txFlags, choose func(id uint64, state ui
 		return err
 	}
 	fmt.Fprintf(w, "identity %d is %s (since progress %d)\n", id, vrclient.PoaState(state), since)
+	methods := []string{vrclient.MethodRejoin}
+	if cmd.Name() == "exit" {
+		methods = []string{vrclient.MethodRequestExit, vrclient.MethodWithdrawApplication}
+	}
+	for _, method := range methods {
+		data, err := vrclient.PoaCalldata(method, id)
+		if err != nil {
+			return err
+		}
+		tx := vrclient.Tx{To: module, Data: data}
+		if s.Reconciled(tx) {
+			return runSteps(ctx, w, s, f.DryRun, []step{{what: fmt.Sprintf("confirm %s for identity %d", method, id), tx: tx}}, nil)
+		}
+	}
 	method, what, err := choose(id, state)
 	if err != nil {
 		return err
@@ -638,6 +701,15 @@ func validatorRotate(cmd *cobra.Command, f *rotateFlags) error {
 	r, root, evm, err := registration(&nv, &next, idn.BindingNonce)
 	if err != nil {
 		return err
+	}
+	if tx, ok := recoveredBindingProposal(s, ch.vr.Registry, id, r); ok {
+		verify := func(_ int, _ *vrclient.Receipt) ([]step, error) {
+			if !vrclient.BindingMatches(idn.Current, r) && !(idn.StagedRef != [32]byte{} && vrclient.BindingMatches(idn.Staged, r)) {
+				return nil, fmt.Errorf("%w: the journaled binding proposal for identity %d is not visible yet; re-run rotate to check its effect", ErrValidator, id)
+			}
+			return nil, nil
+		}
+		return runSteps(ctx, w, s, f.DryRun, []step{{what: fmt.Sprintf("confirm the binding proposal for identity %d", id), tx: tx}}, verify)
 	}
 	if vrclient.BindingMatches(idn.Current, r) {
 		return fmt.Errorf("%w: the proposed binding is identity %d's current one", ErrValidator, id)

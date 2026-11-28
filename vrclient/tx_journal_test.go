@@ -1,9 +1,12 @@
 package vrclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math/big"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,24 +18,35 @@ import (
 )
 
 type retryRPC struct {
-	t             *testing.T
-	sent          []*types.Transaction
-	nonceReads    int
-	planningReads int
-	receipt       func(ethcommon.Hash) *Receipt
-	sendErr       error
+	t              *testing.T
+	sent           []*types.Transaction
+	nonceReads     int
+	finalizedNonce uint64
+	finalizedReads int
+	raw            [][]byte
+	planningReads  int
+	receipt        func(ethcommon.Hash) *Receipt
+	sendErr        error
 }
 
 func (s *retryRPC) CallContext(_ context.Context, result any, method string, args ...any) error {
 	switch method {
 	case "eth_getTransactionCount":
-		// The pool moved its pending nonce as soon as it got the original.
-		*result.(*hexutil.Uint64) = hexutil.Uint64(7 + len(s.sent))
-		s.nonceReads++
+		switch args[1] {
+		case "finalized":
+			s.finalizedReads++
+			*result.(*hexutil.Uint64) = hexutil.Uint64(s.finalizedNonce)
+		case "pending":
+			s.nonceReads++
+			*result.(*hexutil.Uint64) = hexutil.Uint64(max(s.finalizedNonce, uint64(7+len(s.sent))))
+		default:
+			s.t.Fatalf("unexpected nonce lookup %v", args)
+		}
 	case "eth_sendRawTransaction":
 		tx := new(types.Transaction)
 		require.NoError(s.t, tx.UnmarshalBinary(args[0].(hexutil.Bytes)))
 		s.sent = append(s.sent, tx)
+		s.raw = append(s.raw, bytes.Clone(args[0].(hexutil.Bytes)))
 		return s.sendErr
 	case "eth_getTransactionReceipt":
 		if s.receipt != nil {
@@ -75,8 +89,10 @@ func TestReceiptTimeoutWaitsAcrossInvocations(t *testing.T) {
 	retry, err := s.WithJournal(dir)
 	require.NoError(t, err)
 	t.Cleanup(retry.CloseJournal)
-	require.ErrorContains(t, retry.Resume(ctx), "was not mined")
-	require.Len(t, rpc.sent, 1, "the accepted transaction is only polled")
+	require.NoError(t, retry.Reconcile(ctx))
+	_, _, err = retry.Send(ctx, p)
+	require.ErrorContains(t, err, "was not mined")
+	require.Len(t, rpc.sent, 1, "ordinary commands only poll the journaled transaction")
 
 	checks := 0
 	rpc.receipt = func(h ethcommon.Hash) *Receipt {
@@ -85,7 +101,7 @@ func TestReceiptTimeoutWaitsAcrossInvocations(t *testing.T) {
 		if checks < 2 {
 			return nil
 		}
-		return &Receipt{Status: 1, BlockNumber: 75}
+		return &Receipt{Status: 1, BlockNumber: 75, Logs: []Log{{Address: ethcommon.Address{4}, Data: hexutil.Bytes{1, 2}}}}
 	}
 	hash, receipt, err := retry.Send(ctx, p)
 	require.NoError(t, err)
@@ -93,6 +109,28 @@ func TestReceiptTimeoutWaitsAcrossInvocations(t *testing.T) {
 	require.EqualValues(t, 75, receipt.BlockNumber)
 	require.Len(t, rpc.sent, 1)
 	require.Equal(t, 1, rpc.nonceReads)
+	retry.CloseJournal()
+
+	// The second run exited before confirming the effect. Even if the endpoint can
+	// no longer serve the receipt, the third run recovers it from disk, including logs.
+	rpc.receipt = func(ethcommon.Hash) *Receipt { t.Fatal("receipt was already journaled"); return nil }
+	third, err := s.WithJournal(dir)
+	require.NoError(t, err)
+	defer third.CloseJournal()
+	plan, err := third.Plan(ctx, p.Tx)
+	require.NoError(t, err)
+	h, r, err := third.Send(ctx, plan)
+	require.NoError(t, err)
+	require.Equal(t, original, h)
+	require.Equal(t, receipt, r)
+	require.Equal(t, []Log{{Address: ethcommon.Address{4}, Data: hexutil.Bytes{1, 2}}}, r.Logs)
+	require.Len(t, rpc.sent, 1, "must never send at nonce 8")
+	require.Equal(t, uint64(7), rpc.sent[0].Nonce())
+	require.Equal(t, 1, rpc.nonceReads)
+	require.NoError(t, third.Confirm(p.Tx))
+	view, err := third.JournalStatus()
+	require.NoError(t, err)
+	require.Contains(t, view, "no outstanding transaction")
 }
 
 func TestReceiptTimeoutReplacementKeepsNonceAndHonorsCap(t *testing.T) {
@@ -110,13 +148,15 @@ func TestReceiptTimeoutReplacementKeepsNonceAndHonorsCap(t *testing.T) {
 	retry, err := s.WithJournal(dir)
 	require.NoError(t, err)
 	t.Cleanup(retry.CloseJournal)
-	require.ErrorContains(t, retry.Resume(ctx), "was not mined")
-	require.Len(t, rpc.sent, 1)
+	_, err = retry.ResolveJournal(ctx)
+	require.ErrorContains(t, err, "was not mined")
+	require.Len(t, rpc.sent, 2)
+	require.Equal(t, rpc.raw[0], rpc.raw[1], "the cap at 17 can't authorize new bytes")
 	retry.CloseJournal()
 
 	s.ReplacementFeeCap = 18
 	rpc.receipt = func(hash ethcommon.Hash) *Receipt {
-		if len(rpc.sent) == 2 && hash == rpc.sent[1].Hash() {
+		if len(rpc.sent) == 3 && hash == rpc.sent[2].Hash() {
 			return &Receipt{Status: 1, BlockNumber: 75}
 		}
 		return nil
@@ -124,11 +164,11 @@ func TestReceiptTimeoutReplacementKeepsNonceAndHonorsCap(t *testing.T) {
 	retry, err = s.WithJournal(dir)
 	require.NoError(t, err)
 	t.Cleanup(retry.CloseJournal)
-	hash, _, err := retry.Send(ctx, p)
+	view, err := retry.ResolveJournal(ctx)
 	require.NoError(t, err)
-	require.Len(t, rpc.sent, 2)
-	old, replacement := rpc.sent[0], rpc.sent[1]
-	require.Equal(t, replacement.Hash(), hash)
+	require.Len(t, rpc.sent, 3)
+	old, replacement := rpc.sent[0], rpc.sent[2]
+	require.Contains(t, view, replacement.Hash().Hex()+" mined")
 	require.NotEqual(t, old.Hash(), replacement.Hash())
 	require.Equal(t, old.Nonce(), replacement.Nonce())
 	require.Equal(t, old.To(), replacement.To())
@@ -164,6 +204,9 @@ func TestMinedOriginalWinsBeforeReplacementOrReplanning(t *testing.T) {
 	retry, err := s.WithJournal(dir)
 	require.NoError(t, err)
 	t.Cleanup(retry.CloseJournal)
+	view, err := retry.ResolveJournal(ctx)
+	require.NoError(t, err)
+	require.Contains(t, view, original.Hex()+" mined")
 	plan, err := retry.Plan(ctx, p.Tx)
 	require.NoError(t, err)
 	require.Contains(t, plan.String(), "already mined")
@@ -198,8 +241,164 @@ func TestAmbiguousSendReusesSignedBytes(t *testing.T) {
 	retry, err := s.WithJournal(dir)
 	require.NoError(t, err)
 	t.Cleanup(retry.CloseJournal)
-	require.NoError(t, retry.Resume(ctx))
+	_, err = retry.ResolveJournal(ctx)
+	require.NoError(t, err)
 	require.Len(t, rpc.sent, 2)
 	require.Equal(t, original, rpc.sent[1].Hash())
 	require.Equal(t, 1, rpc.nonceReads)
+}
+
+func TestResolveRebroadcastsEvictedAcceptedBytes(t *testing.T) {
+	ctx := context.Background()
+	s, p, rpc := retrySender(t)
+	dir := t.TempDir()
+	first, err := s.WithJournal(dir)
+	require.NoError(t, err)
+	defer first.CloseJournal()
+	h, _, err := first.Send(ctx, p)
+	require.ErrorContains(t, err, "was not mined")
+	first.CloseJournal()
+
+	retry, err := s.WithJournal(dir)
+	require.NoError(t, err)
+	defer retry.CloseJournal()
+	view, err := retry.JournalStatus()
+	require.NoError(t, err)
+	require.Contains(t, view, "nonce 7")
+	require.Contains(t, view, "broadcast acknowledged: true")
+	rpc.receipt = func(hash ethcommon.Hash) *Receipt {
+		if len(rpc.sent) == 2 && hash == h {
+			return &Receipt{Status: 1, BlockNumber: 75}
+		}
+		return nil
+	}
+	view, err = retry.ResolveJournal(ctx)
+	require.NoError(t, err)
+	require.Contains(t, view, h.Hex()+" mined")
+	require.Len(t, rpc.sent, 2)
+	require.Equal(t, rpc.raw[0], rpc.raw[1])
+	require.ErrorContains(t, retry.ConfirmJournalEffect(ethcommon.Hash{99}), "no successful receipt")
+	require.True(t, retry.Reconciled(p.Tx))
+	require.NoError(t, retry.ConfirmJournalEffect(h))
+	require.False(t, retry.Reconciled(p.Tx))
+}
+
+func TestResolveCanReplaceAgainAfterRejectionOrEviction(t *testing.T) {
+	for _, rejected := range []bool{true, false} {
+		name := "evicted"
+		if rejected {
+			name = "rejected"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s, p, rpc := retrySender(t)
+			dir := t.TempDir()
+			first, err := s.WithJournal(dir)
+			require.NoError(t, err)
+			defer first.CloseJournal()
+			_, _, err = first.Send(ctx, p)
+			require.ErrorContains(t, err, "was not mined")
+			first.CloseJournal()
+
+			s.ReplacementFeeCap = 18
+			second, err := s.WithJournal(dir)
+			require.NoError(t, err)
+			defer second.CloseJournal()
+			if rejected {
+				rpc.sendErr = errors.New("replacement transaction underpriced")
+			}
+			_, err = second.ResolveJournal(ctx)
+			if rejected {
+				require.ErrorIs(t, err, rpc.sendErr)
+			} else {
+				require.ErrorContains(t, err, "was not mined")
+			}
+			second.CloseJournal()
+
+			s.ReplacementFeeCap, rpc.sendErr = 21, nil
+			third, err := s.WithJournal(dir)
+			require.NoError(t, err)
+			defer third.CloseJournal()
+			rpc.receipt = func(hash ethcommon.Hash) *Receipt {
+				if len(rpc.sent) == 3 && hash == rpc.sent[2].Hash() {
+					return &Receipt{Status: 1, BlockNumber: 75}
+				}
+				return nil
+			}
+			_, err = third.ResolveJournal(ctx)
+			require.NoError(t, err)
+			require.Len(t, rpc.sent, 3)
+			for _, tx := range rpc.sent {
+				require.Equal(t, uint64(7), tx.Nonce())
+				require.Equal(t, p.Tx.Data, tx.Data())
+			}
+			require.Equal(t, big.NewInt(18), rpc.sent[1].GasFeeCap())
+			require.Equal(t, big.NewInt(21), rpc.sent[2].GasFeeCap())
+			require.Equal(t, big.NewInt(11), rpc.sent[2].GasTipCap())
+		})
+	}
+}
+
+func TestResolveArchivesOnlyAfterFinalizedNonceConsumption(t *testing.T) {
+	ctx := context.Background()
+	s, p, rpc := retrySender(t)
+	dir := t.TempDir()
+	first, err := s.WithJournal(dir)
+	require.NoError(t, err)
+	defer first.CloseJournal()
+	_, _, err = first.Send(ctx, p)
+	require.ErrorContains(t, err, "was not mined")
+	rpc.finalizedNonce = 7 // pending already reports 8, which is no proof of consumption
+	_, err = first.ResolveJournal(ctx)
+	require.ErrorContains(t, err, "was not mined")
+	require.Len(t, rpc.sent, 2)
+	require.Equal(t, rpc.raw[0], rpc.raw[1])
+	rpc.finalizedNonce = 8
+	view, err := first.ResolveJournal(ctx)
+	require.NoError(t, err)
+	require.Contains(t, view, "finalized nonce 8 consumed journal nonce 7")
+	require.Contains(t, view, "outcome unknown")
+	require.FileExists(t, first.journal.consumedPath(txPurpose(p.Tx)))
+	require.NoFileExists(t, first.journal.path)
+	require.Len(t, rpc.sent, 2, "finalized consumption does not broadcast")
+	require.Equal(t, 1, rpc.nonceReads)
+	require.Equal(t, 2, rpc.finalizedReads)
+	first.CloseJournal()
+
+	retry, err := s.WithJournal(dir)
+	require.NoError(t, err)
+	defer retry.CloseJournal()
+	_, _, err = retry.Send(ctx, p)
+	require.ErrorContains(t, err, "consumed without a tracked receipt")
+	unrelated := p
+	unrelated.Tx.Purpose = "different operation"
+	rpc.receipt = func(ethcommon.Hash) *Receipt { return &Receipt{Status: 1, BlockNumber: 90} }
+	_, _, err = retry.Send(ctx, unrelated)
+	require.NoError(t, err)
+	require.Len(t, rpc.sent, 3)
+	require.Greater(t, rpc.sent[2].Nonce(), uint64(7))
+}
+
+func TestJournalDirectoryParentsAreSyncedOnFirstUse(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "data")
+	transactions := filepath.Join(data, "vr-transactions")
+	network := filepath.Join(transactions, "network")
+	var synced []string
+	require.NoError(t, makeJournalDir(network, func(path string) error {
+		synced = append(synced, path)
+		_, err := os.Stat(path)
+		return err
+	}))
+	require.Equal(t, []string{root, data, transactions}, synced[len(synced)-3:])
+	require.DirExists(t, network)
+
+	fail := errors.New("parent sync failed")
+	require.ErrorIs(t, makeJournalDir(filepath.Join(root, "another", "network"), func(path string) error {
+		if path == root {
+			return fail
+		}
+		return nil
+	}), fail)
+	require.NoDirExists(t, filepath.Join(root, "another", "network"))
 }
