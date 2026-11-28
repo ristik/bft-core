@@ -5,14 +5,42 @@
 : "${NB2_ERC20_ORACLE_SOURCE:?path to the bft-core #1338 merge checkout}"
 : "${NB2_ERC20_ORACLE_REV:?pinned bft-core #1338 merge commit}"
 export NB2_ERC20_CONTRACTS_REV=de62921f10be506f3cd7a559ae8541bcb644d0f4
-NB2_ERC20_PLUGIN_REV=${NB2_ERC20_PLUGIN_REV:-$(jq -er .erc20Plugin "$pins")}
+if [[ "${NB2_ERC20_ADMISSION:-0}" = 1 ]]; then
+  admission_plugin=$(jq -er .erc20AdmissionPlugin "$pins")
+  NB2_ERC20_PLUGIN_REV=${NB2_ERC20_PLUGIN_REV:-$admission_plugin}
+  if [[ "$NB2_ERC20_PLUGIN_REV" != "$admission_plugin" ]]; then
+    echo "ERC20 admission requires plug-ins #101 merge $admission_plugin, got $NB2_ERC20_PLUGIN_REV" >&2
+    exit 2
+  fi
+  plugin_untracked=normal
+else
+  NB2_ERC20_PLUGIN_REV=${NB2_ERC20_PLUGIN_REV:-$(jq -er .erc20Plugin "$pins")}
+  plugin_untracked=no
+fi
 export NB2_ERC20_PLUGIN_REV
 test "$(git -C "$NB2_ERC20_CONTRACTS" rev-parse HEAD)" = "$NB2_ERC20_CONTRACTS_REV"
-test "$(git -C "$NB2_ERC20_PLUGIN" rev-parse HEAD)" = "$NB2_ERC20_PLUGIN_REV"
+plugin_head=$(git -C "$NB2_ERC20_PLUGIN" rev-parse HEAD)
+if [[ "$plugin_head" != "$NB2_ERC20_PLUGIN_REV" ]]; then
+  echo "ERC20 plug-ins checkout must be at $NB2_ERC20_PLUGIN_REV, got $plugin_head" >&2
+  exit 2
+fi
+if [[ "${NB2_ERC20_ADMISSION:-0}" = 1 ]]; then
+  plugin_lineage=$(git -C "$NB2_ERC20_PLUGIN" rev-list --parents -n 1 HEAD)
+  read -r _ _ second_parent extra_parents <<<"$plugin_lineage"
+  if [[ -z "$second_parent" || -n "$extra_parents" ]]; then
+    echo "ERC20 admission requires a two-parent plug-ins merge" >&2
+    exit 2
+  fi
+fi
+plugin_status=$(git -C "$NB2_ERC20_PLUGIN" status --porcelain --untracked-files="$plugin_untracked")
+if [[ -n "$plugin_status" ]]; then
+  echo "ERC20 plug-ins checkout must be clean" >&2
+  exit 2
+fi
 test "$NB2_ERC20_ORACLE_REV" = "$(jq -er .erc20Oracle "$pins")"
 test "$(git -C "$NB2_ERC20_ORACLE_SOURCE" rev-parse HEAD)" = "$NB2_ERC20_ORACLE_REV"
 test -f "$NB2_ERC20_ORACLE_SOURCE/nb2ref/erc20_vectors_test.go"
-for checkout in "$NB2_ERC20_CONTRACTS" "$NB2_ERC20_PLUGIN" "$NB2_ERC20_ORACLE_SOURCE"; do
+for checkout in "$NB2_ERC20_CONTRACTS" "$NB2_ERC20_ORACLE_SOURCE"; do
   test -z "$(git -C "$checkout" status --porcelain --untracked-files=no)"
 done
 
