@@ -27,9 +27,43 @@ def module(name):
 
 
 validator = module('validator')
+builder = module('build')
 loader = module('load')
 with patch.dict('sys.modules', {'load': loader}):
     packer = module('pack')
+
+
+class ValidatorImageBuild(unittest.TestCase):
+    metadata = {
+        'release_url': 'http://127.0.0.1:8000/release',
+        'rpc_url': 'http://127.0.0.1:8000/rpc',
+        'utb_genesis_id': '0x' + 'a'*64,
+        'sha256sums': 'b'*64,
+    }
+
+    def test_rehearsal_image_lock_uses_only_allowed_metadata(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/'rehearsal.json'
+            path.write_text(json.dumps({**self.metadata, 'extra': 'dummy-secret',
+                                        'private_rehearsal': False, 'public_peers': {'extra': 'unverified'}}))
+            self.assertEqual(builder.load_rehearsal_lock(path), {**self.metadata, 'private_rehearsal': True})
+
+    def test_rehearsal_cli_rejects_user_information_in_either_endpoint(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/'rehearsal.json'
+            argv = ['build.py', d, '--foundry-archive', d, '--handoff-revision', 'a'*40,
+                    '--tag', 'validator:test', '--rehearsal-lock', str(path)]
+            for field in ('release_url', 'rpc_url'):
+                for userinfo in ('dummy-user:dummy-password', ''):
+                    with self.subTest(field=field, userinfo=userinfo):
+                        credential_url = self.metadata[field].replace('://', f'://{userinfo}@', 1)
+                        path.write_text(json.dumps({**self.metadata, field: credential_url}))
+                        stderr = io.StringIO()
+                        with patch('sys.argv', argv), redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                            builder.main()
+                        self.assertEqual(error.exception.code, 2)
+                        self.assertIn(f'{field} must not contain URL user information', stderr.getvalue())
+                        self.assertNotIn('dummy-password', stderr.getvalue())
 
 
 class ValidatorContainer(unittest.TestCase):
