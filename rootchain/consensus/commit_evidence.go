@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -107,14 +108,21 @@ func (x *ConsensusManager) rememberedEvidence(hash [32]byte) []byte {
 }
 
 // fetchFromPeers asks the peers one at a time for the bytes of hash. The first peer asked may use the whole remaining deadline; a peer that
-// fails before the deadline passes what is left to the next. The first position rotates per hash across attempts (#1381 review): a slow or
-// silent peer can spend one attempt, and within as many attempts as there are peers every peer, a reachable holder among them, is asked
-// first, with the whole budget, so a transfer that needs any part of the budget completes. (Equal shares per attempt could cut a holder off
-// on every attempt when its transfer needs more than its share.)
-func (x *ConsensusManager) fetchFromPeers(ctx context.Context, hash [32]byte, ps []peer.ID) ([]byte, error) {
-	if len(ps) == 0 {
+// fails before the deadline passes what is left to the next. The first position rotates per hash across attempts over the peers in a stable
+// order (sorted by id, whatever order the caller lists them in, which for a voter starts with each proposal's author), and it advances only
+// for an attempt that asked its first peer with time left (#1381 review). A slow or silent peer thus spends one attempt, and within as many
+// attempts as there are peers every peer, a reachable holder among them, is asked first with the whole budget, so a transfer that fits the
+// budget completes. (Equal shares per attempt could cut a holder off on every attempt when its transfer needs more than its share.)
+func (x *ConsensusManager) fetchFromPeers(ctx context.Context, hash [32]byte, listed []peer.ID) ([]byte, error) {
+	if len(listed) == 0 {
 		return nil, errors.New("no peer to ask")
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err // no time left: no attempt, the rotation stays
+	}
+	ps := slices.Clone(listed)
+	slices.Sort(ps)
+	ps = slices.Compact(ps)
 	x.evidenceMu.Lock()
 	if x.evidenceTurns == nil {
 		x.evidenceTurns = map[[32]byte]uint64{}

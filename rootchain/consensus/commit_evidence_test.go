@@ -262,18 +262,39 @@ func TestEvidenceFetchGivesEveryPeerAFullBudgetTurn(t *testing.T) {
 			return nil, ctx.Err()
 		}
 	}
-	peers := []peer.ID{silent, holder}
-	var got []byte
-	attempts := 0
-	for attempts < len(peers) && got == nil {
-		attempts++
-		ctx, cancel := context.WithTimeout(context.Background(), budget)
-		got, _ = x.fetchFromPeers(ctx, hash, peers)
-		cancel()
+	// each attempt lists the peers as a voter does for the proposal at hand, its author first, and the author changes between attempts
+	// (#1381 review): the rotation runs over a stable order, so the holder is first, with the whole budget, within two attempts whichever
+	// peer authored which proposal
+	for name, lists := range map[string][][]peer.ID{
+		"the silent peer authors the first proposal": {{silent, holder}, {holder, silent}},
+		"the holder authors the first proposal":      {{holder, silent}, {silent, holder}},
+		"the same author both times":                 {{silent, holder}, {silent, holder}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x.evidenceTurns, asked = nil, nil
+			var got []byte
+			attempts := 0
+			for attempts < len(lists) && got == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), budget)
+				got, _ = x.fetchFromPeers(ctx, hash, lists[attempts])
+				cancel()
+				attempts++
+			}
+			require.Equal(t, data, got, "the holder completes within as many attempts as there are peers")
+			require.Equal(t, holder, asked[len(asked)-1], "the holder was asked first in its attempt, with the whole budget")
+			if asked[0] == silent {
+				require.Equal(t, 2, attempts, "the silent peer spent one attempt")
+			}
+		})
 	}
-	require.Equal(t, data, got, "the holder completes within as many attempts as there are peers")
-	require.Equal(t, 2, attempts, "premise: the silent peer was first in the first attempt")
-	require.Equal(t, []peer.ID{silent, holder}, asked, "the holder was first in the second attempt, with the whole budget")
+	// an attempt with no time left asks nobody and does not advance the rotation
+	x.evidenceTurns, asked = nil, nil
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := x.fetchFromPeers(expired, hash, []peer.ID{silent, holder})
+	require.Error(t, err)
+	require.Empty(t, asked)
+	require.Zero(t, x.evidenceTurns[hash])
 }
 
 // #1381 review: a cold root needs the successor body and the candidate, each fitting one budget but not both together. The first attempt gets
