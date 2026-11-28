@@ -198,25 +198,34 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		return []step{{what: "register the root key in custody (VR id = custody StakingID)", tx: vrclient.Tx{To: custody, Data: data}}}, nil
 	}
 	bondStep := func(id uint64) ([]step, error) {
+		_, pos, _, err := readApplyPosition(ctx, ch, s, custody, id, 0)
+		if err != nil {
+			return nil, err
+		}
+		if pos.Owner != owner {
+			return nil, fmt.Errorf("%w: custody's position for identity %d is not visible for this operator", ErrValidator, id)
+		}
+		if pos.OpenLots != 0 {
+			return nil, nil
+		}
+		generation := pos.Generation
+		if pos.RetirementRequested {
+			if generation == math.MaxUint64 {
+				return nil, fmt.Errorf("%w: custody generation for identity %d is exhausted", ErrValidator, id)
+			}
+			generation++
+		}
 		data, err := vrclient.PosCalldata(vrclient.CustodyABI, "bond", id)
 		if err != nil {
 			return nil, err
 		}
-		return []step{{what: fmt.Sprintf("bond %s base units for identity %d", bond, id), tx: vrclient.Tx{To: custody, Data: data, Value: bond}}}, nil
+		tx := generationTx(custody, data, custody, id, generation, false)
+		tx.Value = bond
+		return []step{{what: fmt.Sprintf("bond %s base units for identity %d", bond, id), tx: tx}}, nil
 	}
 	admitStep := func(id uint64) ([]step, error) {
-		var pos struct {
-			Owner               common.Address
-			Withdrawal          common.Address
-			RootKeyHash         [32]byte
-			StagedRootKeyHash   [32]byte
-			Generation          uint64
-			RoleNonce           uint64
-			OpenLots            uint32
-			LotCount            uint32
-			RetirementRequested bool
-		}
-		if err := ch.vr.CallPosMulti(ctx, custody, vrclient.CustodyABI, "positions", &pos, id); err != nil {
+		view, pos, _, err := readApplyPosition(ctx, ch, s, custody, id, 0)
+		if err != nil {
 			return nil, err
 		}
 		var d struct {
@@ -224,7 +233,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 			BindingHash [32]byte
 			NextNonce   uint64
 		}
-		if err := ch.vr.CallPosMulti(ctx, election, vrclient.PosElectionABI, "delegation", &d, id, pos.Generation); err != nil {
+		if err := view.CallPosMulti(ctx, election, vrclient.PosElectionABI, "delegation", &d, id, pos.Generation); err != nil {
 			return nil, err
 		}
 		// #1286: on a bonded identity the delegation must be VR's current or staged binding; other words are rotate's or recover's
@@ -294,7 +303,8 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		if err != nil {
 			return nil, err
 		}
-		return []step{{what: fmt.Sprintf("admit identity %d's delegation (the node words, keys and payee the election elects)", id), tx: vrclient.Tx{To: election, Data: data}}}, nil
+		return []step{{what: fmt.Sprintf("admit identity %d's delegation (the node words, keys and payee the election elects)", id),
+			tx: generationTx(election, data, custody, id, pos.Generation, false)}}, nil
 	}
 
 	// #1323: the order of the steps. A fresh identity (custody generation 1, never bonded) has its delegation admitted BEFORE its first
@@ -315,8 +325,15 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 	switch {
 	case have:
 		// already registered in VR: continue from custody (the id must be free there, or already ours)
-		var pos custodyPosition
-		if err := ch.vr.CallPosMulti(ctx, custody, vrclient.CustodyABI, "positions", &pos, id); err != nil {
+		if !f.DryRun {
+			if _, _, _, ok := recoveredCall(s, custody, "StakeCustody", "bond"); ok {
+				if err := confirmApplyBond(ctx, ch, s, custody, id); err != nil {
+					return err
+				}
+			}
+		}
+		_, pos, _, err := readApplyPosition(ctx, ch, s, custody, id, 0)
+		if err != nil {
 			return err
 		}
 		fmt.Fprintf(w, "identity %d is registered in VR\n", id)
@@ -326,15 +343,6 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 					return fmt.Errorf("%w: journaled custody registration does not name identity %d", ErrValidator, id)
 				}
 				if err := s.Confirm(custodyTx); err != nil {
-					return err
-				}
-			}
-			if pos.OpenLots != 0 {
-				bonded, err := bondStep(id)
-				if err != nil {
-					return err
-				}
-				if err := s.Confirm(bonded[0].tx); err != nil {
 					return err
 				}
 			}
@@ -409,7 +417,12 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 		case doAdmitThenBond:
 			stage = doBondLast
 			return bondStep(id)
+		case doBondLast:
+			return nil, confirmApplyBond(ctx, ch, s, custody, id)
 		case doBondThenAdmit:
+			if err := confirmApplyBond(ctx, ch, s, custody, id); err != nil {
+				return nil, err
+			}
 			stage = doAdmitLast
 			return admitStep(id)
 		}
@@ -423,6 +436,63 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 			"Follow it with `ubft validator status`.\n", id)
 	}
 	return nil
+}
+
+func generationTx(to common.Address, data []byte, source common.Address, id, generation uint64, registry bool) vrclient.Tx {
+	return vrclient.Tx{To: to, Data: data, Generation: &vrclient.TxGeneration{Contract: source, ID: id, Number: generation, Registry: registry}}
+}
+
+func readApplyPosition(ctx context.Context, ch *validatorChain, s vrclient.Sender, custody common.Address, id, minimum uint64) (*vrclient.Client, custodyPosition, uint64, error) {
+	var pos custodyPosition
+	floor, err := s.PositionFloor(vrclient.TxGeneration{Contract: custody, ID: id})
+	if err != nil {
+		return nil, pos, 0, err
+	}
+	view, block, err := ch.vr.PinCanonical(ctx, "latest")
+	if err != nil {
+		return nil, pos, 0, err
+	}
+	if required := max(minimum, floor.Block); block < required {
+		return nil, pos, 0, fmt.Errorf("%w: custody view at block %d is older than required block %d; retry apply", ErrValidator, block, required)
+	}
+	if err := view.CallPosMulti(ctx, custody, vrclient.CustodyABI, "positions", &pos, id); err != nil {
+		return nil, pos, 0, err
+	}
+	if pos.Generation < floor.Generation || (floor.BondedGeneration != 0 && pos.Generation == floor.BondedGeneration && pos.OpenLots == 0 && !pos.RetirementRequested) {
+		return nil, pos, 0, fmt.Errorf("%w: custody position for identity %d is older than its confirmed state; retry apply", ErrValidator, id)
+	}
+	return view, pos, block, nil
+}
+
+func confirmApplyBond(ctx context.Context, ch *validatorChain, s vrclient.Sender, custody common.Address, id uint64) error {
+	tx, receipt, call, ok := recoveredCall(s, custody, "StakeCustody", "bond")
+	if !ok || call.Args[0].Value != id {
+		return fmt.Errorf("%w: the saved bond receipt does not name identity %d", ErrValidator, id)
+	}
+	generation, lot, ok := vrclient.CustodyBondedLot(receipt, custody, id, tx.Value)
+	if !ok || (tx.Generation != nil && tx.Generation.Number != generation) {
+		return fmt.Errorf("%w: the saved bond receipt does not prove the intended lot and generation for identity %d", ErrValidator, id)
+	}
+	view, pos, block, err := readApplyPosition(ctx, ch, s, custody, id, uint64(receipt.BlockNumber))
+	if err != nil {
+		return err
+	}
+	if pos.Owner != s.From() || pos.Generation != generation || pos.OpenLots == 0 {
+		return fmt.Errorf("%w: the bonded lot for identity %d generation %d is not visible yet; retry apply", ErrValidator, id, generation)
+	}
+	var lots []*big.Int
+	if err := view.CallPos(ctx, custody, vrclient.CustodyABI, "generationLots", &lots, id, generation); err != nil {
+		return err
+	}
+	for _, visible := range lots {
+		if visible.Cmp(lot) == 0 {
+			if err := s.RecordPositionFloor(vrclient.TxGeneration{Contract: custody, ID: id, Number: generation}, block, true); err != nil {
+				return err
+			}
+			return s.Confirm(tx)
+		}
+	}
+	return fmt.Errorf("%w: bond lot %s for identity %d generation %d is not visible yet; retry apply", ErrValidator, lot, id, generation)
 }
 
 // posKeys are the operator's node keys and payee.
@@ -452,12 +522,16 @@ func validatorExitPoS(cmd *cobra.Command, f *txFlags, v *loadedValidator, ch *va
 	if !have {
 		return fmt.Errorf("%w: the operator account %s owns no VR identity", ErrValidator, s.From().Hex())
 	}
+	var pos custodyPosition
+	if err := ch.vr.CallPosMulti(ctx, custody, vrclient.CustodyABI, "positions", &pos, id); err != nil {
+		return err
+	}
 	data, err := vrclient.PosCalldata(vrclient.CustodyABI, "requestRetirement", id)
 	if err != nil {
 		return err
 	}
 	if err := runSteps(ctx, w, s, f.DryRun, []step{{what: fmt.Sprintf("request the retirement of identity %d (it is excluded at the next election)", id),
-		tx: vrclient.Tx{To: custody, Data: data}}}, nil); err != nil {
+		tx: generationTx(custody, data, custody, id, pos.Generation, false)}}, nil); err != nil {
 		return err
 	}
 	if !f.DryRun {
@@ -499,17 +573,7 @@ goes to the address that received it (the withdrawal address); this command clai
 				}
 				return s.Confirm(tx)
 			}
-			var generation struct {
-				Owner               common.Address
-				Withdrawal          common.Address
-				RootKeyHash         [32]byte
-				StagedRootKeyHash   [32]byte
-				Generation          uint64
-				RoleNonce           uint64
-				OpenLots            uint32
-				LotCount            uint32
-				RetirementRequested bool
-			}
+			var generation custodyPosition
 			if err := ch.vr.CallPosMulti(ctx, custody, vrclient.CustodyABI, "positions", &generation, id); err != nil {
 				return err
 			}
@@ -538,7 +602,7 @@ goes to the address that received it (the withdrawal address); this command clai
 				if err != nil {
 					return err
 				}
-				ms := step{what: fmt.Sprintf("mature identity %d's %d lot(s)", id, len(lots)), tx: vrclient.Tx{To: custody, Data: data}}
+				ms := step{what: fmt.Sprintf("mature identity %d's %d lot(s)", id, len(lots)), tx: generationTx(custody, data, custody, id, generation.Generation, false)}
 				if anchoredInDryRun {
 					ms.note = "it can be simulated once the term anchors are included"
 				}

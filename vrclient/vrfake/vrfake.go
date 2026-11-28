@@ -106,6 +106,7 @@ type Chain struct {
 	// history keeps the identities and the P85 state of the blocks MoveHeadLocked left behind, by block hash: an eth_call that names
 	// one (EIP-1898) reads that block's state, as a node does.
 	history map[ethcommon.Hash]*blockState
+	txValue *big.Int
 }
 
 type blockState struct {
@@ -378,7 +379,9 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 		c.Head++
 		c.HeadTime += 2
 		start := len(c.Logs)
+		c.txValue = tx.Value()
 		_, rerr := c.exec(from, *tx.To(), tx.Data(), true)
+		c.txValue = nil
 		status := hexutil.Uint64(1)
 		if rerr != nil {
 			status = 0
@@ -662,7 +665,8 @@ func (c *Chain) custody(from ethcommon.Address, data []byte, write bool) ([]byte
 		}
 	case "bond":
 		// A retired generation opens the next one only after every old lot is closed.
-		if p := c.posOf(in[0].(uint64)); p != nil {
+		id := in[0].(uint64)
+		if p := c.posOf(id); p != nil {
 			if p.RetirementRequested && p.OpenLots != 0 {
 				return nil, revert(vrclient.PosErrorsABI, "GenerationClosing")
 			}
@@ -674,10 +678,27 @@ func (c *Chain) custody(from ethcommon.Address, data []byte, write bool) ([]byte
 				}
 				p.LotCount = max(p.LotCount, p.OpenLots) + 1
 				p.OpenLots++
+				lot := new(big.Int).SetUint64(uint64(len(c.Sent)) + 1)
+				key := [2]uint64{id, p.Generation}
+				if c.Pos.BondLots == nil {
+					c.Pos.BondLots = make(map[[2]uint64][]*big.Int)
+				}
+				c.Pos.BondLots[key] = append(c.Pos.BondLots[key], lot)
+				event := a.Events["Bonded"]
+				data, err := event.Inputs.NonIndexed().Pack(p.Generation, c.txValue)
+				if err != nil {
+					panic(err)
+				}
+				c.Logs = append(c.Logs, map[string]any{"address": c.Custody, "topics": []ethcommon.Hash{event.ID, idTopic(id), ethcommon.BigToHash(lot)}, "data": hexutil.Bytes(data)})
 				c.Pos.Order = append(c.Pos.Order, "bond")
 			}
 		}
 	case "generationLots":
+		if c.Pos != nil {
+			if lots := c.Pos.BondLots[[2]uint64{in[0].(uint64), in[1].(uint64)}]; lots != nil {
+				return pack(a, "generationLots", lots), nil
+			}
+		}
 		return pack(a, "generationLots", c.ClaimLots), nil
 	case "credit":
 		credit := c.ClaimCredit

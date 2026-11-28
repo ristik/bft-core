@@ -24,9 +24,13 @@ type txAttempt struct {
 }
 
 type pendingTx struct {
-	Purpose  string      `json:"purpose"`
-	Attempts []txAttempt `json:"attempts"`
-	Mined    *minedTx    `json:"mined,omitempty"`
+	Purpose    string        `json:"purpose"`
+	Family     string        `json:"family,omitempty"`
+	Scope      *TxGeneration `json:"generationScope,omitempty"`
+	Attempts   []txAttempt   `json:"attempts"`
+	Mined      *minedTx      `json:"mined,omitempty"`
+	ConsumedAt *uint64       `json:"consumedAt,omitempty"`
+	ResolvedAt *uint64       `json:"resolvedAt,omitempty"`
 }
 
 type minedTx struct {
@@ -45,8 +49,9 @@ type txJournal struct {
 
 // WithJournal opens the sender's transaction journal in dir. CloseJournal releases the lock.
 // The caller should call Reconcile before making any reads used to plan a new transaction.
-func (s Sender) WithJournal(dir string) (Sender, error) {
-	if err := makeJournalDir(dir, syncDirectory); err != nil {
+func (s Sender) WithJournal(dataRoot string, pathParts ...string) (Sender, error) {
+	dir := filepath.Join(append([]string{dataRoot}, pathParts...)...)
+	if err := makeJournalDir(dataRoot, dir, syncDirectory); err != nil {
 		return s, err
 	}
 	path := filepath.Join(dir, s.ChainID.String()+"-"+s.From().Hex()+".json")
@@ -84,7 +89,7 @@ func (s Sender) CloseJournal() {
 	}
 }
 
-func txPurpose(tx Tx) string {
+func legacyTxPurpose(tx Tx) string {
 	if tx.Purpose != "" {
 		return "operation:" + tx.Purpose
 	}
@@ -104,7 +109,11 @@ func (s Sender) reconciled(tx Tx) *minedTx {
 
 // Journaled reports whether the sender has already signed a transaction for this operation.
 func (s Sender) Journaled(tx Tx) bool {
-	return s.journal != nil && s.journal.pending != nil && s.journal.pending.Purpose == txPurpose(tx)
+	if s.journal == nil || s.journal.pending == nil {
+		return false
+	}
+	p := s.journal.pending
+	return p.Purpose == txPurpose(tx) || (p.Family == "" && p.Purpose == legacyTxPurpose(tx))
 }
 
 // Reconciled reports whether the journal holds a successful receipt for this operation.
@@ -121,7 +130,7 @@ func (s Sender) ReconciledCall(to ethcommon.Address) (Tx, *Receipt, bool) {
 	if err != nil || *txs[0].To() != to {
 		return Tx{}, nil, false
 	}
-	tx := Tx{To: to, Data: txs[0].Data(), Value: txs[0].Value()}
+	tx := Tx{To: to, Data: txs[0].Data(), Value: txs[0].Value(), Generation: p.Scope}
 	if purpose, ok := strings.CutPrefix(p.Purpose, "operation:"); ok {
 		tx.Purpose = purpose
 	}
@@ -177,17 +186,15 @@ func (s Sender) checkOperation(tx Tx) error {
 	if j == nil {
 		return nil
 	}
-	purpose := txPurpose(tx)
-	if j.pending != nil && j.pending.Purpose != purpose {
+	if j.pending != nil && !s.Journaled(tx) {
 		return fmt.Errorf("transaction journal holds operation %s; check ubft validator tx status", j.pending.Purpose)
 	}
-	archived := j.consumedPath(purpose)
-	if _, err := os.Stat(archived); err == nil {
-		return fmt.Errorf("a finalized nonce was consumed without a tracked receipt for this operation; check its effect and the saved evidence in %s", archived)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+	if j.pending == nil && tx.Purpose == "" && tx.Generation == nil {
+		if call, err := DecodeCall(tx.Data); err == nil && generationOperation(call.Method) {
+			return fmt.Errorf("journaled %s requires the intended identity generation", call.Method)
+		}
 	}
-	return nil
+	return s.checkConsumed(tx)
 }
 
 func (s Sender) decodeAttempts(p *pendingTx) ([]*types.Transaction, error) {
@@ -259,6 +266,22 @@ func (s Sender) ConfirmJournalEffect(hash ethcommon.Hash) error {
 	if s.journal == nil || s.journal.pending == nil || s.journal.pending.Mined == nil || s.journal.pending.Mined.Hash != hash {
 		return errors.New("the named transaction has no successful receipt in the journal")
 	}
+	p := s.journal.pending
+	txs, err := s.decodeAttempts(p)
+	if err != nil {
+		return err
+	}
+	if call, err := DecodeCall(txs[0].Data()); err == nil && call.Contract == "StakeCustody" && call.Method == "bond" {
+		id := call.Args[0].Value.(uint64)
+		custody := *txs[0].To()
+		generation, _, ok := CustodyBondedLot(p.Mined.Receipt, custody, id, txs[0].Value())
+		if !ok || (p.Scope != nil && p.Scope.Number != generation) {
+			return errors.New("the saved bond receipt does not prove the intended lot and generation")
+		}
+		if err := s.RecordPositionFloor(TxGeneration{Contract: custody, ID: id, Number: generation}, uint64(p.Mined.Receipt.BlockNumber), true); err != nil {
+			return err
+		}
+	}
 	return s.journal.save(nil)
 }
 
@@ -269,7 +292,10 @@ func (s Sender) ResolveJournal(ctx context.Context) (string, error) {
 		return "", err
 	}
 	j := s.journal
-	if j == nil || j.pending == nil || j.pending.Mined != nil {
+	if j != nil && j.pending == nil {
+		return s.resolveConsumed(ctx)
+	}
+	if j == nil || j.pending.Mined != nil {
 		return s.JournalStatus()
 	}
 	txs, err := s.decodeAttempts(j.pending)
@@ -279,7 +305,16 @@ func (s Sender) ResolveJournal(ctx context.Context) (string, error) {
 	latest := txs[len(txs)-1]
 	nonce := latest.Nonce()
 	var canonical hexutil.Uint64
-	if err := s.RPC.CallContext(ctx, &canonical, "eth_getTransactionCount", s.From(), "finalized"); err != nil {
+	var consumedAt *uint64
+	var nonceAt any = "finalized"
+	if j.pending.Scope != nil {
+		view, height, err := New(s.RPC, ethcommon.Address{}).PinCanonical(ctx, "finalized")
+		if err != nil {
+			return "", err
+		}
+		nonceAt, consumedAt = view.blockParam(), &height
+	}
+	if err := s.RPC.CallContext(ctx, &canonical, "eth_getTransactionCount", s.From(), nonceAt); err != nil {
 		return "", fmt.Errorf("checking finalized account nonce: %w", err)
 	}
 	if uint64(canonical) > nonce {
@@ -288,6 +323,13 @@ func (s Sender) ResolveJournal(ctx context.Context) (string, error) {
 		}
 		if j.pending.Mined != nil {
 			return s.JournalStatus()
+		}
+		if consumedAt != nil {
+			p := *j.pending
+			p.ConsumedAt = consumedAt
+			if err := j.save(&p); err != nil {
+				return "", err
+			}
 		}
 		path := j.consumedPath(j.pending.Purpose)
 		if err := os.Rename(j.path, path); err != nil {
@@ -381,22 +423,35 @@ func (s Sender) replacement(tx *types.Transaction) (*types.Transaction, []byte, 
 	return replacement, raw, err
 }
 
-func makeJournalDir(dir string, syncDir func(string) error) error {
-	dir, err := filepath.Abs(dir)
+func makeJournalDir(root, dir string, syncDir func(string) error) error {
+	root, err := filepath.Abs(root)
 	if err != nil {
 		return err
 	}
-	return ensureJournalDir(dir, syncDir)
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("journal directory %s must be inside data directory %s", dir, root)
+	}
+	if info, err := os.Stat(root); err != nil {
+		return err
+	} else if !info.IsDir() {
+		return fmt.Errorf("%s is not a data directory", root)
+	}
+	return ensureJournalDir(root, dir, syncDir)
 }
 
 // Sync parents even for existing entries. Another process can see a just-created
 // directory before its creator's sync, or an earlier process may have exited there.
-func ensureJournalDir(dir string, syncDir func(string) error) error {
-	parent := filepath.Dir(dir)
-	if parent == dir {
+func ensureJournalDir(root, dir string, syncDir func(string) error) error {
+	if root == dir {
 		return nil
 	}
-	if err := ensureJournalDir(parent, syncDir); err != nil {
+	parent := filepath.Dir(dir)
+	if err := ensureJournalDir(root, parent, syncDir); err != nil {
 		return err
 	}
 	info, err := os.Stat(dir)
@@ -448,7 +503,7 @@ func (j *txJournal) save(p *pendingTx) error {
 	return nil
 }
 
-func writePending(path string, p *pendingTx) error {
+func writePending(path string, p any) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".tx-*")
 	if err != nil {
 		return err

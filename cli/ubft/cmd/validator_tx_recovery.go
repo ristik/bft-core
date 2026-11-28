@@ -34,6 +34,7 @@ func validatorTxCmd(base *baseFlags) *cobra.Command {
 		Use: "resolve", Short: "Reconcile the outstanding nonce or explicitly retry the saved operation", Args: cobra.NoArgs,
 		Long: "Check tracked receipts and the finalized account nonce before resending. " +
 			"By default, resend the latest saved bytes. A sufficient --replacement-fee-cap permits one higher-priced attempt at the same nonce. " +
+			"When no transaction is outstanding, check whether finalized state has moved beyond an archived operation's generation. " +
 			"Review the operation with tx status before retrying. To acknowledge a successful receipt, first verify the operation's intended effect.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_, _, ch, s, err := openTx(cmd, resolveFlags)

@@ -384,21 +384,27 @@ func TestJournalDirectoryParentsAreSyncedOnFirstUse(t *testing.T) {
 	data := filepath.Join(root, "data")
 	transactions := filepath.Join(data, "vr-transactions")
 	network := filepath.Join(transactions, "network")
+	require.NoError(t, os.Mkdir(data, 0o700))
 	var synced []string
-	require.NoError(t, makeJournalDir(network, func(path string) error {
+	syncParent := func(path string) error {
 		synced = append(synced, path)
 		_, err := os.Stat(path)
 		return err
-	}))
-	require.Equal(t, []string{root, data, transactions}, synced[len(synced)-3:])
+	}
+	require.NoError(t, makeJournalDir(data, network, syncParent))
+	require.Equal(t, []string{data, transactions}, synced)
 	require.DirExists(t, network)
+	synced = nil
+	require.NoError(t, makeJournalDir(data, network, syncParent))
+	require.Equal(t, []string{data, transactions}, synced, "pre-existing journal parents are also synced")
+	require.ErrorContains(t, makeJournalDir(data, filepath.Join(root, "other"), syncParent), "must be inside")
 
 	fail := errors.New("parent sync failed")
-	require.ErrorIs(t, makeJournalDir(filepath.Join(root, "another", "network"), func(path string) error {
-		if path == root {
+	require.ErrorIs(t, makeJournalDir(data, filepath.Join(data, "another", "network"), func(path string) error {
+		if path == data {
 			return fail
 		}
 		return nil
 	}), fail)
-	require.NoDirExists(t, filepath.Join(root, "another", "network"))
+	require.NoDirExists(t, filepath.Join(data, "another", "network"))
 }

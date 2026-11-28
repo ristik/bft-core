@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"math/big"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -66,6 +65,139 @@ func TestPoSApplyReusesTheReconciledSender(t *testing.T) {
 	require.Equal(t, 4, chain.Sends())
 }
 
+func posApplyBondNetwork(t *testing.T) (*vrfake.Chain, string) {
+	t.Helper()
+	chain, url := fakeNetwork(t)
+	home := initHome(t, url)
+	_, keys := loadHome(t, home)
+	chain.Fund((vrclient.Sender{Key: keys.Operator}).From(), new(big.Int).Mul(big.NewInt(5), big.NewInt(1e18)))
+	chain.With(func(c *vrfake.Chain) {
+		c.Tag, c.Custody, c.Election, c.Evidence = vrclient.ModuleTagPoS, common.Address{0xc1}, common.Address{0xe1}, common.Address{0xe2}
+		c.Pos = vrfake.NewPos()
+	})
+	return chain, home
+}
+
+func TestPoSApplyKeepsFirstBondReceiptAcrossStalePositions(t *testing.T) {
+	chain, home := posApplyBondNetwork(t)
+	stale := func(_ uint64, p vrfake.Position) vrfake.Position {
+		p.OpenLots, p.LotCount = 0, 0
+		return p
+	}
+	chain.With(func(c *vrfake.Chain) { c.Pos.PositionView = stale })
+	out, err := runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "bonded lot", out)
+	require.Equal(t, 4, chain.Sends())
+
+	out, err = runValidator(t, home, "tx", "status")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "awaiting confirmation")
+	out, err = runValidator(t, home, "apply", "--bond", "2000000000000000000")
+	require.ErrorContains(t, err, "not visible yet", out)
+	require.Equal(t, 4, chain.Sends(), "the stale first-bond view cannot send another bond")
+	chain.With(func(c *vrfake.Chain) { c.Head-- })
+	out, err = runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "older than required block", out)
+	require.Equal(t, 4, chain.Sends(), "a view older than the receipt cannot confirm its effect")
+	chain.With(func(c *vrfake.Chain) { c.Head++ })
+
+	chain.With(func(c *vrfake.Chain) { c.Pos.PositionView = nil })
+	out, err = runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "nothing to do")
+	chain.With(func(c *vrfake.Chain) { c.Pos.PositionView = stale })
+	out, err = runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "older than its confirmed state", out)
+	require.Equal(t, 4, chain.Sends(), "the confirmation remains a durable floor after the receipt is cleared")
+}
+
+func TestPoSApplyConfirmsRebondBeforeDelegation(t *testing.T) {
+	chain, home := posApplyBondNetwork(t)
+	out, err := runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	id := readConfig(t, home).ID
+	chain.With(func(c *vrfake.Chain) {
+		p := c.Pos.Positions[id]
+		p.RetirementRequested, p.OpenLots = true, 0
+		c.Pos.PositionView = func(_ uint64, p vrfake.Position) vrfake.Position {
+			p.Generation, p.RetirementRequested, p.OpenLots = 1, true, 0
+			return p
+		}
+	})
+	out, err = runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "bonded lot", out)
+	require.Equal(t, 5, chain.Sends(), "only the re-bond was sent")
+	out, err = runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "not visible yet", out)
+	require.Equal(t, 5, chain.Sends())
+	chain.With(func(c *vrfake.Chain) { c.Pos.PositionView = nil })
+	out, err = runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	require.Equal(t, 6, chain.Sends(), "the fresh view permits only delegation of the new generation")
+	chain.With(func(c *vrfake.Chain) {
+		require.Equal(t, []string{"admit", "bond", "bond", "admit"}, c.Pos.Order)
+		require.EqualValues(t, 1, c.Pos.Positions[id].OpenLots)
+	})
+}
+
+func TestPoSUnknownBondFencesAmountChangesUntilResolveProvesLaterGeneration(t *testing.T) {
+	chain, home := posApplyBondNetwork(t)
+	chain.With(func(c *vrfake.Chain) {
+		c.AfterSend = func(c *vrfake.Chain, data []byte) {
+			if bytes.Equal(selector(data), vrclient.CustodyABI.Methods["bond"].ID) {
+				c.HideReceipts = true
+			}
+		}
+	})
+	out, err := runValidator(t, home, "apply", "--wait", "20ms")
+	require.ErrorContains(t, err, "was not mined", out)
+	require.Equal(t, 4, chain.Sends())
+	out, err = runValidator(t, home, "tx", "resolve")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "outcome unknown")
+	id := readConfig(t, home).ID
+	chain.With(func(c *vrfake.Chain) {
+		c.AfterSend, c.HideReceipts = nil, false
+		c.Pos.PositionView = func(_ uint64, p vrfake.Position) vrfake.Position {
+			p.OpenLots, p.LotCount = 0, 0
+			return p
+		}
+	})
+	out, err = runValidator(t, home, "apply", "--bond", "2000000000000000000")
+	require.ErrorContains(t, err, "consumed without a tracked receipt", out)
+	require.Equal(t, 4, chain.Sends(), "an altered amount cannot bypass the same identity's fence")
+	out, err = runValidator(t, home, "tx", "resolve")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "outcome unknown at generation 1")
+
+	chain.With(func(c *vrfake.Chain) {
+		c.Pos.PositionView = nil
+		c.MoveHeadLocked(func(c *vrfake.Chain) {
+			p := c.Pos.Positions[id]
+			p.Generation, p.OpenLots, p.LotCount = 2, 0, 0
+			c.Pos.Delegations[[2]uint64{id, 2}] = c.Pos.Delegations[[2]uint64{id, 1}]
+		})
+	})
+	out, err = runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "consumed without a tracked receipt", out)
+	require.Equal(t, 4, chain.Sends(), "the new plan waits for explicit resolution")
+	chain.With(func(c *vrfake.Chain) { c.Head -= 2 })
+	out, err = runValidator(t, home, "tx", "resolve")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "waiting for a finalized view")
+	chain.With(func(c *vrfake.Chain) { c.Head += 2 })
+	out, err = runValidator(t, home, "tx", "resolve")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "generation advanced to 2 at finalized block")
+	out, err = runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	require.Equal(t, 5, chain.Sends())
+	chain.With(func(c *vrfake.Chain) {
+		require.EqualValues(t, 2, c.Pos.Positions[id].Generation)
+		require.EqualValues(t, 1, c.Pos.Positions[id].OpenLots)
+	})
+}
+
 func TestValidatorRecoveryWaitsForExplicitResolveBeforePolicyGuards(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -116,7 +248,7 @@ func TestValidatorRecoveryWaitsForExplicitResolveBeforePolicyGuards(t *testing.T
 			if dir == "" {
 				dir = v.home
 			}
-			sender, err = sender.WithJournal(filepath.Join(dir, "vr-transactions", fmt.Sprintf("%x", chain.Network)))
+			sender, err = sender.WithJournal(dir, "vr-transactions", fmt.Sprintf("%x", chain.Network))
 			require.NoError(t, err)
 			defer sender.CloseJournal()
 			data, err := vrclient.PosCalldata(vrclient.PosPublishABI, "finalizeCandidate", rid)

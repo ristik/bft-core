@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math/big"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -218,7 +217,7 @@ func openTx(cmd *cobra.Command, f *txFlags) (*loadedValidator, *validatorKeys, *
 		if dataDir == "" {
 			dataDir = v.home
 		}
-		s, err = s.WithJournal(filepath.Join(dataDir, "vr-transactions", fmt.Sprintf("%x", ch.cfg.Network)))
+		s, err = s.WithJournal(dataDir, "vr-transactions", fmt.Sprintf("%x", ch.cfg.Network))
 		if err == nil {
 			ch.closeTx = s.CloseJournal
 			err = s.Reconcile(cmd.Context())
@@ -395,7 +394,7 @@ func validatorApply(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
 		if err != nil {
 			return err
 		}
-		tx := vrclient.Tx{To: module, Data: data}
+		tx := generationTx(module, data, ch.vr.Registry, id, idn.Generation, true)
 		if state != vrclient.PoaNone && state != vrclient.PoaExited && !s.Reconciled(tx) {
 			return fmt.Errorf("%w: identity %d is %s; apply needs None or Exited", ErrValidator, id, vrclient.PoaState(state))
 		}
@@ -456,7 +455,11 @@ func validatorApply(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
 		if err != nil {
 			return nil, err
 		}
-		return []step{{what: fmt.Sprintf("apply identity %d to the PoA committee", id), tx: vrclient.Tx{To: module, Data: data}}}, nil
+		idn, err := ch.vr.Identity(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return []step{{what: fmt.Sprintf("apply identity %d to the PoA committee", id), tx: generationTx(module, data, ch.vr.Registry, id, idn.Generation, true)}}, nil
 	}
 	if err := runSteps(ctx, w, s, f.DryRun, steps, after); err != nil {
 		return err
@@ -504,6 +507,10 @@ func ownerAction(cmd *cobra.Command, f *txFlags, choose func(id uint64, state ui
 		return err
 	}
 	fmt.Fprintf(w, "identity %d is %s (since progress %d)\n", id, vrclient.PoaState(state), since)
+	idn, err := ch.vr.Identity(ctx, id)
+	if err != nil {
+		return err
+	}
 	methods := []string{vrclient.MethodRejoin}
 	if cmd.Name() == "exit" {
 		methods = []string{vrclient.MethodRequestExit, vrclient.MethodWithdrawApplication}
@@ -513,7 +520,7 @@ func ownerAction(cmd *cobra.Command, f *txFlags, choose func(id uint64, state ui
 		if err != nil {
 			return err
 		}
-		tx := vrclient.Tx{To: module, Data: data}
+		tx := generationTx(module, data, ch.vr.Registry, id, idn.Generation, true)
 		if s.Reconciled(tx) {
 			return runSteps(ctx, w, s, f.DryRun, []step{{what: fmt.Sprintf("confirm %s for identity %d", method, id), tx: tx}}, nil)
 		}
@@ -526,7 +533,7 @@ func ownerAction(cmd *cobra.Command, f *txFlags, choose func(id uint64, state ui
 	if err != nil {
 		return err
 	}
-	return runSteps(ctx, w, s, f.DryRun, []step{{what: what, tx: vrclient.Tx{To: module, Data: data}}}, nil)
+	return runSteps(ctx, w, s, f.DryRun, []step{{what: what, tx: generationTx(module, data, ch.vr.Registry, id, idn.Generation, true)}}, nil)
 }
 
 func validatorExitCmd(base *baseFlags) *cobra.Command {
@@ -727,7 +734,7 @@ func validatorRotate(cmd *cobra.Command, f *rotateFlags) error {
 		fmt.Fprintf(w, "note: a staged binding %x is replaced\n", idn.StagedRef)
 	}
 	if err := runSteps(ctx, w, s, f.DryRun, []step{{what: fmt.Sprintf("stage a new binding for identity %d", id),
-		tx: vrclient.Tx{To: ch.vr.Registry, Data: data}}}, nil); err != nil {
+		tx: generationTx(ch.vr.Registry, data, ch.vr.Registry, id, idn.Generation, true)}}, nil); err != nil {
 		return err
 	}
 	if !f.DryRun {

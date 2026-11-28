@@ -22,8 +22,10 @@ type Tx struct {
 	// Value is the native value of a payable call (custody.bond); nil is zero.
 	Value *big.Int
 	// Purpose identifies a logical operation whose calldata can be rebuilt (for example, a possession proof).
-	// When empty, the target, calldata and value identify the operation.
+	// When empty, the method and its stable subject identify the operation.
 	Purpose string
+	// Generation identifies the custody or VR generation this operation concerns.
+	Generation *TxGeneration
 }
 
 // Plan is a transaction as it would be sent: decoded, simulated and priced at the current head.
@@ -200,7 +202,7 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 		return ethcommon.Hash{}, nil, err
 	}
 	if s.journal != nil {
-		entry := &pendingTx{Purpose: txPurpose(p.Tx), Attempts: []txAttempt{{Raw: raw}}}
+		entry := &pendingTx{Purpose: txPurpose(p.Tx), Family: txFamily(p.Tx), Scope: p.Tx.Generation, Attempts: []txAttempt{{Raw: raw}}}
 		if err := s.journal.save(entry); err != nil {
 			return tx.Hash(), nil, err
 		}

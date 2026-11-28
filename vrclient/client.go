@@ -73,6 +73,23 @@ func (c *Client) Pin(ctx context.Context) (*Client, uint64, error) {
 	return &p, uint64(head), nil
 }
 
+// PinCanonical binds subsequent reads to the exact canonical header named by tag.
+func (c *Client) PinCanonical(ctx context.Context, tag string) (*Client, uint64, error) {
+	var head *struct {
+		Number *hexutil.Uint64 `json:"number"`
+		Hash   ethcommon.Hash  `json:"hash"`
+	}
+	if err := c.RPC.CallContext(ctx, &head, "eth_getBlockByNumber", tag, false); err != nil {
+		return nil, 0, err
+	}
+	if head == nil || head.Number == nil || head.Hash == (ethcommon.Hash{}) {
+		return nil, 0, fmt.Errorf("no canonical %s execution header", tag)
+	}
+	p := *c
+	p.BlockHash, p.Canonical = head.Hash.Hex(), true
+	return &p, uint64(*head.Number), nil
+}
+
 // blockParam is the eth_call block argument: a pinned BlockHash, or a 32-byte hash Block (0x + 64 hex), is sent as the EIP-1898 {"blockHash": ...}
 // object, so the read is of that exact block and never of whatever block carries its number; anything else is a number or tag.
 func (c *Client) blockParam() any {
