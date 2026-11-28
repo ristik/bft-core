@@ -38,6 +38,37 @@ func TestPartialVRRetentionIsCompleted(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, v5, got, "and the view is retained, derived from the v6 bytes")
 	})
+	t.Run("v6 only, read only", func(t *testing.T) {
+		// a recovery head's lookup writes nothing (#1381 review): the derived view is reported, overlaid and promoted after the staging
+		db, store := boltStore(t)
+		require.NoError(t, db.StoreHandoffBody(id[:], body))
+		require.NoError(t, db.StoreHandoffVRCandidate(id[:], v6))
+		need, err := store.HandoffEvidenceNeedReadOnly(control)
+		require.NoError(t, err)
+		require.Empty(t, need.Digest, "nothing to fetch")
+		require.Equal(t, v6, need.Held)
+		got, err := db.HandoffCandidate(id[:])
+		require.NoError(t, err)
+		require.Empty(t, got, "the lookup wrote nothing")
+		staged := storage.StagedEvidence{BodyID: id[:], Digest: digest[:], Candidate: need.Held}
+		require.NoError(t, staged.ConflictsWith(db))
+		view, err := staged.Overlay(db).(interface{ HandoffCandidate([]byte) ([]byte, error) }).HandoffCandidate(id[:])
+		require.NoError(t, err)
+		require.Equal(t, v5, view, "the staging reads the derived view")
+		require.NoError(t, store.RetainStagedEvidence(staged), "promoted once the head is authenticated")
+		got, err = db.HandoffCandidate(id[:])
+		require.NoError(t, err)
+		require.Equal(t, v5, got)
+	})
+	t.Run("the overlay reads the durable value first", func(t *testing.T) {
+		db, _ := boltStore(t)
+		require.NoError(t, db.StoreHandoffBody(id[:], body))
+		staged := storage.StagedEvidence{BodyID: id[:], Body: []byte("another body")}
+		require.ErrorIs(t, staged.ConflictsWith(db), storage.ErrAssignmentHistory)
+		got, err := staged.Overlay(db).(interface{ HandoffBody([]byte) ([]byte, error) }).HandoffBody(id[:])
+		require.NoError(t, err)
+		require.Equal(t, body, got)
+	})
 	t.Run("v5 only", func(t *testing.T) {
 		db, _ := boltStore(t)
 		require.NoError(t, db.StoreHandoffBody(id[:], body))

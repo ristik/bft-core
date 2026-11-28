@@ -1265,6 +1265,14 @@ func (x *ConsensusManager) handoffRecordsForRound(round uint64, parentQC *rctype
 			}
 		}
 	}
+	// H of an endorsed parent, from whatever source it is built (an operator plan, a verified view certificate, the retained candidate or the
+	// authenticated state alone), executes only on a root holding the candidate the Freeze bound: the leader's own trial included. A leader
+	// that recovered past the Freeze fetches it (and the successor body) first, in every round it leads until it holds them (#1381 review).
+	if control.Phase == "endorsed" {
+		if err := x.ensureHandoffEvidence(context.Background(), x.blockStore(), control, func() []peer.ID { return x.evidencePeersOf(parent.BlockData) }); err != nil {
+			x.log.Info("handoff: evidence of the endorsed Freeze incomplete", "round", round, "attempt", control.Attempt, "error", err)
+		}
+	}
 	// a validator-registry chain orders its records for the complete verified view certificate this root holds (VT-05b)
 	// ... except an exact recovery of its committed, unacknowledged primary (#1221), which follows the handoff path below
 	if x.vr != nil && len(control.VR) != 0 {
@@ -1588,9 +1596,9 @@ func (x *ConsensusManager) EVMAssignmentContext() (EVMAssignmentContext, error) 
 
 // authenticatedCommit is H of an endorsed parent built from its authenticated control state alone, with no plan, certificate or endorsement in
 // memory: the old quorum's Freeze is committed and binds the body, the activation lower bound and (CandidateDigest) the candidate. A leader that
-// lost its plan, or recovered past the Freeze and never held one, first fetches the candidate from the other roots (it is content-addressed by
-// the bound digest) and orders H once it holds it; it orders nothing while the candidate is unavailable, and asks again in its next round. A
-// root-only H commits the frozen shard's unchanged technical record (bft-core#1381).
+// lost its plan, or recovered past the Freeze and never held one, has fetched the candidate from the other roots (it is content-addressed by
+// the bound digest, handoffRecordsForRound) and orders H once it holds it; it orders nothing while the candidate is unavailable, and asks again
+// in its next round. A root-only H commits the frozen shard's unchanged technical record (bft-core#1381).
 func (x *ConsensusManager) authenticatedCommit(round uint64, parent *storage.ExecutedBlock, control *evmroot.ControlState) ([][]byte, error) {
 	record, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
 	if err != nil || record.Kind != "freeze" {
@@ -1599,10 +1607,7 @@ func (x *ConsensusManager) authenticatedCommit(round uint64, parent *storage.Exe
 	if reason := x.frozenParentLoss(parent, control.FrozenParent, control.FrozenParent); reason != "" {
 		return nil, nil
 	}
-	store := x.blockStore()
-	if err := x.ensureHandoffEvidence(context.Background(), store, control, func() []peer.ID { return x.witnessPeers(parent.BlockData) }); err != nil {
-		x.log.Info("handoff: evidence of the endorsed Freeze incomplete", "round", round, "attempt", record.Attempt, "error", err)
-	}
+	store := x.blockStore() // its evidence was fetched before (handoffRecordsForRound)
 	activation, ok := storage.CommitActivationRound(record.ActivationRound, round)
 	if !ok {
 		return nil, ErrHandoffApproval

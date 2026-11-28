@@ -634,3 +634,130 @@ func TestVRRecoveryLeaderChangeOrdersTheSameFreeze(t *testing.T) {
 	}
 	require.Equal(t, freezes[0], freezes[1])
 }
+
+// #1381 review: a leader that still has its plan (here the quorum-endorsed operator plan of the exact recovery) but recovered past the Freeze
+// with a cold store would build H from the plan and have its own trial drop it, every round. It fetches the endorsed parent's evidence before
+// it builds H from any source: H is built from the plan either way, and once the holder is reachable the candidate the trial reads is retained.
+func TestLeaderWithItsPlanFetchesTheEvidenceBeforeH(t *testing.T) {
+	ctx := context.Background()
+	w := newRecoveryWorld(t)
+	x := w.r.manager
+	vrPathUsed := false
+	x.vr = &vrHandoff{reject: func(context.Context, uint64, uint64, *rctypes.QuorumCert) bool { return false },
+		leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
+			vrPathUsed = true
+			return vrschedule.LeaderStep{}, nil
+		}, svc: vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})}
+	parentHash := bytes.Repeat([]byte{0x31}, 32)
+	qc, parent := w.idleVRParent(t, parentHash)
+
+	// the operator's request: K from the retained authorization, nothing chosen by the caller
+	state := w.committedAt(t, parent.ShardState.Control, parentHash)
+	plan, err := x.planVRRecoveryAt(state)
+	require.NoError(t, err)
+	c, ok := isRecoveryPlan(plan)
+	require.True(t, ok)
+	require.Empty(t, plan.Receipts, "no readiness receipts")
+	require.Empty(t, plan.PrimaryPoPs, "no fresh proofs")
+	require.NoError(t, w.r.manager.vrRecoveryEligibleAt(parent, c))
+	require.Equal(t, w.candidate.ReplacedAssignment, c.ReplacedAssignment, "the superseded primary is named")
+	require.NotNil(t, c.Supersedes)
+
+	// Prepare
+	records, err := x.handoffRecordsForRound(8, qc)
+	require.NoError(t, err)
+	require.False(t, vrPathUsed, "the recovery route does not consult the verified view certificate")
+	require.Len(t, records, 1)
+	prepare, err := storage.DecodeOrderedHandoffRecord(records[0])
+	require.NoError(t, err)
+	require.Equal(t, "prepare", prepare.Kind)
+	body, err := x.decodePlanBody(plan.Body)
+	require.NoError(t, err)
+	require.Equal(t, body.id[:], prepare.NextBodyID)
+
+	// the endorsement precondition is unchanged: before the Prepare is committed the endorsement is refused
+	idle := w.committedAt(t, parent.ShardState.Control, parentHash)
+	require.ErrorIs(t, x.endorseHandoffAtState(ctx, plan, idle), ErrEndorseBeforePrepare)
+
+	// the committed Prepare, endorsed by J''s root quorum (this root and two others)
+	control := *parent.ShardState.Control
+	control.Phase, control.OrderedRound, control.RecordBytes, control.FrozenParent = "prepared", prepare.OrderedRound, records[0], bytes.Clone(parentHash)
+	control.PreviousDigest = bytes.Repeat([]byte{9}, 32)
+	prepared := w.committedAt(t, &control, parentHash)
+	require.NoError(t, x.endorseHandoffAtState(ctx, plan, prepared))
+	stored := x.handoffPlans[body.id]
+	require.NotNil(t, stored)
+	domain, err := storage.EndorsementBytes(stored.record)
+	require.NoError(t, err)
+	abortDomain, err := storage.AbortEndorsementBytes(stored.record)
+	require.NoError(t, err)
+	for _, other := range w.f.NewNodes[1:3] {
+		signed := stored.plan
+		signed.Signer = other.PeerConf.ID.String()
+		signed.Signature, err = other.Signer.SignBytes(domain)
+		require.NoError(t, err)
+		signed.AbortSignature, err = other.Signer.SignBytes(abortDomain)
+		require.NoError(t, err)
+		require.NoError(t, x.onHandoffApprovalMsg(ctx, &signed))
+	}
+
+	// Freeze v3 (exact recovery), accepted by the existing admission
+	parent.ShardState.Control = &control
+	records, err = x.handoffRecordsForRound(control.OrderedRound+2, qc)
+	require.NoError(t, err)
+	require.False(t, vrPathUsed)
+	require.Len(t, records, 2)
+	freeze, err := storage.DecodeOrderedHandoffRecord(records[0])
+	require.NoError(t, err)
+	require.Equal(t, "freeze", freeze.Kind)
+	companion, err := storage.ParseFreezeCompanion(records[1])
+	require.NoError(t, err)
+	require.EqualValues(t, 3, companion.Version, "a Freeze v3, not a v5")
+	require.Empty(t, companion.Receipts)
+	cand, err := evmassign.DecodeCandidate(companion.Preimage)
+	require.NoError(t, err)
+	require.Equal(t, evmassign.KindRecovery, cand.Kind)
+	require.Equal(t, w.candidate.Identities, cand.Identities, "exactly K")
+	got, err := x.blockStore().VerifyFreezeCompanion(freeze, records[1])
+	require.NoError(t, err)
+	require.Equal(t, parentHash, got)
+
+	// H, once the Freeze is committed: the technical record the recovery installs
+	endorsed := control
+	endorsed.Phase, endorsed.OrderedRound, endorsed.RecordBytes = "endorsed", freeze.OrderedRound, records[0]
+	candidateDigest := sha256.Sum256(plan.CandidatePreimage)
+	endorsed.CandidateDigest = candidateDigest[:] // as the executor records it for the Freeze v3 (#1381)
+	parent.ShardState.Control = &endorsed
+	_, _ = records, vrPathUsed
+	x.vr = nil // the operator plan route: the quorum-ready plan is held
+	holder := w.f.NewNodes[1].PeerConf.ID
+	x.evidencePeers = func(*rctypes.BlockData) []peer.ID { return []peer.ID{holder} }
+	asked := 0
+	x.witnesses = func(context.Context, [32]byte, []peer.ID, int) ([]byte, error) { asked++; return nil, errors.New("unreachable") }
+	fromPlan, err := x.handoffRecordsForRound(freeze.OrderedRound+2, qc)
+	require.NoError(t, err)
+	require.Len(t, fromPlan, 1, "H from the plan")
+	require.NotZero(t, asked, "the evidence was asked for before H was built")
+	held, err := x.blockStore().HandoffCandidate(body.id[:])
+	require.NoError(t, err)
+	require.Empty(t, held, "the holder is unreachable: a trial of this H would still refuse it")
+
+	x.witnesses = func(_ context.Context, h [32]byte, _ []peer.ID, _ int) ([]byte, error) {
+		switch h {
+		case candidateDigest:
+			return plan.CandidatePreimage, nil
+		case body.id:
+			return plan.Body, nil
+		}
+		return nil, errors.New("not held")
+	}
+	again, err := x.handoffRecordsForRound(freeze.OrderedRound+2, qc)
+	require.NoError(t, err)
+	require.Equal(t, fromPlan, again)
+	held, err = x.blockStore().HandoffCandidate(body.id[:])
+	require.NoError(t, err)
+	require.Equal(t, plan.CandidatePreimage, held, "the holder returned: the candidate the trial reads is retained before H is built")
+	h, err := storage.DecodeOrderedHandoffRecord(again[0])
+	require.NoError(t, err)
+	require.Equal(t, "commit", h.Kind)
+}

@@ -30,6 +30,9 @@ type EvidenceNeed struct {
 	BodyID   []byte
 	NeedBody bool
 	Digest   []byte // nil: no candidate is needed (root-only, held, or not endorsed)
+	// Held is retained v6 bytes of the bound digest whose v5 view is missing (an interrupted retention), found by a read-only lookup: they
+	// need no fetch, and their view is promoted with the rest of the evidence (HandoffEvidenceNeedReadOnly).
+	Held []byte
 }
 
 // Missing reports whether anything must be fetched.
@@ -50,10 +53,16 @@ func (e StagedEvidence) Empty() bool { return len(e.Body) == 0 && len(e.Candidat
 // already holds: the v5 view is derived from retained v6 bytes of the bound digest (an interrupted retention wrote the v6 bytes only); a v5
 // view without its v6 bytes is reported missing, so the v6 bytes are fetched (#1381 review).
 func (x *BlockStore) HandoffEvidenceNeed(c *evmroot.ControlState) (EvidenceNeed, error) {
-	return handoffEvidenceNeed(x.storage, c)
+	return handoffEvidenceNeed(x.storage, c, true)
 }
 
-func handoffEvidenceNeed(src any, c *evmroot.ControlState) (EvidenceNeed, error) {
+// HandoffEvidenceNeedReadOnly is HandoffEvidenceNeed for a control that is not yet authenticated (a recovery response's head): it writes
+// nothing. A partial VR retention it finds is reported in Held, for the caller to promote once the head is authenticated (#1381 review).
+func (x *BlockStore) HandoffEvidenceNeedReadOnly(c *evmroot.ControlState) (EvidenceNeed, error) {
+	return handoffEvidenceNeed(x.storage, c, false)
+}
+
+func handoffEvidenceNeed(src any, c *evmroot.ControlState, repair bool) (EvidenceNeed, error) {
 	if c == nil || (c.Phase != "endorsed" && c.Phase != "committed") || len(c.RecordBytes) == 0 {
 		return EvidenceNeed{}, nil
 	}
@@ -70,13 +79,14 @@ func handoffEvidenceNeed(src any, c *evmroot.ControlState) (EvidenceNeed, error)
 	if c.Phase != "endorsed" || len(c.CandidateDigest) != 32 {
 		return need, nil
 	}
-	held, err := candidateHeld(src, r.NextBodyID, c.CandidateDigest)
+	held, derived, err := candidateHeld(src, r.NextBodyID, c.CandidateDigest, repair)
 	if err != nil {
 		return EvidenceNeed{}, err
 	}
 	if !held {
 		need.Digest = bytes.Clone(c.CandidateDigest)
 	}
+	need.Held = derived
 	return need, nil
 }
 
@@ -87,47 +97,51 @@ func readHandoffBody(src any, id []byte) ([]byte, error) {
 	return nil, nil
 }
 
-// candidateHeld reports whether src holds the committed candidate of digest for the body, completing a partial VR retention from the v6 bytes.
-func candidateHeld(src any, bodyID, digest []byte) (bool, error) {
+// candidateHeld reports whether src holds the committed candidate of digest for the body. A partial VR retention (v6 bytes without their v5
+// view) is completed from the v6 bytes when repair is set; otherwise it is held, and the v6 bytes are returned for a later promotion.
+func candidateHeld(src any, bodyID, digest []byte, repair bool) (held bool, derived []byte, err error) {
 	if a, ok := src.(vrCandidateSource); ok {
 		v6, err := a.HandoffVRCandidate(bodyID)
 		if err != nil {
-			return false, errors.Join(ErrAssignmentHistory, err)
+			return false, nil, errors.Join(ErrAssignmentHistory, err)
 		}
 		if len(v6) != 0 {
 			cc, err := resolveCommittedCandidate(v6)
 			if err != nil || !cc.vr || !bytes.Equal(cc.digest[:], digest) {
-				return false, fmt.Errorf("%w: the retained candidate v6 is not the one the endorsed Freeze bound", ErrAssignmentHistory)
+				return false, nil, fmt.Errorf("%w: the retained candidate v6 is not the one the endorsed Freeze bound", ErrAssignmentHistory)
 			}
 			v5, err := readCandidate(src, bodyID)
 			if err != nil {
-				return false, err
+				return false, nil, err
 			}
 			if len(v5) == 0 {
 				// an interrupted retention: the view is derived from the authenticated v6 bytes
+				if !repair {
+					return true, bytes.Clone(v6), nil
+				}
 				archive, ok := src.(interface{ StoreHandoffCandidate([]byte, []byte) error })
 				if !ok {
-					return false, ErrAssignmentHistory
+					return false, nil, ErrAssignmentHistory
 				}
 				if err := archive.StoreHandoffCandidate(bodyID, cc.view); err != nil {
-					return false, err
+					return false, nil, err
 				}
 			} else if !bytes.Equal(v5, cc.view) {
-				return false, fmt.Errorf("%w: the retained v5 view is not the view of the retained candidate v6", ErrAssignmentHistory)
+				return false, nil, fmt.Errorf("%w: the retained v5 view is not the view of the retained candidate v6", ErrAssignmentHistory)
 			}
-			return true, nil
+			return true, nil, nil
 		}
 	}
 	preimage, err := readCandidate(src, bodyID)
 	if err != nil || len(preimage) == 0 {
-		return false, err
+		return false, nil, err
 	}
 	cc, err := resolveCommittedCandidate(preimage)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	// a v5 view whose v6 bytes are missing does not hash to a VR digest: missing, the v6 bytes are fetched
-	return bytes.Equal(cc.digest[:], digest), nil
+	return bytes.Equal(cc.digest[:], digest), nil, nil
 }
 
 func readCandidate(src any, bodyID []byte) ([]byte, error) {
@@ -195,7 +209,45 @@ func RetainEvidenceIn(db any, e StagedEvidence) error {
 
 // EvidenceNeedIn is HandoffEvidenceNeed over a store's database.
 func EvidenceNeedIn(db any, c *evmroot.ControlState) (EvidenceNeed, error) {
-	return handoffEvidenceNeed(db, c)
+	return handoffEvidenceNeed(db, c, true)
+}
+
+// ConflictsWith reports staged evidence that differs from what db already holds under its body id: the durable store keeps the first value
+// and refuses another, so evidence that conflicts can never be promoted and must not be read by a staging in place of the durable value
+// (#1381 review). Absent values are no conflict.
+func (e StagedEvidence) ConflictsWith(db any) error {
+	if len(e.Body) != 0 {
+		held, err := readHandoffBody(db, e.BodyID)
+		if err != nil {
+			return err
+		}
+		if len(held) != 0 && !bytes.Equal(held, e.Body) {
+			return fmt.Errorf("%w: another successor body is retained under the body id", ErrAssignmentHistory)
+		}
+	}
+	if len(e.Candidate) != 0 {
+		cc, err := resolveCommittedCandidate(e.Candidate)
+		if err != nil {
+			return err
+		}
+		v5, err := readCandidate(db, e.BodyID)
+		if err != nil {
+			return err
+		}
+		if len(v5) != 0 && !bytes.Equal(v5, cc.view) {
+			return fmt.Errorf("%w: another candidate is retained under the body id", ErrAssignmentHistory)
+		}
+		if a, ok := db.(vrCandidateSource); ok && cc.vr {
+			v6, err := a.HandoffVRCandidate(e.BodyID)
+			if err != nil {
+				return err
+			}
+			if len(v6) != 0 && !bytes.Equal(v6, e.Candidate) {
+				return fmt.Errorf("%w: another candidate v6 is retained under the body id", ErrAssignmentHistory)
+			}
+		}
+	}
+	return nil
 }
 
 // Overlay is local with the staged evidence visible, read only: the recovery staging reads it as the replay will read the durable copy.
@@ -221,28 +273,37 @@ type evidenceOverlay struct {
 	body, view, v6 []byte
 }
 
+// The overlay reads the durable value first and the staged one only where the database holds none: exactly what the replay will read once
+// the staged evidence is promoted (staged evidence that conflicts with a durable value is refused before the staging, ConflictsWith).
+
 func (o *evidenceOverlay) HandoffBody(id []byte) ([]byte, error) {
-	if string(id) == o.id && len(o.body) != 0 {
-		return bytes.Clone(o.body), nil
+	held, err := readHandoffBody(o.PersistentStore, id)
+	if err != nil || len(held) != 0 || string(id) != o.id {
+		return held, err
 	}
-	return readHandoffBody(o.PersistentStore, id)
+	return bytes.Clone(o.body), nil
 }
 
 func (o *evidenceOverlay) HandoffCandidate(id []byte) ([]byte, error) {
-	if string(id) == o.id && len(o.view) != 0 {
-		return bytes.Clone(o.view), nil
+	held, err := readCandidate(o.PersistentStore, id)
+	if err != nil || len(held) != 0 || string(id) != o.id {
+		return held, err
 	}
-	return readCandidate(o.PersistentStore, id)
+	return bytes.Clone(o.view), nil
 }
 
 func (o *evidenceOverlay) HandoffVRCandidate(id []byte) ([]byte, error) {
-	if string(id) == o.id && len(o.v6) != 0 {
-		return bytes.Clone(o.v6), nil
-	}
+	var held []byte
 	if a, ok := o.PersistentStore.(vrCandidateSource); ok {
-		return a.HandoffVRCandidate(id)
+		var err error
+		if held, err = a.HandoffVRCandidate(id); err != nil {
+			return nil, err
+		}
 	}
-	return nil, nil
+	if len(held) != 0 || string(id) != o.id {
+		return held, nil
+	}
+	return bytes.Clone(o.v6), nil
 }
 
 func (o *evidenceOverlay) HandoffReceipts(id []byte) ([]byte, error) {
@@ -293,7 +354,7 @@ func (x *BlockStore) CommittedCandidateFor(c *evmroot.ControlState) ([]byte, err
 	if !ok {
 		return nil, nil
 	}
-	held, err := candidateHeld(x.storage, bodyID, digest)
+	held, _, err := candidateHeld(x.storage, bodyID, digest, true)
 	if err != nil || !held {
 		return nil, err
 	}

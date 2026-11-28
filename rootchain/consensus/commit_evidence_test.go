@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
@@ -101,13 +102,27 @@ func TestColdQuorumFinalizesTheSuccessorEntryAfterRefill(t *testing.T) {
 		require.NoError(t, err)
 		return sm.MakeVote(&drctypes.BlockData{Round: 5, Epoch: 1, Timestamp: 5000, Qc: qc}, bytes.Repeat([]byte{1}, 32), nil, nil)
 	}
+	safety := func(i int) *SafetyModule {
+		m := chain.Members[i]
+		sm, err := NewSafetyModule(5, m.ID, m.Signer, boltDB(t, "ready-"+m.ID), WithDomainBoundSigning(tbs, func(uint64) (CommittedBlockInfo, error) { return executed, nil }),
+			WithUTB(UTBSuccessor{State: committedHandoff{record: record, db: cold[i]}, Previous: previous}.Entry))
+		require.NoError(t, err)
+		return sm
+	}
+	info := &drctypes.RoundInfo{Version: 1, RoundNumber: 4, Epoch: 1, ParentRoundNumber: 3, Timestamp: 99, CurrentRootHash: executed.RootHash}
+	readyQC, err := newQuorumCertificate(t, info, nil)
+	require.NoError(t, err)
+	committing := &drctypes.BlockData{Round: 5, Epoch: 1, Timestamp: 5000, Qc: readyQC}
 	for i := range cold {
 		_, err := vote(i)
 		require.ErrorIs(t, err, ErrNotSafeToVote, "a cold root cannot derive the successor entry: no committing vote")
+		// what a recovered root checks before it admits the proposal it votes on (voteAfterRecovery), writing nothing
+		require.ErrorIs(t, safety(i).CommittingEntryReady(committing), ErrNotSafeToVote)
 	}
 
 	x := &ConsensusManager{log: slog.Default()}
-	peers := func() []peer.ID { return nil }
+	holder := testPeer(t)
+	peers := func() []peer.ID { return []peer.ID{holder} }
 	reachable := false
 	x.witnesses = func(_ context.Context, hash [32]byte, _ []peer.ID, maxBytes int) ([]byte, error) {
 		if !reachable {
@@ -130,6 +145,7 @@ func TestColdQuorumFinalizesTheSuccessorEntryAfterRefill(t *testing.T) {
 	var votes []*abdrc.VoteMsg
 	for i, db := range cold {
 		require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers))
+		require.NoError(t, safety(i).CommittingEntryReady(committing), "the holder returned: the committing vote can be made")
 		v, err := vote(i)
 		require.NoError(t, err, "after the refill the cold root makes the committing vote")
 		require.NotNil(t, v.UTB)
@@ -175,7 +191,8 @@ func TestFetchHandoffEvidence(t *testing.T) {
 	serve := func(data []byte) {
 		x.witnesses = func(_ context.Context, h [32]byte, p []peer.ID, _ int) ([]byte, error) {
 			asked = append(asked, h)
-			require.Equal(t, []peer.ID{author, other}, p)
+			require.Len(t, p, 1, "one peer at a time")
+			require.Contains(t, []peer.ID{author, other}, p[0])
 			return data, nil
 		}
 	}
@@ -220,4 +237,88 @@ func TestFetchHandoffEvidence(t *testing.T) {
 	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers))
 	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, &evmroot.ControlState{Phase: "idle"}, peers))
 	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, nil, peers))
+}
+
+// #1381 review: a peer that holds the stream for the whole deadline cannot starve a reachable holder. Every peer gets a share of the deadline in
+// each fetch, and the first peer asked rotates across fetches.
+func TestEvidenceFetchGivesEveryPeerATurn(t *testing.T) {
+	x, _, slow, holder := witnessFixture(t)
+	x.params = &Parameters{LocalTimeout: 400 * time.Millisecond}
+	data := []byte("the evidence")
+	hash := sha256.Sum256(data)
+	var first []peer.ID
+	x.witnesses = func(ctx context.Context, h [32]byte, p []peer.ID, _ int) ([]byte, error) {
+		require.Len(t, p, 1)
+		first = append(first, p[0])
+		if p[0] == slow {
+			<-ctx.Done() // holds its share of the deadline
+			return nil, ctx.Err()
+		}
+		return data, nil
+	}
+	peers := []peer.ID{slow, holder}
+	var starts []peer.ID
+	for i := 0; i < 2; i++ {
+		first = nil
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		got, err := x.fetchFromPeers(ctx, hash, peers)
+		cancel()
+		require.NoError(t, err, "the later holder is asked within the deadline")
+		require.Equal(t, data, got)
+		starts = append(starts, first[0])
+	}
+	require.NotEqual(t, starts[0], starts[1], "the first peer asked rotates")
+}
+
+// #1381 review: a recovery head's evidence is promoted before the head replaces this root's, and only if it can be: a failed write refuses the
+// recovery with the old head kept and nothing latched, and the next recovery promotes and installs. Fetched evidence that conflicts with what the
+// node database holds is not staged in place of the durable value, and the durable value stays.
+func TestRecoveryEvidenceIsPromotedBeforeTheHeadIsReplaced(t *testing.T) {
+	cms, _ := createConsensusManagers(t, 2, nil)
+	cm, peer := cms[0], cms[1]
+	cm.frontier = &frontierSampler{}
+	state, err := peer.blockStore().GetState()
+	require.NoError(t, err)
+	genesisQC := state.CommittedHead.Qc
+
+	id := bytes.Repeat([]byte{0x61}, 32)
+	evidence := storage.StagedEvidence{BodyID: id, Body: []byte("the successor body")}
+	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *evmroot.ControlState) storage.StagedEvidence { return evidence }
+	failures := 1
+	var promoted []storage.StagedEvidence
+	cm.retainEvidence = func(e storage.StagedEvidence) error {
+		if failures > 0 {
+			failures--
+			return errors.New("disk full")
+		}
+		promoted = append(promoted, e)
+		return cm.blockStore().RetainStagedEvidence(e)
+	}
+
+	before := cm.blockStore()
+	_, err = cm.recovery.Set(genesisQC)
+	require.NoError(t, err)
+	err = cm.onStateResponse(context.Background(), state)
+	require.ErrorContains(t, err, "disk full")
+	require.Same(t, before, cm.blockStore(), "the old head is kept: nothing replaced")
+	require.True(t, cm.recovery.InRecovery(), "the root stays in recovery and asks again")
+	require.False(t, cm.frontier.faulted.Load(), "a failed promotion latches nothing")
+
+	require.NoError(t, cm.onStateResponse(context.Background(), state))
+	require.False(t, cm.recovery.InRecovery())
+	require.Equal(t, []storage.StagedEvidence{evidence}, promoted)
+	raw, err := cm.blockStore().HandoffBody(id)
+	require.NoError(t, err)
+	require.Equal(t, evidence.Body, raw, "promoted before the head was replaced")
+
+	// a fetched body conflicting with the durable one: dropped, the durable value is what is staged and kept
+	conflicting := storage.StagedEvidence{BodyID: id, Body: []byte("another body")}
+	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *evmroot.ControlState) storage.StagedEvidence { return conflicting }
+	require.ErrorIs(t, conflicting.ConflictsWith(cm.blockStore().GetDB()), storage.ErrAssignmentHistory)
+	require.True(t, cm.recoveryEvidenceFor(context.Background(), state).Empty(), "the conflicting evidence is neither staged nor promoted")
+	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *evmroot.ControlState) storage.StagedEvidence { return evidence }
+	require.Equal(t, evidence, cm.recoveryEvidenceFor(context.Background(), state), "evidence equal to the durable value is no conflict")
+	raw, err = cm.blockStore().HandoffBody(id)
+	require.NoError(t, err)
+	require.Equal(t, evidence.Body, raw)
 }

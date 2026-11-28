@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
 )
@@ -42,14 +44,14 @@ func (x *ConsensusManager) fetchHandoffEvidence(ctx context.Context, need storag
 	var errs []error
 	if need.NeedBody {
 		var err error
-		if body, err = x.witnesses(ctx, [32]byte(need.BodyID), ps, storage.MaxCandidateBytes); err != nil {
+		if body, err = x.fetchFromPeers(ctx, [32]byte(need.BodyID), ps); err != nil {
 			body = nil
 			errs = append(errs, fmt.Errorf("successor body: %w", err))
 		}
 	}
 	if len(need.Digest) == 32 {
 		var err error
-		if candidate, err = x.witnesses(ctx, [32]byte(need.Digest), ps, storage.MaxCandidateBytes); err != nil {
+		if candidate, err = x.fetchFromPeers(ctx, [32]byte(need.Digest), ps); err != nil {
 			candidate = nil
 			errs = append(errs, fmt.Errorf("candidate: %w", err))
 		}
@@ -62,6 +64,36 @@ func (x *ConsensusManager) fetchHandoffEvidence(ctx context.Context, need storag
 		return staged, errors.Join(append([]error{storage.ErrAssignmentEvidence}, errs...)...)
 	}
 	return staged, nil
+}
+
+// fetchFromPeers asks the peers one at a time for the bytes of hash, each with an equal share of what is left of the deadline, starting at a
+// peer that rotates across calls (#1381 review): a slow or silent peer can hold one share only, so every peer of the list, a reachable holder
+// among them, is asked within each fetch, and none is always asked first.
+func (x *ConsensusManager) fetchFromPeers(ctx context.Context, hash [32]byte, ps []peer.ID) ([]byte, error) {
+	if len(ps) == 0 {
+		return nil, errors.New("no peer to ask")
+	}
+	start := int(x.evidenceTurn.Add(1) % uint64(len(ps)))
+	var errs []error
+	for i := range ps {
+		p := ps[(start+i)%len(ps)]
+		share := 5 * time.Second
+		if deadline, ok := ctx.Deadline(); ok {
+			share = time.Until(deadline) / time.Duration(len(ps)-i)
+		}
+		if share <= 0 {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		sub, cancel := context.WithTimeout(ctx, share)
+		data, err := x.witnesses(sub, hash, []peer.ID{p}, storage.MaxCandidateBytes)
+		cancel()
+		if err == nil {
+			return data, nil
+		}
+		errs = append(errs, fmt.Errorf("%s: %w", p, err))
+	}
+	return nil, errors.Join(errs...)
 }
 
 // ensureHandoffEvidence completes the evidence of a control this store holds (the authenticated parent of a proposal, or the leader's): what
@@ -84,25 +116,44 @@ func (x *ConsensusManager) ensureHandoffEvidence(ctx context.Context, store evid
 	return ferr
 }
 
-// ensureBlockEvidence is ensureHandoffEvidence for a proposal about to be executed on its parent in the store, when the block can need it: it
-// carries a Commit (the candidate), or its parent's handoff is committed (the body its committing vote derives the successor entry from). An
-// Abort or any other block executes from the authenticated parent alone and never waits. A failure is logged only.
-func (x *ConsensusManager) ensureBlockEvidence(ctx context.Context, store *storage.BlockStore, block *drctypes.BlockData) {
+// blockEvidenceStore is the part of the block store ensureBlockEvidence reads and completes.
+type blockEvidenceStore interface {
+	evidenceHolder
+	Block(round uint64) (*storage.ExecutedBlock, error)
+}
+
+// ensureBlockEvidence is ensureHandoffEvidence for a proposal about to be executed (or, stored already, voted on) on its parent in the store,
+// when the block can need it: it carries a Commit (the candidate), or its parent's handoff is committed (the body its committing vote derives
+// the successor entry from). An Abort or any other block executes from the authenticated parent alone and never waits. The error is
+// ErrAssignmentEvidence when a Commit's candidate is still missing, the one thing that would make the executor refuse the block; the live
+// path only logs it, a recovery's vote refuses the proposal before anything is written (voteAfterRecovery).
+func (x *ConsensusManager) ensureBlockEvidence(ctx context.Context, store blockEvidenceStore, block *drctypes.BlockData) error {
 	if store == nil || block == nil {
-		return
+		return nil
 	}
 	parent, err := store.Block(block.GetParentRound())
 	if err != nil || parent == nil || parent.ShardState.Control == nil {
-		return // the executor refuses a block without its parent
+		return nil // the executor refuses a block without its parent
 	}
 	control := parent.ShardState.Control
 	commit := block.Payload != nil && len(block.Payload.HandoffRecords) != 0 && storage.IsCommitRecord(block.Payload.HandoffRecords[0])
 	if !commit && control.Phase != "committed" {
-		return
+		return nil
 	}
-	if err := x.ensureHandoffEvidence(ctx, store, control, func() []peer.ID { return x.witnessPeers(block) }); err != nil {
+	if err := x.ensureHandoffEvidence(ctx, store, control, func() []peer.ID { return x.evidencePeersOf(block) }); err != nil {
 		x.log.WarnContext(ctx, "handoff evidence unavailable", "round", block.Round, "phase", control.Phase, "error", err)
 	}
+	if !commit {
+		return nil
+	}
+	need, err := store.HandoffEvidenceNeed(control)
+	if err != nil {
+		return err
+	}
+	if len(need.Digest) != 0 {
+		return fmt.Errorf("%w: the candidate of the Commit's endorsed parent", storage.ErrAssignmentEvidence)
+	}
+	return nil
 }
 
 // stageRecoveryEvidence fetches the evidence the committed head of a recovery response names and this root lacks, into memory only: the head
@@ -110,16 +161,62 @@ func (x *ConsensusManager) ensureBlockEvidence(ctx context.Context, store *stora
 // (#1381 review). The staging reads it through StagedEvidence.Overlay, and the caller retains it once the staging has validated the state. A
 // failed fetch does not refuse the recovery: only a pending H (or a committing vote) needs the evidence, and that is refused where it is used.
 func (x *ConsensusManager) stageRecoveryEvidence(ctx context.Context, head *drctypes.BlockData, control *evmroot.ControlState) storage.StagedEvidence {
-	need, err := x.blockStore().HandoffEvidenceNeed(control)
-	if err != nil || !need.Missing() {
-		if err != nil {
-			x.log.WarnContext(ctx, "recovery: handoff evidence of the committed head", "error", err)
-		}
+	if x.stageEvidence != nil {
+		return x.stageEvidence(ctx, head, control)
+	}
+	// read only: the head is not authenticated yet, so nothing it names is written, not even a view derived from retained v6 bytes (Held)
+	need, err := x.blockStore().HandoffEvidenceNeedReadOnly(control)
+	if err != nil {
+		x.log.WarnContext(ctx, "recovery: handoff evidence of the committed head", "error", err)
 		return storage.StagedEvidence{}
 	}
-	staged, err := x.fetchHandoffEvidence(ctx, need, func() []peer.ID { return x.witnessPeers(head) })
-	if err != nil {
-		x.log.WarnContext(ctx, "recovery: the handoff evidence the committed head names is unavailable", "error", err)
+	var staged storage.StagedEvidence
+	if need.Missing() {
+		if staged, err = x.fetchHandoffEvidence(ctx, need, func() []peer.ID { return x.evidencePeersOf(head) }); err != nil {
+			x.log.WarnContext(ctx, "recovery: the handoff evidence the committed head names is unavailable", "error", err)
+		}
+	}
+	if len(need.Held) != 0 {
+		// the view of retained v6 bytes is derived in the staging and promoted with the rest
+		staged.BodyID, staged.Digest, staged.Candidate = bytes.Clone(need.BodyID), bytes.Clone(control.CandidateDigest), need.Held
 	}
 	return staged
+}
+
+// recoveryEvidenceFor is the staged evidence of a recovery response's head as the staging may read it: evidence that conflicts with what the
+// node database already holds under its body id is dropped, so the staging reads the durable value, exactly as the replay will (#1381 review).
+func (x *ConsensusManager) recoveryEvidenceFor(ctx context.Context, rsp *abdrc.StateMsg) storage.StagedEvidence {
+	evidence := x.stageRecoveryEvidence(ctx, rsp.CommittedHead.Block, rsp.CommittedHead.Control)
+	if evidence.Empty() {
+		return evidence
+	}
+	if err := evidence.ConflictsWith(x.blockStore().GetDB()); err != nil {
+		x.log.WarnContext(ctx, "recovery: fetched handoff evidence conflicts with the retained one; the retained one is staged", "error", err)
+		return storage.StagedEvidence{}
+	}
+	return evidence
+}
+
+// promoteRecoveryEvidence makes the staged evidence of an authenticated head durable before the head replaces this root's: a failure (a write
+// error, a value the store refuses) refuses the recovery with nothing replaced, and a later recovery tries again (#1381 review).
+func (x *ConsensusManager) promoteRecoveryEvidence(evidence storage.StagedEvidence) error {
+	if evidence.Empty() {
+		return nil
+	}
+	retain := x.blockStore().RetainStagedEvidence
+	if x.retainEvidence != nil {
+		retain = x.retainEvidence
+	}
+	if err := retain(evidence); err != nil {
+		return fmt.Errorf("recovery: retaining the handoff evidence of the committed head: %w", err)
+	}
+	return nil
+}
+
+// evidencePeersOf are the roots handoff evidence is asked of: those of the block's epoch, its author first (witnessPeers).
+func (x *ConsensusManager) evidencePeersOf(block *drctypes.BlockData) []peer.ID {
+	if x.evidencePeers != nil {
+		return x.evidencePeers(block)
+	}
+	return x.witnessPeers(block)
 }
