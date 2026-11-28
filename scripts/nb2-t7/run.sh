@@ -2,6 +2,9 @@
 # Run from a fresh, dedicated bft-core checkout on the dev server.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+source scripts/nb2-t7/shutdown.sh
+mongo_timeout=timeout
+if command -v gtimeout >/dev/null; then mongo_timeout=gtimeout; fi
 : "${NB2_OUT:?absolute path to a new evidence directory}"
 : "${NB2_CONTRACTS:?pinned contracts checkout with full build}"
 : "${NB2_PLUGIN:?pinned plug-in source checkout}"
@@ -49,12 +52,20 @@ mongo_started=
 plugin_build=$(mktemp -d "$NB2_OUT/.plugin.XXXXXX")
 cleanup() {
   trap '' TERM HUP INT
-  if [[ -n "$lane_pid" ]]; then
-    kill -TERM "$lane_pid" 2>/dev/null || true
-    wait "$lane_pid" || true
+  local pid remaining groups=()
+  [[ -z "$lane_pid" ]] || groups+=("-$lane_pid")
+  # Include a job started just before a signal arrived, even before $! was saved.
+  for pid in $(jobs -p); do groups+=("-$pid"); done
+  if ! nb2_stop_targets 60 ${groups[@]+"${groups[@]}"}; then
+    echo 'NB2 retained the slot claim because its process groups are still running' >&2
+    exit 1
   fi
   if [[ -n "$mongo_started" ]]; then
-    bash scripts/ci/mongo-up.sh down "$NB2_OUT/mongo" || true
+    "$mongo_timeout" -k 5s 30s bash scripts/ci/mongo-up.sh down "$NB2_OUT/mongo" || true
+    if ! remaining=$("$mongo_timeout" -k 5s 15s docker container ls -aq --filter "name=^/${CI_MONGO_NAME}$") || [[ -n "$remaining" ]]; then
+      echo "NB2 retained the slot claim because it could not confirm MongoDB stopped ($CI_MONGO_NAME)" >&2
+      exit 1
+    fi
   fi
   if [[ -n "$lane_token" ]]; then
     (unset LANE_SLOT; scripts/lane-slot.sh release --owner nb2-t7 --token "$lane_token") || true
@@ -79,10 +90,15 @@ claim=$(
 read -r LANE_SLOT _ <<<"$claim"
 export LANE_SLOT
 mongo_started=1
-bash scripts/ci/mongo-up.sh up "$NB2_OUT/mongo"
+# Each launcher job owns its process group, including descendants of the paired lane.
+set -m
+bash scripts/ci/mongo-up.sh up "$NB2_OUT/mongo" &
+lane_pid=$!
+wait "$lane_pid"
+nb2_stop_targets 60 "-$lane_pid"
 bash scripts/reth-paired-devnet.sh 4 10 &
 lane_pid=$!
+set +m
 rc=0
 wait "$lane_pid" || rc=$?
-lane_pid=
 exit "$rc"

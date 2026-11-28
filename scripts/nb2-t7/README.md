@@ -7,10 +7,15 @@ MongoDB it owns and releases the slot. Check out a BFT merge commit in a fresh
 worktree without `test-nodes` and build both BFT tools from that commit. Keep
 the run's output outside that checkout.
 
+On cancellation, the launcher sends TERM to the lane's process group and
+escalates to KILL if any member is still running after 60 seconds. It releases
+the slot by owner and token once the processes have exited and Docker confirms
+the run's MongoDB container is gone. A failed teardown leaves the claim held.
+
 Use [qualification-pins.json](qualification-pins.json) for this lane's inputs.
 [pins.json](pins.json) supplies the testnet deployment's reviewed artifact hashes.
-Clone the pinned contracts,
-plug-in, Ureth and aggregator repositories separately. Use Linux, Go, Node 22, Forge
+Clone the pinned contracts, plug-in, Ureth and aggregator repositories separately.
+Use Linux, Go, Node 22, Forge
 and Cast 1.8.1, and solc 0.8.37. Build at most four jobs in parallel.
 
 ```sh

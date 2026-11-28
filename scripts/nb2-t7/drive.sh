@@ -3,21 +3,24 @@ set -euo pipefail
 rpc=$1 agg=$2 chain=$3 history=$4
 export NB2_HISTORY_URL="$history"
 here=$PWD/scripts/nb2-t7
+source "$here/shutdown.sh"
 scratch=$(mktemp -d "$NB2_OUT/.driver.XXXXXX")
 driver_pid=
 archive_pid=
 load_pid=
 cleanup() {
   trap '' TERM HUP INT
-  if [[ -n "$driver_pid" ]]; then kill -TERM "$driver_pid" 2>/dev/null || true; wait "$driver_pid" || true; fi
-  if [[ -n "$load_pid" ]]; then kill -TERM "$load_pid" 2>/dev/null || true; wait "$load_pid" || true; fi
-  stop_archive
+  local pids=()
+  [[ -z "$driver_pid" ]] || pids+=("$driver_pid")
+  [[ -z "$load_pid" ]] || pids+=("$load_pid")
+  [[ -z "$archive_pid" ]] || pids+=("$archive_pid")
+  pids+=($(jobs -p))
+  nb2_stop_targets 10 ${pids[@]+"${pids[@]}"} || exit 1
   rm -rf -- "$scratch"
 }
 stop_archive() {
   if [[ -n "$archive_pid" ]]; then
-    kill -TERM "$archive_pid" 2>/dev/null || true
-    wait "$archive_pid" || true
+    nb2_stop_targets 10 "$archive_pid" || return 1
     archive_pid=
   fi
 }
