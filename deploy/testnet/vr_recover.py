@@ -31,6 +31,7 @@ import uuid
 
 import handoff_ops
 import operator_rpc
+import recovery_election
 
 # cast sig 'finalizeCandidate(bytes32)', cast sig 'publish(bytes32)' (vrclient/pos_selectors_test.go)
 FINALIZE, VR_PUBLISH = '0xce48313e', '0x8b2e6dcf'
@@ -51,6 +52,62 @@ def b64int(value):
 
 def b64address(value):
     return '0x' + base64.b64decode(value).hex()
+
+
+def certified_freeze_parent(activation, epoch):
+    """Extract FrozenParent from the OldCommitProof already verified by q3-activation."""
+    raw = bytes.fromhex(activation['commit']['proof'])
+    offset = 0
+
+    def take(size):
+        nonlocal offset
+        if size > len(raw) - offset:
+            raise ValueError('truncated activation commit proof')
+        value = raw[offset:offset + size]
+        offset += size
+        return value
+
+    def head():
+        kind, size = divmod(take(1)[0], 32)
+        if 24 <= size <= 27:
+            size = int.from_bytes(take(1 << (size - 24)), 'big')
+        elif size >= 28:
+            raise ValueError('invalid activation commit proof encoding')
+        return kind, size
+
+    def scalar():
+        kind, n = head()
+        if kind == 0:
+            return n
+        if kind in (2, 3):
+            data = take(n)
+            return data.decode() if kind == 3 else data
+        if (kind, n) == (7, 22):
+            return None
+        raise ValueError('unexpected field in activation commit proof')
+
+    def fields():
+        kind, n = head()
+        if kind != 5:
+            raise ValueError('expected an activation commit proof field map')
+        return {scalar(): scalar() for _ in range(n)}
+
+    # OldCommitProof: [profile, ordered record, control state, path, commit QC, optional QC].
+    if head() != (4, 6) or scalar() != 2:
+        raise ValueError('unexpected activation commit proof profile')
+    record, control = fields(), fields()
+    parent = control.get('FrozenParent')
+    if (activation['epoch'] != epoch or record.get('Epoch') != epoch - 1 or control.get('Epoch') != epoch - 1
+            or control.get('Phase') != 'committed' or not isinstance(parent, bytes) or len(parent) != 32 or not any(parent)):
+        raise ValueError(f'activation of epoch {epoch} lacks a committed Freeze parent')
+    return '0x' + parent.hex()
+
+
+def assert_ack_child(expect, block, frozen):
+    expect(block['parentHash'].lower() == frozen['hash'].lower() and int(block['number'], 16) == int(frozen['number'], 16) + 1,
+           'the verified acknowledgement block directly extends the certified Freeze parent',
+           f'{block["hash"]} extends {block["parentHash"]}; Freeze parent {frozen["hash"]}')
+    expect(block['transactions'] == [], 'the certified acknowledgement block has no transactions', block['hash'])
 
 
 def genesis_identity(gen, i):
@@ -308,6 +365,12 @@ class Recovery:
         r.say(f'  blocks {first} -> {resumed}, {time.monotonic() - lost:.0f} s after the loss')
 
         # 2. the fresh slot: authority directory, shard node key, empty shard data, archive and execution data
+        def blocking_result(key=None, confirmed=False):
+            return recovery_election.blocking_result(lambda method, params: r.ureth(live, method, params),
+                                                     lambda *args: r.cast_run('calldata', *args), self.deployment['election'], ident, key,
+                                                     custody=self.deployment['custody'] if confirmed else None)
+
+        recovery_election.wait_clear(blocking_result, r.wait, r.say)
         k = next_slot(gen, i)
         slot = gen / f'validator{i}/recover-{k}'
         auth = slot / 'auth'
@@ -354,20 +417,20 @@ class Recovery:
         r.expect(new_status['signingKeyFingerprint'] != old_status['signingKeyFingerprint'], 'the fresh authority holds a new key',
                  new_status['signingKeyFingerprint'])
         mounts = [(old_auth, '/home/authority:ro'), (auth, '/home/authority-new')]
-        # A result that is open now froze the old, dead key: it never publishes and ends only by RejectResult after its reservation
-        # lifetime (the incumbents continue meanwhile). Recovery fences later snapshots only, so the rehearsal needs none open here.
-        open_before = r.view_text(self.deployment['election'], 'openResult()(bytes32)').strip()
-        r.expect(int(open_before, 16) == 0, 'no election result is open before the delegation (an open one froze the old key and only '
-                 'RejectResult ends it: rehearse with an election cadence longer than the recovery)', open_before)
         refused = self.cli(live, home, 'validator', 'recover', '--old-authority-home', 'authority-new', '--new-evm-authority-socket',
                            'authority-new/operator.sock', '--new-evm-authority-credential', 'authority-new/operator.cred',
                            '--new-evm-node-info', 'authority-new/node-info.json', mounts=mounts, check=False)
         r.expect(refused.returncode != 0 and 'marked volume' in refused.stderr, 'recover refuses a new authority inside the named old volume',
                  r.scrub(refused.stderr.strip()[-200:]))
-        done = self.cli(live, home, 'validator', 'recover', '--old-authority-home', 'authority', '--new-evm-authority-socket',
-                        'authority-new/operator.sock', '--new-evm-authority-credential', 'authority-new/operator.cred',
-                        '--new-evm-node-info', 'authority-new/node-info.json', '--pin-pos-policy', PIN_TEMPLATE, '--wait', '10m', mounts=mounts)
+        def rotate():
+            return self.cli(live, home, 'validator', 'recover', '--old-authority-home', 'authority', '--new-evm-authority-socket',
+                            'authority-new/operator.sock', '--new-evm-authority-credential', 'authority-new/operator.cred',
+                            '--new-evm-node-info', 'authority-new/node-info.json', '--pin-pos-policy', PIN_TEMPLATE, '--wait', '10m',
+                            mounts=mounts, check=False)
+
+        done = recovery_election.recover_when_clear(lambda: blocking_result(info['sigKey']), rotate, r.wait, r.say)
         r.keep_redacted(self.ev / 'recover.log', done.stdout + done.stderr)
+        r.expect(done.returncode == 0, 'validator recover confirmed the fresh binding and delegation', r.scrub(done.stderr.strip()[-600:]))
         r.say(f'  recover confirmed {time.monotonic() - lost:.0f} s after the loss')
         times['recoverConfirmed'] = utc()
         order = [done.stdout.find(x) for x in ('confirmed: VR stages identity', 'pinned the new signing authority', 'confirmed: identity')]
@@ -377,6 +440,7 @@ class Recovery:
                          'authority-new/operator.sock', '--new-evm-authority-credential', 'authority-new/operator.cred',
                          '--new-evm-node-info', 'authority-new/node-info.json', '--pin-pos-policy', PIN_TEMPLATE, mounts=mounts)
         r.expect('nothing to do' in again.stdout, 'a re-run of recover sends nothing', r.scrub(again.stdout.strip()[-200:]))
+        recovery_election.wait_clear(lambda: blocking_result(info['sigKey'], confirmed=True), r.wait, r.say)
 
         # 4. the entity's execution client, root and shard node on the slot: an empty execution data directory, the root's possession-proof
         # endpoint, a staging-only joiner shard node that drives the execution from genesis
@@ -398,10 +462,15 @@ class Recovery:
         ack = r.wait(f'the first certified block of shard epoch {shard_epoch} (the acknowledgement)', lambda: (lambda u: u if u and u['shardEpoch'] == shard_epoch else None)(
             self.newest_uc(live, epoch=target)), 600, every=2)
         times['ackObserved'] = utc()
+        activation = json.loads(self.fetch(f'root{live}', 'root', 'handoff', 'q3-activation', '--root-rpc', self.root_rpc, '--epoch', str(target)))
+        (self.ev / 'activation-record.json').write_text(json.dumps(activation, indent=1) + '\n')
+        ack['freezeParent'] = certified_freeze_parent(activation, target)
         ack['block'] = self.block(ack['blockHash'])
         (self.ev / 'ack-uc.json').write_text(json.dumps(ack, indent=1) + '\n')
-        r.expect(True, f'a verified UC of shard epoch {shard_epoch} certifies the successor\'s first observed block',
-                 f'block {ack["block"]["number"]} with {len(ack["block"]["transactions"])} transaction(s), shard round {ack["shardRound"]}')
+        r.expect(ack['block']['hash'].lower() == ack['blockHash'].lower(), 'the verified UC certifies the observed acknowledgement block', ack['blockHash'])
+        frozen = self.block(ack['freezeParent'])
+        r.expect(frozen['hash'].lower() == ack['freezeParent'], 'the execution node serves the certified Freeze parent', frozen['hash'])
+        assert_ack_child(r.expect, ack['block'], frozen)
         conf = json.loads(self.fetch(f'root{i}', 'q3', 'shard-conf', '--root-rpc', self.root_rpc, '--epoch', str(shard_epoch)))
         named = [v for v in conf['validators'] if v['nodeId'] == new_evm]
         r.expect(named and named[0]['sigKey'].lower() == info['sigKey'].lower() and old_evm not in [v['nodeId'] for v in conf['validators']],

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
@@ -26,6 +27,19 @@ type followRecord struct {
 	rec *archive.Record
 }
 
+type silentFollowHost struct {
+	shardnode.EvidenceHost
+	silent map[peer.ID]bool
+}
+
+func (h silentFollowHost) CreateStream(ctx context.Context, id peer.ID, protocol string) (libp2pnetwork.Stream, error) {
+	if h.silent[id] {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return h.EvidenceHost.CreateStream(ctx, id, protocol)
+}
+
 // followSource is an archive replica holding the given records that serves a non-validator follower through its public read budget.
 func followSource(t *testing.T, follower *network.Peer, f *wiringFixture, records []followRecord) peer.ID {
 	t.Helper()
@@ -41,6 +55,32 @@ func followSource(t *testing.T, follower *network.Peer, f *wiringFixture, record
 	require.NoError(t, server.SetPublicReads(Limits{Deadline: 5 * time.Second, Pending: 4, PerPeer: 2}))
 	server.Register(context.Background(), remote)
 	return remote.ID()
+}
+
+func TestHeadFollowerReservesPollTimeForLaterSources(t *testing.T) {
+	t.Parallel()
+	for _, bootstrap := range []bool{false, true} {
+		name := "head"
+		if bootstrap {
+			name = "bootstrap"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newWiringFixture(t, 2)
+			follower := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+			q, record := f.record(t, 0)
+			live := followSource(t, follower, f, []followRecord{{q, record}})
+			sources := []peer.ID{"silent-first", "silent-second", live}
+			host := silentFollowHost{EvidenceHost: follower, silent: map[peer.ID]bool{sources[0]: true, sources[1]: true}}
+			limits := DefaultLimits()
+			limits.Deadline = 1500 * time.Millisecond
+			h := HeadFollower{Binding: CertifiedBinding{Context: f.context, Subject: f.subject}, Host: host, Limits: limits,
+				Sources: func() []peer.ID { return sources }, NeedsBootstrap: func() bool { return bootstrap },
+				Offer: func(*types.UnicityCertificate, *certification.TechnicalRecord) bool { return true }}
+			started := time.Now()
+			require.True(t, h.Poll(context.Background()), "both silent peers leave time for a verified result from the last one")
+			require.Less(t, time.Since(started), limits.Deadline+300*time.Millisecond, "the deadline covers the whole poll")
+		})
+	}
 }
 
 // The root-free head follower offers the newest certificate it can verify from any source, ignores a source whose newer head is forged,

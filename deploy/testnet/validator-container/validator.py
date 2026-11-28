@@ -19,6 +19,8 @@ import time
 import urllib.error
 import urllib.request
 
+import recovery_election
+
 HOME = Path('/data')
 RELEASE = HOME / 'release'
 CONFIG = HOME / 'validator.json'
@@ -900,6 +902,18 @@ def next_slot():
     return max(used) + 1
 
 
+def recovery_blocking_result(ident, fresh_key=None, *, confirmed=False):
+    deployment = read(RELEASE/'deployment.json')
+    return recovery_election.blocking_result(lambda method, params: rpc(RPC, method, params),
+                                             lambda *args: command('cast', 'calldata', *args, output=True).stdout.strip(),
+                                             deployment['election'], ident, fresh_key,
+                                             custody=deployment['custody'] if confirmed else None)
+
+
+def recovery_status(message):
+    print(message, flush=True)
+
+
 def prepare_recovery(a, pins, cfg):
     """Check the fail-stop evidence of the current slot's authority, then prepare a fresh slot: a new shard node key in an empty
     shard home (its UTB entry store loaded from the verified seed), and the scope its fresh authority starts at."""
@@ -912,6 +926,7 @@ def prepare_recovery(a, pins, cfg):
     if not authority_lost(old):
         raise ValueError(f'the authority in {old} still answers and holds its key: this is not an authority loss '
                          '(change keys with `ubft validator rotate`)')
+    recovery_election.wait_clear(lambda: recovery_blocking_result(cfg['id']), wait_for, recovery_status)
     n = next_slot()
     evm = evm_dir(n)
     ubft('shard-node', 'init', '--home', evm, '--generate')
@@ -957,13 +972,24 @@ def recover(a, pins):
             # #1222: recover pins the fresh authority to the identity after VR's binding names its key, then signs the delegation. The
             # template is (re)written here, so a journal that reached this phase under an older container (which pinned first) resumes too
             write(d/'pos-policy-template.json', json.dumps(pos_policy_template()).encode())
-            with lock('.tx.lock', wait=True):
-                command('handoff-ubft', 'validator', 'recover', '--old-authority-home', auth_name(old),
-                        '--new-evm-authority-socket', f'{d.name}/operator.sock',
-                        '--new-evm-authority-credential', f'{d.name}/operator.cred', '--new-evm-node-info', f'{d.name}/node-info.json',
-                        '--pin-pos-policy', d/'pos-policy-template.json', '--wait', '10m', timeout=1800)   # the committee certifies on n-1 signers; a re-run resumes either way
+            def rotate():
+                with lock('.tx.lock', wait=True):
+                    return command('handoff-ubft', 'validator', 'recover', '--old-authority-home', auth_name(old),
+                                   '--new-evm-authority-socket', f'{d.name}/operator.sock',
+                                   '--new-evm-authority-credential', f'{d.name}/operator.cred', '--new-evm-node-info', f'{d.name}/node-info.json',
+                                   '--pin-pos-policy', d/'pos-policy-template.json', '--wait', '10m', timeout=1800, output=True, check=False)
+            fresh_key = read(d/'node-info.json')['sigKey']
+            done = recovery_election.recover_when_clear(lambda: recovery_blocking_result(ident, fresh_key), rotate, wait_for, recovery_status)
+            if done.stdout:
+                print(done.stdout, end='', flush=True)
+            if done.returncode:
+                raise RuntimeError(done.stderr.strip() or f'validator recover exited with status {done.returncode}')
             journal(HOME/RECOVERY, 'linking', **{k: rec[k] for k in ('id', 'old', 'new', 'scope')})
         if read(HOME/RECOVERY)['phase'] == 'linking':
+            # The old key can still be frozen by an election that opened while the transactions confirmed.
+            # Leave the confirmed transactions journalled and wait with the transaction lock free.
+            fresh_key = read(d/'node-info.json')['sigKey']
+            recovery_election.wait_clear(lambda: recovery_blocking_result(ident, fresh_key, confirmed=True), wait_for, recovery_status)
             configure_authority(new)
             write(HOME/SLOT, f'{new}\n'.encode())   # the node process restarts its services on the fresh slot
             journal(HOME/RECOVERY, 'electing', **{k: rec[k] for k in ('id', 'old', 'new', 'scope')})

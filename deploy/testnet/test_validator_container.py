@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 
 import generate
 import handoff_ops
+import recovery_election
 import vr_recover
 import vr_release
 
@@ -166,7 +167,8 @@ class ValidatorContainer(unittest.TestCase):
                 Path(args[3]).mkdir()
             return SimpleNamespace(stdout='{}', returncode=0)
         settings = dict(HOME=home, CONFIG=home/'validator.json', ubft=tool,
-                        recovery_scope=lambda: {'rootEpoch':2, 'shardEpoch':2}, **extra)
+                        recovery_scope=lambda: {'rootEpoch':2, 'shardEpoch':2}, recovery_blocking_result=lambda *_, **__: None)
+        settings.update(extra)
         return [patch.object(validator, k, v) for k, v in settings.items()]
 
     def run_patched(self, patches, fn, *args):
@@ -254,8 +256,20 @@ class ValidatorContainer(unittest.TestCase):
                 return tool(*args, **options)
             status = {'signingKeyFingerprint':'new', 'enrollmentComplete':False}
             advanced = []
-            patches = [*self.patched(home, calls), patch.object(validator, 'ubft', tool),
+            reads = iter([('transactions', 'old-result'), ('transactions', None), ('linking', 'old-result'), ('linking', None)])
+            def blocking(ident, key, *, confirmed=False):
+                phase, result = next(reads)
+                self.assertEqual((ident, key), (3, info['sigKey']))
+                self.assertEqual(confirmed, phase == 'linking')
+                self.assertEqual(json.loads((home/'recover.json').read_text())['phase'], phase)
+                self.assertFalse((home/'node-slot').exists())
+                with validator.lock('.tx.lock'):
+                    return result
+            messages = []
+            patches = [*self.patched(home, calls, recovery_blocking_result=blocking), patch.object(validator, 'ubft', tool),
                        patch.object(validator, 'command', verified_cli),
+                       patch.object(validator.time, 'sleep'),
+                       patch.object(validator, 'recovery_status', side_effect=messages.append),
                        patch.object(validator, 'RELEASE', home/'release'),
                        patch.object(validator, 'authority_status', return_value=status),
                        patch.object(validator, 'root_status', return_value={'activeEpoch':3}),
@@ -267,6 +281,9 @@ class ValidatorContainer(unittest.TestCase):
                               ('deployment.json', {'election':'0x' + '22'*20})):
                 (home/'release'/name).write_text(json.dumps(doc))
             self.assertEqual(self.run_patched(patches, validator.recover, self.settings(), {}), 0)
+            self.assertEqual(list(reads), [])
+            self.assertEqual(len(messages), 2)
+            self.assertIn('must expire and be rejected', messages[0])
             order = [c[:2] for c in calls if c[0] == 'validator']
             self.assertEqual(order, [['validator', 'recover'], ['validator', 'init']])   # the transactions before the relink
             rec, = [c for c in calls if c[:2] == ['validator', 'recover']]
@@ -460,6 +477,90 @@ class VRRecoverStage(unittest.TestCase):
         images = {role:'sha256:' + '0'*64 for role in ('node', 'rpc', 'signer', 'guard')}
         ids = {'root':[f'16Uiu2root{i}' for i in range(1, 5)], 'evm':[f'16Uiu2evm{i}' for i in range(1, 5)]}
         return generate.topology(Path('test'), 4, ids, images, '', vr_pos=True, vr_authority_follow='http://127.0.0.1:8002')
+
+    def test_acknowledgement_uses_committed_freeze_parent_and_is_empty(self):
+        parent = '0x' + 'ab' * 32
+        # The beginning of the canonical CBOR OldCommitProof: the two field maps
+        # carry epochs and the committed control state carries FrozenParent.
+        proof = ('8602a16545706f636802a36545706f63680265506861736569636f6d6d6974746564'
+                 '6c46726f7a656e506172656e745820' + parent[2:] + 'f6f6f6')
+        activation = {'epoch': 3, 'commit': {'proof': proof}}
+        self.assertEqual(vr_recover.certified_freeze_parent(activation, 3), parent)
+        with self.assertRaisesRegex(ValueError, 'lacks a committed Freeze parent'):
+            vr_recover.certified_freeze_parent(activation, 4)
+
+        def expect(condition, message, _):
+            self.assertTrue(condition, message)
+
+        frozen = {'number': '0x10', 'hash': parent}
+        ack = {'number': '0x11', 'hash': 'ack', 'parentHash': parent, 'transactions': []}
+        vr_recover.assert_ack_child(expect, ack, frozen)
+        for changes, message in (({'parentHash': 'another'}, 'directly extends'),
+                                 ({'number': '0x12'}, 'directly extends'),
+                                 ({'transactions': ['tx']}, 'has no transactions')):
+            with self.subTest(changes=changes), self.assertRaisesRegex(AssertionError, message):
+                vr_recover.assert_ack_child(expect, ack | changes, frozen)
+
+    def test_recovery_reads_the_frozen_binding_at_one_finalized_block(self):
+        make_words = lambda *words: b''.join(v.to_bytes(32, 'big') if isinstance(v, int) else v for v in words)
+        block = '0x' + '11' * 32
+        result = '0x' + '22' * 32
+        frozen, newer = bytes.fromhex('33' * 32), bytes.fromhex('44' * 32)
+        fresh = bytes.fromhex('02' + 'aa' * 32)
+        member_binding = frozen
+        delegated_key = fresh
+        members = [9]
+
+        def rpc(method, params):
+            if method == 'eth_getBlockByNumber':
+                self.assertEqual(params, ['finalized', False])
+                return {'hash': block}
+            self.assertEqual(params[1], {'blockHash': block, 'requireCanonical': True})
+            data = params[0]['data']
+            if data == ('openResult()',):
+                return result
+            if data == ('frozenMembers(bytes32)', result):
+                return '0x' + make_words(32, 1, members[0], 7, 1, 1, frozen).hex()
+            if data == ('positions(uint64)', '9'):
+                self.assertEqual(params[0]['to'], 'custody')
+                return '0x' + make_words(0, 0, 0, 0, 7, 0, 1, 1, 0).hex()
+            self.assertEqual(data, ('delegation(uint64,uint64)', '9', '7'))
+            return '0x' + (make_words(96, member_binding, 1, 0, 160, 0, 192, 0, 0, len(delegated_key)) + delegated_key.ljust(64, b'\0')).hex()
+
+        read = lambda key, **kw: recovery_election.blocking_result(rpc, lambda *args: args, 'election', 9, key, **kw)
+        self.assertEqual(read(None), result)
+        self.assertEqual(read('0x' + '03' + 'aa' * 32), result)
+        self.assertIsNone(read('0x' + fresh.hex()))
+        member_binding = newer
+        self.assertEqual(read('0x' + fresh.hex()), result, 'the new delegation does not change an already frozen old binding')
+        members[0] = 10
+        self.assertIsNone(read(None), 'an output omitting the recovering identity can proceed')
+        result = '0x' + '00' * 32
+        delegated_key = bytes.fromhex('03' + 'aa' * 32)
+        self.assertEqual(read('0x' + fresh.hex(), custody='custody'), recovery_election.AWAIT_DELEGATION,
+                         'a finalized zero open result can predate both the old-key election and the new delegation')
+        delegated_key = fresh
+        self.assertIsNone(read('0x' + fresh.hex(), custody='custody'))
+
+    def test_recovery_retries_a_fence_that_appeared_during_the_cli(self):
+        reads = iter([None, 'old-result', None])
+        refused = SimpleNamespace(returncode=1, stderr="the open result froze identity 9's staged binding")
+        done = SimpleNamespace(returncode=0, stderr='')
+        run = Mock(side_effect=[refused, done])
+        messages = []
+
+        def wait(_, ready, limit):
+            self.assertGreater(limit, 0)
+            for _ in range(3):
+                if ready():
+                    return
+            self.fail('election did not clear')
+
+        with patch.object(recovery_election.time, 'sleep'):
+            self.assertIs(recovery_election.recover_when_clear(lambda: next(reads), run, wait, messages.append), done)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(len(messages), 1)
+        self.assertIn('old-result', messages[0])
 
     def test_the_recovered_entity_runs_on_a_fresh_slot_only(self):
         compose = self.compose()

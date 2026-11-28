@@ -104,7 +104,7 @@ def main():
             if sha(context/name) != entries[name]:
                 cli.error(f'{name} differs from the pinned release')
         for path in (package/'Dockerfile', package/'debian-packages.txt', package/'validator.py', package.parent/'validator_rpc.py',
-                     package.parent/'gateway.py', package.parent/'public_relay.py'):
+                     package.parent/'gateway.py', package.parent/'public_relay.py', package.parent/'recovery_election.py'):
             shutil.copyfile(path, context/path.name)
         (context/'faucet').mkdir()
         shutil.copyfile(package.parent/'faucet/gateway.py', context/'faucet/gateway.py')
