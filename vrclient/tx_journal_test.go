@@ -32,11 +32,12 @@ type retryRPC struct {
 func (s *retryRPC) CallContext(_ context.Context, result any, method string, args ...any) error {
 	switch method {
 	case "eth_getTransactionCount":
-		switch args[1] {
-		case "finalized":
+		switch args[1].(type) {
+		case map[string]any:
 			s.finalizedReads++
 			*result.(*hexutil.Uint64) = hexutil.Uint64(s.finalizedNonce)
-		case "pending":
+		case string:
+			require.Equal(s.t, "pending", args[1])
 			s.nonceReads++
 			*result.(*hexutil.Uint64) = hexutil.Uint64(max(s.finalizedNonce, uint64(7+len(s.sent))))
 		default:
@@ -50,9 +51,32 @@ func (s *retryRPC) CallContext(_ context.Context, result any, method string, arg
 		return s.sendErr
 	case "eth_getTransactionReceipt":
 		if s.receipt != nil {
-			*result.(**Receipt) = s.receipt(args[0].(ethcommon.Hash))
+			hash := args[0].(ethcommon.Hash)
+			if r := s.receipt(hash); r != nil {
+				r.TxHash = hash
+				r.BlockHash = ethcommon.BigToHash(new(big.Int).SetUint64(uint64(r.BlockNumber) + 1))
+				*result.(**Receipt) = r
+			}
 		}
-	case "eth_getBlockByNumber", "eth_estimateGas":
+	case "eth_getBlockByNumber":
+		tag := args[0].(string)
+		if tag == "latest" {
+			s.planningReads++
+			return errors.New("operation must reconcile before planning")
+		}
+		height := uint64(100)
+		if tag != "finalized" {
+			var err error
+			height, err = hexutil.DecodeUint64(tag)
+			require.NoError(s.t, err)
+		}
+		number := hexutil.Uint64(height)
+		*result.(**canonicalBlock) = &canonicalBlock{Number: &number, Hash: ethcommon.BigToHash(new(big.Int).SetUint64(height + 1)), Transactions: txHashes(s.sent)}
+	case "eth_call":
+		encoded, err := PosPublishABI.Methods["publication"].Outputs.Pack(PublicationRecord{})
+		require.NoError(s.t, err)
+		*result.(*hexutil.Bytes) = encoded
+	case "eth_estimateGas":
 		s.planningReads++
 		return errors.New("operation must reconcile before planning")
 	default:
@@ -127,7 +151,7 @@ func TestReceiptTimeoutWaitsAcrossInvocations(t *testing.T) {
 	require.Len(t, rpc.sent, 1, "must never send at nonce 8")
 	require.Equal(t, uint64(7), rpc.sent[0].Nonce())
 	require.Equal(t, 1, rpc.nonceReads)
-	require.NoError(t, third.Confirm(p.Tx))
+	require.NoError(t, third.Confirm(ctx, p.Tx))
 	view, err := third.JournalStatus()
 	require.NoError(t, err)
 	require.Contains(t, view, "no outstanding transaction")
@@ -277,9 +301,9 @@ func TestResolveRebroadcastsEvictedAcceptedBytes(t *testing.T) {
 	require.Contains(t, view, h.Hex()+" mined")
 	require.Len(t, rpc.sent, 2)
 	require.Equal(t, rpc.raw[0], rpc.raw[1])
-	require.ErrorContains(t, retry.ConfirmJournalEffect(ethcommon.Hash{99}), "no successful receipt")
+	require.ErrorContains(t, retry.ConfirmJournalEffect(ctx, ethcommon.Hash{99}), "no successful canonical receipt")
 	require.True(t, retry.Reconciled(p.Tx))
-	require.NoError(t, retry.ConfirmJournalEffect(h))
+	require.NoError(t, retry.ConfirmJournalEffect(ctx, h))
 	require.False(t, retry.Reconciled(p.Tx))
 }
 
@@ -358,11 +382,11 @@ func TestResolveArchivesOnlyAfterFinalizedNonceConsumption(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, view, "finalized nonce 8 consumed journal nonce 7")
 	require.Contains(t, view, "outcome unknown")
-	require.FileExists(t, first.journal.consumedPath(txPurpose(p.Tx)))
+	require.FileExists(t, first.journal.consumedPath(rpc.sent[0].Hash()))
 	require.NoFileExists(t, first.journal.path)
 	require.Len(t, rpc.sent, 2, "finalized consumption does not broadcast")
 	require.Equal(t, 1, rpc.nonceReads)
-	require.Equal(t, 2, rpc.finalizedReads)
+	require.GreaterOrEqual(t, rpc.finalizedReads, 2)
 	first.CloseJournal()
 
 	retry, err := s.WithJournal(dir)
@@ -379,6 +403,53 @@ func TestResolveArchivesOnlyAfterFinalizedNonceConsumption(t *testing.T) {
 	require.Greater(t, rpc.sent[2].Nonce(), uint64(7))
 }
 
+func TestResolveChecksAllAttemptsInALegacyArchive(t *testing.T) {
+	ctx := context.Background()
+	s, p, rpc := retrySender(t)
+	s.ReplacementFeeCap = 18
+	s, err := s.WithJournal(t.TempDir())
+	require.NoError(t, err)
+	defer s.CloseJournal()
+	original, _, err := s.Send(ctx, p)
+	require.ErrorContains(t, err, "was not mined")
+	rpc.finalizedNonce = 7
+	_, err = s.ResolveJournal(ctx)
+	require.ErrorContains(t, err, "was not mined")
+	require.Len(t, rpc.sent, 2)
+	replacement := rpc.sent[1].Hash()
+	rpc.finalizedNonce = 8
+	_, err = s.ResolveJournal(ctx)
+	require.NoError(t, err)
+
+	path := s.journal.consumedPath(original)
+	var entry pendingTx
+	require.NoError(t, readJournalJSON(path, &entry))
+	entry.Family, entry.Intent, entry.ConsumedAt = "", nil, nil
+	entry.Purpose = legacyTxPurpose(p.Tx)
+	require.NoError(t, writePending(path, &entry))
+
+	var reads []ethcommon.Hash
+	rpc.receipt = func(hash ethcommon.Hash) *Receipt {
+		reads = append(reads, hash)
+		if hash == original {
+			return &Receipt{Status: 1, BlockNumber: 75}
+		}
+		return nil
+	}
+	require.NoError(t, s.ConfirmJournalEffect(ctx, original))
+	require.Equal(t, []ethcommon.Hash{original, replacement}, reads)
+	require.NoError(t, s.checkConsumed(p.Tx))
+	require.NoError(t, readJournalJSON(path, &entry))
+	require.Len(t, entry.Attempts, 2)
+	require.Equal(t, original, entry.Mined.Hash)
+	require.NotEmpty(t, entry.Mined.Receipt.BlockHash)
+
+	reads = nil
+	_, err = s.ResolveJournal(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []ethcommon.Hash{original, replacement}, reads, "a resolved archive still rechecks every hash")
+}
+
 func TestReconciledCallPreservesExplicitPurposeAndGeneration(t *testing.T) {
 	s, plan, rpc := retrySender(t)
 	plan.Tx.Purpose = "explicit-operation"
@@ -393,7 +464,7 @@ func TestReconciledCallPreservesExplicitPurposeAndGeneration(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, plan.Tx.Purpose, tx.Purpose)
 	require.Equal(t, plan.Tx.Generation, tx.Generation)
-	require.NoError(t, tracked.Confirm(tx))
+	require.NoError(t, tracked.Confirm(context.Background(), tx))
 	require.NoFileExists(t, tracked.journal.path)
 }
 

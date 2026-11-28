@@ -93,11 +93,11 @@ func TestPoSApplyKeepsFirstBondReceiptAcrossStalePositions(t *testing.T) {
 	require.NoError(t, err, out)
 	require.Contains(t, out, "awaiting confirmation")
 	out, err = runValidator(t, home, "apply", "--bond", "2000000000000000000")
-	require.ErrorContains(t, err, "not visible yet", out)
+	require.ErrorContains(t, err, "the journaled bond", out)
 	require.Equal(t, 4, chain.Sends(), "the stale first-bond view cannot send another bond")
 	chain.With(func(c *vrfake.Chain) { c.Head-- })
 	out, err = runValidator(t, home, "apply")
-	require.ErrorContains(t, err, "older than required block", out)
+	require.ErrorContains(t, err, "execution header", out)
 	require.Equal(t, 4, chain.Sends(), "a view older than the receipt cannot confirm its effect")
 	chain.With(func(c *vrfake.Chain) { c.Head++ })
 
@@ -140,7 +140,42 @@ func TestPoSApplyConfirmsRebondBeforeDelegation(t *testing.T) {
 	})
 }
 
-func TestPoSUnknownBondFencesAmountChangesUntilResolveProvesLaterGeneration(t *testing.T) {
+func TestValidatorRotateRefusesChangedPayeeWhileJournaled(t *testing.T) {
+	chain, url := fakeNetwork(t)
+	home := initHome(t, url)
+	_, keys := loadHome(t, home)
+	chain.Fund((vrclient.Sender{Key: keys.Operator}).From(), big.NewInt(1e18))
+	out, err := runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	id := readConfig(t, home).ID
+	payeeA, payeeB := common.Address{0xaa}, common.Address{0xbb}
+	chain.With(func(c *vrfake.Chain) { c.HideReceipts = true })
+	out, err = runValidator(t, home, "rotate", "--new-payee", payeeA.Hex(), "--wait", "20ms")
+	require.ErrorContains(t, err, "was not mined", out)
+	require.Equal(t, 3, chain.Sends())
+
+	chain.With(func(c *vrfake.Chain) { c.HideReceipts = false })
+	out, err = runValidator(t, home, "rotate", "--new-payee", payeeB.Hex())
+	require.ErrorContains(t, err, "transaction journal holds operation", out)
+	require.ErrorContains(t, err, payeeA.Hex())
+	require.ErrorContains(t, err, "tx status or resolve")
+	require.NotContains(t, out, "staged:")
+	require.Equal(t, payeeA, chain.Identity(id).Staged.Payee)
+	require.Equal(t, 3, chain.Sends())
+
+	out, err = runValidator(t, home, "rotate", "--new-payee", payeeA.Hex())
+	require.NoError(t, err, out)
+	require.Contains(t, out, "staged:")
+	require.Contains(t, out, "payee "+payeeA.Hex())
+	require.Equal(t, 3, chain.Sends(), "recovery confirms the signed proposal without sending")
+	out, err = runValidator(t, home, "rotate", "--new-payee", payeeB.Hex())
+	require.NoError(t, err, out)
+	require.Contains(t, out, "payee "+payeeB.Hex())
+	require.Equal(t, payeeB, chain.Identity(id).Staged.Payee)
+	require.Equal(t, 4, chain.Sends())
+}
+
+func TestPoSResolveFindsArchivedBondReceiptAfterMaturity(t *testing.T) {
 	chain, home := posApplyBondNetwork(t)
 	chain.With(func(c *vrfake.Chain) {
 		c.AfterSend = func(c *vrfake.Chain, data []byte) {
@@ -154,7 +189,7 @@ func TestPoSUnknownBondFencesAmountChangesUntilResolveProvesLaterGeneration(t *t
 	require.Equal(t, 4, chain.Sends())
 	out, err = runValidator(t, home, "tx", "resolve")
 	require.NoError(t, err, out)
-	require.Contains(t, out, "outcome unknown")
+	require.Contains(t, out, "canonical block includes attempt")
 	id := readConfig(t, home).ID
 	chain.With(func(c *vrfake.Chain) {
 		c.AfterSend, c.HideReceipts = nil, false
@@ -165,37 +200,127 @@ func TestPoSUnknownBondFencesAmountChangesUntilResolveProvesLaterGeneration(t *t
 	})
 	out, err = runValidator(t, home, "apply", "--bond", "2000000000000000000")
 	require.ErrorContains(t, err, "consumed without a tracked receipt", out)
-	require.Equal(t, 4, chain.Sends(), "an altered amount cannot bypass the same identity's fence")
-	out, err = runValidator(t, home, "tx", "resolve")
-	require.NoError(t, err, out)
-	require.Contains(t, out, "outcome unknown at generation 1")
+	require.Equal(t, 4, chain.Sends(), "changing the amount cannot bypass the same identity's fence")
 
 	chain.With(func(c *vrfake.Chain) {
 		c.Pos.PositionView = nil
 		c.MoveHeadLocked(func(c *vrfake.Chain) {
 			p := c.Pos.Positions[id]
-			p.Generation, p.OpenLots, p.LotCount = 2, 0, 0
-			c.Pos.Delegations[[2]uint64{id, 2}] = c.Pos.Delegations[[2]uint64{id, 1}]
+			p.RetirementRequested, p.OpenLots = true, 0
+			require.EqualValues(t, 1, p.Generation, "the next bond itself must open generation 2")
 		})
 	})
 	out, err = runValidator(t, home, "apply")
 	require.ErrorContains(t, err, "consumed without a tracked receipt", out)
 	require.Equal(t, 4, chain.Sends(), "the new plan waits for explicit resolution")
-	chain.With(func(c *vrfake.Chain) { c.Head -= 2 })
 	out, err = runValidator(t, home, "tx", "resolve")
 	require.NoError(t, err, out)
-	require.Contains(t, out, "waiting for a finalized view")
-	chain.With(func(c *vrfake.Chain) { c.Head += 2 })
-	out, err = runValidator(t, home, "tx", "resolve")
-	require.NoError(t, err, out)
-	require.Contains(t, out, "generation advanced to 2 at finalized block")
+	require.Contains(t, out, "confirmed bond of 1000000000000000000 wei")
+	require.Contains(t, out, "generation 1")
 	out, err = runValidator(t, home, "apply")
 	require.NoError(t, err, out)
-	require.Equal(t, 5, chain.Sends())
+	require.Equal(t, 6, chain.Sends())
 	chain.With(func(c *vrfake.Chain) {
 		require.EqualValues(t, 2, c.Pos.Positions[id].Generation)
 		require.EqualValues(t, 1, c.Pos.Positions[id].OpenLots)
 	})
+}
+
+func TestPoSResolveReleasesRebondWhenFinalizedNonceBelongsToAnotherTransaction(t *testing.T) {
+	chain, home := posApplyBondNetwork(t)
+	out, err := runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	id := readConfig(t, home).ID
+	_, keys := loadHome(t, home)
+	owner := (vrclient.Sender{Key: keys.Operator}).From()
+	chain.With(func(c *vrfake.Chain) {
+		p := c.Pos.Positions[id]
+		p.RetirementRequested, p.OpenLots = true, 0
+		c.RejectSend = true
+	})
+	out, err = runValidator(t, home, "apply", "--wait", "20ms")
+	require.ErrorContains(t, err, "broadcast unavailable", out)
+	require.Equal(t, 4, chain.Sends())
+	chain.With(func(c *vrfake.Chain) {
+		c.ConsumeNonceLocked(owner, common.Hash{0xc5})
+		c.RejectSend = false
+	})
+	out, err = runValidator(t, home, "tx", "resolve")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "a different finalized transaction consumed the nonce and the intended effect is absent")
+	out, err = runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	require.Equal(t, 6, chain.Sends())
+	chain.With(func(c *vrfake.Chain) {
+		require.EqualValues(t, 2, c.Pos.Positions[id].Generation)
+		require.EqualValues(t, 1, c.Pos.Positions[id].OpenLots)
+	})
+}
+
+func TestPoSResolveFindsArchivedClaimReceiptAndPermitsAnotherClaim(t *testing.T) {
+	chain, home := posApplyBondNetwork(t)
+	out, err := runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	id := readConfig(t, home).ID
+	chain.With(func(c *vrfake.Chain) {
+		c.ClaimCredit = big.NewInt(100)
+		c.Pos.Positions[id].OpenLots = 0
+		c.HideReceipts = true
+	})
+	out, err = runValidator(t, home, "claim", "--wait", "20ms")
+	require.ErrorContains(t, err, "was not mined", out)
+	out, err = runValidator(t, home, "tx", "resolve")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "canonical block includes attempt")
+	chain.With(func(c *vrfake.Chain) {
+		c.ClaimCredit, c.HideReceipts = big.NewInt(200), false
+	})
+	out, err = runValidator(t, home, "claim")
+	require.ErrorContains(t, err, "consumed without a tracked receipt", out)
+	require.Equal(t, 5, chain.Sends())
+	out, err = runValidator(t, home, "tx", "resolve")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "claimed 100 wei")
+	out, err = runValidator(t, home, "claim")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "claimed 200 base units")
+	require.Equal(t, 6, chain.Sends())
+}
+
+func TestPoSReorgedBondReceiptCannotConfirmReusedLot(t *testing.T) {
+	chain, home := posApplyBondNetwork(t)
+	chain.With(func(c *vrfake.Chain) {
+		c.Pos.PositionView = func(_ uint64, p vrfake.Position) vrfake.Position {
+			p.OpenLots = 0
+			return p
+		}
+	})
+	out, err := runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "bonded lot", out)
+	require.Equal(t, 4, chain.Sends())
+	id := readConfig(t, home).ID
+	chain.With(func(c *vrfake.Chain) {
+		replacement := common.Hash{0xb4}
+		c.BlockHashes = map[uint64]common.Hash{c.Head: replacement}
+		c.Pos.PositionView = nil
+		p := c.Pos.Positions[id]
+		require.EqualValues(t, 1, p.Generation)
+		require.EqualValues(t, 1, p.OpenLots)
+		lots := c.Pos.BondLots[[2]uint64{id, 1}]
+		// The replacement branch holds a bond of different value at the same lot ID.
+		data, err := vrclient.CustodyABI.Events["Bonded"].Inputs.NonIndexed().Pack(uint64(1), big.NewInt(2e18))
+		require.NoError(t, err)
+		c.Logs = append(c.Logs, map[string]any{"address": c.Custody, "topics": []common.Hash{
+			vrclient.CustodyABI.Events["Bonded"].ID, common.BigToHash(new(big.Int).SetUint64(id)), common.BigToHash(lots[0])},
+			"data": hexutil.Bytes(data), "blockHash": replacement})
+	})
+	out, err = runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "receipt is no longer canonical", out)
+	require.Equal(t, 4, chain.Sends())
+	out, err = runValidator(t, home, "tx", "status")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "outcome unknown")
+	require.NotContains(t, out, "awaiting confirmation")
 }
 
 func TestValidatorRecoveryWaitsForExplicitResolveBeforePolicyGuards(t *testing.T) {
@@ -275,7 +400,7 @@ func TestValidatorRecoveryWaitsForExplicitResolveBeforePolicyGuards(t *testing.T
 			require.Contains(t, out, "broadcast acknowledged: false")
 			chain.With(func(c *vrfake.Chain) {
 				require.EqualValues(t, 7, c.Nonces[sender.From()], "guards and status must never broadcast")
-				c.Nonces[sender.From()]++ // a different finalized transaction consumed the nonce
+				c.ConsumeNonceLocked(sender.From(), common.Hash{0xaa})
 			})
 			out, err = runValidator(t, home, "tx", "resolve")
 			require.NoError(t, err, out)

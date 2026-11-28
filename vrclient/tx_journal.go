@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
@@ -27,10 +28,32 @@ type pendingTx struct {
 	Purpose    string        `json:"purpose"`
 	Family     string        `json:"family,omitempty"`
 	Scope      *TxGeneration `json:"generationScope,omitempty"`
+	Intent     *txIntent     `json:"intent,omitempty"`
 	Attempts   []txAttempt   `json:"attempts"`
 	Mined      *minedTx      `json:"mined,omitempty"`
 	ConsumedAt *uint64       `json:"consumedAt,omitempty"`
 	ResolvedAt *uint64       `json:"resolvedAt,omitempty"`
+	Outcome    string        `json:"outcome,omitempty"`
+}
+
+// The signed attempts remain the source of truth for older journal entries.
+type txIntent struct {
+	To    ethcommon.Address `json:"to"`
+	Value string            `json:"valueWei"`
+	Data  hexutil.Bytes     `json:"calldata"`
+}
+
+func intentOf(tx Tx) *txIntent {
+	value := "0"
+	if tx.Value != nil {
+		value = tx.Value.String()
+	}
+	return &txIntent{To: tx.To, Value: value, Data: bytes.Clone(tx.Data)}
+}
+
+func (i *txIntent) matches(tx Tx) bool {
+	want := intentOf(tx)
+	return i.To == want.To && i.Value == want.Value && bytes.Equal(i.Data, want.Data)
 }
 
 type minedTx struct {
@@ -102,18 +125,34 @@ func legacyTxPurpose(tx Tx) string {
 
 func (s Sender) reconciled(tx Tx) *minedTx {
 	if s.Journaled(tx) {
-		return s.journal.pending.Mined
+		if mined := s.journal.pending.Mined; mined != nil && mined.Receipt.Status == 1 {
+			return mined
+		}
 	}
 	return nil
 }
 
-// Journaled reports whether the sender has already signed a transaction for this operation.
+// Journaled reports whether the exact call has already been signed.
 func (s Sender) Journaled(tx Tx) bool {
+	original, ok := s.SavedCall(tx)
+	return ok && intentOf(original).matches(tx)
+}
+
+// SavedCall locates an operation by scope and returns the original signed call.
+// Callers can resume from its input after checking the subject they intend to use.
+func (s Sender) SavedCall(tx Tx) (Tx, bool) {
 	if s.journal == nil || s.journal.pending == nil {
-		return false
+		return Tx{}, false
 	}
 	p := s.journal.pending
-	return p.Purpose == txPurpose(tx) || (p.Family == "" && p.Purpose == legacyTxPurpose(tx))
+	if p.Purpose != txPurpose(tx) && !(p.Family == "" && p.Purpose == legacyTxPurpose(tx)) {
+		return Tx{}, false
+	}
+	if p.Scope != nil && (tx.Generation == nil || *p.Scope != *tx.Generation) {
+		return Tx{}, false
+	}
+	original, err := s.originalCall(p)
+	return original, err == nil && original.To == tx.To
 }
 
 // Reconciled reports whether the journal holds a successful receipt for this operation.
@@ -122,15 +161,23 @@ func (s Sender) Reconciled(tx Tx) bool { return s.reconciled(tx) != nil }
 // ReconciledCall returns the original call and receipt when the resumed command needs to
 // verify an effect that changed the inputs used for planning (for example, registration).
 func (s Sender) ReconciledCall(to ethcommon.Address) (Tx, *Receipt, bool) {
-	if s.journal == nil || s.journal.pending == nil || s.journal.pending.Mined == nil {
+	if s.journal == nil || s.journal.pending == nil || s.journal.pending.Mined == nil || s.journal.pending.Mined.Receipt.Status != 1 {
 		return Tx{}, nil, false
 	}
 	p := s.journal.pending
-	txs, err := s.decodeAttempts(p)
-	if err != nil || *txs[0].To() != to {
+	tx, err := s.originalCall(p)
+	if err != nil || tx.To != to {
 		return Tx{}, nil, false
 	}
-	tx := Tx{To: to, Data: txs[0].Data(), Value: txs[0].Value(), Generation: p.Scope}
+	return tx, p.Mined.Receipt, true
+}
+
+func (s Sender) originalCall(p *pendingTx) (Tx, error) {
+	txs, err := s.decodeAttempts(p)
+	if err != nil {
+		return Tx{}, err
+	}
+	tx := Tx{To: *txs[0].To(), Data: txs[0].Data(), Value: txs[0].Value(), Generation: p.Scope}
 	family := p.Family
 	if family == "" {
 		family = p.Purpose
@@ -138,21 +185,77 @@ func (s Sender) ReconciledCall(to ethcommon.Address) (Tx, *Receipt, bool) {
 	if purpose, ok := strings.CutPrefix(family, "operation:"); ok {
 		tx.Purpose = purpose
 	}
-	return tx, p.Mined.Receipt, true
+	return tx, nil
 }
 
 // Confirm clears a matching successful operation after the caller has verified its effect.
-func (s Sender) Confirm(tx Tx) error {
-	if s.reconciled(tx) == nil {
+func (s Sender) Confirm(ctx context.Context, tx Tx) error {
+	return s.confirm(ctx, tx, nil)
+}
+
+// ConfirmBond records the verified custody position before clearing its receipt.
+func (s Sender) ConfirmBond(ctx context.Context, tx Tx, scope TxGeneration, block uint64) error {
+	return s.confirm(ctx, tx, func() error { return s.RecordPositionFloor(scope, block, true) })
+}
+
+func (s Sender) confirm(ctx context.Context, tx Tx, effect func() error) error {
+	mined := s.reconciled(tx)
+	if mined == nil {
 		return nil
+	}
+	canonical, err := s.canonicalReceipt(ctx, mined.Hash, mined.Receipt)
+	if err != nil {
+		return err
+	}
+	if !canonical {
+		return errors.Join(errReceiptReorged, s.clearReceipt())
+	}
+	if effect != nil {
+		if err := effect(); err != nil {
+			return err
+		}
 	}
 	return s.journal.save(nil)
 }
 
+var errReceiptReorged = errors.New("the journaled receipt is no longer canonical; outcome unknown, use ubft validator tx resolve")
+
+func (s Sender) canonicalReceipt(ctx context.Context, hash ethcommon.Hash, receipt *Receipt) (bool, error) {
+	if receipt.BlockHash == (ethcommon.Hash{}) || receipt.TxHash != hash || receipt.Status > 1 {
+		return false, fmt.Errorf("receipt for %s lacks a valid transaction hash, block hash or status", hash)
+	}
+	block, err := readCanonicalBlock(ctx, s.RPC, hexutil.EncodeUint64(uint64(receipt.BlockNumber)))
+	if err != nil {
+		return false, err
+	}
+	return *block.Number == receipt.BlockNumber && block.Hash == receipt.BlockHash && slices.Contains(block.Transactions, hash), nil
+}
+
+func (s Sender) clearReceipt() error {
+	p := *s.journal.pending
+	p.Mined = nil
+	s.journal.nextNonce = 0
+	return s.journal.save(&p)
+}
+
 // Reconcile checks for a receipt and records success durably. It never sends a transaction.
 func (s Sender) Reconcile(ctx context.Context) error {
-	if s.journal == nil || s.journal.pending == nil || s.journal.pending.Mined != nil {
+	if s.journal == nil || s.journal.pending == nil {
 		return nil
+	}
+	if mined := s.journal.pending.Mined; mined != nil {
+		if mined.Receipt.BlockHash == (ethcommon.Hash{}) {
+			// A legacy receipt did not preserve its block hash. Fetch it again below.
+			if err := s.clearReceipt(); err != nil {
+				return err
+			}
+		} else {
+			canonical, err := s.canonicalReceipt(ctx, mined.Hash, mined.Receipt)
+			if err != nil || canonical {
+				return err
+			}
+			return errors.Join(errReceiptReorged, s.clearReceipt())
+		}
 	}
 	txs, err := s.decodeAttempts(s.journal.pending)
 	if err != nil {
@@ -190,8 +293,15 @@ func (s Sender) checkOperation(tx Tx) error {
 	if j == nil {
 		return nil
 	}
-	if j.pending != nil && !s.Journaled(tx) {
-		return fmt.Errorf("transaction journal holds operation %s; check ubft validator tx status", j.pending.Purpose)
+	if j.pending != nil {
+		if s.Journaled(tx) {
+			return nil
+		}
+		detail, err := s.describeIntent(j.pending)
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("transaction journal holds operation %s; check ubft validator tx status or resolve", detail)
 	}
 	if j.pending == nil && tx.Purpose == "" && tx.Generation == nil {
 		if call, err := DecodeCall(tx.Data); err == nil && generationOperation(call.Method) {
@@ -199,6 +309,18 @@ func (s Sender) checkOperation(tx Tx) error {
 		}
 	}
 	return s.checkConsumed(tx)
+}
+
+func (s Sender) describeIntent(p *pendingTx) (string, error) {
+	original, err := s.originalCall(p)
+	if err != nil {
+		return "", err
+	}
+	call, err := DecodeCall(original.Data)
+	if err != nil {
+		return fmt.Sprintf("%s, target %s, value %s wei", p.Purpose, original.To, original.Value), nil
+	}
+	return fmt.Sprintf("%s, target %s, value %s wei, call %s", p.Purpose, original.To, original.Value, call), nil
 }
 
 func (s Sender) decodeAttempts(p *pendingTx) ([]*types.Transaction, error) {
@@ -226,9 +348,12 @@ func (s Sender) decodeAttempts(p *pendingTx) ([]*types.Transaction, error) {
 			return nil, errors.New("pending replacement changes more than the fees or has an insufficient bump")
 		}
 	}
+	if p.Intent != nil && !p.Intent.matches(Tx{To: *txs[0].To(), Value: txs[0].Value(), Data: txs[0].Data()}) {
+		return nil, errors.New("journaled intent does not match its signed attempts")
+	}
 	if p.Mined != nil {
-		if p.Mined.Receipt == nil || p.Mined.Receipt.Status != 1 {
-			return nil, errors.New("invalid journaled successful receipt")
+		if p.Mined.Receipt == nil || p.Mined.Receipt.Status > 1 {
+			return nil, errors.New("invalid journaled receipt")
 		}
 		for _, tx := range txs {
 			if p.Mined.Hash == tx.Hash() {
@@ -242,134 +367,48 @@ func (s Sender) decodeAttempts(p *pendingTx) ([]*types.Transaction, error) {
 
 // JournalStatus describes the current operation without exposing its signed bytes.
 func (s Sender) JournalStatus() (string, error) {
-	if s.journal == nil || s.journal.pending == nil {
+	if s.journal == nil {
 		return "no outstanding transaction\n", nil
 	}
-	p := s.journal.pending
-	txs, err := s.decodeAttempts(p)
+	var status strings.Builder
+	if p := s.journal.pending; p == nil {
+		status.WriteString("no outstanding transaction\n")
+	} else if err := s.describeJournal(&status, p); err != nil {
+		return "", err
+	}
+	archives, err := s.consumedOperations()
 	if err != nil {
 		return "", err
 	}
-	var status strings.Builder
-	fmt.Fprintf(&status, "sender %s, chain %s, nonce %d\npurpose %s\n", s.From(), s.ChainID, txs[0].Nonce(), p.Purpose)
-	if call, err := DecodeCall(txs[0].Data()); err == nil {
-		fmt.Fprintf(&status, "target %s, call %s\n", txs[0].To(), call.String())
-	}
-	for i, tx := range txs {
-		fmt.Fprintf(&status, "%s fee cap %s wei/gas, broadcast acknowledged: %t\n", tx.Hash(), tx.GasFeeCap(), p.Attempts[i].Accepted)
-	}
-	if p.Mined != nil {
-		fmt.Fprintf(&status, "%s mined in block %d; awaiting confirmation of the command's effect\n", p.Mined.Hash, p.Mined.Receipt.BlockNumber)
+	for _, a := range archives {
+		fmt.Fprintf(&status, "archived in %s\n", a.path)
+		if a.entry.Outcome != "" && a.entry.ResolvedAt != nil {
+			fmt.Fprintf(&status, "%s: %s\n", a.entry.Purpose, a.entry.Outcome)
+		} else if err := s.describeJournal(&status, &a.entry); err != nil {
+			return "", err
+		}
 	}
 	return status.String(), nil
 }
 
-// ConfirmJournalEffect is the operator's acknowledgement that the named successful
-// transaction's intended effect was checked outside the original command.
-func (s Sender) ConfirmJournalEffect(hash ethcommon.Hash) error {
-	if s.journal == nil || s.journal.pending == nil || s.journal.pending.Mined == nil || s.journal.pending.Mined.Hash != hash {
-		return errors.New("the named transaction has no successful receipt in the journal")
-	}
-	p := s.journal.pending
+func (s Sender) describeJournal(status *strings.Builder, p *pendingTx) error {
 	txs, err := s.decodeAttempts(p)
 	if err != nil {
 		return err
 	}
-	if call, err := DecodeCall(txs[0].Data()); err == nil && call.Contract == "StakeCustody" && call.Method == "bond" {
-		id := call.Args[0].Value.(uint64)
-		custody := *txs[0].To()
-		generation, _, ok := CustodyBondedLot(p.Mined.Receipt, custody, id, txs[0].Value())
-		if !ok || (p.Scope != nil && p.Scope.Number != generation) {
-			return errors.New("the saved bond receipt does not prove the intended lot and generation")
-		}
-		if err := s.RecordPositionFloor(TxGeneration{Contract: custody, ID: id, Number: generation}, uint64(p.Mined.Receipt.BlockNumber), true); err != nil {
-			return err
-		}
+	fmt.Fprintf(status, "sender %s, chain %s, nonce %d\npurpose %s\n", s.From(), s.ChainID, txs[0].Nonce(), p.Purpose)
+	if call, err := DecodeCall(txs[0].Data()); err == nil {
+		fmt.Fprintf(status, "target %s, value %s wei, call %s\n", txs[0].To(), txs[0].Value(), call.String())
 	}
-	return s.journal.save(nil)
-}
-
-// ResolveJournal explicitly retries an outstanding send under the journal lock. Each call
-// either retries the most recent signed bytes or records one higher-priced attempt.
-func (s Sender) ResolveJournal(ctx context.Context) (string, error) {
-	if err := s.Reconcile(ctx); err != nil {
-		return "", err
+	for i, tx := range txs {
+		fmt.Fprintf(status, "%s fee cap %s wei/gas, broadcast acknowledged: %t\n", tx.Hash(), tx.GasFeeCap(), p.Attempts[i].Accepted)
 	}
-	j := s.journal
-	if j != nil && j.pending == nil {
-		return s.resolveConsumed(ctx)
+	if p.Mined != nil {
+		fmt.Fprintf(status, "%s mined in block %d (%s); awaiting confirmation of the command's effect\n", p.Mined.Hash, p.Mined.Receipt.BlockNumber, p.Mined.Receipt.BlockHash)
+	} else {
+		fmt.Fprintln(status, "outcome unknown; use ubft validator tx resolve to check the saved attempts")
 	}
-	if j == nil || j.pending.Mined != nil {
-		return s.JournalStatus()
-	}
-	txs, err := s.decodeAttempts(j.pending)
-	if err != nil {
-		return "", err
-	}
-	latest := txs[len(txs)-1]
-	nonce := latest.Nonce()
-	var canonical hexutil.Uint64
-	var consumedAt *uint64
-	var nonceAt any = "finalized"
-	if j.pending.Scope != nil {
-		view, height, err := New(s.RPC, ethcommon.Address{}).PinCanonical(ctx, "finalized")
-		if err != nil {
-			return "", err
-		}
-		nonceAt, consumedAt = view.blockParam(), &height
-	}
-	if err := s.RPC.CallContext(ctx, &canonical, "eth_getTransactionCount", s.From(), nonceAt); err != nil {
-		return "", fmt.Errorf("checking finalized account nonce: %w", err)
-	}
-	if uint64(canonical) > nonce {
-		if err := s.Reconcile(ctx); err != nil {
-			return "", err
-		}
-		if j.pending.Mined != nil {
-			return s.JournalStatus()
-		}
-		if consumedAt != nil {
-			p := *j.pending
-			p.ConsumedAt = consumedAt
-			if err := j.save(&p); err != nil {
-				return "", err
-			}
-		}
-		path := j.consumedPath(j.pending.Purpose)
-		if err := os.Rename(j.path, path); err != nil {
-			return "", err
-		}
-		if err := syncDirectory(filepath.Dir(j.path)); err != nil {
-			return "", err
-		}
-		j.pending = nil
-		j.nextNonce = uint64(canonical)
-		return fmt.Sprintf("finalized nonce %d consumed journal nonce %d without a tracked receipt; outcome unknown, saved evidence in %s\n", canonical, nonce, path), nil
-	}
-
-	replacement, raw, err := s.replacement(latest)
-	if err != nil {
-		return "", err
-	}
-	if replacement != nil {
-		p := *j.pending
-		p.Attempts = append(append([]txAttempt(nil), p.Attempts...), txAttempt{Raw: raw})
-		if err := j.save(&p); err != nil {
-			return "", err
-		}
-		txs = append(txs, replacement)
-	}
-	// An attempt may have mined since the first read, including during replacement preparation.
-	if err := s.Reconcile(ctx); err != nil {
-		return "", err
-	}
-	if j.pending.Mined != nil {
-		return s.JournalStatus()
-	}
-	if _, _, err := s.sendJournaled(ctx, txs); err != nil {
-		return "", err
-	}
-	return s.JournalStatus()
+	return nil
 }
 
 func (s Sender) waitJournaled(ctx context.Context, txs []*types.Transaction) (ethcommon.Hash, *Receipt, error) {
@@ -484,10 +523,6 @@ func syncDirectory(path string) error {
 	}
 	defer dir.Close()
 	return dir.Sync()
-}
-
-func (j *txJournal) consumedPath(purpose string) string {
-	return j.path + ".consumed-" + ethcrypto.Keccak256Hash([]byte(purpose)).Hex()
 }
 
 func (j *txJournal) save(p *pendingTx) error {

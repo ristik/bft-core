@@ -15,7 +15,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 )
 
-// Tx is one owner transaction: no value, a VR or module call.
+// Tx is one owner transaction, a VR or module call.
 type Tx struct {
 	To   ethcommon.Address
 	Data []byte
@@ -70,11 +70,11 @@ func (s Sender) Plan(ctx context.Context, tx Tx) (Plan, error) {
 	if err := s.Reconcile(ctx); err != nil {
 		return p, err
 	}
-	if p.mined = s.reconciled(tx); p.mined != nil {
-		return p, nil
-	}
 	if err := s.checkOperation(tx); err != nil {
 		return p, err
+	}
+	if p.mined = s.reconciled(tx); p.mined != nil {
+		return p, nil
 	}
 	if s.Journaled(tx) {
 		p.pending = true
@@ -157,6 +157,8 @@ type Log struct {
 type Receipt struct {
 	Status      hexutil.Uint64 `json:"status"`
 	BlockNumber hexutil.Uint64 `json:"blockNumber"`
+	BlockHash   ethcommon.Hash `json:"blockHash"`
+	TxHash      ethcommon.Hash `json:"transactionHash"`
 	GasUsed     hexutil.Uint64 `json:"gasUsed"`
 	Logs        []Log          `json:"logs"`
 }
@@ -166,11 +168,11 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 	if err := s.Reconcile(ctx); err != nil {
 		return ethcommon.Hash{}, nil, err
 	}
-	if mined := s.reconciled(p.Tx); mined != nil {
-		return mined.Hash, mined.Receipt, nil
-	}
 	if err := s.checkOperation(p.Tx); err != nil {
 		return ethcommon.Hash{}, nil, err
+	}
+	if mined := s.reconciled(p.Tx); mined != nil {
+		return mined.Hash, mined.Receipt, nil
 	}
 	if s.Journaled(p.Tx) {
 		txs, err := s.decodeAttempts(s.journal.pending)
@@ -202,7 +204,8 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 		return ethcommon.Hash{}, nil, err
 	}
 	if s.journal != nil {
-		entry := &pendingTx{Purpose: txPurpose(p.Tx), Family: txFamily(p.Tx), Scope: p.Tx.Generation, Attempts: []txAttempt{{Raw: raw}}}
+		entry := &pendingTx{Purpose: txPurpose(p.Tx), Family: txFamily(p.Tx), Scope: p.Tx.Generation,
+			Intent: intentOf(p.Tx), Attempts: []txAttempt{{Raw: raw}}}
 		if err := s.journal.save(entry); err != nil {
 			return tx.Hash(), nil, err
 		}
@@ -223,6 +226,15 @@ func (s Sender) minedReceipt(ctx context.Context, hashes []ethcommon.Hash) (ethc
 		var r *Receipt
 		if err := s.RPC.CallContext(ctx, &r, "eth_getTransactionReceipt", hash); err != nil {
 			return hash, nil, err
+		}
+		if r != nil && s.journal != nil {
+			canonical, err := s.canonicalReceipt(ctx, hash, r)
+			if err != nil {
+				return hash, nil, err
+			}
+			if !canonical {
+				continue
+			}
 		}
 		if r != nil {
 			if r.Status != 1 {

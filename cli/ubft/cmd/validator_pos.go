@@ -144,7 +144,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 	}
 	if have && !f.DryRun {
 		if registered {
-			if err := rememberRegistration(v, s, regTx, regReceipt, id); err != nil {
+			if err := rememberRegistration(ctx, v, s, regTx, regReceipt, id); err != nil {
 				return err
 			}
 		} else if err := v.rememberID(id); err != nil {
@@ -253,7 +253,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 			if !sameDelegation(d.Binding, req.Binding) {
 				return nil, fmt.Errorf("%w: the journaled delegation of identity %d is not staged yet; re-run apply to check its effect", ErrValidator, id)
 			}
-			if err := s.Confirm(tx); err != nil {
+			if err := s.Confirm(ctx, tx); err != nil {
 				return nil, err
 			}
 		}
@@ -326,7 +326,10 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 	case have:
 		// already registered in VR: continue from custody (the id must be free there, or already ours)
 		if !f.DryRun {
-			if _, _, _, ok := recoveredCall(s, custody, "StakeCustody", "bond"); ok {
+			if tx, _, _, ok := recoveredCall(s, custody, "StakeCustody", "bond"); ok {
+				if pf.Bond != "" && tx.Value.Cmp(bond) != 0 {
+					return fmt.Errorf("%w: the journaled bond for identity %d is %s wei; check ubft validator tx status or resolve", ErrValidator, id, tx.Value)
+				}
 				if err := confirmApplyBond(ctx, ch, s, custody, id); err != nil {
 					return err
 				}
@@ -342,7 +345,7 @@ func validatorApplyPoS(cmd *cobra.Command, f *txFlags, pf *posFlags, v *loadedVa
 				if cid, ok := vrclient.CustodyRegisteredID(custodyReceipt, custody); !ok || cid != id {
 					return fmt.Errorf("%w: journaled custody registration does not name identity %d", ErrValidator, id)
 				}
-				if err := s.Confirm(custodyTx); err != nil {
+				if err := s.Confirm(ctx, custodyTx); err != nil {
 					return err
 				}
 			}
@@ -486,10 +489,7 @@ func confirmApplyBond(ctx context.Context, ch *validatorChain, s vrclient.Sender
 	}
 	for _, visible := range lots {
 		if visible.Cmp(lot) == 0 {
-			if err := s.RecordPositionFloor(vrclient.TxGeneration{Contract: custody, ID: id, Number: generation}, block, true); err != nil {
-				return err
-			}
-			return s.Confirm(tx)
+			return s.ConfirmBond(ctx, tx, vrclient.TxGeneration{Contract: custody, ID: id, Number: generation}, block)
 		}
 	}
 	return fmt.Errorf("%w: bond lot %s for identity %d generation %d is not visible yet; retry apply", ErrValidator, lot, id, generation)
@@ -571,7 +571,7 @@ goes to the address that received it (the withdrawal address); this command clai
 				if err := reportClaim(w, r, custody, s.From()); err != nil {
 					return err
 				}
-				return s.Confirm(tx)
+				return s.Confirm(ctx, tx)
 			}
 			var generation custodyPosition
 			if err := ch.vr.CallPosMulti(ctx, custody, vrclient.CustodyABI, "positions", &generation, id); err != nil {
@@ -637,7 +637,7 @@ func anchorTerms(ctx context.Context, w io.Writer, ch *validatorChain, s vrclien
 			return false, err
 		}
 		if anchored {
-			if err := s.Confirm(tx); err != nil {
+			if err := s.Confirm(ctx, tx); err != nil {
 				return false, err
 			}
 		}
@@ -675,7 +675,7 @@ func anchorTerms(ctx context.Context, w io.Writer, ch *validatorChain, s vrclien
 			return false, fmt.Errorf("%w: %s: %w", ErrValidator, what, err)
 		}
 		fmt.Fprintf(w, "  sent: %s, included in block %d (gas used %d)\n", h.Hex(), r.BlockNumber, r.GasUsed)
-		if err := s.Confirm(p.Tx); err != nil {
+		if err := s.Confirm(ctx, p.Tx); err != nil {
 			return false, err
 		}
 	}
@@ -959,6 +959,10 @@ func publishOwnPosProof(ctx context.Context, w io.Writer, v *loadedValidator, ke
 func submitMemberProof(ctx context.Context, w io.Writer, keys *validatorKeys, ch *validatorChain, sender vrclient.Sender,
 	election common.Address, result [32]byte, member vrclient.FrozenMember, dryRun bool) error {
 	tx := vrclient.Tx{To: election, Purpose: fmt.Sprintf("%s/%x/pos-proof/%d", election, result, member.Id)}
+	saved, journaled := sender.SavedCall(tx)
+	if journaled {
+		tx = saved
+	}
 	recorded := func() (bool, error) {
 		var accepted [32]byte
 		err := ch.vr.CallPos(ctx, election, vrclient.PosPublishABI, "popHash", &accepted, result, member.Id)
@@ -967,7 +971,7 @@ func submitMemberProof(ctx context.Context, w io.Writer, keys *validatorKeys, ch
 	if hasProof, err := recorded(); err != nil {
 		return err
 	} else if hasProof {
-		return sender.Confirm(tx)
+		return sender.Confirm(ctx, tx)
 	}
 	verify := func(_ int, _ *vrclient.Receipt) ([]step, error) {
 		hasProof, err := recorded()
@@ -977,7 +981,7 @@ func submitMemberProof(ctx context.Context, w io.Writer, keys *validatorKeys, ch
 		return nil, err
 	}
 	proofStep := step{what: fmt.Sprintf("submit identity %d's possession proof for result %x", member.Id, result), tx: tx}
-	if sender.Journaled(tx) {
+	if journaled {
 		return runSteps(ctx, w, sender, dryRun, []step{proofStep}, verify)
 	}
 	if keys.EVMAuth == nil {
@@ -999,7 +1003,7 @@ func submitMemberProof(ctx context.Context, w io.Writer, keys *validatorKeys, ch
 	err = runSteps(ctx, w, sender, dryRun, []step{proofStep}, verify)
 	if err != nil {
 		if accepted, checkErr := recorded(); checkErr == nil && accepted {
-			return sender.Confirm(tx)
+			return sender.Confirm(ctx, proofStep.tx)
 		}
 	}
 	return err
@@ -1163,7 +1167,7 @@ func publishReadyResult(ctx context.Context, w io.Writer, r posPublishRun) error
 	if view.Published {
 		// finalized in P85: done once VR holds the publication too (quietly: every member polls until the result activates)
 		if out, err := r.Chain.Output(ctx, r.Rid); err == nil && requireVRPublished(out) == nil {
-			return confirmPublishedResult(r)
+			return confirmPublishedResult(ctx, r)
 		}
 	}
 	if due, err := awaitFinalizerTurn(ctx, w, r.Order, r.Rid, r.Members); err != nil || !due {
@@ -1176,7 +1180,7 @@ func publishReadyResult(ctx context.Context, w io.Writer, r posPublishRun) error
 	err = runPosPublish(ctx, w, r)
 	if err != nil {
 		if out, readErr := r.Chain.Output(ctx, r.Rid); readErr == nil && requireVRPublished(out) == nil {
-			return confirmPublishedResult(r)
+			return confirmPublishedResult(ctx, r)
 		}
 	}
 	return err
@@ -1198,13 +1202,16 @@ func posPublishSteps(r posPublishRun) ([]step, error) {
 	}, nil
 }
 
-func confirmPublishedResult(r posPublishRun) error {
+func confirmPublishedResult(ctx context.Context, r posPublishRun) error {
 	steps, err := posPublishSteps(r)
 	if err != nil {
 		return err
 	}
 	for _, step := range steps {
-		if err := r.Sender.Confirm(step.tx); err != nil {
+		if saved, ok := r.Sender.SavedCall(step.tx); ok && len(step.tx.Data) == 0 {
+			step.tx = saved
+		}
+		if err := r.Sender.Confirm(ctx, step.tx); err != nil {
 			return err
 		}
 	}
@@ -1233,7 +1240,9 @@ func runPosPublish(ctx context.Context, w io.Writer, r posPublishRun) error {
 	if err != nil {
 		return err
 	}
-	if plan[0] && !r.Sender.Journaled(all[0].tx) { // holders are read only when proofs must still be submitted
+	if saved, ok := r.Sender.SavedCall(all[0].tx); ok {
+		all[0].tx = saved
+	} else if plan[0] { // holders are read only when proofs must still be submitted
 		pops, err := r.Pops(ctx)
 		if err != nil {
 			return err
@@ -1251,7 +1260,7 @@ func runPosPublish(ctx context.Context, w io.Writer, r posPublishRun) error {
 			steps = append(steps, st)
 			kinds = append(kinds, i)
 		} else {
-			if err := r.Sender.Confirm(st.tx); err != nil {
+			if err := r.Sender.Confirm(ctx, st.tx); err != nil {
 				return err
 			}
 			fmt.Fprintf(w, "already done: %s\n", st.what)

@@ -265,7 +265,7 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 	delegateTx, recoveredAdmit := recoveredDelegation(r.sender, r.election, r.id, latest.Position.Generation, delegationOf(r.want))
 	if !plan.Stage {
 		if recoveredProposal {
-			if err := r.sender.Confirm(proposalTx); err != nil {
+			if err := r.sender.Confirm(ctx, proposalTx); err != nil {
 				return err
 			}
 		}
@@ -273,7 +273,7 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 	}
 	if !plan.Admit {
 		if recoveredAdmit {
-			if err := r.sender.Confirm(delegateTx); err != nil {
+			if err := r.sender.Confirm(ctx, delegateTx); err != nil {
 				return err
 			}
 		}

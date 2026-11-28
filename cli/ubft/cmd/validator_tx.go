@@ -106,6 +106,8 @@ type txFlags struct {
 	validatorFlags
 	DryRun bool
 	Wait   time.Duration
+	// Explicit resolution scans active and archived attempts itself, including reverts.
+	explicitResolve bool
 	// RetiredRootKeys is the release's published list of earlier root histories' root key hashes (#1297): a configured root key on it is refused.
 	// enrollsRootKey (apply, rotate) reads the release's shipped list by default (release/retired-root-keys.json under the validator home) when
 	// RetiredRootKeys is empty; NoRetiredRootKeys opts out of that default.
@@ -173,7 +175,7 @@ func runStepsAs(ctx context.Context, base error, w io.Writer, s vrclient.Sender,
 			}
 			steps = append(steps[:i+1], more...)
 		}
-		if err := s.Confirm(st.tx); err != nil {
+		if err := s.Confirm(ctx, st.tx); err != nil {
 			return fmt.Errorf("%w: %s: confirming the journaled effect: %w", base, st.what, err)
 		}
 	}
@@ -220,7 +222,9 @@ func openTx(cmd *cobra.Command, f *txFlags) (*loadedValidator, *validatorKeys, *
 		s, err = s.WithJournal(dataDir, "vr-transactions", fmt.Sprintf("%x", ch.cfg.Network))
 		if err == nil {
 			ch.closeTx = s.CloseJournal
-			err = s.Reconcile(cmd.Context())
+			if !f.explicitResolve {
+				err = s.Reconcile(cmd.Context())
+			}
 		}
 		if err != nil {
 			ch.close()
@@ -317,7 +321,7 @@ func recoveredCall(s vrclient.Sender, to common.Address, contract, method string
 	return tx, receipt, call, err == nil && call.Contract == contract && call.Method == method
 }
 
-func rememberRegistration(v *loadedValidator, s vrclient.Sender, tx vrclient.Tx, receipt *vrclient.Receipt, id uint64) error {
+func rememberRegistration(ctx context.Context, v *loadedValidator, s vrclient.Sender, tx vrclient.Tx, receipt *vrclient.Receipt, id uint64) error {
 	registered, ok := vrclient.RegisteredID(receipt, tx.To)
 	if !ok || registered != id {
 		return fmt.Errorf("%w: journaled register receipt does not name identity %d", ErrValidator, id)
@@ -325,7 +329,7 @@ func rememberRegistration(v *loadedValidator, s vrclient.Sender, tx vrclient.Tx,
 	if err := v.rememberID(id); err != nil {
 		return err
 	}
-	return s.Confirm(tx)
+	return s.Confirm(ctx, tx)
 }
 
 // ---- apply ---------------------------------------------------------------------------------------------------------------------------
@@ -386,7 +390,7 @@ func validatorApply(cmd *cobra.Command, f *txFlags, pf *posFlags) error {
 			return err
 		}
 		if haveReceipt {
-			if err := rememberRegistration(v, s, recovered, receipt, id); err != nil {
+			if err := rememberRegistration(ctx, v, s, recovered, receipt, id); err != nil {
 				return err
 			}
 		}
@@ -709,37 +713,55 @@ func validatorRotate(cmd *cobra.Command, f *rotateFlags) error {
 	if err != nil {
 		return err
 	}
-	if tx, ok := recoveredBindingProposal(s, ch.vr.Registry, id, r); ok {
-		verify := func(_ int, _ *vrclient.Receipt) ([]step, error) {
-			if !vrclient.BindingMatches(idn.Current, r) && !(idn.StagedRef != [32]byte{} && vrclient.BindingMatches(idn.Staged, r)) {
-				return nil, fmt.Errorf("%w: the journaled binding proposal for identity %d is not visible yet; re-run rotate to check its effect", ErrValidator, id)
-			}
-			return nil, nil
+	var confirmed vrclient.Binding
+	var staged bool
+	verify := func(_ int, receipt *vrclient.Receipt) ([]step, error) {
+		view, height, err := ch.vr.PinCanonical(ctx, "latest")
+		if err != nil {
+			return nil, err
 		}
-		return runSteps(ctx, w, s, f.DryRun, []step{{what: fmt.Sprintf("confirm the binding proposal for identity %d", id), tx: tx}}, verify)
+		if height < uint64(receipt.BlockNumber) {
+			return nil, fmt.Errorf("%w: binding view at block %d is older than the receipt block %d; re-run rotate", ErrValidator, height, receipt.BlockNumber)
+		}
+		var found bool
+		confirmed, staged, found, err = view.BindingEffect(ctx, id, r)
+		if err == nil && !found {
+			err = fmt.Errorf("%w: the journaled binding proposal for identity %d is not visible yet; re-run rotate to check its effect", ErrValidator, id)
+		}
+		return nil, err
 	}
-	if vrclient.BindingMatches(idn.Current, r) {
-		return fmt.Errorf("%w: the proposed binding is identity %d's current one", ErrValidator, id)
+	var action step
+	if tx, ok := recoveredBindingProposal(s, ch.vr.Registry, id, r); ok {
+		action = step{what: fmt.Sprintf("confirm the binding proposal for identity %d", id), tx: tx}
+	} else {
+		if vrclient.BindingMatches(idn.Current, r) {
+			return fmt.Errorf("%w: the proposed binding is identity %d's current one", ErrValidator, id)
+		}
+		signed, err := vrclient.SignWith(ctx, ch.domain(), s.From(), true, id, r, root, evm)
+		if err != nil {
+			return err
+		}
+		data, err := vrclient.ProposeBindingCalldata(id, signed)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "identity %d, generation %d; binding nonce %d; digest %x\n", id, idn.Generation, idn.BindingNonce, signed.Digest)
+		if idn.StagedRef != ([32]byte{}) {
+			fmt.Fprintf(w, "note: a staged binding %x is replaced\n", idn.StagedRef)
+		}
+		action = step{what: fmt.Sprintf("stage a new binding for identity %d", id),
+			tx: generationTx(ch.vr.Registry, data, ch.vr.Registry, id, idn.Generation, true)}
 	}
-	signed, err := vrclient.SignWith(ctx, ch.domain(), s.From(), true, id, r, root, evm)
-	if err != nil {
-		return err
-	}
-	data, err := vrclient.ProposeBindingCalldata(id, signed)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(w, "identity %d, generation %d; binding nonce %d; digest %x\n", id, idn.Generation, idn.BindingNonce, signed.Digest)
-	if idn.StagedRef != ([32]byte{}) {
-		fmt.Fprintf(w, "note: a staged binding %x is replaced\n", idn.StagedRef)
-	}
-	if err := runSteps(ctx, w, s, f.DryRun, []step{{what: fmt.Sprintf("stage a new binding for identity %d", id),
-		tx: generationTx(ch.vr.Registry, data, ch.vr.Registry, id, idn.Generation, true)}}, nil); err != nil {
+	if err := runSteps(ctx, w, s, f.DryRun, []step{action}, verify); err != nil {
 		return err
 	}
 	if !f.DryRun {
-		fmt.Fprintln(w, "staged: it is installed at the boundary of the next output that captures it (status shows the staged binding until then);"+
-			" then switch the nodes to the new keys and update validator.json")
+		if staged {
+			fmt.Fprintf(w, "staged: root node %s, EVM node %s, payee %s; switch the nodes after status shows the binding installed at a boundary\n",
+				confirmed.RootNodeID, confirmed.EvmNodeID, confirmed.Payee)
+		} else {
+			fmt.Fprintf(w, "installed: root node %s, EVM node %s, payee %s\n", confirmed.RootNodeID, confirmed.EvmNodeID, confirmed.Payee)
+		}
 	}
 	return nil
 }

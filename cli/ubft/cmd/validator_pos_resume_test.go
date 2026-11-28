@@ -121,6 +121,7 @@ func (f *fakePosChain) Output(_ context.Context, _ [32]byte) (vrclient.OutputVie
 
 // serve is a JSON-RPC endpoint for the sender: it prices and simulates everything successfully, and applies a mined transaction to the fake state.
 func (f *fakePosChain) serve(t *testing.T, members uint32) *rpc.Client {
+	var sentHashes []common.Hash
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ID     json.RawMessage   `json:"id"`
@@ -131,7 +132,9 @@ func (f *fakePosChain) serve(t *testing.T, members uint32) *rpc.Client {
 		var res any
 		switch req.Method {
 		case "eth_getBlockByNumber":
-			res = map[string]any{"baseFeePerGas": "0x7"}
+			f.mu.Lock()
+			res = map[string]any{"baseFeePerGas": "0x7", "number": "0x1", "hash": common.Hash{1}, "transactions": append([]common.Hash(nil), sentHashes...)}
+			f.mu.Unlock()
 		case "eth_estimateGas":
 			res = "0x5208"
 		case "eth_getTransactionCount":
@@ -145,6 +148,7 @@ func (f *fakePosChain) serve(t *testing.T, members uint32) *rpc.Client {
 			require.NoError(t, tx.UnmarshalBinary(raw))
 			f.mu.Lock()
 			f.nonces = append(f.nonces, tx.Nonce())
+			sentHashes = append(sentHashes, tx.Hash())
 			switch hex.EncodeToString(tx.Data()[:4]) {
 			case hex.EncodeToString(vrclient.PosPublishABI.Methods["submitAssignmentPoPs"].ID):
 				f.sent = append(f.sent, "submit")
@@ -170,7 +174,7 @@ func (f *fakePosChain) serve(t *testing.T, members uint32) *rpc.Client {
 			require.NoError(t, json.Unmarshal(req.Params[0], &hash))
 			f.mu.Lock()
 			if !f.holdFinalize || hash != f.heldFinalize {
-				res = map[string]any{"status": "0x1", "blockNumber": "0x1", "gasUsed": "0x1", "logs": []any{}}
+				res = map[string]any{"status": "0x1", "blockNumber": "0x1", "blockHash": common.Hash{1}, "transactionHash": hash, "gasUsed": "0x1", "logs": []any{}}
 			}
 			f.mu.Unlock()
 		default:

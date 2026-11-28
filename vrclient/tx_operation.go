@@ -1,7 +1,6 @@
 package vrclient
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -133,77 +132,16 @@ func (s Sender) checkConsumed(tx Tx) error {
 		if p.Family != family && !(p.Scope == nil && p.Family == tx.To.Hex()+"/mature" && strings.HasPrefix(family, p.Family+":")) {
 			continue
 		}
-		if p.ResolvedAt != nil && p.Scope != nil && tx.Generation != nil && tx.Generation.Number > p.Scope.Number {
+		if p.Outcome != "" && p.ResolvedAt != nil {
 			continue
 		}
-		return fmt.Errorf("a finalized nonce was consumed without a tracked receipt for this operation; check its effect and the saved evidence in %s, then use ubft validator tx resolve", archived.path)
+		detail, err := s.describeIntent(&p)
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("a finalized nonce was consumed without a tracked receipt for this operation; saved %s in %s, use ubft validator tx status or resolve", detail, archived.path)
 	}
 	return nil
-}
-
-func (s Sender) resolveConsumed(ctx context.Context) (string, error) {
-	archives, err := s.consumedOperations()
-	if err != nil {
-		return "", err
-	}
-	var status strings.Builder
-	status.WriteString("no outstanding transaction\n")
-	var view *Client
-	var block uint64
-	for _, archived := range archives {
-		p := archived.entry
-		if p.ResolvedAt != nil {
-			continue
-		}
-		if p.Scope == nil || p.ConsumedAt == nil {
-			fmt.Fprintf(&status, "%s: outcome unknown, no recorded generation to reconcile\n", p.Purpose)
-			continue
-		}
-		if view == nil {
-			view, block, err = New(s.RPC, common.Address{}).PinCanonical(ctx, "finalized")
-			if err != nil {
-				return "", err
-			}
-		}
-		if block < *p.ConsumedAt {
-			fmt.Fprintf(&status, "%s: waiting for a finalized view at or after block %d\n", p.Purpose, *p.ConsumedAt)
-			continue
-		}
-		scope := *p.Scope
-		var generation uint64
-		if scope.Registry {
-			registry := *view
-			registry.Registry = scope.Contract
-			id, err := registry.Identity(ctx, scope.ID)
-			if err != nil {
-				return "", err
-			}
-			generation = id.Generation
-		} else {
-			var position CustodyPosition
-			if err := view.CallPosMulti(ctx, scope.Contract, CustodyABI, "positions", &position, scope.ID); err != nil {
-				return "", err
-			}
-			generation = position.Generation
-		}
-		if generation <= scope.Number {
-			fmt.Fprintf(&status, "%s: outcome unknown at generation %d\n", p.Purpose, generation)
-			continue
-		}
-		scope.Number = generation
-		if err := s.RecordPositionFloor(scope, block, false); err != nil {
-			return "", err
-		}
-		p.ResolvedAt = &block
-		if err := writePending(archived.path, &p); err != nil {
-			return "", err
-		}
-		if err := syncDirectory(filepath.Dir(archived.path)); err != nil {
-			return "", err
-		}
-		fmt.Fprintf(&status, "%s: generation advanced to %d at finalized block %d; later generations can proceed\n", p.Purpose, generation, block)
-	}
-	return status.String(), nil
 }
 
 // PositionFloor is the newest confirmed custody or registry view for an identity.

@@ -27,14 +27,14 @@ func validatorTxCmd(base *baseFlags) *cobra.Command {
 		},
 	}
 	statusFlags.validatorFlags.add(status)
-	resolveFlags := &txFlags{validatorFlags: validatorFlags{baseFlags: base}}
+	resolveFlags := &txFlags{validatorFlags: validatorFlags{baseFlags: base}, explicitResolve: true}
 	var cap uint64
 	var confirm string
 	resolve := &cobra.Command{
 		Use: "resolve", Short: "Reconcile the outstanding nonce or explicitly retry the saved operation", Args: cobra.NoArgs,
 		Long: "Check tracked receipts and the finalized account nonce before resending. " +
 			"By default, resend the latest saved bytes. A sufficient --replacement-fee-cap permits one higher-priced attempt at the same nonce. " +
-			"When no transaction is outstanding, check whether finalized state has moved beyond an archived operation's generation. " +
+			"Recheck archived attempts and verify their effects or prove a different finalized transaction used the nonce. " +
 			"Review the operation with tx status before retrying. To acknowledge a successful receipt, first verify the operation's intended effect.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_, _, ch, s, err := openTx(cmd, resolveFlags)
@@ -47,7 +47,7 @@ func validatorTxCmd(base *baseFlags) *cobra.Command {
 				if err != nil || len(raw) != common.HashLength || cap != 0 {
 					return fmt.Errorf("%w: --confirm-effect requires a 32-byte transaction hash and cannot be combined with --replacement-fee-cap", ErrValidator)
 				}
-				if err := s.ConfirmJournalEffect(common.BytesToHash(raw)); err != nil {
+				if err := s.ConfirmJournalEffect(cmd.Context(), common.BytesToHash(raw)); err != nil {
 					return err
 				}
 				fmt.Fprintln(cmd.OutOrStdout(), "confirmed the journaled operation's effect")
