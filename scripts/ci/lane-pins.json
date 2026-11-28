@@ -60,8 +60,8 @@
     },
     "contracts": {
       "repository": "https://github.com/ristik/unicity-pos-contracts.git",
-      "commit": "b1047a32cabc575760eff34d60c31ac7ea7e9b84",
-      "note": "contracts main at the merge of contracts#110 (b1047a3, reciprocal merge pins), including #107 (ERC20 NB2), #109 (reciprocal xrepo pin), #93 (activation-bound tests), #108 (publication fixture repair) and #105 (9b029516, bft-core#1319; its sources are 85950b44: record kind 9 PoPMissed in the SealRegistry, VR and custody; ElectionPolicy.parkMissed parks a certified incumbent)",
+      "commit": "e5d6bb779348bdaf88c904eb7f0a72e082b7f6a8",
+      "note": "contracts main at the merge of contracts#111 (e5d6bb7, published PoP-miss guard and custody runtime headroom), including #107 (ERC20 NB2), #109 (reciprocal xrepo pin), #93 (activation-bound tests), #108 (publication fixture repair) and #105 (9b029516, bft-core#1319; its sources are 85950b44: record kind 9 PoPMissed in the SealRegistry, VR and custody; ElectionPolicy.parkMissed parks a certified incumbent)",
       "branch": "main"
     },
     "state-transition-sdk-js": {
