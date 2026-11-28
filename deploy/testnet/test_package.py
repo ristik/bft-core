@@ -101,10 +101,8 @@ class BlockInterval(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)/'tn-fixture';out.mkdir()
             return generate.topology(out,n,{'root':['r%d'%i for i in range(n)],'evm':['e%d'%i for i in range(n)]},self.images,'captcha',**kw)
-    def test_the_default_is_unpaced_until_the_pin_has_the_flag_and_ten_seconds_has_a_t2_that_covers_it(self):
-        # 0 until the pin and image bump that carries --target-block-interval (bft-core#1169), then 10000
-        self.assertEqual(generate.BLOCK_INTERVAL_MS,0)
-        self.assertEqual(generate.TESTNET_BLOCK_INTERVAL_MS,10000)
+    def test_the_default_is_ten_seconds_and_t2_covers_it(self):
+        self.assertEqual(generate.BLOCK_INTERVAL_MS,10000)
         self.assertEqual(generate.t2_for_block_interval(10000),20000)
         self.assertGreaterEqual(generate.t2_for_block_interval(10000),generate.min_t2_ms(10000))
         self.assertEqual(generate.t2_for_block_interval(0),5000,'without an interval the T2 is the one every lane runs')
