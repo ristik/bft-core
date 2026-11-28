@@ -12,8 +12,17 @@ if command -v gtimeout >/dev/null; then mongo_timeout=gtimeout; fi
 : "${URETH_BIN:?pinned ureth executable}"
 : "${NB2_URETH_SOURCE:?checkout containing the pinned Ureth source}"
 NB2_LANE_SLOT=${NB2_LANE_SLOT:-2}
-[[ "$NB2_LANE_SLOT" = 0 || "$NB2_LANE_SLOT" = 2 || "$NB2_LANE_SLOT" = wait ]] ||
-  { echo "NB2 T7 requires private slot 0 or 2" >&2; exit 2; }
+case "$NB2_LANE_SLOT" in
+  0|2|wait) ;;
+  3)
+    : "${NB2_HOST_NETNS:?host namespace identity required for slot 3}"
+    : "${NB2_MONGO_BIN_DIR:?local MongoDB binaries required for slot 3}"
+    [[ "$(readlink /proc/self/ns/net)" != "$NB2_HOST_NETNS" &&
+       "$(ip -o link show | wc -l)" -eq 1 ]] && ip -o link show dev lo up | grep -q . ||
+      { echo "NB2 slot 3 requires a separate loopback-only namespace" >&2; exit 2; }
+    ;;
+  *) echo "NB2 T7 requires private slot 0, 2 or isolated slot 3" >&2; exit 2 ;;
+esac
 [[ "$NB2_OUT" = /* && ! -e "$NB2_OUT" && ! -e test-nodes ]] ||
   { echo "T7 requires a new absolute evidence path and a fresh checkout" >&2; exit 2; }
 if [[ -n "${NB2_SCENARIO_DRIVER:-}" ]]; then
@@ -51,18 +60,26 @@ lane_token=
 claim=
 lane_pid=
 mongo_started=
+mongo_pid=
 plugin_build=$(mktemp -d "$NB2_OUT/.plugin.XXXXXX")
 cleanup() {
   trap '' TERM HUP INT
   local pid remaining release_status=0 slot=${claim%% *} groups=()
   [[ -z "$lane_pid" ]] || groups+=("-$lane_pid")
   # Include a job started just before a signal arrived, even before $! was saved.
-  for pid in $(jobs -p); do groups+=("-$pid"); done
+  for pid in $(jobs -p); do
+    [[ "$pid" = "$mongo_pid" ]] || groups+=("-$pid")
+  done
   if ! nb2_stop_targets 60 ${groups[@]+"${groups[@]}"}; then
     echo 'NB2 retained the slot claim because its process groups are still running' >&2
     exit 1
   fi
-  if [[ -n "$mongo_started" ]]; then
+  if [[ -n "$mongo_pid" ]]; then
+    if ! nb2_stop_targets 60 "-$mongo_pid"; then
+      echo 'NB2 retained the slot claim because its local MongoDB is still running' >&2
+      exit 1
+    fi
+  elif [[ -n "$mongo_started" ]]; then
     "$mongo_timeout" -k 5s 30s bash scripts/ci/mongo-up.sh down "$NB2_OUT/mongo" || true
     if ! remaining=$("$mongo_timeout" -k 5s 15s docker container ls -aq --filter "name=^/${CI_MONGO_NAME}$") || [[ -n "$remaining" ]]; then
       echo "NB2 retained the slot claim because it could not confirm MongoDB stopped ($CI_MONGO_NAME)" >&2
@@ -112,13 +129,44 @@ else
 fi
 read -r LANE_SLOT _ <<<"$claim"
 export LANE_SLOT
-mongo_started=1
 # Each launcher job owns its process group, including descendants of the paired lane.
 set -m
-bash scripts/ci/mongo-up.sh up "$NB2_OUT/mongo" &
-lane_pid=$!
-wait "$lane_pid"
-nb2_stop_targets 60 "-$lane_pid"
+printf '%s\n' "$LANE_SLOT" >"$NB2_OUT/slot.txt"
+if [[ "$LANE_SLOT" = 3 ]]; then
+  readlink /proc/self/ns/net >"$NB2_OUT/network-namespace.txt"
+  cat /proc/sys/net/ipv4/ip_local_port_range >"$NB2_OUT/namespace-port-range.txt"
+  ip -o addr show >"$NB2_OUT/namespace-addresses.txt"
+  ip route show table main >"$NB2_OUT/namespace-routes.txt"
+  source scripts/lib/lane-slot.sh
+  port=$((27117 + LANE_PORT_OFFSET))
+  mkdir -p "$NB2_OUT/mongo" test-nodes-mongo
+  cp "$NB2_MONGO_BIN_DIR/image.txt" "$NB2_OUT/mongo/mongo-image.txt"
+  sha256sum "$NB2_MONGO_BIN_DIR/"{mongod,mongosh} >"$NB2_OUT/mongo/binaries.sha256"
+  "$NB2_MONGO_BIN_DIR/mongod" --dbpath "$PWD/test-nodes-mongo" --replSet rs0 \
+    --bind_ip 127.0.0.1 --port "$port" >"$NB2_OUT/mongo/mongo.log" 2>&1 &
+  mongo_pid=$!
+  mongo_shell=("$NB2_MONGO_BIN_DIR/mongosh" --quiet --port "$port")
+  for _ in $(seq 1 60); do
+    kill -0 "$mongo_pid"
+    if "${mongo_shell[@]}" --eval 'db.adminCommand({ping:1}).ok' 2>/dev/null | grep -qx 1; then break; fi
+    sleep 1
+  done
+  "${mongo_shell[@]}" --eval "rs.initiate({_id:'rs0',members:[{_id:0,host:'127.0.0.1:$port'}]})" \
+    >"$NB2_OUT/mongo/rs-initiate.txt" 2>&1
+  for _ in $(seq 1 60); do
+    kill -0 "$mongo_pid"
+    if "${mongo_shell[@]}" --eval 'db.hello().isWritablePrimary' 2>/dev/null | grep -qx true; then break; fi
+    sleep 1
+  done
+  "${mongo_shell[@]}" --eval 'db.hello().isWritablePrimary' | grep -qx true
+  ss -lnt >"$NB2_OUT/loopback-listeners.txt"
+else
+  mongo_started=1
+  bash scripts/ci/mongo-up.sh up "$NB2_OUT/mongo" &
+  lane_pid=$!
+  wait "$lane_pid"
+  nb2_stop_targets 60 "-$lane_pid"
+fi
 bash scripts/reth-paired-devnet.sh 4 10 &
 lane_pid=$!
 set +m
