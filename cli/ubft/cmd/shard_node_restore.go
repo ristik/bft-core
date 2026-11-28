@@ -2,26 +2,14 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
 
-	"github.com/unicitynetwork/bft-core/archivewiring"
-	"github.com/unicitynetwork/bft-core/configuredprogress"
 	"github.com/unicitynetwork/bft-core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
-
-func initializeCrossEpochRestore(ctx context.Context, path string, c configuredprogress.Context, uc *types.UnicityCertificate,
-	tr *certification.TechnicalRecord, scope [32]byte) (configuredprogress.RestoreCheckpoint, error) {
-	intent, err := archivewiring.CrossEpochRestoreIntent(uc, tr, scope)
-	if err != nil {
-		return intent, err
-	}
-	return configuredprogress.CreateCrossEpochRestore(ctx, path, configuredprogress.Settings{Retain: 128}, c, intent)
-}
 
 func loadRestorePin(ucPath, trPath string) (*types.UnicityCertificate, *certification.TechnicalRecord, error) {
 	read := func(path string) ([]byte, error) {

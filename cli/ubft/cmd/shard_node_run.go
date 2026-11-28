@@ -556,6 +556,15 @@ func checkRestorePaths(flags *shardNodeRunFlags) (checkpoint configuredprogress.
 	return checkpoint, nil, nil
 }
 
+func initializeCrossEpochRestore(ctx context.Context, path string, c configuredprogress.Context, uc *types.UnicityCertificate,
+	tr *certification.TechnicalRecord, scope [32]byte) (configuredprogress.RestoreCheckpoint, error) {
+	intent, err := archivewiring.CrossEpochRestoreIntent(uc, tr, scope)
+	if err != nil {
+		return intent, err
+	}
+	return configuredprogress.CreateCrossEpochRestore(ctx, path, configuredprogress.Settings{Retain: 128}, c, intent)
+}
+
 // restoreStart is how `shard-node restore` starts. A fresh or interrupted restore restores from the pin (the effective flags are the
 // caller's). A journal whose restore has completed under THIS pin (its checkpoint's pin ID covers the UC, the TR, the trust BodyID and the
 // paths, and the checkpoint names the installed anchor) starts as `shard-node run` (effective flags with Restore false, no pin): its
