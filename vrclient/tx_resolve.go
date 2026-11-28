@@ -40,8 +40,8 @@ func (s Sender) scanReceipts(ctx context.Context, p *pendingTx, hashes []common.
 	return mined, failed
 }
 
-// ResolveJournal rechecks active and archived attempts before explicitly retrying
-// a nonce. Every retry carries the original call, regardless of its fee.
+// ResolveJournal resolves the active operation before checking older archives.
+// Every retry carries the original call, regardless of its fee.
 func (s Sender) ResolveJournal(ctx context.Context) (string, error) {
 	return s.resolveJournal(ctx, nil)
 }
@@ -59,6 +59,9 @@ func (s Sender) resolveJournal(ctx context.Context, confirm *common.Hash) (strin
 	if s.journal == nil {
 		return s.JournalStatus()
 	}
+	// Give active recovery the caller's deadline before any historical proof requests.
+	view, handledArchive, activeErr := s.resolveActive(ctx, confirm)
+
 	var report strings.Builder
 	var targetErr error
 	acknowledged := false
@@ -67,6 +70,9 @@ func (s Sender) resolveJournal(ctx context.Context, confirm *common.Hash) (strin
 		fmt.Fprintf(&report, "could not list archived operations: %v\n", err)
 	}
 	for _, a := range archives {
+		if a.path == handledArchive {
+			continue
+		}
 		resolved, err := s.resolveArchived(ctx, a, confirm, &report)
 		acknowledged = acknowledged || resolved
 		if err != nil {
@@ -80,36 +86,40 @@ func (s Sender) resolveJournal(ctx context.Context, confirm *common.Hash) (strin
 			}
 		}
 	}
-	view, err := s.resolveActive(ctx, confirm, acknowledged)
-	if targetErr != nil && errors.Is(err, errNoSuccessfulReceipt) {
-		err = targetErr
+	if errors.Is(activeErr, errNoSuccessfulReceipt) {
+		if acknowledged {
+			activeErr = nil
+		} else if targetErr != nil {
+			activeErr = targetErr
+		}
 	}
-	return view + report.String(), err
+	return view + report.String(), activeErr
 }
 
-func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash, acknowledged bool) (string, error) {
+// resolveActive returns the active report and any archive it already handled.
+func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash) (string, string, error) {
 	j := s.journal
 	if j.pending == nil {
-		if confirm != nil && !acknowledged {
-			return "", errNoSuccessfulReceipt
+		if confirm != nil {
+			return "", "", errNoSuccessfulReceipt
 		}
-		return s.activeJournalStatus()
+		return "no outstanding transaction\n", "", nil
 	}
 
 	txs, err := s.decodeAttempts(j.pending)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	p := *j.pending
 	hashes := txHashes(txs)
 	mined, err := s.scanReceipts(ctx, &p, hashes)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if mined != nil || p.Mined != nil {
 		p.Mined = mined
 		if saveErr := j.save(&p); saveErr != nil {
-			return "", saveErr
+			return "", "", saveErr
 		}
 		j.nextNonce = 0
 		if mined != nil {
@@ -117,24 +127,21 @@ func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash, acknowl
 		}
 	}
 	if confirm != nil {
-		if acknowledged {
-			return "", nil
-		}
 		if mined == nil || mined.Hash != *confirm || mined.Receipt.Status != 1 {
-			return "", errNoSuccessfulReceipt
+			return "", "", errNoSuccessfulReceipt
 		}
 		original, err := s.originalCall(&p)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		floor, err := s.acknowledgeEffect(ctx, original, mined)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if floor == nil {
-			return "", s.Confirm(ctx, original)
+			return "", "", s.Confirm(ctx, original)
 		}
-		return "", s.confirm(ctx, original, func(*Receipt) error { return floor() })
+		return "", "", s.confirm(ctx, original, func(*Receipt) error { return floor() })
 	}
 
 	latest := txs[len(txs)-1]
@@ -142,33 +149,36 @@ func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash, acknowl
 	if mined != nil {
 		resolved, detail, err := s.resolveMined(ctx, &p, mined)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if resolved {
 			path := j.consumedPath(hashes[0])
-			return fmt.Sprintf("%s: %s; saved evidence in %s\n", p.Purpose, detail, path), j.archive(path, &p)
+			if err := j.archive(path, &p); err != nil {
+				return "", "", err
+			}
+			return fmt.Sprintf("%s: %s; saved evidence in %s\n", p.Purpose, detail, path), path, nil
 		}
 		if p.Mined == nil {
 			if err := s.clearReceipt(); err != nil {
-				return "", err
+				return "", "", err
 			}
 		}
 		status, err := s.activeJournalStatus()
-		return status + detail + "\n", err
+		return status + detail + "\n", "", err
 	}
 	view, height, err := New(s.RPC, common.Address{}).PinCanonical(ctx, "finalized")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	finalizedNonce, err := s.nonceAt(ctx, view)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if finalizedNonce > nonce {
 		p.ConsumedAt = &height
 		path := j.consumedPath(hashes[0])
 		if err := j.archive(path, &p); err != nil {
-			return "", err
+			return "", "", err
 		}
 		j.nextNonce = finalizedNonce
 		var report strings.Builder
@@ -176,30 +186,31 @@ func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash, acknowl
 		if _, err := s.resolveArchived(ctx, consumedTx{path: path, entry: p}, nil, &report); err != nil {
 			fmt.Fprintf(&report, "could not resolve archive %s: %v\n", path, err)
 		}
-		return report.String(), nil
+		return report.String(), path, nil
 	}
 
 	replacement, raw, err := s.replacement(latest)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if replacement != nil {
 		p.Attempts = append(slices.Clone(p.Attempts), txAttempt{Raw: raw})
 		if err := j.save(&p); err != nil {
-			return "", err
+			return "", "", err
 		}
 		txs = append(txs, replacement)
 	}
 	// An attempt can mine while the explicit retry is being prepared.
 	if err := s.Reconcile(ctx); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if j.pending.Mined == nil {
 		if _, _, err := s.sendJournaled(ctx, txs); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
-	return s.activeJournalStatus()
+	status, err := s.activeJournalStatus()
+	return status, "", err
 }
 
 func (s Sender) resolveArchived(ctx context.Context, a consumedTx, confirm *common.Hash, report *strings.Builder) (bool, error) {

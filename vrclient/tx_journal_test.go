@@ -28,11 +28,14 @@ type retryRPC struct {
 	raw            [][]byte
 	planningReads  int
 	receipt        func(ethcommon.Hash) *Receipt
-	publication    func(ethcommon.Hash) (PublicationRecord, error)
+	publication    func(context.Context, ethcommon.Hash) (PublicationRecord, error)
 	sendErr        error
 }
 
-func (s *retryRPC) CallContext(_ context.Context, result any, method string, args ...any) error {
+func (s *retryRPC) CallContext(ctx context.Context, result any, method string, args ...any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	switch method {
 	case "eth_getTransactionCount":
 		switch args[1].(type) {
@@ -84,7 +87,7 @@ func (s *retryRPC) CallContext(_ context.Context, result any, method string, arg
 		if s.publication != nil {
 			var err error
 			block := args[1].(map[string]any)["blockHash"].(string)
-			publication, err = s.publication(ethcommon.HexToHash(block))
+			publication, err = s.publication(ctx, ethcommon.HexToHash(block))
 			if err != nil {
 				return err
 			}
@@ -467,7 +470,7 @@ func TestResolveChecksAllAttemptsInALegacyArchive(t *testing.T) {
 }
 
 func TestResolveIsolatesAnArchiveFailureFromAnActiveAttempt(t *testing.T) {
-	for _, mode := range []string{"pruned history", "invalid archive"} {
+	for _, mode := range []string{"pruned history", "invalid archive", "stalled history"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			s, old, rpc := retrySender(t)
@@ -492,6 +495,8 @@ func TestResolveIsolatesAnArchiveFailureFromAnActiveAttempt(t *testing.T) {
 			if mode == "invalid archive" {
 				require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
 				want = "unexpected end of JSON input"
+			} else if mode == "stalled history" {
+				want = context.DeadlineExceeded.Error()
 			}
 			rpc.receipt = func(h ethcommon.Hash) *Receipt {
 				if h == archived {
@@ -502,13 +507,25 @@ func TestResolveIsolatesAnArchiveFailureFromAnActiveAttempt(t *testing.T) {
 				}
 				return nil
 			}
-			rpc.publication = func(block ethcommon.Hash) (PublicationRecord, error) {
+			rpc.publication = func(ctx context.Context, block ethcommon.Hash) (PublicationRecord, error) {
 				if block == ethcommon.HexToHash("0x4c") { // the old receipt block's hash
+					if mode == "stalled history" {
+						<-ctx.Done()
+						return PublicationRecord{}, ctx.Err()
+					}
 					return PublicationRecord{}, errors.New("historical state pruned")
 				}
 				return PublicationRecord{Published: true}, nil
 			}
-			view, err := s.ResolveJournal(ctx)
+			resolve := func() (string, error) {
+				if mode != "stalled history" {
+					return s.ResolveJournal(ctx)
+				}
+				bounded, cancel := context.WithTimeout(ctx, time.Second)
+				defer cancel()
+				return s.ResolveJournal(bounded)
+			}
+			view, err := resolve()
 			require.NoError(t, err, view)
 			require.Contains(t, view, want)
 			require.Contains(t, view, path)
@@ -516,7 +533,7 @@ func TestResolveIsolatesAnArchiveFailureFromAnActiveAttempt(t *testing.T) {
 			require.Len(t, rpc.sent, 3)
 			require.Equal(t, rpc.raw[1], rpc.raw[2], "retry uses exactly the active signed bytes")
 
-			view, err = s.ResolveJournal(ctx)
+			view, err = resolve()
 			require.NoError(t, err, view)
 			require.Contains(t, view, want)
 			require.Contains(t, view, "confirmed finalized candidate")
