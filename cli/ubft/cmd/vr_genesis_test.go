@@ -63,6 +63,20 @@ func TestTheVRGenerationIsConsistent(t *testing.T) {
 	require.EqualValues(t, 97_930_571, env)
 }
 
+func TestVRGenesisRejectsStorageWithoutCode(t *testing.T) {
+	v := vrFixtureInput(t)
+	account := "0x1000000000000000000000000000000000000001"
+	editGenesis(t, &v, func(g map[string]any) {
+		g["alloc"].(map[string]any)[account] = map[string]any{
+			"balance": "0x0",
+			"storage": map[string]string{"0x01": "0x02"},
+		}
+	})
+	_, err := vrVerify(v)
+	require.ErrorIs(t, err, ErrVRGenesis)
+	require.ErrorContains(t, err, "account "+account+" allocates storage without code")
+}
+
 // The plan is a pure function of the trust base, the shard configuration, the bindings, the profile and the governance and fee choices:
 // re-planning the fixture reproduces its contracts input and the roots' identities exactly.
 func TestTheVRPlanIsReproducible(t *testing.T) {
