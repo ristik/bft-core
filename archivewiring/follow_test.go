@@ -27,15 +27,23 @@ type followRecord struct {
 	rec *archive.Record
 }
 
-type silentFollowHost struct {
+type delayedFollowHost struct {
 	shardnode.EvidenceHost
 	silent map[peer.ID]bool
+	delay  time.Duration
 }
 
-func (h silentFollowHost) CreateStream(ctx context.Context, id peer.ID, protocol string) (libp2pnetwork.Stream, error) {
+func (h delayedFollowHost) CreateStream(ctx context.Context, id peer.ID, protocol string) (libp2pnetwork.Stream, error) {
 	if h.silent[id] {
 		<-ctx.Done()
 		return nil, ctx.Err()
+	}
+	timer := time.NewTimer(h.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
 	}
 	return h.EvidenceHost.CreateStream(ctx, id, protocol)
 }
@@ -57,7 +65,7 @@ func followSource(t *testing.T, follower *network.Peer, f *wiringFixture, record
 	return remote.ID()
 }
 
-func TestHeadFollowerReservesPollTimeForLaterSources(t *testing.T) {
+func TestHeadFollowerGivesSlowSourcesTheSharedPollBudget(t *testing.T) {
 	t.Parallel()
 	for _, bootstrap := range []bool{false, true} {
 		name := "head"
@@ -65,20 +73,24 @@ func TestHeadFollowerReservesPollTimeForLaterSources(t *testing.T) {
 			name = "bootstrap"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newWiringFixture(t, 2)
 			follower := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
 			q, record := f.record(t, 0)
 			live := followSource(t, follower, f, []followRecord{{q, record}})
 			sources := []peer.ID{"silent-first", "silent-second", live}
-			host := silentFollowHost{EvidenceHost: follower, silent: map[peer.ID]bool{sources[0]: true, sources[1]: true}}
+			host := delayedFollowHost{EvidenceHost: follower, silent: map[peer.ID]bool{sources[0]: true, sources[1]: true}, delay: 8 * time.Second}
 			limits := DefaultLimits()
-			limits.Deadline = 1500 * time.Millisecond
 			h := HeadFollower{Binding: CertifiedBinding{Context: f.context, Subject: f.subject}, Host: host, Limits: limits,
 				Sources: func() []peer.ID { return sources }, NeedsBootstrap: func() bool { return bootstrap },
 				Offer: func(*types.UnicityCertificate, *certification.TechnicalRecord) bool { return true }}
 			started := time.Now()
-			require.True(t, h.Poll(context.Background()), "both silent peers leave time for a verified result from the last one")
-			require.Less(t, time.Since(started), limits.Deadline+300*time.Millisecond, "the deadline covers the whole poll")
+			require.True(t, h.Poll(context.Background()), "two silent sources cannot starve the eight-second source")
+			elapsed := time.Since(started)
+			require.Less(t, elapsed, limits.Deadline+2*time.Second, "the deadline covers the whole poll")
+			if bootstrap {
+				require.Less(t, elapsed, 15*time.Second, "a verified bootstrap ends the poll before the silent sources expire")
+			}
 		})
 	}
 }

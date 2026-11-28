@@ -441,6 +441,8 @@ class Recovery:
                          '--new-evm-node-info', 'authority-new/node-info.json', '--pin-pos-policy', PIN_TEMPLATE, mounts=mounts)
         r.expect('nothing to do' in again.stdout, 'a re-run of recover sends nothing', r.scrub(again.stdout.strip()[-200:]))
         recovery_election.wait_clear(lambda: blocking_result(info['sigKey'], confirmed=True), r.wait, r.say)
+        scope = {'rootEpoch': epoch, 'shardEpoch': shard_epoch}
+        r.wait('the live root to verify the fixed recovery shard scope', lambda: self.recovery_epoch(live, scope, info), 180)
 
         # 4. the entity's execution client, root and shard node on the slot: an empty execution data directory, the root's possession-proof
         # endpoint, a staging-only joiner shard node that drives the execution from genesis
@@ -451,7 +453,8 @@ class Recovery:
         r.expect(f'shard{i}' in running, f'the fresh shard node shard{i} stays up as a staging-only joiner')
 
         # 5. the next election: every frozen member proves possession itself, anyone publishes; the roots activate the next epoch
-        target = self.participate_until(epoch, {i: home}, {i: live}, watch=live)
+        target = self.participate_until(epoch, {i: home}, {i: live}, watch=live,
+                                        activation_epoch=lambda: self.recovery_epoch(live, scope, info, joining=i))
         times['activated'] = utc()
         # the roots admitted the recovered committee's Freeze: the epoch activated, and no root logged a refusal since the stage started
         handoff = ''.join(self.logs(f'root{m}') for m in members)
@@ -459,17 +462,18 @@ class Recovery:
         refused = [l for l in handoff.splitlines() if any(x in l for x in REFUSAL)]
         r.expect(not refused, f'the roots admitted the recovered committee\'s Freeze and activated root epoch {target} (no refusal logged)',
                  f'{sum("ordering the" in l for l in handoff.splitlines())} ordering lines; root-handoff.log')
-        ack = r.wait(f'the first certified block of shard epoch {shard_epoch} (the acknowledgement)', lambda: (lambda u: u if u and u['shardEpoch'] == shard_epoch else None)(
-            self.newest_uc(live, epoch=target)), 600, every=2)
-        times['ackObserved'] = utc()
-        activation = json.loads(self.fetch(f'root{live}', 'root', 'handoff', 'q3-activation', '--root-rpc', self.root_rpc, '--epoch', str(target)))
+        activation = r.wait(f'the verified activation proof of root epoch {target}', lambda: json.loads(
+            self.fetch(f'root{live}', 'root', 'handoff', 'q3-activation', '--root-rpc', self.root_rpc, '--epoch', str(target))), 180)
         (self.ev / 'activation-record.json').write_text(json.dumps(activation, indent=1) + '\n')
-        ack['freezeParent'] = certified_freeze_parent(activation, target)
-        ack['block'] = self.block(ack['blockHash'])
+        parent = certified_freeze_parent(activation, target)
+        frozen = r.wait('the execution node serves the certified Freeze parent', lambda: self.block(parent), 180)
+        r.expect(frozen['hash'].lower() == parent, 'the execution node serves the certified Freeze parent', frozen['hash'])
+        ack = r.wait(f'the verified UC of shard epoch {shard_epoch} certifies the direct child of the Freeze parent',
+                     lambda: self.acknowledgement(live, target, shard_epoch, frozen), 600, every=2)
+        times['ackObserved'] = utc()
+        ack['freezeParent'] = parent
         (self.ev / 'ack-uc.json').write_text(json.dumps(ack, indent=1) + '\n')
         r.expect(ack['block']['hash'].lower() == ack['blockHash'].lower(), 'the verified UC certifies the observed acknowledgement block', ack['blockHash'])
-        frozen = self.block(ack['freezeParent'])
-        r.expect(frozen['hash'].lower() == ack['freezeParent'], 'the execution node serves the certified Freeze parent', frozen['hash'])
         assert_ack_child(r.expect, ack['block'], frozen)
         conf = json.loads(self.fetch(f'root{i}', 'q3', 'shard-conf', '--root-rpc', self.root_rpc, '--epoch', str(shard_epoch)))
         named = [v for v in conf['validators'] if v['nodeId'] == new_evm]
@@ -569,12 +573,48 @@ class Recovery:
         return self.dc('logs', '--no-color', '--timestamps', '--since', self.since, service, check=False).stdout
 
     def newest_uc(self, pod, epoch=None, signer=None):
-        """`validator last-signed-uc` in root<pod>: the newest UC its local root and execution verify (None when there is none yet)."""
+        return self.verified_uc(pod, epoch, signer)
+
+    def verified_uc(self, pod, epoch=None, signer=None, *, block_hash=None):
+        """Read a UC verified against this pod's local root and execution history."""
         args = ['--epoch', str(epoch)] if epoch else []
         args += ['--signer', signer] if signer else []
+        args += ['--block-hash', block_hash] if block_hash else []
         done = self.exec(f'root{pod}', 'ubft', 'validator', 'last-signed-uc', '--execution', 'http://127.0.0.1:8545', '--root-rpc', self.root_rpc,
                          *args, check=False)
+        if block_hash and done.returncode:
+            raise RuntimeError(done.stderr.strip() or f'could not verify UC for {block_hash}')
         return json.loads(done.stdout) if done.returncode == 0 and done.stdout.strip() else None
+
+    def acknowledgement(self, pod, root_epoch, shard_epoch, frozen):
+        """Verify the certificate for the canonical block immediately after the Freeze parent."""
+        height = int(frozen['number'], 16) + 1
+        block = self.r.ureth(pod, 'eth_getBlockByNumber', [hex(height), False])
+        if not block or int(block['number'], 16) != height or block['parentHash'].lower() != frozen['hash'].lower():
+            return None
+        uc = self.verified_uc(pod, epoch=root_epoch, block_hash=block['hash'])
+        if not uc or (uc['rootEpoch'], uc['shardEpoch'], uc['blockHash'].lower()) != (root_epoch, shard_epoch, block['hash'].lower()):
+            return None
+        return uc | {'block': {k: block[k] for k in ('number', 'hash', 'parentHash', 'transactions')}}
+
+    def recovery_epoch(self, pod, scope, info, *, joining=None):
+        """Check the live root before linking or accepting a recovery activation."""
+        view = self.root_view(pod)
+        if view.get('switch') and view['switch']['phase'] not in ('running', 'following'):
+            return None
+        epoch = view['activeEpoch']
+        if epoch > scope['rootEpoch']:
+            shard = scope['shardEpoch']
+            conf = json.loads(self.fetch(f'root{pod}', 'q3', 'shard-conf', '--root-rpc', self.root_rpc, '--epoch', str(shard)))
+            if conf.get('epoch') != shard:
+                return None
+            recovery_election.require_scope_member(conf, info)
+            if joining is not None:
+                local = self.root_view(joining)
+                if (local['activeEpoch'] < epoch or local.get('follower', False)
+                        or (local.get('switch') and local['switch']['phase'] != 'running')):
+                    return None
+        return epoch
 
     def block(self, block_hash):
         b = self.r.call('eth_getBlockByHash', [block_hash, False])
@@ -681,7 +721,7 @@ class Recovery:
                                 'status': rc['status'], 'gasUsed': int(rc['gasUsed'], 16), 'hash': tx['hash']})
         return out
 
-    def participate_until(self, epoch, homes=None, pods=None, seconds=3600, watch=None, extra=None, outputs=None):
+    def participate_until(self, epoch, homes=None, pods=None, seconds=3600, watch=None, extra=None, outputs=None, *, activation_epoch=None):
         """Until the roots activate an epoch after `epoch`: every genesis member's own `pos-publish --participate` on the open result (its
         possession proof from its own authority, then anyone's publication), each in its own pod unless `pods` names another (a member
         whose own shard node does not sign yet sends through a live one), and the `extra` entities' (participants()). Returns the
@@ -690,6 +730,10 @@ class Recovery:
         parts = self.participants(homes, extra)
 
         def participate():
+            if activation_epoch is not None:
+                target = activation_epoch()
+                if target is None or target > epoch:
+                    return target
             if watch is not None:
                 # stop early when the roots refuse the Freeze (each leader would re-propose it, and rounds end by timeout)
                 refused = [l for l in self.logs(f'root{watch}').splitlines() if any(x in l for x in REFUSAL)]
@@ -697,6 +741,8 @@ class Recovery:
                     r.keep_redacted(self.ev / 'root-refusal.log', '\n'.join(refused[-200:]))
                     return f'the roots refuse the Freeze ({len(refused)} lines, root-refusal.log): ' + r.scrub(refused[-1][-400:])
             self.participate_once(parts, pods, outputs)
+            if activation_epoch is not None:
+                return None
             view = self.root_view(self.i)
             switching = view.get('switch') and view['switch']['phase'] not in ('running', 'following')
             return view['activeEpoch'] if view['activeEpoch'] > epoch and not switching else None

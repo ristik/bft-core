@@ -273,6 +273,7 @@ class ValidatorContainer(unittest.TestCase):
                        patch.object(validator, 'RELEASE', home/'release'),
                        patch.object(validator, 'authority_status', return_value=status),
                        patch.object(validator, 'root_status', return_value={'activeEpoch':3}),
+                       patch.object(validator, 'registry_root_epoch', return_value=3),
                        patch.object(validator, 'advance', side_effect=lambda target: advanced.append((target, validator.auth_dir().name))),
                        patch.object(validator, 'local_status', return_value=SimpleNamespace(stdout='{"member":true}')),
                        patch.object(validator, 'show_status')]
@@ -346,6 +347,7 @@ class ValidatorContainer(unittest.TestCase):
                        patch.object(validator, 'RELEASE', home/'release'),
                        patch.object(validator, 'authority_status', return_value=status),
                        patch.object(validator, 'root_status', return_value={'activeEpoch':3}),
+                       patch.object(validator, 'registry_root_epoch', return_value=3),
                        patch.object(validator, 'advance', side_effect=lambda target: advanced.append((target, validator.auth_dir().name))),
                        patch.object(validator, 'local_status', return_value=SimpleNamespace(stdout='{"member":true}')),
                        patch.object(validator, 'show_status')]
@@ -389,6 +391,43 @@ class ValidatorContainer(unittest.TestCase):
         for conf in ({'validators':[{'nodeId':'16Uiu2old', 'sigKey':'0x02ab'}]}, {'validators':[{'nodeId':'16Uiu2new', 'sigKey':'0x03ab'}]}):
             with self.assertRaisesRegex(ValueError, 'another election activated first'):
                 validator.check_activated_conf(conf, info)
+
+    def test_recover_refuses_a_scope_consumed_during_finalized_delegation_wait(self):
+        with tempfile.TemporaryDirectory() as path:
+            home, calls = self.volume(path), []
+            authority = home/'authority-2'
+            authority.mkdir()
+            info = {'nodeId':'16Uiu2new', 'sigKey':'0x02ab'}
+            (authority/'node-info.json').write_text(json.dumps(info))
+            journal = home/'recover.json'
+            journal.write_text(json.dumps({'phase':'linking', 'id':3, 'old':1, 'new':2,
+                                           'scope':{'rootEpoch':2, 'shardEpoch':2}}))
+            current = {'activeEpoch':2}
+            reads = []
+
+            def blocker(ident, key, *, confirmed):
+                self.assertEqual((ident, key, confirmed), (3, info['sigKey'], True))
+                reads.append(current['activeEpoch'])
+                if current['activeEpoch'] == 2:
+                    current.update(activeEpoch=3, follower=True)
+                    return recovery_election.AWAIT_DELEGATION
+                return None
+
+            def installed(*args, **_):
+                self.assertEqual(args[:2], ('q3', 'shard-conf'))
+                self.assertEqual(args[args.index('--epoch') + 1], 2)
+                Path(args[args.index('--out') + 1]).write_text(json.dumps({
+                    'epoch':2, 'validators':[{'nodeId':'16Uiu2other', 'sigKey':'0x03cd'}]}))
+                return SimpleNamespace(returncode=0)
+
+            patches = [*self.patched(home, calls, recovery_blocking_result=blocker, ubft=installed,
+                                     root_status=lambda: current, registry_root_epoch=lambda: current['activeEpoch']),
+                       patch.object(validator.time, 'sleep'), patch.object(validator, 'configure_authority')]
+            with self.assertRaisesRegex(recovery_election.ScopeConsumed, 'shard epoch 2.*another election activated first'):
+                self.run_patched(patches, validator.recover, self.settings(), {})
+            self.assertEqual(reads, [2, 3])
+            self.assertEqual(json.loads(journal.read_text())['phase'], 'linking')
+            self.assertFalse((home/'node-slot').exists())
 
     def test_compose_publishes_only_the_announced_p2p_ports(self):
         images = {role:'sha256:' + '0'*64 for role in ('node', 'rpc', 'signer', 'guard')}
@@ -500,6 +539,50 @@ class VRRecoverStage(unittest.TestCase):
                                  ({'transactions': ['tx']}, 'has no transactions')):
             with self.subTest(changes=changes), self.assertRaisesRegex(AssertionError, message):
                 vr_recover.assert_ack_child(expect, ack | changes, frozen)
+
+    def test_acknowledgement_selects_the_exact_child_when_a_later_block_is_certified(self):
+        frozen = {'number':'0x10', 'hash':'0x' + 'ab'*32}
+        block = {'number':'0x11', 'hash':'0x' + 'bc'*32, 'parentHash':frozen['hash'], 'transactions':[]}
+        uc = {'rootEpoch':3, 'shardEpoch':2, 'blockHash':block['hash']}
+        later = uc | {'blockHash':'0x' + 'cd'*32}
+        rec = object.__new__(vr_recover.Recovery)
+        rec.r = SimpleNamespace(ureth=Mock(return_value=block))
+        rec.root_rpc = 'http://root'
+
+        def execute(*args, **_):
+            result = uc if args[-2:] == ('--block-hash', block['hash']) else later
+            return SimpleNamespace(returncode=0, stdout=json.dumps(result))
+
+        rec.exec = Mock(side_effect=execute)
+        self.assertEqual(rec.newest_uc(1, 3), later)
+        self.assertEqual(rec.acknowledgement(1, 3, 2, frozen), uc | {'block':block})
+        rec.r.ureth.assert_called_once_with(1, 'eth_getBlockByNumber', ['0x11', False])
+        self.assertEqual(rec.exec.call_args.args[-4:], ('--epoch', '3', '--block-hash', block['hash']))
+
+    def test_compose_recovery_activation_checks_the_held_scope(self):
+        rec = object.__new__(vr_recover.Recovery)
+        rec.root_rpc = 'http://root'
+        scope = {'rootEpoch':2, 'shardEpoch':2}
+        info = {'nodeId':'16Uiu2fresh', 'sigKey':'0x02ab'}
+        rec.root_view = Mock(side_effect=[{'activeEpoch':2}, {'activeEpoch':3}, {'activeEpoch':3}])
+        rec.fetch = Mock(side_effect=[json.dumps({'epoch':2, 'validators':[info]}), json.dumps({'epoch':2, 'validators':[]})])
+        self.assertEqual(rec.recovery_epoch(1, scope, info), 2)
+        rec.fetch.assert_not_called()
+        self.assertEqual(rec.recovery_epoch(1, scope, info), 3)
+        with self.assertRaisesRegex(recovery_election.ScopeConsumed, 'another election activated first'):
+            rec.recovery_epoch(1, scope, info)
+
+    def test_compose_recovery_waits_for_the_joining_root_after_scope_activates(self):
+        rec = object.__new__(vr_recover.Recovery)
+        rec.root_rpc = 'http://root'
+        scope = {'rootEpoch':2, 'shardEpoch':2}
+        info = {'nodeId':'16Uiu2fresh', 'sigKey':'0x02ab'}
+        joining = {'activeEpoch':2}
+        rec.root_view = lambda pod: {'activeEpoch':3} if pod == 1 else joining
+        rec.fetch = Mock(return_value=json.dumps({'epoch':2, 'validators':[info]}))
+        self.assertIsNone(rec.recovery_epoch(1, scope, info, joining=4))
+        joining['activeEpoch'] = 3
+        self.assertEqual(rec.recovery_epoch(1, scope, info, joining=4), 3)
 
     def test_recovery_reads_the_frozen_binding_at_one_finalized_block(self):
         make_words = lambda *words: b''.join(v.to_bytes(32, 'big') if isinstance(v, int) else v for v in words)

@@ -107,23 +107,31 @@ func (f *HeadFollower) Poll(ctx context.Context) bool {
 	if f.NeedsBootstrap != nil && f.NeedsBootstrap() {
 		return f.bootstrap(ctx, sources)
 	}
+	type headResult struct {
+		source peer.ID
+		uc     *types.UnicityCertificate
+		tr     *certification.TechnicalRecord
+		err    error
+	}
+	results := make(chan headResult, len(sources))
+	for _, id := range sources {
+		go func() {
+			uc, tr, err := f.head(ctx, id)
+			results <- headResult{id, uc, tr, err}
+		}()
+	}
 	var best *types.UnicityCertificate
 	var bestTR *certification.TechnicalRecord
-	for i, id := range sources {
-		if ctx.Err() != nil {
-			break
-		}
-		sourceCtx, stop := followSourceBudget(ctx, len(sources)-i)
-		uc, tr, err := f.head(sourceCtx, id)
-		stop()
-		if err != nil {
+	for range sources {
+		result := <-results
+		if result.err != nil {
 			if f.Log != nil {
-				f.Log.DebugContext(ctx, "follow source head not usable", "source", id.String(), "error", err)
+				f.Log.DebugContext(ctx, "follow source head not usable", "source", result.source.String(), "error", result.err)
 			}
 			continue
 		}
-		if newer(uc, best) {
-			best, bestTR = uc, tr
+		if newer(result.uc, best) {
+			best, bestTR = result.uc, result.tr
 		}
 	}
 	if best == nil {
@@ -142,13 +150,6 @@ func (f *HeadFollower) Poll(ctx context.Context) bool {
 	return true
 }
 
-// Give each remaining source an equal share of the time left in this poll.
-// Fast replies give their unused time to later sources.
-func followSourceBudget(ctx context.Context, remaining int) (context.Context, context.CancelFunc) {
-	deadline, _ := ctx.Deadline() // Poll always sets a deadline.
-	return context.WithTimeout(ctx, time.Until(deadline)/time.Duration(remaining))
-}
-
 // maxBootstrapRound bounds the search for the first certified record (its first block is certified in one of the first rounds).
 const maxBootstrapRound = 16
 
@@ -157,17 +158,27 @@ const maxBootstrapRound = 16
 // to them). The journal then admits it only as the configured bootstrap certificate: a fresh journal refuses anything else. It reports
 // whether one was offered.
 func (f *HeadFollower) bootstrap(ctx context.Context, sources []peer.ID) bool {
-	for i, id := range sources {
-		if ctx.Err() != nil {
-			break
-		}
-		sourceCtx, stop := followSourceBudget(ctx, len(sources)-i)
-		original, tr := f.bootstrapFrom(sourceCtx, id)
-		stop()
+	type bootstrapResult struct {
+		source peer.ID
+		uc     *types.UnicityCertificate
+		tr     *certification.TechnicalRecord
+	}
+	results := make(chan bootstrapResult, len(sources))
+	for _, id := range sources {
+		// Each source searches rounds 1–16 within the full poll budget. Keep
+		// one stream in flight per source so the search fits public read limits.
+		go func() {
+			uc, tr := f.bootstrapFrom(ctx, id)
+			results <- bootstrapResult{id, uc, tr}
+		}()
+	}
+	for range sources {
+		result := <-results
+		original, tr := result.uc, result.tr
 		if original != nil {
 			if f.Offer(original, tr) {
 				if f.Log != nil {
-					f.Log.InfoContext(ctx, "bootstrap certificate offered from a follow source", "source", id.String(), "rootRound", original.GetRootRoundNumber())
+					f.Log.InfoContext(ctx, "bootstrap certificate offered from a follow source", "source", result.source.String(), "rootRound", original.GetRootRoundNumber())
 				}
 				return true
 			}

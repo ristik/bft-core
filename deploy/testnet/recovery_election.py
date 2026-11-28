@@ -7,6 +7,21 @@ WAIT_SECONDS = 3 * 60 * 60
 AWAIT_DELEGATION = 'awaiting finalized delegation'
 
 
+class ScopeConsumed(ValueError):
+    """An installed shard configuration consumed the authority's fixed scope."""
+
+
+def names_node(conf, info):
+    return any(v.get('nodeId') == info['nodeId'] and str(v.get('sigKey', '')).lower() == info['sigKey'].lower()
+               for v in conf.get('validators') or [])
+
+
+def require_scope_member(conf, info):
+    if not names_node(conf, info):
+        raise ScopeConsumed(f'shard epoch {conf.get("epoch")} does not name the fresh EVM node {info["nodeId"]} with the fresh key: '
+                            'another election activated first. A fresh authority for the current scope is required.')
+
+
 def _bytes(value, size=None):
     if not isinstance(value, str) or not re.fullmatch(r'0x(?:[0-9a-fA-F]{2})+', value):
         raise ValueError('invalid recovery election RPC result')

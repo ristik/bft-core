@@ -31,6 +31,7 @@ from pathlib import Path
 import handoff
 import handoff_ops
 import operator_rpc
+import recovery_election
 import pos_crash
 import pos_join
 import pos_owner
@@ -362,6 +363,8 @@ class Rehearsal:
                 last = probe()
                 if last:
                     return last
+            except recovery_election.ScopeConsumed:
+                raise
             except Exception as error:   # services start in any order; a probe that raises is "not yet"
                 last = error
             time.sleep(every)
