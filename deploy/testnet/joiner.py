@@ -94,6 +94,12 @@ def joiner_services(compose, index, root_id, evm_id):
         if part == 'authority':
             at = entry.index('--node-id') + 1
             entry[at] = evm_id
+        if part == 'ureth' and '--trusted-peers' in entry:
+            # bft-core#1362: the clone's list is the source entity's view (every genesis ureth but itself). The genesis ureths do not trust the
+            # joiner (they would need a restart or an admin call), and with trusted_nodes_only on both sides a one-sided list makes no session:
+            # the joiner's execution client stays without transaction gossip, as before; its transactions reach the genesis pools by fan-out.
+            at = entry.index('--trusted-peers')
+            del entry[at:at + 2]
         out[f'{part}{index}'] = svc
     return out
 

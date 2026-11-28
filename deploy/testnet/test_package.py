@@ -2975,6 +2975,40 @@ class UrethKey(unittest.TestCase):
             mounts=[m for m in svc.get('volumes',[]) if 'ureth-key' in m]
             self.assertEqual(mounts,['./validator%s/ureth-key:/ureth-key:ro'%name[5:]] if name.startswith('ureth') else [],name)
         self.assertEqual(services['ureth1']['restart'],'unless-stopped')
+    def test_node_id_is_the_enode_public_key(self):
+        import ureth_key
+        # secp256k1: 1*G and the published 2*G
+        self.assertEqual(ureth_key.node_id('%064x'%1),'%064x%064x'%ureth_key.G)
+        self.assertEqual(ureth_key.node_id('%064x'%2),'c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5'
+                                                       '1ae168fea63dc339a3c58419466ceaeef7f632653266d0e1236431a950cfe52a')
+        for bad in ('0'*64,'%064x'%ureth_key.N):
+            with self.assertRaises(ValueError): ureth_key.node_id(bad)
+    def test_each_genesis_ureth_trusts_every_other_one(self):
+        # bft-core#1362: ureth gossips pending transactions among trusted peers only (trusted_nodes_only, ristik/ureth#34); without them a
+        # transaction sent to one execution client stayed in that pool, and the direct-RPC finalizer rehearsal stalled when its leader could not build
+        import ureth_key
+        tmp=tempfile.mkdtemp();self.addCleanup(shutil.rmtree,tmp)
+        out=Path(tmp)/'tn-fixture';out.mkdir()
+        for i in (1,2,3,4): (out/f'validator{i}').mkdir(); ureth_key.create(out/f'validator{i}'/ureth_key.DIR)
+        ids=ureth_key.node_ids(out,4)
+        self.assertEqual(len(set(ids.values())),4)
+        images={k:'sha256:'+'a'*64 for k in ['node','rpc','guard','signer']}
+        for vr_pos in (False,True):
+            with self.subTest(vr_pos=vr_pos):
+                services=generate.topology(out,4,{'root':['r%d'%i for i in range(4)],'evm':['e%d'%i for i in range(4)]},images,'captcha',
+                                           ['--unicity.network-id','3'],vr_pos=vr_pos,ureth_peers=ids)['services']
+                for i in (1,2,3,4):
+                    entry=services['ureth%d'%i]['entrypoint']
+                    peers=entry[entry.index('--trusted-peers')+1].split(',')
+                    self.assertEqual(peers,['enode://%s@ureth%d:30303'%(ids[j],j) for j in (1,2,3,4) if j!=i])
+                    self.assertIn('--disable-discovery',entry)
+                    self.assertNotIn('--trusted-peers',entry[entry.index('--log.file.max-files'):],'not part of the shipped chain-bound vector (#1321)')
+                    self.assertFalse(services['ureth%d'%i].get('ports'),'the devp2p port stays on the private network')
+                    if vr_pos: self.assertIn('ureth%d'%i,services['pod%d'%i]['networks']['validators']['aliases'])
+                clone=joiner.joiner_services({'services':services},5,'r5','e5')['ureth5']['entrypoint']
+                self.assertNotIn('--trusted-peers',clone,'a joiner is not trusted by the genesis ureths: no one-sided list')
+        boot=self.cfg()['services']
+        self.assertNotIn('--trusted-peers',boot['ureth1']['entrypoint'],'the boot compose (no keys yet) names no peers')
     def test_the_joiner_clone_mounts_its_own_key(self):
         services=joiner.joiner_services(self.cfg(),5,'r5','e5')
         self.assertIn('./validator5/ureth-key:/ureth-key:ro',services['ureth5']['volumes'])
