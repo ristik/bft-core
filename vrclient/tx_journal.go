@@ -224,13 +224,13 @@ func (s Sender) confirm(ctx context.Context, tx Tx, floor func(*Receipt) error) 
 }
 
 var (
-	errReceiptReorged     = errors.New("the journaled receipt is no longer canonical; outcome unknown, use ubft validator tx resolve")
+	errReceiptReorged     = errors.New("the journaled receipt is no longer canonical")
 	errReceiptUnfinalized = errors.New("the journaled receipt is not finalized")
 )
 
 func (s Sender) handleReceiptError(err error) error {
 	if errors.Is(err, errReceiptReorged) {
-		return errors.Join(err, s.clearReceipt())
+		return errors.Join(fmt.Errorf("%w. Outcome unknown. Use %s resolve", err, s.recoveryCommand()), s.clearReceipt())
 	}
 	return err
 }
@@ -256,7 +256,7 @@ func (s Sender) finalizedReceipt(ctx context.Context, mined *minedTx, minimum ui
 	}
 	height := uint64(*finalized.Number)
 	if required := max(minimum, uint64(mined.Receipt.BlockNumber)); height < required {
-		return 0, fmt.Errorf("%w: waiting for a finalized view at or after block %d; re-run the command or use ubft validator tx resolve", errReceiptUnfinalized, required)
+		return 0, fmt.Errorf("%w: waiting for a finalized view at or after block %d. Re-run the command or use %s resolve", errReceiptUnfinalized, required, s.recoveryCommand())
 	}
 	return height, nil
 }
@@ -354,7 +354,7 @@ func (s Sender) checkOperation(tx Tx) error {
 		if err != nil {
 			return err
 		}
-		return fmt.Errorf("transaction journal holds operation %s; check ubft validator tx status or resolve", detail)
+		return fmt.Errorf("transaction journal holds operation %s. Check %s status or resolve", detail, s.recoveryCommand())
 	}
 	if j.pending == nil && tx.Purpose == "" && tx.Generation == nil {
 		if call, err := DecodeCall(tx.Data); err == nil && generationOperation(call.Method) {
@@ -473,15 +473,22 @@ func (s Sender) describeJournal(status *strings.Builder, p *pendingTx) error {
 	} else if p.Mined != nil {
 		fmt.Fprintf(status, "%s mined in block %d (%s); awaiting confirmation of the command's effect\n", p.Mined.Hash, p.Mined.Receipt.BlockNumber, p.Mined.Receipt.BlockHash)
 	} else {
-		fmt.Fprintln(status, "outcome unknown; use ubft validator tx resolve to check the saved attempts")
+		fmt.Fprintf(status, "outcome unknown; use %s resolve to check the saved attempts\n", s.recoveryCommand())
 	}
 	return nil
+}
+
+func (s Sender) recoveryCommand() string {
+	if s.RecoveryCommand != "" {
+		return s.RecoveryCommand
+	}
+	return "ubft validator tx"
 }
 
 func (s Sender) waitJournaled(ctx context.Context, txs []*types.Transaction) (ethcommon.Hash, *Receipt, error) {
 	h, r, err := s.waitForReceipt(ctx, txHashes(txs))
 	if r == nil && err != nil {
-		return h, nil, fmt.Errorf("%w; check ubft validator tx status or use tx resolve to retry", err)
+		return h, nil, fmt.Errorf("%w; check %s status or use tx resolve to retry", err, s.recoveryCommand())
 	}
 	return s.recordReceipt(ctx, txs[0].Nonce(), h, r, err)
 }
@@ -490,6 +497,15 @@ func (s Sender) sendJournaled(ctx context.Context, txs []*types.Transaction) (et
 	j := s.journal
 	p := *j.pending
 	last := len(p.Attempts) - 1
+	if s.BeforeSend != nil {
+		original, err := s.originalCall(&p)
+		if err != nil {
+			return txs[last].Hash(), nil, err
+		}
+		if err := s.checkSend(ctx, original); err != nil {
+			return txs[last].Hash(), nil, err
+		}
+	}
 	if err := s.broadcast(ctx, p.Attempts[last].Raw); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already known") {
 		h, r, readErr := s.minedReceipt(ctx, txHashes(txs))
 		if r != nil {

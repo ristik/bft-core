@@ -24,6 +24,15 @@ type stagedSigners struct {
 	progress, ucTime uint64
 }
 
+// RestageSignersLocked models a separately approved cancellation and replacement in another block.
+// The caller holds Mu.
+func (c *Chain) RestageSignersLocked(next [vrclient.MultisigSignerCount]ethcommon.Address) {
+	c.MoveHeadLocked(func(c *Chain) {
+		c.MsigNonce += 2
+		c.signerChange = stagedSigners{next: next, pending: true, progress: c.Progress, ucTime: c.UcTime}
+	})
+}
+
 // SetSigners sets the multisig's signers (sorted ascending).
 func (c *Chain) SetSigners(addrs [5]ethcommon.Address) {
 	c.Mu.Lock()

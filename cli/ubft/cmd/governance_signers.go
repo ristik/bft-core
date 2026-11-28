@@ -96,15 +96,19 @@ type signerSetTxFlags struct {
 }
 
 func (f *signerSetTxFlags) add(cmd *cobra.Command) {
+	f.addSender(cmd)
+	cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, "preview and simulate without sending or opening a journal")
+}
+
+func (f *signerSetTxFlags) addSender(cmd *cobra.Command) {
 	f.govFlags.add(cmd)
 	cmd.Flags().StringVar(&f.key, "sender-key", "", "key file for the funded transaction sender (0x-hex)")
 	cmd.Flags().StringVar(&f.dataDir, "data-dir", "", "existing private data directory for the sender's transaction journal")
-	cmd.Flags().BoolVar(&f.dryRun, "dry-run", false, "preview and simulate without sending or opening a journal")
 	cmd.Flags().DurationVar(&f.wait, "wait", 2*time.Minute, "how long to wait for the receipt")
 	_ = cmd.MarkFlagRequired("sender-key")
 }
 
-func (f *signerSetTxFlags) open(ctx context.Context) (*govChain, vrclient.Sender, func(), error) {
+func (f *signerSetTxFlags) open(ctx context.Context, reconcile bool) (*govChain, vrclient.Sender, func(), error) {
 	if !f.dryRun && f.dataDir == "" {
 		return nil, vrclient.Sender{}, nil, fmt.Errorf("%w: --data-dir is required for the sender's transaction journal", ErrGovernance)
 	}
@@ -116,7 +120,7 @@ func (f *signerSetTxFlags) open(ctx context.Context) (*govChain, vrclient.Sender
 	if err != nil {
 		return nil, vrclient.Sender{}, nil, err
 	}
-	s := vrclient.Sender{RPC: gc.rpc, Key: key, ChainID: gc.chainID, Wait: f.wait}
+	s := vrclient.Sender{RPC: gc.rpc, Key: key, ChainID: gc.chainID, Wait: f.wait, RecoveryCommand: "ubft governance tx"}
 	closeTx := func() {
 		s.CloseJournal()
 		gc.close()
@@ -131,19 +135,21 @@ func (f *signerSetTxFlags) open(ctx context.Context) (*govChain, vrclient.Sender
 		if err != nil {
 			return fail(err)
 		}
-		if err := s.Reconcile(ctx); err != nil {
-			return fail(err)
-		}
-		// Planning reads a new, pinned head after reconciling under the sender lock.
-		if err := gc.refreshSignerSetHead(ctx); err != nil {
-			return fail(err)
+		if reconcile {
+			if err := s.Reconcile(ctx); err != nil {
+				return fail(err)
+			}
+			// Planning reads a new, pinned head after reconciling under the sender lock.
+			if err := gc.refreshSignerSetHead(ctx); err != nil {
+				return fail(err)
+			}
 		}
 	}
 	return gc, s, closeTx, nil
 }
 
 func (gc *govChain) refreshSignerSetHead(ctx context.Context) error {
-	head, _, err := gc.vr.Pin(ctx)
+	head, _, err := gc.vr.PinCanonical(ctx, "latest")
 	if err != nil {
 		return err
 	}
@@ -222,7 +228,7 @@ func govStageSignersCmd() *cobra.Command {
 			}
 			tx := vrclient.Tx{To: cp.multisig, Data: data, Purpose: fmt.Sprintf("%s signer-set approval nonce %d", cp.multisig, cp.p.Nonce)}
 			ctx := cmd.Context()
-			gc, s, closeTx, err := f.open(ctx)
+			gc, s, closeTx, err := f.open(ctx, true)
 			if err != nil {
 				return err
 			}
@@ -266,6 +272,7 @@ func govApplySignersCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Apply the expected staged signer set after both governance delays",
+		Long:  "Apply a staged signer set after both governance delays. The contract applies the set pending at inclusion. An intervening, separately approved Foundation re-stage can change that set.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var p govProposal
@@ -283,13 +290,10 @@ func govApplySignersCmd() *cobra.Command {
 			if err := cp.preview(w); err != nil {
 				return err
 			}
-			data, err := vrclient.MultisigABI.Pack("applySigners")
-			if err != nil {
-				return err
-			}
-			tx := vrclient.Tx{To: cp.multisig, Data: data, Purpose: fmt.Sprintf("%s apply signer set %x", cp.multisig, cp.digest)}
+			tx := applySignerSetTx(cp)
+			fmt.Fprintln(w, "The contract applies the set pending at inclusion. A separately authorized Foundation re-stage can change that set.")
 			ctx := cmd.Context()
-			gc, s, closeTx, err := f.open(ctx)
+			gc, s, closeTx, err := f.open(ctx, true)
 			if err != nil {
 				return err
 			}
@@ -302,22 +306,31 @@ func govApplySignersCmd() *cobra.Command {
 					return err
 				}
 			}
-			st := step{what: "apply the staged signer set", tx: tx, beforeSend: func() error {
-				if err := gc.refreshSignerSetHead(ctx); err != nil {
-					return err
-				}
-				if err := gc.checkProposalDomain(cp); err != nil {
-					return err
-				}
-				return checkPendingSignerSet(ctx, io.Discard, gc, cp, change)
-			}}
-			return runSignerSetTx(ctx, w, s, f.dryRun, st, "SignersChanged", change.Next)
+			s.BeforeSend = func(ctx context.Context, _ vrclient.Tx) error {
+				return checkSignerSetSend(ctx, gc, cp, change)
+			}
+			return runSignerSetTx(ctx, w, s, f.dryRun, step{what: "apply the staged signer set", tx: tx}, "SignersChanged", change.Next)
 		},
 	}
 	f.add(cmd)
 	cmd.Flags().StringVar(&proposalFile, "proposal", "", "the proposal file for the expected staged signer set")
 	_ = cmd.MarkFlagRequired("proposal")
 	return cmd
+}
+
+func applySignerSetTx(cp *checkedProposal) vrclient.Tx {
+	return vrclient.Tx{To: cp.multisig, Data: vrclient.MultisigABI.Methods["applySigners"].ID,
+		Purpose: fmt.Sprintf("%s apply signer set %x", cp.multisig, cp.digest)}
+}
+
+func checkSignerSetSend(ctx context.Context, gc *govChain, cp *checkedProposal, change vrclient.SignerSetChange) error {
+	if err := gc.refreshSignerSetHead(ctx); err != nil {
+		return err
+	}
+	if err := gc.checkProposalDomain(cp); err != nil {
+		return err
+	}
+	return checkPendingSignerSet(ctx, io.Discard, gc, cp, change)
 }
 
 func checkPendingSignerSet(ctx context.Context, w io.Writer, gc *govChain, cp *checkedProposal, change vrclient.SignerSetChange) error {
@@ -344,14 +357,26 @@ func checkPendingSignerSet(ctx context.Context, w io.Writer, gc *govChain, cp *c
 		return fmt.Errorf("%w: the staged signer set does not match the submitted proposal", ErrGovernance)
 	}
 	fmt.Fprintf(w, "staged signer set is applicable after progress %d and UC time %d\n", progress, ucTime)
-	return nil // Sender.Plan simulates the permissionless call and checks both delays.
+	clock, err := gc.vr.Clock(ctx)
+	if err != nil {
+		return err
+	}
+	if clock.Progress < progress || clock.UcTime < ucTime {
+		return fmt.Errorf("%w: DelayNotElapsed: progress %d/%d, UC time %d/%d", ErrGovernance, clock.Progress, progress, clock.UcTime, ucTime)
+	}
+	return nil
 }
 
 func runSignerSetTx(ctx context.Context, w io.Writer, s vrclient.Sender, dryRun bool, st step, event string, signers [vrclient.MultisigSignerCount]common.Address) error {
 	after := func(_ int, r *vrclient.Receipt) ([]step, error) {
 		progress, ucTime, ok := vrclient.SignerSetReceipt(r, st.tx.To, event, signers)
 		if !ok {
-			return nil, fmt.Errorf("%w: the receipt does not prove the expected %s effect; the transaction stays journaled", ErrGovernance, event)
+			detail := unexpectedSignerSetReceipt(event)
+			path, err := s.ArchiveUnexpectedReceipt(ctx, st.tx, detail)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %s. Use ubft governance tx resolve with the original inputs to reconcile the fenced journal: %w", ErrGovernance, detail, err)
+			}
+			return nil, fmt.Errorf("%w: %s. The finalized receipt was archived in %s. Verify the active or staged signers before proceeding", ErrGovernance, detail, path)
 		}
 		switch event {
 		case "SignersProposed":
@@ -364,4 +389,8 @@ func runSignerSetTx(ctx context.Context, w io.Writer, s vrclient.Sender, dryRun 
 		return nil, nil
 	}
 	return runStepsAs(ctx, ErrGovernance, w, s, dryRun, []step{st}, after)
+}
+
+func unexpectedSignerSetReceipt(event string) string {
+	return fmt.Sprintf("receipt does not prove the expected %s effect", event)
 }

@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 
@@ -22,6 +24,138 @@ func signerSetArgs(addrs [vrclient.MultisigSignerCount]common.Address) []string 
 		args = append(args, "--signer", addr.Hex())
 	}
 	return args
+}
+
+func TestGovernanceSignerSetExplicitRecovery(t *testing.T) {
+	g := newGovNet(t)
+	var next [vrclient.MultisigSignerCount]common.Address
+	g.chain.With(func(c *vrfake.Chain) { next = c.Signers })
+	next[0] = common.HexToAddress("0x42")
+	prop, bundle := filepath.Join(g.dir, "change.json"), filepath.Join(g.dir, "bundle.json")
+	out, err := runGov(t, g.args(append([]string{"signers", "propose", "--out", prop}, signerSetArgs(next)...)...)...)
+	require.NoError(t, err, out)
+	args := signerApprovalArgs(t, prop, g.keys[0], g.keys[1], g.keys[2])
+	out, err = runGov(t, g.args(append(args, "--out", bundle)...)...)
+	require.NoError(t, err, out)
+	var p govProposal
+	require.NoError(t, readJSON(prop, &p))
+	_, change, err := signerSetProposal(p)
+	require.NoError(t, err)
+	next = change.Next
+	other := next
+	other[0] = common.HexToAddress("0x43")
+
+	run := func(args ...string) (string, error) {
+		return runGov(t, g.args(append(args, "--sender-key", g.sender, "--data-dir", g.dir, "--wait", "100ms")...)...)
+	}
+	saved := func() common.Hash {
+		t.Helper()
+		paths, err := filepath.Glob(filepath.Join(g.dir, "vr-transactions", "*", "*.json"))
+		require.NoError(t, err)
+		require.Len(t, paths, 1)
+		var entry struct {
+			Attempts []struct {
+				Raw      hexutil.Bytes
+				Accepted bool
+			}
+		}
+		require.NoError(t, readJSON(paths[0], &entry))
+		require.Len(t, entry.Attempts, 1)
+		require.False(t, entry.Attempts[0].Accepted)
+		var tx types.Transaction
+		require.NoError(t, tx.UnmarshalBinary(entry.Attempts[0].Raw))
+		return tx.Hash()
+	}
+	g.chain.With(func(c *vrfake.Chain) { c.RejectSend = true })
+	_, err = run("signers", "stage", "--bundle", bundle)
+	require.ErrorContains(t, err, "broadcast unavailable")
+	stageHash := saved()
+	require.Zero(t, g.chain.Sends())
+	out, err = run("tx", "status")
+	require.NoError(t, err, out)
+	require.Contains(t, out, stageHash.Hex())
+	require.Contains(t, out, "broadcast acknowledged: false")
+	g.chain.With(func(c *vrfake.Chain) { c.RejectSend = false })
+	out, err = run("tx", "resolve")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "verified the expected SignersProposed effect")
+	require.Equal(t, 1, g.chain.Sends())
+	g.chain.With(func(c *vrfake.Chain) {
+		require.Contains(t, c.Receipts, stageHash, "the exact persisted bytes were sent")
+		c.Progress += 2000
+		c.UcTime += 3600
+		checks := 0
+		c.AfterCall = func(c *vrfake.Chain, target common.Address, data []byte, _ common.Hash) {
+			if target == c.Governor && bytes.Equal(data, vrclient.MultisigABI.Methods["nextSigners"].ID) {
+				checks++
+				if checks == 2 { // Preview passed. Move the head after the signing check has pinned it.
+					c.RestageSignersLocked(other)
+					c.AfterCall = nil
+				}
+			}
+		}
+	})
+	_, err = run("signers", "apply", "--proposal", prop)
+	require.ErrorContains(t, err, "staged signer set does not match")
+	applyHash := saved()
+	require.Equal(t, 1, g.chain.Sends(), "a changed set refused the saved apply before broadcast")
+	_, err = run("tx", "resolve")
+	require.ErrorContains(t, err, "original --proposal")
+	_, err = run("tx", "resolve", "--proposal", prop)
+	require.ErrorContains(t, err, "staged signer set does not match")
+	require.Equal(t, applyHash, saved())
+	require.Equal(t, 1, g.chain.Sends(), "explicit resolution did not resend a superseded apply")
+
+	g.chain.With(func(c *vrfake.Chain) {
+		c.RestageSignersLocked(next)
+		c.AfterSend = func(c *vrfake.Chain, data []byte) {
+			if bytes.Equal(data, vrclient.MultisigABI.Methods["applySigners"].ID) {
+				encoded, err := vrclient.MultisigABI.Events["SignersChanged"].Inputs.Pack(other)
+				require.NoError(t, err)
+				c.Logs[len(c.Logs)-1]["data"] = hexutil.Bytes(encoded)
+			}
+		}
+	})
+	out, err = run("tx", "resolve", "--proposal", prop)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "receipt does not prove the expected SignersChanged effect")
+	require.Contains(t, out, "saved evidence in")
+	require.Equal(t, 2, g.chain.Sends())
+	g.chain.With(func(c *vrfake.Chain) { require.Contains(t, c.Receipts, applyHash) })
+	out, err = run("tx", "status")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "no outstanding transaction")
+	require.Contains(t, out, "receipt does not prove the expected SignersChanged effect")
+
+	g.chain.With(func(c *vrfake.Chain) {
+		c.RestageSignersLocked(next)
+		finalized := c.Head
+		c.FinalizedHead = &finalized
+		c.AfterSend = func(c *vrfake.Chain, _ []byte) {
+			c.Logs[len(c.Logs)-1]["address"] = common.HexToAddress("0x99")
+		}
+	})
+	_, err = run("signers", "apply", "--proposal", prop)
+	require.ErrorContains(t, err, "receipt does not prove the expected SignersChanged effect")
+	require.ErrorContains(t, err, "resolve with the original inputs")
+	out, err = run("tx", "status")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "awaiting confirmation")
+	g.chain.With(func(c *vrfake.Chain) { c.FinalizedHead = nil })
+	out, err = run("tx", "resolve", "--proposal", prop)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "saved evidence in")
+	require.Equal(t, 3, g.chain.Sends(), "an occupied mismatch journal can be resolved without resending")
+
+	g.chain.With(func(c *vrfake.Chain) {
+		c.RestageSignersLocked(next)
+		c.AfterSend = func(c *vrfake.Chain, _ []byte) { c.Logs = c.Logs[:len(c.Logs)-1] }
+	})
+	_, err = run("signers", "apply", "--proposal", prop)
+	require.ErrorContains(t, err, "The finalized receipt was archived")
+	out, err = run("tx", "status")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "no outstanding transaction")
 }
 
 func signerApprovalArgs(t *testing.T, proposal string, keys ...string) []string {

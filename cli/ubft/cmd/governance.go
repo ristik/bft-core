@@ -1436,6 +1436,6 @@ signer at a time, and anyone submits it. The pipeline is a set of files:
 Signer keys stay in local files: init-signer creates one exclusively and never replaces it. Reads and transactions use a public
 JSON-RPC endpoint only; every sending command previews decoded and simulated and takes --dry-run.`,
 	}
-	cmd.AddCommand(govSignerInitCmd(), newGovProposeCmd(), govSignCmd(), govAggregateCmd(), govExecuteCmd(), govListCmd(), govSignersCmd())
+	cmd.AddCommand(govSignerInitCmd(), newGovProposeCmd(), govSignCmd(), govAggregateCmd(), govExecuteCmd(), govListCmd(), govSignersCmd(), govTxCmd())
 	return cmd
 }

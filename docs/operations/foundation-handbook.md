@@ -45,9 +45,17 @@ ubft governance signers apply --rpc "$RPC_URL" --proposal signers.json \
 ubft governance list --rpc "$RPC_URL"
 ```
 
-Each of three current signers reviews the exact next set, chain, multisig and approval nonce before signing. Keep their keys offline. The public `--rpc` option on `signers approve` checks current membership and nonce if an online check is appropriate. Add `--dry-run` to preview a proposal, approval, stage or apply. Stage and apply use a funded sender and an existing private journal directory. If the receipt is delayed, rerun the same command with the same inputs, sender and directory to recover the saved transaction.
+Each of three current signers reviews the exact next set, chain, multisig and approval nonce before signing. Keep their keys offline. The public `--rpc` option on `signers approve` checks current membership and nonce if an online check is appropriate. Add `--dry-run` to preview a proposal, approval, stage or apply. Stage and apply use a funded sender and an existing private journal directory. For a delayed receipt, rerun the original command with the same inputs, sender and directory. This checks the saved transaction hash without resending it.
 
-Wait for both delays shown by `governance list`. Anyone can apply the matching staged set after the delays. Confirm the active addresses in the final listing. To withdraw a staged set, create a `governance signers cancel --out cancel.json` proposal and use the same approval, aggregation and stage commands. Staging and withdrawal consume an approval nonce. Applying a set changes which addresses can sign a call. Other valid approvals at the current nonce may remain usable, so use the nonce burn when all approvals at that nonce must be revoked.
+If the sender stopped before broadcasting, inspect the saved operation with `governance tx status`. Use `governance tx resolve` with the same RPC, registry, sender key and data directory to check receipts and the finalized account nonce. If the nonce is still available, resolve can rebroadcast the exact saved bytes. Pass `--proposal signers.json` for a saved apply. Resolve refuses to rebroadcast it when the staged set differs or either delay remains. When a successful receipt lacks the expected event, the journal stays fenced until finality. Resolve then archives the discrepancy. Check the actual active or staged addresses before proceeding.
+
+```bash
+ubft governance tx status --rpc "$RPC_URL" --sender-key "$SENDER_KEY" --data-dir "$GOVERNANCE_DATA_DIR"
+ubft governance tx resolve --rpc "$RPC_URL" --sender-key "$SENDER_KEY" --data-dir "$GOVERNANCE_DATA_DIR"
+# Add --proposal signers.json to resolve a saved apply.
+```
+
+Wait for both delays shown by `governance list`. Apply checks the exact staged addresses and both delays immediately before signing and again before broadcast. The contract applies whatever set is staged and mature at inclusion. A different set requires a separately authorized Foundation withdrawal and re-stage, which can race those checks. Confirm the active addresses in the final listing. To withdraw a staged set, create a `governance signers cancel --rpc "$RPC_URL" --out cancel.json` proposal and use the same approval, aggregation and stage commands. The staged addresses shown during cancellation are context for signers. Staging and withdrawal consume an approval nonce. Applying a set changes which addresses can sign a call. Other valid approvals at the current nonce may remain usable, so use the nonce burn when all approvals at that nonce must be revoked.
 
 ## Choose the PoS committee profile
 
