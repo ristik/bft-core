@@ -148,7 +148,7 @@ func (s Sender) checkConsumed(tx Tx) error {
 		if err != nil {
 			return err
 		}
-		return fmt.Errorf("a finalized nonce was consumed without a tracked receipt for this operation; saved %s in %s, use ubft validator tx status or resolve", detail, archived.path)
+		return fmt.Errorf("a finalized nonce was consumed without a tracked receipt for this operation; saved %s in %s, use %s status or resolve", detail, archived.path, s.recoveryCommand())
 	}
 	return nil
 }

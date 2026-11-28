@@ -56,7 +56,15 @@ func (s Sender) ConfirmJournalEffect(ctx context.Context, hash common.Hash) erro
 	return err
 }
 
-var errNoSuccessfulReceipt = errors.New("the named transaction has no successful canonical receipt in the journal")
+var (
+	errNoSuccessfulReceipt = errors.New("the named transaction has no successful canonical receipt in the journal")
+	errGovernanceReceipt   = errors.New("governance receipts require governance effect verification. Use ubft governance tx resolve")
+)
+
+func isGovernanceCall(data []byte) bool {
+	call, err := DecodeCall(data)
+	return err == nil && call.Contract == "FoundationMultisig"
+}
 
 func (s Sender) resolveJournal(ctx context.Context, confirm *common.Hash) (string, error) {
 	if s.journal == nil {
@@ -115,6 +123,9 @@ func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash) (string
 	}
 	p := *j.pending
 	hashes := txHashes(txs)
+	if confirm != nil && slices.Contains(hashes, *confirm) && isGovernanceCall(txs[0].Data()) {
+		return "", "", errGovernanceReceipt
+	}
 	mined, changed, err := s.scanReceipts(ctx, &p, hashes)
 	if err != nil {
 		return "", "", err
@@ -283,6 +294,9 @@ func (s Sender) resolveArchived(ctx context.Context, a consumedTx, confirm *comm
 		return false, err
 	}
 	hashes := txHashes(txs)
+	if confirm != nil && slices.Contains(hashes, *confirm) && isGovernanceCall(txs[0].Data()) {
+		return false, errGovernanceReceipt
+	}
 	mined, _, err := s.scanReceipts(ctx, &p, hashes)
 	if p.Outcome != "" && p.ResolvedAt != nil {
 		if (p.Mined == nil && mined == nil) || err != nil {
@@ -352,6 +366,9 @@ func (s Sender) resolveMined(ctx context.Context, p *pendingTx, mined *minedTx) 
 	call, err := DecodeCall(original.Data)
 	if err != nil {
 		return false, "successful canonical receipt; verify its effect and use --confirm-effect", nil
+	}
+	if call.Contract == "FoundationMultisig" {
+		return false, "", errGovernanceReceipt
 	}
 	verifyAt := New(s.RPC, original.To)
 	verifyAt.BlockHash, verifyAt.Canonical = mined.Receipt.BlockHash.Hex(), true

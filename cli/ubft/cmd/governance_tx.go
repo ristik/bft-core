@@ -64,6 +64,10 @@ func govTxCmd() *cobra.Command {
 				}
 				return nil
 			}
+			s.ExpectedSignerSet = func(tx vrclient.Tx) ([vrclient.MultisigSignerCount]common.Address, error) {
+				_, set, err := signerSetRecoveryEffect(tx, cp, change)
+				return set, err
+			}
 			s.ResolveReceipt = func(tx vrclient.Tx, receipt *vrclient.Receipt) (string, error) {
 				event, set, err := signerSetRecoveryEffect(tx, cp, change)
 				if err != nil {

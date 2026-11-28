@@ -45,6 +45,24 @@ func signerSetRecoveryFixture(t *testing.T) (*govNet, string, string, [vrclient.
 	return g, prop, bundle, change.Next
 }
 
+func savedSignerSetAttempt(t *testing.T, dir string) (*types.Transaction, bool) {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, "vr-transactions", "*", "*.json"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	var entry struct {
+		Attempts []struct {
+			Raw      hexutil.Bytes
+			Accepted bool
+		}
+	}
+	require.NoError(t, readJSON(paths[0], &entry))
+	require.Len(t, entry.Attempts, 1)
+	var tx types.Transaction
+	require.NoError(t, tx.UnmarshalBinary(entry.Attempts[0].Raw))
+	return &tx, entry.Attempts[0].Accepted
+}
+
 func TestGovernanceSignerSetExplicitRecovery(t *testing.T) {
 	g, prop, bundle, next := signerSetRecoveryFixture(t)
 	other := next
@@ -53,28 +71,12 @@ func TestGovernanceSignerSetExplicitRecovery(t *testing.T) {
 	run := func(args ...string) (string, error) {
 		return runGov(t, g.args(append(args, "--sender-key", g.sender, "--data-dir", g.dir, "--wait", "100ms")...)...)
 	}
-	saved := func() common.Hash {
-		t.Helper()
-		paths, err := filepath.Glob(filepath.Join(g.dir, "vr-transactions", "*", "*.json"))
-		require.NoError(t, err)
-		require.Len(t, paths, 1)
-		var entry struct {
-			Attempts []struct {
-				Raw      hexutil.Bytes
-				Accepted bool
-			}
-		}
-		require.NoError(t, readJSON(paths[0], &entry))
-		require.Len(t, entry.Attempts, 1)
-		require.False(t, entry.Attempts[0].Accepted)
-		var tx types.Transaction
-		require.NoError(t, tx.UnmarshalBinary(entry.Attempts[0].Raw))
-		return tx.Hash()
-	}
 	g.chain.With(func(c *vrfake.Chain) { c.RejectSend = true })
 	_, err := run("signers", "stage", "--bundle", bundle)
 	require.ErrorContains(t, err, "broadcast unavailable")
-	stageHash := saved()
+	stage, accepted := savedSignerSetAttempt(t, g.dir)
+	require.False(t, accepted)
+	stageHash := stage.Hash()
 	require.Zero(t, g.chain.Sends())
 	out, err := run("tx", "status")
 	require.NoError(t, err, out)
@@ -93,7 +95,9 @@ func TestGovernanceSignerSetExplicitRecovery(t *testing.T) {
 	})
 	_, err = run("signers", "apply", "--proposal", prop)
 	require.ErrorContains(t, err, "broadcast unavailable")
-	applyHash := saved()
+	apply, accepted := savedSignerSetAttempt(t, g.dir)
+	require.False(t, accepted)
+	applyHash := apply.Hash()
 	_, err = run("tx", "resolve")
 	require.ErrorContains(t, err, "original --proposal")
 
@@ -147,6 +151,93 @@ func TestGovernanceSignerSetExplicitRecovery(t *testing.T) {
 	out, err = run("tx", "status")
 	require.NoError(t, err, out)
 	require.Contains(t, out, "no outstanding transaction")
+}
+
+func TestGovernanceSignerSetApplyAfterDifferentFinalizedTransaction(t *testing.T) {
+	g, prop, bundle, next := signerSetRecoveryFixture(t)
+	run := func(args ...string) (string, error) {
+		return runGov(t, g.args(append(args, "--sender-key", g.sender, "--data-dir", g.dir, "--wait", "100ms")...)...)
+	}
+	out, err := run("signers", "stage", "--bundle", bundle)
+	require.NoError(t, err, out)
+	g.chain.With(func(c *vrfake.Chain) {
+		c.Progress += 2000
+		c.UcTime += 3600
+		c.RejectSend = true
+	})
+	_, err = run("signers", "apply", "--proposal", prop)
+	require.ErrorContains(t, err, "broadcast unavailable")
+	saved, accepted := savedSignerSetAttempt(t, g.dir)
+	require.False(t, accepted)
+	payer, err := types.Sender(types.LatestSignerForChainID(saved.ChainId()), saved)
+	require.NoError(t, err)
+	g.chain.With(func(c *vrfake.Chain) {
+		c.RejectSend = false
+		require.Equal(t, saved.Nonce(), c.Nonces[payer])
+		c.ConsumeNonceLocked(payer, common.Hash{0x6c})
+	})
+
+	out, err = run("tx", "resolve")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "without a tracked receipt")
+	require.Contains(t, out, "pass the original --proposal")
+	_, err = run("signers", "apply", "--proposal", prop)
+	require.ErrorContains(t, err, "a finalized nonce was consumed without a tracked receipt")
+	out, err = run("tx", "resolve", "--proposal", prop)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "a different finalized transaction consumed the nonce and the intended effect is absent")
+	require.Equal(t, 1, g.chain.Sends(), "recovery does not rebroadcast the saved apply")
+
+	out, err = run("signers", "apply", "--proposal", prop)
+	require.NoError(t, err, out)
+	require.Equal(t, 2, g.chain.Sends())
+	g.chain.With(func(c *vrfake.Chain) {
+		require.Equal(t, next, c.Signers)
+		require.Equal(t, saved.Nonce()+2, c.Nonces[payer])
+		require.NotContains(t, c.Receipts, saved.Hash())
+	})
+}
+
+func TestGovernanceSignerSetValidatorConfirmRefused(t *testing.T) {
+	g, prop, bundle, _ := signerSetRecoveryFixture(t)
+	home := initHome(t, g.url, "--operator-key", g.sender, "--data-dir", g.dir)
+	run := func(args ...string) (string, error) {
+		return runGov(t, g.args(append(args, "--sender-key", g.sender, "--data-dir", g.dir, "--wait", "100ms")...)...)
+	}
+	out, err := run("signers", "stage", "--bundle", bundle)
+	require.NoError(t, err, out)
+	g.chain.With(func(c *vrfake.Chain) {
+		c.Progress += 2000
+		c.UcTime += 3600
+		finalized := c.Head
+		c.FinalizedHead = &finalized
+		c.AfterSend = func(c *vrfake.Chain, _ []byte) { c.Logs = c.Logs[:len(c.Logs)-1] }
+	})
+	_, err = run("signers", "apply", "--proposal", prop)
+	require.ErrorContains(t, err, "receipt does not prove the expected SignersChanged effect")
+	saved, _ := savedSignerSetAttempt(t, g.dir)
+	confirm := func() {
+		t.Helper()
+		out, err := runValidator(t, home, "tx", "resolve", "--confirm-effect", saved.Hash().Hex())
+		require.ErrorContains(t, err, "Use ubft governance tx resolve", out)
+		require.NotContains(t, out, "confirmed the journaled operation's effect")
+	}
+	confirm()
+	out, err = run("tx", "status")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "awaiting confirmation")
+
+	g.chain.With(func(c *vrfake.Chain) { c.FinalizedHead = nil })
+	out, err = run("tx", "resolve", "--proposal", prop)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "receipt does not prove the expected SignersChanged effect")
+	require.Contains(t, out, "saved evidence in")
+	confirm()
+	out, err = run("tx", "status")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "no outstanding transaction")
+	require.Contains(t, out, "receipt does not prove the expected SignersChanged effect")
+	require.Equal(t, 2, g.chain.Sends())
 }
 
 func TestGovernanceSignerSetSupersededApply(t *testing.T) {

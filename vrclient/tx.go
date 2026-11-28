@@ -61,6 +61,8 @@ type Sender struct {
 	// ResolveReceipt supplies a terminal outcome for a successful receipt in explicit recovery.
 	// An empty outcome uses the default effect checks. The resolver still requires finality.
 	ResolveReceipt func(Tx, *Receipt) (string, error)
+	// ExpectedSignerSet validates the original proposal and returns its staged addresses for apply recovery.
+	ExpectedSignerSet func(Tx) ([MultisigSignerCount]ethcommon.Address, error)
 	// RecoveryCommand names the journal command group in operator hints.
 	RecoveryCommand string
 	journal         *txJournal
