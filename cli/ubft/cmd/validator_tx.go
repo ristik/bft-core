@@ -130,6 +130,8 @@ type step struct {
 	tx   vrclient.Tx
 	// note explains a step that cannot be simulated yet (it depends on an earlier step).
 	note string
+	// beforeSend rechecks a precondition after simulation, before signing a new call.
+	beforeSend func() error
 }
 
 // runSteps previews each step and, unless dry, sends it. after is called with each receipt (apply reads the new id from it) and may
@@ -162,6 +164,11 @@ func runStepsAs(ctx context.Context, base error, w io.Writer, s vrclient.Sender,
 		}
 		if dry {
 			continue
+		}
+		if st.beforeSend != nil && !s.Journaled(st.tx) {
+			if err := st.beforeSend(); err != nil {
+				return fmt.Errorf("%w: %s: %w", base, st.what, err)
+			}
 		}
 		h, r, err := s.Send(ctx, p)
 		if err != nil {

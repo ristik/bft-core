@@ -1,6 +1,7 @@
 package vrclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"encoding/binary"
@@ -34,16 +35,125 @@ var MultisigABI = mustABI(`[
  {"type":"function","name":"signersPending","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"bool"}]},
  {"type":"function","name":"nextNotBeforeProgress","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"uint64"}]},
  {"type":"function","name":"nextNotBeforeTime","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"uint64"}]},
+ {"type":"function","name":"THRESHOLD","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"uint256"}]},
+ {"type":"function","name":"SIGNER_COUNT","stateMutability":"view","inputs":[],"outputs":[{"name":"","type":"uint256"}]},
+ {"type":"function","name":"proposeSigners","stateMutability":"nonpayable","inputs":[{"name":"next","type":"address[5]"}],"outputs":[]},
+ {"type":"function","name":"cancelSigners","stateMutability":"nonpayable","inputs":[],"outputs":[]},
  {"type":"function","name":"applySigners","stateMutability":"nonpayable","inputs":[],"outputs":[]},
+ {"type":"event","name":"SignersProposed","inputs":[{"name":"signers","type":"address[5]","indexed":false},{"name":"notBeforeProgress","type":"uint64","indexed":false},{"name":"notBeforeTime","type":"uint64","indexed":false}]},
+ {"type":"event","name":"SignersCancelled","inputs":[]},
+ {"type":"event","name":"SignersChanged","inputs":[{"name":"signers","type":"address[5]","indexed":false}]},
  {"type":"error","name":"NotSelf","inputs":[]},
  {"type":"error","name":"BadSigners","inputs":[]},
  {"type":"error","name":"BadSignatures","inputs":[]},
  {"type":"error","name":"CallFailed","inputs":[]},
  {"type":"error","name":"NoPendingSigners","inputs":[]},
+ {"type":"error","name":"DelayNotElapsed","inputs":[]},
  {"type":"error","name":"SignersPending","inputs":[]}]`)
 
 // MultisigThreshold is the number of distinct signer approvals an execution needs.
-const MultisigThreshold = 3
+const (
+	MultisigThreshold   = 3
+	MultisigSignerCount = 5
+)
+
+// SignerSetChange is a threshold-approved self-call of the FoundationMultisig.
+type SignerSetChange struct {
+	Cancel bool
+	Next   [MultisigSignerCount]ethcommon.Address
+}
+
+func (s SignerSetChange) Calldata() ([]byte, error) {
+	if s.Cancel {
+		return MultisigABI.Pack("cancelSigners")
+	}
+	for i, addr := range s.Next {
+		if addr == (ethcommon.Address{}) || (i > 0 && bytes.Compare(s.Next[i-1][:], addr[:]) >= 0) {
+			return nil, fmt.Errorf("%w: signer addresses must be nonzero, distinct and in ascending order", ErrVR)
+		}
+	}
+	return MultisigABI.Pack("proposeSigners", s.Next)
+}
+
+// DecodeSignerSetChange accepts only canonical calldata for the two approved self-calls.
+func DecodeSignerSetChange(data []byte) (SignerSetChange, error) {
+	var change SignerSetChange
+	if len(data) < 4 {
+		return change, fmt.Errorf("%w: missing signer-set method", ErrVR)
+	}
+	method, err := MultisigABI.MethodById(data[:4])
+	if err != nil {
+		return change, err
+	}
+	switch method.Name {
+	case "cancelSigners":
+		change.Cancel = true
+	case "proposeSigners":
+		args, err := method.Inputs.Unpack(data[4:])
+		if err != nil {
+			return change, err
+		}
+		change.Next = args[0].([MultisigSignerCount]ethcommon.Address)
+	default:
+		return change, fmt.Errorf("%w: %s is not an approved signer-set self-call", ErrVR, method.Name)
+	}
+	canonical, err := change.Calldata()
+	if err != nil {
+		return change, err
+	}
+	if !bytes.Equal(canonical, data) {
+		return change, fmt.Errorf("%w: noncanonical signer-set calldata", ErrVR)
+	}
+	return change, nil
+}
+
+// CheckMultisigPolicy verifies the signer policy understood by this CLI.
+func (c *Client) CheckMultisigPolicy(ctx context.Context, multisig ethcommon.Address) error {
+	for _, rule := range []struct {
+		method string
+		want   int64
+	}{{"THRESHOLD", MultisigThreshold}, {"SIGNER_COUNT", MultisigSignerCount}} {
+		var got *big.Int
+		if err := c.multisig(ctx, multisig, rule.method, &got); err != nil {
+			return err
+		}
+		if got == nil || got.Cmp(big.NewInt(rule.want)) != 0 {
+			return fmt.Errorf("%w: FoundationMultisig %s is %v, expected %d", ErrVR, rule.method, got, rule.want)
+		}
+	}
+	return nil
+}
+
+func (c *Client) MultisigNextSigners(ctx context.Context, multisig ethcommon.Address) ([MultisigSignerCount]ethcommon.Address, error) {
+	var signers [MultisigSignerCount]ethcommon.Address
+	return signers, c.multisig(ctx, multisig, "nextSigners", &signers)
+}
+
+// SignerSetReceipt matches a signer-set event emitted by this multisig.
+func SignerSetReceipt(r *Receipt, multisig ethcommon.Address, event string, signers [MultisigSignerCount]ethcommon.Address) (progress, ucTime uint64, ok bool) {
+	e, exists := MultisigABI.Events[event]
+	if !exists {
+		return 0, 0, false
+	}
+	for _, log := range r.Logs {
+		if log.Address != multisig || len(log.Topics) != 1 || log.Topics[0] != e.ID {
+			continue
+		}
+		args, err := e.Inputs.Unpack(log.Data)
+		if err != nil {
+			continue
+		}
+		switch event {
+		case "SignersCancelled":
+			return 0, 0, len(log.Data) == 0
+		case "SignersProposed":
+			return args[1].(uint64), args[2].(uint64), args[0] == signers
+		case "SignersChanged":
+			return 0, 0, args[0] == signers
+		}
+	}
+	return 0, 0, false
+}
 
 // Change kinds the Foundation queues (src/vr/VRConstants.sol K_*).
 const (
