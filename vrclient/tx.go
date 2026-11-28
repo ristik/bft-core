@@ -20,6 +20,9 @@ type Tx struct {
 	Data []byte
 	// Value is the native value of a payable call (custody.bond); nil is zero.
 	Value *big.Int
+	// Purpose identifies a logical operation whose calldata can be rebuilt (for example, a possession proof).
+	// When empty, the target, calldata and value identify the operation.
+	Purpose string
 }
 
 // Plan is a transaction as it would be sent: decoded, simulated and priced at the current head.
@@ -34,6 +37,7 @@ type Plan struct {
 	// SimErr is why the simulation refused the transaction (a revert, decoded where VR or the module knows the error). A plan with a
 	// SimErr is never sent.
 	SimErr error
+	mined  *minedTx
 }
 
 // Sender signs and sends owner transactions with the operator's EVM key.
@@ -45,6 +49,9 @@ type Sender struct {
 	Wait time.Duration
 	// Poll is the receipt poll interval (default 500 ms).
 	Poll time.Duration
+	// ReplacementFeeCap permits one same-nonce replacement up to this many wei per gas. Zero only waits for an accepted send.
+	ReplacementFeeCap uint64
+	journal           *txJournal
 }
 
 // From is the sender's address.
@@ -56,6 +63,12 @@ const transientEstimate = "bound execution input rejected the block"
 // Plan decodes, simulates (eth_estimateGas) and prices tx. The returned error is a transport failure; a refusal is Plan.SimErr.
 func (s Sender) Plan(ctx context.Context, tx Tx) (Plan, error) {
 	p := Plan{From: s.From(), Tx: tx, Tip: big.NewInt(1_000_000_000)}
+	if err := s.Resume(ctx); err != nil {
+		return p, err
+	}
+	if p.mined = s.reconciled(tx); p.mined != nil {
+		return p, nil
+	}
 	call, err := DecodeCall(tx.Data)
 	if err != nil {
 		return p, err
@@ -107,6 +120,9 @@ func (p Plan) MaxCost() *big.Int {
 // String is the operator's preview of the plan.
 func (p Plan) String() string {
 	var b strings.Builder
+	if p.mined != nil {
+		return fmt.Sprintf("  transaction %s already mined in block %d\n", p.mined.hash, p.mined.receipt.BlockNumber)
+	}
 	fmt.Fprintf(&b, "  from: %s\n  to:   %s\n  call: %s\n", p.From.Hex(), p.Tx.To.Hex(), strings.ReplaceAll(p.Call.String(), "\n", "\n  "))
 	if p.SimErr != nil {
 		fmt.Fprintf(&b, "  simulation: REFUSED: %v\n", p.SimErr)
@@ -133,6 +149,12 @@ type Receipt struct {
 
 // Send signs and sends a simulated plan as an EIP-1559 transaction and waits for its receipt; it fails unless the transaction succeeded.
 func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, error) {
+	if err := s.Resume(ctx); err != nil {
+		return ethcommon.Hash{}, nil, err
+	}
+	if mined := s.reconciled(p.Tx); mined != nil {
+		return mined.hash, mined.receipt, nil
+	}
 	if p.SimErr != nil {
 		return ethcommon.Hash{}, nil, fmt.Errorf("not sent: the simulation refused it: %w", p.SimErr)
 	}
@@ -140,9 +162,11 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 	if err := s.RPC.CallContext(ctx, &nonce, "eth_getTransactionCount", p.From, "pending"); err != nil {
 		return ethcommon.Hash{}, nil, err
 	}
-	to := p.Tx.To
+	if s.journal != nil && uint64(nonce) < s.journal.nextNonce {
+		nonce = hexutil.Uint64(s.journal.nextNonce)
+	}
 	tx, err := types.SignNewTx(s.Key, types.LatestSignerForChainID(s.ChainID), &types.DynamicFeeTx{ChainID: s.ChainID, Nonce: uint64(nonce),
-		GasTipCap: p.Tip, GasFeeCap: p.FeeCap, Gas: p.Gas * 13 / 10, To: &to, Data: p.Tx.Data, Value: p.Tx.Value})
+		GasTipCap: p.Tip, GasFeeCap: p.FeeCap, Gas: p.Gas * 13 / 10, To: &p.Tx.To, Data: p.Tx.Data, Value: p.Tx.Value})
 	if err != nil {
 		return ethcommon.Hash{}, nil, err
 	}
@@ -150,9 +174,40 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 	if err != nil {
 		return ethcommon.Hash{}, nil, err
 	}
-	if err := s.RPC.CallContext(ctx, nil, "eth_sendRawTransaction", hexutil.Bytes(raw)); err != nil {
+	if s.journal != nil {
+		entry := &pendingTx{Purpose: txPurpose(p.Tx), Attempts: []txAttempt{{Raw: raw}}}
+		if err := s.journal.save(entry); err != nil {
+			return tx.Hash(), nil, err
+		}
+		return s.finish(ctx, false)
+	}
+	if err := s.broadcast(ctx, raw); err != nil {
 		return tx.Hash(), nil, err
 	}
+	return s.waitForReceipt(ctx, []ethcommon.Hash{tx.Hash()})
+}
+
+func (s Sender) broadcast(ctx context.Context, raw []byte) error {
+	return s.RPC.CallContext(ctx, nil, "eth_sendRawTransaction", hexutil.Bytes(raw))
+}
+
+func (s Sender) minedReceipt(ctx context.Context, hashes []ethcommon.Hash) (ethcommon.Hash, *Receipt, error) {
+	for _, hash := range hashes {
+		var r *Receipt
+		if err := s.RPC.CallContext(ctx, &r, "eth_getTransactionReceipt", hash); err != nil {
+			return hash, nil, err
+		}
+		if r != nil {
+			if r.Status != 1 {
+				return hash, r, fmt.Errorf("transaction %s reverted in block %d", hash, r.BlockNumber)
+			}
+			return hash, r, nil
+		}
+	}
+	return hashes[len(hashes)-1], nil, nil
+}
+
+func (s Sender) waitForReceipt(ctx context.Context, hashes []ethcommon.Hash) (ethcommon.Hash, *Receipt, error) {
 	wait, poll := s.Wait, s.Poll
 	if wait == 0 {
 		wait = 2 * time.Minute
@@ -160,25 +215,22 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 	if poll == 0 {
 		poll = 500 * time.Millisecond
 	}
-	deadline := time.Now().Add(wait)
-	for time.Now().Before(deadline) {
-		var r *Receipt
-		if err := s.RPC.CallContext(ctx, &r, "eth_getTransactionReceipt", tx.Hash()); err != nil {
-			return tx.Hash(), nil, err
-		}
-		if r != nil {
-			if r.Status != 1 {
-				return tx.Hash(), r, fmt.Errorf("transaction %s reverted in block %d", tx.Hash(), r.BlockNumber)
-			}
-			return tx.Hash(), r, nil
+	bounded, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	for {
+		hash, r, err := s.minedReceipt(bounded, hashes)
+		if r != nil || (err != nil && bounded.Err() == nil) {
+			return hash, r, err
 		}
 		select {
-		case <-ctx.Done():
-			return tx.Hash(), nil, ctx.Err()
+		case <-bounded.Done():
+			if ctx.Err() != nil {
+				return hash, nil, ctx.Err()
+			}
+			return hash, nil, fmt.Errorf("transaction %s was not mined within %s", hash, wait)
 		case <-time.After(poll):
 		}
 	}
-	return tx.Hash(), nil, fmt.Errorf("transaction %s was not mined within %s", tx.Hash(), wait)
 }
 
 // RegisteredID reads the id from a register receipt's Registered(id, owner, bindingRef) log.

@@ -835,6 +835,10 @@ func publishOwnPosProof(ctx context.Context, w io.Writer, v *loadedValidator, ke
 
 func submitMemberProof(ctx context.Context, w io.Writer, keys *validatorKeys, ch *validatorChain, sender vrclient.Sender,
 	election common.Address, result [32]byte, member vrclient.FrozenMember, dryRun bool) error {
+	tx := vrclient.Tx{To: election, Purpose: fmt.Sprintf("%s/%x/pos-proof/%d", election, result, member.Id)}
+	if sender.Reconciled(tx) {
+		return nil
+	}
 	recorded := func() (bool, error) {
 		var accepted [32]byte
 		err := ch.vr.CallPos(ctx, election, vrclient.PosPublishABI, "popHash", &accepted, result, member.Id)
@@ -858,8 +862,8 @@ func submitMemberProof(ctx context.Context, w io.Writer, keys *validatorKeys, ch
 	if err != nil {
 		return err
 	}
-	err = runSteps(ctx, w, sender, dryRun, []step{{what: fmt.Sprintf("submit identity %d's possession proof for result %x", member.Id, result),
-		tx: vrclient.Tx{To: election, Data: data}}}, nil)
+	tx.Data = data
+	err = runSteps(ctx, w, sender, dryRun, []step{{what: fmt.Sprintf("submit identity %d's possession proof for result %x", member.Id, result), tx: tx}}, nil)
 	if err != nil {
 		if accepted, checkErr := recorded(); checkErr == nil && accepted {
 			return nil
@@ -1039,6 +1043,9 @@ func publishReadyResult(ctx context.Context, w io.Writer, r posPublishRun) error
 // runPosPublish plans from the chain's state, sends the unfinished steps and, after each mined transaction, reads the state again and requires
 // its intended effect: a successful receipt is not enough (VR.publish returns a status without reverting when the result was invalidated).
 func runPosPublish(ctx context.Context, w io.Writer, r posPublishRun) error {
+	if err := r.Sender.Resume(ctx); err != nil {
+		return err
+	}
 	pubRec, err := r.Chain.Publication(ctx, r.Rid)
 	if err != nil {
 		return err
@@ -1051,8 +1058,9 @@ func runPosPublish(ctx context.Context, w io.Writer, r posPublishRun) error {
 	if err != nil {
 		return err
 	}
+	batch := vrclient.Tx{To: r.Election, Purpose: fmt.Sprintf("%s/%x/pos-proof-batch", r.Election, r.Rid)}
 	var pops []vrclient.PoPInput
-	if plan[0] { // holders are read only when proofs must still be submitted: a resumed run needs no key file
+	if plan[0] && !r.Sender.Reconciled(batch) { // holders are read only when proofs must still be submitted
 		if pops, err = r.Pops(ctx); err != nil {
 			return err
 		}
@@ -1061,6 +1069,7 @@ func runPosPublish(ctx context.Context, w io.Writer, r posPublishRun) error {
 	if err != nil {
 		return err
 	}
+	batch.Data = sub
 	fin, err := vrclient.PosCalldata(vrclient.PosPublishABI, "finalizeCandidate", r.Rid)
 	if err != nil {
 		return err
@@ -1071,7 +1080,7 @@ func runPosPublish(ctx context.Context, w io.Writer, r posPublishRun) error {
 	}
 	fmt.Fprintf(w, "result %x with %d members\n", r.Rid, len(r.Members))
 	all := []step{
-		{what: "submit every frozen member's possession proof", tx: vrclient.Tx{To: r.Election, Data: sub}},
+		{what: "submit every frozen member's possession proof", tx: batch},
 		{what: "finalize the candidate (publish it in P85)", tx: vrclient.Tx{To: r.Election, Data: fin}},
 		{what: "publish the result in VR", tx: vrclient.Tx{To: r.Registry, Data: pub}},
 	}

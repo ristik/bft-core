@@ -92,15 +92,23 @@ type fakePosChain struct {
 	vrState   uint8
 	commit    [32]byte // VR's publication commitment for the result
 	// what each transaction does to the state; publishState is the VR output state after VR.publish (Published unless the result was invalidated)
-	publishState  uint8
-	publishCommit [32]byte
-	noProofs      bool // submitAssignmentPoPs mines without storing the proofs
-	sent          []string
+	publishState   uint8
+	publishCommit  [32]byte
+	noProofs       bool // submitAssignmentPoPs mines without storing the proofs
+	sent           []string
+	nonces         []uint64
+	holdFinalize   bool
+	heldFinalize   common.Hash
+	staleFinalized bool // one publication read lags the receipt
 }
 
 func (f *fakePosChain) Publication(_ context.Context, _ [32]byte) (vrclient.PublicationRecord, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.finalized && f.staleFinalized {
+		f.staleFinalized = false
+		return vrclient.PublicationRecord{PopCount: f.pops}, nil
+	}
 	return vrclient.PublicationRecord{PopCount: f.pops, Published: f.finalized}, nil
 }
 
@@ -133,6 +141,7 @@ func (f *fakePosChain) serve(t *testing.T, members uint32) *rpc.Client {
 			var tx types.Transaction
 			require.NoError(t, tx.UnmarshalBinary(raw))
 			f.mu.Lock()
+			f.nonces = append(f.nonces, tx.Nonce())
 			switch hex.EncodeToString(tx.Data()[:4]) {
 			case hex.EncodeToString(vrclient.PosPublishABI.Methods["submitAssignmentPoPs"].ID):
 				f.sent = append(f.sent, "submit")
@@ -141,7 +150,11 @@ func (f *fakePosChain) serve(t *testing.T, members uint32) *rpc.Client {
 				}
 			case hex.EncodeToString(vrclient.PosPublishABI.Methods["finalizeCandidate"].ID):
 				f.sent = append(f.sent, "finalize")
-				f.finalized = true
+				if f.holdFinalize {
+					f.heldFinalize = tx.Hash()
+				} else {
+					f.finalized = true
+				}
 			case hex.EncodeToString(vrclient.PosPublishABI.Methods["publish"].ID):
 				f.sent = append(f.sent, "publish")
 				f.vrState = f.publishState
@@ -150,7 +163,13 @@ func (f *fakePosChain) serve(t *testing.T, members uint32) *rpc.Client {
 			f.mu.Unlock()
 			res = tx.Hash()
 		case "eth_getTransactionReceipt":
-			res = map[string]any{"status": "0x1", "blockNumber": "0x1", "gasUsed": "0x1", "logs": []any{}}
+			var hash common.Hash
+			require.NoError(t, json.Unmarshal(req.Params[0], &hash))
+			f.mu.Lock()
+			if !f.holdFinalize || hash != f.heldFinalize {
+				res = map[string]any{"status": "0x1", "blockNumber": "0x1", "gasUsed": "0x1", "logs": []any{}}
+			}
+			f.mu.Unlock()
 		default:
 			t.Errorf("unexpected RPC %s", req.Method)
 		}
@@ -243,4 +262,32 @@ func TestPublishReadyResultNeedsEveryMemberProofAndCanBeRetried(t *testing.T) {
 	require.Equal(t, []string{"finalize", "publish"}, f.sent)
 	require.NoError(t, publishReadyResult(context.Background(), &out, r))
 	require.Equal(t, []string{"finalize", "publish"}, f.sent, "retry sends nothing after agreed publication")
+}
+
+func TestPosPublishResumesMinedFinalizeBeforePlanning(t *testing.T) {
+	f := &fakePosChain{pops: 4, vrState: 1, publishState: 2, holdFinalize: true}
+	key, err := ethcrypto.GenerateKey()
+	require.NoError(t, err)
+	sender := vrclient.Sender{RPC: f.serve(t, 4), Key: key, ChainID: big.NewInt(1), Wait: 50 * time.Millisecond, Poll: time.Millisecond}
+	dir := t.TempDir()
+	run := func() (string, error) {
+		s, err := sender.WithJournal(dir)
+		require.NoError(t, err)
+		defer s.CloseJournal()
+		var out strings.Builder
+		err = runPosPublish(context.Background(), &out, posPublishRun{
+			Election: common.Address{0xe1}, Registry: common.Address{3}, Rid: [32]byte{1}, Members: frozen(1, 2, 3, 4), Chain: f, Sender: s,
+		})
+		return out.String(), err
+	}
+	_, err = run()
+	require.ErrorContains(t, err, "was not mined")
+	f.mu.Lock()
+	f.holdFinalize, f.finalized, f.staleFinalized = false, true, true
+	f.mu.Unlock()
+	out, err := run()
+	require.NoError(t, err)
+	require.Contains(t, out, "already mined")
+	require.Equal(t, []string{"finalize", "publish"}, f.sent)
+	require.Equal(t, []uint64{0, 1}, f.nonces, "only the new publish step uses the next nonce")
 }

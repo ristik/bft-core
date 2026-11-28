@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ type validatorChain struct {
 	cfg     vrclient.ConfigView
 	module  vrclient.ModuleView
 	head    uint64 // the block vr reads at, when the chain was dialled pinned
+	closeTx func()
 }
 
 func (v *loadedValidator) dial(ctx context.Context) (*validatorChain, error) {
@@ -79,7 +81,12 @@ func (v *loadedValidator) dialWith(ctx context.Context, pinned, bounded bool) (*
 	return ch, nil
 }
 
-func (ch *validatorChain) close() { ch.rpc.Close() }
+func (ch *validatorChain) close() {
+	if ch.closeTx != nil {
+		ch.closeTx()
+	}
+	ch.rpc.Close()
+}
 
 // poa refuses a module that is not PoaElection: the lifecycle commands are PoA's (design 3.7.1).
 func (ch *validatorChain) poa() (common.Address, error) {
@@ -97,8 +104,9 @@ func (ch *validatorChain) domain() vrclient.Domain {
 // txFlags are the state-changing commands' flags.
 type txFlags struct {
 	validatorFlags
-	DryRun bool
-	Wait   time.Duration
+	DryRun            bool
+	Wait              time.Duration
+	ReplacementFeeCap uint64
 	// RetiredRootKeys is the release's published list of earlier root histories' root key hashes (#1297): a configured root key on it is refused.
 	// enrollsRootKey (apply, rotate) reads the release's shipped list by default (release/retired-root-keys.json under the validator home) when
 	// RetiredRootKeys is empty; NoRetiredRootKeys opts out of that default.
@@ -111,6 +119,7 @@ func (f *txFlags) add(cmd *cobra.Command) {
 	f.validatorFlags.add(cmd)
 	cmd.Flags().BoolVar(&f.DryRun, "dry-run", false, "build, decode and simulate the transactions, send nothing")
 	cmd.Flags().DurationVar(&f.Wait, "wait", 2*time.Minute, "how long to wait for each receipt")
+	cmd.Flags().Uint64Var(&f.ReplacementFeeCap, "replacement-fee-cap", 0, "maximum wei per gas for one same-nonce replacement of an outstanding transaction (0 keeps waiting for the original)")
 	cmd.Flags().StringVar(&f.RetiredRootKeys, "retired-root-keys", "", "the release's published retired-root-keys.json: refuse a root signing key of an earlier root history (a root key signs one root history only, #1297); apply and rotate default to "+releaseRetiredRootKeys+" under the validator home when it exists")
 	cmd.Flags().BoolVar(&f.NoRetiredRootKeys, "no-retired-root-keys", false, "apply and rotate: do not read the release's shipped retired-root-keys list (an explicit --retired-root-keys is still checked)")
 }
@@ -201,7 +210,22 @@ func openTx(cmd *cobra.Command, f *txFlags) (*loadedValidator, *validatorKeys, *
 	if err != nil {
 		return nil, nil, nil, vrclient.Sender{}, err
 	}
-	s := vrclient.Sender{RPC: ch.rpc, Key: keys.Operator, ChainID: ch.chainID, Wait: f.Wait}
+	s := vrclient.Sender{RPC: ch.rpc, Key: keys.Operator, ChainID: ch.chainID, Wait: f.Wait, ReplacementFeeCap: f.ReplacementFeeCap}
+	if !f.DryRun {
+		dataDir := v.abs(v.cfg.DataDir)
+		if dataDir == "" {
+			dataDir = v.home
+		}
+		s, err = s.WithJournal(filepath.Join(dataDir, "vr-transactions", fmt.Sprintf("%x", ch.cfg.Network)))
+		if err == nil {
+			ch.closeTx = s.CloseJournal
+			err = s.Resume(cmd.Context())
+		}
+		if err != nil {
+			ch.close()
+			return nil, nil, nil, vrclient.Sender{}, fmt.Errorf("%w: %w", ErrValidator, err)
+		}
+	}
 	return v, keys, ch, s, nil
 }
 
