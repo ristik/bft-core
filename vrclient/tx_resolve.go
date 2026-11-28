@@ -11,12 +11,14 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 // scanReceipts rechecks every signed attempt. A saved receipt can bridge
 // receipt-index downtime only while its block is still canonical.
-func (s Sender) scanReceipts(ctx context.Context, p *pendingTx, hashes []common.Hash) (*minedTx, error) {
+func (s Sender) scanReceipts(ctx context.Context, p *pendingTx, hashes []common.Hash) (*minedTx, bool, error) {
 	var mined *minedTx
+	var changed bool
 	var failed error
 	for _, hash := range hashes {
 		var r *Receipt
@@ -26,6 +28,7 @@ func (s Sender) scanReceipts(ctx context.Context, p *pendingTx, hashes []common.
 			err = nil
 		}
 		if err == nil && r != nil {
+			changed = p.noteReceipt(hash) || changed
 			var canonical bool
 			canonical, err = s.canonicalReceipt(ctx, hash, r)
 			if err == nil && canonical {
@@ -37,7 +40,7 @@ func (s Sender) scanReceipts(ctx context.Context, p *pendingTx, hashes []common.
 		}
 		failed = errors.Join(failed, err)
 	}
-	return mined, failed
+	return mined, changed, failed
 }
 
 // ResolveJournal resolves the active operation before checking older archives.
@@ -112,11 +115,11 @@ func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash) (string
 	}
 	p := *j.pending
 	hashes := txHashes(txs)
-	mined, err := s.scanReceipts(ctx, &p, hashes)
+	mined, changed, err := s.scanReceipts(ctx, &p, hashes)
 	if err != nil {
 		return "", "", err
 	}
-	if mined != nil || p.Mined != nil {
+	if mined != nil || p.Mined != nil || changed {
 		p.Mined = mined
 		if saveErr := j.save(&p); saveErr != nil {
 			return "", "", saveErr
@@ -172,7 +175,7 @@ func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash) (string
 		return report.String(), path, nil
 	}
 
-	if s.ReplacementFeeCap != 0 && s.BeforeSend != nil {
+	if s.ReplacementFeeCap != 0 && (s.BeforeSend != nil || isSignerSetApply(latest.Data())) {
 		original, err := s.originalCall(&p)
 		if err != nil {
 			return "", "", err
@@ -186,7 +189,7 @@ func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash) (string
 		return "", "", err
 	}
 	if replacement != nil {
-		p.Attempts = append(slices.Clone(p.Attempts), txAttempt{Raw: raw})
+		p.Attempts = append(slices.Clone(p.Attempts), txAttempt{Raw: raw, NeverBroadcast: isSignerSetApply(latest.Data())})
 		if err := j.save(&p); err != nil {
 			return "", "", err
 		}
@@ -198,6 +201,22 @@ func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash) (string
 	}
 	if j.pending != nil && j.pending.Mined == nil {
 		if _, _, err := s.sendJournaled(ctx, txs); err != nil {
+			if j.pending.Superseded && errors.Is(err, ErrSignerSetSuperseded) {
+				p := *j.pending
+				for _, attempt := range p.Attempts {
+					if !attempt.NeverBroadcast {
+						return "", "", fmt.Errorf("%w. A broadcast may already have occurred. Keep the journal until a receipt or finalized nonce consumption is available", err)
+					}
+				}
+				p.Abandoned, p.ResolvedAt = true, &height
+				p.Outcome = fmt.Sprintf("abandoned superseded apply. No tracked receipt, no broadcast started, and journal nonce %d is unconsumed at finalized block %d (payer nonce %d)", nonce, height, finalizedNonce)
+				path := j.path + ".consumed-abandoned-" + crypto.Keccak256Hash([]byte(p.Purpose)).Hex()
+				if err := j.archive(path, &p); err != nil {
+					return "", "", err
+				}
+				j.nextNonce = finalizedNonce
+				return fmt.Sprintf("%s. Saved evidence in %s\n", p.Outcome, path), path, nil
+			}
 			return "", "", err
 		}
 	}
@@ -256,12 +275,15 @@ func (s Sender) resolveArchived(ctx context.Context, a consumedTx, confirm *comm
 		return false, a.err
 	}
 	p := a.entry
+	if p.Abandoned {
+		return false, nil
+	}
 	txs, err := s.decodeAttempts(&p)
 	if err != nil {
 		return false, err
 	}
 	hashes := txHashes(txs)
-	mined, err := s.scanReceipts(ctx, &p, hashes)
+	mined, _, err := s.scanReceipts(ctx, &p, hashes)
 	if p.Outcome != "" && p.ResolvedAt != nil {
 		if (p.Mined == nil && mined == nil) || err != nil {
 			return false, nil

@@ -139,6 +139,9 @@ func (s Sender) checkConsumed(tx Tx) error {
 			continue
 		}
 		if p.Outcome != "" && p.ResolvedAt != nil {
+			if p.Abandoned {
+				return fmt.Errorf("the saved signer-set apply was abandoned in %s. Use a new proposal", archived.path)
+			}
 			continue
 		}
 		detail, err := s.describeIntent(&p)

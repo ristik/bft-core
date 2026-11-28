@@ -343,7 +343,7 @@ func checkPendingSignerSet(ctx context.Context, w io.Writer, gc *govChain, cp *c
 		return err
 	}
 	if !pending {
-		return fmt.Errorf("%w: NoPendingSigners", ErrGovernance)
+		return fmt.Errorf("%w: NoPendingSigners: %w", ErrGovernance, vrclient.ErrSignerSetSuperseded)
 	}
 	next, err := gc.vr.MultisigNextSigners(ctx, gov)
 	if err != nil {
@@ -353,7 +353,10 @@ func checkPendingSignerSet(ctx context.Context, w io.Writer, gc *govChain, cp *c
 	if err != nil {
 		return err
 	}
-	if next != change.Next || nonce <= cp.p.Nonce {
+	if next != change.Next {
+		return fmt.Errorf("%w: the staged signer set does not match the submitted proposal: %w", ErrGovernance, vrclient.ErrSignerSetSuperseded)
+	}
+	if nonce <= cp.p.Nonce {
 		return fmt.Errorf("%w: the staged signer set does not match the submitted proposal", ErrGovernance)
 	}
 	fmt.Fprintf(w, "staged signer set is applicable after progress %d and UC time %d\n", progress, ucTime)

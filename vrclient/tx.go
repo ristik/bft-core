@@ -1,6 +1,7 @@
 package vrclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"errors"
@@ -215,7 +216,7 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 	}
 	if s.journal != nil {
 		entry := &pendingTx{Purpose: txPurpose(p.Tx), Family: txFamily(p.Tx), Scope: p.Tx.Generation,
-			Intent: intentOf(p.Tx), Attempts: []txAttempt{{Raw: raw}}}
+			Intent: intentOf(p.Tx), Attempts: []txAttempt{{Raw: raw, NeverBroadcast: isSignerSetApply(p.Tx.Data)}}}
 		if err := s.journal.save(entry); err != nil {
 			return tx.Hash(), nil, err
 		}
@@ -232,9 +233,22 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 
 func (s Sender) checkSend(ctx context.Context, tx Tx) error {
 	if s.BeforeSend == nil {
+		if isSignerSetApply(tx.Data) {
+			return errSignerSetApplyNeedsGovernance
+		}
 		return nil
 	}
 	return s.BeforeSend(ctx, tx)
+}
+
+var (
+	errSignerSetApplyNeedsGovernance = errors.New("saved signer-set apply requires the governance preflight. Use ubft governance tx resolve")
+	// ErrSignerSetSuperseded reports that the original set is no longer staged.
+	ErrSignerSetSuperseded = errors.New("the saved signer-set apply was superseded")
+)
+
+func isSignerSetApply(data []byte) bool {
+	return bytes.Equal(data, MultisigABI.Methods["applySigners"].ID)
 }
 
 func (s Sender) broadcast(ctx context.Context, raw []byte) error {

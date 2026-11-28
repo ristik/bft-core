@@ -26,7 +26,8 @@ func signerSetArgs(addrs [vrclient.MultisigSignerCount]common.Address) []string 
 	return args
 }
 
-func TestGovernanceSignerSetExplicitRecovery(t *testing.T) {
+func signerSetRecoveryFixture(t *testing.T) (*govNet, string, string, [vrclient.MultisigSignerCount]common.Address) {
+	t.Helper()
 	g := newGovNet(t)
 	var next [vrclient.MultisigSignerCount]common.Address
 	g.chain.With(func(c *vrfake.Chain) { next = c.Signers })
@@ -41,7 +42,11 @@ func TestGovernanceSignerSetExplicitRecovery(t *testing.T) {
 	require.NoError(t, readJSON(prop, &p))
 	_, change, err := signerSetProposal(p)
 	require.NoError(t, err)
-	next = change.Next
+	return g, prop, bundle, change.Next
+}
+
+func TestGovernanceSignerSetExplicitRecovery(t *testing.T) {
+	g, prop, bundle, next := signerSetRecoveryFixture(t)
 	other := next
 	other[0] = common.HexToAddress("0x43")
 
@@ -67,11 +72,11 @@ func TestGovernanceSignerSetExplicitRecovery(t *testing.T) {
 		return tx.Hash()
 	}
 	g.chain.With(func(c *vrfake.Chain) { c.RejectSend = true })
-	_, err = run("signers", "stage", "--bundle", bundle)
+	_, err := run("signers", "stage", "--bundle", bundle)
 	require.ErrorContains(t, err, "broadcast unavailable")
 	stageHash := saved()
 	require.Zero(t, g.chain.Sends())
-	out, err = run("tx", "status")
+	out, err := run("tx", "status")
 	require.NoError(t, err, out)
 	require.Contains(t, out, stageHash.Hex())
 	require.Contains(t, out, "broadcast acknowledged: false")
@@ -84,30 +89,16 @@ func TestGovernanceSignerSetExplicitRecovery(t *testing.T) {
 		require.Contains(t, c.Receipts, stageHash, "the exact persisted bytes were sent")
 		c.Progress += 2000
 		c.UcTime += 3600
-		checks := 0
-		c.AfterCall = func(c *vrfake.Chain, target common.Address, data []byte, _ common.Hash) {
-			if target == c.Governor && bytes.Equal(data, vrclient.MultisigABI.Methods["nextSigners"].ID) {
-				checks++
-				if checks == 2 { // Preview passed. Move the head after the signing check has pinned it.
-					c.RestageSignersLocked(other)
-					c.AfterCall = nil
-				}
-			}
-		}
+		c.RejectSend = true
 	})
 	_, err = run("signers", "apply", "--proposal", prop)
-	require.ErrorContains(t, err, "staged signer set does not match")
+	require.ErrorContains(t, err, "broadcast unavailable")
 	applyHash := saved()
-	require.Equal(t, 1, g.chain.Sends(), "a changed set refused the saved apply before broadcast")
 	_, err = run("tx", "resolve")
 	require.ErrorContains(t, err, "original --proposal")
-	_, err = run("tx", "resolve", "--proposal", prop)
-	require.ErrorContains(t, err, "staged signer set does not match")
-	require.Equal(t, applyHash, saved())
-	require.Equal(t, 1, g.chain.Sends(), "explicit resolution did not resend a superseded apply")
 
 	g.chain.With(func(c *vrfake.Chain) {
-		c.RestageSignersLocked(next)
+		c.RejectSend = false
 		c.AfterSend = func(c *vrfake.Chain, data []byte) {
 			if bytes.Equal(data, vrclient.MultisigABI.Methods["applySigners"].ID) {
 				encoded, err := vrclient.MultisigABI.Events["SignersChanged"].Inputs.Pack(other)
@@ -156,6 +147,92 @@ func TestGovernanceSignerSetExplicitRecovery(t *testing.T) {
 	out, err = run("tx", "status")
 	require.NoError(t, err, out)
 	require.Contains(t, out, "no outstanding transaction")
+}
+
+func TestGovernanceSignerSetSupersededApply(t *testing.T) {
+	for _, attempted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("broadcast-attempted=%t", attempted), func(t *testing.T) {
+			g, prop, bundle, next := signerSetRecoveryFixture(t)
+			home := initHome(t, g.url, "--operator-key", g.sender, "--data-dir", g.dir)
+			run := func(args ...string) (string, error) {
+				return runGov(t, g.args(append(args, "--sender-key", g.sender, "--data-dir", g.dir, "--wait", "100ms")...)...)
+			}
+			out, err := run("signers", "stage", "--bundle", bundle)
+			require.NoError(t, err, out)
+			other := next
+			other[0] = common.HexToAddress("0x43")
+			g.chain.With(func(c *vrfake.Chain) {
+				c.Progress += 2000
+				c.UcTime += 3600
+				if attempted {
+					c.RejectSend = true
+					return
+				}
+				checks := 0
+				c.AfterCall = func(c *vrfake.Chain, target common.Address, data []byte, _ common.Hash) {
+					if target == c.Governor && bytes.Equal(data, vrclient.MultisigABI.Methods["nextSigners"].ID) {
+						checks++
+						if checks == 2 { // Move the head after the signing check pinned it.
+							c.RestageSignersLocked(other)
+							c.AfterCall = nil
+						}
+					}
+				}
+			})
+			_, err = run("signers", "apply", "--proposal", prop)
+			if attempted {
+				require.ErrorContains(t, err, "broadcast unavailable")
+				g.chain.With(func(c *vrfake.Chain) {
+					c.RejectSend = false
+					c.RestageSignersLocked(other)
+				})
+			} else {
+				require.ErrorContains(t, err, "staged signer set does not match")
+			}
+			out, err = runValidator(t, home, "tx", "status")
+			require.NoError(t, err, out)
+			require.Contains(t, out, "apply signer set", "the validator uses the same journal")
+			if !attempted {
+				require.Contains(t, out, "has never been broadcast")
+			} else {
+				require.NotContains(t, out, "has never been broadcast")
+			}
+			for _, cap := range [][]string{nil, {"--replacement-fee-cap", "10000000000"}} {
+				out, err = runValidator(t, home, append([]string{"tx", "resolve", "--wait", "100ms"}, cap...)...)
+				require.ErrorContains(t, err, "requires the governance preflight", out)
+			}
+			require.Equal(t, 1, g.chain.Sends(), "the validator must never send the saved apply")
+			out, err = run("tx", "resolve", "--proposal", prop)
+			if attempted {
+				require.ErrorContains(t, err, "A broadcast may already have occurred", out)
+				out, err = run("tx", "status")
+				require.NoError(t, err, out)
+				require.Contains(t, out, "apply signer set", "an unacknowledged send still fences the payer")
+				require.Equal(t, 1, g.chain.Sends())
+				return
+			}
+			require.NoError(t, err, out)
+			require.Contains(t, out, "abandoned superseded apply")
+			require.Contains(t, out, "unconsumed at finalized block")
+			require.Equal(t, 1, g.chain.Sends(), "abandoning the old set does not apply the new one")
+			out, err = run("tx", "status")
+			require.NoError(t, err, out)
+			require.Contains(t, out, "no outstanding transaction")
+			require.Contains(t, out, "abandoned superseded apply")
+
+			cancel := filepath.Join(g.dir, "cancel.json")
+			out, err = runGov(t, g.args("signers", "cancel", "--out", cancel)...)
+			require.NoError(t, err, out)
+			approvals := signerApprovalArgs(t, cancel, g.keys[0], g.keys[1], g.keys[2])
+			cancelBundle := cancel + ".bundle"
+			out, err = runGov(t, g.args(append(approvals, "--out", cancelBundle)...)...)
+			require.NoError(t, err, out)
+			out, err = run("signers", "stage", "--bundle", cancelBundle)
+			require.NoError(t, err, out)
+			require.Contains(t, out, "staged signer set withdrawn")
+			require.Equal(t, 2, g.chain.Sends(), "the original payer can send a new governance operation")
+		})
+	}
 }
 
 func signerApprovalArgs(t *testing.T, proposal string, keys ...string) []string {
