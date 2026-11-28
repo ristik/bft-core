@@ -3,6 +3,7 @@ package consensus
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"time"
@@ -26,6 +27,11 @@ type evidenceHolder interface {
 // authenticated control but neither the body (the committing vote, its certificate and the finalized trust-base entry derive from it) nor the
 // candidate (the executor refuses H without it rather than executing it as root-only). One deadline bounds the step, as for the witnesses.
 // What could be had is returned with the error for what could not.
+//
+// Fetched bytes are kept in memory by their hash across attempts (rememberEvidence): bytes that hash to the requested identifier are those
+// bytes whatever control named them, so this binds nothing to a body id, and nothing is durable until the caller retains the checked
+// evidence. An attempt therefore asks only for what is still missing, with the whole budget: a body and a candidate that each fit one budget
+// but not together are both had by the second attempt (#1381 review).
 func (x *ConsensusManager) fetchHandoffEvidence(ctx context.Context, need storage.EvidenceNeed, peers func() []peer.ID) (storage.StagedEvidence, error) {
 	if !need.Missing() {
 		return storage.StagedEvidence{}, nil
@@ -42,19 +48,24 @@ func (x *ConsensusManager) fetchHandoffEvidence(ctx context.Context, need storag
 	ps := peers()
 	var body, candidate []byte
 	var errs []error
-	if need.NeedBody {
-		var err error
-		if body, err = x.fetchFromPeers(ctx, [32]byte(need.BodyID), ps); err != nil {
-			body = nil
-			errs = append(errs, fmt.Errorf("successor body: %w", err))
+	fetch := func(what string, id []byte) []byte {
+		hash := [32]byte(id)
+		if data := x.rememberedEvidence(hash); data != nil {
+			return data
 		}
+		data, err := x.fetchFromPeers(ctx, hash, ps)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", what, err))
+			return nil
+		}
+		x.rememberEvidence(hash, data)
+		return data
+	}
+	if need.NeedBody {
+		body = fetch("successor body", need.BodyID)
 	}
 	if len(need.Digest) == 32 {
-		var err error
-		if candidate, err = x.fetchFromPeers(ctx, [32]byte(need.Digest), ps); err != nil {
-			candidate = nil
-			errs = append(errs, fmt.Errorf("candidate: %w", err))
-		}
+		candidate = fetch("candidate", need.Digest)
 	}
 	staged, err := storage.CheckStagedEvidence(need, body, candidate)
 	if err != nil {
@@ -66,28 +77,63 @@ func (x *ConsensusManager) fetchHandoffEvidence(ctx context.Context, need storag
 	return staged, nil
 }
 
-// fetchFromPeers asks the peers one at a time for the bytes of hash, each with an equal share of what is left of the deadline, starting at a
-// peer that rotates across calls (#1381 review): a slow or silent peer can hold one share only, so every peer of the list, a reachable holder
-// among them, is asked within each fetch, and none is always asked first.
+// maxRememberedEvidence bounds the fetched evidence kept in memory between attempts: a body and a candidate of a handoff or two, each at most
+// storage.MaxCandidateBytes.
+const maxRememberedEvidence = 4
+
+// rememberEvidence keeps fetched bytes by their hash (checked here) for the next attempt.
+func (x *ConsensusManager) rememberEvidence(hash [32]byte, data []byte) {
+	if sha256.Sum256(data) != hash || len(data) > storage.MaxCandidateBytes {
+		return
+	}
+	x.evidenceMu.Lock()
+	defer x.evidenceMu.Unlock()
+	if x.evidenceCache == nil {
+		x.evidenceCache = map[[32]byte][]byte{}
+	}
+	if _, ok := x.evidenceCache[hash]; !ok && len(x.evidenceCache) >= maxRememberedEvidence {
+		for h := range x.evidenceCache {
+			delete(x.evidenceCache, h)
+			break
+		}
+	}
+	x.evidenceCache[hash] = bytes.Clone(data)
+}
+
+func (x *ConsensusManager) rememberedEvidence(hash [32]byte) []byte {
+	x.evidenceMu.Lock()
+	defer x.evidenceMu.Unlock()
+	return bytes.Clone(x.evidenceCache[hash])
+}
+
+// fetchFromPeers asks the peers one at a time for the bytes of hash. The first peer asked may use the whole remaining deadline; a peer that
+// fails before the deadline passes what is left to the next. The first position rotates per hash across attempts (#1381 review): a slow or
+// silent peer can spend one attempt, and within as many attempts as there are peers every peer, a reachable holder among them, is asked
+// first, with the whole budget, so a transfer that needs any part of the budget completes. (Equal shares per attempt could cut a holder off
+// on every attempt when its transfer needs more than its share.)
 func (x *ConsensusManager) fetchFromPeers(ctx context.Context, hash [32]byte, ps []peer.ID) ([]byte, error) {
 	if len(ps) == 0 {
 		return nil, errors.New("no peer to ask")
 	}
-	start := int(x.evidenceTurn.Add(1) % uint64(len(ps)))
+	x.evidenceMu.Lock()
+	if x.evidenceTurns == nil {
+		x.evidenceTurns = map[[32]byte]uint64{}
+	}
+	turn := x.evidenceTurns[hash]
+	if len(x.evidenceTurns) >= 64 {
+		clear(x.evidenceTurns) // bounded: a restart of the rotation is harmless
+	}
+	x.evidenceTurns[hash] = turn + 1
+	x.evidenceMu.Unlock()
+	start := int(turn % uint64(len(ps)))
 	var errs []error
 	for i := range ps {
-		p := ps[(start+i)%len(ps)]
-		share := 5 * time.Second
-		if deadline, ok := ctx.Deadline(); ok {
-			share = time.Until(deadline) / time.Duration(len(ps)-i)
-		}
-		if share <= 0 {
+		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
 			break
 		}
-		sub, cancel := context.WithTimeout(ctx, share)
-		data, err := x.witnesses(sub, hash, []peer.ID{p}, storage.MaxCandidateBytes)
-		cancel()
+		p := ps[(start+i)%len(ps)]
+		data, err := x.witnesses(ctx, hash, []peer.ID{p}, storage.MaxCandidateBytes)
 		if err == nil {
 			return data, nil
 		}

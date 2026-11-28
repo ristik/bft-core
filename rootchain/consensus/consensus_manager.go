@@ -155,8 +155,11 @@ type (
 		// stageEvidence and retainEvidence, when set (tests), replace the fetch of a recovery head's handoff evidence and its promotion
 		stageEvidence  func(context.Context, *drctypes.BlockData, *evmroot.ControlState) storage.StagedEvidence
 		retainEvidence func(storage.StagedEvidence) error
-		// evidenceTurn rotates the first peer asked for handoff evidence across fetches (fetchFromPeers)
-		evidenceTurn atomic.Uint64
+		// evidenceMu guards the handoff evidence fetched but not yet retained, by hash (fetchHandoffEvidence), and the per-hash rotation of the
+		// first peer asked for it (fetchFromPeers)
+		evidenceMu    sync.Mutex
+		evidenceCache map[[32]byte][]byte
+		evidenceTurns map[[32]byte]uint64
 		// evidencePeers, when set (tests), replaces the peers handoff evidence is asked of (witnessPeers)
 		evidencePeers func(*drctypes.BlockData) []peer.ID
 		// refused is the leader's memory of the handoff records its own executor refused deterministically (#1306); volatile

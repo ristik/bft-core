@@ -239,35 +239,81 @@ func TestFetchHandoffEvidence(t *testing.T) {
 	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, nil, peers))
 }
 
-// #1381 review: a peer that holds the stream for the whole deadline cannot starve a reachable holder. Every peer gets a share of the deadline in
-// each fetch, and the first peer asked rotates across fetches.
-func TestEvidenceFetchGivesEveryPeerATurn(t *testing.T) {
-	x, _, slow, holder := witnessFixture(t)
-	x.params = &Parameters{LocalTimeout: 400 * time.Millisecond}
+// #1381 review: a silent first peer spends at most one attempt, and a holder whose transfer needs more than half of the budget (but less than
+// all of it) still completes it: the first position rotates per hash, and the first peer may use the whole budget. With equal shares per
+// attempt the holder was cut off on every attempt.
+func TestEvidenceFetchGivesEveryPeerAFullBudgetTurn(t *testing.T) {
+	x, _, silent, holder := witnessFixture(t)
+	const budget = 200 * time.Millisecond
 	data := []byte("the evidence")
 	hash := sha256.Sum256(data)
-	var first []peer.ID
+	var asked []peer.ID
 	x.witnesses = func(ctx context.Context, h [32]byte, p []peer.ID, _ int) ([]byte, error) {
 		require.Len(t, p, 1)
-		first = append(first, p[0])
-		if p[0] == slow {
-			<-ctx.Done() // holds its share of the deadline
+		asked = append(asked, p[0])
+		if p[0] == silent {
+			<-ctx.Done() // holds the stream to the deadline
 			return nil, ctx.Err()
 		}
-		return data, nil
+		select { // the holder's transfer takes 70% of the budget
+		case <-time.After(budget * 7 / 10):
+			return data, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	peers := []peer.ID{slow, holder}
-	var starts []peer.ID
-	for i := 0; i < 2; i++ {
-		first = nil
-		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-		got, err := x.fetchFromPeers(ctx, hash, peers)
+	peers := []peer.ID{silent, holder}
+	var got []byte
+	attempts := 0
+	for attempts < len(peers) && got == nil {
+		attempts++
+		ctx, cancel := context.WithTimeout(context.Background(), budget)
+		got, _ = x.fetchFromPeers(ctx, hash, peers)
 		cancel()
-		require.NoError(t, err, "the later holder is asked within the deadline")
-		require.Equal(t, data, got)
-		starts = append(starts, first[0])
 	}
-	require.NotEqual(t, starts[0], starts[1], "the first peer asked rotates")
+	require.Equal(t, data, got, "the holder completes within as many attempts as there are peers")
+	require.Equal(t, 2, attempts, "premise: the silent peer was first in the first attempt")
+	require.Equal(t, []peer.ID{silent, holder}, asked, "the holder was first in the second attempt, with the whole budget")
+}
+
+// #1381 review: a cold root needs the successor body and the candidate, each fitting one budget but not both together. The first attempt gets
+// the body only; it is kept in memory by its hash (nothing durable, nothing bound to a body id), so the second attempt asks for the candidate
+// alone, with the whole budget, and stages both. The body is fetched once.
+func TestEvidenceFetchKeepsWhatAnAttemptGot(t *testing.T) {
+	x, _, holder, _ := witnessFixture(t)
+	x.params = &Parameters{LocalTimeout: 400 * time.Millisecond} // a budget of 200ms
+	body, id := evidenceBody(t)
+	candidate := []byte("the bound candidate")
+	digest := sha256.Sum256(candidate)
+	need := storage.EvidenceNeed{BodyID: id[:], NeedBody: true, Digest: digest[:]}
+	fetched := map[[32]byte]int{}
+	x.witnesses = func(ctx context.Context, h [32]byte, _ []peer.ID, _ int) ([]byte, error) {
+		fetched[h]++
+		select { // each transfer takes 60% of the budget
+		case <-time.After(120 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		switch h {
+		case id:
+			return body.Encode(), nil
+		case digest:
+			return candidate, nil
+		}
+		return nil, errors.New("not held")
+	}
+	peers := func() []peer.ID { return []peer.ID{holder} }
+	first, err := x.fetchHandoffEvidence(context.Background(), need, peers)
+	require.ErrorIs(t, err, storage.ErrAssignmentEvidence, "premise: one budget holds the body only")
+	require.Equal(t, body.Encode(), first.Body)
+	require.Empty(t, first.Candidate)
+
+	second, err := x.fetchHandoffEvidence(context.Background(), need, peers)
+	require.NoError(t, err)
+	require.Equal(t, body.Encode(), second.Body)
+	require.Equal(t, candidate, second.Candidate)
+	require.Equal(t, 1, fetched[id], "the body was not fetched again")
+	require.Equal(t, 2, fetched[digest])
 }
 
 // #1381 review: a recovery head's evidence is promoted before the head replaces this root's, and only if it can be: a failed write refuses the
