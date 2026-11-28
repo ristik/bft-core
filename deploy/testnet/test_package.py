@@ -2823,6 +2823,48 @@ class NB2DriverKeys(unittest.TestCase):
                     self.assertEqual(invocation.args[:5], (gen, 'cast', operation, '--rpc-url', target.url))
                     self.assertEqual(invocation.kwargs, {'capture': True, 'network': namespace} if vr_pos else {'capture': True})
 
+    def test_nb2_wallet_smoke_runs_with_a_plain_or_pod_execution_rpc(self):
+        nb2_dir = str(Path(__file__).parent / 'bridge/nb2')
+        sys.path.insert(0, nb2_dir)
+        self.addCleanup(sys.path.remove, nb2_dir)
+        import smoke_nb2
+
+        pod = 'a' * 64
+        for vr_pos in (False, True):
+            with self.subTest(vr_pos=vr_pos), tempfile.TemporaryDirectory() as tmp:
+                gen = Path(tmp).resolve() / 'generation'
+                (gen / 'bridge/nb2').mkdir(parents=True)
+                (gen / 'manifest.json').write_text(json.dumps({'pos': {'profile': 'vr-pos16'} if vr_pos else None}))
+                (gen / 'compose.yaml').write_text(json.dumps(NB2Release.generated_layout(gen, vr_pos)))
+                evidence = Path(tmp) / 'evidence'
+                argv = ['smoke_nb2.py', str(gen), '--evidence', str(evidence)]
+                network = 'container:' + pod if vr_pos else 'generation_validators'
+                authority = 'http://127.0.0.1:8545' if vr_pos else 'http://ureth1:8545'
+                lookup = iter([pod, 'b' * 64, network] if vr_pos else [])
+                phases = iter(['0x1234', '{"stage":"mint"}', '{"stage":"return"}'])
+
+                def check_output(command, *, text):
+                    # Apply subprocess's path-like argument contract to the generated argv.
+                    for arg in command:
+                        os.fsencode(arg)
+                    return next(phases) if command[:2] == ['docker', 'run'] else next(lookup)
+
+                with (patch.object(sys, 'argv', argv), patch.object(smoke_nb2.os, 'getuid', return_value=10001),
+                      patch.object(smoke_nb2, 'image', return_value=NB2Release.IMAGE),
+                      patch.object(smoke_nb2, 'validators_network', return_value='generation_validators') as validators,
+                      patch.object(smoke_nb2, 'cast', return_value='1') as cast,
+                      patch.object(smoke_nb2.subprocess, 'check_output', side_effect=check_output) as docker):
+                    smoke_nb2.main()
+
+                commands = [c.args[0] for c in docker.call_args_list if c.args[0][:2] == ['docker', 'run']]
+                self.assertEqual(len(commands), 3)
+                for command, phase in zip(commands, ('key', 'mint', 'return'), strict=True):
+                    self.assertEqual(command[command.index('--network') + 1], network)
+                    self.assertEqual(command[-4:], [phase, '/work/nb2/wallet-smoke-private', 'http://rpc:8545', authority])
+                if vr_pos:
+                    validators.assert_not_called()
+                cast.assert_called_once_with(gen, 'balance', '--rpc-url', 'http://rpc:8545', '0x1234')
+
     def test_nb2_vr_rpc_refuses_a_stopped_or_unpaired_container(self):
         m = self.deploy_module()
         with tempfile.TemporaryDirectory() as tmp:
