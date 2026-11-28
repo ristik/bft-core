@@ -379,6 +379,24 @@ func TestResolveArchivesOnlyAfterFinalizedNonceConsumption(t *testing.T) {
 	require.Greater(t, rpc.sent[2].Nonce(), uint64(7))
 }
 
+func TestReconciledCallPreservesExplicitPurposeAndGeneration(t *testing.T) {
+	s, plan, rpc := retrySender(t)
+	plan.Tx.Purpose = "explicit-operation"
+	plan.Tx.Generation = &TxGeneration{Contract: ethcommon.Address{1}, ID: 5, Number: 2}
+	tracked, err := s.WithJournal(t.TempDir())
+	require.NoError(t, err)
+	defer tracked.CloseJournal()
+	rpc.receipt = func(ethcommon.Hash) *Receipt { return &Receipt{Status: 1, BlockNumber: 90} }
+	_, _, err = tracked.Send(context.Background(), plan)
+	require.NoError(t, err)
+	tx, _, ok := tracked.ReconciledCall(plan.Tx.To)
+	require.True(t, ok)
+	require.Equal(t, plan.Tx.Purpose, tx.Purpose)
+	require.Equal(t, plan.Tx.Generation, tx.Generation)
+	require.NoError(t, tracked.Confirm(tx))
+	require.NoFileExists(t, tracked.journal.path)
+}
+
 func TestJournalDirectoryParentsAreSyncedOnFirstUse(t *testing.T) {
 	root := t.TempDir()
 	data := filepath.Join(root, "data")

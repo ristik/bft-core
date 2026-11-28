@@ -131,7 +131,11 @@ func (s Sender) ReconciledCall(to ethcommon.Address) (Tx, *Receipt, bool) {
 		return Tx{}, nil, false
 	}
 	tx := Tx{To: to, Data: txs[0].Data(), Value: txs[0].Value(), Generation: p.Scope}
-	if purpose, ok := strings.CutPrefix(p.Purpose, "operation:"); ok {
+	family := p.Family
+	if family == "" {
+		family = p.Purpose
+	}
+	if purpose, ok := strings.CutPrefix(family, "operation:"); ok {
 		tx.Purpose = purpose
 	}
 	return tx, p.Mined.Receipt, true
