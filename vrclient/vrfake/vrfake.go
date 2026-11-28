@@ -77,16 +77,17 @@ type Chain struct {
 
 	Progress, UcTime, RecordCount, RecordCursor uint64
 
-	Head         uint64
-	HeadTime     uint64
-	BaseFee      *big.Int
-	Nonces       map[ethcommon.Address]uint64
-	Balances     map[ethcommon.Address]*big.Int
-	Receipts     map[ethcommon.Hash]map[string]any
-	HideReceipts bool                      // a receipt endpoint that lags the execution state
-	RejectSend   bool                      // refuse a broadcast before it enters the chain
-	BlockHashes  map[uint64]ethcommon.Hash // overrides for replaced canonical blocks
-	Logs         []map[string]any
+	Head          uint64
+	HeadTime      uint64
+	BaseFee       *big.Int
+	Nonces        map[ethcommon.Address]uint64
+	Balances      map[ethcommon.Address]*big.Int
+	Receipts      map[ethcommon.Hash]map[string]any
+	HideReceipts  bool                      // a receipt endpoint that lags the execution state
+	RejectSend    bool                      // refuse a broadcast before it enters the chain
+	BlockHashes   map[uint64]ethcommon.Hash // overrides for replaced canonical blocks
+	FinalizedHead *uint64                   // when set, certificates lag the execution head
+	Logs          []map[string]any
 	// Sent records every accepted transaction's calldata, in order.
 	Sent [][]byte
 	// NoLogs makes eth_getLogs fail, as an endpoint that refuses wide log queries.
@@ -179,6 +180,22 @@ func (c *Chain) ConsumeNonceLocked(owner ethcommon.Address, hash ethcommon.Hash)
 		c.mined = append(c.mined, minedAttempt{owner: owner, nonce: c.Nonces[owner], block: c.Head, hash: hash})
 		c.Nonces[owner]++
 	})
+}
+
+// ReplaceHeadLocked drops the head's transactions but leaves their stale RPC receipts. The caller holds Mu.
+func (c *Chain) ReplaceHeadLocked(hash ethcommon.Hash) {
+	for len(c.mined) > 0 {
+		last := c.mined[len(c.mined)-1]
+		if last.block != c.Head {
+			break
+		}
+		c.Nonces[last.owner] = last.nonce
+		c.mined = c.mined[:len(c.mined)-1]
+	}
+	if c.BlockHashes == nil {
+		c.BlockHashes = make(map[uint64]ethcommon.Hash)
+	}
+	c.BlockHashes[c.Head] = hash
 }
 
 // finalizedHash is the finalized block's hash while FinalizedDelegations is set.
@@ -328,6 +345,9 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 			return map[string]any{"number": hexutil.Uint64(c.Head - 1), "hash": finalizedHash, "timestamp": hexutil.Uint64(c.HeadTime), "baseFeePerGas": (*hexutil.Big)(c.BaseFee)}, nil
 		}
 		height := c.Head
+		if tag == "finalized" && c.FinalizedHead != nil {
+			height = *c.FinalizedHead
+		}
 		if strings.HasPrefix(tag, "0x") {
 			var err error
 			if height, err = hexutil.DecodeUint64(tag); err != nil || height > c.Head {

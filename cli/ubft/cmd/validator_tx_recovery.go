@@ -55,9 +55,7 @@ func validatorTxCmd(base *baseFlags) *cobra.Command {
 			}
 			s.ReplacementFeeCap = cap
 			view, err := s.ResolveJournal(cmd.Context())
-			if err == nil {
-				fmt.Fprint(cmd.OutOrStdout(), view)
-			}
+			fmt.Fprint(cmd.OutOrStdout(), view)
 			return err
 		},
 	}

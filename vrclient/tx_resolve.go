@@ -53,57 +53,75 @@ func (s Sender) ConfirmJournalEffect(ctx context.Context, hash common.Hash) erro
 	return err
 }
 
+var errNoSuccessfulReceipt = errors.New("the named transaction has no successful canonical receipt in the journal")
+
 func (s Sender) resolveJournal(ctx context.Context, confirm *common.Hash) (string, error) {
-	j := s.journal
-	if j == nil {
+	if s.journal == nil {
 		return s.JournalStatus()
 	}
+	var report strings.Builder
+	var targetErr error
+	acknowledged := false
 	archives, err := s.consumedOperations()
 	if err != nil {
-		return "", err
+		fmt.Fprintf(&report, "could not list archived operations: %v\n", err)
 	}
-	var report strings.Builder
-	var failed error
-	acknowledged := false
 	for _, a := range archives {
 		resolved, err := s.resolveArchived(ctx, a, confirm, &report)
 		acknowledged = acknowledged || resolved
-		failed = errors.Join(failed, err)
+		if err != nil {
+			fmt.Fprintf(&report, "could not resolve archive %s: %v\n", a.path, err)
+			if confirm != nil && a.err == nil {
+				// Return the requested archive's error for a manual acknowledgement.
+				// Other archive errors stay in the report.
+				if txs, decodeErr := s.decodeAttempts(&a.entry); decodeErr == nil && slices.Contains(txHashes(txs), *confirm) {
+					targetErr = fmt.Errorf("could not resolve archive %s: %w", a.path, err)
+				}
+			}
+		}
 	}
+	view, err := s.resolveActive(ctx, confirm, acknowledged)
+	if targetErr != nil && errors.Is(err, errNoSuccessfulReceipt) {
+		err = targetErr
+	}
+	return view + report.String(), err
+}
+
+func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash, acknowledged bool) (string, error) {
+	j := s.journal
 	if j.pending == nil {
 		if confirm != nil && !acknowledged {
-			failed = errors.Join(failed, errors.New("the named transaction has no successful canonical receipt in the journal"))
+			return "", errNoSuccessfulReceipt
 		}
-		return "no outstanding transaction\n" + report.String(), failed
+		return s.activeJournalStatus()
 	}
 
 	txs, err := s.decodeAttempts(j.pending)
 	if err != nil {
-		return "", errors.Join(failed, err)
+		return "", err
 	}
 	p := *j.pending
 	hashes := txHashes(txs)
 	mined, err := s.scanReceipts(ctx, &p, hashes)
-	failed = errors.Join(failed, err)
-	if err == nil && (mined != nil || p.Mined != nil) {
+	if err != nil {
+		return "", err
+	}
+	if mined != nil || p.Mined != nil {
 		p.Mined = mined
 		if saveErr := j.save(&p); saveErr != nil {
-			return "", errors.Join(failed, saveErr)
+			return "", saveErr
 		}
 		j.nextNonce = 0
 		if mined != nil {
 			j.nextNonce = txs[0].Nonce() + 1
 		}
 	}
-	if failed != nil {
-		return "", failed
-	}
 	if confirm != nil {
 		if acknowledged {
-			return report.String(), nil
+			return "", nil
 		}
 		if mined == nil || mined.Hash != *confirm || mined.Receipt.Status != 1 {
-			return "", errors.New("the named transaction has no successful canonical receipt in the journal")
+			return "", errNoSuccessfulReceipt
 		}
 		original, err := s.originalCall(&p)
 		if err != nil {
@@ -113,25 +131,30 @@ func (s Sender) resolveJournal(ctx context.Context, confirm *common.Hash) (strin
 		if err != nil {
 			return "", err
 		}
-		return "", s.confirm(ctx, original, floor)
+		if floor == nil {
+			return "", s.Confirm(ctx, original)
+		}
+		return "", s.confirm(ctx, original, func(*Receipt) error { return floor() })
 	}
 
 	latest := txs[len(txs)-1]
 	nonce := latest.Nonce()
 	if mined != nil {
-		if mined.Receipt.Status != 1 {
-			return fmt.Sprintf("transaction %s reverted in canonical block %d\n", mined.Hash, mined.Receipt.BlockNumber), j.save(nil)
-		}
 		resolved, detail, err := s.resolveMined(ctx, &p, mined)
 		if err != nil {
 			return "", err
 		}
 		if resolved {
 			path := j.consumedPath(hashes[0])
-			return fmt.Sprintf("%s: %s; saved evidence in %s\n", p.Purpose, detail, path) + report.String(), j.archive(path, &p)
+			return fmt.Sprintf("%s: %s; saved evidence in %s\n", p.Purpose, detail, path), j.archive(path, &p)
 		}
-		status, err := s.JournalStatus()
-		return status + detail + "\n" + report.String(), err
+		if p.Mined == nil {
+			if err := s.clearReceipt(); err != nil {
+				return "", err
+			}
+		}
+		status, err := s.activeJournalStatus()
+		return status + detail + "\n", err
 	}
 	view, height, err := New(s.RPC, common.Address{}).PinCanonical(ctx, "finalized")
 	if err != nil {
@@ -148,9 +171,10 @@ func (s Sender) resolveJournal(ctx context.Context, confirm *common.Hash) (strin
 			return "", err
 		}
 		j.nextNonce = finalizedNonce
+		var report strings.Builder
 		fmt.Fprintf(&report, "finalized nonce %d consumed journal nonce %d without a tracked receipt; saved evidence in %s\n", finalizedNonce, nonce, path)
 		if _, err := s.resolveArchived(ctx, consumedTx{path: path, entry: p}, nil, &report); err != nil {
-			return "", err
+			fmt.Fprintf(&report, "could not resolve archive %s: %v\n", path, err)
 		}
 		return report.String(), nil
 	}
@@ -175,11 +199,13 @@ func (s Sender) resolveJournal(ctx context.Context, confirm *common.Hash) (strin
 			return "", err
 		}
 	}
-	status, err := s.JournalStatus()
-	return status + report.String(), err
+	return s.activeJournalStatus()
 }
 
 func (s Sender) resolveArchived(ctx context.Context, a consumedTx, confirm *common.Hash, report *strings.Builder) (bool, error) {
+	if a.err != nil {
+		return false, a.err
+	}
 	p := a.entry
 	txs, err := s.decodeAttempts(&p)
 	if err != nil {
@@ -260,24 +286,19 @@ func (s Sender) resolveMined(ctx context.Context, p *pendingTx, mined *minedTx) 
 }
 
 func (s Sender) finishMined(ctx context.Context, p *pendingTx, mined *minedTx, floor func() error, detail string) (bool, string, error) {
-	_, height, err := New(s.RPC, common.Address{}).PinCanonical(ctx, "finalized")
-	if err != nil {
-		return false, "", err
-	}
-	required := uint64(mined.Receipt.BlockNumber)
+	var minimum uint64
 	if p.ConsumedAt != nil {
-		required = max(required, *p.ConsumedAt)
+		minimum = *p.ConsumedAt
 	}
-	if height < required {
-		return false, fmt.Sprintf("waiting for a finalized view at or after block %d", required), nil
-	}
-	canonical, err := s.canonicalReceipt(ctx, mined.Hash, mined.Receipt)
-	if err != nil {
-		return false, "", err
-	}
-	if !canonical {
+	height, err := s.finalizedReceipt(ctx, mined, minimum)
+	switch {
+	case errors.Is(err, errReceiptReorged):
 		p.Mined = nil
 		return false, "outcome unknown after receipt block replacement", nil
+	case errors.Is(err, errReceiptUnfinalized):
+		return false, err.Error(), nil
+	case err != nil:
+		return false, "", err
 	}
 	if floor != nil {
 		if err := floor(); err != nil {

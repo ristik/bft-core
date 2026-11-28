@@ -76,6 +76,7 @@ func txFamily(tx Tx) string {
 type consumedTx struct {
 	path  string
 	entry pendingTx
+	err   error
 }
 
 func (s Sender) consumedOperations() ([]consumedTx, error) {
@@ -93,12 +94,14 @@ func (s Sender) consumedOperations() ([]consumedTx, error) {
 		path := filepath.Join(dir, entry.Name())
 		var p pendingTx
 		if err := readJournalJSON(path, &p); err != nil {
-			return nil, fmt.Errorf("reading archived transaction %s: %w", path, err)
+			found = append(found, consumedTx{path: path, err: err})
+			continue
 		}
 		if p.Family == "" { // Older archives identify the subject through the original signed call.
 			txs, err := s.decodeAttempts(&p)
 			if err != nil {
-				return nil, err
+				found = append(found, consumedTx{path: path, err: err})
+				continue
 			}
 			original := Tx{To: *txs[0].To(), Data: txs[0].Data()}
 			if purpose, ok := strings.CutPrefix(p.Purpose, "operation:"); ok {
@@ -127,6 +130,9 @@ func (s Sender) checkConsumed(tx Tx) error {
 	}
 	family := txFamily(tx)
 	for _, archived := range archives {
+		if archived.err != nil {
+			return fmt.Errorf("reading archived transaction %s: %w", archived.path, archived.err)
+		}
 		p := archived.entry
 		// Legacy maturity batches did not carry an identity. Fence them for the custody as a whole.
 		if p.Family != family && !(p.Scope == nil && p.Family == tx.To.Hex()+"/mature" && strings.HasPrefix(family, p.Family+":")) {

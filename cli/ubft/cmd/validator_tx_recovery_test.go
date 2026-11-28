@@ -323,6 +323,84 @@ func TestPoSReorgedBondReceiptCannotConfirmReusedLot(t *testing.T) {
 	require.NotContains(t, out, "awaiting confirmation")
 }
 
+func TestPoSApplyCanRecoverBondReorgedAfterEffectWasVisible(t *testing.T) {
+	chain, home := posApplyBondNetwork(t)
+	var bondHash, blockHash common.Hash
+	chain.With(func(c *vrfake.Chain) {
+		c.AfterSend = func(c *vrfake.Chain, data []byte) {
+			if bytes.Equal(selector(data), vrclient.CustodyABI.Methods["bond"].ID) {
+				previous := c.Head - 1
+				c.FinalizedHead = &previous
+			}
+		}
+	})
+	out, err := runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "waiting for a finalized view", out)
+	require.Equal(t, 4, chain.Sends())
+	id := readConfig(t, home).ID
+	v, keys := loadHome(t, home)
+	readFloor := func() vrclient.PositionFloor {
+		t.Helper()
+		dataDir := v.abs(v.cfg.DataDir)
+		if dataDir == "" {
+			dataDir = v.home
+		}
+		s, err := (vrclient.Sender{Key: keys.Operator, ChainID: chain.ChainID}).WithJournal(dataDir, "vr-transactions", fmt.Sprintf("%x", chain.Network))
+		require.NoError(t, err)
+		defer s.CloseJournal()
+		floor, err := s.PositionFloor(vrclient.TxGeneration{Contract: chain.Custody, ID: id})
+		require.NoError(t, err)
+		return floor
+	}
+	require.Zero(t, readFloor(), "a canonical but unfinalized bond cannot establish a floor")
+	chain.With(func(c *vrfake.Chain) {
+		require.EqualValues(t, 1, c.Pos.Positions[id].OpenLots, "the bond's effect was visible")
+		for hash, receipt := range c.Receipts {
+			if receipt["blockNumber"] == hexutil.Uint64(c.Head) {
+				bondHash, blockHash = hash, receipt["blockHash"].(common.Hash)
+			}
+		}
+	})
+	require.NotEmpty(t, bondHash)
+	out, err = runValidator(t, home, "tx", "status")
+	require.NoError(t, err, out)
+	require.Contains(t, out, bondHash.Hex())
+	require.Contains(t, out, blockHash.Hex())
+	out, err = runValidator(t, home, "tx", "resolve", "--confirm-effect", bondHash.Hex())
+	require.ErrorContains(t, err, "waiting for a finalized view", out)
+	_, err = runValidator(t, home, "tx", "resolve")
+	require.NoError(t, err)
+	require.Zero(t, readFloor(), "explicit resolution cannot establish an unfinalized floor either")
+
+	chain.With(func(c *vrfake.Chain) {
+		c.ReplaceHeadLocked(common.Hash{0xb4})
+		c.AfterSend, c.FinalizedHead = nil, nil
+		pos := c.Pos.Positions[id]
+		pos.OpenLots, pos.LotCount = 0, 0
+		delete(c.Pos.BondLots, [2]uint64{id, pos.Generation})
+		c.MoveHeadLocked(func(*vrfake.Chain) {})
+	})
+	out, err = runValidator(t, home, "apply")
+	require.ErrorContains(t, err, "receipt is no longer canonical", out)
+	out, err = runValidator(t, home, "tx", "status")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "outcome unknown")
+	require.Contains(t, out, bondHash.Hex(), "the original signed attempt is recoverable")
+	require.Zero(t, readFloor(), "the orphaned effect never establishes a floor")
+	out, err = runValidator(t, home, "tx", "resolve")
+	require.NoError(t, err, out)
+	require.Equal(t, 5, chain.Sends(), "resolve rebroadcasts the original bond")
+	out, err = runValidator(t, home, "apply")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "nothing to do")
+	require.Equal(t, 5, chain.Sends())
+	require.EqualValues(t, 1, readFloor().BondedGeneration)
+	chain.With(func(c *vrfake.Chain) {
+		require.EqualValues(t, 1, c.Pos.Positions[id].OpenLots)
+		require.NotEqual(t, blockHash, c.Receipts[bondHash]["blockHash"])
+	})
+}
+
 func TestValidatorRecoveryWaitsForExplicitResolveBeforePolicyGuards(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

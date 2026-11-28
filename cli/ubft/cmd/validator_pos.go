@@ -476,7 +476,7 @@ func confirmApplyBond(ctx context.Context, ch *validatorChain, s vrclient.Sender
 	if !ok || (tx.Generation != nil && tx.Generation.Number != generation) {
 		return fmt.Errorf("%w: the saved bond receipt does not prove the intended lot and generation for identity %d", ErrValidator, id)
 	}
-	view, pos, block, err := readApplyPosition(ctx, ch, s, custody, id, uint64(receipt.BlockNumber))
+	view, pos, _, err := readApplyPosition(ctx, ch, s, custody, id, uint64(receipt.BlockNumber))
 	if err != nil {
 		return err
 	}
@@ -489,7 +489,7 @@ func confirmApplyBond(ctx context.Context, ch *validatorChain, s vrclient.Sender
 	}
 	for _, visible := range lots {
 		if visible.Cmp(lot) == 0 {
-			return s.ConfirmBond(ctx, tx, vrclient.TxGeneration{Contract: custody, ID: id, Number: generation}, block)
+			return s.ConfirmBond(ctx, tx, vrclient.TxGeneration{Contract: custody, ID: id, Number: generation})
 		}
 	}
 	return fmt.Errorf("%w: bond lot %s for identity %d generation %d is not visible yet; retry apply", ErrValidator, lot, id, generation)
