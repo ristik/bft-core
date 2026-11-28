@@ -216,8 +216,9 @@ bash scripts/nb2-t7/replay-erc20-max-resume.sh \
 
 ### ERC20 release calibration
 
-Set `NB2_ERC20_ADMISSION=1 NB2_ERC20_CALIBRATE=1 NB2_ERC20_FEE_SEGMENTS=72` and
-pin `NB2_ERC20_PLUGIN_REV` to the release being measured. The fee-token lane
+Set `NB2_QUALIFY_ERC20=1 NB2_ERC20_ADMISSION=1 NB2_ERC20_CALIBRATE=1` and
+`NB2_ERC20_FEE_SEGMENTS=72`. Use the clean plug-ins #101 merge checkout and
+the admission pin described above. The fee-token lane
 offers up to 16 operations in Start and restores from the matching certified
 checkpoint. Its sealer starts before Start and continues through alternate
 archive restoration, Resume and three-gap catch-up. The driver records the
