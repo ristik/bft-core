@@ -245,7 +245,8 @@ class ValidatorContainer(unittest.TestCase):
             def tool(*args, **_):
                 calls.append([str(a) for a in args])
                 if 'node-info' in args:
-                    (home/'authority-2/node-info.json').write_text(json.dumps(info))
+                    with Path(args[args.index('--out') + 1]).open('x') as output:
+                        json.dump(info, output)
                 if args[:2] == ('q3', 'shard-conf'):
                     Path(args[args.index('--out') + 1]).write_text(json.dumps({'epoch':2, 'validators':[{'nodeId':'16Uiu2new', 'sigKey':'0x02ab'}]}))
                 return SimpleNamespace(stdout='{}', returncode=0)
@@ -315,7 +316,8 @@ class ValidatorContainer(unittest.TestCase):
             def tool(*args, **_):
                 calls.append([str(a) for a in args])
                 if 'node-info' in args:
-                    (home/'authority-2/node-info.json').write_text(json.dumps(info))
+                    with Path(args[args.index('--out') + 1]).open('x') as output:
+                        json.dump(info, output)
                 if args[:2] == ('q3', 'shard-conf'):
                     Path(args[args.index('--out') + 1]).write_text(json.dumps({'epoch':2, 'validators':[{'nodeId':'16Uiu2new', 'sigKey':'0x02ab'}]}))
                 return SimpleNamespace(stdout='{}', returncode=0)
@@ -366,6 +368,27 @@ class ValidatorContainer(unittest.TestCase):
                 self.assertEqual(shard[shard.index('--home') + 1], str(home/'evm-2'))
                 self.assertEqual(shard[shard.index('--signing-authority-socket') + 1], str(home/'authority-2/client.sock'))
                 self.assertEqual(shard[shard.index('--archive-store') + 1], str(home/'evm-2/archive'))
+    def test_relink_refuses_node_info_from_another_authority(self):
+        with tempfile.TemporaryDirectory() as path:
+            home = Path(path)
+            d = home/'authority-2'
+            d.mkdir()
+            saved = d/'node-info.json'
+            saved.write_text('{"nodeId":"16Uiu2new","sigKey":"0x02ab"}')
+
+            def observe(*args, home):
+                self.assertEqual(home, d)
+                with Path(args[args.index('--out') + 1]).open('x') as output:
+                    json.dump({'nodeId':'16Uiu2new', 'sigKey':'0x02cd'}, output)
+
+            with patch.object(validator, 'HOME', home), patch.object(validator, 'authority', observe), \
+                 patch.object(validator, 'ubft') as init:
+                with self.assertRaisesRegex(ValueError, 'differs from the live authority'):
+                    validator.configure_authority(2)
+                init.assert_not_called()
+            self.assertEqual(json.loads(saved.read_text())['sigKey'], '0x02ab')
+            self.assertEqual(list(d.iterdir()), [saved])
+
     def test_an_activation_that_does_not_name_the_fresh_key_is_refused(self):
         info = {'nodeId':'16Uiu2new', 'sigKey':'0x02ab'}
         validator.check_activated_conf({'validators':[{'nodeId':'16Uiu2new', 'sigKey':'0x02AB'}]}, info)
