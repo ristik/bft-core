@@ -11,19 +11,28 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent))
 from deploy_bridge import image, record_image, tools   # noqa: E402  (the bridge tools image by its recorded ID, #1092)
+from handoff_ops import compose_files   # noqa: E402
 import release_nb2   # noqa: E402
 
-ETH = 'http://ureth1:8545'
+
+class ExecutionRPC(NamedTuple):
+    url: str
+    network: str | None = None
+
+
+ETH = ExecutionRPC('http://ureth1:8545')
 CONTRACTS = '/opt/bridge/contracts'
 NBP = '/opt/bridge/native-bridge-plugins'
 REPO = HERE.parents[3]
@@ -44,6 +53,35 @@ def cast(gen, *args):
     return tools(gen, 'cast', *args, capture=True).strip()
 
 
+def execution_rpc(gen, name, service):
+    pod = release_nb2.execution_pod(name, service)
+    if pod is None:
+        return ExecutionRPC(f'http://{name}:8545')
+
+    def running_container(service_name):
+        cid = subprocess.check_output(['docker', 'compose', *compose_files(gen), 'ps', '--status', 'running', '-q', service_name],
+                                      text=True).strip()
+        if not re.fullmatch(r'[0-9a-f]{64}', cid):
+            raise SystemExit(f'{service_name} must have exactly one running container in this generation')
+        return cid
+
+    # The validator-network address on port 8545 is the filtered proxy. Only the pod's loopback reaches ureth directly.
+    namespace = 'container:' + running_container(pod)
+    execution = running_container(name)
+    mode = subprocess.check_output(['docker', 'inspect', '--format', '{{.HostConfig.NetworkMode}}', execution], text=True).strip()
+    if mode != namespace:
+        raise SystemExit(f'{name} is running outside its configured {pod} network namespace')
+    return ExecutionRPC('http://127.0.0.1:8545', namespace)
+
+
+def cast_rpc(gen, target, operation, *args, transport=None):
+    run = tools if transport is None else transport
+    command = ('cast', operation, '--rpc-url', target.url, *args)
+    if target.network:
+        return run(gen, *command, network=target.network, capture=True)
+    return run(gen, *command, capture=True)
+
+
 def keccak(gen, data):
     return cast(gen, 'keccak', '0x' + data.hex()).lower()
 
@@ -58,7 +96,7 @@ def hash_fields(gen, label, *fields):
 
 
 def rpc(gen, target, method, *params):
-    return json.loads(cast(gen, 'rpc', '--rpc-url', target, '--raw', method, json.dumps(params)))
+    return json.loads(cast_rpc(gen, target, 'rpc', '--raw', method, json.dumps(params)))
 
 
 def same(name, actual, expected):
@@ -95,13 +133,12 @@ def moving_estimate_head(reason):
             and reason[len(prefix):].removeprefix('server returned an error response: ') == BOUND_PARENT_REFUSAL)
 
 
-def create(gen, initcode, label, *, transport=None):
+def create(gen, initcode, label, *, target=ETH, transport=None):
     """One creation from the funder keystore; its receipt."""
-    run = tools if transport is None else transport
     for attempt in range(1, ESTIMATE_ATTEMPTS + 1):
         try:
-            out = run(gen, 'cast', 'send', '--rpc-url', ETH, '--keystore', '/gen/funder-secrets/keystore.json',
-                        '--password-file', '/gen/funder-secrets/password', '--json', '--create', initcode, capture=True)
+            out = cast_rpc(gen, target, 'send', '--keystore', '/gen/funder-secrets/keystore.json',
+                           '--password-file', '/gen/funder-secrets/password', '--json', '--create', initcode, transport=transport)
             break
         except subprocess.CalledProcessError as error:
             reasons = cast_failure_reasons(error)
@@ -151,15 +188,15 @@ def descriptors(gen, manifest, bridge, work):
     return hashes
 
 
-def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax):
+def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target):
     reviewed = json.loads((REPO / 'scripts/nb2-t7/pins.json').read_text())
     templates = reviewed['artifactKeccak']
     code = {name: artifact(gen, name, templates[name]) for name in CONTRACT_NAMES}
-    registry_hash = code_hash(gen, ETH, REGISTRY)
+    registry_hash = code_hash(gen, target, REGISTRY)
     same('native seal registry runtime', registry_hash, reviewed['registryRuntimeKeccak'])
-    if int(rpc(gen, ETH, 'eth_chainId'), 16) != manifest['chain_id']:
+    if int(rpc(gen, target, 'eth_chainId'), 16) != manifest['chain_id']:
         raise SystemExit('execution chain ID differs from generation manifest')
-    same('execution genesis', rpc(gen, ETH, 'eth_getBlockByNumber', '0x0', False)['hash'], manifest['genesis_hash'])
+    same('execution genesis', rpc(gen, target, 'eth_getBlockByNumber', '0x0', False)['hash'], manifest['genesis_hash'])
 
     descriptor_hashes = descriptors(gen, manifest, bridge, work)
     fields = [descriptor_hashes[name] for name in DESCRIPTORS]
@@ -173,12 +210,12 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax):
 
     def deploy(role, name, signature=None, *args):
         encoded = cast(gen, 'abi-encode', signature, *args)[2:] if signature else ''
-        receipt = create(gen, code[name] + encoded, name)
+        receipt = create(gen, code[name] + encoded, name, target=target)
         address = receipt['contractAddress'].lower()
         block_hash = receipt['blockHash']
         nodes[role] = {'contract': name, 'address': address, 'block': int(receipt['blockNumber'], 16),
                        'blockHash': block_hash, 'transaction': receipt['transactionHash'],
-                       'runtimeCodeHash': code_hash(gen, ETH, address, canonical_block(block_hash)),
+                       'runtimeCodeHash': code_hash(gen, target, address, canonical_block(block_hash)),
                        'creationCodeHash': templates[name][0], 'runtimeTemplateHash': templates[name][1],
                        'constructorArgs': '0x' + encoded}
         return address, nodes[role]['runtimeCodeHash']
@@ -190,8 +227,8 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax):
         'f(address,bytes32,bytes32,bytes32)', lineage, lineage_hash, profile, registry_hash)
 
     # The recovery creation consumes nonce n and the vault consumes n+1.
-    latest = int(rpc(gen, ETH, 'eth_getTransactionCount', deployer, 'latest'), 16)
-    pending = int(rpc(gen, ETH, 'eth_getTransactionCount', deployer, 'pending'), 16)
+    latest = int(rpc(gen, target, 'eth_getTransactionCount', deployer, 'latest'), 16)
+    pending = int(rpc(gen, target, 'eth_getTransactionCount', deployer, 'pending'), 16)
     if latest != pending:
         raise SystemExit('the deployer has pending transactions')
     predicted = cast(gen, 'compute-address', '--nonce', str(latest + 1), deployer).split()[-1].lower()
@@ -233,7 +270,7 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax):
 def code_hash(gen, target, address, at='latest'):
     code = rpc(gen, target, 'eth_getCode', address, at)
     if code == '0x':
-        raise SystemExit(f'{target} has no code at {address}')
+        raise SystemExit(f'{target.url} has no code at {address}')
     return keccak(gen, bytes.fromhex(code[2:]))
 
 
@@ -273,7 +310,7 @@ def verify_graph(gen, record, head, target=ETH):
             signature = getter[:getter.index(')') + 1]
             data = cast(gen, 'sig', signature)
             raw = rpc(gen, target, 'eth_call', {'to': address(role), 'data': data}, at)
-            same(f'{target} {role} {getter}', cast(gen, 'abi-decode', getter, raw), value)
+            same(f'{target.url} {role} {getter}', cast(gen, 'abi-decode', getter, raw), value)
 
 
 def run_deployment(gen, evidence_bin, qmax, output):
@@ -297,19 +334,19 @@ def run_deployment(gen, evidence_bin, qmax, output):
     for name in ('contracts', 'native-bridge-plugins'):
         same(f'bridge image {name} pin', sources.get(name), pins[name])
     same('bridge dnb-tool bft pin', sources.get('bft'), manifest['artifacts']['sources']['bft'])
+    targets = [execution_rpc(gen, f'ureth{i}', services[f'ureth{i}']) for i in range(1, manifest['validators'] + 1)]
     record_image(gen, bridge)
     tools(gen, 'dnb-tool', 'trust-bundle', '--trust-base', '/gen/network/trust-base.json',
           '--out', '/work/nb2/public/trust-base.bundle.cbor', '--out-pin', '/work/nb2/public/trust-base.genesis.entryid')
     pin = '0x' + (output / 'public/trust-base.genesis.entryid').read_text().strip().removeprefix('0x')
     same('trust bundle genesis', pin, '0x' + manifest['utb']['genesis_id'].removeprefix('0x'))
-    record = deploy_graph(gen, evidence_bin, manifest, output, bridge, pin, qmax)
+    record = deploy_graph(gen, evidence_bin, manifest, output, bridge, pin, qmax, targets[0])
     record_path = output / 'deployment.json'
     write_json(record_path, record)
     checkpoints = []
-    for i in range(1, manifest['validators'] + 1):
-        target = f'http://ureth{i}:8545'
+    for i, target in enumerate(targets, 1):
         genesis = rpc(gen, target, 'eth_getBlockByNumber', '0x0', False)
-        same(f'{target} execution genesis', genesis['hash'], manifest['genesis_hash'])
+        same(f'ureth{i} execution genesis', genesis['hash'], manifest['genesis_hash'])
         # Wait for each paired validator to see the vault creation before comparing its graph.
         block = record['contracts']['vault']['block']
         for _ in range(120):
@@ -318,11 +355,11 @@ def run_deployment(gen, evidence_bin, qmax, output):
                 break
             time.sleep(1)
         else:
-            raise SystemExit(f'{target} did not finalize vault deployment block {block}')
+            raise SystemExit(f'ureth{i} did not finalize vault deployment block {block}')
         verify_graph(gen, record, head, target)
         checkpoint = {'validator': i, 'blockHash': head['hash'], 'blockNumber': int(head['number'], 16)}
         checkpoints.append(checkpoint)
-        print(f'{target}: verified five contracts and native registry at finalized block '
+        print(f'ureth{i}: verified five contracts and native registry at finalized block '
               f'{checkpoint["blockNumber"]} ({checkpoint["blockHash"]})', flush=True)
     record['readbackCheckpoints'] = checkpoints
     write_json(record_path, record)

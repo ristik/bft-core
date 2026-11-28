@@ -2344,19 +2344,67 @@ class NB2Release(unittest.TestCase):
             self.assertEqual(set(cfg['services'][f'ureth{i}']),set(m.URETH_KEYS),'release_nb2.URETH_KEYS must be exactly the keys topology() writes')
         self.assertEqual(set(self.svc()),set(m.URETH_KEYS))   # the fixture is the generated form too
     def test_the_ureth_services_generate_py_writes_are_accepted(self):
-        m=self.module()
-        with tempfile.TemporaryDirectory() as tmp:
-            out=Path(tmp)/'tn-fixture';out.mkdir()
-            images={k:'sha256:'+'a'*64 for k in ['node','rpc','guard','signer']}
-            cfg=generate.topology(out,4,{'root':['r%d'%i for i in range(4)],'evm':['e%d'%i for i in range(4)]},images,'captcha',
-                                  ['--unicity.network-id=3','--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=4194304'],123456)
         import ureth_key
-        head=['/bin/sh','-c',ureth_key.PREFLIGHT,'ureth']
-        for i in range(1,5):
-            ep=cfg['services'][f'ureth{i}']['entrypoint']
-            self.assertEqual(ep[:4],head,'generate.py writes the node key preflight (bft-core#1148) ahead of ureth')
-            self.assertEqual(m.effective_argv(f'ureth{i}',cfg['services'][f'ureth{i}']),ep[4:],'the judged argv is ureth\'s own, behind the preflight')
-            self.assertEqual(ep[4:6],['unicity-reth','node'])
+        m = self.module()
+        for vr_pos in (False, True):
+            with self.subTest(vr_pos=vr_pos), tempfile.TemporaryDirectory() as tmp:
+                gen, art, _ = self.generation(tmp)
+                cfg = self.generated_layout(gen, vr_pos)
+                self.write_compose(gen, cfg['services'], joiner=joiner.joiner_services(cfg, 5, 'r5', 'e5'))
+                services = m.active_services(gen)
+                for name, service in services.items():
+                    ep = service['entrypoint']
+                    self.assertEqual(set(service), m.URETH_POD_KEYS if vr_pos else m.URETH_KEYS)
+                    self.assertEqual(ep[:4], ['/bin/sh', '-c', ureth_key.PREFLIGHT, 'ureth'])
+                    self.assertEqual(m.effective_argv(name, service), ep[4:])
+                    self.assertEqual(ep[4:6], ['unicity-reth', 'node'])
+                manifest = json.loads((gen / 'manifest.json').read_text())
+                with patch.object(m, 'ARTIFACTS', art):
+                    limits = m.admission(gen, manifest, self.IMAGE, services)
+                    self.assertEqual(limits[3:5], (4194304, 60000000))
+                    self.assertEqual(limits[-1], 'ureth1, ureth2, ureth3, ureth4, ureth5')
+
+    @classmethod
+    def generated_layout(cls, gen, vr_pos):
+        ids = {kind: [f'{prefix}{i}' for i in range(1, 5)] for kind, prefix in (('root', 'r'), ('evm', 'e'))}
+        images = {key: 'sha256:' + 'a' * 64 for key in ('node', 'rpc', 'guard', 'signer')}
+        return generate.topology(gen, 4, ids, images, 'captcha', cls.URETH[2:], vr_pos=vr_pos, utb='0x' + 'aa' * 32)
+
+    def test_generated_vr_execution_pod_references_fail_closed(self):
+        m = self.module()
+        with tempfile.TemporaryDirectory() as tmp:
+            gen, art, _ = self.generation(tmp)
+            manifest = json.loads((gen / 'manifest.json').read_text())
+            for scenario, error in (
+                ('wrong pod', 'must use network_mode service:pod1'),
+                ('both network forms', 'not the generated service form'),
+                ('missing holder', 'requires pod1'),
+                ('missing execution alias', 'requires pod1'),
+                ('holder override', 'overrides pod1'),
+                ('wrong loopback', 'must serve the VR execution RPC on pod loopback'),
+                ('pruned proof source', 'not a full proof source'),
+            ):
+                with self.subTest(scenario=scenario), patch.object(m, 'ARTIFACTS', art):
+                    services = self.generated_layout(gen, True)['services']
+                    compose = services['ureth1']
+                    override = {}
+                    if scenario == 'wrong pod':
+                        compose['network_mode'] = 'service:pod2'
+                    elif scenario == 'both network forms':
+                        compose['networks'] = ['validators']
+                    elif scenario == 'missing holder':
+                        del services['pod1']
+                    elif scenario == 'missing execution alias':
+                        services['pod1']['networks']['validators']['aliases'].remove('ureth1')
+                    elif scenario == 'holder override':
+                        override['pod1'] = {'network_mode': 'host'}
+                    elif scenario == 'wrong loopback':
+                        compose['entrypoint'] += ['--http.addr=0.0.0.0']
+                    elif scenario == 'pruned proof source':
+                        compose['entrypoint'] += ['--unicity.no-proof-source']
+                    self.write_compose(gen, services, joiner=override)
+                    with self.assertRaisesRegex(SystemExit, error):
+                        m.admission(gen, manifest, self.IMAGE, m.active_services(gen))
     def test_only_the_generated_key_preflight_is_stripped(self):
         # #1155's /bin/sh -c '<preflight>; exec "$@"' wrapper: exactly ureth_key's text is recognised; any other wrapper or text Compose would rewrite is refused
         import ureth_key
@@ -2705,6 +2753,48 @@ class NB2DriverKeys(unittest.TestCase):
                 (gen / 'network/b1-profile.json').write_text(json.dumps(revision))
                 with self.assertRaisesRegex(SystemExit, 'require B1 execution revision 2'):
                     m.run_deployment(gen, gen / 'evidence', 1, gen / 'output')
+
+    def test_nb2_creation_and_readback_use_the_generated_rpc_layout(self):
+        m = self.deploy_module()
+        receipt = {'status': '0x1', 'contractAddress': '0x1234', 'transactionHash': '0x5678', 'blockNumber': '0x8'}
+        pod, ureth = 'a' * 64, 'b' * 64
+        namespace = 'container:' + pod
+        for vr_pos in (False, True):
+            with self.subTest(vr_pos=vr_pos), tempfile.TemporaryDirectory() as tmp:
+                gen = Path(tmp)
+                compose = NB2Release.generated_layout(gen, vr_pos)
+                (gen / 'compose.yaml').write_text(json.dumps(compose))
+                svc = m.release_nb2.active_services(gen)['ureth2']
+                with patch.object(m.subprocess, 'check_output', side_effect=[pod + '\n', ureth + '\n', namespace + '\n']) as docker:
+                    target = m.execution_rpc(gen, 'ureth2', svc)
+                if vr_pos:
+                    prefix = ['docker', 'compose', '-f', str(gen / 'compose.yaml'), 'ps', '--status', 'running', '-q']
+                    self.assertEqual([c.args[0] for c in docker.call_args_list], [prefix + ['pod2'], prefix + ['ureth2'],
+                                     ['docker', 'inspect', '--format', '{{.HostConfig.NetworkMode}}', ureth]])
+                    self.assertEqual(target, m.ExecutionRPC('http://127.0.0.1:8545', namespace))
+                else:
+                    docker.assert_not_called()
+                    self.assertEqual(target, m.ExecutionRPC('http://ureth2:8545'))
+                with patch.object(m, 'tools', side_effect=['"0x1"', json.dumps(receipt)]) as cast:
+                    self.assertEqual(m.rpc(gen, target, 'eth_chainId'), '0x1')
+                    self.assertEqual(m.create(gen, '0x6060', 'vault', target=target), receipt)
+                for invocation, operation in zip(cast.call_args_list, ('rpc', 'send'), strict=True):
+                    self.assertEqual(invocation.args[:5], (gen, 'cast', operation, '--rpc-url', target.url))
+                    self.assertEqual(invocation.kwargs, {'capture': True, 'network': namespace} if vr_pos else {'capture': True})
+
+    def test_nb2_vr_rpc_refuses_a_stopped_or_unpaired_container(self):
+        m = self.deploy_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            gen = Path(tmp)
+            svc = NB2Release.generated_layout(gen, True)['services']['ureth1']
+            for responses, error in (
+                ([''], 'pod1 must have exactly one running container'),
+                (['a' * 64, ''], 'ureth1 must have exactly one running container'),
+                (['a' * 64, 'b' * 64, 'container:' + 'c' * 64], 'outside its configured pod1'),
+            ):
+                with self.subTest(error=error), patch.object(m.subprocess, 'check_output', side_effect=responses):
+                    with self.assertRaisesRegex(SystemExit, error):
+                        m.execution_rpc(gen, 'ureth1', svc)
 
     @unittest.skipUnless(os.getenv('TN_PINNED_URETH'), 'requires the pinned ureth checkout')
     def test_nb2_descriptors_match_paired_source_revisions(self):
