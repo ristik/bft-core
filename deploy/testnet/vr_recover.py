@@ -12,8 +12,8 @@ and anyone publishes; the roots activate the next epoch, the fresh authority is 
 with the verified activation proofs.
 
 Asserted: `validator status` shows the identity a member with the new EVM node and key as VR's current binding (localKeys current) at the
-unchanged generation, its lots unchanged; the fresh authority serves the activated epoch and signs (its reserved round rises); the root's
-newest verified UC of the new epoch carries that root's individual signature; the old authority directory, its marker and the old shard home
+unchanged generation, its lots unchanged; the fresh authority serves the activated epoch and retains a signed response at a newer round;
+the root's newest verified UC of the new epoch carries that root's individual signature; the old authority directory, its marker and the old shard home
 are unchanged and mounted by no container.
 """
 import base64
@@ -524,10 +524,10 @@ class Recovery:
         (self.ev / 'user-block-uc.json').write_text(json.dumps(user, indent=1) + '\n')
         r.expect(receipt['status'] == '0x1', f'the transfer is mined in block {mined} and certified in shard epoch {user["shardEpoch"]}',
                  f'{receipt["transactionHash"]}, UC shard round {user["shardRound"]}')
-        rose = self.wait_for_reserved_round(i, signing_epoch, signing_shard, before_user,
-                                            "the fresh authority's reserved round rises across the user block")
+        signed_user = self.wait_for_signed_round(i, signing_epoch, signing_shard, before_user,
+                                                'the fresh authority retains a newer signed response across the user block')
         r.expect(True, f'the fresh authority signs in shard epoch {signing_shard}',
-                 f'reserved round {before_user["reservedRound"]} -> {rose["reservedRound"]}')
+                 f'signed response retained at round {signed_user["reservedRound"]}, after baseline {before_user["reservedRound"]}')
         r.keep_redacted(self.ev / f'shard{i}-recovered.log', self.logs(f'shard{i}'))
 
         # 8. the assertions
@@ -563,8 +563,9 @@ class Recovery:
         def verified_current_epoch():
             view = self.root_view(i)
             epoch = view['activeEpoch']
-            if (epoch < historical_epoch or view.get('follower')
-                    or (view.get('switch') and view['switch']['phase'] != 'running')):
+            # A follower can serve the activation that removed it from the committee.
+            if (epoch < historical_epoch
+                    or (view.get('switch') and view['switch']['phase'] not in ('running', 'following'))):
                 return None
             return self.activation_record(i, epoch)['epoch']
 
@@ -593,21 +594,22 @@ class Recovery:
                  f'root epoch {epoch} shard configuration {shard} names the replacement node and key', info['nodeId'])
         return epoch, shard
 
-    def wait_for_reserved_round(self, i, epoch, shard, before, description):
+    def wait_for_signed_round(self, i, epoch, shard, before, description):
         def signed():
             status = self.auth_status(i)
             if ((status['rootEpoch'], status['shardEpoch']) == (epoch, shard)
-                    and status['sessionIssued'] and status['reservedRound'] > before['reservedRound']):
+                    and status['sessionIssued'] and status['reservedRound'] > before['reservedRound']
+                    and status['responseRetained']):
                 return status
             return None
 
         return self.r.wait(description, signed, 300)
 
     def observe_live_signing(self, i, root_node, epoch, shard):
-        signed = self.wait_for_reserved_round(i, epoch, shard, self.auth_status(i),
-                                             'the fresh authority signs certification requests (its reserved round rises)')
-        self.r.expect(True, f'the fresh authority holds a signing session of root epoch {epoch} and shard epoch {shard}',
-                      f'fingerprint {signed["signingKeyFingerprint"]}, reserved round {signed["reservedRound"]}')
+        signed = self.wait_for_signed_round(i, epoch, shard, self.auth_status(i),
+                                           'the fresh authority retains a newer signed certification response')
+        self.r.expect(True, f'the fresh authority retains a signed response in root epoch {epoch} and shard epoch {shard}',
+                      f'fingerprint {signed["signingKeyFingerprint"]}, round {signed["reservedRound"]}')
         uc = self.r.wait(f"a verified UC of root epoch {epoch} carries root {i}'s signature",
                          lambda: self.verified_uc(i, epoch=epoch, signer=root_node), 300)
         self.r.expect((uc['rootEpoch'], uc['shardEpoch'], uc['signer']) == (epoch, shard, root_node),
@@ -662,8 +664,8 @@ class Recovery:
                 if epoch is None:
                     return None
                 local = self.root_view(joining)
-                if (local['activeEpoch'] < epoch or local.get('follower', False)
-                        or (local.get('switch') and local['switch']['phase'] != 'running')):
+                if (local['activeEpoch'] < epoch
+                        or (local.get('switch') and local['switch']['phase'] not in ('running', 'following'))):
                     return None
         return epoch
 

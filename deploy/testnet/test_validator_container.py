@@ -668,15 +668,15 @@ class VRRecoverStage(unittest.TestCase):
             self.assertEqual(rec.fetch.call_args_list[-5].args,
                              ('root4', 'root', 'handoff', 'q3-activation', '--root-rpc', 'http://root', '--epoch', '4'))
 
-            at_four = advanced | {'sessionIssued':True, 'reservedRound':20, 'signingKeyFingerprint':'fresh'}
+            at_four = advanced | {'sessionIssued':True, 'reservedRound':20, 'responseRetained':True, 'signingKeyFingerprint':'fresh'}
             rising = at_four | {'reservedRound':21}
             rec.auth_status = Mock(side_effect=[at_four, rising | {'rootEpoch':3, 'shardEpoch':2},
-                                               rising | {'sessionIssued':False}, rising])
+                                               rising | {'sessionIssued':False}, rising | {'responseRetained':False}, rising])
             uc = {'rootEpoch':4, 'shardEpoch':3, 'signer':'root4', 'rootRound':402, 'shardRound':21}
             rec.verified_uc = Mock(return_value=uc)
             self.assertEqual(rec.observe_live_signing(4, 'root4', *signing_scope), (rising, uc))
             rec.verified_uc.assert_called_once_with(4, epoch=4, signer='root4')
-            self.assertEqual(rec.auth_status.call_count, 4)
+            self.assertEqual(rec.auth_status.call_count, 5)
 
             rec.auth_status.side_effect = [at_four, rising]
             rec.verified_uc.return_value = uc | {'rootEpoch':3, 'shardEpoch':2}
@@ -686,10 +686,25 @@ class VRRecoverStage(unittest.TestCase):
             configurations[3]['validators'] = []
             with self.assertRaisesRegex(AssertionError, 'shard configuration 3 names the replacement node and key'):
                 rec.advance_live_authority(4, rec.ev, historical, info)
+
+            switching = {'follower':False, 'switch':{'phase':'switching', 'epoch':3, 'target':4}, 'activeEpoch':3}
+            joining.update(switching)
+            self.assertIsNone(rec.recovery_epoch(1, scope, info, joining=4))
+            joining.update(follower=True, switch={'phase':'following', 'epoch':4, 'target':4}, activeEpoch=4)
+            historical = rec.recovery_epoch(1, scope, info, joining=4)
+            self.assertEqual(historical, 3, 'the follower still holds the activation that installed shard epoch 2')
             advanced.update(rootEpoch=3, shardEpoch=2, retired=True)
+            rec.fetch.reset_mock()
+            rec.exec.reset_mock()
+            rec.root_view = Mock(side_effect=[switching, joining])
             with self.assertRaisesRegex(ValueError, 'replacement authority .* was retired .* root epoch 4'):
                 rec.advance_live_authority(4, rec.ev, historical, info)
-            self.assertTrue(json.loads((rec.ev / 'authority-advanced.json').read_text())['retired'])
+            self.assertEqual(json.loads((rec.ev / 'authority-advanced.json').read_text()), advanced)
+            self.assertEqual(rec.root_view.call_args_list, [unittest.mock.call(4), unittest.mock.call(4)])
+            self.assertEqual([(call.args[0], call.args[1:3], call.args[-1]) for call in rec.fetch.call_args_list],
+                             [('root4', ('root', 'handoff'), '4'),
+                              *[('root4', ('q3', 'proof-envelope'), str(e)) for e in range(2, 5)]])
+            rec.exec.assert_called_once()
 
     def test_recovery_reads_the_frozen_binding_at_one_finalized_block(self):
         make_words = lambda *words: b''.join(v.to_bytes(32, 'big') if isinstance(v, int) else v for v in words)
