@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"errors"
+	"github.com/libp2p/go-libp2p/core/peer"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -348,6 +350,8 @@ func TestVRRecoveryLeaderOrdersPrepareFreezeAndH(t *testing.T) {
 	// H, once the Freeze is committed: the technical record the recovery installs
 	endorsed := control
 	endorsed.Phase, endorsed.OrderedRound, endorsed.RecordBytes = "endorsed", freeze.OrderedRound, records[0]
+	candidateDigest := sha256.Sum256(plan.CandidatePreimage)
+	endorsed.CandidateDigest = candidateDigest[:] // as the executor records it for the Freeze v3 (#1381)
 	parent.ShardState.Control = &endorsed
 	// a clean miss (an ordinary primary, or nothing retained) is the VR path, which has no plan here and orders nothing, whatever plan is cached
 	calls := 0
@@ -389,6 +393,33 @@ func TestVRRecoveryLeaderOrdersPrepareFreezeAndH(t *testing.T) {
 	none, err := x.handoffRecordsForRound(freeze.OrderedRound+2, qc)
 	require.NoError(t, err)
 	require.Empty(t, none, "no retained recovery candidate: nothing is invented")
+
+	// #1381 review: a leader restored past the Freeze, its plan lost and nothing retained, fetches the candidate the endorsed parent binds
+	// once a root holding it is reachable, and orders the same H from the authenticated state
+	fetched := 0
+	x.witnesses = func(context.Context, [32]byte, []peer.ID, int) ([]byte, error) {
+		fetched++
+		return nil, errors.New("unreachable")
+	}
+	none, err = x.handoffRecordsForRound(freeze.OrderedRound+2, qc)
+	require.NoError(t, err)
+	require.Empty(t, none, "the holder is unreachable: no H, and none as root-only")
+	require.NotZero(t, fetched, "the leader asked")
+	x.witnesses = func(_ context.Context, h [32]byte, _ []peer.ID, _ int) ([]byte, error) {
+		switch h {
+		case candidateDigest:
+			return plan.CandidatePreimage, nil
+		case body.id:
+			return plan.Body, nil
+		}
+		return nil, errors.New("not held")
+	}
+	fromState, err := x.handoffRecordsForRound(freeze.OrderedRound+2, qc)
+	require.NoError(t, err)
+	require.Equal(t, records, fromState, "the same H once the holder is reachable")
+	held, err := x.blockStore().HandoffCandidate(body.id[:])
+	require.NoError(t, err)
+	require.Equal(t, plan.CandidatePreimage, held, "the fetched candidate is retained for the executor and the acknowledgement")
 }
 
 // A plan distributed through the intent endpoint is judged against this root's own committed chain before a Prepare is spent on it.

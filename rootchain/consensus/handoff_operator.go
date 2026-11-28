@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/libp2p/go-libp2p/core/peer"
 	"sort"
 	"strings"
 
@@ -1274,7 +1275,12 @@ func (x *ConsensusManager) handoffRecordsForRound(round uint64, parentQC *rctype
 				return nil, fmt.Errorf("%w: the retained candidate of the committed Freeze: %w", ErrHandoffApproval, err)
 			}
 			if raw == nil {
-				return x.vrRecordsForRound(round, parent, parentQC)
+				records, err := x.vrRecordsForRound(round, parent, parentQC)
+				if err != nil || len(records) != 0 {
+					return records, err
+				}
+				// no verified view certificate (a restart, a leader change): H from the authenticated endorsed state (#1381 review)
+				return x.authenticatedCommit(round, parent, control)
 			}
 			return x.vrRecoveryCommit(round, parent, control, raw)
 		}
@@ -1325,6 +1331,10 @@ func (x *ConsensusManager) handoffRecordsForRound(round uint64, parentQC *rctype
 	}
 	plan, err := x.readyHandoff(expectedAttempt)
 	if err != nil {
+		if phase == "endorsed" {
+			// the plan is lost (a restart, a leader change): H from the authenticated endorsed state (#1381 review)
+			return x.authenticatedCommit(round, parent, control)
+		}
 		return nil, nil
 	}
 	record := plan.record
@@ -1574,4 +1584,49 @@ func (x *ConsensusManager) EVMAssignmentContext() (EVMAssignmentContext, error) 
 	}
 	return EVMAssignmentContext{Network: uint64(x.orchestration.NetworkID()), Predecessor: predecessor, Attempt: attempt,
 		Installed: installed, Acknowledged: acknowledged, Pending: pendingAssignmentAck(shard)}, nil
+}
+
+// authenticatedCommit is H of an endorsed parent built from its authenticated control state alone, with no plan, certificate or endorsement in
+// memory: the old quorum's Freeze is committed and binds the body, the activation lower bound and (CandidateDigest) the candidate. A leader that
+// lost its plan, or recovered past the Freeze and never held one, first fetches the candidate from the other roots (it is content-addressed by
+// the bound digest) and orders H once it holds it; it orders nothing while the candidate is unavailable, and asks again in its next round. A
+// root-only H commits the frozen shard's unchanged technical record (bft-core#1381).
+func (x *ConsensusManager) authenticatedCommit(round uint64, parent *storage.ExecutedBlock, control *evmroot.ControlState) ([][]byte, error) {
+	record, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
+	if err != nil || record.Kind != "freeze" {
+		return nil, nil
+	}
+	if reason := x.frozenParentLoss(parent, control.FrozenParent, control.FrozenParent); reason != "" {
+		return nil, nil
+	}
+	store := x.blockStore()
+	if err := x.ensureHandoffEvidence(context.Background(), store, control, func() []peer.ID { return x.witnessPeers(parent.BlockData) }); err != nil {
+		x.log.Info("handoff: evidence of the endorsed Freeze incomplete", "round", round, "attempt", record.Attempt, "error", err)
+	}
+	activation, ok := storage.CommitActivationRound(record.ActivationRound, round)
+	if !ok {
+		return nil, ErrHandoffApproval
+	}
+	key, err := store.CertifiedEVMShardAt(parent.GetRound(), control.FrozenParent)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrHandoffApproval, err)
+	}
+	shard := parent.ShardState.States[key]
+	if len(control.CandidateDigest) != 0 {
+		preimage, err := store.CommittedCandidateFor(control)
+		if err != nil {
+			return nil, err
+		}
+		if len(preimage) == 0 {
+			return nil, nil // not ordered as root-only: the candidate is still missing
+		}
+		record.SuccessorTRHash, err = storage.AssignmentSuccessorTRHash(shard, preimage, activation, x.params.HashAlgorithm)
+		if err != nil {
+			return nil, err
+		}
+	} else if record.SuccessorTRHash, err = shard.TR.Hash(); err != nil {
+		return nil, err
+	}
+	record.OrderedRound, record.ActivationRound, record.Kind = round, activation, "commit"
+	return [][]byte{record.Bytes()}, nil
 }

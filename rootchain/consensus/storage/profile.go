@@ -108,7 +108,7 @@ func validateControl(c *evmroot.ControlState) error {
 	if len(c.PrimaryResult) != 0 && c.Phase != "endorsed" && c.Phase != "frozen" {
 		return ErrControlCheckpoint // only an endorsed Freeze records its primary result
 	}
-	if len(c.CandidateDigest) != 0 && (len(c.CandidateDigest) != 32 || (c.Phase != "endorsed" && c.Phase != "frozen")) {
+	if len(c.CandidateDigest) != 0 && (len(c.CandidateDigest) != 32 || c.Phase != "endorsed") {
 		return ErrControlCheckpoint // only an endorsed assignment-bearing Freeze records its candidate digest (#1381)
 	}
 	if c.Phase == "idle" {

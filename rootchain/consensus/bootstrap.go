@@ -578,10 +578,11 @@ func (x *ConsensusManager) Records(from uint64, max int) ([]rootrecords.Record, 
 // Witness is the WitnessSource of the retained control witnesses.
 func (x *ConsensusManager) Witness(hash [32]byte) ([]byte, error) {
 	data, err := x.blockStore().Witness(hash)
-	if err != nil && errors.Is(err, storage.ErrWitnessUnavailable) {
-		// the same content-addressed protocol serves H's assignment evidence: a retained candidate by its committed digest (#1381)
-		if candidate, cerr := x.blockStore().CommitCandidate(hash); cerr == nil {
-			return candidate, nil
+	if err != nil {
+		// the same content-addressed protocol serves a handoff's evidence: the successor body by its identity, a retained candidate by its
+		// committed digest (#1381); also on a root without a control witness store
+		if evidence, eerr := x.blockStore().HandoffEvidence(hash); eerr == nil {
+			return evidence, nil
 		}
 	}
 	return data, err

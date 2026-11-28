@@ -138,7 +138,8 @@ func (a testArtifacts) HandoffVRCandidate(id []byte) ([]byte, error) {
 
 // ExpectedCommitTRForTest is the successor technical record hash a Commit of record must bind for the frozen shard state si.
 func ExpectedCommitTRForTest(candidates interface{ HandoffCandidate([]byte) ([]byte, error) }, endorsed *evmroot.ControlState, record evmroot.OrderedHandoffRecord, si *ShardInfo) ([]byte, error) {
-	return expectedCommitSuccessorTR(candidates, endorsed, record, si, crypto.SHA256)
+	want, _, err := expectedCommitSuccessorTR(candidates, endorsed, record, si, crypto.SHA256)
+	return want, err
 }
 
 // DerivedChangeShardsForTest names the existing shards the committed candidate of record replaces the configuration of, read from the
@@ -168,4 +169,9 @@ func VRQueryForTest(b *ExecutedBlock, orch Orchestration, svc *PosServices, a *T
 	return VRIntentQuery{Control: b.ShardState.Control, Backoff: s.Backoff, Epoch: b.BlockData.Epoch, Round: b.GetRound(), LatestEVMRoot: root,
 		LatestEVMBlock: block, LatestEVMOK: ok,
 		Root: vrRootFacts(b.ShardState, confs, orch, svc.Registry, b.ShardState.Control.Network, b.BlockData.Epoch, a)}, nil
+}
+
+// RetainedCandidateViewForTest is the evmassign view an acknowledgement reads of the committed candidate retained for a body (#1381).
+func RetainedCandidateViewForTest(src any, bodyID []byte) ([]byte, error) {
+	return retainedCandidateView(src, bodyID)
 }

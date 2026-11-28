@@ -556,48 +556,51 @@ func activateEVMAssignment(states map[types.PartitionShardID]*ShardInfo, shardCo
 	return out, nil
 }
 
-// expectedCommitSuccessorTR is the successor technical record H must commit for the frozen shard, or nil for a root-only handoff, whose
-// record is unchanged behavior. The kind is the endorsed state's: its CandidateDigest, recorded when the Freeze was admitted, names the
-// candidate of an assignment-bearing handoff, and its absence a root-only one. What this root retained is evidence only: an assignment H
-// needs retained bytes of exactly that digest (the canonical v6 bytes on a VR handoff) and is refused with ErrAssignmentEvidence without
-// them; a root-only state contradicted by a retained candidate is refused too (#1381). It runs at Commit admission and never reads local
-// schedules.
-func expectedCommitSuccessorTR(candidates candidateSource, endorsed *evmroot.ControlState, record evmroot.OrderedHandoffRecord, si *ShardInfo, hashAlg crypto.Hash) ([]byte, error) {
+// expectedCommitSuccessorTR is the successor technical record H must commit for the frozen shard and whether H installs an assignment. The kind
+// is the endorsed state's: its CandidateDigest, recorded when the Freeze was admitted, names the candidate of an assignment-bearing handoff, and
+// its absence a root-only one. What this root retained is evidence only. An assignment H needs retained bytes of exactly that digest (the
+// canonical v6 bytes on a VR handoff) and is deferred with ErrAssignmentEvidence without them (or with bytes of another digest, a partial
+// retention included); its record is the one the candidate's configuration derives. A root-only H commits the frozen shard's unchanged
+// technical record, which installation requires; a root-only state contradicted by a retained candidate is refused (#1381). It runs at Commit
+// admission and never reads local schedules.
+func expectedCommitSuccessorTR(candidates candidateSource, endorsed *evmroot.ControlState, record evmroot.OrderedHandoffRecord, si *ShardInfo, hashAlg crypto.Hash) ([]byte, bool, error) {
 	if endorsed == nil || si == nil {
-		return nil, nil
+		return nil, false, ErrHandoffRecord
 	}
 	var preimage []byte
 	if candidates != nil {
 		var err error
 		if preimage, err = retainedCommittedPreimage(candidates, record.NextBodyID); err != nil {
-			return nil, errors.Join(ErrAssignmentHistory, err)
+			return nil, false, errors.Join(ErrAssignmentHistory, err)
 		}
 	}
 	if len(endorsed.CandidateDigest) == 0 {
 		if len(preimage) != 0 {
-			return nil, fmt.Errorf("%w: the endorsed state names no candidate, this root retains one", ErrAssignmentEvidence)
+			return nil, false, fmt.Errorf("%w: the endorsed state names no candidate, this root retains one", ErrAssignmentEvidence)
 		}
-		return nil, nil
+		own, err := si.TR.Hash()
+		return own, false, err
 	}
 	if len(preimage) == 0 {
-		return nil, ErrAssignmentEvidence
+		return nil, true, ErrAssignmentEvidence
 	}
 	cc, err := resolveCommittedCandidate(preimage)
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	if !bytes.Equal(cc.digest[:], endorsed.CandidateDigest) {
-		return nil, fmt.Errorf("%w: the retained candidate is not the one the endorsed Freeze bound", ErrAssignmentHistory)
+		return nil, true, fmt.Errorf("%w: the retained candidate is not the one the endorsed Freeze bound", ErrAssignmentEvidence)
 	}
 	_, pdr, err := candidateActivatedPDR(cc.view, record.ActivationRound)
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	tr, err := successorTechnicalRecord(si, pdr, hashAlg)
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
-	return tr.Hash()
+	h, err := tr.Hash()
+	return h, true, err
 }
 
 // freezeCandidateDigest is the assignment evidence an admitted P85 or V3 Freeze companion records in the endorsed state: the digest its

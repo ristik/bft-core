@@ -1620,10 +1620,8 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	if err := x.fetchWitnesses(ctx, x.blockStore(), proposal.Block); err != nil {
 		return fmt.Errorf("proposal controls: %w", err)
 	}
-	// a Commit's assignment evidence, when this root does not hold the candidate its endorsed parent binds (#1381)
-	if err := x.fetchBlockCommitEvidence(ctx, x.blockStore(), proposal.Block); err != nil {
-		return fmt.Errorf("proposal commit evidence: %w", err)
-	}
+	// a handoff's evidence this root lacks: the candidate a Commit's endorsed parent binds, the body a committing vote derives its entry from (#1381)
+	x.ensureBlockEvidence(ctx, x.blockStore(), proposal.Block)
 	// execute proposed payload
 	start := time.Now()
 	execStateId, err := x.blockStore().Add(proposal.Block, x.irReqVerifier)
@@ -2292,15 +2290,15 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 			return fmt.Errorf("recovery block %d controls: %w", i, err)
 		}
 	}
-	// A head past an assignment-bearing Freeze binds a candidate this root may never have retained (it did not execute the Freeze): it is
-	// fetched into the live store before the staging, which reads it from there as the replay does when it executes a pending H (#1381).
-	// A failed fetch does not refuse the recovery: only a pending H needs the candidate, and the staging refuses that one.
-	if err := x.fetchCommitEvidence(ctx, x.blockStore(), rsp.CommittedHead.Control,
-		func() []peer.ID { return x.witnessPeers(rsp.CommittedHead.Block) }); err != nil {
-		x.log.WarnContext(ctx, "recovery: the candidate the committed head's endorsed Freeze binds is unavailable", logger.Error(err))
-	}
+	// A head past a Freeze names a body (and, assignment-bearing, a candidate) this root may never have retained: it did not execute the
+	// Freeze. They are fetched into memory, the staging reads them as the replay will, and they are retained only once the staging has
+	// authenticated the head (#1381).
+	var evidence storage.StagedEvidence
 	if rsp.CommittedHead.Anchor == nil {
-		stage := x.validateRecoveryState
+		evidence = x.stageRecoveryEvidence(ctx, rsp.CommittedHead.Block, rsp.CommittedHead.Control)
+		stage := func(m *abdrc.StateMsg) error {
+			return x.validateRecoveryStateWith(m, evidence.Overlay(x.blockStore().GetDB()))
+		}
 		if x.stageRecovery != nil {
 			stage = x.stageRecovery
 		}
@@ -2322,6 +2320,12 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		if err := x.blockStore().EnsureRecordPrefix(ctx, rsp.CommittedHead); err != nil {
 			recoveryWriteStarted = false
 			return fmt.Errorf("recovery, source log of the committed head: %w", err)
+		}
+	}
+	if !evidence.Empty() {
+		// the staging authenticated the head that names it: the evidence is bound to its body id now, before the replay reads it
+		if err := x.blockStore().RetainStagedEvidence(evidence); err != nil {
+			x.log.WarnContext(ctx, "recovery: retaining the handoff evidence of the committed head", logger.Error(err))
 		}
 	}
 	if x.recoveryProfile2 && rsp.CommittedHead.Anchor != nil {
@@ -2555,9 +2559,7 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 		if err := x.fetchWitnesses(ctx, x.blockStore(), prop.Block); err != nil {
 			return fmt.Errorf("recovery failed to execute proposal: %w", err)
 		}
-		if err := x.fetchBlockCommitEvidence(ctx, x.blockStore(), prop.Block); err != nil {
-			return fmt.Errorf("recovery failed to execute proposal: %w", err)
-		}
+		x.ensureBlockEvidence(ctx, x.blockStore(), prop.Block)
 	}
 	stateHash, err := x.blockStore().Add(prop.Block, x.irReqVerifier)
 	if err != nil {
@@ -2972,7 +2974,12 @@ func (x *ConsensusManager) utbSigningConfig() func(uint64) (votesig.Config, erro
 // root runs in, the control services, the UTB binding without its durable retention): the head and every pending block must execute and be
 // certified as the state message says before anything is written.
 func (x *ConsensusManager) validateRecoveryState(rsp *abdrc.StateMsg) error {
-	return storage.ValidateRecoveryState(x.params.HashAlgorithm, rsp, x.recovery.ToRound(), x.orchestration, x.blockStore().GetDB(),
+	return x.validateRecoveryStateWith(rsp, x.blockStore().GetDB())
+}
+
+// validateRecoveryStateWith is validateRecoveryState over local, the node database as the staging reads it (with fetched evidence overlaid).
+func (x *ConsensusManager) validateRecoveryStateWith(rsp *abdrc.StateMsg, local storage.PersistentStore) error {
+	return storage.ValidateRecoveryState(x.params.HashAlgorithm, rsp, x.recovery.ToRound(), x.orchestration, local,
 		func(bs *storage.BlockStore) (storage.IRChangeReqVerifier, error) {
 			if x.params.NetworkProfileVersion == storage.ProfileHandoff {
 				if err := configureHandoffAuthorities(bs, x.trustBase.Load(), x.epochAnchor, x.q3, x.recoveryHistory); err != nil {

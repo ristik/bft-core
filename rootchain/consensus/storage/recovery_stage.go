@@ -187,7 +187,18 @@ func newMemoryStore() *memoryStore {
 	return &memoryStore{blocks: map[uint64]*ExecutedBlock{}, artifacts: map[string][]byte{}}
 }
 
-func (s *memoryStore) storeArtifact(kind string, id, data []byte) error {
+// storeArtifact stages a retained artifact under the durable store's conflict rule: bytes that differ from what the staging or the node's own
+// database already holds under the body id are refused, as the durable write of the replay would refuse them (#1381 review).
+func (s *memoryStore) storeArtifact(kind string, id, data []byte, local func() ([]byte, error)) error {
+	if local != nil {
+		held, err := local()
+		if err != nil {
+			return err
+		}
+		if len(held) != 0 && !bytes.Equal(held, data) {
+			return fmt.Errorf("%w: different %s bytes under the same body id", ErrHandoffRecord, kind)
+		}
+	}
 	s.m.Lock()
 	defer s.m.Unlock()
 	key := kind + string(id)
@@ -211,43 +222,57 @@ func (s *memoryStore) artifact(kind string, id []byte, local func() ([]byte, err
 	return local()
 }
 
-func (s *memoryStore) StoreHandoffBody(id, body []byte) error { return s.storeArtifact("body", id, body) }
-func (s *memoryStore) HandoffBody(id []byte) ([]byte, error) {
-	var read func() ([]byte, error)
+func (s *memoryStore) localBody(id []byte) func() ([]byte, error) {
 	if l, ok := s.local.(interface{ HandoffBody([]byte) ([]byte, error) }); ok {
-		read = func() ([]byte, error) { return l.HandoffBody(id) }
+		return func() ([]byte, error) { return l.HandoffBody(id) }
 	}
-	return s.artifact("body", id, read)
+	return nil
+}
+
+func (s *memoryStore) localReceipts(id []byte) func() ([]byte, error) {
+	if l, ok := s.local.(interface{ HandoffReceipts([]byte) ([]byte, error) }); ok {
+		return func() ([]byte, error) { return l.HandoffReceipts(id) }
+	}
+	return nil
+}
+
+func (s *memoryStore) localCandidate(id []byte) func() ([]byte, error) {
+	if l, ok := s.local.(candidateSource); ok {
+		return func() ([]byte, error) { return l.HandoffCandidate(id) }
+	}
+	return nil
+}
+
+func (s *memoryStore) localVRCandidate(id []byte) func() ([]byte, error) {
+	if l, ok := s.local.(vrCandidateSource); ok {
+		return func() ([]byte, error) { return l.HandoffVRCandidate(id) }
+	}
+	return nil
+}
+
+func (s *memoryStore) StoreHandoffBody(id, body []byte) error {
+	return s.storeArtifact("body", id, body, s.localBody(id))
+}
+func (s *memoryStore) HandoffBody(id []byte) ([]byte, error) {
+	return s.artifact("body", id, s.localBody(id))
 }
 func (s *memoryStore) StoreHandoffReceipts(id, receipts []byte) error {
-	return s.storeArtifact("receipts", id, receipts)
+	return s.storeArtifact("receipts", id, receipts, s.localReceipts(id))
 }
 func (s *memoryStore) HandoffReceipts(id []byte) ([]byte, error) {
-	var read func() ([]byte, error)
-	if l, ok := s.local.(interface{ HandoffReceipts([]byte) ([]byte, error) }); ok {
-		read = func() ([]byte, error) { return l.HandoffReceipts(id) }
-	}
-	return s.artifact("receipts", id, read)
+	return s.artifact("receipts", id, s.localReceipts(id))
 }
 func (s *memoryStore) StoreHandoffCandidate(id, candidate []byte) error {
-	return s.storeArtifact("candidate", id, candidate)
+	return s.storeArtifact("candidate", id, candidate, s.localCandidate(id))
 }
 func (s *memoryStore) HandoffCandidate(id []byte) ([]byte, error) {
-	var read func() ([]byte, error)
-	if l, ok := s.local.(candidateSource); ok {
-		read = func() ([]byte, error) { return l.HandoffCandidate(id) }
-	}
-	return s.artifact("candidate", id, read)
+	return s.artifact("candidate", id, s.localCandidate(id))
 }
 func (s *memoryStore) StoreHandoffVRCandidate(id, candidate []byte) error {
-	return s.storeArtifact("vr", id, candidate)
+	return s.storeArtifact("vr", id, candidate, s.localVRCandidate(id))
 }
 func (s *memoryStore) HandoffVRCandidate(id []byte) ([]byte, error) {
-	var read func() ([]byte, error)
-	if l, ok := s.local.(vrCandidateSource); ok {
-		read = func() ([]byte, error) { return l.HandoffVRCandidate(id) }
-	}
-	return s.artifact("vr", id, read)
+	return s.artifact("vr", id, s.localVRCandidate(id))
 }
 
 func (s *memoryStore) LoadBlocks() ([]*ExecutedBlock, error) {
