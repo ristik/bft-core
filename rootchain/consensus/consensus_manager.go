@@ -2072,13 +2072,19 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	parentQC := x.blockStore().GetHighQc()
 	var handoffRecords [][]byte
 	if profile == storage.ProfileHandoff && !oldSuffix {
-		source := x.handoffRecordsForRound
+		source := func(round uint64, parentQC *drctypes.QuorumCert) ([][]byte, error) {
+			return x.handoffRecordsForRoundCtx(ctx, round, parentQC)
+		}
 		if x.handoffSource != nil {
 			source = x.handoffSource
 		}
 		handoffRecords, err = source(round, parentQC)
 		if err != nil {
 			x.log.WarnContext(ctx, "cannot propose root handoff record", logger.Error(err))
+			return
+		}
+		if err := ctx.Err(); err != nil {
+			x.log.InfoContext(ctx, "proposal construction stopped", logger.Error(err))
 			return
 		}
 	}
@@ -2161,6 +2167,11 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	}
 	if size, err := encodedSize(proposalMsg); err != nil || size > abdrc.MaxProposalFrame-proposalSignatureRoom {
 		x.log.WarnContext(ctx, "cannot propose within the proposal frame limit: the ordered controls do not fit", "size", size, logger.Error(err))
+		return
+	}
+	// a stopped worker signs nothing: the construction may have waited (an evidence fetch, #1381 review)
+	if err := ctx.Err(); err != nil {
+		x.log.InfoContext(ctx, "proposal construction stopped before signing", logger.Error(err))
 		return
 	}
 	// Safety validates and reserves the exact proposal before signing.

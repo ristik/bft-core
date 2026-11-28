@@ -1237,6 +1237,12 @@ func (x *ConsensusManager) readyHandoff(attempt ...uint64) (*pendingHandoff, err
 // unsigned plan from its operator, spent by that one Prepare); Freeze needs a quorum of endorsements of the Prepare-bound state;
 // the records are ordered in separate rounds on the same certified branch.
 func (x *ConsensusManager) handoffRecordsForRound(round uint64, parentQC *rctypes.QuorumCert) ([][]byte, error) {
+	return x.handoffRecordsForRoundCtx(context.Background(), round, parentQC)
+}
+
+// handoffRecordsForRoundCtx is handoffRecordsForRound under the proposal's context: the evidence fetch of an endorsed parent waits on it, and a
+// cancelled context ends the construction with its error, so no proposal is built and signed after the consensus worker stopped (#1381 review).
+func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round uint64, parentQC *rctypes.QuorumCert) ([][]byte, error) {
 	if parentQC == nil {
 		return nil, nil
 	}
@@ -1269,8 +1275,11 @@ func (x *ConsensusManager) handoffRecordsForRound(round uint64, parentQC *rctype
 	// authenticated state alone), executes only on a root holding the candidate the Freeze bound: the leader's own trial included. A leader
 	// that recovered past the Freeze fetches it (and the successor body) first, in every round it leads until it holds them (#1381 review).
 	if control.Phase == "endorsed" {
-		if err := x.ensureHandoffEvidence(context.Background(), x.blockStore(), control, func() []peer.ID { return x.evidencePeersOf(parent.BlockData) }); err != nil {
+		if err := x.ensureHandoffEvidence(ctx, x.blockStore(), control, func() []peer.ID { return x.evidencePeersOf(parent.BlockData) }); err != nil {
 			x.log.Info("handoff: evidence of the endorsed Freeze incomplete", "round", round, "attempt", control.Attempt, "error", err)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 	}
 	// a validator-registry chain orders its records for the complete verified view certificate this root holds (VT-05b)
