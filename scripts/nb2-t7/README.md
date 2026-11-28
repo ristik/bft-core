@@ -228,10 +228,12 @@ The calibration waits for 64 published seal proofs before starting Advance.
 It then measures consecutive usable proofs over this queued prefix. Each
 Advance window starts when its last required seal is observed available,
 before reading proofs, authenticating them and assembling calldata. It ends
-when the relayer verifies the returned proof. Finalized segment snapshots
-bracket each call. The consecutive measurement includes overhead between
-calls and reports the segment-64 checkpoint separately. The audit also
-counts seals between consecutive end snapshots, including any wait for load.
+when the relayer verifies the returned proof. Observed segment snapshots
+from the reader's `latest` block tag bracket each call. The opening read
+follows the start timestamp and the closing read follows verification.
+The consecutive measurement includes overhead between calls and reports
+the segment-64 checkpoint separately. The audit also counts seals between
+consecutive end snapshots, including any wait for load.
 
 After teardown, authenticate the measured calls and seal chain with the
 built release SDK. Replay the candidate batch and terminal suffixes separately
