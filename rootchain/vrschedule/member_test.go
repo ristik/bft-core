@@ -1005,3 +1005,43 @@ func TestTheHeldCertificateKeepsItsKSupportAfterItsViewAgedOut(t *testing.T) {
 		require.True(t, ok, "%s: the plan holds the certificate's support and the leaver's late support", id)
 	}
 }
+
+func TestRuleSupportKeepsRecoveryBindingsSeparate(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		state uint8
+	}{
+		{name: "latched", state: vrschema.ActLatched},
+		{name: "active", state: vrschema.ActActive},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w := newWorld(t)
+			incumbent := &w.K[0]
+			// Recovery keeps the staking ID and root key and replaces the EVM binding.
+			incumbent.EVMNodeID = "evm-previous"
+			incumbent.EVMKey = vrhandofffix.MkKey(t, 71).Pub
+			require.NotEqual(t, incumbent.BindingRef(), w.J[0].BindingRef())
+
+			rule := vrschema.Activation{
+				RuleID: vrschema.RuleID("bridge-receipt-limit-v1"), ReleaseDigest: vrschema.Word{0xaa},
+				RootEpoch: w.RC.RootEpoch + 1, State: test.state, ChangeID: 1,
+			}
+			if test.state == vrschema.ActLatched {
+				rule.RootEpoch = 1
+			}
+			s := w.swarm(t, []vrschema.Activation{rule})
+			s.update(0)
+			s.run(t)
+
+			svc := s.svcs[w.Members[1].Root]
+			_, _, complete, _ := svc.Current()
+			require.True(t, complete, "the successor certificate is complete")
+			plan, ok := svc.Plan()
+			require.True(t, ok, "support from the three exact incumbent bindings permits Prepare")
+			require.Len(t, plan.RuleSupport.KReadiness, 3)
+			for _, readiness := range plan.RuleSupport.KReadiness {
+				require.NotEqual(t, incumbent.StakingID, readiness.Commitments[0].StakingID)
+			}
+		})
+	}
+}
