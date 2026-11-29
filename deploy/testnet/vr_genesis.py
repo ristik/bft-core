@@ -111,10 +111,24 @@ def dev_signers(generation):
     return [('0x' + hashlib.sha256(f'unicity.vr.dev-signer/{generation}/{i}'.encode()).hexdigest()[:40]) for i in range(5)]
 
 
-def partition_params(chain_id, measurement, freeze_commit_release_digest=None):
+# The ureth commits verified to know `freeze-commit-expiry-v1-n24` (ristik/ureth#127: the built-in rule, no EVM spec change). A ureth that
+# lacks it answers UpgradeRequired on every EVM block once the rule is in force in the registry's activations[] (astra review of
+# bft-core#1398), which the governance path can schedule on an opted-in chain. The genesis opt-in is therefore refused unless the package
+# pins one of these. Add the commit when the package pin (pins.json "ureth", bft-core#1354) moves to a release that carries the rule.
+URETH_FREEZE_COMMIT_EXPIRY = frozenset()
+
+
+def check_freeze_commit_ureth(ureth_pin):
+    if ureth_pin not in URETH_FREEZE_COMMIT_EXPIRY:
+        raise VRGenesisError(f'Freeze/Commit expiry needs a ureth that knows freeze-commit-expiry-v1-n24; the pinned ureth {ureth_pin} '
+                             'is not one (vr_genesis.URETH_FREEZE_COMMIT_EXPIRY)')
+
+
+def partition_params(chain_id, measurement, freeze_commit_release_digest=None, ureth_pin=None):
     params = ['proof_type=exec', f'chain_id={chain_id}', f'continuity_max_distance={CONTINUITY}',
               f'validator_registry={measurement["registry"]}', f'validator_registry_code_hash={measurement["registryCodeHash"]}']
     if freeze_commit_release_digest is not None:
+        check_freeze_commit_ureth(ureth_pin if ureth_pin is not None else json.loads((HERE / 'pins.json').read_text())['ureth'])
         digest = freeze_commit_release_digest.removeprefix('0x')
         if not re.fullmatch(r'[0-9a-fA-F]{64}', digest) or int(digest, 16) == 0:
             raise VRGenesisError('Freeze/Commit expiry requires a nonzero 32-byte release digest')

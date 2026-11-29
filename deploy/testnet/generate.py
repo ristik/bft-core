@@ -444,6 +444,11 @@ def main():
     a=p.parse_args()
     if a.vr_freeze_commit_release_digest is not None and not a.vr_pos:
         p.error('--vr-freeze-commit-release-digest requires --vr-pos')
+    if a.vr_freeze_commit_release_digest is not None:
+        try:
+            vr_genesis.check_freeze_commit_ureth(PINS['ureth'])
+        except vr_genesis.VRGenesisError as e:
+            p.error(str(e))
     if not 0.25 <= a.root_cpus <= 8: p.error(f'--root-cpus must be 0.25..8, got {a.root_cpus}')
     if not 0 <= a.block_interval_ms <= 60000: p.error(f'--block-interval-ms must be 0..60000, got {a.block_interval_ms}')
     try:

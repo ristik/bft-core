@@ -206,6 +206,10 @@ generations latch the rule at genesis
 - After any Abort out of an opted-in `endorsed` attempt, two ordinary blocks
   (each consumes one turn on its own branch; a TC consumes none) must
   precede the next Prepare. The count is in the control digest.
+- The genesis opt-in commits one latched root schedule entry with change id 0.
+  The registry has no copy, so the entry sits outside the 64-entry governance
+  capacity. Roots and registry count the same governance schedules, and none
+  that the registry records is dropped at H.
 - Leaders reconstruct H from the authenticated Freeze and verified retained
   inputs, and report construction, trial and UTB-application failures
   separately. Past the cutoff a leader that cannot propose the Abort signs

@@ -44,6 +44,15 @@ type expiryCluster struct {
 	head     uint64
 	dbs      []storage.BoltDB
 	shard    *storage.ShardInfo
+	// committed records, per root, every block its store commits (round -> control digest and state root), from the commit observer
+	mu        sync.Mutex
+	committed []map[uint64]committedState
+}
+
+type committedState struct {
+	control, root []byte
+	phase         string
+	protected     uint64
 }
 
 func newExpiryCluster(t *testing.T, head, roundsToExpiry uint64, rootOnly bool) *expiryCluster {
@@ -149,6 +158,15 @@ func newExpiryCluster(t *testing.T, head, roundsToExpiry uint64, rootOnly bool) 
 		require.NoError(t, err)
 		require.NoError(t, s.ConfigureHandoffAuthority(trust))
 		cm.storeRef.Store(s)
+		c.committed = append(c.committed, map[uint64]committedState{})
+		s.SetCommitObserver(func(blocks []*storage.ExecutedBlock) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			for _, b := range blocks {
+				ctl := b.ShardState.Control
+				c.committed[i][b.GetRound()] = committedState{control: ctl.Digest(), root: bytes.Clone(b.RootHash), phase: ctl.Phase, protected: ctl.ProtectedBlocks}
+			}
+		})
 	}
 	return c
 }
@@ -243,7 +261,6 @@ func TestLiveRootsCommitTheExpiryAbortPastAFaultyLeader(t *testing.T) {
 
 	ordered := abortRound(c.managers[0])
 	require.Greater(t, ordered, c.expiry, "the faulty leader's expiry round produced no block")
-	digests := map[uint64][]byte{} // committed control digest by committed round: one state per round on every root
 	for i, cm := range c.managers {
 		d := cm.HandoffDeadline()
 		require.Equal(t, "expiry_abort", d.Outcome)
@@ -253,12 +270,44 @@ func TestLiveRootsCommitTheExpiryAbortPastAFaultyLeader(t *testing.T) {
 		committed, err := cm.blockStore().GetState()
 		require.NoError(t, err)
 		require.Greater(t, committed.CommittedHead.Block.Round, ordered)
-		round, digest := committed.CommittedHead.Block.Round, committed.CommittedHead.Control.Digest()
-		if prior, ok := digests[round]; ok {
-			require.Equal(t, prior, digest, "root %d", i)
-		}
-		digests[round] = digest
 	}
+	// Every root's commit observer saw the Abort's block and the block that consumed the last protected turn: at each round all four
+	// committed, they hold one control digest and one state root (astra review of #1398, P3).
+	c.mu.Lock()
+	common := 0
+	var protectedDone uint64
+	for round, first := range c.committed[0] {
+		for i := 1; i < len(c.committed); i++ {
+			other, ok := c.committed[i][round]
+			if !ok {
+				first.root = nil
+				break
+			}
+			require.Equal(t, first.control, other.control, "root %d at committed round %d", i, round)
+			require.Equal(t, first.root, other.root, "root %d at committed round %d", i, round)
+		}
+		if first.root != nil {
+			common++
+			if first.phase == "aborted" && first.protected == 0 && (protectedDone == 0 || round < protectedDone) {
+				protectedDone = round
+			}
+		}
+	}
+	abort, ok := c.committed[0][ordered]
+	c.mu.Unlock()
+	require.True(t, ok, "the Abort's block was committed through the observer")
+	require.Equal(t, "aborted", abort.phase)
+	require.EqualValues(t, 2, abort.protected)
+	for i := range c.committed {
+		c.mu.Lock()
+		_, atAbort := c.committed[i][ordered]
+		_, atDone := c.committed[i][protectedDone]
+		c.mu.Unlock()
+		require.True(t, atAbort && atDone, "root %d committed the Abort and the last protected block through its observer", i)
+	}
+	require.NotZero(t, protectedDone)
+	require.Greater(t, protectedDone, ordered)
+	require.GreaterOrEqual(t, common, 3, "the Abort and both protected blocks are common committed rounds")
 	require.GreaterOrEqual(t, stallCount(t, c.managers[faulty], handoffStallExpiryAbort), 1.0, "the faulty leader surfaced the fault")
 	require.GreaterOrEqual(t, refusedCount(t, c.managers[faulty], "abort", handoffRefusedLocal), 1.0)
 	builds := 0.0

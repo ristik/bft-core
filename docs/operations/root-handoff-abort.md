@@ -89,6 +89,19 @@ same authenticated genesis configuration on all roots. For a fresh deployment
 package, pass `--vr-pos --vr-freeze-commit-release-digest DIGEST` to
 `deploy/testnet/generate.py` when generating the configuration.
 
+The generator refuses the opt-in until `deploy/testnet/pins.json` pins a ureth
+that knows `freeze-commit-expiry-v1-n24` (ristik/ureth#127, listed in
+`vr_genesis.URETH_FREEZE_COMMIT_EXPIRY`). The genesis entry is in the roots'
+schedule only, but governance can later schedule the rule into the registry's
+`activations[]`. A ureth that lacks the id then answers `UpgradeRequired` on
+every EVM block once the entry is in force.
+
+The genesis entry (change id 0) does not use a governance activation slot.
+The registry holds no genesis entry and admits 64 governance schedules, and the
+roots hold the same 64 after their genesis entry
+(`vradmit.MaxGenesisActivations`). Every schedule the registry records is
+therefore in the roots' schedule too.
+
 Query the existing loopback `POST /api/v1/handoff/abort/status` route with the
 exact target. `commitExpiryRound` is the first round that requires Abort on an
 endorsed parent. The committed outcome is `commit`, `signed_abort`, or

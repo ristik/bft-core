@@ -77,9 +77,28 @@ func encodeActivations(as []vrschema.Activation) []activationWire {
 	return out
 }
 
+// MaxGenesisActivations bounds the entries a genesis commits into the root schedule (change id 0, a leading run). They are outside
+// the governance capacity: VR's registry, which holds no genesis entry, admits MAX_ACTIVATIONS governance schedules (recorded plus
+// pending), so the root holds exactly as many governance entries besides its genesis ones. Counting a genesis entry against the
+// governance bound would let VR record a last schedule that every root drops at H (astra review of bft-core#1398, P1).
+const MaxGenesisActivations = 1
+
+// GenesisActivations is the length of the leading run of genesis entries (change id 0); every later entry is a governance one.
+func GenesisActivations(as []vrschema.Activation) int {
+	n := 0
+	for n < len(as) && as[n].ChangeID == 0 {
+		n++
+	}
+	return n
+}
+
 func decodeActivations(ws []activationWire) ([]vrschema.Activation, error) {
-	if len(ws) > vrschema.MaxActivations {
-		return nil, fmt.Errorf("%w: %d activations", ErrRootState, len(ws))
+	genesis := 0
+	for genesis < len(ws) && ws[genesis].ChangeID == 0 {
+		genesis++
+	}
+	if genesis > MaxGenesisActivations || len(ws)-genesis > vrschema.MaxActivations {
+		return nil, fmt.Errorf("%w: %d activations (%d of genesis)", ErrRootState, len(ws), genesis)
 	}
 	var out []vrschema.Activation
 	for _, w := range ws {
@@ -116,7 +135,11 @@ func (s RootState) StageSchedule(rc []vrschema.RegistryChange, verdicts []uint8)
 // CommitSchedule is H's commit into root epoch installed: the staged entries append (a change id already present is skipped, so the
 // recovery's second commit of the same result changes nothing), each superseding its rule's earlier effective entry, and every
 // effective entry with E <= installed latches permanently. It is the whole root-history schedule transition (design section 7.1).
+//
+// The governance capacity is VR's: MAX_ACTIVATIONS entries after the genesis run (MaxGenesisActivations), so the bound applies to the
+// governance entries alone and the genesis entries stay in front, unchanged.
 func (s RootState) CommitSchedule(installed uint64) (RootState, error) {
+	genesis := GenesisActivations(s.Schedule)
 	sched := append([]vrschema.Activation(nil), s.Schedule...)
 	for _, a := range s.StagedSchedule {
 		seen := false
@@ -129,8 +152,15 @@ func (s RootState) CommitSchedule(installed uint64) (RootState, error) {
 		if seen {
 			continue
 		}
-		next, err := vrschema.AppendSchedule(sched, vrschema.Schedule{RuleID: a.RuleID, ReleaseDigest: a.ReleaseDigest, RootEpoch: a.RootEpoch,
+		// the bound is the governance entries' (AppendSchedule's own check over them); the supersession spans the whole schedule
+		governance, err := vrschema.AppendSchedule(sched[genesis:], vrschema.Schedule{RuleID: a.RuleID, ReleaseDigest: a.ReleaseDigest, RootEpoch: a.RootEpoch,
 			NotBeforeUcTime: a.NotBeforeUcTime}, a.ChangeID)
+		next := append(append([]vrschema.Activation(nil), sched[:genesis]...), governance...)
+		for i := range genesis {
+			if next[i].RuleID == a.RuleID && next[i].State == vrschema.ActActive {
+				next[i].State = vrschema.ActSuperseded
+			}
+		}
 		if errors.Is(err, vrschema.ErrOversize) {
 			// VR's queue-time check counts recorded plus pending schedules against MAX_ACTIVATIONS (64), so this cannot happen against a
 			// correct VR; if it ever does, every root ignores the entry identically rather than halting
