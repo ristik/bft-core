@@ -1253,9 +1253,8 @@ func encodeAssembly(a vrhandoff.Assembly) ([]byte, error) {
 }
 
 // kReadinessLocked is this intent's K-member readiness, the evidence of K's rule support in a Freeze v5 (design 5.1, 7.3): for each K member
-// at most one verified readiness that carries a commitment, ascending by its stakingID. A K member that is also a successor is represented
-// by its readiness in the retained certificate (a J readiness is a K readiness of the same intent, signed by the same root key); a K member
-// that is not is represented by the readiness it sent for support only, from the earliest retained view that holds one.
+// at most one verified readiness that carries a commitment, ascending by staking ID. Successor readiness can count for K when its
+// commitments bind the same incumbent identity. A K-only member can send readiness for support alone.
 func (s *Service) kReadinessLocked(st *intentState) []vrschema.Readiness {
 	required := vradmit.RequiredRules(s.sch, st.d.RootEpoch+1)
 	covers := func(r vrschema.Readiness) bool {
@@ -1273,9 +1272,9 @@ func (s *Service) kReadinessLocked(st *intentState) []vrschema.Readiness {
 		}
 		return true
 	}
-	inK := map[string]bool{}
+	inK := map[string]evmassign.Identity{}
 	for _, m := range s.k {
-		inK[m.RootNodeID] = true
+		inK[m.RootNodeID] = m
 	}
 	views := make([]uint64, 0, len(st.views))
 	for v := range st.views {
@@ -1288,8 +1287,14 @@ func (s *Service) kReadinessLocked(st *intentState) []vrschema.Readiness {
 	best := map[string]vrschema.Readiness{}
 	bestCovers := map[string]bool{}
 	consider := func(id string, r vrschema.Readiness) {
-		if !inK[id] || len(r.Commitments) == 0 || vradmit.CommitmentsInScope(s.sch, st.d.Intent.Network, r.Commitments) != nil {
+		incumbent, ok := inK[id]
+		if !ok || len(r.Commitments) == 0 || vradmit.CommitmentsInScope(s.sch, st.d.Intent.Network, r.Commitments) != nil {
 			return
+		}
+		for _, commitment := range r.Commitments {
+			if !vradmit.BindsTo(commitment, incumbent) {
+				return
+			}
 		}
 		cov := covers(r)
 		if _, have := best[id]; have && (bestCovers[id] || !cov) {

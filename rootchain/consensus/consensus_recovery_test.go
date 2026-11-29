@@ -3,10 +3,7 @@ package consensus
 import (
 	"context"
 	"crypto"
-	"errors"
-	"fmt"
 	"path/filepath"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,7 +13,6 @@ import (
 
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
-	"github.com/unicitynetwork/bft-go-base/types/hex"
 
 	testlogger "github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
@@ -33,236 +29,33 @@ import (
 	"github.com/unicitynetwork/bft-core/rootchain/testutils"
 )
 
-func Test_ConsensusManager_sendRecoveryRequests(t *testing.T) {
-	t.Parallel()
-
-	// the sendRecoveryRequests method depends only on "id", "net", "tracer" and "recovery" fields
-	// so we can use "shortcut" when creating the ConsensusManager for test (and init
-	// only required fields)
-
-	// NOP tracer can be shared between tests (most fail within method so no point tracing?)
-	observe := testobservability.NOPObservability()
-	tracer := observe.Tracer("")
-
-	t.Run("invalid input msg type", func(t *testing.T) {
-		cm := &ConsensusManager{tracer: tracer, recovery: &recoveryState{}}
-		err := cm.sendRecoveryRequests(context.Background(), "foobar")
-		require.EqualError(t, err, `failed to extract recovery info: unknown message type, cannot be used for recovery: string`)
-	})
-
-	t.Run("already in recovery status", func(t *testing.T) {
-		cm := &ConsensusManager{recovery: &recoveryState{triggerMsg: &abdrc.TimeoutMsg{}, toRound: 42, sent: time.Now()}, tracer: tracer}
-
-		toMsg := &abdrc.TimeoutMsg{
-			Author: "16Uiu2HAm2qoNCweXVbxXPHAQxdJnEXEYYQ1bRfBwEi6nUhZMhWxD",
-			Timeout: &drctypes.Timeout{
-				HighQc: &drctypes.QuorumCert{
-					Signatures: map[string]hex.Bytes{"16Uiu2HAm4r9uRwS67kwJEFuZWByM2YUNjW9j179n9Di9z58NTBEj": {4, 3, 2, 1}},
-					// very old message, 10 rounds behind current recovery status
-					VoteInfo: &drctypes.RoundInfo{RoundNumber: cm.recovery.toRound - 10}},
-			},
-		}
-
-		err := cm.sendRecoveryRequests(context.Background(), toMsg)
-		require.EqualError(t, err, `already in recovery to round 42, ignoring request to recover to round 32`)
-
-		// just one round behind current recovery status
-		toMsg.Timeout.HighQc.VoteInfo.RoundNumber = cm.recovery.toRound - 1
-		err = cm.sendRecoveryRequests(context.Background(), toMsg)
-		require.EqualError(t, err, `already in recovery to round 42, ignoring request to recover to round 41`)
-
-		// should not send recovery request for the same recovery round again, ie we expect to get error
-		toMsg.Timeout.HighQc.VoteInfo.RoundNumber = cm.recovery.toRound
-		err = cm.sendRecoveryRequests(context.Background(), toMsg)
-		require.EqualError(t, err, `already in recovery to round 42, ignoring request to recover to round 42`)
-	})
-
-	t.Run("previous request has timed out, repeat", func(t *testing.T) {
-		// scenario: already in recovery but haven't got the status response or
-		// failed to recover from it so the status request should be sent again
-		nodeID, _, _, _ := generatePeerData(t)
-		authID, _, _, _ := generatePeerData(t)
-		toMsg := &abdrc.TimeoutMsg{
-			Author: authID.String(),
-			Timeout: &drctypes.Timeout{
-				HighQc: &drctypes.QuorumCert{
-					// add node itself into signatures too - shouldn't happen in real life that
-					// node sends recovery request to itself but we just need valid ID here...
-					Signatures: map[string]hex.Bytes{
-						authID.String(): {4, 3, 2, 1},
-						nodeID.String(): {5, 6, 7, 8},
-					},
-					VoteInfo: &drctypes.RoundInfo{RoundNumber: 66}},
-			},
-		}
-
-		nw := newMockNetwork(t)
-		cm := &ConsensusManager{
-			id:  nodeID,
-			net: nw.Connect(nodeID),
-			// init the sent time so is is older than limit
-			recovery: &recoveryState{triggerMsg: toMsg, toRound: toMsg.Timeout.GetHqcRound(), sent: time.Now().Add(-statusReqShelfLife)},
-			tracer:   tracer,
-		}
-		require.NoError(t, cm.initMetrics(observe))
-
-		// call Connect to "register" the ID with mock network...
-		require.NotNil(t, nw.Connect(authID))
-		//...but use firewall to check that all expected messages are sent
-		// we have two signatures in QC, status request should be sent to both
-		var sawM sync.Mutex
-		sawMsg := map[peer.ID]struct{}{}
-		nw.SetFirewall(func(from, to peer.ID, msg any) bool {
-			if _, ok := msg.(*abdrc.StateRequestMsg); !ok || from != nodeID {
-				return false
-			}
-
-			sawM.Lock()
-			defer sawM.Unlock()
-
-			if _, ok := sawMsg[to]; ok {
-				t.Errorf("request is already sent to %s", to)
-			} else {
-				sawMsg[to] = struct{}{}
-			}
-			return false
-		})
-		// trigger recovery request
-		require.NoError(t, cm.sendRecoveryRequests(context.Background(), toMsg))
-		require.Eventually(t,
-			func() bool {
-				sawM.Lock()
-				defer sawM.Unlock()
-				return len(sawMsg) == 2
-			},
-			2*time.Second, 200*time.Millisecond)
-	})
-
-	t.Run("state request is sent to the author", func(t *testing.T) {
-		nodeID, _, _, _ := generatePeerData(t)
-		authID, _, _, _ := generatePeerData(t)
-		nw := newMockNetwork(t)
-		cm := &ConsensusManager{id: nodeID, net: nw.Connect(nodeID), tracer: tracer, recovery: &recoveryState{}}
-		require.NoError(t, cm.initMetrics(observe))
-
-		// single signature by the author so only that node should receive the request
-		toMsg := &abdrc.TimeoutMsg{
-			Author: authID.String(),
-			Timeout: &drctypes.Timeout{
-				HighQc: &drctypes.QuorumCert{
-					Signatures: map[string]hex.Bytes{authID.String(): {4, 3, 2, 1}},
-					VoteInfo:   &drctypes.RoundInfo{RoundNumber: 66}},
-			},
-		}
-
-		// author should receive "get state" request
-		authorCon := nw.Connect(authID)
-		authorErr := make(chan error, 1)
-		go func() {
-			select {
-			case msg := <-authorCon.ReceivedChannel():
-				var err error
-				if m, ok := msg.(*abdrc.StateRequestMsg); ok {
-					if m.NodeId != nodeID.String() {
-						err = errors.Join(err, fmt.Errorf("expected receiver %s got %s", nodeID.String(), m.NodeId))
-					}
-				} else {
-					err = errors.Join(err, fmt.Errorf("unexpected message transaction type %T", msg))
-				}
-				authorErr <- err
-			case <-time.After(time.Second):
-				authorErr <- fmt.Errorf("author didn't receive get status request within timeout")
-			}
-		}()
-		err := cm.sendRecoveryRequests(context.Background(), toMsg)
-		require.NoError(t, err)
-
-		err = <-authorErr
-		require.NoError(t, err)
-
-		require.NotNil(t, cm.recovery)
-		require.Equal(t, toMsg.Timeout.HighQc.VoteInfo.RoundNumber, cm.recovery.toRound)
-		require.Empty(t, nw.errs)
-	})
-
-	// nice to have tests (to increase coverage):
-	// - invalid author id in the msg (decoding string to peer.ID fails)
-	// - upgrade recovery round (ie already in recovery but new msg has higher round)
-	// - author + one additional signer should receive status request
-	// - sending msg to network fails (a: to one receiver; b: to all receivers)
+// Set seeds recovery for tests that exercise reply or replay admission directly.
+func (rs *recoveryState) Set(trigger any) (bool, error) {
+	qc, err := recoveryQC(trigger)
+	if err != nil {
+		return false, err
+	}
+	return rs.setTarget(recoveryTarget{qc: qc, trigger: trigger}), nil
 }
 
-func Test_msgToRecoveryInfo(t *testing.T) {
-	t.Parallel()
-
-	t.Run("invalid input", func(t *testing.T) {
-		round, sig, err := msgToRecoveryInfo(nil)
-		require.Empty(t, round)
-		require.Empty(t, sig)
-		require.EqualError(t, err, `unknown message type, cannot be used for recovery: <nil>`)
-
-		round, sig, err = msgToRecoveryInfo(42)
-		require.Empty(t, round)
-		require.Empty(t, sig)
-		require.EqualError(t, err, `unknown message type, cannot be used for recovery: int`)
-
-		var msg = struct{ s string }{""}
-		round, sig, err = msgToRecoveryInfo(msg)
-		require.Empty(t, round)
-		require.Empty(t, sig)
-		require.EqualError(t, err, `unknown message type, cannot be used for recovery: struct { s string }`)
-	})
-
-	t.Run("valid input", func(t *testing.T) {
-		nodeID := "16Uiu2HAm2qoNCweXVbxXPHAQxdJnEXEYYQ1bRfBwEi6nUhZMhWxD"
-		signatures := map[string]hex.Bytes{"16Uiu2HAm4r9uRwS67kwJEFuZWByM2YUNjW9j179n9Di9z58NTBEj": {4, 3, 2, 1}}
-		quorumCert := &drctypes.QuorumCert{Signatures: signatures, VoteInfo: &drctypes.RoundInfo{RoundNumber: 7, ParentRoundNumber: 6}}
-
-		proposalMsg := &abdrc.ProposalMsg{Block: &drctypes.BlockData{Round: 5, Author: nodeID, Qc: quorumCert}}
-		voteMsg := &abdrc.VoteMsg{Author: nodeID, VoteInfo: &drctypes.RoundInfo{RoundNumber: 8}, HighQc: quorumCert}
-		toMsg := &abdrc.TimeoutMsg{Author: nodeID, Timeout: &drctypes.Timeout{HighQc: quorumCert}}
-
-		var tests = []struct {
-			name       string
-			input      any
-			toRound    uint64
-			signatures map[string]hex.Bytes
-		}{
-			{
-				name:       "proposal message",
-				input:      proposalMsg,
-				toRound:    proposalMsg.Block.Qc.GetRound(),
-				signatures: signatures,
-			},
-			{
-				name:       "vote message",
-				input:      voteMsg,
-				toRound:    voteMsg.HighQc.GetRound(),
-				signatures: signatures,
-			},
-			{
-				name:       "timeout message",
-				input:      toMsg,
-				toRound:    toMsg.Timeout.GetHqcRound(),
-				signatures: signatures,
-			},
-			{
-				name:       "quorum certificate",
-				input:      quorumCert,
-				toRound:    quorumCert.GetRound(),
-				signatures: signatures,
-			},
-		}
-
-		for _, tc := range tests {
-			t.Run(tc.name, func(t *testing.T) {
-				round, sig, err := msgToRecoveryInfo(tc.input)
-				require.NoError(t, err)
-				require.Equal(t, tc.toRound, round)
-				require.Equal(t, tc.signatures, sig)
-			})
-		}
-	})
+func TestRecoveryQCExtraction(t *testing.T) {
+	qc := &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: 7, ParentRoundNumber: 6}}
+	for _, trigger := range []any{
+		&abdrc.ProposalMsg{Block: &drctypes.BlockData{Qc: qc}},
+		&abdrc.VoteMsg{HighQc: qc},
+		&abdrc.TimeoutMsg{Timeout: &drctypes.Timeout{HighQc: qc}},
+		qc,
+	} {
+		actual, err := recoveryQC(trigger)
+		require.NoError(t, err)
+		require.Same(t, qc, actual)
+	}
+	for _, trigger := range []any{nil, 42, (*abdrc.VoteMsg)(nil), &abdrc.VoteMsg{Anchor: &drctypes.EpochAnchor{}},
+		&abdrc.TimeoutMsg{}, &abdrc.ProposalMsg{}, &drctypes.QuorumCert{}} {
+		actual, err := recoveryQC(trigger)
+		require.Error(t, err)
+		require.Nil(t, actual)
+	}
 }
 
 func Test_recoverState(t *testing.T) {

@@ -11,8 +11,8 @@ import (
 
 // A higher QC does not prove that a retained recovered leaf is what an older QC certifies. Forked pending tree: the
 // committed B1, B2, the altered-timestamp leaf B4 (extending QC2) and another branch B5, B7 carrying a valid QC5. A
-// signed leader proposal B8 extends the honest QC4 (TC7). Recovery installs the higher QC5; replaying the trigger,
-// the stale QC4 is checked against the retained B4 and refused: no execution, no vote, recovery restarted.
+// signed leader proposal B8 extends the honest QC4 (TC7). The snapshot's higher QC5 does not authenticate B4.
+// Recovery refuses the snapshot before installing its head, replaying the trigger or voting.
 func Test_Followup_RecoveryRetainedParentMustMatchStaleQC(t *testing.T) {
 	f := newFollowup(t, 3, func(_ *abdrc.StateMsg, tip *drctypes.BlockData) { tip.Timestamp++ })
 	cm := f.cm
@@ -62,26 +62,23 @@ func Test_Followup_RecoveryRetainedParentMustMatchStaleQC(t *testing.T) {
 	require.NoError(t, storage.ValidateRecoveryState(cm.params.HashAlgorithm, f.state, 4, cm.orchestration, cm.blockStore().GetDB(), func(bs *storage.BlockStore) (storage.IRChangeReqVerifier, error) {
 		return NewIRChangeReqVerifier(cm.params, bs)
 	}, cm.log))
-	// A signed round-8 proposal extends the honest QC4; recovery installs a higher QC5 from the other branch.
+	// The generic snapshot validation passes. The recovery-admission path must
+	// additionally bind B4 to the supplied trigger QC before the first write.
 	b8 := clone(t, f.block4)
 	b8.Round, b8.Timestamp, b8.Qc = 8, b7.Timestamp+1, f.qc4
 	prop := f.signed(b8, mkTC(7, f.qc4))
 	f.ingress(prop)
+	before := cm.blockStore()
+	stored, err := before.GetDB().LoadBlocks()
+	require.NoError(t, err)
+	votedRound := cm.safety.storage.GetHighestVotedRound()
 	err = cm.onStateResponse(f.ctx, f.state)
-	require.EqualValues(t, 5, cm.blockStore().GetHighQc().GetRound())
-	parent, readErr := cm.blockStore().Block(4)
-	require.NoError(t, readErr)
-	require.Error(t, storage.CheckQcOfBlock(f.qc4, parent), "recovered parent does not match the signed QC")
-	served, serveErr := cm.blockStore().GetState()
-	require.NoError(t, serveErr)
-	validationErr := storage.ValidateRecoveryState(cm.params.HashAlgorithm, served, 4, cm.orchestration, f.peerDB, func(bs *storage.BlockStore) (storage.IRChangeReqVerifier, error) {
-		return NewIRChangeReqVerifier(cm.params, bs)
-	}, cm.log)
-	t.Logf("served state validation error: %v", validationErr)
-	t.Logf("completion error=%v, votes=%d, voted round=%d", err, len(f.votes()), cm.safety.storage.GetHighestVotedRound())
-	require.Error(t, err, "must refuse replay on a retained parent/QC mismatch even with a higher QC")
-	require.Empty(t, f.votes(), "must not vote on top of a mismatched recovered parent")
-	require.True(t, cm.recovery.InRecovery(), "recovery is restarted")
-	_, addErr := cm.blockStore().Block(8)
-	require.Error(t, addErr, "the proposal was not executed")
+	require.ErrorIs(t, err, drctypes.ErrTimestampProof)
+	require.Same(t, before, cm.blockStore())
+	after, err := before.GetDB().LoadBlocks()
+	require.NoError(t, err)
+	require.Equal(t, stored, after)
+	require.Equal(t, votedRound, cm.safety.storage.GetHighestVotedRound())
+	require.Empty(t, f.votes())
+	require.Same(t, prop, cm.recovery.currentTarget().trigger)
 }

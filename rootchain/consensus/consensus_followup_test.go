@@ -506,23 +506,24 @@ func Test_Followup_RecoveryBookkeeping(t *testing.T) {
 		require.Empty(t, f.votes())
 	})
 
-	t.Run("a recovery started while completing is kept, with the buffered votes", func(t *testing.T) {
+	t.Run("a certified target mismatch leaves the active recovery and buffered votes", func(t *testing.T) {
 		f := newFollowup(t, 3, nil)
-		// a QC of round 4, a block the state carries, whose timestamp is not the block's: the state is suitable for the recovery (it reaches round 4),
-		// processing the QC after it fails
+		// The snapshot independently validates, but its executed target must also
+		// match the QC which started recovery.
 		badQC := clone(t, f.qc4)
-		badQC.VoteInfo.Timestamp++
+		badQC.VoteInfo.CurrentRootHash[0] ^= 1
 		_, err := f.cm.recovery.Set(badQC)
 		require.NoError(t, err)
 		f.bufferStaleVotes(2)
-		future := f.validVote(9)
-		f.cm.voteBuffer[future.Author] = future
+		before := f.cm.blockStore()
 		err = f.cm.onStateResponse(f.ctx, f.state)
-		require.ErrorContains(t, err, "QC after recovery")
-		require.True(t, f.cm.recovery.InRecovery(), "the new recovery is not cleared by the old completion")
-		require.Len(t, f.cm.voteBuffer, 1, "the stale votes are dropped, the vote which may belong to the new recovery stays")
-		require.Contains(t, f.cm.voteBuffer, future.Author)
+		require.ErrorContains(t, err, "recovery target does not match its QC")
+		require.Same(t, before, f.cm.blockStore())
+		require.Same(t, badQC, f.cm.recovery.currentTarget().qc)
+		require.Len(t, f.cm.voteBuffer, 2)
+		require.Empty(t, f.db.written())
 	})
+
 }
 
 func Test_Followup_LastVoteOfTheRecoveryVote(t *testing.T) {
