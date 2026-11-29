@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 : "${NB2_OUT:?absolute path to a new evidence directory}"
-: "${NB2_CONTRACTS:?pinned contracts checkout with full build}"
+: "${NB2_CONTRACTS:?pinned contracts checkout with the isolated NB2 build}"
 : "${NB2_PLUGIN:?pinned plug-in source checkout}"
 : "${AGG_BIN:?pinned aggregator executable}"
 : "${URETH_BIN:?pinned ureth executable}"

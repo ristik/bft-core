@@ -53,7 +53,7 @@ jq -n --arg commit "$(jq -r .ureth "$NB2_OUT/pins.json")" --arg digest "$(sha256
   go version -m "$AGG_BIN"
 } >"$NB2_OUT/builds.txt"
 driver=( "$NB2_PLUGIN/node_modules/.bin/tsx" "$scratch/driver.ts" "$NB2_OUT" "$rpc" "$agg" "$chain"
-  "${NB2_ARTIFACTS:-$NB2_CONTRACTS/out}" "$here/create.py" "$scratch" )
+  "${NB2_ARTIFACTS:-$NB2_CONTRACTS/out-nb2}" "$here/create.py" "$scratch" )
 if [[ "${NB2_QUALIFY_OFFLINE:-0}" = 1 ]]; then
   openssl rand -hex 32 >"$scratch/relayer-key"
   python3 "$here/probe-qualification.py" archive "$rpc" "$chain" "$(cat "$NB2_OUT/execution.pin")" \

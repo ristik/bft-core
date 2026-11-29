@@ -14,7 +14,7 @@ and Cast 1.8.1, and solc 0.8.37. Build at most four jobs in parallel.
 ```sh
 # In the pinned unicity-pos-contracts checkout.
 git submodule update --init --recursive
-forge build --force --use /path/to/solc-0.8.37 -j 4
+NB2_SOLC=/path/to/solc-0.8.37 bash script/nb2/build-artifacts.sh
 
 # In the pinned aggregator-go checkout.
 CGO_ENABLED=1 go build -p 4 -trimpath -o /path/to/bin/aggregator ./cmd/aggregator
@@ -100,7 +100,7 @@ identity, graph and proof settings on all four validators, then reads that raw
 transaction by block hash and index through the public relay. Pass a mined
 failed receipt path to exercise the failed-retry read.
 
-`check-qualification.py --repo BFT_CORE --ureth URETH --artifacts FORGE_OUT
+`check-qualification.py --repo BFT_CORE --ureth URETH --artifacts CONTRACTS/out-nb2
 --output MANIFEST RUN...` rederives artifact, domain and pin digests and indexes
 the public evidence. It records test measurements. Fundable fee and peak-window
 envelopes need measured bounds for the combined qualification workloads.
