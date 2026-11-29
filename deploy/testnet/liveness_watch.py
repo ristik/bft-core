@@ -2,18 +2,22 @@
 """Watch a generated testnet through its existing loopback metrics and read-only RPCs."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 import fcntl
 import json
 import math
 import os
 from pathlib import Path
 import re
+import secrets
+import stat
 import subprocess
 import sys
-import tempfile
 import time
 
-from handoff_ops import compose_files, load_compose
+sys.dont_write_bytecode = True
+
+from handoff_ops import load_compose
 from operator_rpc import address_of, check_bind
 
 
@@ -71,6 +75,10 @@ SHARD_METRICS = {
 EVM_METRICS = {'finalized': 'unicity_evm_finalized_number', 'head': 'unicity_evm_head_number'}
 EXIT_CODES = {'ok': 0, 'degraded': 1, 'stalled': 2}
 MAX_PODS = 32
+SHARD_CONFIGS = ('full-shard-conf.json', 'aggregator-conf.json')
+CONFIG_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError)
+PROBE_ERRORS = (*CONFIG_ERRORS, IndexError, subprocess.SubprocessError)
+STATUS_ERRORS = (*CONFIG_ERRORS, OverflowError)
 
 
 def loopback_address(service):
@@ -90,11 +98,20 @@ def collect(directory, generation, validator_count):
     ids = sorted(int(name[3:]) for name in services if re.fullmatch(r'pod[1-9][0-9]*', name))
     if len(ids) > MAX_PODS or not set(range(1, validator_count + 1)).issubset(ids):
         raise ValueError('unexpected validator pod roster in Compose')
-    command = ['docker', '--host', 'unix:///var/run/docker.sock', 'compose',
-               '-p', generation, *compose_files(directory), 'exec', '-T', '--interactive=false']
+    command = ['docker', '--host', 'unix:///var/run/docker.sock']
     env = dict(os.environ)
     env.pop('DOCKER_CONTEXT', None)
     env.pop('DOCKER_HOST', None)
+    # Discover the existing Compose containers without having Docker resolve
+    # generation files or load Compose includes under the watcher's privileges.
+    running = subprocess.run([*command, 'ps', '--no-trunc', '--filter', f'label=com.docker.compose.project={generation}',
+                              '--format', '{{.ID}} {{.Label "com.docker.compose.service"}}'],
+                             capture_output=True, text=True, timeout=15, env=env, check=True)
+    containers = {}
+    for line in running.stdout.splitlines():
+        container, _, service = line.partition(' ')
+        if re.fullmatch(r'[0-9a-f]{64}', container):
+            containers.setdefault(service, []).append(container)
 
     def probe(i):
         metrics = f'metrics{i}'
@@ -104,18 +121,26 @@ def collect(directory, generation, validator_count):
                 if services[service].get('network_mode') != f'service:pod{i}':
                     raise ValueError('unexpected validator namespace')
             addresses = [loopback_address(services[name]) for name in (root, shard)]
-            result = subprocess.run([*command, metrics, 'python3', '-c', PROBE, *addresses],
+            matches = containers.get(metrics, [])
+            if len(matches) != 1:
+                return str(i), {'error': f'expected one running {metrics} container, found {len(matches)}'}
+            result = subprocess.run([*command, 'exec', matches[0], 'python3', '-B', '-c', PROBE, *addresses],
                                     capture_output=True, timeout=15, env=env, check=True)
-            return str(i), json.loads(result.stdout)
-        except (OSError, IndexError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            reply = json.loads(result.stdout)
+            return str(i), reply if isinstance(reply, dict) else {'error': 'invalid probe reply'}
+        except PROBE_ERRORS as error:
             return str(i), {'error': type(error).__name__}
 
     with ThreadPoolExecutor(max_workers=len(ids)) as pool:
         return dict(pool.map(probe, ids))
 
 
+def as_object(value):
+    return value if isinstance(value, dict) else {}
+
+
 def data(pod, name, default):
-    value = pod.get(name, {}).get('data')
+    value = as_object(pod.get(name)).get('data')
     return value if isinstance(value, type(default)) else default
 
 
@@ -150,6 +175,39 @@ def shard_key(row):
     if partition is not None and isinstance(shard, str) and re.fullmatch(r'(?:0x)?[0-9a-fA-F]{2,64}', shard):
         return f'{partition}/{shard.lower().removeprefix("0x")}'
     return None
+
+
+def expected_shards(directory):
+    shards = set()
+    for name in SHARD_CONFIGS:
+        config = json.loads((directory / 'network' / name).read_text())
+        key = shard_key(as_object(config))
+        if key is None or key in shards:
+            raise ValueError(f'{name} has a missing, invalid or duplicate shard identity')
+        shards.add(key)
+    return shards
+
+
+def round_info(pod):
+    response = as_object(pod.get('round_info'))
+    info = response.get('data')
+    if not isinstance(info, dict):
+        cause = response.get('error') or pod.get('error')
+        return {}, f'roundInfo unavailable ({cause})' if cause else 'roundInfo missing or invalid'
+    rows = info.get('partitionShards')
+    if not isinstance(rows, list) or not rows:
+        return {}, 'roundInfo has an invalid or empty partitionShards list'
+    tips = {}
+    error = None
+    for value in rows:
+        row = as_object(value)
+        key = shard_key(row)
+        epoch, round_number = counter(row.get('epochNumber')), counter(row.get('roundNumber'))
+        if key is None or key in tips or epoch is None or round_number is None:
+            error = 'roundInfo contains an invalid or duplicate shard row'
+        else:
+            tips[key] = [epoch, round_number]
+    return tips, error
 
 
 class Checks:
@@ -189,15 +247,32 @@ class Checks:
             return self.set(name, state, reason, value, progress_at=when)
         return self.set(name, state, reason, value, retain=True)
 
+    def summary(self, previous):
+        overall = max((c['state'] for c in self.results.values()), key=EXIT_CODES.__getitem__)
+        return {'state': overall, 'observed_at': self.now,
+                'first_failure_at': None if overall == 'ok' else previous.get('first_failure_at') or self.now,
+                'checks': self.results}
 
-def evaluate(snapshot, previous, now, validator_count, stall_seconds, height_gap, capacity_percent):
+
+def evaluate(snapshot, previous, now, validator_count, stall_seconds, height_gap, capacity_percent, expected,
+             *, shard_config_error=None, collection_error=None):
     checks = Checks(previous, now, stall_seconds)
+    if collection_error:
+        for name in checks.previous.keys() | {f'shard.{key}.uc' for key in expected}:
+            checks.set(name, 'degraded', 'sample unavailable')
+        checks.set('watcher.collection', 'degraded', collection_error)
+    if shard_config_error:
+        checks.set('watcher.shard_config', 'degraded', shard_config_error)
+    if collection_error:
+        return checks.summary(previous)
+
     roots = {}
     heights = {kind: {} for kind in EVM_METRICS}
     shard_tips = {}
     certified_at = {}
 
-    for i, pod in snapshot.items():
+    for i, reply in snapshot.items():
+        pod = as_object(reply)
         root = parse_metrics(data(pod, 'root_metrics', ''), ROOT_METRICS)
         epoch = counter(root.get('unicity_root_epoch'))
         size = counter(root.get('unicity_root_committee_size'))
@@ -238,30 +313,37 @@ def evaluate(snapshot, previous, now, validator_count, stall_seconds, height_gap
             reason = 'execution journal stopped (untrusted)' if 'damaged or untrusted' in detail else 'execution recovery stopped'
             checks.set(f'journal.{i}.refusal', 'stalled', reason)
         else:
-            state = 'ok' if health else 'degraded'
-            checks.set(f'journal.{i}.refusal', state, 'shard health available' if health else 'shard health unavailable')
+            valid_health = (counter(health.get('lastUCRound')) is not None and
+                            (health.get('binding') is None or isinstance(health['binding'], dict)))
+            checks.set(f'journal.{i}.refusal', 'ok' if valid_health else 'degraded',
+                       'shard health available' if valid_health else 'shard health unavailable or invalid')
 
         status = data(pod, 'journal', {})
-        archive = status.get('archive') or {}
+        archive = as_object(status.get('archive'))
         pct = counter(archive.get('journalPercent'))
         if pct is None:
             checks.set(f'journal.{i}.capacity', 'degraded', 'journal usage unavailable')
         else:
             state = 'stalled' if pct >= 100 else 'degraded' if pct >= capacity_percent else 'ok'
             checks.set(f'journal.{i}.capacity', state, 'highest fill across journal limits (percent)', pct)
-        frontier = counter((status.get('pruneFrontier') or status.get('restoreBase') or {}).get('height'))
+        pin = status.get('pruneFrontier')
+        if pin is None:
+            pin = status.get('restoreBase')
+        frontier = 0 if pin is None else counter(as_object(pin).get('height'))
         backlog = counter(archive.get('uncoveredBlocks'))
-        checks.progress(f'journal.{i}.frontier',
-                        [frontier if frontier is not None else 0] if backlog is not None else None,
+        checks.progress(f'journal.{i}.frontier', [frontier] if frontier is not None and backlog is not None else None,
                         idle=backlog == 0)
 
         # The roots' committed input records cover both EVM and non-EVM shards.
-        for row in data(pod, 'round_info', {}).get('partitionShards', []):
-            key = shard_key(row)
-            shard_epoch, round_number = counter(row.get('epochNumber')), counter(row.get('roundNumber'))
-            if key and shard_epoch is not None and round_number is not None:
-                shard_tips[key] = max(shard_tips.get(key, [0, 0]), [shard_epoch, round_number])
-        binding = health.get('binding') or {}
+        tips, error = round_info(pod)
+        missing = sorted(expected - tips.keys())
+        if error is None and missing:
+            error = 'roundInfo missing configured shards'
+        checks.set(f'root.{i}.round_info', 'degraded' if error else 'ok', error or 'roundInfo available',
+                   {'missing_shards': missing})
+        for key, tip in tips.items():
+            shard_tips[key] = max(shard_tips.get(key, [0, 0]), tip)
+        binding = as_object(health.get('binding'))
         # Health uses ShardID.String() (empty bits for the entire partition).
         # roundInfo encodes the same shard as hex with a terminator bit.
         if binding.get('shardId') == '':
@@ -295,35 +377,121 @@ def evaluate(snapshot, previous, now, validator_count, stall_seconds, height_gap
                {'epoch': epoch, 'committee_size': size, 'quorum': quorum,
                 'reachable': len(members), 'progressing': progressing})
 
-    shard_checks = {f'shard.{key}.uc': (key, tip) for key, tip in shard_tips.items()}
-    for name in checks.previous:
-        if name.startswith('shard.') and name.endswith('.uc') and name not in shard_checks:
-            checks.progress(name, None)
-    for name, (key, tip) in shard_checks.items():
+    previous_shards = {name[6:-3] for name in checks.previous if name.startswith('shard.') and name.endswith('.uc')}
+    for key in sorted(expected | shard_tips.keys() | previous_shards):
+        name = f'shard.{key}.uc'
+        tip = shard_tips.get(key)
+        if tip is None:
+            checks.set(name, 'degraded', 'no committed coordinate for this shard')
+            continue
         checks.progress(name, tip, timestamp=certified_at.get((key, *tip)))
         last = checks.results[name]['last_good']
         checks.results[name]['age_seconds'] = max(0, now - last['at'])
-    if not shard_tips:
+    if not expected and not shard_tips and not previous_shards:
         checks.set('shard.uc', 'degraded', 'no committed shard coordinates available')
 
-    overall = max((c['state'] for c in checks.results.values()), key=EXIT_CODES.__getitem__)
-    return {'state': overall, 'observed_at': now,
-            'first_failure_at': None if overall == 'ok' else previous.get('first_failure_at') or now,
-            'checks': checks.results}
+    return checks.summary(previous)
+
+
+def check_directory(fd):
+    entry = os.fstat(fd)
+    if entry.st_uid != os.geteuid() or entry.st_mode & 0o022:
+        raise ValueError('evidence directory must be owned by the watcher and writable only by its owner')
+
+
+@contextmanager
+def evidence_directory(path, generation, *, create):
+    """Pin every directory by fd and refuse symlinks before any output is opened."""
+    path = path.absolute()
+    if '..' in path.parts:
+        raise ValueError('evidence directory must not contain ..')
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(path.anchor, flags)
+    try:
+        for part in path.parts[1:]:
+            if os.geteuid() == 0:
+                check_directory(fd)
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        check_directory(fd)
+        if create:
+            with suppress(FileExistsError):
+                os.mkdir(generation, mode=0o700, dir_fd=fd)
+        child = os.open(generation, flags, dir_fd=fd)
+        try:
+            check_directory(child)
+            yield child
+        finally:
+            os.close(child)
+    finally:
+        os.close(fd)
+
+
+def evidence_file(directory, name, flags, mode):
+    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, mode=0o600, dir_fd=directory)
+    try:
+        entry = os.fstat(fd)
+        if (not stat.S_ISREG(entry.st_mode) or entry.st_nlink != 1 or
+                entry.st_uid != os.geteuid() or entry.st_mode & 0o022):
+            raise ValueError(f'unsafe evidence file: {name}')
+        return os.fdopen(fd, mode, encoding='utf-8')
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_status(directory, identity):
+    with evidence_file(directory, 'status.json', os.O_RDONLY, 'r') as file:
+        status = json.load(file)
+    if not isinstance(status, dict) or any(status.get(k) != v for k, v in identity.items()):
+        raise ValueError('status belongs to a different generation identity')
+    observed = status.get('observed_at')
+    if type(observed) not in (int, float) or not math.isfinite(observed):
+        raise ValueError('status has an invalid observed_at')
+    if status.get('state') not in EXIT_CODES or not isinstance(status.get('checks'), dict):
+        raise ValueError('invalid status state or checks')
+    return status
+
+
+def report_status(directory, identity, max_age):
+    status = read_status(directory, identity)
+    if not 0 <= time.time() - status['observed_at'] <= max_age:
+        raise ValueError(f'status timestamp is in the future or older than {max_age} seconds')
+    print(json.dumps(status, sort_keys=True))
+    return EXIT_CODES[status['state']]
 
 
 def publish(directory, status):
     line = json.dumps(status, sort_keys=True) + '\n'
-    with (directory / 'samples.jsonl').open('a') as log:
+    with evidence_file(directory, 'samples.jsonl', os.O_WRONLY | os.O_APPEND | os.O_CREAT, 'a') as log:
         log.write(line)
-    with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False) as temp:
-        try:
+    name = f'.status-{secrets.token_hex(12)}'
+    temp = evidence_file(directory, name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 'w')
+    try:
+        with temp:
             temp.write(line)
-            temp.close()
-            os.replace(temp.name, directory / 'status.json')
-        finally:
-            Path(temp.name).unlink(missing_ok=True)
+        os.replace(name, 'status.json', src_dir_fd=directory, dst_dir_fd=directory)
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(name, dir_fd=directory)
     # ALERT HOOK (owner approval required): an alert consumer can read status.json here.
+
+
+def sample(directory, generation, validator_count, previous, args):
+    expected, shard_config_error = set(), None
+    try:
+        expected = expected_shards(directory)
+    except CONFIG_ERRORS as error:
+        shard_config_error = f'shard configuration unavailable or invalid ({error})'
+    snapshot, collection_error = {}, None
+    try:
+        snapshot = collect(directory, generation, validator_count)
+    except PROBE_ERRORS as error:
+        collection_error = f'generation collection failed ({error})'
+    return evaluate(snapshot, previous, time.time(), validator_count, args.stall_seconds,
+                    args.max_height_gap, args.capacity_percent, expected,
+                    shard_config_error=shard_config_error, collection_error=collection_error)
 
 
 def main():
@@ -333,12 +501,21 @@ def main():
     parser.add_argument('--stall-seconds', type=int, default=300, help='elapsed window for no-progress and UC checks')
     parser.add_argument('--max-height-gap', type=int, default=5, help='largest tolerated height difference in blocks')
     parser.add_argument('--capacity-percent', type=int, default=75, help='warn when any journal limit reaches this percentage')
-    parser.add_argument('--evidence-dir', type=Path, default=Path.home() / 'evidence/liveness', help='parent of the per-generation evidence directory')
-    parser.add_argument('--once', action='store_true', help='take one sample and exit 0 ok, 1 degraded or 2 stalled')
+    parser.add_argument('--evidence-dir', type=Path, help='existing evidence parent (required when running as root)')
+    parser.add_argument('--max-age-seconds', type=int, default=120, help='maximum age of a --status sample')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--once', action='store_true', help='take one sample and exit 0 ok, 1 degraded or 2 stalled')
+    mode.add_argument('--status', action='store_true', help='print the last sample if fresh, without sampling or writing')
     args = parser.parse_args()
-    if args.stall_seconds <= 0 or args.max_height_gap < 0 or not 1 <= args.capacity_percent <= 100:
-        parser.error('require positive stall time, nonnegative height gap and capacity percent in 1..100')
+    if (args.stall_seconds <= 0 or args.max_age_seconds <= 0 or args.max_height_gap < 0 or
+            not 1 <= args.capacity_percent <= 100):
+        parser.error('require positive time limits, nonnegative height gap and capacity percent in 1..100')
     try:
+        evidence = args.evidence_dir
+        if os.geteuid() == 0 and (evidence is None or not evidence.is_absolute()):
+            raise ValueError('root requires an explicit absolute --evidence-dir with trusted directories')
+        if evidence is None:
+            evidence = Path.home() / 'evidence/liveness'
         source = args.generation.resolve()
         manifest = json.loads((source / 'manifest.json' if source.is_dir() else source).read_text())
         directory = source if source.is_dir() else source.parent
@@ -350,24 +527,22 @@ def main():
                 type(validator_count) is not int or not 1 <= validator_count <= MAX_PODS):
             raise ValueError('manifest has an invalid generation identity or validator count')
         identity = {'generation': generation, 'genesis_hash': genesis_hash.lower()}
-        out = args.evidence_dir / generation
-        out.mkdir(parents=True, exist_ok=True)
-        with (out / '.watch.lock').open('a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            status_path = out / 'status.json'
-            previous = json.loads(status_path.read_text()) if status_path.is_file() else {}
-            if previous and any(previous.get(k) != v for k, v in identity.items()):
-                raise ValueError('existing evidence belongs to a different generation identity')
-            while True:
-                started = time.monotonic()
-                snapshot = collect(directory, generation, validator_count)
-                previous = dict(identity, **evaluate(snapshot, previous, time.time(), validator_count,
-                                                     args.stall_seconds, args.max_height_gap, args.capacity_percent))
-                publish(out, previous)
-                if args.once:
-                    return EXIT_CODES[previous['state']]
-                time.sleep(max(0, args.interval - (time.monotonic() - started)))
-    except (OSError, KeyError, ValueError, TypeError) as error:
+        with evidence_directory(evidence, generation, create=not args.status) as out:
+            if args.status:
+                return report_status(out, identity, args.max_age_seconds)
+            with evidence_file(out, '.watch.lock', os.O_RDWR | os.O_CREAT, 'r+') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                previous = {}
+                with suppress(FileNotFoundError):
+                    previous = read_status(out, identity)
+                while True:
+                    started = time.monotonic()
+                    previous = dict(identity, **sample(directory, generation, validator_count, previous, args))
+                    publish(out, previous)
+                    if args.once:
+                        return EXIT_CODES[previous['state']]
+                    time.sleep(max(0, args.interval - (time.monotonic() - started)))
+    except STATUS_ERRORS as error:
         print(f'liveness_watch: {error}', file=sys.stderr)
         return 3
     except KeyboardInterrupt:
