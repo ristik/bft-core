@@ -41,10 +41,21 @@ func TestJoinerFromTheEpochOneSeedCatchesUpAcrossTwoRootHandoffsAndAfterARestart
 	const firstRun, total = 9, 12
 	src := newWiringFixtureOpts(t, wiringOpts{blocks: total, limits: configuredprogress.JournalLimits{Candidates: 64, Observations: 128, Bytes: 32 << 20},
 		epochs: joinerEpochs})
+	srcTrust := src.context.Observation.TrustBases.(fixtureEpochTrust)
 	sort.Slice(src.entries, func(i, j int) bool { return src.entries[i].Candidate.Number < src.entries[j].Candidate.Number })
 	for i, e := range src.entries {
+		epoch := joinerEpochs(i + 1)
 		require.EqualValues(t, i+1, e.Candidate.Number)
-		require.Equal(t, joinerEpochs(i+1), e.ResultingUC.GetRootEpoch(), "block %d", i+1)
+		for _, uc := range []*types.UnicityCertificate{e.Candidate.AuthorizingUC, e.ResultingUC} {
+			require.Equal(t, epoch, uc.GetRootEpoch(), "block %d", i+1)
+			for otherEpoch, otherBase := range srcTrust {
+				if otherEpoch != epoch {
+					wrongKeys := *otherBase
+					wrongKeys.Epoch = epoch
+					require.Error(t, uc.UnicitySeal.Verify(&wrongKeys), "epoch %d keys cannot verify a block %d seal from epoch %d", otherEpoch, i+1, epoch)
+				}
+			}
+		}
 	}
 
 	// two incumbents' archive replicas; the joiner is no validator and reads through their public read budget only
@@ -75,7 +86,6 @@ func TestJoinerFromTheEpochOneSeedCatchesUpAcrossTwoRootHandoffsAndAfterARestart
 	// the joiner's own verified history: the pinned genesis trust base only, until it installs the handoffs
 	installed := &fixtureEpoch{}
 	installed.epoch.Store(1)
-	srcTrust := src.context.Observation.TrustBases.(fixtureEpochTrust)
 	trust := fixtureEpochTrust{1: srcTrust[1]}
 	jc := src.context
 	jc.Observation.TrustBases, jc.Record.TrustBases = trust, trust

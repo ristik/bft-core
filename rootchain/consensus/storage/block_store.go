@@ -786,6 +786,14 @@ func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier)
 // CommittedRound is the round of the latest committed block: the root of the block tree.
 func (x *BlockStore) CommittedRound() uint64 { return x.tree().Root().BlockData.Round }
 
+// CommittedHandoffPosition reads the epoch and attempt from one committed control-state snapshot.
+func (x *BlockStore) CommittedHandoffPosition() (epoch, attempt uint64, ok bool) {
+	if control := x.tree().Root().ShardState.Control; control != nil {
+		return control.Epoch, control.Attempt, true
+	}
+	return 0, 0, false
+}
+
 func (x *BlockStore) GetHighQc() *rctypes.QuorumCert {
 	return x.tree().HighQc()
 }

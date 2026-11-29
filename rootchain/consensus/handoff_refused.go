@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
 
@@ -42,12 +43,14 @@ type HandoffRefused struct {
 	Attempt uint64
 	Body    [32]byte // the successor body the record names
 	// Intent and Result are the VR intent digest and election result, when the refused record is of the VR plan this root holds
-	Intent     [32]byte
-	Result     [32]byte
-	Reason     string
-	FirstRound uint64
-	LastRound  uint64
-	Count      uint64 // the rounds this leader left the record out
+	Intent [32]byte
+	Result [32]byte
+	// ExpiresAtProgress is the certified registry progress at which Result expires. Zero means unavailable.
+	ExpiresAtProgress uint64
+	Reason            string
+	FirstRound        uint64
+	LastRound         uint64
+	Count             uint64 // the rounds this leader left the record out
 }
 
 // handoffRefusalKey is a handoff identity (network, epoch, predecessor, attempt, successor body) and a record kind. A later attempt, another
@@ -170,8 +173,18 @@ func (h *handoffRefusals) list() []HandoffRefused {
 	return out
 }
 
-// HandoffRefusals are the handoff records this root's leader rounds leave out as refused (#1306): what the q3 status reports.
-func (x *ConsensusManager) HandoffRefusals() []HandoffRefused { return x.refused.list() }
+// HandoffRefusals reports live refusals even between this root's leader turns. The status view uses the committed head and leaves the
+// leader's refusal memory to the proposal path.
+func (x *ConsensusManager) HandoffRefusals() []HandoffRefused {
+	rows := x.refused.list()
+	if store := x.blockStore(); store != nil && len(rows) != 0 {
+		if epoch, attempt, ok := store.CommittedHandoffPosition(); ok {
+			held := x.heldRefusalIntent()
+			rows = slices.DeleteFunc(rows, func(e HandoffRefused) bool { return staleHandoffRefusal(e, epoch, attempt, held) })
+		}
+	}
+	return rows
+}
 
 // handoffRefusalClass tells a refusal that stays for the handoff identity (registry-mode admission over what the Prepare froze, a Freeze v5
 // that does not match the derived intent) from one that can clear by itself (local): VR input or a witness this root lacks, an
@@ -244,7 +257,7 @@ func (x *ConsensusManager) noteHandoffRefused(ctx context.Context, key handoffRe
 	copy(e.Body[:], body)
 	if x.vr != nil && x.vr.svc != nil {
 		if p, ok := x.vr.svc.Prepared(); ok && p.Attempt == attempt && p.Body.Identity() == e.Body {
-			e.Intent, e.Result = p.Intent, p.Result
+			e.Intent, e.Result, e.ExpiresAtProgress = p.Intent, p.Result, p.ExpiresAtProgress
 		}
 	}
 	attrs := []any{"round", round, "kind", kind, "epoch", epoch, "attempt", attempt, "body", fmt.Sprintf("%x", e.Body[:8]), "class", class}
@@ -281,18 +294,20 @@ func (x *ConsensusManager) pruneHandoffRefusals(control *evmroot.ControlState) {
 	if control == nil || x.refused.len() == 0 {
 		return
 	}
-	var held *[32]byte
+	held := x.heldRefusalIntent()
+	x.refused.prune(func(e *HandoffRefused) bool { return staleHandoffRefusal(*e, control.Epoch, control.Attempt, held) })
+}
+
+func (x *ConsensusManager) heldRefusalIntent() *[32]byte {
 	if x.vr != nil && x.vr.svc != nil {
 		if p, ok := x.vr.svc.Prepared(); ok {
-			held = &p.Intent
-		} else {
-			held = &[32]byte{}
+			return &p.Intent
 		}
+		return &[32]byte{}
 	}
-	x.refused.prune(func(e *HandoffRefused) bool {
-		if e.Epoch != control.Epoch || e.Attempt < control.Attempt {
-			return true
-		}
-		return held != nil && e.Intent != ([32]byte{}) && e.Intent != *held
-	})
+	return nil
+}
+
+func staleHandoffRefusal(e HandoffRefused, epoch, attempt uint64, held *[32]byte) bool {
+	return e.Epoch != epoch || e.Attempt < attempt || (held != nil && e.Intent != ([32]byte{}) && e.Intent != *held)
 }

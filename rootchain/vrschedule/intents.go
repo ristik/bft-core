@@ -58,6 +58,8 @@ type Derived struct {
 	Intent    vrhandoff.Intent
 	RootEpoch uint64
 	Body      vrhandoff.BodyContext
+	// ExpiresAtProgress is the output's certified expiry, carried for refusal diagnostics.
+	ExpiresAtProgress uint64
 }
 
 // Derive is Intent with the intent itself.
@@ -152,7 +154,7 @@ func (p *Intents) derive(q storage.VRIntentQuery, fetch bool) (Derived, bool, er
 		return none, false, err
 	}
 	v := Derived{VRIntent: storage.VRIntent{Digest: d, AnchorRound: in.AnchorRound, AnchorUCTime: AnchorUCTime(src, state)}, Intent: in, RootEpoch: q.Epoch,
-		Body: vrhandoff.BodyContext{PredecessorLink: facts.Link, Config: cfg}}
+		Body: vrhandoff.BodyContext{PredecessorLink: facts.Link, Config: cfg}, ExpiresAtProgress: out.State.Output.ExpiresAtProgress}
 	if req, err := PoPRequestOf(in, d, q.Epoch); err == nil {
 		v.VRIntent.Request = req
 	} // else the request stays zero: only control op 6 is refused (its shape check), never the handoff itself (#1319 review P3-2)

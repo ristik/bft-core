@@ -1108,6 +1108,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			CertNodes:                flags.CertNodes,
 			HeartbeatInterval:        flags.HeartbeatInterval,
 			InactivityTimeout:        flags.InactivityTimeout,
+			T2Timeout:                shardConf.T2Timeout,
 			StartupHandshakeInterval: flags.StartupHandshakeInterval,
 			UTBStore:                 utbEntries,
 		},

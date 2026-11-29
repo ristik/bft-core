@@ -357,6 +357,9 @@ func TestTheVRGenerationRefusesAnyMismatch(t *testing.T) {
 		"persistence threshold text": func(v *vrVerifyInput) {
 			v.urethFlags = replaceFlag(v.urethFlags, "--engine.persistence-threshold=", "--engine.persistence-threshold=sixty-four")
 		},
+		"persistence threshold wrong": func(v *vrVerifyInput) {
+			v.urethFlags = replaceFlag(v.urethFlags, "--engine.persistence-threshold=", "--engine.persistence-threshold=0")
+		},
 		"no fee collector": func(v *vrVerifyInput) { v.feeCollector = "" },
 		"fee collector":    func(v *vrVerifyInput) { v.feeCollector = "0x00000000000000000000000000000000000000fd" },
 		"fresh needs more": func(v *vrVerifyInput) { v.fresh.Records += 6 },
@@ -388,6 +391,15 @@ func TestTheVRVectorAcceptsTheBuilderGasLimitInEitherSpelling(t *testing.T) {
 		v.urethFlags = replaceFlag(v.urethFlags, "--builder.gaslimit=", "--builder.gaslimit"+separator+strconv.FormatUint(v.profile.MaxGas, 10))
 		_, err := vrVerify(v)
 		require.NoError(t, err)
+	}
+}
+
+func TestTheVRVectorAcceptsAnOptionalPersistenceThreshold(t *testing.T) {
+	for _, flag := range []string{"", "--engine.persistence-threshold=64", "--engine.persistence-threshold 64"} {
+		v := vrFixtureInput(t)
+		v.urethFlags = replaceFlag(v.urethFlags, "--engine.persistence-threshold=", flag)
+		_, err := vrVerify(v)
+		require.NoError(t, err, flag)
 	}
 }
 
