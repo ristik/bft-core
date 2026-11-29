@@ -22,15 +22,24 @@ func (x *ConsensusManager) initUnicityMetrics() {
 	x.proposals = m.Counter("unicity_root_proposals_total", "Proposals this root signed and sent as the round's leader.")
 	x.handoffRefusedCnt = m.CounterVec("unicity_root_handoff_refused_total",
 		"Leader rounds in which this root left a handoff record of the given kind (prepare, freeze, commit, abort) out of its proposal because its own executor refuses it: class deterministic (the refusal stays for that handoff identity; remembered, and every later leader round that skips it is counted) or local (it can clear by itself, or a Commit, Abort or V3 refusal; retried every round).", "kind", "class")
+	for _, kind := range []string{"prepare", "freeze", "commit", "abort"} {
+		for _, class := range []string{handoffRefusedDeterministic, handoffRefusedLocal} {
+			x.handoffRefusedCnt.WithLabelValues(kind, class).Add(0)
+		}
+	}
+	x.handoffRefusedCnt.WithLabelValues("unknown", handoffRefusedLocal).Add(0)
+	m.GaugeFunc("unicity_root_handoff_refused_open", "Handoff records this root's leader holds as deterministically refused (volatile; filtered against the committed head).", func() float64 { return float64(len(x.HandoffRefusals())) })
 	x.handoffStallCnt = m.CounterVec("unicity_root_handoff_stall_total",
 		"Stalls of an opted-in endorsed root handoff, by phase: commit_build (a leader round could not construct H from the authenticated Freeze and its verified evidence; an ordinary block follows until expiry), expiry_abort (a leader round could not propose the mandatory expiry Abort and signed nothing), utb_apply (a QC could not be applied because its UTB binding or retention failed).", "phase")
+	for _, phase := range []string{handoffStallCommitBuild, handoffStallExpiryAbort, handoffStallUTBApply} {
+		x.handoffStallCnt.WithLabelValues(phase).Add(0)
+	}
 	m.GaugeFunc("unicity_root_handoff_commit_expiry_round", "First root round at which the committed head's endorsed handoff must be aborted (Freeze round + N + 1); 0 when the committed head has no open opted-in endorsed attempt.", func() float64 {
 		if d := x.HandoffDeadline(); d != nil && d.Phase == "endorsed" {
 			return float64(d.CommitExpiryRound)
 		}
 		return 0
 	})
-	m.GaugeFunc("unicity_root_handoff_refused_open", "Handoff records this root's leader holds as deterministically refused (volatile; pruned when the intent dies).", func() float64 { return float64(x.refused.len()) })
 	x.roundTimeout = m.Counter("unicity_root_round_timeouts_total", "Rounds in which this root's round timer fired (counted once per round; no QC or TC ended the round in time). A follower root also times out every round.")
 	m.GaugeFunc("unicity_root_round", "The root round this node is in.", func() float64 { return float64(x.pacemaker.GetCurrentRound()) })
 	m.GaugeFunc("unicity_root_epoch", "The root epoch (trust base epoch) this node is in.", func() float64 { return float64(x.trustBase.Load().Epoch) })

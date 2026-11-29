@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 
 from faucet import gateway as faucet_gateway, relay as faucet_relay
-from gateway import ExecutionHandler, Handler, Limiter, MAX_BODY, Relay, Server, guard_limits
+from gateway import ExecutionHandler, Handler, Limiter, MAX_BODY, Relay, Server, VAULT_PROOF_CONFIG, guard_limits
 
 GENESIS = '0x' + 'aa' * 32
 TX = '0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347'
@@ -161,7 +161,7 @@ class PublicRelayTest(unittest.TestCase):
         self.stack.callback(server.shutdown)
         return 'http://127.0.0.1:' + str(server.server_port)
 
-    def gateway(self, *nodes, hostname=None):
+    def gateway(self, *nodes, hostname=None, proof_vault_file=None):
         urls = []
         for node in nodes:
             if isinstance(node, str):
@@ -178,16 +178,16 @@ class PublicRelayTest(unittest.TestCase):
             urls[0] = urls[0].replace('127.0.0.1', hostname)
         cfg = dict(validator_rpc_urls=urls, chain_id=70, genesis_hash=GENESIS)
         self.relay = Relay(cfg, small_body_limit=MAX_BODY)
-        server = self.server = Server(('127.0.0.1', 0), Handler, self.relay)
+        server = self.server = Server(('127.0.0.1', 0), Handler, self.relay, proof_vault_file=proof_vault_file)
         self.stack.callback(self.relay.close)
         self.stack.callback(server.pool.shutdown)
         self.url = self.serve(server)
 
-    def guard(self, node):
+    def guard(self, node, *, proof_vault_file=None):
         """One validator's execution guard (gateway.py with TN_LOCAL_EXECUTION_ALIAS): ExecutionHandler over that validator's client alone."""
         relay = Relay(dict(validator_rpc_urls=[self.serve(ThreadingHTTPServer(('127.0.0.1', 0), node.handler()))], chain_id=70, genesis_hash=GENESIS),
                       small_body_limit=MAX_BODY)
-        server = Server(('127.0.0.1', 0), ExecutionHandler, relay)
+        server = Server(('127.0.0.1', 0), ExecutionHandler, relay, proof_vault_file=proof_vault_file)
         guard_limits(server)
         self.stack.callback(relay.close)
         self.stack.callback(server.pool.shutdown)
@@ -205,6 +205,67 @@ class PublicRelayTest(unittest.TestCase):
 
     def assert_result(self, method, params, result):
         self.assertEqual(self.rpc(method, params), (200, dict(jsonrpc='2.0', id='caller', result=result)))
+
+    def test_vault_proof_requires_exact_request_and_matching_generation_pins_at_both_listeners(self):
+        path = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / VAULT_PROOF_CONFIG
+        vault = '0x' + 'aB' * 20
+        other_vault = '0x' + 'cd' * 20
+        proof = {'address': vault.lower(), 'accountProof': [], 'storageProof': []}
+        node = Node(answers={'eth_getProof': {'result': proof}})
+        guard = self.guard(node, proof_vault_file=path)
+        self.gateway(guard, proof_vault_file=path)
+        edge = self.url
+        slots = [f'0x{n:064x}' for n in range(3)]
+        block = {'blockHash': BLOCK, 'requireCanonical': True}
+        request = [vault, slots, block]
+        pins = {'chainId': 70, 'genesisHash': GENESIS, 'vaults': [vault.lower()]}
+        for url in (edge, guard):
+            self.url = url
+            self.assertEqual(self.rpc('eth_getProof', request)[0], 400)
+        self.assertEqual(node.calls, [], 'no upstream calls without a pin file')
+
+        path.write_text(json.dumps({**pins, 'genesisHash': BLOCK}))
+        for url in (edge, guard):
+            self.url = url
+            self.assertEqual(self.rpc('eth_getProof', request)[0], 400)
+        self.assertEqual(node.calls, [], 'another generation cannot authorize a proof')
+
+        # Both running listeners pick up the generation's newly published pins.
+        path.write_text(json.dumps(pins))
+        for url in (edge, guard):
+            self.url = url
+            self.assert_result('eth_getProof', request, proof)
+            self.assertEqual(node.calls[-1], ('eth_getProof', request))
+            calls = len(node.calls)
+            for params in (
+                [other_vault, slots, block],
+                [vault, slots[:-1], block],
+                [vault, [*slots, slots[-1]], block],
+                [vault, slots[::-1], block],
+                [vault, ['0x0', *slots[1:]], block],
+                [vault, [slots[0], slots[1], f'0x{3:064x}'], block],
+                [vault, slots, {'blockNumber': '0x7', 'requireCanonical': True}],
+                [vault, slots, {'blockHash': BLOCK}],
+                [vault, slots, {**block, 'requireCanonical': False}],
+                [vault, slots, {**block, 'requireCanonical': 1}],
+                [vault, slots, {**block, 'extra': False}],
+                [vault, slots, {**block, 'blockHash': '0x1'}],
+                request[:-1],
+                [*request, None],
+            ):
+                with self.subTest(listener=url, params=params):
+                    self.assertEqual(self.rpc('eth_getProof', params)[0], 400)
+            self.assertEqual(len(node.calls), calls, 'invalid proofs never reach the execution client')
+
+        # The operator can pin more than one vault. An empty set revokes all proof reads.
+        path.write_text(json.dumps({**pins, 'vaults': [vault, other_vault]}))
+        self.url = edge
+        self.assert_result('eth_getProof', [other_vault, slots, block], proof)
+        for invalid in ({**pins, 'vaults': []}, {**pins, 'vaults': [vault, 'latest']}, {**pins, 'chainId': 71}):
+            path.write_text(json.dumps(invalid))
+            for url in (edge, guard):
+                self.url = url
+                self.assertEqual(self.rpc('eth_getProof', request)[0], 400)
 
     def test_wallet_graph_accepts_nine_concurrent_reads(self):
         release = threading.Event()

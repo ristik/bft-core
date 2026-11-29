@@ -28,10 +28,28 @@ func (s *Store) InstallSameEpochReplayedTip(ctx context.Context, c Context, limi
 	resultUC *types.UnicityCertificate, resultTR *certification.TechnicalRecord,
 	tipUC *types.UnicityCertificate, tipTR *certification.TechnicalRecord, anchor RestoreAnchor,
 	checkpoint RestoreCheckpoint, firstUC *types.UnicityCertificate, firstTR *certification.TechnicalRecord) error {
-	if checkpoint.Pin == ([32]byte{}) || checkpoint.Target != anchor.Hash || checkpoint.VerifiedHeight != anchor.Height || !checkpoint.Finalizing || firstUC == nil || firstTR == nil {
+	if checkpoint.CrossEpoch() || !checkpoint.names(anchor) || firstUC == nil || firstTR == nil {
 		return ErrConflict
 	}
 	return s.installReplayedTip(ctx, c, limits, candidate, resultUC, resultTR, tipUC, tipTR, anchor, checkpoint, firstUC, firstTR)
+}
+
+// InstallCrossEpochReplayedTip binds completion of this exact restore request
+// to the new recovery anchor, using the historical tip installation path.
+func (s *Store) InstallCrossEpochReplayedTip(ctx context.Context, c Context, limits JournalLimits, candidate JournalCandidate,
+	resultUC *types.UnicityCertificate, resultTR *certification.TechnicalRecord,
+	tipUC *types.UnicityCertificate, tipTR *certification.TechnicalRecord, anchor RestoreAnchor, checkpoint RestoreCheckpoint) error {
+	if !checkpoint.CrossEpoch() || !checkpoint.names(anchor) || tipUC == nil || tipUC.GetRootEpoch() <= c.Observation.RootEpoch {
+		return ErrConflict
+	}
+	uc, tr, err := pairBytes(tipUC, tipTR)
+	if err != nil {
+		return err
+	}
+	if string(uc) != checkpoint.UC || string(tr) != checkpoint.TR {
+		return ErrConflict
+	}
+	return s.installReplayedTip(ctx, c, limits, candidate, resultUC, resultTR, tipUC, tipTR, anchor, checkpoint, nil, nil)
 }
 
 func (s *Store) installReplayedTip(ctx context.Context, c Context, limits JournalLimits, candidate JournalCandidate,
@@ -55,14 +73,12 @@ func (s *Store) installReplayedTip(ctx context.Context, c Context, limits Journa
 		resultUC.GetRoundNumber() > tipUC.GetRoundNumber() {
 		return ErrConflict
 	}
-	for _, pair := range []struct {
-		uc *types.UnicityCertificate
-		tr *certification.TechnicalRecord
-	}{
-		{candidate.AuthorizingUC, candidate.AuthorizingTR}, {resultUC, resultTR}} {
-		if _, err := rootinput.AuthenticateHistoricalObservationV2(ctx, c.Observation, pair.uc, pair.tr); err != nil {
-			return err
-		}
+	if _, err := rootinput.AuthenticateHistoricalObservationV2(ctx, c.Observation, candidate.AuthorizingUC, candidate.AuthorizingTR); err != nil {
+		return err
+	}
+	result, err := rootinput.AuthenticateHistoricalObservationV2(ctx, c.Observation, resultUC, resultTR)
+	if err != nil {
+		return err
 	}
 	tip, err := rootinput.AuthenticateObservationV2(ctx, c.Observation, tipUC, tipTR)
 	if err != nil {
@@ -101,6 +117,7 @@ func (s *Store) installReplayedTip(ctx context.Context, c Context, limits Journa
 		u, tr []byte
 	}
 	pairs := []observationPair{{resultUC, ru, rt}, {tipUC, tipPair.UC, tipPair.TR}}
+	archivePair := pairWire{UC: ru, TR: rt}
 	cw := state.i.control
 	cw.Revision, cw.First, cw.Observed = 1, &tipPair, &tipPair
 	if firstUC != nil {
@@ -112,27 +129,29 @@ func (s *Store) installReplayedTip(ctx context.Context, c Context, limits Journa
 		if err != nil {
 			return err
 		}
-		result, err := rootinput.AuthenticateObservationV2(ctx, c.Observation, resultUC, resultTR)
-		if err != nil {
-			return err
-		}
 		if first.Class() != evmroot.OriginBootstrapV2 || result.Class() == evmroot.OriginBootstrapV2 {
 			return ErrConflict
 		}
 		if rel, err := compareObservations(first, result); err != nil || rel != relationAdvance {
 			return fmt.Errorf("%w: bootstrap to restored result: %v", ErrConflict, err)
 		}
+		cw.First = &archivePair
+	}
+	samePosition := resultUC.GetRootEpoch() == tipUC.GetRootEpoch() &&
+		resultUC.GetRootRoundNumber() == tipUC.GetRootRoundNumber() && resultUC.GetRoundNumber() == tipUC.GetRoundNumber()
+	if firstUC != nil || checkpoint.CrossEpoch() && samePosition {
 		rel, err := compareObservations(result, tip)
 		if err != nil || rel == relationStale {
 			return fmt.Errorf("%w: restored result to tip: %v", ErrConflict, err)
 		}
-		cw.First = &pairWire{UC: ru, TR: rt}
 		if rel == relationDuplicate {
 			// Keep the archived pair for the candidate and its observation
 			// and progress. The checkpoint still binds the exact operator pin.
 			pairs = pairs[:1]
-			cw.Observed = cw.First
+			cw.First, cw.Observed = &archivePair, &archivePair
 		}
+	}
+	if firstUC != nil {
 		fu, ft, err := pairBytes(firstUC, firstTR)
 		if err != nil {
 			return err

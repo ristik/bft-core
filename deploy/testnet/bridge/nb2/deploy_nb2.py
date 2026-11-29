@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent))
 from deploy_bridge import image, record_image, tools   # noqa: E402  (the bridge tools image by its recorded ID, #1092)
 import release_nb2   # noqa: E402
+from gateway import VAULT_PROOF_CONFIG   # noqa: E402
 
 ETH = 'http://ureth1:8545'
 CONTRACTS = '/opt/bridge/contracts'
@@ -124,6 +125,17 @@ def write_json(path, doc):
     path.write_text(json.dumps(doc, indent=2) + '\n')
 
 
+def pin_proof_vault(gen, release):
+    # The edge and each execution guard already mount the generation's network directory read-only.
+    path = gen / 'network' / VAULT_PROOF_CONFIG
+    temp = path.with_suffix('.tmp')
+    package = release['package']
+    write_json(temp, {'chainId': package['chainId'], 'genesisHash': package['genesisHash'],
+                      'vaults': [release['deployment']['contracts']['vault']['address']]})
+    temp.chmod(0o644)
+    temp.replace(path)
+
+
 def descriptors(gen, manifest, bridge, work):
     """Bind the reviewed rules and the actual immutable node artifacts into P."""
     corpus = REPO / 'testvectors/nb2-continuation-v1.1-supplement/descriptors'
@@ -136,8 +148,12 @@ def descriptors(gen, manifest, bridge, work):
         if name in tip_descriptors:
             data = (HERE / f'{name}-tip.json').read_bytes()
         elif name == 'build-index':
+            # The exact semantic-profile bytes identify the wallet's wire profile.
+            # Bind the current source digests separately in the release's build index.
+            profile_sources = json.loads((HERE / 'semantic-profile-sources-tip.json').read_bytes())
             data = (json.dumps({'sources': native['sources'], 'binarySha256': native['binary_sha256'],
-                                'nodeImages': native['images'], 'bridgeImage': bridge}, sort_keys=True) + '\n').encode()
+                                'nodeImages': native['images'], 'bridgeImage': bridge,
+                                'semanticProfileSources': profile_sources}, sort_keys=True) + '\n').encode()
         else:
             data = (corpus / f'{name}.json').read_bytes()
             if name in ('rsmt-member-v1', 'execution'):
@@ -330,6 +346,7 @@ def run_deployment(gen, evidence_bin, qmax, output):
     path = output / 'public/nb2-release.json'
     temp = path.with_suffix('.tmp')
     write_json(temp, doc)
+    pin_proof_vault(gen, doc)
     temp.replace(path)
     if os.getuid() == 0:
         subprocess.run(['chown', '-R', '10001:10001', str(gen / 'bridge')], check=True)
