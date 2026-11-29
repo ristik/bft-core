@@ -31,8 +31,8 @@ import (
 //
 // Member rules (5.3.3): readiness is signed only for an assembly the service verified in full (signature of the view's assembler, the
 // candidate's semantics and every possession proof, the derived body) in the committed current view; (intent, view, candidate digest) is
-// persisted durably before the readiness is released, and at most one assembly is signed per view; a restarted member resumes at the
-// committed view (the service's) and never re-signs a persisted view: it re-sends what it persisted. Nothing here advances a view.
+// persisted durably before readiness is released. Both bindings of a recovering member sign the same assembly, once per binding.
+// A restarted member resumes at the service's committed view and re-sends the signatures it persisted. Nothing here advances a view.
 //
 // The member file (vr-member.json in the node's home) is a safety store like the root's safety store and the key store: it must be
 // preserved across restarts, upgrades and backups. A node that loses it can sign a second assembly in a view it already signed, which is
@@ -96,8 +96,10 @@ type memberFile struct {
 	Intents []memberIntent `json:"intents"`
 }
 
-// memberFileVersion is the persisted format's version.
-const memberFileVersion = 1
+const (
+	memberFileVersionSingleBinding = 1
+	memberFileVersion              = 2
+)
 
 type memberIntent struct {
 	Intent  string       `json:"intent"`
@@ -108,9 +110,10 @@ type memberIntent struct {
 }
 
 type memberView struct {
-	View            uint64 `json:"view"`
-	CandidateDigest string `json:"candidateDigest"`
-	Readiness       string `json:"readiness,omitempty"`
+	View             uint64 `json:"view"`
+	CandidateDigest  string `json:"candidateDigest"`
+	Readiness        string `json:"readiness,omitempty"`
+	SupportReadiness string `json:"supportReadiness,omitempty"`
 }
 
 // Member is the node-side protocol participant over a Service.
@@ -118,14 +121,15 @@ type Member struct {
 	cfg MemberConfig
 	svc *Service
 
-	mu       sync.Mutex
-	file     memberFile
-	lastPoP  time.Time
-	lastRd   time.Time
-	staged   [32]byte
-	noEVMKey bool
-	warned   map[uint64]bool
-	upgrade  map[vrschema.Word]bool
+	mu            sync.Mutex
+	file          memberFile
+	lastPoP       time.Time
+	lastRd        time.Time
+	lastSupportRd time.Time
+	staged        [32]byte
+	noEVMKey      bool
+	warned        map[uint64]bool
+	upgrade       map[vrschema.Word]bool
 }
 
 // NewMember loads the persisted state (a missing file is an empty state; a corrupt one is an error: a member must not forget a signed view).
@@ -165,8 +169,8 @@ func NewMember(svc *Service, cfg MemberConfig) (*Member, error) {
 // decodes and names its intent. (What needs the committed context, a proof's validity against the intent, is checked when the intent is
 // current: an invalid proof is derived again then, never a readiness.)
 func (m *Member) validateFile() error {
-	if m.file.Version != memberFileVersion {
-		return fmt.Errorf("member file version %d, want %d", m.file.Version, memberFileVersion)
+	if m.file.Version != memberFileVersionSingleBinding && m.file.Version != memberFileVersion {
+		return fmt.Errorf("member file version %d, want %d or %d", m.file.Version, memberFileVersionSingleBinding, memberFileVersion)
 	}
 	ver, err := m.cfg.RootSigner.Verifier()
 	if err != nil {
@@ -209,32 +213,47 @@ func (m *Member) validateFile() error {
 			if err != nil || len(cd) != 32 {
 				return fmt.Errorf("intent %x view %d: the candidate digest is not 32 bytes of hex", d[:8], v.View)
 			}
-			raw, err := hex.DecodeString(v.Readiness)
-			if err != nil || len(raw) == 0 {
-				return fmt.Errorf("intent %x view %d: the saved readiness is not hex", d[:8], v.View)
-			}
-			r, err := vrschema.DecodeReadiness(raw)
-			if err != nil {
-				return fmt.Errorf("intent %x view %d: the saved readiness does not decode: %w", d[:8], v.View, err)
-			}
-			if !bytes.Equal(r.IntentDigest, d) || r.Slot != v.View || !bytes.Equal(r.CandidateDigest, cd) {
-				return fmt.Errorf("intent %x view %d: the saved readiness is of another intent, view or candidate than its record", d[:8], v.View)
-			}
-			if rs, err := vrschema.RuleSupportDigest(r.Commitments); err != nil || !bytes.Equal(rs[:], r.RuleSupportDigest) {
-				return fmt.Errorf("intent %x view %d: the saved readiness' rule-support digest is not its commitments'", d[:8], v.View)
-			}
-			receipt, err := vrschema.ReadinessReceipt(r.Receipt, m.cfg.Self)
-			if err != nil || len(receipt.Signature) == 0 {
-				return fmt.Errorf("intent %x view %d: the saved readiness is not this node's receipt: %v", d[:8], v.View, err)
-			}
-			env, err := r.EnvelopeBytes()
-			if err != nil {
+			if err := m.validateSavedReadiness(v.Readiness, d, cd, v.View, key); err != nil {
 				return fmt.Errorf("intent %x view %d: %w", d[:8], v.View, err)
 			}
-			if err := vrschema.Verify(key, r.EnvelopeSig, env); err != nil {
-				return fmt.Errorf("intent %x view %d: the saved readiness is not signed by this node's root key: %w", d[:8], v.View, err)
+			if v.SupportReadiness != "" {
+				if m.file.Version == memberFileVersionSingleBinding {
+					return fmt.Errorf("intent %x view %d: separate support readiness requires member file version %d", d[:8], v.View, memberFileVersion)
+				}
+				if err := m.validateSavedReadiness(v.SupportReadiness, d, cd, v.View, key); err != nil {
+					return fmt.Errorf("intent %x view %d support readiness: %w", d[:8], v.View, err)
+				}
 			}
 		}
+	}
+	return nil
+}
+
+func (m *Member) validateSavedReadiness(encoded string, intent, candidate []byte, view uint64, key []byte) error {
+	raw, err := hex.DecodeString(encoded)
+	if err != nil || len(raw) == 0 {
+		return errors.New("the saved readiness is not hex")
+	}
+	r, err := vrschema.DecodeReadiness(raw)
+	if err != nil {
+		return fmt.Errorf("the saved readiness does not decode: %w", err)
+	}
+	if !bytes.Equal(r.IntentDigest, intent) || r.Slot != view || !bytes.Equal(r.CandidateDigest, candidate) {
+		return errors.New("the saved readiness is of another intent, view or candidate than its record")
+	}
+	if rs, err := vrschema.RuleSupportDigest(r.Commitments); err != nil || !bytes.Equal(rs[:], r.RuleSupportDigest) {
+		return errors.New("the saved readiness' rule-support digest is not its commitments'")
+	}
+	receipt, err := vrschema.ReadinessReceipt(r.Receipt, m.cfg.Self)
+	if err != nil || len(receipt.Signature) == 0 {
+		return fmt.Errorf("the saved readiness is not this node's receipt: %v", err)
+	}
+	env, err := r.EnvelopeBytes()
+	if err != nil {
+		return err
+	}
+	if err := vrschema.Verify(key, r.EnvelopeSig, env); err != nil {
+		return fmt.Errorf("the saved readiness is not signed by this node's root key: %w", err)
 	}
 	return nil
 }
@@ -250,7 +269,9 @@ func (m *Member) persist() error {
 	if m.cfg.Path == "" {
 		return nil
 	}
-	m.file.Version = memberFileVersion
+	if m.file.Version == 0 {
+		m.file.Version = memberFileVersionSingleBinding
+	}
 	raw, err := json.Marshal(m.file)
 	if err != nil {
 		return err
@@ -297,21 +318,21 @@ func (mi *memberIntent) view(v uint64) *memberView {
 // memberState is what a successor member reads of its service: the derived intent, whether this node is one of its successors, what the
 // service holds of its messages, and the committed current view's verified assembly.
 type memberState struct {
-	intent    vrhandoff.Intent
-	digest    [32]byte
-	rootEpoch uint64
-	self      evmassign.Identity
-	successor bool
-	kOnly     bool // a K member that is no successor: it sends readiness for rule support only
-	popHeld   bool
-	view      uint64
-	prepared  bool
-	complete  bool
-	assembly  *vrhandoff.Assembly
-	body      q3format.BodyV3
-	candidate [32]byte
-	trustBase []byte
-	readyHeld bool
+	intent      vrhandoff.Intent
+	digest      [32]byte
+	rootEpoch   uint64
+	self        evmassign.Identity
+	successor   bool
+	supportOnly bool
+	incumbent   *evmassign.Identity // separate support binding for a root that is also a successor
+	popHeld     bool
+	view        uint64
+	prepared    bool
+	complete    bool
+	assembly    *vrhandoff.Assembly
+	body        q3format.BodyV3
+	candidate   [32]byte
+	trustBase   []byte
 	// the assembly and body of the retained certificate once a Prepare is committed (the staging of a node that learns of it only then)
 	prepAssembly *vrhandoff.Assembly
 	prepBody     q3format.BodyV3
@@ -332,28 +353,24 @@ func (s *Service) memberState(self string) (memberState, bool) {
 	ms := memberState{intent: st.d.Intent, digest: st.digest, rootEpoch: st.d.RootEpoch, view: st.view, prepared: st.prepared, complete: st.iret != nil,
 		trustBase: st.trustBase, schedule: s.sch, table: s.tab, successors: st.successors, tok: s.tokenLocked()}
 	ms.self, ms.successor = st.byRoot[self]
-	if !ms.successor {
-		if m, ok := st.kOnly[self]; ok {
-			ms.self, ms.kOnly = m, true
-			if vs := st.views[st.view]; vs != nil && vs.assembly != nil {
-				a := *vs.assembly
-				ms.assembly, ms.body, ms.candidate = &a, vs.body, vs.candidate
-				_, ms.readyHeld = vs.kready[self]
-			}
+	if k, ok := st.supportByRoot[self]; ok {
+		if ms.successor {
+			ms.incumbent = &k
+		} else {
+			ms.self, ms.supportOnly = k, true
 		}
+	}
+	if !ms.successor && !ms.supportOnly {
 		return ms, true
 	}
 	_, ms.popHeld = st.pops[ms.self.EVMNodeID]
-	if st.prepared && st.iret != nil {
+	if ms.successor && st.prepared && st.iret != nil {
 		a := st.iret.Certificate.Assembly
 		ms.prepAssembly, ms.prepBody = &a, st.iret.Body
 	}
-	if vs := st.views[st.view]; vs != nil {
-		if vs.assembly != nil {
-			a := *vs.assembly
-			ms.assembly, ms.body, ms.candidate = &a, vs.body, vs.candidate
-		}
-		_, ms.readyHeld = vs.readiness[self]
+	if vs := st.views[st.view]; vs != nil && vs.assembly != nil {
+		a := *vs.assembly
+		ms.assembly, ms.body, ms.candidate = &a, vs.body, vs.candidate
 	}
 	return ms, true
 }
@@ -415,7 +432,7 @@ func sendable(o Outcome) bool { return o == Retained || o == Duplicate }
 // every retained message and on a timer. It returns the first error of its steps (logged by the caller; a later Step retries).
 func (m *Member) Step() error {
 	st, ok := m.svc.memberState(m.cfg.Self)
-	if !ok || !(st.successor || st.kOnly) {
+	if !ok || !(st.successor || st.supportOnly) {
 		return nil
 	}
 	m.mu.Lock()
@@ -438,8 +455,14 @@ func (m *Member) Step() error {
 		}
 	}
 	if st.assembly != nil && (m.cfg.Hold == nil || !m.cfg.Hold()) {
-		if err := m.stepReadiness(st); err != nil {
+		if err := m.stepReadiness(st, false, &m.lastRd); err != nil {
 			errs = append(errs, err)
+		}
+		if st.incumbent != nil {
+			st.self, st.successor, st.supportOnly = *st.incumbent, false, true
+			if err := m.stepReadiness(st, true, &m.lastSupportRd); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -552,27 +575,21 @@ func (m *Member) commitments(st memberState) (cs []vrhandoff.SupportCommitment, 
 }
 
 // stepReadiness: stage 4, over the verified assembly of the committed current view.
-func (m *Member) stepReadiness(st memberState) error {
+func (m *Member) stepReadiness(st memberState, separate bool, lastSent *time.Time) error {
 	mi := m.intent(st.digest, st.rootEpoch, st.intent.Attempt)
 	if mi == nil {
 		return fmt.Errorf("%w: the member file holds the bound of intents that may still revive: nothing new is recorded or signed", ErrMember)
 	}
 	cd := sha256.Sum256(st.assembly.Candidate)
-	if pv := mi.view(st.view); pv != nil {
-		// a persisted view is never signed again; its readiness is re-sent and re-offered
-		var r vrhandoff.Readiness
-		raw, err := hex.DecodeString(pv.Readiness)
-		if err == nil && pv.Readiness != "" {
-			r, err = vrschema.DecodeReadiness(raw)
-		} else if err == nil {
-			err = errors.New("empty")
-		}
-		if err != nil {
-			return fmt.Errorf("%w: persisted readiness of view %d: %w", ErrMember, st.view, err)
-		}
+	pv := mi.view(st.view)
+	if separate && (pv == nil || pv.Readiness == "") {
+		return nil // The successor signs first, fixing the assembly for both bindings.
+	}
+	var saved string
+	if pv != nil {
 		if pv.CandidateDigest != hex.EncodeToString(cd[:]) {
-			// another assembly of a view this member already signed: not signed (at most one per view), and not staged; the readiness it
-			// signed is still sent to the peers that hold that assembly. This is the evidence of an equivocating assembler, or of a revived state.
+			// Both bindings stay with the assembly this member already signed. A different assembly here indicates an equivocating
+			// assembler or a revived state.
 			if !m.warned[st.view] {
 				if m.warned == nil {
 					m.warned = map[uint64]bool{}
@@ -583,7 +600,24 @@ func (m *Member) stepReadiness(st memberState) error {
 			}
 			return nil // nothing is admitted or sent for it: a readiness is sent only over the assembly this node's service holds
 		}
-		if err := m.release(st, r); err != nil {
+		saved = pv.Readiness
+		if separate {
+			saved = pv.SupportReadiness
+		} else if saved == "" {
+			return fmt.Errorf("%w: empty persisted readiness of view %d", ErrMember, st.view)
+		}
+	}
+	if saved != "" {
+		// An existing signature for this binding is re-offered byte for byte.
+		raw, err := hex.DecodeString(saved)
+		if err != nil {
+			return fmt.Errorf("%w: persisted readiness of view %d: %w", ErrMember, st.view, err)
+		}
+		r, err := vrschema.DecodeReadiness(raw)
+		if err != nil {
+			return fmt.Errorf("%w: persisted readiness of view %d: %w", ErrMember, st.view, err)
+		}
+		if err := m.release(st, r, lastSent); err != nil {
 			return err
 		}
 		if st.successor && m.svc.tokenValid(st.tok) {
@@ -612,10 +646,10 @@ func (m *Member) stepReadiness(st memberState) error {
 			}
 			return nil
 		}
-		// a K member that is no successor sends what it supports: nothing else is asked of it
+		// An incumbent support binding sends what it supports.
 	}
-	if st.kOnly && len(cs) == 0 {
-		return nil // a K member that is no successor has nothing else to send: no rule needs its support
+	if st.supportOnly && len(cs) == 0 {
+		return nil // no rule needs this binding's support
 	}
 	// The decision, the signature and the durable record are one step, serialized with the committed-state transition: the service's lock is
 	// held from the state check to the end of the write, so no committed update (a view advancing, an intent dying, a Prepare, a support
@@ -644,6 +678,17 @@ func (m *Member) stepReadiness(st memberState) error {
 		if err != nil {
 			return err
 		}
+		if separate {
+			oldVersion := m.file.Version
+			// Older binaries must not open and silently truncate the second signature.
+			m.file.Version = memberFileVersion
+			pv.SupportReadiness = hex.EncodeToString(enc)
+			if err := m.persist(); err != nil {
+				pv.SupportReadiness, m.file.Version = "", oldVersion
+				return fmt.Errorf("%w: persisting incumbent support for the signed view: %w", ErrMember, err)
+			}
+			return nil
+		}
 		mi.Views = append(mi.Views, memberView{View: st.view, CandidateDigest: hex.EncodeToString(cd[:]), Readiness: hex.EncodeToString(enc)})
 		if err := m.persist(); err != nil { // (intent, view, candidate digest) is durable before the readiness is released
 			mi.Views = mi.Views[:len(mi.Views)-1]
@@ -658,8 +703,8 @@ func (m *Member) stepReadiness(st memberState) error {
 		return err
 	}
 	m.log().Info("VR handoff member: readiness", "intent", fmt.Sprintf("%x", st.digest[:8]), "view", st.view, "commitments", len(cs), monitoring.Event(monitoring.EvVRMemberReady))
-	m.lastRd = time.Time{}
-	if err := m.release(st, r); err != nil {
+	*lastSent = time.Time{}
+	if err := m.release(st, r, lastSent); err != nil {
 		return err
 	}
 	if st.successor && m.svc.tokenValid(st.tok) {
@@ -716,12 +761,12 @@ func (s *Service) ExchangeOpen() bool {
 	return !ready
 }
 
-// exchangePending is whether the readiness exchange is still open for this member. A K member that is no successor re-sends its support until
+// exchangePending is whether the readiness exchange is still open for this binding. An incumbent re-sends its separate support until
 // a Prepare is committed or the intent changes: it cannot know whether the other roots hold it (its own plan becoming ready says nothing of
 // theirs), and a Prepare ends every step. A successor stops once its own certificate is complete and its plan holds the K support (the stage
 // pull recovers what others miss).
 func (m *Member) exchangePending(st memberState) bool {
-	if st.kOnly || !st.complete {
+	if st.supportOnly || !st.complete {
 		return true
 	}
 	_, ready := m.svc.Plan()
@@ -749,7 +794,7 @@ func (m *Member) verifyOwn(st memberState, r vrhandoff.Readiness) error {
 // (altered bytes, a support basis that changed since it was signed) is never admitted or sent. It is re-sent until the exchange is settled:
 // the successors' certificate is complete AND the Prepare plan holds the K support it waits for (a K member's support can come after the
 // certificate), or a Prepare is committed.
-func (m *Member) release(st memberState, r vrhandoff.Readiness) error {
+func (m *Member) release(st memberState, r vrhandoff.Readiness, lastSent *time.Time) error {
 	if err := m.verifyOwn(st, r); err != nil {
 		m.log().Warn("VR handoff member: a readiness this node signed does not verify under the current committed state; it is not released",
 			"intent", fmt.Sprintf("%x", st.digest[:8]), "view", st.view, "error", err)
@@ -763,8 +808,8 @@ func (m *Member) release(st memberState, r vrhandoff.Readiness) error {
 	if !sendable(o) {
 		return fmt.Errorf("%w: this node's own readiness is not admitted (%s): %v", ErrMember, o, err)
 	}
-	if m.exchangePending(st) && m.cfg.Now().Sub(m.lastRd) >= ResendEvery {
-		m.lastRd = m.cfg.Now()
+	if m.exchangePending(st) && m.cfg.Now().Sub(*lastSent) >= ResendEvery {
+		*lastSent = m.cfg.Now()
 		m.log().Debug("VR handoff member: readiness sent", "intent", fmt.Sprintf("%x", st.digest[:8]), "view", st.view)
 		m.send(Message{Readiness: &r})
 	}
