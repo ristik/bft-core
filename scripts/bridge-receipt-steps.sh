@@ -21,6 +21,10 @@ brs_paid=0x606160394df2742a67735645b7e783304d61d2dbc5b550e8c6acfaf27b6291d7     
 brs_call() { curl -s -m 10 -X POST -H 'Content-Type: application/json' --data "$2" "$1"; }
 brs_number() { brs_call "http://127.0.0.1:$1" '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}' | python3 -c 'import json,sys;print(int(json.load(sys.stdin)["result"],16))'; }
 
+brs_receipt_absent() { # <hash>: eth_getTransactionReceipt answers null (cast receipt would wait for it)
+  brs_call "$brs_rpc" "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_getTransactionReceipt\",\"params\":[\"$1\"]}" |
+    python3 -c 'import json,sys;sys.exit(0 if json.load(sys.stdin)["result"] is None else 1)'
+}
 brs_at_least() { [ "$(brs_number "$1")" -ge "$2" ]; }
 brs_holds() { # <eth port> <number> <hash>
   brs_call "http://127.0.0.1:$1" "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_getBlockByNumber\",\"params\":[\"$2\",false]}" |
@@ -98,7 +102,7 @@ PY
     "$emitter" "$big") || { brs_log "FAIL: the oversized submission"; return 1; }
   echo "$hash" >"$BRIDGE_EVIDENCE/oversized-tx.txt"
   brs_wait 120 "the chain advanced 8 blocks past the oversized submission" brs_at_least "$rethEthBase" $((h0 + 8)) || return 1
-  [ "$(cast receipt --rpc-url "$brs_rpc" "$hash" --json 2>/dev/null | head -c 1)" != "{" ] || { brs_log "FAIL: the oversized transaction was mined"; return 1; }
+  brs_receipt_absent "$hash" || { brs_log "FAIL: the oversized transaction was mined"; return 1; }
   [ "$(cast nonce --rpc-url "$brs_rpc" "$sender")" = "$nonce0" ] || { brs_log "FAIL: the sender's nonce moved"; return 1; }
   [ "$(cast nonce --rpc-url "$brs_rpc" --block pending "$sender")" -ge "$nonce0" ] || true
   brs_log "PASS: the oversized emission $hash was excluded through blocks $h0..$((h0 + 8)): no receipt, nonce $nonce0 unchanged"
@@ -130,15 +134,16 @@ PY
   for i in $(seq 1 "$validators"); do
     brs_wait 120 "ureth $i holds block $num as $block" brs_holds $((rethEthBase + i - 1)) "$num" "$block" || return 1
   done
-  [ "$(cast receipt --rpc-url "$brs_rpc" "$(cat "$BRIDGE_EVIDENCE/oversized-tx.txt")" --json 2>/dev/null | head -c 1)" != "{" ] || { brs_log "FAIL: the replaced oversized transaction appeared"; return 1; }
+  brs_receipt_absent "$(cat "$BRIDGE_EVIDENCE/oversized-tx.txt")" || { brs_log "FAIL: the replaced oversized transaction appeared"; return 1; }
 
   # 5. the unpinned copy is not covered
   cast send --rpc-url "$brs_rpc" --private-key "$brs_sender_key" --gas-limit 500000 --json "$lookalike" "$big" >"$BRIDGE_EVIDENCE/lookalike-receipt.json" \
     || { brs_log "FAIL: the unpinned emission"; return 1; }
   python3 -c 'import json,sys;r=json.load(open(sys.argv[1]));assert int(r["status"],16)==1' "$BRIDGE_EVIDENCE/lookalike-receipt.json" || { brs_log "FAIL: the unpinned emission did not succeed"; return 1; }
   brs_log "PASS: the same 6,000-byte Paid emission from the unpinned copy $lookalike was mined"
+  # the builder's refusals of the oversized candidate, from the execution clients' logs (no metrics endpoint in this lane)
   for i in $(seq 1 "$validators"); do
-    curl -s "http://127.0.0.1:$((rethMetricsBase + i - 1))/" 2>/dev/null | grep -E "unicity_bridge_receipt|unicity_builder_receipt_limit|unicity_builder_skipped_work" >>"$BRIDGE_EVIDENCE/metrics-ureth$i.txt" || true
+    grep -c "bridge receipt limit exceeded" "test-nodes/reth$i/reth.log" >"$BRIDGE_EVIDENCE/ureth$i-refusal-lines.txt" 2>/dev/null || true
   done
   date -u +%FT%TZ >"$BRIDGE_EVIDENCE/end.utc"
 }
