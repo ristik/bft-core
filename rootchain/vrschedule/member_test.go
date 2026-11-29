@@ -1243,3 +1243,67 @@ func TestInPlaceEVMRecoverySendsIncumbentSupportInEachView(t *testing.T) {
 		}
 	}
 }
+
+func TestWeightedIncumbentSupportAfterPayeeChange(t *testing.T) {
+	w := newWorld(t)
+	w.K[0].Weight, w.K[0].RawWeight = 2, 2
+	w.RC.Installed.Validators[0].Stake = 2
+	digest, err := evmassign.IdentitiesDigest(w.K)
+	require.NoError(t, err)
+	w.RC.Lifecycle.IncumbentAssignment, err = evmassign.AssignmentHash(w.RC.Installed, digest)
+	require.NoError(t, err)
+
+	// Continuity ignores the payee, while rule support binds to it.
+	w.J = slices.Clone(w.K)
+	w.J[0].OperatorPayee = bytes.Repeat([]byte{0x8b}, 20)
+	incumbent := w.K[0]
+	require.NotEqual(t, incumbent.BindingRef(), w.J[0].BindingRef())
+	w.Out = w.Output(w.J, w.Out.Changes)
+	w.Src.OutputCommit = bytes.Clone(w.Out.State.Output.OutputCommit[:])
+	w.in, w.d = w.Intent()
+
+	s := w.swarm(t, []vrschema.Activation{incumbentSupportRule})
+	s.update(0)
+	s.run(t)
+	set, ok := s.svcs[incumbent.RootNodeID].Stage(w.d, 0)
+	require.True(t, ok)
+
+	replay := w.service("")
+	committed := w.committed(0)
+	committed.Schedule = s.sch
+	require.Empty(t, committed.Table.Entries)
+	replay.Update(committed)
+	replayExceptSupport(t, replay, set, incumbent)
+	_, _, complete, _ := replay.Current()
+	require.True(t, complete, "the successor readiness completes the certificate")
+	_, ok = replay.Plan()
+	require.False(t, ok, "the certificate alone cannot supply a Prepare plan")
+
+	index := slices.IndexFunc(set.Readiness, func(r vrhandoff.Readiness) bool {
+		return len(r.Commitments) == 1 && vradmit.BindsTo(r.Commitments[0], incumbent)
+	})
+	require.GreaterOrEqual(t, index, 0, "the weight-2 root sent readiness for its incumbent payee")
+	support := set.Readiness[index]
+	result, _, err := replay.Offer("stage peer", Message{Readiness: &support})
+	require.NoError(t, err)
+	require.Equal(t, Retained, result)
+	plan, ok := replay.Plan()
+	require.True(t, ok, "the incumbent readiness unlocks Prepare")
+	require.Contains(t, plan.RuleSupport.KReadiness, support)
+
+	var certificateKWeight uint64
+	for i, readiness := range plan.Certificate.Readiness {
+		require.Len(t, readiness.Commitments, 1)
+		commitment := readiness.Commitments[0]
+		require.True(t, vradmit.BindsTo(commitment, w.J[i]))
+		if vradmit.BindsTo(commitment, w.K[i]) {
+			certificateKWeight += w.K[i].Weight
+		}
+	}
+	require.Equal(t, uint64(3), certificateKWeight, "the successor certificate alone carries 3 of 5 exact K weight")
+	for id, svc := range s.svcs {
+		got, ok := svc.Plan()
+		require.True(t, ok, "root %s has a Prepare plan", id)
+		require.Equal(t, plan, got, "root %s produced the same plan", id)
+	}
+}
