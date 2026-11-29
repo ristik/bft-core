@@ -46,6 +46,7 @@ type wiringFixture struct {
 	subject archive.Context
 	entries []configuredprogress.JournalEntry
 	chain   *certifiedchain.Chain
+	signers map[uint64]abcrypto.Signer
 	// epoch is the installed root epoch of a multi-epoch fixture (wiringOpts.epochs); nil otherwise. It ends at the last block's epoch.
 	epoch *fixtureEpoch
 }
@@ -272,7 +273,7 @@ func newWiringFixtureOpts(t *testing.T, o wiringOpts) *wiringFixture {
 	require.NoError(t, err)
 	image, err := store.LoadJournal(context.Background(), c, limits)
 	require.NoError(t, err)
-	return &wiringFixture{store: store, path: path, context: c, limits: limits, subject: subject, entries: image.Candidates, chain: chain, epoch: epoch}
+	return &wiringFixture{store: store, path: path, context: c, limits: limits, subject: subject, entries: image.Candidates, chain: chain, signers: signers, epoch: epoch}
 }
 
 func (f *wiringFixture) record(t *testing.T, index int) (archive.Request, *archive.Record) {

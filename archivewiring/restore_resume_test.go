@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/archive"
 	"github.com/unicitynetwork/bft-core/configuredprogress"
@@ -181,6 +184,233 @@ func TestSingleEpochArchiveRestoreResumesInterruptedTip(t *testing.T) {
 	}
 }
 
+func TestCrossEpochArchiveRestoreResumes(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"replay", "lost finality response", "before anchor commit"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			chain := newWiringFixtureOpts(t, wiringOpts{
+				blocks: 5, epochs: joinerEpochs,
+				limits: configuredprogress.JournalLimits{Candidates: 16, Observations: 32, Bytes: 16 << 20},
+			})
+			f := serveRetryRestoreFixture(t, chain, 0, fastRetry(time.Second), nil, nil)
+			r := f.restore
+			require.EqualValues(t, 1, r.Context.Observation.RootEpoch)
+			require.EqualValues(t, 2, r.TipUC.GetRootEpoch())
+			r.ResumeScope = [32]byte{1}
+			intent, err := CrossEpochRestoreIntent(r.TipUC, r.TipTR, r.ResumeScope)
+			require.NoError(t, err)
+			require.NoError(t, f.journal.Close())
+
+			// The CLI creates its intent before discovering the lineage. Emulate
+			// a restart at that point, then install the fixture's epoch 2.
+			f.journalPath = filepath.Join(t.TempDir(), "later.db")
+			stored, err := configuredprogress.CreateCrossEpochRestore(ctx, f.journalPath, configuredprogress.Settings{Retain: 16}, r.Context, intent)
+			require.NoError(t, err)
+			require.NotZero(t, stored.Descriptor)
+			require.Zero(t, stored.Target)
+			wrongContext := r.Context
+			wrongContext.ExecutionConfigV2[0] ^= 1
+			require.ErrorIs(t, stored.CheckDescriptor(wrongContext), configuredprogress.ErrContext)
+			_, err = configuredprogress.CreateCrossEpochRestore(ctx, f.journalPath, configuredprogress.Settings{Retain: 16}, r.Context, intent)
+			require.ErrorIs(t, err, os.ErrExist, "fresh intent cannot replace the existing journal")
+			f.journal, err = configuredprogress.OpenConfiguredV2(f.journalPath, configuredprogress.Settings{Retain: 16})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = f.journal.Close() })
+			r.Journal = f.journal
+			require.ErrorIs(t, r.Journal.CheckArchiveRestoreComplete(), configuredprogress.ErrUnavailable)
+			require.NoError(t, r.Journal.EnableJournal(ctx, r.Context, r.JournalLimits))
+			_, err = r.Journal.AdvanceCrossEpochArchiveRestore(stored, [32]byte{1}, [32]byte{2}, [32]byte{3})
+			require.ErrorIs(t, err, configuredprogress.ErrSettings, "unresolved intent cannot advance")
+			chain.epoch.epoch.Store(1)
+			require.ErrorContains(t, r.Restore(ctx), "tip pin")
+			checkpoint, err := r.Journal.RestoreCheckpoint()
+			require.NoError(t, err)
+			require.Equal(t, stored, checkpoint)
+			chain.epoch.epoch.Store(2)
+
+			e := &interruptedRestoreExecutor{restoreExecutorFixture: f.executor, stage: stage}
+			r.Adapter = e
+			if stage == "before anchor commit" {
+				r.Journal.SetFaultHook(func(point string) error {
+					if point == "before-replayed-tip-commit" {
+						return errRestoreInterrupted
+					}
+					return nil
+				})
+			}
+			require.ErrorIs(t, r.Restore(ctx), errRestoreInterrupted)
+			checkpoint, err = r.Journal.RestoreCheckpoint()
+			require.NoError(t, err)
+			require.True(t, checkpoint.MatchesRequest(intent))
+			require.Equal(t, [32]byte(r.TipUC.InputRecord.BlockHash), checkpoint.Target)
+			require.Equal(t, e.head.Number, checkpoint.VerifiedHeight)
+			require.NotZero(t, checkpoint.VerifiedPrefix)
+			require.Equal(t, stage != "replay", checkpoint.Finalizing)
+			require.ErrorIs(t, r.Journal.CheckArchiveRestoreComplete(), configuredprogress.ErrUnavailable)
+
+			f.reopenRestoreStores(t)
+			e.stage = ""
+			verified := e.verifies
+			if stage == "replay" {
+				head := e.head
+				e.head.Hash = bytes.Repeat([]byte{1}, 32)
+				require.ErrorContains(t, r.Restore(ctx), "EL head is outside")
+				e.head = head
+				e.finalized = head
+				require.ErrorContains(t, r.Restore(ctx), "EL finality is outside")
+				e.finalized = e.genesis
+				require.Equal(t, verified, e.verifies)
+			}
+			require.NoError(t, r.Restore(ctx))
+			require.Equal(t, 5-verified, e.verifies-verified, "only the unverified suffix is replayed")
+			require.EqualValues(t, 5, e.finalized.Number)
+			require.Equal(t, []byte(r.TipUC.InputRecord.Hash), []byte(e.finalized.StateRoot))
+			require.NoError(t, r.Journal.CheckArchiveRestoreComplete())
+			require.NoError(t, r.Restore(ctx))
+			require.Equal(t, 5, e.verifies, "completed replay does not execute again")
+		})
+	}
+}
+
+func TestCrossEpochArchiveRestoreResumesInterruptedQuietTipLookup(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := serveRetryRestoreFixture(t, newWiringFixtureOpts(t, wiringOpts{
+		blocks: 5, epochs: joinerEpochs,
+		limits: configuredprogress.JournalLimits{Candidates: 16, Observations: 32, Bytes: 16 << 20},
+	}), 0, fastRetry(time.Second), nil, nil)
+	r := f.restore
+	result := r.TipUC
+	quiet := *result.InputRecord
+	quiet.RoundNumber++
+	quiet.PreviousHash, quiet.BlockHash = bytes.Clone(quiet.Hash), nil
+	epoch := result.GetRootEpoch()
+	r.TipUC, r.TipTR = signWiringEpoch(t, f.wf.chain, f.wf.signers[epoch], &quiet, quiet.RoundNumber+1, result.GetRootRoundNumber()+1, epoch)
+	require.NoError(t, f.journal.Close())
+	f.journalPath = filepath.Join(t.TempDir(), "quiet.db")
+	intent, err := CrossEpochRestoreIntent(r.TipUC, r.TipTR, r.ResumeScope)
+	require.NoError(t, err)
+	stored, err := configuredprogress.CreateCrossEpochRestore(ctx, f.journalPath, configuredprogress.Settings{Retain: 16}, r.Context, intent)
+	require.NoError(t, err)
+	f.journal, err = configuredprogress.OpenConfiguredV2(f.journalPath, configuredprogress.Settings{Retain: 16})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = f.journal.Close() })
+	r.Journal = f.journal
+	require.NoError(t, r.Journal.EnableJournal(ctx, r.Context, r.JournalLimits))
+	host := &sourceHost{EvidenceHost: r.Host, route: func(ctx context.Context, _ peer.ID, _ int64) (libp2pnetwork.Stream, error, bool) {
+		cancel()
+		return nil, ctx.Err(), true
+	}}
+	r.Host = host
+	require.ErrorIs(t, r.Restore(ctx), context.Canceled)
+	require.Positive(t, host.total(), "the quiet-tip lookup reached a replica")
+	checkpoint, err := r.Journal.RestoreCheckpoint()
+	require.NoError(t, err)
+	require.Equal(t, stored, checkpoint)
+	require.Equal(t, f.executor.genesis, f.executor.head)
+	require.Equal(t, f.executor.genesis, f.executor.finalized)
+
+	f.reopenRestoreStores(t)
+	r.Host = host.EvidenceHost
+	require.NoError(t, r.Restore(context.Background()))
+	require.NoError(t, r.Journal.Close())
+	checkpoint, anchor, err := configuredprogress.ReadArchiveRestoreState(f.journalPath)
+	require.NoError(t, err)
+	require.Equal(t, [32]byte(result.InputRecord.BlockHash), checkpoint.Target)
+	require.NotNil(t, anchor)
+	require.Equal(t, checkpoint.Target, anchor.Hash)
+	require.EqualValues(t, 5, f.executor.finalized.Number)
+}
+
+func TestCrossEpochArchiveRestoreDistinguishesMirrorVariantsAfterLocalLoss(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	chain := newWiringFixtureOpts(t, wiringOpts{
+		blocks: 5, epochs: joinerEpochs,
+		limits: configuredprogress.JournalLimits{Candidates: 16, Observations: 32, Bytes: 16 << 20},
+	})
+	f := serveRetryRestoreFixture(t, chain, 0, fastRetry(time.Second), func(replica int, f *wiringFixture, uc *types.UnicityCertificate) {
+		if replica == 1 && uc.GetRoundNumber() == 1 {
+			// Same certified input record under a different genuine root seal.
+			signers := uc.UnicitySeal.Signatures
+			uc.UnicitySeal.Signatures = nil
+			uc.UnicitySeal.RootChainRoundNumber++
+			for signer := range signers {
+				require.NoError(t, uc.UnicitySeal.Sign(signer, f.chain.Signer))
+			}
+		}
+	}, nil)
+	r := f.restore
+	host := r.Host
+	useOnly := func(id peer.ID) {
+		r.Host = &sourceHost{EvidenceHost: host, route: func(_ context.Context, peerID peer.ID, _ int64) (libp2pnetwork.Stream, error, bool) {
+			return nil, archive.ErrUnavailable, peerID != id
+		}}
+	}
+	first := archive.Request{Context: r.Subject, BlockHash: blockHashes(t, f)[1]}
+	base, err := f.stores[0].Get(first)
+	require.NoError(t, err)
+	variant, err := f.stores[1].Get(first)
+	require.NoError(t, err)
+	require.NotEqual(t, base.ResultingUC, variant.ResultingUC)
+	baseDigest, err := archive.ManifestDigest(first, base)
+	require.NoError(t, err)
+	variantDigest, err := archive.ManifestDigest(first, variant)
+	require.NoError(t, err)
+	require.NotEqual(t, baseDigest, variantDigest)
+
+	useOnly(r.Replicas[0])
+	e := &interruptedRestoreExecutor{restoreExecutorFixture: f.executor, stage: "replay"}
+	r.Adapter = e
+	require.ErrorIs(t, r.Restore(ctx), errRestoreInterrupted)
+	manifest, err := r.Journal.ArchiveRestoreManifest(first.BlockHash)
+	require.NoError(t, err)
+	require.Equal(t, baseDigest, manifest)
+	require.NoError(t, os.Rename(f.archivePath, f.archivePath+"-lost"))
+	f.reopenRestoreStores(t)
+	e.stage, e.forkchoiceCalls = "", 0
+
+	useOnly(r.Replicas[1])
+	require.ErrorContains(t, r.Restore(ctx), "checkpointed representation")
+	require.Zero(t, e.forkchoiceCalls)
+	_, err = r.Archive.Get(first)
+	require.ErrorIs(t, err, archive.ErrUnavailable, "refusal leaves the missing prefix free for an exact copy")
+
+	// The alternate mirror is independently sufficient for a clean join.
+	clean := *r
+	clean.Journal, err = configuredprogress.OpenConfiguredV2(filepath.Join(t.TempDir(), "clean.db"), configuredprogress.Settings{Retain: 16})
+	require.NoError(t, err)
+	defer clean.Journal.Close()
+	_, _, err = clean.Journal.Initialize(ctx, clean.Context)
+	require.NoError(t, err)
+	require.NoError(t, clean.Journal.EnableJournal(ctx, clean.Context, clean.JournalLimits))
+	clean.Archive, err = archive.Open(t.TempDir())
+	require.NoError(t, err)
+	cleanEL := newRestoreExecutorFixture(r.Genesis)
+	clean.Adapter = cleanEL
+	require.NoError(t, clean.Restore(ctx))
+	require.EqualValues(t, 5, cleanEL.finalized.Number)
+	_, err = clean.Archive.GetExact(first, variantDigest)
+	require.NoError(t, err)
+
+	// The same mirror still defaults to the alternate certificate. Once it
+	// serves the exact copy too, no source change is necessary. A different
+	// local base is kept alongside the recovered representation.
+	require.NoError(t, f.stores[1].PutVariant(first, base))
+	require.NoError(t, r.Archive.Put(first, variant))
+	require.NoError(t, r.Restore(ctx))
+	require.EqualValues(t, 5, e.finalized.Number)
+	require.Equal(t, cleanEL.finalized, e.finalized)
+	_, err = r.Archive.GetExact(first, baseDigest)
+	require.NoError(t, err)
+	got, err := r.Archive.Get(first)
+	require.NoError(t, err)
+	require.Equal(t, variant.ResultingUC, got.ResultingUC)
+}
+
 func TestSingleEpochArchiveRestoreRefusesMismatchedResume(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -274,10 +504,27 @@ func TestSingleEpochArchiveRestoreRefusesChangedVerifiedArchive(t *testing.T) {
 
 func TestSingleEpochArchiveRestoreEquivalentBlockTipPin(t *testing.T) {
 	t.Parallel()
+	testEquivalentBlockTipPin(t, newRetryRestoreFixture(t, 0, fastRetry(time.Second)), 2)
+}
+
+func TestCrossEpochArchiveRestoreEquivalentBlockTipPin(t *testing.T) {
+	t.Parallel()
+	chain := newWiringFixtureOpts(t, wiringOpts{
+		blocks: 5, epochs: joinerEpochs,
+		limits: configuredprogress.JournalLimits{Candidates: 16, Observations: 32, Bytes: 16 << 20},
+	})
+	f := serveRetryRestoreFixture(t, chain, 0, fastRetry(time.Second), nil, nil)
+	require.EqualValues(t, 2, f.restore.TipUC.GetRootEpoch())
+	testEquivalentBlockTipPin(t, f, 1)
+}
+
+func testEquivalentBlockTipPin(t *testing.T, f *retryRestoreFixture, observations int) {
+	t.Helper()
 	ctx := context.Background()
-	f := newRetryRestoreFixture(t, 0, fastRetry(time.Second))
 	archived := f.restore.TipUC
-	original := f.wf.chain.TrustBase.RootNodes[0]
+	base, err := f.restore.Context.Observation.TrustBases.GetByEpoch(ctx, archived.GetRootEpoch())
+	require.NoError(t, err)
+	original := base.RootNodes[0]
 	extra, err := abcrypto.NewInMemorySecp256K1Signer()
 	require.NoError(t, err)
 	verifier, err := extra.Verifier()
@@ -286,13 +533,18 @@ func TestSingleEpochArchiveRestoreEquivalentBlockTipPin(t *testing.T) {
 	require.NoError(t, err)
 	id, err := network.NodeIDFromPublicKeyBytes(publicKey)
 	require.NoError(t, err)
-	tb, err := types.NewTrustBase(f.wf.chain.TrustBase.NetworkID, []*types.NodeInfo{
+	tb, err := types.NewTrustBase(base.NetworkID, []*types.NodeInfo{
 		{NodeID: original.NodeID, SigKey: original.SigKey, Stake: 3},
 		{NodeID: id.String(), SigKey: publicKey, Stake: 1},
 	})
 	require.NoError(t, err)
-	f.restore.Context.Observation.TrustBases = fixtureTrust{tb}
-	f.restore.Context.Record.TrustBases = fixtureTrust{tb}
+	tb.Epoch = archived.GetRootEpoch()
+	if trust, ok := f.restore.Context.Observation.TrustBases.(fixtureEpochTrust); ok {
+		trust[tb.Epoch] = tb
+	} else {
+		f.restore.Context.Observation.TrustBases = fixtureTrust{tb}
+		f.restore.Context.Record.TrustBases = fixtureTrust{tb}
+	}
 
 	archivedRaw, err := types.Cbor.Marshal(archived)
 	require.NoError(t, err)
@@ -316,20 +568,28 @@ func TestSingleEpochArchiveRestoreEquivalentBlockTipPin(t *testing.T) {
 	checkpoint, err := f.journal.RestoreCheckpoint()
 	require.NoError(t, err)
 	require.Equal(t, wantPin, checkpoint.Pin)
+	if checkpoint.CrossEpoch() {
+		u, err := types.Cbor.Marshal(&pin)
+		require.NoError(t, err)
+		tr, err := types.Cbor.Marshal(f.restore.TipTR)
+		require.NoError(t, err)
+		require.Equal(t, string(u), checkpoint.UC)
+		require.Equal(t, string(tr), checkpoint.TR)
+	}
 	require.NoError(t, f.restore.Restore(ctx))
 
 	image, err := f.journal.LoadJournal(ctx, f.restore.Context, f.limits)
 	require.NoError(t, err)
 	require.NotNil(t, image.RestoreBase)
 	require.Len(t, image.Candidates, 1)
-	require.Len(t, image.Observations, 2)
+	require.Len(t, image.Observations, observations)
 	state, _, err := f.journal.Load(ctx, f.restore.Context)
 	require.NoError(t, err)
 	observed, ok := state.Observed()
 	require.True(t, ok)
 	first, ok := state.FirstOrdinary()
 	require.True(t, ok)
-	for _, uc := range []*types.UnicityCertificate{image.Candidates[0].ResultingUC, image.Observations[1].UC, first.Certificate(), observed.Certificate()} {
+	for _, uc := range []*types.UnicityCertificate{image.Candidates[0].ResultingUC, image.Observations[observations-1].UC, first.Certificate(), observed.Certificate()} {
 		raw, err := types.Cbor.Marshal(uc)
 		require.NoError(t, err)
 		require.Equal(t, archivedRaw, raw)
