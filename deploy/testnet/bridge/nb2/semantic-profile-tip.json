@@ -3,6 +3,6 @@
   "protocol": "NB2 flat continuation v1.1",
   "specification": {
     "docs/design/b1-imported-tip.md": "d2fbd03b7999ff5781955cb870d3ae627c4d91f5f637dbb3c50436b0c3a487e7",
-    "docs/design/nb2-continuation-v1.1.md": "487e7c0d33ec763730fed2196b920d7a4459e351e0360ad0a1a1356eaefdfbf7"
+    "docs/design/nb2-continuation-v1.1.md": "0ea101251ae133ddb4b24e68b84dec7a6d0cdb725a347d996946cab403187c6b"
   }
 }
