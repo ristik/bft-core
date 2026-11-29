@@ -408,6 +408,7 @@ func (f *vxFixture) genesis() *storage.ExecutedBlock {
 	root := f.world.Root()
 	si.IR = &types.InputRecord{Version: 1, RoundNumber: si.TR.Round - 1, Epoch: si.TR.Epoch, Hash: root[:], BlockHash: bytes.Clone(f.parentEV),
 		PreviousHash: bytes.Repeat([]byte{0x33}, 32), SummaryValue: []byte{}, Timestamp: 900}
+	si.RootHash = bytes.Clone(si.IR.Hash) // the last certified root hash is the state hash of the input record (a checkpoint requires it)
 	gs := vradmit.GenesisRootState(1, 4)
 	gs.Schedule = f.schedule
 	vr, err := gs.Encode()
@@ -423,6 +424,7 @@ func (f *vxFixture) genesis() *storage.ExecutedBlock {
 		require.NoError(t, err)
 		x.IR = &types.InputRecord{Version: 1, RoundNumber: x.TR.Round - 1, Epoch: x.TR.Epoch, Hash: bytes.Repeat([]byte{0x44}, 32), BlockHash: bytes.Repeat([]byte{0x45}, 32),
 			PreviousHash: bytes.Repeat([]byte{0x46}, 32), SummaryValue: []byte{}, Timestamp: 900}
+		x.RootHash = bytes.Clone(x.IR.Hash)
 		state.States[types.PartitionShardID{PartitionID: p.PartitionID, ShardID: p.ShardID.Key()}] = x
 	}
 	ut, _, err := state.UnicityTree(crypto.SHA256)
