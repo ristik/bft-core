@@ -281,6 +281,12 @@ func TestRecoveryFallbackRetargetPreservesRequestDeadline(t *testing.T) {
 	require.NotNil(t, tick, "a failed first send still arms the timer")
 	require.ErrorIs(t, root.sendRecoveryBatch(ctx, root.recovery.retry(expireRecoveryTimer(t, root.recovery))), down)
 	next := root.recovery.next
+	// Give the timer a distinguishable deadline. Resetting the same timer on
+	// retarget would preserve its channel but move the deadline out to 800 ms.
+	const delay = 50 * time.Millisecond
+	earliest := time.Now().Add(delay)
+	root.recovery.timer.Reset(delay)
+	latest := time.Now().Add(delay)
 
 	fresh := recoveryTimeout(t, source, newer)
 	require.NoError(t, root.sendRecoveryRequests(ctx, fresh))
@@ -303,6 +309,12 @@ func TestRecoveryFallbackRetargetPreservesRequestDeadline(t *testing.T) {
 	require.Same(t, fresh, root.recovery.currentTarget().trigger)
 	require.Equal(t, next, root.recovery.next)
 	require.Equal(t, tick, root.recovery.tick())
+	select {
+	case fired := <-tick:
+		require.WithinRange(t, fired, earliest, latest.Add(20*time.Millisecond))
+	case <-time.After(2 * recoveryRequestInterval):
+		t.Fatal("recovery timer did not fire")
+	}
 	require.Len(t, sent, 2, "retargeting and rejected triggers do not send")
 }
 
@@ -404,4 +416,92 @@ func TestRecoveryFallbackStagesCertifiedTargetOverVerifiedAnchor(t *testing.T) {
 	require.NoError(t, root.onStateResponse(ctx, state))
 	require.False(t, root.recovery.InRecovery())
 	require.Equal(t, trigger.Block.Qc.GetRound(), root.blockStore().GetHighQc().GetRound())
+}
+
+func TestRecoveryRefusesAnchorShardFieldsOutsideCertifiedState(t *testing.T) {
+	c := newAnchorCluster(t)
+	target := c.advance().Block.Qc
+	state := c.state()
+	require.Equal(t, c.anchor, state.CommittedHead.Anchor)
+	require.NoError(t, state.CanRecoverToRound(target.GetRound()))
+	require.Len(t, state.CommittedHead.ShardInfo, 1)
+	want := state.CommittedHead.ShardInfo[0]
+	root := restartedRoot(t, firstReplica(c.replicas))
+	ctx := context.Background()
+	require.NoError(t, root.sendRecoveryRequests(ctx, target))
+	defer root.recovery.Clear()
+	local := root.blockStore()
+	db := local.GetDB()
+	before, err := db.LoadBlocks()
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		message string
+		mutate  func(*abdrc.ShardInfo)
+	}{
+		{"last certified root hash differs", func(s *abdrc.ShardInfo) { s.RootHash = []byte{0x42} }},
+		{"T2 timeout", func(s *abdrc.ShardInfo) { s.T2Timeout += time.Second }},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			bad := clone(t, state)
+			tc.mutate(&bad.CommittedHead.ShardInfo[0])
+			require.ErrorContains(t, root.onStateResponse(ctx, bad), tc.message)
+			_, err := local.NewFromAnchorState(bad.CommittedHead)
+			require.ErrorContains(t, err, tc.message)
+			require.Same(t, local, root.blockStore())
+			require.True(t, root.recovery.InRecovery())
+			after, err := db.LoadBlocks()
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		})
+	}
+
+	require.NoError(t, root.onStateResponse(ctx, state))
+	after, err := db.LoadBlocks()
+	require.NoError(t, err)
+	found := false
+	for _, b := range after {
+		if b.GetRound() == target.GetRound() {
+			found = true
+			require.Equal(t, target.VoteInfo.CurrentRootHash, b.RootHash)
+			require.Len(t, b.ShardState.States, 1)
+			for _, shard := range b.ShardState.States {
+				require.Equal(t, want.RootHash, shard.RootHash)
+				require.Equal(t, want.T2Timeout, shard.T2Timeout)
+			}
+		}
+	}
+	require.True(t, found, "the certified target is durable")
+}
+
+func TestRecoveryRefusesHeadAheadOfTargetWithoutWriting(t *testing.T) {
+	c := newAnchorCluster(t)
+	target := c.advance().Block.Qc
+	state := c.pastTheFirstSuccessor()
+	require.Greater(t, state.CommittedHead.GetRound(), target.GetRound())
+	root := restartedRoot(t, firstReplica(c.replicas))
+	ctx := context.Background()
+	root.pacemaker.Reset(ctx, c.anchor.Slot, nil, nil)
+	require.NoError(t, root.onProposalMsg(ctx, c.proposals[0]))
+	require.NoError(t, root.sendRecoveryRequests(ctx, target))
+	defer root.recovery.Clear()
+	local := root.blockStore()
+	db := local.GetDB()
+	blocks, err := db.LoadBlocks()
+	require.NoError(t, err)
+	vote, err := db.ReadLastVote()
+	require.NoError(t, err)
+	require.NotNil(t, vote, "the requester already cast an anchor vote")
+	voteRound := root.safety.storage.GetHighestVotedRound()
+
+	require.ErrorContains(t, root.onStateResponse(ctx, state), "state message not suitable for recovery")
+	require.True(t, root.recovery.InRecovery())
+	require.Same(t, local, root.blockStore())
+	stored, err := db.LoadBlocks()
+	require.NoError(t, err)
+	require.Equal(t, blocks, stored)
+	storedVote, err := db.ReadLastVote()
+	require.NoError(t, err)
+	require.Equal(t, vote, storedVote)
+	require.Equal(t, voteRound, root.safety.storage.GetHighestVotedRound())
 }
