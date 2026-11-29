@@ -10,11 +10,13 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	"github.com/unicitynetwork/bft-core/network"
 	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
 )
 
@@ -416,6 +418,37 @@ func TestRecoveryFallbackStagesCertifiedTargetOverVerifiedAnchor(t *testing.T) {
 	require.NoError(t, root.onStateResponse(ctx, state))
 	require.False(t, root.recovery.InRecovery())
 	require.Equal(t, trigger.Block.Qc.GetRound(), root.blockStore().GetHighQc().GetRound())
+}
+
+func TestRecoveryPreservesInstalledAnchorShardResponse(t *testing.T) {
+	c := newAnchorCluster(t)
+	target := c.advance().Block.Qc
+	state := clone(t, c.state())
+	require.Equal(t, c.anchor, state.CommittedHead.Anchor)
+	require.Len(t, state.CommittedHead.ShardInfo, 1)
+	info := &state.CommittedHead.ShardInfo[0]
+	require.NotNil(t, info.UC)
+	info.UC, info.TR = nil, nil // A state reply may omit the last certification response.
+	key := types.PartitionShardID{PartitionID: info.Partition, ShardID: info.Shard.Key()}
+
+	root := restartedRoot(t, firstReplica(c.replicas))
+	ctx := context.Background()
+	installed, err := root.blockStore().Block(c.anchor.Slot)
+	require.NoError(t, err)
+	want := installed.ShardState.States[key].LastCR
+	require.NotNil(t, want)
+	require.NoError(t, root.sendRecoveryRequests(ctx, target))
+	t.Cleanup(func() { root.recovery.Clear() })
+	require.NoError(t, root.onStateResponse(ctx, state))
+	require.Equal(t, c.anchor.Slot, root.blockStore().CommittedRound(), "the first successor is still uncommitted")
+
+	blocks, err := root.blockStore().GetDB().LoadBlocks()
+	require.NoError(t, err)
+	for _, round := range []uint64{c.anchor.Slot, target.GetRound()} {
+		i := slices.IndexFunc(blocks, func(b *storage.ExecutedBlock) bool { return b.GetRound() == round })
+		require.NotEqual(t, -1, i, "round %d is durable", round)
+		require.Equal(t, want, blocks[i].ShardState.States[key].LastCR)
+	}
 }
 
 func TestRecoveryRefusesAnchorShardFieldsOutsideCertifiedState(t *testing.T) {
