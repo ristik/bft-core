@@ -578,7 +578,7 @@ func (p *posStep) ackVR(v *vrStep, candidates candidateSource, round, timestamp,
 	var result, assignment [32]byte
 	var installed []evmassign.Identity
 	for i, h := range p.state.Pending {
-		preimage, err := candidates.HandoffCandidate(h.BodyID[:])
+		preimage, err := retainedCandidateView(candidates, h.BodyID[:])
 		if err != nil || len(preimage) == 0 {
 			return errors.Join(ErrPosSource, fmt.Errorf("candidate of pending handoff %d unavailable", i), err)
 		}

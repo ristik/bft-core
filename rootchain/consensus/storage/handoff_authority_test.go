@@ -24,6 +24,8 @@ type authorizedFixture struct {
 	body        evmroot.TrustBaseBodyV2
 	predecessor []byte
 	frozen      []byte
+	operator    []byte // the operator candidate of the body's members: what a root-only body commits (#1381 review)
+	trHash      []byte // the frozen shard's technical record: what a root-only H commits (#1381 review)
 }
 
 func newAuthorizedFixture(t *testing.T) authorizedFixture {
@@ -42,14 +44,17 @@ func newAuthorizedFixture(t *testing.T) authorizedFixture {
 	require.NoError(t, err)
 	link, err := evmroot.FirstV2PredecessorHash(evmroot.V1Anchor{Version: 1, NetworkID: 5, Epoch: 1, HashIncludingSigs: predecessor})
 	require.NoError(t, err)
-	body := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 2, EarliestActivation: 7,
-		Members: evmroot.WeightSet{{StakingID: "next-stake", NodeID: tb.RootNodes[0].NodeID,
-			ConsensusKey: tb.RootNodes[0].SigKey, Weight: 1}}, RootThreshold: 1,
-		StateSummary: bytes.Repeat([]byte{3}, 32), ChangeRecordHash: evmroot.D4CandidateContextHash(5, predecessor, 0, bytes.Repeat([]byte{4}, 32), 7), PredecessorHash: link}
+	members := evmroot.WeightSet{{StakingID: "next-stake", NodeID: tb.RootNodes[0].NodeID, ConsensusKey: tb.RootNodes[0].SigKey, Weight: 1}}
+	operator, err := evmroot.D4OperatorCandidateDigest(members)
+	require.NoError(t, err)
+	body := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 2, EarliestActivation: 7, Members: members, RootThreshold: 1,
+		StateSummary: bytes.Repeat([]byte{3}, 32), ChangeRecordHash: evmroot.D4CandidateContextHash(5, predecessor, 0, operator[:], 7), PredecessorHash: link}
 	require.NoError(t, body.Validate())
 	id := body.Identity()
-	frozen := evmroot.D4FrozenID(id[:], body.StateSummary, bytes.Repeat([]byte{5}, 32), bytes.Repeat([]byte{4}, 32), 0, predecessor)
-	return authorizedFixture{store: s, signers: signers, body: body, predecessor: predecessor, frozen: frozen}
+	frozen := evmroot.D4FrozenID(id[:], body.StateSummary, bytes.Repeat([]byte{5}, 32), operator[:], 0, predecessor)
+	trHash, err := s.tree().Root().ShardState.States[types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}].TR.Hash()
+	require.NoError(t, err)
+	return authorizedFixture{store: s, signers: signers, body: body, predecessor: predecessor, frozen: frozen, operator: operator[:], trHash: trHash}
 }
 
 func TestFreezeCompanionSizeBounds(t *testing.T) {
@@ -63,7 +68,7 @@ func (f authorizedFixture) record(kind string, round, attempt uint64) evmroot.Or
 	id := f.body.Identity()
 	tr := make([]byte, 32)
 	if kind == "commit" {
-		tr = bytes.Repeat([]byte{9}, 32)
+		tr = bytes.Clone(f.trHash)
 	}
 	frozen := make([]byte, 32)
 	if kind == "freeze" || kind == "commit" {
@@ -84,7 +89,7 @@ func (f authorizedFixture) companion(t *testing.T, r evmroot.OrderedHandoffRecor
 		require.NoError(t, err)
 		sigs[name] = sig
 	}
-	encoded, err := (FreezeAuthorization{Version: 1, Body: f.body.Encode(), Parent: bytes.Repeat([]byte{5}, 32), Candidate: bytes.Repeat([]byte{4}, 32), Signatures: sigs}).Bytes()
+	encoded, err := (FreezeAuthorization{Version: 1, Body: f.body.Encode(), Parent: bytes.Repeat([]byte{5}, 32), Candidate: bytes.Clone(f.operator), Signatures: sigs}).Bytes()
 	require.NoError(t, err)
 	return encoded
 }

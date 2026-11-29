@@ -124,7 +124,7 @@ func TestABlockWithoutARingIsUnchanged(t *testing.T) {
 // The suffix of a sealed epoch keeps the closing block's root: nothing in the ring moves, however far its header rounds go.
 func TestLeaderRingIsFrozenInTheSuffix(t *testing.T) {
 	zero := make([]byte, 32)
-	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)
+	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), testFrozenTR(t) // a root-only H commits the unchanged record
 	s := leaderStore(t)
 	installTestFrozenShard(t, s, bytes.Repeat([]byte{0x42}, 32))
 	epoch := s.tree().Root().BlockData.Epoch
@@ -244,7 +244,7 @@ func TestReservedPartitionsCannotBeShards(t *testing.T) {
 // to the certified root only if it carries the leaf.
 func TestLeaderRingTravelsWithWhatTheStoreProduces(t *testing.T) {
 	zero := make([]byte, 32)
-	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)
+	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), testFrozenTR(t) // a root-only H commits the unchanged record
 	s := leaderStore(t)
 	installTestFrozenShard(t, s, bytes.Repeat([]byte{0x42}, 32))
 	epoch := s.tree().Root().BlockData.Epoch
