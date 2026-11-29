@@ -6,9 +6,12 @@ import (
 	"math"
 	"testing"
 
+	"errors"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/vradmit"
 	"github.com/unicitynetwork/bft-core/vrrules"
+	"github.com/unicitynetwork/bft-core/vrschema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -184,4 +187,92 @@ func TestExpiryAbortYieldsNoSuccessorEntry(t *testing.T) {
 	require.Equal(t, h.ID(), got.ID())
 	require.EqualValues(t, expiry, committed.CommitExpiryRound, "the committed H keeps its deadline for checkpoint validation")
 	require.NoError(t, validateControl(committed))
+}
+
+// bft-core#1398 (astra r4, P1): before activation a Prepare's activation floor and its freeze lapse are integration's predicates bit for
+// bit, uint64 wraparound near the maximum round included (a certified handoff can start a successor at any round). The Prepare selects the
+// rule from the authenticated schedule of its parent, starting from a control with no deadline set; only an attempt that selected it uses
+// checked arithmetic, and the selection is carried in the authenticated control state through replay.
+func TestLegacyPrepareArithmeticIsIntegrationsAtTheMaximumRound(t *testing.T) {
+	restore := prepareActivationFloor // the package's tests run with the floor off (main_test.go); this one needs the real 32
+	prepareActivationFloor = PrepareActivationFloorRounds
+	t.Cleanup(func() { prepareActivationFloor = restore })
+	// integration 6580e00bc, written out
+	legacyFloorRefuses := func(activation, ordered uint64) bool { return activation < ordered+prepareActivationFloor }
+	legacyLapsed := func(ordered, round uint64) bool { return round > ordered+PrepareFreezeLapseRounds }
+
+	vr := vradmit.GenesisRootState(1, 4)
+	vr.Schedule = []vrschema.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word{0xcd},
+		RootEpoch: 2, State: vrschema.ActActive, ChangeID: 1}} // a governance activation at root epoch 2
+	vrBytes, err := vr.Encode()
+	require.NoError(t, err)
+	zeros := make([]byte, 32)
+	frozen := bytes.Repeat([]byte{5}, 32)
+	auth := movingParentAuthority{parent: &frozen}
+	prepareAt := func(epoch, ordered, activation uint64) (*evmroot.ControlState, error) {
+		idle := &evmroot.ControlState{Network: 5, Epoch: epoch, PredecessorBodyID: zeros, Phase: "idle", VR: vrBytes}
+		require.Zero(t, idle.CommitDeadlineRounds, "the expiry budget is not set before the Prepare")
+		r := evmroot.OrderedHandoffRecord{Network: 5, Epoch: epoch, Kind: "prepare", OrderedRound: ordered, ActivationRound: activation,
+			PredecessorBodyID: zeros, NextBodyID: bytes.Repeat([]byte{2}, 32), FrozenID: zeros, SuccessorTRHash: zeros}
+		return applyHandoffRecord(idle, r.Bytes(), 5, epoch, ordered, auth, nil)
+	}
+	const max = uint64(math.MaxUint64)
+	orderedRounds := []uint64{1, 1000, max - 40, max - 32, max - 31, max - 30, max - 24, max - 23, max - 10, max - 1, max}
+	for _, before := range []bool{true, false} {
+		epoch := uint64(2)
+		if before {
+			epoch = 1 // the rule takes effect at root epoch 2
+		}
+		for _, p := range orderedRounds {
+			for _, d := range []uint64{0, 1, 23, 24, 25, 31, 32, 33, 1000} {
+				a := p + d
+				if a < p {
+					continue // past the maximum round: below the ordered round, refused alike by both
+				}
+				got, err := prepareAt(epoch, p, a)
+				if before {
+					// before activation: exactly integration's decision
+					require.Equal(t, legacyFloorRefuses(a, p), errors.Is(err, ErrPrepareActivationFloor), "before activation: P=%d A=%d", p, a)
+				} else {
+					require.Equal(t, a-p < prepareActivationFloor, errors.Is(err, ErrPrepareActivationFloor), "after activation (checked): P=%d A=%d", p, a)
+				}
+				if err != nil {
+					continue
+				}
+				if before {
+					require.Zero(t, got.CommitDeadlineRounds, "a pre-activation Prepare stays legacy")
+				} else {
+					require.EqualValues(t, vrrules.FreezeCommitExpiryRounds, got.CommitDeadlineRounds)
+				}
+				// the lapse (and so the EVM shard's release), as executed and after a replay from the authenticated state
+				got.FrozenParent = frozen
+				raw, err := types.Cbor.Marshal(got)
+				require.NoError(t, err)
+				var replayed evmroot.ControlState
+				require.NoError(t, types.Cbor.Unmarshal(raw, &replayed))
+				require.Equal(t, got.Digest(), replayed.Digest())
+				for _, step := range []uint64{0, 1, 13, 23, 24, 25, 40} {
+					round := p + step
+					if round < p {
+						continue
+					}
+					want := legacyLapsed(p, round)
+					if !before {
+						want = round-p > PrepareFreezeLapseRounds
+					}
+					for _, c := range []*evmroot.ControlState{got, &replayed} {
+						require.Equal(t, want, PrepareLapsed(c, round), "before %t: P=%d round=%d", before, p, round)
+					}
+				}
+			}
+		}
+	}
+	// the wraparound cases themselves: integration accepts a Prepare one round before its activation near the top and lapses it at once
+	p := max - 10
+	legacy, err := prepareAt(1, p, p+1)
+	require.NoError(t, err, "before activation, as integration: P+32 wraps")
+	legacy.FrozenParent = frozen
+	require.True(t, PrepareLapsed(legacy, p+1), "before activation, as integration: P+24 wraps")
+	_, err = prepareAt(2, p, p+1)
+	require.ErrorIs(t, err, ErrPrepareActivationFloor, "after activation the floor is checked")
 }

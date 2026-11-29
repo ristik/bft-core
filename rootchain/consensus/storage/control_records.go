@@ -170,9 +170,27 @@ var prepareActivationFloor uint64 = PrepareActivationFloorRounds
 
 // PrepareLapsed reports whether a prepared control state's freeze has lapsed at the given block round: no Freeze followed within
 // PrepareFreezeLapseRounds of the Prepare.
+//
+// A legacy attempt (no Freeze/Commit expiry rule selected at its Prepare, CommitDeadlineRounds 0) keeps the previous predicate exactly,
+// its uint64 wraparound near the maximum round included, so every root decides it as a root without the rule does (bft-core#1398, astra
+// r4). An attempt that selected the rule uses checked arithmetic. The selection is the authenticated control state's, so replay agrees.
 func PrepareLapsed(c *evmroot.ControlState, round uint64) bool {
-	return c != nil && c.Phase == "prepared" && round > c.OrderedRound &&
-		round-c.OrderedRound > PrepareFreezeLapseRounds
+	if c == nil || c.Phase != "prepared" {
+		return false
+	}
+	if c.CommitDeadlineRounds == 0 {
+		return round > c.OrderedRound+PrepareFreezeLapseRounds
+	}
+	return round > c.OrderedRound && round-c.OrderedRound > PrepareFreezeLapseRounds
+}
+
+// prepareBelowActivationFloor is the Prepare's activation floor: the previous, wrapping comparison for a legacy attempt; checked
+// arithmetic once the Freeze/Commit expiry rule is selected for this Prepare (bft-core#1398, astra r4).
+func prepareBelowActivationFloor(r evmroot.OrderedHandoffRecord, ruleSelected bool) bool {
+	if !ruleSelected {
+		return r.ActivationRound < r.OrderedRound+prepareActivationFloor
+	}
+	return r.ActivationRound-r.OrderedRound < prepareActivationFloor
 }
 
 // PrepareMayFollowLapse reports whether a fresh Prepare (next attempt) may be ordered over a lapsed Prepare at this round.
@@ -258,12 +276,13 @@ func applyHandoffRecordStep(previous *evmroot.ControlState, data []byte, network
 		if r.ActivationRound < r.OrderedRound {
 			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "the Prepare's activation round is below its ordered round")
 		}
-		if r.ActivationRound-r.OrderedRound < prepareActivationFloor {
-			return nil, errors.Join(ErrHandoffRecord, ErrPrepareActivationFloor)
-		}
+		// the rule selection comes first: it decides which floor arithmetic applies (and is carried in the control state for replay)
 		budget, err := commitDeadlineAtPrepare(previous)
 		if err != nil {
 			return nil, errors.Join(ErrHandoffRecord, err)
+		}
+		if prepareBelowActivationFloor(r, budget != 0) {
+			return nil, errors.Join(ErrHandoffRecord, ErrPrepareActivationFloor)
 		}
 		return &evmroot.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: bytes.Clone(r.PredecessorBodyID), Attempt: r.Attempt, Phase: "prepared", OrderedRound: round, RecordBytes: bytes.Clone(data), PreviousDigest: previous.Digest(), CommitDeadlineRounds: budget}, nil
 	}
