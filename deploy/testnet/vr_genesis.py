@@ -113,8 +113,8 @@ def dev_signers(generation):
 
 # The ureth commits verified to know `freeze-commit-expiry-v1-n24` (ristik/ureth#127: the built-in rule, no EVM spec change). A ureth that
 # lacks it answers UpgradeRequired on every EVM block once the rule is in force in the registry's activations[] (astra review of
-# bft-core#1398), which the governance path can schedule on an opted-in chain. The genesis opt-in is therefore refused unless the package
-# pins one of these. Add the commit when the package pin (pins.json "ureth", bft-core#1354) moves to a release that carries the rule.
+# bft-core#1398). On a genesis-opted chain the rule stays root-only (the root fold refuses to schedule a latched rule again), so this is a
+# conservative packaging gate for the release that runs the rule: the genesis opt-in is refused unless the package pins one of these. Add the commit when the package pin (pins.json "ureth", bft-core#1354) moves to a release that carries the rule.
 URETH_FREEZE_COMMIT_EXPIRY = frozenset()
 
 

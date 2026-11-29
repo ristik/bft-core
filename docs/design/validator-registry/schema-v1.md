@@ -80,7 +80,8 @@ rule) and *measured*.
 | composer pool / trials | 6 / 64 | rule |
 | `MAX_HOLDERS` / P85 custody holder index | 8 / 0 | rule |
 | `MAX_ACTIVATIONS` | 64 | rule |
-| support table | 16 × 64 | rule |
+| `MAX_GENESIS_ACTIVATIONS` | 1: root-only genesis schedule entries (change id 0) in front of the 64 governance ones (bft-core#1398) | rule |
+| support table | 16 × 65: one rule per entry a full root schedule can make due | rule |
 | record widths, kinds 1–9 | 32 / 128 / 288 / 192 / 96 / 224 / 128 / 128 / 96 | schema |
 | records per root block | 32 | existing |
 | `MAX_RET` | elect 160, Ready output 5,408, Pending/NotMine 96, adoption 96, void 0 | rule |

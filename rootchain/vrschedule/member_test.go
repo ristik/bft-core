@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"os"
 	"path/filepath"
@@ -15,7 +16,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
+	"github.com/unicitynetwork/bft-core/vradmit"
 	"github.com/unicitynetwork/bft-core/vrhandoff"
+	"github.com/unicitynetwork/bft-core/vrrules"
 	"github.com/unicitynetwork/bft-core/vrschema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -1004,4 +1007,75 @@ func TestTheHeldCertificateKeepsItsKSupportAfterItsViewAgedOut(t *testing.T) {
 		_, ok := svc.Plan()
 		require.True(t, ok, "%s: the plan holds the certificate's support and the leaver's late support", id)
 	}
+}
+
+// fullDueSchedule is a full root schedule whose every rule a successor at epoch 1 must support (bft-core#1398, astra r2): the genesis
+// entry (change id 0, latched at epoch 1) and VR's 64 governance entries, distinct rules due at epoch 2.
+func fullDueSchedule() []vrschema.Activation {
+	sch := []vrschema.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word{0xcd}, RootEpoch: 1,
+		State: vrschema.ActLatched}}
+	for i := uint64(1); i <= vrschema.MaxActivations; i++ {
+		sch = append(sch, vrschema.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrschema.Word{byte(i)},
+			RootEpoch: 2, State: vrschema.ActActive, ChangeID: i})
+	}
+	return sch
+}
+
+// With every rule of a full schedule due, fully upgraded members commit to all 65 of them; every root's service takes those readiness
+// messages, completes the certificate and admits the successor (the Prepare plan's VerifyRuleSupport over K's readiness support). One
+// member lacking one of the rules still signs nothing: the upgrade fence is unchanged.
+func TestMembersSupportAFullScheduleThroughSuccessorAdmission(t *testing.T) {
+	sch := fullDueSchedule()
+	require.Len(t, vradmit.RequiredRules(sch, 2), vrschema.SupportRules)
+	w := newWorld(t)
+	s := w.swarm(t, sch)
+	s.update(0)
+	s.run(t)
+	for id, svc := range s.svcs {
+		_, _, complete, ok := svc.Current()
+		require.True(t, ok)
+		require.True(t, complete, "%s holds a complete verified certificate", id)
+		set, _ := svc.Stage(w.d, 0)
+		require.Len(t, set.Readiness, 5)
+		for _, r := range set.Readiness {
+			require.Len(t, r.Commitments, vrschema.SupportRules, "one commitment per due rule, the genesis one included")
+		}
+		plan, ready := svc.Plan()
+		require.True(t, ready, "%s admits the successor over the full schedule", id)
+		require.NotEmpty(t, plan.RuleSupport.KReadiness)
+	}
+
+	// the fence: a member that lacks one due rule signs no readiness, so that view does not complete without it
+	w2 := newWorld(t)
+	s2 := w2.swarm(t, sch)
+	lacking := w2.Members[1].Root
+	missing := sch[len(sch)-1].RuleID
+	for id := range s2.members {
+		x := w2.byRoot(id)
+		supports := func(vrschema.Activation) bool { return true }
+		if id == lacking {
+			supports = func(a vrschema.Activation) bool { return a.RuleID != missing }
+		}
+		m, err := NewMember(s2.svcs[id], MemberConfig{Self: id, RootSigner: x.RK.Signer, EVMSigner: x.EK.Signer, Send: func(msg Message) { s2.record(id, msg) },
+			Supports: supports})
+		require.NoError(t, err)
+		s2.members[id] = m
+	}
+	s2.update(0)
+	s2.run(t)
+	require.Equal(t, len(s2.members)-1, s2.sentKind["readiness"], "the member lacking a due rule signed no readiness")
+	for _, svc := range s2.svcs {
+		set, _ := svc.Stage(w2.d, 0)
+		require.Len(t, set.Readiness, len(s2.members)-1)
+		_, ready := svc.Plan()
+		require.False(t, ready)
+	}
+}
+
+// The service's cost bound admits a readiness of one commitment per rule of a full schedule, and still drops one more.
+func TestTheReadinessBoundIsAFullSchedule(t *testing.T) {
+	r := vrschema.Readiness{Commitments: make([]vrschema.SupportCommitment, vrschema.MaxActivations+vrschema.MaxGenesisActivations)}
+	require.NoError(t, formatBound(Message{Readiness: &r}))
+	r.Commitments = append(r.Commitments, vrschema.SupportCommitment{})
+	require.Error(t, formatBound(Message{Readiness: &r}))
 }

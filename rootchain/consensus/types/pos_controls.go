@@ -119,8 +119,9 @@ const (
 	OpHandoffView uint64 = 5
 	OpPoPRequest  uint64 = 6
 
-	// MaxRuleSupportCommitments bounds one RuleSupport control (64, the rules of the support table).
-	MaxRuleSupportCommitments = 64
+	// MaxRuleSupportCommitments bounds one RuleSupport control (65, the rules of the support table: MAX_ACTIVATIONS governance rules
+	// and the genesis one, bft-core#1398).
+	MaxRuleSupportCommitments = 65
 
 	// MaxPosControls bounds the controls of one root block; the executor additionally caps the newly projected records at 32.
 	MaxPosControls = 32

@@ -3,8 +3,10 @@ package vrrules
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -184,4 +186,61 @@ func TestEndpointNeverSupersedesCheckpointEvidence(t *testing.T) {
 	require.NoError(t, g.Check(context.Background(), 4), "but the decision for epoch 4 stays the certified one")
 	require.Equal(t, 1, other.reads, "with no read")
 	require.ErrorIs(t, g.Check(context.Background(), 20), ErrUpgradeRequired, "an epoch the checkpoint does not cover falls back to the endpoint evidence")
+}
+
+// capacitySchedules are full root schedules (bft-core#1398): the genesis entry (change id 0, which VR does not hold) and MaxActivations
+// governance entries, as a history of postponements of one rule and as distinct rules all due at epoch.
+func capacitySchedules(epoch uint64) (postponed, distinct []vrschema.Activation, genesisRule vrschema.Word) {
+	genesisRule = vrschema.RuleID(FreezeCommitExpiryRule)
+	genesis := vrschema.Activation{RuleID: genesisRule, ReleaseDigest: vrschema.Word{0xcd}, RootEpoch: 1, State: vrschema.ActLatched}
+	postponed, distinct = []vrschema.Activation{genesis}, []vrschema.Activation{genesis}
+	p := vrschema.RuleID("postponed")
+	for i := uint64(1); i <= vrschema.MaxActivations; i++ {
+		state := uint8(vrschema.ActSuperseded)
+		if i == vrschema.MaxActivations {
+			state = vrschema.ActActive
+		}
+		postponed = append(postponed, vrschema.Activation{RuleID: p, RootEpoch: epoch + i, State: state, ChangeID: i})
+		distinct = append(distinct, vrschema.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), RootEpoch: epoch, State: vrschema.ActActive, ChangeID: i})
+	}
+	return postponed, distinct, genesisRule
+}
+
+// An authenticated checkpoint of a full root schedule installs (signing-authority advancement and shard trust-history installation both
+// pass it here): the bound is the root's, genesis entries in front of VR's 64. The upgrade fence still decides over all of it, and an
+// endpoint read keeps VR's own bound (VR holds no genesis entry).
+func TestCheckpointAtTheRootScheduleCapacity(t *testing.T) {
+	const epoch = 5
+	postponed, distinct, genesisRule := capacitySchedules(epoch)
+	require.Len(t, postponed, vrschema.MaxActivations+vrschema.MaxGenesisActivations)
+	known := Set{genesisRule: FreezeCommitExpiryRule}
+	for _, a := range distinct[1:] {
+		known[a.RuleID] = "distinct"
+	}
+	g := NewGate(StaticSource{Err: errors.New("no endpoint is needed")}, known, quiet())
+	require.NoError(t, g.CheckCheckpoint(epoch, postponed), "a postponement history at capacity")
+	require.NoError(t, g.CheckCheckpoint(epoch, distinct), "65 due rules, all known")
+
+	// the fence is kept: one lacking due rule among them refuses
+	lacking := maps.Clone(known)
+	delete(lacking, distinct[len(distinct)-1].RuleID)
+	err := NewGate(StaticSource{Err: errors.New("no endpoint")}, lacking, quiet()).CheckCheckpoint(epoch, distinct)
+	require.ErrorIs(t, err, ErrUpgradeRequired)
+	delete(lacking, genesisRule)
+	err = NewGate(StaticSource{Err: errors.New("no endpoint")}, lacking, quiet()).CheckCheckpoint(epoch, postponed)
+	require.ErrorIs(t, err, ErrUpgradeRequired, "the latched genesis rule is due too")
+
+	// past the root's bound: a 65th governance entry, or a second genesis entry
+	over := append(append([]vrschema.Activation(nil), distinct...), vrschema.Activation{RuleID: vrschema.RuleID("over"), RootEpoch: epoch, ChangeID: 99})
+	err = g.CheckCheckpoint(epoch, over)
+	require.ErrorIs(t, err, vrschema.ErrOversize)
+	two := append([]vrschema.Activation{distinct[0]}, distinct...)
+	require.ErrorIs(t, g.CheckCheckpoint(epoch, two[:vrschema.MaxActivations]), vrschema.ErrOversize)
+
+	// an endpoint read is VR's own activations[]: no genesis entry, at most 64
+	full := distinct[1:]
+	require.NoError(t, NewGate(StaticSource{Entries: full}, known, quiet()).Check(context.Background(), epoch))
+	err = NewGate(StaticSource{Entries: distinct}, known, quiet()).Check(context.Background(), epoch)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrUpgradeRequired)
 }

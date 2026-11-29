@@ -78,23 +78,27 @@ var (
 
 // Rule and premise constants (design section 10).
 const (
-	Lifetime            = 16_384 // ResultReservationLifetimeProgress; provisional (design section 13)
-	DelayRounds         = 2_000
-	DelaySeconds        = 3_600
-	MaxPendingChanges   = 32
-	MaxBoundRootSide    = 8
-	MaxBoundTotal       = 16
-	MaxBoundPayload     = 64 * 1024
-	MaxChangePayload    = 16 * 1024
-	MaxPendingForce     = 4
-	MaxCommittee        = 16
-	MinEpochGap         = 100
-	ComposerPool        = 6
-	ComposerTrials      = 64
-	MaxHolders          = 8
-	MaxActivations      = 64
-	SupportMembers      = 16
-	SupportRules        = 64
+	Lifetime          = 16_384 // ResultReservationLifetimeProgress; provisional (design section 13)
+	DelayRounds       = 2_000
+	DelaySeconds      = 3_600
+	MaxPendingChanges = 32
+	MaxBoundRootSide  = 8
+	MaxBoundTotal     = 16
+	MaxBoundPayload   = 64 * 1024
+	MaxChangePayload  = 16 * 1024
+	MaxPendingForce   = 4
+	MaxCommittee      = 16
+	MinEpochGap       = 100
+	ComposerPool      = 6
+	ComposerTrials    = 64
+	MaxHolders        = 8
+	MaxActivations    = 64
+	// MaxGenesisActivations bounds the root-only schedule entries a genesis commits (change id 0, a leading run; bft-core#1398): VR
+	// holds none of them, so they are outside its MaxActivations governance entries, and a full root schedule has both.
+	MaxGenesisActivations = 1
+	SupportMembers        = 16
+	// SupportRules is one rule per entry a full root schedule can make due: every governance entry and every genesis one.
+	SupportRules        = MaxActivations + MaxGenesisActivations
 	RecordsPerRootBlock = 32
 	MetadataStaticGas   = 50_000
 	GasMarginNum        = 5
@@ -213,7 +217,8 @@ func ConstantsTable() []Constant {
 		{"COMPOSER_TRIALS", d(ComposerTrials), "rule", "PoA"},
 		{"MAX_HOLDERS", d(MaxHolders), "rule", "VR"},
 		{"MAX_ACTIVATIONS", d(MaxActivations), "rule", "VR"},
-		{"SUPPORT_TABLE", "16 x 64", "rule", "roots"},
+		{"MAX_GENESIS_ACTIVATIONS", d(MaxGenesisActivations), "rule", "roots"},
+		{"SUPPORT_TABLE", d(SupportMembers) + " x " + d(SupportRules), "rule", "roots"},
 		{"RECORD_WIDTHS", "32/128/288/192/96/224/128/128/96", "schema", "all"},
 		{"RECORDS_PER_ROOT_BLOCK", d(RecordsPerRootBlock), "existing", "roots"},
 		{"MAX_RET", "elect 160, ready 5408, pending/notMine 96, adoption 96, void 0", "rule", "VR"},

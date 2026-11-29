@@ -223,8 +223,14 @@
    "owner": "VR"
   },
   {
+   "name": "MAX_GENESIS_ACTIVATIONS",
+   "value": "1",
+   "kind": "rule",
+   "owner": "roots"
+  },
+  {
    "name": "SUPPORT_TABLE",
-   "value": "16 x 64",
+   "value": "16 x 65",
    "kind": "rule",
    "owner": "roots"
   },

@@ -46,7 +46,14 @@ func NewBound(t *testing.T, preimage []byte) Fixture { return NewBoundAtShardEpo
 // successor assignment's, so the snapshot carries that epoch's configuration hash (ConfHash).
 func NewBoundAtShardEpoch(t *testing.T, preimage []byte, shardEpoch uint64) Fixture {
 	t.Helper()
-	return newFixture(t, preimage, shardEpoch, nil)
+	return newFixture(t, preimage, shardEpoch, nil, nil)
+}
+
+// NewWithVR is New with the given VR root state (vradmit.RootState.Encode) in the committed control state the checkpoint certifies: its
+// authenticated activation schedule is that state's.
+func NewWithVR(t *testing.T, vr []byte) Fixture {
+	t.Helper()
+	return newFixture(t, nil, 0, nil, vr)
 }
 
 // NewWithLeaderState is New with a leader-state leaf in the certified state, as the checkpoint of a root-reputation-v1 epoch carries: the
@@ -57,10 +64,10 @@ func NewWithLeaderState(t *testing.T) Fixture {
 	require.NoError(t, err)
 	ring, err = ring.Next(4, []byte{0b0111})
 	require.NoError(t, err)
-	return newFixture(t, nil, 0, ring)
+	return newFixture(t, nil, 0, ring, nil)
 }
 
-func newFixture(t *testing.T, preimage []byte, shardEpoch uint64, ring *rctypes.LeaderState) Fixture {
+func newFixture(t *testing.T, preimage []byte, shardEpoch uint64, ring *rctypes.LeaderState, vr []byte) Fixture {
 	t.Helper()
 	oldNodes := make([]*testutils.TestNode, 4)
 	oldSigners := make(map[string]abcrypto.Signer, 4)
@@ -114,7 +121,7 @@ func newFixture(t *testing.T, preimage []byte, shardEpoch uint64, ring *rctypes.
 		FrozenID: bytes.Repeat([]byte{2}, 32), SuccessorTRHash: trHash, Kind: "commit"}
 	control := evmroot.ControlState{Network: record.Network, Epoch: 1, OrderedRound: 4,
 		PredecessorBodyID: oldID, Phase: "committed", RecordBytes: record.Bytes(),
-		PreviousDigest: bytes.Repeat([]byte{4}, 32), FrozenParent: bytes.Repeat([]byte{5}, 32)}
+		PreviousDigest: bytes.Repeat([]byte{4}, 32), FrozenParent: bytes.Repeat([]byte{5}, 32), VR: bytes.Clone(vr)}
 	key := types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}
 	states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: state}, Control: &control, Leader: ring}
 	tree, _, err := states.UnicityTree(crypto.SHA256)

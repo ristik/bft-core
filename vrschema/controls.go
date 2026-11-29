@@ -38,7 +38,7 @@ var ControlShapes = map[uint64]struct {
 	OpCloseLiability:   {"[closedEpoch uint, bundleSemanticID bstr32]", 192, []uint8{RecClosure}},
 	OpHolderRetirement: {"[evmBlockHash bstr32, evmStateRoot bstr32]", 128, []uint8{RecHolderRetirement}},
 	OpRejectResult:     {"[predecessorBodyID bstr32, attempt uint, evmBlockHash bstr32, evmStateRoot bstr32]", 128, []uint8{RecOutputRejected, RecSessionClosed}},
-	OpRuleSupport:      {"[commitments: 1..64 SupportCommitment, strictly ascending by (stakingID, ruleId)]", 0, nil},
+	OpRuleSupport:      {"[commitments: 1..65 SupportCommitment, strictly ascending by (stakingID, ruleId)]", 0, nil},
 	OpHandoffView:      {"[intentDigest bstr32, view uint >= 1]", 0, nil},
 	OpPoPRequest:       {"[intentDigest bstr32]", 0, nil},
 }

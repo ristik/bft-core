@@ -81,24 +81,14 @@ func encodeActivations(as []vrschema.Activation) []activationWire {
 // the governance capacity: VR's registry, which holds no genesis entry, admits MAX_ACTIVATIONS governance schedules (recorded plus
 // pending), so the root holds exactly as many governance entries besides its genesis ones. Counting a genesis entry against the
 // governance bound would let VR record a last schedule that every root drops at H (astra review of bft-core#1398, P1).
-const MaxGenesisActivations = 1
+const MaxGenesisActivations = vrschema.MaxGenesisActivations
 
 // GenesisActivations is the length of the leading run of genesis entries (change id 0); every later entry is a governance one.
-func GenesisActivations(as []vrschema.Activation) int {
-	n := 0
-	for n < len(as) && as[n].ChangeID == 0 {
-		n++
-	}
-	return n
-}
+func GenesisActivations(as []vrschema.Activation) int { return vrschema.GenesisActivations(as) }
 
 func decodeActivations(ws []activationWire) ([]vrschema.Activation, error) {
-	genesis := 0
-	for genesis < len(ws) && ws[genesis].ChangeID == 0 {
-		genesis++
-	}
-	if genesis > MaxGenesisActivations || len(ws)-genesis > vrschema.MaxActivations {
-		return nil, fmt.Errorf("%w: %d activations (%d of genesis)", ErrRootState, len(ws), genesis)
+	if len(ws) > vrschema.MaxActivations+vrschema.MaxGenesisActivations {
+		return nil, fmt.Errorf("%w: %d activations", ErrRootState, len(ws))
 	}
 	var out []vrschema.Activation
 	for _, w := range ws {
@@ -107,6 +97,9 @@ func decodeActivations(ws []activationWire) ([]vrschema.Activation, error) {
 		}
 		out = append(out, vrschema.Activation{RuleID: vrschema.Word(w.RuleID), ReleaseDigest: vrschema.Word(w.ReleaseDigest), RootEpoch: w.RootEpoch,
 			NotBeforeUcTime: w.NotBeforeUcTime, State: uint8(w.State), ChangeID: w.ChangeID})
+	}
+	if err := vrschema.CheckRootSchedule(out); err != nil {
+		return nil, errors.Join(ErrRootState, err)
 	}
 	return out, nil
 }
