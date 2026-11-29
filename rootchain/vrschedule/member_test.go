@@ -9,12 +9,15 @@ import (
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/evmassign"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
 	"github.com/unicitynetwork/bft-core/vradmit"
 	"github.com/unicitynetwork/bft-core/vrhandoff"
@@ -1078,4 +1081,31 @@ func TestTheReadinessBoundIsAFullSchedule(t *testing.T) {
 	require.NoError(t, formatBound(Message{Readiness: &r}))
 	r.Commitments = append(r.Commitments, vrschema.SupportCommitment{})
 	require.Error(t, formatBound(Message{Readiness: &r}))
+}
+
+// bft-core#1398 (astra r3): with a full K of 16 whose committed support covers every rule of a full opted-in schedule (the latched genesis
+// rule included, as J's materialized support leaves it), the plan's evidence references only the rules that need K's support: 16 x 64 =
+// 1,024, the Freeze evidence's frozen bound. A latched rule or one not yet required is never referenced.
+func TestPlanEvidenceStaysWithinTheFrozenBound(t *testing.T) {
+	sch := fullDueSchedule()
+	var k []evmassign.Identity
+	var tab vradmit.SupportTable
+	for i := 0; i < vrschema.SupportMembers; i++ {
+		m := evmassign.Identity{StakingID: bytes.Repeat([]byte{byte(i + 1)}, 32), Generation: 1, RootNodeID: fmt.Sprintf("root-%d", i),
+			RootKey: []byte{byte(i), 1}, EVMNodeID: fmt.Sprintf("evm-%d", i), EVMKey: []byte{byte(i), 2}}
+		k = append(k, m)
+		ref := m.BindingRef()
+		for _, a := range sch {
+			tab.Entries = append(tab.Entries, vrschema.SupportCommitment{StakingID: m.StakingID, Generation: 1, RootKeyHash: ethcrypto.Keccak256(m.RootKey),
+				BindingRef: ref[:], RuleID: a.RuleID[:]})
+		}
+	}
+	for _, c := range tab.Entries {
+		require.True(t, slices.ContainsFunc(k, func(m evmassign.Identity) bool { return vradmit.BindsTo(c, m) }))
+	}
+	ev := supportEvidence(sch, 1, tab, k)
+	require.Len(t, ev.Refs, vrschema.SupportMembers*vrschema.MaxActivations)
+	require.Len(t, ev.Refs, vrschema.MaxSupportRefs)
+	// the same table before the governance rules are required: only what is required and not latched
+	require.Empty(t, supportEvidence(sch[:1], 1, tab, k).Refs, "the latched genesis rule needs no K evidence")
 }

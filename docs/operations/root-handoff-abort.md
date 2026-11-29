@@ -112,6 +112,13 @@ nodes install it. Only an endpoint read of the registry keeps the registry's
 support commitments, and the durable support table holds 65 rules
 (`vrschema.SupportRules`).
 
+Block-validity bounds stay frozen on every chain, before and after
+activation. A `RuleSupport` control carries at most 64 commitments, so a
+member's support of 65 rules is ordered as two controls
+(`vradmit.RuleSupportBatches`). A Freeze's rule-support evidence carries at
+most 1,024 references and 1,024 fresh commitments. The latched genesis rule
+needs no K evidence, so a full schedule fits within that.
+
 Query the existing loopback `POST /api/v1/handoff/abort/status` route with the
 exact target. `commitExpiryRound` is the first round that requires Abort on an
 endorsed parent. The committed outcome is `commit`, `signed_abort`, or

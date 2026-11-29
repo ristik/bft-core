@@ -26,8 +26,10 @@ type VRControl struct {
 	WitnessHash                  [32]byte
 }
 
-// MaxRuleSupportCommitments bounds the commitments of one RuleSupport control.
-const MaxRuleSupportCommitments = SupportRules
+// MaxRuleSupportCommitments bounds the commitments of one RuleSupport control: 64, frozen. It is a block-validity bound that holds on
+// every chain, before and after any activation (bft-core#1398, astra r3): support for more rules than that (the 65 of a full schedule with
+// its genesis entry) is ordered as more than one control (vradmit.RuleSupportBatches).
+const MaxRuleSupportCommitments = MaxActivations
 
 // ControlShapes are the frozen context and data shapes.
 var ControlShapes = map[uint64]struct {
@@ -38,7 +40,7 @@ var ControlShapes = map[uint64]struct {
 	OpCloseLiability:   {"[closedEpoch uint, bundleSemanticID bstr32]", 192, []uint8{RecClosure}},
 	OpHolderRetirement: {"[evmBlockHash bstr32, evmStateRoot bstr32]", 128, []uint8{RecHolderRetirement}},
 	OpRejectResult:     {"[predecessorBodyID bstr32, attempt uint, evmBlockHash bstr32, evmStateRoot bstr32]", 128, []uint8{RecOutputRejected, RecSessionClosed}},
-	OpRuleSupport:      {"[commitments: 1..65 SupportCommitment, strictly ascending by (stakingID, ruleId)]", 0, nil},
+	OpRuleSupport:      {"[commitments: 1..64 SupportCommitment, strictly ascending by (stakingID, ruleId)]", 0, nil},
 	OpHandoffView:      {"[intentDigest bstr32, view uint >= 1]", 0, nil},
 	OpPoPRequest:       {"[intentDigest bstr32]", 0, nil},
 }

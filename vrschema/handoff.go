@@ -316,10 +316,12 @@ func VerifyHandoffView(r HandoffViewReplay, view uint64, blockUCTime uint64) err
 	return nil
 }
 
-// Bounds of the rule-support evidence: the support table is 16 members x 64 rules, K has at most 16 members.
+// Bounds of the rule-support evidence: 16 members x 64 rules, K has at most 16 members. They are block-validity bounds and frozen
+// (bft-core#1398, astra r3): the evidence carries K's support, which only a rule that is not latched needs, and a full root schedule's 65th
+// rule is its latched genesis entry, so 16 x 64 covers every schedule (the leader references only the rules that need K support).
 const (
-	MaxSupportRefs  = SupportMembers * SupportRules
-	MaxSupportFresh = SupportMembers * SupportRules
+	MaxSupportRefs  = SupportMembers * MaxActivations
+	MaxSupportFresh = SupportMembers * MaxActivations
 	MaxKReadiness   = MaxCommittee
 )
 

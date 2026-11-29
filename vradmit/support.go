@@ -164,6 +164,19 @@ func (t SupportTable) Prune(keep []evmassign.Identity) SupportTable {
 	return SupportTable{Entries: out}
 }
 
+// RuleSupportBatches splits commitments (strictly ascending by (stakingID, ruleId)) into the RuleSupport controls that order them: at most
+// vrschema.MaxRuleSupportCommitments (64) each, in order, so every batch is itself strictly ascending. A member's support of a full schedule's
+// 65 rules is two controls (bft-core#1398): the per-control bound is a frozen block-validity bound.
+func RuleSupportBatches(cs []vrschema.SupportCommitment) [][]vrschema.SupportCommitment {
+	var out [][]vrschema.SupportCommitment
+	for len(cs) > 0 {
+		n := min(len(cs), vrschema.MaxRuleSupportCommitments)
+		out = append(out, append([]vrschema.SupportCommitment(nil), cs[:n]...))
+		cs = cs[n:]
+	}
+	return out
+}
+
 // ApplyRuleSupport is control op 4: 1 to 64 commitments (strictly ascending by (stakingID, ruleId), checked by the codec), each by the
 // exact current binding of a member of the acknowledged committee or of a pending K, on the root network, for a rule of the committed
 // schedule. They enter the table.
