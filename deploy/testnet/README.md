@@ -366,7 +366,15 @@ the package gateway and other internal clients.
 Run `validate-generation.py --generation G`, `validate-pos.py G`,
 `rehearse.py --generation G --stages up,identity,first-tx,pos-smoke`, and
 `validate-aggregator.py G` with the tools and loopback RPC address of the
-generation. Run `vr_release.py G --out RELEASE --ubft BIN --ureth BIN` after
+generation.
+
+For the rejection rehearsal, run `rehearse.py --generation G --evidence E --ubft BIN --stages vr-reject`
+as a separate invocation. Use a running VR/P85 generation with no joiner from
+another stage. `vr-reject` creates its own joiner and can resume it if interrupted.
+Allow several hours for the 16,384-progress-unit reservation lifetime and the
+next election. At two units per second, expiry alone takes about 2.3 hours.
+
+Run `vr_release.py G --out RELEASE --ubft BIN --ureth BIN` after
 the first certified blocks. It exports the release manifests, binaries, peer
 addresses and independently checked `RELEASE/seed/`. Supply `--wallet-dir`
 with the deployment's public NB2 files for the final export. The peer

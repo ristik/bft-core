@@ -1037,7 +1037,7 @@ func (s *Service) completeLocked() *certTask {
 			in: vradmit.CertificateInput{Certificate: cert, IntentDigest: st.digest, CommittedView: st.view, Incumbents: st.incumbents,
 				CandidateBytes: vs.assembly.Candidate, Successors: st.successors, Body: vs.body, Attempt: st.d.Intent.Attempt, TrustBaseBytes: st.trustBase},
 			plan: PreparePlan{Intent: st.digest, Epoch: st.d.RootEpoch, Attempt: st.d.Intent.Attempt, Predecessor: bytes.Clone(st.d.Intent.PredecessorBodyID),
-				Result: vrschema.Word(cand.SourceRef), Body: vs.body, Certificate: cert}}
+				Result: vrschema.Word(cand.SourceRef), Body: vs.body, Certificate: cert, ExpiresAtProgress: st.d.ExpiresAtProgress}}
 	}
 	return nil
 }
