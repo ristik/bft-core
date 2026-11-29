@@ -3,6 +3,7 @@ package q3active
 import (
 	"errors"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/evmroot"
 
 	"github.com/unicitynetwork/bft-core/evmassign"
 	"github.com/unicitynetwork/bft-core/q3format"
@@ -31,8 +32,12 @@ func (FreezeRules) VerifyBody(raw []byte) (storage.V3Body, error) {
 	for i, m := range b.Members {
 		members[i] = evmassign.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight}
 	}
+	operator, err := evmroot.D4OperatorCandidateDigest(b.Members)
+	if err != nil {
+		return storage.V3Body{}, errors.Join(ErrFreeze, err)
+	}
 	return storage.V3Body{ID: b.Identity(), Network: b.Network, Epoch: b.Epoch, EarliestActivation: b.EarliestActivation, Members: members,
-		StateSummary: b.StateSummary, ChangeRecordHash: b.ChangeRecordHash, PredecessorHash: b.PredecessorHash}, nil
+		StateSummary: b.StateSummary, ChangeRecordHash: b.ChangeRecordHash, PredecessorHash: b.PredecessorHash, Operator: operator}, nil
 }
 
 func (FreezeRules) Prior(network, epoch, version uint64, identity []byte) ([]byte, error) {

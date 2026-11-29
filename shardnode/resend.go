@@ -45,7 +45,7 @@ import (
 const (
 	// DefaultResendInterval is the base of the timed re-send's delay (see BFTClientOptions.ResendInterval).
 	DefaultResendInterval = 1500 * time.Millisecond
-	// resendCheckEvery is how often Run looks for an attempt due for a timed re-send.
+	// resendCheckEvery is how often Run checks for timed re-sends, activation catch-up and a lapsed subscription.
 	resendCheckEvery = 250 * time.Millisecond
 )
 
@@ -264,7 +264,7 @@ func (c *BFTClient) sendAttempt(ctx context.Context, o *outstandingRequest, held
 }
 
 // settleLocked applies the outcome of a send of o: an attempt refused for good, or no longer current, is dropped if it is still the published
-// one; nothing else of it changes. It reports whether o is still the current attempt. c.mu must be held.
+// one. The first successful send arms the subscription watchdog. It reports whether o is still the current attempt. c.mu must be held.
 func (c *BFTClient) settleLocked(ctx context.Context, o *outstandingRequest, err error) bool {
 	switch {
 	case errors.Is(err, ErrRequestAcrossActivation):
@@ -278,6 +278,9 @@ func (c *BFTClient) settleLocked(ctx context.Context, o *outstandingRequest, err
 			c.outstanding = nil
 		}
 		return false
+	}
+	if err == nil && o.submittedAt.IsZero() {
+		o.submittedAt = time.Now()
 	}
 	return true
 }
@@ -371,4 +374,51 @@ func (c *BFTClient) resendStale(ctx context.Context, now time.Time) {
 	c.resendPending(ctx, nil, "timer", now, func(o *outstandingRequest) bool {
 		return now.Sub(o.lastSent) >= every+o.jitter && now.Sub(c.deliveries().Delivered()) >= every
 	})
+}
+
+// watchSubscription asks the roots for their latest certificate if an outstanding submission
+// has gone one T2 without a forward certificate. Adoption retires the generation (including a
+// repeat with a newer root round), so stale or duplicate responses and re-sends cannot reset it.
+func (c *BFTClient) watchSubscription(ctx context.Context, now time.Time) {
+	t2 := c.opts.T2Timeout
+	if t2 <= 0 || now.Sub(c.lastWatchdogAttempt) < t2 ||
+		now.Sub(time.Unix(0, c.lastHandshake.Load())) < t2 {
+		return
+	}
+	token, active := c.role.Load().current()
+	if !active {
+		return
+	}
+	c.mu.Lock()
+	o := c.outstanding
+	if o == nil || !c.currentLocked(o) || c.roleEndedLocked(o) ||
+		o.submittedAt.IsZero() || now.Sub(o.submittedAt) < t2 {
+		c.mu.Unlock()
+		return
+	}
+	age := now.Sub(o.submittedAt)
+	c.mu.Unlock()
+	if c.crossesActivation(o.rootEpoch) {
+		return // catchUpActivation owns the newer epoch
+	}
+
+	err := c.sendHandshakeIf(ctx, func() {
+		c.lastWatchdogAttempt = time.Now()
+	}, func(epoch uint64) bool {
+		if epoch != o.rootEpoch || c.crossesActivation(o.rootEpoch) || !c.role.Load().admits(token) {
+			return false
+		}
+		c.mu.Lock()
+		current := c.currentLocked(o) && !c.roleEndedLocked(o)
+		c.mu.Unlock()
+		if current && c.log != nil {
+			c.log.DebugContext(ctx, "subscription watchdog re-sending handshake",
+				"requestRound", o.req.IRRound(), "heldRootRound", o.on.rootRound, "rootEpoch", epoch,
+				"submissionAge", age, "t2Timeout", t2)
+		}
+		return current
+	})
+	if err != nil && c.log != nil {
+		c.log.WarnContext(ctx, "subscription watchdog handshake failed", "err", err)
+	}
 }

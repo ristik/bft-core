@@ -346,8 +346,10 @@ For the public profile pass `--vr-pos --validators 4 --utb`, a clean
 `--pos-contracts` checkout at `pins.json`'s `vr-contracts` commit, and
 `--vr-fresh-measurement` from the independent
 [sixteen-seat measurement](measurements/README.md). The profile fixes four
-genesis seats, a target of five and a ceiling of sixteen. Set
-`--block-interval-ms 10000 --pos-cadence-rounds 400 --pos-cadence-seconds 300`
+genesis seats, a target of five and a ceiling of sixteen. Newly generated
+networks default to a 10-second EVM block interval with a 20-second shard T2.
+`--block-interval-ms` overrides it. The fast rehearsal jobs explicitly use
+`--block-interval-ms 0`. Set `--pos-cadence-rounds 400 --pos-cadence-seconds 300`
 for the public stage and its private rehearsal. For a public generation pass
 the site's RPC URL as `--public-rpc-url`. The existing
 `--captcha-secret-file` must be a regular file with UID 10001 and mode 0400.

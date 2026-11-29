@@ -459,8 +459,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		options = append(options, consensus.WithFrontierSampler(samplerCfg), consensus.WithFrontierSigning())
 	}
 
-	if flags.PosDeploymentFile != "" || flags.VRDeploymentFile != "" {
-		// the witnesses of a block's controls are fetched by hash from the other root nodes before the block is executed
+	if flags.HandoffProfile || flags.PosDeploymentFile != "" || flags.VRDeploymentFile != "" {
+		// the witnesses of a block's controls, and the successor body and candidate a handoff's H needs (bft-core#1381), are fetched by hash
+		// from the other root nodes before the block is executed: every profile-3 deployment admits assignment Freezes
 		options = append(options, consensus.WithWitnessFetcher(func(ctx context.Context, hash [32]byte, peers []peer.ID, maxBytes int) ([]byte, error) {
 			return poswitness.Fetch(ctx, poswitness.FromLibp2p(host), peers, hash, maxBytes)
 		}))
@@ -505,8 +506,6 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 			flags.PathWithDefault("", posRetirementStateFileName)); err != nil {
 			return err
 		}
-		stopWitnesses := serveWitnesses(host, cm)
-		defer stopWitnesses()
 	}
 	if flags.VRDeploymentFile != "" {
 		if !flags.HandoffProfile || flags.PosDeploymentFile != "" || flags.GenesisIdentitiesFile == "" {
@@ -515,6 +514,9 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if err = enableVRServices(cm, orchestration, trustBaseStore, trustBase, shardConfs, flags.VRDeploymentFile); err != nil {
 			return err
 		}
+	}
+	if flags.HandoffProfile {
+		// every profile-3 root serves what the others fetch by hash: control witnesses and a handoff's successor body and candidate (#1381)
 		stopWitnesses := serveWitnesses(host, cm)
 		defer stopWitnesses()
 	}

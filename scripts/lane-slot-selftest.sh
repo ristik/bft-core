@@ -148,13 +148,20 @@ s=socket.socket()
 if sys.argv[2] == "listen": s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)   # (a holder that is merely bound, without SO_REUSEADDR, blocks a later bind too)
 s.bind(("127.0.0.1", int(sys.argv[1])))
 if sys.argv[2] == "listen": s.listen(1)
-time.sleep(30)' "$1" "$2" & }
+time.sleep(int(sys.argv[3]))' "$1" "$2" "${3:-30}" & }
 for mode in listen bound; do
   port=$((38000 + RANDOM % 1000)); hold "$port" "$mode"; hp=$!; sleep 0.7
   if out=$(env -u LANE_SLOT bash -uc "source '$here/lib/lane-slot.sh'; lane_port_preflight $port selftest" 2>&1); then fail "preflight passed a port held by a $mode socket"
   else case "$out" in *"cannot be bound"*) pass "preflight refuses a port held by a $mode socket, with a clear message (no unbound-variable error)" ;; *) fail "preflight message for a $mode socket: $out" ;; esac; fi
   kill "$hp" 2>/dev/null; wait "$hp" 2>/dev/null
 done
+port=$((38000 + RANDOM % 1000)); hold "$port" listen 7; hp=$!; sleep 0.7
+if lane_port_bindable "$port"; then fail "draining listener did not bind"
+elif LANE_PORT_PREFLIGHT_SECONDS=10 lane_port_preflight "$port" selftest; then pass "explicit preflight retry waits for the draining listener"
+else fail "explicit preflight retry did not wait for the draining listener"; fi
+wait "$hp" 2>/dev/null
+if LANE_PORT_PREFLIGHT_SECONDS=121 lane_port_preflight "$port" selftest >/dev/null 2>&1; then fail "unbounded retry was accepted"
+else pass "preflight rejects a retry outside the allowed range"; fi
 # a listener on another local address blocks a wildcard bind but not a loopback one: reth P2P (no --addr) must be probed on 0.0.0.0
 port=$((37000 + RANDOM % 900)); python3 -c 'import socket,time
 s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.2", '"$port"')); s.listen(1); time.sleep(20)' & hp=$!; sleep 0.7

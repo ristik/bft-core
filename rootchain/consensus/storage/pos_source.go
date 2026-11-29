@@ -104,7 +104,7 @@ func (p *posStep) ack(candidates candidateSource, round, timestamp, evmEpoch uin
 	}
 	var result, assignment [32]byte
 	for i, h := range p.state.Pending {
-		preimage, err := candidates.HandoffCandidate(h.BodyID[:])
+		preimage, err := retainedCandidateView(candidates, h.BodyID[:])
 		if err != nil || len(preimage) == 0 {
 			return errors.Join(ErrPosSource, fmt.Errorf("candidate of pending handoff %d unavailable", i), err)
 		}

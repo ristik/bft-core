@@ -57,10 +57,8 @@ ROOT_CPUS = 2.0
 # The EVM shard's target block interval (bft-core#1167, owner 2026-11-16: about one block every 10 s is fine for the testnet; 0 is one block per certification
 # round trip, about 1.6 to 2 s). Best effort and per node (`shard-node run --target-block-interval`): the leader delays its build, nothing checks it. The shard
 # conf's T2 must cover it, so it is derived from it (t2_for_block_interval); rehearsals and CI pass --block-interval-ms 0 and keep today's cadence and T2.
-# The default is 0 while the pinned ubft (pins.json) has no --target-block-interval: it switches to 10000 together with the pin and image bump that carries the
-# flag (bft-core#1169). A nonzero interval with an older pin is refused, never silently dropped.
-BLOCK_INTERVAL_MS = 0
-TESTNET_BLOCK_INTERVAL_MS = 10000   # the owner's testnet cadence: pass --block-interval-ms 10000 with a pin that has the flag (the default from bft-core#1169)
+# The current package pin supports pacing. This default applies when generating a new network.
+BLOCK_INTERVAL_MS = 10000
 # The T2 of a shard without a block interval: what every lane and earlier generation used.
 BASE_T2_MS = 5000
 ROOT_BLOCK_RATE_MS = 900   # the roots' --block-rate default (consensus.BlockRate); the package does not change it
@@ -266,11 +264,14 @@ def check_shipped_ureth_flags(compose, path, n):
 
 def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, with_pos=False, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, utb_aggregator='integration', *,
              payout=FAUCET_PAYOUT, subnets=None, root_cpus=ROOT_CPUS, block_interval_ms=0, port_offset=0,
-             vr_pos=False, vr_authority_follow=None, vr_paired_activation=None, captcha_secret_file='./faucet-secrets/hcaptcha-secret', public_p2p_ip=None):
+             vr_pos=False, vr_authority_follow=None, vr_paired_activation=None, captcha_secret_file='./faucet-secrets/hcaptcha-secret', public_p2p_ip=None,
+             ureth_peers=None):
     """JSON is a YAML subset, accepted directly by Docker Compose. `utb`: the pinned EntryID of the UTB genesis entry (0x..), or None for the package without the signed history.
     `payout`: the faucet signer's payout per claim (UCT, network.json's). `subnets`: bridged_subnets(), the faucet and edge networks. `root_cpus`: each root's CPU quota.
     `block_interval_ms`: the shard nodes' --target-block-interval (0: none). `port_offset`: added to every host-published port (HOST_PORTS), so
-    generations co-hosted on one machine do not collide (the lane slot scheme, scripts/lane-slot.sh); the container ports do not change."""
+    generations co-hosted on one machine do not collide (the lane slot scheme, scripts/lane-slot.sh); the container ports do not change.
+    `ureth_peers`: {i: devp2p node id} of the execution clients (ureth_key.node_ids), or None while the keys do not exist yet (the boot compose
+    starts only the authorities): each ureth then trusts every other one, so pending transactions gossip among them (bft-core#1362)."""
     subnets = subnets or bridged_subnets()
     services = {}
     def service(name, image, command, mounts=(), memory='256m', cpu=0.5, networks=None, pod=None, **extra):
@@ -345,6 +346,10 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
             '--authrpc.jwtsecret','/jwt/jwt.hex','--authrpc.addr',execution_bind,'--authrpc.port','8551',
             '--http','--http.addr',execution_bind,'--http.port','8545','--http.api','eth,net,web3,debug',   # the paired shard reads debug_getRawHeader for the parent registry witness
             *(['--unicity.archive-state-proofs'] if vr_pos else ['--rpc.eth-proof-window','64']), '--disable-discovery','--ipcdisable',
+            # bft-core#1362: ureth's transaction gossip connects trusted peers only (ristik/ureth#34); without them every pool is an island and a
+            # transaction sent to one execution client is mined only in a round that client's own shard node leads. The service names resolve on the
+            # validators network (the pod's alias under --vr-pos); the devp2p port is not published.
+            *(['--trusted-peers', ureth_key.trusted_peers(ureth_peers, i)] if ureth_peers and n > 1 else []),
             '--log.file.max-files','0',   # no log file: the root filesystem is read-only (reth wants $HOME/.cache/reth/logs) and Docker's json-file driver already rotates stdout
             *vr_genesis.ureth_runtime_flags(ureth_flags, max_gas)]),   # the vector ureth-flags.txt ships to every later validator (#1321)
             ['./validator%d/ureth:/state'%i,ureth_key.mount(i),'./validator%d/jwt:/jwt:ro'%i,network], memory='1536m',cpu=1.0,
@@ -439,7 +444,7 @@ def main():
     p.add_argument('--faucet-daily-claims',type=int,default=FAUCET_DAILY_CLAIMS,help=f'claims in any 24 hours (default {FAUCET_DAILY_CLAIMS})')
     p.add_argument('--faucet-per-ip-limit',action='store_true',help='also one claim per client IP per 24 hours (off by default: clients behind one NAT would share a claim)')
     p.add_argument('--faucet-subnet',default=DEFAULT_SUBNETS['faucet'],help=f'the faucet network (default {DEFAULT_SUBNETS["faucet"]}); its first address is the guard\'s trusted proxy')
-    p.add_argument('--block-interval-ms',type=int,default=BLOCK_INTERVAL_MS,help=f'the EVM shard nodes\' target block interval in ms (default {BLOCK_INTERVAL_MS}: one block per certification round trip, as the lanes run; the testnet cadence is {TESTNET_BLOCK_INTERVAL_MS} and needs a pinned ubft with --target-block-interval, bft-core#1169); the shard conf\'s T2 is derived from it')
+    p.add_argument('--block-interval-ms',type=int,default=BLOCK_INTERVAL_MS,help=f'the EVM shard nodes\' target block interval in ms (default {BLOCK_INTERVAL_MS}; 0 for one block per certification round trip, as in the rehearsal lanes); the shard conf\'s T2 is derived from it')
     p.add_argument('--root-cpus',type=float,default=ROOT_CPUS,help=f'each root node\'s CPU quota (default {ROOT_CPUS}; 0.25..8)')
     p.add_argument('--edge-subnet',default=DEFAULT_SUBNETS['edge'],help=f'the edge network (default {DEFAULT_SUBNETS["edge"]}); its first address is the RPC gateway\'s and the lock-proof endpoint\'s trusted proxy')
     a=p.parse_args()
@@ -769,7 +774,8 @@ def main():
         if a.public_rpc_url: network['public_rpc_url']=a.public_rpc_url
         write(out/'network/network.json',network)
         if not vr_info: flags=[*flags,'--unicity.genesis-commitment='+genesis_commitment(json.loads((home/'genesis.json').read_text()))]
-        final=immutable(topology(out,a.validators,{'root':roots,'evm':evms},records['images'],a.captcha_sitekey,flags,max_gas,bool(genesis),a.rpc_bind,**topology_options))
+        final=immutable(topology(out,a.validators,{'root':roots,'evm':evms},records['images'],a.captcha_sitekey,flags,max_gas,bool(genesis),a.rpc_bind,
+                                 ureth_peers=ureth_key.node_ids(out,a.validators),**topology_options))
         check_authorities_unchanged(boot,final,a.validators)
         if vr_info: check_shipped_ureth_flags(final,out/'network/ureth-flags.txt',a.validators)
         write(out/'compose.yaml',final)

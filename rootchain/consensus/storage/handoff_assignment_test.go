@@ -272,13 +272,27 @@ func (f *assignmentFixture) candidate(t *testing.T) evmassign.Candidate {
 // assignment and no EVM binding.
 func (f *assignmentFixture) rootOnly(t *testing.T, committee []evmassign.RootMember) builtFreeze {
 	t.Helper()
-	legacy := f.build(t, f.candidate(t))
-	auth := FreezeAuthorization{Version: 1, Parent: bytes.Clone(f.parent), Candidate: bytes.Repeat([]byte{4}, 32)}
-	body := legacy.body
-	body.Members = nil
+	// a root-only body commits the operator candidate of its members (#1381 review)
+	operator, err := evmroot.D4OperatorCandidateDigest(rootOnlyMembers(committee))
+	require.NoError(t, err)
+	return f.rootOnlyCommitting(t, committee, operator[:])
+}
+
+func rootOnlyMembers(committee []evmassign.RootMember) evmroot.WeightSet {
+	var ws evmroot.WeightSet
 	for _, m := range committee {
-		body.Members = append(body.Members, evmroot.Member{StakingID: m.NodeID, NodeID: m.NodeID, ConsensusKey: m.Key, Weight: 1})
+		ws = append(ws, evmroot.Member{StakingID: m.NodeID, NodeID: m.NodeID, ConsensusKey: m.Key, Weight: 1})
 	}
+	return ws
+}
+
+// rootOnlyCommitting is rootOnly with the body and the companion committing the given candidate digest.
+func (f *assignmentFixture) rootOnlyCommitting(t *testing.T, committee []evmassign.RootMember, candidate []byte) builtFreeze {
+	t.Helper()
+	legacy := f.build(t, f.candidate(t))
+	body := legacy.body
+	body.Members = rootOnlyMembers(committee)
+	auth := FreezeAuthorization{Version: 1, Parent: bytes.Clone(f.parent), Candidate: bytes.Clone(candidate)}
 	body.RootThreshold = evmroot.RootQuorumThreshold(uint64(len(body.Members)))
 	body.ChangeRecordHash = evmroot.D4CandidateContextHash(5, f.predecessor, 0, auth.Candidate, 7)
 	require.NoError(t, body.Validate())

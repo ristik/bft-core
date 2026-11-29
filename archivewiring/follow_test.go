@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
@@ -26,6 +27,27 @@ type followRecord struct {
 	rec *archive.Record
 }
 
+type delayedFollowHost struct {
+	shardnode.EvidenceHost
+	silent map[peer.ID]bool
+	delay  time.Duration
+}
+
+func (h delayedFollowHost) CreateStream(ctx context.Context, id peer.ID, protocol string) (libp2pnetwork.Stream, error) {
+	if h.silent[id] {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	timer := time.NewTimer(h.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+	}
+	return h.EvidenceHost.CreateStream(ctx, id, protocol)
+}
+
 // followSource is an archive replica holding the given records that serves a non-validator follower through its public read budget.
 func followSource(t *testing.T, follower *network.Peer, f *wiringFixture, records []followRecord) peer.ID {
 	t.Helper()
@@ -41,6 +63,86 @@ func followSource(t *testing.T, follower *network.Peer, f *wiringFixture, record
 	require.NoError(t, server.SetPublicReads(Limits{Deadline: 5 * time.Second, Pending: 4, PerPeer: 2}))
 	server.Register(context.Background(), remote)
 	return remote.ID()
+}
+
+func TestHeadFollowerGivesSlowSourcesTheSharedPollBudget(t *testing.T) {
+	t.Parallel()
+	for _, bootstrap := range []bool{false, true} {
+		name := "head"
+		if bootstrap {
+			name = "bootstrap"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newWiringFixture(t, 2)
+			follower := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+			q, record := f.record(t, 0)
+			live := followSource(t, follower, f, []followRecord{{q, record}})
+			sources := []peer.ID{"silent-first", "silent-second", live}
+			host := delayedFollowHost{EvidenceHost: follower, silent: map[peer.ID]bool{sources[0]: true, sources[1]: true}, delay: 8 * time.Second}
+			limits := DefaultLimits()
+			h := HeadFollower{Binding: CertifiedBinding{Context: f.context, Subject: f.subject}, Host: host, Limits: limits,
+				Sources: func() []peer.ID { return sources }, NeedsBootstrap: func() bool { return bootstrap },
+				Offer: func(*types.UnicityCertificate, *certification.TechnicalRecord) bool { return true }}
+			started := time.Now()
+			require.True(t, h.Poll(context.Background()), "two silent sources cannot starve the eight-second source")
+			elapsed := time.Since(started)
+			require.Less(t, elapsed, limits.Deadline+2*time.Second, "the deadline covers the whole poll")
+			if bootstrap {
+				require.Less(t, elapsed, 15*time.Second, "a verified bootstrap ends the poll before the silent sources expire")
+			}
+		})
+	}
+}
+
+type observedBootstrapStream struct {
+	libp2pnetwork.Stream
+	reading chan struct{}
+	reset   chan struct{}
+}
+
+func (s *observedBootstrapStream) Read(p []byte) (int, error) {
+	close(s.reading)
+	return s.Stream.Read(p)
+}
+
+func (s *observedBootstrapStream) Reset() error {
+	err := s.Stream.Reset()
+	close(s.reset)
+	return err
+}
+
+func TestHeadFollowerBootstrapResetsOpenReadsBeforeReturning(t *testing.T) {
+	t.Parallel()
+	f := newWiringFixture(t, 2)
+	follower := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+	q, record := f.record(t, 0)
+	live := followSource(t, follower, f, []followRecord{{q, record}})
+	slowID := peer.ID("slow-bootstrap")
+	h := HeadFollower{Binding: CertifiedBinding{Context: f.context, Subject: f.subject}, Limits: DefaultLimits(),
+		Sources: func() []peer.ID { return []peer.ID{slowID, live} }, NeedsBootstrap: func() bool { return true },
+		Offer: func(*types.UnicityCertificate, *certification.TechnicalRecord) bool { return true }}
+	for range 2 {
+		slow := &observedBootstrapStream{Stream: silentSourceStream(), reading: make(chan struct{}), reset: make(chan struct{})}
+		t.Cleanup(func() { _ = slow.Close() })
+		h.Host = &sourceHost{EvidenceHost: follower, route: func(ctx context.Context, id peer.ID, _ int64) (libp2pnetwork.Stream, error, bool) {
+			if id == slowID {
+				return slow, nil, true
+			}
+			select {
+			case <-slow.reading: // The verified response comes only after the other stream starts reading.
+				return nil, nil, false
+			case <-ctx.Done():
+				return nil, ctx.Err(), true
+			}
+		}}
+		require.True(t, h.Poll(context.Background()))
+		select {
+		case <-slow.reset:
+		default:
+			t.Fatal("bootstrap returned with a slow stream still open")
+		}
+	}
 }
 
 // The root-free head follower offers the newest certificate it can verify from any source, ignores a source whose newer head is forged,

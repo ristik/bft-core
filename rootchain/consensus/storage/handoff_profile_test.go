@@ -59,6 +59,19 @@ func profileStore(t *testing.T) *BlockStore {
 	return s
 }
 
+// testFrozenTR is the technical record hash of the shard installTestFrozenShard installs: what a root-only H commits (#1381 review).
+func testFrozenTR(t *testing.T) []byte {
+	t.Helper()
+	key := []byte{0x3, 0x24, 0x8b, 0x61, 0x68, 0x51, 0xac, 0x6e, 0x43, 0x7e, 0xc2, 0x4e, 0xcc, 0x21, 0x9e, 0x5b, 0x42, 0x43, 0xdf, 0xa5, 0xdb, 0xdb, 0x8, 0xce, 0xa6, 0x48, 0x3a, 0xc9, 0xe0, 0xdc, 0x6b, 0x55, 0xcd}
+	conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
+		Validators: []*types.NodeInfo{{NodeID: "n", SigKey: key, Stake: 1}}}
+	si, err := NewShardInfo(conf, crypto.SHA256)
+	require.NoError(t, err)
+	h, err := si.TR.Hash()
+	require.NoError(t, err)
+	return h
+}
+
 func installTestFrozenShard(t *testing.T, s *BlockStore, parent []byte) {
 	t.Helper()
 	key := []byte{0x3, 0x24, 0x8b, 0x61, 0x68, 0x51, 0xac, 0x6e, 0x43, 0x7e, 0xc2, 0x4e, 0xcc, 0x21, 0x9e, 0x5b, 0x42, 0x43, 0xdf, 0xa5, 0xdb, 0xdb, 0x8, 0xce, 0xa6, 0x48, 0x3a, 0xc9, 0xe0, 0xdc, 0x6b, 0x55, 0xcd}
@@ -320,7 +333,7 @@ func TestHandoffControlLeafAndSuffix(t *testing.T) {
 	require.True(t, bytes.Equal(genesis.RootHash, root))
 
 	zero := make([]byte, 32)
-	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)
+	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), testFrozenTR(t) // a root-only H commits the unchanged record
 	addProfileBlock(t, s, 2, [][]byte{record("prepare", 2, 7, zero, body, zero)})
 	addProfileBlock(t, s, 3, [][]byte{record("freeze", 3, 7, frozen, body, zero)})
 	h := addProfileBlock(t, s, 4, [][]byte{record("commit", 4, 7, frozen, body, tr)})
@@ -768,7 +781,7 @@ func TestCommittedHandoffSuffixClearsPendingChanges(t *testing.T) {
 	s := profileStore(t)
 	installTestFrozenShard(t, s, bytes.Repeat([]byte{0x42}, 32))
 	zero := make([]byte, 32)
-	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)
+	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), testFrozenTR(t) // a root-only H commits the unchanged record
 	addProfileBlock(t, s, 2, [][]byte{record("prepare", 2, 7, zero, body, zero)})
 	addProfileBlock(t, s, 3, [][]byte{record("freeze", 3, 7, frozen, body, zero)})
 	h := addProfileBlock(t, s, 4, [][]byte{record("commit", 4, 7, frozen, body, tr)})
@@ -830,7 +843,7 @@ func TestProfileOffNonemptyByteIdentity(t *testing.T) {
 
 func TestFourRootNodesRefusePayloadQCOnCommittedBranch(t *testing.T) {
 	zero := make([]byte, 32)
-	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)
+	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), testFrozenTR(t) // a root-only H commits the unchanged record
 	signers := map[string]abcrypto.Signer{}
 	for _, id := range []string{"honest-1", "honest-2", "honest-3", "byzantine"} {
 		signer, err := abcrypto.NewInMemorySecp256K1Signer()
@@ -860,7 +873,7 @@ func TestFourRootNodesRefusePayloadQCOnCommittedBranch(t *testing.T) {
 
 func TestHandoffIsolatedGuards(t *testing.T) {
 	zero := make([]byte, 32)
-	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)
+	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), testFrozenTR(t) // a root-only H commits the unchanged record
 	t.Run("profile_requires_control", func(t *testing.T) {
 		require.ErrorIs(t, checkProfile(ProfileHandoff, ShardStates{}), ErrNetworkProfile)
 	})
@@ -970,7 +983,7 @@ func TestProfileHandoffReloadRejectsForgedSuffixPayload(t *testing.T) {
 	s := profileStore(t)
 	installTestFrozenShard(t, s, bytes.Repeat([]byte{0x42}, 32))
 	zero := make([]byte, 32)
-	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)
+	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), testFrozenTR(t) // a root-only H commits the unchanged record
 	addProfileBlock(t, s, 2, [][]byte{record("prepare", 2, 7, zero, body, zero)})
 	addProfileBlock(t, s, 3, [][]byte{record("freeze", 3, 7, frozen, body, zero)})
 	addProfileBlock(t, s, 4, [][]byte{record("commit", 4, 7, frozen, body, tr)})
@@ -993,7 +1006,7 @@ func TestProfileHandoffRejectsEpochJumpOnEveryBlockPath(t *testing.T) {
 	s := profileStore(t)
 	installTestFrozenShard(t, s, bytes.Repeat([]byte{0x42}, 32))
 	zero := make([]byte, 32)
-	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)
+	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), testFrozenTR(t) // a root-only H commits the unchanged record
 	addProfileBlock(t, s, 2, [][]byte{record("prepare", 2, 7, zero, body, zero)})
 	addProfileBlock(t, s, 3, [][]byte{record("freeze", 3, 7, frozen, body, zero)})
 	h := addProfileBlock(t, s, 4, [][]byte{record("commit", 4, 7, frozen, body, tr)})
