@@ -1021,13 +1021,20 @@ func exchangeOnce(ctx context.Context, host shardnode.EvidenceHost, id peer.ID, 
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = stream.SetDeadline(deadline)
 	}
+	reset := sync.OnceFunc(func() { _ = stream.Reset() })
+	stopReset := context.AfterFunc(ctx, reset)
+	defer func() {
+		if !stopReset() {
+			reset() // Wait for an in-flight reset before closing the stream.
+		}
+	}()
 	if err := writeFrame(stream, payload); err != nil {
-		_ = stream.Reset()
+		reset()
 		return nil, fmt.Errorf("%w: %v", ErrTransport, err)
 	}
 	answer, err := readFrame(stream, maxArchiveFrameBytes)
 	if err != nil {
-		_ = stream.Reset()
+		reset()
 		return nil, fmt.Errorf("%w: %v", ErrTransport, err)
 	}
 	if resetErr := decodeResetFrame(answer, id, payload); resetErr != nil {

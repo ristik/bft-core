@@ -1,12 +1,99 @@
 package cmd
 
 import (
+	"crypto"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/stretchr/testify/require"
+	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
+	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
+
+func TestLastSignedUCForAnExactBlockAfterLaterCertification(t *testing.T) {
+	signer, err := abcrypto.NewInMemorySecp256K1Signer()
+	require.NoError(t, err)
+	tb := testtrustbase.NewTrustBase(t, signer).(*types.RootTrustBaseV1)
+	conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: tb.NetworkID, PartitionID: 8, T2Timeout: 2500 * time.Millisecond, Epoch: 2}
+	trust, err := types.Cbor.Marshal(TrustBasesResponse{TrustBases: []*types.RootTrustBaseV1{tb}})
+	require.NoError(t, err)
+	root := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/trustbases":
+			_, _ = w.Write(trust)
+		case "/api/v1/q3/shard-conf":
+			_ = json.NewEncoder(w).Encode(conf)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer root.Close()
+
+	ack, carrier := common.Hash{1}, common.Hash{2}
+	later, tip := common.Hash{3}, common.Hash{4}
+	confHash, err := conf.Hash(crypto.SHA256)
+	require.NoError(t, err)
+	witness := func(block common.Hash, round uint64) any {
+		zero := make([]byte, 32)
+		state := [32]byte{0x55}
+		uc := testcertificates.CreateUnicityCertificate(t, signer,
+			&types.InputRecord{Version: 1, RoundNumber: round, Epoch: 2, Hash: state[:], BlockHash: block[:], PreviousHash: zero,
+				SummaryValue: []byte{}, Timestamp: types.GenesisTime},
+			conf, 100+round, zero, zero)
+		require.NoError(t, uc.Verify(tb, crypto.SHA256, conf.PartitionID, conf.ShardID, confHash))
+		raw, err := types.Cbor.Marshal(uc)
+		require.NoError(t, err)
+		return map[string]any{"companion": map[string]any{"witnesses": []hexutil.Bytes{raw}}}
+	}
+	ackWitness, laterWitness := witness(ack, 9), witness(later, 29)
+	srv := rpcServer(t, map[string]func(json.RawMessage) rpcResult{
+		"eth_getBlockByHash": func(params json.RawMessage) rpcResult {
+			if string(params) != `["`+ack.Hex()+`",false]` {
+				return rpcResult{err: "unexpected block hash"}
+			}
+			return rpcResult{result: signedUCBlock{Hash: ack, Number: 17}}
+		},
+		"eth_getBlockByNumber": func(params json.RawMessage) rpcResult {
+			switch string(params) {
+			case `["0x12",false]`:
+				return rpcResult{result: signedUCBlock{Hash: carrier, Parent: ack, Number: 18}}
+			case `["latest",false]`, `["0x26",false]`:
+				return rpcResult{result: signedUCBlock{Hash: tip, Parent: later, Number: 38}}
+			}
+			return rpcResult{err: "unexpected block number"}
+		},
+		"unicity_getSealCompanionV1": func(params json.RawMessage) rpcResult {
+			switch string(params) {
+			case `["` + carrier.Hex() + `"]`:
+				return rpcResult{result: ackWitness}
+			case `["` + tip.Hex() + `"]`:
+				return rpcResult{result: laterWitness}
+			}
+			return rpcResult{err: "unexpected witness request"}
+		},
+	})
+	args := []string{"validator", "last-signed-uc", "--execution", srv.URL, "--root-rpc", root.URL, "--epoch", "1"}
+	out, err := runCLI(t, args...)
+	require.NoError(t, err)
+	var newest signedUCView
+	require.NoError(t, json.Unmarshal([]byte(out), &newest))
+	require.Equal(t, later, newest.Block)
+
+	out, err = runCLI(t, append(args, "--block-hash", ack.Hex())...)
+	require.NoError(t, err)
+	var exact signedUCView
+	require.NoError(t, json.Unmarshal([]byte(out), &exact))
+	require.Equal(t, ack, exact.Block)
+	require.EqualValues(t, 2, exact.ShardEpoch)
+	require.EqualValues(t, 9, exact.ShardRound)
+}
 
 func TestLastSignedUCRequiresNamedValidatorsSignature(t *testing.T) {
 	seal := types.NewUnicitySeal()
