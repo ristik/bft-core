@@ -33,12 +33,14 @@ import (
 
 // Bounds. Every one of them is a cap on work or memory, never a correctness rule.
 const (
-	MaxCache      = 16  // prepared rejections retained
-	MaxNegative   = 256 // contexts remembered as "nothing to reject here"
-	MaxResolved   = 64  // results the committed root resolved
-	MaxInflight   = 2   // witnesses being collected at once
-	ProofBudget   = 5 * time.Second
-	maxRootBlocks = 256 // state root -> block hash memory (for quiet parents)
+	MaxCache               = 16  // prepared rejections retained
+	MaxNegative            = 256 // contexts remembered as "nothing to reject here"
+	MaxResolved            = 64  // results the committed root resolved
+	MaxInflight            = 2   // witnesses being collected at once
+	ProofBudget            = 5 * time.Second
+	maxRootBlocks          = 256 // state root -> block hash memory (for quiet parents)
+	maxWitnessWarnings     = 256
+	witnessWarningInterval = time.Minute
 	// Resubmit is how long a submitted rejection waits before the same one is offered again: a submission expires from the leaders'
 	// queue after posSubmissionTTL rounds, and on a quiet chain the context it was built for can outlive it.
 	Resubmit = time.Minute
@@ -74,6 +76,13 @@ type entry struct {
 	submitted time.Time
 }
 
+type witnessWarning struct {
+	result [32]byte
+	class  string
+}
+
+var errOpenOutputMismatch = errors.New("posreject: discovery disagrees with the certified open output")
+
 // Service implements storage.RejectProposer.
 type Service struct {
 	cfg Config
@@ -86,6 +95,7 @@ type Service struct {
 	resolved [][32]byte
 	roots    map[[32]byte][32]byte
 	rootsOrd [][32]byte
+	warnings map[witnessWarning]time.Time
 	slots    chan struct{}
 	wg       sync.WaitGroup
 }
@@ -114,7 +124,7 @@ func New(cfg Config) (*Service, error) {
 		cfg.Now = time.Now
 	}
 	return &Service{cfg: cfg, log: cfg.Log.With("component", "posreject"), inflight: map[storage.RejectionContext]struct{}{},
-		roots: map[[32]byte][32]byte{}, slots: make(chan struct{}, MaxInflight)}, nil
+		roots: map[[32]byte][32]byte{}, warnings: map[witnessWarning]time.Time{}, slots: make(chan struct{}, MaxInflight)}, nil
 }
 
 // Wait waits for the collections in flight.
@@ -198,7 +208,7 @@ func (s *Service) collect(ctx storage.RejectionContext, fetchAt [32]byte) {
 	switch {
 	case err != nil:
 		s.mu.Unlock()
-		s.log.Debug("rejection witness not collected; retried at a later parent", "error", err)
+		s.warnWitnessFailure(prepared.ResultID, err)
 		return
 	case negative:
 		if len(s.negative) >= MaxNegative {
@@ -225,6 +235,51 @@ func (s *Service) collect(ctx storage.RejectionContext, fetchAt [32]byte) {
 	s.submit(prepared)
 }
 
+func witnessFailureClass(id [32]byte, err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, vrstate.ErrPins):
+		return "pins"
+	case errors.Is(err, errOpenOutputMismatch):
+		return "open-output"
+	case errors.Is(err, evmstate.ErrProof), errors.Is(err, evmstate.ErrWitness), errors.Is(err, vrstate.ErrState):
+		return "verification"
+	case id == ([32]byte{}):
+		return "discovery"
+	default:
+		return "collection"
+	}
+}
+
+func (s *Service) warnWitnessFailure(id [32]byte, err error) {
+	key := witnessWarning{result: id, class: witnessFailureClass(id, err)}
+	now := s.cfg.Now()
+	s.mu.Lock()
+	if last, ok := s.warnings[key]; ok && now.Sub(last) < witnessWarningInterval {
+		s.mu.Unlock()
+		return
+	}
+	if len(s.warnings) >= maxWitnessWarnings {
+		for k, last := range s.warnings {
+			if now.Sub(last) >= witnessWarningInterval {
+				delete(s.warnings, k)
+			}
+		}
+		if len(s.warnings) >= maxWitnessWarnings {
+			s.mu.Unlock()
+			return
+		}
+	}
+	s.warnings[key] = now
+	s.mu.Unlock()
+	result := "unknown"
+	if id != ([32]byte{}) {
+		result = fmt.Sprintf("%x", id)
+	}
+	s.log.Warn("rejection witness not collected; retried at a later parent", "result", result, "class", key.class, "error", err)
+}
+
 func (s *Service) build(ctx context.Context, src evmstate.ProofSource, rc storage.RejectionContext) (storage.PreparedRejection, bool, error) {
 	if s.cfg.VR != nil {
 		return s.buildVR(ctx, src, rc)
@@ -237,6 +292,7 @@ func (s *Service) build(ctx context.Context, src evmstate.ProofSource, rc storag
 	if id == ([32]byte{}) || s.isResolved(id) {
 		return out, true, nil
 	}
+	out.ResultID = id
 	witness, f, err := s.cfg.Build(ctx, src, s.cfg.Pins, id)
 	if err != nil {
 		return out, false, err
@@ -273,6 +329,7 @@ func (s *Service) buildVR(ctx context.Context, src evmstate.ProofSource, rc stor
 	if id == ([32]byte{}) || s.isResolved(id) {
 		return out, true, nil
 	}
+	out.ResultID = id
 	witness, _, err := vrstate.BuildRejectWitness(ctx, src, pins, open)
 	if err != nil {
 		return out, false, err
@@ -282,6 +339,9 @@ func (s *Service) buildVR(ctx context.Context, src evmstate.ProofSource, rc stor
 	st, err := vrstate.VerifyReject(witness, rc.Parent.StateRoot, pins, open)
 	if err != nil {
 		return out, false, err
+	}
+	if st.Output.OpenOutput != open {
+		return out, false, fmt.Errorf("%w: authenticated value %x", errOpenOutputMismatch, st.Output.OpenOutput)
 	}
 	o := st.Output.Output
 	reason, due := vrschema.RejectDue(o.State, st.Progress, o.ExpiresAtProgress, false)

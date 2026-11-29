@@ -451,6 +451,97 @@ func TestNewFrontierAcceptsPreviouslyCoveredBodyBeforePrune(t *testing.T) {
 	require.EqualValues(t, 2, image.Frontier.Anchor.Height)
 }
 
+// A parent frontier can already have pruned its observation when the next
+// leader stores a local block. Advancing past that block must leave a usable
+// journal even if the separate prune transaction has not run yet.
+func TestFrontierKeepsLocalAuthorizationUntilBodyIsPruned(t *testing.T) {
+	s, f, c, policy, first, limits := frontierTestSetupWithFixture(t, t.TempDir()+"/journal.db")
+	defer s.Close()
+	ctx := context.Background()
+	require.NoError(t, s.AdvanceFrontier(ctx, c, limits, []frontier.Coverage{first}))
+	require.NoError(t, s.PruneFrontier(ctx, c, limits))
+
+	appendBlock := func(parent frontier.Coverage, local bool) frontier.Coverage {
+		height := parent.Anchor.Height + 1
+		state := common.Hash{31: byte(6 + height)}
+		parentHash := common.Hash(parent.Anchor.Subject.BlockHash)
+		header := &gethtypes.Header{ParentHash: parentHash, Root: state, Number: new(big.Int).SetUint64(height),
+			Difficulty: new(big.Int), BaseFee: big.NewInt(1)}
+		hash := header.Hash()
+		var authUC types.UnicityCertificate
+		var authTR certification.TechnicalRecord
+		require.NoError(t, types.Cbor.Unmarshal(parent.Material.ResultingUC, &authUC))
+		require.NoError(t, types.Cbor.Unmarshal(parent.Material.ResultingTR, &authTR))
+		require.NoError(t, s.PutJournalCandidate(ctx, c, limits, JournalCandidate{
+			Number: height, ParentNumber: height - 1, Round: height,
+			Hash: hash.Bytes(), StateRoot: state.Bytes(), ParentHash: parentHash.Bytes(), ParentState: parent.Anchor.StateRoot[:],
+			Raw: []byte{byte(height)}, BlockSize: 1, LocallyBuilt: local, AuthorizingUC: &authUC, AuthorizingTR: &authTR,
+		}))
+		obs := f.observation(&types.InputRecord{Version: 1, RoundNumber: height, PreviousHash: parent.Anchor.StateRoot[:],
+			Hash: state.Bytes(), BlockHash: hash.Bytes(), SummaryValue: []byte{}, Timestamp: 1_700_000_000 + height},
+			height+1, parent.Anchor.Round+1)
+		prepared, _, err := s.PrepareObservation(ctx, c, obs)
+		require.NoError(t, err)
+		_, _, err = s.CommitObservation(prepared)
+		require.NoError(t, err)
+
+		headerRaw, err := rlp.EncodeToBytes(header)
+		require.NoError(t, err)
+		bodyRaw, err := rlp.EncodeToBytes(&gethtypes.Body{})
+		require.NoError(t, err)
+		resultUC, err := types.Cbor.Marshal(obs.Certificate())
+		require.NoError(t, err)
+		resultTR, err := types.Cbor.Marshal(obs.TechnicalRecord())
+		require.NoError(t, err)
+		material := &archive.Record{Header: headerRaw, Body: bodyRaw, CanonicalRootInput: []byte{byte(height)},
+			OriginalUC: parent.Material.ResultingUC, OriginalTR: parent.Material.ResultingTR, ResultingUC: resultUC, ResultingTR: resultTR,
+			Companion: []byte{1}}
+		subject := archive.Request{Context: policy.Context, BlockHash: [32]byte(hash)}
+		req, err := archive.EncodeRequest(subject)
+		require.NoError(t, err)
+		digest, err := archive.ManifestDigest(subject, material)
+		require.NoError(t, err)
+		dig := sha256.Sum256(req)
+		return frontier.Coverage{Anchor: frontier.Record{Sequence: height, Height: height, Round: obs.Certificate().GetRootRoundNumber(),
+			StateRoot: [32]byte(state), Subject: subject, Acks: [2]frontier.Acknowledgment{
+				{Replica: "first", RequestDigest: dig, ManifestDigest: digest},
+				{Replica: "second", RequestDigest: dig, ManifestDigest: digest},
+			}}, Material: material}
+	}
+
+	second := appendBlock(first, true)
+	third := appendBlock(second, false)
+	image, err := s.LoadJournal(ctx, c, limits)
+	require.NoError(t, err)
+	require.Less(t, len(image.Observations), limits.Observations, "this frontier transition does not require capacity eviction")
+	for _, o := range image.Observations {
+		require.NotEqual(t, first.Anchor.Round, o.UC.GetRootRoundNumber(), "the first frontier owns the only retained copy of its result")
+	}
+	require.NoError(t, s.AdvanceFrontier(ctx, c, limits, []frontier.Coverage{second, third}))
+	_, err = s.LoadJournal(ctx, c, limits)
+	require.NoError(t, err, "moving the frontier must keep the journal usable before pruning")
+
+	var parentCover []byte
+	require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketName)
+		key := coverageKey(first.Anchor.Height)
+		parentCover = bytes.Clone(b.Get(key))
+		return b.Delete(key)
+	}))
+	_, err = s.LoadJournal(ctx, c, limits)
+	require.ErrorContains(t, err, "authorization=false result=true", "the embedded UC/TR alone cannot authorize a retained local body")
+	require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketName).Put(coverageKey(first.Anchor.Height), parentCover)
+	}))
+	require.NoError(t, s.PruneFrontier(ctx, c, limits))
+	image, err = s.LoadJournal(ctx, c, limits)
+	require.NoError(t, err, "the prune must not lose a surviving local body's authorization")
+	require.Len(t, image.Candidates, 1)
+	require.Equal(t, third.Anchor.Subject.BlockHash[:], image.Candidates[0].Candidate.Hash)
+	require.Empty(t, image.Observations)
+	require.EqualValues(t, 3, image.Frontier.Floor)
+}
+
 func TestFrontierCommitAndPruneGuards(t *testing.T) {
 	s, c, _, item, limits := frontierTestSetup(t, t.TempDir()+"/journal.db")
 	defer s.Close()
