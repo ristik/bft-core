@@ -139,13 +139,16 @@ func (s Sender) checkConsumed(tx Tx) error {
 			continue
 		}
 		if p.Outcome != "" && p.ResolvedAt != nil {
+			if p.Abandoned {
+				return fmt.Errorf("the saved signer-set apply was abandoned in %s. Use a new proposal", archived.path)
+			}
 			continue
 		}
 		detail, err := s.describeIntent(&p)
 		if err != nil {
 			return err
 		}
-		return fmt.Errorf("a finalized nonce was consumed without a tracked receipt for this operation; saved %s in %s, use ubft validator tx status or resolve", detail, archived.path)
+		return fmt.Errorf("a finalized nonce was consumed without a tracked receipt for this operation; saved %s in %s, use %s status or resolve", detail, archived.path, s.recoveryCommand())
 	}
 	return nil
 }

@@ -60,6 +60,7 @@ type Chain struct {
 	Governor     ethcommon.Address
 	Signers      [5]ethcommon.Address
 	MsigNonce    uint64
+	signerChange stagedSigners
 	NextChangeID uint64
 
 	Identities map[uint64]*Identity

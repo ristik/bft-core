@@ -1,6 +1,7 @@
 package vrclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"errors"
@@ -55,7 +56,16 @@ type Sender struct {
 	Poll time.Duration
 	// ReplacementFeeCap permits a replacement during explicit recovery up to this many wei per gas. Zero resends the same bytes.
 	ReplacementFeeCap uint64
-	journal           *txJournal
+	// BeforeSend checks the original call immediately before signing or broadcasting an attempt.
+	BeforeSend func(context.Context, Tx) error
+	// ResolveReceipt supplies a terminal outcome for a successful receipt in explicit recovery.
+	// An empty outcome uses the default effect checks. The resolver still requires finality.
+	ResolveReceipt func(Tx, *Receipt) (string, error)
+	// ExpectedSignerSet validates the original proposal and returns its staged addresses for apply recovery.
+	ExpectedSignerSet func(Tx) ([MultisigSignerCount]ethcommon.Address, error)
+	// RecoveryCommand names the journal command group in operator hints.
+	RecoveryCommand string
+	journal         *txJournal
 }
 
 // From is the sender's address.
@@ -194,6 +204,9 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 	if s.journal != nil && uint64(nonce) < s.journal.nextNonce {
 		nonce = hexutil.Uint64(s.journal.nextNonce)
 	}
+	if err := s.checkSend(ctx, p.Tx); err != nil {
+		return ethcommon.Hash{}, nil, err
+	}
 	tx, err := types.SignNewTx(s.Key, types.LatestSignerForChainID(s.ChainID), &types.DynamicFeeTx{ChainID: s.ChainID, Nonce: uint64(nonce),
 		GasTipCap: p.Tip, GasFeeCap: p.FeeCap, Gas: p.Gas * 13 / 10, To: &p.Tx.To, Data: p.Tx.Data, Value: p.Tx.Value})
 	if err != nil {
@@ -205,16 +218,39 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 	}
 	if s.journal != nil {
 		entry := &pendingTx{Purpose: txPurpose(p.Tx), Family: txFamily(p.Tx), Scope: p.Tx.Generation,
-			Intent: intentOf(p.Tx), Attempts: []txAttempt{{Raw: raw}}}
+			Intent: intentOf(p.Tx), Attempts: []txAttempt{{Raw: raw, NeverBroadcast: isSignerSetApply(p.Tx.Data)}}}
 		if err := s.journal.save(entry); err != nil {
 			return tx.Hash(), nil, err
 		}
 		return s.sendJournaled(ctx, []*types.Transaction{tx})
 	}
+	if err := s.checkSend(ctx, p.Tx); err != nil {
+		return tx.Hash(), nil, err
+	}
 	if err := s.broadcast(ctx, raw); err != nil {
 		return tx.Hash(), nil, err
 	}
 	return s.waitForReceipt(ctx, []ethcommon.Hash{tx.Hash()})
+}
+
+func (s Sender) checkSend(ctx context.Context, tx Tx) error {
+	if s.BeforeSend == nil {
+		if isSignerSetApply(tx.Data) {
+			return errSignerSetApplyNeedsGovernance
+		}
+		return nil
+	}
+	return s.BeforeSend(ctx, tx)
+}
+
+var (
+	errSignerSetApplyNeedsGovernance = errors.New("saved signer-set apply requires the governance preflight. Use ubft governance tx resolve")
+	// ErrSignerSetSuperseded reports that the original set is no longer staged.
+	ErrSignerSetSuperseded = errors.New("the saved signer-set apply was superseded")
+)
+
+func isSignerSetApply(data []byte) bool {
+	return bytes.Equal(data, MultisigABI.Methods["applySigners"].ID)
 }
 
 func (s Sender) broadcast(ctx context.Context, raw []byte) error {
