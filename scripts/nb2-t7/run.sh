@@ -2,18 +2,25 @@
 # Run from a fresh, dedicated bft-core checkout on the dev server.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+source scripts/nb2-t7/shutdown.sh
+mongo_timeout=timeout
+if command -v gtimeout >/dev/null; then mongo_timeout=gtimeout; fi
 : "${NB2_OUT:?absolute path to a new evidence directory}"
 : "${NB2_CONTRACTS:?pinned contracts checkout with full build}"
 : "${NB2_PLUGIN:?pinned plug-in source checkout}"
 : "${AGG_BIN:?pinned aggregator executable}"
 : "${URETH_BIN:?pinned ureth executable}"
+: "${NB2_URETH_SOURCE:?checkout containing the pinned Ureth source}"
+NB2_LANE_SLOT=${NB2_LANE_SLOT:-2}
+[[ "$NB2_LANE_SLOT" = 0 || "$NB2_LANE_SLOT" = 2 ]] ||
+  { echo "NB2 T7 requires private slot 0 or 2" >&2; exit 2; }
 [[ "$NB2_OUT" = /* && ! -e "$NB2_OUT" && ! -e test-nodes ]] ||
   { echo "T7 requires a new absolute evidence path and a fresh checkout" >&2; exit 2; }
 if [[ -n "${NB2_SCENARIO_DRIVER:-}" ]]; then
   [[ "$NB2_SCENARIO_DRIVER" = /* && -f "$NB2_SCENARIO_DRIVER" && -x "$NB2_SCENARIO_DRIVER" ]] ||
     { echo "NB2_SCENARIO_DRIVER must be an absolute path to a local executable" >&2; exit 2; }
 fi
-pins=scripts/nb2-t7/pins.json
+pins=scripts/nb2-t7/qualification-pins.json
 for component in contracts plugin; do
   case "$component" in contracts) checkout=$NB2_CONTRACTS;; plugin) checkout=$NB2_PLUGIN;; esac
   [[ "$(git -C "$checkout" rev-parse HEAD)" = "$(jq -r ".$component" "$pins")" ]]
@@ -40,22 +47,37 @@ export NB2_T7_LANE=1 M2_PROFILE2=1 Q3_B1=1 UTB_LANE=1 SIGNING=authority DNB_AGG_
 export M2_RUN_LOG_DIR="$NB2_OUT/paired" UTB_VERIFIER="$NB2_OUT/utb-evidence"
 export CI_MONGO_NAME="nb2-t7-$$"
 lane_token=
+claim=
 lane_pid=
 mongo_started=
 plugin_build=$(mktemp -d "$NB2_OUT/.plugin.XXXXXX")
 cleanup() {
   trap '' TERM HUP INT
-  if [[ -n "$lane_pid" ]]; then
-    kill -TERM "$lane_pid" 2>/dev/null || true
-    wait "$lane_pid" || true
+  local pid remaining release_status=0 slot=${claim%% *} groups=()
+  [[ -z "$lane_pid" ]] || groups+=("-$lane_pid")
+  # Include a job started just before a signal arrived, even before $! was saved.
+  for pid in $(jobs -p); do groups+=("-$pid"); done
+  if ! nb2_stop_targets 60 ${groups[@]+"${groups[@]}"}; then
+    echo 'NB2 retained the slot claim because its process groups are still running' >&2
+    exit 1
   fi
   if [[ -n "$mongo_started" ]]; then
-    bash scripts/ci/mongo-up.sh down "$NB2_OUT/mongo" || true
+    "$mongo_timeout" -k 5s 30s bash scripts/ci/mongo-up.sh down "$NB2_OUT/mongo" || true
+    if ! remaining=$("$mongo_timeout" -k 5s 15s docker container ls -aq --filter "name=^/${CI_MONGO_NAME}$") || [[ -n "$remaining" ]]; then
+      echo "NB2 retained the slot claim because it could not confirm MongoDB stopped ($CI_MONGO_NAME)" >&2
+      exit 1
+    fi
   fi
   if [[ -n "$lane_token" ]]; then
-    (unset LANE_SLOT; scripts/lane-slot.sh release --owner nb2-t7 --token "$lane_token") || true
+    (unset LANE_SLOT; scripts/lane-slot.sh release --owner nb2-t7 --token "$lane_token") || release_status=$?
   fi
   rm -rf -- "$plugin_build"
+  # A token-only lookup returns 2 if acquisition never published a claim.
+  if [[ "$release_status" -ne 0 && ( -n "$claim" || "$release_status" -ne 2 ) ]]; then
+    printf 'NB2 could not release slot %s claim (owner nb2-t7, token %s). The claim may still be held.\n' \
+      "${slot:-unknown}" "$lane_token" >&2
+    exit "$release_status"
+  fi
 }
 trap cleanup EXIT
 trap 'exit 143' HUP INT TERM
@@ -70,15 +92,20 @@ lane_token=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen)
 # Let the helper finish even when the terminal signals the whole process group.
 claim=$(
   trap '' TERM HUP INT
-  scripts/lane-slot.sh acquire --owner nb2-t7 --profile paired-default --token "$lane_token"
+  scripts/lane-slot.sh acquire --owner nb2-t7 --profile paired-default --token "$lane_token" --slot "$NB2_LANE_SLOT"
 )
 read -r LANE_SLOT _ <<<"$claim"
 export LANE_SLOT
 mongo_started=1
-bash scripts/ci/mongo-up.sh up "$NB2_OUT/mongo"
+# Each launcher job owns its process group, including descendants of the paired lane.
+set -m
+bash scripts/ci/mongo-up.sh up "$NB2_OUT/mongo" &
+lane_pid=$!
+wait "$lane_pid"
+nb2_stop_targets 60 "-$lane_pid"
 bash scripts/reth-paired-devnet.sh 4 10 &
 lane_pid=$!
+set +m
 rc=0
 wait "$lane_pid" || rc=$?
-lane_pid=
 exit "$rc"
