@@ -47,18 +47,7 @@ import (
 // first starts (deploy/testnet/validator-container/validator.py): a volume carrying it never runs an authority again.
 const authorityLifetimeMarker = "lifetime"
 
-// custodyPosition is StakeCustody.positions(id).
-type custodyPosition struct {
-	Owner               common.Address
-	Withdrawal          common.Address
-	RootKeyHash         [32]byte
-	StagedRootKeyHash   [32]byte
-	Generation          uint64
-	RoleNonce           uint64
-	OpenLots            uint32
-	LotCount            uint32
-	RetirementRequested bool
-}
+type custodyPosition = vrclient.CustodyPosition
 
 // posBindingState is what a PoS key change decides from: custody's position and exclusion, the election's delegation at custody's
 // generation and its open result, and VR's identity (current and staged bindings).
@@ -272,10 +261,22 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 	if plan, err = planPosKeyChange(latest, operator, r.want, r.evmOnly); err != nil {
 		return err
 	}
+	proposalTx, recoveredProposal := recoveredBindingProposal(r.sender, r.ch.vr.Registry, r.id, r.want)
+	delegateTx, recoveredAdmit := recoveredDelegation(r.sender, r.election, r.id, latest.Position.Generation, delegationOf(r.want))
 	if !plan.Stage {
+		if recoveredProposal {
+			if err := r.sender.Confirm(ctx, proposalTx); err != nil {
+				return err
+			}
+		}
 		fmt.Fprintf(w, "already done: VR's binding of identity %d is the new words\n", r.id)
 	}
 	if !plan.Admit {
+		if recoveredAdmit {
+			if err := r.sender.Confirm(ctx, delegateTx); err != nil {
+				return err
+			}
+		}
 		fmt.Fprintf(w, "already done: identity %d's delegation at generation %d is the new words\n", r.id, latest.Position.Generation)
 	}
 	if !plan.Admit && !plan.Stage {
@@ -311,6 +312,9 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 			}
 			return nil, err
 		}
+		if recoveredAdmit && now.Position.Generation == latest.Position.Generation {
+			return []step{{what: fmt.Sprintf("confirm the delegation of identity %d", r.id), tx: delegateTx}}, nil
+		}
 		if r.pin != nil && !r.dry {
 			p := *r.pin
 			p.IDs = []uint64{r.id}
@@ -340,11 +344,15 @@ func (r *posKeyChangeRun) run(ctx context.Context, w io.Writer) error {
 	var steps []step
 	switch {
 	case plan.Stage:
-		s, err := r.stageStep(ctx)
-		if err != nil {
-			return err
+		if recoveredProposal {
+			steps = append(steps, step{what: fmt.Sprintf("confirm the binding proposal for identity %d", r.id), tx: proposalTx})
+		} else {
+			s, err := r.stageStep(ctx, latest.Position.Generation)
+			if err != nil {
+				return err
+			}
+			steps = append(steps, s)
 		}
-		steps = append(steps, s)
 		if plan.Admit && r.dry {
 			defer fmt.Fprintf(w, "then: admit identity %d's delegation to the new EVM key at custody's current generation, after VR's binding confirms "+
 				"(the new key's authority signs its possession only once it verifies that binding): not simulated\n", r.id)
@@ -412,7 +420,7 @@ func (r *posKeyChangeRun) admitStep(ctx context.Context, st posBindingState) (st
 		return step{}, err
 	}
 	return step{what: fmt.Sprintf("admit identity %d's delegation to the new EVM key at custody generation %d (it fences the old key)", r.id, req.Generation),
-		tx: vrclient.Tx{To: r.election, Data: data}}, nil
+		tx: generationTx(r.election, data, r.custody, r.id, req.Generation, false)}, nil
 }
 
 // signDelegation signs an admitDelegation request: the operator key, and the EVM key (the authority recomputes the digest and must agree).
@@ -440,7 +448,7 @@ func signDelegation(ctx context.Context, ch *validatorChain, election common.Add
 }
 
 // stageStep is VR.proposeBinding of the new words at VR's current binding nonce (read when the step is built).
-func (r *posKeyChangeRun) stageStep(ctx context.Context) (step, error) {
+func (r *posKeyChangeRun) stageStep(ctx context.Context, generation uint64) (step, error) {
 	idn, err := r.ch.vr.Identity(ctx, r.id)
 	if err != nil {
 		return step{}, err
@@ -462,7 +470,7 @@ func (r *posKeyChangeRun) stageStep(ctx context.Context) (step, error) {
 		return step{}, err
 	}
 	return step{what: fmt.Sprintf("stage the identical binding for identity %d in VR (binding nonce %d)", r.id, idn.BindingNonce),
-		tx: vrclient.Tx{To: r.ch.vr.Registry, Data: data}}, nil
+		tx: generationTx(r.ch.vr.Registry, data, r.custody, r.id, generation, false)}, nil
 }
 
 // ---- recover -----------------------------------------------------------------------------------------------------------------------------
