@@ -951,7 +951,7 @@ class VRRecoverStage(unittest.TestCase):
 # The execution client's arguments that are the node's own: its data directory, key, JWT and listeners, and the local RPC surface. Every
 # other argument binds it to the chain and must be the genesis ureths' (#1321).
 LOCAL_URETH_FLAGS = frozenset({'--chain', '--datadir', '--p2p-secret-key', '--authrpc.jwtsecret', '--authrpc.addr', '--authrpc.port',
-                               '--http.addr', '--http.port', '--http.api', '--addr', '--port'})
+                               '--http.addr', '--http.port', '--http.api', '--addr', '--port', '--trusted-peers'})
 URETH_SWITCHES = frozenset({'--http', '--ipcdisable', '--disable-discovery', '--unicity.archive-state-proofs', '--unicity.no-proof-source'})
 
 

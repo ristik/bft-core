@@ -27,24 +27,7 @@ import ureth_key
 
 ENODE = re.compile(r'enode://([0-9a-f]{128})@')
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
-P = 2**256 - 2**32 - 977
-G = (0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798, 0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8)
-
-
-def public_key(secret_hex):
-    """The uncompressed secp256k1 public key (x||y, 128 hex digits) of a node key: the enode's id."""
-    def add(a, b):
-        if a is None: return b
-        if b is None: return a
-        if a[0] == b[0] and (a[1] + b[1]) % P == 0: return None
-        lam = (3 * a[0] * a[0] * pow(2 * a[1], -1, P)) % P if a == b else ((b[1] - a[1]) * pow(b[0] - a[0], -1, P)) % P
-        x = (lam * lam - a[0] - b[0]) % P
-        return x, (lam * (a[0] - x) - a[1]) % P
-    k, r, q = int(secret_hex, 16), None, G
-    while k:
-        if k & 1: r = add(r, q)
-        q, k = add(q, q), k >> 1
-    return f'{r[0]:064x}{r[1]:064x}'
+public_key = ureth_key.node_id   # the enode's id of a node key
 
 
 def profile_bindings(source):

@@ -39,8 +39,8 @@ NBP = '/opt/bridge/native-bridge-plugins'
 REPO = HERE.parents[3]
 # The package ships the imported-tip certificate relation. The T7 membership
 # and execution descriptor sources still match this ureth pin.
-RELEASE_URETH = 'fadfe3a14c3df3a4a27ff9ba65f9c918538d39db'
-RELEASE_URETH_LOCK = '9e544e5a63457321bceefb8719ba17004d7d814d29581ca11cc1ef24e3170bdf'
+RELEASE_URETH = 'd91c3137e86987e8959b73e8bd379a8cb24742c4'
+RELEASE_URETH_LOCK = 'dff97e53c9be53152057b01426f721a05dc2d712065051f1cf116ff753279436'
 REGISTRY = '0xff00000000000000000000000000000000000002'
 NETWORK_ID, EVM_PARTITION, EVM_SHARD, AGG_PARTITION = 3, 8, '0x80', 7
 QMAX_DEFAULT = 10 ** 27

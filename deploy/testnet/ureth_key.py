@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The execution client's (ureth's) devp2p node key, kept across restarts, recreates and upgrades (bft-core#1148).
 
-ureth holds one key of its own: the secp256k1 devp2p node key, which is its RLPx peer id (the enode the transaction gossip's trusted peers name). Left to
+ureth holds one key of its own: the secp256k1 devp2p node key, which is its RLPx peer id (the enode the transaction gossip's trusted peers name:
+generate.py gives each genesis ureth the others' enodes as --trusted-peers, trusted_peers below, bft-core#1362). Left to
 itself reth makes it on its first start as <datadir>/discovery-secret, mode 0644, and makes a NEW one, silently, whenever that file is missing: after a
 cold restore or a joiner restore empties the data directory, the node comes back under another identity. So the package makes the key once, when the
 entity's directories are made (generate.py, joiner.py prepare, remote_joiner.py init), in the entity's own directory validator<N>/ureth-key/ (0700),
@@ -30,6 +31,43 @@ PREFLIGHT = (f'if [ -L {PATH} ] || [ ! -f {PATH} ] || [ ! -s {PATH} ] || [ ! -r 
              f' (validator<N>/{DIR}/{FILE} of the generation) is missing, empty, unreadable, or not a regular file (a symbolic link is refused);'
              ' refusing to start under a new identity (bft-core#1148). Restore that file from the generation\'s backup; it is never regenerated." >&2;'
              ' exit 78; fi; exec "$@"')
+
+
+# secp256k1's field prime and generator: the node id (the enode's public key) of a node key, without a third-party module
+P = 2**256 - 2**32 - 977
+G = (0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798, 0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8)
+# ureth's devp2p listener inside its container or pod (reth's default --port; discovery stays off)
+P2P_PORT = 30303
+
+
+def node_id(secret_hex):
+    """The uncompressed secp256k1 public key (x||y, 128 hex digits) of a node key: its enode's id."""
+    def add(a, b):
+        if a is None: return b
+        if b is None: return a
+        if a[0] == b[0] and (a[1] + b[1]) % P == 0: return None
+        lam = (3 * a[0] * a[0] * pow(2 * a[1], -1, P)) % P if a == b else ((b[1] - a[1]) * pow(b[0] - a[0], -1, P)) % P
+        x = (lam * lam - a[0] - b[0]) % P
+        return x, (lam * (a[0] - x) - a[1]) % P
+    k, r, q = int(secret_hex, 16), None, G
+    if not 0 < k < N:
+        raise ValueError('not a secp256k1 node key')
+    while k:
+        if k & 1: r = add(r, q)
+        q, k = add(q, q), k >> 1
+    return f'{r[0]:064x}{r[1]:064x}'
+
+
+def node_ids(generation, n):
+    """{i: node id} of the genesis entities 1..n of `generation`, from their validator<i>/ureth-key/p2p-secret."""
+    return {i: node_id((Path(generation) / f'validator{i}' / DIR / FILE).read_text().strip()) for i in range(1, n + 1)}
+
+
+def trusted_peers(ids, i):
+    """ureth<i>'s --trusted-peers value: every other genesis execution client by its service name (ristik/bft-core#1362). ureth builds its
+    transaction-gossip network with trusted_nodes_only (ristik/ureth#34), so a client without trusted peers has no session at all and a
+    transaction stays in the pool it was sent to: it is mined only in a round its own validator leads."""
+    return ','.join(f'enode://{ids[j]}@ureth{j}:{P2P_PORT}' for j in sorted(ids) if j != i)
 
 
 def mount(i):
