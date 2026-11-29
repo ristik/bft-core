@@ -1,6 +1,6 @@
 # Sixteen-seat PoS hook measurement
 
-Use a private ureth worktree at the ureth pin of `deploy/testnet/pins.json` (`fadfe3a14`, the ureth #117 merge, which also carries #113 through #116). This revision includes the record kind 9 import, the SealRegistry runtime `0x93dae8b0…`, and the contracts' `85950b44` hook fixtures with registry genesis origin `0xe2985dec…`. Apply `ureth-pos16.patch` there and copy `test/vr/fixtures/vr-hook-pos.json` from the matching unicity-pos-contracts revision to `crates/unicity/execution/testdata/vr-hook-pos.json`.
+Use a private ureth worktree at the revision used for these measurements (`fadfe3a14`, the ureth #117 merge, which also carries #113 through #116). This revision includes the record kind 9 import, the SealRegistry runtime `0x93dae8b0…`, and the contracts' `85950b44` hook fixtures with registry genesis origin `0xe2985dec…`. Apply `ureth-pos16.patch` there and copy `test/vr/fixtures/vr-hook-pos.json` from the matching unicity-pos-contracts revision to `crates/unicity/execution/testdata/vr-hook-pos.json`.
 
 Run from the ureth worktree. Set `MODULE_CODE_HASH` to the compiled PoS adapter hash from the verified genesis deployment and use an absolute path for the fresh measurement.
 
