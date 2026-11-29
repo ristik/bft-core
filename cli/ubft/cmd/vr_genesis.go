@@ -34,6 +34,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/unicitynetwork/bft-core/b1registry"
 	"github.com/unicitynetwork/bft-core/b1state"
+	"github.com/unicitynetwork/bft-core/bridgereceipts"
 	"github.com/unicitynetwork/bft-core/evmassign"
 	"github.com/unicitynetwork/bft-core/internal/weightcap"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus"
@@ -740,6 +741,7 @@ var urethUnicityFlags = map[string]bool{
 	"--unicity.elect-gas": false, "--unicity.max-gas": false, "--unicity.system-gas": false, "--unicity.base-fee-floor": false,
 	"--unicity.elasticity": false, "--unicity.base-fee-change-denominator": false, "--unicity.companion-retention-depth": false,
 	"--unicity.no-proof-source": true, "--unicity.accounting-repair-limit": false, "--txpool.max-tx-gas": false, "--txpool.max-tx-input-bytes": false,
+	"--unicity.bridge-receipt-release": false, "--unicity.bridge-receipt-not-before": false, "--unicity.bridge-emitter-digest": false,
 }
 
 func parseUrethArgs(line string) (urethArgs, error) {
@@ -790,7 +792,8 @@ func (a urethArgs) typed() error {
 			if !common.IsHexAddress(value) {
 				return fmt.Errorf("%w: ureth %s=%q is not an address", ErrVRGenesis, flag, value)
 			}
-		case "--unicity.root-genesis-id", "--unicity.profile-hash", "--unicity.genesis-commitment":
+		case "--unicity.root-genesis-id", "--unicity.profile-hash", "--unicity.genesis-commitment", "--unicity.bridge-receipt-release",
+			"--unicity.bridge-emitter-digest":
 			if _, err := hex.DecodeString(strings.TrimPrefix(value, "0x")); err != nil || len(strings.TrimPrefix(value, "0x")) != 64 {
 				return fmt.Errorf("%w: ureth %s=%q is not a 32-byte hash", ErrVRGenesis, flag, value)
 			}
@@ -881,13 +884,26 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 			return fail("the genesis %s is %q, not zero", name, field)
 		}
 	}
-	// exactly the generation's accounts: the SealRegistry, the seven VR accounts, and the balance-only accounts the plan funds
+	// the bridge-receipt rule (ristik/bft-core#1355): the EVM PDR's tuple pins the genesis emitter table, checked below
+	bridge, err := bridgereceipts.FromParams(v.full.PartitionParams)
+	if err != nil {
+		return out, errors.Join(ErrVRGenesis, err)
+	}
+	if bridge != nil {
+		if err := vrCheckBridgeTable(*bridge, alloc); err != nil {
+			return out, err
+		}
+	} else if _, there := alloc[common.Address(bridgereceipts.TableAddress)]; there {
+		return fail("the genesis allocates the bridge emitter table but the EVM PDR pins no bridge-receipt rule")
+	}
+	// exactly the generation's accounts: the SealRegistry, the seven VR accounts, the bridge emitter table when the rule is pinned, and the
+	// balance-only accounts the plan funds
 	posAccts, err := vrPosAccounts(in, d)
 	if err != nil {
 		return out, err
 	}
 	for a, acct := range alloc {
-		if a == common.Address(vrschema.SealRegistry) || vrGenesisRole(a) != "" {
+		if a == common.Address(vrschema.SealRegistry) || vrGenesisRole(a) != "" || (bridge != nil && a == common.Address(bridgereceipts.TableAddress)) {
 			continue
 		}
 		if _, isPos := posAccts[a]; isPos {
@@ -1067,6 +1083,11 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	if err != nil {
 		return out, err
 	}
+	if bridge != nil {
+		if err := vrBridgeGenesisVR(*bridge, wantVR); err != nil {
+			return out, err
+		}
+	}
 	modTag := vrModuleTag(in)
 	if !strings.EqualFold(d.CommitteeDigest, lowerHex(committee[:])) || d.Members != uint64(len(v.identities)) || d.IdentityCount != uint64(in.IdentityCount) ||
 		!strings.EqualFold(d.NetworkWord, in.Network) || !strings.EqualFold(d.ModuleTag, lowerHex(modTag[:])) ||
@@ -1117,14 +1138,25 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	if err != nil {
 		return out, errors.Join(ErrVRGenesis, err)
 	}
+	bridgeFlags := ""
+	if bridge != nil {
+		bridgeFlags = " " + strings.Join(bridge.UrethFlags(), " ")
+	}
 	pinned, err := parseUrethArgs(urethFlags(v.profile, hash) + " --unicity.genesis-commitment=" + lowerHex(commitment[:]) +
-		" --unicity.fee-collector=" + in.Fees.FeeCollector)
+		" --unicity.fee-collector=" + in.Fees.FeeCollector + bridgeFlags)
 	if err != nil {
 		return out, err
 	}
 	for flag, value := range pinned {
 		if got, ok := args[flag]; !ok || !strings.EqualFold(got, value) {
 			return fail("ureth %s is %q, the generation pins %q", flag, got, value)
+		}
+	}
+	if bridge == nil {
+		for _, flag := range []string{"--unicity.bridge-receipt-release", "--unicity.bridge-receipt-not-before", "--unicity.bridge-emitter-digest"} {
+			if _, ok := args[flag]; ok {
+				return fail("ureth %s is given but the EVM PDR pins no bridge-receipt rule", flag)
+			}
 		}
 	}
 	if err := args.typed(); err != nil {
@@ -1157,6 +1189,63 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	return vrRootDeployment{Format: vrRootDeployFormat, RootNetwork: uint64(v.tb.NetworkID), NetworkWord: strings.ToLower(in.Network), ChainID: in.ChainID,
 		Registry: lowerHex(vrschema.ValidatorRegistry[:]), RegistryCodeHash: lowerHex(vrCode[:]), SealRegistry: lowerHex(vrschema.SealRegistry[:]),
 		SealRegistryCode: lowerHex(sealCode)}, nil
+}
+
+// vrCheckBridgeTable holds the genesis emitter table account to the pinned digest: the immutable table code, no balance or nonce, exactly
+// a count and its canonical entries.
+func vrCheckBridgeTable(p bridgereceipts.Pins, alloc map[common.Address]vrAllocAccount) error {
+	acct, ok := alloc[common.Address(bridgereceipts.TableAddress)]
+	if !ok {
+		return fmt.Errorf("%w: the EVM PDR pins the bridge-receipt rule but the genesis has no emitter table at %x", ErrVRGenesis, bridgereceipts.TableAddress)
+	}
+	code, err := hex.DecodeString(strings.TrimPrefix(acct.Code, "0x"))
+	if err != nil || !bytes.Equal(code, bridgereceipts.TableCode) {
+		return fmt.Errorf("%w: the bridge emitter table's code is not the immutable table code", ErrVRGenesis)
+	}
+	bal, okB := bigWord(cmpOr(acct.Balance, "0x0"))
+	nonce, okN := bigWord(cmpOr(acct.Nonce, "0x0"))
+	if !okB || !okN || bal != (vrschema.Word{}) || nonce != (vrschema.Word{}) {
+		return fmt.Errorf("%w: the bridge emitter table holds a balance or a nonce", ErrVRGenesis)
+	}
+	storage, err := storageOf(acct)
+	if err != nil {
+		return err
+	}
+	table, err := bridgereceipts.TableFromStorage(storage)
+	if err != nil {
+		return errors.Join(ErrVRGenesis, err)
+	}
+	if table.Digest() != p.TableDigest {
+		return fmt.Errorf("%w: the genesis emitter table digest %x is not the pinned %x", ErrVRGenesis, table.Digest(), p.TableDigest)
+	}
+	return nil
+}
+
+// vrBridgeGenesisVR adds the bridge-receipt rule's genesis to VR's expected storage: the latched epoch-1 entry in activations[0],
+// activationCount 1 and nextChangeId 2, with no change record, so the first governance schedule gets change id 2 on both sides.
+func vrBridgeGenesisVR(p bridgereceipts.Pins, wantVR vrStorage) error {
+	if err := p.CheckGenesis(types.GenesisTime); err != nil {
+		return errors.Join(ErrVRGenesis, err)
+	}
+	words, err := p.Activation().Words()
+	if err != nil {
+		return errors.Join(ErrVRGenesis, err)
+	}
+	for j, w := range words {
+		wantVR.set(vrschema.ActivationSlot(0, uint64(j)), w)
+	}
+	V := vrschema.VRSlot
+	wantVR.set(V(vrschema.SlotStatus), setPacked(wantVR[V(vrschema.SlotStatus)], 17, 4, 1))
+	wantVR.set(V(vrschema.SlotCounters), setPacked(wantVR[V(vrschema.SlotCounters)], 0, 8, 2))
+	return nil
+}
+
+// setPacked replaces one Solidity-packed field (offset and size in bytes from the low end) of w.
+func setPacked(w vrschema.Word, off, size, v uint64) vrschema.Word {
+	for i := uint64(0); i < size; i++ {
+		w[31-off-i] = byte(v >> (8 * i))
+	}
+	return w
 }
 
 // loadVRRootDeployment reads the roots' --vr-deployment and binds it to the genesis EVM PDR the root runs with.

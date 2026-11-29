@@ -4,4 +4,6 @@ package vrrules
 
 import "github.com/unicitynetwork/bft-core/vrschema"
 
-func known() Set { return Set{vrschema.RuleID(TestRuleName): TestRuleName} }
+func known() Set {
+	return Set{vrschema.RuleID(TestRuleName): TestRuleName, vrschema.RuleID(BridgeReceiptRuleName): BridgeReceiptRuleName}
+}

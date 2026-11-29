@@ -326,6 +326,8 @@ urethPinUnicityFlags() {
     # the registry's genesisCommitment is a deployment pin kept outside the profile hash preimage: read it from the chain spec the lane runs
     echo "--unicity.genesis-commitment"
     urethB1GenesisCommitment || return 1
+    # bft-core#1355: a generation with the bridge-receipt rule pins its genesis tuple in every ureth (scripts/lib/bridge-receipt-lib.sh)
+    if [ "${BRIDGE_RULE:-0}" = 1 ]; then br_ureth_flags || return 1; fi
     return 0
   fi
   # The paired-execution binding (ureth#52) pins the chain the client serves. A lane that runs the Q3 coupled runtime sets

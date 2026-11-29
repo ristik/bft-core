@@ -18,6 +18,7 @@ import time
 import operator_rpc
 import pos
 import root_keys
+import bridge_receipts
 import ureth_key
 import vr_genesis
 
@@ -46,6 +47,10 @@ FAUCET_PAYOUT, FAUCET_BALANCE, FAUCET_DAILY_CLAIMS = '200', '50000', 50
 # top-ups about 20, the NB2 driver keys 75, the load and the deployments well under 1), a laptop join 102 (one bond unit and gas), so a public generation
 # has room for about 40 joins besides.
 FUNDER_BALANCE = '5000'
+# The bridge deployer (bridge-deployer-secrets/, host-private): the one account that creates the NB2 graph (and an ERC20 factory), from nonce 0
+# under bridge_receipts.NATIVE_NONCES, so the genesis emitter table of the bridge-receipt rule (bft-core#1355) pins the vault and the recovery
+# before genesis. No other tool may send from it: a spent nonce makes deploy_nb2.py refuse the generation. 100 UCT covers the creations.
+BRIDGE_DEPLOYER_BALANCE = '100'
 # The two bridged networks whose gateway address a service trusts as its proxy: the faucet guard trusts the faucet network's gateway, the RPC gateway and the
 # lock-proof endpoint trust the edge network's (the address the host's nginx reaches published ports from). Docker refuses a second network on a subnet in
 # use, also by a stopped generation's networks, so two generations on one host need different subnets (--faucet-subnet, --edge-subnet).
@@ -446,6 +451,11 @@ def main():
     p.add_argument('--faucet-subnet',default=DEFAULT_SUBNETS['faucet'],help=f'the faucet network (default {DEFAULT_SUBNETS["faucet"]}); its first address is the guard\'s trusted proxy')
     p.add_argument('--block-interval-ms',type=int,default=BLOCK_INTERVAL_MS,help=f'the EVM shard nodes\' target block interval in ms (default {BLOCK_INTERVAL_MS}; 0 for one block per certification round trip, as in the rehearsal lanes); the shard conf\'s T2 is derived from it')
     p.add_argument('--root-cpus',type=float,default=ROOT_CPUS,help=f'each root node\'s CPU quota (default {ROOT_CPUS}; 0.25..8)')
+    p.add_argument('--bridge-receipt-rule',action=argparse.BooleanOptionalAction,default=None,help='the bridge-receipt limit (bft-core#1355, '
+                   f'{bridge_receipts.MAX_RECEIPT_BYTES} B), latched at genesis with the NB2 emitters of a dedicated deployer pinned: needs --vr-pos and a '
+                   'package ureth pin with the rule (bridge_receipts.RULE_URETH_RELEASES); on by default for --vr-pos')
+    p.add_argument('--bridge-erc20-plan',type=Path,help='with the bridge-receipt rule: a JSON ERC20 plan (factoryNonce of the bridge deployer, tokens, '
+                   'vaultInitcodeHash, recoveryInitcodeHash) whose factory and CREATE2 children join the emitter table')
     p.add_argument('--edge-subnet',default=DEFAULT_SUBNETS['edge'],help=f'the edge network (default {DEFAULT_SUBNETS["edge"]}); its first address is the RPC gateway\'s and the lock-proof endpoint\'s trusted proxy')
     a=p.parse_args()
     if not 0.25 <= a.root_cpus <= 8: p.error(f'--root-cpus must be 0.25..8, got {a.root_cpus}')
@@ -458,6 +468,11 @@ def main():
     if a.public_p2p_ip and (not a.vr_pos or not a.public_p2p_ip.is_global or a.public_p2p_ip.is_multicast):
         p.error('--public-p2p-ip requires --vr-pos and a globally routable unicast IPv4 address on the host')
     if a.pos and a.pos_contracts is None: p.error('--pos needs --pos-contracts')
+    if a.bridge_receipt_rule is None: a.bridge_receipt_rule = a.vr_pos
+    if a.bridge_receipt_rule and not a.vr_pos: p.error('--bridge-receipt-rule needs --vr-pos: the rule is latched in VR')
+    if a.bridge_receipt_rule and PINS['ureth'] not in bridge_receipts.RULE_URETH_RELEASES:
+        p.error(f'--bridge-receipt-rule needs a package ureth pin with the rule (one of {sorted(bridge_receipts.RULE_URETH_RELEASES)}), not {PINS["ureth"]}')
+    if a.bridge_erc20_plan and not a.bridge_receipt_rule: p.error('--bridge-erc20-plan needs the bridge-receipt rule')
     if a.vr_pos:
         if a.pos or a.pos_weights is not None or a.validators != 4 or not a.utb or not a.pos_contracts or not a.fresh_measurement:
             p.error('--vr-pos needs four validators, UTB, --pos-contracts and --vr-fresh-measurement; it excludes --pos and --pos-weights')
@@ -632,6 +647,25 @@ def main():
                 else: raise RuntimeError('authority startup timeout')
             measurement=json.loads(a.measurement.read_text()) if a.vr_pos else None
             partition_params=vr_genesis.partition_params(a.chain_id,measurement) if measurement else evm_partition_params(a.chain_id)
+            bridge=None
+            if a.bridge_receipt_rule:
+                # the emitter table is fixed before the shard configuration: its digest is a PDR parameter the roots seed their schedule from
+                deployer_alloc=json.loads(subprocess.check_output([str(a.keygen.resolve()),str(home/'bridge-deployer-secrets'),
+                    str(uct_wei(BRIDGE_DEPLOYER_BALANCE,'bridge deployer balance'))],text=True))
+                if len(deployer_alloc)!=1: raise SystemExit('keygen did not make one bridge deployer account')
+                native=bridge_receipts.native_plan(next(iter(deployer_alloc)))
+                erc20=None
+                if a.bridge_erc20_plan:
+                    plan=json.loads(a.bridge_erc20_plan.read_text())
+                    if int(plan['factoryNonce'])<len(bridge_receipts.NATIVE_NONCES): raise SystemExit('the ERC20 factory nonce collides with the NB2 nonce plan')
+                    erc20=bridge_receipts.erc20_plan({**plan,'deployer':native['deployer']})
+                    erc20['plan']=plan
+                emitters=bridge_receipts.emitters(native,erc20)
+                pins={'release':bridge_receipts.release_digest(PINS['ureth']),'notBeforeUcTime':0,'digest':bridge_receipts.digest(emitters)}
+                bridge={'rule':bridge_receipts.RULE_NAME,'ruleId':bridge_receipts.rule_id(),'limitBytes':bridge_receipts.MAX_RECEIPT_BYTES,'pins':pins,
+                        'table':bridge_receipts.TABLE,'emitters':[{'address':e,'role':r} for e,r in emitters],'native':native,'erc20':erc20,
+                        'keys':'bridge-deployer-secrets','alloc':deployer_alloc}
+                partition_params=','.join([partition_params,*bridge_receipts.partition_params(pins)])
             cli('shard-conf','generate','--home',home,'--network-id','3','--partition-id','8','--partition-type-id','8',
                 '--shard-id','0x80','--epoch-start','1','--t2-timeout',str(t2_for_block_interval(a.block_interval_ms)),'--partition-params',partition_params,
                 *sum((['--node-info',out/f'validator{i}/auth/node-info.json'] for i in range(1,a.validators+1)),[]))
@@ -661,6 +695,9 @@ def main():
                 raise SystemExit('keygen did not fund a separate funder account with --funder-balance')
             funder_address=next(iter(funder_alloc))
             alloc={**alloc,**funder_alloc}
+            if bridge:
+                if set(bridge['alloc'])&set(alloc): raise SystemExit('the bridge deployer collides with a funded account')
+                alloc={**alloc,**bridge['alloc']}
             funded=funded_base_genesis(a.chain_id,max_gas,alloc,secrets.token_hex(32))
             write(home/'funded.json',funded)
             if genesis:
@@ -673,7 +710,7 @@ def main():
                 write(home/'funded.json',pos.merge_alloc(funded,json.loads((genesis.dir/'genesis/alloc.json').read_text())))
             if a.vr_pos:
                 identity, flags, vr_info=vr_genesis.compose_pos_genesis(a,ubft=ubft,home=home,network=out/'network',
-                    generation=out.name,roots=roots,evms=evms,funded=funded,flags=flags)
+                    generation=out.name,roots=roots,evms=evms,funded=funded,flags=flags,bridge=bridge)
             else:
                 identity=cli('engine-api','genesis','--shard-conf',home/'shard-conf-8_0.json','--trust-base',trust,'--b1-profile',home/'b1-profile.json',
                     '--alloc-source',home/'funded.json','--out',home/'genesis.json','--full-shard-conf',home/'full-shard-conf.json',
@@ -751,6 +788,7 @@ def main():
             ureth_key.create(val/ureth_key.DIR)   # the execution client's devp2p node key, once (bft-core#1148); chowned with the rest below
         shutil.move(str(home/'faucet-secrets'),out/'faucet-secrets')
         shutil.move(str(home/'funder-secrets'),out/'funder-secrets')   # private host material like faucet-secrets, never mounted by a service
+        if bridge: shutil.move(str(home/'bridge-deployer-secrets'),out/'bridge-deployer-secrets')   # private, like funder-secrets
         if genesis: shutil.move(str(home/'pos-owner-keys'),out/'pos-owner-keys')   # private host material, like faucet-secrets: not mounted, not in network/
         if vr_info: shutil.move(str(home/'dev-keys'),out/'vr-owner-keys')
         else: shutil.copy2(a.captcha_secret_file,out/'faucet-secrets/hcaptcha-secret')
@@ -784,6 +822,7 @@ def main():
             network_files.extend(out/'network'/name for name in ('ureth-flags.txt', 'fee-collector.txt'))
         manifest={'offline_validation_only':a.offline_validation,'generation':out.name,'chain_id':a.chain_id,'genesis_hash':'0x'+block,'validators':a.validators,'operator_rpc':{'bind':a.rpc_bind,'root_port':operator_rpc.ROOT_PORT,'shard_port':operator_rpc.SHARD_PORT},
             'faucet_address':faucet_address, 'funder_address':funder_address, 'artifacts':records,
+            'bridge_receipts':({k:v for k,v in bridge.items() if k!='alloc'} if bridge else None),
             'faucet':{**faucet['network'],'genesis_balance_wei':str(faucet['balance_wei'])},'funder':{'genesis_balance_wei':str(funder_wei),'keys':'funder-secrets'},'networks':subnets,'root_cpus':a.root_cpus,
             'evm_block':{'interval_ms':a.block_interval_ms,'t2_ms':t2_for_block_interval(a.block_interval_ms)},
             'utb':({'genesis_id':utb_pin,'genesis_sha256':hashlib.sha256((out/'network/utb-genesis.cbor').read_bytes()).hexdigest(),'genesis_file':'network/utb-genesis.cbor',
