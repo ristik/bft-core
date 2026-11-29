@@ -29,8 +29,8 @@ import (
 // (handed back to the verification queue, or verified off the lock without one), this root's assembly and the I-RET certificate check. The
 // lock guards only classification and admission, so the consensus loop's Plan and Prepared never wait on protocol work.
 //
-// Equivocation is bounded (design 5.3.4, review #1188 B1): per view, at most one assembly and one readiness per member are retained, and
-// the first verified conflict of a signer is its one evidence record; every later message of that signer in that view is dropped unverified.
+// Equivocation is bounded (design 5.3.4, review #1188 B1): per view, at most one assembly and one readiness per eligible binding are retained.
+// Each signer has one conflict evidence record per view; once held, further conflicts from that signer are dropped unverified.
 // Evidence lives with its view and goes with the retention window or the intent.
 
 // Retention and buffering bounds (design 5.3.3, 5.3.4; schema constants).
@@ -147,17 +147,21 @@ type ServiceConfig struct {
 	Log      *slog.Logger
 }
 
+type readinessKey struct {
+	root    string
+	binding [32]byte
+}
+
 type viewState struct {
 	assembly   *vrhandoff.Assembly
 	assemblyAt []byte // the assembly's encoding (conflict evidence)
 	body       q3format.BodyV3
 	candidate  [32]byte // the held assembly's candidate digest and body identity: what its readiness names
 	bodyID     [32]byte
-	readiness  map[string]vrhandoff.Readiness
-	// kready is the readiness of K members that are not successors (design 5.3.1 stage 4: support only), by root node id; it never counts toward
-	// completeness and carries the support commitments the K-support gate (7.3 b) reads from this intent's K-member readiness
-	kready    map[string]vrhandoff.Readiness
-	encodings map[string][]byte
+	readiness  map[string]vrhandoff.Readiness // the certificate's one successor binding per root
+	// kready holds separate incumbent-binding readiness for the K-support gate (7.3 b).
+	kready    map[readinessKey]vrhandoff.Readiness
+	encodings map[readinessKey][]byte
 	refused   map[string]int // replacements spent by sender
 	// supportWait counts readiness refused by sender only for lacking the support the gate needs: bounded like refused, and reset when the
 	// support basis changes (the same readiness may then be admitted)
@@ -167,24 +171,24 @@ type viewState struct {
 }
 
 type intentState struct {
-	d          Derived
-	digest     [32]byte
-	order      []string
-	incumbents map[string][]byte
-	successors []evmassign.Identity
-	byRoot     map[string]evmassign.Identity
-	byEVM      map[string]evmassign.Identity
-	kOnly      map[string]evmassign.Identity // K members that are not successors, by root node id
-	trustBase  []byte
-	pops       map[string]vrhandoff.PoPOffer
-	popRefused map[string]int // failed proofs by sender and successor
-	view       uint64
-	prepared   bool
-	views      map[uint64]*viewState
-	iret       *PreparePlan
-	assembled  map[uint64]bool
-	basis      [32]byte // the committed schedule and support table the intent's verdicts were judged under
-	basisVer   uint64   // counts the basis changes under the intent: a support verdict is of the version it was judged under
+	d             Derived
+	digest        [32]byte
+	order         []string
+	incumbents    map[string][]byte
+	successors    []evmassign.Identity
+	byRoot        map[string]evmassign.Identity
+	byEVM         map[string]evmassign.Identity
+	supportByRoot map[string]evmassign.Identity // incumbent bindings eligible for separate support-only readiness
+	trustBase     []byte
+	pops          map[string]vrhandoff.PoPOffer
+	popRefused    map[string]int // failed proofs by sender and successor
+	view          uint64
+	prepared      bool
+	views         map[uint64]*viewState
+	iret          *PreparePlan
+	assembled     map[uint64]bool
+	basis         [32]byte // the committed schedule and support table the intent's verdicts were judged under
+	basisVer      uint64   // counts the basis changes under the intent: a support verdict is of the version it was judged under
 	// since is the root progress of the committed update that staged this intent here (sinceOK false when unknown): a root states misses
 	// only for an intent it held from before the request's cutoff, so a root that (re)learned the intent later never states one (#1319)
 	since   uint64
@@ -458,10 +462,11 @@ func newIntentState(c Committed) (*intentState, error) {
 	for _, m := range cand.Identities {
 		st.byRoot[m.RootNodeID], st.byEVM[m.EVMNodeID] = m, m
 	}
-	st.kOnly = map[string]evmassign.Identity{}
+	st.supportByRoot = map[string]evmassign.Identity{}
 	for _, m := range c.K {
-		if _, succ := st.byRoot[m.RootNodeID]; !succ {
-			st.kOnly[m.RootNodeID] = m
+		j, successor := st.byRoot[m.RootNodeID]
+		if !successor || (bytes.Equal(m.StakingID, j.StakingID) && bytes.Equal(m.RootKey, j.RootKey) && m.BindingRef() != j.BindingRef()) {
+			st.supportByRoot[m.RootNodeID] = m
 		}
 	}
 	return st, nil
@@ -494,7 +499,9 @@ type Job struct {
 	body    *q3format.BodyV3 // an assembly's derived body
 	// conflict: the job verifies a second, different message of a signer that already has one retained in the view (equivocation
 	// evidence if it verifies)
-	conflict bool
+	conflict    bool
+	readyKey    readinessKey
+	supportOnly bool
 	// support: the verification judged the support a readiness carries under the basis of version basisVer
 	support  bool
 	basisVer uint64
@@ -597,17 +604,19 @@ func (s *Service) prepareLocked(sender string, m Message) Job {
 	case m.Readiness != nil:
 		r := *m.Readiness
 		vs := st.viewOf(r.Slot)
-		member, kOnly, ok := s.readinessBy(st, r)
+		member, supportOnly, ok := s.readinessBy(st, r)
 		if !ok {
 			j.Outcome, j.Err = Dropped, errors.New("vrschedule: readiness of no successor or K member")
 			return j
 		}
+		j.readyKey = readinessKey{root: member.RootNodeID, binding: member.BindingRef()}
+		j.supportOnly = supportOnly
 		enc, err := r.Encode()
 		if err != nil {
 			j.Outcome, j.Err = s.refuse(vs, sender, err)
 			return j
 		}
-		prev, have := vs.encodings[member.RootNodeID]
+		prev, have := vs.encodings[j.readyKey]
 		if have && bytes.Equal(prev, enc) {
 			j.Outcome = Duplicate
 			return j
@@ -629,7 +638,7 @@ func (s *Service) prepareLocked(sender string, m Message) Job {
 		a, body, tb := *vs.assembly, vs.body, st.trustBase
 		if have {
 			if _, eq := vs.evidence[member.RootNodeID]; eq {
-				j.Outcome = Dropped // the member equivocated in this view: nothing more of it is verified
+				j.Outcome = Dropped // one conflict record per member and view
 				return j
 			}
 			j.conflict = true
@@ -637,8 +646,8 @@ func (s *Service) prepareLocked(sender string, m Message) Job {
 			return j
 		}
 		sch, tab, epoch := s.sch, s.tab, st.d.RootEpoch
-		if kOnly {
-			// a K member that is no successor sends readiness for rule support only (design 5.3.1 stage 4, 7.3): the same verification of its
+		if supportOnly {
+			// A separate incumbent binding sends readiness for rule support only (design 5.3.1 stage 4, 7.3): the same verification of its
 			// envelope, receipt and commitments, the commitments' scope, and at least one commitment (there is nothing else it could support)
 			j.Verify = func() error {
 				if len(r.Commitments) == 0 {
@@ -752,25 +761,25 @@ func (s *Service) applyLocked(j Job, verr error) (Outcome, error) {
 		if verr != nil {
 			return s.refuse(vs, j.sender, verr)
 		}
-		member, kOnly, _ := s.readinessBy(st, r)
 		enc, err := r.Encode()
 		if err != nil {
 			return s.refuse(vs, j.sender, err)
 		}
-		if prev, have := vs.encodings[member.RootNodeID]; have {
+		if prev, have := vs.encodings[j.readyKey]; have {
 			if bytes.Equal(prev, enc) {
 				return Duplicate, nil
 			}
-			return s.equivocated(vs, member.RootNodeID, r.Slot, prev, enc), nil
+			return s.equivocated(vs, j.readyKey.root, r.Slot, prev, enc), nil
 		}
 		if j.conflict {
 			return Dropped, nil
 		}
-		if kOnly {
-			vs.kready[member.RootNodeID], vs.encodings[member.RootNodeID] = r, enc
-			return Retained, nil
+		vs.encodings[j.readyKey] = enc
+		if j.supportOnly {
+			vs.kready[j.readyKey] = r
+		} else {
+			vs.readiness[j.readyKey.root] = r
 		}
-		vs.readiness[member.RootNodeID], vs.encodings[member.RootNodeID] = r, enc
 		return Retained, nil
 	}
 	return Dropped, nil
@@ -798,7 +807,7 @@ func (s *Service) buffer(sender string, m Message) Outcome {
 func (st *intentState) viewOf(v uint64) *viewState {
 	vs := st.views[v]
 	if vs == nil {
-		vs = &viewState{readiness: map[string]vrhandoff.Readiness{}, kready: map[string]vrhandoff.Readiness{}, encodings: map[string][]byte{}, refused: map[string]int{},
+		vs = &viewState{readiness: map[string]vrhandoff.Readiness{}, kready: map[readinessKey]vrhandoff.Readiness{}, encodings: map[readinessKey][]byte{}, refused: map[string]int{},
 			supportWait: map[string]int{}, evidence: map[string]Equivocation{}}
 		st.views[v] = vs
 	}
@@ -817,25 +826,30 @@ func (s *Service) refuse(vs *viewState, sender string, err error) (Outcome, erro
 	return Refused, err
 }
 
-// readinessMember is the successor a readiness is by: the singleton receipt names it.
-func (s *Service) readinessMember(st *intentState, r vrhandoff.Readiness) (evmassign.Identity, bool) {
-	m, _, ok := s.readinessBy(st, r)
-	return m, ok
-}
-
-// readinessBy is the member a readiness is by and whether it is a K member that is not a successor (its readiness is support only).
-func (s *Service) readinessBy(st *intentState, r vrhandoff.Readiness) (m evmassign.Identity, kOnly, ok bool) {
-	for id, m := range st.byRoot {
-		if _, err := vrschema.ReadinessReceipt(r.Receipt, id); err == nil {
-			return m, false, true
+// readinessBy classifies the receipt's root and binding before signature verification.
+// An overlapping root's support-only message must name its incumbent binding in every commitment.
+func (s *Service) readinessBy(st *intentState, r vrhandoff.Readiness) (m evmassign.Identity, supportOnly, ok bool) {
+	receipts, err := q3format.DecodeReceipts(r.Receipt)
+	if err != nil || len(receipts) != 1 {
+		return evmassign.Identity{}, false, false
+	}
+	root := receipts[0].NodeID
+	j, successor := st.byRoot[root]
+	k, incumbent := st.supportByRoot[root]
+	if incumbent {
+		if !successor {
+			return k, true, true
+		}
+		if len(r.Commitments) > 0 {
+			for _, c := range r.Commitments {
+				if !vradmit.BindsTo(c, k) {
+					return j, false, true
+				}
+			}
+			return k, true, true
 		}
 	}
-	for id, m := range st.kOnly {
-		if _, err := vrschema.ReadinessReceipt(r.Receipt, id); err == nil {
-			return m, true, true
-		}
-	}
-	return evmassign.Identity{}, false, false
+	return j, false, successor
 }
 
 // followLocked is the work the current state makes judgeable.
@@ -1170,11 +1184,11 @@ func (s *Service) Stage(intent [32]byte, fromView uint64) (StageSet, bool) {
 		for _, id := range ids {
 			out.Readiness = append(out.Readiness, vs.readiness[id])
 		}
-		kids := make([]string, 0, len(vs.kready))
+		kids := make([]readinessKey, 0, len(vs.kready))
 		for id := range vs.kready {
 			kids = append(kids, id)
 		}
-		sort.Strings(kids)
+		sort.Slice(kids, func(i, j int) bool { return kids[i].root < kids[j].root })
 		for _, id := range kids {
 			out.Readiness = append(out.Readiness, vs.kready[id])
 		}
@@ -1254,7 +1268,7 @@ func encodeAssembly(a vrhandoff.Assembly) ([]byte, error) {
 
 // kReadinessLocked is this intent's K-member readiness, the evidence of K's rule support in a Freeze v5 (design 5.1, 7.3): for each K member
 // at most one verified readiness that carries a commitment, ascending by staking ID. Successor readiness can count for K when its
-// commitments bind the same incumbent identity. A K-only member can send readiness for support alone.
+// commitments bind the same incumbent identity. A root can also send separate readiness for its incumbent binding.
 func (s *Service) kReadinessLocked(st *intentState) []vrschema.Readiness {
 	required := vradmit.RequiredRules(s.sch, st.d.RootEpoch+1)
 	covers := func(r vrschema.Readiness) bool {
@@ -1307,15 +1321,15 @@ func (s *Service) kReadinessLocked(st *intentState) []vrschema.Readiness {
 		for id, r := range vs.readiness {
 			consider(id, r)
 		}
-		for id, r := range vs.kready {
-			consider(id, r)
+		for key, r := range vs.kready {
+			consider(key.root, r)
 		}
 	}
 	// the held certificate's readiness (members shared by K and J) is a fallback once its view has aged out of the retained window: its signed
 	// support must not disappear from the plan while a late K-only response is awaited
 	if st.iret != nil {
 		for _, r := range st.iret.Certificate.Readiness {
-			if m, kOnly, ok := s.readinessBy(st, r); ok && !kOnly {
+			if m, supportOnly, ok := s.readinessBy(st, r); ok && !supportOnly {
 				consider(m.RootNodeID, r)
 			}
 		}

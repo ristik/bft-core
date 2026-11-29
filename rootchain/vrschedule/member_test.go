@@ -2,21 +2,28 @@ package vrschedule
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/continuity"
+	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evmroot"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
+	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/vradmit"
 	"github.com/unicitynetwork/bft-core/vrhandoff"
 	"github.com/unicitynetwork/bft-core/vrschema"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -137,6 +144,9 @@ func TestMembersCompleteTheViewWithoutAHarness(t *testing.T) {
 	}
 	require.GreaterOrEqual(t, s.sentKind["pop"], 4, "every member sent its proof")
 	require.Equal(t, 1, s.sentKind["assembly"])
+	set, ok := s.svcs[w.Members[1].Root].Stage(w.d, 0)
+	require.True(t, ok)
+	require.Len(t, set.Readiness, 5, "four successor bindings and the leaving incumbent's support")
 }
 
 // The possession proof is sticky: one per intent and member, persisted, the same bytes after a restart.
@@ -1033,7 +1043,15 @@ func TestRuleSupportKeepsRecoveryBindingsSeparate(t *testing.T) {
 			s.update(0)
 			s.run(t)
 
-			svc := s.svcs[w.Members[1].Root]
+			// Retain the original #1399 test case: the root received the
+			// successor's readiness and is still waiting for its K readiness.
+			set, ok := s.svcs[w.Members[1].Root].Stage(w.d, 0)
+			require.True(t, ok)
+			svc := w.service("")
+			committed := w.committed(0)
+			committed.Schedule = s.sch
+			svc.Update(committed)
+			replayExceptSupport(t, svc, set, *incumbent)
 			_, _, complete, _ := svc.Current()
 			require.True(t, complete, "the successor certificate is complete")
 			plan, ok := svc.Plan()
@@ -1043,5 +1061,185 @@ func TestRuleSupportKeepsRecoveryBindingsSeparate(t *testing.T) {
 				require.NotEqual(t, incumbent.StakingID, readiness.Commitments[0].StakingID)
 			}
 		})
+	}
+}
+
+func replayExceptSupport(t *testing.T, svc *Service, set StageSet, incumbent evmassign.Identity) {
+	t.Helper()
+	for _, msg := range set.Offers() {
+		if r := msg.Readiness; r != nil && len(r.Commitments) != 0 && vradmit.BindsTo(r.Commitments[0], incumbent) {
+			continue
+		}
+		_, _, err := svc.Offer("stage peer", msg)
+		require.NoError(t, err)
+	}
+}
+
+func rebindingWorld(t *testing.T, weights [4]uint64) *world {
+	t.Helper()
+	w := newWorld(t)
+	for i, weight := range weights {
+		w.K[i].Weight, w.K[i].RawWeight = weight, weight
+		w.RC.Installed.Validators[i].Stake = weight
+	}
+	// All roots stay. Only the first member's EVM binding changes.
+	w.J = slices.Clone(w.K)
+	incumbent := &w.K[0]
+	incumbent.EVMNodeID = "evm-0-previous"
+	incumbent.EVMKey = vrhandofffix.MkKey(t, 71).Pub
+	w.RC.Installed.Validators[0] = &types.NodeInfo{NodeID: incumbent.EVMNodeID, SigKey: incumbent.EVMKey, Stake: incumbent.Weight}
+	kd, err := evmassign.IdentitiesDigest(w.K)
+	require.NoError(t, err)
+	w.RC.Lifecycle.IncumbentAssignment, err = evmassign.AssignmentHash(w.RC.Installed, kd)
+	require.NoError(t, err)
+	w.Out = w.Output(w.J, w.Out.Changes)
+	w.Src.OutputCommit = bytes.Clone(w.Out.State.Output.OutputCommit[:])
+	w.in, w.d = w.Intent()
+	return w
+}
+
+var incumbentSupportRule = vrschema.Activation{RuleID: vrschema.RuleID("bridge-receipt-limit-v1"), ReleaseDigest: vrschema.Word{0xaa},
+	RootEpoch: 2, State: vrschema.ActActive, ChangeID: 1}
+
+func TestWeightedIncumbentSupportAfterInPlaceEVMRecovery(t *testing.T) {
+	w := rebindingWorld(t, [4]uint64{1, 1, 1, 1})
+	// Continuity requires above 2/3 unchanged-binding overlap, so exercise
+	// the requested 3-of-5 rule-support boundary at the scheduler's K input.
+	// The intent and assembly still come from the normal derivation path.
+	w.K = slices.Clone(w.K)
+	incumbent := &w.K[0]
+	incumbent.Weight, incumbent.RawWeight = 2, 2
+	_, err := continuity.Check(evmassign.Members(w.K), evmassign.Members(w.J), w.RC.Lifecycle.Policy)
+	require.ErrorIs(t, err, continuity.ErrOverlap)
+
+	s := w.swarm(t, []vrschema.Activation{incumbentSupportRule})
+	s.update(0)
+	s.run(t)
+	root := incumbent.RootNodeID
+	set, ok := s.svcs[root].Stage(w.d, 0)
+	require.True(t, ok)
+
+	replay := w.service("")
+	committed := w.committed(0)
+	committed.Schedule = s.sch // no committed support table entries
+	replay.Update(committed)
+	replayExceptSupport(t, replay, set, *incumbent)
+	_, _, complete, _ := replay.Current()
+	require.True(t, complete, "J alone completes the certificate")
+	_, ok = replay.Plan()
+	require.False(t, ok, "K has only 3 of 5 weight until the old binding's support arrives")
+
+	i := slices.IndexFunc(set.Readiness, func(r vrhandoff.Readiness) bool {
+		return len(r.Commitments) > 0 && vradmit.BindsTo(r.Commitments[0], *incumbent)
+	})
+	require.GreaterOrEqual(t, i, 0, "the unchanged root key produced the separate incumbent readiness")
+	support := Message{Readiness: &set.Readiness[i]}
+	out, _, err := replay.Offer("stage peer", support)
+	require.NoError(t, err)
+	require.Equal(t, Retained, out)
+	out, _, err = replay.Offer("stage peer", support)
+	require.NoError(t, err)
+	require.Equal(t, Duplicate, out, "replays deduplicate only the matching binding")
+	want, ok := replay.Plan()
+	require.True(t, ok, "the exact K support unlocks Prepare")
+	require.Len(t, want.RuleSupport.KReadiness, 4)
+	require.Contains(t, want.RuleSupport.KReadiness, *support.Readiness)
+	require.True(t, vradmit.BindsTo(want.Certificate.Readiness[0].Commitments[0], w.J[0]))
+	require.Empty(t, replay.Evidence())
+	input := vradmit.SupportInput{Network: w.in.Network, SuccessorEpoch: w.RC.RootEpoch + 1, Schedule: s.sch, IntentDigest: w.d[:],
+		K: w.K, J: w.J, Readiness: want.Certificate.Readiness, Evidence: want.RuleSupport}
+	require.NoError(t, vradmit.VerifyRuleSupport(input))
+	input.Evidence.KReadiness = slices.DeleteFunc(slices.Clone(input.Evidence.KReadiness), func(r vrschema.Readiness) bool {
+		return vradmit.BindsTo(r.Commitments[0], *incumbent)
+	})
+	require.ErrorIs(t, vradmit.VerifyRuleSupport(input), vradmit.ErrSupportWait)
+
+	// Delivery in the other order buffers the early K readiness until assembly
+	// and leaves the same certifying J readiness and rule-support evidence.
+	early := w.service("")
+	early.Update(committed)
+	out, _, err = early.Offer("stage peer", support)
+	require.NoError(t, err)
+	require.Equal(t, Buffered, out)
+	replayExceptSupport(t, early, set, *incumbent)
+	for _, svc := range append([]*Service{early}, s.svcs[root], s.svcs[w.Members[2].Root], s.svcs[w.Members[3].Root], s.svcs[w.Members[4].Root]) {
+		plan, ok := svc.Plan()
+		require.True(t, ok)
+		require.Equal(t, want, plan)
+	}
+
+	vr, err := vradmit.GenesisRootState(w.RC.RootEpoch, uint32(len(w.K))).Encode()
+	require.NoError(t, err)
+	parent := &storage.ExecutedBlock{ShardState: storage.ShardStates{Control: &evmroot.ControlState{
+		Network: w.in.Network, Epoch: w.RC.RootEpoch, Phase: "idle", PredecessorBodyID: w.in.PredecessorBodyID, VR: vr}}}
+	step, err := LeaderRecords(want, parent, w.in.AnchorRound+1, types.PartitionShardID{}, nil, crypto.SHA256)
+	require.NoError(t, err)
+	require.Equal(t, "prepare", step.Kind, step.Reason)
+	require.Len(t, step.Records, 1)
+	prepare, err := storage.DecodeOrderedHandoffRecord(step.Records[0])
+	require.NoError(t, err)
+	require.Equal(t, "prepare", prepare.Kind)
+	bodyID := want.Body.Identity()
+	require.Equal(t, bodyID[:], prepare.NextBodyID)
+
+	// Restart with the same root key and the new EVM key. Both signatures
+	// survive in the same view record and are offered to the fresh service.
+	file := readFile(t, s.paths[root])
+	require.Equal(t, memberFileVersion, file.Version)
+	require.NotEmpty(t, file.Intents[0].Views[0].SupportReadiness)
+	s.start(t, root, s.paths[root], true)
+	s.svcs[root].Update(committed)
+	require.Len(t, set.Assemblies, 1)
+	_, _, err = s.svcs[root].Offer("stage peer", Message{Assembly: &set.Assemblies[0]})
+	require.NoError(t, err)
+	require.NoError(t, s.members[root].Step())
+	restarted, ok := s.svcs[root].Stage(w.d, 0)
+	require.True(t, ok)
+	require.ElementsMatch(t, []vrhandoff.Readiness{want.Certificate.Readiness[0], *support.Readiness}, restarted.Readiness)
+	require.Equal(t, file, readFile(t, s.paths[root]))
+
+	// An upgrade from a journal with only the successor signature can safely
+	// add the incumbent signature for the same assembly.
+	file.Version = memberFileVersionSingleBinding
+	primary := &file.Intents[0].Views[0]
+	primary.SupportReadiness = ""
+	raw, err := json.Marshal(file)
+	require.NoError(t, err)
+	legacyPath := filepath.Join(t.TempDir(), "member.json")
+	require.NoError(t, os.WriteFile(legacyPath, raw, 0o600))
+	s.start(t, root, legacyPath, true)
+	s.svcs[root].Update(committed)
+	_, _, err = s.svcs[root].Offer("stage peer", Message{Assembly: &set.Assemblies[0]})
+	require.NoError(t, err)
+	require.NoError(t, s.members[root].Step())
+	upgraded := readFile(t, legacyPath)
+	require.Equal(t, memberFileVersion, upgraded.Version)
+	require.Equal(t, primary.Readiness, upgraded.Intents[0].Views[0].Readiness)
+	enc, err := support.Readiness.Encode()
+	require.NoError(t, err)
+	require.Equal(t, hex.EncodeToString(enc), upgraded.Intents[0].Views[0].SupportReadiness)
+}
+
+func TestInPlaceEVMRecoverySendsIncumbentSupportInEachView(t *testing.T) {
+	w := rebindingWorld(t, [4]uint64{1, 2, 1, 1})
+	s := w.swarm(t, []vrschema.Activation{incumbentSupportRule})
+	for view := uint64(0); view < 2; view++ {
+		s.update(view)
+		s.run(t)
+		for id, svc := range s.svcs {
+			set, ok := svc.Stage(w.d, view)
+			require.True(t, ok)
+			holds := func(m evmassign.Identity) bool {
+				return slices.ContainsFunc(set.Readiness, func(r vrhandoff.Readiness) bool {
+					return r.Slot == view && len(r.Commitments) == 1 && vradmit.BindsTo(r.Commitments[0], m)
+				})
+			}
+			require.True(t, holds(w.K[0]), "root %s received the incumbent readiness for view %d", id, view)
+			if id == w.J[0].RootNodeID {
+				require.True(t, holds(w.J[0]), "the signer staged its own successor readiness for view %d", view)
+			}
+			_, ok = svc.Plan()
+			require.True(t, ok)
+		}
 	}
 }
