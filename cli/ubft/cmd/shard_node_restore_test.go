@@ -8,11 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/archivewiring"
 	"github.com/unicitynetwork/bft-core/certifiedstore"
 	"github.com/unicitynetwork/bft-core/configuredprogress"
 	"github.com/unicitynetwork/bft-core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/q3active"
 	"github.com/unicitynetwork/bft-core/rootinput"
 	"github.com/unicitynetwork/bft-go-base/types"
 	bolt "go.etcd.io/bbolt"
@@ -127,8 +129,7 @@ func TestRestoreCommandAllowsOnlyMatchingCheckpointToReopenPaths(t *testing.T) {
 	require.ErrorContains(t, shardNodeRun(ctx, flags, nil), "another pin or restore path")
 }
 
-// restoreFixture is a restore invocation over a journal initialized for it; checkpoint, when set, records this invocation's pin as a
-// finished replay to height 1 (its finality authorized), as a same-epoch restore leaves it just before it installs its tip.
+// restoreFixture is a restore invocation over an initialized journal.
 type restoreFixture struct {
 	flags *shardNodeRunFlags
 	uc    *types.UnicityCertificate
@@ -136,12 +137,12 @@ type restoreFixture struct {
 	pin   [32]byte
 }
 
-func newRestoreFixture(t *testing.T, epoch uint64, checkpoint bool) *restoreFixture {
+func newRestoreFixture(t *testing.T, epoch uint64, checkpoint string) *restoreFixture {
 	t.Helper()
 	ctx := context.Background()
 	base := &baseFlags{HomeDir: t.TempDir()}
 	f := &restoreFixture{flags: &shardNodeRunFlags{
-		baseFlags: base, Restore: true, Executor: "engine-api", ArchivePrune: true,
+		baseFlags: base, Restore: true, Executor: "engine-api", ArchivePrune: true, TrustHistoryProfile2: epoch > 1,
 		ExecutionJournal: filepath.Join(base.HomeDir, "journal.db"), ArchiveStore: filepath.Join(base.HomeDir, "archive"),
 		RestoreTipUC: filepath.Join(base.HomeDir, "tip.uc"), RestoreTipTR: filepath.Join(base.HomeDir, "tip.tr"),
 		RestoreTrustBodyID: strings.Repeat("a", 64), shardNodeSigningFlags: shardNodeSigningFlags{SigningAuthoritySocket: "authority.sock"},
@@ -165,16 +166,28 @@ func newRestoreFixture(t *testing.T, epoch uint64, checkpoint bool) *restoreFixt
 			ShardConfHash: confHash, RootEpoch: 1, TrustBases: trust},
 		Record: certifiedstore.Context{NetworkID: full.NetworkID, PartitionID: full.PartitionID, ShardID: full.ShardID,
 			FullShardConfHash: confHash, Registry: origin.ProofContext(), TrustBases: trust}}
+	var cp configuredprogress.RestoreCheckpoint
+	crossEpoch := checkpoint != "" && epoch > 1
+	if crossEpoch {
+		cp, err = initializeCrossEpochRestore(ctx, f.flags.ExecutionJournal, c, f.uc, f.tr, scope)
+		require.NoError(t, err)
+	}
 	journal, err := configuredprogress.OpenConfiguredV2(f.flags.ExecutionJournal, configuredprogress.Settings{Retain: 128})
 	require.NoError(t, err)
 	_, _, err = journal.Initialize(ctx, c)
 	require.NoError(t, err)
 	limits := configuredprogress.JournalLimits{Candidates: 3, Observations: 4, Bytes: 16 << 20}
 	require.NoError(t, journal.EnableJournal(ctx, c, limits))
-	if checkpoint {
-		cp := configuredprogress.RestoreCheckpoint{Pin: f.pin, Target: [32]byte{1}}
-		require.NoError(t, journal.BeginArchiveRestore(ctx, c, limits, cp))
-		cp, err = journal.AdvanceArchiveRestore(cp, [32]byte{2})
+	if checkpoint == "finalizing" {
+		if crossEpoch {
+			cp, err = journal.BindArchiveRestoreTarget(cp, [32]byte{1})
+			require.NoError(t, err)
+			cp, err = journal.AdvanceCrossEpochArchiveRestore(cp, [32]byte{2}, [32]byte{1}, [32]byte{3})
+		} else {
+			cp = configuredprogress.RestoreCheckpoint{Pin: f.pin, Target: [32]byte{1}}
+			require.NoError(t, journal.BeginArchiveRestore(ctx, c, limits, cp))
+			cp, err = journal.AdvanceArchiveRestore(cp, [32]byte{2})
+		}
 		require.NoError(t, err)
 		_, err = journal.AuthorizeRestoreFinality(cp)
 		require.NoError(t, err)
@@ -198,7 +211,7 @@ func (f *restoreFixture) writePin(t *testing.T) {
 // run`: the effective flags are a run's and no pin is replayed. An interrupted restore stays a restore; another pin, another trust BodyID, or
 // a checkpoint that does not name the anchor is refused.
 func TestRestoreStartRunsOnlyACompletedRestoreOfThisPin(t *testing.T) {
-	f := newRestoreFixture(t, 1, true)
+	f := newRestoreFixture(t, 1, "finalizing")
 	start, err := restoreStart(f.flags)
 	require.NoError(t, err)
 	require.False(t, start.completed, "an interrupted restore (a checkpoint, no anchor) resumes as a restore")
@@ -232,10 +245,113 @@ func TestRestoreStartRunsOnlyACompletedRestoreOfThisPin(t *testing.T) {
 	require.ErrorContains(t, err, "does not name its installed restore anchor")
 }
 
-// A restore whose pin is later than the genesis epoch records no checkpoint, so its completed journal names no pin: a restore command
-// cannot be matched to it and is refused whatever its pin and BodyID (the node starts with `shard-node run`), as before bft-core#1309.
+func TestRestoreStartResumesInterruptedLineageDiscovery(t *testing.T) {
+	f := newRestoreFixture(t, 3, "intent")
+	start, err := restoreStart(f.flags)
+	require.NoError(t, err)
+	require.True(t, start.flags.Restore)
+	require.Zero(t, start.checkpoint.Target)
+	trustPath := f.flags.ExecutionJournal + ".trust"
+	require.NoError(t, os.WriteFile(trustPath, []byte{1}, 0600))
+	require.NoError(t, os.Mkdir(f.flags.ArchiveStore, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(f.flags.ArchiveStore, "history"), nil, 0600))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mirror := rootTestID(t)
+	mirrors := func() []peer.ID { return []peer.ID{mirror} }
+	activator := &oneEpochActivator{active: 1}
+	follower := shardQ3Follower(activator, 1, nil, mirrors, nil, nil,
+		func(ctx context.Context, id peer.ID, epoch uint64) (q3active.Bundle, error) {
+			require.Equal(t, mirror, id)
+			if epoch == 3 {
+				require.EqualValues(t, 2, activator.ActiveEpoch())
+				require.NoError(t, os.WriteFile(trustPath, []byte{2}, 0600))
+				cancel()
+				return q3active.Bundle{}, ctx.Err()
+			}
+			require.EqualValues(t, 2, epoch)
+			return q3active.Bundle{}, nil
+		})
+	targetEpoch := start.uc.GetRootEpoch()
+	err = runProfile2ArchiveRestore(ctx, func(ctx context.Context) error { return follower.CatchUp(ctx, targetEpoch) },
+		nil, func(context.Context) error {
+			t.Fatal("archive replay ran before lineage discovery finished")
+			return nil
+		}, nil)
+	require.ErrorIs(t, err, context.Canceled)
+	checkpoint, anchor, err := configuredprogress.ReadArchiveRestoreState(f.flags.ExecutionJournal)
+	require.NoError(t, err)
+	require.Equal(t, start.checkpoint, checkpoint)
+	require.Nil(t, anchor)
+
+	retry, err := restoreStart(f.flags)
+	require.NoError(t, err, "the same intent can reopen the nonempty paths")
+	require.True(t, retry.flags.Restore)
+	require.Equal(t, checkpoint, retry.checkpoint)
+	persisted, err := os.ReadFile(trustPath)
+	require.NoError(t, err)
+	require.Equal(t, []byte{2}, persisted)
+	recovered := &oneEpochActivator{active: uint64(persisted[0])}
+	follower = shardQ3Follower(recovered, 1, nil, mirrors, nil, nil,
+		func(_ context.Context, _ peer.ID, epoch uint64) (q3active.Bundle, error) {
+			require.Equal(t, targetEpoch, epoch)
+			return q3active.Bundle{}, nil
+		})
+	replayed := false
+	require.NoError(t, runProfile2ArchiveRestore(context.Background(),
+		func(ctx context.Context) error { return follower.CatchUp(ctx, retry.uc.GetRootEpoch()) },
+		nil, func(context.Context) error {
+			require.Equal(t, targetEpoch, recovered.ActiveEpoch())
+			replayed = true
+			return nil
+		}, nil))
+	require.True(t, replayed)
+}
+
+func TestRestoreStartRunsCompletedCrossEpochRestoreOfSameRequest(t *testing.T) {
+	f := newRestoreFixture(t, 7, "finalizing")
+	start, err := restoreStart(f.flags)
+	require.NoError(t, err)
+	require.True(t, start.flags.Restore)
+	require.True(t, start.checkpoint.CrossEpoch())
+	require.NotZero(t, start.checkpoint.Descriptor)
+	require.Equal(t, start.scope, start.checkpoint.Scope)
+
+	writeRestoreAnchor(t, f.flags.ExecutionJournal, 1, [32]byte{1})
+	start, err = restoreStart(f.flags)
+	require.NoError(t, err)
+	require.True(t, start.completed)
+	require.False(t, start.flags.Restore)
+	require.Nil(t, start.uc)
+	require.ErrorIs(t, shardNodeRun(context.Background(), f.flags, nil), archivewiring.ErrConfig)
+
+	copiedJournal := f.flags.ExecutionJournal + "-copy"
+	raw, err := os.ReadFile(f.flags.ExecutionJournal)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(copiedJournal, raw, 0o600))
+	for name, change := range map[string]func(*shardNodeRunFlags){
+		"BodyID":       func(flags *shardNodeRunFlags) { flags.RestoreTrustBodyID = strings.Repeat("b", 64) },
+		"profile":      func(flags *shardNodeRunFlags) { flags.TrustHistoryProfile2 = false },
+		"archive path": func(flags *shardNodeRunFlags) { flags.ArchiveStore += "-other" },
+		"journal path": func(flags *shardNodeRunFlags) { flags.ExecutionJournal = copiedJournal },
+	} {
+		t.Run(name, func(t *testing.T) {
+			flags := *f.flags
+			change(&flags)
+			_, err := restoreStart(&flags)
+			require.ErrorContains(t, err, "another pin or restore path")
+		})
+	}
+	f.tr.Round++
+	f.writePin(t)
+	_, err = restoreStart(f.flags)
+	require.ErrorContains(t, err, "another pin or restore path")
+}
+
+// Legacy completed cross-epoch journals name no pin, so they still take the
+// ordinary run path.
 func TestRestoreStartRefusesACompletedRestoreWithoutACheckpoint(t *testing.T) {
-	f := newRestoreFixture(t, 7, false)
+	f := newRestoreFixture(t, 7, "")
 	writeRestoreAnchor(t, f.flags.ExecutionJournal, 40, [32]byte{9})
 	f.flags.RestoreTrustBodyID = strings.Repeat("c", 64)
 	start, err := restoreStart(f.flags)

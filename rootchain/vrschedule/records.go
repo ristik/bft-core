@@ -29,6 +29,8 @@ type PreparePlan struct {
 	Body        q3format.BodyV3
 	Certificate vrschema.ViewCertificate
 	RuleSupport vrschema.RuleSupportEvidence
+	// ExpiresAtProgress is status metadata from the certified output.
+	ExpiresAtProgress uint64
 }
 
 // ErrRecord reports a record the plan cannot make at this control state.
@@ -114,7 +116,7 @@ func VerifyPlan(d Derived, incumbents map[string][]byte, committedView uint64, c
 		return PreparePlan{}, err
 	}
 	return PreparePlan{Intent: d.Digest, Epoch: d.RootEpoch, Attempt: d.Intent.Attempt, Predecessor: bytes.Clone(d.Intent.PredecessorBodyID),
-		Result: vrschema.Word(cand.SourceRef), Body: body, Certificate: c}, nil
+		Result: vrschema.Word(cand.SourceRef), Body: body, Certificate: c, ExpiresAtProgress: d.ExpiresAtProgress}, nil
 }
 
 // ReasonOtherBody is the LeaderStep reason when the committed Prepare is of another attempt or body than the plan's.

@@ -255,6 +255,10 @@ func tokenFor(s *Store, i *durableImage) ProgressToken {
 
 // Initialize atomically creates descriptor and revision-0 control. Existing state is verified, never reset.
 func (s *Store) Initialize(ctx context.Context, c Context) (State, ProgressToken, error) {
+	return s.initialize(ctx, c, RestoreCheckpoint{})
+}
+
+func (s *Store) initialize(ctx context.Context, c Context, intent RestoreCheckpoint) (State, ProgressToken, error) {
 	s.vm.reset() // an install: whatever the memo holds was verified under the previous state (bft-core#728)
 	var err error
 	c, err = ownContext(c)
@@ -296,6 +300,12 @@ func (s *Store) Initialize(ctx context.Context, c Context) (State, ProgressToken
 		}
 		if err = b.Put(controlKey, control); err != nil {
 			return err
+		}
+		if intent.CrossEpoch() {
+			intent.Descriptor = dd
+			if err := writeRestoreCheckpoint(b, intent); err != nil {
+				return err
+			}
 		}
 		return s.at("before-initialize-commit")
 	})

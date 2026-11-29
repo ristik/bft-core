@@ -54,8 +54,7 @@ type govProposal struct {
 	Format   string `json:"format"`
 	ChainID  uint64 `json:"chainId"`
 	Multisig string `json:"multisig"`
-	// Registry is the deployment's ValidatorRegistry. A proposal's target must be it (or the nonce burn's dead address): the signer
-	// confirms it, so a call to another contract with VR's selectors (GovernanceParams.cancel has VR.cancel's) is never signed.
+	// Registry is the deployment's ValidatorRegistry. The signer confirms it independently of the call's target.
 	Registry    string `json:"registry"`
 	Target      string `json:"target"`
 	Data        string `json:"data"`
@@ -101,7 +100,11 @@ func (p govProposal) check() (*checkedProposal, error) {
 		return nil, fmt.Errorf("%w: proposal data: %v", ErrGovernance, vrclient.Clean(err.Error()))
 	}
 	c := &checkedProposal{p: p, multisig: common.HexToAddress(p.Multisig), registry: common.HexToAddress(p.Registry), target: common.HexToAddress(p.Target), data: data}
-	if c.target != c.registry && !c.isBurn() {
+	if c.isSignerSet() {
+		if _, err := vrclient.DecodeSignerSetChange(data); err != nil {
+			return nil, fmt.Errorf("%w: invalid multisig self-call: %w", ErrGovernance, err)
+		}
+	} else if c.target != c.registry && !c.isBurn() {
 		return nil, fmt.Errorf("%w: the proposal's target %s is not the ValidatorRegistry %s: only calls to the registry are signed", ErrGovernance,
 			c.target.Hex(), c.registry.Hex())
 	}
@@ -123,12 +126,23 @@ var burnTarget = common.HexToAddress("0x000000000000000000000000000000000000dEaD
 // nonce (approvals never expire).
 func (c *checkedProposal) isBurn() bool { return c.target == burnTarget && len(c.data) == 0 }
 
-// what reads the call a proposal makes, and a warning where the call is one that needs a second look. Only VR.queue and VR.cancel at the
-// registry, and the nonce burn, are the Foundation's proposals; the calldata must be the canonical encoding of what it decodes to.
+func (c *checkedProposal) isSignerSet() bool { return c.target == c.multisig && c.target != c.registry }
+
+// what reads the canonical supported call and any warning the signer should review.
 func (c *checkedProposal) what() (text, warning string, err error) {
 	if c.isBurn() {
 		return "NONCE BURN: an empty call to an address with no code. It does nothing except consume nonce " + fmt.Sprint(c.p.Nonce) +
 			", which makes every other approval at this nonce unusable", "", nil
+	}
+	if c.isSignerSet() {
+		change, err := vrclient.DecodeSignerSetChange(c.data)
+		if err != nil {
+			return "", "", err
+		}
+		if change.Cancel {
+			return "FoundationMultisig.cancelSigners: withdraw the staged signer set", "", nil
+		}
+		return fmt.Sprintf("FoundationMultisig.proposeSigners: stage %v", change.Next), "this changes the Foundation signer set", nil
 	}
 	call, err := vrclient.DecodeCall(c.data)
 	if err != nil || call.Contract != "ValidatorRegistry" {
@@ -165,12 +179,17 @@ func (c *checkedProposal) preview(w io.Writer) error {
 	fmt.Fprintf(w, "proposal: chain %d, multisig %s, nonce %d\n  target: %s", c.p.ChainID, c.multisig.Hex(), c.p.Nonce, c.target.Hex())
 	if c.target == c.registry {
 		fmt.Fprintf(w, " (the ValidatorRegistry)")
+	} else if c.isSignerSet() {
+		fmt.Fprint(w, " (the FoundationMultisig itself)")
 	}
 	fmt.Fprintf(w, "\n  call:   %s\n", what)
 	if warning != "" {
 		fmt.Fprintf(w, "  WARNING: %s\n", warning)
 	}
 	fmt.Fprintf(w, "  digest: %s\n", hexutil.Encode(c.digest[:]))
+	if c.isSignerSet() {
+		fmt.Fprintf(w, "  threshold: %d of %d signers\n", vrclient.MultisigThreshold, vrclient.MultisigSignerCount)
+	}
 	if c.p.Description != "" {
 		fmt.Fprintf(w, "  ---- unsigned note from the proposer, not covered by the digest; it is not what you sign ----\n  %s\n", vrclient.Clean(c.p.Description))
 	}
@@ -429,10 +448,14 @@ func propose(cmd *cobra.Command, f *proposeFlags, gc *govChain, target common.Ad
 	if err != nil {
 		return err
 	}
-	// the call, simulated as the governor: VR's refusal is decoded here; inside the multisig it would be a bare CallFailed
+	// Simulate the inner call as the governor so its own refusal is visible.
+	actor := "VR"
+	if cp.isSignerSet() {
+		actor = "the FoundationMultisig"
+	}
 	ret, err := gc.vr.CallRawFrom(ctx, gov, vrclient.Tx{To: target, Data: data})
 	if err != nil {
-		return fmt.Errorf("%w: VR would refuse the call: %w", ErrGovernance, err)
+		return fmt.Errorf("%w: %s would refuse the call: %w", ErrGovernance, actor, err)
 	}
 	if call, derr := vrclient.DecodeCall(data); derr == nil && call.Method == "queue" {
 		if vals, err := vrclient.VRABI.Methods["queue"].Outputs.Unpack(ret); err == nil && len(vals) == 1 {
@@ -442,11 +465,15 @@ func propose(cmd *cobra.Command, f *proposeFlags, gc *govChain, target common.Ad
 	if err := cp.preview(w); err != nil {
 		return err
 	}
-	fmt.Fprintf(w, "  simulation: VR accepts the call as the governor")
+	fmt.Fprintf(w, "  simulation: %s accepts the call as the governor", actor)
 	if p.PredictedChangeID != 0 {
 		fmt.Fprintf(w, " (it would be change %d)", p.PredictedChangeID)
 	}
-	fmt.Fprintln(w, "\n  approvals: 3 of the 5 signers, each with `ubft governance sign`; the nonce is consumed by the first execution, so proposals at one nonce are alternatives")
+	approve := "ubft governance sign"
+	if cp.isSignerSet() {
+		approve = "ubft governance signers approve"
+	}
+	fmt.Fprintf(w, "\n  approvals: 3 of the 5 signers, each with `%s`; the nonce is consumed by the first execution, so proposals at one nonce are alternatives\n", approve)
 	if f.DryRun {
 		fmt.Fprintln(w, "dry run: nothing written")
 		return nil
@@ -848,9 +875,12 @@ func confirmRegistry(cp *checkedProposal, flag string) error {
 
 // ---- sign ----------------------------------------------------------------------------------------------------------------------------
 
-func govSignCmd() *cobra.Command {
-	var proposalFile, keyFile, out string
+func govSignCmd() *cobra.Command { return govApproveCmd(false) }
+
+func govApproveCmd(signerSet bool) *cobra.Command {
+	var proposalFile, keyFile, out, wantMultisig string
 	var wantChain uint64
+	var dryRun bool
 	var f govFlags
 	cmd := &cobra.Command{
 		Use:   "sign",
@@ -870,6 +900,12 @@ current. The signature is an approval file for ` + "`ubft governance aggregate`"
 			if err := confirmRegistry(cp, f.Registry); err != nil {
 				return err
 			}
+			if cp.isSignerSet() != signerSet {
+				return fmt.Errorf("%w: use governance signers approve for signer-set proposals and governance sign for registry proposals", ErrGovernance)
+			}
+			if wantMultisig != "" && (!common.IsHexAddress(wantMultisig) || common.HexToAddress(wantMultisig) != cp.multisig) {
+				return fmt.Errorf("%w: the proposal is for multisig %s, expected %q", ErrGovernance, cp.multisig, vrclient.Clean(wantMultisig))
+			}
 			if wantChain != 0 && wantChain != cp.p.ChainID {
 				return fmt.Errorf("%w: the proposal is for chain %d, you expected chain %d", ErrGovernance, cp.p.ChainID, wantChain)
 			}
@@ -887,6 +923,10 @@ current. The signature is an approval file for ` + "`ubft governance aggregate`"
 					return err
 				}
 			}
+			if dryRun {
+				fmt.Fprintln(cmd.ErrOrStderr(), "dry run: no approval written")
+				return nil
+			}
 			sig, err := vrclient.SignCall(key, cp.digest)
 			if err != nil {
 				return err
@@ -903,6 +943,12 @@ current. The signature is an approval file for ` + "`ubft governance aggregate`"
 	cmd.Flags().StringVar(&keyFile, "signer-key", "", "the signer's key file")
 	cmd.Flags().StringVar(&out, "out", "", "approval file to create (default: standard output; never overwritten)")
 	cmd.Flags().Uint64Var(&wantChain, "chain-id", 0, "the chain id you expect (the same multisig address exists on every network; refused if the proposal differs)")
+	if signerSet {
+		cmd.Use = "approve"
+		cmd.Long = "Review and approve a signer-set self-call using one Foundation key. An RPC endpoint checks the current policy, member and nonce."
+		cmd.Flags().StringVar(&wantMultisig, "multisig", "", "expected FoundationMultisig address, including when approving offline")
+		cmd.Flags().BoolVar(&dryRun, "dry-run", false, "preview the signer and proposal without writing an approval")
+	}
 	_ = cmd.MarkFlagRequired("proposal")
 	_ = cmd.MarkFlagRequired("signer-key")
 	return cmd
@@ -916,6 +962,11 @@ func checkSignerOnline(ctx context.Context, f *govFlags, cp *checkedProposal, si
 	defer gc.close()
 	if err := gc.checkProposalCurrent(ctx, cp); err != nil {
 		return err
+	}
+	if cp.isSignerSet() {
+		if err := gc.vr.CheckMultisigPolicy(ctx, cp.multisig); err != nil {
+			return err
+		}
 	}
 	set, err := gc.vr.MultisigSigners(ctx, cp.multisig)
 	if err != nil {
@@ -931,14 +982,8 @@ func checkSignerOnline(ctx context.Context, f *govFlags, cp *checkedProposal, si
 
 // checkProposalCurrent refuses a proposal that is not for this chain and governor, or whose nonce the multisig has passed.
 func (gc *govChain) checkProposalCurrent(ctx context.Context, cp *checkedProposal) error {
-	if cp.p.ChainID != gc.chainID.Uint64() {
-		return fmt.Errorf("%w: the proposal is for chain %d, the endpoint serves chain %s", ErrGovernance, cp.p.ChainID, gc.chainID)
-	}
-	if cp.multisig != gc.cfg.Governor {
-		return fmt.Errorf("%w: the proposal is for multisig %s, VR's governor is %s", ErrGovernance, cp.multisig.Hex(), gc.cfg.Governor.Hex())
-	}
-	if cp.registry != gc.vr.Registry {
-		return fmt.Errorf("%w: the proposal's registry %s is not the registry %s of this endpoint", ErrGovernance, cp.registry.Hex(), gc.vr.Registry.Hex())
+	if err := gc.checkProposalDomain(cp); err != nil {
+		return err
 	}
 	nonce, err := gc.vr.MultisigNonce(ctx, cp.multisig)
 	if err != nil {
@@ -946,6 +991,19 @@ func (gc *govChain) checkProposalCurrent(ctx context.Context, cp *checkedProposa
 	}
 	if nonce != cp.p.Nonce {
 		return fmt.Errorf("%w: the proposal is at nonce %d, the multisig is at nonce %d: propose again", ErrGovernance, cp.p.Nonce, nonce)
+	}
+	return nil
+}
+
+func (gc *govChain) checkProposalDomain(cp *checkedProposal) error {
+	if !gc.chainID.IsUint64() || cp.p.ChainID != gc.chainID.Uint64() {
+		return fmt.Errorf("%w: the proposal is for chain %d, the endpoint serves chain %s", ErrGovernance, cp.p.ChainID, gc.chainID)
+	}
+	if cp.multisig != gc.cfg.Governor {
+		return fmt.Errorf("%w: the proposal is for multisig %s, VR's governor is %s", ErrGovernance, cp.multisig.Hex(), gc.cfg.Governor.Hex())
+	}
+	if cp.registry != gc.vr.Registry {
+		return fmt.Errorf("%w: the proposal's registry %s is not the registry %s of this endpoint", ErrGovernance, cp.registry.Hex(), gc.vr.Registry.Hex())
 	}
 	return nil
 }
@@ -1119,26 +1177,18 @@ func executeBundle(cmd *cobra.Command, f *executeFlags, gc *govChain, s vrclient
 	if err != nil {
 		return err
 	}
+	if cp.isSignerSet() {
+		return fmt.Errorf("%w: submit a signer-set bundle with governance signers stage", ErrGovernance)
+	}
 	if err := cp.preview(w); err != nil {
 		return err
 	}
 	if err := gc.checkProposalCurrent(ctx, cp); err != nil {
 		return err
 	}
-	var as []vrclient.Approval
-	for _, a := range b.Approvals {
-		sig, err := hexutil.Decode(a.Signature)
-		if err != nil || !common.IsHexAddress(a.Signer) {
-			return fmt.Errorf("%w: a malformed approval in the bundle", ErrGovernance)
-		}
-		as = append(as, vrclient.Approval{Signer: common.HexToAddress(a.Signer), Signature: sig})
-	}
-	ordered, err := vrclient.OrderApprovals(cp.digest, as)
+	ordered, err := b.orderedApprovals(cp)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrGovernance, err)
-	}
-	if len(ordered) < vrclient.MultisigThreshold {
-		return fmt.Errorf("%w: %d approvals, the multisig needs %d", ErrGovernance, len(ordered), vrclient.MultisigThreshold)
+		return err
 	}
 	if err := gc.checkSigners(ctx, cp.multisig, ordered); err != nil {
 		return err
@@ -1286,7 +1336,11 @@ func listChanges(cmd *cobra.Command, gc *govChain, only uint64) error {
 	}
 	fmt.Fprintf(w, "governor: FoundationMultisig %s (%d of %d), nonce %d\n  signers: %v\n", gov.Hex(), vrclient.MultisigThreshold, len(set), nonce, set)
 	if pend, np, nt, err := gc.vr.MultisigPendingSigners(ctx, gov); err == nil && pend {
-		fmt.Fprintf(w, "  signer change staged: applicable after progress %d and UC time %d\n", np, nt)
+		next, err := gc.vr.MultisigNextSigners(ctx, gov)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "  signer change staged: applicable after progress %d and UC time %d\n  next signers: %v\n", np, nt, next)
 	}
 	fmt.Fprintf(w, "clock: progress %d, UC time %d; active module %s\n", clk.Progress, clk.UcTime, gc.module.Module.Hex())
 	ids := []uint64{only}
@@ -1382,6 +1436,6 @@ signer at a time, and anyone submits it. The pipeline is a set of files:
 Signer keys stay in local files: init-signer creates one exclusively and never replaces it. Reads and transactions use a public
 JSON-RPC endpoint only; every sending command previews decoded and simulated and takes --dry-run.`,
 	}
-	cmd.AddCommand(govSignerInitCmd(), newGovProposeCmd(), govSignCmd(), govAggregateCmd(), govExecuteCmd(), govListCmd())
+	cmd.AddCommand(govSignerInitCmd(), newGovProposeCmd(), govSignCmd(), govAggregateCmd(), govExecuteCmd(), govListCmd(), govSignersCmd(), govTxCmd())
 	return cmd
 }
