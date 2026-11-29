@@ -2,6 +2,7 @@ package storage_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
@@ -26,12 +27,17 @@ func (f *vxFixture) rejectBuilder(t *testing.T, ready uint16) *posreject.Service
 
 func (f *vxFixture) rejectBuilderLog(t *testing.T, ready uint16, log *slog.Logger) *posreject.Service {
 	t.Helper()
+	return f.rejectBuilderFrom(t, ready, log, f.world)
+}
+
+func (f *vxFixture) rejectBuilderFrom(t *testing.T, ready uint16, log *slog.Logger, source evmstate.ProofSource) *posreject.Service {
+	t.Helper()
 	pins := f.pins
 	svc, err := posreject.New(posreject.Config{
 		Deployment: storage.PosDeployment{RootNetwork: vxNetwork,
 			Deployment: evmassign.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}},
 		VR:     &pins,
-		Proofs: func([32]byte) evmstate.ProofSource { return f.world },
+		Proofs: func([32]byte) evmstate.ProofSource { return source },
 		Ready:  func([32]byte) uint16 { return ready },
 		Log:    log,
 	})
@@ -140,6 +146,37 @@ func TestVRRejectBuilderChecksTheWitnessAgainstTheCertifiedRoot(t *testing.T) {
 	rc.Parent.StateRoot[0] ^= 1
 	_, ok := f.built(t, f.rejectBuilder(t, 0), rc, 11)
 	require.False(t, ok)
+}
+
+type spoofedOpenOutput struct {
+	evmstate.ProofSource
+	registry [20]byte
+	result   vrschema.Word
+	changed  bool
+}
+
+func (s *spoofedOpenOutput) Proof(ctx context.Context, address [20]byte, slots [][32]byte) ([][]byte, []evmstate.SlotProof, error) {
+	account, proofs, err := s.ProofSource.Proof(ctx, address, slots)
+	if err == nil && !s.changed && address == s.registry && len(slots) == 1 && slots[0] == vrschema.VRSlot(vrschema.SlotOpenOutput) {
+		s.changed = true
+		proofs[0].Value = s.result // discovery reads the hint, while the witness opens the real slot value
+	}
+	return account, proofs, err
+}
+
+func TestVRRejectBuilderRequiresTheCertifiedOpenOutput(t *testing.T) {
+	f := newVXFixture(t)
+	f.progress = 100 + vrschema.Lifetime
+	f.state.OpenOutput = vrschema.Word{0x7f} // the genuine state still retains the due output f.r
+	f.writeWorld()
+	source := &spoofedOpenOutput{ProofSource: f.world, registry: f.pins.Registry, result: f.r}
+	var logs bytes.Buffer
+	b := f.rejectBuilderFrom(t, 0, slog.New(slog.NewTextHandler(&logs, nil)), source)
+	_, ok := f.built(t, b, f.rejectionContext(0), 11)
+	require.True(t, source.changed)
+	require.False(t, ok)
+	require.Empty(t, b.Pending())
+	require.Contains(t, logs.String(), "class=open-output")
 }
 
 // Voters refuse a wrong or forged RejectResult v2 however the leader made it: a witness of another EVM state (a VR that moved), a

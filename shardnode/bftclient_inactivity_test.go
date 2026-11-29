@@ -3,6 +3,7 @@ package shardnode
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,4 +93,73 @@ func TestALapsedCertificateFeedIsRenewedAfterTheInactivityTimeout(t *testing.T) 
 	require.Eventually(t, func() bool { return len(net.sent()) >= 4 }, 10*inactivity, heartbeat/2)
 	sent = net.sent()
 	require.GreaterOrEqual(t, sent[3].Sub(sent[2])+clockGrain, inactivity, "%s after the previous handshake", sent[3].Sub(sent[2]))
+}
+
+func TestSubscriptionWatchdogRunsBeforeTheHeartbeat(t *testing.T) {
+	const t2 = 400 * time.Millisecond
+	f := newConfBindingFixture(t)
+	net := &lapsedFeedNet{received: make(chan any, 4), response: f.respond(f.ucMine)}
+	client, err := NewBFTClient(testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t)), net, f.signer, authPartitionID, types.ShardID{}, f.confMine,
+		stubTrustBaseStore{tb: f.tb}, &firstUCDriver{got: make(chan struct{})}, nil,
+		BFTClientOptions{HandshakeNodes: 1, CertNodes: 1, HeartbeatInterval: 5 * time.Second, InactivityTimeout: time.Hour,
+			T2Timeout: t2, MaxResubmits: -1})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	require.Eventually(t, func() bool { return len(net.sent()) == 2 }, 2*time.Second, 5*time.Millisecond)
+
+	before := time.Now()
+	require.NoError(t, client.Submit(ctx, pendingRequest(f)))
+	require.Eventually(t, func() bool { return len(net.sent()) >= 4 }, 3*time.Second, 5*time.Millisecond)
+	sent := net.sent()
+	require.GreaterOrEqual(t, sent[2].Sub(before), t2, "the first watchdog handshake waits at least one T2")
+	require.GreaterOrEqual(t, sent[3].Sub(sent[2]), t2, "a duplicate reply leaves the stall armed, but retries are paced")
+}
+
+func TestSubscriptionWatchdogMeasuresFromTheFirstSuccessfulSend(t *testing.T) {
+	const t2 = 2 * time.Second
+	ctx := context.Background()
+	w := newPendingWorld(t, BFTClientOptions{HandshakeNodes: 1, T2Timeout: t2, ResendInterval: 50 * time.Millisecond})
+	net := &lapsedFeedNet{}
+	w.c.net = net
+	require.NoError(t, w.c.Submit(ctx, pendingRequest(w.f)))
+	first := w.c.outstanding.submittedAt
+	require.False(t, first.IsZero())
+	w.c.resendStale(ctx, first.Add(t2-time.Millisecond))
+	require.Equal(t, 1, w.c.outstanding.resent)
+	w.accept(t, w.f.ucMine)
+	w.accept(t, w.uc(t, 3, 40))
+
+	w.c.watchSubscription(ctx, first.Add(t2-time.Millisecond))
+	require.Empty(t, net.sent())
+	w.c.watchSubscription(ctx, first.Add(t2))
+	require.Len(t, net.sent(), 1, "a resend, duplicate and stale certificate leave the original deadline in place")
+	w.c.watchSubscription(ctx, first.Add(t2+time.Millisecond))
+	require.Len(t, net.sent(), 1, "ticks coalesce")
+
+	w.accept(t, w.uc(t, 4, 60))
+	w.c.watchSubscription(ctx, first.Add(2*t2))
+	require.Len(t, net.sent(), 1, "an authenticated repeat in a later root round retires the pending generation")
+}
+
+func TestSubscriptionWatchdogChecksActivationAtSend(t *testing.T) {
+	const t2 = 2 * time.Second
+	ctx := context.Background()
+	w := newPendingWorld(t, BFTClientOptions{HandshakeNodes: 1, T2Timeout: t2})
+	net := &lapsedFeedNet{}
+	w.c.net = net
+	built := w.f.ucMine.GetRootEpoch()
+	var installed atomic.Uint64
+	var arm atomic.Bool
+	installed.Store(built)
+	w.c.trustBaseStore = racingTrustStore{
+		epochTrustStore: epochTrustStore{TrustBaseStore: w.c.trustBaseStore, installed: &installed}, built: built, arm: &arm,
+	}
+	require.NoError(t, w.c.Submit(ctx, pendingRequest(w.f)))
+	arm.Store(true)
+	w.c.watchSubscription(ctx, w.c.outstanding.submittedAt.Add(t2))
+	require.Equal(t, built+1, installed.Load())
+	require.Empty(t, net.sent(), "an activation during trust-base lookup prevents a handshake to the old roots")
 }
