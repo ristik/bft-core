@@ -28,9 +28,43 @@ def module(name):
 
 
 validator = module('validator')
+builder = module('build')
 loader = module('load')
 with patch.dict('sys.modules', {'load': loader}):
     packer = module('pack')
+
+
+class ValidatorImageBuild(unittest.TestCase):
+    metadata = {
+        'release_url': 'http://127.0.0.1:8000/release',
+        'rpc_url': 'http://127.0.0.1:8000/rpc',
+        'utb_genesis_id': '0x' + 'a'*64,
+        'sha256sums': 'b'*64,
+    }
+
+    def test_rehearsal_image_lock_uses_only_allowed_metadata(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/'rehearsal.json'
+            path.write_text(json.dumps({**self.metadata, 'extra': 'dummy-secret',
+                                        'private_rehearsal': False, 'public_peers': {'extra': 'unverified'}}))
+            self.assertEqual(builder.load_rehearsal_lock(path), {**self.metadata, 'private_rehearsal': True})
+
+    def test_rehearsal_cli_rejects_user_information_in_either_endpoint(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/'rehearsal.json'
+            argv = ['build.py', d, '--foundry-archive', d, '--handoff-revision', 'a'*40,
+                    '--tag', 'validator:test', '--rehearsal-lock', str(path)]
+            for field in ('release_url', 'rpc_url'):
+                for userinfo in ('dummy-user:dummy-password', ''):
+                    with self.subTest(field=field, userinfo=userinfo):
+                        credential_url = self.metadata[field].replace('://', f'://{userinfo}@', 1)
+                        path.write_text(json.dumps({**self.metadata, field: credential_url}))
+                        stderr = io.StringIO()
+                        with patch('sys.argv', argv), redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                            builder.main()
+                        self.assertEqual(error.exception.code, 2)
+                        self.assertIn(f'{field} must not contain URL user information', stderr.getvalue())
+                        self.assertNotIn('dummy-password', stderr.getvalue())
 
 
 class ValidatorContainer(unittest.TestCase):
@@ -247,7 +281,8 @@ class ValidatorContainer(unittest.TestCase):
             def tool(*args, **_):
                 calls.append([str(a) for a in args])
                 if 'node-info' in args:
-                    (home/'authority-2/node-info.json').write_text(json.dumps(info))
+                    with Path(args[args.index('--out') + 1]).open('x') as output:
+                        json.dump(info, output)
                 if args[:2] == ('q3', 'shard-conf'):
                     Path(args[args.index('--out') + 1]).write_text(json.dumps({'epoch':2, 'validators':[{'nodeId':'16Uiu2new', 'sigKey':'0x02ab'}]}))
                 return SimpleNamespace(stdout='{}', returncode=0)
@@ -333,7 +368,8 @@ class ValidatorContainer(unittest.TestCase):
             def tool(*args, **_):
                 calls.append([str(a) for a in args])
                 if 'node-info' in args:
-                    (home/'authority-2/node-info.json').write_text(json.dumps(info))
+                    with Path(args[args.index('--out') + 1]).open('x') as output:
+                        json.dump(info, output)
                 if args[:2] == ('q3', 'shard-conf'):
                     Path(args[args.index('--out') + 1]).write_text(json.dumps({'epoch':2, 'validators':[{'nodeId':'16Uiu2new', 'sigKey':'0x02ab'}]}))
                 return SimpleNamespace(stdout='{}', returncode=0)
@@ -385,6 +421,27 @@ class ValidatorContainer(unittest.TestCase):
                 self.assertEqual(shard[shard.index('--home') + 1], str(home/'evm-2'))
                 self.assertEqual(shard[shard.index('--signing-authority-socket') + 1], str(home/'authority-2/client.sock'))
                 self.assertEqual(shard[shard.index('--archive-store') + 1], str(home/'evm-2/archive'))
+    def test_relink_refuses_node_info_from_another_authority(self):
+        with tempfile.TemporaryDirectory() as path:
+            home = Path(path)
+            d = home/'authority-2'
+            d.mkdir()
+            saved = d/'node-info.json'
+            saved.write_text('{"nodeId":"16Uiu2new","sigKey":"0x02ab"}')
+
+            def observe(*args, home):
+                self.assertEqual(home, d)
+                with Path(args[args.index('--out') + 1]).open('x') as output:
+                    json.dump({'nodeId':'16Uiu2new', 'sigKey':'0x02cd'}, output)
+
+            with patch.object(validator, 'HOME', home), patch.object(validator, 'authority', observe), \
+                 patch.object(validator, 'ubft') as init:
+                with self.assertRaisesRegex(ValueError, 'differs from the live authority'):
+                    validator.configure_authority(2)
+                init.assert_not_called()
+            self.assertEqual(json.loads(saved.read_text())['sigKey'], '0x02ab')
+            self.assertEqual(list(d.iterdir()), [saved])
+
     def test_an_activation_that_does_not_name_the_fresh_key_is_refused(self):
         info = {'nodeId':'16Uiu2new', 'sigKey':'0x02ab'}
         validator.check_activated_conf({'validators':[{'nodeId':'16Uiu2new', 'sigKey':'0x02AB'}]}, info)
@@ -966,7 +1023,7 @@ class JoinerUrethFlags(unittest.TestCase):
 class LeavingValidator(unittest.TestCase):
     """#1316: once the identity left, the node container sends no election transactions and stops advancing its retired authority."""
 
-    def run_participate(self, *, status, publish_out, rounds=3):
+    def run_participate(self, *, status, publish_out, rounds=3, member=False, advance_retired=None):
         halted = SimpleNamespace(n=0)
 
         def wait(_):
@@ -987,7 +1044,10 @@ class LeavingValidator(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, patch.object(validator, 'HOME', Path(d)), \
                 patch.object(validator, 'RELEASE', Path(d)), patch.object(validator, 'command', command), \
                 patch.object(validator, 'rpc', rpc), patch.object(validator, 'authority_status', return_value=status), \
-                patch.object(validator, 'advance') as advance, patch('builtins.print') as printed:
+                patch.object(validator, 'advance', return_value=advance_retired) as advance, \
+                patch.object(validator, 'local_status', return_value=SimpleNamespace(stdout=json.dumps({
+                    'rootEpoch': 5, 'identity': 'found', 'member': member,
+                }))), patch('builtins.print') as printed:
             (Path(d)/'deployment.json').write_text(json.dumps({'election': '0xe1'}))
             (Path(d)/'manifest.json').write_text(json.dumps({'genesis_hash': '0xgen'}))
             (Path(d)/'join.json').write_text(json.dumps({'phase': 'activated'}))
@@ -1003,6 +1063,23 @@ class LeavingValidator(unittest.TestCase):
         self.assertEqual(len(calls), 3, 'pos-publish still runs each round (the gate is the chain state, read at the certified block)')
         self.assertEqual(said.count(gate), 1, 'an unchanged gate is reported once')
         self.assertEqual(sum('retired this authority' in s for s in said), 1, said)
+
+    def test_an_intended_member_retirement_is_reported_as_an_error_once(self):
+        retired = {'retired': True, 'lineageEpoch': 5, 'rootEpoch': 4, 'sessionIssued': False}
+        _, advance, said = self.run_participate(status=retired, publish_out='', member=True)
+        advance.assert_not_called()
+        self.assertEqual(sum(s.startswith('ERROR:') and 'unexpectedly retired' in s for s in said), 1, said)
+
+    def test_retirement_is_checked_on_the_poll_that_advances(self):
+        active = {'retired': False, 'lineageEpoch': 4, 'rootEpoch': 4, 'sessionIssued': True}
+        _, advance, said = self.run_participate(status=active, publish_out='', rounds=1, member=True, advance_retired=5)
+        advance.assert_called_once()
+        self.assertTrue(any(s.startswith('ERROR:') and 'identity remains in the committee' in s for s in said), said)
+
+    def test_an_unconfirmed_departure_is_reported_loudly(self):
+        retired = {'retired': True, 'lineageEpoch': 5, 'rootEpoch': 4, 'sessionIssued': False}
+        _, _, said = self.run_participate(status=retired, publish_out='', member=None)
+        self.assertEqual(sum(s.startswith('ERROR:') and 'could not confirm' in s for s in said), 1, said)
 
     def test_a_new_epoch_is_verified_once_more(self):
         calls, advance, _ = self.run_participate(status={'retired': True, 'lineageEpoch': 4, 'rootEpoch': 4, 'sessionIssued': False},

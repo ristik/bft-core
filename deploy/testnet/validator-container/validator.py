@@ -465,10 +465,23 @@ def stamp_authority(d):
     return status
 
 
+def ensure_authority_node_info(d):
+    """Keep an existing node-info file only when the live authority still serves it."""
+    saved = d/'node-info.json'
+    if not saved.exists():
+        authority('node-info', '--out', saved, home=d)
+        return
+    with tempfile.TemporaryDirectory(prefix='.node-info-', dir=d) as temp:
+        observed = Path(temp)/'node-info.json'
+        authority('node-info', '--out', observed, home=d)
+        if read(saved) != read(observed):
+            raise ValueError(f'The saved node info in {d} differs from the live authority. {AUTHORITY_LOST}')
+
+
 def configure_authority(k):
-    """validator init --force selecting slot k's authority (its node info is written first); the identity id is kept."""
+    """validator init --force selecting slot k's authority; the identity id is kept."""
     d = auth_dir(k)
-    authority('node-info', '--out', d/'node-info.json', home=d)
+    ensure_authority_node_info(d)
     n = read(HOME/'network.json')
     cfg = read(CONFIG) if CONFIG.exists() else {}
     ident = ['--id', cfg['id']] if cfg.get('id') else []
@@ -670,9 +683,9 @@ def node(a, pins):
             stop(name)
 
 
-def local_status():
+def local_status(*extra):
     return ubft('validator', 'status', '--custody', read(RELEASE/'deployment.json')['custody'],
-                '--json', output=True, check=False, timeout=25)
+                '--json', *extra, output=True, check=False, timeout=25)
 
 
 def show_status(_a, _pins):
@@ -714,11 +727,34 @@ def participate(halted, *, execution=RPC, root=ROOT, member=None):
     expected_genesis = read(manifest)['genesis_hash']
     said = {}
 
-    def once(key, text):
+    def once(key, text, *, error=False):
         # the loop polls every 5 s: a state that does not change is reported once
         if text and said.get(key) != text:
             said[key] = text
-            print(text, flush=True)
+            print(text, file=sys.stderr if error else None, flush=True)
+
+    def report_retirement(epoch):
+        if said.get('retired_epoch') == epoch:
+            return
+        try:
+            args = ['--id', member] if member is not None else []
+            result = local_status('--rpc', execution, '--sample', 0, *args)
+            report = json.loads(result.stdout)
+            if (isinstance(report, dict) and report.get('rootEpoch') == epoch and report.get('identity') == 'found'
+                    and isinstance(report.get('member'), bool)):
+                said['retired_epoch'] = epoch
+                if report.get('member') is False:
+                    once('retired', f'authority handoff: the verified activation of root epoch {epoch} retired this '
+                         'authority: the identity left the committee and signs nothing more')
+                    return
+                once('retired', f'ERROR: authority handoff: the verified activation of root epoch {epoch} unexpectedly '
+                     'retired this authority while its identity remains in the committee; check this validator immediately',
+                     error=True)
+                return
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        once('retired', f'ERROR: authority handoff: the verified activation of root epoch {epoch} retired this authority; '
+             'could not confirm the identity left the committee', error=True)
 
     while not halted.wait(5):
         try:
@@ -759,13 +795,13 @@ def participate(halted, *, execution=RPC, root=ROOT, member=None):
             if view['activeEpoch'] > 1 and (member is not None or (active.exists() and not recovering())):
                 old = authority_status()
                 if old.get('retired') and old.get('lineageEpoch', 0) >= view['activeEpoch']:
-                    # #1316: a verified activation retired the authority (the identity left the committee); nothing to advance until
-                    # the next epoch, whose activation it verifies once more
-                    once('retired', f'authority handoff: the verified activation of root epoch {old["lineageEpoch"]} retired this '
-                         'authority: the identity left the committee and signs nothing more')
+                    # #1316: a retired authority has nothing to advance until the next epoch.
+                    report_retirement(old['lineageEpoch'])
                 elif (old['rootEpoch'] < view['activeEpoch'] or not old['sessionIssued'] or
                         not active.exists() or read(active)['rootEpoch'] < view['activeEpoch']):
-                    advance(view['activeEpoch'], root=root, member=member, retired_ok=True)
+                    retired_epoch = advance(view['activeEpoch'], root=root, member=member, retired_ok=True)
+                    if retired_epoch is not None:
+                        report_retirement(retired_epoch)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             print(f'authority handoff: {error}', flush=True)
 
@@ -781,7 +817,7 @@ def advance(target, *, root=ROOT, member=None, retired_ok=False):
         advanced = json.loads(authority('advance-with-proof', '--client-socket', d/'client.sock',
                               '--out', d/'client.cred', *proofs, home=d, output=True).stdout)
         if advanced['retired'] and retired_ok:
-            return   # the identity left the committee: participate() reports it once from the authority's status
+            return advanced['lineageEpoch']  # participate() checks and reports whether the departure was expected
         if advanced['rootEpoch'] != target or advanced['retired']:
             raise ValueError('verified activation did not admit this authority')
         journal(active_file(), 'activated', rootEpoch=target, shardEpoch=advanced['shardEpoch'],
@@ -991,7 +1027,7 @@ def recover(a, pins):
         if rec['phase'] == 'authority':
             wait_for(f'the fresh authority in {d} (start the authority container)', lambda: authority_status(d), limit=300)
             stamp_authority(d)
-            authority('node-info', '--out', d/'node-info.json', home=d)
+            ensure_authority_node_info(d)
             journal(HOME/RECOVERY, 'transactions', **{k: rec[k] for k in ('id', 'old', 'new', 'scope')})
         if read(HOME/RECOVERY)['phase'] == 'transactions':
             # #1222: recover pins the fresh authority to the identity after VR's binding names its key, then signs the delegation. The
