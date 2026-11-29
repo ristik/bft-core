@@ -287,7 +287,8 @@ func TestCrossEpochArchiveRestoreResumesInterruptedQuietTipLookup(t *testing.T) 
 	quiet := *result.InputRecord
 	quiet.RoundNumber++
 	quiet.PreviousHash, quiet.BlockHash = bytes.Clone(quiet.Hash), nil
-	r.TipUC, r.TipTR = signWiringEpoch(t, f.wf.chain, &quiet, quiet.RoundNumber+1, result.GetRootRoundNumber()+1, result.GetRootEpoch())
+	epoch := result.GetRootEpoch()
+	r.TipUC, r.TipTR = signWiringEpoch(t, f.wf.chain, f.wf.signers[epoch], &quiet, quiet.RoundNumber+1, result.GetRootRoundNumber()+1, epoch)
 	require.NoError(t, f.journal.Close())
 	f.journalPath = filepath.Join(t.TempDir(), "quiet.db")
 	intent, err := CrossEpochRestoreIntent(r.TipUC, r.TipTR, r.ResumeScope)
@@ -521,7 +522,9 @@ func testEquivalentBlockTipPin(t *testing.T, f *retryRestoreFixture, observation
 	t.Helper()
 	ctx := context.Background()
 	archived := f.restore.TipUC
-	original := f.wf.chain.TrustBase.RootNodes[0]
+	base, err := f.restore.Context.Observation.TrustBases.GetByEpoch(ctx, archived.GetRootEpoch())
+	require.NoError(t, err)
+	original := base.RootNodes[0]
 	extra, err := abcrypto.NewInMemorySecp256K1Signer()
 	require.NoError(t, err)
 	verifier, err := extra.Verifier()
@@ -530,7 +533,7 @@ func testEquivalentBlockTipPin(t *testing.T, f *retryRestoreFixture, observation
 	require.NoError(t, err)
 	id, err := network.NodeIDFromPublicKeyBytes(publicKey)
 	require.NoError(t, err)
-	tb, err := types.NewTrustBase(f.wf.chain.TrustBase.NetworkID, []*types.NodeInfo{
+	tb, err := types.NewTrustBase(base.NetworkID, []*types.NodeInfo{
 		{NodeID: original.NodeID, SigKey: original.SigKey, Stake: 3},
 		{NodeID: id.String(), SigKey: publicKey, Stake: 1},
 	})
