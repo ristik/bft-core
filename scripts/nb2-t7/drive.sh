@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 rpc=$1 agg=$2 chain=$3 history=$4
+export NB2_HISTORY_URL="$history"
 here=$PWD/scripts/nb2-t7
+source "$here/shutdown.sh"
 scratch=$(mktemp -d "$NB2_OUT/.driver.XXXXXX")
 driver_pid=
 archive_pid=
+load_pid=
 cleanup() {
   trap '' TERM HUP INT
-  if [[ -n "$driver_pid" ]]; then kill -TERM "$driver_pid" 2>/dev/null || true; wait "$driver_pid" || true; fi
-  stop_archive
+  local pids=()
+  [[ -z "$driver_pid" ]] || pids+=("$driver_pid")
+  [[ -z "$load_pid" ]] || pids+=("$load_pid")
+  [[ -z "$archive_pid" ]] || pids+=("$archive_pid")
+  pids+=($(jobs -p))
+  nb2_stop_targets 10 ${pids[@]+"${pids[@]}"} || exit 1
   rm -rf -- "$scratch"
 }
 stop_archive() {
   if [[ -n "$archive_pid" ]]; then
-    kill -TERM "$archive_pid" 2>/dev/null || true
-    wait "$archive_pid" || true
+    nb2_stop_targets 10 "$archive_pid" || return 1
     archive_pid=
   fi
 }
@@ -44,18 +50,21 @@ cp test-nodes/execution-genesis-hash "$NB2_OUT/execution.pin"
 cp test-nodes/utb/utb-manifest.json "$NB2_OUT/utb-manifest.json"
 "$UTB_VERIFIER" fetch --url "$history" --out "$NB2_OUT/trust.cbor"
 "$UTB_VERIFIER" verify --bundle "$NB2_OUT/trust.cbor" --pin "$(cat "$NB2_OUT/trust.pin")"
-cp -R testvectors/nb2-continuation-v1.1-supplement/descriptors "$NB2_OUT/"
-jq -n --arg commit "$(jq -r .ureth "$NB2_OUT/pins.json")" --arg digest "$(sha256sum "$URETH_BIN" | cut -d' ' -f1)" \
-  '{ureth:$commit,binaries:{"unicity-reth":$digest}}' >"$NB2_OUT/descriptors/build-index.json"
+python3 "$here/descriptors.py" "$PWD" "$NB2_URETH_SOURCE" "$NB2_PLUGIN" "$URETH_BIN" \
+  "$NB2_OUT/descriptors" "$NB2_OUT/plugin-lib.sha256"
 {
-  git rev-parse HEAD
+  git -C "$PWD" rev-parse HEAD
   sha256sum build/ubft "$UTB_VERIFIER" "$AGG_BIN" "$URETH_BIN" "$NB2_PLUGIN/package-lock.json" "$NB2_OUT/plugin-lib.sha256"
   go version -m "$AGG_BIN"
 } >"$NB2_OUT/builds.txt"
 driver=( "$NB2_PLUGIN/node_modules/.bin/tsx" "$scratch/driver.ts" "$NB2_OUT" "$rpc" "$agg" "$chain"
-  "${NB2_ARTIFACTS:-$NB2_CONTRACTS/out-nb2}" "$here/create.py" "$scratch" )
-if [[ "${NB2_QUALIFY_OFFLINE:-0}" = 1 ]]; then
+  "${NB2_ARTIFACTS:-$NB2_CONTRACTS/out}" "$here/create.py" "$scratch" )
+if [[ "${NB2_QUALIFY_ERC20:-0}" = 1 ]]; then
+  NB2_SCENARIO_DRIVER= NB2_QUALIFY_OFFLINE=0 NB2_QUALIFY_COSTS=0 NB2_QUALIFY_CUSTODY=0 \
+    NB2_ROUTE=both NB2_SPLIT_DEPTH=1 run_driver "${driver[@]}"
+elif [[ "${NB2_QUALIFY_OFFLINE:-0}" = 1 ]]; then
   openssl rand -hex 32 >"$scratch/relayer-key"
+  openssl rand -hex 32 >"$scratch/load-key"
   python3 "$here/probe-qualification.py" archive "$rpc" "$chain" "$(cat "$NB2_OUT/execution.pin")" \
     "$scratch/archive-url" >"$NB2_OUT/preferred-archive.log" 2>&1 &
   archive_pid=$!
@@ -66,10 +75,46 @@ if [[ "${NB2_QUALIFY_OFFLINE:-0}" = 1 ]]; then
   [[ -s "$scratch/offline-burn.private.json" ]]
   NB2_RESUME_STAGE=checkpoint run_driver "${driver[@]}"
   stop_archive
-  NB2_RESUME_STAGE=load run_driver "${driver[@]}"
-  NB2_RESUME_STAGE=settle run_driver "${driver[@]}"
+  if [[ "${NB2_OFFLINE_EXTERNAL:-0}" = 1 ]]; then
+    # The run directory is private. Keep this pointer out of the evidence index.
+    printf '%s\n' "$scratch" >"$NB2_OUT/.offline-handoff"
+    if [[ "${NB2_OFFLINE_PEAK:-0}" = 1 ]]; then
+      NB2_RESUME_STAGE=load "${driver[@]}" &
+      load_pid=$!
+    else
+      NB2_RESUME_STAGE=load run_driver "${driver[@]}"
+    fi
+    for ((i = 0; i < 900; ++i)); do
+      [[ ! -e "$NB2_OUT/.offline-handoff" ]] && break
+      if [[ -n "$load_pid" ]] && ! kill -0 "$load_pid" 2>/dev/null; then
+        wait "$load_pid"
+        load_pid=
+      fi
+      sleep 1
+    done
+    [[ ! -e "$NB2_OUT/.offline-handoff" ]]
+    [[ -s "$NB2_OUT/$NB2_QUALIFY_CASE/offline-result.json" ]]
+    if [[ -n "$load_pid" ]]; then wait "$load_pid"; load_pid=; fi
+  elif [[ "${NB2_OFFLINE_PEAK:-0}" = 1 ]]; then
+    NB2_RESUME_STAGE=load "${driver[@]}" &
+    load_pid=$!
+    NB2_RESUME_STAGE=settle run_driver "${driver[@]}"
+    wait "$load_pid"
+    load_pid=
+  else
+    NB2_RESUME_STAGE=load run_driver "${driver[@]}"
+    NB2_RESUME_STAGE=settle run_driver "${driver[@]}"
+  fi
 else
   run_driver "${driver[@]}"
+fi
+
+if [[ -e "$NB2_OUT/FlatReceipts.receipt.json" ]]; then
+  python3 "$here/probe-qualification.py" "$NB2_OUT" "$PWD" FlatReceipts.receipt.json
+fi
+
+if [[ "${NB2_QUALIFY_ERC20:-0}" = 1 ]]; then
+  source "$here/erc20-drive.sh"
 fi
 
 if [[ -n "${NB2_SCENARIO_DRIVER:-}" ]]; then
