@@ -13,6 +13,11 @@ import (
 // exists so a release can be scheduled, supported and activated, and a binary without it fenced.
 const TestRuleName = "noop-test-v1"
 
+// FreezeCommitExpiryRule identifies the qualification policy. Its round budget is part of the rule,
+// so changing the budget requires scheduling a different rule.
+const FreezeCommitExpiryRule = "freeze-commit-expiry-v1-n24"
+const FreezeCommitExpiryRounds uint64 = 24
+
 // ErrUpgradeRequired is the refusal to run past an activation this binary lacks.
 var ErrUpgradeRequired = errors.New("UpgradeRequired")
 

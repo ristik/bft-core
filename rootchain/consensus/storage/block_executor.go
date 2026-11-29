@@ -322,6 +322,14 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 	// Apply the ordered control record before shard requests. A freeze takes
 	// effect in its own block, for leaders and for every voter replaying it.
 	if nextShardState.Control != nil {
+		if len(newBlock.Payload.HandoffRecords) == 0 {
+			if EndorsedHandoffExpired(nextShardState.Control, newBlock.Round) {
+				return nil, errors.Join(ErrHandoffRecord, ErrHandoffExpiryRequired)
+			}
+			if nextShardState.Control.ProtectedBlocks != 0 {
+				nextShardState.Control.ProtectedBlocks--
+			}
+		}
 		if len(newBlock.Payload.HandoffRecords) > 2 {
 			return nil, fmt.Errorf("%w: a block carries at most a record and its companion, got %d", ErrHandoffRecord, len(newBlock.Payload.HandoffRecords))
 		}
@@ -766,6 +774,7 @@ func withUnackedParent(prior, replaced *evmroot.ControlState) *evmroot.ControlSt
 		return replaced
 	}
 	replaced.UnackedParent = bytes.Clone(prior.UnackedParent)
+	replaced.ProtectedBlocks = prior.ProtectedBlocks
 	return replaced
 }
 

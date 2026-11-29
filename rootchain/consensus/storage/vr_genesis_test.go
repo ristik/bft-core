@@ -2,6 +2,8 @@ package storage_test
 
 import (
 	"crypto"
+	"maps"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -9,6 +11,8 @@ import (
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/rootchain/vrstate"
 	"github.com/unicitynetwork/bft-core/vradmit"
+	"github.com/unicitynetwork/bft-core/vrrules"
+	"github.com/unicitynetwork/bft-core/vrschema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -31,6 +35,31 @@ func vrGenesisConfs(pins map[string]string, coupled bool, validators int) func(u
 		Validators: infos}
 	return func(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
 		return map[types.PartitionShardID]*types.PartitionDescriptionRecord{{PartitionID: 8, ShardID: types.ShardID{}.Key()}: conf}, nil
+	}
+}
+
+func TestHandoffExpiryGenesisSchedule(t *testing.T) {
+	const pin = "genesis_freeze_commit_expiry_release_digest"
+	params := maps.Clone(vrPins)
+	params[pin] = "0x" + strings.Repeat("cd", 32)
+	orch := storage.NewMockOrchestrationForTest(vrGenesisConfs(params, true, 4), nil)
+	b, err := storage.NewGenesisBlockOf(orch, crypto.SHA256, storage.ProfileHandoff)
+	require.NoError(t, err)
+	state := rootState(t, b)
+	require.Len(t, state.Schedule, 1)
+	rule := vrschema.RuleID(vrrules.FreezeCommitExpiryRule)
+	require.True(t, vrschema.RuleRequired(vrschema.Effective(state.Schedule), rule, 1))
+	require.True(t, vrrules.Known().Has(rule))
+	require.Equal(t, vrschema.ActLatched, state.Schedule[0].State)
+	require.EqualValues(t, 0, state.Schedule[0].ChangeID)
+	legacy, err := storage.NewGenesisBlockOf(storage.NewMockOrchestrationForTest(vrGenesisConfs(vrPins, true, 4), nil), crypto.SHA256, storage.ProfileHandoff)
+	require.NoError(t, err)
+	require.NotEqual(t, legacy.RootHash, b.RootHash)
+
+	for _, invalid := range []string{"", "abc", strings.Repeat("0", 64)} {
+		params[pin] = invalid
+		_, err = storage.GenesisVR(storage.NewMockOrchestrationForTest(vrGenesisConfs(params, true, 4), nil))
+		require.ErrorIs(t, err, storage.ErrNetworkProfile)
 	}
 }
 

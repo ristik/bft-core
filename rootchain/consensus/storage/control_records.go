@@ -171,7 +171,8 @@ var prepareActivationFloor uint64 = PrepareActivationFloorRounds
 // PrepareLapsed reports whether a prepared control state's freeze has lapsed at the given block round: no Freeze followed within
 // PrepareFreezeLapseRounds of the Prepare.
 func PrepareLapsed(c *evmroot.ControlState, round uint64) bool {
-	return c != nil && c.Phase == "prepared" && round > c.OrderedRound+PrepareFreezeLapseRounds
+	return c != nil && c.Phase == "prepared" && round > c.OrderedRound &&
+		round-c.OrderedRound > PrepareFreezeLapseRounds
 }
 
 // PrepareMayFollowLapse reports whether a fresh Prepare (next attempt) may be ordered over a lapsed Prepare at this round.
@@ -221,6 +222,13 @@ func applyHandoffRecordStep(previous *evmroot.ControlState, data []byte, network
 	if previous.Phase == "committed" {
 		return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "the epoch change is already committed")
 	}
+	expired := EndorsedHandoffExpired(previous, round)
+	if expired {
+		want, proof, err := HandoffExpiryAbort(previous, round)
+		if err != nil || !bytes.Equal(data, want) || !bytes.Equal(companion, proof) {
+			return nil, errors.Join(ErrHandoffRecord, ErrHandoffExpiryRequired, err)
+		}
+	}
 	// A Prepare whose freeze lapsed is dead (the EVM certifies again); a fresh Prepare may follow it, with the next attempt number,
 	// once the cooldown has passed. A Freeze for the lapsed attempt is refused below.
 	lapsed := PrepareLapsed(previous, round)
@@ -233,6 +241,9 @@ func applyHandoffRecordStep(previous *evmroot.ControlState, data []byte, network
 	if previous.Phase == "idle" || previous.Phase == "aborted" || (lapsed && r.Kind == "prepare") {
 		if r.Kind != "prepare" {
 			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "only a Prepare may open an attempt (got "+r.Kind+")")
+		}
+		if previous.ProtectedBlocks != 0 {
+			return nil, errors.Join(ErrHandoffRecord, ErrHandoffProtected)
 		}
 		if len(companion) != 0 {
 			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "a Prepare carries no companion")
@@ -247,10 +258,14 @@ func applyHandoffRecordStep(previous *evmroot.ControlState, data []byte, network
 		if r.ActivationRound < r.OrderedRound {
 			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "the Prepare's activation round is below its ordered round")
 		}
-		if r.ActivationRound < r.OrderedRound+prepareActivationFloor {
+		if r.ActivationRound-r.OrderedRound < prepareActivationFloor {
 			return nil, errors.Join(ErrHandoffRecord, ErrPrepareActivationFloor)
 		}
-		return &evmroot.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: bytes.Clone(r.PredecessorBodyID), Attempt: r.Attempt, Phase: "prepared", OrderedRound: round, RecordBytes: bytes.Clone(data), PreviousDigest: previous.Digest()}, nil
+		budget, err := commitDeadlineAtPrepare(previous)
+		if err != nil {
+			return nil, errors.Join(ErrHandoffRecord, err)
+		}
+		return &evmroot.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: bytes.Clone(r.PredecessorBodyID), Attempt: r.Attempt, Phase: "prepared", OrderedRound: round, RecordBytes: bytes.Clone(data), PreviousDigest: previous.Digest(), CommitDeadlineRounds: budget}, nil
 	}
 	if !bytes.Equal(r.PredecessorBodyID, previous.PredecessorBodyID) || r.Attempt != previous.Attempt {
 		return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "the record is not of the open attempt")
@@ -261,10 +276,17 @@ func applyHandoffRecordStep(previous *evmroot.ControlState, data []byte, network
 	}
 	phase := ""
 	frozenParent := bytes.Clone(previous.FrozenParent)
+	var budget, expiry, protected uint64
 	switch r.Kind {
 	case "freeze":
 		if previous.Phase != "prepared" || lapsed || !bytes.Equal(r.NextBodyID, old.NextBodyID) || bytes.Equal(r.FrozenID, make([]byte, 32)) || r.ActivationRound != old.ActivationRound {
 			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, fmt.Sprintf("the Freeze does not match its Prepare (phase %s, lapsed %t)", previous.Phase, lapsed))
+		}
+		budget = previous.CommitDeadlineRounds
+		if budget != 0 {
+			if expiry, err = commitExpiryRound(round, budget); err != nil {
+				return nil, errors.Join(ErrHandoffRecord, err)
+			}
 		}
 		frozenParent, err = authority.VerifyFreeze(r, companion)
 		if err != nil {
@@ -283,19 +305,28 @@ func applyHandoffRecordStep(previous *evmroot.ControlState, data []byte, network
 			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, fmt.Sprintf("the Commit does not match its Freeze (phase %s)", previous.Phase))
 		}
 		phase = "committed"
+		budget, expiry = previous.CommitDeadlineRounds, previous.CommitExpiryRound
 	case "abort":
 		if previous.Phase != "prepared" && previous.Phase != "endorsed" ||
 			!bytes.Equal(r.NextBodyID, old.NextBodyID) || r.ActivationRound != old.ActivationRound {
 			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, fmt.Sprintf("the Abort does not match its Prepare (phase %s)", previous.Phase))
 		}
-		if err := authority.VerifyAbort(r, companion); err != nil {
-			return nil, errors.Join(ErrHandoffRecord, err)
+		if !expired {
+			if err := authority.VerifyAbort(r, companion); err != nil {
+				return nil, errors.Join(ErrHandoffRecord, err)
+			}
+		}
+		if previous.Phase == "endorsed" && previous.CommitDeadlineRounds != 0 {
+			budget, expiry = previous.CommitDeadlineRounds, previous.CommitExpiryRound
+			protected = protectedHandoffBlocks
 		}
 		phase = "aborted"
 	default:
 		return nil, fmt.Errorf("%w: a %s record cannot follow phase %s", ErrHandoffRecord, r.Kind, previous.Phase)
 	}
-	return &evmroot.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: bytes.Clone(r.PredecessorBodyID), Attempt: r.Attempt, Phase: phase, OrderedRound: round, RecordBytes: bytes.Clone(data), PreviousDigest: previous.Digest(), FrozenParent: frozenParent}, nil
+	return &evmroot.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: bytes.Clone(r.PredecessorBodyID), Attempt: r.Attempt, Phase: phase,
+		OrderedRound: round, RecordBytes: bytes.Clone(data), PreviousDigest: previous.Digest(), FrozenParent: frozenParent,
+		CommitDeadlineRounds: budget, CommitExpiryRound: expiry, ProtectedBlocks: protected}, nil
 }
 
 // CommitActivationRound is the activation round of a Commit ordered at `round` for a handoff whose Prepare asked for `previous`: the

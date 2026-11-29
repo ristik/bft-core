@@ -127,6 +127,19 @@ func TestLeaderRetriesAHandoffRecordRefusedForALocalReason(t *testing.T) {
 	}
 }
 
+func TestPreExpiryCommitTrialKeepsOrdinaryProposalFallback(t *testing.T) {
+	refusal := fmt.Errorf("%w: test successor technical record unavailable", storage.ErrAssignmentEvidence)
+	rec, err := storage.DecodeOrderedHandoffRecord(refusedFreeze(0)[0])
+	require.NoError(t, err)
+	rec.Kind, rec.SuccessorTRHash = "commit", bytes.Repeat([]byte{1}, 32)
+	cm, trials, propose := refusingLeader(t, func() [][]byte { return [][]byte{rec.Bytes()} }, &refusal)
+	p := propose()
+	require.Equal(t, 1, *trials)
+	require.Empty(t, p.Block.Payload.HandoffRecords)
+	require.Contains(t, requestedPartitions(p.Block.Payload), refusedPartition)
+	require.EqualValues(t, 1, refusedCount(t, cm, "commit", handoffRefusedLocal))
+}
+
 // The default trial is the block store's own execution (handoffTrial unset): a handoff record the real executor refuses is left out, and
 // the trial leaves the block store as it was.
 func TestLeaderTrialIsTheRealExecutorAndStoresNothing(t *testing.T) {

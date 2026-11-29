@@ -261,6 +261,57 @@ func (w *recoveryWorld) committedAt(t *testing.T, control *evmroot.ControlState,
 	return state
 }
 
+func TestVRExpiryProtectedRecoveryRechecksPendingPrimary(t *testing.T) {
+	for _, acknowledged := range []bool{false, true} {
+		name := "committee_unavailable"
+		if acknowledged {
+			name = "committee_available"
+		}
+		t.Run(name, func(t *testing.T) {
+			w := newRecoveryWorld(t)
+			x := w.r.manager
+			x.vr = &vrHandoff{reject: func(context.Context, uint64, uint64, *rctypes.QuorumCert) bool { return false },
+				svc: vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})}
+			parentHash := bytes.Repeat([]byte{0x31}, 32)
+			qc, parent := w.idleVRParent(t, parentHash)
+			c := parent.ShardState.Control
+			c.Phase, c.ProtectedBlocks, c.VR = "aborted", 2, vrBytes(t, 2, 1)
+			plan, err := x.planVRRecoveryAt(w.committedAt(t, c, parentHash))
+			require.NoError(t, err, "queue an exact retry before the first ordinary turn")
+			candidate, ok := isRecoveryPlan(plan)
+			require.True(t, ok)
+			require.Equal(t, w.candidate.Identities, candidate.Identities, "K includes the same identities, keys and weights")
+			require.Equal(t, w.candidate.ReplacedAssignment, candidate.ReplacedAssignment)
+			require.Equal(t, w.candidate.Supersedes, candidate.Supersedes)
+			for _, turns := range []uint64{2, 1} {
+				c.ProtectedBlocks = turns
+				records, err := x.handoffRecordsForRound(8, qc)
+				require.NoError(t, err)
+				require.Empty(t, records)
+			}
+			c.ProtectedBlocks = 0
+			if acknowledged {
+				si := parent.ShardState.States[w.key]
+				si.IR.Epoch = si.TR.Epoch
+			}
+			records, err := x.handoffRecordsForRound(8, qc)
+			require.NoError(t, err)
+			if acknowledged {
+				require.Empty(t, records)
+				require.Nil(t, x.pendingIntent(1))
+				require.ErrorIs(t, x.vrRecoveryEligibleAt(parent, candidate), ErrVRRecoveryIneligible)
+				return
+			}
+			require.Len(t, records, 1)
+			prep, err := storage.DecodeOrderedHandoffRecord(records[0])
+			require.NoError(t, err)
+			require.Equal(t, "prepare", prep.Kind)
+			require.EqualValues(t, 1, prep.Attempt)
+			require.NoError(t, x.vrRecoveryEligibleAt(parent, candidate))
+		})
+	}
+}
+
 // The whole proposal path on a VR chain: a request of the operator, the Prepare, the endorsements of J”s root quorum, the Freeze v3 companion
 // the existing admission accepts, and H. Ordinary VR output is untouched (the VR path is not consulted).
 func TestVRRecoveryLeaderOrdersPrepareFreezeAndH(t *testing.T) {

@@ -637,7 +637,9 @@ func (x *BlockStore) logHandoffOutcome(root *ExecutedBlock) {
 	if control := root.ShardState.Control; control != nil && root.GetRound() == control.OrderedRound &&
 		(control.Phase == "committed" || control.Phase == "aborted") {
 		x.log.Info("root handoff outcome", "phase", control.Phase, "attempt", control.Attempt,
-			"rootEpoch", control.Epoch, "rootRound", root.GetRound(), monitoring.Event(monitoring.EvRootHandoffOutcome))
+			"rootEpoch", control.Epoch, "rootRound", root.GetRound(), "outcome", HandoffTerminalOutcome(control),
+			"expiryRound", control.CommitExpiryRound, "protectedBlocks", control.ProtectedBlocks,
+			monitoring.Event(monitoring.EvRootHandoffOutcome))
 	}
 	// A lapse is not an ordered record: it is the committed round passing the Prepare's window. Report it once per attempt so the
 	// operator (and the lane) retries at once instead of waiting out its own timeout.

@@ -127,11 +127,20 @@ type ControlState struct {
 	// H is an assignment handoff is a fact of this authenticated state, never of what a root retained (bft-core#1381). Empty for a root-only
 	// Freeze and in every other phase, and then absent from the digest.
 	CandidateDigest []byte `cbor:",omitempty"`
+	// CommitDeadlineRounds is the rule selected at Prepare. CommitExpiryRound is the first
+	// round requiring Abort and is fixed at Freeze. Zero in both fields denotes a legacy attempt.
+	CommitDeadlineRounds uint64 `cbor:",omitempty"`
+	CommitExpiryRound    uint64 `cbor:",omitempty"`
+	// ProtectedBlocks counts the ordinary children still owed after an opted-in endorsed Abort.
+	ProtectedBlocks uint64 `cbor:",omitempty"`
 }
 
 func (s ControlState) Bytes() []byte {
 	fields := cArray{cText("UNICITY_ROOT_HANDOFF_STATE"), cUint(1), cUint(s.Network), cUint(s.Epoch), cBytes(s.PredecessorBodyID), cUint(s.Attempt), cText(s.Phase), cUint(s.OrderedRound), cBytes(s.RecordBytes), cBytes(s.PreviousDigest)}
 	switch {
+	case s.CommitDeadlineRounds != 0 || s.CommitExpiryRound != 0 || s.ProtectedBlocks != 0:
+		fields = append(fields, cBytes(s.FrozenParent), cBytes(s.Pos), cBytes(s.UnackedParent), cBytes(s.VR), cBytes(s.PrimaryResult), cBytes(s.CandidateDigest),
+			cArray{cUint(1), cUint(s.CommitDeadlineRounds), cUint(s.CommitExpiryRound), cUint(s.ProtectedBlocks)})
 	case len(s.CandidateDigest) != 0:
 		fields = append(fields, cBytes(s.FrozenParent), cBytes(s.Pos), cBytes(s.UnackedParent), cBytes(s.VR), cBytes(s.PrimaryResult), cBytes(s.CandidateDigest)) // positional
 	case len(s.PrimaryResult) != 0:

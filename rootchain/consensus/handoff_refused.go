@@ -213,29 +213,29 @@ func (x *ConsensusManager) skipRefused(key handoffRefusalKey, round uint64) bool
 
 // admitOwnHandoff trial-executes the leader's block that orders handoff records, before it is signed, on the parent's state exactly as every
 // voter will (#1306). It reports whether the records stay in the proposal; a refusal is noted (and remembered when deterministic) and the
-// caller proposes an ordinary block instead.
-func (x *ConsensusManager) admitOwnHandoff(ctx context.Context, block *drctypes.BlockData) bool {
+// caller may propose an ordinary block before expiry.
+func (x *ConsensusManager) admitOwnHandoff(ctx context.Context, block *drctypes.BlockData) error {
 	trial := x.handoffTrial
 	if trial == nil {
 		trial = func(b *drctypes.BlockData) error { return x.blockStore().TrialExecute(b, x.irReqVerifier) }
 	}
 	err := trial(block)
 	if err == nil {
-		return true
+		return nil
 	}
 	r, derr := storage.DecodeOrderedHandoffRecord(block.Payload.HandoffRecords[0])
 	if derr != nil {
 		x.log.WarnContext(ctx, "root handoff: the leader leaves out a record its own executor refuses", "round", block.Round, logger.Error(err))
 		x.noteHandoffRefusedMetric("unknown", handoffRefusedLocal)
-		return false
+		return err
 	}
 	x.noteHandoffRefused(ctx, recordRefusalKey(r), r.Kind, r.Epoch, r.Attempt, r.NextBodyID, block.Round, err)
-	return false
+	return err
 }
 
 // noteHandoffRefused logs, counts and (for a deterministic refusal) remembers that this leader leaves out the handoff step of the key. A
 // deterministic refusal is logged once per key as vr.handoff.refused. A local one is retried every round and logged at warning level the
-// first time per key (a Commit at error level: an endorsed Freeze has no lapse, the EVM stays frozen while every leader leaves its H out),
+// first time per key (a Commit at error level because the EVM stays frozen until the branch orders Commit or Abort),
 // then at debug level.
 func (x *ConsensusManager) noteHandoffRefused(ctx context.Context, key handoffRefusalKey, kind string, epoch, attempt uint64, body []byte, round uint64, err error) {
 	class := handoffRefusalClass(err)
@@ -247,7 +247,7 @@ func (x *ConsensusManager) noteHandoffRefused(ctx context.Context, key handoffRe
 			e.Intent, e.Result = p.Intent, p.Result
 		}
 	}
-	attrs := []any{"round", round, "kind", kind, "epoch", epoch, "attempt", attempt, "body", fmt.Sprintf("%x", e.Body[:8]), "class", class}
+	attrs := []any{"phase", "handoff-trial", "round", round, "kind", kind, "epoch", epoch, "attempt", attempt, "body", fmt.Sprintf("%x", e.Body[:8]), "class", class}
 	if e.Intent != ([32]byte{}) {
 		attrs = append(attrs, "intent", fmt.Sprintf("%x", e.Intent[:8]), "result", fmt.Sprintf("%x", e.Result[:]))
 	}
@@ -290,7 +290,8 @@ func (x *ConsensusManager) pruneHandoffRefusals(control *evmroot.ControlState) {
 		}
 	}
 	x.refused.prune(func(e *HandoffRefused) bool {
-		if e.Epoch != control.Epoch || e.Attempt < control.Attempt {
+		if e.Epoch != control.Epoch || e.Attempt < control.Attempt ||
+			(e.Attempt == control.Attempt && control.Phase == "aborted" && control.CommitExpiryRound != 0) {
 			return true
 		}
 		return held != nil && e.Intent != ([32]byte{}) && e.Intent != *held

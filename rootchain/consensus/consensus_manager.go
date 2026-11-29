@@ -1716,7 +1716,11 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 		if x.frontier != nil && errors.Is(err, storage.ErrPersistenceUncertain) {
 			x.frontier.latchFault(fmt.Errorf("QC of round %d: %w", qc.GetRound(), err))
 		}
-		x.log.WarnContext(ctx, "failure to process QC triggers recovery", logger.Error(err), monitoring.Event(monitoring.EvRootRecovery))
+		phase := "qc-apply"
+		if errors.Is(err, storage.ErrUTBBinding) || errors.Is(err, storage.ErrUTBRetention) {
+			phase = "utb-apply"
+		}
+		x.log.WarnContext(ctx, "failure to process QC triggers recovery", "phase", phase, logger.Error(err), monitoring.Event(monitoring.EvRootRecovery))
 		if e := x.sendRecoveryRequests(ctx, qc); e != nil {
 			x.log.WarnContext(ctx, "sending recovery requests failed", logger.Error(e))
 		}
@@ -2125,12 +2129,24 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		Qc:        parentQC,
 		Anchor:    parentAnchor,
 	}
+	mustAbort := !oldSuffix && storage.EndorsedHandoffExpired(parent.ShardState.Control, round)
+	if mustAbort && len(handoffRecords) == 0 {
+		x.log.ErrorContext(ctx, "cannot propose mandatory handoff Abort", "phase", "expiry-abort", "round", round,
+			logger.Error(errors.Join(storage.ErrHandoffExpiryTrial, storage.ErrHandoffExpiryRequired)))
+		return
+	}
 	if len(handoffRecords) != 0 {
 		// A handoff record is ordered only if this root's own executor admits the block (#1306): every root refuses a block whose record its
 		// rules refuse, so re-proposing it would time out every round. A refused record is left out and the block is an ordinary one.
 		payload.HandoffRecords = handoffRecords
 		payload.PosControls = slices.Clone(closures)
-		if x.refusedHandoff(handoffRecords, round) || !x.admitOwnHandoff(ctx, block) {
+		if mustAbort {
+			if err := x.admitOwnHandoff(ctx, block); err != nil {
+				x.log.ErrorContext(ctx, "mandatory handoff Abort refused by local trial", "phase", "expiry-abort", "round", round,
+					logger.Error(errors.Join(storage.ErrHandoffExpiryTrial, err)))
+				return
+			}
+		} else if x.refusedHandoff(handoffRecords, round) || x.admitOwnHandoff(ctx, block) != nil {
 			payload.HandoffRecords, payload.PosControls = nil, nil
 			handoffRecords = nil
 		}

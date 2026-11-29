@@ -111,9 +111,15 @@ def dev_signers(generation):
     return [('0x' + hashlib.sha256(f'unicity.vr.dev-signer/{generation}/{i}'.encode()).hexdigest()[:40]) for i in range(5)]
 
 
-def partition_params(chain_id, measurement):
-    return ','.join([f'proof_type=exec', f'chain_id={chain_id}', f'continuity_max_distance={CONTINUITY}',
-                     f'validator_registry={measurement["registry"]}', f'validator_registry_code_hash={measurement["registryCodeHash"]}'])
+def partition_params(chain_id, measurement, freeze_commit_release_digest=None):
+    params = ['proof_type=exec', f'chain_id={chain_id}', f'continuity_max_distance={CONTINUITY}',
+              f'validator_registry={measurement["registry"]}', f'validator_registry_code_hash={measurement["registryCodeHash"]}']
+    if freeze_commit_release_digest is not None:
+        digest = freeze_commit_release_digest.removeprefix('0x')
+        if not re.fullmatch(r'[0-9a-fA-F]{64}', digest) or int(digest, 16) == 0:
+            raise VRGenesisError('Freeze/Commit expiry requires a nonzero 32-byte release digest')
+        params.append(f'genesis_freeze_commit_expiry_release_digest=0x{digest.lower()}')
+    return ','.join(params)
 
 
 def funded_base_genesis(chain_id, max_gas, entropy):
@@ -332,7 +338,8 @@ def plan(a):
     for i in range(1, a.validators + 1):
         run(ubft, 'trust-base', 'sign', '--home', home / f'root{i}', '--trust-base', home / 'trust-base.json')
     run(ubft, 'shard-conf', 'generate', '--home', home, '--network-id', NETWORK_ID, '--partition-id', PARTITION, '--partition-type-id', PARTITION,
-        '--shard-id', '0x80', '--epoch-start', '1', '--t2-timeout', '5000', '--partition-params', partition_params(a.chain_id, measurement),
+        '--shard-id', '0x80', '--epoch-start', '1', '--t2-timeout', '5000', '--partition-params',
+        partition_params(a.chain_id, measurement, a.freeze_commit_release_digest),
         *sum((['--node-info', home / f'evm{i}/node-info.json'] for i in range(1, a.validators + 1)), []))
     trust, conf = home / 'trust-base.json', home / f'shard-conf-{PARTITION}_0.json'
 
@@ -428,6 +435,7 @@ def main():
     p.add_argument('--ubft', default=str(HERE.parents[1] / 'build/ubft'))
     p.add_argument('--contracts', required=True, help='a unicity-pos-contracts checkout with script/vr-genesis.sh (forge, cast and python3 on PATH)')
     p.add_argument('--measurement', help='the complete-path VR hook measurement the profile is pinned from (not with --pos: a PoS generation takes it with --ureth)')
+    p.add_argument('--freeze-commit-release-digest', help='genesis release digest for root Freeze/Commit expiry (epoch 1)')
     p.add_argument('--pos', action='store_true', help='the PoS-prototype generation (VT-04): the module is the PosElectionAdapter, the P85 stack its holder; default limits 4,5,5')
     p.add_argument('--ureth', help='a ureth checkout at the pin (cargo on PATH): the plan runs its complete-path measurement as the fresh one')
     p.add_argument('--fresh-measurement', help='instead of --ureth: an externally taken fresh measurement (never the recorded file)')

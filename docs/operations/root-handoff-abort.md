@@ -70,5 +70,36 @@ A `prepared` handoff already refuses every EVM certification (the freeze starts 
 frozen parent there. Prepare comes before the endorsements: if no Freeze follows within 24 root rounds (the operator went away,
 validators could not endorse, or a faulty leader ordered a Prepare nobody endorsed) the freeze lapses by itself, the EVM certifies
 again and the attempt is dead (`ErrPrepareLapsed`): no operator abort is needed to unfreeze it. `propose` re-plans the next attempt itself (the lapse is logged as `phase=lapsed`); if you drive it by hand, re-run `propose` for the next attempt
-(read `evm-context` again for the attempt number; a fresh Prepare is accepted 24 more rounds after the lapse). An `endorsed` handoff
-still needs the abort commands above.
+(read `evm-context` again for the attempt number; a fresh Prepare is accepted 24 more rounds after the lapse).
+
+## Endorsed expiry
+
+Prepare reads the authenticated activation schedule of its root epoch. For
+`freeze-commit-expiry-v1-n24`, Commit may be ordered through Freeze round
+`F+24`, inclusive. A proposal extending that endorsed branch from `F+25`
+onwards must carry the expiry Abort. The old root QC commits the Abort without
+separate operator approvals. An in-time Commit can still finalize through an
+empty old-epoch suffix after the cutoff. Pre-gate attempts use the signed
+Abort procedure above throughout their lifetime.
+
+On a fresh VR generation, the genesis EVM shard configuration can supply
+`genesis_freeze_commit_expiry_release_digest` as a nonzero 32-byte release
+digest. Genesis commits the rule as a latched epoch-1 schedule entry. Use the
+same authenticated genesis configuration on all roots. For a fresh deployment
+package, pass `--vr-pos --vr-freeze-commit-release-digest DIGEST` to
+`deploy/testnet/generate.py` when generating the configuration.
+
+Query the existing loopback `POST /api/v1/handoff/abort/status` route with the
+exact target. `commitExpiryRound` is the first round that requires Abort on an
+endorsed parent. The committed outcome is `commit`, `signed_abort`, or
+`expiry_abort`. `protectedBlocks` shows the ordinary blocks still owed after
+an opted-in endorsed Abort. Both of those blocks may carry shard requests and
+ordinary controls. The next Prepare may build on the certified second block.
+
+For a stalled handoff, check the phase in the root logs. `commit-build`
+means the leader could not construct H from the authenticated Freeze and
+verified retained evidence. `handoff-trial` records local execution refusal.
+`utb-apply` records certificate binding or persistence failure at finality.
+`expiry-abort` signals a mandatory proposal failure and needs investigation.
+An expiry trial refusal ends that leader's proposal; the next leader must
+still extend the endorsed branch with the same Freeze-bound Abort.
