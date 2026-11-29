@@ -84,7 +84,12 @@ func TestTheAttestationReadFailsClosedExceptOnMethodNotFound(t *testing.T) {
 		defer cancel()
 		return adapterFor(serve(rpcErr(-32601)), serve(answer)).CheckBridgeReceiptAttestation(ctx, want)
 	}
+	nullResult := func(w http.ResponseWriter, id any) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "result": nil})
+	}
 	require.NoError(t, check(rpcErr(-32601), nil, time.Second), "a client without unicity_rulesV1 has no profile")
+	require.Error(t, check(nullResult, nil, time.Second), "result null is not a rule view, even for an unpinned generation")
+	require.Error(t, check(nullResult, pins, time.Second))
 	require.NoError(t, check(empty, nil, time.Second))
 	require.Error(t, check(rpcErr(-32601), pins, time.Second), "a pinned generation needs the attestation")
 	require.Error(t, check(rpcErr(-32603), nil, time.Second), "another RPC error is no evidence")

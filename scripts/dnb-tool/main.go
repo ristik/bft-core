@@ -2,6 +2,7 @@
 //
 //	dnb-tool trust-bundle --trust-base trust-base.json --out trust-base.bundle.cbor --out-pin genesis-entry-id.hex
 //	dnb-tool b1check --request req.bin --trust-base trust-base.json --profile b1-profile.json --clock N
+//	dnb-tool execution-genesis --genesis genesis.json --full-shard-conf full-shard-conf.json --b1-profile b1-profile.json --trust-base trust-base.json
 //
 // The protocol 6/7 commands (deployment, pdr, lockproof, lockproof-serve) were removed with that bridge (bft-core#1106).
 package main
@@ -21,7 +22,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: dnb-tool trust-bundle|b1check ...")
+		fmt.Fprintln(os.Stderr, "usage: dnb-tool trust-bundle|b1check|execution-genesis ...")
 		os.Exit(2)
 	}
 	var err error
@@ -30,6 +31,8 @@ func main() {
 		err = trustBundle(os.Args[2:])
 	case "b1check":
 		err = b1check(os.Args[2:])
+	case "execution-genesis":
+		err = executionGenesis(os.Args[2:], os.Stdout)
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

@@ -1,6 +1,7 @@
 package engineapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -55,6 +56,11 @@ func (a *Adapter) CheckBridgeReceiptAttestation(ctx context.Context, want *bridg
 const methodNotFoundCode = -32601
 
 func checkBridgeReceiptAttestation(raw json.RawMessage, want *bridgereceipts.Pins) error {
+	// a successful call must answer with the rule-view object: `result: null` (or any non-object) decodes as a zero view, which would read as
+	// an execution client without a bridge-receipt profile
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || trimmed[0] != '{' {
+		return fmt.Errorf("engineapi: unicity_rulesV1 answered %q, not a rule-view object", string(trimmed))
+	}
 	var v rulesV1
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return fmt.Errorf("engineapi: decoding unicity_rulesV1: %w", err)

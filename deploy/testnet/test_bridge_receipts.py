@@ -114,6 +114,41 @@ class DeploymentBindingTest(unittest.TestCase):
         import gateway
         self.assertFalse(gateway.EVIDENCE_PARAMS['eth_getStorageAt'][1]([br.TABLE, '0x0', '0x0']))
 
+    def setUp(self):
+        # the local genesis file derives GENESIS_HASH (dnb-tool execution-genesis, tested below and in scripts/dnb-tool)
+        self._local = deploy_nb2.local_genesis_hash
+        deploy_nb2.local_genesis_hash = lambda _gen: self.GENESIS_HASH
+
+    def tearDown(self):
+        deploy_nb2.local_genesis_hash = self._local
+
+    def test_the_local_genesis_must_be_the_manifests_and_the_chains(self):
+        section, params, emitters = self.plan()
+        orig = deploy_nb2.rpc
+        deploy_nb2.rpc, _ = self.relay()
+        try:
+            # the manifest and the running chain agree, but the local genesis (and plan) belong to another generation
+            deploy_nb2.local_genesis_hash = lambda _gen: '0x' + 'ef' * 32
+            gen, manifest = self.generation(params, section, emitters)
+            with self.assertRaises(SystemExit) as raised:
+                deploy_nb2.authenticated_bridge(gen, manifest)
+            self.assertIn('local genesis.json derives', str(raised.exception))
+        finally:
+            deploy_nb2.rpc = orig
+
+    def test_the_local_genesis_hash_is_derived_by_the_tool(self):
+        seen = []
+        def tool(answer):
+            def transport(_gen, *args, capture=False):
+                seen.append(args)
+                return answer
+            return transport
+        self.assertEqual(self._local(None, transport=tool('0x' + 'AB' * 32 + '\n')), '0x' + 'ab' * 32)
+        self.assertEqual(seen[-1][:2], ('dnb-tool', 'execution-genesis'))
+        self.assertIn('/gen/network/genesis.json', seen[-1])
+        with self.assertRaises(SystemExit):
+            self._local(None, transport=tool('not a hash'))
+
     def test_the_section_must_agree_with_the_genesis(self):
         section, params, emitters = self.plan()
         orig = deploy_nb2.rpc

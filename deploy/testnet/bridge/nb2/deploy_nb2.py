@@ -11,6 +11,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -161,9 +162,13 @@ def authenticated_bridge(gen, manifest):
     if roles.get('native-vault') != native['addresses']['NativeBridgeVault11'].lower() or \
             roles.get('native-recovery') != native['addresses']['NativeBridgeRecovery11'].lower():
         raise SystemExit('the protected table does not hold the planned native vault and recovery')
-    # the table the execution genesis allocated, word for word, and that genesis is the running chain's
-    if rpc(gen, ETH, 'eth_getBlockByNumber', '0x0', False)['hash'].lower() != manifest['genesis_hash'].lower():
-        raise SystemExit('the running chain is not the generation\'s execution genesis')
+    # the table the execution genesis allocated, word for word, and that genesis is the running chain's: the block-0 hash derived from the
+    # local file (validated as its configuration's B1 origin), the manifest's and the live chain's must all agree
+    local = local_genesis_hash(gen)
+    live = rpc(gen, ETH, 'eth_getBlockByNumber', '0x0', False)['hash'].lower()
+    if not (local == manifest['genesis_hash'].lower() == live):
+        raise SystemExit(f'execution genesis mismatch: the local genesis.json derives {local}, the manifest names {manifest["genesis_hash"]}, '
+                         f'the running chain has {live}')
     alloc = {k.lower().removeprefix('0x'): v for k, v in json.loads((gen / 'network/genesis.json').read_text())['alloc'].items()}
     account = alloc.get(bridge_receipts.TABLE.lower().removeprefix('0x'))
     want = bridge_receipts.table_account(entries)
@@ -174,6 +179,17 @@ def authenticated_bridge(gen, manifest):
             int(str(account.get('nonce', '0x0')), 0) != 0:
         raise SystemExit('the execution genesis emitter table is not the manifest\'s')
     return section
+
+
+def local_genesis_hash(gen, *, transport=None):
+    """The block-0 hash of the generation's own finalized execution genesis (network/genesis.json), derived offline by `dnb-tool
+    execution-genesis` after validating the file as the B1 origin of network/full-shard-conf.json, b1-profile.json and trust-base.json."""
+    run = tools if transport is None else transport
+    out = run(gen, 'dnb-tool', 'execution-genesis', '--genesis', '/gen/network/genesis.json', '--full-shard-conf', '/gen/network/full-shard-conf.json',
+              '--b1-profile', '/gen/network/b1-profile.json', '--trust-base', '/gen/network/trust-base.json', capture=True).strip().lower()
+    if not re.fullmatch(r'0x[0-9a-f]{64}', out):
+        raise SystemExit(f'dnb-tool execution-genesis did not print a block hash: {out[:200]!r}')
+    return out
 
 
 # The dedicated bridge deployer's keystore (bft-core#1355): selected here, never by a manifest field.
