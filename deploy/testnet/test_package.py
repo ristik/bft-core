@@ -2737,8 +2737,11 @@ class NB2DriverKeys(unittest.TestCase):
             profile = (gen / 'public/descriptors/semantic-profile.json').read_bytes()
             self.assertEqual(cert['ureth'], pins['ureth'])
             self.assertEqual(hashes['semantic-profile'], '0x' + hashlib.sha256(profile).hexdigest())
+            self.assertEqual(hashes['semantic-profile'], '0x63158aeb61ee273e6c319c19f1663ec3910d6b5403b7affc90dec31813514e7e')
             self.assertEqual(json.loads(profile)['b1ExecutionRevision'], 2)
-            for name, sha in json.loads(profile)['specification'].items():
+            index = json.loads((gen / 'public/descriptors/build-index.json').read_bytes())
+            self.assertEqual(set(index['semanticProfileSources']), set(json.loads(profile)['specification']))
+            for name, sha in index['semanticProfileSources'].items():
                 self.assertEqual(hashlib.sha256((m.REPO / name).read_bytes()).hexdigest(), sha)
             for revision in ({}, {'executionRevision': 1}):
                 (gen / 'network/b1-profile.json').write_text(json.dumps(revision))
@@ -2765,7 +2768,7 @@ class NB2DriverKeys(unittest.TestCase):
                 ('execution', historical / 'execution.json', {'rules': ureth}),
                 ('primitive-vectors', historical / 'primitive-vectors.json', {'artifacts': bft}),
                 ('registry-layout', historical / 'registry-layout.json', {'sources': bft, 'native': ureth}),
-                ('semantic-profile', release / 'semantic-profile-tip.json', {'specification': bft}),
+                ('semantic-profile', release / 'semantic-profile-tip.json', {}),
             ):
                 with self.subTest(descriptor=name):
                     expected = json.loads(template.read_bytes())
@@ -2779,6 +2782,14 @@ class NB2DriverKeys(unittest.TestCase):
                     data = (work / 'public/descriptors' / f'{name}.json').read_bytes()
                     self.assertEqual(json.loads(data), expected)
                     self.assertEqual(hashes[name], '0x' + hashlib.sha256(data).hexdigest())
+            profile = json.loads((release / 'semantic-profile-tip.json').read_bytes())
+            index = (work / 'public/descriptors/build-index.json').read_bytes()
+            sources = {}
+            for path in profile['specification']:
+                blob = subprocess.check_output(['git', '-C', str(bft[0]), 'show', f'{bft[1]}:{path}'])
+                sources[path] = hashlib.sha256(blob).hexdigest()
+            self.assertEqual(json.loads(index)['semanticProfileSources'], sources)
+            self.assertEqual(hashes['build-index'], '0x' + hashlib.sha256(index).hexdigest())
 
     def test_graph_readback_uses_the_recorded_finalized_hash(self):
         m = self.deploy_module()
