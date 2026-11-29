@@ -69,7 +69,7 @@ func TestTheRootStatusReportsTheChainAndTheStagedCandidate(t *testing.T) {
 // #1306: the handoff records this root's leader leaves out as refused are reported, with the VR intent and result when known.
 func TestTheRootStatusReportsRefusedHandoffRecords(t *testing.T) {
 	refused := []consensus.HandoffRefused{{Kind: "freeze", Epoch: 1, Attempt: 2, Body: [32]byte{3}, Intent: [32]byte{4}, Result: [32]byte{5},
-		Reason: "vradmit: registry output refused: (5) H3 candidate checks", FirstRound: 10, LastRound: 12, Count: 3}, {Kind: "commit", Epoch: 1}}
+		ExpiresAtProgress: 16_484, Reason: "vradmit: registry output refused: (5) H3 candidate checks", FirstRound: 10, LastRound: 12, Count: 3}, {Kind: "commit", Epoch: 1}}
 	a := rootQ3API{Status: func() (consensus.Q3Status, error) {
 		return consensus.Q3Status{Network: 5, HandoffRefused: refused}, nil
 	}}
@@ -84,11 +84,15 @@ func TestTheRootStatusReportsRefusedHandoffRecords(t *testing.T) {
 	require.Equal(t, hex.EncodeToString(refused[0].Body[:]), r.Body)
 	require.Equal(t, hex.EncodeToString(refused[0].Intent[:]), r.Intent)
 	require.Equal(t, hex.EncodeToString(refused[0].Result[:]), r.Result)
+	require.EqualValues(t, 16_484, r.ExpiresAtProgress)
 	require.Contains(t, r.Reason, "H3")
 	require.EqualValues(t, 10, r.FirstRound)
 	require.EqualValues(t, 12, r.LastRound)
 	require.EqualValues(t, 3, r.Count)
 	require.Empty(t, got.HandoffRefused[1].Intent, "no VR intent known: none reported")
+	var wire struct{ HandoffRefused []map[string]any }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &wire))
+	require.NotContains(t, wire.HandoffRefused[1], "expiresAtProgress")
 
 	a.Status = func() (consensus.Q3Status, error) { return consensus.Q3Status{Network: 5}, nil }
 	rec = callQ3(t, a, "/api/v1/q3/status", "127.0.0.1:1", struct{}{})
