@@ -662,6 +662,10 @@ func (x *ConsensusManager) Run(ctx context.Context) error {
 	if err := x.upgradeFence(x.InstalledRootEpoch()); err != nil {
 		return err
 	}
+	// the bridge-receipt rule's genesis binding (ristik/bft-core#1355): never vote on a history that does not carry the pinned activation
+	if err := x.checkBridgeReceiptBinding(); err != nil {
+		return err
+	}
 	// A committed activation that this root switches into in process (#1086) ends the worker; the successor's worker is started by the
 	// same code, from the durable state the install left. Any failure of the switch ends Run: the process exits to its recovery.
 	started := false

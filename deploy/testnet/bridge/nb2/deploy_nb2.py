@@ -95,13 +95,13 @@ def moving_estimate_head(reason):
             and reason[len(prefix):].removeprefix('server returned an error response: ') == BOUND_PARENT_REFUSAL)
 
 
-def create(gen, initcode, label, *, transport=None):
-    """One creation from the funder keystore; its receipt."""
+def create(gen, initcode, label, *, transport=None, keys='funder-secrets'):
+    """One creation from the funder keystore (or the generation's bridge deployer, `keys`); its receipt."""
     run = tools if transport is None else transport
     for attempt in range(1, ESTIMATE_ATTEMPTS + 1):
         try:
-            out = run(gen, 'cast', 'send', '--rpc-url', ETH, '--keystore', '/gen/funder-secrets/keystore.json',
-                        '--password-file', '/gen/funder-secrets/password', '--json', '--create', initcode, capture=True)
+            out = run(gen, 'cast', 'send', '--rpc-url', ETH, '--keystore', f'/gen/{keys}/keystore.json',
+                        '--password-file', f'/gen/{keys}/password', '--json', '--create', initcode, capture=True)
             break
         except subprocess.CalledProcessError as error:
             reasons = cast_failure_reasons(error)
@@ -165,16 +165,34 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax):
     fields = [descriptor_hashes[name] for name in DESCRIPTORS]
     profile = descriptor_hashes['semantic-profile']
     nodes = {'registry': {'address': REGISTRY, 'runtimeCodeHash': registry_hash}}
-    if 'funder_address' not in manifest:
+    bridge = manifest.get('bridge_receipts')
+    if bridge:
+        # bft-core#1355: the genesis emitter table pins the recovery and the vault at the bridge deployer's planned nonces
+        deployer, keys = bridge['native']['deployer'], bridge['keys']
+    elif 'funder_address' not in manifest:
         raise SystemExit('the generation has no funder account (generate.py funder-secrets/): the faucet key is the faucet signer\'s alone')
-    deployer = manifest['funder_address']
+    else:
+        deployer, keys = manifest['funder_address'], 'funder-secrets'
+    if bridge:
+        nonce = int(rpc(gen, ETH, 'eth_getTransactionCount', deployer, 'pending'), 16)
+        if nonce != 0:
+            raise SystemExit(f'the bridge deployer {deployer} has nonce {nonce}, not the plan\'s 0: the genesis emitter table cannot match')
     # On a partial failure there is no safe implicit retry of a creation.
     (work / '.deployment-started').touch(exist_ok=False)
 
     def deploy(role, name, signature=None, *args):
         encoded = cast(gen, 'abi-encode', signature, *args)[2:] if signature else ''
-        receipt = create(gen, code[name] + encoded, name)
+        if bridge:
+            # nonce drift aborts before signing: a creation at another nonce lands at another address than the table pins
+            planned = bridge['native']['nonces'][name]
+            for tag in ('latest', 'pending'):
+                have = int(rpc(gen, ETH, 'eth_getTransactionCount', deployer, tag), 16)
+                if have != planned:
+                    raise SystemExit(f'{name}: the bridge deployer\'s {tag} nonce is {have}, the plan\'s {planned}: aborting on nonce drift')
+        receipt = create(gen, code[name] + encoded, name, keys=keys)
         address = receipt['contractAddress'].lower()
+        if bridge and address != bridge['native']['addresses'][name].lower():
+            raise SystemExit(f'{name} deployed at {address}, the plan predicts {bridge["native"]["addresses"][name]}')
         block_hash = receipt['blockHash']
         nodes[role] = {'contract': name, 'address': address, 'block': int(receipt['blockNumber'], 16),
                        'blockHash': block_hash, 'transaction': receipt['transactionHash'],
@@ -221,6 +239,10 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax):
         gamma, ordinary, salt, '(' + ','.join(fields) + ')', pins)
     vault, _ = deploy('vault', 'NativeBridgeVault11', 'f(bytes,address,bytes32,bytes32)', gamma, recovery, recovery_hash, profile)
     same('vault predicted from the deployer nonce', vault, predicted)
+    if bridge:
+        pinned = {e['role']: e['address'].lower() for e in bridge['emitters']}
+        same('vault pinned by the genesis emitter table', vault, pinned['native-vault'])
+        same('recovery pinned by the genesis emitter table', recovery, pinned['native-recovery'])
 
     return {'build': 'production', 'fields': config, 'gamma': gamma, 'domain': domain, 'deployer': deployer,
             'contracts': nodes, 'release': release, 'pins': pins, 'pinRecords': ['0x' + r for r in records],

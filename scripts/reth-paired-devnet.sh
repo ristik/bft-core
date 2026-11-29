@@ -139,7 +139,10 @@ if [ "${VR_LANE:-0}" = 1 ]; then
   fi
   source scripts/lib/vr-lib.sh || exit 2
   vr_check_inputs || exit 2
+  # BRIDGE_RULE=1: the bridge-receipt limit (bft-core#1355) latched at this generation's genesis (scripts/lib/bridge-receipt-lib.sh)
+  if [ "${BRIDGE_RULE:-0}" = 1 ]; then source scripts/lib/bridge-receipt-lib.sh || exit 2; export BRIDGE_RULE; fi
 fi
+[ "${BRIDGE_RULE:-0}" = 0 ] || [ "${VR_LANE:-0}" = 1 ] || { echo "BRIDGE_RULE=1 needs VR_LANE=1: the rule is latched in VR" >&2; exit 2; }
 if [ "${M2A_FINAL_RESTORE:-0}" = 1 ] && { [ "${M2_PROFILE2:-0}" != 1 ] || [ "${SIGNING:-local}" != authority ] || [ "$validators" -ne 4 ]; }; then
   echo "M2a final restore requires M2_PROFILE2=1, SIGNING=authority and four validators" >&2
   exit 2
@@ -387,6 +390,7 @@ registry_layout_require || exit 1
 # genesis are derived from it; the roots start in VR mode from that pin.
 if [ "${VR_LANE:-0}" = 1 ]; then
   vr_lane_conf || { echo "vr: pinning VR in the shard configuration failed" >&2; exit 1; }
+  if [ "${BRIDGE_RULE:-0}" = 1 ]; then br_lane_conf || { echo "bridge-receipts: pinning the tuple failed" >&2; exit 1; }; fi
 fi
 if [ "${Q3_B1:-0}" = 1 ]; then
   # the stock generated genesis is built with the legacy registry artifact; the fresh-B1 profile below replaces the registry (layout 3)
@@ -445,8 +449,10 @@ if [ "${P85_LANE:-0}" = 1 ]; then
   p85_merge_alloc test-nodes/evm-genesis-funded.json || exit 1
 fi
 if [ "${VR_LANE:-0}" = 1 ]; then
+  if [ "${BRIDGE_RULE:-0}" = 1 ]; then br_fund test-nodes/evm-genesis-funded.json || exit 1; fi
   vr_pos_reconcile test-nodes/evm-genesis-funded.json || exit 1   # a PoS generation: the genesis assignment id comes from the full configuration, before the accounts are added
   vr_merge_alloc test-nodes/evm-genesis-funded.json || exit 1
+  if [ "${BRIDGE_RULE:-0}" = 1 ]; then br_merge test-nodes/evm-genesis-funded.json || exit 1; fi
 fi
 fundedSHA=$(shasum -a 256 test-nodes/evm-genesis-funded.json | cut -d' ' -f1)
 echo "funded genesis source sha256=$fundedSHA"

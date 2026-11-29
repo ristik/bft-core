@@ -9,8 +9,10 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
+	"github.com/unicitynetwork/bft-core/bridgereceipts"
 	"github.com/unicitynetwork/bft-core/logger"
 	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/vradmit"
 	"github.com/unicitynetwork/bft-core/vrrules"
 	"github.com/unicitynetwork/bft-core/vrschema"
@@ -118,6 +120,29 @@ func (x *ConsensusManager) upgradeFence(epoch uint64) error {
 		return err
 	}
 	return nil
+}
+
+// checkBridgeReceiptBinding refuses to run a root whose generation pins the bridge-receipt rule unless this binary supports it and the
+// committed schedule starts with exactly the pinned latched genesis entry (bridgereceipts.Pins.CheckSchedule).
+func (x *ConsensusManager) checkBridgeReceiptBinding() error {
+	if x.orchestration == nil {
+		return nil
+	}
+	pins, err := storage.GenesisBridgeReceipts(x.orchestration)
+	if err != nil || pins == nil {
+		return err
+	}
+	if !x.supportedRules().Has(bridgereceipts.RuleID()) {
+		return &vrrules.UpgradeRequired{RuleID: bridgereceipts.RuleID(), ReleaseDigest: pins.ReleaseDigest, RootEpoch: 1, Latched: true}
+	}
+	sched, _, ok, err := x.blockStore().CommittedSchedule()
+	if err != nil {
+		return fmt.Errorf("reading the committed activation schedule: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("%w: the generation pins the bridge-receipt rule but the root history has no VR schedule", bridgereceipts.ErrProfile)
+	}
+	return pins.CheckSchedule(sched)
 }
 
 // ScheduleOfCheckpoint is the activation schedule held by a verified checkpoint's control state (its VR root state, evmroot.ControlState.VR).
