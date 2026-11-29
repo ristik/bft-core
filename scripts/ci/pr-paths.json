@@ -36,6 +36,7 @@
     "scripts/lib/lane-runner-lib.sh",
     "scripts/reth-paired-devnet.sh",
     "helper.sh",
+    "deploy/testnet/bridge/nb2/semantic-profile-tip.json",
     "deploy/testnet/faucet/**"
   ],
   "lanes": {

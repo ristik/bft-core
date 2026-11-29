@@ -72,6 +72,7 @@ func ValidateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 	}
 
 	mem := newMemoryStore()
+	mem.local = local
 	// the staging store runs the recovery's profile: a store that holds the trusted genesis must have recorded it (pinProfile)
 	if err := mem.SetNetworkProfile(profile); err != nil {
 		return err
@@ -175,9 +176,104 @@ type memoryStore struct {
 	tc      *rctypes.TimeoutCert
 	profile uint64
 	pinned  bool
+	// artifacts are the handoff artifacts the staged blocks retain (a pending Freeze's body, receipts and candidate), by kind and body id.
+	// A read the staging has not retained falls back to local, the node's own database, read only: a staged H reads the candidate the
+	// node retained (or fetched) exactly as the real replay will (#1381).
+	artifacts map[string][]byte
+	local     PersistentStore
 }
 
-func newMemoryStore() *memoryStore { return &memoryStore{blocks: map[uint64]*ExecutedBlock{}} }
+func newMemoryStore() *memoryStore {
+	return &memoryStore{blocks: map[uint64]*ExecutedBlock{}, artifacts: map[string][]byte{}}
+}
+
+// storeArtifact stages a retained artifact under the durable store's conflict rule: bytes that differ from what the staging or the node's own
+// database already holds under the body id are refused, as the durable write of the replay would refuse them (#1381 review).
+func (s *memoryStore) storeArtifact(kind string, id, data []byte, local func() ([]byte, error)) error {
+	if local != nil {
+		held, err := local()
+		if err != nil {
+			return err
+		}
+		if len(held) != 0 && !bytes.Equal(held, data) {
+			return fmt.Errorf("%w: different %s bytes under the same body id", ErrHandoffRecord, kind)
+		}
+	}
+	s.m.Lock()
+	defer s.m.Unlock()
+	key := kind + string(id)
+	if old, ok := s.artifacts[key]; ok && !bytes.Equal(old, data) {
+		return fmt.Errorf("%w: different %s bytes under the same body id", ErrHandoffRecord, kind)
+	}
+	s.artifacts[key] = bytes.Clone(data)
+	return nil
+}
+
+func (s *memoryStore) artifact(kind string, id []byte, local func() ([]byte, error)) ([]byte, error) {
+	s.m.Lock()
+	data, ok := s.artifacts[kind+string(id)]
+	s.m.Unlock()
+	if ok {
+		return bytes.Clone(data), nil
+	}
+	if local == nil {
+		return nil, nil
+	}
+	return local()
+}
+
+func (s *memoryStore) localBody(id []byte) func() ([]byte, error) {
+	if l, ok := s.local.(interface{ HandoffBody([]byte) ([]byte, error) }); ok {
+		return func() ([]byte, error) { return l.HandoffBody(id) }
+	}
+	return nil
+}
+
+func (s *memoryStore) localReceipts(id []byte) func() ([]byte, error) {
+	if l, ok := s.local.(interface{ HandoffReceipts([]byte) ([]byte, error) }); ok {
+		return func() ([]byte, error) { return l.HandoffReceipts(id) }
+	}
+	return nil
+}
+
+func (s *memoryStore) localCandidate(id []byte) func() ([]byte, error) {
+	if l, ok := s.local.(candidateSource); ok {
+		return func() ([]byte, error) { return l.HandoffCandidate(id) }
+	}
+	return nil
+}
+
+func (s *memoryStore) localVRCandidate(id []byte) func() ([]byte, error) {
+	if l, ok := s.local.(vrCandidateSource); ok {
+		return func() ([]byte, error) { return l.HandoffVRCandidate(id) }
+	}
+	return nil
+}
+
+func (s *memoryStore) StoreHandoffBody(id, body []byte) error {
+	return s.storeArtifact("body", id, body, s.localBody(id))
+}
+func (s *memoryStore) HandoffBody(id []byte) ([]byte, error) {
+	return s.artifact("body", id, s.localBody(id))
+}
+func (s *memoryStore) StoreHandoffReceipts(id, receipts []byte) error {
+	return s.storeArtifact("receipts", id, receipts, s.localReceipts(id))
+}
+func (s *memoryStore) HandoffReceipts(id []byte) ([]byte, error) {
+	return s.artifact("receipts", id, s.localReceipts(id))
+}
+func (s *memoryStore) StoreHandoffCandidate(id, candidate []byte) error {
+	return s.storeArtifact("candidate", id, candidate, s.localCandidate(id))
+}
+func (s *memoryStore) HandoffCandidate(id []byte) ([]byte, error) {
+	return s.artifact("candidate", id, s.localCandidate(id))
+}
+func (s *memoryStore) StoreHandoffVRCandidate(id, candidate []byte) error {
+	return s.storeArtifact("vr", id, candidate, s.localVRCandidate(id))
+}
+func (s *memoryStore) HandoffVRCandidate(id []byte) ([]byte, error) {
+	return s.artifact("vr", id, s.localVRCandidate(id))
+}
 
 func (s *memoryStore) LoadBlocks() ([]*ExecutedBlock, error) {
 	s.m.Lock()

@@ -32,3 +32,15 @@ func TestControlStatePrimaryResultSlot(t *testing.T) {
 	require.NotEqual(t, without, with)
 	require.True(t, bytes.HasSuffix(with, append([]byte{0x40, 0x40, 0x58, 0x20}, s.PrimaryResult...)), "empty UnackedParent and VR slots precede it")
 }
+
+// The endorsed state's candidate digest is the slot after PrimaryResult, positional, absent when empty (bft-core#1381).
+func TestControlStateCandidateDigestSlot(t *testing.T) {
+	s := ControlState{Network: 5, Epoch: 1, PredecessorBodyID: make([]byte, 32), Phase: "endorsed", FrozenParent: make([]byte, 32), Pos: []byte{1}}
+	without := s.Bytes()
+	s.CandidateDigest = bytes.Repeat([]byte{7}, 32)
+	with := s.Bytes()
+	require.NotEqual(t, without, with)
+	require.True(t, bytes.HasSuffix(with, append([]byte{0x40, 0x40, 0x40, 0x58, 0x20}, s.CandidateDigest...)), "empty UnackedParent, VR and PrimaryResult slots precede it")
+	s.CandidateDigest = nil
+	require.Equal(t, without, s.Bytes(), "an empty digest leaves the encoding unchanged")
+}

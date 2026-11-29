@@ -632,6 +632,10 @@ func parseAlloc(raw json.RawMessage, g *importedGenesis, l GenesisJSONLimits) er
 			if totalSlots > l.StorageTotal {
 				return fmt.Errorf("%w: total storage entries %d, limit %d", ErrGenesisLimit, totalSlots, l.StorageTotal)
 			}
+			// The execution client can index explicit genesis slots even when the values are zero.
+			if len(a.code) == 0 && len(sm) != 0 {
+				return fmt.Errorf("%w: account %s allocates storage without code", ErrGenesisJSON, addr)
+			}
 			seenStorage := make(map[common.Hash]struct{}, len(sm))
 			for kt, vr := range sm {
 				k, e := parseWord(kt, "storage key")
