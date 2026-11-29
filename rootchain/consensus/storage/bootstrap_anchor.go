@@ -236,28 +236,32 @@ func (x *BlockStore) AnchoredFrozenParent(trHash, parent []byte) error {
 // VerifyRecoveryAnchor reconstructs the received recovery ShardInfo and P_CTL
 // with the production tree, then compares it to the locally proof-verified G.
 func (x *BlockStore) VerifyRecoveryAnchor(head *abdrc.CommittedBlock) error {
-	if x.profile != ProfileHandoff || head == nil || head.Anchor == nil {
-		return rctypes.ErrEpochAnchor
-	}
-	installed := x.RootAnchor()
-	if installed == nil || installed.Epoch != head.Anchor.Epoch || installed.Slot != head.Anchor.Slot ||
-		!bytes.Equal(installed.GenesisID, head.Anchor.GenesisID) || !bytes.Equal(installed.StateRoot, head.Anchor.StateRoot) {
-		return rctypes.ErrEpochAnchor
-	}
-	root := x.tree().Root()
-	// The peer cannot replace the locally installed checkpoint time floor.
-	if head.Block == nil || head.Block.Timestamp != root.BlockData.Timestamp {
-		return rctypes.ErrEpochAnchor
-	}
-	if root.ShardState.Control == nil || head.Control == nil ||
-		!bytes.Equal(root.ShardState.Control.Digest(), head.Control.Digest()) {
-		return ErrControlCheckpoint
-	}
 	_, err := x.reconstructAnchorHead(head)
 	return err
 }
 
 func (x *BlockStore) reconstructAnchorHead(head *abdrc.CommittedBlock) (*ExecutedBlock, error) {
+	if x.profile != ProfileHandoff || head == nil || head.Anchor == nil {
+		return nil, rctypes.ErrEpochAnchor
+	}
+	local := x.tree().Root()
+	if !isEpochAnchorRoot(local) {
+		return nil, rctypes.ErrEpochAnchor
+	}
+	installed := local.BlockData.Anchor
+	if installed.Epoch != head.Anchor.Epoch || installed.Slot != head.Anchor.Slot ||
+		!bytes.Equal(installed.GenesisID, head.Anchor.GenesisID) || !bytes.Equal(installed.StateRoot, head.Anchor.StateRoot) {
+		return nil, rctypes.ErrEpochAnchor
+	}
+	// The peer cannot replace the locally installed checkpoint time floor.
+	if head.Block == nil || head.Block.Timestamp != local.BlockData.Timestamp {
+		return nil, rctypes.ErrEpochAnchor
+	}
+	if local.ShardState.Control == nil || head.Control == nil ||
+		!bytes.Equal(local.ShardState.Control.Digest(), head.Control.Digest()) {
+		return nil, ErrControlCheckpoint
+	}
+
 	oldBlock := *head.Block
 	oldBlock.Anchor = nil
 	oldBlock.Epoch = head.Control.Epoch
@@ -267,12 +271,25 @@ func (x *BlockStore) reconstructAnchorHead(head *abdrc.CommittedBlock) (*Execute
 	checkpoint.Block = &oldBlock
 	checkpoint.Anchor = nil
 	checkpoint.CommitQc = &rctypes.QuorumCert{LedgerCommitInfo: &basetypes.UnicitySeal{Hash: head.Anchor.StateRoot}}
+	// The anchor authenticates the shard tree, which omits the last response.
+	// Both replays inherit that response from the installed checkpoint.
+	checkpoint.ShardInfo = slices.Clone(head.ShardInfo)
+	for i := range checkpoint.ShardInfo {
+		checkpoint.ShardInfo[i].UC, checkpoint.ShardInfo[i].TR = nil, nil
+	}
 	block, err := NewRootBlock(&checkpoint, crypto.SHA256, x.orchestration, ProfileHandoff)
 	if err != nil {
 		return nil, err
 	}
 	if !bytes.Equal(block.RootHash, head.Anchor.StateRoot) {
 		return nil, ErrControlCheckpoint
+	}
+	for key, shard := range block.ShardState.States {
+		installedShard := local.ShardState.States[key]
+		if installedShard == nil {
+			return nil, ErrControlCheckpoint
+		}
+		shard.LastCR = installedShard.LastCR
 	}
 	block.BlockData = head.Block
 	block.Qc, block.CommitQc = nil, nil
@@ -282,18 +299,19 @@ func (x *BlockStore) reconstructAnchorHead(head *abdrc.CommittedBlock) (*Execute
 // NewFromAnchorState restores an already verified local anchor and discards
 // divergent pending blocks before applying the received successor suffix.
 func (x *BlockStore) NewFromAnchorState(head *abdrc.CommittedBlock) (*BlockStore, error) {
-	if err := x.VerifyRecoveryAnchor(head); err != nil {
-		return nil, refusedBeforeWrite{err}
-	}
+	return x.newFromAnchorState(head, x.storage)
+}
+
+func (x *BlockStore) newFromAnchorState(head *abdrc.CommittedBlock, db PersistentStore) (*BlockStore, error) {
 	root, err := x.reconstructAnchorHead(head)
 	if err != nil {
 		return nil, refusedBeforeWrite{err} // nothing is written before NewBlockTreeWithRootBlock
 	}
-	tree, err := NewBlockTreeWithRootBlock(root, x.storage)
+	tree, err := NewBlockTreeWithRootBlock(root, db)
 	if err != nil {
 		return nil, err
 	}
-	return withTree(&BlockStore{hash: x.hash, storage: x.storage,
+	return withTree(&BlockStore{hash: x.hash, storage: db,
 		orchestration: x.orchestration, profile: x.profile, log: x.log, prefixSource: x.recordFetcher()}, tree), nil
 }
 

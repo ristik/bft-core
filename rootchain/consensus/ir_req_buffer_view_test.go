@@ -12,7 +12,6 @@ import (
 
 	"github.com/unicitynetwork/bft-core/internal/quorumweight"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
-	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
@@ -418,7 +417,7 @@ func TestManagerOffersTheCollectorTheViewOfTheNextProposal(t *testing.T) {
 	_ = got
 
 	res.err = nil
-	x.recovery = &recoveryState{triggerMsg: &abdrc.TimeoutMsg{}, toRound: 42, sent: time.Now()}
+	x.recovery.setTarget(recoveryTarget{qc: &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{RoundNumber: 42}}})
 	n := len(res.rounds)
 	_, enabled, err = x.RequestView(1, shard1)
 	require.ErrorIs(t, err, ErrViewRecovery)

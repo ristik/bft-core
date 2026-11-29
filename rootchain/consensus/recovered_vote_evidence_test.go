@@ -28,16 +28,16 @@ func (s *spyDB) HandoffCandidate(id []byte) ([]byte, error) {
 	return s.PersistentStore.(interface{ HandoffCandidate([]byte) ([]byte, error) }).HandoffCandidate(id)
 }
 
-// recoveredTip is the followup fixture recovered to its stored tip of round 4 (the trigger is a bare QC, so nothing is voted yet), with the
-// handoff control c set on the tip's parent (round 2): what voteAfterRecovery reads for the proposal of round 4.
+// recoveredTip installs the reply through its certified parent at round 2,
+// leaving the round-4 tip available for the later recovery vote. The bare QC
+// trigger does not cast a vote.
 func recoveredTip(t *testing.T, c *evmroot.ControlState) *followup {
 	t.Helper()
 	f := newFollowup(t, 3, nil)
-	_, err := f.cm.recovery.Set(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 4, ParentRoundNumber: 3, Epoch: f.block4.Epoch}})
-	require.NoError(t, err)
-	_ = f.cm.onStateResponse(f.ctx, f.state) // the bare trigger QC is not accepted; the state is installed
-	f.cm.recovery.Clear()
-	_, err = f.cm.blockStore().Block(4)
+	require.NoError(t, f.cm.sendRecoveryRequests(f.ctx, f.block4.Qc))
+	require.NoError(t, f.cm.onStateResponse(f.ctx, f.state))
+	require.False(t, f.cm.recovery.InRecovery())
+	_, err := f.cm.blockStore().Block(4)
 	require.NoError(t, err, "premise: the tip is stored")
 	parent, err := f.cm.blockStore().Block(2)
 	require.NoError(t, err)

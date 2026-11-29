@@ -432,7 +432,7 @@ func (x *ConsensusManager) resetVolatile() {
 	default:
 	}
 	x.voteBuffer = make(map[string]*abdrc.VoteMsg)
-	x.recovery.reset()
+	x.recovery.Clear()
 	x.irReqBuffer = NewIrReqBuffer(x.log, x.params.NetworkProfileVersion)
 	x.retained = nil
 	x.leaderCheckedRound = 0
