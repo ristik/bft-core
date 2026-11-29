@@ -461,10 +461,23 @@ def stamp_authority(d):
     return status
 
 
+def ensure_authority_node_info(d):
+    """Keep an existing node-info file only when the live authority still serves it."""
+    saved = d/'node-info.json'
+    if not saved.exists():
+        authority('node-info', '--out', saved, home=d)
+        return
+    with tempfile.TemporaryDirectory(prefix='.node-info-', dir=d) as temp:
+        observed = Path(temp)/'node-info.json'
+        authority('node-info', '--out', observed, home=d)
+        if read(saved) != read(observed):
+            raise ValueError(f'The saved node info in {d} differs from the live authority. {AUTHORITY_LOST}')
+
+
 def configure_authority(k):
-    """validator init --force selecting slot k's authority (its node info is written first); the identity id is kept."""
+    """validator init --force selecting slot k's authority; the identity id is kept."""
     d = auth_dir(k)
-    authority('node-info', '--out', d/'node-info.json', home=d)
+    ensure_authority_node_info(d)
     n = read(HOME/'network.json')
     cfg = read(CONFIG) if CONFIG.exists() else {}
     ident = ['--id', cfg['id']] if cfg.get('id') else []
@@ -974,7 +987,7 @@ def recover(a, pins):
         if rec['phase'] == 'authority':
             wait_for(f'the fresh authority in {d} (start the authority container)', lambda: authority_status(d), limit=300)
             stamp_authority(d)
-            authority('node-info', '--out', d/'node-info.json', home=d)
+            ensure_authority_node_info(d)
             journal(HOME/RECOVERY, 'transactions', **{k: rec[k] for k in ('id', 'old', 'new', 'scope')})
         if read(HOME/RECOVERY)['phase'] == 'transactions':
             # #1222: recover pins the fresh authority to the identity after VR's binding names its key, then signs the delegation. The

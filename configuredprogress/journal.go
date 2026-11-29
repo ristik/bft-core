@@ -883,6 +883,34 @@ func (s *Store) loadJournalFull(ctx context.Context, c Context, limits JournalLi
 	return JournalSnapshot{}, journalStamp{}, false, ErrStale
 }
 
+// coveredParentAuthorization verifies the authorizing observation against
+// durable coverage of the proposal's certified parent. The UC/TR itself is
+// authenticated by the caller before consulting the journal index.
+func coveredParentAuthorization(b *bolt.Bucket, policy frontier.Policy, anchor *frontier.Record, currentEpoch uint64, candidate JournalCandidate) bool {
+	auth := candidate.AuthorizingUC
+	if anchor == nil || candidate.Number >= anchor.Height ||
+		!bytes.Equal(candidate.ParentHash, auth.InputRecord.BlockHash) ||
+		!bytes.Equal(candidate.ParentState, auth.InputRecord.Hash) {
+		return false
+	}
+	raw := b.Get(coverageKey(candidate.ParentNumber))
+	if raw == nil {
+		return false
+	}
+	covered, err := frontier.DecodeMigrating(raw, policy)
+	if err != nil {
+		return false
+	}
+	epoch := covered.Epoch
+	if epoch == 0 {
+		epoch = currentEpoch
+	}
+	return covered.Height == candidate.ParentNumber && covered.Sequence < anchor.Sequence &&
+		epoch == auth.GetRootEpoch() && covered.Round == auth.GetRootRoundNumber() &&
+		bytes.Equal(covered.Subject.BlockHash[:], candidate.ParentHash) &&
+		bytes.Equal(covered.StateRoot[:], candidate.ParentState)
+}
+
 func (s *Store) loadJournalOnce(ctx context.Context, c Context, limits JournalLimits, useMemo bool) (JournalSnapshot, ProgressToken, journalStamp, bool, error) {
 	fp := s.frontierP()
 	loadStart := time.Now()
@@ -1104,6 +1132,13 @@ func (s *Store) loadJournalOnce(ctx context.Context, c Context, limits JournalLi
 					}
 				}
 			}
+			// A local proposal may have used the then-current frontier's result
+			// after pruning removed its observation. Keep recognizing that exact
+			// parent certificate when a new frontier supersedes the old one but
+			// the certified proposal is still retained (between advance and prune).
+			if candidate.Candidate.LocallyBuilt && candidate.Certified && !foundAuthorization && out.Frontier != nil {
+				foundAuthorization = coveredParentAuthorization(b, *fp, out.Frontier.Anchor, c.Observation.RootEpoch, candidate.Candidate)
+			}
 			// Historical recovery persists a peer body and its authenticated
 			// result before committing or backfilling the observation. A crash
 			// or handoff can interrupt that interval. The candidate's own
@@ -1119,8 +1154,8 @@ func (s *Store) loadJournalOnce(ctx context.Context, c Context, limits JournalLi
 				foundResult = true
 			}
 			// A peer candidate can also arrive before the observation for its
-			// authenticated authorization. Local proposals still need their
-			// authorizing observation and a result observation or coverage.
+			// authenticated authorization. Local proposals still need a
+			// durable witness to their authorization as well as their result.
 			if candidate.Candidate.LocallyBuilt && !foundAuthorization || !foundResult {
 				anchorHeight, anchorRound := uint64(0), uint64(0)
 				if out.Frontier != nil {
