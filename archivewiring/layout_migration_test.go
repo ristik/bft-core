@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,7 +21,14 @@ import (
 // The node's background migration moves an archive an earlier binary wrote to the packed layout, a step at a time, the records readable
 // throughout; it picks up a directory-layout record placed later (a joiner's seed), and stops with its context.
 func TestLayoutMigrationMovesAnEarlierArchiveAndPicksUpLaterSeeds(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("", "archive-layout-migration-")
+	require.NoError(t, err)
+	var joinWorker func() bool
+	t.Cleanup(func() {
+		if joinWorker == nil || joinWorker() {
+			require.NoError(t, os.RemoveAll(dir))
+		}
+	})
 	base, rec := transportFixture()
 	record := func(i int) (archive.Request, *archive.Record) {
 		r := *rec
@@ -43,9 +51,20 @@ func TestLayoutMigrationMovesAnEarlierArchiveAndPicksUpLaterSeeds(t *testing.T) 
 	// ten seconds on a busy macOS disk, even while the migration is making progress.
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	done := make(chan struct{})
-	t.Cleanup(func() {
+	// Share the shutdown result with cleanup. A worker that misses its
+	// deadline may still be using the scratch directory.
+	joinWorker = sync.OnceValue(func() bool {
 		cancel()
-		<-done
+		const shutdownTimeout = 5 * time.Second
+		timer := time.NewTimer(shutdownTimeout)
+		defer timer.Stop()
+		select {
+		case <-done:
+			return true
+		case <-timer.C:
+			t.Errorf("migration worker did not stop within %s; leaving scratch directory %s", shutdownTimeout, dir)
+			return false
+		}
 	})
 	const completed = "archive layout migration complete"
 	events := make(chan slog.Record)
@@ -72,6 +91,8 @@ func TestLayoutMigrationMovesAnEarlierArchiveAndPicksUpLaterSeeds(t *testing.T) 
 			t.Log(line.String())
 		case <-done:
 			t.Fatalf("migration exited before completing: %v", runErr)
+		case <-ctx.Done():
+			t.Fatalf("waiting for migration completion: %v", ctx.Err())
 		}
 	}
 	for i := 0; i < n; i++ {
@@ -96,7 +117,7 @@ func TestLayoutMigrationMovesAnEarlierArchiveAndPicksUpLaterSeeds(t *testing.T) 
 		_, err := store.Get(q)
 		require.NoError(t, err, "record %d after the migration", i)
 	}
-	cancel()
-	<-done
-	require.ErrorIs(t, runErr, context.Canceled)
+	if joinWorker() {
+		require.ErrorIs(t, runErr, context.Canceled)
+	}
 }
