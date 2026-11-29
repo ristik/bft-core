@@ -32,14 +32,14 @@ from public_relay import Relay, ResponseTooLarge
 
 # The reads a native bridge v2 wallet builds its evidence from (bft-core#1102): certified header evidence (the companion of the child block
 # carries the certificate of its parent), the block's receipts for the receipt-trie path, vault logs, and the companion retention horizon.
-WALLET_EVIDENCE = frozenset('eth_getStorageAt eth_getBlockByHash eth_getBlockReceipts eth_getLogs eth_getRawTransactionByBlockHashAndIndex unicity_getSealCompanionV1 unicity_sealCompanionHorizonV1'.split())
+WALLET_EVIDENCE = frozenset('eth_getStorageAt eth_getProof eth_getBlockByHash eth_getBlockReceipts eth_getLogs eth_getRawTransactionByBlockHashAndIndex unicity_getSealCompanionV1 unicity_sealCompanionHorizonV1'.split())
 PUBLIC = frozenset('eth_chainId eth_blockNumber eth_syncing eth_getBlockByNumber eth_getBalance eth_getTransactionCount eth_gasPrice eth_maxPriorityFeePerGas eth_estimateGas eth_call eth_getCode eth_getTransactionReceipt eth_getTransactionByHash eth_sendRawTransaction net_version web3_clientVersion'.split()) | WALLET_EVIDENCE
 LOG_BLOCK_RANGE = 10000     # the most blocks one eth_getLogs may span (toBlock - fromBlock + 1)
 LOG_FILTER_KEYS = frozenset({'address', 'topics', 'fromBlock', 'toBlock', 'blockHash'})
 LOG_TOPICS = 4              # topic positions an EVM log has
 LOG_TOPIC_ALTERNATIVES = 64 # hashes one topic position may list (for example the wanted segment indices)
 # the reads whose upstream work and answer grow with the chain: their own, tighter per-client and total rate, on top of the general one
-HEAVY_METHODS = frozenset({'eth_getLogs', 'eth_getBlockReceipts'})
+HEAVY_METHODS = frozenset({'eth_getLogs', 'eth_getBlockReceipts', 'eth_getProof'})
 MAX_RESULT_BYTES = 8 << 20  # the most bytes of one upstream answer the gateway reads and relays; above it the wallet pages (413)
 MAX_BODY = 16384
 MAX_RAW_TX_BODY = 4718592   # 4.5 MiB: the 2 MiB envelope as hex in a redeem transaction, with its ABI and JSON framing
@@ -89,17 +89,46 @@ B1_REGISTRY = '0xff00000000000000000000000000000000000002'
 B1_IMPORTED_TIP_SLOT = '0xefa6b7f0bacdcf81ddd8a710fb8420140ae07d47982dc167bb647c00d3f5f4fc'
 
 
-def _b1_tip_read(params):
-    if len(params) != 3 or params[0] != B1_REGISTRY or params[1] != B1_IMPORTED_TIP_SLOT:
-        return False
-    block = params[2]
+def _canonical_hash_selector(block):
     return (isinstance(block, dict) and set(block) == {'blockHash', 'requireCanonical'}
             and _hash(block['blockHash']) and block['requireCanonical'] is True)
+
+
+def _b1_tip_read(params):
+    return (len(params) == 3 and params[0] == B1_REGISTRY and params[1] == B1_IMPORTED_TIP_SLOT
+            and _canonical_hash_selector(params[2]))
+
+
+# NB2 continuation preflight opens the packed accounting word and the two alternating head slots.
+VAULT_PROOF_SLOTS = [f'0x{slot:064x}' for slot in range(3)]
+VAULT_PROOF_CONFIG = 'nb2-proof-vaults.json'
+
+
+def _vault_proof_read(params):
+    return (len(params) == 3 and _address(params[0]) and params[1] == VAULT_PROOF_SLOTS
+            and _canonical_hash_selector(params[2]))
+
+
+def read_proof_vaults(path, chain_id, genesis_hash):
+    """Read this generation's pins. Deploy publishes the file atomically while the gateway and guards are running."""
+    try:
+        cfg = json.loads(path.read_text())
+        if (type(cfg['chainId']) is not int or cfg['chainId'] != chain_id
+                or not _hash(genesis_hash) or not _hash(cfg['genesisHash'])
+                or cfg['genesisHash'].lower() != genesis_hash.lower()):
+            return frozenset()
+        vaults = cfg['vaults']
+        if not isinstance(vaults, list) or not all(_address(vault) for vault in vaults):
+            return frozenset()
+        return frozenset(vault.lower() for vault in vaults)
+    except (OSError, ValueError, KeyError, TypeError):
+        return frozenset()
 
 
 # The exact parameters of each wallet evidence read besides eth_getLogs (check_log_filter); a refusal names the accepted shape.
 EVIDENCE_PARAMS = {
     'eth_getStorageAt': ('[B1 registry, imported tip slot, {blockHash, requireCanonical: true}]', _b1_tip_read),
+    'eth_getProof': ('[pinned NB2 vault, [BE32(0), BE32(1), BE32(2)], {blockHash, requireCanonical: true}]', _vault_proof_read),
     'eth_getBlockByHash': ('[blockHash, false]', lambda p: len(p) == 2 and _hash(p[0]) and p[1] is False),
     'eth_getBlockReceipts': ('[blockHash] or [hex block number]', lambda p: len(p) == 1 and (_hash(p[0]) or _quantity(p[0]) is not None)),
     'eth_getRawTransactionByBlockHashAndIndex': ('[blockHash, hex transaction index]',
@@ -189,9 +218,10 @@ class Server(http.server.HTTPServer):
     # same: eight workers, and up to SOCKETS accepted sockets waiting in their bounded queue (each a complete request: nginx buffers bodies).
     request_queue_size = SOCKETS
 
-    def __init__(self, address, handler, relay):
+    def __init__(self, address, handler, relay, *, proof_vault_file=None):
         super().__init__(address, handler)
         self.relay = relay
+        self.proof_vault_file = proof_vault_file
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
         self.slots = threading.BoundedSemaphore(SOCKETS)
         self.large = threading.BoundedSemaphore(LARGE_SLOTS)
@@ -199,6 +229,12 @@ class Server(http.server.HTTPServer):
         self.heavy_limit = Limiter(*HEAVY_LIMIT)   # HEAVY_METHODS, in addition to rpc_limit
         self.agg_limit = Limiter(*AGG_LIMIT)
         self.requests = self.errors = self.agg_requests = self.agg_errors = 0
+
+    def proof_vault_pinned(self, vault):
+        if self.proof_vault_file is None:
+            return False
+        pins = read_proof_vaults(self.proof_vault_file, self.relay.chain_id, self.relay.genesis_hash)
+        return vault.lower() in pins
 
     def process_request(self, sock, address):
         sock.settimeout(5)
@@ -289,6 +325,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 shape, ok = EVIDENCE_PARAMS[method]
                 if not ok(params):
                     return self.reply(400, {'error': f'{method}: params must be exactly {shape}'})
+                if method == 'eth_getProof' and not self.server.proof_vault_pinned(params[0]):
+                    return self.reply(400, {'error': 'eth_getProof: vault is not pinned for this generation'})
             if method in HEAVY_METHODS and not self.server.heavy_limit.allowed(ip):
                 return self.reply(429, {'error': f'rate limit ({method})'})
             try:
@@ -387,19 +425,21 @@ class ExecutionHandler(Handler):
 
 
 if __name__ == '__main__':
-    cfg = json.loads(Path(os.environ.get('FAUCET_CONFIG', '/network/network.json')).read_text())
+    network_file = Path(os.environ.get('FAUCET_CONFIG', '/network/network.json'))
+    cfg = json.loads(network_file.read_text())
+    proof_vault_file = network_file.with_name(VAULT_PROOF_CONFIG)
     local = os.environ.get('TN_LOCAL_EXECUTION_ALIAS')
     if local:
         bind = socket.gethostbyname(local)
         if ipaddress.ip_address(bind).is_loopback:
             raise ValueError('validator wallet relay must bind its private network address')
         cfg['validator_rpc_urls'] = ['http://127.0.0.1:8545']
-        server = Server((bind, 8545), ExecutionHandler, Relay(cfg, small_body_limit=MAX_BODY))
+        server = Server((bind, 8545), ExecutionHandler, Relay(cfg, small_body_limit=MAX_BODY), proof_vault_file=proof_vault_file)
         # The public edge already limits individual clients. This listener
         # sees the edge's single internal address for all forwarded calls.
         guard_limits(server)
     else:
-        server = Server(('0.0.0.0', 8545), Handler, Relay(cfg, small_body_limit=MAX_BODY))
+        server = Server(('0.0.0.0', 8545), Handler, Relay(cfg, small_body_limit=MAX_BODY), proof_vault_file=proof_vault_file)
         metrics = http.server.HTTPServer(('0.0.0.0', 9090), Metrics)
         metrics.gateway = server
         threading.Thread(target=metrics.serve_forever, daemon=True).start()

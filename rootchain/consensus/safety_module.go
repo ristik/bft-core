@@ -164,6 +164,21 @@ func (s *SafetyModule) utbEntry(block *drctypes.BlockData) ([]byte, error) {
 	return unsigned, nil
 }
 
+// CommittingEntryReady reports whether a vote for block could be made as far as its successor trust-base entry goes: in a UTB epoch, a
+// committing vote's entry must be derivable from the executed state (the successor body retained, #1381). It reads only; a vote that is
+// not committing, or an epoch without UTB, is ready.
+func (s *SafetyModule) CommittingEntryReady(block *drctypes.BlockData) error {
+	if block == nil || (block.Qc == nil && block.Anchor == nil) {
+		return nil // the vote refuses it itself
+	}
+	cfg, err := s.config(block.Epoch)
+	if err != nil || !cfg.UTB {
+		return nil // the vote reports a configuration error itself
+	}
+	_, err = s.utbEntry(block)
+	return err
+}
+
 // ErrNotAMember is returned by every signing path of a root that the epoch's committee does not name: a joiner before its activation, or
 // a validator after its removal. Such a node is a FOLLOWER. It verifies history, catches up and stages, but it signs no vote, timeout,
 // proposal or request, and nothing it could sign would be counted; the refusal is local and derived from the authenticated trust base,

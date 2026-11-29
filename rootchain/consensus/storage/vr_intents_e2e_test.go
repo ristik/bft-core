@@ -153,15 +153,17 @@ func TestVRHandoffWithTheDerivedIntent(t *testing.T) {
 	s := rootState(t, fz)
 	require.Equal(t, f.r, s.StagedResult)
 	require.Equal(t, f.body.Identity(), s.StagedBody)
-	body, _, v5, v6, ok := storage.VRRetainedForTest(fz)
+	body, _, _, v6, ok := storage.VRRetainedForTest(fz)
 	require.True(t, ok)
 	require.Equal(t, f.body.Encode(), body, "the body is derived, never carried")
 	require.Equal(t, f.cand, v6)
-	f.candidates[string(s.StagedBody[:])] = v5
+	v6Digest := sha256.Sum256(v6)
+	require.Equal(t, v6Digest[:], fz.ShardState.Control.CandidateDigest, "the endorsed state binds the canonical v6 behind the Freeze v5 (#1381)")
+	f.candidates.retainFrozen(t, s.StagedBody[:], fz)
 
 	commit := f.rec("commit", 14)
 	commit.FrozenID = f.rec("freeze", 13).FrozenID
-	tr, err := storage.ExpectedCommitTRForTest(f.candidates, commit, fz.ShardState.States[vxShard])
+	tr, err := storage.ExpectedCommitTRForTest(f.candidates, fz.ShardState.Control, commit, fz.ShardState.States[vxShard])
 	require.NoError(t, err)
 	fromV6, err := storage.AssignmentSuccessorTRHash(fz.ShardState.States[vxShard], f.cand, commit.ActivationRound, crypto.SHA256)
 	require.NoError(t, err)
@@ -282,10 +284,8 @@ func TestVRLeaderRecordsThroughTheExecutor(t *testing.T) {
 	require.Equal(t, 1, witnesses)
 	fz := f.must(prep, f.block(prep, 12, 1_020, step.Records))
 	require.Equal(t, "endorsed", fz.ShardState.Control.Phase)
-	_, _, v5, _, ok := storage.VRRetainedForTest(fz)
-	require.True(t, ok)
 	staged := rootState(t, fz).StagedBody
-	f.candidates[string(staged[:])] = v5
+	f.candidates.retainFrozen(t, staged[:], fz)
 	step, err = vrschedule.LeaderRecords(plan, fz, 13, vxShard, witness, crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, "commit", step.Kind)

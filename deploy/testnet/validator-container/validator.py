@@ -19,6 +19,8 @@ import time
 import urllib.error
 import urllib.request
 
+import recovery_election
+
 HOME = Path('/data')
 RELEASE = HOME / 'release'
 CONFIG = HOME / 'validator.json'
@@ -262,6 +264,8 @@ def wait_for(description, read_value, limit=None):
             value = read_value()
             if value:
                 return value
+        except recovery_election.ScopeConsumed:
+            raise
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
         time.sleep(2)
@@ -461,10 +465,23 @@ def stamp_authority(d):
     return status
 
 
+def ensure_authority_node_info(d):
+    """Keep an existing node-info file only when the live authority still serves it."""
+    saved = d/'node-info.json'
+    if not saved.exists():
+        authority('node-info', '--out', saved, home=d)
+        return
+    with tempfile.TemporaryDirectory(prefix='.node-info-', dir=d) as temp:
+        observed = Path(temp)/'node-info.json'
+        authority('node-info', '--out', observed, home=d)
+        if read(saved) != read(observed):
+            raise ValueError(f'The saved node info in {d} differs from the live authority. {AUTHORITY_LOST}')
+
+
 def configure_authority(k):
-    """validator init --force selecting slot k's authority (its node info is written first); the identity id is kept."""
+    """validator init --force selecting slot k's authority; the identity id is kept."""
     d = auth_dir(k)
-    authority('node-info', '--out', d/'node-info.json', home=d)
+    ensure_authority_node_info(d)
     n = read(HOME/'network.json')
     cfg = read(CONFIG) if CONFIG.exists() else {}
     ident = ['--id', cfg['id']] if cfg.get('id') else []
@@ -887,8 +904,7 @@ def pos_policy_template():
 
 def names_node(conf, info):
     """Whether a shard configuration names this EVM node with this authority's key."""
-    named = [v for v in conf.get('validators') or [] if v.get('nodeId') == info['nodeId']]
-    return bool(named) and str(named[0].get('sigKey', '')).lower() == str(info['sigKey']).lower()
+    return recovery_election.names_node(conf, info)
 
 
 def refresh_join_scope(status, target):
@@ -923,6 +939,39 @@ def next_slot():
     return max(used) + 1
 
 
+def recovery_blocking_result(ident, fresh_key=None, *, confirmed=False):
+    deployment = read(RELEASE/'deployment.json')
+    return recovery_election.blocking_result(lambda method, params: rpc(RPC, method, params),
+                                             lambda *args: command('cast', 'calldata', *args, output=True).stdout.strip(),
+                                             deployment['election'], ident, fresh_key,
+                                             custody=deployment['custody'] if confirmed else None)
+
+
+def recovery_status(message):
+    print(message, flush=True)
+
+
+def checked_recovery_view(scope, info, conf, *, check_registry=False):
+    """Read the running root and check the fixed shard scope after a boundary."""
+    view = root_status()
+    if not view:
+        return None
+    if check_registry:
+        observed = registry_root_epoch()
+        if not observed or observed > view['activeEpoch']:
+            return None
+    if view['activeEpoch'] > scope['rootEpoch']:
+        done = ubft('q3', 'shard-conf', '--root-rpc', ROOT, '--epoch', scope['shardEpoch'], '--out', conf,
+                    output=True, check=False, timeout=30)
+        if done.returncode:
+            return None
+        installed = read(conf)
+        if installed.get('epoch') != scope['shardEpoch']:
+            return None
+        check_activated_conf(installed, info)
+    return view
+
+
 def prepare_recovery(a, pins, cfg):
     """Check the fail-stop evidence of the current slot's authority, then prepare a fresh slot: a new shard node key in an empty
     shard home (its UTB entry store loaded from the verified seed), and the scope its fresh authority starts at."""
@@ -935,6 +984,7 @@ def prepare_recovery(a, pins, cfg):
     if not authority_lost(old):
         raise ValueError(f'the authority in {old} still answers and holds its key: this is not an authority loss '
                          '(change keys with `ubft validator rotate`)')
+    recovery_election.wait_clear(lambda: recovery_blocking_result(cfg['id']), wait_for, recovery_status)
     n = next_slot()
     evm = evm_dir(n)
     ubft('shard-node', 'init', '--home', evm, '--generate')
@@ -958,6 +1008,8 @@ def recover(a, pins):
         if not cfg.get('evmAuthority') or not cfg.get('id'):
             raise ValueError('recover is for a registered and bonded identity whose authority was lost (no identity in the config)')
         rec = recovery()
+        if rec and rec['phase'] == 'activated' and rec['new'] == slot() and not authority_lost(auth_dir(rec['new'])):
+            return observe_recovery(a, pins)
         fresh = rec is None or rec['phase'] not in RECOVERING or (
             (auth_dir(rec['new'])/'lifetime').exists() and authority_lost(auth_dir(rec['new'])))
         if fresh:
@@ -971,49 +1023,70 @@ def recover(a, pins):
             return 0
         old, new, ident, scope = rec['old'], rec['new'], rec['id'], rec['scope']
         d = auth_dir(new)
+        conf = d/'activated-shard.json'
         if rec['phase'] == 'authority':
             wait_for(f'the fresh authority in {d} (start the authority container)', lambda: authority_status(d), limit=300)
             stamp_authority(d)
-            authority('node-info', '--out', d/'node-info.json', home=d)
+            ensure_authority_node_info(d)
             journal(HOME/RECOVERY, 'transactions', **{k: rec[k] for k in ('id', 'old', 'new', 'scope')})
         if read(HOME/RECOVERY)['phase'] == 'transactions':
             # #1222: recover pins the fresh authority to the identity after VR's binding names its key, then signs the delegation. The
             # template is (re)written here, so a journal that reached this phase under an older container (which pinned first) resumes too
             write(d/'pos-policy-template.json', json.dumps(pos_policy_template()).encode())
-            with lock('.tx.lock', wait=True):
-                command('handoff-ubft', 'validator', 'recover', '--old-authority-home', auth_name(old),
-                        '--new-evm-authority-socket', f'{d.name}/operator.sock',
-                        '--new-evm-authority-credential', f'{d.name}/operator.cred', '--new-evm-node-info', f'{d.name}/node-info.json',
-                        '--pin-pos-policy', d/'pos-policy-template.json', '--wait', '10m', timeout=1800)   # the committee certifies on n-1 signers; a re-run resumes either way
+            def rotate():
+                with lock('.tx.lock', wait=True):
+                    return command('handoff-ubft', 'validator', 'recover', '--old-authority-home', auth_name(old),
+                                   '--new-evm-authority-socket', f'{d.name}/operator.sock',
+                                   '--new-evm-authority-credential', f'{d.name}/operator.cred', '--new-evm-node-info', f'{d.name}/node-info.json',
+                                   '--pin-pos-policy', d/'pos-policy-template.json', '--wait', '10m', timeout=1800, output=True, check=False)
+            fresh_key = read(d/'node-info.json')['sigKey']
+            done = recovery_election.recover_when_clear(lambda: recovery_blocking_result(ident, fresh_key), rotate, wait_for, recovery_status)
+            if done.stdout:
+                print(done.stdout, end='', flush=True)
+            if done.returncode:
+                raise RuntimeError(done.stderr.strip() or f'validator recover exited with status {done.returncode}')
             journal(HOME/RECOVERY, 'linking', **{k: rec[k] for k in ('id', 'old', 'new', 'scope')})
         if read(HOME/RECOVERY)['phase'] == 'linking':
+            # The old key can still be frozen by an election that opened while the transactions confirmed.
+            # Leave the confirmed transactions journalled and wait with the transaction lock free.
+            info = read(d/'node-info.json')
+            recovery_election.wait_clear(lambda: recovery_blocking_result(ident, info['sigKey'], confirmed=True), wait_for, recovery_status)
+            wait_for('the installed root to verify the fixed recovery shard scope',
+                     lambda: checked_recovery_view(scope, info, conf, check_registry=True), limit=300)
             configure_authority(new)
             write(HOME/SLOT, f'{new}\n'.encode())   # the node process restarts its services on the fresh slot
             journal(HOME/RECOVERY, 'electing', **{k: rec[k] for k in ('id', 'old', 'new', 'scope')})
         if read(HOME/RECOVERY)['phase'] == 'electing':
+            info = read(d/'node-info.json')
             target = wait_for('the root epoch whose committee names the new EVM node',
-                              lambda: active_member_epoch(root_status(), scope['rootEpoch']))
+                              lambda: active_member_epoch(checked_recovery_view(scope, info, conf), scope['rootEpoch']),
+                              limit=recovery_election.WAIT_SECONDS)
             journal(HOME/RECOVERY, 'activation', target=target, **{k: rec[k] for k in ('id', 'old', 'new', 'scope')})
         target = read(HOME/RECOVERY)['target']
-        conf = d/'activated-shard.json'
         ubft('q3', 'shard-conf', '--root-rpc', ROOT, '--epoch', scope['shardEpoch'], '--out', conf)
         check_activated_conf(read(conf), read(d/'node-info.json'))
         if not authority_status(d)['enrollmentComplete']:
             authority('complete-enrollment', '--shard-conf', conf, home=d)
         advance(target)
         journal(HOME/RECOVERY, 'activated', target=target, **{k: rec[k] for k in ('id', 'old', 'new', 'scope')})
-        wait_for('committee membership', lambda: json.loads(local_status().stdout).get('member'))
-        show_status(a, pins)
-        return 0
+        return observe_recovery(a, pins)
+
+
+def observe_recovery(a, pins):
+    wait_for('committee membership after recovery activated', lambda: json.loads(local_status().stdout).get('member'),
+             limit=recovery_election.WAIT_SECONDS)
+    show_status(a, pins)
+    return 0
 
 
 def check_activated_conf(conf, info):
     """The activated shard configuration must name the fresh EVM node with the fresh authority's key; otherwise the boundary was another
     election's (the scope is fixed for an authority's lifetime) and a further fresh authority is needed."""
-    if not names_node(conf, info):
-        raise ValueError(f'shard epoch {conf.get("epoch")} does not name the fresh EVM node {info["nodeId"]} with the fresh key: '
-                         'another election activated first. Stop the fresh authority container (keep its volume), then run '
-                         '`ubft-validator recover --yes` again to prepare another slot.')
+    try:
+        recovery_election.require_scope_member(conf, info)
+    except recovery_election.ScopeConsumed as error:
+        raise recovery_election.ScopeConsumed(f'{error} Stop the fresh authority container (keep its volume), then run '
+                                              '`ubft-validator recover --yes` again to prepare another slot.') from error
 
 
 STOP_CONTAINERS = ('The bond is claimed and this identity has left: its node and authority containers can be stopped now '

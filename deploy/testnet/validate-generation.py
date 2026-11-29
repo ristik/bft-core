@@ -63,6 +63,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
                 'prom/prometheus:v3.2.1@sha256:6927e0919a144aa7616fd0137d4816816d42f6b816de3af269ab065250859a62',
                 'check','config','/etc/prometheus/prometheus.json'],check=True)
         manifest=json.loads((generation/'manifest.json').read_text())
+        assert manifest['evm_block']=={'interval_ms':0, 't2_ms':5000}
         network=json.loads((generation/'network/network.json').read_text())
         assert manifest['genesis_hash']==network['genesis_hash']
         assert network['funding_address']==manifest['faucet_address']
@@ -112,7 +113,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         generation=base/'tn-ceremony-pos'
         subprocess.run([sys.executable,str(HERE/'generate.py'),'--out',str(generation),'--validators','4',
             '--ubft',str(a.ubft.resolve()),'--keygen',str(a.keygen.resolve()),'--b1genesis',str(a.b1genesis.resolve()),'--images',str(images),
-            '--offline-validation','--first-generation','--captcha-sitekey','fixture','--captcha-secret-file',str(base/'captcha'),'--block-interval-ms','10000',
+            '--offline-validation','--first-generation','--captcha-sitekey','fixture','--captcha-secret-file',str(base/'captcha'),
             '--vr-pos','--utb','--pos-contracts',str(a.pos_contracts.resolve()),'--vr-fresh-measurement',str(a.vr_fresh_measurement.resolve())],
             check=True,stdout=subprocess.DEVNULL)
         subprocess.run(['docker','compose','-f',str(generation/'compose.yaml'),'--profile','OFFLINE-VALIDATION-DO-NOT-START','config','--quiet'],check=True)
@@ -124,6 +125,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         release = base/'vr-public'
         release.mkdir()
         document = json.loads((generation/'manifest.json').read_text())
+        assert document['evm_block']=={'interval_ms':10000, 't2_ms':20000}
         vr_release.stage_network_files(generation/'network', release, document)
         # #1297: plus the retired root key list, which every generation made now pins (an empty one for --first-generation)
         assert set(file.name for file in release.iterdir()) == {*vr_release.NETWORK_FILES, vr_release.root_keys.FILE}

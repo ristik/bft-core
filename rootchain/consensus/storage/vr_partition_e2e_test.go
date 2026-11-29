@@ -141,11 +141,11 @@ func (f *vxPartitions) committed(t *testing.T) (*storage.ExecutedBlock, evmroot.
 	require.True(t, ok)
 	id := f.q3.Identity()
 	retained := vxRetained{body: map[string][]byte{string(id[:]): body}, v5: map[string][]byte{string(id[:]): v5}, v6: map[string][]byte{string(id[:]): v6}}
-	f.candidates[string(id[:])] = v5
+	f.candidates.retainFrozen(t, id[:], fz)
 
 	commit := f.record("freeze", 0, 13)
 	commit.Kind = "commit"
-	tr, err := storage.ExpectedCommitTRForTest(f.candidates, commit, fz.ShardState.States[vxShard])
+	tr, err := storage.ExpectedCommitTRForTest(f.candidates, fz.ShardState.Control, commit, fz.ShardState.States[vxShard])
 	require.NoError(t, err)
 	commit.SuccessorTRHash = tr
 	h := f.must(fz, f.block(fz, 13, 1_030, [][]byte{commit.Bytes()}))

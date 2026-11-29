@@ -54,6 +54,9 @@ type BFTClientOptions struct {
 	CertNodes         int           // how many root nodes to submit certification requests to
 	HeartbeatInterval time.Duration // how often to check for inactivity
 	InactivityTimeout time.Duration // re-handshake if no UC received for this long
+	// T2Timeout is the configured shard T2. An outstanding submission with no forward certificate delivery triggers a handshake
+	// after this interval (zero disables the submission watchdog).
+	T2Timeout time.Duration
 	// ResubmitMinInterval is the least time between two sends of the same pending certification request (zero: DefaultResubmitMinInterval).
 	ResubmitMinInterval time.Duration
 	// MaxResubmits bounds the re-sends of one pending request (zero: DefaultMaxResubmits; negative disables re-sending).
@@ -205,6 +208,8 @@ type BFTClient struct {
 	attemptGen uint64
 	// activation is Run's catch-up with a root epoch installed beyond the held certificate (activation.go). Run alone touches it.
 	activation activationCatchUp
+	// lastWatchdogAttempt paces the submission watchdog even when preparing a handshake fails. Run alone touches it.
+	lastWatchdogAttempt time.Time
 	// outstanding is the request this client last submitted and the certificate it was submitted on: the request is still
 	// pending exactly while that certificate is the held one (a certificate that advances the round replaces the held one, and
 	// the next Submit replaces this).
@@ -372,11 +377,12 @@ func (c *BFTClient) classifyDurable(prev, next *types.UnicityCertificate) (UCCla
 // outstandingRequest is a submitted certification request awaiting the certificate of its round. The signed request is kept
 // as submitted: a re-send puts the same bytes on the wire, it never re-signs or rebuilds.
 type outstandingRequest struct {
-	req       *certification.BlockCertificationRequest
-	on        deliveryAttempt // the held certificate the request was submitted on
-	firstSent time.Time       // the first submission of this logical attempt: a re-send never changes it (lastSent does)
-	lastSent  time.Time
-	resent    int
+	req         *certification.BlockCertificationRequest
+	on          deliveryAttempt // the held certificate the request was submitted on
+	firstSent   time.Time       // the first submission of this logical attempt: a re-send never changes it (lastSent does)
+	submittedAt time.Time       // the first transport-successful send, which arms the subscription watchdog
+	lastSent    time.Time
+	resent      int
 	// gen is the generation the attempt was made in (resend.go). It never changes; wire, req, on and rootEpoch never change either.
 	gen uint64
 	// wire is the request's canonical encoding, frozen when the attempt is made: every send puts exactly these bytes on the wire, and req is
@@ -632,7 +638,7 @@ func (c *BFTClient) Run(ctx context.Context) error {
 		return fmt.Errorf("initial handshake: %w", err)
 	}
 
-	resend := time.NewTicker(resendCheckEvery) // the timed exact re-send (resend.go)
+	resend := time.NewTicker(resendCheckEvery)
 	defer resend.Stop()
 	heartbeat := time.NewTicker(c.opts.HeartbeatInterval)
 	defer heartbeat.Stop()
@@ -690,6 +696,7 @@ func (c *BFTClient) Run(ctx context.Context) error {
 		case now := <-resend.C:
 			c.resendStale(ctx, now)
 			c.catchUpActivation(ctx, now) // a root activation: ask the new epoch's roots for its certificate at once (activation.go)
+			c.watchSubscription(ctx, now)
 		case <-c.admissionWake:
 			c.mu.Lock()
 			uc := c.feedPending
@@ -907,6 +914,12 @@ func (c *BFTClient) initialHandshake(ctx context.Context) error {
 }
 
 func (c *BFTClient) sendHandshake(ctx context.Context) error {
+	return c.sendHandshakeIf(ctx, nil)
+}
+
+// sendHandshakeIf uses the normal handshake route. When provided, admit rechecks a watchdog's
+// pending request, role and epoch after the trust-base lookup, just before the handshake leaves.
+func (c *BFTClient) sendHandshakeIf(ctx context.Context, admit func(epoch uint64) bool) error {
 	if c.isFollower() {
 		return nil // a non-active follower does not subscribe to the roots; its certificates come from FollowCertificate
 	}
@@ -946,6 +959,9 @@ func (c *BFTClient) sendHandshake(ctx context.Context) error {
 	rootIDs, err := randomNodeSelector(tb, c.opts.HandshakeNodes)
 	if err != nil {
 		return fmt.Errorf("selecting root nodes for handshake: %w", err)
+	}
+	if admit != nil && !admit(epoch) {
+		return nil
 	}
 	msg := handshake.Handshake{PartitionID: c.partitionID, ShardID: c.shardID, NodeID: c.nodeID}
 	c.lastHandshake.Store(time.Now().UnixNano())

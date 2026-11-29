@@ -21,6 +21,9 @@ var (
 	// inconsistent or unverifiable. It refuses readiness: the genesis or a
 	// retired configuration is never used instead.
 	ErrAssignmentHistory = errors.New("EVM assignment history unavailable or inconsistent")
+	// ErrAssignmentEvidence defers an H whose endorsed Freeze bound an assignment candidate this root does not retain (#1381): the root
+	// writes nothing and does not vote until it holds bytes of the bound digest. It is also ErrAssignmentHistory.
+	ErrAssignmentEvidence = fmt.Errorf("%w: the candidate the endorsed Freeze bound is not retained", ErrAssignmentHistory)
 	// ErrActivationBoundary refuses an activation whose configuration does not start at the committed activation round.
 	ErrActivationBoundary = errors.New("configuration start is not the committed activation round")
 )
@@ -553,29 +556,81 @@ func activateEVMAssignment(states map[types.PartitionShardID]*ShardInfo, shardCo
 	return out, nil
 }
 
-// expectedCommitSuccessorTR is the successor technical record H must commit for
-// the frozen shard, or nil for a root-only handoff, whose record is unchanged
-// behavior. It runs at Commit admission and never reads local schedules.
-func expectedCommitSuccessorTR(candidates candidateSource, record evmroot.OrderedHandoffRecord, si *ShardInfo, hashAlg crypto.Hash) ([]byte, error) {
-	if candidates == nil || si == nil {
-		return nil, nil
+// expectedCommitSuccessorTR is the successor technical record H must commit for the frozen shard and whether H installs an assignment. The kind
+// is the endorsed state's: its CandidateDigest, recorded when the Freeze was admitted, names the candidate of an assignment-bearing handoff, and
+// its absence a root-only one. What this root retained is evidence only. An assignment H needs retained bytes of exactly that digest (the
+// canonical v6 bytes on a VR handoff) and is deferred with ErrAssignmentEvidence without them (or with bytes of another digest, a partial
+// retention included); its record is the one the candidate's configuration derives. A root-only H commits the frozen shard's unchanged
+// technical record, which installation requires; a root-only state contradicted by a retained candidate is refused (#1381). It runs at Commit
+// admission and never reads local schedules.
+func expectedCommitSuccessorTR(candidates candidateSource, endorsed *evmroot.ControlState, record evmroot.OrderedHandoffRecord, si *ShardInfo, hashAlg crypto.Hash) ([]byte, bool, error) {
+	if endorsed == nil || si == nil {
+		return nil, false, ErrHandoffRecord
 	}
-	preimage, err := candidates.HandoffCandidate(record.NextBodyID)
-	if err != nil {
-		return nil, errors.Join(ErrAssignmentHistory, err)
+	var preimage []byte
+	if candidates != nil {
+		var err error
+		if preimage, err = retainedCommittedPreimage(candidates, record.NextBodyID); err != nil {
+			return nil, false, errors.Join(ErrAssignmentHistory, err)
+		}
+	}
+	if len(endorsed.CandidateDigest) == 0 {
+		if len(preimage) != 0 {
+			return nil, false, fmt.Errorf("%w: the endorsed state names no candidate, this root retains one", ErrAssignmentEvidence)
+		}
+		own, err := si.TR.Hash()
+		return own, false, err
 	}
 	if len(preimage) == 0 {
-		return nil, nil
+		return nil, true, ErrAssignmentEvidence
 	}
-	_, pdr, err := candidateActivatedPDR(preimage, record.ActivationRound)
+	cc, err := resolveCommittedCandidate(preimage)
 	if err != nil {
-		return nil, err
+		return nil, true, err
+	}
+	if !bytes.Equal(cc.digest[:], endorsed.CandidateDigest) {
+		return nil, true, fmt.Errorf("%w: the retained candidate is not the one the endorsed Freeze bound", ErrAssignmentEvidence)
+	}
+	_, pdr, err := candidateActivatedPDR(cc.view, record.ActivationRound)
+	if err != nil {
+		return nil, true, err
 	}
 	tr, err := successorTechnicalRecord(si, pdr, hashAlg)
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
-	return tr.Hash()
+	h, err := tr.Hash()
+	return h, true, err
+}
+
+// freezeCandidateDigest is the assignment evidence an admitted P85 or V3 Freeze companion records in the endorsed state: the digest its
+// successor body binds of the candidate preimage it carries, or nil for a root-only companion.
+func freezeCandidateDigest(companion []byte) ([]byte, error) {
+	fc, err := ParseFreezeCompanion(companion)
+	if err != nil {
+		return nil, ErrHandoffRecord
+	}
+	if len(fc.Preimage) == 0 {
+		return nil, nil
+	}
+	cc, err := resolveCommittedCandidate(fc.Preimage)
+	if err != nil {
+		return nil, errors.Join(ErrHandoffRecord, err)
+	}
+	return cc.digest[:], nil
+}
+
+// CommitEvidence is the candidate an endorsed control binds for its H: the successor body id the candidate is retained under and its
+// digest. ok is false for a control that binds none (not endorsed, or a root-only Freeze).
+func CommitEvidence(c *evmroot.ControlState) (bodyID, digest []byte, ok bool) {
+	if c == nil || c.Phase != "endorsed" || len(c.CandidateDigest) != 32 {
+		return nil, nil, false
+	}
+	r, err := decodeOrderedRecord(c.RecordBytes)
+	if err != nil || len(r.NextBodyID) != 32 {
+		return nil, nil, false
+	}
+	return r.NextBodyID, c.CandidateDigest, true
 }
 
 // AssignmentSuccessorTRHash is the successor technical record hash a leader

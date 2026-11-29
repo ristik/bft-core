@@ -60,6 +60,9 @@ type V3Body struct {
 	StateSummary       []byte
 	ChangeRecordHash   []byte
 	PredecessorHash    []byte
+	// Operator is the operator candidate digest of the body's members (evmroot.D4OperatorCandidateDigest): the candidate a root-only V3
+	// body must commit (#1381 review).
+	Operator [32]byte
 }
 
 // V3FreezeRules is the V3 rule set the old committee applies at Freeze.
