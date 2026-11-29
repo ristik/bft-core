@@ -148,7 +148,8 @@ existing UCT build inputs above. Also set:
 
 - `NB2_ERC20_CONTRACTS` to the clean #107 merge checkout `de62921f1`
   with its recursive submodules initialized and solc 0.8.37 cached for Forge.
-- `NB2_ERC20_PLUGIN` to the clean #99 merge checkout `43c4535de`.
+- `NB2_ERC20_PLUGIN` to the clean #99 merge checkout `43c4535de` for the
+  qualification workload, or the #101 merge below for the admission workload.
 - `NB2_ERC20_ORACLE_SOURCE` to the clean #1338 merge checkout and
   `NB2_ERC20_ORACLE_REV` to `5bf749649d1f61c8ac81c1fc9983019833462115`.
   Run the Go oracle from that checkout before starting the lane.
@@ -194,6 +195,24 @@ Use the #99 merge checkout above. With the npm cache populated, set
 `npm_config_offline=true` to replay without network access. The verifier
 authenticates the receipts from the run's trust pin, decodes the signed
 relayer transactions, and recomputes the reserve from their bids and receipts.
+
+For #1345, set `NB2_QUALIFY_ERC20=1 NB2_ERC20_ADMISSION=1` and point
+`NB2_ERC20_PLUGIN` at a clean checkout of the plug-ins #101 two-parent merge
+`f38ef9b2f7e4042ba742198f989764d7cc0c69b0`. Leave `NB2_ERC20_PLUGIN_REV`
+unset to use the tracked admission pin, or set it to that full commit ID.
+The launcher refuses any other revision, including the #101 PR tip `33f6d7f26`.
+The fee-token run records `recovered/admission-run-plan.json` before sending
+Start. It checks the planned cuts against their actual receipts and signed
+envelopes, including at least one maximum-operation Resume. The live runner
+uses trial calibration for its disposable workload.
+
+The offline width regression can run against the saved #1038 workspace and
+its `native-width` evidence without acquiring a lane slot.
+
+```sh
+bash scripts/nb2-t7/replay-erc20-max-resume.sh \
+  "$HOME/nb2/1038-qual" "$HOME/evidence/1038-qual/native-width" "$new_evidence_dir"
+```
 
 ## Focused regressions
 

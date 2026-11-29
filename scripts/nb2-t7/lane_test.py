@@ -108,6 +108,74 @@ touch "$3/packages/native-bridge-plugin/lib/index.js"
         self.assertIn('requires a BFT merge commit', run.stderr)
         self.assertFalse((self.root / 'output').exists())
 
+    def test_refuses_admission_without_the_erc20_workload(self):
+        run = subprocess.run(['bash', 'scripts/nb2-t7/run.sh'], cwd=self.root,
+                             env={**self.env, 'NB2_ERC20_ADMISSION': '1', 'NB2_QUALIFY_ERC20': '0'},
+                             capture_output=True, text=True, timeout=5)
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertIn('requires NB2_QUALIFY_ERC20=1', run.stderr)
+        self.assertFalse((self.root / 'output').exists())
+
+    def test_erc20_admission_requires_the_clean_plugin_merge(self):
+        pins = SCRIPTS / 'qualification-pins.json'
+        merge = 'f38ef9b2f7e4042ba742198f989764d7cc0c69b0'
+        tip = '33f6d7f262eca8bd82f9877f152e2e815df1faf8'
+        qualification = '43c4535deccee68f45a2400848ec9b28dbec9999'
+        oracle = json.loads(pins.read_text())['erc20Oracle']
+        (self.root / 'oracle/nb2ref').mkdir(parents=True)
+        (self.root / 'oracle/nb2ref/erc20_vectors_test.go').touch()
+        self.executable('bin/git', '''#!/bin/sh
+checkout=$2
+shift 2
+case "$1" in
+  rev-parse)
+    case "$checkout" in
+      contracts) echo de62921f10be506f3cd7a559ae8541bcb644d0f4 ;;
+      plugin) echo "$PLUGIN_HEAD" ;;
+      oracle) echo "$NB2_ERC20_ORACLE_REV" ;;
+      *) exit 1 ;;
+    esac ;;
+  rev-list) printf '%s %s\n' "$PLUGIN_HEAD" "$PLUGIN_PARENTS" ;;
+  status)
+    if [ "$checkout" = plugin ]; then
+      case "$PLUGIN_STATUS:$3" in
+        '?? '*:--untracked-files=no) ;;
+        *) printf '%s\n' "$PLUGIN_STATUS" ;;
+      esac
+    fi ;;
+  archive) tar -cf - -T /dev/null ;;
+  ls-tree) ;;
+  *) exit 1 ;;
+esac
+''')
+        self.executable('bin/forge', '#!/bin/sh\necho "build $NB2_ERC20_PLUGIN_REV"\nexit 42\n')
+        env = {**self.env, 'NB2_ERC20_ADMISSION': '1', 'NB2_ERC20_PLUGIN_REV': '',
+               'NB2_ERC20_CONTRACTS': 'contracts', 'NB2_ERC20_PLUGIN': 'plugin',
+               'NB2_ERC20_ORACLE_SOURCE': 'oracle', 'NB2_ERC20_ORACLE_REV': oracle,
+               'PLUGIN_HEAD': merge, 'PLUGIN_PARENTS': 'base tip', 'PLUGIN_STATUS': ''}
+        cases = (
+            ('default', {}, 42, f'build {merge}'),
+            ('explicit merge', {'NB2_ERC20_PLUGIN_REV': merge}, 42, f'build {merge}'),
+            ('declared PR tip', {'NB2_ERC20_PLUGIN_REV': tip, 'PLUGIN_HEAD': tip}, 2, 'requires plug-ins #101 merge'),
+            ('checked-out PR tip', {'PLUGIN_HEAD': tip}, 2, 'checkout must be at'),
+            ('other declared merge', {'NB2_ERC20_PLUGIN_REV': qualification, 'PLUGIN_HEAD': qualification},
+             2, 'requires plug-ins #101 merge'),
+            ('single parent', {'PLUGIN_PARENTS': 'base'}, 2, 'requires a two-parent'),
+            ('three parents', {'PLUGIN_PARENTS': 'base tip other'}, 2, 'requires a two-parent'),
+            ('tracked changes', {'PLUGIN_STATUS': ' M tracked'}, 2, 'checkout must be clean'),
+            ('untracked file', {'PLUGIN_STATUS': '?? untracked'}, 2, 'checkout must be clean'),
+            ('usual qualification', {'NB2_ERC20_ADMISSION': '0', 'PLUGIN_HEAD': qualification},
+             42, f'build {qualification}'),
+        )
+        for label, changes, status, message in cases:
+            with self.subTest(label):
+                run = subprocess.run(
+                    ['bash', '-euo', 'pipefail', '-c', 'pins=$1; plugin_build=build; source "$2"',
+                     'erc20-prebuild', pins, SCRIPTS / 'erc20-build.sh'],
+                    cwd=self.root, env=env | changes, capture_output=True, text=True, timeout=5)
+                self.assertEqual(run.returncode, status, run.stdout + run.stderr)
+                self.assertIn(message, run.stdout + run.stderr)
+
     def test_wait_continues_after_a_lock_handoff(self):
         self.stub_launcher_services()
         self.env.update(NB2_LANE_SLOT='wait', LANE_LOCK_DIR=str(self.root / 'locks'))

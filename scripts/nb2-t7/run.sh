@@ -5,6 +5,10 @@ cd "$(dirname "$0")/../.."
 source scripts/nb2-t7/shutdown.sh
 mongo_timeout=timeout
 if command -v gtimeout >/dev/null; then mongo_timeout=gtimeout; fi
+if [[ "${NB2_ERC20_ADMISSION:-0}" = 1 && "${NB2_QUALIFY_ERC20:-0}" != 1 ]]; then
+  echo 'NB2_ERC20_ADMISSION=1 requires NB2_QUALIFY_ERC20=1' >&2
+  exit 2
+fi
 : "${NB2_OUT:?absolute path to a new evidence directory}"
 : "${NB2_CONTRACTS:?pinned contracts checkout with full build}"
 : "${NB2_PLUGIN:?pinned plug-in source checkout}"
