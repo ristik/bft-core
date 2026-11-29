@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto"
-	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
 	"maps"
@@ -17,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	p2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 	p2ptest "github.com/libp2p/go-libp2p/core/test"
 	"github.com/stretchr/testify/require"
@@ -148,7 +146,7 @@ func TestRecoveryProfile2ManagerRequiresHistoryAndRoutesVerification(t *testing.
 
 	// Drive the recovery response branch. A missing resolver must surface the
 	// profile-2 error before the malformed message is examined.
-	cm.recovery.triggerMsg = &drctypes.QuorumCert{}
+	cm.recovery.setTarget(recoveryTarget{qc: cm.blockStore().GetHighQc()})
 	cm.recoveryHistory = nil
 	err = cm.onStateResponse(context.Background(), &abdrc.StateMsg{})
 	require.ErrorIs(t, err, abdrc.ErrHistoricalTrustBase)
@@ -1294,60 +1292,6 @@ func Test_ConsensusManager_sendCertificates(t *testing.T) {
 		time.Sleep(time.Second)
 		cancel()
 		<-done
-	})
-}
-
-func Test_selectRandomNodeIdsFromSignatureMap(t *testing.T) {
-	t.Parallel()
-
-	// generate some valid peer IDs for tests to use
-	peerIDs := make(peer.IDSlice, 3)
-	for i := range peerIDs {
-		_, publicKey, err := p2pcrypto.GenerateSecp256k1Key(rand.Reader)
-		require.NoError(t, err)
-		pubKeyBytes, err := publicKey.Raw()
-		require.NoError(t, err)
-		peerIDs[i], err = network.NodeIDFromPublicKeyBytes(pubKeyBytes)
-		require.NoError(t, err)
-	}
-	idA, idB, idC := peerIDs[0], peerIDs[1], peerIDs[2]
-
-	t.Run("empty inputs", func(t *testing.T) {
-		nodes := selectRandomNodeIdsFromSignatureMap(nil, 2)
-		require.Empty(t, nodes)
-
-		nodes = selectRandomNodeIdsFromSignatureMap(map[string]hex.Bytes{}, 2)
-		require.Empty(t, nodes)
-	})
-
-	t.Run("no duplicates added", func(t *testing.T) {
-		nodes := selectRandomNodeIdsFromSignatureMap(map[string]hex.Bytes{idA.String(): nil}, 2)
-		require.ElementsMatch(t, []peer.ID{idA}, nodes)
-
-		nodes = selectRandomNodeIdsFromSignatureMap(map[string]hex.Bytes{idA.String(): nil, idB.String(): nil}, 2)
-		require.ElementsMatch(t, []peer.ID{idA, idB}, nodes)
-
-		nodes = selectRandomNodeIdsFromSignatureMap(map[string]hex.Bytes{idA.String(): nil, idB.String(): nil}, 3)
-		require.ElementsMatch(t, []peer.ID{idA, idB}, nodes)
-	})
-
-	t.Run("invalid IDs are ignored", func(t *testing.T) {
-		nodes := selectRandomNodeIdsFromSignatureMap(map[string]hex.Bytes{"foo bar": nil}, 1)
-		require.Empty(t, nodes)
-
-		nodes = selectRandomNodeIdsFromSignatureMap(map[string]hex.Bytes{"foo bar": nil, idB.String(): nil}, 2)
-		require.ElementsMatch(t, []peer.ID{idB}, nodes)
-	})
-
-	t.Run("max count items is returned", func(t *testing.T) {
-		inp := map[string]hex.Bytes{idA.String(): nil, idB.String(): nil, idC.String(): nil}
-
-		nodes := selectRandomNodeIdsFromSignatureMap(inp, 1)
-		require.Len(t, nodes, 1)
-
-		nodes = selectRandomNodeIdsFromSignatureMap(inp, 2)
-		require.Len(t, nodes, 2)
-		require.NotEqual(t, nodes[0], nodes[1])
 	})
 }
 

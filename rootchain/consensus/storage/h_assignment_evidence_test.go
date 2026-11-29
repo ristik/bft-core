@@ -206,6 +206,67 @@ func TestRecoveryStagingOfHReadsTheLocalCandidate(t *testing.T) {
 	require.NoError(t, h.stage(t, state, stagingLocal{h.db}), "the retained candidate")
 }
 
+func TestRecoveryStagingRetainsPendingFreezeForH(t *testing.T) {
+	h := newH1381(t)
+	root, err := h.f.store.Add(h.block, nil)
+	require.NoError(t, err)
+	prepared := mustBlock(t, h.f.store, 2)
+	head := &abdrc.CommittedBlock{Block: prepared.BlockData, Control: prepared.ShardState.Control,
+		CommitQc: &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{Hash: prepared.RootHash}}}
+	head.ShardInfo, err = toRecoveryShardInfo(prepared)
+	require.NoError(t, err)
+	head = consistentHead(t, head, h.f.orch, ProfileHandoff)
+
+	frozen := mustBlock(t, h.f.store, 3)
+	head.CommitQc.VoteInfo.Timestamp = frozen.BlockData.Timestamp
+	head.CommitQc.VoteInfo.CurrentRootHash = frozen.RootHash
+	freeze := *frozen.BlockData
+	freeze.Qc = head.Qc
+	next := *mustBlock(t, h.f.store, 4).BlockData
+	next.Qc = head.CommitQc
+	qc4, _ := consistentHeadQCs(t, mustBlock(t, h.f.store, 4))
+	suffix := *h.parent.BlockData
+	suffix.Qc = qc4
+	state := &abdrc.StateMsg{CommittedHead: head, Pending: []*rctypes.BlockData{&freeze, &next, &suffix, h.block}}
+	target, _ := consistentHeadQCs(t, mustBlock(t, h.f.store, 6))
+	require.Equal(t, root, []byte(target.VoteInfo.CurrentRootHash))
+
+	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "before-freeze.db"), WithNoSync())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	local, err := NewFromState(crypto.SHA256, head, db, h.f.orch, logger.New(t), ProfileHandoff)
+	require.NoError(t, err)
+	configure := func(s *BlockStore) (IRChangeReqVerifier, error) {
+		return nil, s.ConfigureHandoffAuthority(h.f.tb)
+	}
+	wrongTarget, wrongInfo := *target, *target.VoteInfo
+	wrongInfo.CurrentRootHash = bytes.Repeat([]byte{1}, len(root))
+	wrongTarget.VoteInfo = &wrongInfo
+	require.ErrorContains(t, local.StageRecoveryResponse(state, &wrongTarget, StagedEvidence{}, configure), "recovery target does not match its QC")
+	require.NoError(t, local.StageRecoveryResponse(state, target, StagedEvidence{}, configure))
+	id := h.first.freeze.NextBodyID
+	raw, err := db.HandoffCandidate(id)
+	require.NoError(t, err)
+	require.Empty(t, raw, "a staged Freeze retains its candidate only in memory")
+	raw, err = db.HandoffBody(id)
+	require.NoError(t, err)
+	require.Empty(t, raw, "a staged Freeze retains its body only in memory")
+
+	durable, err := local.RecoverFromState(head)
+	require.NoError(t, err)
+	require.NoError(t, durable.ConfigureHandoffAuthority(h.f.tb))
+	for _, block := range state.Pending {
+		_, err := durable.ProcessQc(block.Qc)
+		require.NoError(t, err)
+		_, err = durable.Add(block, nil)
+		require.NoError(t, err)
+	}
+	require.Equal(t, root, []byte(mustBlock(t, durable, target.GetRound()).RootHash))
+	raw, err = db.HandoffCandidate(id)
+	require.NoError(t, err)
+	require.Equal(t, h.first.preimage, raw, "validated replay retains the Freeze evidence")
+}
+
 // stateThroughH is the recovery state of the cold root's head with the endorsed block, H and a block certifying H.
 func (h *h1381) stateThroughH(t *testing.T, root []byte) *abdrc.StateMsg {
 	next := &rctypes.BlockData{Version: 3, Round: 7, Epoch: 1, Timestamp: 4_001, Payload: &rctypes.Payload{Version: 3},

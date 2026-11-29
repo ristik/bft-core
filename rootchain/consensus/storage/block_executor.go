@@ -129,6 +129,11 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 		if d.IR == nil {
 			return nil, fmt.Errorf("recovered shard %s - %s: input record is missing", d.Partition, d.Shard)
 		}
+		// These operational fields are derived from the input record and
+		// configuration even when the checkpoint uses an anchor instead of QCs.
+		if err := validateRecoveredFields(d, shardConf); err != nil {
+			return nil, fmt.Errorf("recovered shard %s - %s: %w", d.Partition, d.Shard, err)
+		}
 
 		si := &ShardInfo{
 			PartitionID:   d.Partition,
@@ -147,9 +152,6 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 			PartitionParams: maps.Clone(shardConf.PartitionParams),
 		}
 		if recovery {
-			if err := validateRecoveredFields(d, shardConf); err != nil {
-				return nil, fmt.Errorf("recovered shard %s - %s: %w", d.Partition, d.Shard, err)
-			}
 			if err := validateLastResponse(d, shardConf, orchestration, crypto.SHA256); err != nil {
 				return nil, fmt.Errorf("recovered shard %s - %s: %w", d.Partition, d.Shard, err)
 			}

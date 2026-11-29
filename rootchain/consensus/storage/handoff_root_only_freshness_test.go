@@ -2,6 +2,8 @@ package storage
 
 import (
 	"bytes"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -47,7 +49,7 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 	body := bytes.Repeat([]byte{1}, 32)
 
 	block := func(epoch, round uint64, payload *rctypes.Payload, anchor *rctypes.EpochAnchor) *rctypes.BlockData {
-		b := &rctypes.BlockData{Version: 3, Epoch: epoch, Round: round, Payload: payload, Anchor: anchor}
+		b := &rctypes.BlockData{Version: 3, Epoch: epoch, Round: round, Timestamp: round, Payload: payload, Anchor: anchor}
 		if anchor == nil {
 			prior, err := s.Block(round - 1)
 			require.NoError(t, err)
@@ -123,10 +125,44 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 	// the first ordinary block without it recertifies the shard; until that is committed, the old request is refused in its children too
 	_, err = s.Add(block(2, 7, &rctypes.Payload{Version: 3}, anchor), countingVerifier(&verified))
 	require.NoError(t, err)
-	_, err = s.Add(block(2, 8, &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{old}}, nil), countingVerifier(&verified))
-	require.ErrorIs(t, err, ErrRequestBeforeActivation)
-	add(2, 8, evmroot.OrderedHandoffRecord{})
 	first := mustBlock(t, s, 7)
+	target, _ := consistentHeadQCs(t, first)
+	withOldRequest := block(2, 8, &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{old}}, nil)
+	withOldRequest.Qc = target
+	_, err = s.Add(withOldRequest, countingVerifier(&verified))
+	require.ErrorIs(t, err, ErrRequestBeforeActivation)
+
+	t.Run("anchored recovery agrees before the first successor commits", func(t *testing.T) {
+		state, err := s.GetState()
+		require.NoError(t, err)
+		require.Len(t, state.CommittedHead.ShardInfo, 1)
+		state.CommittedHead.ShardInfo[0].UC, state.CommittedHead.ShardInfo[0].TR = nil, nil
+		var checks int
+		verifier := countingVerifier(&checks)
+		configure := func(*BlockStore) (IRChangeReqVerifier, error) { return verifier, nil }
+
+		// A reply containing the valid first successor can stage. A child with
+		// the old request must fail staging for the same reason as on s.
+		require.NoError(t, s.StageRecoveryResponse(state, target, StagedEvidence{}, configure))
+		withChild := *state
+		withChild.Pending = append(slices.Clone(state.Pending), withOldRequest)
+		require.ErrorIs(t, s.StageRecoveryResponse(&withChild, target, StagedEvidence{}, configure), ErrRequestBeforeActivation)
+
+		db, err := NewBoltStorage(filepath.Join(t.TempDir(), "recovered.db"), WithNoSync())
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, db.Close()) })
+		recovered, err := s.newFromAnchorState(state.CommittedHead, db)
+		require.NoError(t, err)
+		root, err := recovered.Add(first.BlockData, verifier)
+		require.NoError(t, err)
+		require.Equal(t, []byte(first.RootHash), root)
+		require.Equal(t, anchor.Slot, recovered.CommittedRound())
+		_, err = recovered.Add(withOldRequest, verifier)
+		require.ErrorIs(t, err, ErrRequestBeforeActivation)
+		require.Zero(t, checks, "both recovery paths refuse before invoking the verifier")
+	})
+
+	add(2, 8, evmroot.OrderedHandoffRecord{})
 	_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 8, ParentRoundNumber: 7, Epoch: 2},
 		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: 7, Epoch: 2, Hash: first.RootHash}})
 	require.NoError(t, err)

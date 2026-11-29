@@ -126,6 +126,50 @@ func (f *assignmentFixture) addSuccessorBlock(t *testing.T, s *BlockStore, round
 	return mustBlock(t, s, round)
 }
 
+func TestRecoveryStagingReadsAssignmentAcrossAnchor(t *testing.T) {
+	f := newAssignmentFixture(t)
+	f.useRealOrchestration(t)
+	f.seedFees(t)
+	h := f.commitAssignment(t)
+	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
+	require.NoError(t, err)
+
+	state, err := f.store.GetState()
+	require.NoError(t, err)
+	root := f.store.tree().Root()
+	child := &rctypes.BlockData{Version: 3, Round: anchor.Slot + 1, Epoch: anchor.Epoch,
+		Timestamp: root.BlockData.Timestamp + 1, Payload: &rctypes.Payload{Version: 3}, Anchor: anchor}
+	// Execute the holder's successor without writing it to the receiver's store.
+	first, err := root.extendWithAuthority(child, nil, f.orch, crypto.SHA256, logger.New(t), nil, f.store, nil, nil)
+	require.NoError(t, err)
+	target, _ := consistentHeadQCs(t, first)
+	state.Pending = []*rctypes.BlockData{child}
+	require.NoError(t, state.CanRecoverToRound(target.GetRound()))
+
+	before, err := f.store.storage.LoadBlocks()
+	require.NoError(t, err)
+	require.NoError(t, f.store.StageRecoveryResponse(state, target, StagedEvidence{},
+		func(staged *BlockStore) (IRChangeReqVerifier, error) {
+			candidate, err := staged.HandoffCandidate(h.commit.NextBodyID)
+			require.NoError(t, err)
+			require.Equal(t, h.built.preimage, candidate, "the assigned successor can read the verified anchor's retained candidate")
+			return nil, nil
+		}))
+	after, err := f.store.storage.LoadBlocks()
+	require.NoError(t, err)
+	require.Equal(t, before, after, "staging writes no blocks")
+
+	recovered, err := f.store.NewFromAnchorState(state.CommittedHead)
+	require.NoError(t, err)
+	hash, err := recovered.Add(child, nil)
+	require.NoError(t, err)
+	require.Equal(t, []byte(target.VoteInfo.CurrentRootHash), hash)
+	got := mustBlock(t, recovered, target.GetRound()).ShardState.States[f.shard]
+	trHash, err := got.TR.Hash()
+	require.NoError(t, err)
+	require.Equal(t, h.successorT, trHash)
+}
+
 func TestEVMAssignmentActivatesOnceFromCommittedHistoryAndSurvivesRestart(t *testing.T) {
 	f := newAssignmentFixture(t)
 	f.useRealOrchestration(t)

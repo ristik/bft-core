@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto"
 	"crypto/sha256"
-	"errors"
 	"path/filepath"
 	"sort"
 	"testing"
@@ -155,27 +154,24 @@ func hasQCThatCommitsNothing(state *abdrc.StateMsg) bool {
 
 func recoverTo(t *testing.T, cm *ConsensusManager, state *abdrc.StateMsg) error {
 	t.Helper()
-	// The round the root recovers to is the one its peers are at; a malformed state is recovered "to" the last round it names.
-	var to uint64 = 1
-	if state.CommittedHead != nil && state.CommittedHead.Block != nil {
-		to = state.CommittedHead.Block.Round
+	// Use a QC of the state. The final pending block can be uncertified.
+	// For malformed messages with no QC, seed a target only to reach reply verification.
+	var target *rctypes.QuorumCert
+	if state.CommittedHead != nil {
+		target = state.CommittedHead.Qc
 	}
-	for _, b := range state.Pending {
-		if b != nil && b.Round > to {
-			to = b.Round
+	for _, block := range state.Pending {
+		if block != nil && block.Qc.GetRound() > target.GetRound() {
+			target = block.Qc
 		}
 	}
-	_, err := cm.recovery.Set(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: to, ParentRoundNumber: to - 1, Epoch: cm.trustBase.Load().GetEpoch()}})
-	require.NoError(t, err)
-	err = cm.onStateResponse(context.Background(), state)
-	// The trigger of this helper is a bare QC for the last round of the state (a recovery targets the block the QC certifies, so the state must reach it):
-	// the QC is not a real one and is not accepted on top of the installed state, which is answered with a new recovery request (the error says so).
-	// The state itself was installed or refused before.
-	if err != nil && errors.Is(err, errTriggerQCNotAccepted) {
-		cm.recovery.Clear() // the new recovery the unaccepted trigger started is not what the test is about
-		return nil
+	if target == nil {
+		round := cm.blockStore().CommittedRound()
+		target = &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round, Epoch: cm.trustBase.Load().GetEpoch()}}
 	}
-	return err
+	_, err := cm.recovery.Set(target)
+	require.NoError(t, err)
+	return cm.onStateResponse(context.Background(), state)
 }
 
 // A root restarted into the new epoch while its peers are already in it recovers from a peer's state, though that state contains QCs that

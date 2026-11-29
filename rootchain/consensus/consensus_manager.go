@@ -29,7 +29,6 @@ import (
 
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
-	"github.com/unicitynetwork/bft-go-base/types/hex"
 
 	"github.com/unicitynetwork/bft-core/internal/quorumweight"
 	"github.com/unicitynetwork/bft-core/logger"
@@ -154,7 +153,7 @@ type (
 		utbConfig        func(epoch uint64) (votesig.Config, error) // test seam: the authenticated signing configuration the binding consults; nil is the trust base store's
 		recoveryHistory  *trusthistorystore.Store
 		// stageRecovery, when set (tests), replaces the staged validation of a recovery state
-		stageRecovery func(*abdrc.StateMsg) error
+		stageRecovery func(*abdrc.StateMsg, *drctypes.QuorumCert) error
 		// stageEvidence and retainEvidence, when set (tests), replace the fetch of a recovery head's handoff evidence and its promotion
 		stageEvidence  func(context.Context, *drctypes.BlockData, *evmroot.ControlState) storage.StagedEvidence
 		retainEvidence func(storage.StagedEvidence) error
@@ -605,7 +604,7 @@ func (x *ConsensusManager) initMetrics(observe Observability) (err error) {
 		return fmt.Errorf("creating counter for votes by node included into QC: %w", err)
 	}
 
-	x.recoveryReq, err = m.Int64Counter("recovery", metric.WithDescription("Number of times node has entered into recovery state and sent out state request"))
+	x.recoveryReq, err = m.Int64Counter("recovery", metric.WithDescription("Number of state-request batches sent during recovery"))
 	if err != nil {
 		return fmt.Errorf("creating counter for recovery attempts: %w", err)
 	}
@@ -801,6 +800,7 @@ func (x *ConsensusManager) beginContext(ctx context.Context) {
 }
 
 func (x *ConsensusManager) loop(ctx context.Context) error {
+	defer x.recovery.Clear()
 	if os.Getenv("UBFT_CERT_CACHE") == "0" {
 		x.trustBaseStore.SetCertCacheCapacity(0) // measurement: the verified-certificate cache off, e.g. for the shadow's baseline of repeats
 	}
@@ -826,6 +826,7 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 		// a root that does not hold the commit itself asks a root peer for the activation (#1086, PR 2)
 		x.checkAcquire(ctx, time.Now())
 		x.refreshProposers()
+		recoveryTick := x.recovery.tick()
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -874,6 +875,10 @@ func (x *ConsensusManager) loop(ctx context.Context) error {
 				return err
 			}
 		case <-acquireTick:
+		case <-recoveryTick:
+			if err := x.sendRecoveryBatch(ctx, x.recovery.retry(recoveryTick)); err != nil {
+				x.log.WarnContext(ctx, "retrying recovery request", logger.Error(err))
+			}
 		case req := <-x.frontierRequests():
 			x.handleFrontierRequest(ctx, req)
 		case <-x.deferredReady:
@@ -1370,7 +1375,7 @@ func (x *ConsensusManager) onVoteMsg(ctx context.Context, vote *abdrc.VoteMsg) e
 		if err != nil {
 			return fmt.Errorf("buffered vote weight: %w", err)
 		}
-		if reached(bufferedWeight, x.voteQuorumInfo()) {
+		if vote.HighQc != nil && reached(bufferedWeight, x.voteQuorumInfo()) {
 			err := fmt.Errorf("have received vote weight %d but no proposal, entering recovery", bufferedWeight)
 			if e := x.sendRecoveryRequests(ctx, vote); e != nil {
 				err = errors.Join(err, fmt.Errorf("sending recovery requests failed: %w", e))
@@ -2301,7 +2306,8 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.onStateResponse")
 	defer span.End()
 	x.log.LogAttrs(ctx, logger.LevelTrace, "received state response; recoveryState: "+x.recovery.String())
-	if !x.recovery.InRecovery() {
+	target := x.recovery.currentTarget()
+	if target.qc == nil {
 		// we do send out multiple state recovery request so do not return error when we ignore the ones after successful recovery...
 		return nil
 	}
@@ -2320,7 +2326,10 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if err := verifyErr; err != nil {
 		return fmt.Errorf("recovery response verification failed: %w", err)
 	}
-	if err := rsp.CanRecoverToRound(x.recovery.ToRound()); err != nil {
+	if err := x.blockStore().CheckRecoveryHead(rsp.CommittedHead); err != nil {
+		return fmt.Errorf("recovery head: %w", err)
+	}
+	if err := rsp.CanRecoverToRound(target.qc.GetRound()); err != nil {
 		return fmt.Errorf("state message not suitable for recovery: %w", err)
 	}
 	// sort blocks by round
@@ -2328,8 +2337,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		return cmp.Compare(a.GetRound(), b.GetRound())
 	})
 	// the complete recovery is staged and validated in memory first: nothing is written, installed or advanced unless the head and every
-	// pending block are consistent with the QCs and with what executing them gives. A head with an epoch anchor is installed by its own
-	// path (NewFromAnchorState verifies the anchored successor), which is not staged.
+	// pending block are consistent with the QCs and with what executing them gives, including a suffix over a verified epoch anchor.
 	// The staging executes the pending blocks as the replay will, so the witnesses of their controls must be held when it does, exactly as the replay
 	// fetches them before each Add (witnesses are content-addressed and hash-checked: holding them early changes nothing else). Without this a root that
 	// lacks a witness would refuse a state it could recover from.
@@ -2344,15 +2352,15 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	var evidence storage.StagedEvidence
 	if rsp.CommittedHead.Anchor == nil {
 		evidence = x.recoveryEvidenceFor(ctx, rsp)
-		stage := func(m *abdrc.StateMsg) error {
-			return x.validateRecoveryStateWith(m, evidence.Overlay(x.blockStore().GetDB()))
-		}
-		if x.stageRecovery != nil {
-			stage = x.stageRecovery
-		}
-		if err := stage(rsp); err != nil {
-			return fmt.Errorf("recovery state validation failed: %w", err)
-		}
+	}
+	stage := func(m *abdrc.StateMsg, qc *drctypes.QuorumCert) error {
+		return x.validateRecoveryState(m, qc, evidence)
+	}
+	if x.stageRecovery != nil {
+		stage = x.stageRecovery
+	}
+	if err := stage(rsp, target.qc); err != nil {
+		return fmt.Errorf("recovery state validation failed: %w", err)
 	}
 	recoveryWriteStarted := true
 	defer func() {
@@ -2657,43 +2665,34 @@ func (x *ConsensusManager) sendRecoveryRequests(ctx context.Context, triggerMsg 
 	ctx, span := x.tracer.Start(ctx, "ConsensusManager.sendRecoveryRequests")
 	defer span.End()
 
-	signatures, err := x.recovery.Set(triggerMsg)
+	qc, err := recoveryQC(triggerMsg)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to extract recovery info: %w", err)
 	}
+	if qc.VoteInfo.Epoch != x.trustBase.Load().Epoch {
+		return fmt.Errorf("recovery QC is outside the installed epoch: %w", ErrVoteEpoch)
+	}
+	if qc.GetRound() < x.blockStore().CommittedRound() || qc.GetRound() <= x.recovery.ToRound() {
+		return nil
+	}
+	if err := qc.VerifyWith(x.trustBaseStore); err != nil {
+		return fmt.Errorf("verifying recovery QC: %w", err)
+	}
+	if !x.recovery.setTarget(recoveryTarget{qc: qc, trigger: triggerMsg}) {
+		return nil
+	}
+	return x.sendRecoveryBatch(ctx, x.recovery.startRequests(x.Validators(), x.id))
+}
 
+func (x *ConsensusManager) sendRecoveryBatch(ctx context.Context, peers []peer.ID) error {
+	if len(peers) == 0 {
+		return nil
+	}
 	x.recoveryReq.Add(ctx, 1)
-
-	if err = x.net.Send(ctx, &abdrc.StateRequestMsg{NodeId: x.id.String()},
-		selectRandomNodeIdsFromSignatureMap(signatures, 2)...); err != nil {
+	if err := x.net.Send(ctx, &abdrc.StateRequestMsg{NodeId: x.id.String()}, peers...); err != nil {
 		return fmt.Errorf("failed to send recovery request: %w", err)
 	}
 	return nil
-}
-
-/*
-selectRandomNodeIdsFromSignatureMap returns slice with up to "count" random keys
-from "m" without duplicates. The "count" assumed to be greater than zero, iow the
-function always returns at least one item (given that map is not empty).
-The key of the "m" must be of type peer.ID encoded as string (if it's not it is ignored).
-When "m" has fewer items than "count" then len(m) items is returned (iow all map keys),
-when "m" is empty then empty/nil slice is returned.
-*/
-func selectRandomNodeIdsFromSignatureMap(m map[string]hex.Bytes, count int) (nodes []peer.ID) {
-	for k := range m {
-		id, err := peer.Decode(k)
-		if err != nil {
-			continue
-		}
-		if slices.Contains(nodes, id) {
-			continue
-		}
-		nodes = append(nodes, id)
-		if count--; count == 0 {
-			return nodes
-		}
-	}
-	return nodes
 }
 
 // IsShardValidator reports whether nodeID (the validator's node ID, a peer ID string in production) is a member of the shard's INSTALLED configuration: the one this root verifies the shard's requests
@@ -2862,6 +2861,7 @@ func (x *ConsensusManager) updateTrustBase() {
 	if x.trustBase.Load().Epoch != trustBase.Epoch {
 		x.log.Info(fmt.Sprintf("Activated trust base epoch %d", trustBase.Epoch))
 		x.trustBase.Store(trustBase)
+		x.recovery.Clear()
 		x.retained = nil // no root queue crosses an epoch
 	}
 }
@@ -3029,13 +3029,8 @@ func (x *ConsensusManager) utbSigningConfig() func(uint64) (votesig.Config, erro
 // validateRecoveryState stages the recovery in memory with the collaborators the real one installs (the handoff authority of the committee the
 // root runs in, the control services, the UTB binding without its durable retention): the head and every pending block must execute and be
 // certified as the state message says before anything is written.
-func (x *ConsensusManager) validateRecoveryState(rsp *abdrc.StateMsg) error {
-	return x.validateRecoveryStateWith(rsp, x.blockStore().GetDB())
-}
-
-// validateRecoveryStateWith is validateRecoveryState over local, the node database as the staging reads it (with fetched evidence overlaid).
-func (x *ConsensusManager) validateRecoveryStateWith(rsp *abdrc.StateMsg, local storage.PersistentStore) error {
-	return storage.ValidateRecoveryState(x.params.HashAlgorithm, rsp, x.recovery.ToRound(), x.orchestration, local,
+func (x *ConsensusManager) validateRecoveryState(rsp *abdrc.StateMsg, target *drctypes.QuorumCert, evidence storage.StagedEvidence) error {
+	return x.blockStore().StageRecoveryResponse(rsp, target, evidence,
 		func(bs *storage.BlockStore) (storage.IRChangeReqVerifier, error) {
 			if x.params.NetworkProfileVersion == storage.ProfileHandoff {
 				if err := configureHandoffAuthorities(bs, x.trustBase.Load(), x.epochAnchor, x.q3, x.recoveryHistory); err != nil {
@@ -3048,5 +3043,5 @@ func (x *ConsensusManager) validateRecoveryStateWith(rsp *abdrc.StateMsg, local 
 				bs.SetUTBBinding(utbBindingFor(x.utbSigningConfig(), bs, x.utbPrevious))
 			}
 			return x.recoveryVerifier(bs)
-		}, x.log, x.params.NetworkProfileVersion)
+		})
 }
