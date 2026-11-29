@@ -41,12 +41,15 @@ jobs:
           ref: ${{ steps.pins.outputs.ureth }}
           path: pinned-ureth
       - run: docker compose version
+      # Foundry (the digest-pinned release archive) before the package tests: test_package.py's selector test runs cast sig
+      - uses: ./.github/actions/foundry
       - run: python3 -m unittest discover -s deploy/testnet -p test_package.py -v
         env:
           TN_REQUIRE_COMPOSE: '1'
           TN_PINNED_BFT: ${{ github.workspace }}/pinned-bft
           TN_PINNED_URETH: ${{ github.workspace }}/pinned-ureth
       - run: python3 -m unittest discover -s deploy/testnet -p test_public_relay.py -v
+      - run: python3 -m unittest discover -s deploy/testnet -p test_bridge_receipts.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_handoff_drive.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_remote_joiner.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_vr_genesis.py -v
@@ -69,8 +72,7 @@ jobs:
           ref: ${{ steps.pins.outputs.vr_contracts }}
           path: pinned-contracts
           submodules: recursive
-      # Foundry v1.8.1 (the contracts' own CI pin: the registry's runtime bytecode and code hash are protocol surface), the digest-pinned release archive
-      - uses: ./.github/actions/foundry
+      # Foundry v1.8.1 (the contracts' own CI pin: the registry's runtime bytecode and code hash are protocol surface) is installed above
       - run: >-
           python3 deploy/testnet/validate-generation.py
           --ubft pinned-bft/build/ubft --keygen /tmp/tn-keygen --b1genesis /tmp/tn-b1genesis

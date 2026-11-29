@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/unicitynetwork/bft-core/bridgereceipts"
 	"github.com/unicitynetwork/bft-core/evmassign"
 	"github.com/unicitynetwork/bft-core/evmroot"
 	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
@@ -88,16 +89,54 @@ func GenesisVR(orchestration Orchestration) ([]byte, error) {
 	if n == 0 || n > vrschema.MaxCommittee {
 		return nil, fmt.Errorf("%w: a VR genesis committee of %d", ErrNetworkProfile, n)
 	}
-	s := vradmit.GenesisRootState(1, uint32(n))
+	state := vradmit.GenesisRootState(1, uint32(n))
+	// The Freeze/Commit expiry opt-in (bft-core#1398) is a root-only genesis entry: change id 0, which VR does not hold and which is outside
+	// its governance capacity, so it leads the schedule (vrschema.GenesisActivations is a leading run).
 	if pin, ok := pinned.PartitionParams[paramGenesisFreezeCommitExpiry]; ok {
 		raw, err := hex.DecodeString(strings.TrimPrefix(pin, "0x"))
 		if err != nil || len(raw) != 32 || bytes.Equal(raw, make([]byte, 32)) {
 			return nil, fmt.Errorf("%w: %s must be a nonzero 32-byte release digest", ErrNetworkProfile, paramGenesisFreezeCommitExpiry)
 		}
-		s.Schedule = []vrschema.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word(raw),
-			RootEpoch: 1, State: vrschema.ActLatched}} // change ID zero is genesis, outside governance's 1-based change IDs
+		state.Schedule = append(state.Schedule, vrschema.Activation{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word(raw),
+			RootEpoch: 1, State: vrschema.ActLatched}) // change ID zero is genesis, outside governance's 1-based change IDs
 	}
-	return s.Encode()
+	// The bridge-receipt rule (ristik/bft-core#1355) is latched at genesis: the root history starts with the same entry VR's activations[0]
+	// holds (change id 1, so the first governance schedule gets id 2 on both sides).
+	pins, err := bridgereceipts.FromParams(pinned.PartitionParams)
+	if err != nil {
+		return nil, errors.Join(ErrNetworkProfile, err)
+	}
+	if pins != nil {
+		if err := pins.CheckGenesis(types.GenesisTime); err != nil {
+			return nil, errors.Join(ErrNetworkProfile, err)
+		}
+		state.Schedule = append(state.Schedule, pins.Activation())
+	}
+	return state.Encode()
+}
+
+// GenesisBridgeReceipts is the bridge-receipt tuple the coupled genesis EVM shard configuration pins (ristik/bft-core#1355), nil when it pins
+// none.
+func GenesisBridgeReceipts(orchestration Orchestration) (*bridgereceipts.Pins, error) {
+	confs, err := orchestration.ShardConfigs(rctypes.GenesisRootRound)
+	if err != nil {
+		return nil, fmt.Errorf("reading the genesis shard configurations: %w", err)
+	}
+	var out *bridgereceipts.Pins
+	for _, c := range confs {
+		pins, err := bridgereceipts.FromParams(c.PartitionParams)
+		if err != nil {
+			return nil, errors.Join(ErrNetworkProfile, err)
+		}
+		if pins == nil {
+			continue
+		}
+		if out != nil || !evmassign.CouplingRequired(c) {
+			return nil, fmt.Errorf("%w: the bridge-receipt rule must be pinned by exactly one coupled EVM shard configuration", ErrNetworkProfile)
+		}
+		out = pins
+	}
+	return out, nil
 }
 
 func checkProfile(v uint64, state ShardStates) error {

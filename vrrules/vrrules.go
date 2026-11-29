@@ -18,6 +18,10 @@ const TestRuleName = "noop-test-v1"
 const FreezeCommitExpiryRule = "freeze-commit-expiry-v1-n24"
 const FreezeCommitExpiryRounds uint64 = 24
 
+// BridgeReceiptRuleName is the bridge-receipt limit (ristik/bft-core#1355): ureth enforces it in execution, the roots carry its latched
+// genesis activation (bridgereceipts.Pins.Activation). Every binary knows it.
+const BridgeReceiptRuleName = "bridge-receipt-limit-v1"
+
 // ErrUpgradeRequired is the refusal to run past an activation this binary lacks.
 var ErrUpgradeRequired = errors.New("UpgradeRequired")
 
