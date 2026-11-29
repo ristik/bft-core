@@ -242,6 +242,7 @@ func TestVRRecordsForRoundSkipsThePrepareOfARefusedCandidate(t *testing.T) {
 	require.Equal(t, "prepare", got[0].Kind)
 	require.Equal(t, plan.Intent, got[0].Intent, "the VR intent and result of the held plan are reported")
 	require.Equal(t, [32]byte(plan.Result), got[0].Result)
+	require.Equal(t, w.Out.State.Output.ExpiresAtProgress, got[0].ExpiresAtProgress)
 
 	recs, _ = x.vrRecordsForRound(11, parent, qc)
 	require.Empty(t, recs)
@@ -282,6 +283,20 @@ func TestHandoffRefusalsArePrunedWithTheirIntent(t *testing.T) {
 		note(1, uint64(10+i), 0)
 	}
 	require.Len(t, x.HandoffRefusals(), maxHandoffRefusals, "bounded")
+}
+
+func TestFollowerHandoffStatusFiltersRefusalsAgainstTheCommittedHead(t *testing.T) {
+	x := newPlanFixture(t).cm
+	x.memberOverride = func() bool { return false }
+	epoch, attempt, ok := x.blockStore().CommittedHandoffPosition()
+	require.True(t, ok)
+	live := HandoffRefused{Kind: "freeze", Epoch: epoch, Attempt: attempt}
+	stale := HandoffRefused{Kind: "prepare", Epoch: epoch + 1, Attempt: attempt}
+	for _, row := range []HandoffRefused{live, stale} {
+		require.True(t, x.refused.add(refusalKey(5, row.Epoch, nil, row.Attempt, nil, row.Kind), row))
+	}
+	require.Equal(t, []HandoffRefused{live}, x.HandoffRefusals())
+	require.Equal(t, 2, x.refused.len(), "reading follower status leaves the leader cache alone")
 }
 
 // A remembered Freeze is neither returned nor announced as ordered (review of #1307, P2-2): vrRecordsForRound drops it before the
