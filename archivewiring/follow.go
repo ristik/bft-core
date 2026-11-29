@@ -101,21 +101,37 @@ func (f *HeadFollower) Run(ctx context.Context) error {
 // Poll asks every source once and offers the newest verified certificate that is newer than the last one offered. It reports whether
 // one was offered.
 func (f *HeadFollower) Poll(ctx context.Context) bool {
+	sources := f.Sources()
+	ctx, cancel := context.WithTimeout(ctx, f.Limits.Deadline)
+	defer cancel()
 	if f.NeedsBootstrap != nil && f.NeedsBootstrap() {
-		return f.bootstrap(ctx)
+		return f.bootstrap(ctx, sources)
+	}
+	type headResult struct {
+		source peer.ID
+		uc     *types.UnicityCertificate
+		tr     *certification.TechnicalRecord
+		err    error
+	}
+	results := make(chan headResult, len(sources))
+	for _, id := range sources {
+		go func() {
+			uc, tr, err := f.head(ctx, id)
+			results <- headResult{id, uc, tr, err}
+		}()
 	}
 	var best *types.UnicityCertificate
 	var bestTR *certification.TechnicalRecord
-	for _, id := range f.Sources() {
-		uc, tr, err := f.head(ctx, id)
-		if err != nil {
+	for range sources {
+		result := <-results
+		if result.err != nil {
 			if f.Log != nil {
-				f.Log.DebugContext(ctx, "follow source head not usable", "source", id.String(), "error", err)
+				f.Log.DebugContext(ctx, "follow source head not usable", "source", result.source.String(), "error", result.err)
 			}
 			continue
 		}
-		if newer(uc, best) {
-			best, bestTR = uc, tr
+		if newer(result.uc, best) {
+			best, bestTR = result.uc, result.tr
 		}
 	}
 	if best == nil {
@@ -141,31 +157,35 @@ const maxBootstrapRound = 16
 // record and verified with it (CertifiedBinding authenticates both certificates against the node's verified history and binds the block
 // to them). The journal then admits it only as the configured bootstrap certificate: a fresh journal refuses anything else. It reports
 // whether one was offered.
-func (f *HeadFollower) bootstrap(ctx context.Context) bool {
-	for _, id := range f.Sources() {
-		for round := uint64(1); round <= maxBootstrapRound; round++ {
-			q, rec, err := FetchLatest(ctx, f.Host, id, archive.RoundRequest{Context: f.Binding.Subject, Round: round}, f.Limits)
-			if err != nil {
-				continue
+func (f *HeadFollower) bootstrap(ctx context.Context, sources []peer.ID) bool {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type bootstrapResult struct {
+		source peer.ID
+		uc     *types.UnicityCertificate
+		tr     *certification.TechnicalRecord
+	}
+	results := make(chan bootstrapResult, len(sources))
+	for _, id := range sources {
+		// Each source searches rounds 1–16 within the full poll budget. Keep
+		// one stream in flight per source so the search fits public read limits.
+		go func() {
+			uc, tr := f.bootstrapFrom(ctx, id)
+			results <- bootstrapResult{id, uc, tr}
+		}()
+	}
+	for remaining := len(sources); remaining > 0; remaining-- {
+		result := <-results
+		original, tr := result.uc, result.tr
+		if original != nil {
+			// Finish cancelling these reads before the next poll can open more streams.
+			cancel()
+			for range remaining - 1 {
+				<-results
 			}
-			original, originalTR, result, _, err := decodeRestorePairs(rec)
-			if err != nil {
-				break
-			}
-			var header gethtypes.Header
-			if rlp.DecodeBytes(rec.Header, &header) != nil || header.Number == nil || header.Number.Uint64() != 1 {
-				break // the source's first record is not the first block: it holds no bootstrap evidence for this node
-			}
-			r := frontier.Record{Height: 1, Epoch: result.GetRootEpoch(), Round: result.GetRootRoundNumber(), StateRoot: [32]byte(header.Root), Subject: q}
-			if err := f.Binding.VerifyCertified(r, rec); err != nil {
+			if f.Offer(original, tr) {
 				if f.Log != nil {
-					f.Log.WarnContext(ctx, "follow source bootstrap record not verified", "source", id.String(), "error", err)
-				}
-				break
-			}
-			if f.Offer(original, originalTR) {
-				if f.Log != nil {
-					f.Log.InfoContext(ctx, "bootstrap certificate offered from a follow source", "source", id.String(), "rootRound", original.GetRootRoundNumber())
+					f.Log.InfoContext(ctx, "bootstrap certificate offered from a follow source", "source", result.source.String(), "rootRound", original.GetRootRoundNumber())
 				}
 				return true
 			}
@@ -176,6 +196,32 @@ func (f *HeadFollower) bootstrap(ctx context.Context) bool {
 		f.Log.WarnContext(ctx, "no follow source served a verified first record: the journal still lacks its bootstrap certificate")
 	}
 	return false
+}
+
+func (f *HeadFollower) bootstrapFrom(ctx context.Context, id peer.ID) (*types.UnicityCertificate, *certification.TechnicalRecord) {
+	for round := uint64(1); round <= maxBootstrapRound && ctx.Err() == nil; round++ {
+		q, rec, err := FetchLatest(ctx, f.Host, id, archive.RoundRequest{Context: f.Binding.Subject, Round: round}, f.Limits)
+		if err != nil {
+			continue
+		}
+		original, originalTR, result, _, err := decodeRestorePairs(rec)
+		if err != nil {
+			break
+		}
+		var header gethtypes.Header
+		if rlp.DecodeBytes(rec.Header, &header) != nil || header.Number == nil || header.Number.Uint64() != 1 {
+			break // the source's first record is not the first block: it holds no bootstrap evidence for this node
+		}
+		r := frontier.Record{Height: 1, Epoch: result.GetRootEpoch(), Round: result.GetRootRoundNumber(), StateRoot: [32]byte(header.Root), Subject: q}
+		if err := f.Binding.VerifyCertified(r, rec); err != nil {
+			if f.Log != nil {
+				f.Log.WarnContext(ctx, "follow source bootstrap record not verified", "source", id.String(), "error", err)
+			}
+			break
+		}
+		return original, originalTR
+	}
+	return nil, nil
 }
 
 // head is one source's newest certified record, verified.

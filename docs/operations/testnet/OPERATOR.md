@@ -84,9 +84,11 @@ interval. The default becomes 10000 together with the pin and image bump that ca
 longer for it, and nothing checks it, so blocks stay valid whatever the interval. The shard conf's T2 is derived from it (10 s gives 20 s:
 `shard-node run` refuses an interval its T2 cannot cover, and `shard-node doctor --target-block-interval` reports the same rule). A larger T2 also means a
 silent leader's round times out after 20 s instead of 5 s, and a transaction waits up to one interval plus a round trip for its block when it reaches
-every validator (the gateway and the faucet relay send to all; the execution clients do not gossip): a transaction sent to one validator's client waits
-for that validator to lead, up to the committee size times the interval (measured 6 to 69 s at four validators), so give tools that take one
-`--eth-rpc` the comma-separated list of every validator. `--block-interval-ms 0` is the unpaced cadence of the CI lanes (one block per certification
+every validator (the gateway and the faucet relay send to all). The genesis execution clients also gossip pending transactions among themselves: each
+trusts the others by `--trusted-peers` ([#1362](https://github.com/ristik/bft-core/issues/1362)), so a transaction sent to one genesis client reaches the
+others' pools within a few seconds. A joiner's execution client has no such peers. A transaction sent only to it waits for that validator to lead, up to
+the committee size times the interval (measured 6 to 69 s at four validators), so give tools that take one `--eth-rpc` the comma-separated list of every
+validator. `--block-interval-ms 0` is the unpaced cadence of the CI lanes (one block per certification
 round trip, about 2 s, T2 5 s).
 
 Two thresholds move with the interval. **Peer fetch:** a shard node that has received no certificate for `--uc-relay-after` (1 s) asks two shard peers

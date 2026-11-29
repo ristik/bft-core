@@ -165,7 +165,10 @@ activation journal (`authority-k/`, `evm-k/`, `shard-active-k.json`;
 `/data/node-slot` names the current one), and a marked slot is never
 reused. The node restarts itself on the new slot, and its fresh shard joins
 staging-only from the verified seed until the boundary. Step 2 resumes from
-`/data/recover.json`; if it is interrupted, run it again. A replaced
+`/data/recover.json`. If it is interrupted or times out, run it again.
+If `status` shows the recovery phase `activated` and the replacement
+authority still holds its key, `recover --yes` resumes the membership
+check. Use `status` to check current membership at any time. A replaced
 `unicity-node` starts even while its authority is lost, so `recover` can
 run. If another election activates before the one that carries the new key,
 `recover` says so: remove `unicity-authority-2` and repeat the steps, which

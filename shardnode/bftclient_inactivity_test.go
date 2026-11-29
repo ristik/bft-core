@@ -136,12 +136,105 @@ func TestSubscriptionWatchdogMeasuresFromTheFirstSuccessfulSend(t *testing.T) {
 	require.Empty(t, net.sent())
 	w.c.watchSubscription(ctx, first.Add(t2))
 	require.Len(t, net.sent(), 1, "a resend, duplicate and stale certificate leave the original deadline in place")
-	w.c.watchSubscription(ctx, first.Add(t2+time.Millisecond))
-	require.Len(t, net.sent(), 1, "ticks coalesce")
+	w.c.watchSubscription(ctx, first.Add(t2))
+	require.Len(t, net.sent(), 1, "rechecking the same due time does not send again")
 
 	w.accept(t, w.uc(t, 4, 60))
-	w.c.watchSubscription(ctx, first.Add(2*t2))
+	w.c.watchSubscription(ctx, time.Now().Add(t2))
 	require.Len(t, net.sent(), 1, "an authenticated repeat in a later root round retires the pending generation")
+}
+
+func TestSubscriptionWatchdogPacesAnOverdueTickFromLookupStart(t *testing.T) {
+	const t2 = 2 * time.Second
+	ctx := context.Background()
+	w := newPendingWorld(t, BFTClientOptions{HandshakeNodes: 1, T2Timeout: t2})
+	net := &lapsedFeedNet{}
+	w.c.net = net
+	require.NoError(t, w.c.Submit(ctx, pendingRequest(w.f)))
+
+	// The Run loop was busy for more than one T2 after this tick was queued.
+	tick := time.Now().Add(-2 * t2)
+	w.c.outstanding.submittedAt = tick.Add(-t2)
+	w.c.lastHandshake.Store(w.c.outstanding.submittedAt.UnixNano())
+	store := &flakyTrustStore{tb: w.f.tb, missing: 1, err: errIncomplete}
+	w.c.trustBaseStore = store
+	beforeLookup := time.Now()
+	w.c.watchSubscription(ctx, tick)
+	require.EqualValues(t, 1, store.calls.Load())
+	require.Empty(t, net.sent(), "the first lookup failed")
+
+	w.c.watchSubscription(ctx, beforeLookup.Add(t2-time.Nanosecond))
+	require.EqualValues(t, 1, store.calls.Load(), "no new lookup within one T2 of the actual start")
+	w.c.watchSubscription(ctx, time.Now().Add(t2))
+	require.EqualValues(t, 2, store.calls.Load())
+	require.Len(t, net.sent(), 1, "the next due lookup can renew the subscription")
+}
+
+func TestSubscriptionWatchdogArmsOnSuccessfulResendAfterFailure(t *testing.T) {
+	const t2 = 2 * time.Second
+	ctx := context.Background()
+	w := newPendingWorld(t, BFTClientOptions{HandshakeNodes: 1, T2Timeout: t2, ResendInterval: 50 * time.Millisecond})
+	net := &flakyNet{fail: 1}
+	w.c.net = net
+	store := &flakyTrustStore{tb: w.f.tb}
+	w.c.trustBaseStore = store
+	lastHandshake := w.c.lastHandshake.Load()
+
+	require.ErrorContains(t, w.c.Submit(ctx, pendingRequest(w.f)), "stream reset")
+	require.Zero(t, w.c.outstanding.submittedAt)
+	w.c.watchSubscription(ctx, time.Now().Add(2*t2))
+	require.EqualValues(t, 1, store.calls.Load(), "only the failed submission looked up a trust base")
+
+	beforeResend := time.Now()
+	w.c.resendStale(ctx, due(w.c))
+	require.Len(t, net.sent(), 1, "the resend delivered the pending request")
+	armed := w.c.outstanding.submittedAt
+	require.False(t, armed.Before(beforeResend))
+
+	w.c.watchSubscription(ctx, armed.Add(t2-time.Nanosecond))
+	require.EqualValues(t, 2, store.calls.Load(), "the watchdog waits one T2 after the successful resend")
+	w.c.watchSubscription(ctx, armed.Add(t2))
+	require.EqualValues(t, 3, store.calls.Load())
+	require.Greater(t, w.c.lastHandshake.Load(), lastHandshake)
+}
+
+func TestSubscriptionWatchdogChecksRoleAndRequestGenerationAtSend(t *testing.T) {
+	const t2 = 2 * time.Second
+	ctx := context.Background()
+	for name, change := range map[string]func(*BFTClient, *tokenRole){
+		"role token": func(_ *BFTClient, role *tokenRole) { role.token.Add(1) },
+		"request generation": func(c *BFTClient, _ *tokenRole) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.noteAdoptedLocked(UCRepeat)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newPendingWorld(t, BFTClientOptions{HandshakeNodes: 1, T2Timeout: t2})
+			net := &lapsedFeedNet{}
+			w.c.net = net
+			role := &tokenRole{}
+			role.active.Store(true)
+			role.token.Store(1)
+			w.c.SetRole(role)
+			// An unbound request isolates the watchdog's own role-token check.
+			require.NoError(t, w.c.Submit(ctx, pendingRequest(w.f)))
+
+			var installed atomic.Uint64
+			installed.Store(w.f.ucMine.GetRootEpoch())
+			var lookedUp bool
+			w.c.trustBaseStore = supersedingStore{
+				epochTrustStore: epochTrustStore{TrustBaseStore: w.c.trustBaseStore, installed: &installed},
+				hook: func() {
+					lookedUp = true
+					change(w.c, role)
+				},
+			}
+			w.c.watchSubscription(ctx, w.c.outstanding.submittedAt.Add(t2))
+			require.True(t, lookedUp)
+			require.Empty(t, net.sent(), "the change during lookup prevents the handshake")
+		})
+	}
 }
 
 func TestSubscriptionWatchdogChecksActivationAtSend(t *testing.T) {
