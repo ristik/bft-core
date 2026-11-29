@@ -101,10 +101,8 @@ class BlockInterval(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)/'tn-fixture';out.mkdir()
             return generate.topology(out,n,{'root':['r%d'%i for i in range(n)],'evm':['e%d'%i for i in range(n)]},self.images,'captcha',**kw)
-    def test_the_default_is_unpaced_until_the_pin_has_the_flag_and_ten_seconds_has_a_t2_that_covers_it(self):
-        # 0 until the pin and image bump that carries --target-block-interval (bft-core#1169), then 10000
-        self.assertEqual(generate.BLOCK_INTERVAL_MS,0)
-        self.assertEqual(generate.TESTNET_BLOCK_INTERVAL_MS,10000)
+    def test_the_default_is_ten_seconds_and_t2_covers_it(self):
+        self.assertEqual(generate.BLOCK_INTERVAL_MS,10000)
         self.assertEqual(generate.t2_for_block_interval(10000),20000)
         self.assertGreaterEqual(generate.t2_for_block_interval(10000),generate.min_t2_ms(10000))
         self.assertEqual(generate.t2_for_block_interval(0),5000,'without an interval the T2 is the one every lane runs')
@@ -1793,9 +1791,12 @@ class PublicRPC(unittest.TestCase):
         self.thread.start()
     def tearDown(self):
         self.server.shutdown();self.thread.join();self.server.server_close();self.server.pool.shutdown()
-    def send(self, data, path='/'):
+    def send(self, data, path='/', *, client=None):
         conn=http.client.HTTPConnection(*self.server.server_address,timeout=3)
-        conn.request('POST',path,data,{'Content-Type':'application/json'})
+        headers = {'Content-Type': 'application/json'}
+        if client is not None:
+            headers['X-Forwarded-For'] = client
+        conn.request('POST',path,data,headers)
         response=conn.getresponse(); status=response.status; result=json.loads(response.read());conn.close()
         return status,result
     def declared(self, length, path='/'):
@@ -1814,8 +1815,8 @@ class PublicRPC(unittest.TestCase):
     def test_public_preserves_id(self):
         status,result=self.rpc('eth_sendRawTransaction')
         self.assertEqual((status,result['id']),(200,17))
-    def call(self, method, params, rid=1):
-        return self.send(json.dumps({'jsonrpc':'2.0','id':rid,'method':method,'params':params}))
+    def call(self, method, params, rid=1, *, client=None):
+        return self.send(json.dumps({'jsonrpc':'2.0','id':rid,'method':method,'params':params}), client=client)
     def test_wallet_evidence_reads_are_public(self):
         # bft-core#1102: the native bridge v2 wallet builds every proof from these, with no bridge-specific service
         block='0x'+'11'*32
@@ -1922,6 +1923,27 @@ class PublicRPC(unittest.TestCase):
             self.assertEqual(self.call('eth_getLogs',[{'address':'0x'+'cd'*20,'blockHash':h}])[0],429)
             self.assertEqual(self.call('unicity_getSealCompanionV1',[h])[0],200,'the light reads keep the general limit')
         self.assertEqual(sum(1 for m,_ in self.relay.calls if m in gateway.HEAVY_METHODS),2)
+    def test_vault_proof_obeys_the_per_client_and_total_heavy_limits_and_response_cap(self):
+        vault = '0x' + 'ab' * 20
+        block = '0x' + 'cd' * 32
+        params = [vault, [f'0x{n:064x}' for n in range(3)], {'blockHash': block, 'requireCanonical': True}]
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'TRUSTED_PROXY_IP': '127.0.0.1'}):
+            self.relay.chain_id, self.relay.genesis_hash = 31337, block
+            self.server.proof_vault_file = Path(tmp) / gateway.VAULT_PROOF_CONFIG
+            self.server.proof_vault_file.write_text(json.dumps({'chainId': 31337, 'genesisHash': block, 'vaults': [vault]}))
+            with patch('gateway.time.monotonic', return_value=1000.0):
+                self.server.heavy_limit = gateway.Limiter(0, 2, 0, 3)
+                first, second, third = '192.0.2.1', '192.0.2.2', '192.0.2.3'
+                self.assertEqual([self.call('eth_getProof', params, client=first)[0] for _ in range(3)], [200, 200, 429])
+                self.assertEqual(self.call('eth_getProof', params, client=second)[0], 200)
+                self.assertEqual(self.call('eth_getProof', params, client=third)[0], 429)
+                self.assertEqual(self.relay.calls, [('eth_getProof', params)] * 3)
+                self.assertEqual(self.call('eth_getBlockByHash', [block, False], client=third)[0], 200)
+            self.server.heavy_limit = gateway.Limiter(*gateway.HEAVY_LIMIT)
+            self.relay.too_large = True
+            self.assertEqual(self.call('eth_getProof', params, client=first)[0], 413)
+            self.assertEqual(self.relay.max_bytes[-1], gateway.MAX_RESULT_BYTES)
+
     def test_an_answer_above_the_size_cap_is_refused_with_413(self):
         self.server.rpc_limit=self.server.heavy_limit=gateway.Limiter(1000,1000,1000)
         h='0x'+'ab'*32
@@ -2682,6 +2704,23 @@ class NB2DriverKeys(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
+
+    def test_nb2_deployment_pins_the_verified_vault_for_the_gateway_and_guards(self):
+        m = self.deploy_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            gen = Path(tmp)
+            network = gen / 'network'
+            network.mkdir()
+            path = network / gateway.VAULT_PROOF_CONFIG
+            genesis = '0x' + 'ab' * 32
+            vault = '0x' + 'cD' * 20
+            release = {'package': {'chainId': 31337, 'genesisHash': genesis},
+                       'deployment': {'contracts': {'vault': {'address': vault}}}}
+            m.pin_proof_vault(gen, release)
+            self.assertEqual(gateway.read_proof_vaults(path, 31337, genesis), {vault.lower()})
+            self.assertEqual(gateway.read_proof_vaults(path, 31338, genesis), set())
+            self.assertEqual(list(network.iterdir()), [path], 'deployment publishes only the final config file')
+            self.assertEqual(path.stat().st_mode & 0o777, 0o644, 'unprivileged listeners can read the public pins')
 
     def test_nb2_deployment_binds_the_imported_tip_profile(self):
         m = self.deploy_module()

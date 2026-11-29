@@ -5,7 +5,9 @@ themselves, and the joiner is parked (design 3.7.4 on the PoS stack): the next e
 On the public candidate a joiner registered and bonded, was elected into a 5-member output and never started a node that could send its
 handoff possession proof. The output stayed Published past its expiry, because no VR-mode root built RejectResult v2, and the root epochs froze.
 
-This stage replays that on a Compose VR/P85 generation (run it after vr-pos-publish):
+Run this stage on its own with --stages vr-reject and --ubft on a running Compose VR/P85 generation with no joiner from another stage.
+It can follow a separate vr-pos-publish run. Allow several hours: the output expires 16,384 SealRegistry progress units after reservation,
+about 2.3 hours at two units per second, and the stage also waits for the subsequent election. An interrupted vr-reject can resume its own joiner.
 
 1. a fifth entity (joiner.py) with its own signing authority only: its pod, execution client and authority run, its root and shard node never
    start; a fresh owner wallet funded by the funder;
