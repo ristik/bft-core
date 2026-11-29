@@ -21,7 +21,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent))
 from deploy_bridge import image, record_image, tools   # noqa: E402  (the bridge tools image by its recorded ID, #1092)
-import release_nb2   # noqa: E402
+import release_nb2
+import bridge_receipts   # noqa: E402  (deploy/testnet: the bridge-receipt rule's genesis pieces, bft-core#1355)   # noqa: E402
 
 ETH = 'http://ureth1:8545'
 CONTRACTS = '/opt/bridge/contracts'
@@ -95,13 +96,17 @@ def moving_estimate_head(reason):
             and reason[len(prefix):].removeprefix('server returned an error response: ') == BOUND_PARENT_REFUSAL)
 
 
-def create(gen, initcode, label, *, transport=None, keys='funder-secrets'):
-    """One creation from the funder keystore (or the generation's bridge deployer, `keys`); its receipt."""
+def create(gen, initcode, label, *, transport=None, keys='funder-secrets', nonce=None, preflight=None):
+    """One creation from the funder keystore (or the generation's bridge deployer, `keys`); its receipt. With `nonce` every signing attempt
+    is bound to that nonce, and `preflight` runs again before each attempt, retries included."""
     run = tools if transport is None else transport
+    bound = ['--nonce', str(nonce)] if nonce is not None else []
     for attempt in range(1, ESTIMATE_ATTEMPTS + 1):
+        if preflight is not None:
+            preflight()
         try:
             out = run(gen, 'cast', 'send', '--rpc-url', ETH, '--keystore', f'/gen/{keys}/keystore.json',
-                        '--password-file', f'/gen/{keys}/password', '--json', '--create', initcode, capture=True)
+                        '--password-file', f'/gen/{keys}/password', *bound, '--json', '--create', initcode, capture=True)
             break
         except subprocess.CalledProcessError as error:
             reasons = cast_failure_reasons(error)
@@ -118,6 +123,46 @@ def create(gen, initcode, label, *, transport=None, keys='funder-secrets'):
         raise SystemExit(f'the {label} creation failed: {out[:400]}')
     print(f'{label}: {receipt["contractAddress"]} in block {int(receipt["blockNumber"], 16)} (tx {receipt["transactionHash"]})')
     return receipt
+
+
+def authenticated_bridge(gen, manifest):
+    """The manifest's bridge-receipt section (bft-core#1355), held to the authenticated genesis before anything is signed: its presence must
+    agree with the coupled EVM PDR the roots certify (network/full-shard-conf.json), its canonical digest, recomputed from its roles and
+    addresses, must be the PDR's and the execution genesis table's (read at block 0), and its native addresses must be the planned ones.
+    None for a generation without the rule."""
+    section = manifest.get('bridge_receipts')
+    params = json.loads((gen / 'network/full-shard-conf.json').read_text()).get('partitionParams', {})
+    keys = (bridge_receipts.PARAM_RELEASE, bridge_receipts.PARAM_NOT_BEFORE, bridge_receipts.PARAM_DIGEST)
+    pinned = [k for k in keys if k in params]
+    if pinned and len(pinned) != len(keys):
+        raise SystemExit('the EVM PDR carries a partial bridge-receipt tuple')
+    if bool(pinned) != bool(section):
+        raise SystemExit('the manifest\'s bridge-receipt section does not agree with the authenticated genesis PDR: '
+                         + ('the PDR pins the rule but the manifest has no section' if pinned else 'the manifest has a section the PDR does not pin'))
+    if not section:
+        return None
+    entries = [(e['address'], e['role']) for e in section['emitters']]
+    digest = bridge_receipts.digest(entries)
+    if digest != params[bridge_receipts.PARAM_DIGEST].lower() or digest != section['pins']['digest'].lower():
+        raise SystemExit('the manifest\'s emitter table does not hash to the digest the genesis PDR pins')
+    if section['pins']['release'].lower() != params[bridge_receipts.PARAM_RELEASE].lower() or \
+            str(section['pins']['notBeforeUcTime']) != params[bridge_receipts.PARAM_NOT_BEFORE]:
+        raise SystemExit('the manifest\'s bridge-receipt tuple is not the genesis PDR\'s')
+    native = section['native']
+    if bridge_receipts.native_plan(native['deployer']) != {'deployer': native['deployer'].lower(), 'nonces': native['nonces'],
+                                                          'addresses': native['addresses']}:
+        raise SystemExit('the manifest\'s native plan is not the deployer\'s CREATE addresses')
+    roles = {r: a.lower() for a, r in entries}
+    if roles.get('native-vault') != native['addresses']['NativeBridgeVault11'].lower() or \
+            roles.get('native-recovery') != native['addresses']['NativeBridgeRecovery11'].lower():
+        raise SystemExit('the protected table does not hold the planned native vault and recovery')
+    # the table the execution genesis allocated, word for word
+    word = lambda i: rpc(gen, ETH, 'eth_getStorageAt', bridge_receipts.TABLE, hex(i), '0x0')
+    count = int(word(0), 16)
+    if count != len(entries) or bridge_receipts.table_account(entries)['storage'] != {
+            '0x' + i.to_bytes(32, 'big').hex(): '0x' + int(word(i), 16).to_bytes(32, 'big').hex() for i in range(count + 1)}:
+        raise SystemExit('the execution genesis emitter table is not the manifest\'s')
+    return section
 
 
 def write_json(path, doc):
@@ -165,15 +210,15 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax):
     fields = [descriptor_hashes[name] for name in DESCRIPTORS]
     profile = descriptor_hashes['semantic-profile']
     nodes = {'registry': {'address': REGISTRY, 'runtimeCodeHash': registry_hash}}
-    bridge = manifest.get('bridge_receipts')
-    if bridge:
+    receipts_rule = authenticated_bridge(gen, manifest)
+    if receipts_rule:
         # bft-core#1355: the genesis emitter table pins the recovery and the vault at the bridge deployer's planned nonces
-        deployer, keys = bridge['native']['deployer'], bridge['keys']
+        deployer, keys = receipts_rule['native']['deployer'], receipts_rule['keys']
     elif 'funder_address' not in manifest:
         raise SystemExit('the generation has no funder account (generate.py funder-secrets/): the faucet key is the faucet signer\'s alone')
     else:
         deployer, keys = manifest['funder_address'], 'funder-secrets'
-    if bridge:
+    if receipts_rule:
         nonce = int(rpc(gen, ETH, 'eth_getTransactionCount', deployer, 'pending'), 16)
         if nonce != 0:
             raise SystemExit(f'the bridge deployer {deployer} has nonce {nonce}, not the plan\'s 0: the genesis emitter table cannot match')
@@ -182,17 +227,18 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax):
 
     def deploy(role, name, signature=None, *args):
         encoded = cast(gen, 'abi-encode', signature, *args)[2:] if signature else ''
-        if bridge:
-            # nonce drift aborts before signing: a creation at another nonce lands at another address than the table pins
-            planned = bridge['native']['nonces'][name]
+        planned = receipts_rule['native']['nonces'][name] if receipts_rule else None
+
+        def preflight():
+            # nonce drift aborts before every signing attempt: a creation at another nonce lands at another address than the table pins
             for tag in ('latest', 'pending'):
                 have = int(rpc(gen, ETH, 'eth_getTransactionCount', deployer, tag), 16)
                 if have != planned:
                     raise SystemExit(f'{name}: the bridge deployer\'s {tag} nonce is {have}, the plan\'s {planned}: aborting on nonce drift')
-        receipt = create(gen, code[name] + encoded, name, keys=keys)
+        receipt = create(gen, code[name] + encoded, name, keys=keys, nonce=planned, preflight=preflight if receipts_rule else None)
         address = receipt['contractAddress'].lower()
-        if bridge and address != bridge['native']['addresses'][name].lower():
-            raise SystemExit(f'{name} deployed at {address}, the plan predicts {bridge["native"]["addresses"][name]}')
+        if receipts_rule and address != receipts_rule['native']['addresses'][name].lower():
+            raise SystemExit(f'{name} deployed at {address}, the plan predicts {receipts_rule["native"]["addresses"][name]}')
         block_hash = receipt['blockHash']
         nodes[role] = {'contract': name, 'address': address, 'block': int(receipt['blockNumber'], 16),
                        'blockHash': block_hash, 'transaction': receipt['transactionHash'],
@@ -239,8 +285,8 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax):
         gamma, ordinary, salt, '(' + ','.join(fields) + ')', pins)
     vault, _ = deploy('vault', 'NativeBridgeVault11', 'f(bytes,address,bytes32,bytes32)', gamma, recovery, recovery_hash, profile)
     same('vault predicted from the deployer nonce', vault, predicted)
-    if bridge:
-        pinned = {e['role']: e['address'].lower() for e in bridge['emitters']}
+    if receipts_rule:
+        pinned = {e['role']: e['address'].lower() for e in receipts_rule['emitters']}
         same('vault pinned by the genesis emitter table', vault, pinned['native-vault'])
         same('recovery pinned by the genesis emitter table', recovery, pinned['native-recovery'])
 
@@ -302,7 +348,14 @@ def run_deployment(gen, evidence_bin, qmax, output):
     manifest = json.loads((gen / 'manifest.json').read_text())
     if not manifest.get('utb'):
         raise SystemExit('NB2 v1.1 requires a UTB generation')
-    if manifest['artifacts']['sources']['ureth'] != RELEASE_URETH:
+    global RELEASE_URETH, RELEASE_URETH_LOCK
+    source = manifest['artifacts']['sources']['ureth']
+    if manifest.get('bridge_receipts'):
+        # a generation with the bridge-receipt rule runs a ureth release that carries it; its descriptors name that release
+        if source not in bridge_receipts.RULE_URETH_RELEASES:
+            raise SystemExit('generation ureth is not a reviewed release with the bridge-receipt rule')
+        RELEASE_URETH, RELEASE_URETH_LOCK = source, bridge_receipts.RULE_URETH_RELEASES[source]
+    elif source != RELEASE_URETH:
         raise SystemExit('generation ureth is outside the reviewed NB2 native descriptors')
     profile = json.loads((gen / 'network/b1-profile.json').read_bytes())
     if type(profile.get('executionRevision')) is not int or profile['executionRevision'] != 2:

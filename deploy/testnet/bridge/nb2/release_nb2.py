@@ -79,6 +79,9 @@ def driver(gen, *args, env_file=None):
 # a merge, anything new) is refused: the manifest judges the generated form only and never resolves Compose's inheritance or merging.
 URETH_KEYS = frozenset({'cap_drop', 'cpus', 'entrypoint', 'image', 'logging', 'mem_limit', 'networks', 'pids_limit', 'read_only', 'restart', 'security_opt',
                         'stop_grace_period', 'tmpfs', 'volumes'})
+# The VR-PoS form: the execution client joins its pod's network namespace (generate.py service(pod=...): network_mode service:podN, no networks).
+URETH_POD_KEYS = (URETH_KEYS - {'networks'}) | {'network_mode'}
+POD_MODE = re.compile(r'^service:pod\d+$')
 URETH_SERVICE = re.compile(r'^ureth\d+$')
 
 
@@ -104,7 +107,9 @@ def effective_argv(name, service):
     """The arguments SERVICE runs with, in the only form generate.py writes: exactly its keys (URETH_KEYS), `entrypoint` a list of plain strings, behind
     the node key preflight (key_preflight: exactly ureth_key's text, stripped) or bare. Anything else is refused, so Compose is never emulated: no extends
     or command, no string entrypoint, no other argument holding `$`, a backslash or a quote (a `$$` too: Compose would render it `$`)."""
-    if not isinstance(service, dict) or set(service) != URETH_KEYS:
+    pod = isinstance(service, dict) and set(service) == URETH_POD_KEYS and isinstance(service.get('network_mode'), str) \
+        and POD_MODE.fullmatch(service['network_mode'])
+    if not isinstance(service, dict) or (set(service) != URETH_KEYS and not pod):
         extra = sorted(set(service) - URETH_KEYS) if isinstance(service, dict) else []
         missing = sorted(URETH_KEYS - set(service)) if isinstance(service, dict) else []
         raise SystemExit(f'{name} is not the generated service form (extra keys {extra}, missing {missing}): refused')

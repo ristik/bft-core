@@ -115,6 +115,16 @@ func (x *ConsensusManager) upgradeFence(epoch uint64) error {
 		return nil
 	}
 	x.noteSchedule(sched, cur)
+	// an in-process switch into epoch installs the committed schedule: it must still start with the generation's latched bridge entry
+	if pins, err := x.bridgePins(); err != nil {
+		return err
+	} else if pins != nil {
+		if err := pins.CheckSchedule(sched); err != nil {
+			x.log.Error("refusing to run an epoch whose schedule lacks the generation's bridge-receipt activation", "event", "upgrade.refused", "epoch", epoch,
+				logger.Error(err))
+			return err
+		}
+	}
 	if err := vrrules.Fence(sched, x.supportedRules(), epoch); err != nil {
 		x.log.Error("refusing to run past an activation this binary lacks", "event", "upgrade.refused", "epoch", epoch, logger.Error(err))
 		return err
@@ -124,6 +134,13 @@ func (x *ConsensusManager) upgradeFence(epoch uint64) error {
 
 // checkBridgeReceiptBinding refuses to run a root whose generation pins the bridge-receipt rule unless this binary supports it and the
 // committed schedule starts with exactly the pinned latched genesis entry (bridgereceipts.Pins.CheckSchedule).
+func (x *ConsensusManager) bridgePins() (*bridgereceipts.Pins, error) {
+	if x.orchestration == nil {
+		return nil, nil
+	}
+	return storage.GenesisBridgeReceipts(x.orchestration)
+}
+
 func (x *ConsensusManager) checkBridgeReceiptBinding() error {
 	if x.orchestration == nil {
 		return nil
@@ -175,13 +192,43 @@ func FenceCheckpoint(rules vrrules.Set, head *abdrc.CommittedBlock, target uint6
 	return vrrules.Fence(sched, rules, target)
 }
 
-// FenceEpoch is q3active.RootFencer: the fence of a verified checkpoint before epoch target's first durable install step.
+// FenceEpoch is q3active.RootFencer: the fence of a verified checkpoint before epoch target's first durable install step. Beyond the unknown-rule
+// fence, a generation that pins the bridge-receipt rule (ristik/bft-core#1355) installs only a checkpoint whose schedule carries the pinned
+// latched genesis entry: an empty schedule or a differing tuple for the known rule is refused, though the checkpoint authenticates.
 func (x *ConsensusManager) FenceEpoch(target uint64, head *abdrc.CommittedBlock) error {
 	if err := FenceCheckpoint(x.supportedRules(), head, target); err != nil {
 		x.log.Error("refusing to install an epoch past an activation this binary lacks", "event", "upgrade.refused", "epoch", target, logger.Error(err))
 		return fmt.Errorf("epoch %d: %w", target, err)
 	}
+	if err := x.checkCheckpointBridgeBinding(head); err != nil {
+		x.log.Error("refusing to install a checkpoint without the generation's bridge-receipt activation", "event", "upgrade.refused", "epoch", target,
+			logger.Error(err))
+		return fmt.Errorf("epoch %d: %w", target, err)
+	}
 	return nil
+}
+
+func (x *ConsensusManager) checkCheckpointBridgeBinding(head *abdrc.CommittedBlock) error {
+	if x.orchestration == nil {
+		return nil
+	}
+	pins, err := storage.GenesisBridgeReceipts(x.orchestration)
+	if err != nil || pins == nil {
+		return err
+	}
+	return CheckpointBridgeBinding(*pins, head)
+}
+
+// CheckpointBridgeBinding requires a verified checkpoint's VR schedule to start with the pinned genesis entry.
+func CheckpointBridgeBinding(pins bridgereceipts.Pins, head *abdrc.CommittedBlock) error {
+	if head == nil || head.Control == nil {
+		return fmt.Errorf("%w: the checkpoint carries no VR state", bridgereceipts.ErrProfile)
+	}
+	sched, err := ScheduleOfCheckpoint(head.Control.VR)
+	if err != nil {
+		return err
+	}
+	return pins.CheckSchedule(sched)
 }
 
 // registerUpgradeMetric exposes unicity_upgrade_required{rule, epoch}: 1 for every effective schedule entry this binary lacks.

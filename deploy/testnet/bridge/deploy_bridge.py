@@ -78,6 +78,9 @@ def tools(gen, *args, capture=False):
     # read-only. HOME and every scratch copy live on the tmpfs: GENERATION/bridge is backed up with the generation, and backup.py restores plain files
     # and directories only
     keys = ['-v', f'{gen / "funder-secrets"}:/gen/funder-secrets:ro'] if (gen / 'funder-secrets').is_dir() else []
+    # bft-core#1355: the dedicated bridge deployer whose planned nonces the genesis emitter table pins, read-only like the funder's
+    if (gen / 'bridge-deployer-secrets').is_dir():
+        keys += ['-v', f'{gen / "bridge-deployer-secrets"}:/gen/bridge-deployer-secrets:ro']
     cmd = ['docker', 'run', '--rm', '--read-only', '--network', validators_network(gen), '--user', f'{os.getuid()}:{os.getgid()}', '-e', 'HOME=/tmp/home',
            '-v', f'{gen / "network"}:/gen/network:ro', *keys, '-v', f'{gen / "bridge"}:/work',
            '--tmpfs', '/tmp', '-w', '/work', image(gen), *args]

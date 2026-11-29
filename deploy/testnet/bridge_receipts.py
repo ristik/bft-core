@@ -30,6 +30,11 @@ SINGLETON_ROLES = {'native-vault', 'native-recovery', 'erc20-factory'}
 # deploy_nb2.deploy_graph's creation order from a fresh deployer
 NATIVE_NONCES = {'FlatReceipts': 0, 'FlatLineage': 1, 'NativeBridgeVerifier11': 2, 'NativeBridgeRecovery11': 3, 'NativeBridgeVault11': 4}
 PARAM_RELEASE, PARAM_NOT_BEFORE, PARAM_DIGEST = 'bridge_receipt_release', 'bridge_receipt_not_before', 'bridge_emitter_digest'
+# The reviewed ureth releases that carry the rule, with the SHA-256 of their Cargo.lock (the NB2 execution descriptor binds it). A package whose
+# ureth pin is not listed cannot generate a rule-bearing generation, and deploy_nb2.py refuses one.
+RULE_URETH_RELEASES = {
+    '02a0372fbbef96ae768cdb64b3dd5038efe7334d': '82f4137eed48df53665c42d314b06cb45a1d7a50861853b9e2b0f59e71b3f243',
+}
 
 VR = '0xff00000000000000000000000000000000000003'
 VR_NAMESPACE = 0x2015195c564edf8b5942ad7bb1fe48e96d190815eb762db2ddff1d85ce73f900

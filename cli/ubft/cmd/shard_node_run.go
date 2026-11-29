@@ -40,6 +40,7 @@ import (
 	"github.com/unicitynetwork/bft-core/archivewiring"
 	"github.com/unicitynetwork/bft-core/b1paired"
 	"github.com/unicitynetwork/bft-core/b1state"
+	"github.com/unicitynetwork/bft-core/bridgereceipts"
 	"github.com/unicitynetwork/bft-core/certifiedstore"
 	"github.com/unicitynetwork/bft-core/configuredadmission"
 	"github.com/unicitynetwork/bft-core/configuredprogress"
@@ -2437,6 +2438,15 @@ func buildExecutor(ctx context.Context, flags *shardNodeRunFlags, shardConf *typ
 		if _, err := adapter.CheckExecutionProfile(ctx, wantChainID); err != nil {
 			return nil, fmt.Errorf("engine-api executor failed its startup execution-profile check "+
 				"(the execution client's chain spec is not the pinned %s profile): %w", engineapi.PinnedProfileName, err)
+		}
+		// the bridge-receipt rule (ristik/bft-core#1355): the execution client attests the profile it verified at its genesis, and it must be
+		// the one this generation's coupled EVM PDR pins (or none for a generation without the rule)
+		bridge, err := bridgereceipts.FromParams(shardConf.PartitionParams)
+		if err != nil {
+			return nil, fmt.Errorf("engine-api executor refuses the shard configuration's bridge-receipt tuple: %w", err)
+		}
+		if err := adapter.CheckBridgeReceiptAttestation(ctx, bridge); err != nil {
+			return nil, fmt.Errorf("engine-api executor failed its bridge-receipt profile check: %w", err)
 		}
 		if verifier != nil && verifier.GenesisOrigin.Valid() {
 			budget := engineapi.DefaultParentWitnessBudget()

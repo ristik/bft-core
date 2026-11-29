@@ -54,3 +54,106 @@ class BridgeReceiptsTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+import json as _json
+import subprocess as _subprocess
+import sys as _sys
+import tempfile as _tempfile
+from pathlib import Path as _Path
+
+_sys.path.insert(0, str(_Path(__file__).resolve().parent / 'bridge' / 'nb2'))
+_sys.path.insert(0, str(_Path(__file__).resolve().parent / 'bridge'))
+import deploy_nb2  # noqa: E402
+
+
+class DeploymentBindingTest(unittest.TestCase):
+    """deploy_nb2 holds the manifest's bridge-receipt section to the authenticated genesis and binds every signing attempt to its nonce."""
+
+    def generation(self, params, section):
+        d = _Path(_tempfile.mkdtemp())
+        (d / 'network').mkdir()
+        (d / 'network/full-shard-conf.json').write_text(_json.dumps({'partitionParams': params}))
+        return d, {'bridge_receipts': section} if section else {}
+
+    def plan(self):
+        native = br.native_plan('0x' + '11' * 20)
+        emitters = br.emitters(native)
+        pins = {'release': '0x' + '55' * 32, 'notBeforeUcTime': 0, 'digest': br.digest(emitters)}
+        section = {'pins': pins, 'native': native, 'keys': 'bridge-deployer-secrets',
+                   'emitters': [{'address': a, 'role': r} for a, r in emitters]}
+        params = dict(p.split('=', 1) for p in br.partition_params(pins))
+        return section, params, emitters
+
+    def with_table(self, emitters):
+        storage = br.table_account(emitters)['storage']
+        def rpc(_gen, _target, method, address, slot, at):
+            assert method == 'eth_getStorageAt' and address == br.TABLE and at == '0x0'
+            return storage.get('0x' + int(slot, 16).to_bytes(32, 'big').hex(), '0x0')
+        return rpc
+
+    def test_the_section_must_agree_with_the_genesis(self):
+        section, params, emitters = self.plan()
+        orig = deploy_nb2.rpc
+        deploy_nb2.rpc = self.with_table(emitters)
+        try:
+            gen, manifest = self.generation(params, section)
+            self.assertEqual(deploy_nb2.authenticated_bridge(gen, manifest), section)
+            # the PDR pins the rule but the manifest lost its section: the funder must not be selected
+            gen, _ = self.generation(params, section)
+            with self.assertRaises(SystemExit):
+                deploy_nb2.authenticated_bridge(gen, {})
+            # a section the PDR does not pin
+            gen, manifest = self.generation({}, section)
+            with self.assertRaises(SystemExit):
+                deploy_nb2.authenticated_bridge(gen, manifest)
+            # a swapped vault in the manifest does not hash to the pinned digest
+            forged = _json.loads(_json.dumps(section))
+            forged['emitters'][0]['address'] = '0x' + '99' * 20
+            gen, manifest = self.generation(params, forged)
+            with self.assertRaises(SystemExit):
+                deploy_nb2.authenticated_bridge(gen, manifest)
+            # a genesis table that is not the manifest's
+            other = br.table([('0x' + '98' * 20, 'native-vault'), ('0x' + '97' * 20, 'native-recovery')])
+            deploy_nb2.rpc = self.with_table(other)
+            gen, manifest = self.generation(params, section)
+            with self.assertRaises(SystemExit):
+                deploy_nb2.authenticated_bridge(gen, manifest)
+            deploy_nb2.rpc = orig
+            self.assertIsNone(deploy_nb2.authenticated_bridge(*self.generation({}, None)))
+        finally:
+            deploy_nb2.rpc = orig
+
+    def test_every_signing_attempt_is_bound_to_the_planned_nonce(self):
+        calls, checks = [], []
+        def transport(_gen, *args, capture=False):
+            calls.append(args)
+            if len(calls) == 1:
+                raise _subprocess.CalledProcessError(1, args, output='', stderr='Error: Failed to estimate gas: ' + deploy_nb2.BOUND_PARENT_REFUSAL)
+            return _json.dumps({'status': '0x1', 'contractAddress': '0x' + '22' * 20, 'blockNumber': '0x5', 'transactionHash': '0x' + '33' * 32})
+        orig = deploy_nb2.time.sleep
+        deploy_nb2.time.sleep = lambda _s: None
+        try:
+            deploy_nb2.create(None, '0x00', 'X', transport=transport, keys='bridge-deployer-secrets', nonce=3, preflight=lambda: checks.append(1))
+        finally:
+            deploy_nb2.time.sleep = orig
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(checks), 2, 'the preflight runs again before the retry')
+        for args in calls:
+            self.assertEqual(args[args.index('--nonce') + 1], '3')
+            self.assertIn('/gen/bridge-deployer-secrets/keystore.json', args)
+
+
+class ReleaseAdmissionTest(unittest.TestCase):
+    def test_the_pod_service_form_is_admitted(self):
+        import release_nb2
+        head = release_nb2.key_preflight()
+        base = {k: None for k in release_nb2.URETH_KEYS}
+        base['entrypoint'] = [*head, 'unicity-reth', 'node']
+        self.assertEqual(release_nb2.effective_argv('ureth1', base), ['unicity-reth', 'node'])
+        pod = {k: v for k, v in base.items() if k != 'networks'}
+        pod['network_mode'] = 'service:pod1'
+        self.assertEqual(release_nb2.effective_argv('ureth1', pod), ['unicity-reth', 'node'])
+        pod['network_mode'] = 'host'
+        with self.assertRaises(SystemExit):
+            release_nb2.effective_argv('ureth1', pod)
