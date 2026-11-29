@@ -291,6 +291,51 @@ func TestFinalizedRegistryMustBeExact(t *testing.T) {
 	}
 }
 
+func TestGenesisRejectsStorageWithoutCode(t *testing.T) {
+	a := pinnedArtifact(t)
+	pins := vectorPins(a)
+	prepared := prepareFunded(t)
+	full, err := prepared.FullConfig()
+	require.NoError(t, err)
+
+	withStorage := func(t *testing.T, raw []byte, code, value string) []byte {
+		t.Helper()
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal(raw, &doc))
+		acct := doc["alloc"].(map[string]any)[funded1].(map[string]any)
+		storage := map[string]string{}
+		if value != "" {
+			storage["0x01"] = value
+		}
+		acct["storage"] = storage
+		if code != "" {
+			acct["code"] = code
+		}
+		out, err := json.Marshal(doc)
+		require.NoError(t, err)
+		return out
+	}
+	for _, tc := range []struct{ name, code, value string }{
+		{"omitted code", "", "0x02"},
+		{"empty code", "0x", "0x02"},
+		{"explicit zero slot", "", "0x00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := PrepareGenesisJSON(vectorConfig(), pins, a, withStorage(t, operatorGenesis(t), tc.code, tc.value), GenesisJSONLimits{})
+			require.ErrorIs(t, err, ErrGenesisJSON)
+			require.ErrorContains(t, err, "account "+funded1+" allocates storage without code")
+			_, err = ValidateFinalizedGenesisJSON(full, pins, a, withStorage(t, prepared.GenesisJSON(), tc.code, tc.value), nil, GenesisJSONLimits{})
+			require.ErrorIs(t, err, ErrGenesisJSON)
+			require.ErrorContains(t, err, "account "+funded1+" allocates storage without code")
+		})
+	}
+	_, err = PrepareGenesisJSON(vectorConfig(), pins, a, withStorage(t, operatorGenesis(t), "0x00", "0x02"), GenesisJSONLimits{})
+	require.NoError(t, err, "STOP is deployed code")
+	origin, err := ValidateFinalizedGenesisJSON(full, pins, a, withStorage(t, prepared.GenesisJSON(), "", ""), nil, GenesisJSONLimits{})
+	require.NoError(t, err, "an empty storage map allocates no slots")
+	require.Equal(t, prepared.Origin().BlockHash(), origin.BlockHash())
+}
+
 func TestGenesisJSONLimits(t *testing.T) {
 	a := pinnedArtifact(t)
 	raw := operatorGenesis(t)
