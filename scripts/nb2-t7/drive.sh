@@ -32,7 +32,16 @@ umask 077
 # The paired lane funds this well-known development account in its disposable genesis.
 printf '%s\n' 'test test test test test test test test test test test junk' >"$scratch/mnemonic"
 openssl rand -hex 24 >"$scratch/password"
-CAST_UNSAFE_PASSWORD=$(<"$scratch/password") cast wallet import sender --keystore-dir "$scratch" --mnemonic "$scratch/mnemonic" >/dev/null
+if [[ "${BRIDGE_RULE:-0}" = 1 ]]; then
+  # bft-core#1355: the graph is created by the dedicated deployer whose planned nonces the genesis emitter table pins
+  printf '%s\n' "$BRIDGE_DEPLOYER_KEY" >"$scratch/deployer-key"
+  CAST_UNSAFE_PASSWORD=$(<"$scratch/password") cast wallet import sender --keystore-dir "$scratch" --private-key "$(<"$scratch/deployer-key")" >/dev/null
+  export NB2_DEPLOYER NB2_PINNED_EMITTERS
+  NB2_DEPLOYER=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["deployer"])' "${BRIDGE_DIR:-test-nodes/bridge-receipts}/plan.json")
+  NB2_PINNED_EMITTERS=$(python3 -c 'import json,sys;p=json.load(open(sys.argv[1]));print(json.dumps(p["native"]))' "${BRIDGE_DIR:-test-nodes/bridge-receipts}/plan.json")
+else
+  CAST_UNSAFE_PASSWORD=$(<"$scratch/password") cast wallet import sender --keystore-dir "$scratch" --mnemonic "$scratch/mnemonic" >/dev/null
+fi
 printf '%s\n' '{"type":"module"}' >"$scratch/package.json"
 cp "$here/driver.ts" "$here/receipt.ts" "$scratch/"
 sed -n 's/^const testKeyHex = "\([0-9a-f]*\)"$/\1/p' scripts/evmtx/main.go >"$scratch/send-key"

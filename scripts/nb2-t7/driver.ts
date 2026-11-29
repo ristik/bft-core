@@ -28,6 +28,11 @@ const resumeStage = process.env.NB2_RESUME_STAGE;
 const offline = process.env.NB2_QUALIFY_OFFLINE === '1';
 const registry = '0xff00000000000000000000000000000000000002';
 const funded = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266';
+// The account that creates the graph (create.py's keystore). On a generation with the bridge-receipt rule (bft-core#1355) it is the
+// dedicated deployer whose planned nonces 3 and 4 the genesis emitter table pins as the recovery and the vault.
+const deployer = (process.env.NB2_DEPLOYER ?? funded).toLowerCase();
+const pinnedEmitters = process.env.NB2_PINNED_EMITTERS ? JSON.parse(process.env.NB2_PINNED_EMITTERS) as { vault: string; recovery: string } : undefined;
+const receiptLimit = process.env.NB2_RECEIPT_LIMIT === '1';
 const hex = (raw: Uint8Array) => '0x' + toHex(raw);
 const bytes = (value: string) => fromHex(value.trim().replace(/^0x/, ''))!;
 const text = (name: string) => readFileSync(join(out, name), 'utf8').trim();
@@ -145,7 +150,8 @@ async function deployGraph() {
   const ordinaryHash = await codeHash(ordinary);
   // One sender, with the recovery construction at nonce n and the vault at n+1.
   const vault = command('cast', ['compute-address', '--nonce',
-    String(1n + await reader.nonce(bytes(funded), 'latest')), funded]).split(/\s+/).at(-1)!.toLowerCase();
+    String(1n + await reader.nonce(bytes(deployer), 'latest')), deployer]).split(/\s+/).at(-1)!.toLowerCase();
+  if (pinnedEmitters) assert.equal(vault, pinnedEmitters.vault.toLowerCase(), 'the vault is the genesis table\'s');
   const rootGenesis = bytes(text('trust.pin'));
   const c: Config = {
     network: 3, rootGenesis, executionGenesis, chainId, evmPartition: 8, evmShard: Uint8Array.of(0x80),
@@ -166,6 +172,7 @@ async function deployGraph() {
     abi('f(bytes,address,bytes32,(bytes32,bytes32,bytes32,bytes32,bytes32,bytes32),bytes32)',
       hex(gamma), ordinary, hex(salt), '(' + descriptors.map(hex).join(',') + ')', hex(pins)));
   const recoveryHash = await codeHash(recovery);
+  if (pinnedEmitters) assert.equal(recovery, pinnedEmitters.recovery.toLowerCase(), 'the recovery is the genesis table\'s');
   assert.equal(await deploy('NativeBridgeVault11', abi('f(bytes,address,bytes32,bytes32)',
     hex(gamma), recovery, hex(recoveryHash), hex(profile))), vault);
   const vaultHash = await codeHash(vault);
@@ -743,8 +750,68 @@ async function runQualificationCustody() {
       return gap;
     }));
 
+  // bft-core#1355: the payout that seals segment 0 is first offered in an oversized wrapped form, which the bridge-receipt rule excludes,
+  // then settled directly by an independent payer. One claim per batch, so the check sees exactly that payout.
+  const wrapper = receiptLimit ? await deployWrapper() : undefined;
+  const receiptChecks: unknown[] = [];
+  async function oversizedThenHonest(claim: typeof target, data: Uint8Array) {
+    const name = 'receipt-limit';
+    const recipientBefore = await reader.balance(recipient);
+    const stateBefore = await reader.vaultState(c.vault);
+    const paidBefore = (await reader.paid(c.vault, claim.verdict.eta, 0n)).length;
+    const wrapped = concat(u256(6000n), data);
+    let diagnostic: unknown;
+    await assert.rejects(reader.rpc.call('eth_call', [{ from: funded, to: wrapper, data: hex(wrapped), gas: '0xb71b00', type: '0x2' }, 'latest']),
+      (error: unknown) => {
+        assert(error instanceof RpcError && error.code === -32055, String(error));
+        diagnostic = { code: error.code, message: error.message, data: error.data };
+        return true;
+      });
+    const { baseFee, priority } = await reader.fees();
+    const nonce = await reader.nonce(signer.address);
+    const oversized = await signTx(signer, { chainId, nonce, gas: 12_000_000n, maxFeePerGas: 2n * baseFee + priority,
+      maxPriorityFeePerGas: priority, to: bytes(wrapper!), value: 0n, data: wrapped });
+    assert.equal(hex(await reader.sendRaw(oversized.raw)), hex(oversized.hash));
+    const from = await reader.blockNumber();
+    while (await reader.blockNumber() < from + 8n) await delay(500);
+    assert.equal(await reader.receipt(oversized.hash), null, 'the oversized wrapped payout was mined');
+    const stateAfter = await reader.vaultState(c.vault);
+    assert.equal(await reader.balance(recipient), recipientBefore, 'recipient balance');
+    assert.equal(stateAfter.outstanding, stateBefore.outstanding, 'liability');
+    assert.equal(stateAfter.segment, stateBefore.segment, 'segment');
+    assert.equal(hex(stateAfter.head), hex(stateBefore.head), 'segment head');
+    assert.equal((await reader.paid(c.vault, claim.verdict.eta, 0n)).length, paidBefore, 'redemption');
+    assert.equal(await reader.nonce(signer.address, 'latest'), nonce, 'the sender nonce did not move');
+    const excludedThrough = await reader.blockNumber();
+    // clear the pooled oversized transaction at its nonce, then the independent payer settles the payout directly
+    const clear = await signTx(signer, { chainId, nonce, gas: 21_000n, maxFeePerGas: 4n * baseFee + 2n * priority + 2n,
+      maxPriorityFeePerGas: 2n * priority + 2n, to: signer.address, value: 0n, data: new Uint8Array() });
+    assert.equal(hex(await reader.sendRaw(clear.raw)), hex(clear.hash));
+    const honest = await signTx(loadPayer, { chainId, nonce: await reader.nonce(loadPayer.address), gas: 12_000_000n,
+      maxFeePerGas: 2n * baseFee + priority, maxPriorityFeePerGas: priority, to: c.vault, value: 0n, data });
+    assert.equal(hex(await reader.sendRaw(honest.raw)), hex(honest.hash));
+    receiptChecks.push({ eta: hex(claim.verdict.eta), oversizedTx: hex(oversized.hash), submittedAt: from, excludedThrough, diagnostic,
+      clearingTx: hex(clear.hash), honestTx: hex(honest.hash), honestPayer: hex(loadPayer.address),
+      before: { recipient: recipientBefore, outstanding: stateBefore.outstanding, segment: stateBefore.segment, head: hex(stateBefore.head) } });
+    return honest;
+  }
+  async function deployWrapper() {
+    // calldatacopy(0, 0, size); call(gas, vault, 0, 32, size - 32, 0, 0) or revert; log0(0, calldataload(0))
+    const v = c.vault;
+    const body = [0x36, 0x60, 0x00, 0x60, 0x00, 0x37, 0x60, 0x00, 0x60, 0x00, 0x60, 0x20, 0x36, 0x03, 0x60, 0x20, 0x60, 0x00,
+      0x73, ...v, 0x5a, 0xf1, 0x15, 0x60, 0x00, 0x57, 0x60, 0x00, 0x35, 0x60, 0x00, 0xa0, 0x00, 0x5b, 0x60, 0x00, 0x80, 0xfd];
+    // the JUMPI target (byte 43, after 18 prefix bytes, PUSH20 vault, GAS, CALL, ISZERO, PUSH1) is the trailing revert's JUMPDEST
+    assert.equal(body[44], 0x57);
+    body[43] = body.length - 5;
+    const runtime = Uint8Array.from(body);
+    const init = concat(Uint8Array.of(0x60, runtime.length, 0x80, 0x60, 0x0b, 0x60, 0x00, 0x39, 0x60, 0x00, 0xf3), runtime);
+    const created = await send('receipt-limit-wrapper', '0x', init, 0n, '0x1', signer, 2_000_000n);
+    assert(created.contractAddress, 'wrapper');
+    return created.contractAddress!.toLowerCase();
+  }
+
   // Offer batches to the pool without waiting for each transaction's receipt.
-  const size = loadSegments > 2 ? 32 : 16;
+  const size = receiptLimit ? 1 : loadSegments > 2 ? 32 : 16;
   for (let i = 1; i < n; i += size) {
     if (pending && resultReady) {
       lateCursor = await pending;
@@ -764,6 +831,10 @@ async function runQualificationCustody() {
     const submitted = [];
     for (const [j, claim] of batch.entries()) {
       const data = ordinaryCall(claim, eligibleHistory(claim, endpoint));
+      if (receiptLimit && segments.length === 0 && ids.length + j === Number(c.K) - 1) {
+        submitted.push(await oversizedThenHonest(claim, data));
+        continue;
+      }
       const tx = await signTx(signer, { chainId, nonce: nonce + BigInt(j), gas: 12_000_000n,
         maxFeePerGas: 2n * baseFee + priority, maxPriorityFeePerGas: priority, to: c.vault,
         value: 0n, data });
@@ -801,6 +872,12 @@ async function runQualificationCustody() {
         ids = [];
       }
     }
+  }
+  if (receiptLimit) {
+    const check = receiptChecks[0] as { eta: string };
+    assert(check, 'the receipt-limit check ran');
+    assert.equal((await reader.paid(c.vault, bytes(check.eta), 0n)).length, 1, 'the excluded payout settled exactly once');
+    json('receipt-limit.json', { checks: receiptChecks, sealedSegment0: hex(segments[0].after), sealEvidenceBytes: sealEvidence[0].length });
   }
   const evicted = await reader.vaultState(c.vault);
   assert.equal(evicted.segment, BigInt(loadSegments));
