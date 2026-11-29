@@ -65,3 +65,53 @@ func TestRoundTimeoutCountsOncePerRound(t *testing.T) {
 	x.noteRoundTimeout(8)
 	require.Equal(t, 2.0, read())
 }
+
+func TestHandoffRefusalMetricsStartAtZeroAndUseFollowerStatus(t *testing.T) {
+	x := newPlanFixture(t).cm
+	x.memberOverride = func() bool { return false }
+	reg := prometheus.NewRegistry()
+	x.mon = monitoring.New(reg)
+	x.initUnicityMetrics()
+	gather := func() (map[[2]string]float64, float64) {
+		families, err := reg.Gather()
+		require.NoError(t, err)
+		counts := map[[2]string]float64{}
+		var open float64
+		for _, f := range families {
+			switch f.GetName() {
+			case "unicity_root_handoff_refused_total":
+				for _, m := range f.Metric {
+					labels := map[string]string{}
+					for _, l := range m.Label {
+						labels[l.GetName()] = l.GetValue()
+					}
+					counts[[2]string{labels["kind"], labels["class"]}] = m.GetCounter().GetValue()
+				}
+			case "unicity_root_handoff_refused_open":
+				open = f.Metric[0].GetGauge().GetValue()
+			}
+		}
+		return counts, open
+	}
+	counts, open := gather()
+	require.Len(t, counts, 9)
+	for _, kind := range []string{"prepare", "freeze", "commit", "abort"} {
+		for _, class := range []string{handoffRefusedDeterministic, handoffRefusedLocal} {
+			label := [2]string{kind, class}
+			require.Contains(t, counts, label)
+			require.Zero(t, counts[label])
+		}
+	}
+	unknown := [2]string{"unknown", handoffRefusedLocal}
+	require.Contains(t, counts, unknown)
+	require.Zero(t, counts[unknown])
+	require.Zero(t, open)
+	x.noteHandoffRefusedMetric("unknown", handoffRefusedLocal)
+	epoch, attempt, ok := x.blockStore().CommittedHandoffPosition()
+	require.True(t, ok)
+	require.True(t, x.refused.add(refusalKey(5, epoch, nil, attempt, nil, "freeze"), HandoffRefused{Epoch: epoch, Attempt: attempt}))
+	require.True(t, x.refused.add(refusalKey(5, epoch+1, nil, attempt, nil, "freeze"), HandoffRefused{Epoch: epoch + 1, Attempt: attempt}))
+	counts, open = gather()
+	require.Equal(t, 1.0, counts[unknown])
+	require.Equal(t, 1.0, open)
+}
