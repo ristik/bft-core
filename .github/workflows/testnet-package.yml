@@ -49,6 +49,7 @@ jobs:
           TN_PINNED_BFT: ${{ github.workspace }}/pinned-bft
           TN_PINNED_URETH: ${{ github.workspace }}/pinned-ureth
       - run: python3 -m unittest discover -s deploy/testnet -p test_public_relay.py -v
+      - run: python3 -m unittest discover -s deploy/testnet -p test_liveness_watch.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_bridge_receipts.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_handoff_drive.py -v
       - run: python3 -m unittest discover -s deploy/testnet -p test_remote_joiner.py -v

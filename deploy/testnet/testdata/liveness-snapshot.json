@@ -1,0 +1,201 @@
+{
+  "observed_at": 1795987417.5245402,
+  "pods": {
+    "1": {
+      "root_metrics": {
+        "data": "unicity_root_committed_round 229\nunicity_root_committee_size 4\nunicity_root_epoch 1\nunicity_root_member 1\nunicity_root_round 231"
+      },
+      "round_info": {
+        "data": {
+          "partitionShards": [
+            {
+              "partitionId": 7,
+              "shardId": "0x80",
+              "epochNumber": "0",
+              "roundNumber": "70"
+            },
+            {
+              "partitionId": 8,
+              "shardId": "0x80",
+              "epochNumber": "0",
+              "roundNumber": "11"
+            }
+          ]
+        }
+      },
+      "shard_metrics": {
+        "data": "unicity_evm_finalized_number 10\nunicity_evm_head_number 10\nunicity_evm_unreachable 0"
+      },
+      "health": {
+        "data": {
+          "executionRecovery": "ready",
+          "lastUCRound": 11,
+          "lastUCRootRound": 229,
+          "binding": {
+            "partitionId": 8,
+            "shardId": "",
+            "shardEpoch": 0
+          }
+        }
+      },
+      "journal": {
+        "data": {
+          "archive": {
+            "uncoveredBlocks": 1,
+            "journalPercent": 0
+          },
+          "pruneFrontier": {
+            "height": 9
+          }
+        }
+      }
+    },
+    "2": {
+      "root_metrics": {
+        "data": "unicity_root_committed_round 229\nunicity_root_committee_size 4\nunicity_root_epoch 1\nunicity_root_member 1\nunicity_root_round 231"
+      },
+      "round_info": {
+        "data": {
+          "partitionShards": [
+            {
+              "partitionId": 7,
+              "shardId": "0x80",
+              "epochNumber": "0",
+              "roundNumber": "70"
+            },
+            {
+              "partitionId": 8,
+              "shardId": "0x80",
+              "epochNumber": "0",
+              "roundNumber": "11"
+            }
+          ]
+        }
+      },
+      "shard_metrics": {
+        "data": "unicity_evm_finalized_number 10\nunicity_evm_head_number 10\nunicity_evm_unreachable 0"
+      },
+      "health": {
+        "data": {
+          "executionRecovery": "ready",
+          "lastUCRound": 11,
+          "lastUCRootRound": 229,
+          "binding": {
+            "partitionId": 8,
+            "shardId": "",
+            "shardEpoch": 0
+          }
+        }
+      },
+      "journal": {
+        "data": {
+          "archive": {
+            "uncoveredBlocks": 1,
+            "journalPercent": 0
+          },
+          "pruneFrontier": {
+            "height": 9
+          }
+        }
+      }
+    },
+    "3": {
+      "root_metrics": {
+        "data": "unicity_root_committed_round 229\nunicity_root_committee_size 4\nunicity_root_epoch 1\nunicity_root_member 1\nunicity_root_round 231"
+      },
+      "round_info": {
+        "data": {
+          "partitionShards": [
+            {
+              "partitionId": 7,
+              "shardId": "0x80",
+              "epochNumber": "0",
+              "roundNumber": "70"
+            },
+            {
+              "partitionId": 8,
+              "shardId": "0x80",
+              "epochNumber": "0",
+              "roundNumber": "11"
+            }
+          ]
+        }
+      },
+      "shard_metrics": {
+        "data": "unicity_evm_finalized_number 9\nunicity_evm_head_number 9\nunicity_evm_unreachable 0"
+      },
+      "health": {
+        "data": {
+          "executionRecovery": "ready",
+          "lastUCRound": 11,
+          "lastUCRootRound": 229,
+          "binding": {
+            "partitionId": 8,
+            "shardId": "",
+            "shardEpoch": 0
+          }
+        }
+      },
+      "journal": {
+        "data": {
+          "archive": {
+            "uncoveredBlocks": 1,
+            "journalPercent": 0
+          },
+          "pruneFrontier": {
+            "height": 9
+          }
+        }
+      }
+    },
+    "4": {
+      "root_metrics": {
+        "data": "unicity_root_committed_round 229\nunicity_root_committee_size 4\nunicity_root_epoch 1\nunicity_root_member 1\nunicity_root_round 231"
+      },
+      "round_info": {
+        "data": {
+          "partitionShards": [
+            {
+              "partitionId": 7,
+              "shardId": "0x80",
+              "epochNumber": "0",
+              "roundNumber": "70"
+            },
+            {
+              "partitionId": 8,
+              "shardId": "0x80",
+              "epochNumber": "0",
+              "roundNumber": "11"
+            }
+          ]
+        }
+      },
+      "shard_metrics": {
+        "data": "unicity_evm_finalized_number 9\nunicity_evm_head_number 9\nunicity_evm_unreachable 0"
+      },
+      "health": {
+        "data": {
+          "executionRecovery": "ready",
+          "lastUCRound": 11,
+          "lastUCRootRound": 229,
+          "binding": {
+            "partitionId": 8,
+            "shardId": "",
+            "shardEpoch": 0
+          }
+        }
+      },
+      "journal": {
+        "data": {
+          "archive": {
+            "uncoveredBlocks": 1,
+            "journalPercent": 0
+          },
+          "pruneFrontier": {
+            "height": 9
+          }
+        }
+      }
+    }
+  }
+}
