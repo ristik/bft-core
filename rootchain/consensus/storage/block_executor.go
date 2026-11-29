@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"crypto"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -380,6 +381,9 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 						shardConfs, orchestration, authority, frozen); err != nil {
 						return nil, err
 					}
+					// a Freeze v5 binds the canonical candidate v6: its digest, not its v5 view's, is the assignment evidence of H (#1381)
+					digest := sha256.Sum256(vr.fv5.Candidate)
+					control.CandidateDigest = digest[:]
 				} else if len(companion) != 0 && control.Phase == "endorsed" {
 					if err := verifyFreezeAssignment(companion, nextShardState.States[frozen], shardConfs[frozen], orchestration, authority.CurrentRoot(), nextShardState.States, shardConfs, services, v3RulesOf(authority)); err != nil {
 						return nil, err
@@ -393,21 +397,28 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 							return nil, err
 						}
 					}
+					// so does the digest of the candidate an assignment-bearing Freeze binds: H reads its kind from there (#1381)
+					if control.CandidateDigest, err = freezeCandidateDigest(companion); err != nil {
+						return nil, err
+					}
 				}
 				if control.Phase == "committed" && nextShardState.Control.Phase == "endorsed" {
 					committed, err := decodeOrderedRecord(newBlock.Payload.HandoffRecords[0])
 					if err != nil {
 						return nil, err
 					}
-					want, err := expectedCommitSuccessorTR(candidates, committed, nextShardState.States[frozen], hash)
+					// the assignment kind is the endorsed state's (CandidateDigest), never this root's retention: a root without the bound
+					// candidate refuses H, writing nothing, rather than executing it as root-only (#1381)
+					want, assignment, err := expectedCommitSuccessorTR(candidates, nextShardState.Control, committed, nextShardState.States[frozen], hash)
 					if err != nil {
 						return nil, err
 					}
-					if want != nil && !bytes.Equal(want, committed.SuccessorTRHash) {
+					// both kinds: the record installation will require (a root-only H the frozen shard's unchanged one)
+					if !bytes.Equal(want, committed.SuccessorTRHash) {
 						return nil, errors.Join(ErrHandoffRecord, ErrAssignmentHistory)
 					}
 					// H is ordered here: the successor's offset is fixed now and an assignment handoff waits for its EVM acknowledgement
-					if err := pos.commit(committed, want != nil); err != nil {
+					if err := pos.commit(committed, assignment); err != nil {
 						return nil, err
 					}
 					if vr.on {
@@ -419,7 +430,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 						}
 						vr.set(next)
 					}
-					if want == nil {
+					if !assignment {
 						control.UnackedParent = bytes.Clone(control.FrozenParent) // root-only: pending until the EVM certifies after this parent
 					}
 				}
@@ -632,6 +643,12 @@ func verifyFreezeAssignment(companion []byte, si *ShardInfo, installed *types.Pa
 	}
 	pending := si.TR.Epoch != si.IR.Epoch
 	if len(fc.Preimage) == 0 {
+		// A companion without a preimage is root-only only when its body says so: the candidate the body commits must be the operator
+		// candidate of the body's own members, the commitment Q3 history classifies a root-only epoch by. Otherwise the endorsed state
+		// would record no candidate for a body whose committed candidate is an assignment (#1381 review).
+		if err := verifyOperatorCommitment(fc, v3); err != nil {
+			return errors.Join(ErrHandoffRecord, err)
+		}
 		// The legacy root-only companion carries no EVM binding: on a chain that requires coupling it must not change
 		// the committee (it could otherwise add a root entity without its delegated EVM key).
 		if evmassign.CouplingRequired(installed) {
@@ -686,6 +703,38 @@ func verifyFreezeAssignment(companion []byte, si *ShardInfo, installed *types.Pa
 
 // rootOnlySuccessorMembers is the successor committee a root-only companion (no EVM binding) names, decoded as the body version its Freeze carries:
 // a version-3 body (the Q3 flow's) through the V3 rules the authority holds, any other as the legacy nine-field body. The members are in canonical order.
+// ErrRootOnlyCommitment refuses a root-only Freeze whose body commits another candidate than the operator candidate of its members.
+var ErrRootOnlyCommitment = errors.New("a root-only Freeze body commits another candidate than the operator candidate of its members")
+
+// verifyOperatorCommitment requires that a companion without a preimage names, as the candidate its body commits (the digest the change-record
+// hash and FrozenID bind, VerifyFreeze), exactly the operator candidate of the body's members (evmroot.D4OperatorCandidateDigest), for every
+// root-only encoding (V1, a V2 without a preimage, V3).
+func verifyOperatorCommitment(fc FreezeCompanion, v3 V3FreezeRules) error {
+	var digest [32]byte
+	if fc.Version == freezeV3Version {
+		if v3 == nil {
+			return ErrFreezeV3Disabled
+		}
+		b, err := v3.VerifyBody(fc.Body)
+		if err != nil {
+			return err
+		}
+		digest = b.Operator
+	} else {
+		b, err := decodeD3Body(fc.Body)
+		if err != nil {
+			return err
+		}
+		if digest, err = evmroot.D4OperatorCandidateDigest(b.Members); err != nil {
+			return err
+		}
+	}
+	if !bytes.Equal(fc.Candidate, digest[:]) {
+		return ErrRootOnlyCommitment
+	}
+	return nil
+}
+
 func rootOnlySuccessorMembers(fc FreezeCompanion, v3 V3FreezeRules) ([]evmassign.RootMember, error) {
 	var next []evmassign.RootMember
 	if fc.Version == freezeV3Version {

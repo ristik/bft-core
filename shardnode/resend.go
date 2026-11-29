@@ -402,8 +402,9 @@ func (c *BFTClient) watchSubscription(ctx context.Context, now time.Time) {
 		return // catchUpActivation owns the newer epoch
 	}
 
-	c.lastWatchdogAttempt = now
-	err := c.sendHandshakeIf(ctx, func(epoch uint64) bool {
+	err := c.sendHandshakeIf(ctx, func() {
+		c.lastWatchdogAttempt = time.Now()
+	}, func(epoch uint64) bool {
 		if epoch != o.rootEpoch || c.crossesActivation(o.rootEpoch) || !c.role.Load().admits(token) {
 			return false
 		}

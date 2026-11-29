@@ -759,7 +759,7 @@ class Laptop:
 
     def op_custody_tx(self, signature, args):
         """A custody call signed HERE with this entity's owner or withdrawal key (cast in the node image, keys from the wallet volume, never printed): only
-        requestRetirement, mature, claim and anchorTerm, only to the deployment's custody. Sent to every host execution client (their pools do not gossip)."""
+        requestRetirement, mature, claim and anchorTerm, only to the deployment's custody. Sent to every host execution client (the laptop entity's pool has no gossip, bft-core#1362)."""
         if signature not in self.CUSTODY_CALLS:
             raise Failure(f'{signature}: not a custody call this agent signs')
         if not all(re.fullmatch(r'[0-9]+|0x[0-9a-fA-F]{40}|0x[0-9a-fA-F]{64}|\[[0-9, ]*\]', str(a)) for a in args):

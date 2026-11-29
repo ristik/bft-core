@@ -208,7 +208,7 @@ type BFTClient struct {
 	attemptGen uint64
 	// activation is Run's catch-up with a root epoch installed beyond the held certificate (activation.go). Run alone touches it.
 	activation activationCatchUp
-	// lastWatchdogAttempt paces the submission watchdog even when preparing a handshake fails. Run alone touches it.
+	// lastWatchdogAttempt records the start of the watchdog's trust-base lookup, even if the lookup fails. Run alone touches it.
 	lastWatchdogAttempt time.Time
 	// outstanding is the request this client last submitted and the certificate it was submitted on: the request is still
 	// pending exactly while that certificate is the held one (a certificate that advances the round replaces the held one, and
@@ -914,12 +914,12 @@ func (c *BFTClient) initialHandshake(ctx context.Context) error {
 }
 
 func (c *BFTClient) sendHandshake(ctx context.Context) error {
-	return c.sendHandshakeIf(ctx, nil)
+	return c.sendHandshakeIf(ctx, nil, nil)
 }
 
-// sendHandshakeIf uses the normal handshake route. When provided, admit rechecks a watchdog's
-// pending request, role and epoch after the trust-base lookup, just before the handshake leaves.
-func (c *BFTClient) sendHandshakeIf(ctx context.Context, admit func(epoch uint64) bool) error {
+// sendHandshakeIf uses the normal handshake route. The watchdog records its attempt via
+// onLookupStart and rechecks its pending request, role and epoch via admit just before sending.
+func (c *BFTClient) sendHandshakeIf(ctx context.Context, onLookupStart func(), admit func(epoch uint64) bool) error {
 	if c.isFollower() {
 		return nil // a non-active follower does not subscribe to the roots; its certificates come from FollowCertificate
 	}
@@ -951,6 +951,9 @@ func (c *BFTClient) sendHandshakeIf(ctx context.Context, admit func(epoch uint64
 				epoch = floor
 			}
 		}
+	}
+	if onLookupStart != nil {
+		onLookupStart()
 	}
 	tb, err := c.trustBaseStore.GetByEpoch(ctx, epoch)
 	if err != nil {

@@ -122,6 +122,23 @@ class DeploymentBindingTest(unittest.TestCase):
     def tearDown(self):
         deploy_nb2.local_genesis_hash = self._local
 
+    def test_the_binding_reads_the_chain_through_the_vr_pod_target(self):
+        # #1389: on the VR pod layout the deployment reaches ureth on its pod's loopback (a pod network namespace), not the relay
+        section, params, emitters = self.plan()
+        pod = deploy_nb2.ExecutionRPC('http://127.0.0.1:8545', 'container:' + 'ab' * 32)
+        seen = []
+        orig = deploy_nb2.rpc
+        def rpc(_gen, target, method, *params):
+            seen.append(target)
+            return {'hash': self.GENESIS_HASH}
+        deploy_nb2.rpc = rpc
+        try:
+            gen, manifest = self.generation(params, section, emitters)
+            self.assertEqual(deploy_nb2.authenticated_bridge(gen, manifest, pod), section)
+        finally:
+            deploy_nb2.rpc = orig
+        self.assertEqual(seen, [pod])
+
     def test_the_local_genesis_must_be_the_manifests_and_the_chains(self):
         section, params, emitters = self.plan()
         orig = deploy_nb2.rpc
@@ -237,20 +254,24 @@ class DeploymentBindingTest(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(len(checks), 2, 'the preflight runs again before the retry')
         for args in calls:
+            self.assertEqual(args[args.index('--rpc-url') + 1], deploy_nb2.ETH.url)
             self.assertEqual(args[args.index('--nonce') + 1], '3')
             self.assertIn('/gen/bridge-deployer-secrets/keystore.json', args)
 
 
 class ReleaseAdmissionTest(unittest.TestCase):
     def test_the_pod_service_form_is_admitted(self):
+        # the VR-PoS ureth service form (network_mode service:podN, no networks) is admitted for the VR layout (#1389's execution_pod)
         import release_nb2
         head = release_nb2.key_preflight()
+        argv = ['unicity-reth', 'node', '--http', '--http.addr', '127.0.0.1', '--http.port', '8545']
         base = {k: None for k in release_nb2.URETH_KEYS}
-        base['entrypoint'] = [*head, 'unicity-reth', 'node']
-        self.assertEqual(release_nb2.effective_argv('ureth1', base), ['unicity-reth', 'node'])
+        base['entrypoint'] = [*head, *argv]
+        self.assertEqual(release_nb2.effective_argv('ureth1', base, vr_pos=False), argv)
         pod = {k: v for k, v in base.items() if k != 'networks'}
         pod['network_mode'] = 'service:pod1'
-        self.assertEqual(release_nb2.effective_argv('ureth1', pod), ['unicity-reth', 'node'])
-        pod['network_mode'] = 'host'
-        with self.assertRaises(SystemExit):
-            release_nb2.effective_argv('ureth1', pod)
+        self.assertEqual(release_nb2.effective_argv('ureth1', pod, vr_pos=True), argv)
+        for mode in ('host', 'service:pod2'):
+            pod['network_mode'] = mode
+            with self.assertRaises(SystemExit):
+                release_nb2.effective_argv('ureth1', pod, vr_pos=True)

@@ -7,7 +7,12 @@ handoff possession proof. The output stayed Published past its expiry, because n
 
 Run this stage on its own with --stages vr-reject and --ubft on a running Compose VR/P85 generation with no joiner from another stage.
 It can follow a separate vr-pos-publish run. Allow several hours: the output expires 16,384 SealRegistry progress units after reservation,
-about 2.3 hours at two units per second, and the stage also waits for the subsequent election. An interrupted vr-reject can resume its own joiner.
+about 2.3 hours at two units per second, and the stage also waits for the subsequent election.
+
+A rerun can reuse a fully admitted joiner only while its election result is still discoverable as open and Published.
+An interruption before registration saves the staking ID causes the resume check to fail. An interruption between registration and admission
+can leave the joiner ineligible because a rerun with a saved staking ID skips policy provisioning and validator apply. Once the election output
+clears, a rerun cannot recover the original rejection check.
 
 1. a fifth entity (joiner.py) with its own signing authority only: its pod, execution client and authority run, its root and shard node never
    start; a fresh owner wallet funded by the funder;

@@ -17,23 +17,31 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent.parent))
 from deploy_bridge import image, record_image, tools   # noqa: E402  (the bridge tools image by its recorded ID, #1092)
+from handoff_ops import compose_files   # noqa: E402
 import release_nb2   # noqa: E402
 import bridge_receipts   # noqa: E402  (deploy/testnet: the bridge-receipt rule's genesis pieces, bft-core#1355)
 from gateway import VAULT_PROOF_CONFIG   # noqa: E402
 
-ETH = 'http://ureth1:8545'
+
+class ExecutionRPC(NamedTuple):
+    url: str
+    network: str | None = None
+
+
+ETH = ExecutionRPC('http://ureth1:8545')
 CONTRACTS = '/opt/bridge/contracts'
 NBP = '/opt/bridge/native-bridge-plugins'
 REPO = HERE.parents[3]
 # The package ships the imported-tip certificate relation. The T7 membership
 # and execution descriptor sources still match this ureth pin.
-RELEASE_URETH = 'fadfe3a14c3df3a4a27ff9ba65f9c918538d39db'
-RELEASE_URETH_LOCK = '9e544e5a63457321bceefb8719ba17004d7d814d29581ca11cc1ef24e3170bdf'
+RELEASE_URETH = 'd91c3137e86987e8959b73e8bd379a8cb24742c4'
+RELEASE_URETH_LOCK = 'dff97e53c9be53152057b01426f721a05dc2d712065051f1cf116ff753279436'
 REGISTRY = '0xff00000000000000000000000000000000000002'
 NETWORK_ID, EVM_PARTITION, EVM_SHARD, AGG_PARTITION = 3, 8, '0x80', 7
 QMAX_DEFAULT = 10 ** 27
@@ -45,6 +53,35 @@ BOUND_PARENT_REFUSAL = 'error code -32603: bound execution input rejected the bl
 
 def cast(gen, *args):
     return tools(gen, 'cast', *args, capture=True).strip()
+
+
+def execution_rpc(gen, name, service, *, vr_pos):
+    pod = release_nb2.execution_pod(name, service, vr_pos=vr_pos)
+    if pod is None:
+        return ExecutionRPC(f'http://{name}:8545')
+
+    def running_container(service_name):
+        cid = subprocess.check_output(['docker', 'compose', *compose_files(gen), 'ps', '--status', 'running', '-q', service_name],
+                                      text=True).strip()
+        if not re.fullmatch(r'[0-9a-f]{64}', cid):
+            raise SystemExit(f'{service_name} must have exactly one running container in this generation')
+        return cid
+
+    # The validator-network address on port 8545 is the filtered proxy. Only the pod's loopback reaches ureth directly.
+    namespace = 'container:' + running_container(pod)
+    execution = running_container(name)
+    mode = subprocess.check_output(['docker', 'inspect', '--format', '{{.HostConfig.NetworkMode}}', execution], text=True).strip()
+    if mode != namespace:
+        raise SystemExit(f'{name} is running outside its configured {pod} network namespace')
+    return ExecutionRPC('http://127.0.0.1:8545', namespace)
+
+
+def cast_rpc(gen, target, operation, *args, transport=None):
+    run = tools if transport is None else transport
+    command = ('cast', operation, '--rpc-url', target.url, *args)
+    if target.network:
+        return run(gen, *command, network=target.network, capture=True)
+    return run(gen, *command, capture=True)
 
 
 def keccak(gen, data):
@@ -61,7 +98,7 @@ def hash_fields(gen, label, *fields):
 
 
 def rpc(gen, target, method, *params):
-    return json.loads(cast(gen, 'rpc', '--rpc-url', target, '--raw', method, json.dumps(params)))
+    return json.loads(cast_rpc(gen, target, 'rpc', '--raw', method, json.dumps(params)))
 
 
 def same(name, actual, expected):
@@ -98,17 +135,16 @@ def moving_estimate_head(reason):
             and reason[len(prefix):].removeprefix('server returned an error response: ') == BOUND_PARENT_REFUSAL)
 
 
-def create(gen, initcode, label, *, transport=None, keys='funder-secrets', nonce=None, preflight=None):
-    """One creation from the funder keystore (or the generation's bridge deployer, `keys`); its receipt. With `nonce` every signing attempt
-    is bound to that nonce, and `preflight` runs again before each attempt, retries included."""
-    run = tools if transport is None else transport
+def create(gen, initcode, label, *, target=ETH, transport=None, keys='funder-secrets', nonce=None, preflight=None):
+    """One creation from the funder keystore (or the generation's bridge deployer, `keys`) through `target`; its receipt. With `nonce`
+    every signing attempt is bound to that nonce, and `preflight` runs again before each attempt, retries included."""
     bound = ['--nonce', str(nonce)] if nonce is not None else []
     for attempt in range(1, ESTIMATE_ATTEMPTS + 1):
         if preflight is not None:
             preflight()
         try:
-            out = run(gen, 'cast', 'send', '--rpc-url', ETH, '--keystore', f'/gen/{keys}/keystore.json',
-                        '--password-file', f'/gen/{keys}/password', *bound, '--json', '--create', initcode, capture=True)
+            out = cast_rpc(gen, target, 'send', '--keystore', f'/gen/{keys}/keystore.json',
+                           '--password-file', f'/gen/{keys}/password', *bound, '--json', '--create', initcode, transport=transport)
             break
         except subprocess.CalledProcessError as error:
             reasons = cast_failure_reasons(error)
@@ -127,7 +163,7 @@ def create(gen, initcode, label, *, transport=None, keys='funder-secrets', nonce
     return receipt
 
 
-def authenticated_bridge(gen, manifest):
+def authenticated_bridge(gen, manifest, target=ETH):
     """The manifest's bridge-receipt section (bft-core#1355), held to the authenticated genesis before anything is signed: its presence must
     agree with the coupled EVM PDR the roots certify (network/full-shard-conf.json), its canonical digest, recomputed from its roles and
     addresses, must be the PDR's and the execution genesis table's, and its native addresses must be the planned ones. None for a
@@ -166,7 +202,7 @@ def authenticated_bridge(gen, manifest):
     # the table the execution genesis allocated, word for word, and that genesis is the running chain's: the block-0 hash derived from the
     # local file (validated as its configuration's B1 origin), the manifest's and the live chain's must all agree
     local = local_genesis_hash(gen)
-    live = rpc(gen, ETH, 'eth_getBlockByNumber', '0x0', False)['hash'].lower()
+    live = rpc(gen, target, 'eth_getBlockByNumber', '0x0', False)['hash'].lower()
     if not (local == manifest['genesis_hash'].lower() == live):
         raise SystemExit(f'execution genesis mismatch: the local genesis.json derives {local}, the manifest names {manifest["genesis_hash"]}, '
                          f'the running chain has {live}')
@@ -259,21 +295,21 @@ def descriptors(gen, manifest, bridge, work):
     return hashes
 
 
-def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax):
+def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target):
     reviewed = json.loads((REPO / 'scripts/nb2-t7/pins.json').read_text())
     templates = reviewed['artifactKeccak']
     code = {name: artifact(gen, name, templates[name]) for name in CONTRACT_NAMES}
-    registry_hash = code_hash(gen, ETH, REGISTRY)
+    registry_hash = code_hash(gen, target, REGISTRY)
     same('native seal registry runtime', registry_hash, reviewed['registryRuntimeKeccak'])
-    if int(rpc(gen, ETH, 'eth_chainId'), 16) != manifest['chain_id']:
+    if int(rpc(gen, target, 'eth_chainId'), 16) != manifest['chain_id']:
         raise SystemExit('execution chain ID differs from generation manifest')
-    same('execution genesis', rpc(gen, ETH, 'eth_getBlockByNumber', '0x0', False)['hash'], manifest['genesis_hash'])
+    same('execution genesis', rpc(gen, target, 'eth_getBlockByNumber', '0x0', False)['hash'], manifest['genesis_hash'])
 
     descriptor_hashes = descriptors(gen, manifest, bridge, work)
     fields = [descriptor_hashes[name] for name in DESCRIPTORS]
     profile = descriptor_hashes['semantic-profile']
     nodes = {'registry': {'address': REGISTRY, 'runtimeCodeHash': registry_hash}}
-    receipts_rule = authenticated_bridge(gen, manifest)
+    receipts_rule = authenticated_bridge(gen, manifest, target)
     if receipts_rule:
         # bft-core#1355: the genesis emitter table pins the recovery and the vault at the bridge deployer's planned nonces, and the
         # keystore that signs must be that deployer
@@ -283,7 +319,7 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax):
     else:
         deployer, keys = manifest['funder_address'], 'funder-secrets'
     if receipts_rule:
-        nonce = int(rpc(gen, ETH, 'eth_getTransactionCount', deployer, 'pending'), 16)
+        nonce = int(rpc(gen, target, 'eth_getTransactionCount', deployer, 'pending'), 16)
         if nonce != 0:
             raise SystemExit(f'the bridge deployer {deployer} has nonce {nonce}, not the plan\'s 0: the genesis emitter table cannot match')
     # On a partial failure there is no safe implicit retry of a creation.
@@ -296,17 +332,18 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax):
         def preflight():
             # nonce drift aborts before every signing attempt: a creation at another nonce lands at another address than the table pins
             for tag in ('latest', 'pending'):
-                have = int(rpc(gen, ETH, 'eth_getTransactionCount', deployer, tag), 16)
+                have = int(rpc(gen, target, 'eth_getTransactionCount', deployer, tag), 16)
                 if have != planned:
                     raise SystemExit(f'{name}: the bridge deployer\'s {tag} nonce is {have}, the plan\'s {planned}: aborting on nonce drift')
-        receipt = create(gen, code[name] + encoded, name, keys=keys, nonce=planned, preflight=preflight if receipts_rule else None)
+        receipt = create(gen, code[name] + encoded, name, target=target, keys=keys, nonce=planned,
+                         preflight=preflight if receipts_rule else None)
         address = receipt['contractAddress'].lower()
         if receipts_rule and address != receipts_rule['native']['addresses'][name].lower():
             raise SystemExit(f'{name} deployed at {address}, the plan predicts {receipts_rule["native"]["addresses"][name]}')
         block_hash = receipt['blockHash']
         nodes[role] = {'contract': name, 'address': address, 'block': int(receipt['blockNumber'], 16),
                        'blockHash': block_hash, 'transaction': receipt['transactionHash'],
-                       'runtimeCodeHash': code_hash(gen, ETH, address, canonical_block(block_hash)),
+                       'runtimeCodeHash': code_hash(gen, target, address, canonical_block(block_hash)),
                        'creationCodeHash': templates[name][0], 'runtimeTemplateHash': templates[name][1],
                        'constructorArgs': '0x' + encoded}
         return address, nodes[role]['runtimeCodeHash']
@@ -318,8 +355,8 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax):
         'f(address,bytes32,bytes32,bytes32)', lineage, lineage_hash, profile, registry_hash)
 
     # The recovery creation consumes nonce n and the vault consumes n+1.
-    latest = int(rpc(gen, ETH, 'eth_getTransactionCount', deployer, 'latest'), 16)
-    pending = int(rpc(gen, ETH, 'eth_getTransactionCount', deployer, 'pending'), 16)
+    latest = int(rpc(gen, target, 'eth_getTransactionCount', deployer, 'latest'), 16)
+    pending = int(rpc(gen, target, 'eth_getTransactionCount', deployer, 'pending'), 16)
     if latest != pending:
         raise SystemExit('the deployer has pending transactions')
     predicted = cast(gen, 'compute-address', '--nonce', str(latest + 1), deployer).split()[-1].lower()
@@ -365,7 +402,7 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax):
 def code_hash(gen, target, address, at='latest'):
     code = rpc(gen, target, 'eth_getCode', address, at)
     if code == '0x':
-        raise SystemExit(f'{target} has no code at {address}')
+        raise SystemExit(f'{target.url} has no code at {address}')
     return keccak(gen, bytes.fromhex(code[2:]))
 
 
@@ -405,7 +442,7 @@ def verify_graph(gen, record, head, target=ETH):
             signature = getter[:getter.index(')') + 1]
             data = cast(gen, 'sig', signature)
             raw = rpc(gen, target, 'eth_call', {'to': address(role), 'data': data}, at)
-            same(f'{target} {role} {getter}', cast(gen, 'abi-decode', getter, raw), value)
+            same(f'{target.url} {role} {getter}', cast(gen, 'abi-decode', getter, raw), value)
 
 
 def run_deployment(gen, evidence_bin, qmax, output):
@@ -429,26 +466,27 @@ def run_deployment(gen, evidence_bin, qmax, output):
     if not 0 < qmax < 2 ** 144:
         raise SystemExit('Qmax must be positive and below 2^144')
     bridge = image(gen)
-    services = release_nb2.active_services(gen)
+    vr_pos = release_nb2.is_vr_package(manifest)
+    services = release_nb2.active_services(gen, vr_pos=vr_pos)
     limits = release_nb2.admission(gen, manifest, bridge, services)
     sources = limits[0]
     pins = json.loads((HERE.parent / 'pins.json').read_text())
     for name in ('contracts', 'native-bridge-plugins'):
         same(f'bridge image {name} pin', sources.get(name), pins[name])
     same('bridge dnb-tool bft pin', sources.get('bft'), manifest['artifacts']['sources']['bft'])
+    targets = [execution_rpc(gen, f'ureth{i}', services[f'ureth{i}'], vr_pos=vr_pos) for i in range(1, manifest['validators'] + 1)]
     record_image(gen, bridge)
     tools(gen, 'dnb-tool', 'trust-bundle', '--trust-base', '/gen/network/trust-base.json',
           '--out', '/work/nb2/public/trust-base.bundle.cbor', '--out-pin', '/work/nb2/public/trust-base.genesis.entryid')
     pin = '0x' + (output / 'public/trust-base.genesis.entryid').read_text().strip().removeprefix('0x')
     same('trust bundle genesis', pin, '0x' + manifest['utb']['genesis_id'].removeprefix('0x'))
-    record = deploy_graph(gen, evidence_bin, manifest, output, bridge, pin, qmax)
+    record = deploy_graph(gen, evidence_bin, manifest, output, bridge, pin, qmax, targets[0])
     record_path = output / 'deployment.json'
     write_json(record_path, record)
     checkpoints = []
-    for i in range(1, manifest['validators'] + 1):
-        target = f'http://ureth{i}:8545'
+    for i, target in enumerate(targets, 1):
         genesis = rpc(gen, target, 'eth_getBlockByNumber', '0x0', False)
-        same(f'{target} execution genesis', genesis['hash'], manifest['genesis_hash'])
+        same(f'ureth{i} execution genesis', genesis['hash'], manifest['genesis_hash'])
         # Wait for each paired validator to see the vault creation before comparing its graph.
         block = record['contracts']['vault']['block']
         for _ in range(120):
@@ -457,11 +495,11 @@ def run_deployment(gen, evidence_bin, qmax, output):
                 break
             time.sleep(1)
         else:
-            raise SystemExit(f'{target} did not finalize vault deployment block {block}')
+            raise SystemExit(f'ureth{i} did not finalize vault deployment block {block}')
         verify_graph(gen, record, head, target)
         checkpoint = {'validator': i, 'blockHash': head['hash'], 'blockNumber': int(head['number'], 16)}
         checkpoints.append(checkpoint)
-        print(f'{target}: verified five contracts and native registry at finalized block '
+        print(f'ureth{i}: verified five contracts and native registry at finalized block '
               f'{checkpoint["blockNumber"]} ({checkpoint["blockHash"]})', flush=True)
     record['readbackCheckpoints'] = checkpoints
     write_json(record_path, record)

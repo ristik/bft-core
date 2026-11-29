@@ -113,6 +113,17 @@ type vxCandidates map[string][]byte
 
 func (c vxCandidates) HandoffCandidate(id []byte) ([]byte, error) { return c[string(id)], nil }
 
+// HandoffVRCandidate is the canonical candidate v6 retained beside the v5 view, as the store retains an admitted Freeze v5.
+func (c vxCandidates) HandoffVRCandidate(id []byte) ([]byte, error) { return c["v6:"+string(id)], nil }
+
+// retainFrozen retains what the store retains of an admitted Freeze v5 for its H: the v5 view and the canonical v6 bytes.
+func (c vxCandidates) retainFrozen(t *testing.T, id []byte, fz *storage.ExecutedBlock) {
+	t.Helper()
+	_, _, v5, v6, ok := storage.VRRetainedForTest(fz)
+	require.True(t, ok)
+	c[string(id)], c["v6:"+string(id)] = v5, v6
+}
+
 type vxNoClosures struct{}
 
 func (vxNoClosures) VerifyClosure([]byte, uint64) (storage.ClosureFacts, error) {

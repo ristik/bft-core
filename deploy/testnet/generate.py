@@ -269,11 +269,14 @@ def check_shipped_ureth_flags(compose, path, n):
 
 def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, with_pos=False, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, utb_aggregator='integration', *,
              payout=FAUCET_PAYOUT, subnets=None, root_cpus=ROOT_CPUS, block_interval_ms=0, port_offset=0,
-             vr_pos=False, vr_authority_follow=None, vr_paired_activation=None, captcha_secret_file='./faucet-secrets/hcaptcha-secret', public_p2p_ip=None):
+             vr_pos=False, vr_authority_follow=None, vr_paired_activation=None, captcha_secret_file='./faucet-secrets/hcaptcha-secret', public_p2p_ip=None,
+             ureth_peers=None):
     """JSON is a YAML subset, accepted directly by Docker Compose. `utb`: the pinned EntryID of the UTB genesis entry (0x..), or None for the package without the signed history.
     `payout`: the faucet signer's payout per claim (UCT, network.json's). `subnets`: bridged_subnets(), the faucet and edge networks. `root_cpus`: each root's CPU quota.
     `block_interval_ms`: the shard nodes' --target-block-interval (0: none). `port_offset`: added to every host-published port (HOST_PORTS), so
-    generations co-hosted on one machine do not collide (the lane slot scheme, scripts/lane-slot.sh); the container ports do not change."""
+    generations co-hosted on one machine do not collide (the lane slot scheme, scripts/lane-slot.sh); the container ports do not change.
+    `ureth_peers`: {i: devp2p node id} of the execution clients (ureth_key.node_ids), or None while the keys do not exist yet (the boot compose
+    starts only the authorities): each ureth then trusts every other one, so pending transactions gossip among them (bft-core#1362)."""
     subnets = subnets or bridged_subnets()
     services = {}
     def service(name, image, command, mounts=(), memory='256m', cpu=0.5, networks=None, pod=None, **extra):
@@ -348,6 +351,10 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
             '--authrpc.jwtsecret','/jwt/jwt.hex','--authrpc.addr',execution_bind,'--authrpc.port','8551',
             '--http','--http.addr',execution_bind,'--http.port','8545','--http.api','eth,net,web3,debug',   # the paired shard reads debug_getRawHeader for the parent registry witness
             *(['--unicity.archive-state-proofs'] if vr_pos else ['--rpc.eth-proof-window','64']), '--disable-discovery','--ipcdisable',
+            # bft-core#1362: ureth's transaction gossip connects trusted peers only (ristik/ureth#34); without them every pool is an island and a
+            # transaction sent to one execution client is mined only in a round that client's own shard node leads. The service names resolve on the
+            # validators network (the pod's alias under --vr-pos); the devp2p port is not published.
+            *(['--trusted-peers', ureth_key.trusted_peers(ureth_peers, i)] if ureth_peers and n > 1 else []),
             '--log.file.max-files','0',   # no log file: the root filesystem is read-only (reth wants $HOME/.cache/reth/logs) and Docker's json-file driver already rotates stdout
             *vr_genesis.ureth_runtime_flags(ureth_flags, max_gas)]),   # the vector ureth-flags.txt ships to every later validator (#1321)
             ['./validator%d/ureth:/state'%i,ureth_key.mount(i),'./validator%d/jwt:/jwt:ro'%i,network], memory='1536m',cpu=1.0,
@@ -806,7 +813,8 @@ def main():
         if a.public_rpc_url: network['public_rpc_url']=a.public_rpc_url
         write(out/'network/network.json',network)
         if not vr_info: flags=[*flags,'--unicity.genesis-commitment='+genesis_commitment(json.loads((home/'genesis.json').read_text()))]
-        final=immutable(topology(out,a.validators,{'root':roots,'evm':evms},records['images'],a.captcha_sitekey,flags,max_gas,bool(genesis),a.rpc_bind,**topology_options))
+        final=immutable(topology(out,a.validators,{'root':roots,'evm':evms},records['images'],a.captcha_sitekey,flags,max_gas,bool(genesis),a.rpc_bind,
+                                 ureth_peers=ureth_key.node_ids(out,a.validators),**topology_options))
         check_authorities_unchanged(boot,final,a.validators)
         if vr_info: check_shipped_ureth_flags(final,out/'network/ureth-flags.txt',a.validators)
         write(out/'compose.yaml',final)

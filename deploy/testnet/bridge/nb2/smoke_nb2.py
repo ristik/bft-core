@@ -6,9 +6,9 @@ import os
 import subprocess
 from pathlib import Path
 
-from deploy_nb2 import ETH, NBP, cast, cast_failure_reasons, image
-from release_nb2 import HERE
-from deploy_bridge import validators_network
+from deploy_nb2 import NBP, cast, cast_failure_reasons, execution_rpc
+from release_nb2 import HERE, active_services, is_vr_package
+from deploy_bridge import image, validators_network
 
 
 def main():
@@ -25,15 +25,20 @@ def main():
     if os.getuid() == 0:
         subprocess.run(['chown', '10001:10001', str(work)], check=True)
     rpc = 'http://rpc:8545'
+    manifest = json.loads((gen / 'manifest.json').read_text())
+    vr_pos = is_vr_package(manifest)
+    services = active_services(gen, vr_pos=vr_pos)
+    authority = execution_rpc(gen, 'ureth1', services['ureth1'], vr_pos=vr_pos)
+    network = authority.network or validators_network(gen)
     command = [
-        'docker', 'run', '--rm', '--read-only', '--network', validators_network(gen), '--user', '10001:10001',
+        'docker', 'run', '--rm', '--read-only', '--network', network, '--user', '10001:10001',
         '-e', 'HOME=/tmp/home', '--tmpfs', '/tmp', '-v', f'{gen / "bridge"}:/work',
         '-v', f'{HERE}:{NBP}/tests/live/nb2lane:ro', '-w', NBP, image(gen), 'npx', '--no-install', 'tsx',
         'tests/live/nb2lane/smoke.ts',
     ]
 
     def run(phase):
-        return subprocess.check_output([*command, phase, '/work/nb2/wallet-smoke-private', rpc, ETH], text=True).strip()
+        return subprocess.check_output([*command, phase, '/work/nb2/wallet-smoke-private', rpc, authority.url], text=True).strip()
 
     if a.phase in ('all', 'mint'):
         key_address = run('key')
