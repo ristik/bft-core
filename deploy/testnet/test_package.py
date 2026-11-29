@@ -2228,9 +2228,10 @@ class NB2Release(unittest.TestCase):
         self.addCleanup(sys.path.remove,str(Path(__file__).parent/'bridge'))
         spec=importlib.util.spec_from_file_location('release_nb2',Path(__file__).parent/'bridge/nb2/release_nb2.py')
         m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
-    def generation(self,tmp):
+    def generation(self,tmp,*,vr_pos=False):
         gen=Path(tmp)/'gen';(gen/'bridge/nb2').mkdir(parents=True);(gen/'network').mkdir();art=Path(tmp)/'artifacts';art.mkdir()
-        (gen/'manifest.json').write_text(json.dumps({'generation':'tn-x','chain_id':31337,'genesis_hash':'0x'+'ab'*32,'validators':4,'artifacts':{'sources':{'ureth':'u'},'images':{'node':'n'}}}))
+        (gen/'manifest.json').write_text(json.dumps({'generation':'tn-x','chain_id':31337,'genesis_hash':'0x'+'ab'*32,'validators':4,
+            'pos':{'profile':'vr-pos16'} if vr_pos else None,'artifacts':{'sources':{'ureth':'u'},'images':{'node':'n'}}}))
         (art/'bridge-images.json').write_text(json.dumps({'sources':{'contracts':'c'*40,'native-bridge-plugins':'p'*40},'images':{'bridge':self.IMAGE}}))
         (gen/'network/b1-profile.json').write_text(json.dumps({'maxGas':269547540+60000000,'ordinaryCapacity':60000000}))
         record={'build':'production','gamma':'0x9301','domain':'0x'+'dd'*32,'firstBlock':11,
@@ -2239,7 +2240,8 @@ class NB2Release(unittest.TestCase):
                 'descriptors':{'semantic-profile':'0x'+'a9'*32},
                 'salt':'0x'+'a8'*32,'pins':'0x'+'a7'*32,'trustPin':'0x'+'99'*32}
         return gen,art,record
-    URETH=['unicity-reth','node','--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=4194304']   # the B1 profile's ureth flags (ubft engine-api b1-profile)
+    POOL_FLAGS=['--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=4194304']   # the B1 profile's ureth flags (ubft engine-api b1-profile)
+    URETH=['unicity-reth','node','--http',*POOL_FLAGS]
     def svc(self,entrypoint=None,**extra):
         """One execution-client service in generate.py's form (every key topology() writes), with ENTRYPOINT and EXTRA keys."""
         base={'cap_drop':['ALL'],'cpus':1.0,'entrypoint':list(entrypoint if entrypoint is not None else self.URETH),'image':'sha256:'+'a'*64,'logging':{},'mem_limit':'1536m',
@@ -2290,11 +2292,11 @@ class NB2Release(unittest.TestCase):
         cases={
             'proof source':dict(ureth2=u+['--unicity.no-proof-source']),                                       # only a non-primary validator is wrong
             'proof source ':dict(ureth4=u+['--prune.receipts.distance=64']),                                  # the NAME=VALUE form
-            'max-tx-input-bytes':dict(ureth3=['unicity-reth','node','--txpool.max-tx-gas=60000000']),           # no pool byte pin
-            'below L_max':dict(ureth4=['unicity-reth','node','--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=131072']),
-            'max-tx-gas':dict(ureth2=['unicity-reth','node','--txpool.max-tx-gas=50000000','--txpool.max-tx-input-bytes=4194304']),
+            'max-tx-input-bytes':dict(ureth3=['unicity-reth','node','--http','--txpool.max-tx-gas=60000000']),           # no pool byte pin
+            'below L_max':dict(ureth4=['unicity-reth','node','--http','--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=131072']),
+            'max-tx-gas':dict(ureth2=['unicity-reth','node','--http','--txpool.max-tx-gas=50000000','--txpool.max-tx-input-bytes=4194304']),
             'no ureth4':dict(ureth4=None),                                                                    # a missing validator
-            'differ':dict(ureth3=['unicity-reth','node','--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=8388608']),
+            'differ':dict(ureth3=['unicity-reth','node','--http','--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=8388608']),
         }
         with tempfile.TemporaryDirectory() as tmp:
             g=self.generation(tmp)
@@ -2331,31 +2333,31 @@ class NB2Release(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             gen,art,record=self.generation(tmp)
             self.write_compose(gen,self.services())
-            self.assertEqual(sorted(m.active_services(gen)),['ureth1','ureth2','ureth3','ureth4'])
+            self.assertEqual(sorted(m.active_services(gen, vr_pos=False)),['ureth1','ureth2','ureth3','ureth4'])
             # an override that adds --unicity.no-proof-source to a genesis validator (Compose would merge it in): refused
             self.write_compose(gen,self.services(),joiner={'ureth2':{'entrypoint':u+['--unicity.no-proof-source']}})
-            with self.assertRaisesRegex(SystemExit,'overrides ureth2'): m.active_services(gen)
+            with self.assertRaisesRegex(SystemExit,'overrides ureth2'): m.active_services(gen, vr_pos=False)
             self.write_compose(gen,self.services(),joiner={'ureth2':{'command':['--unicity.no-proof-source']}})
-            with self.assertRaisesRegex(SystemExit,'overrides ureth2'): m.active_services(gen)
+            with self.assertRaisesRegex(SystemExit,'overrides ureth2'): m.active_services(gen, vr_pos=False)
             # the joiner's own execution client is added, and judged by build
             self.write_compose(gen,self.services(),joiner={'ureth5':self.svc(u+['--unicity.no-proof-source']),'shard5':{'entrypoint':['ubft']}})
-            svc=m.active_services(gen)
+            svc=m.active_services(gen, vr_pos=False)
             self.assertEqual(sorted(svc),['ureth1','ureth2','ureth3','ureth4','ureth5'])
             with self.assertRaisesRegex(SystemExit,'ureth5 is not a full proof source'): self.build(gen,art,record,services=svc)
             self.write_compose(gen,self.services(),joiner={'ureth5':self.svc()})
-            self.assertIn('ureth5',self.build(gen,art,record,services=m.active_services(gen))['limits']['poolMaxTxInputBytes']['source'])
+            self.assertIn('ureth5',self.build(gen,art,record,services=m.active_services(gen, vr_pos=False))['limits']['poolMaxTxInputBytes']['source'])
             # the restore override never touches an execution client
             self.write_compose(gen,self.services(),joiner={'ureth5':self.svc()},restore={'ureth5':{'entrypoint':u+['--unicity.no-proof-source']}})
-            with self.assertRaisesRegex(SystemExit,'overrides ureth5'): m.active_services(gen)
+            with self.assertRaisesRegex(SystemExit,'overrides ureth5'): m.active_services(gen, vr_pos=False)
             self.write_compose(gen,self.services(),joiner={'ureth5':self.svc()},restore={'shard5':{'entrypoint':['ubft','shard-node']}})
-            self.assertEqual(len(m.active_services(gen)),5)
+            self.assertEqual(len(m.active_services(gen, vr_pos=False)),5)
             # every other override beside compose.yaml (an install-epoch one, the bridge overlay) may not define an execution client
             (gen/'compose.install-epoch-2.json').write_text(json.dumps({'services':{'root1':{'entrypoint':['ubft']}}}))
-            self.assertEqual(len(m.active_services(gen)),5)
+            self.assertEqual(len(m.active_services(gen, vr_pos=False)),5)
             (gen/'compose.install-epoch-3.json').write_text(json.dumps({'services':{'ureth6':self.svc()}}))
-            with self.assertRaisesRegex(SystemExit,'only the joiner override'): m.active_services(gen)
+            with self.assertRaisesRegex(SystemExit,'only the joiner override'): m.active_services(gen, vr_pos=False)
             (gen/'compose.install-epoch-3.json').unlink();(gen/'compose.extra.yaml').write_text('services:\n  ureth2:\n    command: [--unicity.no-proof-source]\n')
-            with self.assertRaisesRegex(SystemExit,'not the generated JSON form'): m.active_services(gen)
+            with self.assertRaisesRegex(SystemExit,'not the generated JSON form'): m.active_services(gen, vr_pos=False)
     def test_the_key_allowlist_is_what_topology_writes(self):
         m=self.module()
         with tempfile.TemporaryDirectory() as tmp:
@@ -2366,26 +2368,113 @@ class NB2Release(unittest.TestCase):
             self.assertEqual(set(cfg['services'][f'ureth{i}']),set(m.URETH_KEYS),'release_nb2.URETH_KEYS must be exactly the keys topology() writes')
         self.assertEqual(set(self.svc()),set(m.URETH_KEYS))   # the fixture is the generated form too
     def test_the_ureth_services_generate_py_writes_are_accepted(self):
-        m=self.module()
-        with tempfile.TemporaryDirectory() as tmp:
-            out=Path(tmp)/'tn-fixture';out.mkdir()
-            images={k:'sha256:'+'a'*64 for k in ['node','rpc','guard','signer']}
-            cfg=generate.topology(out,4,{'root':['r%d'%i for i in range(4)],'evm':['e%d'%i for i in range(4)]},images,'captcha',
-                                  ['--unicity.network-id=3','--txpool.max-tx-gas=60000000','--txpool.max-tx-input-bytes=4194304'],123456)
         import ureth_key
-        head=['/bin/sh','-c',ureth_key.PREFLIGHT,'ureth']
-        for i in range(1,5):
-            ep=cfg['services'][f'ureth{i}']['entrypoint']
-            self.assertEqual(ep[:4],head,'generate.py writes the node key preflight (bft-core#1148) ahead of ureth')
-            self.assertEqual(m.effective_argv(f'ureth{i}',cfg['services'][f'ureth{i}']),ep[4:],'the judged argv is ureth\'s own, behind the preflight')
-            self.assertEqual(ep[4:6],['unicity-reth','node'])
+        m = self.module()
+        for vr_pos in (False, True):
+            with self.subTest(vr_pos=vr_pos), tempfile.TemporaryDirectory() as tmp:
+                gen, art, _ = self.generation(tmp, vr_pos=vr_pos)
+                manifest = json.loads((gen / 'manifest.json').read_text())
+                self.assertEqual(m.is_vr_package(manifest), vr_pos)
+                cfg = self.generated_layout(gen, vr_pos)
+                self.write_compose(gen, cfg['services'], joiner=joiner.joiner_services(cfg, 5, 'r5', 'e5'))
+                services = m.active_services(gen, vr_pos=m.is_vr_package(manifest))
+                for name, service in services.items():
+                    ep = service['entrypoint']
+                    self.assertEqual(set(service), m.URETH_POD_KEYS if vr_pos else m.URETH_KEYS)
+                    self.assertEqual(ep[:4], ['/bin/sh', '-c', ureth_key.PREFLIGHT, 'ureth'])
+                    self.assertEqual(m.effective_argv(name, service, vr_pos=vr_pos), ep[4:])
+                    self.assertEqual(ep[4:6], ['unicity-reth', 'node'])
+                with patch.object(m, 'ARTIFACTS', art):
+                    limits = m.admission(gen, manifest, self.IMAGE, services)
+                    self.assertEqual(limits[3:5], (4194304, 60000000))
+                    self.assertEqual(limits[-1], 'ureth1, ureth2, ureth3, ureth4, ureth5')
+
+    @classmethod
+    def generated_layout(cls, gen, vr_pos):
+        ids = {kind: [f'{prefix}{i}' for i in range(1, 5)] for kind, prefix in (('root', 'r'), ('evm', 'e'))}
+        images = {key: 'sha256:' + 'a' * 64 for key in ('node', 'rpc', 'guard', 'signer')}
+        return generate.topology(gen, 4, ids, images, 'captcha', cls.POOL_FLAGS, vr_pos=vr_pos, utb='0x' + 'aa' * 32)
+
+    def test_generated_vr_execution_pod_references_fail_closed(self):
+        m = self.module()
+        with tempfile.TemporaryDirectory() as tmp:
+            gen, art, _ = self.generation(tmp, vr_pos=True)
+            manifest = json.loads((gen / 'manifest.json').read_text())
+            for scenario, error in (
+                ('wrong pod', 'must use network_mode service:pod1'),
+                ('both network forms', 'not the generated service form'),
+                ('missing holder', 'requires pod1'),
+                ('missing execution alias', 'requires pod1'),
+                ('holder override', 'overrides pod1'),
+                ('wrong loopback', 'must serve the VR execution RPC on pod loopback'),
+                ('pruned proof source', 'not a full proof source'),
+            ):
+                with self.subTest(scenario=scenario), patch.object(m, 'ARTIFACTS', art):
+                    services = self.generated_layout(gen, True)['services']
+                    compose = services['ureth1']
+                    override = {}
+                    if scenario == 'wrong pod':
+                        compose['network_mode'] = 'service:pod2'
+                    elif scenario == 'both network forms':
+                        compose['networks'] = ['validators']
+                    elif scenario == 'missing holder':
+                        del services['pod1']
+                    elif scenario == 'missing execution alias':
+                        services['pod1']['networks']['validators']['aliases'].remove('ureth1')
+                    elif scenario == 'holder override':
+                        override['pod1'] = {'network_mode': 'host'}
+                    elif scenario == 'wrong loopback':
+                        compose['entrypoint'] += ['--http.addr=0.0.0.0']
+                    elif scenario == 'pruned proof source':
+                        compose['entrypoint'] += ['--unicity.no-proof-source']
+                    self.write_compose(gen, services, joiner=override)
+                    with self.assertRaisesRegex(SystemExit, error):
+                        m.admission(gen, manifest, self.IMAGE, m.active_services(gen, vr_pos=True))
+
+    def test_mixed_execution_layouts_are_refused(self):
+        m = self.module()
+        for vr_pos, name in ((True, 'ureth2'), (True, 'ureth5'), (False, 'ureth2')):
+            with self.subTest(vr_pos=vr_pos, service=name), tempfile.TemporaryDirectory() as tmp:
+                gen, art, _ = self.generation(tmp, vr_pos=vr_pos)
+                manifest = json.loads((gen / 'manifest.json').read_text())
+                cfg = self.generated_layout(gen, vr_pos)
+                base = cfg['services']
+                extra = joiner.joiner_services(cfg, 5, 'r5', 'e5')
+                service = (base | extra)[name]
+                if vr_pos:
+                    service.pop('network_mode')
+                    service['networks'] = ['validators']
+                else:
+                    service.pop('networks')
+                    service['network_mode'] = 'service:pod2'
+                self.write_compose(gen, base, joiner=extra)
+                expected = 'VR pod' if vr_pos else 'plain'
+                with self.assertRaisesRegex(SystemExit, f'{name}.*{expected} layout'):
+                    m.active_services(gen, vr_pos=m.is_vr_package(manifest))
+                services = {key: value for key, value in (base | extra).items() if m.URETH_SERVICE.fullmatch(key)}
+                with patch.object(m, 'ARTIFACTS', art), self.assertRaisesRegex(SystemExit, f'{name}.*{expected} layout'):
+                    m.admission(gen, manifest, self.IMAGE, services)
+
+    def test_execution_http_must_be_enabled(self):
+        m = self.module()
+        for vr_pos in (False, True):
+            with self.subTest(vr_pos=vr_pos), tempfile.TemporaryDirectory() as tmp:
+                gen, art, _ = self.generation(tmp, vr_pos=vr_pos)
+                manifest = json.loads((gen / 'manifest.json').read_text())
+                base = self.generated_layout(gen, vr_pos)['services']
+                base['ureth3']['entrypoint'].remove('--http')
+                self.write_compose(gen, base)
+                services = m.active_services(gen, vr_pos=m.is_vr_package(manifest))
+                with patch.object(m, 'ARTIFACTS', art), self.assertRaisesRegex(SystemExit, 'ureth3 must enable the execution RPC with --http'):
+                    m.admission(gen, manifest, self.IMAGE, services)
+
     def test_only_the_generated_key_preflight_is_stripped(self):
         # #1155's /bin/sh -c '<preflight>; exec "$@"' wrapper: exactly ureth_key's text is recognised; any other wrapper or text Compose would rewrite is refused
         import ureth_key
         m=self.module();u=self.URETH
         pre=ureth_key.PREFLIGHT
-        self.assertEqual(m.effective_argv('ureth1',self.svc(ureth_key.entrypoint(u))),u)
-        self.assertEqual(m.effective_argv('ureth1',self.svc(u)),u,'the bare generated form still judges')
+        self.assertEqual(m.effective_argv('ureth1',self.svc(ureth_key.entrypoint(u)),vr_pos=False),u)
+        self.assertEqual(m.effective_argv('ureth1',self.svc(u),vr_pos=False),u,'the bare generated form still judges')
         self.assertIsNone(m.COMPOSE_REWRITES.search(pre),'Compose leaves the preflight as written: its one $ is "$@"')
         for name,ep,msg in (
                 ('$$-escaped preflight (Compose renders it the same, generate.py never writes it)',['/bin/sh','-c',pre.replace('"$@"','"$$@"'),'ureth',*u],'other than the generated'),
@@ -2397,9 +2486,9 @@ class NB2Release(unittest.TestCase):
                 ('an escaped $ behind the preflight',[*ureth_key.entrypoint(u),'--x=$$y'],'would rewrite'),
                 ('sh by another path',['sh','-c',pre,'ureth',*u],'would rewrite')):
             with self.subTest(name):
-                with self.assertRaisesRegex(SystemExit,msg): m.effective_argv('ureth1',self.svc(ep))
+                with self.assertRaisesRegex(SystemExit,msg): m.effective_argv('ureth1',self.svc(ep),vr_pos=False)
         with patch.object(ureth_key,'PREFLIGHT',pre.replace('"$@"','"${@}"')):
-            with self.assertRaisesRegex(SystemExit,'would interpolate'): m.effective_argv('ureth1',self.svc(u))
+            with self.assertRaisesRegex(SystemExit,'would interpolate'): m.effective_argv('ureth1',self.svc(u),vr_pos=False)
     def test_another_image_than_the_recorded_one_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             gen,art,record=self.generation(tmp)
@@ -2751,6 +2840,90 @@ class NB2DriverKeys(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, 'require B1 execution revision 2'):
                     m.run_deployment(gen, gen / 'evidence', 1, gen / 'output')
 
+    def test_nb2_creation_and_readback_use_the_generated_rpc_layout(self):
+        m = self.deploy_module()
+        receipt = {'status': '0x1', 'contractAddress': '0x1234', 'transactionHash': '0x5678', 'blockNumber': '0x8'}
+        pod, ureth = 'a' * 64, 'b' * 64
+        namespace = 'container:' + pod
+        for vr_pos in (False, True):
+            with self.subTest(vr_pos=vr_pos), tempfile.TemporaryDirectory() as tmp:
+                gen = Path(tmp)
+                compose = NB2Release.generated_layout(gen, vr_pos)
+                (gen / 'compose.yaml').write_text(json.dumps(compose))
+                svc = m.release_nb2.active_services(gen, vr_pos=vr_pos)['ureth2']
+                with patch.object(m.subprocess, 'check_output', side_effect=[pod + '\n', ureth + '\n', namespace + '\n']) as docker:
+                    target = m.execution_rpc(gen, 'ureth2', svc, vr_pos=vr_pos)
+                if vr_pos:
+                    prefix = ['docker', 'compose', '-f', str(gen / 'compose.yaml'), 'ps', '--status', 'running', '-q']
+                    self.assertEqual([c.args[0] for c in docker.call_args_list], [prefix + ['pod2'], prefix + ['ureth2'],
+                                     ['docker', 'inspect', '--format', '{{.HostConfig.NetworkMode}}', ureth]])
+                    self.assertEqual(target, m.ExecutionRPC('http://127.0.0.1:8545', namespace))
+                else:
+                    docker.assert_not_called()
+                    self.assertEqual(target, m.ExecutionRPC('http://ureth2:8545'))
+                with patch.object(m, 'tools', side_effect=['"0x1"', json.dumps(receipt)]) as cast:
+                    self.assertEqual(m.rpc(gen, target, 'eth_chainId'), '0x1')
+                    self.assertEqual(m.create(gen, '0x6060', 'vault', target=target), receipt)
+                for invocation, operation in zip(cast.call_args_list, ('rpc', 'send'), strict=True):
+                    self.assertEqual(invocation.args[:5], (gen, 'cast', operation, '--rpc-url', target.url))
+                    self.assertEqual(invocation.kwargs, {'capture': True, 'network': namespace} if vr_pos else {'capture': True})
+
+    def test_nb2_wallet_smoke_runs_with_a_plain_or_pod_execution_rpc(self):
+        nb2_dir = str(Path(__file__).parent / 'bridge/nb2')
+        sys.path.insert(0, nb2_dir)
+        self.addCleanup(sys.path.remove, nb2_dir)
+        import smoke_nb2
+
+        pod = 'a' * 64
+        for vr_pos in (False, True):
+            with self.subTest(vr_pos=vr_pos), tempfile.TemporaryDirectory() as tmp:
+                gen = Path(tmp).resolve() / 'generation'
+                (gen / 'bridge/nb2').mkdir(parents=True)
+                (gen / 'manifest.json').write_text(json.dumps({'pos': {'profile': 'vr-pos16'} if vr_pos else None}))
+                (gen / 'compose.yaml').write_text(json.dumps(NB2Release.generated_layout(gen, vr_pos)))
+                evidence = Path(tmp) / 'evidence'
+                argv = ['smoke_nb2.py', str(gen), '--evidence', str(evidence)]
+                network = 'container:' + pod if vr_pos else 'generation_validators'
+                authority = 'http://127.0.0.1:8545' if vr_pos else 'http://ureth1:8545'
+                lookup = iter([pod, 'b' * 64, network] if vr_pos else [])
+                phases = iter(['0x1234', '{"stage":"mint"}', '{"stage":"return"}'])
+
+                def check_output(command, *, text):
+                    # Apply subprocess's path-like argument contract to the generated argv.
+                    for arg in command:
+                        os.fsencode(arg)
+                    return next(phases) if command[:2] == ['docker', 'run'] else next(lookup)
+
+                with (patch.object(sys, 'argv', argv), patch.object(smoke_nb2.os, 'getuid', return_value=10001),
+                      patch.object(smoke_nb2, 'image', return_value=NB2Release.IMAGE),
+                      patch.object(smoke_nb2, 'validators_network', return_value='generation_validators') as validators,
+                      patch.object(smoke_nb2, 'cast', return_value='1') as cast,
+                      patch.object(smoke_nb2.subprocess, 'check_output', side_effect=check_output) as docker):
+                    smoke_nb2.main()
+
+                commands = [c.args[0] for c in docker.call_args_list if c.args[0][:2] == ['docker', 'run']]
+                self.assertEqual(len(commands), 3)
+                for command, phase in zip(commands, ('key', 'mint', 'return'), strict=True):
+                    self.assertEqual(command[command.index('--network') + 1], network)
+                    self.assertEqual(command[-4:], [phase, '/work/nb2/wallet-smoke-private', 'http://rpc:8545', authority])
+                if vr_pos:
+                    validators.assert_not_called()
+                cast.assert_called_once_with(gen, 'balance', '--rpc-url', 'http://rpc:8545', '0x1234')
+
+    def test_nb2_vr_rpc_refuses_a_stopped_or_unpaired_container(self):
+        m = self.deploy_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            gen = Path(tmp)
+            svc = NB2Release.generated_layout(gen, True)['services']['ureth1']
+            for responses, error in (
+                ([''], 'pod1 must have exactly one running container'),
+                (['a' * 64, ''], 'ureth1 must have exactly one running container'),
+                (['a' * 64, 'b' * 64, 'container:' + 'c' * 64], 'outside its configured pod1'),
+            ):
+                with self.subTest(error=error), patch.object(m.subprocess, 'check_output', side_effect=responses):
+                    with self.assertRaisesRegex(SystemExit, error):
+                        m.execution_rpc(gen, 'ureth1', svc, vr_pos=True)
+
     @unittest.skipUnless(os.getenv('TN_PINNED_URETH'), 'requires the pinned ureth checkout')
     def test_nb2_descriptors_match_paired_source_revisions(self):
         m = self.deploy_module()
@@ -3028,6 +3201,40 @@ class UrethKey(unittest.TestCase):
             mounts=[m for m in svc.get('volumes',[]) if 'ureth-key' in m]
             self.assertEqual(mounts,['./validator%s/ureth-key:/ureth-key:ro'%name[5:]] if name.startswith('ureth') else [],name)
         self.assertEqual(services['ureth1']['restart'],'unless-stopped')
+    def test_node_id_is_the_enode_public_key(self):
+        import ureth_key
+        # secp256k1: 1*G and the published 2*G
+        self.assertEqual(ureth_key.node_id('%064x'%1),'%064x%064x'%ureth_key.G)
+        self.assertEqual(ureth_key.node_id('%064x'%2),'c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5'
+                                                       '1ae168fea63dc339a3c58419466ceaeef7f632653266d0e1236431a950cfe52a')
+        for bad in ('0'*64,'%064x'%ureth_key.N):
+            with self.assertRaises(ValueError): ureth_key.node_id(bad)
+    def test_each_genesis_ureth_trusts_every_other_one(self):
+        # bft-core#1362: ureth gossips pending transactions among trusted peers only (trusted_nodes_only, ristik/ureth#34); without them a
+        # transaction sent to one execution client stayed in that pool, and the direct-RPC finalizer rehearsal stalled when its leader could not build
+        import ureth_key
+        tmp=tempfile.mkdtemp();self.addCleanup(shutil.rmtree,tmp)
+        out=Path(tmp)/'tn-fixture';out.mkdir()
+        for i in (1,2,3,4): (out/f'validator{i}').mkdir(); ureth_key.create(out/f'validator{i}'/ureth_key.DIR)
+        ids=ureth_key.node_ids(out,4)
+        self.assertEqual(len(set(ids.values())),4)
+        images={k:'sha256:'+'a'*64 for k in ['node','rpc','guard','signer']}
+        for vr_pos in (False,True):
+            with self.subTest(vr_pos=vr_pos):
+                services=generate.topology(out,4,{'root':['r%d'%i for i in range(4)],'evm':['e%d'%i for i in range(4)]},images,'captcha',
+                                           ['--unicity.network-id','3'],vr_pos=vr_pos,ureth_peers=ids)['services']
+                for i in (1,2,3,4):
+                    entry=services['ureth%d'%i]['entrypoint']
+                    peers=entry[entry.index('--trusted-peers')+1].split(',')
+                    self.assertEqual(peers,['enode://%s@ureth%d:30303'%(ids[j],j) for j in (1,2,3,4) if j!=i])
+                    self.assertIn('--disable-discovery',entry)
+                    self.assertNotIn('--trusted-peers',entry[entry.index('--log.file.max-files'):],'not part of the shipped chain-bound vector (#1321)')
+                    self.assertFalse(services['ureth%d'%i].get('ports'),'the devp2p port stays on the private network')
+                    if vr_pos: self.assertIn('ureth%d'%i,services['pod%d'%i]['networks']['validators']['aliases'])
+                clone=joiner.joiner_services({'services':services},5,'r5','e5')['ureth5']['entrypoint']
+                self.assertNotIn('--trusted-peers',clone,'a joiner is not trusted by the genesis ureths: no one-sided list')
+        boot=self.cfg()['services']
+        self.assertNotIn('--trusted-peers',boot['ureth1']['entrypoint'],'the boot compose (no keys yet) names no peers')
     def test_the_joiner_clone_mounts_its_own_key(self):
         services=joiner.joiner_services(self.cfg(),5,'r5','e5')
         self.assertIn('./validator5/ureth-key:/ureth-key:ro',services['ureth5']['volumes'])

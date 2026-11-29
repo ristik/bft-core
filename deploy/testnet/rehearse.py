@@ -629,7 +629,7 @@ class Rehearsal:
 
     def relayer(self, key_file, *args, joiner=False, mounts=()):
         """`ubft pos-relayer tx ...` in a one-shot container (node_run): the public gateway has no X-Forwarded-For from a host client and the relayer sends each
-        transaction to every validator (their pools do not gossip), so it talks to the execution clients directly. The key is copied to a directory only uid 10001
+        transaction to every validator (a joiner's pool has no gossip, bft-core#1362), so it talks to the execution clients directly. The key is copied to a directory only uid 10001
         can read, mounted read-only, and removed afterwards. The relayer's own output is returned: (exit status, stderr). With `joiner` the staged file is a `join`
         identity file instead of a sender key; `mounts` are further volumes."""
         staging = Path(tempfile.mkdtemp(prefix='tn-relayer-key-'))

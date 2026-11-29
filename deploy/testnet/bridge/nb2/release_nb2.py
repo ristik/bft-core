@@ -75,10 +75,11 @@ def driver(gen, *args, env_file=None):
     return out.stdout
 
 
-# The exact keys generate.py's topology() writes for an execution client (and joiner.py clones). A ureth service with any other key (extends, command,
-# a merge, anything new) is refused: the manifest judges the generated form only and never resolves Compose's inheritance or merging.
+# The exact keys generate.py's topology() writes for an execution client (and joiner.py clones). VR replaces `networks` with the matching pod's
+# `network_mode`. A service with any other key is refused so the manifest never has to resolve Compose inheritance or merging.
 URETH_KEYS = frozenset({'cap_drop', 'cpus', 'entrypoint', 'image', 'logging', 'mem_limit', 'networks', 'pids_limit', 'read_only', 'restart', 'security_opt',
                         'stop_grace_period', 'tmpfs', 'volumes'})
+URETH_POD_KEYS = (URETH_KEYS - {'networks'}) | {'network_mode'}
 URETH_SERVICE = re.compile(r'^ureth\d+$')
 
 
@@ -100,14 +101,31 @@ def key_preflight():
     return head
 
 
-def effective_argv(name, service):
-    """The arguments SERVICE runs with, in the only form generate.py writes: exactly its keys (URETH_KEYS), `entrypoint` a list of plain strings, behind
+def is_vr_package(package):
+    return (package.get('pos') or {}).get('profile') == 'vr-pos16'
+
+
+def execution_pod(name, service, *, vr_pos):
+    """Validate the execution service's generated shape for the manifest's profile and identify its network holder, if any."""
+    keys = URETH_POD_KEYS if vr_pos else URETH_KEYS
+    if not isinstance(service, dict) or set(service) != keys:
+        extra = sorted(set(service) - keys) if isinstance(service, dict) else []
+        missing = sorted(keys - set(service)) if isinstance(service, dict) else []
+        layout = 'VR pod' if vr_pos else 'plain'
+        raise SystemExit(f'{name} is not the generated service form for the {layout} layout (extra keys {extra}, missing {missing}): refused')
+    if vr_pos:
+        pod = 'pod' + name.removeprefix('ureth')
+        if not URETH_SERVICE.fullmatch(name) or service['network_mode'] != 'service:' + pod:
+            raise SystemExit(f'{name} must use network_mode service:{pod}: refused')
+        return pod
+    return None
+
+
+def effective_argv(name, service, *, vr_pos):
+    """The arguments SERVICE runs with, in the forms generate.py writes: exactly its keys, `entrypoint` a list of plain strings, behind
     the node key preflight (key_preflight: exactly ureth_key's text, stripped) or bare. Anything else is refused, so Compose is never emulated: no extends
     or command, no string entrypoint, no other argument holding `$`, a backslash or a quote (a `$$` too: Compose would render it `$`)."""
-    if not isinstance(service, dict) or set(service) != URETH_KEYS:
-        extra = sorted(set(service) - URETH_KEYS) if isinstance(service, dict) else []
-        missing = sorted(URETH_KEYS - set(service)) if isinstance(service, dict) else []
-        raise SystemExit(f'{name} is not the generated service form (extra keys {extra}, missing {missing}): refused')
+    pod = execution_pod(name, service, vr_pos=vr_pos)
     ep = service['entrypoint']
     if not isinstance(ep, list) or not all(isinstance(x, str) for x in ep):
         raise SystemExit(f'{name}\'s entrypoint is not a list of strings ({type(ep).__name__}): refused')
@@ -121,21 +139,45 @@ def effective_argv(name, service):
     odd = [x for x in ep if any(c in x for c in '$\\\'"')]
     if odd:
         raise SystemExit(f'{name}\'s entrypoint has arguments Compose would rewrite (interpolation, escapes or quotes): {odd[:3]} (refused)')
+    if '--http' not in ep:
+        raise SystemExit(f'{name} must enable the execution RPC with --http: refused')
+    if pod and (flag(ep, '--http.addr'), flag(ep, '--http.port')) != ('127.0.0.1', '8545'):
+        raise SystemExit(f'{name} must serve the VR execution RPC on pod loopback port 8545: refused')
     return list(ep)
 
 
-def active_services(gen):
+def active_services(gen, *, vr_pos):
     """Every execution-client service of the generation's Compose files: compose.yaml, and every override beside it (compose*.json/yaml: the joiner and
     restore overrides handoff_ops.compose_files selects, the install-epoch ones, the protocol 6/7 bridge overlay). Only the joiner override may add an
     execution client (the joiner's clone of a genesis one, a new name); no override may touch one the base defines, and no other override may define
-    one at all: Compose would merge them, and the manifest judges whole generated services only."""
+    one at all: Compose would merge them, and the manifest judges whole generated services only. A VR pod must be defined beside its execution
+    service, with its validator-network alias. An override cannot change a pod already judged."""
     import sys
     if str(TESTNET) not in sys.path:
         sys.path.insert(0, str(TESTNET))
     import handoff_ops
     gen = Path(gen)
     base = json.loads((gen / 'compose.yaml').read_text()).get('services', {})
-    out = {n: s for n, s in base.items() if URETH_SERVICE.match(n)}
+    out = {}
+    pods = set()
+
+    def add(name, service, siblings):
+        pod = execution_pod(name, service, vr_pos=vr_pos)
+        if pod:
+            if siblings is not base and pod in base:
+                raise SystemExit(f'the joiner overrides {pod}, an existing network holder (refused)')
+            holder = siblings.get(pod)
+            networks = holder.get('networks') if isinstance(holder, dict) else None
+            validators = networks.get('validators') if isinstance(networks, dict) else None
+            aliases = validators.get('aliases') if isinstance(validators, dict) else None
+            if not isinstance(aliases, list) or name not in aliases or 'network_mode' in holder or 'extends' in holder:
+                raise SystemExit(f'{name} requires {pod} in the same Compose file with its validators network alias: refused')
+            pods.add(pod)
+        out[name] = service
+
+    for name, service in base.items():
+        if URETH_SERVICE.fullmatch(name):
+            add(name, service, base)
     overrides = sorted((p for p in gen.iterdir() if p.is_file() and p.name.startswith('compose') and p.name != 'compose.yaml' and p.suffix in ('.json', '.yaml', '.yml')),
                        key=lambda p: (p.name != handoff_ops.JOINER_OVERRIDE, p.name))   # the joiner override first, as compose_files orders it
     for path in overrides:
@@ -145,14 +187,18 @@ def active_services(gen):
             raise SystemExit(f'{path.name} is not the generated JSON form: the manifest cannot judge it (refused)')
         if not isinstance(services, dict):
             raise SystemExit(f'{path.name}: services is not a mapping')
+        overridden = pods.intersection(services)
+        if overridden:
+            pod = min(overridden)
+            raise SystemExit(f'{path.name} overrides {pod}, the network holder of an execution client (refused)')
         for name, svc in services.items():
-            if not URETH_SERVICE.match(name):
+            if not URETH_SERVICE.fullmatch(name):
                 continue
             if name in out:
                 raise SystemExit(f'{path.name} overrides {name}, which an earlier file defines: an override may not alter an execution client (refused)')
             if path.name != handoff_ops.JOINER_OVERRIDE:
                 raise SystemExit(f'{path.name} defines {name}: only the joiner override adds an execution client (refused)')
-            out[name] = svc
+            add(name, svc, services)
     return out
 
 
@@ -178,12 +224,13 @@ def admission(gen, package, image_id, services):
         raise SystemExit(f'artifacts/bridge-images.json records {images["images"]["bridge"]}, but the deploy ran {image_id}')
     profile_bytes = (gen / 'network/b1-profile.json').read_bytes()
     b1 = json.loads(profile_bytes)
+    vr_pos = is_vr_package(package)
     per = {}
     for i in range(1, package['validators'] + 1):
         if not isinstance(services.get(f'ureth{i}'), dict):
             raise SystemExit(f'compose.yaml has no ureth{i}: the manifest describes every validator\'s pool')
     for name in sorted(services, key=lambda n: int(n[5:])):
-        per[name] = validator_pins(name, effective_argv(name, services[name]), b1)
+        per[name] = validator_pins(name, effective_argv(name, services[name], vr_pos=vr_pos), b1)
     if len(set(per.values())) != 1:
         raise SystemExit(f'the validators\' pools differ ({per}): one admission policy per deployment')
     pool, pool_gas = next(iter(per.values()))
