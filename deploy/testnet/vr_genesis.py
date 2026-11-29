@@ -217,7 +217,7 @@ def pos_measurement(a, out, module_hash, name):
 
 # The Compose ceremony already has a trust base and pending authorities. Use
 # those exact node keys in the same two-pass plan and verifier as the CLI.
-def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, funded, flags):
+def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, funded, flags, bridge=None):
     trust = home / 'trust-base.json'
     conf = home / f'shard-conf-{PARTITION}_0.json'
     profile = home / 'b1-profile.json'
@@ -225,6 +225,10 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, fund
     balances = {addr: hex(int(value['balance'])) for addr, value in funded['alloc'].items()}
     balances.update({key['address']: hex(DEV_FUND_WEI) for key in keys['owners'] + keys['signers']})
     merge_alloc(funded, {addr: {'balance': balances[addr]} for addr in balances if addr not in funded['alloc']})
+    if bridge:
+        # the immutable emitter table of the bridge-receipt rule (bft-core#1355): a reserved account, never a funded one
+        import bridge_receipts
+        merge_alloc(funded, {bridge_receipts.TABLE: bridge_receipts.table_account([(e['address'], e['role']) for e in bridge['emitters']])})
     bindings = [{'rootNodeId': root, 'evmNodeId': evm} for root, evm in zip(roots, evms, strict=True)]
     (network / 'genesis-bindings.json').write_text(json.dumps(bindings) + '\n')
     (network / 'funded-accounts.json').write_text(json.dumps(balances) + '\n')
@@ -266,12 +270,21 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, fund
     contracts = a.pos_contracts.resolve()
     run(contracts / 'script/vr-pos-genesis.sh', network / 'vr-input.json', home / 'vr-contracts', cwd=contracts, env=pos_genesis_env())
     shutil.copy2(home / 'vr-contracts/deployment.json', network / 'deployment.json')
-    identity = finalize(merge_alloc(funded, json.loads((home / 'vr-contracts/alloc.json').read_text())))
+    contracts_alloc = json.loads((home / 'vr-contracts/alloc.json').read_text())
+    if bridge:
+        # the rule is latched at genesis: VR's activations[0] (change id 1), activationCount 1, nextChangeId 2
+        import bridge_receipts
+        key = next(k for k in contracts_alloc if k.lower().removeprefix('0x') == VR.removeprefix('0x'))
+        contracts_alloc[key] = bridge_receipts.patch_vr(contracts_alloc[key], bridge['pins'])
+    identity = finalize(merge_alloc(funded, contracts_alloc))
     full = home / 'full-shard-conf.json'
     if full.read_bytes() != reconciled.read_bytes():
         raise VRGenesisError('the contracts allocation changed the full shard configuration')
     fresh, provenance = fresh_measurement(a, network)
     flags = [*flags, '--unicity.genesis-commitment=' + genesis_commitment(json.loads((home / 'genesis.json').read_text()))]
+    if bridge:
+        import bridge_receipts
+        flags = [*flags, *bridge_receipts.ureth_flags(bridge['pins'])]
     max_gas = int(json.loads(profile.read_text())['maxGas'])
     (network / 'ureth-flags.txt').write_text(' '.join(ureth_runtime_flags(flags, max_gas)) + '\n')
     (network / 'fee-collector.txt').write_text(FEE_COLLECTOR + '\n')

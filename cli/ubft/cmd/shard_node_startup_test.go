@@ -105,6 +105,9 @@ func (f engineFixture) start(t *testing.T) *httptest.Server {
 				"stateRoot":  "0x" + strings.Repeat("00", 32),
 				"timestamp":  "0x0",
 			})
+		case "unicity_rulesV1":
+			// the Unicity rule view of an execution client that enforces no bridge-receipt profile (the fixtures pin none)
+			writeResult(w, req.ID, map[string]any{"bridgeReceipts": nil})
 		case "eth_chainId":
 			if f.nullChainID {
 				writeResult(w, req.ID, nil)
