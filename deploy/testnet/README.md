@@ -372,7 +372,18 @@ generation.
 
 For the rejection rehearsal, run `rehearse.py --generation G --evidence E --ubft BIN --stages vr-reject`
 as a separate invocation. Use a running VR/P85 generation with no joiner from
-another stage. `vr-reject` creates its own joiner and can resume it if interrupted.
+another stage. `vr-reject` creates its own joiner. A rerun can reuse a fully
+admitted joiner only while its election result is still discoverable as open and
+`Published`.
+
+- An interruption before registration saves the staking ID causes the resume
+  check to fail.
+- An interruption between registration and admission can leave the joiner
+  ineligible. A rerun with a saved staking ID skips policy provisioning and
+  `validator apply`.
+- Once the election output clears, a rerun cannot recover the original
+  rejection check.
+
 Allow several hours for the 16,384-progress-unit reservation lifetime and the
 next election. At two units per second, expiry alone takes about 2.3 hours.
 
