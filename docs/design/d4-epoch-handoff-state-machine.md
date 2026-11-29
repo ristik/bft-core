@@ -103,9 +103,21 @@ RecordID = SHA256(CBOR(["UNICITY_ORDERED_HANDOFF_RECORD",1,network,e,
 
 The ten fields above are followed by an optional positional tail, present only
 as far as it is needed: `frozenParent` (bound at Prepare), then `pos` (the
-root's P85 source state), then `unackedParent`. A slot before the last used
-one is encoded as an empty byte string; with none of them used the preimage is
-the ten fields, so states that never carry them keep their digests.
+root's P85 source state), then `unackedParent`, `vr`, `primaryResult` and
+`candidateDigest`. A slot before the last used one is encoded as an empty byte
+string; with none of them used the preimage is the ten fields, so states that
+never carry them keep their digests.
+
+An attempt under the Freeze/Commit expiry rule (`freeze-commit-expiry-v1-n24`,
+selected from the VR activation schedule at Prepare) appends, after all six
+byte-string slots, one versioned array
+`[1, commitDeadlineRounds, commitExpiryRound, protectedBlocks]`. `N` is fixed
+at Prepare, the first expiry round `F+N+1` at Freeze (checked arithmetic; a
+Freeze whose expiry is unrepresentable or the maximum round is refused), and
+`protectedBlocks` is 2 after an Abort out of an opted-in `endorsed` attempt,
+decremented by each ordinary child. A legacy attempt has no such array. The
+vectors are `rootchain/consensus/storage/testdata/handoff-expiry-vectors.json`
+and `evmroot/d4_commit_expiry_test.go`.
 
 `unackedParent` is the frozen parent of a committed handoff that installed no
 EVM assignment (a root-only step), kept until the designated EVM shard has

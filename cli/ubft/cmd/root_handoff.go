@@ -314,7 +314,7 @@ func newRootCmd() *cobra.Command {
 					continue
 				}
 				if status.State == "committed" {
-					_, err := fmt.Fprintf(cmd.OutOrStdout(), "Abort already committed: record %s ordered at round %d; committed root block %s at round %d\n", status.RecordID, status.OrderedRound, status.CommittedRootID, status.CommittedRootRound)
+					_, err := fmt.Fprintf(cmd.OutOrStdout(), "Abort already committed: record %s ordered at round %d; committed root block %s at round %d%s\n", status.RecordID, status.OrderedRound, status.CommittedRootID, status.CommittedRootRound, abortOutcomeNote(status))
 					return err
 				}
 				if status.State == "too_late" {
@@ -339,7 +339,7 @@ func newRootCmd() *cobra.Command {
 					last = status
 					if status.State == "committed" {
 						cancel()
-						_, err := fmt.Fprintf(cmd.OutOrStdout(), "committed Abort record %s ordered at round %d; committed root block %s at round %d\n", status.RecordID, status.OrderedRound, status.CommittedRootID, status.CommittedRootRound)
+						_, err := fmt.Fprintf(cmd.OutOrStdout(), "committed Abort record %s ordered at round %d; committed root block %s at round %d%s\n", status.RecordID, status.OrderedRound, status.CommittedRootID, status.CommittedRootRound, abortOutcomeNote(status))
 						return err
 					}
 					if status.State == "too_late" {
@@ -572,4 +572,18 @@ func proposeOnce(ctx context.Context, client *http.Client, endpoints []string, r
 		return accepted, fmt.Errorf("only %d/%d validators endorsed: %w", accepted, len(endpoints), errors.Join(refusals...))
 	}
 	return accepted, nil
+}
+
+// abortOutcomeNote names how a committed Abort was authorized when the root reports it: expiry_abort is the old root QC's mandatory Abort of
+// an expired endorsed attempt (no operator approvals were needed), signed_abort the operator's quorum-approved one. Empty for an older root.
+func abortOutcomeNote(status abdrc.HandoffAbortStatus) string {
+	note := ""
+	if status.Outcome != "" {
+		note = " (outcome " + status.Outcome
+		if status.ProtectedBlocks != 0 {
+			note += fmt.Sprintf(", %d protected ordinary blocks before the next Prepare", status.ProtectedBlocks)
+		}
+		note += ")"
+	}
+	return note
 }

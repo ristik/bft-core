@@ -19,6 +19,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/rootchain/vrschedule"
 	"github.com/unicitynetwork/bft-core/vradmit"
+	"github.com/unicitynetwork/bft-core/vrrules"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -471,6 +472,34 @@ func TestVRRecoveryLeaderOrdersPrepareFreezeAndH(t *testing.T) {
 	held, err := x.blockStore().HandoffCandidate(body.id[:])
 	require.NoError(t, err)
 	require.Equal(t, plan.CandidatePreimage, held, "the fetched candidate is retained for the executor and the acknowledgement")
+
+	// Freeze/Commit expiry: the same exact recovery under the opted-in rule goes through the shared reconstruction (no VR route, no
+	// recovery-specific builder) and orders the identical H before the cutoff; from the cutoff on the leader orders the Freeze-bound
+	// Abort before reading any plan, candidate or peer.
+	opted := endorsed
+	opted.CommitDeadlineRounds, opted.CommitExpiryRound = vrrules.FreezeCommitExpiryRounds, freeze.OrderedRound+vrrules.FreezeCommitExpiryRounds+1
+	parent.ShardState.Control = &opted
+	x.vr.retained = func([]byte) ([]byte, error) {
+		t.Fatal("the opted-in path reads the authenticated store")
+		return nil, nil
+	}
+	x.witnesses = func(context.Context, [32]byte, []peer.ID, int) ([]byte, error) {
+		t.Fatal("the evidence is held")
+		return nil, nil
+	}
+	reconstructed, err := x.handoffRecordsForRound(freeze.OrderedRound+2, qc)
+	require.NoError(t, err)
+	require.Equal(t, records, reconstructed, "the reconstruction orders the recovery's own H")
+	x.witnesses = func(context.Context, [32]byte, []peer.ID, int) ([]byte, error) {
+		t.Fatal("expiry precedes any fetch")
+		return nil, nil
+	}
+	abort, err := x.handoffRecordsForRound(opted.CommitExpiryRound, qc)
+	require.NoError(t, err)
+	require.Len(t, abort, 2)
+	want, proof, err := storage.HandoffExpiryAbort(&opted, opted.CommitExpiryRound)
+	require.NoError(t, err)
+	require.Equal(t, [][]byte{want, proof}, abort)
 }
 
 // A plan distributed through the intent endpoint is judged against this root's own committed chain before a Prepare is spent on it.

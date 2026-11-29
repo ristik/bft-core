@@ -175,6 +175,9 @@ type Q3Status struct {
 	AcquiresActivations bool
 	// HandoffRefused are the handoff records this root's leader rounds leave out because its own executor refuses them (#1306)
 	HandoffRefused []HandoffRefused
+	// Handoff is the committed head's handoff deadline state: the Freeze/Commit expiry round, the protected blocks after an opted-in
+	// endorsed Abort and the terminal outcome. Nil when the chain has no handoff control.
+	Handoff *HandoffDeadline `json:",omitempty"`
 }
 
 // Q3Status reports the chain this node's verified history is rooted in, the staged candidate and the installed epoch.
@@ -192,7 +195,7 @@ func (x *ConsensusManager) Q3Status() (Q3Status, error) {
 		follower = x.safety.member(installed) != nil
 	}
 	return Q3Status{Network: cfg.Network, Genesis: cfg.Genesis, Staged: x.q3Staged.Load(), ActiveEpoch: installed, Follower: follower,
-		Switch: x.SwitchState(), InProcessSwitch: x.switcher != nil, AcquiresActivations: x.acquirer() != nil, HandoffRefused: x.HandoffRefusals()}, nil
+		Switch: x.SwitchState(), InProcessSwitch: x.switcher != nil, AcquiresActivations: x.acquirer() != nil, HandoffRefused: x.HandoffRefusals(), Handoff: x.HandoffDeadline()}, nil
 }
 
 // ErrV3CandidateSuperseded is returned when the candidate the members signed readiness for is not the one this validator would derive any

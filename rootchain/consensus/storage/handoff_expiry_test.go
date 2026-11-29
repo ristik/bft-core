@@ -113,3 +113,75 @@ func TestHandoffExpiryAuthorityAndVectors(t *testing.T) {
 	restored.ProtectedBlocks = 3
 	require.ErrorIs(t, validateControl(&restored), ErrControlCheckpoint)
 }
+
+// A legacy endorsed attempt (no deadline selected at its Prepare) keeps the signed-Abort rule however late the Abort is ordered: the
+// real verifier refuses the expiry companion in place of the old-set signatures, an ordinary extension and a late H stay valid, and a
+// signed Abort opens no protected interval.
+func TestLegacyEndorsedRefusesExpiryCompanion(t *testing.T) {
+	f := newAuthorizedFixture(t)
+	freeze := f.record("freeze", 3, 0)
+	freeze.ActivationRound = 40
+	const network, epoch = 5, 1
+	parent := &evmroot.ControlState{Network: network, Epoch: epoch, Phase: "endorsed", OrderedRound: 3,
+		PredecessorBodyID: freeze.PredecessorBodyID, RecordBytes: freeze.Bytes(),
+		FrozenParent: bytes.Repeat([]byte{5}, 32), PreviousDigest: bytes.Repeat([]byte{9}, 32)}
+	require.NoError(t, validateControl(parent))
+	late := 3 + 10*vrrules.FreezeCommitExpiryRounds
+	require.False(t, EndorsedHandoffExpired(parent, late))
+	_, _, err := HandoffExpiryAbort(parent, late)
+	require.ErrorIs(t, err, ErrHandoffExpiryRequired)
+	abort := freeze
+	abort.Kind, abort.OrderedRound, abort.SuccessorTRHash = "abort", late, make([]byte, 32)
+	proof, err := types.Cbor.Marshal([]any{"UNICITY_HANDOFF_EXPIRY_ABORT", uint64(1), freeze.ID()})
+	require.NoError(t, err)
+	_, err = applyHandoffRecord(parent, abort.Bytes(), network, epoch, late, f.store.handoffAuth, proof)
+	require.ErrorIs(t, err, ErrHandoffRecord)
+	require.NotErrorIs(t, err, ErrHandoffExpiryRequired)
+	commit := freeze
+	commit.Kind, commit.OrderedRound, commit.SuccessorTRHash = "commit", late, bytes.Repeat([]byte{4}, 32)
+	commit.ActivationRound = late + 8 // A* = max(Freeze activation, H round + 8)
+	committed, err := applyHandoffRecord(parent, commit.Bytes(), network, epoch, late, f.store.handoffAuth, nil)
+	require.NoError(t, err, "a legacy H may be ordered past F+24")
+	require.Equal(t, "commit", HandoffTerminalOutcome(committed))
+	signed, err := applyHandoffRecord(parent, abort.Bytes(), network, epoch, late, f.store.handoffAuth, f.abortCompanion(t, abort, "old-a", "old-b", "old-c"))
+	require.NoError(t, err)
+	require.Equal(t, "signed_abort", HandoffTerminalOutcome(signed))
+	require.Zero(t, signed.ProtectedBlocks)
+	require.Zero(t, signed.CommitDeadlineRounds)
+}
+
+// Only a committed H yields the outgoing UTB endorsement (committedRecord is the one source of UTBSuccessor.Entry and of the handoff
+// checkpoint): the expiry Abort and its protected ordinary children yield none, and the in-time H sibling of the same Freeze yields
+// exactly its own record once.
+func TestExpiryAbortYieldsNoSuccessorEntry(t *testing.T) {
+	f := newAuthorizedFixture(t)
+	freeze := f.record("freeze", 3, 0)
+	freeze.ActivationRound = 40
+	const network, epoch, expiry = 5, 1, 28
+	parent := &evmroot.ControlState{Network: network, Epoch: epoch, Phase: "endorsed", OrderedRound: 3,
+		PredecessorBodyID: freeze.PredecessorBodyID, RecordBytes: freeze.Bytes(),
+		FrozenParent: bytes.Repeat([]byte{5}, 32), PreviousDigest: bytes.Repeat([]byte{9}, 32),
+		CommitDeadlineRounds: vrrules.FreezeCommitExpiryRounds, CommitExpiryRound: expiry}
+	record, proof, err := HandoffExpiryAbort(parent, expiry)
+	require.NoError(t, err)
+	aborted, err := applyHandoffRecord(parent, record, network, epoch, expiry, f.store.handoffAuth, proof)
+	require.NoError(t, err)
+	for left := uint64(2); ; left-- {
+		c := *aborted
+		c.ProtectedBlocks = left
+		_, ok := committedRecord(&ExecutedBlock{ShardState: ShardStates{Control: &c}})
+		require.False(t, ok, "protected %d", left)
+		if left == 0 {
+			break
+		}
+	}
+	h := freeze
+	h.Kind, h.OrderedRound, h.SuccessorTRHash = "commit", expiry-1, bytes.Repeat([]byte{4}, 32)
+	committed, err := applyHandoffRecord(parent, h.Bytes(), network, epoch, expiry-1, f.store.handoffAuth, nil)
+	require.NoError(t, err)
+	got, ok := committedRecord(&ExecutedBlock{ShardState: ShardStates{Control: committed}})
+	require.True(t, ok)
+	require.Equal(t, h.ID(), got.ID())
+	require.EqualValues(t, expiry, committed.CommitExpiryRound, "the committed H keeps its deadline for checkpoint validation")
+	require.NoError(t, validateControl(committed))
+}

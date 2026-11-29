@@ -1299,9 +1299,7 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 				records, err = x.buildAuthenticatedCommit(round, parent, control)
 			}
 			if err != nil {
-				x.log.WarnContext(ctx, "handoff: Commit construction deferred", "phase", "commit-build",
-					"round", round, "attempt", control.Attempt, "freezeRound", control.OrderedRound,
-					"expiryRound", control.CommitExpiryRound, "error", errors.Join(ErrCommitBuild, err))
+				x.logCommitBuild(ctx, round, control, err)
 				return nil, nil // an ordinary block remains valid before expiry
 			}
 			return records, nil

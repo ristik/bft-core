@@ -103,3 +103,28 @@ verified retained evidence. `handoff-trial` records local execution refusal.
 `expiry-abort` signals a mandatory proposal failure and needs investigation.
 An expiry trial refusal ends that leader's proposal; the next leader must
 still extend the endorsed branch with the same Freeze-bound Abort.
+
+The same phases are counted in `unicity_root_handoff_stall_total{phase}`
+(`commit_build`, `expiry_abort`, `utb_apply`). A `commit-build` line is
+logged at warning level once per attempt and reason, then at debug level;
+it names `expiryRound` and `roundsLeft`. Before the cutoff an ordinary
+block follows, so the chain keeps certifying the other shards. Watch
+`unicity_root_handoff_commit_expiry_round` against `unicity_root_round`:
+it is the first round that must carry the Abort for the committed head's
+endorsed attempt, and 0 when there is none. The q3 status carries the same
+committed-head fields under `Handoff` (`phase`, `orderedRound`,
+`commitDeadlineRounds`, `commitExpiryRound`, `protectedBlocks`,
+`outcome`). `ubft root handoff abort` prints the outcome of a committed
+Abort, so an operator who submitted approvals for an attempt that expired
+in the meantime sees `outcome expiry_abort`.
+
+A rising `commit_build` count with an approaching expiry needs no action
+for liveness: the old roots end the attempt themselves at the cutoff. Use
+the time to find the missing input, because an attempt that expires has to
+be planned again as `attempt+1` after the two protected blocks. A rising
+`expiry_abort` count is a fault. Every leader that cannot propose the Abort
+leaves its round to time out, and no ordinary block can replace it.
+
+Only a VR chain carries an activation schedule. A P85-only chain (the
+`--pos` generation) therefore never selects the rule, and every attempt on
+it keeps the signed-Abort procedure above.

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/evmassign"
 	"github.com/unicitynetwork/bft-core/evmroot"
 	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/network/protocol/certification"
@@ -172,18 +173,66 @@ func TestVRExpiryLegacyReplayAndEpochCrossingRefused(t *testing.T) {
 	warm := f.must(endorsed, h)
 	require.Equal(t, warm.RootHash, f.must(restoreExpiryCheckpoint(t, f, endorsed), h).RootHash, "legacy H may be ordered after F+24")
 
+	// A legacy endorsed attempt never acquires the expiry semantics, live or restored: an Abort past F+24 goes through the signed-Abort
+	// verifier (this fixture's test authority admits any companion; the real verifier's refusal of the expiry companion is
+	// TestLegacyEndorsedRefusesExpiryCompanion), leaves no protected interval and reports a signed Abort.
+	legacyAbort := freeze
+	legacyAbort.Kind, legacyAbort.OrderedRound, legacyAbort.SuccessorTRHash = "abort", 38, make([]byte, 32)
+	legacyProof, err := types.Cbor.Marshal([]any{"UNICITY_HANDOFF_EXPIRY_ABORT", uint64(1), freeze.ID()})
+	require.NoError(t, err)
+	var legacyHash []byte
+	for i, parent := range []*storage.ExecutedBlock{endorsed, restoreExpiryCheckpoint(t, f, endorsed)} {
+		ab := f.block(parent, 38, 1_030, [][]byte{legacyAbort.Bytes(), legacyProof})
+		ab.Qc.VoteInfo.RoundNumber = 12
+		aborted := f.must(parent, ab)
+		require.Equal(t, "signed_abort", storage.HandoffTerminalOutcome(aborted.ShardState.Control))
+		require.Zero(t, aborted.ShardState.Control.ProtectedBlocks, "a legacy Abort opens no protected interval")
+		require.Zero(t, aborted.ShardState.Control.CommitExpiryRound)
+		if i == 0 {
+			legacyHash = aborted.RootHash
+		}
+		require.Equal(t, legacyHash, []byte(aborted.RootHash))
+		// and an ordinary block past F+24 stays valid for it
+		ordinary := f.block(parent, 38, 1_030, nil)
+		ordinary.Qc.VoteInfo.RoundNumber = 12
+		f.must(parent, ordinary)
+	}
+
+	// Negative: a Freeze claiming another root epoch than its Prepare is refused in execution, from a restored parent, and at restore.
 	bad := freeze
 	bad.Epoch = 2
-	_, err = f.exec(prep, f.block(prep, 12, 1_020, [][]byte{bad.Bytes(), block.Payload.HandoffRecords[1]}))
-	require.ErrorIs(t, err, storage.ErrHandoffRecord)
+	for _, parent := range []*storage.ExecutedBlock{prep, restoreExpiryCheckpoint(t, f, prep)} {
+		_, err = f.exec(parent, f.block(parent, 12, 1_020, [][]byte{bad.Bytes(), block.Payload.HandoffRecords[1]}))
+		require.ErrorIs(t, err, storage.ErrHandoffRecord)
+	}
 	jump := f.block(prep, 12, 1_020, [][]byte{bad.Bytes(), block.Payload.HandoffRecords[1]})
 	jump.Epoch = 2
 	_, err = f.exec(restoreExpiryCheckpoint(t, f, prep), jump)
-	require.ErrorIs(t, err, storage.ErrNetworkProfile)
+	require.ErrorIs(t, err, storage.ErrNetworkProfile, "nor can the block carrying it change the root epoch")
 	head := expiryCheckpoint(t, endorsed)
 	head.Block.Epoch = 2
 	_, err = storage.NewRootBlock(head, crypto.SHA256, f.orch, storage.ProfileHandoff)
 	require.ErrorIs(t, err, storage.ErrNetworkProfile)
+	// A checkpoint whose endorsed control holds an epoch-2 Freeze over its epoch-1 Prepare chain, under a matching state root.
+	reepoched := func(mutate func(*evmroot.ControlState)) *abdrc.CommittedBlock {
+		control := *endorsed.ShardState.Control
+		mutate(&control)
+		forged := *endorsed
+		forged.ShardState.Control = &control
+		tree, _, err := forged.ShardState.UnicityTree(crypto.SHA256)
+		require.NoError(t, err)
+		forged.RootHash = tree.RootHash()
+		return expiryCheckpoint(t, &forged)
+	}
+	_, err = storage.NewRootBlock(reepoched(func(c *evmroot.ControlState) { c.RecordBytes = bad.Bytes() }), crypto.SHA256, f.orch, storage.ProfileHandoff)
+	require.ErrorIs(t, err, storage.ErrControlCheckpoint, "the Freeze record's epoch must be its control's")
+	_, err = storage.NewRootBlock(reepoched(func(c *evmroot.ControlState) { c.RecordBytes, c.Epoch = bad.Bytes(), 2 }), crypto.SHA256, f.orch, storage.ProfileHandoff)
+	require.ErrorIs(t, err, storage.ErrNetworkProfile, "the control's epoch must be its block's")
+	// Neither can a restored checkpoint pair a legacy endorsed Freeze with the new rule after the fact.
+	_, err = storage.NewRootBlock(reepoched(func(c *evmroot.ControlState) {
+		c.CommitDeadlineRounds, c.CommitExpiryRound = vrrules.FreezeCommitExpiryRounds, 1
+	}), crypto.SHA256, f.orch, storage.ProfileHandoff)
+	require.ErrorIs(t, err, storage.ErrControlCheckpoint, "an expiry inconsistent with the Freeze round")
 
 	// The original carrier committed the schedule into E. Its fresh successor control selects N for E's first Prepare.
 	require.Equal(t, vrschema.ActLatched, rootState(t, warm).Schedule[0].State)
@@ -205,6 +254,12 @@ func TestVRExpiryLegacyReplayAndEpochCrossingRefused(t *testing.T) {
 	second, err := storage.ExtendForTest(first, proposal, f.orch, &authority, f.candidates, f.svc)
 	require.NoError(t, err)
 	require.EqualValues(t, vrrules.FreezeCommitExpiryRounds, second.ShardState.Control.CommitDeadlineRounds)
+	require.Zero(t, second.ShardState.Control.CommitExpiryRound, "the expiry is fixed at Freeze")
+	// a root restored at epoch E's first block selects the same rule for the same Prepare
+	replayed, err := storage.ExtendForTest(restoreExpiryCheckpoint(t, f, first), proposal, f.orch, &authority, f.candidates, f.svc)
+	require.NoError(t, err)
+	require.Equal(t, second.RootHash, replayed.RootHash)
+	require.Equal(t, second.ShardState.Control.Digest(), replayed.ShardState.Control.Digest())
 
 	// A recovery Freeze checkpoint retains the already installed primary's staging rather than staging its own body.
 	// Its candidate is deliberately unavailable here. The recovery Abort must preserve everything the Ack still needs.
@@ -235,13 +290,43 @@ func TestVRExpiryLegacyReplayAndEpochCrossingRefused(t *testing.T) {
 	require.Equal(t, rootState(t, second).StagedBody, rootState(t, aborted).StagedBody)
 	require.Equal(t, rootState(t, second).Schedule, rootState(t, aborted).Schedule)
 
+	// The next retry is queued before the first protected turn: a Prepare of attempt+1 is refused on either protected parent, in both cases.
+	retry := next
+	retry.Attempt = recovery.Attempt + 1
+	refusePrepare := func(t *testing.T, parent *storage.ExecutedBlock, round uint64) {
+		t.Helper()
+		retry.OrderedRound, retry.ActivationRound = round, round+40
+		_, err := storage.ExtendVerifiedForTest(parent, child(parent, round, retry.Bytes()), f.orch, &authority, f.candidates, f.svc, nil)
+		require.ErrorIs(t, err, storage.ErrHandoffProtected)
+	}
+	acceptPrepare := func(t *testing.T, parent *storage.ExecutedBlock, round uint64) {
+		t.Helper()
+		retry.OrderedRound, retry.ActivationRound = round, round+40
+		prepared := extend(parent, child(parent, round, retry.Bytes()), nil)
+		require.Equal(t, "prepared", prepared.ShardState.Control.Phase)
+		require.Equal(t, retry.Attempt, prepared.ShardState.Control.Attempt)
+	}
+	// What the voter checks at a recovery Freeze (verifyFreezeAssignment, via verifySupersession): the recovery must supersede a primary
+	// that is still pending on that parent.
+	supersedable := func(parent *storage.ExecutedBlock) error {
+		return storage.VerifySupersessionAt(&evmassign.Supersession{}, parent.ShardState.States[vxShard], f.orch)
+	}
 	t.Run("committee_unavailable", func(t *testing.T) {
+		refusePrepare(t, aborted, expiry+1)
 		one := extend(aborted, child(aborted, expiry+1), nil)
-		two := extend(one, child(one, expiry+3), nil)
+		require.EqualValues(t, 1, one.ShardState.Control.ProtectedBlocks)
+		refusePrepare(t, one, expiry+3)
+		// a restart after the first turn, then rounds skipped by a TC: the remaining turn survives
+		one = restoreExpiryCheckpoint(t, f, one)
+		refusePrepare(t, one, expiry+6)
+		two := extend(one, child(one, expiry+6), nil)
 		require.Zero(t, two.ShardState.Control.ProtectedBlocks)
 		require.Equal(t, posState(t, aborted).Pending, posState(t, two).Pending)
 		require.Empty(t, one.ShardState.Records)
 		require.Empty(t, two.ShardState.Records)
+		// the same primary is still pending: its exact recovery is not refused as having nothing to supersede
+		require.NotErrorIs(t, supersedable(two), storage.ErrNothingToSupersede)
+		acceptPrepare(t, two, expiry+7)
 	})
 	t.Run("committee_available", func(t *testing.T) {
 		shard := aborted.ShardState.States[vxShard]
@@ -253,8 +338,10 @@ func TestVRExpiryLegacyReplayAndEpochCrossingRefused(t *testing.T) {
 		require.NoError(t, request.Sign(f.members[1].ek.signer))
 		ack := child(aborted, expiry+1)
 		ack.Payload.Requests = []*rctypes.IRChangeReq{{Partition: vxShard.PartitionID, CertReason: rctypes.Quorum, Requests: []*certification.BlockCertificationRequest{request}}}
+		refusePrepare(t, aborted, expiry+1)
 		one := extend(aborted, ack, &expiryAckVerifier{input: &input})
 		require.EqualValues(t, 1, one.ShardState.Control.ProtectedBlocks)
+		refusePrepare(t, one, expiry+3)
 		require.Empty(t, posState(t, one).Pending)
 		require.Len(t, one.ShardState.Records, 2)
 		require.Equal(t, rootrecords.KindAck, one.ShardState.Records[0].Kind)
@@ -263,6 +350,9 @@ func TestVRExpiryLegacyReplayAndEpochCrossingRefused(t *testing.T) {
 		two := extend(one, child(one, expiry+3), nil)
 		require.Zero(t, two.ShardState.Control.ProtectedBlocks)
 		require.Empty(t, two.ShardState.Records, "no duplicate Ack or Boundary")
+		// the bare Prepare carries no recovery evidence and is valid; a queued stale recovery is refused at its Freeze
+		require.ErrorIs(t, supersedable(two), storage.ErrNothingToSupersede)
+		acceptPrepare(t, two, expiry+4)
 	})
 }
 
