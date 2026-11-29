@@ -22,11 +22,13 @@ import (
 	"github.com/unicitynetwork/bft-core/engineapi"
 	"github.com/unicitynetwork/bft-core/evmroot"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
+	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	"github.com/unicitynetwork/bft-core/network"
 	"github.com/unicitynetwork/bft-core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/registrygenesis"
 	"github.com/unicitynetwork/bft-core/registryproof"
 	"github.com/unicitynetwork/bft-core/rootinput"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -44,23 +46,30 @@ type wiringFixture struct {
 	subject archive.Context
 	entries []configuredprogress.JournalEntry
 	chain   *certifiedchain.Chain
+	signers map[uint64]abcrypto.Signer
 	// epoch is the installed root epoch of a multi-epoch fixture (wiringOpts.epochs); nil otherwise. It ends at the last block's epoch.
 	epoch *fixtureEpoch
 }
 
 func signWiring(t *testing.T, chain *certifiedchain.Chain, ir *types.InputRecord, assigned, rootRound uint64) (*types.UnicityCertificate, *certification.TechnicalRecord) {
 	t.Helper()
+	return signWiringEpoch(t, chain, chain.Signer, ir, assigned, rootRound, 1)
+}
+
+func signWiringEpoch(t *testing.T, chain *certifiedchain.Chain, signer abcrypto.Signer, ir *types.InputRecord, assigned, rootRound, epoch uint64) (*types.UnicityCertificate, *certification.TechnicalRecord) {
+	t.Helper()
 	tr := certifiedchain.Technical(assigned - 1)
-	uc := chain.Certify(chain.Signer, ir, tr, rootRound)
+	uc := chain.Certify(signer, ir, tr, rootRound)
 	uc.UnicitySeal.NetworkID = 3
+	uc.UnicitySeal.Epoch = epoch
 	uc.UnicitySeal.Signatures = nil
-	v, err := chain.Signer.Verifier()
+	v, err := signer.Verifier()
 	require.NoError(t, err)
 	pk, err := v.MarshalPublicKey()
 	require.NoError(t, err)
 	id, err := network.NodeIDFromPublicKeyBytes(pk)
 	require.NoError(t, err)
-	require.NoError(t, uc.UnicitySeal.Sign(id.String(), chain.Signer))
+	require.NoError(t, uc.UnicitySeal.Sign(id.String(), signer))
 	return uc, tr
 }
 
@@ -126,10 +135,9 @@ type wiringOpts struct {
 	timeouts   bool
 	chain      *certifiedchain.Chain
 	associated map[int]uint64
-	// epochs, when set, is the root epoch that certifies each block (1-based height; non-decreasing, starting at 1, each step at most
-	// one epoch). The fixture then has one trust base per epoch and a settable epoch authority (wiringFixture.epoch), and at each root
-	// handoff the new committee repeats the last certified input record in its own epoch before it certifies the next block, as the roots
-	// do: that repeat authorizes the first block of the epoch.
+	// epochs gives the root epoch that certifies each 1-based block height. It starts at 1 and advances at most one epoch at a time.
+	// Each epoch has its own signing key and trust base. The new committee repeats the last certified input record in its own epoch.
+	// That repeat authorizes the first block of the epoch.
 	epochs func(height int) uint64
 }
 
@@ -146,22 +154,6 @@ func (t fixtureEpochTrust) GetByEpoch(_ context.Context, epoch uint64) (*types.R
 		return tb, nil
 	}
 	return nil, fmt.Errorf("no trust base for root epoch %d", epoch)
-}
-
-// signWiringEpoch is signWiring with the seal in root epoch `epoch`.
-func signWiringEpoch(t *testing.T, chain *certifiedchain.Chain, ir *types.InputRecord, assigned, rootRound, epoch uint64) (*types.UnicityCertificate, *certification.TechnicalRecord) {
-	t.Helper()
-	uc, tr := signWiring(t, chain, ir, assigned, rootRound)
-	if epoch == 1 {
-		return uc, tr
-	}
-	uc.UnicitySeal.Epoch = epoch
-	signers := uc.UnicitySeal.Signatures
-	uc.UnicitySeal.Signatures = nil
-	for signer := range signers {
-		require.NoError(t, uc.UnicitySeal.Sign(signer, chain.Signer))
-	}
-	return uc, tr
 }
 
 func newWiringFixtureOpts(t *testing.T, o wiringOpts) *wiringFixture {
@@ -195,14 +187,18 @@ func newWiringFixtureOpts(t *testing.T, o wiringOpts) *wiringFixture {
 		Record:      certifiedstore.Context{NetworkID: 3, PartitionID: 8, ShardID: types.ShardID{}, FullShardConfHash: origin.FullShardConfHash().Bytes(), Registry: origin.ProofContext(), TrustBases: trust},
 	}
 	var epoch *fixtureEpoch
+	signers := map[uint64]abcrypto.Signer{1: chain.Signer}
 	if o.epochs != nil {
 		epoch = &fixtureEpoch{}
 		epoch.epoch.Store(1)
 		bases := fixtureEpochTrust{1: chain.TrustBase}
 		for e := o.epochs(blocks); e > 1; e-- {
-			next := *chain.TrustBase
+			signer, err := abcrypto.NewInMemorySecp256K1Signer()
+			require.NoError(t, err)
+			signers[e] = signer
+			next := testtrustbase.NewTrustBase(t, signer).(*types.RootTrustBaseV1)
 			next.Epoch, next.Signatures = e, nil
-			bases[e] = &next
+			bases[e] = next
 		}
 		c.Observation.TrustBases, c.Record.TrustBases = bases, bases
 		c.Observation.EpochAuthority, c.Record.EpochAuthority = epoch, epoch
@@ -236,7 +232,7 @@ func newWiringFixtureOpts(t *testing.T, o wiringOpts) *wiringFixture {
 				require.True(t, number > 1 && certifying == current+1, "block %d: the fixture's epochs start at 1 and advance one at a time", number)
 				// the root handoff: the new epoch is installed and its committee repeats the last certified input record
 				epoch.epoch.Store(certifying)
-				parentUC, parentTR = signWiringEpoch(t, chain, parentIR, uint64(number), parentUC.GetRootRoundNumber()+1, certifying)
+				parentUC, parentTR = signWiringEpoch(t, chain, signers[certifying], parentIR, uint64(number), parentUC.GetRootRoundNumber()+1, certifying)
 				admit(parentUC, parentTR)
 				handoffs++
 			}
@@ -256,9 +252,10 @@ func newWiringFixtureOpts(t *testing.T, o wiringOpts) *wiringFixture {
 		if timeouts {
 			rootRound += uint64(number - 1)
 		}
-		resultUC, resultTR := signWiringEpoch(t, chain, ir, uint64(number+1), rootRound, certifying)
+		signer := signers[certifying]
+		resultUC, resultTR := signWiringEpoch(t, chain, signer, ir, uint64(number+1), rootRound, certifying)
 		if shift, ok := o.associated[number]; ok {
-			other, otherTR := signWiring(t, chain, ir, uint64(number+1), rootRound+shift)
+			other, otherTR := signWiringEpoch(t, chain, signer, ir, uint64(number+1), rootRound+shift, certifying)
 			admit(other, otherTR) // this journal's first association for the block: the other valid certificate
 		} else {
 			admit(resultUC, resultTR)
@@ -267,7 +264,7 @@ func newWiringFixtureOpts(t *testing.T, o wiringOpts) *wiringFixture {
 		if timeouts {
 			// A timeout can repeat the same certified input record at the next
 			// root round before the next block is certified.
-			parentUC, parentTR = signWiring(t, chain, ir, uint64(number+1), rootRound+1)
+			parentUC, parentTR = signWiringEpoch(t, chain, signer, ir, uint64(number+1), rootRound+1, certifying)
 			admit(parentUC, parentTR)
 		}
 		parentHash, parentState, parentIR = hash, state, ir
@@ -276,7 +273,7 @@ func newWiringFixtureOpts(t *testing.T, o wiringOpts) *wiringFixture {
 	require.NoError(t, err)
 	image, err := store.LoadJournal(context.Background(), c, limits)
 	require.NoError(t, err)
-	return &wiringFixture{store: store, path: path, context: c, limits: limits, subject: subject, entries: image.Candidates, chain: chain, epoch: epoch}
+	return &wiringFixture{store: store, path: path, context: c, limits: limits, subject: subject, entries: image.Candidates, chain: chain, signers: signers, epoch: epoch}
 }
 
 func (f *wiringFixture) record(t *testing.T, index int) (archive.Request, *archive.Record) {

@@ -779,6 +779,9 @@ const (
 	urethRepairLimit      uint64 = 64
 )
 
+// urethPersistenceThreshold is the packaged validator value in deploy/testnet/vr_genesis.py.
+const urethPersistenceThreshold uint64 = 64
+
 // typed holds every argument to the client's own parsing: addresses and 32-byte hashes as such, every other value as a Rust u64
 // (decimal digits with an optional leading +), and the retention relation the client checks before it starts.
 func (a urethArgs) typed() error {
@@ -1166,6 +1169,10 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	if got, _ := args.uint("--builder.gaslimit", 0); got != v.profile.MaxGas {
 		return fail("ureth --builder.gaslimit is %d, the profile's maxGas is %d", got, v.profile.MaxGas)
 	}
+	// The package supplies this runtime flag. Verification also accepts vectors without it.
+	if got, _ := args.uint("--engine.persistence-threshold", urethPersistenceThreshold); got != urethPersistenceThreshold {
+		return fail("ureth --engine.persistence-threshold is %d, the generated profile uses %d", got, urethPersistenceThreshold)
+	}
 	for flag, want := range map[string]uint64{"--unicity.base-fee-floor": in.Fees.BaseFeeFloor, "--unicity.base-fee-change-denominator": in.Fees.ChangeDenominator,
 		"--unicity.elasticity": 2} {
 		def := map[string]uint64{"--unicity.base-fee-floor": 1_000_000, "--unicity.base-fee-change-denominator": 8, "--unicity.elasticity": 2}[flag]
@@ -1484,7 +1491,7 @@ func newVRGenesisVerifyCmd() *cobra.Command {
 	f.StringVar(&profileFile, "b1-profile", "", "the B1 profile")
 	f.StringVar(&idsFile, "genesis-identities", "", "the roots' genesis identities vr-genesis plan wrote")
 	f.StringVar(&freshFile, "vr-hook-measurement", "", "a fresh complete-path VR hook measurement (ureth tests/vr_hook.rs vr_hook_measurement)")
-	f.StringVar(&urethLine, "ureth-flags", "", "the paired ureth's argument vector, including --builder.gaslimit, checked against the profile, the genesis commitment and VR's fees")
+	f.StringVar(&urethLine, "ureth-flags", "", "the paired ureth's argument vector, including --builder.gaslimit and optionally --engine.persistence-threshold, checked against the generation")
 	f.StringVar(&feeCollector, "fee-collector", "", "the shard nodes' --engine-fee-collector, checked against VR's")
 	f.StringVar(&fundedFile, "funded-accounts", "", "a development generation's premine: JSON {address: balance hex} of the balance-only accounts it funds, every owner and governor signer among them; the genesis may allocate nothing else besides the SealRegistry and the seven VR accounts (needs --dev-generation)")
 	f.StringVar(&devGeneration, "dev-generation", "", "the development generation's name: its network word must be sha256(\"unicity.dev.vr.\" + name); dev funding is refused for any other generation")

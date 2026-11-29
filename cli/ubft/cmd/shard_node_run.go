@@ -557,14 +557,22 @@ func checkRestorePaths(flags *shardNodeRunFlags) (checkpoint configuredprogress.
 	return checkpoint, nil, nil
 }
 
+func initializeCrossEpochRestore(ctx context.Context, path string, c configuredprogress.Context, uc *types.UnicityCertificate,
+	tr *certification.TechnicalRecord, scope [32]byte) (configuredprogress.RestoreCheckpoint, error) {
+	intent, err := archivewiring.CrossEpochRestoreIntent(uc, tr, scope)
+	if err != nil {
+		return intent, err
+	}
+	return configuredprogress.CreateCrossEpochRestore(ctx, path, configuredprogress.Settings{Retain: 128}, c, intent)
+}
+
 // restoreStart is how `shard-node restore` starts. A fresh or interrupted restore restores from the pin (the effective flags are the
 // caller's). A journal whose restore has completed under THIS pin (its checkpoint's pin ID covers the UC, the TR, the trust BodyID and the
 // paths, and the checkpoint names the installed anchor) starts as `shard-node run` (effective flags with Restore false, no pin): its
 // stores have been an ordinary node's since, possibly into later root epochs, and replaying the old pin would authenticate it under the
 // node's current epoch (the restart of bft-core#1309: "certificate root epoch 1, current 3"). A supervisor may therefore repeat the same
-// restore command on every start, as the validator container does until its node is active. Anything else is refused: a completed
-// restore without a checkpoint (its pin was later than the genesis epoch, so nothing recorded which pin it was) cannot be matched to this
-// pin and is started with `shard-node run` by the operator.
+// restore command on every start, as the validator container does until its node is active. A legacy cross-epoch restore without a
+// checkpoint cannot be matched to this pin and is started with `shard-node run` by the operator.
 type restoreStartup struct {
 	flags      *shardNodeRunFlags
 	checkpoint configuredprogress.RestoreCheckpoint
@@ -586,7 +594,7 @@ func restoreStart(flags *shardNodeRunFlags) (restoreStartup, error) {
 	}
 	if anchor != nil {
 		if checkpoint == (configuredprogress.RestoreCheckpoint{}) {
-			return out, fmt.Errorf("the archive restore of %s completed without a restore checkpoint (its pin is later than the genesis epoch), "+
+			return out, fmt.Errorf("the archive restore of %s completed without a restore checkpoint (legacy later-epoch restore), "+
 				"so this pin cannot be matched to it: start the node with `shard-node run`", flags.ExecutionJournal)
 		}
 		if !checkpoint.Finalizing || checkpoint.Target != anchor.Hash || checkpoint.VerifiedHeight != anchor.Height {
@@ -602,8 +610,13 @@ func restoreStart(flags *shardNodeRunFlags) (restoreStartup, error) {
 		if err != nil {
 			return out, err
 		}
-		pin, err := archivewiring.RestorePinID(uc, tr, scope)
-		if err != nil || pin != checkpoint.Pin {
+		var request configuredprogress.RestoreCheckpoint
+		if checkpoint.CrossEpoch() {
+			request, err = archivewiring.CrossEpochRestoreIntent(uc, tr, scope)
+		} else {
+			request.Pin, err = archivewiring.RestorePinID(uc, tr, scope)
+		}
+		if err != nil || !checkpoint.MatchesRequest(request) {
 			return out, fmt.Errorf("existing BFT restore checkpoint belongs to another pin or restore path")
 		}
 		out.checkpoint, out.uc, out.tr, out.scope = checkpoint, uc, tr, scope
@@ -924,6 +937,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	}
 	defer closeGate()
 	var executionID [32]byte
+	var journalCtx configuredprogress.Context
 	var handoffFollower *shardnode.HandoffFollower
 	var q3rt *q3active.Runtime
 	var q3Admit headAdmitter
@@ -939,6 +953,34 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		executionID, err = adapter.CheckedExecutionConfigIdentity(ctx, [32]byte(origin.ExecutionConfigIdentity()))
 		if err != nil {
 			return fmt.Errorf("binding checked companion execution identity: %w", err)
+		}
+		journalCtx = configuredprogress.Context{
+			Origin: origin, ExecutionConfigV2: executionID,
+			Observation: rootinput.ObservationContextV2{NetworkID: shardConf.NetworkID, PartitionID: shardConf.PartitionID,
+				ShardID: shardConf.ShardID, ShardConfHash: confHash, RootEpoch: trustBases[0].GetEpoch(), TrustBases: initialTrustStore},
+			Record: certifiedstore.Context{NetworkID: shardConf.NetworkID, PartitionID: shardConf.PartitionID,
+				ShardID: shardConf.ShardID, FullShardConfHash: confHash, Registry: origin.ProofContext(), TrustBases: initialTrustStore},
+		}
+		if restoreCheckpoint.CrossEpoch() {
+			if err := restoreCheckpoint.CheckDescriptor(journalCtx); err != nil {
+				return fmt.Errorf("checking cross-epoch restore descriptor: %w", err)
+			}
+		}
+		if flags.Restore && flags.TrustHistoryProfile2 && restoreUC == nil {
+			restoreUC, restoreTR, err = loadRestorePin(flags.RestoreTipUC, flags.RestoreTipTR)
+			if err != nil {
+				return err
+			}
+			restoreScope, err = restoreResumeScope(flags)
+			if err != nil {
+				return err
+			}
+			if restoreUC.GetRootEpoch() > journalCtx.Observation.RootEpoch {
+				restoreCheckpoint, err = initializeCrossEpochRestore(ctx, flags.ExecutionJournal, journalCtx, restoreUC, restoreTR, restoreScope)
+				if err != nil {
+					return fmt.Errorf("recording cross-epoch restore intent: %w", err)
+				}
+			}
 		}
 		historyDB, openErr := boltdb.New(flags.ExecutionJournal + ".trust")
 		if openErr != nil {
@@ -1109,6 +1151,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			CertNodes:                flags.CertNodes,
 			HeartbeatInterval:        flags.HeartbeatInterval,
 			InactivityTimeout:        flags.InactivityTimeout,
+			T2Timeout:                shardConf.T2Timeout,
 			StartupHandshakeInterval: flags.StartupHandshakeInterval,
 			UTBStore:                 utbEntries,
 		},
@@ -1173,8 +1216,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		} else if err := journalStore.CheckArchiveRestoreComplete(); err != nil {
 			return err
 		}
-		recordCtx := certifiedstore.Context{NetworkID: shardConf.NetworkID, PartitionID: shardConf.PartitionID, ShardID: shardConf.ShardID, FullShardConfHash: confHash, Registry: origin.ProofContext(), TrustBases: trustBaseStore}
-		journalCtx := configuredprogress.Context{Origin: origin, ExecutionConfigV2: executionID, Observation: rootinput.ObservationContextV2{NetworkID: shardConf.NetworkID, PartitionID: shardConf.PartitionID, ShardID: shardConf.ShardID, ShardConfHash: confHash, ConfForEpoch: node.ShardConfForEpoch, RootEpoch: trustBases[0].GetEpoch(), TrustBases: trustBaseStore}, Record: recordCtx}
+		journalCtx.Observation.ConfForEpoch = node.ShardConfForEpoch
+		journalCtx.Observation.TrustBases = trustBaseStore
+		journalCtx.Record.TrustBases = trustBaseStore
 		if flags.TrustHistoryProfile2 {
 			journalCtx.Observation.EpochAuthority = epochTrust
 			journalCtx.Record.EpochAuthority = epochTrust
@@ -1650,6 +1694,13 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				if err := catcher.CatchUp(ctx, uc.GetRootEpoch()); err != nil {
 					return err
 				}
+				bodyID, err := hexToHash(flags.RestoreTrustBodyID)
+				if err != nil {
+					return err
+				}
+				if err := checkRestoreTrustBodyID(bodyID, epochTrust, uc.GetRootEpoch()); err != nil {
+					return err
+				}
 				// Every step up to the pinned epoch is verified and installed: the set is rebuilt. The configured replicas are validated
 				// against it before the hold ends; a failed catch-up or validation never releases the hold.
 				if err := admitArchivePeers(activePeers, explicitArchiveReplicas, archiveLocal != nil, true); err != nil {
@@ -1658,14 +1709,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				if err := deriveArchivePolicy(ctx); err != nil {
 					return err
 				}
-				if err := finishJoinerKey(signing); err != nil {
-					return err
-				}
-				pin, err := hexToHash(flags.RestoreTrustBodyID)
-				if err != nil {
-					return err
-				}
-				return checkRestoreTrustBodyID(pin, epochTrust, uc.GetRootEpoch())
+				return finishJoinerKey(signing)
 			}
 			restoreArchive := func(ctx context.Context) error {
 				genesis, genesisErr := executor.GenesisBlock(ctx)

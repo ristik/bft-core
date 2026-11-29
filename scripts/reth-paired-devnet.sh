@@ -253,22 +253,27 @@ dump_stalled_roots() {
 
 H6_ROOT_DUMP_REASON=
 nb2DriverPid=
+if [ "${NB2_T7_LANE:-0}" = 1 ]; then source scripts/nb2-t7/shutdown.sh; fi
 rootStallWatchPid=
 stop_root_stall_watch() {
   if [ -n "$rootStallWatchPid" ]; then
-    kill -TERM "$rootStallWatchPid" 2>/dev/null || true
-    wait "$rootStallWatchPid" 2>/dev/null || true
+    if [ "${NB2_T7_LANE:-0}" = 1 ]; then
+      nb2_stop_targets 10 "$rootStallWatchPid" || true
+    else
+      kill -TERM "$rootStallWatchPid" 2>/dev/null || true
+      wait "$rootStallWatchPid" 2>/dev/null || true
+    fi
     rootStallWatchPid=
   fi
 }
 
 cleanup() {
+  if [ "${NB2_T7_LANE:-0}" = 1 ]; then trap '' TERM HUP INT; fi
   stop_root_stall_watch
   lane_clear_root_watch_markers
   if [ "${INGRESS_LOSS_LANE:-0}" = 1 ]; then loss_load_stop; fi
-  if [ "${NB2_T7_LANE:-0}" = 1 ]; then trap '' TERM HUP INT; fi
   if declare -F vrb_poa_resume_on_exit >/dev/null; then vrb_poa_resume_on_exit; fi
-  if [ -n "$nb2DriverPid" ]; then kill -TERM "$nb2DriverPid" 2>/dev/null || true; wait "$nb2DriverPid" || true; fi
+  if [ -n "$nb2DriverPid" ]; then nb2_stop_targets 20 "$nb2DriverPid" || true; fi
   dump_stalled_roots
   if [ "${F8_MIXED_LANE:-0}" = 1 ]; then f8_stop; fi
   if [ "${ANYAGE_LANE:-0}" = 1 ]; then stop_aggs; fi   # by this run's own pid files
@@ -303,7 +308,11 @@ cleanup() {
   for p in $(owned_pids 'ubft seed serve'); do
     kill -INT "$p" 2>/dev/null || true
   done
-  wait 2>/dev/null || true
+  if [ "${NB2_T7_LANE:-0}" = 1 ]; then
+    nb2_stop_targets 10 $(jobs -p) || return 1
+  else
+    wait 2>/dev/null || true
+  fi
   if [ "${M2_PROFILE2:-0}" = 1 ]; then
     mkdir -p "$M2_RUN_LOG_DIR"
     cp test-nodes/start-evm.log test-nodes/m2-pauses.log "$M2_RUN_LOG_DIR/" 2>/dev/null || true
