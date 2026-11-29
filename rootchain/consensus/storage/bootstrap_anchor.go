@@ -282,6 +282,10 @@ func (x *BlockStore) reconstructAnchorHead(head *abdrc.CommittedBlock) (*Execute
 // NewFromAnchorState restores an already verified local anchor and discards
 // divergent pending blocks before applying the received successor suffix.
 func (x *BlockStore) NewFromAnchorState(head *abdrc.CommittedBlock) (*BlockStore, error) {
+	return x.newFromAnchorState(head, x.storage)
+}
+
+func (x *BlockStore) newFromAnchorState(head *abdrc.CommittedBlock, db PersistentStore) (*BlockStore, error) {
 	if err := x.VerifyRecoveryAnchor(head); err != nil {
 		return nil, refusedBeforeWrite{err}
 	}
@@ -289,11 +293,11 @@ func (x *BlockStore) NewFromAnchorState(head *abdrc.CommittedBlock) (*BlockStore
 	if err != nil {
 		return nil, refusedBeforeWrite{err} // nothing is written before NewBlockTreeWithRootBlock
 	}
-	tree, err := NewBlockTreeWithRootBlock(root, x.storage)
+	tree, err := NewBlockTreeWithRootBlock(root, db)
 	if err != nil {
 		return nil, err
 	}
-	return withTree(&BlockStore{hash: x.hash, storage: x.storage,
+	return withTree(&BlockStore{hash: x.hash, storage: db,
 		orchestration: x.orchestration, profile: x.profile, log: x.log, prefixSource: x.recordFetcher()}, tree), nil
 }
 

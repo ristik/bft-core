@@ -17,6 +17,28 @@ import (
 	"github.com/unicitynetwork/bft-core/rootrecords"
 )
 
+// CheckRecoveryHead fences a verified recovery reply against the installed
+// commit. Anchor replies are also checked by VerifyRecoveryAnchor.
+func (x *BlockStore) CheckRecoveryHead(head *abdrc.CommittedBlock) error {
+	current := x.tree().Root()
+	if head.GetRound() < current.GetRound() {
+		return fmt.Errorf("committed round %d is below the local commit %d", head.GetRound(), current.GetRound())
+	}
+	if head.GetRound() == current.GetRound() && head.Anchor == nil {
+		if err := CheckQcOfBlock(head.Qc, current); err != nil {
+			return fmt.Errorf("committed identity differs at round %d: %w", current.GetRound(), err)
+		}
+	}
+	return nil
+}
+
+// StageRecoveryResponse validates a reply and binds the executed target to the
+// independently verified trigger QC before the recovery replaces durable state.
+func (x *BlockStore) StageRecoveryResponse(state *abdrc.StateMsg, target *rctypes.QuorumCert, evidence StagedEvidence,
+	newVerifier func(*BlockStore) (IRChangeReqVerifier, error)) error {
+	return validateRecoveryState(x.hash, state, target.GetRound(), x.orchestration, evidence.Overlay(x.storage), newVerifier, x.log, x.profile, x, target)
+}
+
 /*
 ValidateRecoveryState checks a recovery state message completely, in memory, before the node writes, installs or
 advances anything. It stages the recovery the way the consensus manager performs it (the committed head, then each
@@ -58,6 +80,11 @@ func ValidateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 	if err != nil {
 		return err
 	}
+	return validateRecoveryState(hashAlg, state, toRound, orchestration, local, newVerifier, log, profile, nil, nil)
+}
+
+func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound uint64, orchestration Orchestration, local PersistentStore,
+	newVerifier func(*BlockStore) (IRChangeReqVerifier, error), log *slog.Logger, profile uint64, anchorStore *BlockStore, target *rctypes.QuorumCert) error {
 	if state == nil || state.CommittedHead == nil {
 		return errors.New("recovery state without a committed head")
 	}
@@ -77,7 +104,7 @@ func ValidateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 	if err := mem.SetNetworkProfile(profile); err != nil {
 		return err
 	}
-	if local != nil {
+	if local != nil && sm.CommittedHead.Anchor == nil {
 		genesis, err := trustedGenesis(local, hashAlg, orchestration, profile)
 		if err != nil {
 			return err
@@ -86,7 +113,12 @@ func ValidateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 			return err
 		}
 	}
-	staged, err := NewFromState(hashAlg, sm.CommittedHead, mem, orchestration, log, profile)
+	var staged *BlockStore
+	if anchorStore != nil && sm.CommittedHead.Anchor != nil {
+		staged, err = anchorStore.newFromAnchorState(sm.CommittedHead, mem)
+	} else {
+		staged, err = NewFromState(hashAlg, sm.CommittedHead, mem, orchestration, log, profile)
+	}
 	if err != nil {
 		return fmt.Errorf("committed head: %w", err)
 	}
@@ -97,37 +129,57 @@ func ValidateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 	// Only the real install and replay have a durable observation queue.
 	staged.observed.Store(nil)
 	head := sm.CommittedHead
+	if target != nil && head.GetRound() == toRound {
+		if err := checkRecoveryTarget(target, staged.tree().Root()); err != nil {
+			return err
+		}
+	}
 	pending := slices.Clone(sm.Pending)
 	slices.SortFunc(pending, func(a, b *rctypes.BlockData) int { return cmp.Compare(a.GetRound(), b.GetRound()) })
 	for i, b := range pending {
-		if b == nil || b.Qc == nil || b.Qc.VoteInfo == nil {
+		if b == nil || (b.Qc == nil && b.Anchor == nil) || (b.Qc != nil && b.Qc.VoteInfo == nil) {
 			return fmt.Errorf("pending block %d has no QC", i)
 		}
-		// ancestry and the QC of the parent against what the recovered parent really is
 		parentRound := b.GetParentRound()
 		parent, err := staged.Block(parentRound)
 		if err != nil || parent == nil {
 			return fmt.Errorf("pending block of round %d: parent round %d is not part of the recovered state", b.GetRound(), parentRound)
 		}
-		if err := CheckQcOfBlock(b.Qc, parent); err != nil {
-			return fmt.Errorf("pending block of round %d: its QC does not certify the recovered block of round %d: %w", b.GetRound(), parentRound, err)
-		}
-		if _, err := staged.ProcessQc(b.Qc); err != nil {
-			if i != 0 || !errors.Is(err, ErrCommitFailed) {
-				return fmt.Errorf("pending block %d of round %d: processing its QC: %w", i, b.GetRound(), err)
+		// The first successor of a verified anchor carries the anchor in place
+		// of a parent QC. The reply verifier already matched that anchor.
+		if b.Qc == nil {
+			if b.Anchor == nil || !isEpochAnchorRoot(parent) {
+				return fmt.Errorf("pending block %d has no QC", i)
+			}
+		} else {
+			if err := CheckQcOfBlock(b.Qc, parent); err != nil {
+				return fmt.Errorf("pending block of round %d: its QC does not certify the recovered block of round %d: %w", b.GetRound(), parentRound, err)
+			}
+			if _, err := staged.ProcessQc(b.Qc); err != nil {
+				if i != 0 || !errors.Is(err, ErrCommitFailed) {
+					return fmt.Errorf("pending block %d of round %d: processing its QC: %w", i, b.GetRound(), err)
+				}
 			}
 		}
 		if _, err := staged.Add(b, verifier); err != nil {
 			return fmt.Errorf("pending block %d of round %d: %w", i, b.GetRound(), err)
 		}
-		// the block which the commit QC of the head certifies
-		if head.CommitQc != nil && b.GetRound() == head.CommitQc.GetRound() {
+		isTarget := target != nil && b.GetRound() == toRound
+		isCommitChild := head.CommitQc != nil && b.GetRound() == head.CommitQc.GetRound()
+		if isTarget || isCommitChild {
 			added, err := staged.Block(b.GetRound())
 			if err != nil || added == nil {
 				return fmt.Errorf("pending block of round %d is not in the recovered tree", b.GetRound())
 			}
-			if err := CheckQcOfBlock(head.CommitQc, added); err != nil {
-				return fmt.Errorf("pending block of round %d does not match the commit QC of the head: %w", b.GetRound(), err)
+			if isCommitChild {
+				if err := CheckQcOfBlock(head.CommitQc, added); err != nil {
+					return fmt.Errorf("pending block of round %d does not match the commit QC of the head: %w", b.GetRound(), err)
+				}
+			}
+			if isTarget {
+				if err := checkRecoveryTarget(target, added); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -135,6 +187,16 @@ func ValidateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 		if b, err := staged.Block(toRound); err != nil || b == nil {
 			return fmt.Errorf("the recovered state has no block for the target round %d", toRound)
 		}
+	}
+	return nil
+}
+
+func checkRecoveryTarget(qc *rctypes.QuorumCert, block *ExecutedBlock) error {
+	if err := CheckQcOfBlock(qc, block); err != nil {
+		return fmt.Errorf("recovery target does not match its QC: %w", err)
+	}
+	if err := rctypes.VerifyTimestampProof(block.BlockData, qc); err != nil {
+		return fmt.Errorf("recovery target timestamp: %w", err)
 	}
 	return nil
 }

@@ -2,96 +2,158 @@ package consensus
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/peer"
+
 	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
 	drctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
-// how long to wait before repeating status request
-const statusReqShelfLife = 800 * time.Millisecond
+const recoveryRequestInterval = 800 * time.Millisecond
+const recoveryBatchSize = 2
+
+type recoveryTarget struct {
+	qc      *drctypes.QuorumCert
+	trigger any
+}
 
 type recoveryState struct {
-	toRound    uint64
-	triggerMsg any
-	sent       time.Time // when the status request was created/sent
-	m          sync.Mutex
+	m      sync.Mutex
+	target recoveryTarget
+	timer  *time.Timer
+	peers  []peer.ID
+	next   int
 }
 
 func (rs *recoveryState) InRecovery() bool {
-	rs.m.Lock()
-	defer rs.m.Unlock()
-	return rs.triggerMsg != nil
+	return rs.currentTarget().qc != nil
 }
 
 func (rs *recoveryState) ToRound() uint64 {
+	return rs.currentTarget().qc.GetRound()
+}
+
+func (rs *recoveryState) currentTarget() recoveryTarget {
 	rs.m.Lock()
 	defer rs.m.Unlock()
-	return rs.toRound
+	return rs.target
 }
 
 func (rs *recoveryState) Clear() any {
 	rs.m.Lock()
 	defer rs.m.Unlock()
 
-	msg := rs.triggerMsg
-	rs.triggerMsg = nil
-	return msg
-}
-
-// reset forgets everything, as a new recoveryState: the in-process epoch switch (#1086) starts the successor with no recovery pending.
-func (rs *recoveryState) reset() {
-	rs.m.Lock()
-	defer rs.m.Unlock()
-	rs.toRound, rs.triggerMsg, rs.sent = 0, nil, time.Time{}
-}
-
-func (rs *recoveryState) Set(trigger any) (map[string]hex.Bytes, error) {
-	toRound, signatures, err := msgToRecoveryInfo(trigger)
-	if err != nil {
-		return nil, fmt.Errorf("failed to extract recovery info: %w", err)
+	trigger := rs.target.trigger
+	if rs.timer != nil {
+		rs.timer.Stop()
 	}
+	rs.target, rs.timer, rs.peers, rs.next = recoveryTarget{}, nil, nil, 0
+	return trigger
+}
+
+// setTarget takes a QC already authenticated by the consensus worker. It reports entry into recovery.
+func (rs *recoveryState) setTarget(target recoveryTarget) bool {
 	rs.m.Lock()
 	defer rs.m.Unlock()
 
-	if rs.triggerMsg != nil && rs.toRound >= toRound && time.Since(rs.sent) < statusReqShelfLife {
-		return nil, fmt.Errorf("already in recovery to round %d, ignoring request to recover to round %d", rs.toRound, toRound)
+	entering := rs.target.qc == nil
+	if entering || target.qc.GetRound() > rs.target.qc.GetRound() {
+		rs.target = target
 	}
-
-	rs.triggerMsg = trigger
-	rs.toRound = toRound
-	rs.sent = time.Now()
-	return signatures, nil
+	return entering
 }
 
-func msgToRecoveryInfo(msg any) (toRound uint64, signatures map[string]hex.Bytes, _ error) {
+func recoveryQC(msg any) (*drctypes.QuorumCert, error) {
+	var qc *drctypes.QuorumCert
 	switch mt := msg.(type) {
 	case *abdrc.ProposalMsg:
-		toRound = mt.Block.Qc.GetRound()
-		signatures = mt.Block.Qc.Signatures
+		if mt != nil && mt.Block != nil {
+			qc = mt.Block.Qc
+		}
 	case *abdrc.VoteMsg:
-		toRound = mt.HighQc.GetRound()
-		signatures = mt.HighQc.Signatures
+		if mt != nil {
+			qc = mt.HighQc
+		}
 	case *abdrc.TimeoutMsg:
-		toRound = mt.Timeout.HighQc.VoteInfo.RoundNumber
-		signatures = mt.Timeout.HighQc.Signatures
+		if mt != nil && mt.Timeout != nil {
+			qc = mt.Timeout.HighQc
+		}
 	case *drctypes.QuorumCert:
-		toRound = mt.GetRound() // the block the QC certifies: the QC does not match anything shorter (a response ending at the parent fails the trigger again)
-		signatures = mt.Signatures
+		qc = mt
 	default:
-		return 0, nil, fmt.Errorf("unknown message type, cannot be used for recovery: %T", mt)
+		return nil, fmt.Errorf("unknown message type, cannot be used for recovery: %T", msg)
 	}
+	if qc == nil || qc.VoteInfo == nil {
+		return nil, fmt.Errorf("recovery trigger %T has no QC", msg)
+	}
+	return qc, nil
+}
 
-	return toRound, signatures, nil
+// startRequests runs once per recovery. The rotation starts with the peers
+// skipped by the first batch and eventually tries every eligible peer again.
+func (rs *recoveryState) startRequests(committee []peer.ID, self peer.ID) []peer.ID {
+	rs.m.Lock()
+	defer rs.m.Unlock()
+
+	eligible := make([]peer.ID, 0, len(committee))
+	for _, id := range committee {
+		if id != "" && id != self {
+			eligible = append(eligible, id)
+		}
+	}
+	slices.Sort(eligible)
+	eligible = slices.Compact(eligible)
+	first := make([]peer.ID, 0, recoveryBatchSize)
+	for _, id := range eligible {
+		if _, ok := rs.target.qc.Signatures[id.String()]; ok {
+			first = append(first, id)
+			if len(first) == recoveryBatchSize {
+				break
+			}
+		}
+	}
+	rs.peers = eligible
+	rs.peers = slices.DeleteFunc(rs.peers, func(id peer.ID) bool { return slices.Contains(first, id) })
+	rs.peers = append(rs.peers, first...)
+	rs.timer = time.NewTimer(recoveryRequestInterval)
+	return first
+}
+
+func (rs *recoveryState) tick() <-chan time.Time {
+	rs.m.Lock()
+	defer rs.m.Unlock()
+	if rs.timer == nil {
+		return nil
+	}
+	return rs.timer.C
+}
+
+func (rs *recoveryState) retry(tick <-chan time.Time) []peer.ID {
+	rs.m.Lock()
+	defer rs.m.Unlock()
+
+	// Each recovery owns a distinct timer. A tick selected for a cleared recovery
+	// cannot send a request or change the deadline of its replacement.
+	if rs.timer == nil || rs.timer.C != tick {
+		return nil
+	}
+	rs.timer.Reset(recoveryRequestInterval)
+	size := min(recoveryBatchSize, len(rs.peers))
+	batch := make([]peer.ID, 0, size)
+	for range size {
+		batch = append(batch, rs.peers[rs.next])
+		rs.next = (rs.next + 1) % len(rs.peers)
+	}
+	return batch
 }
 
 func (rs *recoveryState) String() string {
-	rs.m.Lock()
-	defer rs.m.Unlock()
-	if rs.triggerMsg == nil {
+	target := rs.currentTarget()
+	if target.qc == nil {
 		return "<nil>"
 	}
-	return fmt.Sprintf("toRound: %d trigger %T @ %s", rs.toRound, rs.triggerMsg, rs.sent)
+	return fmt.Sprintf("toRound: %d trigger %T", target.qc.GetRound(), target.trigger)
 }
