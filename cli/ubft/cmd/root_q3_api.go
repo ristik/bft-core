@@ -162,16 +162,17 @@ type q3StatusResponse struct {
 // q3HandoffRefusedResponse is one refused handoff record: its kind, epoch, attempt and successor body, the VR intent and result when known,
 // the executor's reason, and the leader rounds that left it out.
 type q3HandoffRefusedResponse struct {
-	Kind       string `json:"kind"`
-	Epoch      uint64 `json:"epoch"`
-	Attempt    uint64 `json:"attempt"`
-	Body       string `json:"body"`
-	Intent     string `json:"intent,omitempty"`
-	Result     string `json:"result,omitempty"`
-	Reason     string `json:"reason"`
-	FirstRound uint64 `json:"firstRound"`
-	LastRound  uint64 `json:"lastRound"`
-	Count      uint64 `json:"count"`
+	Kind              string `json:"kind"`
+	Epoch             uint64 `json:"epoch"`
+	Attempt           uint64 `json:"attempt"`
+	Body              string `json:"body"`
+	Intent            string `json:"intent,omitempty"`
+	Result            string `json:"result,omitempty"`
+	ExpiresAtProgress uint64 `json:"expiresAtProgress,omitempty"`
+	Reason            string `json:"reason"`
+	FirstRound        uint64 `json:"firstRound"`
+	LastRound         uint64 `json:"lastRound"`
+	Count             uint64 `json:"count"`
 }
 
 // q3SwitchResponse is the in-process epoch switch's state: running, switching, following or faulted, the epoch of the published context
@@ -203,7 +204,7 @@ func (a rootQ3API) statusResponse() (q3StatusResponse, error) {
 	}
 	for _, r := range st.HandoffRefused {
 		e := q3HandoffRefusedResponse{Kind: r.Kind, Epoch: r.Epoch, Attempt: r.Attempt, Body: hex.EncodeToString(r.Body[:]), Reason: r.Reason,
-			FirstRound: r.FirstRound, LastRound: r.LastRound, Count: r.Count}
+			FirstRound: r.FirstRound, LastRound: r.LastRound, Count: r.Count, ExpiresAtProgress: r.ExpiresAtProgress}
 		if r.Intent != ([32]byte{}) {
 			e.Intent, e.Result = hex.EncodeToString(r.Intent[:]), hex.EncodeToString(r.Result[:])
 		}
