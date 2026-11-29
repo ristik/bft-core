@@ -440,6 +440,52 @@ between samples. Notify the incident owner if certified heads stop for 2 minutes
 any pod repeatedly restarts, disk >80%, or faucet balance falls below its reserve.
 Pause claims on uncertain nonce outcomes; follow the faucet runbook for refill.
 
+### Generation liveness watch
+
+On the Docker host, run the watcher from the package checkout. Use an account
+with access to the generation files and the local Docker socket. Generated
+state may require `sudo`.
+
+```sh
+GEN=/srv/testnet/tn-20261007
+tmux new-session -d -s liveness-tn-20261007 sudo -n python3 -u \
+  "$PWD/deploy/testnet/liveness_watch.py" "$GEN" --evidence-dir "$HOME/evidence/liveness"
+sudo -n cat "$HOME/evidence/liveness/tn-20261007/status.json"
+```
+
+The watcher executes GET requests to literal loopback addresses inside each
+validator's existing metrics container. It records the per-validator EVM
+finalized height (or head where finality telemetry is unavailable), comparable
+height spread, the journal's prune frontier and capacity, root rounds and
+commits, and the newest committed UC coordinate for every shard reported by the
+roots. The journal frontier is expected to advance while certified work awaits
+coverage. A shard's first age estimate comes from the certification timestamp
+when it matches the committed coordinate. Other shards use time observed at
+the same `(epoch, round)` as a lower bound on UC age. The initial observation
+starts that timer when there is no timestamp or saved history.
+
+The root quorum check counts members in the latest observed epoch against
+`floor(2 * committee_size / 3) + 1`. It measures reachable and progressing
+members in the monitored Compose project and assumes unit voting weights. A
+latched execution stop is read from shard health or its recovery-stop counter.
+The health endpoint can identify an untrusted journal such as #1395. A root
+frontier-fault counter also reports a latched refusal when the binary exports it.
+
+Defaults are 45-second samples, a five-minute stall and UC age window, a
+five-block height gap and a 75% journal warning. Change them with `--interval`,
+`--stall-seconds`, `--max-height-gap` and `--capacity-percent`. A stalled check
+makes the overall status `stalled`. Missing readings, height spread and capacity
+warnings are `degraded` when no check is stalled.
+
+Under `~/evidence/liveness/<generation>/`, `samples.jsonl` is append-only and
+`status.json` is atomically replaced. Timestamps are Unix seconds in UTC. Each
+check retains its last good coordinate and the first time its current failure
+was detected. `--once` reads the previous status so repeated one-shot checks
+retain their timers. It accepts the directory or its `manifest.json` and exits
+0 for `ok`, 1 for `degraded`, 2 for `stalled` and 3 for a watcher or input error.
+When the tmux watcher is running, poll `status.json` over SSH. Alert delivery
+requires separate owner approval.
+
 Docker collects every container's stdout/stderr with rotation. Export incidents:
 `docker compose logs --no-color --timestamps --since 1h > /secure/path/incident.log`.
 For each incident record generation, manifest, UTC start/end, affected services,
