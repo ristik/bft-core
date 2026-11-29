@@ -150,10 +150,8 @@ func TestVRStagedProtocolThroughTheExecutor(t *testing.T) {
 	fz := f.must(prep, f.block(prep, 13, 962, freeze))
 	require.Equal(t, "endorsed", fz.ShardState.Control.Phase)
 	require.Equal(t, uint8(0), rootState(t, fz).Backoff.Level, "decLevel(0, 1, 4) = 0")
-	_, _, v5, _, ok := storage.VRRetainedForTest(fz)
-	require.True(t, ok)
 	staged := rootState(t, fz).StagedBody
-	f.candidates[string(staged[:])] = v5
+	f.candidates.retainFrozen(t, staged[:], fz)
 	h, err := vrschedule.CommitRecord(plan, fz.ShardState.Control, 14, fz.ShardState.States[vxShard], crypto.SHA256)
 	require.NoError(t, err)
 	committed := f.must(fz, f.block(fz, 14, 963, [][]byte{h}))

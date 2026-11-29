@@ -21,6 +21,26 @@ PUBLIC = {
     'utb_genesis_id': '0xad5246c7ccdee1786417ab5e6e854578bd9450a1163528f9ddc4055ef611dc92',
     'sha256sums': '9e3c82c0c93a99c219c3a9ab5e32c36bf6c912e5dbf2269fca7bbf20668467cf',
 }
+REHEARSAL_LOCK_FIELDS = ('release_url', 'rpc_url', 'utb_genesis_id', 'sha256sums')
+
+
+def load_rehearsal_lock(path):
+    metadata = json.loads(path.read_text())
+    if not isinstance(metadata, dict) or any(not isinstance(metadata.get(key), str) for key in REHEARSAL_LOCK_FIELDS):
+        raise ValueError('the rehearsal lock must provide string values for ' + ', '.join(REHEARSAL_LOCK_FIELDS))
+    lock = {key: metadata[key] for key in REHEARSAL_LOCK_FIELDS}
+    for key in ('release_url', 'rpc_url'):
+        try:
+            endpoint = urlsplit(lock[key])
+            address = IPv4Address(endpoint.hostname)
+        except ValueError:
+            raise ValueError('private rehearsal endpoints must use private IPv4 addresses') from None
+        if endpoint.username is not None:
+            raise ValueError(f'{key} must not contain URL user information')
+        if not address.is_private:
+            raise ValueError('private rehearsal endpoints must use private IPv4 addresses')
+    lock['private_rehearsal'] = True
+    return lock
 
 
 def sha(path):
@@ -65,12 +85,10 @@ def main():
     cli.add_argument('--public-peers', type=Path, help='directory of the verified public peer lists for this release')
     a = cli.parse_args()
     release = a.verified_release
-    lock = json.loads(a.rehearsal_lock.read_text()) if a.rehearsal_lock else PUBLIC.copy()
-    if a.rehearsal_lock:
-        for key in ('release_url', 'rpc_url'):
-            if not IPv4Address(urlsplit(lock[key]).hostname).is_private:
-                cli.error('private rehearsal endpoints must use private IPv4 addresses')
-        lock['private_rehearsal'] = True
+    try:
+        lock = load_rehearsal_lock(a.rehearsal_lock) if a.rehearsal_lock else PUBLIC.copy()
+    except (OSError, ValueError) as err:
+        cli.error(str(err))
     checksums = (release/'SHA256SUMS').read_bytes()
     if hashlib.sha256(checksums).hexdigest() != lock['sha256sums']:
         cli.error('release checksums differ from the independent pin')
@@ -104,7 +122,7 @@ def main():
             if sha(context/name) != entries[name]:
                 cli.error(f'{name} differs from the pinned release')
         for path in (package/'Dockerfile', package/'debian-packages.txt', package/'validator.py', package.parent/'validator_rpc.py',
-                     package.parent/'gateway.py', package.parent/'public_relay.py'):
+                     package.parent/'gateway.py', package.parent/'public_relay.py', package.parent/'recovery_election.py'):
             shutil.copyfile(path, context/path.name)
         (context/'faucet').mkdir()
         shutil.copyfile(package.parent/'faucet/gateway.py', context/'faucet/gateway.py')

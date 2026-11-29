@@ -34,12 +34,10 @@ func TestVRScheduleActivationIsStagedAtTheFreezeAndCommittedWithH(t *testing.T) 
 	require.EqualValues(t, 4, s.StagedSchedule[0].RootEpoch)
 	require.EqualValues(t, 5, s.StagedSchedule[0].ChangeID)
 
-	_, _, v5, _, ok := storage.VRRetainedForTest(fz)
-	require.True(t, ok)
-	f.candidates[string(s.StagedBody[:])] = v5
+	f.candidates.retainFrozen(t, s.StagedBody[:], fz)
 	commit := f.record("freeze", 0, 13)
 	commit.Kind = "commit"
-	tr, err := storage.ExpectedCommitTRForTest(f.candidates, commit, fz.ShardState.States[vxShard])
+	tr, err := storage.ExpectedCommitTRForTest(f.candidates, fz.ShardState.Control, commit, fz.ShardState.States[vxShard])
 	require.NoError(t, err)
 	commit.SuccessorTRHash = tr
 	h := f.must(fz, f.block(fz, 13, 1_030, [][]byte{commit.Bytes()}))

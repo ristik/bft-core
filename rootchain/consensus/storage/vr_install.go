@@ -80,6 +80,29 @@ type vrCandidateSource interface {
 
 var _ vrCandidateSource = (*BlockStore)(nil)
 
+// retainedCandidateView is the evmassign view of the committed candidate retained for a successor body: the retained v5 view, else the view of
+// retained v6 bytes (a retention interrupted between its two writes, #1381 review), else nil.
+func retainedCandidateView(src any, bodyID []byte) ([]byte, error) {
+	if c, ok := src.(candidateSource); ok {
+		v5, err := c.HandoffCandidate(bodyID)
+		if err != nil || len(v5) != 0 {
+			return v5, err
+		}
+	}
+	if a, ok := src.(vrCandidateSource); ok {
+		v6, err := a.HandoffVRCandidate(bodyID)
+		if err != nil || len(v6) == 0 {
+			return nil, err
+		}
+		cc, err := resolveCommittedCandidate(v6)
+		if err != nil || !cc.vr {
+			return nil, fmt.Errorf("%w: the retained candidate v6 does not decode", ErrAssignmentHistory)
+		}
+		return cc.view, nil
+	}
+	return nil, nil
+}
+
 // retainedCommittedPreimage is the committed candidate retained for a successor body: the candidate v6 when a Freeze v5 retained one (the
 // v5 view retained beside it must be exactly its view), else the evmassign preimage, else nil (a root-only handoff).
 func retainedCommittedPreimage(src any, bodyID []byte) ([]byte, error) {

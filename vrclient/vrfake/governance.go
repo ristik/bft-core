@@ -18,6 +18,21 @@ import (
 // transition (the change is still Active), as in PoaElection. Other kinds become Scheduled; the boundary and the roots are not modelled.
 // Queue refusals use the code of the failing check where the model knows it and RANGE (8) otherwise.
 
+type stagedSigners struct {
+	next             [vrclient.MultisigSignerCount]ethcommon.Address
+	pending          bool
+	progress, ucTime uint64
+}
+
+// RestageSignersLocked models a separately approved cancellation and replacement in another block.
+// The caller holds Mu.
+func (c *Chain) RestageSignersLocked(next [vrclient.MultisigSignerCount]ethcommon.Address) {
+	c.MoveHeadLocked(func(c *Chain) {
+		c.MsigNonce += 2
+		c.signerChange = stagedSigners{next: next, pending: true, progress: c.Progress, ucTime: c.UcTime}
+	})
+}
+
 // SetSigners sets the multisig's signers (sorted ascending).
 func (c *Chain) SetSigners(addrs [5]ethcommon.Address) {
 	c.Mu.Lock()
@@ -58,16 +73,64 @@ func (c *Chain) multisig(from ethcommon.Address, data []byte, write bool) ([]byt
 	case "signers":
 		return pack(a, m.Name, c.Signers), nil
 	case "nextSigners":
-		return pack(a, m.Name, [5]ethcommon.Address{}), nil
+		return pack(a, m.Name, c.signerChange.next), nil
 	case "signersPending":
-		return pack(a, m.Name, false), nil
-	case "nextNotBeforeProgress", "nextNotBeforeTime":
-		return pack(a, m.Name, uint64(0)), nil
+		return pack(a, m.Name, c.signerChange.pending), nil
+	case "nextNotBeforeProgress":
+		return pack(a, m.Name, c.signerChange.progress), nil
+	case "nextNotBeforeTime":
+		return pack(a, m.Name, c.signerChange.ucTime), nil
+	case "THRESHOLD":
+		return pack(a, m.Name, big.NewInt(vrclient.MultisigThreshold)), nil
+	case "SIGNER_COUNT":
+		return pack(a, m.Name, big.NewInt(vrclient.MultisigSignerCount)), nil
 	case "isSigner":
 		return pack(a, m.Name, c.isSigner(in[0].(ethcommon.Address))), nil
 	case "callDigest":
 		d, _ := vrclient.CallDigest(c.ChainID, c.Governor, in[0].(ethcommon.Address), in[1].([]byte), in[2].(uint64))
 		return pack(a, m.Name, d), nil
+	case "proposeSigners":
+		if from != c.Governor {
+			return nil, revert(a, "NotSelf")
+		}
+		if c.signerChange.pending {
+			return nil, revert(a, "SignersPending")
+		}
+		change, err := vrclient.DecodeSignerSetChange(data)
+		if err != nil {
+			return nil, revert(a, "BadSigners")
+		}
+		if write {
+			c.signerChange = stagedSigners{next: change.Next, pending: true, progress: c.Progress + 2000, ucTime: c.UcTime + 3600}
+			c.logSignerChange("SignersProposed", change.Next, c.signerChange.progress, c.signerChange.ucTime)
+		}
+		return nil, nil
+	case "cancelSigners":
+		if from != c.Governor {
+			return nil, revert(a, "NotSelf")
+		}
+		if !c.signerChange.pending {
+			return nil, revert(a, "NoPendingSigners")
+		}
+		if write {
+			c.clearSignerChange()
+			c.logSignerChange("SignersCancelled")
+		}
+		return nil, nil
+	case "applySigners":
+		change := c.signerChange
+		if !change.pending {
+			return nil, revert(a, "NoPendingSigners")
+		}
+		if c.Progress < change.progress || c.UcTime < change.ucTime {
+			return nil, revert(a, "DelayNotElapsed")
+		}
+		if write {
+			c.Signers = change.next
+			c.clearSignerChange()
+			c.logSignerChange("SignersChanged", c.Signers)
+		}
+		return nil, nil
 	case "execute":
 		target, payload, sigs := in[0].(ethcommon.Address), in[1].([]byte), in[2].([][]byte)
 		if target == (ethcommon.Address{}) {
@@ -102,9 +165,23 @@ func (c *Chain) multisig(from ethcommon.Address, data []byte, write bool) ([]byt
 	return nil, &rpcError{Code: 3, Message: "execution reverted (vrfake: " + m.Name + " not modelled)"}
 }
 
+func (c *Chain) clearSignerChange() {
+	c.signerChange.pending = false
+	c.signerChange.next = [vrclient.MultisigSignerCount]ethcommon.Address{}
+}
+
+func (c *Chain) logSignerChange(event string, values ...any) {
+	ev := vrclient.MultisigABI.Events[event]
+	data, err := ev.Inputs.Pack(values...)
+	if err != nil {
+		panic(err)
+	}
+	c.Logs = append(c.Logs, map[string]any{"address": c.Governor, "topics": []ethcommon.Hash{ev.ID}, "data": hexutil.Bytes(data)})
+}
+
 // snapshotGov and restoreGov undo a failed approved call (the contract's call reverts as a whole).
 func (c *Chain) snapshotGov() *Chain {
-	cp := &Chain{MsigNonce: c.MsigNonce, NextChangeID: c.NextChangeID, Pending: append([]uint64(nil), c.Pending...),
+	cp := &Chain{MsigNonce: c.MsigNonce, Signers: c.Signers, signerChange: c.signerChange, NextChangeID: c.NextChangeID, Pending: append([]uint64(nil), c.Pending...),
 		Changes: map[uint64]vrclient.ChangeView{}, Poa: map[uint64][2]uint64{}, Logs: append([]map[string]any(nil), c.Logs...)}
 	for k, v := range c.Changes {
 		cp.Changes[k] = v
@@ -116,6 +193,7 @@ func (c *Chain) snapshotGov() *Chain {
 }
 
 func (c *Chain) restoreGov(s *Chain) {
+	c.Signers, c.signerChange = s.Signers, s.signerChange
 	c.MsigNonce, c.NextChangeID, c.Pending, c.Changes, c.Poa, c.Logs = s.MsigNonce, s.NextChangeID, s.Pending, s.Changes, s.Poa, s.Logs
 }
 
