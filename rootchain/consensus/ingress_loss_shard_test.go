@@ -652,6 +652,7 @@ func addRealShards(t *testing.T, x *liveTransport, c *q4bLive, opts shardnode.BF
 	// The fixture runs with an assignment (Options.Assignment, newEqualLiveRate): its live certificates name shard epoch liveShardEpoch, whose configuration is the
 	// shard's only one. newShardWorld asserts the live certificates really name it.
 	opts.InstalledShardConfs = map[uint64][]byte{liveShardEpoch: bytes.Clone(si.ShardConfHash)}
+	opts.T2Timeout = f.ShardConf.T2Timeout
 	ids := make([]string, 0, len(f.ShardNodes))
 	for id := range f.ShardNodes {
 		ids = append(ids, id)

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -76,13 +77,17 @@ type Chain struct {
 
 	Progress, UcTime, RecordCount, RecordCursor uint64
 
-	Head     uint64
-	HeadTime uint64
-	BaseFee  *big.Int
-	Nonces   map[ethcommon.Address]uint64
-	Balances map[ethcommon.Address]*big.Int
-	Receipts map[ethcommon.Hash]map[string]any
-	Logs     []map[string]any
+	Head          uint64
+	HeadTime      uint64
+	BaseFee       *big.Int
+	Nonces        map[ethcommon.Address]uint64
+	Balances      map[ethcommon.Address]*big.Int
+	Receipts      map[ethcommon.Hash]map[string]any
+	HideReceipts  bool                      // a receipt endpoint that lags the execution state
+	RejectSend    bool                      // refuse a broadcast before it enters the chain
+	BlockHashes   map[uint64]ethcommon.Hash // overrides for replaced canonical blocks
+	FinalizedHead *uint64                   // when set, certificates lag the execution head
+	Logs          []map[string]any
 	// Sent records every accepted transaction's calldata, in order.
 	Sent [][]byte
 	// NoLogs makes eth_getLogs fail, as an endpoint that refuses wide log queries.
@@ -105,6 +110,15 @@ type Chain struct {
 	// history keeps the identities and the P85 state of the blocks MoveHeadLocked left behind, by block hash: an eth_call that names
 	// one (EIP-1898) reads that block's state, as a node does.
 	history map[ethcommon.Hash]*blockState
+	txValue *big.Int
+	mined   []minedAttempt
+}
+
+type minedAttempt struct {
+	owner ethcommon.Address
+	nonce uint64
+	block uint64
+	hash  ethcommon.Hash
 }
 
 type blockState struct {
@@ -115,12 +129,26 @@ type blockState struct {
 
 // headHash is the hash eth_getBlockByNumber reports for the head.
 func (c *Chain) headHash() ethcommon.Hash {
-	return ethcommon.BigToHash(new(big.Int).SetUint64(c.Head + 1))
+	return c.blockHash(c.Head)
+}
+
+func (c *Chain) blockHash(number uint64) ethcommon.Hash {
+	if override, ok := c.BlockHashes[number]; ok {
+		return override
+	}
+	return ethcommon.BigToHash(new(big.Int).SetUint64(number + 1))
 }
 
 // MoveHeadLocked mines an empty block that applies mutate, keeping the old head's state readable by its hash. The caller holds Mu (it is
 // meant for AfterCall and AfterSend).
 func (c *Chain) MoveHeadLocked(mutate func(c *Chain)) {
+	c.rememberHeadLocked()
+	c.Head++
+	c.HeadTime += 2
+	mutate(c)
+}
+
+func (c *Chain) rememberHeadLocked() {
 	st := &blockState{identities: map[uint64]*Identity{}, positions: map[uint64]*Position{}, delegations: map[[2]uint64]*Delegated{}}
 	for id, idn := range c.Identities {
 		cp := *idn
@@ -144,9 +172,30 @@ func (c *Chain) MoveHeadLocked(mutate func(c *Chain)) {
 		c.history = map[ethcommon.Hash]*blockState{}
 	}
 	c.history[c.headHash()] = st
-	c.Head++
-	c.HeadTime += 2
-	mutate(c)
+}
+
+// ConsumeNonceLocked mines an unrelated transaction. The caller holds Mu.
+func (c *Chain) ConsumeNonceLocked(owner ethcommon.Address, hash ethcommon.Hash) {
+	c.MoveHeadLocked(func(c *Chain) {
+		c.mined = append(c.mined, minedAttempt{owner: owner, nonce: c.Nonces[owner], block: c.Head, hash: hash})
+		c.Nonces[owner]++
+	})
+}
+
+// ReplaceHeadLocked drops the head's transactions but leaves their stale RPC receipts. The caller holds Mu.
+func (c *Chain) ReplaceHeadLocked(hash ethcommon.Hash) {
+	for len(c.mined) > 0 {
+		last := c.mined[len(c.mined)-1]
+		if last.block != c.Head {
+			break
+		}
+		c.Nonces[last.owner] = last.nonce
+		c.mined = c.mined[:len(c.mined)-1]
+	}
+	if c.BlockHashes == nil {
+		c.BlockHashes = make(map[uint64]ethcommon.Hash)
+	}
+	c.BlockHashes[c.Head] = hash
 }
 
 // finalizedHash is the finalized block's hash while FinalizedDelegations is set.
@@ -295,7 +344,23 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 		if tag == "finalized" && c.FinalizedDelegations != nil {
 			return map[string]any{"number": hexutil.Uint64(c.Head - 1), "hash": finalizedHash, "timestamp": hexutil.Uint64(c.HeadTime), "baseFeePerGas": (*hexutil.Big)(c.BaseFee)}, nil
 		}
-		return map[string]any{"number": hexutil.Uint64(c.Head), "hash": ethcommon.BigToHash(new(big.Int).SetUint64(c.Head + 1)),
+		height := c.Head
+		if tag == "finalized" && c.FinalizedHead != nil {
+			height = *c.FinalizedHead
+		}
+		if strings.HasPrefix(tag, "0x") {
+			var err error
+			if height, err = hexutil.DecodeUint64(tag); err != nil || height > c.Head {
+				return nil, nil
+			}
+		}
+		hashes := []ethcommon.Hash{}
+		for _, attempt := range c.mined {
+			if attempt.block == height {
+				hashes = append(hashes, attempt.hash)
+			}
+		}
+		return map[string]any{"number": hexutil.Uint64(height), "hash": c.blockHash(height), "transactions": hashes,
 			"timestamp": hexutil.Uint64(c.HeadTime), "baseFeePerGas": (*hexutil.Big)(c.BaseFee)}, nil
 	case "eth_getCode":
 		return hexutil.Bytes{}, nil
@@ -310,6 +375,27 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 	case "eth_getTransactionCount":
 		var a ethcommon.Address
 		_ = json.Unmarshal(req.Params[0], &a)
+		if len(req.Params) > 1 && bytes.HasPrefix(bytes.TrimSpace(req.Params[1]), []byte("{")) {
+			var selector struct {
+				Hash      ethcommon.Hash `json:"blockHash"`
+				Canonical bool           `json:"requireCanonical"`
+			}
+			if err := json.Unmarshal(req.Params[1], &selector); err != nil || !selector.Canonical {
+				return nil, &rpcError{Code: -32602, Message: "expected a canonical block hash"}
+			}
+			for height := uint64(0); height <= c.Head; height++ {
+				if c.blockHash(height) != selector.Hash {
+					continue
+				}
+				for _, tx := range c.mined {
+					if tx.owner == a && tx.block > height {
+						return hexutil.Uint64(tx.nonce), nil
+					}
+				}
+				return hexutil.Uint64(c.Nonces[a]), nil
+			}
+			return nil, &rpcError{Code: -32000, Message: "unknown block hash"}
+		}
 		return hexutil.Uint64(c.Nonces[a]), nil
 	case "eth_call", "eth_estimateGas":
 		var a callArgs
@@ -357,6 +443,9 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 		}
 		return hexutil.Bytes(ret), nil
 	case "eth_sendRawTransaction":
+		if c.RejectSend {
+			return nil, &rpcError{Code: -32000, Message: "broadcast unavailable"}
+		}
 		var raw hexutil.Bytes
 		_ = json.Unmarshal(req.Params[0], &raw)
 		var tx types.Transaction
@@ -373,11 +462,16 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 		if tx.Nonce() != c.Nonces[from] {
 			return nil, &rpcError{Code: -32000, Message: "nonce too low"}
 		}
+		c.rememberHeadLocked()
 		c.Nonces[from]++
 		c.Head++
 		c.HeadTime += 2
+		height, blockHash := c.Head, c.headHash()
+		c.mined = append(c.mined, minedAttempt{owner: from, nonce: tx.Nonce(), block: height, hash: tx.Hash()})
 		start := len(c.Logs)
+		c.txValue = tx.Value()
 		_, rerr := c.exec(from, *tx.To(), tx.Data(), true)
+		c.txValue = nil
 		status := hexutil.Uint64(1)
 		if rerr != nil {
 			status = 0
@@ -388,10 +482,14 @@ func (c *Chain) dispatch(req request) (any, *rpcError) {
 				c.AfterSend(c, tx.Data())
 			}
 		}
-		c.Receipts[tx.Hash()] = map[string]any{"status": status, "blockNumber": hexutil.Uint64(c.Head), "gasUsed": hexutil.Uint64(150_000),
+		c.Receipts[tx.Hash()] = map[string]any{"status": status, "blockNumber": hexutil.Uint64(height), "blockHash": blockHash,
+			"transactionHash": tx.Hash(), "gasUsed": hexutil.Uint64(150_000),
 			"logs": append([]map[string]any(nil), c.Logs[start:]...)}
 		return tx.Hash(), nil
 	case "eth_getTransactionReceipt":
+		if c.HideReceipts {
+			return nil, nil
+		}
 		var h ethcommon.Hash
 		_ = json.Unmarshal(req.Params[0], &h)
 		if r, ok := c.Receipts[h]; ok {
@@ -658,7 +756,8 @@ func (c *Chain) custody(from ethcommon.Address, data []byte, write bool) ([]byte
 		}
 	case "bond":
 		// A retired generation opens the next one only after every old lot is closed.
-		if p := c.posOf(in[0].(uint64)); p != nil {
+		id := in[0].(uint64)
+		if p := c.posOf(id); p != nil {
 			if p.RetirementRequested && p.OpenLots != 0 {
 				return nil, revert(vrclient.PosErrorsABI, "GenerationClosing")
 			}
@@ -670,10 +769,27 @@ func (c *Chain) custody(from ethcommon.Address, data []byte, write bool) ([]byte
 				}
 				p.LotCount = max(p.LotCount, p.OpenLots) + 1
 				p.OpenLots++
+				lot := new(big.Int).SetUint64(uint64(len(c.Sent)) + 1)
+				key := [2]uint64{id, p.Generation}
+				if c.Pos.BondLots == nil {
+					c.Pos.BondLots = make(map[[2]uint64][]*big.Int)
+				}
+				c.Pos.BondLots[key] = append(c.Pos.BondLots[key], lot)
+				event := a.Events["Bonded"]
+				data, err := event.Inputs.NonIndexed().Pack(p.Generation, c.txValue)
+				if err != nil {
+					panic(err)
+				}
+				c.Logs = append(c.Logs, map[string]any{"address": c.Custody, "topics": []ethcommon.Hash{event.ID, idTopic(id), ethcommon.BigToHash(lot)}, "data": hexutil.Bytes(data)})
 				c.Pos.Order = append(c.Pos.Order, "bond")
 			}
 		}
 	case "generationLots":
+		if c.Pos != nil {
+			if lots := c.Pos.BondLots[[2]uint64{in[0].(uint64), in[1].(uint64)}]; lots != nil {
+				return pack(a, "generationLots", lots), nil
+			}
+		}
 		return pack(a, "generationLots", c.ClaimLots), nil
 	case "credit":
 		credit := c.ClaimCredit
