@@ -35,7 +35,17 @@ func (h activeHistory) RootIdentity(uint64) (uint64, []byte, error) {
 // record a generated repeat UC leaves behind. Follower verification is a second store that reopens the same state and executes the same
 // blocks to the same roots.
 func TestPendingAcknowledgementExecutesUnderTheViewThroughRepeatUCs(t *testing.T) {
+	t.Run("committee change", func(t *testing.T) { checkPendingAcknowledgement(t, false) })
+	t.Run("EVM key rebinding with unchanged root committee", func(t *testing.T) { checkPendingAcknowledgement(t, true) })
+}
+
+func checkPendingAcknowledgement(t *testing.T, rebind bool) {
+	t.Helper()
 	f := newAssignmentFixture(t)
+	f.rebind = rebind
+	if rebind {
+		require.Equal(t, f.rootMembers(), f.successorRoot())
+	}
 	f.useRealOrchestration(t)
 	f.installShard(t, f.current, func(si *ShardInfo) {
 		si.IR.BlockHash = bytes.Clone(f.parent)
@@ -138,6 +148,12 @@ func TestPendingAcknowledgementExecutesUnderTheViewThroughRepeatUCs(t *testing.T
 	require.NoError(t, err)
 	require.NotContains(t, ignored.ShardState.Changed, f.shard, "a proof with a retired signer changes nothing")
 	require.NotEqual(t, ignored.ShardState.States[f.shard].TR.Epoch, ignored.ShardState.States[f.shard].IR.Epoch)
+	spoof := f.oldKeys[3]
+	spoof.id = f.nextKeys[3].id
+	claimed := ack(f.nextKeys[0], f.nextKeys[1], spoof)
+	claimed.Round++
+	_, err = add(e2, claimed)
+	require.ErrorContains(t, err, "signature verification", "the retired key cannot sign as the installed node")
 	good := ack(f.nextKeys[0], f.nextKeys[1], f.nextKeys[3])
 	good.Round++
 	accepted, err := add(e2, good)

@@ -319,6 +319,46 @@ func TestStageRebuildsARestartedRoot(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestPoAExpiryBitmapUsesComposerSlotOrder(t *testing.T) {
+	w := newWorld(t)
+	// The joiner's node IDs sort first. Only its staking ID puts it last in the composer output.
+	joiner := w.Members[5]
+	joiner.Root, joiner.EVM = "root-0", "evm-0"
+	w.Members[5] = joiner
+	w.J[3] = w.Identity(5)
+	w.Out = w.Output(w.J, w.Out.Changes)
+	w.Src.OutputCommit = w.Out.State.Output.OutputCommit[:]
+	w.in, w.d = w.Intent()
+	require.Equal(t, vrschema.PoaModuleTag, w.Out.State.Output.ModuleTag)
+	s := w.service("x")
+	s.Update(w.committed(0))
+
+	// PoaElection._openJoinerBits reads composer slots in ascending staking ID order: [1, 2, 3, 5].
+	// Offer proofs for IDs 5 and 2, in that order. The bits are the slots 3 and 1, independent of arrival order and the ID gaps.
+	proofs := make(map[string]vrhandoff.PoPOffer)
+	for _, pop := range w.PoPs(w.in) {
+		proofs[pop.EVMNodeID] = pop
+	}
+	for _, step := range []struct {
+		id     uint64
+		bitmap uint16
+	}{{5, 0b1000}, {2, 0b1010}} {
+		pop, ok := proofs[w.Members[step.id].EVM]
+		require.True(t, ok)
+		offerAll(t, s, []Message{{PoP: &pop}})
+		require.Equal(t, step.bitmap, s.Presence(w.R))
+	}
+	require.Zero(t, s.Presence([32]byte{1}), "another result has no presence")
+
+	restarted := w.service("x")
+	restarted.Update(w.committed(0))
+	require.Zero(t, restarted.Presence(w.R), "the same committed intent does not restore in-memory proofs")
+	stage, ok := s.Stage(w.d, 0)
+	require.True(t, ok)
+	offerAll(t, restarted, stage.Offers())
+	require.Equal(t, uint16(0b1010), restarted.Presence(w.R))
+}
+
 type stepClock struct{ now time.Time }
 
 func (c *stepClock) Now() time.Time { return c.now }

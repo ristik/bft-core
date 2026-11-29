@@ -368,7 +368,15 @@ the package gateway and other internal clients.
 Run `validate-generation.py --generation G`, `validate-pos.py G`,
 `rehearse.py --generation G --stages up,identity,first-tx,pos-smoke`, and
 `validate-aggregator.py G` with the tools and loopback RPC address of the
-generation. Run `vr_release.py G --out RELEASE --ubft BIN --ureth BIN` after
+generation.
+
+For the rejection rehearsal, run `rehearse.py --generation G --evidence E --ubft BIN --stages vr-reject`
+as a separate invocation. Use a running VR/P85 generation with no joiner from
+another stage. `vr-reject` creates its own joiner and can resume it if interrupted.
+Allow several hours for the 16,384-progress-unit reservation lifetime and the
+next election. At two units per second, expiry alone takes about 2.3 hours.
+
+Run `vr_release.py G --out RELEASE --ubft BIN --ureth BIN` after
 the first certified blocks. It exports the release manifests, binaries, peer
 addresses and independently checked `RELEASE/seed/`. Supply `--wallet-dir`
 with the deployment's public NB2 files for the final export. The peer
@@ -697,11 +705,20 @@ signer's generated invocation against the tracked script permissions (the image
 copies a readable script and invokes it through `/bin/sh`), the aggregator-go and
 MongoDB service settings, and rejection of an otherwise valid allowed JSON-RPC request larger
 than 16 KiB before any relay call (`eth_sendRawTransaction`, `eth_call` and `eth_estimateGas` up to 4.5 MiB pass, within two
-large-request slots), the native bridge v2 wallet evidence reads (`eth_getBlockByHash`, `eth_getBlockReceipts`, `eth_getLogs`,
+large-request slots), the native bridge v2 wallet evidence reads (`eth_getBlockByHash`, `eth_getBlockReceipts`, `eth_getLogs`, `eth_getProof`,
 `unicity_getSealCompanionV1`, `unicity_sealCompanionHorizonV1`) with their exact parameters, the `eth_getLogs` bound (one address,
 a `blockHash` or a numeric window of at most 10,000 blocks, at most 4 topic positions of hashes), the separate rate limit of
-`eth_getLogs` and `eth_getBlockReceipts`, the 8 MiB cap on a relayed answer (413), and the aggregator route's allow-list, bound and
+`eth_getLogs`, `eth_getBlockReceipts` and `eth_getProof`, the 8 MiB cap on a relayed answer (413), and the aggregator route's allow-list, bound and
 separate rate limit.
+
+For NB2 checkpoint preflight, the gateway and the validator execution guard
+accept only `eth_getProof` for a generation-pinned vault, with slots 0, 1 and 2
+in that order as 32-byte hex keys, and a `blockHash` selector with literal
+`requireCanonical: true`. The NB2 deployment tool writes
+`network/nb2-proof-vaults.json` from the verified release after finalized graph
+readback. Both listeners read the same file from their read-only network mount.
+Without pins matching the generation's chain ID and genesis hash, proof requests
+are refused. This support rolls out with the next generation's package.
 
 CI also builds aggregator-go from `pins.json`'s revision and runs
 `validate-generation.py --aggregator <pinned-binary>`: a native three-root probe

@@ -2,6 +2,7 @@ package vrfake
 
 import (
 	"bytes"
+	"math/big"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	ethcommon "github.com/ethereum/go-ethereum/common"
@@ -17,10 +18,12 @@ import (
 // delegations (admitDelegation checks the generation, the role and delegation nonces, the owner's signature and the EVM key's possession
 // over evmassign.DelegationDigest) and its open result with the frozen members.
 type Pos struct {
-	Positions   map[uint64]*Position
-	Delegations map[[2]uint64]*Delegated
-	OpenResult  [32]byte
-	Frozen      []vrclient.FrozenMember
+	Positions    map[uint64]*Position
+	Delegations  map[[2]uint64]*Delegated
+	BondLots     map[[2]uint64][]*big.Int
+	PositionView func(id uint64, position Position) Position
+	OpenResult   [32]byte
+	Frozen       []vrclient.FrozenMember
 	// ParkedUntil is ElectionPolicy.parkedUntil per identity (#1303).
 	ParkedUntil map[uint64]uint64
 	// Admitted counts the accepted admitDelegation transactions.
@@ -50,7 +53,7 @@ type Delegated struct {
 
 // NewPos is an empty P85 model.
 func NewPos() *Pos {
-	return &Pos{Positions: map[uint64]*Position{}, Delegations: map[[2]uint64]*Delegated{}}
+	return &Pos{Positions: map[uint64]*Position{}, Delegations: map[[2]uint64]*Delegated{}, BondLots: map[[2]uint64][]*big.Int{}}
 }
 
 func (c *Chain) position(id uint64) []byte {
@@ -58,6 +61,10 @@ func (c *Chain) position(id uint64) []byte {
 	idn := c.Identities[id]
 	if p == nil || idn == nil {
 		return pack(vrclient.CustodyABI, "positions", ethcommon.Address{}, ethcommon.Address{}, [32]byte{}, [32]byte{}, uint64(0), uint64(0), uint32(0), uint32(0), false)
+	}
+	if c.Pos.PositionView != nil {
+		view := c.Pos.PositionView(id, *p)
+		p = &view
 	}
 	owner := idn.Owner
 	if p.Owner != (ethcommon.Address{}) {
