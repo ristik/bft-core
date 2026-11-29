@@ -15,7 +15,9 @@ import (
 // rootOnlyRules is a V3FreezeRules that reports a fixed committee for any body.
 type rootOnlyRules struct{ members []evmassign.RootMember }
 
-func (r rootOnlyRules) VerifyBody([]byte) (V3Body, error) { return V3Body{Members: r.members}, nil }
+func (r rootOnlyRules) VerifyBody([]byte) (V3Body, error) {
+	return V3Body{Members: r.members, Operator: [32]byte(bytes.Repeat([]byte{5}, 32))}, nil // the companion's candidate below
+}
 func (rootOnlyRules) Prior(uint64, uint64, uint64, []byte) ([]byte, error) {
 	return nil, errors.New("not used")
 }

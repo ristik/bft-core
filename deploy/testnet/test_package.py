@@ -2826,8 +2826,14 @@ class NB2DriverKeys(unittest.TestCase):
             profile = (gen / 'public/descriptors/semantic-profile.json').read_bytes()
             self.assertEqual(cert['ureth'], pins['ureth'])
             self.assertEqual(hashes['semantic-profile'], '0x' + hashlib.sha256(profile).hexdigest())
+            # The deployed configuration and the paired wallets pin these exact bytes.
+            self.assertEqual(hashes['semantic-profile'], '0x63158aeb61ee273e6c319c19f1663ec3910d6b5403b7affc90dec31813514e7e')
             self.assertEqual(json.loads(profile)['b1ExecutionRevision'], 2)
-            for name, sha in json.loads(profile)['specification'].items():
+            index = (gen / 'public/descriptors/build-index.json').read_bytes()
+            self.assertEqual(hashes['build-index'], '0x' + hashlib.sha256(index).hexdigest())
+            sources = json.loads(index)['semanticProfileSources']
+            self.assertEqual(set(sources), set(json.loads(profile)['specification']))
+            for name, sha in sources.items():
                 self.assertEqual(hashlib.sha256((m.REPO / name).read_bytes()).hexdigest(), sha)
             for revision in ({}, {'executionRevision': 1}):
                 (gen / 'network/b1-profile.json').write_text(json.dumps(revision))

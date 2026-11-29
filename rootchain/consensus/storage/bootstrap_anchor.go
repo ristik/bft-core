@@ -311,7 +311,14 @@ func (x *BlockStore) RetainHandoffArtifacts(bodyID, body, preimage []byte) error
 	if len(preimage) == 0 {
 		return nil
 	}
-	archive, ok := x.storage.(interface{ StoreHandoffCandidate([]byte, []byte) error })
+	return retainHandoffCandidate(x.storage, bodyID, preimage)
+}
+
+// retainHandoffCandidate retains a committed candidate under its body id: a VR handoff's candidate v6 as a Freeze v5 retains it, the v6 bytes
+// and then its v5 view under the candidate key (an interrupted retention is completed from the v6 bytes, handoffEvidenceNeed), else the
+// preimage itself. Every write is idempotent for the same bytes, so a retry after a partial retention succeeds.
+func retainHandoffCandidate(db any, bodyID, preimage []byte) error {
+	archive, ok := db.(interface{ StoreHandoffCandidate([]byte, []byte) error })
 	if !ok {
 		return ErrAssignmentHistory
 	}
@@ -320,8 +327,7 @@ func (x *BlockStore) RetainHandoffArtifacts(bodyID, body, preimage []byte) error
 		return err
 	}
 	if cc.vr {
-		// a VR handoff's candidate v6 is retained as a Freeze v5 retains it: its v5 view under the candidate key, the v6 bytes beside it
-		vr, ok := x.storage.(interface{ StoreHandoffVRCandidate([]byte, []byte) error })
+		vr, ok := db.(interface{ StoreHandoffVRCandidate([]byte, []byte) error })
 		if !ok {
 			return ErrAssignmentHistory
 		}

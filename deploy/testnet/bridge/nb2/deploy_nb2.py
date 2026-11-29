@@ -185,8 +185,12 @@ def descriptors(gen, manifest, bridge, work):
         if name in tip_descriptors:
             data = (HERE / f'{name}-tip.json').read_bytes()
         elif name == 'build-index':
+            # The exact semantic-profile bytes identify the wallet's wire profile.
+            # Bind the current source digests separately in the release's build index.
+            profile_sources = json.loads((HERE / 'semantic-profile-sources-tip.json').read_bytes())
             data = (json.dumps({'sources': native['sources'], 'binarySha256': native['binary_sha256'],
-                                'nodeImages': native['images'], 'bridgeImage': bridge}, sort_keys=True) + '\n').encode()
+                                'nodeImages': native['images'], 'bridgeImage': bridge,
+                                'semanticProfileSources': profile_sources}, sort_keys=True) + '\n').encode()
         else:
             data = (corpus / f'{name}.json').read_bytes()
             if name in ('rsmt-member-v1', 'execution'):

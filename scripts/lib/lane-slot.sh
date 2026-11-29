@@ -36,11 +36,18 @@ try: s.bind((sys.argv[2], int(sys.argv[1])))
 except OSError: sys.exit(1)' "$1" "${2:-127.0.0.1}" 2>/dev/null
 }
 # lane_port_preflight PORT LABEL [ADDR]: refuse, clearly, to start a listener whose port cannot be bound (another lane, a stale process). A node just stopped may still hold
-# its port for a moment: retried for 5 s. Called right before each listener starts. It cannot reserve the port: a bind that fails later still fails the lane.
+# its port for a moment. Retry for 5 s by default; a launcher can explicitly allow a longer drain. The probe cannot reserve the port.
 lane_port_preflight() {
-  local i
-  for i in 1 2 3 4 5 6 7 8 9 10; do lane_port_bindable "$1" "${3:-127.0.0.1}" && return 0; sleep 0.5; done
-  echo "lane slot ${LANE_SLOT:-0}: $2 port $1 (${3:-127.0.0.1}) cannot be bound (something holds it: another lane, or a stale process). Not starting it; free the port or use another slot." >&2
+  local seconds=${LANE_PORT_PREFLIGHT_SECONDS:-5} i
+  if [[ ! $seconds =~ ^[1-9][0-9]{0,2}$ ]] || ((seconds > 120)); then
+    echo "LANE_PORT_PREFLIGHT_SECONDS must be an integer from 1 to 120" >&2
+    return 2
+  fi
+  for ((i=0; i<2*seconds; i++)); do
+    lane_port_bindable "$1" "${3:-127.0.0.1}" && return 0
+    sleep 0.5
+  done
+  echo "lane slot ${LANE_SLOT:-0}: $2 port $1 (${3:-127.0.0.1}) cannot be bound after ${seconds}s. Free the port, use another slot, or retry with LANE_PORT_PREFLIGHT_SECONDS set if the holder is draining." >&2
   return 1
 }
 # lane_preflight_ports LABEL PORT[@ADDR]...: lane_port_preflight for each port of one service (@ADDR when the service binds other than loopback)
