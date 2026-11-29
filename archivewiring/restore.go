@@ -94,10 +94,12 @@ type RestoreExecutor interface {
 }
 
 type restoredBlock struct {
-	q        archive.Request
-	height   uint64
-	state    [32]byte
-	manifest [32]byte
+	q             archive.Request
+	height        uint64
+	state         [32]byte
+	manifest      [32]byte
+	exact         bool
+	missingPrefix bool
 }
 
 // RestorePinID identifies the exact UC/TR pair and the caller's restore scope.
@@ -107,6 +109,24 @@ func RestorePinID(uc *types.UnicityCertificate, tr *certification.TechnicalRecor
 		return [32]byte{}, err
 	}
 	return sha256.Sum256(raw), nil
+}
+
+// CrossEpochRestoreIntent retains the request before any handoff is installed.
+// Only a verified lineage and pin can resolve this intent to a replay target.
+func CrossEpochRestoreIntent(uc *types.UnicityCertificate, tr *certification.TechnicalRecord, scope [32]byte) (configuredprogress.RestoreCheckpoint, error) {
+	pin, err := RestorePinID(uc, tr, scope)
+	if err != nil {
+		return configuredprogress.RestoreCheckpoint{}, err
+	}
+	u, err := types.Cbor.Marshal(uc)
+	if err != nil {
+		return configuredprogress.RestoreCheckpoint{}, err
+	}
+	t, err := types.Cbor.Marshal(tr)
+	if err != nil {
+		return configuredprogress.RestoreCheckpoint{}, err
+	}
+	return configuredprogress.RestoreCheckpoint{Pin: pin, UC: string(u), TR: string(t), Scope: scope}, nil
 }
 
 func appendRestorePrefix(prefix, manifest [32]byte) [32]byte {
@@ -138,15 +158,21 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 	if err != nil {
 		return restoreCause(err, "reading restore checkpoint: %v", err)
 	}
-	sameEpoch := r.TipUC.GetRootEpoch() == r.Context.Observation.RootEpoch
-	pin, err := RestorePinID(r.TipUC, r.TipTR, r.ResumeScope)
+	crossEpoch := r.TipUC.GetRootEpoch() > r.Context.Observation.RootEpoch
+	var request configuredprogress.RestoreCheckpoint
+	if crossEpoch {
+		request, err = CrossEpochRestoreIntent(r.TipUC, r.TipTR, r.ResumeScope)
+	} else {
+		request.Pin, err = RestorePinID(r.TipUC, r.TipTR, r.ResumeScope)
+	}
 	if err != nil {
 		return err
 	}
-	resuming := checkpoint != (configuredprogress.RestoreCheckpoint{})
-	if resuming && (!sameEpoch || checkpoint.Pin != pin) {
+	hasCheckpoint := checkpoint != (configuredprogress.RestoreCheckpoint{})
+	if hasCheckpoint && !checkpoint.MatchesRequest(request) {
 		return fmt.Errorf("%w: existing checkpoint belongs to another restore pin", ErrRestore)
 	}
+	resuming := checkpoint.Target != ([32]byte{})
 	head, err := r.Adapter.Head(ctx)
 	if err != nil {
 		return restoreCause(err, "reading EL head: %v", err)
@@ -197,11 +223,18 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if sameEpoch {
-			checkpoint = configuredprogress.RestoreCheckpoint{Pin: pin, Target: target}
-			if err := r.Journal.BeginArchiveRestore(ctx, r.Context, r.JournalLimits, checkpoint); err != nil {
-				return restoreCause(err, "writing restore checkpoint: %v", err)
+		if hasCheckpoint {
+			checkpoint, err = r.Journal.BindArchiveRestoreTarget(checkpoint, target)
+		} else {
+			checkpoint = request
+			checkpoint.Target = target
+			err = r.Journal.BeginArchiveRestore(ctx, r.Context, r.JournalLimits, checkpoint)
+			if err == nil && crossEpoch {
+				checkpoint, err = r.Journal.RestoreCheckpoint()
 			}
+		}
+		if err != nil {
+			return restoreCause(err, "writing restore checkpoint: %v", err)
 		}
 	}
 	var reverse []restoredBlock
@@ -215,7 +248,14 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 			return err
 		}
 		fetchStarted := time.Now()
-		q, rec, result, _, header, err := r.fetchChecked(ctx, current, resuming)
+		var want [32]byte
+		if crossEpoch && checkpoint.VerifiedHeight > 0 {
+			want, err = r.Journal.ArchiveRestoreManifest(current)
+			if err != nil {
+				return fmt.Errorf("%w: reading checkpointed manifest for %x: %w", ErrRestore, current, err)
+			}
+		}
+		q, rec, result, header, local, err := r.fetchChecked(ctx, current, resuming, want)
 		fetching += time.Since(fetchStarted)
 		if err != nil {
 			return fmt.Errorf("%w: block %x: %w", ErrRestore, current, err)
@@ -229,13 +269,20 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 		// Each record is authenticated above; they are retained in batches, which share the store's device flushes (the flushes, not
 		// the fetch or the verification, are what a long restore spends its time on). Nothing below reads a record back before the
 		// last batch is durable.
-		pendingQ, pendingRec = append(pendingQ, q), append(pendingRec, rec)
-		item := restoredBlock{q: q, height: header.Number.Uint64(), state: [32]byte(header.Root)}
-		if sameEpoch {
-			item.manifest, err = archive.ManifestDigest(q, rec)
-			if err != nil {
-				return restoreCause(err, "hashing archived block %d: %v", item.height, err)
-			}
+		item := restoredBlock{q: q, height: header.Number.Uint64(), state: [32]byte(header.Root), exact: want != ([32]byte{})}
+		if item.exact && item.height > checkpoint.VerifiedHeight {
+			return fmt.Errorf("%w: manifest for block %d is beyond the verified restore prefix", ErrRestore, item.height)
+		}
+		// A fresh restore may pick any valid representation. On a cross-epoch
+		// resume, keep a missing prefix record out of the immutable base store
+		// until its manifest has passed the saved prefix check.
+		item.missingPrefix = crossEpoch && !local && item.height <= checkpoint.VerifiedHeight
+		if !item.missingPrefix && !item.exact {
+			pendingQ, pendingRec = append(pendingQ, q), append(pendingRec, rec)
+		}
+		item.manifest, err = archive.ManifestDigest(q, rec)
+		if err != nil {
+			return restoreCause(err, "hashing archived block %d: %v", item.height, err)
 		}
 		reverse = append(reverse, item)
 		if len(reverse) == 1 && r.Log != nil {
@@ -247,7 +294,7 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 		if last && !bytes.Equal(header.ParentHash[:], r.Genesis.Hash) {
 			return fmt.Errorf("%w: archive does not reach configured genesis", ErrRestore)
 		}
-		if last || len(pendingQ) == restorePutBatch {
+		if len(pendingQ) == restorePutBatch || last && len(pendingQ) != 0 {
 			putStarted := time.Now()
 			if err := r.Archive.PutBatch(pendingQ, pendingRec); err != nil {
 				return fmt.Errorf("%w: retaining authenticated blocks: %v", ErrRestore, err)
@@ -281,17 +328,25 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 	if image.RestoreBase != nil && (tip.Number != image.RestoreBase.Height || !bytes.Equal(tip.StateRoot, image.RestoreBase.StateRoot[:])) {
 		return fmt.Errorf("%w: authenticated archive differs from the installed anchor", ErrRestore)
 	}
-	if sameEpoch {
-		if head.Number > checkpoint.VerifiedHeight || checkpoint.VerifiedHeight > tip.Number ||
-			checkpoint.Finalizing && checkpoint.VerifiedHeight != tip.Number {
-			return fmt.Errorf("%w: EL head or checkpoint is beyond the verified restore prefix", ErrRestore)
+	if head.Number > checkpoint.VerifiedHeight || checkpoint.VerifiedHeight > tip.Number ||
+		checkpoint.Finalizing && checkpoint.VerifiedHeight != tip.Number {
+		return fmt.Errorf("%w: EL head or checkpoint is beyond the verified restore prefix", ErrRestore)
+	}
+	var verifiedPrefix [32]byte
+	for height := uint64(1); height <= checkpoint.VerifiedHeight; height++ {
+		verifiedPrefix = appendRestorePrefix(verifiedPrefix, reverse[tip.Number-height].manifest)
+	}
+	if verifiedPrefix != checkpoint.VerifiedPrefix {
+		if crossEpoch {
+			return fmt.Errorf("%w: retained archive differs from the verified restore prefix; retry with the checkpointed representations or restore into fresh BFT, archive and execution stores", ErrRestore)
 		}
-		var verifiedPrefix [32]byte
-		for height := uint64(1); height <= checkpoint.VerifiedHeight; height++ {
-			verifiedPrefix = appendRestorePrefix(verifiedPrefix, reverse[tip.Number-height].manifest)
-		}
-		if verifiedPrefix != checkpoint.VerifiedPrefix {
-			return fmt.Errorf("%w: retained archive differs from the verified restore prefix", ErrRestore)
+		return fmt.Errorf("%w: retained archive differs from the verified restore prefix", ErrRestore)
+	}
+	for i := len(reverse) - 1; i >= 0; i-- {
+		if item := reverse[i]; item.missingPrefix {
+			if err := r.retainRestoredPrefix(ctx, item); err != nil {
+				return fmt.Errorf("%w: restoring verified archive block %d: %w", ErrRestore, item.height, err)
+			}
 		}
 	}
 	if image.RestoreBase != nil && alreadyFinalized {
@@ -311,18 +366,17 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 	var prefix [32]byte
 	for i := len(reverse) - 1; i >= 0; i-- {
 		item := reverse[i]
-		// The base representation is read here on purpose (bft-core#876): the record is authenticated below and nothing compares it with a journal-derived manifest; a selected variant certifies the same input record.
-		rec, err := r.Archive.Get(item.q)
+		// A resumed prefix may have found its checkpointed representation
+		// beside a different base object. Replay must use the checked bytes.
+		rec, err := r.readRestoreRecord(item.q, item.manifest, item.exact)
 		if err != nil {
 			return err
 		}
-		if sameEpoch {
-			manifest, err := archive.ManifestDigest(item.q, rec)
-			if err != nil || manifest != item.manifest {
-				return restoreCause(err, "archive representation changed during replay at height %d: %v", item.height, err)
-			}
-			prefix = appendRestorePrefix(prefix, manifest)
+		manifest, err := archive.ManifestDigest(item.q, rec)
+		if err != nil || manifest != item.manifest {
+			return restoreCause(err, "archive representation changed during replay at height %d: %v", item.height, err)
 		}
+		prefix = appendRestorePrefix(prefix, manifest)
 		original, originalTR, resulting, resultingTR, err := decodeRestorePairs(rec)
 		if err != nil {
 			return err
@@ -346,8 +400,12 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 			if err != nil || status != shardnode.StatusValid {
 				return restoreCause(err, "paired seal import %d returned %s: %v", block.Number, status, err)
 			}
-			if sameEpoch && block.Number > checkpoint.VerifiedHeight {
-				checkpoint, err = r.Journal.AdvanceArchiveRestore(checkpoint, prefix)
+			if block.Number > checkpoint.VerifiedHeight {
+				if crossEpoch {
+					checkpoint, err = r.Journal.AdvanceCrossEpochArchiveRestore(checkpoint, prefix, item.q.BlockHash, manifest)
+				} else {
+					checkpoint, err = r.Journal.AdvanceArchiveRestore(checkpoint, prefix)
+				}
 				if err != nil {
 					return restoreCause(err, "checkpointing verified block %d: %v", block.Number, err)
 				}
@@ -371,7 +429,7 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 		return fmt.Errorf("%w: replayed state differs from pinned tip", ErrRestore)
 	}
 	if !alreadyFinalized {
-		if sameEpoch && !checkpoint.Finalizing {
+		if !checkpoint.Finalizing {
 			head, err = r.Adapter.Head(ctx)
 			if err != nil || !sameBlockRef(head, parent) {
 				return restoreCause(err, "EL head differs from replay target: %v", err)
@@ -688,27 +746,73 @@ func (r *ArchiveRestore) findTarget(ctx context.Context) ([32]byte, error) {
 	return found, nil
 }
 
-func (r *ArchiveRestore) fetchChecked(ctx context.Context, hash [32]byte, resuming bool) (q archive.Request, rec *archive.Record, uc *types.UnicityCertificate, tr *certification.TechnicalRecord, header *gethtypes.Header, err error) {
+func (r *ArchiveRestore) readRestoreRecord(q archive.Request, digest [32]byte, exact bool) (*archive.Record, error) {
+	if exact {
+		return r.Archive.GetExact(q, digest)
+	}
+	return r.Archive.Get(q)
+}
+
+func (r *ArchiveRestore) fetchChecked(ctx context.Context, hash [32]byte, resuming bool, want [32]byte) (q archive.Request, rec *archive.Record, uc *types.UnicityCertificate, header *gethtypes.Header, local bool, err error) {
+	q = archive.Request{Context: r.Subject, BlockHash: hash}
+	exact := want != ([32]byte{})
 	if resuming {
-		q := archive.Request{Context: r.Subject, BlockHash: hash}
-		rec, err := r.Archive.Get(q)
+		rec, err := r.readRestoreRecord(q, want, exact)
 		if err == nil {
-			uc, tr, header, err := r.checkRecord(q, rec)
-			return q, rec, uc, tr, header, err
+			uc, _, header, err := r.checkRecord(q, rec)
+			return q, rec, uc, header, true, err
 		}
 		if !errors.Is(err, archive.ErrUnavailable) {
-			return archive.Request{}, nil, nil, nil, nil, err
+			return archive.Request{}, nil, nil, nil, false, err
 		}
+	}
+	if exact {
+		rec, err := r.fetchRestoreManifest(ctx, q, want)
+		if err != nil {
+			return q, nil, nil, nil, false, fmt.Errorf("checkpointed representation %x is unavailable: %w", want, err)
+		}
+		uc, _, header, err := r.checkRecord(q, rec)
+		return q, rec, uc, header, false, err
 	}
 	err = r.retryFetch(ctx, fmt.Sprintf("archive record %x", hash), func() (bool, error) {
 		var transient bool
-		q, rec, uc, tr, header, transient, err = r.fetchCheckedOnce(ctx, hash)
+		q, rec, uc, _, header, transient, err = r.fetchCheckedOnce(ctx, hash)
 		return transient, err
 	})
 	if err != nil {
-		return archive.Request{}, nil, nil, nil, nil, err
+		return archive.Request{}, nil, nil, nil, false, err
 	}
-	return q, rec, uc, tr, header, nil
+	return q, rec, uc, header, false, nil
+}
+
+// retainRestoredPrefix retrieves the exact record again after the manifest
+// walk authenticated it. Holding only the digests keeps memory bounded by the
+// same batch size as fresh replay.
+func (r *ArchiveRestore) retainRestoredPrefix(ctx context.Context, item restoredBlock) error {
+	rec, err := r.fetchRestoreManifest(ctx, item.q, item.manifest)
+	if err != nil {
+		return err
+	}
+	return putExact(r.Archive, item.q, rec)
+}
+
+func (r *ArchiveRestore) fetchRestoreManifest(ctx context.Context, q archive.Request, digest [32]byte) (*archive.Record, error) {
+	var record *archive.Record
+	err := r.retryFetch(ctx, fmt.Sprintf("verified archive record %x", q.BlockHash), func() (bool, error) {
+		var transient bool
+		var lastErr error
+		for _, id := range r.Replicas {
+			rec, err := FetchExact(ctx, r.Host, id, q, digest, r.Limits)
+			if err == nil {
+				record = rec
+				return false, nil
+			}
+			transient = transient || transientFetchError(ctx, err)
+			lastErr = err
+		}
+		return transient, unavailableBecause(lastErr)
+	})
+	return record, err
 }
 
 func (r *ArchiveRestore) fetchCheckedOnce(ctx context.Context, hash [32]byte) (archive.Request, *archive.Record, *types.UnicityCertificate, *certification.TechnicalRecord, *gethtypes.Header, bool, error) {
@@ -779,8 +883,8 @@ func (r *ArchiveRestore) recordTip(ctx context.Context, firstUC *types.UnicityCe
 		return ErrRestore
 	}
 	anchor := configuredprogress.RestoreAnchor{Height: item.height, Hash: item.q.BlockHash, StateRoot: item.state, RootRound: resultUC.GetRootRoundNumber()}
-	if checkpoint == (configuredprogress.RestoreCheckpoint{}) {
-		return r.Journal.InstallReplayedTip(ctx, r.Context, r.JournalLimits, candidate, resultUC, resultTR, r.TipUC, r.TipTR, anchor)
+	if checkpoint.CrossEpoch() {
+		return r.Journal.InstallCrossEpochReplayedTip(ctx, r.Context, r.JournalLimits, candidate, resultUC, resultTR, r.TipUC, r.TipTR, anchor, checkpoint)
 	}
 	return r.Journal.InstallSameEpochReplayedTip(ctx, r.Context, r.JournalLimits, candidate, resultUC, resultTR, r.TipUC, r.TipTR, anchor, checkpoint, firstUC, firstTR)
 }

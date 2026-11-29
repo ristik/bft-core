@@ -899,7 +899,7 @@ func (x *ConsensusManager) timeoutUnknownLeader(ctx context.Context) {
 	x.leaderCheckedRound = round
 	if _, err := x.leaderSelector.GetLeaderForRound(round); errors.Is(err, drctypes.ErrHistoryUnavailable) {
 		x.log.DebugContext(ctx, "the round's leader is not known yet: timing the round out", "round", round)
-		x.sendTimeoutVote(ctx)
+		x.sendTimeoutVote(ctx, "leader_history_unavailable")
 	}
 	x.forwardRetained(ctx)
 }
@@ -1004,11 +1004,11 @@ func (x *ConsensusManager) onLocalTimeout(ctx context.Context) {
 	defer span.End()
 	x.log.InfoContext(ctx, "local timeout", "round", x.pacemaker.GetCurrentRound(), monitoring.Event(monitoring.EvRootRoundTimeout))
 	x.noteRoundTimeout(x.pacemaker.GetCurrentRound())
-	x.sendTimeoutVote(ctx)
+	x.sendTimeoutVote(ctx, "pacemaker")
 }
 
 // sendTimeoutVote signs, stores and broadcasts the node's timeout vote of the current round, or sends the one it holds.
-func (x *ConsensusManager) sendTimeoutVote(ctx context.Context) {
+func (x *ConsensusManager) sendTimeoutVote(ctx context.Context, trigger string) {
 	// has the validator voted in this round, if true send the same (timeout)vote
 	// maybe less than quorum of nodes where operational the last time
 	timeoutVoteMsg := x.pacemaker.GetTimeoutVote()
@@ -1054,7 +1054,7 @@ func (x *ConsensusManager) sendTimeoutVote(ctx context.Context) {
 				x.log.WarnContext(ctx, "failed to sign timeout", logger.Error(err))
 				return
 			}
-			x.log.InfoContext(ctx, "signed timeout vote", "epoch", timeout.Epoch, "round", timeout.Round, "messageID", timeoutMessageID(timeoutVoteMsg))
+			x.log.InfoContext(ctx, "signed timeout vote", "epoch", timeout.Epoch, "round", timeout.Round, "messageID", timeoutMessageID(timeoutVoteMsg), "trigger", trigger)
 		}
 		// A vote is stored before it leaves the node, and not sent if it cannot be: after a restart or a recovery the stored vote
 		// is what the node sends again for the round, so a vote on the wire with no stored copy could be followed by a different
