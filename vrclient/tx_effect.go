@@ -199,6 +199,20 @@ func (s Sender) effectAbsent(ctx context.Context, view *Client, block *canonical
 	}
 	view.Registry = tx.To
 	switch call.Contract + "." + call.Method {
+	case "FoundationMultisig.applySigners":
+		if s.ExpectedSignerSet == nil {
+			return false, errSignerSetApplyNeedsGovernance
+		}
+		want, err := s.ExpectedSignerSet(tx)
+		if err != nil {
+			return false, err
+		}
+		pending, _, _, err := view.MultisigPendingSigners(ctx, tx.To)
+		if err != nil || !pending {
+			return false, err
+		}
+		got, err := view.MultisigNextSigners(ctx, tx.To)
+		return got == want, err
 	case "StakeCustody.bond":
 		pos, err := custodyPositionAt(ctx, view, tx.To, call.Args[0].Value.(uint64))
 		if err != nil || pos.Owner != s.From() {

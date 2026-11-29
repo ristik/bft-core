@@ -451,8 +451,17 @@ restore evidence.
 **STOP:** restore exits; the pinned block/state/receipt roots differ; the status
 shows another authority lifetime, changed key fingerprint, `keyLost` or `faulted`;
 the reserved round did not increase; or no certificate under the current epoch is
-admitted. A failed restore may have written partial journal state: restart with new
-empty BFT and archive paths.
+admitted.
+
+After an interruption, rerun `shard-node restore` with the same UC, TR, BodyID,
+profile, journal path, archive path and execution store. A matching checkpoint
+lets replay resume, or starts ordinary `shard-node run` if the restore finished.
+After local archive loss, the already verified prefix requires its checkpointed
+archive representations. Two replicas can hold valid but different certificates
+for the same block. Retry with replicas that serve the checkpointed copies. If
+those copies are unavailable, use the same verified pin to start a clean restore
+into fresh BFT, archive and execution stores. A clean replay accepts either valid
+representation.
 
 ### A validator behind the pruned hot-journal window
 

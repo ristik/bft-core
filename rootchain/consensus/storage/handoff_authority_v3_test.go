@@ -79,7 +79,8 @@ func newV3Freeze(t *testing.T) *v3Freeze {
 	link, err := f.rules.Prior(5, 1, 1, predec)
 	require.NoError(t, err)
 	f.body = V3Body{ID: sha256.Sum256(f.rawBody), Network: 5, Epoch: 2, EarliestActivation: 7, StateSummary: bytes.Repeat([]byte{3}, 32),
-		ChangeRecordHash: evmroot.D4CandidateContextHash(5, predec, 0, f.candidate, 7), PredecessorHash: link}
+		ChangeRecordHash: evmroot.D4CandidateContextHash(5, predec, 0, f.candidate, 7), PredecessorHash: link,
+		Operator: [32]byte(f.candidate)} // the fake body's members' operator candidate is the one it commits: a root-only V3 body (#1381 review)
 	f.rules.bodies[string(f.rawBody)] = f.body
 	f.auth = &v1HandoffAuthority{trust: tb, predecessor: predec, priorVersion: 1, v3: f.rules}
 	return f

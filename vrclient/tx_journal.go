@@ -22,6 +22,8 @@ import (
 type txAttempt struct {
 	Raw      hexutil.Bytes `json:"raw"`
 	Accepted bool          `json:"accepted"`
+	// Cleared durably before the first RPC send. Missing in legacy or ambiguous attempts.
+	NeverBroadcast bool `json:"neverBroadcast,omitempty"`
 }
 
 type pendingTx struct {
@@ -34,6 +36,20 @@ type pendingTx struct {
 	ConsumedAt *uint64       `json:"consumedAt,omitempty"`
 	ResolvedAt *uint64       `json:"resolvedAt,omitempty"`
 	Outcome    string        `json:"outcome,omitempty"`
+	Superseded bool          `json:"superseded,omitempty"`
+	Abandoned  bool          `json:"abandoned,omitempty"`
+}
+
+// A receipt also proves the signed bytes reached the network.
+func (p *pendingTx) noteReceipt(hash ethcommon.Hash) bool {
+	for i, attempt := range p.Attempts {
+		if attempt.NeverBroadcast && ethcrypto.Keccak256Hash(attempt.Raw) == hash {
+			p.Attempts = slices.Clone(p.Attempts)
+			p.Attempts[i].NeverBroadcast = false
+			return true
+		}
+	}
+	return false
 }
 
 // The signed attempts remain the source of truth for older journal entries.
@@ -224,13 +240,13 @@ func (s Sender) confirm(ctx context.Context, tx Tx, floor func(*Receipt) error) 
 }
 
 var (
-	errReceiptReorged     = errors.New("the journaled receipt is no longer canonical; outcome unknown, use ubft validator tx resolve")
+	errReceiptReorged     = errors.New("the journaled receipt is no longer canonical")
 	errReceiptUnfinalized = errors.New("the journaled receipt is not finalized")
 )
 
 func (s Sender) handleReceiptError(err error) error {
 	if errors.Is(err, errReceiptReorged) {
-		return errors.Join(err, s.clearReceipt())
+		return errors.Join(fmt.Errorf("%w. Outcome unknown. Use %s resolve", err, s.recoveryCommand()), s.clearReceipt())
 	}
 	return err
 }
@@ -256,7 +272,7 @@ func (s Sender) finalizedReceipt(ctx context.Context, mined *minedTx, minimum ui
 	}
 	height := uint64(*finalized.Number)
 	if required := max(minimum, uint64(mined.Receipt.BlockNumber)); height < required {
-		return 0, fmt.Errorf("%w: waiting for a finalized view at or after block %d; re-run the command or use ubft validator tx resolve", errReceiptUnfinalized, required)
+		return 0, fmt.Errorf("%w: waiting for a finalized view at or after block %d. Re-run the command or use %s resolve", errReceiptUnfinalized, required, s.recoveryCommand())
 	}
 	return height, nil
 }
@@ -321,6 +337,7 @@ func (s Sender) recordReceipt(ctx context.Context, nonce uint64, h ethcommon.Has
 	j.nextNonce = nonce + 1
 	p := *j.pending
 	p.Mined = &minedTx{Hash: h, Receipt: r}
+	p.noteReceipt(h)
 	if saveErr := j.save(&p); saveErr != nil {
 		return h, r, errors.Join(err, saveErr)
 	}
@@ -354,7 +371,7 @@ func (s Sender) checkOperation(tx Tx) error {
 		if err != nil {
 			return err
 		}
-		return fmt.Errorf("transaction journal holds operation %s; check ubft validator tx status or resolve", detail)
+		return fmt.Errorf("transaction journal holds operation %s. Check %s status or resolve", detail, s.recoveryCommand())
 	}
 	if j.pending == nil && tx.Purpose == "" && tx.Generation == nil {
 		if call, err := DecodeCall(tx.Data); err == nil && generationOperation(call.Method) {
@@ -383,6 +400,9 @@ func (s Sender) decodeAttempts(p *pendingTx) ([]*types.Transaction, error) {
 	signer := types.LatestSignerForChainID(s.ChainID)
 	txs := make([]*types.Transaction, 0, len(p.Attempts))
 	for _, a := range p.Attempts {
+		if a.Accepted && a.NeverBroadcast {
+			return nil, errors.New("journal attempt has conflicting broadcast state")
+		}
 		tx := new(types.Transaction)
 		if err := tx.UnmarshalBinary(a.Raw); err != nil {
 			return nil, err
@@ -467,21 +487,31 @@ func (s Sender) describeJournal(status *strings.Builder, p *pendingTx) error {
 	}
 	for i, tx := range txs {
 		fmt.Fprintf(status, "%s fee cap %s wei/gas, broadcast acknowledged: %t\n", tx.Hash(), tx.GasFeeCap(), p.Attempts[i].Accepted)
+		if p.Attempts[i].NeverBroadcast {
+			fmt.Fprintln(status, "the saved attempt has never been broadcast")
+		}
 	}
 	if p.Mined != nil && p.Mined.Receipt.Status == 0 {
 		fmt.Fprintf(status, "%s reverted in block %d (%s); awaiting finality\n", p.Mined.Hash, p.Mined.Receipt.BlockNumber, p.Mined.Receipt.BlockHash)
 	} else if p.Mined != nil {
 		fmt.Fprintf(status, "%s mined in block %d (%s); awaiting confirmation of the command's effect\n", p.Mined.Hash, p.Mined.Receipt.BlockNumber, p.Mined.Receipt.BlockHash)
 	} else {
-		fmt.Fprintln(status, "outcome unknown; use ubft validator tx resolve to check the saved attempts")
+		fmt.Fprintf(status, "outcome unknown; use %s resolve to check the saved attempts\n", s.recoveryCommand())
 	}
 	return nil
+}
+
+func (s Sender) recoveryCommand() string {
+	if s.RecoveryCommand != "" {
+		return s.RecoveryCommand
+	}
+	return "ubft validator tx"
 }
 
 func (s Sender) waitJournaled(ctx context.Context, txs []*types.Transaction) (ethcommon.Hash, *Receipt, error) {
 	h, r, err := s.waitForReceipt(ctx, txHashes(txs))
 	if r == nil && err != nil {
-		return h, nil, fmt.Errorf("%w; check ubft validator tx status or use tx resolve to retry", err)
+		return h, nil, fmt.Errorf("%w; check %s status or use tx resolve to retry", err, s.recoveryCommand())
 	}
 	return s.recordReceipt(ctx, txs[0].Nonce(), h, r, err)
 }
@@ -490,6 +520,35 @@ func (s Sender) sendJournaled(ctx context.Context, txs []*types.Transaction) (et
 	j := s.journal
 	p := *j.pending
 	last := len(p.Attempts) - 1
+	apply := isSignerSetApply(txs[last].Data())
+	if apply && s.BeforeSend == nil {
+		return txs[last].Hash(), nil, errSignerSetApplyNeedsGovernance
+	}
+	if apply && p.Superseded {
+		return txs[last].Hash(), nil, ErrSignerSetSuperseded
+	}
+	if s.BeforeSend != nil {
+		original, err := s.originalCall(&p)
+		if err != nil {
+			return txs[last].Hash(), nil, err
+		}
+		if err := s.checkSend(ctx, original); err != nil {
+			if apply && errors.Is(err, ErrSignerSetSuperseded) {
+				p.Superseded = true
+				if saveErr := j.save(&p); saveErr != nil {
+					return txs[last].Hash(), nil, saveErr
+				}
+			}
+			return txs[last].Hash(), nil, err
+		}
+	}
+	if p.Attempts[last].NeverBroadcast {
+		p.Attempts = slices.Clone(p.Attempts)
+		p.Attempts[last].NeverBroadcast = false
+		if err := j.save(&p); err != nil {
+			return txs[last].Hash(), nil, err
+		}
+	}
 	if err := s.broadcast(ctx, p.Attempts[last].Raw); err != nil && !strings.Contains(strings.ToLower(err.Error()), "already known") {
 		h, r, readErr := s.minedReceipt(ctx, txHashes(txs))
 		if r != nil {

@@ -1,7 +1,11 @@
 name: testnet-package
 on:
   pull_request:
-    paths: ['deploy/testnet/**', '.github/workflows/testnet-package.yml']
+    paths:
+      - 'deploy/testnet/**'
+      - '.github/workflows/testnet-package.yml'
+      - 'docs/design/nb2-continuation-v1.1.md'
+      - 'docs/design/b1-imported-tip.md'
   workflow_dispatch:
 permissions:
   contents: read

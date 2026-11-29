@@ -723,7 +723,7 @@ func q3fixtureEntry(t *testing.T, f *q3fixture.Fixture) q3format.Entry {
 func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 	kept := []string{"timeoutVerify", "shadow", "backoff", "msgSeq", "profile", "certCacheStart", "certReqCh", "certResultCh", "ucSink", "params", "id", "net",
 		"trustBaseStore", "safety", "storeRef", "orchestration", "viewResolver", "frontier", "recoveryProfile2", "utbPrevious", "utbStore", "evidence",
-		"utbConfig", "recoveryHistory", "stageRecovery", "proposalRequestCheck", "posPrefetching", "witnesses", "q3", "primaryWitness",
+		"utbConfig", "recoveryHistory", "stageRecovery", "stageEvidence", "retainEvidence", "evidencePeers", "evidenceMu", "evidenceCache", "evidenceTurns", "proposalRequestCheck", "posPrefetching", "witnesses", "q3", "primaryWitness",
 		"approvalSink", "judgeHook", "handoffMu", "handoffIntentGen", "switcher", "ctxMu", "ctxGen", "switchCtx", "workerRunning", "future", "switchDeclined", "origins", "acq",
 		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr",
 		"mon", "votesMissed", "proposals", "roundTimeout", "handoffRefusedCnt", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur"}

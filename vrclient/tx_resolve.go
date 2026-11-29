@@ -11,12 +11,14 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 // scanReceipts rechecks every signed attempt. A saved receipt can bridge
 // receipt-index downtime only while its block is still canonical.
-func (s Sender) scanReceipts(ctx context.Context, p *pendingTx, hashes []common.Hash) (*minedTx, error) {
+func (s Sender) scanReceipts(ctx context.Context, p *pendingTx, hashes []common.Hash) (*minedTx, bool, error) {
 	var mined *minedTx
+	var changed bool
 	var failed error
 	for _, hash := range hashes {
 		var r *Receipt
@@ -26,6 +28,7 @@ func (s Sender) scanReceipts(ctx context.Context, p *pendingTx, hashes []common.
 			err = nil
 		}
 		if err == nil && r != nil {
+			changed = p.noteReceipt(hash) || changed
 			var canonical bool
 			canonical, err = s.canonicalReceipt(ctx, hash, r)
 			if err == nil && canonical {
@@ -37,7 +40,7 @@ func (s Sender) scanReceipts(ctx context.Context, p *pendingTx, hashes []common.
 		}
 		failed = errors.Join(failed, err)
 	}
-	return mined, failed
+	return mined, changed, failed
 }
 
 // ResolveJournal resolves the active operation before checking older archives.
@@ -53,7 +56,15 @@ func (s Sender) ConfirmJournalEffect(ctx context.Context, hash common.Hash) erro
 	return err
 }
 
-var errNoSuccessfulReceipt = errors.New("the named transaction has no successful canonical receipt in the journal")
+var (
+	errNoSuccessfulReceipt = errors.New("the named transaction has no successful canonical receipt in the journal")
+	errGovernanceReceipt   = errors.New("governance receipts require governance effect verification. Use ubft governance tx resolve")
+)
+
+func isGovernanceCall(data []byte) bool {
+	call, err := DecodeCall(data)
+	return err == nil && call.Contract == "FoundationMultisig"
+}
 
 func (s Sender) resolveJournal(ctx context.Context, confirm *common.Hash) (string, error) {
 	if s.journal == nil {
@@ -112,11 +123,14 @@ func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash) (string
 	}
 	p := *j.pending
 	hashes := txHashes(txs)
-	mined, err := s.scanReceipts(ctx, &p, hashes)
+	if confirm != nil && slices.Contains(hashes, *confirm) && isGovernanceCall(txs[0].Data()) {
+		return "", "", errGovernanceReceipt
+	}
+	mined, changed, err := s.scanReceipts(ctx, &p, hashes)
 	if err != nil {
 		return "", "", err
 	}
-	if mined != nil || p.Mined != nil {
+	if mined != nil || p.Mined != nil || changed {
 		p.Mined = mined
 		if saveErr := j.save(&p); saveErr != nil {
 			return "", "", saveErr
@@ -147,24 +161,7 @@ func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash) (string
 	latest := txs[len(txs)-1]
 	nonce := latest.Nonce()
 	if mined != nil {
-		resolved, detail, err := s.resolveMined(ctx, &p, mined)
-		if err != nil {
-			return "", "", err
-		}
-		if resolved {
-			path := j.consumedPath(hashes[0])
-			if err := j.archive(path, &p); err != nil {
-				return "", "", err
-			}
-			return fmt.Sprintf("%s: %s; saved evidence in %s\n", p.Purpose, detail, path), path, nil
-		}
-		if p.Mined == nil {
-			if err := s.clearReceipt(); err != nil {
-				return "", "", err
-			}
-		}
-		status, err := s.activeJournalStatus()
-		return status + detail + "\n", "", err
+		return s.resolveActiveReceipt(ctx, &p, hashes[0])
 	}
 	view, height, err := New(s.RPC, common.Address{}).PinCanonical(ctx, "finalized")
 	if err != nil {
@@ -189,12 +186,21 @@ func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash) (string
 		return report.String(), path, nil
 	}
 
+	if s.ReplacementFeeCap != 0 && (s.BeforeSend != nil || isSignerSetApply(latest.Data())) {
+		original, err := s.originalCall(&p)
+		if err != nil {
+			return "", "", err
+		}
+		if err := s.checkSend(ctx, original); err != nil {
+			return "", "", err
+		}
+	}
 	replacement, raw, err := s.replacement(latest)
 	if err != nil {
 		return "", "", err
 	}
 	if replacement != nil {
-		p.Attempts = append(slices.Clone(p.Attempts), txAttempt{Raw: raw})
+		p.Attempts = append(slices.Clone(p.Attempts), txAttempt{Raw: raw, NeverBroadcast: isSignerSetApply(latest.Data())})
 		if err := j.save(&p); err != nil {
 			return "", "", err
 		}
@@ -204,13 +210,75 @@ func (s Sender) resolveActive(ctx context.Context, confirm *common.Hash) (string
 	if err := s.Reconcile(ctx); err != nil {
 		return "", "", err
 	}
-	if j.pending.Mined == nil {
+	if j.pending != nil && j.pending.Mined == nil {
 		if _, _, err := s.sendJournaled(ctx, txs); err != nil {
+			if j.pending.Superseded && errors.Is(err, ErrSignerSetSuperseded) {
+				p := *j.pending
+				for _, attempt := range p.Attempts {
+					if !attempt.NeverBroadcast {
+						return "", "", fmt.Errorf("%w. A broadcast may already have occurred. Keep the journal until a receipt or finalized nonce consumption is available", err)
+					}
+				}
+				p.Abandoned, p.ResolvedAt = true, &height
+				p.Outcome = fmt.Sprintf("abandoned superseded apply. No tracked receipt, no broadcast started, and journal nonce %d is unconsumed at finalized block %d (payer nonce %d)", nonce, height, finalizedNonce)
+				path := j.path + ".consumed-abandoned-" + crypto.Keccak256Hash([]byte(p.Purpose)).Hex()
+				if err := j.archive(path, &p); err != nil {
+					return "", "", err
+				}
+				j.nextNonce = finalizedNonce
+				return fmt.Sprintf("%s. Saved evidence in %s\n", p.Outcome, path), path, nil
+			}
+			return "", "", err
+		}
+	}
+	if s.ResolveReceipt != nil && j.pending != nil && j.pending.Mined != nil {
+		p := *j.pending
+		return s.resolveActiveReceipt(ctx, &p, hashes[0])
+	}
+	status, err := s.activeJournalStatus()
+	return status, "", err
+}
+
+func (s Sender) resolveActiveReceipt(ctx context.Context, p *pendingTx, first common.Hash) (string, string, error) {
+	resolved, detail, err := s.resolveMined(ctx, p, p.Mined)
+	if err != nil {
+		return "", "", err
+	}
+	if resolved {
+		path := s.journal.consumedPath(first)
+		if err := s.journal.archive(path, p); err != nil {
+			return "", "", err
+		}
+		return fmt.Sprintf("%s: %s; saved evidence in %s\n", p.Purpose, detail, path), path, nil
+	}
+	if p.Mined == nil {
+		if err := s.clearReceipt(); err != nil {
 			return "", "", err
 		}
 	}
 	status, err := s.activeJournalStatus()
-	return status, "", err
+	return status + detail + "\n", "", err
+}
+
+// ArchiveUnexpectedReceipt records a finalized transaction whose receipt did not prove the intended effect.
+// Before finality the caller can still inspect and resolve the occupied journal without retrying blindly.
+func (s Sender) ArchiveUnexpectedReceipt(ctx context.Context, tx Tx, detail string) (string, error) {
+	mined := s.reconciled(tx)
+	if mined == nil {
+		return "", errNoSuccessfulReceipt
+	}
+	p := *s.journal.pending
+	txs, err := s.decodeAttempts(&p)
+	if err != nil {
+		return "", err
+	}
+	height, err := s.finalizedReceipt(ctx, mined, 0)
+	if err != nil {
+		return "", err
+	}
+	p.ResolvedAt, p.Outcome = &height, detail
+	path := s.journal.consumedPath(txs[0].Hash())
+	return path, s.journal.archive(path, &p)
 }
 
 func (s Sender) resolveArchived(ctx context.Context, a consumedTx, confirm *common.Hash, report *strings.Builder) (bool, error) {
@@ -218,12 +286,18 @@ func (s Sender) resolveArchived(ctx context.Context, a consumedTx, confirm *comm
 		return false, a.err
 	}
 	p := a.entry
+	if p.Abandoned {
+		return false, nil
+	}
 	txs, err := s.decodeAttempts(&p)
 	if err != nil {
 		return false, err
 	}
 	hashes := txHashes(txs)
-	mined, err := s.scanReceipts(ctx, &p, hashes)
+	if confirm != nil && slices.Contains(hashes, *confirm) && isGovernanceCall(txs[0].Data()) {
+		return false, errGovernanceReceipt
+	}
+	mined, _, err := s.scanReceipts(ctx, &p, hashes)
 	if p.Outcome != "" && p.ResolvedAt != nil {
 		if (p.Mined == nil && mined == nil) || err != nil {
 			return false, nil
@@ -280,9 +354,21 @@ func (s Sender) resolveMined(ctx context.Context, p *pendingTx, mined *minedTx) 
 	if mined.Receipt.Status == 0 {
 		return s.finishMined(ctx, p, mined, nil, fmt.Sprintf("%s reverted", mined.Hash))
 	}
+	if s.ResolveReceipt != nil {
+		detail, err := s.ResolveReceipt(original, mined.Receipt)
+		if err != nil {
+			return false, "", err
+		}
+		if detail != "" {
+			return s.finishMined(ctx, p, mined, nil, fmt.Sprintf("%s: %s", mined.Hash, detail))
+		}
+	}
 	call, err := DecodeCall(original.Data)
 	if err != nil {
 		return false, "successful canonical receipt; verify its effect and use --confirm-effect", nil
+	}
+	if call.Contract == "FoundationMultisig" {
+		return false, "", errGovernanceReceipt
 	}
 	verifyAt := New(s.RPC, original.To)
 	verifyAt.BlockHash, verifyAt.Canonical = mined.Receipt.BlockHash.Hex(), true

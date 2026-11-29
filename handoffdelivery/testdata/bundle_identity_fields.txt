@@ -36,6 +36,7 @@ Bundle.Proof.CommitQC.VoteInfo.RoundNumber hashed
 Bundle.Proof.CommitQC.VoteInfo.Timestamp hashed
 Bundle.Proof.CommitQC.VoteInfo.Version hashed
 Bundle.Proof.Control.Attempt hashed
+Bundle.Proof.Control.CandidateDigest hashed
 Bundle.Proof.Control.Epoch hashed
 Bundle.Proof.Control.FrozenParent hashed
 Bundle.Proof.Control.Network hashed
@@ -202,6 +203,7 @@ Bundle.Snapshot.CommitQc.VoteInfo.RoundNumber hashed
 Bundle.Snapshot.CommitQc.VoteInfo.Timestamp hashed
 Bundle.Snapshot.CommitQc.VoteInfo.Version hashed
 Bundle.Snapshot.Control.Attempt hashed
+Bundle.Snapshot.Control.CandidateDigest hashed
 Bundle.Snapshot.Control.Epoch hashed
 Bundle.Snapshot.Control.FrozenParent hashed
 Bundle.Snapshot.Control.Network hashed

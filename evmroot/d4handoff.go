@@ -122,11 +122,18 @@ type ControlState struct {
 	// only, so that whether a later Abort closes a session is a fact of this authenticated state, never of what a root retained (a root
 	// recovered past the Freeze holds no candidate). Empty otherwise, and then absent from the digest.
 	PrimaryResult []byte `cbor:",omitempty"`
+	// CandidateDigest is the digest of the candidate an assignment-bearing endorsed Freeze bound, the SHA-256 the successor body's
+	// change-record hash commits (of the canonical candidate v6 bytes behind a VR Freeze v5): set in the endorsed state only, so that whether
+	// H is an assignment handoff is a fact of this authenticated state, never of what a root retained (bft-core#1381). Empty for a root-only
+	// Freeze and in every other phase, and then absent from the digest.
+	CandidateDigest []byte `cbor:",omitempty"`
 }
 
 func (s ControlState) Bytes() []byte {
 	fields := cArray{cText("UNICITY_ROOT_HANDOFF_STATE"), cUint(1), cUint(s.Network), cUint(s.Epoch), cBytes(s.PredecessorBodyID), cUint(s.Attempt), cText(s.Phase), cUint(s.OrderedRound), cBytes(s.RecordBytes), cBytes(s.PreviousDigest)}
 	switch {
+	case len(s.CandidateDigest) != 0:
+		fields = append(fields, cBytes(s.FrozenParent), cBytes(s.Pos), cBytes(s.UnackedParent), cBytes(s.VR), cBytes(s.PrimaryResult), cBytes(s.CandidateDigest)) // positional
 	case len(s.PrimaryResult) != 0:
 		fields = append(fields, cBytes(s.FrozenParent), cBytes(s.Pos), cBytes(s.UnackedParent), cBytes(s.VR), cBytes(s.PrimaryResult)) // positional
 	case len(s.VR) != 0:

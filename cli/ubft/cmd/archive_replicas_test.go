@@ -210,6 +210,15 @@ func TestShardNodeRunValidatesArchiveReplicasAfterReplayAndBeforeRelease(t *test
 	}
 	calls := callsIn(run)
 
+	require.Len(t, calls["initializeCrossEpochRestore"], 1)
+	intent := calls["initializeCrossEpochRestore"][0].pos
+	require.Contains(t, calls, "boltdb.New")
+	require.Less(t, intent, calls["boltdb.New"][0].pos, "the intent precedes the historical trust store")
+	require.Len(t, calls["configuredprogress.OpenConfiguredV2"], 1)
+	require.Less(t, intent, calls["configuredprogress.OpenConfiguredV2"][0].pos, "the intent is published before opening the live journal")
+	require.Len(t, calls["archive.Open"], 1)
+	require.Less(t, intent, calls["archive.Open"][0].pos, "the intent precedes the archive")
+
 	// Structural parsing is early: before the follower that fetches from the replicas is built, and before any replay.
 	require.Len(t, calls["archiveReplicaSet"], 1)
 	var follower token.Pos
@@ -267,6 +276,10 @@ func TestShardNodeRunValidatesArchiveReplicasAfterReplayAndBeforeRelease(t *test
 	require.Len(t, plain, 1)
 	require.Len(t, noHistory, 1)
 	require.Len(t, afterCatchUp, 1)
+	bodyID := calls["checkRestoreTrustBodyID"]
+	require.Len(t, bodyID, 1)
+	require.Less(t, catchUp.pos, bodyID[0].pos, "the pin is checked against the installed lineage")
+	require.Less(t, bodyID[0].pos, afterCatchUp[0].pos, "a mismatched BodyID cannot release the hold")
 	require.Greater(t, plain[0].pos, calls["runProfile2JournalStartup"][0].pos, "a plain run validates after the persisted replay")
 
 	// A failed catch-up returns before the validation and release.

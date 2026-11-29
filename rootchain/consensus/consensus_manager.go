@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/evmroot"
 	"github.com/unicitynetwork/bft-core/vrrules"
 	"log/slog"
 	"maps"
@@ -151,6 +152,16 @@ type (
 		recoveryHistory  *trusthistorystore.Store
 		// stageRecovery, when set (tests), replaces the staged validation of a recovery state
 		stageRecovery func(*abdrc.StateMsg) error
+		// stageEvidence and retainEvidence, when set (tests), replace the fetch of a recovery head's handoff evidence and its promotion
+		stageEvidence  func(context.Context, *drctypes.BlockData, *evmroot.ControlState) storage.StagedEvidence
+		retainEvidence func(storage.StagedEvidence) error
+		// evidenceMu guards the handoff evidence fetched but not yet retained, by hash (fetchHandoffEvidence), and the per-hash rotation of the
+		// first peer asked for it (fetchFromPeers)
+		evidenceMu    sync.Mutex
+		evidenceCache map[[32]byte][]byte
+		evidenceTurns map[[32]byte]uint64
+		// evidencePeers, when set (tests), replaces the peers handoff evidence is asked of (witnessPeers)
+		evidencePeers func(*drctypes.BlockData) []peer.ID
 		// refused is the leader's memory of the handoff records its own executor refused deterministically (#1306); volatile
 		refused handoffRefusals
 		// handoffTrial, when set (tests), replaces the trial execution of a proposal that orders handoff records
@@ -1620,6 +1631,8 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	if err := x.fetchWitnesses(ctx, x.blockStore(), proposal.Block); err != nil {
 		return fmt.Errorf("proposal controls: %w", err)
 	}
+	// a handoff's evidence this root lacks: the candidate a Commit's endorsed parent binds, the body a committing vote derives its entry from (#1381)
+	_ = x.ensureBlockEvidence(ctx, x.blockStore(), proposal.Block) // logged; the executor refuses what still lacks its evidence
 	// execute proposed payload
 	start := time.Now()
 	execStateId, err := x.blockStore().Add(proposal.Block, x.irReqVerifier)
@@ -2059,13 +2072,19 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	parentQC := x.blockStore().GetHighQc()
 	var handoffRecords [][]byte
 	if profile == storage.ProfileHandoff && !oldSuffix {
-		source := x.handoffRecordsForRound
+		source := func(round uint64, parentQC *drctypes.QuorumCert) ([][]byte, error) {
+			return x.handoffRecordsForRoundCtx(ctx, round, parentQC)
+		}
 		if x.handoffSource != nil {
 			source = x.handoffSource
 		}
 		handoffRecords, err = source(round, parentQC)
 		if err != nil {
 			x.log.WarnContext(ctx, "cannot propose root handoff record", logger.Error(err))
+			return
+		}
+		if err := ctx.Err(); err != nil {
+			x.log.InfoContext(ctx, "proposal construction stopped", logger.Error(err))
 			return
 		}
 	}
@@ -2148,6 +2167,11 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 	}
 	if size, err := encodedSize(proposalMsg); err != nil || size > abdrc.MaxProposalFrame-proposalSignatureRoom {
 		x.log.WarnContext(ctx, "cannot propose within the proposal frame limit: the ordered controls do not fit", "size", size, logger.Error(err))
+		return
+	}
+	// a stopped worker signs nothing: the construction may have waited (an evidence fetch, #1381 review)
+	if err := ctx.Err(); err != nil {
+		x.log.InfoContext(ctx, "proposal construction stopped before signing", logger.Error(err))
 		return
 	}
 	// Safety validates and reserves the exact proposal before signing.
@@ -2288,8 +2312,15 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 			return fmt.Errorf("recovery block %d controls: %w", i, err)
 		}
 	}
+	// A head past a Freeze names a body (and, assignment-bearing, a candidate) this root may never have retained: it did not execute the
+	// Freeze. They are fetched into memory, the staging reads them as the replay will, and they are retained only once the staging has
+	// authenticated the head (#1381).
+	var evidence storage.StagedEvidence
 	if rsp.CommittedHead.Anchor == nil {
-		stage := x.validateRecoveryState
+		evidence = x.recoveryEvidenceFor(ctx, rsp)
+		stage := func(m *abdrc.StateMsg) error {
+			return x.validateRecoveryStateWith(m, evidence.Overlay(x.blockStore().GetDB()))
+		}
 		if x.stageRecovery != nil {
 			stage = x.stageRecovery
 		}
@@ -2312,6 +2343,12 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 			recoveryWriteStarted = false
 			return fmt.Errorf("recovery, source log of the committed head: %w", err)
 		}
+	}
+	// the staging authenticated the head that names the evidence: it is bound to its body id now, before the head is replaced and the replay
+	// reads it. A failed promotion replaces nothing (the evidence writes are content-checked and idempotent: no uncertain state to latch).
+	if err := x.promoteRecoveryEvidence(evidence); err != nil {
+		recoveryWriteStarted = false
+		return err
 	}
 	if x.recoveryProfile2 && rsp.CommittedHead.Anchor != nil {
 		blockStore, err = x.blockStore().NewFromAnchorState(rsp.CommittedHead)
@@ -2527,6 +2564,15 @@ func (x *ConsensusManager) voteAfterRecovery(ctx context.Context, prop *abdrc.Pr
 	// Recheck after recovery with the current store and current clock.
 	if err := x.safety.validateVoteTimestamp(prop.Block); err != nil {
 		return admissionRefused(fmt.Errorf("recovery proposal timestamp: %w", err))
+	}
+	// A handoff's evidence this root lacks is fetched for the proposal, stored tip or not, and unavailable evidence refuses the proposal here,
+	// before anything is written (#1381 review): the candidate a Commit's endorsed parent binds, and the successor body a committing vote
+	// derives its entry from. The node waits for the timeout or the next proposal and asks again, never latching the frontier fault for it.
+	if err := x.ensureBlockEvidence(ctx, x.blockStore(), prop.Block); err != nil {
+		return admissionRefused(fmt.Errorf("recovery proposal evidence: %w", err))
+	}
+	if err := x.safety.CommittingEntryReady(prop.Block); err != nil {
+		return admissionRefused(fmt.Errorf("recovery proposal evidence: %w", err))
 	}
 	// Live execution and signing can write again. Preserve conservative fault handling for failures after admission, including the recovered vote path.
 	// Every proposal must carry a QC or TC for previous round
@@ -2958,7 +3004,12 @@ func (x *ConsensusManager) utbSigningConfig() func(uint64) (votesig.Config, erro
 // root runs in, the control services, the UTB binding without its durable retention): the head and every pending block must execute and be
 // certified as the state message says before anything is written.
 func (x *ConsensusManager) validateRecoveryState(rsp *abdrc.StateMsg) error {
-	return storage.ValidateRecoveryState(x.params.HashAlgorithm, rsp, x.recovery.ToRound(), x.orchestration, x.blockStore().GetDB(),
+	return x.validateRecoveryStateWith(rsp, x.blockStore().GetDB())
+}
+
+// validateRecoveryStateWith is validateRecoveryState over local, the node database as the staging reads it (with fetched evidence overlaid).
+func (x *ConsensusManager) validateRecoveryStateWith(rsp *abdrc.StateMsg, local storage.PersistentStore) error {
+	return storage.ValidateRecoveryState(x.params.HashAlgorithm, rsp, x.recovery.ToRound(), x.orchestration, local,
 		func(bs *storage.BlockStore) (storage.IRChangeReqVerifier, error) {
 			if x.params.NetworkProfileVersion == storage.ProfileHandoff {
 				if err := configureHandoffAuthorities(bs, x.trustBase.Load(), x.epochAnchor, x.q3, x.recoveryHistory); err != nil {
