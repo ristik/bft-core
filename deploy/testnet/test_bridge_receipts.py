@@ -70,59 +70,121 @@ import deploy_nb2  # noqa: E402
 class DeploymentBindingTest(unittest.TestCase):
     """deploy_nb2 holds the manifest's bridge-receipt section to the authenticated genesis and binds every signing attempt to its nonce."""
 
-    def generation(self, params, section):
+    GENESIS_HASH = '0x' + 'ab' * 32
+
+    def generation(self, params, section, table_entries=None, account=None):
         d = _Path(_tempfile.mkdtemp())
         (d / 'network').mkdir()
         (d / 'network/full-shard-conf.json').write_text(_json.dumps({'partitionParams': params}))
-        return d, {'bridge_receipts': section} if section else {}
+        alloc = {'0x' + '77' * 20: {'balance': '0x1'}}
+        if table_entries is not None:
+            alloc[br.TABLE] = account if account is not None else br.table_account(table_entries)
+        (d / 'network/genesis.json').write_text(_json.dumps({'alloc': alloc}))
+        manifest = {'genesis_hash': self.GENESIS_HASH}
+        if section:
+            manifest['bridge_receipts'] = section
+        return d, manifest
 
     def plan(self):
         native = br.native_plan('0x' + '11' * 20)
         emitters = br.emitters(native)
         pins = {'release': '0x' + '55' * 32, 'notBeforeUcTime': 0, 'digest': br.digest(emitters)}
-        section = {'pins': pins, 'native': native, 'keys': 'bridge-deployer-secrets',
+        section = {'pins': pins, 'native': native, 'keys': 'funder-secrets',
                    'emitters': [{'address': a, 'role': r} for a, r in emitters]}
         params = dict(p.split('=', 1) for p in br.partition_params(pins))
         return section, params, emitters
 
-    def with_table(self, emitters):
-        storage = br.table_account(emitters)['storage']
-        def rpc(_gen, _target, method, address, slot, at):
-            assert method == 'eth_getStorageAt' and address == br.TABLE and at == '0x0'
-            return storage.get('0x' + int(slot, 16).to_bytes(32, 'big').hex(), '0x0')
-        return rpc
+    def relay(self, genesis_hash=None):
+        """The VR-PoS deployment endpoint as it is: the validator wallet relay's method and parameter checks (gateway.py), then a chain
+        whose block 0 has GENESIS_HASH. A request the relay refuses is its HTTP 400."""
+        import gateway
+        calls = []
+        def rpc(_gen, _target, method, *params):
+            calls.append(method)
+            params = list(params)
+            if method not in gateway.ExecutionHandler.methods:
+                raise SystemExit(f'relay 400: {method} is not served')
+            if method in gateway.EVIDENCE_PARAMS and not gateway.EVIDENCE_PARAMS[method][1](params):
+                raise SystemExit(f'relay 400: {method} params must be exactly {gateway.EVIDENCE_PARAMS[method][0]}')
+            assert method == 'eth_getBlockByNumber' and params == ['0x0', False], (method, params)
+            return {'hash': genesis_hash or self.GENESIS_HASH}
+        return rpc, calls
+
+    def test_the_relay_refuses_the_old_storage_read(self):
+        import gateway
+        self.assertFalse(gateway.EVIDENCE_PARAMS['eth_getStorageAt'][1]([br.TABLE, '0x0', '0x0']))
 
     def test_the_section_must_agree_with_the_genesis(self):
         section, params, emitters = self.plan()
         orig = deploy_nb2.rpc
-        deploy_nb2.rpc = self.with_table(emitters)
+        rpc, calls = self.relay()
+        deploy_nb2.rpc = rpc
         try:
-            gen, manifest = self.generation(params, section)
+            gen, manifest = self.generation(params, section, emitters)
             self.assertEqual(deploy_nb2.authenticated_bridge(gen, manifest), section)
+            self.assertEqual(calls, ['eth_getBlockByNumber'], 'the table is verified offline; the relay serves only the block-0 hash')
             # the PDR pins the rule but the manifest lost its section: the funder must not be selected
-            gen, _ = self.generation(params, section)
+            gen, manifest = self.generation(params, None, emitters)
             with self.assertRaises(SystemExit):
-                deploy_nb2.authenticated_bridge(gen, {})
+                deploy_nb2.authenticated_bridge(gen, manifest)
             # a section the PDR does not pin
-            gen, manifest = self.generation({}, section)
+            gen, manifest = self.generation({}, section, emitters)
             with self.assertRaises(SystemExit):
                 deploy_nb2.authenticated_bridge(gen, manifest)
             # a swapped vault in the manifest does not hash to the pinned digest
             forged = _json.loads(_json.dumps(section))
             forged['emitters'][0]['address'] = '0x' + '99' * 20
-            gen, manifest = self.generation(params, forged)
+            gen, manifest = self.generation(params, forged, emitters)
             with self.assertRaises(SystemExit):
                 deploy_nb2.authenticated_bridge(gen, manifest)
-            # a genesis table that is not the manifest's
-            other = br.table([('0x' + '98' * 20, 'native-vault'), ('0x' + '97' * 20, 'native-recovery')])
-            deploy_nb2.rpc = self.with_table(other)
-            gen, manifest = self.generation(params, section)
+            # a genesis table that is not the manifest's, a missing one, and one with a balance
+            other = [('0x' + '98' * 20, 'native-vault'), ('0x' + '97' * 20, 'native-recovery')]
+            for table_entries, account in ((other, None), (None, None), (emitters, {**br.table_account(emitters), 'balance': '0x1'})):
+                gen, manifest = self.generation(params, section, table_entries, account)
+                with self.assertRaises(SystemExit):
+                    deploy_nb2.authenticated_bridge(gen, manifest)
+            # a running chain that is not the generation's genesis
+            deploy_nb2.rpc, _ = self.relay('0x' + 'cd' * 32)
+            gen, manifest = self.generation(params, section, emitters)
             with self.assertRaises(SystemExit):
                 deploy_nb2.authenticated_bridge(gen, manifest)
             deploy_nb2.rpc = orig
             self.assertIsNone(deploy_nb2.authenticated_bridge(*self.generation({}, None)))
         finally:
             deploy_nb2.rpc = orig
+
+    def test_the_signing_keystore_is_the_planned_deployer(self):
+        section, _, _ = self.plan()
+        seen = []
+        def keystore(address):
+            def transport(_gen, *args, capture=False):
+                seen.append(args)
+                return address + '\n'
+            return transport
+        # the manifest names the funder's keystore: ignored, the dedicated keystore is selected in code and its key checked
+        deployer, keys = deploy_nb2.bound_deployer(None, section, transport=keystore('0x' + '11' * 20))
+        self.assertEqual((deployer, keys), ('0x' + '11' * 20, 'bridge-deployer-secrets'))
+        self.assertIn('/gen/bridge-deployer-secrets/keystore.json', seen[-1])
+        # a keystore of another account is refused before signing, whatever the nonces say
+        with self.assertRaises(SystemExit):
+            deploy_nb2.bound_deployer(None, section, transport=keystore('0x' + '22' * 20))
+
+    def test_the_deployment_transport_mounts_the_deployer_keystore_read_only(self):
+        import deploy_bridge
+        gen = _Path(_tempfile.mkdtemp())
+        for d in ('network', 'bridge', 'funder-secrets', 'bridge-deployer-secrets'):
+            (gen / d).mkdir()
+        ran = []
+        orig = (deploy_bridge.subprocess.run, deploy_bridge.validators_network, deploy_bridge.image)
+        deploy_bridge.subprocess.run = lambda cmd, **kw: ran.append(cmd) or _subprocess.CompletedProcess(cmd, 0, '', '')
+        deploy_bridge.validators_network = lambda _g: 'net'
+        deploy_bridge.image = lambda _g: 'img'
+        try:
+            deploy_bridge.tools(gen, 'cast', 'wallet', 'address')
+        finally:
+            deploy_bridge.subprocess.run, deploy_bridge.validators_network, deploy_bridge.image = orig
+        self.assertIn(f'{gen / "bridge-deployer-secrets"}:/gen/bridge-deployer-secrets:ro', ran[0])
+        self.assertIn('--read-only', ran[0])
 
     def test_every_signing_attempt_is_bound_to_the_planned_nonce(self):
         calls, checks = [], []

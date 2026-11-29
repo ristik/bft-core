@@ -128,8 +128,13 @@ def create(gen, initcode, label, *, transport=None, keys='funder-secrets', nonce
 def authenticated_bridge(gen, manifest):
     """The manifest's bridge-receipt section (bft-core#1355), held to the authenticated genesis before anything is signed: its presence must
     agree with the coupled EVM PDR the roots certify (network/full-shard-conf.json), its canonical digest, recomputed from its roles and
-    addresses, must be the PDR's and the execution genesis table's (read at block 0), and its native addresses must be the planned ones.
-    None for a generation without the rule."""
+    addresses, must be the PDR's and the execution genesis table's, and its native addresses must be the planned ones. None for a
+    generation without the rule.
+
+    The genesis table is read offline from the generation's execution genesis (network/genesis.json, the file every ureth starts from:
+    `vr-genesis verify` held its table to the PDR, and the generator derived manifest.genesis_hash from it), and that genesis is bound to
+    the running chain by its block-0 hash. In VR-PoS the deployment endpoint is the validator wallet relay, which serves eth_getBlockByNumber
+    but refuses eth_getStorageAt outside the B1 tip word."""
     section = manifest.get('bridge_receipts')
     params = json.loads((gen / 'network/full-shard-conf.json').read_text()).get('partitionParams', {})
     keys = (bridge_receipts.PARAM_RELEASE, bridge_receipts.PARAM_NOT_BEFORE, bridge_receipts.PARAM_DIGEST)
@@ -156,13 +161,39 @@ def authenticated_bridge(gen, manifest):
     if roles.get('native-vault') != native['addresses']['NativeBridgeVault11'].lower() or \
             roles.get('native-recovery') != native['addresses']['NativeBridgeRecovery11'].lower():
         raise SystemExit('the protected table does not hold the planned native vault and recovery')
-    # the table the execution genesis allocated, word for word
-    word = lambda i: rpc(gen, ETH, 'eth_getStorageAt', bridge_receipts.TABLE, hex(i), '0x0')
-    count = int(word(0), 16)
-    if count != len(entries) or bridge_receipts.table_account(entries)['storage'] != {
-            '0x' + i.to_bytes(32, 'big').hex(): '0x' + int(word(i), 16).to_bytes(32, 'big').hex() for i in range(count + 1)}:
+    # the table the execution genesis allocated, word for word, and that genesis is the running chain's
+    if rpc(gen, ETH, 'eth_getBlockByNumber', '0x0', False)['hash'].lower() != manifest['genesis_hash'].lower():
+        raise SystemExit('the running chain is not the generation\'s execution genesis')
+    alloc = {k.lower().removeprefix('0x'): v for k, v in json.loads((gen / 'network/genesis.json').read_text())['alloc'].items()}
+    account = alloc.get(bridge_receipts.TABLE.lower().removeprefix('0x'))
+    want = bridge_receipts.table_account(entries)
+    canon = lambda storage: {'0x' + int(k, 16).to_bytes(32, 'big').hex(): '0x' + int(v, 16).to_bytes(32, 'big').hex()
+                             for k, v in (storage or {}).items() if int(v, 16) != 0}
+    if account is None or canon(account.get('storage')) != canon(want['storage']) or \
+            account.get('code', '').lower() != want['code'].lower() or int(str(account.get('balance', '0x0')), 0) != 0 or \
+            int(str(account.get('nonce', '0x0')), 0) != 0:
         raise SystemExit('the execution genesis emitter table is not the manifest\'s')
     return section
+
+
+# The dedicated bridge deployer's keystore (bft-core#1355): selected here, never by a manifest field.
+BRIDGE_DEPLOYER_KEYS = 'bridge-deployer-secrets'
+
+
+def signer_address(gen, keys, *, transport=None):
+    """The address the mounted keystore `keys` signs as, derived from the key itself."""
+    run = tools if transport is None else transport
+    return run(gen, 'cast', 'wallet', 'address', '--keystore', f'/gen/{keys}/keystore.json', '--password-file', f'/gen/{keys}/password',
+               capture=True).strip().lower()
+
+
+def bound_deployer(gen, receipts_rule, *, transport=None):
+    """The authenticated plan's deployer and the keystore that signs for it: the signing account must be the planned one."""
+    deployer = receipts_rule['native']['deployer'].lower()
+    signer = signer_address(gen, BRIDGE_DEPLOYER_KEYS, transport=transport)
+    if signer != deployer:
+        raise SystemExit(f'the bridge deployer keystore signs as {signer}, not as the authenticated plan\'s deployer {deployer}: refusing to sign')
+    return deployer, BRIDGE_DEPLOYER_KEYS
 
 
 def write_json(path, doc):
@@ -212,8 +243,9 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax):
     nodes = {'registry': {'address': REGISTRY, 'runtimeCodeHash': registry_hash}}
     receipts_rule = authenticated_bridge(gen, manifest)
     if receipts_rule:
-        # bft-core#1355: the genesis emitter table pins the recovery and the vault at the bridge deployer's planned nonces
-        deployer, keys = receipts_rule['native']['deployer'], receipts_rule['keys']
+        # bft-core#1355: the genesis emitter table pins the recovery and the vault at the bridge deployer's planned nonces, and the
+        # keystore that signs must be that deployer
+        deployer, keys = bound_deployer(gen, receipts_rule)
     elif 'funder_address' not in manifest:
         raise SystemExit('the generation has no funder account (generate.py funder-secrets/): the faucet key is the faucet signer\'s alone')
     else:

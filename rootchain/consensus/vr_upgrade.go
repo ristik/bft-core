@@ -111,14 +111,23 @@ func (x *ConsensusManager) upgradeFence(epoch uint64) error {
 	if err != nil {
 		return fmt.Errorf("reading the committed activation schedule: %w", err)
 	}
+	pins, err := x.bridgePins()
+	if err != nil {
+		return err
+	}
 	if !ok {
+		// no committed schedule: nothing to fence, unless the generation pins the bridge-receipt rule, whose latched entry every
+		// root history of the generation carries from genesis; a missing schedule is then missing evidence, refused
+		if pins != nil {
+			x.log.Error("refusing to run an epoch without a committed schedule in a generation that pins the bridge-receipt rule",
+				"event", "upgrade.refused", "epoch", epoch)
+			return fmt.Errorf("%w: no committed activation schedule, but the generation pins the bridge-receipt activation", bridgereceipts.ErrProfile)
+		}
 		return nil
 	}
 	x.noteSchedule(sched, cur)
 	// an in-process switch into epoch installs the committed schedule: it must still start with the generation's latched bridge entry
-	if pins, err := x.bridgePins(); err != nil {
-		return err
-	} else if pins != nil {
+	if pins != nil {
 		if err := pins.CheckSchedule(sched); err != nil {
 			x.log.Error("refusing to run an epoch whose schedule lacks the generation's bridge-receipt activation", "event", "upgrade.refused", "epoch", epoch,
 				logger.Error(err))

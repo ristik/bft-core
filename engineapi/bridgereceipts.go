@@ -3,6 +3,7 @@ package engineapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -16,11 +17,12 @@ import (
 
 type rulesV1 struct {
 	BridgeReceipts *struct {
-		RuleID          string `json:"ruleId"`
-		ReleaseDigest   string `json:"releaseDigest"`
-		NotBeforeUcTime uint64 `json:"notBeforeUcTime"`
-		TableDigest     string `json:"tableDigest"`
-		Limit           uint64 `json:"limit"`
+		// pointers: a present attestation must carry every field; a missing one is never read as zero
+		RuleID          *string `json:"ruleId"`
+		ReleaseDigest   *string `json:"releaseDigest"`
+		NotBeforeUcTime *uint64 `json:"notBeforeUcTime"`
+		TableDigest     *string `json:"tableDigest"`
+		Limit           *uint64 `json:"limit"`
 	} `json:"bridgeReceipts"`
 }
 
@@ -38,13 +40,19 @@ func (c *EthClient) RulesV1(ctx context.Context) (json.RawMessage, error) {
 func (a *Adapter) CheckBridgeReceiptAttestation(ctx context.Context, want *bridgereceipts.Pins) error {
 	raw, err := a.eth.RulesV1(ctx)
 	if err != nil {
-		if want == nil {
-			return nil // an execution client without the Unicity rule view has no bridge-receipt profile either
+		// only an explicit JSON-RPC method-not-found is an execution client without the Unicity rule view (and so without a
+		// bridge-receipt profile); a timeout, an HTTP failure or any other error is no evidence either way and fails closed
+		var rpcErr *rpcError
+		if want == nil && errors.As(err, &rpcErr) && rpcErr.Code == methodNotFoundCode {
+			return nil
 		}
 		return fmt.Errorf("engineapi: reading unicity_rulesV1: %w", err)
 	}
 	return checkBridgeReceiptAttestation(raw, want)
 }
+
+// methodNotFoundCode is JSON-RPC 2.0's "Method not found".
+const methodNotFoundCode = -32601
 
 func checkBridgeReceiptAttestation(raw json.RawMessage, want *bridgereceipts.Pins) error {
 	var v rulesV1
@@ -60,13 +68,17 @@ func checkBridgeReceiptAttestation(raw json.RawMessage, want *bridgereceipts.Pin
 	case got == nil:
 		return fmt.Errorf("engineapi: the generation pins the bridge-receipt rule but the execution client reports no verified profile")
 	}
+	if got.RuleID == nil || got.ReleaseDigest == nil || got.NotBeforeUcTime == nil || got.TableDigest == nil || got.Limit == nil {
+		return fmt.Errorf("engineapi: the execution client's bridge-receipt attestation lacks a field (ruleId, releaseDigest, notBeforeUcTime, " +
+			"tableDigest and limit are all required)")
+	}
 	id := bridgereceipts.RuleID()
 	p := want.Params()
-	if !strings.EqualFold(got.RuleID, fmt.Sprintf("0x%x", id[:])) || !strings.EqualFold(got.ReleaseDigest, p[bridgereceipts.ParamRelease]) ||
-		got.NotBeforeUcTime != want.NotBeforeUcTime || !strings.EqualFold(got.TableDigest, p[bridgereceipts.ParamDigest]) ||
-		got.Limit != bridgereceipts.MaxReceiptBytes {
-		return fmt.Errorf("engineapi: the execution client's bridge-receipt profile (%s, %s, %d, %d B) is not the generation's", got.ReleaseDigest,
-			got.TableDigest, got.NotBeforeUcTime, got.Limit)
+	if !strings.EqualFold(*got.RuleID, fmt.Sprintf("0x%x", id[:])) || !strings.EqualFold(*got.ReleaseDigest, p[bridgereceipts.ParamRelease]) ||
+		*got.NotBeforeUcTime != want.NotBeforeUcTime || !strings.EqualFold(*got.TableDigest, p[bridgereceipts.ParamDigest]) ||
+		*got.Limit != bridgereceipts.MaxReceiptBytes {
+		return fmt.Errorf("engineapi: the execution client's bridge-receipt profile (%s, %s, %d, %d B) is not the generation's", *got.ReleaseDigest,
+			*got.TableDigest, *got.NotBeforeUcTime, *got.Limit)
 	}
 	return nil
 }
