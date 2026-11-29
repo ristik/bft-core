@@ -1,9 +1,13 @@
 package posreject
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -147,6 +151,47 @@ func TestUnavailableProofsAreRetried(t *testing.T) {
 	_, ok = svc.Ready(rc)
 	require.True(t, ok, "collected once the source answers")
 	require.EqualValues(t, 2, opens.Load())
+}
+
+func TestWitnessWarningsAreRateLimitedByResultAndClass(t *testing.T) {
+	var logs bytes.Buffer
+	clk := &clock{}
+	id := [32]byte{1}
+	var discoveryErr error
+	buildErr := errors.New("RPC unavailable")
+	svc, err := New(Config{Pins: evmstate.Pins{Election: [20]byte{1}}, Proofs: func([32]byte) evmstate.ProofSource { return nil },
+		Log: slog.New(slog.NewTextHandler(&logs, nil)), Now: clk.Now,
+		Open: func(context.Context, evmstate.ProofSource, evmstate.Pins) ([32]byte, error) { return id, discoveryErr },
+		Build: func(context.Context, evmstate.ProofSource, evmstate.Pins, [32]byte) ([]byte, storage.RejectFacts, error) {
+			return nil, storage.RejectFacts{}, buildErr
+		},
+	})
+	require.NoError(t, err)
+	rc := storage.RejectionContext{Parent: storage.EVMParent{BlockHash: [32]byte{1}}}
+	warnCount := func() int { return strings.Count(logs.String(), "level=WARN") }
+	prepare(svc, rc)
+	prepare(svc, rc)
+	require.Equal(t, 1, warnCount())
+	require.Contains(t, logs.String(), fmt.Sprintf("result=%x class=collection", id))
+
+	id = [32]byte{2}
+	prepare(svc, rc)
+	require.Equal(t, 2, warnCount(), "another result has its own warning budget")
+	buildErr = errors.Join(evmstate.ErrBuild, context.DeadlineExceeded)
+	prepare(svc, rc)
+	prepare(svc, rc)
+	require.Equal(t, 3, warnCount(), "a different class can be reported for the same result")
+	require.Contains(t, logs.String(), fmt.Sprintf("result=%x class=timeout", id))
+	clk.add(witnessWarningInterval)
+	prepare(svc, rc)
+	require.Equal(t, 4, warnCount(), "the timeout can be reported again after the interval")
+
+	discoveryErr = errors.New("no state available")
+	prepare(svc, rc)
+	prepare(svc, rc)
+	require.Equal(t, 5, warnCount())
+	require.Contains(t, logs.String(), "result=unknown class=discovery")
+	require.Empty(t, svc.Pending(), "failed collections never become a proposal")
 }
 
 // A quiet parent certifies no block hash: proofs are fetched at the block that certified the same state root earlier, and the control

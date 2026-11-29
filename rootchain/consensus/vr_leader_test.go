@@ -48,7 +48,7 @@ func newVRWorld(t *testing.T) *vrWorld {
 func (w *vrWorld) committed(view uint64) vrschedule.Committed {
 	keys, _ := w.Incumbents()
 	return vrschedule.Committed{Derived: vrschedule.Derived{VRIntent: storage.VRIntent{Digest: w.d, AnchorRound: w.in.AnchorRound}, Intent: w.in,
-		RootEpoch: w.RC.RootEpoch, Body: w.BC}, Derivable: true, CommittedView: view, Incumbents: keys, K: w.K}
+		RootEpoch: w.RC.RootEpoch, Body: w.BC, ExpiresAtProgress: w.Out.State.Output.ExpiresAtProgress}, Derivable: true, CommittedView: view, Incumbents: keys, K: w.K}
 }
 
 // messages are every message of a complete view.
