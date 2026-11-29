@@ -65,7 +65,13 @@ postM2aChainID=${POST_M2A_CHAIN_ID:-31337}
 # The any-age final lane (scripts/anyage-lane.sh, briefs/anyage-final-lane-plan.md): the P85 genesis AND the aggregator in one devnet. ANYAGE_LANE=1 adds
 # the aggregator-go shard(s) as BFT shard(s) of the same root chain (partition 7, the aggregation partition, scripts/lib/agg-lib.sh) beside the EVM shard. Nothing in the
 # P85 path changes when the flag is unset. (The protocol 6/7 bridge the lane once deployed here was removed, bft-core#1106.)
-if [ "${NB2_T7_LANE:-0}" = 1 ]; then
+if [ "${NB2_T7_LANE:-0}" = 1 ] && [ "${VR_LANE:-0}" = 1 ]; then
+  # the NB2 graph on a VR generation with the bridge-receipt rule (bft-core#1355): the VR lane brings UTB and the aggregator (VR_AGG=1)
+  [ "${M2_PROFILE2:-0}:${Q3_B1:-0}:${SIGNING:-local}:${BRIDGE_RULE:-0}:${BRIDGE_NATIVE:-0}:${VR_AGG:-0}:${P85_LANE:-0}:$validators" = 1:1:authority:1:1:1:0:4 ] ||
+    { echo "NB2 T7 on a VR generation needs four authority-signed validators, profile 2, B1, BRIDGE_RULE=1 BRIDGE_NATIVE=1 and VR_AGG=1" >&2; exit 2; }
+  export EVM_JOURNAL_CANDIDATES=${EVM_JOURNAL_CANDIDATES:-4096} EVM_ARCHIVE_DERIVED=${EVM_ARCHIVE_DERIVED-1}
+  export EVM_EXTRA_ARGS=${EVM_EXTRA_ARGS---journal-observations 8192 --journal-bytes 134217728}
+elif [ "${NB2_T7_LANE:-0}" = 1 ]; then
   [ "${M2_PROFILE2:-0}:${Q3_B1:-0}:${SIGNING:-local}:${UTB_LANE:-0}:${P85_LANE:-0}:${VR_LANE:-0}:$validators" = 1:1:authority:1:0:0:4 ] ||
     { echo "NB2 T7 needs four authority-signed validators, profile 2, B1 and UTB" >&2; exit 2; }
   # Retain the complete certified history in replicated archives while the
@@ -139,7 +145,10 @@ if [ "${VR_LANE:-0}" = 1 ]; then
   fi
   source scripts/lib/vr-lib.sh || exit 2
   vr_check_inputs || exit 2
+  # BRIDGE_RULE=1: the bridge-receipt limit (bft-core#1355) latched at this generation's genesis (scripts/lib/bridge-receipt-lib.sh)
+  if [ "${BRIDGE_RULE:-0}" = 1 ]; then source scripts/lib/bridge-receipt-lib.sh || exit 2; export BRIDGE_RULE; fi
 fi
+[ "${BRIDGE_RULE:-0}" = 0 ] || [ "${VR_LANE:-0}" = 1 ] || { echo "BRIDGE_RULE=1 needs VR_LANE=1: the rule is latched in VR" >&2; exit 2; }
 if [ "${M2A_FINAL_RESTORE:-0}" = 1 ] && { [ "${M2_PROFILE2:-0}" != 1 ] || [ "${SIGNING:-local}" != authority ] || [ "$validators" -ne 4 ]; }; then
   echo "M2a final restore requires M2_PROFILE2=1, SIGNING=authority and four validators" >&2
   exit 2
@@ -396,6 +405,7 @@ registry_layout_require || exit 1
 # genesis are derived from it; the roots start in VR mode from that pin.
 if [ "${VR_LANE:-0}" = 1 ]; then
   vr_lane_conf || { echo "vr: pinning VR in the shard configuration failed" >&2; exit 1; }
+  if [ "${BRIDGE_RULE:-0}" = 1 ]; then br_lane_conf || { echo "bridge-receipts: pinning the tuple failed" >&2; exit 1; }; fi
 fi
 if [ "${Q3_B1:-0}" = 1 ]; then
   # the stock generated genesis is built with the legacy registry artifact; the fresh-B1 profile below replaces the registry (layout 3)
@@ -454,8 +464,10 @@ if [ "${P85_LANE:-0}" = 1 ]; then
   p85_merge_alloc test-nodes/evm-genesis-funded.json || exit 1
 fi
 if [ "${VR_LANE:-0}" = 1 ]; then
+  if [ "${BRIDGE_RULE:-0}" = 1 ]; then br_fund test-nodes/evm-genesis-funded.json || exit 1; fi
   vr_pos_reconcile test-nodes/evm-genesis-funded.json || exit 1   # a PoS generation: the genesis assignment id comes from the full configuration, before the accounts are added
   vr_merge_alloc test-nodes/evm-genesis-funded.json || exit 1
+  if [ "${BRIDGE_RULE:-0}" = 1 ]; then br_merge test-nodes/evm-genesis-funded.json || exit 1; fi
 fi
 fundedSHA=$(shasum -a 256 test-nodes/evm-genesis-funded.json | cut -d' ' -f1)
 echo "funded genesis source sha256=$fundedSHA"
