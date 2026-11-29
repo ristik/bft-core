@@ -24,6 +24,41 @@ The coordinator gives the three signers distinct slots and collects their approv
 
 For fees, propose `fee-params` with the floor in wei, the change denominator and the collector address. Confirm the effective EVM block and the old and new settings with validator status. For limits, check the measured module caps and a viable committee and quorum before proposing a change. In **PoA only**, use `propose admit` and `propose confirm-exit` for the ordinary operator lifecycle. PoS delegation admission and retirement use P85 custody and elections.
 
+### Replace Foundation signers
+
+List the current signers and confirm the chain ID and multisig address against the generation's release. Create a signer-set proposal with all five successor addresses. To add a new signer, replace the outgoing address in that list. The contract fixes the threshold at three of five and checks both its progress and certified-time delays before applying a staged set.
+
+```bash
+ubft governance signers propose --rpc "$RPC_URL" \
+  --signer "$NEXT_1" --signer "$NEXT_2" --signer "$NEXT_3" \
+  --signer "$NEXT_4" --signer "$NEXT_5" --out signers.json
+ubft governance signers approve --proposal signers.json --signer-key "$SIGNER_KEY" \
+  --chain-id "$CHAIN_ID" --multisig "$MULTISIG" --out "signers-approval-$SIGNER_SLOT.json"
+ubft governance aggregate --rpc "$RPC_URL" --proposal signers.json \
+  --approval signers-approval-1.json --approval signers-approval-2.json \
+  --approval signers-approval-3.json --out signers-bundle.json
+ubft governance signers stage --rpc "$RPC_URL" --bundle signers-bundle.json \
+  --sender-key "$SENDER_KEY" --data-dir "$GOVERNANCE_DATA_DIR"
+ubft governance list --rpc "$RPC_URL"
+ubft governance signers apply --rpc "$RPC_URL" --proposal signers.json \
+  --sender-key "$SENDER_KEY" --data-dir "$GOVERNANCE_DATA_DIR"
+ubft governance list --rpc "$RPC_URL"
+```
+
+Each of three current signers reviews the exact next set, chain, multisig and approval nonce before signing. Keep their keys offline. The public `--rpc` option on `signers approve` checks current membership and nonce if an online check is appropriate. Add `--dry-run` to preview a proposal, approval, stage or apply. Stage and apply use a funded sender and an existing private journal directory. For a delayed receipt, rerun the original command with the same inputs, sender and directory. This checks the saved transaction hash without resending it.
+
+Inspect the saved operation with `governance tx status`. Use `governance tx resolve` with the same RPC, registry, sender key and data directory to check receipts and the finalized account nonce. If the nonce is still available, resolve can rebroadcast the exact saved bytes. Pass the original `--proposal signers.json` for a saved apply. Only governance resolve can retry a saved apply, and it checks the expected staged set and both delays before broadcast.
+
+If the staged set has changed, governance resolve can archive the superseded apply and free the payer for new work when the journal proves no broadcast started, there is no tracked receipt, and the finalized account nonce has not consumed the saved nonce. If a broadcast may have occurred, keep the journal for receipt or finalized nonce recovery. If a different finalized transaction used the nonce and the same signer set is still staged at finality, governance resolve with the original proposal can clear that proposal for a fresh apply. When a successful receipt lacks the expected event, the journal stays fenced until finality. Resolve then archives the discrepancy. Check the actual active or staged addresses before proceeding.
+
+```bash
+ubft governance tx status --rpc "$RPC_URL" --sender-key "$SENDER_KEY" --data-dir "$GOVERNANCE_DATA_DIR"
+ubft governance tx resolve --rpc "$RPC_URL" --sender-key "$SENDER_KEY" --data-dir "$GOVERNANCE_DATA_DIR"
+# Add --proposal signers.json to resolve a saved apply.
+```
+
+Wait for both delays shown by `governance list`. Apply checks the exact staged addresses and both delays immediately before signing and again before broadcast. The contract applies whatever set is staged and mature at inclusion. Anyone can apply the original set once mature, or the Foundation can authorize a withdrawal. Either action clears the pending slot. A different set requires its own three-signer staging authorization and must satisfy both delays. These steps can race the apply checks. Confirm the active addresses in the final listing. To withdraw a staged set, create a `governance signers cancel --rpc "$RPC_URL" --out cancel.json` proposal and use the same approval, aggregation and stage commands. The staged addresses shown during cancellation are context for signers. Staging and withdrawal consume an approval nonce. Applying a set changes which addresses can sign a call. Other valid approvals at the current nonce may remain usable, so use the nonce burn when all approvals at that nonce must be revoked.
+
 ## Choose the PoS committee profile
 
 Select the profile when building the generation. Publish the registry runtime hash, measured hook manifest, custody and election addresses, committee limits and UTB genesis EntryID in the release announcement. The existing PoS build retains its existing limits. The sixteen-seat build permits up to 16 seats in primary and recovered assignments and up to 20 live identities, including candidates outside the committee. It uses one lifetime lot per identity generation. Each lot can hold up to four simultaneous assignment references. Closing an obligation frees capacity after its lock is released, and a new reservation must leave room for recovery. Set these limits in the verified genesis allocation for the generation.

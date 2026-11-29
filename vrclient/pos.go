@@ -40,7 +40,21 @@ var CustodyABI = mustABI(`[
  {"type":"function","name":"generationLots","stateMutability":"view","inputs":[{"name":"id","type":"uint64"},{"name":"generation","type":"uint64"}],"outputs":[{"name":"","type":"uint256[]"}]},
  {"type":"function","name":"positions","stateMutability":"view","inputs":[{"name":"","type":"uint64"}],"outputs":[{"name":"owner","type":"address"},{"name":"withdrawal","type":"address"},{"name":"rootKeyHash","type":"bytes32"},{"name":"stagedRootKeyHash","type":"bytes32"},{"name":"generation","type":"uint64"},{"name":"roleNonce","type":"uint64"},{"name":"openLots","type":"uint32"},{"name":"lotCount","type":"uint32"},{"name":"retirementRequested","type":"bool"}]},
  {"type":"event","name":"CreditClaimed","anonymous":false,"inputs":[{"name":"creditor","type":"address","indexed":true},{"name":"to","type":"address","indexed":true},{"name":"amount","type":"uint256","indexed":false}]},
+ {"type":"event","name":"Bonded","anonymous":false,"inputs":[{"name":"id","type":"uint64","indexed":true},{"name":"generation","type":"uint64","indexed":false},{"name":"lotID","type":"uint256","indexed":true},{"name":"amount","type":"uint256","indexed":false}]},
  {"type":"event","name":"Registered","anonymous":false,"inputs":[{"name":"id","type":"uint64","indexed":true},{"name":"owner","type":"address","indexed":true},{"name":"rootKeyHash","type":"bytes32","indexed":false},{"name":"withdrawal","type":"address","indexed":false}]}]`)
+
+// CustodyPosition is StakeCustody.positions(id).
+type CustodyPosition struct {
+	Owner               ethcommon.Address
+	Withdrawal          ethcommon.Address
+	RootKeyHash         [32]byte
+	StagedRootKeyHash   [32]byte
+	Generation          uint64
+	RoleNonce           uint64
+	OpenLots            uint32
+	LotCount            uint32
+	RetirementRequested bool
+}
 
 // PosErrorsABI are the custody and election errors a leaving validator's transactions can meet (#1316): the maturity gates of
 // StakeCustody.mature and claim, and ElectionPolicy's refusals of a proof or a finalization. DecodeRevert names them.
@@ -299,6 +313,25 @@ func CustodyRegisteredID(r *Receipt, custody ethcommon.Address) (uint64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// CustodyBondedLot reads the unique lot opened for the original bond's identity and amount.
+func CustodyBondedLot(r *Receipt, custody ethcommon.Address, id uint64, amount *big.Int) (uint64, *big.Int, bool) {
+	event := CustodyABI.Events["Bonded"]
+	idTopic := ethcommon.BigToHash(new(big.Int).SetUint64(id))
+	var generation uint64
+	var lot *big.Int
+	for _, l := range r.Logs {
+		if l.Address != custody || len(l.Topics) != 3 || l.Topics[0] != event.ID || l.Topics[1] != idTopic {
+			continue
+		}
+		values, err := event.Inputs.NonIndexed().Unpack(l.Data)
+		if lot != nil || err != nil || len(l.Data) != 64 || amount == nil || values[1].(*big.Int).Cmp(amount) != 0 {
+			return 0, nil, false
+		}
+		generation, lot = values[0].(uint64), new(big.Int).SetBytes(l.Topics[2][:])
+	}
+	return generation, lot, generation != 0 && lot.Sign() > 0
 }
 
 // CustodyClaimedAmount reads a single valid CreditClaimed event for this withdrawal.
