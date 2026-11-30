@@ -26,6 +26,11 @@ func TestP85AbortAfterRecoveryIsTheSameAsOnTheRootThatSawTheFreeze(t *testing.T)
 	parent := f.addAt(t, 5) // the empty successor certifies the endorsed head
 	result := candidateOf(t, first.preimage).ResultID()
 	require.Equal(t, result[:], parent.ShardState.Control.PrimaryResult, "the endorsed state records the Freeze's primary result")
+	// Freeze/Commit expiry: a P85 chain carries no VR activation schedule, so its Prepare selects no deadline and the attempt keeps the
+	// legacy rules (an H at any round, the signed Abort only); the settlement of a signed Abort below is unchanged.
+	require.Zero(t, parent.ShardState.Control.CommitDeadlineRounds)
+	require.Zero(t, parent.ShardState.Control.CommitExpiryRound)
+	require.False(t, EndorsedHandoffExpired(parent.ShardState.Control, ^uint64(0)))
 	makeHead := func(b *ExecutedBlock) *abdrc.CommittedBlock {
 		h := &abdrc.CommittedBlock{Block: b.BlockData, Control: b.ShardState.Control,
 			CommitQc: &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{Hash: b.RootHash}}}
@@ -72,6 +77,11 @@ func TestP85AbortAfterRecoveryIsTheSameAsOnTheRootThatSawTheFreeze(t *testing.T)
 	require.True(t, posOfBlock(t, mustBlock(t, f.store, 6)).IsResolved(result))
 	require.True(t, posOfBlock(t, mustBlock(t, recovered, 6)).IsResolved(result), "the recovered root closes R as well")
 	require.Empty(t, mustBlock(t, f.store, 6).ShardState.Control.PrimaryResult, "the aborted state records no result")
+	for _, s := range []*BlockStore{f.store, recovered} {
+		c := mustBlock(t, s, 6).ShardState.Control
+		require.Equal(t, "signed_abort", HandoffTerminalOutcome(c))
+		require.Zero(t, c.ProtectedBlocks, "a legacy Abort opens no protected interval")
+	}
 
 	// recovery over the certified Abort replays it
 	nextHead := makeHead(parent)

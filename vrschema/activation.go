@@ -1,6 +1,9 @@
 package vrschema
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // ScheduleActivation payload decoded.
 type Schedule struct {
@@ -81,6 +84,27 @@ func Latch(entries []Activation, installedRootEpoch uint64) []Activation {
 		}
 	}
 	return out
+}
+
+// GenesisActivations is the length of the leading run of genesis entries (change id 0) of a root schedule; every later entry is a
+// governance one, recorded by a VR Boundary.
+func GenesisActivations(entries []Activation) int {
+	n := 0
+	for n < len(entries) && entries[n].ChangeID == 0 {
+		n++
+	}
+	return n
+}
+
+// CheckRootSchedule is the bound of a root's committed schedule (and so of an authenticated checkpoint's): at most MaxGenesisActivations
+// genesis entries in front, then at most MaxActivations governance entries, VR's own bound. A full schedule has
+// MaxActivations + MaxGenesisActivations entries. A schedule read from VR itself holds no genesis entry and keeps VR's MaxActivations.
+func CheckRootSchedule(entries []Activation) error {
+	g := GenesisActivations(entries)
+	if g > MaxGenesisActivations || len(entries)-g > MaxActivations {
+		return fmt.Errorf("%w: a root schedule of %d entries (%d of genesis)", ErrOversize, len(entries), g)
+	}
+	return nil
 }
 
 // AppendSchedule appends an accepted schedule at its Boundary, superseding the rule's earlier effective entry.

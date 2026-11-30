@@ -35,4 +35,7 @@ type HandoffAbortStatus struct {
 	OrderedRound       uint64             `json:"orderedRound,omitempty"`
 	CommittedRootID    string             `json:"committedRootId,omitempty"`
 	CommittedRootRound uint64             `json:"committedRootRound,omitempty"`
+	CommitExpiryRound  uint64             `json:"commitExpiryRound,omitempty"`
+	ProtectedBlocks    uint64             `json:"protectedBlocks,omitempty"`
+	Outcome            string             `json:"outcome,omitempty"`
 }

@@ -212,8 +212,11 @@ func (p Pins) CheckGenesis(genesisUcTime uint64) error {
 }
 
 // CheckSchedule requires a schedule to start with the pinned genesis entry, as every root history and every VR state of the generation
-// does (the entry is latched at genesis and the list is append-only).
+// does (the entry is latched at genesis and the list is append-only). A root history may lead with root-only genesis entries (change id 0,
+// which VR does not hold: the Freeze/Commit expiry opt-in, bft-core#1398); the pinned entry is then the first one after them, as it is VR's
+// activations[0]. A VR schedule has no such entry, so for it this is schedule[0].
 func (p Pins) CheckSchedule(schedule []vrschema.Activation) error {
+	schedule = schedule[vrschema.GenesisActivations(schedule):]
 	if len(schedule) == 0 || schedule[0] != p.Activation() {
 		return fmt.Errorf("%w: the committed schedule does not start with the pinned genesis activation", ErrProfile)
 	}

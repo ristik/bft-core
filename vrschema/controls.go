@@ -26,8 +26,10 @@ type VRControl struct {
 	WitnessHash                  [32]byte
 }
 
-// MaxRuleSupportCommitments bounds the commitments of one RuleSupport control.
-const MaxRuleSupportCommitments = SupportRules
+// MaxRuleSupportCommitments bounds the commitments of one RuleSupport control: 64, frozen. It is a block-validity bound that holds on
+// every chain, before and after any activation (bft-core#1398, astra r3): support for more rules than that (the 65 of a full schedule with
+// its genesis entry) is ordered as more than one control (vradmit.RuleSupportBatches).
+const MaxRuleSupportCommitments = MaxActivations
 
 // ControlShapes are the frozen context and data shapes.
 var ControlShapes = map[uint64]struct {

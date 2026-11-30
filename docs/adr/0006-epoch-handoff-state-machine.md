@@ -181,3 +181,40 @@ Full design: [h3-evm-assignment.md](../design/h3-evm-assignment.md).
   entity to one delegated EVM validator of the same weight and a different key. An EVM-only change is refused,
   and where the EVM configuration carries `validator_coupling=true` so is a root-only committee change, in every root
   validator's block validation (the legacy root-only freeze companion included), the endorsers and the CLI.
+
+## Freeze/Commit expiry amendment (owner decision 2026-11-29, option 2)
+
+An endorsed attempt no longer stays open indefinitely when its H cannot be
+built or admitted. The rule is opt-in through the authenticated VR activation
+schedule, and its Prepare selects it, so a pre-gate attempt keeps the rules
+above until its terminal outcome. One attempt cannot straddle the gate,
+because activation happens only at root-epoch boundaries and the executor
+refuses a Freeze whose root epoch differs from its Prepare's. Fresh
+generations latch the rule at genesis
+(`genesis_freeze_commit_expiry_release_digest`).
+
+- H may be ordered through `F+N` inclusive (`N=24` for qualification). Every
+  extension of an `endorsed` parent at `F+N+1` or later must carry the
+  Freeze-bound expiry Abort. That is the existing Abort record with a
+  versioned companion `["UNICITY_HANDOFF_EXPIRY_ABORT", 1, FreezeRecordID]`.
+  The old root QC that commits it is its authority. An ordinary block, a late
+  H and an early expiry companion are all invalid. The signed Abort remains
+  valid before expiry.
+- Abort keeps the existing projection for VR and P85. An in-time H keeps its
+  empty suffix and can finalize after the cutoff. Only a committed H yields a
+  UTB entry or a successor.
+- After any Abort out of an opted-in `endorsed` attempt, two ordinary blocks
+  (each consumes one turn on its own branch; a TC consumes none) must
+  precede the next Prepare. The count is in the control digest.
+- The genesis opt-in commits one latched root schedule entry with change id 0.
+  The registry has no copy, so the entry sits outside the 64-entry governance
+  capacity. Roots and registry count the same governance schedules, and none
+  that the registry records is dropped at H.
+- Leaders reconstruct H from the authenticated Freeze and verified retained
+  inputs, and report construction, trial and UTB-application failures
+  separately. Past the cutoff a leader that cannot propose the Abort signs
+  nothing.
+
+Implemented in bft-core#1398 (design note revision 2, reviewed before the
+owner decision). Operator view: [root-handoff-abort.md](../operations/root-handoff-abort.md#endorsed-expiry).
+

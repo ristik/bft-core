@@ -6,6 +6,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/evmassign"
 	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/rootrecords"
 	"github.com/unicitynetwork/bft-core/vradmit"
@@ -82,6 +83,12 @@ func VRRetainedForTest(b *ExecutedBlock) (body, receipts, v5, v6 []byte, ok bool
 		return nil, nil, nil, nil, false
 	}
 	return b.vrFrozen.Body, b.vrFrozen.Receipts, b.vrFrozen.V5, b.vrFrozen.V6, true
+}
+
+func CheckpointFromExecutedForTest(b *ExecutedBlock) (*abdrc.CommittedBlock, error) {
+	shards, err := toRecoveryShardInfo(b)
+	return &abdrc.CommittedBlock{Block: b.BlockData, Control: b.ShardState.Control, ShardInfo: shards,
+		CommitQc: &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{Hash: b.RootHash}}}, err
 }
 
 // NewMockOrchestrationForTest is the internal mock orchestration for the external tests: a fixed configuration schedule and the

@@ -1,0 +1,101 @@
+package storage_test
+
+import (
+	"bytes"
+	"fmt"
+	"sort"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/evmassign"
+	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/vradmit"
+	"github.com/unicitynetwork/bft-core/vrrules"
+	"github.com/unicitynetwork/bft-core/vrschema"
+)
+
+// supportControl is one RuleSupport control of the given commitments (in the order given).
+func supportControl(f *vxFixture, cs []vrschema.SupportCommitment) rctypes.PosControl {
+	var out []rctypes.SupportCommitment
+	for _, c := range cs {
+		out = append(out, rctypes.SupportCommitment{Network: c.Network, StakingID: c.StakingID, Generation: c.Generation, RootKeyHash: c.RootKeyHash,
+			BindingRef: c.BindingRef, RuleID: c.RuleID, ReleaseDigest: c.ReleaseDigest, Sig: c.Sig})
+	}
+	return rctypes.PosControl{Registry: true, Network: vxNetwork, ChainID: f.dep.ChainID, Custody: f.dep.Registry, OrderingEpoch: 1, OrderingRound: 11,
+		Op: rctypes.OpRuleSupport, Support: out}
+}
+
+// commitmentsOf are the commitments of the members for the rules, strictly ascending by (stakingID, ruleId) as a control orders them.
+func commitmentsOf(f *vxFixture, members []evmassign.Identity, rules []vrschema.Activation) []vrschema.SupportCommitment {
+	var cs []vrschema.SupportCommitment
+	for _, m := range members {
+		for _, r := range rules {
+			cs = append(cs, f.commitment(m, r.RuleID))
+		}
+	}
+	sort.Slice(cs, func(i, j int) bool {
+		if c := bytes.Compare(cs[i].StakingID, cs[j].StakingID); c != 0 {
+			return c < 0
+		}
+		return bytes.Compare(cs[i].RuleID, cs[j].RuleID) < 0
+	})
+	return cs
+}
+
+// bft-core#1398 (astra r3, P1): before any activation, block validity is exactly the previous validator's. On a chain that never opted in
+// (no genesis entry, a governance schedule), 65 valid commitments (several members over fewer than 65 rules) in ONE RuleSupport control are
+// refused, as the previous per-control bound of 64 refused them; the same commitments in two controls are accepted, as they were. The
+// frozen block-validity bounds the opt-in must not move are pinned here too.
+func TestPreActivationRuleSupportValidityIsTheLegacyOne(t *testing.T) {
+	require.Equal(t, 64, rctypes.MaxRuleSupportCommitments)
+	require.Equal(t, 64, vrschema.MaxRuleSupportCommitments)
+	require.Equal(t, 1024, vrschema.MaxSupportRefs)
+	require.Equal(t, 1024, vrschema.MaxSupportFresh)
+
+	f := newVXFixture(t)
+	for i := uint64(1); i <= 17; i++ {
+		f.schedule = append(f.schedule, vrschema.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrschema.Keccak([]byte("release")),
+			RootEpoch: 9, State: vrschema.ActActive, ChangeID: i})
+	}
+	require.Zero(t, vrschema.GenesisActivations(f.schedule), "a chain that never opted in")
+	cs := commitmentsOf(f, f.k, f.schedule)
+	require.GreaterOrEqual(t, len(cs), 65)
+	cs = cs[:65] // 65 distinct (member, rule) pairs over 17 rules
+	g := f.genesis()
+	_, err := f.exec(g, f.block(g, 11, 1_010, nil, supportControl(f, cs)))
+	require.Error(t, err, "one control of 65 commitments is refused, before as now")
+	batches := vradmit.RuleSupportBatches(cs)
+	require.Len(t, batches, 2)
+	require.Len(t, batches[0], 64)
+	b := f.must(g, f.block(g, 11, 1_010, nil, supportControl(f, batches[0]), supportControl(f, batches[1])))
+	require.Len(t, rootState(t, b).Support.Entries, 65)
+}
+
+// After the opt-in, a full schedule (the latched genesis rule and 64 governance rules) has 65 rules one member may support: the support is
+// ordered as two controls within the frozen per-control bound, and the durable table holds all 65 rules of that member.
+func TestOptedInSupportOfAFullScheduleIsTwoControls(t *testing.T) {
+	f := newVXFixture(t)
+	f.schedule = []vrschema.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Keccak([]byte("release")),
+		RootEpoch: 1, State: vrschema.ActLatched}}
+	for i := uint64(1); i <= vrschema.MaxActivations; i++ {
+		f.schedule = append(f.schedule, vrschema.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrschema.Keccak([]byte("release")),
+			RootEpoch: 9, State: vrschema.ActActive, ChangeID: i})
+	}
+	require.Equal(t, 1, vrschema.GenesisActivations(f.schedule))
+	cs := commitmentsOf(f, f.k[:1], f.schedule)
+	require.Len(t, cs, vrschema.SupportRules)
+	g := f.genesis()
+	_, err := f.exec(g, f.block(g, 11, 1_010, nil, supportControl(f, cs)))
+	require.Error(t, err, "the per-control bound is frozen after the opt-in too")
+	batches := vradmit.RuleSupportBatches(cs)
+	require.Len(t, batches, 2)
+	controls := make([]rctypes.PosControl, len(batches))
+	for i, batch := range batches {
+		controls[i] = supportControl(f, batch)
+	}
+	b := f.must(g, f.block(g, 11, 1_010, nil, controls...))
+	table := rootState(t, b).Support
+	require.Len(t, table.Entries, vrschema.SupportRules, "one member's support of all 65 rules")
+	_, err = table.Encode()
+	require.NoError(t, err)
+}

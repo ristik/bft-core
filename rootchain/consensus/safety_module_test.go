@@ -16,9 +16,11 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 
 	"github.com/unicitynetwork/bft-core/evmroot"
+	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/vrrules"
 )
 
 func initSafetyModule(t *testing.T, id string, db SafetyStorage) *SafetyModule {
@@ -85,6 +87,132 @@ func TestCompetingHandoffAbortAndCommitFollowDurableVoteLocks(t *testing.T) {
 	require.Equal(t, 1, commitVotes)
 	require.GreaterOrEqual(t, abortVotes, 3, "only Abort can form the old committee's 3-of-4 quorum")
 	require.Less(t, commitVotes, 3, "conflicting H cannot also form a certificate after leader change")
+}
+
+func TestExpiryHandoffSiblingRaceAcrossRoundsAndRestart(t *testing.T) {
+	const f = 3
+	const last = f + vrrules.FreezeCommitExpiryRounds
+	const expiry = last + 1
+	pred, body, frozen := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)
+	freeze := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", OrderedRound: f, ActivationRound: 40,
+		PredecessorBodyID: pred, NextBodyID: body, FrozenID: frozen, SuccessorTRHash: make([]byte, 32)}
+	parent := &evmroot.ControlState{Phase: "endorsed", RecordBytes: freeze.Bytes(),
+		CommitDeadlineRounds: vrrules.FreezeCommitExpiryRounds, CommitExpiryRound: expiry}
+	abort, proof, err := storage.HandoffExpiryAbort(parent, expiry)
+	require.NoError(t, err)
+	h := freeze
+	h.Kind, h.OrderedRound, h.SuccessorTRHash = "commit", last-1, bytes.Repeat([]byte{4}, 32)
+	for _, commitWins := range []bool{true, false} {
+		t.Run(fmt.Sprintf("commit_wins_%t", commitWins), func(t *testing.T) {
+			type root struct {
+				id     string
+				key    abcrypto.Signer
+				path   string
+				db     storage.BoltDB
+				safety *SafetyModule
+			}
+			nodes := make([]root, 4)
+			signers := map[string]abcrypto.Signer{}
+			for i := range nodes {
+				n := &nodes[i]
+				n.id, n.path = fmt.Sprintf("r%d", i), filepath.Join(t.TempDir(), "votes.db")
+				var err error
+				n.key, err = abcrypto.NewInMemorySecp256K1Signer()
+				require.NoError(t, err)
+				signers[n.id] = n.key
+			}
+			tb := testtrustbase.NewTrustBaseFromSigners(t, signers)
+			start := func(n *root) {
+				var err error
+				n.db, err = storage.NewBoltStorage(n.path, storage.WithNoSync())
+				require.NoError(t, err)
+				n.safety, err = NewSafetyModule(types.NetworkLocal, n.id, n.key, n.db)
+				require.NoError(t, err)
+			}
+			for i := range nodes {
+				n := &nodes[i]
+				start(n)
+				t.Cleanup(func() { require.NoError(t, n.db.Close()) })
+			}
+			parentQC, err := newQuorumCertificate(t, NewDummyVoteInfo(last-2, bytes.Repeat([]byte{0x11}, 32)), nil)
+			require.NoError(t, err)
+			block := func(round uint64, qc *drctypes.QuorumCert, records ...[]byte) *drctypes.BlockData {
+				return &drctypes.BlockData{Version: 3, Epoch: 1, Round: round, Timestamp: qc.VoteInfo.Timestamp, Qc: qc,
+					Payload: &drctypes.Payload{Version: 3, HandoffRecords: records}}
+			}
+			collect := func(b *drctypes.BlockData, count int, tc *drctypes.TimeoutCert) *drctypes.QuorumCert {
+				register := NewVoteRegister()
+				var qc *drctypes.QuorumCert
+				for i := range count {
+					v, err := nodes[i].safety.MakeVote(b, bytes.Repeat([]byte{byte(b.Round)}, 32), b.Qc, tc)
+					require.NoError(t, err)
+					qc, err = register.InsertVote(v, tb)
+					require.NoError(t, err)
+				}
+				return qc
+			}
+			commit := block(last-1, parentQC, h.Bytes())
+			hVotes := 1
+			if commitWins {
+				hVotes = 3
+			}
+			hQC := collect(commit, hVotes, nil)
+			var lateProof *drctypes.QuorumCert
+			if commitWins {
+				require.NotNil(t, hQC)
+				lateProof = collect(block(last, hQC), 3, nil)
+				require.NotNil(t, lateProof)
+				require.EqualValues(t, h.OrderedRound, lateProof.LedgerCommitInfo.RootChainRoundNumber)
+			} else {
+				require.Nil(t, hQC)
+			}
+			// Restart every replica from its own Bolt file before supplying the sibling branch.
+			for i := range nodes {
+				n := &nodes[i]
+				require.NoError(t, n.db.Close())
+				start(n)
+			}
+			timeout := func(round uint64, prev *drctypes.TimeoutCert) *drctypes.TimeoutCert {
+				reg := NewVoteRegister()
+				var tc *drctypes.TimeoutCert
+				for _, n := range nodes {
+					msg := &abdrc.TimeoutMsg{Author: n.id, LastTC: prev, Timeout: &drctypes.Timeout{Epoch: 1, Round: round, HighQc: parentQC}}
+					err := n.safety.SignTimeout(msg, prev)
+					if commitWins && n.id != nodes[3].id {
+						require.ErrorIs(t, err, ErrHighQcRoundTooLow, "the persisted H lock prevents a timeout reopening the Freeze")
+						continue
+					}
+					require.NoError(t, err)
+					var formed *drctypes.TimeoutCert
+					formed, _, err = reg.InsertTimeoutVote(msg, tb)
+					require.NoError(t, err)
+					if formed != nil {
+						tc = formed
+					}
+				}
+				return tc
+			}
+			if commitWins {
+				prior := &drctypes.TimeoutCert{Timeout: &drctypes.Timeout{Epoch: 1, Round: last - 1, HighQc: parentQC}}
+				require.Nil(t, timeout(last, prior), "the old quorum can only follow the H branch")
+				require.EqualValues(t, h.OrderedRound, lateProof.LedgerCommitInfo.RootChainRoundNumber, "the proof still commits in-time H when delivered after expiry")
+				return
+			}
+			prior := timeout(last-1, nil)
+			require.NotNil(t, prior)
+			tc := timeout(last, prior)
+			require.NotNil(t, tc)
+			aQC := collect(block(expiry, parentQC, abort, proof), 3, tc)
+			require.NotNil(t, aQC)
+			final := collect(block(expiry+1, aQC), 3, nil)
+			require.NotNil(t, final)
+			require.EqualValues(t, expiry, final.LedgerCommitInfo.RootChainRoundNumber)
+			for _, n := range nodes[:3] {
+				_, err := n.safety.MakeVote(commit, bytes.Repeat([]byte{1}, 32), parentQC, nil)
+				require.ErrorIs(t, err, ErrAlreadyVotedForRound, "the late sibling H cannot obtain a quorum")
+			}
+		})
+	}
 }
 
 func TestIsConsecutive(t *testing.T) {

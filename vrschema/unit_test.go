@@ -116,3 +116,20 @@ func TestOutputModelReleasesOnce(t *testing.T) {
 	m.Apply(1)
 	require.Equal(t, HealthInconsistent, m.Health)
 }
+
+// bft-core#1398 (astra r3): the Freeze's rule-support evidence keeps its frozen block-validity bound of 1,024 references and 1,024 fresh
+// commitments on every chain (a full opted-in schedule's 65th rule is latched and needs no K evidence).
+func TestRuleSupportEvidenceBoundIsFrozen(t *testing.T) {
+	refs := func(n int) [][]byte {
+		out := make([][]byte, n)
+		for i := range out {
+			r := make([]byte, 32)
+			r[0], r[1] = byte(i>>8), byte(i)
+			out[i] = r
+		}
+		return out
+	}
+	require.NoError(t, RuleSupportEvidence{Refs: refs(1024)}.check())
+	require.ErrorIs(t, RuleSupportEvidence{Refs: refs(1025)}.check(), ErrOversize)
+	require.ErrorIs(t, RuleSupportEvidence{Fresh: make([]SupportCommitment, 1025)}.check(), ErrOversize)
+}

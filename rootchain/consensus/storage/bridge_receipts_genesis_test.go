@@ -2,12 +2,15 @@ package storage_test
 
 import (
 	"crypto"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/bridgereceipts"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/vradmit"
+	"github.com/unicitynetwork/bft-core/vrrules"
 	"github.com/unicitynetwork/bft-core/vrschema"
 )
 
@@ -81,4 +84,46 @@ func TestABridgeRulePinMustBeCompleteAndCoupled(t *testing.T) {
 	}
 	_, err := storage.GenesisBridgeReceipts(storage.NewMockOrchestrationForTest(vrGenesisConfs(withBridge(bridgePins()), false, 4), nil))
 	require.ErrorIs(t, err, storage.ErrNetworkProfile, "not coupled")
+}
+
+// bft-core#1398 with #1355: a generation that opts into both rules starts its root history with the root-only expiry entry (change id 0)
+// and then the bridge entry VR also holds (change id 1, VR's activations[0]). The bridge binding still finds its entry, on the root
+// schedule and on VR's, and both sides count the same governance entries: VR starts at one (the bridge entry), the root at one after its
+// genesis run, so the 64th entry VR records is the root's 64th governance entry too.
+func TestBothGenesisRulesLeadTheRootScheduleInOrder(t *testing.T) {
+	p := bridgePins()
+	params := withBridge(p)
+	params["genesis_freeze_commit_expiry_release_digest"] = "0x" + strings.Repeat("cd", 32)
+	b, err := storage.NewGenesisBlockOf(storage.NewMockOrchestrationForTest(vrGenesisConfs(params, true, 4), nil), crypto.SHA256, storage.ProfileHandoff)
+	require.NoError(t, err)
+	st, err := vradmit.DecodeRootState(b.ShardState.Control.VR)
+	require.NoError(t, err)
+	require.Len(t, st.Schedule, 2)
+	require.Equal(t, vrschema.RuleID(vrrules.FreezeCommitExpiryRule), st.Schedule[0].RuleID)
+	require.Zero(t, st.Schedule[0].ChangeID)
+	require.Equal(t, p.Activation(), st.Schedule[1])
+	require.Equal(t, 1, vrschema.GenesisActivations(st.Schedule))
+	require.NoError(t, p.CheckSchedule(st.Schedule), "the root schedule")
+	require.NoError(t, p.CheckSchedule([]vrschema.Activation{p.Activation()}), "VR's activations[]")
+	require.Error(t, p.CheckSchedule(st.Schedule[:1]), "a root history without the bridge entry")
+
+	recorded := 1 // VR's activationCount: the bridge entry
+	for id := uint64(2); recorded < vrschema.MaxActivations; id++ {
+		payload, err := vrschema.EncodeChange(vrschema.KindScheduleActivation, vrschema.RuleID(fmt.Sprintf("rule-%d", id)), vrschema.Word{0x11}, uint64(90), uint64(0), "r")
+		require.NoError(t, err)
+		staged, err := st.StageSchedule([]vrschema.RegistryChange{{ID: id, Kind: uint64(vrschema.KindScheduleActivation), Payload: payload}},
+			[]uint8{vrschema.VerdictAccepted})
+		require.NoError(t, err)
+		st, err = staged.CommitSchedule(2)
+		require.NoError(t, err)
+		recorded++
+		require.Len(t, st.Schedule, recorded+1, "entry %d: the root records what VR records", id)
+	}
+	require.NoError(t, vrschema.CheckRootSchedule(st.Schedule))
+	require.NoError(t, p.CheckSchedule(st.Schedule))
+	st.StagedSchedule = nil // committed: nothing staged any more
+	raw, err := st.Encode()
+	require.NoError(t, err)
+	_, err = vradmit.DecodeRootState(raw)
+	require.NoError(t, err)
 }

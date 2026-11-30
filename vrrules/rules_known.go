@@ -5,5 +5,6 @@ package vrrules
 import "github.com/unicitynetwork/bft-core/vrschema"
 
 func known() Set {
-	return Set{vrschema.RuleID(TestRuleName): TestRuleName, vrschema.RuleID(BridgeReceiptRuleName): BridgeReceiptRuleName}
+	return Set{vrschema.RuleID(TestRuleName): TestRuleName, vrschema.RuleID(BridgeReceiptRuleName): BridgeReceiptRuleName,
+		vrschema.RuleID(FreezeCommitExpiryRule): FreezeCommitExpiryRule}
 }

@@ -119,7 +119,8 @@ const (
 	OpHandoffView uint64 = 5
 	OpPoPRequest  uint64 = 6
 
-	// MaxRuleSupportCommitments bounds one RuleSupport control (64, the rules of the support table).
+	// MaxRuleSupportCommitments bounds one RuleSupport control (64, frozen: vrschema.MaxRuleSupportCommitments). Support for more rules
+	// goes in more than one control (bft-core#1398).
 	MaxRuleSupportCommitments = 64
 
 	// MaxPosControls bounds the controls of one root block; the executor additionally caps the newly projected records at 32.

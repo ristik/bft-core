@@ -3,8 +3,10 @@ package storage
 import (
 	"bytes"
 	"crypto"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/unicitynetwork/bft-core/bridgereceipts"
 	"github.com/unicitynetwork/bft-core/evmassign"
@@ -12,6 +14,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/rootrecords"
 	"github.com/unicitynetwork/bft-core/vradmit"
+	"github.com/unicitynetwork/bft-core/vrrules"
 	"github.com/unicitynetwork/bft-core/vrschema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -54,6 +57,7 @@ func initialControl(network types.NetworkID) *evmroot.ControlState {
 const (
 	paramValidatorRegistry         = "validator_registry"
 	paramValidatorRegistryCodeHash = "validator_registry_code_hash"
+	paramGenesisFreezeCommitExpiry = "genesis_freeze_commit_expiry_release_digest"
 )
 
 // GenesisVR is the VR root state a genesis starts from (VT-14, ristik/bft-core#1158): when the coupled genesis EVM shard configuration
@@ -69,7 +73,8 @@ func GenesisVR(orchestration Orchestration) ([]byte, error) {
 	for _, c := range confs {
 		_, a := c.PartitionParams[paramValidatorRegistry]
 		_, h := c.PartitionParams[paramValidatorRegistryCodeHash]
-		if !a && !h {
+		_, expiry := c.PartitionParams[paramGenesisFreezeCommitExpiry]
+		if !a && !h && !expiry {
 			continue
 		}
 		if !a || !h || !evmassign.CouplingRequired(c) || pinned != nil {
@@ -85,6 +90,16 @@ func GenesisVR(orchestration Orchestration) ([]byte, error) {
 		return nil, fmt.Errorf("%w: a VR genesis committee of %d", ErrNetworkProfile, n)
 	}
 	state := vradmit.GenesisRootState(1, uint32(n))
+	// The Freeze/Commit expiry opt-in (bft-core#1398) is a root-only genesis entry: change id 0, which VR does not hold and which is outside
+	// its governance capacity, so it leads the schedule (vrschema.GenesisActivations is a leading run).
+	if pin, ok := pinned.PartitionParams[paramGenesisFreezeCommitExpiry]; ok {
+		raw, err := hex.DecodeString(strings.TrimPrefix(pin, "0x"))
+		if err != nil || len(raw) != 32 || bytes.Equal(raw, make([]byte, 32)) {
+			return nil, fmt.Errorf("%w: %s must be a nonzero 32-byte release digest", ErrNetworkProfile, paramGenesisFreezeCommitExpiry)
+		}
+		state.Schedule = append(state.Schedule, vrschema.Activation{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word(raw),
+			RootEpoch: 1, State: vrschema.ActLatched}) // change ID zero is genesis, outside governance's 1-based change IDs
+	}
 	// The bridge-receipt rule (ristik/bft-core#1355) is latched at genesis: the root history starts with the same entry VR's activations[0]
 	// holds (change id 1, so the first governance schedule gets id 2 on both sides).
 	pins, err := bridgereceipts.FromParams(pinned.PartitionParams)
@@ -95,7 +110,7 @@ func GenesisVR(orchestration Orchestration) ([]byte, error) {
 		if err := pins.CheckGenesis(types.GenesisTime); err != nil {
 			return nil, errors.Join(ErrNetworkProfile, err)
 		}
-		state.Schedule = []vrschema.Activation{pins.Activation()}
+		state.Schedule = append(state.Schedule, pins.Activation())
 	}
 	return state.Encode()
 }
@@ -142,6 +157,9 @@ func checkProfile(v uint64, state ShardStates) error {
 func validateControl(c *evmroot.ControlState) error {
 	if c == nil || c.Network == 0 || c.Epoch == 0 || len(c.PredecessorBodyID) != 32 {
 		return ErrControlCheckpoint
+	}
+	if err := validateHandoffDeadline(c); err != nil {
+		return err
 	}
 	if len(c.PrimaryResult) != 0 && c.Phase != "endorsed" && c.Phase != "frozen" {
 		return ErrControlCheckpoint // only an endorsed Freeze records its primary result

@@ -13,6 +13,11 @@ import (
 // exists so a release can be scheduled, supported and activated, and a binary without it fenced.
 const TestRuleName = "noop-test-v1"
 
+// FreezeCommitExpiryRule identifies the qualification policy. Its round budget is part of the rule,
+// so changing the budget requires scheduling a different rule.
+const FreezeCommitExpiryRule = "freeze-commit-expiry-v1-n24"
+const FreezeCommitExpiryRounds uint64 = 24
+
 // BridgeReceiptRuleName is the bridge-receipt limit (ristik/bft-core#1355): ureth enforces it in execution, the roots carry its latched
 // genesis activation (bridgereceipts.Pins.Activation). Every binary knows it.
 const BridgeReceiptRuleName = "bridge-receipt-limit-v1"

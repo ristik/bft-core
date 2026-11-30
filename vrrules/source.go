@@ -178,8 +178,9 @@ func (g *Gate) CheckCheckpoint(epoch uint64, sched []vrschema.Activation) error 
 	if g == nil {
 		return nil
 	}
-	if len(sched) > MaxActivations {
-		return fmt.Errorf("checkpoint schedule exceeds VR's bound (%d entries)", len(sched))
+	// a root schedule: its genesis entries (which VR does not hold) in front of VR's MaxActivations governance ones (bft-core#1398)
+	if err := vrschema.CheckRootSchedule(sched); err != nil {
+		return fmt.Errorf("checkpoint schedule exceeds the root's bound: %w", err)
 	}
 	ev := Evidence{CoveredEpoch: CoverNeeded(epoch), Schedule: sched}
 	g.mu.Lock()

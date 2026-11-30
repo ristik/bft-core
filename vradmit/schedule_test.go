@@ -1,6 +1,7 @@
 package vradmit
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -129,4 +130,69 @@ func TestKEvidenceSupportKeepsOnlyKBindings(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got.Entries, 1)
 	require.Equal(t, w.k[0].StakingID, got.Entries[0].StakingID)
+}
+
+// registryAdmits is VR's queue-time check of a schedule (VRGovernanceFacetPos: activationCount + pendingSchedules >= MAX_ACTIVATIONS
+// refuses). VR holds no genesis entry: its activationCount is the governance entries its Boundaries recorded.
+func registryAdmits(recorded, pending int) bool { return recorded+pending < vrschema.MaxActivations }
+
+// astra review of bft-core#1398 (P1): an opted-in genesis commits one latched root entry that VR's registry does not hold. The root must
+// still take every governance schedule VR admits, the 64th included, through H (CommitSchedule) and the following state round trip, and
+// drop only what VR itself refuses to queue. Before the fix the root counted its genesis entry and dropped VR's 64th at H.
+func TestGenesisEntryLeavesTheGovernanceCapacityToVR(t *testing.T) {
+	genesis := vrschema.Activation{RuleID: vrschema.RuleID("freeze-commit-expiry-v1-n24"), ReleaseDigest: vrschema.Word{0xcd}, RootEpoch: 1,
+		State: vrschema.ActLatched} // change id 0, as storage.GenesisVR commits it
+	for _, withGenesis := range []bool{false, true} {
+		s := GenesisRootState(1, 4)
+		if withGenesis {
+			s.Schedule = []vrschema.Activation{genesis}
+		}
+		recorded := 0 // VR's activationCount
+		for id := uint64(1); ; id++ {
+			if !registryAdmits(recorded, 0) {
+				break // VR refuses to queue it: no root ever sees it accepted
+			}
+			s.StagedBody, s.StagedResult = [32]byte{1}, vrschema.Word{1}
+			s.StagedSchedule = []vrschema.Activation{{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", id)), RootEpoch: 90, State: vrschema.ActActive, ChangeID: id}}
+			next, err := s.CommitSchedule(2) // H
+			require.NoError(t, err)
+			recorded++ // the accepted Boundary records it in VR
+			require.Len(t, next.Schedule, recorded+GenesisActivations(s.Schedule), "entry %d (genesis %t): the root records what VR records", id, withGenesis)
+			next.StagedBody, next.StagedResult, next.StagedSchedule = [32]byte{}, vrschema.Word{}, nil
+			raw, err := next.Encode()
+			require.NoError(t, err)
+			s, err = DecodeRootState(raw)
+			require.NoError(t, err, "entry %d: a full schedule is a valid state", id)
+		}
+		require.Equal(t, vrschema.MaxActivations, recorded)
+		require.Equal(t, vrschema.MaxActivations, len(s.Schedule)-GenesisActivations(s.Schedule))
+		if withGenesis {
+			require.Equal(t, genesis, s.Schedule[0], "the genesis entry stays first, unchanged")
+			require.True(t, vrschema.RuleRequired(vrschema.Effective(s.Schedule), genesis.RuleID, 1))
+		}
+		// one past VR's capacity (which VR never queues) is still ignored identically, never a halt
+		s.StagedBody, s.StagedResult = [32]byte{1}, vrschema.Word{1}
+		s.StagedSchedule = []vrschema.Activation{{RuleID: vrschema.RuleID("over"), RootEpoch: 95, State: vrschema.ActActive, ChangeID: 999}}
+		next, err := s.CommitSchedule(2)
+		require.NoError(t, err)
+		require.Len(t, next.Schedule, len(s.Schedule))
+	}
+
+	// the decoder bounds both runs: at most one genesis entry, and VR's capacity after it
+	s := GenesisRootState(1, 4)
+	s.Schedule = []vrschema.Activation{genesis, genesis}
+	raw, err := s.Encode()
+	if err == nil {
+		_, err = DecodeRootState(raw)
+	}
+	require.ErrorIs(t, err, ErrRootState, "two genesis entries")
+	s.Schedule = []vrschema.Activation{genesis}
+	for id := uint64(1); id <= vrschema.MaxActivations+1; id++ {
+		s.Schedule = append(s.Schedule, vrschema.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", id)), RootEpoch: 90, State: vrschema.ActActive, ChangeID: id})
+	}
+	raw, err = s.Encode()
+	if err == nil {
+		_, err = DecodeRootState(raw)
+	}
+	require.ErrorIs(t, err, ErrRootState, "65 governance entries")
 }

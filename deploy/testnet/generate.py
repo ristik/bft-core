@@ -423,6 +423,7 @@ def main():
     p.add_argument('--pos',action='store_true',help='the proof-of-stake profile: the contracts genesis (custody, election, evidence) in the EVM genesis, the roots on the P85 flags')
     p.add_argument('--vr-pos',action='store_true',help='VR/P85 with the #1215 sixteen-seat profile, four genesis validators and UTB')
     p.add_argument('--vr-fresh-measurement',dest='fresh_measurement',type=Path,help='independent #1215 hook measurement for the pinned release')
+    p.add_argument('--vr-freeze-commit-release-digest',help='genesis release digest for root Freeze/Commit expiry (epoch 1)')
     p.add_argument('--pos-contracts',type=Path,help='a clean unicity-pos-contracts checkout at the pinned commit (needs forge on PATH)')
     p.add_argument('--rpc-bind',default=operator_rpc.DEFAULT_BIND,help='bind address of the root and shard operator RPC listeners; loopback only (default 127.0.0.1): they have no authentication')
     p.add_argument('--pos-weights',default=None,help='proof-of-stake genesis weights, comma separated, one per validator (default all 1; the genesis rules accept only 1, see pos.genesis_weights)')
@@ -458,6 +459,13 @@ def main():
                    'vaultInitcodeHash, recoveryInitcodeHash) whose factory and CREATE2 children join the emitter table')
     p.add_argument('--edge-subnet',default=DEFAULT_SUBNETS['edge'],help=f'the edge network (default {DEFAULT_SUBNETS["edge"]}); its first address is the RPC gateway\'s and the lock-proof endpoint\'s trusted proxy')
     a=p.parse_args()
+    if a.vr_freeze_commit_release_digest is not None and not a.vr_pos:
+        p.error('--vr-freeze-commit-release-digest requires --vr-pos')
+    if a.vr_freeze_commit_release_digest is not None:
+        try:
+            vr_genesis.check_freeze_commit_ureth(PINS['ureth'])
+        except vr_genesis.VRGenesisError as e:
+            p.error(str(e))
     if not 0.25 <= a.root_cpus <= 8: p.error(f'--root-cpus must be 0.25..8, got {a.root_cpus}')
     if not 0 <= a.block_interval_ms <= 60000: p.error(f'--block-interval-ms must be 0..60000, got {a.block_interval_ms}')
     try:
@@ -646,7 +654,8 @@ def main():
                         time.sleep(.1)
                 else: raise RuntimeError('authority startup timeout')
             measurement=json.loads(a.measurement.read_text()) if a.vr_pos else None
-            partition_params=vr_genesis.partition_params(a.chain_id,measurement) if measurement else evm_partition_params(a.chain_id)
+            partition_params=(vr_genesis.partition_params(a.chain_id,measurement,a.vr_freeze_commit_release_digest)
+                              if measurement else evm_partition_params(a.chain_id))
             bridge=None
             if a.bridge_receipt_rule:
                 # the emitter table is fixed before the shard configuration: its digest is a PDR parameter the roots seed their schedule from

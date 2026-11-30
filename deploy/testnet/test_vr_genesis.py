@@ -108,3 +108,49 @@ class VRLaneGuard(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FreezeCommitExpiryGate(unittest.TestCase):
+    """astra review of bft-core#1398: the genesis opt-in is refused unless the pinned ureth knows freeze-commit-expiry-v1-n24."""
+
+    MEASUREMENT = {'registry': '0xff00000000000000000000000000000000000003', 'registryCodeHash': '0x' + '19' * 32}
+    DIGEST = '0x' + 'cd' * 32
+
+    def setUp(self):
+        import vr_genesis
+        self.vg = vr_genesis
+
+    def test_the_current_pin_is_refused_and_no_opt_in_is_unaffected(self):
+        pin = json.loads((HERE / 'pins.json').read_text())['ureth']
+        self.assertNotIn(pin, self.vg.URETH_FREEZE_COMMIT_EXPIRY)
+        with self.assertRaisesRegex(self.vg.VRGenesisError, 'knows freeze-commit-expiry-v1-n24'):
+            self.vg.partition_params(3, self.MEASUREMENT, self.DIGEST)
+        params = self.vg.partition_params(3, self.MEASUREMENT)
+        self.assertNotIn('genesis_freeze_commit_expiry_release_digest', params)
+
+    def test_a_recognizing_ureth_enables_the_opt_in(self):
+        known = 'a' * 40
+        saved = self.vg.URETH_FREEZE_COMMIT_EXPIRY
+        self.vg.URETH_FREEZE_COMMIT_EXPIRY = frozenset({known})
+        try:
+            params = self.vg.partition_params(3, self.MEASUREMENT, self.DIGEST, ureth_pin=known)
+            self.assertIn('genesis_freeze_commit_expiry_release_digest=0x' + 'cd' * 32, params)
+            with self.assertRaises(self.vg.VRGenesisError):
+                self.vg.partition_params(3, self.MEASUREMENT, self.DIGEST, ureth_pin='b' * 40)
+        finally:
+            self.vg.URETH_FREEZE_COMMIT_EXPIRY = saved
+
+    def test_the_package_generator_refuses_before_any_setup(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / 'package'
+            # no captcha secret is read: the file does not exist, and the gate refuses first
+            done = subprocess.run([sys.executable, str(HERE / 'generate.py'), '--out', str(out), '--captcha-sitekey', 'x',
+                                   '--captcha-secret-file', str(Path(d) / 'absent'), '--vr-pos', '--vr-freeze-commit-release-digest', self.DIGEST],
+                                  capture_output=True, text=True, cwd=d, timeout=60)
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertIn('needs a ureth that knows freeze-commit-expiry-v1-n24', done.stderr)
+            self.assertFalse(out.exists())
+        source = (HERE / 'generate.py').read_text()
+        self.assertIn("vr_genesis.check_freeze_commit_ureth(PINS['ureth'])", source)
+        self.assertLess(source.index("vr_genesis.check_freeze_commit_ureth(PINS['ureth'])"), source.index('if not 0.25 <= a.root_cpus'),
+                        'the gate runs with the argument checks, before anything is generated')

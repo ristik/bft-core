@@ -1102,7 +1102,7 @@ func (s *Service) Plan() (PreparePlan, bool) {
 		return PreparePlan{}, false
 	}
 	p := h.plan
-	p.RuleSupport = supportEvidence(h.sch, h.tab, h.k)
+	p.RuleSupport = supportEvidence(h.sch, h.st.d.RootEpoch+1, h.tab, h.k)
 	p.RuleSupport.KReadiness = h.kr
 	st := h.st
 	if err := vradmit.VerifyRuleSupport(vradmit.SupportInput{Network: st.d.Intent.Network, SuccessorEpoch: st.d.RootEpoch + 1, Schedule: h.sch, Table: h.tab,
@@ -1120,7 +1120,7 @@ func (s *Service) Prepared() (PreparePlan, bool) {
 		return PreparePlan{}, false
 	}
 	p := h.plan
-	p.RuleSupport = supportEvidence(h.sch, h.tab, h.k)
+	p.RuleSupport = supportEvidence(h.sch, h.st.d.RootEpoch+1, h.tab, h.k)
 	p.RuleSupport.KReadiness = h.kr
 	return p, true
 }
@@ -1128,11 +1128,17 @@ func (s *Service) Prepared() (PreparePlan, bool) {
 // supportEvidence references every committed table entry of a K member's exact binding for a rule of the committed schedule. Committed
 // entries were verified when they were committed: they are matched by binding (staking id, generation, root key hash), not verified again
 // on the consensus loop (review #1188 r2 N3); admission resolves and checks every reference.
-func supportEvidence(sch []vrschema.Activation, tab vradmit.SupportTable, k []evmassign.Identity) vrschema.RuleSupportEvidence {
+//
+// Only a rule the gate needs K's support for is referenced: required for the successor epoch and not latched (a latched rule is already
+// in force for K). That keeps the evidence within its frozen bound of 16 x 64 whatever the table holds, including support for a full
+// schedule's latched genesis rule (bft-core#1398).
+func supportEvidence(sch []vrschema.Activation, successorEpoch uint64, tab vradmit.SupportTable, k []evmassign.Identity) vrschema.RuleSupportEvidence {
 	ev := vrschema.RuleSupportEvidence{}
 	rules := map[vrschema.Word]bool{}
-	for _, a := range vrschema.Effective(sch) {
-		rules[a.RuleID] = true
+	for _, a := range vradmit.RequiredRules(sch, successorEpoch) {
+		if a.State != vrschema.ActLatched {
+			rules[a.RuleID] = true
+		}
 	}
 	for _, c := range tab.Entries {
 		if len(c.RuleID) != 32 || !rules[vrschema.Word(c.RuleID)] {

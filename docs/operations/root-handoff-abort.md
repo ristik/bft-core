@@ -70,5 +70,91 @@ A `prepared` handoff already refuses every EVM certification (the freeze starts 
 frozen parent there. Prepare comes before the endorsements: if no Freeze follows within 24 root rounds (the operator went away,
 validators could not endorse, or a faulty leader ordered a Prepare nobody endorsed) the freeze lapses by itself, the EVM certifies
 again and the attempt is dead (`ErrPrepareLapsed`): no operator abort is needed to unfreeze it. `propose` re-plans the next attempt itself (the lapse is logged as `phase=lapsed`); if you drive it by hand, re-run `propose` for the next attempt
-(read `evm-context` again for the attempt number; a fresh Prepare is accepted 24 more rounds after the lapse). An `endorsed` handoff
-still needs the abort commands above.
+(read `evm-context` again for the attempt number; a fresh Prepare is accepted 24 more rounds after the lapse).
+
+## Endorsed expiry
+
+Prepare reads the authenticated activation schedule of its root epoch. For
+`freeze-commit-expiry-v1-n24`, Commit may be ordered through Freeze round
+`F+24`, inclusive. A proposal extending that endorsed branch from `F+25`
+onwards must carry the expiry Abort. The old root QC commits the Abort without
+separate operator approvals. An in-time Commit can still finalize through an
+empty old-epoch suffix after the cutoff. Pre-gate attempts use the signed
+Abort procedure above throughout their lifetime.
+
+On a fresh VR generation, the genesis EVM shard configuration can supply
+`genesis_freeze_commit_expiry_release_digest` as a nonzero 32-byte release
+digest. Genesis commits the rule as a latched epoch-1 schedule entry. Use the
+same authenticated genesis configuration on all roots. For a fresh deployment
+package, pass `--vr-pos --vr-freeze-commit-release-digest DIGEST` to
+`deploy/testnet/generate.py` when generating the configuration.
+
+The generator refuses the opt-in until `deploy/testnet/pins.json` pins a ureth
+that knows `freeze-commit-expiry-v1-n24` (ristik/ureth#127, listed in
+`vr_genesis.URETH_FREEZE_COMMIT_EXPIRY`). On the opted-in chain itself the
+genesis entry stays in the roots' schedule only. Governance cannot record the
+rule again there: the root fold refuses a schedule of an already latched rule
+(`VerdictLatched`), and the Boundary applies the refusal. The ureth requirement
+is for a chain that activates the rule through governance instead of at
+genesis. Once that entry is in force in the registry's `activations[]`, a ureth
+without the id answers `UpgradeRequired` on every EVM block. The gate is a
+conservative packaging rule, so a later pin bump allowlists the exact
+qualified release.
+
+The genesis entry (change id 0) does not use a governance activation slot.
+The registry holds no genesis entry and admits 64 governance schedules, and the
+roots hold the same 64 after their genesis entry
+(`vrschema.MaxGenesisActivations`). Every schedule the registry records is
+therefore in the roots' schedule too. A full root schedule has 65 entries. An
+authenticated checkpoint may carry all 65, and signing authorities and shard
+nodes install it. Only an endpoint read of the registry keeps the registry's
+64. When every one of those rules is due, a successor's readiness carries 65
+support commitments, and the durable support table holds 65 rules
+(`vrschema.SupportRules`).
+
+Block-validity bounds stay frozen on every chain, before and after
+activation. A `RuleSupport` control carries at most 64 commitments, so a
+member's support of 65 rules is ordered as two controls
+(`vradmit.RuleSupportBatches`). A Freeze's rule-support evidence carries at
+most 1,024 references and 1,024 fresh commitments. The latched genesis rule
+needs no K evidence, so a full schedule fits within that.
+
+Query the existing loopback `POST /api/v1/handoff/abort/status` route with the
+exact target. `commitExpiryRound` is the first round that requires Abort on an
+endorsed parent. The committed outcome is `commit`, `signed_abort`, or
+`expiry_abort`. `protectedBlocks` shows the ordinary blocks still owed after
+an opted-in endorsed Abort. Both of those blocks may carry shard requests and
+ordinary controls. The next Prepare may build on the certified second block.
+
+For a stalled handoff, check the phase in the root logs. `commit-build`
+means the leader could not construct H from the authenticated Freeze and
+verified retained evidence. `handoff-trial` records local execution refusal.
+`utb-apply` records certificate binding or persistence failure at finality.
+`expiry-abort` signals a mandatory proposal failure and needs investigation.
+An expiry trial refusal ends that leader's proposal; the next leader must
+still extend the endorsed branch with the same Freeze-bound Abort.
+
+The same phases are counted in `unicity_root_handoff_stall_total{phase}`
+(`commit_build`, `expiry_abort`, `utb_apply`). A `commit-build` line is
+logged at warning level once per attempt and reason, then at debug level;
+it names `expiryRound` and `roundsLeft`. Before the cutoff an ordinary
+block follows, so the chain keeps certifying the other shards. Watch
+`unicity_root_handoff_commit_expiry_round` against `unicity_root_round`:
+it is the first round that must carry the Abort for the committed head's
+endorsed attempt, and 0 when there is none. The q3 status carries the same
+committed-head fields under `Handoff` (`phase`, `orderedRound`,
+`commitDeadlineRounds`, `commitExpiryRound`, `protectedBlocks`,
+`outcome`). `ubft root handoff abort` prints the outcome of a committed
+Abort, so an operator who submitted approvals for an attempt that expired
+in the meantime sees `outcome expiry_abort`.
+
+A rising `commit_build` count with an approaching expiry needs no action
+for liveness: the old roots end the attempt themselves at the cutoff. Use
+the time to find the missing input, because an attempt that expires has to
+be planned again as `attempt+1` after the two protected blocks. A rising
+`expiry_abort` count is a fault. Every leader that cannot propose the Abort
+leaves its round to time out, and no ordinary block can replace it.
+
+Only a VR chain carries an activation schedule. A P85-only chain (the
+`--pos` generation) therefore never selects the rule, and every attempt on
+it keeps the signed-Abort procedure above.

@@ -1,6 +1,7 @@
 package vradmit
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -185,4 +186,72 @@ func TestCommitmentDoesNotSurviveEVMOnlyRotation(t *testing.T) {
 	short := c
 	short.BindingRef = short.BindingRef[:31]
 	require.ErrorIs(t, VerifyCommitment(short, old), ErrSupport, "shape")
+}
+
+// bft-core#1398 (astra r2): successor admission over a full root schedule with every rule due, the genesis entry included: J's readiness
+// carries one fresh commitment per rule (65), K's committed table support spans 65 distinct rule ids, the gate admits, and J's support
+// materializes into a valid durable table. A 66th distinct rule is past the table's bound.
+func TestSupportAdmitsAFullSchedule(t *testing.T) {
+	w := newWorld(t)
+	sch := []vrschema.Activation{{RuleID: vrschema.RuleID("freeze-commit-expiry-v1-n24"), RootEpoch: 1, State: vrschema.ActLatched}}
+	for i := uint64(1); i <= vrschema.MaxActivations; i++ {
+		sch = append(sch, vrschema.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), RootEpoch: 3, State: vrschema.ActActive, ChangeID: i})
+	}
+	required := RequiredRules(sch, 2)
+	require.Len(t, required, vrschema.SupportRules)
+	commitments := func(m evmassign.Identity, rules []vrschema.Activation) []vrschema.SupportCommitment {
+		var cs []vrschema.SupportCommitment
+		for _, r := range rules {
+			cs = append(cs, w.commitment(m, r.RuleID))
+		}
+		return cs
+	}
+	five := []evmassign.Identity{w.identity(1), w.identity(2), w.identity(3), w.identity(4), w.identity(5)}
+	var table SupportTable
+	var err error
+	for _, m := range five[:4] {
+		table, err = table.Add(commitments(m, required)...)
+		require.NoError(t, err)
+	}
+	raw, err := table.Encode()
+	require.NoError(t, err, "a table of 65 distinct rules is valid")
+	_, err = DecodeSupportTable(raw)
+	require.NoError(t, err)
+	var refs [][]byte
+	for _, e := range table.Entries {
+		d, _ := e.Digest()
+		refs = append(refs, d[:])
+	}
+	sortRefs(refs)
+	cs := map[uint64][]vrschema.SupportCommitment{}
+	for _, m := range w.j {
+		id, _ := evmassign.CustodyID(m.StakingID)
+		cs[id] = commitments(m, required)
+	}
+	cert := w.certificate(0, cs)
+	in := SupportInput{Network: fxNetwork, SuccessorEpoch: 2, Schedule: sch, Table: table, Evidence: vrschema.RuleSupportEvidence{Refs: refs},
+		Readiness: cert.Readiness, IntentDigest: w.intent[:], J: w.j, K: five}
+	for _, r := range in.Readiness {
+		require.Len(t, r.Commitments, vrschema.SupportRules)
+	}
+	require.NoError(t, VerifyRuleSupport(in), "the successor is admitted over all 65 due rules")
+	materialized, err := MaterializeJ(in.Table, in.Readiness, in.J)
+	require.NoError(t, err)
+	_, err = materialized.Encode()
+	require.NoError(t, err)
+
+	// the fence of the gate is kept: a successor without one due rule's commitment waits
+	short := map[uint64][]vrschema.SupportCommitment{}
+	for id, c := range cs {
+		short[id] = c[:len(c)-1]
+	}
+	in.Readiness = w.certificate(0, short).Readiness
+	require.ErrorIs(t, VerifyRuleSupport(in), ErrSupportWait)
+
+	// one distinct rule more than a full schedule can make due
+	over, err := table.Add(w.commitment(five[0], vrschema.RuleID("rule-over")))
+	if err == nil {
+		_, err = over.Encode()
+	}
+	require.ErrorIs(t, err, ErrSupport)
 }

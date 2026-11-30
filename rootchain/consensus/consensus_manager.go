@@ -137,9 +137,12 @@ type (
 		roundTimeout prometheus.Counter
 		// handoffRefusedCnt counts the leader rounds that left out a refused handoff record (unicity_root_handoff_refused_total, #1306)
 		handoffRefusedCnt *prometheus.CounterVec
-		memberOverride    func() bool // test seam for the committee membership
-		lastTimeoutRound  uint64      // the round of the last counted local timeout (a round counts once); owned by the manager loop
-		missedRun         int         // consecutive rounds this member ended without any vote; owned by the manager loop
+		// handoffStallCnt counts the stall phases of an opted-in endorsed handoff (unicity_root_handoff_stall_total)
+		handoffStallCnt  *prometheus.CounterVec
+		stallNotes       handoffStallNotes
+		memberOverride   func() bool // test seam for the committee membership
+		lastTimeoutRound uint64      // the round of the last counted local timeout (a round counts once); owned by the manager loop
+		missedRun        int         // consecutive rounds this member ended without any vote; owned by the manager loop
 		// whether the CM is in recovery mode, trying to get into the same state as other CMs
 		recovery         *recoveryState
 		frontier         *frontierSampler
@@ -1725,7 +1728,12 @@ func (x *ConsensusManager) processQC(ctx context.Context, qc *drctypes.QuorumCer
 		if x.frontier != nil && errors.Is(err, storage.ErrPersistenceUncertain) {
 			x.frontier.latchFault(fmt.Errorf("QC of round %d: %w", qc.GetRound(), err))
 		}
-		x.log.WarnContext(ctx, "failure to process QC triggers recovery", logger.Error(err), monitoring.Event(monitoring.EvRootRecovery))
+		phase := "qc-apply"
+		if errors.Is(err, storage.ErrUTBBinding) || errors.Is(err, storage.ErrUTBRetention) {
+			phase = "utb-apply"
+			x.noteHandoffStall(handoffStallUTBApply)
+		}
+		x.log.WarnContext(ctx, "failure to process QC triggers recovery", "phase", phase, logger.Error(err), monitoring.Event(monitoring.EvRootRecovery))
 		if e := x.sendRecoveryRequests(ctx, qc); e != nil {
 			x.log.WarnContext(ctx, "sending recovery requests failed", logger.Error(e))
 		}
@@ -2089,6 +2097,10 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		}
 		handoffRecords, err = source(round, parentQC)
 		if err != nil {
+			if parent, perr := x.blockStore().Block(parentQC.GetRound()); perr == nil && parent != nil && storage.EndorsedHandoffExpired(parent.ShardState.Control, round) {
+				x.logExpiryAbortFault(ctx, "cannot construct mandatory handoff Abort", round, parent.ShardState.Control, err)
+				return
+			}
 			x.log.WarnContext(ctx, "cannot propose root handoff record", logger.Error(err))
 			return
 		}
@@ -2134,12 +2146,22 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		Qc:        parentQC,
 		Anchor:    parentAnchor,
 	}
+	mustAbort := !oldSuffix && storage.EndorsedHandoffExpired(parent.ShardState.Control, round)
+	if mustAbort && len(handoffRecords) == 0 {
+		x.logExpiryAbortFault(ctx, "cannot propose mandatory handoff Abort", round, parent.ShardState.Control, storage.ErrHandoffExpiryRequired)
+		return
+	}
 	if len(handoffRecords) != 0 {
 		// A handoff record is ordered only if this root's own executor admits the block (#1306): every root refuses a block whose record its
 		// rules refuse, so re-proposing it would time out every round. A refused record is left out and the block is an ordinary one.
 		payload.HandoffRecords = handoffRecords
 		payload.PosControls = slices.Clone(closures)
-		if x.refusedHandoff(handoffRecords, round) || !x.admitOwnHandoff(ctx, block) {
+		if mustAbort {
+			if err := x.admitOwnHandoff(ctx, block); err != nil {
+				x.logExpiryAbortFault(ctx, "mandatory handoff Abort refused by local trial", round, parent.ShardState.Control, err)
+				return
+			}
+		} else if x.refusedHandoff(handoffRecords, round) || x.admitOwnHandoff(ctx, block) != nil {
 			payload.HandoffRecords, payload.PosControls = nil, nil
 			handoffRecords = nil
 		}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -21,8 +22,10 @@ import (
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"
 	tbstore "github.com/unicitynetwork/bft-core/rootchain/consensus/trustbase"
 	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/rootchain/testutils"
+	"github.com/unicitynetwork/bft-core/vrrules"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -74,6 +77,126 @@ func TestProfile2LeaderEmitsEmptySuffixDespiteBufferedRequest(t *testing.T) {
 	proposal := testutils.MockAwaitMessage[*abdrc.ProposalMsg](t, net, network.ProtocolRootProposal)
 	require.True(t, proposal.Block.Payload.IsEmpty())
 	require.True(t, cm.irReqBuffer.IsChangeInBuffer(partitionID, shardID), "suffix must defer the request")
+}
+
+func TestLeaderExpiryTrialNeverSignsAnOrdinaryFallback(t *testing.T) {
+	f := newPlanFixture(t)
+	cm := f.cm
+	cm.leaderSelector = constLeader{leader: cm.id}
+	// Use the fixture's real configured shard, so a missing or invalid handoff would otherwise leave a valid ordinary proposal.
+	g := cm.blockStore().GetHighQc()
+	seed := &rctypes.BlockData{Version: 3, Round: 2, Epoch: 1, Timestamp: types.NewTimestamp(),
+		Qc: g, Payload: &rctypes.Payload{Version: 3}}
+	_, err := cm.blockStore().Add(seed, nil)
+	require.NoError(t, err)
+	b, err := cm.blockStore().Block(2)
+	require.NoError(t, err)
+	shard := b.ShardState.States[types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}]
+	require.NotNil(t, shard)
+	head := &abdrc.CommittedBlock{CommitQc: &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{}},
+		ShardInfo: []abdrc.ShardInfo{{Partition: 8, T2Timeout: shard.T2Timeout, RootHash: shard.RootHash,
+			PrevEpochStat: shard.PrevEpochStat, Stat: shard.Stat, PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees,
+			IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash}}}
+	pred, err := cm.handoffPredecessor()
+	require.NoError(t, err)
+	freeze := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", OrderedRound: 3,
+		ActivationRound: 40, PredecessorBodyID: pred, FrozenID: bytes.Repeat([]byte{2}, 32),
+		NextBodyID: bytes.Repeat([]byte{3}, 32), SuccessorTRHash: make([]byte, 32)}
+	expiry := freeze.OrderedRound + vrrules.FreezeCommitExpiryRounds + 1
+	control := &evmroot.ControlState{Network: 5, Epoch: 1, Phase: "endorsed", OrderedRound: freeze.OrderedRound,
+		PredecessorBodyID: pred, RecordBytes: freeze.Bytes(), PreviousDigest: bytes.Repeat([]byte{1}, 32),
+		FrozenParent: bytes.Repeat([]byte{5}, 32), CandidateDigest: bytes.Repeat([]byte{4}, 32),
+		CommitDeadlineRounds: vrrules.FreezeCommitExpiryRounds, CommitExpiryRound: expiry}
+	head.Block = &rctypes.BlockData{Version: 3, Round: expiry - 1, Epoch: 1, Timestamp: seed.Timestamp,
+		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: expiry - 2, Epoch: 1, Timestamp: seed.Timestamp}},
+		Payload: &rctypes.Payload{Version: 3}}
+	head.Control = control
+	state := b.ShardState
+	state.Control = control
+	tree, _, err := state.UnicityTree(crypto.SHA256)
+	require.NoError(t, err)
+	head.Qc = &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: expiry - 1, ParentRoundNumber: expiry - 2, Epoch: 1,
+		Timestamp: seed.Timestamp, CurrentRootHash: tree.RootHash()}, LedgerCommitInfo: &types.UnicitySeal{}}
+	head.CommitQc.LedgerCommitInfo.Hash = tree.RootHash()
+	head.CommitQc.VoteInfo = head.Qc.VoteInfo
+	head.CommitQc.LedgerCommitInfo.PreviousHash, err = head.CommitQc.VoteInfo.Hash(crypto.SHA256)
+	require.NoError(t, err)
+	store, err := storage.NewFromCheckpoint(crypto.SHA256, head, cm.blockStore().GetDB(), cm.orchestration, logger.New(t), storage.ProfileHandoff)
+	require.NoError(t, err)
+	require.NoError(t, store.ConfigureHandoffAuthority(f.old))
+	cm.storeRef.Store(store)
+	cm.pacemaker.Reset(context.Background(), expiry-1, nil, nil)
+	t.Cleanup(cm.pacemaker.Stop)
+	cm.witnesses = func(context.Context, [32]byte, []peer.ID, int) ([]byte, error) {
+		t.Fatal("expiry must precede any candidate fetch")
+		return nil, nil
+	}
+	refusal := errors.New("forced expiry trial refusal")
+	cm.handoffTrial = func(b *rctypes.BlockData) error {
+		require.Len(t, b.Payload.HandoffRecords, 2)
+		return refusal
+	}
+	cm.processNewRoundEvent(context.Background())
+	record, err := cm.safety.proposalRecord()
+	require.NoError(t, err)
+	require.False(t, record.Covers(1, expiry), "the leader did not reserve or sign")
+	parentQC := store.GetHighQc()
+	require.Equal(t, expiry-1, parentQC.GetRound())
+	ordinary := &rctypes.BlockData{Version: 3, Round: expiry, Epoch: 1, Timestamp: seed.Timestamp,
+		Qc: parentQC, Payload: &rctypes.Payload{Version: 3}}
+	_, err = store.Add(ordinary, nil)
+	require.ErrorIs(t, err, storage.ErrHandoffExpiryRequired, "the voter independently rejects the ordinary branch")
+	require.EqualValues(t, 1, refusedCount(t, cm, "abort", handoffRefusedLocal))
+
+	cm.handoffTrial = nil
+	cm.processNewRoundEvent(context.Background())
+	proposal := f.mockNet.WaitRootProposal(t)
+	require.Equal(t, expiry, proposal.Block.Round)
+	require.Len(t, proposal.Block.Payload.HandoffRecords, 2)
+	_, err = store.Block(expiry)
+	require.Error(t, err, "the successful trial did not write the block")
+	hash, err := store.Add(proposal.Block, nil)
+	require.NoError(t, err)
+	aborted, err := store.Block(expiry)
+	require.NoError(t, err)
+	require.Equal(t, hash, []byte(aborted.RootHash))
+	require.Equal(t, "expiry_abort", storage.HandoffTerminalOutcome(aborted.ShardState.Control))
+	target := abdrc.HandoffAbortTarget{Network: freeze.Network, OldEpoch: freeze.Epoch, PredecessorBodyID: pred,
+		Attempt: freeze.Attempt, NextBodyID: freeze.NextBodyID}
+	status, err := cm.HandoffAbortStatus(target)
+	require.NoError(t, err)
+	require.Equal(t, "pending", status.State, "execution alone is not a committed outcome")
+	require.Equal(t, expiry, status.CommitExpiryRound)
+
+	aQC, err := newQuorumCertificate(t, &rctypes.RoundInfo{RoundNumber: expiry, ParentRoundNumber: expiry - 1, Epoch: 1,
+		Timestamp: aborted.BlockData.Timestamp, CurrentRootHash: hash}, nil)
+	require.NoError(t, err)
+	child := &rctypes.BlockData{Version: 3, Round: expiry + 1, Epoch: 1, Timestamp: aborted.BlockData.Timestamp,
+		Qc: aQC, Payload: &rctypes.Payload{Version: 3}}
+	childHash, err := store.Add(child, nil)
+	require.NoError(t, err)
+	finalQC, err := newQuorumCertificate(t, &rctypes.RoundInfo{RoundNumber: child.Round, ParentRoundNumber: expiry, Epoch: 1,
+		Timestamp: child.Timestamp, CurrentRootHash: childHash}, hash)
+	require.NoError(t, err)
+	finalQC.LedgerCommitInfo.RootChainRoundNumber = expiry
+	finalQC.LedgerCommitInfo.Epoch, finalQC.LedgerCommitInfo.Timestamp = 1, aborted.BlockData.Timestamp
+	store.SetUTBBinding(storage.NewUTBBinding(func(uint64) (votesig.Config, error) { return votesig.Config{UTB: true}, nil },
+		UTBSuccessor{State: store}.Entry))
+	_, err = store.ProcessQc(aQC)
+	require.NoError(t, err)
+	// An Abort cannot carry the UTB endorsement of an outgoing H.
+	forged := *finalQC
+	forged.UTB = &rctypes.UTBCertificate{Unsigned: []byte("unexpected successor")}
+	_, err = store.ProcessQc(&forged)
+	require.ErrorIs(t, err, storage.ErrUTBBinding)
+	_, err = store.ProcessQc(finalQC)
+	require.NoError(t, err)
+	require.Equal(t, expiry, store.CommittedRound())
+	status, err = cm.HandoffAbortStatus(target)
+	require.NoError(t, err)
+	require.Equal(t, "committed", status.State)
+	require.Equal(t, "expiry_abort", status.Outcome)
+	require.EqualValues(t, 2, status.ProtectedBlocks)
 }
 
 // #1381 review (sol, P3): the leader's evidence fetch for an endorsed parent waits on the proposal's context. Cancelling the consensus worker

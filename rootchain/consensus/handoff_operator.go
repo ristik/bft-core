@@ -7,10 +7,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"github.com/libp2p/go-libp2p/core/peer"
 	"sort"
 	"strings"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/evmassign"
 	"github.com/unicitynetwork/bft-core/evmroot"
 	"github.com/unicitynetwork/bft-core/internal/quorumweight"
@@ -44,6 +44,9 @@ var (
 	ErrHandoffAbortTarget    = errors.New("root handoff abort: target does not match authenticated control state")
 	ErrHandoffAbortSignature = errors.New("root handoff abort: invalid old-validator signature")
 	ErrHandoffAbortCache     = errors.New("root handoff abort: approval cache full or conflicting")
+	ErrCommitBuild           = errors.New("root handoff: Commit construction failed")
+	errCommitFreeze          = errors.New("invalid authenticated Freeze record")
+	errCommitFrozenParent    = errors.New("unavailable frozen parent")
 )
 
 const maxPendingHandoffAborts = 4
@@ -149,7 +152,7 @@ func (x *ConsensusManager) abortTooLateAfterActivation(target abdrc.HandoffAbort
 	if !ok || v.Epoch != target.OldEpoch || v.Record.Kind != "commit" || !recordMatchesAbortTarget(v.Record, target) {
 		return abdrc.HandoffAbortStatus{}, none, false
 	}
-	status := abdrc.HandoffAbortStatus{Target: target, State: "too_late", RecordID: fmt.Sprintf("0x%x", v.Record.ID()), OrderedRound: v.OrderRound}
+	status := abdrc.HandoffAbortStatus{Target: target, State: "too_late", Outcome: "commit", RecordID: fmt.Sprintf("0x%x", v.Record.ID()), OrderedRound: v.OrderRound}
 	if state, err := x.blockStore().GetState(); err == nil && state != nil && state.CommittedHead != nil && state.CommittedHead.Block != nil {
 		if blockID, err := state.CommittedHead.Block.Hash(crypto.SHA256); err == nil {
 			status.CommittedRootID = fmt.Sprintf("0x%x", blockID)
@@ -184,6 +187,9 @@ func (x *ConsensusManager) handoffAbortStatusAtHead(target abdrc.HandoffAbortTar
 	status.CommittedRootRound = state.CommittedHead.Block.GetRound()
 	status.RecordID = fmt.Sprintf("0x%x", record.ID())
 	status.OrderedRound = control.OrderedRound
+	status.CommitExpiryRound = control.CommitExpiryRound
+	status.ProtectedBlocks = control.ProtectedBlocks
+	status.Outcome = storage.HandoffTerminalOutcome(control)
 	switch control.Phase {
 	case "prepared", "endorsed":
 		trust := x.trustBase.Load()
@@ -1251,9 +1257,16 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 		return nil, nil
 	}
 	control := parent.ShardState.Control
+	if storage.EndorsedHandoffExpired(control, round) {
+		record, companion, err := storage.HandoffExpiryAbort(control, round)
+		if err != nil {
+			return nil, err
+		}
+		return [][]byte{record, companion}, nil
+	}
 	x.retireIntent(control)
 	x.pruneHandoffRefusals(control)
-	if control.Phase == "committed" {
+	if control.Phase == "committed" || control.ProtectedBlocks != 0 {
 		return nil, nil
 	}
 	// An explicit old-set quorum abort has priority over every volatile plan
@@ -1275,11 +1288,24 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 	// authenticated state alone), executes only on a root holding the candidate the Freeze bound: the leader's own trial included. A leader
 	// that recovered past the Freeze fetches it (and the successor body) first, in every round it leads until it holds them (#1381 review).
 	if control.Phase == "endorsed" {
-		if err := x.ensureHandoffEvidence(ctx, x.blockStore(), control, func() []peer.ID { return x.evidencePeersOf(parent.BlockData) }); err != nil {
-			x.log.Info("handoff: evidence of the endorsed Freeze incomplete", "round", round, "attempt", control.Attempt, "error", err)
-		}
+		evidenceErr := x.ensureHandoffEvidence(ctx, x.blockStore(), control, func() []peer.ID { return x.evidencePeersOf(parent.BlockData) })
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if control.CommitDeadlineRounds != 0 {
+			var records [][]byte
+			err := evidenceErr
+			if err == nil {
+				records, err = x.buildAuthenticatedCommit(round, parent, control)
+			}
+			if err != nil {
+				x.logCommitBuild(ctx, round, control, err)
+				return nil, nil // an ordinary block remains valid before expiry
+			}
+			return records, nil
+		}
+		if evidenceErr != nil {
+			x.log.InfoContext(ctx, "handoff: evidence of the endorsed Freeze incomplete", "round", round, "attempt", control.Attempt, "error", evidenceErr)
 		}
 	}
 	// a validator-registry chain orders its records for the complete verified view certificate this root holds (VT-05b)
@@ -1609,17 +1635,25 @@ func (x *ConsensusManager) EVMAssignmentContext() (EVMAssignmentContext, error) 
 // the bound digest, handoffRecordsForRound) and orders H once it holds it; it orders nothing while the candidate is unavailable, and asks again
 // in its next round. A root-only H commits the frozen shard's unchanged technical record (bft-core#1381).
 func (x *ConsensusManager) authenticatedCommit(round uint64, parent *storage.ExecutedBlock, control *evmroot.ControlState) ([][]byte, error) {
+	records, err := x.buildAuthenticatedCommit(round, parent, control)
+	if errors.Is(err, errCommitFreeze) || errors.Is(err, errCommitFrozenParent) || err == storage.ErrAssignmentEvidence {
+		return nil, nil // preserve the legacy builder's deferrals
+	}
+	return records, err
+}
+
+func (x *ConsensusManager) buildAuthenticatedCommit(round uint64, parent *storage.ExecutedBlock, control *evmroot.ControlState) ([][]byte, error) {
 	record, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
 	if err != nil || record.Kind != "freeze" {
-		return nil, nil
+		return nil, errors.Join(errCommitFreeze, err)
 	}
 	if reason := x.frozenParentLoss(parent, control.FrozenParent, control.FrozenParent); reason != "" {
-		return nil, nil
+		return nil, fmt.Errorf("%w: %s", errCommitFrozenParent, reason)
 	}
 	store := x.blockStore() // its evidence was fetched before (handoffRecordsForRound)
 	activation, ok := storage.CommitActivationRound(record.ActivationRound, round)
 	if !ok {
-		return nil, ErrHandoffApproval
+		return nil, fmt.Errorf("%w: activation round overflows at round %d", ErrHandoffApproval, round)
 	}
 	key, err := store.CertifiedEVMShardAt(parent.GetRound(), control.FrozenParent)
 	if err != nil {
@@ -1632,7 +1666,7 @@ func (x *ConsensusManager) authenticatedCommit(round uint64, parent *storage.Exe
 			return nil, err
 		}
 		if len(preimage) == 0 {
-			return nil, nil // not ordered as root-only: the candidate is still missing
+			return nil, storage.ErrAssignmentEvidence
 		}
 		record.SuccessorTRHash, err = storage.AssignmentSuccessorTRHash(shard, preimage, activation, x.params.HashAlgorithm)
 		if err != nil {
