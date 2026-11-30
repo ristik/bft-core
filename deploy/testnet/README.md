@@ -445,6 +445,75 @@ between samples. Notify the incident owner if certified heads stop for 2 minutes
 any pod repeatedly restarts, disk >80%, or faucet balance falls below its reserve.
 Pause claims on uncertain nonce outcomes; follow the faucet runbook for refill.
 
+### Generation liveness watch
+
+On the Docker host, use an unprivileged account with read access to the
+generation files and access to the local Docker socket. Run from the package
+checkout and provision the evidence parent before starting the watcher.
+
+```sh
+GEN=/srv/testnet/tn-20261007
+install -d -m 0700 "$HOME/evidence/liveness"
+tmux new-session -d -s liveness-tn-20261007 python3 -B -u \
+  "$PWD/deploy/testnet/liveness_watch.py" "$GEN" --evidence-dir "$HOME/evidence/liveness"
+python3 -B "$PWD/deploy/testnet/liveness_watch.py" "$GEN" --evidence-dir "$HOME/evidence/liveness" --status
+```
+
+When generation-file permissions require elevation, use a trusted root-owned
+checkout and a dedicated evidence parent under root-owned directories.
+
+```sh
+sudo -n install -d -o root -g root -m 0700 /var/lib/testnet-liveness
+tmux new-session -d -s liveness-tn-20261007 sudo -n python3 -B -u \
+  /opt/bft-core/deploy/testnet/liveness_watch.py "$GEN" --evidence-dir /var/lib/testnet-liveness
+sudo -n python3 -B /opt/bft-core/deploy/testnet/liveness_watch.py "$GEN" \
+  --evidence-dir /var/lib/testnet-liveness --status
+```
+
+The watcher executes GET requests to literal loopback addresses inside each
+validator's existing metrics container. It records the per-validator EVM
+finalized height (or head where finality telemetry is unavailable), comparable
+height spread, the journal's prune frontier and capacity, root rounds and
+commits, and the newest committed UC coordinate for each shard. The generation's
+public `network/full-shard-conf.json` and `network/aggregator-conf.json` define
+the expected shards from the first sample. Each root's `roundInfo` check degrades
+on a failed or incomplete reply. Valid peer readings still contribute UC
+coordinates. The journal frontier is expected to advance while certified work
+awaits coverage. A shard's first age estimate comes from the certification timestamp
+when it matches the committed coordinate. Other shards use time observed at
+the same `(epoch, round)` as a lower bound on UC age. The initial observation
+starts that timer when there is no timestamp or saved history.
+
+The root quorum check counts members in the latest observed epoch against
+`floor(2 * committee_size / 3) + 1`. It measures reachable and progressing
+members in the monitored Compose project and assumes unit voting weights. A
+latched execution stop is read from shard health or its recovery-stop counter.
+The health endpoint can identify an untrusted journal such as #1395. A root
+frontier-fault counter also reports a latched refusal when the binary exports it.
+
+Defaults are 45-second samples, a five-minute stall and UC age window, a
+five-block height gap and a 75% journal warning. Change them with `--interval`,
+`--stall-seconds`, `--max-height-gap` and `--capacity-percent`. A stalled check
+makes the overall status `stalled`. Missing readings, height spread and capacity
+warnings are `degraded` when no check is stalled.
+
+Under `<evidence-dir>/<generation>/`, `samples.jsonl` is append-only and
+`status.json` is atomically replaced. The watcher creates the generation's
+output directory inside the existing evidence parent. The unprivileged default
+is `~/evidence/liveness`. Evidence paths must be free of symlinks, and each
+output file must have a single link. Timestamps are Unix seconds in UTC. Each
+check retains its last good coordinate and the first time its current failure
+was detected. Failed configuration reads produce degraded samples and the
+watcher retries on the next interval.
+
+`--once` reads the previous status so repeated one-shot checks retain their
+timers. Use `--status` over SSH while the tmux watcher is running. It reads
+without taking the writer lock and refuses a missing, invalid or stale result.
+Set `--max-age-seconds` to change the default freshness limit of 120 seconds.
+Both modes accept the generation directory or its `manifest.json` and exit
+0 for `ok`, 1 for `degraded`, 2 for `stalled` and 3 for an unavailable status
+or a watcher or input error. Alert delivery requires separate owner approval.
+
 Docker collects every container's stdout/stderr with rotation. Export incidents:
 `docker compose logs --no-color --timestamps --since 1h > /secure/path/incident.log`.
 For each incident record generation, manifest, UTC start/end, affected services,

@@ -171,8 +171,7 @@ def authenticated_bridge(gen, manifest, target=ETH):
 
     The genesis table is read offline from the generation's execution genesis (network/genesis.json, the file every ureth starts from:
     `vr-genesis verify` held its table to the PDR, and the generator derived manifest.genesis_hash from it), and that genesis is bound to
-    the running chain by its block-0 hash. In VR-PoS the deployment endpoint is the validator wallet relay, which serves eth_getBlockByNumber
-    but refuses eth_getStorageAt outside the B1 tip word."""
+    the running chain by its block-0 hash. In VR-PoS the deployment reads block 0 directly from ureth's loopback RPC inside the validator pod."""
     section = manifest.get('bridge_receipts')
     params = json.loads((gen / 'network/full-shard-conf.json').read_text()).get('partitionParams', {})
     keys = (bridge_receipts.PARAM_RELEASE, bridge_receipts.PARAM_NOT_BEFORE, bridge_receipts.PARAM_DIGEST)
