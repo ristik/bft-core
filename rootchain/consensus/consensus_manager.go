@@ -2108,6 +2108,11 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 			x.log.InfoContext(ctx, "proposal construction stopped", logger.Error(err))
 			return
 		}
+		if h6HooksEnabled {
+			if hold, _ := h6CommitGate(handoffRecords); hold {
+				handoffRecords = nil
+			}
+		}
 	}
 	var parentAnchor *drctypes.EpochAnchor
 	if x.epochAnchor != nil && parentQC == nil {
