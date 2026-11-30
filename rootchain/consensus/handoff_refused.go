@@ -233,6 +233,9 @@ func (x *ConsensusManager) admitOwnHandoff(ctx context.Context, block *drctypes.
 		trial = func(b *drctypes.BlockData) error { return x.blockStore().TrialExecute(b, x.irReqVerifier) }
 	}
 	err := trial(block)
+	if h6HooksEnabled && err == nil {
+		_, err = h6CommitGate(block.Payload.HandoffRecords)
+	}
 	if err == nil {
 		return nil
 	}
