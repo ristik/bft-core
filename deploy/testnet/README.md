@@ -613,8 +613,9 @@ announce asset loss before restoring ingress. No compatibility or migration.
 
 ## Reward pool (PoS profile)
 
-The roots' `pos-deployment.json` carries the funded reward pool (`rewardPool`, `rewardPoolCodeHash`), and generation checks the pool's code hash and its exact
-funding against the genesis state. The pool's commands are the relayer's `ubft pos-relayer tx reward` (each takes `--eth-rpc`, `--pos-deployment` and `--sender-key`,
+The PoS deployment record carries the funded reward pool (`rewardPool`, `rewardPoolCodeHash`), and generation checks the pool's code hash and its exact
+funding against the genesis state. The generation's `manifest.json` publishes the address as `pos.rewardPool` for clients such as the PoS visualizer.
+The pool's commands are the relayer's `ubft pos-relayer tx reward` (each takes `--eth-rpc`, `--pos-deployment` and `--sender-key`,
 the account that pays for the transaction):
 
 - `settle`: anyone. It reads the pool's next authenticated root records and closes the next intervals until the pool accepts no more (`--max-steps` bounds a run).

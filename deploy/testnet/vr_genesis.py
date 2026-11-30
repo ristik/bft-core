@@ -312,6 +312,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, fund
     deployment = json.loads((network / 'deployment.json').read_text())
     return identity, flags, {'profile': 'vr-pos16', 'registry': VR, 'committee_limits': [4, 5, 16], 'contracts': git_commit(contracts),
         'genesis_assignment': assignment[1], 'custody': deployment['custody'], 'election': deployment['election'],
+        'rewardPool': deployment['rewardPool'],
         'owner_keys': 'vr-owner-keys', 'cadence_rounds': a.pos_cadence_rounds, 'cadence_seconds': a.pos_cadence_seconds,
         'measurement_sha256': hashlib.sha256(fresh.read_bytes()).hexdigest(), 'measurement_provenance': provenance}
 
