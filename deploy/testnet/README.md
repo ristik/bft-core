@@ -356,6 +356,11 @@ the site's RPC URL as `--public-rpc-url`. The existing
 This profile mounts it directly. Use a different path with a fixture secret for
 the private rehearsal.
 
+VR proof of stake latches the bridge receipt limit at genesis by default.
+The emitter table pins the native NB2 vault and recovery to the dedicated
+deployer's CREATE addresses. Use `--no-bridge-receipt-rule` to generate a VR
+test network without that rule.
+
 The authority starts pending while genesis is finalized. The ceremony checks
 the allocated VR and P85 graph against the two-pass assignment, installs the
 activation fence, and pins each incumbent's election and identity. These
