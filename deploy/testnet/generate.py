@@ -453,7 +453,7 @@ def main():
     p.add_argument('--root-cpus',type=float,default=ROOT_CPUS,help=f'each root node\'s CPU quota (default {ROOT_CPUS}; 0.25..8)')
     p.add_argument('--bridge-receipt-rule',action=argparse.BooleanOptionalAction,default=None,help='the bridge-receipt limit (bft-core#1355, '
                    f'{bridge_receipts.MAX_RECEIPT_BYTES} B), latched at genesis with the NB2 emitters of a dedicated deployer pinned: needs --vr-pos and a '
-                   'package ureth pin with the rule (bridge_receipts.RULE_URETH_RELEASES); opt-in')
+                   'package ureth pin with the rule (bridge_receipts.RULE_URETH_RELEASES); on by default for --vr-pos')
     p.add_argument('--bridge-erc20-plan',type=Path,help='with the bridge-receipt rule: a JSON ERC20 plan (factoryNonce of the bridge deployer, tokens, '
                    'vaultInitcodeHash, recoveryInitcodeHash) whose factory and CREATE2 children join the emitter table')
     p.add_argument('--edge-subnet',default=DEFAULT_SUBNETS['edge'],help=f'the edge network (default {DEFAULT_SUBNETS["edge"]}); its first address is the RPC gateway\'s and the lock-proof endpoint\'s trusted proxy')
@@ -468,8 +468,7 @@ def main():
     if a.public_p2p_ip and (not a.vr_pos or not a.public_p2p_ip.is_global or a.public_p2p_ip.is_multicast):
         p.error('--public-p2p-ip requires --vr-pos and a globally routable unicast IPv4 address on the host')
     if a.pos and a.pos_contracts is None: p.error('--pos needs --pos-contracts')
-    # opt-in until the packaged native deployment has run on it (bft-core#1355): the package's ureth pin must carry the rule
-    if a.bridge_receipt_rule is None: a.bridge_receipt_rule = False
+    if a.bridge_receipt_rule is None: a.bridge_receipt_rule = a.vr_pos
     if a.bridge_receipt_rule and not a.vr_pos: p.error('--bridge-receipt-rule needs --vr-pos: the rule is latched in VR')
     if a.bridge_receipt_rule and PINS['ureth'] not in bridge_receipts.RULE_URETH_RELEASES:
         p.error(f'--bridge-receipt-rule needs a package ureth pin with the rule (one of {sorted(bridge_receipts.RULE_URETH_RELEASES)}), not {PINS["ureth"]}')

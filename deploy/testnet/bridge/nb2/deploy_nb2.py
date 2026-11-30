@@ -40,8 +40,8 @@ NBP = '/opt/bridge/native-bridge-plugins'
 REPO = HERE.parents[3]
 # The package ships the imported-tip certificate relation. The T7 membership
 # and execution descriptor sources still match this ureth pin.
-RELEASE_URETH = 'd91c3137e86987e8959b73e8bd379a8cb24742c4'
-RELEASE_URETH_LOCK = 'dff97e53c9be53152057b01426f721a05dc2d712065051f1cf116ff753279436'
+RELEASE_URETH = '8cdc106ea4beb8c5f60950dcfe9dcdbe51a360ce'
+RELEASE_URETH_LOCK = '2af3ca2bb0f80e3187e81de50f96dab0f8e445d2426d51a1b9837e79b2d16d1e'
 REGISTRY = '0xff00000000000000000000000000000000000002'
 NETWORK_ID, EVM_PARTITION, EVM_SHARD, AGG_PARTITION = 3, 8, '0x80', 7
 QMAX_DEFAULT = 10 ** 27
@@ -107,7 +107,7 @@ def same(name, actual, expected):
 
 
 def artifact(gen, name, hashes):
-    data = json.loads(tools(gen, 'cat', f'{CONTRACTS}/out/{name}.sol/{name}.json', capture=True))
+    data = json.loads(tools(gen, 'cat', f'{CONTRACTS}/out-nb2/{name}.sol/{name}.json', capture=True))
     codes = [('0x' + data[field]['object'].removeprefix('0x')).lower() for field in ('bytecode', 'deployedBytecode')]
     for kind, code, expected in zip(('creation', 'runtime template'), codes, hashes, strict=True):
         same(f'{name} {kind} hash', keccak(gen, bytes.fromhex(code[2:])), expected)
@@ -276,7 +276,7 @@ def descriptors(gen, manifest, bridge, work):
             data = (HERE / f'{name}-tip.json').read_bytes()
         elif name == 'build-index':
             # The exact semantic-profile bytes identify the wallet's wire profile.
-            # Bind the current source digests separately in the release's build index.
+            # Bind the pinned source digests separately in the release's build index.
             profile_sources = json.loads((HERE / 'semantic-profile-sources-tip.json').read_bytes())
             data = (json.dumps({'sources': native['sources'], 'binarySha256': native['binary_sha256'],
                                 'nodeImages': native['images'], 'bridgeImage': bridge,

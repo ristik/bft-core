@@ -2944,7 +2944,7 @@ class NB2DriverKeys(unittest.TestCase):
                 ('execution', historical / 'execution.json', {'rules': ureth}),
                 ('primitive-vectors', historical / 'primitive-vectors.json', {'artifacts': bft}),
                 ('registry-layout', historical / 'registry-layout.json', {'sources': bft, 'native': ureth}),
-                ('semantic-profile', release / 'semantic-profile-tip.json', {'specification': bft}),
+                ('semantic-profile', release / 'semantic-profile-tip.json', {}),
             ):
                 with self.subTest(descriptor=name):
                     expected = json.loads(template.read_bytes())
@@ -2958,6 +2958,14 @@ class NB2DriverKeys(unittest.TestCase):
                     data = (work / 'public/descriptors' / f'{name}.json').read_bytes()
                     self.assertEqual(json.loads(data), expected)
                     self.assertEqual(hashes[name], '0x' + hashlib.sha256(data).hexdigest())
+            profile = json.loads((release / 'semantic-profile-tip.json').read_bytes())
+            index = (work / 'public/descriptors/build-index.json').read_bytes()
+            sources = {}
+            for path in profile['specification']:
+                blob = subprocess.check_output(['git', '-C', str(bft[0]), 'show', f'{bft[1]}:{path}'])
+                sources[path] = hashlib.sha256(blob).hexdigest()
+            self.assertEqual(json.loads(index)['semanticProfileSources'], sources)
+            self.assertEqual(hashes['build-index'], '0x' + hashlib.sha256(index).hexdigest())
 
     def test_graph_readback_uses_the_recorded_finalized_hash(self):
         m = self.deploy_module()
