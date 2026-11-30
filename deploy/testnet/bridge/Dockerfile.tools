@@ -11,13 +11,15 @@ RUN cd /src && go build -trimpath -o /dnb-tool ./scripts/dnb-tool
 FROM ${NODE_IMAGE} AS build
 ARG FOUNDRY_URL
 ARG FOUNDRY_SHA256
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git jq && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL "$FOUNDRY_URL" -o /tmp/foundry.tar.gz && echo "$FOUNDRY_SHA256  /tmp/foundry.tar.gz" | sha256sum -c - \
     && mkdir /foundry && tar -xzf /tmp/foundry.tar.gz -C /foundry && /foundry/forge --version
 ENV HOME=/home/bridge
 COPY contracts /opt/bridge/contracts
-# solc is fetched by forge's svm into $HOME/.svm here, once; the runtime image never compiles what this build already compiled
-RUN cd /opt/bridge/contracts && /foundry/forge build -q
+# Build the checked NB2 release artifacts in out-nb2 with the isolated Foundry profile.
+RUN cd /opt/bridge/contracts \
+    && PATH="/foundry:$PATH" bash script/nb2/build-artifacts.sh > /tmp/nb2-keccaks.json \
+    && diff -u artifacts/nb2-v1.1-keccaks.json /tmp/nb2-keccaks.json
 COPY native-bridge-plugins /opt/bridge/native-bridge-plugins
 RUN cd /opt/bridge/native-bridge-plugins && npm ci --no-audit --no-fund && npm run build && npx --no-install tsx --version
 
@@ -27,7 +29,7 @@ COPY --from=build /foundry/forge /foundry/cast /usr/local/bin/
 COPY --from=go /dnb-tool /usr/local/bin/
 COPY --from=build --chown=10001:10001 /home/bridge /home/bridge
 COPY --from=build /opt/bridge /opt/bridge
-# the image is run read-only: forge works on a copy of /opt/bridge/contracts (with its build output and cache, so nothing recompiles) in a writable volume
+# The deployer reads checked creation bytes from the image's out-nb2 directory.
 ENV HOME=/home/bridge DNB_TOOL=/usr/local/bin/dnb-tool
 WORKDIR /opt/bridge/native-bridge-plugins
 USER 10001:10001

@@ -63,6 +63,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
                 'prom/prometheus:v3.2.1@sha256:6927e0919a144aa7616fd0137d4816816d42f6b816de3af269ab065250859a62',
                 'check','config','/etc/prometheus/prometheus.json'],check=True)
         manifest=json.loads((generation/'manifest.json').read_text())
+        assert not manifest.get('bridge_receipts'), 'the bridge-receipt rule requires VR-PoS'
         assert manifest['evm_block']=={'interval_ms':0, 't2_ms':5000}
         network=json.loads((generation/'network/network.json').read_text())
         assert manifest['genesis_hash']==network['genesis_hash']
@@ -125,6 +126,10 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         release = base/'vr-public'
         release.mkdir()
         document = json.loads((generation/'manifest.json').read_text())
+        import bridge_receipts
+        bridge = document['bridge_receipts']
+        assert bridge['ruleId'] == bridge_receipts.rule_id(), 'VR-PoS enables the bridge-receipt rule by default'
+        assert bridge['pins']['release'] == bridge_receipts.release_digest(document['artifacts']['sources']['ureth'])
         assert document['evm_block']=={'interval_ms':10000, 't2_ms':20000}
         vr_release.stage_network_files(generation/'network', release, document)
         # #1297: plus the retired root key list, which every generation made now pins (an empty one for --first-generation)

@@ -33,7 +33,7 @@ PARAM_RELEASE, PARAM_NOT_BEFORE, PARAM_DIGEST = 'bridge_receipt_release', 'bridg
 # The reviewed ureth releases that carry the rule, with the SHA-256 of their Cargo.lock (the NB2 execution descriptor binds it). A package whose
 # ureth pin is not listed cannot generate a rule-bearing generation, and deploy_nb2.py refuses one.
 RULE_URETH_RELEASES = {
-    'cc8f411e996fb776d5c5365b2fd163736d2f3e35': '82f4137eed48df53665c42d314b06cb45a1d7a50861853b9e2b0f59e71b3f243',
+    '8cdc106ea4beb8c5f60950dcfe9dcdbe51a360ce': '2af3ca2bb0f80e3187e81de50f96dab0f8e445d2426d51a1b9837e79b2d16d1e',
 }
 
 VR = '0xff00000000000000000000000000000000000003'
