@@ -73,6 +73,20 @@ func handoffExpiryVectors(t *testing.T) map[string]any {
 		"abort_record_id":  hex.EncodeToString(mustRecord(t, abort).ID()),
 		"abort_companion":  hex.EncodeToString(companion),
 		"controls":         controls,
+		// the root-only bounds of the rule (bft-core#1398); the shared validator-registry vectors keep VR's figures unchanged
+		"root_bounds": map[string]any{
+			"max_genesis_activations":     vrschema.MaxGenesisActivations,
+			"max_governance_activations":  vrschema.MaxActivations,
+			"root_schedule_capacity":      vrschema.MaxActivations + vrschema.MaxGenesisActivations,
+			"support_table_members":       vrschema.SupportMembers,
+			"support_table_rules":         vrschema.SupportRules,
+			"readiness_commitments":       vrschema.SupportRules,
+			"rule_support_per_control":    vrschema.MaxRuleSupportCommitments,
+			"freeze_evidence_refs":        vrschema.MaxSupportRefs,
+			"freeze_evidence_fresh":       vrschema.MaxSupportFresh,
+			"prepare_activation_floor":    PrepareActivationFloorRounds,
+			"prepare_freeze_lapse_rounds": PrepareFreezeLapseRounds,
+		},
 	}
 }
 

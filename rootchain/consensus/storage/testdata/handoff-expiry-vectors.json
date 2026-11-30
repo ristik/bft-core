@@ -31,6 +31,19 @@
   "freeze_round": 12,
   "prepare_record": "89781e554e49434954595f4f5244455245445f48414e444f46465f5245434f5244010501582000000000000000000000000000000000000000000000000000000000000000000067707265706172650b845820000000000000000000000000000000000000000000000000000000000000000058200202020202020202020202020202020202020202020202020202020202020202183358200000000000000000000000000000000000000000000000000000000000000000",
   "protected_blocks": 2,
+  "root_bounds": {
+    "freeze_evidence_fresh": 1024,
+    "freeze_evidence_refs": 1024,
+    "max_genesis_activations": 1,
+    "max_governance_activations": 64,
+    "prepare_activation_floor": 32,
+    "prepare_freeze_lapse_rounds": 24,
+    "readiness_commitments": 65,
+    "root_schedule_capacity": 65,
+    "rule_support_per_control": 64,
+    "support_table_members": 16,
+    "support_table_rules": 65
+  },
   "rule_id": "726ffb72b6465f5aa6c6dbeb5af063558a7ad4fc796241b1ad7175ed66442d49",
   "rule_name": "freeze-commit-expiry-v1-n24",
   "version": 1

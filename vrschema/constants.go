@@ -217,8 +217,10 @@ func ConstantsTable() []Constant {
 		{"COMPOSER_TRIALS", d(ComposerTrials), "rule", "PoA"},
 		{"MAX_HOLDERS", d(MaxHolders), "rule", "VR"},
 		{"MAX_ACTIVATIONS", d(MaxActivations), "rule", "VR"},
-		{"MAX_GENESIS_ACTIVATIONS", d(MaxGenesisActivations), "rule", "roots"},
-		{"SUPPORT_TABLE", d(SupportMembers) + " x " + d(SupportRules), "rule", "roots"},
+		// the shared (VR) figure: 16 members x 64 governance rules. A root that opted into the root-only genesis schedule entry holds
+		// SupportRules = 65 rules; that root-only bound is pinned in rootchain/consensus/storage/testdata/handoff-expiry-vectors.json
+		// (bft-core#1398), not in this vector, which is byte-for-byte shared with the contracts.
+		{"SUPPORT_TABLE", "16 x 64", "rule", "roots"},
 		{"RECORD_WIDTHS", "32/128/288/192/96/224/128/128/96", "schema", "all"},
 		{"RECORDS_PER_ROOT_BLOCK", d(RecordsPerRootBlock), "existing", "roots"},
 		{"MAX_RET", "elect 160, ready 5408, pending/notMine 96, adoption 96, void 0", "rule", "VR"},
