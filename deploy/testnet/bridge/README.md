@@ -67,7 +67,7 @@ separate recipient, one by ordinary redemption and one by recovery. It checks tw
 remaining custody liability. For the PoS handoff workflow, use `--phase mint`
 before handoff and `--phase return` after handoff against the same wallet.
 Keep the wallet's private journal under the disposable generation.
-[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/145cef7886727242609699832038b9b4c8ec11f9/docs/nb2-wallet-guide.md)
+[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/b63e6e1366a293cf3737d76423e91bd5382cb062/docs/nb2-wallet-guide.md)
 
 ## Shared files
 

@@ -115,7 +115,7 @@ def dev_signers(generation):
 # lacks it answers UpgradeRequired on every EVM block once the rule is in force in the registry's activations[] (astra review of
 # bft-core#1398). On a genesis-opted chain the rule stays root-only (the root fold refuses to schedule a latched rule again), so this is a
 # conservative packaging gate for the release that runs the rule: the genesis opt-in is refused unless the package pins one of these. Add the commit when the package pin (pins.json "ureth", bft-core#1354) moves to a release that carries the rule.
-URETH_FREEZE_COMMIT_EXPIRY = frozenset()
+URETH_FREEZE_COMMIT_EXPIRY = frozenset({'8cdc106ea4beb8c5f60950dcfe9dcdbe51a360ce'})
 
 
 def check_freeze_commit_ureth(ureth_pin):
