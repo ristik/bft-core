@@ -66,6 +66,10 @@ def source_map(values, checkout, revision=None):
         require(sha(content), expected, name)
 
 
+def wire_profile_source(pins):
+    return pins.get('wireProfileSource') or pins.get('bftRelease')
+
+
 def inspect_graph(run, repo, ureth, artifacts, plugin, ureth_bin):
     g, pins = (read(run / name) for name in ('deployment.json', 'pins.json'))
     descriptor_dir = run / 'descriptors'
@@ -92,7 +96,7 @@ def inspect_graph(run, repo, ureth, artifacts, plugin, ureth_bin):
     source_map(registry['sources'], repo)
     source_map(registry['native'], ureth, pins['ureth'])
     source_map(read(descriptor_dir / 'primitive-vectors.json')['artifacts'], repo)
-    source_map(read(descriptor_dir / 'semantic-profile.json')['specification'], repo, pins.get('bftRelease'))
+    source_map(read(descriptor_dir / 'semantic-profile.json')['specification'], repo, wire_profile_source(pins))
     require('0x' + desc['semantic-profile'], g['profile'], 'semantic profile')
     gamma = (run / 'gamma.bin').read_bytes()
     require('0x' + sha(gamma), g['domain'], 'Gamma domain')

@@ -26,8 +26,14 @@ class DescriptorPinsTest(unittest.TestCase):
         self.historical_wallet = self.commit(self.source)
         (self.source / 'wallet/send.ts').write_text('send with campaign policy')
         self.wallet_pin = self.commit(self.source)
+        self.git(self.root, 'init', '-q')
+        (self.root / 'spec.md').write_text('wire profile base')
+        wire_profile_source = self.commit(self.root, 'spec.md')
+        wire_spec_sha = verify.digest(self.root / 'spec.md')
+        (self.root / 'spec.md').write_text('amended specification')
         self.pins = self.root / 'run-pins.json'
-        verify.write(self.pins, {'plugin': self.wallet_pin, 'ureth': self.ureth_pin})
+        verify.write(self.pins, {'plugin': self.wallet_pin, 'ureth': self.ureth_pin,
+                                 'wireProfileSource': wire_profile_source})
         historical = self.root / 'scripts/nb2-t7/qualification-pins.json'
         historical.parent.mkdir(parents=True)
         verify.write(historical, {'plugin': self.historical_wallet, 'ureth': 'historical'})
@@ -48,15 +54,17 @@ class DescriptorPinsTest(unittest.TestCase):
         package.mkdir(parents=True)
         for name in ('cert-batch-v2', 'rsmt-member-v1', 'execution'):
             verify.write(package / f'{name}-tip.json', {'sources': {'rule.rs': ''}, 'ureth': 'template'})
-        for name in ('registry-layout', 'primitive-vectors', 'semantic-profile', 'semantic-profile-sources'):
+        for name in ('registry-layout', 'primitive-vectors', 'semantic-profile-sources'):
             verify.write(package / f'{name}-tip.json', {})
+        self.profile_file = package / 'semantic-profile-tip.json'
+        verify.write(self.profile_file, {'specification': {'spec.md': wire_spec_sha}})
         self.output = self.root / 'descriptors'
 
     def git(self, checkout, *args):
         return subprocess.check_output(['git', '-C', str(checkout), *args], text=True).strip()
 
-    def commit(self, checkout):
-        self.git(checkout, 'add', '.')
+    def commit(self, checkout, path='.'):
+        self.git(checkout, 'add', path)
         self.git(checkout, '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
                  'commit', '-qm', 'Fixture')
         return self.git(checkout, 'rev-parse', 'HEAD')
@@ -76,6 +84,22 @@ class DescriptorPinsTest(unittest.TestCase):
         self.assertEqual(build['ureth'], self.ureth_pin)
         self.assertEqual(execution['ureth'], self.ureth_pin)
         self.assertEqual(execution['sources']['rule.rs'], verify.digest(self.ureth / 'rule.rs'))
+        self.assertEqual((self.output / 'semantic-profile.json').read_bytes(), self.profile_file.read_bytes())
+
+    def test_refuses_wrong_wire_profile_source(self):
+        pins = verify.read(self.pins)
+        del pins['wireProfileSource']
+        verify.write(self.pins, pins)
+        with self.assertRaisesRegex(SystemExit, 'spec.md'):
+            self.generate()
+        self.assertFalse(self.output.exists())
+
+    def test_accepts_historical_wire_profile_source_field(self):
+        pins = verify.read(self.pins)
+        pins['bftRelease'] = pins.pop('wireProfileSource')
+        verify.write(self.pins, pins)
+        self.generate()
+        self.assertEqual((self.output / 'semantic-profile.json').read_bytes(), self.profile_file.read_bytes())
 
     def test_rejects_mismatched_execution_binary(self):
         self.set_binary_revision('historical')

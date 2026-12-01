@@ -43,6 +43,8 @@ def generate(repo, ureth, plugin, binary, output, wallet_index, pins, plugin_sou
     verify.require(verify.digest(wallet_index), verify.sha(index), 'compiled SDK index')
     fixtures = repo / 'testvectors/nb2-continuation-v1.1-supplement/descriptors'
     package = repo / 'deploy/testnet/bridge/nb2'
+    profile_file = package / 'semantic-profile-tip.json'
+    verify.source_map(verify.read(profile_file)['specification'], repo, verify.wire_profile_source(pins))
     output.mkdir()
     for name in ('cert-batch-v2', 'rsmt-member-v1', 'registry-layout', 'execution', 'primitive-vectors'):
         template = package / f'{name}-tip.json'
@@ -59,8 +61,7 @@ def generate(repo, ureth, plugin, binary, output, wallet_index, pins, plugin_sou
         verify.write(output / f'{name}.json', record)
     # The wallet pins these exact profile bytes. Bind the amended text through
     # the release's build descriptor while preserving that profile identity.
-    profile = (package / 'semantic-profile-tip.json').read_bytes()
-    (output / 'semantic-profile.json').write_bytes(profile)
+    (output / 'semantic-profile.json').write_bytes(profile_file.read_bytes())
     specification = {path: digest for path, digest in verify.read(package / 'semantic-profile-sources-tip.json').items()
                      if path.startswith('docs/design/nb2-continuation-v1.1')}
     verify.source_map(specification, repo)
