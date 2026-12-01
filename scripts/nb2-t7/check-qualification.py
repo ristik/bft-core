@@ -206,6 +206,7 @@ def main():
     p.add_argument('--plugin', type=Path)
     p.add_argument('--ureth-bin', type=Path)
     p.add_argument('--output', type=Path, required=True)
+    p.add_argument('--admission-release', type=Path, help='attach published admission envelopes for an exact campaign graph')
     p.add_argument('runs', type=Path, nargs='+')
     args = p.parse_args()
     report = {'schema': 'nb2-t7-test-qualification-evidence', 'version': 1, 'status': 'qualification-incomplete',
@@ -244,6 +245,24 @@ def main():
         graph['buildEvidence'] = (run / 'builds.txt').read_text().splitlines()[:7]
         graph['evidenceSha256'] = dict(public_files(run))
         report['generations'][run.name] = graph
+    if args.admission_release:
+        release = read(args.admission_release)
+        fee, peak = release.get('feeEnvelope') or {}, release.get('peakWindowEnvelope') or {}
+        binding = fee.get('binding')
+        if (fee.get('schema') != 'unicity-nb2-fee-v1' or peak.get('schema') != 'unicity-nb2-peak-v1' or
+                not binding or binding != peak.get('binding')):
+            raise SystemExit('admission release does not carry one B1 envelope binding')
+        for graph in report['generations'].values():
+            deployment = graph['deployment']
+            if (binding['genesis'] == deployment['executionGenesis'] and binding['gammaSha256'] == deployment['domain'] and
+                    binding['vaultRuntime'] == deployment['runtimeHashes']['vault'] and
+                    binding['verifierRuntime'] == deployment['runtimeHashes']['ordinary'] and
+                    binding['recoveryRuntime'] == deployment['runtimeHashes']['recovery'] and binding['recoveryPins'] == deployment['pins'] and
+                    binding['walletRevision'] == graph['sourcePins']['plugin']):
+                break
+        else:
+            raise SystemExit('admission release does not match a verified campaign generation')
+        report['feeEnvelope'], report['peakWindowEnvelope'] = fee, peak
     write(args.output, report)
 
 
