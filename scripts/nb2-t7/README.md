@@ -127,7 +127,8 @@ bridge-receipt limit (bft-core#1355). It runs only on a VR generation with the
 rule latched at genesis. From the campaign harness checkout, use the standard
 launcher with the campaign pins. Place `ubft` and `utb-evidence` built from the
 `bft` merge commit in those pins under the harness checkout's `build/`. Supply
-clean checkouts, Forge artifacts and binaries at the selected revisions:
+clean checkouts, Forge artifacts and binaries at the selected revisions, and the
+fresh VR hook measurement taken with that Ureth build:
 
 ```sh
 NB2_PINS="$PWD/scripts/nb2-t7/pins.json" \
@@ -135,6 +136,7 @@ NB2_CONTRACTS=/path/to/contracts NB2_PLUGIN=/path/to/plug-ins \
 NB2_URETH_SOURCE=/path/to/ureth-source AGG_BIN=/path/to/aggregator URETH_BIN=/path/to/ureth \
 NB2_LANE_SLOT=2 NB2_OUT=/path/to/new/wrapped-controls-evidence \
 VR_LANE=1 VR_AGG=1 VR_UTB=1 BRIDGE_RULE=1 BRIDGE_NATIVE=1 \
+VR_FRESH_MEASUREMENT=/path/to/fresh-vr-hook-measurement.json \
 NB2_QUALIFY_CUSTODY=1 NB2_RECEIPT_LIMIT=1 scripts/nb2-t7/run.sh
 ```
 

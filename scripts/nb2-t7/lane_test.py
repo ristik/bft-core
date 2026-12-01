@@ -120,6 +120,8 @@ touch "$3/packages/native-bridge-plugin/lib/index.js"
         self.stub_launcher_services()
         self.executable('scripts/reth-paired-devnet.sh', '''#!/bin/sh
 test "$BFT_SOURCE_COMMIT" = pinned &&
+test "$UTB_LANE" = 0 &&
+test "$VR_CONTRACTS" = "$NB2_CONTRACTS" &&
 test "$NB2_PLUGIN_SOURCE" != "$NB2_PLUGIN" &&
 test "$(jq -r .artifactKeccak.marker "$NB2_OUT/pins.json")" = campaign
 ''')
@@ -129,7 +131,7 @@ if [ "$1" = acquire ]; then
     printf '0 %s\n' "$2"
 fi
 ''')
-        env = {**self.env, 'NB2_PINS': str(campaign)}
+        env = {**self.env, 'NB2_PINS': str(campaign), 'VR_LANE': '1'}
         for overrides, diagnostic in (
                 ({'URETH_HEAD': 'historical'}, 'clean ureth checkout'),
                 ({'WRONG_BASE': '1'}, 'must contain the selected BFT release')):

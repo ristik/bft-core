@@ -76,7 +76,13 @@ cp build/utb-evidence "$NB2_OUT/utb-evidence"
 export BFT_SOURCE_COMMIT="$bft_commit"
 export POST_M2A_URETH_BIN="$URETH_BIN" POST_M2A_URETH_COMMIT="$revision"
 export UTB_COMPONENTS="contracts=$(jq -r .contracts "$pins") aggregator-commit=$aggregator_commit aggregator-binary=sha256:$(sha256sum "$AGG_BIN" | cut -d' ' -f1) ureth=$POST_M2A_URETH_COMMIT"
-export NB2_T7_LANE=1 M2_PROFILE2=1 Q3_B1=1 UTB_LANE=1 SIGNING=authority DNB_AGG_SHARDS=1
+export NB2_T7_LANE=1 M2_PROFILE2=1 Q3_B1=1 SIGNING=authority DNB_AGG_SHARDS=1
+if [[ "${VR_LANE:-0}" = 1 ]]; then
+  # The paired VR entry point enables UTB after checking for conflicting lanes.
+  export UTB_LANE=0 VR_CONTRACTS="$NB2_CONTRACTS"
+else
+  export UTB_LANE=1
+fi
 export M2_RUN_LOG_DIR="$NB2_OUT/paired" UTB_VERIFIER="$NB2_OUT/utb-evidence"
 lane_owner=${NB2_LANE_OWNER:-nb2-t7}
 lane_token=
