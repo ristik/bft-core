@@ -38,6 +38,27 @@ class BridgeReceiptsTest(unittest.TestCase):
         roles = sorted(r for _, r in br.emitters(native, erc20))
         self.assertEqual(roles, ['erc20-factory', 'erc20-recovery', 'erc20-vault', 'native-recovery', 'native-vault'])
 
+    def test_managed_erc20_plan_binds_all_deployments_and_activations(self):
+        deployer = '0x' + '11' * 20
+        inputs = {'version': 1, 'tokenCount': 2, 'artifactKeccak': {
+            name: ['0x' + f'{i:02x}' * 32, '0x' + '22' * 32] for i, name in enumerate(br.ERC20_TEMPLATES, 1)
+        }}
+        plan = br.managed_erc20_plan(inputs, deployer)
+        self.assertEqual(plan['factory'], br.create_address(deployer, 7))
+        hashes = inputs['artifactKeccak']
+        for i in range(2):
+            token = br.create_address(deployer, 8 + i)
+            vault, recovery = br.erc20_children(plan['factory'], token, hashes['ERC20BridgeVault'][0], hashes['ERC20BridgeRecovery'][0])
+            self.assertEqual(plan['children'][token], {'vault': vault, 'recovery': recovery, 'tokenNonce': 8+i, 'activationNonce': 10+i})
+        emitters = br.emitters(br.native_plan(deployer), plan)
+        self.assertEqual(len(emitters), 7)
+        self.assertEqual(br.table_account(emitters)['storage']['0x' + '00' * 32], '0x' + '00' * 31 + '07')
+        for bad in (0, True, 15, '1'):
+            with self.assertRaises(br.BridgeReceiptsError):
+                br.managed_erc20_plan({**inputs, 'tokenCount': bad}, deployer)
+        with self.assertRaises(br.BridgeReceiptsError):
+            br.managed_erc20_plan({**inputs, 'artifactKeccak': {k: v for k, v in hashes.items() if k != 'WUCT'}}, deployer)
+
     def test_vr_patch(self):
         pins = {'release': '0x' + '55' * 32, 'notBeforeUcTime': 0, 'digest': '0x' + '66' * 32}
         counters = br._slot(br.SLOT_COUNTERS)

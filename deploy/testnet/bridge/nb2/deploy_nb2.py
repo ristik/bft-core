@@ -106,8 +106,8 @@ def same(name, actual, expected):
         raise SystemExit(f'{name}: expected {expected}, got {actual}')
 
 
-def artifact(gen, name, hashes):
-    data = json.loads(tools(gen, 'cat', f'{CONTRACTS}/out-nb2/{name}.sol/{name}.json', capture=True))
+def artifact(gen, name, hashes, directory='out-nb2'):
+    data = json.loads(tools(gen, 'cat', f'{CONTRACTS}/{directory}/{name}.sol/{name}.json', capture=True))
     codes = [('0x' + data[field]['object'].removeprefix('0x')).lower() for field in ('bytecode', 'deployedBytecode')]
     for kind, code, expected in zip(('creation', 'runtime template'), codes, hashes, strict=True):
         same(f'{name} {kind} hash', keccak(gen, bytes.fromhex(code[2:])), expected)
@@ -135,16 +135,17 @@ def moving_estimate_head(reason):
             and reason[len(prefix):].removeprefix('server returned an error response: ') == BOUND_PARENT_REFUSAL)
 
 
-def create(gen, initcode, label, *, target=ETH, transport=None, keys='funder-secrets', nonce=None, preflight=None):
-    """One creation from the funder keystore (or the generation's bridge deployer, `keys`) through `target`; its receipt. With `nonce`
-    every signing attempt is bound to that nonce, and `preflight` runs again before each attempt, retries included."""
+def send(gen, arguments, label, *, target=ETH, transport=None, keys='funder-secrets', nonce=None, preflight=None):
+    """Send at the selected nonce, rechecking it before every attempt. Only an unsigned estimate failure is retried."""
+    creation = arguments[0] == '--create'
+    action = f'the {label} creation' if creation else label
     bound = ['--nonce', str(nonce)] if nonce is not None else []
     for attempt in range(1, ESTIMATE_ATTEMPTS + 1):
         if preflight is not None:
             preflight()
         try:
             out = cast_rpc(gen, target, 'send', '--keystore', f'/gen/{keys}/keystore.json',
-                           '--password-file', f'/gen/{keys}/password', *bound, '--json', '--create', initcode, transport=transport)
+                           '--password-file', f'/gen/{keys}/password', *bound, '--json', *arguments, transport=transport)
             break
         except subprocess.CalledProcessError as error:
             reasons = cast_failure_reasons(error)
@@ -154,11 +155,19 @@ def create(gen, initcode, label, *, target=ETH, transport=None, keys='funder-sec
                 print(f'{label}: gas estimate refused on a moving head (attempt {attempt}/{ESTIMATE_ATTEMPTS}); retrying', flush=True)
                 time.sleep(min(attempt * 2, 10))
                 continue
-            detail = '; '.join(reasons).replace(initcode, '[creation bytecode redacted]')
-            raise SystemExit(f'the {label} creation failed: cast exited {error.returncode}: {detail[-2000:]}') from None
+            detail = '; '.join(reasons)
+            for arg in arguments[1:]:
+                if creation or len(arg) > 1024:
+                    detail = detail.replace(arg, '[creation bytecode redacted]' if creation else '[bytecode redacted]')
+            raise SystemExit(f'{action} failed: cast exited {error.returncode}: {detail[-2000:]}') from None
     receipt = json.loads(out)
     if receipt.get('status') not in ('0x1', 1, '1'):
-        raise SystemExit(f'the {label} creation failed: {out[:400]}')
+        raise SystemExit(f'{action} failed: {out[:400]}')
+    return receipt
+
+
+def create(gen, initcode, label, **kwargs):
+    receipt = send(gen, ('--create', initcode), label, **kwargs)
     print(f'{label}: {receipt["contractAddress"]} in block {int(receipt["blockNumber"], 16)} (tx {receipt["transactionHash"]})')
     return receipt
 
@@ -198,6 +207,11 @@ def authenticated_bridge(gen, manifest, target=ETH):
     if roles.get('native-vault') != native['addresses']['NativeBridgeVault11'].lower() or \
             roles.get('native-recovery') != native['addresses']['NativeBridgeRecovery11'].lower():
         raise SystemExit('the protected table does not hold the planned native vault and recovery')
+    erc20 = section.get('erc20')
+    if erc20 is not None and erc20 != bridge_receipts.managed_erc20_plan(erc20['plan'], native['deployer']):
+        raise SystemExit('the manifest ERC20 deployment differs from its fixed CREATE/CREATE2 plan')
+    if bridge_receipts.table(entries) != bridge_receipts.emitters(native, erc20):
+        raise SystemExit('the planned bridge graph does not match all genesis emitters')
     # the table the execution genesis allocated, word for word, and that genesis is the running chain's: the block-0 hash derived from the
     # local file (validated as its configuration's B1 origin), the manifest's and the live chain's must all agree
     local = local_genesis_hash(gen)
@@ -252,13 +266,15 @@ def write_json(path, doc):
     path.write_text(json.dumps(doc, indent=2) + '\n')
 
 
-def pin_proof_vault(gen, release):
+def pin_proof_vault(gen, release, erc20=None):
     # The edge and each execution guard already mount the generation's network directory read-only.
     path = gen / 'network' / VAULT_PROOF_CONFIG
     temp = path.with_suffix('.tmp')
     package = release['package']
-    write_json(temp, {'chainId': package['chainId'], 'genesisHash': package['genesisHash'],
-                      'vaults': [release['deployment']['contracts']['vault']['address']]})
+    vaults = [release['deployment']['contracts']['vault']['address']]
+    if erc20:
+        vaults.extend(asset['vault'] for asset in erc20['assets'].values())
+    write_json(temp, {'chainId': package['chainId'], 'genesisHash': package['genesisHash'], 'vaults': vaults})
     temp.chmod(0o644)
     temp.replace(path)
 
@@ -294,6 +310,13 @@ def descriptors(gen, manifest, bridge, work):
     return hashes
 
 
+def require_nonce(gen, target, deployer, nonce, label):
+    for tag in ('latest', 'pending'):
+        have = int(rpc(gen, target, 'eth_getTransactionCount', deployer, tag), 16)
+        if have != nonce:
+            raise SystemExit(f'{label}: the bridge deployer\'s {tag} nonce is {have}, the plan\'s {nonce}: aborting on nonce drift')
+
+
 def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target):
     reviewed = json.loads((REPO / 'scripts/nb2-t7/pins.json').read_text())
     templates = reviewed['artifactKeccak']
@@ -309,6 +332,9 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target):
     profile = descriptor_hashes['semantic-profile']
     nodes = {'registry': {'address': REGISTRY, 'runtimeCodeHash': registry_hash}}
     receipts_rule = authenticated_bridge(gen, manifest, target)
+    erc20 = receipts_rule.get('erc20') if receipts_rule else None
+    erc20_code = {name: artifact(gen, name, erc20['plan']['artifactKeccak'][name], 'out-nb2-erc20')
+                  for name in bridge_receipts.ERC20_TEMPLATES} if erc20 else None
     if receipts_rule:
         # bft-core#1355: the genesis emitter table pins the recovery and the vault at the bridge deployer's planned nonces, and the
         # keystore that signs must be that deployer
@@ -318,9 +344,7 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target):
     else:
         deployer, keys = manifest['funder_address'], 'funder-secrets'
     if receipts_rule:
-        nonce = int(rpc(gen, target, 'eth_getTransactionCount', deployer, 'pending'), 16)
-        if nonce != 0:
-            raise SystemExit(f'the bridge deployer {deployer} has nonce {nonce}, not the plan\'s 0: the genesis emitter table cannot match')
+        require_nonce(gen, target, deployer, 0, 'bridge deployment')
     # On a partial failure there is no safe implicit retry of a creation.
     (work / '.deployment-started').touch(exist_ok=False)
 
@@ -329,11 +353,7 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target):
         planned = receipts_rule['native']['nonces'][name] if receipts_rule else None
 
         def preflight():
-            # nonce drift aborts before every signing attempt: a creation at another nonce lands at another address than the table pins
-            for tag in ('latest', 'pending'):
-                have = int(rpc(gen, target, 'eth_getTransactionCount', deployer, tag), 16)
-                if have != planned:
-                    raise SystemExit(f'{name}: the bridge deployer\'s {tag} nonce is {have}, the plan\'s {planned}: aborting on nonce drift')
+            require_nonce(gen, target, deployer, planned, name)
         receipt = create(gen, code[name] + encoded, name, target=target, keys=keys, nonce=planned,
                          preflight=preflight if receipts_rule else None)
         address = receipt['contractAddress'].lower()
@@ -390,12 +410,15 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target):
         same('vault pinned by the genesis emitter table', vault, pinned['native-vault'])
         same('recovery pinned by the genesis emitter table', recovery, pinned['native-recovery'])
 
-    return {'build': 'production', 'fields': config, 'gamma': gamma, 'domain': domain, 'deployer': deployer,
+    result = {'build': 'production', 'fields': config, 'gamma': gamma, 'domain': domain, 'deployer': deployer,
             'contracts': nodes, 'release': release, 'pins': pins, 'pinRecords': ['0x' + r for r in records],
             'salt': salt, 'recoveryGeneration': hash_fields(gen, 'GEN', salt, domain),
             'descriptors': descriptor_hashes, 'trustPin': pin, 'firstBlock': nodes['receipts']['block'],
             'compiler': {'solc': '0.8.37', 'evm': 'cancun', 'viaIR': True,
                          'optimizerRuns': {'src/nb2/verifier/**': 1, 'default': 200}}}
+    if erc20:
+        result['erc20'] = deploy_erc20(gen, target, work, manifest, pin, qmax, result, erc20, erc20_code)
+    return result
 
 
 def code_hash(gen, target, address, at='latest'):
@@ -407,6 +430,88 @@ def code_hash(gen, target, address, at='latest'):
 
 def canonical_block(block_hash):
     return {'blockHash': block_hash, 'requireCanonical': True}
+
+
+def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code):
+    dest = work / 'public/descriptors'
+    profile_bytes = tools(gen, 'cat', f'{NBP}/protocol/profile-erc20.json', capture=True).encode()
+    profile = digest(profile_bytes)
+    (dest / 'semantic-profile-erc20.json').write_bytes(profile_bytes)
+    templates = graph['plan']['artifactKeccak']
+    build = {'nativeBuildIndex': native['descriptors']['build-index'], 'artifactKeccak': templates,
+             'wallet': json.loads((HERE.parent / 'pins.json').read_text())['native-bridge-plugins']}
+    build_bytes = (json.dumps(build, sort_keys=True) + '\n').encode()
+    (dest / 'erc20-build-index.json').write_bytes(build_bytes)
+    fields = [digest(build_bytes) if name == 'build-index' else native['descriptors'][name] for name in DESCRIPTORS]
+    nodes = {}
+    deployer = native['deployer']
+
+    def deploy(name, address, nonce, signature=None, *args):
+        abi = cast(gen, 'abi-encode', signature, *args)[2:] if signature else ''
+        receipt = create(gen, code[name] + abi, name, target=target, nonce=nonce, keys=BRIDGE_DEPLOYER_KEYS,
+                         preflight=lambda: require_nonce(gen, target, deployer, nonce, name))
+        same(f'{name} planned CREATE address', receipt['contractAddress'], address)
+        node = {'runtimeCodeHash': code_hash(gen, target, address, canonical_block(receipt['blockHash'])),
+                'address': address, 'block': int(receipt['blockNumber'], 16), 'blockHash': receipt['blockHash'],
+                'transaction': receipt['transactionHash']}
+        return node
+
+    def part(name, signature, *args):
+        node = deploy(name, graph['addresses'][name], graph['nonces'][name], signature, *args)
+        nodes[name] = node
+        return node['address'], node['runtimeCodeHash']
+
+    lineage, lineage_hash = part('ERC20FlatLineage', 'f(address)', native['contracts']['receipts']['address'])
+    ordinary, ordinary_hash = part('ERC20BridgeVerifier', 'f(address,bytes32,bytes32,bytes32)',
+                                  lineage, lineage_hash, profile, native['contracts']['registry']['runtimeCodeHash'])
+    salt = '0x' + secrets.token_hex(32)
+    vault_template, recovery_template = templates['ERC20BridgeVault'][0], templates['ERC20BridgeRecovery'][0]
+    factory, factory_hash = part(
+        'ERC20BridgeFactory',
+        'f((uint16,bytes32,bytes32,uint32,bytes,uint32,uint144),(address,bytes32,bytes32,bytes32,bytes32,bytes32,(bytes32,bytes32,bytes32,bytes32,bytes32,bytes32)))',
+        f'({NETWORK_ID},{pin},{manifest["genesis_hash"]},{EVM_PARTITION},{EVM_SHARD},{AGG_PARTITION},{qmax})',
+        f'({ordinary},{ordinary_hash},{profile},{salt},{vault_template},{recovery_template},({",".join(fields)}))',
+    )
+    assets = {}
+    children = sorted(graph['children'].items(), key=lambda item: item[1]['tokenNonce'])
+    for token, plan in children:
+        nodes[token] = deploy('WUCT', token, plan['tokenNonce'])
+        same('immutable WUCT runtime', nodes[token]['runtimeCodeHash'], templates['WUCT'][1])
+    event = cast(gen, 'keccak', 'ERC20Activated(address,address,address,bytes32,bytes32,bytes32)').lower()
+    for token, plan in children:
+        nonce = plan['activationNonce']
+        label = f'activate WUCT {token}'
+        receipt = send(gen, (factory, 'activate(address,bytes,bytes)', token, code['ERC20BridgeVault'], code['ERC20BridgeRecovery']),
+                       label, target=target, nonce=nonce, keys=BRIDGE_DEPLOYER_KEYS,
+                       preflight=lambda: require_nonce(gen, target, deployer, nonce, label))
+        at = canonical_block(receipt['blockHash'])
+        log, = receipt['logs']
+        same('ERC20 activation emitter', log['address'], factory)
+        topics = [event, *('0x' + '00' * 12 + address[2:] for address in (token, plan['vault'], plan['recovery']))]
+        if [t.lower() for t in log['topics']] != topics or not re.fullmatch(r'0x[0-9a-fA-F]{192}', log['data']):
+            raise SystemExit('ERC20 activation differs from the genesis emitter plan')
+        words = ['0x' + log['data'][i:i+64].lower() for i in range(2, 194, 64)]
+        cfg_call = cast(gen, 'sig', 'config()')
+        gamma = cast(gen, 'abi-decode', 'config()(bytes)', rpc(gen, target, 'eth_call', {'to': plan['vault'], 'data': cfg_call}, at))
+        same('ERC20 activation domain', words[0], digest(bytes.fromhex(gamma[2:])))
+        for i, role in enumerate(('vault', 'recovery'), 1):
+            same(f'ERC20 {role} activation runtime', code_hash(gen, target, plan[role], at), words[i])
+        assets[token] = {**plan, 'gamma': gamma, 'domain': words[0], 'vaultRuntimeHash': words[1], 'recoveryRuntimeHash': words[2],
+                         'activationTx': receipt['transactionHash'], 'block': int(receipt['blockNumber'], 16), 'blockHash': receipt['blockHash']}
+    return {'fundingQualified': False, 'factory': factory, 'factoryRuntimeHash': factory_hash, 'generation': salt,
+            'nodes': nodes, 'assets': assets, 'block': max(asset['block'] for asset in assets.values()), 'semanticProfile': profile}
+
+
+def verify_erc20(gen, target, head, graph, planned):
+    at = canonical_block(head['hash'])
+    for node in graph['nodes'].values():
+        same('ERC20 finalized creation runtime', code_hash(gen, target, node['address'], at), node['runtimeCodeHash'])
+    for token, asset in graph['assets'].items():
+        block = rpc(gen, target, 'eth_getBlockByNumber', hex(asset['block']), False)
+        same('ERC20 finalized activation block', block['hash'], asset['blockHash'])
+        for role in ('vault', 'recovery'):
+            same(f'ERC20 finalized {role} address', asset[role], planned['children'][token][role])
+            same(f'ERC20 finalized {role} runtime', code_hash(gen, target, asset[role], at), asset[f'{role}RuntimeHash'])
 
 
 def verify_graph(gen, record, head, target=ETH):
@@ -487,7 +592,7 @@ def run_deployment(gen, evidence_bin, qmax, output):
         genesis = rpc(gen, target, 'eth_getBlockByNumber', '0x0', False)
         same(f'ureth{i} execution genesis', genesis['hash'], manifest['genesis_hash'])
         # Wait for each paired validator to see the vault creation before comparing its graph.
-        block = record['contracts']['vault']['block']
+        block = record['erc20']['block'] if 'erc20' in record else record['contracts']['vault']['block']
         for _ in range(120):
             head = rpc(gen, target, 'eth_getBlockByNumber', 'finalized', False)
             if head and int(head['number'], 16) >= block:
@@ -496,17 +601,27 @@ def run_deployment(gen, evidence_bin, qmax, output):
         else:
             raise SystemExit(f'ureth{i} did not finalize vault deployment block {block}')
         verify_graph(gen, record, head, target)
+        if 'erc20' in record:
+            verify_erc20(gen, target, head, record['erc20'], manifest['bridge_receipts']['erc20'])
         checkpoint = {'validator': i, 'blockHash': head['hash'], 'blockNumber': int(head['number'], 16)}
         checkpoints.append(checkpoint)
         print(f'ureth{i}: verified five contracts and native registry at finalized block '
               f'{checkpoint["blockNumber"]} ({checkpoint["blockHash"]})', flush=True)
     record['readbackCheckpoints'] = checkpoints
     write_json(record_path, record)
-    doc = release_nb2.build(gen, record, bridge, services, limits=limits)
+    doc = release_nb2.build(gen, {k: v for k, v in record.items() if k != 'erc20'}, bridge, services, limits=limits)
     path = output / 'public/nb2-release.json'
     temp = path.with_suffix('.tmp')
     write_json(temp, doc)
-    pin_proof_vault(gen, doc)
+    erc20 = record.get('erc20')
+    if erc20:
+        erc20_path = output / 'public/erc20-deployment.json'
+        staged = erc20_path.with_suffix('.tmp')
+        write_json(staged, {**erc20, 'chainId': manifest['chain_id'], 'executionGenesis': manifest['genesis_hash'],
+                            'rootPin': pin, 'emitterDigest': manifest['bridge_receipts']['pins']['digest'],
+                            'readbackCheckpoints': checkpoints})
+        staged.replace(erc20_path)
+    pin_proof_vault(gen, doc, erc20)
     temp.replace(path)
     if os.getuid() == 0:
         subprocess.run(['chown', '-R', '10001:10001', str(gen / 'bridge')], check=True)

@@ -81,3 +81,29 @@ Keep the wallet's private journal under the disposable generation.
 The protocol 6/7 bridge (TN-B #429/#438: BridgeVault and TokenVerifier, the lock-proof endpoint and its Compose overlay, the bridge tester, its
 release manifest, recovery runbook, rehearsal stages, PoS stages and load driver) was removed by NB2-10 (#1106, #1139). A generation that still
 runs it (`compose.bridge.yaml`) is retired with its pins; it is not migrated.
+## Protected ERC20 test deployment
+
+Build the bridge tools image from the package's pinned sources. Read
+`/opt/bridge/contracts/out-nb2-erc20` from that image and make the genesis plan
+before generating the network.
+
+```sh
+python3 deploy/testnet/bridge_receipts.py --erc20-artifacts PATH --wuct-instances 1 > erc20-plan.json
+# Add to the VR-PoS generate.py command:
+# --bridge-erc20-plan erc20-plan.json
+```
+
+WUCT is the pinned immutable-behavior test asset. Its transfer path has no
+tax, callback, or privileged blocklist. The dedicated deployment key creates
+the native graph first, followed by the ERC20 helpers, factory, and the planned
+WUCT instances. Factory activation transactions follow the creations. The
+deployer checks the artifact bytes and both account nonce views before signing.
+The factory and each CREATE2 vault and recovery appear in the immutable
+genesis emitter table.
+
+Run the normal NB2 deploy command against the fresh generation. The deployer
+checks each activation and all asset runtimes at finalized checkpoints on all
+validators. `bridge/nb2/public/erc20-deployment.json` records the resulting graph
+and keeps `fundingQualified=false`. The table has to be chosen at genesis.
+Other tokens activated through the permissionless factory fall outside the
+protected test deployment.

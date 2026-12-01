@@ -455,8 +455,8 @@ def main():
     p.add_argument('--bridge-receipt-rule',action=argparse.BooleanOptionalAction,default=None,help='the bridge-receipt limit (bft-core#1355, '
                    f'{bridge_receipts.MAX_RECEIPT_BYTES} B), latched at genesis with the NB2 emitters of a dedicated deployer pinned: needs --vr-pos and a '
                    'package ureth pin with the rule (bridge_receipts.RULE_URETH_RELEASES); on by default for --vr-pos')
-    p.add_argument('--bridge-erc20-plan',type=Path,help='with the bridge-receipt rule: a JSON ERC20 plan (factoryNonce of the bridge deployer, tokens, '
-                   'vaultInitcodeHash, recoveryInitcodeHash) whose factory and CREATE2 children join the emitter table')
+    p.add_argument('--bridge-erc20-plan',type=Path,help='with the bridge-receipt rule: a versioned WUCT deployment plan made by bridge_receipts.py; '
+                   'the factory and each token vault and recovery join the genesis emitter table')
     p.add_argument('--edge-subnet',default=DEFAULT_SUBNETS['edge'],help=f'the edge network (default {DEFAULT_SUBNETS["edge"]}); its first address is the RPC gateway\'s and the lock-proof endpoint\'s trusted proxy')
     a=p.parse_args()
     if a.vr_freeze_commit_release_digest is not None and not a.vr_pos:
@@ -481,6 +481,13 @@ def main():
     if a.bridge_receipt_rule and PINS['ureth'] not in bridge_receipts.RULE_URETH_RELEASES:
         p.error(f'--bridge-receipt-rule needs a package ureth pin with the rule (one of {sorted(bridge_receipts.RULE_URETH_RELEASES)}), not {PINS["ureth"]}')
     if a.bridge_erc20_plan and not a.bridge_receipt_rule: p.error('--bridge-erc20-plan needs the bridge-receipt rule')
+    erc20_plan=None
+    if a.bridge_erc20_plan:
+        try:
+            erc20_plan=json.loads(a.bridge_erc20_plan.read_text())
+            bridge_receipts.managed_erc20_plan(erc20_plan,'0x'+'01'*20)
+        except (OSError,ValueError,bridge_receipts.BridgeReceiptsError) as e:
+            p.error(f'invalid --bridge-erc20-plan: {e}')
     if a.vr_pos:
         if a.pos or a.pos_weights is not None or a.validators != 4 or not a.utb or not a.pos_contracts or not a.fresh_measurement:
             p.error('--vr-pos needs four validators, UTB, --pos-contracts and --vr-fresh-measurement; it excludes --pos and --pos-weights')
@@ -663,12 +670,7 @@ def main():
                     str(uct_wei(BRIDGE_DEPLOYER_BALANCE,'bridge deployer balance'))],text=True))
                 if len(deployer_alloc)!=1: raise SystemExit('keygen did not make one bridge deployer account')
                 native=bridge_receipts.native_plan(next(iter(deployer_alloc)))
-                erc20=None
-                if a.bridge_erc20_plan:
-                    plan=json.loads(a.bridge_erc20_plan.read_text())
-                    if int(plan['factoryNonce'])<len(bridge_receipts.NATIVE_NONCES): raise SystemExit('the ERC20 factory nonce collides with the NB2 nonce plan')
-                    erc20=bridge_receipts.erc20_plan({**plan,'deployer':native['deployer']})
-                    erc20['plan']=plan
+                erc20=bridge_receipts.managed_erc20_plan(erc20_plan,native['deployer']) if erc20_plan is not None else None
                 emitters=bridge_receipts.emitters(native,erc20)
                 pins={'release':bridge_receipts.release_digest(PINS['ureth']),'notBeforeUcTime':0,'digest':bridge_receipts.digest(emitters)}
                 bridge={'rule':bridge_receipts.RULE_NAME,'ruleId':bridge_receipts.rule_id(),'limitBytes':bridge_receipts.MAX_RECEIPT_BYTES,'pins':pins,
