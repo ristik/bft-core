@@ -317,17 +317,30 @@ def admission_envelopes(package, record, sources, profile_digest, ingress, range
     return b1_admission.build(binding, qualification, ranges=ranges, ordinary=ordinary, protected=protected, measurements=measurements)
 
 
+def peer_signed_limit(gen, package, services):
+    # The pinned ETH capability enforces the message limit after decoding the frame.
+    # Leave room for the packet ID and request/response RLP framing around a single transaction.
+    default = 10 * 1024 * 1024
+    caps = [int(flag(effective_argv(name, service, vr_pos=is_vr_package(package)), '--eth-max-message-size') or default)
+            for name, service in services.items()]
+    if not caps or min(caps) <= 64:
+        raise SystemExit('missing usable ETH peer message ceiling')
+    return min(caps) - 64
+
+
 def build(gen, record, image_id, services, *, limits=None, qualification=None):
     package = json.loads((gen / 'manifest.json').read_text())
     sources, profile_bytes, b1, pool, pool_gas, gw, validators = limits or admission(gen, package, image_id, services)
     vault, recovery = (record['contracts'][role] for role in ('vault', 'recovery'))
     gas = min(b1['ordinaryCapacity'], MAX_CALL_GAS)
+    peer = peer_signed_limit(gen, package, services)
+    signed = min(L_MAX, pool, peer, (gw['MAX_RAW_TX_BODY'] - (64 << 10)) // 2)
     fee, peak, ranges, ordinary = envelopes()
     backlog = peak['backlog']
     if package.get('bridge_receipts') or qualification is not None:
         if qualification is not None:
             ranges, ordinary = qualification.get('ranges'), qualification.get('ordinaryRanges')
-        limits_bound = {'gas': gas, 'calldataBytes': CALLDATA_BYTES, 'signedBytes': min(L_MAX, pool, (gw['MAX_RAW_TX_BODY'] - (64 << 10)) // 2),
+        limits_bound = {'gas': gas, 'calldataBytes': CALLDATA_BYTES, 'signedBytes': signed, 'peerSignedBytes': peer,
                         'frameBytes': b1_admission.MAX_FRAME}
         fee, peak = admission_envelopes(package, record, sources, '0x' + hashlib.sha256(profile_bytes).hexdigest(), limits_bound,
             ranges, ordinary, qualification, {'sealing': peak['sample'], 'backlog': backlog, 'workloads': fee['workloads']})
@@ -341,7 +354,7 @@ def build(gen, record, image_id, services, *, limits=None, qualification=None):
         'trust': {'bundle': 'trust-base.bundle.cbor', 'genesisEntryId': record['trustPin'], 'freshnessMs': 15 * 60_000,
                   'refresh': 'GET /api/v1/trustbases on the gateway'},
         'pins': {'gamma': record['gamma'], 'build': record['build'], 'vaultRuntimeCodeHash': vault['runtimeCodeHash'],
-                 'maxEncodedTxBytes': L_MAX, 'userGasLimit': str(gas), 'gasReserve': str(GAS_RESERVE),
+                 'maxEncodedTxBytes': signed, 'userGasLimit': str(gas), 'gasReserve': str(GAS_RESERVE),
                  'returnReserveSegments': RETURN_RESERVE_SEGMENTS, 'deploymentBlock': vault['block'], 'stateReadOnly': STATE_READ_ONLY,
                  **({'erc20': record['erc20']['activationPins']} if 'erc20' in record else {})},
         'recovery': {'status': PROVISIONAL, 'salt': record['salt'], 'address': recovery['address'],
@@ -349,7 +362,8 @@ def build(gen, record, image_id, services, *, limits=None, qualification=None):
                      'ordinaryRanges': ordinary, 'backlog': backlog},
         'feeEnvelope': fee, 'peakWindowEnvelope': peak,
         'limits': {
-            'maxEncodedTxBytes': {'value': L_MAX, 'source': 'NB2 v1.1 reference profile'},
+            'maxEncodedTxBytes': {'value': signed, 'source': 'minimum of reference, pool, RPC and peer limits'},
+            'peerMaxSignedTxBytes': {'value': peer, 'source': 'minimum ETH message size minus packet framing'},
             'poolMaxTxInputBytes': {'value': pool, 'source': f'Compose ureth flags of every validator ({validators})'},
             'poolMaxTxGas': {'value': pool_gas, 'source': 'Compose --txpool.max-tx-gas and the B1 ordinary capacity'},
             'gatewayMaxRawTxBytes': {'value': (gw['MAX_RAW_TX_BODY'] - (64 << 10)) // 2, 'source': 'gateway.py MAX_RAW_TX_BODY minus hex framing'},

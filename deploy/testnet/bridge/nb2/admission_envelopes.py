@@ -33,8 +33,7 @@ def arrival(bound):
 
 def valid_fee(fee, asset):
     return (isinstance(fee, dict) and word(fee.get('evidenceSha256')) and fee.get('assetClass') == asset and
-            fee.get('baseFeeRule') == 'd2-ordinary-elasticity-2' and integer(fee.get('baseFeeDenominator'), 1) and
-            wei(fee.get('baseFeeFloorWei'), 1, 2**62) and wei(fee.get('baseFeeCeilingWei'), int(fee['baseFeeFloorWei']), 2**62) and
+            fee.get('baseFeeRule') == 'd2-protocol-maximum' and fee.get('baseFeeCeilingWei') == str(2**62) and
             wei(fee.get('inclusionTipWei'), 1) and wei(fee.get('replacementFeeCapWei')) and integer(fee.get('maxReplacementsPerNonce'), 0, 64) and
             integer(fee.get('maxCalls'), 1) and integer(fee.get('maxBlocks'), 1, 100000) and integer(fee.get('maxTimeMs'), 1) and
             arrival(fee.get('maxBlocksInWindow')) and integer(fee.get('ordinaryAttempts'), 0))
@@ -42,7 +41,7 @@ def valid_fee(fee, asset):
 
 def valid_peak(peak, erc20):
     return (isinstance(peak, dict) and word(peak.get('evidenceSha256')) and
-            all(integer(peak.get(k), 1) for k in ('holderWindowMs', 'serviceHorizonMs', 'burnMs', 'runMs', 'advanceMs', 'finalMs')) and
+            all(integer(peak.get(k), 1) for k in ('holderWindowMs', 'observationAgeMs', 'serviceHorizonMs', 'burnMs', 'runMs', 'advanceMs', 'finalMs')) and
             all(integer(peak.get(k), 0) for k in ('restoreMs', 'importMs', 'ordinaryMs', 'refreshMs')) and arrival(peak.get('arrivals')) and
             integer(peak.get('maxRunCalls'), 1, 32 if erc20 else 604) and integer(peak.get('advanceBatch'), 3 if erc20 else 1, 3 if erc20 else 1024))
 
@@ -107,12 +106,13 @@ def execution_bound(work):
     """Successful path gas, with cold cost, peak memory and EIP-150 child forwarding."""
     if not isinstance(work, dict) or set(work) != {'ownGas', 'coldGas', 'memoryWords', 'calls'}:
         return None
-    if not all(integer(work[k], 0) for k in ('ownGas', 'coldGas', 'memoryWords')) or not isinstance(work['calls'], list):
+    if not all(integer(work[k], 0) for k in ('ownGas', 'coldGas')) or not integer(work['memoryWords'], 0, MAX_FRAME // 32) or not isinstance(work['calls'], list):
         return None
     words = work['memoryWords']
     gas = work['ownGas'] + work['coldGas'] + 3 * words + words * words // 512
     for call in work['calls']:
-        if not isinstance(call, dict) or set(call) != {'overheadGas', 'childGas', 'afterGas'} or not all(integer(v, 0) for v in call.values()):
+        if (not isinstance(call, dict) or set(call) != {'overheadGas', 'childGas', 'afterGas', 'peakFrameMemoryWords'} or
+                not all(integer(v, 0) for v in call.values()) or call['peakFrameMemoryWords'] > MAX_FRAME // 32):
             return None
         child = call['childGas']
         # Reserve enough to forward child gas and also pay work after it returns.

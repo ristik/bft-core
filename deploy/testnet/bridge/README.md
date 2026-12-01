@@ -56,19 +56,34 @@ python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
   "$GENERATION/bridge/nb2/public/nb2-release.json" reviewed-admission.json qualified-release.json
 ```
 
+For the #1410 ERC20 deployment, generate a funding-disabled candidate for one
+factory token from the verified and checksummed deployment evidence.
+
+```sh
+python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
+  "$NATIVE_RELEASE" erc20-deployment.json wuct-release.json --erc20-token "$TOKEN" \
+  --evidence-sha256 "$VERIFIED_EVIDENCE_SHA256" --wallet-revision "$WALLET_COMMIT"
+```
+
+The TypeScript wallet requires `NB2_ADMISSION_BINDING` from independently
+verified release inputs. Its value is the `0x`-prefixed SHA-256 of the compact,
+key-sorted JSON binding object. The reference wallet checks the executing
+checkout revision. Embedded SDK callers supply the independently pinned wallet
+revision and binding digest.
+
 The review input contains `binding`, `fee`, `peak`, `ranges`, `ordinaryRanges`,
 `runAndGapWork` and `ordinaryWork`. The work arrays follow their respective
 ranges and give `ownGas`, `coldGas`, `memoryWords` and `calls`. Each child call
-specifies `overheadGas`, `childGas` and `afterGas`. The publisher recomputes
-memory and the EIP-150 forwarding allowance and checks the quoted execution
+specifies `overheadGas`, `childGas`, `afterGas` and `peakFrameMemoryWords`
+for its deepest memory-using frame. The publisher checks the 1 MiB bound
+for every frame independently of peer and signed-transaction limits. It recomputes memory and the EIP-150 forwarding allowance and checks the quoted execution
 bound for each row. The review must substantiate the work counts against the
 pinned code, including cold access, proof decoding, verification, both settlement
-buffers and a simultaneous full seal. It must also substantiate the fee rule
-parameters over the whole fee horizon and the ERC20 runtime and log policy for
-an ERC20 release. The receipt rule must already protect its vault, recovery
+buffers and a simultaneous full seal. The fee envelope uses the D2 protocol maximum of `2^62` wei/gas. This holds across
+changes to the floor or denominator. Review the ERC20 runtime and log policy for an ERC20 release. The receipt rule must already protect its vault, recovery
 contract and factory. Publication leaves `realValueAuthorized` false.
 
-Use `scripts/nb2-t7/check-qualification.py --admission-release` to include the
+Use `scripts/nb2-t7/check-qualification.py --admission-release ... --admission-identity ...` to include the
 envelopes in the campaign evidence when the wallet and deployment pins match.
 
 The release is marked `testnet-provisional` and `realValueAuthorized: false`.

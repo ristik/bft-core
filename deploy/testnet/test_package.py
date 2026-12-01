@@ -2308,23 +2308,28 @@ class NB2Release(unittest.TestCase):
             self.assertEqual(fee['binding'], peak['binding'])
             self.assertEqual(fee['binding']['genesis'], package['genesis_hash'])
             self.assertEqual(fee['binding']['gammaSha256'], '0x'+hashlib.sha256(bytes.fromhex('9301')).hexdigest())
-            self.assertEqual(fee['binding']['ingress'], {'gas': 24000000, 'calldataBytes': 393216, 'signedBytes': 524288, 'frameBytes': 1048576})
+            self.assertEqual(fee['binding']['ingress'], {'gas': 24000000, 'calldataBytes': 393216, 'signedBytes': 524288, 'frameBytes': 1048576, 'peerSignedBytes': (10 << 20) - 64})
             m = self.module()
             shape = {'entry': 'run', 'operations': 1, 'gaps': 0, 'pages': 32, 'openingBytes': 16482, 'calldataBytes': 393216, 'receiptBytes': 26489}
-            work = {'ownGas': 6, 'coldGas': 2100, 'memoryWords': 32, 'calls': [{'overheadGas': 100, 'childGas': 630, 'afterGas': 20}]}
+            work = {'ownGas': 6, 'coldGas': 2100, 'memoryWords': 32, 'calls': [{'overheadGas': 100, 'childGas': 630, 'afterGas': 20, 'peakFrameMemoryWords': 32768}]}
             execution = m.b1_admission.execution_bound(work)
             self.assertEqual(execution, 2964)
+            self.assertIsNotNone(m.b1_admission.execution_bound({**work, 'memoryWords': 32768}))
+            self.assertIsNone(m.b1_admission.execution_bound({**work, 'memoryWords': 32769}))
+            self.assertIsNone(m.b1_admission.execution_bound({**work, 'calls': [{**work['calls'][0], 'peakFrameMemoryWords': 32769}]}))
+            capped = self.build(gen, art, graph, services=self.services(ureth2=self.URETH + ['--eth-max-message-size=300064']))
+            self.assertEqual(capped['feeEnvelope']['binding']['ingress']['signedBytes'], 300000)
             shapes = [shape] + [{**shape, 'entry': entry, 'gaps': gaps, 'operations': 0, 'pages': 0, 'openingBytes': 0}
                                 for entry, counts in (('advanceGaps', range(1, 4)), ('redeemRecovered', range(3))) for gaps in counts]
             rows = [{'minReceiptBytes': 0, 'max': item, 'execution': str(execution), 'maxGas': '24000000', 'maxSignedBytes': 524288} for item in shapes]
             binding = {**fee['binding'], 'calibrationSha256': m.b1_admission.digest({'ranges': rows, 'ordinaryRanges': []})}
             burst = {'burst': 0, 'periodMs': 100, 'perPeriod': 1}
             evidence = {'binding': binding, 'ranges': rows, 'ordinaryRanges': [], 'runAndGapWork': [work] * len(rows), 'ordinaryWork': [],
-                'fee': {'evidenceSha256': '0x'+'ab'*32, 'assetClass': 'native-eoa', 'baseFeeRule': 'd2-ordinary-elasticity-2',
-                        'baseFeeDenominator': 8, 'baseFeeFloorWei': '1', 'baseFeeCeilingWei': '100000', 'inclusionTipWei': '1',
+                'fee': {'evidenceSha256': '0x'+'ab'*32, 'assetClass': 'native-eoa', 'baseFeeRule': 'd2-protocol-maximum',
+                        'baseFeeCeilingWei': str(2**62), 'inclusionTipWei': '1',
                         'replacementFeeCapWei': '0', 'maxReplacementsPerNonce': 0, 'maxCalls': 100, 'maxBlocks': 100,
                         'maxTimeMs': 1000, 'maxBlocksInWindow': burst, 'ordinaryAttempts': 0},
-                'peak': {'evidenceSha256': '0x'+'ac'*32, 'holderWindowMs': 100, 'serviceHorizonMs': 1000,
+                'peak': {'evidenceSha256': '0x'+'ac'*32, 'holderWindowMs': 100, 'observationAgeMs': 5000, 'serviceHorizonMs': 1000,
                          'arrivals': burst, 'restoreMs': 1, 'burnMs': 1, 'importMs': 1, 'ordinaryMs': 0, 'runMs': 1, 'advanceMs': 1,
                          'finalMs': 1, 'refreshMs': 0, 'maxRunCalls': 32, 'advanceBatch': 3}}
             import publish_admission
@@ -2353,6 +2358,17 @@ class NB2Release(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, 'call, fee or service bounds'):
                 m.admission_envelopes(asset_package, erc20_graph, image['sources'], binding['blockPolicySha256'], binding['ingress'],
                     rows, [], {**asset_review, 'peak': {**asset_review['peak'], 'advanceBatch': 4}})
+            with self.assertRaisesRegex(SystemExit, 'call, fee or service bounds'):
+                publish_admission.publish(gen, provisional, {**evidence, 'fee': {**evidence['fee'], 'baseFeeCeilingWei': str(2**62-1)}})
+            import importlib.util
+            checker_path = Path(__file__).resolve().parents[2] / 'scripts/nb2-t7/check-qualification.py'
+            checker_spec = importlib.util.spec_from_file_location('b1_campaign_checker', checker_path)
+            checker = importlib.util.module_from_spec(checker_spec)
+            checker_spec.loader.exec_module(checker)
+            self.assertEqual(checker.checked_admission_binding(qualified['feeEnvelope'], qualified['peakWindowEnvelope'], binding), binding)
+            with self.assertRaisesRegex(SystemExit, 'independently verified'):
+                checker.checked_admission_binding(qualified['feeEnvelope'], qualified['peakWindowEnvelope'],
+                    {**binding, 'receiptRule': '0x'+'99'*32})
             package['bridge_receipts']['emitters'] = package['bridge_receipts']['emitters'][:1]
             (gen/'manifest.json').write_text(json.dumps(package))
             with self.assertRaisesRegex(SystemExit, 'receipt protection'):

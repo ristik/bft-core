@@ -198,6 +198,15 @@ def sealing_sample(windows, loaded):
     }
 
 
+def checked_admission_binding(fee, peak, identity):
+    binding = fee.get('binding')
+    if identity != binding or not binding:
+        raise SystemExit('admission release differs from the independently verified full campaign identity')
+    if (fee.get('schema') != 'unicity-nb2-fee-v1' or peak.get('schema') != 'unicity-nb2-peak-v1' or binding != peak.get('binding')):
+        raise SystemExit('admission release does not carry one B1 envelope binding')
+    return binding
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--repo', type=Path, default=Path('.'))
@@ -206,6 +215,7 @@ def main():
     p.add_argument('--plugin', type=Path)
     p.add_argument('--ureth-bin', type=Path)
     p.add_argument('--output', type=Path, required=True)
+    p.add_argument('--admission-identity', type=Path, help='independently verified campaign admission binding')
     p.add_argument('--admission-release', type=Path, help='attach published admission envelopes for an exact campaign graph')
     p.add_argument('runs', type=Path, nargs='+')
     args = p.parse_args()
@@ -248,10 +258,7 @@ def main():
     if args.admission_release:
         release = read(args.admission_release)
         fee, peak = release.get('feeEnvelope') or {}, release.get('peakWindowEnvelope') or {}
-        binding = fee.get('binding')
-        if (fee.get('schema') != 'unicity-nb2-fee-v1' or peak.get('schema') != 'unicity-nb2-peak-v1' or
-                not binding or binding != peak.get('binding')):
-            raise SystemExit('admission release does not carry one B1 envelope binding')
+        binding = checked_admission_binding(fee, peak, read(args.admission_identity) if args.admission_identity else None)
         for graph in report['generations'].values():
             deployment = graph['deployment']
             if (binding['genesis'] == deployment['executionGenesis'] and binding['gammaSha256'] == deployment['domain'] and
