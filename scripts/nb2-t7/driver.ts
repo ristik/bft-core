@@ -15,7 +15,7 @@ import { decodeDepositProof, decodeReceiptBacking, depositSalt, depositedData, e
 import { Nb2Error, WalletError } from './sdk/nb2/errors.js';
 import { LocalKeySigner, signTx } from './sdk/nb2/evm.js';
 import { RecoveryAuthority, RecoverySession } from './sdk/nb2/recovery.js';
-import { EvmReader, HttpJsonRpc, RpcError } from './sdk/nb2/rpc.js';
+import { encodeReceiptJson, EvmReader, HttpJsonRpc, RpcError } from './sdk/nb2/rpc.js';
 import { checkSegmentLog, encodeHistory, GapTree, genesisHead, nextHead, type Segment } from './sdk/nb2/segment.js';
 import { burnPredicate, decodeToken, encodeProof, encodeToken, lineageOf, stateId, signaturePredicate, valueData } from './sdk/nb2/token.js';
 import { appendTransfer, certifyChecked, childMint, headOf, localOwner, mintRequest, splitPlan, tokenOfChild, tokenOfMint, transferRequest } from './sdk/nb2/tokenops.js';
@@ -37,6 +37,15 @@ const funded = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266';
 const deployer = (process.env.NB2_DEPLOYER ?? funded).toLowerCase();
 const pinnedEmitters = process.env.NB2_PINNED_EMITTERS ? JSON.parse(process.env.NB2_PINNED_EMITTERS) as { vault: string; recovery: string } : undefined;
 const receiptLimit = process.env.NB2_RECEIPT_LIMIT === '1';
+// bft-core#1355: the receipt-limit checks live only in the native custody workload on a generation whose genesis pins the emitters.
+// Refuse any other dispatch, before reading keys or touching the chain, rather than exit successfully without running them.
+if (receiptLimit) {
+  const other = [resumeStage && 'NB2_RESUME_STAGE', erc20Mode && 'NB2_ERC20_MODE', process.env.NB2_QUALIFY_COSTS === '1' && 'NB2_QUALIFY_COSTS=1',
+    process.env.NB2_QUALIFY_CUSTODY !== '1' && 'no NB2_QUALIFY_CUSTODY=1', !pinnedEmitters && 'no genesis-pinned emitters (BRIDGE_RULE=1)'].filter(Boolean);
+  if (other.length > 0) {
+    throw new Error(`NB2_RECEIPT_LIMIT=1 runs only the native custody workload (NB2_QUALIFY_CUSTODY=1 on a BRIDGE_RULE=1 BRIDGE_NATIVE=1 VR generation); refused: ${other.join(', ')}`);
+  }
+}
 const hex = (raw: Uint8Array) => '0x' + toHex(raw);
 const bytes = (value: string) => fromHex(value.trim().replace(/^0x/, ''))!;
 const text = (name: string) => readFileSync(join(laneOut, name), 'utf8').trim();
@@ -61,6 +70,9 @@ assert(route === 'both' || route === 'recovered', 'NB2_ROUTE');
 const depth = route === 'both' ? option('NB2_SPLIT_DEPTH', 1, 1, 20) : option('NB2_SPLIT_DEPTH', 0, 0, 20);
 const qualify = process.env.NB2_QUALIFY_COSTS === '1';
 const qualifyCustody = process.env.NB2_QUALIFY_CUSTODY === '1';
+// bft-core#1355: every receipt-limit exclusion observes this many blocks after the submission head, within an elapsed deadline.
+const EXCLUSION_BLOCKS = 8n;
+const EXCLUSION_TIMEOUT_MS = option('NB2_EXCLUSION_TIMEOUT_MS', 300_000, 10_000, 3_600_000);
 const archiveSegments = option('NB2_ARCHIVE_SEGMENTS', 2, 2, 4096);
 const peakRestore = process.env.NB2_OFFLINE_PEAK === '1';
 const packetMax = option('NB2_PACKET_OPERATIONS', qualify ? 16 : 2, 1, 16);
@@ -421,6 +433,150 @@ async function certifyReceipt(name: string, receipt: Receipt, emitter: Uint8Arra
   throw new Error(`no certified receipt for ${name}`);
 }
 
+// bft-core#1355, NB2_RECEIPT_LIMIT=1: proof-bearing calls through a forwarder contract that adds a log of its own to the final receipt.
+// Calldata: u256(padding) || u256(target) || the inner call. The forwarder passes its call value on, reverts when the inner call fails, and
+// then LOG0s the first `padding` bytes of its memory, so the inner bridge events come first and the padding log last.
+const RECEIPT_LIMIT = 4083;
+const OVERSIZE_PADDING = 6000n;
+const IN_PROFILE_PADDING = 32n;
+let forwarderAddress: string | undefined;
+const receiptLimitChecks: Record<string, unknown>[] = [];
+const inProfileReceipts: Record<string, unknown>[] = [];
+const toAddress = (target: string | Uint8Array) => typeof target === 'string' ? bytes(target) : target;
+const forwardCall = (padding: bigint, target: string | Uint8Array, data: Uint8Array) =>
+  concat(u256(padding), new Uint8Array(12), toAddress(target), data);
+
+async function receiptForwarder() {
+  if (forwarderAddress) return forwarderAddress;
+  const runtime = Uint8Array.from([
+    0x36, 0x60, 0x00, 0x60, 0x00, 0x37, // calldatacopy(0, 0, calldatasize)
+    0x60, 0x00, 0x60, 0x00, // retSize 0, retOffset 0
+    0x60, 0x40, 0x36, 0x03, 0x60, 0x40, // argsSize calldatasize - 64, argsOffset 64
+    0x34, 0x60, 0x20, 0x35, 0x5a, 0xf1, // call(gas, calldataload(32), callvalue, ...)
+    0x15, 0x60, 0x21, 0x57, // a failed call jumps to the revert
+    0x60, 0x00, 0x35, 0x60, 0x00, 0xa0, 0x00, // log0(0, calldataload(0)); stop
+    0x5b, 0x60, 0x00, 0x80, 0xfd, // revert(0, 0)
+  ]);
+  assert.equal(runtime[0x21], 0x5b);
+  const init = concat(Uint8Array.of(0x60, runtime.length, 0x80, 0x60, 0x0b, 0x60, 0x00, 0x39, 0x60, 0x00, 0xf3), runtime);
+  const created = await send('receipt-limit-forwarder', '0x', init, 0n, '0x1', signer, 2_000_000n);
+  assert(created.contractAddress, 'forwarder');
+  forwarderAddress = created.contractAddress!.toLowerCase();
+  assert.equal(hex(await reader.code(bytes(forwarderAddress))), hex(runtime));
+  return forwarderAddress;
+}
+
+async function accountState(address: string) {
+  const proof = await reader.rpc.call<{ balance: string; nonce: string; storageHash: string; codeHash: string }>('eth_getProof',
+    [address, [], 'latest']);
+  return { balance: BigInt(proof.balance), nonce: BigInt(proof.nonce), storageHash: proof.storageHash.toLowerCase(),
+    codeHash: proof.codeHash.toLowerCase() };
+}
+
+type Watch = { label: string; read: () => Promise<unknown> };
+// The bridge state an excluded call must leave untouched: the vault's custody state and both emitters' balance, nonce and storage root.
+const bridgeWatch = (extra: Watch[] = []): Watch[] => [
+  { label: 'vaultState', read: async () => {
+    const v = await reader.vaultState(c.vault);
+    return { ...v, head: hex(v.head), previousHead: hex(v.previousHead) };
+  } },
+  { label: 'vaultAccount', read: () => accountState(vault) },
+  { label: 'recoveryAccount', read: () => accountState(recovery) },
+  ...extra,
+];
+
+// Offer `data` to `target` through the forwarder with padding past the limit. The RPC names the limit, and the signed transaction is excluded
+// from every block while the chain advances: no receipt, no log from either emitter, the watched state and the sender's nonce and balance
+// unchanged. A self-transfer at the same nonce then clears it from the pool.
+async function excludedOversize(name: string, target: string | Uint8Array, data: Uint8Array, value: bigint, gas: bigint,
+  watch: Watch[], requiredEpoch?: bigint) {
+  if (requiredEpoch !== undefined) await waitForImport(requiredEpoch);
+  const fwd = await receiptForwarder();
+  const call = forwardCall(OVERSIZE_PADDING, target, data);
+  const quantity = (v: bigint) => '0x' + v.toString(16);
+  let diagnostic: { code: number; message: string; data: unknown } | undefined;
+  await assert.rejects(reader.rpc.call('eth_call', [{ from: hex(signer.address), to: fwd, data: hex(call), value: quantity(value),
+    gas: quantity(gas), type: '0x2' }, 'latest']), (error: unknown) => {
+    assert(error instanceof RpcError && error.code === -32055, name + ': ' + String(error));
+    diagnostic = { code: error.code, message: error.message, data: error.data };
+    return true;
+  });
+  const projected = (diagnostic!.data as { length?: number } | undefined)?.length;
+  assert(typeof projected === 'number' && projected > RECEIPT_LIMIT, name + ': ' + JSON.stringify(diagnostic));
+  const state = async () => {
+    const out: Record<string, unknown> = {};
+    for (const w of watch) out[w.label] = await w.read();
+    out.sender = { nonce: await reader.nonce(signer.address, 'latest'), balance: await reader.balance(signer.address) };
+    return out;
+  };
+  const before = await state();
+  const nonce = await reader.nonce(signer.address);
+  assert.equal(nonce, await reader.nonce(signer.address, 'latest'), name + ': the signer has no pending transaction');
+  const { baseFee, priority } = await reader.fees();
+  const oversized = await signTx(signer, { chainId, nonce, gas, maxFeePerGas: 2n * baseFee + priority,
+    maxPriorityFeePerGas: priority, to: bytes(fwd), value, data: call });
+  writeFileSync(join(evidenceDir, name + '.signed'), oversized.raw);
+  // The window opens at the head seen before submission: the first block that can include the transaction is the next one.
+  const submittedAt = await reader.blockNumber();
+  assert.equal(hex(await reader.sendRaw(oversized.raw)), hex(oversized.hash));
+  const deadline = Date.now() + EXCLUSION_TIMEOUT_MS;
+  let height = submittedAt;
+  while (height < submittedAt + EXCLUSION_BLOCKS) {
+    if (Date.now() >= deadline) {
+      throw new Error(`${name}: the chain did not advance ${EXCLUSION_BLOCKS} blocks past ${submittedAt} within ${EXCLUSION_TIMEOUT_MS} ms `
+        + `(oversized tx ${hex(oversized.hash)}, last observed height ${height})`);
+    }
+    await delay(500);
+    height = await reader.blockNumber();
+  }
+  const excludedThrough = height;
+  assert.equal(await reader.receipt(oversized.hash), null, name + ': the oversized forwarded call was mined');
+  const after = await state();
+  assert.deepEqual(after, before, name + ': the excluded call changed state');
+  const window = { fromBlock: quantity(submittedAt + 1n), toBlock: quantity(excludedThrough) };
+  for (const address of [vault, recovery]) {
+    assert.deepEqual(await reader.rpc.call('eth_getLogs', [{ ...window, address }]), [], name + ': an emitter logged in the window');
+  }
+  const clear = await signTx(signer, { chainId, nonce, gas: 21_000n, maxFeePerGas: 4n * baseFee + 2n * priority + 2n,
+    maxPriorityFeePerGas: 2n * priority + 2n, to: signer.address, value: 0n, data: new Uint8Array() });
+  assert.equal(hex(await reader.sendRaw(clear.raw)), hex(clear.hash));
+  let cleared: Receipt | null = null;
+  for (let attempt = 0; attempt < 240 && !cleared; attempt++) {
+    cleared = await reader.receipt(clear.hash) as Receipt | null;
+    if (!cleared) await delay(500);
+  }
+  assert(cleared && cleared.status === '0x1', name + ': the clearing self-transfer');
+  assert.equal(await reader.receipt(oversized.hash), null, name + ': the replaced oversized call appeared');
+  const check = { name, forwarder: fwd, target: hex(toAddress(target)), padding: OVERSIZE_PADDING, value, gas,
+    oversizedTx: hex(oversized.hash), signedBytes: oversized.raw.length, projectedReceiptBytes: projected, limit: RECEIPT_LIMIT,
+    diagnostic, submittedAt, excludedThrough, emitterLogsInWindow: 0, before, after,
+    clearingTx: hex(clear.hash), clearedInBlock: BigInt(cleared.blockNumber) };
+  json(name + '.receipt-limit.json', check);
+  receiptLimitChecks.push(check);
+  return check;
+}
+
+// The receipt of a forwarded call that committed: within the limit, the forwarder's padding log last.
+function inProfileReceipt(name: string, mined: Receipt) {
+  const length = encodeReceiptJson(mined).length;
+  assert(length <= RECEIPT_LIMIT, name + ': ' + length);
+  const last = mined.logs.at(-1)!;
+  assert.equal(last.address.toLowerCase(), forwarderAddress, name + ': the forwarder log is last');
+  assert.equal(last.topics.length, 0);
+  assert.equal(bytes(last.data).length, Number(IN_PROFILE_PADDING));
+  const entry = { name, transactionHash: mined.transactionHash, blockNumber: BigInt(mined.blockNumber), blockHash: mined.blockHash,
+    type: mined.type, receiptBytes: length, limit: RECEIPT_LIMIT, logs: mined.logs.length };
+  inProfileReceipts.push(entry);
+  json(name + '.receipt-length.json', entry);
+  return mined;
+}
+
+async function wrappedInProfile(name: string, target: string | Uint8Array, data: Uint8Array, value: bigint, payer: LocalKeySigner,
+  gas: bigint, requiredEpoch?: bigint) {
+  const fwd = await receiptForwarder();
+  return inProfileReceipt(name, await send(name, fwd, forwardCall(IN_PROFILE_PADDING, target, data), value, '0x1', payer, gas, requiredEpoch));
+}
+
 if (resumeStage) await runOfflineRelayer(resumeStage);
 else if (erc20) await runErc20Holder();
 else if (qualify) await runQualificationCosts();
@@ -542,9 +698,11 @@ async function lockAsset(name: string, amount: bigint, firstOwner: Uint8Array, r
   return send(name, vault, depositErc20Calldata(requested, amount, firstOwner, rho));
 }
 
-async function certifyDeposit(name: string, mined: Receipt, nonce: bigint, amount: bigint, rho: Uint8Array, owner: Uint8Array) {
+async function certifyDeposit(name: string, mined: Receipt, nonce: bigint, amount: bigint, rho: Uint8Array, owner: Uint8Array,
+  trailingLogs = 0) {
   const data = depositedData(domain, amount, rho, owner);
-  if (!c.erc20) return certifyReceipt(name, mined, c.vault, { topics: [TOPIC.Deposited, u256(nonce)], data });
+  if (!c.erc20) return certifyReceipt(name, mined, c.vault, { topics: [TOPIC.Deposited, u256(nonce)], data }, 0, 1 + trailingLogs);
+  assert.equal(trailingLogs, 0, 'wrapped ERC20 deposits are not driven');
   const log = { topics: [TOPIC.ERC20Deposited, u256(nonce), concat(new Uint8Array(12), c.erc20.token)], data };
   const index = erc20Mode === 'fee' ? 2 : 1;
   return certifyReceipt(name, mined, c.vault, log, index, index + 1);
@@ -649,7 +807,8 @@ async function runErc20Holder() {
 
 type Burn = { evidence: Uint8Array; trust: TrustInput; paid: ExpectedLog };
 type Checkpoint = { from: number; seq: string; receipt: Receipt; event: { topics: string[]; data: string } };
-async function completeRecovery(b: Burn, name = 'run', restore?: Checkpoint, saveAt = Infinity, maxOperations = packetMax) {
+async function completeRecovery(b: Burn, name = 'run', restore?: Checkpoint, saveAt = Infinity, maxOperations = packetMax,
+  wrapped = false) {
   const authority = new RecoveryAuthority(b.trust, async (next) => writeFileSync(join(evidenceDir, 'authority.cbor'), await next.history.toBundle()));
   const session = await RecoverySession.create(gamma, b.evidence, authority, PRODUCTION_PARAMS,
     { salt, recovery: bytes(recovery), runtimeHash: recoveryHash, pins, vaultRuntimeHash: vaultHash });
@@ -711,8 +870,16 @@ async function completeRecovery(b: Burn, name = 'run', restore?: Checkpoint, sav
       assert(packet.shape.receiptBytes <= planned.shape.receiptBytes && packet.shape.openingBytes <= planned.shape.openingBytes);
     }
     const label = name + '-' + seq;
-    const mined = await send(label, recovery, packet.calldata, 0n, '0x1', signer, planned?.gas ?? 24_000_000n, packet.requiredSignerEpoch);
-    const cert = await certifyReceipt(label, mined, bytes(recovery), packet.event);
+    const gas = planned?.gas ?? 24_000_000n;
+    let mined: Receipt;
+    if (wrapped) {
+      // bft-core#1355: the recovery emitter's packet, wrapped with padding past the limit, is excluded; wrapped in profile, it commits
+      await excludedOversize(label + '-oversized', recovery, packet.calldata, 0n, gas, bridgeWatch(), packet.requiredSignerEpoch);
+      mined = await wrappedInProfile(label, recovery, packet.calldata, 0n, signer, gas, packet.requiredSignerEpoch);
+    } else {
+      mined = await send(label, recovery, packet.calldata, 0n, '0x1', signer, gas, packet.requiredSignerEpoch);
+    }
+    const cert = await certifyReceipt(label, mined, bytes(recovery), packet.event, 0, wrapped ? 2 : 1);
     await session.verifyEvent(cert.trust, cert.encoded, packet.event);
     await finishCalibrationWindow(label, runWindow);
     if (packet.state) writeFileSync(join(evidenceDir, label + '.state'), packet.state);
@@ -940,7 +1107,7 @@ function anotherPresentation(evidence: Uint8Array) {
 }
 
 async function createLoadClaims(label: string, count: number, recipient: Uint8Array, minIndex: bigint,
-  skew: boolean, captureBeforeCertification = false) {
+  skew: boolean, captureBeforeCertification = false, wrapDeposit = false) {
   const { GatewayAggregator } = await import('./wallet/core.js');
   const walletAgg = new GatewayAggregator(aggregator);
   const amount = BigInt(count);
@@ -949,8 +1116,19 @@ async function createLoadClaims(label: string, count: number, recipient: Uint8Ar
   const firstOwner = firstOwnerOf(owner.publicKey);
   const rho = rhoOf(domain, secret);
   const depositNumber = (await reader.vaultState(c.vault)).deposits + 1n;
-  const deposit = await lockAsset(label, amount, firstOwner, rho);
-  const dep = await certifyDeposit(label, deposit, depositNumber, amount, rho, firstOwner);
+  let deposit: Receipt;
+  if (wrapDeposit) {
+    // bft-core#1355: the deposit, wrapped with padding past the limit, is excluded; the same wrapped deposit in profile backs every
+    // claim below, so its receipt proof is the root-mint reason the aggregator certifies and the vault's lineage check verifies
+    assert(!c.erc20, 'the wrapped deposit check is native');
+    const call = depositCalldata(firstOwner, rho);
+    await excludedOversize(label + '-oversized', c.vault, call, amount, 2_000_000n, bridgeWatch());
+    assert.equal((await reader.vaultState(c.vault)).deposits + 1n, depositNumber, 'the excluded deposit took no deposit number');
+    deposit = await wrappedInProfile(label, c.vault, call, amount, signer, 2_000_000n);
+  } else {
+    deposit = await lockAsset(label, amount, firstOwner, rho);
+  }
+  const dep = await certifyDeposit(label, deposit, depositNumber, amount, rho, firstOwner, wrapDeposit ? 1 : 0);
   const beforeCertification = captureBeforeCertification
     ? await reader.rpc.call<{ hash: string; number: string }>('eth_getBlockByNumber', ['finalized', false])
     : undefined;
@@ -1023,7 +1201,7 @@ async function runQualificationCustody() {
   const initialBalance = await reader.balance(c.vault);
   assert.equal(initial.segment, 0n);
   assert.equal(initial.population, 0n);
-  const { claims, trust, beforeCertification } = await createLoadClaims('deposit', n + 1, recipient, 0n, skew, true);
+  const { claims, trust, beforeCertification } = await createLoadClaims('deposit', n + 1, recipient, 0n, skew, true, receiptLimit);
   const target = claims[0], late = claims[n];
   const ordinaryCall = (claim: typeof target, history: Uint8Array = new Uint8Array()) =>
     redeemCalldata(claim.evidence, claim.verdict.eta, claim.verdict.minSegment, history);
@@ -1082,7 +1260,8 @@ async function runQualificationCustody() {
     arrivedDuringCall: bigint; beforeBacklog: bigint; afterBacklog: bigint }[] = [];
   const loadPayer = new LocalKeySigner(randomBytes(32));
   await send('catch-up-funding', hex(loadPayer.address), new Uint8Array(), 10n ** 18n);
-  const lateRecovery = await completeRecovery({ ...late, trust }, 'late-run');
+  // bft-core#1355: the late return's packets go through the forwarder; late-advance then consumes the last one's receipt on chain
+  const lateRecovery = await completeRecovery({ ...late, trust }, 'late-run', undefined, Infinity, packetMax, receiptLimit);
   type AdvanceCursor = { seq: bigint; receipt: Uint8Array; next: bigint; head: Uint8Array; trust: TrustInput };
   let lateCursor: AdvanceCursor = { ...lateRecovery.prior, next: 0n, head: h0, trust: lateRecovery.trust };
   let pending: Promise<AdvanceCursor> | undefined;
@@ -1111,64 +1290,26 @@ async function runQualificationCustody() {
       return gap;
     }));
 
-  // bft-core#1355: the payout that seals segment 0 is first offered in an oversized wrapped form, which the bridge-receipt rule excludes,
-  // then settled directly by an independent payer. One claim per batch, so the check sees exactly that payout.
-  const wrapper = receiptLimit ? await deployWrapper() : undefined;
-  const receiptChecks: unknown[] = [];
-  async function oversizedThenHonest(claim: typeof target, data: Uint8Array) {
-    const name = 'receipt-limit';
-    const recipientBefore = await reader.balance(recipient);
-    const stateBefore = await reader.vaultState(c.vault);
-    const paidBefore = (await reader.paid(c.vault, claim.verdict.eta, 0n)).length;
-    const wrapped = concat(u256(6000n), data);
-    let diagnostic: unknown;
-    await assert.rejects(reader.rpc.call('eth_call', [{ from: funded, to: wrapper, data: hex(wrapped), gas: '0xb71b00', type: '0x2' }, 'latest']),
-      (error: unknown) => {
-        assert(error instanceof RpcError && error.code === -32055, String(error));
-        diagnostic = { code: error.code, message: error.message, data: error.data };
-        return true;
-      });
+  // bft-core#1355: the payout that seals segment 0 is first offered through the forwarder with padding past the limit, which the
+  // bridge-receipt rule excludes, then through the forwarder in profile by an independent payer. One claim per batch, so the check sees
+  // exactly that payout. Its seal receipt is the seal-0 evidence that late-advance and the race verify on chain.
+  const forwardedPayouts = new Set<string>();
+  const payoutChecks: { eta: string; excluded: string; inProfile: string }[] = [];
+  async function oversizedThenInProfile(claim: typeof target, data: Uint8Array) {
+    const paid = async () => (await reader.paid(c.vault, claim.verdict.eta, 0n)).length;
+    const excluded = await excludedOversize('payout-seal-0-oversized', c.vault, data, 0n, 12_000_000n, bridgeWatch([
+      { label: 'recipientBalance', read: () => reader.balance(recipient) },
+      { label: 'paidForEta', read: paid },
+    ]));
+    const fwd = await receiptForwarder();
     const { baseFee, priority } = await reader.fees();
-    const nonce = await reader.nonce(signer.address);
-    const oversized = await signTx(signer, { chainId, nonce, gas: 12_000_000n, maxFeePerGas: 2n * baseFee + priority,
-      maxPriorityFeePerGas: priority, to: bytes(wrapper!), value: 0n, data: wrapped });
-    assert.equal(hex(await reader.sendRaw(oversized.raw)), hex(oversized.hash));
-    const from = await reader.blockNumber();
-    while (await reader.blockNumber() < from + 8n) await delay(500);
-    assert.equal(await reader.receipt(oversized.hash), null, 'the oversized wrapped payout was mined');
-    const stateAfter = await reader.vaultState(c.vault);
-    assert.equal(await reader.balance(recipient), recipientBefore, 'recipient balance');
-    assert.equal(stateAfter.outstanding, stateBefore.outstanding, 'liability');
-    assert.equal(stateAfter.segment, stateBefore.segment, 'segment');
-    assert.equal(hex(stateAfter.head), hex(stateBefore.head), 'segment head');
-    assert.equal((await reader.paid(c.vault, claim.verdict.eta, 0n)).length, paidBefore, 'redemption');
-    assert.equal(await reader.nonce(signer.address, 'latest'), nonce, 'the sender nonce did not move');
-    const excludedThrough = await reader.blockNumber();
-    // clear the pooled oversized transaction at its nonce, then the independent payer settles the payout directly
-    const clear = await signTx(signer, { chainId, nonce, gas: 21_000n, maxFeePerGas: 4n * baseFee + 2n * priority + 2n,
-      maxPriorityFeePerGas: 2n * priority + 2n, to: signer.address, value: 0n, data: new Uint8Array() });
-    assert.equal(hex(await reader.sendRaw(clear.raw)), hex(clear.hash));
-    const honest = await signTx(loadPayer, { chainId, nonce: await reader.nonce(loadPayer.address), gas: 12_000_000n,
-      maxFeePerGas: 2n * baseFee + priority, maxPriorityFeePerGas: priority, to: c.vault, value: 0n, data });
-    assert.equal(hex(await reader.sendRaw(honest.raw)), hex(honest.hash));
-    receiptChecks.push({ eta: hex(claim.verdict.eta), oversizedTx: hex(oversized.hash), submittedAt: from, excludedThrough, diagnostic,
-      clearingTx: hex(clear.hash), honestTx: hex(honest.hash), honestPayer: hex(loadPayer.address),
-      before: { recipient: recipientBefore, outstanding: stateBefore.outstanding, segment: stateBefore.segment, head: hex(stateBefore.head) } });
-    return honest;
-  }
-  async function deployWrapper() {
-    // calldatacopy(0, 0, size); call(gas, vault, 0, 32, size - 32, 0, 0) or revert; log0(0, calldataload(0))
-    const v = c.vault;
-    const body = [0x36, 0x60, 0x00, 0x60, 0x00, 0x37, 0x60, 0x00, 0x60, 0x00, 0x60, 0x20, 0x36, 0x03, 0x60, 0x20, 0x60, 0x00,
-      0x73, ...v, 0x5a, 0xf1, 0x15, 0x60, 0x00, 0x57, 0x60, 0x00, 0x35, 0x60, 0x00, 0xa0, 0x00, 0x5b, 0x60, 0x00, 0x80, 0xfd];
-    // the JUMPI target (byte 43, after 18 prefix bytes, PUSH20 vault, GAS, CALL, ISZERO, PUSH1) is the trailing revert's JUMPDEST
-    assert.equal(body[44], 0x57);
-    body[43] = body.length - 5;
-    const runtime = Uint8Array.from(body);
-    const init = concat(Uint8Array.of(0x60, runtime.length, 0x80, 0x60, 0x0b, 0x60, 0x00, 0x39, 0x60, 0x00, 0xf3), runtime);
-    const created = await send('receipt-limit-wrapper', '0x', init, 0n, '0x1', signer, 2_000_000n);
-    assert(created.contractAddress, 'wrapper');
-    return created.contractAddress!.toLowerCase();
+    const inProfile = await signTx(loadPayer, { chainId, nonce: await reader.nonce(loadPayer.address), gas: 12_000_000n,
+      maxFeePerGas: 2n * baseFee + priority, maxPriorityFeePerGas: priority, to: bytes(fwd), value: 0n,
+      data: forwardCall(IN_PROFILE_PADDING, c.vault, data) });
+    assert.equal(hex(await reader.sendRaw(inProfile.raw)), hex(inProfile.hash));
+    forwardedPayouts.add(hex(inProfile.hash));
+    payoutChecks.push({ eta: hex(claim.verdict.eta), excluded: excluded.oversizedTx, inProfile: hex(inProfile.hash) });
+    return inProfile;
   }
 
   // Offer batches to the pool without waiting for each transaction's receipt.
@@ -1194,7 +1335,7 @@ async function runQualificationCustody() {
     for (const [j, claim] of batch.entries()) {
       const data = ordinaryCall(claim, eligibleHistory(claim, endpoint));
       if (receiptLimit && segments.length === 0 && ids.length + j === Number(c.K) - 1) {
-        submitted.push(await oversizedThenHonest(claim, data));
+        submitted.push(await oversizedThenInProfile(claim, data));
         continue;
       }
       const tx = await signTx(signer, { chainId, nonce: nonce + BigInt(j), gas: 12_000_000n,
@@ -1217,7 +1358,9 @@ async function runQualificationCustody() {
       const mined = await record(name, receipt as Receipt, first, tx.raw.length);
       ids.push(claim.verdict.eta);
       const sealing = ids.length === Number(c.K);
-      await certifyReceipt(name, mined, c.vault, claim.paid, 0, sealing ? 2 : 1);
+      const forwarded = forwardedPayouts.has(hex(tx.hash));
+      if (forwarded) inProfileReceipt(name, mined);
+      await certifyReceipt(name, mined, c.vault, claim.paid, 0, (sealing ? 2 : 1) + Number(forwarded));
       if (sealing) {
         ids.sort(Buffer.compare);
         const tree = GapTree.build(ids)!;
@@ -1226,7 +1369,7 @@ async function runQualificationCustody() {
         const seal = { topics: [sealTopic, u256(index)], data: abiEncode([
           { word: head }, { word: after }, { bytes: concat(...ids) },
         ]) };
-        sealEvidence.push((await certifyReceipt('seal-' + index, mined, c.vault, seal, 1, 2)).encoded);
+        sealEvidence.push((await certifyReceipt('seal-' + index, mined, c.vault, seal, 1, 2 + Number(forwarded))).encoded);
         segments.push(checkSegmentLog(domain, c.K, index, head, seal.data));
         const buckets = Array.from({ length: Number(c.B) }, (_, b) => ids.filter(id => (id[0] >> 4) === b).length);
         windows.push({ segment: index, block: mined.blockNumber, buckets, observedMs: Date.now(), batchStartMs: first });
@@ -1236,10 +1379,8 @@ async function runQualificationCustody() {
     }
   }
   if (receiptLimit) {
-    const check = receiptChecks[0] as { eta: string };
-    assert(check, 'the receipt-limit check ran');
-    assert.equal((await reader.paid(c.vault, bytes(check.eta), 0n)).length, 1, 'the excluded payout settled exactly once');
-    json('receipt-limit.json', { checks: receiptChecks, sealedSegment0: hex(segments[0].after), sealEvidenceBytes: sealEvidence[0].length });
+    assert.equal(payoutChecks.length, 1, 'the payout receipt-limit check ran once');
+    assert.equal((await reader.paid(c.vault, bytes(payoutChecks[0].eta), 0n)).length, 1, 'the excluded payout settled exactly once');
   }
   const evicted = await reader.vaultState(c.vault);
   assert.equal(evicted.segment, BigInt(loadSegments));
@@ -1319,6 +1460,10 @@ async function runQualificationCustody() {
   await certifyReceipt('late-paid', attempts[winner], c.vault, late.paid);
   assert.deepEqual(attempts[1 - winner].logs, []);
   await evmRefusal('race-refused', quotes[1 - winner].data, 'AlreadyPaid(bytes32)', late.verdict.eta);
+  if (receiptLimit) {
+    json('receipt-limit.json', { limit: RECEIPT_LIMIT, forwarder: forwarderAddress, excluded: receiptLimitChecks, inProfile: inProfileReceipts,
+      payouts: payoutChecks, sealEvidence0Bytes: sealEvidence[0].length, lateAdvanceNext: lateCursor.next, raceWinner: quotes[winner].name });
+  }
   json('race.json', { winner: quotes[winner].name, attempts: quotes.map(({ name, payer, estimate, gas }, i) => ({
     name, payer: hex(payer.address), estimate, submittedGas: gas, status: attempts[i].status,
     transactionHash: attempts[i].transactionHash,
