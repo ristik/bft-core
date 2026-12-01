@@ -20,6 +20,8 @@ COPY contracts /opt/bridge/contracts
 RUN cd /opt/bridge/contracts \
     && PATH="/foundry:$PATH" bash script/nb2/build-artifacts.sh > /tmp/nb2-keccaks.json \
     && diff -u artifacts/nb2-v1.1-keccaks.json /tmp/nb2-keccaks.json
+RUN cd /opt/bridge/contracts \
+    && /foundry/forge build -j 4 --use 0.8.37 --out out-nb2-erc20 --no-lint src/nb2/erc20 src/WUCT.sol
 COPY native-bridge-plugins /opt/bridge/native-bridge-plugins
 RUN cd /opt/bridge/native-bridge-plugins && npm ci --no-audit --no-fund && npm run build && npx --no-install tsx --version
 

@@ -38,6 +38,27 @@ class BridgeReceiptsTest(unittest.TestCase):
         roles = sorted(r for _, r in br.emitters(native, erc20))
         self.assertEqual(roles, ['erc20-factory', 'erc20-recovery', 'erc20-vault', 'native-recovery', 'native-vault'])
 
+    def test_managed_erc20_plan_binds_all_deployments_and_activations(self):
+        deployer = '0x' + '11' * 20
+        inputs = {'version': 1, 'tokenCount': 2, 'artifactKeccak': {
+            name: ['0x' + f'{i:02x}' * 32, '0x' + '22' * 32] for i, name in enumerate(br.ERC20_TEMPLATES, 1)
+        }}
+        plan = br.managed_erc20_plan(inputs, deployer)
+        self.assertEqual(plan['factory'], br.create_address(deployer, 7))
+        hashes = inputs['artifactKeccak']
+        for i in range(2):
+            token = br.create_address(deployer, 8 + i)
+            vault, recovery = br.erc20_children(plan['factory'], token, hashes['ERC20BridgeVault'][0], hashes['ERC20BridgeRecovery'][0])
+            self.assertEqual(plan['children'][token], {'vault': vault, 'recovery': recovery, 'tokenNonce': 8+i, 'activationNonce': 10+i})
+        emitters = br.emitters(br.native_plan(deployer), plan)
+        self.assertEqual(len(emitters), 7)
+        self.assertEqual(br.table_account(emitters)['storage']['0x' + '00' * 32], '0x' + '00' * 31 + '07')
+        for bad in (0, True, 15, '1'):
+            with self.assertRaises(br.BridgeReceiptsError):
+                br.managed_erc20_plan({**inputs, 'tokenCount': bad}, deployer)
+        with self.assertRaises(br.BridgeReceiptsError):
+            br.managed_erc20_plan({**inputs, 'artifactKeccak': {k: v for k, v in hashes.items() if k != 'WUCT'}}, deployer)
+
     def test_vr_patch(self):
         pins = {'release': '0x' + '55' * 32, 'notBeforeUcTime': 0, 'digest': '0x' + '66' * 32}
         counters = br._slot(br.SLOT_COUNTERS)
@@ -61,10 +82,100 @@ import subprocess as _subprocess
 import sys as _sys
 import tempfile as _tempfile
 from pathlib import Path as _Path
+from unittest.mock import patch
 
 _sys.path.insert(0, str(_Path(__file__).resolve().parent / 'bridge' / 'nb2'))
 _sys.path.insert(0, str(_Path(__file__).resolve().parent / 'bridge'))
 import deploy_nb2  # noqa: E402
+
+
+class ERC20PriorActivationTest(unittest.TestCase):
+    def test_multi_token_plan_spends_repeat_nonce_and_publishes_original_activation(self):
+        deployer = '0x' + '11' * 20
+        runtime = '0x' + '22' * 32
+        event = '0x' + '56' * 32
+        gamma = '0x1234'
+        domain = deploy_nb2.digest(bytes.fromhex(gamma[2:]))
+        graph = br.managed_erc20_plan({'version': 1, 'tokenCount': 2, 'artifactKeccak': {
+            name: ['0x' + f'{i:02x}' * 32, runtime] for i, name in enumerate(br.ERC20_TEMPLATES, 1)
+        }}, deployer)
+        tokens = list(graph['children'])
+        calls = []
+
+        def receipt(block, tx, token=None):
+            block_hash = '0x' + f'{block:02x}' * 32
+            tx_hash = '0x' + f'{tx:02x}' * 32
+            logs = []
+            if token:
+                plan = graph['children'][token]
+                topics = [event, *('0x' + '00' * 12 + a[2:] for a in (token, plan['vault'], plan['recovery']))]
+                logs = [{'address': graph['factory'], 'topics': topics, 'data': domain + runtime[2:] * 2,
+                         'blockNumber': hex(block), 'blockHash': block_hash, 'transactionHash': tx_hash, 'logIndex': '0x0'}]
+            return {'status': '0x1', 'blockNumber': hex(block), 'blockHash': block_hash, 'transactionHash': tx_hash, 'logs': logs}
+
+        original = receipt(12, 0x71, tokens[0])
+        activation = {**original['logs'][0], 'logIndex': '0x1'}
+        # A smart account can emit before calling the factory, even with the same topics.
+        unrelated = {**activation, 'address': '0x' + '99' * 20, 'data': '0x', 'logIndex': '0x0'}
+        repeat = receipt(13, 0x72)
+        fresh = receipt(14, 0x73, tokens[1])
+
+        def create(gen, code, name, *, nonce, preflight, **kwargs):
+            preflight()
+            return {**receipt(nonce + 2, nonce), 'contractAddress': br.create_address(deployer, nonce)}
+
+        def send(gen, args, label, *, nonce, preflight, **kwargs):
+            preflight()
+            self.assertEqual(args[:2], (graph['factory'], 'activate(address,bytes,bytes)'))
+            self.assertEqual(args[2], tokens[nonce - 10])
+            return {10: repeat, 11: fresh}[nonce]
+
+        def rpc(gen, target, method, *args):
+            if method == 'eth_getLogs':
+                self.assertEqual(args, ({'address': graph['factory'], 'topics': activation['topics'],
+                                         'fromBlock': '0xa', 'toBlock': '0xd'},))
+                return [activation]
+            if method == 'eth_getBlockByNumber':
+                return {'number': repeat['blockNumber'], 'hash': repeat['blockHash']} if args[0] == 'finalized' else {
+                    'hash': {original['blockNumber']: original['blockHash'], repeat['blockNumber']: repeat['blockHash']}[args[0]]}
+            if method == 'eth_getTransactionReceipt':
+                self.assertEqual(args, (original['transactionHash'],))
+                return {**original, 'logs': canonical_logs}
+            self.assertEqual(method, 'eth_call')
+            return gamma
+
+        def cast(gen, method, *args):
+            return {'abi-encode': '0x', 'keccak': event, 'sig': '0x12345678', 'abi-decode': gamma}[method]
+
+        native = {'deployer': deployer, 'descriptors': {key: runtime for key in deploy_nb2.DESCRIPTORS},
+                  'contracts': {'receipts': {'address': br.create_address(deployer, 0)}, 'registry': {'runtimeCodeHash': runtime}}}
+        with _tempfile.TemporaryDirectory() as tmp:
+            work = _Path(tmp)
+            (work / 'public/descriptors').mkdir(parents=True)
+            with (patch.object(deploy_nb2, 'create', create),
+                  patch.multiple(deploy_nb2, send=send, rpc=rpc, cast=cast,
+                                 tools=lambda *args, **kwargs: '{}', code_hash=lambda *args: runtime,
+                                 require_nonce=lambda gen, target, sender, nonce, label: calls.append((sender, nonce)))):
+                def deploy():
+                    calls.clear()
+                    return deploy_nb2.deploy_erc20(work, None, work, {'genesis_hash': runtime}, runtime, 100, native, graph,
+                                                   {name: '0x1234' for name in br.ERC20_TEMPLATES})
+
+                for case, canonical_logs in (
+                    ('missing', [unrelated]),
+                    ('ambiguous', [unrelated, activation, {**activation, 'logIndex': '0x2'}]),
+                ):
+                    with self.subTest(case=case), self.assertRaisesRegex(SystemExit, 'exactly one matching factory event'):
+                        deploy()
+
+                canonical_logs = [unrelated, activation]
+                result = deploy()
+        self.assertEqual(calls, [(deployer, nonce) for nonce in range(5, 12)])
+        self.assertEqual(result['assets'][tokens[0]]['activationTx'], original['transactionHash'])
+        self.assertEqual(result['assets'][tokens[0]]['block'], 12)
+        self.assertEqual(result['assets'][tokens[0]]['blockHash'], original['blockHash'])
+        self.assertEqual(result['assets'][tokens[1]]['activationTx'], fresh['transactionHash'])
+        self.assertEqual(result['block'], 14)
 
 
 class DeploymentBindingTest(unittest.TestCase):
