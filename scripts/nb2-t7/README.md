@@ -118,16 +118,27 @@ Run the driver with `NB2_RESUME_STAGE=settle` and the alternate archive. Copy
 the resulting settlement evidence back before removing the handoff marker.
 
 Set `NB2_RECEIPT_LIMIT=1` on the custody workload to check the 4,083-byte
-bridge-receipt limit (bft-core#1355). This requires a VR generation with the rule
-latched at genesis, set with `VR_LANE=1 BRIDGE_RULE=1 BRIDGE_NATIVE=1 VR_AGG=1`
-and `scripts/reth-paired-devnet.sh`. The driver deploys a forwarder contract. The
+bridge-receipt limit (bft-core#1355). It runs only on a VR generation with the
+rule latched at genesis, under `scripts/reth-paired-devnet.sh 4 10` with exactly
+these flags:
+
+```sh
+VR_LANE=1 VR_AGG=1 VR_UTB=1 Q3_B1=1 M2_PROFILE2=1 SIGNING=authority \
+BRIDGE_RULE=1 BRIDGE_NATIVE=1 NB2_T7_LANE=1 NB2_QUALIFY_CUSTODY=1 NB2_RECEIPT_LIMIT=1
+```
+
+Leave `NB2_QUALIFY_COSTS`, `NB2_QUALIFY_OFFLINE`, `NB2_QUALIFY_ERC20`,
+`NB2_ERC20_MODE` and `NB2_RESUME_STAGE` unset. The driver refuses to start if
+`NB2_RECEIPT_LIMIT=1` would select any workload other than native custody, or if
+the genesis pins no emitters. The driver deploys a forwarder contract. The
 forwarder makes the inner call, passes its value on and then logs padding of its
 own. The driver covers three calls: the load deposit, each packet of the late
 return's recovery run, and the payout that seals segment 0. It first sends each
 call with 6,000 bytes of padding and checks the following:
 
 - `eth_call` returns `-32055` with a projected length over the limit;
-- no block includes the transaction for eight blocks;
+- no block includes the transaction in the eight blocks after the head seen
+  before submission;
 - neither emitter logs in that window;
 - the vault state, both emitters' storage roots, and the sender's nonce and
   balance are unchanged.
@@ -138,6 +149,12 @@ verified receipt proof. The forwarded deposit backs every load claim.
 Late-advance consumes the forwarded Complete and the forwarded seal-0 receipt on
 chain. The results are in `receipt-limit.json`, and each call's files are named
 `*-oversized.receipt-limit.json` and `*.receipt-length.json`.
+
+The wait for those eight blocks has an elapsed deadline set by
+`NB2_EXCLUSION_TIMEOUT_MS` (default 300,000). If the chain stalls, the driver
+fails and names the call, the transaction hash and the last height it observed.
+`drive.sh` sets no deadline of its own and relies on the driver's deadline for
+this wait.
 
 Set `NB2_LOAD_SEGMENTS=12 NB2_LOAD_SKEW=1` on the custody workload for
 concentrated bucket traffic and simultaneous gap advancement. Set

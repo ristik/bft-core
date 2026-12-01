@@ -37,6 +37,15 @@ const funded = '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266';
 const deployer = (process.env.NB2_DEPLOYER ?? funded).toLowerCase();
 const pinnedEmitters = process.env.NB2_PINNED_EMITTERS ? JSON.parse(process.env.NB2_PINNED_EMITTERS) as { vault: string; recovery: string } : undefined;
 const receiptLimit = process.env.NB2_RECEIPT_LIMIT === '1';
+// bft-core#1355: the receipt-limit checks live only in the native custody workload on a generation whose genesis pins the emitters.
+// Refuse any other dispatch, before reading keys or touching the chain, rather than exit successfully without running them.
+if (receiptLimit) {
+  const other = [resumeStage && 'NB2_RESUME_STAGE', erc20Mode && 'NB2_ERC20_MODE', process.env.NB2_QUALIFY_COSTS === '1' && 'NB2_QUALIFY_COSTS=1',
+    process.env.NB2_QUALIFY_CUSTODY !== '1' && 'no NB2_QUALIFY_CUSTODY=1', !pinnedEmitters && 'no genesis-pinned emitters (BRIDGE_RULE=1)'].filter(Boolean);
+  if (other.length > 0) {
+    throw new Error(`NB2_RECEIPT_LIMIT=1 runs only the native custody workload (NB2_QUALIFY_CUSTODY=1 on a BRIDGE_RULE=1 BRIDGE_NATIVE=1 VR generation); refused: ${other.join(', ')}`);
+  }
+}
 const hex = (raw: Uint8Array) => '0x' + toHex(raw);
 const bytes = (value: string) => fromHex(value.trim().replace(/^0x/, ''))!;
 const text = (name: string) => readFileSync(join(laneOut, name), 'utf8').trim();
@@ -61,6 +70,9 @@ assert(route === 'both' || route === 'recovered', 'NB2_ROUTE');
 const depth = route === 'both' ? option('NB2_SPLIT_DEPTH', 1, 1, 20) : option('NB2_SPLIT_DEPTH', 0, 0, 20);
 const qualify = process.env.NB2_QUALIFY_COSTS === '1';
 const qualifyCustody = process.env.NB2_QUALIFY_CUSTODY === '1';
+// bft-core#1355: every receipt-limit exclusion observes this many blocks after the submission head, within an elapsed deadline.
+const EXCLUSION_BLOCKS = 8n;
+const EXCLUSION_TIMEOUT_MS = option('NB2_EXCLUSION_TIMEOUT_MS', 300_000, 10_000, 3_600_000);
 const archiveSegments = option('NB2_ARCHIVE_SEGMENTS', 2, 2, 4096);
 const peakRestore = process.env.NB2_OFFLINE_PEAK === '1';
 const packetMax = option('NB2_PACKET_OPERATIONS', qualify ? 16 : 2, 1, 16);
@@ -504,14 +516,24 @@ async function excludedOversize(name: string, target: string | Uint8Array, data:
   const oversized = await signTx(signer, { chainId, nonce, gas, maxFeePerGas: 2n * baseFee + priority,
     maxPriorityFeePerGas: priority, to: bytes(fwd), value, data: call });
   writeFileSync(join(evidenceDir, name + '.signed'), oversized.raw);
-  assert.equal(hex(await reader.sendRaw(oversized.raw)), hex(oversized.hash));
+  // The window opens at the head seen before submission: the first block that can include the transaction is the next one.
   const submittedAt = await reader.blockNumber();
-  while (await reader.blockNumber() < submittedAt + 8n) await delay(500);
+  assert.equal(hex(await reader.sendRaw(oversized.raw)), hex(oversized.hash));
+  const deadline = Date.now() + EXCLUSION_TIMEOUT_MS;
+  let height = submittedAt;
+  while (height < submittedAt + EXCLUSION_BLOCKS) {
+    if (Date.now() >= deadline) {
+      throw new Error(`${name}: the chain did not advance ${EXCLUSION_BLOCKS} blocks past ${submittedAt} within ${EXCLUSION_TIMEOUT_MS} ms `
+        + `(oversized tx ${hex(oversized.hash)}, last observed height ${height})`);
+    }
+    await delay(500);
+    height = await reader.blockNumber();
+  }
+  const excludedThrough = height;
   assert.equal(await reader.receipt(oversized.hash), null, name + ': the oversized forwarded call was mined');
-  const excludedThrough = await reader.blockNumber();
   const after = await state();
   assert.deepEqual(after, before, name + ': the excluded call changed state');
-  const window = { fromBlock: quantity(submittedAt), toBlock: quantity(excludedThrough) };
+  const window = { fromBlock: quantity(submittedAt + 1n), toBlock: quantity(excludedThrough) };
   for (const address of [vault, recovery]) {
     assert.deepEqual(await reader.rpc.call('eth_getLogs', [{ ...window, address }]), [], name + ': an emitter logged in the window');
   }
