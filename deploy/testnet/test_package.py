@@ -3066,6 +3066,8 @@ class NB2DriverKeys(unittest.TestCase):
             for path in profile['specification']:
                 blob = subprocess.check_output(['git', '-C', str(bft[0]), 'show', f'{bft[1]}:{path}'])
                 sources[path] = hashlib.sha256(blob).hexdigest()
+            amendment = 'docs/design/nb2-continuation-v1.1-holder-commitment.md'
+            sources[amendment] = hashlib.sha256((m.REPO / amendment).read_bytes()).hexdigest()
             self.assertEqual(json.loads(index)['semanticProfileSources'], sources)
             self.assertEqual(hashes['build-index'], '0x' + hashlib.sha256(index).hexdigest())
 
