@@ -2928,7 +2928,13 @@ class NB2DriverKeys(unittest.TestCase):
             index = (gen / 'public/descriptors/build-index.json').read_bytes()
             self.assertEqual(hashes['build-index'], '0x' + hashlib.sha256(index).hexdigest())
             sources = json.loads(index)['semanticProfileSources']
-            self.assertEqual(set(sources), set(json.loads(profile)['specification']))
+            self.assertEqual(set(sources) - set(json.loads(profile)['specification']),
+                             {'docs/design/nb2-continuation-v1.1-holder-commitment.md'})
+            self.assertLessEqual(set(json.loads(profile)['specification']), set(sources))
+            self.assertEqual(sources['docs/design/nb2-continuation-v1.1.md'],
+                             '0ea101251ae133ddb4b24e68b84dec7a6d0cdb725a347d996946cab403187c6b')
+            self.assertEqual(sources['docs/design/nb2-continuation-v1.1-holder-commitment.md'],
+                             '67a60baf36aef059991ce2dea86a9d7054b2c90472efe84f69f2165712833504')
             for name, sha in sources.items():
                 self.assertEqual(hashlib.sha256((m.REPO / name).read_bytes()).hexdigest(), sha)
             for revision in ({}, {'executionRevision': 1}):

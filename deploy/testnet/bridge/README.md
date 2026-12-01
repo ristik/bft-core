@@ -58,12 +58,19 @@ python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
 
 For the #1410 ERC20 deployment, generate a funding-disabled candidate for one
 factory token from the verified and checksummed deployment evidence.
+The publisher opens the token's deployed Γ pins with the ERC20 build index and
+its referenced native index. The archived #1410 deployment predates the holder
+commitment amendment. Its release supports the wallet loader test with funding disabled.
 
 ```sh
 python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
   "$NATIVE_RELEASE" erc20-deployment.json wuct-release.json --erc20-token "$TOKEN" \
   --evidence-sha256 "$VERIFIED_EVIDENCE_SHA256" --wallet-revision "$WALLET_COMMIT"
 ```
+
+For ERC20 qualification on a deployment that binds the amendment, supply
+`--erc20-evidence`, `--evidence-sha256` and `--native-release` again so the
+publisher can verify that the review still names the deployed asset and indices.
 
 The TypeScript wallet requires `NB2_ADMISSION_BINDING` from independently
 verified release inputs. Its value is the `0x`-prefixed SHA-256 of the compact,

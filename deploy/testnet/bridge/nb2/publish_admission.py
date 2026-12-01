@@ -9,9 +9,44 @@ from pathlib import Path
 import sys
 
 from release_nb2 import TESTNET, admission_envelopes, active_services, is_vr_package, peer_signed_limit
-from admission_envelopes import MAX_FRAME, release_specifications, word
+from admission_envelopes import HOLDER_SPEC, MAX_FRAME, release_specifications, word
 
 sys.path.insert(0, str(TESTNET))
+
+DESCRIPTORS = ('cert-batch-v2', 'rsmt-member-v1', 'registry-layout', 'execution', 'build-index', 'primitive-vectors')
+
+
+def build_index_digest(index):
+    return '0x' + hashlib.sha256((json.dumps(index, sort_keys=True) + '\n').encode()).hexdigest()
+
+
+def verify_asset_indices(package, graph, indices):
+    from evm_keys import keccak256
+    raw = lambda value: bytes.fromhex(value.removeprefix('0x'))
+    label = lambda name, *parts: keccak256(keccak256(('UNICITY/NB2/CONT/1.1/' + name).encode()) + b''.join(parts))
+    native, asset = indices['native'], indices['erc20']
+    descriptors = graph['descriptors']
+    artifacts = package['artifacts']
+    if (asset['nativeBuildIndex'] != build_index_digest(native) or
+            asset['artifactKeccak'] != package['bridge_receipts']['erc20']['plan']['artifactKeccak'] or
+            build_index_digest(asset) != descriptors['build-index'] or
+            any(native[k] != artifacts[v] for k, v in
+                (('sources', 'sources'), ('binarySha256', 'binary_sha256'), ('nodeImages', 'images')))):
+        raise SystemExit('ERC20 build index or referenced native build index differs from deployment evidence')
+    nodes = graph['contracts']
+    registry = label('REGISTRY', raw(nodes['registry']['runtimeCodeHash']), raw(descriptors['registry-layout']))
+    records = [(1, raw(nodes['ordinary']['address']), raw(nodes['ordinary']['runtimeCodeHash'])),
+               (2, raw(nodes['receipts']['address']), raw(nodes['receipts']['runtimeCodeHash'])),
+               (3, (0x100).to_bytes(20, 'big'), raw(descriptors['cert-batch-v2'])),
+               (4, (0x102).to_bytes(20, 'big'), raw(descriptors['rsmt-member-v1'])),
+               (5, raw(nodes['registry']['address']), registry),
+               (256, raw(nodes['lineage']['address']), raw(nodes['lineage']['runtimeCodeHash']))]
+    release = label('RELEASE', *(raw(descriptors[name]) for name in DESCRIPTORS))
+    pins = label('PINS', release, b'\x00\x06', *(role.to_bytes(2, 'big') + addr + digest for role, addr, digest in records))
+    gamma = raw(graph['gamma'])
+    if raw(graph['pins']) != pins or gamma[-32:] != pins or hashlib.sha256(gamma).digest() != raw(graph['domain']):
+        raise SystemExit('ERC20 build descriptors do not open the deployed Gamma pins')
+    return all(native['semanticProfileSources'].get(path) == digest for path, digest in release_specifications().items())
 
 
 def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_revision):
@@ -54,34 +89,67 @@ def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_
         'vaultInitcodeHash': hashes['ERC20BridgeVault'][0], 'recoveryInitcodeHash': hashes['ERC20BridgeRecovery'][0],
         'activationTx': result['activationTx'], 'fundingQualified': False, 'payoutLogs': [{'topics': 3, 'dataLength': 32}],
     }
+    native_release = native['deployment']
+    native_descriptors = native_release['descriptors']
+    sources = json.loads(Path(__file__).with_name('semantic-profile-sources-tip.json').read_bytes())
+    artifacts = package['artifacts']
+    native_index = {'sources': artifacts['sources'], 'binarySha256': artifacts['binary_sha256'],
+                    'nodeImages': artifacts['images'], 'bridgeImage': native['bridge']['image'], 'semanticProfileSources': sources}
+    if build_index_digest(native_index) != native_descriptors['build-index']:
+        native_index['semanticProfileSources'] = {path: digest for path, digest in sources.items() if path != HOLDER_SPEC}
+    if build_index_digest(native_index) != native_descriptors['build-index']:
+        raise SystemExit('native build index does not match the deployed descriptor')
+    erc20_index = {'nativeBuildIndex': native_descriptors['build-index'], 'artifactKeccak': hashes,
+                   'wallet': native['bridge']['sources']['native-bridge-plugins']}
     graph = {'build': native['deployment']['build'], 'trustPin': evidence['rootPin'], 'readbackCheckpoints': checkpoints, 'gamma': result['gamma'], 'domain': result['domain'], 'pins': pins,
-             'salt': evidence['generation'], 'descriptors': {**native['deployment']['descriptors'], 'semantic-profile': evidence['semanticProfile']},
+             'salt': evidence['generation'], 'descriptors': {**native_descriptors, 'semantic-profile': evidence['semanticProfile'],
+                                                            'build-index': build_index_digest(erc20_index)},
+             'buildIndices': {'native': native_index, 'erc20': erc20_index},
              'erc20': {'factory': activation['factory'], 'token': token, 'tokenRuntime': nodes[token]['runtimeCodeHash'],
                        'activationPins': activation, 'deploymentEvidenceSha256': evidence_sha256},
-             'contracts': {'ordinary': nodes['ERC20BridgeVerifier'], **{role: {'address': result[role], 'block': result['block'],
+             'contracts': {'ordinary': nodes['ERC20BridgeVerifier'], 'lineage': nodes['ERC20FlatLineage'],
+                           **{role: native_release['contracts'][role] for role in ('receipts', 'registry')},
+                           **{role: {'address': result[role], 'block': result['block'],
                 'runtimeCodeHash': result[f'{role}RuntimeHash']} for role in ('vault', 'recovery')}}}
+    adopted = verify_asset_indices(package, graph, graph['buildIndices'])
     profile = '0x' + hashlib.sha256((gen / 'network/b1-profile.json').read_bytes()).hexdigest()
     if profile != '0x' + native['profile']['b1ProfileSha256']:
         raise SystemExit('ERC20 block profile differs from the verified native release')
-    source = {**native['bridge']['sources'], 'native-bridge-plugins': wallet_revision}
+    if adopted and wallet_revision != erc20_index['wallet']:
+        raise SystemExit('B1 wallet revision differs from the deployed ERC20 build index')
+    source = native['bridge']['sources']
     peer = peer_signed_limit(gen, package, active_services(gen, vr_pos=is_vr_package(package)))
     signed = min(native['pins']['maxEncodedTxBytes'], peer)
     ingress = {'gas': int(native['pins']['userGasLimit']), 'calldataBytes': native['limits']['calldataBytes']['value'],
                'signedBytes': signed, 'peerSignedBytes': peer, 'frameBytes': MAX_FRAME}
-    fee, peak = admission_envelopes(package, graph, source, profile, ingress, [], [])
+    fee, peak = admission_envelopes(package, graph, source, profile, ingress, [], []) if adopted else (None, None)
     return {**native, 'deployment': graph, 'bridge': {**native['bridge'], 'sources': source},
-            'profile': {**native['profile'], 'semanticProfileHash': evidence['semanticProfile'], 'specification': fee['binding']['specification']},
+            'profile': {**{k: v for k, v in native['profile'].items() if k != 'specification'}, 'semanticProfileHash': evidence['semanticProfile'],
+                        **({'specification': release_specifications()} if adopted else {})},
             'pins': {**native['pins'], 'gamma': result['gamma'], 'vaultRuntimeCodeHash': result['vaultRuntimeHash'],
                      'deploymentBlock': result['block'], 'maxEncodedTxBytes': signed, 'erc20': activation},
             'recovery': {**native['recovery'], 'salt': graph['salt'], 'address': result['recovery'], 'runtimeHash': result['recoveryRuntimeHash'],
                          'pins': pins, 'ranges': [], 'ordinaryRanges': []}, 'feeEnvelope': fee, 'peakWindowEnvelope': peak}
 
 
-def publish(gen, release, qualification):
+def publish(gen, release, qualification, *, erc20_evidence=None, native_release=None):
     package = json.loads((gen / 'manifest.json').read_text())
     profile = '0x' + hashlib.sha256((gen / 'network/b1-profile.json').read_bytes()).hexdigest()
     fee, peak = release.get('feeEnvelope') or {}, release.get('peakWindowEnvelope') or {}
     old_binding = fee.get('binding')
+    graph = release['deployment']
+    if graph.get('erc20') or release['pins'].get('erc20'):
+        indices = graph.get('buildIndices')
+        if (not indices or not verify_asset_indices(package, graph, indices) or
+                release['bridge']['sources'].get('native-bridge-plugins') != indices['erc20']['wallet']):
+            raise SystemExit('deployed ERC20 build index did not adopt the holder commitment')
+        if erc20_evidence is None or native_release is None:
+            raise SystemExit('ERC20 qualification requires the independently pinned deployment evidence and native release')
+        evidence_bytes, evidence_sha256 = erc20_evidence
+        checked = erc20_candidate(gen, native_release, evidence_bytes, evidence_sha256,
+                                  graph['erc20']['token'], indices['erc20']['wallet'])
+        if checked['deployment'] != graph:
+            raise SystemExit('ERC20 release differs from the independently pinned deployment evidence')
     if (release.get('schema') != 'unicity-nb2-release' or release['package']['genesisHash'] != package['genesis_hash'] or
             not old_binding or old_binding != peak.get('binding') or old_binding['blockPolicySha256'] != profile or
             old_binding.get('specification') != release_specifications() or
@@ -104,6 +172,8 @@ def main():
     parser.add_argument('--erc20-token')
     parser.add_argument('--evidence-sha256')
     parser.add_argument('--wallet-revision')
+    parser.add_argument('--erc20-evidence', type=Path, help='independently pinned deployment evidence for ERC20 qualification')
+    parser.add_argument('--native-release', type=Path, help='verified native release for ERC20 qualification')
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
     release = json.loads(args.release.read_text())
@@ -113,7 +183,11 @@ def main():
         qualified = erc20_candidate(args.generation, release, args.qualification.read_bytes(), args.evidence_sha256,
                                     args.erc20_token.lower(), args.wallet_revision)
     else:
-        qualified = publish(args.generation, release, json.loads(args.qualification.read_text()))
+        if args.erc20_evidence and (not args.evidence_sha256 or not args.native_release):
+            parser.error('--erc20-evidence requires --evidence-sha256 and --native-release')
+        qualified = publish(args.generation, release, json.loads(args.qualification.read_text()),
+                            erc20_evidence=(args.erc20_evidence.read_bytes(), args.evidence_sha256) if args.erc20_evidence else None,
+                            native_release=json.loads(args.native_release.read_bytes()) if args.native_release else None)
     with args.output.open('x') as out:
         out.write(json.dumps(qualified, sort_keys=True, indent=2) + '\n')
 
