@@ -2364,9 +2364,37 @@ class NB2Release(unittest.TestCase):
                 binding['ingress'], rows, [], asset_review)
             self.assertEqual(asset_fee['binding']['token'], token)
             self.assertEqual(asset_fee['qualification'], 'qualified')
+            from copy import deepcopy
+            from unittest.mock import patch
+            (gen/'manifest.json').write_text(json.dumps(asset_package))
+            erc20_graph['buildIndices'] = {'erc20': {'wallet': image['sources']['native-bridge-plugins']}}
+            provisional_fee, provisional_peak = m.admission_envelopes(asset_package, erc20_graph, image['sources'],
+                binding['blockPolicySha256'], binding['ingress'], [], [])
+            candidate = {**provisional, 'deployment': erc20_graph,
+                         'pins': {**provisional['pins'], 'erc20': {'fundingQualified': False}},
+                         'feeEnvelope': provisional_fee, 'peakWindowEnvelope': provisional_peak}
+            with patch.object(publish_admission, 'verify_asset_indices', return_value=True), \
+                    patch.object(publish_admission, 'erc20_candidate', return_value=candidate):
+                def publish_asset(submitted, review=asset_review):
+                    return publish_admission.publish(gen, submitted, review,
+                        erc20_evidence=(b'activation', 'reviewed-evidence-hash'), native_release=provisional)
+
+                self.assertEqual(publish_asset(candidate)['feeEnvelope']['qualification'], 'qualified')
+                different_pins = deepcopy(candidate)
+                different_pins['pins']['erc20']['fundingQualified'] = True
+                with self.assertRaisesRegex(SystemExit, 'wallet pins or ingress'):
+                    publish_asset(different_pins)
+                different_ingress = deepcopy(candidate)
+                for envelope in ('feeEnvelope', 'peakWindowEnvelope'):
+                    different_ingress[envelope]['binding']['ingress'] = {**binding['ingress'], 'signedBytes': 524289}
+                wider_review = {**asset_review, 'binding': {**asset_review['binding'],
+                                'ingress': different_ingress['feeEnvelope']['binding']['ingress']}}
+                with self.assertRaisesRegex(SystemExit, 'wallet pins or ingress'):
+                    publish_asset(different_ingress, wider_review)
             with self.assertRaisesRegex(SystemExit, 'call, fee or service bounds'):
                 m.admission_envelopes(asset_package, erc20_graph, image['sources'], binding['blockPolicySha256'], binding['ingress'],
                     rows, [], {**asset_review, 'peak': {**asset_review['peak'], 'advanceBatch': 4}})
+            (gen/'manifest.json').write_text(json.dumps(package))
             with self.assertRaisesRegex(SystemExit, 'call, fee or service bounds'):
                 publish_admission.publish(gen, provisional, {**evidence, 'fee': {**evidence['fee'], 'baseFeeCeilingWei': str(2**62-1)}})
             import importlib.util

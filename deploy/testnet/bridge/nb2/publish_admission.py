@@ -148,20 +148,23 @@ def publish(gen, release, qualification, *, erc20_evidence=None, native_release=
         evidence_bytes, evidence_sha256 = erc20_evidence
         checked = erc20_candidate(gen, native_release, evidence_bytes, evidence_sha256,
                                   graph['erc20']['token'], indices['erc20']['wallet'])
-        if checked['deployment'] != graph:
-            raise SystemExit('ERC20 release differs from the independently pinned deployment evidence')
+        if (checked['deployment'] != graph or checked['pins'] != release['pins'] or
+                checked['feeEnvelope']['binding']['ingress'] != (old_binding or {}).get('ingress')):
+            raise SystemExit('ERC20 release differs from the independently pinned deployment, wallet pins or ingress')
+    else:
+        checked = release
     if (release.get('schema') != 'unicity-nb2-release' or release['package']['genesisHash'] != package['genesis_hash'] or
             not old_binding or old_binding != peak.get('binding') or old_binding['blockPolicySha256'] != profile or
             old_binding.get('specification') != release_specifications() or
             release.get('profile', {}).get('specification') != old_binding['specification']):
         raise SystemExit('input must be a B1 release for the exact generation')
     ranges, ordinary = qualification.get('ranges'), qualification.get('ordinaryRanges')
-    fee, peak = admission_envelopes(package, release['deployment'], release['bridge']['sources'], profile, old_binding['ingress'],
-                                   ranges, ordinary, qualification, peak.get('measurements'))
+    fee, peak = admission_envelopes(package, checked['deployment'], checked['bridge']['sources'], profile, old_binding['ingress'],
+                                   ranges, ordinary, qualification, (checked.get('peakWindowEnvelope') or {}).get('measurements'))
     if any(v != old_binding.get(k) for k, v in fee['binding'].items() if k != 'calibrationSha256'):
         raise SystemExit('qualification changed the installed release identity')
-    return {**release, 'realValueAuthorized': False, 'feeEnvelope': fee, 'peakWindowEnvelope': peak,
-            'recovery': {**release['recovery'], 'ranges': ranges, 'ordinaryRanges': ordinary}}
+    return {**checked, 'realValueAuthorized': False, 'feeEnvelope': fee, 'peakWindowEnvelope': peak,
+            'recovery': {**checked['recovery'], 'ranges': ranges, 'ordinaryRanges': ordinary}}
 
 
 def main():
