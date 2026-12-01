@@ -38,7 +38,60 @@ The public directory contains `nb2-release.json`, the exact descriptors, and
 | `deployment`, `profile` | Graph, constructor arguments, transactions and blocks, Γ and its domain, runtime hashes, descriptors and binding digests. |
 | `trust` | Bundle, genesis EntryID, and a 15-minute freshness window (`freshnessMs: 900000`). The wallet authenticates contiguous UTB entries from the gateway. |
 | `pins`, `limits` | Wallet installation pins, deployment block, effective gas and byte ceilings, and proof-source requirements. |
-| `recovery`, `feeEnvelope`, `peakWindowEnvelope` | Wallet recovery inputs and the provisional T7 budgets. The fee budget adds 50% to the sampled transaction counts and included gas. Timing doubles the largest observed receipt p99 and allows one seal per advance or final window. |
+| `recovery`, `feeEnvelope`, `peakWindowEnvelope` | Wallet recovery inputs and B1 admission envelopes. Releases without the receipt rule retain the historical disposable T7 budgets. |
+
+On a generation with the bridge receipt rule, the publisher emits
+`unicity-nb2-fee-v1` and `unicity-nb2-peak-v1`. Both bind the same genesis,
+Γ hash, runtimes, recovery pins, receipt rule and emitter digest, B1 policy,
+wallet revision, codecs, calibration and effective ingress. The generated
+envelopes have `qualification: unqualified` and null bounds. Historical T7
+measurements remain under `peakWindowEnvelope.measurements`.
+
+The qualification campaign supplies the holder window and reviews the successful
+execution and service bounds. Publish its reviewed JSON against the checked
+release without deploying again.
+
+```sh
+python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
+  "$GENERATION/bridge/nb2/public/nb2-release.json" reviewed-admission.json qualified-release.json
+```
+
+For the #1410 ERC20 deployment, generate a funding-disabled candidate for one
+factory token from the verified and checksummed deployment evidence.
+The publisher opens the token's deployed Γ pins with the ERC20 build index and
+its referenced native index. The archived #1410 deployment predates the holder
+commitment amendment. Its release supports the wallet loader test with funding disabled.
+
+```sh
+python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
+  "$NATIVE_RELEASE" erc20-deployment.json wuct-release.json --erc20-token "$TOKEN" \
+  --evidence-sha256 "$VERIFIED_EVIDENCE_SHA256" --wallet-revision "$WALLET_COMMIT"
+```
+
+For ERC20 qualification on a deployment that binds the amendment, supply
+`--erc20-evidence`, `--evidence-sha256` and `--native-release` again so the
+publisher can verify that the review still names the deployed asset and indices.
+
+The TypeScript wallet requires `NB2_ADMISSION_BINDING` from independently
+verified release inputs. Its value is the `0x`-prefixed SHA-256 of the compact,
+key-sorted JSON binding object. The reference wallet checks the executing
+checkout revision. Embedded SDK callers supply the independently pinned wallet
+revision and binding digest.
+
+The review input contains `binding`, `fee`, `peak`, `ranges`, `ordinaryRanges`,
+`runAndGapWork` and `ordinaryWork`. The work arrays follow their respective
+ranges and give `ownGas`, `coldGas`, `memoryWords` and `calls`. Each child call
+specifies `overheadGas`, `childGas`, `afterGas` and `peakFrameMemoryWords`
+for its deepest memory-using frame. The publisher checks the 1 MiB bound
+for every frame independently of peer and signed-transaction limits. It recomputes memory and the EIP-150 forwarding allowance and checks the quoted execution
+bound for each row. The review must substantiate the work counts against the
+pinned code, including cold access, proof decoding, verification, both settlement
+buffers and a simultaneous full seal. The fee envelope uses the D2 protocol maximum of `2^62` wei/gas. This holds across
+changes to the floor or denominator. Review the ERC20 runtime and log policy for an ERC20 release. The receipt rule must already protect its vault, recovery
+contract and factory. Publication leaves `realValueAuthorized` false.
+
+Use `scripts/nb2-t7/check-qualification.py --admission-release ... --admission-identity ...` to include the
+envelopes in the campaign evidence when the wallet and deployment pins match.
 
 The release is marked `testnet-provisional` and `realValueAuthorized: false`.
 The samples set a disposable test-value envelope. Sustained peak recovery, live

@@ -7,6 +7,13 @@ import re
 import subprocess
 from pathlib import Path
 
+# deploy_nb2 imports this directory directly. test_package loads this file by path.
+import sys
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import admission_envelopes as b1_admission
+
+
 HERE = Path(__file__).resolve().parent
 TESTNET = HERE.parent.parent
 ARTIFACTS = TESTNET / 'artifacts'
@@ -289,30 +296,75 @@ def envelopes():
     return fee, peak, ranges, ordinary
 
 
-def build(gen, record, image_id, services, *, limits=None):
+def admission_envelopes(package, record, sources, profile_digest, ingress, ranges, ordinary, qualification=None, measurements=None):
+    from bridge_receipts import digest as emitter_digest
+    rule = package.get('bridge_receipts') or {}
+    rule_pins = rule.get('pins', {})
+    entries = [(row['address'].lower(), row['role']) for row in rule.get('emitters', [])]
+    nodes = record['contracts']
+    erc20 = record.get('erc20')
+    kind = 'erc20' if erc20 else 'native'
+    required = {(nodes[role]['address'].lower(), f'{kind}-{role}') for role in ('vault', 'recovery')}
+    if erc20:
+        required.add((erc20['factory'].lower(), 'erc20-factory'))
+    protected = bool(entries and rule_pins.get('notBeforeUcTime') == 0 and required.issubset(entries) and
+                     emitter_digest(entries) == rule_pins.get('digest'))
+    binding = b1_admission.binding_of(genesis=package['genesis_hash'], gamma=record['gamma'], vault_runtime=nodes['vault']['runtimeCodeHash'],
+        verifier_runtime=nodes.get('ordinary', {}).get('runtimeCodeHash'), recovery_runtime=nodes['recovery']['runtimeCodeHash'],
+        recovery_pins=record['pins'], profile=record['descriptors']['semantic-profile'], block_policy=profile_digest,
+        receipt_rule=rule_pins.get('release'), emitter_digest=rule_pins.get('digest'), wallet_revision=sources.get('native-bridge-plugins'),
+        ingress=ingress, ranges=ranges, ordinary=ordinary, token=erc20 and erc20['token'], token_runtime=erc20 and erc20['tokenRuntime'])
+    return b1_admission.build(binding, qualification, ranges=ranges, ordinary=ordinary, protected=protected, measurements=measurements)
+
+
+def peer_signed_limit(gen, package, services):
+    # The pinned ETH capability enforces the message limit after decoding the frame.
+    # Leave room for the packet ID and request/response RLP framing around a single transaction.
+    default = 10 * 1024 * 1024
+    caps = [int(flag(effective_argv(name, service, vr_pos=is_vr_package(package)), '--eth-max-message-size') or default)
+            for name, service in services.items()]
+    if not caps or min(caps) <= 64:
+        raise SystemExit('missing usable ETH peer message ceiling')
+    return min(caps) - 64
+
+
+def build(gen, record, image_id, services, *, limits=None, qualification=None):
     package = json.loads((gen / 'manifest.json').read_text())
     sources, profile_bytes, b1, pool, pool_gas, gw, validators = limits or admission(gen, package, image_id, services)
     vault, recovery = (record['contracts'][role] for role in ('vault', 'recovery'))
     gas = min(b1['ordinaryCapacity'], MAX_CALL_GAS)
+    peer = peer_signed_limit(gen, package, services)
+    signed = min(L_MAX, pool, peer, (gw['MAX_RAW_TX_BODY'] - (64 << 10)) // 2)
     fee, peak, ranges, ordinary = envelopes()
+    backlog = peak['backlog']
+    if package.get('bridge_receipts') or qualification is not None:
+        if qualification is not None:
+            ranges, ordinary = qualification.get('ranges'), qualification.get('ordinaryRanges')
+        limits_bound = {'gas': gas, 'calldataBytes': CALLDATA_BYTES, 'signedBytes': signed, 'peerSignedBytes': peer,
+                        'frameBytes': b1_admission.MAX_FRAME}
+        fee, peak = admission_envelopes(package, record, sources, '0x' + hashlib.sha256(profile_bytes).hexdigest(), limits_bound,
+            ranges, ordinary, qualification, {'sealing': peak['sample'], 'backlog': backlog, 'workloads': fee['workloads']})
     return {
         'schema': 'unicity-nb2-release', 'version': '1.1', 'status': PROVISIONAL, 'realValueAuthorized': False,
         'package': {'generation': package['generation'], 'chainId': package['chain_id'], 'genesisHash': package['genesis_hash'],
                     'validators': package['validators'], 'sources': package['artifacts']['sources'], 'images': package['artifacts']['images']},
         'bridge': {'image': image_id, 'sources': sources},
         'deployment': record,
-        'profile': {'semanticProfileHash': record['descriptors']['semantic-profile'], 'b1ProfileSha256': hashlib.sha256(profile_bytes).hexdigest()},
+        'profile': {'semanticProfileHash': record['descriptors']['semantic-profile'], 'b1ProfileSha256': hashlib.sha256(profile_bytes).hexdigest(),
+                    **({'specification': fee['binding']['specification']} if 'binding' in fee else {})},
         'trust': {'bundle': 'trust-base.bundle.cbor', 'genesisEntryId': record['trustPin'], 'freshnessMs': 15 * 60_000,
                   'refresh': 'GET /api/v1/trustbases on the gateway'},
         'pins': {'gamma': record['gamma'], 'build': record['build'], 'vaultRuntimeCodeHash': vault['runtimeCodeHash'],
-                 'maxEncodedTxBytes': L_MAX, 'userGasLimit': str(gas), 'gasReserve': str(GAS_RESERVE),
-                 'returnReserveSegments': RETURN_RESERVE_SEGMENTS, 'deploymentBlock': vault['block'], 'stateReadOnly': STATE_READ_ONLY},
+                 'maxEncodedTxBytes': signed, 'userGasLimit': str(gas), 'gasReserve': str(GAS_RESERVE),
+                 'returnReserveSegments': RETURN_RESERVE_SEGMENTS, 'deploymentBlock': vault['block'], 'stateReadOnly': STATE_READ_ONLY,
+                 **({'erc20': record['erc20']['activationPins']} if 'erc20' in record else {})},
         'recovery': {'status': PROVISIONAL, 'salt': record['salt'], 'address': recovery['address'],
                      'runtimeHash': recovery['runtimeCodeHash'], 'pins': record['pins'], 'ranges': ranges,
-                     'ordinaryRanges': ordinary, 'backlog': peak['backlog']},
+                     'ordinaryRanges': ordinary, 'backlog': backlog},
         'feeEnvelope': fee, 'peakWindowEnvelope': peak,
         'limits': {
-            'maxEncodedTxBytes': {'value': L_MAX, 'source': 'NB2 v1.1 reference profile'},
+            'maxEncodedTxBytes': {'value': signed, 'source': 'minimum of reference, pool, RPC and peer limits'},
+            'peerMaxSignedTxBytes': {'value': peer, 'source': 'minimum ETH message size minus packet framing'},
             'poolMaxTxInputBytes': {'value': pool, 'source': f'Compose ureth flags of every validator ({validators})'},
             'poolMaxTxGas': {'value': pool_gas, 'source': 'Compose --txpool.max-tx-gas and the B1 ordinary capacity'},
             'gatewayMaxRawTxBytes': {'value': (gw['MAX_RAW_TX_BODY'] - (64 << 10)) // 2, 'source': 'gateway.py MAX_RAW_TX_BODY minus hex framing'},

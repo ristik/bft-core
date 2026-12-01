@@ -294,6 +294,9 @@ def descriptors(gen, manifest, bridge, work):
             # The exact semantic-profile bytes identify the wallet's wire profile.
             # Bind the pinned source digests separately in the release's build index.
             profile_sources = json.loads((HERE / 'semantic-profile-sources-tip.json').read_bytes())
+            if any(hashlib.sha256((REPO / path).read_bytes()).hexdigest() != expected
+                   for path, expected in profile_sources.items()):
+                raise SystemExit('release build index source digest differs')
             data = (json.dumps({'sources': native['sources'], 'binarySha256': native['binary_sha256'],
                                 'nodeImages': native['images'], 'bridgeImage': bridge,
                                 'semanticProfileSources': profile_sources}, sort_keys=True) + '\n').encode()

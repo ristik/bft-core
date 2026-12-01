@@ -168,6 +168,11 @@ driver's private scratch directory. The offline run covers two real seals.
 Qualification of the peak window and oversized archive history requires further
 measurements.
 
+The throughput report keeps the former twice-peak ratio as telemetry. Qualification
+requires positive net progress `q > A(τ)`, the funded holder and service windows,
+and certified payment after restore. Oversized runs beyond the holder window are
+stress evidence.
+
 During a run, `probe-qualification.py RUN LANE RECEIPT_PATH` checks the chain
 identity, graph and proof settings on all four validators, then reads that raw
 transaction by block hash and index through the public relay. Pass a mined

@@ -209,7 +209,8 @@ const mostSealsInSampledFinalWindow = Math.max(...sealTimes.map(
 const duringProgress = Number(BigInt(restored.endSegment) - BigInt(checkpoint.startSegment));
 const allAdvancesShrankBacklog = result.advanceCalls.every(
   (call) => BigInt(call.beforeBacklog) > BigInt(call.afterBacklog));
-const observedCatchUp = q > b && q * 1000 * 30 >= 2 * peakSeals30s * tauP99Ms && allAdvancesShrankBacklog;
+const observedPeakRateRatio = peakSeals30s > 0 && tauP99Ms > 0 ? q * 1000 * 30 / (peakSeals30s * tauP99Ms) : null;
+const observedCatchUp = q > b && allAdvancesShrankBacklog;
 
 const path = [...runCalls, ...advances, recovered];
 const payer = path[0].payer;
@@ -268,7 +269,7 @@ if (observedCatchUp && mostSealsInSampledFinalWindow <= 1 && passesCandidate) {
   const finalInclusionMs = BigInt(Math.max(1, finalEndpointToInclusionSeconds * 1000));
   const ordinaryInclusionMs = BigInt(Math.max(1, ordinary.inclusionMs, retry.inclusionMs));
   const progressWindowMs = BigInt(restored.endMs - checkpoint.startMs) + BigInt(ordinaryAttempts) * ordinaryInclusionMs;
-  const qualifiedForMs = BigInt(n) * advanceWindowMs + finalInclusionMs;
+  const qualifiedForMs = progressWindowMs + BigInt(n) * advanceWindowMs + finalInclusionMs;
   const backlog = {
     signedStart: 0n, observed: BigInt(backlogAtProgressStart), duringProgress: BigInt(duringProgress),
     peakSeals: BigInt(peakSeals30s), elapsedMs: 30_000n, receiptP99Ms: BigInt(tauP99Ms),
@@ -279,7 +280,7 @@ if (observedCatchUp && mostSealsInSampledFinalWindow <= 1 && passesCandidate) {
     balance: BigInt(initial.pendingBalance), maxFeePerGas: candidateFee, maxPriorityFeePerGas: tip,
   };
   const trialBounds = {
-    feeWindowMs: progressWindowMs + qualifiedForMs, progressWindowMs, advanceWindowMs, maxRunCalls: runCalls.length,
+    feeWindowMs: qualifiedForMs, progressWindowMs, advanceWindowMs, maxRunCalls: runCalls.length,
     ordinary: { gas, calldataBytes: ordinary.calldataBytes, attemptsBeforeFallback: BigInt(ordinaryAttempts), inclusionMs: ordinaryInclusionMs },
   };
   assert.equal(recoveryCatchUpCalls(q, backlog), BigInt(n));
@@ -311,7 +312,8 @@ writeFileSync(output, JSON.stringify({
   arrivals: { seals, elapsedBetweenFirstAndLastSealSeconds: sealTimes.at(-1) - sealTimes[0],
     initialBacklog: result.initialBacklog, q, b, tauP99Ms, sampleCount: samples.length,
     peakSeals30s, peakSealsPerSecond, duringProgress, finalEndpointToInclusionSeconds, mostSealsInSampledFinalWindow, final,
-    observedCatchUp, crossed64SegmentCheckpoint, allAdvancesShrankBacklog, backlogAtProgressStart,
+    observedCatchUp, observedPeakRateRatio, twiceObservedPeakMet: observedPeakRateRatio === null ? null : observedPeakRateRatio >= 2,
+    crossed64SegmentCheckpoint, allAdvancesShrankBacklog, backlogAtProgressStart,
     advanceTiming: 'Observed input seal availability through the verified usable Advance proof',
     maxSealsBetweenUsableProofSamples,
     queuedSeries: { queuedProofsAtStart, calls: queued.length, verifiedGaps: Number(lastQueued.verifiedThrough),
