@@ -637,7 +637,9 @@ Stage a verified, compatible release before the scheduled root epoch, and coordi
 
 ### Native bridge
 
-**Known limitation.** A deposit whose receipt exceeds the proof limits cannot be recovered offline in this release. The continuation wallet can recover from an oversized shared segment seal when archival segment IDs are available and the fold can be checked against a certified vault head. A receipt-bound fix is planned for the next generation. [#1355](https://github.com/ristik/bft-core/issues/1355)
+**Bridge receipt limit.** Regen8 enforces `bridge-receipt-limit-v1` from genesis. Block producers and validators enforce a 4,083-byte limit on the entire canonical receipt when it contains a protected event from a vault or recovery emitter in the genesis table at `0xff000000000000000000000000000000000000e1`. Extra logs anywhere in the receipt count toward the limit. [Genesis activation](https://github.com/ristik/bft-core/pull/1391) · [Execution enforcement](https://github.com/ristik/ureth/pull/125)
+
+**Known limitation on unrestricted host chains.** A deposit with a receipt above the verifier's proof limits cannot be recovered offline. For an oversized shared segment seal, the continuation wallet can reconstruct the history from archived segment IDs and authenticate it against a certified vault head. A separate remedy for unrestricted host chains remains open. [#1355](https://github.com/ristik/bft-core/issues/1355)
 
 ### Upgrade to a hotfix release
 
