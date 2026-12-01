@@ -103,7 +103,10 @@ genesis emitter table.
 
 Run the normal NB2 deploy command against the fresh generation. The deployer
 checks each activation and all asset runtimes at finalized checkpoints on all
-validators. `bridge/nb2/public/erc20-deployment.json` records the resulting graph
+validators. If someone has already activated a planned token, the deployer
+still spends its scheduled activation nonce. It recovers the original factory
+event from its finalized receipt and publishes the original transaction.
+`bridge/nb2/public/erc20-deployment.json` records the resulting graph
 and keeps `fundingQualified=false`. The table has to be chosen at genesis.
 Other tokens activated through the permissionless factory fall outside the
 protected test deployment.

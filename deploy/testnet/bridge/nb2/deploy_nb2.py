@@ -432,6 +432,45 @@ def canonical_block(block_hash):
     return {'blockHash': block_hash, 'requireCanonical': True}
 
 
+def wait_finalized(gen, target, height):
+    for _ in range(120):
+        head = rpc(gen, target, 'eth_getBlockByNumber', 'finalized', False)
+        if head and int(head['number'], 16) >= height:
+            return head
+        time.sleep(1)
+    raise SystemExit(f'{target} did not finalize bridge deployment block {height}')
+
+
+def prior_activation(gen, target, factory, topics, first_block, repeat):
+    """Find the event for a successful, logless repeat without skipping its planned nonce."""
+    last_block = int(repeat['blockNumber'], 16)
+    logs = []
+    for start in range(first_block, last_block + 1, 10_000):
+        logs.extend(rpc(gen, target, 'eth_getLogs', {'address': factory, 'topics': topics,
+                        'fromBlock': hex(start), 'toBlock': hex(min(start + 9_999, last_block))}))
+    if len(logs) != 1 or logs[0].get('removed'):
+        raise SystemExit('ERC20 repeat must have exactly one prior factory activation')
+    event = logs[0]
+    height = int(event['blockNumber'], 16)
+    if not first_block <= height <= last_block or event['transactionHash'].lower() == repeat['transactionHash'].lower():
+        raise SystemExit('ERC20 factory activation is outside the prior activation window')
+    wait_finalized(gen, target, last_block)
+    block = rpc(gen, target, 'eth_getBlockByNumber', hex(last_block), False)
+    same('ERC20 repeat canonical block', (block or {}).get('hash'), repeat['blockHash'])
+    block = rpc(gen, target, 'eth_getBlockByNumber', hex(height), False)
+    same('ERC20 prior activation canonical block', (block or {}).get('hash'), event['blockHash'])
+    receipt = rpc(gen, target, 'eth_getTransactionReceipt', event['transactionHash'])
+    if not receipt or receipt.get('status') != '0x1' or len(receipt.get('logs', [])) != 1:
+        raise SystemExit('ERC20 prior activation is missing its successful canonical receipt')
+    log = receipt['logs'][0]
+    if log.get('removed') or any(log[key] != event[key] for key in ('address', 'topics', 'data', 'logIndex')):
+        raise SystemExit('ERC20 prior activation event differs from its canonical receipt')
+    same('ERC20 prior activation receipt block', receipt['blockHash'], event['blockHash'])
+    same('ERC20 prior activation receipt height', receipt['blockNumber'], event['blockNumber'])
+    same('ERC20 prior activation receipt transaction', receipt['transactionHash'], event['transactionHash'])
+    return receipt
+
+
 def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code):
     dest = work / 'public/descriptors'
     profile_bytes = tools(gen, 'cat', f'{NBP}/protocol/profile-erc20.json', capture=True).encode()
@@ -484,10 +523,14 @@ def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code):
         receipt = send(gen, (factory, 'activate(address,bytes,bytes)', token, code['ERC20BridgeVault'], code['ERC20BridgeRecovery']),
                        label, target=target, nonce=nonce, keys=BRIDGE_DEPLOYER_KEYS,
                        preflight=lambda: require_nonce(gen, target, deployer, nonce, label))
+        topics = [event, *('0x' + '00' * 12 + address[2:] for address in (token, plan['vault'], plan['recovery']))]
+        if not receipt['logs']:
+            receipt = prior_activation(gen, target, factory, topics, nodes[token]['block'], receipt)
+        if len(receipt['logs']) != 1:
+            raise SystemExit('ERC20 activation must have exactly one factory event')
         at = canonical_block(receipt['blockHash'])
         log, = receipt['logs']
         same('ERC20 activation emitter', log['address'], factory)
-        topics = [event, *('0x' + '00' * 12 + address[2:] for address in (token, plan['vault'], plan['recovery']))]
         if [t.lower() for t in log['topics']] != topics or not re.fullmatch(r'0x[0-9a-fA-F]{192}', log['data']):
             raise SystemExit('ERC20 activation differs from the genesis emitter plan')
         words = ['0x' + log['data'][i:i+64].lower() for i in range(2, 194, 64)]
@@ -593,13 +636,7 @@ def run_deployment(gen, evidence_bin, qmax, output):
         same(f'ureth{i} execution genesis', genesis['hash'], manifest['genesis_hash'])
         # Wait for each paired validator to see the vault creation before comparing its graph.
         block = record['erc20']['block'] if 'erc20' in record else record['contracts']['vault']['block']
-        for _ in range(120):
-            head = rpc(gen, target, 'eth_getBlockByNumber', 'finalized', False)
-            if head and int(head['number'], 16) >= block:
-                break
-            time.sleep(1)
-        else:
-            raise SystemExit(f'ureth{i} did not finalize vault deployment block {block}')
+        head = wait_finalized(gen, target, block)
         verify_graph(gen, record, head, target)
         if 'erc20' in record:
             verify_erc20(gen, target, head, record['erc20'], manifest['bridge_receipts']['erc20'])
