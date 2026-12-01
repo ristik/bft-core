@@ -441,6 +441,14 @@ def wait_finalized(gen, target, height):
     raise SystemExit(f'{target} did not finalize bridge deployment block {height}')
 
 
+def activation_event(receipt, factory, topics):
+    matches = [log for log in receipt.get('logs', [])
+               if log['address'].lower() == factory and [topic.lower() for topic in log['topics']] == topics]
+    if len(matches) != 1 or matches[0].get('removed'):
+        raise SystemExit('ERC20 activation receipt must contain exactly one matching factory event')
+    return matches[0]
+
+
 def prior_activation(gen, target, factory, topics, first_block, repeat):
     """Find the event for a successful, logless repeat without skipping its planned nonce."""
     last_block = int(repeat['blockNumber'], 16)
@@ -460,15 +468,15 @@ def prior_activation(gen, target, factory, topics, first_block, repeat):
     block = rpc(gen, target, 'eth_getBlockByNumber', hex(height), False)
     same('ERC20 prior activation canonical block', (block or {}).get('hash'), event['blockHash'])
     receipt = rpc(gen, target, 'eth_getTransactionReceipt', event['transactionHash'])
-    if not receipt or receipt.get('status') != '0x1' or len(receipt.get('logs', [])) != 1:
+    if not receipt or receipt.get('status') != '0x1':
         raise SystemExit('ERC20 prior activation is missing its successful canonical receipt')
-    log = receipt['logs'][0]
-    if log.get('removed') or any(log[key] != event[key] for key in ('address', 'topics', 'data', 'logIndex')):
-        raise SystemExit('ERC20 prior activation event differs from its canonical receipt')
     same('ERC20 prior activation receipt block', receipt['blockHash'], event['blockHash'])
     same('ERC20 prior activation receipt height', receipt['blockNumber'], event['blockNumber'])
     same('ERC20 prior activation receipt transaction', receipt['transactionHash'], event['transactionHash'])
-    return receipt
+    log = activation_event(receipt, factory, topics)
+    if any(log[key] != event[key] for key in ('address', 'topics', 'data', 'logIndex')):
+        raise SystemExit('ERC20 prior activation event differs from its canonical receipt')
+    return receipt, log
 
 
 def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code):
@@ -524,14 +532,12 @@ def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code):
                        label, target=target, nonce=nonce, keys=BRIDGE_DEPLOYER_KEYS,
                        preflight=lambda: require_nonce(gen, target, deployer, nonce, label))
         topics = [event, *('0x' + '00' * 12 + address[2:] for address in (token, plan['vault'], plan['recovery']))]
-        if not receipt['logs']:
-            receipt = prior_activation(gen, target, factory, topics, nodes[token]['block'], receipt)
-        if len(receipt['logs']) != 1:
-            raise SystemExit('ERC20 activation must have exactly one factory event')
+        if receipt['logs']:
+            log = activation_event(receipt, factory, topics)
+        else:
+            receipt, log = prior_activation(gen, target, factory, topics, nodes[token]['block'], receipt)
         at = canonical_block(receipt['blockHash'])
-        log, = receipt['logs']
-        same('ERC20 activation emitter', log['address'], factory)
-        if [t.lower() for t in log['topics']] != topics or not re.fullmatch(r'0x[0-9a-fA-F]{192}', log['data']):
+        if not re.fullmatch(r'0x[0-9a-fA-F]{192}', log['data']):
             raise SystemExit('ERC20 activation differs from the genesis emitter plan')
         words = ['0x' + log['data'][i:i+64].lower() for i in range(2, 194, 64)]
         cfg_call = cast(gen, 'sig', 'config()')

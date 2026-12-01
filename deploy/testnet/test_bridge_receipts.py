@@ -114,6 +114,9 @@ class ERC20PriorActivationTest(unittest.TestCase):
             return {'status': '0x1', 'blockNumber': hex(block), 'blockHash': block_hash, 'transactionHash': tx_hash, 'logs': logs}
 
         original = receipt(12, 0x71, tokens[0])
+        activation = {**original['logs'][0], 'logIndex': '0x1'}
+        # A smart account can emit before calling the factory, even with the same topics.
+        unrelated = {**activation, 'address': '0x' + '99' * 20, 'data': '0x', 'logIndex': '0x0'}
         repeat = receipt(13, 0x72)
         fresh = receipt(14, 0x73, tokens[1])
 
@@ -129,15 +132,15 @@ class ERC20PriorActivationTest(unittest.TestCase):
 
         def rpc(gen, target, method, *args):
             if method == 'eth_getLogs':
-                self.assertEqual(args, ({'address': graph['factory'], 'topics': original['logs'][0]['topics'],
+                self.assertEqual(args, ({'address': graph['factory'], 'topics': activation['topics'],
                                          'fromBlock': '0xa', 'toBlock': '0xd'},))
-                return original['logs']
+                return [activation]
             if method == 'eth_getBlockByNumber':
                 return {'number': repeat['blockNumber'], 'hash': repeat['blockHash']} if args[0] == 'finalized' else {
                     'hash': {original['blockNumber']: original['blockHash'], repeat['blockNumber']: repeat['blockHash']}[args[0]]}
             if method == 'eth_getTransactionReceipt':
                 self.assertEqual(args, (original['transactionHash'],))
-                return original
+                return {**original, 'logs': canonical_logs}
             self.assertEqual(method, 'eth_call')
             return gamma
 
@@ -153,11 +156,24 @@ class ERC20PriorActivationTest(unittest.TestCase):
                   patch.multiple(deploy_nb2, send=send, rpc=rpc, cast=cast,
                                  tools=lambda *args, **kwargs: '{}', code_hash=lambda *args: runtime,
                                  require_nonce=lambda gen, target, sender, nonce, label: calls.append((sender, nonce)))):
-                result = deploy_nb2.deploy_erc20(work, None, work, {'genesis_hash': runtime}, runtime, 100, native, graph,
-                                                {name: '0x1234' for name in br.ERC20_TEMPLATES})
+                def deploy():
+                    calls.clear()
+                    return deploy_nb2.deploy_erc20(work, None, work, {'genesis_hash': runtime}, runtime, 100, native, graph,
+                                                   {name: '0x1234' for name in br.ERC20_TEMPLATES})
+
+                for case, canonical_logs in (
+                    ('missing', [unrelated]),
+                    ('ambiguous', [unrelated, activation, {**activation, 'logIndex': '0x2'}]),
+                ):
+                    with self.subTest(case=case), self.assertRaisesRegex(SystemExit, 'exactly one matching factory event'):
+                        deploy()
+
+                canonical_logs = [unrelated, activation]
+                result = deploy()
         self.assertEqual(calls, [(deployer, nonce) for nonce in range(5, 12)])
         self.assertEqual(result['assets'][tokens[0]]['activationTx'], original['transactionHash'])
         self.assertEqual(result['assets'][tokens[0]]['block'], 12)
+        self.assertEqual(result['assets'][tokens[0]]['blockHash'], original['blockHash'])
         self.assertEqual(result['assets'][tokens[1]]['activationTx'], fresh['transactionHash'])
         self.assertEqual(result['block'], 14)
 
