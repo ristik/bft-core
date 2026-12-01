@@ -59,8 +59,8 @@ cp test-nodes/execution-genesis-hash "$NB2_OUT/execution.pin"
 cp test-nodes/utb/utb-manifest.json "$NB2_OUT/utb-manifest.json"
 "$UTB_VERIFIER" fetch --url "$history" --out "$NB2_OUT/trust.cbor"
 "$UTB_VERIFIER" verify --bundle "$NB2_OUT/trust.cbor" --pin "$(cat "$NB2_OUT/trust.pin")"
-python3 "$here/descriptors.py" "$PWD" "$NB2_URETH_SOURCE" "$NB2_PLUGIN" "$URETH_BIN" \
-  "$NB2_OUT/descriptors" "$NB2_OUT/plugin-lib.sha256"
+python3 "$here/descriptors.py" --pins "$NB2_OUT/pins.json" --plugin-source "$NB2_PLUGIN_SOURCE" \
+  "$PWD" "$NB2_URETH_SOURCE" "$NB2_PLUGIN" "$URETH_BIN" "$NB2_OUT/descriptors" "$NB2_OUT/plugin-lib.sha256"
 {
   git -C "$PWD" rev-parse HEAD
   sha256sum build/ubft "$UTB_VERIFIER" "$AGG_BIN" "$URETH_BIN" "$NB2_PLUGIN/package-lock.json" "$NB2_OUT/plugin-lib.sha256"

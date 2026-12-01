@@ -33,16 +33,34 @@ if [[ -n "${NB2_SCENARIO_DRIVER:-}" ]]; then
   [[ "$NB2_SCENARIO_DRIVER" = /* && -f "$NB2_SCENARIO_DRIVER" && -x "$NB2_SCENARIO_DRIVER" ]] ||
     { echo "NB2_SCENARIO_DRIVER must be an absolute path to a local executable" >&2; exit 2; }
 fi
-pins=scripts/nb2-t7/qualification-pins.json
-for component in contracts plugin; do
-  case "$component" in contracts) checkout=$NB2_CONTRACTS;; plugin) checkout=$NB2_PLUGIN;; esac
-  [[ "$(git -C "$checkout" rev-parse HEAD)" = "$(jq -r ".$component" "$pins")" ]]
-  [[ -z "$(git -C "$checkout" status --porcelain --untracked-files=no)" ]]
+pin_set=${NB2_PINS:-scripts/nb2-t7/qualification-pins.json}
+selected_pins=$(jq -e 'select(type == "object")' "$pin_set")
+for component in contracts plugin ureth; do
+  case "$component" in
+    contracts) checkout=$NB2_CONTRACTS ;;
+    plugin) checkout=$NB2_PLUGIN ;;
+    ureth) checkout=$NB2_URETH_SOURCE ;;
+  esac
+  revision=$(jq -er ".$component" <<<"$selected_pins")
+  [[ "$(git -C "$checkout" rev-parse HEAD)" = "$revision" &&
+     -z "$(git -C "$checkout" status --porcelain --untracked-files=no)" ]] ||
+    { echo "T7 needs a clean $component checkout at $revision" >&2; exit 2; }
 done
-[[ "$(go version -m "$AGG_BIN" | sed -n 's/.*vcs.revision=//p')" = "$(jq -r .aggregator "$pins")" ]]
-[[ "$(go version -m "$AGG_BIN" | sed -n 's/.*vcs.modified=//p')" = false ]]
-[[ "$("$URETH_BIN" --version | awk '/Commit SHA/ {print $3}')" = "$(jq -r .ureth "$pins")" ]]
-bft_commit=$(git -C . rev-parse HEAD)
+aggregator_commit=$(jq -er .aggregator <<<"$selected_pins")
+aggregator_info=$(go version -m "$AGG_BIN")
+[[ "$(sed -n 's/.*vcs.revision=//p' <<<"$aggregator_info")" = "$aggregator_commit" &&
+   "$(sed -n 's/.*vcs.modified=//p' <<<"$aggregator_info")" = false ]] ||
+  { echo "T7 needs an aggregator built from clean revision $aggregator_commit" >&2; exit 2; }
+[[ "$("$URETH_BIN" --version | awk '/Commit SHA/ {print $3}')" = "$revision" ]] ||
+  { echo "T7 needs a Ureth binary at $revision" >&2; exit 2; }
+harness_commit=$(git -C . rev-parse HEAD)
+bft_commit=$(jq -r '.bft // empty' <<<"$selected_pins")
+if [[ -n "$bft_commit" ]]; then
+  git merge-base --is-ancestor "$bft_commit" "$harness_commit" ||
+    { echo "T7 harness must contain the selected BFT release $bft_commit" >&2; exit 2; }
+else
+  bft_commit=$harness_commit
+fi
 git -C . rev-parse --verify "$bft_commit^2" >/dev/null 2>&1 ||
   { echo "T7 requires a BFT merge commit, got $bft_commit" >&2; exit 2; }
 for binary in build/ubft build/utb-evidence; do
@@ -52,11 +70,19 @@ for binary in build/ubft build/utb-evidence; do
   [[ "$(sed -n 's/.*vcs.modified=//p' <<<"$build_info")" = false ]]
 done
 mkdir -m 700 "$NB2_OUT"
-jq --arg bft "$bft_commit" '. + {bft: $bft}' "$pins" >"$NB2_OUT/pins.json"
+pins=$NB2_OUT/pins.json
+jq --arg bft "$bft_commit" '. + {bft: $bft}' <<<"$selected_pins" >"$pins"
 cp build/utb-evidence "$NB2_OUT/utb-evidence"
-export POST_M2A_URETH_BIN="$URETH_BIN" POST_M2A_URETH_COMMIT="$(jq -r .ureth "$pins")"
-export UTB_COMPONENTS="contracts=$(jq -r .contracts "$pins") aggregator-commit=$(jq -r .aggregator "$pins") aggregator-binary=sha256:$(sha256sum "$AGG_BIN" | cut -d' ' -f1) ureth=$POST_M2A_URETH_COMMIT"
-export NB2_T7_LANE=1 M2_PROFILE2=1 Q3_B1=1 UTB_LANE=1 SIGNING=authority DNB_AGG_SHARDS=1
+export BFT_SOURCE_COMMIT="$bft_commit"
+export POST_M2A_URETH_BIN="$URETH_BIN" POST_M2A_URETH_COMMIT="$revision"
+export UTB_COMPONENTS="contracts=$(jq -r .contracts "$pins") aggregator-commit=$aggregator_commit aggregator-binary=sha256:$(sha256sum "$AGG_BIN" | cut -d' ' -f1) ureth=$POST_M2A_URETH_COMMIT"
+export NB2_T7_LANE=1 M2_PROFILE2=1 Q3_B1=1 SIGNING=authority DNB_AGG_SHARDS=1
+if [[ "${VR_LANE:-0}" = 1 ]]; then
+  # The paired VR entry point enables UTB after checking for conflicting lanes.
+  export UTB_LANE=0 VR_CONTRACTS="$NB2_CONTRACTS"
+else
+  export UTB_LANE=1
+fi
 export M2_RUN_LOG_DIR="$NB2_OUT/paired" UTB_VERIFIER="$NB2_OUT/utb-evidence"
 lane_owner=${NB2_LANE_OWNER:-nb2-t7}
 lane_token=
@@ -104,7 +130,8 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 143' HUP INT TERM
-bash scripts/nb2-t7/build-plugin.sh "$NB2_PLUGIN" "$(jq -r .plugin "$pins")" "$plugin_build/source"
+export NB2_PLUGIN_SOURCE="$NB2_PLUGIN"
+bash scripts/nb2-t7/build-plugin.sh "$NB2_PLUGIN_SOURCE" "$(jq -r .plugin "$pins")" "$plugin_build/source"
 export NB2_PLUGIN="$plugin_build/source"
 (
   cd "$NB2_PLUGIN"
