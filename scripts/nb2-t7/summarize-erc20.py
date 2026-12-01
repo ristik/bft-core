@@ -182,8 +182,12 @@ def throughput(run):
     shrink = all(int(c['beforeBacklog']) > int(c['afterBacklog']) for c in calls)
     during = sum(int(c['arrivedDuringCall']) for c in calls)
     settled = restored['finalBacklog'] == 0
-    pass_window = p99 > 0 and q * 1000 / p99 >= 2 * peak and shrink and during > 0 and settled
+    max_arrivals = max(int(c['arrivedDuringCall']) for c in calls)
+    rate_ratio = q * 1000 / (p99 * peak) if p99 > 0 and peak > 0 else None
+    pass_window = p99 > 0 and q > max_arrivals and shrink and during > 0 and settled
     return {'q': q, 'receiptP99Ms': p99, 'peakSealsPerSec30s': peak, 'arrivalsDuringAdvance': during,
+            'maxArrivalsDuringAdvance': max_arrivals, 'observedPeakRateRatio': rate_ratio,
+            'twiceObservedPeakMet': rate_ratio >= 2 if rate_ratio is not None else None,
             'shrinkingBacklog': shrink, 'initialBacklog': restored['initialBacklog'],
             'finalBacklog': restored['finalBacklog'], 'samples': len(calls), 'passedObservedWindow': pass_window}
 

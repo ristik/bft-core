@@ -193,6 +193,7 @@ def sealing_sample(windows, loaded):
         'observations': len(loaded), 'gapsPerCall': q,
         'proofMs': {str(p): percentile([row['proofMs'] for row in loaded], p) for p in (50, 95, 99)},
         'twiceObservedPeakMet': q * window_ms >= 2 * peak_count * p99,
+        'observedPeakRateRatio': q * window_ms / (peak_count * p99) if peak_count and p99 else None,
         'allObservedBacklogsShrank': all(int(row['afterBacklog']) < int(row['beforeBacklog']) for row in loaded),
         'advancesWithArrivals': sum(int(row['arrivedDuringCall']) > 0 for row in loaded),
     }
