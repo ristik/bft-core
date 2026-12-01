@@ -29,6 +29,7 @@ class LaneTests(unittest.TestCase):
                         TRACE=str(self.root / 'trace'), ALLOW_EXIT=str(self.root / 'allow-exit'),
                         NB2_OUT=str(self.root / 'output'), NB2_CONTRACTS=str(self.root / 'contracts'),
                         NB2_PLUGIN=str(self.root / 'plugin'), AGG_BIN=str(self.root / 'agg'),
+                        NB2_PLUGIN_SOURCE=str(self.root / 'plugin'),
                         URETH_BIN=str(self.root / 'bin/ureth'), UTB_VERIFIER=str(self.root / 'bin/utb'),
                         NB2_URETH_SOURCE=str(self.root / 'ureth'), NB2_LANE_SLOT='0',
                         NB2_STOP_GRACE_SECONDS='2', CHILD_PID=str(self.root / 'child-pid'))
@@ -39,6 +40,8 @@ class LaneTests(unittest.TestCase):
         self.executable('bin/git', '''#!/bin/sh
 case "$*" in
   *rev-parse*^2) test "${SINGLE_PARENT:-0}" = 0 ;;
+  merge-base*) test "${WRONG_BASE:-0}" = 0 ;;
+  *ureth*rev-parse*) echo "${URETH_HEAD:-pinned}" ;;
   *rev-parse*) echo pinned ;;
 esac
 ''')
@@ -107,6 +110,38 @@ touch "$3/packages/native-bridge-plugin/lib/index.js"
         self.assertEqual(run.returncode, 2, run.stderr)
         self.assertIn('requires a BFT merge commit', run.stderr)
         self.assertFalse((self.root / 'output').exists())
+
+    def test_explicit_campaign_pins_reach_the_driver(self):
+        historical = self.root / 'scripts/nb2-t7/qualification-pins.json'
+        pins = json.loads(historical.read_text())
+        campaign = self.root / 'campaign.json'
+        campaign.write_text(json.dumps({**pins, 'bft': 'pinned', 'artifactKeccak': {'marker': 'campaign'}}))
+        historical.write_text(json.dumps({**pins, 'plugin': 'historical'}))
+        self.stub_launcher_services()
+        self.executable('scripts/reth-paired-devnet.sh', '''#!/bin/sh
+test "$BFT_SOURCE_COMMIT" = pinned &&
+test "$NB2_PLUGIN_SOURCE" != "$NB2_PLUGIN" &&
+test "$(jq -r .artifactKeccak.marker "$NB2_OUT/pins.json")" = campaign
+''')
+        self.executable('scripts/lane-slot.sh', '''#!/bin/sh
+if [ "$1" = acquire ]; then
+    while [ "$1" != --token ]; do shift; done
+    printf '0 %s\n' "$2"
+fi
+''')
+        env = {**self.env, 'NB2_PINS': str(campaign)}
+        for overrides, diagnostic in (
+                ({'URETH_HEAD': 'historical'}, 'clean ureth checkout'),
+                ({'WRONG_BASE': '1'}, 'must contain the selected BFT release')):
+            with self.subTest(diagnostic=diagnostic):
+                run = subprocess.run(['bash', 'scripts/nb2-t7/run.sh'], cwd=self.root,
+                                     env={**env, **overrides}, capture_output=True, text=True, timeout=5)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertIn(diagnostic, run.stderr)
+                self.assertFalse((self.root / 'output').exists())
+        run = subprocess.run(['bash', 'scripts/nb2-t7/run.sh'], cwd=self.root,
+                             env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_refuses_admission_without_the_erc20_workload(self):
         run = subprocess.run(['bash', 'scripts/nb2-t7/run.sh'], cwd=self.root,

@@ -12,8 +12,13 @@ escalates to KILL if any member is still running after 60 seconds. It releases
 the slot by owner and token once the processes have exited and Docker confirms
 the run's MongoDB container is gone. A failed teardown leaves the claim held.
 
-Use [qualification-pins.json](qualification-pins.json) for this lane's inputs.
-[pins.json](pins.json) supplies the testnet deployment's reviewed artifact hashes.
+The launcher defaults to [qualification-pins.json](qualification-pins.json) for
+the historical lane. For the bridge campaign, set `NB2_PINS` to
+[pins.json](pins.json), which also supplies the packaged deployment's reviewed
+artifact hashes. The launcher checks the selected source and binary revisions
+and writes the verified selection to `$NB2_OUT/pins.json`. Both the driver
+and the descriptor generator consume that file. Historical replays continue to
+use the pins recorded with their original evidence.
 Clone the pinned contracts, plug-in, Ureth and aggregator repositories separately.
 Use Linux, Go, Node 22, Forge
 and Cast 1.8.1, and solc 0.8.37. Build at most four jobs in parallel.
@@ -119,12 +124,18 @@ the resulting settlement evidence back before removing the handoff marker.
 
 Set `NB2_RECEIPT_LIMIT=1` on the custody workload to check the 4,083-byte
 bridge-receipt limit (bft-core#1355). It runs only on a VR generation with the
-rule latched at genesis, under `scripts/reth-paired-devnet.sh 4 10` with exactly
-these flags:
+rule latched at genesis. From the campaign harness checkout, use the standard
+launcher with the campaign pins. Place `ubft` and `utb-evidence` built from the
+`bft` merge commit in those pins under the harness checkout's `build/`. Supply
+clean checkouts, Forge artifacts and binaries at the selected revisions:
 
 ```sh
-VR_LANE=1 VR_AGG=1 VR_UTB=1 Q3_B1=1 M2_PROFILE2=1 SIGNING=authority \
-BRIDGE_RULE=1 BRIDGE_NATIVE=1 NB2_T7_LANE=1 NB2_QUALIFY_CUSTODY=1 NB2_RECEIPT_LIMIT=1
+NB2_PINS="$PWD/scripts/nb2-t7/pins.json" \
+NB2_CONTRACTS=/path/to/contracts NB2_PLUGIN=/path/to/plug-ins \
+NB2_URETH_SOURCE=/path/to/ureth-source AGG_BIN=/path/to/aggregator URETH_BIN=/path/to/ureth \
+NB2_LANE_SLOT=2 NB2_OUT=/path/to/new/wrapped-controls-evidence \
+VR_LANE=1 VR_AGG=1 VR_UTB=1 BRIDGE_RULE=1 BRIDGE_NATIVE=1 \
+NB2_QUALIFY_CUSTODY=1 NB2_RECEIPT_LIMIT=1 scripts/nb2-t7/run.sh
 ```
 
 Leave `NB2_QUALIFY_COSTS`, `NB2_QUALIFY_OFFLINE`, `NB2_QUALIFY_ERC20`,
