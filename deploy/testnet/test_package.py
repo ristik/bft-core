@@ -2306,6 +2306,13 @@ class NB2Release(unittest.TestCase):
             self.assertIsNone(peak['bounds'])
             self.assertIn('proofMs', peak['measurements']['sealing'])
             self.assertEqual(fee['binding'], peak['binding'])
+            specification = provisional['profile']['specification']
+            self.assertEqual(specification, fee['binding']['specification'])
+            self.assertEqual(specification['docs/design/nb2-continuation-v1.1-holder-commitment.md'],
+                             '67a60baf36aef059991ce2dea86a9d7054b2c90472efe84f69f2165712833504')
+            repo = Path(__file__).resolve().parents[2]
+            for path, expected in specification.items():
+                self.assertEqual(hashlib.sha256((repo / path).read_bytes()).hexdigest(), expected)
             self.assertEqual(fee['binding']['genesis'], package['genesis_hash'])
             self.assertEqual(fee['binding']['gammaSha256'], '0x'+hashlib.sha256(bytes.fromhex('9301')).hexdigest())
             self.assertEqual(fee['binding']['ingress'], {'gas': 24000000, 'calldataBytes': 393216, 'signedBytes': 524288, 'frameBytes': 1048576, 'peerSignedBytes': (10 << 20) - 64})
@@ -2334,6 +2341,8 @@ class NB2Release(unittest.TestCase):
                          'finalMs': 1, 'refreshMs': 0, 'maxRunCalls': 32, 'advanceBatch': 3}}
             import publish_admission
             qualified = publish_admission.publish(gen, provisional, evidence)
+            with self.assertRaisesRegex(SystemExit, 'exact generation'):
+                publish_admission.publish(gen, {**provisional, 'profile': {**provisional['profile'], 'specification': {}}}, evidence)
             self.assertEqual(qualified['feeEnvelope']['qualification'], 'qualified')
             self.assertEqual(qualified['peakWindowEnvelope']['bounds']['holderWindowMs'], 100)
             self.assertFalse(qualified['realValueAuthorized'])

@@ -29,11 +29,13 @@ def generate(repo, ureth, plugin, binary, output, wallet_index):
     # the release's build descriptor while preserving that profile identity.
     profile = (package / 'semantic-profile-tip.json').read_bytes()
     (output / 'semantic-profile.json').write_bytes(profile)
-    specification = 'docs/design/nb2-continuation-v1.1.md'
+    specification = {path: digest for path, digest in verify.read(package / 'semantic-profile-sources-tip.json').items()
+                     if path.startswith('docs/design/nb2-continuation-v1.1')}
+    verify.source_map(specification, repo)
     verify.write(output / 'build-index.json', {
         'ureth': pins['ureth'],
         'binaries': {'unicity-reth': verify.digest(binary)},
-        'specification': {specification: verify.digest(repo / specification)},
+        'specification': specification,
         'wallet': {
             'revision': pins['plugin'],
             'lockSha256': verify.digest(plugin / 'package-lock.json'),

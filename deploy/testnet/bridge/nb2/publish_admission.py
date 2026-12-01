@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 from release_nb2 import TESTNET, admission_envelopes, active_services, is_vr_package, peer_signed_limit
-from admission_envelopes import MAX_FRAME, word
+from admission_envelopes import MAX_FRAME, release_specifications, word
 
 sys.path.insert(0, str(TESTNET))
 
@@ -70,7 +70,7 @@ def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_
                'signedBytes': signed, 'peerSignedBytes': peer, 'frameBytes': MAX_FRAME}
     fee, peak = admission_envelopes(package, graph, source, profile, ingress, [], [])
     return {**native, 'deployment': graph, 'bridge': {**native['bridge'], 'sources': source},
-            'profile': {**native['profile'], 'semanticProfileHash': evidence['semanticProfile']},
+            'profile': {**native['profile'], 'semanticProfileHash': evidence['semanticProfile'], 'specification': fee['binding']['specification']},
             'pins': {**native['pins'], 'gamma': result['gamma'], 'vaultRuntimeCodeHash': result['vaultRuntimeHash'],
                      'deploymentBlock': result['block'], 'maxEncodedTxBytes': signed, 'erc20': activation},
             'recovery': {**native['recovery'], 'salt': graph['salt'], 'address': result['recovery'], 'runtimeHash': result['recoveryRuntimeHash'],
@@ -83,7 +83,9 @@ def publish(gen, release, qualification):
     fee, peak = release.get('feeEnvelope') or {}, release.get('peakWindowEnvelope') or {}
     old_binding = fee.get('binding')
     if (release.get('schema') != 'unicity-nb2-release' or release['package']['genesisHash'] != package['genesis_hash'] or
-            not old_binding or old_binding != peak.get('binding') or old_binding['blockPolicySha256'] != profile):
+            not old_binding or old_binding != peak.get('binding') or old_binding['blockPolicySha256'] != profile or
+            old_binding.get('specification') != release_specifications() or
+            release.get('profile', {}).get('specification') != old_binding['specification']):
         raise SystemExit('input must be a B1 release for the exact generation')
     ranges, ordinary = qualification.get('ranges'), qualification.get('ordinaryRanges')
     fee, peak = admission_envelopes(package, release['deployment'], release['bridge']['sources'], profile, old_binding['ingress'],

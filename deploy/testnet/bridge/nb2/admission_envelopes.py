@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from pathlib import Path
 import re
 
 
@@ -9,6 +10,13 @@ MAX_GAS = 24_000_000
 MAX_CALLDATA = 393_216
 MAX_SIGNED = 524_288
 MAX_FRAME = 1_048_576
+BASE_SPEC = 'docs/design/nb2-continuation-v1.1.md'
+HOLDER_SPEC = 'docs/design/nb2-continuation-v1.1-holder-commitment.md'
+
+
+def release_specifications():
+    sources = json.loads(Path(__file__).with_name('semantic-profile-sources-tip.json').read_bytes())
+    return {path: sources[path] for path in (BASE_SPEC, HOLDER_SPEC)}
 
 
 def digest(value):
@@ -78,6 +86,7 @@ def binding_of(*, genesis, gamma, vault_runtime, verifier_runtime, recovery_runt
         'genesis': genesis, 'gammaSha256': '0x' + hashlib.sha256(bytes.fromhex(gamma.removeprefix('0x'))).hexdigest(),
         'vaultRuntime': vault_runtime, 'verifierRuntime': verifier_runtime, 'recoveryRuntime': recovery_runtime,
         'recoveryPins': recovery_pins, 'profileSha256': profile, 'blockPolicySha256': block_policy,
+        'specification': release_specifications(),
         'calibrationSha256': digest({'ranges': ranges, 'ordinaryRanges': ordinary}),
         'receiptRule': receipt_rule, 'emitterDigest': emitter_digest, 'walletRevision': wallet_revision,
         'receiptCodec': 'cancun-protected-4083', 'authorityCodec': 'b1-16-128-65-256-32',

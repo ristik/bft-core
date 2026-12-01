@@ -260,6 +260,12 @@ def main():
         release = read(args.admission_release)
         fee, peak = release.get('feeEnvelope') or {}, release.get('peakWindowEnvelope') or {}
         binding = checked_admission_binding(fee, peak, read(args.admission_identity) if args.admission_identity else None)
+        sources = read(args.repo / 'deploy/testnet/bridge/nb2/semantic-profile-sources-tip.json')
+        specification = {path: sources[path] for path in ('docs/design/nb2-continuation-v1.1.md',
+                                                           'docs/design/nb2-continuation-v1.1-holder-commitment.md')}
+        source_map(specification, args.repo)
+        require(binding.get('specification'), specification, 'admission specification')
+        require(release.get('profile', {}).get('specification'), specification, 'release profile specification')
         for graph in report['generations'].values():
             deployment = graph['deployment']
             if (binding['genesis'] == deployment['executionGenesis'] and binding['gammaSha256'] == deployment['domain'] and
