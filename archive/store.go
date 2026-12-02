@@ -646,9 +646,6 @@ func (s *Store) GetReceiptComplete(q Request) (*Record, error) {
 	}
 	return r, nil
 }
-func (s *Store) get(q Request) (*Record, error) {
-	return s.getVersion(q, false)
-}
 func (s *Store) getVersion(q Request, v2 bool) (*Record, error) {
 	loc, err := location(q, v2)
 	if err != nil {

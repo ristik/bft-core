@@ -2,6 +2,7 @@
 
 # exit on error
 set -e
+cd "$(dirname "$0")/../.."
 
 source helper.sh
 
