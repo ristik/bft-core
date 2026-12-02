@@ -545,7 +545,7 @@ func TestClosureIsMandatoryInTheSuccessorsFirstOrdinaryBlock(t *testing.T) {
 
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	s.SetPosServices(svc)
 	bare := &rctypes.BlockData{Version: 3, Round: 7, Epoch: 2, Timestamp: 1_000, Payload: &rctypes.Payload{Version: 3}, Anchor: anchor}
@@ -621,7 +621,7 @@ func ackedEpochTwo(t *testing.T, evm *fakeEVM, stop uint64) (*BlockStore, *PosSe
 
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	s.SetPosServices(svc)
 	closure := rctypes.PosControl{Network: 5, ChainID: dep.ChainID, Custody: dep.Custody, OrderingEpoch: 2, OrderingRound: 7, Op: rctypes.OpCloseLiability,

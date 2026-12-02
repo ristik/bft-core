@@ -33,7 +33,7 @@ func TestActivationHoldsWhenTheFirstNewEpochRoundsTimeOut(t *testing.T) {
 			require.NoError(t, err)
 			require.EqualValues(t, 7, confs[f.shard].EpochStart)
 
-			s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+			s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 			require.NoError(t, err)
 			block := f.addSuccessorBlock(t, s, first, anchor) // its parent is the anchor: nothing was certified in the timed-out rounds
 			evmHash, err := epochtrust.PDRHash(h.activated)
@@ -127,7 +127,7 @@ func TestTwoChildrenOfTheAnchorActivateIdentically(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 6, anchor.Slot)
 
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	atStart := f.addSuccessorBlock(t, s, 7, anchor)
 	afterTimeout := f.addSuccessorBlock(t, s, 8, anchor)
@@ -167,12 +167,12 @@ func TestFirstBlockOfAnEpochAfterARestartReloadsTheAnchorFromTheDatabase(t *test
 	require.NoError(t, err)
 
 	// Reference: the store that installed the anchor.
-	live, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	live, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	want := f.addSuccessorBlock(t, live, 8, anchor)
 
 	// A restart: a fresh store over the same database. The anchor is the persisted root, loaded rather than passed in memory.
-	restarted, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	restarted, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	root := restarted.tree().Root()
 	require.EqualValues(t, anchor.Slot, root.GetRound(), "the anchor is reloaded as the root")

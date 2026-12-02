@@ -41,7 +41,7 @@ func TestACheckpointMustCarryTheGenerationsBridgeActivation(t *testing.T) {
 func TestTheSwitchFenceRefusesAMissingScheduleWhenTheRuleIsPinned(t *testing.T) {
 	pins := bridgereceipts.Pins{ReleaseDigest: vrword.Word{0x55}, TableDigest: vrword.Word{0x66}}
 	manager := func(pinned *rules.Activation) *ConsensusManager {
-		x := &ConsensusManager{genesis: &storage.GenesisPins{Bridge: pinned}, log: testlogger.New(t)}
+		x := &ConsensusManager{genesis: storage.GenesisPins{Bridge: pinned}, log: testlogger.New(t)}
 		x.storeRef.Store(&storage.BlockStore{})
 		return x
 	}

@@ -148,7 +148,7 @@ func newFrontierHarnessWithSigner(t *testing.T, wrap func(abcrypto.Signer) abcry
 	if signing {
 		opts = append(opts, WithFrontierSigning())
 	}
-	cm, err := NewConsensusManager(rootNode.PeerConf.ID, tbs, orchestration, net, managerSigner, store, observe, opts...)
+	cm, err := NewConsensusManager(rootNode.PeerConf.ID, tbs, orchestration, net, managerSigner, store, observe, storage.GenesisPins{}, opts...)
 	require.NoError(t, err)
 	return &frontierHarness{cm: cm, net: net, pdr: pdr, trust: tb, store: store, shardNodes: shardNodes, author: rootNode.PeerConf.ID.String(), rootSigner: rootNode.Signer}
 }

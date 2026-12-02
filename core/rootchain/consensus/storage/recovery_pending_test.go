@@ -22,10 +22,10 @@ func validateLikeManager(t *testing.T, c *testChain, sm *abdrc.StateMsg, toRound
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	verifier := func(bs *BlockStore) (IRChangeReqVerifier, error) { return chainVerifier{bs}, nil }
-	if err := ValidateRecoveryState(crypto.SHA256, sm, toRound, c.orch, db, verifier, c.log); err != nil {
+	if err := ValidateRecoveryState(crypto.SHA256, sm, toRound, c.orch, db, verifier, c.log, GenesisPins{}); err != nil {
 		return db, nil, err
 	}
-	bs, err := NewFromState(crypto.SHA256, sm.CommittedHead, db, c.orch, c.log)
+	bs, err := NewFromState(crypto.SHA256, sm.CommittedHead, db, c.orch, c.log, GenesisPins{})
 	require.NoError(t, err)
 	v, _ := verifier(bs)
 	for i, b := range sm.Pending {

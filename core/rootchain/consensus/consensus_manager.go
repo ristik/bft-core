@@ -105,7 +105,7 @@ type (
 		// continue without waiting validator to consume the response
 		ucSink             chan []*certification.CertificationResponse
 		params             *Parameters
-		genesis            *storage.GenesisPins
+		genesis            storage.GenesisPins
 		id                 peer.ID
 		net                RootNet
 		pacemaker          *Pacemaker
@@ -246,6 +246,7 @@ func NewConsensusManager(
 	signer abcrypto.Signer,
 	rcDB PersistentStore,
 	observe Observability,
+	genesis storage.GenesisPins,
 	opts ...Option,
 ) (*ConsensusManager, error) {
 	// Sanity checks
@@ -325,7 +326,7 @@ func NewConsensusManager(
 		}
 	}
 	// init storage
-	bStore, err := storage.NewWithGenesis(cParams.HashAlgorithm, store, orchestration, log, optional.Genesis, cParams.NetworkProfileVersion)
+	bStore, err := storage.New(cParams.HashAlgorithm, store, orchestration, log, genesis, cParams.NetworkProfileVersion)
 	if err != nil {
 		return nil, fmt.Errorf("consensus block storage init failed: %w", err)
 	}
@@ -335,11 +336,11 @@ func NewConsensusManager(
 	if b, err := bStore.Block(drctypes.GenesisRootRound); err == nil && b.Qc != nil {
 		genesisQC = b.Qc
 	} else {
-		genesis, err := storage.GenesisBlockWithPins(orchestration, crypto.SHA256, optional.Genesis, cParams.NetworkProfileVersion)
+		genesisBlock, err := storage.NewGenesisBlock(orchestration.NetworkID(), crypto.SHA256, genesis, cParams.NetworkProfileVersion)
 		if err != nil {
 			return nil, fmt.Errorf("deriving the genesis QC: %w", err)
 		}
-		genesisQC = genesis.CommitQc
+		genesisQC = genesisBlock.CommitQc
 	}
 	pin, err := drctypes.GenesisPinOf(genesisQC)
 	if err != nil {
@@ -483,7 +484,7 @@ func NewConsensusManager(
 		ucSink:           make(chan []*certification.CertificationResponse, 1),
 		deferredReady:    make(chan struct{}, 1),
 		params:           cParams,
-		genesis:          optional.Genesis,
+		genesis:          genesis.Clone(),
 		id:               nodeID,
 		net:              net,
 		pacemaker:        pm,

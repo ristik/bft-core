@@ -79,10 +79,10 @@ func stoppedHandoffReplica(t *testing.T, source *anchorReplica) *ConsensusManage
 	params.NetworkProfileVersion = storage.ProfileHandoff
 	id := source.manager.id
 	cm, err := NewConsensusManager(id, trust, source.manager.orchestration, testnetwork.NewRootMockNetwork(),
-		source.oldSigners[id.String()], db, obs, WithConsensusParams(params), WithRecoveryProfile2(history))
+		source.oldSigners[id.String()], db, obs, storage.GenesisPins{}, WithConsensusParams(params), WithRecoveryProfile2(history))
 	require.NoError(t, err)
 	var newStore *storage.BlockStore
-	newStore, err = storage.NewFromCheckpoint(crypto.SHA256, source.oldHead, db, source.manager.orchestration, obs.Logger(), storage.ProfileHandoff)
+	newStore, err = storage.NewFromCheckpoint(crypto.SHA256, source.oldHead, db, source.manager.orchestration, obs.Logger(), storage.GenesisPins{}, storage.ProfileHandoff)
 	require.NoError(t, err)
 	cm.storeRef.Store(newStore)
 	return cm
@@ -412,10 +412,10 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 		if opts.store != nil {
 			rcDB = opts.store(db)
 		}
-		manager, err := NewConsensusManager(node.PeerConf.ID, trust, orchestration, net, node.Signer, rcDB, obs, WithConsensusParams(params), WithRecoveryProfile2(history))
+		manager, err := NewConsensusManager(node.PeerConf.ID, trust, orchestration, net, node.Signer, rcDB, obs, storage.GenesisPins{}, WithConsensusParams(params), WithRecoveryProfile2(history))
 		require.NoError(t, err)
 		var newStore *storage.BlockStore
-		newStore, err = storage.NewFromCheckpoint(crypto.SHA256, head, rcDB, orchestration, obs.Logger(), storage.ProfileHandoff)
+		newStore, err = storage.NewFromCheckpoint(crypto.SHA256, head, rcDB, orchestration, obs.Logger(), storage.GenesisPins{}, storage.ProfileHandoff)
 		require.NoError(t, err)
 		manager.storeRef.Store(newStore)
 		installed, err := manager.InstallEpochGenesis(proof, head, body)
@@ -571,11 +571,11 @@ func TestEpochAnchorRestartKeepsSuccessorVoteLock(t *testing.T) {
 	replica.manager.pacemaker.Stop()
 	obs := testobservability.Default(t)
 	restarted, err := NewConsensusManager(leader, replica.store, replica.manager.orchestration,
-		testnetwork.NewRootMockNetwork(), replica.manager.safety.signer, replica.db, obs,
+		testnetwork.NewRootMockNetwork(), replica.manager.safety.signer, replica.db, obs, storage.GenesisPins{},
 		WithConsensusParams(*replica.manager.params))
 	require.ErrorIs(t, err, abdrc.ErrRecoveryEpoch)
 	restarted, err = NewConsensusManager(leader, replica.store, replica.manager.orchestration,
-		testnetwork.NewRootMockNetwork(), replica.manager.safety.signer, replica.db, obs,
+		testnetwork.NewRootMockNetwork(), replica.manager.safety.signer, replica.db, obs, storage.GenesisPins{},
 		WithConsensusParams(*replica.manager.params), WithRecoveryProfile2(replica.history))
 	require.NoError(t, err)
 	require.Equal(t, anchor, restarted.epochAnchor)

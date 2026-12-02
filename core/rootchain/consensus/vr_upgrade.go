@@ -138,9 +138,6 @@ func (x *ConsensusManager) upgradeFence(epoch uint64) error {
 // checkBridgeReceiptBinding refuses to run a root whose generation pins the bridge-receipt rule unless this binary supports it and the
 // committed schedule starts with exactly the pinned latched genesis entry (bridgereceipts.Pins.CheckSchedule).
 func (x *ConsensusManager) bridgePins() *rules.Activation {
-	if x.genesis == nil {
-		return nil
-	}
 	return x.genesis.Bridge
 }
 

@@ -54,7 +54,7 @@ func profileStore(t *testing.T) *BlockStore {
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "root.db"), WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	s, err := New(crypto.SHA256, db, emptyOrchestration(), logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, db, emptyOrchestration(), logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	s.handoffAuth = testRecordAuthority{}
 	return s
@@ -149,12 +149,12 @@ func TestFrozenEVMShardSelectionRejectsIsolatedMutations(t *testing.T) {
 	other := types.PartitionShardID{PartitionID: 10}
 	base := func() (ShardStates, map[types.PartitionShardID]*types.PartitionDescriptionRecord) {
 		return ShardStates{States: map[types.PartitionShardID]*ShardInfo{
-				evm:   {IR: &types.InputRecord{BlockHash: bytes.Clone(parent)}},
-				agg:   {IR: &types.InputRecord{BlockHash: bytes.Repeat([]byte{1}, 32)}},
-				other: {IR: &types.InputRecord{BlockHash: bytes.Repeat([]byte{2}, 32)}},
-			}}, map[types.PartitionShardID]*types.PartitionDescriptionRecord{
-				evm: {PartitionTypeID: 8}, agg: {PartitionTypeID: 9}, other: {PartitionTypeID: 9},
-			}
+			evm:   {IR: &types.InputRecord{BlockHash: bytes.Clone(parent)}},
+			agg:   {IR: &types.InputRecord{BlockHash: bytes.Repeat([]byte{1}, 32)}},
+			other: {IR: &types.InputRecord{BlockHash: bytes.Repeat([]byte{2}, 32)}},
+		}}, map[types.PartitionShardID]*types.PartitionDescriptionRecord{
+			evm: {PartitionTypeID: 8}, agg: {PartitionTypeID: 9}, other: {PartitionTypeID: 9},
+		}
 	}
 	state, configs := base()
 	key, err := frozenShard(state, configs, parent)
@@ -385,7 +385,7 @@ func TestHandoffControlLeafAndSuffix(t *testing.T) {
 	recoveryDB, err := NewBoltStorage(filepath.Join(t.TempDir(), "recovery.db"), WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = recoveryDB.Close() })
-	recovery, err := NewFromState(crypto.SHA256, consistentHead(t, checkpoint, s.orchestration, ProfileHandoff), recoveryDB, s.orchestration, logger.New(t), ProfileHandoff)
+	recovery, err := NewFromState(crypto.SHA256, consistentHead(t, checkpoint, s.orchestration, ProfileHandoff), recoveryDB, s.orchestration, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	_, err = recovery.Add(&rctypes.BlockData{Version: 3, Round: 6, Epoch: 1, Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{record("abort", 6, 8, frozen, body, zero)}},
 		Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 5, Epoch: 1}}}, nil)
@@ -480,7 +480,7 @@ func TestInstallEpochAnchorFromRecoveryCheckpoint(t *testing.T) {
 	delete(anchoredRoot.ShardState.States, duplicateKey)
 	require.EqualValues(t, 6, a.Slot)
 	require.True(t, isEpochAnchorRoot(s.tree().Root()))
-	reloaded, err := New(crypto.SHA256, s.storage, s.orchestration, logger.New(t), ProfileHandoff)
+	reloaded, err := New(crypto.SHA256, s.storage, s.orchestration, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	require.Equal(t, head.Block.Timestamp, reloaded.tree().Root().BlockData.Timestamp)
 	require.True(t, isEpochAnchorRoot(reloaded.tree().Root()))
@@ -549,7 +549,7 @@ func TestTwoConsecutiveRootHandoffsRestartAtEachPhase(t *testing.T) {
 	bodies := [][]byte{bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)}
 	restart := func() {
 		var err error
-		s, err = New(crypto.SHA256, s.storage, s.orchestration, logger.New(t), ProfileHandoff)
+		s, err = New(crypto.SHA256, s.storage, s.orchestration, logger.New(t), GenesisPins{}, ProfileHandoff)
 		require.NoError(t, err)
 		s.handoffAuth = testRecordAuthority{predecessor: predecessor, parent: certifiedParent}
 	}
@@ -693,9 +693,9 @@ func mustBlock(t *testing.T, s *BlockStore, round uint64) *ExecutedBlock {
 }
 
 func TestProfileSwitchRejectsUnsupported(t *testing.T) {
-	_, err := NewGenesisBlock(5, crypto.SHA256, 99)
+	_, err := NewGenesisBlock(5, crypto.SHA256, GenesisPins{}, 99)
 	require.True(t, errors.Is(err, ErrNetworkProfile))
-	legacy, err := NewGenesisBlock(5, crypto.SHA256)
+	legacy, err := NewGenesisBlock(5, crypto.SHA256, GenesisPins{})
 	require.NoError(t, err)
 	require.Nil(t, legacy.RootHash)
 	require.Nil(t, legacy.ShardState.Control)
@@ -748,7 +748,7 @@ func TestCommittedAbortReplayRetainsPhaseAndResumesEVMRequests(t *testing.T) {
 	checkpoint.ShardInfo, err = toRecoveryShardInfo(aborted)
 	require.NoError(t, err)
 	// the head is built from an uncommitted block (its input record is past the last response): a checkpoint, authenticated by its own verification
-	restarted, err := NewFromCheckpoint(crypto.SHA256, checkpoint, s.GetDB(), s.orchestration, logger.New(t), ProfileHandoff)
+	restarted, err := NewFromCheckpoint(crypto.SHA256, checkpoint, s.GetDB(), s.orchestration, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err, "recovery after durable Abort retains the authenticated phase")
 	root := restarted.tree().Root()
 	require.Equal(t, "aborted", root.ShardState.Control.Phase)
@@ -765,7 +765,7 @@ func TestLegacyAddRejectsProfileTwoVersion(t *testing.T) {
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "legacy.db"), WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	s, err := New(crypto.SHA256, db, emptyOrchestration(), logger.New(t))
+	s, err := New(crypto.SHA256, db, emptyOrchestration(), logger.New(t), GenesisPins{})
 	require.NoError(t, err)
 	parent, err := s.Block(1)
 	require.NoError(t, err)
@@ -791,7 +791,7 @@ func TestCommittedHandoffSuffixClearsPendingChanges(t *testing.T) {
 	var err error
 	checkpoint.ShardInfo, err = toRecoveryShardInfo(h)
 	require.NoError(t, err)
-	recovered, err := NewFromState(crypto.SHA256, consistentHead(t, checkpoint, s.orchestration, ProfileHandoff), s.GetDB(), s.orchestration, logger.New(t), ProfileHandoff)
+	recovered, err := NewFromState(crypto.SHA256, consistentHead(t, checkpoint, s.orchestration, ProfileHandoff), s.GetDB(), s.orchestration, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	suffix := addProfileBlock(t, recovered, 5, nil)
 	marker := types.PartitionShardID{PartitionID: 99}
@@ -906,14 +906,14 @@ func TestHandoffIsolatedGuards(t *testing.T) {
 		require.ErrorIs(t, err, ErrHandoffRecord)
 	})
 	t.Run("control_leaf_in_tree", func(t *testing.T) {
-		g, err := NewGenesisBlock(5, crypto.SHA256, ProfileHandoff)
+		g, err := NewGenesisBlock(5, crypto.SHA256, GenesisPins{}, ProfileHandoff)
 		require.NoError(t, err)
 		forged := *g
 		forged.ShardState.Control = nil
 		require.ErrorIs(t, checkStoredRoot(&forged, ProfileHandoff), ErrNetworkProfile)
 	})
 	t.Run("stored_root_bound", func(t *testing.T) {
-		g, err := NewGenesisBlock(5, crypto.SHA256, ProfileHandoff)
+		g, err := NewGenesisBlock(5, crypto.SHA256, GenesisPins{}, ProfileHandoff)
 		require.NoError(t, err)
 		forged := *g
 		forged.RootHash = bytes.Repeat([]byte{9}, 32)
@@ -989,7 +989,7 @@ func TestProfileHandoffReloadRejectsForgedSuffixPayload(t *testing.T) {
 	addProfileBlock(t, s, 3, [][]byte{record("freeze", 3, 7, frozen, body, zero)})
 	addProfileBlock(t, s, 4, [][]byte{record("commit", 4, 7, frozen, body, tr)})
 	suffix := addProfileBlock(t, s, 5, nil)
-	reloaded, err := New(crypto.SHA256, s.storage, s.orchestration, logger.New(t), ProfileHandoff)
+	reloaded, err := New(crypto.SHA256, s.storage, s.orchestration, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	isSuffix, err := reloaded.SuffixParent(5, 1)
 	require.NoError(t, err)
@@ -999,7 +999,7 @@ func TestProfileHandoffReloadRejectsForgedSuffixPayload(t *testing.T) {
 	block.Payload = &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{record("abort", 5, 8, frozen, body, zero)}}
 	forged.BlockData = &block
 	require.NoError(t, s.storage.WriteBlock(&forged, false))
-	_, err = New(crypto.SHA256, s.storage, s.orchestration, logger.New(t), ProfileHandoff)
+	_, err = New(crypto.SHA256, s.storage, s.orchestration, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.ErrorIs(t, err, ErrHandoffSuffix)
 }
 
@@ -1026,7 +1026,7 @@ func TestProfileHandoffRejectsEpochJumpOnEveryBlockPath(t *testing.T) {
 	recoveryDB, err := NewBoltStorage(filepath.Join(t.TempDir(), "recovery.db"), WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = recoveryDB.Close() })
-	recovery, err := NewFromState(crypto.SHA256, consistentHead(t, checkpoint, s.orchestration, ProfileHandoff), recoveryDB, s.orchestration, logger.New(t), ProfileHandoff)
+	recovery, err := NewFromState(crypto.SHA256, consistentHead(t, checkpoint, s.orchestration, ProfileHandoff), recoveryDB, s.orchestration, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	_, err = recovery.Add(jump, nil)
 	require.EqualError(t, err, ErrNetworkProfile.Error())
@@ -1045,7 +1045,7 @@ func TestProfileHandoffRejectsEpochJumpOnEveryBlockPath(t *testing.T) {
 	rootMismatch.BlockData = child.BlockData
 	require.ErrorIs(t, checkStoredRoot(&rootMismatch, ProfileHandoff), ErrNetworkProfile)
 	require.NoError(t, reloadStore.storage.WriteBlock(&forged, false))
-	_, err = New(crypto.SHA256, reloadStore.storage, emptyOrchestration(), logger.New(t), ProfileHandoff)
+	_, err = New(crypto.SHA256, reloadStore.storage, emptyOrchestration(), logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.ErrorIs(t, err, ErrNetworkProfile)
 }
 

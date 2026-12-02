@@ -66,7 +66,7 @@ func checkPendingAcknowledgement(t *testing.T, rebind bool) {
 	h := f.commitAssignment(t)
 	anchorBlock, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	f.addSuccessorBlock(t, s, 7, anchorBlock)
 
@@ -163,7 +163,7 @@ func checkPendingAcknowledgement(t *testing.T, rebind bool) {
 	require.Equal(t, pending.ShardConfHash, got.ShardConfHash)
 
 	// 4. follower: a reopened store executes the same blocks to the same roots
-	reopened, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	reopened, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	r7 := mustBlock(t, reopened, 7)
 	again, err := r7.Extend(timeout(r7, 8), verifier(), f.orch, crypto.SHA256, logger.New(t))

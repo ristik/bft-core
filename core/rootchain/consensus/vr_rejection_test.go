@@ -174,7 +174,8 @@ func vrRejectionManager(t *testing.T, f *vrhandofffix.Fixture, pins vrstate.Pins
 	require.NoError(t, db.SetNetworkProfile(storage.ProfileHandoff))
 	genesis, err := rootgenesis.GenesisVR(orch)
 	require.NoError(t, err)
-	parent, err := storage.GenesisBlockWithPins(orch, crypto.SHA256, &storage.GenesisPins{Registry: genesis}, storage.ProfileHandoff)
+	genesisPins := storage.GenesisPins{Registry: genesis}
+	parent, err := storage.NewGenesisBlock(orch.NetworkID(), crypto.SHA256, genesisPins, storage.ProfileHandoff)
 	require.NoError(t, err)
 	parent.BlockData.Round = 10
 	parent.BlockData.Timestamp += 10
@@ -202,7 +203,7 @@ func vrRejectionManager(t *testing.T, f *vrhandofffix.Fixture, pins vrstate.Pins
 	parent.CommitQc.LedgerCommitInfo.RootChainRoundNumber = parent.GetRound()
 	parent.CommitQc.LedgerCommitInfo.Hash = parent.RootHash
 	require.NoError(t, db.WriteBlock(parent, true))
-	store, err := storage.New(crypto.SHA256, db, orch, log, storage.ProfileHandoff)
+	store, err := storage.New(crypto.SHA256, db, orch, log, genesisPins, storage.ProfileHandoff)
 	require.NoError(t, err)
 	store.SetPosServices(&storage.PosServices{
 		Deployment: storage.PosDeployment{RootNetwork: f.Dep.RootNetwork,

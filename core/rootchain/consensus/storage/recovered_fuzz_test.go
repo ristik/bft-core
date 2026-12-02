@@ -160,7 +160,7 @@ func newRecFuzzEnv(tb testing.TB) *recFuzzEnv {
 		chainShard{partition: 2, key: "recovered-fuzz-node-2", epochStarts: []uint64{1, 6}},
 		chainShard{partition: 3, key: "recovered-fuzz-node-3", epochStarts: []uint64{1, 8}})
 	env := &recFuzzEnv{dir: dir, orch: c.orch, nodes: c.nodes, log: c.log, progress: &recFuzzProgress{dir: os.Getenv("FUZZ_PROGRESS_DIR")}}
-	genesis, err := NewGenesisBlock(c.orch.NetworkID(), crypto.SHA256)
+	genesis, err := NewGenesisBlock(c.orch.NetworkID(), crypto.SHA256, GenesisPins{})
 	require.NoError(tb, err)
 	env.pin, err = rctypes.GenesisPinOf(genesis.Qc)
 	require.NoError(tb, err)
@@ -243,7 +243,7 @@ func (e *recFuzzEnv) exercise(sm *abdrc.StateMsg) (r reached) {
 	if sm.CommittedHead == nil {
 		return
 	}
-	store, err := NewFromState(crypto.SHA256, sm.CommittedHead, e.db, e.orch, e.log)
+	store, err := NewFromState(crypto.SHA256, sm.CommittedHead, e.db, e.orch, e.log, GenesisPins{})
 	if err != nil {
 		return
 	}

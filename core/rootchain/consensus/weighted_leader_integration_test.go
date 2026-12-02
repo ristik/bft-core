@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"testing"
 	"time"
 
@@ -204,7 +205,7 @@ func TestWeightedLeaderSuccessorEpochDispatch(t *testing.T) {
 	require.NoError(t, restarted.store.ActivateLeaderPolicy(2, tbstoreWeighted))
 	restarted.manager.pacemaker.Stop()
 	cm, err := NewConsensusManager(restarted.manager.id, restarted.store, restarted.manager.orchestration, testnetworkMock(),
-		restarted.manager.safety.signer, restarted.db, testobservabilityDefault(t),
+		restarted.manager.safety.signer, restarted.db, testobservabilityDefault(t), storage.GenesisPins{},
 		WithConsensusParams(*restarted.manager.params), WithRecoveryProfile2(restarted.history))
 	require.NoError(t, err)
 	t.Cleanup(cm.pacemaker.Stop)

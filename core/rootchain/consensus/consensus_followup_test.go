@@ -144,7 +144,7 @@ func newFollowup(t *testing.T, votedRound uint64, change func(state *abdrc.State
 	require.NoError(t, peerDB.WriteBlock(genesis, true))
 	f.peerDB = peerDB
 	f.db = &spyDB{PersistentStore: behindDB}
-	bs, err := storage.New(cm.params.HashAlgorithm, f.db, cm.orchestration, cm.log)
+	bs, err := storage.New(cm.params.HashAlgorithm, f.db, cm.orchestration, cm.log, storage.GenesisPins{})
 	require.NoError(t, err)
 	cm.storeRef.Store(bs)
 	cm.irReqVerifier, err = NewIRChangeReqVerifier(cm.params, bs)
@@ -282,7 +282,7 @@ func Test_Followup_QCBindsTheTimestampOfTheRecoveredTip(t *testing.T) {
 			require.NoError(t, storage.ValidateRecoveryState(crypto.SHA256, clone(t, served), served.CommittedHead.GetRound(), f.cm.orchestration, f.peerDB,
 				func(bs *storage.BlockStore) (storage.IRChangeReqVerifier, error) {
 					return NewIRChangeReqVerifier(f.cm.params, bs)
-				}, f.cm.log))
+				}, f.cm.log, storage.GenesisPins{}))
 
 			// the safety rounds were not reset by any of it: the same round cannot be signed twice
 			f.net.ResetSentMessages(network.ProtocolRootVote)

@@ -348,7 +348,7 @@ func TestMembershipChangeDuringPayloadConstructionCannotCertifyTheProposalAndThe
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
 	events.add("assignment-installed")
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	activation := addBlockWithRequests(t, s, 7, anchor)
 	si := activation.ShardState.States[f.shard]

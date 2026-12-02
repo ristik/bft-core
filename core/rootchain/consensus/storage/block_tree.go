@@ -131,11 +131,7 @@ func initBlock(block *ExecutedBlock, orchestration Orchestration) error {
 	return nil
 }
 
-func NewBlockTree(bDB PersistentStore, orchestration Orchestration, networkProfile ...uint64) (*BlockTree, error) {
-	return newBlockTree(bDB, orchestration, nil, networkProfile...)
-}
-
-func newBlockTree(bDB PersistentStore, orchestration Orchestration, genesis *GenesisPins, networkProfile ...uint64) (*BlockTree, error) {
+func NewBlockTree(bDB PersistentStore, orchestration Orchestration, genesis GenesisPins, networkProfile ...uint64) (*BlockTree, error) {
 	profile, err := profileVersion(networkProfile)
 	if err != nil {
 		return nil, err
@@ -149,7 +145,7 @@ func newBlockTree(bDB PersistentStore, orchestration Orchestration, genesis *Gen
 	}
 	if len(blocks) == 0 {
 		// must be system bootstrap - init tree with genesis block
-		genesisBlock, err := GenesisBlockWithPins(orchestration, crypto.SHA256, genesis, profile)
+		genesisBlock, err := NewGenesisBlock(orchestration.NetworkID(), crypto.SHA256, genesis, profile)
 		if err != nil {
 			return nil, fmt.Errorf("creating genesis block for empty DB: %w", err)
 		}

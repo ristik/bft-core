@@ -80,7 +80,7 @@ func newPlanFixtureOpts(t *testing.T, withQ3 bool) *planFixture {
 		require.NoError(t, store.BindSigningAuthority(rt))
 		opts = append(opts, WithQ3(rt))
 	}
-	cm, err := NewConsensusManager(node.PeerConf.ID, store, orchestration, mockNet, node.Signer, db, obs, opts...)
+	cm, err := NewConsensusManager(node.PeerConf.ID, store, orchestration, mockNet, node.Signer, db, obs, storage.GenesisPins{}, opts...)
 	require.NoError(t, err)
 	nodeVerifier, err := node.Signer.Verifier()
 	require.NoError(t, err)
@@ -346,7 +346,7 @@ func TestLeaderAbortsWhenEVMAdvancesPastFrozenParent(t *testing.T) {
 	require.NoError(t, err)
 	params := *NewConsensusParams()
 	params.NetworkProfileVersion = storage.ProfileHandoff
-	cm, err := NewConsensusManager(node.PeerConf.ID, store, orchestration, testnetwork.NewRootMockNetwork(), node.Signer, db, obs,
+	cm, err := NewConsensusManager(node.PeerConf.ID, store, orchestration, testnetwork.NewRootMockNetwork(), node.Signer, db, obs, storage.GenesisPins{},
 		WithConsensusParams(params), WithRecoveryProfile2(history))
 	require.NoError(t, err)
 
@@ -457,7 +457,7 @@ func newExplicitAbortFixture(t *testing.T, phase ...string) (*ConsensusManager, 
 	params := *NewConsensusParams()
 	params.NetworkProfileVersion = storage.ProfileHandoff
 	net := testnetwork.NewRootMockNetwork()
-	cm, err := NewConsensusManager(nodes[0].PeerConf.ID, store, orchestration, net, nodes[0].Signer, db, obs,
+	cm, err := NewConsensusManager(nodes[0].PeerConf.ID, store, orchestration, net, nodes[0].Signer, db, obs, storage.GenesisPins{},
 		WithConsensusParams(params), WithRecoveryProfile2(history))
 	require.NoError(t, err)
 	predecessor, err := cm.handoffPredecessor()

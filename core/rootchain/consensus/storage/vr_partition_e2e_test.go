@@ -164,7 +164,7 @@ func (f *vxPartitions) rootStore(t *testing.T, record handoffstate.OrderedHandof
 	t.Cleanup(func() { _ = db.Close() })
 	store, err := storage.New(crypto.SHA256, db, storage.NewMockOrchestrationForTest(func(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
 		return map[types.PartitionShardID]*types.PartitionDescriptionRecord{}, nil
-	}, nil), logger.New(t), storage.ProfileHandoff)
+	}, nil), logger.New(t), storage.GenesisPins{}, storage.ProfileHandoff)
 	require.NoError(t, err)
 	id := record.NextBodyID
 	require.NoError(t, store.RetainHandoffArtifacts(id, retained.body[string(id)], retained.v6[string(id)]))
@@ -613,7 +613,7 @@ func TestVRDeliveredAndAdmittingRootsRetainTheSameLayout(t *testing.T) {
 		t.Cleanup(func() { _ = db.Close() })
 		s, err := storage.New(crypto.SHA256, db, storage.NewMockOrchestrationForTest(func(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
 			return map[types.PartitionShardID]*types.PartitionDescriptionRecord{}, nil
-		}, nil), logger.New(t), storage.ProfileHandoff)
+		}, nil), logger.New(t), storage.GenesisPins{}, storage.ProfileHandoff)
 		require.NoError(t, err)
 		return s, db
 	}

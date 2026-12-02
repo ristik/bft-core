@@ -93,7 +93,7 @@ func signedOldProofWithSigners(t *testing.T) (handoff.OldCommitProof, *types.Roo
 	frozen, body, tr := bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32), bytes.Repeat([]byte{4}, 32)
 	rec := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: tb.Epoch, Attempt: 0, OrderedRound: 4, ActivationRound: 7,
 		PredecessorBodyID: make([]byte, 32), FrozenID: frozen, NextBodyID: body, SuccessorTRHash: tr, Kind: "commit"}
-	parent, err := storage.NewGenesisBlock(5, crypto.SHA256, storage.ProfileHandoff)
+	parent, err := storage.NewGenesisBlock(5, crypto.SHA256, storage.GenesisPins{}, storage.ProfileHandoff)
 	require.NoError(t, err)
 	for _, item := range []struct {
 		round            uint64

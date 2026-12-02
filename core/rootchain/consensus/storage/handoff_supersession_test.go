@@ -51,7 +51,7 @@ func installPendingAssignment(t *testing.T) pendingAssignment {
 	h := f.commitAssignment(t)
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	f.addSuccessorBlock(t, s, 7, anchor)
 	f.store = s
@@ -184,7 +184,7 @@ func TestSupersessionReplacesAnUnacknowledgedAssignmentOnTheSameParent(t *testin
 	require.EqualValues(t, 2, chain.Steps[1].ShardEpoch)
 	require.EqualValues(t, 3, chain.Steps[1].RootEpoch)
 
-	s, err := New(crypto.SHA256, p.store.storage, p.f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, p.store.storage, p.f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	block := &rctypes.BlockData{Version: 3, Round: commit.ActivationRound, Epoch: 3, Payload: &rctypes.Payload{Version: 3}, Anchor: anchor}
 	_, err = s.Add(block, nil)

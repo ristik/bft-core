@@ -103,7 +103,7 @@ func newTestChainOn(t testing.TB, dir string, db PersistentStore, shards ...chai
 			}))
 		}
 	}
-	c.store, err = New(crypto.SHA256, db, orch, log)
+	c.store, err = New(crypto.SHA256, db, orch, log, GenesisPins{})
 	require.NoError(t, err)
 	c.highQc = c.store.GetHighQc()
 	return c
@@ -221,7 +221,7 @@ func (c *testChain) recoverInto(sm *abdrc.StateMsg) (*BlockStore, PersistentStor
 	db, err := NewBoltStorage(filepath.Join(c.t.TempDir(), "recovered.db"))
 	require.NoError(c.t, err)
 	c.t.Cleanup(func() { _ = db.Close() })
-	bs, err := NewFromState(crypto.SHA256, sm.CommittedHead, db, c.orch, c.log)
+	bs, err := NewFromState(crypto.SHA256, sm.CommittedHead, db, c.orch, c.log, GenesisPins{})
 	return bs, db, err
 }
 

@@ -28,11 +28,11 @@ func TestNewFromStateRefusalBuildingTheHeadWritesNothing(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	store := &writeCountingStore{PersistentStore: db}
 
-	_, err = NewFromState(crypto.SHA256, &abdrc.CommittedBlock{}, store, nil, nil)
+	_, err = NewFromState(crypto.SHA256, &abdrc.CommittedBlock{}, store, nil, nil, GenesisPins{})
 	require.ErrorIs(t, err, ErrRefusedBeforeWrite)
 	require.ErrorContains(t, err, "failed to create new root node: missing committed root certificate", "the message is unchanged")
 	require.Zero(t, store.writes)
 
-	_, err = NewFromState(crypto.SHA256, &abdrc.CommittedBlock{}, nil, nil, nil)
+	_, err = NewFromState(crypto.SHA256, &abdrc.CommittedBlock{}, nil, nil, nil, GenesisPins{})
 	require.ErrorIs(t, err, ErrRefusedBeforeWrite)
 }

@@ -497,7 +497,6 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		activation := bridge.Activation()
 		genesisPins.Bridge = &activation
 	}
-	options = append(options, consensus.WithGenesisPins(genesisPins))
 	cm, err := consensus.NewConsensusManager(
 		host.ID(),
 		trustBaseStore,
@@ -506,6 +505,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		signer,
 		rootStore,
 		obs,
+		genesisPins,
 		append(options, consensus.WithConsensusParams(*consensusParams))...,
 	)
 	if err != nil {

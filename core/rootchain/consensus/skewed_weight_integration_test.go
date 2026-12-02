@@ -462,7 +462,7 @@ func (c *skewedCluster) closeStores(n *skewedNode) {
 // build constructs a fresh manager over the node's durable stores, the way a restarted process does.
 func (c *skewedCluster) build(n *skewedNode) *ConsensusManager {
 	c.t.Helper()
-	cm, err := NewConsensusManager(n.id, n.tbStore, n.orch, n.conn, n.signer, n.db, testobservability.Default(c.t), WithConsensusParams(c.params))
+	cm, err := NewConsensusManager(n.id, n.tbStore, n.orch, n.conn, n.signer, n.db, testobservability.Default(c.t), storage.GenesisPins{}, WithConsensusParams(c.params))
 	require.NoError(c.t, err)
 	return cm
 }
@@ -971,7 +971,7 @@ func TestSkewedWeightScheme2TCFormsAfterTwoRestarts(t *testing.T) {
 		// the block store is over the reopened file too: a vote is stored as the last vote before it is sent, and one that cannot be
 		// stored is not sent (bft-core#585), so a manager left on the closed handle would send nothing
 		var newStore *storage.BlockStore
-		newStore, err = storage.New(crypto.SHA256, reopened, r.manager.orchestration, r.manager.log, storage.ProfileHandoff)
+		newStore, err = storage.New(crypto.SHA256, reopened, r.manager.orchestration, r.manager.log, storage.GenesisPins{}, storage.ProfileHandoff)
 		require.NoError(t, err)
 		r.manager.storeRef.Store(newStore)
 		r.manager.pacemaker.timeoutVote = nil

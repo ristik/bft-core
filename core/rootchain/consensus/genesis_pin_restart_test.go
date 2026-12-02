@@ -48,7 +48,7 @@ func TestConsensusManagerEarlyRestartKeepsTheGenesisPin(t *testing.T) {
 			params := *NewConsensusParams()
 			params.NetworkProfileVersion = profile
 
-			cm, err := NewConsensusManager(rootNode.PeerConf.ID, newTBStore(), orchestration, mockNet, rootNode.Signer, rootDB, observe, WithConsensusParams(params))
+			cm, err := NewConsensusManager(rootNode.PeerConf.ID, newTBStore(), orchestration, mockNet, rootNode.Signer, rootDB, observe, storage.GenesisPins{}, WithConsensusParams(params))
 			require.NoError(t, err)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -80,7 +80,7 @@ func TestConsensusManagerEarlyRestartKeepsTheGenesisPin(t *testing.T) {
 			genuine := persisted.Qc
 			require.EqualValues(t, 1, genuine.GetRound())
 
-			restarted, err := NewConsensusManager(rootNode.PeerConf.ID, newTBStore(), orchestration, testnetwork.NewRootMockNetwork(), rootNode.Signer, rootDB, observe, WithConsensusParams(params))
+			restarted, err := NewConsensusManager(rootNode.PeerConf.ID, newTBStore(), orchestration, testnetwork.NewRootMockNetwork(), rootNode.Signer, rootDB, observe, storage.GenesisPins{}, WithConsensusParams(params))
 			require.NoError(t, err)
 			pin := restarted.trustBaseStore.GenesisPin()
 			require.NoError(t, genuine.Verify(trustBase, pin), "the genuine round-1 QC is refused after an early restart")

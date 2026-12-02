@@ -617,7 +617,7 @@ func createConsensusManagersWithPDR(t *testing.T, count int, shardNodes []*types
 			rootNet.Connect(nodeID),
 			rootSigners[v.NodeID],
 			rootDB,
-			obs,
+			obs, storage.GenesisPins{},
 			managerOptions...,
 		)
 		require.NoError(t, err)

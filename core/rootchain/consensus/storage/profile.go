@@ -47,9 +47,19 @@ func initialControl(network types.NetworkID) *handoffstate.ControlState {
 }
 
 // GenesisPins carries the validated registry state and bridge activation from startup.
+// Legacy and P85 startup pass an explicit empty image.
 type GenesisPins struct {
 	Registry []byte
 	Bridge   *rules.Activation
+}
+
+func (p GenesisPins) Clone() GenesisPins {
+	p.Registry = bytes.Clone(p.Registry)
+	if p.Bridge != nil {
+		activation := *p.Bridge
+		p.Bridge = &activation
+	}
+	return p
 }
 
 func checkProfile(v uint64, state ShardStates) error {

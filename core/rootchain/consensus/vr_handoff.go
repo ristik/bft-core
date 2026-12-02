@@ -169,9 +169,12 @@ const vrOperator = "operator"
 const PullInterval = 5 * time.Second
 
 // EnableVRHandoff installs the VR handoff root side on a VR-mode manager: the intent provider into the executor's VR services, the commit
-// observer, the protocol service with its verification queue, and their workers (stopped with ctx). It must be called before the manager
-// starts.
-func (x *ConsensusManager) EnableVRHandoff(ctx context.Context, cfg VRHandoffConfig) error {
+// observer, the proposal planner, and the protocol service with its verification queue and workers (stopped with ctx).
+// It must be called before the manager starts.
+func (x *ConsensusManager) EnableVRHandoff(ctx context.Context, cfg VRHandoffConfig, plan func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error)) error {
+	if plan == nil {
+		return fmt.Errorf("%w: a VR proposal planner is required", ErrVRHandoff)
+	}
 	svc := x.blockStore().PosServices()
 	if svc == nil || svc.Registry == nil || cfg.Intents == nil || cfg.Reader == nil || cfg.Witness == nil {
 		return fmt.Errorf("%w: the VR services, the intent provider, the VR reader and the witness builder are required", ErrVRHandoff)
@@ -259,6 +262,7 @@ func (x *ConsensusManager) EnableVRHandoff(ctx context.Context, cfg VRHandoffCon
 		return reader.OpenOutput(c, blockHash, stateRoot)
 	}
 	x.vr = v
+	x.vrRecordsForRound = plan
 	v.attach(x.blockStore())
 	go v.run(ctx)
 	go v.prefetchRun(ctx)
@@ -790,11 +794,6 @@ func (x *ConsensusManager) SubmitVRCertificate(c vrschema.ViewCertificate) error
 		return fmt.Errorf("%w: the certificate does not complete the view", ErrVRHandoff)
 	}
 	return nil
-}
-
-// SetVRRecordsForRound installs the validator-registry proposal planner before Run.
-func (x *ConsensusManager) SetVRRecordsForRound(plan func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error)) {
-	x.vrRecordsForRound = plan
 }
 
 // PlanVRRecordsForRound supplies the current root view and proposal checks to the registry planner.

@@ -31,7 +31,7 @@ type (
 		storage       PersistentStore
 		orchestration Orchestration
 		profile       uint64
-		genesis       *GenesisPins
+		genesis       GenesisPins
 		handoffAuth   handoffAuthority
 		pos           *PosServices  // the P85 control executor's collaborators; nil refuses every control
 		prefixSource  RecordFetcher // where a checkpoint's missing source-log prefix is fetched from
@@ -69,12 +69,8 @@ type (
 	}
 )
 
-func New(hashAlgo crypto.Hash, db PersistentStore, orchestration Orchestration, log *slog.Logger, networkProfile ...uint64) (*BlockStore, error) {
-	return NewWithGenesis(hashAlgo, db, orchestration, log, nil, networkProfile...)
-}
-
-// NewWithGenesis starts a store using the registry state validated during configuration.
-func NewWithGenesis(hashAlgo crypto.Hash, db PersistentStore, orchestration Orchestration, log *slog.Logger, genesis *GenesisPins, networkProfile ...uint64) (*BlockStore, error) {
+// New starts a store using the genesis pins resolved during configuration.
+func New(hashAlgo crypto.Hash, db PersistentStore, orchestration Orchestration, log *slog.Logger, genesis GenesisPins, networkProfile ...uint64) (*BlockStore, error) {
 	if db == nil {
 		return nil, errors.New("storage is nil")
 	}
@@ -89,7 +85,7 @@ func NewWithGenesis(hashAlgo crypto.Hash, db PersistentStore, orchestration Orch
 	if err := repairCommittedAssignment(db, orchestration, hashAlgo, profile); err != nil {
 		return nil, fmt.Errorf("reconciling committed EVM assignment: %w", err)
 	}
-	blTree, err := newBlockTree(db, orchestration, genesis, profile)
+	blTree, err := NewBlockTree(db, orchestration, genesis, profile)
 	if err != nil {
 		return nil, fmt.Errorf("initializing block tree: %w", err)
 	}
@@ -99,7 +95,7 @@ func NewWithGenesis(hashAlgo crypto.Hash, db PersistentStore, orchestration Orch
 		storage:       db,
 		orchestration: orchestration,
 		profile:       profile,
-		genesis:       genesis,
+		genesis:       genesis.Clone(),
 		log:           log,
 	}, blTree), nil
 }
@@ -116,8 +112,8 @@ func (refusedBeforeWrite) Is(target error) bool { return target == ErrRefusedBef
 
 // NewFromState installs the committed head of a peer's state message as the root of a new store. The head is validated completely before anything is
 // written (newRootBlock with recovery set).
-func NewFromState(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, networkProfile ...uint64) (*BlockStore, error) {
-	return newFromHead(hash, block, db, orchestration, log, true, nil, nil, networkProfile...)
+func NewFromState(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, genesis GenesisPins, networkProfile ...uint64) (*BlockStore, error) {
+	return newFromHead(hash, block, db, orchestration, log, true, nil, genesis, networkProfile...)
 }
 
 // RecoverFromState installs the certified head on the existing database, preserving observation and record fetching.
@@ -133,11 +129,11 @@ func (x *BlockStore) RecoverFromState(block *abdrc.CommittedBlock) (*BlockStore,
 // NewFromCheckpoint installs a head that is authenticated by its own verification (a handoff checkpoint: the old committee's commit proof and the
 // epoch genesis, which carry no QC of the checkpoint block itself) as the root of a new store. It is not for a state message of a peer: that is
 // NewFromState, which also binds the head to its QCs and last responses.
-func NewFromCheckpoint(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, networkProfile ...uint64) (*BlockStore, error) {
-	return newFromHead(hash, block, db, orchestration, log, false, nil, nil, networkProfile...)
+func NewFromCheckpoint(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, genesis GenesisPins, networkProfile ...uint64) (*BlockStore, error) {
+	return newFromHead(hash, block, db, orchestration, log, false, nil, genesis, networkProfile...)
 }
 
-func newFromHead(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, recovery bool, observed *basetypes.PartitionShardID, genesis *GenesisPins, networkProfile ...uint64) (*BlockStore, error) {
+func newFromHead(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentStore, orchestration Orchestration, log *slog.Logger, recovery bool, observed *basetypes.PartitionShardID, genesis GenesisPins, networkProfile ...uint64) (*BlockStore, error) {
 	if db == nil {
 		return nil, refusedBeforeWrite{errors.New("storage is nil")}
 	}
@@ -185,7 +181,7 @@ func newFromHead(hash crypto.Hash, block *abdrc.CommittedBlock, db PersistentSto
 		storage:       db,
 		orchestration: orchestration,
 		profile:       profile,
-		genesis:       genesis,
+		genesis:       genesis.Clone(),
 		log:           log,
 	}, blTree)
 	store.observed.Store(observed)
@@ -1099,30 +1095,13 @@ func (x *BlockStore) ReadLastVote() (any, error) {
 	return x.storage.ReadLastVote()
 }
 
-func NewGenesisBlock(networkID types.NetworkID, hashAlgo crypto.Hash, networkProfile ...uint64) (*ExecutedBlock, error) {
-	return newGenesisBlock(networkID, hashAlgo, nil, networkProfile...)
-}
-
-// NewGenesisBlockOf makes the genesis block for the orchestration's network.
-func NewGenesisBlockOf(orchestration Orchestration, hashAlgo crypto.Hash, networkProfile ...uint64) (*ExecutedBlock, error) {
-	return GenesisBlockWithPins(orchestration, hashAlgo, nil, networkProfile...)
-}
-
-// GenesisBlockWithPins makes the root's genesis block with validated startup state.
-func GenesisBlockWithPins(orchestration Orchestration, hashAlgo crypto.Hash, pins *GenesisPins, networkProfile ...uint64) (*ExecutedBlock, error) {
-	var vr []byte
-	if pins != nil {
-		vr = pins.Registry
-	}
-	return newGenesisBlock(orchestration.NetworkID(), hashAlgo, vr, networkProfile...)
-}
-
-func newGenesisBlock(networkID types.NetworkID, hashAlgo crypto.Hash, vr []byte, networkProfile ...uint64) (*ExecutedBlock, error) {
+// NewGenesisBlock makes the root's genesis block from the resolved generation pins.
+func NewGenesisBlock(networkID types.NetworkID, hashAlgo crypto.Hash, pins GenesisPins, networkProfile ...uint64) (*ExecutedBlock, error) {
 	profile, err := profileVersion(networkProfile)
 	if err != nil {
 		return nil, err
 	}
-	if vr != nil && profile != ProfileHandoff {
+	if pins.Registry != nil && profile != ProfileHandoff {
 		return nil, fmt.Errorf("%w: a validator-registry genesis needs the handoff profile", ErrNetworkProfile)
 	}
 	genesisBlock := &rctypes.BlockData{
@@ -1153,7 +1132,7 @@ func newGenesisBlock(networkID types.NetworkID, hashAlgo crypto.Hash, vr []byte,
 	if profile == ProfileHandoff {
 		state = ShardStates{States: map[types.PartitionShardID]*ShardInfo{}, Changed: ShardSet{}}
 		state.Control = initialControl(networkID)
-		state.Control.VR = vr
+		state.Control.VR = bytes.Clone(pins.Registry)
 		ut, _, err := state.UnicityTree(hashAlgo)
 		if err != nil {
 			return nil, err

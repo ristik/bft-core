@@ -46,7 +46,7 @@ func TestBlockStoreReopensOverItsOwnStore(t *testing.T) {
 		orchestration, err := partitions.NewOrchestration(5, filepath.Join(dir, "orchestration.db"), log)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = orchestration.Close() })
-		open := func() (*BlockStore, error) { return New(crypto.SHA256, db, orchestration, log) }
+		open := func() (*BlockStore, error) { return New(crypto.SHA256, db, orchestration, log, GenesisPins{}) }
 		bs, err := open()
 		require.NoError(t, err)
 		return &env{bs: bs, open: open, rh: map[uint64][]byte{}, irVer: irVer}

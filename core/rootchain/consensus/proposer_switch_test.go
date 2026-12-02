@@ -146,7 +146,7 @@ func TestLeaderFromAQCParentExcludesTheSwitchingShard(t *testing.T) {
 		tbStore, err := tbstore.NewTrustBaseStore(memorydb.New(), obs.Logger())
 		require.NoError(t, err)
 		require.NoError(t, tbStore.Store(tb))
-		cm, err := NewConsensusManager(rootNode.PeerConf.ID, tbStore, orchestration, net, rootNode.Signer, db, obs, WithConsensusParams(params))
+		cm, err := NewConsensusManager(rootNode.PeerConf.ID, tbStore, orchestration, net, rootNode.Signer, db, obs, storage.GenesisPins{}, WithConsensusParams(params))
 		require.NoError(t, err)
 		states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{}, Changed: storage.ShardSet{}}
 		var infos []abdrc.ShardInfo
@@ -164,7 +164,7 @@ func TestLeaderFromAQCParentExcludesTheSwitchingShard(t *testing.T) {
 			CommitQc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 29, ParentRoundNumber: 28, Epoch: 1, Timestamp: types.NewTimestamp()},
 				LedgerCommitInfo: &types.UnicitySeal{Hash: tree.RootHash(), PreviousHash: bytes.Repeat([]byte{1}, 32)}}}
 		var newStore *storage.BlockStore
-		newStore, err = storage.NewFromCheckpoint(crypto.SHA256, checkpoint, cm.blockStore().GetDB(), cm.orchestration, logger.New(t))
+		newStore, err = storage.NewFromCheckpoint(crypto.SHA256, checkpoint, cm.blockStore().GetDB(), cm.orchestration, logger.New(t), storage.GenesisPins{})
 		require.NoError(t, err)
 		cm.storeRef.Store(newStore)
 		cm.leaderSelector = constLeader{leader: cm.id}

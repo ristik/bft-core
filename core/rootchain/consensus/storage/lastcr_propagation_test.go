@@ -41,7 +41,7 @@ func committedRepeatUCScenario(t *testing.T, withSibling bool) {
 	h := f.commitAssignment(t)
 	anchorBlock, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	f.addSuccessorBlock(t, s, 7, anchorBlock)
 
@@ -124,7 +124,7 @@ func committedRepeatUCScenario(t *testing.T, withSibling bool) {
 		"the descendants and the committed root agree on the previous UC")
 
 	// a store reopened after the commit, whose persisted pending blocks still hold the old pair, normalises them from the persisted root
-	reopened, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	reopened, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	for _, round := range []uint64{9, 10} {
 		require.EqualValues(t, 8, mustBlock(t, reopened, round).ShardState.States[f.shard].LastCR.UC.UnicitySeal.RootChainRoundNumber, "round %d", round)

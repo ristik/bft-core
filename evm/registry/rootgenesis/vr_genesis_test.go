@@ -3,6 +3,7 @@ package rootgenesis_test
 import (
 	"crypto"
 	"maps"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,9 +13,11 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/registry/rootgenesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
+	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -85,7 +88,10 @@ var vrPins = map[string]string{vrstate.ParamValidatorRegistry: "0xff000000000000
 
 func TestAVRGenesisStartsInVRMode(t *testing.T) {
 	orch := genesisOrchestration{read: vrGenesisConfs(vrPins, true, 4)}
-	b, err := newVRGenesisBlock(orch, crypto.SHA256, storage.ProfileHandoff)
+	image, err := rootgenesis.GenesisVR(orch)
+	require.NoError(t, err)
+	pins := storage.GenesisPins{Registry: image}
+	b, err := storage.NewGenesisBlock(orch.NetworkID(), crypto.SHA256, pins, storage.ProfileHandoff)
 	require.NoError(t, err)
 	want, err := rootregistry.GenesisRootState(1, 4).Encode()
 	require.NoError(t, err)
@@ -95,12 +101,23 @@ func TestAVRGenesisStartsInVRMode(t *testing.T) {
 	require.EqualValues(t, 4, st.Backoff.N)
 	require.EqualValues(t, 1, st.Backoff.Epoch)
 
+	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "root.db"), storage.WithNoSync())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	store, err := storage.New(crypto.SHA256, db, orch, logger.New(t), pins, storage.ProfileHandoff)
+	require.NoError(t, err)
+	stored, err := store.Block(rctypes.GenesisRootRound)
+	require.NoError(t, err)
+	require.Equal(t, want, stored.ShardState.Control.VR)
+	require.Equal(t, b.RootHash, stored.RootHash)
+	require.Equal(t, b.CommitQc, stored.CommitQc)
+
 	// the VR slot is committed: the genesis root differs from a P85 genesis of the same network
 	p85, err := newVRGenesisBlock(genesisOrchestration{read: vrGenesisConfs(nil, true, 4)}, crypto.SHA256, storage.ProfileHandoff)
 	require.NoError(t, err)
 	require.Nil(t, p85.ShardState.Control.VR)
 	require.NotEqual(t, p85.RootHash, b.RootHash)
-	plain, err := storage.NewGenesisBlock(5, crypto.SHA256, storage.ProfileHandoff)
+	plain, err := storage.NewGenesisBlock(5, crypto.SHA256, storage.GenesisPins{}, storage.ProfileHandoff)
 	require.NoError(t, err)
 	require.Equal(t, plain.RootHash, p85.RootHash, "a genesis that pins no VR is exactly the P85 genesis")
 }
@@ -130,5 +147,5 @@ func newVRGenesisBlock(orchestration storage.Orchestration, hash crypto.Hash, pr
 			return nil, err
 		}
 	}
-	return storage.GenesisBlockWithPins(orchestration, hash, &pins, profile)
+	return storage.NewGenesisBlock(orchestration.NetworkID(), hash, pins, profile)
 }

@@ -152,7 +152,7 @@ func TestAggregatorKeyReplacementActivatesAtTheBoundaryAndSurvivesRestart(t *tes
 	require.EqualValues(t, 0, before[a.key].Epoch, "the retired key stays authoritative before the boundary")
 
 	restart := func() *BlockStore {
-		s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+		s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 		require.NoError(t, err)
 		return s
 	}
@@ -182,7 +182,7 @@ func TestAggregatorKeyReplacementActivatesAtTheBoundaryAndSurvivesRestart(t *tes
 		before, err := lost.ShardConfigs(7)
 		require.NoError(t, err)
 		require.EqualValues(t, 0, before[a.key].Epoch)
-		_, err = New(crypto.SHA256, f.store.storage, lost, logger.New(t), ProfileHandoff)
+		_, err = New(crypto.SHA256, f.store.storage, lost, logger.New(t), GenesisPins{}, ProfileHandoff)
 		require.NoError(t, err)
 		repaired, err := lost.ShardConfigs(7)
 		require.NoError(t, err)
@@ -220,7 +220,7 @@ func TestAggregatorKeyReplacementActivatesAtTheBoundaryAndSurvivesRestart(t *tes
 		moved := *a.conf
 		moved.T2Timeout += time.Second
 		other := freshOrchestration(t, f, &moved)
-		_, err := New(crypto.SHA256, f.store.storage, other, logger.New(t), ProfileHandoff)
+		_, err := New(crypto.SHA256, f.store.storage, other, logger.New(t), GenesisPins{}, ProfileHandoff)
 		require.ErrorIs(t, err, ErrAssignmentHistory)
 	})
 }
@@ -279,7 +279,7 @@ func TestRetiredKeyRequestIsNotCertifiedInTheActivationBlockOrTheNext(t *testing
 	h := f.commitAssignment(t)
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 
 	evm := f.shard
@@ -336,7 +336,7 @@ func TestRotationKeepingTheNodeIDRefusesTheRetiredKey(t *testing.T) {
 	h := f.commitAssignment(t)
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	evm := f.shard
 

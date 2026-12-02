@@ -196,7 +196,7 @@ func TestEVMAssignmentActivatesOnceFromCommittedHistoryAndSurvivesRestart(t *tes
 	require.NoError(t, err)
 
 	restart := func() *BlockStore {
-		s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+		s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 		require.NoError(t, err)
 		return s
 	}
@@ -260,7 +260,7 @@ func TestCrashBetweenAnchorAndDerivedEntryIsRepairedFromCommittedData(t *testing
 	before, err := lost.ShardConfigs(7)
 	require.NoError(t, err)
 	require.EqualValues(t, 0, before[f.shard].Epoch)
-	s, err := New(crypto.SHA256, f.store.storage, lost, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, lost, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	repaired, err := lost.ShardConfigs(7)
 	require.NoError(t, err)
@@ -273,7 +273,7 @@ func TestCrashBetweenAnchorAndDerivedEntryIsRepairedFromCommittedData(t *testing
 	first := f.addSuccessorBlock(t, s, 7, anchor)
 	require.Equal(t, h.successorT, mustTRHash(t, first.ShardState.States[f.shard]))
 	// Repairing again is idempotent.
-	_, err = New(crypto.SHA256, f.store.storage, lost, logger.New(t), ProfileHandoff)
+	_, err = New(crypto.SHA256, f.store.storage, lost, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 }
 
@@ -299,7 +299,7 @@ func TestConflictingDerivedEntryRefusesStartup(t *testing.T) {
 	rogueProvenance, err := testRogueProvenance(t).Bytes()
 	require.NoError(t, err)
 	require.NoError(t, conflicting.InstallDerivedShardConfig(rogue, rogueProvenance))
-	_, err = New(crypto.SHA256, f.store.storage, conflicting, logger.New(t), ProfileHandoff)
+	_, err = New(crypto.SHA256, f.store.storage, conflicting, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.ErrorIs(t, err, partitions.ErrDerivedConflict)
 	// The unrelated REST/config path cannot write an EVM epoch after genesis.
 	require.ErrorIs(t, conflicting.AddShardConfig(rogue), partitions.ErrDerivedOnly)
@@ -322,7 +322,7 @@ func TestMissingCandidateRefusesActivationAndStartup(t *testing.T) {
 	lost := freshOrchestration(t, f)
 	// Anchor installation through a store that cannot return the retained
 	// candidate must refuse, not fall back to the retired configuration.
-	blind, err := New(crypto.SHA256, withoutCandidates{f.store.storage}, lost, logger.New(t), ProfileHandoff)
+	blind, err := New(crypto.SHA256, withoutCandidates{f.store.storage}, lost, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	_, err = blind.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.ErrorIs(t, err, ErrAssignmentHistory)
@@ -338,7 +338,7 @@ func TestInitBlockRefusesAConfigurationThatIsNotTheStoredOne(t *testing.T) {
 	h := f.commitAssignment(t)
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	block := f.addSuccessorBlock(t, s, 7, anchor)
 	old := mockOrchestration{shardConfigs: func(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
@@ -482,7 +482,7 @@ func TestAcknowledgementEndsThePendingStateAndRetiredKeysStayRefused(t *testing.
 	h := f.commitAssignment(t)
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	f.addSuccessorBlock(t, s, 7, anchor)
 	pending := mustBlock(t, s, 7).ShardState.States[f.shard]
@@ -509,7 +509,7 @@ func TestAcknowledgementEndsThePendingStateAndRetiredKeysStayRefused(t *testing.
 
 	// After a restart the retired keys are still outside the trust base, so a
 	// request signed by them with the new epoch field cannot be admitted.
-	s, err = New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err = New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	si := mustBlock(t, s, 9).ShardState.States[f.shard]
 	for _, retired := range []string{"ev-d"} {

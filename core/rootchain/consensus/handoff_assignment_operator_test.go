@@ -105,7 +105,7 @@ func newOperatorAssignmentFixture(t *testing.T, extra ...*types.PartitionDescrip
 	require.NoError(t, err)
 	params := *NewConsensusParams()
 	params.NetworkProfileVersion = storage.ProfileHandoff
-	f.cm, err = NewConsensusManager(f.node.PeerConf.ID, store, orchestration, testnetwork.NewRootMockNetwork(), f.node.Signer, db, obs,
+	f.cm, err = NewConsensusManager(f.node.PeerConf.ID, store, orchestration, testnetwork.NewRootMockNetwork(), f.node.Signer, db, obs, storage.GenesisPins{},
 		WithConsensusParams(params), WithRecoveryProfile2(history))
 	require.NoError(t, err)
 	same := *f.old

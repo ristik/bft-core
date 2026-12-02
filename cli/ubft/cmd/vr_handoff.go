@@ -98,10 +98,9 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep vr
 		Member:         member,
 		ShardStaged:    shard,
 		ShardStampPath: filepath.Join(home, "vr-shard-stamp"),
-	}); err != nil {
+	}, cm.PlanVRRecordsForRound); err != nil {
 		return err
 	}
-	cm.SetVRRecordsForRound(cm.PlanVRRecordsForRound)
 	retirements, err := posretire.New(posretire.Config{
 		Deployment: storage.PosDeployment{RootNetwork: dep.RootNetwork,
 			Deployment: evmassign.Deployment{NetworkWord: dep.NetworkWord, ChainID: dep.ChainID, Custody: dep.Registry}},

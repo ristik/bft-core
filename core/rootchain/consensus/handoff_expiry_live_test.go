@@ -90,7 +90,7 @@ func newExpiryCluster(t *testing.T, head, roundsToExpiry uint64, rootOnly bool) 
 		require.NoError(t, store.Store(trust))
 		history, err := trusthistorystore.Open(context.Background(), memorydb.New(), trust, sha256.Sum256([]byte("expiry-live")), trustactivation.Verifier{})
 		require.NoError(t, err)
-		cm, err := NewConsensusManager(n.PeerConf.ID, store, orch, c.net.Connect(n.PeerConf.ID), n.Signer, db, obs,
+		cm, err := NewConsensusManager(n.PeerConf.ID, store, orch, c.net.Connect(n.PeerConf.ID), n.Signer, db, obs, storage.GenesisPins{},
 			WithConsensusParams(*params), WithRecoveryProfile2(history))
 		require.NoError(t, err)
 		require.NoError(t, orch.InitGenesisShardConfigs(shardConf))
@@ -153,7 +153,7 @@ func newExpiryCluster(t *testing.T, head, roundsToExpiry uint64, rootOnly bool) 
 			Stat: shard.Stat, PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash}}}
 	c.dbs, c.shard = dbs, &shard
 	for i, cm := range c.managers {
-		s, err := storage.NewFromCheckpoint(crypto.SHA256, checkpoint, dbs[i], orchs[i], cm.log, storage.ProfileHandoff)
+		s, err := storage.NewFromCheckpoint(crypto.SHA256, checkpoint, dbs[i], orchs[i], cm.log, storage.GenesisPins{}, storage.ProfileHandoff)
 		require.NoError(t, err)
 		require.NoError(t, s.ConfigureHandoffAuthority(trust))
 		cm.storeRef.Store(s)
