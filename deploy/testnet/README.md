@@ -835,9 +835,10 @@ a `blockHash` or a numeric window of at most 10,000 blocks, at most 4 topic posi
 separate rate limit.
 
 For NB2 checkpoint preflight, the gateway and the validator execution guard
-accept only `eth_getProof` for a generation-pinned vault, with slots 0, 1 and 2
-in that order as 32-byte hex keys, and a `blockHash` selector with literal
-`requireCanonical: true`. The NB2 deployment tool writes
+accept only `eth_getProof` for a generation-pinned vault, with exactly
+`[0, 1, 2]` or `[0, 1, 2, 5]` in that order as 32-byte hex keys. Slot 5
+authenticates the last seal height for checkpoint renewal. Both shapes use a
+`blockHash` selector with literal `requireCanonical: true`. The NB2 deployment tool writes
 `network/nb2-proof-vaults.json` from the verified release after finalized graph
 readback. Both listeners read the same file from their read-only network mount.
 Without pins matching the generation's chain ID and genesis hash, proof requests

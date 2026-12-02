@@ -100,12 +100,15 @@ def _b1_tip_read(params):
 
 
 # NB2 continuation preflight opens the packed accounting word and the two alternating head slots.
+# Checkpoint renewal also opens slot 5 to authenticate the last seal height.
 VAULT_PROOF_SLOTS = [f'0x{slot:064x}' for slot in range(3)]
+VAULT_CHECKPOINT_PROOF_SLOTS = [*VAULT_PROOF_SLOTS, f'0x{5:064x}']
 VAULT_PROOF_CONFIG = 'nb2-proof-vaults.json'
 
 
 def _vault_proof_read(params):
-    return (len(params) == 3 and _address(params[0]) and params[1] == VAULT_PROOF_SLOTS
+    return (len(params) == 3 and _address(params[0])
+            and params[1] in (VAULT_PROOF_SLOTS, VAULT_CHECKPOINT_PROOF_SLOTS)
             and _canonical_hash_selector(params[2]))
 
 
@@ -128,7 +131,8 @@ def read_proof_vaults(path, chain_id, genesis_hash):
 # The exact parameters of each wallet evidence read besides eth_getLogs (check_log_filter); a refusal names the accepted shape.
 EVIDENCE_PARAMS = {
     'eth_getStorageAt': ('[B1 registry, imported tip slot, {blockHash, requireCanonical: true}]', _b1_tip_read),
-    'eth_getProof': ('[pinned NB2 vault, [BE32(0), BE32(1), BE32(2)], {blockHash, requireCanonical: true}]', _vault_proof_read),
+    'eth_getProof': ('[pinned NB2 vault, [BE32(0), BE32(1), BE32(2)] or [BE32(0), BE32(1), BE32(2), BE32(5)], '
+                     '{blockHash, requireCanonical: true}]', _vault_proof_read),
     'eth_getBlockByHash': ('[blockHash, false]', lambda p: len(p) == 2 and _hash(p[0]) and p[1] is False),
     'eth_getBlockReceipts': ('[blockHash] or [hex block number]', lambda p: len(p) == 1 and (_hash(p[0]) or _quantity(p[0]) is not None)),
     'eth_getRawTransactionByBlockHashAndIndex': ('[blockHash, hex transaction index]',
