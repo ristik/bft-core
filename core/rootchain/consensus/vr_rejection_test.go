@@ -9,13 +9,13 @@ import (
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/reject"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
@@ -207,7 +207,7 @@ func vrRejectionManager(t *testing.T, f *vrhandofffix.Fixture, pins vrstate.Pins
 	require.NoError(t, err)
 	store.SetPosServices(&storage.PosServices{
 		Deployment: storage.PosDeployment{RootNetwork: f.Dep.RootNetwork,
-			Deployment: evmassign.Deployment{NetworkWord: f.Dep.NetworkWord, ChainID: f.Dep.ChainID, Custody: f.Dep.Registry}},
+			Deployment: assignment.Deployment{NetworkWord: f.Dep.NetworkWord, ChainID: f.Dep.ChainID, Custody: f.Dep.Registry}},
 		Authority: noAuthority{},
 		Witnesses: store,
 		Registry:  &storage.VRServices{Deployment: f.Dep, State: vrstate.Authority{Pins: pins}},

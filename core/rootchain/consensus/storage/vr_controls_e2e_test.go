@@ -103,7 +103,14 @@ func TestVRRuleSupportThroughTheExecutor(t *testing.T) {
 // vxClosures is a closure authority for one closed epoch.
 type vxClosures struct{ facts storage.ClosureFacts }
 
-func (c vxClosures) VerifyClosure([]byte, uint64) (storage.ClosureFacts, error) { return c.facts, nil }
+func (c vxClosures) VerifyClosure(_ []byte, _ uint64, domain assignment.Deployment) (storage.ClosureFacts, error) {
+	f := c.facts
+	f.ExposureDigest, f.DigestError = evmassign.AssignmentExposureDigest(domain, f.AssignmentID, f.Closed)
+	if f.DigestError == nil {
+		f.KeyHistoryDigest, f.DigestError = evmassign.KeyHistoryDigest(f.Closed)
+	}
+	return f, nil
+}
 
 // The closure duty in VR mode: always on (even on a chain without a closure authority, which then cannot propose), and the closure's
 // exposure digest is formed in the VR domain (VR's address as the deployment address); the custody-domain digest is refused.
@@ -124,8 +131,8 @@ func TestVRClosureDutyAndDomain(t *testing.T) {
 
 	asg := [32]byte{0xa5}
 	ids := []assignment.Identity{f.k[0], f.k[1]}
-	vrDomain := evmassign.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}
-	closure := func(domain evmassign.Deployment) rctypes.PosControl {
+	vrDomain := assignment.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}
+	closure := func(domain assignment.Deployment) rctypes.PosControl {
 		ed, err := evmassign.AssignmentExposureDigest(domain, asg, ids)
 		require.NoError(t, err)
 		kd, err := evmassign.KeyHistoryDigest(ids)

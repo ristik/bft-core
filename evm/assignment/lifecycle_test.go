@@ -13,6 +13,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/continuity"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
@@ -624,12 +625,12 @@ func TestBindingRefMatchesABIEncoding(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := ethcrypto.Keccak256Hash(packed)
-	if got := BindingRef(id); got != [32]byte(want) {
+	if got := rulesupport.BindingRef(id); got != [32]byte(want) {
 		t.Fatalf("BindingRef %x, want %x", got, want)
 	}
 	rot := id
 	rot.EVMKey = append([]byte{3}, bytes.Repeat([]byte{8}, 32)...)
-	if BindingRef(rot) == BindingRef(id) {
+	if rulesupport.BindingRef(rot) == rulesupport.BindingRef(id) {
 		t.Fatal("an EVM key change must change the binding ref")
 	}
 }

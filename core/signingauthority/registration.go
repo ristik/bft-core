@@ -4,9 +4,8 @@ import (
 	"bytes"
 	"fmt"
 
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // VR registration and binding rotation (VT-10, astra's design for #1201). The authority's key is the validator's EVM key, so the EVM
@@ -60,12 +59,12 @@ func WithRegistrationPolicy(p RegistrationPolicy) Option {
 func copyAuthorizations(in []RegistrationAuthorization) ([]RegistrationAuthorization, error) {
 	var out []RegistrationAuthorization
 	for _, x := range in {
-		if x.Domain != vrschema.RegisterDomainText && x.Domain != vrschema.BindingDomainText {
+		if x.Domain != vrregistration.RegisterDomainText && x.Domain != vrregistration.BindingDomainText {
 			return nil, fmt.Errorf("%w: policy entry domain %q", ErrRegistrationDomain, x.Domain)
 		}
 		// an entry that can never match a request is a typo the operator should hear of now, not at registration time
 		switch {
-		case (x.Domain == vrschema.RegisterDomainText) != (x.ID == 0):
+		case (x.Domain == vrregistration.RegisterDomainText) != (x.ID == 0):
 			return nil, fmt.Errorf("%w: a register entry has id 0 and a binding entry the identity's nonzero id", ErrRegistrationDomain)
 		case len(x.RootNodeID) < 1 || len(x.RootNodeID) > 128:
 			return nil, fmt.Errorf("policy entry: the root node id is 1..128 bytes")
@@ -111,7 +110,7 @@ type RegistrationRequest struct {
 	Domain       string
 	Owner        [20]byte
 	ID           uint64
-	Registration vrschema.Registration
+	Registration vrregistration.Registration
 }
 
 // SignRegistration signs vrschema.RegistrationDigest as low-s r||s||v with v 27/28, after it checked: the domain is one of the two and
@@ -126,8 +125,8 @@ func (a *Authority) SignRegistration(req RegistrationRequest) ([]byte, error) {
 	defer a.mu.Unlock()
 	binding := false
 	switch {
-	case req.Domain == vrschema.RegisterDomainText && req.ID == 0:
-	case req.Domain == vrschema.BindingDomainText && req.ID != 0:
+	case req.Domain == vrregistration.RegisterDomainText && req.ID == 0:
+	case req.Domain == vrregistration.BindingDomainText && req.ID != 0:
 		binding = true
 	default:
 		return nil, fmt.Errorf("%w: %q for identity %d", ErrRegistrationDomain, req.Domain, req.ID)
@@ -162,6 +161,6 @@ func (a *Authority) SignRegistration(req RegistrationRequest) ([]byte, error) {
 		return nil, fmt.Errorf("%w: no policy entry for this action, owner, identity, root binding and payee", ErrRegistrationUnauthorized)
 	}
 	d := a.registration.Deployment
-	digest := vrschema.RegistrationDigest(binding, d.Network, d.ChainID, d.Registry, req.Owner, req.ID, r)
+	digest := vrregistration.RegistrationDigest(binding, d.Network, d.ChainID, d.Registry, req.Owner, req.ID, r)
 	return ethSign(hs, digest)
 }

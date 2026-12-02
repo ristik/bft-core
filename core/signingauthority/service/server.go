@@ -19,7 +19,7 @@ import (
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -623,7 +623,7 @@ func (s *Server) operatorOp(ctx context.Context, operation op, payload []byte) (
 		if len(wire.Owner) != 20 || len(wire.Payee) != 20 {
 			return nil, fmt.Errorf("%w: the owner and the payee are 20-byte addresses", errMalformed)
 		}
-		request := signingauthority.RegistrationRequest{Domain: wire.Domain, ID: wire.ID, Registration: vrschema.Registration{RootNodeID: wire.RootNodeID,
+		request := signingauthority.RegistrationRequest{Domain: wire.Domain, ID: wire.ID, Registration: vrregistration.Registration{RootNodeID: wire.RootNodeID,
 			RootKey: wire.RootKey, EVMNodeID: wire.EVMNodeID, EVMKey: wire.EVMKey, Nonce: wire.Nonce}}
 		copy(request.Owner[:], wire.Owner)
 		copy(request.Registration.Payee[:], wire.Payee)

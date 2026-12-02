@@ -13,6 +13,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/handoffbundle"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -105,7 +106,7 @@ func TestAuthorityConvertsAVerifiedBundleToFacts(t *testing.T) {
 	require.NoError(t, err)
 	hist := fixedHistory{old: f.Old, hash: f.ConfHash}
 	a := Authority{Verifier: ClosureVerifier{Partition: f.Partition, Shard: f.Shard, History: hist}}
-	facts, err := a.VerifyClosure(raw, f.Proof.Record.Epoch)
+	facts, err := a.VerifyClosure(raw, f.Proof.Record.Epoch, handoffassign.Deployment{})
 	require.NoError(t, err)
 	id, err := handoffdelivery.SemanticIdentity(b)
 	require.NoError(t, err)
@@ -116,7 +117,7 @@ func TestAuthorityConvertsAVerifiedBundleToFacts(t *testing.T) {
 	require.Equal(t, [32]byte(f.Snapshot.CommitQc.LedgerCommitInfo.Hash), facts.TerminalRoot)
 	require.Equal(t, [32]byte{0xa7}, facts.AssignmentID)
 	require.Len(t, facts.Closed, 1)
-	_, err = a.VerifyClosure(raw[:len(raw)-1], f.Proof.Record.Epoch)
+	_, err = a.VerifyClosure(raw[:len(raw)-1], f.Proof.Record.Epoch, handoffassign.Deployment{})
 	require.ErrorIs(t, err, ErrClosure)
 }
 
@@ -156,7 +157,7 @@ func TestProposerBuildsTheControlTheExecutorWillVerify(t *testing.T) {
 	closed := []handoffassign.Identity{testIdentity(1, 6), testIdentity(2, 1)}
 	hist := fixedHistory{old: f.Old, hash: f.ConfHash, ids: closed}
 	auth := Authority{Verifier: ClosureVerifier{Partition: f.Partition, Shard: f.Shard, History: hist}}
-	dep := storage.PosDeployment{RootNetwork: 5, Deployment: evmassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
+	dep := storage.PosDeployment{RootNetwork: 5, Deployment: handoffassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
 	src := &fixedSource{bundle: &b}
 	p := Proposer{Source: src, Authority: auth, Deployment: dep}
 
@@ -203,7 +204,7 @@ func TestProposerBuildsTheControlTheExecutorWillVerify(t *testing.T) {
 	hist.ids = []handoffassign.Identity{testIdentity(2, 1), testIdentity(1, 6)}
 	bad := Proposer{Source: src, Deployment: dep, Authority: Authority{Verifier: ClosureVerifier{Partition: f.Partition, Shard: f.Shard, History: hist}}}
 	_, _, err = bad.Closure(f.Proof.Record.Epoch, 3, 9)
-	require.ErrorIs(t, err, evmassign.ErrCustodyDigest)
+	require.ErrorIs(t, err, possign.ErrCustodyDigest)
 }
 
 func testIdentity(id byte, weight uint64) handoffassign.Identity {

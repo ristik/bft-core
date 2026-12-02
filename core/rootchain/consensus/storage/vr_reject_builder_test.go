@@ -10,11 +10,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/reject"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
@@ -37,7 +37,7 @@ func (f *vxFixture) rejectBuilderFrom(t *testing.T, ready uint16, log *slog.Logg
 	pins := f.pins
 	svc, err := posreject.New(posreject.Config{
 		Deployment: storage.PosDeployment{RootNetwork: vxNetwork,
-			Deployment: evmassign.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}},
+			Deployment: assignment.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}},
 		VR:     &pins,
 		Proofs: func([32]byte) evmstate.ProofSource { return source },
 		Ready:  func([32]byte) uint16 { return ready },

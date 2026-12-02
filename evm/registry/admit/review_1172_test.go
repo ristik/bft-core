@@ -13,7 +13,7 @@ import (
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -25,7 +25,7 @@ func TestReadinessCommitmentsMustEnterCommittedState(t *testing.T) {
 	admit := func(w *world, schedule []epochrules.Activation, cs []rulesupport.SupportCommitment) error {
 		a := w.admission()
 		a.Fold.Schedule = schedule
-		id, _ := evmassign.CustodyID(w.j[0].StakingID)
+		id, _ := possign.CustodyID(w.j[0].StakingID)
 		a.Certificate.Certificate = w.certificate(0, map[uint64][]rulesupport.SupportCommitment{id: cs})
 		_, err := VerifyRegistryOutput(a)
 		return err

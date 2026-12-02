@@ -10,7 +10,7 @@ import (
 	"time"
 
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -448,9 +448,9 @@ func (a *Authority) SignPosPoP(req PosPoPRequest) (assignment.EVMPoP, error) {
 	if err != nil {
 		return assignment.EVMPoP{}, err
 	}
-	var d evmassign.ElectionDeployment
+	var d assignment.ElectionDeployment
 	d.NetworkWord, d.ChainID, d.Election = a.pos.Network, a.pos.ChainID, a.pos.Election
-	digest := evmassign.PoPDigest(d, req.ResultID, req.AssignmentID, req.Snapshot, req.Attempt, req.ID, req.Generation, pub)
+	digest := possign.PoPDigest(d, req.ResultID, req.AssignmentID, req.Snapshot, req.Attempt, req.ID, req.Generation, pub)
 	sig, err := ethSign(hs, digest)
 	if err != nil {
 		return assignment.EVMPoP{}, err

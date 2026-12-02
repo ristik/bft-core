@@ -2,6 +2,7 @@ package xrepo
 
 import (
 	"bytes"
+	"github.com/unicitynetwork/bft-core/evm/pos/history"
 	"path/filepath"
 	"testing"
 	"time"
@@ -66,7 +67,7 @@ func rootsCustodyIDs(t *testing.T, result [32]byte) (primary, primaryHash, recov
 		return activated
 	}
 	read := func(epoch uint64) (custody, hash [32]byte) {
-		custody, err := o.CustodyAssignmentID(partition, types.ShardID{}, epoch)
+		custody, err := (poshistory.OrchestrationHistory{Orchestration: o}).CustodyAssignmentID(partition, types.ShardID{}, epoch)
 		require.NoError(t, err)
 		_, hash, err = o.AcknowledgedIdentities(partition, types.ShardID{}, epoch)
 		require.NoError(t, err)

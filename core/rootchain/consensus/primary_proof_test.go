@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"errors"
+	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"io"
 	"log/slog"
 	"sync"
@@ -24,7 +25,7 @@ type fakeWitness struct {
 	mu           sync.Mutex
 	err          error
 	factsErr     error
-	facts        evmassign.PrimaryFacts
+	facts        assignment.PrimaryFacts
 	parent       []byte
 	builds       int
 	factsCalls   int
@@ -44,7 +45,7 @@ func (f *fakeWitness) PrimaryWitness(_ context.Context, parent []byte, _ [32]byt
 	return []byte("witness"), err
 }
 
-func (f *fakeWitness) PrimaryFacts(_ context.Context, _ [32]byte) (evmassign.PrimaryFacts, error) {
+func (f *fakeWitness) PrimaryFacts(_ context.Context, _ [32]byte) (assignment.PrimaryFacts, error) {
 	f.mu.Lock()
 	f.factsCalls++
 	rel, facts, err := f.factsRelease, f.facts, f.factsErr
@@ -59,17 +60,11 @@ func (f *fakeWitness) factsCount() int { f.mu.Lock(); defer f.mu.Unlock(); retur
 
 func (f *fakeWitness) buildCount() int { f.mu.Lock(); defer f.mu.Unlock(); return f.builds }
 
-type fakeAuthority struct{}
-
-func (fakeAuthority) VerifyPrimary([]byte, [32]byte, [32]byte) (evmassign.PrimaryFacts, error) {
-	return evmassign.PrimaryFacts{}, nil
-}
-
 func managerFor(judged bool) *ConsensusManager {
 	bs := &storage.BlockStore{}
 	svc := &storage.PosServices{}
 	if judged {
-		svc.Primary = fakeAuthority{}
+		svc.Primary = evmstate.PrimaryProofAuthority{}
 		svc.Deployment.Election = [20]byte{19: 3}
 		svc.Deployment.NetworkWord = [32]byte{1}
 		svc.Deployment.Custody = [20]byte{19: 5}
@@ -100,9 +95,9 @@ func newMemberFx(t *testing.T, n int) memberFx {
 	return f
 }
 
-func (f memberFx) dep(x *ConsensusManager) evmassign.ElectionDeployment {
+func (f memberFx) dep(x *ConsensusManager) assignment.ElectionDeployment {
 	svc := x.blockStore().PosServices()
-	return evmassign.ElectionDeployment{Deployment: svc.Deployment.Deployment, Election: svc.Deployment.Election}
+	return assignment.ElectionDeployment{Deployment: svc.Deployment.Deployment, Election: svc.Deployment.Election}
 }
 
 func (f memberFx) pops(t *testing.T, x *ConsensusManager, attempt uint64, keys []*ecdsa.PrivateKey) []assignment.EVMPoP {
@@ -128,7 +123,7 @@ func TestCheckPrimaryPoPsJudgesTheProofsOnArrival(t *testing.T) {
 	honest := f.pops(t, x, 7, f.keys)
 	_, set, err := evmassign.AssemblePoPs(f.c, f.dep(x), 7, honest)
 	require.NoError(t, err)
-	src := &fakeWitness{facts: evmassign.PrimaryFacts{Published: true, Attempt: 7, PopSetDigest: set}}
+	src := &fakeWitness{facts: assignment.PrimaryFacts{Published: true, Attempt: 7, PopSetDigest: set}}
 	x.SetPrimaryWitnessSource(src)
 	msg := func(p []assignment.EVMPoP) *abdrc.HandoffApprovalMsg {
 		return &abdrc.HandoffApprovalMsg{CandidatePreimage: []byte{1}, PrimaryPoPs: encoded(t, p)}
@@ -173,7 +168,7 @@ func TestCheckPrimaryPoPsNeedsTheExecutionClientAndAPublishedResult(t *testing.T
 	src := &fakeWitness{factsErr: errors.New("node down")}
 	x.SetPrimaryWitnessSource(src)
 	require.ErrorIs(t, x.checkPrimaryPoPs(msg, f.c), storage.ErrWitnessUnavailable)
-	src.factsErr, src.facts = nil, evmassign.PrimaryFacts{Published: false}
+	src.factsErr, src.facts = nil, assignment.PrimaryFacts{Published: false}
 	require.ErrorIs(t, x.checkPrimaryPoPs(msg, f.c), evmassign.ErrNotPublished)
 	require.Empty(t, x.primaryCache.facts, "an unpublished result is not cached")
 }
@@ -281,7 +276,7 @@ func TestIntakeNeverCallsTheExecutionClientSynchronously(t *testing.T) {
 	_, set, err := evmassign.AssemblePoPs(f.c, f.dep(x), 7, honest)
 	require.NoError(t, err)
 	release := make(chan struct{})
-	src := &fakeWitness{facts: evmassign.PrimaryFacts{Published: true, Attempt: 7, PopSetDigest: set}, factsRelease: release}
+	src := &fakeWitness{facts: assignment.PrimaryFacts{Published: true, Attempt: 7, PopSetDigest: set}, factsRelease: release}
 	x.SetPrimaryWitnessSource(src)
 	delivered := make(chan string, 4)
 	x.approvalSink = func(m *abdrc.HandoffApprovalMsg) error {
@@ -327,7 +322,7 @@ func TestIntakeNeverCallsTheExecutionClientSynchronously(t *testing.T) {
 	x.primaryCache.mu.Unlock()
 }
 
-func mustFacts(t *testing.T, x *ConsensusManager, result [32]byte) evmassign.PrimaryFacts {
+func mustFacts(t *testing.T, x *ConsensusManager, result [32]byte) assignment.PrimaryFacts {
 	f, ok := x.cachedPrimaryFacts(result)
 	require.True(t, ok)
 	return f
@@ -386,7 +381,7 @@ func TestAFailedFactsFetchBacksOffAndParksStay(t *testing.T) {
 func TestRealIntakeParksAnApprovalUntilItsFactsLandAndThenJudgesIt(t *testing.T) {
 	ctx := context.Background()
 	f := newOperatorAssignmentFixture(t)
-	svc := &storage.PosServices{Primary: fakeAuthority{}}
+	svc := &storage.PosServices{Primary: evmstate.PrimaryProofAuthority{}}
 	svc.Deployment.Election = [20]byte{19: 3}
 	f.cm.blockStore().SetPosServices(svc)
 
@@ -396,7 +391,7 @@ func TestRealIntakeParksAnApprovalUntilItsFactsLandAndThenJudgesIt(t *testing.T)
 	plan.PrimaryPoPs = encoded(t, []assignment.EVMPoP{{ID: 1, EVMKey: bytes.Repeat([]byte{2}, 33), Signature: bytes.Repeat([]byte{3}, 65)}})
 
 	// this validator endorses first (its own request may wait for the client; the proofs are not what is under test here)
-	facts := evmassign.PrimaryFacts{Published: true, Attempt: 7}
+	facts := assignment.PrimaryFacts{Published: true, Attempt: 7}
 	f.cm.SetPrimaryWitnessSource(&fakeWitness{facts: facts})
 	f.cm.judgeHook = func(*abdrc.HandoffApprovalMsg) error { return nil }
 	require.NoError(t, f.cm.endorseHandoffAtState(ctx, plan, f.preparedState(t, plan)))

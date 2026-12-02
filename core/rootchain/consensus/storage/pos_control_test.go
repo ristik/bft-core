@@ -23,9 +23,14 @@ type fakeAuthority struct {
 	seen  []byte
 }
 
-func (a *fakeAuthority) VerifyClosure(witness []byte, closedEpoch uint64) (ClosureFacts, error) {
+func (a *fakeAuthority) VerifyClosure(witness []byte, closedEpoch uint64, domain handoffassign.Deployment) (ClosureFacts, error) {
 	a.seen = witness
-	return a.facts, a.err
+	f := a.facts
+	f.ExposureDigest, f.DigestError = evmassign.AssignmentExposureDigest(domain, f.AssignmentID, f.Closed)
+	if f.DigestError == nil {
+		f.KeyHistoryDigest, f.DigestError = evmassign.KeyHistoryDigest(f.Closed)
+	}
+	return f, a.err
 }
 
 type fakeWitnesses map[[32]byte][]byte
@@ -68,7 +73,7 @@ func word(v uint64) []byte {
 
 func newCloseFx(t *testing.T) *closeFx {
 	t.Helper()
-	dep := PosDeployment{RootNetwork: 7, Deployment: evmassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
+	dep := PosDeployment{RootNetwork: 7, Deployment: handoffassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
 	ids := []handoffassign.Identity{fid(1, 6), fid(2, 1)}
 	asg := [32]byte{0xa5}
 	ed, err := evmassign.AssignmentExposureDigest(dep.Deployment, asg, ids)
@@ -231,7 +236,7 @@ func newEVMFx(t *testing.T, op uint64) *evmFx {
 	t.Helper()
 	witness := []byte("accounts")
 	evm := &fakeEVM{}
-	dep := PosDeployment{RootNetwork: 7, Deployment: evmassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
+	dep := PosDeployment{RootNetwork: 7, Deployment: handoffassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
 	f := &evmFx{evm: evm}
 	f.svc = &PosServices{Deployment: dep, Authority: &fakeAuthority{}, Witnesses: fakeWitnesses{sha256.Sum256(witness): witness}, EVM: evm}
 	st := rootrecords.NewState(1, 1)
@@ -495,7 +500,7 @@ func TestClosureIsMandatoryInTheSuccessorsFirstOrdinaryBlock(t *testing.T) {
 	assignment, err := h.candidate.AssignmentID()
 	require.NoError(t, err)
 
-	dep := PosDeployment{RootNetwork: 5, Deployment: evmassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
+	dep := PosDeployment{RootNetwork: 5, Deployment: handoffassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
 	closed := []handoffassign.Identity{fid(1, 6), fid(2, 1)}
 	ed, err := evmassign.AssignmentExposureDigest(dep.Deployment, assignment, closed)
 	require.NoError(t, err)
@@ -607,7 +612,7 @@ func ackedEpochTwo(t *testing.T, evm *fakeEVM, stop uint64) (*BlockStore, *PosSe
 	h := f.commitAssignment(t)
 	assignment, err := h.candidate.AssignmentID()
 	require.NoError(t, err)
-	dep := PosDeployment{RootNetwork: 5, Deployment: evmassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
+	dep := PosDeployment{RootNetwork: 5, Deployment: handoffassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
 	closed := []handoffassign.Identity{fid(1, 6), fid(2, 1)}
 	ed, err := evmassign.AssignmentExposureDigest(dep.Deployment, assignment, closed)
 	require.NoError(t, err)

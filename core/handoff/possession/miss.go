@@ -20,6 +20,9 @@ import (
 // misconduct: network delay can still certify an honest member, so the only consequence is a fixed election park.
 
 // Domains of the request digest and the miss statement.
+// PoPWindow is the number of root-progress rounds allotted to a possession request.
+const PoPWindow = 4096
+
 const (
 	PoPRequestDomain = "UNICITY_VR_POP_REQUEST"
 	PoPMissDomain    = "UNICITY_VR_POP_MISS"

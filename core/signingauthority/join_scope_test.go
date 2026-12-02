@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -136,7 +136,7 @@ func TestPendingJoinElectionPoPFreezesScope(t *testing.T) {
 
 	_, err = a.SignElectionPoP(req)
 	require.ErrorIs(t, err, ErrPosPolicy)
-	_, id, err := evmassign.ElectionPoPDigest(candidate, deployment, req.Attempt, key, enroll.NodeID)
+	_, id, err := possign.ElectionPoPDigest(candidate, deployment, req.Attempt, key, enroll.NodeID)
 	require.NoError(t, err)
 	src.bound = map[uint64]bool{id: true}
 	pin := PosPolicy{Network: deployment.NetworkWord, ChainID: deployment.ChainID, Election: deployment.Election, IDs: []uint64{id}}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -249,7 +250,7 @@ func TestTheBuilderRefusesWhatItCannotBuild(t *testing.T) {
 			return ret
 		}, want: ErrBuild},
 		"a node id the operator did not name": {names: func(n Names) Names {
-			w, err := evmassign.NodeIDWord("root-a") // the first genesis entity's root node
+			w, err := possign.NodeIDWord("root-a") // the first genesis entity's root node
 			require.NoError(t, err)
 			delete(n, w)
 			return n

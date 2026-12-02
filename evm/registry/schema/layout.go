@@ -8,6 +8,7 @@ import (
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 )
 
 // VR storage lives under the ERC-7201 namespace V = Erc7201("unicity.vr.registry.v1"). Offsets 0..15 are scalar words, 32..37 are
@@ -525,7 +526,7 @@ func domainTable() map[string]string {
 	return map[string]string{
 		rootregistry.GenesisResultText: hx(rootregistry.GenesisResult), RegistryNativeText: hx(RegistryNative), MembersDomainText: hx(MembersDomain),
 		ChangesDomainText: hx(ChangesDomain), OutputDomainText: hx(OutputDomain), NativeResultText: hx(NativeResult),
-		RegisterDomainText: hx(RegisterDomain), BindingDomainText: hx(BindingDomain), P85ExposureText: hx(P85ExposureDomain),
+		vrregistration.RegisterDomainText: hx(vrregistration.RegisterDomain), vrregistration.BindingDomainText: hx(vrregistration.BindingDomain), P85ExposureText: hx(P85ExposureDomain),
 		PoaModuleTagText: hx(PoaModuleTag), RetirementV2Text: hx(RetirementV2), RetirementEventText: hx(RetirementTopic),
 	}
 }

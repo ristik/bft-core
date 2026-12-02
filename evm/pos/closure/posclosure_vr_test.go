@@ -8,7 +8,7 @@ import (
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
@@ -23,7 +23,7 @@ func TestAVRClosureIsAVRControlInTheVRDomain(t *testing.T) {
 	require.NoError(t, err)
 	hist := fixedHistory{old: f.Old, hash: conf, ids: []assignment.Identity{testIdentity(1, 6), testIdentity(2, 1)}}
 	auth := Authority{Verifier: ClosureVerifier{Partition: first.Partition, Shard: first.Shard, History: hist}}
-	dep := storage.PosDeployment{RootNetwork: 5, Deployment: evmassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
+	dep := storage.PosDeployment{RootNetwork: 5, Deployment: assignment.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
 	closed := f.Proof.Record.Epoch
 
 	c, _, err := Proposer{Source: witnessSource{raw}, Authority: auth, Deployment: dep}.Closure(closed, closed+1, 9)

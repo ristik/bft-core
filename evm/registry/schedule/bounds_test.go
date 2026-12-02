@@ -365,7 +365,7 @@ func TestASupportUpdateKeepsTheLiveIntent(t *testing.T) {
 		cm, err := vrhandoff.SignCommitment(w.in.Network, member, rule, rel, signer)
 		require.NoError(t, err)
 		before := supportBasis(sch, c.Table)
-		c.Table, err = vradmit.ApplyRuleSupport(c.Table, w.in.Network, []rulesupport.SupportCommitment{cm}, w.K, sch)
+		c.Table, err = rulesupport.ApplyRuleSupport(c.Table, w.in.Network, []rulesupport.SupportCommitment{cm}, w.K, sch)
 		require.NoError(t, err, "a valid op-4 support update for a future rule")
 		require.NotEqual(t, before, supportBasis(sch, c.Table))
 		for _, s := range roots {
@@ -591,7 +591,7 @@ func TestOldBasisFailuresSpendNoNewAllowance(t *testing.T) {
 	signer := w.ByStaking(member.StakingID).RK.Signer
 	cm, err := vrhandoff.SignCommitment(w.in.Network, member, rule, release, signer)
 	require.NoError(t, err)
-	c.Table, err = vradmit.ApplyRuleSupport(c.Table, w.in.Network, []rulesupport.SupportCommitment{cm}, w.K, c.Schedule)
+	c.Table, err = rulesupport.ApplyRuleSupport(c.Table, w.in.Network, []rulesupport.SupportCommitment{cm}, w.K, c.Schedule)
 	require.NoError(t, err)
 	s.Update(c)
 	body, err := vrhandoff.DeriveBody(w.in, w.RC.RootEpoch, sha256.Sum256(a.Candidate), w.BC)

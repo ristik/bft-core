@@ -5,11 +5,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 )
@@ -33,13 +33,13 @@ func (m witnessMap) Witness(h [32]byte) ([]byte, error) { return m[h], nil }
 
 type noClosures struct{}
 
-func (noClosures) VerifyClosure([]byte, uint64) (storage.ClosureFacts, error) {
+func (noClosures) VerifyClosure([]byte, uint64, assignment.Deployment) (storage.ClosureFacts, error) {
 	return storage.ClosureFacts{}, storage.ErrPosControlRefused
 }
 
 func newRealReject(t *testing.T, scenario string, progress, rootAttempt uint64) realReject {
 	r := evmstatetest.LoadRejectable(t, "../../../../evm/pos/state/testdata/publication.json", scenario, progress)
-	dep := storage.PosDeployment{RootNetwork: 7, Deployment: evmassign.Deployment{NetworkWord: r.Pins.NetworkWord, ChainID: [32]byte{31: 9},
+	dep := storage.PosDeployment{RootNetwork: 7, Deployment: assignment.Deployment{NetworkWord: r.Pins.NetworkWord, ChainID: [32]byte{31: 9},
 		Custody: r.Pins.Custody}, Election: r.Pins.Election}
 	hash := sha256.Sum256(r.Witness)
 	return realReject{r: r,

@@ -13,7 +13,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	"sort"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
@@ -27,7 +27,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -576,7 +576,7 @@ func SignReadiness(i Intent, a Assembly, body q3format.BodyV3, self string, trus
 
 // SignCommitment signs one rule-support commitment of a member's exact binding.
 func SignCommitment(network uint64, m assignment.Identity, rule, release vrword.Word, s abcrypto.Signer) (SupportCommitment, error) {
-	ref := evmassign.BindingRef(m)
+	ref := rulesupport.BindingRef(m)
 	c := SupportCommitment{Network: network, StakingID: bytes.Clone(m.StakingID), Generation: m.Generation, RootKeyHash: ethcrypto.Keccak256(m.RootKey),
 		BindingRef: bytes.Clone(ref[:]),
 		RuleID:     bytes.Clone(rule[:]), ReleaseDigest: bytes.Clone(release[:])}
@@ -648,7 +648,7 @@ func VerifyReadiness(i Intent, a Assembly, body q3format.BodyV3, member assignme
 		return fmt.Errorf("%w: rule-support digest", ErrReadiness)
 	}
 	for _, c := range r.Commitments {
-		if err := vradmit.VerifyCommitment(c, member); err != nil {
+		if err := rulesupport.VerifyCommitment(c, member); err != nil {
 			return errors.Join(ErrReadiness, err)
 		}
 	}

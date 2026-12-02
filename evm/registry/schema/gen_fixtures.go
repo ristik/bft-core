@@ -7,6 +7,7 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -22,10 +23,10 @@ var (
 
 func fxNodeID(i int) string { return fmt.Sprintf("vr-test-node-%02d", i) }
 
-func fxRegistration(i int, nonce uint64) Registration {
+func fxRegistration(i int, nonce uint64) vrregistration.Registration {
 	var payee [20]byte
 	payee[0], payee[19] = 0x9a, byte(i)
-	return Registration{RootNodeID: fxNodeID(2 * i), RootKey: pubOf(genKey(2 * i)), EVMNodeID: fxNodeID(2*i + 1), EVMKey: pubOf(genKey(2*i + 1)),
+	return vrregistration.Registration{RootNodeID: fxNodeID(2 * i), RootKey: pubOf(genKey(2 * i)), EVMNodeID: fxNodeID(2*i + 1), EVMKey: pubOf(genKey(2*i + 1)),
 		Payee: payee, Nonce: nonce}
 }
 

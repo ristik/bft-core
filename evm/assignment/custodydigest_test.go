@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 )
 
 func abiArgs(t *testing.T, kinds ...string) abi.Arguments {
@@ -26,8 +27,8 @@ func abiArgs(t *testing.T, kinds ...string) abi.Arguments {
 
 func k256(b []byte) [32]byte { var o [32]byte; copy(o[:], ethcrypto.Keccak256(b)); return o }
 
-func dep() Deployment {
-	return Deployment{NetworkWord: k256([]byte("network")), ChainID: [32]byte{31: 7}, Custody: [20]byte{0xc0, 0x57, 19: 0x01}}
+func dep() assignment.Deployment {
+	return assignment.Deployment{NetworkWord: k256([]byte("network")), ChainID: [32]byte{31: 7}, Custody: [20]byte{0xc0, 0x57, 19: 0x01}}
 }
 
 func idRec(id uint64, weight uint64, payee byte, lots []uint64, rootKey, evmKey byte) assignment.Identity {
@@ -71,7 +72,7 @@ func TestAssignmentExposureDigestMatchesAbiEncode(t *testing.T) {
 	args := abiArgs(t, "bytes32", "bytes32", "uint64", "uint64", "uint64", "address", "bytes32")
 	digest := k256([]byte("unicity.p85.exposure-digest"))
 	for _, x := range ids {
-		cid, err := CustodyID(x.StakingID)
+		cid, err := possign.CustodyID(x.StakingID)
 		require.NoError(t, err)
 		enc, err := args.Pack(digest, [32]byte(ExposureID(d, asg, cid)), cid, x.Weight, x.RawWeight, common.BytesToAddress(x.OperatorPayee), [32]byte(x.ExposureDigest))
 		require.NoError(t, err)
@@ -103,7 +104,7 @@ func TestKeyHistoryDigestMatchesAbiEncode(t *testing.T) {
 	args := abiArgs(t, "bytes32", "uint64", "bytes32", "bytes32")
 	digest := k256([]byte("unicity.p85.key-history-digest"))
 	for _, x := range ids {
-		cid, _ := CustodyID(x.StakingID)
+		cid, _ := possign.CustodyID(x.StakingID)
 		enc, err := args.Pack(digest, cid, k256(x.RootKey), k256(x.EVMKey))
 		require.NoError(t, err)
 		digest = k256(enc)
@@ -160,13 +161,13 @@ func TestCustodyDigestRefusals(t *testing.T) {
 	for name, ids := range cases {
 		_, err := AssignmentExposureDigest(d, asg, ids)
 		if name != "a short key" {
-			require.ErrorIs(t, err, ErrCustodyDigest, name)
+			require.ErrorIs(t, err, possign.ErrCustodyDigest, name)
 		}
 		_, err = KeyHistoryDigest(ids)
 		if name != "a short payee" {
-			require.ErrorIs(t, err, ErrCustodyDigest, name)
+			require.ErrorIs(t, err, possign.ErrCustodyDigest, name)
 		}
 	}
 	_, err := KeyHistoryDigestFromHashes([]uint64{1}, nil, nil)
-	require.ErrorIs(t, err, ErrCustodyDigest)
+	require.ErrorIs(t, err, possign.ErrCustodyDigest)
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -892,12 +893,12 @@ func verifyPoP(key []byte, digest [32]byte, sig []byte) bool {
 func (c *Chain) digest(binding bool, sender ethcommon.Address, id uint64, r vrclient.Registration) [32]byte {
 	var chain vrword.Word
 	c.ChainID.FillBytes(chain[:])
-	return vrschema.RegistrationDigest(binding, c.Network, chain, c.Registry, sender, id, vrschema.Registration{RootNodeID: r.RootNodeID,
+	return vrregistration.RegistrationDigest(binding, c.Network, chain, c.Registry, sender, id, vrregistration.Registration{RootNodeID: r.RootNodeID,
 		RootKey: r.RootKey, EVMNodeID: r.EvmNodeID, EVMKey: r.EvmKey, Payee: r.Payee, Nonce: r.Nonce})
 }
 
 func shape(r vrclient.Registration) uint8 {
-	s := vrschema.Registration{RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EvmNodeID, EVMKey: r.EvmKey, Payee: r.Payee}
+	s := vrregistration.Registration{RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EvmNodeID, EVMKey: r.EvmKey, Payee: r.Payee}
 	if err := s.ValidShape(); err != nil {
 		switch {
 		case len(r.RootNodeID) < 1 || len(r.RootNodeID) > 128 || len(r.EvmNodeID) < 1 || len(r.EvmNodeID) > 128:

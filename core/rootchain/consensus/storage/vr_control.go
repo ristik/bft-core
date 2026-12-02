@@ -14,8 +14,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // The VR-mode root controls (design section 5.6, schema section 8): ops 1 to 5 under UNICITY_VR_CONTROL, executed in payload order after
@@ -85,11 +83,11 @@ func (p *posStep) holderRetire(c rctypes.PosControl, block *rctypes.BlockData, s
 	if err != nil {
 		return errors.Join(ErrVRControlRefused, err)
 	}
-	w, err := svc.Registry.State.VerifyRetirement(witness, c.Retire.EVMStateRoot, h, progress, env.InFlight)
+	maxLiabilityAnchor, err := svc.Registry.State.VerifyRetirement(witness, c.Retire.EVMStateRoot, h, progress, env.InFlight)
 	if err != nil {
 		return err
 	}
-	next, rec, err := p.state.HolderRetire(h.Holder, h.ID, h.Generation, h.RefDigest, w.Facts.MaxLiabilityAnchor, block.Round, block.Timestamp)
+	next, rec, err := p.state.HolderRetire(h.Holder, h.ID, h.Generation, h.RefDigest, maxLiabilityAnchor, block.Round, block.Timestamp)
 	if err != nil {
 		return errors.Join(ErrVRControlRefused, err)
 	}
@@ -135,7 +133,7 @@ func (p *posStep) rejectV2(c rctypes.PosControl, block *rctypes.BlockData, svc *
 	if err != nil {
 		return nil, err
 	}
-	s, err := svc.Registry.State.VerifyReject(witness, c.Reject.EVMStateRoot, VRRejectContext{
+	expiresAtProgress, err := svc.Registry.State.VerifyReject(witness, c.Reject.EVMStateRoot, VRRejectContext{
 		Record: data, Deployment: svc.Registry.Deployment, Acknowledged: env.vr.step.state.Acknowledged,
 	}, env.vr.committee)
 	if err != nil {
@@ -144,7 +142,7 @@ func (p *posStep) rejectV2(c rctypes.PosControl, block *rctypes.BlockData, svc *
 	var deadline uint64
 	var missed uint16
 	if c.Reject.Misses != nil {
-		if deadline, missed, err = p.certifiedMisses(c, data, s, block, env); err != nil {
+		if deadline, missed, err = p.certifiedMisses(c, data, expiresAtProgress, block, env); err != nil {
 			return nil, errors.Join(ErrVRControlRefused, err)
 		}
 	}
@@ -168,7 +166,7 @@ func (p *posStep) rejectV2(c rctypes.PosControl, block *rctypes.BlockData, svc *
 // expiresAtProgress (the whole response window lay within the lifetime); every certificate names a roster member and is signed by distinct
 // members of the entire predecessor committee whose weight reaches its ordinary commit quorum. It returns the request's deadline and the
 // missed bitmap (bit i: the i-th roster member). Each certificate stands alone; a member without one is not named.
-func (p *posStep) certifiedMisses(c rctypes.PosControl, data recordcodec.OutputRejected, s vradmit.RejectState, block *rctypes.BlockData, env posEnv) (uint64, uint16, error) {
+func (p *posStep) certifiedMisses(c rctypes.PosControl, data recordcodec.OutputRejected, expiresAtProgress uint64, block *rctypes.BlockData, env posEnv) (uint64, uint16, error) {
 	if data.Reason != recordcodec.RejExpired {
 		return 0, 0, errors.New("certified PoP misses on a rejection that is not an expiry")
 	}
@@ -182,8 +180,8 @@ func (p *posStep) certifiedMisses(c rctypes.PosControl, data recordcodec.OutputR
 		return 0, 0, fmt.Errorf("the committed PoP request is of attempt %d, the rejection names %d", r.Attempt, c.Reject.Attempt)
 	case r.Epoch != block.Epoch:
 		return 0, 0, fmt.Errorf("the committed PoP request is of root epoch %d, not this block's %d", r.Epoch, block.Epoch)
-	case r.Deadline > s.Output.Output.ExpiresAtProgress:
-		return 0, 0, fmt.Errorf("the PoP request's cutoff %d is after the result's expiry %d: its window did not fit the lifetime", r.Deadline, s.Output.Output.ExpiresAtProgress)
+	case r.Deadline > expiresAtProgress:
+		return 0, 0, fmt.Errorf("the PoP request's cutoff %d is after the result's expiry %d: its window did not fit the lifetime", r.Deadline, expiresAtProgress)
 	}
 	progress, err := p.state.Progress(block.Round)
 	if err != nil {
@@ -258,11 +256,11 @@ func (p *posStep) popRequest(c rctypes.PosControl, block *rctypes.BlockData, svc
 	if err != nil {
 		return errors.Join(ErrVRControlRefused, err)
 	}
-	if progress > ^uint64(0)-vrschema.PoPWindow {
+	if progress > ^uint64(0)-possession.PoPWindow {
 		return fmt.Errorf("%w: the PoP request's cutoff overflows", ErrVRControlRefused)
 	}
 	r := in.Request
-	r.Epoch, r.Deadline = block.Epoch, progress+vrschema.PoPWindow
+	r.Epoch, r.Deadline = block.Epoch, progress+possession.PoPWindow
 	next, err := v.state.ApplyPoPRequest(r)
 	if err != nil {
 		return errors.Join(ErrVRControlRefused, err)
@@ -288,7 +286,7 @@ func (p *posStep) ruleSupport(c rctypes.PosControl, block *rctypes.BlockData, sv
 			RuleID: x.RuleID, ReleaseDigest: x.ReleaseDigest, Sig: x.Sig}
 	}
 	v := env.vr.step
-	table, err := vradmit.ApplyRuleSupport(v.state.Support, svc.Registry.Deployment.RootNetwork, cs, members, schedule)
+	table, err := rulesupport.ApplyRuleSupport(v.state.Support, svc.Registry.Deployment.RootNetwork, cs, members, schedule)
 	if err != nil {
 		return errors.Join(ErrVRControlRefused, err)
 	}

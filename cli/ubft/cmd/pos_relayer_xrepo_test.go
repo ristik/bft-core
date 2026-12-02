@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/hex"
 	"encoding/json"
+	"github.com/unicitynetwork/bft-core/evm/pos/history"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,7 +62,7 @@ func TestTheContractsGenesisInputIsTheCommittedVectorAndNamesTheRootsGenesisAssi
 	d := genesisDeployment{tb: tb, conf: conf}
 	o := d.orchestration(t)
 	require.NoError(t, o.SetGenesisIdentities(conf.PartitionID, conf.ShardID, ids))
-	rootsID, err := o.CustodyAssignmentID(conf.PartitionID, conf.ShardID, conf.Epoch)
+	rootsID, err := (poshistory.OrchestrationHistory{Orchestration: o}).CustodyAssignmentID(conf.PartitionID, conf.ShardID, conf.Epoch)
 	require.NoError(t, err)
 	require.Equal(t, assignment, rootsID, "the root closes the genesis epoch under the id custody is deployed with")
 	require.Equal(t, "0x"+hex.EncodeToString(rootsID[:]), out.AssignmentID)

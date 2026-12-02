@@ -16,7 +16,8 @@ import (
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffassign "github.com/unicitynetwork/bft-core/core/handoff/assignment"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
+
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -277,7 +278,7 @@ func (w *world) certificate(slot uint64, cs map[uint64][]rulesupport.SupportComm
 	}
 	c := vrschema.ViewCertificate{Assembly: a}
 	for _, i := range w.j {
-		id, _ := evmassign.CustodyID(i.StakingID)
+		id, _ := possign.CustodyID(i.StakingID)
 		c.Readiness = append(c.Readiness, w.readiness(i, slot, raw, cs[id]))
 	}
 	return c
@@ -300,4 +301,4 @@ func (w *world) admission() Admission {
 type evmassignIdentity = handoffassign.Identity
 
 // refOf is i's registry binding ref as a commitment field.
-func refOf(i handoffassign.Identity) []byte { r := evmassign.BindingRef(i); return r[:] }
+func refOf(i handoffassign.Identity) []byte { r := rulesupport.BindingRef(i); return r[:] }

@@ -11,7 +11,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
+	"github.com/unicitynetwork/bft-core/evm/pos/history"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -173,7 +174,7 @@ func TestCustodyAssignmentIDOfARealStoreFollowsTheCommittedCandidateKind(t *test
 		return hash
 	}
 	custodyOf := func(epoch uint64) [32]byte {
-		id, err := o.CustodyAssignmentID(8, types.ShardID{}, epoch)
+		id, err := (poshistory.OrchestrationHistory{Orchestration: o}).CustodyAssignmentID(8, types.ShardID{}, epoch)
 		require.NoError(t, err)
 		return id
 	}
@@ -184,12 +185,12 @@ func TestCustodyAssignmentIDOfARealStoreFollowsTheCommittedCandidateKind(t *test
 	require.NoError(t, err)
 	require.NotNil(t, ctx.Head.Candidate.Authorization, "the primary candidate carries its election authorization")
 	result := ctx.Head.Candidate.ResultID()
-	require.Equal(t, evmassign.PrimaryAssignmentID(result), custodyOf(1), "a primary is keyed by the id the contracts derive from its result")
+	require.Equal(t, possign.PrimaryAssignmentID(result), custodyOf(1), "a primary is keyed by the id the contracts derive from its result")
 	require.NotEqual(t, hashOf(1), custodyOf(1), "and that is not its assignment hash")
 
 	h.install(t, o, j, assignment.KindRecovery, 2, 9, true)
 	require.Equal(t, hashOf(2), custodyOf(2), "a recovery re-installs K under its assignment hash")
-	_, err = o.CustodyAssignmentID(8, types.ShardID{}, 9)
+	_, err = (poshistory.OrchestrationHistory{Orchestration: o}).CustodyAssignmentID(8, types.ShardID{}, 9)
 	require.Error(t, err, "an epoch the store does not know has no assignment")
 	require.NoError(t, o.Close())
 }

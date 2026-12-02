@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -20,12 +21,12 @@ func registrationFixture(t *testing.T) (*fixture, signingauthority.RegistrationR
 	depl := signingauthority.RegistrationDeployment{Network: vrschema.Keccak([]byte("n")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry}
 	f := newFixtureWith(t, nil, func(*types.RootTrustBaseV1) []signingauthority.Option {
 		return []signingauthority.Option{signingauthority.WithRegistrationPolicy(signingauthority.RegistrationPolicy{Deployment: depl,
-			Authorized: []signingauthority.RegistrationAuthorization{{Domain: vrschema.RegisterDomainText, Owner: owner, RootNodeID: "r", RootKey: rootKey, Payee: payee}}})}
+			Authorized: []signingauthority.RegistrationAuthorization{{Domain: vrregistration.RegisterDomainText, Owner: owner, RootNodeID: "r", RootKey: rootKey, Payee: payee}}})}
 	})
 	_, pub, err := f.operator.Enrollment(context.Background())
 	require.NoError(t, err)
-	return f, signingauthority.RegistrationRequest{Domain: vrschema.RegisterDomainText, Owner: owner,
-		Registration: vrschema.Registration{RootNodeID: "r", RootKey: rootKey, EVMNodeID: "node-1", EVMKey: pub, Payee: payee, Nonce: 2}}, depl
+	return f, signingauthority.RegistrationRequest{Domain: vrregistration.RegisterDomainText, Owner: owner,
+		Registration: vrregistration.Registration{RootNodeID: "r", RootKey: rootKey, EVMNodeID: "node-1", EVMKey: pub, Payee: payee, Nonce: 2}}, depl
 }
 
 // The operator channel signs the registration digest the authority computed, and its refusals keep their names across the wire.
@@ -33,7 +34,7 @@ func TestTheOperatorChannelSignsARegistrationAndRefusesByName(t *testing.T) {
 	f, req, depl := registrationFixture(t)
 	sig, err := f.operator.SignRegistration(context.Background(), req)
 	require.NoError(t, err)
-	d := vrschema.RegistrationDigest(false, depl.Network, depl.ChainID, depl.Registry, req.Owner, 0, req.Registration)
+	d := vrregistration.RegistrationDigest(false, depl.Network, depl.ChainID, depl.Registry, req.Owner, 0, req.Registration)
 	got, err := ethcrypto.SigToPub(d[:], append(append([]byte(nil), sig[:64]...), sig[64]-27))
 	require.NoError(t, err)
 	require.Equal(t, req.Registration.EVMKey, ethcrypto.CompressPubkey(got))
@@ -72,7 +73,7 @@ func TestTheOperatorReloadsTheRegistrationPolicyOverTheWire(t *testing.T) {
 	require.NoError(t, f.operator.ReloadRegistrationPolicy(ctx, depl, nil))
 	_, err := f.operator.SignRegistration(ctx, req)
 	require.ErrorIs(t, err, signingauthority.ErrRegistrationUnauthorized)
-	entry := signingauthority.RegistrationAuthorization{Domain: vrschema.RegisterDomainText, Owner: req.Owner, RootNodeID: req.Registration.RootNodeID,
+	entry := signingauthority.RegistrationAuthorization{Domain: vrregistration.RegisterDomainText, Owner: req.Owner, RootNodeID: req.Registration.RootNodeID,
 		RootKey: req.Registration.RootKey, Payee: req.Registration.Payee}
 	require.NoError(t, f.operator.ReloadRegistrationPolicy(ctx, depl, []signingauthority.RegistrationAuthorization{entry}))
 	_, err = f.operator.SignRegistration(ctx, req)

@@ -20,6 +20,7 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -49,7 +50,7 @@ type Names map[[32]byte]string
 func NewNames(peerIDs []string) (Names, error) {
 	n := Names{}
 	for _, id := range peerIDs {
-		w, err := evmassign.NodeIDWord(id)
+		w, err := possign.NodeIDWord(id)
 		if err != nil {
 			return nil, err
 		}
@@ -223,7 +224,7 @@ func build(ctx context.Context, rd Reader, m Modules, resultID [32]byte, root Ro
 	}
 	for i, f := range members {
 		x := jIDs.ids[i]
-		if cid, _ := evmassign.CustodyID(x.StakingID); cid != f.ID || x.Generation != f.Generation || x.Weight != f.Weight || x.RawWeight != f.Raw {
+		if cid, _ := possign.CustodyID(x.StakingID); cid != f.ID || x.Generation != f.Generation || x.Weight != f.Weight || x.RawWeight != f.Raw {
 			return nil, fmt.Errorf("%w: exposure %d is not the election's frozen record", ErrBuild, i)
 		}
 		if jIDs.bindings[i] != f.BindingHash {
@@ -257,7 +258,7 @@ func build(ctx context.Context, rd Reader, m Modules, resultID [32]byte, root Ro
 	for _, x := range jIDs.ids {
 		out.Validators = append(out.Validators, &types.NodeInfo{NodeID: x.EVMNodeID, SigKey: bytes.Clone(x.EVMKey), Stake: x.Weight})
 		out.Bindings = append(out.Bindings, epochtrust.Binding{RootNodeID: x.RootNodeID, EVMNodeID: x.EVMNodeID})
-		cid, _ := evmassign.CustodyID(x.StakingID)
+		cid, _ := possign.CustodyID(x.StakingID)
 		var h [32]byte
 		var o []any
 		if o, err = b.call(ctx, m.Election, election, "popHash", resultID, cid); err != nil {
@@ -318,7 +319,7 @@ func (b builder) identities(ctx context.Context, assignmentID [32]byte, names Na
 			return committee{}, err
 		}
 		if len(out.ids) > 0 {
-			if prev, _ := evmassign.CustodyID(out.ids[len(out.ids)-1].StakingID); e.ID <= prev {
+			if prev, _ := possign.CustodyID(out.ids[len(out.ids)-1].StakingID); e.ID <= prev {
 				return committee{}, fmt.Errorf("%w: custody reported the exposures of %x out of identity order", ErrBuild, assignmentID)
 			}
 		}
@@ -412,7 +413,7 @@ func CheckPoPs(out *Output, pops []assignment.EVMPoP) ([]assignment.EVMPoP, erro
 	}
 	ordered := make([]assignment.EVMPoP, 0, len(out.Identities))
 	for _, x := range out.Identities {
-		cid, err := evmassign.CustodyID(x.StakingID)
+		cid, err := possign.CustodyID(x.StakingID)
 		if err != nil {
 			return nil, err
 		}

@@ -11,7 +11,6 @@ import (
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 // PrimaryWitnessSource is the execution client side of a primary candidate's EVM proof. Nothing it returns is trusted: block admission
@@ -22,7 +21,7 @@ type PrimaryWitnessSource interface {
 	PrimaryWitness(ctx context.Context, frozenParent []byte, resultID [32]byte) ([]byte, error)
 	// PrimaryFacts reads the result's proven facts at the client's current head. A published result's attempt and possession-proof set are
 	// fixed, so they are what an arriving plan's proofs are checked against.
-	PrimaryFacts(ctx context.Context, resultID [32]byte) (evmassign.PrimaryFacts, error)
+	PrimaryFacts(ctx context.Context, resultID [32]byte) (assignment.PrimaryFacts, error)
 }
 
 const (
@@ -53,7 +52,7 @@ type primaryWitnessKey struct{ parent, result [32]byte }
 // by finalizeCandidate and never change afterwards; only the `lost`/open words can, and those are judged at the parent by the admission itself.
 type primaryCache struct {
 	mu    sync.Mutex
-	facts map[[32]byte]evmassign.PrimaryFacts
+	facts map[[32]byte]assignment.PrimaryFacts
 	// background fact fetches (single flight per result, with a backoff after a failure) and the approvals that arrived before their
 	// result's facts did, one per signer, judged when the facts land
 	factsInflight map[[32]byte]bool
@@ -84,31 +83,31 @@ func (x *ConsensusManager) primarySource() (PrimaryWitnessSource, error) {
 }
 
 // cachedPrimaryFacts is the intake's only read: the cache, never the execution client.
-func (x *ConsensusManager) cachedPrimaryFacts(result [32]byte) (evmassign.PrimaryFacts, bool) {
+func (x *ConsensusManager) cachedPrimaryFacts(result [32]byte) (assignment.PrimaryFacts, bool) {
 	x.primaryCache.mu.Lock()
 	defer x.primaryCache.mu.Unlock()
 	f, ok := x.primaryCache.facts[result]
 	return f, ok
 }
 
-func (x *ConsensusManager) storePrimaryFacts(result [32]byte, f evmassign.PrimaryFacts) {
+func (x *ConsensusManager) storePrimaryFacts(result [32]byte, f assignment.PrimaryFacts) {
 	x.primaryCache.mu.Lock()
 	defer x.primaryCache.mu.Unlock()
 	if x.primaryCache.facts == nil || len(x.primaryCache.facts) > 8 {
-		x.primaryCache.facts = map[[32]byte]evmassign.PrimaryFacts{}
+		x.primaryCache.facts = map[[32]byte]assignment.PrimaryFacts{}
 	}
 	x.primaryCache.facts[result] = f
 }
 
 // primaryFactsSync returns the published facts of a result, from the cache or by asking the execution client in the caller's goroutine.
 // Only the operator's own endpoints use it (plan, intent, endorse): never the consensus message loop.
-func (x *ConsensusManager) primaryFactsSync(ctx context.Context, result [32]byte) (evmassign.PrimaryFacts, error) {
+func (x *ConsensusManager) primaryFactsSync(ctx context.Context, result [32]byte) (assignment.PrimaryFacts, error) {
 	if f, ok := x.cachedPrimaryFacts(result); ok {
 		return f, nil
 	}
 	src, err := x.primarySource()
 	if err != nil {
-		return evmassign.PrimaryFacts{}, err
+		return assignment.PrimaryFacts{}, err
 	}
 	f, err := src.PrimaryFacts(ctx, result)
 	if err != nil {
@@ -344,22 +343,15 @@ func (x *ConsensusManager) checkPrimaryPoPsShape(msg *abdrc.HandoffApprovalMsg, 
 
 // judgePoPs judges the proofs in full against the election's published facts: one valid proof per member, and the set the election stored (so
 // no member can fix a wrong set in a plan by sending its approval first). Freeze admission re-judges everything against the frozen parent.
-func (x *ConsensusManager) judgePoPs(msg *abdrc.HandoffApprovalMsg, c assignment.Candidate, facts evmassign.PrimaryFacts) error {
+func (x *ConsensusManager) judgePoPs(msg *abdrc.HandoffApprovalMsg, c assignment.Candidate, facts assignment.PrimaryFacts) error {
 	svc := x.blockStore().PosServices()
 	pops, err := assignment.DecodePoPs(msg.PrimaryPoPs)
 	if err != nil {
 		return errors.Join(ErrHandoffApproval, storage.ErrPrimaryProofMissing, err)
 	}
-	if !facts.Published {
-		return errors.Join(ErrHandoffApproval, evmassign.ErrNotPublished)
-	}
-	dep := evmassign.ElectionDeployment{Deployment: svc.Deployment.Deployment, Election: svc.Deployment.Election}
-	_, set, err := evmassign.AssemblePoPs(c, dep, facts.Attempt, pops)
-	if err != nil {
-		return errors.Join(ErrHandoffApproval, storage.ErrPrimaryProofRefused, err)
-	}
-	if set != facts.PopSetDigest {
-		return errors.Join(ErrHandoffApproval, storage.ErrPrimaryProofRefused, evmassign.ErrPrimaryPoP)
+	if err := svc.Primary.VerifyPrimary(storage.PrimaryProofRequest{Deployment: svc.Deployment, Candidate: c,
+		Proof: assignment.PrimaryProof{PoPs: pops}, Published: &facts}); err != nil {
+		return errors.Join(ErrHandoffApproval, err)
 	}
 	return nil
 }

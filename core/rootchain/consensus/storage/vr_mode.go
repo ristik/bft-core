@@ -20,7 +20,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -61,9 +61,9 @@ type VRStateAuthority interface {
 	// VerifyOutput verifies the Freeze v5 witness at the frozen parent and admits the candidate over the certified root facts.
 	VerifyOutput(witness []byte, stateRoot [32]byte, resultID vrword.Word, admission func(vradmit.OutputState) (vradmit.Admission, error)) (vradmit.Verified, error)
 	// VerifyReject checks the witness and the claimed reason over the same parent and acknowledged committee.
-	VerifyReject(witness []byte, stateRoot [32]byte, context VRRejectContext, committee func() ([]assignment.Identity, []assignment.Identity, error)) (vradmit.RejectState, error)
+	VerifyReject(witness []byte, stateRoot [32]byte, context VRRejectContext, committee func() ([]assignment.Identity, []assignment.Identity, error)) (expiresAtProgress uint64, err error)
 	// VerifyRetirement is the three-account HolderRetirement witness; blockProgress and inFlight are the carrying block's root facts.
-	VerifyRetirement(witness []byte, stateRoot [32]byte, h recordcodec.HolderRetirement, blockProgress uint64, inFlight bool) (vrschema.RetirementWitness, error)
+	VerifyRetirement(witness []byte, stateRoot [32]byte, h recordcodec.HolderRetirement, blockProgress uint64, inFlight bool) (maxLiabilityAnchor uint64, err error)
 }
 
 // VRRejectContext holds the committed facts needed to judge a rejection.
@@ -173,8 +173,8 @@ type VRServices struct {
 
 // domain is the deployment the VR-domain digests use: VR's network and chain id words, with VR's address as the deployment address
 // (design section 5.6, op 1).
-func (s *VRServices) domain() evmassign.Deployment {
-	return evmassign.Deployment{NetworkWord: s.Deployment.NetworkWord, ChainID: s.Deployment.ChainID, Custody: s.Deployment.Registry}
+func (s *VRServices) domain() assignment.Deployment {
+	return assignment.Deployment{NetworkWord: s.Deployment.NetworkWord, ChainID: s.Deployment.ChainID, Custody: s.Deployment.Registry}
 }
 
 // controlSchedule is the committed activation schedule of a control state (empty off a VR chain): root-latched entries included.
@@ -621,7 +621,7 @@ func (p *posStep) ackVR(v *vrStep, candidates candidateSource, round, timestamp,
 	p.set(next)
 	p.records = append(p.records, recs...)
 	// a recovered Boundary keeps K installed, whose bindings stay the acknowledged committee; a primary one materializes J's own commitments
-	s.Support = vradmit.PruneSupport(s.Support, installed)
+	s.Support = rulesupport.PruneSupport(s.Support, installed)
 	if !recovered {
 		if s.Support, err = s.Support.Add(s.StagedSupport.Entries...); err != nil {
 			return errors.Join(ErrPosSource, err)

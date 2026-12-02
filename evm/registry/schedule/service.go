@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	"log/slog"
 	"sort"
 	"sync"
@@ -17,7 +17,7 @@ import (
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/monitoring"
@@ -471,7 +471,7 @@ func newIntentState(c Committed) (*intentState, error) {
 	st.supportByRoot = map[string]assignment.Identity{}
 	for _, m := range c.K {
 		j, successor := st.byRoot[m.RootNodeID]
-		if !successor || (bytes.Equal(m.StakingID, j.StakingID) && bytes.Equal(m.RootKey, j.RootKey) && evmassign.BindingRef(m) != evmassign.BindingRef(j)) {
+		if !successor || (bytes.Equal(m.StakingID, j.StakingID) && bytes.Equal(m.RootKey, j.RootKey) && rulesupport.BindingRef(m) != rulesupport.BindingRef(j)) {
 			st.supportByRoot[m.RootNodeID] = m
 		}
 	}
@@ -615,7 +615,7 @@ func (s *Service) prepareLocked(sender string, m Message) Job {
 			j.Outcome, j.Err = Dropped, errors.New("vrschedule: readiness of no successor or K member")
 			return j
 		}
-		j.readyKey = readinessKey{root: member.RootNodeID, binding: evmassign.BindingRef(member)}
+		j.readyKey = readinessKey{root: member.RootNodeID, binding: rulesupport.BindingRef(member)}
 		j.supportOnly = supportOnly
 		enc, err := r.Encode()
 		if err != nil {
@@ -848,7 +848,7 @@ func (s *Service) readinessBy(st *intentState, r vrhandoff.Readiness) (m assignm
 		}
 		if len(r.Commitments) > 0 {
 			for _, c := range r.Commitments {
-				if !vradmit.BindsTo(c, k) {
+				if !rulesupport.BindsTo(c, k) {
 					return j, false, true
 				}
 			}
@@ -1151,7 +1151,7 @@ func supportEvidence(sch []rules.Activation, successorEpoch uint64, tab rulesupp
 			continue
 		}
 		for _, m := range k {
-			if vradmit.BindsTo(c, m) {
+			if rulesupport.BindsTo(c, m) {
 				d, err := c.Digest()
 				if err == nil {
 					ev.Refs = append(ev.Refs, d[:])
@@ -1318,7 +1318,7 @@ func (s *Service) kReadinessLocked(st *intentState) []vrschema.Readiness {
 			return
 		}
 		for _, commitment := range r.Commitments {
-			if !vradmit.BindsTo(commitment, incumbent) {
+			if !rulesupport.BindsTo(commitment, incumbent) {
 				return
 			}
 		}
@@ -1424,8 +1424,8 @@ func (s *Service) missesLocked(c Committed) []MissMessage {
 	st := s.cur
 	// the request's own block is at root progress deadline - POP_WINDOW (control op 6)
 	requestedAt := uint64(0)
-	if r.Deadline >= vrschema.PoPWindow {
-		requestedAt = r.Deadline - vrschema.PoPWindow
+	if r.Deadline >= possession.PoPWindow {
+		requestedAt = r.Deadline - possession.PoPWindow
 	}
 	if st == nil || !bytes.Equal(st.digest[:], r.Intent) || !st.sinceOK || st.since > requestedAt || s.cfg.Signer == nil {
 		s.log().Info("VR handoff: no PoP miss is stated: this root did not hold the request's intent from the request's block on",

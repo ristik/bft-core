@@ -200,7 +200,7 @@ func (f *vxPartitions) acceptedUpdate() bool {
 func (f *vxPartitions) closure(t *testing.T, record handoffstate.OrderedHandoffRecord) rctypes.PosControl {
 	asg := [32]byte{0xa5}
 	ids := []assignment.Identity{f.k[0], f.k[1]}
-	ed, err := evmassign.AssignmentExposureDigest(evmassign.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}, asg, ids)
+	ed, err := evmassign.AssignmentExposureDigest(assignment.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}, asg, ids)
 	require.NoError(t, err)
 	kd, err := evmassign.KeyHistoryDigest(ids)
 	require.NoError(t, err)

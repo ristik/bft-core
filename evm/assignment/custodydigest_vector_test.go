@@ -83,7 +83,7 @@ func TestCustodyDigestsReproduceCustodysOwn(t *testing.T) {
 		}
 	}
 	require.True(t, quantized, "the fixture exercises a committee committed below its raw weights")
-	var d Deployment
+	var d assignment.Deployment
 	d.NetworkWord = b32(t, fx.Deployment.NetworkWord)
 	cid := new(big.Int).SetUint64(fx.Deployment.ChainID).FillBytes(make([]byte, 32))
 	copy(d.ChainID[:], cid)

@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,7 +27,7 @@ import (
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
@@ -1106,14 +1106,14 @@ func TestPlanEvidenceStaysWithinTheFrozenBound(t *testing.T) {
 		m := assignment.Identity{StakingID: bytes.Repeat([]byte{byte(i + 1)}, 32), Generation: 1, RootNodeID: fmt.Sprintf("root-%d", i),
 			RootKey: []byte{byte(i), 1}, EVMNodeID: fmt.Sprintf("evm-%d", i), EVMKey: []byte{byte(i), 2}}
 		k = append(k, m)
-		ref := evmassign.BindingRef(m)
+		ref := rulesupport.BindingRef(m)
 		for _, a := range sch {
 			tab.Entries = append(tab.Entries, rulesupport.SupportCommitment{StakingID: m.StakingID, Generation: 1, RootKeyHash: ethcrypto.Keccak256(m.RootKey),
 				BindingRef: ref[:], RuleID: a.RuleID[:]})
 		}
 	}
 	for _, c := range tab.Entries {
-		require.True(t, slices.ContainsFunc(k, func(m assignment.Identity) bool { return vradmit.BindsTo(c, m) }))
+		require.True(t, slices.ContainsFunc(k, func(m assignment.Identity) bool { return rulesupport.BindsTo(c, m) }))
 	}
 	ev := supportEvidence(sch, 1, tab, k)
 	require.Len(t, ev.Refs, rulesupport.SupportMembers*rules.MaxActivations)
@@ -1136,7 +1136,7 @@ func TestRuleSupportKeepsRecoveryBindingsSeparate(t *testing.T) {
 			// Recovery keeps the staking ID and root key and replaces the EVM binding.
 			incumbent.EVMNodeID = "evm-previous"
 			incumbent.EVMKey = vrhandofffix.MkKey(t, 71).Pub
-			require.NotEqual(t, evmassign.BindingRef(*incumbent), evmassign.BindingRef(w.J[0]))
+			require.NotEqual(t, rulesupport.BindingRef(*incumbent), rulesupport.BindingRef(w.J[0]))
 
 			rule := rules.Activation{
 				RuleID: vrschema.RuleID("bridge-receipt-limit-v1"), ReleaseDigest: vrword.Word{0xaa},
@@ -1173,7 +1173,7 @@ func TestRuleSupportKeepsRecoveryBindingsSeparate(t *testing.T) {
 func replayExceptSupport(t *testing.T, svc *Service, set StageSet, incumbent assignment.Identity) {
 	t.Helper()
 	for _, msg := range set.Offers() {
-		if r := msg.Readiness; r != nil && len(r.Commitments) != 0 && vradmit.BindsTo(r.Commitments[0], incumbent) {
+		if r := msg.Readiness; r != nil && len(r.Commitments) != 0 && rulesupport.BindsTo(r.Commitments[0], incumbent) {
 			continue
 		}
 		_, _, err := svc.Offer("stage peer", msg)
@@ -1236,7 +1236,7 @@ func TestWeightedIncumbentSupportAfterInPlaceEVMRecovery(t *testing.T) {
 	require.False(t, ok, "K has only 3 of 5 weight until the old binding's support arrives")
 
 	i := slices.IndexFunc(set.Readiness, func(r vrhandoff.Readiness) bool {
-		return len(r.Commitments) > 0 && vradmit.BindsTo(r.Commitments[0], *incumbent)
+		return len(r.Commitments) > 0 && rulesupport.BindsTo(r.Commitments[0], *incumbent)
 	})
 	require.GreaterOrEqual(t, i, 0, "the unchanged root key produced the separate incumbent readiness")
 	support := Message{Readiness: &set.Readiness[i]}
@@ -1250,13 +1250,13 @@ func TestWeightedIncumbentSupportAfterInPlaceEVMRecovery(t *testing.T) {
 	require.True(t, ok, "the exact K support unlocks Prepare")
 	require.Len(t, want.RuleSupport.KReadiness, 4)
 	require.Contains(t, want.RuleSupport.KReadiness, *support.Readiness)
-	require.True(t, vradmit.BindsTo(want.Certificate.Readiness[0].Commitments[0], w.J[0]))
+	require.True(t, rulesupport.BindsTo(want.Certificate.Readiness[0].Commitments[0], w.J[0]))
 	require.Empty(t, replay.Evidence())
 	input := vradmit.SupportInput{Network: w.in.Network, SuccessorEpoch: w.RC.RootEpoch + 1, Schedule: s.sch, IntentDigest: w.d[:],
 		K: w.K, J: w.J, Readiness: want.Certificate.Readiness, Evidence: want.RuleSupport}
 	require.NoError(t, vradmit.VerifyRuleSupport(input))
 	input.Evidence.KReadiness = slices.DeleteFunc(slices.Clone(input.Evidence.KReadiness), func(r vrschema.Readiness) bool {
-		return vradmit.BindsTo(r.Commitments[0], *incumbent)
+		return rulesupport.BindsTo(r.Commitments[0], *incumbent)
 	})
 	require.ErrorIs(t, vradmit.VerifyRuleSupport(input), vradmit.ErrSupportWait)
 
@@ -1337,7 +1337,7 @@ func TestInPlaceEVMRecoverySendsIncumbentSupportInEachView(t *testing.T) {
 			require.True(t, ok)
 			holds := func(m assignment.Identity) bool {
 				return slices.ContainsFunc(set.Readiness, func(r vrhandoff.Readiness) bool {
-					return r.Slot == view && len(r.Commitments) == 1 && vradmit.BindsTo(r.Commitments[0], m)
+					return r.Slot == view && len(r.Commitments) == 1 && rulesupport.BindsTo(r.Commitments[0], m)
 				})
 			}
 			require.True(t, holds(w.K[0]), "root %s received the incumbent readiness for view %d", id, view)
@@ -1363,7 +1363,7 @@ func TestWeightedIncumbentSupportAfterPayeeChange(t *testing.T) {
 	w.J = slices.Clone(w.K)
 	w.J[0].OperatorPayee = bytes.Repeat([]byte{0x8b}, 20)
 	incumbent := w.K[0]
-	require.NotEqual(t, evmassign.BindingRef(incumbent), evmassign.BindingRef(w.J[0]))
+	require.NotEqual(t, rulesupport.BindingRef(incumbent), rulesupport.BindingRef(w.J[0]))
 	w.Out = w.Output(w.J, w.Out.Changes)
 	w.Src.OutputCommit = bytes.Clone(w.Out.State.Output.OutputCommit[:])
 	w.in, w.d = w.Intent()
@@ -1386,7 +1386,7 @@ func TestWeightedIncumbentSupportAfterPayeeChange(t *testing.T) {
 	require.False(t, ok, "the certificate alone cannot supply a Prepare plan")
 
 	index := slices.IndexFunc(set.Readiness, func(r vrhandoff.Readiness) bool {
-		return len(r.Commitments) == 1 && vradmit.BindsTo(r.Commitments[0], incumbent)
+		return len(r.Commitments) == 1 && rulesupport.BindsTo(r.Commitments[0], incumbent)
 	})
 	require.GreaterOrEqual(t, index, 0, "the weight-2 root sent readiness for its incumbent payee")
 	support := set.Readiness[index]
@@ -1401,8 +1401,8 @@ func TestWeightedIncumbentSupportAfterPayeeChange(t *testing.T) {
 	for i, readiness := range plan.Certificate.Readiness {
 		require.Len(t, readiness.Commitments, 1)
 		commitment := readiness.Commitments[0]
-		require.True(t, vradmit.BindsTo(commitment, w.J[i]))
-		if vradmit.BindsTo(commitment, w.K[i]) {
+		require.True(t, rulesupport.BindsTo(commitment, w.J[i]))
+		if rulesupport.BindsTo(commitment, w.K[i]) {
 			certificateKWeight += w.K[i].Weight
 		}
 	}

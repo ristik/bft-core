@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 )
@@ -71,12 +72,12 @@ func TestThePoSGenesisPlanYieldsTheRecordsTheRootSeedsAndTheContractsInput(t *te
 	require.Len(t, out.Identities, 4)
 	require.Equal(t, "0x"+hex.EncodeToString(assignment[:]), out.AssignmentID)
 	for i, id := range ids {
-		cid, err := evmassign.CustodyID(id.StakingID)
+		cid, err := possign.CustodyID(id.StakingID)
 		require.NoError(t, err)
 		require.EqualValues(t, i+1, cid, "custody's id is the record's staking id")
 		lots := evmassign.LotsDigest([]uint64{uint64(i + 1)})
 		require.Equal(t, lots[:], id.ExposureDigest)
-		word, err := evmassign.NodeIDWord(id.RootNodeID)
+		word, err := possign.NodeIDWord(id.RootNodeID)
 		require.NoError(t, err)
 		require.Equal(t, "0x"+hex.EncodeToString(word[:]), out.Identities[i].RootNodeID)
 		require.Equal(t, "100000000000000000000", out.Identities[i].Bond)

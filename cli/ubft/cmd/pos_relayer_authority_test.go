@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/relayer"
@@ -119,7 +120,7 @@ func TestPosRelayerSignPoPFromASigningAuthority(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &j))
 	got, err := j.pop()
 	require.NoError(t, err)
-	digest, id, err := evmassign.ElectionPoPDigest(c, evmassign.ElectionDeployment{Deployment: evmassign.Deployment{NetworkWord: p.Deployment.NetworkWord,
+	digest, id, err := possign.ElectionPoPDigest(c, assignment.ElectionDeployment{Deployment: assignment.Deployment{NetworkWord: p.Deployment.NetworkWord,
 		ChainID: [32]byte{30: 0x7a, 31: 0x69}, Custody: p.Deployment.Custody}, Election: p.Deployment.Election}, 3, h.key, h.nodeID)
 	require.NoError(t, err)
 	require.Equal(t, id, got.ID)
@@ -224,9 +225,9 @@ func TestPosRelayerJoinAdmitsWithAnAuthorityHeldEVMKey(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	rootWord, err := evmassign.NodeIDWord("root-joiner")
+	rootWord, err := possign.NodeIDWord("root-joiner")
 	require.NoError(t, err)
-	evmWord, err := evmassign.NodeIDWord(h.nodeID)
+	evmWord, err := possign.NodeIDWord(h.nodeID)
 	require.NoError(t, err)
 	req := evmassign.DelegationRequest{Id: 1, Generation: 1, Expiry: 1_000_000_000, Binding: evmassign.DelegationBinding{RootNodeID: rootWord,
 		RootKey: ethcrypto.CompressPubkey(&rootKey.PublicKey), EvmNodeID: evmWord, EvmKey: h.key}}

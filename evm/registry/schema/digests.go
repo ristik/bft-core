@@ -1,11 +1,11 @@
 package vrschema
 
 import (
-	"fmt"
-	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"sort"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 )
 
 // Member is one output member: ten words, abi.encode order.
@@ -125,46 +125,8 @@ func NativeResultID(network, chainID vrword.Word, registry [20]byte, lastAcked v
 	return keccak(vrword.Encode(NativeResult, network, chainID, AddrWord(registry), lastAcked, vrword.U64(attempt), origin))
 }
 
-// Registration is the VR registration struct.
-type Registration struct {
-	RootNodeID string   `json:"rootNodeId"`
-	RootKey    []byte   `json:"rootKey"`
-	EVMNodeID  string   `json:"evmNodeId"`
-	EVMKey     []byte   `json:"evmKey"`
-	Payee      [20]byte `json:"-"`
-	Nonce      uint64   `json:"nonce"`
-}
-
-// ValidShape is the structural check of design section 3.1: node ids 1..128 bytes, 33-byte keys that differ, a nonzero payee. (Curve
-// membership is checked by KeyLib at registration.)
-func (r Registration) ValidShape() error {
-	switch {
-	case len(r.RootNodeID) < 1 || len(r.RootNodeID) > 128, len(r.EVMNodeID) < 1 || len(r.EVMNodeID) > 128:
-		return fmt.Errorf("%w: node id length", vrword.ErrLength)
-	case len(r.RootKey) != 33 || len(r.EVMKey) != 33 || (r.RootKey[0] != 2 && r.RootKey[0] != 3) || (r.EVMKey[0] != 2 && r.EVMKey[0] != 3):
-		return fmt.Errorf("%w: key", vrword.ErrLength)
-	case string(r.RootKey) == string(r.EVMKey):
-		return fmt.Errorf("%w: rootKey == evmKey", vrword.ErrRange)
-	case r.Payee == [20]byte{}:
-		return fmt.Errorf("%w: zero payee", vrword.ErrRange)
-	}
-	return nil
-}
-
-// RegistrationDigest is the digest both keys sign (65-byte low-s r||s||v, v in {27, 28}, over the digest itself): keccak256(abi.encode(
-// DOMAIN, network, chainid, VR, msg.sender, id_or_0, keccak(rootNodeID), keccak(rootKey), keccak(evmNodeID), keccak(evmKey), payee,
-// nonce)) with DOMAIN = keccak256("unicity.vr.register") for register (id 0) or keccak256("unicity.vr.binding") for proposeBinding.
-func RegistrationDigest(binding bool, network, chainID vrword.Word, registry, sender [20]byte, id uint64, r Registration) vrword.Word {
-	d := RegisterDomain
-	if binding {
-		d = BindingDomain
-	}
-	return keccak(vrword.Encode(d, network, chainID, AddrWord(registry), AddrWord(sender), vrword.U64(id), keccak([]byte(r.RootNodeID)), keccak(r.RootKey),
-		keccak([]byte(r.EVMNodeID)), keccak(r.EVMKey), AddrWord(r.Payee), vrword.U64(r.Nonce)))
-}
-
 // MemberOf is the member words of a binding.
-func MemberOf(id, generation, weight, rawWeight uint64, r Registration, exposure vrword.Word) Member {
+func MemberOf(id, generation, weight, rawWeight uint64, r vrregistration.Registration, exposure vrword.Word) Member {
 	return Member{ID: id, Generation: generation, Weight: weight, RawWeight: rawWeight, RootNodeWord: keccak([]byte(r.RootNodeID)),
 		RootKeyHash: keccak(r.RootKey), EVMNodeWord: keccak([]byte(r.EVMNodeID)), EVMKeyHash: keccak(r.EVMKey), Payee: r.Payee, ExposureDigest: exposure}
 }

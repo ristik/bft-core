@@ -8,16 +8,17 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 )
 
 type popFx struct {
 	c    assignment.Candidate
 	keys []*ecdsa.PrivateKey
-	d    ElectionDeployment
+	d    assignment.ElectionDeployment
 }
 
 func newPoPFx(t *testing.T, n int) popFx {
-	f := popFx{d: ElectionDeployment{Election: [20]byte{19: 7}}}
+	f := popFx{d: assignment.ElectionDeployment{Election: [20]byte{19: 7}}}
 	f.d.NetworkWord = [32]byte{1}
 	f.d.Custody = [20]byte{19: 5}
 	f.d.ChainID = [32]byte{31: 1}
@@ -51,31 +52,31 @@ func TestSignedPoPsAssembleAndEachBreakageIsRefused(t *testing.T) {
 
 	stranger, _ := ethcrypto.GenerateKey()
 	_, err = SignEVMPoP(stranger, f.c, f.d, 9)
-	require.ErrorIs(t, err, ErrPoPSigning, "only a member's own key signs")
+	require.ErrorIs(t, err, possign.ErrPoPSigning, "only a member's own key signs")
 	rec := f.c
 	rec.Kind = assignment.KindRecovery
 	_, err = SignEVMPoP(f.keys[0], rec, f.d, 9)
-	require.ErrorIs(t, err, ErrPoPSigning, "a recovery takes no proofs")
+	require.ErrorIs(t, err, possign.ErrPoPSigning, "a recovery takes no proofs")
 
 	_, _, err = AssemblePoPs(f.c, f.d, 10, pops)
-	require.ErrorIs(t, err, ErrPoPSigning, "proofs of another attempt")
+	require.ErrorIs(t, err, possign.ErrPoPSigning, "proofs of another attempt")
 	other := f.d
 	other.Election[0] = 1
 	_, _, err = AssemblePoPs(f.c, other, 9, pops)
-	require.ErrorIs(t, err, ErrPoPSigning, "proofs of another election")
+	require.ErrorIs(t, err, possign.ErrPoPSigning, "proofs of another election")
 	_, _, err = AssemblePoPs(f.c, f.d, 9, pops[:2])
-	require.ErrorIs(t, err, ErrPoPSigning, "a member missing")
+	require.ErrorIs(t, err, possign.ErrPoPSigning, "a member missing")
 	_, _, err = AssemblePoPs(f.c, f.d, 9, append(append([]assignment.EVMPoP{}, pops...), pops[0]))
-	require.ErrorIs(t, err, ErrPoPSigning, "a duplicate")
+	require.ErrorIs(t, err, possign.ErrPoPSigning, "a duplicate")
 	extra := append(append([]assignment.EVMPoP{}, pops...), assignment.EVMPoP{ID: 99, EVMKey: pops[0].EVMKey, Signature: pops[0].Signature})
 	_, _, err = AssemblePoPs(f.c, f.d, 9, extra)
-	require.ErrorIs(t, err, ErrPoPSigning, "a non-member")
+	require.ErrorIs(t, err, possign.ErrPoPSigning, "a non-member")
 	swapped := append([]assignment.EVMPoP{}, pops...)
 	swapped[0].Signature = pops[1].Signature
 	_, _, err = AssemblePoPs(f.c, f.d, 9, swapped)
-	require.ErrorIs(t, err, ErrPoPSigning, "another member's signature")
+	require.ErrorIs(t, err, possign.ErrPoPSigning, "another member's signature")
 	high := append([]assignment.EVMPoP{}, pops...)
 	high[1].Signature = append(bytes.Clone(pops[1].Signature[:64]), 29)
 	_, _, err = AssemblePoPs(f.c, f.d, 9, high)
-	require.ErrorIs(t, err, ErrPoPSigning, "a bad recovery byte")
+	require.ErrorIs(t, err, possign.ErrPoPSigning, "a bad recovery byte")
 }

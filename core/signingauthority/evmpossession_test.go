@@ -8,6 +8,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -44,7 +45,7 @@ func TestElectionPoPIsTheDigestEvmassignVerifies(t *testing.T) {
 	pop, err := a.SignElectionPoP(req)
 	require.NoError(t, err)
 	require.Equal(t, pub, pop.EVMKey)
-	digest, id, err := evmassign.ElectionPoPDigest(req.Candidate, req.Deployment, req.Attempt, pub, testNodeID)
+	digest, id, err := possign.ElectionPoPDigest(req.Candidate, req.Deployment, req.Attempt, pub, testNodeID)
 	require.NoError(t, err)
 	require.Equal(t, id, pop.ID)
 	require.Len(t, pop.Signature, 65)
@@ -117,12 +118,12 @@ func delegationFixture(t *testing.T) (*Authority, DelegationPossessionRequest, [
 	require.NoError(t, err)
 	pub, err := a.SigningPublicKey()
 	require.NoError(t, err)
-	word, err := evmassign.NodeIDWord(testNodeID)
+	word, err := possign.NodeIDWord(testNodeID)
 	require.NoError(t, err)
-	root, err := evmassign.NodeIDWord("r-joiner")
+	root, err := possign.NodeIDWord("r-joiner")
 	require.NoError(t, err)
-	r := evmassign.DelegationRequest{Id: 5, Generation: 1, Expiry: 1_000_000_000,
-		Binding: evmassign.DelegationBinding{RootNodeID: root, RootKey: append([]byte{2}, make([]byte, 32)...), EvmNodeID: word, EvmKey: pub,
+	r := possign.DelegationRequest{Id: 5, Generation: 1, Expiry: 1_000_000_000,
+		Binding: possign.DelegationBinding{RootNodeID: root, RootKey: append([]byte{2}, make([]byte, 32)...), EvmNodeID: word, EvmKey: pub,
 			OperatorPayee: ethcommon.HexToAddress("0x3Ec29B2041")}}
 	return a, DelegationPossessionRequest{Network: [32]byte{7}, Chain: [32]byte{31: 0x7a}, Election: [20]byte{0xF6, 0x28}, Request: r}, pub
 }
@@ -131,7 +132,7 @@ func TestDelegationPossessionIsTheDigestOfTheSpec(t *testing.T) {
 	a, req, pub := delegationFixture(t)
 	sig, err := a.SignDelegationPossession(req)
 	require.NoError(t, err)
-	digest := evmassign.DelegationDigest(req.Network, req.Chain, req.Election, req.Request)
+	digest := possign.DelegationDigest(req.Network, req.Chain, req.Election, req.Request)
 	require.Len(t, sig, 65)
 	rec := append([]byte(nil), sig...)
 	rec[64] -= 27

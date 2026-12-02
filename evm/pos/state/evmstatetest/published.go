@@ -71,10 +71,10 @@ type fixture struct {
 // proofs that the real verification route accepts.
 type Published struct {
 	Pins       evmstate.Pins
-	Deployment evmassign.ElectionDeployment
+	Deployment assignment.ElectionDeployment
 	StateRoot  [32]byte
 	ResultID   [32]byte
-	Facts      evmassign.PrimaryFacts
+	Facts      assignment.PrimaryFacts
 	Candidate  assignment.Candidate
 	PoPs       []assignment.EVMPoP
 	Witness    []byte
@@ -108,7 +108,7 @@ func Load(t testing.TB, path string) *Published {
 	copy(p.Pins.Election[:], unhex(t, fx.Deployment.Election))
 	p.Pins.CustodyCode = [32]byte(ethcrypto.Keccak256Hash([]byte("custody code")))
 	p.Pins.ElectionCode = [32]byte(ethcrypto.Keccak256Hash([]byte("election code")))
-	p.Deployment = evmassign.ElectionDeployment{Deployment: evmassign.Deployment{NetworkWord: p.Pins.NetworkWord, Custody: p.Pins.Custody}, Election: p.Pins.Election}
+	p.Deployment = assignment.ElectionDeployment{Deployment: assignment.Deployment{NetworkWord: p.Pins.NetworkWord, Custody: p.Pins.Custody}, Election: p.Pins.Election}
 	new(big.Int).SetUint64(fx.Deployment.ChainID).FillBytes(p.Deployment.ChainID[:])
 	p.Deployment.Election = p.Pins.Election
 

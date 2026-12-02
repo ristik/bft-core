@@ -6,6 +6,7 @@ import (
 	gocrypto "crypto"
 	"crypto/sha256"
 	"errors"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"slices"
 	"sync"
 	"testing"
@@ -14,7 +15,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -519,8 +519,8 @@ func TestARetiredAuthorityAttestsNoPossession(t *testing.T) {
 		handoff := HandoffPoPRequest{Domain: assignment.PoPDomain, NodeID: e.NodeID, Successor: succ,
 			Context: assignment.PoPContext{Network: uint64(e.NetworkID), Attempt: 2, Predecessor: [32]byte{1}}}
 		election := ElectionPoPRequest{Attempt: 3}
-		delegation := DelegationPossessionRequest{Network: [32]byte{7}, Request: evmassign.DelegationRequest{Id: 5, Generation: 1, Expiry: 1_000_000_000,
-			Binding: evmassign.DelegationBinding{EvmKey: pub}}}
+		delegation := DelegationPossessionRequest{Network: [32]byte{7}, Request: possign.DelegationRequest{Id: 5, Generation: 1, Expiry: 1_000_000_000,
+			Binding: possign.DelegationBinding{EvmKey: pub}}}
 		return handoff, election, delegation
 	}
 	signAll := func(a *Authority) []error {

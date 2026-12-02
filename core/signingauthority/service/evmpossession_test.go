@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -43,12 +43,12 @@ func (f *fixture) delegationRequest(t *testing.T) signingauthority.DelegationPos
 	t.Helper()
 	_, key, err := f.operator.Enrollment(context.Background())
 	require.NoError(t, err)
-	node, err := evmassign.NodeIDWord("node-1")
+	node, err := possign.NodeIDWord("node-1")
 	require.NoError(t, err)
-	root, err := evmassign.NodeIDWord("r-joiner")
+	root, err := possign.NodeIDWord("r-joiner")
 	require.NoError(t, err)
 	return signingauthority.DelegationPossessionRequest{Network: [32]byte{7}, Chain: [32]byte{31: 0x7a}, Election: [20]byte{0xF6},
-		Request: evmassign.DelegationRequest{Id: 5, Generation: 1, Expiry: 99, Binding: evmassign.DelegationBinding{RootNodeID: root,
+		Request: possign.DelegationRequest{Id: 5, Generation: 1, Expiry: 99, Binding: possign.DelegationBinding{RootNodeID: root,
 			RootKey: append([]byte{2}, make([]byte, 32)...), EvmNodeID: node, EvmKey: key, OperatorPayee: ethcommon.Address{1}}}}
 }
 
@@ -71,7 +71,7 @@ func TestTheOperatorChannelSignsTheEVMPossessions(t *testing.T) {
 	er := f.electionRequest(t)
 	pop, err := f.operator.SignElectionPoP(context.Background(), er)
 	require.NoError(t, err)
-	digest, id, err := evmassign.ElectionPoPDigest(er.Candidate, er.Deployment, er.Attempt, key, "node-1")
+	digest, id, err := possign.ElectionPoPDigest(er.Candidate, er.Deployment, er.Attempt, key, "node-1")
 	require.NoError(t, err)
 	require.Equal(t, id, pop.ID)
 	require.Equal(t, key, pop.EVMKey)
@@ -80,7 +80,7 @@ func TestTheOperatorChannelSignsTheEVMPossessions(t *testing.T) {
 	dr := f.delegationRequest(t)
 	sig, err := f.operator.SignDelegationPossession(context.Background(), dr)
 	require.NoError(t, err)
-	require.Equal(t, key, recovers(t, evmassign.DelegationDigest(dr.Network, dr.Chain, dr.Election, dr.Request), sig))
+	require.Equal(t, key, recovers(t, possign.DelegationDigest(dr.Network, dr.Chain, dr.Election, dr.Request), sig))
 }
 
 // The shard node's client channel never reaches either, with its own credential or the operator's.
@@ -160,9 +160,9 @@ func TestTheOperatorChannelSignsThePinnedPosPoP(t *testing.T) {
 
 	pop, err := f.operator.SignPosPoP(ctx, req)
 	require.NoError(t, err)
-	var d evmassign.ElectionDeployment
+	var d assignment.ElectionDeployment
 	d.NetworkWord, d.ChainID, d.Election = pin.Network, pin.ChainID, pin.Election
-	require.Equal(t, key, recovers(t, evmassign.PoPDigest(d, req.ResultID, req.AssignmentID, req.Snapshot, req.Attempt, req.ID, req.Generation, key), pop.Signature))
+	require.Equal(t, key, recovers(t, possign.PoPDigest(d, req.ResultID, req.AssignmentID, req.Snapshot, req.Attempt, req.ID, req.Generation, key), pop.Signature))
 	req.ID = 4
 	_, err = f.operator.SignPosPoP(ctx, req)
 	require.ErrorIs(t, err, signingauthority.ErrPosPolicy)

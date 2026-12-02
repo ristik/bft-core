@@ -13,10 +13,10 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/retire"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
@@ -124,7 +124,7 @@ func TestVRRetirementRediscoversHistoricalRequestAndExecutesAfterClosure(t *test
 	chain := posretire.RPCChain{Client: client, Registry: f.pins.Registry}
 	cfg := posretire.Config{
 		Deployment: storage.PosDeployment{RootNetwork: f.dep.RootNetwork,
-			Deployment: evmassign.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}},
+			Deployment: assignment.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}},
 		VR:    &f.pins,
 		Chain: chain,
 		Proofs: func(blockHash [32]byte) evmstate.ProofSource {

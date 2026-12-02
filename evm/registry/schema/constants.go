@@ -7,7 +7,9 @@ import (
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 )
 
 // SchemaVersion is the version of this schema. Every vector file and the constants table carry it; any change to a frozen encoding or
@@ -37,13 +39,12 @@ const (
 
 // EVM-side domain texts; the domain word is keccak256(text).
 const (
-	RegistryNativeText  = "unicity.vr.registry-native.v1"
-	MembersDomainText   = "unicity.vr.members.v1"
-	ChangesDomainText   = "unicity.vr.changes.v1"
-	OutputDomainText    = "unicity.vr.output.v1"
-	NativeResultText    = "unicity.vr.native-result.v1"
-	RegisterDomainText  = "unicity.vr.register"
-	BindingDomainText   = "unicity.vr.binding"
+	RegistryNativeText = "unicity.vr.registry-native.v1"
+	MembersDomainText  = "unicity.vr.members.v1"
+	ChangesDomainText  = "unicity.vr.changes.v1"
+	OutputDomainText   = "unicity.vr.output.v1"
+	NativeResultText   = "unicity.vr.native-result.v1"
+
 	P85ExposureText     = "unicity.p85.exposure"
 	PoaModuleTagText    = "unicity.vr.poa.v1"
 	RulePrefix          = epochrules.RulePrefix
@@ -66,13 +67,12 @@ const (
 
 // Derived constant words.
 var (
-	RegistryNative    = DomainWord(RegistryNativeText)
-	MembersDomain     = DomainWord(MembersDomainText)
-	ChangesDomain     = DomainWord(ChangesDomainText)
-	OutputDomain      = DomainWord(OutputDomainText)
-	NativeResult      = DomainWord(NativeResultText)
-	RegisterDomain    = DomainWord(RegisterDomainText)
-	BindingDomain     = DomainWord(BindingDomainText)
+	RegistryNative = DomainWord(RegistryNativeText)
+	MembersDomain  = DomainWord(MembersDomainText)
+	ChangesDomain  = DomainWord(ChangesDomainText)
+	OutputDomain   = DomainWord(OutputDomainText)
+	NativeResult   = DomainWord(NativeResultText)
+
 	P85ExposureDomain = DomainWord(P85ExposureText)
 	PoaModuleTag      = DomainWord(PoaModuleTagText)
 	RetirementV2      = DomainWord(RetirementV2Text)
@@ -158,7 +158,6 @@ const ParkPeriod = 2 * Lifetime
 // PoPWindow is the handoff-PoP response window (#1319): a PoPRequest committed at root progress p has its cutoff at p + PoPWindow, and its
 // certified misses count only when that cutoff is at or before the result's expiresAtProgress, so the whole window lies within the
 // result's lifetime.
-const PoPWindow = Lifetime / 4
 
 // Constant is one row of the canonical constants table.
 type Constant struct {
@@ -187,8 +186,8 @@ func ConstantsTable() []Constant {
 		{"CHANGES_DOMAIN", hx(ChangesDomain), "schema", "VR, roots"},
 		{"OUTPUT_DOMAIN", hx(OutputDomain), "schema", "VR, roots"},
 		{"VR_RESULT_DOMAIN", hx(NativeResult), "schema", "VR"},
-		{"REGISTER_DOMAIN", hx(RegisterDomain), "schema", "VR, CLI"},
-		{"BINDING_DOMAIN", hx(BindingDomain), "schema", "VR, CLI"},
+		{"REGISTER_DOMAIN", hx(vrregistration.RegisterDomain), "schema", "VR, CLI"},
+		{"BINDING_DOMAIN", hx(vrregistration.BindingDomain), "schema", "VR, CLI"},
 		{"EXPOSURE_DOMAIN (custody, reused by PoA)", hx(P85ExposureDomain), "existing", "PoA, custody, roots"},
 		{"POA_MODULE_TAG", hx(PoaModuleTag), "schema", "PoA"},
 		{"RECORDS_RETIREMENT_V2", hx(RetirementV2), "schema", "SealRegistry, roots"},
@@ -207,7 +206,7 @@ func ConstantsTable() []Constant {
 		{"FORCE_DEADLINE", "maxElectionInterval + 2*LIFETIME", "rule", "VR"},
 		{"STALL_DEADLINE", "maxElectionInterval + 2*LIFETIME", "rule", "VR"},
 		{"PARK_PERIOD", d(ParkPeriod), "rule", "PoA"},
-		{"POP_WINDOW", d(PoPWindow), "rule", "roots"},
+		{"POP_WINDOW", d(possession.PoPWindow), "rule", "roots"},
 		{"COMPOSER_POOL", d(ComposerPool), "rule", "PoA"},
 		{"COMPOSER_TRIALS", d(ComposerTrials), "rule", "PoA"},
 		{"MAX_HOLDERS", d(recordcodec.MaxHolders), "rule", "VR"},

@@ -1,4 +1,4 @@
-package partitions
+package poshistory
 
 import (
 	"bytes"
@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 )
 
 // The contracts key a primary election result's assignment by PrimaryAssignmentID(result); the genesis assignment and a recovery's by the
@@ -18,11 +18,11 @@ func TestCustodyKeysAPrimaryByItsResultAndEveryOtherAssignmentByItsHash(t *testi
 	copy(resultID[:], result)
 
 	primary := assignment.Candidate{Kind: assignment.KindPrimary, Authorization: &assignment.Authorization{ResultID: result}}
-	require.Equal(t, evmassign.PrimaryAssignmentID(resultID), custodyAssignmentOf(primary, hash))
+	require.Equal(t, possign.PrimaryAssignmentID(resultID), custodyAssignmentOf(primary, hash))
 	require.NotEqual(t, hash, custodyAssignmentOf(primary, hash))
 
 	unsetKind := assignment.Candidate{Authorization: &assignment.Authorization{ResultID: result}} // the zero Kind is read as primary
-	require.Equal(t, evmassign.PrimaryAssignmentID(resultID), custodyAssignmentOf(unsetKind, hash))
+	require.Equal(t, possign.PrimaryAssignmentID(resultID), custodyAssignmentOf(unsetKind, hash))
 
 	recovery := assignment.Candidate{Kind: assignment.KindRecovery, Authorization: &assignment.Authorization{ResultID: result}}
 	require.Equal(t, hash, custodyAssignmentOf(recovery, hash), "a recovery re-installs K under its assignment hash")

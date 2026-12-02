@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
@@ -18,10 +18,10 @@ type fakePrimary struct {
 	root  [32]byte
 }
 
-func (f *fakePrimary) VerifyPrimary(_ []byte, root [32]byte, _ [32]byte) (evmassign.PrimaryFacts, error) {
+func (f *fakePrimary) VerifyPrimary(req PrimaryProofRequest) error {
 	f.asked++
-	f.root = root
-	return evmassign.PrimaryFacts{}, f.err
+	f.root = req.CertifiedRoot
+	return f.err
 }
 
 func primaryServices(a PrimaryAuthority, election byte) *PosServices {
@@ -85,8 +85,10 @@ func TestVerifyPrimaryProofGates(t *testing.T) {
 		require.Equal(t, [32]byte(bytes.Repeat([]byte{7}, 32)), a.root)
 	})
 	t.Run("facts that do not show the candidate published are refused", func(t *testing.T) {
-		err := verifyPrimaryProof(v4, primary, frozenAt(7), primaryServices(&fakePrimary{}, 1))
+		refused := errors.New("publication proof refused")
+		err := verifyPrimaryProof(v4, primary, frozenAt(7), primaryServices(&fakePrimary{err: refused}, 1))
 		require.ErrorIs(t, err, ErrPrimaryProofRefused)
+		require.ErrorIs(t, err, refused)
 	})
 }
 

@@ -95,13 +95,13 @@ func identities(t *testing.T, list []pubIdentity) []assignment.Identity {
 	return out
 }
 
-func loadPublication(t *testing.T) (publication, evmassign.Deployment) {
+func loadPublication(t *testing.T) (publication, assignment.Deployment) {
 	t.Helper()
 	raw, err := os.ReadFile(publicationPath)
 	require.NoError(t, err)
 	var p publication
 	require.NoError(t, json.Unmarshal(raw, &p))
-	d := evmassign.Deployment{NetworkWord: h32(t, p.Deployment.NetworkWord)}
+	d := assignment.Deployment{NetworkWord: h32(t, p.Deployment.NetworkWord)}
 	new(big.Int).SetUint64(p.Deployment.ChainID).FillBytes(d.ChainID[:])
 	copy(d.Custody[:], unhex(t, p.Deployment.Custody))
 	return p, d

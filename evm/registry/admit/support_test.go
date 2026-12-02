@@ -8,7 +8,8 @@ import (
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
+
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -31,7 +32,7 @@ func supportCase(t *testing.T, w *world, rule epochrules.Activation, k []assignm
 	sortRefs(refs)
 	cs := map[uint64][]rulesupport.SupportCommitment{}
 	for _, m := range w.j {
-		id, _ := evmassign.CustodyID(m.StakingID)
+		id, _ := possign.CustodyID(m.StakingID)
 		cs[id] = []rulesupport.SupportCommitment{w.commitment(m, rule.RuleID)}
 	}
 	cert := w.certificate(0, cs)
@@ -117,19 +118,19 @@ func TestRuleSupportControl(t *testing.T) {
 	rule := vrschema.RuleID("fork-a")
 	sched := []epochrules.Activation{{RuleID: rule, RootEpoch: 9, State: epochrules.ActActive, ChangeID: 1}}
 	c := w.commitment(w.k[0], rule)
-	tbl, err := ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{c}, w.k, sched)
+	tbl, err := rulesupport.ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{c}, w.k, sched)
 	require.NoError(t, err)
 	require.Len(t, tbl.Entries, 1)
 
-	_, err = ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{w.commitment(w.identity(5), rule)}, w.k, sched)
+	_, err = rulesupport.ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{w.commitment(w.identity(5), rule)}, w.k, sched)
 	require.ErrorIs(t, err, rulesupport.ErrSupport, "not a committee binding")
-	_, err = ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork+1, []rulesupport.SupportCommitment{c}, w.k, sched)
+	_, err = rulesupport.ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork+1, []rulesupport.SupportCommitment{c}, w.k, sched)
 	require.ErrorIs(t, err, rulesupport.ErrSupport, "another network")
-	_, err = ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{w.commitment(w.k[0], vrschema.RuleID("x"))}, w.k, sched)
+	_, err = rulesupport.ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{w.commitment(w.k[0], vrschema.RuleID("x"))}, w.k, sched)
 	require.ErrorIs(t, err, rulesupport.ErrSupport, "no such rule")
 	forged := c
 	forged.Sig = w.commitment(w.k[1], rule).Sig
-	_, err = ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{forged}, w.k, sched)
+	_, err = rulesupport.ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{forged}, w.k, sched)
 	require.ErrorIs(t, err, rulesupport.ErrSupport, "another key's signature")
 
 	// a newer commitment of the pair replaces the old; pruning keeps exactly the current bindings
@@ -139,8 +140,8 @@ func TestRuleSupportControl(t *testing.T) {
 	require.Len(t, tbl.Entries, 1)
 	rotated := append([]assignment.Identity(nil), w.k...)
 	rotated[0].Generation = 2
-	require.Empty(t, PruneSupport(tbl, rotated).Entries)
-	require.Len(t, PruneSupport(tbl, w.k).Entries, 1)
+	require.Empty(t, rulesupport.PruneSupport(tbl, rotated).Entries)
+	require.Len(t, rulesupport.PruneSupport(tbl, w.k).Entries, 1)
 
 	raw, err := tbl.Encode()
 	require.NoError(t, err)
@@ -159,36 +160,36 @@ func TestCommitmentDoesNotSurviveEVMOnlyRotation(t *testing.T) {
 	rotated := old
 	rotated.EVMNodeID = old.EVMNodeID + "-rotated"
 	rotated.EVMKey = w.identity(5).EVMKey
-	require.NotEqual(t, evmassign.BindingRef(old), evmassign.BindingRef(rotated))
+	require.NotEqual(t, rulesupport.BindingRef(old), rulesupport.BindingRef(rotated))
 	require.Equal(t, old.RootKey, rotated.RootKey)
 
 	c := w.commitment(old, rule)
-	require.NoError(t, VerifyCommitment(c, old))
-	require.ErrorIs(t, VerifyCommitment(c, rotated), rulesupport.ErrSupport, "old-binding commitment against the rotated binding")
+	require.NoError(t, rulesupport.VerifyCommitment(c, old))
+	require.ErrorIs(t, rulesupport.VerifyCommitment(c, rotated), rulesupport.ErrSupport, "old-binding commitment against the rotated binding")
 
 	members := append([]assignment.Identity{rotated}, w.k[1:]...)
-	_, err := ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{c}, members, sched)
+	_, err := rulesupport.ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{c}, members, sched)
 	require.ErrorIs(t, err, rulesupport.ErrSupport, "ApplyRuleSupport refuses the old-binding commitment")
 
-	tbl, err := ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{c}, w.k, sched)
+	tbl, err := rulesupport.ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{c}, w.k, sched)
 	require.NoError(t, err)
 	require.Len(t, tbl.Entries, 1)
-	require.Empty(t, PruneSupport(tbl, members).Entries, "prune drops the old-binding entry")
-	require.Len(t, PruneSupport(tbl, w.k).Entries, 1, "prune keeps it for the unchanged binding")
+	require.Empty(t, rulesupport.PruneSupport(tbl, members).Entries, "prune drops the old-binding entry")
+	require.Len(t, rulesupport.PruneSupport(tbl, w.k).Entries, 1, "prune keeps it for the unchanged binding")
 
 	fresh := w.commitment(rotated, rule)
-	require.NoError(t, VerifyCommitment(fresh, rotated))
-	tbl, err = ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{fresh}, members, sched)
+	require.NoError(t, rulesupport.VerifyCommitment(fresh, rotated))
+	tbl, err = rulesupport.ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{fresh}, members, sched)
 	require.NoError(t, err)
 	require.Len(t, tbl.Entries, 1)
 
 	// the binding ref is signed: rewriting it to the new binding invalidates the signature
 	forged := c
 	forged.BindingRef = fresh.BindingRef
-	require.ErrorIs(t, VerifyCommitment(forged, rotated), rulesupport.ErrSupport, "replayed signature under a rewritten binding ref")
+	require.ErrorIs(t, rulesupport.VerifyCommitment(forged, rotated), rulesupport.ErrSupport, "replayed signature under a rewritten binding ref")
 	short := c
 	short.BindingRef = short.BindingRef[:31]
-	require.ErrorIs(t, VerifyCommitment(short, old), rulesupport.ErrSupport, "shape")
+	require.ErrorIs(t, rulesupport.VerifyCommitment(short, old), rulesupport.ErrSupport, "shape")
 }
 
 // bft-core#1398 (astra r2): successor admission over a full root schedule with every rule due, the genesis entry included: J's readiness
@@ -228,7 +229,7 @@ func TestSupportAdmitsAFullSchedule(t *testing.T) {
 	sortRefs(refs)
 	cs := map[uint64][]rulesupport.SupportCommitment{}
 	for _, m := range w.j {
-		id, _ := evmassign.CustodyID(m.StakingID)
+		id, _ := possign.CustodyID(m.StakingID)
 		cs[id] = commitments(m, required)
 	}
 	cert := w.certificate(0, cs)

@@ -95,7 +95,7 @@ func VerifyCertificate(in CertificateInput) error {
 // verifyOwnCommitments requires every commitment of a member's readiness to be by that member's exact binding.
 func verifyOwnCommitments(cs []rulesupport.SupportCommitment, m assignment.Identity) error {
 	for _, c := range cs {
-		if err := VerifyCommitment(c, m); err != nil {
+		if err := rulesupport.VerifyCommitment(c, m); err != nil {
 			return err
 		}
 	}

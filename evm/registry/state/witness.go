@@ -304,33 +304,33 @@ func (a Authority) VerifyOutput(raw []byte, stateRoot [32]byte, resultID vrword.
 }
 
 // VerifyReject authenticates the parent witness and checks the due table for the claimed reason.
-func (a Authority) VerifyReject(raw []byte, stateRoot [32]byte, facts storage.VRRejectContext, committee func() ([]assignment.Identity, []assignment.Identity, error)) (vradmit.RejectState, error) {
+func (a Authority) VerifyReject(raw []byte, stateRoot [32]byte, facts storage.VRRejectContext, committee func() ([]assignment.Identity, []assignment.Identity, error)) (uint64, error) {
 	state, err := VerifyReject(raw, stateRoot, a.Pins, facts.Record.ResultID)
 	if err != nil {
-		return vradmit.RejectState{}, errors.Join(storage.ErrVRControlRefused, err)
+		return 0, errors.Join(storage.ErrVRControlRefused, err)
 	}
 	acked, _, err := committee()
 	if err != nil {
-		return vradmit.RejectState{}, errors.Join(storage.ErrVRUnavailable, err)
+		return 0, errors.Join(storage.ErrVRUnavailable, err)
 	}
 	kd, err := vradmit.MembersDigestOf(acked)
 	if err != nil {
-		return vradmit.RejectState{}, errors.Join(storage.ErrVRControlRefused, err)
+		return 0, errors.Join(storage.ErrVRControlRefused, err)
 	}
 	if err := vradmit.VerifyReject(state, facts.Record, facts.Deployment, facts.Acknowledged, kd); err != nil {
-		return vradmit.RejectState{}, errors.Join(storage.ErrVRControlRefused, err)
+		return 0, errors.Join(storage.ErrVRControlRefused, err)
 	}
-	return state, nil
+	return state.Output.Output.ExpiresAtProgress, nil
 }
 
 // VerifyRetirement is the three-account HolderRetirement witness.
-func (a Authority) VerifyRetirement(raw []byte, stateRoot [32]byte, h recordcodec.HolderRetirement, blockProgress uint64, inFlight bool) (vrschema.RetirementWitness, error) {
+func (a Authority) VerifyRetirement(raw []byte, stateRoot [32]byte, h recordcodec.HolderRetirement, blockProgress uint64, inFlight bool) (uint64, error) {
 	w, err := VerifyRetirement(raw, stateRoot, a.Pins, h, blockProgress, inFlight)
 	if err != nil {
-		return vrschema.RetirementWitness{}, errors.Join(storage.ErrVRControlRefused, err)
+		return 0, errors.Join(storage.ErrVRControlRefused, err)
 	}
 	if err := vradmit.VerifyRetirement(w, h); err != nil {
-		return vrschema.RetirementWitness{}, errors.Join(storage.ErrVRControlRefused, err)
+		return 0, errors.Join(storage.ErrVRControlRefused, err)
 	}
-	return w, nil
+	return w.Facts.MaxLiabilityAnchor, nil
 }

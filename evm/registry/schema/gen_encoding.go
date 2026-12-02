@@ -14,6 +14,7 @@ import (
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -230,7 +231,7 @@ func genEncoding() ([]Vector, error) {
 		if binding {
 			reg, id, op = fxRegistration(7, 2), 1, "digest.binding"
 		}
-		d := RegistrationDigest(binding, fxNetwork, fxChainID, ValidatorRegistry, fxSender, id, reg)
+		d := vrregistration.RegistrationDigest(binding, fxNetwork, fxChainID, ValidatorRegistry, fxSender, id, reg)
 		ri, ei := 2, 3
 		if binding {
 			ri, ei = 14, 15
@@ -244,10 +245,10 @@ func genEncoding() ([]Vector, error) {
 	}
 	for _, bad := range []struct {
 		name string
-		f    func(*Registration)
-	}{{"empty root node id", func(r *Registration) { r.RootNodeID = "" }}, {"129-byte evm node id", func(r *Registration) { r.EVMNodeID = string(make([]byte, 129)) }},
-		{"32-byte key", func(r *Registration) { r.RootKey = r.RootKey[:32] }}, {"equal keys", func(r *Registration) { r.EVMKey = r.RootKey }},
-		{"zero payee", func(r *Registration) { r.Payee = [20]byte{} }}} {
+		f    func(*vrregistration.Registration)
+	}{{"empty root node id", func(r *vrregistration.Registration) { r.RootNodeID = "" }}, {"129-byte evm node id", func(r *vrregistration.Registration) { r.EVMNodeID = string(make([]byte, 129)) }},
+		{"32-byte key", func(r *vrregistration.Registration) { r.RootKey = r.RootKey[:32] }}, {"equal keys", func(r *vrregistration.Registration) { r.EVMKey = r.RootKey }},
+		{"zero payee", func(r *vrregistration.Registration) { r.Payee = [20]byte{} }}} {
 		r := fxRegistration(1, 0)
 		bad.f(&r)
 		err := r.ValidShape()
@@ -258,7 +259,7 @@ func genEncoding() ([]Vector, error) {
 	}
 	b.add("PoA exposure", "digest.poaExposure", map[string]any{"network": Hexw(fxNetwork), "chainId": Hexw(fxChainID), "registry": hexa(ValidatorRegistry),
 		"resultId": Hexw(rid), "id": 3}, map[string]any{"exposureDigest": Hexw(PoaExposureDigest(fxNetwork, fxChainID, ValidatorRegistry, rid, 3))})
-	if PoaExposureDigest(fxNetwork, fxChainID, ValidatorRegistry, rid, 3) != evmassign.ExposureID(evmassign.Deployment{NetworkWord: fxNetwork, ChainID: fxChainID, Custody: ValidatorRegistry}, rid, 3) {
+	if PoaExposureDigest(fxNetwork, fxChainID, ValidatorRegistry, rid, 3) != evmassign.ExposureID(assignment.Deployment{NetworkWord: fxNetwork, ChainID: fxChainID, Custody: ValidatorRegistry}, rid, 3) {
 		b.fail("PoA exposure is not the custody ExposureID formula")
 	}
 	b.add("retirement v2 dedup key", "digest.retirementV2Key", map[string]any{"holder": 0, "id": 7, "generation": 1},
@@ -547,7 +548,7 @@ func memberJSON(m Member) map[string]any {
 		"exposureDigest": Hexw(m.ExposureDigest)}
 }
 
-func regJSON(r Registration) map[string]any {
+func regJSON(r vrregistration.Registration) map[string]any {
 	return map[string]any{"rootNodeId": r.RootNodeID, "rootKey": Hexb(r.RootKey), "evmNodeId": r.EVMNodeID, "evmKey": Hexb(r.EVMKey),
 		"payee": hexa(r.Payee), "nonce": r.Nonce}
 }

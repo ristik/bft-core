@@ -5,7 +5,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/sha256"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	"sort"
 	"testing"
 	"time"
@@ -24,7 +24,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -132,7 +132,7 @@ func (c vxCandidates) retainFrozen(t *testing.T, id []byte, fz *storage.Executed
 
 type vxNoClosures struct{}
 
-func (vxNoClosures) VerifyClosure([]byte, uint64) (storage.ClosureFacts, error) {
+func (vxNoClosures) VerifyClosure([]byte, uint64, handoffassign.Deployment) (storage.ClosureFacts, error) {
 	return storage.ClosureFacts{}, storage.ErrPosControlRefused
 }
 
@@ -491,4 +491,4 @@ func (f *vxFixture) v5Bytes() []byte {
 }
 
 // refOf is i's registry binding ref as a commitment field.
-func refOf(i handoffassign.Identity) []byte { r := evmassign.BindingRef(i); return r[:] }
+func refOf(i handoffassign.Identity) []byte { r := rulesupport.BindingRef(i); return r[:] }

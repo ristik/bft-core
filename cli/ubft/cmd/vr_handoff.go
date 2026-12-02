@@ -25,7 +25,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	"github.com/unicitynetwork/bft-core/evm/pos/reject"
 	"github.com/unicitynetwork/bft-core/evm/pos/retire"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
@@ -104,7 +104,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep vr
 	}
 	retirements, err := posretire.New(posretire.Config{
 		Deployment: storage.PosDeployment{RootNetwork: dep.RootNetwork,
-			Deployment: evmassign.Deployment{NetworkWord: dep.NetworkWord, ChainID: dep.ChainID, Custody: dep.Registry}},
+			Deployment: assignment.Deployment{NetworkWord: dep.NetworkWord, ChainID: dep.ChainID, Custody: dep.Registry}},
 		VR:        &pins,
 		Chain:     posretire.RPCChain{Client: client, Registry: dep.Registry},
 		Proofs:    posretire.RPCProofs(client),
@@ -120,7 +120,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep vr
 	// (no signed submission): a leader orders what its own builder prepared, and every voter judges it by the full rule.
 	rejections, err := posreject.New(posreject.Config{
 		Deployment: storage.PosDeployment{RootNetwork: dep.RootNetwork,
-			Deployment: evmassign.Deployment{NetworkWord: dep.NetworkWord, ChainID: dep.ChainID, Custody: dep.Registry}},
+			Deployment: assignment.Deployment{NetworkWord: dep.NetworkWord, ChainID: dep.ChainID, Custody: dep.Registry}},
 		VR:     &pins,
 		Proofs: posreject.Proofs(posretire.RPCProofs(client)),
 		Ready:  cm.VRPresence,

@@ -22,7 +22,7 @@ import (
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -84,12 +84,12 @@ var (
 // MemberOf is the VR member of one identity record: the id is the StakingID's uint64, the node words keccak256 of the node ids, the
 // key hashes keccak256 of the 33-byte keys. Every preimage the roots hold is bound to VR only through these words.
 func MemberOf(i assignment.Identity) (vrschema.Member, error) {
-	id, err := evmassign.CustodyID(i.StakingID)
+	id, err := possign.CustodyID(i.StakingID)
 	if err != nil {
 		return vrschema.Member{}, err
 	}
-	rw, err1 := evmassign.NodeIDWord(i.RootNodeID)
-	ew, err2 := evmassign.NodeIDWord(i.EVMNodeID)
+	rw, err1 := possign.NodeIDWord(i.RootNodeID)
+	ew, err2 := possign.NodeIDWord(i.EVMNodeID)
 	if err := errors.Join(err1, err2); err != nil {
 		return vrschema.Member{}, err
 	}

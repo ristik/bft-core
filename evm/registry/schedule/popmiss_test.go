@@ -9,14 +9,14 @@ import (
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
 )
 
 // #1319: the root side of the certified handoff-PoP miss (the PoP relay, the statements at the cutoff, their collection).
 
 // testDeadline is the cutoff of a request committed at root progress 10.
-const testDeadline = 10 + vrschema.PoPWindow
+const testDeadline = 10 + possession.PoPWindow
 
 func (w *world) request(deadline uint64) *possession.PoPRequest {
 	r, err := PoPRequestOf(w.in, w.d, w.RC.RootEpoch)

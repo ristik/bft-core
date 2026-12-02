@@ -20,7 +20,6 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -807,15 +806,11 @@ func verifyPrimaryProof(fc FreezeCompanion, c assignment.Candidate, frozen *Shar
 	if err != nil {
 		return errors.Join(ErrHandoffRecord, err)
 	}
-	result := c.ResultID()
 	var root [32]byte
 	copy(root[:], frozen.IR.Hash)
-	facts, err := services.Primary.VerifyPrimary(proof.Witness, root, result)
-	if err != nil {
-		return errors.Join(ErrHandoffRecord, ErrPrimaryProofRefused, err)
-	}
-	dep := evmassign.ElectionDeployment{Deployment: services.Deployment.Deployment, Election: services.Deployment.Election}
-	if err := evmassign.VerifyPrimary(c, dep, facts, proof.PoPs); err != nil {
+	if err := services.Primary.VerifyPrimary(PrimaryProofRequest{
+		Deployment: services.Deployment, Candidate: c, Proof: proof, CertifiedRoot: root,
+	}); err != nil {
 		return errors.Join(ErrHandoffRecord, ErrPrimaryProofRefused, err)
 	}
 	return nil

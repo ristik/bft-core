@@ -1,9 +1,9 @@
-package evmassign
+package possign
 
 import (
 	"errors"
 
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	"github.com/unicitynetwork/bft-core/core/encoding/word"
 )
 
 // NodeIDWordLen is the width of the custody-side NodeID.
@@ -24,6 +24,5 @@ func NodeIDWord(nodeID string) ([NodeIDWordLen]byte, error) {
 	if nodeID == "" {
 		return w, ErrNodeID
 	}
-	copy(w[:], ethcrypto.Keccak256([]byte(nodeID)))
-	return w, nil
+	return word.Keccak([]byte(nodeID)), nil
 }

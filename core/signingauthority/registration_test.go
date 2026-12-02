@@ -7,6 +7,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -26,9 +27,9 @@ func newRegFixture(t *testing.T, policy bool) *regFixture {
 	rk := ethcrypto.CompressPubkey(&rootKey.PublicKey)
 	owner, payee := [20]byte{0xaa, 1}, [20]byte{0xbb, 2}
 	depl := RegistrationDeployment{Network: vrschema.Keccak([]byte("net")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry}
-	x := RegistrationAuthorization{Domain: vrschema.RegisterDomainText, Owner: owner, RootNodeID: "root-1", RootKey: rk, Payee: payee}
+	x := RegistrationAuthorization{Domain: vrregistration.RegisterDomainText, Owner: owner, RootNodeID: "root-1", RootKey: rk, Payee: payee}
 	p := RegistrationPolicy{Deployment: depl, Authorized: []RegistrationAuthorization{x,
-		{Domain: vrschema.BindingDomainText, Owner: owner, ID: 7, RootNodeID: "root-1", RootKey: rk, Payee: payee}}}
+		{Domain: vrregistration.BindingDomainText, Owner: owner, ID: 7, RootNodeID: "root-1", RootKey: rk, Payee: payee}}}
 	var opts []Option
 	if policy {
 		opts = append(opts, WithRegistrationPolicy(p))
@@ -38,7 +39,7 @@ func newRegFixture(t *testing.T, policy bool) *regFixture {
 	t.Cleanup(a.Close)
 	pub, err := a.SigningPublicKey()
 	require.NoError(t, err)
-	req := RegistrationRequest{Domain: vrschema.RegisterDomainText, Owner: owner, Registration: vrschema.Registration{RootNodeID: "root-1", RootKey: rk,
+	req := RegistrationRequest{Domain: vrregistration.RegisterDomainText, Owner: owner, Registration: vrregistration.Registration{RootNodeID: "root-1", RootKey: rk,
 		EVMNodeID: testNodeID, EVMKey: pub, Payee: payee, Nonce: 4}}
 	return &regFixture{a: a, pub: pub, depl: depl, req: req, policy: p}
 }
@@ -49,7 +50,7 @@ func TestRegistrationSignatureIsTheDigestsLowSRSV(t *testing.T) {
 	for _, binding := range []bool{false, true} {
 		req := f.req
 		if binding {
-			req.Domain, req.ID = vrschema.BindingDomainText, 7
+			req.Domain, req.ID = vrregistration.BindingDomainText, 7
 		}
 		sig, err := f.a.SignRegistration(req)
 		require.NoError(t, err)
@@ -57,7 +58,7 @@ func TestRegistrationSignatureIsTheDigestsLowSRSV(t *testing.T) {
 		require.Contains(t, []byte{27, 28}, sig[64])
 		s := new(big.Int).SetBytes(sig[32:64])
 		require.True(t, s.Cmp(new(big.Int).Rsh(ethcrypto.S256().Params().N, 1)) <= 0, "low s")
-		d := vrschema.RegistrationDigest(binding, f.depl.Network, f.depl.ChainID, f.depl.Registry, req.Owner, req.ID, req.Registration)
+		d := vrregistration.RegistrationDigest(binding, f.depl.Network, f.depl.ChainID, f.depl.Registry, req.Owner, req.ID, req.Registration)
 		rec := append(append([]byte(nil), sig[:64]...), sig[64]-27)
 		got, err := ethcrypto.SigToPub(d[:], rec)
 		require.NoError(t, err)
@@ -65,7 +66,7 @@ func TestRegistrationSignatureIsTheDigestsLowSRSV(t *testing.T) {
 		// bound to its fields: another nonce is another digest
 		other := req.Registration
 		other.Nonce++
-		d2 := vrschema.RegistrationDigest(binding, f.depl.Network, f.depl.ChainID, f.depl.Registry, req.Owner, req.ID, other)
+		d2 := vrregistration.RegistrationDigest(binding, f.depl.Network, f.depl.ChainID, f.depl.Registry, req.Owner, req.ID, other)
 		g2, err := ethcrypto.SigToPub(d2[:], rec)
 		if err == nil {
 			require.NotEqual(t, f.pub, ethcrypto.CompressPubkey(g2))
@@ -86,7 +87,7 @@ func TestRegistrationRefusals(t *testing.T) {
 		"the PoP domain":              {func(r *RegistrationRequest) { r.Domain = "UNICITY_H3_EVM_ASSIGNMENT_POP" }, ErrRegistrationDomain},
 		"an unknown domain":           {func(r *RegistrationRequest) { r.Domain = "unicity.vr.exit" }, ErrRegistrationDomain},
 		"register with an id":         {func(r *RegistrationRequest) { r.ID = 7 }, ErrRegistrationDomain},
-		"binding without an id":       {func(r *RegistrationRequest) { r.Domain = vrschema.BindingDomainText }, ErrRegistrationDomain},
+		"binding without an id":       {func(r *RegistrationRequest) { r.Domain = vrregistration.BindingDomainText }, ErrRegistrationDomain},
 		"another EVM key":             {func(r *RegistrationRequest) { r.Registration.EVMKey = otherPub }, ErrContextMismatch},
 		"an unenrolled EVM node":      {func(r *RegistrationRequest) { r.Registration.EVMNodeID = "node-2" }, ErrContextMismatch},
 		"a short key":                 {func(r *RegistrationRequest) { r.Registration.RootKey = r.Registration.RootKey[:20] }, ErrContextMismatch},
@@ -98,7 +99,7 @@ func TestRegistrationRefusals(t *testing.T) {
 		"another payee":               {func(r *RegistrationRequest) { r.Registration.Payee[0] ^= 1 }, ErrRegistrationUnauthorized},
 		"another root node":           {func(r *RegistrationRequest) { r.Registration.RootNodeID = "root-2" }, ErrRegistrationUnauthorized},
 		"another root key":            {func(r *RegistrationRequest) { r.Registration.RootKey = otherPub }, ErrRegistrationUnauthorized},
-		"another identity":            {func(r *RegistrationRequest) { r.Domain, r.ID = vrschema.BindingDomainText, 8 }, ErrRegistrationUnauthorized},
+		"another identity":            {func(r *RegistrationRequest) { r.Domain, r.ID = vrregistration.BindingDomainText, 8 }, ErrRegistrationUnauthorized},
 	} {
 		req := f.req
 		req.Registration.RootKey = append([]byte(nil), req.Registration.RootKey...)
@@ -136,14 +137,14 @@ func TestRegistrationPolicyReloadKeepsKeyPinAndRecord(t *testing.T) {
 	_, err = f.a.SignRegistration(f.req)
 	require.NoError(t, err)
 	rot := f.req
-	rot.Domain, rot.ID = vrschema.BindingDomainText, 7
+	rot.Domain, rot.ID = vrregistration.BindingDomainText, 7
 	_, err = f.a.SignRegistration(rot)
 	require.ErrorIs(t, err, ErrRegistrationUnauthorized, "no rotation is authorized yet")
 
 	require.NoError(t, f.a.ReloadRegistrationAuthorizations(f.depl, []RegistrationAuthorization{reg, bind}))
 	sig, err := f.a.SignRegistration(rot)
 	require.NoError(t, err)
-	d := vrschema.RegistrationDigest(true, f.depl.Network, f.depl.ChainID, f.depl.Registry, rot.Owner, 7, rot.Registration)
+	d := vrregistration.RegistrationDigest(true, f.depl.Network, f.depl.ChainID, f.depl.Registry, rot.Owner, 7, rot.Registration)
 	got, err := ethcrypto.SigToPub(d[:], append(append([]byte(nil), sig[:64]...), sig[64]-27))
 	require.NoError(t, err)
 	require.Equal(t, f.pub, ethcrypto.CompressPubkey(got), "the same key, under the pin from startup")
@@ -172,7 +173,7 @@ func TestRegistrationPolicyRefusesEntriesThatCanNeverMatch(t *testing.T) {
 	require.NoError(t, err)
 	for name, mutate := range map[string]func(*RegistrationAuthorization){
 		"register with an id":   func(x *RegistrationAuthorization) { x.ID = 7 },
-		"binding without an id": func(x *RegistrationAuthorization) { x.Domain = vrschema.BindingDomainText },
+		"binding without an id": func(x *RegistrationAuthorization) { x.Domain = vrregistration.BindingDomainText },
 		"a short root key":      func(x *RegistrationAuthorization) { x.RootKey = []byte{1} },
 		"an off-curve root key": func(x *RegistrationAuthorization) { x.RootKey = append([]byte{2}, make([]byte, 32)...) },
 		"no root node id":       func(x *RegistrationAuthorization) { x.RootNodeID = "" },
@@ -209,12 +210,12 @@ func TestAPendingAuthoritySignsARegistration(t *testing.T) {
 	owner, payee := [20]byte{1}, [20]byte{2}
 	depl := RegistrationDeployment{Network: vrschema.Keccak([]byte("n")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry}
 	a, err := New(enroll, trustStub{tb: f.tb}, WithRegistrationPolicy(RegistrationPolicy{Deployment: depl, Authorized: []RegistrationAuthorization{
-		{Domain: vrschema.RegisterDomainText, Owner: owner, RootNodeID: "r", RootKey: rkb, Payee: payee}}}))
+		{Domain: vrregistration.RegisterDomainText, Owner: owner, RootNodeID: "r", RootKey: rkb, Payee: payee}}}))
 	require.NoError(t, err)
 	t.Cleanup(a.Close)
 	pub, err := a.SigningPublicKey()
 	require.NoError(t, err)
-	_, err = a.SignRegistration(RegistrationRequest{Domain: vrschema.RegisterDomainText, Owner: owner,
-		Registration: vrschema.Registration{RootNodeID: "r", RootKey: rkb, EVMNodeID: testNodeID, EVMKey: pub, Payee: payee}})
+	_, err = a.SignRegistration(RegistrationRequest{Domain: vrregistration.RegisterDomainText, Owner: owner,
+		Registration: vrregistration.Registration{RootNodeID: "r", RootKey: rkb, EVMNodeID: testNodeID, EVMKey: pub, Payee: payee}})
 	require.NoError(t, err)
 }

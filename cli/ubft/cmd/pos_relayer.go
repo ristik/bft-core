@@ -18,6 +18,7 @@ import (
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -63,15 +64,15 @@ func readCandidateFile(path string) (assignment.Candidate, error) {
 	return c, nil
 }
 
-func electionDeployment(path string) (evmassign.ElectionDeployment, error) {
+func electionDeployment(path string) (assignment.ElectionDeployment, error) {
 	dep, _, err := loadPosDeployment(path, 0)
 	if err != nil {
-		return evmassign.ElectionDeployment{}, err
+		return assignment.ElectionDeployment{}, err
 	}
 	if dep.Election == ([20]byte{}) {
-		return evmassign.ElectionDeployment{}, fmt.Errorf("%w: the deployment file pins no election", ErrPosRelayer)
+		return assignment.ElectionDeployment{}, fmt.Errorf("%w: the deployment file pins no election", ErrPosRelayer)
 	}
-	return evmassign.ElectionDeployment{Deployment: dep.Deployment, Election: dep.Election}, nil
+	return assignment.ElectionDeployment{Deployment: dep.Deployment, Election: dep.Election}, nil
 }
 
 func newPosRelayerCmd() *cobra.Command {
@@ -284,8 +285,8 @@ func buildPosGenesis(plan posGenesisPlan, tb *types.RootTrustBaseV1, conf *types
 		lots := evmassign.LotsDigest(p.LotIDs)
 		ids = append(ids, assignment.Identity{StakingID: staking, Generation: 1, RootNodeID: p.RootNodeID, RootKey: rootKey, EVMNodeID: p.EVMNodeID,
 			EVMKey: evmKey, Weight: p.BondUnits, RawWeight: p.BondUnits, OperatorPayee: payee, ExposureDigest: lots[:]})
-		rw, err1 := evmassign.NodeIDWord(p.RootNodeID)
-		ew, err2 := evmassign.NodeIDWord(p.EVMNodeID)
+		rw, err1 := possign.NodeIDWord(p.RootNodeID)
+		ew, err2 := possign.NodeIDWord(p.EVMNodeID)
 		if err := errors.Join(err1, err2); err != nil {
 			return nil, zero, out, errors.Join(ErrPosRelayer, err)
 		}

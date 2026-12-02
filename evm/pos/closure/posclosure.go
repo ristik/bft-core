@@ -88,13 +88,18 @@ func New(history History) Authority {
 	return Authority{Verifier: ClosureVerifier{Partition: history.Partition, Shard: history.Shard, History: history}}
 }
 
-func (a Authority) VerifyClosure(witness []byte, closedEpoch uint64) (storage.ClosureFacts, error) {
+func (a Authority) VerifyClosure(witness []byte, closedEpoch uint64, domain assignment.Deployment) (storage.ClosureFacts, error) {
 	ev, err := a.Verifier.Verify(witness, closedEpoch)
 	if err != nil {
 		return storage.ClosureFacts{}, err
 	}
-	return storage.ClosureFacts{ClosedEpoch: ev.ClosedEpoch, BundleID: ev.BundleID, HRecordID: ev.HRecordID, HRound: ev.HRound,
-		TerminalRoot: ev.TerminalRoot, AssignmentID: ev.AssignmentID, Closed: ev.Closed}, nil
+	facts := storage.ClosureFacts{ClosedEpoch: ev.ClosedEpoch, BundleID: ev.BundleID, HRecordID: ev.HRecordID, HRound: ev.HRound,
+		TerminalRoot: ev.TerminalRoot, AssignmentID: ev.AssignmentID, Closed: ev.Closed}
+	facts.ExposureDigest, facts.DigestError = evmassign.AssignmentExposureDigest(domain, facts.AssignmentID, facts.Closed)
+	if facts.DigestError == nil {
+		facts.KeyHistoryDigest, facts.DigestError = evmassign.KeyHistoryDigest(facts.Closed)
+	}
+	return facts, nil
 }
 
 var _ storage.ClosureAuthority = Authority{}

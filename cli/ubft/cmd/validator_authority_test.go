@@ -10,7 +10,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -34,8 +34,8 @@ func TestRegistrationPolicyFile(t *testing.T) {
 	got, err := readRegistrationPolicy(p)
 	require.NoError(t, err)
 	require.Len(t, got.Authorized, 2)
-	require.Equal(t, vrschema.RegisterDomainText, got.Authorized[0].Domain)
-	require.Equal(t, vrschema.BindingDomainText, got.Authorized[1].Domain)
+	require.Equal(t, vrregistration.RegisterDomainText, got.Authorized[0].Domain)
+	require.Equal(t, vrregistration.BindingDomainText, got.Authorized[1].Domain)
 	require.Equal(t, uint64(5), got.Authorized[1].ID)
 	require.Equal(t, vrword.U64(3), got.Deployment.ChainID)
 

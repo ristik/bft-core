@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/evm/pos/history"
 	"math"
 	"math/big"
 	"os"
@@ -29,7 +30,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/weightcap"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
 	"github.com/unicitynetwork/bft-core/evm/pos/closure"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
@@ -1510,9 +1511,9 @@ func enableVRServices(cm *consensus.ConsensusManager, orchestration *partitions.
 	if err != nil {
 		return errors.Join(ErrVRGenesis, err)
 	}
-	authority := posclosure.New(posclosure.History{Partition: conf.PartitionID, Shard: conf.ShardID, TrustBases: trustBases, Orchestration: orchestration})
+	authority := posclosure.New(posclosure.History{Partition: conf.PartitionID, Shard: conf.ShardID, TrustBases: trustBases, Orchestration: poshistory.OrchestrationHistory{Orchestration: orchestration}})
 	domain := storage.PosDeployment{RootNetwork: dep.RootNetwork,
-		Deployment: evmassign.Deployment{NetworkWord: dep.NetworkWord, ChainID: dep.ChainID, Custody: dep.Registry}}
+		Deployment: assignment.Deployment{NetworkWord: dep.NetworkWord, ChainID: dep.ChainID, Custody: dep.Registry}}
 	cm.SetPosServices(&storage.PosServices{
 		Deployment: domain,
 		Authority:  authority,

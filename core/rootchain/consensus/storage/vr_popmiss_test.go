@@ -65,7 +65,7 @@ func missWorld(t *testing.T) (*vxFixture, *storage.ExecutedBlock, possession.PoP
 	req := f.must(g, f.block(g, 11, 1_005, nil, f.popRequest(11)))
 	stored := rootState(t, req).Request
 	require.NotNil(t, stored, "the request is committed")
-	require.EqualValues(t, 10+vrschema.PoPWindow, stored.Deadline, "the cutoff is POP_WINDOW past the block's root progress")
+	require.EqualValues(t, 10+possession.PoPWindow, stored.Deadline, "the cutoff is POP_WINDOW past the block's root progress")
 	require.EqualValues(t, 1, stored.Epoch)
 	c, ok := f.built(t, f.rejectBuilder(t, 0b0111), f.rejectionContext(0), missRejectRound)
 	require.True(t, ok)
@@ -183,7 +183,7 @@ func TestABadMissCertificateIsRefused(t *testing.T) {
 	late.build()
 	late.withRequest()
 	lg := late.genesis()
-	lateRound := uint64(100 + vrschema.Lifetime - vrschema.PoPWindow + 10)
+	lateRound := uint64(100 + vrschema.Lifetime - possession.PoPWindow + 10)
 	lreq := late.must(lg, late.block(lg, lateRound, 1_005, nil, late.popRequest(lateRound)))
 	lstored := *rootState(t, lreq).Request
 	require.Greater(t, lstored.Deadline, uint64(100+vrschema.Lifetime))
