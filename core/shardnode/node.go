@@ -362,6 +362,10 @@ func (n *Node) EnableRecovery(opts RecoveryOptions) error {
 // Run leaves no fetch running against a peer that is no longer being listened to.
 func (n *Node) Run(ctx context.Context) error {
 	defer n.recovery.Close()
+	opts := n.client.opts
+	if err := CheckCertifiedBlockInterval(opts.MinCertifiedBlockInterval, n.round.pacer.interval, opts.T2Timeout, opts.RootBlockRate); err != nil {
+		return err
+	}
 	g, gctx := errgroup.WithContext(ctx)
 	if n.journalRecovery != nil {
 		// The client must remain available to receive a missing root certificate

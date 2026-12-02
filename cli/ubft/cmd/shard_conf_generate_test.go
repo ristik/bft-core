@@ -54,21 +54,23 @@ func TestShardConf_Generate(t *testing.T) {
 
 	for _, tc := range []struct {
 		flag string
+		t2   string
 		want time.Duration
 		bad  bool
 	}{
-		{flag: "1s", want: time.Second},
-		{flag: "0"},
-		{flag: "-1s", bad: true},
-		{flag: "2500ms", bad: true},
+		{flag: "1s", t2: "5000", want: time.Second},
+		{flag: "1s", t2: "1100", bad: true},
+		{flag: "0", t2: "2500"},
+		{flag: "-1s", t2: "5000", bad: true},
+		{flag: "2500ms", t2: "2500", bad: true},
 	} {
-		t.Run(tc.flag, func(t *testing.T) {
+		t.Run(tc.flag+"_"+tc.t2, func(t *testing.T) {
 			home := t.TempDir()
 			cmd := New(logF)
 			cmd.baseCmd.SetArgs([]string{
 				"shard-conf", "generate", "--home", home, "--network-id", "5",
 				"--partition-id", "8", "--partition-type-id", "8", "--epoch", "1",
-				"--epoch-start", "100", "--min-certified-block-interval", tc.flag,
+				"--epoch-start", "100", "--t2-timeout", tc.t2, "--min-certified-block-interval", tc.flag,
 			})
 			err := cmd.Execute(t.Context())
 			if tc.bad {

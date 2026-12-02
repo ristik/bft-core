@@ -11,6 +11,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
@@ -103,7 +104,11 @@ func shardConfGenerate(flags *ShardConfGenerateFlags) error {
 		}
 		shardConf.PartitionParams[shardnode.MinCertifiedBlockIntervalParam] = flags.MinCertifiedBlockInterval.String()
 	}
-	if _, err := shardnode.MinCertifiedBlockInterval(shardConf); err != nil {
+	interval, err := shardnode.MinCertifiedBlockInterval(shardConf)
+	if err != nil {
+		return fmt.Errorf("invalid shard configuration: %w", err)
+	}
+	if err := shardnode.CheckCertifiedBlockInterval(interval, 0, shardConf.T2Timeout, consensus.BlockRate*time.Millisecond); err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
 	if err = shardConf.IsValid(); err != nil {

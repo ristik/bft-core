@@ -591,16 +591,15 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		return fmt.Errorf("shardnode: HandleCertificate re-entered while a recovery attempt is running off the round lock — certificates must be driven sequentially")
 	}
 
-	var authorization [32]byte
+	var certificationParent certifiedExecutionParent
 	if r.certificationInterval != nil {
-		var err error
-		authorization, err = configuredPairIdentity(uc, tr)
-		if err != nil {
-			return fmt.Errorf("identifying certification authorization for the signing wait: %w", err)
+		if uc.InputRecord == nil {
+			return errors.New("certificate has no input record for the signing wait")
 		}
+		certificationParent = executionParentOf(uc.InputRecord)
 		// Also covers verified deliveries that bypass the receive queue and certificates
 		// re-learned by a newly started process.
-		r.observeCertification(authorization)
+		r.observeCertification(certificationParent)
 	}
 
 	// OBSERVATION COMES FIRST, BEFORE ANY FALLIBLE APPLICATION. uc is authenticated evidence
@@ -713,7 +712,7 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	}
 	var certificationDeadline time.Time
 	if r.certificationInterval != nil {
-		certificationDeadline = r.certificationInterval.deadline(authorization, r.leaseToken, time.Now())
+		certificationDeadline = r.certificationInterval.deadline(certificationParent, r.leaseToken, time.Now())
 	}
 	if r.activation != nil {
 		var end func()

@@ -343,9 +343,11 @@ class ValidatorContainer(unittest.TestCase):
                                   validator.active_file().name), (2, 'authority-2', 'evm-2', 'ureth-2', 'shard-active-2.json'))
                 (home/'release/fee-collector.txt').write_text('0x' + '33'*20)
                 (home/'bootstrap.json').write_text('{"body":"0x01"}')
+                (home/'release/full-shard-conf.json').write_text('{"partitionParams":{"min_certified_block_interval":"1s"}}')
                 with patch.object(validator, 'peers', return_value=['/ip4/1/tcp/1/p2p/a', '/ip4/1/tcp/2/p2p/b']):
                     shard = [str(x) for x in validator.shard_command({'ports':[1, 2, 3], 'announce':None}, {'utb_genesis_id':'0x01'}, 2)]
                 self.assertEqual(shard[1:3], ['shard-node', 'restore'])   # the fresh node joins from the seed, staging-only
+                self.assertIn('--require-certified-block-interval-v1', shard)
                 self.assertEqual(shard[shard.index('--home') + 1], str(home/'evm-2'))
                 self.assertEqual(shard[shard.index('--signing-authority-socket') + 1], str(home/'authority-2/client.sock'))
                 self.assertEqual(shard[shard.index('--archive-store') + 1], str(home/'evm-2/archive'))

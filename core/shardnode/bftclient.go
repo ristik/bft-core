@@ -59,6 +59,8 @@ type BFTClientOptions struct {
 	T2Timeout time.Duration
 	// MinCertifiedBlockInterval is the shard configuration's minimum interval, enforced by Node's signing round.
 	MinCertifiedBlockInterval time.Duration
+	// RootBlockRate is the root cadence used to size T2 when the signing interval is enabled.
+	RootBlockRate time.Duration
 	// ResubmitMinInterval is the least time between two sends of the same pending certification request (zero: DefaultResubmitMinInterval).
 	ResubmitMinInterval time.Duration
 	// MaxResubmits bounds the re-sends of one pending request (zero: DefaultMaxResubmits; negative disables re-sending).
@@ -167,7 +169,7 @@ type BFTClient struct {
 	metrics        *Metrics // optional; nil-safe, see metrics.go
 	health         *Health  // optional; nil-safe, see health.go
 
-	observeCertification func([32]byte) // set by Node when the signing interval is enabled
+	observeCertification func(certifiedExecutionParent) // set by Node when the signing interval is enabled
 
 	admissionFactory     CertificateAdmissionFactory
 	admissionGate        FinalityBoundary

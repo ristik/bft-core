@@ -711,10 +711,17 @@ function start_one_evm_validator() {
     layoutArgs=(--registry-layout "$(registry_layout)")
   fi
 
+  local certifiedIntervalArgs=()
+  local certifiedInterval
+  certifiedInterval=$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("partitionParams") or {}).get("min_certified_block_interval", ""))' "${shardConfArgs[1]}") || return 1
+  if [ -n "$certifiedInterval" ] && [ "$certifiedInterval" != 0 ] && [ "$certifiedInterval" != 0s ]; then
+    certifiedIntervalArgs=(--require-certified-block-interval-v1)
+  fi
   build/ubft shard-node run --home "test-nodes/evm$i" --executor "$executor" \
     --address "/ip4/127.0.0.1/tcp/$port" --bootnodes "$bootnodes" \
     --trust-base test-nodes/trust-base.json \
     ${shardConfArgs[@]+"${shardConfArgs[@]}"} \
+    ${certifiedIntervalArgs[@]+"${certifiedIntervalArgs[@]}"} \
     --log-format text --log-level "${EVM_VALIDATOR_LOG_LEVEL:-info}" \
     ${executorArgs[@]+"${executorArgs[@]}"} ${rpcArgs[@]+"${rpcArgs[@]}"} \
     ${signingArgs[@]+"${signingArgs[@]}"} \

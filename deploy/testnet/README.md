@@ -351,10 +351,36 @@ networks default to a 10-second EVM block interval with a 20-second shard T2.
 `--block-interval-ms` overrides it. The fast rehearsal jobs explicitly use
 `--block-interval-ms 0`. With a supporting pinned `ubft`, new EVM configurations
 also record `min_certified_block_interval=1s`. Shard signers wait from their
-first local verification of the parent certificate, with a 100 ppm fast-clock
-margin. Use `--min-certified-block-interval-ms 0` to disable the signing wait.
-An older pinned binary generates without the parameter, and a configuration
-without the parameter has the signing wait off.
+first local verification of the execution parent, with a 100 ppm fast-clock
+margin. A T2 repeat keeps the prior observation while the signing role is
+the same. Shard T2 must cover the longer of the signing wait and the remaining
+build pacing, plus two nominal root block intervals and one second for UC
+delivery, execution and request collection. This is a healthy-path budget.
+Late delivery or slow execution can still cause a repeat.
+
+An enabled generation records policy `v1`, the exact supporting `ubft`
+revision, and the immutable shard image in `manifest.json` under
+`evm_block.certification`. The generated validator launch commands require
+`--require-certified-block-interval-v1` on both `shard-node run` and
+`shard-node restore`. A pre-v1 binary exits on that flag before opening the
+shard. A v1 binary exits if the configured interval is missing or zero.
+Keep the flag and use the generation's pinned image or its digest-verified
+release binary through joins, rotations, restores and rollbacks.
+For standalone `vr_genesis.py` output, use the executable SHA-256 and startup
+flag recorded in `vr-genesis-summary.json`.
+
+Root certification accepts shard signatures even if an operator bypasses
+the launch check. The spacing bound therefore requires operators to restrict
+each honest validator's signing key or authority credential to enforcing
+binaries, including after a takeover or a restore. In weighted terms, the
+combined weight of Byzantine and non-enforcing validators must stay below
+the shard's certification quorum threshold in every active assignment. Each
+certification quorum then contains an honest enforcing signer whose monotonic
+clock meets the 100 ppm premise. A deployment that cannot establish this
+condition cannot use the one-second bound. Use
+`--min-certified-block-interval-ms 0` to disable the wait. The generator also
+keeps it off by default with an older pin and rejects an explicit positive
+interval with that pin.
 
 Set `--pos-cadence-rounds 400 --pos-cadence-seconds 300`
 for the public stage and its private rehearsal. For a public generation pass

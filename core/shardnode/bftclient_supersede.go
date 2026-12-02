@@ -175,7 +175,7 @@ func (c *BFTClient) receiveDuring(ctx context.Context, q *receiveQueue) (stop fu
 // delivery log lines (written when a delivery ends) do not give (bft-core#728 trace).
 func (c *BFTClient) noteAuthenticated(ctx context.Context, cr *certification.CertificationResponse, a *certificationAuthorization, source string) {
 	if c.observeCertification != nil {
-		c.observeCertification(a.pairIdentity)
+		c.observeCertification(executionParentOf(cr.UC.InputRecord))
 	}
 	c.superseded.observe(a)
 	if c.log == nil {

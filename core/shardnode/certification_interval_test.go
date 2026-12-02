@@ -6,14 +6,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-func TestCertificationIntervalLearnsEachAuthorizationUnderItsRole(t *testing.T) {
+func TestCertificationIntervalLearnsEachParentUnderItsRole(t *testing.T) {
 	const wait = time.Second + 100*time.Microsecond
 	start := time.Now()
-	parent, next := [32]byte{1}, [32]byte{2}
+	parent := executionParentOf(&types.InputRecord{BlockHash: []byte{1}, Hash: []byte{3}})
+	next := executionParentOf(&types.InputRecord{BlockHash: []byte{2}, Hash: []byte{3}})
 	tracker := &certificationInterval{wait: wait}
 	require.Equal(t, start.Add(wait), tracker.deadline(parent, 1, start))
 
@@ -24,6 +24,28 @@ func TestCertificationIntervalLearnsEachAuthorizationUnderItsRole(t *testing.T) 
 
 	restarted := &certificationInterval{wait: wait}
 	require.Equal(t, later.Add(wait), restarted.deadline(parent, 1, later), "the restarted process has no earlier observation")
+}
+
+func TestCertificationIntervalRetainsDeadlineAcrossRepeats(t *testing.T) {
+	start := time.Now()
+	tracker := &certificationInterval{wait: time.Second}
+	for _, blockHash := range [][]byte{nil, {1}} {
+		ir := &types.InputRecord{RoundNumber: 8, BlockHash: blockHash, Hash: []byte{5}}
+		first := &types.UnicityCertificate{InputRecord: ir, UnicitySeal: &types.UnicitySeal{RootChainRoundNumber: 20}}
+		repeat := &types.UnicityCertificate{InputRecord: ir, UnicitySeal: &types.UnicitySeal{RootChainRoundNumber: 32}}
+		deadline := tracker.deadline(executionParentOf(first.InputRecord), 1, start)
+		require.Equal(t, deadline, tracker.deadline(executionParentOf(repeat.InputRecord), 1, start.Add(3*time.Second)))
+	}
+}
+
+func TestCertificationIntervalReservesT2Headroom(t *testing.T) {
+	const rootRate = 900 * time.Millisecond
+	require.ErrorContains(t, CheckCertifiedBlockInterval(time.Second, 0, 1100*time.Millisecond, rootRate), "delivery and request collection")
+	const build = 750 * time.Millisecond
+	require.NoError(t, CheckBlockInterval(build, 3400*time.Millisecond, rootRate))
+	require.ErrorContains(t, CheckCertifiedBlockInterval(500*time.Millisecond, build, 3400*time.Millisecond, rootRate), "delivery and request collection")
+	require.NoError(t, CheckCertifiedBlockInterval(500*time.Millisecond, build, 3550*time.Millisecond, rootRate))
+	require.NoError(t, CheckCertifiedBlockInterval(0, 0, time.Second, rootRate))
 }
 
 func TestCertificationIntervalIgnoresCertificateWallTime(t *testing.T) {
@@ -38,9 +60,7 @@ func TestCertificationIntervalIgnoresCertificateWallTime(t *testing.T) {
 			InputRecord: &types.InputRecord{Version: 1},
 			UnicitySeal: &types.UnicitySeal{Version: 1, Timestamp: stamp},
 		}
-		id, err := configuredPairIdentity(uc, &certification.TechnicalRecord{Round: 1})
-		require.NoError(t, err)
-		deadline := tracker.deadline(id, 1, now)
+		deadline := tracker.deadline(executionParentOf(uc.InputRecord), 1, now)
 		require.NotEqual(t, deadline.Round(0), deadline, "the deadline retains Go's monotonic clock reading")
 		require.Equal(t, 100*time.Microsecond, deadline.Sub(now.Add(time.Second)))
 		require.Equal(t, time.Duration(0), deadline.Sub(now.Add(wait)))

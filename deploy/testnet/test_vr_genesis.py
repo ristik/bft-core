@@ -23,13 +23,14 @@ import vr_genesis  # noqa: E402
 class CertifiedBlockInterval(unittest.TestCase):
     def test_new_binary_defaults_to_one_second_and_accepts_explicit_values(self):
         flag = '--min-certified-block-interval'
-        with patch.object(vr_genesis, 'run', return_value=flag):
+        with patch.object(vr_genesis, 'run', return_value=flag + ' ' + vr_genesis.REQUIRE_CERTIFIED_BLOCK_INTERVAL):
             self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', None), [flag, '1000ms'])
             self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', 1500), [flag, '1500ms'])
             self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', 0), [])
 
     def test_older_pin_keeps_the_interval_off_and_refuses_an_explicit_minimum(self):
-        with patch.object(vr_genesis, 'run', return_value=''), redirect_stderr(io.StringIO()) as stderr:
+        # The previous generator flag alone does not establish support on run and restore.
+        with patch.object(vr_genesis, 'run', return_value='--min-certified-block-interval'), redirect_stderr(io.StringIO()) as stderr:
             self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', None), [])
             self.assertIn('signing interval off', stderr.getvalue())
             with self.assertRaisesRegex(vr_genesis.VRGenesisError, 'cannot enforce'):

@@ -345,6 +345,8 @@ type shardNodeRunFlags struct {
 	RestoreTipTR         string
 	RestoreTrustBodyID   string
 
+	RequireCertifiedBlockIntervalV1 bool
+
 	// CertifiedRecordStore enables the certified-block record store (#14) at this path. Empty, the default,
 	// constructs nothing, and the node runs exactly as before. See startCertifiedRecord.
 	CertifiedRecordStore  string
@@ -463,6 +465,8 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 	cmd.Flags().DurationVar(&flags.BlockInterval, "target-block-interval", 0,
 		"best-effort minimum interval between this validator's blocks: the leader delays building until it has passed since its previous block, and a follower waits that much longer for it. "+
 			"Not part of block validity; peers and replay never check it. 0 (the default) builds one block per certification round trip. The shard conf's T2 must cover it (see 'shard-node doctor')")
+	cmd.Flags().BoolVar(&flags.RequireCertifiedBlockIntervalV1, "require-certified-block-interval-v1", false,
+		"require a positive certified block interval and support for its v1 signing policy")
 	cmd.Flags().BoolVar(&flags.ArchivePublicReads, "archive-public-reads", false,
 		"serve archive reads (never writes) to peers that are not validators, such as root-free followers, under a separate bounded budget")
 	cmd.Flags().StringSliceVar(&flags.FollowSources, "follow-source", nil,
@@ -714,11 +718,18 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
+	if flags.RequireCertifiedBlockIntervalV1 && minCertifiedBlockInterval == 0 {
+		return fmt.Errorf("--require-certified-block-interval-v1 needs a positive %s in the shard configuration", shardnode.MinCertifiedBlockIntervalParam)
+	}
+	const rootBlockRate = consensus.BlockRate * time.Millisecond
+	if err := shardnode.CheckCertifiedBlockInterval(minCertifiedBlockInterval, flags.BlockInterval, shardConf.T2Timeout, rootBlockRate); err != nil {
+		return fmt.Errorf("invalid shard configuration: %w", err)
+	}
 	// A block interval the shard's T2 cannot cover turns every paced round into a root-chain timeout: refuse it before anything starts.
-	if err := shardnode.CheckBlockInterval(flags.BlockInterval, shardConf.T2Timeout, consensus.BlockRate*time.Millisecond); err != nil {
+	if err := shardnode.CheckBlockInterval(flags.BlockInterval, shardConf.T2Timeout, rootBlockRate); err != nil {
 		return fmt.Errorf("--target-block-interval: %w (regenerate the shard conf with a larger --t2-timeout, or lower the interval)", err)
 	}
-	if err := shardnode.CheckInactivityMargin(flags.BlockInterval, shardConf.T2Timeout, consensus.BlockRate*time.Millisecond, flags.InactivityTimeout); err != nil {
+	if err := shardnode.CheckInactivityMargin(flags.BlockInterval, shardConf.T2Timeout, rootBlockRate, flags.InactivityTimeout); err != nil {
 		flags.observe.Logger().Warn("--target-block-interval is close to --inactivity-timeout", "reason", err.Error())
 	}
 
@@ -1157,6 +1168,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			InactivityTimeout:         flags.InactivityTimeout,
 			T2Timeout:                 shardConf.T2Timeout,
 			MinCertifiedBlockInterval: minCertifiedBlockInterval,
+			RootBlockRate:             rootBlockRate,
 			StartupHandshakeInterval:  flags.StartupHandshakeInterval,
 			UTBStore:                  utbEntries,
 		},

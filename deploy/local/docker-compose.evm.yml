@@ -133,7 +133,7 @@ services:
       - |
         ubft shard-conf generate --home /genesis \
           --network-id 3 --partition-id 8 --partition-type-id 8 --shard-id 0x80 \
-          --epoch-start 1 --t2-timeout 3000 \
+          --epoch-start 1 --t2-timeout 5000 \
           --min-certified-block-interval 1s \
           --partition-params proof_type=exec,chain_id=31337 \
           --node-info /genesis/evm1/node-info.json --node-info /genesis/evm2/node-info.json \
@@ -209,6 +209,7 @@ services:
     command:
       - |
         ubft shard-node run --home /genesis/evm1 --executor fake \
+          --require-certified-block-interval-v1 \
           --address "/ip4/$(hostname -i)/tcp/9000" \
           --bootnodes "/dns4/root1/tcp/8000/p2p/$(ubft node-id --home /genesis/root1 | tail -n1),/dns4/evm2/tcp/9000/p2p/$(ubft node-id --home /genesis/evm2 | tail -n1),/dns4/evm3/tcp/9000/p2p/$(ubft node-id --home /genesis/evm3 | tail -n1),/dns4/evm4/tcp/9000/p2p/$(ubft node-id --home /genesis/evm4 | tail -n1)" \
           --trust-base /genesis/trust-base.json --shard-conf /genesis/shard-conf-8_0.json \
@@ -223,6 +224,7 @@ services:
     command:
       - |
         ubft shard-node run --home /genesis/evm2 --executor fake \
+          --require-certified-block-interval-v1 \
           --address "/ip4/$(hostname -i)/tcp/9000" \
           --bootnodes "/dns4/root1/tcp/8000/p2p/$(ubft node-id --home /genesis/root1 | tail -n1),/dns4/evm1/tcp/9000/p2p/$(ubft node-id --home /genesis/evm1 | tail -n1),/dns4/evm3/tcp/9000/p2p/$(ubft node-id --home /genesis/evm3 | tail -n1),/dns4/evm4/tcp/9000/p2p/$(ubft node-id --home /genesis/evm4 | tail -n1)" \
           --trust-base /genesis/trust-base.json --shard-conf /genesis/shard-conf-8_0.json \
@@ -237,6 +239,7 @@ services:
     command:
       - |
         ubft shard-node run --home /genesis/evm3 --executor fake \
+          --require-certified-block-interval-v1 \
           --address "/ip4/$(hostname -i)/tcp/9000" \
           --bootnodes "/dns4/root1/tcp/8000/p2p/$(ubft node-id --home /genesis/root1 | tail -n1),/dns4/evm1/tcp/9000/p2p/$(ubft node-id --home /genesis/evm1 | tail -n1),/dns4/evm2/tcp/9000/p2p/$(ubft node-id --home /genesis/evm2 | tail -n1),/dns4/evm4/tcp/9000/p2p/$(ubft node-id --home /genesis/evm4 | tail -n1)" \
           --trust-base /genesis/trust-base.json --shard-conf /genesis/shard-conf-8_0.json \
@@ -251,6 +254,7 @@ services:
     command:
       - |
         ubft shard-node run --home /genesis/evm4 --executor fake \
+          --require-certified-block-interval-v1 \
           --address "/ip4/$(hostname -i)/tcp/9000" \
           --bootnodes "/dns4/root1/tcp/8000/p2p/$(ubft node-id --home /genesis/root1 | tail -n1),/dns4/evm1/tcp/9000/p2p/$(ubft node-id --home /genesis/evm1 | tail -n1),/dns4/evm2/tcp/9000/p2p/$(ubft node-id --home /genesis/evm2 | tail -n1),/dns4/evm3/tcp/9000/p2p/$(ubft node-id --home /genesis/evm3 | tail -n1)" \
           --trust-base /genesis/trust-base.json --shard-conf /genesis/shard-conf-8_0.json \

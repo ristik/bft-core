@@ -136,6 +136,9 @@ def partition_params(chain_id, measurement, freeze_commit_release_digest=None, u
     return ','.join(params)
 
 
+REQUIRE_CERTIFIED_BLOCK_INTERVAL = '--require-certified-block-interval-v1'
+
+
 def certified_block_interval_flags(ubft, interval_ms):
     """New EVM configurations default to 1 s with a signer binary that implements the wait."""
     flag = '--min-certified-block-interval'
@@ -143,10 +146,13 @@ def certified_block_interval_flags(ubft, interval_ms):
         return []
     if interval_ms is not None and interval_ms < 0:
         raise VRGenesisError(f'{flag}-ms must be nonnegative')
-    if flag not in run(ubft, 'shard-conf', 'generate', '--help'):
+    supported = flag in run(ubft, 'shard-conf', 'generate', '--help') and all(
+        REQUIRE_CERTIFIED_BLOCK_INTERVAL in run(ubft, 'shard-node', command, '--help')
+        for command in ('run', 'restore'))
+    if not supported:
         if interval_ms is not None:
-            raise VRGenesisError(f'this ubft cannot enforce {flag}; use an updated binary')
-        print(f'{ubft} has no {flag}; generating with the signing interval off for this binary', file=sys.stderr)
+            raise VRGenesisError(f'this ubft cannot enforce the certified block interval v1. Use an updated binary')
+        print(f'{ubft} lacks the certified block interval v1 startup check. Generating with the signing interval off', file=sys.stderr)
         return []
     return [flag, f'{interval_ms if interval_ms is not None else 1000}ms']
 
@@ -471,6 +477,11 @@ def plan(a):
     summary = {'generation': generation, 'validators': a.validators, 'chainId': a.chain_id, 'networkId': NETWORK_ID,
                'deployment': json.loads((out / 'vr/deployment.json').read_text()), 'profile': {k: profile[k] for k in ('hRecords', 'hookRecordGas', 'electGas', 'systemGas', 'maxGas')},
                'utbGenesisId': (out / 'utb-genesis.id').read_text().strip(), 'ureth': ureth, 'roots': roots, 'evms': evms, 'freshMeasurement': provenance, 'devFunded': funded}
+    if interval_flags:
+        summary['certifiedBlockInterval'] = {
+            'policy': 'v1', 'minimumMs': int(interval_flags[1].removesuffix('ms')),
+            'ubftSHA256': hashlib.sha256(Path(ubft).read_bytes()).hexdigest(),
+            'requiredStartupFlag': REQUIRE_CERTIFIED_BLOCK_INTERVAL}
     (out / 'vr-genesis-summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     return summary
 

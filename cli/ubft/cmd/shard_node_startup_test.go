@@ -666,3 +666,21 @@ func TestShardNodeRun_EndpointPairing(t *testing.T) {
 		})
 	}
 }
+
+func TestShardNodeRequiresCertifiedBlockIntervalV1(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the CLI binary")
+	}
+	bin := buildUbft(t)
+	home, shardConf, trustBase := shardHome(t, bin)
+	const flag = "--require-certified-block-interval-v1"
+	for _, command := range []string{"run", "restore"} {
+		out, err := exec.CommandContext(t.Context(), bin, "shard-node", command, "--help").CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		require.Contains(t, string(out), flag)
+	}
+	out, err := exec.CommandContext(t.Context(), bin, "shard-node", "run", "--home", home,
+		"--shard-conf", shardConf, "--trust-base", trustBase, flag).CombinedOutput()
+	require.Error(t, err, "%s", out)
+	require.Contains(t, string(out), flag+" needs a positive min_certified_block_interval")
+}
