@@ -153,9 +153,8 @@ func TestTheLeaderTrimsUnknownSignersAndUsesTheTrustBaseThreshold(t *testing.T) 
 	digest, err := r.Digest()
 	require.NoError(t, err)
 	x.vr.SetMisses(digest, []possession.MissCertificate{w.certificate(t, 3, 1, 2, 3, 4)})
-	stale := *w.nodes[3]
-	stale.SigKey = w.nodes[4].SigKey
-	tb := &types.RootTrustBaseV1{Epoch: 1, RootNodes: append(append([]*types.NodeInfo(nil), w.nodes[:3]...), &stale)}
+	stale := &types.NodeInfo{NodeID: w.nodes[3].NodeID, SigKey: w.nodes[4].SigKey, Stake: w.nodes[3].Stake}
+	tb := &types.RootTrustBaseV1{Epoch: 1, RootNodes: append(append([]*types.NodeInfo(nil), w.nodes[:3]...), stale)}
 	x.trustBase.Store(tb)
 	ms := x.vrMissCertificates(w.R, r.Attempt)
 	require.Len(t, ms, 1, "the certificate survives without the stale signer")

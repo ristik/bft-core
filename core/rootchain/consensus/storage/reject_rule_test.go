@@ -14,8 +14,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 )
 
-// RejectResult tests at the control executor; the counter regressions with real
-// contract-derived witnesses are reject_real_test.go.
+// RejectResult tests at the control executor. Counter regressions with real
+// contract witnesses are tested in evm/pos/state/reject_publication_test.go.
 
 // Test 3: the age is exact and cannot wrap. Unlost, 16,383 rounds after the reservation refuses and 16,384 accepts; a registry behind the
 // reservation refuses; values near the top of uint64 neither wrap into eligibility nor out of it.

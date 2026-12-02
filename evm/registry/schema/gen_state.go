@@ -921,7 +921,7 @@ func genMisc(b *vb) {
 }
 
 func keyOf(p *types.PartitionDescriptionRecord) rootregistry.ShardKey {
-	return rootregistry.ShardKey{uint32(p.PartitionID), string(p.ShardID.Bytes())}
+	return rootregistry.ShardKey{Partition: uint32(p.PartitionID), Shard: string(p.ShardID.Bytes())}
 }
 
 func ints8(v []uint8) []int {

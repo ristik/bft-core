@@ -220,7 +220,7 @@ func CheckRegistryChangesShape(rc []rootregistry.RegistryChange) error {
 }
 
 func foldShard(in rootregistry.FoldInput, id uint64, k uint8, v []any, tentative map[rootregistry.ShardKey]*types.PartitionDescriptionRecord) uint8 {
-	key := rootregistry.ShardKey{uint32(v[0].(uint64)), string(v[1].([]byte))}
+	key := rootregistry.ShardKey{Partition: uint32(v[0].(uint64)), Shard: string(v[1].([]byte))}
 	expected, succBytes := v[2].(vrword.Word), v[3].([]byte)
 	succ, err := decodePDR(succBytes)
 	if err != nil {
@@ -295,7 +295,7 @@ func foldAdd(in rootregistry.FoldInput, id uint64, v []any, tentative map[rootre
 	if verifyChangePoPs(in, id, pdr, pdrBytes, pops) != nil {
 		return rootregistry.VerdictBadPoP
 	}
-	tentative[rootregistry.ShardKey{p, string(pdr.ShardID.Bytes())}] = pdr
+	tentative[rootregistry.ShardKey{Partition: p, Shard: string(pdr.ShardID.Bytes())}] = pdr
 	added[p] = true
 	return rootregistry.VerdictAccepted
 }
@@ -316,7 +316,7 @@ func AckGate(rc []rootregistry.RegistryChange, verdicts []uint8, acked map[rootr
 	sort.Ints(idx)
 	for _, i := range idx {
 		v, err := rootregistry.DecodeChangePayload(uint8(rc[i].Kind), rc[i].Payload)
-		if err != nil || !acked[rootregistry.ShardKey{uint32(v[0].(uint64)), string(v[1].([]byte))}] {
+		if err != nil || !acked[rootregistry.ShardKey{Partition: uint32(v[0].(uint64)), Shard: string(v[1].([]byte))}] {
 			return i, false
 		}
 	}

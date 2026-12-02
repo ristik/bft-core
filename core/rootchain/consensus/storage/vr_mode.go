@@ -84,8 +84,7 @@ type VerifiedVRFreeze struct {
 	RetentionError    error
 }
 
-// VRStateAuthority verifies the VR witnesses against a certified EVM state root (rootchain/vrstate.Authority implements it; storage cannot
-// import the readers, which import it through evmstate).
+// VRStateAuthority verifies registry witnesses against the EVM state root certified by the parent.
 type VRStateAuthority interface {
 	// VerifyOutput verifies the Freeze v5 witness at the frozen parent and admits the candidate over the certified root facts.
 	VerifyOutput(freeze handoffview.FreezeV5, stateRoot [32]byte, evmAcked bool, parent func(vrword.Word) (VRFreezeFacts, error)) (VerifiedVRFreeze, error)

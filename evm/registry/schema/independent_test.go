@@ -89,7 +89,7 @@ func TestScopedSingletonsDefer(t *testing.T) {
 func TestMalformedEmbeddingsClaimNoScope(t *testing.T) {
 	agg := fxPDR(7, 3, 2, 0, 3)
 	in := rootregistry.FoldInput{Network: fxRootNetwork, SuccessorRootEpoch: 6, PartitionCeiling: rootregistry.PartitionCeiling,
-		Installed: map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{{7, string(agg.ShardID.Bytes())}: agg}}
+		Installed: map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{{Partition: 7, Shard: string(agg.ShardID.Bytes())}: agg}}
 	good := fxPDR(7, 3, 3, 0, 3)
 	good.Validators = agg.Validators
 	good.T2Timeout += 500_000_000
