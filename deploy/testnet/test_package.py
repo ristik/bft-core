@@ -2269,6 +2269,7 @@ class NB2Release(unittest.TestCase):
         self.assertEqual(r['limits']['poolMaxTxInputBytes']['value'],4194304);self.assertEqual(r['limits']['poolMaxTxGas']['value'],60000000)
         self.assertIn('ureth1, ureth2, ureth3, ureth4',r['limits']['poolMaxTxInputBytes']['source'])
         self.assertEqual(r['pins'],{'gamma':'0x9301','build':'production','vaultRuntimeCodeHash':'0x'+'a1'*32,
+                                    'executionGenesis':'0x'+'ab'*32,'vaultAddress':'0x'+'aa'*20,
                                     'maxEncodedTxBytes':524288,'userGasLimit':'24000000','gasReserve':'500000',
                                     'returnReserveSegments':64,'deploymentBlock':12,'stateReadOnly':False,'sealSpacingBlocks':0})
         # an unpaced generation has no authenticated all-payer arrival bound
@@ -2295,6 +2296,83 @@ class NB2Release(unittest.TestCase):
         self.assertGreaterEqual(r['limits']['gatewayMaxRawTxBodyBytes']['value'],2*524288+(64<<10))   # section 12.7
         self.assertEqual(r['limits']['gatewayLogBlockRange']['value'],gateway.LOG_BLOCK_RANGE)
         self.assertEqual(r['limits']['gatewayMaxResultBytes']['value'],gateway.MAX_RESULT_BYTES)
+
+    def test_native_and_wuct_publish_pins_for_verified_spacing_including_zero(self):
+        from bridge_receipts import digest as emitter_digest
+        m = self.module()
+        import publish_admission
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gen, art, graph = self.generation(tmp)
+            manifest = gen/'manifest.json'
+            package = json.loads(manifest.read_text())
+            genesis = package['genesis_hash']
+            factory, token, vault, recovery = ('0x' + f'{i:02x}' * 20 for i in range(1, 5))
+            factory_runtime, token_runtime, vault_runtime, recovery_runtime, block_hash = (
+                '0x' + f'{i:02x}' * 32 for i in range(1, 6))
+            nodes = {'ERC20BridgeFactory': {'runtimeCodeHash': factory_runtime}, token: {'address': token, 'runtimeCodeHash': token_runtime},
+                     'ERC20BridgeVerifier': {}, 'ERC20FlatLineage': {}}
+            entries = [(factory, 'erc20-factory'), (vault, 'erc20-vault'), (recovery, 'erc20-recovery')]
+            emitter = emitter_digest(entries)
+            generation = '0x' + '66'*32
+            gamma = bytes.fromhex('54' + token[2:] + '5820' + generation[2:] + '5820' + '33'*32)
+            assets = {token: {'vault': vault, 'recovery': recovery, 'block': 12, 'blockHash': block_hash, 'activationTx': block_hash,
+                              'vaultRuntimeHash': vault_runtime, 'recoveryRuntimeHash': recovery_runtime, 'gamma': '0x'+gamma.hex(),
+                              'domain': '0x'+hashlib.sha256(gamma).hexdigest()}}
+            package['artifacts']['binary_sha256'] = {}
+            graph['contracts'].update(receipts={}, registry={})
+            sources = json.loads(Path(m.__file__).with_name('semantic-profile-sources-tip.json').read_bytes())
+            graph['descriptors']['build-index'] = publish_admission.build_index_digest({
+                'sources': package['artifacts']['sources'], 'binarySha256': {}, 'nodeImages': package['artifacts']['images'],
+                'bridgeImage': self.IMAGE, 'semanticProfileSources': sources})
+            graph['executionGenesis'] = genesis
+            graph['readbackCheckpoints'] = [{'validator': i, 'blockHash': block_hash, 'blockNumber': 13} for i in range(1, 5)]
+            (gen/'compose.yaml').write_text(json.dumps({'services': self.services()}))
+
+            for spacing in (0, 11):
+                with self.subTest(spacing=spacing):
+                    package['nb2'] = {'seal_spacing_blocks': spacing}
+                    manifest.write_text(json.dumps(package))
+                    graph['sealSpacing'] = spacing
+                    native_vault = graph['contracts']['vault']
+                    native_vault['constructorArgs'] = '0x' + ''.join(f'{v:064x}' for v in (160, 1, 2, 3, spacing, 0))
+                    native = self.build(gen, art, graph)
+                    self.assertEqual({k: native['pins'][k] for k in ('executionGenesis', 'vaultAddress', 'vaultRuntimeCodeHash', 'sealSpacingBlocks')},
+                        {'executionGenesis': genesis, 'vaultAddress': native_vault['address'],
+                         'vaultRuntimeCodeHash': native_vault['runtimeCodeHash'], 'sealSpacingBlocks': spacing})
+                    with patch.dict(native_vault, {'constructorArgs': '0x' + ''.join(f'{v:064x}' for v in (160, 1, 2, 3, 11-spacing, 0))}):
+                        with self.assertRaisesRegex(SystemExit, 'native vault deployment does not verify seal spacing'):
+                            self.build(gen, art, graph)
+                    with patch.dict(graph, {'executionGenesis': block_hash}):
+                        with self.assertRaisesRegex(SystemExit, 'different execution genesis'):
+                            self.build(gen, art, graph)
+
+                    asset_package = {**package, 'bridge_receipts': {
+                        'pins': {'digest': emitter}, 'emitters': [{'address': a, 'role': r} for a, r in entries],
+                        'erc20': {'factory': factory, 'children': {token: {'vault': vault, 'recovery': recovery}},
+                                  'plan': {'artifactKeccak': {'WUCT': [token_runtime]*2, 'ERC20BridgeVault': [vault_runtime]*2,
+                                                             'ERC20BridgeRecovery': [recovery_runtime]*2}}}}}
+                    manifest.write_text(json.dumps(asset_package))
+                    evidence = {'fundingQualified': False, 'factory': factory, 'factoryRuntimeHash': factory_runtime,
+                                'chainId': package['chain_id'], 'executionGenesis': genesis, 'rootPin': graph['trustPin'],
+                                'emitterDigest': emitter, 'readbackCheckpoints': graph['readbackCheckpoints'], 'assets': assets,
+                                'nodes': nodes, 'generation': generation, 'semanticProfile': block_hash, 'sealSpacing': spacing}
+
+                    def candidate(evidence):
+                        raw = json.dumps(evidence).encode()
+                        return publish_admission.erc20_candidate(gen, native, raw, hashlib.sha256(raw).hexdigest(), token,
+                                                                native['bridge']['sources']['native-bridge-plugins'])
+
+                    with patch.object(publish_admission, 'verify_asset_indices', return_value=True):
+                        wuct = candidate(evidence)
+                        self.assertEqual({k: wuct['pins'][k] for k in ('executionGenesis', 'vaultAddress', 'vaultRuntimeCodeHash', 'sealSpacingBlocks')},
+                            {'executionGenesis': genesis, 'vaultAddress': vault, 'vaultRuntimeCodeHash': vault_runtime, 'sealSpacingBlocks': spacing})
+                        self.assertFalse(wuct['pins']['erc20']['fundingQualified'])
+                        with self.assertRaisesRegex(SystemExit, 'verified vault or factory seal spacing'):
+                            candidate({**evidence, 'sealSpacing': 11-spacing})
+                        with self.assertRaisesRegex(SystemExit, 'lacks finalized factory seal spacing'):
+                            candidate({k: v for k, v in evidence.items() if k != 'sealSpacing'})
+
     def test_b1_envelopes_keep_samples_separate_and_require_exact_qualification(self):
         from bridge_receipts import digest as emitter_digest
         with tempfile.TemporaryDirectory() as tmp:
@@ -2414,6 +2492,12 @@ class NB2Release(unittest.TestCase):
 
             qualified = publish()
             qualified_binding = qualified['feeEnvelope']['binding']
+            self.assertEqual(qualified['pins'], provisional['pins'])
+            for key, value in (('executionGenesis', '0x'+'99'*32), ('vaultAddress', '0x'+'99'*20), ('sealSpacingBlocks', 0)):
+                with self.subTest(wrong_pin=key), self.assertRaisesRegex(SystemExit, 'differs from the verified deployment'):
+                    publish({**provisional, 'pins': {**provisional['pins'], key: value}})
+            previous_pins = {k: v for k, v in provisional['pins'].items() if k not in ('executionGenesis', 'vaultAddress')}
+            self.assertEqual(publish({**provisional, 'pins': previous_pins})['pins'], provisional['pins'])
             self.assertEqual(qualified['feeEnvelope']['bounds']['baseFeeRule'], 'd2-deployment-bound')
             self.assertEqual(qualified['blockRate']['sealArrivals'], curve)
             self.assertEqual(qualified['blockRate']['observationLagBlocks'], 1)
@@ -2529,6 +2613,7 @@ class NB2Release(unittest.TestCase):
                 self.assertIsNone(candidate['blockRate']['sealArrivals'])
                 self.assertIsNone(candidate['peakWindowEnvelope']['bounds'])
                 qualified_asset = publish_asset(candidate)
+                self.assertEqual(qualified_asset['pins'], candidate['pins'])
                 self.assertEqual(qualified_asset['feeEnvelope']['qualification'], 'qualified')
                 self.assertEqual(qualified_asset['feeEnvelope']['bounds']['baseFeeRule'], 'd2-deployment-bound')
                 self.assertEqual(qualified_asset['blockRate']['sealArrivals'], curve)
@@ -3328,6 +3413,7 @@ class NB2DriverKeys(unittest.TestCase):
                   'recoveryGeneration': '0x78', 'descriptors': {'semantic-profile': '0x56'}}
         by_addr = {node['address']: node['runtimeCodeHash'] for node in graph.values()}
         creation_hashes = {hex(node['block']): node['blockHash'] for node in graph.values() if 'block' in node}
+        creation_input = ''
 
         def code_hash(gen, target, addr, at):
             self.assertEqual(at, expected_selector)
@@ -3339,6 +3425,9 @@ class NB2DriverKeys(unittest.TestCase):
                     return latest
                 self.assertIn(params[0], creation_hashes)
                 return {'hash': creation_hashes[params[0]]}
+            if method == 'eth_getTransactionByHash':
+                self.assertEqual(params, (graph['vault']['transaction'],))
+                return {'to': None, 'blockHash': graph['vault']['blockHash'], 'input': creation_input}
             self.assertEqual(params[-1], expected_selector)
             self.assertEqual(method, 'eth_call')
             return want[params[0]['data']]
@@ -3351,10 +3440,21 @@ class NB2DriverKeys(unittest.TestCase):
 
         with patch.object(m, 'code_hash', side_effect=code_hash), \
              patch.object(m, 'rpc', side_effect=response) as call, \
-             patch.object(m, 'cast', side_effect=cast):
+             patch.object(m, 'cast', side_effect=cast), \
+             patch.object(m, 'keccak', return_value='0x12') as keccak:
             m.verify_graph(Path('/srv/g'), record, head)
             self.assertFalse(any(c.args[2] == 'eth_getStorageAt' for c in call.call_args_list))
             self.assertFalse(any('latest' in c.args for c in call.call_args_list))
+            for spacing in (0, 11):
+                args = ''.join(f'{v:064x}' for v in (160, 1, 2, 3, spacing, 0))
+                creation_input = '0x60' + args
+                with self.subTest(spacing=spacing), patch.dict(record, {'sealSpacing': spacing}), \
+                     patch.dict(graph['vault'], {'constructorArgs': '0x' + args, 'creationCodeHash': '0x12'}):
+                    m.verify_graph(Path('/srv/g'), record, head)
+                    keccak.assert_called_with(Path('/srv/g'), b'\x60')
+                    creation_input = '0x60' + args[:-1] + '1'
+                    with self.assertRaisesRegex(SystemExit, 'constructor differs from the finalized creation'):
+                        m.verify_graph(Path('/srv/g'), record, head)
             want['RECOVERY_PINS()'] = '0x00'
             with self.assertRaisesRegex(SystemExit, 'vault RECOVERY_PINS'):
                 m.verify_graph(Path('/srv/g'), record, head)

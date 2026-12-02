@@ -36,6 +36,7 @@ WALLET_FRESHNESS_CHECK = 'certified-tip-ancestry-v1'
 # Add only reviewed wallet revisions that enforce freshness and height deadlines for both assets.
 SETTLEMENT_WALLET_REVISIONS: frozenset[str] = frozenset({
     'fa36acffcf0c54a82ca3c0ad29a3c841fe9f9b4c',  # native-bridge-plugins#116
+    '3260341a41fee0db864cd2c900d267559a98986d',  # native-bridge-plugins#117
 })
 STATE_READ_ONLY = False   # the lanes use seal receipts (section 12.2); a plain state() read is not evidence here
 # ureth flags that would stop a gateway node serving the wallet evidence (section 12.7 "Retention"): any of them makes the manifest refuse
@@ -389,21 +390,31 @@ def seal_spacing(package):
 def deployment_spacing(package, record):
     """Read the factory activation evidence or the finalized native vault constructor."""
     erc20 = record.get('erc20')
-    if erc20:
-        if erc20['activationPins'].get('fundingQualified') is not False:
-            raise SystemExit('ERC20 release requires funding-disabled deployment evidence')
-        spacing = erc20['activationPins'].get('sealSpacing', 0)
-    else:
-        spacing = record.get('sealSpacing', 0)
-        if spacing:
-            args = record['contracts']['vault'].get('constructorArgs', '')
-            # Five ABI head words. The first is the offset to Gamma and the last is the spacing.
-            if (not re.fullmatch(r'0x[0-9a-fA-F]{384,}', args) or int(args[2:66], 16) != 160 or
-                    int(args[258:322], 16) != spacing):
-                raise SystemExit('native vault deployment does not verify seal spacing')
-    if type(spacing) is not int or spacing != seal_spacing(package):
+    evidence = erc20['activationPins'] if erc20 else record
+    if erc20 and evidence.get('fundingQualified') is not False:
+        raise SystemExit('ERC20 release requires funding-disabled deployment evidence')
+    spacing = evidence.get('sealSpacing', 0)
+    if (type(spacing) is not int or spacing != seal_spacing(package) or
+            ('seal_spacing_blocks' in (package.get('nb2') or {}) and 'sealSpacing' not in evidence)):
         raise SystemExit('verified vault or factory seal spacing differs from the generation')
+    if not erc20:
+        args = record['contracts']['vault'].get('constructorArgs', '')
+        # Five ABI head words. The first is the offset to Gamma and the last is the spacing.
+        has_spacing_word = isinstance(args, str) and args[2:66].lower() == f'{160:064x}'
+        if ('sealSpacing' in record or has_spacing_word) and (
+                not has_spacing_word or not re.fullmatch(r'0x[0-9a-fA-F]{384,}', args) or int(args[258:322], 16) != spacing):
+            raise SystemExit('native vault deployment does not verify seal spacing')
     return spacing
+
+
+def vault_deployment_pins(package, record, spacing):
+    """Keep immutable spacing with the identity of the vault that was read back."""
+    genesis = package['genesis_hash']
+    if record.get('executionGenesis', genesis) != genesis:
+        raise SystemExit('vault deployment record has a different execution genesis')
+    vault = record['contracts']['vault']
+    return {'executionGenesis': genesis, 'vaultAddress': vault['address'],
+            'vaultRuntimeCodeHash': vault['runtimeCodeHash'], 'sealSpacingBlocks': spacing}
 
 
 def block_rate(gen, package, record, sources=None, settlement_evidence=None):
@@ -522,10 +533,9 @@ def build(gen, record, image_id, services, *, limits=None, qualification=None, s
                     **({'specification': fee['binding']['specification']} if 'binding' in fee else {})},
         'trust': {'bundle': 'trust-base.bundle.cbor', 'genesisEntryId': record['trustPin'], 'freshnessMs': 15 * 60_000,
                   'refresh': 'GET /api/v1/trustbases on the gateway'},
-        'pins': {'gamma': record['gamma'], 'build': record['build'], 'vaultRuntimeCodeHash': vault['runtimeCodeHash'],
+        'pins': {'gamma': record['gamma'], 'build': record['build'], **vault_deployment_pins(package, record, rate['sealSpacingBlocks']),
                  'maxEncodedTxBytes': signed, 'userGasLimit': str(gas), 'gasReserve': str(GAS_RESERVE),
                  'returnReserveSegments': RETURN_RESERVE_SEGMENTS, 'deploymentBlock': vault['block'], 'stateReadOnly': STATE_READ_ONLY,
-                 'sealSpacingBlocks': rate['sealSpacingBlocks'],
                  **({'erc20': record['erc20']['activationPins']} if 'erc20' in record else {})},
         'recovery': {'status': PROVISIONAL, 'salt': record['salt'], 'address': recovery['address'],
                      'runtimeHash': recovery['runtimeCodeHash'], 'pins': record['pins'], 'ranges': ranges,

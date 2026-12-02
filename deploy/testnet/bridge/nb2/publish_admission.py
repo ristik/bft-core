@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 
 from release_nb2 import (TESTNET, active_services, admission_envelopes, bind_settlement, block_rate,
-                         is_vr_package, peer_signed_limit, seal_spacing)
+                         is_vr_package, peer_signed_limit, seal_spacing, vault_deployment_pins)
 from admission_envelopes import HOLDER_SPEC, MAX_FRAME, digest, release_specifications, word
 
 sys.path.insert(0, str(TESTNET))
@@ -86,6 +86,8 @@ def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_
     hashes = planned['plan']['artifactKeccak']
     if nodes[token]['runtimeCodeHash'] != hashes['WUCT'][1]:
         raise SystemExit('ERC20 token is outside the pinned WUCT runtime')
+    if 'seal_spacing_blocks' in (package.get('nb2') or {}) and 'sealSpacing' not in evidence:
+        raise SystemExit('ERC20 deployment evidence lacks finalized factory seal spacing')
     activation = {
         'factory': evidence['factory'], 'factoryRuntimeHash': evidence['factoryRuntimeHash'],
         'vaultInitcodeHash': hashes['ERC20BridgeVault'][0], 'recoveryInitcodeHash': hashes['ERC20BridgeRecovery'][0],
@@ -131,9 +133,8 @@ def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_
     return {**native, 'deployment': graph, 'bridge': {**native['bridge'], 'sources': source},
             'profile': {**{k: v for k, v in native['profile'].items() if k != 'specification'}, 'semanticProfileHash': evidence['semanticProfile'],
                         **({'specification': release_specifications()} if adopted else {})},
-            'pins': {**native['pins'], 'gamma': result['gamma'], 'vaultRuntimeCodeHash': result['vaultRuntimeHash'],
-                     'deploymentBlock': result['block'], 'maxEncodedTxBytes': signed, 'erc20': activation,
-                     'sealSpacingBlocks': rate['sealSpacingBlocks']},
+            'pins': {**native['pins'], **vault_deployment_pins(package, graph, rate['sealSpacingBlocks']),
+                     'gamma': result['gamma'], 'deploymentBlock': result['block'], 'maxEncodedTxBytes': signed, 'erc20': activation},
             'recovery': {**native['recovery'], 'salt': graph['salt'], 'address': result['recovery'], 'runtimeHash': result['recoveryRuntimeHash'],
                          'pins': pins, 'ranges': [], 'ordinaryRanges': []},
             'feeEnvelope': fee, 'peakWindowEnvelope': peak, 'blockRate': rate}
@@ -142,8 +143,8 @@ def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_
 def verified_native_vault(gen, package, graph):
     """Use the generation's finalized deployment record, independently of the submitted release."""
     path = gen / 'bridge/nb2/deployment.json'
-    if not path.is_file() and seal_spacing(package) == 0:
-        return {}
+    if not path.is_file() and seal_spacing(package) == 0 and 'sealSpacing' not in graph:
+        return graph
     if not path.is_file():
         raise SystemExit("native qualification requires the generation's finalized vault deployment record")
     record = json.loads(path.read_bytes())
@@ -163,7 +164,8 @@ def publish(gen, release, qualification, *, erc20_evidence=None, native_release=
     fee, peak = release.get('feeEnvelope') or {}, release.get('peakWindowEnvelope') or {}
     old_binding = fee.get('binding')
     graph = release['deployment']
-    if graph.get('erc20') or release['pins'].get('erc20'):
+    erc20 = graph.get('erc20') or release['pins'].get('erc20')
+    if erc20:
         indices = graph.get('buildIndices')
         if (not indices or not verify_asset_indices(package, graph, indices) or
                 release['bridge']['sources'].get('native-bridge-plugins') != indices['erc20']['wallet']):
@@ -173,7 +175,7 @@ def publish(gen, release, qualification, *, erc20_evidence=None, native_release=
         evidence_bytes, evidence_sha256 = erc20_evidence
         checked = erc20_candidate(gen, native_release, evidence_bytes, evidence_sha256,
                                   graph['erc20']['token'], indices['erc20']['wallet'])
-        if (checked['deployment'] != graph or checked['pins'] != release['pins'] or
+        if (checked['deployment'] != graph or
                 checked['feeEnvelope']['binding']['ingress'] != (old_binding or {}).get('ingress')):
             raise SystemExit('ERC20 release differs from the independently pinned deployment, wallet pins or ingress')
         verified = checked['deployment']
@@ -196,6 +198,10 @@ def publish(gen, release, qualification, *, erc20_evidence=None, native_release=
     if (digest(release['pins'].get('sealSpacingBlocks', 0)) != digest(rate['sealSpacingBlocks']) or
             (not historical and digest(submitted_rate) not in (digest(unqualified_rate), digest(rate)))):
         raise SystemExit('release block rate differs from the verified deployment')
+    vault_pins = vault_deployment_pins(package, verified, unqualified_rate['sealSpacingBlocks'])
+    pins = {**vault_pins, **release['pins']}
+    if (any(pins[k] != expected for k, expected in vault_pins.items()) or (erc20 and checked['pins'] != pins)):
+        raise SystemExit('release differs from the verified deployment, wallet pins or ingress')
     ranges, ordinary = qualification.get('ranges'), qualification.get('ordinaryRanges')
     fee, peak = admission_envelopes(package, checked['deployment'], checked['bridge']['sources'], profile, old_binding['ingress'],
                                    ranges, ordinary, qualification, (checked.get('peakWindowEnvelope') or {}).get('measurements'))
@@ -204,7 +210,7 @@ def publish(gen, release, qualification, *, erc20_evidence=None, native_release=
     bind_settlement(fee, peak, rate, json.loads(profile_bytes)['ordinaryCapacity'])
     if old_binding.get('blockRateSha256', fee['binding']['blockRateSha256']) != fee['binding']['blockRateSha256']:
         raise SystemExit('qualification changed the installed settlement policy')
-    return {**checked, 'realValueAuthorized': False, 'feeEnvelope': fee, 'peakWindowEnvelope': peak, 'blockRate': rate,
+    return {**checked, 'pins': pins, 'realValueAuthorized': False, 'feeEnvelope': fee, 'peakWindowEnvelope': peak, 'blockRate': rate,
             'recovery': {**checked['recovery'], 'ranges': ranges, 'ordinaryRanges': ordinary}}
 
 
