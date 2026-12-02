@@ -10,6 +10,7 @@ MAX_GAS = 24_000_000
 MAX_CALLDATA = 393_216
 MAX_SIGNED = 524_288
 MAX_FRAME = 1_048_576
+MAX_BASE_FEE = 2**62
 BASE_SPEC = 'docs/design/nb2-continuation-v1.1.md'
 HOLDER_SPEC = 'docs/design/nb2-continuation-v1.1-holder-commitment.md'
 
@@ -39,12 +40,57 @@ def arrival(bound):
     return isinstance(bound, dict) and integer(bound.get('burst'), 0) and integer(bound.get('periodMs'), 1) and integer(bound.get('perPeriod'), 0)
 
 
+def valid_deployment_fee(fee):
+    """Bound each child using the maximum total ordinary gas of its parent."""
+    ref = fee.get('erc20Reference')
+    if not isinstance(ref, dict) or not word(ref.get('blockHash')):
+        return False
+    block, end, capacity = (ref.get(k) for k in ('block', 'throughBlock', 'ordinaryGasCapacity'))
+    erc20 = fee['assetClass'] == 'erc20-exact'
+    if (not integer(block, 0) or not integer(end, block + (1579 if erc20 else 1)) or end - block > 100_000 or
+            not integer(capacity, MAX_GAS if erc20 else 2) or capacity % 2 or not isinstance(ref.get('d2'), list) or not ref['d2'] or
+            not wei(ref.get('baseFeeWei'), 1, int(fee['baseFeeCeilingWei'])) or
+            not wei(ref.get('liveFeeWei')) or not wei(ref.get('liveTipWei'))):
+        return False
+    ceiling, tip = int(fee['baseFeeCeilingWei']), int(fee['inclusionTipWei'])
+    live_fee, live_tip = int(ref['liveFeeWei']), int(ref['liveTipWei'])
+    count = fee['maxReplacementsPerNonce']
+    if bool(live_fee) != bool(live_tip) or live_tip > live_fee or (live_fee and count == 0):
+        return False
+    base, target = int(ref['baseFeeWei']), capacity // 2
+    for row in ref['d2']:
+        if (not isinstance(row, dict) or not integer(row.get('throughBlock'), block + 1, end) or
+                not integer(row.get('maxOrdinaryGas'), 0, capacity) or not integer(row.get('denominator'), 1) or
+                not wei(row.get('floorWei'), 1, MAX_BASE_FEE)):
+            return False
+        floor = int(row['floorWei'])
+        excess = row['maxOrdinaryGas'] - target
+        for _ in range(block, row['throughBlock']):
+            if excess > 0:
+                base += max(1, base * excess // (target * row['denominator']))
+            base = min(MAX_BASE_FEE, max(base, floor))
+            if base > ceiling:
+                return False
+        block = row['throughBlock']
+    if block != end:
+        return False
+    maximum = max(ceiling + tip, live_fee)
+    maximum_tip = max(tip, live_tip)
+    for _ in range(count):
+        maximum += maximum // 10 + 1
+        maximum_tip += maximum_tip // 10 + 1
+        if maximum_tip + ceiling > maximum:
+            return False
+    return maximum < 2**256 and int(fee['replacementFeeCapWei']) == (maximum if count else 0)
+
+
 def valid_fee(fee, asset):
     return (isinstance(fee, dict) and word(fee.get('evidenceSha256')) and fee.get('assetClass') == asset and
-            fee.get('baseFeeRule') == 'd2-protocol-maximum' and fee.get('baseFeeCeilingWei') == str(2**62) and
             wei(fee.get('inclusionTipWei'), 1) and wei(fee.get('replacementFeeCapWei')) and integer(fee.get('maxReplacementsPerNonce'), 0, 64) and
             integer(fee.get('maxCalls'), 1) and integer(fee.get('maxBlocks'), 1, 100000) and integer(fee.get('maxTimeMs'), 1) and
-            arrival(fee.get('maxBlocksInWindow')) and integer(fee.get('ordinaryAttempts'), 0))
+            arrival(fee.get('maxBlocksInWindow')) and integer(fee.get('ordinaryAttempts'), 0) and
+            ((fee.get('baseFeeRule') == 'd2-protocol-maximum' and fee.get('baseFeeCeilingWei') == str(MAX_BASE_FEE)) or
+             (fee.get('baseFeeRule') == 'd2-deployment-bound' and wei(fee.get('baseFeeCeilingWei'), 1, MAX_BASE_FEE) and valid_deployment_fee(fee))))
 
 
 def valid_peak(peak, erc20):
@@ -153,6 +199,8 @@ def build(binding, qualification, *, ranges, ordinary, protected, measurements=N
                 not checked_execution(ranges, qualification.get('runAndGapWork')) or not checked_execution(ordinary, qualification.get('ordinaryWork')) or
                 (erc20 and (fee_bounds['ordinaryAttempts'] != 0 or ordinary)) or (fee_bounds['ordinaryAttempts'] and not ordinary)):
             raise SystemExit('B1 qualification has missing or unsupported call, fee or service bounds')
+        if fee_bounds['baseFeeRule'] == 'd2-deployment-bound':
+            binding = {**binding, 'admissionBoundsSha256': digest({'fee': fee_bounds, 'peak': peak_bounds})}
     status = 'qualified' if qualification is not None else 'unqualified'
     fee = {'schema': 'unicity-nb2-fee-v1', 'qualification': status, 'binding': binding, 'bounds': fee_bounds}
     peak = {'schema': 'unicity-nb2-peak-v1', 'qualification': status, 'binding': binding, 'bounds': peak_bounds,
