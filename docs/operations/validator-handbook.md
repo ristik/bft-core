@@ -177,7 +177,7 @@ recovery phase.
 
 ## Rehearsal shell
 
-For VT-13, use the dedicated `vt13operator` account on the rehearsal host. Generate a new SSH key on your workstation and submit **only the public key** in `briefs/vt13-operator-log.md` for the rehearsal maintainer to install. Use the host address from the public RPC URL in the rehearsal inputs.
+For VT-13, use the dedicated `vt13operator` account on the rehearsal host. Generate a new SSH key on your workstation and submit **only the public key** to the rehearsal maintainer for installation. Use the host address from the public RPC URL in the rehearsal inputs.
 
 ```bash
 install -d -m 700 "$HOME/.ssh"

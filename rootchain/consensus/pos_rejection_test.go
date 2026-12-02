@@ -15,7 +15,7 @@ import (
 	"github.com/unicitynetwork/bft-core/rootchain/posreject"
 )
 
-// Test 8 of briefs/73-reject-result-design.md at the consensus manager: a non-leader discovers a due result and offers it, the leader orders
+// This exercises RejectResult at the consensus manager: a non-leader discovers a due result and offers it, the leader orders
 // it in the only position the payload accepts, before a fresh Prepare, and only when the root state accepts it in that very block.
 
 func rejection(witness []byte) drctypes.PosControl {

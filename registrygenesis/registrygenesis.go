@@ -13,9 +13,9 @@ exactly as docs/design/f4a-seal-registry-contract.md §5.3 orders it:
 Each step reads only earlier steps. The package also provides the §5.3 startup context check
 (VerifyContext) and the genesis proof material a node would retain as witness(evmGenesisHash) (§8.2).
 
-The CLI genesis command generates the finalized artifact and prints the derived GenesisOrigin (its only
-production importer), but no node consumes one yet: nothing derives readiness or authority from it
-(inert_test.go).
+The CLI generates the finalized artifact and prints the derived GenesisOrigin.
+Configured shard startup and paired admission use the authenticated origin to
+bind the execution context and root inputs.
 */
 package registrygenesis
 

@@ -45,7 +45,7 @@ var (
 //
 // The schedule is periodic. With p(t) the priorities after t selections, p_i(t) = t*w_i - W*N_i(t) and the sum is zero; every p_i
 // stays above -W, so at t = W/gcd(w) every p_i is a multiple of W above -W with sum zero, hence zero, and the sequence repeats
-// exactly (briefs/leader-lookup.md). The selector therefore holds one immutable period table of winner indices, built once at
+// exactly (docs/design/p85-weight-quantization.md). The selector therefore holds one immutable period table of winner indices, built once at
 // construction from zero in at most n*B steps, and a lookup is table[(r-A*) mod P]: O(1), read-only, allocation-free and
 // independent of the distance to the round, of any cache and of the epoch's age. Total weight is bounded by weightcap.B, so the
 // table is at most 64 KiB and priorities fit in int64 (|p| <= n*W).

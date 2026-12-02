@@ -1,7 +1,7 @@
 // Package weightcap holds the one profile constant that bounds a committee's committed weight.
 //
 // The weighted leader selector (root-wrr-v1) is periodic with period W/gcd(weights), so a bounded total committed weight W bounds its
-// whole schedule to a table of at most B entries (design: briefs/leader-lookup.md). B is therefore a single profile constant, enforced
+// whole schedule to a table of at most B entries (docs/design/p85-weight-quantization.md). B is therefore a single profile constant, enforced
 // at every admission point before a weight is committed, in Go, ureth and the contracts alike. It is not a per-role or per-format
 // knob: a committed context with a larger total would halt the root at activation or restart, so it is refused before it commits.
 package weightcap

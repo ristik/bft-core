@@ -8,7 +8,7 @@ import (
 )
 
 // The digests custody keeps over an assignment's exposures, in custody's own ABI/Keccak formulas, which are normative for these three
-// words (briefs/p85-pr1c-control-records.md section 7; unicity-pos-contracts StakeCustody._createExposure, _digestExposures,
+// words (unicity-pos-contracts StakeCustody._createExposure, _digestExposures,
 // _digestKeys). The root derives them from the frozen identity records, never from a submitter's labels, so a CloseLiability binds the
 // words custody will compare against its stored ones. Shared with custody through test/p85/fixtures/custody-digests.json, which
 // custody itself generates.

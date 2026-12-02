@@ -69,7 +69,7 @@ fi
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 files=()
 # tracked and not yet tracked alike: a new script is scanned before it is committed
-while IFS= read -r f; do files+=("$f"); done < <(git ls-files --cached --others --exclude-standard '*.sh' '.github/workflows/*.yml' | grep -E '^(scripts/.*\.sh|[^/]+\.sh|\.github/workflows/.*)$' | sort -u)
+while IFS= read -r f; do files+=("$f"); done < <(git ls-files --cached --others --exclude-standard '*.sh' '.github/workflows/*.yml' | grep -E '^(scripts/.*\.sh|deploy/local/[^/]+\.sh|[^/]+\.sh|\.github/workflows/.*)$' | sort -u)
 found=$(scan "${files[@]}")
 if [ -n "$found" ]; then
   echo "$found"

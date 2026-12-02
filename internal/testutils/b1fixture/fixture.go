@@ -1,5 +1,5 @@
 // Package b1fixture supplies real signatures and independently authenticated
-// genesis trie proofs to inactive paired-admission tests.
+// genesis trie proofs to paired-admission tests.
 package b1fixture
 
 import (

@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-// evalBatch is the staged evaluator of a scanned and decoded CERT_BATCH_V2 request (briefs/b1-any-age-contract.md section 3). It
+// evalBatch is the staged evaluator of a scanned and decoded CERT_BATCH_V2 request. It
 // returns the batch's false reason (nil when valid) or an infrastructure error, in the contract's precedence:
 //
 //  1. the common words (Registry/Host first); then phase 1 is false, with no epoch read;

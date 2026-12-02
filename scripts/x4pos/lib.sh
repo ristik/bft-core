@@ -106,7 +106,7 @@ x4p_reward_exhaust_refill_check() {
 
 # ---- exits (B3b) ---------------------------------------------------------------------------------------------------------------------------------------------
 # An exit is the owner's one call, requestRetirement(id), on custody: every root started with --pos-deployment and --pos-evm-rpc finds the RetirementRequested log, builds
-# the Retirement control against its parent's EVM state and proposes it (arch ruling (c), briefs/x4-retirement-control-design.md); the step only waits for RetirementImported.
+# the Retirement control against its parent's EVM state and proposes it (arch ruling (c), https://github.com/ristik/bft-core/issues/58); the step only waits for RetirementImported.
 # Nothing here POSTs to a node. The identity is args.id, or args.operator looked up in $X4_CURSOR_DIR/state/operators.json ({"<operator>": <stakingId>}, written by the
 # replacement steps).
 

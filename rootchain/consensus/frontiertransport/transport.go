@@ -270,8 +270,8 @@ type peerState struct {
 	last    time.Time
 }
 
-// Server is inactive until a caller explicitly registers FrontierHandler and
-// CutHandler on a host. Handler callbacks must honor their context.
+// Server exposes the handlers a root registers on its libp2p host. Handler
+// callbacks must honor their context.
 type Server struct {
 	limits   Limits
 	handlers Handlers

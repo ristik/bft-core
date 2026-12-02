@@ -1,5 +1,6 @@
-// Package m2contract defines inert M2 trust and execution identity contracts.
-// Runtime admission and store migration are deliberately separate review work.
+// Package m2contract defines M2 trust and execution identities for handoff
+// validation, trust-history persistence and execution configuration.
+// See docs/design/m2-h1-trust-identity.md.
 package m2contract
 
 import (

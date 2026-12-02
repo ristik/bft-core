@@ -2,7 +2,7 @@ package trustbase
 
 import "time"
 
-// CertObserver is a MEASUREMENT hook (briefs/dev2-timeout-backoff-design.md, shadow counters): it is told about every certificate verification
+// CertObserver is a MEASUREMENT hook: it is told about every certificate verification
 // that SUCCEEDED, with the certificate itself, so a recorder can count repeats of the same certificate without anything being skipped. A failed
 // verification is never reported. It must be safe for concurrent use and must not retain or change the certificate.
 type CertObserver interface {

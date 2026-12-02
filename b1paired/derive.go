@@ -1,5 +1,6 @@
-// Package b1paired names the inactive per-pair B1 admission API. The shared
-// rootinput derivation owns the gate, so direct callers cannot bypass it.
+// Package b1paired exposes the per-pair B1 admission configuration and
+// result used by the Engine API adapter. The rootinput derivation applies
+// admission to each certified input.
 package b1paired
 
 import "github.com/unicitynetwork/bft-core/rootinput"

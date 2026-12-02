@@ -1,4 +1,4 @@
-"""The bridge-receipt rule's genesis pieces (ristik/bft-core#1355, briefs/design-1355.md revision 2).
+"""The bridge-receipt rule's genesis pieces (https://github.com/ristik/bft-core/issues/1355).
 
 A successful ordinary transaction whose final logs include a proof-bearing event of a pinned bridge emitter is valid only if its canonical
 receipt is at most 4,083 bytes (ureth enforces it). A generation with the rule carries, at genesis:

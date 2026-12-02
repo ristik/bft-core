@@ -1,4 +1,4 @@
-# S4 (#57): the focused live slashing exercise on the P85 lane family (briefs/s4-live-slashing-brief.md; design briefs/s3-evidence-service-design.md §5).
+# S4 (#57): the focused live slashing exercise on the P85 lane family (https://github.com/ristik/bft-core/issues/57; design docs/design/d5-accountability-retirement-inbox.md §5).
 # Definitions only: sourcing this file starts nothing and reads nothing. The steps are selected by S4_LANE=1 (scripts/p85-recovery-steps.sh adds them).
 #
 #   s4_equivocate               after the install of epoch 2, while the joiner is a committee member: the harness signs two scheme 2 votes of the joiner's root key for one

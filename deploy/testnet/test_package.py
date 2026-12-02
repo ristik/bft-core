@@ -283,7 +283,7 @@ class ImageTags(unittest.TestCase):
 
 
 class UtbProfile(unittest.TestCase):
-    """P1 live UTB source (briefs/pos-utb-live-source-plan.md, step 1): every root, shard node and the aggregator get the signed-history profile with the SAME pin,
+    """P1 live UTB source: every root, shard node and the aggregator get the signed-history profile with the SAME pin,
     which is passed as its own argument next to the mounted genesis entry; without a pin the package is exactly the one without the profile."""
     PIN='0x'+'ab'*32
     images={k:'sha256:'+'a'*64 for k in ['node','rpc','guard','signer']}
@@ -471,7 +471,7 @@ class UtbProfile(unittest.TestCase):
         for name in cfg['services']:
             if name != 'aggregator': self.assertEqual(cfg['services'][name],integration['services'][name],name)
     def test_the_upstream_aggregator_history_lives_on_its_own_persistent_mongo_volume_and_the_bundle_is_read_only(self):
-        """Case 3 of briefs/utb-acceptance-host-plan.md, checked statically: the history (the durable tail of the upstream-facing aggregator) is in its MongoDB on a
+        """Static persistence check: the history (the durable tail of the upstream-facing aggregator) is in its MongoDB on a
         persistent volume of the package, the shipped bundle is only ever mounted read-only, and exactly one service reads UTB_BUNDLE_FILE."""
         with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)/'tn-fixture';out.mkdir()

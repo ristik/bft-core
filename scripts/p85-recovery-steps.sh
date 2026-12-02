@@ -1,5 +1,5 @@
 # Sourced by reth-paired-devnet.sh (P85_LANE=1, Q3_B1=1, M2_PROFILE2=1, SIGNING=authority) after the first paid certified block, in place of
-# m2-profile2-handoffs.sh. Design: briefs/p85-recovery-lane.md. Every step prints PASS or FAIL; a FAIL tears down what the lane started.
+# m2-profile2-handoffs.sh. Design: docs/design/pos-architecture.md. Every step prints PASS or FAIL; a FAIL tears down what the lane started.
 #
 # The genesis is proof of stake (scripts/lib/p85-lib.sh): custody, election and evidence are in the EVM genesis with four bonded identities
 # (K = entities 1..4, unit weights), the roots run with --pos-deployment/--pos-evm-rpc/--pos-genesis-identities and ureth with the records hook.
@@ -804,7 +804,7 @@ p85_run_lane() {
   echo "=== P85 recovery lane: PoS genesis (K = 4 entities) -> primary J = K + joiner -> J stalls -> derived recovery to K ==="
   echo "NOTE: every validator signs through its own signing authority, including the P85 EVM possession proofs (SignElectionPoP) and the delegation possession (SignDelegationPossession)."
   if [ "${ANYAGE_LANE:-0}" = 1 ]; then
-    # the any-age final lane (briefs/anyage-final-lane-plan.md): the same P85 steps with the registry checkpoints between them (the protocol 6/7
+    # the any-age final lane: the same P85 steps with the registry checkpoints between them (the protocol 6/7
     # bridge checkpoints L1a/L1b/L1c, the consolidated and the long-history redemptions were removed with that bridge, bft-core#1106)
     source scripts/lib/agg-lib.sh; source scripts/lib/anyage-lib.sh
     P85_STEPS="p85_baseline anyage_step_setup p85_joiner_nodes p85_joiner_onboard p85_election_reserved p85_proofs p85_handoff p85_install_activation anyage_step_frozen p85_j_stalls p85_recovery p85_resolved anyage_step_l2 p85_restarts p85_epoch_switches"

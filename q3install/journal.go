@@ -1,8 +1,7 @@
-// Package q3install is the durable, crash-atomic installation journal of a Q3 activation (briefs/q3-design-v2.md section 4).
-// It persists the committed activation record and the progress of the ordered participant installs, so that a crash at any
-// point resumes or completes the exact installation and never leaves a half-installed epoch that signers can use. It is
-// inactive: nothing in the node opens a Journal yet, and the component wiring (root, safety module, shard, signing authority,
-// snapshot publication) is a later slice.
+// Package q3install is the durable, crash-atomic installation journal of a Q3 activation.
+// It persists the committed activation record and progress of the ordered
+// participant installs. Root and shard runtimes resume the same installation
+// after a crash, and signers can use the epoch only after it completes.
 //
 // A journal never erases or rewrites anything: it appends a staged record, one marker per finished step and a completion
 // marker. It performs no Delete, so no safety decision, history entry or high-water mark can be cleared to repair an

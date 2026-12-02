@@ -1,5 +1,6 @@
-// Package handoff is an inert wire and state contract for the D4 handoff.
-// No consensus or transaction admission path calls this package.
+// Package handoff defines the D4 epoch handoff wire format and state
+// transitions used by consensus and shard admission.
+// See docs/design/d4-epoch-handoff-state-machine.md.
 package handoff
 
 import (

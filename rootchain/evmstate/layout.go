@@ -1,6 +1,5 @@
 // Package evmstate verifies Ethereum account and storage proofs of the P85 custody and registry contracts against the EVM state root the
-// root already certified, and reads from them the facts a Retirement or RejectResult control needs
-// (briefs/p85-pr1c-control-records.md sections 3 and 4).
+// root already certified, and reads from them the facts a Retirement or RejectResult control needs.
 package evmstate
 
 import (

@@ -17,7 +17,7 @@ import (
 // can be verified. It changes only at events (an H, the end of a freeze, a projected record): progress at an ordinary block is a function
 // of the state and the block's round, and the UC time of a record is the committed timestamp of the block that carried its event, so an
 // empty block leaves the committed digest unchanged. The records themselves are not part of it: they are derived once, in order, and
-// retained by the store (briefs/p85-pr1c-control-records.md sections 5 and 8).
+// retained by the store.
 //
 // The registry-side reference model (Projector, Tracker, Clock) is a second implementation of the same progress rules and is compared
 // against this one event by event in the tests.

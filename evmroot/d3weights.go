@@ -30,7 +30,7 @@ import (
 const (
 	// MaxTotalWeight is the one profile bound B on a committed committee's total weight, and MaxMemberWeight on one member (it cannot
 	// exceed the total). The bound keeps every sum and threshold inside uint64 with room to spare and, more importantly, bounds the
-	// weighted leader schedule's period (internal/weightcap, briefs/leader-lookup.md). Real stake above it is quantized to fit
+	// weighted leader schedule's period (internal/weightcap, docs/design/p85-weight-quantization.md). Real stake above it is quantized to fit
 	// before it is committed; nothing larger is admitted.
 	MaxMemberWeight uint64 = weightcap.B
 	MaxTotalWeight  uint64 = weightcap.B

@@ -1,7 +1,7 @@
 # M3 bootstrap trust-pin policy (H5 policy only)
 
 **Policy draft, not a new checkpoint format or a production authorization.** The
-owner decision is D-M2-1 in `briefs/m2-decisions.md`: a checkpoint authority must
+owner decision is [D-M2-1](../design/m2-h1-trust-identity.md): a checkpoint authority must
 be provisioned independently, or the new pin must be authenticated by a currently
 trusted pin; sequence numbers are monotonic; pins expire and refresh; and key
 governance is documented. The owner has deferred any new serialized checkpoint

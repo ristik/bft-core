@@ -118,7 +118,7 @@ Use the compatible exact source revisions in [pins.json](pins.json), including t
 ureth and aggregator already exercised by [H6](../../docs/operations/h6/README.md)
 and the [faucet evidence](faucet/evidence/README.md). The BFT pin includes the merged
 faucet. Fetch three separate clean source checkouts at those commits; never use
-`main`, a moving tag or the old fake-executor docker-compose.evm.yml for this stack.
+`main`, a moving tag or the old fake-executor `deploy/local/docker-compose.evm.yml` for this stack.
 Build on Debian 12/bookworm (the runtime ABI); building on a newer glibc host
 can produce incompatible ELF files. Build requirements and Go/Rust versions are in [the operator guide](../../docs/operations/testnet/OPERATOR.md#2-prerequisites).
 Linux packaging is new groundwork; H6's native macOS evidence does not validate it.

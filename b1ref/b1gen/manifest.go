@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 )
 
-// FormatVersion identifies the manifest layout (briefs/b1-any-age-contract.md section 0).
+// FormatVersion identifies the manifest layout.
 const FormatVersion = "b1-vectors/any-age-v1"
 
 // Pins are the sources the vectors are written against.

@@ -5,7 +5,7 @@ import (
 	"math"
 )
 
-// The B1 registry keeps every installed validator epoch forever (briefs/b1-any-age-contract.md section 1): no window, no ring, no pruning,
+// The B1 registry keeps every installed validator epoch forever: no window, no ring, no pruning,
 // no deletion. Entries are looked up directly by epoch. Two cursors are kept apart: I, the imported tip (the greatest contiguously installed
 // epoch, the durable import cursor), and the usable origin (U, O) that certificate acceptance reads; there is no preload mode: after every update a ready registry has U = I.
 var (
@@ -21,7 +21,7 @@ var (
 	ErrOriginAtOrAfterEnd       = errors.New("b1state: origin round is at or past the usable epoch's end")
 	ErrFirstOriginBeforeGenesis = errors.New("b1state: first usable origin epoch precedes the genesis epoch")
 	// ErrImportedUsableMismatch: while a usable origin exists, the usable epoch is the imported tip after every update. There is no preload
-	// mode (briefs/b1-any-age-contract.md section preload): the block that installs entries is the block that moves the origin onto the new tip.
+	// mode: the block that installs entries is the block that moves the origin onto the new tip.
 	ErrImportedUsableMismatch = errors.New("b1state: the usable epoch is not the imported tip")
 )
 

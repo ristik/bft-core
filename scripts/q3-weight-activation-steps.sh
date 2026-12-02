@@ -1,5 +1,5 @@
 # Sourced by reth-paired-devnet.sh (Q3_WEIGHT_LANE=1, H3_ASSIGNMENT_LANE=1, F8_MIXED_LANE=1, M2_PROFILE2=1, SIGNING=authority) after the first paid
-# certified block, in place of m2-profile2-handoffs.sh. Q3 #50 slice E (briefs/q3-design-v2.md section 5 item 3, section 6 row E): ONE coupled
+# certified block, in place of m2-profile2-handoffs.sh. Q3 slice E (https://github.com/ristik/bft-core/issues/50): ONE coupled
 # handoff from the layout-2 unit PoA to mirrored weights 6,1,1,1 that activates Q1 scheme 2, Q2 weighted EVM requests and the #399 selector through
 # the committed activation record, then progress, a real TC, a heavy-validator crash across E, negative controls, and the evidence pack.
 # Every step prints PASS or FAIL; a FAIL tears down what the lane started and exits nonzero. Roots and shard nodes run with --q3-lane (their own

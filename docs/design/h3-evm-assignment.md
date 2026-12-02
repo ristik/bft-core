@@ -223,8 +223,7 @@ epoch-0 configuration are refused.
 
 ## Amendment: #85 lifecycle (candidate version 5, PR 1a)
 
-Design: `briefs/p85-design-v5.md` sections 5 and 10 item 1 (docs/design/pos-architecture.md on PR #415). Inactive: nothing builds these candidates
-in production, and there is no migration (greenroom, one format).
+See [PoS architecture](pos-architecture.md) and [PR #415](https://github.com/ristik/bft-core/pull/415). The wired PoS lane builds and verifies these candidates. The layout has one format.
 
 - **One candidate format, two kinds.** `Candidate.Kind` is `KindPrimary` (J) or `KindRecovery` (K). Both carry the full recovery
   `Authorization` (K, the exact last acknowledged committee, with its base root body and assignment hash), so a primary whose K is not the
@@ -312,8 +311,7 @@ in production, and there is no migration (greenroom, one format).
   block certified in the parent, its state root the retained block's; custody's facts at P must show a request, no live exposure or
   lot reference, records caught up and the chain digest verbatim; the carrying block's progress must reach the maximum liability anchor;
   it is refused while any handoff is in flight (a conservative stand-in for "no prepared/session obligation for the generation"); a
-  repeat with the same digest emits nothing, another digest conflicts (`State.Retired`). RejectResult (contracts#73, bft-core#857,
-  `briefs/73-reject-result-design.md`): only at a quiet control state (idle, aborted, or a Prepare whose freeze lapsed and whose cooldown
+  repeat with the same digest emits nothing, another digest conflicts (`State.Retired`). RejectResult (contracts#73, [bft-core #857](https://github.com/ristik/bft-core/issues/857)): only at a quiet control state (idle, aborted, or a Prepare whose freeze lapsed and whose cooldown
   has passed, `PrepareDeadAfterCooldown`: carrying round > ordered + 24 + 24), with no committed handoff awaiting its acknowledgement, the
   progress tracker not frozen and the result not already resolved; it names the next attempt of the root's own authority (0 at idle, else
   the control state's attempt + 1). Election's attempt counter is not compared with it: the two count different things. One witness proves

@@ -1,6 +1,6 @@
 # X4 shadow comparison adapter (step A)
 
-`briefs/x4-shadow-campaign-design.md` section 2. For a devnet that carries the staking modules but does NOT run the authoritative election hook, the adapter
+[X4 #58](https://github.com/ristik/bft-core/issues/58). For a devnet that carries the staking modules but does NOT run the authoritative election hook, the adapter
 compares the real `ElectionPolicy.elect` with an independent reference, at identical inputs, on certified state.
 
 | file | role |

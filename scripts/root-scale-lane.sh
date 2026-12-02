@@ -4,11 +4,11 @@
 #   live = quorum   (N - (N - quorum) down)  -> the shard must keep certifying
 #   live = quorum-1 (one more down)          -> certification must stall, roots still up
 #   restart the last stopped root            -> certification must resume (control validity)
-# Design: briefs/dev2-128-root-experiment-design.md (§49). N=128: quorum 86, 42 down / 43 down. N=16: quorum 11, 5 / 6.
+# N=128: quorum 86, 42 down / 43 down. N=16: quorum 11, 5 / 6.
 # A same-host functional smoke, not a WAN, Byzantine or performance guarantee ("single server, one operator").
 #
 # Run from the repository root (helper.sh's ownership checks require the checkout as cwd). Stops only pids it recorded.
-# Host lock (briefs/host-test-plan-2026-11-02.md): -L <lockDir> (e.g. ~/host-lock) makes the driver take <lockDir>/<name>-root-scale itself, refuse when
+# Host lock: -L <lockDir> (e.g. ~/host-lock) makes the driver take <lockDir>/<name>-root-scale itself, refuse when
 # anyone else holds a file there, and release it on every exit. A run on a shared host MUST pass -L; without it the driver warns.
 # -P secs: how long the quorum-live progress control may take (default 180); -R secs: resume wait (240); -C secs: during that control, CPU-profile
 #   root1 with `sudo perf record -g -p <its pid>` for that long (Linux, sudo needed: perf_event_paranoid=4) and write the top symbols and the share of

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The host wrapper of the packaged handoff (#437 item 1; arch ruling briefs/package-operator-rpc-ruling.md).
+"""The host wrapper of the packaged handoff (#437 item 1).
 
 `ubft root handoff propose` runs the plan, intent and endorse phases of ONE attempt in one process against every old root's loopback-only operator endpoint.
 In the package each validator entity's root and shard share a private network namespace and the operator listeners bind to the generation's loopback address

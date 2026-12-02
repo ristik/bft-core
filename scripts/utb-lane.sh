@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The combined UTB acceptance lane (briefs/utb-signed-entries-design.md §11.4): the any-age/P85 lane (one aggregation partition, the EVM shard, ordinary
+# The combined UTB acceptance lane: the any-age/P85 lane (one aggregation partition, the EVM shard, ordinary
 # handoff K->J with acknowledgement, stalled successor L and exact-K recovery) with the signed trust-base entry profile on from the first voting epoch,
 # the aggregator of ristik/aggregator-go integration/enshrined-evm at a pinned commit (§11.3), an independent reference client and the JS SDK client.
 #

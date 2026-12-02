@@ -1,7 +1,6 @@
 package cmd
 
-// `ubft governance`: the Foundation's side of the validator registry (VT-10b, bft-core#1190; design briefs/validator-registry-design-final.md
-// sections 3.5 and 3.5.6). The FoundationMultisig (3-of-5, VR's governor) approves one call, VR.queue(kind, payload) or VR.cancel(id), under
+// `ubft governance`: the Foundation's side of the validator registry (VT-10b, https://github.com/ristik/bft-core/issues/1190, docs/design/validator-registry/schema-v1.md). The FoundationMultisig (3-of-5, VR's governor) approves one call, VR.queue(kind, payload) or VR.cancel(id), under
 // an EIP-712 digest; the Foundation's tooling is a pipeline of files, so that every signer works offline on his own key:
 //
 //	signer init      create or locate a signer's key (exclusive create, never replaced)

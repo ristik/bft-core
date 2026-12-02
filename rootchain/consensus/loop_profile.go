@@ -10,7 +10,7 @@ import (
 // loopProfileInterval is how often the consensus loop reports where its time went.
 const loopProfileInterval = 30 * time.Second
 
-// loopProfile is a measurement aid for scaling runs (briefs/dev2-128-root-experiment-design.md): per root network message type, how many
+// loopProfile is a measurement aid for scaling runs: per root network message type, how many
 // messages the single consensus loop handled and how long it spent in handleRootNetMsg (which includes the signature checks of the
 // message), and how much of the interval the loop spent in root network message handling (busyMs is that time only: certification requests, frontier requests and timers are not in it, so it is not the loop's total utilisation). It is touched only by the loop goroutine and costs two clock reads per message.
 type loopProfile struct {

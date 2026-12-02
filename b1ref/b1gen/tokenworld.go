@@ -4,7 +4,7 @@ import (
 	"fmt"
 )
 
-// TokenWorld certifies the anchors of token-level histories (briefs/b1-any-age-vectors.md family H): the History registry
+// TokenWorld certifies the anchors of token-level histories: the History registry
 // (epochs 0..8, U = I = 8, O = 1,000,000, scheme 1 then 2), aggregation partition 1 whose shard depth in each epoch is Depth(epoch)
 // (a topology change is a depth change), and a second partition so every certificate has one Unicity-tree step. The state root each
 // anchor certifies is the caller's: a bridge projection computes it as the RSMT root over the token's leaves in that shard round.

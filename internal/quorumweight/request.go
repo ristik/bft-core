@@ -1,6 +1,6 @@
 package quorumweight
 
-// Shard request quorum (Q2, briefs/q2-design.md sections 1 and 2): the EVM shard's request threshold floor(W/2)+1, the
+// Shard request quorum (Q2): the EVM shard's request threshold floor(W/2)+1, the
 // strict no-quorum (impossibility) test M+U < Q, and the immutable context that fixes which weights those are computed from.
 // Root quorums keep Threshold (floor(2W/3)+1); the two are never substitutes. Production contexts are unit-weighted: the
 // weighted EVM context is constructible but no production site builds one until the Q3 activation.

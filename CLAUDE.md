@@ -55,7 +55,7 @@ The CLI binary `ubft` provides commands for different node types:
 
 ### Test Environment Setup
 
-`setup-nodes.sh`/`start.sh`/`stop.sh` only stand up the **root chain** on this
+`deploy/local/setup-nodes.sh`, `deploy/local/start.sh` and `deploy/local/stop.sh` only stand up the **root chain** on this
 branch — their `-m`/`-t`/`-p money`/`-p tokens` flags documented in earlier
 versions of this file no longer exist; there is no built-in money/token
 partition to point them at (see "Shard nodes" above). For a shard node, set
@@ -66,9 +66,9 @@ what `cli/ubft/cmd` actually accepts.
 
 ```bash
 # Root chain only
-./setup-nodes.sh -r 3   # 3 root nodes; -c to reset db files instead
-./start.sh -r            # start the root nodes
-./stop.sh -a              # stop everything
+./deploy/local/setup-nodes.sh -r 3   # 3 root nodes; -c to reset db files instead
+./deploy/local/start.sh -r            # start the root nodes
+./deploy/local/stop.sh -a              # stop everything
 ```
 
 Generated node configurations are in `test-nodes/` directory.

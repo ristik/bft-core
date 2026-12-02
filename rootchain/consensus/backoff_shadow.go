@@ -7,8 +7,7 @@ import (
 	"time"
 )
 
-// UBFT_SHADOW_BACKOFF=1 turns the shadow model of a capped exponential backoff of timeout-vote rebroadcast on (measurement only; arch's review of
-// briefs/dev2-timeout-backoff-design.md, step 1). It changes nothing: the node still rebroadcasts exactly as before. The model only classifies each
+// UBFT_SHADOW_BACKOFF=1 turns the shadow model of a capped exponential backoff of timeout-vote rebroadcast on (measurement only). It changes nothing: the node still rebroadcasts exactly as before. The model only classifies each
 // rebroadcast the node actually made as one the backoff schedule would have sent or would have suppressed, and counts the registrations of new
 // signers that would have brought a due send forward. UBFT_SHADOW_BACKOFF_C is the cap factor (default 4).
 const (

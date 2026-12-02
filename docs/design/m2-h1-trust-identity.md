@@ -3,8 +3,7 @@
 Status: PR 1 encoding contract and vectors. No runtime trust transition or store migration is enabled here.
 
 This applies [D3 §4](d3-weighted-consensus-trust-base.md#4-versioned-trust-base-identity-v2),
-[D4 §§1–3](d4-epoch-handoff-state-machine.md#1-phases), and D-M2-4 in
-`briefs/m2-decisions.md`. D3 and D4 are accepted designs per
+[D4 §§1–3](d4-epoch-handoff-state-machine.md#1-phases), and the D-M2-4 decision. D3 and D4 are accepted designs per
 `docs/pos/m0-acceptance.md`; their model APIs do not themselves authenticate a live handoff.
 
 ## Trust-base body and lineage

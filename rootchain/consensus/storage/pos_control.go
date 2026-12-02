@@ -12,7 +12,7 @@ import (
 	"github.com/unicitynetwork/bft-core/rootrecords"
 )
 
-// The P85 root controls the executor orders after a block's certifications (briefs/p85-pr1c-control-records.md section 5). CloseLiability
+// The P85 root controls the executor orders after a block's certifications. CloseLiability
 // is verified here against facts a ClosureAuthority extracts from the retained terminal bundle; the executor itself checks the control
 // against those facts, against the root's own state (is this epoch's closure outstanding, was H ordered at this round) and against the
 // digests it derives from the frozen identity records. Nothing in a control is taken on its submitter's word.
@@ -55,7 +55,7 @@ var (
 )
 
 // ResultReservationLifetimeProgress is how many canonical progress rounds an election result may stay reserved before any root validator
-// may reject it (contracts#73, briefs/73-reject-result-design.md): an explicit reservation deadline in the registry's progress clock,
+// may reject it (contracts#73): an explicit reservation deadline in the registry's progress clock,
 // which the result's reservation progress is stamped from. A result proven lost needs no age. One consensus constant: no override.
 // 16,384 rounds is about two hours at the observed ~2.2 progress rounds per second: an attended operator handoff's budget, counted from the
 // reservation (publication and approvals neither reset nor protect it; only a root-ordered live handoff does), not a measured SLA.
@@ -162,7 +162,7 @@ type WitnessSource interface {
 }
 
 // RetirementFacts are what certified custody and registry state at P establish about one identity generation, proven from one state
-// root (briefs/p85-pr1c-control-records.md section 3). The authority reports them; the executor decides.
+// root. The authority reports them; the executor decides.
 type RetirementFacts struct {
 	ID, Generation     uint64
 	RefDigest          [32]byte // custody's exposureChain, verbatim
