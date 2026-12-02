@@ -824,7 +824,7 @@ func genHandoffEncodings(b *vb, rid vrword.Word) {
 		}
 		b.add("freeze v5 "+m.name, "handoff.freezeV5", map[string]any{"mutation": m.name}, map[string]any{"ok": false, "error": err.Error()})
 	}
-	nullRefs, _ := types.Cbor.Marshal([]any{handoffview.FreezeDomain, uint64(handoffview.FreezeVersion), handoffview.FreezeV5{Candidate: enc, Certificate: cert.canonical(), Witness: []byte("w")}})
+	nullRefs, _ := types.Cbor.Marshal([]any{handoffview.FreezeDomain, uint64(handoffview.FreezeVersion), handoffview.FreezeV5{Candidate: enc, Certificate: cert.Canonical(), Witness: []byte("w")}})
 	if _, err := handoffview.DecodeFreezeV5(nullRefs); err == nil {
 		b.fail("freeze with null lists accepted")
 	}

@@ -1,7 +1,6 @@
 package vrschema
 
 import (
-	"bytes"
 	"errors"
 	"math/big"
 

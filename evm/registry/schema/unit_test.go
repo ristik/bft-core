@@ -136,7 +136,7 @@ func TestRuleSupportEvidenceBoundIsFrozen(t *testing.T) {
 		}
 		return out
 	}
-	require.NoError(t, handoffview.RuleSupportEvidence{Refs: refs(1024)}.check())
-	require.ErrorIs(t, handoffview.RuleSupportEvidence{Refs: refs(1025)}.check(), vrword.ErrOversize)
-	require.ErrorIs(t, handoffview.RuleSupportEvidence{Fresh: make([]rulesupport.SupportCommitment, 1025)}.check(), vrword.ErrOversize)
+	require.NoError(t, handoffview.RuleSupportEvidence{Refs: refs(1024)}.Check())
+	require.ErrorIs(t, handoffview.RuleSupportEvidence{Refs: refs(1025)}.Check(), vrword.ErrOversize)
+	require.ErrorIs(t, handoffview.RuleSupportEvidence{Fresh: make([]rulesupport.SupportCommitment, 1025)}.Check(), vrword.ErrOversize)
 }

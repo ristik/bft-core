@@ -200,7 +200,7 @@ func (f FreezeV5) Encode() ([]byte, error) {
 	if !bytes.Equal(f.Candidate, f.Certificate.Assembly.Candidate) {
 		return nil, fmt.Errorf("%w: freeze candidate is not the certified assembly's", rulesupport.ErrHandoff)
 	}
-	if err := f.RuleSupport.check(); err != nil {
+	if err := f.RuleSupport.Check(); err != nil {
 		return nil, err
 	}
 	f = f.canonical()
@@ -264,7 +264,7 @@ func KReadinessStakingID(r Readiness) ([]byte, error) {
 
 // check: refs are 32-byte digests strictly ascending (no duplicate), at most 1024; fresh commitments strictly ascending by
 // (stakingID, ruleId), at most 1024; K readiness strictly ascending by the stakingID it names (one per K member), at most 16.
-func (e RuleSupportEvidence) check() error {
+func (e RuleSupportEvidence) Check() error {
 	if len(e.Refs) > MaxSupportRefs || len(e.Fresh) > MaxSupportFresh || len(e.KReadiness) > MaxKReadiness {
 		return fmt.Errorf("%w: rule-support evidence bounds", vrword.ErrOversize)
 	}
@@ -318,7 +318,7 @@ func (e RuleSupportEvidence) canonical() RuleSupportEvidence {
 	return e
 }
 
-func (c ViewCertificate) canonical() ViewCertificate {
+func (c ViewCertificate) Canonical() ViewCertificate {
 	rs := make([]Readiness, len(c.Readiness))
 	for i, r := range c.Readiness {
 		rs[i] = r.canonical()
@@ -328,7 +328,7 @@ func (c ViewCertificate) canonical() ViewCertificate {
 }
 
 func (f FreezeV5) canonical() FreezeV5 {
-	f.Certificate = f.Certificate.canonical()
+	f.Certificate = f.Certificate.Canonical()
 	f.RuleSupport = f.RuleSupport.canonical()
 	return f
 }
@@ -370,7 +370,7 @@ func (c ViewCertificate) Encode() ([]byte, error) {
 			return nil, err
 		}
 	}
-	return types.Cbor.Marshal(c.canonical())
+	return types.Cbor.Marshal(c.Canonical())
 }
 
 // DecodeViewCertificate accepts exactly the canonical encoding.
