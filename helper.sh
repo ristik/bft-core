@@ -712,10 +712,10 @@ function start_one_evm_validator() {
   fi
 
   local certifiedIntervalArgs=()
-  local certifiedInterval
-  certifiedInterval=$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("partitionParams") or {}).get("min_certified_block_interval", ""))' "${shardConfArgs[1]}") || return 1
-  if [ -n "$certifiedInterval" ] && [ "$certifiedInterval" != 0 ] && [ "$certifiedInterval" != 0s ]; then
-    certifiedIntervalArgs=(--require-certified-block-interval-v1)
+  local certifiedIntervalFlag
+  certifiedIntervalFlag=$(evm_certified_block_interval_flag "${shardConfArgs[1]}") || return 1
+  if [ -n "$certifiedIntervalFlag" ]; then
+    certifiedIntervalArgs=("$certifiedIntervalFlag")
   fi
   build/ubft shard-node run --home "test-nodes/evm$i" --executor "$executor" \
     --address "/ip4/127.0.0.1/tcp/$port" --bootnodes "$bootnodes" \
@@ -729,6 +729,16 @@ function start_one_evm_validator() {
     ${EVM_EXTRA_ARGS:-} \
     >> "test-nodes/evm$i/debug.log" 2>&1 &
   echo $! > "test-nodes/evm$i/pid"
+}
+
+# Legacy configurations omit the parameter and can start with an older ubft.
+# Delegate the decision for any configured value to the shard's Go parser.
+function evm_certified_block_interval_flag() {
+  local configured
+  configured=$(python3 -c 'import json,sys; print("min_certified_block_interval" in (json.load(open(sys.argv[1])).get("partitionParams") or {}))' "$1") || return 1
+  if [ "$configured" = True ]; then
+    build/ubft shard-conf certified-block-interval-flag "$1"
+  fi
 }
 
 # --- ownership -------------------------------------------------------------------------------

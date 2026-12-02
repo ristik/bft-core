@@ -146,9 +146,10 @@ def certified_block_interval_flags(ubft, interval_ms):
         return []
     if interval_ms is not None and interval_ms < 0:
         raise VRGenesisError(f'{flag}-ms must be nonnegative')
-    supported = flag in run(ubft, 'shard-conf', 'generate', '--help') and all(
-        REQUIRE_CERTIFIED_BLOCK_INTERVAL in run(ubft, 'shard-node', command, '--help')
-        for command in ('run', 'restore'))
+    supported = (flag in run(ubft, 'shard-conf', 'generate', '--help')
+                 and 'certified-block-interval-flag' in run(ubft, 'shard-conf', '--help')
+                 and all(REQUIRE_CERTIFIED_BLOCK_INTERVAL in run(ubft, 'shard-node', command, '--help')
+                         for command in ('run', 'restore')))
     if not supported:
         if interval_ms is not None:
             raise VRGenesisError(f'this ubft cannot enforce the certified block interval v1. Use an updated binary')

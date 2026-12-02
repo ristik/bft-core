@@ -383,6 +383,8 @@ type shardNodeRunFlags struct {
 	shardNodeSigningFlags
 }
 
+const requireCertifiedBlockIntervalV1Flag = "require-certified-block-interval-v1"
+
 func shardNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	return shardNodeExecutionCmd(baseFlags, false)
 }
@@ -465,7 +467,7 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 	cmd.Flags().DurationVar(&flags.BlockInterval, "target-block-interval", 0,
 		"best-effort minimum interval between this validator's blocks: the leader delays building until it has passed since its previous block, and a follower waits that much longer for it. "+
 			"Not part of block validity; peers and replay never check it. 0 (the default) builds one block per certification round trip. The shard conf's T2 must cover it (see 'shard-node doctor')")
-	cmd.Flags().BoolVar(&flags.RequireCertifiedBlockIntervalV1, "require-certified-block-interval-v1", false,
+	cmd.Flags().BoolVar(&flags.RequireCertifiedBlockIntervalV1, requireCertifiedBlockIntervalV1Flag, false,
 		"require a positive certified block interval and support for its v1 signing policy")
 	cmd.Flags().BoolVar(&flags.ArchivePublicReads, "archive-public-reads", false,
 		"serve archive reads (never writes) to peers that are not validators, such as root-free followers, under a separate bounded budget")
@@ -719,7 +721,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}
 	if flags.RequireCertifiedBlockIntervalV1 && minCertifiedBlockInterval == 0 {
-		return fmt.Errorf("--require-certified-block-interval-v1 needs a positive %s in the shard configuration", shardnode.MinCertifiedBlockIntervalParam)
+		return fmt.Errorf("--%s needs a positive %s in the shard configuration", requireCertifiedBlockIntervalV1Flag, shardnode.MinCertifiedBlockIntervalParam)
 	}
 	const rootBlockRate = consensus.BlockRate * time.Millisecond
 	if err := shardnode.CheckCertifiedBlockInterval(minCertifiedBlockInterval, flags.BlockInterval, shardConf.T2Timeout, rootBlockRate); err != nil {
