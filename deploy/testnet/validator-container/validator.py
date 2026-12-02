@@ -530,6 +530,8 @@ def shard_command(n, pins, k):
     verified seed pin into the slot's own (empty) home, as a joiner starts."""
     d, evm = auth_dir(k), evm_dir(k)
     roots, shards = peers('root'), peers('shard')
+    conf = RELEASE/'full-shard-conf.json'
+    params = (read(conf).get('partitionParams') or {}) if conf.is_file() else {}
     args = ['--home', evm, *p2p(n, 'shard', 1), '--bootnodes', ','.join(roots + shards),
             '--rpc-server-address', '127.0.0.1:29352', '--trust-base', RELEASE/'trust-base.json',
             '--full-shard-conf', RELEASE/'full-shard-conf.json', '--executor', 'engine-api',
@@ -542,6 +544,10 @@ def shard_command(n, pins, k):
             '--journal-candidates', 4096, '--journal-observations', 8192, '--journal-bytes', 134217728,
             '--signing-authority-socket', d/'client.sock', '--signing-authority-credential', d/'client.cred',
             '--target-block-interval', '10000ms', *UTB, '--utb-genesis-id', pins['utb_genesis_id']]
+    if 'min_certified_block_interval' in params:
+        flag = command('handoff-ubft', 'shard-conf', 'certified-block-interval-flag', conf, output=True).stdout.strip()
+        if flag:
+            args.append(flag)
     if active_file(k).exists():
         return ['ubft', 'shard-node', 'run', *args]
     return ['ubft', 'shard-node', 'restore', *args, '--tip-uc', HOME/'seed-pin.uc.cbor', '--tip-tr', HOME/'seed-pin.tr.cbor',

@@ -17,6 +17,26 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import vr_dev_keys  # noqa: E402
+import vr_genesis  # noqa: E402
+
+
+class CertifiedBlockInterval(unittest.TestCase):
+    def test_new_binary_defaults_to_one_second_and_accepts_explicit_values(self):
+        flag = '--min-certified-block-interval'
+        help_text = f'{flag} certified-block-interval-flag {vr_genesis.REQUIRE_CERTIFIED_BLOCK_INTERVAL}'
+        with patch.object(vr_genesis, 'run', return_value=help_text):
+            self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', None), [flag, '1000ms'])
+            self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', 1500), [flag, '1500ms'])
+            self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', 0), [])
+
+    def test_older_pin_keeps_the_interval_off_and_refuses_an_explicit_minimum(self):
+        # Older binaries lack the launcher query even if they support the v1 run and restore flag.
+        help_text = f'--min-certified-block-interval {vr_genesis.REQUIRE_CERTIFIED_BLOCK_INTERVAL}'
+        with patch.object(vr_genesis, 'run', return_value=help_text), redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(vr_genesis.certified_block_interval_flags('ubft', None), [])
+            self.assertIn('signing interval off', stderr.getvalue())
+            with self.assertRaisesRegex(vr_genesis.VRGenesisError, 'cannot enforce'):
+                vr_genesis.certified_block_interval_flags('ubft', 1000)
 
 
 def fake_keys():

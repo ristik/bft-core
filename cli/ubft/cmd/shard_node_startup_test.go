@@ -666,3 +666,63 @@ func TestShardNodeRun_EndpointPairing(t *testing.T) {
 		})
 	}
 }
+
+func TestShardNodeRequiresCertifiedBlockIntervalV1(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the CLI binary")
+	}
+	bin := buildUbft(t)
+	home, shardConf, trustBase := shardHome(t, bin)
+	const flag = "--require-certified-block-interval-v1"
+	for _, command := range []string{"run", "restore"} {
+		out, err := exec.CommandContext(t.Context(), bin, "shard-node", command, "--help").CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		require.Contains(t, string(out), flag)
+	}
+	out, err := exec.CommandContext(t.Context(), bin, "shard-node", "run", "--home", home,
+		"--shard-conf", shardConf, "--trust-base", trustBase, flag).CombinedOutput()
+	require.Error(t, err, "%s", out)
+	require.Contains(t, string(out), flag+" needs a positive min_certified_block_interval")
+}
+
+func TestCertifiedBlockIntervalLaunchFlag(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the CLI binary")
+	}
+	bin := buildUbft(t)
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "build"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "build", "ubft"),
+		[]byte("#!/bin/sh\necho 'unknown command: certified-block-interval-flag' >&2\nexit 1\n"), 0o700))
+	helper := filepath.Join(repoRoot(t), "helper.sh")
+	conf := filepath.Join(dir, "shard-conf.json")
+	for _, tc := range []struct {
+		name   string
+		params map[string]string
+		want   string
+	}{
+		{name: "absent"},
+		{name: "0s", params: map[string]string{"min_certified_block_interval": "0s"}},
+		{name: "0ms", params: map[string]string{"min_certified_block_interval": "0ms"}},
+		{name: "signed zero", params: map[string]string{"min_certified_block_interval": "+0.000s"}},
+		{name: "positive", params: map[string]string{"min_certified_block_interval": "1s"}, want: "--require-certified-block-interval-v1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := json.Marshal(map[string]any{"t2timeout": 5 * time.Second, "partitionParams": tc.params})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(conf, cfg, 0o600))
+
+			out, err := exec.CommandContext(t.Context(), bin, "shard-conf", "certified-block-interval-flag", conf).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			require.Equal(t, tc.want, strings.TrimSpace(string(out)))
+
+			launch := exec.CommandContext(t.Context(), "bash", "-c",
+				`source "$1" && evm_certified_block_interval_flag "$2"`, "test-launcher", helper, filepath.Base(conf))
+			launch.Dir = dir
+			launch.Env = append(os.Environ(), "LANE_SLOT=2")
+			out, err = launch.CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			require.Equal(t, tc.want, strings.TrimSpace(string(out)))
+		})
+	}
+}

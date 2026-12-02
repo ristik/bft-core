@@ -527,6 +527,7 @@ func newShardWorld(t *testing.T, cfg shardWorldConfig) *shardWorld {
 	w.c.start(w.c.all()...)
 	w.c.warm(8, w.c.all()...)
 	// the shards are built on the LIVE shard configuration (the assignment changes its hash after the first live round), then introduced to the roots
+	cfg.shardOpts.RootBlockRate = cfg.blockRate
 	w.shards = addRealShards(t, w.transport, w.c, cfg.shardOpts, w.traceLog)
 	for id := range w.shards {
 		w.ids = append(w.ids, id)
@@ -653,6 +654,9 @@ func addRealShards(t *testing.T, x *liveTransport, c *q4bLive, opts shardnode.BF
 	// shard's only one. newShardWorld asserts the live certificates really name it.
 	opts.InstalledShardConfs = map[uint64][]byte{liveShardEpoch: bytes.Clone(si.ShardConfHash)}
 	opts.T2Timeout = f.ShardConf.T2Timeout
+	var err error
+	opts.MinCertifiedBlockInterval, err = shardnode.MinCertifiedBlockInterval(f.ShardConf)
+	require.NoError(t, err)
 	ids := make([]string, 0, len(f.ShardNodes))
 	for id := range f.ShardNodes {
 		ids = append(ids, id)
@@ -777,9 +781,20 @@ func shortID(id string) string { return id[len(id)-6:] }
 // shard's own work: its round driver builds a new attempt from the pending entry its executor still holds, signs it, sends it, and the roots accept it.
 func TestIngressLossWithRealShardsRecoversThroughTheT2Repeat(t *testing.T) {
 	requireLive976(t)
+	t.Run("default", func(t *testing.T) {
+		testRealShardsT2Repeat(t, q3fixture.Options{PeerEVM: true})
+	})
+	t.Run("certified_interval", func(t *testing.T) {
+		testRealShardsT2Repeat(t, q3fixture.Options{PeerEVM: true, EVMT2: 5 * time.Second,
+			Params: map[string]string{shardnode.MinCertifiedBlockIntervalParam: "1s"}})
+	})
+}
+
+func testRealShardsT2Repeat(t *testing.T, fixture q3fixture.Options) {
+	t.Helper()
 	opts := shardnode.DefaultBFTClientOptions
 	opts.MaxResubmits = -1
-	w := newShardWorld(t, shardWorldConfig{names: liveRootNames(), options: q3fixture.Options{PeerEVM: true}, timeout: 2 * time.Second, blockRate: phaseLockBlockRate, shardOpts: opts})
+	w := newShardWorld(t, shardWorldConfig{names: liveRootNames(), options: fixture, timeout: 2 * time.Second, blockRate: phaseLockBlockRate, shardOpts: opts})
 	w.waitFor("the real shard certifies", 2*time.Minute, func() bool { return w.certCount() >= 4 })
 
 	t.Logf("before the drop: %d certificates sampled, %d requests seen at the roots", w.certCount(), len(w.requestsSince(time.Time{})))

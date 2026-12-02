@@ -122,10 +122,14 @@ class BlockInterval(unittest.TestCase):
         self.assertEqual(self.topo(4,block_interval_ms=0),self.topo(4),'0 is exactly the package without pacing')
         self.assertFalse(any('--target-block-interval' in svc['entrypoint'] for svc in self.topo(4)['services'].values()))
     def test_a_joiner_entity_gets_the_interval(self):
-        four=self.topo(4,block_interval_ms=10000)
+        four=self.topo(4,block_interval_ms=10000,require_certified_block_interval=True)
+        flag='--require-certified-block-interval-v1'
+        self.assertIn(flag,four['services']['shard1']['entrypoint'])
+        self.assertNotIn(flag,self.topo(4)['services']['shard1']['entrypoint'])
         got=joiner.joiner_services(four,5,'r4','e4')
         shard=got['shard5']['entrypoint']
         self.assertEqual(shard[shard.index('--target-block-interval')+1],'10000ms')
+        self.assertIn(flag,shard)
 class B1Layout(unittest.TestCase):
     def test_the_package_is_on_the_single_b1_layout(self):
         source=(generate.HERE/'generate.py').read_text()

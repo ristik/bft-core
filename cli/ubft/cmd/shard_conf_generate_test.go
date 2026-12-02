@@ -4,11 +4,13 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 )
 
@@ -49,4 +51,41 @@ func TestShardConf_Generate(t *testing.T) {
 	require.Len(t, rec.Validators, 1)
 	require.Len(t, rec.PartitionParams, 1)
 	require.Equal(t, "6", rec.PartitionParams["dFG"])
+
+	for _, tc := range []struct {
+		flag string
+		t2   string
+		want time.Duration
+		bad  bool
+	}{
+		{flag: "1s", t2: "5000", want: time.Second},
+		{flag: "1s", t2: "1100", bad: true},
+		{flag: "0", t2: "2500"},
+		{flag: "-1s", t2: "5000", bad: true},
+		{flag: "2500ms", t2: "2500", bad: true},
+	} {
+		t.Run(tc.flag+"_"+tc.t2, func(t *testing.T) {
+			home := t.TempDir()
+			cmd := New(logF)
+			cmd.baseCmd.SetArgs([]string{
+				"shard-conf", "generate", "--home", home, "--network-id", "5",
+				"--partition-id", "8", "--partition-type-id", "8", "--epoch", "1",
+				"--epoch-start", "100", "--t2-timeout", tc.t2, "--min-certified-block-interval", tc.flag,
+			})
+			err := cmd.Execute(t.Context())
+			if tc.bad {
+				require.ErrorContains(t, err, shardnode.MinCertifiedBlockIntervalParam)
+				return
+			}
+			require.NoError(t, err)
+			conf, err := util.ReadJsonFile(filepath.Join(home, "shard-conf-8_1.json"), &types.PartitionDescriptionRecord{})
+			require.NoError(t, err)
+			got, err := shardnode.MinCertifiedBlockInterval(conf)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+			if tc.want == 0 {
+				require.NotContains(t, conf.PartitionParams, shardnode.MinCertifiedBlockIntervalParam)
+			}
+		})
+	}
 }
