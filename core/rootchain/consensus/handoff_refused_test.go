@@ -18,7 +18,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -198,7 +197,7 @@ func TestHandoffRefusalClass(t *testing.T) {
 		want string
 	}{
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, rootregistry.ErrH3), handoffRefusedDeterministic},
-		{vradmit.ErrCertificate, handoffRefusedDeterministic},
+		{fmt.Errorf("%w: (9) view certificate", rootregistry.ErrAdmission), handoffRefusedDeterministic},
 		{errors.New("VR Freeze refused: the frozen commitment"), handoffRefusedLocal}, // an unclassified error is never remembered
 		{errors.Join(storage.ErrVRFreeze, storage.ErrVRUnavailable), handoffRefusedLocal},
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrWitnessUnavailable), handoffRefusedLocal},
@@ -207,9 +206,9 @@ func TestHandoffRefusalClass(t *testing.T) {
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, fmt.Errorf("%w: entry 2", rootregistry.ErrAckGate)), handoffRefusedLocal},
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, rootregistry.ErrActivation), handoffRefusedLocal},
 		// the items the Prepare fixes stay deterministic
-		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, vradmit.ErrCommit), handoffRefusedDeterministic},
-		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, vradmit.ErrVerdicts), handoffRefusedDeterministic},
-		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, vradmit.ErrInconsistent), handoffRefusedDeterministic},
+		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, fmt.Errorf("%w: (3) output commitment", rootregistry.ErrAdmission)), handoffRefusedDeterministic},
+		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, fmt.Errorf("%w: (6) verdicts", rootregistry.ErrAdmission)), handoffRefusedDeterministic},
+		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, fmt.Errorf("%w: (8) health at the frozen parent", rootregistry.ErrAdmission)), handoffRefusedDeterministic},
 	} {
 		require.Equal(t, c.want, handoffRefusalClass(c.err), "%v", c.err)
 	}

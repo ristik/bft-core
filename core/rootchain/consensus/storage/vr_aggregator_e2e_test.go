@@ -74,7 +74,7 @@ func newVXAggregators(t *testing.T, fault vxAggFault) *vxPartitions {
 	}
 	expected, err := epochtrust.PDRHash(replaced)
 	require.NoError(t, err)
-	payload, err := vrschema.EncodeChange(rootregistry.KindReplaceAggregator, uint64(9), f.agg.ShardID.Bytes(), expected, raw, popRaw)
+	payload, err := rootregistry.EncodeChange(rootregistry.KindReplaceAggregator, uint64(9), f.agg.ShardID.Bytes(), expected, raw, popRaw)
 	require.NoError(t, err)
 	f.extraShards = []*types.PartitionDescriptionRecord{f.agg}
 	verdict := uint64(rootregistry.VerdictAccepted)

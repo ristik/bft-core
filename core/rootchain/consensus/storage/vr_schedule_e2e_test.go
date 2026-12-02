@@ -11,7 +11,7 @@ import (
 )
 
 func schedulePayload(t *testing.T, rule string, epoch uint64) []byte {
-	p, err := vrschema.EncodeChange(rootregistry.KindScheduleActivation, vrschema.RuleID(rule), vrschema.Keccak([]byte("release")), epoch, uint64(10_000), "test")
+	p, err := rootregistry.EncodeChange(rootregistry.KindScheduleActivation, vrschema.RuleID(rule), vrschema.Keccak([]byte("release")), epoch, uint64(10_000), "test")
 	require.NoError(t, err)
 	return p
 }

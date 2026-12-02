@@ -233,7 +233,15 @@ func TestVROutputsArePrefetchedAtExecution(t *testing.T) {
 	}
 }
 
-func newPipe() (pipeStream, pipeStream) { a, b := net.Pipe(); return pipeStream{a}, pipeStream{b} }
+type pipeStream struct{ net.Conn }
+
+func (pipeStream) CloseWrite() error { return nil }
+func (p pipeStream) Reset() error    { return p.Conn.Close() }
+
+func newPipe() (pipeStream, pipeStream) {
+	a, b := net.Pipe()
+	return pipeStream{a}, pipeStream{b}
+}
 
 type readerFunc func(root [32]byte) (*vrhandoff.Output, error)
 

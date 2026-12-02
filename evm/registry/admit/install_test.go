@@ -68,7 +68,7 @@ func ixAdd(t *testing.T, id uint64, p *types.PartitionDescriptionRecord, seeds .
 	}
 	pb, err := types.Cbor.Marshal(pops)
 	require.NoError(t, err)
-	b, err := vrschema.EncodeChange(rootregistry.KindAddPartition, raw, pb)
+	b, err := rootregistry.EncodeChange(rootregistry.KindAddPartition, raw, pb)
 	require.NoError(t, err)
 	return b
 }
@@ -77,7 +77,7 @@ func ixUpdate(t *testing.T, cur, succ *types.PartitionDescriptionRecord) []byte 
 	t.Helper()
 	h, err := epochtrust.PDRHash(cur)
 	require.NoError(t, err)
-	b, err := vrschema.EncodeChange(rootregistry.KindUpdatePartition, uint64(cur.PartitionID), cur.ShardID.Bytes(), h, ixRaw(t, succ))
+	b, err := rootregistry.EncodeChange(rootregistry.KindUpdatePartition, uint64(cur.PartitionID), cur.ShardID.Bytes(), h, ixRaw(t, succ))
 	require.NoError(t, err)
 	return b
 }
@@ -106,7 +106,7 @@ func TestCommittedPartitionChangesInstallAtTheActivationRound(t *testing.T) {
 	succ.T2Timeout = 4 * time.Second
 	succ.PartitionParams["note"] = "v2"
 	added := ixPDR(t, 10, 10, 0, 2, 3)
-	limits, err := vrschema.EncodeChange(rootregistry.KindCommitteeLimits, uint64(1), uint64(4), uint64(7))
+	limits, err := rootregistry.EncodeChange(rootregistry.KindCommitteeLimits, uint64(1), uint64(4), uint64(7))
 	require.NoError(t, err)
 	rc := []rootregistry.RegistryChange{{ID: 3, Kind: uint64(rootregistry.KindCommitteeLimits), Payload: limits}, {ID: 4, Kind: uint64(rootregistry.KindAddPartition), Payload: ixAdd(t, 4, added, 2, 3)},
 		{ID: 6, Kind: uint64(rootregistry.KindUpdatePartition), Payload: ixUpdate(t, agg, succ)}}

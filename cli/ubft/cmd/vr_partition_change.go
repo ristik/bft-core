@@ -141,7 +141,7 @@ func newVRAddPartitionCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			payload, err := vrschema.EncodeChange(rootregistry.KindAddPartition, raw, popRaw)
+			payload, err := rootregistry.EncodeChange(rootregistry.KindAddPartition, raw, popRaw)
 			if err != nil {
 				return err
 			}
@@ -175,7 +175,7 @@ func newVRUpdatePartitionCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			payload, err := vrschema.EncodeChange(rootregistry.KindUpdatePartition, uint64(succ.PartitionID), succ.ShardID.Bytes(), expected, raw)
+			payload, err := rootregistry.EncodeChange(rootregistry.KindUpdatePartition, uint64(succ.PartitionID), succ.ShardID.Bytes(), expected, raw)
 			if err != nil {
 				return err
 			}
@@ -289,7 +289,7 @@ nodes of the shard switch to the new set at the activation round of the next epo
 			if err != nil {
 				return err
 			}
-			payload, err := vrschema.EncodeChange(rootregistry.KindReplaceAggregator, uint64(succ.PartitionID), succ.ShardID.Bytes(), expected, raw, popRaw)
+			payload, err := rootregistry.EncodeChange(rootregistry.KindReplaceAggregator, uint64(succ.PartitionID), succ.ShardID.Bytes(), expected, raw, popRaw)
 			if err != nil {
 				return err
 			}
@@ -315,7 +315,7 @@ func newVRCommitteeLimitsCmd() *cobra.Command {
 an output must have nMin <= size <= nMax, or be strictly closer to that range than the committee in force, so lowering nMax below the
 current size shrinks the committee over several outputs instead of failing it.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			payload, err := vrschema.EncodeChange(rootregistry.KindCommitteeLimits, uint64(nMin), uint64(nTarget), uint64(nMax))
+			payload, err := rootregistry.EncodeChange(rootregistry.KindCommitteeLimits, uint64(nMin), uint64(nTarget), uint64(nMax))
 			if err != nil {
 				return err
 			}

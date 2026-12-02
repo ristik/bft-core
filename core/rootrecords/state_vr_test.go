@@ -9,7 +9,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -141,11 +140,6 @@ func TestRejectOutputProjectsThePairOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, recordcodec.OutputRejected{ResultID: id32(0xc1), Reason: recordcodec.RejExpired, ReadyBitmap: 0b11}, o)
 	require.NoError(t, Verify(recs))
-	// the frozen pair is vrschema's projection of the same data
-	pair, err := vrschema.ProjectRejectResult(recs[0].Data)
-	require.NoError(t, err)
-	require.Equal(t, recs[0].Data, pair[0][1])
-	require.Equal(t, recs[1].Data, pair[1][1])
 
 	_, _, err = next.RejectOutput(id32(0xc1), recordcodec.RejInvalidated, 0, 0, 51, 1_000)
 	require.ErrorIs(t, err, ErrResultResolved)
@@ -360,12 +354,7 @@ func TestRejectOutputMissedProjectsTheMissBetweenThePair(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, recordcodec.PoPMissed{ResultID: id32(0xc1), Deadline: 4_200, MissedBitmap: 0b10000}, m)
 	require.NoError(t, Verify(recs))
-	three, err := vrschema.ProjectRejectResultMissed(recs[0].Data, recordcodec.PoPMissed{Deadline: 4_200, MissedBitmap: 0b10000})
-	require.NoError(t, err)
-	require.Len(t, three, 3)
-	for i := range three {
-		require.Equal(t, recs[i].Data, three[i][1])
-	}
+
 	_, _, err = next.RejectOutputMissed(id32(0xc1), recordcodec.RejExpired, 0, 0, 4_200, 1, 51, 1_000)
 	require.ErrorIs(t, err, ErrResultResolved)
 	before := s.Digest()

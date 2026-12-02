@@ -2,6 +2,7 @@ package vrschema
 
 import (
 	"fmt"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"time"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
@@ -80,7 +81,7 @@ func fxChangePoPs(changeID uint64, pdr *types.PartitionDescriptionRecord, base i
 }
 
 func mustChange(kind uint8, vals ...any) []byte {
-	b, err := EncodeChange(kind, vals...)
+	b, err := rootregistry.EncodeChange(kind, vals...)
 	if err != nil {
 		panic(fmt.Sprintf("kind %d: %v", kind, err))
 	}

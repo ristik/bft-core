@@ -92,7 +92,7 @@ func newVXPartitions(t *testing.T, mutate func(*types.PartitionDescriptionRecord
 	require.NoError(t, err)
 	succRaw, err := types.Cbor.Marshal(f.aggNext)
 	require.NoError(t, err)
-	update, err := vrschema.EncodeChange(rootregistry.KindUpdatePartition, uint64(9), f.agg.ShardID.Bytes(), expected, succRaw)
+	update, err := rootregistry.EncodeChange(rootregistry.KindUpdatePartition, uint64(9), f.agg.ShardID.Bytes(), expected, succRaw)
 	require.NoError(t, err)
 	f.extraShards = []*types.PartitionDescriptionRecord{f.agg}
 	f.extraChanges = []rootregistry.RegistryChange{{ID: 5, Kind: uint64(rootregistry.KindAddPartition), Payload: add}, {ID: 6, Kind: uint64(rootregistry.KindUpdatePartition), Payload: update}}
@@ -119,7 +119,7 @@ func (f *vxPartitions) addPayload(t *testing.T) []byte {
 	}
 	popRaw, err := types.Cbor.Marshal(pops)
 	require.NoError(t, err)
-	add, err := vrschema.EncodeChange(rootregistry.KindAddPartition, addRaw, popRaw)
+	add, err := rootregistry.EncodeChange(rootregistry.KindAddPartition, addRaw, popRaw)
 	require.NoError(t, err)
 	return add
 }
@@ -392,7 +392,7 @@ func TestVRAChangeOfAPartitionAddedInTheSameOutputIsRejectedInvalid(t *testing.T
 	require.NoError(t, err)
 	raw, err := types.Cbor.Marshal(succ)
 	require.NoError(t, err)
-	update, err := vrschema.EncodeChange(rootregistry.KindUpdatePartition, uint64(f.added.PartitionID), f.added.ShardID.Bytes(), expected, raw)
+	update, err := rootregistry.EncodeChange(rootregistry.KindUpdatePartition, uint64(f.added.PartitionID), f.added.ShardID.Bytes(), expected, raw)
 	require.NoError(t, err)
 	f.extraChanges[1] = rootregistry.RegistryChange{ID: 6, Kind: uint64(rootregistry.KindUpdatePartition), Payload: update, Verdict: uint64(rootregistry.VerdictInvalid)}
 	f.build()

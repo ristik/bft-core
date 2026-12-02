@@ -28,22 +28,6 @@ const (
 	ModuleActionConfirmExit = 3
 )
 
-// EncodeChange is abi.encode of a kind's fields.
-func EncodeChange(kind uint8, vals ...any) ([]byte, error) {
-	ts, ok := rootregistry.ChangePayloadTypes[kind]
-	if !ok {
-		return nil, fmt.Errorf("%w: change kind %d", vrword.ErrUnknownKind, kind)
-	}
-	b, err := vrword.EncodeABI(ts, vals)
-	if err != nil {
-		return nil, err
-	}
-	if len(b) > rootregistry.MaxChangePayload {
-		return nil, vrword.ErrOversize
-	}
-	return b, nil
-}
-
 // QueueEnv is the VR state a queue-time check reads.
 type QueueEnv struct {
 	KnownRootEpoch uint64

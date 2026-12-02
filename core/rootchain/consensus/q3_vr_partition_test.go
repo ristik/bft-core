@@ -12,7 +12,6 @@ import (
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -44,7 +43,7 @@ func vrRegistry(t *testing.T) func(extra []*types.PartitionDescriptionRecord) []
 		_, infos := testutils.CreateTestNodes(t, 2)
 		added := &types.PartitionDescriptionRecord{Version: 1, NetworkID: q3fixture.Network, PartitionID: vrAdded, PartitionTypeID: 10, TypeIDLen: 8,
 			UnitIDLen: 256, T2Timeout: 3 * time.Second, Validators: infos}
-		add, err := vrschema.EncodeChange(rootregistry.KindAddPartition, cbor(added), []byte{0x80})
+		add, err := rootregistry.EncodeChange(rootregistry.KindAddPartition, cbor(added), []byte{0x80})
 		require.NoError(t, err)
 
 		cur := byPartition[vrUpdated]
@@ -53,7 +52,7 @@ func vrRegistry(t *testing.T) func(extra []*types.PartitionDescriptionRecord) []
 		succ.T2Timeout = 9 * time.Second
 		h, err := epochtrust.PDRHash(cur)
 		require.NoError(t, err)
-		update, err := vrschema.EncodeChange(rootregistry.KindUpdatePartition, uint64(vrUpdated), cur.ShardID.Bytes(), h, cbor(succ))
+		update, err := rootregistry.EncodeChange(rootregistry.KindUpdatePartition, uint64(vrUpdated), cur.ShardID.Bytes(), h, cbor(succ))
 		require.NoError(t, err)
 
 		old := byPartition[vrReplaced]
@@ -62,7 +61,7 @@ func vrRegistry(t *testing.T) func(extra []*types.PartitionDescriptionRecord) []
 		require.NoError(t, err)
 		oh, err := epochtrust.PDRHash(old)
 		require.NoError(t, err)
-		replace, err := vrschema.EncodeChange(rootregistry.KindReplaceAggregator, uint64(vrReplaced), old.ShardID.Bytes(), oh, cbor(repl), []byte{0x80})
+		replace, err := rootregistry.EncodeChange(rootregistry.KindReplaceAggregator, uint64(vrReplaced), old.ShardID.Bytes(), oh, cbor(repl), []byte{0x80})
 		require.NoError(t, err)
 		return []rootregistry.RegistryChange{{ID: 5, Kind: uint64(rootregistry.KindAddPartition), Payload: add},
 			{ID: 6, Kind: uint64(rootregistry.KindUpdatePartition), Payload: update}, {ID: 7, Kind: uint64(rootregistry.KindReplaceAggregator), Payload: replace}}

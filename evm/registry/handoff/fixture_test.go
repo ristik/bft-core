@@ -100,7 +100,7 @@ func newFixture(t *testing.T) *fixture {
 		Installed: installed, Lifecycle: assignment.LifecycleContext{Incumbent: f.k, IncumbentAssignment: base, Policy: continuity.Policy{MaxM: 4, MaxDistNum: 1, MaxDistDen: 2}},
 		Fold: rootregistry.FoldContext{Network: network, SuccessorRootEpoch: 2, Installed: map[types.PartitionShardID]*types.PartitionDescriptionRecord{shard: installed},
 			EVMPartition: evmPart, ControlPartition: handoffstate.D4ControlPartition}.Input()}
-	limits, err := vrschema.EncodeChange(rootregistry.KindCommitteeLimits, uint64(3), uint64(4), uint64(7))
+	limits, err := rootregistry.EncodeChange(rootregistry.KindCommitteeLimits, uint64(3), uint64(4), uint64(7))
 	require.NoError(t, err)
 	changes := []rootregistry.RegistryChange{{ID: 4, Kind: uint64(rootregistry.KindCommitteeLimits), Payload: limits}}
 	f.out = f.output(f.j, changes)

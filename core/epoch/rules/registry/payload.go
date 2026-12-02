@@ -55,6 +55,22 @@ var ChangePayloadTypes = map[uint8][]string{
 	KindForceRemove:        {"uint64"},
 }
 
+// EncodeChange is abi.encode of a kind's fields.
+func EncodeChange(kind uint8, vals ...any) ([]byte, error) {
+	ts, ok := ChangePayloadTypes[kind]
+	if !ok {
+		return nil, fmt.Errorf("%w: change kind %d", vrword.ErrUnknownKind, kind)
+	}
+	b, err := vrword.EncodeABI(ts, vals)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > MaxChangePayload {
+		return nil, vrword.ErrOversize
+	}
+	return b, nil
+}
+
 // DecodeChangePayload is the strict decoder of one kind's payload (size bound first, then the exact ABI shape).
 func DecodeChangePayload(kind uint8, payload []byte) ([]any, error) {
 	ts, ok := ChangePayloadTypes[kind]

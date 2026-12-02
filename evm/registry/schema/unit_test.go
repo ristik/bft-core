@@ -68,7 +68,7 @@ func TestABIRoundTripAndStrictness(t *testing.T) {
 				vals[i] = uint64(7)
 			}
 		}
-		enc, err := EncodeChange(kind, vals...)
+		enc, err := rootregistry.EncodeChange(kind, vals...)
 		require.NoError(t, err)
 		back, err := rootregistry.DecodeChangePayload(kind, enc)
 		require.NoError(t, err)

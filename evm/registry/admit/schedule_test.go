@@ -14,7 +14,7 @@ import (
 )
 
 func schedChange(t *testing.T, id uint64, rule string, release byte, epoch uint64) rootregistry.RegistryChange {
-	p, err := vrschema.EncodeChange(rootregistry.KindScheduleActivation, vrschema.RuleID(rule), vrword.Word{release}, epoch, uint64(5000), "x")
+	p, err := rootregistry.EncodeChange(rootregistry.KindScheduleActivation, vrschema.RuleID(rule), vrword.Word{release}, epoch, uint64(5000), "x")
 	require.NoError(t, err)
 	return rootregistry.RegistryChange{ID: id, Kind: uint64(rootregistry.KindScheduleActivation), Payload: p}
 }

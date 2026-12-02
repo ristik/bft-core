@@ -83,7 +83,7 @@ func TestCommitteeLimitsQueueCheck(t *testing.T) {
 		{[3]uint64{0, 1, 1}, false}, {[3]uint64{2, 1, 3}, false}, {[3]uint64{1, 4, 3}, false}, {[3]uint64{1, 16, 17}, false}, {[3]uint64{17, 17, 17}, false},
 		{[3]uint64{1, 1, 1 << 32}, false},
 	} {
-		p, err := vrschema.EncodeChange(rootregistry.KindCommitteeLimits, c.l[0], c.l[1], c.l[2])
+		p, err := rootregistry.EncodeChange(rootregistry.KindCommitteeLimits, c.l[0], c.l[1], c.l[2])
 		if err != nil {
 			require.False(t, c.ok, "%v", c.l) // outside uint32: refused by the ABI shape
 			continue

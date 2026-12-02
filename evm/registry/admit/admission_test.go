@@ -40,7 +40,7 @@ func TestAdmissionRefusesOnePerItem(t *testing.T) {
 			a.Candidate.Identities = ids
 		}},
 		{"3 a registry change not the bound one", ErrCommit, func(w *world, a *Admission) {
-			p, _ := vrschema.EncodeChange(rootregistry.KindCommitteeLimits, uint64(4), uint64(4), uint64(7))
+			p, _ := rootregistry.EncodeChange(rootregistry.KindCommitteeLimits, uint64(4), uint64(4), uint64(7))
 			a.Candidate.RegistryChanges = []rootregistry.RegistryChange{{ID: 4, Kind: uint64(rootregistry.KindCommitteeLimits), Payload: p}}
 		}},
 		{"3 K is not the acknowledged committee", ErrCommit, func(w *world, a *Admission) { a.Lifecycle.Incumbent = w.j }},
@@ -54,7 +54,7 @@ func TestAdmissionRefusesOnePerItem(t *testing.T) {
 		}},
 		{"5 a missing PoP", rootregistry.ErrH3, func(w *world, a *Admission) { a.Candidate.PoPs = a.Candidate.PoPs[1:] }},
 		{"5 a supersession carrying an Accepted root-side change", rootregistry.ErrH3, func(w *world, a *Admission) {
-			add, _ := vrschema.EncodeChange(rootregistry.KindAddPartition, []byte{1}, []byte{0x80})
+			add, _ := rootregistry.EncodeChange(rootregistry.KindAddPartition, []byte{1}, []byte{0x80})
 			a.Candidate.Supersedes = &assignment.Supersession{}
 			a.Candidate.RegistryChanges = append(append([]rootregistry.RegistryChange(nil), a.Candidate.RegistryChanges...),
 				rootregistry.RegistryChange{ID: 5, Kind: uint64(rootregistry.KindAddPartition), Payload: add})
