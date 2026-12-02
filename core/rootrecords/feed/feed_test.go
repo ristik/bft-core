@@ -10,13 +10,13 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 func id32(b byte) [32]byte { return [32]byte{b, b, b, b} }
@@ -60,15 +60,15 @@ func buildChain(t *testing.T, n int) chain {
 // cutOf is the committed block's control state and the tree path of its leaf, and the origin that block's certificate names.
 func (c chain) cutOf(t *testing.T, round, refTime uint64) (Cut, evmroot.RootOriginV2) {
 	t.Helper()
-	control := &evmroot.ControlState{Network: 5, Epoch: 2, Phase: "idle", PreviousDigest: make([]byte, 32), Pos: c.state.Bytes()}
+	control := &handoffstate.ControlState{Network: 5, Epoch: 2, Phase: "idle", PreviousDigest: make([]byte, 32), Pos: c.state.Bytes()}
 	other := make([]byte, 32)
 	other[0] = 7
 	tree, err := types.NewUnicityTree(crypto.SHA256, []*types.UnicityTreeData{
-		{Partition: evmroot.D4ControlPartition, ShardTreeRoot: control.Digest()},
+		{Partition: handoffstate.D4ControlPartition, ShardTreeRoot: control.Digest()},
 		{Partition: 7, ShardTreeRoot: other},
 	})
 	require.NoError(t, err)
-	path, err := tree.Certificate(evmroot.D4ControlPartition)
+	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 	return Cut{Control: control, Path: path}, evmroot.RootOriginV2{NetworkID: 5, RootRound: round, RootEpoch: 2, ReferenceTime: refTime, UnicityTreeRoot: tree.RootHash()}
 }
@@ -131,15 +131,15 @@ func TestACutIsRefusedUnlessEveryLinkToTheOriginHolds(t *testing.T) {
 	otherCut, otherOrigin := other.cutOf(t, 110, 1_600)
 
 	// a control state with garbage where the source state goes, placed honestly in a tree of its own
-	garbage := &evmroot.ControlState{Network: 5, Epoch: 2, Phase: "idle", PreviousDigest: make([]byte, 32), Pos: []byte{1, 2, 3}}
-	gtree, err := types.NewUnicityTree(crypto.SHA256, []*types.UnicityTreeData{{Partition: evmroot.D4ControlPartition, ShardTreeRoot: garbage.Digest()}})
+	garbage := &handoffstate.ControlState{Network: 5, Epoch: 2, Phase: "idle", PreviousDigest: make([]byte, 32), Pos: []byte{1, 2, 3}}
+	gtree, err := types.NewUnicityTree(crypto.SHA256, []*types.UnicityTreeData{{Partition: handoffstate.D4ControlPartition, ShardTreeRoot: garbage.Digest()}})
 	require.NoError(t, err)
-	gpath, err := gtree.Certificate(evmroot.D4ControlPartition)
+	gpath, err := gtree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
-	noPos := &evmroot.ControlState{Network: 5, Epoch: 2, Phase: "idle", PreviousDigest: make([]byte, 32)}
-	ntree, err := types.NewUnicityTree(crypto.SHA256, []*types.UnicityTreeData{{Partition: evmroot.D4ControlPartition, ShardTreeRoot: noPos.Digest()}})
+	noPos := &handoffstate.ControlState{Network: 5, Epoch: 2, Phase: "idle", PreviousDigest: make([]byte, 32)}
+	ntree, err := types.NewUnicityTree(crypto.SHA256, []*types.UnicityTreeData{{Partition: handoffstate.D4ControlPartition, ShardTreeRoot: noPos.Digest()}})
 	require.NoError(t, err)
-	npath, err := ntree.Certificate(evmroot.D4ControlPartition)
+	npath, err := ntree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 
 	cases := map[string]func() (Cut, evmroot.RootOriginV2){
@@ -163,11 +163,11 @@ func TestACutIsRefusedUnlessEveryLinkToTheOriginHolds(t *testing.T) {
 			sibling := make([]byte, 32)
 			sibling[0] = 99
 			tree, err := types.NewUnicityTree(crypto.SHA256, []*types.UnicityTreeData{
-				{Partition: evmroot.D4ControlPartition, ShardTreeRoot: good.Control.Digest()},
+				{Partition: handoffstate.D4ControlPartition, ShardTreeRoot: good.Control.Digest()},
 				{Partition: 7, ShardTreeRoot: sibling},
 			})
 			require.NoError(t, err)
-			path, err := tree.Certificate(evmroot.D4ControlPartition)
+			path, err := tree.Certificate(handoffstate.D4ControlPartition)
 			require.NoError(t, err)
 			return Cut{Control: good.Control, Path: path}, origin
 		},

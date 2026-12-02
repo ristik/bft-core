@@ -8,19 +8,18 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-go-base/types"
-	"go.etcd.io/bbolt"
-
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-go-base/types"
+	"go.etcd.io/bbolt"
 )
 
 func cutBlock(epoch, round uint64, pos []byte) *ExecutedBlock {
 	return &ExecutedBlock{
 		BlockData:  &rctypes.BlockData{Round: round, Epoch: epoch},
-		ShardState: ShardStates{Control: &evmroot.ControlState{Network: 5, Epoch: 1, Phase: "idle", PreviousDigest: make([]byte, 32), Pos: pos}},
+		ShardState: ShardStates{Control: &handoffstate.ControlState{Network: 5, Epoch: 1, Phase: "idle", PreviousDigest: make([]byte, 32), Pos: pos}},
 		HashAlgo:   crypto.SHA256,
 	}
 }
@@ -60,7 +59,7 @@ func TestTheCutRingKeepsTheLatestAndEvictsTheOldest(t *testing.T) {
 	var r cutRing
 	k := func(i uint64) CutKey { return CutKey{Network: 5, Epoch: 1, Round: i} }
 	for i := uint64(1); i <= MaxRetainedCuts+3; i++ {
-		r.put(k(i), ControlCut{Control: &evmroot.ControlState{Epoch: i}})
+		r.put(k(i), ControlCut{Control: &handoffstate.ControlState{Epoch: i}})
 	}
 	for i := uint64(1); i <= 3; i++ {
 		_, ok := r.get(k(i))
@@ -71,7 +70,7 @@ func TestTheCutRingKeepsTheLatestAndEvictsTheOldest(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, i, cut.Control.Epoch)
 	}
-	r.put(k(10), ControlCut{Control: &evmroot.ControlState{Epoch: 99}})
+	r.put(k(10), ControlCut{Control: &handoffstate.ControlState{Epoch: 99}})
 	cut, _ := r.get(k(10))
 	require.EqualValues(t, 99, cut.Control.Epoch)
 	require.Len(t, r.order, MaxRetainedCuts)
@@ -86,7 +85,7 @@ func commitFixture(t *testing.T, db PersistentStore) (*BlockTree, *ExecutedBlock
 	t.Helper()
 	rootBlock, childBlock := mockExecutedBlock(1, 0), mockExecutedBlock(2, 1)
 	rootBlock.ShardState.Changed, childBlock.ShardState.Changed = ShardSet{}, ShardSet{}
-	childBlock.ShardState.Control = &evmroot.ControlState{Network: 5, Epoch: 1, Phase: "idle", PreviousDigest: make([]byte, 32), Pos: rootrecords.NewState(1, 1).Bytes()}
+	childBlock.ShardState.Control = &handoffstate.ControlState{Network: 5, Epoch: 1, Phase: "idle", PreviousDigest: make([]byte, 32), Pos: rootrecords.NewState(1, 1).Bytes()}
 	root, child := newNode(&rootBlock), newNode(&childBlock)
 	root.addChild(child)
 	bt := &BlockTree{root: root, roundToNode: map[uint64]*node{1: root, 2: child}, blocksDB: db}

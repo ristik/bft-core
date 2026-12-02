@@ -6,11 +6,12 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"errors"
-	"github.com/libp2p/go-libp2p/core/peer"
 	"testing"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -18,7 +19,6 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/rules"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -139,7 +139,7 @@ func TestVRRecoveryRoute(t *testing.T) {
 	judged := 0
 	w.r.manager.vr = &vrHandoff{recoveryEligible: func(*storage.ExecutedBlock, evmassign.Candidate) error { judged++; return verdict }}
 	x := w.r.manager
-	idle := &evmroot.ControlState{Epoch: 2, Phase: "idle", VR: vrBytes(t, 2, 0)}
+	idle := &handoffstate.ControlState{Epoch: 2, Phase: "idle", VR: vrBytes(t, 2, 0)}
 
 	require.False(t, x.vrRecoveryRoute(w.block, idle, 20), "no request: the VR path")
 	require.Zero(t, judged)
@@ -163,9 +163,9 @@ func TestVRRecoveryRoute(t *testing.T) {
 
 	// an aborted attempt plans the next one
 	x.setHandoffIntent(recoveryPlanOf(w, 4, 3))
-	aborted := &evmroot.ControlState{Epoch: 2, Phase: "aborted", Attempt: 3, VR: vrBytes(t, 2, 4)}
+	aborted := &handoffstate.ControlState{Epoch: 2, Phase: "aborted", Attempt: 3, VR: vrBytes(t, 2, 4)}
 	require.True(t, x.vrRecoveryRoute(w.block, aborted, 30))
-	require.False(t, x.vrRecoveryRoute(w.block, &evmroot.ControlState{Epoch: 2, Phase: "aborted", Attempt: 7, VR: vrBytes(t, 2, 8)}, 30), "another attempt's intent is dead")
+	require.False(t, x.vrRecoveryRoute(w.block, &handoffstate.ControlState{Epoch: 2, Phase: "aborted", Attempt: 7, VR: vrBytes(t, 2, 8)}, 30), "another attempt's intent is dead")
 }
 
 // A failed eligibility read must not clear a retry that registered the very same plan while the check was in flight.
@@ -178,7 +178,7 @@ func TestVRRecoveryDropIsPerRegistration(t *testing.T) {
 		x.setHandoffIntent(plan) // the operator retries: identical bytes, a new registration
 		return errors.New("read error")
 	}}
-	idle := &evmroot.ControlState{Epoch: 2, Phase: "idle", VR: vrBytes(t, 2, 0)}
+	idle := &handoffstate.ControlState{Epoch: 2, Phase: "idle", VR: vrBytes(t, 2, 0)}
 	require.False(t, x.vrRecoveryRoute(w.block, idle, 20))
 	require.NotNil(t, x.pendingIntent(0), "the retry's registration survives the earlier check's failure")
 
@@ -193,9 +193,9 @@ func TestVRRecoveryRouteFollowsTheCommittedPrepare(t *testing.T) {
 	x := w.r.manager
 	x.vr = &vrHandoff{recoveryEligible: func(*storage.ExecutedBlock, evmassign.Candidate) error { return ErrVRRecoveryIneligible }}
 	body := bytes.Repeat([]byte{0x77}, 32)
-	prepare := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 2, Attempt: 0, OrderedRound: 10, ActivationRound: 200, PredecessorBodyID: bytes.Repeat([]byte{1}, 32),
+	prepare := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 2, Attempt: 0, OrderedRound: 10, ActivationRound: 200, PredecessorBodyID: bytes.Repeat([]byte{1}, 32),
 		NextBodyID: body, FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32), Kind: "prepare"}
-	prepared := &evmroot.ControlState{Epoch: 2, Phase: "prepared", Attempt: 0, OrderedRound: 10, RecordBytes: prepare.Bytes(), VR: vrBytes(t, 2, 0)}
+	prepared := &handoffstate.ControlState{Epoch: 2, Phase: "prepared", Attempt: 0, OrderedRound: 10, RecordBytes: prepare.Bytes(), VR: vrBytes(t, 2, 0)}
 
 	require.False(t, x.vrRecoveryRoute(w.block, prepared, 12), "a Prepare of no plan this root holds (a VR primary's, or a restart lost the plan)")
 
@@ -225,7 +225,7 @@ func TestVRRecoveryRouteFollowsTheCommittedPrepare(t *testing.T) {
 func (w *recoveryWorld) idleVRParent(t *testing.T, parentHash []byte) (*rctypes.QuorumCert, *storage.ExecutedBlock) {
 	t.Helper()
 	x := w.r.manager
-	w.block.ShardState.Control = &evmroot.ControlState{Network: 5, Epoch: 2, Phase: "idle", VR: vrBytes(t, 2, 0), PredecessorBodyID: w.block.ShardState.Control.PredecessorBodyID}
+	w.block.ShardState.Control = &handoffstate.ControlState{Network: 5, Epoch: 2, Phase: "idle", VR: vrBytes(t, 2, 0), PredecessorBodyID: w.block.ShardState.Control.PredecessorBodyID}
 	si := w.block.ShardState.States[w.key]
 	si.IR.BlockHash = bytes.Clone(parentHash)
 	// the committed root block is the one CommittedFrozenParent reads
@@ -240,7 +240,7 @@ func (w *recoveryWorld) idleVRParent(t *testing.T, parentHash []byte) (*rctypes.
 }
 
 // committedAt is the committed state the plan is derived from: the head block 7 of the replica's epoch with the same pending shard.
-func (w *recoveryWorld) committedAt(t *testing.T, control *evmroot.ControlState, parentHash []byte) *abdrc.StateMsg {
+func (w *recoveryWorld) committedAt(t *testing.T, control *handoffstate.ControlState, parentHash []byte) *abdrc.StateMsg {
 	t.Helper()
 	state, err := w.r.manager.blockStore().GetState()
 	require.NoError(t, err)

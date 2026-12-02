@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"sync"
 
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // The stall phases of an opted-in endorsed handoff (the phase label of unicity_root_handoff_stall_total and the phase field of the logs).
@@ -53,7 +53,7 @@ func (n *handoffStallNotes) first(phase string, key handoffStallKey) bool {
 
 // logCommitBuild reports a Commit that could not be constructed for an opted-in endorsed attempt: once per attempt and reason at warning
 // level, then at debug level. The ordinary block stays valid until the expiry round, when the Abort is mandatory.
-func (x *ConsensusManager) logCommitBuild(ctx context.Context, round uint64, control *evmroot.ControlState, err error) {
+func (x *ConsensusManager) logCommitBuild(ctx context.Context, round uint64, control *handoffstate.ControlState, err error) {
 	x.noteHandoffStall(handoffStallCommitBuild)
 	err = errors.Join(ErrCommitBuild, err)
 	level := slog.LevelDebug
@@ -71,7 +71,7 @@ func (x *ConsensusManager) logCommitBuild(ctx context.Context, round uint64, con
 
 // logExpiryAbortFault reports a leader round that could not propose the mandatory expiry Abort. It is always an error: the ordinary fallback
 // is invalid past the cutoff, so the round ends without a proposal and the next leader must order the same Freeze-bound Abort.
-func (x *ConsensusManager) logExpiryAbortFault(ctx context.Context, msg string, round uint64, control *evmroot.ControlState, err error) {
+func (x *ConsensusManager) logExpiryAbortFault(ctx context.Context, msg string, round uint64, control *handoffstate.ControlState, err error) {
 	x.noteHandoffStall(handoffStallExpiryAbort)
 	var epoch, attempt, expiry uint64
 	if control != nil {

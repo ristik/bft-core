@@ -8,8 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3process"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
@@ -19,14 +19,14 @@ import (
 type fixtureSource struct {
 	head       *abdrc.CommittedBlock
 	path       *basetypes.UnicityTreeCertificate
-	record     evmroot.OrderedHandoffRecord
+	record     handoffstate.OrderedHandoffRecord
 	body       []byte
 	receipts   []byte
 	candidate  []byte
 	checkpoint error
 }
 
-func (s fixtureSource) HandoffCheckpoint() (*abdrc.CommittedBlock, *basetypes.UnicityTreeCertificate, evmroot.OrderedHandoffRecord, error) {
+func (s fixtureSource) HandoffCheckpoint() (*abdrc.CommittedBlock, *basetypes.UnicityTreeCertificate, handoffstate.OrderedHandoffRecord, error) {
 	return s.head, s.path, s.record, s.checkpoint
 }
 func (s fixtureSource) HandoffBody([]byte) ([]byte, error)              { return s.body, nil }

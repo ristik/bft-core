@@ -5,10 +5,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -259,7 +259,7 @@ func TestTheMissQuorumIsOfTheWholeCommittee(t *testing.T) {
 	require.ErrorIs(t, exec(f.missCert(t, stored, 5, statement(t), 1, 2, 3)), vrschema.ErrPoPMiss, "the trust base's threshold 4 binds")
 	require.NoError(t, exec(f.missCert(t, stored, 5, statement(t), 1, 2, 3, 4)))
 	f.auth.Quorum = 0
-	f.auth.Root = append(append([]evmassign.RootMember(nil), f.kRoot...), evmassign.RootMember{NodeID: f.members[5].root, Key: f.members[5].rk.pub, Weight: 1})
+	f.auth.Root = append(append([]trust.RootMember(nil), f.kRoot...), trust.RootMember{NodeID: f.members[5].root, Key: f.members[5].rk.pub, Weight: 1})
 	require.ErrorIs(t, exec(f.missCert(t, stored, 5, statement(t), 1, 2, 3)), vrschema.ErrPoPMiss, "five unit roots: quorum 4")
 	require.NoError(t, exec(f.missCert(t, stored, 5, statement(t), 1, 2, 3, 4)))
 }

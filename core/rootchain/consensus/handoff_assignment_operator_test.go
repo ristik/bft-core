@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -141,10 +143,10 @@ func rootIDs(tb *types.RootTrustBaseV1) []string {
 	return ids
 }
 
-func rootMembersOf(tb *types.RootTrustBaseV1) []evmassign.RootMember {
-	var out []evmassign.RootMember
+func rootMembersOf(tb *types.RootTrustBaseV1) []trust.RootMember {
+	var out []trust.RootMember
 	for _, n := range tb.RootNodes {
-		out = append(out, evmassign.RootMember{NodeID: n.NodeID, Key: n.SigKey, Weight: n.Stake})
+		out = append(out, trust.RootMember{NodeID: n.NodeID, Key: n.SigKey, Weight: n.Stake})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].NodeID < out[j].NodeID })
 	return out
@@ -250,7 +252,7 @@ func (f *operatorAssignmentFixture) preparedState(t *testing.T, plan abdrc.Hando
 	require.NoError(t, err)
 	id := body.Identity()
 	round := f.state.CommittedHead.Block.Round
-	record := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: plan.Attempt, OrderedRound: round + 1, ActivationRound: plan.ActivationRound,
+	record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: plan.Attempt, OrderedRound: round + 1, ActivationRound: plan.ActivationRound,
 		PredecessorBodyID: bytes.Clone(f.predecessor), NextBodyID: id[:], FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32), Kind: "prepare"}
 	control := *f.state.CommittedHead.Control
 	control.Phase, control.Attempt, control.OrderedRound, control.RecordBytes = "prepared", plan.Attempt, record.OrderedRound, record.Bytes()

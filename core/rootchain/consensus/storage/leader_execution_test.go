@@ -7,12 +7,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-go-base/types"
-	"github.com/unicitynetwork/bft-go-base/types/hex"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
 var leaderCommittee = []string{"a", "b", "c", "d"}
@@ -236,7 +235,7 @@ func TestReservedPartitionsCannotBeShards(t *testing.T) {
 	require.True(t, rctypes.ReservedPartition(rctypes.LeaderPartition))
 	require.True(t, rctypes.ReservedPartition(rctypes.ControlPartition))
 	require.False(t, rctypes.ReservedPartition(1))
-	require.EqualValues(t, evmroot.D4ControlPartition, rctypes.ControlPartition)
+	require.EqualValues(t, handoffstate.D4ControlPartition, rctypes.ControlPartition)
 	require.NotEqual(t, rctypes.LeaderPartition, rctypes.ControlPartition)
 }
 

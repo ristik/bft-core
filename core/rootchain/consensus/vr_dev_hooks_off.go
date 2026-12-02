@@ -3,12 +3,12 @@
 package consensus
 
 import (
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // devStagedExtras is the development staging hook of the vrdev build; a production build has none.
-func devStagedExtras(ids []evmassign.Identity, roots []evmroot.Member) ([]evmassign.Identity, []evmroot.Member) {
+func devStagedExtras(ids []evmassign.Identity, roots []trust.Member) ([]evmassign.Identity, []trust.Member) {
 	return ids, roots
 }
 

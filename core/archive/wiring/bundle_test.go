@@ -7,9 +7,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/archive"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/internal/testutils/handoffbundle"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -24,7 +25,7 @@ func (h *recordingBundleHistory) GetByEpoch(_ context.Context, epoch uint64) (*t
 func TestBundleVerificationSelectsPredecessorTrustEpoch(t *testing.T) {
 	history := &recordingBundleHistory{}
 	q := archive.BundleRequest{Context: transportBundleContext(), Epoch: 2}
-	bundle := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Record: evmroot.OrderedHandoffRecord{Epoch: 1}}, Body: evmroot.TrustBaseBodyV2{Epoch: 2}}
+	bundle := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Record: handoffstate.OrderedHandoffRecord{Epoch: 1}}, Body: trust.TrustBaseBodyV2{Epoch: 2}}
 	raw, err := handoffdelivery.EncodeBundle(bundle)
 	require.NoError(t, err)
 	require.ErrorContains(t, VerifyBundle(context.Background(), q, raw, history, nil), "unavailable predecessor")

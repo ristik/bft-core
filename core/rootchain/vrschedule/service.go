@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
@@ -95,7 +96,7 @@ type Committed struct {
 	Incumbents    map[string][]byte
 	K             []evmassign.Identity
 	Table         vradmit.SupportTable
-	Schedule      []vrschema.Activation
+	Schedule      []rules.Activation
 	// FrozenParent and FrozenRoot are the frozen EVM parent a committed Prepare bound and its certified state root (zero otherwise): the
 	// Freeze witness is fetched there in the background.
 	FrozenParent, FrozenRoot [32]byte
@@ -216,7 +217,7 @@ type Service struct {
 	// membership is set by the first update: until then no committed membership is known (Membership)
 	membership bool
 	tab        vradmit.SupportTable
-	sch        []vrschema.Activation
+	sch        []rules.Activation
 	// buffered messages by sender (at most BufferPerPeer each): for a future view of the current intent, or for an intent not derived
 	// here yet (kept PendingExpiry updates)
 	buffered map[string][]bufItem
@@ -431,7 +432,7 @@ func (s *Service) rebaseLocked(st *intentState, basis [32]byte) {
 }
 
 // supportBasis is the digest of the committed schedule and support table.
-func supportBasis(sch []vrschema.Activation, tab vradmit.SupportTable) [32]byte {
+func supportBasis(sch []rules.Activation, tab vradmit.SupportTable) [32]byte {
 	b, err := types.Cbor.Marshal([]any{sch, tab.Entries})
 	if err != nil {
 		return [32]byte{0xff} // the verdicts are judged again
@@ -1076,7 +1077,7 @@ func (s *Service) runCertificate(t *certTask) {
 
 type planInput struct {
 	plan PreparePlan
-	sch  []vrschema.Activation
+	sch  []rules.Activation
 	tab  vradmit.SupportTable
 	k    []evmassign.Identity
 	kr   []vrschema.Readiness // this intent's K-member readiness (support evidence)
@@ -1132,16 +1133,16 @@ func (s *Service) Prepared() (PreparePlan, bool) {
 // Only a rule the gate needs K's support for is referenced: required for the successor epoch and not latched (a latched rule is already
 // in force for K). That keeps the evidence within its frozen bound of 16 x 64 whatever the table holds, including support for a full
 // schedule's latched genesis rule (bft-core#1398).
-func supportEvidence(sch []vrschema.Activation, successorEpoch uint64, tab vradmit.SupportTable, k []evmassign.Identity) vrschema.RuleSupportEvidence {
+func supportEvidence(sch []rules.Activation, successorEpoch uint64, tab vradmit.SupportTable, k []evmassign.Identity) vrschema.RuleSupportEvidence {
 	ev := vrschema.RuleSupportEvidence{}
-	rules := map[vrschema.Word]bool{}
+	required := map[vrschema.Word]bool{}
 	for _, a := range vradmit.RequiredRules(sch, successorEpoch) {
-		if a.State != vrschema.ActLatched {
-			rules[a.RuleID] = true
+		if a.State != rules.ActLatched {
+			required[a.RuleID] = true
 		}
 	}
 	for _, c := range tab.Entries {
-		if len(c.RuleID) != 32 || !rules[vrschema.Word(c.RuleID)] {
+		if len(c.RuleID) != 32 || !required[vrschema.Word(c.RuleID)] {
 			continue
 		}
 		for _, m := range k {

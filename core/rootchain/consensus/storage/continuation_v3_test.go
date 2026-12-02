@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
@@ -102,14 +103,14 @@ func TestRequestContinuationIsIssuedOnlyForAnActivationThatLeavesTheShardUnchang
 // constructor is exercised with every other property left true.
 type contStub struct {
 	storage.VerifiedContinuation
-	record   func(*evmroot.OrderedHandoffRecord)
+	record   func(*handoffstate.OrderedHandoffRecord)
 	epoch    *uint64
 	start    *uint64
 	rootOnly *bool
 	commit   *[32]byte
 }
 
-func (s contStub) Handoff() (evmroot.VerifiedHandoff, evmroot.EpochGenesis, bool) {
+func (s contStub) Handoff() (evmroot.VerifiedHandoff, handoffstate.EpochGenesis, bool) {
 	v, g, ok := s.VerifiedContinuation.Handoff()
 	if s.record != nil {
 		s.record(&v.Record)
@@ -164,10 +165,10 @@ func TestRequestContinuationRefusesEachBrokenLink(t *testing.T) {
 		rootOnly := true
 		require.ErrorIs(t, build(contStub{VerifiedContinuation: entry, commit: &wrong, rootOnly: &rootOnly}), storage.ErrRecordNotCommitted)
 	})
-	for name, mutate := range map[string]func(*evmroot.OrderedHandoffRecord){
-		"a record of another next body": func(r *evmroot.OrderedHandoffRecord) { r.NextBodyID = bytes.Repeat([]byte{7}, 32) },
-		"a record of another epoch":     func(r *evmroot.OrderedHandoffRecord) { r.Epoch++ },
-		"a record of another boundary":  func(r *evmroot.OrderedHandoffRecord) { r.ActivationRound++ },
+	for name, mutate := range map[string]func(*handoffstate.OrderedHandoffRecord){
+		"a record of another next body": func(r *handoffstate.OrderedHandoffRecord) { r.NextBodyID = bytes.Repeat([]byte{7}, 32) },
+		"a record of another epoch":     func(r *handoffstate.OrderedHandoffRecord) { r.Epoch++ },
+		"a record of another boundary":  func(r *handoffstate.OrderedHandoffRecord) { r.ActivationRound++ },
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := build(contStub{VerifiedContinuation: entry, record: mutate})
@@ -176,7 +177,7 @@ func TestRequestContinuationRefusesEachBrokenLink(t *testing.T) {
 		})
 	}
 	t.Run("a record of another network", func(t *testing.T) {
-		err := build(contStub{VerifiedContinuation: entry, record: func(r *evmroot.OrderedHandoffRecord) { r.Network++ }})
+		err := build(contStub{VerifiedContinuation: entry, record: func(r *handoffstate.OrderedHandoffRecord) { r.Network++ }})
 		require.ErrorIs(t, err, storage.ErrAssignmentHistory)
 		require.ErrorContains(t, err, "does not follow the root interval")
 	})
@@ -195,7 +196,7 @@ func TestRequestContinuationRefusesEachBrokenLink(t *testing.T) {
 		require.NoError(t, err, "control: the real next entry")
 		start := next.Tip().Start()
 		_, err = storage.RequestContinuationFromVerifiedV3(first, contStub{VerifiedContinuation: after.Tip(), start: &start,
-			record: func(r *evmroot.OrderedHandoffRecord) { r.ActivationRound = start }}, nil, crypto.SHA256, 1)
+			record: func(r *handoffstate.OrderedHandoffRecord) { r.ActivationRound = start }}, nil, crypto.SHA256, 1)
 		require.ErrorIs(t, err, storage.ErrAssignmentHistory)
 		require.ErrorContains(t, err, "does not follow the root interval")
 	})

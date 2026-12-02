@@ -8,10 +8,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 const handoffExpiryVectorsPath = "testdata/handoff-expiry-vectors.json"
@@ -25,12 +26,12 @@ func handoffExpiryVectors(t *testing.T) map[string]any {
 	const network, epoch, p, f = 5, 1, 11, 12
 	rep := func(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
 	vr := vradmit.GenesisRootState(1, 4)
-	vr.Schedule = []vrschema.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word(rep(0xcd)),
-		RootEpoch: 1, State: vrschema.ActLatched}}
+	vr.Schedule = []rules.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word(rep(0xcd)),
+		RootEpoch: 1, State: rules.ActLatched}}
 	vrBytes, err := vr.Encode()
 	require.NoError(t, err)
-	idle := &evmroot.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: make([]byte, 32), Phase: "idle", VR: vrBytes}
-	prepare := evmroot.OrderedHandoffRecord{Network: network, Epoch: epoch, Kind: "prepare", OrderedRound: p, ActivationRound: p + 40,
+	idle := &handoffstate.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: make([]byte, 32), Phase: "idle", VR: vrBytes}
+	prepare := handoffstate.OrderedHandoffRecord{Network: network, Epoch: epoch, Kind: "prepare", OrderedRound: p, ActivationRound: p + 40,
 		PredecessorBodyID: make([]byte, 32), NextBodyID: rep(0x02), FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}
 	frozenParent := rep(0x05)
 	auth := movingParentAuthority{parent: &frozenParent}
@@ -48,7 +49,7 @@ func handoffExpiryVectors(t *testing.T) map[string]any {
 	require.NoError(t, err)
 	aborted, err := applyHandoffRecord(endorsed, abort, network, epoch, expiry, auth, companion)
 	require.NoError(t, err)
-	control := func(c *evmroot.ControlState) map[string]string {
+	control := func(c *handoffstate.ControlState) map[string]string {
 		require.NoError(t, validateControl(c))
 		return map[string]string{"cbor": hex.EncodeToString(c.Bytes()), "digest": hex.EncodeToString(c.Digest())}
 	}
@@ -75,9 +76,9 @@ func handoffExpiryVectors(t *testing.T) map[string]any {
 		"controls":         controls,
 		// the root-only bounds of the rule (bft-core#1398); the shared validator-registry vectors keep VR's figures unchanged
 		"root_bounds": map[string]any{
-			"max_genesis_activations":     vrschema.MaxGenesisActivations,
-			"max_governance_activations":  vrschema.MaxActivations,
-			"root_schedule_capacity":      vrschema.MaxActivations + vrschema.MaxGenesisActivations,
+			"max_genesis_activations":     rules.MaxGenesisActivations,
+			"max_governance_activations":  rules.MaxActivations,
+			"root_schedule_capacity":      rules.MaxActivations + rules.MaxGenesisActivations,
 			"support_table_members":       vrschema.SupportMembers,
 			"support_table_rules":         vrschema.SupportRules,
 			"readiness_commitments":       vrschema.SupportRules,
@@ -90,7 +91,7 @@ func handoffExpiryVectors(t *testing.T) map[string]any {
 	}
 }
 
-func mustRecord(t *testing.T, raw []byte) evmroot.OrderedHandoffRecord {
+func mustRecord(t *testing.T, raw []byte) handoffstate.OrderedHandoffRecord {
 	t.Helper()
 	r, err := decodeOrderedRecord(raw)
 	require.NoError(t, err)

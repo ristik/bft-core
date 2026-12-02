@@ -7,13 +7,13 @@ import (
 	"errors"
 	"fmt"
 
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -137,7 +137,7 @@ func retainedCommittedPreimage(src any, bodyID []byte) ([]byte, error) {
 // vrReservedPartitions are the partitions an AddPartition never installs (the fold's reserved list, design section 3.5.4): the root
 // control and leader partitions and the designated EVM partition.
 func vrReservedPartitions(evm types.PartitionID) []types.PartitionID {
-	return []types.PartitionID{rctypes.ControlPartition, rctypes.LeaderPartition, evmroot.D4ControlPartition, evm}
+	return []types.PartitionID{rctypes.ControlPartition, rctypes.LeaderPartition, handoffstate.D4ControlPartition, evm}
 }
 
 // vrProofSupport is the local build's proof verification support, the fence before installing an Accepted configuration (FD-27).
@@ -149,7 +149,7 @@ func vrProofSupport(proofType string) bool {
 // configurations installed at the ordering round and the shard states of the old checkpoint, each kind 6 or 8 change targets a shard
 // whose last configuration is acknowledged (the acknowledgement gate held at the Freeze and is monotone), and each AddPartition a new
 // partition. It returns the configurations to install at the activation round.
-func installRegistryChanges(cc committedCandidate, c evmassign.Candidate, record evmroot.OrderedHandoffRecord, evm types.PartitionID,
+func installRegistryChanges(cc committedCandidate, c evmassign.Candidate, record handoffstate.OrderedHandoffRecord, evm types.PartitionID,
 	states map[types.PartitionShardID]*ShardInfo, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord) ([]*types.PartitionDescriptionRecord, error) {
 	if len(cc.registry) == 0 {
 		return nil, nil
@@ -206,7 +206,7 @@ func registryChangeOf(preimage []byte, partition types.PartitionID, shard types.
 // the activation's root identity, with unit weights. H commits no successor technical record for it: the record is derived from the
 // verified parent (derivedTR), as at the boundary. ok is false when the candidate does not change this shard (a continuation applies);
 // an AddPartition of the shard's own partition is an error (the partition exists).
-func RegistryActivationFromVerifiedV3(previous *RequestActivation, entry VerifiedActivation, record evmroot.OrderedHandoffRecord, preimage []byte,
+func RegistryActivationFromVerifiedV3(previous *RequestActivation, entry VerifiedActivation, record handoffstate.OrderedHandoffRecord, preimage []byte,
 	hashAlg crypto.Hash, version uint64) (*RequestActivation, bool, error) {
 	if previous == nil || previous.pdr == nil || entry == nil || version == 0 {
 		return nil, false, fmt.Errorf("%w: incomplete activation", ErrAssignmentHistory)
@@ -244,7 +244,7 @@ func RegistryActivationFromVerifiedV3(previous *RequestActivation, entry Verifie
 // NewPartitionRequestAnchor is the trusted anchor of a partition a VR handoff's Accepted AddPartition added: the committed candidate v6 is
 // authenticated as for the EVM assignment, and pdr (the configuration the anchor source holds) must be exactly the committed addition
 // activated at the activation round. The anchor is in force from that handoff's root identity; a partition has no history before it.
-func NewPartitionRequestAnchor(pdr *types.PartitionDescriptionRecord, entry VerifiedActivation, record evmroot.OrderedHandoffRecord, preimage []byte,
+func NewPartitionRequestAnchor(pdr *types.PartitionDescriptionRecord, entry VerifiedActivation, record handoffstate.OrderedHandoffRecord, preimage []byte,
 	hashAlg crypto.Hash, version uint64) (*RequestActivation, error) {
 	if pdr == nil || entry == nil {
 		return nil, fmt.Errorf("%w: incomplete anchor", ErrAssignmentHistory)

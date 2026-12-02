@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
@@ -31,9 +32,9 @@ func TestFreezeExecutionJudgesAV3CompanionsAssignmentUnderTheBoundedWeights(t *t
 
 	state, err := storage.NewShardInfo(f.ShardConf, crypto.SHA256)
 	require.NoError(t, err)
-	var current []evmassign.RootMember
+	var current []trust.RootMember
 	for _, n := range f.Old.RootNodes {
-		current = append(current, evmassign.RootMember{NodeID: n.NodeID, Key: n.SigKey, Weight: n.Stake})
+		current = append(current, trust.RootMember{NodeID: n.NodeID, Key: n.SigKey, Weight: n.Stake})
 	}
 	sort.Slice(current, func(i, j int) bool { return current[i].NodeID < current[j].NodeID })
 	sigs := map[string]hex.Bytes{"old": {1}}

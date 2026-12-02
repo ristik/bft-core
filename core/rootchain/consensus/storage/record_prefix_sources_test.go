@@ -7,9 +7,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // sources is a SourcedRecordFetcher over per-root behaviours; asked records which root was asked, in order.
@@ -85,7 +84,7 @@ func TestPrefixFetchSkipsARootWhoseRecordsDoNotVerify(t *testing.T) {
 	defer func(d, b time.Duration) { prefixTimeout, prefixBackoff = d, b }(prefixTimeout, prefixBackoff)
 	prefixTimeout, prefixBackoff = 5*time.Second, time.Millisecond
 	honest := chainOf(600) // three pages
-	control := &evmroot.ControlState{Pos: stateOver(honest).Bytes()}
+	control := &handoffstate.ControlState{Pos: stateOver(honest).Bytes()}
 
 	for name, liar := range lies(honest) {
 		t.Run(name, func(t *testing.T) {
@@ -119,7 +118,7 @@ func TestPrefixFetchSkipsARootWhoseRecordsDoNotVerify(t *testing.T) {
 		db := newBolt(t)
 		src := &sources{roots: []RecordFetcher{&sliceFetcher{recs: lie}, &sliceFetcher{recs: good}}}
 		s := &BlockStore{storage: db, prefixSource: src}
-		require.NoError(t, s.ensureRetainedPrefix(&evmroot.ControlState{Pos: st.Bytes()}))
+		require.NoError(t, s.ensureRetainedPrefix(&handoffstate.ControlState{Pos: st.Bytes()}))
 		requireLiarThenHonest(t, src.asked)
 		n, _ := db.RecordCount()
 		require.EqualValues(t, 4, n)
@@ -146,7 +145,7 @@ func TestPrefixFetchWithAllRootsLyingWritesNothing(t *testing.T) {
 	defer func(d, b time.Duration) { prefixTimeout, prefixBackoff = d, b }(prefixTimeout, prefixBackoff)
 	prefixTimeout, prefixBackoff = time.Minute, time.Millisecond
 	honest := chainOf(600)
-	control := &evmroot.ControlState{Pos: stateOver(honest).Bytes()}
+	control := &handoffstate.ControlState{Pos: stateOver(honest).Bytes()}
 	all := lies(honest)
 	liars := []RecordFetcher{all["a chain that ends at another tip"], all["a chain that does not link"], all["a good first page and a lying second"], all["an error"]}
 
@@ -187,7 +186,7 @@ func TestPrefixFetchRotatesItsStartingRoot(t *testing.T) {
 	defer func(d, b time.Duration) { prefixTimeout, prefixBackoff = d, b }(prefixTimeout, prefixBackoff)
 	prefixTimeout, prefixBackoff = 5*time.Second, time.Millisecond
 	honest := chainOf(10)
-	control := &evmroot.ControlState{Pos: stateOver(honest).Bytes()}
+	control := &handoffstate.ControlState{Pos: stateOver(honest).Bytes()}
 	prefixRotation.Store(0)
 	var firsts []int
 	for i := 0; i < 3; i++ {
@@ -207,7 +206,7 @@ func TestPrefixFetchWithAPlainFetcherIsUnchanged(t *testing.T) {
 	reID(&wrong[299])
 	db := newBolt(t)
 	s := &BlockStore{storage: db, prefixSource: &sliceFetcher{recs: wrong}}
-	require.ErrorIs(t, s.ensureRetainedPrefix(&evmroot.ControlState{Pos: stateOver(honest).Bytes()}), ErrRecordPrefixConflict)
+	require.ErrorIs(t, s.ensureRetainedPrefix(&handoffstate.ControlState{Pos: stateOver(honest).Bytes()}), ErrRecordPrefixConflict)
 	n, _ := db.RecordCount()
 	require.Zero(t, n)
 }

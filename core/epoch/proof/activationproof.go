@@ -17,8 +17,10 @@ import (
 	"fmt"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
@@ -228,7 +230,7 @@ func ShardTransition(prev *Lineage, step Step, partition types.PartitionID, shar
 // candidate of THIS handoff, its coupled assignment is valid, and its root members are exactly the body's committee, entity for entity
 // and weight for weight. An absent preimage must be the operator candidate the body's own members derive (a root-only change), so a
 // candidate cannot be dropped.
-func AuthenticateCandidate(entry q3format.Entry, r evmroot.OrderedHandoffRecord, candidate []byte) error {
+func AuthenticateCandidate(entry q3format.Entry, r handoffstate.OrderedHandoffRecord, candidate []byte) error {
 	body, err := q3format.DecodeBody(entry.BodyEncoding())
 	if err != nil {
 		return errors.Join(ErrCandidate, err)
@@ -258,7 +260,7 @@ func AuthenticateCandidate(entry q3format.Entry, r evmroot.OrderedHandoffRecord,
 	if len(c.RootMembers) != len(body.Members) {
 		return fmt.Errorf("%w: %d root members for a committee of %d", ErrCandidate, len(c.RootMembers), len(body.Members))
 	}
-	committee := make(map[string]evmroot.Member, len(body.Members))
+	committee := make(map[string]trust.Member, len(body.Members))
 	for _, m := range body.Members {
 		committee[m.NodeID] = m
 	}

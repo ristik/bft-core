@@ -7,15 +7,14 @@ import (
 	"slices"
 	"time"
 
-	"github.com/unicitynetwork/bft-core/core/quorumweight"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 var (
@@ -43,11 +42,11 @@ type CommittedBlock struct {
 	_         struct{} `cbor:",toarray"`
 	Block     *rctypes.BlockData
 	ShardInfo []ShardInfo
-	Qc        *rctypes.QuorumCert   // block's quorum certificate (from next view)
-	CommitQc  *rctypes.QuorumCert   // commit certificate
-	Control   *evmroot.ControlState // version 2 checkpoint control leaf
-	Anchor    *rctypes.EpochAnchor  // verified, noncommittable successor root
-	Leader    *rctypes.LeaderState  // the leader-state leaf of a root-reputation-v1 epoch: the state root binds it, like Control
+	Qc        *rctypes.QuorumCert        // block's quorum certificate (from next view)
+	CommitQc  *rctypes.QuorumCert        // commit certificate
+	Control   *handoffstate.ControlState // version 2 checkpoint control leaf
+	Anchor    *rctypes.EpochAnchor       // verified, noncommittable successor root
+	Leader    *rctypes.LeaderState       // the leader-state leaf of a root-reputation-v1 epoch: the state root binds it, like Control
 }
 
 func (r CommittedBlock) MarshalCBOR() ([]byte, error) {
@@ -71,7 +70,7 @@ func (r *CommittedBlock) UnmarshalCBOR(data []byte) error {
 		ShardInfo []ShardInfo
 		Qc        *rctypes.QuorumCert
 		CommitQc  *rctypes.QuorumCert
-		Control   *evmroot.ControlState
+		Control   *handoffstate.ControlState
 		Anchor    *rctypes.EpochAnchor
 		Leader    *rctypes.LeaderState
 	}
@@ -89,7 +88,7 @@ func (r *CommittedBlock) UnmarshalCBOR(data []byte) error {
 		ShardInfo []ShardInfo
 		Qc        *rctypes.QuorumCert
 		CommitQc  *rctypes.QuorumCert
-		Control   *evmroot.ControlState
+		Control   *handoffstate.ControlState
 		Anchor    *rctypes.EpochAnchor
 	}
 	if err := types.Cbor.Unmarshal(data, &v3); err == nil {
@@ -106,7 +105,7 @@ func (r *CommittedBlock) UnmarshalCBOR(data []byte) error {
 		ShardInfo []ShardInfo
 		Qc        *rctypes.QuorumCert
 		CommitQc  *rctypes.QuorumCert
-		Control   *evmroot.ControlState
+		Control   *handoffstate.ControlState
 	}
 	if err := types.Cbor.Unmarshal(data, &v2); err == nil {
 		if v2.Version != 2 || v2.Control == nil {

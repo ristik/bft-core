@@ -11,14 +11,13 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
-
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/install"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -441,7 +440,7 @@ func TestInProcessSwitchBarrier(t *testing.T) {
 	<-inside
 	raised := make(chan *errEpochSwitch)
 	go func() {
-		err := m.enterSwitching(1, 2, evmroot.OrderedHandoffRecord{Epoch: 1, Kind: "commit"}.ID(), fixedCapture{})
+		err := m.enterSwitching(1, 2, handoffstate.OrderedHandoffRecord{Epoch: 1, Kind: "commit"}.ID(), fixedCapture{})
 		var sw *errEpochSwitch
 		require.ErrorAs(t, err, &sw)
 		raised <- sw
@@ -619,7 +618,7 @@ func TestInProcessSwitchShardFacingReadsSeeOneStartedContext(t *testing.T) {
 		<-inside
 		raised := make(chan struct{})
 		go func() {
-			_ = m.enterSwitching(1, 2, evmroot.OrderedHandoffRecord{Epoch: 1, Kind: "commit"}.ID(), fixedCapture{})
+			_ = m.enterSwitching(1, 2, handoffstate.OrderedHandoffRecord{Epoch: 1, Kind: "commit"}.ID(), fixedCapture{})
 			close(raised)
 		}()
 		select {
@@ -680,7 +679,7 @@ func TestInProcessSwitchCertificationRequestsAreOfOneContext(t *testing.T) {
 	f := q3fixture.New(t, q3fixture.Options{})
 	r := openAlone(t, f, 0, nil)
 	m := r.manager
-	sw := m.enterSwitching(1, 2, evmroot.OrderedHandoffRecord{Epoch: 1, Kind: "commit"}.ID(), fixedCapture{}).(*errEpochSwitch)
+	sw := m.enterSwitching(1, 2, handoffstate.OrderedHandoffRecord{Epoch: 1, Kind: "commit"}.ID(), fixedCapture{}).(*errEpochSwitch)
 	sent := make(chan certRequest, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

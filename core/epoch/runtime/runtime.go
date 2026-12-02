@@ -11,19 +11,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"sync"
 	"sync/atomic"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/install"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
+	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -95,7 +95,7 @@ type Runtime struct {
 	memberCeiling int
 	mu            sync.Mutex // serialises activation and recovery
 	// fence, when set (SetFence), refuses installing an epoch of a rule this binary lacks (design 7.4); guarded by mu.
-	fence             func(epoch uint64, schedule []vrschema.Activation) error
+	fence             func(epoch uint64, schedule []rules.Activation) error
 	journal           *q3install.Journal
 	hist              atomic.Pointer[q3format.History]
 	snap              atomic.Pointer[Snapshot] // the installer's provisional snapshot: private until its epoch is journaled complete
@@ -437,7 +437,7 @@ func (r *Runtime) Activate(ctx context.Context, b Bundle) error {
 // from the authenticated schedule of the checkpoint each bundle carries. It needs no endpoint and no coverage, so a recovery that skips an
 // intermediate Boundary decides like any other. Set it once, before Recover or Activate; nil (the default, and every root, whose sink
 // fences) fences nothing here.
-func (r *Runtime) SetFence(f func(epoch uint64, schedule []vrschema.Activation) error) {
+func (r *Runtime) SetFence(f func(epoch uint64, schedule []rules.Activation) error) {
 	r.mu.Lock()
 	r.fence = f
 	r.mu.Unlock()

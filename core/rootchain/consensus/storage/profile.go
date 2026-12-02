@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
@@ -15,7 +17,6 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -46,9 +47,9 @@ func profileVersion(v []uint64) (uint64, error) {
 	return v[0], nil
 }
 
-func initialControl(network types.NetworkID) *evmroot.ControlState {
+func initialControl(network types.NetworkID) *handoffstate.ControlState {
 	// the genesis epoch's ordinary rounds follow the genesis round and count progress from offset zero
-	return &evmroot.ControlState{Network: uint64(network), Epoch: 1, PredecessorBodyID: make([]byte, 32), Phase: "idle",
+	return &handoffstate.ControlState{Network: uint64(network), Epoch: 1, PredecessorBodyID: make([]byte, 32), Phase: "idle",
 		Pos: rootrecords.NewState(1, rctypes.GenesisRootRound+1).Bytes()}
 }
 
@@ -91,14 +92,14 @@ func GenesisVR(orchestration Orchestration) ([]byte, error) {
 	}
 	state := vradmit.GenesisRootState(1, uint32(n))
 	// The Freeze/Commit expiry opt-in (bft-core#1398) is a root-only genesis entry: change id 0, which VR does not hold and which is outside
-	// its governance capacity, so it leads the schedule (vrschema.GenesisActivations is a leading run).
+	// its governance capacity, so it leads the schedule (rules.GenesisActivations is a leading run).
 	if pin, ok := pinned.PartitionParams[paramGenesisFreezeCommitExpiry]; ok {
 		raw, err := hex.DecodeString(strings.TrimPrefix(pin, "0x"))
 		if err != nil || len(raw) != 32 || bytes.Equal(raw, make([]byte, 32)) {
 			return nil, fmt.Errorf("%w: %s must be a nonzero 32-byte release digest", ErrNetworkProfile, paramGenesisFreezeCommitExpiry)
 		}
-		state.Schedule = append(state.Schedule, vrschema.Activation{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word(raw),
-			RootEpoch: 1, State: vrschema.ActLatched}) // change ID zero is genesis, outside governance's 1-based change IDs
+		state.Schedule = append(state.Schedule, rules.Activation{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word(raw),
+			RootEpoch: 1, State: rules.ActLatched}) // change ID zero is genesis, outside governance's 1-based change IDs
 	}
 	// The bridge-receipt rule (ristik/bft-core#1355) is latched at genesis: the root history starts with the same entry VR's activations[0]
 	// holds (change id 1, so the first governance schedule gets id 2 on both sides).
@@ -154,7 +155,7 @@ func checkProfile(v uint64, state ShardStates) error {
 	return nil
 }
 
-func validateControl(c *evmroot.ControlState) error {
+func validateControl(c *handoffstate.ControlState) error {
 	if c == nil || c.Network == 0 || c.Epoch == 0 || len(c.PredecessorBodyID) != 32 {
 		return ErrControlCheckpoint
 	}

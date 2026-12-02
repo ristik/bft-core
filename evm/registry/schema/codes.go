@@ -1,5 +1,7 @@
 package vrschema
 
+import "github.com/unicitynetwork/bft-core/core/epoch/rules"
+
 // Output states (outputs[R].word0.state).
 const (
 	OutNone         uint8 = 0 // unknown id
@@ -145,9 +147,9 @@ var VerdictNames = map[uint8]string{0: "Accepted", 1: "Conflict", 2: "Duplicate"
 
 // Activation entry states (activations[i].state).
 const (
-	ActActive     uint8 = 1
-	ActSuperseded uint8 = 2
-	ActLatched    uint8 = 3
+	ActActive     = rules.ActActive
+	ActSuperseded = rules.ActSuperseded
+	ActLatched    = rules.ActLatched
 )
 
 // Root-record kinds.

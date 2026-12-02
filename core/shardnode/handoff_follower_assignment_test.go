@@ -9,9 +9,10 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/internal/testutils/handoffbundle"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -51,8 +52,8 @@ func TestHandoffFollowerChecksEachHandoffAgainstTheActiveAssignment(t *testing.T
 	f := newFollower(h)
 	for epoch := uint64(2); epoch <= 5; epoch++ {
 		require.NoError(t, f.save(epoch, handoffdelivery.Bundle{
-			Proof: handoff.OldCommitProof{Record: evmroot.OrderedHandoffRecord{Epoch: epoch - 1}},
-			Body:  evmroot.TrustBaseBodyV2{Epoch: epoch}}))
+			Proof: handoff.OldCommitProof{Record: handoffstate.OrderedHandoffRecord{Epoch: epoch - 1}},
+			Body:  trust.TrustBaseBodyV2{Epoch: epoch}}))
 	}
 	require.NoError(t, f.Restore(context.Background()))
 	require.Equal(t, []uint64{2, 3, 4, 5}, h.order)

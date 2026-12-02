@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
@@ -77,7 +78,7 @@ type MemberConfig struct {
 	Send func(Message)
 	// Supports reports whether this node implements an effective rule's release and supports it; nil: the compiled-in ImplementedRules
 	// (a node supports nothing it does not run).
-	Supports func(vrschema.Activation) bool
+	Supports func(rules.Activation) bool
 	// EVMNodeID is the node id of the EVM key (EVMSigner): the member refuses to sign a possession proof when it is not the EVM node id the
 	// intent names for this node (a wrong --vr-evm-keys).
 	EVMNodeID string
@@ -336,7 +337,7 @@ type memberState struct {
 	// the assembly and body of the retained certificate once a Prepare is committed (the staging of a node that learns of it only then)
 	prepAssembly *vrhandoff.Assembly
 	prepBody     q3format.BodyV3
-	schedule     []vrschema.Activation
+	schedule     []rules.Activation
 	table        vradmit.SupportTable
 	successors   []evmassign.Identity
 	// tok names the committed state this snapshot was taken over: a decision to sign or send is released only while it still holds
@@ -547,7 +548,7 @@ func (m *Member) stepPoP(st memberState) error {
 }
 
 // supports reports whether this node implements and supports a rule's release: its own Supports, else the compiled-in ImplementedRules.
-func (m *Member) supports(a vrschema.Activation) bool {
+func (m *Member) supports(a rules.Activation) bool {
 	if m.cfg.Supports != nil {
 		return m.cfg.Supports(a)
 	}
@@ -559,7 +560,7 @@ func (m *Member) supports(a vrschema.Activation) bool {
 // commitments are the support commitments of every effective or latched rule the gate needs for a successor of this root epoch (strictly
 // ascending by rule id), by this node's root key. A rule this node does not support is reported in missing: a successor signs no readiness
 // while one is missing (it would burn its one signature of the view on a readiness the gate refuses, and claim a release it does not run).
-func (m *Member) commitments(st memberState) (cs []vrhandoff.SupportCommitment, missing []vrschema.Activation, err error) {
+func (m *Member) commitments(st memberState) (cs []vrhandoff.SupportCommitment, missing []rules.Activation, err error) {
 	for _, a := range vradmit.RequiredRules(st.schedule, st.rootEpoch+1) {
 		if !m.supports(a) {
 			missing = append(missing, a)

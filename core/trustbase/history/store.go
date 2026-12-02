@@ -10,9 +10,8 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/unicitynetwork/bft-core/core/epoch/identity"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	bfttypes "github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
@@ -43,17 +42,17 @@ const maxRecordBytes = 1 << 20
 // new consensus used that base; a suffix proof may finalize at c >= End.
 // Nil never admits a v2 entry.
 type ActivationVerifier interface {
-	VerifyActivation(context.Context, Record, m2contract.TrustInterval, []byte) error
+	VerifyActivation(context.Context, Record, trust.TrustInterval, []byte) error
 }
 
 type anchorDisk struct {
-	Anchor     evmroot.V1Anchor
+	Anchor     trust.V1Anchor
 	Start, End uint64
 	Canonical  []byte
 }
 type entryDisk struct {
-	Body             evmroot.TrustBaseBodyV2
-	Activation       evmroot.ActivatedTrustBase
+	Body             trust.TrustBaseBodyV2
+	Activation       trust.ActivatedTrustBase
 	End              uint64
 	Canonical, Proof []byte
 }
@@ -62,7 +61,7 @@ type entryDisk struct {
 type Record struct {
 	Epoch, Start, End uint64
 	V1                *bfttypes.RootTrustBaseV1
-	V2                *evmroot.TrustBaseBodyV2
+	V2                *trust.TrustBaseBodyV2
 	BodyID            [32]byte
 	// Verified is the exact-weight projection of an epoch the verified Q3 history activated (q3active's lineage), never one this
 	// store holds or persists: it is only what a lineage view serves, in place of V1 and V2, so that the certificates of that epoch
@@ -76,7 +75,7 @@ type Store struct {
 	anchor   *bfttypes.RootTrustBaseV1
 	identity [32]byte
 	verifier ActivationVerifier
-	history  m2contract.TrustHistory
+	history  trust.TrustHistory
 	cache    map[uint64]Record
 	proofs   map[uint64][]byte
 }
@@ -94,8 +93,8 @@ func Open(ctx context.Context, db keyvaluedb.KeyValueDB, anchor *bfttypes.RootTr
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrAnchor, err)
 	}
-	a := evmroot.V1Anchor{Version: 1, NetworkID: uint64(anchor.GetNetworkID()), Epoch: anchor.GetEpoch(), HashIncludingSigs: hash}
-	s := &Store{db: db, anchor: cloneRecord(Record{V1: anchor}).V1, identity: identity, verifier: verifier, cache: make(map[uint64]Record), proofs: make(map[uint64][]byte), history: m2contract.TrustHistory{Anchor: a, AnchorStart: anchor.GetEpochStart()}}
+	a := trust.V1Anchor{Version: 1, NetworkID: uint64(anchor.GetNetworkID()), Epoch: anchor.GetEpoch(), HashIncludingSigs: hash}
+	s := &Store{db: db, anchor: cloneRecord(Record{V1: anchor}).V1, identity: identity, verifier: verifier, cache: make(map[uint64]Record), proofs: make(map[uint64][]byte), history: trust.TrustHistory{Anchor: a, AnchorStart: anchor.GetEpochStart()}}
 	if err := s.load(ctx); err != nil {
 		return nil, err
 	}
@@ -163,7 +162,7 @@ func (s *Store) load(ctx context.Context) error {
 			if a.Anchor.Version != 1 || a.Anchor.NetworkID != s.history.Anchor.NetworkID || a.Anchor.Epoch != s.history.Anchor.Epoch || !bytes.Equal(a.Anchor.HashIncludingSigs, s.history.Anchor.HashIncludingSigs) || a.Start != s.history.AnchorStart {
 				return ErrAnchor
 			}
-			canonical, err := (m2contract.V1AnchorRecord{Anchor: a.Anchor, Start: a.Start, End: a.End}).Encode()
+			canonical, err := (trust.V1AnchorRecord{Anchor: a.Anchor, Start: a.Start, End: a.End}).Encode()
 			if err != nil || !bytes.Equal(canonical, a.Canonical) {
 				return ErrEncoding
 			}
@@ -198,7 +197,7 @@ func (s *Store) load(ctx context.Context) error {
 			return ErrHistory
 		}
 		delete(entries, epoch)
-		in := m2contract.TrustInterval{Body: e.Body, Activation: e.Activation, End: e.End}
+		in := trust.TrustInterval{Body: e.Body, Activation: e.Activation, End: e.End}
 		canonical, err := in.Encode()
 		if err != nil || !bytes.Equal(canonical, e.Canonical) {
 			return ErrEncoding
@@ -230,7 +229,7 @@ func (s *Store) load(ctx context.Context) error {
 	return nil
 }
 func (s *Store) initialize() error {
-	raw, err := (m2contract.V1AnchorRecord{Anchor: s.history.Anchor, Start: s.history.AnchorStart, End: 0}).Encode()
+	raw, err := (trust.V1AnchorRecord{Anchor: s.history.Anchor, Start: s.history.AnchorStart, End: 0}).Encode()
 	if err != nil {
 		return err
 	}
@@ -295,7 +294,7 @@ func cloneRecord(r Record) Record {
 	}
 	if r.V2 != nil {
 		b := *r.V2
-		b.Members = append(evmroot.WeightSet(nil), b.Members...)
+		b.Members = append(trust.WeightSet(nil), b.Members...)
 		for i := range b.Members {
 			b.Members[i].ConsensusKey = bytes.Clone(b.Members[i].ConsensusKey)
 		}
@@ -306,7 +305,7 @@ func cloneRecord(r Record) Record {
 	}
 	return r
 }
-func predecessorRecord(anchor *bfttypes.RootTrustBaseV1, history m2contract.TrustHistory, nextIndex int) Record {
+func predecessorRecord(anchor *bfttypes.RootTrustBaseV1, history trust.TrustHistory, nextIndex int) Record {
 	if nextIndex == 0 {
 		return Record{Epoch: history.Anchor.Epoch, Start: history.AnchorStart, End: history.AnchorEnd, V1: anchor}
 	}
@@ -354,7 +353,7 @@ func (s *Store) LatestEpoch() uint64 {
 
 // AppendVerified persists a successor only after a caller-provided D4 verifier
 // authenticates the finalized commit. This API does not activate runtime use.
-func (s *Store) AppendVerified(ctx context.Context, in m2contract.TrustInterval, proof []byte) error {
+func (s *Store) AppendVerified(ctx context.Context, in trust.TrustInterval, proof []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.verifier == nil {
@@ -370,7 +369,7 @@ func (s *Store) AppendVerified(ctx context.Context, in m2contract.TrustInterval,
 		return ErrAlreadyExists
 	}
 	next := s.history
-	next.Intervals = append(append([]m2contract.TrustInterval(nil), s.history.Intervals...), in)
+	next.Intervals = append(append([]trust.TrustInterval(nil), s.history.Intervals...), in)
 	if len(s.history.Intervals) == 0 {
 		next.AnchorEnd = in.Activation.EpochStart
 	} else {
@@ -394,7 +393,7 @@ func (s *Store) AppendVerified(ctx context.Context, in m2contract.TrustInterval,
 	defer tx.Rollback()
 	if len(s.history.Intervals) == 0 {
 		a := anchorDisk{Anchor: next.Anchor, Start: next.AnchorStart, End: next.AnchorEnd}
-		a.Canonical, err = (m2contract.V1AnchorRecord{Anchor: a.Anchor, Start: a.Start, End: a.End}).Encode()
+		a.Canonical, err = (trust.V1AnchorRecord{Anchor: a.Anchor, Start: a.Start, End: a.End}).Encode()
 		if err != nil {
 			return err
 		}

@@ -5,9 +5,10 @@ import (
 	"math"
 	"math/bits"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -20,12 +21,12 @@ var (
 
 const protectedHandoffBlocks = 2
 
-func commitDeadlineAtPrepare(parent *evmroot.ControlState) (uint64, error) {
+func commitDeadlineAtPrepare(parent *handoffstate.ControlState) (uint64, error) {
 	schedule, err := controlSchedule(parent)
 	if err != nil {
 		return 0, err
 	}
-	if vrschema.RuleRequired(vrschema.Effective(schedule), vrschema.RuleID(vrrules.FreezeCommitExpiryRule), parent.Epoch) {
+	if rules.RuleRequired(rules.Effective(schedule), vrschema.RuleID(vrrules.FreezeCommitExpiryRule), parent.Epoch) {
 		return vrrules.FreezeCommitExpiryRounds, nil
 	}
 	return 0, nil
@@ -41,13 +42,13 @@ func commitExpiryRound(freeze, budget uint64) (uint64, error) {
 
 // EndorsedHandoffExpired reports whether an extension of this parent must terminate its Freeze.
 // An in-time H and its old-epoch suffix use the committed phase and never expire.
-func EndorsedHandoffExpired(parent *evmroot.ControlState, round uint64) bool {
+func EndorsedHandoffExpired(parent *handoffstate.ControlState, round uint64) bool {
 	return parent != nil && parent.Phase == "endorsed" && parent.CommitExpiryRound != 0 && round >= parent.CommitExpiryRound
 }
 
 // HandoffExpiryAbort builds the unique expiry record and companion for this branch.
 // The companion commits the Freeze's exact record ID, including its FrozenID.
-func HandoffExpiryAbort(parent *evmroot.ControlState, round uint64) (record, companion []byte, err error) {
+func HandoffExpiryAbort(parent *handoffstate.ControlState, round uint64) (record, companion []byte, err error) {
 	if !EndorsedHandoffExpired(parent, round) {
 		return nil, nil, ErrHandoffExpiryRequired
 	}
@@ -64,7 +65,7 @@ func HandoffExpiryAbort(parent *evmroot.ControlState, round uint64) (record, com
 	return freeze.Bytes(), companion, nil
 }
 
-func validateHandoffDeadline(c *evmroot.ControlState) error {
+func validateHandoffDeadline(c *handoffstate.ControlState) error {
 	if c.ProtectedBlocks > protectedHandoffBlocks || c.ProtectedBlocks != 0 && c.Phase != "aborted" {
 		return ErrControlCheckpoint
 	}
@@ -97,7 +98,7 @@ func validateHandoffDeadline(c *evmroot.ControlState) error {
 }
 
 // HandoffTerminalOutcome identifies the ordered decision in authenticated control state.
-func HandoffTerminalOutcome(c *evmroot.ControlState) string {
+func HandoffTerminalOutcome(c *handoffstate.ControlState) string {
 	switch c.Phase {
 	case "committed":
 		return "commit"

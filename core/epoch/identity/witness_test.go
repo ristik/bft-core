@@ -5,14 +5,14 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
 
 // Two genuinely different signature maps authenticate one canonical body.
 // The D4 old-quorum commitment remains a separate activation-verifier input.
 func TestSignedQuorumSubsetsHaveOneBodyID(t *testing.T) {
-	var members evmroot.WeightSet
+	var members trust.WeightSet
 	signers := make(map[string]abcrypto.Signer)
 	for i := 0; i < 4; i++ {
 		s, err := abcrypto.NewInMemorySecp256K1Signer()
@@ -28,10 +28,10 @@ func TestSignedQuorumSubsetsHaveOneBodyID(t *testing.T) {
 			t.Fatal(err)
 		}
 		name := fmt.Sprintf("member-%d", i)
-		members = append(members, evmroot.Member{StakingID: "stake-" + name, NodeID: name, ConsensusKey: key, Weight: 1})
+		members = append(members, trust.Member{StakingID: "stake-" + name, NodeID: name, ConsensusKey: key, Weight: 1})
 		signers[name] = s
 	}
-	b := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: 3, Epoch: 5, EarliestActivation: 70, Members: members, RootThreshold: 3, StateSummary: bytes.Repeat([]byte{3}, 32), ChangeRecordHash: bytes.Repeat([]byte{4}, 32), PredecessorHash: bytes.Repeat([]byte{5}, 32)}
+	b := trust.TrustBaseBodyV2{Version: 2, NetworkID: 3, Epoch: 5, EarliestActivation: 70, Members: members, RootThreshold: 3, StateSummary: bytes.Repeat([]byte{3}, 32), ChangeRecordHash: bytes.Repeat([]byte{4}, 32), PredecessorHash: bytes.Repeat([]byte{5}, 32)}
 	if err := b.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestSignedQuorumSubsetsHaveOneBodyID(t *testing.T) {
 	var witnesses [2]map[string][]byte
 	for index, subset := range subsets {
 		candidate := b
-		candidate.Members = append(evmroot.WeightSet(nil), b.Members...)
+		candidate.Members = append(trust.WeightSet(nil), b.Members...)
 		for i := range candidate.Members {
 			candidate.Members[i].ConsensusKey = bytes.Clone(b.Members[i].ConsensusKey)
 		}
@@ -78,7 +78,7 @@ func TestSignedQuorumSubsetsHaveOneBodyID(t *testing.T) {
 		t.Fatal("witness maps were not distinct quorum subsets")
 	}
 	changed := b
-	changed.Members = append(evmroot.WeightSet(nil), b.Members...)
+	changed.Members = append(trust.WeightSet(nil), b.Members...)
 	changed.Members[0].ConsensusKey = bytes.Repeat([]byte{9}, 33)
 	if changed.Identity() == ids[0] {
 		t.Fatal("member key did not change the production body ID")

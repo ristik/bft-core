@@ -10,16 +10,17 @@ import (
 	"maps"
 	"sort"
 
-	"github.com/unicitynetwork/bft-core/core/quorumweight"
-	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
-
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -273,7 +274,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 			return nil, err
 		}
 		parentState.States = states
-		parentState.Control = &evmroot.ControlState{Network: parentState.Control.Network,
+		parentState.Control = &handoffstate.ControlState{Network: parentState.Control.Network,
 			Epoch: newBlock.Epoch, PredecessorBodyID: bytes.Clone(record.NextBodyID), Phase: "idle", Pos: parentState.Control.Pos,
 			UnackedParent: bytes.Clone(parentState.Control.UnackedParent), VR: parentState.Control.VR}
 	}
@@ -640,7 +641,7 @@ func freezeAssignmentRules(version uint64) evmassign.Rules {
 // admission, after the authority has checked the candidate's static bindings.
 // The installed assignment is the authenticated configuration of the frozen
 // shard at this block, never a value the candidate supplies.
-func verifyFreezeAssignment(companion []byte, si *ShardInfo, installed *types.PartitionDescriptionRecord, orchestration Orchestration, currentRoot []evmassign.RootMember,
+func verifyFreezeAssignment(companion []byte, si *ShardInfo, installed *types.PartitionDescriptionRecord, orchestration Orchestration, currentRoot []trust.RootMember,
 	states map[types.PartitionShardID]*ShardInfo, shardConfs map[types.PartitionShardID]*types.PartitionDescriptionRecord, services *PosServices, v3 V3FreezeRules) error {
 	fc, err := ParseFreezeCompanion(companion)
 	if err != nil || si == nil || installed == nil {
@@ -745,8 +746,8 @@ func verifyOperatorCommitment(fc FreezeCompanion, v3 V3FreezeRules) error {
 	return nil
 }
 
-func rootOnlySuccessorMembers(fc FreezeCompanion, v3 V3FreezeRules) ([]evmassign.RootMember, error) {
-	var next []evmassign.RootMember
+func rootOnlySuccessorMembers(fc FreezeCompanion, v3 V3FreezeRules) ([]trust.RootMember, error) {
+	var next []trust.RootMember
 	if fc.Version == freezeV3Version {
 		if v3 == nil {
 			return nil, ErrFreezeV3Disabled
@@ -762,7 +763,7 @@ func rootOnlySuccessorMembers(fc FreezeCompanion, v3 V3FreezeRules) ([]evmassign
 			return nil, err
 		}
 		for _, m := range body.Members {
-			next = append(next, evmassign.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
+			next = append(next, trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
 		}
 	}
 	sort.Slice(next, func(i, j int) bool { return next[i].NodeID < next[j].NodeID })
@@ -771,7 +772,7 @@ func rootOnlySuccessorMembers(fc FreezeCompanion, v3 V3FreezeRules) ([]evmassign
 
 // withUnackedParent is the control state a P85 control replaced the current one with, carrying the unacknowledged root-only parent of the one it
 // replaces: no control is an acknowledgement (only an EVM certification is), so every replacement keeps it, however it was built (#604).
-func withUnackedParent(prior, replaced *evmroot.ControlState) *evmroot.ControlState {
+func withUnackedParent(prior, replaced *handoffstate.ControlState) *handoffstate.ControlState {
 	if prior == nil || replaced == nil {
 		return replaced
 	}
@@ -949,7 +950,7 @@ func frozenEVMShard(state ShardStates, configs map[types.PartitionShardID]*types
 // from Freeze the shard the bound frozen parent identifies (the same shard; the EVM IR cannot move in between). Abort returns the
 // control to "aborted", which freezes nothing: one transition lifts the Prepare-time and the Freeze-time freeze alike. A Prepare-time
 // freeze also lapses by itself, PrepareFreezeLapseRounds after the Prepare.
-func frozenShardOf(state ShardStates, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord, control *evmroot.ControlState, round uint64) (types.PartitionShardID, bool, error) {
+func frozenShardOf(state ShardStates, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord, control *handoffstate.ControlState, round uint64) (types.PartitionShardID, bool, error) {
 	var zero types.PartitionShardID
 	if control == nil {
 		return zero, false, nil

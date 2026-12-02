@@ -1,5 +1,7 @@
 package evmroot
 
+import "github.com/unicitynetwork/bft-core/core/epoch/trust"
+
 // D6 part 1: the trusted checkpoint, its freshness policy (derived, not
 // asserted), and the separation of live certificate admission (measured
 // against the current authenticated origin) from retirement-related key
@@ -9,23 +11,7 @@ package evmroot
 // docs/pos/specification/evm-partition.tex §"Execution Evidence and
 // Historical Trust", governance.tex §"Economic Invariants".
 
-// Checkpoint is what a new or long-offline client starts from. It is trust
-// initialisation, not a complete history.
-type Checkpoint struct {
-	NetworkID        uint64
-	RootCommitment   []byte
-	ConfigCommitment []byte
-	EVMHeadNumber    uint64
-	EVMHeadHash      []byte
-	EVMHeadStateRoot []byte
-	RootRound        uint64 // certified root round this checkpoint attests
-}
-
-// Complete reports whether every field a client needs is present.
-func (c Checkpoint) Complete() bool {
-	return c.NetworkID != 0 && len(c.RootCommitment) > 0 && len(c.ConfigCommitment) > 0 &&
-		len(c.EVMHeadHash) == 32 && len(c.EVMHeadStateRoot) == 32
-}
+type Checkpoint = trust.Checkpoint
 
 // CertEpoch is what the registry says about the signer epoch of a certificate: its interval and whether the epoch is admitted (installed at or
 // below the usable origin epoch). The registry keeps every installed epoch, so there is no window and no expiry of keys.

@@ -8,6 +8,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
@@ -36,7 +37,7 @@ func (x *ConsensusManager) Q3ActivationEvidence(epoch uint64) (q3format.Link, *a
 // q3EvidenceSource is what the evidence is assembled from: the committed checkpoint of the handoff and the artifacts retained when the
 // Freeze was admitted (the block store).
 type q3EvidenceSource interface {
-	HandoffCheckpoint() (*abdrc.CommittedBlock, *basetypes.UnicityTreeCertificate, evmroot.OrderedHandoffRecord, error)
+	HandoffCheckpoint() (*abdrc.CommittedBlock, *basetypes.UnicityTreeCertificate, handoffstate.OrderedHandoffRecord, error)
 	HandoffBody(id []byte) ([]byte, error)
 	HandoffReceipts(id []byte) ([]byte, error)
 	// HandoffCommittedPreimage is the committed candidate the body binds: a VR handoff's candidate v6, never its retained v5 view.
@@ -94,7 +95,7 @@ func q3ActivationEvidence(src q3EvidenceSource, epoch uint64) (q3format.Link, *a
 	if !bytes.Equal(body.ChangeRecordHash, evmroot.D4CandidateContextHash(record.Network, record.PredecessorBodyID, record.Attempt, digest, body.EarliestActivation)) {
 		return none, nil, nil, fmt.Errorf("%w: the retained candidate is not the one the committed body binds", ErrNoQ3Evidence)
 	}
-	proof, err := basetypes.Cbor.Marshal(handoff.OldCommitProof{Profile: evmroot.D4Profile, Record: record, Control: *head.Control, ControlPath: path, CommitQC: head.CommitQc})
+	proof, err := basetypes.Cbor.Marshal(handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: *head.Control, ControlPath: path, CommitQC: head.CommitQc})
 	if err != nil {
 		return none, nil, nil, err
 	}

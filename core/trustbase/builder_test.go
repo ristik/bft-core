@@ -10,12 +10,11 @@ import (
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
-
-	"github.com/unicitynetwork/bft-core/core/epoch/format"
-	"github.com/unicitynetwork/bft-core/core/trustbase"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 type node struct {
@@ -159,12 +158,12 @@ func TestV2AndQ3BodiesGiveTheSameUnsignedEntry(t *testing.T) {
 	ns := nodes(t, 5)
 	g, err := utb.BuildUnsigned(nil, facts(ns, 1, 1))
 	require.NoError(t, err)
-	var ws evmroot.WeightSet
+	var ws trust.WeightSet
 	for i, n := range ns {
-		ws = append(ws, evmroot.Member{StakingID: fmt.Sprintf("s%d", i), NodeID: n.id, ConsensusKey: n.key, Weight: 1})
+		ws = append(ws, trust.Member{StakingID: fmt.Sprintf("s%d", i), NodeID: n.id, ConsensusKey: n.key, Weight: 1})
 	}
 	state, change := bytes.Repeat([]byte{0x22}, 32), bytes.Repeat([]byte{0x33}, 32)
-	v2 := evmroot.TrustBaseBodyV2{Version: evmroot.TrustBaseVersion, NetworkID: 5, Epoch: 2, EarliestActivation: 50, Members: ws, RootThreshold: 4, StateSummary: state, ChangeRecordHash: change}
+	v2 := trust.TrustBaseBodyV2{Version: trust.TrustBaseVersion, NetworkID: 5, Epoch: 2, EarliestActivation: 50, Members: ws, RootThreshold: 4, StateSummary: state, ChangeRecordHash: change}
 	q3 := q3format.BodyV3{Network: 5, Epoch: 2, EarliestActivation: 50, Members: ws, RootThreshold: 4, StateSummary: state, ChangeRecordHash: change}
 	const activation = 120 // the committed record's actual ActivationRound, not EarliestActivation
 	a, err := utb.BuildUnsigned(g, utb.FromBodyV2(v2, activation))

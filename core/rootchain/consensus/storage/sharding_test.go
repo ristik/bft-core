@@ -3,16 +3,15 @@ package storage
 import (
 	"bytes"
 	"crypto"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
 	testsig "github.com/unicitynetwork/bft-core/internal/testutils/sig"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -499,7 +498,7 @@ func Test_shardStates_nextBlock(t *testing.T) {
 	t.Run("frozen parent is retained without sharing memory", func(t *testing.T) {
 		original := bytes.Repeat([]byte{0x42}, 32)
 		ss := ShardStates{States: map[types.PartitionShardID]*ShardInfo{},
-			Control: &evmroot.ControlState{FrozenParent: original}}
+			Control: &handoffstate.ControlState{FrozenParent: original}}
 		next, err := ss.nextBlock(map[types.PartitionShardID]*types.PartitionDescriptionRecord{}, hashAlg)
 		require.NoError(t, err)
 		require.Equal(t, original, next.Control.FrozenParent)

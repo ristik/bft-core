@@ -16,11 +16,10 @@ import (
 	"sort"
 
 	"github.com/libp2p/go-libp2p/core/peer"
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/trustbase/entry"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // MaxMembers is the committee ceiling of an entry built here: utbentry.MaxMembers, 256 (owner §49), go-base's decoder bound. A committee above it is never
@@ -53,7 +52,7 @@ type SuccessorFacts struct {
 }
 
 // FromWeightSet adapts a candidate/body weight set (the V2 body and the Q3 body both carry one) to the facts.
-func FromWeightSet(network, epoch, epochStart uint64, ws evmroot.WeightSet, threshold uint64, stateSummary, changeRecordHash []byte) SuccessorFacts {
+func FromWeightSet(network, epoch, epochStart uint64, ws trust.WeightSet, threshold uint64, stateSummary, changeRecordHash []byte) SuccessorFacts {
 	ms := make([]Member, len(ws))
 	for i, m := range ws {
 		ms[i] = Member{NodeID: m.NodeID, Key: bytes.Clone(m.ConsensusKey), Weight: m.Weight}
@@ -63,7 +62,7 @@ func FromWeightSet(network, epoch, epochStart uint64, ws evmroot.WeightSet, thre
 }
 
 // FromBodyV2 adapts a V2 handoff body and the committed record's actual activation round.
-func FromBodyV2(b evmroot.TrustBaseBodyV2, activationRound uint64) SuccessorFacts {
+func FromBodyV2(b trust.TrustBaseBodyV2, activationRound uint64) SuccessorFacts {
 	return FromWeightSet(b.NetworkID, b.Epoch, activationRound, b.Members, b.RootThreshold, b.StateSummary, b.ChangeRecordHash)
 }
 

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"sync/atomic"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
@@ -55,7 +57,7 @@ type Entry struct {
 	// handoff and genesis are what the old committee's verified commit derived, kept for a V3 entry so that an installer takes
 	// them from the verified history and never from a caller-built record.
 	handoff *evmroot.VerifiedHandoff
-	genesis *evmroot.EpochGenesis
+	genesis *handoffstate.EpochGenesis
 	// rootOnly is true when the candidate digest the committed record binds is the operator candidate recomputed from the body's own
 	// members: no EVM assignment preimage is committed, so none can be omitted.
 	rootOnly bool
@@ -112,9 +114,9 @@ func (e Entry) Projection() *types.RootTrustBaseV1 { return cloneTrustBase(e.tb)
 
 // Handoff is the verified old-committee commit this V3 entry was activated by and the epoch genesis derived from it. It is
 // false for a legacy entry. The values are copies.
-func (e Entry) Handoff() (evmroot.VerifiedHandoff, evmroot.EpochGenesis, bool) {
+func (e Entry) Handoff() (evmroot.VerifiedHandoff, handoffstate.EpochGenesis, bool) {
 	if e.handoff == nil || e.genesis == nil {
-		return evmroot.VerifiedHandoff{}, evmroot.EpochGenesis{}, false
+		return evmroot.VerifiedHandoff{}, handoffstate.EpochGenesis{}, false
 	}
 	v, g := *e.handoff, *e.genesis
 	v.RecordID, v.Root, v.ControlDigest = bytes.Clone(v.RecordID), bytes.Clone(v.Root), bytes.Clone(v.ControlDigest)
@@ -329,7 +331,7 @@ func decodeProof(proof []byte) (p handoff.OldCommitProof, err error) {
 	return p, nil
 }
 
-func projection(members evmroot.WeightSet, network, epoch, start, threshold uint64) (*types.RootTrustBaseV1, error) {
+func projection(members trust.WeightSet, network, epoch, start, threshold uint64) (*types.RootTrustBaseV1, error) {
 	nodes := make([]*types.NodeInfo, len(members))
 	for i, m := range members {
 		nodes[i] = &types.NodeInfo{NodeID: m.NodeID, SigKey: bytes.Clone(m.ConsensusKey), Stake: m.Weight}
@@ -417,7 +419,7 @@ func (h *History) WithV3(l Link) (*History, error) {
 	}
 	tb.StateHash, tb.ChangeRecordHash = bytes.Clone(b.StateSummary), bytes.Clone(b.ChangeRecordHash)
 	cfg := b.Config
-	anchor := evmroot.EpochGenesis{Network: b.Network, Epoch: b.Epoch, Start: r.ActivationRound, OrderedRound: r.OrderedRound, NextBodyID: id[:],
+	anchor := handoffstate.EpochGenesis{Network: b.Network, Epoch: b.Epoch, Start: r.ActivationRound, OrderedRound: r.OrderedRound, NextBodyID: id[:],
 		RecordID: v.RecordID[:], Root: v.StateRoot[:], ControlDigest: v.ControlDigest[:], FrozenID: r.FrozenID, SuccessorTRHash: r.SuccessorTRHash}
 	verified := evmroot.VerifiedHandoff{RecordID: bytes.Clone(v.RecordID[:]), Root: bytes.Clone(v.StateRoot[:]), ControlDigest: bytes.Clone(v.ControlDigest[:]),
 		OrderRound: v.OrderRound, CommitSealRound: v.CommitSealRound, Epoch: v.SignerEpoch, Record: r}
@@ -429,7 +431,7 @@ func (h *History) WithV3(l Link) (*History, error) {
 
 // bindCandidate checks that the committed record's frozen identity and the body's change-record hash are those of the
 // evidence: the same candidate, attempt, predecessor and boundary bound before the old committee ordered the commit.
-func bindCandidate(b BodyV3, r evmroot.OrderedHandoffRecord, ev Evidence) error {
+func bindCandidate(b BodyV3, r handoffstate.OrderedHandoffRecord, ev Evidence) error {
 	if len(ev.CandidateDigest) != 32 || len(ev.Summary) == 0 || len(ev.FrozenParent) == 0 || len(ev.Summary) > maxField || len(ev.FrozenParent) > maxField {
 		return fmt.Errorf("%w: incomplete or oversize evidence", ErrBinding)
 	}
@@ -445,6 +447,6 @@ func bindCandidate(b BodyV3, r evmroot.OrderedHandoffRecord, ev Evidence) error 
 
 // BindCandidate is bindCandidate for a verifier that holds the body, the committed record and the evidence but no history: the
 // P85 closure verifier, which judges the closed epoch's terminal handoff against its own committee.
-func BindCandidate(b BodyV3, r evmroot.OrderedHandoffRecord, ev Evidence) error {
+func BindCandidate(b BodyV3, r handoffstate.OrderedHandoffRecord, ev Evidence) error {
 	return bindCandidate(b, r, ev)
 }

@@ -8,15 +8,14 @@ import (
 	"fmt"
 	"sync/atomic"
 
-	"github.com/unicitynetwork/bft-core/core/epoch/identity"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -27,7 +26,7 @@ type HistoricalTrustBaseStore struct {
 	profile2 bool
 	active   atomic.Uint64
 	utb      atomic.Bool
-	fence    func(epoch uint64, schedule []vrschema.Activation) error
+	fence    func(epoch uint64, schedule []rules.Activation) error
 }
 
 // EnableUTBProfile is WithUTBProfile for a store that is already open; a node of the profile uses the option, because the opening itself verifies the stored handoffs.
@@ -53,7 +52,7 @@ func WithUTBProfile() HistoryOption { return func(s *HistoricalTrustBaseStore) {
 // WithFence makes InstallHandoff apply f (vrrules.Gate.CheckCheckpoint) to the activation schedule of the verified checkpoint the bundle
 // carries, before anything of the epoch is appended (design 7.4). The schedule is authenticated by the handoff's control digest, so the
 // decision needs no endpoint and holds for a recovery that skips an intermediate Boundary. A nil f fences nothing.
-func WithFence(f func(epoch uint64, schedule []vrschema.Activation) error) HistoryOption {
+func WithFence(f func(epoch uint64, schedule []rules.Activation) error) HistoryOption {
 	return func(s *HistoricalTrustBaseStore) { s.fence = f }
 }
 
@@ -110,7 +109,7 @@ func (s *HistoricalTrustBaseStore) ActivateHandoff(epoch uint64) error {
 	}
 }
 
-func (s *HistoricalTrustBaseStore) AppendVerified(ctx context.Context, in m2contract.TrustInterval, proof []byte) error {
+func (s *HistoricalTrustBaseStore) AppendVerified(ctx context.Context, in trust.TrustInterval, proof []byte) error {
 	if !s.profile2 {
 		return trusthistorystore.ErrUnsupportedV2
 	}
@@ -157,7 +156,7 @@ func (s *HistoricalTrustBaseStore) InstallHandoff(ctx context.Context, bundle ha
 		}
 	}
 	id := bundle.Body.Identity()
-	interval := m2contract.TrustInterval{Body: bundle.Body, Activation: evmroot.ActivatedTrustBase{
+	interval := trust.TrustInterval{Body: bundle.Body, Activation: trust.ActivatedTrustBase{
 		BodyIdentity: id[:], EpochStart: verified.Genesis.Start, ActivationCommitID: verified.Record.RecordID[:]}}
 	proof, err := types.Cbor.Marshal(bundle.Proof)
 	if err != nil {

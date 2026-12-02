@@ -4,8 +4,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -71,7 +72,7 @@ func TestRetainedLinkIsCheckedAgainstTheEntry(t *testing.T) {
 		"dropped receipt":     func(l *Link) { l.Receipts = l.Receipts[:3] },
 		// same body, boundary and attempt: only the ordering round of the committed record differs
 		"other record": func(l *Link) {
-			l.Proof = w.link(spec{record: func(r *evmroot.OrderedHandoffRecord) { r.OrderedRound++ }, committee: w.signers[2]}).Proof
+			l.Proof = w.link(spec{record: func(r *handoffstate.OrderedHandoffRecord) { r.OrderedRound++ }, committee: w.signers[2]}).Proof
 		},
 		"other evidence":  func(l *Link) { l.Evidence.Summary = fill(0x56) },
 		"other candidate": func(l *Link) { l.Evidence.CandidateDigest = fill(0x45) },
@@ -81,7 +82,7 @@ func TestRetainedLinkIsCheckedAgainstTheEntry(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			bad := l
-			bad.Body.Members = append(evmroot.WeightSet(nil), l.Body.Members...)
+			bad.Body.Members = append(trust.WeightSet(nil), l.Body.Members...)
 			bad.Proof = append([]byte(nil), l.Proof...)
 			mutate(&bad)
 			_, err := h.VerifyEnvelope(envelopeOf(bad))

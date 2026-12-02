@@ -7,13 +7,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // setStakes replaces the manager's current trust base by a copy whose members keep their keys and carry the given stake
@@ -47,7 +46,7 @@ func (f *planFixture) endorsedPlan(t *testing.T, stakes map[string]uint64, thres
 	body, err := storage.DecodeHandoffBody(plan.Body)
 	require.NoError(t, err)
 	bodyID := body.Identity()
-	prepareRecord := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: state.CommittedHead.Block.Round + 1,
+	prepareRecord := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: state.CommittedHead.Block.Round + 1,
 		ActivationRound:   state.CommittedHead.Block.Round + 1 + storage.PrepareFreezeLapseRounds + storage.HandoffActivationMarginRounds,
 		PredecessorBodyID: bytes.Clone(state.CommittedHead.Control.PredecessorBodyID),
 		NextBodyID:        bodyID[:], FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32), Kind: "prepare"}

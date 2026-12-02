@@ -12,6 +12,9 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
@@ -64,13 +67,13 @@ type vxMember struct {
 
 type vxFixture struct {
 	t        *testing.T
-	schedule []vrschema.Activation // the committed schedule of the genesis root state
+	schedule []rules.Activation // the committed schedule of the genesis root state
 	dep      vradmit.Deployment
 	pins     vrstate.Pins
 	members  map[uint64]vxMember
 	current  *types.PartitionDescriptionRecord
 	k, j     []evmassign.Identity
-	kRoot    []evmassign.RootMember
+	kRoot    []trust.RootMember
 	succ     *types.PartitionDescriptionRecord
 	body     [32]byte // the current (predecessor) body
 	baseHash [32]byte
@@ -153,10 +156,10 @@ func (f *vxFixture) identity(id uint64) evmassign.Identity {
 		Weight: 1, RawWeight: 1, OperatorPayee: payee[:], ExposureDigest: exp[:]}
 }
 
-func vxRoots(ids []evmassign.Identity) []evmassign.RootMember {
-	out := make([]evmassign.RootMember, 0, len(ids))
+func vxRoots(ids []evmassign.Identity) []trust.RootMember {
+	out := make([]trust.RootMember, 0, len(ids))
 	for _, i := range ids {
-		out = append(out, evmassign.RootMember{NodeID: i.RootNodeID, Key: i.RootKey, Weight: i.Weight})
+		out = append(out, trust.RootMember{NodeID: i.RootNodeID, Key: i.RootKey, Weight: i.Weight})
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].NodeID < out[b].NodeID })
 	return out
@@ -254,9 +257,9 @@ func (f *vxFixture) build() {
 	f.writeWorld()
 
 	// the successor body the intent derives: it commits to the certified candidate (D4 candidate context) and links to the current body
-	members := evmroot.WeightSet{}
+	members := trust.WeightSet{}
 	for _, i := range f.j {
-		members = append(members, evmroot.Member{StakingID: string(i.StakingID), NodeID: i.RootNodeID, ConsensusKey: i.RootKey, Weight: i.Weight})
+		members = append(members, trust.Member{StakingID: string(i.StakingID), NodeID: i.RootNodeID, ConsensusKey: i.RootKey, Weight: i.Weight})
 	}
 	cdig := sha256.Sum256(f.candRaw)
 	f.q3 = q3format.BodyV3{Network: vxNetwork, Epoch: 2, EarliestActivation: 5, Members: members, RootThreshold: 3, PredecessorHash: bytes.Repeat([]byte{0x11}, 32),
@@ -417,7 +420,7 @@ func (f *vxFixture) genesis() *storage.ExecutedBlock {
 	if f.zeroGenesisPred {
 		pred = make([]byte, 32) // the genesis epoch's control state: its predecessor is the authority's V1 anchor, not carried here
 	}
-	ctl := &evmroot.ControlState{Network: vxNetwork, Epoch: 1, PredecessorBodyID: pred, Phase: "idle", Pos: rootrecords.NewState(1, 1).Bytes(), VR: vr}
+	ctl := &handoffstate.ControlState{Network: vxNetwork, Epoch: 1, PredecessorBodyID: pred, Phase: "idle", Pos: rootrecords.NewState(1, 1).Bytes(), VR: vr}
 	state := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{vxShard: si}, Changed: storage.ShardSet{}, Control: ctl}
 	for _, p := range f.extraShards {
 		x, err := storage.NewShardInfo(p, crypto.SHA256)
@@ -451,9 +454,9 @@ func (f *vxFixture) must(parent *storage.ExecutedBlock, b *rctypes.BlockData) *s
 	return next
 }
 
-func (f *vxFixture) record(kind string, attempt, round uint64) evmroot.OrderedHandoffRecord {
+func (f *vxFixture) record(kind string, attempt, round uint64) handoffstate.OrderedHandoffRecord {
 	id := f.q3.Identity()
-	r := evmroot.OrderedHandoffRecord{Network: vxNetwork, Epoch: 1, Attempt: attempt, OrderedRound: round, ActivationRound: 200, PredecessorBodyID: f.body[:],
+	r := handoffstate.OrderedHandoffRecord{Network: vxNetwork, Epoch: 1, Attempt: attempt, OrderedRound: round, ActivationRound: 200, PredecessorBodyID: f.body[:],
 		NextBodyID: id[:], FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32), Kind: kind}
 	if kind == "freeze" {
 		cd := sha256.Sum256(f.candRaw)

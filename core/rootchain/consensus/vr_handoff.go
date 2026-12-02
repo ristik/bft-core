@@ -19,6 +19,8 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
@@ -26,7 +28,6 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/monitoring"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -74,7 +75,7 @@ type VRMemberConfig struct {
 	EVMPoP    vrschedule.PoPProvider
 	EVMNodeID string // the node id of EVMSigner: checked against the EVM node the intent names for this node
 	Path      string
-	Supports  func(vrschema.Activation) bool
+	Supports  func(rules.Activation) bool
 	Hold      func() bool // development test hook: true holds the readiness back (see vrschedule.MemberConfig.Hold)
 }
 
@@ -119,7 +120,7 @@ type vrHandoff struct {
 	incumbents func() ([]vrschedule.WeightedPeer, uint64)
 	// stageIntent keeps the members the derived intent names (its successors' EVM validators and roots) as the staged successor, from the
 	// intent's derivation on; nil clears it
-	stageIntent  func(epoch uint64, ids []evmassign.Identity, roots []evmroot.Member) error
+	stageIntent  func(epoch uint64, ids []evmassign.Identity, roots []trust.Member) error
 	intentStaged bool
 	stagedFor    [32]byte // the intent digest the staged members were stored for
 	// stageMu serializes every write of the staged successor with the refresh worker's view of the active intent: a staging write (the intent's
@@ -186,7 +187,7 @@ func (x *ConsensusManager) EnableVRHandoff(ctx context.Context, cfg VRHandoffCon
 	svc.Registry.Intents = cfg.Intents
 	v := &vrHandoff{cfg: cfg, obsWake: make(chan struct{}, 1), obsq: func() storage.ObservationQueue { return x.blockStore() }, prefetch: make(chan vrschedule.CertifiedEVM, 64),
 		observer: &vrschedule.Observer{Reader: cfg.Reader, Sources: cfg.Intents.Sources, Outputs: cfg.Intents.Outputs, Log: cfg.Log,
-			OnPending: func(a []vrschema.Activation) { x.notePending(a, x.InstalledRootEpoch()) }}}
+			OnPending: func(a []rules.Activation) { x.notePending(a, x.InstalledRootEpoch()) }}}
 	v.svc = vrschedule.NewService(vrschedule.ServiceConfig{Self: x.id.String(), Signer: cfg.Signer, Log: cfg.Log, Send: func(m vrschedule.Message) { v.send(ctx, m) },
 		SendMiss: func(ms []vrschedule.MissMessage) { v.sendMisses(ctx, ms) }})
 	v.queue = vrschedule.NewQueue(v.svc, cfg.PiMax)
@@ -850,7 +851,7 @@ func (x *ConsensusManager) vrRecordsForRound(round uint64, parent *storage.Execu
 		// the activation time gate (design 7.1): the Prepare's UC time is at least T of every effective schedule with E <= e_J + 1
 		if q.Root != nil {
 			if facts, ferr := q.Root(); ferr == nil &&
-				vrschema.PrepareTimeGate(control.Epoch+1, uint64(types.NewTimestamp()), vrschema.Effective(facts.Fold.Schedule)) != nil {
+				rules.PrepareTimeGate(control.Epoch+1, uint64(types.NewTimestamp()), rules.Effective(facts.Fold.Schedule)) != nil {
 				return nil, nil
 			}
 		}
@@ -1048,12 +1049,12 @@ func (x *ConsensusManager) vrMissCertificates(resultID [32]byte, attempt uint64)
 	if tb == nil || tb.Epoch != r.Epoch {
 		return nil
 	}
-	var root []evmassign.RootMember
+	var root []trust.RootMember
 	for _, n := range tb.RootNodes {
 		if n == nil {
 			return nil
 		}
-		root = append(root, evmassign.RootMember{NodeID: n.NodeID, Key: n.SigKey, Weight: n.Stake})
+		root = append(root, trust.RootMember{NodeID: n.NodeID, Key: n.SigKey, Weight: n.Stake})
 	}
 	committee, threshold, err := storage.MissCommittee(root, tb.QuorumThreshold)
 	if err != nil {
@@ -1193,9 +1194,9 @@ func (v *vrHandoff) stagedMembers(c vrschedule.Committed) {
 		evm = append(evm, m.EVMNodeID)
 	}
 	v.setShardStaged(cand.OldShardEpoch+1, devShardExtras(evm))
-	roots := make([]evmroot.Member, 0, len(cand.RootMembers))
+	roots := make([]trust.Member, 0, len(cand.RootMembers))
 	for _, m := range cand.RootMembers {
-		roots = append(roots, evmroot.Member{NodeID: m.NodeID, StakingID: m.NodeID, ConsensusKey: m.Key, Weight: m.Weight})
+		roots = append(roots, trust.Member{NodeID: m.NodeID, StakingID: m.NodeID, ConsensusKey: m.Key, Weight: m.Weight})
 	}
 	// cached only once installed: an epoch mismatch or a refused operator call is tried again at the next refresh
 	if err := v.stageIntent(c.Derived.RootEpoch+1, cand.Identities, roots); err == nil {
@@ -1205,7 +1206,7 @@ func (v *vrHandoff) stagedMembers(c vrschedule.Committed) {
 
 // stageVRIntentMembers stores the staged successor's members for the root epoch (nothing, with epoch 0, clears them). It never touches the
 // digest a verified candidate staged (Q3Staged).
-func (x *ConsensusManager) stageVRIntentMembers(epoch uint64, ids []evmassign.Identity, roots []evmroot.Member) error {
+func (x *ConsensusManager) stageVRIntentMembers(epoch uint64, ids []evmassign.Identity, roots []trust.Member) error {
 	return x.operator(func() error {
 		if epoch == 0 {
 			x.q3StagedEVM.Store(nil)

@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/monitoring"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -155,7 +155,7 @@ func (x *ConsensusManager) dropRecoveryIntent(gen uint64) {
 // heldRecoveryBody reports whether the Prepare in the control state is the one of a recovery plan this root holds (with endorsements:
 // the intent is retired when its Prepare commits): the Freeze and H of that Prepare follow the exact-recovery path. A root that lost the plan (a restart) orders nothing
 // for it, and the Prepare lapses; the operator requests again.
-func (x *ConsensusManager) heldRecoveryBody(control *evmroot.ControlState) bool {
+func (x *ConsensusManager) heldRecoveryBody(control *handoffstate.ControlState) bool {
 	previous, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
 	if err != nil {
 		return false
@@ -189,7 +189,7 @@ func (x *ConsensusManager) vrRecoveryIntentOK(parent *storage.ExecutedBlock, int
 // view certificate. Before a Prepare it re-judges the plan at the parent block (a committed, unacknowledged primary on this P, the one
 // recovery unused, K from the retained authorization, the successor derived by DeriveRecovery) and drops a plan that is no longer
 // eligible; once the Prepare is committed the EVM is frozen and the plan the Prepare names carries on.
-func (x *ConsensusManager) vrRecoveryRoute(parent *storage.ExecutedBlock, control *evmroot.ControlState, round uint64) bool {
+func (x *ConsensusManager) vrRecoveryRoute(parent *storage.ExecutedBlock, control *handoffstate.ControlState, round uint64) bool {
 	if control == nil {
 		return false
 	}
@@ -310,7 +310,7 @@ func (x *ConsensusManager) planVRRecoveryAt(state *abdrc.StateMsg) (abdrc.Handof
 
 // committedRecoveryPreimage is the retained candidate of the committed Freeze's body when it is an exact recovery, else nil: what lets a root that
 // lost its volatile plan (a restart, a leader change) still order H of a recovery whose Freeze committed.
-func (x *ConsensusManager) committedRecoveryPreimage(control *evmroot.ControlState) ([]byte, error) {
+func (x *ConsensusManager) committedRecoveryPreimage(control *handoffstate.ControlState) ([]byte, error) {
 	previous, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
 	if err != nil {
 		return nil, err
@@ -335,7 +335,7 @@ func (x *ConsensusManager) committedRecoveryPreimage(control *evmroot.ControlSta
 
 // vrRecoveryCommit is H of an endorsed exact recovery, derived from the committed Freeze record and the candidate it retained, with no plan or
 // endorsement in memory (the old quorum's Freeze is committed: nothing more is needed from it). ok is false when the control state is not one.
-func (x *ConsensusManager) vrRecoveryCommit(round uint64, parent *storage.ExecutedBlock, control *evmroot.ControlState, preimage []byte) ([][]byte, error) {
+func (x *ConsensusManager) vrRecoveryCommit(round uint64, parent *storage.ExecutedBlock, control *handoffstate.ControlState, preimage []byte) ([][]byte, error) {
 	record, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
 	if err != nil {
 		return nil, err

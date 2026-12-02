@@ -9,9 +9,9 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
-
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // the handoff artifacts of the spied database, forwarded (the followup fixture's store is a plain Bolt database)
@@ -31,7 +31,7 @@ func (s *spyDB) HandoffCandidate(id []byte) ([]byte, error) {
 // recoveredTip installs the reply through its certified parent at round 2,
 // leaving the round-4 tip available for the later recovery vote. The bare QC
 // trigger does not cast a vote.
-func recoveredTip(t *testing.T, c *evmroot.ControlState) *followup {
+func recoveredTip(t *testing.T, c *handoffstate.ControlState) *followup {
 	t.Helper()
 	f := newFollowup(t, 3, nil)
 	require.NoError(t, f.cm.sendRecoveryRequests(f.ctx, f.block4.Qc))
@@ -47,9 +47,9 @@ func recoveredTip(t *testing.T, c *evmroot.ControlState) *followup {
 	return f
 }
 
-func evidenceBody(t *testing.T) (evmroot.TrustBaseBodyV2, [32]byte) {
-	members := evmroot.WeightSet{{StakingID: "s", NodeID: "n", ConsensusKey: bytes.Repeat([]byte{2}, 33), Weight: 1}}
-	body := evmroot.TrustBaseBodyV2{Version: evmroot.TrustBaseVersion, NetworkID: 5, Epoch: 2, EarliestActivation: 50, Members: members, RootThreshold: 1,
+func evidenceBody(t *testing.T) (trust.TrustBaseBodyV2, [32]byte) {
+	members := trust.WeightSet{{StakingID: "s", NodeID: "n", ConsensusKey: bytes.Repeat([]byte{2}, 33), Weight: 1}}
+	body := trust.TrustBaseBodyV2{Version: trust.TrustBaseVersion, NetworkID: 5, Epoch: 2, EarliestActivation: 50, Members: members, RootThreshold: 1,
 		StateSummary: bytes.Repeat([]byte{0x22}, 32), ChangeRecordHash: bytes.Repeat([]byte{0x33}, 32), PredecessorHash: bytes.Repeat([]byte{5}, 32)}
 	return body, body.Identity()
 }
@@ -59,9 +59,9 @@ func evidenceBody(t *testing.T) (evmroot.TrustBaseBodyV2, [32]byte) {
 // is retained.
 func TestRecoveredVoteOnAStoredTipCompletesItsEvidence(t *testing.T) {
 	body, id := evidenceBody(t)
-	record := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 1, ActivationRound: 50, PredecessorBodyID: bytes.Repeat([]byte{1}, 32),
+	record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 1, ActivationRound: 50, PredecessorBodyID: bytes.Repeat([]byte{1}, 32),
 		NextBodyID: id[:], FrozenID: bytes.Repeat([]byte{2}, 32), SuccessorTRHash: bytes.Repeat([]byte{3}, 32), Kind: "commit"}
-	f := recoveredTip(t, &evmroot.ControlState{Network: 5, Epoch: 1, Phase: "committed", RecordBytes: record.Bytes()})
+	f := recoveredTip(t, &handoffstate.ControlState{Network: 5, Epoch: 1, Phase: "committed", RecordBytes: record.Bytes()})
 	var asked [][32]byte
 	f.cm.witnesses = func(_ context.Context, h [32]byte, _ []peer.ID, _ int) ([]byte, error) {
 		asked = append(asked, h)
@@ -83,9 +83,9 @@ func TestRecoveredVoteWithUnavailableEvidenceIsRefusedBeforeAnyWrite(t *testing.
 	_, id := evidenceBody(t)
 	candidate := []byte("the bound candidate")
 	digest := sha256.Sum256(candidate)
-	freeze := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 1, ActivationRound: 50, PredecessorBodyID: bytes.Repeat([]byte{1}, 32),
+	freeze := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 1, ActivationRound: 50, PredecessorBodyID: bytes.Repeat([]byte{1}, 32),
 		NextBodyID: id[:], FrozenID: bytes.Repeat([]byte{2}, 32), SuccessorTRHash: make([]byte, 32), Kind: "freeze"}
-	f := recoveredTip(t, &evmroot.ControlState{Network: 5, Epoch: 1, Phase: "endorsed", RecordBytes: freeze.Bytes(), CandidateDigest: digest[:]})
+	f := recoveredTip(t, &handoffstate.ControlState{Network: 5, Epoch: 1, Phase: "endorsed", RecordBytes: freeze.Bytes(), CandidateDigest: digest[:]})
 	f.cm.frontier = &frontierSampler{}
 	commit := freeze
 	commit.Kind, commit.OrderedRound, commit.SuccessorTRHash = "commit", 4, bytes.Repeat([]byte{3}, 32)

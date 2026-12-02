@@ -1,8 +1,9 @@
 package vrschema
 
 import (
-	"encoding/json"
 	"fmt"
+
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 )
 
 // VR storage lives under the ERC-7201 namespace V = Erc7201("unicity.vr.registry.v1"). Offsets 0..15 are scalar words, 32..37 are
@@ -35,7 +36,7 @@ const (
 
 	OutputWords     = 11
 	ChangeWords     = 4
-	ActivationWords = 3
+	ActivationWords = rules.ActivationWords
 	HolderWords     = 3
 
 	LiabilityCursor    = 0
@@ -44,28 +45,28 @@ const (
 
 // Packed word layouts.
 var (
-	CommitteeLimitsWord = PackedWord{{"nMin", 0, 4, "uint"}, {"nTarget", 4, 4, "uint"}, {"nMax", 8, 4, "uint"}}
-	HookLimitsWord      = PackedWord{{"vMax", 0, 4, "uint"}, {"lMax", 4, 4, "uint"}, {"rMax", 8, 4, "uint"}, {"maxBatch", 12, 4, "uint"}}
-	StatusWord          = PackedWord{{"health", 0, 1, "uint"}, {"knownRootEpoch", 1, 8, "uint"}, {"recordCursor", 9, 8, "uint"},
-		{"activationCount", 17, 4, "uint"}, {"holderCount", 21, 1, "uint"}}
-	AddressWord   = PackedWord{{"address", 0, 20, "address"}}
-	CountersWord  = PackedWord{{"nextChangeId", 0, 8, "uint"}, {"identityCount", 8, 8, "uint"}, {"nativeAttempt", 16, 8, "uint"}}
-	FeesWord      = PackedWord{{"baseFeeFloor", 0, 8, "uint"}, {"changeDenominator", 8, 8, "uint"}}
-	EffectiveWord = PackedWord{{"effectiveBlock", 0, 8, "uint"}}
+	CommitteeLimitsWord = PackedWord{{Name: "nMin", Offset: 0, Size: 4, Kind: "uint"}, {Name: "nTarget", Offset: 4, Size: 4, Kind: "uint"}, {Name: "nMax", Offset: 8, Size: 4, Kind: "uint"}}
+	HookLimitsWord      = PackedWord{{Name: "vMax", Offset: 0, Size: 4, Kind: "uint"}, {Name: "lMax", Offset: 4, Size: 4, Kind: "uint"}, {Name: "rMax", Offset: 8, Size: 4, Kind: "uint"}, {Name: "maxBatch", Offset: 12, Size: 4, Kind: "uint"}}
+	StatusWord          = PackedWord{{Name: "health", Offset: 0, Size: 1, Kind: "uint"}, {Name: "knownRootEpoch", Offset: 1, Size: 8, Kind: "uint"}, {Name: "recordCursor", Offset: 9, Size: 8, Kind: "uint"},
+		{Name: "activationCount", Offset: 17, Size: 4, Kind: "uint"}, {Name: "holderCount", Offset: 21, Size: 1, Kind: "uint"}}
+	AddressWord   = PackedWord{{Name: "address", Offset: 0, Size: 20, Kind: "address"}}
+	CountersWord  = PackedWord{{Name: "nextChangeId", Offset: 0, Size: 8, Kind: "uint"}, {Name: "identityCount", Offset: 8, Size: 8, Kind: "uint"}, {Name: "nativeAttempt", Offset: 16, Size: 8, Kind: "uint"}}
+	FeesWord      = PackedWord{{Name: "baseFeeFloor", Offset: 0, Size: 8, Kind: "uint"}, {Name: "changeDenominator", Offset: 8, Size: 8, Kind: "uint"}}
+	EffectiveWord = PackedWord{{Name: "effectiveBlock", Offset: 0, Size: 8, Kind: "uint"}}
 
-	OutputWord0  = PackedWord{{"state", 0, 1, "uint"}, {"attempt", 1, 8, "uint"}, {"reservedProgress", 9, 8, "uint"}, {"expiresAtProgress", 17, 8, "uint"}}
-	OutputWord2  = PackedWord{{"sourceModule", 0, 20, "address"}, {"native", 20, 1, "bool"}}
-	OutputWord10 = PackedWord{{"invalidReason", 0, 1, "uint"}, {"invalidAtProgress", 1, 8, "uint"}}
+	OutputWord0  = PackedWord{{Name: "state", Offset: 0, Size: 1, Kind: "uint"}, {Name: "attempt", Offset: 1, Size: 8, Kind: "uint"}, {Name: "reservedProgress", Offset: 9, Size: 8, Kind: "uint"}, {Name: "expiresAtProgress", Offset: 17, Size: 8, Kind: "uint"}}
+	OutputWord2  = PackedWord{{Name: "sourceModule", Offset: 0, Size: 20, Kind: "address"}, {Name: "native", Offset: 20, Size: 1, Kind: "bool"}}
+	OutputWord10 = PackedWord{{Name: "invalidReason", Offset: 0, Size: 1, Kind: "uint"}, {Name: "invalidAtProgress", Offset: 1, Size: 8, Kind: "uint"}}
 
-	ChangeWord0 = PackedWord{{"kind", 0, 1, "uint"}, {"state", 1, 1, "uint"}, {"rejectReason", 2, 1, "uint"}, {"notBeforeProgress", 3, 8, "uint"},
-		{"notBeforeTime", 11, 8, "uint"}, {"activeRootEpoch", 19, 8, "uint"}}
-	ChangeWord3 = PackedWord{{"scheduledAt", 0, 8, "uint"}, {"payloadLength", 8, 4, "uint"}}
+	ChangeWord0 = PackedWord{{Name: "kind", Offset: 0, Size: 1, Kind: "uint"}, {Name: "state", Offset: 1, Size: 1, Kind: "uint"}, {Name: "rejectReason", Offset: 2, Size: 1, Kind: "uint"}, {Name: "notBeforeProgress", Offset: 3, Size: 8, Kind: "uint"},
+		{Name: "notBeforeTime", Offset: 11, Size: 8, Kind: "uint"}, {Name: "activeRootEpoch", Offset: 19, Size: 8, Kind: "uint"}}
+	ChangeWord3 = PackedWord{{Name: "scheduledAt", Offset: 0, Size: 8, Kind: "uint"}, {Name: "payloadLength", Offset: 8, Size: 4, Kind: "uint"}}
 
-	ActivationWord2 = PackedWord{{"rootEpoch", 0, 8, "uint"}, {"notBeforeUcTime", 8, 8, "uint"}, {"state", 16, 1, "uint"}, {"changeId", 17, 8, "uint"}}
-	HolderWord0     = PackedWord{{"holder", 0, 20, "address"}, {"registeredEpoch", 20, 8, "uint"}}
+	ActivationWord2 = rules.ActivationWord2
+	HolderWord0     = PackedWord{{Name: "holder", Offset: 0, Size: 20, Kind: "address"}, {Name: "registeredEpoch", Offset: 20, Size: 8, Kind: "uint"}}
 
-	LiabilityCursorWord = PackedWord{{"cursor", 0, 8, "uint"}}
-	LiabilityWord0      = PackedWord{{"requested", 0, 1, "bool"}, {"liveExposures", 1, 4, "uint"}, {"lotReferences", 5, 4, "uint"}, {"maxLiabilityAnchor", 9, 8, "uint"}}
+	LiabilityCursorWord = PackedWord{{Name: "cursor", Offset: 0, Size: 8, Kind: "uint"}}
+	LiabilityWord0      = PackedWord{{Name: "requested", Offset: 0, Size: 1, Kind: "bool"}, {Name: "liveExposures", Offset: 1, Size: 4, Kind: "uint"}, {Name: "lotReferences", Offset: 5, Size: 4, Kind: "uint"}, {Name: "maxLiabilityAnchor", Offset: 9, Size: 8, Kind: "uint"}}
 )
 
 // VRSlot is V + k.
@@ -254,35 +255,9 @@ func DecodeChange(w [ChangeWords]Word) (ChangeRecord, error) {
 	return c, nil
 }
 
-// Activation is activations[i] decoded.
-type Activation struct {
-	RuleID          Word   `json:"ruleId"`
-	ReleaseDigest   Word   `json:"releaseDigest"`
-	RootEpoch       uint64 `json:"rootEpoch"`
-	NotBeforeUcTime uint64 `json:"notBeforeUcTime"`
-	State           uint8  `json:"state"`
-	ChangeID        uint64 `json:"changeId"`
-}
+type Activation = rules.Activation
 
-// Words encodes activations[i].
-func (a Activation) Words() ([ActivationWords]Word, error) {
-	w2, err := ActivationWord2.Pack(map[string]any{"rootEpoch": a.RootEpoch, "notBeforeUcTime": a.NotBeforeUcTime, "state": uint64(a.State), "changeId": a.ChangeID})
-	return [ActivationWords]Word{a.RuleID, a.ReleaseDigest, w2}, err
-}
-
-// DecodeActivation reads activations[i] for i < activationCount.
-func DecodeActivation(w [ActivationWords]Word) (Activation, error) {
-	f, err := ActivationWord2.Unpack(w[2])
-	if err != nil {
-		return Activation{}, err
-	}
-	a := Activation{RuleID: w[0], ReleaseDigest: w[1], RootEpoch: f["rootEpoch"].(uint64), NotBeforeUcTime: f["notBeforeUcTime"].(uint64),
-		State: uint8(f["state"].(uint64)), ChangeID: f["changeId"].(uint64)}
-	if a.State < ActActive || a.State > ActLatched || a.RuleID == (Word{}) || a.ChangeID == 0 {
-		return a, fmt.Errorf("%w: activation entry", ErrRange)
-	}
-	return a, nil
-}
+func DecodeActivation(w [ActivationWords]Word) (Activation, error) { return rules.DecodeActivation(w) }
 
 // Holder is holders[h] decoded.
 type Holder struct {
@@ -550,10 +525,4 @@ func domainTable() map[string]string {
 		RegisterDomainText: hx(RegisterDomain), BindingDomainText: hx(BindingDomain), P85ExposureText: hx(P85ExposureDomain),
 		PoaModuleTagText: hx(PoaModuleTag), RetirementV2Text: hx(RetirementV2), RetirementEventText: hx(RetirementTopic),
 	}
-}
-
-// MarshalJSON renders an entry with hex words.
-func (a Activation) MarshalJSON() ([]byte, error) {
-	return json.Marshal(map[string]any{"ruleId": hx(a.RuleID), "releaseDigest": hx(a.ReleaseDigest), "rootEpoch": a.RootEpoch,
-		"notBeforeUcTime": a.NotBeforeUcTime, "state": a.State, "changeId": a.ChangeID})
 }

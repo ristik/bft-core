@@ -12,10 +12,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
@@ -38,15 +39,15 @@ func (a testRecordAuthority) Predecessor() []byte {
 	}
 	return make([]byte, 32)
 }
-func (testRecordAuthority) CurrentRoot() []evmassign.RootMember { return []evmassign.RootMember{} }
+func (testRecordAuthority) CurrentRoot() []trust.RootMember { return []trust.RootMember{} }
 
-func (a testRecordAuthority) VerifyFreeze(evmroot.OrderedHandoffRecord, []byte) ([]byte, error) {
+func (a testRecordAuthority) VerifyFreeze(handoffstate.OrderedHandoffRecord, []byte) ([]byte, error) {
 	if len(a.parent) != 0 {
 		return bytes.Clone(a.parent), nil
 	}
 	return bytes.Repeat([]byte{0x42}, 32), nil
 }
-func (testRecordAuthority) VerifyAbort(evmroot.OrderedHandoffRecord, []byte) error { return nil }
+func (testRecordAuthority) VerifyAbort(handoffstate.OrderedHandoffRecord, []byte) error { return nil }
 
 func profileStore(t *testing.T) *BlockStore {
 	t.Helper()
@@ -184,7 +185,7 @@ func TestFrozenEVMShardSelectionRejectsIsolatedMutations(t *testing.T) {
 }
 
 func record(kind string, round, activation uint64, frozen, body, tr []byte) []byte {
-	return (evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: round,
+	return (handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: round,
 		PredecessorBodyID: make([]byte, 32), FrozenID: frozen, NextBodyID: body,
 		ActivationRound: activation, SuccessorTRHash: tr, Kind: kind}).Bytes()
 }
@@ -243,11 +244,11 @@ func TestOrderedFreezeStopsOnlyFrozenShardAndAbortReopensIt(t *testing.T) {
 		"the Freeze block itself must refuse an EVM certification")
 	addProfileBlock(t, s, 3, [][]byte{record("freeze", 3, 7, frozen, body, zero)})
 	require.ErrorIs(t, request(4, rootShard.PartitionID, nil), ErrHandoffFrozen)
-	require.ErrorIs(t, request(4, evmroot.D4ControlPartition, nil), rctypes.ErrControlPartition)
+	require.ErrorIs(t, request(4, handoffstate.D4ControlPartition, nil), rctypes.ErrControlPartition)
 	freezeParent, err := s.Block(3)
 	require.NoError(t, err)
 	_, err = freezeParent.Extend(&rctypes.BlockData{Version: 3, Epoch: 1, Round: 4,
-		Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: evmroot.D4ControlPartition}}}},
+		Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: handoffstate.D4ControlPartition}}}},
 		nil, s.orchestration, crypto.SHA256, logger.New(t))
 	require.ErrorIs(t, err, ErrHandoffRecord, "direct execution must also reject a forged control request")
 	require.NoError(t, request(4, aggregator.PartitionID, nil), "aggregator certification remains live")
@@ -318,7 +319,7 @@ func TestFrozenShardQueriesFollowTheCommittedBranch(t *testing.T) {
 }
 
 func TestHandoffControlLeafAndSuffix(t *testing.T) {
-	require.Equal(t, evmroot.D4ControlPartition, rctypes.ControlPartition)
+	require.Equal(t, handoffstate.D4ControlPartition, rctypes.ControlPartition)
 	s := profileStore(t)
 	installTestFrozenShard(t, s, bytes.Repeat([]byte{0x42}, 32))
 	genesis, err := s.Block(1)
@@ -326,7 +327,7 @@ func TestHandoffControlLeafAndSuffix(t *testing.T) {
 	require.NotNil(t, genesis.ShardState.Control)
 	ut, _, err := genesis.ShardState.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
-	path, err := ut.Certificate(evmroot.D4ControlPartition)
+	path, err := ut.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 	root, err := path.EvalAuthPath(genesis.ShardState.Control.Digest(), crypto.SHA256)
 	require.NoError(t, err)
@@ -368,7 +369,7 @@ func TestHandoffControlLeafAndSuffix(t *testing.T) {
 	require.NoError(t, err)
 	checkpoint := &abdrc.CommittedBlock{Block: suffix.BlockData, Control: suffix.ShardState.Control, ShardInfo: shards,
 		CommitQc: &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{Hash: suffix.RootHash}}}
-	committedRecord := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 4,
+	committedRecord := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 4,
 		PredecessorBodyID: zero, FrozenID: frozen, NextBodyID: body,
 		ActivationRound: 7, SuccessorTRHash: tr, Kind: "commit"}
 	verified := evmroot.VerifiedHandoff{Record: committedRecord, Root: suffix.RootHash,
@@ -397,7 +398,7 @@ func TestHandoffControlLeafAndSuffix(t *testing.T) {
 	_, err = NewRootBlock(checkpoint, crypto.SHA256, s.orchestration, ProfileHandoff)
 	require.ErrorIs(t, err, ErrControlCheckpoint)
 	checkpoint.CommitQc.LedgerCommitInfo.Hash = suffix.RootHash
-	checkpoint.Control = &evmroot.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: zero, Phase: "committed", OrderedRound: 4, RecordBytes: []byte{1}}
+	checkpoint.Control = &handoffstate.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: zero, Phase: "committed", OrderedRound: 4, RecordBytes: []byte{1}}
 	_, err = NewRootBlock(checkpoint, crypto.SHA256, s.orchestration, ProfileHandoff)
 	require.ErrorIs(t, err, ErrControlCheckpoint)
 }
@@ -409,10 +410,10 @@ func TestRecoveryHandoffSnapshotUsesProductionShardTree(t *testing.T) {
 	require.NoError(t, err)
 	shard := types.PartitionShardID{PartitionID: conf.PartitionID, ShardID: conf.ShardID.Key()}
 	zero := make([]byte, 32)
-	rec := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 4, PredecessorBodyID: zero,
+	rec := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 4, PredecessorBodyID: zero,
 		FrozenID: bytes.Repeat([]byte{1}, 32), NextBodyID: bytes.Repeat([]byte{2}, 32),
 		ActivationRound: 7, SuccessorTRHash: bytes.Repeat([]byte{3}, 32), Kind: "commit"}
-	control := &evmroot.ControlState{Network: 5, Epoch: 1, OrderedRound: 4, PredecessorBodyID: zero,
+	control := &handoffstate.ControlState{Network: 5, Epoch: 1, OrderedRound: 4, PredecessorBodyID: zero,
 		Phase: "committed", RecordBytes: rec.Bytes(), PreviousDigest: zero, FrozenParent: bytes.Repeat([]byte{4}, 32)}
 	state := ShardStates{States: map[types.PartitionShardID]*ShardInfo{shard: si}, Control: control}
 	tree, _, err := state.UnicityTree(crypto.SHA256)
@@ -448,7 +449,7 @@ func TestInstallEpochAnchorFromRecoveryCheckpoint(t *testing.T) {
 	_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 5, ParentRoundNumber: 4, Epoch: 1},
 		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: 4, Epoch: 1, Hash: h.RootHash}})
 	require.NoError(t, err)
-	rec := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 4, PredecessorBodyID: zero,
+	rec := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 4, PredecessorBodyID: zero,
 		FrozenID: frozen, NextBodyID: body, ActivationRound: 7, SuccessorTRHash: tr, Kind: "commit"}
 	suffix.BlockData.Timestamp = 12345 // retained across anchor installation and reload
 	head := &abdrc.CommittedBlock{Block: suffix.BlockData, Control: suffix.ShardState.Control,
@@ -457,7 +458,7 @@ func TestInstallEpochAnchorFromRecoveryCheckpoint(t *testing.T) {
 	require.NoError(t, err)
 	v := evmroot.VerifiedHandoff{RecordID: rec.ID(), Record: rec, Root: suffix.RootHash,
 		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: 4, CommitSealRound: 5, Epoch: 1}
-	g := evmroot.EpochGenesis{Network: 5, Epoch: 2, Start: 7, OrderedRound: 4, NextBodyID: body,
+	g := handoffstate.EpochGenesis{Network: 5, Epoch: 2, Start: 7, OrderedRound: 4, NextBodyID: body,
 		RecordID: rec.ID(), Root: suffix.RootHash, ControlDigest: v.ControlDigest, FrozenID: frozen, SuccessorTRHash: tr}
 	require.ErrorIs(t, s.AnchoredFrozenParent(anchoredTR, bytes.Repeat([]byte{0x42}, 32)), rctypes.ErrEpochAnchor)
 	a, err := s.InstallEpochAnchor(head, v, g)
@@ -552,7 +553,7 @@ func TestTwoConsecutiveRootHandoffsRestartAtEachPhase(t *testing.T) {
 		require.NoError(t, err)
 		s.handoffAuth = testRecordAuthority{predecessor: predecessor, parent: certifiedParent}
 	}
-	add := func(epoch, round uint64, record evmroot.OrderedHandoffRecord) *ExecutedBlock {
+	add := func(epoch, round uint64, record handoffstate.OrderedHandoffRecord) *ExecutedBlock {
 		prior, err := s.Block(round - 1)
 		require.NoError(t, err)
 		block := &rctypes.BlockData{Version: 3, Epoch: epoch, Round: round,
@@ -617,8 +618,8 @@ func TestTwoConsecutiveRootHandoffsRestartAtEachPhase(t *testing.T) {
 		// the successor TR hash is the frozen EVM shard's technical record as of the block before the Prepare (it moves when the EVM certifies)
 		tr, err := mustBlock(t, s, base-1).ShardState.States[types.PartitionShardID{PartitionID: 8, ShardID: (types.ShardID{}).Key()}].TR.Hash()
 		require.NoError(t, err)
-		makeRecord := func(kind string, round uint64) evmroot.OrderedHandoffRecord {
-			return evmroot.OrderedHandoffRecord{Network: 5, Epoch: epoch, OrderedRound: round,
+		makeRecord := func(kind string, round uint64) handoffstate.OrderedHandoffRecord {
+			return handoffstate.OrderedHandoffRecord{Network: 5, Epoch: epoch, OrderedRound: round,
 				PredecessorBodyID: predecessor, NextBodyID: body, FrozenID: frozen,
 				ActivationRound: base + 5, SuccessorTRHash: tr, Kind: kind}
 		}
@@ -662,7 +663,7 @@ func TestTwoConsecutiveRootHandoffsRestartAtEachPhase(t *testing.T) {
 		verified := evmroot.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
 			ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: base + 2,
 			CommitSealRound: base + 3, Epoch: epoch}
-		genesis := evmroot.EpochGenesis{Network: 5, Epoch: epoch + 1, Start: base + 5,
+		genesis := handoffstate.EpochGenesis{Network: 5, Epoch: epoch + 1, Start: base + 5,
 			OrderedRound: base + 2, NextBodyID: body, RecordID: commit.ID(), Root: suffix.RootHash,
 			ControlDigest: verified.ControlDigest, FrozenID: frozen, SuccessorTRHash: tr}
 		anchor, err := s.InstallEpochAnchor(checkpoint, verified, genesis)
@@ -711,7 +712,7 @@ func TestAbortRequiresPreparedOrEndorsedPhase(t *testing.T) {
 	zero := make([]byte, 32)
 	body := bytes.Repeat([]byte{1}, 32)
 	preparedRecord := record("prepare", 2, 7, zero, body, zero)
-	control := &evmroot.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: zero,
+	control := &handoffstate.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: zero,
 		Attempt: 0, Phase: "frozen", OrderedRound: 2, RecordBytes: preparedRecord}
 	_, err := applyHandoffRecord(control, record("abort", 3, 7, zero, body, zero),
 		5, 1, 3, testRecordAuthority{}, nil)
@@ -724,7 +725,7 @@ func TestCommittedAbortReplayRetainsPhaseAndResumesEVMRequests(t *testing.T) {
 	installTestFrozenShard(t, s, frozenParent)
 	zero, body := make([]byte, 32), bytes.Repeat([]byte{0x31}, 32)
 	addProfileBlock(t, s, 2, [][]byte{record("prepare", 2, 7, zero, body, zero)})
-	abort := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0,
+	abort := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0,
 		OrderedRound: 3, ActivationRound: 7, PredecessorBodyID: zero,
 		NextBodyID: body, FrozenID: zero, SuccessorTRHash: zero, Kind: "abort"}
 	proof, err := (AbortAuthorization{Version: 1, Signatures: map[string]abhex.Bytes{"old-a": {1}}}).Bytes()
@@ -1035,7 +1036,7 @@ func TestProfileHandoffRejectsEpochJumpOnEveryBlockPath(t *testing.T) {
 	changed := *child.BlockData
 	changed.Epoch = 2
 	forged.BlockData = &changed
-	forged.ShardState.Control = &evmroot.ControlState{Network: 5, Epoch: 2,
+	forged.ShardState.Control = &handoffstate.ControlState{Network: 5, Epoch: 2,
 		PredecessorBodyID: make([]byte, 32), Phase: "idle"}
 	tree, _, err := forged.ShardState.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
@@ -1051,10 +1052,10 @@ func TestProfileHandoffRejectsEpochJumpOnEveryBlockPath(t *testing.T) {
 // movingParentAuthority admits any freeze, naming the frozen parent the test currently plans.
 type movingParentAuthority struct{ parent *[]byte }
 
-func (movingParentAuthority) Predecessor() []byte                                    { return make([]byte, 32) }
-func (movingParentAuthority) CurrentRoot() []evmassign.RootMember                    { return []evmassign.RootMember{} }
-func (movingParentAuthority) VerifyAbort(evmroot.OrderedHandoffRecord, []byte) error { return nil }
-func (a movingParentAuthority) VerifyFreeze(evmroot.OrderedHandoffRecord, []byte) ([]byte, error) {
+func (movingParentAuthority) Predecessor() []byte                                         { return make([]byte, 32) }
+func (movingParentAuthority) CurrentRoot() []trust.RootMember                             { return []trust.RootMember{} }
+func (movingParentAuthority) VerifyAbort(handoffstate.OrderedHandoffRecord, []byte) error { return nil }
+func (a movingParentAuthority) VerifyFreeze(handoffstate.OrderedHandoffRecord, []byte) ([]byte, error) {
 	return bytes.Clone(*a.parent), nil
 }
 
@@ -1155,7 +1156,7 @@ func TestBusyEVMCanBeHandedOffBecausePrepareFreezesIt(t *testing.T) {
 }
 
 func recordAttempt(kind string, round, activation, attempt uint64, frozen, body, tr []byte) []byte {
-	return (evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: attempt, OrderedRound: round,
+	return (handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: attempt, OrderedRound: round,
 		PredecessorBodyID: make([]byte, 32), FrozenID: frozen, NextBodyID: body,
 		ActivationRound: activation, SuccessorTRHash: tr, Kind: kind}).Bytes()
 }
@@ -1320,7 +1321,7 @@ func TestLapsedPrepareIsReportedOnceAsAnOutcome(t *testing.T) {
 	s := &BlockStore{profile: ProfileHandoff, log: slog.New(slog.NewTextHandler(&logs, nil))}
 	committedAt := func(round uint64, phase string) *ExecutedBlock {
 		block := &ExecutedBlock{BlockData: &rctypes.BlockData{Round: round, Epoch: 1}}
-		block.ShardState.Control = &evmroot.ControlState{Network: 5, Epoch: 1, Attempt: 2, Phase: phase, OrderedRound: 10}
+		block.ShardState.Control = &handoffstate.ControlState{Network: 5, Epoch: 1, Attempt: 2, Phase: phase, OrderedRound: 10}
 		return block
 	}
 	count := func() int { return strings.Count(logs.String(), "phase=lapsed") }
@@ -1347,7 +1348,7 @@ func TestPrepareActivationFloorIsEnforcedByBlockValidation(t *testing.T) {
 		s := profileStore(t)
 		installTestFrozenShard(t, s, bytes.Repeat([]byte{0x40}, 32))
 		addProfileBlock(t, s, 2, nil)
-		rec := (evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: round, PredecessorBodyID: zero, FrozenID: zero,
+		rec := (handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: round, PredecessorBodyID: zero, FrozenID: zero,
 			NextBodyID: body, ActivationRound: activation, SuccessorTRHash: zero, Kind: "prepare"}).Bytes()
 		parent, err := s.Block(round - 1)
 		require.NoError(t, err)

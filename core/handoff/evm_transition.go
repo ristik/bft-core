@@ -2,8 +2,10 @@ package handoff
 
 import (
 	"bytes"
-	"github.com/unicitynetwork/bft-core/b1state"
 
+	"github.com/unicitynetwork/bft-core/b1state"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
@@ -196,7 +198,7 @@ func FoldTransitions(steps []EVMTransition) (EVMTransition, error) {
 // record in the verified old checkpoint. For an assignment step the committed
 // successor record is the derived one, so the acknowledgement round is the next
 // monotone shard round; the successor certificate re-authenticates the hash.
-func BuildTransition(record evmroot.OrderedHandoffRecord, frozenParent []byte, genesisEpoch uint64, genesisID []byte,
+func BuildTransition(record handoffstate.OrderedHandoffRecord, frozenParent []byte, genesisEpoch uint64, genesisID []byte,
 	snapshotTR certification.TechnicalRecord, step AssignmentStep) (EVMTransition, error) {
 	var t EVMTransition
 	if len(frozenParent) != 32 || len(genesisID) != 32 || record.Epoch == ^uint64(0) || genesisEpoch != record.Epoch+1 || snapshotTR.Round == 0 {
@@ -237,7 +239,7 @@ func BuildTransition(record evmroot.OrderedHandoffRecord, frozenParent []byte, g
 // the successor identity before using the installed typed anchor. The control
 // state must carry the freeze parent committed under the same old QC.
 func TransitionFromInstalledAnchor(p OldCommitProof, old *types.RootTrustBaseV1,
-	body evmroot.TrustBaseBodyV2, anchor *rctypes.EpochAnchor, snapshotTR certification.TechnicalRecord, step AssignmentStep) (EVMTransition, error) {
+	body trust.TrustBaseBodyV2, anchor *rctypes.EpochAnchor, snapshotTR certification.TechnicalRecord, step AssignmentStep) (EVMTransition, error) {
 	verified, err := VerifyOldCommitProof(p, old)
 	if err != nil || anchor == nil || len(p.Control.FrozenParent) != 32 {
 		return EVMTransition{}, ErrProof

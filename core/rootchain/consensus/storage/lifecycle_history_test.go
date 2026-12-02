@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/continuity"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
@@ -37,7 +38,7 @@ func newLifecycleHistory(t *testing.T) *lifecycleHistory {
 	h := &lifecycleHistory{path: filepath.Join(t.TempDir(), "orchestration.db")}
 	params := map[string]string{"seal_registry_genesis": "g"}
 	h.genesis = evmConf(t, 0, 1, params, "ev-a", "ev-b")
-	root := []evmassign.RootMember{{NodeID: "r-a", Key: bytes.Repeat([]byte{1}, 33), Weight: 1}, {NodeID: "r-b", Key: bytes.Repeat([]byte{2}, 33), Weight: 1}}
+	root := []trust.RootMember{{NodeID: "r-a", Key: bytes.Repeat([]byte{1}, 33), Weight: 1}, {NodeID: "r-b", Key: bytes.Repeat([]byte{2}, 33), Weight: 1}}
 	h.ids = identityfix.Identities(root, h.genesis, []evmassign.Binding{{RootNodeID: "r-a", EVMNodeID: "ev-a"}, {RootNodeID: "r-b", EVMNodeID: "ev-b"}})
 	return h
 }
@@ -153,7 +154,7 @@ func TestAMissingIncumbentBaselineIsAnInvalidConfiguration(t *testing.T) {
 	// recording a different baseline for the same shard is a conflict, the same one is idempotent
 	require.NoError(t, o.SetGenesisIdentities(8, types.ShardID{}, h.ids))
 	require.NoError(t, o.SetGenesisIdentities(8, types.ShardID{}, h.ids))
-	other := identityfix.Identities([]evmassign.RootMember{{NodeID: "r-z", Key: bytes.Repeat([]byte{9}, 33), Weight: 1}}, h.genesis, []evmassign.Binding{{RootNodeID: "r-z", EVMNodeID: "ev-a"}})
+	other := identityfix.Identities([]trust.RootMember{{NodeID: "r-z", Key: bytes.Repeat([]byte{9}, 33), Weight: 1}}, h.genesis, []evmassign.Binding{{RootNodeID: "r-z", EVMNodeID: "ev-a"}})
 	require.ErrorIs(t, o.SetGenesisIdentities(8, types.ShardID{}, other), partitions.ErrDerivedConflict)
 }
 

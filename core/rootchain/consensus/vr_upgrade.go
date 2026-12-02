@@ -6,16 +6,15 @@ import (
 	"strconv"
 	"sync"
 
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/metric"
-
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/rules"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
 )
 
 // The activation schedule's fences and warnings on a root (design section 7.4, VT-07a): a root that lacks a rule the committed schedule
@@ -24,8 +23,8 @@ import (
 // upgradeWatch is the warning state: the entries this binary lacks, as last seen in the committed schedule.
 type upgradeWatch struct {
 	mu      sync.Mutex
-	pending []vrschema.Activation // unsupported entries of the committed (effective) schedule
-	queued  []vrschema.Activation // unsupported ScheduleActivation changes bound into the open output, not yet committed (warning only)
+	pending []rules.Activation // unsupported entries of the committed (effective) schedule
+	queued  []rules.Activation // unsupported ScheduleActivation changes bound into the open output, not yet committed (warning only)
 	logged  map[string]bool
 }
 
@@ -38,7 +37,7 @@ func (x *ConsensusManager) supportedRules() vrrules.Set {
 }
 
 // noteSchedule records the committed schedule's unsupported entries: a warning log once per entry and the gauge.
-func (x *ConsensusManager) noteSchedule(schedule []vrschema.Activation, epoch uint64) {
+func (x *ConsensusManager) noteSchedule(schedule []rules.Activation, epoch uint64) {
 	pend := vrrules.Pending(schedule, x.supportedRules())
 	w := &x.upgrades
 	w.mu.Lock()
@@ -49,9 +48,9 @@ func (x *ConsensusManager) noteSchedule(schedule []vrschema.Activation, epoch ui
 	}
 	// the stable lifecycle events of the committed schedule (VT-12's catalogue): the latch at the commit into E, and the rule in force
 	// from root epoch E, once per entry per process
-	for _, a := range vrschema.Effective(schedule) {
+	for _, a := range rules.Effective(schedule) {
 		rule, rel := fmt.Sprintf("%x", a.RuleID[:]), fmt.Sprintf("%x", a.ReleaseDigest[:])
-		if a.State == vrschema.ActLatched {
+		if a.State == rules.ActLatched {
 			if k := fmt.Sprintf("latched/%s/%d", rule, a.RootEpoch); !w.logged[k] {
 				w.logged[k] = true
 				x.log.Info("activation latched", "event", "activation.latched", "rule", rule, "epoch", a.RootEpoch, "digest", rel, "currentEpoch", epoch)
@@ -78,8 +77,8 @@ func (x *ConsensusManager) noteSchedule(schedule []vrschema.Activation, epoch ui
 
 // notePending records the unsupported ScheduleActivation changes of the open VR output (warning and gauge only; enforcement stays on the
 // committed schedule).
-func (x *ConsensusManager) notePending(entries []vrschema.Activation, epoch uint64) {
-	var unsupported []vrschema.Activation
+func (x *ConsensusManager) notePending(entries []rules.Activation, epoch uint64) {
+	var unsupported []rules.Activation
 	set := x.supportedRules()
 	for _, a := range entries {
 		if !set.Has(a.RuleID) {
@@ -173,7 +172,7 @@ func (x *ConsensusManager) checkBridgeReceiptBinding() error {
 
 // ScheduleOfCheckpoint is the activation schedule held by a verified checkpoint's control state (its VR root state, evmroot.ControlState.VR).
 // A checkpoint with no VR state (a pre-VR chain) has no schedule. It is pure: it reads nothing durable.
-func ScheduleOfCheckpoint(controlVR []byte) ([]vrschema.Activation, error) {
+func ScheduleOfCheckpoint(controlVR []byte) ([]rules.Activation, error) {
 	if len(controlVR) == 0 {
 		return nil, nil
 	}

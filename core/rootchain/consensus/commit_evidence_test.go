@@ -12,23 +12,23 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-core/internal/testutils/utbchain"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // dbEvidence is a root's handoff evidence over its own database, as the block store holds it.
 type dbEvidence struct{ db storage.BoltDB }
 
-func (d dbEvidence) HandoffEvidenceNeed(c *evmroot.ControlState) (storage.EvidenceNeed, error) {
+func (d dbEvidence) HandoffEvidenceNeed(c *handoffstate.ControlState) (storage.EvidenceNeed, error) {
 	return storage.EvidenceNeedIn(d.db, c)
 }
 func (d dbEvidence) RetainStagedEvidence(e storage.StagedEvidence) error {
@@ -37,11 +37,11 @@ func (d dbEvidence) RetainStagedEvidence(e storage.StagedEvidence) error {
 
 // committedHandoff is a member's executed state at the committing vote: the committed record, and the successor body from its database.
 type committedHandoff struct {
-	record evmroot.OrderedHandoffRecord
+	record handoffstate.OrderedHandoffRecord
 	db     storage.BoltDB
 }
 
-func (c committedHandoff) HandoffCommittedAt(uint64, uint64, []byte) (evmroot.OrderedHandoffRecord, bool, error) {
+func (c committedHandoff) HandoffCommittedAt(uint64, uint64, []byte) (handoffstate.OrderedHandoffRecord, bool, error) {
 	return c.record, true, nil
 }
 func (c committedHandoff) HandoffBody(id []byte) ([]byte, error) { return c.db.HandoffBody(id) }
@@ -61,10 +61,10 @@ func TestColdQuorumFinalizesTheSuccessorEntryAfterRefill(t *testing.T) {
 	chain := utbchain.New(t, 1)
 	cfg := votesig.Config{Scheme: votesig.SchemeDomainBound, Network: 5, UTB: true, Genesis: chain.Pin(t)}
 	var nodes []*types.NodeInfo
-	var members evmroot.WeightSet
+	var members trust.WeightSet
 	for _, m := range chain.Members {
 		nodes = append(nodes, &types.NodeInfo{NodeID: m.ID, SigKey: m.Key, Stake: 1})
-		members = append(members, evmroot.Member{StakingID: m.ID, NodeID: m.ID, ConsensusKey: m.Key, Weight: 1})
+		members = append(members, trust.Member{StakingID: m.ID, NodeID: m.ID, ConsensusKey: m.Key, Weight: 1})
 	}
 	tbs, err := trustbase.NewTrustBaseStore(memorydb.New(), logger.New(t))
 	require.NoError(t, err)
@@ -78,12 +78,12 @@ func TestColdQuorumFinalizesTheSuccessorEntryAfterRefill(t *testing.T) {
 	finalized := chain.Store(t, 1)
 	previous := finalized.Entry
 
-	body := evmroot.TrustBaseBodyV2{Version: evmroot.TrustBaseVersion, NetworkID: 5, Epoch: 2, EarliestActivation: 50, Members: members, RootThreshold: 3,
+	body := trust.TrustBaseBodyV2{Version: trust.TrustBaseVersion, NetworkID: 5, Epoch: 2, EarliestActivation: 50, Members: members, RootThreshold: 3,
 		StateSummary: bytes.Repeat([]byte{0x22}, 32), ChangeRecordHash: bytes.Repeat([]byte{0x33}, 32), PredecessorHash: bytes.Repeat([]byte{5}, 32)}
 	id := body.Identity()
-	record := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: 4, ActivationRound: 120, PredecessorBodyID: bytes.Repeat([]byte{1}, 32),
+	record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: 4, ActivationRound: 120, PredecessorBodyID: bytes.Repeat([]byte{1}, 32),
 		NextBodyID: id[:], FrozenID: bytes.Repeat([]byte{2}, 32), SuccessorTRHash: bytes.Repeat([]byte{3}, 32), Kind: "commit"}
-	control := &evmroot.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: record.PredecessorBodyID, Attempt: 0, Phase: "committed", OrderedRound: 4,
+	control := &handoffstate.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: record.PredecessorBodyID, Attempt: 0, Phase: "committed", OrderedRound: 4,
 		RecordBytes: record.Bytes(), PreviousDigest: bytes.Repeat([]byte{9}, 32), FrozenParent: bytes.Repeat([]byte{7}, 32)}
 
 	warm := boltDB(t, "warm")
@@ -175,13 +175,13 @@ func TestColdQuorumFinalizesTheSuccessorEntryAfterRefill(t *testing.T) {
 func TestFetchHandoffEvidence(t *testing.T) {
 	x, _, author, other := witnessFixture(t)
 	peers := func() []peer.ID { return []peer.ID{author, other} }
-	members := evmroot.WeightSet{{StakingID: "s", NodeID: "n", ConsensusKey: bytes.Repeat([]byte{2}, 33), Weight: 1}}
-	body := evmroot.TrustBaseBodyV2{Version: evmroot.TrustBaseVersion, NetworkID: 5, Epoch: 2, EarliestActivation: 50, Members: members, RootThreshold: 1,
+	members := trust.WeightSet{{StakingID: "s", NodeID: "n", ConsensusKey: bytes.Repeat([]byte{2}, 33), Weight: 1}}
+	body := trust.TrustBaseBodyV2{Version: trust.TrustBaseVersion, NetworkID: 5, Epoch: 2, EarliestActivation: 50, Members: members, RootThreshold: 1,
 		StateSummary: bytes.Repeat([]byte{0x22}, 32), ChangeRecordHash: bytes.Repeat([]byte{0x33}, 32), PredecessorHash: bytes.Repeat([]byte{5}, 32)}
 	id := body.Identity()
-	record := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 3, ActivationRound: 50, PredecessorBodyID: bytes.Repeat([]byte{1}, 32),
+	record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 3, ActivationRound: 50, PredecessorBodyID: bytes.Repeat([]byte{1}, 32),
 		NextBodyID: id[:], FrozenID: bytes.Repeat([]byte{2}, 32), SuccessorTRHash: make([]byte, 32), Kind: "freeze"}
-	control := &evmroot.ControlState{Network: 5, Epoch: 1, Phase: "endorsed", RecordBytes: record.Bytes()}
+	control := &handoffstate.ControlState{Network: 5, Epoch: 1, Phase: "endorsed", RecordBytes: record.Bytes()}
 	db := boltDB(t, "evidence")
 
 	// no fetcher: the need stays open
@@ -235,7 +235,7 @@ func TestFetchHandoffEvidence(t *testing.T) {
 	// root-only and non-handoff controls need nothing
 	x.witnesses = func(context.Context, [32]byte, []peer.ID, int) ([]byte, error) { t.Fatal("fetched"); return nil, nil }
 	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, control, peers))
-	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, &evmroot.ControlState{Phase: "idle"}, peers))
+	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, &handoffstate.ControlState{Phase: "idle"}, peers))
 	require.NoError(t, x.ensureHandoffEvidence(context.Background(), dbEvidence{db}, nil, peers))
 }
 
@@ -350,7 +350,7 @@ func TestRecoveryEvidenceIsPromotedBeforeTheHeadIsReplaced(t *testing.T) {
 
 	id := bytes.Repeat([]byte{0x61}, 32)
 	evidence := storage.StagedEvidence{BodyID: id, Body: []byte("the successor body")}
-	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *evmroot.ControlState) storage.StagedEvidence {
+	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *handoffstate.ControlState) storage.StagedEvidence {
 		return evidence
 	}
 	failures := 1
@@ -382,12 +382,12 @@ func TestRecoveryEvidenceIsPromotedBeforeTheHeadIsReplaced(t *testing.T) {
 
 	// a fetched body conflicting with the durable one: dropped, the durable value is what is staged and kept
 	conflicting := storage.StagedEvidence{BodyID: id, Body: []byte("another body")}
-	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *evmroot.ControlState) storage.StagedEvidence {
+	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *handoffstate.ControlState) storage.StagedEvidence {
 		return conflicting
 	}
 	require.ErrorIs(t, conflicting.ConflictsWith(cm.blockStore().GetDB()), storage.ErrAssignmentHistory)
 	require.True(t, cm.recoveryEvidenceFor(context.Background(), state).Empty(), "the conflicting evidence is neither staged nor promoted")
-	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *evmroot.ControlState) storage.StagedEvidence {
+	cm.stageEvidence = func(context.Context, *drctypes.BlockData, *handoffstate.ControlState) storage.StagedEvidence {
 		return evidence
 	}
 	require.Equal(t, evidence, cm.recoveryEvidenceFor(context.Background(), state), "evidence equal to the durable value is no conflict")

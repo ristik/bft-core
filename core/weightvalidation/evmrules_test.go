@@ -8,8 +8,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -20,7 +21,7 @@ import (
 type coupledWorld struct {
 	current  *types.PartitionDescriptionRecord
 	succ     *types.PartitionDescriptionRecord
-	root     []evmassign.RootMember
+	root     []trust.RootMember
 	bindings []evmassign.Binding
 	pops     []evmassign.PoP
 	pop      evmassign.PoPContext
@@ -58,7 +59,7 @@ func newCoupledWorld(t *testing.T, weights ...uint64) *coupledWorld {
 		id := string(rune('w' + i))
 		next = append(next, &types.NodeInfo{NodeID: id, SigKey: pub, Stake: weight})
 		signers[id] = s
-		w.root = append(w.root, evmassign.RootMember{NodeID: "r" + id, Key: bytes.Repeat([]byte{byte(40 + i)}, 33), Weight: weight})
+		w.root = append(w.root, trust.RootMember{NodeID: "r" + id, Key: bytes.Repeat([]byte{byte(40 + i)}, 33), Weight: weight})
 		w.bindings = append(w.bindings, evmassign.Binding{RootNodeID: "r" + id, EVMNodeID: id})
 	}
 	sort.Slice(w.bindings, func(i, j int) bool { return w.bindings[i].RootNodeID < w.bindings[j].RootNodeID })
@@ -69,10 +70,10 @@ func newCoupledWorld(t *testing.T, weights ...uint64) *coupledWorld {
 	digest, err := evmassign.IdentitiesDigest(w.ids)
 	require.NoError(t, err)
 	w.pop.Identities = digest
-	var oldRoot []evmassign.RootMember
+	var oldRoot []trust.RootMember
 	var oldBindings []evmassign.Binding
 	for i, v := range current.Validators {
-		oldRoot = append(oldRoot, evmassign.RootMember{NodeID: "o" + v.NodeID, Key: bytes.Repeat([]byte{byte(80 + i)}, 33), Weight: 1})
+		oldRoot = append(oldRoot, trust.RootMember{NodeID: "o" + v.NodeID, Key: bytes.Repeat([]byte{byte(80 + i)}, 33), Weight: 1})
 		oldBindings = append(oldBindings, evmassign.Binding{RootNodeID: "o" + v.NodeID, EVMNodeID: v.NodeID})
 	}
 	incumbent := identityfix.Identities(oldRoot, current, oldBindings)
@@ -108,7 +109,7 @@ func TestWeightedRulesAdmitAMirroredAssignmentAndUnitRulesDoNot(t *testing.T) {
 	raw, err := c.Encode()
 	require.NoError(t, err)
 	digest := sha256.Sum256(raw)
-	ctx := evmassign.BindingContext{PoPContext: w.pop, SuccessorRoot: w.root, Digest: digest[:], ControlPartition: evmroot.D4ControlPartition}
+	ctx := evmassign.BindingContext{PoPContext: w.pop, SuccessorRoot: w.root, Digest: digest[:], ControlPartition: handoffstate.D4ControlPartition}
 	_, _, err = evmassign.VerifyBinding(raw, ctx)
 	require.ErrorIs(t, err, evmassign.ErrAssignment, "the binding context defaults to the unit rules")
 	ctx.Rules = EVMRules(ModeWeighted)
@@ -129,7 +130,7 @@ func TestWeightedRulesAdmitAMirroredAssignmentAndUnitRulesDoNot(t *testing.T) {
 		want    error
 	}{
 		"a zero weight":          {[]uint64{6, 1, 1, 0}, ErrWeight},
-		"a weight above the cap": {[]uint64{evmroot.MaxMemberWeight + 1, 1, 1, 1}, ErrWeight},
+		"a weight above the cap": {[]uint64{trust.MaxMemberWeight + 1, 1, 1, 1}, ErrWeight},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := newCoupledWorld(t, tc.weights...).candidate(EVMRules(ModeWeighted))

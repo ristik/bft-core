@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -209,12 +210,12 @@ func (r Reader) Bytes(slot vrschema.Word, max int) ([]byte, error) {
 }
 
 // Activation reads activations[i] (i < activationCount).
-func (r Reader) Activation(i uint32) (vrschema.Activation, error) {
+func (r Reader) Activation(i uint32) (rules.Activation, error) {
 	var ws [vrschema.ActivationWords]vrschema.Word
 	for j := range ws {
 		w, err := r.word(vrschema.ActivationSlot(i, uint64(j)))
 		if err != nil {
-			return vrschema.Activation{}, err
+			return rules.Activation{}, err
 		}
 		ws[j] = w
 	}

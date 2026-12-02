@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
 )
 
@@ -25,7 +25,7 @@ func TestAStagingWriteIsTiedToTheActiveIntent(t *testing.T) {
 	var installed []uint64
 	var failNext bool
 	v := &vrHandoff{}
-	v.stageIntent = func(epoch uint64, _ []evmassign.Identity, _ []evmroot.Member) error {
+	v.stageIntent = func(epoch uint64, _ []evmassign.Identity, _ []trust.Member) error {
 		if failNext && epoch != 0 {
 			return errors.New("refused")
 		}
@@ -129,7 +129,7 @@ func TestThePairedShardNodeHoldsTheActiveIntentsSuccessor(t *testing.T) {
 		delivered = append(delivered, ids)
 		return nil
 	}
-	v.stageIntent = func(uint64, []evmassign.Identity, []evmroot.Member) error { return nil }
+	v.stageIntent = func(uint64, []evmassign.Identity, []trust.Member) error { return nil }
 	go v.shardStagedRun(ctx)
 	last := func() []string {
 		mu.Lock()
@@ -164,7 +164,7 @@ func TestThePairedShardNodeHoldsTheActiveIntentsSuccessor(t *testing.T) {
 func TestACandidateInstalledSetIsClearedWithItsIntent(t *testing.T) {
 	var cleared int
 	v := &vrHandoff{}
-	v.stageIntent = func(epoch uint64, _ []evmassign.Identity, _ []evmroot.Member) error {
+	v.stageIntent = func(epoch uint64, _ []evmassign.Identity, _ []trust.Member) error {
 		if epoch == 0 {
 			cleared++
 			return nil

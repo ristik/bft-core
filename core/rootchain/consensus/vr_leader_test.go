@@ -16,6 +16,8 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
@@ -23,7 +25,6 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -95,7 +96,7 @@ func vrManager(v *vrHandoff) *ConsensusManager {
 }
 
 func idleParent(epoch uint64) *storage.ExecutedBlock {
-	return &storage.ExecutedBlock{BlockData: &rctypes.BlockData{Round: 9}, ShardState: storage.ShardStates{Control: &evmroot.ControlState{Epoch: epoch, Phase: "idle"}}}
+	return &storage.ExecutedBlock{BlockData: &rctypes.BlockData{Round: 9}, ShardState: storage.ShardStates{Control: &handoffstate.ControlState{Epoch: epoch, Phase: "idle"}}}
 }
 
 func TestVRRecordsForRoundOrdersThePrepareOnlyWhenItsChecksHold(t *testing.T) {
@@ -103,7 +104,7 @@ func TestVRRecordsForRoundOrdersThePrepareOnlyWhenItsChecksHold(t *testing.T) {
 	svc := w.planned()
 	plan, _ := svc.Plan()
 	derived := vrschedule.Derived{VRIntent: storage.VRIntent{Digest: plan.Intent}}
-	var schedule []vrschema.Activation
+	var schedule []rules.Activation
 	rejecting := false
 	v := &vrHandoff{svc: svc,
 		leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
@@ -147,7 +148,7 @@ func TestVRRecordsForRoundOrdersThePrepareOnlyWhenItsChecksHold(t *testing.T) {
 	require.Empty(t, recs, "an uncached output at the parent: not this round")
 	v.derive = func(storage.VRIntentQuery) (vrschedule.Derived, bool, error) { return derived, true, nil }
 
-	schedule = []vrschema.Activation{{RuleID: vrschema.Word{1}, RootEpoch: plan.Epoch, NotBeforeUcTime: ^uint64(0) >> 1, State: vrschema.ActActive, ChangeID: 1}}
+	schedule = []rules.Activation{{RuleID: vrschema.Word{1}, RootEpoch: plan.Epoch, NotBeforeUcTime: ^uint64(0) >> 1, State: rules.ActActive, ChangeID: 1}}
 	recs, _ = x.vrRecordsForRound(10, parent, qc)
 	require.Empty(t, recs, "the activation time gate does not hold yet")
 	schedule = nil

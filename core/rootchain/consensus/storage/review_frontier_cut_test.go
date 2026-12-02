@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -23,13 +23,13 @@ func reviewCutTree(t *testing.T) (*BlockTree, *ExecutedBlock, types.PartitionSha
 
 // reviewCutTreeWithControl is reviewCutTree for a handoff-profile root: its committed state carries the
 // control record, which is a leaf of the unicity tree the root hash commits to.
-func reviewCutTreeWithControl(t *testing.T, control *evmroot.ControlState) (*BlockTree, *ExecutedBlock, types.PartitionShardID, string) {
+func reviewCutTreeWithControl(t *testing.T, control *handoffstate.ControlState) (*BlockTree, *ExecutedBlock, types.PartitionShardID, string) {
 	t.Helper()
 	return reviewCutTreeWithLeaves(t, control, nil)
 }
 
 // reviewCutTreeWithLeaves also carries a leader-state leaf (#886).
-func reviewCutTreeWithLeaves(t *testing.T, control *evmroot.ControlState, ring *rctypes.LeaderState) (*BlockTree, *ExecutedBlock, types.PartitionShardID, string) {
+func reviewCutTreeWithLeaves(t *testing.T, control *handoffstate.ControlState, ring *rctypes.LeaderState) (*BlockTree, *ExecutedBlock, types.PartitionShardID, string) {
 	t.Helper()
 	conf := newShardConf(t)
 	conf.T2Timeout = 5 * time.Second
@@ -170,7 +170,7 @@ func TestReviewFrontierCutIgnoresPendingBlocksAndUnrelatedHistory(t *testing.T) 
 // A profile-2 root commits its handoff control record in the unicity tree. The cut snapshot must rebuild the
 // same tree, or no replacement validator can ever obtain a cut from such a root (found by the H3 lane, #350).
 func TestReviewFrontierCutSnapshotCarriesTheHandoffControlLeaf(t *testing.T) {
-	control := &evmroot.ControlState{Network: 5, Epoch: 1, Attempt: 1, Phase: "committed", OrderedRound: 3,
+	control := &handoffstate.ControlState{Network: 5, Epoch: 1, Attempt: 1, Phase: "committed", OrderedRound: 3,
 		PredecessorBodyID: bytes.Repeat([]byte{1}, 32), RecordBytes: []byte{2, 3}, PreviousDigest: bytes.Repeat([]byte{4}, 32), FrozenParent: bytes.Repeat([]byte{5}, 32)}
 	bt, root, key, _ := reviewCutTreeWithControl(t, control)
 	last := root.ShardState.States[key].LastCR

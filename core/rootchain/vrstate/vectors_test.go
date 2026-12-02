@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -246,7 +247,7 @@ func TestStorageReadVectors(t *testing.T) {
 			require.Equal(t, want["attempt"], fmt.Sprint(d.Attempt), v.Name)
 			require.Equal(t, want["outputCommit"], fmt.Sprintf("0x%x", d.OutputCommit), v.Name)
 			require.Equal(t, want["membersDigest"], fmt.Sprintf("0x%x", d.MembersDigest), v.Name)
-		case vrschema.Activation:
+		case rules.Activation:
 			var want map[string]any
 			require.NoError(t, json.Unmarshal(ex.Decoded, &want))
 			require.EqualValues(t, want["changeId"], d.ChangeID, v.Name)

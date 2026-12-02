@@ -5,6 +5,8 @@ import (
 	"errors"
 	"math"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
@@ -56,7 +58,7 @@ type V3Body struct {
 	ID                 [32]byte
 	Network, Epoch     uint64
 	EarliestActivation uint64
-	Members            []evmassign.RootMember
+	Members            []trust.RootMember
 	StateSummary       []byte
 	ChangeRecordHash   []byte
 	PredecessorHash    []byte
@@ -108,7 +110,7 @@ func (x *BlockStore) EnableV3Freeze(rules V3FreezeRules) error {
 
 // verifyFreezeV3 is VerifyFreeze for a version-3 companion: the same chain record <- body <- change-record hash <- candidate <- preimage,
 // under the weighted rules, with the readiness receipts of every successor member required.
-func (a *v1HandoffAuthority) verifyFreezeV3(r evmroot.OrderedHandoffRecord, proof FreezeCompanion) ([]byte, error) {
+func (a *v1HandoffAuthority) verifyFreezeV3(r handoffstate.OrderedHandoffRecord, proof FreezeCompanion) ([]byte, error) {
 	if a.v3 == nil {
 		return nil, freezeV3Refused(ErrFreezeV3Disabled, nil)
 	}
@@ -134,7 +136,7 @@ func (a *v1HandoffAuthority) verifyFreezeV3(r evmroot.OrderedHandoffRecord, proo
 	}
 	exactRecovery := false
 	if len(proof.Preimage) != 0 {
-		ctx := evmassign.BindingContext{Digest: proof.Candidate, ControlPartition: evmroot.D4ControlPartition,
+		ctx := evmassign.BindingContext{Digest: proof.Candidate, ControlPartition: handoffstate.D4ControlPartition,
 			PoPContext: evmassign.PoPContext{Network: r.Network, Attempt: r.Attempt}, Rules: weightvalidation.EVMRules(weightvalidation.ModeWeighted)}
 		copy(ctx.Predecessor[:], r.PredecessorBodyID)
 		ctx.SuccessorRoot = append(ctx.SuccessorRoot, body.Members...)
@@ -169,7 +171,7 @@ func (a *v1HandoffAuthority) verifyFreezeV3(r evmroot.OrderedHandoffRecord, proo
 // VerifyFreezeCompanion runs the configured handoff authority's Freeze verification over an ordered record and its companion, exactly as
 // block admission does, and returns the frozen parent it vouches for. It changes nothing: it is how a leader or a test confirms a
 // companion it built is one the old committee's rules accept.
-func (x *BlockStore) VerifyFreezeCompanion(record evmroot.OrderedHandoffRecord, companion []byte) ([]byte, error) {
+func (x *BlockStore) VerifyFreezeCompanion(record handoffstate.OrderedHandoffRecord, companion []byte) ([]byte, error) {
 	if x.handoffAuth == nil {
 		return nil, ErrHandoffRecord
 	}

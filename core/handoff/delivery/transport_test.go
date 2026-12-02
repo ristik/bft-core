@@ -9,8 +9,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 )
 
 type failingWriter struct{ err error }
@@ -57,8 +58,8 @@ func TestBundleTransportBoundsAndEpochSelection(t *testing.T) {
 	require.NoError(t, readFrame(&exchange, &rsp, maxResponseBytes))
 	require.Equal(t, "handoff unavailable", rsp.Error)
 
-	bundle := &Bundle{Proof: handoff.OldCommitProof{Record: evmroot.OrderedHandoffRecord{Epoch: 1}},
-		Body: evmroot.TrustBaseBodyV2{Epoch: 2}}
+	bundle := &Bundle{Proof: handoff.OldCommitProof{Record: handoffstate.OrderedHandoffRecord{Epoch: 1}},
+		Body: trust.TrustBaseBodyV2{Epoch: 2}}
 	server, err = NewServer(testProvider{bundle: bundle})
 	require.NoError(t, err)
 	exchange.Reset()

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
@@ -48,9 +49,9 @@ func TestHandoffExpiryGenesisSchedule(t *testing.T) {
 	state := rootState(t, b)
 	require.Len(t, state.Schedule, 1)
 	rule := vrschema.RuleID(vrrules.FreezeCommitExpiryRule)
-	require.True(t, vrschema.RuleRequired(vrschema.Effective(state.Schedule), rule, 1))
+	require.True(t, rules.RuleRequired(rules.Effective(state.Schedule), rule, 1))
 	require.True(t, vrrules.Known().Has(rule))
-	require.Equal(t, vrschema.ActLatched, state.Schedule[0].State)
+	require.Equal(t, rules.ActLatched, state.Schedule[0].State)
 	require.EqualValues(t, 0, state.Schedule[0].ChangeID)
 	// it is the genesis run the governance capacity leaves out, so VR's 64 governance schedules all fit (astra review of #1398, P1)
 	require.Equal(t, 1, vradmit.GenesisActivations(state.Schedule))

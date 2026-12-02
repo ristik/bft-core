@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"strings"
 	"time"
 
@@ -16,9 +15,11 @@ import (
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -223,7 +224,7 @@ func (r RPC) call(ctx context.Context, blockHash [32]byte, method string, args .
 // QueuedSchedules are the ScheduleActivation changes VR still holds (Queued, Scheduled or Bound) at the certified block (by hash), from its
 // pendingChanges and change views by an eth_call at that block: the root's early warning before a change is bound into any output
 // (design section 7.4). It is telemetry: nothing here is verified or enforced, and a failed read is simply no warning this time.
-func (r RPC) QueuedSchedules(ctx context.Context, blockHash [32]byte) ([]vrschema.Activation, error) {
+func (r RPC) QueuedSchedules(ctx context.Context, blockHash [32]byte) ([]rules.Activation, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout())
 	defer cancel()
 	c := vrclient.New(r.Client, common.Address(r.Pins.Registry))
@@ -232,7 +233,7 @@ func (r RPC) QueuedSchedules(ctx context.Context, blockHash [32]byte) ([]vrschem
 	if err != nil {
 		return nil, errors.Join(ErrRead, err)
 	}
-	var out []vrschema.Activation
+	var out []rules.Activation
 	for _, id := range ids {
 		ch, err := c.Change(ctx, id)
 		if err != nil {
@@ -245,8 +246,8 @@ func (r RPC) QueuedSchedules(ctx context.Context, blockHash [32]byte) ([]vrschem
 		if err != nil {
 			continue
 		}
-		out = append(out, vrschema.Activation{RuleID: sc.RuleID, ReleaseDigest: sc.ReleaseDigest, RootEpoch: sc.RootEpoch, NotBeforeUcTime: sc.NotBeforeUcTime,
-			State: vrschema.ActActive, ChangeID: id})
+		out = append(out, rules.Activation{RuleID: sc.RuleID, ReleaseDigest: sc.ReleaseDigest, RootEpoch: sc.RootEpoch, NotBeforeUcTime: sc.NotBeforeUcTime,
+			State: rules.ActActive, ChangeID: id})
 	}
 	return out, nil
 }

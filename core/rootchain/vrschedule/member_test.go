@@ -18,13 +18,14 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/continuity"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -39,8 +40,8 @@ type swarm struct {
 	paths    map[string]string
 	bus      []busMsg
 	sentKind map[string]int
-	sch      []vrschema.Activation
-	supports func(vrschema.Activation) bool
+	sch      []rules.Activation
+	supports func(rules.Activation) bool
 	stages   map[string]int
 }
 
@@ -49,8 +50,8 @@ type busMsg struct {
 	m    Message
 }
 
-func (w *world) swarm(t *testing.T, sch []vrschema.Activation) *swarm {
-	s := &swarm{w: w, svcs: map[string]*Service{}, members: map[string]*Member{}, paths: map[string]string{}, sentKind: map[string]int{}, sch: sch, stages: map[string]int{}, supports: func(vrschema.Activation) bool { return true }}
+func (w *world) swarm(t *testing.T, sch []rules.Activation) *swarm {
+	s := &swarm{w: w, svcs: map[string]*Service{}, members: map[string]*Member{}, paths: map[string]string{}, sentKind: map[string]int{}, sch: sch, stages: map[string]int{}, supports: func(rules.Activation) bool { return true }}
 	dir := t.TempDir()
 	for i := uint64(1); i <= 5; i++ {
 		s.start(t, w.Members[i].Root, filepath.Join(dir, w.Members[i].Root+".json"), true)
@@ -130,8 +131,8 @@ func readFile(t *testing.T, path string) memberFile {
 // assembly, their readiness with the support commitments of the effective rule and a complete verified certificate come about on every root.
 func TestMembersCompleteTheViewWithoutAHarness(t *testing.T) {
 	w := newWorld(t)
-	rule := vrschema.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: vrschema.ActActive, ChangeID: 1}
-	s := w.swarm(t, []vrschema.Activation{rule})
+	rule := rules.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: rules.ActActive, ChangeID: 1}
+	s := w.swarm(t, []rules.Activation{rule})
 	s.update(0)
 	s.run(t)
 	for id, svc := range s.svcs {
@@ -277,8 +278,8 @@ func TestACorruptMemberFileRefusesToStart(t *testing.T) {
 // support-only readiness of the one that leaves), ascending by stakingID, so the K-support gate of the activation rule holds over all of K.
 func TestAKMemberThatLeavesSendsSupportReadinessAndThePlanCarriesIt(t *testing.T) {
 	w := newWorld(t)
-	rule := vrschema.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: vrschema.ActActive, ChangeID: 1}
-	s := w.swarm(t, []vrschema.Activation{rule})
+	rule := rules.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: rules.ActActive, ChangeID: 1}
+	s := w.swarm(t, []rules.Activation{rule})
 	s.update(0)
 	s.run(t)
 	leaver := w.Members[4].Root
@@ -341,10 +342,10 @@ func sha256sum(b []byte) [32]byte { return sha256.Sum256(b) }
 // the rules the gate needs only (a latched rule is committed, a rule beyond the successor epoch's reach is not).
 func TestAMemberSupportsOnlyWhatItImplements(t *testing.T) {
 	w := newWorld(t)
-	rule := vrschema.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: vrschema.ActActive, ChangeID: 1}
-	latched := vrschema.Activation{RuleID: vrschema.RuleID("rule-b"), ReleaseDigest: vrschema.Word{0xbb}, RootEpoch: 1, State: vrschema.ActLatched, ChangeID: 2}
-	far := vrschema.Activation{RuleID: vrschema.RuleID("rule-c"), ReleaseDigest: vrschema.Word{0xcc}, RootEpoch: 9, State: vrschema.ActActive, ChangeID: 3}
-	sch := []vrschema.Activation{rule, latched, far}
+	rule := rules.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: rules.ActActive, ChangeID: 1}
+	latched := rules.Activation{RuleID: vrschema.RuleID("rule-b"), ReleaseDigest: vrschema.Word{0xbb}, RootEpoch: 1, State: rules.ActLatched, ChangeID: 2}
+	far := rules.Activation{RuleID: vrschema.RuleID("rule-c"), ReleaseDigest: vrschema.Word{0xcc}, RootEpoch: 9, State: rules.ActActive, ChangeID: 3}
+	sch := []rules.Activation{rule, latched, far}
 
 	// the default: ImplementedRules (empty): nothing is supported, so nothing is signed and the view does not complete
 	s := w.swarm(t, sch)
@@ -484,7 +485,7 @@ func TestAPersistFailureReleasesNothing(t *testing.T) {
 	var sent []Message
 	svc := NewService(ServiceConfig{Self: self.Root, Signer: self.RK.Signer})
 	m, err := NewMember(svc, MemberConfig{Self: self.Root, RootSigner: self.RK.Signer, EVMSigner: self.EK.Signer, Path: filepath.Join(dir, "m.json"),
-		Send: func(msg Message) { sent = append(sent, msg) }, Supports: func(vrschema.Activation) bool { return true }})
+		Send: func(msg Message) { sent = append(sent, msg) }, Supports: func(rules.Activation) bool { return true }})
 	require.NoError(t, err)
 	svc.Update(w.committed(0))
 	pops := w.PoPs(w.in)
@@ -635,11 +636,11 @@ func TestACommittedStateChangeDuringSigningReleasesNothing(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "m.json")
 			var sent []Message
 			svc := NewService(ServiceConfig{Self: self.Root, Signer: self.RK.Signer})
-			rule := vrschema.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: vrschema.ActActive, ChangeID: 1}
+			rule := rules.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: rules.ActActive, ChangeID: 1}
 			fired := false
 			m, err := NewMember(svc, MemberConfig{Self: self.Root, RootSigner: self.RK.Signer, EVMSigner: self.EK.Signer, Path: path,
 				Send: func(msg Message) { sent = append(sent, msg) },
-				Supports: func(vrschema.Activation) bool {
+				Supports: func(rules.Activation) bool {
 					if !fired { // called after the snapshot, before the signature
 						fired = true
 						change(w, svc)
@@ -648,7 +649,7 @@ func TestACommittedStateChangeDuringSigningReleasesNothing(t *testing.T) {
 				}})
 			require.NoError(t, err)
 			c := w.committed(0)
-			c.Schedule = []vrschema.Activation{rule}
+			c.Schedule = []rules.Activation{rule}
 			svc.Update(c)
 			pops := w.PoPs(w.in)
 			for i := range pops {
@@ -697,8 +698,8 @@ func TestAMessageTheLocalServiceDroppedIsNotSent(t *testing.T) {
 func TestALateKMemberSupportReachesTheRootsAfterTheCertificate(t *testing.T) {
 	w := newWorld(t)
 	w.K[3].Weight, w.K[3].RawWeight = 3, 3 // the leaver (identity 4) carries 3 of 6
-	rule := vrschema.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: vrschema.ActActive, ChangeID: 1}
-	s := w.swarm(t, []vrschema.Activation{rule})
+	rule := rules.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: rules.ActActive, ChangeID: 1}
+	s := w.swarm(t, []rules.Activation{rule})
 	leaver := w.Members[4].Root
 	late := s.members[leaver]
 	delete(s.members, leaver) // the leaver is slow: it does not step at first
@@ -731,11 +732,11 @@ func TestASavedReadinessIsVerifiedUnderTheCurrentState(t *testing.T) {
 	joiner := w.Members[5]
 	donor, _ := s.svcs[w.Members[1].Root].Stage(w.d, 0)
 
-	restart := func(t *testing.T, path string, sch []vrschema.Activation) (*Member, *Service, *[]Message) {
+	restart := func(t *testing.T, path string, sch []rules.Activation) (*Member, *Service, *[]Message) {
 		var sent []Message
 		svc := NewService(ServiceConfig{Self: joiner.Root, Signer: joiner.RK.Signer})
 		m, err := NewMember(svc, MemberConfig{Self: joiner.Root, RootSigner: joiner.RK.Signer, EVMSigner: joiner.EK.Signer, EVMNodeID: joiner.EVM, Path: path,
-			Send: func(msg Message) { sent = append(sent, msg) }, Supports: func(vrschema.Activation) bool { return true }})
+			Send: func(msg Message) { sent = append(sent, msg) }, Supports: func(rules.Activation) bool { return true }})
 		require.NoError(t, err)
 		c := w.committed(0)
 		c.Schedule = sch
@@ -761,8 +762,8 @@ func TestASavedReadinessIsVerifiedUnderTheCurrentState(t *testing.T) {
 	}
 
 	t.Run("a support basis that changed since it was signed", func(t *testing.T) {
-		rule := vrschema.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: vrschema.ActActive, ChangeID: 1}
-		m, svc, sent := restart(t, copyFile(t), []vrschema.Activation{rule})
+		rule := rules.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: rules.ActActive, ChangeID: 1}
+		m, svc, sent := restart(t, copyFile(t), []rules.Activation{rule})
 		require.NoError(t, m.Step())
 		for _, msg := range *sent {
 			require.Nil(t, msg.Readiness, "a readiness that lacks the support the current schedule needs is not sent")
@@ -845,8 +846,8 @@ func bytesOf(b byte) []byte {
 func TestTheExchangeStaysOpenOnlyWhileSomethingIsMissing(t *testing.T) {
 	w := newWorld(t)
 	w.K[3].Weight, w.K[3].RawWeight = 3, 3
-	rule := vrschema.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: vrschema.ActActive, ChangeID: 1}
-	s := w.swarm(t, []vrschema.Activation{rule})
+	rule := rules.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: rules.ActActive, ChangeID: 1}
+	s := w.swarm(t, []rules.Activation{rule})
 	leaver := w.Members[4].Root
 	late := s.members[leaver]
 	delete(s.members, leaver)
@@ -862,7 +863,7 @@ func TestTheExchangeStaysOpenOnlyWhileSomethingIsMissing(t *testing.T) {
 	require.False(t, s.svcs[root].ExchangeOpen(), "the plan is ready")
 
 	c := w.committed(0)
-	c.Schedule = []vrschema.Activation{rule}
+	c.Schedule = []rules.Activation{rule}
 	c.Prepared = true
 	s.svcs[root].Update(c)
 	require.False(t, s.svcs[root].ExchangeOpen(), "prepared and the certificate is held: no pulls")
@@ -877,12 +878,12 @@ func TestTheExchangeStaysOpenOnlyWhileSomethingIsMissing(t *testing.T) {
 func TestAnOlderKReadinessNeverHidesANewerOne(t *testing.T) {
 	w := newWorld(t)
 	w.K[3].Weight, w.K[3].RawWeight = 3, 3 // the leaver carries 3 of 6: the staying members alone do not make the K quorum
-	a := vrschema.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: vrschema.ActActive, ChangeID: 1}
-	b := vrschema.Activation{RuleID: vrschema.RuleID("rule-b"), ReleaseDigest: vrschema.Word{0xbb}, RootEpoch: 2, State: vrschema.ActActive, ChangeID: 2}
-	s := w.swarm(t, []vrschema.Activation{a})
+	a := rules.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: rules.ActActive, ChangeID: 1}
+	b := rules.Activation{RuleID: vrschema.RuleID("rule-b"), ReleaseDigest: vrschema.Word{0xbb}, RootEpoch: 2, State: rules.ActActive, ChangeID: 2}
+	s := w.swarm(t, []rules.Activation{a})
 	s.update(0)
 	s.run(t)
-	s.sch = []vrschema.Activation{a, b} // a second rule is scheduled under the same intent; the next view commits
+	s.sch = []rules.Activation{a, b} // a second rule is scheduled under the same intent; the next view commits
 	s.update(1)
 	s.run(t)
 	leaver := w.Members[4]
@@ -970,8 +971,8 @@ func (b *blockingSigner) SignBytes(msg []byte) ([]byte, error) {
 func TestTheHeldCertificateKeepsItsKSupportAfterItsViewAgedOut(t *testing.T) {
 	w := newWorld(t)
 	w.K[3].Weight, w.K[3].RawWeight = 3, 3
-	rule := vrschema.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: vrschema.ActActive, ChangeID: 1}
-	s := w.swarm(t, []vrschema.Activation{rule})
+	rule := rules.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrschema.Word{0xaa}, RootEpoch: 2, State: rules.ActActive, ChangeID: 1}
+	s := w.swarm(t, []rules.Activation{rule})
 	leaver := w.Members[4].Root
 	all := s.members
 	s.members = map[string]*Member{}
@@ -985,7 +986,7 @@ func TestTheHeldCertificateKeepsItsKSupportAfterItsViewAgedOut(t *testing.T) {
 	for v := uint64(1); v <= uint64(RetainedViews)+1; v++ {
 		for _, svc := range s.svcs {
 			c := w.committed(v)
-			c.Schedule = []vrschema.Activation{rule}
+			c.Schedule = []rules.Activation{rule}
 			svc.Update(c) // the committed view advances; nobody signs the later views
 		}
 	}
@@ -1021,12 +1022,12 @@ func TestTheHeldCertificateKeepsItsKSupportAfterItsViewAgedOut(t *testing.T) {
 
 // fullDueSchedule is a full root schedule whose every rule a successor at epoch 1 must support (bft-core#1398, astra r2): the genesis
 // entry (change id 0, latched at epoch 1) and VR's 64 governance entries, distinct rules due at epoch 2.
-func fullDueSchedule() []vrschema.Activation {
-	sch := []vrschema.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word{0xcd}, RootEpoch: 1,
-		State: vrschema.ActLatched}}
-	for i := uint64(1); i <= vrschema.MaxActivations; i++ {
-		sch = append(sch, vrschema.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrschema.Word{byte(i)},
-			RootEpoch: 2, State: vrschema.ActActive, ChangeID: i})
+func fullDueSchedule() []rules.Activation {
+	sch := []rules.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word{0xcd}, RootEpoch: 1,
+		State: rules.ActLatched}}
+	for i := uint64(1); i <= rules.MaxActivations; i++ {
+		sch = append(sch, rules.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrschema.Word{byte(i)},
+			RootEpoch: 2, State: rules.ActActive, ChangeID: i})
 	}
 	return sch
 }
@@ -1062,9 +1063,9 @@ func TestMembersSupportAFullScheduleThroughSuccessorAdmission(t *testing.T) {
 	missing := sch[len(sch)-1].RuleID
 	for id := range s2.members {
 		x := w2.byRoot(id)
-		supports := func(vrschema.Activation) bool { return true }
+		supports := func(rules.Activation) bool { return true }
 		if id == lacking {
-			supports = func(a vrschema.Activation) bool { return a.RuleID != missing }
+			supports = func(a rules.Activation) bool { return a.RuleID != missing }
 		}
 		m, err := NewMember(s2.svcs[id], MemberConfig{Self: id, RootSigner: x.RK.Signer, EVMSigner: x.EK.Signer, Send: func(msg Message) { s2.record(id, msg) },
 			Supports: supports})
@@ -1084,7 +1085,7 @@ func TestMembersSupportAFullScheduleThroughSuccessorAdmission(t *testing.T) {
 
 // The service's cost bound admits a readiness of one commitment per rule of a full schedule, and still drops one more.
 func TestTheReadinessBoundIsAFullSchedule(t *testing.T) {
-	r := vrschema.Readiness{Commitments: make([]vrschema.SupportCommitment, vrschema.MaxActivations+vrschema.MaxGenesisActivations)}
+	r := vrschema.Readiness{Commitments: make([]vrschema.SupportCommitment, rules.MaxActivations+rules.MaxGenesisActivations)}
 	require.NoError(t, formatBound(Message{Readiness: &r}))
 	r.Commitments = append(r.Commitments, vrschema.SupportCommitment{})
 	require.Error(t, formatBound(Message{Readiness: &r}))
@@ -1111,7 +1112,7 @@ func TestPlanEvidenceStaysWithinTheFrozenBound(t *testing.T) {
 		require.True(t, slices.ContainsFunc(k, func(m evmassign.Identity) bool { return vradmit.BindsTo(c, m) }))
 	}
 	ev := supportEvidence(sch, 1, tab, k)
-	require.Len(t, ev.Refs, vrschema.SupportMembers*vrschema.MaxActivations)
+	require.Len(t, ev.Refs, vrschema.SupportMembers*rules.MaxActivations)
 	require.Len(t, ev.Refs, vrschema.MaxSupportRefs)
 	// the same table before the governance rules are required: only what is required and not latched
 	require.Empty(t, supportEvidence(sch[:1], 1, tab, k).Refs, "the latched genesis rule needs no K evidence")
@@ -1122,8 +1123,8 @@ func TestRuleSupportKeepsRecoveryBindingsSeparate(t *testing.T) {
 		name  string
 		state uint8
 	}{
-		{name: "latched", state: vrschema.ActLatched},
-		{name: "active", state: vrschema.ActActive},
+		{name: "latched", state: rules.ActLatched},
+		{name: "active", state: rules.ActActive},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -1133,14 +1134,14 @@ func TestRuleSupportKeepsRecoveryBindingsSeparate(t *testing.T) {
 			incumbent.EVMKey = vrhandofffix.MkKey(t, 71).Pub
 			require.NotEqual(t, incumbent.BindingRef(), w.J[0].BindingRef())
 
-			rule := vrschema.Activation{
+			rule := rules.Activation{
 				RuleID: vrschema.RuleID("bridge-receipt-limit-v1"), ReleaseDigest: vrschema.Word{0xaa},
 				RootEpoch: w.RC.RootEpoch + 1, State: test.state, ChangeID: 1,
 			}
-			if test.state == vrschema.ActLatched {
+			if test.state == rules.ActLatched {
 				rule.RootEpoch = 1
 			}
-			s := w.swarm(t, []vrschema.Activation{rule})
+			s := w.swarm(t, []rules.Activation{rule})
 			s.update(0)
 			s.run(t)
 
@@ -1199,8 +1200,8 @@ func rebindingWorld(t *testing.T, weights [4]uint64) *world {
 	return w
 }
 
-var incumbentSupportRule = vrschema.Activation{RuleID: vrschema.RuleID("bridge-receipt-limit-v1"), ReleaseDigest: vrschema.Word{0xaa},
-	RootEpoch: 2, State: vrschema.ActActive, ChangeID: 1}
+var incumbentSupportRule = rules.Activation{RuleID: vrschema.RuleID("bridge-receipt-limit-v1"), ReleaseDigest: vrschema.Word{0xaa},
+	RootEpoch: 2, State: rules.ActActive, ChangeID: 1}
 
 func TestWeightedIncumbentSupportAfterInPlaceEVMRecovery(t *testing.T) {
 	w := rebindingWorld(t, [4]uint64{1, 1, 1, 1})
@@ -1213,7 +1214,7 @@ func TestWeightedIncumbentSupportAfterInPlaceEVMRecovery(t *testing.T) {
 	_, err := continuity.Check(evmassign.Members(w.K), evmassign.Members(w.J), w.RC.Lifecycle.Policy)
 	require.ErrorIs(t, err, continuity.ErrOverlap)
 
-	s := w.swarm(t, []vrschema.Activation{incumbentSupportRule})
+	s := w.swarm(t, []rules.Activation{incumbentSupportRule})
 	s.update(0)
 	s.run(t)
 	root := incumbent.RootNodeID
@@ -1271,7 +1272,7 @@ func TestWeightedIncumbentSupportAfterInPlaceEVMRecovery(t *testing.T) {
 
 	vr, err := vradmit.GenesisRootState(w.RC.RootEpoch, uint32(len(w.K))).Encode()
 	require.NoError(t, err)
-	parent := &storage.ExecutedBlock{ShardState: storage.ShardStates{Control: &evmroot.ControlState{
+	parent := &storage.ExecutedBlock{ShardState: storage.ShardStates{Control: &handoffstate.ControlState{
 		Network: w.in.Network, Epoch: w.RC.RootEpoch, Phase: "idle", PredecessorBodyID: w.in.PredecessorBodyID, VR: vr}}}
 	step, err := LeaderRecords(want, parent, w.in.AnchorRound+1, types.PartitionShardID{}, nil, crypto.SHA256)
 	require.NoError(t, err)
@@ -1323,7 +1324,7 @@ func TestWeightedIncumbentSupportAfterInPlaceEVMRecovery(t *testing.T) {
 
 func TestInPlaceEVMRecoverySendsIncumbentSupportInEachView(t *testing.T) {
 	w := rebindingWorld(t, [4]uint64{1, 2, 1, 1})
-	s := w.swarm(t, []vrschema.Activation{incumbentSupportRule})
+	s := w.swarm(t, []rules.Activation{incumbentSupportRule})
 	for view := uint64(0); view < 2; view++ {
 		s.update(view)
 		s.run(t)
@@ -1363,7 +1364,7 @@ func TestWeightedIncumbentSupportAfterPayeeChange(t *testing.T) {
 	w.Src.OutputCommit = bytes.Clone(w.Out.State.Output.OutputCommit[:])
 	w.in, w.d = w.Intent()
 
-	s := w.swarm(t, []vrschema.Activation{incumbentSupportRule})
+	s := w.swarm(t, []rules.Activation{incumbentSupportRule})
 	s.update(0)
 	s.run(t)
 	set, ok := s.svcs[incumbent.RootNodeID].Stage(w.d, 0)

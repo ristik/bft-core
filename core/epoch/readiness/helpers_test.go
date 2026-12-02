@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
 
@@ -39,7 +39,7 @@ func testBody(t *testing.T) (q3format.BodyV3, map[string]abcrypto.Signer) {
 		s, key := newSigner(t)
 		id := fmt.Sprintf("n%d", i+1)
 		signers[id] = s
-		b.Members = append(b.Members, evmroot.Member{StakingID: "s" + id, NodeID: id, ConsensusKey: key, Weight: w})
+		b.Members = append(b.Members, trust.Member{StakingID: "s" + id, NodeID: id, ConsensusKey: key, Weight: w})
 		total += w
 	}
 	b.RootThreshold = 2*total/3 + 1

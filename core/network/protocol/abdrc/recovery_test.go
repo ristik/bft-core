@@ -8,14 +8,13 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/unicitynetwork/bft-core/core/epoch/identity"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	test "github.com/unicitynetwork/bft-core/internal/testutils"
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
 	testsig "github.com/unicitynetwork/bft-core/internal/testutils/sig"
@@ -47,7 +46,7 @@ func TestRecoveryCommittedHeadRequiresVerifiedTypedAnchor(t *testing.T) {
 		StateRoot: bytes.Repeat([]byte{2}, 32)}
 	head := &CommittedBlock{Block: &rctypes.BlockData{Version: 3, Epoch: 2, Round: 6,
 		Payload: &rctypes.Payload{Version: 3}, Anchor: a}, Anchor: a,
-		Control: &evmroot.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: make([]byte, 32)}}
+		Control: &handoffstate.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: make([]byte, 32)}}
 	encoded, err := types.Cbor.Marshal(head)
 	require.NoError(t, err)
 	var decoded CommittedBlock
@@ -64,7 +63,7 @@ func TestRecoveryCommittedHeadRequiresVerifiedTypedAnchor(t *testing.T) {
 	require.ErrorIs(t, head.IsValid(), ErrRecoveryEpoch)
 }
 
-func (recoveryHistoryProof) VerifyActivation(context.Context, trusthistorystore.Record, m2contract.TrustInterval, []byte) error {
+func (recoveryHistoryProof) VerifyActivation(context.Context, trusthistorystore.Record, trust.TrustInterval, []byte) error {
 	return nil // This recovery fixture supplies an already accepted transition.
 }
 
@@ -376,14 +375,14 @@ func TestStateMsg_Verify(t *testing.T) {
 		require.NoError(t, err)
 		anchorHash, err := first.Hash(crypto.SHA256)
 		require.NoError(t, err)
-		predecessor, err := evmroot.FirstV2PredecessorHash(evmroot.V1Anchor{Version: 1, NetworkID: uint64(first.NetworkID), Epoch: 1, HashIncludingSigs: anchorHash})
+		predecessor, err := trust.FirstV2PredecessorHash(trust.V1Anchor{Version: 1, NetworkID: uint64(first.NetworkID), Epoch: 1, HashIncludingSigs: anchorHash})
 		require.NoError(t, err)
-		body := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: uint64(first.NetworkID), Epoch: 2,
-			EarliestActivation: 10, Members: evmroot.WeightSet{{StakingID: "stake-2", NodeID: secondGenesis.RootNodes[0].NodeID,
+		body := trust.TrustBaseBodyV2{Version: 2, NetworkID: uint64(first.NetworkID), Epoch: 2,
+			EarliestActivation: 10, Members: trust.WeightSet{{StakingID: "stake-2", NodeID: secondGenesis.RootNodes[0].NodeID,
 				ConsensusKey: secondGenesis.RootNodes[0].SigKey, Weight: 1}}, RootThreshold: 1,
 			StateSummary: bytes.Repeat([]byte{3}, 32), ChangeRecordHash: bytes.Repeat([]byte{4}, 32), PredecessorHash: predecessor}
 		bodyID := body.Identity()
-		interval := m2contract.TrustInterval{Body: body, Activation: evmroot.ActivatedTrustBase{
+		interval := trust.TrustInterval{Body: body, Activation: trust.ActivatedTrustBase{
 			BodyIdentity: bodyID[:], EpochStart: 11, ActivationCommitID: bytes.Repeat([]byte{5}, 32)}}
 		require.NoError(t, history.AppendVerified(context.Background(), interval, []byte("proof")))
 
@@ -592,13 +591,13 @@ func TestStateMsg_Verify(t *testing.T) {
 					sm.CommittedHead.Block.Version, sm.CommittedHead.Block.Payload.Version = 3, 3
 					sm.CommittedHead.Block.Anchor, sm.CommittedHead.Block.Qc = a, nil
 					sm.CommittedHead.Block.Epoch, sm.CommittedHead.Block.Round = a.Epoch, a.Slot+1
-					sm.CommittedHead.Control = &evmroot.ControlState{Network: 5, Epoch: a.Epoch, PredecessorBodyID: make([]byte, 32)}
+					sm.CommittedHead.Control = &handoffstate.ControlState{Network: 5, Epoch: a.Epoch, PredecessorBodyID: make([]byte, 32)}
 				}, ErrRecoveryEpoch},
 				{"a head with an anchor but no control checkpoint", func(sm *StateMsg) {
 					sm.CommittedHead.Anchor = &rctypes.EpochAnchor{GenesisID: make([]byte, 32), Epoch: 1, Slot: 1, StateRoot: make([]byte, 32)}
 				}, nil},
 				{"a head with a control checkpoint but a v1 block", func(sm *StateMsg) {
-					sm.CommittedHead.Control = &evmroot.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: make([]byte, 32)}
+					sm.CommittedHead.Control = &handoffstate.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: make([]byte, 32)}
 				}, nil},
 			}
 			// The test trust base accepts any signature, so a QC that only lacks signatures verifies; nothing else on this list may.

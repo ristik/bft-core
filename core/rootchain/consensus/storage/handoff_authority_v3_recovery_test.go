@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -32,7 +33,7 @@ func v3FreezeFor(t *testing.T, predecessor, preimage []byte) (*v3Freeze, evmassi
 	return f, c
 }
 
-func (f *v3Freeze) companionWith(t *testing.T, r evmroot.OrderedHandoffRecord, preimage, receipts []byte) []byte {
+func (f *v3Freeze) companionWith(t *testing.T, r handoffstate.OrderedHandoffRecord, preimage, receipts []byte) []byte {
 	t.Helper()
 	message, err := EndorsementBytes(r)
 	require.NoError(t, err)

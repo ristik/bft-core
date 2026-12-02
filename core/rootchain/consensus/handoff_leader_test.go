@@ -11,6 +11,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -21,7 +22,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/evm/registry/rules"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
@@ -49,10 +49,10 @@ func TestProfile2LeaderEmitsEmptySuffixDespiteBufferedRequest(t *testing.T) {
 	require.NoError(t, tbStore.Store(tb))
 	cm, err := NewConsensusManager(rootNode.PeerConf.ID, tbStore, orchestration, net, rootNode.Signer, db, obs, WithConsensusParams(params))
 	require.NoError(t, err)
-	record := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: 4,
+	record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: 4,
 		ActivationRound: 7, PredecessorBodyID: make([]byte, 32), FrozenID: bytes.Repeat([]byte{2}, 32),
 		NextBodyID: bytes.Repeat([]byte{3}, 32), SuccessorTRHash: bytes.Repeat([]byte{4}, 32), Kind: "commit"}
-	control := &evmroot.ControlState{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: 4,
+	control := &handoffstate.ControlState{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: 4,
 		PredecessorBodyID: record.PredecessorBodyID, Phase: "committed", RecordBytes: record.Bytes(), PreviousDigest: make([]byte, 32), FrozenParent: bytes.Repeat([]byte{5}, 32)}
 	state := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{}, Control: control}
 	tree, _, err := state.UnicityTree(crypto.SHA256)
@@ -99,11 +99,11 @@ func TestLeaderExpiryTrialNeverSignsAnOrdinaryFallback(t *testing.T) {
 			IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash}}}
 	pred, err := cm.handoffPredecessor()
 	require.NoError(t, err)
-	freeze := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", OrderedRound: 3,
+	freeze := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", OrderedRound: 3,
 		ActivationRound: 40, PredecessorBodyID: pred, FrozenID: bytes.Repeat([]byte{2}, 32),
 		NextBodyID: bytes.Repeat([]byte{3}, 32), SuccessorTRHash: make([]byte, 32)}
 	expiry := freeze.OrderedRound + vrrules.FreezeCommitExpiryRounds + 1
-	control := &evmroot.ControlState{Network: 5, Epoch: 1, Phase: "endorsed", OrderedRound: freeze.OrderedRound,
+	control := &handoffstate.ControlState{Network: 5, Epoch: 1, Phase: "endorsed", OrderedRound: freeze.OrderedRound,
 		PredecessorBodyID: pred, RecordBytes: freeze.Bytes(), PreviousDigest: bytes.Repeat([]byte{1}, 32),
 		FrozenParent: bytes.Repeat([]byte{5}, 32), CandidateDigest: bytes.Repeat([]byte{4}, 32),
 		CommitDeadlineRounds: vrrules.FreezeCommitExpiryRounds, CommitExpiryRound: expiry}
@@ -221,9 +221,9 @@ func TestLeaderEvidenceFetchStopsWithTheProposalContext(t *testing.T) {
 	cm, err := NewConsensusManager(rootNode.PeerConf.ID, tbStore, orchestration, net, rootNode.Signer, db, obs, WithConsensusParams(params))
 	require.NoError(t, err)
 	// the committed head is an endorsed assignment-bearing Freeze whose candidate this root does not hold
-	freeze := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: 4, ActivationRound: 40, PredecessorBodyID: make([]byte, 32),
+	freeze := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: 4, ActivationRound: 40, PredecessorBodyID: make([]byte, 32),
 		FrozenID: bytes.Repeat([]byte{2}, 32), NextBodyID: bytes.Repeat([]byte{3}, 32), SuccessorTRHash: make([]byte, 32), Kind: "freeze"}
-	control := &evmroot.ControlState{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: 4, PredecessorBodyID: freeze.PredecessorBodyID, Phase: "endorsed",
+	control := &handoffstate.ControlState{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: 4, PredecessorBodyID: freeze.PredecessorBodyID, Phase: "endorsed",
 		RecordBytes: freeze.Bytes(), PreviousDigest: make([]byte, 32), FrozenParent: bytes.Repeat([]byte{5}, 32), CandidateDigest: bytes.Repeat([]byte{6}, 32)}
 	state := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{}, Control: control}
 	tree, _, err := state.UnicityTree(crypto.SHA256)

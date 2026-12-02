@@ -7,6 +7,8 @@ import (
 	"math"
 	"sort"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
@@ -121,13 +123,13 @@ func (a AbortAuthorization) Bytes() ([]byte, error) { return types.Cbor.Marshal(
 
 // EndorsementBytes uses D4's old-set endorsement domain and fixes all fields
 // known at freeze. The signatures do not enter the ordered record ID.
-func EndorsementBytes(r evmroot.OrderedHandoffRecord) ([]byte, error) {
+func EndorsementBytes(r handoffstate.OrderedHandoffRecord) ([]byte, error) {
 	return types.Cbor.Marshal([]any{"UNICITY_D4_ENDORSEMENT", uint64(1), r.Network, r.Epoch,
 		r.PredecessorBodyID, r.Attempt, r.NextBodyID, r.FrozenID})
 }
 
 // AbortEndorsementBytes binds an abort quorum to its authority and attempt.
-func AbortEndorsementBytes(r evmroot.OrderedHandoffRecord) ([]byte, error) {
+func AbortEndorsementBytes(r handoffstate.OrderedHandoffRecord) ([]byte, error) {
 	return types.Cbor.Marshal([]any{"UNICITY_D4_ENDORSEMENT", uint64(1), r.Network, r.Epoch,
 		r.PredecessorBodyID, r.Attempt, "abort"})
 }
@@ -163,7 +165,7 @@ func (x *BlockStore) ConfigureHandoffAuthority(tb *types.RootTrustBaseV1) error 
 	if err != nil {
 		return err
 	}
-	link, err := evmroot.FirstV2PredecessorHash(evmroot.V1Anchor{Version: 1,
+	link, err := trust.FirstV2PredecessorHash(trust.V1Anchor{Version: 1,
 		NetworkID: uint64(owned.NetworkID), Epoch: owned.Epoch, HashIncludingSigs: predecessor})
 	if err != nil {
 		return err
@@ -210,7 +212,7 @@ func (a *v1HandoffAuthority) Predecessor() []byte { return a.predecessor }
 
 func validFreezeCompanionSize(n int) bool { return n > 0 && n <= 1<<20 }
 
-func (a *v1HandoffAuthority) VerifyFreeze(r evmroot.OrderedHandoffRecord, companion []byte) ([]byte, error) {
+func (a *v1HandoffAuthority) VerifyFreeze(r handoffstate.OrderedHandoffRecord, companion []byte) ([]byte, error) {
 	if !validFreezeCompanionSize(len(companion)) || r.Epoch != a.trust.Epoch ||
 		r.Network != uint64(a.trust.NetworkID) || len(r.FrozenID) != 32 || bytes.Equal(r.FrozenID, make([]byte, 32)) ||
 		!bytes.Equal(r.PredecessorBodyID, a.predecessor) {
@@ -264,15 +266,15 @@ func (a *v1HandoffAuthority) VerifyFreeze(r evmroot.OrderedHandoffRecord, compan
 // no EVM state: its digest, the exact root/attempt/parent context, that the
 // root entities and EVM participants form one coupled set, and a possession
 // proof for every successor key. State-dependent checks run in block execution.
-func (a *v1HandoffAuthority) verifyAssignmentBinding(r evmroot.OrderedHandoffRecord, proof FreezeCompanion, body evmroot.TrustBaseBodyV2) error {
-	ctx := evmassign.BindingContext{Digest: proof.Candidate, ControlPartition: evmroot.D4ControlPartition,
+func (a *v1HandoffAuthority) verifyAssignmentBinding(r handoffstate.OrderedHandoffRecord, proof FreezeCompanion, body trust.TrustBaseBodyV2) error {
+	ctx := evmassign.BindingContext{Digest: proof.Candidate, ControlPartition: handoffstate.D4ControlPartition,
 		PoPContext: evmassign.PoPContext{Network: r.Network, Attempt: r.Attempt}}
 	if len(r.PredecessorBodyID) != 32 {
 		return ErrHandoffRecord
 	}
 	copy(ctx.Predecessor[:], r.PredecessorBodyID)
 	for _, m := range body.Members {
-		ctx.SuccessorRoot = append(ctx.SuccessorRoot, evmassign.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
+		ctx.SuccessorRoot = append(ctx.SuccessorRoot, trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
 	}
 	if _, _, err := evmassign.VerifyBinding(proof.Preimage, ctx); err != nil {
 		return errors.Join(ErrHandoffRecord, err)
@@ -284,19 +286,19 @@ func (a *v1HandoffAuthority) verifyAssignmentBinding(r evmroot.OrderedHandoffRec
 // CurrentQuorumThreshold is the trust base's own commit threshold.
 func (a *v1HandoffAuthority) CurrentQuorumThreshold() uint64 { return a.trust.QuorumThreshold }
 
-func (a *v1HandoffAuthority) CurrentRoot() []evmassign.RootMember {
-	out := make([]evmassign.RootMember, 0, len(a.trust.RootNodes))
+func (a *v1HandoffAuthority) CurrentRoot() []trust.RootMember {
+	out := make([]trust.RootMember, 0, len(a.trust.RootNodes))
 	for _, n := range a.trust.RootNodes {
 		if n == nil {
 			return nil // fail closed: the callers refuse a missing committee
 		}
-		out = append(out, evmassign.RootMember{NodeID: n.NodeID, Key: n.SigKey, Weight: n.Stake})
+		out = append(out, trust.RootMember{NodeID: n.NodeID, Key: n.SigKey, Weight: n.Stake})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].NodeID < out[j].NodeID })
 	return out
 }
 
-func (a *v1HandoffAuthority) VerifyAbort(r evmroot.OrderedHandoffRecord, companion []byte) error {
+func (a *v1HandoffAuthority) VerifyAbort(r handoffstate.OrderedHandoffRecord, companion []byte) error {
 	if len(companion) == 0 || len(companion) > 1<<20 || r.Epoch != a.trust.Epoch ||
 		r.Network != uint64(a.trust.NetworkID) || !bytes.Equal(r.PredecessorBodyID, a.predecessor) {
 		return ErrHandoffRecord
@@ -323,8 +325,8 @@ func (a *v1HandoffAuthority) verifyQuorum(message []byte, signatures map[string]
 	return nil
 }
 
-func decodeD3Body(raw []byte) (evmroot.TrustBaseBodyV2, error) {
-	var body evmroot.TrustBaseBodyV2
+func decodeD3Body(raw []byte) (trust.TrustBaseBodyV2, error) {
+	var body trust.TrustBaseBodyV2
 	if len(raw) == 0 || len(raw) > 1<<20 {
 		return body, ErrHandoffRecord
 	}
@@ -361,7 +363,7 @@ func decodeD3Body(raw []byte) (evmroot.TrustBaseBodyV2, error) {
 		if !sOK || !nOK || !kOK || !wOK {
 			return body, ErrHandoffRecord
 		}
-		body.Members = append(body.Members, evmroot.Member{StakingID: staking, NodeID: node, ConsensusKey: key, Weight: weight})
+		body.Members = append(body.Members, trust.Member{StakingID: staking, NodeID: node, ConsensusKey: key, Weight: weight})
 	}
 	if body.RootThreshold, ok = fields[5].(uint64); !ok {
 		return body, ErrHandoffRecord
@@ -382,7 +384,7 @@ func decodeD3Body(raw []byte) (evmroot.TrustBaseBodyV2, error) {
 }
 
 // DecodeHandoffBody checks the exact canonical body retained from Freeze.
-func DecodeHandoffBody(raw []byte) (evmroot.TrustBaseBodyV2, error) { return decodeD3Body(raw) }
+func DecodeHandoffBody(raw []byte) (trust.TrustBaseBodyV2, error) { return decodeD3Body(raw) }
 
 func optionalD3Bytes(value any) ([]byte, bool) {
 	if value == nil {

@@ -18,6 +18,8 @@ package evmroot
 import (
 	"crypto/sha256"
 	"fmt"
+
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 )
 
 // ProfileVersion is the D1 root-input profile version this package
@@ -40,12 +42,7 @@ const (
 	DomainBeaconRoot = "UNICITY_EVM_BEACON" // DOM_beta
 )
 
-// Hash32 is a 32-byte digest. Whether it is a Unicity SHA-256/CBOR digest
-// or an Ethereum Keccak-256/RLP digest depends on the field — the profile
-// fixes which for every constituent, and this type deliberately does not
-// distinguish them so that a Keccak parent hash can be carried verbatim
-// inside a CBOR-encoded rootInput without being rehashed.
-type Hash32 [32]byte
+type Hash32 = trust.Hash32
 
 // RoundKind classifies the shard round a certificate authorizes. The
 // canonical root input is built the same way for every kind; the kind

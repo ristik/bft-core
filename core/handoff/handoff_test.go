@@ -8,6 +8,8 @@ import (
 	"os"
 	"testing"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
@@ -79,30 +81,30 @@ func want(t *testing.T, e, target error) {
 
 // Model snapshots exercise the contract in unit tests. Runtime admission uses
 // storage.RecoveryHandoffSnapshot and the production UnicityTree calculation.
-type modelSnapshot evmroot.FullSnapshot
+type modelSnapshot handoffstate.FullSnapshot
 
 func (s modelSnapshot) VerifyHandoffSnapshot(v evmroot.VerifiedHandoff) error {
-	return evmroot.CanBootstrapNew(v, evmroot.EpochGenesis{Root: v.Root, RecordID: v.RecordID, Epoch: v.Epoch + 1, Start: v.Record.ActivationRound}, evmroot.FullSnapshot(s))
+	return evmroot.CanBootstrapNew(v, handoffstate.EpochGenesis{Root: v.Root, RecordID: v.RecordID, Epoch: v.Epoch + 1, Start: v.Record.ActivationRound}, handoffstate.FullSnapshot(s))
 }
 
 type setup struct {
 	m        *Machine
 	old      *verifier
 	ackV     *ackVerifier
-	body     evmroot.TrustBaseBodyV2
+	body     trust.TrustBaseBodyV2
 	freeze   FreezeRecord
 	commit   CommitRecord
 	ack      AckRecord
 	verified evmroot.VerifiedHandoff
-	genesis  evmroot.EpochGenesis
-	snapshot evmroot.FullSnapshot
+	genesis  handoffstate.EpochGenesis
+	snapshot handoffstate.FullSnapshot
 }
 
 func fixture(t *testing.T) setup {
 	t.Helper()
 	c := Context{Network: 3, Epoch: 7, Attempt: 0, MinActivation: 10, Partition: 1, Shard: []byte{0}, Predecessor: fill(0xe7), Candidate: fill(0xca)}
-	members := evmroot.WeightSet{{StakingID: "stake-a", NodeID: "root-a", ConsensusKey: append([]byte{2}, bytes.Repeat([]byte{1}, 32)...), Weight: 1}}
-	body := evmroot.TrustBaseBodyV2{Version: evmroot.TrustBaseVersion, NetworkID: 3, Epoch: 8, EarliestActivation: 10, Members: members, RootThreshold: 1, StateSummary: bytes.Repeat([]byte{0x5a}, 32), ChangeRecordHash: bytes.Repeat([]byte{0x77}, 32), PredecessorHash: c.Predecessor[:]}
+	members := trust.WeightSet{{StakingID: "stake-a", NodeID: "root-a", ConsensusKey: append([]byte{2}, bytes.Repeat([]byte{1}, 32)...), Weight: 1}}
+	body := trust.TrustBaseBodyV2{Version: trust.TrustBaseVersion, NetworkID: 3, Epoch: 8, EarliestActivation: 10, Members: members, RootThreshold: 1, StateSummary: bytes.Repeat([]byte{0x5a}, 32), ChangeRecordHash: bytes.Repeat([]byte{0x77}, 32), PredecessorHash: c.Predecessor[:]}
 	bid := body.Identity()
 	f := FreezeRecord{Context: c, Body: bid, Summary: fill(0x11), Parent: fill(0x22)}
 	f.FrozenID = hash("UNICITY_HANDOFF_FROZEN", f.Body[:], f.Summary[:], f.Parent[:], c.Candidate[:], c.Attempt, c.Predecessor[:])
@@ -110,8 +112,8 @@ func fixture(t *testing.T) setup {
 	r.ID = r.RecordID(c)
 	a := AckRecord{FrozenID: f.FrozenID, CommitID: r.ID, FrozenParent: f.Parent, SuccessorParent: f.Parent, SuccessorTR: r.SuccessorTR, EVMRound: 41}
 	rec := r.D4Record(c)
-	ctl := evmroot.ControlState{Network: c.Network, Epoch: c.Epoch, Attempt: c.Attempt, OrderedRound: r.Round, PredecessorBodyID: c.Predecessor[:], Phase: "committed", RecordBytes: rec.Bytes(), PreviousDigest: bytes.Repeat([]byte{0x66}, 32)}
-	s := evmroot.FullSnapshot{Control: ctl}
+	ctl := handoffstate.ControlState{Network: c.Network, Epoch: c.Epoch, Attempt: c.Attempt, OrderedRound: r.Round, PredecessorBodyID: c.Predecessor[:], Phase: "committed", RecordBytes: rec.Bytes(), PreviousDigest: bytes.Repeat([]byte{0x66}, 32)}
+	s := handoffstate.FullSnapshot{Control: ctl}
 	root, e := s.Root()
 	must(t, e)
 	v := evmroot.VerifiedHandoff{RecordID: rec.ID(), Root: root, ControlDigest: ctl.Digest(), OrderRound: r.Round, CommitSealRound: 7, Epoch: c.Epoch, Record: rec, Snapshot: s}
@@ -312,7 +314,7 @@ func TestBootstrapInstallOnce(t *testing.T) {
 func TestControlPartitionRefusedByContextCodecs(t *testing.T) {
 	s := fixture(t)
 	c := s.m.Context
-	c.Partition = uint32(evmroot.D4ControlPartition)
+	c.Partition = uint32(handoffstate.D4ControlPartition)
 	_, e := c.Encode()
 	want(t, e, ErrCodec)
 	_, e = DecodeContext(mustEncode(t, c))
@@ -441,7 +443,7 @@ func TestVectors(t *testing.T) {
 	s := fixture(t)
 	inputs := map[string]func() ([]byte, error){"context": s.m.Context.Encode, "freeze": s.freeze.Encode, "commit": s.commit.Encode, "ack": s.ack.Encode,
 		"epoch_genesis": func() ([]byte, error) {
-			g := evmroot.EpochGenesis{Network: 3, Epoch: 8, Start: 10, OrderedRound: 6, NextBodyID: s.commit.Body[:], RecordID: s.commit.ID[:], Root: bytes.Repeat([]byte{0x44}, 32), ControlDigest: bytes.Repeat([]byte{0x55}, 32), FrozenID: s.freeze.FrozenID[:], SuccessorTRHash: s.commit.SuccessorTR[:]}
+			g := handoffstate.EpochGenesis{Network: 3, Epoch: 8, Start: 10, OrderedRound: 6, NextBodyID: s.commit.Body[:], RecordID: s.commit.ID[:], Root: bytes.Repeat([]byte{0x44}, 32), ControlDigest: bytes.Repeat([]byte{0x55}, 32), FrozenID: s.freeze.FrozenID[:], SuccessorTRHash: s.commit.SuccessorTR[:]}
 			return g.Bytes(), nil
 		},
 	}
@@ -456,7 +458,7 @@ func TestVectors(t *testing.T) {
 			t.Fatalf("%s changed", name)
 		}
 	}
-	g := evmroot.EpochGenesis{Network: 3, Epoch: 8, Start: 10, OrderedRound: 6, NextBodyID: s.commit.Body[:], RecordID: s.commit.ID[:], Root: bytes.Repeat([]byte{0x44}, 32), ControlDigest: bytes.Repeat([]byte{0x55}, 32), FrozenID: s.freeze.FrozenID[:], SuccessorTRHash: s.commit.SuccessorTR[:]}
+	g := handoffstate.EpochGenesis{Network: 3, Epoch: 8, Start: 10, OrderedRound: 6, NextBodyID: s.commit.Body[:], RecordID: s.commit.ID[:], Root: bytes.Repeat([]byte{0x44}, 32), ControlDigest: bytes.Repeat([]byte{0x55}, 32), FrozenID: s.freeze.FrozenID[:], SuccessorTRHash: s.commit.SuccessorTR[:]}
 	if hex.EncodeToString(g.ID()) != vectors["genesis_id"] {
 		t.Fatal("GenesisID changed")
 	}

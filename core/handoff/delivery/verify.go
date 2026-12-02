@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
@@ -28,7 +30,7 @@ var ErrBundle = errors.New("handoff delivery: invalid committed bundle")
 type Bundle struct {
 	_        struct{} `cbor:",toarray"`
 	Proof    handoff.OldCommitProof
-	Body     evmroot.TrustBaseBodyV2
+	Body     trust.TrustBaseBodyV2
 	Snapshot *abdrc.CommittedBlock
 	// Candidate is the H3 EVM assignment candidate preimage (successor PDR and
 	// possession proofs), carried once. It is empty for a root-only handoff.
@@ -39,7 +41,7 @@ type Bundle struct {
 type legacyBundle struct {
 	_        struct{} `cbor:",toarray"`
 	Proof    handoff.OldCommitProof
-	Body     evmroot.TrustBaseBodyV2
+	Body     trust.TrustBaseBodyV2
 	Snapshot *abdrc.CommittedBlock
 }
 
@@ -73,7 +75,7 @@ func DecodeBundle(raw []byte) (Bundle, error) {
 }
 
 type Verified struct {
-	Genesis evmroot.EpochGenesis
+	Genesis handoffstate.EpochGenesis
 	Record  handoff.VerifiedRecord
 	Shard   abdrc.ShardInfo
 	// NextConfHash is the full shard configuration hash the root certifies once this handoff activates: the
@@ -166,7 +168,7 @@ func snapshotRoot(s *abdrc.CommittedBlock, partition types.PartitionID, shard ty
 	for i := range s.ShardInfo {
 		entry := &s.ShardInfo[i]
 		key := types.PartitionShardID{PartitionID: entry.Partition, ShardID: entry.Shard.Key()}
-		if entry.Partition == evmroot.D4ControlPartition || entry.IR == nil || len(entry.ShardConfHash) != 32 {
+		if entry.Partition == handoffstate.D4ControlPartition || entry.IR == nil || len(entry.ShardConfHash) != 32 {
 			return nil, nil, ErrBundle
 		}
 		if _, duplicate := seen[key]; duplicate {
@@ -195,7 +197,7 @@ func snapshotRoot(s *abdrc.CommittedBlock, partition types.PartitionID, shard ty
 	if target == nil {
 		return nil, nil, ErrBundle
 	}
-	leaves := []*types.UnicityTreeData{{Partition: evmroot.D4ControlPartition, ShardTreeRoot: s.Control.Digest()}}
+	leaves := []*types.UnicityTreeData{{Partition: handoffstate.D4ControlPartition, ShardTreeRoot: s.Control.Digest()}}
 	if s.Leader != nil {
 		digest, err := s.Leader.Digest()
 		if err != nil {

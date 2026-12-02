@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -150,10 +151,10 @@ func TestOperatorHandoffPreparesBeforeEndorsement(t *testing.T) {
 	})
 
 	// The Prepare as the executor leaves it: control "prepared", the frozen parent bound by the root.
-	prepareRecord := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: state.CommittedHead.Block.Round + 1,
+	prepareRecord := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: state.CommittedHead.Block.Round + 1,
 		ActivationRound: state.CommittedHead.Block.Round + 1 + storage.PrepareFreezeLapseRounds + storage.HandoffActivationMarginRounds, PredecessorBodyID: bytes.Clone(state.CommittedHead.Control.PredecessorBodyID),
 		NextBodyID: id[:], FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32), Kind: "prepare"}
-	preparedWith := func(mutate func(*evmroot.ControlState)) *abdrc.StateMsg {
+	preparedWith := func(mutate func(*handoffstate.ControlState)) *abdrc.StateMsg {
 		control := *state.CommittedHead.Control
 		control.Phase, control.OrderedRound, control.RecordBytes = "prepared", prepareRecord.OrderedRound, prepareRecord.Bytes()
 		control.PreviousDigest, control.FrozenParent = bytes.Repeat([]byte{9}, 32), bytes.Clone(parentHash)
@@ -173,7 +174,7 @@ func TestOperatorHandoffPreparesBeforeEndorsement(t *testing.T) {
 		require.NoError(t, cm.acceptHandoffIntentAtState(plan, prepared), "the leader ordered the Prepare before this validator got the intent: the same plan is accepted again")
 		other := prepareRecord
 		other.NextBodyID = bytes.Repeat([]byte{5}, 32)
-		err := cm.acceptHandoffIntentAtState(plan, preparedWith(func(c *evmroot.ControlState) { c.RecordBytes = other.Bytes() }))
+		err := cm.acceptHandoffIntentAtState(plan, preparedWith(func(c *handoffstate.ControlState) { c.RecordBytes = other.Bytes() }))
 		require.ErrorIs(t, err, ErrHandoffApproval)
 		require.ErrorContains(t, err, "prepared for another plan")
 		lapsedHead := *prepared.CommittedHead
@@ -208,12 +209,12 @@ func TestOperatorHandoffPreparesBeforeEndorsement(t *testing.T) {
 		nextAttempt.Attempt = 1
 		require.ErrorIs(t, cm.endorseHandoffAtState(ctx, nextAttempt, prepared), ErrEndorseBeforePrepare,
 			"a plan for the next attempt waits for its own Prepare")
-		overtaken := preparedWith(func(c *evmroot.ControlState) { c.Attempt = 1 })
+		overtaken := preparedWith(func(c *handoffstate.ControlState) { c.Attempt = 1 })
 		require.ErrorIs(t, cm.endorseHandoffAtState(ctx, plan, overtaken), ErrEndorsedPlanMismatch,
 			"a plan for an attempt that is already over is never endorsed")
-		frozen := preparedWith(func(c *evmroot.ControlState) { c.Phase = "endorsed" })
+		frozen := preparedWith(func(c *handoffstate.ControlState) { c.Phase = "endorsed" })
 		require.ErrorIs(t, cm.endorseHandoffAtState(ctx, plan, frozen), ErrEndorseAfterFreeze, "nothing is left to endorse once frozen")
-		committed := preparedWith(func(c *evmroot.ControlState) { c.Phase = "committed" })
+		committed := preparedWith(func(c *handoffstate.ControlState) { c.Phase = "committed" })
 		require.ErrorIs(t, cm.endorseHandoffAtState(ctx, plan, committed), ErrEndorseAfterFreeze)
 	})
 	t.Run("endorsement after the freeze lapsed is refused", func(t *testing.T) {
@@ -368,7 +369,7 @@ func TestLeaderAbortsWhenEVMAdvancesPastFrozenParent(t *testing.T) {
 		&types.PartitionDescriptionRecord{Version: 1,
 			NetworkID: 5, PartitionID: 9, PartitionTypeID: 9, TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: 5 * time.Second,
 			Validators: []*types.NodeInfo{{NodeID: node.PeerConf.ID.String(), SigKey: key, Stake: 1}}}))
-	previous := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: parentQC.GetRound(),
+	previous := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: parentQC.GetRound(),
 		PredecessorBodyID: make([]byte, 32), NextBodyID: bytes.Repeat([]byte{1}, 32),
 		FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32), ActivationRound: 9, Kind: "prepare"}
 	parent.ShardState.Control.Phase = "prepared"
@@ -431,7 +432,7 @@ func TestLeaderAbortsWhenEVMAdvancesPastFrozenParent(t *testing.T) {
 	require.NotEqual(t, aggTR, []byte(commit.SuccessorTRHash))
 }
 
-func newExplicitAbortFixture(t *testing.T, phase ...string) (*ConsensusManager, *testnetwork.MockNet, []*testutils.TestNode, abdrc.HandoffAbortTarget, evmroot.OrderedHandoffRecord) {
+func newExplicitAbortFixture(t *testing.T, phase ...string) (*ConsensusManager, *testnetwork.MockNet, []*testutils.TestNode, abdrc.HandoffAbortTarget, handoffstate.OrderedHandoffRecord) {
 	t.Helper()
 	ctx := context.Background()
 	nodes := []*testutils.TestNode{testutils.NewTestNode(t), testutils.NewTestNode(t), testutils.NewTestNode(t), testutils.NewTestNode(t)}
@@ -464,7 +465,7 @@ func newExplicitAbortFixture(t *testing.T, phase ...string) (*ConsensusManager, 
 	parentQC := cm.blockStore().GetHighQc()
 	parent, err := cm.blockStore().Block(parentQC.GetRound())
 	require.NoError(t, err)
-	record := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0,
+	record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0,
 		OrderedRound: parentQC.GetRound(), ActivationRound: parentQC.GetRound() + 8,
 		PredecessorBodyID: predecessor, NextBodyID: bytes.Repeat([]byte{0x6a}, 32),
 		FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32), Kind: "prepare"}
@@ -478,7 +479,7 @@ func newExplicitAbortFixture(t *testing.T, phase ...string) (*ConsensusManager, 
 		record.FrozenID = bytes.Repeat([]byte{0x73}, 32)
 		frozenParent = bytes.Repeat([]byte{0x74}, 32)
 	}
-	parent.ShardState.Control = &evmroot.ControlState{Network: record.Network, Epoch: record.Epoch,
+	parent.ShardState.Control = &handoffstate.ControlState{Network: record.Network, Epoch: record.Epoch,
 		Attempt: record.Attempt, OrderedRound: record.OrderedRound, PredecessorBodyID: bytes.Clone(predecessor),
 		Phase: controlPhase, RecordBytes: record.Bytes(), PreviousDigest: bytes.Repeat([]byte{0x71}, 32), FrozenParent: frozenParent}
 	target := abdrc.HandoffAbortTarget{Network: record.Network, OldEpoch: record.Epoch,
@@ -639,7 +640,7 @@ func TestExplicitAbortIsIdempotentAndTooLateAfterCommit(t *testing.T) {
 	require.NoError(t, err)
 	record.Kind = "abort"
 	record.OrderedRound = root.GetRound()
-	parent.ShardState.Control = &evmroot.ControlState{Network: target.Network, Epoch: target.OldEpoch,
+	parent.ShardState.Control = &handoffstate.ControlState{Network: target.Network, Epoch: target.OldEpoch,
 		Attempt: target.Attempt, OrderedRound: record.OrderedRound, PredecessorBodyID: target.PredecessorBodyID,
 		Phase: "aborted", RecordBytes: record.Bytes(), PreviousDigest: bytes.Repeat([]byte{0x72}, 32)}
 	status, err := cm.SubmitHandoffAbort(ctx, target)
@@ -657,12 +658,12 @@ func TestExplicitAbortIsIdempotentAndTooLateAfterCommit(t *testing.T) {
 }
 
 // preparedControl is the control state the executor leaves after the Prepare of plan at the given round, with the bound parent.
-func (f *planFixture) preparedControl(t *testing.T, base *evmroot.ControlState, plan abdrc.HandoffApprovalMsg, round uint64) *evmroot.ControlState {
+func (f *planFixture) preparedControl(t *testing.T, base *handoffstate.ControlState, plan abdrc.HandoffApprovalMsg, round uint64) *handoffstate.ControlState {
 	t.Helper()
 	body, err := storage.DecodeHandoffBody(plan.Body)
 	require.NoError(t, err)
 	id := body.Identity()
-	record := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: plan.Attempt, OrderedRound: round,
+	record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: plan.Attempt, OrderedRound: round,
 		ActivationRound: round + storage.PrepareActivationFloorRounds, PredecessorBodyID: bytes.Clone(base.PredecessorBodyID),
 		NextBodyID: id[:], FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32), Kind: "prepare"}
 	control := *base
@@ -671,7 +672,7 @@ func (f *planFixture) preparedControl(t *testing.T, base *evmroot.ControlState, 
 	return &control
 }
 
-func stateWith(state *abdrc.StateMsg, headRound uint64, control *evmroot.ControlState) *abdrc.StateMsg {
+func stateWith(state *abdrc.StateMsg, headRound uint64, control *handoffstate.ControlState) *abdrc.StateMsg {
 	cp := *state
 	head := *state.CommittedHead
 	block := *head.Block
@@ -735,7 +736,7 @@ func TestNoPrepareIsOrderedAfterALapseWithoutANewPlan(t *testing.T) {
 	parentBlock, err := cm.blockStore().Block(parentQC.GetRound())
 	require.NoError(t, err)
 	preparedAt := parentQC.GetRound()
-	setControl := func(c *evmroot.ControlState) { parentBlock.ShardState.Control = c }
+	setControl := func(c *handoffstate.ControlState) { parentBlock.ShardState.Control = c }
 	order := func(round uint64) [][]byte {
 		records, err := cm.handoffRecordsForRound(round, parentQC)
 		require.NoError(t, err)
@@ -815,7 +816,7 @@ func TestWrongParentEndorsementDoesNotBlockTheQuorum(t *testing.T) {
 	signAs := func(who *testutils.TestNode, parent []byte, activation uint64) abdrc.HandoffApprovalMsg {
 		msg := plan
 		msg.FrozenParent, msg.ActivationRound, msg.Signer = bytes.Clone(parent), activation, who.PeerConf.ID.String()
-		record := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: plan.Attempt, OrderedRound: 1, ActivationRound: activation,
+		record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: plan.Attempt, OrderedRound: 1, ActivationRound: activation,
 			PredecessorBodyID: predecessor, NextBodyID: id[:], Kind: "freeze",
 			FrozenID: evmroot.D4FrozenID(id[:], body.StateSummary, parent, plan.Candidate, plan.Attempt, predecessor)}
 		domain, err := storage.EndorsementBytes(record)

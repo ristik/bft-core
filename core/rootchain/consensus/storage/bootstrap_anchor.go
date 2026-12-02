@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -22,7 +23,7 @@ import (
 // distinct, noncommittable root at A*-1. The proof and new body are verified
 // by the caller; this method rechecks the native checkpoint reconstruction.
 // Transport is a local/test injection point until H4 supplies the snapshot.
-func (x *BlockStore) InstallEpochAnchor(head *abdrc.CommittedBlock, v evmroot.VerifiedHandoff, g evmroot.EpochGenesis) (*rctypes.EpochAnchor, error) {
+func (x *BlockStore) InstallEpochAnchor(head *abdrc.CommittedBlock, v evmroot.VerifiedHandoff, g handoffstate.EpochGenesis) (*rctypes.EpochAnchor, error) {
 	if x.profile != ProfileHandoff || head == nil || g.Start < 2 || g.Epoch != v.Epoch+1 ||
 		g.Network != v.Record.Network || g.OrderedRound != v.OrderRound || g.Start != v.Record.ActivationRound ||
 		!bytes.Equal(g.Root, v.Root) || !bytes.Equal(g.ControlDigest, v.ControlDigest) ||
@@ -97,10 +98,10 @@ func (x *BlockStore) RootEpoch() uint64 { return x.tree().Root().BlockData.Epoch
 // anchoredCommit returns the installed anchor root's committed record and the
 // frozen EVM shard H names, with the retained candidate preimage when H changes the
 // assignment.
-func (x *BlockStore) anchoredCommit() (*ExecutedBlock, evmroot.OrderedHandoffRecord, *ShardInfo, []byte, error) {
+func (x *BlockStore) anchoredCommit() (*ExecutedBlock, handoffstate.OrderedHandoffRecord, *ShardInfo, []byte, error) {
 	root := x.tree().Root()
 	if !isEpochAnchorRoot(root) || root.ShardState.Control == nil {
-		return nil, evmroot.OrderedHandoffRecord{}, nil, nil, rctypes.ErrEpochAnchor
+		return nil, handoffstate.OrderedHandoffRecord{}, nil, nil, rctypes.ErrEpochAnchor
 	}
 	control := root.ShardState.Control
 	record, err := decodeOrderedRecord(control.RecordBytes)
@@ -167,7 +168,7 @@ func (x *BlockStore) AnchoredTechnicalRecord(hash []byte) (certification.Technic
 // AnchoredAssignmentStep is the EVM assignment context of the committed H: the
 // retained candidate's replacement for an assignment handoff, the shard's own
 // unchanged assignment for a root-only one.
-func (x *BlockStore) AnchoredAssignmentStep(record evmroot.OrderedHandoffRecord) (handoff.AssignmentStep, error) {
+func (x *BlockStore) AnchoredAssignmentStep(record handoffstate.OrderedHandoffRecord) (handoff.AssignmentStep, error) {
 	x.lock.RLock()
 	defer x.lock.RUnlock()
 	_, committed, si, preimage, err := x.anchoredCommit()
@@ -357,7 +358,7 @@ func retainHandoffCandidate(db any, bodyID, preimage []byte) error {
 }
 
 // installCommittedAssignment is the BlockStore form of installCommittedAssignmentFrom.
-func (x *BlockStore) installCommittedAssignment(oldRoot *ExecutedBlock, v evmroot.VerifiedHandoff, g evmroot.EpochGenesis) error {
+func (x *BlockStore) installCommittedAssignment(oldRoot *ExecutedBlock, v evmroot.VerifiedHandoff, g handoffstate.EpochGenesis) error {
 	return installCommittedAssignmentFrom(x.storage, x.orchestration, x.hash, oldRoot, v.Record, g.OrderedRound)
 }
 
@@ -385,7 +386,7 @@ func readHandoffArtifact(db PersistentStore, name string, id []byte) ([]byte, er
 // It is idempotent, so startup repeats it for a crash between the anchor write
 // and the derived-index write.
 func installCommittedAssignmentFrom(db PersistentStore, orchestration Orchestration, hashAlg crypto.Hash,
-	oldRoot *ExecutedBlock, record evmroot.OrderedHandoffRecord, orderedRound uint64) error {
+	oldRoot *ExecutedBlock, record handoffstate.OrderedHandoffRecord, orderedRound uint64) error {
 	control := oldRoot.ShardState.Control
 	if control == nil || len(control.FrozenParent) != 32 {
 		return ErrAssignmentHistory
@@ -429,7 +430,7 @@ func installCommittedAssignmentFrom(db PersistentStore, orchestration Orchestrat
 // ValidateCommittedAssignment checks a candidate against the authenticated old checkpoint
 // and this store's committed assignment history before the caller writes any successor trust.
 // Installation and startup repair repeat the state-dependent checks before writing the derived index.
-func (x *BlockStore) ValidateCommittedAssignment(head *abdrc.CommittedBlock, record evmroot.OrderedHandoffRecord, rawBody, preimage []byte, lookup func(uint64) (VerifiedActivation, bool)) error {
+func (x *BlockStore) ValidateCommittedAssignment(head *abdrc.CommittedBlock, record handoffstate.OrderedHandoffRecord, rawBody, preimage []byte, lookup func(uint64) (VerifiedActivation, bool)) error {
 	oldRoot, err := NewRootBlock(head, x.hash, x.orchestration, ProfileHandoff)
 	if err != nil {
 		return err
@@ -530,7 +531,7 @@ func (x *BlockStore) authenticateSupersessionChain(chain evmassign.Chain, key ba
 }
 
 func validateCommittedAssignment(orchestration Orchestration, hashAlg crypto.Hash, oldRoot *ExecutedBlock,
-	record evmroot.OrderedHandoffRecord, body retainedBody, preimage []byte,
+	record handoffstate.OrderedHandoffRecord, body retainedBody, preimage []byte,
 	configs map[basetypes.PartitionShardID]*basetypes.PartitionDescriptionRecord, key basetypes.PartitionShardID) ([]*basetypes.PartitionDescriptionRecord, []byte, error) {
 	si := oldRoot.ShardState.States[key]
 	confs, provenance, _, err := deriveActivatedConfigs(record, body, preimage, oldRoot.ShardState.States, configs)

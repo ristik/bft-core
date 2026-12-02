@@ -9,6 +9,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -38,7 +39,7 @@ var (
 // checkedQ3Epoch is what checkVerifiedEpoch established and InstallVerifiedEpoch installs from.
 type checkedQ3Epoch struct {
 	v          evmroot.VerifiedHandoff
-	g          evmroot.EpochGenesis
+	g          handoffstate.EpochGenesis
 	cfg        q3format.ProtocolConfig
 	oldID      []byte
 	oldSigning votesig.Config

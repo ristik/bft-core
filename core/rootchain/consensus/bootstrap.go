@@ -6,21 +6,21 @@ import (
 	"crypto"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/core/rootrecords"
 
 	"github.com/libp2p/go-libp2p/core/peer"
-
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
-	"github.com/unicitynetwork/bft-core/core/epoch/identity"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
@@ -39,7 +39,7 @@ func (x *ConsensusManager) InstalledRootEpoch() uint64 {
 // InstallEpochGenesis is the local/test injection path until H4 provides
 // transport. Call it before Run with a proof under the lineage-verified old
 // trust base, the full native recovery checkpoint, and the successor body.
-func (x *ConsensusManager) InstallEpochGenesis(proof handoff.OldCommitProof, head *abdrc.CommittedBlock, body evmroot.TrustBaseBodyV2) (*rctypes.EpochAnchor, error) {
+func (x *ConsensusManager) InstallEpochGenesis(proof handoff.OldCommitProof, head *abdrc.CommittedBlock, body trust.TrustBaseBodyV2) (*rctypes.EpochAnchor, error) {
 	return x.InstallEpochBundle(handoffdelivery.Bundle{Proof: proof, Body: body, Snapshot: head})
 }
 
@@ -144,10 +144,10 @@ type checkedEpochBundle struct {
 	old        *basetypes.RootTrustBaseV1
 	oldSigning votesig.Config
 	v          evmroot.VerifiedHandoff
-	g          evmroot.EpochGenesis
+	g          handoffstate.EpochGenesis
 	projected  *basetypes.RootTrustBaseV1
 	bodyID     [32]byte
-	interval   m2contract.TrustInterval
+	interval   trust.TrustInterval
 	bundle     handoffdelivery.Bundle
 }
 
@@ -224,7 +224,7 @@ func (x *ConsensusManager) checkEpochBundle(incoming handoffdelivery.Bundle) (ch
 	projected.StateHash = bytes.Clone(body.StateSummary)
 	projected.ChangeRecordHash = bytes.Clone(body.ChangeRecordHash)
 	bodyID := body.Identity()
-	interval := m2contract.TrustInterval{Body: body, Activation: evmroot.ActivatedTrustBase{
+	interval := trust.TrustInterval{Body: body, Activation: trust.ActivatedTrustBase{
 		BodyIdentity: bodyID[:], EpochStart: g.Start, ActivationCommitID: bytes.Clone(verified.RecordID[:])}}
 	bundle := handoffdelivery.Bundle{Proof: proof, Body: body, Snapshot: head, Candidate: bytes.Clone(candidate)}
 	if head == nil || len(head.ShardInfo) == 0 {
@@ -277,7 +277,7 @@ func retainEquivalentHandoffBundle(trust *trustbase.TrustBaseStore, archive hand
 // InstalledEVMTransition derives the one acknowledgement payload from the
 // signed old control state and this manager's durable installed anchor.
 func (x *ConsensusManager) InstalledEVMTransition(proof handoff.OldCommitProof,
-	body evmroot.TrustBaseBodyV2) ([]byte, error) {
+	body trust.TrustBaseBodyV2) ([]byte, error) {
 	if x.params.NetworkProfileVersion != storage.ProfileHandoff || x.epochAnchor == nil {
 		return nil, rctypes.ErrEpochAnchor
 	}
@@ -353,7 +353,7 @@ func (x *ConsensusManager) HandoffBundle(_ context.Context, epoch uint64) (*hand
 	if err != nil {
 		return nil, err
 	}
-	bundle := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Profile: evmroot.D4Profile,
+	bundle := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Profile: handoffstate.D4Profile,
 		Record: record, Control: *head.Control, ControlPath: path, CommitQC: head.CommitQc}, Body: body, Snapshot: head,
 		Candidate: candidate}
 	old, err := x.trustBaseStore.GetByEpoch(record.Epoch)

@@ -1,9 +1,6 @@
 package vrschema
 
-import (
-	"errors"
-	"fmt"
-)
+import "github.com/unicitynetwork/bft-core/core/epoch/rules"
 
 // ScheduleActivation payload decoded.
 type Schedule struct {
@@ -23,16 +20,7 @@ func DecodeSchedule(payload []byte) (Schedule, error) {
 	return Schedule{RuleID: v[0].(Word), ReleaseDigest: v[1].(Word), RootEpoch: v[2].(uint64), NotBeforeUcTime: v[3].(uint64), Label: v[4].(string)}, nil
 }
 
-// Effective returns the effective entry of each rule: the latest non-Superseded entry. The list is append-only, so later entries win.
-func Effective(entries []Activation) map[Word]Activation {
-	out := map[Word]Activation{}
-	for _, a := range entries {
-		if a.State != ActSuperseded {
-			out[a.RuleID] = a
-		}
-	}
-	return out
-}
+func Effective(entries []Activation) map[Word]Activation { return rules.Effective(entries) }
 
 // ScheduleVerdict is the fold verdict of a kind 9 change against the effective schedule (latched entries included) for a candidate
 // whose successor epoch is successorEpoch:
@@ -60,52 +48,19 @@ func ScheduleVerdict(s Schedule, successorEpoch uint64, effective map[Word]Activ
 	return VerdictAccepted
 }
 
-// ErrActivationTime is the Prepare time gate refusal.
-var ErrActivationTime = errors.New("ActivationNotBefore")
+var ErrActivationTime = rules.ErrActivationTime
 
-// PrepareTimeGate: for every effective schedule with E <= e_J + 1 (the successor epoch and its possible recovery epoch), the Prepare's
-// UC time is at least the schedule's notBeforeUcTime. It is a Prepare gate, never a verdict.
 func PrepareTimeGate(successorEpoch, ucTime uint64, effective map[Word]Activation) error {
-	for _, a := range effective {
-		if a.RootEpoch <= successorEpoch+1 && ucTime < a.NotBeforeUcTime {
-			return ErrActivationTime
-		}
-	}
-	return nil
+	return rules.PrepareTimeGate(successorEpoch, ucTime, effective)
 }
 
-// Latch marks permanently, at the Boundary installing root epoch e, every effective entry with E <= e.
 func Latch(entries []Activation, installedRootEpoch uint64) []Activation {
-	out := append([]Activation(nil), entries...)
-	eff := Effective(out)
-	for i, a := range out {
-		if a.State == ActActive && a.RootEpoch <= installedRootEpoch && eff[a.RuleID] == a {
-			out[i].State = ActLatched
-		}
-	}
-	return out
+	return rules.Latch(entries, installedRootEpoch)
 }
 
-// GenesisActivations is the length of the leading run of genesis entries (change id 0) of a root schedule; every later entry is a
-// governance one, recorded by a VR Boundary.
-func GenesisActivations(entries []Activation) int {
-	n := 0
-	for n < len(entries) && entries[n].ChangeID == 0 {
-		n++
-	}
-	return n
-}
+func GenesisActivations(entries []Activation) int { return rules.GenesisActivations(entries) }
 
-// CheckRootSchedule is the bound of a root's committed schedule (and so of an authenticated checkpoint's): at most MaxGenesisActivations
-// genesis entries in front, then at most MaxActivations governance entries, VR's own bound. A full schedule has
-// MaxActivations + MaxGenesisActivations entries. A schedule read from VR itself holds no genesis entry and keeps VR's MaxActivations.
-func CheckRootSchedule(entries []Activation) error {
-	g := GenesisActivations(entries)
-	if g > MaxGenesisActivations || len(entries)-g > MaxActivations {
-		return fmt.Errorf("%w: a root schedule of %d entries (%d of genesis)", ErrOversize, len(entries), g)
-	}
-	return nil
-}
+func CheckRootSchedule(entries []Activation) error { return rules.CheckRootSchedule(entries) }
 
 // AppendSchedule appends an accepted schedule at its Boundary, superseding the rule's earlier effective entry.
 func AppendSchedule(entries []Activation, s Schedule, changeID uint64) ([]Activation, error) {
@@ -122,8 +77,6 @@ func AppendSchedule(entries []Activation, s Schedule, changeID uint64) ([]Activa
 		State: ActActive, ChangeID: changeID}), nil
 }
 
-// RuleRequired reports whether a block of root epoch e is under rule r: its effective entry has E <= e.
 func RuleRequired(effective map[Word]Activation, rule Word, epoch uint64) bool {
-	a, ok := effective[rule]
-	return ok && a.RootEpoch <= epoch
+	return rules.RuleRequired(effective, rule, epoch)
 }

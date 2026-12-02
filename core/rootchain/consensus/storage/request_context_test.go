@@ -5,12 +5,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 func orchestrationOf(pdr *types.PartitionDescriptionRecord) mockOrchestration {
@@ -97,7 +96,7 @@ func TestInitBlockRequestContext(t *testing.T) {
 	altered := *pdr
 	altered.T2Timeout++
 
-	for name, control := range map[string]*evmroot.ControlState{"legacy profile": nil, "handoff profile": {}} {
+	for name, control := range map[string]*handoffstate.ControlState{"legacy profile": nil, "handoff profile": {}} {
 		si.requestCtx = nil
 		block.ShardState.Control = control
 		err := initBlock(block, orchestrationOf(&altered))
