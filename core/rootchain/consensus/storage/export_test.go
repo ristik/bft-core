@@ -17,12 +17,6 @@ import (
 // VerifyFreezeAssignmentForTest drives the EVM-state-dependent half of freeze admission from the external test package.
 var VerifyFreezeAssignmentForTest = verifyFreezeAssignment
 
-// VerifyPrimaryProofForTest drives the primary candidate's EVM-proof admission from the external test package.
-var VerifyPrimaryProofForTest = verifyPrimaryProof
-
-// FreezeV4VersionForTest is the version byte of the proof-bearing Freeze companion.
-const FreezeV4VersionForTest = freezeV4Version
-
 // RejectForTest runs one RejectResult control through the control executor: the PoS record state before it, the handoff control state after
 // the block's handoff record, and the EVM state the parent certified. It returns the replaced control state, the projected records and the
 // PoS record state after it.

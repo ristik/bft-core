@@ -410,11 +410,14 @@ func TestVRRecoveryLeaderOrdersPrepareFreezeAndH(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, records)
 	require.Equal(t, 1, calls, "one lookup")
+	require.True(t, vrPathUsed, "missing retention falls back to the ordinary registry planner")
+	vrPathUsed = false
 	// a failed read is reported, with no records, even with the quorum-ready plan cached
 	x.vr.retained = func([]byte) ([]byte, error) { return nil, errors.New("storage error") }
 	records, err = x.handoffRecordsForRound(freeze.OrderedRound+2, qc)
 	require.ErrorContains(t, err, "storage error")
 	require.Empty(t, records)
+	require.False(t, vrPathUsed, "a read error is returned without consulting the registry planner")
 	calls = 0
 	x.vr.retained = func([]byte) ([]byte, error) { calls++; return plan.CandidatePreimage, nil }
 	records, err = x.handoffRecordsForRound(freeze.OrderedRound+2, qc)
