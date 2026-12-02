@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/monitoring"
@@ -339,7 +340,7 @@ type HeaderReader interface {
 // QueuedReader is the optional read of the ScheduleActivation changes VR still holds at a certified block, bound into an output or not
 // (RPC implements it): the warning's source before any binding.
 type QueuedReader interface {
-	QueuedSchedules(ctx context.Context, blockHash [32]byte) ([]vrschema.Activation, error)
+	QueuedSchedules(ctx context.Context, blockHash [32]byte) ([]rules.Activation, error)
 }
 
 // QueuedEvery is the least time between two reads of VR's queued changes (they change at governance speed, never per round).
@@ -359,13 +360,13 @@ type Observer struct {
 	// OnPending, when set, receives the ScheduleActivation changes bound into the open output of every observed block (as activations in
 	// state Active, E and T as queued; none when there is no open output): the root's early warning (design section 7.4). It is telemetry
 	// only: nothing is enforced from it, and a change not yet bound into an output is not visible to a root.
-	OnPending func([]vrschema.Activation)
+	OnPending func([]rules.Activation)
 	// SyncQueued reads the queued changes inside Observe (tests); production reads them in the background, never delaying the run.
 	SyncQueued bool
 	queuedAt   time.Time
 	queuedBusy bool
-	boundNow   []vrschema.Activation
-	queuedNow  []vrschema.Activation // the last read of VR's queued changes: reported with every observation until the next read
+	boundNow   []rules.Activation
+	queuedNow  []rules.Activation // the last read of VR's queued changes: reported with every observation until the next read
 
 	mu        sync.Mutex
 	primed    bool
@@ -447,11 +448,11 @@ func (o *Observer) Observe(ctx context.Context, c CertifiedEVM) error {
 
 // PendingSchedules are the ScheduleActivation changes bound into an output, as Active entries (the warning's view of what the next
 // handoff may commit); nil for no output. Verdicts are not known yet, so a change the fold will reject is included: telemetry only.
-func PendingSchedules(out *vrhandoff.Output) []vrschema.Activation {
+func PendingSchedules(out *vrhandoff.Output) []rules.Activation {
 	if out == nil {
 		return nil
 	}
-	var res []vrschema.Activation
+	var res []rules.Activation
 	for _, c := range out.Changes {
 		if uint8(c.Kind) != vrschema.KindScheduleActivation {
 			continue
@@ -460,8 +461,8 @@ func PendingSchedules(out *vrhandoff.Output) []vrschema.Activation {
 		if err != nil {
 			continue
 		}
-		res = append(res, vrschema.Activation{RuleID: s.RuleID, ReleaseDigest: s.ReleaseDigest, RootEpoch: s.RootEpoch, NotBeforeUcTime: s.NotBeforeUcTime,
-			State: vrschema.ActActive, ChangeID: c.ID})
+		res = append(res, rules.Activation{RuleID: s.RuleID, ReleaseDigest: s.ReleaseDigest, RootEpoch: s.RootEpoch, NotBeforeUcTime: s.NotBeforeUcTime,
+			State: rules.ActActive, ChangeID: c.ID})
 	}
 	return res
 }
@@ -502,10 +503,10 @@ func (o *Observer) observeQueued(ctx context.Context, blockHash [32]byte) {
 }
 
 // merged is the changes bound into the open output and the queued ones, each change once (by id). The caller holds o.mu.
-func (o *Observer) merged() []vrschema.Activation {
+func (o *Observer) merged() []rules.Activation {
 	seen := map[uint64]bool{}
-	var out []vrschema.Activation
-	for _, a := range append(append([]vrschema.Activation(nil), o.boundNow...), o.queuedNow...) {
+	var out []rules.Activation
+	for _, a := range append(append([]rules.Activation(nil), o.boundNow...), o.queuedNow...) {
 		if !seen[a.ChangeID] {
 			seen[a.ChangeID] = true
 			out = append(out, a)

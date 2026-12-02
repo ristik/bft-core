@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -55,17 +55,17 @@ func CheckSupersessionChainLength(committed int) error {
 
 type handoffAuthority interface {
 	Predecessor() []byte
-	VerifyFreeze(evmroot.OrderedHandoffRecord, []byte) ([]byte, error)
-	VerifyAbort(evmroot.OrderedHandoffRecord, []byte) error
+	VerifyFreeze(handoffstate.OrderedHandoffRecord, []byte) ([]byte, error)
+	VerifyAbort(handoffstate.OrderedHandoffRecord, []byte) error
 	// CurrentRoot is the old root committee, which a coupled candidate is checked against (no EVM-only change).
-	CurrentRoot() []evmassign.RootMember
+	CurrentRoot() []trust.RootMember
 }
 
 func recordNumber(v any) (uint64, bool) { n, ok := v.(uint64); return n, ok }
 func recordBytes(v any) ([]byte, bool)  { b, ok := v.([]byte); return b, ok }
 
-func decodeOrderedRecord(data []byte) (evmroot.OrderedHandoffRecord, error) {
-	var r evmroot.OrderedHandoffRecord
+func decodeOrderedRecord(data []byte) (handoffstate.OrderedHandoffRecord, error) {
+	var r handoffstate.OrderedHandoffRecord
 	if len(data) == 0 || len(data) > 16*1024 {
 		return r, ErrHandoffRecord
 	}
@@ -128,7 +128,7 @@ func decodeOrderedRecord(data []byte) (evmroot.OrderedHandoffRecord, error) {
 }
 
 // DecodeOrderedHandoffRecord parses and checks the canonical ordered record.
-func DecodeOrderedHandoffRecord(data []byte) (evmroot.OrderedHandoffRecord, error) {
+func DecodeOrderedHandoffRecord(data []byte) (handoffstate.OrderedHandoffRecord, error) {
 	return decodeOrderedRecord(data)
 }
 
@@ -174,7 +174,7 @@ var prepareActivationFloor uint64 = PrepareActivationFloorRounds
 // A legacy attempt (no Freeze/Commit expiry rule selected at its Prepare, CommitDeadlineRounds 0) keeps the previous predicate exactly,
 // its uint64 wraparound near the maximum round included, so every root decides it as a root without the rule does (bft-core#1398, astra
 // r4). An attempt that selected the rule uses checked arithmetic. The selection is the authenticated control state's, so replay agrees.
-func PrepareLapsed(c *evmroot.ControlState, round uint64) bool {
+func PrepareLapsed(c *handoffstate.ControlState, round uint64) bool {
 	if c == nil || c.Phase != "prepared" {
 		return false
 	}
@@ -186,7 +186,7 @@ func PrepareLapsed(c *evmroot.ControlState, round uint64) bool {
 
 // prepareBelowActivationFloor is the Prepare's activation floor: the previous, wrapping comparison for a legacy attempt; checked
 // arithmetic once the Freeze/Commit expiry rule is selected for this Prepare (bft-core#1398, astra r4).
-func prepareBelowActivationFloor(r evmroot.OrderedHandoffRecord, ruleSelected bool) bool {
+func prepareBelowActivationFloor(r handoffstate.OrderedHandoffRecord, ruleSelected bool) bool {
 	if !ruleSelected {
 		return r.ActivationRound < r.OrderedRound+prepareActivationFloor
 	}
@@ -194,14 +194,14 @@ func prepareBelowActivationFloor(r evmroot.OrderedHandoffRecord, ruleSelected bo
 }
 
 // PrepareMayFollowLapse reports whether a fresh Prepare (next attempt) may be ordered over a lapsed Prepare at this round.
-func PrepareMayFollowLapse(c *evmroot.ControlState, round uint64) bool {
+func PrepareMayFollowLapse(c *handoffstate.ControlState, round uint64) bool {
 	return PrepareDeadAfterCooldown(c, round)
 }
 
 // PrepareDeadAfterCooldown reports a prepared control state whose freeze lapsed and whose cooldown has passed at this round: the
 // condition under which a fresh Prepare, or a RejectResult, may follow it. The distance is taken by subtraction, so it cannot wrap. It
 // does not make a prepared state quiet for anything else.
-func PrepareDeadAfterCooldown(c *evmroot.ControlState, round uint64) bool {
+func PrepareDeadAfterCooldown(c *handoffstate.ControlState, round uint64) bool {
 	return c != nil && c.Phase == "prepared" && round > c.OrderedRound &&
 		round-c.OrderedRound > PrepareFreezeLapseRounds+PrepareCooldownRounds
 }
@@ -209,7 +209,7 @@ func PrepareDeadAfterCooldown(c *evmroot.ControlState, round uint64) bool {
 // applyHandoffRecord is the control transition of one ordered record. The unacknowledged root-only step (ControlState.UnackedParent) is not
 // the record's to change: it is set when a root-only handoff commits and cleared when the EVM certifies, both by the block executor, and
 // every transition carries it.
-func applyHandoffRecord(previous *evmroot.ControlState, data []byte, network, epoch, round uint64, authority handoffAuthority, companion []byte) (*evmroot.ControlState, error) {
+func applyHandoffRecord(previous *handoffstate.ControlState, data []byte, network, epoch, round uint64, authority handoffAuthority, companion []byte) (*handoffstate.ControlState, error) {
 	next, err := applyHandoffRecordStep(previous, data, network, epoch, round, authority, companion)
 	if err == nil && next != nil && previous != nil && next != previous {
 		next.UnackedParent = bytes.Clone(previous.UnackedParent)
@@ -217,7 +217,7 @@ func applyHandoffRecord(previous *evmroot.ControlState, data []byte, network, ep
 	return next, err
 }
 
-func applyHandoffRecordStep(previous *evmroot.ControlState, data []byte, network, epoch, round uint64, authority handoffAuthority, companion []byte) (*evmroot.ControlState, error) {
+func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, network, epoch, round uint64, authority handoffAuthority, companion []byte) (*handoffstate.ControlState, error) {
 	if previous == nil {
 		return nil, ErrNetworkProfile
 	}
@@ -284,7 +284,7 @@ func applyHandoffRecordStep(previous *evmroot.ControlState, data []byte, network
 		if prepareBelowActivationFloor(r, budget != 0) {
 			return nil, errors.Join(ErrHandoffRecord, ErrPrepareActivationFloor)
 		}
-		return &evmroot.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: bytes.Clone(r.PredecessorBodyID), Attempt: r.Attempt, Phase: "prepared", OrderedRound: round, RecordBytes: bytes.Clone(data), PreviousDigest: previous.Digest(), CommitDeadlineRounds: budget}, nil
+		return &handoffstate.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: bytes.Clone(r.PredecessorBodyID), Attempt: r.Attempt, Phase: "prepared", OrderedRound: round, RecordBytes: bytes.Clone(data), PreviousDigest: previous.Digest(), CommitDeadlineRounds: budget}, nil
 	}
 	if !bytes.Equal(r.PredecessorBodyID, previous.PredecessorBodyID) || r.Attempt != previous.Attempt {
 		return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "the record is not of the open attempt")
@@ -343,7 +343,7 @@ func applyHandoffRecordStep(previous *evmroot.ControlState, data []byte, network
 	default:
 		return nil, fmt.Errorf("%w: a %s record cannot follow phase %s", ErrHandoffRecord, r.Kind, previous.Phase)
 	}
-	return &evmroot.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: bytes.Clone(r.PredecessorBodyID), Attempt: r.Attempt, Phase: phase,
+	return &handoffstate.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: bytes.Clone(r.PredecessorBodyID), Attempt: r.Attempt, Phase: phase,
 		OrderedRound: round, RecordBytes: bytes.Clone(data), PreviousDigest: previous.Digest(), FrozenParent: frozenParent,
 		CommitDeadlineRounds: budget, CommitExpiryRound: expiry, ProtectedBlocks: protected}, nil
 }

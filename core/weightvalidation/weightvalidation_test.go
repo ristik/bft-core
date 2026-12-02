@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -62,9 +62,9 @@ func TestWeightedAcceptsTheCoupledFixture(t *testing.T) {
 	require.NoError(t, RootTrustBase(trustBase(t, n, 7), ModeWeighted))
 	require.NoError(t, PDR(pdr(n), RoleEVM, ModeWeighted))
 	require.NoError(t, EVMSet(n, ModeWeighted))
-	big := members(t, evmroot.MaxMemberWeight-1, 1)
+	big := members(t, trust.MaxMemberWeight-1, 1)
 	require.NoError(t, EVMSet(big, ModeWeighted), "a total of exactly B is allowed")
-	over := members(t, evmroot.MaxMemberWeight, 1)
+	over := members(t, trust.MaxMemberWeight, 1)
 	require.Error(t, EVMSet(over, ModeWeighted), "W = B+1 is refused")
 	_, err = Nodes(over, RoleRoot, ModeWeighted)
 	require.ErrorIs(t, err, ErrTotalWeight, "W = B+1 is refused at the root too, before anything commits it")
@@ -81,7 +81,7 @@ func TestWeightedRefusals(t *testing.T) {
 	})
 	t.Run("member above the cap", func(t *testing.T) {
 		n := good()
-		n[0].Stake = evmroot.MaxMemberWeight + 1
+		n[0].Stake = trust.MaxMemberWeight + 1
 		require.ErrorIs(t, Node(n[0], RoleRoot, ModeWeighted), ErrWeight)
 		_, err := Nodes(n, RoleRoot, ModeWeighted)
 		require.ErrorIs(t, err, ErrWeight)

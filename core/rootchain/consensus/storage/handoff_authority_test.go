@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
@@ -21,7 +23,7 @@ import (
 type authorizedFixture struct {
 	store       *BlockStore
 	signers     map[string]abcrypto.Signer
-	body        evmroot.TrustBaseBodyV2
+	body        trust.TrustBaseBodyV2
 	predecessor []byte
 	frozen      []byte
 	operator    []byte // the operator candidate of the body's members: what a root-only body commits (#1381 review)
@@ -42,12 +44,12 @@ func newAuthorizedFixture(t *testing.T) authorizedFixture {
 	require.NoError(t, s.ConfigureHandoffAuthority(tb))
 	predecessor, err := tb.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	link, err := evmroot.FirstV2PredecessorHash(evmroot.V1Anchor{Version: 1, NetworkID: 5, Epoch: 1, HashIncludingSigs: predecessor})
+	link, err := trust.FirstV2PredecessorHash(trust.V1Anchor{Version: 1, NetworkID: 5, Epoch: 1, HashIncludingSigs: predecessor})
 	require.NoError(t, err)
-	members := evmroot.WeightSet{{StakingID: "next-stake", NodeID: tb.RootNodes[0].NodeID, ConsensusKey: tb.RootNodes[0].SigKey, Weight: 1}}
+	members := trust.WeightSet{{StakingID: "next-stake", NodeID: tb.RootNodes[0].NodeID, ConsensusKey: tb.RootNodes[0].SigKey, Weight: 1}}
 	operator, err := evmroot.D4OperatorCandidateDigest(members)
 	require.NoError(t, err)
-	body := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 2, EarliestActivation: 7, Members: members, RootThreshold: 1,
+	body := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 2, EarliestActivation: 7, Members: members, RootThreshold: 1,
 		StateSummary: bytes.Repeat([]byte{3}, 32), ChangeRecordHash: evmroot.D4CandidateContextHash(5, predecessor, 0, operator[:], 7), PredecessorHash: link}
 	require.NoError(t, body.Validate())
 	id := body.Identity()
@@ -64,7 +66,7 @@ func TestFreezeCompanionSizeBounds(t *testing.T) {
 	require.False(t, validFreezeCompanionSize((1<<20)+1))
 }
 
-func (f authorizedFixture) record(kind string, round, attempt uint64) evmroot.OrderedHandoffRecord {
+func (f authorizedFixture) record(kind string, round, attempt uint64) handoffstate.OrderedHandoffRecord {
 	id := f.body.Identity()
 	tr := make([]byte, 32)
 	if kind == "commit" {
@@ -74,12 +76,12 @@ func (f authorizedFixture) record(kind string, round, attempt uint64) evmroot.Or
 	if kind == "freeze" || kind == "commit" {
 		frozen = f.frozen
 	}
-	return evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: attempt, OrderedRound: round,
+	return handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: attempt, OrderedRound: round,
 		ActivationRound: 7, PredecessorBodyID: f.predecessor, NextBodyID: id[:], FrozenID: frozen,
 		SuccessorTRHash: tr, Kind: kind}
 }
 
-func (f authorizedFixture) companion(t *testing.T, r evmroot.OrderedHandoffRecord, names ...string) []byte {
+func (f authorizedFixture) companion(t *testing.T, r handoffstate.OrderedHandoffRecord, names ...string) []byte {
 	t.Helper()
 	message, err := EndorsementBytes(r)
 	require.NoError(t, err)
@@ -94,7 +96,7 @@ func (f authorizedFixture) companion(t *testing.T, r evmroot.OrderedHandoffRecor
 	return encoded
 }
 
-func (f authorizedFixture) abortCompanion(t *testing.T, r evmroot.OrderedHandoffRecord, names ...string) []byte {
+func (f authorizedFixture) abortCompanion(t *testing.T, r handoffstate.OrderedHandoffRecord, names ...string) []byte {
 	t.Helper()
 	message, err := AbortEndorsementBytes(r)
 	require.NoError(t, err)
@@ -174,13 +176,13 @@ func TestVerifiedV2AuthorityUsesBodyIDForNextFreeze(t *testing.T) {
 
 	candidate := bytes.Repeat([]byte{7}, 32)
 	parent := bytes.Repeat([]byte{8}, 32)
-	next := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 3, EarliestActivation: 12,
+	next := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 3, EarliestActivation: 12,
 		Members: f.body.Members, RootThreshold: f.body.RootThreshold,
 		StateSummary: bytes.Repeat([]byte{6}, 32), PredecessorHash: priorID[:],
 		ChangeRecordHash: evmroot.D4CandidateContextHash(5, priorID[:], 0, candidate, 12)}
 	require.NoError(t, next.Validate())
 	nextID := next.Identity()
-	r := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 2, Attempt: 0, Kind: "freeze", OrderedRound: 9,
+	r := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 2, Attempt: 0, Kind: "freeze", OrderedRound: 9,
 		ActivationRound: 12, PredecessorBodyID: priorID[:], NextBodyID: nextID[:],
 		FrozenID:        evmroot.D4FrozenID(nextID[:], next.StateSummary, parent, candidate, 0, priorID[:]),
 		SuccessorTRHash: make([]byte, 32)}
@@ -239,7 +241,7 @@ func TestHandoffAuthorizationRejectsUnauthorizedCommit(t *testing.T) {
 	t.Run("nonunit next body weight", func(t *testing.T) {
 		f := newAuthorizedFixture(t)
 		f.body.Members[0].Weight = 2
-		f.body.RootThreshold = evmroot.RootQuorumThreshold(2)
+		f.body.RootThreshold = trust.RootQuorumThreshold(2)
 		addProfileBlock(t, f.store, 2, [][]byte{f.record("prepare", 2, 0).Bytes()})
 		freeze := f.record("freeze", 3, 0)
 		parent, err := f.store.Block(2)
@@ -324,7 +326,7 @@ func TestHandoffAuthorizationRejectsUnauthorizedCommit(t *testing.T) {
 	t.Run("commit requires endorsed phase", func(t *testing.T) {
 		f := newAuthorizedFixture(t)
 		freeze := f.record("freeze", 3, 0)
-		control := &evmroot.ControlState{Network: 5, Epoch: 1, Attempt: 0,
+		control := &handoffstate.ControlState{Network: 5, Epoch: 1, Attempt: 0,
 			PredecessorBodyID: f.predecessor, Phase: "frozen", OrderedRound: 3,
 			RecordBytes: freeze.Bytes(), PreviousDigest: bytes.Repeat([]byte{1}, 32), FrozenParent: bytes.Repeat([]byte{2}, 32)}
 		_, err := applyHandoffRecord(control, f.record("commit", 4, 0).Bytes(), 5, 1, 4, f.store.handoffAuth, nil)

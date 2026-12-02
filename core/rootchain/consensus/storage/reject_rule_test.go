@@ -8,11 +8,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // RejectResult tests at the control executor; the counter regressions with real
@@ -70,7 +69,7 @@ func TestRejectOfAYoungResultNeedsItsProvenLoss(t *testing.T) {
 }
 
 // rejectOver runs the fixture's due rejection over a control state at a carrying round.
-func rejectOver(t *testing.T, ctl *evmroot.ControlState, round, attempt uint64) (*evmfxResult, error) {
+func rejectOver(t *testing.T, ctl *handoffstate.ControlState, round, attempt uint64) (*evmfxResult, error) {
 	t.Helper()
 	f := newEVMFx(t, rctypes.OpRejectResult)
 	f.env.Control = ctl
@@ -81,11 +80,11 @@ func rejectOver(t *testing.T, ctl *evmroot.ControlState, round, attempt uint64) 
 
 type evmfxResult struct {
 	f        *evmFx
-	replaced *evmroot.ControlState
+	replaced *handoffstate.ControlState
 }
 
-func preparedAt(round, attempt uint64) *evmroot.ControlState {
-	return &evmroot.ControlState{Network: 7, Epoch: 1, PredecessorBodyID: bytes32(0x77), Phase: "prepared", Attempt: attempt, OrderedRound: round}
+func preparedAt(round, attempt uint64) *handoffstate.ControlState {
+	return &handoffstate.ControlState{Network: 7, Epoch: 1, PredecessorBodyID: bytes32(0x77), Phase: "prepared", Attempt: attempt, OrderedRound: round}
 }
 
 // Test 5: a Prepare that lapsed is quiet for a rejection only once its cooldown has passed: at r+24 (still freezing) and r+48 (cooling
@@ -110,7 +109,7 @@ func TestRejectFollowsALapsedPrepareOnlyAfterItsCooldown(t *testing.T) {
 	auth := testRecordAuthority{predecessor: bytes32(0x77)}
 	round := r + lapse + cooldown + 2
 	record := func(kind string, a uint64) []byte {
-		return (evmroot.OrderedHandoffRecord{Network: 7, Epoch: 1, Attempt: a, OrderedRound: round, PredecessorBodyID: bytes32(0x77),
+		return (handoffstate.OrderedHandoffRecord{Network: 7, Epoch: 1, Attempt: a, OrderedRound: round, PredecessorBodyID: bytes32(0x77),
 			FrozenID: make([]byte, 32), NextBodyID: bytes32(0x44), ActivationRound: round + PrepareActivationFloorRounds + 1,
 			SuccessorTRHash: make([]byte, 32), Kind: kind}).Bytes()
 	}
@@ -145,7 +144,7 @@ func TestPrepareDeadAfterCooldownDoesNotWrap(t *testing.T) {
 // in the carrying block itself (the control state is the one after the block's handoff record), an endorsed or committed one, a committed
 // handoff awaiting its acknowledgement, a frozen tracker. A primary Abort that already resolved the result leaves nothing to close.
 func TestRejectProtectsALiveHandoff(t *testing.T) {
-	idle := &evmroot.ControlState{Network: 7, Epoch: 1, PredecessorBodyID: bytes32(0x77), Phase: "idle"}
+	idle := &handoffstate.ControlState{Network: 7, Epoch: 1, PredecessorBodyID: bytes32(0x77), Phase: "idle"}
 	_, err := rejectOver(t, idle, 50, 0)
 	require.NoError(t, err, "the control: idle")
 	aborted := *idle
@@ -153,7 +152,7 @@ func TestRejectProtectsALiveHandoff(t *testing.T) {
 	_, err = rejectOver(t, &aborted, 50, 5)
 	require.NoError(t, err, "after a Prepare-only Abort")
 
-	for name, ctl := range map[string]*evmroot.ControlState{
+	for name, ctl := range map[string]*handoffstate.ControlState{
 		"a Prepare in the carrying block": preparedAt(50, 0),
 		"an endorsed handoff":             {Network: 7, Epoch: 1, PredecessorBodyID: bytes32(0x77), Phase: "endorsed", OrderedRound: 1},
 		"a committed handoff":             {Network: 7, Epoch: 1, PredecessorBodyID: bytes32(0x77), Phase: "committed", OrderedRound: 1},
@@ -360,14 +359,14 @@ func TestTheChainProceedsAfterARejection(t *testing.T) {
 // Every state a rejection leaves (from idle, after an ordered Abort, after a dead Prepare) is a valid control checkpoint; a recordless
 // aborted state is valid only without a frozen parent and with the digest link, and an ordered Abort's record is still checked.
 func TestARejectionLeavesAValidControlCheckpoint(t *testing.T) {
-	idle := &evmroot.ControlState{Network: 7, Epoch: 1, PredecessorBodyID: bytes32(0x77), Phase: "idle"}
-	abortRecord := (evmroot.OrderedHandoffRecord{Network: 7, Epoch: 1, Attempt: 4, OrderedRound: 49, PredecessorBodyID: bytes32(0x77),
+	idle := &handoffstate.ControlState{Network: 7, Epoch: 1, PredecessorBodyID: bytes32(0x77), Phase: "idle"}
+	abortRecord := (handoffstate.OrderedHandoffRecord{Network: 7, Epoch: 1, Attempt: 4, OrderedRound: 49, PredecessorBodyID: bytes32(0x77),
 		FrozenID: make([]byte, 32), NextBodyID: bytes32(0x44), ActivationRound: 60, SuccessorTRHash: make([]byte, 32), Kind: "abort"}).Bytes()
-	ordered := &evmroot.ControlState{Network: 7, Epoch: 1, PredecessorBodyID: bytes32(0x77), Phase: "aborted", Attempt: 4, OrderedRound: 49,
+	ordered := &handoffstate.ControlState{Network: 7, Epoch: 1, PredecessorBodyID: bytes32(0x77), Phase: "aborted", Attempt: 4, OrderedRound: 49,
 		RecordBytes: abortRecord, PreviousDigest: bytes32(0x01)}
 	require.NoError(t, validateControl(ordered), "premise: an ordered Abort's state")
 	for name, c := range map[string]struct {
-		ctl            *evmroot.ControlState
+		ctl            *handoffstate.ControlState
 		round, attempt uint64
 	}{
 		"idle":         {idle, 50, 0},

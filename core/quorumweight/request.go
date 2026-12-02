@@ -12,11 +12,11 @@ import (
 	"fmt"
 	"slices"
 
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/weightcap"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 const (
@@ -83,7 +83,7 @@ const (
 type Coupling struct {
 	RootEpoch  uint64
 	RootBodyID []byte
-	Root       []evmassign.RootMember
+	Root       []trust.RootMember
 	Bindings   []evmassign.Binding
 }
 

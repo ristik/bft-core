@@ -7,6 +7,9 @@ import (
 	"fmt"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
@@ -18,7 +21,7 @@ import (
 )
 
 // Validator-registry (VR) mode of the block executor (VT-05a part 2, ristik/bft-core#1145; design sections 4, 5 and 8). A chain is in VR
-// mode exactly when its control state carries the VR root state (evmroot.ControlState.VR, from genesis): the mode switch is the pointer
+// mode exactly when its control state carries the VR root state (handoffstate.ControlState.VR, from genesis): the mode switch is the pointer
 // the generation pins, never a flag of the running root. A chain without it (P85) executes exactly as before.
 //
 // In VR mode:
@@ -61,7 +64,7 @@ type VRStateAuthority interface {
 // block starts from, the committed backoff, the block's epoch and round, and the EVM state certified in the parent. Candidate is the
 // assembled candidate v6 a Freeze carries (nil for a HandoffView).
 type VRIntentQuery struct {
-	Control        *evmroot.ControlState
+	Control        *handoffstate.ControlState
 	Backoff        vrschema.HandoffBackoff
 	Epoch, Round   uint64
 	LatestEVMRoot  [32]byte
@@ -112,7 +115,7 @@ func vrRootFacts(state ShardStates, confs map[types.PartitionShardID]*types.Part
 			return f, errors.Join(ErrVRUnavailable, err)
 		}
 		f.Fold = vradmit.FoldContext{Network: network, SuccessorRootEpoch: epoch + 1, Installed: confs, EVMPartition: key.PartitionID,
-			ControlPartition: evmroot.D4ControlPartition, Schedule: schedule}.Input()
+			ControlPartition: handoffstate.D4ControlPartition, Schedule: schedule}.Input()
 		if authority != nil {
 			f.Predecessor = bytes.Clone(authority.Predecessor())
 		}
@@ -162,7 +165,7 @@ func (s *VRServices) domain() evmassign.Deployment {
 }
 
 // controlSchedule is the committed activation schedule of a control state (empty off a VR chain): root-latched entries included.
-func controlSchedule(c *evmroot.ControlState) ([]vrschema.Activation, error) {
+func controlSchedule(c *handoffstate.ControlState) ([]rules.Activation, error) {
 	if c == nil || len(c.VR) == 0 {
 		return nil, nil
 	}
@@ -193,7 +196,7 @@ type vrRetention struct {
 }
 
 // loadVR reads the VR root state of a control state; off on a P85 chain.
-func loadVR(c *evmroot.ControlState) (vrStep, error) {
+func loadVR(c *handoffstate.ControlState) (vrStep, error) {
 	if c == nil || len(c.VR) == 0 {
 		return vrStep{}, nil
 	}
@@ -207,7 +210,7 @@ func loadVR(c *evmroot.ControlState) (vrStep, error) {
 func (v *vrStep) set(s vradmit.RootState) { v.state, v.changed = s, true }
 
 // store writes the state into c, this block's private copy of the control state.
-func (v *vrStep) store(c *evmroot.ControlState) error {
+func (v *vrStep) store(c *handoffstate.ControlState) error {
 	if !v.on || c == nil {
 		return nil
 	}
@@ -231,7 +234,7 @@ func currentQuorumOf(authority handoffAuthority) uint64 {
 }
 
 // currentRootOf is the authority's current root committee, or nil without an authority.
-func currentRootOf(authority handoffAuthority) func() []evmassign.RootMember {
+func currentRootOf(authority handoffAuthority) func() []trust.RootMember {
 	if authority == nil {
 		return nil
 	}
@@ -249,7 +252,7 @@ func vrCommitteeSize(authority handoffAuthority, stored uint32) uint32 {
 }
 
 // endBlock is the Open step, once at the end of every executed block, after all records and controls.
-func (v *vrStep) endBlock(epoch, round, ucTime uint64, after *evmroot.ControlState, authority handoffAuthority) error {
+func (v *vrStep) endBlock(epoch, round, ucTime uint64, after *handoffstate.ControlState, authority handoffAuthority) error {
 	if !v.on {
 		return nil
 	}
@@ -308,7 +311,7 @@ func (a *v1HandoffAuthority) vrSuccessorLink(network, epoch uint64) ([]byte, err
 	return a.v3.Prior(network, epoch, a.priorVersion, a.predecessor)
 }
 
-func (a *vrFreezeAuthority) VerifyFreeze(r evmroot.OrderedHandoffRecord, companion []byte) ([]byte, error) {
+func (a *vrFreezeAuthority) VerifyFreeze(r handoffstate.OrderedHandoffRecord, companion []byte) ([]byte, error) {
 	if fv, err := vrschema.DecodeFreezeV5(companion); err == nil {
 		return a.verifyV5(r, fv)
 	}
@@ -322,7 +325,7 @@ func (a *vrFreezeAuthority) VerifyFreeze(r evmroot.OrderedHandoffRecord, compani
 	return a.handoffAuthority.VerifyFreeze(r, companion)
 }
 
-func (a *vrFreezeAuthority) verifyV5(r evmroot.OrderedHandoffRecord, fv vrschema.FreezeV5) ([]byte, error) {
+func (a *vrFreezeAuthority) verifyV5(r handoffstate.OrderedHandoffRecord, fv vrschema.FreezeV5) ([]byte, error) {
 	if a.svc == nil || a.svc.Intents == nil {
 		return nil, fmt.Errorf("%w: no intent derivation", ErrVRMode)
 	}
@@ -369,7 +372,7 @@ func (a *vrFreezeAuthority) verifyV5(r evmroot.OrderedHandoffRecord, fv vrschema
 // admitV5 is the executor half of a primary Freeze v5 in its own block (design section 5.2): VR proven at the frozen parent, the committed
 // root state at the Freeze block, and the certificate the authority already matched to the derived intent. It runs the FZ transition and
 // stages the Boundary.
-func (x *ExecutedBlock) admitV5(v *vrStep, pos *posStep, svc *VRServices, r evmroot.OrderedHandoffRecord, block *rctypes.BlockData, frozen *ShardInfo,
+func (x *ExecutedBlock) admitV5(v *vrStep, pos *posStep, svc *VRServices, r handoffstate.OrderedHandoffRecord, block *rctypes.BlockData, frozen *ShardInfo,
 	installed *types.PartitionDescriptionRecord, states map[types.PartitionShardID]*ShardInfo, confs map[types.PartitionShardID]*types.PartitionDescriptionRecord,
 	orchestration Orchestration, authority handoffAuthority, epochKey types.PartitionShardID) error {
 	fv, in := v.fv5, v.intent
@@ -421,7 +424,7 @@ func (x *ExecutedBlock) admitV5(v *vrStep, pos *posStep, svc *VRServices, r evmr
 		Deployment: svc.Deployment, Candidate: cand, State: state, Acknowledged: v.state.Acknowledged, Resolved: pos.state.IsResolved(result),
 		Verify: vc, Lifecycle: lctx,
 		Fold: vradmit.FoldContext{Network: r.Network, SuccessorRootEpoch: r.Epoch + 1, Installed: confs, EVMPartition: epochKey.PartitionID,
-			ControlPartition: evmroot.D4ControlPartition, Schedule: schedule}.Input(),
+			ControlPartition: handoffstate.D4ControlPartition, Schedule: schedule}.Input(),
 		Acked: acked, EVMAcked: frozen.TR.Epoch == frozen.IR.Epoch, PrepareUCTime: v.state.PrepareUCTime,
 		Support: vradmit.SupportInput{Table: v.state.Support, Evidence: fv.RuleSupport},
 		Certificate: vradmit.CertificateInput{Certificate: fv.Certificate, IntentDigest: in.Digest, CommittedView: committedView, Incumbents: incumbents,
@@ -484,12 +487,12 @@ func (x *ExecutedBlock) admitV5(v *vrStep, pos *posStep, svc *VRServices, r evmr
 // context, the successor root members, the control partition and weight rules, and the installed EVM configuration with the current root
 // committee. admitV5 and VRCandidateCheck both build it here.
 func vrH3Context(network, attempt uint64, predecessor []byte, body q3format.BodyV3, installed *types.PartitionDescriptionRecord,
-	current []evmassign.RootMember) evmassign.VerifyContext {
-	var successorRoot []evmassign.RootMember
+	current []trust.RootMember) evmassign.VerifyContext {
+	var successorRoot []trust.RootMember
 	for _, m := range body.Members {
-		successorRoot = append(successorRoot, evmassign.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
+		successorRoot = append(successorRoot, trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
 	}
-	vc := evmassign.VerifyContext{BindingContext: evmassign.BindingContext{ControlPartition: evmroot.D4ControlPartition, SuccessorRoot: successorRoot,
+	vc := evmassign.VerifyContext{BindingContext: evmassign.BindingContext{ControlPartition: handoffstate.D4ControlPartition, SuccessorRoot: successorRoot,
 		PoPContext: evmassign.PoPContext{Network: network, Attempt: attempt}, Rules: weightvalidation.EVMRules(weightvalidation.ModeWeighted)},
 		Current: installed, CurrentRoot: current}
 	copy(vc.Predecessor[:], predecessor)
@@ -538,7 +541,7 @@ func (x *ExecutedBlock) VRCandidateCheck(orchestration Orchestration, authority 
 // whose Freeze v5 staged a primary, before its H, closes that primary's result once (SessionClosed) and clears the staging. A pre-Freeze
 // Abort finds nothing staged, and a recovery Abort names another body than the staged primary (which stays staged for its
 // acknowledgement), so neither closes R. Nothing retained locally is consulted.
-func (p *posStep) abortVR(v *vrStep, r evmroot.OrderedHandoffRecord, round, timestamp uint64) error {
+func (p *posStep) abortVR(v *vrStep, r handoffstate.OrderedHandoffRecord, round, timestamp uint64) error {
 	s := v.state
 	if s.StagedBody == ([32]byte{}) || !bytes.Equal(s.StagedBody[:], r.NextBodyID) {
 		return nil
@@ -798,7 +801,7 @@ func HandoffViewOf(b *rctypes.BlockData) (*rctypes.ViewContext, bool) {
 
 // CommittedSchedule is the activation schedule of the committed root block's control state (VT-07a), root-latched entries included. ok is
 // false on a chain that is not in VR mode.
-func (x *BlockStore) CommittedSchedule() (schedule []vrschema.Activation, epoch uint64, ok bool, err error) {
+func (x *BlockStore) CommittedSchedule() (schedule []rules.Activation, epoch uint64, ok bool, err error) {
 	if x.profile != ProfileHandoff {
 		return nil, 0, false, nil
 	}

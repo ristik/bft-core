@@ -9,21 +9,21 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/core/epoch/identity"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
-func activationFixture(t *testing.T) (*types.RootTrustBaseV1, m2contract.TrustInterval, []byte) {
+func activationFixture(t *testing.T) (*types.RootTrustBaseV1, trust.TrustInterval, []byte) {
 	t.Helper()
 	signers := map[string]abcrypto.Signer{}
 	for _, id := range []string{"a", "b", "c", "d"} {
@@ -34,23 +34,23 @@ func activationFixture(t *testing.T) (*types.RootTrustBaseV1, m2contract.TrustIn
 	old := testtrustbase.NewTrustBaseFromSigners(t, signers).(*types.RootTrustBaseV1)
 	hash, err := old.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	predecessor, err := evmroot.FirstV2PredecessorHash(evmroot.V1Anchor{Version: 1, NetworkID: uint64(old.NetworkID), Epoch: old.Epoch, HashIncludingSigs: hash})
+	predecessor, err := trust.FirstV2PredecessorHash(trust.V1Anchor{Version: 1, NetworkID: uint64(old.NetworkID), Epoch: old.Epoch, HashIncludingSigs: hash})
 	require.NoError(t, err)
-	members := make(evmroot.WeightSet, 0, len(signers))
+	members := make(trust.WeightSet, 0, len(signers))
 	for _, id := range []string{"a", "b", "c", "d"} {
 		v, err := signers[id].Verifier()
 		require.NoError(t, err)
 		key, err := v.MarshalPublicKey()
 		require.NoError(t, err)
-		members = append(members, evmroot.Member{StakingID: "stake-" + id, NodeID: id, ConsensusKey: key, Weight: 1})
+		members = append(members, trust.Member{StakingID: "stake-" + id, NodeID: id, ConsensusKey: key, Weight: 1})
 	}
-	body := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: uint64(old.NetworkID), Epoch: old.Epoch + 1, EarliestActivation: 7, Members: members, RootThreshold: 3, StateSummary: bytes.Repeat([]byte{3}, 32), ChangeRecordHash: bytes.Repeat([]byte{4}, 32), PredecessorHash: predecessor}
+	body := trust.TrustBaseBodyV2{Version: 2, NetworkID: uint64(old.NetworkID), Epoch: old.Epoch + 1, EarliestActivation: 7, Members: members, RootThreshold: 3, StateSummary: bytes.Repeat([]byte{3}, 32), ChangeRecordHash: bytes.Repeat([]byte{4}, 32), PredecessorHash: predecessor}
 	id := body.Identity()
-	record := evmroot.OrderedHandoffRecord{Network: uint64(old.NetworkID), Epoch: old.Epoch, Attempt: 0, OrderedRound: 4, ActivationRound: 7, PredecessorBodyID: hash, FrozenID: bytes.Repeat([]byte{2}, 32), NextBodyID: id[:], SuccessorTRHash: bytes.Repeat([]byte{4}, 32), Kind: "commit"}
-	control := evmroot.ControlState{Network: record.Network, Epoch: record.Epoch, PredecessorBodyID: hash, Attempt: 0, Phase: "committed", OrderedRound: 4, RecordBytes: record.Bytes(), PreviousDigest: bytes.Repeat([]byte{6}, 32)}
-	tree, err := types.NewUnicityTree(crypto.SHA256, []*types.UnicityTreeData{{Partition: evmroot.D4ControlPartition, ShardTreeRoot: control.Digest()}})
+	record := handoffstate.OrderedHandoffRecord{Network: uint64(old.NetworkID), Epoch: old.Epoch, Attempt: 0, OrderedRound: 4, ActivationRound: 7, PredecessorBodyID: hash, FrozenID: bytes.Repeat([]byte{2}, 32), NextBodyID: id[:], SuccessorTRHash: bytes.Repeat([]byte{4}, 32), Kind: "commit"}
+	control := handoffstate.ControlState{Network: record.Network, Epoch: record.Epoch, PredecessorBodyID: hash, Attempt: 0, Phase: "committed", OrderedRound: 4, RecordBytes: record.Bytes(), PreviousDigest: bytes.Repeat([]byte{6}, 32)}
+	tree, err := types.NewUnicityTree(crypto.SHA256, []*types.UnicityTreeData{{Partition: handoffstate.D4ControlPartition, ShardTreeRoot: control.Digest()}})
 	require.NoError(t, err)
-	path, err := tree.Certificate(evmroot.D4ControlPartition)
+	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 	stamp := types.NewTimestamp()
 	vote := &rctypes.RoundInfo{Version: 1, RoundNumber: 5, Epoch: old.Epoch, Timestamp: stamp, ParentRoundNumber: 4, CurrentRootHash: tree.RootHash()}
@@ -65,12 +65,12 @@ func activationFixture(t *testing.T) (*types.RootTrustBaseV1, m2contract.TrustIn
 		require.NoError(t, err)
 		qc.Signatures[id] = sig
 	}
-	proof := handoff.OldCommitProof{Profile: evmroot.D4Profile, Record: record, Control: control, ControlPath: path, CommitQC: qc}
+	proof := handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: control, ControlPath: path, CommitQC: qc}
 	_, err = handoff.VerifyOldCommitProof(proof, old)
 	require.NoError(t, err)
 	encoded, err := types.Cbor.Marshal(proof)
 	require.NoError(t, err)
-	return old, m2contract.TrustInterval{Body: body, Activation: evmroot.ActivatedTrustBase{BodyIdentity: id[:], EpochStart: 7, ActivationCommitID: record.ID()}}, encoded
+	return old, trust.TrustInterval{Body: body, Activation: trust.ActivatedTrustBase{BodyIdentity: id[:], EpochStart: 7, ActivationCommitID: record.ID()}}, encoded
 }
 
 func TestHistoricalTrustBaseProofAndRestart(t *testing.T) {

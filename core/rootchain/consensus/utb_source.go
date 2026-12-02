@@ -5,22 +5,21 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/unicitynetwork/bft-go-base/types"
-
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // UTBHandoffState is what the successor entry is derived from: the committed handoff record of the executed block, and the successor body the
 // Freeze retained on every root.
 type UTBHandoffState interface {
-	HandoffCommittedAt(round, epoch uint64, rootHash []byte) (evmroot.OrderedHandoffRecord, bool, error)
+	HandoffCommittedAt(round, epoch uint64, rootHash []byte) (handoffstate.OrderedHandoffRecord, bool, error)
 	HandoffBody(id []byte) ([]byte, error)
 }
 

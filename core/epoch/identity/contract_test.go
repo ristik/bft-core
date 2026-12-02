@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 )
 
 type oracleEncoded struct {
@@ -50,26 +50,26 @@ func unhex(t *testing.T, s string) []byte {
 	}
 	return b
 }
-func member(i int) evmroot.Member {
-	return evmroot.Member{StakingID: "stake-" + string(rune('0'+i)), NodeID: "node-" + string(rune('0'+i)), ConsensusKey: bytes.Repeat([]byte{byte(2 + i)}, 33), Weight: 1}
+func member(i int) trust.Member {
+	return trust.Member{StakingID: "stake-" + string(rune('0'+i)), NodeID: "node-" + string(rune('0'+i)), ConsensusKey: bytes.Repeat([]byte{byte(2 + i)}, 33), Weight: 1}
 }
-func members() evmroot.WeightSet {
-	return evmroot.WeightSet{member(0), member(1), member(2), member(3)}
+func members() trust.WeightSet {
+	return trust.WeightSet{member(0), member(1), member(2), member(3)}
 }
 func history(t *testing.T) TrustHistory {
 	t.Helper()
-	a := evmroot.V1Anchor{Version: 1, NetworkID: 3, Epoch: 4, HashIncludingSigs: bytes.Repeat([]byte{0xa1}, 32)}
-	p, err := evmroot.FirstV2PredecessorHash(a)
+	a := trust.V1Anchor{Version: 1, NetworkID: 3, Epoch: 4, HashIncludingSigs: bytes.Repeat([]byte{0xa1}, 32)}
+	p, err := trust.FirstV2PredecessorHash(a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: 3, Epoch: 5, EarliestActivation: 70, Members: members(), RootThreshold: 3, StateSummary: bytes.Repeat([]byte{0xc3}, 32), ChangeRecordHash: bytes.Repeat([]byte{0xd4}, 32), PredecessorHash: p}
+	b := trust.TrustBaseBodyV2{Version: 2, NetworkID: 3, Epoch: 5, EarliestActivation: 70, Members: members(), RootThreshold: 3, StateSummary: bytes.Repeat([]byte{0xc3}, 32), ChangeRecordHash: bytes.Repeat([]byte{0xd4}, 32), PredecessorHash: p}
 	id := b.Identity()
-	b2 := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: 3, Epoch: 6, EarliestActivation: 160, Members: members(), RootThreshold: 3, StateSummary: bytes.Repeat([]byte{0xe5}, 32), ChangeRecordHash: bytes.Repeat([]byte{0xf6}, 32), PredecessorHash: id[:]}
+	b2 := trust.TrustBaseBodyV2{Version: 2, NetworkID: 3, Epoch: 6, EarliestActivation: 160, Members: members(), RootThreshold: 3, StateSummary: bytes.Repeat([]byte{0xe5}, 32), ChangeRecordHash: bytes.Repeat([]byte{0xf6}, 32), PredecessorHash: id[:]}
 	id2 := b2.Identity()
 	return TrustHistory{Anchor: a, AnchorStart: 0, AnchorEnd: 120, Intervals: []TrustInterval{
-		{Body: b, Activation: evmroot.ActivatedTrustBase{BodyIdentity: id[:], EpochStart: 120, ActivationCommitID: bytes.Repeat([]byte{0x77}, 32)}, End: 200},
-		{Body: b2, Activation: evmroot.ActivatedTrustBase{BodyIdentity: id2[:], EpochStart: 200, ActivationCommitID: bytes.Repeat([]byte{0x88}, 32)}, End: 260},
+		{Body: b, Activation: trust.ActivatedTrustBase{BodyIdentity: id[:], EpochStart: 120, ActivationCommitID: bytes.Repeat([]byte{0x77}, 32)}, End: 200},
+		{Body: b2, Activation: trust.ActivatedTrustBase{BodyIdentity: id2[:], EpochStart: 200, ActivationCommitID: bytes.Repeat([]byte{0x88}, 32)}, End: 260},
 	}}
 }
 
@@ -90,7 +90,7 @@ func TestIndependentTrustVectors(t *testing.T) {
 	if err := h.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	p, _ := evmroot.FirstV2PredecessorHash(h.Anchor)
+	p, _ := trust.FirstV2PredecessorHash(h.Anchor)
 	if !bytes.Equal(p, unhex(t, v.FirstPredecessor)) {
 		t.Fatal("first predecessor")
 	}
@@ -114,7 +114,7 @@ func TestMemberPermutationStable(t *testing.T) {
 		t.Fatal("oracle input was already sorted")
 	}
 	b := h.Intervals[0].Body
-	b.Members = evmroot.WeightSet{member(2), member(0), member(3), member(1)}
+	b.Members = trust.WeightSet{member(2), member(0), member(3), member(1)}
 	id := b.Identity()
 	if !bytes.Equal(b.Encode(), unhex(t, v.Body.CBOR)) || !bytes.Equal(id[:], unhex(t, v.Body.Identity)) {
 		t.Fatal("permuted members changed canonical body")
@@ -197,7 +197,7 @@ func TestTrustHistoryRefusals(t *testing.T) {
 		{"wrong body network", ErrContext, "", func(h *TrustHistory) { h.Intervals[0].Body.NetworkID = 4; relink(h, 0) }},
 		{"wrong anchor network", ErrContext, "", func(h *TrustHistory) {
 			h.Anchor.NetworkID = 4
-			p, _ := evmroot.FirstV2PredecessorHash(h.Anchor)
+			p, _ := trust.FirstV2PredecessorHash(h.Anchor)
 			h.Intervals[0].Body.PredecessorHash = p
 			relink(h, 0)
 		}},

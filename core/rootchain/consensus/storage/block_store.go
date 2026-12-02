@@ -6,19 +6,19 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/monitoring"
-	basetypes "github.com/unicitynetwork/bft-go-base/types"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-core/monitoring"
 	"github.com/unicitynetwork/bft-go-base/types"
+	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
 type (
@@ -965,16 +965,16 @@ func (x *BlockStore) HandoffCommittedPreimage(id []byte) ([]byte, error) {
 
 // CommittedHandoff is the committed root's committed handoff record and the root's round (BlockTree.CommittedHandoff); ok is false
 // outside the handoff profile.
-func (x *BlockStore) CommittedHandoff() (evmroot.OrderedHandoffRecord, uint64, bool) {
+func (x *BlockStore) CommittedHandoff() (handoffstate.OrderedHandoffRecord, uint64, bool) {
 	if x.profile != ProfileHandoff {
-		return evmroot.OrderedHandoffRecord{}, 0, false
+		return handoffstate.OrderedHandoffRecord{}, 0, false
 	}
 	return x.tree().CommittedHandoff()
 }
 
-func (x *BlockStore) HandoffCheckpoint() (*abdrc.CommittedBlock, *types.UnicityTreeCertificate, evmroot.OrderedHandoffRecord, error) {
+func (x *BlockStore) HandoffCheckpoint() (*abdrc.CommittedBlock, *types.UnicityTreeCertificate, handoffstate.OrderedHandoffRecord, error) {
 	if x.profile != ProfileHandoff {
-		return nil, nil, evmroot.OrderedHandoffRecord{}, ErrNetworkProfile
+		return nil, nil, handoffstate.OrderedHandoffRecord{}, ErrNetworkProfile
 	}
 	return x.tree().HandoffCheckpoint()
 }

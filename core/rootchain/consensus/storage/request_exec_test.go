@@ -7,13 +7,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 type fixedHistory struct {
@@ -203,11 +202,11 @@ func TestActivationFromHandoffAuthenticatesTheCommittedRecord(t *testing.T) {
 // vouches is committed history that accepts every record it is shown; rejects refuses every one.
 type vouches struct{}
 
-func (vouches) VerifyCommitted(evmroot.OrderedHandoffRecord) error { return nil }
+func (vouches) VerifyCommitted(handoffstate.OrderedHandoffRecord) error { return nil }
 
 type rejects struct{ err error }
 
-func (r rejects) VerifyCommitted(evmroot.OrderedHandoffRecord) error { return r.err }
+func (r rejects) VerifyCommitted(handoffstate.OrderedHandoffRecord) error { return r.err }
 
 // Only a verified committed record mints the activation: an uncommitted freeze whose contents agree with its body and candidate,
 // a record the committed history does not vouch for and a missing history are each refused, in isolation.

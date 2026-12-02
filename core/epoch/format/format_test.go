@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -30,11 +30,11 @@ func vectorBody(t *testing.T) BodyV3 {
 	t.Helper()
 	pred, err := Prior{Network: testNetwork, Epoch: 1, BodyVersion: 1, Identity: fill(0x11)}.Hash()
 	require.NoError(t, err)
-	var ms evmroot.WeightSet
+	var ms trust.WeightSet
 	for i, w := range []uint64{6, 1, 1, 1} {
 		key, err := hex.DecodeString(vectorKeys[i])
 		require.NoError(t, err)
-		ms = append(ms, evmroot.Member{StakingID: fmt.Sprintf("s%d", i+1), NodeID: fmt.Sprintf("n%d", i+1), ConsensusKey: key, Weight: w})
+		ms = append(ms, trust.Member{StakingID: fmt.Sprintf("s%d", i+1), NodeID: fmt.Sprintf("n%d", i+1), ConsensusKey: key, Weight: w})
 	}
 	return BodyV3{Network: testNetwork, Epoch: 2, EarliestActivation: 20, Members: ms, RootThreshold: 7,
 		StateSummary: fill(0x22), ChangeRecordHash: fill(0x33), PredecessorHash: pred, Config: Q3Config(testNetwork, arr32(7))}
@@ -56,7 +56,7 @@ func signedBody(t *testing.T, weights ...uint64) (BodyV3, map[string]abcrypto.Si
 		require.NoError(t, err)
 		id := fmt.Sprintf("n%d", i+1)
 		signers[id] = s
-		b.Members = append(b.Members, evmroot.Member{StakingID: "s" + id, NodeID: id, ConsensusKey: key, Weight: w})
+		b.Members = append(b.Members, trust.Member{StakingID: "s" + id, NodeID: id, ConsensusKey: key, Weight: w})
 		total += w
 	}
 	b.RootThreshold = 2*total/3 + 1
@@ -93,7 +93,7 @@ func TestVectors(t *testing.T) {
 // The V3 body is the V2 field array with the version and the tuple changed: an independent encoder (evmroot's) must agree.
 func TestBodyIsTheV2FieldArrayPlusTheTuple(t *testing.T) {
 	b := vectorBody(t)
-	v2 := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: b.Network, Epoch: b.Epoch, EarliestActivation: b.EarliestActivation,
+	v2 := trust.TrustBaseBodyV2{Version: 2, NetworkID: b.Network, Epoch: b.Epoch, EarliestActivation: b.EarliestActivation,
 		Members: b.Members, RootThreshold: b.RootThreshold, StateSummary: b.StateSummary, ChangeRecordHash: b.ChangeRecordHash, PredecessorHash: b.PredecessorHash}
 	var fields []any
 	require.NoError(t, types.Cbor.Unmarshal(v2.Encode(), &fields))
@@ -102,7 +102,7 @@ func TestBodyIsTheV2FieldArrayPlusTheTuple(t *testing.T) {
 	fields = append(fields, b.Config.fields())
 	require.Equal(t, enc(bodyDomain, fields), b.Encode())
 	reordered := b
-	reordered.Members = evmroot.WeightSet{b.Members[3], b.Members[1], b.Members[0], b.Members[2]}
+	reordered.Members = trust.WeightSet{b.Members[3], b.Members[1], b.Members[0], b.Members[2]}
 	require.Equal(t, b.Encode(), reordered.Encode(), "members are sorted like V2")
 }
 
@@ -133,7 +133,7 @@ func TestBodyIdentityBindsEveryField(t *testing.T) {
 	id := base.Identity()
 	other := func(mutate func(*BodyV3)) [32]byte {
 		b := base
-		b.Members = append(evmroot.WeightSet(nil), base.Members...)
+		b.Members = append(trust.WeightSet(nil), base.Members...)
 		mutate(&b)
 		return b.Identity()
 	}
@@ -226,7 +226,7 @@ func TestBodyValidation(t *testing.T) {
 	require.NoError(t, b.Validate(), "acceptance control")
 	mutate := func(f func(*BodyV3)) BodyV3 {
 		c := b
-		c.Members = append(evmroot.WeightSet(nil), b.Members...)
+		c.Members = append(trust.WeightSet(nil), b.Members...)
 		f(&c)
 		return c
 	}
@@ -242,12 +242,12 @@ func TestBodyValidation(t *testing.T) {
 		"threshold low":                       {mutate(func(c *BodyV3) { c.RootThreshold = 6 }), ErrBody},
 		"threshold high":                      {mutate(func(c *BodyV3) { c.RootThreshold = 8 }), ErrBody},
 		"zero weight":                         {mutate(func(c *BodyV3) { c.Members[1].Weight = 0; c.RootThreshold = 6 }), ErrBody},
-		"weight above cap":                    {mutate(func(c *BodyV3) { c.Members[0].Weight = evmroot.MaxMemberWeight + 1 }), ErrBody},
-		"total above B, each member in range": {mutate(func(c *BodyV3) { c.Members[0].Weight = evmroot.MaxTotalWeight }), ErrBody},
+		"weight above cap":                    {mutate(func(c *BodyV3) { c.Members[0].Weight = trust.MaxMemberWeight + 1 }), ErrBody},
+		"total above B, each member in range": {mutate(func(c *BodyV3) { c.Members[0].Weight = trust.MaxTotalWeight }), ErrBody},
 		"duplicate key":                       {mutate(func(c *BodyV3) { c.Members[1].ConsensusKey = c.Members[2].ConsensusKey }), ErrBody},
 		"key off the curve":                   {mutate(func(c *BodyV3) { c.Members[1].ConsensusKey = append([]byte{2}, fill(0xff)...) }), ErrBody},
 		"empty members":                       {mutate(func(c *BodyV3) { c.Members = nil }), ErrBody},
-		"too many members":                    {mutate(func(c *BodyV3) { c.Members = make(evmroot.WeightSet, MaxMembers+1) }), ErrTooLarge},
+		"too many members":                    {mutate(func(c *BodyV3) { c.Members = make(trust.WeightSet, MaxMembers+1) }), ErrTooLarge},
 		"duplicate node id":                   {mutate(func(c *BodyV3) { c.Members[1].NodeID = c.Members[0].NodeID }), ErrBody},
 		"duplicate staking id":                {mutate(func(c *BodyV3) { c.Members[1].StakingID = c.Members[0].StakingID }), ErrBody},
 	} {
@@ -257,7 +257,7 @@ func TestBodyValidation(t *testing.T) {
 
 func TestBodyKeyMustBeOnTheCurve(t *testing.T) {
 	b := vectorBody(t)
-	b.Members = append(evmroot.WeightSet(nil), b.Members...)
+	b.Members = append(trust.WeightSet(nil), b.Members...)
 	b.Members[1].ConsensusKey = append([]byte{2}, fill(0xff)...) // 33 bytes, x is not a field element
 	err := b.Validate()
 	require.ErrorIs(t, err, ErrBody)
@@ -316,7 +316,7 @@ func TestVersionCodec(t *testing.T) {
 	v, err := Version(b.Encode())
 	require.NoError(t, err)
 	require.Equal(t, uint64(3), v)
-	v2 := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 2, EarliestActivation: 20, Members: b.Members, RootThreshold: 7, PredecessorHash: fill(1)}
+	v2 := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 2, EarliestActivation: 20, Members: b.Members, RootThreshold: 7, PredecessorHash: fill(1)}
 	_, err = Version(v2.Encode())
 	require.ErrorIs(t, err, ErrVersion, "a V2 field array is not a body of this deployment")
 	_, err = Version(enc("UNICITY_TRUSTBASE_V4", b.fields()))
@@ -514,7 +514,7 @@ func TestTheLargestBodyAndReceiptSetFit(t *testing.T) {
 		key, err := v.MarshalPublicKey()
 		require.NoError(t, err)
 		// 64-byte staking and node ids (maxText), strictly ordered by node id
-		b.Members = append(b.Members, evmroot.Member{StakingID: fmt.Sprintf("%064d", i), NodeID: fmt.Sprintf("%064d", i), ConsensusKey: key, Weight: 1})
+		b.Members = append(b.Members, trust.Member{StakingID: fmt.Sprintf("%064d", i), NodeID: fmt.Sprintf("%064d", i), ConsensusKey: key, Weight: 1})
 	}
 	b.RootThreshold = 2*uint64(MaxMembers)/3 + 1
 	require.NoError(t, b.Validate())
@@ -526,7 +526,7 @@ func TestTheLargestBodyAndReceiptSetFit(t *testing.T) {
 	require.Equal(t, b.Identity(), back.Identity())
 
 	// 257 members are refused whatever else is right
-	b.Members = append(b.Members, evmroot.Member{StakingID: fmt.Sprintf("%064d", MaxMembers), NodeID: fmt.Sprintf("%064d", MaxMembers), ConsensusKey: b.Members[0].ConsensusKey, Weight: 1})
+	b.Members = append(b.Members, trust.Member{StakingID: fmt.Sprintf("%064d", MaxMembers), NodeID: fmt.Sprintf("%064d", MaxMembers), ConsensusKey: b.Members[0].ConsensusKey, Weight: 1})
 	require.ErrorIs(t, b.Validate(), ErrTooLarge)
 
 	// all-member receipts: 256 round-trip, 257 are refused

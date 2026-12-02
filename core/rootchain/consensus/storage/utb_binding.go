@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // ErrUTBBinding is returned by ProcessQc for a certificate of a UTB epoch whose trust-base endorsement is not the one the locally executed committed
@@ -77,7 +77,7 @@ func (x *BlockStore) SetUTBBinding(b UTBBinding) { x.utbBinding = b }
 // HandoffCommittedAt reports the committed handoff record held by the executed state of a round: ok is false when that state is not the committed
 // terminal state of a handoff. The block must be the locally executed one the caller names: its epoch and executed state hash are compared, never taken
 // from the caller's claim alone.
-func (x *BlockStore) HandoffCommittedAt(round, epoch uint64, rootHash []byte) (record evmroot.OrderedHandoffRecord, ok bool, err error) {
+func (x *BlockStore) HandoffCommittedAt(round, epoch uint64, rootHash []byte) (record handoffstate.OrderedHandoffRecord, ok bool, err error) {
 	block, err := x.tree().FindBlock(round)
 	if err != nil {
 		if root := x.tree().Root(); root != nil && round < root.GetRound() {

@@ -11,11 +11,11 @@ import (
 	"sort"
 	"sync"
 
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/monitoring"
 )
 
@@ -77,7 +77,7 @@ func refusalKey(network, epoch uint64, predecessor []byte, attempt uint64, body 
 	return k
 }
 
-func recordRefusalKey(r evmroot.OrderedHandoffRecord) handoffRefusalKey {
+func recordRefusalKey(r handoffstate.OrderedHandoffRecord) handoffRefusalKey {
 	return refusalKey(r.Network, r.Epoch, r.PredecessorBodyID, r.Attempt, r.NextBodyID, r.Kind)
 }
 
@@ -293,7 +293,7 @@ func (x *ConsensusManager) noteHandoffRefusedMetric(kind, class string) {
 
 // pruneHandoffRefusals drops the refusals of a dead intent: another epoch, a passed attempt, or (on a VR chain) an intent this root no longer
 // holds the certificate of.
-func (x *ConsensusManager) pruneHandoffRefusals(control *evmroot.ControlState) {
+func (x *ConsensusManager) pruneHandoffRefusals(control *handoffstate.ControlState) {
 	if control == nil || x.refused.len() == 0 {
 		return
 	}

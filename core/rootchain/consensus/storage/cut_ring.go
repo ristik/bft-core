@@ -4,7 +4,7 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -18,7 +18,7 @@ var ErrCutUnavailable = errors.New("P85 control cut unavailable")
 // ControlCut is the control state of one committed root block and the path of its leaf in that block's unicity tree: what a shard needs
 // to authenticate the root's source state against the tree root of the certificate it already holds (recordsfeed).
 type ControlCut struct {
-	Control *evmroot.ControlState
+	Control *handoffstate.ControlState
 	Path    *basetypes.UnicityTreeCertificate
 }
 

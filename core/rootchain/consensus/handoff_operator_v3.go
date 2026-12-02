@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -24,7 +25,7 @@ type planBody struct {
 	id                 [32]byte
 	network, epoch     uint64
 	earliest           uint64
-	members            []evmassign.RootMember
+	members            []trust.RootMember
 	stateSummary       []byte
 	changeRecordHash   []byte
 	predecessorHash    []byte
@@ -52,9 +53,9 @@ func (x *ConsensusManager) decodePlanBody(raw []byte) (planBody, error) {
 	if err != nil {
 		return planBody{}, ErrHandoffApproval
 	}
-	members := make([]evmassign.RootMember, len(body.Members))
+	members := make([]trust.RootMember, len(body.Members))
 	for i, m := range body.Members {
-		members[i] = evmassign.RootMember{NodeID: m.NodeID, Key: bytes.Clone(m.ConsensusKey), Weight: m.Weight}
+		members[i] = trust.RootMember{NodeID: m.NodeID, Key: bytes.Clone(m.ConsensusKey), Weight: m.Weight}
 	}
 	return planBody{version: 2, id: body.Identity(), network: body.NetworkID, epoch: body.Epoch, earliest: body.EarliestActivation, members: members,
 		stateSummary: body.StateSummary, changeRecordHash: body.ChangeRecordHash, predecessorHash: body.PredecessorHash}, nil
@@ -102,7 +103,7 @@ func (x *ConsensusManager) planPredecessorLink(version uint64, predecessor []byt
 		return nil, ErrHandoffApproval
 	}
 	if old.Epoch == 1 {
-		return evmroot.FirstV2PredecessorHash(evmroot.V1Anchor{Version: 1, NetworkID: uint64(old.NetworkID), Epoch: old.Epoch, HashIncludingSigs: predecessor})
+		return trust.FirstV2PredecessorHash(trust.V1Anchor{Version: 1, NetworkID: uint64(old.NetworkID), Epoch: old.Epoch, HashIncludingSigs: predecessor})
 	}
 	return predecessor, nil
 }
@@ -298,12 +299,12 @@ func (x *ConsensusManager) v3CandidateFromState(next *types.RootTrustBaseV1, sta
 	if round == 0 || round > ^uint64(0)-16 {
 		return none, ErrHandoffApproval
 	}
-	members := make(evmroot.WeightSet, 0, len(next.RootNodes))
+	members := make(trust.WeightSet, 0, len(next.RootNodes))
 	for _, node := range next.RootNodes {
 		if node == nil {
 			return none, ErrHandoffApproval
 		}
-		members = append(members, evmroot.Member{StakingID: node.NodeID, NodeID: node.NodeID, ConsensusKey: bytes.Clone(node.SigKey), Weight: node.Stake})
+		members = append(members, trust.Member{StakingID: node.NodeID, NodeID: node.NodeID, ConsensusKey: bytes.Clone(node.SigKey), Weight: node.Stake})
 	}
 	sort.Slice(members, func(i, j int) bool { return members[i].NodeID < members[j].NodeID })
 	var total quorumweight.Tally
@@ -432,7 +433,7 @@ type stagedEVMMembers struct {
 
 // storeStagedEVM replaces the staged members with those of the candidate just staged and VERIFIED by the caller: the EVM validators of its
 // coupled assignment (none for a root-only change) and the roots of the successor committee.
-func (x *ConsensusManager) storeStagedEVM(epoch uint64, c evmassign.Candidate, roots evmroot.WeightSet) {
+func (x *ConsensusManager) storeStagedEVM(epoch uint64, c evmassign.Candidate, roots trust.WeightSet) {
 	members := &stagedEVMMembers{epoch: epoch, ids: map[string]struct{}{}, roots: map[string]struct{}{}}
 	for _, id := range c.Identities {
 		members.ids[id.EVMNodeID] = struct{}{}

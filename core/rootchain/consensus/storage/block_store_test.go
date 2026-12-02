@@ -10,18 +10,15 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/unicitynetwork/bft-go-base/types"
-
-	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	testpartition "github.com/unicitynetwork/bft-core/core/rootchain/partitions/testutils"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 func initBlockStoreFromGenesis(t *testing.T, shardConf *types.PartitionDescriptionRecord) *BlockStore {
@@ -1025,7 +1022,7 @@ func TestPrefixFetchRepeatsWhileNoPeerServes(t *testing.T) {
 	defer func(d, b time.Duration) { prefixTimeout, prefixBackoff = d, b }(prefixTimeout, prefixBackoff)
 	prefixTimeout, prefixBackoff = 5*time.Second, time.Millisecond
 	recs := chainOf(10)
-	control := &evmroot.ControlState{Pos: stateOver(recs).Bytes()}
+	control := &handoffstate.ControlState{Pos: stateOver(recs).Bytes()}
 	db := newBolt(t)
 	f := &flakyFetcher{sliceFetcher: sliceFetcher{recs: recs}, failures: 3}
 	s := &BlockStore{storage: db, prefixSource: f}

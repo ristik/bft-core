@@ -9,17 +9,18 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
-	"github.com/unicitynetwork/bft-go-base/types/hex"
-
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
 // The epoch guard on the live vote and timeout handlers, driven with authenticated messages of the old epoch through the
@@ -172,7 +173,7 @@ type secondHandoff struct {
 	root    *ConsensusManager
 	proof   handoff.OldCommitProof
 	head    *abdrc.CommittedBlock
-	body    evmroot.TrustBaseBodyV2
+	body    trust.TrustBaseBodyV2
 	signers map[string]abcrypto.Signer // the epoch 2 members
 }
 
@@ -188,14 +189,14 @@ func newSecondHandoff(t *testing.T, source *anchorReplica, signers map[string]ab
 	predecessor := prior.BodyID[:]
 	start := old2.EpochStart
 
-	members := make(evmroot.WeightSet, len(old2.RootNodes))
+	members := make(trust.WeightSet, len(old2.RootNodes))
 	for i, n := range old2.RootNodes {
-		members[i] = evmroot.Member{StakingID: fmt.Sprintf("epoch3-stake-%d", i), NodeID: n.NodeID, ConsensusKey: bytes.Clone(n.SigKey), Weight: 1}
+		members[i] = trust.Member{StakingID: fmt.Sprintf("epoch3-stake-%d", i), NodeID: n.NodeID, ConsensusKey: bytes.Clone(n.SigKey), Weight: 1}
 	}
 	digest, err := evmroot.D4OperatorCandidateDigest(members)
 	require.NoError(t, err)
 	activation := start + 6
-	body := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 3, EarliestActivation: activation, Members: members,
+	body := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 3, EarliestActivation: activation, Members: members,
 		RootThreshold: 3, PredecessorHash: predecessor,
 		ChangeRecordHash: evmroot.D4CandidateContextHash(5, predecessor, 0, digest[:], activation)}
 	require.NoError(t, body.Validate())
@@ -212,17 +213,17 @@ func newSecondHandoff(t *testing.T, source *anchorReplica, signers map[string]ab
 	successorTRHash, err := shardState.TR.Hash()
 	require.NoError(t, err)
 	orderedRound, commitSealRound := start+3, start+8
-	record := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 2, OrderedRound: orderedRound, ActivationRound: activation,
+	record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 2, OrderedRound: orderedRound, ActivationRound: activation,
 		PredecessorBodyID: bytes.Clone(predecessor), NextBodyID: bodyID[:], FrozenID: bytes.Repeat([]byte{2}, 32),
 		SuccessorTRHash: successorTRHash, Kind: "commit"}
-	control := evmroot.ControlState{Network: 5, Epoch: 2, OrderedRound: orderedRound, PredecessorBodyID: bytes.Clone(predecessor),
+	control := handoffstate.ControlState{Network: 5, Epoch: 2, OrderedRound: orderedRound, PredecessorBodyID: bytes.Clone(predecessor),
 		Phase: "committed", RecordBytes: record.Bytes(), PreviousDigest: bytes.Repeat([]byte{4}, 32), FrozenParent: parent}
 	shardKey := types.PartitionShardID{PartitionID: partitionID, ShardID: shardID.Key()}
 	state := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{shardKey: shardState},
 		Changed: storage.ShardSet{shardKey: {}}, Control: &control}
 	tree, _, err := state.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
-	path, err := tree.Certificate(evmroot.D4ControlPartition)
+	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 	timestamp := types.NewTimestamp()
 	voteInfo := &rctypes.RoundInfo{Version: 1, RoundNumber: commitSealRound + 1, ParentRoundNumber: commitSealRound, Epoch: 2,
@@ -263,7 +264,7 @@ func newSecondHandoff(t *testing.T, source *anchorReplica, signers map[string]ab
 			qc.Signatures[id] = sig
 		}
 	}
-	proof := handoff.OldCommitProof{Profile: evmroot.D4Profile, Record: record, Control: control, ControlPath: path, CommitQC: qc}
+	proof := handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: control, ControlPath: path, CommitQC: qc}
 	_, err = handoff.VerifyOldCommitProofSigning(proof, old2, oldSigning)
 	require.NoError(t, err)
 	block := &storage.ExecutedBlock{HashAlgo: crypto.SHA256, RootHash: tree.RootHash(), ShardState: state}

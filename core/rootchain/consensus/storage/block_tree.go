@@ -14,11 +14,11 @@ import (
 	"sync"
 	"sync/atomic"
 
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rcnet "github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	abdrc "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -614,13 +614,13 @@ type canonicalCheckpoint struct {
 }
 
 // committedRecord is the handoff commit record of a block's control state, when the block's control state is the committed phase.
-func committedRecord(block *ExecutedBlock) (evmroot.OrderedHandoffRecord, bool) {
+func committedRecord(block *ExecutedBlock) (handoffstate.OrderedHandoffRecord, bool) {
 	if block == nil || block.ShardState.Control == nil || block.ShardState.Control.Phase != "committed" {
-		return evmroot.OrderedHandoffRecord{}, false
+		return handoffstate.OrderedHandoffRecord{}, false
 	}
 	record, err := decodeOrderedRecord(block.ShardState.Control.RecordBytes)
 	if err != nil || record.Kind != "commit" {
-		return evmroot.OrderedHandoffRecord{}, false
+		return handoffstate.OrderedHandoffRecord{}, false
 	}
 	return record, true
 }
@@ -724,7 +724,7 @@ func checkpointOf(root *ExecutedBlock) (*rcnet.CommittedBlock, *basetypes.Unicit
 	if err != nil {
 		return nil, nil, err
 	}
-	path, err := tree.Certificate(evmroot.D4ControlPartition)
+	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -748,47 +748,47 @@ func checkpointOf(root *ExecutedBlock) (*rcnet.CommittedBlock, *basetypes.Unicit
 // CommittedHandoff is the handoff record the committed root holds in its committed phase, with the root's round; ok is false while the
 // root holds no committed record. It reads only the root's own control state, never the retained checkpoint: it is what tells the
 // manager that its own committed chain has ended its epoch (#1086), not the evidence of the activation.
-func (bt *BlockTree) CommittedHandoff() (record evmroot.OrderedHandoffRecord, round uint64, ok bool) {
+func (bt *BlockTree) CommittedHandoff() (record handoffstate.OrderedHandoffRecord, round uint64, ok bool) {
 	bt.m.Lock()
 	defer bt.m.Unlock()
 	record, ok = committedRecord(bt.root.data)
 	return record, bt.root.data.GetRound(), ok
 }
 
-func (bt *BlockTree) HandoffCheckpoint() (*rcnet.CommittedBlock, *basetypes.UnicityTreeCertificate, evmroot.OrderedHandoffRecord, error) {
+func (bt *BlockTree) HandoffCheckpoint() (*rcnet.CommittedBlock, *basetypes.UnicityTreeCertificate, handoffstate.OrderedHandoffRecord, error) {
 	bt.m.Lock()
 	defer bt.m.Unlock()
 	root := bt.root.data
 	record, ok := committedRecord(root)
 	if !ok {
-		return nil, nil, evmroot.OrderedHandoffRecord{}, ErrHandoffRecord
+		return nil, nil, handoffstate.OrderedHandoffRecord{}, ErrHandoffRecord
 	}
 	// An installed epoch anchor is a synthetic root without a commit certificate (the install clears it): the stored canonical checkpoint is
 	// still the handoff's, and is what a root serves after its own install restart. Only the fallback below needs the root's certificate.
 	if store, ok := bt.blocksDB.(handoffCheckpointStore); ok {
 		raw, err := store.HandoffCheckpoint(record.Epoch + 1)
 		if err != nil {
-			return nil, nil, evmroot.OrderedHandoffRecord{}, err
+			return nil, nil, handoffstate.OrderedHandoffRecord{}, err
 		}
 		if len(raw) != 0 {
 			var stored canonicalCheckpoint
 			if err := basetypes.Cbor.Unmarshal(raw, &stored); err != nil || stored.Block == nil || stored.Path == nil || stored.Block.Control == nil ||
 				stored.Block.CommitQc == nil {
-				return nil, nil, evmroot.OrderedHandoffRecord{}, ErrHandoffRecord
+				return nil, nil, handoffstate.OrderedHandoffRecord{}, ErrHandoffRecord
 			}
 			if !bytes.Equal(stored.Block.Control.RecordBytes, root.ShardState.Control.RecordBytes) {
-				return nil, nil, evmroot.OrderedHandoffRecord{}, ErrHandoffRecord
+				return nil, nil, handoffstate.OrderedHandoffRecord{}, ErrHandoffRecord
 			}
 			return stored.Block, stored.Path, record, nil
 		}
-		return nil, nil, evmroot.OrderedHandoffRecord{}, fmt.Errorf("%w: this root holds no canonical checkpoint for the handoff into epoch %d", ErrHandoffRecord, record.Epoch+1)
+		return nil, nil, handoffstate.OrderedHandoffRecord{}, fmt.Errorf("%w: this root holds no canonical checkpoint for the handoff into epoch %d", ErrHandoffRecord, record.Epoch+1)
 	}
 	if root.CommitQc == nil {
-		return nil, nil, evmroot.OrderedHandoffRecord{}, ErrHandoffRecord
+		return nil, nil, handoffstate.OrderedHandoffRecord{}, ErrHandoffRecord
 	}
 	head, path, err := checkpointOf(root)
 	if err != nil {
-		return nil, nil, evmroot.OrderedHandoffRecord{}, err
+		return nil, nil, handoffstate.OrderedHandoffRecord{}, err
 	}
 	return head, path, record, nil
 }

@@ -4,9 +4,9 @@ import (
 	"errors"
 	"fmt"
 
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -26,7 +26,7 @@ type posStep struct {
 }
 
 // loadPos reads the source state of a control state.
-func loadPos(c *evmroot.ControlState) (posStep, error) {
+func loadPos(c *handoffstate.ControlState) (posStep, error) {
 	if c == nil || len(c.Pos) == 0 {
 		return posStep{}, nil
 	}
@@ -39,7 +39,7 @@ func loadPos(c *evmroot.ControlState) (posStep, error) {
 
 // store writes the state into c, which must be this block's private copy of the control state (a record transition builds a new one
 // that does not carry the field).
-func (p *posStep) store(c *evmroot.ControlState) {
+func (p *posStep) store(c *handoffstate.ControlState) {
 	if !p.on {
 		return
 	}
@@ -69,7 +69,7 @@ func (p *posStep) block(epoch, round uint64) error {
 }
 
 // commit orders H of a committed handoff. assignment reports whether the handoff installs an EVM assignment (a retained candidate).
-func (p *posStep) commit(r evmroot.OrderedHandoffRecord, assignment bool) error {
+func (p *posStep) commit(r handoffstate.OrderedHandoffRecord, assignment bool) error {
 	if !p.on {
 		return nil
 	}

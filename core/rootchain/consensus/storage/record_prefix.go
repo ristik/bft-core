@@ -7,9 +7,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 var (
@@ -65,11 +65,11 @@ func (x *BlockStore) recordFetcher() RecordFetcher {
 // shorter one is completed from the fetcher, each record verified link by link from the last retained one and the closed epochs
 // authenticated by the checkpoint's state, and only a prefix that ends at exactly the committed tip is retained. A checkpoint whose
 // cursor is valid but whose log is missing is not enough to start.
-func (x *BlockStore) ensureRetainedPrefix(control *evmroot.ControlState) error {
+func (x *BlockStore) ensureRetainedPrefix(control *handoffstate.ControlState) error {
 	return x.ensureRetainedPrefixCtx(context.Background(), control)
 }
 
-func (x *BlockStore) ensureRetainedPrefixCtx(parent context.Context, control *evmroot.ControlState) error {
+func (x *BlockStore) ensureRetainedPrefixCtx(parent context.Context, control *handoffstate.ControlState) error {
 	if control == nil || len(control.Pos) == 0 {
 		return nil
 	}

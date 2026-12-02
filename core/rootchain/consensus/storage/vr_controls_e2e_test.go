@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
@@ -73,7 +74,7 @@ func TestVRHolderRetirementThroughTheExecutor(t *testing.T) {
 func TestVRRuleSupportThroughTheExecutor(t *testing.T) {
 	f := newVXFixture(t)
 	rule := vrschema.RuleID("fork-a")
-	f.schedule = []vrschema.Activation{{RuleID: rule, ReleaseDigest: vrschema.Keccak([]byte("release")), RootEpoch: 9, State: vrschema.ActActive, ChangeID: 2}}
+	f.schedule = []rules.Activation{{RuleID: rule, ReleaseDigest: vrschema.Keccak([]byte("release")), RootEpoch: 9, State: rules.ActActive, ChangeID: 2}}
 	g := f.genesis()
 	support := func(cs ...vrschema.SupportCommitment) rctypes.PosControl {
 		var out []rctypes.SupportCommitment

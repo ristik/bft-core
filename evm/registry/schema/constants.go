@@ -1,6 +1,10 @@
 package vrschema
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+)
 
 // SchemaVersion is the version of this schema. Every vector file and the constants table carry it; any change to a frozen encoding or
 // constant is a new version.
@@ -78,24 +82,22 @@ var (
 
 // Rule and premise constants (design section 10).
 const (
-	Lifetime          = 16_384 // ResultReservationLifetimeProgress; provisional (design section 13)
-	DelayRounds       = 2_000
-	DelaySeconds      = 3_600
-	MaxPendingChanges = 32
-	MaxBoundRootSide  = 8
-	MaxBoundTotal     = 16
-	MaxBoundPayload   = 64 * 1024
-	MaxChangePayload  = 16 * 1024
-	MaxPendingForce   = 4
-	MaxCommittee      = 16
-	MinEpochGap       = 100
-	ComposerPool      = 6
-	ComposerTrials    = 64
-	MaxHolders        = 8
-	MaxActivations    = 64
-	// MaxGenesisActivations bounds the root-only schedule entries a genesis commits (change id 0, a leading run; bft-core#1398): VR
-	// holds none of them, so they are outside its MaxActivations governance entries, and a full root schedule has both.
-	MaxGenesisActivations = 1
+	Lifetime              = 16_384 // ResultReservationLifetimeProgress; provisional (design section 13)
+	DelayRounds           = 2_000
+	DelaySeconds          = 3_600
+	MaxPendingChanges     = 32
+	MaxBoundRootSide      = 8
+	MaxBoundTotal         = 16
+	MaxBoundPayload       = 64 * 1024
+	MaxChangePayload      = 16 * 1024
+	MaxPendingForce       = 4
+	MaxCommittee          = 16
+	MinEpochGap           = 100
+	ComposerPool          = 6
+	ComposerTrials        = 64
+	MaxHolders            = 8
+	MaxActivations        = rules.MaxActivations
+	MaxGenesisActivations = rules.MaxGenesisActivations
 	SupportMembers        = 16
 	// SupportRules is one rule per entry a full root schedule can make due: every governance entry and every genesis one.
 	SupportRules        = MaxActivations + MaxGenesisActivations

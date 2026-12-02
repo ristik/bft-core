@@ -14,8 +14,10 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -50,7 +52,7 @@ type anchorReplica struct {
 	db         storage.BoltDB
 	oldHead    *abdrc.CommittedBlock
 	proof      handoff.OldCommitProof
-	body       evmroot.TrustBaseBodyV2
+	body       trust.TrustBaseBodyV2
 	oldSigners map[string]abcrypto.Signer
 	dbPath     string // the bolt file behind db, to close it and open it again from disk
 }
@@ -285,10 +287,10 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 	}
 	oldID, err := oldTrust.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	link, err := evmroot.FirstV2PredecessorHash(evmroot.V1Anchor{Version: 1, NetworkID: 5, Epoch: 1, HashIncludingSigs: oldID})
+	link, err := trust.FirstV2PredecessorHash(trust.V1Anchor{Version: 1, NetworkID: 5, Epoch: 1, HashIncludingSigs: oldID})
 	require.NoError(t, err)
 	newNodes := make([]*testutils.TestNode, 4)
-	members := make(evmroot.WeightSet, 4)
+	members := make(trust.WeightSet, 4)
 	for i := range newNodes {
 		if i < 3 {
 			newNodes[i] = oldNodes[i]
@@ -299,12 +301,12 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 		require.NoError(t, err)
 		key, err := verifier.MarshalPublicKey()
 		require.NoError(t, err)
-		members[i] = evmroot.Member{StakingID: fmt.Sprintf("stake-%d", i), NodeID: newNodes[i].PeerConf.ID.String(), ConsensusKey: key, Weight: 1}
+		members[i] = trust.Member{StakingID: fmt.Sprintf("stake-%d", i), NodeID: newNodes[i].PeerConf.ID.String(), ConsensusKey: key, Weight: 1}
 	}
 	// A root-members-only handoff: the body binds the operator candidate digest, which Verify recomputes from the members.
 	operatorDigest, err := evmroot.D4OperatorCandidateDigest(members)
 	require.NoError(t, err)
-	body := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 2, EarliestActivation: 7,
+	body := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 2, EarliestActivation: 7,
 		Members: members, RootThreshold: 3, PredecessorHash: link,
 		ChangeRecordHash: evmroot.D4CandidateContextHash(5, oldID, 0, operatorDigest[:], 7)}
 	require.NoError(t, body.Validate())
@@ -320,10 +322,10 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 	shardState.RootHash = bytes.Clone(shardState.IR.Hash) // the last certified root hash is the state hash of the input record
 	successorTRHash, err := shardState.TR.Hash()
 	require.NoError(t, err)
-	record := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 4, ActivationRound: 7,
+	record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 4, ActivationRound: 7,
 		PredecessorBodyID: oldID, NextBodyID: bodyID[:], FrozenID: bytes.Repeat([]byte{2}, 32),
 		SuccessorTRHash: successorTRHash, Kind: "commit"}
-	control := evmroot.ControlState{Network: 5, Epoch: 1, OrderedRound: 4, PredecessorBodyID: oldID,
+	control := handoffstate.ControlState{Network: 5, Epoch: 1, OrderedRound: 4, PredecessorBodyID: oldID,
 		Phase: "committed", RecordBytes: record.Bytes(), PreviousDigest: bytes.Repeat([]byte{4}, 32), FrozenParent: parent}
 	if opts.pos != nil {
 		control.Pos = opts.pos.Bytes()
@@ -333,7 +335,7 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 		Changed: storage.ShardSet{shardKey: {}}, Control: &control}
 	tree, _, err := state.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
-	path, err := tree.Certificate(evmroot.D4ControlPartition)
+	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 	timestamp := types.NewTimestamp()
 	voteInfo := &rctypes.RoundInfo{Version: 1, RoundNumber: commitSealRound + 1, ParentRoundNumber: commitSealRound, Epoch: 1,
@@ -352,7 +354,7 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 		require.NoError(t, err)
 		qc.Signatures[id] = sig
 	}
-	proof := handoff.OldCommitProof{Profile: evmroot.D4Profile, Record: record, Control: control,
+	proof := handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: control,
 		ControlPath: path, CommitQC: qc}
 	_, err = handoff.VerifyOldCommitProof(proof, oldTrust)
 	require.NoError(t, err)

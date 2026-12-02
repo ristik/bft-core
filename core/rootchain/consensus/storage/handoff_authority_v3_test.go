@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
@@ -86,13 +87,13 @@ func newV3Freeze(t *testing.T) *v3Freeze {
 	return f
 }
 
-func (f *v3Freeze) record() evmroot.OrderedHandoffRecord {
-	return evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: 3, ActivationRound: 7, PredecessorBodyID: f.predec,
+func (f *v3Freeze) record() handoffstate.OrderedHandoffRecord {
+	return handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: 3, ActivationRound: 7, PredecessorBodyID: f.predec,
 		NextBodyID: f.body.ID[:], FrozenID: evmroot.D4FrozenID(f.body.ID[:], f.body.StateSummary, f.parent, f.candidate, 0, f.predec),
 		SuccessorTRHash: make([]byte, 32), Kind: "freeze"}
 }
 
-func (f *v3Freeze) companion(t *testing.T, r evmroot.OrderedHandoffRecord, signed ...string) []byte {
+func (f *v3Freeze) companion(t *testing.T, r handoffstate.OrderedHandoffRecord, signed ...string) []byte {
 	t.Helper()
 	message, err := EndorsementBytes(r)
 	require.NoError(t, err)
@@ -107,7 +108,7 @@ func (f *v3Freeze) companion(t *testing.T, r evmroot.OrderedHandoffRecord, signe
 	return raw
 }
 
-func (f *v3Freeze) verify(t *testing.T, r evmroot.OrderedHandoffRecord, companion []byte) ([]byte, error) {
+func (f *v3Freeze) verify(t *testing.T, r handoffstate.OrderedHandoffRecord, companion []byte) ([]byte, error) {
 	t.Helper()
 	return f.auth.VerifyFreeze(r, companion)
 }
@@ -124,7 +125,7 @@ func TestV3FreezeIsAdmittedUnderTheWeightedRulesAndEveryRefusalIsItsOwn(t *testi
 	require.Equal(t, f.candidate, f.rules.asked[0].candidate)
 	require.EqualValues(t, 0, f.rules.asked[0].attempt)
 
-	refused := func(name string, cause error, mutate func(f *v3Freeze, r *evmroot.OrderedHandoffRecord) []byte) {
+	refused := func(name string, cause error, mutate func(f *v3Freeze, r *handoffstate.OrderedHandoffRecord) []byte) {
 		t.Helper()
 		g := newV3Freeze(t)
 		rec := g.record()
@@ -138,60 +139,60 @@ func TestV3FreezeIsAdmittedUnderTheWeightedRulesAndEveryRefusalIsItsOwn(t *testi
 			}
 		}
 	}
-	good := func(g *v3Freeze, rec *evmroot.OrderedHandoffRecord) []byte {
+	good := func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		return g.companion(t, *rec, "old-a", "old-b", "old-c")
 	}
-	refused("rules not enabled", ErrFreezeV3Disabled, func(g *v3Freeze, rec *evmroot.OrderedHandoffRecord) []byte {
+	refused("rules not enabled", ErrFreezeV3Disabled, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		g.auth.v3 = nil
 		return good(g, rec)
 	})
-	refused("body does not decode", ErrFreezeV3Body, func(g *v3Freeze, rec *evmroot.OrderedHandoffRecord) []byte {
+	refused("body does not decode", ErrFreezeV3Body, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		delete(g.rules.bodies, string(g.rawBody))
 		return good(g, rec)
 	})
-	refused("another successor epoch", ErrFreezeV3Body, func(g *v3Freeze, rec *evmroot.OrderedHandoffRecord) []byte {
+	refused("another successor epoch", ErrFreezeV3Body, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		b := g.body
 		b.Epoch = 3
 		g.rules.bodies[string(g.rawBody)] = b
 		return good(g, rec)
 	})
-	refused("another network", ErrFreezeV3Body, func(g *v3Freeze, rec *evmroot.OrderedHandoffRecord) []byte {
+	refused("another network", ErrFreezeV3Body, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		b := g.body
 		b.Network = 6
 		g.rules.bodies[string(g.rawBody)] = b
 		return good(g, rec)
 	})
-	refused("activation before the earliest", ErrFreezeV3Body, func(g *v3Freeze, rec *evmroot.OrderedHandoffRecord) []byte {
+	refused("activation before the earliest", ErrFreezeV3Body, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		rec.ActivationRound = 6
 		return good(g, rec)
 	})
-	refused("another predecessor", ErrFreezeV3Predecessor, func(g *v3Freeze, rec *evmroot.OrderedHandoffRecord) []byte {
+	refused("another predecessor", ErrFreezeV3Predecessor, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		b := g.body
 		b.PredecessorHash = bytes.Repeat([]byte{9}, 32)
 		g.rules.bodies[string(g.rawBody)] = b
 		return good(g, rec)
 	})
-	refused("a version-3 body under a V3 epoch's authority must name V3 as its predecessor", ErrFreezeV3Predecessor, func(g *v3Freeze, rec *evmroot.OrderedHandoffRecord) []byte {
+	refused("a version-3 body under a V3 epoch's authority must name V3 as its predecessor", ErrFreezeV3Predecessor, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		g.auth.priorVersion = freezeV3Version // the body was built over a version-1 predecessor
 		return good(g, rec)
 	})
-	refused("another candidate than the record's frozen identity", ErrFreezeV3Context, func(g *v3Freeze, rec *evmroot.OrderedHandoffRecord) []byte {
+	refused("another candidate than the record's frozen identity", ErrFreezeV3Context, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		rec.FrozenID = bytes.Repeat([]byte{8}, 32)
 		return good(g, rec)
 	})
-	refused("another body identity", ErrFreezeV3Context, func(g *v3Freeze, rec *evmroot.OrderedHandoffRecord) []byte {
+	refused("another body identity", ErrFreezeV3Context, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		rec.NextBodyID = bytes.Repeat([]byte{7}, 32)
 		rec.FrozenID = evmroot.D4FrozenID(rec.NextBodyID, g.body.StateSummary, g.parent, g.candidate, 0, g.predec)
 		return good(g, rec)
 	})
-	refused("readiness receipts refused", ErrFreezeV3Receipts, func(g *v3Freeze, rec *evmroot.OrderedHandoffRecord) []byte {
+	refused("readiness receipts refused", ErrFreezeV3Receipts, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		g.rules.receiptsErr = errors.New("a member's receipt is missing")
 		return good(g, rec)
 	})
-	refused("below the weighted quorum", ErrFreezeV3Quorum, func(g *v3Freeze, rec *evmroot.OrderedHandoffRecord) []byte {
+	refused("below the weighted quorum", ErrFreezeV3Quorum, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		return g.companion(t, *rec, "old-a", "old-b")
 	})
-	refused("a signature over another record", ErrFreezeV3Quorum, func(g *v3Freeze, rec *evmroot.OrderedHandoffRecord) []byte {
+	refused("a signature over another record", ErrFreezeV3Quorum, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		other := *rec
 		other.Attempt = 1
 		return g.companion(t, other, "old-a", "old-b", "old-c")

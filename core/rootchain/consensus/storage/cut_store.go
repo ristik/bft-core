@@ -7,13 +7,12 @@ import (
 	"errors"
 	"fmt"
 
-	"go.etcd.io/bbolt"
-
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
+	"go.etcd.io/bbolt"
 )
 
 // CutKey names the committed block a control cut belongs to by what the shards hold of it: the network, the root epoch and round of the
@@ -37,7 +36,7 @@ func (k CutKey) bytes() []byte {
 // authenticated independently against the historical authority of its epoch.
 type DurableCut struct {
 	_        struct{} `cbor:",toarray"`
-	Control  *evmroot.ControlState
+	Control  *handoffstate.ControlState
 	Path     *basetypes.UnicityTreeCertificate
 	Qc       *rctypes.QuorumCert
 	CommitQc *rctypes.QuorumCert
@@ -84,7 +83,7 @@ func cutEntryOf(b *ExecutedBlock) (*CutEntry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("building the unicity tree of block %d: %w", b.GetRound(), err)
 	}
-	path, err := tree.Certificate(evmroot.D4ControlPartition)
+	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	if err != nil {
 		return nil, fmt.Errorf("control leaf path of block %d: %w", b.GetRound(), err)
 	}

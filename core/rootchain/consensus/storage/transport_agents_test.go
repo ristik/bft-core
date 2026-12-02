@@ -5,8 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 )
 
 // P6 (#53): transport agents across the proposal -> selection boundary. Agents fetch the elected candidate with its proofs and
@@ -29,7 +28,7 @@ func TestTransportAgentsAcrossTheProposalSelectionBoundary(t *testing.T) {
 		f := newFixture(t)
 		a := f.build(t, f.candidate(t))
 		// agent B transports the same Election result but a different successor body (another state summary)
-		otherBody := f.build(t, f.candidate(t), func(_ *FreezeAssignmentAuthorization, b *evmroot.TrustBaseBodyV2) {
+		otherBody := f.build(t, f.candidate(t), func(_ *FreezeAssignmentAuthorization, b *trust.TrustBaseBodyV2) {
 			b.StateSummary = bytes.Repeat([]byte{4}, 32)
 		})
 		require.NotEqual(t, a.freeze.NextBodyID, otherBody.freeze.NextBodyID)

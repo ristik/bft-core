@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
@@ -133,7 +134,7 @@ func (f *vxPartitions) realOrchestration(t *testing.T) *partitions.Orchestration
 
 // committed runs Prepare, Freeze v5, Commit and the committed suffix through the executor, and returns the suffix (the old epoch's
 // checkpoint), the committed H and what the Freeze retained.
-func (f *vxPartitions) committed(t *testing.T) (*storage.ExecutedBlock, evmroot.OrderedHandoffRecord, vxRetained) {
+func (f *vxPartitions) committed(t *testing.T) (*storage.ExecutedBlock, handoffstate.OrderedHandoffRecord, vxRetained) {
 	g := f.genesis()
 	prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
 	fz := f.must(prep, f.block(prep, 12, 1_020, [][]byte{f.record("freeze", 0, 12).Bytes(), f.freezeV5(0)}))
@@ -156,7 +157,7 @@ func (f *vxPartitions) committed(t *testing.T) (*storage.ExecutedBlock, evmroot.
 
 // rootStore is a root's block store holding the retained artifacts as a root that delivered them (RetainHandoffArtifacts) holds them: the
 // candidate source the production executor reads (the block store itself), not the test's map.
-func (f *vxPartitions) rootStore(t *testing.T, record evmroot.OrderedHandoffRecord, retained vxRetained) (*storage.BlockStore, storage.BoltDB) {
+func (f *vxPartitions) rootStore(t *testing.T, record handoffstate.OrderedHandoffRecord, retained vxRetained) (*storage.BlockStore, storage.BoltDB) {
 	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "root.db"), storage.WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
@@ -171,7 +172,7 @@ func (f *vxPartitions) rootStore(t *testing.T, record evmroot.OrderedHandoffReco
 
 // activate executes the first block of the new epoch on the epoch anchor over the old checkpoint, as InstallEpochAnchor installs it, with
 // the root's block store as the executor's candidate source (as in production).
-func (f *vxPartitions) activate(t *testing.T, checkpoint *storage.ExecutedBlock, record evmroot.OrderedHandoffRecord, retained vxRetained) (*storage.ExecutedBlock, error) {
+func (f *vxPartitions) activate(t *testing.T, checkpoint *storage.ExecutedBlock, record handoffstate.OrderedHandoffRecord, retained vxRetained) (*storage.ExecutedBlock, error) {
 	store, _ := f.rootStore(t, record, retained)
 	shards, err := storage.DerivedChangeShardsForTest(store, record)
 	require.NoError(t, err)
@@ -194,7 +195,7 @@ func (f *vxPartitions) acceptedUpdate() bool {
 
 // closure is the CloseLiability of the old epoch the first block of the new one must carry (the closure duty is always on in VR mode),
 // over a closure authority that vouches for it.
-func (f *vxPartitions) closure(t *testing.T, record evmroot.OrderedHandoffRecord) rctypes.PosControl {
+func (f *vxPartitions) closure(t *testing.T, record handoffstate.OrderedHandoffRecord) rctypes.PosControl {
 	asg := [32]byte{0xa5}
 	ids := []evmassign.Identity{f.k[0], f.k[1]}
 	ed, err := evmassign.AssignmentExposureDigest(evmassign.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}, asg, ids)
@@ -420,11 +421,11 @@ func TestVRAChangeOfAPartitionAddedInTheSameOutputIsRejectedInvalid(t *testing.T
 // the real Freeze and Commit produced.
 type vxEntry struct {
 	f      *vxPartitions
-	record evmroot.OrderedHandoffRecord
+	record handoffstate.OrderedHandoffRecord
 }
 
-func (e vxEntry) Handoff() (evmroot.VerifiedHandoff, evmroot.EpochGenesis, bool) {
-	return evmroot.VerifiedHandoff{Record: e.record}, evmroot.EpochGenesis{}, true
+func (e vxEntry) Handoff() (evmroot.VerifiedHandoff, handoffstate.EpochGenesis, bool) {
+	return evmroot.VerifiedHandoff{Record: e.record}, handoffstate.EpochGenesis{}, true
 }
 func (e vxEntry) Epoch() uint64              { return e.record.Epoch + 1 }
 func (e vxEntry) Start() uint64              { return e.record.ActivationRound }

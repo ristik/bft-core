@@ -9,7 +9,8 @@ import (
 	"errors"
 	"math"
 
-	"github.com/unicitynetwork/bft-core/core/epoch/identity"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -30,7 +31,7 @@ var (
 )
 
 const Version uint64 = 2
-const PipelineDepth uint64 = evmroot.PipelineDepth
+const PipelineDepth uint64 = handoffstate.PipelineDepth
 const MaxEncodedLength = 16 * 1024
 const MaxShardLength = 256
 
@@ -117,7 +118,7 @@ func raw(v any) ([]byte, error) {
 }
 func hash(v ...any) [32]byte { b, _ := enc(v...); return sha256.Sum256(b) }
 func (c Context) Encode() ([]byte, error) {
-	if len(c.Shard) > MaxShardLength || c.Partition == uint32(evmroot.D4ControlPartition) {
+	if len(c.Shard) > MaxShardLength || c.Partition == uint32(handoffstate.D4ControlPartition) {
 		return nil, ErrCodec
 	}
 	return enc("UNICITY_HANDOFF_CONTEXT", Version, c.Network, c.Epoch, c.Attempt, c.MinActivation, uint64(c.Partition), c.Shard, c.Predecessor[:], c.Candidate[:])
@@ -143,7 +144,7 @@ func DecodeContext(data []byte) (Context, error) {
 	}
 	c.Partition = uint32(p)
 	c.Shard, e = raw(v[7])
-	if e != nil || len(c.Shard) > MaxShardLength || c.Partition == uint32(evmroot.D4ControlPartition) {
+	if e != nil || len(c.Shard) > MaxShardLength || c.Partition == uint32(handoffstate.D4ControlPartition) {
 		return c, ErrCodec
 	}
 	c.Predecessor, e = b32(v[8])
@@ -224,8 +225,8 @@ func (r AckRecord) Encode() ([]byte, error) {
 	return enc("UNICITY_HANDOFF_ACK", Version, r.FrozenID[:], r.CommitID[:], r.FrozenParent[:], r.SuccessorParent[:], r.SuccessorTR[:], r.EVMRound)
 }
 
-func (r CommitRecord) D4Record(c Context) evmroot.OrderedHandoffRecord {
-	return evmroot.OrderedHandoffRecord{
+func (r CommitRecord) D4Record(c Context) handoffstate.OrderedHandoffRecord {
+	return handoffstate.OrderedHandoffRecord{
 		Network: c.Network, Epoch: c.Epoch, Attempt: c.Attempt,
 		OrderedRound: r.Round, ActivationRound: r.Activation,
 		PredecessorBodyID: c.Predecessor[:], FrozenID: r.FrozenID[:],
@@ -286,7 +287,7 @@ type Machine struct {
 	Ack      AckRecord
 	Final    bool
 	Verified *VerifiedRecord
-	Genesis  *evmroot.EpochGenesis
+	Genesis  *handoffstate.EpochGenesis
 	old      OldSetVerifier
 	ack      NewEpochAckVerifier
 }
@@ -318,7 +319,7 @@ func (m *Machine) Prepare(proof []byte) error {
 	m.Phase = Prepared
 	return nil
 }
-func (m *Machine) FreezeWith(r FreezeRecord, body evmroot.TrustBaseBodyV2, expectedParent [32]byte, proof []byte) error {
+func (m *Machine) FreezeWith(r FreezeRecord, body trust.TrustBaseBodyV2, expectedParent [32]byte, proof []byte) error {
 	if m.Phase != Prepared {
 		return ErrPhase
 	}
@@ -419,11 +420,11 @@ type SnapshotVerifier interface {
 	VerifyHandoffSnapshot(evmroot.VerifiedHandoff) error
 }
 
-func (m *Machine) bootstrapMachineFields(v evmroot.VerifiedHandoff, g evmroot.EpochGenesis) bool {
+func (m *Machine) bootstrapMachineFields(v evmroot.VerifiedHandoff, g handoffstate.EpochGenesis) bool {
 	return m.Verified != nil && v.CommitSealRound == m.Verified.CommitSealRound && bytes.Equal(g.FrozenID, m.Freeze.FrozenID[:]) && bytes.Equal(g.NextBodyID, m.Commit.Body[:])
 }
 
-func (m *Machine) Bootstrap(v evmroot.VerifiedHandoff, body evmroot.TrustBaseBodyV2, g evmroot.EpochGenesis, s SnapshotVerifier) error {
+func (m *Machine) Bootstrap(v evmroot.VerifiedHandoff, body trust.TrustBaseBodyV2, g handoffstate.EpochGenesis, s SnapshotVerifier) error {
 	if m.Phase != Committed || !m.Final || !m.bootstrapMachineFields(v, g) || v.RecordID == nil || !bytes.Equal(v.RecordID, m.Commit.ID[:]) || !bytes.Equal(v.Record.Bytes(), m.Commit.D4Record(m.Context).Bytes()) || v.Epoch != m.Context.Epoch || v.OrderRound != m.Commit.Round || !bytes.Equal(v.Root, m.Verified.StateRoot[:]) || !bytes.Equal(v.ControlDigest, m.Verified.ControlDigest[:]) || g.Epoch != m.Context.Epoch+1 || g.Start != m.Commit.Activation {
 		return ErrProof
 	}
@@ -509,17 +510,17 @@ func sameContext(a, b Context) bool {
 
 // ActivatedInterval uses the WP1 durable activation encoding. The caller must
 // persist it atomically with the verified commit and close the prior interval.
-func (m *Machine) ActivatedInterval(body evmroot.TrustBaseBodyV2, end uint64) (m2contract.TrustInterval, error) {
+func (m *Machine) ActivatedInterval(body trust.TrustBaseBodyV2, end uint64) (trust.TrustInterval, error) {
 	if m.Phase < Committed || m.Phase == Aborted || !m.Final {
-		return m2contract.TrustInterval{}, ErrNotFinal
+		return trust.TrustInterval{}, ErrNotFinal
 	}
 	id := body.Identity()
 	if id != m.Commit.Body {
-		return m2contract.TrustInterval{}, ErrBody
+		return trust.TrustInterval{}, ErrBody
 	}
-	r := m2contract.TrustInterval{Body: body, Activation: evmroot.ActivatedTrustBase{BodyIdentity: id[:], EpochStart: m.Commit.Activation, ActivationCommitID: m.Commit.ID[:]}, End: end}
+	r := trust.TrustInterval{Body: body, Activation: trust.ActivatedTrustBase{BodyIdentity: id[:], EpochStart: m.Commit.Activation, ActivationCommitID: m.Commit.ID[:]}, End: end}
 	if _, err := r.Encode(); err != nil {
-		return m2contract.TrustInterval{}, err
+		return trust.TrustInterval{}, err
 	}
 	return r, nil
 }

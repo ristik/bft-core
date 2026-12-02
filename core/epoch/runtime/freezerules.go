@@ -3,11 +3,11 @@ package q3active
 import (
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // ErrFreeze is returned by the V3 freeze rules for a body, predecessor or receipt set the old committee must not endorse.
@@ -28,9 +28,9 @@ func (FreezeRules) VerifyBody(raw []byte) (storage.V3Body, error) {
 	if err != nil {
 		return storage.V3Body{}, errors.Join(ErrFreeze, err)
 	}
-	members := make([]evmassign.RootMember, len(b.Members))
+	members := make([]trust.RootMember, len(b.Members))
 	for i, m := range b.Members {
-		members[i] = evmassign.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight}
+		members[i] = trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight}
 	}
 	operator, err := evmroot.D4OperatorCandidateDigest(b.Members)
 	if err != nil {

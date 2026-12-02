@@ -8,15 +8,15 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/unicitynetwork/bft-core/evm/registry/client"
-
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 type queuedFake struct {
-	queued []vrschema.Activation
+	queued []rules.Activation
 	got    *[][32]byte
 }
 
@@ -26,7 +26,7 @@ func (queuedFake) OpenOutput(context.Context, [32]byte, [32]byte) (*vrhandoff.Ou
 func (queuedFake) HeaderNumber(_ context.Context, h [32]byte) (uint64, error) {
 	return uint64(h[0]), nil
 }
-func (f queuedFake) QueuedSchedules(_ context.Context, h [32]byte) ([]vrschema.Activation, error) {
+func (f queuedFake) QueuedSchedules(_ context.Context, h [32]byte) ([]rules.Activation, error) {
 	*f.got = append(*f.got, h)
 	return f.queued, nil
 }
@@ -34,18 +34,18 @@ func (f queuedFake) QueuedSchedules(_ context.Context, h [32]byte) ([]vrschema.A
 // Through the real observer path: with NO open output at all, a ScheduleActivation change VR still holds Queued is reported to the
 // warning (design section 7.4, astra r3 item 3), and keeps being reported with every later observation until the next read says otherwise.
 func TestObserverReportsAQueuedChangeWithNoOpenOutput(t *testing.T) {
-	queued := vrschema.Activation{RuleID: vrschema.RuleID("unknown"), ReleaseDigest: vrschema.Word{1}, RootEpoch: 12, State: vrschema.ActActive, ChangeID: 3}
-	var got [][]vrschema.Activation
+	queued := rules.Activation{RuleID: vrschema.RuleID("unknown"), ReleaseDigest: vrschema.Word{1}, RootEpoch: 12, State: rules.ActActive, ChangeID: 3}
+	var got [][]rules.Activation
 	var hashes [][32]byte
-	o := &Observer{Reader: queuedFake{queued: []vrschema.Activation{queued}, got: &hashes}, Outputs: NewOutputs(), SyncQueued: true,
-		OnPending: func(a []vrschema.Activation) { got = append(got, a) }}
+	o := &Observer{Reader: queuedFake{queued: []rules.Activation{queued}, got: &hashes}, Outputs: NewOutputs(), SyncQueued: true,
+		OnPending: func(a []rules.Activation) { got = append(got, a) }}
 	require.NoError(t, o.Observe(context.Background(), CertifiedEVM{BlockHash: [32]byte{7}, ShardRound: 3, StateRoot: [32]byte{1}, RootRound: 1}))
 	require.NotEmpty(t, got)
-	require.Equal(t, []vrschema.Activation{queued}, got[len(got)-1], "the queued change is reported although no output is open")
+	require.Equal(t, []rules.Activation{queued}, got[len(got)-1], "the queued change is reported although no output is open")
 	require.Equal(t, [][32]byte{{7}}, hashes, "the queue is read at the certified block's hash, not its number")
 	// the next observed block (within QueuedEvery, so no new read) still carries it
 	require.NoError(t, o.Observe(context.Background(), CertifiedEVM{BlockHash: [32]byte{8}, ShardRound: 3, StateRoot: [32]byte{2}, RootRound: 2, ParentRound: 1}))
-	require.Equal(t, []vrschema.Activation{queued}, got[len(got)-1])
+	require.Equal(t, []rules.Activation{queued}, got[len(got)-1])
 }
 
 // The real RPC selector: the queue reads carry the certified block's HASH (EIP-1898), unequal to anything derived from a round or number

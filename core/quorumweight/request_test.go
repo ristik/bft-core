@@ -7,10 +7,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
-
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 func TestMajorityThreshold(t *testing.T) {
@@ -241,11 +241,11 @@ func TestUnitRequestContextRefusals(t *testing.T) {
 // coupled builds an EVM PDR whose root side mirrors the weights.
 func coupled(t *testing.T, ws ...uint64) (*types.PartitionDescriptionRecord, *Coupling) {
 	evm := make([]*types.NodeInfo, len(ws))
-	root := make([]evmassign.RootMember, len(ws))
+	root := make([]trust.RootMember, len(ws))
 	bind := make([]evmassign.Binding, len(ws))
 	for i, w := range ws {
 		evm[i] = &types.NodeInfo{NodeID: fmt.Sprintf("e%03d", i), SigKey: key(t, i+1), Stake: w}
-		root[i] = evmassign.RootMember{NodeID: fmt.Sprintf("r%03d", i), Key: key(t, i+1001), Weight: w}
+		root[i] = trust.RootMember{NodeID: fmt.Sprintf("r%03d", i), Key: key(t, i+1001), Weight: w}
 		bind[i] = evmassign.Binding{RootNodeID: root[i].NodeID, EVMNodeID: evm[i].NodeID}
 	}
 	return pdr(evmassign.EVMPartitionTypeID, evm), &Coupling{RootEpoch: 7, RootBodyID: []byte("body-7"), Root: root, Bindings: bind}

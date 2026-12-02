@@ -4,19 +4,19 @@ import (
 	"context"
 	"crypto"
 	"errors"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/install"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -469,7 +469,7 @@ func TestLineageServesTheVerifiedProjectionOfAnActivatedEpoch(t *testing.T) {
 		bent.QuorumThreshold = 1
 		for name, rec := range map[string]trusthistorystore.Record{
 			"another committee":     {Epoch: 1, V1: &bent},
-			"a V2 body":             {Epoch: 1, V1: f.Old, V2: &evmroot.TrustBaseBodyV2{}},
+			"a V2 body":             {Epoch: 1, V1: f.Old, V2: &trust.TrustBaseBodyV2{}},
 			"a verified projection": {Epoch: 1, V1: f.Old, Verified: f.Old},
 			"no V1":                 {Epoch: 1},
 		} {
@@ -646,7 +646,7 @@ func TestActivateAndRecoverAreFenced(t *testing.T) {
 	require.NoError(t, rt.Recover(ctx))
 	refuse := errors.New("UpgradeRequired")
 	var seen []uint64
-	rt.SetFence(func(epoch uint64, sched []vrschema.Activation) error {
+	rt.SetFence(func(epoch uint64, sched []rules.Activation) error {
 		seen = append(seen, epoch)
 		require.Empty(t, sched)
 		return refuse
@@ -655,6 +655,6 @@ func TestActivateAndRecoverAreFenced(t *testing.T) {
 	require.Equal(t, []uint64{2}, seen, "decided from the authenticated checkpoint of the bundle, with no endpoint")
 	require.Nil(t, rt.Snapshot(), "nothing of the refused epoch is staged or published")
 	require.Equal(t, 0, p.root.Installs)
-	rt.SetFence(func(uint64, []vrschema.Activation) error { return nil })
+	rt.SetFence(func(uint64, []rules.Activation) error { return nil })
 	require.NoError(t, rt.Activate(ctx, p.bundle()), "the same bundle installs once the fence passes")
 }

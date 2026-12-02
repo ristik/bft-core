@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
@@ -26,7 +28,7 @@ type h1381 struct {
 	recovered *BlockStore
 	db        PersistentStore
 	block     *rctypes.BlockData // H at round 6
-	commit    evmroot.OrderedHandoffRecord
+	commit    handoffstate.OrderedHandoffRecord
 }
 
 func newH1381(t *testing.T) *h1381 {
@@ -77,7 +79,7 @@ func newH1381(t *testing.T) *h1381 {
 }
 
 // endorsed is the cold root's endorsed control of round 5.
-func (h *h1381) endorsed(t *testing.T) *evmroot.ControlState {
+func (h *h1381) endorsed(t *testing.T) *handoffstate.ControlState {
 	return mustBlock(t, h.recovered, 5).ShardState.Control
 }
 
@@ -419,9 +421,9 @@ func TestRootOnlyFreezeMustCommitTheOperatorCandidate(t *testing.T) {
 			return d[:]
 		},
 		"the operator candidate of another committee": func(f *assignmentFixture, _ builtFreeze) []byte {
-			var ws evmroot.WeightSet
+			var ws trust.WeightSet
 			for _, m := range f.rootMembers()[:3] {
-				ws = append(ws, evmroot.Member{StakingID: m.NodeID, NodeID: m.NodeID, ConsensusKey: m.Key, Weight: 1})
+				ws = append(ws, trust.Member{StakingID: m.NodeID, NodeID: m.NodeID, ConsensusKey: m.Key, Weight: 1})
 			}
 			d, err := evmroot.D4OperatorCandidateDigest(ws)
 			require.NoError(t, err)

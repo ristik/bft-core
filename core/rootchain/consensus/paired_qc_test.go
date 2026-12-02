@@ -8,9 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
@@ -19,8 +17,9 @@ import (
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // pairedCommittee is four fixed keys with trust bases for epochs 1 to 3; epoch 2 (and so 3) signs with scheme 2.
@@ -103,9 +102,9 @@ func committedBlock(t *testing.T) (*storage.ExecutedBlock, []byte) {
 	shardState.IR.Hash = bytes.Repeat([]byte{0x37}, 32)
 	shardState.RootHash = bytes.Clone(shardState.IR.Hash) // the last certified root hash is the state hash of the input record
 	predecessor := bytes.Repeat([]byte{1}, 32)
-	record := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 4, ActivationRound: 7, PredecessorBodyID: predecessor,
+	record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 4, ActivationRound: 7, PredecessorBodyID: predecessor,
 		NextBodyID: bytes.Repeat([]byte{3}, 32), FrozenID: bytes.Repeat([]byte{2}, 32), SuccessorTRHash: bytes.Repeat([]byte{6}, 32), Kind: "commit"}
-	control := evmroot.ControlState{Network: 5, Epoch: 1, OrderedRound: 4, PredecessorBodyID: predecessor, Phase: "committed", RecordBytes: record.Bytes(),
+	control := handoffstate.ControlState{Network: 5, Epoch: 1, OrderedRound: 4, PredecessorBodyID: predecessor, Phase: "committed", RecordBytes: record.Bytes(),
 		PreviousDigest: bytes.Repeat([]byte{4}, 32), FrozenParent: bytes.Repeat([]byte{5}, 32)}
 	key := types.PartitionShardID{PartitionID: partitionID, ShardID: shardID.Key()}
 	state := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: shardState}, Changed: storage.ShardSet{key: {}}, Control: &control}

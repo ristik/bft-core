@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // ErrRecoveryExemption is returned when a link claims the readiness exemption of an exact recovery K and does not earn it.
@@ -67,9 +67,9 @@ func recoveryHolds(b BodyV3, c evmassign.Candidate, priorPreimage []byte) error 
 		return errors.New("the recovery names other root members than the body")
 	}
 	want := slices.Clone(b.Members)
-	slices.SortFunc(want, func(x, y evmroot.Member) int { return bytes.Compare([]byte(x.NodeID), []byte(y.NodeID)) })
+	slices.SortFunc(want, func(x, y trust.Member) int { return bytes.Compare([]byte(x.NodeID), []byte(y.NodeID)) })
 	got := slices.Clone(c.RootMembers)
-	slices.SortFunc(got, func(x, y evmassign.RootMember) int { return bytes.Compare([]byte(x.NodeID), []byte(y.NodeID)) })
+	slices.SortFunc(got, func(x, y trust.RootMember) int { return bytes.Compare([]byte(x.NodeID), []byte(y.NodeID)) })
 	for i := range want {
 		if want[i].NodeID != got[i].NodeID || want[i].Weight != got[i].Weight || !bytes.Equal(want[i].ConsensusKey, got[i].Key) {
 			return errors.New("the recovery names other root members than the body")

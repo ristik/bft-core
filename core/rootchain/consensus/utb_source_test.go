@@ -9,24 +9,24 @@ import (
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
-
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 type fakeHandoffState struct {
-	record evmroot.OrderedHandoffRecord
+	record handoffstate.OrderedHandoffRecord
 	ok     bool
 	err    error
 	bodies map[string][]byte
 	asked  []uint64
 }
 
-func (f *fakeHandoffState) HandoffCommittedAt(round, epoch uint64, rootHash []byte) (evmroot.OrderedHandoffRecord, bool, error) {
+func (f *fakeHandoffState) HandoffCommittedAt(round, epoch uint64, rootHash []byte) (handoffstate.OrderedHandoffRecord, bool, error) {
 	f.asked = append(f.asked, round)
 	return f.record, f.ok, f.err
 }
@@ -40,7 +40,7 @@ func (f *fakeHandoffState) HandoffBody(id []byte) ([]byte, error) {
 }
 
 type utbMember struct {
-	ws     evmroot.Member
+	ws     trust.Member
 	signer abcrypto.Signer
 }
 
@@ -55,13 +55,13 @@ func utbCommittee(t *testing.T, n int) []utbMember {
 		require.NoError(t, err)
 		id, err := peer.IDFromPublicKey(pub)
 		require.NoError(t, err)
-		out = append(out, utbMember{evmroot.Member{StakingID: fmt.Sprintf("s%d", i), NodeID: id.String(), ConsensusKey: pk, Weight: 1}, s})
+		out = append(out, utbMember{trust.Member{StakingID: fmt.Sprintf("s%d", i), NodeID: id.String(), ConsensusKey: pk, Weight: 1}, s})
 	}
 	return out
 }
 
-func weightSet(ms []utbMember) evmroot.WeightSet {
-	var ws evmroot.WeightSet
+func weightSet(ms []utbMember) trust.WeightSet {
+	var ws trust.WeightSet
 	for _, m := range ms {
 		ws = append(ws, m.ws)
 	}
@@ -73,7 +73,7 @@ func TestUTBSuccessorDerivesTheSameEntryFromV2AndQ3Bodies(t *testing.T) {
 	ws := weightSet(ms)
 	state, change := bytes.Repeat([]byte{0x22}, 32), bytes.Repeat([]byte{0x33}, 32)
 	pred := bytes.Repeat([]byte{5}, 32)
-	v2 := evmroot.TrustBaseBodyV2{Version: evmroot.TrustBaseVersion, NetworkID: 5, Epoch: 2, EarliestActivation: 50, Members: ws, RootThreshold: 3, StateSummary: state, ChangeRecordHash: change, PredecessorHash: pred}
+	v2 := trust.TrustBaseBodyV2{Version: trust.TrustBaseVersion, NetworkID: 5, Epoch: 2, EarliestActivation: 50, Members: ws, RootThreshold: 3, StateSummary: state, ChangeRecordHash: change, PredecessorHash: pred}
 	var g [32]byte
 	g[0] = 1
 	v3 := q3format.BodyV3{Network: 5, Epoch: 2, EarliestActivation: 50, Members: ws, RootThreshold: 3, StateSummary: state, ChangeRecordHash: change, PredecessorHash: pred, Config: q3format.Q3ConfigUTB(5, g)}
@@ -88,7 +88,7 @@ func TestUTBSuccessorDerivesTheSameEntryFromV2AndQ3Bodies(t *testing.T) {
 	}
 	const activation = 120
 	mk := func(id [32]byte, raw []byte) *fakeHandoffState {
-		return &fakeHandoffState{ok: true, record: evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, ActivationRound: activation, NextBodyID: id[:], Kind: "commit"},
+		return &fakeHandoffState{ok: true, record: handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, ActivationRound: activation, NextBodyID: id[:], Kind: "commit"},
 			bodies: map[string][]byte{string(id[:]): raw}}
 	}
 	id2, id3 := v2.Identity(), v3.Identity()

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
@@ -18,7 +19,6 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -184,7 +184,7 @@ func vrRejectionManager(t *testing.T, f *vrhandofffix.Fixture, pins vrstate.Pins
 		next := vrschema.U64(2)
 		control.Phase, control.OrderedRound = "prepared", parent.GetRound()
 		control.FrozenParent, control.PreviousDigest = f.Src.EVMBlockHash, previous[:]
-		control.RecordBytes = (evmroot.OrderedHandoffRecord{Network: control.Network, Epoch: control.Epoch, Kind: "prepare",
+		control.RecordBytes = (handoffstate.OrderedHandoffRecord{Network: control.Network, Epoch: control.Epoch, Kind: "prepare",
 			OrderedRound: control.OrderedRound, ActivationRound: 200, PredecessorBodyID: control.PredecessorBodyID,
 			NextBodyID: next[:], FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}).Bytes()
 	}

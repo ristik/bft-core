@@ -8,12 +8,11 @@ import (
 	"crypto"
 	"fmt"
 
-	"github.com/unicitynetwork/bft-core/core/epoch/identity"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -29,7 +28,7 @@ type Verifier struct {
 	Signing func(epoch uint64) (votesig.Config, error)
 }
 
-func (vf Verifier) VerifyActivation(_ context.Context, prior trusthistorystore.Record, in m2contract.TrustInterval, proof []byte) error {
+func (vf Verifier) VerifyActivation(_ context.Context, prior trusthistorystore.Record, in trust.TrustInterval, proof []byte) error {
 	if !proofSizeAllowed(len(proof)) {
 		return trusthistorystore.ErrProof
 	}
@@ -57,7 +56,7 @@ func (vf Verifier) VerifyActivation(_ context.Context, prior trusthistorystore.R
 		if err != nil {
 			return fmt.Errorf("%w: %v", trusthistorystore.ErrProof, err)
 		}
-		link, linkErr := evmroot.FirstV2PredecessorHash(evmroot.V1Anchor{Version: 1, NetworkID: uint64(old.NetworkID), Epoch: old.Epoch, HashIncludingSigs: recordPredecessor})
+		link, linkErr := trust.FirstV2PredecessorHash(trust.V1Anchor{Version: 1, NetworkID: uint64(old.NetworkID), Epoch: old.Epoch, HashIncludingSigs: recordPredecessor})
 		if linkErr != nil || !bytes.Equal(in.Body.PredecessorHash, link) {
 			return trusthistorystore.ErrProof
 		}

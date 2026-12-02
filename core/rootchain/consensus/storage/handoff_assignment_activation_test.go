@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -50,13 +51,13 @@ func (f *assignmentFixture) seedFees(t *testing.T) {
 
 type committedAssignment struct {
 	built      builtFreeze
-	commit     evmroot.OrderedHandoffRecord
+	commit     handoffstate.OrderedHandoffRecord
 	candidate  evmassign.Candidate
 	activated  *types.PartitionDescriptionRecord
 	successorT []byte
 	head       *abdrc.CommittedBlock
 	verified   evmroot.VerifiedHandoff
-	genesis    evmroot.EpochGenesis
+	genesis    handoffstate.EpochGenesis
 }
 
 func (f *assignmentFixture) commitAssignment(t *testing.T) committedAssignment {
@@ -106,7 +107,7 @@ func (f *assignmentFixture) commitAssignment(t *testing.T) committedAssignment {
 	require.NoError(t, err)
 	v := evmroot.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
 		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: 4, CommitSealRound: 5, Epoch: 1}
-	g := evmroot.EpochGenesis{Network: 5, Epoch: 2, Start: 7, OrderedRound: 4, NextBodyID: commit.NextBodyID,
+	g := handoffstate.EpochGenesis{Network: 5, Epoch: 2, Start: 7, OrderedRound: 4, NextBodyID: commit.NextBodyID,
 		RecordID: commit.ID(), Root: suffix.RootHash, ControlDigest: v.ControlDigest, FrozenID: commit.FrozenID, SuccessorTRHash: trHash}
 	return committedAssignment{built: b, commit: commit, candidate: c, activated: activated, successorT: trHash, head: head, verified: v, genesis: g}
 }
@@ -405,7 +406,7 @@ func TestAbortThenRetryWithAnotherAssignmentInstallsOnlyTheRetry(t *testing.T) {
 	require.NoError(t, err)
 	v := evmroot.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
 		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: 7, CommitSealRound: 8, Epoch: 1}
-	g := evmroot.EpochGenesis{Network: 5, Epoch: 2, Start: commit.ActivationRound, OrderedRound: 7, NextBodyID: commit.NextBodyID,
+	g := handoffstate.EpochGenesis{Network: 5, Epoch: 2, Start: commit.ActivationRound, OrderedRound: 7, NextBodyID: commit.NextBodyID,
 		RecordID: commit.ID(), Root: suffix.RootHash, ControlDigest: v.ControlDigest, FrozenID: commit.FrozenID, SuccessorTRHash: commit.SuccessorTRHash}
 	_, err = f.store.InstallEpochAnchor(head, v, g)
 	require.NoError(t, err)
@@ -458,7 +459,7 @@ func freshResult(c evmassign.Candidate, id byte) evmassign.Candidate {
 	return c
 }
 
-func (f *assignmentFixture) abortCompanionFor(t *testing.T, r evmroot.OrderedHandoffRecord) []byte {
+func (f *assignmentFixture) abortCompanionFor(t *testing.T, r handoffstate.OrderedHandoffRecord) []byte {
 	t.Helper()
 	message, err := AbortEndorsementBytes(r)
 	require.NoError(t, err)

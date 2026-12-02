@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
@@ -38,12 +39,12 @@ var ErrRecord = errors.New("vrschedule: no handoff record for this control state
 
 // PrepareRecord is the Prepare of the plan at round: its body's identity and an activation round at the floor or the body's earliest
 // activation, whichever is later.
-func PrepareRecord(p PreparePlan, control *evmroot.ControlState, round uint64) ([]byte, error) {
+func PrepareRecord(p PreparePlan, control *handoffstate.ControlState, round uint64) ([]byte, error) {
 	if control == nil || round > ^uint64(0)-storage.PrepareActivationFloorRounds {
 		return nil, ErrRecord
 	}
 	id := p.Body.Identity()
-	r := evmroot.OrderedHandoffRecord{Network: control.Network, Epoch: control.Epoch, Attempt: p.Attempt, OrderedRound: round,
+	r := handoffstate.OrderedHandoffRecord{Network: control.Network, Epoch: control.Epoch, Attempt: p.Attempt, OrderedRound: round,
 		ActivationRound: max(p.Body.EarliestActivation, round+storage.PrepareActivationFloorRounds), PredecessorBodyID: bytes.Clone(p.Predecessor),
 		NextBodyID: id[:], Kind: "prepare", FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}
 	return r.Bytes(), nil
@@ -51,7 +52,7 @@ func PrepareRecord(p PreparePlan, control *evmroot.ControlState, round uint64) (
 
 // FreezeRecord is the Freeze of the prepared plan at round with its Freeze v5 companion (the certificate, the rule-support evidence and the
 // witness over VR at the frozen parent).
-func FreezeRecord(p PreparePlan, control *evmroot.ControlState, round uint64, witness []byte) ([][]byte, error) {
+func FreezeRecord(p PreparePlan, control *handoffstate.ControlState, round uint64, witness []byte) ([][]byte, error) {
 	if control == nil || control.Phase != "prepared" || len(control.FrozenParent) != 32 {
 		return nil, ErrRecord
 	}
@@ -73,7 +74,7 @@ func FreezeRecord(p PreparePlan, control *evmroot.ControlState, round uint64, wi
 
 // CommitRecord is H of the endorsed plan at round: the activation round no nearer than the margin, and the successor technical record the
 // candidate's assignment derives over the frozen shard.
-func CommitRecord(p PreparePlan, control *evmroot.ControlState, round uint64, frozen *storage.ShardInfo, hash crypto.Hash) ([]byte, error) {
+func CommitRecord(p PreparePlan, control *handoffstate.ControlState, round uint64, frozen *storage.ShardInfo, hash crypto.Hash) ([]byte, error) {
 	if control == nil || control.Phase != "endorsed" || frozen == nil {
 		return nil, ErrRecord
 	}

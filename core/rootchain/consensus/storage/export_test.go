@@ -4,12 +4,13 @@ import (
 	"crypto"
 	"log/slog"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -25,8 +26,8 @@ const FreezeV4VersionForTest = freezeV4Version
 // RejectForTest runs one RejectResult control through the control executor: the PoS record state before it, the handoff control state after
 // the block's handoff record, and the EVM state the parent certified. It returns the replaced control state, the projected records and the
 // PoS record state after it.
-func RejectForTest(state rootrecords.State, control *evmroot.ControlState, latestRoot [32]byte, latestBlock []byte, block *rctypes.BlockData,
-	c rctypes.PosControl, svc *PosServices) (*evmroot.ControlState, []rootrecords.Record, rootrecords.State, error) {
+func RejectForTest(state rootrecords.State, control *handoffstate.ControlState, latestRoot [32]byte, latestBlock []byte, block *rctypes.BlockData,
+	c rctypes.PosControl, svc *PosServices) (*handoffstate.ControlState, []rootrecords.Record, rootrecords.State, error) {
 	step := posStep{on: true, state: state}
 	block.Payload.PosControls = []rctypes.PosControl{c}
 	replaced, err := step.controls(block, svc, posEnv{Control: control, LatestEVMRoot: latestRoot, LatestEVMBlock: latestBlock, LatestEVMOK: true})
@@ -37,7 +38,7 @@ func RejectForTest(state rootrecords.State, control *evmroot.ControlState, lates
 // root committee and the successor-body link, and admits a recovery companion by answering FreezeParent (it records the calls).
 type TestVRAuthority struct {
 	Pred         []byte
-	Root         []evmassign.RootMember
+	Root         []trust.RootMember
 	Link         []byte
 	FreezeParent []byte
 	FreezeErr    error
@@ -49,13 +50,13 @@ type TestVRAuthority struct {
 func (a *TestVRAuthority) CurrentQuorumThreshold() uint64 { return a.Quorum }
 
 func (a *TestVRAuthority) Predecessor() []byte { return a.Pred }
-func (a *TestVRAuthority) VerifyFreeze(evmroot.OrderedHandoffRecord, []byte) ([]byte, error) {
+func (a *TestVRAuthority) VerifyFreeze(handoffstate.OrderedHandoffRecord, []byte) ([]byte, error) {
 	a.FreezeCalls++
 	return a.FreezeParent, a.FreezeErr
 }
-func (a *TestVRAuthority) VerifyAbort(evmroot.OrderedHandoffRecord, []byte) error { return nil }
-func (a *TestVRAuthority) CurrentRoot() []evmassign.RootMember                    { return a.Root }
-func (a *TestVRAuthority) vrSuccessorLink(uint64, uint64) ([]byte, error)         { return a.Link, nil }
+func (a *TestVRAuthority) VerifyAbort(handoffstate.OrderedHandoffRecord, []byte) error { return nil }
+func (a *TestVRAuthority) CurrentRoot() []trust.RootMember                             { return a.Root }
+func (a *TestVRAuthority) vrSuccessorLink(uint64, uint64) ([]byte, error)              { return a.Link, nil }
 
 // ExtendForTest executes block on parent through the real block executor with the given authority, retained candidates and services.
 func ExtendForTest(parent *ExecutedBlock, block *rctypes.BlockData, orch Orchestration, a *TestVRAuthority,
@@ -109,7 +110,7 @@ func AckVRForTest(state rootrecords.State, vr vradmit.RootState, candidates inte
 
 // VRFreezeForTest runs the companion filter of a VR chain's handoff authority over base: a Freeze v5 is judged with the VR services, an
 // exact-recovery V3 companion is handed to base, anything else is refused.
-func VRFreezeForTest(base *TestVRAuthority, svc *VRServices, r evmroot.OrderedHandoffRecord, companion []byte) ([]byte, error) {
+func VRFreezeForTest(base *TestVRAuthority, svc *VRServices, r handoffstate.OrderedHandoffRecord, companion []byte) ([]byte, error) {
 	v := vrStep{on: true}
 	a := &vrFreezeAuthority{handoffAuthority: base, vr: &v, svc: svc}
 	return a.VerifyFreeze(r, companion)
@@ -121,7 +122,7 @@ func InstallCommittedForTest(artifacts interface {
 	HandoffBody([]byte) ([]byte, error)
 	HandoffCandidate([]byte) ([]byte, error)
 	HandoffVRCandidate([]byte) ([]byte, error)
-}, orch Orchestration, oldRoot *ExecutedBlock, record evmroot.OrderedHandoffRecord) error {
+}, orch Orchestration, oldRoot *ExecutedBlock, record handoffstate.OrderedHandoffRecord) error {
 	return installCommittedAssignmentFrom(testArtifacts{artifacts: artifacts}, orch, crypto.SHA256, oldRoot, record, record.OrderedRound)
 }
 
@@ -144,14 +145,14 @@ func (a testArtifacts) HandoffVRCandidate(id []byte) ([]byte, error) {
 }
 
 // ExpectedCommitTRForTest is the successor technical record hash a Commit of record must bind for the frozen shard state si.
-func ExpectedCommitTRForTest(candidates interface{ HandoffCandidate([]byte) ([]byte, error) }, endorsed *evmroot.ControlState, record evmroot.OrderedHandoffRecord, si *ShardInfo) ([]byte, error) {
+func ExpectedCommitTRForTest(candidates interface{ HandoffCandidate([]byte) ([]byte, error) }, endorsed *handoffstate.ControlState, record handoffstate.OrderedHandoffRecord, si *ShardInfo) ([]byte, error) {
 	want, _, err := expectedCommitSuccessorTR(candidates, endorsed, record, si, crypto.SHA256)
 	return want, err
 }
 
 // DerivedChangeShardsForTest names the existing shards the committed candidate of record replaces the configuration of, read from the
 // candidate source the executor is given.
-func DerivedChangeShardsForTest(candidates interface{ HandoffCandidate([]byte) ([]byte, error) }, record evmroot.OrderedHandoffRecord) (map[types.PartitionShardID]struct{}, error) {
+func DerivedChangeShardsForTest(candidates interface{ HandoffCandidate([]byte) ([]byte, error) }, record handoffstate.OrderedHandoffRecord) (map[types.PartitionShardID]struct{}, error) {
 	return derivedChangeShards(candidates, record)
 }
 

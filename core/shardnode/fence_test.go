@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
@@ -22,7 +23,7 @@ func TestHandoffInstallFence(t *testing.T) {
 	fx := handoffbundle.New(t)
 	bundle := handoffdelivery.Bundle{Proof: fx.Proof, Body: fx.Body, Snapshot: fx.Snapshot}
 	var seen []uint64
-	install := func(f func(uint64, []vrschema.Activation) error) (*HistoricalTrustBaseStore, error) {
+	install := func(f func(uint64, []rules.Activation) error) (*HistoricalTrustBaseStore, error) {
 		s, err := NewHistoricalTrustBaseStore(ctx, memorydb.New(), fx.Old, [32]byte{2}, true, WithFence(f))
 		require.NoError(t, err)
 		_, err = s.InstallHandoff(ctx, bundle, fx.Partition, fx.Shard, fx.ConfHash)
@@ -30,7 +31,7 @@ func TestHandoffInstallFence(t *testing.T) {
 	}
 	epoch := bundle.Body.Epoch
 
-	_, err := install(func(e uint64, sched []vrschema.Activation) error {
+	_, err := install(func(e uint64, sched []rules.Activation) error {
 		seen = append(seen, e)
 		require.Empty(t, sched)
 		return nil
@@ -46,7 +47,7 @@ func TestHandoffInstallFence(t *testing.T) {
 	require.NoError(t, err)
 
 	refuse := &vrrules.UpgradeRequired{RootEpoch: epoch}
-	s, err := install(func(uint64, []vrschema.Activation) error { return refuse })
+	s, err := install(func(uint64, []rules.Activation) error { return refuse })
 	require.ErrorIs(t, err, vrrules.ErrUpgradeRequired)
 	_, getErr := s.GetByEpoch(ctx, epoch)
 	require.Error(t, getErr, "nothing of the epoch was appended")
@@ -59,13 +60,13 @@ func TestHandoffInstallsACheckpointAtScheduleCapacity(t *testing.T) {
 	ctx := context.Background()
 	expiry := vrschema.RuleID(vrrules.FreezeCommitExpiryRule)
 	postponed := vrschema.RuleID("postponed")
-	sched := []vrschema.Activation{{RuleID: expiry, ReleaseDigest: vrschema.Word{0xcd}, RootEpoch: 1, State: vrschema.ActLatched}}
-	for i := uint64(1); i <= vrschema.MaxActivations; i++ {
-		state := uint8(vrschema.ActSuperseded)
-		if i == vrschema.MaxActivations {
-			state = vrschema.ActActive
+	sched := []rules.Activation{{RuleID: expiry, ReleaseDigest: vrschema.Word{0xcd}, RootEpoch: 1, State: rules.ActLatched}}
+	for i := uint64(1); i <= rules.MaxActivations; i++ {
+		state := uint8(rules.ActSuperseded)
+		if i == rules.MaxActivations {
+			state = rules.ActActive
 		}
-		sched = append(sched, vrschema.Activation{RuleID: postponed, RootEpoch: 2 + i, State: state, ChangeID: i})
+		sched = append(sched, rules.Activation{RuleID: postponed, RootEpoch: 2 + i, State: state, ChangeID: i})
 	}
 	vr := vradmit.GenesisRootState(1, 4)
 	vr.Schedule = sched

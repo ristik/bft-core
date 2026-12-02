@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/identity"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -19,12 +19,12 @@ type proofVerifier struct{}
 
 type countingVerifier struct{ calls int }
 
-func (v *countingVerifier) VerifyActivation(ctx context.Context, prior Record, in m2contract.TrustInterval, proof []byte) error {
+func (v *countingVerifier) VerifyActivation(ctx context.Context, prior Record, in trust.TrustInterval, proof []byte) error {
 	v.calls++
 	return (proofVerifier{}).VerifyActivation(ctx, prior, in, proof)
 }
 
-func (proofVerifier) VerifyActivation(_ context.Context, prior Record, in m2contract.TrustInterval, p []byte) error {
+func (proofVerifier) VerifyActivation(_ context.Context, prior Record, in trust.TrustInterval, p []byte) error {
 	id := in.Body.Identity()
 	if !bytes.Equal(in.Activation.BodyIdentity, id[:]) || !bytes.Equal(p, []byte("finalized-proof")) || prior.End != in.Activation.EpochStart || prior.Epoch+1 != in.Body.Epoch || (prior.V1 == nil && prior.V2 == nil) {
 		return errors.New("bad proof")
@@ -60,16 +60,16 @@ func anchor(t *testing.T) *types.RootTrustBaseV1 {
 	}
 	return tb
 }
-func body(t *testing.T, s *Store) m2contract.TrustInterval {
+func body(t *testing.T, s *Store) trust.TrustInterval {
 	t.Helper()
-	p, err := evmroot.FirstV2PredecessorHash(s.history.Anchor)
+	p, err := trust.FirstV2PredecessorHash(s.history.Anchor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := evmroot.WeightSet{{StakingID: "stake-0", NodeID: "node-0", ConsensusKey: bytes.Repeat([]byte{2}, 33), Weight: 1}}
-	b := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: s.history.Anchor.NetworkID, Epoch: s.history.Anchor.Epoch + 1, EarliestActivation: 10, Members: m, RootThreshold: 1, StateSummary: bytes.Repeat([]byte{3}, 32), ChangeRecordHash: bytes.Repeat([]byte{4}, 32), PredecessorHash: p}
+	m := trust.WeightSet{{StakingID: "stake-0", NodeID: "node-0", ConsensusKey: bytes.Repeat([]byte{2}, 33), Weight: 1}}
+	b := trust.TrustBaseBodyV2{Version: 2, NetworkID: s.history.Anchor.NetworkID, Epoch: s.history.Anchor.Epoch + 1, EarliestActivation: 10, Members: m, RootThreshold: 1, StateSummary: bytes.Repeat([]byte{3}, 32), ChangeRecordHash: bytes.Repeat([]byte{4}, 32), PredecessorHash: p}
 	id := b.Identity()
-	return m2contract.TrustInterval{Body: b, Activation: evmroot.ActivatedTrustBase{BodyIdentity: id[:], EpochStart: 12, ActivationCommitID: bytes.Repeat([]byte{5}, 32)}, End: 0}
+	return trust.TrustInterval{Body: b, Activation: trust.ActivatedTrustBase{BodyIdentity: id[:], EpochStart: 12, ActivationCommitID: bytes.Repeat([]byte{5}, 32)}, End: 0}
 }
 func openDB(t *testing.T, path string) *boltdb.BoltDB {
 	t.Helper()
@@ -273,7 +273,7 @@ func TestPersistedEntryRefusals(t *testing.T) {
 			e.Body.RootThreshold = 2
 			id := e.Body.Identity()
 			e.Activation.BodyIdentity = bytes.Clone(id[:])
-			in := m2contract.TrustInterval{Body: e.Body, Activation: e.Activation, End: e.End}
+			in := trust.TrustInterval{Body: e.Body, Activation: e.Activation, End: e.End}
 			var err error
 			e.Canonical, err = in.Encode()
 			if err != nil {
@@ -449,7 +449,7 @@ func TestLoadPinsAnchorStart(t *testing.T) {
 	}
 	a.Start++
 	var err error
-	a.Canonical, err = (m2contract.V1AnchorRecord{Anchor: a.Anchor, Start: a.Start, End: a.End}).Encode()
+	a.Canonical, err = (trust.V1AnchorRecord{Anchor: a.Anchor, Start: a.Start, End: a.End}).Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -476,7 +476,7 @@ func TestLoadRejectsKeyBodyEpochMismatchBeforeHistory(t *testing.T) {
 		bodyID := e.Body.Identity()
 		e.Activation.BodyIdentity = bytes.Clone(bodyID[:])
 		var err error
-		e.Canonical, err = (m2contract.TrustInterval{Body: e.Body, Activation: e.Activation, End: e.End}).Encode()
+		e.Canonical, err = (trust.TrustInterval{Body: e.Body, Activation: e.Activation, End: e.End}).Encode()
 		if err != nil {
 			panic(err)
 		}
@@ -509,7 +509,7 @@ func TestLoadRequiresOpenFinalRecord(t *testing.T) {
 		mutateStoredEntry(t, path, func(e *entryDisk) {
 			e.End = e.Activation.EpochStart + 1
 			var err error
-			e.Canonical, err = (m2contract.TrustInterval{Body: e.Body, Activation: e.Activation, End: e.End}).Encode()
+			e.Canonical, err = (trust.TrustInterval{Body: e.Body, Activation: e.Activation, End: e.End}).Encode()
 			if err != nil {
 				panic(err)
 			}
@@ -539,7 +539,7 @@ func TestLoadRequiresOpenFinalRecord(t *testing.T) {
 		}
 		a.End = a.Start + 1
 		var err error
-		a.Canonical, err = (m2contract.V1AnchorRecord{Anchor: a.Anchor, Start: a.Start, End: a.End}).Encode()
+		a.Canonical, err = (trust.V1AnchorRecord{Anchor: a.Anchor, Start: a.Start, End: a.End}).Encode()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -565,7 +565,7 @@ func TestLoadValidatesHistoryBeforeVerifier(t *testing.T) {
 		bodyID := e.Body.Identity()
 		e.Activation.BodyIdentity = bytes.Clone(bodyID[:])
 		var err error
-		e.Canonical, err = (m2contract.TrustInterval{Body: e.Body, Activation: e.Activation, End: e.End}).Encode()
+		e.Canonical, err = (trust.TrustInterval{Body: e.Body, Activation: e.Activation, End: e.End}).Encode()
 		if err != nil {
 			panic(err)
 		}

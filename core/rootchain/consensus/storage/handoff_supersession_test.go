@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -21,15 +23,15 @@ import (
 // block execution regardless of the authority.
 type fixedParentAuthority struct {
 	predecessor, parent []byte
-	root                []evmassign.RootMember
+	root                []trust.RootMember
 }
 
 func (a fixedParentAuthority) Predecessor() []byte { return a.predecessor }
-func (a fixedParentAuthority) VerifyFreeze(evmroot.OrderedHandoffRecord, []byte) ([]byte, error) {
+func (a fixedParentAuthority) VerifyFreeze(handoffstate.OrderedHandoffRecord, []byte) ([]byte, error) {
 	return a.parent, nil
 }
-func (a fixedParentAuthority) CurrentRoot() []evmassign.RootMember                  { return a.root }
-func (fixedParentAuthority) VerifyAbort(evmroot.OrderedHandoffRecord, []byte) error { return nil }
+func (a fixedParentAuthority) CurrentRoot() []trust.RootMember                           { return a.root }
+func (fixedParentAuthority) VerifyAbort(handoffstate.OrderedHandoffRecord, []byte) error { return nil }
 
 type pendingAssignment struct {
 	f         *assignmentFixture
@@ -61,7 +63,7 @@ func installPendingAssignment(t *testing.T) pendingAssignment {
 type supersession struct {
 	p        pendingAssignment
 	built    builtFreeze
-	commit   evmroot.OrderedHandoffRecord
+	commit   handoffstate.OrderedHandoffRecord
 	preimage []byte
 }
 
@@ -169,7 +171,7 @@ func TestSupersessionReplacesAnUnacknowledgedAssignmentOnTheSameParent(t *testin
 	require.NoError(t, err)
 	v := evmroot.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
 		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: 10, CommitSealRound: 11, Epoch: 2}
-	g := evmroot.EpochGenesis{Network: 5, Epoch: 3, Start: commit.ActivationRound, OrderedRound: 10, NextBodyID: commit.NextBodyID,
+	g := handoffstate.EpochGenesis{Network: 5, Epoch: 3, Start: commit.ActivationRound, OrderedRound: 10, NextBodyID: commit.NextBodyID,
 		RecordID: commit.ID(), Root: suffix.RootHash, ControlDigest: v.ControlDigest, FrozenID: commit.FrozenID, SuccessorTRHash: commit.SuccessorTRHash}
 	anchor, err := p.store.InstallEpochAnchor(head, v, g)
 	require.NoError(t, err)

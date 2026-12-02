@@ -5,14 +5,13 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // The counter regressions of contracts#73 through the real authority: the witness is
@@ -51,13 +50,13 @@ func newRealReject(t *testing.T, scenario string, progress, rootAttempt uint64) 
 			Reject: &rctypes.RejectContext{PredecessorBodyID: [32]byte{0x77}, Attempt: rootAttempt, EVMStateRoot: r.StateRoot}}}
 }
 
-func (x realReject) run(ctl *evmroot.ControlState) (*evmroot.ControlState, []rootrecords.Record, rootrecords.State, error) {
+func (x realReject) run(ctl *handoffstate.ControlState) (*handoffstate.ControlState, []rootrecords.Record, rootrecords.State, error) {
 	return storage.RejectForTest(rootrecords.NewState(1, 1), ctl, x.r.StateRoot, nil, x.block, x.control, x.services)
 }
 
-func controlAt(phase string, attempt uint64) *evmroot.ControlState {
+func controlAt(phase string, attempt uint64) *handoffstate.ControlState {
 	pred := [32]byte{0x77}
-	return &evmroot.ControlState{Network: 7, Epoch: 1, PredecessorBodyID: pred[:], Phase: phase, Attempt: attempt, OrderedRound: 40}
+	return &handoffstate.ControlState{Network: 7, Epoch: 1, PredecessorBodyID: pred[:], Phase: phase, Attempt: attempt, OrderedRound: 40}
 }
 
 // Test 1: a lost result at an idle root. The election's attempt is 1, the root's next attempt 0: the rejection is accepted, one

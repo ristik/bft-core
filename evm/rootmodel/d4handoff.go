@@ -10,6 +10,7 @@ import (
 	"math"
 	"sort"
 
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	abhash "github.com/unicitynetwork/bft-go-base/hash"
 	"github.com/unicitynetwork/bft-go-base/tree/imt"
 	base "github.com/unicitynetwork/bft-go-base/types"
@@ -17,17 +18,19 @@ import (
 
 // D4 is an executable protocol model. The wire profile is reserved here; no
 // runtime consensus path imports this model.
-const D4Profile uint64 = 2
-const D4ControlPartition base.PartitionID = 0xffffffff
-const PipelineDepth uint64 = 3 // scheduling margin, never a vote fence
+const (
+	D4Profile          = handoffstate.D4Profile
+	D4ControlPartition = handoffstate.D4ControlPartition
+	PipelineDepth      = handoffstate.PipelineDepth
+)
 
 var (
 	ErrD4Phase          = errors.New("d4: invalid phase")
 	ErrD4Record         = errors.New("d4: invalid ordered record")
-	ErrD4Control        = errors.New("d4: invalid control leaf")
+	ErrD4Control        = handoffstate.ErrD4Control
 	ErrD4Proof          = errors.New("d4: invalid old commit proof")
 	ErrD4Quorum         = errors.New("d4: insufficient distinct signed weight")
-	ErrD4Snapshot       = errors.New("d4: invalid full snapshot")
+	ErrD4Snapshot       = handoffstate.ErrD4Snapshot
 	ErrD4Anchor         = errors.New("d4: invalid epoch anchor")
 	ErrD4Suffix         = errors.New("d4: nonempty or state-changing old suffix")
 	ErrD4CommitAnchor   = errors.New("d4: anchor cannot be committed")
@@ -80,141 +83,13 @@ func FieldsAreKnown(d SigDomain) bool {
 	return len(d.FrozenID) == 32 && d.ActivationRound == 0 && len(d.SuccessorTRHash) == 0
 }
 
-// The record payload omits its ID, signatures and proof. OrderedRound is in
-// the ID, even when a later empty suffix supplies the commit seal.
-type OrderedHandoffRecord struct {
-	Network, Epoch, Attempt, OrderedRound, ActivationRound   uint64
-	PredecessorBodyID, FrozenID, NextBodyID, SuccessorTRHash []byte
-	Kind                                                     string
-}
-
-func (r OrderedHandoffRecord) payload() cArray {
-	return cArray{cBytes(r.FrozenID), cBytes(r.NextBodyID), cUint(r.ActivationRound), cBytes(r.SuccessorTRHash)}
-}
-func (r OrderedHandoffRecord) Bytes() []byte {
-	return marshalCBOR(cArray{cText("UNICITY_ORDERED_HANDOFF_RECORD"), cUint(1), cUint(r.Network), cUint(r.Epoch), cBytes(r.PredecessorBodyID), cUint(r.Attempt), cText(r.Kind), cUint(r.OrderedRound), r.payload()})
-}
-func (r OrderedHandoffRecord) ID() []byte { h := sha256.Sum256(r.Bytes()); return h[:] }
-func (r OrderedHandoffRecord) Valid() bool {
-	return r.Kind == "commit" && r.OrderedRound > 0 && r.ActivationRound >= r.OrderedRound && r.ActivationRound-r.OrderedRound >= PipelineDepth && len(r.PredecessorBodyID) == 32 && len(r.FrozenID) == 32 && len(r.NextBodyID) == 32 && len(r.SuccessorTRHash) == 32
-}
-
-type ControlState struct {
-	Network, Epoch, Attempt, OrderedRound uint64
-	PredecessorBodyID                     []byte
-	Phase                                 string
-	RecordBytes, PreviousDigest           []byte
-	FrozenParent                          []byte
-	// Pos is the canonical encoding of the root's P85 source state (rootrecords.State): the progress tracker, the committed handoffs
-	// awaiting their EVM acknowledgement and the cursor of the record log. It is committed by this state's digest, so a checkpoint
-	// carries it verifiably. Empty on a chain that does not project records.
-	Pos []byte `cbor:",omitempty"`
-	// UnackedParent is the frozen parent of a committed root-only handoff (one that installs no EVM assignment) until the designated EVM shard has
-	// certified a block after it. A root-only step leaves no shard-epoch difference to show it pending, so this is what keeps the next Prepare from
-	// binding the same stalled parent again: two such steps could never be folded into one acknowledgement. It survives the epoch change into the
-	// successor's idle state and is empty otherwise (and then absent from the digest).
-	UnackedParent []byte `cbor:",omitempty"`
-	// VR is the canonical encoding of the root's validator-registry mode control state (vradmit.RootState: the handoff backoff, the open
-	// time of the bound intent's latest view, the rule-support table and the acknowledged result), committed by this state's digest. Empty
-	// on a pre-VR (P85) chain, whose encoding is then unchanged; a VR-mode chain carries it from genesis (VT-05a, design section 5.5.1).
-	VR []byte `cbor:",omitempty"`
-	// PrimaryResult is the Election result of the primary candidate an endorsed Freeze retained, on a P85 chain: set in the endorsed state
-	// only, so that whether a later Abort closes a session is a fact of this authenticated state, never of what a root retained (a root
-	// recovered past the Freeze holds no candidate). Empty otherwise, and then absent from the digest.
-	PrimaryResult []byte `cbor:",omitempty"`
-	// CandidateDigest is the digest of the candidate an assignment-bearing endorsed Freeze bound, the SHA-256 the successor body's
-	// change-record hash commits (of the canonical candidate v6 bytes behind a VR Freeze v5): set in the endorsed state only, so that whether
-	// H is an assignment handoff is a fact of this authenticated state, never of what a root retained (bft-core#1381). Empty for a root-only
-	// Freeze and in every other phase, and then absent from the digest.
-	CandidateDigest []byte `cbor:",omitempty"`
-	// CommitDeadlineRounds is the rule selected at Prepare. CommitExpiryRound is the first
-	// round requiring Abort and is fixed at Freeze. Zero in both fields denotes a legacy attempt.
-	CommitDeadlineRounds uint64 `cbor:",omitempty"`
-	CommitExpiryRound    uint64 `cbor:",omitempty"`
-	// ProtectedBlocks counts the ordinary children still owed after an opted-in endorsed Abort.
-	ProtectedBlocks uint64 `cbor:",omitempty"`
-}
-
-func (s ControlState) Bytes() []byte {
-	fields := cArray{cText("UNICITY_ROOT_HANDOFF_STATE"), cUint(1), cUint(s.Network), cUint(s.Epoch), cBytes(s.PredecessorBodyID), cUint(s.Attempt), cText(s.Phase), cUint(s.OrderedRound), cBytes(s.RecordBytes), cBytes(s.PreviousDigest)}
-	switch {
-	case s.CommitDeadlineRounds != 0 || s.CommitExpiryRound != 0 || s.ProtectedBlocks != 0:
-		fields = append(fields, cBytes(s.FrozenParent), cBytes(s.Pos), cBytes(s.UnackedParent), cBytes(s.VR), cBytes(s.PrimaryResult), cBytes(s.CandidateDigest),
-			cArray{cUint(1), cUint(s.CommitDeadlineRounds), cUint(s.CommitExpiryRound), cUint(s.ProtectedBlocks)})
-	case len(s.CandidateDigest) != 0:
-		fields = append(fields, cBytes(s.FrozenParent), cBytes(s.Pos), cBytes(s.UnackedParent), cBytes(s.VR), cBytes(s.PrimaryResult), cBytes(s.CandidateDigest)) // positional
-	case len(s.PrimaryResult) != 0:
-		fields = append(fields, cBytes(s.FrozenParent), cBytes(s.Pos), cBytes(s.UnackedParent), cBytes(s.VR), cBytes(s.PrimaryResult)) // positional
-	case len(s.VR) != 0:
-		fields = append(fields, cBytes(s.FrozenParent), cBytes(s.Pos), cBytes(s.UnackedParent), cBytes(s.VR)) // positional, as below
-	case len(s.UnackedParent) != 0:
-		fields = append(fields, cBytes(s.FrozenParent), cBytes(s.Pos), cBytes(s.UnackedParent)) // positional: the earlier slots stay even when empty
-	case len(s.Pos) != 0:
-		fields = append(fields, cBytes(s.FrozenParent), cBytes(s.Pos)) // positional: the parent slot stays even when it is empty
-	case len(s.FrozenParent) != 0:
-		fields = append(fields, cBytes(s.FrozenParent))
-	}
-	return marshalCBOR(fields)
-}
-func (s ControlState) Digest() []byte { h := sha256.Sum256(s.Bytes()); return h[:] }
-func (s ControlState) Matches(r OrderedHandoffRecord) bool {
-	return s.Phase == "committed" && s.Network == r.Network && s.Epoch == r.Epoch && s.Attempt == r.Attempt && s.OrderedRound == r.OrderedRound && bytes.Equal(s.PredecessorBodyID, r.PredecessorBodyID) && bytes.Equal(s.RecordBytes, r.Bytes())
-}
-
-type ShardSnapshot struct {
-	Partition                                                           base.PartitionID
-	Root, InputRecord, TechnicalRecord, LastCR, PendingConfig, FeeStats []byte
-}
-
-func (s ShardSnapshot) CalculatedRoot() []byte {
-	h := sha256.Sum256(marshalCBOR(cArray{cText("UNICITY_D4_SHARD_CHECKPOINT"), cUint(1), cUint(uint64(s.Partition)), cBytes(s.InputRecord), cBytes(s.TechnicalRecord), cBytes(s.LastCR), cBytes(s.PendingConfig), cBytes(s.FeeStats)}))
-	return h[:]
-}
-
-type FullSnapshot struct {
-	Control ControlState
-	Shards  []ShardSnapshot
-}
-
-// Leaves are the control leaf and the shard leaves. It has no leader-state leaf (#886), so VerifyHandoff refuses, with ErrD4Snapshot, the
-// checkpoint of a root-reputation-v1 epoch: it fails closed. Its only non-test caller, shardnode/profile2.go, is reached by nothing in
-// production today; the H4 fetcher that would use it needs this leaf added.
-func (s FullSnapshot) Leaves() ([]*base.UnicityTreeData, error) {
-	if s.Control.Phase != "committed" {
-		return nil, ErrD4Control
-	}
-	out := []*base.UnicityTreeData{{Partition: D4ControlPartition, ShardTreeRoot: s.Control.Digest()}}
-	seen := map[base.PartitionID]bool{D4ControlPartition: true}
-	for _, v := range s.Shards {
-		if seen[v.Partition] || len(v.Root) != 32 || !bytes.Equal(v.Root, v.CalculatedRoot()) {
-			return nil, ErrD4Snapshot
-		}
-		seen[v.Partition] = true
-		out = append(out, &base.UnicityTreeData{Partition: v.Partition, ShardTreeRoot: bytes.Clone(v.Root)})
-	}
-	return out, nil
-}
-func (s FullSnapshot) Tree() (*base.UnicityTree, error) {
-	leaves, err := s.Leaves()
-	if err != nil {
-		return nil, err
-	}
-	return base.NewUnicityTree(crypto.SHA256, leaves)
-}
-func (s FullSnapshot) Root() ([]byte, error) {
-	t, e := s.Tree()
-	if e != nil {
-		return nil, e
-	}
-	return t.RootHash(), nil
-}
-func (s FullSnapshot) ControlPath() (*base.UnicityTreeCertificate, error) {
-	t, e := s.Tree()
-	if e != nil {
-		return nil, e
-	}
-	return t.Certificate(D4ControlPartition)
-}
+type (
+	OrderedHandoffRecord = handoffstate.OrderedHandoffRecord
+	ControlState         = handoffstate.ControlState
+	ShardSnapshot        = handoffstate.ShardSnapshot
+	FullSnapshot         = handoffstate.FullSnapshot
+	EpochGenesis         = handoffstate.EpochGenesis
+)
 
 // The model signs the same relationship as the root QC: PreviousHash is
 // Hash(VoteInfo); LedgerCommitInfo names the parent's round, epoch and root.
@@ -224,7 +99,7 @@ type D4VoteInfo struct {
 }
 
 func (v D4VoteInfo) Bytes() []byte {
-	return marshalCBOR(cTag{39007, cArray{cUint(1), cUint(v.Round), cUint(v.Epoch), cUint(v.Timestamp), cUint(v.ParentRound), cBytes(v.CurrentRoot)}})
+	return marshalCBOR(cTag{Number: 39007, Value: cArray{cUint(1), cUint(v.Round), cUint(v.Epoch), cUint(v.Timestamp), cUint(v.ParentRound), cBytes(v.CurrentRoot)}})
 }
 func (v D4VoteInfo) Hash() []byte { h := sha256.Sum256(v.Bytes()); return h[:] }
 
@@ -234,7 +109,7 @@ type D4LedgerCommitInfo struct {
 }
 
 func (l D4LedgerCommitInfo) Bytes(previousHash []byte) []byte {
-	return marshalCBOR(cTag{39005, cArray{cUint(1), cUint(l.Network), cUint(l.Round), cUint(l.Epoch), cUint(l.Timestamp), cBytes(previousHash), optBytes(l.Root), cNull{}}})
+	return marshalCBOR(cTag{Number: 39005, Value: cArray{cUint(1), cUint(l.Network), cUint(l.Round), cUint(l.Epoch), cUint(l.Timestamp), cBytes(previousHash), optBytes(l.Root), cNull{}}})
 }
 
 type D4Seal struct {
@@ -422,16 +297,6 @@ func VerifyHandoff(p HandoffProof, old D4TrustBase) (VerifiedHandoff, error) {
 	return VerifiedHandoff{r.ID(), root, digest, r.OrderedRound, c, r.Epoch, r, p.Snapshot}, nil
 }
 
-// G is a typed checkpoint, not an old block, QC or UC subject.
-type EpochGenesis struct {
-	Network, Epoch, Start, OrderedRound                                  uint64
-	NextBodyID, RecordID, Root, ControlDigest, FrozenID, SuccessorTRHash []byte
-}
-
-func (g EpochGenesis) Bytes() []byte {
-	return marshalCBOR(cArray{cText("UNICITY_EPOCH_GENESIS"), cUint(1), cUint(g.Network), cUint(g.Epoch), cBytes(g.NextBodyID), cUint(g.Start), cBytes(g.RecordID), cUint(g.OrderedRound), cBytes(g.Root), cBytes(g.ControlDigest), cBytes(g.FrozenID), cBytes(g.SuccessorTRHash)})
-}
-func (g EpochGenesis) ID() []byte { h := sha256.Sum256(g.Bytes()); return h[:] }
 func DeriveEpochGenesis(v VerifiedHandoff, next TrustBaseBodyV2) (EpochGenesis, error) {
 	r := v.Record
 	id := next.Identity()

@@ -5,12 +5,13 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // The VR-mode root controls (design section 5.6, schema section 8): ops 1 to 5 under UNICITY_VR_CONTROL, executed in payload order after
@@ -27,14 +28,14 @@ type vrEnv struct {
 	query     VRIntentQuery
 	// root is the predecessor root committee (the epoch's authority), whose weight a handoff-PoP miss certificate must reach; nil where the
 	// block has no authority, which refuses every certificate.
-	root func() []evmassign.RootMember
+	root func() []trust.RootMember
 	// quorum is the predecessor trust base's own commit threshold (0 where the authority names none): a miss certificate needs the larger of
 	// it and Threshold(total), the ordinary commit quorum in any configuration (#1319 review P3-1)
 	quorum uint64
 }
 
 // vrControl executes one VR-mode control. It returns the control state a RejectResult replaced, or nil.
-func (p *posStep) vrControl(i int, c rctypes.PosControl, block *rctypes.BlockData, svc *PosServices, env posEnv) (*evmroot.ControlState, error) {
+func (p *posStep) vrControl(i int, c rctypes.PosControl, block *rctypes.BlockData, svc *PosServices, env posEnv) (*handoffstate.ControlState, error) {
 	if !env.vrOn() || svc.Registry == nil {
 		return nil, fmt.Errorf("%w: a VR control on a chain that is not in VR mode", ErrVRMode)
 	}
@@ -101,7 +102,7 @@ func (p *posStep) holderRetire(c rctypes.PosControl, block *rctypes.BlockData, s
 // rejectV2 is control op 3 v2 (design section 5.6): ordered only at a quiet control state, for an unresolved result, naming the root's
 // authority and next attempt and the EVM state the parent certified; the witness's due table gives the reason. It projects OutputRejected
 // and then SessionClosed and aborts the root's attempt, exactly as the P85 rejection does.
-func (p *posStep) rejectV2(c rctypes.PosControl, block *rctypes.BlockData, svc *PosServices, env posEnv) (*evmroot.ControlState, error) {
+func (p *posStep) rejectV2(c rctypes.PosControl, block *rctypes.BlockData, svc *PosServices, env posEnv) (*handoffstate.ControlState, error) {
 	ctl := env.Control
 	if ctl == nil || svc.Registry.State == nil || env.vr == nil {
 		return nil, fmt.Errorf("%w: no control state or VR witness verifier", ErrVRMode)
@@ -166,7 +167,7 @@ func (p *posStep) rejectV2(c rctypes.PosControl, block *rctypes.BlockData, svc *
 		next.Request = nil // consumed: the rejection resolves the request's result
 		v.set(next)
 	}
-	return &evmroot.ControlState{Network: ctl.Network, Epoch: ctl.Epoch, PredecessorBodyID: bytes.Clone(ctl.PredecessorBodyID), Attempt: next,
+	return &handoffstate.ControlState{Network: ctl.Network, Epoch: ctl.Epoch, PredecessorBodyID: bytes.Clone(ctl.PredecessorBodyID), Attempt: next,
 		Phase: "aborted", OrderedRound: block.Round, PreviousDigest: ctl.Digest(), UnackedParent: bytes.Clone(ctl.UnackedParent)}, nil
 }
 
@@ -215,7 +216,7 @@ func (p *posStep) certifiedMisses(c rctypes.PosControl, data vrschema.OutputReje
 
 // MissCommittee is the predecessor root committee as miss signers, and its ordinary commit quorum by weight: the larger of the trust
 // base's own threshold (trustQuorum, 0 when unknown) and Threshold(total).
-func MissCommittee(root []evmassign.RootMember, trustQuorum uint64) ([]vrschema.CommitteeMember, uint64, error) {
+func MissCommittee(root []trust.RootMember, trustQuorum uint64) ([]vrschema.CommitteeMember, uint64, error) {
 	if len(root) == 0 {
 		return nil, 0, errors.New("an empty predecessor committee")
 	}

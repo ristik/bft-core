@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -21,13 +22,7 @@ const MaxCandidateBytes = 256 * 1024
 
 const candidateDomain = "UNICITY_H3_EVM_ASSIGNMENT_CANDIDATE"
 
-// RootMember is one successor root-chain member, bound so a candidate names both halves of the one coupled operation.
-type RootMember struct {
-	_      struct{} `cbor:",toarray"`
-	NodeID string
-	Key    []byte
-	Weight uint64
-}
+type RootMember = trust.RootMember
 
 // Binding couples one successor root entity to its delegated EVM participant. The two keys are distinct credentials; the
 // weights are equal (the EVM set mirrors the root's).

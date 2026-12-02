@@ -10,17 +10,15 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
-	"github.com/unicitynetwork/bft-go-base/types/hex"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/registry/rules"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
 func initSafetyModule(t *testing.T, id string, db SafetyStorage) *SafetyModule {
@@ -36,7 +34,7 @@ func initSafetyModule(t *testing.T, id string, db SafetyStorage) *SafetyModule {
 
 func TestCompetingHandoffAbortAndCommitFollowDurableVoteLocks(t *testing.T) {
 	predecessor, body, frozen := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)
-	previous := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0,
+	previous := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0,
 		OrderedRound: 2, ActivationRound: 7, PredecessorBodyID: predecessor,
 		NextBodyID: body, FrozenID: frozen, Kind: "freeze"}
 	abort := previous
@@ -94,9 +92,9 @@ func TestExpiryHandoffSiblingRaceAcrossRoundsAndRestart(t *testing.T) {
 	const last = f + vrrules.FreezeCommitExpiryRounds
 	const expiry = last + 1
 	pred, body, frozen := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32)
-	freeze := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", OrderedRound: f, ActivationRound: 40,
+	freeze := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", OrderedRound: f, ActivationRound: 40,
 		PredecessorBodyID: pred, NextBodyID: body, FrozenID: frozen, SuccessorTRHash: make([]byte, 32)}
-	parent := &evmroot.ControlState{Phase: "endorsed", RecordBytes: freeze.Bytes(),
+	parent := &handoffstate.ControlState{Phase: "endorsed", RecordBytes: freeze.Bytes(),
 		CommitDeadlineRounds: vrrules.FreezeCommitExpiryRounds, CommitExpiryRound: expiry}
 	abort, proof, err := storage.HandoffExpiryAbort(parent, expiry)
 	require.NoError(t, err)

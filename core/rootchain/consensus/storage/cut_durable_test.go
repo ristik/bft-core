@@ -8,9 +8,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 )
 
@@ -131,7 +130,9 @@ func stateOver(recs []rootrecords.Record) rootrecords.State {
 func TestInstallRequiresTheRetainedPrefixTheCheckpointCommits(t *testing.T) {
 	recs := chainOf(300)
 	state := stateOver(recs)
-	control := func(s rootrecords.State) *evmroot.ControlState { return &evmroot.ControlState{Pos: s.Bytes()} }
+	control := func(s rootrecords.State) *handoffstate.ControlState {
+		return &handoffstate.ControlState{Pos: s.Bytes()}
+	}
 
 	newStore := func(t *testing.T, fetcher RecordFetcher, retained []rootrecords.Record) (*BlockStore, BoltDB) {
 		db := newBolt(t)
@@ -238,7 +239,7 @@ func TestInstallRequiresTheRetainedPrefixTheCheckpointCommits(t *testing.T) {
 	t.Run("a checkpoint with no records needs no log", func(t *testing.T) {
 		s, _ := newStore(t, nil, nil)
 		require.NoError(t, s.ensureRetainedPrefix(control(stateOver(nil))))
-		require.NoError(t, s.ensureRetainedPrefix(&evmroot.ControlState{}))
+		require.NoError(t, s.ensureRetainedPrefix(&handoffstate.ControlState{}))
 		require.NoError(t, s.ensureRetainedPrefix(nil))
 	})
 }

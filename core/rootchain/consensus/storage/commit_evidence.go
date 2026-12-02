@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 )
 
 // The evidence of H (bft-core#1381). An assignment-bearing endorsed Freeze records the digest of its candidate in the authenticated control
@@ -52,17 +52,17 @@ func (e StagedEvidence) Empty() bool { return len(e.Body) == 0 && len(e.Candidat
 // record names; an endorsed one with a candidate digest also needs the candidate. A partial VR retention is repaired here from what the store
 // already holds: the v5 view is derived from retained v6 bytes of the bound digest (an interrupted retention wrote the v6 bytes only); a v5
 // view without its v6 bytes is reported missing, so the v6 bytes are fetched (#1381 review).
-func (x *BlockStore) HandoffEvidenceNeed(c *evmroot.ControlState) (EvidenceNeed, error) {
+func (x *BlockStore) HandoffEvidenceNeed(c *handoffstate.ControlState) (EvidenceNeed, error) {
 	return handoffEvidenceNeed(x.storage, c, true)
 }
 
 // HandoffEvidenceNeedReadOnly is HandoffEvidenceNeed for a control that is not yet authenticated (a recovery response's head): it writes
 // nothing. A partial VR retention it finds is reported in Held, for the caller to promote once the head is authenticated (#1381 review).
-func (x *BlockStore) HandoffEvidenceNeedReadOnly(c *evmroot.ControlState) (EvidenceNeed, error) {
+func (x *BlockStore) HandoffEvidenceNeedReadOnly(c *handoffstate.ControlState) (EvidenceNeed, error) {
 	return handoffEvidenceNeed(x.storage, c, false)
 }
 
-func handoffEvidenceNeed(src any, c *evmroot.ControlState, repair bool) (EvidenceNeed, error) {
+func handoffEvidenceNeed(src any, c *handoffstate.ControlState, repair bool) (EvidenceNeed, error) {
 	if c == nil || (c.Phase != "endorsed" && c.Phase != "committed") || len(c.RecordBytes) == 0 {
 		return EvidenceNeed{}, nil
 	}
@@ -208,7 +208,7 @@ func RetainEvidenceIn(db any, e StagedEvidence) error {
 }
 
 // EvidenceNeedIn is HandoffEvidenceNeed over a store's database.
-func EvidenceNeedIn(db any, c *evmroot.ControlState) (EvidenceNeed, error) {
+func EvidenceNeedIn(db any, c *handoffstate.ControlState) (EvidenceNeed, error) {
 	return handoffEvidenceNeed(db, c, true)
 }
 
@@ -349,7 +349,7 @@ func (x *BlockStore) HandoffEvidence(hash [32]byte) ([]byte, error) {
 
 // CommittedCandidateFor is the retained committed candidate (the v6 bytes on a VR handoff) of the endorsed control's digest, or nil when the
 // control binds none or this store does not hold it: what a leader that lost its plan builds H from.
-func (x *BlockStore) CommittedCandidateFor(c *evmroot.ControlState) ([]byte, error) {
+func (x *BlockStore) CommittedCandidateFor(c *handoffstate.ControlState) ([]byte, error) {
 	bodyID, digest, ok := CommitEvidence(c)
 	if !ok {
 		return nil, nil
@@ -362,10 +362,10 @@ func (x *BlockStore) CommittedCandidateFor(c *evmroot.ControlState) ([]byte, err
 }
 
 // controls are the control states of the root and of every uncommitted block.
-func (bt *BlockTree) controls() []*evmroot.ControlState {
+func (bt *BlockTree) controls() []*handoffstate.ControlState {
 	bt.m.Lock()
 	defer bt.m.Unlock()
-	out := []*evmroot.ControlState{}
+	out := []*handoffstate.ControlState{}
 	if bt.root != nil && bt.root.data != nil {
 		out = append(out, bt.root.data.ShardState.Control)
 	}

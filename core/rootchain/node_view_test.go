@@ -14,7 +14,7 @@ import (
 
 	p2peer "github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
-
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
@@ -98,7 +98,7 @@ func weightedPDR(t *testing.T, base *types.PartitionDescriptionRecord, infos []*
 	pdr := *base
 	pdr.PartitionTypeID = evmassign.EVMPartitionTypeID
 	pdr.Validators = infos
-	var root []evmassign.RootMember
+	var root []trust.RootMember
 	var bind []evmassign.Binding
 	for _, v := range infos {
 		s, err := abcrypto.NewInMemorySecp256K1Signer()
@@ -107,7 +107,7 @@ func weightedPDR(t *testing.T, base *types.PartitionDescriptionRecord, infos []*
 		require.NoError(t, err)
 		key, err := ver.MarshalPublicKey()
 		require.NoError(t, err)
-		root = append(root, evmassign.RootMember{NodeID: "root-" + v.NodeID, Key: key, Weight: v.Stake})
+		root = append(root, trust.RootMember{NodeID: "root-" + v.NodeID, Key: key, Weight: v.Stake})
 		bind = append(bind, evmassign.Binding{RootNodeID: "root-" + v.NodeID, EVMNodeID: v.NodeID})
 	}
 	return &pdr, &quorumweight.Coupling{RootEpoch: fxRootEp, RootBodyID: fxBody, Root: root, Bindings: bind}

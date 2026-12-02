@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
@@ -35,9 +36,9 @@ func TestVRRefusedCandidateIsNotPreparedAndTheEVMKeepsCertifying(t *testing.T) {
 	require.NoError(t, b1.VRCandidateCheck(f.orch, f.auth, 12, f.cand, f.body, 0, f.body0()))
 
 	// the EVM-only change: the current root committee is the candidate's own
-	var successorRoot []evmassign.RootMember
+	var successorRoot []trust.RootMember
 	for _, m := range f.body.Members {
-		successorRoot = append(successorRoot, evmassign.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
+		successorRoot = append(successorRoot, trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
 	}
 	f.auth.Root = successorRoot
 	check := b1.VRCandidateCheck(f.orch, f.auth, 12, f.cand, f.body, 0, f.body0())

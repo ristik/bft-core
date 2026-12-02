@@ -14,7 +14,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -25,7 +25,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	"github.com/unicitynetwork/bft-core/evm/registry/rules"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -39,7 +38,7 @@ type expiryCluster struct {
 	t        *testing.T
 	managers []*ConsensusManager
 	net      *mockNetwork
-	freeze   evmroot.OrderedHandoffRecord
+	freeze   handoffstate.OrderedHandoffRecord
 	expiry   uint64
 	head     uint64
 	dbs      []storage.BoltDB
@@ -116,9 +115,9 @@ func newExpiryCluster(t *testing.T, head, roundsToExpiry uint64, rootOnly bool) 
 	pred, err := c.managers[0].handoffPredecessor()
 	require.NoError(t, err)
 	f := c.expiry - vrrules.FreezeCommitExpiryRounds - 1
-	c.freeze = evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", OrderedRound: f, ActivationRound: c.expiry + 100,
+	c.freeze = handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", OrderedRound: f, ActivationRound: c.expiry + 100,
 		PredecessorBodyID: pred, FrozenID: bytes.Repeat([]byte{2}, 32), NextBodyID: bytes.Repeat([]byte{3}, 32), SuccessorTRHash: make([]byte, 32)}
-	state.Control = &evmroot.ControlState{Network: 5, Epoch: 1, Phase: "endorsed", OrderedRound: f, PredecessorBodyID: pred,
+	state.Control = &handoffstate.ControlState{Network: 5, Epoch: 1, Phase: "endorsed", OrderedRound: f, PredecessorBodyID: pred,
 		RecordBytes: c.freeze.Bytes(), PreviousDigest: bytes.Repeat([]byte{1}, 32), FrozenParent: bytes.Clone(ir.BlockHash),
 		CommitDeadlineRounds: vrrules.FreezeCommitExpiryRounds, CommitExpiryRound: c.expiry}
 	if !rootOnly {

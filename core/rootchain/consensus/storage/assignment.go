@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"maps"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
@@ -144,7 +146,7 @@ func candidateActivatedPDR(preimage []byte, activation uint64) (evmassign.Candid
 // The chain is: record.NextBodyID (old root quorum) <- body identity <-
 // body.ChangeRecordHash <- candidate digest <- preimage. The caller supplies
 // the verified frozen parent so the possession proofs are checked in context.
-func DeriveActivatedPDR(record evmroot.OrderedHandoffRecord, body evmroot.TrustBaseBodyV2, preimage, _ []byte) (*types.PartitionDescriptionRecord, []byte, error) {
+func DeriveActivatedPDR(record handoffstate.OrderedHandoffRecord, body trust.TrustBaseBodyV2, preimage, _ []byte) (*types.PartitionDescriptionRecord, []byte, error) {
 	id := body.Identity()
 	return deriveActivatedPDR(record, id[:], body.Epoch, body.EarliestActivation, body.ChangeRecordHash, preimage, weightvalidation.ModeUnit)
 }
@@ -152,7 +154,7 @@ func DeriveActivatedPDR(record evmroot.OrderedHandoffRecord, body evmroot.TrustB
 // deriveActivatedPDR is DeriveActivatedPDR over the facts of a body of either version: its identity, epoch, earliest activation and
 // change-record hash. mode selects the validator weight rules of the successor assignment; only a verified V3 activation passes
 // ModeWeighted.
-func deriveActivatedPDR(record evmroot.OrderedHandoffRecord, bodyID []byte, bodyEpoch, earliest uint64, changeRecordHash, preimage []byte,
+func deriveActivatedPDR(record handoffstate.OrderedHandoffRecord, bodyID []byte, bodyEpoch, earliest uint64, changeRecordHash, preimage []byte,
 	mode weightvalidation.Mode) (*types.PartitionDescriptionRecord, []byte, error) {
 	// a VR handoff's body binds the candidate v6; its v5 view is what the rest of the derivation and the provenance index read
 	cc, err := resolveCommittedCandidate(preimage)
@@ -211,14 +213,14 @@ var ErrRecordNotCommitted error = &requestSentinel{"handoff record is not a veri
 // CommittedHandoffs is the committed consensus history that vouches for a handoff record: the commit proof and the predecessor
 // linkage against an established anchor. The record's contents agreeing with its body and candidate is not that.
 type CommittedHandoffs interface {
-	VerifyCommitted(record evmroot.OrderedHandoffRecord) error
+	VerifyCommitted(record handoffstate.OrderedHandoffRecord) error
 }
 
 // ActivationFromHandoff authenticates a committed handoff (record, successor body and candidate preimage verified against each
 // other by DeriveActivatedPDR) and returns the assignment it activates at record.ActivationRound, with the root identity that
 // authorises it and the successor technical record digest it committed. Coupling is rechecked where the configuration
 // requires it. Production policy is unit; a weighted policy is not reachable from here before Q3.
-func ActivationFromHandoff(committed CommittedHandoffs, record evmroot.OrderedHandoffRecord, body evmroot.TrustBaseBodyV2, preimage, frozenParent []byte, hashAlg crypto.Hash, version uint64) (*RequestActivation, error) {
+func ActivationFromHandoff(committed CommittedHandoffs, record handoffstate.OrderedHandoffRecord, body trust.TrustBaseBodyV2, preimage, frozenParent []byte, hashAlg crypto.Hash, version uint64) (*RequestActivation, error) {
 	// only a verified committed record mints an activation: checked before anything is derived from its contents
 	if committed == nil {
 		return nil, fmt.Errorf("%w: no committed history", ErrRecordNotCommitted)
@@ -250,7 +252,7 @@ func ActivationFromHandoff(committed CommittedHandoffs, record evmroot.OrderedHa
 // this package; like CommittedHandoffs it is provenance by the verifier the caller holds, and an entry that is not an activation
 // (a legacy or zero one) answers Handoff false and is refused.
 type VerifiedActivation interface {
-	Handoff() (evmroot.VerifiedHandoff, evmroot.EpochGenesis, bool)
+	Handoff() (evmroot.VerifiedHandoff, handoffstate.EpochGenesis, bool)
 	Epoch() uint64
 	Start() uint64
 	EarliestActivation() uint64
@@ -264,7 +266,7 @@ type VerifiedActivation interface {
 // so a freeze, an abort or a record the history did not mint cannot be presented), the successor assignment is validated under
 // the weighted rules, the candidate's root members must be the entry's committee with its exact weights, and the EVM request
 // context is the mirrored weighted one built from that coupling. A legacy entry has no weighted branch: it is refused.
-func ActivationFromVerifiedV3(entry VerifiedActivation, record evmroot.OrderedHandoffRecord, preimage []byte, hashAlg crypto.Hash, version uint64) (*RequestActivation, error) {
+func ActivationFromVerifiedV3(entry VerifiedActivation, record handoffstate.OrderedHandoffRecord, preimage []byte, hashAlg crypto.Hash, version uint64) (*RequestActivation, error) {
 	commit := entry.ActivationCommitID()      // zero for a legacy or zero entry: no record has that id
 	if !bytes.Equal(record.ID(), commit[:]) { // the id commits to the record's kind, epoch, boundary, body and candidate context
 		return nil, fmt.Errorf("%w: the record is not the one that activated epoch %d", ErrRecordNotCommitted, entry.Epoch())
@@ -389,7 +391,7 @@ func RequestContinuationFromVerifiedV3(previous *RequestActivation, entry Verifi
 // committed epoch again, so it passes the orchestration's configurations of each epoch's ordering round). The EVM configuration is first;
 // all are verified against the record, body and preimage, with the shared provenance. The state-dependent half of a P85 replacement (it
 // replaces exactly the installed configuration of an existing non-EVM shard) is checked by the callers that hold the shard states.
-func DeriveActivatedConfigsAt(record evmroot.OrderedHandoffRecord, rawBody, preimage []byte,
+func DeriveActivatedConfigsAt(record handoffstate.OrderedHandoffRecord, rawBody, preimage []byte,
 	installed map[types.PartitionShardID]*types.PartitionDescriptionRecord) ([]*types.PartitionDescriptionRecord, []byte, error) {
 	body, err := decodeRetainedBody(rawBody)
 	if err != nil {
@@ -446,7 +448,7 @@ func decodeRetainedBody(raw []byte) (retainedBody, error) {
 // root-side changes. The latter are state-dependent (vradmit.Install over installed, the configurations of the ordering round, and the
 // old checkpoint's shard states): a caller without them (nil installed) is refused a VR handoff that carries any, never given a partial
 // install.
-func deriveActivatedConfigs(record evmroot.OrderedHandoffRecord, body retainedBody, preimage []byte, states map[types.PartitionShardID]*ShardInfo,
+func deriveActivatedConfigs(record handoffstate.OrderedHandoffRecord, body retainedBody, preimage []byte, states map[types.PartitionShardID]*ShardInfo,
 	installed map[types.PartitionShardID]*types.PartitionDescriptionRecord) ([]*types.PartitionDescriptionRecord, []byte, []evmassign.DecodedChange, error) {
 	evm, provenance, err := deriveActivatedPDR(record, body.id, body.epoch, body.earliest, body.changeRecordHash, preimage, body.mode)
 	if err != nil {
@@ -463,7 +465,7 @@ func deriveActivatedConfigs(record evmroot.OrderedHandoffRecord, body retainedBo
 	var pop evmassign.PoPContext
 	pop.Network, pop.Attempt = c.Network, c.Attempt
 	copy(pop.Predecessor[:], c.Predecessor)
-	changes, err := evmassign.ValidateChanges(c.Changes, c.SourceRef, pop, evmroot.D4ControlPartition)
+	changes, err := evmassign.ValidateChanges(c.Changes, c.SourceRef, pop, handoffstate.D4ControlPartition)
 	if err != nil {
 		return nil, nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
@@ -503,7 +505,7 @@ func deriveActivatedConfigs(record evmroot.OrderedHandoffRecord, body retainedBo
 // key's first post-boundary request is refused. Such a shard has no committed successor technical record: every root derives it
 // from the same configuration and shard state, exactly as an ordinary round would.
 func activateEVMAssignment(states map[types.PartitionShardID]*ShardInfo, shardConfs map[types.PartitionShardID]*types.PartitionDescriptionRecord,
-	record evmroot.OrderedHandoffRecord, epochStart uint64, hashAlg crypto.Hash, derivedShards map[types.PartitionShardID]struct{}) (map[types.PartitionShardID]*ShardInfo, error) {
+	record handoffstate.OrderedHandoffRecord, epochStart uint64, hashAlg crypto.Hash, derivedShards map[types.PartitionShardID]struct{}) (map[types.PartitionShardID]*ShardInfo, error) {
 	out := maps.Clone(states)
 	for key, conf := range shardConfs {
 		si := states[key]
@@ -563,7 +565,7 @@ func activateEVMAssignment(states map[types.PartitionShardID]*ShardInfo, shardCo
 // retention included); its record is the one the candidate's configuration derives. A root-only H commits the frozen shard's unchanged
 // technical record, which installation requires; a root-only state contradicted by a retained candidate is refused (#1381). It runs at Commit
 // admission and never reads local schedules.
-func expectedCommitSuccessorTR(candidates candidateSource, endorsed *evmroot.ControlState, record evmroot.OrderedHandoffRecord, si *ShardInfo, hashAlg crypto.Hash) ([]byte, bool, error) {
+func expectedCommitSuccessorTR(candidates candidateSource, endorsed *handoffstate.ControlState, record handoffstate.OrderedHandoffRecord, si *ShardInfo, hashAlg crypto.Hash) ([]byte, bool, error) {
 	if endorsed == nil || si == nil {
 		return nil, false, ErrHandoffRecord
 	}
@@ -622,7 +624,7 @@ func freezeCandidateDigest(companion []byte) ([]byte, error) {
 
 // CommitEvidence is the candidate an endorsed control binds for its H: the successor body id the candidate is retained under and its
 // digest. ok is false for a control that binds none (not endorsed, or a root-only Freeze).
-func CommitEvidence(c *evmroot.ControlState) (bodyID, digest []byte, ok bool) {
+func CommitEvidence(c *handoffstate.ControlState) (bodyID, digest []byte, ok bool) {
 	if c == nil || c.Phase != "endorsed" || len(c.CandidateDigest) != 32 {
 		return nil, nil, false
 	}
@@ -649,7 +651,7 @@ func AssignmentSuccessorTRHash(si *ShardInfo, preimage []byte, activation uint64
 
 // derivedChangeShards names the existing shards the committed candidate of H replaces the configuration of: the aggregator shards of
 // its P85 validator replacements, or the shards of a VR handoff's Accepted kind 6 and 8 changes.
-func derivedChangeShards(candidates candidateSource, record evmroot.OrderedHandoffRecord) (map[types.PartitionShardID]struct{}, error) {
+func derivedChangeShards(candidates candidateSource, record handoffstate.OrderedHandoffRecord) (map[types.PartitionShardID]struct{}, error) {
 	if candidates == nil {
 		return nil, nil
 	}

@@ -7,11 +7,11 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 )
 
@@ -179,7 +179,7 @@ func TestResidenceDeferredVoteLifecycle(t *testing.T) {
 // VR-mode planning is aligned with the cooldown: no attempt is plannable between the lapse and the end of the cooldown, where the pre-VR
 // planner already plans the next one.
 func TestPlannedAttemptIsCooldownAlignedInVRMode(t *testing.T) {
-	prepared := &evmroot.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: make([]byte, 32), Phase: "prepared", Attempt: 3, OrderedRound: 100}
+	prepared := &handoffstate.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: make([]byte, 32), Phase: "prepared", Attempt: 3, OrderedRound: 100}
 	k, err := plannedAttempt(prepared, 130)
 	require.NoError(t, err, "the pre-VR planner plans past the lapse")
 	require.EqualValues(t, 4, k)
@@ -194,11 +194,11 @@ func TestPlannedAttemptIsCooldownAlignedInVRMode(t *testing.T) {
 	k, err = plannedAttempt(prepared, 149)
 	require.NoError(t, err)
 	require.EqualValues(t, 4, k)
-	idle := &evmroot.ControlState{Phase: "idle", VR: vr}
+	idle := &handoffstate.ControlState{Phase: "idle", VR: vr}
 	k, err = plannedAttempt(idle, 1)
 	require.NoError(t, err)
 	require.Zero(t, k)
-	aborted := &evmroot.ControlState{Phase: "aborted", Attempt: ^uint64(0), VR: vr}
+	aborted := &handoffstate.ControlState{Phase: "aborted", Attempt: ^uint64(0), VR: vr}
 	_, err = plannedAttempt(aborted, 1)
 	require.ErrorIs(t, err, ErrHandoffApproval, "attempt exhaustion")
 }

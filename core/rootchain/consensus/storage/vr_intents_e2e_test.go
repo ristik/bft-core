@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
@@ -113,9 +114,9 @@ func (f *vxReal) certificate(view uint64) {
 	require.NoError(t, err)
 }
 
-func (f *vxReal) rec(kind string, round uint64) evmroot.OrderedHandoffRecord {
+func (f *vxReal) rec(kind string, round uint64) handoffstate.OrderedHandoffRecord {
 	id := f.body.Identity()
-	r := evmroot.OrderedHandoffRecord{Network: vxNetwork, Epoch: 1, Attempt: 0, OrderedRound: round, ActivationRound: 200, PredecessorBodyID: f.body0(),
+	r := handoffstate.OrderedHandoffRecord{Network: vxNetwork, Epoch: 1, Attempt: 0, OrderedRound: round, ActivationRound: 200, PredecessorBodyID: f.body0(),
 		NextBodyID: id[:], FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32), Kind: kind}
 	if kind == "freeze" {
 		cd := sha256.Sum256(f.cand)

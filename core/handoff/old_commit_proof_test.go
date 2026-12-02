@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -89,7 +91,7 @@ func signedOldProofWithSigners(t *testing.T) (handoff.OldCommitProof, *types.Roo
 	}
 	tb := testtrustbase.NewTrustBaseFromSigners(t, signers).(*types.RootTrustBaseV1)
 	frozen, body, tr := bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32), bytes.Repeat([]byte{4}, 32)
-	rec := evmroot.OrderedHandoffRecord{Network: 5, Epoch: tb.Epoch, Attempt: 0, OrderedRound: 4, ActivationRound: 7,
+	rec := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: tb.Epoch, Attempt: 0, OrderedRound: 4, ActivationRound: 7,
 		PredecessorBodyID: make([]byte, 32), FrozenID: frozen, NextBodyID: body, SuccessorTRHash: tr, Kind: "commit"}
 	parent, err := storage.NewGenesisBlock(5, crypto.SHA256, storage.ProfileHandoff)
 	require.NoError(t, err)
@@ -102,18 +104,18 @@ func signedOldProofWithSigners(t *testing.T) (handoff.OldCommitProof, *types.Roo
 		{3, "freeze", frozen, body, make([]byte, 32)},
 		{4, "commit", frozen, body, tr},
 	} {
-		ordered := evmroot.OrderedHandoffRecord{Network: 5, Epoch: rec.Epoch, Attempt: 0, OrderedRound: item.round, ActivationRound: 7,
+		ordered := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: rec.Epoch, Attempt: 0, OrderedRound: item.round, ActivationRound: 7,
 			PredecessorBodyID: rec.PredecessorBodyID, FrozenID: item.frozen, NextBodyID: item.body, SuccessorTRHash: item.tr, Kind: item.kind}
 		previous := parent.ShardState.Control
 		phase := map[string]string{"prepare": "prepared", "freeze": "frozen", "commit": "committed"}[item.kind]
-		parent.ShardState.Control = &evmroot.ControlState{Network: 5, Epoch: rec.Epoch,
+		parent.ShardState.Control = &handoffstate.ControlState{Network: 5, Epoch: rec.Epoch,
 			PredecessorBodyID: rec.PredecessorBodyID, Attempt: 0, Phase: phase,
 			OrderedRound: item.round, RecordBytes: ordered.Bytes(), PreviousDigest: previous.Digest()}
 	}
 	control := *parent.ShardState.Control
 	tree, _, err := parent.ShardState.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
-	path, err := tree.Certificate(evmroot.D4ControlPartition)
+	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 	stamp := types.NewTimestamp()
 	vote := &rctypes.RoundInfo{Version: 1, RoundNumber: 5, Epoch: rec.Epoch, Timestamp: stamp, ParentRoundNumber: 4, CurrentRootHash: tree.RootHash()}
@@ -128,7 +130,7 @@ func signedOldProofWithSigners(t *testing.T) (handoff.OldCommitProof, *types.Roo
 		require.NoError(t, err)
 		qc.Signatures[id] = sig
 	}
-	return handoff.OldCommitProof{Profile: evmroot.D4Profile, Record: rec, Control: control, ControlPath: path, CommitQC: qc}, tb, signers
+	return handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: rec, Control: control, ControlPath: path, CommitQC: qc}, tb, signers
 }
 
 func resignOldQC(t *testing.T, qc *rctypes.QuorumCert, signers map[string]abcrypto.Signer) {
@@ -166,10 +168,10 @@ func rebuildOldProofRoot(t *testing.T, p *handoff.OldCommitProof, signers map[st
 	p.Control.OrderedRound = p.Record.OrderedRound
 	p.Control.Epoch = p.Record.Epoch
 	tree, err := types.NewUnicityTree(crypto.SHA256, []*types.UnicityTreeData{{
-		Partition: evmroot.D4ControlPartition, ShardTreeRoot: p.Control.Digest(),
+		Partition: handoffstate.D4ControlPartition, ShardTreeRoot: p.Control.Digest(),
 	}})
 	require.NoError(t, err)
-	p.ControlPath, err = tree.Certificate(evmroot.D4ControlPartition)
+	p.ControlPath, err = tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 	p.CommitQC.VoteInfo.CurrentRootHash = tree.RootHash()
 	p.CommitQC.LedgerCommitInfo.Hash = tree.RootHash()
@@ -216,12 +218,12 @@ func TestVerifyOldCommitProofSecp256k1(t *testing.T) {
 
 func TestInstalledEVMTransitionBindsCommittedFrozenParent(t *testing.T) {
 	p, tb, signers := signedOldProofWithSigners(t)
-	link, err := evmroot.FirstV2PredecessorHash(evmroot.V1Anchor{Version: 1,
+	link, err := trust.FirstV2PredecessorHash(trust.V1Anchor{Version: 1,
 		NetworkID: p.Record.Network, Epoch: p.Record.Epoch, HashIncludingSigs: p.Record.PredecessorBodyID})
 	require.NoError(t, err)
-	body := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: p.Record.Network, Epoch: p.Record.Epoch + 1,
+	body := trust.TrustBaseBodyV2{Version: 2, NetworkID: p.Record.Network, Epoch: p.Record.Epoch + 1,
 		EarliestActivation: p.Record.ActivationRound,
-		Members: evmroot.WeightSet{{StakingID: "next", NodeID: tb.RootNodes[0].NodeID,
+		Members: trust.WeightSet{{StakingID: "next", NodeID: tb.RootNodes[0].NodeID,
 			ConsensusKey: tb.RootNodes[0].SigKey, Weight: 1}}, RootThreshold: 1,
 		StateSummary: bytes.Repeat([]byte{0x21}, 32), ChangeRecordHash: bytes.Repeat([]byte{0x22}, 32),
 		PredecessorHash: link}
@@ -319,7 +321,7 @@ func TestOldCommitProofReviewGuards(t *testing.T) {
 			resignOldQC(t, p.OptionalQC, signers)
 		}},
 		{"control_path_step", func(t *testing.T, p *handoff.OldCommitProof, _ *types.RootTrustBaseV1, signers map[string]abcrypto.Signer) {
-			p.ControlPath.HashSteps = []*types.PathItem{{Key: evmroot.D4ControlPartition, Hash: bytes.Repeat([]byte{0x55}, 32)}}
+			p.ControlPath.HashSteps = []*types.PathItem{{Key: handoffstate.D4ControlPartition, Hash: bytes.Repeat([]byte{0x55}, 32)}}
 			setOldProofRootFromPath(t, p, signers)
 		}},
 	}

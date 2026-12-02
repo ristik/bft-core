@@ -13,9 +13,10 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -87,12 +88,12 @@ func TestHandoffFollowerConfigurationAndSavedBundleGuards(t *testing.T) {
 	_, err = f.fetch(ctx, 2)
 	require.Error(t, err) // no usable root peer
 	f.History = base.History
-	wrongEpoch := handoffdelivery.Bundle{Body: evmroot.TrustBaseBodyV2{Epoch: 3}}
+	wrongEpoch := handoffdelivery.Bundle{Body: trust.TrustBaseBodyV2{Epoch: 3}}
 	require.NoError(t, f.save(2, wrongEpoch))
 	_, err = f.load(2)
 	require.ErrorIs(t, err, handoffdelivery.ErrBundle)
 	require.ErrorIs(t, f.Restore(ctx), handoffdelivery.ErrBundle)
-	oversize := handoffdelivery.Bundle{Body: evmroot.TrustBaseBodyV2{StateSummary: make([]byte, 64<<20)}}
+	oversize := handoffdelivery.Bundle{Body: trust.TrustBaseBodyV2{StateSummary: make([]byte, 64<<20)}}
 	require.ErrorIs(t, f.save(2, oversize), handoffdelivery.ErrBundle)
 	f.Directory = filepath.Join(t.TempDir(), "missing")
 	require.Error(t, f.save(2, handoffdelivery.Bundle{}))
@@ -148,7 +149,7 @@ func TestHandoffFollowerStartsAfterActiveEpoch(t *testing.T) {
 					return nil
 				}}
 			for _, epoch := range []uint64{2, 3} {
-				require.NoError(t, f.save(epoch, handoffdelivery.Bundle{Body: evmroot.TrustBaseBodyV2{Epoch: epoch}}))
+				require.NoError(t, f.save(epoch, handoffdelivery.Bundle{Body: trust.TrustBaseBodyV2{Epoch: epoch}}))
 			}
 			f.replayed = true // the durable epochs were replayed by Restore, as in the node's startup order
 			require.NoError(t, f.Run(ctx))
@@ -180,8 +181,8 @@ func TestHandoffFollowerTriesAnotherRootAndRestoresSavedBundle(t *testing.T) {
 	shardPeer := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
 	shardPeer.Network().Peerstore().AddAddrs(badRoot.ID(), badRoot.MultiAddresses(), peerstore.PermanentAddrTTL)
 	shardPeer.Network().Peerstore().AddAddrs(goodRoot.ID(), goodRoot.MultiAddresses(), peerstore.PermanentAddrTTL)
-	good := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Record: evmroot.OrderedHandoffRecord{Epoch: 1}},
-		Body: evmroot.TrustBaseBodyV2{Epoch: 2, StateSummary: []byte{0xaa}}}
+	good := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Record: handoffstate.OrderedHandoffRecord{Epoch: 1}},
+		Body: trust.TrustBaseBodyV2{Epoch: 2, StateSummary: []byte{0xaa}}}
 	bad := good
 	bad.Body.StateSummary = []byte{0xbb}
 	badServer, err := handoffdelivery.NewServer(followerProvider{bundle: bad})
@@ -234,8 +235,8 @@ func TestHandoffFollowerCrashAfterSaveReplaysInstallationCallbackOnRestart(t *te
 	root := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
 	shardPeer := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
 	shardPeer.Network().Peerstore().AddAddrs(root.ID(), root.MultiAddresses(), peerstore.PermanentAddrTTL)
-	bundle := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Record: evmroot.OrderedHandoffRecord{Epoch: 1}},
-		Body: evmroot.TrustBaseBodyV2{Epoch: 2, StateSummary: []byte{0xaa}}}
+	bundle := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Record: handoffstate.OrderedHandoffRecord{Epoch: 1}},
+		Body: trust.TrustBaseBodyV2{Epoch: 2, StateSummary: []byte{0xaa}}}
 	server, err := handoffdelivery.NewServer(followerProvider{bundle: bundle})
 	require.NoError(t, err)
 	server.Register(root)
@@ -276,8 +277,8 @@ func TestHandoffFollowerSourceOrderAndArchiveFallback(t *testing.T) {
 	shardPeer := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
 	shardPeer.Network().Peerstore().AddAddrs(badRoot.ID(), badRoot.MultiAddresses(), peerstore.PermanentAddrTTL)
 	shardPeer.Network().Peerstore().AddAddrs(goodRoot.ID(), goodRoot.MultiAddresses(), peerstore.PermanentAddrTTL)
-	good := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Record: evmroot.OrderedHandoffRecord{Epoch: 1}},
-		Body: evmroot.TrustBaseBodyV2{Epoch: 2, StateSummary: []byte{0xaa}}}
+	good := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Record: handoffstate.OrderedHandoffRecord{Epoch: 1}},
+		Body: trust.TrustBaseBodyV2{Epoch: 2, StateSummary: []byte{0xaa}}}
 	bad := good
 	bad.Body.StateSummary = []byte{0xbb}
 	server, err := handoffdelivery.NewServer(followerProvider{bundle: bad})
@@ -336,7 +337,7 @@ func TestHandoffFollowerCatchUpWalksMissedEpochs(t *testing.T) {
 		AnchorEpoch: 1, Directory: t.TempDir(), ArchiveReplicas: []peer.ID{"archive"},
 		FetchArchive: func(_ context.Context, _ peer.ID, epoch uint64) (handoffdelivery.Bundle, error) {
 			requested = append(requested, epoch)
-			return handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Record: evmroot.OrderedHandoffRecord{Epoch: epoch - 1}}, Body: evmroot.TrustBaseBodyV2{Epoch: epoch}}, nil
+			return handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Record: handoffstate.OrderedHandoffRecord{Epoch: epoch - 1}}, Body: trust.TrustBaseBodyV2{Epoch: epoch}}, nil
 		},
 		OnInstalled: func(_ context.Context, b handoffdelivery.Bundle, _ handoffdelivery.Verified) error {
 			installed = append(installed, b.Body.Epoch)
@@ -356,8 +357,8 @@ func TestHandoffFollowerCatchUpWalksMissedEpochs(t *testing.T) {
 func TestHandoffFollowerCatchUpRejectsOlderArchiveBundleAndFallsThrough(t *testing.T) {
 	history := &sequentialHistory{last: 1}
 	shardPeer := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
-	old := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Record: evmroot.OrderedHandoffRecord{Epoch: 1}}, Body: evmroot.TrustBaseBodyV2{Epoch: 2}}
-	next := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Record: evmroot.OrderedHandoffRecord{Epoch: 2}}, Body: evmroot.TrustBaseBodyV2{Epoch: 3}}
+	old := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Record: handoffstate.OrderedHandoffRecord{Epoch: 1}}, Body: trust.TrustBaseBodyV2{Epoch: 2}}
+	next := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Record: handoffstate.OrderedHandoffRecord{Epoch: 2}}, Body: trust.TrustBaseBodyV2{Epoch: 3}}
 	var requested []string
 	f := &HandoffFollower{Host: shardPeer, History: history, Partition: 8, ConfHash: bytes.Repeat([]byte{5}, 32),
 		AnchorEpoch: 1, Directory: t.TempDir(), ArchiveReplicas: []peer.ID{"stale", "fresh"},

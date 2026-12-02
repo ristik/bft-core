@@ -6,10 +6,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -109,13 +109,13 @@ func TestRootSourceProjectsTheAcknowledgementOfACommittedAssignment(t *testing.T
 }
 
 func TestPosStepIsOffWithoutASourceState(t *testing.T) {
-	p, err := loadPos(&evmroot.ControlState{})
+	p, err := loadPos(&handoffstate.ControlState{})
 	require.NoError(t, err)
 	require.False(t, p.on)
 	require.NoError(t, p.block(1, 5))
-	require.NoError(t, p.commit(evmroot.OrderedHandoffRecord{}, true))
+	require.NoError(t, p.commit(handoffstate.OrderedHandoffRecord{}, true))
 	require.False(t, p.pendingAck())
-	c := &evmroot.ControlState{}
+	c := &handoffstate.ControlState{}
 	p.store(c)
 	require.Empty(t, c.Pos)
 	_, err = loadPos(nil)
@@ -123,7 +123,7 @@ func TestPosStepIsOffWithoutASourceState(t *testing.T) {
 }
 
 func TestPosStepRefusesAnUndecodableSourceState(t *testing.T) {
-	_, err := loadPos(&evmroot.ControlState{Pos: []byte{1, 2, 3}})
+	_, err := loadPos(&handoffstate.ControlState{Pos: []byte{1, 2, 3}})
 	require.ErrorIs(t, err, ErrPosSource)
 }
 
@@ -135,7 +135,7 @@ func TestPosStepAckNeedsTheRetainedCandidates(t *testing.T) {
 	body := bytes.Repeat([]byte{7}, 32)
 	st, err := rootrecords.NewState(1, 2).Commit(5, 2, 9, true, [32]byte(body))
 	require.NoError(t, err)
-	raw := &evmroot.ControlState{Pos: st.Bytes()}
+	raw := &handoffstate.ControlState{Pos: st.Bytes()}
 	p, err := loadPos(raw)
 	require.NoError(t, err)
 	require.True(t, p.pendingAck())
@@ -149,7 +149,7 @@ func TestPosStepAckNeedsTheRetainedCandidates(t *testing.T) {
 func TestOnlyTheEVMShardsCatchUpIsTheAcknowledgement(t *testing.T) {
 	st, err := rootrecords.NewState(1, 2).Commit(5, 2, 9, true, [32]byte{7})
 	require.NoError(t, err)
-	p, err := loadPos(&evmroot.ControlState{Pos: st.Bytes()})
+	p, err := loadPos(&handoffstate.ControlState{Pos: st.Bytes()})
 	require.NoError(t, err)
 	evm, other := types.PartitionShardID{PartitionID: 8}, types.PartitionShardID{PartitionID: 9}
 	require.True(t, p.acknowledges(true, 3, 3, evm, evm, true))
@@ -157,7 +157,7 @@ func TestOnlyTheEVMShardsCatchUpIsTheAcknowledgement(t *testing.T) {
 	require.False(t, p.acknowledges(true, 2, 3, evm, evm, true), "the IR epoch has not caught up")
 	require.False(t, p.acknowledges(true, 3, 3, other, evm, true), "another shard's epoch change is not the assignment's acknowledgement")
 	require.False(t, p.acknowledges(true, 3, 3, evm, evm, false), "no designated EVM shard")
-	none, err := loadPos(&evmroot.ControlState{})
+	none, err := loadPos(&handoffstate.ControlState{})
 	require.NoError(t, err)
 	require.False(t, none.acknowledges(true, 3, 3, evm, evm, true), "no handoff awaits")
 }
@@ -269,7 +269,7 @@ func TestPosStepRefusesARecoveryOfAnotherResult(t *testing.T) {
 	require.NoError(t, err)
 	st, err = st.Commit(14, 3, 20, true, [32]byte(b2))
 	require.NoError(t, err)
-	p, err := loadPos(&evmroot.ControlState{Pos: st.Bytes()})
+	p, err := loadPos(&handoffstate.ControlState{Pos: st.Bytes()})
 	require.NoError(t, err)
 
 	same := fixedCandidates{string(b1): enc1, string(b2): enc1}

@@ -10,12 +10,12 @@ import (
 	"slices"
 	"time"
 
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	abhash "github.com/unicitynetwork/bft-go-base/hash"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -23,8 +23,8 @@ import (
 
 type ShardStates struct {
 	States  map[types.PartitionShardID]*ShardInfo
-	Changed ShardSet              // shards whose state has changed
-	Control *evmroot.ControlState // present only in the handoff network profile
+	Changed ShardSet                   // shards whose state has changed
+	Control *handoffstate.ControlState // present only in the handoff network profile
 	// Leader is the leader-state leaf of a root-reputation-v1 epoch (#886). The executor derives it; a block of any other policy has none.
 	Leader *rctypes.LeaderState
 	// Records are the P85 records this block projected (an acknowledgement), in log order; retained when the block commits. Omitted from
@@ -118,10 +118,10 @@ func (ss ShardStates) unicityTree(algo crypto.Hash) (*types.UnicityTree, map[typ
 	}
 	utData := make([]*types.UnicityTreeData, 0, len(schemes))
 	if ss.Control != nil {
-		if _, exists := schemes[evmroot.D4ControlPartition]; exists {
+		if _, exists := schemes[handoffstate.D4ControlPartition]; exists {
 			return nil, nil, nil, errors.New("control partition is also configured as a shard")
 		}
-		utData = append(utData, &types.UnicityTreeData{Partition: evmroot.D4ControlPartition, ShardTreeRoot: ss.Control.Digest()})
+		utData = append(utData, &types.UnicityTreeData{Partition: handoffstate.D4ControlPartition, ShardTreeRoot: ss.Control.Digest()})
 	}
 	if ss.Leader != nil {
 		if _, exists := schemes[rctypes.LeaderPartition]; exists {
@@ -375,7 +375,7 @@ type ssItemsV2 struct {
 	Version uint32
 	Data    []*ShardInfo
 	Changes ShardSet
-	Control *evmroot.ControlState
+	Control *handoffstate.ControlState
 }
 
 type ssItemsV3 struct {
@@ -383,7 +383,7 @@ type ssItemsV3 struct {
 	Version uint32
 	Data    []*ShardInfo
 	Changes ShardSet
-	Control *evmroot.ControlState
+	Control *handoffstate.ControlState
 	Leader  *rctypes.LeaderState
 }
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
@@ -26,7 +27,7 @@ func supportControl(f *vxFixture, cs []vrschema.SupportCommitment) rctypes.PosCo
 }
 
 // commitmentsOf are the commitments of the members for the rules, strictly ascending by (stakingID, ruleId) as a control orders them.
-func commitmentsOf(f *vxFixture, members []evmassign.Identity, rules []vrschema.Activation) []vrschema.SupportCommitment {
+func commitmentsOf(f *vxFixture, members []evmassign.Identity, rules []rules.Activation) []vrschema.SupportCommitment {
 	var cs []vrschema.SupportCommitment
 	for _, m := range members {
 		for _, r := range rules {
@@ -54,10 +55,10 @@ func TestPreActivationRuleSupportValidityIsTheLegacyOne(t *testing.T) {
 
 	f := newVXFixture(t)
 	for i := uint64(1); i <= 17; i++ {
-		f.schedule = append(f.schedule, vrschema.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrschema.Keccak([]byte("release")),
-			RootEpoch: 9, State: vrschema.ActActive, ChangeID: i})
+		f.schedule = append(f.schedule, rules.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrschema.Keccak([]byte("release")),
+			RootEpoch: 9, State: rules.ActActive, ChangeID: i})
 	}
-	require.Zero(t, vrschema.GenesisActivations(f.schedule), "a chain that never opted in")
+	require.Zero(t, rules.GenesisActivations(f.schedule), "a chain that never opted in")
 	cs := commitmentsOf(f, f.k, f.schedule)
 	require.GreaterOrEqual(t, len(cs), 65)
 	cs = cs[:65] // 65 distinct (member, rule) pairs over 17 rules
@@ -75,13 +76,13 @@ func TestPreActivationRuleSupportValidityIsTheLegacyOne(t *testing.T) {
 // ordered as two controls within the frozen per-control bound, and the durable table holds all 65 rules of that member.
 func TestOptedInSupportOfAFullScheduleIsTwoControls(t *testing.T) {
 	f := newVXFixture(t)
-	f.schedule = []vrschema.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Keccak([]byte("release")),
-		RootEpoch: 1, State: vrschema.ActLatched}}
-	for i := uint64(1); i <= vrschema.MaxActivations; i++ {
-		f.schedule = append(f.schedule, vrschema.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrschema.Keccak([]byte("release")),
-			RootEpoch: 9, State: vrschema.ActActive, ChangeID: i})
+	f.schedule = []rules.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Keccak([]byte("release")),
+		RootEpoch: 1, State: rules.ActLatched}}
+	for i := uint64(1); i <= rules.MaxActivations; i++ {
+		f.schedule = append(f.schedule, rules.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrschema.Keccak([]byte("release")),
+			RootEpoch: 9, State: rules.ActActive, ChangeID: i})
 	}
-	require.Equal(t, 1, vrschema.GenesisActivations(f.schedule))
+	require.Equal(t, 1, rules.GenesisActivations(f.schedule))
 	cs := commitmentsOf(f, f.k[:1], f.schedule)
 	require.Len(t, cs, vrschema.SupportRules)
 	g := f.genesis()

@@ -9,14 +9,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 const (
@@ -64,7 +64,7 @@ func (f *viewFixture) pdr(epoch, start, rootEpoch uint64, body []byte, validator
 	sort.Slice(validators, func(i, j int) bool { return validators[i].NodeID < validators[j].NodeID })
 	pdr := &types.PartitionDescriptionRecord{Version: 1, NetworkID: fxNetwork, PartitionID: 1, PartitionTypeID: evmassign.EVMPartitionTypeID,
 		ShardID: types.ShardID{}, UnitIDLen: 256, TypeIDLen: 32, T2Timeout: 2500 * time.Millisecond, Epoch: epoch, EpochStart: start, Validators: validators}
-	var root []evmassign.RootMember
+	var root []trust.RootMember
 	var bind []evmassign.Binding
 	for _, v := range validators {
 		s, err := abcrypto.NewInMemorySecp256K1Signer()
@@ -73,7 +73,7 @@ func (f *viewFixture) pdr(epoch, start, rootEpoch uint64, body []byte, validator
 		require.NoError(f.t, err)
 		key, err := ver.MarshalPublicKey()
 		require.NoError(f.t, err)
-		root = append(root, evmassign.RootMember{NodeID: "root-" + v.NodeID, Key: key, Weight: v.Stake})
+		root = append(root, trust.RootMember{NodeID: "root-" + v.NodeID, Key: key, Weight: v.Stake})
 		bind = append(bind, evmassign.Binding{RootNodeID: "root-" + v.NodeID, EVMNodeID: v.NodeID})
 	}
 	return pdr, &quorumweight.Coupling{RootEpoch: rootEpoch, RootBodyID: body, Root: root, Bindings: bind}

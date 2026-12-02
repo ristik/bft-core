@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"math"
 
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	abhash "github.com/unicitynetwork/bft-go-base/hash"
 	"github.com/unicitynetwork/bft-go-base/tree/imt"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -20,8 +20,8 @@ import (
 type OldCommitProof struct {
 	_           struct{} `cbor:",toarray"`
 	Profile     uint64
-	Record      evmroot.OrderedHandoffRecord
-	Control     evmroot.ControlState
+	Record      handoffstate.OrderedHandoffRecord
+	Control     handoffstate.ControlState
 	ControlPath *types.UnicityTreeCertificate
 	CommitQC    *rctypes.QuorumCert
 	OptionalQC  *rctypes.QuorumCert
@@ -29,8 +29,8 @@ type OldCommitProof struct {
 
 // ControlRoot is the unicity tree root the control leaf of this control state and its path lead to: the root a certificate or a commit
 // seal of the block that carried the control must name.
-func ControlRoot(control *evmroot.ControlState, certificate *types.UnicityTreeCertificate) ([]byte, error) {
-	if control == nil || certificate == nil || certificate.Partition != evmroot.D4ControlPartition || certificate.Version != 1 {
+func ControlRoot(control *handoffstate.ControlState, certificate *types.UnicityTreeCertificate) ([]byte, error) {
+	if control == nil || certificate == nil || certificate.Partition != handoffstate.D4ControlPartition || certificate.Version != 1 {
 		return nil, ErrProof
 	}
 	hasher := abhash.New(crypto.SHA256.New())
@@ -39,14 +39,14 @@ func ControlRoot(control *evmroot.ControlState, certificate *types.UnicityTreeCe
 	if err != nil {
 		return nil, ErrProof
 	}
-	path := []*imt.PathItem{imt.NewPathItem(evmroot.D4ControlPartition.Bytes(), leafHash)}
+	path := []*imt.PathItem{imt.NewPathItem(handoffstate.D4ControlPartition.Bytes(), leafHash)}
 	for _, step := range certificate.HashSteps {
-		if step == nil || step.Key == evmroot.D4ControlPartition {
+		if step == nil || step.Key == handoffstate.D4ControlPartition {
 			return nil, ErrProof
 		}
 		path = append(path, step.ToIMTPathItem())
 	}
-	root, err := imt.IndexTreeOutput(path, evmroot.D4ControlPartition.Bytes(), crypto.SHA256)
+	root, err := imt.IndexTreeOutput(path, handoffstate.D4ControlPartition.Bytes(), crypto.SHA256)
 	if err != nil {
 		return nil, ErrProof
 	}
@@ -109,7 +109,7 @@ func VerifyOldCommitProofSigning(p OldCommitProof, tb *types.RootTrustBaseV1, cf
 		return VerifiedRecord{}, ErrProof
 	}
 	zero := make([]byte, 32)
-	if tb == nil || p.Profile != evmroot.D4Profile || !p.Record.Valid() || p.Record.Network != uint64(tb.NetworkID) || p.Record.Epoch != tb.Epoch || !p.Control.Matches(p.Record) || len(p.Control.PreviousDigest) != 32 || bytes.Equal(p.Record.FrozenID, zero) || bytes.Equal(p.Record.NextBodyID, zero) || bytes.Equal(p.Record.SuccessorTRHash, zero) {
+	if tb == nil || p.Profile != handoffstate.D4Profile || !p.Record.Valid() || p.Record.Network != uint64(tb.NetworkID) || p.Record.Epoch != tb.Epoch || !p.Control.Matches(p.Record) || len(p.Control.PreviousDigest) != 32 || bytes.Equal(p.Record.FrozenID, zero) || bytes.Equal(p.Record.NextBodyID, zero) || bytes.Equal(p.Record.SuccessorTRHash, zero) {
 		return VerifiedRecord{}, ErrProof
 	}
 	if len(expected) == 1 {

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -58,7 +59,7 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 		return b
 	}
 	verified := 0
-	add := func(epoch, round uint64, rec evmroot.OrderedHandoffRecord) {
+	add := func(epoch, round uint64, rec handoffstate.OrderedHandoffRecord) {
 		payload := &rctypes.Payload{Version: 3}
 		if len(rec.Kind) != 0 {
 			payload.HandoffRecords = [][]byte{rec.Bytes()}
@@ -69,8 +70,8 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 	zero := make([]byte, 32)
 	tr, err := s.tree().Root().ShardState.States[evm].TR.Hash()
 	require.NoError(t, err)
-	record := func(kind string, round uint64) evmroot.OrderedHandoffRecord {
-		r := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: round, PredecessorBodyID: predecessor, NextBodyID: body,
+	record := func(kind string, round uint64) handoffstate.OrderedHandoffRecord {
+		r := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: round, PredecessorBodyID: predecessor, NextBodyID: body,
 			FrozenID: bytes.Repeat([]byte{3}, 32), ActivationRound: 7, SuccessorTRHash: tr, Kind: kind}
 		switch kind {
 		case "prepare":
@@ -87,7 +88,7 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 	commit := record("commit", 4)
 	add(1, 4, commit)
 	h := mustBlock(t, s, 4)
-	add(1, 5, evmroot.OrderedHandoffRecord{})
+	add(1, 5, handoffstate.OrderedHandoffRecord{})
 	suffix := mustBlock(t, s, 5)
 	_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 5, ParentRoundNumber: 4, Epoch: 1},
 		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: 4, Epoch: 1, Hash: h.RootHash}})
@@ -98,7 +99,7 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 	require.NoError(t, err)
 	handoff := evmroot.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
 		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: 4, CommitSealRound: 5, Epoch: 1}
-	genesis := evmroot.EpochGenesis{Network: 5, Epoch: 2, Start: 7, OrderedRound: 4, NextBodyID: body, RecordID: commit.ID(), Root: suffix.RootHash,
+	genesis := handoffstate.EpochGenesis{Network: 5, Epoch: 2, Start: 7, OrderedRound: 4, NextBodyID: body, RecordID: commit.ID(), Root: suffix.RootHash,
 		ControlDigest: handoff.ControlDigest, FrozenID: commit.FrozenID, SuccessorTRHash: tr}
 	anchor, err := s.InstallEpochAnchor(checkpoint, handoff, genesis)
 	require.NoError(t, err)
@@ -162,7 +163,7 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 		require.Zero(t, checks, "both recovery paths refuse before invoking the verifier")
 	})
 
-	add(2, 8, evmroot.OrderedHandoffRecord{})
+	add(2, 8, handoffstate.OrderedHandoffRecord{})
 	_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 8, ParentRoundNumber: 7, Epoch: 2},
 		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: 7, Epoch: 2, Hash: first.RootHash}})
 	require.NoError(t, err)

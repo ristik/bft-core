@@ -3,15 +3,16 @@ package storage
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"math"
 	"testing"
 
-	"errors"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -19,9 +20,9 @@ func TestHandoffExpiryRoundBoundaries(t *testing.T) {
 	const budget = vrrules.FreezeCommitExpiryRounds
 	const prepared = uint64(math.MaxUint64 - PrepareActivationFloorRounds)
 	zeros, body, frozen := make([]byte, 32), bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
-	prepare := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "prepare", OrderedRound: prepared, ActivationRound: math.MaxUint64,
+	prepare := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "prepare", OrderedRound: prepared, ActivationRound: math.MaxUint64,
 		PredecessorBodyID: zeros, NextBodyID: body, FrozenID: zeros, SuccessorTRHash: zeros}
-	control := &evmroot.ControlState{Network: 5, Epoch: 1, Phase: "prepared", OrderedRound: prepared,
+	control := &handoffstate.ControlState{Network: 5, Epoch: 1, Phase: "prepared", OrderedRound: prepared,
 		PredecessorBodyID: zeros, RecordBytes: prepare.Bytes(), FrozenParent: frozen, CommitDeadlineRounds: budget}
 	for _, tc := range []struct {
 		freeze uint64
@@ -61,7 +62,7 @@ func TestHandoffExpiryAuthorityAndVectors(t *testing.T) {
 	freeze := f.record("freeze", 3, 0)
 	freeze.ActivationRound = 40
 	const network, epoch, expiry = 5, 1, 28
-	parent := &evmroot.ControlState{Network: network, Epoch: epoch, Phase: "endorsed", OrderedRound: 3,
+	parent := &handoffstate.ControlState{Network: network, Epoch: epoch, Phase: "endorsed", OrderedRound: 3,
 		PredecessorBodyID: freeze.PredecessorBodyID, RecordBytes: freeze.Bytes(),
 		FrozenParent: bytes.Repeat([]byte{5}, 32), PreviousDigest: bytes.Repeat([]byte{9}, 32),
 		CommitDeadlineRounds: vrrules.FreezeCommitExpiryRounds, CommitExpiryRound: expiry}
@@ -108,7 +109,7 @@ func TestHandoffExpiryAuthorityAndVectors(t *testing.T) {
 		"the versioned control extension commits N=24, first expiry 28 and two protected blocks")
 	raw, err := types.Cbor.Marshal(next)
 	require.NoError(t, err)
-	var restored evmroot.ControlState
+	var restored handoffstate.ControlState
 	require.NoError(t, types.Cbor.Unmarshal(raw, &restored))
 	require.Equal(t, next.Digest(), restored.Digest())
 	restored.ProtectedBlocks--
@@ -125,7 +126,7 @@ func TestLegacyEndorsedRefusesExpiryCompanion(t *testing.T) {
 	freeze := f.record("freeze", 3, 0)
 	freeze.ActivationRound = 40
 	const network, epoch = 5, 1
-	parent := &evmroot.ControlState{Network: network, Epoch: epoch, Phase: "endorsed", OrderedRound: 3,
+	parent := &handoffstate.ControlState{Network: network, Epoch: epoch, Phase: "endorsed", OrderedRound: 3,
 		PredecessorBodyID: freeze.PredecessorBodyID, RecordBytes: freeze.Bytes(),
 		FrozenParent: bytes.Repeat([]byte{5}, 32), PreviousDigest: bytes.Repeat([]byte{9}, 32)}
 	require.NoError(t, validateControl(parent))
@@ -161,7 +162,7 @@ func TestExpiryAbortYieldsNoSuccessorEntry(t *testing.T) {
 	freeze := f.record("freeze", 3, 0)
 	freeze.ActivationRound = 40
 	const network, epoch, expiry = 5, 1, 28
-	parent := &evmroot.ControlState{Network: network, Epoch: epoch, Phase: "endorsed", OrderedRound: 3,
+	parent := &handoffstate.ControlState{Network: network, Epoch: epoch, Phase: "endorsed", OrderedRound: 3,
 		PredecessorBodyID: freeze.PredecessorBodyID, RecordBytes: freeze.Bytes(),
 		FrozenParent: bytes.Repeat([]byte{5}, 32), PreviousDigest: bytes.Repeat([]byte{9}, 32),
 		CommitDeadlineRounds: vrrules.FreezeCommitExpiryRounds, CommitExpiryRound: expiry}
@@ -202,17 +203,17 @@ func TestLegacyPrepareArithmeticIsIntegrationsAtTheMaximumRound(t *testing.T) {
 	legacyLapsed := func(ordered, round uint64) bool { return round > ordered+PrepareFreezeLapseRounds }
 
 	vr := vradmit.GenesisRootState(1, 4)
-	vr.Schedule = []vrschema.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word{0xcd},
-		RootEpoch: 2, State: vrschema.ActActive, ChangeID: 1}} // a governance activation at root epoch 2
+	vr.Schedule = []rules.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word{0xcd},
+		RootEpoch: 2, State: rules.ActActive, ChangeID: 1}} // a governance activation at root epoch 2
 	vrBytes, err := vr.Encode()
 	require.NoError(t, err)
 	zeros := make([]byte, 32)
 	frozen := bytes.Repeat([]byte{5}, 32)
 	auth := movingParentAuthority{parent: &frozen}
-	prepareAt := func(epoch, ordered, activation uint64) (*evmroot.ControlState, error) {
-		idle := &evmroot.ControlState{Network: 5, Epoch: epoch, PredecessorBodyID: zeros, Phase: "idle", VR: vrBytes}
+	prepareAt := func(epoch, ordered, activation uint64) (*handoffstate.ControlState, error) {
+		idle := &handoffstate.ControlState{Network: 5, Epoch: epoch, PredecessorBodyID: zeros, Phase: "idle", VR: vrBytes}
 		require.Zero(t, idle.CommitDeadlineRounds, "the expiry budget is not set before the Prepare")
-		r := evmroot.OrderedHandoffRecord{Network: 5, Epoch: epoch, Kind: "prepare", OrderedRound: ordered, ActivationRound: activation,
+		r := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: epoch, Kind: "prepare", OrderedRound: ordered, ActivationRound: activation,
 			PredecessorBodyID: zeros, NextBodyID: bytes.Repeat([]byte{2}, 32), FrozenID: zeros, SuccessorTRHash: zeros}
 		return applyHandoffRecord(idle, r.Bytes(), 5, epoch, ordered, auth, nil)
 	}
@@ -248,7 +249,7 @@ func TestLegacyPrepareArithmeticIsIntegrationsAtTheMaximumRound(t *testing.T) {
 				got.FrozenParent = frozen
 				raw, err := types.Cbor.Marshal(got)
 				require.NoError(t, err)
-				var replayed evmroot.ControlState
+				var replayed handoffstate.ControlState
 				require.NoError(t, types.Cbor.Unmarshal(raw, &replayed))
 				require.Equal(t, got.Digest(), replayed.Digest())
 				for _, step := range []uint64{0, 1, 13, 23, 24, 25, 40} {
@@ -260,7 +261,7 @@ func TestLegacyPrepareArithmeticIsIntegrationsAtTheMaximumRound(t *testing.T) {
 					if !before {
 						want = round-p > PrepareFreezeLapseRounds
 					}
-					for _, c := range []*evmroot.ControlState{got, &replayed} {
+					for _, c := range []*handoffstate.ControlState{got, &replayed} {
 						require.Equal(t, want, PrepareLapsed(c, round), "before %t: P=%d round=%d", before, p, round)
 					}
 				}

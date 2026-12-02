@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // The P85 root controls the executor orders after a block's certifications. CloseLiability
@@ -246,7 +246,7 @@ func (s *PosServices) mandatory() bool { return s != nil && s.Authority != nil }
 // posEnv is the root state a control is validated against, frozen before the block's own certifications are processed.
 type posEnv struct {
 	// Control is the handoff control state after this block's handoff record.
-	Control *evmroot.ControlState
+	Control *handoffstate.ControlState
 	// LatestEVMRoot is the EVM state root certified in the parent block (the shard input record's Hash) and LatestEVMBlock its block hash,
 	// nil when the latest round was quiet (a quiet input record carries no block hash): the only P a Retirement or RejectResult may name.
 	LatestEVMRoot  [32]byte
@@ -265,14 +265,14 @@ func (e posEnv) vrOn() bool { return e.vr != nil && e.vr.step != nil && e.vr.ste
 const maxBlockRecords = rootrecords.MaxImport
 
 // controls executes the block's PosControls in payload order. It returns the control state a RejectResult replaced, or nil.
-func (p *posStep) controls(block *rctypes.BlockData, svc *PosServices, env posEnv) (*evmroot.ControlState, error) {
+func (p *posStep) controls(block *rctypes.BlockData, svc *PosServices, env posEnv) (*handoffstate.ControlState, error) {
 	if len(block.Payload.PosControls) == 0 {
 		return nil, errors.Join(p.recordCap(), p.closuresDone(svc, env))
 	}
 	if !p.on || svc == nil || svc.Authority == nil || svc.Witnesses == nil {
 		return nil, ErrPosControls
 	}
-	var replaced *evmroot.ControlState
+	var replaced *handoffstate.ControlState
 	for i, c := range block.Payload.PosControls {
 		if c.Registry || env.vrOn() {
 			if !c.Registry {
@@ -298,7 +298,7 @@ func (p *posStep) controls(block *rctypes.BlockData, svc *PosServices, env posEn
 		case rctypes.OpRetirement:
 			err = p.retire(c, block, svc, env)
 		case rctypes.OpRejectResult:
-			var control *evmroot.ControlState
+			var control *handoffstate.ControlState
 			if control, err = p.reject(c, block, svc, env); err == nil {
 				replaced, env.Control = control, control
 			}
@@ -409,7 +409,7 @@ func (p *posStep) retire(c rctypes.PosControl, block *rctypes.BlockData, svc *Po
 // rejectNext is the root attempt a RejectResult names over the control state at this round: 0 at idle, the next attempt after an Abort or
 // after a Prepare that lapsed and cooled down. A live handoff (a Prepare within its lapse and cooldown, an endorsed or committed one) has
 // no rejection: it ends by its own Commit or Abort.
-func rejectNext(ctl *evmroot.ControlState, round uint64) (uint64, error) {
+func rejectNext(ctl *handoffstate.ControlState, round uint64) (uint64, error) {
 	switch {
 	case ctl.Phase == "idle":
 		return 0, nil
@@ -424,7 +424,7 @@ func rejectNext(ctl *evmroot.ControlState, round uint64) (uint64, error) {
 // reject terminates an abandoned Election result (contracts#73): one whose handoff is not live, which is the open reserved result of
 // custody's open session at P, and which P proves lost or ResultReservationLifetimeProgress old. SessionClosed, the result resolved for
 // good, and the control state aborted at the root's next attempt.
-func (p *posStep) reject(c rctypes.PosControl, block *rctypes.BlockData, svc *PosServices, env posEnv) (*evmroot.ControlState, error) {
+func (p *posStep) reject(c rctypes.PosControl, block *rctypes.BlockData, svc *PosServices, env posEnv) (*handoffstate.ControlState, error) {
 	ctl := env.Control
 	if ctl == nil {
 		return nil, ErrPosControls
@@ -483,7 +483,7 @@ func (p *posStep) reject(c rctypes.PosControl, block *rctypes.BlockData, svc *Po
 	}
 	p.set(state)
 	p.records = append(p.records, rec)
-	return &evmroot.ControlState{Network: ctl.Network, Epoch: ctl.Epoch, PredecessorBodyID: bytes.Clone(ctl.PredecessorBodyID), Attempt: next,
+	return &handoffstate.ControlState{Network: ctl.Network, Epoch: ctl.Epoch, PredecessorBodyID: bytes.Clone(ctl.PredecessorBodyID), Attempt: next,
 		Phase: "aborted", OrderedRound: block.Round, PreviousDigest: ctl.Digest(),
 		UnackedParent: bytes.Clone(ctl.UnackedParent)}, nil // a RejectResult is no acknowledgement of a root-only step (#604)
 }
@@ -491,7 +491,7 @@ func (p *posStep) reject(c rctypes.PosControl, block *rctypes.BlockData, svc *Po
 // abort projects the close of an Election result by a committed D4 Abort from a retained candidate: the candidate's primary result, if any
 // (primaryResultOf), closed once (closeAborted). The executor does not call it: whether an Abort closes a result is decided by the
 // authenticated control state (ControlState.PrimaryResult, recorded when the Freeze was admitted), never by what this root retained.
-func (p *posStep) abort(candidates candidateSource, r evmroot.OrderedHandoffRecord, round, timestamp uint64) error {
+func (p *posStep) abort(candidates candidateSource, r handoffstate.OrderedHandoffRecord, round, timestamp uint64) error {
 	if !p.on || candidates == nil {
 		return nil
 	}
@@ -660,7 +660,7 @@ func (p *posStep) closeLiabilityIn(c rctypes.PosControl, block *rctypes.BlockDat
 
 // handoffInFlight reports whether a handoff could still reference an identity generation: a prepared or endorsed one, a committed one
 // whose freeze has not ended or whose acknowledgement is pending.
-func handoffInFlight(p posStep, c *evmroot.ControlState) bool {
+func handoffInFlight(p posStep, c *handoffstate.ControlState) bool {
 	if p.on && (p.state.Frozen || len(p.state.Pending) > 0) {
 		return true
 	}

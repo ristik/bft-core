@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
@@ -24,7 +25,7 @@ func TestSecondRootOnlyHandoffWaitsForTheEVMToAcknowledgeTheFirst(t *testing.T) 
 	s.handoffAuth = testRecordAuthority{predecessor: predecessor}
 	body1, body2 := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
 
-	add := func(epoch, round uint64, rec evmroot.OrderedHandoffRecord, evmHash []byte) error {
+	add := func(epoch, round uint64, rec handoffstate.OrderedHandoffRecord, evmHash []byte) error {
 		prior, err := s.Block(round - 1)
 		require.NoError(t, err)
 		payload := &rctypes.Payload{Version: 3}
@@ -42,8 +43,8 @@ func TestSecondRootOnlyHandoffWaitsForTheEVMToAcknowledgeTheFirst(t *testing.T) 
 		return err
 	}
 	zero := make([]byte, 32)
-	makeRecord := func(kind string, epoch, round, activation uint64, body []byte, tr []byte) evmroot.OrderedHandoffRecord {
-		r := evmroot.OrderedHandoffRecord{Network: 5, Epoch: epoch, OrderedRound: round, PredecessorBodyID: predecessor, NextBodyID: body,
+	makeRecord := func(kind string, epoch, round, activation uint64, body []byte, tr []byte) handoffstate.OrderedHandoffRecord {
+		r := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: epoch, OrderedRound: round, PredecessorBodyID: predecessor, NextBodyID: body,
 			FrozenID: bytes.Repeat([]byte{3}, 32), ActivationRound: activation, SuccessorTRHash: tr, Kind: kind}
 		if kind == "prepare" {
 			r.FrozenID, r.SuccessorTRHash = zero, zero
@@ -62,7 +63,7 @@ func TestSecondRootOnlyHandoffWaitsForTheEVMToAcknowledgeTheFirst(t *testing.T) 
 	commit := makeRecord("commit", 1, 4, 7, body1, tr)
 	require.NoError(t, add(1, 4, commit, nil))
 	h := mustBlock(t, s, 4)
-	require.NoError(t, add(1, 5, evmroot.OrderedHandoffRecord{}, nil))
+	require.NoError(t, add(1, 5, handoffstate.OrderedHandoffRecord{}, nil))
 	suffix := mustBlock(t, s, 5)
 	_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 5, ParentRoundNumber: 4, Epoch: 1},
 		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: 4, Epoch: 1, Hash: h.RootHash}})
@@ -73,7 +74,7 @@ func TestSecondRootOnlyHandoffWaitsForTheEVMToAcknowledgeTheFirst(t *testing.T) 
 	require.NoError(t, err)
 	verified := evmroot.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
 		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: 4, CommitSealRound: 5, Epoch: 1}
-	genesis := evmroot.EpochGenesis{Network: 5, Epoch: 2, Start: 7, OrderedRound: 4, NextBodyID: body1, RecordID: commit.ID(), Root: suffix.RootHash,
+	genesis := handoffstate.EpochGenesis{Network: 5, Epoch: 2, Start: 7, OrderedRound: 4, NextBodyID: body1, RecordID: commit.ID(), Root: suffix.RootHash,
 		ControlDigest: verified.ControlDigest, FrozenID: commit.FrozenID, SuccessorTRHash: tr}
 	anchor, err := s.InstallEpochAnchor(checkpoint, verified, genesis)
 	require.NoError(t, err)
@@ -90,7 +91,7 @@ func TestSecondRootOnlyHandoffWaitsForTheEVMToAcknowledgeTheFirst(t *testing.T) 
 
 	// the EVM certifies a block: that is the acknowledgement
 	ack := bytes.Repeat([]byte{0x77}, 32)
-	require.NoError(t, add(2, 8, evmroot.OrderedHandoffRecord{}, ack))
+	require.NoError(t, add(2, 8, handoffstate.OrderedHandoffRecord{}, ack))
 	require.Equal(t, ack, []byte(mustBlock(t, s, 8).ShardState.States[evm].IR.BlockHash))
 	require.Empty(t, mustBlock(t, s, 8).ShardState.Control.UnackedParent, "the marker is cleared by the certified block")
 

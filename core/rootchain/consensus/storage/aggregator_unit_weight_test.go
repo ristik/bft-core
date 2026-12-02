@@ -5,11 +5,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // aggregatorWith is a type-1 (aggregator) configuration of epoch/start whose first validator has the given stake.
@@ -52,7 +51,7 @@ func TestAggregatorWeightTwoIsStillRefused(t *testing.T) {
 	states := map[types.PartitionShardID]*ShardInfo{key: si}
 	derived := map[types.PartitionShardID]struct{}{key: {}}
 	const epochStart = 20
-	var record evmroot.OrderedHandoffRecord // the derived aggregator branch reads no field of it
+	var record handoffstate.OrderedHandoffRecord // the derived aggregator branch reads no field of it
 
 	good := aggregatorWith(f, 1, epochStart, 1)
 	out, err := activateEVMAssignment(states, map[types.PartitionShardID]*types.PartitionDescriptionRecord{key: good}, record, epochStart, crypto.SHA256, derived)

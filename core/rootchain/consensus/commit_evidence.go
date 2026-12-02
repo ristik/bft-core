@@ -10,16 +10,15 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // evidenceHolder is the part of the block store that holds a handoff's evidence (bft-core#1381): the successor body and the bound candidate.
 type evidenceHolder interface {
-	HandoffEvidenceNeed(c *evmroot.ControlState) (storage.EvidenceNeed, error)
+	HandoffEvidenceNeed(c *handoffstate.ControlState) (storage.EvidenceNeed, error)
 	RetainStagedEvidence(e storage.StagedEvidence) error
 }
 
@@ -153,7 +152,7 @@ func (x *ConsensusManager) fetchFromPeers(ctx context.Context, hash [32]byte, li
 // ensureHandoffEvidence completes the evidence of a control this store holds (the authenticated parent of a proposal, or the leader's): what
 // is missing is fetched, checked and retained at once. An error means something is still missing; the caller proceeds, and the executor or
 // the vote refuses what needs it (a deferred H, no committing vote), never guesses.
-func (x *ConsensusManager) ensureHandoffEvidence(ctx context.Context, store evidenceHolder, control *evmroot.ControlState, peers func() []peer.ID) error {
+func (x *ConsensusManager) ensureHandoffEvidence(ctx context.Context, store evidenceHolder, control *handoffstate.ControlState, peers func() []peer.ID) error {
 	if store == nil || control == nil {
 		return nil
 	}
@@ -214,7 +213,7 @@ func (x *ConsensusManager) ensureBlockEvidence(ctx context.Context, store blockE
 // is not authenticated until the staging has reconstructed its state root, so nothing it names is bound to a body id durably before that
 // (#1381 review). The staging reads it through StagedEvidence.Overlay, and the caller retains it once the staging has validated the state. A
 // failed fetch does not refuse the recovery: only a pending H (or a committing vote) needs the evidence, and that is refused where it is used.
-func (x *ConsensusManager) stageRecoveryEvidence(ctx context.Context, head *drctypes.BlockData, control *evmroot.ControlState) storage.StagedEvidence {
+func (x *ConsensusManager) stageRecoveryEvidence(ctx context.Context, head *drctypes.BlockData, control *handoffstate.ControlState) storage.StagedEvidence {
 	if x.stageEvidence != nil {
 		return x.stageEvidence(ctx, head, control)
 	}

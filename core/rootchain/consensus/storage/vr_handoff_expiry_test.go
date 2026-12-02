@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -15,12 +17,11 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-func expirySchedule(epoch uint64, state uint8) []vrschema.Activation {
-	return []vrschema.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), RootEpoch: epoch,
+func expirySchedule(epoch uint64, state uint8) []rules.Activation {
+	return []rules.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), RootEpoch: epoch,
 		ReleaseDigest: vrschema.Keccak([]byte("release")), State: state}}
 }
 
@@ -48,7 +49,7 @@ func expiryCheckpoint(t *testing.T, b *storage.ExecutedBlock) *abdrc.CommittedBl
 
 func TestVRExpiryCutoffReplayAndProtectedBlocks(t *testing.T) {
 	f := newVXFixture(t)
-	f.schedule = expirySchedule(1, vrschema.ActLatched)
+	f.schedule = expirySchedule(1, rules.ActLatched)
 	g := f.genesis()
 	const p, fr = uint64(11), uint64(12)
 	const last = fr + vrrules.FreezeCommitExpiryRounds
@@ -151,7 +152,7 @@ func TestVRExpiryLegacyReplayAndEpochCrossingRefused(t *testing.T) {
 	parts := newVXPartitions(t, nil, false)
 	f := parts.vxFixture
 	f.orch = parts.realOrchestration(t)
-	f.schedule = expirySchedule(2, vrschema.ActActive)
+	f.schedule = expirySchedule(2, rules.ActActive)
 	g := f.genesis()
 	prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
 	rule := f.schedule[0].RuleID
@@ -214,7 +215,7 @@ func TestVRExpiryLegacyReplayAndEpochCrossingRefused(t *testing.T) {
 	_, err = storage.NewRootBlock(head, crypto.SHA256, f.orch, storage.ProfileHandoff)
 	require.ErrorIs(t, err, storage.ErrNetworkProfile)
 	// A checkpoint whose endorsed control holds an epoch-2 Freeze over its epoch-1 Prepare chain, under a matching state root.
-	reepoched := func(mutate func(*evmroot.ControlState)) *abdrc.CommittedBlock {
+	reepoched := func(mutate func(*handoffstate.ControlState)) *abdrc.CommittedBlock {
 		control := *endorsed.ShardState.Control
 		mutate(&control)
 		forged := *endorsed
@@ -224,18 +225,18 @@ func TestVRExpiryLegacyReplayAndEpochCrossingRefused(t *testing.T) {
 		forged.RootHash = tree.RootHash()
 		return expiryCheckpoint(t, &forged)
 	}
-	_, err = storage.NewRootBlock(reepoched(func(c *evmroot.ControlState) { c.RecordBytes = bad.Bytes() }), crypto.SHA256, f.orch, storage.ProfileHandoff)
+	_, err = storage.NewRootBlock(reepoched(func(c *handoffstate.ControlState) { c.RecordBytes = bad.Bytes() }), crypto.SHA256, f.orch, storage.ProfileHandoff)
 	require.ErrorIs(t, err, storage.ErrControlCheckpoint, "the Freeze record's epoch must be its control's")
-	_, err = storage.NewRootBlock(reepoched(func(c *evmroot.ControlState) { c.RecordBytes, c.Epoch = bad.Bytes(), 2 }), crypto.SHA256, f.orch, storage.ProfileHandoff)
+	_, err = storage.NewRootBlock(reepoched(func(c *handoffstate.ControlState) { c.RecordBytes, c.Epoch = bad.Bytes(), 2 }), crypto.SHA256, f.orch, storage.ProfileHandoff)
 	require.ErrorIs(t, err, storage.ErrNetworkProfile, "the control's epoch must be its block's")
 	// Neither can a restored checkpoint pair a legacy endorsed Freeze with the new rule after the fact.
-	_, err = storage.NewRootBlock(reepoched(func(c *evmroot.ControlState) {
+	_, err = storage.NewRootBlock(reepoched(func(c *handoffstate.ControlState) {
 		c.CommitDeadlineRounds, c.CommitExpiryRound = vrrules.FreezeCommitExpiryRounds, 1
 	}), crypto.SHA256, f.orch, storage.ProfileHandoff)
 	require.ErrorIs(t, err, storage.ErrControlCheckpoint, "an expiry inconsistent with the Freeze round")
 
 	// The original carrier committed the schedule into E. Its fresh successor control selects N for E's first Prepare.
-	require.Equal(t, vrschema.ActLatched, rootState(t, warm).Schedule[0].State)
+	require.Equal(t, rules.ActLatched, rootState(t, warm).Schedule[0].State)
 	body, _, v5, v6, ok := storage.VRRetainedForTest(endorsed)
 	require.True(t, ok)
 	id := string(late.NextBodyID)
@@ -244,7 +245,7 @@ func TestVRExpiryLegacyReplayAndEpochCrossingRefused(t *testing.T) {
 	first, err := parts.activate(t, warm, late, retained)
 	require.NoError(t, err)
 	require.Equal(t, "idle", first.ShardState.Control.Phase)
-	next := evmroot.OrderedHandoffRecord{Network: vxNetwork, Epoch: 2, Kind: "prepare", OrderedRound: first.GetRound() + 1,
+	next := handoffstate.OrderedHandoffRecord{Network: vxNetwork, Epoch: 2, Kind: "prepare", OrderedRound: first.GetRound() + 1,
 		ActivationRound: first.GetRound() + 40, PredecessorBodyID: late.NextBodyID, NextBodyID: bytes.Repeat([]byte{10}, 32),
 		FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}
 	proposal := f.block(first, next.OrderedRound, 2_010, [][]byte{next.Bytes()})

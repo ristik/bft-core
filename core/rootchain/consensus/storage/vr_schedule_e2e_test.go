@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -43,7 +44,7 @@ func TestVRScheduleActivationIsStagedAtTheFreezeAndCommittedWithH(t *testing.T) 
 	h := f.must(fz, f.block(fz, 13, 1_030, [][]byte{commit.Bytes()}))
 	hs := rootState(t, h)
 	require.Len(t, hs.Schedule, 1, "H commits the schedule")
-	require.Equal(t, vrschema.ActActive, hs.Schedule[0].State, "E = 4 is after the installed epoch 2: not latched")
+	require.Equal(t, rules.ActActive, hs.Schedule[0].State, "E = 4 is after the installed epoch 2: not latched")
 	require.EqualValues(t, 4, hs.Schedule[0].RootEpoch)
 
 	// replay: the same blocks give the same state

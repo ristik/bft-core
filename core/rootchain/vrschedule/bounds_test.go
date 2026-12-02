@@ -7,11 +7,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
 
@@ -272,7 +273,7 @@ func TestAReadinessMustCarryTheRequiredSupport(t *testing.T) {
 	w := newWorld(t)
 	rule, release := vrschema.Word{0x51}, vrschema.Word{0x52}
 	c := w.committed(0)
-	c.Schedule = []vrschema.Activation{{RuleID: rule, ReleaseDigest: release, RootEpoch: w.RC.RootEpoch, State: vrschema.ActActive, ChangeID: 1}}
+	c.Schedule = []rules.Activation{{RuleID: rule, ReleaseDigest: release, RootEpoch: w.RC.RootEpoch, State: rules.ActActive, ChangeID: 1}}
 	s, a := w.held(c)
 	rs := w.readiness(a) // no commitments
 	m := w.J[0]
@@ -319,7 +320,7 @@ func TestTheCertificateStageRechecksTheSupport(t *testing.T) {
 	}
 	rule, release := vrschema.Word{0x51}, vrschema.Word{0x52}
 	s.mu.Lock()
-	s.sch = []vrschema.Activation{{RuleID: rule, ReleaseDigest: release, RootEpoch: w.RC.RootEpoch, State: vrschema.ActActive, ChangeID: 1}}
+	s.sch = []rules.Activation{{RuleID: rule, ReleaseDigest: release, RootEpoch: w.RC.RootEpoch, State: rules.ActActive, ChangeID: 1}}
 	s.mu.Unlock()
 	body, err := vrhandoff.DeriveBody(w.in, w.RC.RootEpoch, sha256.Sum256(a.Candidate), w.BC)
 	require.NoError(t, err)
@@ -343,7 +344,7 @@ func TestTheCertificateStageRechecksTheSupport(t *testing.T) {
 func TestASupportUpdateKeepsTheLiveIntent(t *testing.T) {
 	w := newWorld(t)
 	rule, release := vrschema.Word{0x51}, vrschema.Word{0x52}
-	sch := []vrschema.Activation{{RuleID: rule, ReleaseDigest: release, RootEpoch: 100, State: vrschema.ActActive, ChangeID: 1}}
+	sch := []rules.Activation{{RuleID: rule, ReleaseDigest: release, RootEpoch: 100, State: rules.ActActive, ChangeID: 1}}
 	w.RC.Fold.Schedule = sch
 	w.in, w.d = w.Intent()
 	c := w.committed(0)
@@ -392,7 +393,7 @@ func TestABasisTheHeldCertificateFailsReleasesOnlyIt(t *testing.T) {
 	_, _, complete, _ := s.Current()
 	require.True(t, complete)
 	c := w.committed(0)
-	c.Schedule = []vrschema.Activation{{RuleID: vrschema.Word{0x51}, ReleaseDigest: vrschema.Word{0x52}, RootEpoch: w.RC.RootEpoch, State: vrschema.ActActive, ChangeID: 1}}
+	c.Schedule = []rules.Activation{{RuleID: vrschema.Word{0x51}, ReleaseDigest: vrschema.Word{0x52}, RootEpoch: w.RC.RootEpoch, State: rules.ActActive, ChangeID: 1}}
 	s.Update(c)
 	intent, _, complete, ok := s.Current()
 	require.True(t, ok)
@@ -526,7 +527,7 @@ func TestDeriveFetchesOnDemandAndDeriveCachedNever(t *testing.T) {
 			require.Equal(t, root, r)
 			return nil, nil // no open Published output there
 		}}
-	q := storage.VRIntentQuery{Control: &evmroot.ControlState{VR: raw}, Backoff: st.Backoff, Epoch: st.Backoff.Epoch, LatestEVMRoot: root,
+	q := storage.VRIntentQuery{Control: &handoffstate.ControlState{VR: raw}, Backoff: st.Backoff, Epoch: st.Backoff.Epoch, LatestEVMRoot: root,
 		LatestEVMBlock: make([]byte, 32), LatestEVMOK: true, Root: func() (storage.VRRootFacts, error) { return storage.VRRootFacts{}, nil }}
 	_, ok, err := p.DeriveCached(q)
 	require.ErrorIs(t, err, ErrUnavailable)
@@ -573,7 +574,7 @@ func TestOldBasisFailuresSpendNoNewAllowance(t *testing.T) {
 	w := newWorld(t)
 	rule, release := vrschema.Word{0x51}, vrschema.Word{0x52}
 	c := w.committed(0)
-	c.Schedule = []vrschema.Activation{{RuleID: rule, ReleaseDigest: release, RootEpoch: w.RC.RootEpoch, State: vrschema.ActActive, ChangeID: 1}}
+	c.Schedule = []rules.Activation{{RuleID: rule, ReleaseDigest: release, RootEpoch: w.RC.RootEpoch, State: rules.ActActive, ChangeID: 1}}
 	s, a := w.held(c)
 	member := w.J[0]
 	r := w.readiness(a)[member.RootNodeID]
@@ -613,7 +614,7 @@ func TestAnOldBasisSupportPassIsJudgedAgain(t *testing.T) {
 	require.NotNil(t, j.Verify)
 	require.NoError(t, j.Verify(), "no rule is required under the old basis")
 	c := w.committed(0)
-	c.Schedule = []vrschema.Activation{{RuleID: vrschema.Word{0x51}, ReleaseDigest: vrschema.Word{0x52}, RootEpoch: w.RC.RootEpoch, State: vrschema.ActActive, ChangeID: 1}}
+	c.Schedule = []rules.Activation{{RuleID: vrschema.Word{0x51}, ReleaseDigest: vrschema.Word{0x52}, RootEpoch: w.RC.RootEpoch, State: rules.ActActive, ChangeID: 1}}
 	s.Update(c)
 	o, _, _ := s.Apply(j, nil)
 	require.Equal(t, Buffered, o, "re-judged, not retained on the old verdict")

@@ -20,11 +20,11 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/unicitynetwork/bft-go-base/types"
-
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 const (
@@ -55,7 +55,7 @@ var (
 // Cut is the control state of one committed root block and the path of its leaf in that block's unicity tree.
 type Cut struct {
 	_       struct{} `cbor:",toarray"`
-	Control *evmroot.ControlState
+	Control *handoffstate.ControlState
 	Path    *types.UnicityTreeCertificate
 }
 

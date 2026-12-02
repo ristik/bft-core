@@ -16,9 +16,9 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -44,9 +44,9 @@ var (
 	ErrContext = errors.New("weightvalidation: unknown or inapplicable validation context")
 	// ErrNonUnitAggregator is returned for an aggregator validator whose weight is not 1, in either mode.
 	ErrNonUnitAggregator = errors.New("weightvalidation: aggregator validators are unit weight")
-	// ErrWeight is returned for a weighted member whose weight is outside [1, evmroot.MaxMemberWeight].
+	// ErrWeight is returned for a weighted member whose weight is outside [1, trust.MaxMemberWeight].
 	ErrWeight = errors.New("weightvalidation: member weight out of range")
-	// ErrTotalWeight is returned when the total weight exceeds evmroot.MaxTotalWeight or overflows.
+	// ErrTotalWeight is returned when the total weight exceeds trust.MaxTotalWeight or overflows.
 	ErrTotalWeight = errors.New("weightvalidation: total weight out of range")
 	// ErrThreshold is returned when a root trust base threshold is not the exact one for its members.
 	ErrThreshold = errors.New("weightvalidation: root threshold is not the exact threshold of the members")
@@ -87,8 +87,8 @@ func unitCopy(n *types.NodeInfo) *types.NodeInfo {
 }
 
 func weightInRange(n *types.NodeInfo) error {
-	if n.Stake == 0 || n.Stake > evmroot.MaxMemberWeight {
-		return fmt.Errorf("%w: %q has weight %d, allowed 1..%d", ErrWeight, n.NodeID, n.Stake, evmroot.MaxMemberWeight)
+	if n.Stake == 0 || n.Stake > trust.MaxMemberWeight {
+		return fmt.Errorf("%w: %q has weight %d, allowed 1..%d", ErrWeight, n.NodeID, n.Stake, trust.MaxMemberWeight)
 	}
 	return nil
 }
@@ -120,7 +120,7 @@ func node(n *types.NodeInfo, role Role, mode Mode) error {
 }
 
 // Nodes validates a member set and returns its total weight: every member through Node, unique node ids, and in ModeWeighted
-// also unique signing keys and a total of at most evmroot.MaxTotalWeight, summed with overflow refusal.
+// also unique signing keys and a total of at most trust.MaxTotalWeight, summed with overflow refusal.
 func Nodes(nodes []*types.NodeInfo, role Role, mode Mode) (uint64, error) {
 	if err := checkContext(role, mode); err != nil {
 		return 0, err
@@ -144,8 +144,8 @@ func Nodes(nodes []*types.NodeInfo, role Role, mode Mode) (uint64, error) {
 			keys[string(n.SigKey)] = n.NodeID
 		}
 	}
-	if mode == ModeWeighted && total.Weight() > evmroot.MaxTotalWeight {
-		return 0, fmt.Errorf("%w: %d > %d", ErrTotalWeight, total.Weight(), evmroot.MaxTotalWeight)
+	if mode == ModeWeighted && total.Weight() > trust.MaxTotalWeight {
+		return 0, fmt.Errorf("%w: %d > %d", ErrTotalWeight, total.Weight(), trust.MaxTotalWeight)
 	}
 	return total.Weight(), nil
 }

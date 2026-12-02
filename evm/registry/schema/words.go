@@ -3,25 +3,24 @@ package vrschema
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"math/big"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	"github.com/unicitynetwork/bft-core/core/encoding/word"
 )
 
-// Word is one 32-byte EVM word, big-endian.
-type Word = [32]byte
+type Word = word.Word
 
 // Error codes shared by every strict decoder. A decoder never panics and never accepts a second encoding of the same value.
 var (
 	ErrLength      = errors.New("vrschema: wrong length")
 	ErrEnvelope    = errors.New("vrschema: malformed ABI bytes envelope")
 	ErrNarrow      = errors.New("vrschema: non-canonical narrow field (nonzero high bytes)")
-	ErrBool        = errors.New("vrschema: non-canonical bool")
-	ErrReserved    = errors.New("vrschema: nonzero reserved bits")
-	ErrRange       = errors.New("vrschema: value out of range")
+	ErrBool        = word.ErrBool
+	ErrReserved    = word.ErrReserved
+	ErrRange       = word.ErrRange
 	ErrOrder       = errors.New("vrschema: not strictly ascending")
-	ErrOversize    = errors.New("vrschema: oversize")
+	ErrOversize    = word.ErrOversize
 	ErrOffset      = errors.New("vrschema: non-canonical ABI offset")
 	ErrPadding     = errors.New("vrschema: nonzero ABI padding")
 	ErrUnknownKind = errors.New("vrschema: unknown kind")
@@ -39,14 +38,7 @@ func Keccak(parts ...[]byte) Word { return keccak(parts...) }
 // DomainWord is keccak256 of a domain text, the first ABI word of every EVM-side digest.
 func DomainWord(text string) Word { return keccak([]byte(text)) }
 
-// U64 is a uint64 as a big-endian word.
-func U64(v uint64) Word {
-	var w Word
-	for i := 0; i < 8; i++ {
-		w[31-i] = byte(v >> (8 * i))
-	}
-	return w
-}
+func U64(v uint64) Word { return word.U64(v) }
 
 // AddrWord is an address left-padded to a word.
 func AddrWord(a [20]byte) Word {
@@ -121,87 +113,8 @@ func wordAt(b []byte, i int) (w Word) {
 	return w
 }
 
-// ---- packed storage words (fields packed from the low-order byte, Solidity's struct packing) ----
-
-// Field is one packed field of a storage word: Offset bytes from the low-order end, Size bytes wide.
-type Field struct {
-	Name   string `json:"name"`
-	Offset int    `json:"offset"`
-	Size   int    `json:"size"`
-	Kind   string `json:"kind"` // "uint", "bool", "address"
-}
-
-// PackedWord is the layout of one packed storage word; every byte outside the fields is reserved and must be zero.
-type PackedWord []Field
-
-// Pack writes the field values (uint64 for uint/bool, the low 20 bytes of an address passed as [20]byte) into a word.
-func (p PackedWord) Pack(vals map[string]any) (Word, error) {
-	var w Word
-	for _, f := range p {
-		v, ok := vals[f.Name]
-		if !ok {
-			continue
-		}
-		var raw []byte
-		switch x := v.(type) {
-		case uint64:
-			if f.Kind == "bool" && x > 1 {
-				return w, ErrBool
-			}
-			if f.Size < 8 && x>>(8*uint(f.Size)) != 0 {
-				return w, ErrRange
-			}
-			b := U64(x)
-			raw = b[32-f.Size:]
-		case [20]byte:
-			raw = x[:]
-		case bool:
-			if x {
-				raw = []byte{1}
-			} else {
-				raw = []byte{0}
-			}
-		default:
-			return w, fmt.Errorf("vrschema: field %s: unsupported value %T", f.Name, v)
-		}
-		copy(w[32-f.Offset-f.Size:32-f.Offset], raw)
-	}
-	return w, nil
-}
-
-// Unpack reads every field, refusing nonzero reserved bytes and non-canonical bools. uint and bool fields are returned as uint64, an
-// address as [20]byte.
-func (p PackedWord) Unpack(w Word) (map[string]any, error) {
-	used := make([]bool, 32)
-	out := make(map[string]any, len(p))
-	for _, f := range p {
-		seg := w[32-f.Offset-f.Size : 32-f.Offset]
-		for i := 32 - f.Offset - f.Size; i < 32-f.Offset; i++ {
-			used[i] = true
-		}
-		switch f.Kind {
-		case "address":
-			var a [20]byte
-			copy(a[:], seg)
-			out[f.Name] = a
-		default:
-			var v uint64
-			for _, b := range seg {
-				v = v<<8 | uint64(b)
-			}
-			if f.Kind == "bool" && v > 1 {
-				return nil, fmt.Errorf("%w: %s", ErrBool, f.Name)
-			}
-			out[f.Name] = v
-		}
-	}
-	for i, u := range used {
-		if !u && w[i] != 0 {
-			return nil, fmt.Errorf("%w: byte %d from the low end", ErrReserved, 31-i)
-		}
-	}
-	return out, nil
-}
+type Field = word.Field
+type PackedWord = word.PackedWord
 
 // ---- slot arithmetic ----
 

@@ -12,6 +12,8 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -121,7 +123,7 @@ func (x *ConsensusManager) HandoffAbortStatus(target abdrc.HandoffAbortTarget) (
 	return status, err
 }
 
-func (x *ConsensusManager) handoffAbortStatus(target abdrc.HandoffAbortTarget) (abdrc.HandoffAbortStatus, evmroot.OrderedHandoffRecord, error) {
+func (x *ConsensusManager) handoffAbortStatus(target abdrc.HandoffAbortTarget) (abdrc.HandoffAbortStatus, handoffstate.OrderedHandoffRecord, error) {
 	status, record, err := x.handoffAbortStatusAtHead(target)
 	if errors.Is(err, ErrHandoffAbortTarget) {
 		// the committed head is past the target's epoch (the root switched into the successor in process, #1095, or was restarted into it): the
@@ -136,8 +138,8 @@ func (x *ConsensusManager) handoffAbortStatus(target abdrc.HandoffAbortTarget) (
 // abortTooLateAfterActivation reports an Abort target whose handoff this root has already activated: the verified history's entry of the
 // epoch after the target's is the activation of exactly the target's committed record (network, epoch, attempt, predecessor and successor
 // body). Such an Abort is too late, as it is at the commit itself; any other target is not answered here.
-func (x *ConsensusManager) abortTooLateAfterActivation(target abdrc.HandoffAbortTarget) (abdrc.HandoffAbortStatus, evmroot.OrderedHandoffRecord, bool) {
-	none := evmroot.OrderedHandoffRecord{}
+func (x *ConsensusManager) abortTooLateAfterActivation(target abdrc.HandoffAbortTarget) (abdrc.HandoffAbortStatus, handoffstate.OrderedHandoffRecord, bool) {
+	none := handoffstate.OrderedHandoffRecord{}
 	if x.q3 == nil || target.OldEpoch == 0 || target.OldEpoch == ^uint64(0) || x.InstalledRootEpoch() <= target.OldEpoch {
 		return abdrc.HandoffAbortStatus{}, none, false
 	}
@@ -162,26 +164,26 @@ func (x *ConsensusManager) abortTooLateAfterActivation(target abdrc.HandoffAbort
 	return status, v.Record, true
 }
 
-func (x *ConsensusManager) handoffAbortStatusAtHead(target abdrc.HandoffAbortTarget) (abdrc.HandoffAbortStatus, evmroot.OrderedHandoffRecord, error) {
+func (x *ConsensusManager) handoffAbortStatusAtHead(target abdrc.HandoffAbortTarget) (abdrc.HandoffAbortStatus, handoffstate.OrderedHandoffRecord, error) {
 	status := abdrc.HandoffAbortStatus{Target: target, State: "unknown"}
 	if _, err := handoffAbortKeyFor(target); err != nil {
-		return status, evmroot.OrderedHandoffRecord{}, err
+		return status, handoffstate.OrderedHandoffRecord{}, err
 	}
 	state, err := x.blockStore().GetState()
 	if err != nil || state == nil || state.CommittedHead == nil || state.CommittedHead.Control == nil || state.CommittedHead.Block == nil {
-		return status, evmroot.OrderedHandoffRecord{}, ErrHandoffAbortTarget
+		return status, handoffstate.OrderedHandoffRecord{}, ErrHandoffAbortTarget
 	}
 	control := state.CommittedHead.Control
 	if !controlMatchesAbortTarget(control, target) {
-		return status, evmroot.OrderedHandoffRecord{}, ErrHandoffAbortTarget
+		return status, handoffstate.OrderedHandoffRecord{}, ErrHandoffAbortTarget
 	}
 	record, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
 	if err != nil || !recordMatchesAbortTarget(record, target) {
-		return status, evmroot.OrderedHandoffRecord{}, ErrHandoffAbortTarget
+		return status, handoffstate.OrderedHandoffRecord{}, ErrHandoffAbortTarget
 	}
 	blockID, err := state.CommittedHead.Block.Hash(crypto.SHA256)
 	if err != nil {
-		return status, evmroot.OrderedHandoffRecord{}, ErrHandoffAbortTarget
+		return status, handoffstate.OrderedHandoffRecord{}, ErrHandoffAbortTarget
 	}
 	status.CommittedRootID = fmt.Sprintf("0x%x", blockID)
 	status.CommittedRootRound = state.CommittedHead.Block.GetRound()
@@ -194,7 +196,7 @@ func (x *ConsensusManager) handoffAbortStatusAtHead(target abdrc.HandoffAbortTar
 	case "prepared", "endorsed":
 		trust := x.trustBase.Load()
 		if trust == nil || uint64(trust.NetworkID) != target.Network || trust.Epoch != target.OldEpoch {
-			return status, evmroot.OrderedHandoffRecord{}, ErrHandoffAbortTarget
+			return status, handoffstate.OrderedHandoffRecord{}, ErrHandoffAbortTarget
 		}
 		status.State = "pending"
 	case "aborted":
@@ -202,7 +204,7 @@ func (x *ConsensusManager) handoffAbortStatusAtHead(target abdrc.HandoffAbortTar
 	case "committed":
 		status.State = "too_late"
 	default:
-		return status, evmroot.OrderedHandoffRecord{}, ErrHandoffAbortTarget
+		return status, handoffstate.OrderedHandoffRecord{}, ErrHandoffAbortTarget
 	}
 	return status, record, nil
 }
@@ -219,12 +221,12 @@ func handoffAbortKeyFor(target abdrc.HandoffAbortTarget) (handoffAbortKey, error
 		predecessor: predecessor}, nil
 }
 
-func controlMatchesAbortTarget(control *evmroot.ControlState, target abdrc.HandoffAbortTarget) bool {
+func controlMatchesAbortTarget(control *handoffstate.ControlState, target abdrc.HandoffAbortTarget) bool {
 	return control != nil && control.Network == target.Network && control.Epoch == target.OldEpoch &&
 		control.Attempt == target.Attempt && bytes.Equal(control.PredecessorBodyID, target.PredecessorBodyID)
 }
 
-func recordMatchesAbortTarget(record evmroot.OrderedHandoffRecord, target abdrc.HandoffAbortTarget) bool {
+func recordMatchesAbortTarget(record handoffstate.OrderedHandoffRecord, target abdrc.HandoffAbortTarget) bool {
 	return record.Network == target.Network && record.Epoch == target.OldEpoch && record.Attempt == target.Attempt &&
 		bytes.Equal(record.PredecessorBodyID, target.PredecessorBodyID) && bytes.Equal(record.NextBodyID, target.NextBodyID)
 }
@@ -292,7 +294,7 @@ func (x *ConsensusManager) onHandoffAbortApprovalMsg(msg *abdrc.HandoffAbortAppr
 type pendingHandoff struct {
 	plan            abdrc.HandoffApprovalMsg
 	body            planBody
-	record          evmroot.OrderedHandoffRecord
+	record          handoffstate.OrderedHandoffRecord
 	signatures      map[string]hex.Bytes
 	abortSignatures map[string]hex.Bytes
 	weight          uint64
@@ -331,7 +333,7 @@ func (x *ConsensusManager) handoffPredecessor() ([]byte, error) {
 // On a validator-registry chain (a control state that carries the VR root state) planning is aligned with the cooldown predicate
 // (design section 5.5.2): between a Prepare's lapse and the end of its cooldown no next attempt exists, exactly as the backoff identity,
 // the intent's attemptOpenRound and Prepare validation read it (vradmit.PlannedAttempt). The pre-VR planner keeps its lapse rule.
-func plannedAttempt(control *evmroot.ControlState, round uint64) (uint64, error) {
+func plannedAttempt(control *handoffstate.ControlState, round uint64) (uint64, error) {
 	if control != nil && len(control.VR) != 0 {
 		k, ok, err := vradmit.PlannedAttempt(control, round)
 		switch {
@@ -448,7 +450,7 @@ func (x *ConsensusManager) acceptHandoffIntentAtState(plan abdrc.HandoffApproval
 	return nil
 }
 
-func controlPhase(c *evmroot.ControlState) string {
+func controlPhase(c *handoffstate.ControlState) string {
 	if c == nil {
 		return "none"
 	}
@@ -471,7 +473,7 @@ func (x *ConsensusManager) setHandoffIntent(plan abdrc.HandoffApprovalMsg) {
 // retireIntent forgets the held intent once its attempt is spent: a Prepare (or an Abort) of that attempt or a later one is in the
 // control state. A Prepare is ordered at most once per intent, so a lapse or an Abort leaves no plan behind that a leader could
 // order another unendorsed Prepare for; the operator must plan again, for the next attempt.
-func (x *ConsensusManager) retireIntent(control *evmroot.ControlState) {
+func (x *ConsensusManager) retireIntent(control *handoffstate.ControlState) {
 	if control == nil || control.Phase == "idle" {
 		return
 	}
@@ -530,7 +532,7 @@ func (x *ConsensusManager) buildHandoffPlanFromState(next *types.RootTrustBaseV1
 	if round == 0 || round > ^uint64(0)-16 {
 		return abdrc.HandoffApprovalMsg{}, ErrHandoffApproval
 	}
-	members := make(evmroot.WeightSet, 0, len(next.RootNodes))
+	members := make(trust.WeightSet, 0, len(next.RootNodes))
 	var memberWeight quorumweight.Tally
 	for _, node := range next.RootNodes {
 		if node == nil || node.Stake != 1 {
@@ -539,7 +541,7 @@ func (x *ConsensusManager) buildHandoffPlanFromState(next *types.RootTrustBaseV1
 		if memberWeight.Add(node.NodeID, node.Stake) != nil {
 			return abdrc.HandoffApprovalMsg{}, ErrHandoffApproval
 		}
-		members = append(members, evmroot.Member{StakingID: node.NodeID, NodeID: node.NodeID,
+		members = append(members, trust.Member{StakingID: node.NodeID, NodeID: node.NodeID,
 			ConsensusKey: bytes.Clone(node.SigKey), Weight: node.Stake})
 	}
 	rootThreshold, err := quorumweight.Threshold(memberWeight.Weight())
@@ -564,12 +566,12 @@ func (x *ConsensusManager) buildHandoffPlanFromState(next *types.RootTrustBaseV1
 		return abdrc.HandoffApprovalMsg{}, err
 	}
 	aMin := round + 16
-	body := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: uint64(old.NetworkID), Epoch: next.Epoch,
+	body := trust.TrustBaseBodyV2{Version: 2, NetworkID: uint64(old.NetworkID), Epoch: next.Epoch,
 		EarliestActivation: aMin, Members: members, RootThreshold: rootThreshold,
 		StateSummary:     intentSummary(uint64(old.NetworkID), predecessor, attempt),
 		ChangeRecordHash: evmroot.D4CandidateContextHash(uint64(old.NetworkID), predecessor, attempt, candidate[:], aMin)}
 	if old.Epoch == 1 {
-		body.PredecessorHash, err = evmroot.FirstV2PredecessorHash(evmroot.V1Anchor{Version: 1,
+		body.PredecessorHash, err = trust.FirstV2PredecessorHash(trust.V1Anchor{Version: 1,
 			NetworkID: uint64(old.NetworkID), Epoch: old.Epoch, HashIncludingSigs: predecessor})
 		if err != nil {
 			return abdrc.HandoffApprovalMsg{}, err
@@ -682,13 +684,13 @@ func (x *ConsensusManager) refuseUncoupledCommitteeChange(old, next *types.RootT
 	return nil
 }
 
-func rootMembers(nodes []*types.NodeInfo) ([]evmassign.RootMember, error) {
-	out := make([]evmassign.RootMember, 0, len(nodes))
+func rootMembers(nodes []*types.NodeInfo) ([]trust.RootMember, error) {
+	out := make([]trust.RootMember, 0, len(nodes))
 	for _, n := range nodes {
 		if n == nil {
 			return nil, ErrHandoffApproval
 		}
-		out = append(out, evmassign.RootMember{NodeID: n.NodeID, Key: bytes.Clone(n.SigKey), Weight: n.Stake})
+		out = append(out, trust.RootMember{NodeID: n.NodeID, Key: bytes.Clone(n.SigKey), Weight: n.Stake})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].NodeID < out[j].NodeID })
 	return out, nil
@@ -788,7 +790,7 @@ func (x *ConsensusManager) buildAssignmentCandidateWith(rules evmassign.Rules, o
 	if err := evmassign.VerifyInstalledWith(rules, candidate, succ, installed, oldRoot); err != nil {
 		return nil, none, errors.Join(ErrHandoffApproval, err)
 	}
-	if _, err := evmassign.ValidateChanges(candidate.Changes, candidate.SourceRef, pop, evmroot.D4ControlPartition); err != nil {
+	if _, err := evmassign.ValidateChanges(candidate.Changes, candidate.SourceRef, pop, handoffstate.D4ControlPartition); err != nil {
 		return nil, none, errors.Join(ErrHandoffApproval, err)
 	}
 	if err := x.verifyChangesAgainstState(candidate, pop, state); err != nil {
@@ -865,9 +867,9 @@ func (x *ConsensusManager) verifyApprovalAssignment(msg *abdrc.HandoffApprovalMs
 	if err != nil {
 		return evmassign.Candidate{}, err
 	}
-	ctx := evmassign.BindingContext{PoPContext: pop, Digest: msg.Candidate, ControlPartition: evmroot.D4ControlPartition, Rules: body.assignmentRules()}
+	ctx := evmassign.BindingContext{PoPContext: pop, Digest: msg.Candidate, ControlPartition: handoffstate.D4ControlPartition, Rules: body.assignmentRules()}
 	for _, m := range body.members {
-		ctx.SuccessorRoot = append(ctx.SuccessorRoot, evmassign.RootMember{NodeID: m.NodeID, Key: bytes.Clone(m.Key), Weight: m.Weight})
+		ctx.SuccessorRoot = append(ctx.SuccessorRoot, trust.RootMember{NodeID: m.NodeID, Key: bytes.Clone(m.Key), Weight: m.Weight})
 	}
 	c, _, err := evmassign.VerifyBinding(msg.CandidatePreimage, ctx)
 	if err != nil {
@@ -950,7 +952,7 @@ func (x *ConsensusManager) validateHandoffApproval(msg *abdrc.HandoffApprovalMsg
 	old := x.trustBase.Load()
 	id := body.id
 	frozen := evmroot.D4FrozenID(id[:], body.stateSummary, msg.FrozenParent, msg.Candidate, msg.Attempt, predecessor)
-	record := evmroot.OrderedHandoffRecord{Network: body.network, Epoch: old.Epoch, Attempt: msg.Attempt,
+	record := handoffstate.OrderedHandoffRecord{Network: body.network, Epoch: old.Epoch, Attempt: msg.Attempt,
 		OrderedRound: 1, ActivationRound: msg.ActivationRound, PredecessorBodyID: predecessor,
 		NextBodyID: id[:], FrozenID: frozen, Kind: "freeze"}
 	domain, err := storage.EndorsementBytes(record)
@@ -1057,7 +1059,7 @@ func (x *ConsensusManager) endorseHandoffAtState(ctx context.Context, plan abdrc
 	}
 	id := body.id
 	frozen := evmroot.D4FrozenID(id[:], body.stateSummary, plan.FrozenParent, plan.Candidate, plan.Attempt, predecessor)
-	record := evmroot.OrderedHandoffRecord{Network: body.network, Epoch: x.trustBase.Load().Epoch,
+	record := handoffstate.OrderedHandoffRecord{Network: body.network, Epoch: x.trustBase.Load().Epoch,
 		Attempt: plan.Attempt, OrderedRound: 1, ActivationRound: plan.ActivationRound,
 		PredecessorBodyID: predecessor, NextBodyID: id[:], FrozenID: frozen, Kind: "freeze"}
 	domain, err := storage.EndorsementBytes(record)
@@ -1118,7 +1120,7 @@ func (x *ConsensusManager) verifyEndorsedAssignmentInstalled(plan abdrc.HandoffA
 	if err := x.verifyChangesAgainstState(c, evmassign.PoPContext{}, state); err != nil {
 		return errors.Join(ErrHandoffApproval, err)
 	}
-	var currentRoot []evmassign.RootMember
+	var currentRoot []trust.RootMember
 	if old := x.trustBase.Load(); old != nil {
 		if currentRoot, err = rootMembers(old.RootNodes); err != nil {
 			return err
@@ -1534,7 +1536,7 @@ func parentHasFrozenShard(parent *storage.ExecutedBlock, frozenParent []byte) bo
 // prepareRecordFor is the Prepare record for the held intent at the given round. Its activation round leaves the whole endorsement
 // window (PrepareFreezeLapseRounds) and the usual margin before activation, so a Freeze ordered as late as the window allows can
 // still be committed before the handoff activates.
-func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, control *evmroot.ControlState, round uint64) ([][]byte, error) {
+func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, control *handoffstate.ControlState, round uint64) ([][]byte, error) {
 	body, err := x.decodePlanBody(intent.Body)
 	if err != nil || body.epoch != control.Epoch+1 {
 		return nil, nil
@@ -1547,7 +1549,7 @@ func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, con
 		return nil, ErrHandoffApproval
 	}
 	id := body.id
-	record := evmroot.OrderedHandoffRecord{Network: body.network, Epoch: control.Epoch, Attempt: intent.Attempt, OrderedRound: round,
+	record := handoffstate.OrderedHandoffRecord{Network: body.network, Epoch: control.Epoch, Attempt: intent.Attempt, OrderedRound: round,
 		ActivationRound: intent.ActivationRound, PredecessorBodyID: predecessor, NextBodyID: id[:], Kind: "prepare",
 		FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}
 	if floor := round + storage.PrepareActivationFloorRounds; record.ActivationRound < floor {
@@ -1556,7 +1558,7 @@ func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, con
 	return [][]byte{record.Bytes()}, nil
 }
 
-func abortHandoffRecords(round uint64, previous evmroot.OrderedHandoffRecord, signatures map[string]hex.Bytes) ([][]byte, error) {
+func abortHandoffRecords(round uint64, previous handoffstate.OrderedHandoffRecord, signatures map[string]hex.Bytes) ([][]byte, error) {
 	if len(signatures) == 0 {
 		return nil, ErrHandoffApproval
 	}
@@ -1634,7 +1636,7 @@ func (x *ConsensusManager) EVMAssignmentContext() (EVMAssignmentContext, error) 
 // lost its plan, or recovered past the Freeze and never held one, has fetched the candidate from the other roots (it is content-addressed by
 // the bound digest, handoffRecordsForRound) and orders H once it holds it; it orders nothing while the candidate is unavailable, and asks again
 // in its next round. A root-only H commits the frozen shard's unchanged technical record (bft-core#1381).
-func (x *ConsensusManager) authenticatedCommit(round uint64, parent *storage.ExecutedBlock, control *evmroot.ControlState) ([][]byte, error) {
+func (x *ConsensusManager) authenticatedCommit(round uint64, parent *storage.ExecutedBlock, control *handoffstate.ControlState) ([][]byte, error) {
 	records, err := x.buildAuthenticatedCommit(round, parent, control)
 	if errors.Is(err, errCommitFreeze) || errors.Is(err, errCommitFrozenParent) || err == storage.ErrAssignmentEvidence {
 		return nil, nil // preserve the legacy builder's deferrals
@@ -1642,7 +1644,7 @@ func (x *ConsensusManager) authenticatedCommit(round uint64, parent *storage.Exe
 	return records, err
 }
 
-func (x *ConsensusManager) buildAuthenticatedCommit(round uint64, parent *storage.ExecutedBlock, control *evmroot.ControlState) ([][]byte, error) {
+func (x *ConsensusManager) buildAuthenticatedCommit(round uint64, parent *storage.ExecutedBlock, control *handoffstate.ControlState) ([][]byte, error) {
 	record, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
 	if err != nil || record.Kind != "freeze" {
 		return nil, errors.Join(errCommitFreeze, err)

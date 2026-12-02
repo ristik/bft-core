@@ -7,12 +7,12 @@ import (
 	"time"
 
 	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
-
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
 )
 
@@ -22,8 +22,8 @@ func TestBundleTransportOverRootPeerStream(t *testing.T) {
 	root := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
 	shard := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
 	shard.Network().Peerstore().AddAddrs(root.ID(), root.MultiAddresses(), peerstore.PermanentAddrTTL)
-	bundle := &Bundle{Proof: handoff.OldCommitProof{Record: evmroot.OrderedHandoffRecord{Epoch: 1}},
-		Body: evmroot.TrustBaseBodyV2{Epoch: 2}}
+	bundle := &Bundle{Proof: handoff.OldCommitProof{Record: handoffstate.OrderedHandoffRecord{Epoch: 1}},
+		Body: trust.TrustBaseBodyV2{Epoch: 2}}
 	server, err := NewServer(testProvider{bundle: bundle})
 	require.NoError(t, err)
 	server.Register(root)

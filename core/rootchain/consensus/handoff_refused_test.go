@@ -12,13 +12,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -29,7 +29,7 @@ import (
 const refusedPartition types.PartitionID = 8
 
 func refusedFreeze(attempt uint64) [][]byte {
-	r := evmroot.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: attempt, OrderedRound: 2, ActivationRound: 40, PredecessorBodyID: bytes.Repeat([]byte{1}, 32),
+	r := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: attempt, OrderedRound: 2, ActivationRound: 40, PredecessorBodyID: bytes.Repeat([]byte{1}, 32),
 		FrozenID: bytes.Repeat([]byte{2}, 32), NextBodyID: bytes.Repeat([]byte{3}, 32), SuccessorTRHash: make([]byte, 32), Kind: "freeze"}
 	return [][]byte{r.Bytes(), {0xa5}}
 }
@@ -287,7 +287,7 @@ func TestHandoffRefusalsArePrunedWithTheirIntent(t *testing.T) {
 	note(1, 0, 0)
 	note(1, 1, 0)
 	note(2, 0, 0)
-	x.pruneHandoffRefusals(&evmroot.ControlState{Epoch: 1, Attempt: 1})
+	x.pruneHandoffRefusals(&handoffstate.ControlState{Epoch: 1, Attempt: 1})
 	got := x.HandoffRefusals()
 	require.Len(t, got, 1)
 	require.EqualValues(t, 1, got[0].Attempt)

@@ -13,16 +13,15 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
-	"github.com/unicitynetwork/bft-go-base/types/hex"
-
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
 // testChain drives a real BlockStore through the production sequence (add block, process the QC which also commits
@@ -252,7 +251,7 @@ func TestRecoverFromStateKeepsTheRecordFetcher(t *testing.T) {
 
 	replacement, err := c.store.RecoverFromState(head)
 	require.NoError(t, err)
-	require.NoError(t, replacement.ensureRetainedPrefix(&evmroot.ControlState{Pos: stateOver(recs).Bytes()}))
+	require.NoError(t, replacement.ensureRetainedPrefix(&handoffstate.ControlState{Pos: stateOver(recs).Bytes()}))
 	require.Equal(t, 1, fetcher.calls)
 	retained, err := db.Records(0, len(recs))
 	require.NoError(t, err)

@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -37,7 +37,7 @@ const (
 type BodyV3 struct {
 	Network, Epoch     uint64
 	EarliestActivation uint64 // A_min, a lower bound
-	Members            evmroot.WeightSet
+	Members            trust.WeightSet
 	RootThreshold      uint64
 	StateSummary       []byte
 	ChangeRecordHash   []byte
@@ -46,7 +46,7 @@ type BodyV3 struct {
 }
 
 func (b BodyV3) fields() []any {
-	members := append(evmroot.WeightSet(nil), b.Members...)
+	members := append(trust.WeightSet(nil), b.Members...)
 	sort.Slice(members, func(i, j int) bool { return members[i].NodeID < members[j].NodeID })
 	mem := make([]any, len(members))
 	for i, m := range members {
@@ -126,7 +126,7 @@ func DecodeBody(raw []byte) (BodyV3, error) {
 	mem := f.array(MaxMembers)
 	for i := 0; i < mem.len() && mem.err == nil; i++ {
 		m := mem.sub(4)
-		member := evmroot.Member{StakingID: m.text(maxText), NodeID: m.text(maxText), ConsensusKey: m.bytes(evmroot.ConsensusKeyLen, 0), Weight: m.uint()}
+		member := trust.Member{StakingID: m.text(maxText), NodeID: m.text(maxText), ConsensusKey: m.bytes(trust.ConsensusKeyLen, 0), Weight: m.uint()}
 		if err := m.done(); err != nil {
 			return BodyV3{}, err
 		}

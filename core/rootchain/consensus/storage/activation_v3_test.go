@@ -6,10 +6,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
@@ -59,14 +60,14 @@ func TestWeightedRequestPolicyIsSelectedOnlyByAVerifiedActivation(t *testing.T) 
 		}
 	})
 	t.Run("the record must be the committed one", func(t *testing.T) {
-		mutations := map[string]func(*evmroot.OrderedHandoffRecord){
-			"another attempt":    func(r *evmroot.OrderedHandoffRecord) { r.Attempt++ },
-			"another boundary":   func(r *evmroot.OrderedHandoffRecord) { r.ActivationRound++ },
-			"another epoch":      func(r *evmroot.OrderedHandoffRecord) { r.Epoch++ },
-			"a freeze":           func(r *evmroot.OrderedHandoffRecord) { r.Kind = "freeze" },
-			"another successor":  func(r *evmroot.OrderedHandoffRecord) { r.SuccessorTRHash = make([]byte, 32) },
-			"another body":       func(r *evmroot.OrderedHandoffRecord) { r.NextBodyID = make([]byte, 32) },
-			"another predecesor": func(r *evmroot.OrderedHandoffRecord) { r.PredecessorBodyID = make([]byte, 32) },
+		mutations := map[string]func(*handoffstate.OrderedHandoffRecord){
+			"another attempt":    func(r *handoffstate.OrderedHandoffRecord) { r.Attempt++ },
+			"another boundary":   func(r *handoffstate.OrderedHandoffRecord) { r.ActivationRound++ },
+			"another epoch":      func(r *handoffstate.OrderedHandoffRecord) { r.Epoch++ },
+			"a freeze":           func(r *handoffstate.OrderedHandoffRecord) { r.Kind = "freeze" },
+			"another successor":  func(r *handoffstate.OrderedHandoffRecord) { r.SuccessorTRHash = make([]byte, 32) },
+			"another body":       func(r *handoffstate.OrderedHandoffRecord) { r.NextBodyID = make([]byte, 32) },
+			"another predecesor": func(r *handoffstate.OrderedHandoffRecord) { r.PredecessorBodyID = make([]byte, 32) },
 		}
 		for name, mutate := range mutations {
 			t.Run(name, func(t *testing.T) {
@@ -98,7 +99,7 @@ func TestAWeightedCandidateThatIsNotTheActivatedCommitteeIsRefused(t *testing.T)
 			c.RootMembers[1].Key = c.RootMembers[2].Key
 		}}, storage.ErrAssignmentHistory},
 		"a root committee of more members": {q3fixture.Options{Assignment: true, MutateCandidate: func(c *evmassign.Candidate) {
-			c.RootMembers = append(c.RootMembers, evmassign.RootMember{NodeID: "z-extra", Key: c.RootMembers[0].Key, Weight: 1})
+			c.RootMembers = append(c.RootMembers, trust.RootMember{NodeID: "z-extra", Key: c.RootMembers[0].Key, Weight: 1})
 		}}, storage.ErrAssignmentHistory},
 		"a root committee of fewer members": {q3fixture.Options{Assignment: true, MutateCandidate: func(c *evmassign.Candidate) {
 			c.RootMembers = c.RootMembers[:3]

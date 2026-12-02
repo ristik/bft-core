@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
@@ -56,20 +58,20 @@ func genesisTB(t *testing.T, s signers, start uint64) *types.RootTrustBaseV1 {
 }
 
 // commitProof builds a legacy (scheme 1) old-committee commit proof for rec, signed by the named members of tb.
-func commitProof(t *testing.T, tb *types.RootTrustBaseV1, s signers, rec evmroot.OrderedHandoffRecord, signedBy ...string) handoff.OldCommitProof {
+func commitProof(t *testing.T, tb *types.RootTrustBaseV1, s signers, rec handoffstate.OrderedHandoffRecord, signedBy ...string) handoff.OldCommitProof {
 	t.Helper()
 	return commitProofCfg(t, tb, s, rec, votesig.Config{}, signedBy...)
 }
 
 // commitProofCfg builds the commit proof by the rule of the old epoch's signing configuration: for scheme 2 a domain-bound
 // certificate whose vote signatures are over PV and whose seal signatures are the same signers' over the native seal bytes.
-func commitProofCfg(t *testing.T, tb *types.RootTrustBaseV1, s signers, rec evmroot.OrderedHandoffRecord, cfg votesig.Config, signedBy ...string) handoff.OldCommitProof {
+func commitProofCfg(t *testing.T, tb *types.RootTrustBaseV1, s signers, rec handoffstate.OrderedHandoffRecord, cfg votesig.Config, signedBy ...string) handoff.OldCommitProof {
 	t.Helper()
 	net := tb.NetworkID
 	// The genesis control state of a handoff-profile root (storage.initialControl), restated: q3format's internal tests cannot import the
 	// root store, which imports vradmit, which imports q3format. The genesis state has no shards and no leader leaf, so its unicity tree is
 	// the control leaf alone.
-	head := &evmroot.ControlState{Network: uint64(net), Epoch: 1, PredecessorBodyID: make([]byte, 32), Phase: "idle",
+	head := &handoffstate.ControlState{Network: uint64(net), Epoch: 1, PredecessorBodyID: make([]byte, 32), Phase: "idle",
 		Pos: rootrecords.NewState(1, rctypes.GenesisRootRound+1).Bytes()}
 	zero := make([]byte, 32)
 	steps := []struct {
@@ -81,13 +83,13 @@ func commitProofCfg(t *testing.T, tb *types.RootTrustBaseV1, s signers, rec evmr
 		ordered := rec
 		ordered.OrderedRound, ordered.Kind, ordered.FrozenID, ordered.SuccessorTRHash = st.round, st.kind, st.frozen, st.tr
 		previous := head
-		head = &evmroot.ControlState{Network: rec.Network, Epoch: rec.Epoch, PredecessorBodyID: rec.PredecessorBodyID,
+		head = &handoffstate.ControlState{Network: rec.Network, Epoch: rec.Epoch, PredecessorBodyID: rec.PredecessorBodyID,
 			Attempt: rec.Attempt, Phase: st.phase, OrderedRound: st.round, RecordBytes: ordered.Bytes(), PreviousDigest: previous.Digest()}
 	}
 	control := *head
-	tree, err := types.NewUnicityTree(crypto.SHA256, []*types.UnicityTreeData{{Partition: evmroot.D4ControlPartition, ShardTreeRoot: control.Digest()}})
+	tree, err := types.NewUnicityTree(crypto.SHA256, []*types.UnicityTreeData{{Partition: handoffstate.D4ControlPartition, ShardTreeRoot: control.Digest()}})
 	require.NoError(t, err)
-	path, err := tree.Certificate(evmroot.D4ControlPartition)
+	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 	stamp := types.NewTimestamp()
 	vote := &rctypes.RoundInfo{Version: 1, RoundNumber: 5, Epoch: rec.Epoch, Timestamp: stamp, ParentRoundNumber: 4, CurrentRootHash: tree.RootHash()}
@@ -112,7 +114,7 @@ func commitProofCfg(t *testing.T, tb *types.RootTrustBaseV1, s signers, rec evmr
 				t.Fatal(err)
 			}
 		}
-		return handoff.OldCommitProof{Profile: evmroot.D4Profile, Record: rec, Control: control, ControlPath: path, CommitQC: qc}
+		return handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: rec, Control: control, ControlPath: path, CommitQC: qc}
 	}
 	voteHash, err := vote.Hash(crypto.SHA256)
 	require.NoError(t, err)
@@ -124,7 +126,7 @@ func commitProofCfg(t *testing.T, tb *types.RootTrustBaseV1, s signers, rec evmr
 		require.NoError(t, err)
 		qc.Signatures[id] = sig
 	}
-	return handoff.OldCommitProof{Profile: evmroot.D4Profile, Record: rec, Control: control, ControlPath: path, CommitQC: qc}
+	return handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: rec, Control: control, ControlPath: path, CommitQC: qc}
 }
 
 // world is a history and the signers of each of its committees.
@@ -144,7 +146,7 @@ func newWorld(t *testing.T, start uint64) *world {
 // spec shapes one link; every hook runs before the thing it changes is hashed or signed.
 type spec struct {
 	body      func(*BodyV3)
-	record    func(*evmroot.OrderedHandoffRecord)
+	record    func(*handoffstate.OrderedHandoffRecord)
 	evidence  func(*Evidence)
 	proof     func(*handoff.OldCommitProof)
 	receipts  func([]Receipt) []Receipt
@@ -180,7 +182,7 @@ func (w *world) link(sp spec) Link {
 	b := BodyV3{Network: w.h.network, Epoch: tip.epoch + 1, EarliestActivation: sp.aMin, RootThreshold: 7, StateSummary: fill(0x22), PredecessorHash: prior,
 		Config: Q3Config(w.h.network, w.h.genesis)}
 	for i, id := range []string{"n1", "n2", "n3", "n4"} {
-		b.Members = append(b.Members, evmroot.Member{StakingID: "s" + id, NodeID: id, ConsensusKey: next.key(t, id), Weight: []uint64{6, 1, 1, 1}[i]})
+		b.Members = append(b.Members, trust.Member{StakingID: "s" + id, NodeID: id, ConsensusKey: next.key(t, id), Weight: []uint64{6, 1, 1, 1}[i]})
 	}
 	ev := Evidence{Summary: fill(0x55), FrozenParent: fill(0x66), CandidateDigest: fill(0x44)}
 	if sp.evidence != nil {
@@ -192,7 +194,7 @@ func (w *world) link(sp spec) Link {
 		sp.body(&b)
 	}
 	id := b.Identity()
-	rec := evmroot.OrderedHandoffRecord{Network: w.h.network, Epoch: tip.epoch, Attempt: attempt, OrderedRound: 4, ActivationRound: sp.activate,
+	rec := handoffstate.OrderedHandoffRecord{Network: w.h.network, Epoch: tip.epoch, Attempt: attempt, OrderedRound: 4, ActivationRound: sp.activate,
 		PredecessorBodyID: tip.bodyID[:], NextBodyID: id[:], SuccessorTRHash: fill(0x77), Kind: "commit",
 		FrozenID: evmroot.D4FrozenID(id[:], fill(0x55), fill(0x66), fill(0x44), attempt, tip.bodyID[:])}
 	if sp.record != nil {
@@ -252,7 +254,7 @@ func TestWithV3MintsTheActivation(t *testing.T) {
 	body := l.Body.Identity()
 	require.Equal(t, Claim{Epoch: 2, Start: 25, BodyID: body, CommitID: [32]byte(p.Record.ID()), PriorVersion: 1, PriorID: genesisID}, e.claim())
 	require.Equal(t, [32]byte(p.Record.ID()), e.ActivationCommitID())
-	anchor := evmroot.EpochGenesis{Network: testNetwork, Epoch: 2, Start: 25, OrderedRound: p.Record.OrderedRound, NextBodyID: body[:], RecordID: p.Record.ID(),
+	anchor := handoffstate.EpochGenesis{Network: testNetwork, Epoch: 2, Start: 25, OrderedRound: p.Record.OrderedRound, NextBodyID: body[:], RecordID: p.Record.ID(),
 		Root: p.CommitQC.LedgerCommitInfo.Hash, ControlDigest: p.Control.Digest(), FrozenID: p.Record.FrozenID, SuccessorTRHash: p.Record.SuccessorTRHash}
 	require.Equal(t, [32]byte(anchor.ID()), e.AnchorID())
 
@@ -305,7 +307,7 @@ func TestActivationRefusals(t *testing.T) {
 		msg  string // when set, the refusal must be this one and not another overlapping check
 	}{
 		// the committed record must be the previous committee's commit
-		"uncommitted freeze record": {spec{record: func(r *evmroot.OrderedHandoffRecord) { r.Kind = "freeze" }}, ErrActivation, ""},
+		"uncommitted freeze record": {spec{record: func(r *handoffstate.OrderedHandoffRecord) { r.Kind = "freeze" }}, ErrActivation, ""},
 		"quorum by weight is short": {spec{signedBy: []string{"a", "b"}}, ErrActivation, ""},
 		"unknown signers": {spec{signedBy: []string{"a", "b", "c"}, proof: func(p *handoff.OldCommitProof) {
 			s := newSigners(t, "a", "b", "c")
@@ -317,18 +319,18 @@ func TestActivationRefusals(t *testing.T) {
 			}
 		}}, ErrActivation, ""},
 		"forged control leaf": {spec{proof: func(p *handoff.OldCommitProof) { p.Control.PreviousDigest = other(1) }}, ErrActivation, ""},
-		"record epoch":        {spec{record: func(r *evmroot.OrderedHandoffRecord) { r.Epoch = 2 }}, ErrActivation, ""},
-		"record network":      {spec{record: func(r *evmroot.OrderedHandoffRecord) { r.Network = 6 }}, ErrActivation, ""},
+		"record epoch":        {spec{record: func(r *handoffstate.OrderedHandoffRecord) { r.Epoch = 2 }}, ErrActivation, ""},
+		"record network":      {spec{record: func(r *handoffstate.OrderedHandoffRecord) { r.Network = 6 }}, ErrActivation, ""},
 		// the authenticated record must bind what it is presented with
-		"another body": {spec{record: func(r *evmroot.OrderedHandoffRecord) { r.NextBodyID = other(1) }}, ErrBinding, "another body"},
+		"another body": {spec{record: func(r *handoffstate.OrderedHandoffRecord) { r.NextBodyID = other(1) }}, ErrBinding, "another body"},
 		"another predecessor": {spec{body: func(b *BodyV3) {
 			b.ChangeRecordHash = evmroot.D4CandidateContextHash(b.Network, other(1), 3, fill(0x44), b.EarliestActivation)
-		}, record: func(r *evmroot.OrderedHandoffRecord) {
+		}, record: func(r *handoffstate.OrderedHandoffRecord) {
 			r.PredecessorBodyID = other(1)
 			r.FrozenID = evmroot.D4FrozenID(r.NextBodyID, fill(0x55), fill(0x66), fill(0x44), 3, other(1))
 		}}, ErrBinding, "another predecessor"},
 		"A* before A_min":   {spec{activate: 19}, ErrBinding, "before A_min"},
-		"another frozen id": {spec{record: func(r *evmroot.OrderedHandoffRecord) { r.FrozenID = other(1) }}, ErrBinding, "frozen identity"},
+		"another frozen id": {spec{record: func(r *handoffstate.OrderedHandoffRecord) { r.FrozenID = other(1) }}, ErrBinding, "frozen identity"},
 		"another summary":   {spec{evidence: func(e *Evidence) { e.Summary = other(1) }}, ErrBinding, "frozen identity"},
 		"another parent":    {spec{evidence: func(e *Evidence) { e.FrozenParent = other(1) }}, ErrBinding, "frozen identity"},
 		"another candidate": {spec{body: func(b *BodyV3) {
@@ -366,7 +368,7 @@ func TestActivationRefusals(t *testing.T) {
 	// the refusals are isolated: the committed-record refusals are not binding refusals
 	_, err = w.h.WithV3(w.link(spec{signedBy: []string{"a", "b"}}))
 	require.NotErrorIs(t, err, ErrBinding)
-	_, err = w.h.WithV3(w.link(spec{record: func(r *evmroot.OrderedHandoffRecord) { r.Kind = "freeze" }}))
+	_, err = w.h.WithV3(w.link(spec{record: func(r *handoffstate.OrderedHandoffRecord) { r.Kind = "freeze" }}))
 	require.ErrorIs(t, err, handoff.ErrProof, "the verifier's own refusal is kept")
 }
 
