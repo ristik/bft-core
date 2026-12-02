@@ -89,8 +89,6 @@ type ElectionDeployment struct {
 	Election [20]byte
 }
 
-func w32(b [32]byte) []byte { return b[:] }
-
 // PrimaryAssignmentID is the EVM assignment identifier of an election result.
 func PrimaryAssignmentID(resultID [32]byte) [32]byte {
 	return keccak(primaryAssignmentDomain[:], resultID[:])

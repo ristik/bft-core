@@ -1697,8 +1697,11 @@ async function runOfflineRelayer(stage: string) {
   const finalWindow = await startCalibrationWindow();
   const packet = await completed.session.gaps('redeemRecovered', cursor.trust, cursor.receipt,
     { seq: cursor.seq, cursor: { next: cursor.next, head: cursor.head } }, []);
-  await certifyReceipt('offline-paid', await send('offline-paid', vault, packet.calldata, 0n, '0x1', signer, 24_000_000n, packet.requiredSignerEpoch),
-    c.vault, paid, 0, 1 + Number(erc20));
+  const paidReceipt = await send('offline-paid', vault, packet.calldata, 0n, '0x1', signer, 24_000_000n, packet.requiredSignerEpoch);
+  await certifyReceipt('offline-paid', paidReceipt, c.vault, paid, 0, 1 + Number(erc20));
+  const paidLogs = await reader.paid(c.vault, verdict.eta, BigInt(checkpoint.receipt.blockNumber));
+  assert.equal(paidLogs.length, 1, 'offline return must have one Paid log');
+  assert.equal(hex(paidLogs[0].transactionHash), paidReceipt.transactionHash.toLowerCase(), 'Paid log must identify the certified payout');
   await finishCalibrationWindow('final-settlement', finalWindow);
   if (releaseCalibration) json('offline-paid.shape.json', packet.shape);
   const final = await reader.vaultState(c.vault);
@@ -1713,7 +1716,7 @@ async function runOfflineRelayer(stage: string) {
     consumedOperationsAtRestore: checkpoint.from, session: hex(completed.session.id), progressCalls: completed.prior.seq,
     amount, liability: final.outstanding, head: hex(final.head), segment: final.segment,
     verifiedGapCount: ordinaryGaps.length, certifiedAdvanceMs: Date.now() - started, advanceCalls, queuedProofsAtStart,
-    signedOrdinaryBytes, initialBacklog, finalBacklog: Number(final.segment - cursor.next) });
+    signedOrdinaryBytes, paidCount: paidLogs.length, initialBacklog, finalBacklog: Number(final.segment - cursor.next) });
   if (erc20) {
     const after = await custodySnapshot();
     assert.equal(after.outstanding - beforePayout!.outstanding, -amount);

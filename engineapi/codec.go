@@ -70,12 +70,11 @@ type SealCompanion struct {
 //
 // Position 0 is the bound authorizing certificate (types.UnicityCertificate) and position 1 is the
 // bound technical record (certification.TechnicalRecord), both encoded with types.Cbor — the canonical
-// CBOR this repository already puts a certificate under on the wire (inputcarrier/envelope.go,
-// recordwiring/capture.go, shardnode/commitobserver.go, shardnode/store.go). Both are needed because
-// rootinput.Derive authenticates the certificate against the record it commits to by hash, and the
-// companion.rootInput carries no decoder in this tree (evmroot is an encode-only model), so the
-// record must travel rather than be read back out of the root input. This supersedes the earlier
-// single-witness design in the W3 brief; see docs/design/f2c-root-input-wiring-contract.md §3.1 step 1
+// CBOR also used by recordwiring/capture.go, shardnode/commitobserver.go and
+// shardnode/store.go. rootinput.Derive authenticates the certificate against the record it commits
+// to by hash. The companion.rootInput carries no decoder in this tree (evmroot is an encode-only
+// model), so the record travels as a witness. This supersedes the earlier single-witness design
+// in the W3 brief. See docs/design/f2c-root-input-wiring-contract.md §3.1 step 1
 // ("read the bound UC_-/TE_- from the companion").
 //
 // The length is fixed at two. Any other length is a refusal, and a third position would be a
@@ -102,8 +101,7 @@ func encodeSealCompanionWitnesses(uc *types.UnicityCertificate, tr *certificatio
 // decodeSealCompanionWitnesses decodes the exactly-two witnesses written by encodeSealCompanionWitnesses.
 //
 // It refuses a wrong length, a decode failure, and any encoding that is not the canonical encoding of
-// its own contents (the same rule inputcarrier.Decode applies): the bytes judged are the bytes that
-// arrived.
+// its own contents. Verification uses the canonical bytes received on the wire.
 func decodeSealCompanionWitnesses(witnesses []data) (*types.UnicityCertificate, *certification.TechnicalRecord, error) {
 	if len(witnesses) != SealCompanionWitnessCount {
 		return nil, nil, fmt.Errorf("%w: companion carries %d witnesses; exactly %d ([bound certificate, bound technical record]) are required",

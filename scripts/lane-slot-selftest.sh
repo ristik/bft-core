@@ -22,7 +22,7 @@ lane_slot_selftest || fails=$((fails + 1))
 # 2. no raw historical port literal in a lane script: every port goes through the slot offset (lane_port / LANE_PORT_OFFSET). A line that needs one
 # (a fixture, data that is never dialed) says why with "lane-port-ok".
 ports=$(lane_slot_ports 0 | awk '{print $2}' | sort -u | paste -sd'|' -)
-lit=$(cd "$repo" && grep -rnwE "$ports" helper.sh scripts start.sh stop.sh start-evm.sh stop-evm.sh setup-nodes.sh setup-evm-nodes.sh \
+lit=$(cd "$repo" && grep -rnwE "$ports" helper.sh scripts deploy/local/*.sh start-evm.sh stop-evm.sh setup-evm-nodes.sh \
   --include='*.sh' --include='*.py' 2>/dev/null | grep -v 'scripts/lib/lane-slot.sh' | grep -vE 'LANE_PORT_OFFSET|lane_port|lane-port-ok' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
 if [ -z "$lit" ]; then pass "no raw historical port literal in the lane scripts"; else fail "raw historical port literals (route them through LANE_PORT_OFFSET):"; echo "$lit" >&2; fi
 

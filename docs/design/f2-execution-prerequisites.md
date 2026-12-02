@@ -1,11 +1,13 @@
 # F2 (#10): acceptance status and remaining execution prerequisites
 
 Base: `integration/enshrined-evm` at `5e74dd9c` (the #162 merge). Documentation only. This
-revision reconciles the earlier #151 snapshot with merged #141, #153 through #162,
+snapshot reconciles the earlier #151 report with merged #141, #153 through #162,
 [`ristik/ureth` #4](https://github.com/ristik/ureth/pull/4) and
 [`ristik/unicity-pos-contracts` #1](https://github.com/ristik/unicity-pos-contracts/pull/1).
 It changes no runtime behaviour,
-wire format, Engine API, contract, deployment or activation.
+wire format, Engine API, contract, deployment or activation. The [#154 prototype](https://github.com/ristik/bft-core/pull/154)
+was later removed after an audit found zero callers outside its own tests. The
+[companion wiring contract](f2c-root-input-wiring-contract.md) describes the separate integration.
 
 F2 (#10), F3 (#11) and F4 (#12) remain open. Merged APIs and inactive artifacts establish
 reviewed contracts and test evidence; they do not establish that a running node accepts canonical
@@ -54,7 +56,7 @@ the client used by the #157 and #158 measurements.
 | --- | --- | --- |
 | Extend `RoundParams`/executor and adapter boundaries with canonical input plus a separate authentication witness | #154 supplies a separate authenticated-evidence envelope and verifier. ureth #4 supplies an inactive payload attribute and builder. `RoundParams`, the executor interface, `round.go`, `engineapi` and the live dissemination path still carry the v0 inputs and do not consume either artifact. | API/inert; live boundary not done |
 | Validate origin, context, transition chain and header commitment before requesting certification | `rootinput.Derive` validates the supported single-configuration/single-root-epoch profile and refuses non-empty transitions; #141 checks the parent and header commitment; #154 composes those checks over a bounded carrier. No running round invokes them before certification. | API; not wired |
-| Shared builder/follower/replay vectors and rejection diagnostics without trusting ambient state | `rootinput` and `inputcarrier` cover alternate quorum subsets, asymmetric delivery, historical cursor sourcing, named refusals and replay binding. ureth #4 covers builder job isolation only. There is no common running builder/follower/sync/re-execution lane. | API/model; integrated lane absent |
+| Shared builder/follower/replay vectors and rejection diagnostics without trusting ambient state | `rootinput` and the #154 prototype covered alternate quorum subsets, asymmetric delivery, historical cursor sourcing, named refusals and replay binding. ureth #4 covers builder job isolation only. There is no common running builder/follower/sync/re-execution lane. | API/model; integrated lane absent |
 
 ### 2.2 Acceptance lines
 
@@ -73,7 +75,7 @@ turn those pieces into execution validity.
 
 | Obligation | Current position |
 | --- | --- |
-| Verifier-owned `VerifiedCert` and `ExpectedTransitions` | `rootinput.Derive` owns verification for the fixed profile; `inputcarrier` transports evidence rather than a peer verdict. Non-empty committed bodies and handoff remain explicitly unsupported. No execution importer constructs the complete D2 companion. |
+| Verifier-owned `VerifiedCert` and `ExpectedTransitions` | `rootinput.Derive` owns verification for the fixed profile. The #154 prototype transported the evidence for local verification. Non-empty committed bodies and handoff remain explicitly unsupported. No execution importer constructs the complete D2 companion. |
 | Real UC positives/negatives through build, follower import, sync and replay | API and model fixtures exist. ureth #4 tests its builder with reth providers; #157/#158 run a real pinned reth for genesis and proof-window behaviour, not canonical-input block validity. The required integrated paths remain absent. |
 | Certified FIFO payload and cursor; verifier-derived gas and receipts | The fixed `sealRegistry/v1` profile pins an empty forced prefix and transition cursor. `evmroot.ValidateImport` remains a model/API. No reth execution hook enforces the privileged calls, `g_sys`, receipt derivation or body predicate. |
 
@@ -94,12 +96,11 @@ isolated per-job builder without changing that upstream code or making it reacha
 
 ### G2. Block-bound authorization on followers and replay
 
-**Current.** #154 supplies the bounded envelope, separate protocol, admission rules and verifier. Its
-inertness test confirms that no production package imports `inputcarrier`; the live shard payload
-protocol is unchanged. #141 supplies the replay header predicate but no caller. The carrier and
-predicate must eventually be fed from independently trusted configuration, certified parent and
-parent-state registry snapshot; the block, peer, observed maximum and current replay-time cursor are
-not substitutes.
+**At `5e74dd9c`.** #154 provided a standalone bounded envelope and verifier with a separate
+protocol. The live shard payload path continued to use its existing protocol. #141 supplied the
+replay header predicate. An integrated verifier needs independently trusted configuration, a certified
+parent and a parent-state registry snapshot. These come from trusted state
+independent of the block, peer, observed maximum and replay-time cursor.
 
 **Historical observation at #151.** `disseminatedBlock` carried only round, block identity and raw
 block data. That live message still has no certificate or technical record; #154 created a separate
