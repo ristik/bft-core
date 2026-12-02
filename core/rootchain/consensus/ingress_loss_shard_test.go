@@ -92,10 +92,9 @@ func (s managerTrust) GetByEpoch(_ context.Context, epoch uint64) (*types.RootTr
 // block carrying them is final). The plain fake forgets entries once built, which would lose the work together with an attempt the roots did not certify.
 type retainingExecutor struct {
 	*executortest.Fake
-	mu              sync.Mutex
-	pending         [][]byte
-	pool            *blockPool
-	buildEveryRound bool
+	mu      sync.Mutex
+	pending [][]byte
+	pool    *blockPool
 }
 
 // blockPool is what a real execution client's own peer-to-peer block sync is to the shard node: every block any validator's executor built or verified, by
@@ -180,9 +179,6 @@ func (e *retainingExecutor) Build(ctx context.Context, p shardnode.RoundParams) 
 	e.mu.Lock()
 	entries := slices.Clone(e.pending)
 	e.mu.Unlock()
-	if e.buildEveryRound {
-		entries = append(entries, []byte("execution block"))
-	}
 	e.Fake.AddEntries(entries...)
 	return e.Fake.Build(ctx, p)
 }
@@ -467,14 +463,13 @@ func (w *shardWorld) firstT2Proposal(after time.Time) (proposalSample, bool) {
 }
 
 type shardWorldConfig struct {
-	names           []string
-	options         q3fixture.Options
-	timeout         time.Duration
-	blockRate       time.Duration
-	shardOpts       shardnode.BFTClientOptions
-	silent          map[string]bool // shard validators that are not started (by index in id order)
-	silentLast      int             // how many of the validators, from the end of the id order, are not started
-	buildEveryRound bool
+	names      []string
+	options    q3fixture.Options
+	timeout    time.Duration
+	blockRate  time.Duration
+	shardOpts  shardnode.BFTClientOptions
+	silent     map[string]bool // shard validators that are not started (by index in id order)
+	silentLast int             // how many of the validators, from the end of the id order, are not started
 }
 
 func newShardWorld(t *testing.T, cfg shardWorldConfig) *shardWorld {
@@ -532,7 +527,7 @@ func newShardWorld(t *testing.T, cfg shardWorldConfig) *shardWorld {
 	w.c.start(w.c.all()...)
 	w.c.warm(8, w.c.all()...)
 	// the shards are built on the LIVE shard configuration (the assignment changes its hash after the first live round), then introduced to the roots
-	w.shards = addRealShards(t, w.transport, w.c, cfg.shardOpts, cfg.buildEveryRound, w.traceLog)
+	w.shards = addRealShards(t, w.transport, w.c, cfg.shardOpts, w.traceLog)
 	for id := range w.shards {
 		w.ids = append(w.ids, id)
 	}
@@ -646,7 +641,7 @@ func (w *testLogWriter) Write(p []byte) (int, error) {
 }
 
 // addRealShards is liveTransport.addShards with a production shard node behind each validator's shard network instead of a receipt goroutine.
-func addRealShards(t *testing.T, x *liveTransport, c *q4bLive, opts shardnode.BFTClientOptions, buildEveryRound bool, trace *slog.Logger) map[string]*realShard {
+func addRealShards(t *testing.T, x *liveTransport, c *q4bLive, opts shardnode.BFTClientOptions, trace *slog.Logger) map[string]*realShard {
 	t.Helper()
 	f := c.nodes[0].r.f
 	m := c.nodes[0].r.manager
@@ -658,9 +653,6 @@ func addRealShards(t *testing.T, x *liveTransport, c *q4bLive, opts shardnode.BF
 	// shard's only one. newShardWorld asserts the live certificates really name it.
 	opts.InstalledShardConfs = map[uint64][]byte{liveShardEpoch: bytes.Clone(si.ShardConfHash)}
 	opts.T2Timeout = f.ShardConf.T2Timeout
-	var err error
-	opts.MinCertifiedBlockInterval, err = shardnode.MinCertifiedBlockInterval(f.ShardConf)
-	require.NoError(t, err)
 	ids := make([]string, 0, len(f.ShardNodes))
 	for id := range f.ShardNodes {
 		ids = append(ids, id)
@@ -688,7 +680,7 @@ func addRealShards(t *testing.T, x *liveTransport, c *q4bLive, opts shardnode.BF
 		h := hosts[id]
 		diss, err := shardnode.NewNetDisseminator(h.peer, x.obs, peers)
 		require.NoError(t, err)
-		exec := &retainingExecutor{Fake: executortest.NewAt(genesis), pool: pool, buildEveryRound: buildEveryRound}
+		exec := &retainingExecutor{Fake: executortest.NewAt(genesis), pool: pool}
 		log := trace
 		if log != nil {
 			log = log.With("validator", id)
