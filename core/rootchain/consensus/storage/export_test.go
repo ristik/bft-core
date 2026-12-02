@@ -17,17 +17,6 @@ import (
 // VerifyFreezeAssignmentForTest drives the EVM-state-dependent half of freeze admission from the external test package.
 var VerifyFreezeAssignmentForTest = verifyFreezeAssignment
 
-// RejectForTest runs one RejectResult control through the control executor: the PoS record state before it, the handoff control state after
-// the block's handoff record, and the EVM state the parent certified. It returns the replaced control state, the projected records and the
-// PoS record state after it.
-func RejectForTest(state rootrecords.State, control *handoffstate.ControlState, latestRoot [32]byte, latestBlock []byte, block *rctypes.BlockData,
-	c rctypes.PosControl, svc *PosServices) (*handoffstate.ControlState, []rootrecords.Record, rootrecords.State, error) {
-	step := posStep{on: true, state: state}
-	block.Payload.PosControls = []rctypes.PosControl{c}
-	replaced, err := step.controls(block, svc, posEnv{Control: control, LatestEVMRoot: latestRoot, LatestEVMBlock: latestBlock, LatestEVMOK: true})
-	return replaced, step.records, step.state, err
-}
-
 // TestVRAuthority is a handoff authority for the VR-mode executor tests of the external package: it names the predecessor body, the old
 // root committee and the successor-body link, and admits a recovery companion by answering FreezeParent (it records the calls).
 type TestVRAuthority struct {

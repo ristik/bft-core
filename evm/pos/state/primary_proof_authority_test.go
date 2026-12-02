@@ -84,3 +84,27 @@ func TestARealPrimaryProofIsRefusedForEachBreakage(t *testing.T) {
 		require.Error(t, r.admit(good, r.p.Candidate, r.p.StateRoot))
 	})
 }
+
+func TestPrimaryAuthorityChecksThePublishedPoPSet(t *testing.T) {
+	r := newRealAdmission(t)
+	a := evmstate.PrimaryProofAuthority{}
+	req := storage.PrimaryProofRequest{Candidate: r.p.Candidate, Deployment: r.deployment,
+		Proof: assignment.PrimaryProof{PoPs: r.p.PoPs}, Published: &r.p.Facts}
+	require.NoError(t, a.VerifyPrimary(req))
+
+	badProof := req
+	badProof.Proof.PoPs = append([]assignment.EVMPoP(nil), req.Proof.PoPs...)
+	badProof.Proof.PoPs[0].Signature = req.Proof.PoPs[1].Signature
+	require.ErrorIs(t, a.VerifyPrimary(badProof), storage.ErrPrimaryProofRefused)
+
+	badFacts := r.p.Facts
+	req.Published = &badFacts
+	badFacts.PopSetDigest[0] ^= 1
+	require.ErrorIs(t, a.VerifyPrimary(req), storage.ErrPrimaryProofRefused)
+	badFacts = r.p.Facts
+	badFacts.Attempt++
+	require.ErrorIs(t, a.VerifyPrimary(req), storage.ErrPrimaryProofRefused)
+	badFacts = r.p.Facts
+	badFacts.Published = false
+	require.Error(t, a.VerifyPrimary(req))
+}

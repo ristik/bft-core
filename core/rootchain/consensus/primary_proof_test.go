@@ -3,22 +3,19 @@ package consensus
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
+	"crypto/sha256"
 	"errors"
-	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"io"
 	"log/slog"
 	"sync"
 	"testing"
 	"time"
 
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 type fakeWitness struct {
@@ -64,7 +61,7 @@ func managerFor(judged bool) *ConsensusManager {
 	bs := &storage.BlockStore{}
 	svc := &storage.PosServices{}
 	if judged {
-		svc.Primary = evmstate.PrimaryProofAuthority{}
+		svc.Primary = testPrimaryPoPAuthority{}
 		svc.Deployment.Election = [20]byte{19: 3}
 		svc.Deployment.NetworkWord = [32]byte{1}
 		svc.Deployment.Custody = [20]byte{19: 5}
@@ -76,38 +73,39 @@ func managerFor(judged bool) *ConsensusManager {
 	return cm
 }
 
-type memberFx struct {
-	c    assignment.Candidate
-	keys []*ecdsa.PrivateKey
-}
+var errTestNotPublished = errors.New("test publication is absent")
 
-func newMemberFx(t *testing.T, n int) memberFx {
-	f := memberFx{c: assignment.Candidate{Kind: assignment.KindPrimary, Authorization: &assignment.Authorization{
-		ResultID: bytes.Repeat([]byte{4}, 32), SnapshotDigest: bytes.Repeat([]byte{5}, 32)}}}
-	for i := 0; i < n; i++ {
-		k, err := ethcrypto.GenerateKey()
-		require.NoError(t, err)
-		f.keys = append(f.keys, k)
-		sid := make([]byte, assignment.StakingIDLen)
-		sid[assignment.StakingIDLen-1] = byte(i + 1)
-		f.c.Identities = append(f.c.Identities, assignment.Identity{StakingID: sid, Generation: 1, EVMKey: ethcrypto.CompressPubkey(&k.PublicKey)})
+// The manager checks evidence timing and passes the cached facts and the
+// received proofs to the authority. The EVM adapter tests verify real proofs.
+type testPrimaryPoPAuthority struct{}
+
+func (testPrimaryPoPAuthority) VerifyPrimary(req storage.PrimaryProofRequest) error {
+	if req.Published == nil || !req.Published.Published {
+		return errTestNotPublished
 	}
-	return f
-}
-
-func (f memberFx) dep(x *ConsensusManager) assignment.ElectionDeployment {
-	svc := x.blockStore().PosServices()
-	return assignment.ElectionDeployment{Deployment: svc.Deployment.Deployment, Election: svc.Deployment.Election}
-}
-
-func (f memberFx) pops(t *testing.T, x *ConsensusManager, attempt uint64, keys []*ecdsa.PrivateKey) []assignment.EVMPoP {
-	var out []assignment.EVMPoP
-	for _, k := range keys {
-		p, err := evmassign.SignEVMPoP(k, f.c, f.dep(x), attempt)
-		require.NoError(t, err)
-		out = append(out, p)
+	raw, err := assignment.EncodePoPs(req.Proof.PoPs)
+	if err != nil {
+		return errors.Join(storage.ErrPrimaryProofRefused, err)
 	}
-	return out
+	if got := sha256.Sum256(raw); req.Published.PopSetDigest != got {
+		return storage.ErrPrimaryProofRefused
+	}
+	return nil
+}
+
+func primaryCandidate() assignment.Candidate {
+	return assignment.Candidate{Kind: assignment.KindPrimary, Authorization: &assignment.Authorization{
+		ResultID: bytes.Repeat([]byte{4}, 32), SnapshotDigest: bytes.Repeat([]byte{5}, 32)}}
+}
+
+func testPoPs(attempt byte) []assignment.EVMPoP {
+	var proofs []assignment.EVMPoP
+	for member := byte(1); member <= 3; member++ {
+		proof := assignment.EVMPoP{ID: uint64(member), EVMKey: bytes.Repeat([]byte{member}, 33), Signature: bytes.Repeat([]byte{member}, 65)}
+		proof.Signature[0] = attempt
+		proofs = append(proofs, proof)
+	}
+	return proofs
 }
 
 func encoded(t *testing.T, p []assignment.EVMPoP) []byte {
@@ -119,19 +117,18 @@ func encoded(t *testing.T, p []assignment.EVMPoP) []byte {
 // The proofs are judged in full when a plan arrives: well-formed but wrong proofs never occupy the plan's slot, because they never get in.
 func TestCheckPrimaryPoPsJudgesTheProofsOnArrival(t *testing.T) {
 	x := managerFor(true)
-	f := newMemberFx(t, 3)
-	honest := f.pops(t, x, 7, f.keys)
-	_, set, err := evmassign.AssemblePoPs(f.c, f.dep(x), 7, honest)
-	require.NoError(t, err)
+	candidate := primaryCandidate()
+	honest := testPoPs(7)
+	set := sha256.Sum256(encoded(t, honest))
 	src := &fakeWitness{facts: assignment.PrimaryFacts{Published: true, Attempt: 7, PopSetDigest: set}}
 	x.SetPrimaryWitnessSource(src)
 	msg := func(p []assignment.EVMPoP) *abdrc.HandoffApprovalMsg {
 		return &abdrc.HandoffApprovalMsg{CandidatePreimage: []byte{1}, PrimaryPoPs: encoded(t, p)}
 	}
 
-	require.NoError(t, x.checkPrimaryPoPs(msg(honest), f.c))
+	require.NoError(t, x.checkPrimaryPoPs(msg(honest), candidate))
 	require.Equal(t, 1, src.factsCalls)
-	require.NoError(t, x.checkPrimaryPoPs(msg(honest), f.c))
+	require.NoError(t, x.checkPrimaryPoPs(msg(honest), candidate))
 	require.Equal(t, 1, src.factsCalls, "a published result's facts are cached")
 
 	stranger := make([]assignment.EVMPoP, 3)
@@ -139,11 +136,11 @@ func TestCheckPrimaryPoPsJudgesTheProofsOnArrival(t *testing.T) {
 	stranger[1].Signature = bytes.Clone(honest[0].Signature) // well-formed, wrong
 	for name, bad := range map[string][]assignment.EVMPoP{
 		"another member's signature": stranger,
-		"a proof of another attempt": f.pops(t, x, 8, f.keys),
+		"a proof of another attempt": testPoPs(8),
 		"a member missing":           honest[:2],
 		"proofs of non-members":      append(append([]assignment.EVMPoP{}, honest[:2]...), assignment.EVMPoP{ID: 99, EVMKey: honest[0].EVMKey, Signature: honest[0].Signature}),
 	} {
-		err := x.checkPrimaryPoPs(msg(bad), f.c)
+		err := x.checkPrimaryPoPs(msg(bad), candidate)
 		require.ErrorIs(t, err, storage.ErrPrimaryProofRefused, name)
 		require.ErrorIs(t, err, ErrHandoffApproval, name)
 	}
@@ -155,21 +152,21 @@ func TestCheckPrimaryPoPsJudgesTheProofsOnArrival(t *testing.T) {
 	x.primaryCache.mu.Lock()
 	x.primaryCache.facts = nil
 	x.primaryCache.mu.Unlock()
-	require.ErrorIs(t, x.checkPrimaryPoPs(msg(honest), f.c), storage.ErrPrimaryProofRefused, "valid proofs, not the stored set")
+	require.ErrorIs(t, x.checkPrimaryPoPs(msg(honest), candidate), storage.ErrPrimaryProofRefused, "valid proofs, not the stored set")
 }
 
 func TestCheckPrimaryPoPsNeedsTheExecutionClientAndAPublishedResult(t *testing.T) {
 	x := managerFor(true)
-	f := newMemberFx(t, 3)
-	honest := f.pops(t, x, 7, f.keys)
+	candidate := primaryCandidate()
+	honest := testPoPs(7)
 	msg := &abdrc.HandoffApprovalMsg{CandidatePreimage: []byte{1}, PrimaryPoPs: encoded(t, honest)}
 
-	require.ErrorIs(t, x.checkPrimaryPoPs(msg, f.c), storage.ErrWitnessUnavailable, "no client configured: refused for now")
+	require.ErrorIs(t, x.checkPrimaryPoPs(msg, candidate), storage.ErrWitnessUnavailable, "no client configured: refused for now")
 	src := &fakeWitness{factsErr: errors.New("node down")}
 	x.SetPrimaryWitnessSource(src)
-	require.ErrorIs(t, x.checkPrimaryPoPs(msg, f.c), storage.ErrWitnessUnavailable)
+	require.ErrorIs(t, x.checkPrimaryPoPs(msg, candidate), storage.ErrWitnessUnavailable)
 	src.factsErr, src.facts = nil, assignment.PrimaryFacts{Published: false}
-	require.ErrorIs(t, x.checkPrimaryPoPs(msg, f.c), evmassign.ErrNotPublished)
+	require.ErrorIs(t, x.checkPrimaryPoPs(msg, candidate), errTestNotPublished)
 	require.Empty(t, x.primaryCache.facts, "an unpublished result is not cached")
 }
 
@@ -271,24 +268,23 @@ func TestAFailedWitnessBuildIsRetriedAfterTheBackoffNotEveryRound(t *testing.T) 
 // started, however long the client takes; when the facts land the parked approval is judged and delivered.
 func TestIntakeNeverCallsTheExecutionClientSynchronously(t *testing.T) {
 	x := managerFor(true)
-	f := newMemberFx(t, 3)
-	honest := f.pops(t, x, 7, f.keys)
-	_, set, err := evmassign.AssemblePoPs(f.c, f.dep(x), 7, honest)
-	require.NoError(t, err)
+	candidate := primaryCandidate()
+	honest := testPoPs(7)
+	set := sha256.Sum256(encoded(t, honest))
 	release := make(chan struct{})
 	src := &fakeWitness{facts: assignment.PrimaryFacts{Published: true, Attempt: 7, PopSetDigest: set}, factsRelease: release}
 	x.SetPrimaryWitnessSource(src)
 	delivered := make(chan string, 4)
 	x.approvalSink = func(m *abdrc.HandoffApprovalMsg) error {
 		// what the loop would do with it: judge it against the (now cached) facts
-		if err := x.judgePoPs(m, f.c, mustFacts(t, x, f.c.ResultID())); err != nil {
+		if err := x.judgePoPs(m, candidate, mustFacts(t, x, candidate.ResultID())); err != nil {
 			return err
 		}
 		delivered <- m.Signer
 		return nil
 	}
 
-	result := f.c.ResultID()
+	result := candidate.ResultID()
 	msg := func(signer string) *abdrc.HandoffApprovalMsg {
 		return &abdrc.HandoffApprovalMsg{Signer: signer, PrimaryPoPs: encoded(t, honest)}
 	}
@@ -381,7 +377,7 @@ func TestAFailedFactsFetchBacksOffAndParksStay(t *testing.T) {
 func TestRealIntakeParksAnApprovalUntilItsFactsLandAndThenJudgesIt(t *testing.T) {
 	ctx := context.Background()
 	f := newOperatorAssignmentFixture(t)
-	svc := &storage.PosServices{Primary: evmstate.PrimaryProofAuthority{}}
+	svc := &storage.PosServices{Primary: testPrimaryPoPAuthority{}}
 	svc.Deployment.Election = [20]byte{19: 3}
 	f.cm.blockStore().SetPosServices(svc)
 
