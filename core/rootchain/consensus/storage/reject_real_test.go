@@ -38,7 +38,7 @@ func (noClosures) VerifyClosure([]byte, uint64) (storage.ClosureFacts, error) {
 }
 
 func newRealReject(t *testing.T, scenario string, progress, rootAttempt uint64) realReject {
-	r := evmstatetest.LoadRejectable(t, "../../evmstate/testdata/publication.json", scenario, progress)
+	r := evmstatetest.LoadRejectable(t, "../../../../evm/pos/state/testdata/publication.json", scenario, progress)
 	dep := storage.PosDeployment{RootNetwork: 7, Deployment: evmassign.Deployment{NetworkWord: r.Pins.NetworkWord, ChainID: [32]byte{31: 9},
 		Custody: r.Pins.Custody}, Election: r.Pins.Election}
 	hash := sha256.Sum256(r.Witness)

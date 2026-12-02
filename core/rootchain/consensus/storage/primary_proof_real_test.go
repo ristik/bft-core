@@ -21,7 +21,7 @@ type realAdmission struct {
 }
 
 func newRealAdmission(t *testing.T) realAdmission {
-	p := evmstatetest.Load(t, "../../evmstate/testdata/publication.json")
+	p := evmstatetest.Load(t, "../../../../evm/pos/state/testdata/publication.json")
 	return realAdmission{p: p, services: &storage.PosServices{
 		Primary:    evmstate.Authority{Pins: p.Pins},
 		Deployment: storage.PosDeployment{Deployment: p.Deployment.Deployment, Election: p.Deployment.Election},

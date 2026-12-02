@@ -17,6 +17,13 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 )
 
+func newFixture(t *testing.T) *evidencefixture.Fixture {
+	t.Helper()
+	f := evidencefixture.New(t)
+	require.NoError(t, f.Store.ActivateSigning(2, f.Config))
+	return f
+}
+
 var (
 	evAddr      = [20]byte{0xe1}
 	custodyAddr = [20]byte{0xc1}
@@ -42,7 +49,7 @@ func pairedRecord(t *testing.T, f *evidencefixture.Fixture) *rootevidence.SlotRe
 }
 
 func TestSubmitCalldata(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 	rec := pairedRecord(t, f)
 
 	data, err := SubmitCalldata(netWord, f.Config, rec, exposure)
@@ -271,7 +278,7 @@ func TestCaseIDMatchesTheContractFormula(t *testing.T) {
 }
 
 func TestCompactSeatLocator(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 	rec := pairedRecord(t, f)
 	c := newFakeChain(t, f, rec)
 	c.compact = true
@@ -299,7 +306,7 @@ func TestCompactSeatLocator(t *testing.T) {
 }
 
 func TestTransientCompactEvidenceReadsCanBeRetried(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 	rec := pairedRecord(t, f)
 	c := newFakeChain(t, f, rec)
 	c.compact = true
@@ -336,7 +343,7 @@ func TestTransientCompactEvidenceReadsCanBeRetried(t *testing.T) {
 }
 
 func TestLegacyEvidenceUnknownSelectors(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 	rec := pairedRecord(t, f)
 	c := newFakeChain(t, f, rec)
 	c.readErrors = map[string]error{"assignmentSeatCount": revertErr{"0x"}, "caseLocation": revertErr{"0x"}}
@@ -351,7 +358,7 @@ func TestLegacyEvidenceUnknownSelectors(t *testing.T) {
 }
 
 func TestSubmit(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 	rec := pairedRecord(t, f)
 
 	t.Run("a genuine pair is sent once and the case exists", func(t *testing.T) {
@@ -440,7 +447,7 @@ func TestSubmit(t *testing.T) {
 }
 
 func TestSettle(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 	rec := pairedRecord(t, f)
 	caseID := sha256.Sum256([]byte("case"))
 
@@ -484,7 +491,7 @@ func TestSettle(t *testing.T) {
 }
 
 func TestCollectMergesHalvesOfSeparateObservers(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 	a, b := evidencefixture.NewJournal(t, 0), evidencefixture.NewJournal(t, 0)
 	_, err := a.Record(f.Observe(t, "1", 2, 12, true, 1))
 	require.NoError(t, err)

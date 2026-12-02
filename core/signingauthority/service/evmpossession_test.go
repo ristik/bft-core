@@ -19,7 +19,7 @@ func (f *fixture) electionRequest(t *testing.T) signingauthority.ElectionPoPRequ
 	t.Helper()
 	_, key, err := f.operator.Enrollment(context.Background())
 	require.NoError(t, err)
-	p := evmstatetest.Load(t, "../../rootchain/evmstate/testdata/publication.json")
+	p := evmstatetest.Load(t, "../../../evm/pos/state/testdata/publication.json")
 	c := p.Candidate
 	pdr := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: testPartitionID, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256,
 		T2Timeout: 2500000000, Epoch: 1, Validators: []*types.NodeInfo{{NodeID: "node-1", SigKey: key, Stake: 1}}}

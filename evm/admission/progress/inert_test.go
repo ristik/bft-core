@@ -31,7 +31,7 @@ func TestOnlyJournalWiringImportsConfiguredProgress(t *testing.T) {
 			return nil
 		}
 		rel, _ := filepath.Rel(root, path)
-		if strings.HasPrefix(rel, filepath.Join("core", "configuredprogress")+string(filepath.Separator)) || rel == filepath.Join("evm", "admission", "configured", "adapter.go") || rel == filepath.Join("core", "rootchain", "consensus", "frontierrequester", "requester.go") {
+		if strings.HasPrefix(rel, filepath.Join("evm", "admission", "progress")+string(filepath.Separator)) || rel == filepath.Join("evm", "admission", "configured", "adapter.go") || rel == filepath.Join("core", "rootchain", "consensus", "frontierrequester", "requester.go") {
 			return nil
 		}
 		f, e := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
@@ -46,6 +46,22 @@ func TestOnlyJournalWiringImportsConfiguredProgress(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
-	require.Equal(t, []string{filepath.Join("cli", "ubft", "cmd", "shard_node_run.go"), filepath.Join("core", "archive", "wiring", "adoption.go"), filepath.Join("core", "archive", "wiring", "frontier.go"), filepath.Join("core", "archive", "wiring", "frontier_worker.go"), filepath.Join("core", "archive", "wiring", "operator_status.go"), filepath.Join("core", "archive", "wiring", "policy_migration.go"), filepath.Join("core", "archive", "wiring", "publisher.go"), filepath.Join("core", "archive", "wiring", "record.go"), filepath.Join("core", "archive", "wiring", "recovery.go"), filepath.Join("core", "archive", "wiring", "replica_policy.go"), filepath.Join("core", "archive", "wiring", "restore.go"), filepath.Join("evm", "admission", "configured", "freshness.go"), filepath.Join("evm", "admission", "configured", "journal.go"), filepath.Join("evm", "admission", "configured", "journal_provider.go"), filepath.Join("evm", "admission", "configured", "recovery.go")}, importers,
+	require.Equal(t, []string{
+		filepath.Join("cli", "ubft", "cmd", "shard_node_run.go"),
+		filepath.Join("evm", "admission", "configured", "freshness.go"),
+		filepath.Join("evm", "admission", "configured", "journal.go"),
+		filepath.Join("evm", "admission", "configured", "journal_provider.go"),
+		filepath.Join("evm", "admission", "configured", "recovery.go"),
+		filepath.Join("evm", "archive", "wiring", "adoption.go"),
+		filepath.Join("evm", "archive", "wiring", "frontier.go"),
+		filepath.Join("evm", "archive", "wiring", "frontier_worker.go"),
+		filepath.Join("evm", "archive", "wiring", "operator_status.go"),
+		filepath.Join("evm", "archive", "wiring", "policy_migration.go"),
+		filepath.Join("evm", "archive", "wiring", "publisher.go"),
+		filepath.Join("evm", "archive", "wiring", "record.go"),
+		filepath.Join("evm", "archive", "wiring", "recovery.go"),
+		filepath.Join("evm", "archive", "wiring", "replica_policy.go"),
+		filepath.Join("evm", "archive", "wiring", "restore.go"),
+	}, importers,
 		"configured progress is activated only through explicit journal wiring")
 }

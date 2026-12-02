@@ -17,8 +17,15 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 )
 
-func TestObserve(t *testing.T) {
+func newFixture(t *testing.T) *evidencefixture.Fixture {
+	t.Helper()
 	f := evidencefixture.New(t)
+	require.NoError(t, f.Store.ActivateSigning(2, f.Config))
+	return f
+}
+
+func TestObserve(t *testing.T) {
+	f := newFixture(t)
 
 	t.Run("a committing and a non-committing statement are normalized with their original signatures", func(t *testing.T) {
 		for _, committing := range []bool{true, false} {
@@ -85,7 +92,7 @@ func TestObserve(t *testing.T) {
 }
 
 func TestJournalSlots(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 	j := evidencefixture.NewJournal(t, 0)
 	a := f.Observe(t, "1", 2, 12, true, 0x01)
 	b := f.Observe(t, "1", 2, 12, true, 0x02)
@@ -131,7 +138,7 @@ func TestJournalSlots(t *testing.T) {
 }
 
 func TestJournalSurvivesRestart(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 	path := filepath.Join(t.TempDir(), "evidence.db")
 	db, err := boltdb.New(path)
 	require.NoError(t, err)
@@ -164,7 +171,7 @@ func TestJournalSurvivesRestart(t *testing.T) {
 }
 
 func TestJournalBudget(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 	first := f.Observe(t, "1", 2, 12, true, 0x01)
 	j := evidencefixture.NewJournal(t, 0)
 	_, err := j.Record(first)
@@ -192,7 +199,7 @@ func TestJournalBudget(t *testing.T) {
 }
 
 func TestExportPagesAndGaps(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 	j := evidencefixture.NewJournal(t, 0)
 	for r := uint64(10); r < 10+MaxPageRecords+6; r++ {
 		_, err := j.Record(f.Observe(t, "1", 2, r, false, 0x01))
@@ -238,7 +245,7 @@ func TestExportPagesAndGaps(t *testing.T) {
 }
 
 func TestObserverTapIsIndependentOfConsensusAdmission(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 	j := evidencefixture.NewJournal(t, 0)
 	o := NewObserver(j, f.Store, nil, 8)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -271,7 +278,7 @@ func TestObserverTapIsIndependentOfConsensusAdmission(t *testing.T) {
 }
 
 func TestObserverOverflowAndFailureAreExplicitGaps(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 
 	// no worker: the queue fills and the overflow is counted, the caller never blocks
 	o := NewObserver(evidencefixture.NewJournal(t, 0), f.Store, nil, 2)
@@ -321,7 +328,7 @@ func TestRetention(t *testing.T) {
 }
 
 func TestJournalPrune(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 	j := evidencefixture.NewJournal(t, 0)
 	for r := uint64(10); r < 15; r++ {
 		_, err := j.Record(f.Observe(t, "1", 2, r, false, 0x01))
@@ -348,7 +355,7 @@ func TestJournalPrune(t *testing.T) {
 
 // A pruned event in the interior of the journal (events above it remain) is a gap for a consumer whose cursor lies below it, and only for it.
 func TestExportReportsAnInteriorHole(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 	j := evidencefixture.NewJournal(t, 0)
 	for r := uint64(10); r < 16; r++ { // events 1..6
 		_, err := j.Record(f.Observe(t, "1", 2, r, false, 0x01))
@@ -386,7 +393,7 @@ func (h captureHandler) WithGroup(string) slog.Handler      { return h }
 
 // The observer's counters are readable from the root's log: periodically and once more when the context ends, with the gaps named.
 func TestObserverLogsItsCounters(t *testing.T) {
-	f := evidencefixture.New(t)
+	f := newFixture(t)
 	lines := make(chan map[string]any, 16)
 	o := NewObserver(evidencefixture.NewJournal(t, 0), f.Store, slog.New(captureHandler{lines}), 1)
 	ctx, cancel := context.WithCancel(context.Background())

@@ -91,7 +91,7 @@ func TestNoRejectionWhereTheBlockOrdersAHandoffRecordOrAlreadyHasOne(t *testing.
 func TestANonLeadersDueRejectionReachesTheLeaderAndIsOrderedBeforeAFreshPrepare(t *testing.T) {
 	cms := submissionCMs(t)
 	leader, other := cms[0], cms[1]
-	r := evmstatetest.LoadRejectable(t, "../evmstate/testdata/publication.json", "lost", 100_000)
+	r := evmstatetest.LoadRejectable(t, "../../../evm/pos/state/testdata/publication.json", "lost", 100_000)
 	var offered []*drctypes.PosControl
 	svc, err := posreject.New(posreject.Config{Deployment: testDeployment, Pins: r.Pins, Proofs: func([32]byte) evmstate.ProofSource { return r.Source },
 		Submit: func(ctx context.Context, c drctypes.PosControl, witness []byte) error {

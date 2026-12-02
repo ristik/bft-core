@@ -19,7 +19,7 @@ import (
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 )
 
-// Fixture is a root committee of four fixed keys with trust bases for epochs 1 to 3; epoch 2 signs with the domain-bound scheme.
+// Fixture is a root committee of four fixed keys with trust bases for epochs 1 to 3.
 type Fixture struct {
 	Store   *trustbase.TrustBaseStore
 	Signers map[string]abcrypto.Signer
@@ -65,7 +65,6 @@ func New(t *testing.T) *Fixture {
 		require.NoError(t, store.Store(tb))
 		prev = tb
 	}
-	require.NoError(t, store.ActivateSigning(2, f.Config))
 	f.Store = store
 	return f
 }
