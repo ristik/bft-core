@@ -8,12 +8,12 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -28,7 +28,7 @@ type vrEnv struct {
 	svc  *VRServices
 	// committee is the acknowledged committee followed by the pending steps' identities (the bindings rule support may name); acked the
 	// acknowledged committee alone.
-	committee func() (acked, all []evmassign.Identity, err error)
+	committee func() (acked, all []assignment.Identity, err error)
 	query     VRIntentQuery
 	// root is the predecessor root committee (the epoch's authority), whose weight a handoff-PoP miss certificate must reach; nil where the
 	// block has no authority, which refuses every certificate.

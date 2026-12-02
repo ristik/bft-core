@@ -21,13 +21,13 @@ import (
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffassign "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/evm/registry/witness"
@@ -148,14 +148,14 @@ func newX2World(t *testing.T, genesisParent bool) *x2World {
 		require.NoError(t, err)
 		w.hash[i] = h
 	}
-	popCtx := evmassign.PoPContext{Network: 3, Predecessor: [32]byte{0x44}, Attempt: 1}
-	pop, err := evmassign.SignPoP(fresh, popCtx, succ, "validator-2")
+	popCtx := handoffassign.PoPContext{Network: 3, Predecessor: [32]byte{0x44}, Attempt: 1}
+	pop, err := handoffassign.SignPoP(fresh, popCtx, succ, "validator-2")
 	require.NoError(t, err)
-	require.NoError(t, evmassign.VerifyPoPs(popCtx, succ, []evmassign.PoP{pop}), "premise: the candidate carries a valid proof of possession")
+	require.NoError(t, handoffassign.VerifyPoPs(popCtx, succ, []handoffassign.PoP{pop}), "premise: the candidate carries a valid proof of possession")
 	assignment, err := types.Cbor.Marshal(succ)
 	require.NoError(t, err)
-	candidate, err := identityfix.Shaped(evmassign.Candidate{Version: evmassign.CandidateVersion, Network: 3, Predecessor: popCtx.Predecessor[:], Attempt: 1,
-		OldShardEpoch: 0, OldActiveHash: w.hash[0][:], Assignment: assignment, PoPs: []evmassign.PoP{pop}}).Encode()
+	candidate, err := identityfix.Shaped(handoffassign.Candidate{Version: handoffassign.CandidateVersion, Network: 3, Predecessor: popCtx.Predecessor[:], Attempt: 1,
+		OldShardEpoch: 0, OldActiveHash: w.hash[0][:], Assignment: assignment, PoPs: []handoffassign.PoP{pop}}).Encode()
 	require.NoError(t, err)
 
 	// The committed H: root epoch 1 -> 2, shard epoch 0 -> 1, frozen on the parent P.

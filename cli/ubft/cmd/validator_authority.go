@@ -12,9 +12,9 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -85,7 +85,7 @@ func (a *evmAuthority) withOperator(ctx context.Context, f func(context.Context,
 
 // PosPoP asks the authority for the P85 assignment possession proof of one frozen member (typed fields: the authority's pin names the
 // election, chain and network, and its own key and node are the signer).
-func (a *evmAuthority) PosPoP(ctx context.Context, req signingauthority.PosPoPRequest) (pop evmassign.EVMPoP, err error) {
+func (a *evmAuthority) PosPoP(ctx context.Context, req signingauthority.PosPoPRequest) (pop assignment.EVMPoP, err error) {
 	err = a.withOperator(ctx, func(ctx context.Context, op *service.OperatorClient) (e error) {
 		pop, e = op.SignPosPoP(ctx, req)
 		return e

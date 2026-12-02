@@ -7,9 +7,9 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -304,7 +304,7 @@ func (a Authority) VerifyOutput(raw []byte, stateRoot [32]byte, resultID vrword.
 }
 
 // VerifyReject authenticates the parent witness and checks the due table for the claimed reason.
-func (a Authority) VerifyReject(raw []byte, stateRoot [32]byte, facts storage.VRRejectContext, committee func() ([]evmassign.Identity, []evmassign.Identity, error)) (vradmit.RejectState, error) {
+func (a Authority) VerifyReject(raw []byte, stateRoot [32]byte, facts storage.VRRejectContext, committee func() ([]assignment.Identity, []assignment.Identity, error)) (vradmit.RejectState, error) {
 	state, err := VerifyReject(raw, stateRoot, a.Pins, facts.Record.ResultID)
 	if err != nil {
 		return vradmit.RejectState{}, errors.Join(storage.ErrVRControlRefused, err)

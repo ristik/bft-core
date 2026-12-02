@@ -5,14 +5,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // Hand-written expectations for the boundaries the VT-16 reviews named; none is computed by the generator.
 
 func TestCandidateListsAreArraysAndNullIsRefused(t *testing.T) {
-	c := CandidateV6{Version: 6, Kind: evmassign.KindPrimary, Predecessor: wb("p"), SourceRef: wb("r")}
+	c := CandidateV6{Version: 6, Kind: assignment.KindPrimary, Predecessor: wb("p"), SourceRef: wb("r")}
 	enc, err := c.Encode()
 	require.NoError(t, err)
 	var g []any

@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -20,7 +20,7 @@ import (
 // weight rules were not what refused it.
 func TestFreezeExecutionJudgesAV3CompanionsAssignmentUnderTheBoundedWeights(t *testing.T) {
 	f := q3fixture.New(t, q3fixture.Options{Assignment: true})
-	candidate, err := evmassign.DecodeCandidate(f.Candidate)
+	candidate, err := assignment.DecodeCandidate(f.Candidate)
 	require.NoError(t, err)
 	succ, err := candidate.Successor()
 	require.NoError(t, err)

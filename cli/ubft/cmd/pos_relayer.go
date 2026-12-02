@@ -16,6 +16,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/spf13/cobra"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -30,33 +31,33 @@ type popJSON struct {
 	Signature string `json:"signature"`
 }
 
-func (p popJSON) pop() (evmassign.EVMPoP, error) {
+func (p popJSON) pop() (assignment.EVMPoP, error) {
 	key, err1 := hex.DecodeString(strings.TrimPrefix(p.EVMKey, "0x"))
 	sig, err2 := hex.DecodeString(strings.TrimPrefix(p.Signature, "0x"))
 	if err := errors.Join(err1, err2); err != nil {
-		return evmassign.EVMPoP{}, errors.Join(ErrPosRelayer, err)
+		return assignment.EVMPoP{}, errors.Join(ErrPosRelayer, err)
 	}
-	return evmassign.EVMPoP{ID: p.ID, EVMKey: key, Signature: sig}, nil
+	return assignment.EVMPoP{ID: p.ID, EVMKey: key, Signature: sig}, nil
 }
 
-func toPoPJSON(p evmassign.EVMPoP) popJSON {
+func toPoPJSON(p assignment.EVMPoP) popJSON {
 	return popJSON{ID: p.ID, EVMKey: "0x" + hex.EncodeToString(p.EVMKey), Signature: "0x" + hex.EncodeToString(p.Signature)}
 }
 
 // readCandidateFile reads a primary candidate from its canonical encoding, as hex text or raw bytes.
-func readCandidateFile(path string) (evmassign.Candidate, error) {
+func readCandidateFile(path string) (assignment.Candidate, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return evmassign.Candidate{}, errors.Join(ErrPosRelayer, err)
+		return assignment.Candidate{}, errors.Join(ErrPosRelayer, err)
 	}
 	if decoded, herr := hex.DecodeString(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(raw)), "0x"))); herr == nil {
 		raw = decoded
 	}
-	c, err := evmassign.DecodeCandidate(raw)
+	c, err := assignment.DecodeCandidate(raw)
 	if err != nil {
 		return c, errors.Join(ErrPosRelayer, err)
 	}
-	if c.Kind != evmassign.KindPrimary {
+	if c.Kind != assignment.KindPrimary {
 		return c, fmt.Errorf("%w: only a primary candidate takes EVM possession proofs", ErrPosRelayer)
 	}
 	return c, nil
@@ -90,7 +91,7 @@ func newPosRelayerCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var p evmassign.EVMPoP
+			var p assignment.EVMPoP
 			switch {
 			case keyFile != "" && (authoritySocket != "" || authorityCredential != ""):
 				return errBothKeyHolders
@@ -140,7 +141,7 @@ func newPosRelayerCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var collected []evmassign.EVMPoP
+			var collected []assignment.EVMPoP
 			for _, f := range popFiles {
 				raw, err := os.ReadFile(f)
 				if err != nil {
@@ -258,13 +259,13 @@ func hexBytes(name, s string, n int) ([]byte, error) {
 // buildPosGenesis derives the root-side identity records of the genesis committee (the baseline K the first coupled handoff names), the
 // genesis assignment id (the assignment hash of the installed genesis shard configuration over those records), and the contracts script's
 // input. Identities are validated against the genesis trust base and shard configuration exactly as a later candidate's are.
-func buildPosGenesis(plan posGenesisPlan, tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord) ([]evmassign.Identity, [32]byte, contractsGenesis, error) {
+func buildPosGenesis(plan posGenesisPlan, tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord) ([]assignment.Identity, [32]byte, contractsGenesis, error) {
 	var zero [32]byte
 	unit, ok := new(big.Int).SetString(plan.BondUnit, 10)
 	if !ok || unit.Sign() <= 0 {
 		return nil, zero, contractsGenesis{}, fmt.Errorf("%w: bondUnit must be a positive decimal", ErrPosRelayer)
 	}
-	var ids []evmassign.Identity
+	var ids []assignment.Identity
 	out := contractsGenesis{BondUnit: plan.BondUnit}
 	for i, p := range plan.Identities {
 		if p.StakingID != uint64(i+1) || p.BondUnits == 0 || len(p.LotIDs) == 0 {
@@ -272,16 +273,16 @@ func buildPosGenesis(plan posGenesisPlan, tb *types.RootTrustBaseV1, conf *types
 		}
 		rootKey, err1 := hexBytes("rootKey", p.RootKey, epochtrust.KeyLen)
 		evmKey, err2 := hexBytes("evmKey", p.EVMKey, epochtrust.KeyLen)
-		payee, err3 := hexBytes("payee", p.Payee, evmassign.PayeeLen)
+		payee, err3 := hexBytes("payee", p.Payee, assignment.PayeeLen)
 		owner, err4 := hexBytes("owner", p.Owner, 20)
 		wd, err5 := hexBytes("withdrawal", p.Withdrawal, 20)
 		if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
 			return nil, zero, out, err
 		}
-		staking := make([]byte, evmassign.StakingIDLen)
-		binary.BigEndian.PutUint64(staking[evmassign.StakingIDLen-8:], p.StakingID)
+		staking := make([]byte, assignment.StakingIDLen)
+		binary.BigEndian.PutUint64(staking[assignment.StakingIDLen-8:], p.StakingID)
 		lots := evmassign.LotsDigest(p.LotIDs)
-		ids = append(ids, evmassign.Identity{StakingID: staking, Generation: 1, RootNodeID: p.RootNodeID, RootKey: rootKey, EVMNodeID: p.EVMNodeID,
+		ids = append(ids, assignment.Identity{StakingID: staking, Generation: 1, RootNodeID: p.RootNodeID, RootKey: rootKey, EVMNodeID: p.EVMNodeID,
 			EVMKey: evmKey, Weight: p.BondUnits, RawWeight: p.BondUnits, OperatorPayee: payee, ExposureDigest: lots[:]})
 		rw, err1 := evmassign.NodeIDWord(p.RootNodeID)
 		ew, err2 := evmassign.NodeIDWord(p.EVMNodeID)
@@ -297,11 +298,11 @@ func buildPosGenesis(plan posGenesisPlan, tb *types.RootTrustBaseV1, conf *types
 	if err := checkGenesisIdentities(ids, tb, conf); err != nil {
 		return nil, zero, out, err
 	}
-	digest, err := evmassign.IdentitiesDigest(ids)
+	digest, err := assignment.IdentitiesDigest(ids)
 	if err != nil {
 		return nil, zero, out, err
 	}
-	assignment, err := evmassign.AssignmentHash(conf, digest)
+	assignment, err := assignment.AssignmentHash(conf, digest)
 	if err != nil {
 		return nil, zero, out, err
 	}

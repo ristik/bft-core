@@ -6,11 +6,11 @@ import (
 	"fmt"
 
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/monitoring"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -32,32 +32,32 @@ var ErrVRRecoveryIneligible = errors.New("VR recovery: not eligible")
 
 // recoveryEligible is the pure eligibility rule: the candidate is the exact recovery of the committed, unacknowledged primary of lctx, K
 // is the retained authorization's committee, and the one permitted recovery is unused.
-func recoveryEligible(c evmassign.Candidate, lctx evmassign.LifecycleContext, installed *types.PartitionDescriptionRecord) error {
-	if c.Kind != evmassign.KindRecovery {
+func recoveryEligible(c assignment.Candidate, lctx assignment.LifecycleContext, installed *types.PartitionDescriptionRecord) error {
+	if c.Kind != assignment.KindRecovery {
 		return fmt.Errorf("%w: the candidate is not a recovery", ErrVRRecoveryIneligible)
 	}
 	if lctx.Pending == 0 || lctx.Head == nil {
 		return fmt.Errorf("%w: no committed unacknowledged primary", ErrVRRecoveryIneligible)
 	}
 	if lctx.CommittedRecoveries != 0 {
-		return fmt.Errorf("%w: %w", ErrVRRecoveryIneligible, evmassign.ErrRecoveryUsed)
+		return fmt.Errorf("%w: %w", ErrVRRecoveryIneligible, assignment.ErrRecoveryUsed)
 	}
-	lc, _, _, _, err := evmassign.DeriveRecovery(*lctx.Head, installed)
+	lc, _, _, _, err := assignment.DeriveRecovery(*lctx.Head, installed)
 	if err != nil {
 		return errors.Join(ErrVRRecoveryIneligible, err)
 	}
-	want, err := evmassign.IdentitiesDigest(lc.Identities)
+	want, err := assignment.IdentitiesDigest(lc.Identities)
 	if err != nil {
 		return errors.Join(ErrVRRecoveryIneligible, err)
 	}
-	got, err := evmassign.IdentitiesDigest(c.Identities)
+	got, err := assignment.IdentitiesDigest(c.Identities)
 	if err != nil {
 		return errors.Join(ErrVRRecoveryIneligible, err)
 	}
 	if want != got || !bytes.Equal(lc.ReplacedAssignment, c.ReplacedAssignment) {
 		return fmt.Errorf("%w: the candidate is not the one derived from the committed primary", ErrVRRecoveryIneligible)
 	}
-	if err := evmassign.VerifyLifecycle(c, lctx); err != nil {
+	if err := assignment.VerifyLifecycle(c, lctx); err != nil {
 		return errors.Join(ErrVRRecoveryIneligible, err)
 	}
 	return nil
@@ -88,7 +88,7 @@ func (x *ConsensusManager) designatedEVMShardAt(parent *storage.ExecutedBlock) (
 }
 
 // vrRecoveryEligibleAt judges the held plan's candidate against the committed block the Prepare would be ordered on.
-func (x *ConsensusManager) vrRecoveryEligibleAt(parent *storage.ExecutedBlock, c evmassign.Candidate) error {
+func (x *ConsensusManager) vrRecoveryEligibleAt(parent *storage.ExecutedBlock, c assignment.Candidate) error {
 	si, installed, err := x.designatedEVMShardAt(parent)
 	if err != nil {
 		return errors.Join(ErrVRRecoveryIneligible, err)
@@ -121,7 +121,7 @@ func (x *ConsensusManager) vrRecoveryEligibleAt(parent *storage.ExecutedBlock, c
 	if err != nil {
 		return errors.Join(ErrVRRecoveryIneligible, err)
 	}
-	if err := evmassign.VerifyInstalledWith(weightvalidation.EVMRules(weightvalidation.ModeWeighted), c, succ, installed, currentRoot); err != nil {
+	if err := assignment.VerifyInstalledWith(weightvalidation.EVMRules(weightvalidation.ModeWeighted), c, succ, installed, currentRoot); err != nil {
 		return errors.Join(ErrVRRecoveryIneligible, err)
 	}
 	if len(c.Changes) != 0 {
@@ -131,13 +131,13 @@ func (x *ConsensusManager) vrRecoveryEligibleAt(parent *storage.ExecutedBlock, c
 }
 
 // isRecoveryPlan reports whether a plan's candidate preimage is an exact recovery.
-func isRecoveryPlan(plan abdrc.HandoffApprovalMsg) (evmassign.Candidate, bool) {
+func isRecoveryPlan(plan abdrc.HandoffApprovalMsg) (assignment.Candidate, bool) {
 	if len(plan.CandidatePreimage) == 0 {
-		return evmassign.Candidate{}, false
+		return assignment.Candidate{}, false
 	}
-	c, err := evmassign.DecodeCandidate(plan.CandidatePreimage)
-	if err != nil || c.Kind != evmassign.KindRecovery {
-		return evmassign.Candidate{}, false
+	c, err := assignment.DecodeCandidate(plan.CandidatePreimage)
+	if err != nil || c.Kind != assignment.KindRecovery {
+		return assignment.Candidate{}, false
 	}
 	return c, true
 }
@@ -284,7 +284,7 @@ func (x *ConsensusManager) planVRRecoveryAt(state *abdrc.StateMsg) (abdrc.Handof
 		return abdrc.HandoffApprovalMsg{}, errors.Join(ErrVRHandoff, ErrVRRecoveryIneligible, err)
 	}
 	if lctx.CommittedRecoveries != 0 {
-		return abdrc.HandoffApprovalMsg{}, errors.Join(ErrVRHandoff, ErrVRRecoveryIneligible, evmassign.ErrRecoveryUsed)
+		return abdrc.HandoffApprovalMsg{}, errors.Join(ErrVRHandoff, ErrVRRecoveryIneligible, assignment.ErrRecoveryUsed)
 	}
 	// the successor root committee is exactly K (identities, keys, effective weights) at the next root epoch
 	next := *old
@@ -293,7 +293,7 @@ func (x *ConsensusManager) planVRRecoveryAt(state *abdrc.StateMsg) (abdrc.Handof
 	for _, id := range lctx.Head.Candidate.Authorization.K {
 		next.RootNodes = append(next.RootNodes, &types.NodeInfo{NodeID: id.RootNodeID, SigKey: bytes.Clone(id.RootKey), Stake: id.Weight})
 	}
-	plan, err := x.buildHandoffPlanV3FromState(&next, state, &evmassign.Proposal{Kind: evmassign.KindRecovery, Supersede: true}, nil)
+	plan, err := x.buildHandoffPlanV3FromState(&next, state, &assignment.Proposal{Kind: assignment.KindRecovery, Supersede: true}, nil)
 	if err != nil {
 		return abdrc.HandoffApprovalMsg{}, err
 	}
@@ -327,7 +327,7 @@ func (x *ConsensusManager) committedRecoveryPreimage(control *handoffstate.Contr
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	if c, err := evmassign.DecodeCandidate(raw); err != nil || c.Kind != evmassign.KindRecovery {
+	if c, err := assignment.DecodeCandidate(raw); err != nil || c.Kind != assignment.KindRecovery {
 		return nil, nil
 	}
 	return raw, nil

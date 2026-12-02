@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/evm/assignment/bundle"
 	"net/http"
 	"sync"
 
@@ -16,15 +15,15 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/proof"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/assignment/bundle"
 	"github.com/unicitynetwork/bft-core/evm/engineapi"
-
 	"github.com/unicitynetwork/bft-go-base/types"
 	basehex "github.com/unicitynetwork/bft-go-base/types/hex"
 )
@@ -351,7 +350,7 @@ func (s *shardQ3Staging) announceStaged(req shardQ3StageRequest) error {
 	if s.onStaged == nil || len(req.Preimage) == 0 {
 		return nil
 	}
-	c, err := evmassign.DecodeCommittedCandidate(req.Preimage)
+	c, err := assignment.DecodeCommittedCandidate(req.Preimage)
 	if err != nil {
 		return errors.Join(ErrQ3StageBody, err)
 	}
@@ -389,7 +388,7 @@ func (s *shardQ3Staging) checkStaged(body q3format.BodyV3, digest [32]byte, req 
 		}
 	}
 	if len(req.Preimage) != 0 && s.self != "" {
-		c, err := evmassign.DecodeCommittedCandidate(req.Preimage)
+		c, err := assignment.DecodeCommittedCandidate(req.Preimage)
 		if err != nil {
 			return errors.Join(ErrQ3StageBody, err)
 		}

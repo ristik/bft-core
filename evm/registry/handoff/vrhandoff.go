@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"sort"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
@@ -21,11 +22,11 @@ import (
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -65,7 +66,7 @@ type RootContext struct {
 	Attempt          uint64
 	AttemptOpenRound uint64
 	Installed        *types.PartitionDescriptionRecord
-	Lifecycle        evmassign.LifecycleContext
+	Lifecycle        assignment.LifecycleContext
 	Fold             vrschema.FoldInput
 }
 
@@ -74,7 +75,7 @@ type RootContext struct {
 // the proven digests (schema FD-16). Changes carry no verdict: the roots fold them.
 type Output struct {
 	State   vradmit.OutputState
-	Members []evmassign.Identity
+	Members []assignment.Identity
 	Changes []vrschema.RegistryChange
 }
 
@@ -162,7 +163,7 @@ func UnsignedCandidate(rc RootContext, o Output) (vrschema.CandidateV6, error) {
 	case s.PendingPair != (vrword.Word{}) || rc.Lifecycle.Pending != 0:
 		return c, fmt.Errorf("%w: an assignment awaits its acknowledgement", ErrIntent)
 	}
-	j := append([]evmassign.Identity(nil), o.Members...)
+	j := append([]assignment.Identity(nil), o.Members...)
 	sort.Slice(j, func(a, b int) bool { return bytes.Compare(j[a].StakingID, j[b].StakingID) < 0 })
 	if len(j) == 0 || len(j) > backoff.MaxCommittee {
 		return c, fmt.Errorf("%w: %d members", ErrIntent, len(j))
@@ -209,11 +210,11 @@ func UnsignedCandidate(rc RootContext, o Output) (vrschema.CandidateV6, error) {
 		return c, errors.Join(ErrIntent, err)
 	}
 	rules := weightvalidation.EVMRules(weightvalidation.ModeWeighted)
-	if err := errors.Join(evmassign.ValidateSuccessorWith(rules, rc.Installed, succ), epochtrust.ValidateCoupling(root, succ, bindings),
-		evmassign.ValidateIdentities(j, root, succ, bindings)); err != nil {
+	if err := errors.Join(assignment.ValidateSuccessorWith(rules, rc.Installed, succ), epochtrust.ValidateCoupling(root, succ, bindings),
+		assignment.ValidateIdentities(j, root, succ, bindings)); err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
-	assignment, err := types.Cbor.Marshal(succ)
+	assignmentBytes, err := types.Cbor.Marshal(succ)
 	if err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
@@ -221,7 +222,7 @@ func UnsignedCandidate(rc RootContext, o Output) (vrschema.CandidateV6, error) {
 	if err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
-	exposure, err := evmassign.ExposureCommit(k)
+	exposure, err := assignment.ExposureCommit(k)
 	if err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
@@ -230,13 +231,13 @@ func UnsignedCandidate(rc RootContext, o Output) (vrschema.CandidateV6, error) {
 		return c, errors.Join(ErrIntent, err)
 	}
 	contracts, snap, pol := d.ContractsDigest(), vradmit.AuthorizationWord(out.SnapshotDigest), vradmit.AuthorizationWord(out.PolicyDigest)
-	auth := &evmassign.Authorization{Network: d.RootNetwork, Chain: chain, Contracts: contracts[:], ResultID: bytes.Clone(r[:]),
+	auth := &assignment.Authorization{Network: d.RootNetwork, Chain: chain, Contracts: contracts[:], ResultID: bytes.Clone(r[:]),
 		SnapshotDigest: snap[:], BaseRootBodyID: bytes.Clone(rc.Predecessor[:]), BaseAssignmentHash: bytes.Clone(rc.Lifecycle.IncumbentAssignment[:]),
 		K: k, ExposureDigest: exposure[:], Policies: pol[:]}
-	c = vrschema.CandidateV6{Version: vrschema.CandidateV6Version, Kind: evmassign.KindPrimary, Network: d.RootNetwork, Predecessor: bytes.Clone(rc.Predecessor[:]),
-		Attempt: rc.Attempt, RootMembers: root, OldShardEpoch: rc.Installed.Epoch, OldActiveHash: old[:], Assignment: assignment, PoPs: []evmassign.PoP{},
+	c = vrschema.CandidateV6{Version: vrschema.CandidateV6Version, Kind: assignment.KindPrimary, Network: d.RootNetwork, Predecessor: bytes.Clone(rc.Predecessor[:]),
+		Attempt: rc.Attempt, RootMembers: root, OldShardEpoch: rc.Installed.Epoch, OldActiveHash: old[:], Assignment: assignmentBytes, PoPs: []assignment.PoP{},
 		Bindings: bindings, Identities: j, Authorization: auth, SourceRef: bytes.Clone(r[:]), RegistryChanges: changes}
-	if err := evmassign.VerifyLifecycle(vradmit.V5Of(c), rc.Lifecycle); err != nil {
+	if err := assignment.VerifyLifecycle(vradmit.V5Of(c), rc.Lifecycle); err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
 	if _, err := c.Encode(); err != nil {
@@ -251,15 +252,15 @@ func CandidateOf(i Intent) (vrschema.CandidateV6, error) {
 	if err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
-	if len(c.PoPs) != 0 || c.Kind != evmassign.KindPrimary {
+	if len(c.PoPs) != 0 || c.Kind != assignment.KindPrimary {
 		return c, fmt.Errorf("%w: the intent's candidate is not an unsigned primary", ErrIntent)
 	}
 	return c, nil
 }
 
 // PoPContext is the possession-proof context of the intent's successor (today's evmassign.PoPMessage context) and its successor assignment.
-func PoPContext(i Intent) (evmassign.PoPContext, *types.PartitionDescriptionRecord, error) {
-	var ctx evmassign.PoPContext
+func PoPContext(i Intent) (assignment.PoPContext, *types.PartitionDescriptionRecord, error) {
+	var ctx assignment.PoPContext
 	c, err := CandidateOf(i)
 	if err != nil {
 		return ctx, nil, err
@@ -268,20 +269,20 @@ func PoPContext(i Intent) (evmassign.PoPContext, *types.PartitionDescriptionReco
 	if err != nil {
 		return ctx, nil, errors.Join(ErrIntent, err)
 	}
-	ids, err := evmassign.IdentitiesDigest(c.Identities)
+	ids, err := assignment.IdentitiesDigest(c.Identities)
 	if err != nil {
 		return ctx, nil, errors.Join(ErrIntent, err)
 	}
 	if len(i.PredecessorBodyID) != 32 {
 		return ctx, nil, fmt.Errorf("%w: predecessor", ErrIntent)
 	}
-	ctx = evmassign.PoPContext{Network: i.Network, Predecessor: [32]byte(i.PredecessorBodyID), Attempt: i.Attempt, Identities: ids}
+	ctx = assignment.PoPContext{Network: i.Network, Predecessor: [32]byte(i.PredecessorBodyID), Attempt: i.Attempt, Identities: ids}
 	return ctx, succ, nil
 }
 
 // SignPoP is stage 2 for one successor EVM key: the possession proof of today's evmassign.PoPMessage under the intent's context. A signer
 // persists and re-serves its first proof per (intent, member) (sticky); this function only makes one.
-func SignPoP(i Intent, self evmassign.Identity, s abcrypto.Signer) (PoPOffer, error) {
+func SignPoP(i Intent, self assignment.Identity, s abcrypto.Signer) (PoPOffer, error) {
 	d, err := i.Digest()
 	if err != nil {
 		return PoPOffer{}, errors.Join(ErrIntent, err)
@@ -290,7 +291,7 @@ func SignPoP(i Intent, self evmassign.Identity, s abcrypto.Signer) (PoPOffer, er
 	if err != nil {
 		return PoPOffer{}, err
 	}
-	p, err := evmassign.SignPoP(s, ctx, succ, self.EVMNodeID)
+	p, err := assignment.SignPoP(s, ctx, succ, self.EVMNodeID)
 	if err != nil {
 		return PoPOffer{}, errors.Join(ErrAssembly, err)
 	}
@@ -320,7 +321,7 @@ func VerifyPoP(i Intent, p PoPOffer) error {
 
 // verifyOnePoP is evmassign.VerifyPoPs for one validator of the successor: its node and key, the one accepted encoding (low s, a recovery
 // byte that recovers the key) of a signature over the possession message of the whole assignment.
-func verifyOnePoP(ctx evmassign.PoPContext, succ *types.PartitionDescriptionRecord, v *types.NodeInfo, p evmassign.PoP) error {
+func verifyOnePoP(ctx assignment.PoPContext, succ *types.PartitionDescriptionRecord, v *types.NodeInfo, p assignment.PoP) error {
 	if p.NodeID != v.NodeID || !bytes.Equal(p.Key, v.SigKey) || len(p.Signature) != ethcrypto.SignatureLength {
 		return fmt.Errorf("%w: the proof does not name validator %q", ErrAssembly, v.NodeID)
 	}
@@ -328,7 +329,7 @@ func verifyOnePoP(ctx evmassign.PoPContext, succ *types.PartitionDescriptionReco
 	if err != nil {
 		return errors.Join(ErrAssembly, err)
 	}
-	msg, err := evmassign.PoPMessage(ctx, succ, v.NodeID)
+	msg, err := assignment.PoPMessage(ctx, succ, v.NodeID)
 	if err != nil {
 		return errors.Join(ErrAssembly, err)
 	}
@@ -365,7 +366,7 @@ func Assemble(i Intent, pops []PoPOffer) (vrschema.CandidateV6, []byte, [32]byte
 	if err != nil {
 		return c, nil, none, err
 	}
-	byNode := map[string]evmassign.PoP{}
+	byNode := map[string]assignment.PoP{}
 	for _, p := range pops {
 		if _, dup := byNode[p.EVMNodeID]; dup {
 			continue // sticky: the first verified proof of a member is kept
@@ -375,7 +376,7 @@ func Assemble(i Intent, pops []PoPOffer) (vrschema.CandidateV6, []byte, [32]byte
 		}
 		byNode[p.EVMNodeID] = p.PoP
 	}
-	c.PoPs = make([]evmassign.PoP, 0, len(succ.Validators))
+	c.PoPs = make([]assignment.PoP, 0, len(succ.Validators))
 	for _, v := range succ.Validators {
 		p, ok := byNode[v.NodeID]
 		if !ok {
@@ -424,7 +425,7 @@ func VerifyAssembly(i Intent, a Assembly) (vrschema.CandidateV6, error) {
 		return c, errors.Join(ErrAssembly, err)
 	}
 	unsigned := c
-	unsigned.PoPs = []evmassign.PoP{}
+	unsigned.PoPs = []assignment.PoP{}
 	raw, err := unsigned.Encode()
 	if err != nil || !bytes.Equal(raw, i.Candidate) {
 		return c, fmt.Errorf("%w: the candidate is not the intent's with possession proofs", ErrAssembly)
@@ -433,7 +434,7 @@ func VerifyAssembly(i Intent, a Assembly) (vrschema.CandidateV6, error) {
 	if err != nil {
 		return c, err
 	}
-	if err := evmassign.VerifyPoPs(ctx, succ, c.PoPs); err != nil {
+	if err := assignment.VerifyPoPs(ctx, succ, c.PoPs); err != nil {
 		return c, errors.Join(ErrAssembly, err)
 	}
 	return c, nil
@@ -574,8 +575,8 @@ func SignReadiness(i Intent, a Assembly, body q3format.BodyV3, self string, trus
 }
 
 // SignCommitment signs one rule-support commitment of a member's exact binding.
-func SignCommitment(network uint64, m evmassign.Identity, rule, release vrword.Word, s abcrypto.Signer) (SupportCommitment, error) {
-	ref := m.BindingRef()
+func SignCommitment(network uint64, m assignment.Identity, rule, release vrword.Word, s abcrypto.Signer) (SupportCommitment, error) {
+	ref := evmassign.BindingRef(m)
 	c := SupportCommitment{Network: network, StakingID: bytes.Clone(m.StakingID), Generation: m.Generation, RootKeyHash: ethcrypto.Keccak256(m.RootKey),
 		BindingRef: bytes.Clone(ref[:]),
 		RuleID:     bytes.Clone(rule[:]), ReleaseDigest: bytes.Clone(release[:])}
@@ -589,7 +590,7 @@ func SignCommitment(network uint64, m evmassign.Identity, rule, release vrword.W
 
 // Certificate is the view certificate of an assembly: exactly one readiness per successor member, in the candidate's identity order
 // (ascending StakingID). Readiness of other members, of another view or of another body is not taken.
-func Certificate(a Assembly, successors []evmassign.Identity, readiness map[string]Readiness, bodyID [32]byte) (ViewCertificate, error) {
+func Certificate(a Assembly, successors []assignment.Identity, readiness map[string]Readiness, bodyID [32]byte) (ViewCertificate, error) {
 	cd := sha256.Sum256(a.Candidate)
 	c := ViewCertificate{Assembly: a, Readiness: make([]Readiness, 0, len(successors))}
 	for _, m := range successors {
@@ -636,7 +637,7 @@ func Deadline(open uint64, level uint8, view uint64, n uint32) (at uint64, never
 // VerifyReadiness is one member's readiness for a verified assembly (design section 5.3.5 item 4, for one member): it names the
 // assembly's (intent, view, candidate digest, body), its rule-support digest is its commitments', every commitment is by the member's
 // exact binding, and the receipt (over the body's receipt context), the trust-base signature and the envelope are the member's root key's.
-func VerifyReadiness(i Intent, a Assembly, body q3format.BodyV3, member evmassign.Identity, trustBase []byte, r Readiness) error {
+func VerifyReadiness(i Intent, a Assembly, body q3format.BodyV3, member assignment.Identity, trustBase []byte, r Readiness) error {
 	cd := sha256.Sum256(a.Candidate)
 	id := body.Identity()
 	if !bytes.Equal(r.IntentDigest, a.IntentDigest) || r.Slot != a.Slot || !bytes.Equal(r.CandidateDigest, cd[:]) || !bytes.Equal(r.BodyID, id[:]) {

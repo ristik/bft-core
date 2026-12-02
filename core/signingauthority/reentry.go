@@ -7,7 +7,7 @@ import (
 	"slices"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/proof"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 )
 
 // recoveryExclusion records the authenticated primary that removed this authority. It is held only
@@ -24,15 +24,15 @@ type recoveryExclusion struct {
 // excludedByPrimary is called after the transition has authenticated its checkpoint and candidate
 // against the installed signing scope and found that the successor omits this node.
 func excludedByPrimary(step activationproof.Step, enroll Enrollment, pub []byte, shardEpoch uint64, hash []byte) *recoveryExclusion {
-	candidate, err := evmassign.DecodeCommittedCandidate(step.Bundle.Candidate)
-	if err != nil || candidate.Kind != evmassign.KindPrimary || candidate.Supersedes != nil ||
+	candidate, err := assignment.DecodeCommittedCandidate(step.Bundle.Candidate)
+	if err != nil || candidate.Kind != assignment.KindPrimary || candidate.Supersedes != nil ||
 		candidate.OldShardEpoch != enroll.ShardEpoch || !bytes.Equal(candidate.OldActiveHash, enroll.ShardConfHash) ||
 		enroll.ShardEpoch == math.MaxUint64 || shardEpoch != enroll.ShardEpoch+1 {
 		return nil
 	}
 	auth := candidate.Authorization
 	if auth == nil || auth.Network != candidate.Network || !bytes.Equal(auth.BaseRootBodyID, candidate.Predecessor) ||
-		!slices.ContainsFunc(auth.K, func(id evmassign.Identity) bool {
+		!slices.ContainsFunc(auth.K, func(id assignment.Identity) bool {
 			return id.EVMNodeID == enroll.NodeID && bytes.Equal(id.EVMKey, pub)
 		}) {
 		return nil
@@ -61,23 +61,23 @@ func (r *recoveryExclusion) verify(prev, next *activationproof.Lineage, step act
 	if err != nil {
 		return nil, errors.Join(ErrLineageUnverified, err)
 	}
-	candidate, err := evmassign.DecodeCommittedCandidate(step.Bundle.Candidate)
-	if err != nil || candidate.Kind != evmassign.KindRecovery || transition.Conf == nil ||
+	candidate, err := assignment.DecodeCommittedCandidate(step.Bundle.Candidate)
+	if err != nil || candidate.Kind != assignment.KindRecovery || transition.Conf == nil ||
 		candidate.OldShardEpoch != r.shardEpoch || !bytes.Equal(candidate.OldActiveHash, r.shardConfHash) ||
 		r.shardEpoch == math.MaxUint64 || transition.Conf.Epoch != r.shardEpoch+1 ||
 		!bytes.Equal(candidate.ReplacedAssignment, r.assignment[:]) {
 		return nil, nil
 	}
-	if evmassign.VerifyKind(candidate, transition.Conf) != nil {
+	if assignment.VerifyKind(candidate, transition.Conf) != nil {
 		return nil, nil
 	}
 	digest, err := candidate.Authorization.Digest()
 	if err != nil || digest != r.authorization {
 		return nil, nil
 	}
-	chain := evmassign.Chain{BaseRootEpoch: *enroll.RootEpoch, BaseShardEpoch: enroll.ShardEpoch,
-		BaseActiveHash: enroll.ShardConfHash, Steps: []evmassign.ChainStep{{RecordID: r.recordID}}}
-	if evmassign.VerifyChain(candidate.Supersedes, chain) != nil ||
+	chain := assignment.Chain{BaseRootEpoch: *enroll.RootEpoch, BaseShardEpoch: enroll.ShardEpoch,
+		BaseActiveHash: enroll.ShardConfHash, Steps: []assignment.ChainStep{{RecordID: r.recordID}}}
+	if assignment.VerifyChain(candidate.Supersedes, chain) != nil ||
 		!bytes.Equal(step.Bundle.Snapshot.Control.FrozenParent, r.frozenParent) {
 		return nil, nil
 	}

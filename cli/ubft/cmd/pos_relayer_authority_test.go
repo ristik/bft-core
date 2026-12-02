@@ -16,6 +16,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
@@ -82,13 +83,13 @@ func TestPosRelayerSignPoPFromASigningAuthority(t *testing.T) {
 	c.Assignment, err = bfttypes.Cbor.Marshal(pdr)
 	require.NoError(t, err)
 	c.Network, c.Predecessor = uint64(h.pdr.NetworkID), bytes.Repeat([]byte{1}, 32)
-	c.Identities = append([]evmassign.Identity(nil), c.Identities...)
+	c.Identities = append([]assignment.Identity(nil), c.Identities...)
 	c.Identities[0].EVMKey, c.Identities[0].EVMNodeID = h.key, h.nodeID
 	ctx, err := c.PoPContext()
 	require.NoError(t, err)
-	pop, err := h.op.SignHandoffPoP(context.Background(), signingauthority.HandoffPoPRequest{Domain: evmassign.PoPDomain, NodeID: h.nodeID, Successor: pdr, Context: ctx})
+	pop, err := h.op.SignHandoffPoP(context.Background(), signingauthority.HandoffPoPRequest{Domain: assignment.PoPDomain, NodeID: h.nodeID, Successor: pdr, Context: ctx})
 	require.NoError(t, err)
-	c.PoPs = []evmassign.PoP{pop}
+	c.PoPs = []assignment.PoP{pop}
 	enc, err := c.Encode()
 	require.NoError(t, err)
 	candidateFile := filepath.Join(h.dir, "candidate.hex")
@@ -142,7 +143,7 @@ func TestPosRelayerSignPoPFromASigningAuthority(t *testing.T) {
 	})
 	t.Run("a candidate that does not name this validator's key is refused by the authority", func(t *testing.T) {
 		other := c
-		other.Identities = append([]evmassign.Identity(nil), c.Identities...)
+		other.Identities = append([]assignment.Identity(nil), c.Identities...)
 		other.Identities[0].EVMNodeID = "someone-else"
 		enc, err := other.Encode()
 		require.NoError(t, err)

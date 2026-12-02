@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
@@ -16,14 +17,14 @@ func TestCustodyKeysAPrimaryByItsResultAndEveryOtherAssignmentByItsHash(t *testi
 	var resultID [32]byte
 	copy(resultID[:], result)
 
-	primary := evmassign.Candidate{Kind: evmassign.KindPrimary, Authorization: &evmassign.Authorization{ResultID: result}}
+	primary := assignment.Candidate{Kind: assignment.KindPrimary, Authorization: &assignment.Authorization{ResultID: result}}
 	require.Equal(t, evmassign.PrimaryAssignmentID(resultID), custodyAssignmentOf(primary, hash))
 	require.NotEqual(t, hash, custodyAssignmentOf(primary, hash))
 
-	unsetKind := evmassign.Candidate{Authorization: &evmassign.Authorization{ResultID: result}} // the zero Kind is read as primary
+	unsetKind := assignment.Candidate{Authorization: &assignment.Authorization{ResultID: result}} // the zero Kind is read as primary
 	require.Equal(t, evmassign.PrimaryAssignmentID(resultID), custodyAssignmentOf(unsetKind, hash))
 
-	recovery := evmassign.Candidate{Kind: evmassign.KindRecovery, Authorization: &evmassign.Authorization{ResultID: result}}
+	recovery := assignment.Candidate{Kind: assignment.KindRecovery, Authorization: &assignment.Authorization{ResultID: result}}
 	require.Equal(t, hash, custodyAssignmentOf(recovery, hash), "a recovery re-installs K under its assignment hash")
-	require.Equal(t, hash, custodyAssignmentOf(evmassign.Candidate{}, hash), "no authorization: an operator candidate keeps its hash")
+	require.Equal(t, hash, custodyAssignmentOf(assignment.Candidate{}, hash), "no authorization: an operator candidate keeps its hash")
 }

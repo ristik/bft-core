@@ -13,9 +13,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3process"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -29,13 +29,13 @@ type q3OperatorStub struct {
 	candidate consensus.V3Candidate
 }
 
-func (s *q3OperatorStub) PlanHandoffV3(_ *types.RootTrustBaseV1, _ *evmassign.Proposal, receipts []byte) (abdrc.HandoffApprovalMsg, error) {
+func (s *q3OperatorStub) PlanHandoffV3(_ *types.RootTrustBaseV1, _ *assignment.Proposal, receipts []byte) (abdrc.HandoffApprovalMsg, error) {
 	s.v3Plans++
 	s.v3Receipt = receipts
 	return abdrc.HandoffApprovalMsg{Body: []byte{3}, Receipts: receipts}, nil
 }
 
-func (s *q3OperatorStub) PlanV3Candidate(_ *types.RootTrustBaseV1, _ *evmassign.Proposal) (consensus.V3Candidate, error) {
+func (s *q3OperatorStub) PlanV3Candidate(_ *types.RootTrustBaseV1, _ *assignment.Proposal) (consensus.V3Candidate, error) {
 	return s.candidate, nil
 }
 

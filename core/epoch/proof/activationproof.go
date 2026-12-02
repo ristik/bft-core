@@ -19,11 +19,10 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -247,7 +246,7 @@ func AuthenticateCandidate(entry q3format.Entry, r handoffstate.OrderedHandoffRe
 	if len(candidate) == 0 {
 		return nil
 	}
-	c, err := evmassign.DecodeCommittedCandidate(candidate)
+	c, err := assignment.DecodeCommittedCandidate(candidate)
 	if err != nil {
 		return errors.Join(ErrCandidate, err)
 	}
@@ -280,7 +279,7 @@ func NextConf(active []byte, proof handoff.OldCommitProof, candidate []byte) ([]
 	if len(candidate) == 0 {
 		return bytes.Clone(active), nil, nil
 	}
-	_, activated, err := evmassign.ActivatedFromPreimage(candidate, proof.Record.ActivationRound)
+	_, activated, err := assignment.ActivatedFromPreimage(candidate, proof.Record.ActivationRound)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: candidate: %w", ErrCandidate, err)
 	}

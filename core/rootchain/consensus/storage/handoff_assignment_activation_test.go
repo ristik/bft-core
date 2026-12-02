@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -15,7 +16,6 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -53,7 +53,7 @@ func (f *assignmentFixture) seedFees(t *testing.T) {
 type committedAssignment struct {
 	built      builtFreeze
 	commit     handoffstate.OrderedHandoffRecord
-	candidate  evmassign.Candidate
+	candidate  assignment.Candidate
 	activated  *types.PartitionDescriptionRecord
 	successorT []byte
 	head       *abdrc.CommittedBlock
@@ -453,7 +453,7 @@ func (f *assignmentFixture) tryAt(t *testing.T, round uint64, records ...[]byte)
 }
 
 // freshResult is the candidate under another Election result: a retry after an Abort cannot reuse the aborted result.
-func freshResult(c evmassign.Candidate, id byte) evmassign.Candidate {
+func freshResult(c assignment.Candidate, id byte) assignment.Candidate {
 	a := *c.Authorization
 	a.ResultID = bytes.Repeat([]byte{id}, 32)
 	c.Authorization = &a
@@ -592,16 +592,16 @@ func TestDeriveActivatedPDRIsolatedRefusals(t *testing.T) {
 	require.ErrorIs(t, err, ErrAssignmentHistory)
 }
 
-func testRogueProvenance(t *testing.T) evmassign.Provenance {
+func testRogueProvenance(t *testing.T) assignment.Provenance {
 	t.Helper()
-	p, err := identityfix.Provenance(9, 2, evmassign.KindPrimary, 8)
+	p, err := identityfix.Provenance(9, 2, assignment.KindPrimary, 8)
 	require.NoError(t, err)
 	return p
 }
 
-func candidateOf(t *testing.T, preimage []byte) evmassign.Candidate {
+func candidateOf(t *testing.T, preimage []byte) assignment.Candidate {
 	t.Helper()
-	c, err := evmassign.DecodeCandidate(preimage)
+	c, err := assignment.DecodeCandidate(preimage)
 	require.NoError(t, err)
 	return c
 }

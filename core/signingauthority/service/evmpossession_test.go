@@ -9,6 +9,7 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
@@ -27,14 +28,14 @@ func (f *fixture) electionRequest(t *testing.T) signingauthority.ElectionPoPRequ
 	require.NoError(t, err)
 	c.Network, c.Predecessor = 5, make([]byte, 32)
 	c.Predecessor[0] = 1
-	c.Identities = append([]evmassign.Identity(nil), c.Identities...)
+	c.Identities = append([]assignment.Identity(nil), c.Identities...)
 	c.Identities[0].EVMKey, c.Identities[0].EVMNodeID = key, "node-1"
 	// a primary candidate carries one handoff possession proof per successor validator: the authority gives its own
 	ctx, err := c.PoPContext()
 	require.NoError(t, err)
-	pop, err := f.operator.SignHandoffPoP(context.Background(), signingauthority.HandoffPoPRequest{Domain: evmassign.PoPDomain, NodeID: "node-1", Successor: pdr, Context: ctx})
+	pop, err := f.operator.SignHandoffPoP(context.Background(), signingauthority.HandoffPoPRequest{Domain: assignment.PoPDomain, NodeID: "node-1", Successor: pdr, Context: ctx})
 	require.NoError(t, err)
-	c.PoPs = []evmassign.PoP{pop}
+	c.PoPs = []assignment.PoP{pop}
 	return signingauthority.ElectionPoPRequest{Candidate: c, Deployment: p.Deployment, Attempt: 3}
 }
 

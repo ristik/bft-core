@@ -8,8 +8,8 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -23,7 +23,7 @@ type CertificateInput struct {
 	CommittedView  uint64
 	Incumbents     map[string][]byte
 	CandidateBytes []byte
-	Successors     []evmassign.Identity
+	Successors     []assignment.Identity
 	Body           q3format.BodyV3
 	Attempt        uint64
 	TrustBaseBytes []byte
@@ -93,7 +93,7 @@ func VerifyCertificate(in CertificateInput) error {
 }
 
 // verifyOwnCommitments requires every commitment of a member's readiness to be by that member's exact binding.
-func verifyOwnCommitments(cs []rulesupport.SupportCommitment, m evmassign.Identity) error {
+func verifyOwnCommitments(cs []rulesupport.SupportCommitment, m assignment.Identity) error {
 	for _, c := range cs {
 		if err := VerifyCommitment(c, m); err != nil {
 			return err

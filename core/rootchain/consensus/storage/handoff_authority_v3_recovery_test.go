@@ -6,18 +6,17 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
 // v3FreezeFor is a V3 freeze whose candidate is the given preimage: the body names exactly the candidate's root members, the predecessor is
 // the one the candidate was built for, and the receipt gate is the real one in effect (it refuses whatever it is asked about, as the real
 // rules do for an incomplete set), so a freeze passes it only by not being asked.
-func v3FreezeFor(t *testing.T, predecessor, preimage []byte) (*v3Freeze, evmassign.Candidate) {
+func v3FreezeFor(t *testing.T, predecessor, preimage []byte) (*v3Freeze, assignment.Candidate) {
 	t.Helper()
-	c, err := evmassign.DecodeCandidate(preimage)
+	c, err := assignment.DecodeCandidate(preimage)
 	require.NoError(t, err)
 	f := newV3Freeze(t)
 	digest := sha256.Sum256(preimage)
@@ -57,7 +56,7 @@ func TestV3FreezeOfAnExactRecoveryNeedsNoReceiptsAndNothingElseDoesNot(t *testin
 
 	t.Run("exact recovery K, no receipts: admitted, and the receipt gate is never asked", func(t *testing.T) {
 		f, c := v3FreezeFor(t, p.body1, recovery)
-		require.EqualValues(t, evmassign.KindRecovery, c.Kind)
+		require.EqualValues(t, assignment.KindRecovery, c.Kind)
 		r := f.record()
 		parent, err := f.verify(t, r, f.companionWith(t, r, recovery, nil))
 		require.NoError(t, err)
@@ -72,16 +71,16 @@ func TestV3FreezeOfAnExactRecoveryNeedsNoReceiptsAndNothingElseDoesNot(t *testin
 	})
 	t.Run("a primary without receipts is refused: empty receipts never select the exemption", func(t *testing.T) {
 		f, c := v3FreezeFor(t, p.first.candidate.Predecessor, primary)
-		require.EqualValues(t, evmassign.KindPrimary, c.Kind)
+		require.EqualValues(t, assignment.KindPrimary, c.Kind)
 		r := f.record()
 		_, err := f.verify(t, r, f.companionWith(t, r, primary, nil))
 		require.ErrorIs(t, err, ErrFreezeV3Receipts)
 		require.Len(t, f.rules.asked, 1, "the full receipt set was demanded")
 	})
 	t.Run("a forged K (a changed payee) is refused by the candidate binding before any exemption", func(t *testing.T) {
-		c, err := evmassign.DecodeCandidate(recovery)
+		c, err := assignment.DecodeCandidate(recovery)
 		require.NoError(t, err)
-		c.Identities = append([]evmassign.Identity(nil), c.Identities...)
+		c.Identities = append([]assignment.Identity(nil), c.Identities...)
 		c.Identities[0].OperatorPayee = append([]byte(nil), c.Identities[0].OperatorPayee...)
 		c.Identities[0].OperatorPayee[0] ^= 1
 		forged, err := c.Encode()
@@ -90,7 +89,7 @@ func TestV3FreezeOfAnExactRecoveryNeedsNoReceiptsAndNothingElseDoesNot(t *testin
 		r := f.record()
 		_, err = f.verify(t, r, f.companionWith(t, r, forged, nil))
 		require.ErrorIs(t, err, ErrFreezeV3Binding)
-		require.ErrorIs(t, err, evmassign.ErrNotIncumbent)
+		require.ErrorIs(t, err, assignment.ErrNotIncumbent)
 	})
 	t.Run("a companion with neither receipts nor a preimage is not a V3 companion", func(t *testing.T) {
 		f, _ := v3FreezeFor(t, p.body1, recovery)

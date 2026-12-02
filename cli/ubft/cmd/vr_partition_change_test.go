@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -133,7 +133,7 @@ func TestVRChangeToolingBuildsPayloadsTheRootsAccept(t *testing.T) {
 
 	raw, err := os.ReadFile(pops[0])
 	require.NoError(t, err)
-	var p evmassign.PoP
+	var p assignment.PoP
 	require.NoError(t, json.Unmarshal(raw, &p))
 	require.Len(t, []byte(p.Signature), 65)
 }

@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/unicitynetwork/bft-core/core/continuity"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -52,14 +52,14 @@ func ContinuityPolicy(installed *types.PartitionDescriptionRecord) (continuity.P
 
 // identityHistory is the orchestration's retained incumbent baseline.
 type identityHistory interface {
-	AcknowledgedIdentities(partition types.PartitionID, shard types.ShardID, epoch uint64) ([]evmassign.Identity, [32]byte, error)
+	AcknowledgedIdentities(partition types.PartitionID, shard types.ShardID, epoch uint64) ([]assignment.Identity, [32]byte, error)
 }
 
 // LifecycleFor reconstructs the kind-rule context of the shard from committed history alone: the identities and assignment hash of
 // the acknowledged assignment, the continuity policy, the latest committed unacknowledged primary and the committed recoveries of
 // the pending chain. Nothing is read from a local flag, so a restart or a new attempt cannot reset the recovery allowance.
-func LifecycleFor(orchestration Orchestration, partition types.PartitionID, shard types.ShardID, acknowledged uint64, installed *types.PartitionDescriptionRecord) (evmassign.LifecycleContext, error) {
-	var ctx evmassign.LifecycleContext
+func LifecycleFor(orchestration Orchestration, partition types.PartitionID, shard types.ShardID, acknowledged uint64, installed *types.PartitionDescriptionRecord) (assignment.LifecycleContext, error) {
+	var ctx assignment.LifecycleContext
 	history, ok := orchestration.(identityHistory)
 	if !ok {
 		return ctx, fmt.Errorf("%w: orchestration keeps no incumbent baseline", ErrLifecycle)
@@ -78,20 +78,20 @@ func LifecycleFor(orchestration Orchestration, partition types.PartitionID, shar
 // lifecycleOver is LifecycleFor over an explicit pending chain. Replay of a committed handoff passes only the steps installed in the
 // authenticated pre-activation checkpoint, so the candidate being replayed (and anything indexed after it) is never part of its own
 // context.
-func lifecycleOver(history identityHistory, partition types.PartitionID, shard types.ShardID, acknowledged uint64, policy continuity.Policy, chain evmassign.Chain) (evmassign.LifecycleContext, error) {
-	var ctx evmassign.LifecycleContext
+func lifecycleOver(history identityHistory, partition types.PartitionID, shard types.ShardID, acknowledged uint64, policy continuity.Policy, chain assignment.Chain) (assignment.LifecycleContext, error) {
+	var ctx assignment.LifecycleContext
 	ids, hash, err := history.AcknowledgedIdentities(partition, shard, acknowledged)
 	if err != nil {
 		return ctx, errors.Join(ErrLifecycle, err)
 	}
-	ctx = evmassign.LifecycleContext{Incumbent: ids, IncumbentAssignment: hash, Policy: policy, Pending: len(chain.Steps)}
+	ctx = assignment.LifecycleContext{Incumbent: ids, IncumbentAssignment: hash, Policy: policy, Pending: len(chain.Steps)}
 	for _, step := range chain.Steps {
-		if step.Kind == evmassign.KindRecovery {
+		if step.Kind == assignment.KindRecovery {
 			ctx.CommittedRecoveries++
 		}
 	}
 	if n := len(chain.Steps); n > 0 {
-		c, err := evmassign.DecodeCandidate(chain.Steps[n-1].Preimage)
+		c, err := assignment.DecodeCandidate(chain.Steps[n-1].Preimage)
 		if err != nil {
 			return ctx, errors.Join(ErrLifecycle, err)
 		}
@@ -99,7 +99,7 @@ func lifecycleOver(history identityHistory, partition types.PartitionID, shard t
 		if err != nil {
 			return ctx, errors.Join(ErrLifecycle, err)
 		}
-		ctx.Head = &evmassign.Head{Candidate: c, Successor: succ}
+		ctx.Head = &assignment.Head{Candidate: c, Successor: succ}
 	}
 	return ctx, nil
 }

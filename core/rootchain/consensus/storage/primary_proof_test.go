@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -32,15 +33,15 @@ func frozenAt(root byte) *ShardInfo {
 }
 
 func proofBytes(t *testing.T) []byte {
-	raw, err := evmassign.PrimaryProof{Witness: []byte("w"), PoPs: []evmassign.EVMPoP{{ID: 1, EVMKey: bytes.Repeat([]byte{2}, 33), Signature: bytes.Repeat([]byte{3}, 65)}}}.Encode()
+	raw, err := assignment.PrimaryProof{Witness: []byte("w"), PoPs: []assignment.EVMPoP{{ID: 1, EVMKey: bytes.Repeat([]byte{2}, 33), Signature: bytes.Repeat([]byte{3}, 65)}}}.Encode()
 	require.NoError(t, err)
 	return raw
 }
 
 // Each gate of the primary-proof admission is isolated: only the one input named differs from an otherwise admissible companion.
 func TestVerifyPrimaryProofGates(t *testing.T) {
-	primary := evmassign.Candidate{Kind: evmassign.KindPrimary}
-	recovery := evmassign.Candidate{Kind: evmassign.KindRecovery}
+	primary := assignment.Candidate{Kind: assignment.KindPrimary}
+	recovery := assignment.Candidate{Kind: assignment.KindRecovery}
 	v4 := FreezeCompanion{Version: freezeV4Version, Proof: proofBytes(t)}
 	v3 := FreezeCompanion{Version: freezeV3Version}
 
@@ -72,7 +73,7 @@ func TestVerifyPrimaryProofGates(t *testing.T) {
 		bad := v4
 		bad.Proof = []byte{0xf6}
 		a := &fakePrimary{}
-		require.ErrorIs(t, verifyPrimaryProof(bad, primary, frozenAt(7), primaryServices(a, 1)), evmassign.ErrPrimaryProofEncoding)
+		require.ErrorIs(t, verifyPrimaryProof(bad, primary, frozenAt(7), primaryServices(a, 1)), assignment.ErrPrimaryProofEncoding)
 		require.Zero(t, a.asked)
 	})
 	t.Run("the authority judges against the frozen parent's state root and its refusal is the refusal", func(t *testing.T) {

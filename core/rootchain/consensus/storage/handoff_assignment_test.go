@@ -12,11 +12,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/continuity"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -63,13 +62,13 @@ type assignmentFixture struct {
 	// baseCommittee, when set, is the committee being replaced (a later handoff): the previous successor.
 	baseCommittee []trust.RootMember
 	// changes are aggregator validator replacements the candidate carries (see addAggregator).
-	changes    []evmassign.Change
+	changes    []assignment.Change
 	succ       *types.PartitionDescriptionRecord
-	pop        evmassign.PoPContext
+	pop        assignment.PoPContext
 	orch       *partitions.Orchestration
 	base       uint64 // ordered round of the prepare record; zero means 2
 	rootEpoch  uint64 // old root epoch of the handoff being built; zero means 1
-	supersedes *evmassign.Supersession
+	supersedes *assignment.Supersession
 	current0   *types.PartitionDescriptionRecord // installed configuration the candidate replaces; nil means f.current
 	// recovery, when set, makes candidate() the recovery of the committed primary: exactly K, derived, no fresh proofs.
 	recovery *recoveryPlan
@@ -79,7 +78,7 @@ type assignmentFixture struct {
 
 // recoveryPlan is evmassign.DeriveRecovery's output for the fixture.
 type recoveryPlan struct {
-	lc       evmassign.Lifecycle
+	lc       assignment.Lifecycle
 	root     []trust.RootMember
 	bindings []trust.Binding
 }
@@ -121,7 +120,7 @@ func newAssignmentFixture(t *testing.T) *assignmentFixture {
 	require.NoError(t, err)
 	f.nextRootKey = newEVMKey(t, "new-e")
 	f.replacementEVM = "ev-e"
-	f.pop = evmassign.PoPContext{Network: 5, Attempt: 0}
+	f.pop = assignment.PoPContext{Network: 5, Attempt: 0}
 	copy(f.pop.Predecessor[:], f.predecessor)
 	return f
 }
@@ -200,7 +199,7 @@ func (f *assignmentFixture) bindings() []trust.Binding {
 }
 
 // incumbent is the last acknowledged committee: the old root committee bound to the installed EVM validators.
-func (f *assignmentFixture) incumbent() ([]evmassign.Identity, [32]byte) {
+func (f *assignmentFixture) incumbent() ([]assignment.Identity, [32]byte) {
 	root := f.rootMembers()
 	if f.baseCommittee != nil {
 		root = f.baseCommittee
@@ -214,24 +213,24 @@ func (f *assignmentFixture) incumbent() ([]evmassign.Identity, [32]byte) {
 		bindings[i] = trust.Binding{RootNodeID: m.NodeID, EVMNodeID: "ev-" + m.NodeID[len(m.NodeID)-1:]}
 	}
 	ids := identityfix.Identities(root, installed, bindings)
-	d, err := evmassign.IdentitiesDigest(ids)
+	d, err := assignment.IdentitiesDigest(ids)
 	if err != nil {
 		panic(err)
 	}
-	h, err := evmassign.AssignmentHash(installed, d)
+	h, err := assignment.AssignmentHash(installed, d)
 	if err != nil {
 		panic(err)
 	}
 	return ids, h
 }
 
-func (f *assignmentFixture) pops(t *testing.T, ctx evmassign.PoPContext, succ *types.PartitionDescriptionRecord) []evmassign.PoP {
+func (f *assignmentFixture) pops(t *testing.T, ctx assignment.PoPContext, succ *types.PartitionDescriptionRecord) []assignment.PoP {
 	t.Helper()
-	var out []evmassign.PoP
+	var out []assignment.PoP
 	for _, v := range succ.Validators {
 		for _, k := range append(append([]evmKey(nil), f.nextKeys...), f.oldKeys...) { // the successor key first: a rotation may keep a node id
 			if k.id == v.NodeID {
-				p, err := evmassign.SignPoP(k.signer, ctx, succ, k.id)
+				p, err := assignment.SignPoP(k.signer, ctx, succ, k.id)
 				require.NoError(t, err)
 				out = append(out, p)
 				break
@@ -242,7 +241,7 @@ func (f *assignmentFixture) pops(t *testing.T, ctx evmassign.PoPContext, succ *t
 	return out
 }
 
-func (f *assignmentFixture) candidate(t *testing.T) evmassign.Candidate {
+func (f *assignmentFixture) candidate(t *testing.T) assignment.Candidate {
 	t.Helper()
 	raw, err := types.Cbor.Marshal(f.succ)
 	require.NoError(t, err)
@@ -254,17 +253,17 @@ func (f *assignmentFixture) candidate(t *testing.T) evmassign.Candidate {
 	require.NoError(t, err)
 	if f.recovery != nil {
 		lc := f.recovery.lc
-		return evmassign.Candidate{Version: evmassign.CandidateVersion, Kind: evmassign.KindRecovery, Network: 5, Predecessor: bytes.Clone(f.predecessor),
+		return assignment.Candidate{Version: assignment.CandidateVersion, Kind: assignment.KindRecovery, Network: 5, Predecessor: bytes.Clone(f.predecessor),
 			Attempt: f.pop.Attempt, RootMembers: f.successorRoot(), OldShardEpoch: installed.Epoch,
 			OldActiveHash: old[:], Assignment: raw, Supersedes: f.supersedes, Bindings: f.bindings(), Identities: lc.Identities,
 			Authorization: lc.Authorization, ReplacedAssignment: lc.ReplacedAssignment, Changes: f.changes}
 	}
 	ids := identityfix.Identities(f.successorRoot(), f.succ, f.bindings())
-	f.pop.Identities, err = evmassign.IdentitiesDigest(ids)
+	f.pop.Identities, err = assignment.IdentitiesDigest(ids)
 	require.NoError(t, err)
 	incumbent, base := f.incumbent()
 	auth := identityfix.Authorization(5, f.predecessor, base, incumbent)
-	return evmassign.Candidate{Version: evmassign.CandidateVersion, Kind: evmassign.KindPrimary, Network: 5, Predecessor: bytes.Clone(f.predecessor),
+	return assignment.Candidate{Version: assignment.CandidateVersion, Kind: assignment.KindPrimary, Network: 5, Predecessor: bytes.Clone(f.predecessor),
 		Attempt: f.pop.Attempt, RootMembers: f.successorRoot(), OldShardEpoch: installed.Epoch,
 		OldActiveHash: old[:], Assignment: raw, PoPs: f.pops(t, f.pop, f.succ), Supersedes: f.supersedes, Bindings: f.bindings(),
 		Identities: ids, Authorization: auth, Changes: f.changes}
@@ -328,7 +327,7 @@ type builtFreeze struct {
 
 // build links a candidate into the D3 body, FrozenID, record and companion,
 // so a mutation of the candidate is caught only by the check that owns it.
-func (f *assignmentFixture) build(t *testing.T, c evmassign.Candidate, mutate ...func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) builtFreeze {
+func (f *assignmentFixture) build(t *testing.T, c assignment.Candidate, mutate ...func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) builtFreeze {
 	t.Helper()
 	raw, err := c.Encode()
 	require.NoError(t, err)
@@ -418,31 +417,31 @@ func TestFreezeAdmitsAssignmentCandidateAndRetainsPreimage(t *testing.T) {
 func TestFreezeAssignmentBindingIsolatedMutations(t *testing.T) {
 	cases := []struct {
 		name   string
-		mutate func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate, extra *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2))
+		mutate func(t *testing.T, f *assignmentFixture, c *assignment.Candidate, extra *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2))
 		want   error
 		reason string
 	}{
-		{"missing PoP for one successor key", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
+		{"missing PoP for one successor key", func(t *testing.T, f *assignmentFixture, c *assignment.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
 			c.PoPs = c.PoPs[:len(c.PoPs)-1]
-		}, evmassign.ErrPoP, "proofs"},
-		{"PoP replayed from another attempt", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
+		}, assignment.ErrPoP, "proofs"},
+		{"PoP replayed from another attempt", func(t *testing.T, f *assignmentFixture, c *assignment.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
 			ctx := f.pop
 			ctx.Attempt = 9
 			c.PoPs = f.pops(t, ctx, f.succ)
-		}, evmassign.ErrPoP, "verification failed"},
-		{"candidate names another attempt", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
+		}, assignment.ErrPoP, "verification failed"},
+		{"candidate names another attempt", func(t *testing.T, f *assignmentFixture, c *assignment.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
 			c.Attempt = 1
 		}, handoffstate.ErrCandidateContext, "attempt"},
-		{"candidate names another predecessor", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
+		{"candidate names another predecessor", func(t *testing.T, f *assignmentFixture, c *assignment.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
 			c.Predecessor = bytes.Repeat([]byte{6}, 32)
 		}, handoffstate.ErrCandidateContext, "predecessor"},
-		{"candidate names another network", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
+		{"candidate names another network", func(t *testing.T, f *assignmentFixture, c *assignment.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
 			c.Network = 6
 		}, handoffstate.ErrCandidateContext, "network"},
-		{"candidate root members differ from the body", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
+		{"candidate root members differ from the body", func(t *testing.T, f *assignmentFixture, c *assignment.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
 			c.RootMembers = c.RootMembers[:3]
 		}, handoffstate.ErrCandidateContext, "successor root members"},
-		{"a root entity without its EVM binding", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate, extra *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
+		{"a root entity without its EVM binding", func(t *testing.T, f *assignmentFixture, c *assignment.Candidate, extra *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
 			grown := append(append([]trust.RootMember(nil), c.RootMembers...), trust.RootMember{NodeID: "zz-new", Key: f.nextKeys[1].info.SigKey, Weight: 1})
 			c.RootMembers = grown
 			*extra = append(*extra, func(_ *FreezeAssignmentAuthorization, body *trust.TrustBaseBodyV2) {
@@ -482,23 +481,23 @@ func TestFreezeAssignmentBindingIsolatedMutations(t *testing.T) {
 func TestFreezeAssignmentInstalledStateIsolatedMutations(t *testing.T) {
 	cases := []struct {
 		name   string
-		mutate func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate)
+		mutate func(t *testing.T, f *assignmentFixture, c *assignment.Candidate)
 		want   error
 		reason string
 	}{
-		{"stale installed epoch", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate) { c.OldShardEpoch = 9 }, handoffstate.ErrCandidateContext, "installed assignment epoch"},
-		{"stale installed configuration hash", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate) {
+		{"stale installed epoch", func(t *testing.T, f *assignmentFixture, c *assignment.Candidate) { c.OldShardEpoch = 9 }, handoffstate.ErrCandidateContext, "installed assignment epoch"},
+		{"stale installed configuration hash", func(t *testing.T, f *assignmentFixture, c *assignment.Candidate) {
 			c.OldActiveHash = bytes.Repeat([]byte{1}, 32)
 		}, handoffstate.ErrCandidateContext, "installed assignment hash"},
-		{"fee or execution setting changed", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate) {
+		{"fee or execution setting changed", func(t *testing.T, f *assignmentFixture, c *assignment.Candidate) {
 			p := *f.succ
 			p.PartitionParams = map[string]string{"seal_registry_genesis": "other"}
 			raw, err := types.Cbor.Marshal(&p)
 			require.NoError(t, err)
 			c.Assignment = raw
 			c.PoPs = f.pops(t, f.pop, &p)
-		}, evmassign.ErrConfig, ""},
-		{"epoch skipped", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate) {
+		}, assignment.ErrConfig, ""},
+		{"epoch skipped", func(t *testing.T, f *assignmentFixture, c *assignment.Candidate) {
 			p := *f.succ
 			p.Epoch = f.current.Epoch + 2
 			raw, err := types.Cbor.Marshal(&p)
@@ -603,7 +602,7 @@ func TestRootOnlyCommitteeChangeWithoutEVMBindingIsRefusedAtBlockValidation(t *t
 // refused.
 func TestEVMOnlyAssignmentChangeAtBlockValidation(t *testing.T) {
 	t.Run("a binding replacement of a retained root entity is admitted", func(t *testing.T) { evmOnlyAtBlockValidation(t, false, false, nil) })
-	t.Run("a swapped binding is refused", func(t *testing.T) { evmOnlyAtBlockValidation(t, false, true, evmassign.ErrEVMOnly) })
+	t.Run("a swapped binding is refused", func(t *testing.T) { evmOnlyAtBlockValidation(t, false, true, assignment.ErrEVMOnly) })
 	// the block path binds the candidate's members to the freeze's successor committee exactly (listed order included), so a reordered
 	// list never reaches the EVM-only rule: it is refused as a context mismatch (the rule itself compares sets, see evmassign's tests)
 	t.Run("the committee listed in another order", func(t *testing.T) { evmOnlyAtBlockValidation(t, true, false, handoffstate.ErrCandidateContext) })
@@ -629,7 +628,7 @@ func evmOnlyAtBlockValidation(t *testing.T, reordered, swapped bool, want error)
 	// the identity records and proofs follow the unchanged committee, so only the EVM-only rule can refuse
 	c.Identities = identityfix.Identities(root, f.succ, c.Bindings)
 	var perr error
-	f.pop.Identities, perr = evmassign.IdentitiesDigest(c.Identities)
+	f.pop.Identities, perr = assignment.IdentitiesDigest(c.Identities)
 	require.NoError(t, perr)
 	c.PoPs = f.pops(t, f.pop, f.succ)
 	err := f.admit(t, f.build(t, c, func(_ *FreezeAssignmentAuthorization, body *trust.TrustBaseBodyV2) {
@@ -644,8 +643,8 @@ func evmOnlyAtBlockValidation(t *testing.T, reordered, swapped bool, want error)
 	}
 	require.ErrorIs(t, err, ErrHandoffRecord)
 	require.ErrorIs(t, err, want)
-	if want != evmassign.ErrEVMOnly {
-		require.NotErrorIs(t, err, evmassign.ErrEVMOnly)
+	if want != assignment.ErrEVMOnly {
+		require.NotErrorIs(t, err, assignment.ErrEVMOnly)
 	}
 }
 
@@ -660,7 +659,7 @@ func TestFreezeAdmissionJudgesTheIdentityAndContinuityRules(t *testing.T) {
 		f.rederive(t)
 		err := f.admit(t, f.build(t, f.candidate(t)))
 		require.ErrorIs(t, err, ErrHandoffRecord)
-		require.ErrorIs(t, err, evmassign.ErrContinuity)
+		require.ErrorIs(t, err, assignment.ErrContinuity)
 		require.ErrorIs(t, err, continuity.ErrMembership)
 		require.NotErrorIs(t, err, continuity.ErrTurnover)
 		require.NotErrorIs(t, err, continuity.ErrWeightDistance)
@@ -678,30 +677,30 @@ func TestFreezeAdmissionJudgesTheIdentityAndContinuityRules(t *testing.T) {
 	t.Run("K is not the acknowledged committee", func(t *testing.T) {
 		f := newAssignmentFixture(t)
 		forged, base := f.incumbent()
-		forged = append([]evmassign.Identity(nil), forged...)
-		forged[0].OperatorPayee = bytes.Repeat([]byte{0xEE}, evmassign.PayeeLen) // the baseline the root holds names another payee
+		forged = append([]assignment.Identity(nil), forged...)
+		forged[0].OperatorPayee = bytes.Repeat([]byte{0xEE}, assignment.PayeeLen) // the baseline the root holds names another payee
 		f.store.orchestration = mockOrchestration{shardConfigs: f.store.orchestration.(mockOrchestration).shardConfigs,
-			identities: func() ([]evmassign.Identity, [32]byte) { return forged, base }}
+			identities: func() ([]assignment.Identity, [32]byte) { return forged, base }}
 		err := f.admit(t, f.build(t, f.candidate(t)))
 		require.ErrorIs(t, err, ErrHandoffRecord)
-		require.ErrorIs(t, err, evmassign.ErrNotIncumbent)
+		require.ErrorIs(t, err, assignment.ErrNotIncumbent)
 	})
 	t.Run("a payee swapped after the proofs were signed", func(t *testing.T) {
 		f := newAssignmentFixture(t)
 		c := f.candidate(t)
-		c.Identities = append([]evmassign.Identity(nil), c.Identities...)
-		c.Identities[1].OperatorPayee = bytes.Repeat([]byte{0xEE}, evmassign.PayeeLen)
+		c.Identities = append([]assignment.Identity(nil), c.Identities...)
+		c.Identities[1].OperatorPayee = bytes.Repeat([]byte{0xEE}, assignment.PayeeLen)
 		err := f.admit(t, f.build(t, c))
 		require.ErrorIs(t, err, ErrHandoffRecord)
-		require.ErrorIs(t, err, evmassign.ErrPoP)
+		require.ErrorIs(t, err, assignment.ErrPoP)
 	})
 	t.Run("a recovery-kind candidate with no committed primary", func(t *testing.T) {
 		f := newAssignmentFixture(t)
 		c := f.candidate(t)
-		c.Kind, c.PoPs, c.ReplacedAssignment = evmassign.KindRecovery, nil, bytes.Repeat([]byte{1}, 32)
+		c.Kind, c.PoPs, c.ReplacedAssignment = assignment.KindRecovery, nil, bytes.Repeat([]byte{1}, 32)
 		err := f.admit(t, f.build(t, c))
 		require.ErrorIs(t, err, ErrHandoffRecord)
-		require.ErrorIs(t, err, evmassign.ErrNotIncumbent, "its committee is J's, not K")
+		require.ErrorIs(t, err, assignment.ErrNotIncumbent, "its committee is J's, not K")
 	})
 }
 

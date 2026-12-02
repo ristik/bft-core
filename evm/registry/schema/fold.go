@@ -11,8 +11,8 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -59,13 +59,13 @@ func decodePDR(b []byte) (*types.PartitionDescriptionRecord, error) {
 }
 
 // decodePoPs accepts exactly the canonical CBOR array of PoPs; null (0xf6) is not an array and re-encodes to 0x80, so it is refused.
-func decodePoPs(b []byte) ([]evmassign.PoP, error) {
-	var ps []evmassign.PoP
+func decodePoPs(b []byte) ([]assignment.PoP, error) {
+	var ps []assignment.PoP
 	if len(b) == 0 || types.Cbor.Unmarshal(b, &ps) != nil {
 		return nil, ErrCanonical
 	}
 	if ps == nil {
-		ps = []evmassign.PoP{}
+		ps = []assignment.PoP{}
 	}
 	again, err := types.Cbor.Marshal(ps)
 	if err != nil || !bytes.Equal(again, b) {
@@ -75,7 +75,7 @@ func decodePoPs(b []byte) ([]evmassign.PoP, error) {
 }
 
 // verifyChangePoPs: exactly one proof per validator, in validator order, by the validator's own key, with a canonical recovery byte.
-func verifyChangePoPs(in FoldInput, changeID uint64, pdr *types.PartitionDescriptionRecord, pdrBytes []byte, pops []evmassign.PoP) error {
+func verifyChangePoPs(in FoldInput, changeID uint64, pdr *types.PartitionDescriptionRecord, pdrBytes []byte, pops []assignment.PoP) error {
 	if len(pops) != len(pdr.Validators) {
 		return errors.New("pop count")
 	}
@@ -252,7 +252,7 @@ func foldShard(in FoldInput, id uint64, k uint8, v []any, tentative map[ShardKey
 	if err != nil {
 		return VerdictMalformed
 	}
-	var pops []evmassign.PoP
+	var pops []assignment.PoP
 	if k == KindReplaceAggregator {
 		if pops, err = decodePoPs(v[4].([]byte)); err != nil {
 			return VerdictMalformed
@@ -274,7 +274,7 @@ func foldShard(in FoldInput, id uint64, k uint8, v []any, tentative map[ShardKey
 	}
 	switch k {
 	case KindReplaceAggregator:
-		if evmassign.ValidateSuccessor(cur, succ) != nil || ProofConfigValid(succ.PartitionParams) != nil {
+		if assignment.ValidateSuccessor(cur, succ) != nil || ProofConfigValid(succ.PartitionParams) != nil {
 			return VerdictInvalid
 		}
 		if verifyChangePoPs(in, id, succ, succBytes, pops) != nil {
@@ -312,7 +312,7 @@ func foldAdd(in FoldInput, id uint64, v []any, tentative map[ShardKey]*types.Par
 	}
 	// a new partition is one unsplit shard: its ShardID has zero bits, the only one-shard scheme (FD-30)
 	if reserved[p] || pdr.PartitionTypeID == epochtrust.EVMPartitionTypeID || uint64(pdr.NetworkID) != in.Network || pdr.Epoch != 0 ||
-		pdr.EpochStart != 0 || pdr.ShardID.Length() != 0 || evmassign.ValidateAssignment(pdr) != nil || ProofConfigValid(pdr.PartitionParams) != nil {
+		pdr.EpochStart != 0 || pdr.ShardID.Length() != 0 || assignment.ValidateAssignment(pdr) != nil || ProofConfigValid(pdr.PartitionParams) != nil {
 		return VerdictInvalid
 	}
 	if uint32(count+1) > in.PartitionCeiling {

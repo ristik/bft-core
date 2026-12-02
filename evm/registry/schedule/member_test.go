@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,9 +24,9 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -1099,20 +1100,20 @@ func TestTheReadinessBoundIsAFullSchedule(t *testing.T) {
 // 1,024, the Freeze evidence's frozen bound. A latched rule or one not yet required is never referenced.
 func TestPlanEvidenceStaysWithinTheFrozenBound(t *testing.T) {
 	sch := fullDueSchedule()
-	var k []evmassign.Identity
+	var k []assignment.Identity
 	var tab rulesupport.SupportTable
 	for i := 0; i < rulesupport.SupportMembers; i++ {
-		m := evmassign.Identity{StakingID: bytes.Repeat([]byte{byte(i + 1)}, 32), Generation: 1, RootNodeID: fmt.Sprintf("root-%d", i),
+		m := assignment.Identity{StakingID: bytes.Repeat([]byte{byte(i + 1)}, 32), Generation: 1, RootNodeID: fmt.Sprintf("root-%d", i),
 			RootKey: []byte{byte(i), 1}, EVMNodeID: fmt.Sprintf("evm-%d", i), EVMKey: []byte{byte(i), 2}}
 		k = append(k, m)
-		ref := m.BindingRef()
+		ref := evmassign.BindingRef(m)
 		for _, a := range sch {
 			tab.Entries = append(tab.Entries, rulesupport.SupportCommitment{StakingID: m.StakingID, Generation: 1, RootKeyHash: ethcrypto.Keccak256(m.RootKey),
 				BindingRef: ref[:], RuleID: a.RuleID[:]})
 		}
 	}
 	for _, c := range tab.Entries {
-		require.True(t, slices.ContainsFunc(k, func(m evmassign.Identity) bool { return vradmit.BindsTo(c, m) }))
+		require.True(t, slices.ContainsFunc(k, func(m assignment.Identity) bool { return vradmit.BindsTo(c, m) }))
 	}
 	ev := supportEvidence(sch, 1, tab, k)
 	require.Len(t, ev.Refs, rulesupport.SupportMembers*rules.MaxActivations)
@@ -1135,7 +1136,7 @@ func TestRuleSupportKeepsRecoveryBindingsSeparate(t *testing.T) {
 			// Recovery keeps the staking ID and root key and replaces the EVM binding.
 			incumbent.EVMNodeID = "evm-previous"
 			incumbent.EVMKey = vrhandofffix.MkKey(t, 71).Pub
-			require.NotEqual(t, incumbent.BindingRef(), w.J[0].BindingRef())
+			require.NotEqual(t, evmassign.BindingRef(*incumbent), evmassign.BindingRef(w.J[0]))
 
 			rule := rules.Activation{
 				RuleID: vrschema.RuleID("bridge-receipt-limit-v1"), ReleaseDigest: vrword.Word{0xaa},
@@ -1169,7 +1170,7 @@ func TestRuleSupportKeepsRecoveryBindingsSeparate(t *testing.T) {
 	}
 }
 
-func replayExceptSupport(t *testing.T, svc *Service, set StageSet, incumbent evmassign.Identity) {
+func replayExceptSupport(t *testing.T, svc *Service, set StageSet, incumbent assignment.Identity) {
 	t.Helper()
 	for _, msg := range set.Offers() {
 		if r := msg.Readiness; r != nil && len(r.Commitments) != 0 && vradmit.BindsTo(r.Commitments[0], incumbent) {
@@ -1193,9 +1194,9 @@ func rebindingWorld(t *testing.T, weights [4]uint64) *world {
 	incumbent.EVMNodeID = "evm-0-previous"
 	incumbent.EVMKey = vrhandofffix.MkKey(t, 71).Pub
 	w.RC.Installed.Validators[0] = &types.NodeInfo{NodeID: incumbent.EVMNodeID, SigKey: incumbent.EVMKey, Stake: incumbent.Weight}
-	kd, err := evmassign.IdentitiesDigest(w.K)
+	kd, err := assignment.IdentitiesDigest(w.K)
 	require.NoError(t, err)
-	w.RC.Lifecycle.IncumbentAssignment, err = evmassign.AssignmentHash(w.RC.Installed, kd)
+	w.RC.Lifecycle.IncumbentAssignment, err = assignment.AssignmentHash(w.RC.Installed, kd)
 	require.NoError(t, err)
 	w.Out = w.Output(w.J, w.Out.Changes)
 	w.Src.OutputCommit = bytes.Clone(w.Out.State.Output.OutputCommit[:])
@@ -1214,7 +1215,7 @@ func TestWeightedIncumbentSupportAfterInPlaceEVMRecovery(t *testing.T) {
 	w.K = slices.Clone(w.K)
 	incumbent := &w.K[0]
 	incumbent.Weight, incumbent.RawWeight = 2, 2
-	_, err := continuity.Check(evmassign.Members(w.K), evmassign.Members(w.J), w.RC.Lifecycle.Policy)
+	_, err := continuity.Check(assignment.Members(w.K), assignment.Members(w.J), w.RC.Lifecycle.Policy)
 	require.ErrorIs(t, err, continuity.ErrOverlap)
 
 	s := w.swarm(t, []rules.Activation{incumbentSupportRule})
@@ -1334,7 +1335,7 @@ func TestInPlaceEVMRecoverySendsIncumbentSupportInEachView(t *testing.T) {
 		for id, svc := range s.svcs {
 			set, ok := svc.Stage(w.d, view)
 			require.True(t, ok)
-			holds := func(m evmassign.Identity) bool {
+			holds := func(m assignment.Identity) bool {
 				return slices.ContainsFunc(set.Readiness, func(r vrhandoff.Readiness) bool {
 					return r.Slot == view && len(r.Commitments) == 1 && vradmit.BindsTo(r.Commitments[0], m)
 				})
@@ -1353,16 +1354,16 @@ func TestWeightedIncumbentSupportAfterPayeeChange(t *testing.T) {
 	w := newWorld(t)
 	w.K[0].Weight, w.K[0].RawWeight = 2, 2
 	w.RC.Installed.Validators[0].Stake = 2
-	digest, err := evmassign.IdentitiesDigest(w.K)
+	digest, err := assignment.IdentitiesDigest(w.K)
 	require.NoError(t, err)
-	w.RC.Lifecycle.IncumbentAssignment, err = evmassign.AssignmentHash(w.RC.Installed, digest)
+	w.RC.Lifecycle.IncumbentAssignment, err = assignment.AssignmentHash(w.RC.Installed, digest)
 	require.NoError(t, err)
 
 	// Continuity ignores the payee, while rule support binds to it.
 	w.J = slices.Clone(w.K)
 	w.J[0].OperatorPayee = bytes.Repeat([]byte{0x8b}, 20)
 	incumbent := w.K[0]
-	require.NotEqual(t, incumbent.BindingRef(), w.J[0].BindingRef())
+	require.NotEqual(t, evmassign.BindingRef(incumbent), evmassign.BindingRef(w.J[0]))
 	w.Out = w.Output(w.J, w.Out.Changes)
 	w.Src.OutputCommit = bytes.Clone(w.Out.State.Output.OutputCommit[:])
 	w.in, w.d = w.Intent()

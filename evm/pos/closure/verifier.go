@@ -3,16 +3,15 @@ package posclosure
 import (
 	"bytes"
 	"crypto/sha256"
-
 	"errors"
 	"fmt"
+
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
-
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -25,7 +24,7 @@ type ClosureHistory interface {
 	TrustBase(epoch uint64) (*types.RootTrustBaseV1, votesig.Config, error)
 	// Assignment is the EVM shard's installed configuration hash at the root round the handoff was ordered, with the frozen identity
 	// records and the assignment hash of the assignment that configuration carries (the one H terminates).
-	Assignment(orderRound uint64) (confHash []byte, identities []evmassign.Identity, assignmentID [32]byte, err error)
+	Assignment(orderRound uint64) (confHash []byte, identities []assignment.Identity, assignmentID [32]byte, err error)
 }
 
 // ClosureEvidence is what a verified terminal bundle establishes about the closed epoch (see storage.ClosureFacts).
@@ -36,7 +35,7 @@ type ClosureEvidence struct {
 	HRound       uint64
 	TerminalRoot [32]byte
 	AssignmentID [32]byte
-	Closed       []evmassign.Identity
+	Closed       []assignment.Identity
 }
 
 // ClosureVerifier verifies terminal bundles of the (one) EVM shard.

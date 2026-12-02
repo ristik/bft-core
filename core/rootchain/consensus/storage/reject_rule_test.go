@@ -8,10 +8,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 // RejectResult tests at the control executor; the counter regressions with real
@@ -193,7 +193,7 @@ func TestRejectedResultIsFencedForGood(t *testing.T) {
 	af := newAssignmentFixture(t)
 	af.pop.Attempt = 7 // a fresh root attempt: the fence is the result, not the numbering
 	built := af.build(t, af.candidate(t))
-	candidate, err := evmassign.DecodeCandidate(built.preimage)
+	candidate, err := assignment.DecodeCandidate(built.preimage)
 	require.NoError(t, err)
 	res := candidate.ResultID()
 
@@ -240,7 +240,7 @@ func TestAFreezeOfAResolvedResultIsRefusedWhateverItsCompanion(t *testing.T) {
 	abort := first.freeze
 	abort.Kind, abort.OrderedRound = "abort", 4
 	f.addAt(t, 4, abort.Bytes(), f.abortCompanionFor(t, abort))
-	candidate, err := evmassign.DecodeCandidate(first.preimage)
+	candidate, err := assignment.DecodeCandidate(first.preimage)
 	require.NoError(t, err)
 	pos, err := loadPos(mustBlock(t, f.store, 4).ShardState.Control)
 	require.NoError(t, err)
@@ -288,7 +288,7 @@ func TestRejectionParentFollowsTheRejectionRule(t *testing.T) {
 	require.EqualValues(t, 1, rc.Attempt, "the next root attempt after the aborted 0")
 	require.Equal(t, f.predecessor, rc.Predecessor[:])
 	require.NotEqual(t, [32]byte{}, rc.Parent.StateRoot)
-	candidate, err := evmassign.DecodeCandidate(first.preimage)
+	candidate, err := assignment.DecodeCandidate(first.preimage)
 	require.NoError(t, err)
 	require.True(t, f.store.RejectionResolved(4, candidate.ResultID()), "the Abort of its primary resolved the result on this branch")
 	require.False(t, f.store.RejectionResolved(2, candidate.ResultID()))

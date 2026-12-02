@@ -10,10 +10,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -77,14 +77,14 @@ func TestEVMPoPFromASigningAuthority(t *testing.T) {
 	out, err := run("--context", contextFile, "--validators", validatorsFile, "--node-id", "ev-auth", "--identities", identitiesFile,
 		"--authority-socket", filepath.Join(dir, "operator.sock"), "--authority-credential", credentialPath)
 	require.NoError(t, err)
-	var pop evmassign.PoP
+	var pop assignment.PoP
 	require.NoError(t, json.Unmarshal([]byte(out), &pop))
 	_, popContext, err := readContextFile(contextFile)
 	require.NoError(t, err)
 	popContext.Identities = identitiesDigest
 	succ, err := epochtrust.NewSuccessor(installed, infos)
 	require.NoError(t, err)
-	require.NoError(t, evmassign.VerifyPoPs(popContext, succ, []evmassign.PoP{pop}), "the authority's proof verifies in the handoff")
+	require.NoError(t, assignment.VerifyPoPs(popContext, succ, []assignment.PoP{pop}), "the authority's proof verifies in the handoff")
 
 	t.Run("the shard node's client socket is not the operator channel", func(t *testing.T) {
 		_, err := run("--context", contextFile, "--validators", validatorsFile, "--node-id", "ev-auth", "--identities", identitiesFile,

@@ -8,6 +8,7 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 )
 
 // The proof slots of a published primary candidate (unicity-pos-contracts ElectionPolicy.Publication) and the words the root recomputes
@@ -76,14 +77,6 @@ type PrimaryFacts struct {
 	IncumbentIsLastAcked bool
 }
 
-// EVMPoP is one member's possession proof for the EVM-side publication: its EVM key and a signature by it over PoPDigest.
-type EVMPoP struct {
-	_         struct{} `cbor:",toarray"`
-	ID        uint64
-	EVMKey    []byte
-	Signature []byte
-}
-
 // ElectionDeployment adds the Election module to the custody deployment.
 type ElectionDeployment struct {
 	Deployment
@@ -140,14 +133,14 @@ func verifyEVMSignature(key, sig []byte, digest [32]byte) bool {
 	return err == nil && bytes.Equal(ethcrypto.CompressPubkey(pub), key)
 }
 
-func idsOf(ids []Identity) ([]uint64, error) { return ascendingCustodyIDs(ids) }
+func idsOf(ids []assignment.Identity) ([]uint64, error) { return ascendingCustodyIDs(ids) }
 
 // VerifyPrimary is the Prepare-side judgement of a primary candidate against the proven EVM state: the result is published and still the
 // open reservation over the last acknowledged assignment; the candidate names that result, its snapshot, policies and deployment; its
 // identity records are exactly those the proven primary commitment covers; every member's EVM possession proof is valid and is the set
 // the proven slot commits to; and its recovery authorization is exactly the K the proven commitment covers.
-func VerifyPrimary(c Candidate, d ElectionDeployment, f PrimaryFacts, pops []EVMPoP) error {
-	if c.Kind != KindPrimary || c.Authorization == nil {
+func VerifyPrimary(c assignment.Candidate, d ElectionDeployment, f PrimaryFacts, pops []assignment.EVMPoP) error {
+	if c.Kind != assignment.KindPrimary || c.Authorization == nil {
 		return fmt.Errorf("%w: not a primary candidate", ErrPrimaryBinding)
 	}
 	if !f.Published || int(f.PopCount) != len(c.Identities) {
@@ -175,10 +168,10 @@ func VerifyPrimary(c Candidate, d ElectionDeployment, f PrimaryFacts, pops []EVM
 
 	// the committed weights are the quantization of the raw weights the records commit, for J and for K (which is never re-quantized
 	// but was a quantized committee when it was elected)
-	if err := CheckQuantized(c.Identities); err != nil {
+	if err := assignment.CheckQuantized(c.Identities); err != nil {
 		return errors.Join(ErrPrimaryIdentities, err)
 	}
-	if err := CheckQuantized(a.K); err != nil {
+	if err := assignment.CheckQuantized(a.K); err != nil {
 		return errors.Join(ErrPrimaryRecovery, err)
 	}
 
@@ -244,7 +237,7 @@ func VerifyPrimary(c Candidate, d ElectionDeployment, f PrimaryFacts, pops []EVM
 
 // BindingHash is ElectionPolicy's binding hash of one member's delegation record, recomputed from the identity record: the custody id and
 // generation, the root and EVM node-id words (keccak256 of the node ids), the key hashes and the operator payee.
-func BindingHash(m Identity) ([32]byte, error) {
+func BindingHash(m assignment.Identity) ([32]byte, error) {
 	id, err := CustodyID(m.StakingID)
 	if err != nil {
 		return [32]byte{}, err
@@ -254,15 +247,15 @@ func BindingHash(m Identity) ([32]byte, error) {
 	if err := errors.Join(err1, err2); err != nil {
 		return [32]byte{}, err
 	}
-	if len(m.RootKey) != epochtrust.KeyLen || len(m.EVMKey) != epochtrust.KeyLen || len(m.OperatorPayee) != PayeeLen {
-		return [32]byte{}, fmt.Errorf("%w: malformed record %d", ErrIdentity, id)
+	if len(m.RootKey) != epochtrust.KeyLen || len(m.EVMKey) != epochtrust.KeyLen || len(m.OperatorPayee) != assignment.PayeeLen {
+		return [32]byte{}, fmt.Errorf("%w: malformed record %d", assignment.ErrIdentity, id)
 	}
 	return keccak(bindingDomain[:], w64(id), w64(m.Generation), rootWord[:], keccak256Bytes(m.RootKey), evmWord[:], keccak256Bytes(m.EVMKey),
 		wAddr(m.OperatorPayee)), nil
 }
 
 // BindingsDigest folds the members' binding hashes in ascending identity order, as finalizeCandidate does.
-func BindingsDigest(ids []Identity) ([32]byte, error) {
+func BindingsDigest(ids []assignment.Identity) ([32]byte, error) {
 	cids, err := ascendingCustodyIDs(ids)
 	if err != nil {
 		return [32]byte{}, err

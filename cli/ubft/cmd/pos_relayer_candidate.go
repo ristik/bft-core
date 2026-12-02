@@ -8,8 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffassign "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 // newPosCandidateCmd is `ubft pos-relayer candidate`: the primary candidate (canonical encoding) of an assembled plan, built the way a root
@@ -29,7 +29,7 @@ func newPosCandidateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if proposal.Kind == evmassign.KindRecovery {
+			if proposal.Kind == handoffassign.KindRecovery {
 				return fmt.Errorf("%w: a recovery has no possession proofs to sign", ErrPosRelayer)
 			}
 			tb, err := readTrustBase(nextTrustBase)
@@ -45,8 +45,8 @@ func newPosCandidateCmd() *cobra.Command {
 			if err != nil {
 				return errors.Join(ErrPosRelayer, err)
 			}
-			lc := evmassign.Lifecycle{Kind: evmassign.KindPrimary, Identities: proposal.Identities, Authorization: proposal.Authorization}
-			cand, err := evmassign.NewCandidateWith(weightvalidation.EVMRules(weightvalidation.ModeWeighted), pop, next, c.Installed, succ, proposal.PoPs, nil,
+			lc := handoffassign.Lifecycle{Kind: handoffassign.KindPrimary, Identities: proposal.Identities, Authorization: proposal.Authorization}
+			cand, err := handoffassign.NewCandidateWith(weightvalidation.EVMRules(weightvalidation.ModeWeighted), pop, next, c.Installed, succ, proposal.PoPs, nil,
 				proposal.Bindings, lc, proposal.Changes)
 			if err != nil {
 				return errors.Join(ErrPosRelayer, err)

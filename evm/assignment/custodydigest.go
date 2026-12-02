@@ -1,11 +1,13 @@
 package evmassign
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 )
 
 // The digests custody keeps over an assignment's exposures, in custody's own ABI/Keccak formulas, which are normative for these three
@@ -58,7 +60,7 @@ func keccak(parts ...[]byte) (out [32]byte) {
 // CustodyID is the identity's uint64 StakingID as custody keys it: the 32-byte root StakingID must carry the id in its low eight
 // bytes, nonzero, with the high 24 bytes zero.
 func CustodyID(stakingID []byte) (uint64, error) {
-	if len(stakingID) != StakingIDLen || !isZero(stakingID[:24]) {
+	if len(stakingID) != assignment.StakingIDLen || !bytes.Equal(stakingID[:24], make([]byte, 24)) {
 		return 0, fmt.Errorf("%w: staking id %x does not fit a uint64", ErrCustodyDigest, stakingID)
 	}
 	var id uint64
@@ -92,7 +94,7 @@ func ExposureChainStep(previous, exposureID [32]byte) [32]byte {
 }
 
 // ascendingCustodyIDs checks the identities are in strictly ascending custody id order, the order custody creates and folds them in.
-func ascendingCustodyIDs(ids []Identity) ([]uint64, error) {
+func ascendingCustodyIDs(ids []assignment.Identity) ([]uint64, error) {
 	out := make([]uint64, len(ids))
 	for i, x := range ids {
 		id, err := CustodyID(x.StakingID)
@@ -109,14 +111,14 @@ func ascendingCustodyIDs(ids []Identity) ([]uint64, error) {
 
 // AssignmentExposureDigest folds the assignment's exposures in ascending identity order, each as custody records it: its exposure id,
 // identity, committed weight q, raw weight x, operator payee and lot-list digest.
-func AssignmentExposureDigest(d Deployment, assignmentID [32]byte, ids []Identity) ([32]byte, error) {
+func AssignmentExposureDigest(d Deployment, assignmentID [32]byte, ids []assignment.Identity) ([32]byte, error) {
 	cids, err := ascendingCustodyIDs(ids)
 	if err != nil {
 		return [32]byte{}, err
 	}
 	digest := exposureDigestDomain
 	for i, x := range ids {
-		if len(x.OperatorPayee) != PayeeLen || len(x.ExposureDigest) != DigestLen {
+		if len(x.OperatorPayee) != assignment.PayeeLen || len(x.ExposureDigest) != assignment.DigestLen {
 			return [32]byte{}, fmt.Errorf("%w: malformed record %d", ErrCustodyDigest, cids[i])
 		}
 		eid := ExposureID(d, assignmentID, cids[i])
@@ -138,7 +140,7 @@ func KeyHistoryDigestFromHashes(ids []uint64, rootKeyHashes, evmKeyHashes [][32]
 }
 
 // KeyHistoryDigest folds the identities' frozen root and EVM keys, hashed over the exact compressed key bytes.
-func KeyHistoryDigest(ids []Identity) ([32]byte, error) {
+func KeyHistoryDigest(ids []assignment.Identity) ([32]byte, error) {
 	cids, err := ascendingCustodyIDs(ids)
 	if err != nil {
 		return [32]byte{}, err

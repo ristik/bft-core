@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -21,7 +21,7 @@ import (
 // The provider returns the proof only. The member wraps it with the intent digest, verifies it (vrhandoff.VerifyPoP) against the intent and
 // persists it before anything is released, so a provider that returns a wrong proof (another key, another message) is caught here.
 type PoPProvider interface {
-	SignHandoffPoP(ctx context.Context, ctxt evmassign.PoPContext, successor *types.PartitionDescriptionRecord, evmNodeID string) (evmassign.PoP, error)
+	SignHandoffPoP(ctx context.Context, ctxt assignment.PoPContext, successor *types.PartitionDescriptionRecord, evmNodeID string) (assignment.PoP, error)
 }
 
 // LocalPoP signs with an EVM key held in this process.
@@ -30,16 +30,16 @@ type LocalPoP struct {
 }
 
 // SignHandoffPoP implements PoPProvider.
-func (l LocalPoP) SignHandoffPoP(_ context.Context, ctxt evmassign.PoPContext, successor *types.PartitionDescriptionRecord, evmNodeID string) (evmassign.PoP, error) {
+func (l LocalPoP) SignHandoffPoP(_ context.Context, ctxt assignment.PoPContext, successor *types.PartitionDescriptionRecord, evmNodeID string) (assignment.PoP, error) {
 	if l.Signer == nil {
-		return evmassign.PoP{}, errors.New("no EVM key")
+		return assignment.PoP{}, errors.New("no EVM key")
 	}
-	return evmassign.SignPoP(l.Signer, ctxt, successor, evmNodeID)
+	return assignment.SignPoP(l.Signer, ctxt, successor, evmNodeID)
 }
 
 // HandoffPoPSigner is the authority's possession-proof operation as the member reaches it (service.PoPClient, or service.OperatorClient).
 type HandoffPoPSigner interface {
-	SignHandoffPoP(ctx context.Context, req signingauthority.HandoffPoPRequest) (evmassign.PoP, error)
+	SignHandoffPoP(ctx context.Context, req signingauthority.HandoffPoPRequest) (assignment.PoP, error)
 }
 
 // AuthorityPoPTimeout bounds one call to the authority.
@@ -53,13 +53,13 @@ type AuthorityPoP struct {
 }
 
 // SignHandoffPoP implements PoPProvider.
-func (a AuthorityPoP) SignHandoffPoP(ctx context.Context, ctxt evmassign.PoPContext, successor *types.PartitionDescriptionRecord, evmNodeID string) (evmassign.PoP, error) {
+func (a AuthorityPoP) SignHandoffPoP(ctx context.Context, ctxt assignment.PoPContext, successor *types.PartitionDescriptionRecord, evmNodeID string) (assignment.PoP, error) {
 	if a.Client == nil {
-		return evmassign.PoP{}, errors.New("no authority")
+		return assignment.PoP{}, errors.New("no authority")
 	}
 	ctx, cancel := context.WithTimeout(ctx, AuthorityPoPTimeout)
 	defer cancel()
-	return a.Client.SignHandoffPoP(ctx, signingauthority.HandoffPoPRequest{Domain: evmassign.PoPDomain, Context: ctxt, Successor: successor, NodeID: evmNodeID})
+	return a.Client.SignHandoffPoP(ctx, signingauthority.HandoffPoPRequest{Domain: assignment.PoPDomain, Context: ctxt, Successor: successor, NodeID: evmNodeID})
 }
 
 // offerPoP is stage 2's proof: the provider signs the canonical context of the intent for this member's EVM node, and the member wraps it

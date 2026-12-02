@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 )
 
 // maxDevExtras bounds each extra list.
@@ -28,7 +28,7 @@ func devShardExtras(ids []string) []string {
 
 // devStagedExtras adds extra staged roots and EVM nodes named by UBFT_VR_DEV_STAGE_EXTRA_ROOTS and _EVM (scripts/vr-joiner-steps.sh): they let a
 // joiner's following of the committed chain be tried before the Foundation's governance delays allow an admission.
-func devStagedExtras(ids []evmassign.Identity, roots []trust.Member) ([]evmassign.Identity, []trust.Member) {
+func devStagedExtras(ids []assignment.Identity, roots []trust.Member) ([]assignment.Identity, []trust.Member) {
 	for i, id := range strings.Split(os.Getenv("UBFT_VR_DEV_STAGE_EXTRA_ROOTS"), ",") {
 		if id != "" && i < maxDevExtras {
 			roots = append(roots[:len(roots):len(roots)], trust.Member{NodeID: id, StakingID: id, Weight: 1})
@@ -36,7 +36,7 @@ func devStagedExtras(ids []evmassign.Identity, roots []trust.Member) ([]evmassig
 	}
 	for i, id := range strings.Split(os.Getenv("UBFT_VR_DEV_STAGE_EXTRA_EVM"), ",") {
 		if id != "" && i < maxDevExtras {
-			ids = append(ids[:len(ids):len(ids)], evmassign.Identity{EVMNodeID: id})
+			ids = append(ids[:len(ids):len(ids)], assignment.Identity{EVMNodeID: id})
 		}
 	}
 	return ids, roots

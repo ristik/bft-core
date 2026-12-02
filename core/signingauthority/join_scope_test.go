@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
@@ -40,8 +41,8 @@ func TestPendingJoinScopeRefresh(t *testing.T) {
 			require.NoError(t, err)
 			succ := *f.Successor
 			succ.Validators = []*types.NodeInfo{{NodeID: enroll.NodeID, SigKey: key, Stake: 1}}
-			req := HandoffPoPRequest{Domain: evmassign.PoPDomain, Successor: &succ, NodeID: enroll.NodeID,
-				Context: evmassign.PoPContext{Network: uint64(enroll.NetworkID), Predecessor: [32]byte{1}}}
+			req := HandoffPoPRequest{Domain: assignment.PoPDomain, Successor: &succ, NodeID: enroll.NodeID,
+				Context: assignment.PoPContext{Network: uint64(enroll.NetworkID), Predecessor: [32]byte{1}}}
 
 			succ.Epoch++
 			_, err = a.SignHandoffPoP(req)

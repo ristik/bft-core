@@ -12,7 +12,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -85,7 +85,7 @@ func idKey(id uint64) vrword.Word { return vrword.U64(id) }
 
 // vrExpectedState is the planned genesis storage of VR, the PoA module and the multisig. identities are the roots' genesis records, already
 // checked to be the input's identities in id order.
-func vrExpectedState(in vrGenesisInput, identities []evmassign.Identity, moduleCode [32]byte) (vr, poa, multisig vrStorage, committee vrword.Word, err error) {
+func vrExpectedState(in vrGenesisInput, identities []assignment.Identity, moduleCode [32]byte) (vr, poa, multisig vrStorage, committee vrword.Word, err error) {
 	vr, poa, multisig = vrStorage{}, vrStorage{}, vrStorage{}
 	V := vrschema.VRSlot
 	network, err := vrHex("network", in.Network, 32)

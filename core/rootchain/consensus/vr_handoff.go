@@ -23,10 +23,10 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -122,7 +122,7 @@ type vrHandoff struct {
 	incumbents func() ([]vrschedule.WeightedPeer, uint64)
 	// stageIntent keeps the members the derived intent names (its successors' EVM validators and roots) as the staged successor, from the
 	// intent's derivation on; nil clears it
-	stageIntent  func(epoch uint64, ids []evmassign.Identity, roots []trust.Member) error
+	stageIntent  func(epoch uint64, ids []assignment.Identity, roots []trust.Member) error
 	intentStaged bool
 	stagedFor    [32]byte // the intent digest the staged members were stored for
 	// stageMu serializes every write of the staged successor with the refresh worker's view of the active intent: a staging write (the intent's
@@ -152,7 +152,7 @@ type vrHandoff struct {
 	leader  func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error)
 	reject  func(ctx context.Context, parentRound, round uint64, qc *rctypes.QuorumCert) bool
 	// recoveryEligible judges a held exact-recovery candidate at the parent block (the manager's own when nil; replaced in tests)
-	recoveryEligible func(*storage.ExecutedBlock, evmassign.Candidate) error
+	recoveryEligible func(*storage.ExecutedBlock, assignment.Candidate) error
 	// retained is the retained candidate of a body (the block store's when nil; replaced in tests)
 	retained func(bodyID []byte) ([]byte, error)
 	// resolved says whether the branch ending at the round has resolved (closed or acknowledged) the result (the block store's when nil; replaced in tests)
@@ -1133,7 +1133,7 @@ func (x *ConsensusManager) installVRCandidate(s vrschedule.Staged) error {
 			return fmt.Errorf("%w: this node is not a member of the successor committee", ErrVRHandoff)
 		}
 		ids, roots := devStagedExtras(s.Identities, b.Members)
-		x.storeStagedEVM(b.Epoch, evmassign.Candidate{Identities: ids}, roots)
+		x.storeStagedEVM(b.Epoch, assignment.Candidate{Identities: ids}, roots)
 		x.q3Staged.Store(&Q3Staged{CandidateDigest: s.CandidateDigest, BodyID: b.Identity(), Attempt: s.Attempt, Config: b.Config.Identity()})
 		return nil
 	})
@@ -1192,7 +1192,7 @@ func (v *vrHandoff) stagedMembers(c vrschedule.Committed) {
 
 // stageVRIntentMembers stores the staged successor's members for the root epoch (nothing, with epoch 0, clears them). It never touches the
 // digest a verified candidate staged (Q3Staged).
-func (x *ConsensusManager) stageVRIntentMembers(epoch uint64, ids []evmassign.Identity, roots []trust.Member) error {
+func (x *ConsensusManager) stageVRIntentMembers(epoch uint64, ids []assignment.Identity, roots []trust.Member) error {
 	return x.operator(func() error {
 		if epoch == 0 {
 			x.q3StagedEVM.Store(nil)
@@ -1203,7 +1203,7 @@ func (x *ConsensusManager) stageVRIntentMembers(epoch uint64, ids []evmassign.Id
 			return fmt.Errorf("%w: the intent's successor is not the next epoch of this chain", ErrVRHandoff)
 		}
 		ids, roots = devStagedExtras(ids, roots)
-		x.storeStagedEVM(epoch, evmassign.Candidate{Identities: ids}, roots)
+		x.storeStagedEVM(epoch, assignment.Candidate{Identities: ids}, roots)
 		return nil
 	})
 }

@@ -10,8 +10,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -28,7 +28,7 @@ func supportControl(f *vxFixture, cs []rulesupport.SupportCommitment) rctypes.Po
 }
 
 // commitmentsOf are the commitments of the members for the rules, strictly ascending by (stakingID, ruleId) as a control orders them.
-func commitmentsOf(f *vxFixture, members []evmassign.Identity, rules []rules.Activation) []rulesupport.SupportCommitment {
+func commitmentsOf(f *vxFixture, members []assignment.Identity, rules []rules.Activation) []rulesupport.SupportCommitment {
 	var cs []rulesupport.SupportCommitment
 	for _, m := range members {
 		for _, r := range rules {

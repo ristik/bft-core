@@ -6,30 +6,29 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-go-base/types"
-
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // chainOrchestration keeps a derived history of n committed, unacknowledged assignment steps above the acknowledged base (shard epoch 0).
 type chainOrchestration struct {
 	mockOrchestration
-	steps []evmassign.ChainStep
+	steps []assignment.ChainStep
 	base  *types.PartitionDescriptionRecord
 }
 
 func newChainOrchestration(n int) chainOrchestration {
 	o := chainOrchestration{base: &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, Epoch: 0}}
 	for i := 1; i <= n; i++ {
-		o.steps = append(o.steps, evmassign.ChainStep{ShardEpoch: uint64(i), RootEpoch: uint64(10 + i),
+		o.steps = append(o.steps, assignment.ChainStep{ShardEpoch: uint64(i), RootEpoch: uint64(10 + i),
 			ConfHash: bytes.Repeat([]byte{byte(i)}, 32), RecordID: bytes.Repeat([]byte{byte(0x80 + i)}, 32), CandidateDigest: bytes.Repeat([]byte{byte(0x40 + i)}, 32)})
 	}
 	return o
 }
 
-func (o chainOrchestration) DerivedChain(types.PartitionID, types.ShardID, uint64) ([]evmassign.ChainStep, error) {
+func (o chainOrchestration) DerivedChain(types.PartitionID, types.ShardID, uint64) ([]assignment.ChainStep, error) {
 	return o.steps, nil
 }
 

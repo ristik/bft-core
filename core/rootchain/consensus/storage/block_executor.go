@@ -11,6 +11,7 @@ import (
 	"sort"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -20,7 +21,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -662,7 +662,7 @@ func verifyFreezeAssignment(companion []byte, si *ShardInfo, installed *types.Pa
 			if membersErr != nil {
 				return errors.Join(ErrHandoffRecord, membersErr)
 			}
-			if !evmassign.SameCommittee(next, currentRoot) {
+			if !assignment.SameCommittee(next, currentRoot) {
 				return errors.Join(ErrHandoffRecord, trust.ErrCoupling)
 			}
 		}
@@ -671,7 +671,7 @@ func verifyFreezeAssignment(companion []byte, si *ShardInfo, installed *types.Pa
 		}
 		return nil
 	}
-	candidate, err := evmassign.DecodeCandidate(fc.Preimage)
+	candidate, err := assignment.DecodeCandidate(fc.Preimage)
 	if err != nil {
 		return errors.Join(ErrHandoffRecord, err)
 	}
@@ -682,7 +682,7 @@ func verifyFreezeAssignment(companion []byte, si *ShardInfo, installed *types.Pa
 	if candidate.Supersedes == nil && pending {
 		return ErrAssignmentAckPending
 	}
-	if err := evmassign.VerifyInstalledWith(freezeAssignmentRules(fc.Version), candidate, succ, installed, currentRoot); err != nil {
+	if err := assignment.VerifyInstalledWith(freezeAssignmentRules(fc.Version), candidate, succ, installed, currentRoot); err != nil {
 		return errors.Join(ErrHandoffRecord, err)
 	}
 	if err := verifyShardChanges(candidate, states, shardConfs); err != nil {
@@ -701,7 +701,7 @@ func verifyFreezeAssignment(companion []byte, si *ShardInfo, installed *types.Pa
 	if err != nil {
 		return errors.Join(ErrHandoffRecord, err)
 	}
-	if err := evmassign.VerifyLifecycle(candidate, lctx); err != nil {
+	if err := assignment.VerifyLifecycle(candidate, lctx); err != nil {
 		return errors.Join(ErrHandoffRecord, err)
 	}
 	return nil
@@ -789,8 +789,8 @@ func v3RulesOf(a handoffAuthority) V3FreezeRules {
 // possession and the identity records the candidate names, against the state root the root certified for the frozen shard. The EVM is
 // frozen from the Prepare that bound the parent, so that state is the one the candidate takes effect over. A chain that does not judge
 // primary candidates refuses a companion that carries a proof nobody would check.
-func verifyPrimaryProof(fc FreezeCompanion, c evmassign.Candidate, frozen *ShardInfo, services *PosServices) error {
-	judged := services.RequiresPrimaryProof() && c.Kind == evmassign.KindPrimary
+func verifyPrimaryProof(fc FreezeCompanion, c assignment.Candidate, frozen *ShardInfo, services *PosServices) error {
+	judged := services.RequiresPrimaryProof() && c.Kind == assignment.KindPrimary
 	if !judged {
 		if fc.Version == freezeV4Version {
 			return errors.Join(ErrHandoffRecord, ErrPrimaryProofUnexpected)
@@ -803,7 +803,7 @@ func verifyPrimaryProof(fc FreezeCompanion, c evmassign.Candidate, frozen *Shard
 	if frozen == nil || frozen.IR == nil || len(frozen.IR.Hash) != 32 {
 		return errors.Join(ErrHandoffRecord, ErrPrepareNoEVMParent)
 	}
-	proof, err := evmassign.DecodePrimaryProof(fc.Proof)
+	proof, err := assignment.DecodePrimaryProof(fc.Proof)
 	if err != nil {
 		return errors.Join(ErrHandoffRecord, err)
 	}
@@ -844,25 +844,25 @@ func requestSignersAreActive(si *ShardInfo, irChReq *rctypes.IRChangeReq) (bool,
 // verifyShardChanges is the state-dependent half of the aggregator validator replacements a candidate carries: each replaces
 // exactly the installed configuration of an existing non-EVM shard whose last replacement is already acknowledged (its technical
 // record names the epoch its input record certified). The static half (kinds, bounds, possession proofs) ran with the binding.
-func verifyShardChanges(c evmassign.Candidate, states map[types.PartitionShardID]*ShardInfo, shardConfs map[types.PartitionShardID]*types.PartitionDescriptionRecord) error {
+func verifyShardChanges(c assignment.Candidate, states map[types.PartitionShardID]*ShardInfo, shardConfs map[types.PartitionShardID]*types.PartitionDescriptionRecord) error {
 	if c.Supersedes != nil && len(c.Changes) != 0 {
 		// Aggregator changes of the superseded H are already activated and never replayed; a supersession carries none.
-		return fmt.Errorf("%w: a supersession carries no aggregator changes", evmassign.ErrChange)
+		return fmt.Errorf("%w: a supersession carries no aggregator changes", assignment.ErrChange)
 	}
 	for _, ch := range c.Changes {
-		if ch.Kind != evmassign.ChangeReplaceShardValidators {
-			return evmassign.ErrUnsupportedChange
+		if ch.Kind != assignment.ChangeReplaceShardValidators {
+			return assignment.ErrUnsupportedChange
 		}
-		r, succ, err := evmassign.DecodeReplaceShardValidators(ch.Payload)
+		r, succ, err := assignment.DecodeReplaceShardValidators(ch.Payload)
 		if err != nil {
 			return err
 		}
 		key := types.PartitionShardID{PartitionID: succ.PartitionID, ShardID: succ.ShardID.Key()}
 		si := states[key]
 		if si == nil {
-			return fmt.Errorf("%w: shard %s does not exist", evmassign.ErrChange, key)
+			return fmt.Errorf("%w: shard %s does not exist", assignment.ErrChange, key)
 		}
-		if err := evmassign.VerifyChangeInstalled(evmassign.DecodedChange{Replace: r, Successor: succ}, shardConfs[key]); err != nil {
+		if err := assignment.VerifyChangeInstalled(assignment.DecodedChange{Replace: r, Successor: succ}, shardConfs[key]); err != nil {
 			return err
 		}
 		if si.TR.Epoch != si.IR.Epoch {
@@ -878,7 +878,7 @@ func verifyShardChanges(c evmassign.Candidate, states map[types.PartitionShardID
 // ended the pending state), the installed assignment is the latest committed
 // step, and the candidate's chain and acknowledged base equal the chain read
 // from this node's committed history. No successor-set quorum is involved.
-func verifySupersession(s *evmassign.Supersession, si *ShardInfo, orchestration Orchestration) error {
+func verifySupersession(s *assignment.Supersession, si *ShardInfo, orchestration Orchestration) error {
 	if si.TR.Epoch == si.IR.Epoch {
 		return errors.Join(ErrHandoffRecord, ErrSupersessionInvalid, ErrNothingToSupersede)
 	}
@@ -891,11 +891,11 @@ func verifySupersession(s *evmassign.Supersession, si *ShardInfo, orchestration 
 
 // VerifySupersessionAt is the executor's state-dependent supersession check (pending state, installed tip, committed chain and base), for a
 // proposer that judges a candidate at a parent block before it spends a Prepare on it.
-func VerifySupersessionAt(s *evmassign.Supersession, si *ShardInfo, orchestration Orchestration) error {
+func VerifySupersessionAt(s *assignment.Supersession, si *ShardInfo, orchestration Orchestration) error {
 	return verifySupersession(s, si, orchestration)
 }
 
-func verifySupersessionChain(s *evmassign.Supersession, si *ShardInfo, chain evmassign.Chain) error {
+func verifySupersessionChain(s *assignment.Supersession, si *ShardInfo, chain assignment.Chain) error {
 	if si.TR.Epoch == si.IR.Epoch {
 		return errors.Join(ErrHandoffRecord, ErrSupersessionInvalid, ErrNothingToSupersede)
 	}
@@ -911,7 +911,7 @@ func verifySupersessionChain(s *evmassign.Supersession, si *ShardInfo, chain evm
 	if last.ShardEpoch != si.TR.Epoch || !bytes.Equal(last.ConfHash, si.ShardConfHash) {
 		return errors.Join(ErrHandoffRecord, ErrSupersessionInvalid)
 	}
-	if err := evmassign.VerifyChain(s, chain); err != nil {
+	if err := assignment.VerifyChain(s, chain); err != nil {
 		return errors.Join(ErrHandoffRecord, ErrSupersessionInvalid, err)
 	}
 	return nil

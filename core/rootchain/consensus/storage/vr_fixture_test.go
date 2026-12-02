@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/sha256"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"sort"
 	"testing"
 	"time"
@@ -17,11 +18,11 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffassign "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -74,7 +75,7 @@ type vxFixture struct {
 	pins     vrstate.Pins
 	members  map[uint64]vxMember
 	current  *types.PartitionDescriptionRecord
-	k, j     []evmassign.Identity
+	k, j     []handoffassign.Identity
 	kRoot    []trust.RootMember
 	succ     *types.PartitionDescriptionRecord
 	body     [32]byte // the current (predecessor) body
@@ -149,16 +150,16 @@ func (i *vxIntents) Intent(q storage.VRIntentQuery) (storage.VRIntent, bool, err
 
 func vxStakingID(id uint64) []byte { w := vrword.U64(id); return w[:] }
 
-func (f *vxFixture) identity(id uint64) evmassign.Identity {
+func (f *vxFixture) identity(id uint64) handoffassign.Identity {
 	m := f.members[id]
 	var payee [20]byte
 	payee[0], payee[19] = 0x9a, byte(id)
 	exp := vrschema.PoaExposureDigest(f.dep.NetworkWord, f.dep.ChainID, f.dep.Registry, f.r, id)
-	return evmassign.Identity{StakingID: vxStakingID(id), Generation: 1, RootNodeID: m.root, RootKey: m.rk.pub, EVMNodeID: m.evm, EVMKey: m.ek.pub,
+	return handoffassign.Identity{StakingID: vxStakingID(id), Generation: 1, RootNodeID: m.root, RootKey: m.rk.pub, EVMNodeID: m.evm, EVMKey: m.ek.pub,
 		Weight: 1, RawWeight: 1, OperatorPayee: payee[:], ExposureDigest: exp[:]}
 }
 
-func vxRoots(ids []evmassign.Identity) []trust.RootMember {
+func vxRoots(ids []handoffassign.Identity) []trust.RootMember {
 	out := make([]trust.RootMember, 0, len(ids))
 	for _, i := range ids {
 		out = append(out, trust.RootMember{NodeID: i.RootNodeID, Key: i.RootKey, Weight: i.Weight})
@@ -186,9 +187,9 @@ func newVXFixture(t *testing.T) *vxFixture {
 		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 5 * time.Second, Epoch: 3, EpochStart: 11,
 		PartitionParams: map[string]string{"chain": "1", storage.ParamContinuityMaxDist: "1/2"}, Validators: infos}
 	f.kRoot = vxRoots(f.k)
-	kd, err := evmassign.IdentitiesDigest(f.k)
+	kd, err := handoffassign.IdentitiesDigest(f.k)
 	require.NoError(t, err)
-	f.baseHash, err = evmassign.AssignmentHash(f.current, kd)
+	f.baseHash, err = handoffassign.AssignmentHash(f.current, kd)
 	require.NoError(t, err)
 	var succInfos []*types.NodeInfo
 	for _, i := range []uint64{1, 2, 3, 5} {
@@ -204,20 +205,20 @@ func newVXFixture(t *testing.T) *vxFixture {
 // build signs the candidate, derives VR's output record from it, writes the VR state and the successor body, and wires the services.
 func (f *vxFixture) build() {
 	t := f.t
-	exposure, err := evmassign.ExposureCommit(f.k)
+	exposure, err := handoffassign.ExposureCommit(f.k)
 	require.NoError(t, err)
 	snap, pol := vrschema.Keccak([]byte("snapshot")), vrschema.Keccak([]byte("policy"))
 	cd := f.dep.ContractsDigest()
-	auth := &evmassign.Authorization{Network: vxNetwork, Chain: 1, Contracts: cd[:], ResultID: f.r[:], SnapshotDigest: snap[:],
+	auth := &handoffassign.Authorization{Network: vxNetwork, Chain: 1, Contracts: cd[:], ResultID: f.r[:], SnapshotDigest: snap[:],
 		BaseRootBodyID: f.body[:], BaseAssignmentHash: f.baseHash[:], K: f.k, ExposureDigest: exposure[:], Policies: pol[:]}
-	jd, err := evmassign.IdentitiesDigest(f.j)
+	jd, err := handoffassign.IdentitiesDigest(f.j)
 	require.NoError(t, err)
-	ctx := evmassign.PoPContext{Network: vxNetwork, Predecessor: f.body, Identities: jd, Attempt: f.attempt}
-	var pops []evmassign.PoP
+	ctx := handoffassign.PoPContext{Network: vxNetwork, Predecessor: f.body, Identities: jd, Attempt: f.attempt}
+	var pops []handoffassign.PoP
 	for _, v := range f.succ.Validators {
 		for _, m := range f.members {
 			if m.evm == v.NodeID {
-				p, err := evmassign.SignPoP(m.ek.signer, ctx, f.succ, v.NodeID)
+				p, err := handoffassign.SignPoP(m.ek.signer, ctx, f.succ, v.NodeID)
 				require.NoError(t, err)
 				pops = append(pops, p)
 			}
@@ -234,7 +235,7 @@ func (f *vxFixture) build() {
 	sort.Slice(bindings, func(a, b int) bool { return bindings[a].RootNodeID < bindings[b].RootNodeID })
 	limits, err := vrschema.EncodeChange(vrschema.KindCommitteeLimits, uint64(3), uint64(4), uint64(7))
 	require.NoError(t, err)
-	f.cand = vrschema.CandidateV6{Version: vrschema.CandidateV6Version, Kind: evmassign.KindPrimary, Network: vxNetwork, Predecessor: f.body[:], Attempt: f.attempt,
+	f.cand = vrschema.CandidateV6{Version: vrschema.CandidateV6Version, Kind: handoffassign.KindPrimary, Network: vxNetwork, Predecessor: f.body[:], Attempt: f.attempt,
 		RootMembers: vxRoots(f.j), OldShardEpoch: f.current.Epoch, OldActiveHash: old[:], Assignment: assignment, PoPs: pops, Bindings: bindings,
 		Identities: f.j, Authorization: auth, SourceRef: f.r[:], RegistryChanges: append([]vrschema.RegistryChange{{ID: 4, Kind: uint64(vrschema.KindCommitteeLimits), Payload: limits}}, f.extraChanges...)}
 	f.candRaw, err = f.cand.Encode()
@@ -282,7 +283,7 @@ func (f *vxFixture) build() {
 			confs[types.PartitionShardID{PartitionID: p.PartitionID, ShardID: p.ShardID.Key()}] = p
 		}
 		return confs, nil
-	}, func() ([]evmassign.Identity, [32]byte) { return f.k, f.baseHash })
+	}, func() ([]handoffassign.Identity, [32]byte) { return f.k, f.baseHash })
 }
 
 // writeWorld writes VR (and the SealRegistry's progress) from the output state.
@@ -328,7 +329,7 @@ func (f *vxFixture) signer(id []byte) vxKey {
 }
 
 // readiness signs one member's readiness for the assembly of view slot.
-func (f *vxFixture) readiness(i evmassign.Identity, slot uint64, cs []rulesupport.SupportCommitment) vrschema.Readiness {
+func (f *vxFixture) readiness(i handoffassign.Identity, slot uint64, cs []rulesupport.SupportCommitment) vrschema.Readiness {
 	t := f.t
 	k := f.signer(i.StakingID)
 	cd := sha256.Sum256(f.candRaw)
@@ -351,7 +352,7 @@ func (f *vxFixture) readiness(i evmassign.Identity, slot uint64, cs []rulesuppor
 }
 
 // commitment is a support commitment of i's exact binding for rule.
-func (f *vxFixture) commitment(i evmassign.Identity, rule vrword.Word) rulesupport.SupportCommitment {
+func (f *vxFixture) commitment(i handoffassign.Identity, rule vrword.Word) rulesupport.SupportCommitment {
 	kh := ethcrypto.Keccak256(i.RootKey)
 	rel := vrschema.Keccak([]byte("release"))
 	c := rulesupport.SupportCommitment{Network: vxNetwork, StakingID: i.StakingID, Generation: i.Generation, RootKeyHash: kh, BindingRef: refOf(i), RuleID: rule[:], ReleaseDigest: rel[:]}
@@ -490,4 +491,4 @@ func (f *vxFixture) v5Bytes() []byte {
 }
 
 // refOf is i's registry binding ref as a commitment field.
-func refOf(i evmassign.Identity) []byte { r := i.BindingRef(); return r[:] }
+func refOf(i handoffassign.Identity) []byte { r := evmassign.BindingRef(i); return r[:] }

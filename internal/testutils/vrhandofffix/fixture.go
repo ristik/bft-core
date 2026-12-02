@@ -15,8 +15,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -56,7 +56,7 @@ type Fixture struct {
 	T       *testing.T
 	Dep     vradmit.Deployment
 	Members map[uint64]Member
-	K, J    []evmassign.Identity
+	K, J    []assignment.Identity
 	RC      vrhandoff.RootContext
 	Out     vrhandoff.Output
 	Src     vrhandoff.Source
@@ -66,12 +66,12 @@ type Fixture struct {
 
 func StakingID(id uint64) []byte { w := vrword.U64(id); return w[:] }
 
-func (f *Fixture) Identity(id uint64) evmassign.Identity {
+func (f *Fixture) Identity(id uint64) assignment.Identity {
 	m := f.Members[id]
 	var payee [20]byte
 	payee[0], payee[19] = 0x9a, byte(id)
 	exp := vrschema.PoaExposureDigest(f.Dep.NetworkWord, f.Dep.ChainID, f.Dep.Registry, f.R, id)
-	return evmassign.Identity{StakingID: StakingID(id), Generation: 1, RootNodeID: m.Root, RootKey: m.RK.Pub, EVMNodeID: m.EVM, EVMKey: m.EK.Pub,
+	return assignment.Identity{StakingID: StakingID(id), Generation: 1, RootNodeID: m.Root, RootKey: m.RK.Pub, EVMNodeID: m.EVM, EVMKey: m.EK.Pub,
 		Weight: 1, RawWeight: 1, OperatorPayee: payee[:], ExposureDigest: exp[:]}
 }
 
@@ -93,13 +93,13 @@ func New(t *testing.T) *Fixture {
 	installed := &types.PartitionDescriptionRecord{Version: 1, NetworkID: Network, PartitionID: EVMPart, PartitionTypeID: epochtrust.EVMPartitionTypeID,
 		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 5 * time.Second, Epoch: 3, EpochStart: 11,
 		PartitionParams: map[string]string{"chain": "1", "continuity_max_distance": "1/2"}, Validators: infos}
-	kd, err := evmassign.IdentitiesDigest(f.K)
+	kd, err := assignment.IdentitiesDigest(f.K)
 	require.NoError(t, err)
-	base, err := evmassign.AssignmentHash(installed, kd)
+	base, err := assignment.AssignmentHash(installed, kd)
 	require.NoError(t, err)
 	shard := types.PartitionShardID{PartitionID: EVMPart, ShardID: types.ShardID{}.Key()}
 	f.RC = vrhandoff.RootContext{Deployment: f.Dep, Genesis: [32]byte{0x6e}, RootEpoch: 1, Predecessor: [32]byte{1}, Attempt: 0, AttemptOpenRound: 4390,
-		Installed: installed, Lifecycle: evmassign.LifecycleContext{Incumbent: f.K, IncumbentAssignment: base, Policy: continuity.Policy{MaxM: 4, MaxDistNum: 1, MaxDistDen: 2}},
+		Installed: installed, Lifecycle: assignment.LifecycleContext{Incumbent: f.K, IncumbentAssignment: base, Policy: continuity.Policy{MaxM: 4, MaxDistNum: 1, MaxDistDen: 2}},
 		Fold: vradmit.FoldContext{Network: Network, SuccessorRootEpoch: 2, Installed: map[types.PartitionShardID]*types.PartitionDescriptionRecord{shard: installed},
 			EVMPartition: EVMPart, ControlPartition: handoffstate.D4ControlPartition}.Input()}
 	limits, err := vrschema.EncodeChange(vrschema.KindCommitteeLimits, uint64(3), uint64(4), uint64(7))
@@ -113,7 +113,7 @@ func New(t *testing.T) *Fixture {
 }
 
 // output is VR's published output of members and changes, with every digest VR computes.
-func (f *Fixture) Output(members []evmassign.Identity, changes []vrschema.RegistryChange) vrhandoff.Output {
+func (f *Fixture) Output(members []assignment.Identity, changes []vrschema.RegistryChange) vrhandoff.Output {
 	t := f.T
 	snap, pol := vrschema.Keccak([]byte("snapshot")), vrschema.Keccak([]byte("policy"))
 	s := vradmit.OutputState{ResultID: f.R, Network: f.Dep.NetworkWord, OpenOutput: f.R, LastAcked: rootregistry.GenesisResult,
@@ -131,7 +131,7 @@ func (f *Fixture) Output(members []evmassign.Identity, changes []vrschema.Regist
 	o.OutputCommit = vrschema.OutputCommit(vrschema.OutputCommitInput{Network: s.Network, ChainID: f.Dep.ChainID, Registry: f.Dep.Registry, ResultID: f.R,
 		Predecessor: o.Predecessor, Attempt: o.Attempt, ModuleTag: o.ModuleTag, Native: o.Native, SnapshotDigest: o.SnapshotDigest, PolicyDigest: o.PolicyDigest,
 		MembersDigest: o.MembersDigest, KDigest: o.KDigest, ChangesDigest: o.ChangesDigest})
-	return vrhandoff.Output{State: s, Members: append([]evmassign.Identity(nil), members...), Changes: append([]vrschema.RegistryChange(nil), changes...)}
+	return vrhandoff.Output{State: s, Members: append([]assignment.Identity(nil), members...), Changes: append([]vrschema.RegistryChange(nil), changes...)}
 }
 
 func (f *Fixture) ByStaking(id []byte) Member {

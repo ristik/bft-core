@@ -11,6 +11,7 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
@@ -589,18 +590,18 @@ func fxSupport(id uint64, rule, release vrword.Word) rulesupport.SupportCommitme
 }
 
 func genHandoffEncodings(b *vb, rid vrword.Word) {
-	ids := []evmassign.Identity{}
+	ids := []assignment.Identity{}
 	for i := 1; i <= 4; i++ {
 		r := fxRegistration(i, 0)
 		sid := vrword.U64(uint64(i))
 		exp := PoaExposureDigest(fxNetwork, fxChainID, ValidatorRegistry, rid, uint64(i))
-		ids = append(ids, evmassign.Identity{StakingID: sid[:], Generation: 1, RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EVMNodeID,
+		ids = append(ids, assignment.Identity{StakingID: sid[:], Generation: 1, RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EVMNodeID,
 			EVMKey: r.EVMKey, Weight: 1, RawWeight: 1, OperatorPayee: r.Payee[:], ExposureDigest: exp[:]})
 	}
 	limits := mustChange(KindCommitteeLimits, uint64(4), uint64(4), uint64(7))
 	sched := mustChange(KindScheduleActivation, RuleID("vr-handoff-v2"), w("release-1.2.0"), uint64(12), uint64(1_700_100_000), "release 1.2.0")
 	rc := []RegistryChange{{ID: 3, Kind: uint64(KindCommitteeLimits), Payload: limits, Verdict: 0}, {ID: 9, Kind: uint64(KindScheduleActivation), Payload: sched, Verdict: uint64(VerdictPastCutoff)}}
-	c := CandidateV6{Version: CandidateV6Version, Kind: evmassign.KindPrimary, Network: fxRootNetwork, Predecessor: wb("pred-body"), Attempt: 1,
+	c := CandidateV6{Version: CandidateV6Version, Kind: assignment.KindPrimary, Network: fxRootNetwork, Predecessor: wb("pred-body"), Attempt: 1,
 		OldShardEpoch: 4, OldActiveHash: wb("old-active"), Assignment: mustCBOR(fxPDR(2, 8, 5, 40, 4)), Identities: ids, SourceRef: rid[:], RegistryChanges: rc}
 	for _, i := range ids {
 		c.RootMembers = append(c.RootMembers, epochtrust.RootMember{NodeID: i.RootNodeID, Key: i.RootKey, Weight: 1})
@@ -637,7 +638,7 @@ func genHandoffEncodings(b *vb, rid vrword.Word) {
 	for name, f := range map[string]func(*CandidateV6){
 		"v5 version":         func(x *CandidateV6) { x.Version = 5 },
 		"empty SourceRef":    func(x *CandidateV6) { x.SourceRef = nil },
-		"carried Changes":    func(x *CandidateV6) { x.Changes = []evmassign.Change{{Kind: 1, Payload: []byte{1}}} },
+		"carried Changes":    func(x *CandidateV6) { x.Changes = []assignment.Change{{Kind: 1, Payload: []byte{1}}} },
 		"ModuleAction entry": func(x *CandidateV6) { x.RegistryChanges = []RegistryChange{{ID: 1, Kind: 2, Payload: limits}} },
 		"descending ids":     func(x *CandidateV6) { x.RegistryChanges = []RegistryChange{rc[1], rc[0]} },
 		"rejected EVM-side": func(x *CandidateV6) {

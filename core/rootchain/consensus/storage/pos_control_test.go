@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	handoffassign "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
@@ -36,7 +37,7 @@ func (w fakeWitnesses) Witness(h [32]byte) ([]byte, error) {
 	return nil, errors.New("missing")
 }
 
-func fid(i uint64, weight uint64) evmassign.Identity {
+func fid(i uint64, weight uint64) handoffassign.Identity {
 	sid := make([]byte, 32)
 	sid[31] = byte(i)
 	payee := make([]byte, 20)
@@ -45,7 +46,7 @@ func fid(i uint64, weight uint64) evmassign.Identity {
 	rk, ek := make([]byte, 33), make([]byte, 33)
 	rk[0], ek[0] = 2, 2
 	rk[1], ek[1] = byte(i), byte(i)+100
-	return evmassign.Identity{StakingID: sid, Generation: 1, RootNodeID: "r", RootKey: rk, EVMNodeID: "e", EVMKey: ek, Weight: weight, RawWeight: weight, OperatorPayee: payee, ExposureDigest: ld[:]}
+	return handoffassign.Identity{StakingID: sid, Generation: 1, RootNodeID: "r", RootKey: rk, EVMNodeID: "e", EVMKey: ek, Weight: weight, RawWeight: weight, OperatorPayee: payee, ExposureDigest: ld[:]}
 }
 
 type closeFx struct {
@@ -68,7 +69,7 @@ func word(v uint64) []byte {
 func newCloseFx(t *testing.T) *closeFx {
 	t.Helper()
 	dep := PosDeployment{RootNetwork: 7, Deployment: evmassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
-	ids := []evmassign.Identity{fid(1, 6), fid(2, 1)}
+	ids := []handoffassign.Identity{fid(1, 6), fid(2, 1)}
 	asg := [32]byte{0xa5}
 	ed, err := evmassign.AssignmentExposureDigest(dep.Deployment, asg, ids)
 	require.NoError(t, err)
@@ -138,8 +139,8 @@ func TestCloseLiabilityRefusals(t *testing.T) {
 		"a forged key digest":                          func(f *closeFx) { f.ctl.Data = flip(f.ctl.Data, 160) },
 		"the authority rejects":                        func(f *closeFx) { f.auth.err = errors.New("bad terminal proof") },
 		"another witness":                              func(f *closeFx) { f.ctl.WitnessHash[0]++ },
-		"identities that do not match the digests":     func(f *closeFx) { f.auth.facts.Closed = []evmassign.Identity{fid(1, 6), fid(2, 2)} },
-		"identities the digests cannot be formed from": func(f *closeFx) { f.auth.facts.Closed = []evmassign.Identity{fid(2, 1), fid(1, 6)} },
+		"identities that do not match the digests":     func(f *closeFx) { f.auth.facts.Closed = []handoffassign.Identity{fid(1, 6), fid(2, 2)} },
+		"identities the digests cannot be formed from": func(f *closeFx) { f.auth.facts.Closed = []handoffassign.Identity{fid(2, 1), fid(1, 6)} },
 	}
 	for name, mut := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -432,7 +433,7 @@ func TestAbortClosesTheSessionOfARetainedPrimaryOnly(t *testing.T) {
 	f := newAssignmentFixture(t)
 	primary := f.candidate(t)
 	recovery := primary
-	recovery.Kind, recovery.PoPs, recovery.ReplacedAssignment = evmassign.KindRecovery, nil, bytes.Repeat([]byte{1}, 32)
+	recovery.Kind, recovery.PoPs, recovery.ReplacedAssignment = handoffassign.KindRecovery, nil, bytes.Repeat([]byte{1}, 32)
 	pEnc, err := primary.Encode()
 	require.NoError(t, err)
 	rEnc, err := recovery.Encode()
@@ -495,7 +496,7 @@ func TestClosureIsMandatoryInTheSuccessorsFirstOrdinaryBlock(t *testing.T) {
 	require.NoError(t, err)
 
 	dep := PosDeployment{RootNetwork: 5, Deployment: evmassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
-	closed := []evmassign.Identity{fid(1, 6), fid(2, 1)}
+	closed := []handoffassign.Identity{fid(1, 6), fid(2, 1)}
 	ed, err := evmassign.AssignmentExposureDigest(dep.Deployment, assignment, closed)
 	require.NoError(t, err)
 	kd, err := evmassign.KeyHistoryDigest(closed)
@@ -607,7 +608,7 @@ func ackedEpochTwo(t *testing.T, evm *fakeEVM, stop uint64) (*BlockStore, *PosSe
 	assignment, err := h.candidate.AssignmentID()
 	require.NoError(t, err)
 	dep := PosDeployment{RootNetwork: 5, Deployment: evmassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
-	closed := []evmassign.Identity{fid(1, 6), fid(2, 1)}
+	closed := []handoffassign.Identity{fid(1, 6), fid(2, 1)}
 	ed, err := evmassign.AssignmentExposureDigest(dep.Deployment, assignment, closed)
 	require.NoError(t, err)
 	kd, err := evmassign.KeyHistoryDigest(closed)

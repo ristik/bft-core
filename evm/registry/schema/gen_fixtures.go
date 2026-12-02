@@ -6,7 +6,7 @@ import (
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -63,7 +63,7 @@ func mustCBOR(v any) []byte {
 // fxChangePoPs signs the VR-context PoPs of a successor PDR for change id.
 func fxChangePoPs(changeID uint64, pdr *types.PartitionDescriptionRecord, base int) []byte {
 	raw := mustCBOR(pdr)
-	var ps []evmassign.PoP
+	var ps []assignment.PoP
 	for i, v := range pdr.Validators {
 		msg, err := ChangePoPMessage(fxRootNetwork, ValidatorRegistry, changeID, uint32(pdr.PartitionID), pdr.ShardID.Bytes(), raw, v.NodeID)
 		if err != nil {
@@ -73,7 +73,7 @@ func fxChangePoPs(changeID uint64, pdr *types.PartitionDescriptionRecord, base i
 		if err != nil {
 			panic(err)
 		}
-		ps = append(ps, evmassign.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig})
+		ps = append(ps, assignment.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig})
 	}
 	return mustCBOR(ps)
 }

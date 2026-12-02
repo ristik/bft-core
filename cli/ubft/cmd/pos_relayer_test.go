@@ -2,14 +2,15 @@ package cmd
 
 import (
 	"encoding/hex"
-	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 )
 
 func TestPosRelayerInputs(t *testing.T) {
@@ -29,7 +30,7 @@ func TestPosRelayerInputs(t *testing.T) {
 	_, err = readEVMKey(filepath.Join(dir, "missing"))
 	require.ErrorIs(t, err, ErrPosRelayer)
 
-	p := evmassign.EVMPoP{ID: 3, EVMKey: []byte{2, 3}, Signature: []byte{4, 5}}
+	p := assignment.EVMPoP{ID: 3, EVMKey: []byte{2, 3}, Signature: []byte{4, 5}}
 	back, err := toPoPJSON(p).pop()
 	require.NoError(t, err)
 	require.Equal(t, p, back)
@@ -132,7 +133,7 @@ func TestThePoSGenesisPlanIsWithinTheWeightCap(t *testing.T) {
 			require.Equal(t, units, ids[0].Weight)
 			require.Equal(t, units, ids[0].RawWeight)
 		} else {
-			require.ErrorIs(t, err, evmassign.ErrIdentity, "units %d", units)
+			require.ErrorIs(t, err, assignment.ErrIdentity, "units %d", units)
 		}
 	}
 }

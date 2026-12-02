@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/continuity"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
@@ -19,7 +20,7 @@ import (
 type lifecycleHistory struct {
 	path    string
 	genesis *types.PartitionDescriptionRecord
-	ids     []evmassign.Identity
+	ids     []assignment.Identity
 	j, k    *types.PartitionDescriptionRecord
 }
 
@@ -57,9 +58,9 @@ func (h *lifecycleHistory) install(t *testing.T, o *partitions.Orchestration, la
 	require.NoError(t, err)
 	raw, err := types.Cbor.Marshal(succ)
 	require.NoError(t, err)
-	c := identityfix.Shaped(evmassign.Candidate{Version: evmassign.CandidateVersion, Predecessor: bytes.Repeat([]byte{byte(epoch)}, 32), Assignment: raw})
-	if kind == evmassign.KindRecovery {
-		c.Kind, c.PoPs, c.ReplacedAssignment = evmassign.KindRecovery, nil, bytes.Repeat([]byte{4}, 32)
+	c := identityfix.Shaped(assignment.Candidate{Version: assignment.CandidateVersion, Predecessor: bytes.Repeat([]byte{byte(epoch)}, 32), Assignment: raw})
+	if kind == assignment.KindRecovery {
+		c.Kind, c.PoPs, c.ReplacedAssignment = assignment.KindRecovery, nil, bytes.Repeat([]byte{4}, 32)
 	}
 	prov, err := identityfix.ProvenanceFor(c, byte(epoch), epoch+1)
 	require.NoError(t, err)
@@ -86,24 +87,24 @@ func TestRecoveryAllowanceIsDerivedFromCommittedHistoryAndSurvivesRestart(t *tes
 	require.Nil(t, ctx.Head)
 	require.Equal(t, h.ids, ctx.Incumbent, "the incumbent is the genesis baseline until a handoff is acknowledged")
 
-	j := h.install(t, o, h.genesis, evmassign.KindPrimary, 1, 7, false)
+	j := h.install(t, o, h.genesis, assignment.KindPrimary, 1, 7, false)
 	ctx, err = LifecycleFor(o, 8, types.ShardID{}, 0, h.genesis)
 	require.NoError(t, err)
 	require.Equal(t, [2]int{1, 0}, [2]int{ctx.Pending, ctx.CommittedRecoveries})
 	require.NotNil(t, ctx.Head)
-	require.EqualValues(t, evmassign.KindPrimary, ctx.Head.Candidate.Kind)
+	require.EqualValues(t, assignment.KindPrimary, ctx.Head.Candidate.Kind)
 
-	k := h.install(t, o, j, evmassign.KindRecovery, 2, 9, true)
+	k := h.install(t, o, j, assignment.KindRecovery, 2, 9, true)
 	_ = k
 	check := func(t *testing.T, o *partitions.Orchestration) {
 		ctx, err := LifecycleFor(o, 8, types.ShardID{}, 0, h.genesis)
 		require.NoError(t, err)
 		require.Equal(t, [2]int{2, 1}, [2]int{ctx.Pending, ctx.CommittedRecoveries}, "J then K: span two, one committed recovery")
-		require.EqualValues(t, evmassign.KindRecovery, ctx.Head.Candidate.Kind)
+		require.EqualValues(t, assignment.KindRecovery, ctx.Head.Candidate.Kind)
 		// a further candidate of either kind is refused for the spent allowance, before any other rule
-		for _, kind := range []uint64{evmassign.KindPrimary, evmassign.KindRecovery} {
-			err := evmassign.VerifyLifecycle(evmassign.Candidate{Kind: kind, Authorization: &evmassign.Authorization{}}, ctx)
-			require.ErrorIs(t, err, evmassign.ErrRecoveryUsed, "kind %d", kind)
+		for _, kind := range []uint64{assignment.KindPrimary, assignment.KindRecovery} {
+			err := assignment.VerifyLifecycle(assignment.Candidate{Kind: kind, Authorization: &assignment.Authorization{}}, ctx)
+			require.ErrorIs(t, err, assignment.ErrRecoveryUsed, "kind %d", kind)
 		}
 	}
 	check(t, o)
@@ -178,7 +179,7 @@ func TestCustodyAssignmentIDOfARealStoreFollowsTheCommittedCandidateKind(t *test
 	}
 	require.Equal(t, hashOf(0), custodyOf(0), "the genesis assignment is keyed by its hash")
 
-	j := h.install(t, o, h.genesis, evmassign.KindPrimary, 1, 7, false)
+	j := h.install(t, o, h.genesis, assignment.KindPrimary, 1, 7, false)
 	ctx, err := LifecycleFor(o, 8, types.ShardID{}, 0, h.genesis)
 	require.NoError(t, err)
 	require.NotNil(t, ctx.Head.Candidate.Authorization, "the primary candidate carries its election authorization")
@@ -186,7 +187,7 @@ func TestCustodyAssignmentIDOfARealStoreFollowsTheCommittedCandidateKind(t *test
 	require.Equal(t, evmassign.PrimaryAssignmentID(result), custodyOf(1), "a primary is keyed by the id the contracts derive from its result")
 	require.NotEqual(t, hashOf(1), custodyOf(1), "and that is not its assignment hash")
 
-	h.install(t, o, j, evmassign.KindRecovery, 2, 9, true)
+	h.install(t, o, j, assignment.KindRecovery, 2, 9, true)
 	require.Equal(t, hashOf(2), custodyOf(2), "a recovery re-installs K under its assignment hash")
 	_, err = o.CustodyAssignmentID(8, types.ShardID{}, 9)
 	require.Error(t, err, "an epoch the store does not know has no assignment")

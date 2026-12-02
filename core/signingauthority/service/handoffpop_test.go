@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -20,8 +20,8 @@ func (f *fixture) popRequest(t *testing.T) signingauthority.HandoffPoPRequest {
 	require.NoError(t, err)
 	succ := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: testPartitionID, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256,
 		T2Timeout: 2500000000, Epoch: 1, Validators: []*types.NodeInfo{{NodeID: "node-1", SigKey: key, Stake: 1}}}
-	return signingauthority.HandoffPoPRequest{Domain: evmassign.PoPDomain, NodeID: "node-1", Successor: succ,
-		Context: evmassign.PoPContext{Network: 5, Attempt: 3, Predecessor: [32]byte{1}}}
+	return signingauthority.HandoffPoPRequest{Domain: assignment.PoPDomain, NodeID: "node-1", Successor: succ,
+		Context: assignment.PoPContext{Network: 5, Attempt: 3, Predecessor: [32]byte{1}}}
 }
 
 // The operator channel serves the handoff possession proof, and it is the proof the handoff verifies.
@@ -30,7 +30,7 @@ func TestTheOperatorChannelSignsTheHandoffPoPAndItVerifiesInTheHandoff(t *testin
 	req := f.popRequest(t)
 	pop, err := f.operator.SignHandoffPoP(context.Background(), req)
 	require.NoError(t, err)
-	require.NoError(t, evmassign.VerifyPoPs(req.Context, req.Successor, []evmassign.PoP{pop}))
+	require.NoError(t, assignment.VerifyPoPs(req.Context, req.Successor, []assignment.PoP{pop}))
 }
 
 // The shard node's client channel never reaches it: with its own credential, or the operator's, the operation is not served there.

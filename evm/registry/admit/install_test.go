@@ -12,7 +12,7 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -56,14 +56,14 @@ func ixRaw(t *testing.T, p *types.PartitionDescriptionRecord) []byte {
 func ixAdd(t *testing.T, id uint64, p *types.PartitionDescriptionRecord, seeds ...byte) []byte {
 	t.Helper()
 	raw := ixRaw(t, p)
-	var pops []evmassign.PoP
+	var pops []assignment.PoP
 	for i, v := range p.Validators {
 		s, _ := ixKey(t, seeds[i])
 		msg, err := vrschema.ChangePoPMessage(ixNetwork, vrschema.ValidatorRegistry, id, uint32(p.PartitionID), p.ShardID.Bytes(), raw, v.NodeID)
 		require.NoError(t, err)
 		sig, err := s.SignBytes(msg)
 		require.NoError(t, err)
-		pops = append(pops, evmassign.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig})
+		pops = append(pops, assignment.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig})
 	}
 	pb, err := types.Cbor.Marshal(pops)
 	require.NoError(t, err)
@@ -119,8 +119,8 @@ func TestCommittedPartitionChangesInstallAtTheActivationRound(t *testing.T) {
 	changes, err := CommittedChanges(vrschema.CandidateV6{RegistryChanges: rc})
 	require.NoError(t, err)
 	require.Len(t, changes, 2)
-	require.Equal(t, uint64(evmassign.ChangeAddPartition), changes[0].Derived)
-	require.Equal(t, uint64(evmassign.ChangeUpdatePartition), changes[1].Derived)
+	require.Equal(t, uint64(assignment.ChangeAddPartition), changes[0].Derived)
+	require.Equal(t, uint64(assignment.ChangeUpdatePartition), changes[1].Derived)
 	h, err := epochtrust.PDRHash(agg)
 	require.NoError(t, err)
 	require.Equal(t, h, changes[1].Expected)

@@ -21,6 +21,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -28,9 +29,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -77,7 +76,7 @@ type Options struct {
 	EVMWeights           []uint64
 	// MutateCandidate edits the candidate before its digest is bound, so that the chain of hashes stays consistent and only the
 	// edited property is wrong.
-	MutateCandidate func(*evmassign.Candidate)
+	MutateCandidate func(*assignment.Candidate)
 	// ShardState and Installed supply the authenticated state and configuration for a successive coupled handoff.
 	ShardState *storage.ShardInfo
 	Installed  *types.PartitionDescriptionRecord
@@ -159,13 +158,13 @@ type Fixture struct {
 	FrozenParent    []byte
 	CommitSealRound uint64
 	EVMSigners      map[string]abcrypto.Signer
-	Identities      []evmassign.Identity     // the successor's frozen identity records
-	Incumbent       []evmassign.Identity     // the fabricated last acknowledged committee (K)
-	BaseAssignment  [32]byte                 // its assignment hash
-	Authorization   *evmassign.Authorization // the recovery authorization the candidate carries
-	Prev            *Fixture                 // the first activation this one follows, with Options.After
-	History         *q3format.History        // the verified history through this activation, when it is a valid one
-	GenesisEVM      []*testutils.TestNode    // the EVM validators of the genesis configuration (K's EVM members, which the primary keeps three of)
+	Identities      []assignment.Identity     // the successor's frozen identity records
+	Incumbent       []assignment.Identity     // the fabricated last acknowledged committee (K)
+	BaseAssignment  [32]byte                  // its assignment hash
+	Authorization   *assignment.Authorization // the recovery authorization the candidate carries
+	Prev            *Fixture                  // the first activation this one follows, with Options.After
+	History         *q3format.History         // the verified history through this activation, when it is a valid one
+	GenesisEVM      []*testutils.TestNode     // the EVM validators of the genesis configuration (K's EVM members, which the primary keeps three of)
 }
 
 // Signers maps node id to signer for a committee.
@@ -595,7 +594,7 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 	succ, err := epochtrust.NewSuccessor(f.ShardConf, validators)
 	require.NoError(t, err)
 	f.Successor = succ
-	ctx := evmassign.PoPContext{Network: Network, Attempt: attempt}
+	ctx := assignment.PoPContext{Network: Network, Attempt: attempt}
 	copy(ctx.Predecessor[:], oldID)
 	var bindings []epochtrust.Binding
 	for i, k := range keys {
@@ -603,7 +602,7 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 	}
 	f.Identities = identityfix.Identities(root, succ, bindings)
 	var err2 error
-	ctx.Identities, err2 = evmassign.IdentitiesDigest(f.Identities)
+	ctx.Identities, err2 = assignment.IdentitiesDigest(f.Identities)
 	require.NoError(t, err2)
 	// K is a fabricated incumbent committee bound to the installed validators; tests that run lifecycle checks record it as the
 	// shard's genesis baseline (Incumbent, BaseAssignment).
@@ -622,15 +621,15 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 			incBindings = append(incBindings, epochtrust.Binding{RootNodeID: id, EVMNodeID: v.NodeID})
 		}
 		f.Incumbent = identityfix.Identities(incRoot, f.ShardConf, incBindings)
-		incDigest, err2 := evmassign.IdentitiesDigest(f.Incumbent)
+		incDigest, err2 := assignment.IdentitiesDigest(f.Incumbent)
 		require.NoError(t, err2)
-		f.BaseAssignment, err2 = evmassign.AssignmentHash(f.ShardConf, incDigest)
+		f.BaseAssignment, err2 = assignment.AssignmentHash(f.ShardConf, incDigest)
 		require.NoError(t, err2)
 	}
 	f.Authorization = identityfix.Authorization(Network, oldID, f.BaseAssignment, f.Incumbent)
-	var pops []evmassign.PoP
+	var pops []assignment.PoP
 	for _, k := range keys {
-		pop, err := evmassign.SignPoP(k.signer, ctx, succ, k.info.NodeID)
+		pop, err := assignment.SignPoP(k.signer, ctx, succ, k.info.NodeID)
 		require.NoError(t, err)
 		pops = append(pops, pop)
 	}
@@ -639,7 +638,7 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 	require.NoError(t, err)
 	old, err := epochtrust.PDRHash(f.ShardConf)
 	require.NoError(t, err)
-	c := evmassign.Candidate{Version: evmassign.CandidateVersion, Kind: evmassign.KindPrimary, Network: Network, Predecessor: bytes.Clone(oldID), Attempt: attempt, RootMembers: root,
+	c := assignment.Candidate{Version: assignment.CandidateVersion, Kind: assignment.KindPrimary, Network: Network, Predecessor: bytes.Clone(oldID), Attempt: attempt, RootMembers: root,
 		OldShardEpoch: f.ShardConf.Epoch, OldActiveHash: old[:], Assignment: raw, PoPs: pops, Bindings: bindings, Identities: f.Identities, Authorization: f.Authorization}
 	if o.MutateCandidate != nil {
 		o.MutateCandidate(&c)
@@ -675,9 +674,9 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 // candidate is exactly K with no fresh proofs, naming the assignment it replaces.
 func (f *Fixture) recoveryAssignment(t *testing.T, o Options, oldID []byte) [32]byte {
 	t.Helper()
-	first, err := evmassign.DecodeCandidate(o.After.Candidate)
+	first, err := assignment.DecodeCandidate(o.After.Candidate)
 	require.NoError(t, err)
-	lc, succ, root, bindings, err := evmassign.DeriveRecovery(evmassign.Head{Candidate: first, Successor: o.After.Successor}, o.Installed)
+	lc, succ, root, bindings, err := assignment.DeriveRecovery(assignment.Head{Candidate: first, Successor: o.After.Successor}, o.Installed)
 	require.NoError(t, err)
 	f.Successor, f.Incumbent, f.BaseAssignment, f.Authorization, f.Identities = succ, o.After.Incumbent, o.After.BaseAssignment, lc.Authorization, lc.Identities
 	f.EVMSigners = make(map[string]abcrypto.Signer)
@@ -688,7 +687,7 @@ func (f *Fixture) recoveryAssignment(t *testing.T, o Options, oldID []byte) [32]
 	require.NoError(t, err)
 	old, err := epochtrust.PDRHash(f.ShardConf)
 	require.NoError(t, err)
-	c := evmassign.Candidate{Version: evmassign.CandidateVersion, Kind: evmassign.KindRecovery, Network: Network, Predecessor: bytes.Clone(oldID), Attempt: attempt,
+	c := assignment.Candidate{Version: assignment.CandidateVersion, Kind: assignment.KindRecovery, Network: Network, Predecessor: bytes.Clone(oldID), Attempt: attempt,
 		RootMembers: root, OldShardEpoch: f.ShardConf.Epoch, OldActiveHash: old[:], Assignment: raw, Bindings: bindings, Identities: lc.Identities,
 		Authorization: lc.Authorization, ReplacedAssignment: lc.ReplacedAssignment}
 	if o.MutateCandidate != nil {

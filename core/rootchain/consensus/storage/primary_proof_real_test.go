@@ -5,8 +5,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -28,8 +29,8 @@ func newRealAdmission(t *testing.T) realAdmission {
 	}}
 }
 
-func (r realAdmission) companion(t *testing.T, witness []byte, pops []evmassign.EVMPoP) storage.FreezeCompanion {
-	proof, err := evmassign.PrimaryProof{Witness: witness, PoPs: pops}.Encode()
+func (r realAdmission) companion(t *testing.T, witness []byte, pops []assignment.EVMPoP) storage.FreezeCompanion {
+	proof, err := assignment.PrimaryProof{Witness: witness, PoPs: pops}.Encode()
 	require.NoError(t, err)
 	return storage.FreezeCompanion{Version: storage.FreezeV4VersionForTest, Proof: proof}
 }
@@ -38,7 +39,7 @@ func (r realAdmission) frozenAt(root [32]byte) *storage.ShardInfo {
 	return &storage.ShardInfo{IR: &types.InputRecord{Hash: bytes.Clone(root[:])}}
 }
 
-func (r realAdmission) admit(t *testing.T, fc storage.FreezeCompanion, c evmassign.Candidate, root [32]byte) error {
+func (r realAdmission) admit(t *testing.T, fc storage.FreezeCompanion, c assignment.Candidate, root [32]byte) error {
 	return storage.VerifyPrimaryProofForTest(fc, c, r.frozenAt(root), r.services)
 }
 
@@ -53,7 +54,7 @@ func TestARealPrimaryProofIsRefusedForEachBreakage(t *testing.T) {
 	good := r.companion(t, r.p.Witness, r.p.PoPs)
 	require.NoError(t, r.admit(t, good, r.p.Candidate, r.p.StateRoot), "the control")
 
-	refused := func(name string, fc storage.FreezeCompanion, c evmassign.Candidate, root [32]byte) {
+	refused := func(name string, fc storage.FreezeCompanion, c assignment.Candidate, root [32]byte) {
 		t.Helper()
 		err := r.admit(t, fc, c, root)
 		require.ErrorIs(t, err, storage.ErrPrimaryProofRefused, name)
@@ -71,10 +72,10 @@ func TestARealPrimaryProofIsRefusedForEachBreakage(t *testing.T) {
 	refused("a tampered witness", r.companion(t, tampered, r.p.PoPs), r.p.Candidate, r.p.StateRoot)
 
 	// the proofs: another member's signature in a member's place
-	swapped := append([]evmassign.EVMPoP{}, r.p.PoPs...)
+	swapped := append([]assignment.EVMPoP{}, r.p.PoPs...)
 	swapped[0], swapped[1] = swapped[1], swapped[0]
 	refused("PoPs of other members", r.companion(t, r.p.Witness, swapped), r.p.Candidate, r.p.StateRoot)
-	forged := append([]evmassign.EVMPoP{}, r.p.PoPs...)
+	forged := append([]assignment.EVMPoP{}, r.p.PoPs...)
 	forged[0].Signature = bytes.Clone(r.p.PoPs[1].Signature)
 	refused("another member's signature", r.companion(t, r.p.Witness, forged), r.p.Candidate, r.p.StateRoot)
 
@@ -87,7 +88,7 @@ func TestARealPrimaryProofIsRefusedForEachBreakage(t *testing.T) {
 	refused("another result", good, other, r.p.StateRoot)
 
 	// the candidate's identity records are not the committed ones
-	ids := append([]evmassign.Identity{}, r.p.Candidate.Identities...)
+	ids := append([]assignment.Identity{}, r.p.Candidate.Identities...)
 	ids[0].OperatorPayee = bytes.Repeat([]byte{9}, len(ids[0].OperatorPayee))
 	changed := r.p.Candidate
 	changed.Identities = ids
@@ -103,6 +104,6 @@ func TestARealPrimaryProofIsRefusedForEachBreakage(t *testing.T) {
 
 	// and a recovery, or a chain without the election pinned, carries no proof at all
 	recovery := r.p.Candidate
-	recovery.Kind = evmassign.KindRecovery
+	recovery.Kind = assignment.KindRecovery
 	require.ErrorIs(t, r.admit(t, good, recovery, r.p.StateRoot), storage.ErrPrimaryProofUnexpected)
 }

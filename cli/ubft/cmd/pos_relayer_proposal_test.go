@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
-	"github.com/spf13/cobra"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,7 +14,10 @@ import (
 	"testing"
 	"time"
 
+	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
+	handoffassign "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/relayer"
@@ -169,9 +170,9 @@ func TestPosRelayerProposalFeedsTheHandoffPipelineAndVerifyPrimaryAcceptsIt(t *t
 
 	proposal, err := readEVMAssignment(assignment)
 	require.NoError(t, err)
-	require.EqualValues(t, evmassign.KindPrimary, proposal.Kind)
+	require.EqualValues(t, handoffassign.KindPrimary, proposal.Kind)
 	require.Equal(t, p.PoPs, proposal.EVMPoPs, "the members' EVM possession proofs travel in the proposal, ordered by member")
-	cand := evmassign.Candidate{Kind: evmassign.KindPrimary, Identities: proposal.Identities, Authorization: proposal.Authorization}
+	cand := handoffassign.Candidate{Kind: handoffassign.KindPrimary, Identities: proposal.Identities, Authorization: proposal.Authorization}
 	require.NoError(t, evmassign.VerifyPrimary(cand, p.Deployment, p.Facts, proposal.EVMPoPs), "the assembled proposal is what the root's primary check accepts")
 
 	t.Run("an EVM possession proof the election did not store is refused before anything is written", func(t *testing.T) {

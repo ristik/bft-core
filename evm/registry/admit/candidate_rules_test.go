@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 )
 
 // VerifyCandidateRules is item (5) of VerifyRegistryOutput, moved (#1306): a leader runs it before it orders a Prepare, so a candidate it
@@ -21,10 +21,10 @@ func TestVerifyCandidateRulesIsAdmissionItemFive(t *testing.T) {
 	evmOnly.Verify.CurrentRoot = w.jRoot
 	err := VerifyCandidateRules(evmOnly.Candidate, evmOnly.Verify, evmOnly.Lifecycle)
 	require.ErrorIs(t, err, ErrH3)
-	require.ErrorIs(t, err, evmassign.ErrEVMOnly)
+	require.ErrorIs(t, err, assignment.ErrEVMOnly)
 	_, full := VerifyRegistryOutput(evmOnly)
 	require.ErrorIs(t, full, ErrH3)
-	require.ErrorIs(t, full, evmassign.ErrEVMOnly)
+	require.ErrorIs(t, full, assignment.ErrEVMOnly)
 	require.Equal(t, err.Error(), full.Error(), "admission refuses with exactly the error of the leader-side check")
 
 	// every item-(5) refusal of the admission table is the check's too

@@ -6,12 +6,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
 	testsig "github.com/unicitynetwork/bft-core/internal/testutils/sig"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -645,10 +645,10 @@ type mockOrchestration struct {
 	shardConfigs func(rootRound uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error)
 	shardConfig  func(partitionID types.PartitionID, shardID types.ShardID, rootRound uint64) (*types.PartitionDescriptionRecord, error)
 	// identities, when set, is the acknowledged incumbent baseline (the genesis committee of the shard).
-	identities func() ([]evmassign.Identity, [32]byte)
+	identities func() ([]assignment.Identity, [32]byte)
 }
 
-func (mo mockOrchestration) AcknowledgedIdentities(types.PartitionID, types.ShardID, uint64) ([]evmassign.Identity, [32]byte, error) {
+func (mo mockOrchestration) AcknowledgedIdentities(types.PartitionID, types.ShardID, uint64) ([]assignment.Identity, [32]byte, error) {
 	if mo.identities == nil {
 		return nil, [32]byte{}, ErrLifecycle
 	}
@@ -657,7 +657,7 @@ func (mo mockOrchestration) AcknowledgedIdentities(types.PartitionID, types.Shar
 }
 
 // DerivedChain is empty: a mock keeps no committed handoff history.
-func (mo mockOrchestration) DerivedChain(types.PartitionID, types.ShardID, uint64) ([]evmassign.ChainStep, error) {
+func (mo mockOrchestration) DerivedChain(types.PartitionID, types.ShardID, uint64) ([]assignment.ChainStep, error) {
 	return nil, nil
 }
 

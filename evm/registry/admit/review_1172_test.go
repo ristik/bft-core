@@ -11,6 +11,7 @@ import (
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -60,7 +61,7 @@ func TestMaterializePrunesBeforeTheBound(t *testing.T) {
 		w.members[i] = member{id: i, root: fmt.Sprintf("r%02d", i), evm: fmt.Sprintf("e%02d", i), rk: mkKey(t, byte(40+i)), ek: mkKey(t, byte(80+i))}
 	}
 	rule := vrschema.RuleID("fork")
-	var old, next []evmassign.Identity
+	var old, next []assignment.Identity
 	var table rulesupport.SupportTable
 	for i := uint64(1); i <= 17; i++ {
 		id := w.identity(i)
@@ -88,7 +89,7 @@ func TestMaterializePrunesBeforeTheBound(t *testing.T) {
 	}
 
 	// a rotated binding: the old entry is pruned and the new one materializes
-	rotated := append([]evmassign.Identity(nil), old...)
+	rotated := append([]assignment.Identity(nil), old...)
 	rotated[3].Generation = 2
 	rs := []vrschema.Readiness{{Commitments: []rulesupport.SupportCommitment{w.commitment(rotated[3], rule)}}}
 	got, err = MaterializeJ(table, rs, rotated)

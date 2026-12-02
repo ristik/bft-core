@@ -9,6 +9,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 )
 
 // The committed-candidate decoder reads a VR chain's candidate v6 without vrschema or vradmit being linked (this package's tests link
@@ -31,24 +32,24 @@ func TestDecodeCommittedCandidateReadsTheFrozenV6WithoutVRLinked(t *testing.T) {
 		}
 		if b, ok := v.Expect["bytes"].(string); ok {
 			data := common.FromHex(b)
-			c, err := DecodeCommittedCandidate(data)
+			c, err := assignment.DecodeCommittedCandidate(data)
 			require.NoError(t, err, v.Name)
-			require.EqualValues(t, CandidateVersion, c.Version, "the view is a v5 candidate")
+			require.EqualValues(t, assignment.CandidateVersion, c.Version, "the view is a v5 candidate")
 			require.Nil(t, c.Changes)
-			view, ref, rc, err := DecodeCandidateV6View(data)
+			view, ref, rc, err := assignment.DecodeCandidateV6View(data)
 			require.NoError(t, err)
 			require.Equal(t, c, view)
 			require.Len(t, ref, 32)
 			require.NotEmpty(t, rc)
 			sum := sha256.Sum256(data)
 			require.Equal(t, v.Expect["digest"], "0x"+common.Bytes2Hex(sum[:]), "the bound digest is of the v6 bytes")
-			_, err = DecodeCandidate(data)
+			_, err = assignment.DecodeCandidate(data)
 			require.Error(t, err, "the strict v5 decoder refuses v6")
 			n++
 		}
 		if b, ok := v.Input["bytes"].(string); ok {
-			_, err := DecodeCommittedCandidate(common.FromHex(b))
-			require.ErrorIs(t, err, ErrCandidate, v.Name)
+			_, err := assignment.DecodeCommittedCandidate(common.FromHex(b))
+			require.ErrorIs(t, err, assignment.ErrCandidate, v.Name)
 			n++
 		}
 	}

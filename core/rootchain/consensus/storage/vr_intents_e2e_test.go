@@ -9,10 +9,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -39,7 +39,7 @@ type vxReal struct {
 
 func (f *vxFixture) output() vrhandoff.Output {
 	changes := []vrschema.RegistryChange{{ID: 4, Kind: f.cand.RegistryChanges[0].Kind, Payload: f.cand.RegistryChanges[0].Payload}}
-	return vrhandoff.Output{State: f.state, Members: append(append([]evmassign.Identity(nil), f.j[2:]...), f.j[:2]...), Changes: changes}
+	return vrhandoff.Output{State: f.state, Members: append(append([]assignment.Identity(nil), f.j[2:]...), f.j[:2]...), Changes: changes}
 }
 
 func newVXReal(t *testing.T) *vxReal {

@@ -13,6 +13,7 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -60,7 +61,7 @@ type VRStateAuthority interface {
 	// VerifyOutput verifies the Freeze v5 witness at the frozen parent and admits the candidate over the certified root facts.
 	VerifyOutput(witness []byte, stateRoot [32]byte, resultID vrword.Word, admission func(vradmit.OutputState) (vradmit.Admission, error)) (vradmit.Verified, error)
 	// VerifyReject checks the witness and the claimed reason over the same parent and acknowledged committee.
-	VerifyReject(witness []byte, stateRoot [32]byte, context VRRejectContext, committee func() ([]evmassign.Identity, []evmassign.Identity, error)) (vradmit.RejectState, error)
+	VerifyReject(witness []byte, stateRoot [32]byte, context VRRejectContext, committee func() ([]assignment.Identity, []assignment.Identity, error)) (vradmit.RejectState, error)
 	// VerifyRetirement is the three-account HolderRetirement witness; blockProgress and inFlight are the carrying block's root facts.
 	VerifyRetirement(witness []byte, stateRoot [32]byte, h recordcodec.HolderRetirement, blockProgress uint64, inFlight bool) (vrschema.RetirementWitness, error)
 }
@@ -96,7 +97,7 @@ type VRIntentQuery struct {
 // successor body of the current epoch carries (nil where no authority links one: the committed opening derives no body).
 type VRRootFacts struct {
 	Installed *types.PartitionDescriptionRecord
-	Lifecycle evmassign.LifecycleContext
+	Lifecycle assignment.LifecycleContext
 	Fold      vrschema.FoldInput
 	Link      []byte
 	// Predecessor is the authority's current body identity, the predecessor every record of this epoch names (at the genesis epoch the
@@ -331,7 +332,7 @@ func (a *vrFreezeAuthority) VerifyFreeze(r handoffstate.OrderedHandoffRecord, co
 	if err != nil || fc.Version != freezeV3Version || len(fc.Preimage) == 0 {
 		return nil, fmt.Errorf("%w: a VR chain admits Freeze v5 and the exact-recovery V3 companion only", ErrVRFreeze)
 	}
-	if c, err := evmassign.DecodeCandidate(fc.Preimage); err != nil || c.Kind != evmassign.KindRecovery {
+	if c, err := assignment.DecodeCandidate(fc.Preimage); err != nil || c.Kind != assignment.KindRecovery {
 		return nil, fmt.Errorf("%w: a V3 companion on a VR chain is an exact recovery only", ErrVRFreeze)
 	}
 	return a.handoffAuthority.VerifyFreeze(r, companion)
@@ -398,7 +399,7 @@ func (x *ExecutedBlock) admitV5(v *vrStep, pos *posStep, svc *VRServices, r hand
 	if err != nil {
 		return errors.Join(ErrHandoffRecord, ErrVRFreeze, err)
 	}
-	if cand.Kind != evmassign.KindPrimary || len(cand.SourceRef) != 32 {
+	if cand.Kind != assignment.KindPrimary || len(cand.SourceRef) != 32 {
 		return fmt.Errorf("%w: a Freeze v5 carries a primary registry candidate", ErrVRFreeze)
 	}
 	if pending := frozen.TR.Epoch != frozen.IR.Epoch; pending && cand.Supersedes == nil {
@@ -497,13 +498,13 @@ func (x *ExecutedBlock) admitV5(v *vrStep, pos *posStep, svc *VRServices, r hand
 // context, the successor root members, the control partition and weight rules, and the installed EVM configuration with the current root
 // committee. admitV5 and VRCandidateCheck both build it here.
 func vrH3Context(network, attempt uint64, predecessor []byte, body q3format.BodyV3, installed *types.PartitionDescriptionRecord,
-	current []trust.RootMember) evmassign.VerifyContext {
+	current []trust.RootMember) assignment.VerifyContext {
 	var successorRoot []trust.RootMember
 	for _, m := range body.Members {
 		successorRoot = append(successorRoot, trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
 	}
-	vc := evmassign.VerifyContext{BindingContext: evmassign.BindingContext{ControlPartition: handoffstate.D4ControlPartition, SuccessorRoot: successorRoot,
-		PoPContext: evmassign.PoPContext{Network: network, Attempt: attempt}, Rules: weightvalidation.EVMRules(weightvalidation.ModeWeighted)},
+	vc := assignment.VerifyContext{BindingContext: assignment.BindingContext{ControlPartition: handoffstate.D4ControlPartition, SuccessorRoot: successorRoot,
+		PoPContext: assignment.PoPContext{Network: network, Attempt: attempt}, Rules: weightvalidation.EVMRules(weightvalidation.ModeWeighted)},
 		Current: installed, CurrentRoot: current}
 	copy(vc.Predecessor[:], predecessor)
 	return vc
@@ -524,7 +525,7 @@ func (x *ExecutedBlock) VRCandidateCheck(orchestration Orchestration, authority 
 	if err != nil {
 		return errors.Join(vradmit.ErrH3, err)
 	}
-	if cand.Kind != evmassign.KindPrimary || len(cand.SourceRef) != 32 {
+	if cand.Kind != assignment.KindPrimary || len(cand.SourceRef) != 32 {
 		return fmt.Errorf("%w: not a primary registry candidate", vradmit.ErrH3)
 	}
 	confs, err := orchestration.ShardConfigs(round)
@@ -588,14 +589,14 @@ func (p *posStep) ackVR(v *vrStep, candidates candidateSource, round, timestamp,
 	if s.StagedBody != p.state.Pending[0].BodyID {
 		return fmt.Errorf("%w: the acknowledged primary is not the staged one", ErrPosSource)
 	}
-	var result, assignment [32]byte
-	var installed []evmassign.Identity
+	var result, assignmentID [32]byte
+	var installed []assignment.Identity
 	for i, h := range p.state.Pending {
 		preimage, err := retainedCandidateView(candidates, h.BodyID[:])
 		if err != nil || len(preimage) == 0 {
 			return errors.Join(ErrPosSource, fmt.Errorf("candidate of pending handoff %d unavailable", i), err)
 		}
-		c, err := evmassign.DecodeCandidate(preimage)
+		c, err := assignment.DecodeCandidate(preimage)
 		if err != nil {
 			return errors.Join(ErrPosSource, err)
 		}
@@ -604,7 +605,7 @@ func (p *posStep) ackVR(v *vrStep, candidates candidateSource, round, timestamp,
 		} else if c.ResultID() != result {
 			return fmt.Errorf("%w: the recovery names another election result than its primary", ErrPosSource)
 		}
-		if assignment, err = c.AssignmentID(); err != nil {
+		if assignmentID, err = c.AssignmentID(); err != nil {
 			return errors.Join(ErrPosSource, err)
 		}
 		installed = c.Identities
@@ -613,7 +614,7 @@ func (p *posStep) ackVR(v *vrStep, candidates candidateSource, round, timestamp,
 		return fmt.Errorf("%w: the acknowledged result is not the staged one", ErrPosSource)
 	}
 	recovered := len(p.state.Pending) == 2
-	next, recs, err := p.state.AckBoundary(round, timestamp, result, assignment, evmEpoch, s.StagedBitmap)
+	next, recs, err := p.state.AckBoundary(round, timestamp, result, assignmentID, evmEpoch, s.StagedBitmap)
 	if err != nil {
 		return errors.Join(ErrPosSource, err)
 	}
@@ -637,8 +638,8 @@ func (p *posStep) ackVR(v *vrStep, candidates candidateSource, round, timestamp,
 
 // vrCommittee reads the acknowledged committee of the designated EVM shard from committed history, and with it every binding rule support
 // may name: the acknowledged committee followed by the latest pending step's identities (a pending K, or J awaiting its acknowledgement).
-func vrCommittee(state ShardStates, confs map[types.PartitionShardID]*types.PartitionDescriptionRecord, orchestration Orchestration) func() ([]evmassign.Identity, []evmassign.Identity, error) {
-	return func() ([]evmassign.Identity, []evmassign.Identity, error) {
+func vrCommittee(state ShardStates, confs map[types.PartitionShardID]*types.PartitionDescriptionRecord, orchestration Orchestration) func() ([]assignment.Identity, []assignment.Identity, error) {
+	return func() ([]assignment.Identity, []assignment.Identity, error) {
 		key, found, err := frozenEVMShard(state, confs)
 		if err != nil || !found {
 			return nil, nil, errors.Join(ErrVRMode, errors.New("no designated EVM shard"), err)
@@ -651,7 +652,7 @@ func vrCommittee(state ShardStates, confs map[types.PartitionShardID]*types.Part
 		if err != nil {
 			return nil, nil, err
 		}
-		all := append([]evmassign.Identity(nil), lctx.Incumbent...)
+		all := append([]assignment.Identity(nil), lctx.Incumbent...)
 		if lctx.Head != nil {
 			all = append(all, lctx.Head.Candidate.Identities...)
 		}

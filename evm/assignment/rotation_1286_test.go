@@ -28,7 +28,7 @@ func TestInPlaceEVMRotationDigestsNameTheNewKeyAtTheSameGeneration(t *testing.T)
 	newHash, err := BindingHash(rotated)
 	require.NoError(t, err)
 	require.NotEqual(t, oldHash, newHash, "the frozen binding hash names the new EVM key")
-	require.NotEqual(t, old.BindingRef(), rotated.BindingRef(), "a commitment under the old binding ref does not count for the rotated binding")
+	require.NotEqual(t, BindingRef(old), BindingRef(rotated), "a commitment under the old binding ref does not count for the rotated binding")
 
 	oldDigest := PoPDigest(d, facts.ResultID, facts.AssignmentID, facts.SnapshotDigest, facts.Attempt, cids[0], old.Generation, old.EVMKey)
 	newDigest := PoPDigest(d, facts.ResultID, facts.AssignmentID, facts.SnapshotDigest, facts.Attempt, cids[0], rotated.Generation, rotated.EVMKey)

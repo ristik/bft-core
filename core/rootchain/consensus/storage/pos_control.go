@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
@@ -75,7 +76,7 @@ type ClosureFacts struct {
 	HRound       uint64   // H.OrderedRound
 	TerminalRoot [32]byte // the verified old proof's root-consensus state root
 	AssignmentID [32]byte // the assignment hash of the EVM assignment H terminates
-	Closed       []evmassign.Identity
+	Closed       []assignment.Identity
 }
 
 // ClosureAuthority verifies the retained canonical bundle bytes of a closed epoch against the historical authority of that epoch
@@ -512,11 +513,11 @@ func primaryResultOf(preimage []byte) ([]byte, error) {
 	if len(preimage) == 0 {
 		return nil, nil
 	}
-	c, err := evmassign.DecodeCandidate(preimage)
+	c, err := assignment.DecodeCandidate(preimage)
 	if err != nil {
 		return nil, errors.Join(ErrPosSource, err)
 	}
-	if c.Kind != evmassign.KindPrimary {
+	if c.Kind != assignment.KindPrimary {
 		return nil, nil
 	}
 	r := c.ResultID()
@@ -677,8 +678,8 @@ func (p *posStep) refuseResolved(companion []byte) error {
 	if err != nil || len(fc.Preimage) == 0 {
 		return nil // judged by the freeze admission itself
 	}
-	c, err := evmassign.DecodeCandidate(fc.Preimage)
-	if err != nil || c.Kind != evmassign.KindPrimary {
+	c, err := assignment.DecodeCandidate(fc.Preimage)
+	if err != nil || c.Kind != assignment.KindPrimary {
 		return nil
 	}
 	if p.state.IsResolved(c.ResultID()) {

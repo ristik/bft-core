@@ -17,8 +17,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -64,7 +64,7 @@ type Staged struct {
 	Body            q3format.BodyV3
 	CandidateDigest [32]byte
 	Attempt         uint64
-	Identities      []evmassign.Identity
+	Identities      []assignment.Identity
 }
 
 // MemberConfig is one node's member participation.
@@ -325,10 +325,10 @@ type memberState struct {
 	intent      vrhandoff.Intent
 	digest      [32]byte
 	rootEpoch   uint64
-	self        evmassign.Identity
+	self        assignment.Identity
 	successor   bool
 	supportOnly bool
-	incumbent   *evmassign.Identity // separate support binding for a root that is also a successor
+	incumbent   *assignment.Identity // separate support binding for a root that is also a successor
 	popHeld     bool
 	view        uint64
 	prepared    bool
@@ -342,7 +342,7 @@ type memberState struct {
 	prepBody     q3format.BodyV3
 	schedule     []rules.Activation
 	table        rulesupport.SupportTable
-	successors   []evmassign.Identity
+	successors   []assignment.Identity
 	// tok names the committed state this snapshot was taken over: a decision to sign or send is released only while it still holds
 	tok stateToken
 }

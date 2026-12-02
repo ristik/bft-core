@@ -12,7 +12,7 @@ import (
 	"github.com/unicitynetwork/bft-core/b1state"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -88,7 +88,7 @@ func vrPosAccounts(in vrGenesisInput, d vrDeploymentFile) (map[common.Address]st
 
 // vrPosExpectedState rewrites VR's expected genesis storage for the PoS module: its cached metadata (V+16..V+21), holder 0
 // (V+36, V+49, the holder count in V+6). The module account itself holds no storage.
-func vrPosExpectedState(in vrGenesisInput, d vrDeploymentFile, identities []evmassign.Identity, vr vrStorage, moduleCode [32]byte) error {
+func vrPosExpectedState(in vrGenesisInput, d vrDeploymentFile, identities []assignment.Identity, vr vrStorage, moduleCode [32]byte) error {
 	V := vrschema.VRSlot
 	custody, err := vrAddress("PoS custody", d.Custody)
 	if err != nil {
@@ -136,7 +136,7 @@ func vrPosExpectedState(in vrGenesisInput, d vrDeploymentFile, identities []evma
 // vrCheckPosStack binds the P85 stack to the plan: every account allocated with the code hash the report names, custody holding exactly the
 // bonds and the reward pool exactly its funding, custody's deployment domain VR, and each genesis identity's member digest in custody the
 // one the roots' genesis identity carries (so a closure of the genesis assignment derives the digest custody stored).
-func vrCheckPosStack(in vrGenesisInput, d vrDeploymentFile, identities []evmassign.Identity, alloc map[common.Address]vrAllocAccount, posAccts map[common.Address]string) error {
+func vrCheckPosStack(in vrGenesisInput, d vrDeploymentFile, identities []assignment.Identity, alloc map[common.Address]vrAllocAccount, posAccts map[common.Address]string) error {
 	fail := func(f string, a ...any) error { return fmt.Errorf("%w: "+f, append([]any{ErrVRGenesis}, a...)...) }
 	hashes := map[string]string{"custody": d.CustodyCodeHash, "election": d.ElectionCodeHash, "policy": d.PolicyCodeHash, "rewardPool": d.RewardPoolCodeHash}
 	if d.ElectionPublication != "" {

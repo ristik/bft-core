@@ -8,8 +8,8 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -483,7 +483,7 @@ func genFold(b *vb) {
 	popsFor := func(id uint64, part uint32, n int) RegistryChange { // a two-validator addition with proofs of the first n keys
 		p := fxPDR(part, 3, 0, 20, 2)
 		keys := fxPDR(part, 3, 0, 20, 3).Validators // the configuration's two validators and a third key
-		var ps []evmassign.PoP
+		var ps []assignment.PoP
 		raw := mustCBOR(p)
 		for i := 0; i < n; i++ {
 			v := keys[i]
@@ -495,7 +495,7 @@ func genFold(b *vb) {
 			if err != nil {
 				panic(err)
 			}
-			ps = append(ps, evmassign.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig})
+			ps = append(ps, assignment.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig})
 		}
 		return RegistryChange{ID: id, Kind: uint64(KindAddPartition), Payload: mustChange(KindAddPartition, raw, mustCBOR(ps))}
 	}

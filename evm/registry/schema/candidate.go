@@ -7,7 +7,7 @@ import (
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -40,13 +40,13 @@ type CandidateV6 struct {
 	OldShardEpoch      uint64
 	OldActiveHash      []byte
 	Assignment         []byte
-	PoPs               []evmassign.PoP
-	Supersedes         *evmassign.Supersession
+	PoPs               []assignment.PoP
+	Supersedes         *assignment.Supersession
 	Bindings           []epochtrust.Binding
-	Identities         []evmassign.Identity
-	Authorization      *evmassign.Authorization
+	Identities         []assignment.Identity
+	Authorization      *assignment.Authorization
 	ReplacedAssignment []byte
-	Changes            []evmassign.Change
+	Changes            []assignment.Change
 	SourceRef          []byte
 	RegistryChanges    []RegistryChange
 }
@@ -162,13 +162,13 @@ func (c CandidateV6) canonicalLists() CandidateV6 {
 		c.RootMembers = []epochtrust.RootMember{}
 	}
 	if c.PoPs == nil {
-		c.PoPs = []evmassign.PoP{}
+		c.PoPs = []assignment.PoP{}
 	}
 	if c.Bindings == nil {
 		c.Bindings = []epochtrust.Binding{}
 	}
 	if c.Identities == nil {
-		c.Identities = []evmassign.Identity{}
+		c.Identities = []assignment.Identity{}
 	}
 	if c.RegistryChanges == nil {
 		c.RegistryChanges = []RegistryChange{}

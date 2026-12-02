@@ -8,11 +8,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
@@ -45,7 +45,7 @@ func TestVRPrimaryFreezeThroughTheExecutor(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, f.q3.Encode(), body)
 	require.Equal(t, f.candRaw, v6)
-	c5, err := evmassign.DecodeCandidate(v5)
+	c5, err := assignment.DecodeCandidate(v5)
 	require.NoError(t, err, "the v5 view is what the install, lifecycle and acknowledgement paths decode")
 	require.Equal(t, f.r, vrword.Word(c5.ResultID()))
 	require.NotEmpty(t, receipts)

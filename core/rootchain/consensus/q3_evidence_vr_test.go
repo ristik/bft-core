@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/proof"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
@@ -41,9 +41,9 @@ func TestVRActivationEvidenceCarriesTheCandidateV6(t *testing.T) {
 	// the shard side: the activation proof authenticates the same bytes and derives the same next configuration as the v5 view
 	require.NoError(t, activationproof.AuthenticateCandidate(entry, f.Proof.Record, f.Candidate))
 	require.Error(t, activationproof.AuthenticateCandidate(entry, f.Proof.Record, view), "the v5 view is not what the body binds")
-	_, fromV6, err := evmassign.ActivatedFromPreimage(f.Candidate, f.Proof.Record.ActivationRound)
+	_, fromV6, err := assignment.ActivatedFromPreimage(f.Candidate, f.Proof.Record.ActivationRound)
 	require.NoError(t, err)
-	_, fromView, err := evmassign.ActivatedFromPreimage(view, f.Proof.Record.ActivationRound)
+	_, fromView, err := assignment.ActivatedFromPreimage(view, f.Proof.Record.ActivationRound)
 	require.NoError(t, err)
 	a, err := epochtrust.PDRHash(fromV6)
 	require.NoError(t, err)
@@ -77,9 +77,9 @@ func TestVRActivationEvidenceCarriesTheCandidateV6(t *testing.T) {
 	require.Error(t, err, "a link over the v5 view does not bind the committed digest")
 
 	// the committed decoder reads both generations; the strict v5 decoder still refuses the v6 bytes
-	_, err = evmassign.DecodeCandidate(f.Candidate)
+	_, err = assignment.DecodeCandidate(f.Candidate)
 	require.Error(t, err)
-	got, err := evmassign.DecodeCommittedCandidate(f.Candidate)
+	got, err := assignment.DecodeCommittedCandidate(f.Candidate)
 	require.NoError(t, err)
 	require.Equal(t, vradmit.V5Of(v6).Identities, got.Identities)
 }

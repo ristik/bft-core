@@ -14,9 +14,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -26,14 +26,14 @@ type handoffOperatorStub struct {
 	// notPrepared is how many endorsement attempts per validator are refused before the Prepare is "committed".
 	notPrepared int
 	attempts    int
-	proposal    *evmassign.Proposal
+	proposal    *assignment.Proposal
 	evmCalls    int
 	endorseErr  error
 	// lapsedPlans is how many plans (attempts) end with the Prepare lapsed before they are endorsed.
 	lapsedPlans int
 }
 
-func (s *handoffOperatorStub) PlanHandoff(_ *types.RootTrustBaseV1, p *evmassign.Proposal) (abdrc.HandoffApprovalMsg, error) {
+func (s *handoffOperatorStub) PlanHandoff(_ *types.RootTrustBaseV1, p *assignment.Proposal) (abdrc.HandoffApprovalMsg, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.planCalls++

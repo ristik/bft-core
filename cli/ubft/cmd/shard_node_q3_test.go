@@ -14,11 +14,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/engineapi"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3process"
@@ -79,7 +79,7 @@ func TestTheNextConfigurationIsTheCandidatesActivatedAssignmentOrTheUnchangedOne
 	f := q3fixture.New(t, q3fixture.Options{Assignment: true})
 	next, err := q3NextConf(active, f.Proof, f.Candidate)
 	require.NoError(t, err)
-	_, activated, err := evmassign.ActivatedFromPreimage(f.Candidate, f.Proof.Record.ActivationRound)
+	_, activated, err := assignment.ActivatedFromPreimage(f.Candidate, f.Proof.Record.ActivationRound)
 	require.NoError(t, err)
 	want, err := activated.Hash(crypto.SHA256)
 	require.NoError(t, err)
@@ -87,7 +87,7 @@ func TestTheNextConfigurationIsTheCandidatesActivatedAssignmentOrTheUnchangedOne
 	require.NotEqual(t, active, next)
 
 	_, err = q3NextConf(active, f.Proof, []byte("not a candidate"))
-	require.ErrorIs(t, err, evmassign.ErrCandidate)
+	require.ErrorIs(t, err, assignment.ErrCandidate)
 }
 
 // installerFixture is a shard installer over a real activation (the fixture's old committee, checkpoint and candidate) whose node-side
@@ -343,7 +343,7 @@ func TestTheLaneNodeWiresThePairIntoItsAdapterAndRefusesWhatCannotCarryIt(t *tes
 // readiness; a refused stage announces nothing, and a root-only change (no preimage) names no EVM node.
 func TestStagingAnnouncesTheSuccessorAssignmentsMembers(t *testing.T) {
 	f := q3fixture.New(t, q3fixture.Options{Assignment: true})
-	c, err := evmassign.DecodeCandidate(f.Candidate)
+	c, err := assignment.DecodeCandidate(f.Candidate)
 	require.NoError(t, err)
 	var want []string
 	for _, id := range c.Identities {
@@ -416,7 +416,7 @@ type stageFixture struct {
 func newStageFixture(t *testing.T) stageFixture {
 	t.Helper()
 	f := q3fixture.New(t, q3fixture.Options{Assignment: true})
-	c, err := evmassign.DecodeCandidate(f.Candidate)
+	c, err := assignment.DecodeCandidate(f.Candidate)
 	require.NoError(t, err)
 	var members []string
 	for _, id := range c.Identities {

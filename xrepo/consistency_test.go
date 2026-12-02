@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
@@ -79,14 +79,14 @@ func hx(b []byte) string { return "0x" + hex.EncodeToString(b) }
 
 func label(s string) [32]byte { return sha256.Sum256([]byte(s)) }
 
-func identities(t *testing.T, list []pubIdentity) []evmassign.Identity {
+func identities(t *testing.T, list []pubIdentity) []assignment.Identity {
 	t.Helper()
-	out := make([]evmassign.Identity, len(list))
+	out := make([]assignment.Identity, len(list))
 	for i, x := range list {
 		var sid [32]byte
 		new(big.Int).SetUint64(x.ID).FillBytes(sid[24:])
 		lots := evmassign.LotsDigest(x.LotIDs)
-		out[i] = evmassign.Identity{
+		out[i] = assignment.Identity{
 			StakingID: sid[:], Generation: x.Generation, RootNodeID: "root-" + string(rune('a'+i)), RootKey: unhex(t, x.RootKey),
 			EVMNodeID: "evm-" + string(rune('a'+i)), EVMKey: unhex(t, x.EVMKey), Weight: x.Weight, RawWeight: x.RawWeight,
 			OperatorPayee: unhex(t, x.OperatorPayee), ExposureDigest: lots[:],

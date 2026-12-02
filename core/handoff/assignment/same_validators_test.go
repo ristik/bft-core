@@ -1,4 +1,4 @@
-package evmassign
+package assignment
 
 import (
 	"testing"

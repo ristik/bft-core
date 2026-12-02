@@ -5,8 +5,9 @@ import (
 	"errors"
 	"fmt"
 
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -157,7 +158,7 @@ func (o *OperatorClient) AdvanceWithProof(ctx context.Context, bundle []byte) (s
 // SignHandoffPoP asks the authority for the possession proof its own key owes a coupled handoff: the one signing operation
 // outside certification, narrow and domain-separated (see signingauthority.SignHandoffPoP). It is an operator operation, also served to the
 // automated member on the possession-proof endpoint (PoPClient): the shard node's client channel refuses it.
-func (o *OperatorClient) SignHandoffPoP(ctx context.Context, req signingauthority.HandoffPoPRequest) (evmassign.PoP, error) {
+func (o *OperatorClient) SignHandoffPoP(ctx context.Context, req signingauthority.HandoffPoPRequest) (assignment.PoP, error) {
 	return signHandoffPoP(ctx, o.ex, req)
 }
 
@@ -185,53 +186,53 @@ func NewPoPClient(cfg ClientConfig) (*PoPClient, error) {
 func (c *PoPClient) Close() error { return c.ex.close() }
 
 // SignHandoffPoP asks for the possession proof of the authority's own key (see signingauthority.SignHandoffPoP).
-func (c *PoPClient) SignHandoffPoP(ctx context.Context, req signingauthority.HandoffPoPRequest) (evmassign.PoP, error) {
+func (c *PoPClient) SignHandoffPoP(ctx context.Context, req signingauthority.HandoffPoPRequest) (assignment.PoP, error) {
 	return signHandoffPoP(ctx, c.ex, req)
 }
 
-func signHandoffPoP(ctx context.Context, ex *exchange, req signingauthority.HandoffPoPRequest) (evmassign.PoP, error) {
+func signHandoffPoP(ctx context.Context, ex *exchange, req signingauthority.HandoffPoPRequest) (assignment.PoP, error) {
 	if req.Successor == nil {
-		return evmassign.PoP{}, fmt.Errorf("%w: no successor binding", signingauthority.ErrContextMismatch)
+		return assignment.PoP{}, fmt.Errorf("%w: no successor binding", signingauthority.ErrContextMismatch)
 	}
 	succ, err := types.Cbor.Marshal(req.Successor)
 	if err != nil {
-		return evmassign.PoP{}, err
+		return assignment.PoP{}, err
 	}
 	payload, err := types.Cbor.Marshal(handoffPoPPayload{Domain: req.Domain, Network: req.Context.Network, Attempt: req.Context.Attempt,
 		Predecessor: req.Context.Predecessor[:], Successor: succ, NodeID: req.NodeID, Identities: req.Context.Identities[:]})
 	if err != nil {
-		return evmassign.PoP{}, err
+		return assignment.PoP{}, err
 	}
 	answer, err := ex.call(ctx, opSignHandoffPoP, payload)
 	if err != nil {
-		return evmassign.PoP{}, err
+		return assignment.PoP{}, err
 	}
-	var pop evmassign.PoP
+	var pop assignment.PoP
 	if err := types.Cbor.Unmarshal(answer, &pop); err != nil {
-		return evmassign.PoP{}, fmt.Errorf("decoding the possession proof: %w", err)
+		return assignment.PoP{}, fmt.Errorf("decoding the possession proof: %w", err)
 	}
 	return pop, nil
 }
 
 // SignElectionPoP asks the authority for the EVM possession proof its own key owes a primary candidate (see signingauthority.SignElectionPoP).
-func (o *OperatorClient) SignElectionPoP(ctx context.Context, req signingauthority.ElectionPoPRequest) (evmassign.EVMPoP, error) {
+func (o *OperatorClient) SignElectionPoP(ctx context.Context, req signingauthority.ElectionPoPRequest) (assignment.EVMPoP, error) {
 	cand, err := req.Candidate.Encode()
 	if err != nil {
-		return evmassign.EVMPoP{}, err
+		return assignment.EVMPoP{}, err
 	}
 	d := req.Deployment
 	payload, err := types.Cbor.Marshal(electionPoPPayload{Candidate: cand, NetworkWord: d.NetworkWord[:], ChainID: d.ChainID[:], Custody: d.Custody[:],
 		Election: d.Election[:], Attempt: req.Attempt})
 	if err != nil {
-		return evmassign.EVMPoP{}, err
+		return assignment.EVMPoP{}, err
 	}
 	answer, err := o.ex.call(ctx, opSignElectionPoP, payload)
 	if err != nil {
-		return evmassign.EVMPoP{}, err
+		return assignment.EVMPoP{}, err
 	}
-	var pop evmassign.EVMPoP
+	var pop assignment.EVMPoP
 	if err := types.Cbor.Unmarshal(answer, &pop); err != nil {
-		return evmassign.EVMPoP{}, fmt.Errorf("decoding the election possession proof: %w", err)
+		return assignment.EVMPoP{}, fmt.Errorf("decoding the election possession proof: %w", err)
 	}
 	return pop, nil
 }
@@ -251,19 +252,19 @@ func (o *OperatorClient) SignDelegationPossession(ctx context.Context, req signi
 }
 
 // SignPosPoP asks the authority for the P85 assignment possession proof its own key owes a frozen member (see signingauthority.SignPosPoP).
-func (o *OperatorClient) SignPosPoP(ctx context.Context, req signingauthority.PosPoPRequest) (evmassign.EVMPoP, error) {
+func (o *OperatorClient) SignPosPoP(ctx context.Context, req signingauthority.PosPoPRequest) (assignment.EVMPoP, error) {
 	payload, err := types.Cbor.Marshal(posPoPPayload{ResultID: req.ResultID[:], AssignmentID: req.AssignmentID[:], Snapshot: req.Snapshot[:],
 		Attempt: req.Attempt, ID: req.ID, Generation: req.Generation})
 	if err != nil {
-		return evmassign.EVMPoP{}, err
+		return assignment.EVMPoP{}, err
 	}
 	answer, err := o.ex.call(ctx, opSignPosPoP, payload)
 	if err != nil {
-		return evmassign.EVMPoP{}, err
+		return assignment.EVMPoP{}, err
 	}
-	var pop evmassign.EVMPoP
+	var pop assignment.EVMPoP
 	if err := types.Cbor.Unmarshal(answer, &pop); err != nil {
-		return evmassign.EVMPoP{}, fmt.Errorf("decoding the P85 possession proof: %w", err)
+		return assignment.EVMPoP{}, fmt.Errorf("decoding the P85 possession proof: %w", err)
 	}
 	return pop, nil
 }

@@ -15,9 +15,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -33,14 +33,14 @@ type helperRoot struct {
 	endorsed int
 }
 
-func (r *helperRoot) PlanHandoff(*types.RootTrustBaseV1, *evmassign.Proposal) (abdrc.HandoffApprovalMsg, error) {
+func (r *helperRoot) PlanHandoff(*types.RootTrustBaseV1, *assignment.Proposal) (abdrc.HandoffApprovalMsg, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.v2Plans++
 	return abdrc.HandoffApprovalMsg{}, consensus.ErrHandoffNeedsV3Plan
 }
 
-func (r *helperRoot) PlanHandoffV3(next *types.RootTrustBaseV1, _ *evmassign.Proposal, receipts []byte) (abdrc.HandoffApprovalMsg, error) {
+func (r *helperRoot) PlanHandoffV3(next *types.RootTrustBaseV1, _ *assignment.Proposal, receipts []byte) (abdrc.HandoffApprovalMsg, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	decoded, err := q3format.DecodeReceipts(receipts) // the canonical set or nothing, as the root takes it

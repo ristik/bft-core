@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"log/slog"
 	"sort"
 	"sync"
@@ -14,8 +15,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -98,7 +99,7 @@ type Committed struct {
 	CommittedView uint64
 	Prepared      bool
 	Incumbents    map[string][]byte
-	K             []evmassign.Identity
+	K             []assignment.Identity
 	Table         rulesupport.SupportTable
 	Schedule      []rules.Activation
 	// FrozenParent and FrozenRoot are the frozen EVM parent a committed Prepare bound and its certified state root (zero otherwise): the
@@ -180,10 +181,10 @@ type intentState struct {
 	digest        [32]byte
 	order         []string
 	incumbents    map[string][]byte
-	successors    []evmassign.Identity
-	byRoot        map[string]evmassign.Identity
-	byEVM         map[string]evmassign.Identity
-	supportByRoot map[string]evmassign.Identity // incumbent bindings eligible for separate support-only readiness
+	successors    []assignment.Identity
+	byRoot        map[string]assignment.Identity
+	byEVM         map[string]assignment.Identity
+	supportByRoot map[string]assignment.Identity // incumbent bindings eligible for separate support-only readiness
 	trustBase     []byte
 	pops          map[string]vrhandoff.PoPOffer
 	popRefused    map[string]int // failed proofs by sender and successor
@@ -217,7 +218,7 @@ type Service struct {
 	// incumbents are the installed root committee of the last committed update, kept whether or not an intent is derivable: with K and the
 	// current intent's members they are one membership version (Members)
 	incumbents map[string][]byte
-	k          []evmassign.Identity
+	k          []assignment.Identity
 	// membership is set by the first update: until then no committed membership is known (Membership)
 	membership bool
 	tab        rulesupport.SupportTable
@@ -461,16 +462,16 @@ func newIntentState(c Committed) (*intentState, error) {
 		return nil, errors.New("no incumbents")
 	}
 	st := &intentState{d: c.Derived, digest: c.Derived.Digest, order: vrhandoff.AssemblerOrder(c.Derived.Digest, ids), incumbents: c.Incumbents,
-		successors: cand.Identities, byRoot: map[string]evmassign.Identity{}, byEVM: map[string]evmassign.Identity{}, trustBase: tb,
+		successors: cand.Identities, byRoot: map[string]assignment.Identity{}, byEVM: map[string]assignment.Identity{}, trustBase: tb,
 		pops: map[string]vrhandoff.PoPOffer{}, popRefused: map[string]int{}, views: map[uint64]*viewState{}, assembled: map[uint64]bool{},
 		relayed: map[string]bool{}}
 	for _, m := range cand.Identities {
 		st.byRoot[m.RootNodeID], st.byEVM[m.EVMNodeID] = m, m
 	}
-	st.supportByRoot = map[string]evmassign.Identity{}
+	st.supportByRoot = map[string]assignment.Identity{}
 	for _, m := range c.K {
 		j, successor := st.byRoot[m.RootNodeID]
-		if !successor || (bytes.Equal(m.StakingID, j.StakingID) && bytes.Equal(m.RootKey, j.RootKey) && m.BindingRef() != j.BindingRef()) {
+		if !successor || (bytes.Equal(m.StakingID, j.StakingID) && bytes.Equal(m.RootKey, j.RootKey) && evmassign.BindingRef(m) != evmassign.BindingRef(j)) {
 			st.supportByRoot[m.RootNodeID] = m
 		}
 	}
@@ -614,7 +615,7 @@ func (s *Service) prepareLocked(sender string, m Message) Job {
 			j.Outcome, j.Err = Dropped, errors.New("vrschedule: readiness of no successor or K member")
 			return j
 		}
-		j.readyKey = readinessKey{root: member.RootNodeID, binding: member.BindingRef()}
+		j.readyKey = readinessKey{root: member.RootNodeID, binding: evmassign.BindingRef(member)}
 		j.supportOnly = supportOnly
 		enc, err := r.Encode()
 		if err != nil {
@@ -833,10 +834,10 @@ func (s *Service) refuse(vs *viewState, sender string, err error) (Outcome, erro
 
 // readinessBy classifies the receipt's root and binding before signature verification.
 // An overlapping root's support-only message must name its incumbent binding in every commitment.
-func (s *Service) readinessBy(st *intentState, r vrhandoff.Readiness) (m evmassign.Identity, supportOnly, ok bool) {
+func (s *Service) readinessBy(st *intentState, r vrhandoff.Readiness) (m assignment.Identity, supportOnly, ok bool) {
 	receipts, err := q3format.DecodeReceipts(r.Receipt)
 	if err != nil || len(receipts) != 1 {
-		return evmassign.Identity{}, false, false
+		return assignment.Identity{}, false, false
 	}
 	root := receipts[0].NodeID
 	j, successor := st.byRoot[root]
@@ -1083,7 +1084,7 @@ type planInput struct {
 	plan PreparePlan
 	sch  []rules.Activation
 	tab  rulesupport.SupportTable
-	k    []evmassign.Identity
+	k    []assignment.Identity
 	kr   []vrschema.Readiness // this intent's K-member readiness (support evidence)
 	st   *intentState
 }
@@ -1137,7 +1138,7 @@ func (s *Service) Prepared() (PreparePlan, bool) {
 // Only a rule the gate needs K's support for is referenced: required for the successor epoch and not latched (a latched rule is already
 // in force for K). That keeps the evidence within its frozen bound of 16 x 64 whatever the table holds, including support for a full
 // schedule's latched genesis rule (bft-core#1398).
-func supportEvidence(sch []rules.Activation, successorEpoch uint64, tab rulesupport.SupportTable, k []evmassign.Identity) vrschema.RuleSupportEvidence {
+func supportEvidence(sch []rules.Activation, successorEpoch uint64, tab rulesupport.SupportTable, k []assignment.Identity) vrschema.RuleSupportEvidence {
 	ev := vrschema.RuleSupportEvidence{}
 	required := map[vrword.Word]bool{}
 	for _, a := range vradmit.RequiredRules(sch, successorEpoch) {
@@ -1297,7 +1298,7 @@ func (s *Service) kReadinessLocked(st *intentState) []vrschema.Readiness {
 		}
 		return true
 	}
-	inK := map[string]evmassign.Identity{}
+	inK := map[string]assignment.Identity{}
 	for _, m := range s.k {
 		inK[m.RootNodeID] = m
 	}

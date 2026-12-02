@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -697,7 +698,7 @@ func vrDriveProtocol(c vrClient, roots []string, rootKeys, evmKeys map[string]ab
 		"successors": successorNames(cand.Identities), "earliestActivation": body.EarliestActivation, "roots": len(roots), "mode": "protocol"})
 }
 
-func successorNames(ids []evmassign.Identity) []string {
+func successorNames(ids []assignment.Identity) []string {
 	out := make([]string, len(ids))
 	for i, m := range ids {
 		out[i] = m.RootNodeID + "/" + m.EVMNodeID

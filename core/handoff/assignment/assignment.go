@@ -1,4 +1,4 @@
-// Package evmassign defines the H3 successor EVM assignment carried by a root
+// Package assignment defines the H3 successor EVM assignment carried by a root
 // handoff candidate: the canonical assignment, proof of possession (PoP) for
 // every successor signing key, and the candidate byte sequence that the root
 // endorsement binds through D4CandidateContextHash.
@@ -6,7 +6,7 @@
 // Hash order is assignment hash -> PoPs -> candidate digest -> change-record
 // hash. No preimage contains its enclosing BodyID, FrozenID or a regenerated
 // genesis identity. Design: docs/design/h3-evm-assignment.md.
-package evmassign
+package assignment
 
 import (
 	"bytes"
@@ -15,7 +15,7 @@ import (
 	"fmt"
 	"math"
 
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	dcrecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -212,7 +212,7 @@ func VerifyPoPs(c PoPContext, succ *types.PartitionDescriptionRecord, pops []PoP
 	}
 	for i, v := range succ.Validators {
 		p := pops[i]
-		if p.NodeID != v.NodeID || !bytes.Equal(p.Key, v.SigKey) || len(p.Signature) != ethcrypto.SignatureLength {
+		if p.NodeID != v.NodeID || !bytes.Equal(p.Key, v.SigKey) || len(p.Signature) != 65 {
 			return fmt.Errorf("%w: proof %d does not name validator %q", ErrPoP, i, v.NodeID)
 		}
 		ver, err := abcrypto.NewVerifierSecp256k1(v.SigKey)
@@ -229,8 +229,14 @@ func VerifyPoPs(c PoPContext, succ *types.PartitionDescriptionRecord, pops []PoP
 		// The recovery byte is ignored by verification; require it to recover the
 		// key so a signature has exactly one accepted encoding.
 		digest := sha256.Sum256(msg)
-		if pub, err := ethcrypto.SigToPub(digest[:], p.Signature); err != nil ||
-			!bytes.Equal(ethcrypto.CompressPubkey(pub), v.SigKey) {
+		if p.Signature[64] >= recoveryIDLimit {
+			return fmt.Errorf("%w: validator %q: non-canonical recovery byte", ErrPoP, v.NodeID)
+		}
+		var compact [65]byte
+		compact[0] = p.Signature[64] + 27
+		copy(compact[1:], p.Signature[:64])
+		pub, _, err := dcrecdsa.RecoverCompact(compact[:], digest[:])
+		if err != nil || !bytes.Equal(pub.SerializeCompressed(), v.SigKey) {
 			return fmt.Errorf("%w: validator %q: non-canonical recovery byte", ErrPoP, v.NodeID)
 		}
 	}

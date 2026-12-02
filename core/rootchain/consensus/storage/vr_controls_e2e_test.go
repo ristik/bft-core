@@ -10,6 +10,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
@@ -122,7 +123,7 @@ func TestVRClosureDutyAndDomain(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrClosureMissing, "the duty is on")
 
 	asg := [32]byte{0xa5}
-	ids := []evmassign.Identity{f.k[0], f.k[1]}
+	ids := []assignment.Identity{f.k[0], f.k[1]}
 	vrDomain := evmassign.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}
 	closure := func(domain evmassign.Deployment) rctypes.PosControl {
 		ed, err := evmassign.AssignmentExposureDigest(domain, asg, ids)
@@ -154,8 +155,8 @@ func TestVRFreezeCompanionFilter(t *testing.T) {
 	f := newVXFixture(t)
 	v5 := vradmit.V5Of(f.cand)
 	recovery := v5
-	recovery.Kind, recovery.PoPs, recovery.ReplacedAssignment = evmassign.KindRecovery, nil, vxReplaced[:]
-	companion := func(c evmassign.Candidate) []byte {
+	recovery.Kind, recovery.PoPs, recovery.ReplacedAssignment = assignment.KindRecovery, nil, vxReplaced[:]
+	companion := func(c assignment.Candidate) []byte {
 		pre, err := c.Encode()
 		require.NoError(t, err)
 		raw, err := storage.FreezeV3Authorization{Version: 3, Body: []byte{1}, Parent: f.parentEV, Candidate: make([]byte, 32), Preimage: pre,
@@ -187,7 +188,7 @@ func TestVRAcknowledgementProjectsTheBoundary(t *testing.T) {
 	jRaw, err := v5.Encode()
 	require.NoError(t, err)
 	rec := v5
-	rec.Kind, rec.Identities, rec.PoPs, rec.ReplacedAssignment = evmassign.KindRecovery, f.k, nil, vxReplaced[:]
+	rec.Kind, rec.Identities, rec.PoPs, rec.ReplacedAssignment = assignment.KindRecovery, f.k, nil, vxReplaced[:]
 	kRaw, err := rec.Encode()
 	require.NoError(t, err)
 	jBody, kBody := [32]byte{0xb1}, [32]byte{0xb2}
@@ -264,7 +265,7 @@ func TestVRRecoveryPromotesKSupportFromTheFreeze(t *testing.T) {
 	jRaw, err := v5.Encode()
 	require.NoError(t, err)
 	rec := v5
-	rec.Kind, rec.Identities, rec.PoPs, rec.ReplacedAssignment = evmassign.KindRecovery, f.k, nil, vxReplaced[:]
+	rec.Kind, rec.Identities, rec.PoPs, rec.ReplacedAssignment = assignment.KindRecovery, f.k, nil, vxReplaced[:]
 	kRaw, err := rec.Encode()
 	require.NoError(t, err)
 	jBody, kBody := [32]byte{0xb1}, [32]byte{0xb2}

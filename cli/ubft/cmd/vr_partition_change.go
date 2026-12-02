@@ -9,7 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -105,7 +105,7 @@ func newVRChangePoPCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out, err := json.MarshalIndent(evmassign.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig}, "", "  ")
+			out, err := json.MarshalIndent(assignment.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig}, "", "  ")
 			if err != nil {
 				return err
 			}
@@ -129,7 +129,7 @@ func newVRAddPartitionCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := evmassign.ValidateAssignment(pdr); err != nil {
+			if err := assignment.ValidateAssignment(pdr); err != nil {
 				return fmt.Errorf("%w: the roots would judge the configuration Invalid: %w", ErrVRChange, err)
 			}
 			pops, err := collectPoPs(pdr, popFiles)
@@ -231,20 +231,20 @@ func judgeChange(c vrChangeCommon, kind uint8, payload []byte, installed *types.
 }
 
 // collectPoPs reads every validator's possession proof and returns them in the configuration's validator order.
-func collectPoPs(pdr *types.PartitionDescriptionRecord, popFiles []string) ([]evmassign.PoP, error) {
-	byNode := map[string]evmassign.PoP{}
+func collectPoPs(pdr *types.PartitionDescriptionRecord, popFiles []string) ([]assignment.PoP, error) {
+	byNode := map[string]assignment.PoP{}
 	for _, f := range popFiles {
 		b, err := os.ReadFile(f) // #nosec G304 -- operator supplied local file
 		if err != nil {
 			return nil, err
 		}
-		var p evmassign.PoP
+		var p assignment.PoP
 		if err := json.Unmarshal(b, &p); err != nil {
 			return nil, fmt.Errorf("decoding possession proof %q: %w", f, err)
 		}
 		byNode[p.NodeID] = p
 	}
-	pops := make([]evmassign.PoP, 0, len(pdr.Validators))
+	pops := make([]assignment.PoP, 0, len(pdr.Validators))
 	for _, v := range pdr.Validators {
 		p, ok := byNode[v.NodeID]
 		if !ok {
@@ -273,7 +273,7 @@ nodes of the shard switch to the new set at the activation round of the next epo
 			if err != nil {
 				return err
 			}
-			if err := evmassign.ValidateSuccessor(current, succ); err != nil {
+			if err := assignment.ValidateSuccessor(current, succ); err != nil {
 				return fmt.Errorf("%w: the roots would judge the successor Invalid (only the validators may change, at epoch + 1): %w", ErrVRChange, err)
 			}
 			pops, err := collectPoPs(succ, popFiles)

@@ -4,14 +4,15 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"sort"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -29,15 +30,15 @@ var (
 // BindsTo reports whether c names exactly m's binding: the staking id and generation are m's, rootKeyHash is keccak256(m.RootKey), and
 // bindingRef is m's registry binding ref (root and EVM node ids and keys and payee), so a commitment made under an earlier binding of
 // the same identity (for example before an EVM-key-only rotation) never counts for the current one.
-func BindsTo(c rulesupport.SupportCommitment, m evmassign.Identity) bool {
-	ref := m.BindingRef()
+func BindsTo(c rulesupport.SupportCommitment, m assignment.Identity) bool {
+	ref := evmassign.BindingRef(m)
 	return bytes.Equal(c.StakingID, m.StakingID) && c.Generation == m.Generation && bytes.Equal(c.RootKeyHash, ethcrypto.Keccak256(m.RootKey)) &&
 		bytes.Equal(c.BindingRef, ref[:])
 }
 
 // VerifyCommitment checks that c is m's exact binding's commitment (BindsTo), and that the signature verifies by m.RootKey over the
 // commitment's signed bytes.
-func VerifyCommitment(c rulesupport.SupportCommitment, m evmassign.Identity) error {
+func VerifyCommitment(c rulesupport.SupportCommitment, m assignment.Identity) error {
 	if !BindsTo(c, m) {
 		return fmt.Errorf("%w: commitment is not by the current binding of %x", rulesupport.ErrSupport, m.StakingID)
 	}
@@ -56,7 +57,7 @@ func VerifyCommitment(c rulesupport.SupportCommitment, m evmassign.Identity) err
 
 // PruneSupport drops the entries of every binding outside keep: the acknowledged committee and any pending K (design section 7.3). An entry of a
 // kept staking id whose generation, key or binding ref is no longer that binding's is dropped too, because it can never count again.
-func PruneSupport(t rulesupport.SupportTable, keep []evmassign.Identity) rulesupport.SupportTable {
+func PruneSupport(t rulesupport.SupportTable, keep []assignment.Identity) rulesupport.SupportTable {
 	var out []rulesupport.SupportCommitment
 	for _, e := range t.Entries {
 		for _, m := range keep {
@@ -85,7 +86,7 @@ func RuleSupportBatches(cs []rulesupport.SupportCommitment) [][]rulesupport.Supp
 // ApplyRuleSupport is control op 4: 1 to 64 commitments (strictly ascending by (stakingID, ruleId), checked by the codec), each by the
 // exact current binding of a member of the acknowledged committee or of a pending K, on the root network, for a rule of the committed
 // schedule. They enter the table.
-func ApplyRuleSupport(t rulesupport.SupportTable, network uint64, cs []rulesupport.SupportCommitment, members []evmassign.Identity, schedule []epochrules.Activation) (rulesupport.SupportTable, error) {
+func ApplyRuleSupport(t rulesupport.SupportTable, network uint64, cs []rulesupport.SupportCommitment, members []assignment.Identity, schedule []epochrules.Activation) (rulesupport.SupportTable, error) {
 	if len(cs) == 0 || len(cs) > vrschema.MaxRuleSupportCommitments {
 		return t, fmt.Errorf("%w: %d commitments", rulesupport.ErrSupport, len(cs))
 	}
@@ -108,13 +109,13 @@ func ApplyRuleSupport(t rulesupport.SupportTable, network uint64, cs []rulesuppo
 	return t.Add(cs...)
 }
 
-func memberByID(ms []evmassign.Identity, id []byte) (evmassign.Identity, bool) {
+func memberByID(ms []assignment.Identity, id []byte) (assignment.Identity, bool) {
 	for _, m := range ms {
 		if bytes.Equal(m.StakingID, id) {
 			return m, true
 		}
 	}
-	return evmassign.Identity{}, false
+	return assignment.Identity{}, false
 }
 
 // SupportInput is the rule-support gate of a Prepare (and its Freeze) for a primary J at successor epoch e_J (design section 7.3).
@@ -129,7 +130,7 @@ type SupportInput struct {
 	// committee with its exact current bindings and committed weights.
 	Readiness    []vrschema.Readiness
 	IntentDigest []byte
-	J, K         []evmassign.Identity
+	J, K         []assignment.Identity
 }
 
 // RequiredRules are the rules a successor readiness must support for a successor at root epoch e: the effective ones (latched included)
@@ -200,7 +201,7 @@ func VerifyRuleSupport(in SupportInput) error {
 		}
 		pool = append(pool, c)
 	}
-	byID := func(id []byte) (evmassign.Identity, bool) {
+	byID := func(id []byte) (assignment.Identity, bool) {
 		if m, ok := memberByID(in.K, id); ok {
 			return m, true
 		}
@@ -275,7 +276,7 @@ func VerifyRuleSupport(in SupportInput) error {
 	return nil
 }
 
-func covers(cs []rulesupport.SupportCommitment, m evmassign.Identity, rule vrword.Word, network uint64) bool {
+func covers(cs []rulesupport.SupportCommitment, m assignment.Identity, rule vrword.Word, network uint64) bool {
 	for _, c := range cs {
 		if BindsTo(c, m) &&
 			bytes.Equal(c.RuleID, rule[:]) && c.Network == network {
@@ -287,7 +288,7 @@ func covers(cs []rulesupport.SupportCommitment, m evmassign.Identity, rule vrwor
 
 // successorCovers is gate (a) for one rule and one successor: fresh support in its readiness, or for a latched rule its committed table
 // entry.
-func successorCovers(a epochrules.Activation, network uint64, table rulesupport.SupportTable, m evmassign.Identity, cs []rulesupport.SupportCommitment) error {
+func successorCovers(a epochrules.Activation, network uint64, table rulesupport.SupportTable, m assignment.Identity, cs []rulesupport.SupportCommitment) error {
 	if covers(cs, m, a.RuleID, network) || (a.State == epochrules.ActLatched && covers(table.Entries, m, a.RuleID, network)) {
 		return nil
 	}
@@ -298,7 +299,7 @@ func successorCovers(a epochrules.Activation, network uint64, table rulesupport.
 // the readiness alone (design 5.3.3, last bullet): every commitment is for the root network and a rule of the committed schedule, and
 // gate (a) holds for every effective rule with E <= e_J + 1. A root refuses a readiness that fails it, so a member may send a covering
 // replacement, and no certificate that could never pass the gate is retained (review #1188 B7).
-func VerifySuccessorSupport(schedule []epochrules.Activation, successorEpoch, network uint64, table rulesupport.SupportTable, m evmassign.Identity,
+func VerifySuccessorSupport(schedule []epochrules.Activation, successorEpoch, network uint64, table rulesupport.SupportTable, m assignment.Identity,
 	cs []rulesupport.SupportCommitment) error {
 	eff := epochrules.Effective(schedule)
 	for i, c := range cs {
@@ -318,7 +319,7 @@ func VerifySuccessorSupport(schedule []epochrules.Activation, successorEpoch, ne
 // first, then J's entries are added from J's own readiness (design section 7.3), and only the final table is held to the 16 x 64 bound,
 // so a full committee that replaces or rotates a member materializes (review #1172). A commitment of a binding outside keep never
 // enters the table.
-func MaterializeJ(t rulesupport.SupportTable, readiness []vrschema.Readiness, keep []evmassign.Identity) (rulesupport.SupportTable, error) {
+func MaterializeJ(t rulesupport.SupportTable, readiness []vrschema.Readiness, keep []assignment.Identity) (rulesupport.SupportTable, error) {
 	var cs []rulesupport.SupportCommitment
 	for _, r := range readiness {
 		for _, c := range r.Commitments {

@@ -12,11 +12,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -61,7 +61,7 @@ func refusingLeader(t *testing.T, records func() [][]byte, refusal *error) (*Con
 }
 
 func TestLeaderLeavesOutARefusedFreezeAndDoesNotReproposeIt(t *testing.T) {
-	refusal := errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, vradmit.ErrH3, evmassign.ErrEVMOnly)
+	refusal := errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, vradmit.ErrH3, assignment.ErrEVMOnly)
 	cm, trials, propose := refusingLeader(t, func() [][]byte { return refusedFreeze(0) }, &refusal)
 
 	p := propose()
@@ -222,7 +222,7 @@ func TestVRRecordsForRoundSkipsThePrepareOfARefusedCandidate(t *testing.T) {
 	svc := w.planned()
 	plan, _ := svc.Plan()
 	checks := 0
-	verdict := errors.Join(vradmit.ErrH3, evmassign.ErrEVMOnly)
+	verdict := errors.Join(vradmit.ErrH3, assignment.ErrEVMOnly)
 	v := &vrHandoff{svc: svc,
 		leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
 			return vrschedule.LeaderStep{Kind: "prepare", Records: [][]byte{{1}}}, nil

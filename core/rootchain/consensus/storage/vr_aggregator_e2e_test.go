@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -35,9 +35,9 @@ func newVXAggregators(t *testing.T, fault vxAggFault) *vxPartitions {
 	succ, err := epochtrust.NewSuccessor(f.current, f.succ.Validators)
 	require.NoError(t, err)
 	f.succ = succ
-	kd, err := evmassign.IdentitiesDigest(f.k)
+	kd, err := assignment.IdentitiesDigest(f.k)
 	require.NoError(t, err)
-	f.baseHash, err = evmassign.AssignmentHash(f.current, kd)
+	f.baseHash, err = assignment.AssignmentHash(f.current, kd)
 	require.NoError(t, err)
 
 	f.agg = &types.PartitionDescriptionRecord{Version: 1, NetworkID: vxNetwork, PartitionID: 9, PartitionTypeID: 9, TypeIDLen: 8, UnitIDLen: 256,
@@ -54,14 +54,14 @@ func newVXAggregators(t *testing.T, fault vxAggFault) *vxPartitions {
 	if fault == vxAggBadPoP {
 		popID = 6
 	}
-	var pops []evmassign.PoP
+	var pops []assignment.PoP
 	for i, seed := range []byte{40, 43} {
 		v := f.aggNext.Validators[i]
 		msg, err := vrschema.ChangePoPMessage(vxNetwork, vrschema.ValidatorRegistry, popID, 9, f.agg.ShardID.Bytes(), raw, v.NodeID)
 		require.NoError(t, err)
 		sig, err := vxMkKey(t, seed).signer.SignBytes(msg)
 		require.NoError(t, err)
-		pops = append(pops, evmassign.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig})
+		pops = append(pops, assignment.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig})
 	}
 	popRaw, err := types.Cbor.Marshal(pops)
 	require.NoError(t, err)

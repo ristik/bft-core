@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
@@ -21,7 +22,7 @@ type hashSigner interface {
 
 // ElectionPoPRequest asks for the EVM possession proof this authority's key owes a primary candidate.
 type ElectionPoPRequest struct {
-	Candidate  evmassign.Candidate
+	Candidate  assignment.Candidate
 	Deployment evmassign.ElectionDeployment
 	// Attempt is the attempt the election reserved the result under.
 	Attempt uint64
@@ -73,43 +74,43 @@ func ethSign(hs hashSigner, digest [32]byte) ([]byte, error) {
 // SignElectionPoP signs Election.popDigest for this authority's own key: the candidate must be a primary candidate of the enrolled
 // network whose successor binding names this node with this key (the same binding checks as SignHandoffPoP, which also bound the epoch),
 // and the member that carries the key must name this node as its EVM validator.
-func (a *Authority) SignElectionPoP(req ElectionPoPRequest) (evmassign.EVMPoP, error) {
+func (a *Authority) SignElectionPoP(req ElectionPoPRequest) (assignment.EVMPoP, error) {
 	if _, err := a.fenceGate(); err != nil {
-		return evmassign.EVMPoP{}, err
+		return assignment.EVMPoP{}, err
 	}
 	a.posPrepare()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	hs, pub, err := a.ethSigner()
 	if err != nil {
-		return evmassign.EVMPoP{}, err
+		return assignment.EVMPoP{}, err
 	}
 	pop, err := req.Candidate.PoPContext()
 	if err != nil {
-		return evmassign.EVMPoP{}, fmt.Errorf("%w: %v", ErrContextMismatch, err)
+		return assignment.EVMPoP{}, fmt.Errorf("%w: %v", ErrContextMismatch, err)
 	}
 	succ, err := req.Candidate.Successor()
 	if err != nil {
-		return evmassign.EVMPoP{}, fmt.Errorf("%w: %v", ErrContextMismatch, err)
+		return assignment.EVMPoP{}, fmt.Errorf("%w: %v", ErrContextMismatch, err)
 	}
 	if err := a.checkPoPBinding(succ, a.enroll.NodeID, pop); err != nil {
-		return evmassign.EVMPoP{}, err
+		return assignment.EVMPoP{}, err
 	}
 	digest, id, err := evmassign.ElectionPoPDigest(req.Candidate, req.Deployment, req.Attempt, pub, a.enroll.NodeID)
 	if err != nil {
-		return evmassign.EVMPoP{}, fmt.Errorf("%w: %v", ErrContextMismatch, err)
+		return assignment.EVMPoP{}, fmt.Errorf("%w: %v", ErrContextMismatch, err)
 	}
 	// the same digest as SignPosPoP: the pin (when there is one, or when one is required) binds both entry points
 	d := req.Deployment
 	if err := a.checkPosScope(d.NetworkWord, d.ChainID, d.Election, id); err != nil {
-		return evmassign.EVMPoP{}, err
+		return assignment.EVMPoP{}, err
 	}
 	sig, err := ethSign(hs, digest)
 	if err != nil {
-		return evmassign.EVMPoP{}, err
+		return assignment.EVMPoP{}, err
 	}
 	a.noteJoinScopeProof()
-	return evmassign.EVMPoP{ID: id, EVMKey: pub, Signature: sig}, nil
+	return assignment.EVMPoP{ID: id, EVMKey: pub, Signature: sig}, nil
 }
 
 // SignDelegationPossession signs ElectionPolicy.delegationDigest for this authority's own key: the payload must nominate this key as the

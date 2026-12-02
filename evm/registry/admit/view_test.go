@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -17,7 +17,7 @@ func TestTheV6ViewDecoderIsTheSchemas(t *testing.T) {
 		require.NoError(t, err)
 		want, err := vrschema.DecodeCandidateV6(raw)
 		require.NoError(t, err)
-		view, ref, rc, err := evmassign.DecodeCandidateV6View(raw)
+		view, ref, rc, err := assignment.DecodeCandidateV6View(raw)
 		require.NoError(t, err)
 		require.Equal(t, V5Of(want), view)
 		require.Equal(t, want.SourceRef, ref)

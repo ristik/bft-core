@@ -9,12 +9,12 @@ import (
 	"maps"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -61,7 +61,7 @@ func InstallDerived(orchestration Orchestration, confs []*types.PartitionDescrip
 
 // derivedHistory is the orchestration's committed-history-derived record.
 type derivedHistory interface {
-	DerivedChain(partition types.PartitionID, shard types.ShardID, afterEpoch uint64) ([]evmassign.ChainStep, error)
+	DerivedChain(partition types.PartitionID, shard types.ShardID, afterEpoch uint64) ([]assignment.ChainStep, error)
 	ShardConfigByEpoch(partition types.PartitionID, shard types.ShardID, epoch uint64) (*types.PartitionDescriptionRecord, error)
 }
 
@@ -69,32 +69,32 @@ type derivedHistory interface {
 // shard from the derived history: every derived configuration above the
 // acknowledged shard epoch, on the acknowledged base. An empty chain means no
 // assignment is pending.
-func CommittedChain(orchestration Orchestration, partition types.PartitionID, shard types.ShardID, acknowledged uint64) (evmassign.Chain, error) {
+func CommittedChain(orchestration Orchestration, partition types.PartitionID, shard types.ShardID, acknowledged uint64) (assignment.Chain, error) {
 	history, ok := orchestration.(derivedHistory)
 	if !ok {
-		return evmassign.Chain{}, fmt.Errorf("%w: orchestration keeps no derived history", ErrAssignmentHistory)
+		return assignment.Chain{}, fmt.Errorf("%w: orchestration keeps no derived history", ErrAssignmentHistory)
 	}
 	steps, err := history.DerivedChain(partition, shard, acknowledged)
 	if err != nil {
-		return evmassign.Chain{}, errors.Join(ErrAssignmentHistory, err)
+		return assignment.Chain{}, errors.Join(ErrAssignmentHistory, err)
 	}
 	if len(steps) == 0 {
-		return evmassign.Chain{}, nil
+		return assignment.Chain{}, nil
 	}
 	base, err := history.ShardConfigByEpoch(partition, shard, acknowledged)
 	if err != nil || base == nil {
-		return evmassign.Chain{}, fmt.Errorf("%w: acknowledged configuration unavailable", ErrAssignmentHistory)
+		return assignment.Chain{}, fmt.Errorf("%w: acknowledged configuration unavailable", ErrAssignmentHistory)
 	}
 	baseHash, err := trust.PDRHash(base)
 	if err != nil {
-		return evmassign.Chain{}, err
+		return assignment.Chain{}, err
 	}
 	for i, step := range steps {
 		if step.ShardEpoch != acknowledged+uint64(i)+1 || step.RootEpoch != steps[0].RootEpoch+uint64(i) {
-			return evmassign.Chain{}, fmt.Errorf("%w: derived steps are not consecutive", ErrAssignmentHistory)
+			return assignment.Chain{}, fmt.Errorf("%w: derived steps are not consecutive", ErrAssignmentHistory)
 		}
 	}
-	return evmassign.Chain{BaseRootEpoch: steps[0].RootEpoch - 1, BaseShardEpoch: acknowledged,
+	return assignment.Chain{BaseRootEpoch: steps[0].RootEpoch - 1, BaseShardEpoch: acknowledged,
 		BaseActiveHash: baseHash[:], Steps: steps}, nil
 }
 
@@ -128,12 +128,12 @@ func successorTechnicalRecordWith(si *ShardInfo, pdr *types.PartitionDescription
 
 // candidateActivatedPDR decodes a verified preimage and applies the committed
 // activation round.
-func candidateActivatedPDR(preimage []byte, activation uint64) (evmassign.Candidate, *types.PartitionDescriptionRecord, error) {
+func candidateActivatedPDR(preimage []byte, activation uint64) (assignment.Candidate, *types.PartitionDescriptionRecord, error) {
 	view, _, err := ResolveCommittedCandidate(preimage) // a candidate v6 is read through its v5 view
 	if err != nil {
-		return evmassign.Candidate{}, nil, err
+		return assignment.Candidate{}, nil, err
 	}
-	c, pdr, err := evmassign.ActivatedFromPreimage(view, activation)
+	c, pdr, err := assignment.ActivatedFromPreimage(view, activation)
 	if err != nil {
 		return c, nil, errors.Join(ErrAssignmentHistory, err)
 	}
@@ -179,11 +179,11 @@ func deriveActivatedPDR(record handoffstate.OrderedHandoffRecord, bodyID []byte,
 	if err := validateAssignment(succ, mode); err != nil {
 		return nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
-	if err := evmassign.VerifyKind(c, succ); err != nil {
+	if err := assignment.VerifyKind(c, succ); err != nil {
 		return nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
 	digest := sha256.Sum256(cc.view)
-	provenance, err := evmassign.Provenance{RecordID: record.ID(), CandidateDigest: digest[:], RootEpoch: record.Epoch + 1,
+	provenance, err := assignment.Provenance{RecordID: record.ID(), CandidateDigest: digest[:], RootEpoch: record.Epoch + 1,
 		Kind: c.Kind, Preimage: cc.view}.Bytes()
 	if err != nil {
 		return nil, nil, errors.Join(ErrAssignmentHistory, err)
@@ -195,7 +195,7 @@ func deriveActivatedPDR(record handoffstate.OrderedHandoffRecord, bodyID []byte,
 // a verified Q3 activation, the bounded weights of the weighted rules.
 func validateAssignment(succ *types.PartitionDescriptionRecord, mode weightvalidation.Mode) error {
 	if mode == weightvalidation.ModeUnit {
-		return evmassign.ValidateAssignment(succ)
+		return assignment.ValidateAssignment(succ)
 	}
 	if err := weightvalidation.PDR(succ, weightvalidation.RoleEVM, mode); err != nil {
 		return fmt.Errorf("%w: %v", trust.ErrAssignment, err)
@@ -354,10 +354,10 @@ func RequestContinuationFromVerifiedV3(previous *RequestActivation, entry Verifi
 			return nil, fmt.Errorf("%w: epoch %d changes the assignment of this shard", ErrAssignmentHistory, entry.Epoch())
 		}
 		for _, ch := range c.Changes {
-			if ch.Kind != evmassign.ChangeReplaceShardValidators {
-				return nil, errors.Join(ErrAssignmentHistory, evmassign.ErrUnsupportedChange)
+			if ch.Kind != assignment.ChangeReplaceShardValidators {
+				return nil, errors.Join(ErrAssignmentHistory, assignment.ErrUnsupportedChange)
 			}
-			_, succ, err := evmassign.DecodeReplaceShardValidators(ch.Payload)
+			_, succ, err := assignment.DecodeReplaceShardValidators(ch.Payload)
 			if err != nil {
 				return nil, errors.Join(ErrAssignmentHistory, err)
 			}
@@ -449,7 +449,7 @@ func decodeRetainedBody(raw []byte) (retainedBody, error) {
 // old checkpoint's shard states): a caller without them (nil installed) is refused a VR handoff that carries any, never given a partial
 // install.
 func deriveActivatedConfigs(record handoffstate.OrderedHandoffRecord, body retainedBody, preimage []byte, states map[types.PartitionShardID]*ShardInfo,
-	installed map[types.PartitionShardID]*types.PartitionDescriptionRecord) ([]*types.PartitionDescriptionRecord, []byte, []evmassign.DecodedChange, error) {
+	installed map[types.PartitionShardID]*types.PartitionDescriptionRecord) ([]*types.PartitionDescriptionRecord, []byte, []assignment.DecodedChange, error) {
 	evm, provenance, err := deriveActivatedPDR(record, body.id, body.epoch, body.earliest, body.changeRecordHash, preimage, body.mode)
 	if err != nil {
 		return nil, nil, nil, err
@@ -458,14 +458,14 @@ func deriveActivatedConfigs(record handoffstate.OrderedHandoffRecord, body retai
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	c, err := evmassign.DecodeCandidate(cc.view)
+	c, err := assignment.DecodeCandidate(cc.view)
 	if err != nil {
 		return nil, nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
-	var pop evmassign.PoPContext
+	var pop assignment.PoPContext
 	pop.Network, pop.Attempt = c.Network, c.Attempt
 	copy(pop.Predecessor[:], c.Predecessor)
-	changes, err := evmassign.ValidateChanges(c.Changes, c.SourceRef, pop, handoffstate.D4ControlPartition)
+	changes, err := assignment.ValidateChanges(c.Changes, c.SourceRef, pop, handoffstate.D4ControlPartition)
 	if err != nil {
 		return nil, nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
@@ -666,16 +666,16 @@ func derivedChangeShards(candidates candidateSource, record handoffstate.Ordered
 	if err != nil {
 		return nil, err
 	}
-	c, err := evmassign.DecodeCandidate(cc.view)
+	c, err := assignment.DecodeCandidate(cc.view)
 	if err != nil {
 		return nil, errors.Join(ErrAssignmentHistory, err)
 	}
 	out := make(map[types.PartitionShardID]struct{}, len(c.Changes)+len(cc.registry))
 	for _, ch := range c.Changes {
-		if ch.Kind != evmassign.ChangeReplaceShardValidators {
-			return nil, errors.Join(ErrAssignmentHistory, evmassign.ErrUnsupportedChange)
+		if ch.Kind != assignment.ChangeReplaceShardValidators {
+			return nil, errors.Join(ErrAssignmentHistory, assignment.ErrUnsupportedChange)
 		}
-		_, succ, err := evmassign.DecodeReplaceShardValidators(ch.Payload)
+		_, succ, err := assignment.DecodeReplaceShardValidators(ch.Payload)
 		if err != nil {
 			return nil, errors.Join(ErrAssignmentHistory, err)
 		}

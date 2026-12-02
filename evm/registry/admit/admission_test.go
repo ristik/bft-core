@@ -7,7 +7,7 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -54,7 +54,7 @@ func TestAdmissionRefusesOnePerItem(t *testing.T) {
 		{"5 a missing PoP", ErrH3, func(w *world, a *Admission) { a.Candidate.PoPs = a.Candidate.PoPs[1:] }},
 		{"5 a supersession carrying an Accepted root-side change", ErrH3, func(w *world, a *Admission) {
 			add, _ := vrschema.EncodeChange(vrschema.KindAddPartition, []byte{1}, []byte{0x80})
-			a.Candidate.Supersedes = &evmassign.Supersession{}
+			a.Candidate.Supersedes = &assignment.Supersession{}
 			a.Candidate.RegistryChanges = append(append([]vrschema.RegistryChange(nil), a.Candidate.RegistryChanges...),
 				vrschema.RegistryChange{ID: 5, Kind: uint64(vrschema.KindAddPartition), Payload: add})
 			w.cand = a.Candidate
@@ -114,7 +114,7 @@ func TestNativeOutputsAreExemptFromLimits(t *testing.T) {
 	require.NoError(t, err)
 	installed, err := epochtrust.Activate(w.succ, 40)
 	require.NoError(t, err)
-	_, _, _, _, err = evmassign.DeriveRecovery(evmassign.Head{Candidate: V5Of(w.cand), Successor: w.succ}, installed)
+	_, _, _, _, err = assignment.DeriveRecovery(assignment.Head{Candidate: V5Of(w.cand), Successor: w.succ}, installed)
 	require.NoError(t, err)
 
 	// the same zero words on a module output are still judged by the limits
@@ -166,7 +166,7 @@ func TestServedBindingsAreHashVerified(t *testing.T) {
 // one is allowed (it installs nothing), other kinds are unaffected, and a change the fold Accepts cannot pass labelled rejected: item 6
 // refuses the false verdict.
 func TestASupersessionCarriesNoAcceptedRootSideChange(t *testing.T) {
-	sup := &evmassign.Supersession{}
+	sup := &assignment.Supersession{}
 	for _, k := range []uint8{vrschema.KindReplaceAggregator, vrschema.KindAddPartition, vrschema.KindUpdatePartition} {
 		c := vrschema.CandidateV6{Supersedes: sup, RegistryChanges: []vrschema.RegistryChange{{ID: 5, Kind: uint64(k)}}}
 		require.ErrorIs(t, supersessionChanges(c), ErrH3, "kind %d", k)

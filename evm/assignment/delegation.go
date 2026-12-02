@@ -7,6 +7,7 @@ import (
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 )
 
 // delegationDomain is ElectionPolicy.DELEGATION_DOMAIN.
@@ -42,7 +43,7 @@ func DelegationDigest(network [32]byte, chain [32]byte, election [20]byte, r Del
 // ElectionPoPDigest is the digest the EVM key evmKey owes a primary candidate (Election.popDigest over what the candidate names for the
 // member that carries that key and the attempt the election reserved the result under), with the member's custody id. The key must be a
 // member's EVM key in the candidate, and the candidate must name node evmNodeID for it.
-func ElectionPoPDigest(c Candidate, d ElectionDeployment, attempt uint64, evmKey []byte, evmNodeID string) ([32]byte, uint64, error) {
+func ElectionPoPDigest(c assignment.Candidate, d ElectionDeployment, attempt uint64, evmKey []byte, evmNodeID string) ([32]byte, uint64, error) {
 	for _, m := range c.Identities {
 		if !bytes.Equal(m.EVMKey, evmKey) {
 			continue

@@ -11,7 +11,7 @@ import (
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -85,10 +85,10 @@ func EarliestActivation(anchorRound uint64) uint64 { return anchorRound + Earlie
 
 // PoPOffer is stage 2: one sticky possession proof per (intent, member), signed by the member's EVM key over evmassign.PoPMessage.
 type PoPOffer struct {
-	_            struct{}      `cbor:",toarray"`
-	IntentDigest []byte        `json:"intentDigest"`
-	EVMNodeID    string        `json:"evmNodeId"`
-	PoP          evmassign.PoP `json:"pop"`
+	_            struct{}       `cbor:",toarray"`
+	IntentDigest []byte         `json:"intentDigest"`
+	EVMNodeID    string         `json:"evmNodeId"`
+	PoP          assignment.PoP `json:"pop"`
 }
 
 // Assembly is stage 3, by assembler(order, Slot). Candidate is the canonical v6 encoding: the intent's unsigned candidate plus one PoP

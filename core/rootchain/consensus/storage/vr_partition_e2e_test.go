@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -60,9 +61,9 @@ func newVXPartitions(t *testing.T, mutate func(*types.PartitionDescriptionRecord
 	succ, err := epochtrust.NewSuccessor(f.current, f.succ.Validators)
 	require.NoError(t, err)
 	f.succ = succ
-	kd, err := evmassign.IdentitiesDigest(f.k)
+	kd, err := assignment.IdentitiesDigest(f.k)
 	require.NoError(t, err)
-	f.baseHash, err = evmassign.AssignmentHash(f.current, kd)
+	f.baseHash, err = assignment.AssignmentHash(f.current, kd)
 	require.NoError(t, err)
 
 	f.agg = &types.PartitionDescriptionRecord{Version: 1, NetworkID: vxNetwork, PartitionID: 9, PartitionTypeID: 9, TypeIDLen: 8, UnitIDLen: 256,
@@ -106,14 +107,14 @@ func newVXPartitions(t *testing.T, mutate func(*types.PartitionDescriptionRecord
 func (f *vxPartitions) addPayload(t *testing.T) []byte {
 	addRaw, err := types.Cbor.Marshal(f.added)
 	require.NoError(t, err)
-	var pops []evmassign.PoP
+	var pops []assignment.PoP
 	for i, seed := range []byte{41, 42} {
 		v := f.added.Validators[i]
 		msg, err := vrschema.ChangePoPMessage(vxNetwork, vrschema.ValidatorRegistry, 5, uint32(f.added.PartitionID), f.added.ShardID.Bytes(), addRaw, v.NodeID)
 		require.NoError(t, err)
 		sig, err := vxMkKey(t, seed).signer.SignBytes(msg)
 		require.NoError(t, err)
-		pops = append(pops, evmassign.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig})
+		pops = append(pops, assignment.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig})
 	}
 	popRaw, err := types.Cbor.Marshal(pops)
 	require.NoError(t, err)
@@ -198,7 +199,7 @@ func (f *vxPartitions) acceptedUpdate() bool {
 // over a closure authority that vouches for it.
 func (f *vxPartitions) closure(t *testing.T, record handoffstate.OrderedHandoffRecord) rctypes.PosControl {
 	asg := [32]byte{0xa5}
-	ids := []evmassign.Identity{f.k[0], f.k[1]}
+	ids := []assignment.Identity{f.k[0], f.k[1]}
 	ed, err := evmassign.AssignmentExposureDigest(evmassign.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}, asg, ids)
 	require.NoError(t, err)
 	kd, err := evmassign.KeyHistoryDigest(ids)

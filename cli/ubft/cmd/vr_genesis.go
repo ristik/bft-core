@@ -23,6 +23,7 @@ import (
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
@@ -276,7 +277,7 @@ type vrPlanInput struct {
 
 // vrPlan builds the contracts input and the roots' genesis identity records. Ids are assigned 1..n in ascending root node id (the order
 // the bindings are read in); every genesis identity is a member with its trust-base stake as raw weight.
-func vrPlan(in vrPlanInput) (vrGenesisInput, []evmassign.Identity, error) {
+func vrPlan(in vrPlanInput) (vrGenesisInput, []assignment.Identity, error) {
 	var out vrGenesisInput
 	if v, set := in.conf.PartitionParams[epochtrust.CouplingParam]; set && v != "true" {
 		return out, nil, fmt.Errorf("%w: the EVM shard configuration refuses coupled changes (%s=%s)", ErrVRGenesis, epochtrust.CouplingParam, v)
@@ -367,13 +368,13 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []evmassign.Identity, error) {
 		}
 		raw[i] = r.Weight
 	}
-	q, _, err := evmassign.Quantize(raw, weightcap.B)
+	q, _, err := assignment.Quantize(raw, weightcap.B)
 	if err != nil {
 		return out, nil, errors.Join(ErrVRGenesis, err)
 	}
 	network := vrword.Word(in.network)
 	chainWord := vrword.U64(chainID)
-	ids := make([]evmassign.Identity, 0, len(bindings))
+	ids := make([]assignment.Identity, 0, len(bindings))
 	out = vrGenesisInput{Format: vrInputFormat, ChainID: chainID, Network: lowerHex(in.network[:]), GovernorSigners: in.governorSigners, Limits: l,
 		KnownRootEpoch: in.tb.Epoch, Fees: in.fees, MaxGas: in.profile.MaxGas, SystemGas: in.profile.SystemGas,
 		Continuity: vrInputContinuity{MaxM: policy.MaxM, DistNum: policy.MaxDistNum, DistDen: policy.MaxDistDen}, IdentityCount: len(bindings)}
@@ -410,7 +411,7 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []evmassign.Identity, error) {
 			EVMNodeID: v.NodeID, EVMKey: lowerHex(v.SigKey), Payee: payee, RawWeight: raw[i]})
 		exposure := vrschema.PoaExposureDigest(network, chainWord, vrschema.ValidatorRegistry, rootregistry.GenesisResult, id)
 		staking := vrword.U64(id)
-		ids = append(ids, evmassign.Identity{StakingID: staking[:], Generation: 1, RootNodeID: r.NodeID, RootKey: bytes.Clone(r.Key),
+		ids = append(ids, assignment.Identity{StakingID: staking[:], Generation: 1, RootNodeID: r.NodeID, RootKey: bytes.Clone(r.Key),
 			EVMNodeID: v.NodeID, EVMKey: bytes.Clone(v.SigKey), Weight: q[i], RawWeight: raw[i], OperatorPayee: common.HexToAddress(payee).Bytes(),
 			ExposureDigest: exposure[:]})
 	}
@@ -570,7 +571,7 @@ type vrVerifyInput struct {
 	tb          *types.RootTrustBaseV1
 	profile     b1state.Profile
 	profileFile b1ProfileFile
-	identities  []evmassign.Identity
+	identities  []assignment.Identity
 	fresh       b1state.VRHookMeasurement
 	// urethFlags is the paired ureth's argument vector and feeCollector the shard nodes' --engine-fee-collector. Both are required for a
 	// complete check; partial skips them and never certifies the generation (no root deployment is returned).
@@ -1552,12 +1553,12 @@ func newVRGenesisAssignmentCmd() *cobra.Command {
 	return cmd
 }
 
-func vrGenesisAssignment(conf *types.PartitionDescriptionRecord, ids []evmassign.Identity) ([32]byte, error) {
-	digest, err := evmassign.IdentitiesDigest(ids)
+func vrGenesisAssignment(conf *types.PartitionDescriptionRecord, ids []assignment.Identity) ([32]byte, error) {
+	digest, err := assignment.IdentitiesDigest(ids)
 	if err != nil {
 		return [32]byte{}, errors.Join(ErrVRGenesis, err)
 	}
-	h, err := evmassign.AssignmentHash(conf, digest)
+	h, err := assignment.AssignmentHash(conf, digest)
 	if err != nil {
 		return [32]byte{}, errors.Join(ErrVRGenesis, err)
 	}

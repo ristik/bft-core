@@ -10,6 +10,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 )
 
 func abiArgs(t *testing.T, kinds ...string) abi.Arguments {
@@ -29,12 +30,12 @@ func dep() Deployment {
 	return Deployment{NetworkWord: k256([]byte("network")), ChainID: [32]byte{31: 7}, Custody: [20]byte{0xc0, 0x57, 19: 0x01}}
 }
 
-func idRec(id uint64, weight uint64, payee byte, lots []uint64, rootKey, evmKey byte) Identity {
+func idRec(id uint64, weight uint64, payee byte, lots []uint64, rootKey, evmKey byte) assignment.Identity {
 	sid := make([]byte, 32)
 	copy(sid[24:], w64(id)[24:])
 	ld := LotsDigest(lots)
-	return Identity{StakingID: sid, Generation: 1, RootNodeID: "r", RootKey: bytes.Repeat([]byte{rootKey}, epochtrust.KeyLen), EVMNodeID: "e",
-		EVMKey: bytes.Repeat([]byte{evmKey}, epochtrust.KeyLen), Weight: weight, RawWeight: weight, OperatorPayee: bytes.Repeat([]byte{payee}, PayeeLen), ExposureDigest: ld[:]}
+	return assignment.Identity{StakingID: sid, Generation: 1, RootNodeID: "r", RootKey: bytes.Repeat([]byte{rootKey}, epochtrust.KeyLen), EVMNodeID: "e",
+		EVMKey: bytes.Repeat([]byte{evmKey}, epochtrust.KeyLen), Weight: weight, RawWeight: weight, OperatorPayee: bytes.Repeat([]byte{payee}, assignment.PayeeLen), ExposureDigest: ld[:]}
 }
 
 func TestLotsDigestIsKeccakOfAbiEncodedUint256Array(t *testing.T) {
@@ -66,7 +67,7 @@ func TestExposureIDMatchesAbiEncode(t *testing.T) {
 func TestAssignmentExposureDigestMatchesAbiEncode(t *testing.T) {
 	d := dep()
 	asg := k256([]byte("assignment"))
-	ids := []Identity{idRec(1, 6, 0xa1, []uint64{1, 2}, 0x11, 0x21), idRec(7, 1, 0xa2, []uint64{5}, 0x12, 0x22)}
+	ids := []assignment.Identity{idRec(1, 6, 0xa1, []uint64{1, 2}, 0x11, 0x21), idRec(7, 1, 0xa2, []uint64{5}, 0x12, 0x22)}
 	args := abiArgs(t, "bytes32", "bytes32", "uint64", "uint64", "uint64", "address", "bytes32")
 	digest := k256([]byte("unicity.p85.exposure-digest"))
 	for _, x := range ids {
@@ -80,13 +81,13 @@ func TestAssignmentExposureDigestMatchesAbiEncode(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, digest, got)
 	// every field of every member is in the digest
-	for name, mut := range map[string]func(x []Identity){
-		"weight": func(x []Identity) { x[1].Weight++ },
-		"payee":  func(x []Identity) { x[0].OperatorPayee = bytes.Repeat([]byte{0xee}, PayeeLen) },
-		"lots":   func(x []Identity) { l := LotsDigest([]uint64{1, 3}); x[0].ExposureDigest = l[:] },
-		"id":     func(x []Identity) { x[1] = idRec(8, 1, 0xa2, []uint64{5}, 0x12, 0x22) },
+	for name, mut := range map[string]func(x []assignment.Identity){
+		"weight": func(x []assignment.Identity) { x[1].Weight++ },
+		"payee":  func(x []assignment.Identity) { x[0].OperatorPayee = bytes.Repeat([]byte{0xee}, assignment.PayeeLen) },
+		"lots":   func(x []assignment.Identity) { l := LotsDigest([]uint64{1, 3}); x[0].ExposureDigest = l[:] },
+		"id":     func(x []assignment.Identity) { x[1] = idRec(8, 1, 0xa2, []uint64{5}, 0x12, 0x22) },
 	} {
-		c := append([]Identity(nil), ids...)
+		c := append([]assignment.Identity(nil), ids...)
 		mut(c)
 		other, err := AssignmentExposureDigest(d, asg, c)
 		require.NoError(t, err, name)
@@ -98,7 +99,7 @@ func TestAssignmentExposureDigestMatchesAbiEncode(t *testing.T) {
 }
 
 func TestKeyHistoryDigestMatchesAbiEncode(t *testing.T) {
-	ids := []Identity{idRec(1, 6, 0xa1, []uint64{1}, 0x11, 0x21), idRec(7, 1, 0xa2, []uint64{5}, 0x12, 0x22)}
+	ids := []assignment.Identity{idRec(1, 6, 0xa1, []uint64{1}, 0x11, 0x21), idRec(7, 1, 0xa2, []uint64{5}, 0x12, 0x22)}
 	args := abiArgs(t, "bytes32", "uint64", "bytes32", "bytes32")
 	digest := k256([]byte("unicity.p85.key-history-digest"))
 	for _, x := range ids {
@@ -111,15 +112,15 @@ func TestKeyHistoryDigestMatchesAbiEncode(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, digest, got)
 	// the payee and weight are not part of the key history; a rotated root key or EVM key is
-	c := append([]Identity(nil), ids...)
-	c[0].Weight, c[0].OperatorPayee = 9, bytes.Repeat([]byte{0xee}, PayeeLen)
+	c := append([]assignment.Identity(nil), ids...)
+	c[0].Weight, c[0].OperatorPayee = 9, bytes.Repeat([]byte{0xee}, assignment.PayeeLen)
 	same, err := KeyHistoryDigest(c)
 	require.NoError(t, err)
 	require.Equal(t, got, same)
 	c[0].RootKey = bytes.Repeat([]byte{0x99}, epochtrust.KeyLen)
 	rot, _ := KeyHistoryDigest(c)
 	require.NotEqual(t, got, rot)
-	c = append([]Identity(nil), ids...)
+	c = append([]assignment.Identity(nil), ids...)
 	c[1].EVMKey = bytes.Repeat([]byte{0x98}, epochtrust.KeyLen)
 	rot, _ = KeyHistoryDigest(c)
 	require.NotEqual(t, got, rot)
@@ -137,7 +138,7 @@ func TestExposureChainMatchesAbiEncode(t *testing.T) {
 
 func TestCustodyDigestRefusals(t *testing.T) {
 	d, asg := dep(), k256([]byte("a"))
-	good := []Identity{idRec(1, 6, 0xa1, []uint64{1}, 0x11, 0x21), idRec(7, 1, 0xa2, []uint64{5}, 0x12, 0x22)}
+	good := []assignment.Identity{idRec(1, 6, 0xa1, []uint64{1}, 0x11, 0x21), idRec(7, 1, 0xa2, []uint64{5}, 0x12, 0x22)}
 	high := idRec(2, 1, 0xa3, []uint64{9}, 0x13, 0x23)
 	high.StakingID[0] = 1 // a staking id that does not fit a uint64
 	zero := idRec(0, 1, 0xa3, []uint64{9}, 0x13, 0x23)
@@ -147,7 +148,7 @@ func TestCustodyDigestRefusals(t *testing.T) {
 	badPayee.OperatorPayee = badPayee.OperatorPayee[:19]
 	badKey := idRec(3, 1, 0xa3, []uint64{9}, 0x13, 0x23)
 	badKey.RootKey = badKey.RootKey[:32]
-	cases := map[string][]Identity{
+	cases := map[string][]assignment.Identity{
 		"descending ids":     {good[1], good[0]},
 		"a duplicate id":     {good[0], good[0]},
 		"id above uint64":    {good[0], high},

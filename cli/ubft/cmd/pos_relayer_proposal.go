@@ -14,7 +14,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/spf13/cobra"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+
 	"github.com/unicitynetwork/bft-core/evm/pos/relayer"
 )
 
@@ -140,7 +141,7 @@ func newPosProposalCmd() *cobra.Command {
 					return err
 				}
 			}
-			digest, _ := evmassign.IdentitiesDigest(out.Identities)
+			digest, _ := assignment.IdentitiesDigest(out.Identities)
 			cmd.PrintErrf("result 0x%x (election attempt %d): %d members, identities digest 0x%x\n", out.ResultID, out.Attempt, len(out.Identities), digest)
 			return nil
 		},
@@ -162,7 +163,7 @@ func newPosProposalCmd() *cobra.Command {
 }
 
 // readPoPFiles reads `pos-relayer assemble`'s {"evmPops":[...]} output.
-func readPoPFiles(path string) ([]evmassign.EVMPoP, error) {
+func readPoPFiles(path string) ([]assignment.EVMPoP, error) {
 	raw, err := os.ReadFile(path) // #nosec G304 -- operator supplied local file
 	if err != nil {
 		return nil, errors.Join(ErrPosRelayer, err)
@@ -173,7 +174,7 @@ func readPoPFiles(path string) ([]evmassign.EVMPoP, error) {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return nil, errors.Join(ErrPosRelayer, err)
 	}
-	out := make([]evmassign.EVMPoP, 0, len(f.EVMPoPs))
+	out := make([]assignment.EVMPoP, 0, len(f.EVMPoPs))
 	for _, p := range f.EVMPoPs {
 		x, err := p.pop()
 		if err != nil {

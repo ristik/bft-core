@@ -19,10 +19,10 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
@@ -479,9 +479,9 @@ func TestVRMembershipIsOfTheStatesEpochWithItsFacts(t *testing.T) {
 		}
 		return out
 	}
-	k := []evmassign.Identity{{RootNodeID: "k1"}}
+	k := []assignment.Identity{{RootNodeID: "k1"}}
 	facts := func() (storage.VRRootFacts, error) {
-		return storage.VRRootFacts{Lifecycle: evmassign.LifecycleContext{Incumbent: k}}, nil
+		return storage.VRRootFacts{Lifecycle: assignment.LifecycleContext{Incumbent: k}}, nil
 	}
 	q := storage.VRIntentQuery{Epoch: 3, Root: facts}
 

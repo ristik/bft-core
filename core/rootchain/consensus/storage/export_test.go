@@ -6,11 +6,11 @@ import (
 
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -95,7 +95,7 @@ func CheckpointFromExecutedForTest(b *ExecutedBlock) (*abdrc.CommittedBlock, err
 // NewMockOrchestrationForTest is the internal mock orchestration for the external tests: a fixed configuration schedule and the
 // acknowledged identities of the shard.
 func NewMockOrchestrationForTest(confs func(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error),
-	ids func() ([]evmassign.Identity, [32]byte)) Orchestration {
+	ids func() ([]assignment.Identity, [32]byte)) Orchestration {
 	return mockOrchestration{shardConfigs: confs, identities: ids}
 }
 

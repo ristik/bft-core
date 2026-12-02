@@ -8,11 +8,11 @@ import (
 	"fmt"
 
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -65,12 +65,12 @@ func ResolveCommittedCandidate(preimage []byte) (view []byte, digest [32]byte, e
 }
 
 // decodeCommittedCandidate is the evmassign candidate a committed preimage of either generation describes (its v5 view on a VR chain).
-func decodeCommittedCandidate(preimage []byte) (evmassign.Candidate, error) {
+func decodeCommittedCandidate(preimage []byte) (assignment.Candidate, error) {
 	cc, err := resolveCommittedCandidate(preimage)
 	if err != nil {
-		return evmassign.Candidate{}, err
+		return assignment.Candidate{}, err
 	}
-	return evmassign.DecodeCandidate(cc.view)
+	return assignment.DecodeCandidate(cc.view)
 }
 
 // vrCandidateSource retains the canonical candidate v6 of an admitted Freeze v5 by its successor body id (BoltDB, the frontier store,
@@ -150,13 +150,13 @@ func vrProofSupport(proofType string) bool {
 // configurations installed at the ordering round and the shard states of the old checkpoint, each kind 6 or 8 change targets a shard
 // whose last configuration is acknowledged (the acknowledgement gate held at the Freeze and is monotone), and each AddPartition a new
 // partition. It returns the configurations to install at the activation round.
-func installRegistryChanges(cc committedCandidate, c evmassign.Candidate, record handoffstate.OrderedHandoffRecord, evm types.PartitionID,
+func installRegistryChanges(cc committedCandidate, c assignment.Candidate, record handoffstate.OrderedHandoffRecord, evm types.PartitionID,
 	states map[types.PartitionShardID]*ShardInfo, configs map[types.PartitionShardID]*types.PartitionDescriptionRecord) ([]*types.PartitionDescriptionRecord, error) {
 	if len(cc.registry) == 0 {
 		return nil, nil
 	}
 	if c.Supersedes != nil {
-		return nil, fmt.Errorf("%w: %w: a supersession carries no root-side changes", ErrAssignmentHistory, evmassign.ErrChange)
+		return nil, fmt.Errorf("%w: %w: a supersession carries no root-side changes", ErrAssignmentHistory, assignment.ErrChange)
 	}
 	for _, ch := range cc.registry {
 		if ch.Kind == vrschema.KindAddPartition {

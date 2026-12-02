@@ -7,13 +7,14 @@ import (
 	"github.com/stretchr/testify/require"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // supportCase is a gate input over the fixture: J the fixture's successors with fresh commitments for rule in their readiness, K the
 // given members, every K member in supporters committed in the table and referenced by the evidence.
-func supportCase(t *testing.T, w *world, rule epochrules.Activation, k []evmassign.Identity, supporters []evmassign.Identity) SupportInput {
+func supportCase(t *testing.T, w *world, rule epochrules.Activation, k []assignment.Identity, supporters []assignment.Identity) SupportInput {
 	var table rulesupport.SupportTable
 	var refs [][]byte
 	var err error
@@ -53,7 +54,7 @@ func sortRefs(rs [][]byte) {
 func TestRuleSupportGate(t *testing.T) {
 	w := newWorld(t)
 	rule := epochrules.Activation{RuleID: vrschema.RuleID("fork-a"), RootEpoch: 3, State: epochrules.ActActive, ChangeID: 1}
-	five := []evmassign.Identity{w.identity(1), w.identity(2), w.identity(3), w.identity(4), w.identity(5)}
+	five := []assignment.Identity{w.identity(1), w.identity(2), w.identity(3), w.identity(4), w.identity(5)}
 
 	t.Run("4/5 of K admits", func(t *testing.T) {
 		require.NoError(t, VerifyRuleSupport(supportCase(t, w, rule, five, five[:4])))
@@ -64,7 +65,7 @@ func TestRuleSupportGate(t *testing.T) {
 	})
 	t.Run("a binding replacement invalidates the commitment", func(t *testing.T) {
 		in := supportCase(t, w, rule, five, five[:4])
-		rotated := append([]evmassign.Identity(nil), five...)
+		rotated := append([]assignment.Identity(nil), five...)
 		rotated[0].Generation = 2 // member 1 rotated its binding after committing
 		in.K = rotated
 		require.ErrorIs(t, VerifyRuleSupport(in), ErrSupportWait, "3/5 is not more than 2/3")
@@ -136,7 +137,7 @@ func TestRuleSupportControl(t *testing.T) {
 	tbl, err = tbl.Add(again)
 	require.NoError(t, err)
 	require.Len(t, tbl.Entries, 1)
-	rotated := append([]evmassign.Identity(nil), w.k...)
+	rotated := append([]assignment.Identity(nil), w.k...)
 	rotated[0].Generation = 2
 	require.Empty(t, PruneSupport(tbl, rotated).Entries)
 	require.Len(t, PruneSupport(tbl, w.k).Entries, 1)
@@ -158,14 +159,14 @@ func TestCommitmentDoesNotSurviveEVMOnlyRotation(t *testing.T) {
 	rotated := old
 	rotated.EVMNodeID = old.EVMNodeID + "-rotated"
 	rotated.EVMKey = w.identity(5).EVMKey
-	require.NotEqual(t, old.BindingRef(), rotated.BindingRef())
+	require.NotEqual(t, evmassign.BindingRef(old), evmassign.BindingRef(rotated))
 	require.Equal(t, old.RootKey, rotated.RootKey)
 
 	c := w.commitment(old, rule)
 	require.NoError(t, VerifyCommitment(c, old))
 	require.ErrorIs(t, VerifyCommitment(c, rotated), rulesupport.ErrSupport, "old-binding commitment against the rotated binding")
 
-	members := append([]evmassign.Identity{rotated}, w.k[1:]...)
+	members := append([]assignment.Identity{rotated}, w.k[1:]...)
 	_, err := ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{c}, members, sched)
 	require.ErrorIs(t, err, rulesupport.ErrSupport, "ApplyRuleSupport refuses the old-binding commitment")
 
@@ -201,14 +202,14 @@ func TestSupportAdmitsAFullSchedule(t *testing.T) {
 	}
 	required := RequiredRules(sch, 2)
 	require.Len(t, required, rulesupport.SupportRules)
-	commitments := func(m evmassign.Identity, rules []epochrules.Activation) []rulesupport.SupportCommitment {
+	commitments := func(m assignment.Identity, rules []epochrules.Activation) []rulesupport.SupportCommitment {
 		var cs []rulesupport.SupportCommitment
 		for _, r := range rules {
 			cs = append(cs, w.commitment(m, r.RuleID))
 		}
 		return cs
 	}
-	five := []evmassign.Identity{w.identity(1), w.identity(2), w.identity(3), w.identity(4), w.identity(5)}
+	five := []assignment.Identity{w.identity(1), w.identity(2), w.identity(3), w.identity(4), w.identity(5)}
 	var table rulesupport.SupportTable
 	var err error
 	for _, m := range five[:4] {

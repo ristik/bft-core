@@ -7,6 +7,7 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -31,7 +32,7 @@ func electionPoPFixture(t *testing.T) (*Authority, ElectionPoPRequest, []byte) {
 	c.Assignment, err = types.Cbor.Marshal(pdr)
 	require.NoError(t, err)
 	c.Network, c.Predecessor = uint64(testNetworkID), bytes32(1)
-	c.Identities = append([]evmassign.Identity(nil), c.Identities...)
+	c.Identities = append([]assignment.Identity(nil), c.Identities...)
 	c.Identities[0].EVMKey, c.Identities[0].EVMNodeID = pub, testNodeID
 	return a, ElectionPoPRequest{Candidate: c, Deployment: p.Deployment, Attempt: 3}, pub
 }
@@ -87,7 +88,7 @@ func TestElectionPoPRefusesAWrongContext(t *testing.T) {
 		"the key is no member's":           func(r *ElectionPoPRequest) { r.Candidate.Identities[0].EVMKey = append([]byte{2}, make([]byte, 32)...) },
 		"the member names another node":    func(r *ElectionPoPRequest) { r.Candidate.Identities[0].EVMNodeID = "someone-else" },
 		"a candidate without its binding":  func(r *ElectionPoPRequest) { r.Candidate.Assignment = nil },
-		"a recovery has no proofs to give": func(r *ElectionPoPRequest) { r.Candidate.Kind = evmassign.KindRecovery },
+		"a recovery has no proofs to give": func(r *ElectionPoPRequest) { r.Candidate.Kind = assignment.KindRecovery },
 		"another partition": func(r *ElectionPoPRequest) {
 			pdr, _ := r.Candidate.Successor()
 			pdr.PartitionID++

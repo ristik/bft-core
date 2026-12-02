@@ -13,11 +13,11 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -34,9 +34,9 @@ type recoveryWorld struct {
 	key       types.PartitionShardID
 	installed *types.PartitionDescriptionRecord
 	block     *storage.ExecutedBlock
-	binding   *evmassign.Supersession
+	binding   *assignment.Supersession
 	second    *q3fixture.Fixture
-	candidate evmassign.Candidate
+	candidate assignment.Candidate
 }
 
 func newRecoveryWorld(t *testing.T) *recoveryWorld { return newRecoveryWorldAs(t, nil, 0) }
@@ -48,10 +48,10 @@ func newRecoveryWorldAs(t *testing.T, same *q3fixture.Fixture, index int) *recov
 	block, err := r.manager.blockStore().Block(7)
 	require.NoError(t, err)
 	second := q3fixture.New(t, q3fixture.Options{After: f, Assignment: true, Recovery: true, Installed: installed, ShardState: pending,
-		MutateCandidate: func(c *evmassign.Candidate) { c.Supersedes = binding }})
-	c, err := evmassign.DecodeCandidate(second.Candidate)
+		MutateCandidate: func(c *assignment.Candidate) { c.Supersedes = binding }})
+	c, err := assignment.DecodeCandidate(second.Candidate)
 	require.NoError(t, err)
-	require.Equal(t, evmassign.KindRecovery, c.Kind)
+	require.Equal(t, assignment.KindRecovery, c.Kind)
 	return &recoveryWorld{r: r, f: f, key: key, installed: installed, block: block, binding: binding, second: second, candidate: c}
 }
 
@@ -61,13 +61,13 @@ func TestVRRecoveryEligibility(t *testing.T) {
 	require.NoError(t, x.vrRecoveryEligibleAt(w.block, w.candidate), "a committed unacknowledged primary, the recovery unused, the derived K")
 
 	t.Run("not the derived recovery", func(t *testing.T) {
-		for name, mutate := range map[string]func(*evmassign.Candidate){
-			"replaces another assignment": func(c *evmassign.Candidate) { c.ReplacedAssignment = bytes.Repeat([]byte{1}, 32) },
-			"another committee":           func(c *evmassign.Candidate) { c.Identities = c.Identities[:len(c.Identities)-1] },
-			"a primary":                   func(c *evmassign.Candidate) { c.Kind = evmassign.KindPrimary },
+		for name, mutate := range map[string]func(*assignment.Candidate){
+			"replaces another assignment": func(c *assignment.Candidate) { c.ReplacedAssignment = bytes.Repeat([]byte{1}, 32) },
+			"another committee":           func(c *assignment.Candidate) { c.Identities = c.Identities[:len(c.Identities)-1] },
+			"a primary":                   func(c *assignment.Candidate) { c.Kind = assignment.KindPrimary },
 		} {
 			c := w.candidate
-			c.Identities = append([]evmassign.Identity(nil), c.Identities...)
+			c.Identities = append([]assignment.Identity(nil), c.Identities...)
 			mutate(&c)
 			require.ErrorIs(t, x.vrRecoveryEligibleAt(w.block, c), ErrVRRecoveryIneligible, name)
 		}
@@ -97,7 +97,7 @@ func TestVRRecoveryIsRefusedOnceUsed(t *testing.T) {
 	require.NoError(t, w.r.rt.Activate(context.Background(), q3active.Bundle{Envelope: w.second.EnvelopeBytes, Snapshot: w.second.Snapshot, Candidate: w.second.Candidate}))
 	err := x.vrRecoveryEligibleAt(w.block, w.candidate)
 	require.ErrorIs(t, err, ErrVRRecoveryIneligible)
-	require.ErrorIs(t, err, evmassign.ErrRecoveryUsed, "one recovery per primary")
+	require.ErrorIs(t, err, assignment.ErrRecoveryUsed, "one recovery per primary")
 }
 
 // The pure rule: no pending primary, a spent allowance.
@@ -115,7 +115,7 @@ func TestRecoveryEligiblePureRule(t *testing.T) {
 	require.ErrorIs(t, recoveryEligible(w.candidate, none, w.installed), ErrVRRecoveryIneligible)
 	used := lctx
 	used.CommittedRecoveries = 1
-	require.ErrorIs(t, recoveryEligible(w.candidate, used, w.installed), evmassign.ErrRecoveryUsed)
+	require.ErrorIs(t, recoveryEligible(w.candidate, used, w.installed), assignment.ErrRecoveryUsed)
 }
 
 // vrBytes is a VR root state whose stored backoff attempt is the given one.
@@ -137,7 +137,7 @@ func TestVRRecoveryRoute(t *testing.T) {
 	w := newRecoveryWorld(t)
 	var verdict error
 	judged := 0
-	w.r.manager.vr = &vrHandoff{recoveryEligible: func(*storage.ExecutedBlock, evmassign.Candidate) error { judged++; return verdict }}
+	w.r.manager.vr = &vrHandoff{recoveryEligible: func(*storage.ExecutedBlock, assignment.Candidate) error { judged++; return verdict }}
 	x := w.r.manager
 	idle := &handoffstate.ControlState{Epoch: 2, Phase: "idle", VR: vrBytes(t, 2, 0)}
 
@@ -174,7 +174,7 @@ func TestVRRecoveryDropIsPerRegistration(t *testing.T) {
 	x := w.r.manager
 	plan := recoveryPlanOf(w, 0, 2)
 	x.setHandoffIntent(plan)
-	x.vr = &vrHandoff{recoveryEligible: func(*storage.ExecutedBlock, evmassign.Candidate) error {
+	x.vr = &vrHandoff{recoveryEligible: func(*storage.ExecutedBlock, assignment.Candidate) error {
 		x.setHandoffIntent(plan) // the operator retries: identical bytes, a new registration
 		return errors.New("read error")
 	}}
@@ -183,7 +183,7 @@ func TestVRRecoveryDropIsPerRegistration(t *testing.T) {
 	require.NotNil(t, x.pendingIntent(0), "the retry's registration survives the earlier check's failure")
 
 	// without an interleaved retry the failed check drops it
-	x.vr.recoveryEligible = func(*storage.ExecutedBlock, evmassign.Candidate) error { return errors.New("read error") }
+	x.vr.recoveryEligible = func(*storage.ExecutedBlock, assignment.Candidate) error { return errors.New("read error") }
 	require.False(t, x.vrRecoveryRoute(w.block, idle, 21))
 	require.Nil(t, x.pendingIntent(0))
 }
@@ -191,7 +191,7 @@ func TestVRRecoveryDropIsPerRegistration(t *testing.T) {
 func TestVRRecoveryRouteFollowsTheCommittedPrepare(t *testing.T) {
 	w := newRecoveryWorld(t)
 	x := w.r.manager
-	x.vr = &vrHandoff{recoveryEligible: func(*storage.ExecutedBlock, evmassign.Candidate) error { return ErrVRRecoveryIneligible }}
+	x.vr = &vrHandoff{recoveryEligible: func(*storage.ExecutedBlock, assignment.Candidate) error { return ErrVRRecoveryIneligible }}
 	body := bytes.Repeat([]byte{0x77}, 32)
 	prepare := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 2, Attempt: 0, OrderedRound: 10, ActivationRound: 200, PredecessorBodyID: bytes.Repeat([]byte{1}, 32),
 		NextBodyID: body, FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32), Kind: "prepare"}
@@ -212,7 +212,7 @@ func TestVRRecoveryRouteFollowsTheCommittedPrepare(t *testing.T) {
 
 	// a lapsed Prepare is dead: the next attempt follows the held intent
 	x.handoffPlans = nil
-	x.vr.recoveryEligible = func(*storage.ExecutedBlock, evmassign.Candidate) error { return nil }
+	x.vr.recoveryEligible = func(*storage.ExecutedBlock, assignment.Candidate) error { return nil }
 	x.setHandoffIntent(recoveryPlanOf(w, 1, 5))
 	lapsedAt := uint64(10) + storage.PrepareFreezeLapseRounds + 1000
 	prepared.VR = vrBytes(t, 2, 1)
@@ -391,9 +391,9 @@ func TestVRRecoveryLeaderOrdersPrepareFreezeAndH(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 3, companion.Version, "a Freeze v3, not a v5")
 	require.Empty(t, companion.Receipts)
-	cand, err := evmassign.DecodeCandidate(companion.Preimage)
+	cand, err := assignment.DecodeCandidate(companion.Preimage)
 	require.NoError(t, err)
-	require.Equal(t, evmassign.KindRecovery, cand.Kind)
+	require.Equal(t, assignment.KindRecovery, cand.Kind)
 	require.Equal(t, w.candidate.Identities, cand.Identities, "exactly K")
 	got, err := x.blockStore().VerifyFreezeCompanion(freeze, records[1])
 	require.NoError(t, err)
@@ -534,7 +534,7 @@ func TestSpentRecoveryPlansArePruned(t *testing.T) {
 }
 
 // pendingPrimaryAs is pendingPrimary for root number index of the chain (a fixture given: that chain).
-func pendingPrimaryAs(t *testing.T, f *q3fixture.Fixture, index int) (*q3Replica, *q3fixture.Fixture, types.PartitionShardID, *types.PartitionDescriptionRecord, *storage.ShardInfo, *evmassign.Supersession) {
+func pendingPrimaryAs(t *testing.T, f *q3fixture.Fixture, index int) (*q3Replica, *q3fixture.Fixture, types.PartitionShardID, *types.PartitionDescriptionRecord, *storage.ShardInfo, *assignment.Supersession) {
 	t.Helper()
 	if f == nil {
 		f = q3fixture.New(t, q3fixture.Options{Assignment: true})
@@ -628,7 +628,7 @@ func TestVRRecoveryAcrossARestart(t *testing.T) {
 	lctx, err := storage.LifecycleFor(w.r.orchestration, w.key.PartitionID, types.ShardID{}, 0, w.installed)
 	require.NoError(t, err)
 	require.Equal(t, 1, lctx.CommittedRecoveries)
-	require.ErrorIs(t, recoveryEligible(w.candidate, lctx, w.installed), evmassign.ErrRecoveryUsed)
+	require.ErrorIs(t, recoveryEligible(w.candidate, lctx, w.installed), assignment.ErrRecoveryUsed)
 }
 
 // A leader change in the middle: another root of J' holds the same plan (the operator hands it to every root) and sees the same committed
@@ -794,9 +794,9 @@ func TestLeaderWithItsPlanFetchesTheEvidenceBeforeH(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 3, companion.Version, "a Freeze v3, not a v5")
 	require.Empty(t, companion.Receipts)
-	cand, err := evmassign.DecodeCandidate(companion.Preimage)
+	cand, err := assignment.DecodeCandidate(companion.Preimage)
 	require.NoError(t, err)
-	require.Equal(t, evmassign.KindRecovery, cand.Kind)
+	require.Equal(t, assignment.KindRecovery, cand.Kind)
 	require.Equal(t, w.candidate.Identities, cand.Identities, "exactly K")
 	got, err := x.blockStore().VerifyFreezeCompanion(freeze, records[1])
 	require.NoError(t, err)
