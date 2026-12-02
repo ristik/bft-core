@@ -48,14 +48,14 @@ import (
 
 const restoredNodeID = "restored-authority-node"
 
-// buildUbftForShardnode builds the CLI from this checkout. This package is <root>/shardnode.
+// buildUbftForShardnode builds the CLI from this checkout. This package is <root>/core/shardnode.
 func buildUbftForShardnode(t *testing.T) string {
 	t.Helper()
 	wd, err := os.Getwd()
 	require.NoError(t, err)
 	bin := filepath.Join(t.TempDir(), "ubft")
 	cmd := exec.Command("go", "build", "-o", bin, "./cli/ubft")
-	cmd.Dir = filepath.Clean(filepath.Join(wd, ".."))
+	cmd.Dir = filepath.Clean(filepath.Join(wd, "..", ".."))
 	out, err := cmd.CombinedOutput()
 	require.NoErrorf(t, err, "building ubft: %s", out)
 	return bin
