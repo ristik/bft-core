@@ -720,11 +720,11 @@ func q3fixtureEntry(t *testing.T, f *q3fixture.Fixture) q3format.Entry {
 // Every field of the manager is accounted for by the switch: kept (a binding of the process, durable-backed, or the switch's own),
 // reset by resetVolatile to what the constructor leaves, or replaced by the install. A field added without a decision fails here.
 func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
-	kept := []string{"timeoutVerify", "shadow", "backoff", "msgSeq", "profile", "certCacheStart", "certReqCh", "certResultCh", "ucSink", "params", "id", "net",
+	kept := []string{"timeoutVerify", "shadow", "backoff", "msgSeq", "profile", "certCacheStart", "certReqCh", "certResultCh", "ucSink", "params", "genesis", "id", "net",
 		"trustBaseStore", "safety", "storeRef", "orchestration", "viewResolver", "frontier", "recoveryProfile2", "utbPrevious", "utbStore", "evidence",
 		"utbConfig", "recoveryHistory", "stageRecovery", "stageEvidence", "retainEvidence", "evidencePeers", "evidenceMu", "evidenceCache", "evidenceTurns", "proposalRequestCheck", "posPrefetching", "witnesses", "q3", "primaryWitness",
 		"approvalSink", "judgeHook", "handoffMu", "handoffIntentGen", "switcher", "ctxMu", "ctxGen", "switchCtx", "workerRunning", "future", "switchDeclined", "origins", "acq",
-		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr",
+		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
 		"mon", "votesMissed", "proposals", "roundTimeout", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur"}
 	reset := []string{"pacemaker", "voteBuffer", "recovery", "irReqBuffer", "retained", "leaderCheckedRound", "switchCheckedRound", "posQueue", "refused",
 		"missedRun", "lastTimeoutRound", "primaryCache", "v3Planned", "q3Staged", "q3StagedEVM", "residence", "deferred", "proposers"}
