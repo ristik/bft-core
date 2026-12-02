@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -168,7 +169,7 @@ func TestStickyProofsAndEquivocation(t *testing.T) {
 	}
 	member := w.ByStaking(w.J[0].StakingID)
 	for _, j := range w.J {
-		if _, err := vrschema.ReadinessReceipt(r.Receipt, j.RootNodeID); err == nil {
+		if _, err := handoffview.ReadinessReceipt(r.Receipt, j.RootNodeID); err == nil {
 			member = w.ByStaking(j.StakingID)
 		}
 	}

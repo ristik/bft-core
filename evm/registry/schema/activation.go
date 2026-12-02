@@ -3,6 +3,7 @@ package vrschema
 import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 )
 
 // ScheduleActivation payload decoded.
@@ -16,7 +17,7 @@ type Schedule struct {
 
 // DecodeSchedule decodes a kind 9 payload.
 func DecodeSchedule(payload []byte) (Schedule, error) {
-	v, err := DecodeChangePayload(KindScheduleActivation, payload)
+	v, err := rootregistry.DecodeChangePayload(rootregistry.KindScheduleActivation, payload)
 	if err != nil {
 		return Schedule{}, err
 	}
@@ -30,23 +31,23 @@ func DecodeSchedule(payload []byte) (Schedule, error) {
 //   - postponement: E' > E supersedes; E' < E is Earlier; E' = E is Conflict.
 func ScheduleVerdict(s Schedule, successorEpoch uint64, effective map[vrword.Word]rules.Activation) uint8 {
 	if s.RootEpoch < 2 || successorEpoch > s.RootEpoch-2 {
-		return VerdictPastCutoff
+		return rootregistry.VerdictPastCutoff
 	}
 	if cur, ok := effective[s.RuleID]; ok {
 		if cur.State == rules.ActLatched {
-			return VerdictLatched
+			return rootregistry.VerdictLatched
 		}
 		if cur.RootEpoch < 2 || successorEpoch > cur.RootEpoch-2 {
-			return VerdictPastCutoff
+			return rootregistry.VerdictPastCutoff
 		}
 		if s.RootEpoch < cur.RootEpoch {
-			return VerdictEarlier
+			return rootregistry.VerdictEarlier
 		}
 		if s.RootEpoch == cur.RootEpoch {
-			return VerdictConflict // E' = E: neither a postponement nor earlier (freeze decision FD-12)
+			return rootregistry.VerdictConflict // E' = E: neither a postponement nor earlier (freeze decision FD-12)
 		}
 	}
-	return VerdictAccepted
+	return rootregistry.VerdictAccepted
 }
 
 // AppendSchedule appends an accepted schedule at its Boundary, superseding the rule's earlier effective entry.

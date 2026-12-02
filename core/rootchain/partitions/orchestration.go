@@ -12,11 +12,11 @@ import (
 	"time"
 
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/logger"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 	bolt "go.etcd.io/bbolt"
 )
@@ -364,7 +364,7 @@ func (o *Orchestration) InstallDerivedShardConfigs(confs []*types.PartitionDescr
 	if len(confs) == 0 {
 		return ErrDerivedConflict
 	}
-	if _, err := evmassign.DecodeProvenance(provenance); err != nil {
+	if _, err := assignment.DecodeProvenance(provenance); err != nil {
 		return ErrDerivedConflict
 	}
 	for _, conf := range confs {
@@ -549,8 +549,8 @@ func (o *Orchestration) ShardConfigByHash(partitionID types.PartitionID, shardID
 // the shard with a shard epoch above afterEpoch, oldest first, with their
 // provenance. Together with the acknowledged base it is the committed
 // supersession chain.
-func (o *Orchestration) DerivedChain(partitionID types.PartitionID, shardID types.ShardID, afterEpoch uint64) ([]evmassign.ChainStep, error) {
-	var steps []evmassign.ChainStep
+func (o *Orchestration) DerivedChain(partitionID types.PartitionID, shardID types.ShardID, afterEpoch uint64) ([]assignment.ChainStep, error) {
+	var steps []assignment.ChainStep
 	err := o.db.View(func(tx *bolt.Tx) error {
 		derived := tx.Bucket(derivedBucketName)
 		if derived == nil {
@@ -566,7 +566,7 @@ func (o *Orchestration) DerivedChain(partitionID types.PartitionID, shardID type
 			if epoch <= afterEpoch {
 				continue
 			}
-			p, err := evmassign.DecodeProvenance(v)
+			p, err := assignment.DecodeProvenance(v)
 			if err != nil {
 				return ErrDerivedConflict
 			}
@@ -581,7 +581,7 @@ func (o *Orchestration) DerivedChain(partitionID types.PartitionID, shardID type
 			if err != nil {
 				return err
 			}
-			steps = append(steps, evmassign.ChainStep{ShardEpoch: epoch, ConfHash: h, RecordID: p.RecordID,
+			steps = append(steps, assignment.ChainStep{ShardEpoch: epoch, ConfHash: h, RecordID: p.RecordID,
 				CandidateDigest: p.CandidateDigest, RootEpoch: p.RootEpoch, Kind: p.Kind, Preimage: p.Preimage})
 		}
 		return nil
@@ -775,7 +775,7 @@ func baselineKey(partitionID types.PartitionID, shardID types.ShardID) []byte {
 
 // SetGenesisIdentities records the genesis committee identity records of a shard once. Recording the same set again is a no-op and
 // a different set is a conflict.
-func (o *Orchestration) SetGenesisIdentities(partitionID types.PartitionID, shardID types.ShardID, ids []evmassign.Identity) error {
+func (o *Orchestration) SetGenesisIdentities(partitionID types.PartitionID, shardID types.ShardID, ids []assignment.Identity) error {
 	raw, err := types.Cbor.Marshal(ids)
 	if err != nil || len(ids) == 0 {
 		return ErrNoBaseline
@@ -790,70 +790,23 @@ func (o *Orchestration) SetGenesisIdentities(partitionID types.PartitionID, shar
 	})
 }
 
-// CustodyAssignmentID is the identifier custody keys the shard epoch's assignment by. The genesis assignment and a recovery are keyed by
-// their assignment hash (AcknowledgedIdentities' second value); a primary election result is keyed by PrimaryAssignmentID(result), which the
-// contracts derive from the result id alone. The P85 closure of an epoch must name the custody's key, or custody does not know the
-// assignment it closes (P85 run 27: J's closure named J's hash while custody held J under its result-derived id).
-// A committed candidate without an authorization is not a P85 election result: custody holds no assignment for it, and its closure would
-// revert whatever id it named; the P85 profile admits only elected primaries and their recoveries (see evmassign.VerifyPrimary).
-func (o *Orchestration) CustodyAssignmentID(partitionID types.PartitionID, shardID types.ShardID, epoch uint64) ([32]byte, error) {
-	var none [32]byte
-	_, hash, err := o.AcknowledgedIdentities(partitionID, shardID, epoch)
-	if err != nil {
-		return none, err
-	}
-	conf, err := o.ShardConfigByEpoch(partitionID, shardID, epoch)
-	if err != nil || conf == nil {
-		return none, errors.Join(ErrNoBaseline, err)
-	}
-	out := hash
-	err = o.db.View(func(tx *bolt.Tx) error {
-		raw := tx.Bucket(derivedBucketName).Get(derivedKey(conf))
-		if raw == nil {
-			return nil // the genesis baseline
-		}
-		p, err := evmassign.DecodeProvenance(raw)
-		if err != nil {
-			return ErrDerivedConflict
-		}
-		c, err := evmassign.DecodeCandidate(p.Preimage)
-		if err != nil {
-			return ErrDerivedConflict
-		}
-		out = custodyAssignmentOf(c, hash)
-		return nil
-	})
-	if err != nil {
-		return none, err
-	}
-	return out, nil
-}
-
-// custodyAssignmentOf is the key custody holds a committed candidate's assignment under: a primary's is derived from its election result.
-func custodyAssignmentOf(c evmassign.Candidate, hash [32]byte) [32]byte {
-	if c.Kind != evmassign.KindRecovery && c.Authorization != nil {
-		return evmassign.PrimaryAssignmentID(c.ResultID())
-	}
-	return hash
-}
-
 // AcknowledgedIdentities returns the identity records of the acknowledged assignment of the shard at shard epoch epoch, with that
 // assignment's hash: from the retained committed candidate when the epoch was derived by a handoff, otherwise from the genesis
 // baseline when epoch is the genesis one.
-func (o *Orchestration) AcknowledgedIdentities(partitionID types.PartitionID, shardID types.ShardID, epoch uint64) ([]evmassign.Identity, [32]byte, error) {
+func (o *Orchestration) AcknowledgedIdentities(partitionID types.PartitionID, shardID types.ShardID, epoch uint64) ([]assignment.Identity, [32]byte, error) {
 	var none [32]byte
 	conf, err := o.ShardConfigByEpoch(partitionID, shardID, epoch)
 	if err != nil || conf == nil {
 		return nil, none, errors.Join(ErrNoBaseline, err)
 	}
-	var ids []evmassign.Identity
+	var ids []assignment.Identity
 	err = o.db.View(func(tx *bolt.Tx) error {
 		if raw := tx.Bucket(derivedBucketName).Get(derivedKey(conf)); raw != nil {
-			p, err := evmassign.DecodeProvenance(raw)
+			p, err := assignment.DecodeProvenance(raw)
 			if err != nil {
 				return ErrDerivedConflict
 			}
-			c, err := evmassign.DecodeCandidate(p.Preimage)
+			c, err := assignment.DecodeCandidate(p.Preimage)
 			if err != nil {
 				return ErrDerivedConflict
 			}
@@ -869,10 +822,10 @@ func (o *Orchestration) AcknowledgedIdentities(partitionID types.PartitionID, sh
 	if err != nil {
 		return nil, none, err
 	}
-	digest, err := evmassign.IdentitiesDigest(ids)
+	digest, err := assignment.IdentitiesDigest(ids)
 	if err != nil {
 		return nil, none, err
 	}
-	hash, err := evmassign.AssignmentHash(conf, digest)
+	hash, err := assignment.AssignmentHash(conf, digest)
 	return ids, hash, err
 }

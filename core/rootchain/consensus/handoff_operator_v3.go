@@ -8,12 +8,13 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -121,7 +122,7 @@ type V3Candidate struct {
 
 // PlanV3Candidate derives the V3 body and candidate of the next epoch's committee with its exact weights and, for a coupled change, the
 // successor EVM assignment mirroring them. It registers nothing.
-func (x *ConsensusManager) PlanV3Candidate(next *types.RootTrustBaseV1, proposal *evmassign.Proposal) (V3Candidate, error) {
+func (x *ConsensusManager) PlanV3Candidate(next *types.RootTrustBaseV1, proposal *assignment.Proposal) (V3Candidate, error) {
 	// an operator entry point runs in one published consensus context, never during an in-process epoch switch (#1086)
 	var out V3Candidate
 	err := x.operator(func() (err error) {
@@ -131,7 +132,7 @@ func (x *ConsensusManager) PlanV3Candidate(next *types.RootTrustBaseV1, proposal
 	return out, err
 }
 
-func (x *ConsensusManager) opPlanV3Candidate(next *types.RootTrustBaseV1, proposal *evmassign.Proposal) (V3Candidate, error) {
+func (x *ConsensusManager) opPlanV3Candidate(next *types.RootTrustBaseV1, proposal *assignment.Proposal) (V3Candidate, error) {
 	if x.q3 == nil {
 		return V3Candidate{}, fmt.Errorf("%w: no Q3 history", ErrHandoffApproval)
 	}
@@ -206,7 +207,7 @@ var ErrV3CandidateSuperseded = errors.New("consensus: the V3 candidate was deriv
 // PlanHandoffV3 builds the plan of a coupled V3 handoff from the candidate PlanV3Candidate derived and the readiness receipts of every
 // successor member, and registers it as this validator's intent exactly as PlanHandoff does. The receipts are checked against the body and
 // attempt this validator derived itself, so no Prepare is ever built for a candidate a member did not declare itself ready for.
-func (x *ConsensusManager) PlanHandoffV3(next *types.RootTrustBaseV1, proposal *evmassign.Proposal, receipts []byte) (abdrc.HandoffApprovalMsg, error) {
+func (x *ConsensusManager) PlanHandoffV3(next *types.RootTrustBaseV1, proposal *assignment.Proposal, receipts []byte) (abdrc.HandoffApprovalMsg, error) {
 	// an operator entry point runs in one published consensus context, never during an in-process epoch switch (#1086)
 	var out abdrc.HandoffApprovalMsg
 	err := x.operator(func() (err error) {
@@ -216,7 +217,7 @@ func (x *ConsensusManager) PlanHandoffV3(next *types.RootTrustBaseV1, proposal *
 	return out, err
 }
 
-func (x *ConsensusManager) opPlanHandoffV3(next *types.RootTrustBaseV1, proposal *evmassign.Proposal, receipts []byte) (abdrc.HandoffApprovalMsg, error) {
+func (x *ConsensusManager) opPlanHandoffV3(next *types.RootTrustBaseV1, proposal *assignment.Proposal, receipts []byte) (abdrc.HandoffApprovalMsg, error) {
 	if x.q3 == nil {
 		return abdrc.HandoffApprovalMsg{}, fmt.Errorf("%w: no Q3 history", ErrHandoffApproval)
 	}
@@ -232,7 +233,7 @@ func (x *ConsensusManager) opPlanHandoffV3(next *types.RootTrustBaseV1, proposal
 	return plan, nil
 }
 
-func (x *ConsensusManager) buildHandoffPlanV3FromState(next *types.RootTrustBaseV1, state *abdrc.StateMsg, proposal *evmassign.Proposal, receipts []byte) (abdrc.HandoffApprovalMsg, error) {
+func (x *ConsensusManager) buildHandoffPlanV3FromState(next *types.RootTrustBaseV1, state *abdrc.StateMsg, proposal *assignment.Proposal, receipts []byte) (abdrc.HandoffApprovalMsg, error) {
 	c, err := x.v3CandidateFromState(next, state, proposal)
 	if err != nil {
 		return abdrc.HandoffApprovalMsg{}, err
@@ -249,11 +250,11 @@ func (x *ConsensusManager) buildHandoffPlanV3FromState(next *types.RootTrustBase
 	raw := c.Body.Encode()
 	exactRecovery := false
 	if len(c.CandidatePreimage) != 0 {
-		cand, err := evmassign.DecodeCandidate(c.CandidatePreimage)
+		cand, err := assignment.DecodeCandidate(c.CandidatePreimage)
 		if err != nil {
 			return abdrc.HandoffApprovalMsg{}, errors.Join(ErrHandoffApproval, err)
 		}
-		exactRecovery = cand.Kind == evmassign.KindRecovery
+		exactRecovery = cand.Kind == assignment.KindRecovery
 	}
 	if err := x.verifyPlanReceipts(raw, receipts, c.Attempt, c.Candidate[:], exactRecovery); err != nil {
 		return abdrc.HandoffApprovalMsg{}, err
@@ -261,12 +262,12 @@ func (x *ConsensusManager) buildHandoffPlanV3FromState(next *types.RootTrustBase
 	plan := abdrc.HandoffApprovalMsg{Body: raw, Candidate: c.Candidate[:], ActivationRound: c.ActivationRound, Attempt: c.Attempt,
 		CandidatePreimage: c.CandidatePreimage, Receipts: bytes.Clone(receipts)}
 	if proposal != nil && len(proposal.EVMPoPs) != 0 {
-		if plan.PrimaryPoPs, err = evmassign.EncodePoPs(proposal.EVMPoPs); err != nil {
+		if plan.PrimaryPoPs, err = assignment.EncodePoPs(proposal.EVMPoPs); err != nil {
 			return abdrc.HandoffApprovalMsg{}, errors.Join(ErrHandoffApproval, err)
 		}
 	}
 	if len(c.CandidatePreimage) != 0 {
-		decoded, err := evmassign.DecodeCandidate(c.CandidatePreimage)
+		decoded, err := assignment.DecodeCandidate(c.CandidatePreimage)
 		if err != nil {
 			return abdrc.HandoffApprovalMsg{}, errors.Join(ErrHandoffApproval, err)
 		}
@@ -277,7 +278,7 @@ func (x *ConsensusManager) buildHandoffPlanV3FromState(next *types.RootTrustBase
 	return plan, nil
 }
 
-func (x *ConsensusManager) v3CandidateFromState(next *types.RootTrustBaseV1, state *abdrc.StateMsg, proposal *evmassign.Proposal) (V3Candidate, error) {
+func (x *ConsensusManager) v3CandidateFromState(next *types.RootTrustBaseV1, state *abdrc.StateMsg, proposal *assignment.Proposal) (V3Candidate, error) {
 	none := V3Candidate{}
 	old := x.trustBase.Load()
 	if old == nil || next == nil || old.Epoch == ^uint64(0) || next.Epoch != old.Epoch+1 || next.NetworkID != old.NetworkID {
@@ -401,7 +402,7 @@ func (x *ConsensusManager) opStageV3Candidate(body []byte, candidate [32]byte, a
 	if !self {
 		return fmt.Errorf("%w: this node is not a member of the successor committee", ErrHandoffApproval)
 	}
-	var staged evmassign.Candidate // the verified coupled candidate (zero for a root-only change)
+	var staged assignment.Candidate // the verified coupled candidate (zero for a root-only change)
 	if len(preimage) == 0 {
 		operator, err := handoffstate.D4OperatorCandidateDigest(b.Members)
 		if err != nil || operator != candidate {
@@ -433,7 +434,7 @@ type stagedEVMMembers struct {
 
 // storeStagedEVM replaces the staged members with those of the candidate just staged and VERIFIED by the caller: the EVM validators of its
 // coupled assignment (none for a root-only change) and the roots of the successor committee.
-func (x *ConsensusManager) storeStagedEVM(epoch uint64, c evmassign.Candidate, roots trust.WeightSet) {
+func (x *ConsensusManager) storeStagedEVM(epoch uint64, c assignment.Candidate, roots trust.WeightSet) {
 	members := &stagedEVMMembers{epoch: epoch, ids: map[string]struct{}{}, roots: map[string]struct{}{}}
 	for _, id := range c.Identities {
 		members.ids[id.EVMNodeID] = struct{}{}

@@ -14,7 +14,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/certifiedrecords/store"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -25,7 +24,6 @@ var (
 	_ shardnode.TrustBaseStore       = (*q3active.Guarded)(nil)
 	_ shardnode.HandoffHistory       = (*q3active.GuardedHandoff)(nil)
 	_ signingauthority.TrustBases    = (*q3active.Guarded)(nil)
-	_ certifiedstore.TrustBases      = (*q3active.Guarded)(nil)
 	_ observation.TrustBases         = (*q3active.Guarded)(nil)
 	_ weightvalidation.ModeSource    = (*q3active.Guarded)(nil)
 	_ q3active.HandoffInstaller      = (*recordingHistory)(nil)

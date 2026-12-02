@@ -632,6 +632,19 @@ func (x *BlockStore) SetCommitObserver(f func([]*ExecutedBlock)) {
 	x.onCommit = f
 }
 
+// CopyObserversFrom preserves the active observation source and callbacks when a
+// recovering manager replaces its store.
+func (x *BlockStore) CopyObserversFrom(previous *BlockStore) {
+	previous.lock.RLock()
+	executed, committed := previous.onExecuted, previous.onCommit
+	observed := previous.observed.Load()
+	previous.lock.RUnlock()
+	x.lock.Lock()
+	defer x.lock.Unlock()
+	x.onExecuted, x.onCommit = executed, committed
+	x.observed.Store(observed)
+}
+
 // logHandoffOutcome reports the terminal outcomes of a handoff attempt when the committed root passes them: the committed or aborted
 // record, and the lapse of a Prepare (reported once per attempt).
 func (x *BlockStore) logHandoffOutcome(root *ExecutedBlock) {

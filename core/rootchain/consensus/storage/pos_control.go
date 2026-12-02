@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 // The P85 root controls the executor orders after a block's certifications. CloseLiability
@@ -69,23 +69,26 @@ func RejectDue(f RejectFacts) bool {
 
 // ClosureFacts are what an authenticated terminal bundle establishes about a closed epoch.
 type ClosureFacts struct {
-	ClosedEpoch  uint64
-	BundleID     [32]byte // handoffdelivery.SemanticIdentity of the verified bundle
-	HRecordID    [32]byte // the committed H record
-	HRound       uint64   // H.OrderedRound
-	TerminalRoot [32]byte // the verified old proof's root-consensus state root
-	AssignmentID [32]byte // the assignment hash of the EVM assignment H terminates
-	Closed       []evmassign.Identity
+	ClosedEpoch      uint64
+	BundleID         [32]byte // handoffdelivery.SemanticIdentity of the verified bundle
+	HRecordID        [32]byte // the committed H record
+	HRound           uint64   // H.OrderedRound
+	TerminalRoot     [32]byte // the verified old proof's root-consensus state root
+	AssignmentID     [32]byte // the assignment hash of the EVM assignment H terminates
+	Closed           []assignment.Identity
+	ExposureDigest   [32]byte
+	KeyHistoryDigest [32]byte
+	DigestError      error
 }
 
 // ClosureAuthority verifies the retained canonical bundle bytes of a closed epoch against the historical authority of that epoch
 // (terminal proof, state availability) and returns the facts. It is a pure function of the witness and committed history.
 //
-// Closed and AssignmentID must be the frozen identity records, and the assignment hash, of the assignment H terminates, authenticated by
-// the verified bundle: the executor derives the closure's exposure and key-history digests from Closed, so an authority that reports
-// anything else (the current nominations, the successor's records, records the bundle does not commit to) makes the closure unsound.
+// The exposure and key-history digests are computed from the assignment H terminates
+// using the supplied deployment. The executor checks the authenticated bundle's identity
+// before evaluating a digest error.
 type ClosureAuthority interface {
-	VerifyClosure(witness []byte, closedEpoch uint64) (ClosureFacts, error)
+	VerifyClosure(witness []byte, closedEpoch uint64, domain assignment.Deployment) (ClosureFacts, error)
 }
 
 // ClosureProposer builds the CloseLiability control, with its retained witness, for a closed epoch: the proposer's side of the
@@ -202,17 +205,27 @@ type EVMStateAuthority interface {
 	VerifyReject(witness []byte, stateRoot [32]byte, resultID [32]byte) (RejectFacts, error)
 }
 
-// PrimaryAuthority verifies the storage-proof witness of a published primary candidate (the election and custody state at the frozen
-// parent) against the EVM state root the root certified.
+// PrimaryProofRequest binds the candidate and its possession proofs to existing
+// deployment pins. Frozen-parent admission supplies a witness and certified root.
+// Approval intake supplies published facts and checks only the possession proof set.
+type PrimaryProofRequest struct {
+	Deployment    PosDeployment
+	Candidate     assignment.Candidate
+	Proof         assignment.PrimaryProof
+	CertifiedRoot [32]byte
+	Published     *assignment.PrimaryFacts
+}
+
+// PrimaryAuthority verifies a P85 primary candidate’s EVM evidence.
 type PrimaryAuthority interface {
-	VerifyPrimary(witness []byte, stateRoot [32]byte, resultID [32]byte) (evmassign.PrimaryFacts, error)
+	VerifyPrimary(PrimaryProofRequest) error
 }
 
 // PosDeployment is the custody deployment this root's controls name: the root network id, and custody's network word, chain id and address,
 // and the Election module (zero on a deployment whose roots do not judge primary candidates against the EVM).
 type PosDeployment struct {
 	RootNetwork uint64
-	evmassign.Deployment
+	assignment.Deployment
 	Election [20]byte
 }
 
@@ -512,11 +525,11 @@ func primaryResultOf(preimage []byte) ([]byte, error) {
 	if len(preimage) == 0 {
 		return nil, nil
 	}
-	c, err := evmassign.DecodeCandidate(preimage)
+	c, err := assignment.DecodeCandidate(preimage)
 	if err != nil {
 		return nil, errors.Join(ErrPosSource, err)
 	}
-	if c.Kind != evmassign.KindPrimary {
+	if c.Kind != assignment.KindPrimary {
 		return nil, nil
 	}
 	r := c.ResultID()
@@ -604,7 +617,7 @@ func (p *posStep) closeLiability(c rctypes.PosControl, block *rctypes.BlockData,
 
 // closeLiabilityIn is CloseLiability with the exposure digest of the given deployment domain: custody's on a P85 chain, VR's address on a
 // VR one (design section 5.6, op 1).
-func (p *posStep) closeLiabilityIn(c rctypes.PosControl, block *rctypes.BlockData, svc *PosServices, domain evmassign.Deployment) error {
+func (p *posStep) closeLiabilityIn(c rctypes.PosControl, block *rctypes.BlockData, svc *PosServices, domain assignment.Deployment) error {
 	epoch := c.Close.ClosedEpoch
 	hRound, awaiting := p.state.HRoundAwaiting(epoch)
 	if !awaiting {
@@ -620,7 +633,7 @@ func (p *posStep) closeLiabilityIn(c rctypes.PosControl, block *rctypes.BlockDat
 	if err != nil {
 		return err
 	}
-	facts, err := svc.Authority.VerifyClosure(witness, epoch)
+	facts, err := svc.Authority.VerifyClosure(witness, epoch, domain)
 	if err != nil {
 		return errors.Join(ErrPosControlRefused, err)
 	}
@@ -638,15 +651,10 @@ func (p *posStep) closeLiabilityIn(c rctypes.PosControl, block *rctypes.BlockDat
 	case facts.AssignmentID != assignmentID:
 		return fmt.Errorf("%w: another assignment", ErrPosControlRefused)
 	}
-	wantExposure, err := evmassign.AssignmentExposureDigest(domain, facts.AssignmentID, facts.Closed)
-	if err != nil {
-		return errors.Join(ErrPosControlRefused, err)
+	if facts.DigestError != nil {
+		return errors.Join(ErrPosControlRefused, facts.DigestError)
 	}
-	wantKeys, err := evmassign.KeyHistoryDigest(facts.Closed)
-	if err != nil {
-		return errors.Join(ErrPosControlRefused, err)
-	}
-	if exposureDigest != wantExposure || keyDigest != wantKeys {
+	if exposureDigest != facts.ExposureDigest || keyDigest != facts.KeyHistoryDigest {
 		return fmt.Errorf("%w: the closure digests are not those of the closed assignment's identity records", ErrPosControlRefused)
 	}
 	next, rec, err := p.state.Close(epoch, c.Data, block.Round, block.Timestamp)
@@ -677,8 +685,8 @@ func (p *posStep) refuseResolved(companion []byte) error {
 	if err != nil || len(fc.Preimage) == 0 {
 		return nil // judged by the freeze admission itself
 	}
-	c, err := evmassign.DecodeCandidate(fc.Preimage)
-	if err != nil || c.Kind != evmassign.KindPrimary {
+	c, err := assignment.DecodeCandidate(fc.Preimage)
+	if err != nil || c.Kind != assignment.KindPrimary {
 		return nil
 	}
 	if p.state.IsResolved(c.ResultID()) {

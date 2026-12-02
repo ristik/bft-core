@@ -5,9 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
@@ -90,18 +89,18 @@ func TestAnExactRecoveryNeedsNoReceiptsAndNothingElseDoes(t *testing.T) {
 	})
 	// forged K and broken lineage: each of these is a recovery whose candidate is edited BEFORE its digest is committed, so the digest chain is
 	// consistent and only the exemption's own rules can refuse it
-	forged := func(t *testing.T, mutate func(*evmassign.Candidate)) q3format.Link {
+	forged := func(t *testing.T, mutate func(*assignment.Candidate)) q3format.Link {
 		t.Helper()
 		r := q3fixture.New(t, q3fixture.Options{After: primary, Assignment: true, Recovery: true, Installed: primary.Successor, MutateCandidate: mutate})
 		return r.Link
 	}
 	for name, tc := range map[string]struct {
-		mutate func(*evmassign.Candidate)
+		mutate func(*assignment.Candidate)
 		want   error
 	}{
-		"replaces another assignment":     {func(c *evmassign.Candidate) { c.ReplacedAssignment[0] ^= 1 }, evmassign.ErrRecoveryLineage},
-		"carries another authorization":   {func(c *evmassign.Candidate) { c.Authorization.ResultID[0] ^= 1 }, evmassign.ErrAuthorization},
-		"K changed in a payee (forged K)": {func(c *evmassign.Candidate) { c.Identities[0].OperatorPayee[0] ^= 1 }, evmassign.ErrAuthorization},
+		"replaces another assignment":     {func(c *assignment.Candidate) { c.ReplacedAssignment[0] ^= 1 }, assignment.ErrRecoveryLineage},
+		"carries another authorization":   {func(c *assignment.Candidate) { c.Authorization.ResultID[0] ^= 1 }, assignment.ErrAuthorization},
+		"K changed in a payee (forged K)": {func(c *assignment.Candidate) { c.Identities[0].OperatorPayee[0] ^= 1 }, assignment.ErrAuthorization},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := base(t).WithV3(forged(t, tc.mutate))
@@ -119,6 +118,6 @@ func TestAnExactRecoveryNeedsNoReceiptsAndNothingElseDoes(t *testing.T) {
 		require.NoError(t, err)
 		_, err = h.WithV3(recovery.Link)
 		require.ErrorIs(t, err, q3format.ErrRecoveryExemption)
-		require.ErrorIs(t, err, evmassign.ErrRecoveryLineage)
+		require.ErrorIs(t, err, assignment.ErrRecoveryLineage)
 	})
 }

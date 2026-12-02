@@ -2,14 +2,16 @@ package cmd
 
 import (
 	"encoding/hex"
-	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 )
 
 func TestPosRelayerInputs(t *testing.T) {
@@ -29,7 +31,7 @@ func TestPosRelayerInputs(t *testing.T) {
 	_, err = readEVMKey(filepath.Join(dir, "missing"))
 	require.ErrorIs(t, err, ErrPosRelayer)
 
-	p := evmassign.EVMPoP{ID: 3, EVMKey: []byte{2, 3}, Signature: []byte{4, 5}}
+	p := assignment.EVMPoP{ID: 3, EVMKey: []byte{2, 3}, Signature: []byte{4, 5}}
 	back, err := toPoPJSON(p).pop()
 	require.NoError(t, err)
 	require.Equal(t, p, back)
@@ -70,12 +72,12 @@ func TestThePoSGenesisPlanYieldsTheRecordsTheRootSeedsAndTheContractsInput(t *te
 	require.Len(t, out.Identities, 4)
 	require.Equal(t, "0x"+hex.EncodeToString(assignment[:]), out.AssignmentID)
 	for i, id := range ids {
-		cid, err := evmassign.CustodyID(id.StakingID)
+		cid, err := possign.CustodyID(id.StakingID)
 		require.NoError(t, err)
 		require.EqualValues(t, i+1, cid, "custody's id is the record's staking id")
 		lots := evmassign.LotsDigest([]uint64{uint64(i + 1)})
 		require.Equal(t, lots[:], id.ExposureDigest)
-		word, err := evmassign.NodeIDWord(id.RootNodeID)
+		word, err := possign.NodeIDWord(id.RootNodeID)
 		require.NoError(t, err)
 		require.Equal(t, "0x"+hex.EncodeToString(word[:]), out.Identities[i].RootNodeID)
 		require.Equal(t, "100000000000000000000", out.Identities[i].Bond)
@@ -132,7 +134,7 @@ func TestThePoSGenesisPlanIsWithinTheWeightCap(t *testing.T) {
 			require.Equal(t, units, ids[0].Weight)
 			require.Equal(t, units, ids[0].RawWeight)
 		} else {
-			require.ErrorIs(t, err, evmassign.ErrIdentity, "units %d", units)
+			require.ErrorIs(t, err, assignment.ErrIdentity, "units %d", units)
 		}
 	}
 }

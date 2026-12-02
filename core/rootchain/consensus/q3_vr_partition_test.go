@@ -7,11 +7,11 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -29,8 +29,8 @@ const (
 	vrReplaced types.PartitionID = 11
 )
 
-func vrRegistry(t *testing.T) func(extra []*types.PartitionDescriptionRecord) []vrschema.RegistryChange {
-	return func(extra []*types.PartitionDescriptionRecord) []vrschema.RegistryChange {
+func vrRegistry(t *testing.T) func(extra []*types.PartitionDescriptionRecord) []rootregistry.RegistryChange {
+	return func(extra []*types.PartitionDescriptionRecord) []rootregistry.RegistryChange {
 		byPartition := map[types.PartitionID]*types.PartitionDescriptionRecord{}
 		for _, c := range extra {
 			byPartition[c.PartitionID] = c
@@ -43,7 +43,7 @@ func vrRegistry(t *testing.T) func(extra []*types.PartitionDescriptionRecord) []
 		_, infos := testutils.CreateTestNodes(t, 2)
 		added := &types.PartitionDescriptionRecord{Version: 1, NetworkID: q3fixture.Network, PartitionID: vrAdded, PartitionTypeID: 10, TypeIDLen: 8,
 			UnitIDLen: 256, T2Timeout: 3 * time.Second, Validators: infos}
-		add, err := vrschema.EncodeChange(vrschema.KindAddPartition, cbor(added), []byte{0x80})
+		add, err := rootregistry.EncodeChange(rootregistry.KindAddPartition, cbor(added), []byte{0x80})
 		require.NoError(t, err)
 
 		cur := byPartition[vrUpdated]
@@ -52,7 +52,7 @@ func vrRegistry(t *testing.T) func(extra []*types.PartitionDescriptionRecord) []
 		succ.T2Timeout = 9 * time.Second
 		h, err := epochtrust.PDRHash(cur)
 		require.NoError(t, err)
-		update, err := vrschema.EncodeChange(vrschema.KindUpdatePartition, uint64(vrUpdated), cur.ShardID.Bytes(), h, cbor(succ))
+		update, err := rootregistry.EncodeChange(rootregistry.KindUpdatePartition, uint64(vrUpdated), cur.ShardID.Bytes(), h, cbor(succ))
 		require.NoError(t, err)
 
 		old := byPartition[vrReplaced]
@@ -61,10 +61,10 @@ func vrRegistry(t *testing.T) func(extra []*types.PartitionDescriptionRecord) []
 		require.NoError(t, err)
 		oh, err := epochtrust.PDRHash(old)
 		require.NoError(t, err)
-		replace, err := vrschema.EncodeChange(vrschema.KindReplaceAggregator, uint64(vrReplaced), old.ShardID.Bytes(), oh, cbor(repl), []byte{0x80})
+		replace, err := rootregistry.EncodeChange(rootregistry.KindReplaceAggregator, uint64(vrReplaced), old.ShardID.Bytes(), oh, cbor(repl), []byte{0x80})
 		require.NoError(t, err)
-		return []vrschema.RegistryChange{{ID: 5, Kind: uint64(vrschema.KindAddPartition), Payload: add},
-			{ID: 6, Kind: uint64(vrschema.KindUpdatePartition), Payload: update}, {ID: 7, Kind: uint64(vrschema.KindReplaceAggregator), Payload: replace}}
+		return []rootregistry.RegistryChange{{ID: 5, Kind: uint64(rootregistry.KindAddPartition), Payload: add},
+			{ID: 6, Kind: uint64(rootregistry.KindUpdatePartition), Payload: update}, {ID: 7, Kind: uint64(rootregistry.KindReplaceAggregator), Payload: replace}}
 	}
 }
 

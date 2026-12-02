@@ -10,13 +10,13 @@ import (
 
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -461,7 +461,7 @@ func (x *BlockStore) ValidateCommittedAssignment(head *abdrc.CommittedBlock, rec
 		if err != nil {
 			return errors.Join(ErrSupersessionInvalid, err)
 		}
-		chain.Steps = slices.DeleteFunc(chain.Steps, func(step evmassign.ChainStep) bool { return step.ShardEpoch > si.TR.Epoch })
+		chain.Steps = slices.DeleteFunc(chain.Steps, func(step assignment.ChainStep) bool { return step.ShardEpoch > si.TR.Epoch })
 		if err := x.authenticateSupersessionChain(chain, key, lookup); err != nil {
 			return errors.Join(ErrSupersessionInvalid, err)
 		}
@@ -473,7 +473,7 @@ func (x *BlockStore) ValidateCommittedAssignment(head *abdrc.CommittedBlock, rec
 // authenticateSupersessionChain treats the derived index only as a list of links to
 // reconstruct. Every link must be this pair's verified record and retained preimage,
 // derive the indexed configuration, and independently bind its own pending prefix.
-func (x *BlockStore) authenticateSupersessionChain(chain evmassign.Chain, key basetypes.PartitionShardID,
+func (x *BlockStore) authenticateSupersessionChain(chain assignment.Chain, key basetypes.PartitionShardID,
 	lookup func(uint64) (VerifiedActivation, bool)) error {
 	previous := chain.BaseActiveHash
 	for i, step := range chain.Steps {
@@ -502,7 +502,7 @@ func (x *BlockStore) authenticateSupersessionChain(chain evmassign.Chain, key ba
 		if err != nil {
 			return err
 		}
-		c, err := evmassign.DecodeCandidate(cc.view)
+		c, err := assignment.DecodeCandidate(cc.view)
 		if err != nil {
 			return err
 		}
@@ -522,7 +522,7 @@ func (x *BlockStore) authenticateSupersessionChain(chain evmassign.Chain, key ba
 			if err := CheckSupersessionChainLength(i); err != nil {
 				return err
 			}
-			if err := evmassign.VerifyChain(c.Supersedes, prefix); err != nil {
+			if err := assignment.VerifyChain(c.Supersedes, prefix); err != nil {
 				return errors.Join(ErrSupersessionInvalid, err)
 			}
 		}
@@ -554,7 +554,7 @@ func validateCommittedAssignment(orchestration Orchestration, hashAlg crypto.Has
 	if err != nil {
 		return nil, nil, errors.Join(ErrSupersessionInvalid, err)
 	}
-	chain.Steps = slices.DeleteFunc(chain.Steps, func(step evmassign.ChainStep) bool { return step.ShardEpoch > si.TR.Epoch })
+	chain.Steps = slices.DeleteFunc(chain.Steps, func(step assignment.ChainStep) bool { return step.ShardEpoch > si.TR.Epoch })
 	if c.Supersedes != nil {
 		if err := verifySupersessionChain(c.Supersedes, si, chain); err != nil {
 			return nil, nil, err
@@ -565,7 +565,7 @@ func validateCommittedAssignment(orchestration Orchestration, hashAlg crypto.Has
 	if err := verifyShardChanges(c, oldRoot.ShardState.States, configs); err != nil {
 		return nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
-	if err := evmassign.VerifyInstalledWith(weightvalidation.EVMRules(body.mode), c, succ, configs[key], nil); err != nil {
+	if err := assignment.VerifyInstalledWith(weightvalidation.EVMRules(body.mode), c, succ, configs[key], nil); err != nil {
 		return nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
 	// The same state-dependent kind rules freeze admission runs: exact incumbent K, continuity, lineage and the recovery allowance.
@@ -581,7 +581,7 @@ func validateCommittedAssignment(orchestration Orchestration, hashAlg crypto.Has
 	if err != nil {
 		return nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
-	if err := evmassign.VerifyLifecycle(c, lctx); err != nil {
+	if err := assignment.VerifyLifecycle(c, lctx); err != nil {
 		return nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
 	tr, err := successorTechnicalRecord(si, pdr, hashAlg)

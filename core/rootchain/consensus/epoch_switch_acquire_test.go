@@ -11,13 +11,12 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
-
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
@@ -119,7 +118,7 @@ func TestInProcessSwitchJoinerAcquiresAndTheSuccessorCommitsWithoutATimeout(t *t
 			_, _, held := joiner.manager.blockStore().CommittedHandoff()
 			require.False(t, held, "the joiner does not hold the commit")
 			if tc.staged {
-				joiner.manager.storeStagedEVM(2, evmassign.Candidate{}, c.f.Members)
+				joiner.manager.storeStagedEVM(2, assignment.Candidate{}, c.f.Members)
 				require.True(t, joiner.manager.IsStagedRoot(joiner.id().String()))
 			}
 			published := make([]atomic.Int64, len(c.replicas)) // when each member published its successor (unix ns)

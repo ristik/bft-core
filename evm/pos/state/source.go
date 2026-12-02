@@ -7,8 +7,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rpc"
-
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 )
 
 // RPCWitnessSource builds primary witnesses from an execution client's eth_getProof at the frozen parent's block hash. It satisfies
@@ -36,21 +35,21 @@ type rpcHeader struct {
 // PrimaryFacts implements consensus.PrimaryWitnessSource: the result's proven facts at the client's current head. The head is whatever
 // the client says it is; the facts only filter what a root accepts into a plan, and Freeze admission re-judges the result at the
 // certified frozen parent.
-func (s RPCWitnessSource) PrimaryFacts(ctx context.Context, resultID [32]byte) (evmassign.PrimaryFacts, error) {
+func (s RPCWitnessSource) PrimaryFacts(ctx context.Context, resultID [32]byte) (assignment.PrimaryFacts, error) {
 	var h rpcHeader
 	hctx, cancel := context.WithTimeout(ctx, ClientDeadline)
 	defer cancel()
 	if err := s.Client.CallContext(hctx, &h, "eth_getBlockByNumber", "latest", false); err != nil {
-		return evmassign.PrimaryFacts{}, errors.Join(ErrBuild, err)
+		return assignment.PrimaryFacts{}, errors.Join(ErrBuild, err)
 	}
 	if len(h.Hash) != 32 || len(h.StateRoot) != 32 {
-		return evmassign.PrimaryFacts{}, fmt.Errorf("%w: malformed head header", ErrBuild)
+		return assignment.PrimaryFacts{}, fmt.Errorf("%w: malformed head header", ErrBuild)
 	}
 	src := RPCProofSource{Client: s.Client}
 	copy(src.BlockHash[:], h.Hash)
 	witness, err := BuildPrimaryWitness(ctx, src, s.Pins, resultID)
 	if err != nil {
-		return evmassign.PrimaryFacts{}, err
+		return assignment.PrimaryFacts{}, err
 	}
 	return Authority{Pins: s.Pins}.VerifyPrimary(witness, [32]byte(h.StateRoot), resultID)
 }

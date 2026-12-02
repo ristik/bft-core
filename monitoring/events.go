@@ -83,7 +83,7 @@ var Events = []EventInfo{
 	{EvVRHandoffAssembled, "VR handoff: assembled", "evm/registry/schedule/service.go", ""},
 	{EvVRHandoffCertified, "VR handoff: a complete verified certificate is held (I-RET)", "evm/registry/schedule/service.go", ""},
 	{EvVRHandoffOrdering, "VR handoff: ordering the ", "evm/registry/schedule/propose.go", ""},
-	{EvVRHandoffShardStage, "VR handoff: the paired shard node holds the staged successor", "core/rootchain/consensus/vr_handoff.go", ""},
+	{EvVRHandoffShardStage, "VR handoff: the paired shard node holds the staged successor", "evm/registry/root/coordinator.go", ""},
 	{EvVRHandoffRefused, "VR handoff: the leader leaves out a refused ", "core/rootchain/consensus/handoff_refused.go", ""},
 	{EvVROutputPublished, "VR output published: source recorded", "evm/registry/schedule/observe.go", ""},
 	{EvVRRecoveryOrdered, "VR recovery: the leader orders the Prepare of the exact recovery", "core/rootchain/consensus/vr_recovery.go", ""},

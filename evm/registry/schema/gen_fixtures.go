@@ -2,11 +2,13 @@ package vrschema
 
 import (
 	"fmt"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"time"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -22,10 +24,10 @@ var (
 
 func fxNodeID(i int) string { return fmt.Sprintf("vr-test-node-%02d", i) }
 
-func fxRegistration(i int, nonce uint64) Registration {
+func fxRegistration(i int, nonce uint64) vrregistration.Registration {
 	var payee [20]byte
 	payee[0], payee[19] = 0x9a, byte(i)
-	return Registration{RootNodeID: fxNodeID(2 * i), RootKey: pubOf(genKey(2 * i)), EVMNodeID: fxNodeID(2*i + 1), EVMKey: pubOf(genKey(2*i + 1)),
+	return vrregistration.Registration{RootNodeID: fxNodeID(2 * i), RootKey: pubOf(genKey(2 * i)), EVMNodeID: fxNodeID(2*i + 1), EVMKey: pubOf(genKey(2*i + 1)),
 		Payee: payee, Nonce: nonce}
 }
 
@@ -63,9 +65,9 @@ func mustCBOR(v any) []byte {
 // fxChangePoPs signs the VR-context PoPs of a successor PDR for change id.
 func fxChangePoPs(changeID uint64, pdr *types.PartitionDescriptionRecord, base int) []byte {
 	raw := mustCBOR(pdr)
-	var ps []evmassign.PoP
+	var ps []assignment.PoP
 	for i, v := range pdr.Validators {
-		msg, err := ChangePoPMessage(fxRootNetwork, ValidatorRegistry, changeID, uint32(pdr.PartitionID), pdr.ShardID.Bytes(), raw, v.NodeID)
+		msg, err := rootregistry.ChangePoPMessage(fxRootNetwork, ValidatorRegistry, changeID, uint32(pdr.PartitionID), pdr.ShardID.Bytes(), raw, v.NodeID)
 		if err != nil {
 			panic(err)
 		}
@@ -73,13 +75,13 @@ func fxChangePoPs(changeID uint64, pdr *types.PartitionDescriptionRecord, base i
 		if err != nil {
 			panic(err)
 		}
-		ps = append(ps, evmassign.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig})
+		ps = append(ps, assignment.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig})
 	}
 	return mustCBOR(ps)
 }
 
 func mustChange(kind uint8, vals ...any) []byte {
-	b, err := EncodeChange(kind, vals...)
+	b, err := rootregistry.EncodeChange(kind, vals...)
 	if err != nil {
 		panic(fmt.Sprintf("kind %d: %v", kind, err))
 	}

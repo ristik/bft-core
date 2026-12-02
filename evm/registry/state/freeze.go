@@ -1,0 +1,80 @@
+package vrstate
+
+import (
+	"errors"
+	"fmt"
+
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+)
+
+// VerifyOutput authenticates VR and verifies the candidate against the root facts of the frozen parent.
+func (a Authority) VerifyOutput(fv handoffview.FreezeV5, stateRoot [32]byte, evmAcked bool, parent func(vrword.Word) (storage.VRFreezeFacts, error)) (storage.VerifiedVRFreeze, error) {
+	var out storage.VerifiedVRFreeze
+	cand, err := rootregistry.DecodeCandidateV6(fv.Candidate)
+	if err != nil {
+		return out, errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, err)
+	}
+	if cand.Kind != assignment.KindPrimary || len(cand.SourceRef) != 32 {
+		return out, fmt.Errorf("%w: a Freeze v5 carries a primary registry candidate", storage.ErrVRFreeze)
+	}
+	if !evmAcked && cand.Supersedes == nil {
+		return out, storage.ErrAssignmentAckPending
+	}
+	out.Result, out.Supersedes = vrword.Word(cand.SourceRef), cand.Supersedes
+	state, err := VerifyOutput(fv.Witness, stateRoot, a.Pins, out.Result)
+	if err != nil {
+		return out, errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, err)
+	}
+	facts, err := parent(out.Result)
+	if err != nil {
+		return out, err
+	}
+	verified, err := vradmit.VerifyRegistryOutput(vradmit.Admission{
+		Deployment: facts.Deployment, Candidate: cand, State: state, Acknowledged: facts.Acknowledged, Resolved: facts.Resolved,
+		Verify: facts.Verify, Lifecycle: facts.Lifecycle, Fold: facts.Fold, Acked: facts.Acked, EVMAcked: facts.EVMAcked,
+		PrepareUCTime: facts.PrepareUCTime, Support: vradmit.SupportInput{Table: facts.Support, Evidence: fv.RuleSupport},
+		Certificate: vradmit.CertificateInput{Certificate: fv.Certificate, IntentDigest: facts.Intent.Digest, CommittedView: facts.CommittedView,
+			Incumbents: facts.Incumbents, Successors: cand.Identities, Body: facts.Intent.Body, Attempt: facts.Verify.PoPContext.Attempt, TrustBaseBytes: facts.Intent.TrustBase},
+	})
+	if err != nil {
+		return out, errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, err)
+	}
+	out.Support, out.StageError = vradmit.MaterializeJ(rulesupport.SupportTable{}, fv.Certificate.Readiness, cand.Identities)
+	if out.StageError != nil {
+		return out, nil
+	}
+	out.KSupport, out.RejectedBitmap = verified.KSupport, rootregistry.RejectedBitmap(cand.RegistryChanges)
+	verdicts := make([]uint8, len(cand.RegistryChanges))
+	for i, rc := range cand.RegistryChanges {
+		verdicts[i] = uint8(rc.Verdict)
+	}
+	staged, err := vradmit.StageSchedule(rootregistry.RootState{}, cand.RegistryChanges, verdicts)
+	out.Schedule, out.StageError = staged.StagedSchedule, err
+	if err != nil {
+		return out, nil
+	}
+
+	receipts := make([]q3format.Receipt, 0, len(fv.Certificate.Readiness))
+	for i, rd := range fv.Certificate.Readiness {
+		rc, err := handoffview.ReadinessReceipt(rd.Receipt, cand.Identities[i].RootNodeID)
+		if err != nil {
+			out.RetentionError = err
+			return out, nil
+		}
+		receipts = append(receipts, rc)
+	}
+	out.Receipts, out.RetentionError = q3format.EncodeReceipts(receipts)
+	if out.RetentionError == nil {
+		out.V5, out.RetentionError = verified.V5.Encode()
+	}
+	return out, nil
+}
+
+var _ storage.VRStateAuthority = Authority{}

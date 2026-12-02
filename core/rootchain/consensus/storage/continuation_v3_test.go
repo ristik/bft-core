@@ -7,10 +7,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -211,23 +211,23 @@ func TestRequestContinuationRefusesACandidateThatTouchesTheShard(t *testing.T) {
 		return current, &succ
 	}
 	for name, tc := range map[string]struct {
-		change func(f *q3fixture.Fixture) evmassign.Change
+		change func(f *q3fixture.Fixture) assignment.Change
 		want   string
 	}{
-		"an unsupported change kind": {func(*q3fixture.Fixture) evmassign.Change {
-			return evmassign.Change{Kind: evmassign.ChangeUpdatePartition, Payload: []byte{1}}
+		"an unsupported change kind": {func(*q3fixture.Fixture) assignment.Change {
+			return assignment.Change{Kind: assignment.ChangeUpdatePartition, Payload: []byte{1}}
 		},
 			"unsupported"},
-		"a replacement of this shard's validators": {func(f *q3fixture.Fixture) evmassign.Change {
+		"a replacement of this shard's validators": {func(f *q3fixture.Fixture) assignment.Change {
 			cur, succ := other(f)
-			ch, err := evmassign.EncodeReplaceShardValidators(cur.PartitionID, cur.ShardID, cur, succ, nil)
+			ch, err := assignment.EncodeReplaceShardValidators(cur.PartitionID, cur.ShardID, cur, succ, nil)
 			require.NoError(t, err)
 			return ch
 		}, "replaces the validators of this shard"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			probe := q3fixture.New(t, q3fixture.Options{Assignment: true}) // the shape of the configuration the change names
-			f := q3fixture.New(t, q3fixture.Options{Assignment: true, MutateCandidate: func(c *evmassign.Candidate) {
+			f := q3fixture.New(t, q3fixture.Options{Assignment: true, MutateCandidate: func(c *assignment.Candidate) {
 				c.Changes = append(c.Changes, tc.change(probe))
 			}})
 			entry, genesis := verified(t, f)

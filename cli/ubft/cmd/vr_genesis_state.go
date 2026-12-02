@@ -12,7 +12,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -85,7 +85,7 @@ func idKey(id uint64) vrword.Word { return vrword.U64(id) }
 
 // vrExpectedState is the planned genesis storage of VR, the PoA module and the multisig. identities are the roots' genesis records, already
 // checked to be the input's identities in id order.
-func vrExpectedState(in vrGenesisInput, identities []evmassign.Identity, moduleCode [32]byte) (vr, poa, multisig vrStorage, committee vrword.Word, err error) {
+func vrExpectedState(in vrGenesisInput, identities []assignment.Identity, moduleCode [32]byte) (vr, poa, multisig vrStorage, committee vrword.Word, err error) {
 	vr, poa, multisig = vrStorage{}, vrStorage{}, vrStorage{}
 	V := vrschema.VRSlot
 	network, err := vrHex("network", in.Network, 32)
@@ -146,7 +146,7 @@ func vrExpectedState(in vrGenesisInput, identities []evmassign.Identity, moduleC
 		}
 		rn, rk := ethcrypto.Keccak256Hash([]byte(p.RootNodeID)), ethcrypto.Keccak256Hash(rootKey)
 		en, ek := ethcrypto.Keccak256Hash([]byte(p.EVMNodeID)), ethcrypto.Keccak256Hash(evmKey)
-		pw := vrschema.AddrWord(payee)
+		pw := vrword.AddrWord(payee)
 		ref := vrschema.Keccak(rn[:], rk[:], en[:], ek[:], pw[:])
 		ident := vrschema.MapSlot(idKey(id), V(38))
 		w = packed([3]uint64{20, 8, 1})
@@ -207,7 +207,7 @@ func vrExpectedState(in vrGenesisInput, identities []evmassign.Identity, moduleC
 		if err != nil {
 			return nil, nil, nil, committee, err
 		}
-		multisig.set(vrword.U64(uint64(i)), vrschema.AddrWord(a))
+		multisig.set(vrword.U64(uint64(i)), vrword.AddrWord(a))
 	}
 	return vr, poa, multisig, committee, nil
 }

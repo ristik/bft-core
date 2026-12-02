@@ -14,10 +14,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 )
@@ -61,7 +60,7 @@ func realService(t *testing.T, scenario string, progress uint64) (*Service, *evm
 	clk := &clock{}
 	var builds atomic.Int32
 	svc, err := New(Config{
-		Deployment: storage.PosDeployment{RootNetwork: 7, Deployment: evmassign.Deployment{NetworkWord: r.Pins.NetworkWord, ChainID: [32]byte{31: 9},
+		Deployment: storage.PosDeployment{RootNetwork: 7, Deployment: assignment.Deployment{NetworkWord: r.Pins.NetworkWord, ChainID: [32]byte{31: 9},
 			Custody: r.Pins.Custody}, Election: r.Pins.Election},
 		Pins: r.Pins, Proofs: func([32]byte) evmstate.ProofSource { return r.Source }, Submit: subs.submit, Now: clk.Now,
 		Build: func(ctx context.Context, src evmstate.ProofSource, pins evmstate.Pins, id [32]byte) ([]byte, storage.RejectFacts, error) {

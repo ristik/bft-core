@@ -6,9 +6,8 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/json"
+	"errors"
 	"io"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,16 +16,14 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontierclient"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontiertransport"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/internal/frontiercodec"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/admission/progress"
-	"github.com/unicitynetwork/bft-core/evm/certifiedrecords/store"
-	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
-	"github.com/unicitynetwork/bft-core/evm/registry/proof"
-	"github.com/unicitynetwork/bft-core/evm/rootinput"
-	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
+	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
+	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -44,19 +41,39 @@ func (c *reviewPolicyClock) Wait(ctx context.Context, d time.Duration) error {
 	return nil
 }
 
-type reviewPolicyTrust struct{ tb *types.RootTrustBaseV1 }
-
-func (s reviewPolicyTrust) GetByEpoch(context.Context, uint64) (*types.RootTrustBaseV1, error) {
-	return s.tb, nil
+type reviewAdmission struct {
+	binding             [32]byte
+	closed, unsupported atomic.Bool
 }
 
-type reviewPolicyGate struct{}
+var errTestUnsupported = errors.New("unsupported evidence acknowledged")
 
-func (reviewPolicyGate) WithinFinality(ctx context.Context, f func() error) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return f()
+func (a *reviewAdmission) EvidenceProfileBinding() [32]byte { return a.binding }
+func (a *reviewAdmission) BootstrapState() observation.BootstrapAdmissionState {
+	return observation.BootstrapAdmissionState{Closed: a.closed.Load(), UnsupportedSeen: a.unsupported.Load()}
+}
+func (a *reviewAdmission) AcknowledgePair(*types.UnicityCertificate, *certification.TechnicalRecord) (bool, error) {
+	a.unsupported.Store(true)
+	return true, errTestUnsupported
+}
+func (a *reviewAdmission) Close() { a.closed.Store(true) }
+
+type reviewChain struct {
+	signer abcrypto.Signer
+	trust  *types.RootTrustBaseV1
+	conf   *types.PartitionDescriptionRecord
+}
+
+func (c *reviewChain) pair(t *testing.T, ir *types.InputRecord) (*types.UnicityCertificate, *certification.TechnicalRecord) {
+	t.Helper()
+	tr := &certification.TechnicalRecord{Round: 1, Leader: "leader", StatHash: bytes.Repeat([]byte{0xa1}, 32), FeeHash: bytes.Repeat([]byte{0xa2}, 32)}
+	trHash, err := tr.Hash()
+	require.NoError(t, err)
+	uc := testcertificates.CreateUnicityCertificate(t, c.signer, ir, c.conf, 2, bytes.Repeat([]byte{0xb0}, 32), trHash)
+	uc.UnicitySeal.NetworkID = c.conf.NetworkID
+	uc.UnicitySeal.Signatures = nil
+	require.NoError(t, uc.UnicitySeal.Sign(c.trust.RootNodes[0].NodeID, c.signer))
+	return uc, tr
 }
 
 type reviewPolicyOpener func(context.Context, peer.ID, string) (libnetwork.Stream, error)
@@ -65,45 +82,27 @@ func (f reviewPolicyOpener) CreateStream(c context.Context, p peer.ID, s string)
 	return f(c, p, s)
 }
 
-// This fixture uses the public constructor and a real initialized progress store;
-// only the network response and policy backoff are controlled by the test.
-func reviewPolicyRequester(t *testing.T, opener reviewPolicyOpener) (*Requester, *configuredprogress.AdmissionCoordinator, *reviewPolicyClock, *certifiedchain.Chain) {
+// The network serves a cryptographically signed certificate and cut. The
+// admission stand-in lets these tests control the requester's live gate.
+func reviewPolicyRequester(t *testing.T, opener reviewPolicyOpener) (*Requester, *reviewAdmission, *reviewPolicyClock, *reviewChain) {
 	t.Helper()
-	chain := certifiedchain.New(t, 5, 0)
-	var doc map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(chain.Genesis.GenesisJSON(), &doc))
-	var alloc map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(doc["alloc"], &alloc))
-	for k := range alloc {
-		if strings.EqualFold(strings.TrimPrefix(k, "0x"), strings.TrimPrefix(registryproof.RegistryAddress.Hex(), "0x")) {
-			delete(alloc, k)
-		}
-	}
-	doc["alloc"], _ = json.Marshal(alloc)
-	source, err := json.Marshal(doc)
+	signer, err := abcrypto.NewInMemorySecp256K1Signer()
 	require.NoError(t, err)
-	artifact, err := registrygenesis.PinnedArtifact()
+	trust, ok := testtrustbase.NewTrustBase(t, signer).(*types.RootTrustBaseV1)
+	require.True(t, ok)
+	conf := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8}
+	confHash, err := conf.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	prepared, err := registrygenesis.PrepareGenesisJSON(certifiedchain.Config(5), chain.Pins, artifact, source, registrygenesis.GenesisJSONLimits{})
+	pins := observation.ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardConfHash: confHash, RootEpoch: 1}
+	originID := sha256.Sum256([]byte("test genesis origin"))
+	profile := frontierclient.Profile{TrustBase: trust, NetworkID: 5, PartitionID: 8, FullShardConfHash: confHash, RootEpoch: 1, GenesisOriginIdentity: originID[:]}
+	binding, err := observation.AdmissionProfileBindingV2(pins, trust, originID[:])
 	require.NoError(t, err)
-	origin := prepared.Origin()
-	trust := reviewPolicyTrust{chain.TrustBase}
-	oc := observation.ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardConfHash: origin.FullShardConfHash().Bytes(), RootEpoch: 1, TrustBases: trust}
-	rc := certifiedstore.Context{NetworkID: 5, PartitionID: 8, FullShardConfHash: origin.FullShardConfHash().Bytes(), Registry: origin.ProofContext(), TrustBases: trust}
-	store, err := configuredprogress.OpenConfiguredV2(t.TempDir()+"/progress.db", configuredprogress.Settings{Retain: 1})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	progress := configuredprogress.Context{Origin: origin, Observation: oc, Record: rc}
-	_, _, err = store.Initialize(context.Background(), progress)
-	require.NoError(t, err)
-	admission, err := configuredprogress.NewAdmissionCoordinator(context.Background(), configuredprogress.AdmissionConfig{Store: store, Context: progress, Gate: reviewPolicyGate{}, Invalidate: func() {}, Deliver: func(context.Context, rootinput.VerifiedObservationV2) error { return nil }})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, admission.Close()) })
-	profile := frontierclient.Profile{TrustBase: chain.TrustBase, NetworkID: 5, PartitionID: 8, FullShardConfHash: oc.ShardConfHash, RootEpoch: 1, GenesisOriginIdentity: origin.Identity().Bytes()}
+	admission := &reviewAdmission{binding: binding}
 	clk := &reviewPolicyClock{now: time.Now()}
-	r, err := newRequester(Config{Process: context.Background(), Profile: profile, Peers: []RootPeer{{Author: chain.TrustBase.RootNodes[0].NodeID, PeerID: "root"}}, Opener: opener, Admission: admission}, clk, bytes.NewReader(bytes.Repeat([]byte{1}, 128)))
+	r, err := newRequester(Config{Process: context.Background(), Profile: profile, Peers: []RootPeer{{Author: trust.RootNodes[0].NodeID, PeerID: "root"}}, Opener: opener, Admission: admission}, clk, bytes.NewReader(bytes.Repeat([]byte{1}, 128)))
 	require.NoError(t, err)
-	return r, admission, clk, chain
+	return r, admission, clk, &reviewChain{signer: signer, trust: trust, conf: conf}
 }
 
 func TestReviewFailedAcquisitionHasTwoPassesAndOneBackoff(t *testing.T) {
@@ -180,20 +179,16 @@ func (s *reviewLifecycleStream) CloseWrite() error {
 
 type reviewLifecycleProof struct {
 	t       *testing.T
-	chain   *certifiedchain.Chain
+	chain   *reviewChain
 	author  string
 	pair    frontiercodec.Pair
 	pairRaw []byte
 }
 
-func newReviewLifecycleProof(t *testing.T, chain *certifiedchain.Chain) *reviewLifecycleProof {
+func newReviewLifecycleProof(t *testing.T, chain *reviewChain) *reviewLifecycleProof {
 	t.Helper()
-	tr := certifiedchain.Technical(0)
-	uc := chain.Certify(chain.Signer, &types.InputRecord{Version: 1}, tr, 2)
-	author := chain.TrustBase.RootNodes[0].NodeID
-	uc.UnicitySeal.NetworkID = 5
-	uc.UnicitySeal.Signatures = nil
-	require.NoError(t, uc.UnicitySeal.Sign(author, chain.Signer))
+	uc, tr := chain.pair(t, &types.InputRecord{Version: 1})
+	author := chain.trust.RootNodes[0].NodeID
 	pair := frontiercodec.Pair{UC: uc, TR: tr}
 	pairRaw, err := types.Cbor.Marshal(pair)
 	require.NoError(t, err)
@@ -206,7 +201,7 @@ func (p *reviewLifecycleProof) qc(voteRound uint64, root []byte) *drctypes.Quoru
 	voteHash, err := vote.Hash(crypto.SHA256)
 	require.NoError(p.t, err)
 	seal := &types.UnicitySeal{Version: 1, NetworkID: 5, RootChainRoundNumber: voteRound - 1, Epoch: 1, Timestamp: vote.Timestamp, PreviousHash: voteHash, Hash: bytes.Clone(root)}
-	require.NoError(p.t, seal.Sign(p.author, p.chain.Signer))
+	require.NoError(p.t, seal.Sign(p.author, p.chain.signer))
 	return &drctypes.QuorumCert{VoteInfo: vote, LedgerCommitInfo: seal, Signatures: seal.Signatures}
 }
 
@@ -228,7 +223,7 @@ func (p *reviewLifecycleProof) frontier(raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	sig, err := p.chain.Signer.SignBytes(preimage)
+	sig, err := p.chain.signer.SignBytes(preimage)
 	if err != nil {
 		return nil, err
 	}
@@ -268,7 +263,7 @@ func TestReviewReceiveBudgetIsSharedAcrossQueryPasses(t *testing.T) {
 func TestReviewClosedAdmissionPreventsNetworkAcquisition(t *testing.T) {
 	var calls atomic.Int32
 	r, admission, _, _ := reviewPolicyRequester(t, func(context.Context, peer.ID, string) (libnetwork.Stream, error) { calls.Add(1); return nil, io.EOF })
-	require.NoError(t, admission.Close())
+	admission.Close()
 	got := r.Acquire(context.Background())
 	require.Error(t, got.Err)
 	require.False(t, got.Receipt.Valid())
@@ -300,13 +295,13 @@ func TestReceiptExpiresAtPolicyDeadlineAfterSuccessfulAcquisition(t *testing.T) 
 	require.NoError(t, err)
 	frontierRaw, err := proof.frontier(frontierRequest)
 	require.NoError(t, err)
-	_, err = rootinput.AuthenticateObservationV2(context.Background(), observation.ObservationContextV2{NetworkID: profile.NetworkID, PartitionID: profile.PartitionID, ShardID: profile.ShardID, ShardConfHash: profile.FullShardConfHash, RootEpoch: profile.RootEpoch, TrustBases: reviewPolicyTrust{chain.TrustBase}}, proof.pair.UC, proof.pair.TR)
-	require.NoError(t, err)
+	require.NoError(t, proof.pair.UC.Verify(chain.trust, crypto.SHA256, profile.PartitionID, profile.ShardID, profile.FullShardConfHash))
+	require.NoError(t, proof.pair.TR.HashMatches(proof.pair.UC.TRHash))
 	var reply frontiercodec.Reply
 	require.NoError(t, types.Cbor.Unmarshal(frontierRaw, &reply))
 	var qc drctypes.QuorumCert
 	require.NoError(t, types.Cbor.Unmarshal(reply.QC, &qc))
-	require.NoError(t, qc.Verify(chain.TrustBase))
+	require.NoError(t, qc.Verify(chain.trust))
 	require.NoError(t, collector.AddFrom(frontierRaw, proof.author).Err)
 	candidate := collector.Snapshot().Candidate()
 	require.True(t, candidate.Valid())

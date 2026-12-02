@@ -11,8 +11,11 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -197,9 +200,9 @@ func genEncoding() ([]Vector, error) {
 	kd, _ := MembersDigest(fxMembers(4, rootregistry.GenesisResult))
 	empty, _ := ChangesDigest(nil)
 	b.add("changesDigest empty", "digest.changes", map[string]any{"changes": []any{}}, map[string]any{"changesDigest": Hexw(empty)})
-	bc := []BoundChange{{ID: 3, Kind: KindCommitteeLimits, PayloadHash: PayloadHash(mustChange(KindCommitteeLimits, uint64(4), uint64(5), uint64(7)))},
-		{ID: 5, Kind: KindForceRemove, PayloadHash: PayloadHash(mustChange(KindForceRemove, uint64(2)))},
-		{ID: 9, Kind: KindScheduleActivation, PayloadHash: w("schedule-payload")}}
+	bc := []BoundChange{{ID: 3, Kind: rootregistry.KindCommitteeLimits, PayloadHash: PayloadHash(mustChange(rootregistry.KindCommitteeLimits, uint64(4), uint64(5), uint64(7)))},
+		{ID: 5, Kind: rootregistry.KindForceRemove, PayloadHash: PayloadHash(mustChange(rootregistry.KindForceRemove, uint64(2)))},
+		{ID: 9, Kind: rootregistry.KindScheduleActivation, PayloadHash: w("schedule-payload")}}
 	cd, _ := ChangesDigest(bc)
 	var cj []any
 	for _, c := range bc {
@@ -229,7 +232,7 @@ func genEncoding() ([]Vector, error) {
 		if binding {
 			reg, id, op = fxRegistration(7, 2), 1, "digest.binding"
 		}
-		d := RegistrationDigest(binding, fxNetwork, fxChainID, ValidatorRegistry, fxSender, id, reg)
+		d := vrregistration.RegistrationDigest(binding, fxNetwork, fxChainID, ValidatorRegistry, fxSender, id, reg)
 		ri, ei := 2, 3
 		if binding {
 			ri, ei = 14, 15
@@ -243,10 +246,10 @@ func genEncoding() ([]Vector, error) {
 	}
 	for _, bad := range []struct {
 		name string
-		f    func(*Registration)
-	}{{"empty root node id", func(r *Registration) { r.RootNodeID = "" }}, {"129-byte evm node id", func(r *Registration) { r.EVMNodeID = string(make([]byte, 129)) }},
-		{"32-byte key", func(r *Registration) { r.RootKey = r.RootKey[:32] }}, {"equal keys", func(r *Registration) { r.EVMKey = r.RootKey }},
-		{"zero payee", func(r *Registration) { r.Payee = [20]byte{} }}} {
+		f    func(*vrregistration.Registration)
+	}{{"empty root node id", func(r *vrregistration.Registration) { r.RootNodeID = "" }}, {"129-byte evm node id", func(r *vrregistration.Registration) { r.EVMNodeID = string(make([]byte, 129)) }},
+		{"32-byte key", func(r *vrregistration.Registration) { r.RootKey = r.RootKey[:32] }}, {"equal keys", func(r *vrregistration.Registration) { r.EVMKey = r.RootKey }},
+		{"zero payee", func(r *vrregistration.Registration) { r.Payee = [20]byte{} }}} {
 		r := fxRegistration(1, 0)
 		bad.f(&r)
 		err := r.ValidShape()
@@ -257,7 +260,7 @@ func genEncoding() ([]Vector, error) {
 	}
 	b.add("PoA exposure", "digest.poaExposure", map[string]any{"network": Hexw(fxNetwork), "chainId": Hexw(fxChainID), "registry": hexa(ValidatorRegistry),
 		"resultId": Hexw(rid), "id": 3}, map[string]any{"exposureDigest": Hexw(PoaExposureDigest(fxNetwork, fxChainID, ValidatorRegistry, rid, 3))})
-	if PoaExposureDigest(fxNetwork, fxChainID, ValidatorRegistry, rid, 3) != evmassign.ExposureID(evmassign.Deployment{NetworkWord: fxNetwork, ChainID: fxChainID, Custody: ValidatorRegistry}, rid, 3) {
+	if PoaExposureDigest(fxNetwork, fxChainID, ValidatorRegistry, rid, 3) != evmassign.ExposureID(assignment.Deployment{NetworkWord: fxNetwork, ChainID: fxChainID, Custody: ValidatorRegistry}, rid, 3) {
 		b.fail("PoA exposure is not the custody ExposureID formula")
 	}
 	b.add("retirement v2 dedup key", "digest.retirementV2Key", map[string]any{"holder": 0, "id": 7, "generation": 1},
@@ -357,60 +360,60 @@ func genEncoding() ([]Vector, error) {
 		kind uint8
 		vals []any
 	}{
-		{"SetModule", KindSetModule, []any{fxModule, w("code"), []byte("init")}},
-		{"ModuleAction Admit", KindModuleAction, []any{fxModule, vrword.Encode(vrword.U64(ModuleActionAdmit), vrword.U64(5))}},
-		{"SetGovernor", KindSetGovernor, []any{fxOther, w("multisig-code")}},
-		{"CommitteeLimits", KindCommitteeLimits, []any{uint64(4), uint64(5), uint64(7)}},
-		{"FeeParams floor 1<<62", KindFeeParams, []any{MaxBaseFee, uint64(8), fxOther}},
-		{"ReplaceAggregatorValidators", KindReplaceAggregator, []any{uint64(7), shard, pdrHash(pdr), mustCBOR(succ), fxChangePoPs(11, succ, 3)}},
-		{"AddPartition", KindAddPartition, []any{mustCBOR(fxPDR(9, 3, 0, 10, 2)), fxChangePoPs(12, fxPDR(9, 3, 0, 10, 2), 10)}},
-		{"UpdatePartition", KindUpdatePartition, []any{uint64(7), shard, pdrHash(pdr), mustCBOR(fxPDR(7, 3, 3, 0, 3))}},
-		{"ScheduleActivation", KindScheduleActivation, []any{RuleID("vr-handoff-v2"), w("release-1.2.0"), uint64(12), uint64(1_700_100_000), "release 1.2.0"}},
-		{"ForceRemove", KindForceRemove, []any{uint64(3)}},
+		{"SetModule", rootregistry.KindSetModule, []any{fxModule, w("code"), []byte("init")}},
+		{"ModuleAction Admit", rootregistry.KindModuleAction, []any{fxModule, vrword.Encode(vrword.U64(ModuleActionAdmit), vrword.U64(5))}},
+		{"SetGovernor", rootregistry.KindSetGovernor, []any{fxOther, w("multisig-code")}},
+		{"CommitteeLimits", rootregistry.KindCommitteeLimits, []any{uint64(4), uint64(5), uint64(7)}},
+		{"FeeParams floor 1<<62", rootregistry.KindFeeParams, []any{MaxBaseFee, uint64(8), fxOther}},
+		{"ReplaceAggregatorValidators", rootregistry.KindReplaceAggregator, []any{uint64(7), shard, pdrHash(pdr), mustCBOR(succ), fxChangePoPs(11, succ, 3)}},
+		{"AddPartition", rootregistry.KindAddPartition, []any{mustCBOR(fxPDR(9, 3, 0, 10, 2)), fxChangePoPs(12, fxPDR(9, 3, 0, 10, 2), 10)}},
+		{"UpdatePartition", rootregistry.KindUpdatePartition, []any{uint64(7), shard, pdrHash(pdr), mustCBOR(fxPDR(7, 3, 3, 0, 3))}},
+		{"ScheduleActivation", rootregistry.KindScheduleActivation, []any{RuleID("vr-handoff-v2"), w("release-1.2.0"), uint64(12), uint64(1_700_100_000), "release 1.2.0"}},
+		{"ForceRemove", rootregistry.KindForceRemove, []any{uint64(3)}},
 	}
 	var sm []byte
 	for _, p := range payloads {
 		enc := mustChange(p.kind, p.vals...)
-		back, err := DecodeChangePayload(p.kind, enc)
+		back, err := rootregistry.DecodeChangePayload(p.kind, enc)
 		if err != nil || len(back) != len(p.vals) {
 			b.fail("payload %s: %v", p.name, err)
 		}
-		b.add(p.name, "change.payload", map[string]any{"kind": p.kind, "types": ChangePayloadTypes[p.kind], "fields": ChangePayloadFields[p.kind], "values": abiJSON(p.vals)},
+		b.add(p.name, "change.payload", map[string]any{"kind": p.kind, "types": rootregistry.ChangePayloadTypes[p.kind], "fields": ChangePayloadFields[p.kind], "values": abiJSON(p.vals)},
 			map[string]any{"payload": Hexb(enc), "payloadHash": Hexw(PayloadHash(enc)), "size": len(enc)})
-		if p.kind == KindSetModule {
+		if p.kind == rootregistry.KindSetModule {
 			sm = enc
 		}
 	}
-	lim := mustChange(KindCommitteeLimits, uint64(4), uint64(5), uint64(7))
-	sched := mustChange(KindScheduleActivation, RuleID("r"), w("rel"), uint64(12), uint64(5000), "ok")
-	badUTF := mustChange(KindScheduleActivation, RuleID("r"), w("rel"), uint64(12), uint64(5000), "ab")
+	lim := mustChange(rootregistry.KindCommitteeLimits, uint64(4), uint64(5), uint64(7))
+	sched := mustChange(rootregistry.KindScheduleActivation, RuleID("r"), w("rel"), uint64(12), uint64(5000), "ok")
+	badUTF := mustChange(rootregistry.KindScheduleActivation, RuleID("r"), w("rel"), uint64(12), uint64(5000), "ab")
 	badUTF[len(badUTF)-32] = 0xff
 	for _, bad := range []struct {
 		name string
 		kind uint8
 		data []byte
 	}{
-		{"SetModule offset 0x80", KindSetModule, mutate(sm, 2*32+31, 0x80)},
-		{"SetModule nonzero padding", KindSetModule, mutate(sm, len(sm)-1, 1)},
-		{"SetModule length beyond data", KindSetModule, mutate(sm, 3*32+31, 64)},
-		{"SetModule trailing word", KindSetModule, append(append([]byte{}, sm...), make([]byte, 32)...)},
-		{"SetModule address high byte", KindSetModule, mutate(sm, 0, 1)},
-		{"CommitteeLimits nMin above uint32", KindCommitteeLimits, mutate(lim, 27, 1)},
-		{"CommitteeLimits 64 bytes", KindCommitteeLimits, lim[:64]},
-		{"payload 16385 bytes", KindSetModule, mustOversize()},
+		{"SetModule offset 0x80", rootregistry.KindSetModule, mutate(sm, 2*32+31, 0x80)},
+		{"SetModule nonzero padding", rootregistry.KindSetModule, mutate(sm, len(sm)-1, 1)},
+		{"SetModule length beyond data", rootregistry.KindSetModule, mutate(sm, 3*32+31, 64)},
+		{"SetModule trailing word", rootregistry.KindSetModule, append(append([]byte{}, sm...), make([]byte, 32)...)},
+		{"SetModule address high byte", rootregistry.KindSetModule, mutate(sm, 0, 1)},
+		{"CommitteeLimits nMin above uint32", rootregistry.KindCommitteeLimits, mutate(lim, 27, 1)},
+		{"CommitteeLimits 64 bytes", rootregistry.KindCommitteeLimits, lim[:64]},
+		{"payload 16385 bytes", rootregistry.KindSetModule, mustOversize()},
 		{"unknown kind 11", 11, lim},
 	} {
-		_, err := DecodeChangePayload(bad.kind, bad.data)
+		_, err := rootregistry.DecodeChangePayload(bad.kind, bad.data)
 		if err == nil {
 			b.fail("payload %s accepted", bad.name)
 		}
 		b.add(bad.name, "change.payload", map[string]any{"kind": bad.kind, "payload": Hexb(bad.data)}, map[string]any{"ok": false, "error": err.Error()})
 	}
 	_ = sched
-	if _, err := DecodeChangePayload(KindScheduleActivation, badUTF); err != nil {
+	if _, err := rootregistry.DecodeChangePayload(rootregistry.KindScheduleActivation, badUTF); err != nil {
 		b.fail("non-UTF-8 label refused: %v", err)
 	}
-	b.add("ScheduleActivation label of non-UTF-8 bytes is canonical", "change.canonicality", map[string]any{"kind": KindScheduleActivation, "payload": Hexb(badUTF)},
+	b.add("ScheduleActivation label of non-UTF-8 bytes is canonical", "change.canonicality", map[string]any{"kind": rootregistry.KindScheduleActivation, "payload": Hexb(badUTF)},
 		map[string]any{"ok": true, "note": "byte canonicality only; no UTF-8 or length rule beyond the 16 KiB payload bound"})
 	env := QueueEnv{KnownRootEpoch: 4, UCTime: 10_000, Pending: 3, PendingForce: 1, Committee: []uint64{1, 2, 3, 4, 5}, MaxGas: 30_000_000, SystemGas: 2_000_000}
 	queue := []struct {
@@ -419,28 +422,28 @@ func genEncoding() ([]Vector, error) {
 		vals []any
 		env  func(QueueEnv) QueueEnv
 	}{
-		{"limits valid", KindCommitteeLimits, []any{uint64(1), uint64(5), uint64(16)}, nil},
-		{"limits nMax 17", KindCommitteeLimits, []any{uint64(1), uint64(5), uint64(17)}, nil},
-		{"limits nMin 0", KindCommitteeLimits, []any{uint64(0), uint64(5), uint64(7)}, nil},
-		{"limits nTarget below nMin", KindCommitteeLimits, []any{uint64(5), uint64(4), uint64(7)}, nil},
-		{"fees floor 1<<62", KindFeeParams, []any{MaxBaseFee, uint64(8), fxOther}, nil},
-		{"fees floor 1<<62 + 1", KindFeeParams, []any{MaxBaseFee + 1, uint64(8), fxOther}, nil},
-		{"fees denominator 0", KindFeeParams, []any{uint64(1), uint64(0), fxOther}, nil},
-		{"fees zero collector", KindFeeParams, []any{uint64(1), uint64(8), [20]byte{}}, nil},
-		{"fees odd ordinary capacity", KindFeeParams, []any{uint64(1), uint64(8), fxOther}, func(e QueueEnv) QueueEnv { e.MaxGas++; return e }},
-		{"schedule rootEpoch = known + 3", KindScheduleActivation, []any{RuleID("r"), w("rel"), uint64(7), uint64(13_600), ""}, nil},
-		{"schedule rootEpoch = known + 2", KindScheduleActivation, []any{RuleID("r"), w("rel"), uint64(6), uint64(13_600), ""}, nil},
-		{"schedule notBefore = ucTime + 3599", KindScheduleActivation, []any{RuleID("r"), w("rel"), uint64(7), uint64(13_599), ""}, nil},
-		{"schedule label of 65 bytes (no label cap)", KindScheduleActivation, []any{RuleID("r"), w("rel"), uint64(7), uint64(13_600), string(make([]byte, 65))}, nil},
-		{"schedule zero ruleId (FD-24)", KindScheduleActivation, []any{vrword.Word{}, w("rel"), uint64(7), uint64(13_600), ""}, nil},
-		{"empty module action (no rule)", KindModuleAction, []any{fxModule, []byte{}}, nil},
-		{"AddPartition with an unreadable partition id (FD-25)", KindAddPartition, []any{[]byte{0x83, 1, 2, 3}, []byte{0x80}}, nil},
-		{"AddPartition with a readable PDR head", KindAddPartition, []any{mustCBOR(fxPDR(9, 3, 0, 10, 2)), []byte{0x80}}, nil},
-		{"force remove member", KindForceRemove, []any{uint64(3)}, nil},
-		{"force remove non-member", KindForceRemove, []any{uint64(9)}, nil},
-		{"force remove fifth pending", KindForceRemove, []any{uint64(3)}, func(e QueueEnv) QueueEnv { e.PendingForce = 4; return e }},
-		{"thirty-third pending change", KindCommitteeLimits, []any{uint64(1), uint64(5), uint64(7)}, func(e QueueEnv) QueueEnv { e.Pending = 32; return e }},
-		{"set module zero code hash", KindSetModule, []any{fxModule, vrword.Word{}, []byte{}}, nil},
+		{"limits valid", rootregistry.KindCommitteeLimits, []any{uint64(1), uint64(5), uint64(16)}, nil},
+		{"limits nMax 17", rootregistry.KindCommitteeLimits, []any{uint64(1), uint64(5), uint64(17)}, nil},
+		{"limits nMin 0", rootregistry.KindCommitteeLimits, []any{uint64(0), uint64(5), uint64(7)}, nil},
+		{"limits nTarget below nMin", rootregistry.KindCommitteeLimits, []any{uint64(5), uint64(4), uint64(7)}, nil},
+		{"fees floor 1<<62", rootregistry.KindFeeParams, []any{MaxBaseFee, uint64(8), fxOther}, nil},
+		{"fees floor 1<<62 + 1", rootregistry.KindFeeParams, []any{MaxBaseFee + 1, uint64(8), fxOther}, nil},
+		{"fees denominator 0", rootregistry.KindFeeParams, []any{uint64(1), uint64(0), fxOther}, nil},
+		{"fees zero collector", rootregistry.KindFeeParams, []any{uint64(1), uint64(8), [20]byte{}}, nil},
+		{"fees odd ordinary capacity", rootregistry.KindFeeParams, []any{uint64(1), uint64(8), fxOther}, func(e QueueEnv) QueueEnv { e.MaxGas++; return e }},
+		{"schedule rootEpoch = known + 3", rootregistry.KindScheduleActivation, []any{RuleID("r"), w("rel"), uint64(7), uint64(13_600), ""}, nil},
+		{"schedule rootEpoch = known + 2", rootregistry.KindScheduleActivation, []any{RuleID("r"), w("rel"), uint64(6), uint64(13_600), ""}, nil},
+		{"schedule notBefore = ucTime + 3599", rootregistry.KindScheduleActivation, []any{RuleID("r"), w("rel"), uint64(7), uint64(13_599), ""}, nil},
+		{"schedule label of 65 bytes (no label cap)", rootregistry.KindScheduleActivation, []any{RuleID("r"), w("rel"), uint64(7), uint64(13_600), string(make([]byte, 65))}, nil},
+		{"schedule zero ruleId (FD-24)", rootregistry.KindScheduleActivation, []any{vrword.Word{}, w("rel"), uint64(7), uint64(13_600), ""}, nil},
+		{"empty module action (no rule)", rootregistry.KindModuleAction, []any{fxModule, []byte{}}, nil},
+		{"AddPartition with an unreadable partition id (FD-25)", rootregistry.KindAddPartition, []any{[]byte{0x83, 1, 2, 3}, []byte{0x80}}, nil},
+		{"AddPartition with a readable PDR head", rootregistry.KindAddPartition, []any{mustCBOR(fxPDR(9, 3, 0, 10, 2)), []byte{0x80}}, nil},
+		{"force remove member", rootregistry.KindForceRemove, []any{uint64(3)}, nil},
+		{"force remove non-member", rootregistry.KindForceRemove, []any{uint64(9)}, nil},
+		{"force remove fifth pending", rootregistry.KindForceRemove, []any{uint64(3)}, func(e QueueEnv) QueueEnv { e.PendingForce = 4; return e }},
+		{"thirty-third pending change", rootregistry.KindCommitteeLimits, []any{uint64(1), uint64(5), uint64(7)}, func(e QueueEnv) QueueEnv { e.Pending = 32; return e }},
+		{"set module zero code hash", rootregistry.KindSetModule, []any{fxModule, vrword.Word{}, []byte{}}, nil},
 	}
 	for _, q := range queue {
 		e := env
@@ -536,7 +539,7 @@ func genEncoding() ([]Vector, error) {
 }
 
 func mustOversize() []byte {
-	b, _ := EncodeABI(ChangePayloadTypes[KindSetModule], []any{fxModule, w("code"), make([]byte, MaxChangePayload-128+1)})
+	b, _ := vrword.EncodeABI(rootregistry.ChangePayloadTypes[rootregistry.KindSetModule], []any{fxModule, w("code"), make([]byte, rootregistry.MaxChangePayload-128+1)})
 	return b
 }
 
@@ -546,7 +549,7 @@ func memberJSON(m Member) map[string]any {
 		"exposureDigest": Hexw(m.ExposureDigest)}
 }
 
-func regJSON(r Registration) map[string]any {
+func regJSON(r vrregistration.Registration) map[string]any {
 	return map[string]any{"rootNodeId": r.RootNodeID, "rootKey": Hexb(r.RootKey), "evmNodeId": r.EVMNodeID, "evmKey": Hexb(r.EVMKey),
 		"payee": hexa(r.Payee), "nonce": r.Nonce}
 }
@@ -589,18 +592,18 @@ func fxSupport(id uint64, rule, release vrword.Word) rulesupport.SupportCommitme
 }
 
 func genHandoffEncodings(b *vb, rid vrword.Word) {
-	ids := []evmassign.Identity{}
+	ids := []assignment.Identity{}
 	for i := 1; i <= 4; i++ {
 		r := fxRegistration(i, 0)
 		sid := vrword.U64(uint64(i))
 		exp := PoaExposureDigest(fxNetwork, fxChainID, ValidatorRegistry, rid, uint64(i))
-		ids = append(ids, evmassign.Identity{StakingID: sid[:], Generation: 1, RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EVMNodeID,
+		ids = append(ids, assignment.Identity{StakingID: sid[:], Generation: 1, RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EVMNodeID,
 			EVMKey: r.EVMKey, Weight: 1, RawWeight: 1, OperatorPayee: r.Payee[:], ExposureDigest: exp[:]})
 	}
-	limits := mustChange(KindCommitteeLimits, uint64(4), uint64(4), uint64(7))
-	sched := mustChange(KindScheduleActivation, RuleID("vr-handoff-v2"), w("release-1.2.0"), uint64(12), uint64(1_700_100_000), "release 1.2.0")
-	rc := []RegistryChange{{ID: 3, Kind: uint64(KindCommitteeLimits), Payload: limits, Verdict: 0}, {ID: 9, Kind: uint64(KindScheduleActivation), Payload: sched, Verdict: uint64(VerdictPastCutoff)}}
-	c := CandidateV6{Version: CandidateV6Version, Kind: evmassign.KindPrimary, Network: fxRootNetwork, Predecessor: wb("pred-body"), Attempt: 1,
+	limits := mustChange(rootregistry.KindCommitteeLimits, uint64(4), uint64(4), uint64(7))
+	sched := mustChange(rootregistry.KindScheduleActivation, RuleID("vr-handoff-v2"), w("release-1.2.0"), uint64(12), uint64(1_700_100_000), "release 1.2.0")
+	rc := []rootregistry.RegistryChange{{ID: 3, Kind: uint64(rootregistry.KindCommitteeLimits), Payload: limits, Verdict: 0}, {ID: 9, Kind: uint64(rootregistry.KindScheduleActivation), Payload: sched, Verdict: uint64(rootregistry.VerdictPastCutoff)}}
+	c := rootregistry.CandidateV6{Version: rootregistry.CandidateV6Version, Kind: assignment.KindPrimary, Network: fxRootNetwork, Predecessor: wb("pred-body"), Attempt: 1,
 		OldShardEpoch: 4, OldActiveHash: wb("old-active"), Assignment: mustCBOR(fxPDR(2, 8, 5, 40, 4)), Identities: ids, SourceRef: rid[:], RegistryChanges: rc}
 	for _, i := range ids {
 		c.RootMembers = append(c.RootMembers, epochtrust.RootMember{NodeID: i.RootNodeID, Key: i.RootKey, Weight: 1})
@@ -611,7 +614,7 @@ func genHandoffEncodings(b *vb, rid vrword.Word) {
 		b.fail("candidate v6: %v", err)
 		return
 	}
-	if back, err := DecodeCandidateV6(enc); err != nil || len(back.RegistryChanges) != 2 {
+	if back, err := rootregistry.DecodeCandidateV6(enc); err != nil || len(back.RegistryChanges) != 2 {
 		b.fail("candidate v6 round trip: %v", err)
 	}
 	cdig := sha256.Sum256(enc)
@@ -627,27 +630,29 @@ func genHandoffEncodings(b *vb, rid vrword.Word) {
 		b.fail("candidate v6: PoPs %#v Changes %#v", fields[9], fields[15])
 	}
 	b.add("candidate v6 unsigned", "handoff.candidateV6", map[string]any{"sourceRef": Hexw(rid), "registryChanges": rcJSON(rc)},
-		map[string]any{"bytes": Hexb(enc), "digest": Hexb(cdig[:]), "rejectedBitmap": RejectedBitmap(rc), "changesDigest": Hexw(chd),
+		map[string]any{"bytes": Hexb(enc), "digest": Hexb(cdig[:]), "rejectedBitmap": rootregistry.RejectedBitmap(rc), "changesDigest": Hexw(chd),
 			"popsField": "0x80 (empty array)", "changesField": "0xf6 (null)"})
-	nullPoPs, _ := types.Cbor.Marshal([]any{candidateDomain, c}) // c.PoPs is nil here: the non-canonical null form
-	if _, err := DecodeCandidateV6(nullPoPs); err == nil || bytes.Equal(nullPoPs, enc) {
+	nullPoPs, _ := types.Cbor.Marshal([]any{rootregistry.CandidateDomain, c}) // c.PoPs is nil here: the non-canonical null form
+	if _, err := rootregistry.DecodeCandidateV6(nullPoPs); err == nil || bytes.Equal(nullPoPs, enc) {
 		b.fail("candidate with null PoPs accepted")
 	}
 	b.add("candidate v6 with PoPs null refused", "handoff.candidateV6", map[string]any{"bytes": Hexb(nullPoPs)}, map[string]any{"ok": false, "error": "non-canonical encoding"})
-	for name, f := range map[string]func(*CandidateV6){
-		"v5 version":         func(x *CandidateV6) { x.Version = 5 },
-		"empty SourceRef":    func(x *CandidateV6) { x.SourceRef = nil },
-		"carried Changes":    func(x *CandidateV6) { x.Changes = []evmassign.Change{{Kind: 1, Payload: []byte{1}}} },
-		"ModuleAction entry": func(x *CandidateV6) { x.RegistryChanges = []RegistryChange{{ID: 1, Kind: 2, Payload: limits}} },
-		"descending ids":     func(x *CandidateV6) { x.RegistryChanges = []RegistryChange{rc[1], rc[0]} },
-		"rejected EVM-side": func(x *CandidateV6) {
-			x.RegistryChanges = []RegistryChange{{ID: 3, Kind: 4, Payload: limits, Verdict: 1}}
+	for name, f := range map[string]func(*rootregistry.CandidateV6){
+		"v5 version":      func(x *rootregistry.CandidateV6) { x.Version = 5 },
+		"empty SourceRef": func(x *rootregistry.CandidateV6) { x.SourceRef = nil },
+		"carried Changes": func(x *rootregistry.CandidateV6) { x.Changes = []assignment.Change{{Kind: 1, Payload: []byte{1}}} },
+		"ModuleAction entry": func(x *rootregistry.CandidateV6) {
+			x.RegistryChanges = []rootregistry.RegistryChange{{ID: 1, Kind: 2, Payload: limits}}
 		},
-		"two CommitteeLimits": func(x *CandidateV6) {
-			x.RegistryChanges = []RegistryChange{{ID: 3, Kind: 4, Payload: limits}, {ID: 4, Kind: 4, Payload: limits}}
+		"descending ids": func(x *rootregistry.CandidateV6) { x.RegistryChanges = []rootregistry.RegistryChange{rc[1], rc[0]} },
+		"rejected EVM-side": func(x *rootregistry.CandidateV6) {
+			x.RegistryChanges = []rootregistry.RegistryChange{{ID: 3, Kind: 4, Payload: limits, Verdict: 1}}
 		},
-		"verdict 16 (EVM-only)": func(x *CandidateV6) {
-			x.RegistryChanges = []RegistryChange{{ID: 9, Kind: 9, Payload: sched, Verdict: 16}}
+		"two CommitteeLimits": func(x *rootregistry.CandidateV6) {
+			x.RegistryChanges = []rootregistry.RegistryChange{{ID: 3, Kind: 4, Payload: limits}, {ID: 4, Kind: 4, Payload: limits}}
+		},
+		"verdict 16 (EVM-only)": func(x *rootregistry.CandidateV6) {
+			x.RegistryChanges = []rootregistry.RegistryChange{{ID: 9, Kind: 9, Payload: sched, Verdict: 16}}
 		},
 	} {
 		x := c
@@ -659,9 +664,9 @@ func genHandoffEncodings(b *vb, rid vrword.Word) {
 		b.add("candidate v6 "+name, "handoff.candidateV6", map[string]any{"mutation": name}, map[string]any{"ok": false, "error": err.Error()})
 	}
 
-	src := Source{ResultID: rid[:], EVMBlockHash: wb("evm-block"), EVMBlockNumber: 812, CertRootRound: 4400, OutputCommit: wb("commit")}
-	in := Intent{Version: IntentVersion, Network: fxRootNetwork, Genesis: wb("genesis"), PredecessorBodyID: wb("pred-body"), Attempt: 1,
-		AnchorRound: AnchorRound(4400, 4390), Source: src, Candidate: enc}
+	src := handoffview.Source{ResultID: rid[:], EVMBlockHash: wb("evm-block"), EVMBlockNumber: 812, CertRootRound: 4400, OutputCommit: wb("commit")}
+	in := handoffview.Intent{Version: handoffview.IntentVersion, Network: fxRootNetwork, Genesis: wb("genesis"), PredecessorBodyID: wb("pred-body"), Attempt: 1,
+		AnchorRound: handoffview.AnchorRound(4400, 4390), Source: src, Candidate: enc}
 	ie, err := in.Encode()
 	if err != nil {
 		b.fail("intent: %v", err)
@@ -669,12 +674,12 @@ func genHandoffEncodings(b *vb, rid vrword.Word) {
 	}
 	idg := sha256.Sum256(ie)
 	b.add("intent", "handoff.intent", map[string]any{"anchorRound": in.AnchorRound, "attemptOpenRound": 4390, "certRootRound": 4400, "candidate": Hexb(enc)},
-		map[string]any{"bytes": Hexb(ie), "intentDigest": Hexb(idg[:]), "earliestActivation": EarliestActivation(in.AnchorRound)})
-	order := AssemblerOrder(idg, []string{fxNodeID(2), fxNodeID(4), fxNodeID(6), fxNodeID(8), fxNodeID(10)})
+		map[string]any{"bytes": Hexb(ie), "intentDigest": Hexb(idg[:]), "earliestActivation": handoffview.EarliestActivation(in.AnchorRound)})
+	order := handoffview.AssemblerOrder(idg, []string{fxNodeID(2), fxNodeID(4), fxNodeID(6), fxNodeID(8), fxNodeID(10)})
 	b.add("assembler order n=5", "handoff.assemblerOrder", map[string]any{"intentDigest": Hexb(idg[:]), "incumbents": []string{fxNodeID(2), fxNodeID(4), fxNodeID(6), fxNodeID(8), fxNodeID(10)}},
-		map[string]any{"order": order, "assemblerOfSlot7": Assembler(order, 7)})
+		map[string]any{"order": order, "assemblerOfSlot7": handoffview.Assembler(order, 7)})
 	// the assembled candidate (here the unsigned one stands in; PoP bytes are verified, not compared)
-	asm := Assembly{IntentDigest: idg[:], Slot: 2, Candidate: enc}
+	asm := handoffview.Assembly{IntentDigest: idg[:], Slot: 2, Candidate: enc}
 	asb, _ := asm.SignedBytes()
 	asm.Sig, _ = signerOf(genKey(2)).SignBytes(asb)
 	if possession.VerifySignature(pubOf(genKey(2)), asm.Sig, asb) != nil {
@@ -688,26 +693,26 @@ func genHandoffEncodings(b *vb, rid vrword.Word) {
 	b.add("support commitment", "handoff.supportCommitment", map[string]any{"network": fxRootNetwork, "stakingId": Hexb(scs[0].StakingID), "generation": 1,
 		"rootKeyHash": Hexb(scs[0].RootKeyHash), "ruleId": Hexb(scs[0].RuleID), "releaseDigest": Hexb(scs[0].ReleaseDigest)},
 		map[string]any{"signedBytes": Hexb(scm), "sig": Hexb(scs[0].Sig), "digest": Hexb(scd[:])})
-	rsd, _ := RuleSupportDigest(scs)
-	rse, _ := RuleSupportDigest([]rulesupport.SupportCommitment{})
+	rsd, _ := handoffview.RuleSupportDigest(scs)
+	rse, _ := handoffview.RuleSupportDigest([]rulesupport.SupportCommitment{})
 	b.add("rule support digest one rule", "handoff.ruleSupportDigest", map[string]any{"commitments": 1}, map[string]any{"digest": Hexb(rsd[:])})
 	b.add("rule support digest empty", "handoff.ruleSupportDigest", map[string]any{"commitments": 0}, map[string]any{"digest": Hexb(rse[:])})
-	var readiness []Readiness
+	var readiness []handoffview.Readiness
 	body := w("successor-body")
 	for i := 1; i <= 4; i++ {
 		cs := []rulesupport.SupportCommitment{fxSupport(uint64(i), RuleID("vr-handoff-v2"), w("release-1.2.0"))}
-		d, _ := RuleSupportDigest(cs)
+		d, _ := handoffview.RuleSupportDigest(cs)
 		rctx := q3format.ReceiptContext{Network: fxRootNetwork, Genesis: w("genesis"), Predecessor: w("pred-body"), Attempt: 1, CandidateDigest: cdig,
 			BodyID: body, Config: w("q3-config")}
 		rcpt, err := q3format.SignReceipt(rctx, ids[i-1].RootNodeID, signerOf(genKey(2*i)))
 		if err != nil {
 			b.fail("receipt: %v", err)
 		}
-		rset, err := EncodeReadinessReceipt(rcpt)
+		rset, err := handoffview.EncodeReadinessReceipt(rcpt)
 		if err != nil {
 			b.fail("receipt set: %v", err)
 		}
-		r := Readiness{IntentDigest: idg[:], Slot: 2, CandidateDigest: cdig[:], BodyID: body[:], RuleSupportDigest: d[:], Commitments: cs,
+		r := handoffview.Readiness{IntentDigest: idg[:], Slot: 2, CandidateDigest: cdig[:], BodyID: body[:], RuleSupportDigest: d[:], Commitments: cs,
 			Receipt: rset, TrustBaseSig: []byte(fmt.Sprintf("trust-base-sig-%d", i))}
 		if i == 1 {
 			b.add("readiness receipt (singleton q3format receipt set)", "handoff.receipt", map[string]any{"network": rctx.Network, "genesis": Hexw(rctx.Genesis),
@@ -728,7 +733,7 @@ func genHandoffEncodings(b *vb, rid vrword.Word) {
 			nr := r
 			nr.Commitments = nil
 			raw := mustCBOR(nr)
-			if _, err := DecodeReadiness(raw); err == nil {
+			if _, err := handoffview.DecodeReadiness(raw); err == nil {
 				b.fail("readiness with null commitments accepted")
 			}
 			b.add("readiness with commitments null refused", "handoff.readiness", map[string]any{"bytes": Hexb(raw)}, map[string]any{"ok": false})
@@ -738,43 +743,43 @@ func genHandoffEncodings(b *vb, rid vrword.Word) {
 	for _, i := range ids {
 		succIDs = append(succIDs, i.RootNodeID)
 	}
-	cert := ViewCertificate{Assembly: asm, Readiness: readiness}
+	cert := handoffview.ViewCertificate{Assembly: asm, Readiness: readiness}
 	if err := cert.CheckShape(succIDs, body[:]); err != nil {
 		b.fail("certificate: %v", err)
 	}
 	b.add("view certificate", "handoff.certificate", map[string]any{"successors": succIDs}, map[string]any{"bytes": Hexb(mustEnc(cert.Encode())), "ok": true})
-	for name, f := range map[string]func(*ViewCertificate){
-		"three readiness for four": func(c *ViewCertificate) { c.Readiness = c.Readiness[:3] },
-		"readiness of another slot": func(c *ViewCertificate) {
+	for name, f := range map[string]func(*handoffview.ViewCertificate){
+		"three readiness for four": func(c *handoffview.ViewCertificate) { c.Readiness = c.Readiness[:3] },
+		"readiness of another slot": func(c *handoffview.ViewCertificate) {
 			r := c.Readiness[1]
 			r.Slot = 3
-			c.Readiness = append([]Readiness{c.Readiness[0], r}, c.Readiness[2:]...)
+			c.Readiness = append([]handoffview.Readiness{c.Readiness[0], r}, c.Readiness[2:]...)
 		},
-		"readiness of another body": func(c *ViewCertificate) {
+		"readiness of another body": func(c *handoffview.ViewCertificate) {
 			r := c.Readiness[1]
 			r.BodyID = wb("x")
-			c.Readiness = append([]Readiness{c.Readiness[0], r}, c.Readiness[2:]...)
+			c.Readiness = append([]handoffview.Readiness{c.Readiness[0], r}, c.Readiness[2:]...)
 		},
-		"receipt of another member": func(c *ViewCertificate) {
+		"receipt of another member": func(c *handoffview.ViewCertificate) {
 			r := c.Readiness[1]
 			r.Receipt = c.Readiness[0].Receipt
-			c.Readiness = append([]Readiness{c.Readiness[0], r}, c.Readiness[2:]...)
+			c.Readiness = append([]handoffview.Readiness{c.Readiness[0], r}, c.Readiness[2:]...)
 		},
-		"receipt set of two": func(c *ViewCertificate) {
-			r0, _ := ReadinessReceipt(c.Readiness[0].Receipt, succIDs[0])
-			r1, _ := ReadinessReceipt(c.Readiness[1].Receipt, succIDs[1])
+		"receipt set of two": func(c *handoffview.ViewCertificate) {
+			r0, _ := handoffview.ReadinessReceipt(c.Readiness[0].Receipt, succIDs[0])
+			r1, _ := handoffview.ReadinessReceipt(c.Readiness[1].Receipt, succIDs[1])
 			two, _ := q3format.EncodeReceipts([]q3format.Receipt{r0, r1})
 			r := c.Readiness[0]
 			r.Receipt = two
-			c.Readiness = append([]Readiness{r}, c.Readiness[1:]...)
+			c.Readiness = append([]handoffview.Readiness{r}, c.Readiness[1:]...)
 		},
-		"rule support digest wrong": func(c *ViewCertificate) {
+		"rule support digest wrong": func(c *handoffview.ViewCertificate) {
 			r := c.Readiness[2]
 			r.RuleSupportDigest = rse[:]
-			c.Readiness = append(append([]Readiness{}, c.Readiness[:2]...), append([]Readiness{r}, c.Readiness[3:]...)...)
+			c.Readiness = append(append([]handoffview.Readiness{}, c.Readiness[:2]...), append([]handoffview.Readiness{r}, c.Readiness[3:]...)...)
 		},
 	} {
-		x := ViewCertificate{Assembly: cert.Assembly, Readiness: append([]Readiness{}, cert.Readiness...)}
+		x := handoffview.ViewCertificate{Assembly: cert.Assembly, Readiness: append([]handoffview.Readiness{}, cert.Readiness...)}
 		f(&x)
 		err := x.CheckShape(succIDs, body[:])
 		if err == nil {
@@ -783,33 +788,33 @@ func genHandoffEncodings(b *vb, rid vrword.Word) {
 		b.add("view certificate "+name, "handoff.certificate", map[string]any{"mutation": name}, map[string]any{"ok": false, "error": err.Error()})
 	}
 	ref, _ := fxSupport(3, RuleID("vr-handoff-v2"), w("release-1.2.0")).Digest()
-	kr := func(id uint64) Readiness {
+	kr := func(id uint64) handoffview.Readiness {
 		cs := []rulesupport.SupportCommitment{fxSupport(id, RuleID("vr-handoff-v2"), w("release-1.2.0"))}
-		d, _ := RuleSupportDigest(cs)
-		r := Readiness{IntentDigest: idg[:], Slot: 2, CandidateDigest: cdig[:], BodyID: body[:], RuleSupportDigest: d[:], Commitments: cs,
+		d, _ := handoffview.RuleSupportDigest(cs)
+		r := handoffview.Readiness{IntentDigest: idg[:], Slot: 2, CandidateDigest: cdig[:], BodyID: body[:], RuleSupportDigest: d[:], Commitments: cs,
 			Receipt: []byte{}, TrustBaseSig: []byte(fmt.Sprintf("k-trust-base-sig-%d", id))}
 		env, _ := r.EnvelopeBytes()
 		r.EnvelopeSig, _ = signerOf(genKey(int(2 * id))).SignBytes(env)
 		return r
 	}
-	fz := FreezeV5{Candidate: enc, Certificate: cert, RuleSupport: RuleSupportEvidence{Refs: [][]byte{ref[:]}, Fresh: []rulesupport.SupportCommitment{fxSupport(5, RuleID("vr-handoff-v2"), w("release-1.2.0"))},
-		KReadiness: []Readiness{kr(6), kr(7)}}, Witness: []byte("witness-bytes")}
+	fz := handoffview.FreezeV5{Candidate: enc, Certificate: cert, RuleSupport: handoffview.RuleSupportEvidence{Refs: [][]byte{ref[:]}, Fresh: []rulesupport.SupportCommitment{fxSupport(5, RuleID("vr-handoff-v2"), w("release-1.2.0"))},
+		KReadiness: []handoffview.Readiness{kr(6), kr(7)}}, Witness: []byte("witness-bytes")}
 	fze, err := fz.Encode()
 	if err != nil {
 		b.fail("freeze: %v", err)
 	}
-	if back, err := DecodeFreezeV5(fze); err != nil || len(back.RuleSupport.KReadiness) != 2 {
+	if back, err := handoffview.DecodeFreezeV5(fze); err != nil || len(back.RuleSupport.KReadiness) != 2 {
 		b.fail("freeze round trip: %v", err)
 	}
 	b.add("freeze v5", "handoff.freezeV5", map[string]any{"refs": 1, "fresh": 1, "kReadiness": []int{6, 7}}, map[string]any{"bytes": Hexb(fze), "witnessHash": Hexb(func() []byte { h := sha256.Sum256(fz.Witness); return h[:] }())})
 	for _, m := range []struct {
 		name string
-		ks   []Readiness
-	}{{"K readiness descending", []Readiness{kr(7), kr(6)}}, {"K readiness duplicate", []Readiness{kr(6), kr(6)}},
-		{"K readiness without commitments", func() []Readiness {
+		ks   []handoffview.Readiness
+	}{{"K readiness descending", []handoffview.Readiness{kr(7), kr(6)}}, {"K readiness duplicate", []handoffview.Readiness{kr(6), kr(6)}},
+		{"K readiness without commitments", func() []handoffview.Readiness {
 			r := kr(6)
 			r.Commitments = []rulesupport.SupportCommitment{}
-			return []Readiness{r}
+			return []handoffview.Readiness{r}
 		}()}} {
 		x := fz
 		x.RuleSupport.KReadiness = m.ks
@@ -819,8 +824,8 @@ func genHandoffEncodings(b *vb, rid vrword.Word) {
 		}
 		b.add("freeze v5 "+m.name, "handoff.freezeV5", map[string]any{"mutation": m.name}, map[string]any{"ok": false, "error": err.Error()})
 	}
-	nullRefs, _ := types.Cbor.Marshal([]any{FreezeDomain, uint64(FreezeVersion), FreezeV5{Candidate: enc, Certificate: cert.canonical(), Witness: []byte("w")}})
-	if _, err := DecodeFreezeV5(nullRefs); err == nil {
+	nullRefs, _ := types.Cbor.Marshal([]any{handoffview.FreezeDomain, uint64(handoffview.FreezeVersion), handoffview.FreezeV5{Candidate: enc, Certificate: cert.Canonical(), Witness: []byte("w")}})
+	if _, err := handoffview.DecodeFreezeV5(nullRefs); err == nil {
 		b.fail("freeze with null lists accepted")
 	}
 	b.add("freeze v5 with null evidence lists refused", "handoff.freezeV5", map[string]any{"bytes": Hexb(nullRefs)}, map[string]any{"ok": false})
@@ -831,7 +836,7 @@ func genHandoffEncodings(b *vb, rid vrword.Word) {
 		map[string]any{"bytes": Hexb(boe), "digest": Hexb(bod[:])})
 }
 
-func rcJSON(rc []RegistryChange) []any {
+func rcJSON(rc []rootregistry.RegistryChange) []any {
 	var out []any
 	for _, c := range rc {
 		out = append(out, map[string]any{"id": c.ID, "kind": c.Kind, "payload": Hexb(c.Payload), "verdict": c.Verdict})

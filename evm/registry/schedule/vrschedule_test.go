@@ -19,6 +19,7 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -142,7 +143,7 @@ func TestServedPreimagesThroughTheViewABI(t *testing.T) {
 				Payee: payee, RootNodeID: "root-7", RootKey: rootKey, EvmNodeID: "evm-7", EvmKey: evmKey})
 		case "change":
 			require.Equal(t, uint64(4), args[0])
-			out, err = method.Outputs.Pack(abiChange{Kind: vrschema.KindCommitteeLimits, Payload: []byte("payload")})
+			out, err = method.Outputs.Pack(abiChange{Kind: rootregistry.KindCommitteeLimits, Payload: []byte("payload")})
 		}
 		require.NoError(t, err)
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": call.ID, "result": hexutil.Bytes(out)})
@@ -162,7 +163,7 @@ func TestServedPreimagesThroughTheViewABI(t *testing.T) {
 	require.Equal(t, "evm-7", got.EVMNodeID)
 	require.Equal(t, evmKey, got.EVMKey)
 	require.Equal(t, payee[:], got.OperatorPayee)
-	require.Equal(t, []vrschema.RegistryChange{{ID: 4, Kind: uint64(vrschema.KindCommitteeLimits), Payload: []byte("payload")}}, changes)
+	require.Equal(t, []rootregistry.RegistryChange{{ID: 4, Kind: uint64(rootregistry.KindCommitteeLimits), Payload: []byte("payload")}}, changes)
 	mw, err := vradmit.MemberOf(got)
 	require.NoError(t, err)
 	require.Equal(t, vrword.Word(m.RootNodeWord), mw.RootNodeWord, "the words recompute from the served preimages")

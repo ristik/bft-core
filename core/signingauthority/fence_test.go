@@ -11,7 +11,6 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
@@ -21,7 +20,7 @@ func fenceGate(entries []rules.Activation, err error) *vrrules.Gate {
 
 func TestAuthorityRefusesAnEpochOfARuleItLacks(t *testing.T) {
 	f := newFixture(t, 1)
-	rule := vrschema.RuleID("future-rule")
+	rule := rules.RuleID("future-rule")
 	entry := func(e uint64, state uint8) []rules.Activation {
 		return []rules.Activation{{RuleID: rule, ReleaseDigest: vrword.Word{9}, RootEpoch: e, State: state, ChangeID: 1}}
 	}

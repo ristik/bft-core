@@ -59,7 +59,7 @@ type authorityEVM struct {
 func (a authorityEVM) PublicKey() []byte { return a.key }
 
 func (a authorityEVM) Possess(ctx context.Context, network, chain [32]byte, election [20]byte, r posrelayer.DelegationRequest) ([]byte, error) {
-	return a.op.SignDelegationPossession(ctx, signingauthority.DelegationPossessionRequest{Network: network, Chain: chain, Election: election, Request: r})
+	return a.op.SignDelegationPossession(ctx, signingauthority.DelegationPossessionRequest{Network: network, Chain: chain, Election: election, Request: r.SigningMessage()})
 }
 
 // openOperator dials a signing authority's operator channel.

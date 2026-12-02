@@ -16,6 +16,7 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -279,26 +280,28 @@ func ExecuteChangeCalldata(id uint64) ([]byte, error) { return VRABI.Pack("execu
 
 // CommitteeLimitsPayload is the kind 4 payload.
 func CommitteeLimitsPayload(nMin, nTarget, nMax uint32) ([]byte, error) {
-	return vrschema.EncodeChange(KindCommitteeLimits, uint64(nMin), uint64(nTarget), uint64(nMax))
+	return rootregistry.EncodeChange(KindCommitteeLimits, uint64(nMin), uint64(nTarget), uint64(nMax))
 }
 
 // FeeParamsPayload is the kind 5 payload.
 func FeeParamsPayload(baseFeeFloor, changeDenominator uint64, collector ethcommon.Address) ([]byte, error) {
-	return vrschema.EncodeChange(KindFeeParams, baseFeeFloor, changeDenominator, [20]byte(collector))
+	return rootregistry.EncodeChange(KindFeeParams, baseFeeFloor, changeDenominator, [20]byte(collector))
 }
 
 // ScheduleActivationPayload is the kind 9 payload: ScheduleActivation(ruleId, releaseDigest, rootEpoch, notBeforeUcTime, label).
 func ScheduleActivationPayload(ruleID, releaseDigest [32]byte, rootEpoch, notBeforeUcTime uint64, label string) ([]byte, error) {
-	return vrschema.EncodeChange(KindScheduleActivation, vrword.Word(ruleID), vrword.Word(releaseDigest), rootEpoch, notBeforeUcTime, label)
+	return rootregistry.EncodeChange(KindScheduleActivation, vrword.Word(ruleID), vrword.Word(releaseDigest), rootEpoch, notBeforeUcTime, label)
 }
 
 // ForceRemovePayload is the kind 10 payload.
-func ForceRemovePayload(id uint64) ([]byte, error) { return vrschema.EncodeChange(KindForceRemove, id) }
+func ForceRemovePayload(id uint64) ([]byte, error) {
+	return rootregistry.EncodeChange(KindForceRemove, id)
+}
 
 // DescribeChange reads a change payload for an operator: the kind's fields by name, a ModuleAction's PoA action in words. It does not
 // fail on a payload it cannot read; it says so.
 func DescribeChange(kind uint8, payload []byte) string {
-	vals, err := vrschema.DecodeChangePayload(kind, payload)
+	vals, err := rootregistry.DecodeChangePayload(kind, payload)
 	if err != nil {
 		return fmt.Sprintf("%s: payload not readable (%v)", ChangeKind(kind), err)
 	}

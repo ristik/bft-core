@@ -8,10 +8,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	handoffassign "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/handoffbundle"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -44,9 +46,9 @@ func (o *fakeOrch) ShardConfig(_ types.PartitionID, _ types.ShardID, round uint6
 	o.rounds = append(o.rounds, round)
 	return o.conf, o.confErr
 }
-func (o *fakeOrch) AcknowledgedIdentities(_ types.PartitionID, _ types.ShardID, epoch uint64) ([]evmassign.Identity, [32]byte, error) {
+func (o *fakeOrch) AcknowledgedIdentities(_ types.PartitionID, _ types.ShardID, epoch uint64) ([]handoffassign.Identity, [32]byte, error) {
 	o.epochs = append(o.epochs, epoch)
-	return []evmassign.Identity{{Weight: 3}}, [32]byte{0xa7}, o.idsErr
+	return []handoffassign.Identity{{Weight: 3}}, [32]byte{0xa7}, o.idsErr
 }
 
 // the custody key is NOT the assignment hash (0xa7): a History that took the hash for the closure would be caught
@@ -72,7 +74,7 @@ func TestHistoryReadsTheClosedEpochAndTheConfigurationInstalledAtH(t *testing.T)
 	require.Equal(t, want, hash, "the hash the root stores in the snapshot's shard entry")
 	require.Equal(t, []uint64{4}, orch.rounds)
 	require.Equal(t, []uint64{3}, orch.epochs, "the identities of the configuration's own shard epoch")
-	require.Equal(t, []evmassign.Identity{{Weight: 3}}, ids)
+	require.Equal(t, []handoffassign.Identity{{Weight: 3}}, ids)
 	require.Equal(t, [32]byte{0xc5}, assignment, "the closure names custody's key, not the assignment hash the identities come with")
 
 	boom := errors.New("gone")
@@ -104,7 +106,7 @@ func TestAuthorityConvertsAVerifiedBundleToFacts(t *testing.T) {
 	require.NoError(t, err)
 	hist := fixedHistory{old: f.Old, hash: f.ConfHash}
 	a := Authority{Verifier: ClosureVerifier{Partition: f.Partition, Shard: f.Shard, History: hist}}
-	facts, err := a.VerifyClosure(raw, f.Proof.Record.Epoch)
+	facts, err := a.VerifyClosure(raw, f.Proof.Record.Epoch, handoffassign.Deployment{})
 	require.NoError(t, err)
 	id, err := handoffdelivery.SemanticIdentity(b)
 	require.NoError(t, err)
@@ -115,14 +117,14 @@ func TestAuthorityConvertsAVerifiedBundleToFacts(t *testing.T) {
 	require.Equal(t, [32]byte(f.Snapshot.CommitQc.LedgerCommitInfo.Hash), facts.TerminalRoot)
 	require.Equal(t, [32]byte{0xa7}, facts.AssignmentID)
 	require.Len(t, facts.Closed, 1)
-	_, err = a.VerifyClosure(raw[:len(raw)-1], f.Proof.Record.Epoch)
+	_, err = a.VerifyClosure(raw[:len(raw)-1], f.Proof.Record.Epoch, handoffassign.Deployment{})
 	require.ErrorIs(t, err, ErrClosure)
 }
 
 type fixedHistory struct {
 	old  *types.RootTrustBaseV1
 	hash []byte
-	ids  []evmassign.Identity
+	ids  []handoffassign.Identity
 }
 
 func (h fixedHistory) assignment() [32]byte { return [32]byte{0xa7} }
@@ -130,10 +132,10 @@ func (h fixedHistory) assignment() [32]byte { return [32]byte{0xa7} }
 func (h fixedHistory) TrustBase(uint64) (*types.RootTrustBaseV1, votesig.Config, error) {
 	return h.old, votesig.Config{Scheme: votesig.SchemeLegacy}, nil
 }
-func (h fixedHistory) Assignment(uint64) ([]byte, []evmassign.Identity, [32]byte, error) {
+func (h fixedHistory) Assignment(uint64) ([]byte, []handoffassign.Identity, [32]byte, error) {
 	ids := h.ids
 	if ids == nil {
-		ids = []evmassign.Identity{{Weight: 1}}
+		ids = []handoffassign.Identity{{Weight: 1}}
 	}
 	return h.hash, ids, h.assignment(), nil
 }
@@ -152,10 +154,10 @@ func (s *fixedSource) HandoffBundle(_ context.Context, epoch uint64) (*handoffde
 func TestProposerBuildsTheControlTheExecutorWillVerify(t *testing.T) {
 	f := handoffbundle.New(t)
 	b := handoffdelivery.Bundle{Proof: f.Proof, Body: f.Body, Snapshot: f.Snapshot}
-	closed := []evmassign.Identity{testIdentity(1, 6), testIdentity(2, 1)}
+	closed := []handoffassign.Identity{testIdentity(1, 6), testIdentity(2, 1)}
 	hist := fixedHistory{old: f.Old, hash: f.ConfHash, ids: closed}
 	auth := Authority{Verifier: ClosureVerifier{Partition: f.Partition, Shard: f.Shard, History: hist}}
-	dep := storage.PosDeployment{RootNetwork: 5, Deployment: evmassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
+	dep := storage.PosDeployment{RootNetwork: 5, Deployment: handoffassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
 	src := &fixedSource{bundle: &b}
 	p := Proposer{Source: src, Authority: auth, Deployment: dep}
 
@@ -199,17 +201,17 @@ func TestProposerBuildsTheControlTheExecutorWillVerify(t *testing.T) {
 	src.bundle = &b
 	_, _, err = p.Closure(f.Proof.Record.Epoch+1, 3, 9)
 	require.ErrorIs(t, err, ErrClosure)
-	hist.ids = []evmassign.Identity{testIdentity(2, 1), testIdentity(1, 6)}
+	hist.ids = []handoffassign.Identity{testIdentity(2, 1), testIdentity(1, 6)}
 	bad := Proposer{Source: src, Deployment: dep, Authority: Authority{Verifier: ClosureVerifier{Partition: f.Partition, Shard: f.Shard, History: hist}}}
 	_, _, err = bad.Closure(f.Proof.Record.Epoch, 3, 9)
-	require.ErrorIs(t, err, evmassign.ErrCustodyDigest)
+	require.ErrorIs(t, err, possign.ErrCustodyDigest)
 }
 
-func testIdentity(id byte, weight uint64) evmassign.Identity {
+func testIdentity(id byte, weight uint64) handoffassign.Identity {
 	sid := make([]byte, 32)
 	sid[31] = id
 	key := make([]byte, 33)
 	key[0], key[1] = 2, id
-	return evmassign.Identity{StakingID: sid, Generation: 1, RootNodeID: "r", RootKey: key, EVMNodeID: "e", EVMKey: key, Weight: weight, RawWeight: weight,
+	return handoffassign.Identity{StakingID: sid, Generation: 1, RootNodeID: "r", RootKey: key, EVMNodeID: "e", EVMKey: key, Weight: weight, RawWeight: weight,
 		OperatorPayee: make([]byte, 20), ExposureDigest: make([]byte, 32)}
 }

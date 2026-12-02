@@ -1,7 +1,7 @@
 package storage_test
 
 import (
-	"context"
+	"bytes"
 	"crypto/sha256"
 	"testing"
 
@@ -10,51 +10,36 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/registry/state"
+
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
 var (
 	vxHolderAt = [20]byte{0xb0, 19: 0x02}
-	vxReplaced = vrschema.Keccak([]byte("J's assignment"))
+	vxReplaced = vrword.Keccak([]byte("J's assignment"))
 )
 
 // HolderRetirement v2 through the executor over the real three-account witness: projected once at the holder-scoped key; a repeat is no
 // new record; a witness whose facts are not retirable is refused in the frozen check order.
 func TestVRHolderRetirementThroughTheExecutor(t *testing.T) {
-	h := recordcodec.HolderRetirement{Holder: 0, ID: 3, Generation: 1, RefDigest: vrschema.Keccak([]byte("exposure chain"))}
+	h := recordcodec.HolderRetirement{Holder: 0, ID: 3, Generation: 1, RefDigest: vrword.Keccak([]byte("exposure chain"))}
 	build := func(t *testing.T, requested bool) (*vxFixture, rctypes.PosControl) {
 		f := newVXFixture(t)
-		holderCode := vrschema.Keccak([]byte("holder code"))
-		hw, err := vrschema.Holder{Holder: vxHolderAt, CodeHash: holderCode, Module: [20]byte{0xa0, 19: 1}, RegisteredEpoch: 1}.Words()
-		require.NoError(t, err)
-		f.vrExtra = map[[32]byte][32]byte{}
-		for j := range hw {
-			f.vrExtra[vrschema.HolderSlot(h.Holder, uint64(j))] = hw[j]
+		if !requested {
+			f.retirementError = errTestRegistryRetirement
 		}
-		f.state.Status.HolderCount = 1
-		f.sealExtra = map[[32]byte][32]byte{vrstate.SealRecordCount: vrword.U64(4), vrstate.SealTargetCount: vrword.U64(4)}
-		facts, err := vrschema.LiabilityFacts{Requested: requested, MaxLiabilityAnchor: 5, RefDigest: h.RefDigest}.Words()
-		require.NoError(t, err)
-		f.holder = &evmstatetest.Contract{Addr: vxHolderAt, CodeHash: holderCode, Storage: map[[32]byte][32]byte{vrschema.LiabilityCursorSlot(): vrword.U64(4),
-			vrschema.LiabilityFactsSlot(h.ID, h.Generation, 0): facts[0], vrschema.LiabilityFactsSlot(h.ID, h.Generation, 1): facts[1]}}
-		f.writeWorld()
-		witness, _, err := vrstate.BuildRetirementWitness(context.Background(), f.world, f.pins, h)
-		require.NoError(t, err)
+		witness := bytes.Clone(f.stateRoot[:])
 		wh := sha256.Sum256(witness)
 		f.witnesses[wh] = witness
 		var bh [32]byte
 		copy(bh[:], f.parentEV)
 		return f, rctypes.PosControl{Registry: true, Network: vxNetwork, ChainID: f.dep.ChainID, Custody: f.dep.Registry, OrderingEpoch: 1, OrderingRound: 11,
-			Op: rctypes.OpRetirement, Retire: &rctypes.RetireContext{EVMBlockHash: bh, EVMStateRoot: f.world.Root()}, Data: h.Encode(), WitnessHash: wh}
+			Op: rctypes.OpRetirement, Retire: &rctypes.RetireContext{EVMBlockHash: bh, EVMStateRoot: f.stateRoot}, Data: h.Encode(), WitnessHash: wh}
 	}
 	f, ctl := build(t, true)
 	g := f.genesis()
@@ -70,15 +55,15 @@ func TestVRHolderRetirementThroughTheExecutor(t *testing.T) {
 	g2 := f2.genesis()
 	_, err := f2.exec(g2, f2.block(g2, 11, 1_010, nil, ctl2))
 	require.ErrorIs(t, err, storage.ErrVRControlRefused)
-	require.ErrorIs(t, err, vrschema.ErrRetNotReq)
+	require.ErrorIs(t, err, errTestRegistryRetirement)
 }
 
 // RuleSupport through the executor: commitments by exact bindings of the acknowledged committee for a scheduled rule enter the committed
 // table; a commitment by a binding outside the committee, or for an unscheduled rule, is refused.
 func TestVRRuleSupportThroughTheExecutor(t *testing.T) {
 	f := newVXFixture(t)
-	rule := vrschema.RuleID("fork-a")
-	f.schedule = []rules.Activation{{RuleID: rule, ReleaseDigest: vrschema.Keccak([]byte("release")), RootEpoch: 9, State: rules.ActActive, ChangeID: 2}}
+	rule := rules.RuleID("fork-a")
+	f.schedule = []rules.Activation{{RuleID: rule, ReleaseDigest: vrword.Keccak([]byte("release")), RootEpoch: 9, State: rules.ActActive, ChangeID: 2}}
 	g := f.genesis()
 	support := func(cs ...rulesupport.SupportCommitment) rctypes.PosControl {
 		var out []rctypes.SupportCommitment
@@ -95,14 +80,22 @@ func TestVRRuleSupportThroughTheExecutor(t *testing.T) {
 
 	_, err := f.exec(g, f.block(g, 11, 1_010, nil, support(f.commitment(f.identity(5), rule))))
 	require.ErrorIs(t, err, rulesupport.ErrSupport, "member 5 is not of the acknowledged committee")
-	_, err = f.exec(g, f.block(g, 11, 1_010, nil, support(f.commitment(f.k[0], vrschema.RuleID("other")))))
+	_, err = f.exec(g, f.block(g, 11, 1_010, nil, support(f.commitment(f.k[0], rules.RuleID("other")))))
 	require.ErrorIs(t, err, rulesupport.ErrSupport, "no scheduled rule")
 }
 
 // vxClosures is a closure authority for one closed epoch.
-type vxClosures struct{ facts storage.ClosureFacts }
+type vxClosures struct {
+	facts  storage.ClosureFacts
+	domain *assignment.Deployment
+}
 
-func (c vxClosures) VerifyClosure([]byte, uint64) (storage.ClosureFacts, error) { return c.facts, nil }
+func (c vxClosures) VerifyClosure(_ []byte, _ uint64, domain assignment.Deployment) (storage.ClosureFacts, error) {
+	if c.domain != nil && domain != *c.domain {
+		return storage.ClosureFacts{}, storage.ErrPosControlRefused
+	}
+	return c.facts, nil
+}
 
 // The closure duty in VR mode: always on (even on a chain without a closure authority, which then cannot propose), and the closure's
 // exposure digest is formed in the VR domain (VR's address as the deployment address); the custody-domain digest is refused.
@@ -122,19 +115,20 @@ func TestVRClosureDutyAndDomain(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrClosureMissing, "the duty is on")
 
 	asg := [32]byte{0xa5}
-	ids := []evmassign.Identity{f.k[0], f.k[1]}
-	vrDomain := evmassign.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}
-	closure := func(domain evmassign.Deployment) rctypes.PosControl {
-		ed, err := evmassign.AssignmentExposureDigest(domain, asg, ids)
-		require.NoError(t, err)
-		kd, err := evmassign.KeyHistoryDigest(ids)
-		require.NoError(t, err)
+	ids := []assignment.Identity{f.k[0], f.k[1]}
+	vrDomain := assignment.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}
+	closure := func(domain assignment.Deployment) rctypes.PosControl {
+		want, kd := [32]byte{0xc5}, [32]byte{0xc6}
+		ed := want
+		if domain != vrDomain {
+			ed[0]++
+		}
 		hRec, tRoot := [32]byte{0x4a}, [32]byte{0x7e}
 		data := storage.ClosureData{AssignmentID: asg, HRound: 5, HRecordID: hRec, TerminalRoot: tRoot, ExposureDigest: ed, KeyHistoryDigest: kd}.Encode()
 		bundle := []byte("bundle")
 		f.witnesses[sha256.Sum256(bundle)] = bundle
-		f.svc.Authority = vxClosures{facts: storage.ClosureFacts{ClosedEpoch: 0, BundleID: [32]byte{0xb0}, HRecordID: hRec, HRound: 5, TerminalRoot: tRoot,
-			AssignmentID: asg, Closed: ids}}
+		f.svc.Authority = vxClosures{domain: &vrDomain, facts: storage.ClosureFacts{ClosedEpoch: 0, BundleID: [32]byte{0xb0}, HRecordID: hRec, HRound: 5, TerminalRoot: tRoot,
+			AssignmentID: asg, Closed: ids, ExposureDigest: want, KeyHistoryDigest: kd}}
 		return rctypes.PosControl{Registry: true, Network: vxNetwork, ChainID: f.dep.ChainID, Custody: f.dep.Registry, OrderingEpoch: 1, OrderingRound: 11,
 			Op: rctypes.OpCloseLiability, Close: &rctypes.CloseContext{ClosedEpoch: 0, BundleSemanticID: [32]byte{0xb0}}, Data: data, WitnessHash: sha256.Sum256(bundle)}
 	}
@@ -152,10 +146,10 @@ func TestVRClosureDutyAndDomain(t *testing.T) {
 // a primary V3 companion, a V4 or a legacy companion is refused before any authority sees it.
 func TestVRFreezeCompanionFilter(t *testing.T) {
 	f := newVXFixture(t)
-	v5 := vradmit.V5Of(f.cand)
+	v5 := rootregistry.V5Of(f.cand)
 	recovery := v5
-	recovery.Kind, recovery.PoPs, recovery.ReplacedAssignment = evmassign.KindRecovery, nil, vxReplaced[:]
-	companion := func(c evmassign.Candidate) []byte {
+	recovery.Kind, recovery.PoPs, recovery.ReplacedAssignment = assignment.KindRecovery, nil, vxReplaced[:]
+	companion := func(c assignment.Candidate) []byte {
 		pre, err := c.Encode()
 		require.NoError(t, err)
 		raw, err := storage.FreezeV3Authorization{Version: 3, Body: []byte{1}, Parent: f.parentEV, Candidate: make([]byte, 32), Preimage: pre,
@@ -182,12 +176,12 @@ func TestVRFreezeCompanionFilter(t *testing.T) {
 // (installedRootEpoch = changesEpoch + 1), the table pruned to K's bindings and the staged commitments dropped.
 func TestVRAcknowledgementProjectsTheBoundary(t *testing.T) {
 	f := newVXFixture(t)
-	rule := vrschema.RuleID("fork-a")
-	v5 := vradmit.V5Of(f.cand)
+	rule := rules.RuleID("fork-a")
+	v5 := rootregistry.V5Of(f.cand)
 	jRaw, err := v5.Encode()
 	require.NoError(t, err)
 	rec := v5
-	rec.Kind, rec.Identities, rec.PoPs, rec.ReplacedAssignment = evmassign.KindRecovery, f.k, nil, vxReplaced[:]
+	rec.Kind, rec.Identities, rec.PoPs, rec.ReplacedAssignment = assignment.KindRecovery, f.k, nil, vxReplaced[:]
 	kRaw, err := rec.Encode()
 	require.NoError(t, err)
 	jBody, kBody := [32]byte{0xb1}, [32]byte{0xb2}
@@ -259,12 +253,12 @@ func TestVRAcknowledgementProjectsTheBoundary(t *testing.T) {
 // with J's own staged commitments dropped; a primary acknowledgement drops it instead.
 func TestVRRecoveryPromotesKSupportFromTheFreeze(t *testing.T) {
 	f := newVXFixture(t)
-	rule := vrschema.RuleID("fork-a")
-	v5 := vradmit.V5Of(f.cand)
+	rule := rules.RuleID("fork-a")
+	v5 := rootregistry.V5Of(f.cand)
 	jRaw, err := v5.Encode()
 	require.NoError(t, err)
 	rec := v5
-	rec.Kind, rec.Identities, rec.PoPs, rec.ReplacedAssignment = evmassign.KindRecovery, f.k, nil, vxReplaced[:]
+	rec.Kind, rec.Identities, rec.PoPs, rec.ReplacedAssignment = assignment.KindRecovery, f.k, nil, vxReplaced[:]
 	kRaw, err := rec.Encode()
 	require.NoError(t, err)
 	jBody, kBody := [32]byte{0xb1}, [32]byte{0xb2}

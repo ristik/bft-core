@@ -124,17 +124,17 @@ type ControlContext struct {
 func (c ControlContext) wire(op uint64) (any, error) {
 	switch op {
 	case OpCloseLiability:
-		if c.ClosedEpoch == 0 || !len32(c.BundleSemanticID) {
+		if c.ClosedEpoch == 0 || !vrword.AreWords(c.BundleSemanticID) {
 			return nil, vrword.ErrRange
 		}
 		return closeCtx{Epoch: c.ClosedEpoch, Bundle: c.BundleSemanticID}, nil
 	case OpHolderRetirement:
-		if !len32(c.EVMBlockHash, c.EVMStateRoot) {
+		if !vrword.AreWords(c.EVMBlockHash, c.EVMStateRoot) {
 			return nil, vrword.ErrLength
 		}
 		return stateCtx{BlockHash: c.EVMBlockHash, StateRoot: c.EVMStateRoot}, nil
 	case OpRejectResult:
-		if !len32(c.Predecessor, c.EVMBlockHash, c.EVMStateRoot) {
+		if !vrword.AreWords(c.Predecessor, c.EVMBlockHash, c.EVMStateRoot) {
 			return nil, vrword.ErrLength
 		}
 		if len(c.Misses) > 0 {
@@ -156,18 +156,18 @@ func (c ControlContext) wire(op uint64) (any, error) {
 			if i > 0 {
 				k := bytes.Compare(cs[i-1].StakingID, cs[i].StakingID)
 				if k > 0 || (k == 0 && bytes.Compare(cs[i-1].RuleID, cs[i].RuleID) >= 0) {
-					return nil, ErrOrder
+					return nil, vrword.ErrOrder
 				}
 			}
 		}
 		return supportCtx{Commitments: cs}, nil
 	case OpHandoffView:
-		if !len32(c.IntentDigest) || isZero(c.IntentDigest) || c.View == 0 {
+		if !vrword.AreWords(c.IntentDigest) || vrword.IsZero(c.IntentDigest) || c.View == 0 {
 			return nil, vrword.ErrRange
 		}
 		return viewCtx{Intent: c.IntentDigest, View: c.View}, nil
 	case OpPoPRequest:
-		if !len32(c.IntentDigest) || isZero(c.IntentDigest) {
+		if !vrword.AreWords(c.IntentDigest) || vrword.IsZero(c.IntentDigest) {
 			return nil, vrword.ErrRange
 		}
 		return requestCtx{Intent: c.IntentDigest}, nil
@@ -211,7 +211,7 @@ func DecodeVRControl(b []byte) (uint64, ControlContext, []byte, error) {
 	var w vrControlWire
 	var c ControlContext
 	if err := types.Cbor.Unmarshal(b, &w); err != nil || w.Tag != VRControlTag || len(w.ChainID) != 32 || len(w.Registry) != 20 || len(w.WitnessHash) != 32 {
-		return 0, c, nil, ErrCanonical
+		return 0, c, nil, vrword.ErrCanonical
 	}
 	var err error
 	switch w.Op {
@@ -250,7 +250,7 @@ func DecodeVRControl(b []byte) (uint64, ControlContext, []byte, error) {
 		return 0, c, nil, fmt.Errorf("%w: op %d", vrword.ErrUnknownKind, w.Op)
 	}
 	if err != nil {
-		return 0, c, nil, ErrCanonical
+		return 0, c, nil, vrword.ErrCanonical
 	}
 	var chain [32]byte
 	var reg [20]byte
@@ -263,7 +263,7 @@ func DecodeVRControl(b []byte) (uint64, ControlContext, []byte, error) {
 		return 0, c, nil, err
 	}
 	if !bytes.Equal(again, b) {
-		return 0, c, nil, ErrCanonical
+		return 0, c, nil, vrword.ErrCanonical
 	}
 	return w.Op, c, w.Data, nil
 }

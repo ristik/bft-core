@@ -11,11 +11,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -60,7 +60,7 @@ func (d genesisDeployment) orchestration(t *testing.T) *partitions.Orchestration
 	return o
 }
 
-func (d genesisDeployment) file(t *testing.T, ids []evmassign.Identity) string {
+func (d genesisDeployment) file(t *testing.T, ids []assignment.Identity) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "genesis-identities.json")
 	require.NoError(t, writeJSONFile(path, ids))
@@ -73,8 +73,8 @@ func TestThePoAGenesisIdentitiesAreDerivedFromTheCommitteeAndAreValid(t *testing
 	require.NoError(t, err)
 	require.Len(t, ids, 4)
 	for _, i := range ids {
-		require.Len(t, i.StakingID, evmassign.StakingIDLen)
-		require.Len(t, i.OperatorPayee, evmassign.PayeeLen)
+		require.Len(t, i.StakingID, assignment.StakingIDLen)
+		require.Len(t, i.OperatorPayee, assignment.PayeeLen)
 		require.EqualValues(t, 1, i.Generation)
 		require.EqualValues(t, 1, i.Weight)
 	}
@@ -86,14 +86,14 @@ func TestThePoAGenesisIdentitiesAreDerivedFromTheCommitteeAndAreValid(t *testing
 	d.tb.RootNodes[0].Stake, d.conf.Validators[0].Stake = 6, 6
 	heavy, err := poaGenesisIdentities(d.tb, d.conf, d.bindings)
 	require.NoError(t, err)
-	byRoot := func(ids []evmassign.Identity, id string) evmassign.Identity {
+	byRoot := func(ids []assignment.Identity, id string) assignment.Identity {
 		for _, i := range ids {
 			if i.RootNodeID == id {
 				return i
 			}
 		}
 		t.Fatalf("no record for %s", id)
-		return evmassign.Identity{}
+		return assignment.Identity{}
 	}
 	before, after := byRoot(ids, d.tb.RootNodes[0].NodeID), byRoot(heavy, d.tb.RootNodes[0].NodeID)
 	require.EqualValues(t, 6, after.Weight)
@@ -130,17 +130,17 @@ func TestTheGenesisBaselineIsRecordedOnceAndServedAsTheAcknowledgedCommittee(t *
 	got, hash, err := o.AcknowledgedIdentities(8, types.ShardID{}, 0)
 	require.NoError(t, err)
 	require.Equal(t, ids, got)
-	digest, err := evmassign.IdentitiesDigest(ids)
+	digest, err := assignment.IdentitiesDigest(ids)
 	require.NoError(t, err)
-	want, err := evmassign.AssignmentHash(d.conf, digest)
+	want, err := assignment.AssignmentHash(d.conf, digest)
 	require.NoError(t, err)
 	require.Equal(t, want, hash)
 
 	require.NoError(t, seedGenesisIdentities(o, d.tb, []*types.PartitionDescriptionRecord{d.conf}, path), "a restart records the same set again")
 
 	// a different committee is a conflict, never an overwrite: another payee for one entity, otherwise valid
-	other := append([]evmassign.Identity(nil), ids...)
-	other[0].OperatorPayee = bytes.Repeat([]byte{0x7e}, evmassign.PayeeLen)
+	other := append([]assignment.Identity(nil), ids...)
+	other[0].OperatorPayee = bytes.Repeat([]byte{0x7e}, assignment.PayeeLen)
 	err = seedGenesisIdentities(o, d.tb, []*types.PartitionDescriptionRecord{d.conf}, d.file(t, other))
 	require.ErrorIs(t, err, ErrGenesisIdentitiesConflict)
 	require.ErrorIs(t, err, partitions.ErrDerivedConflict)
@@ -155,7 +155,7 @@ func TestTheGenesisIdentitiesFileIsRefusedWhenItIsNotThisGenesis(t *testing.T) {
 	ids, err := poaGenesisIdentities(control.tb, control.conf, control.bindings)
 	require.NoError(t, err)
 
-	refused := func(name string, cause error, records func([]evmassign.Identity) []evmassign.Identity, confs func(*genesisDeployment) []*types.PartitionDescriptionRecord) {
+	refused := func(name string, cause error, records func([]assignment.Identity) []assignment.Identity, confs func(*genesisDeployment) []*types.PartitionDescriptionRecord) {
 		t.Helper()
 		d := newGenesisDeployment(t)
 		d.tb, d.conf, d.bindings = control.tb, control.conf, control.bindings
@@ -164,32 +164,32 @@ func TestTheGenesisIdentitiesFileIsRefusedWhenItIsNotThisGenesis(t *testing.T) {
 		if confs != nil {
 			list = confs(&d)
 		}
-		err := seedGenesisIdentities(o, d.tb, list, d.file(t, records(append([]evmassign.Identity(nil), ids...))))
+		err := seedGenesisIdentities(o, d.tb, list, d.file(t, records(append([]assignment.Identity(nil), ids...))))
 		require.ErrorIs(t, err, ErrGenesisIdentities, name)
 		require.ErrorIs(t, err, cause, name)
 		_, _, err = o.AcknowledgedIdentities(8, types.ShardID{}, 0)
 		require.ErrorIs(t, err, partitions.ErrNoBaseline, "%s: nothing is recorded", name)
 	}
-	same := func(ids []evmassign.Identity) []evmassign.Identity { return ids }
+	same := func(ids []assignment.Identity) []assignment.Identity { return ids }
 	require.NoError(t, seedGenesisIdentities(control.orchestration(t), control.tb, []*types.PartitionDescriptionRecord{control.conf}, control.file(t, same(ids))), "control")
 
-	refused("a root key that is not the trust base's", evmassign.ErrIdentity, func(ids []evmassign.Identity) []evmassign.Identity {
+	refused("a root key that is not the trust base's", assignment.ErrIdentity, func(ids []assignment.Identity) []assignment.Identity {
 		ids[0].RootKey = bytes.Repeat([]byte{0x02}, epochtrust.KeyLen)
 		return ids
 	}, nil)
-	refused("an EVM key that is not the validator's", evmassign.ErrIdentity, func(ids []evmassign.Identity) []evmassign.Identity {
+	refused("an EVM key that is not the validator's", assignment.ErrIdentity, func(ids []assignment.Identity) []assignment.Identity {
 		ids[1].EVMKey = bytes.Repeat([]byte{0x03}, epochtrust.KeyLen)
 		return ids
 	}, nil)
-	refused("a weight that is not the member's", evmassign.ErrIdentity, func(ids []evmassign.Identity) []evmassign.Identity {
+	refused("a weight that is not the member's", assignment.ErrIdentity, func(ids []assignment.Identity) []assignment.Identity {
 		ids[2].Weight = 5
 		return ids
 	}, nil)
-	refused("a record for a root node that is not in the genesis", epochtrust.ErrCoupling, func(ids []evmassign.Identity) []evmassign.Identity {
+	refused("a record for a root node that is not in the genesis", epochtrust.ErrCoupling, func(ids []assignment.Identity) []assignment.Identity {
 		ids[3].RootNodeID = "stranger"
 		return ids
 	}, nil)
-	refused("a committee record missing", epochtrust.ErrCoupling, func(ids []evmassign.Identity) []evmassign.Identity { return ids[:3] }, nil)
+	refused("a committee record missing", epochtrust.ErrCoupling, func(ids []assignment.Identity) []assignment.Identity { return ids[:3] }, nil)
 	refused("no coupled genesis shard", ErrGenesisIdentities, same, func(d *genesisDeployment) []*types.PartitionDescriptionRecord {
 		plain := *d.conf
 		plain.PartitionParams = map[string]string{}
@@ -219,30 +219,30 @@ func TestTheFirstCoupledHandoffAuthorizationIsAdmittedAgainstTheRecordedBaseline
 	lifecycle, err := storage.LifecycleFor(o, 8, types.ShardID{}, 0, d.conf)
 	require.NoError(t, err)
 	// the successor committee: the same entities and keys, one reweighted within the continuity budget the genesis configuration commits
-	successor := append([]evmassign.Identity(nil), ids...)
+	successor := append([]assignment.Identity(nil), ids...)
 	successor[0].Weight = 2
-	candidate := func(a *evmassign.Authorization, base []byte) evmassign.Candidate {
-		return evmassign.Candidate{Version: evmassign.CandidateVersion, Kind: evmassign.KindPrimary, Network: uint64(genesisNetwork), Predecessor: base,
+	candidate := func(a *assignment.Authorization, base []byte) assignment.Candidate {
+		return assignment.Candidate{Version: assignment.CandidateVersion, Kind: assignment.KindPrimary, Network: uint64(genesisNetwork), Predecessor: base,
 			Identities: successor, Authorization: a}
 	}
-	require.NoError(t, evmassign.VerifyLifecycle(candidate(a, predecessor), lifecycle), "the control is admitted")
+	require.NoError(t, assignment.VerifyLifecycle(candidate(a, predecessor), lifecycle), "the control is admitted")
 
 	// K is not the recorded committee: one entity's payee differs
-	otherK := append([]evmassign.Identity(nil), ids...)
-	otherK[0].OperatorPayee = bytes.Repeat([]byte{0x7e}, evmassign.PayeeLen)
+	otherK := append([]assignment.Identity(nil), ids...)
+	otherK[0].OperatorPayee = bytes.Repeat([]byte{0x7e}, assignment.PayeeLen)
 	wrongK, err := poaAuthorization(ectx, 31337, otherK)
 	require.NoError(t, err)
-	require.ErrorIs(t, evmassign.VerifyLifecycle(candidate(wrongK, predecessor), lifecycle), evmassign.ErrNotIncumbent)
+	require.ErrorIs(t, assignment.VerifyLifecycle(candidate(wrongK, predecessor), lifecycle), assignment.ErrNotIncumbent)
 
 	// the authorization is based on another assignment: the context's acknowledged configuration is not the recorded one
 	otherConf := *d.conf
 	otherConf.T2Timeout = 3 * time.Second
 	wrongBase, err := poaAuthorization(consensus.EVMAssignmentContext{Network: uint64(genesisNetwork), Predecessor: predecessor, Acknowledged: &otherConf}, 31337, ids)
 	require.NoError(t, err)
-	require.ErrorIs(t, evmassign.VerifyLifecycle(candidate(wrongBase, predecessor), lifecycle), evmassign.ErrNotIncumbent)
+	require.ErrorIs(t, assignment.VerifyLifecycle(candidate(wrongBase, predecessor), lifecycle), assignment.ErrNotIncumbent)
 
 	// the candidate's predecessor is not the root body the authorization is based on
-	require.ErrorIs(t, evmassign.VerifyLifecycle(candidate(a, bytes.Repeat([]byte{0xc1}, 32)), lifecycle), evmassign.ErrAuthorization)
+	require.ErrorIs(t, assignment.VerifyLifecycle(candidate(a, bytes.Repeat([]byte{0xc1}, 32)), lifecycle), assignment.ErrAuthorization)
 
 	// an incomplete context yields no authorization
 	_, err = poaAuthorization(consensus.EVMAssignmentContext{Network: uint64(genesisNetwork)}, 31337, ids)
@@ -261,10 +261,10 @@ func TestTheAuthorizationOfASupersessionIsBasedOnTheAcknowledgedAssignment(t *te
 	predecessor := bytes.Repeat([]byte{0xb0}, 32)
 	lifecycle, err := storage.LifecycleFor(o, 8, types.ShardID{}, 0, d.conf)
 	require.NoError(t, err)
-	successor := append([]evmassign.Identity(nil), ids...)
+	successor := append([]assignment.Identity(nil), ids...)
 	successor[0].Weight = 2
-	candidate := func(a *evmassign.Authorization) evmassign.Candidate {
-		return evmassign.Candidate{Version: evmassign.CandidateVersion, Kind: evmassign.KindPrimary, Network: uint64(genesisNetwork), Predecessor: predecessor,
+	candidate := func(a *assignment.Authorization) assignment.Candidate {
+		return assignment.Candidate{Version: assignment.CandidateVersion, Kind: assignment.KindPrimary, Network: uint64(genesisNetwork), Predecessor: predecessor,
 			Identities: successor, Authorization: a}
 	}
 
@@ -280,13 +280,13 @@ func TestTheAuthorizationOfASupersessionIsBasedOnTheAcknowledgedAssignment(t *te
 	fromWaiting, err := poaAuthorization(waiting, 31337, ids)
 	require.NoError(t, err)
 	require.Equal(t, fromSteady.BaseAssignmentHash, fromWaiting.BaseAssignmentHash, "one rule: the base is the acknowledged assignment, pending or not")
-	require.NoError(t, evmassign.VerifyLifecycle(candidate(fromWaiting), lifecycle), "the authorization derived while an assignment is pending is admitted")
+	require.NoError(t, assignment.VerifyLifecycle(candidate(fromWaiting), lifecycle), "the authorization derived while an assignment is pending is admitted")
 
 	// the base taken from the pending configuration (the old rule) is the wrong assignment
 	basedOnPending, err := poaAuthorization(consensus.EVMAssignmentContext{Network: uint64(genesisNetwork), Predecessor: predecessor, Installed: &pending, Acknowledged: &pending}, 31337, ids)
 	require.NoError(t, err)
 	require.NotEqual(t, fromWaiting.BaseAssignmentHash, basedOnPending.BaseAssignmentHash)
-	require.ErrorIs(t, evmassign.VerifyLifecycle(candidate(basedOnPending), lifecycle), evmassign.ErrNotIncumbent)
+	require.ErrorIs(t, assignment.VerifyLifecycle(candidate(basedOnPending), lifecycle), assignment.ErrNotIncumbent)
 
 	// a context without the acknowledged configuration yields no authorization (the installed one is never a substitute)
 	_, err = poaAuthorization(consensus.EVMAssignmentContext{Network: uint64(genesisNetwork), Predecessor: predecessor, Installed: d.conf}, 31337, ids)

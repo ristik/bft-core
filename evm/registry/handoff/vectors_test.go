@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -80,7 +81,7 @@ func TestFrozenHandoffVectors(t *testing.T) {
 		in, ex := decode(t, v.Input), decode(t, v.Expect)
 		switch v.Op {
 		case "handoff.intent":
-			i, err := vrschema.DecodeIntent(hx(t, ex["bytes"].(string)))
+			i, err := handoffview.DecodeIntent(hx(t, ex["bytes"].(string)))
 			require.NoError(t, err, v.Name)
 			d, err := i.Digest()
 			require.NoError(t, err)
@@ -117,14 +118,14 @@ func TestFrozenHandoffVectors(t *testing.T) {
 			require.Equal(t, hx(t, ex["bytes"].(string)), again)
 		case "handoff.readiness":
 			if b, ok := ex["bytes"].(string); ok {
-				r, err := vrschema.DecodeReadiness(hx(t, b))
+				r, err := handoffview.DecodeReadiness(hx(t, b))
 				require.NoError(t, err, v.Name)
 				env, err := r.EnvelopeBytes()
 				require.NoError(t, err)
 				require.Equal(t, hx(t, ex["envelopeBytes"].(string)), env, v.Name)
 				require.NoError(t, possession.VerifySignature(hx(t, in["signerKey"].(string)), r.EnvelopeSig, env))
 			} else {
-				_, err := vrschema.DecodeReadiness(hx(t, in["bytes"].(string)))
+				_, err := handoffview.DecodeReadiness(hx(t, in["bytes"].(string)))
 				require.Error(t, err, v.Name)
 			}
 		case "handoff.certificate":
@@ -132,7 +133,7 @@ func TestFrozenHandoffVectors(t *testing.T) {
 			if !ok {
 				continue
 			}
-			c, err := vrschema.DecodeViewCertificate(hx(t, b))
+			c, err := handoffview.DecodeViewCertificate(hx(t, b))
 			require.NoError(t, err, v.Name)
 			var succ []string
 			for _, x := range in["successors"].([]any) {
@@ -141,12 +142,12 @@ func TestFrozenHandoffVectors(t *testing.T) {
 			require.NoError(t, c.CheckShape(succ, c.Readiness[0].BodyID), v.Name)
 		case "handoff.freezeV5":
 			if b, ok := ex["bytes"].(string); ok {
-				fz, err := vrschema.DecodeFreezeV5(hx(t, b))
+				fz, err := handoffview.DecodeFreezeV5(hx(t, b))
 				require.NoError(t, err, v.Name)
 				w := sha256.Sum256(fz.Witness)
 				require.Equal(t, hx(t, ex["witnessHash"].(string)), w[:])
 			} else if b, ok := in["bytes"].(string); ok {
-				_, err := vrschema.DecodeFreezeV5(hx(t, b))
+				_, err := handoffview.DecodeFreezeV5(hx(t, b))
 				require.Error(t, err, v.Name)
 			} else {
 				continue

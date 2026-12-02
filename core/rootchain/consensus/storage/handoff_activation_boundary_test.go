@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -24,7 +24,7 @@ func TestActivationHoldsWhenTheFirstNewEpochRoundsTimeOut(t *testing.T) {
 			f.useRealOrchestration(t)
 			f.seedFees(t)
 			a := f.addAggregator(t)
-			f.changes = []evmassign.Change{f.replace(t, a, a.conf, nil)}
+			f.changes = []assignment.Change{f.replace(t, a, a.conf, nil)}
 			h := f.commitAssignment(t)
 			anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 			require.NoError(t, err)
@@ -59,7 +59,7 @@ func TestActivationRefusesAConfigurationThatDoesNotStartAtTheCommittedActivation
 	f.useRealOrchestration(t)
 	f.seedFees(t)
 	a := f.addAggregator(t)
-	f.changes = []evmassign.Change{f.replace(t, a, a.conf, nil)}
+	f.changes = []assignment.Change{f.replace(t, a, a.conf, nil)}
 	h := f.commitAssignment(t)
 	_, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
@@ -121,7 +121,7 @@ func TestTwoChildrenOfTheAnchorActivateIdentically(t *testing.T) {
 	f.useRealOrchestration(t)
 	f.seedFees(t)
 	a := f.addAggregator(t)
-	f.changes = []evmassign.Change{f.replace(t, a, a.conf, nil)}
+	f.changes = []assignment.Change{f.replace(t, a, a.conf, nil)}
 	h := f.commitAssignment(t)
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)

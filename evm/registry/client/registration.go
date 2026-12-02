@@ -11,7 +11,7 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 )
 
 // NodeKeys is one service's identity as VR binds it: the node id (libp2p peer id of the service's authentication key) and its signing
@@ -74,8 +74,8 @@ func NewRegistration(root NodeKeys, evm Prover, payee ethcommon.Address, nonce u
 	return r, nil
 }
 
-func toSchema(r Registration) vrschema.Registration {
-	return vrschema.Registration{RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EvmNodeID, EVMKey: r.EvmKey, Payee: r.Payee, Nonce: r.Nonce}
+func toSchema(r Registration) vrregistration.Registration {
+	return vrregistration.Registration{RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EvmNodeID, EVMKey: r.EvmKey, Payee: r.Payee, Nonce: r.Nonce}
 }
 
 // Sign signs the registration digest (design 3.1; vrschema.RegistrationDigest) with both keys: for VR.register when id is 0 and binding
@@ -89,7 +89,7 @@ func Sign(d Domain, sender ethcommon.Address, binding bool, id uint64, r Registr
 	}
 	var chain vrword.Word
 	d.ChainID.FillBytes(chain[:])
-	digest := vrschema.RegistrationDigest(binding, d.Network, chain, d.Registry, sender, id, toSchema(r))
+	digest := vrregistration.RegistrationDigest(binding, d.Network, chain, d.Registry, sender, id, toSchema(r))
 	rp, err1 := SignDigest(root.Key, digest)
 	ep, err2 := SignDigest(evm.Key, digest)
 	if err := errors.Join(err1, err2); err != nil {
@@ -110,7 +110,7 @@ func SignWith(ctx context.Context, d Domain, sender ethcommon.Address, binding b
 	}
 	var chain vrword.Word
 	d.ChainID.FillBytes(chain[:])
-	digest := vrschema.RegistrationDigest(binding, d.Network, chain, d.Registry, sender, id, toSchema(r))
+	digest := vrregistration.RegistrationDigest(binding, d.Network, chain, d.Registry, sender, id, toSchema(r))
 	rp, err := root.Prove(ctx, ProofRequest{Binding: binding, Sender: sender, ID: id, Registration: r, Digest: digest})
 	if err != nil {
 		return Signed{}, fmt.Errorf("%w: the root node's proof: %v", ErrVR, err)

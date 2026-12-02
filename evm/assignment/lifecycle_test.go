@@ -13,7 +13,9 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/continuity"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -24,7 +26,7 @@ import (
 type lifecycleWorld struct {
 	keys     map[string]keyed
 	current  *types.PartitionDescriptionRecord // installed, bound to K
-	k        []Identity
+	k        []assignment.Identity
 	kRoot    []epochtrust.RootMember
 	baseHash [32]byte
 	body     [32]byte // the predecessor root body of J
@@ -32,10 +34,10 @@ type lifecycleWorld struct {
 
 	jRoot     []epochtrust.RootMember
 	jBindings []epochtrust.Binding
-	jIDs      []Identity
+	jIDs      []assignment.Identity
 	jSucc     *types.PartitionDescriptionRecord
-	auth      *Authorization
-	j         Candidate
+	auth      *assignment.Authorization
+	j         assignment.Candidate
 	installed *types.PartitionDescriptionRecord // J activated
 }
 
@@ -101,20 +103,20 @@ func newLifecycleWorldWith(t *testing.T, mk func(t *testing.T, id string) keyed)
 	return w
 }
 
-func mustAssignment(t *testing.T, succ *types.PartitionDescriptionRecord, ids []Identity) [32]byte {
+func mustAssignment(t *testing.T, succ *types.PartitionDescriptionRecord, ids []assignment.Identity) [32]byte {
 	t.Helper()
-	h, err := AssignmentHash(succ, mustDigest(t, ids))
+	h, err := assignment.AssignmentHash(succ, mustDigest(t, ids))
 	require.NoError(t, err)
 	return h
 }
 
 // primary builds and signs a primary candidate whose proofs are by the keys of the world.
-func (w *lifecycleWorld) primary(t *testing.T, ids []Identity, root []epochtrust.RootMember, bindings []epochtrust.Binding, succ *types.PartitionDescriptionRecord, auth *Authorization, attempt uint64) Candidate {
+func (w *lifecycleWorld) primary(t *testing.T, ids []assignment.Identity, root []epochtrust.RootMember, bindings []epochtrust.Binding, succ *types.PartitionDescriptionRecord, auth *assignment.Authorization, attempt uint64) assignment.Candidate {
 	t.Helper()
-	ctx := PoPContext{Network: 5, Predecessor: w.body, Attempt: attempt, Identities: mustDigest(t, ids)}
-	var pops []PoP
+	ctx := assignment.PoPContext{Network: 5, Predecessor: w.body, Attempt: attempt, Identities: mustDigest(t, ids)}
+	var pops []assignment.PoP
 	for _, v := range succ.Validators {
-		p, err := SignPoP(w.keys[v.NodeID].signer, ctx, succ, v.NodeID)
+		p, err := assignment.SignPoP(w.keys[v.NodeID].signer, ctx, succ, v.NodeID)
 		require.NoError(t, err)
 		pops = append(pops, p)
 	}
@@ -122,40 +124,40 @@ func (w *lifecycleWorld) primary(t *testing.T, ids []Identity, root []epochtrust
 	require.NoError(t, err)
 	old, err := epochtrust.PDRHash(w.current)
 	require.NoError(t, err)
-	return Candidate{Version: CandidateVersion, Kind: KindPrimary, Network: 5, Predecessor: bytes.Clone(w.body[:]), Attempt: attempt, RootMembers: root,
+	return assignment.Candidate{Version: assignment.CandidateVersion, Kind: assignment.KindPrimary, Network: 5, Predecessor: bytes.Clone(w.body[:]), Attempt: attempt, RootMembers: root,
 		OldShardEpoch: w.current.Epoch, OldActiveHash: old[:], Assignment: raw, PoPs: pops, Bindings: bindings, Identities: ids, Authorization: auth}
 }
 
 // recovery derives the recovery of J and wraps it as the second candidate of the frozen parent.
-func (w *lifecycleWorld) recovery(t *testing.T) (Candidate, *types.PartitionDescriptionRecord) {
+func (w *lifecycleWorld) recovery(t *testing.T) (assignment.Candidate, *types.PartitionDescriptionRecord) {
 	t.Helper()
-	lc, succ, root, bindings, err := DeriveRecovery(Head{Candidate: w.j, Successor: w.jSucc}, w.installed)
+	lc, succ, root, bindings, err := assignment.DeriveRecovery(assignment.Head{Candidate: w.j, Successor: w.jSucc}, w.installed)
 	require.NoError(t, err)
 	raw, err := types.Cbor.Marshal(succ)
 	require.NoError(t, err)
 	old, err := epochtrust.PDRHash(w.installed)
 	require.NoError(t, err)
 	next := [32]byte{2}
-	return Candidate{Version: CandidateVersion, Kind: KindRecovery, Network: 5, Predecessor: next[:], Attempt: 1, RootMembers: root,
+	return assignment.Candidate{Version: assignment.CandidateVersion, Kind: assignment.KindRecovery, Network: 5, Predecessor: next[:], Attempt: 1, RootMembers: root,
 		OldShardEpoch: w.installed.Epoch, OldActiveHash: old[:], Assignment: raw, Bindings: bindings, Identities: lc.Identities,
 		Authorization: lc.Authorization, ReplacedAssignment: lc.ReplacedAssignment,
-		Supersedes: &Supersession{SupersededH: bytes.Repeat([]byte{9}, 32), BaseRootEpoch: 1, BaseShardEpoch: 0, BaseActiveHash: bytes.Repeat([]byte{8}, 32), ChainLen: 1, ChainCommitment: bytes.Repeat([]byte{7}, 32)}}, succ
+		Supersedes: &assignment.Supersession{SupersededH: bytes.Repeat([]byte{9}, 32), BaseRootEpoch: 1, BaseShardEpoch: 0, BaseActiveHash: bytes.Repeat([]byte{8}, 32), ChainLen: 1, ChainCommitment: bytes.Repeat([]byte{7}, 32)}}, succ
 }
 
-func (w *lifecycleWorld) ctx(pending, recoveries int, head bool) LifecycleContext {
-	c := LifecycleContext{Incumbent: w.k, IncumbentAssignment: w.baseHash, Policy: w.policy, Pending: pending, CommittedRecoveries: recoveries}
+func (w *lifecycleWorld) ctx(pending, recoveries int, head bool) assignment.LifecycleContext {
+	c := assignment.LifecycleContext{Incumbent: w.k, IncumbentAssignment: w.baseHash, Policy: w.policy, Pending: pending, CommittedRecoveries: recoveries}
 	if head {
-		c.Head = &Head{Candidate: w.j, Successor: w.jSucc}
+		c.Head = &assignment.Head{Candidate: w.j, Successor: w.jSucc}
 	}
 	return c
 }
 
-func (w *lifecycleWorld) binding(c Candidate) BindingContext {
+func (w *lifecycleWorld) binding(c assignment.Candidate) assignment.BindingContext {
 	d, err := c.Digest()
 	if err != nil {
 		panic(err)
 	}
-	return BindingContext{PoPContext: PoPContext{Network: 5, Predecessor: [32]byte(c.Predecessor), Attempt: c.Attempt}, SuccessorRoot: c.RootMembers, Digest: d[:]}
+	return assignment.BindingContext{PoPContext: assignment.PoPContext{Network: 5, Predecessor: [32]byte(c.Predecessor), Attempt: c.Attempt}, SuccessorRoot: c.RootMembers, Digest: d[:]}
 }
 
 func TestLifecycleAcceptanceControls(t *testing.T) {
@@ -163,18 +165,18 @@ func TestLifecycleAcceptanceControls(t *testing.T) {
 	// the primary J: statically valid, and valid over the incumbent
 	raw, err := w.j.Encode()
 	require.NoError(t, err)
-	_, _, err = VerifyBinding(raw, w.binding(w.j))
+	_, _, err = assignment.VerifyBinding(raw, w.binding(w.j))
 	require.NoError(t, err)
-	require.NoError(t, VerifyLifecycle(w.j, w.ctx(0, 0, false)))
+	require.NoError(t, assignment.VerifyLifecycle(w.j, w.ctx(0, 0, false)))
 	// the recovery K: derived from J alone, carries no fresh proofs, valid over J as head
 	rc, succ := w.recovery(t)
 	require.Empty(t, rc.PoPs, "no fresh proof is collected for the exact incumbent")
 	raw, err = rc.Encode()
 	require.NoError(t, err)
-	_, _, err = VerifyBinding(raw, w.binding(rc))
+	_, _, err = assignment.VerifyBinding(raw, w.binding(rc))
 	require.NoError(t, err, "missing fresh proofs alone is not a rejection of the recovery kind")
-	require.NoError(t, VerifyLifecycle(rc, w.ctx(1, 0, true)))
-	require.NoError(t, VerifyInstalled(rc, succ, w.installed, w.jRoot))
+	require.NoError(t, assignment.VerifyLifecycle(rc, w.ctx(1, 0, true)))
+	require.NoError(t, assignment.VerifyInstalled(rc, succ, w.installed, w.jRoot))
 	// derivation is deterministic
 	again, succ2 := w.recovery(t)
 	a, _ := rc.Encode()
@@ -185,44 +187,46 @@ func TestLifecycleAcceptanceControls(t *testing.T) {
 
 func TestIdentityRecordIsolatedMutations(t *testing.T) {
 	w := newLifecycleWorld(t)
-	require.NoError(t, ValidateIdentities(w.jIDs, w.jRoot, w.jSucc, w.jBindings))
+	require.NoError(t, assignment.ValidateIdentities(w.jIDs, w.jRoot, w.jSucc, w.jBindings))
 	cases := []struct {
 		name   string
-		mutate func(ids []Identity)
+		mutate func(ids []assignment.Identity)
 	}{
-		{"zero payee", func(ids []Identity) { ids[1].OperatorPayee = make([]byte, PayeeLen) }},
-		{"short payee", func(ids []Identity) { ids[1].OperatorPayee = ids[1].OperatorPayee[:19] }},
-		{"zero exposure digest", func(ids []Identity) { ids[1].ExposureDigest = make([]byte, DigestLen) }},
-		{"short staking id", func(ids []Identity) { ids[1].StakingID = ids[1].StakingID[:31] }},
-		{"zero weight", func(ids []Identity) { ids[1].Weight = 0 }},
-		{"empty root node id", func(ids []Identity) { ids[1].RootNodeID = "" }},
-		{"empty EVM node id", func(ids []Identity) { ids[1].EVMNodeID = "" }},
-		{"short root key", func(ids []Identity) { ids[1].RootKey = ids[1].RootKey[:32] }},
-		{"short EVM key", func(ids []Identity) { ids[1].EVMKey = ids[1].EVMKey[:32] }},
-		{"short exposure digest", func(ids []Identity) { ids[1].ExposureDigest = ids[1].ExposureDigest[:31] }},
-		{"unordered", func(ids []Identity) { ids[0], ids[1] = ids[1], ids[0] }},
-		{"duplicate staking id", func(ids []Identity) { ids[1].StakingID = bytes.Clone(ids[0].StakingID) }},
-		{"another root key", func(ids []Identity) { ids[1].RootKey = bytes.Repeat([]byte{99}, 33) }},
-		{"another EVM key", func(ids []Identity) { ids[1].EVMKey = bytes.Repeat([]byte{99}, 33) }},
-		{"another weight", func(ids []Identity) { ids[1].Weight = 2 }},
-		{"unknown root node", func(ids []Identity) { ids[1].RootNodeID = "nobody" }},
-		{"unknown EVM node", func(ids []Identity) { ids[1].EVMNodeID = "nobody" }},
-		{"unbound pair", func(ids []Identity) { ids[0].EVMNodeID, ids[1].EVMNodeID = ids[1].EVMNodeID, ids[0].EVMNodeID }},
+		{"zero payee", func(ids []assignment.Identity) { ids[1].OperatorPayee = make([]byte, assignment.PayeeLen) }},
+		{"short payee", func(ids []assignment.Identity) { ids[1].OperatorPayee = ids[1].OperatorPayee[:19] }},
+		{"zero exposure digest", func(ids []assignment.Identity) { ids[1].ExposureDigest = make([]byte, assignment.DigestLen) }},
+		{"short staking id", func(ids []assignment.Identity) { ids[1].StakingID = ids[1].StakingID[:31] }},
+		{"zero weight", func(ids []assignment.Identity) { ids[1].Weight = 0 }},
+		{"empty root node id", func(ids []assignment.Identity) { ids[1].RootNodeID = "" }},
+		{"empty EVM node id", func(ids []assignment.Identity) { ids[1].EVMNodeID = "" }},
+		{"short root key", func(ids []assignment.Identity) { ids[1].RootKey = ids[1].RootKey[:32] }},
+		{"short EVM key", func(ids []assignment.Identity) { ids[1].EVMKey = ids[1].EVMKey[:32] }},
+		{"short exposure digest", func(ids []assignment.Identity) { ids[1].ExposureDigest = ids[1].ExposureDigest[:31] }},
+		{"unordered", func(ids []assignment.Identity) { ids[0], ids[1] = ids[1], ids[0] }},
+		{"duplicate staking id", func(ids []assignment.Identity) { ids[1].StakingID = bytes.Clone(ids[0].StakingID) }},
+		{"another root key", func(ids []assignment.Identity) { ids[1].RootKey = bytes.Repeat([]byte{99}, 33) }},
+		{"another EVM key", func(ids []assignment.Identity) { ids[1].EVMKey = bytes.Repeat([]byte{99}, 33) }},
+		{"another weight", func(ids []assignment.Identity) { ids[1].Weight = 2 }},
+		{"unknown root node", func(ids []assignment.Identity) { ids[1].RootNodeID = "nobody" }},
+		{"unknown EVM node", func(ids []assignment.Identity) { ids[1].EVMNodeID = "nobody" }},
+		{"unbound pair", func(ids []assignment.Identity) {
+			ids[0].EVMNodeID, ids[1].EVMNodeID = ids[1].EVMNodeID, ids[0].EVMNodeID
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ids := cloneIdentities(w.jIDs)
 			tc.mutate(ids)
-			require.ErrorIs(t, ValidateIdentities(ids, w.jRoot, w.jSucc, w.jBindings), ErrIdentity)
+			require.ErrorIs(t, assignment.ValidateIdentities(ids, w.jRoot, w.jSucc, w.jBindings), assignment.ErrIdentity)
 		})
 	}
 	t.Run("missing record", func(t *testing.T) {
-		require.ErrorIs(t, ValidateIdentities(w.jIDs[:3], w.jRoot, w.jSucc, w.jBindings), ErrIdentity)
+		require.ErrorIs(t, assignment.ValidateIdentities(w.jIDs[:3], w.jRoot, w.jSucc, w.jBindings), assignment.ErrIdentity)
 	})
 }
 
-func cloneIdentities(ids []Identity) []Identity {
-	out := make([]Identity, len(ids))
+func cloneIdentities(ids []assignment.Identity) []assignment.Identity {
+	out := make([]assignment.Identity, len(ids))
 	for i, x := range ids {
 		x.StakingID, x.RootKey, x.EVMKey = bytes.Clone(x.StakingID), bytes.Clone(x.RootKey), bytes.Clone(x.EVMKey)
 		x.OperatorPayee, x.ExposureDigest = bytes.Clone(x.OperatorPayee), bytes.Clone(x.ExposureDigest)
@@ -237,24 +241,24 @@ func TestOperatorPayeeIsBoundByTheAssignmentHashAndProofs(t *testing.T) {
 	w := newLifecycleWorld(t)
 	base := mustAssignment(t, w.jSucc, w.jIDs)
 	swapped := cloneIdentities(w.jIDs)
-	swapped[2].OperatorPayee = bytes.Repeat([]byte{0xEE}, PayeeLen)
+	swapped[2].OperatorPayee = bytes.Repeat([]byte{0xEE}, assignment.PayeeLen)
 	require.NotEqual(t, base, mustAssignment(t, w.jSucc, swapped), "a payee-only change moves the assignment hash")
 	require.NotEqual(t, mustDigest(t, w.jIDs), mustDigest(t, swapped))
-	exposure, _ := ExposureCommit(w.jIDs)
-	exposure2, _ := ExposureCommit(swapped)
+	exposure, _ := assignment.ExposureCommit(w.jIDs)
+	exposure2, _ := assignment.ExposureCommit(swapped)
 	require.NotEqual(t, exposure, exposure2, "and the authenticated exposure commitment")
 
 	c := w.j
 	c.Identities = swapped
 	raw, err := c.Encode()
 	require.NoError(t, err)
-	_, _, err = VerifyBinding(raw, w.binding(c))
-	require.ErrorIs(t, err, ErrPoP, "the proofs were signed over the original payee")
+	_, _, err = assignment.VerifyBinding(raw, w.binding(c))
+	require.ErrorIs(t, err, assignment.ErrPoP, "the proofs were signed over the original payee")
 	// control: re-signing over the swapped payee verifies
 	resigned := w.primary(t, swapped, w.jRoot, w.jBindings, w.jSucc, w.auth, 0)
 	raw, err = resigned.Encode()
 	require.NoError(t, err)
-	_, _, err = VerifyBinding(raw, w.binding(resigned))
+	_, _, err = assignment.VerifyBinding(raw, w.binding(resigned))
 	require.NoError(t, err)
 }
 
@@ -262,8 +266,8 @@ func TestAuthorizationIsBoundToTheCandidateNetwork(t *testing.T) {
 	w := newLifecycleWorld(t)
 	c := w.j
 	c.Authorization = authFor(6, w.body[:], w.baseHash, w.k)
-	require.ErrorIs(t, VerifyAuthorization(c), ErrAuthorization)
-	require.NoError(t, VerifyAuthorization(w.j))
+	require.ErrorIs(t, assignment.VerifyAuthorization(c), assignment.ErrAuthorization)
+	require.NoError(t, assignment.VerifyAuthorization(w.j))
 }
 
 func TestKindShapeIsolatedMutations(t *testing.T) {
@@ -271,22 +275,22 @@ func TestKindShapeIsolatedMutations(t *testing.T) {
 	rc, _ := w.recovery(t)
 	cases := []struct {
 		name string
-		c    func() Candidate
+		c    func() assignment.Candidate
 	}{
-		{"primary without proofs", func() Candidate { c := w.j; c.PoPs = nil; return c }},
-		{"primary without authorization", func() Candidate { c := w.j; c.Authorization = nil; return c }},
-		{"primary naming a replaced assignment", func() Candidate { c := w.j; c.ReplacedAssignment = bytes.Repeat([]byte{1}, 32); return c }},
-		{"recovery with a fresh proof", func() Candidate { c := rc; c.PoPs = w.j.PoPs[:1]; return c }},
-		{"recovery without a replaced assignment", func() Candidate { c := rc; c.ReplacedAssignment = nil; return c }},
-		{"recovery without authorization", func() Candidate { c := rc; c.Authorization = nil; return c }},
-		{"unknown kind", func() Candidate { c := w.j; c.Kind = 7; return c }},
-		{"no kind", func() Candidate { c := w.j; c.Kind = 0; return c }},
+		{"primary without proofs", func() assignment.Candidate { c := w.j; c.PoPs = nil; return c }},
+		{"primary without authorization", func() assignment.Candidate { c := w.j; c.Authorization = nil; return c }},
+		{"primary naming a replaced assignment", func() assignment.Candidate { c := w.j; c.ReplacedAssignment = bytes.Repeat([]byte{1}, 32); return c }},
+		{"recovery with a fresh proof", func() assignment.Candidate { c := rc; c.PoPs = w.j.PoPs[:1]; return c }},
+		{"recovery without a replaced assignment", func() assignment.Candidate { c := rc; c.ReplacedAssignment = nil; return c }},
+		{"recovery without authorization", func() assignment.Candidate { c := rc; c.Authorization = nil; return c }},
+		{"unknown kind", func() assignment.Candidate { c := w.j; c.Kind = 7; return c }},
+		{"no kind", func() assignment.Candidate { c := w.j; c.Kind = 0; return c }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := tc.c().Encode()
-			require.ErrorIs(t, err, ErrKind)
-			require.ErrorIs(t, err, ErrCandidate)
+			require.ErrorIs(t, err, assignment.ErrKind)
+			require.ErrorIs(t, err, assignment.ErrCandidate)
 		})
 	}
 }
@@ -296,37 +300,41 @@ func TestKindShapeIsolatedMutations(t *testing.T) {
 func TestRecoveryMustBeExactlyTheIncumbent(t *testing.T) {
 	w := newLifecycleWorld(t)
 	rc, _ := w.recovery(t)
-	mutations := map[string]func(ids []Identity){
-		"payee":      func(ids []Identity) { ids[0].OperatorPayee = bytes.Repeat([]byte{0xAB}, PayeeLen) },
-		"exposure":   func(ids []Identity) { ids[0].ExposureDigest = bytes.Repeat([]byte{0xAB}, DigestLen) },
-		"weight":     func(ids []Identity) { ids[0].Weight = 2 },
-		"root key":   func(ids []Identity) { ids[0].RootKey = bytes.Repeat([]byte{0xAB}, 33) },
-		"EVM key":    func(ids []Identity) { ids[0].EVMKey = bytes.Repeat([]byte{0xAB}, 33) },
-		"generation": func(ids []Identity) { ids[0].Generation++ },
+	mutations := map[string]func(ids []assignment.Identity){
+		"payee": func(ids []assignment.Identity) {
+			ids[0].OperatorPayee = bytes.Repeat([]byte{0xAB}, assignment.PayeeLen)
+		},
+		"exposure": func(ids []assignment.Identity) {
+			ids[0].ExposureDigest = bytes.Repeat([]byte{0xAB}, assignment.DigestLen)
+		},
+		"weight":     func(ids []assignment.Identity) { ids[0].Weight = 2 },
+		"root key":   func(ids []assignment.Identity) { ids[0].RootKey = bytes.Repeat([]byte{0xAB}, 33) },
+		"EVM key":    func(ids []assignment.Identity) { ids[0].EVMKey = bytes.Repeat([]byte{0xAB}, 33) },
+		"generation": func(ids []assignment.Identity) { ids[0].Generation++ },
 	}
 	for name, mutate := range mutations {
 		t.Run(name, func(t *testing.T) {
 			c := rc
 			c.Identities = cloneIdentities(rc.Identities)
 			mutate(c.Identities)
-			require.ErrorIs(t, VerifyAuthorization(c), ErrNotIncumbent)
+			require.ErrorIs(t, assignment.VerifyAuthorization(c), assignment.ErrNotIncumbent)
 		})
 	}
 	t.Run("changed K inside the authorization is not the incumbent either", func(t *testing.T) {
 		// A self-consistent authorization over another committee: the digest and exposure commitment are recomputed, the primary J
 		// never committed to it, and the incumbent differs.
 		other := cloneIdentities(w.k)
-		other[0].OperatorPayee = bytes.Repeat([]byte{0xAB}, PayeeLen)
+		other[0].OperatorPayee = bytes.Repeat([]byte{0xAB}, assignment.PayeeLen)
 		forged := authFor(5, w.body[:], w.baseHash, other)
 		c := rc
 		c.Authorization, c.Identities = forged, other
-		require.NoError(t, VerifyAuthorization(c), "statically self-consistent")
-		require.ErrorIs(t, VerifyLifecycle(c, w.ctx(1, 0, true)), ErrNotIncumbent)
+		require.NoError(t, assignment.VerifyAuthorization(c), "statically self-consistent")
+		require.ErrorIs(t, assignment.VerifyLifecycle(c, w.ctx(1, 0, true)), assignment.ErrNotIncumbent)
 	})
 	t.Run("member removed", func(t *testing.T) {
 		c := rc
 		c.Identities = rc.Identities[:3]
-		require.ErrorIs(t, VerifyAuthorization(c), ErrNotIncumbent)
+		require.ErrorIs(t, assignment.VerifyAuthorization(c), assignment.ErrNotIncumbent)
 	})
 }
 
@@ -336,59 +344,59 @@ func TestVerifyLifecycleIsolatedRefusals(t *testing.T) {
 	t.Run("primary: K is not the incumbent", func(t *testing.T) {
 		ctx := w.ctx(0, 0, false)
 		ctx.Incumbent = cloneIdentities(w.k)
-		ctx.Incumbent[2].OperatorPayee = bytes.Repeat([]byte{0xAB}, PayeeLen)
-		require.ErrorIs(t, VerifyLifecycle(w.j, ctx), ErrNotIncumbent)
+		ctx.Incumbent[2].OperatorPayee = bytes.Repeat([]byte{0xAB}, assignment.PayeeLen)
+		require.ErrorIs(t, assignment.VerifyLifecycle(w.j, ctx), assignment.ErrNotIncumbent)
 	})
 	t.Run("primary: base assignment differs", func(t *testing.T) {
 		ctx := w.ctx(0, 0, false)
 		ctx.IncumbentAssignment[0] ^= 1
-		require.ErrorIs(t, VerifyLifecycle(w.j, ctx), ErrNotIncumbent)
+		require.ErrorIs(t, assignment.VerifyLifecycle(w.j, ctx), assignment.ErrNotIncumbent)
 	})
 	t.Run("primary: K based on another root body", func(t *testing.T) {
 		c := w.j
 		forged := authFor(5, bytes.Repeat([]byte{0x55}, 32), w.baseHash, w.k)
 		c.Authorization = forged
-		require.ErrorIs(t, VerifyLifecycle(c, w.ctx(0, 0, false)), ErrAuthorization)
+		require.ErrorIs(t, assignment.VerifyLifecycle(c, w.ctx(0, 0, false)), assignment.ErrAuthorization)
 	})
 	t.Run("primary over a pending primary", func(t *testing.T) {
 		c := w.j
 		c.Supersedes = rc.Supersedes
-		require.ErrorIs(t, VerifyLifecycle(c, w.ctx(1, 0, true)), ErrPendingPrimary)
+		require.ErrorIs(t, assignment.VerifyLifecycle(c, w.ctx(1, 0, true)), assignment.ErrPendingPrimary)
 	})
 	t.Run("primary claiming a supersession with nothing pending", func(t *testing.T) {
 		c := w.j
 		c.Supersedes = rc.Supersedes
-		require.ErrorIs(t, VerifyLifecycle(c, w.ctx(0, 0, false)), ErrRecoveryLineage)
+		require.ErrorIs(t, assignment.VerifyLifecycle(c, w.ctx(0, 0, false)), assignment.ErrRecoveryLineage)
 	})
 	t.Run("a pending chain without a supersession", func(t *testing.T) {
 		c := w.j
-		require.ErrorIs(t, VerifyLifecycle(c, w.ctx(1, 0, true)), ErrRecoveryLineage)
+		require.ErrorIs(t, assignment.VerifyLifecycle(c, w.ctx(1, 0, true)), assignment.ErrRecoveryLineage)
 	})
 	t.Run("third transition", func(t *testing.T) {
-		require.ErrorIs(t, VerifyLifecycle(rc, w.ctx(2, 0, true)), ErrSpan)
+		require.ErrorIs(t, assignment.VerifyLifecycle(rc, w.ctx(2, 0, true)), assignment.ErrSpan)
 	})
 	t.Run("second committed recovery", func(t *testing.T) {
-		require.ErrorIs(t, VerifyLifecycle(rc, w.ctx(1, 1, true)), ErrRecoveryUsed)
+		require.ErrorIs(t, assignment.VerifyLifecycle(rc, w.ctx(1, 1, true)), assignment.ErrRecoveryUsed)
 	})
 	t.Run("recovery without a committed primary", func(t *testing.T) {
-		require.ErrorIs(t, VerifyLifecycle(rc, w.ctx(1, 0, false)), ErrRecoveryLineage)
+		require.ErrorIs(t, assignment.VerifyLifecycle(rc, w.ctx(1, 0, false)), assignment.ErrRecoveryLineage)
 	})
 	t.Run("recovery over a recovery head", func(t *testing.T) {
 		ctx := w.ctx(1, 0, true)
 		head := *ctx.Head
 		head.Candidate = rc
 		ctx.Head = &head
-		require.ErrorIs(t, VerifyLifecycle(rc, ctx), ErrRecoveryLineage)
+		require.ErrorIs(t, assignment.VerifyLifecycle(rc, ctx), assignment.ErrRecoveryLineage)
 	})
 	t.Run("recovery whose chain is not exactly the primary", func(t *testing.T) {
-		require.ErrorIs(t, VerifyLifecycle(rc, w.ctx(0, 0, true)), ErrRecoveryLineage)
+		require.ErrorIs(t, assignment.VerifyLifecycle(rc, w.ctx(0, 0, true)), assignment.ErrRecoveryLineage)
 	})
 	t.Run("foreign authorization", func(t *testing.T) {
 		c := rc
 		other := *w.auth
 		other.ResultID = bytes.Repeat([]byte{0x66}, 32)
 		c.Authorization = &other
-		require.ErrorIs(t, VerifyLifecycle(c, w.ctx(1, 0, true)), ErrAuthorization)
+		require.ErrorIs(t, assignment.VerifyLifecycle(c, w.ctx(1, 0, true)), assignment.ErrAuthorization)
 	})
 	t.Run("recovery K based on another root body (wrong P lineage)", func(t *testing.T) {
 		ctx := w.ctx(1, 0, true)
@@ -397,17 +405,17 @@ func TestVerifyLifecycleIsolatedRefusals(t *testing.T) {
 		hc.Predecessor = bytes.Repeat([]byte{0x44}, 32)
 		head.Candidate = hc
 		ctx.Head = &head
-		require.ErrorIs(t, VerifyLifecycle(rc, ctx), ErrAuthorization)
+		require.ErrorIs(t, assignment.VerifyLifecycle(rc, ctx), assignment.ErrAuthorization)
 	})
 	t.Run("replaced assignment is not the committed primary's", func(t *testing.T) {
 		c := rc
 		c.ReplacedAssignment = bytes.Repeat([]byte{0x33}, 32)
-		require.ErrorIs(t, VerifyLifecycle(c, w.ctx(1, 0, true)), ErrRecoveryLineage)
+		require.ErrorIs(t, assignment.VerifyLifecycle(c, w.ctx(1, 0, true)), assignment.ErrRecoveryLineage)
 	})
 	t.Run("recovery base assignment differs", func(t *testing.T) {
 		ctx := w.ctx(1, 0, true)
 		ctx.IncumbentAssignment[0] ^= 1
-		require.ErrorIs(t, VerifyLifecycle(rc, ctx), ErrNotIncumbent)
+		require.ErrorIs(t, assignment.VerifyLifecycle(rc, ctx), assignment.ErrNotIncumbent)
 	})
 }
 
@@ -418,29 +426,29 @@ func TestContinuityAtBothBoundaries(t *testing.T) {
 	t.Run("O to J: membership budget", func(t *testing.T) {
 		ctx := w.ctx(0, 0, false)
 		ctx.Policy.MaxM = 1
-		err := VerifyLifecycle(w.j, ctx)
-		require.ErrorIs(t, err, ErrContinuity)
+		err := assignment.VerifyLifecycle(w.j, ctx)
+		require.ErrorIs(t, err, assignment.ErrContinuity)
 		require.ErrorIs(t, err, continuity.ErrMembership)
 		require.NotErrorIs(t, err, continuity.ErrTurnover)
 	})
 	t.Run("J to K: membership budget", func(t *testing.T) {
 		ctx := w.ctx(1, 0, true)
 		ctx.Policy.MaxM = 1
-		err := VerifyLifecycle(rc, ctx)
-		require.ErrorIs(t, err, ErrContinuity)
+		err := assignment.VerifyLifecycle(rc, ctx)
+		require.ErrorIs(t, err, assignment.ErrContinuity)
 		require.ErrorIs(t, err, continuity.ErrMembership)
 	})
 	t.Run("O to J: weight distance", func(t *testing.T) {
 		ctx := w.ctx(0, 0, false)
 		ctx.Policy = continuity.Policy{MaxM: 4, MaxDistNum: 1, MaxDistDen: 4}
-		err := VerifyLifecycle(w.j, ctx)
+		err := assignment.VerifyLifecycle(w.j, ctx)
 		require.ErrorIs(t, err, continuity.ErrWeightDistance)
 		require.NotErrorIs(t, err, continuity.ErrMembership)
 	})
 	t.Run("J to K: weight distance", func(t *testing.T) {
 		ctx := w.ctx(1, 0, true)
 		ctx.Policy = continuity.Policy{MaxM: 4, MaxDistNum: 1, MaxDistDen: 4}
-		require.ErrorIs(t, VerifyLifecycle(rc, ctx), continuity.ErrWeightDistance)
+		require.ErrorIs(t, assignment.VerifyLifecycle(rc, ctx), continuity.ErrWeightDistance)
 	})
 	t.Run("a same-identity binding replacement counts once", func(t *testing.T) {
 		// r3 keeps its identity but changes both its root key and its EVM node: r=1, removed=added=1, M=2, whatever the number of
@@ -451,14 +459,14 @@ func TestContinuityAtBothBoundaries(t *testing.T) {
 				ids[i].RootKey, ids[i].EVMKey = bytes.Repeat([]byte{0x77}, 33), bytes.Repeat([]byte{0x78}, 33)
 			}
 		}
-		r, err := continuity.Check(Members(w.k), Members(ids), testPolicy)
+		r, err := continuity.Check(assignment.Members(w.k), assignment.Members(ids), testPolicy)
 		require.NoError(t, err)
 		require.Equal(t, [4]uint64{1, 1, 1, 2}, [4]uint64{r.Replaced, r.Removed, r.Added, r.M})
 	})
 	t.Run("a payee change alone is not a binding replacement", func(t *testing.T) {
 		moved := cloneIdentities(w.k)
-		moved[0].OperatorPayee = bytes.Repeat([]byte{0xCD}, PayeeLen)
-		r, err := continuity.Check(Members(w.k), Members(moved), continuity.Policy{MaxM: 0, MaxDistNum: 0, MaxDistDen: 1})
+		moved[0].OperatorPayee = bytes.Repeat([]byte{0xCD}, assignment.PayeeLen)
+		r, err := continuity.Check(assignment.Members(w.k), assignment.Members(moved), continuity.Policy{MaxM: 0, MaxDistNum: 0, MaxDistDen: 1})
 		require.NoError(t, err)
 		require.Zero(t, r.Replaced)
 	})
@@ -475,7 +483,7 @@ func TestArrayOrdersAreIndependent(t *testing.T) {
 		ids[i].StakingID = sid[:]
 	}
 	sort.Slice(ids, func(a, b int) bool { return bytes.Compare(ids[a].StakingID, ids[b].StakingID) < 0 })
-	require.NoError(t, ValidateIdentities(ids, w.jRoot, w.jSucc, w.jBindings))
+	require.NoError(t, assignment.ValidateIdentities(ids, w.jRoot, w.jSucc, w.jBindings))
 	h1 := mustAssignment(t, w.jSucc, ids)
 	// the same inputs presented to the verifier in another array order give the same hash and the same verdict
 	root := append([]epochtrust.RootMember(nil), w.jRoot...)
@@ -483,16 +491,16 @@ func TestArrayOrdersAreIndependent(t *testing.T) {
 	bindings := append([]epochtrust.Binding(nil), w.jBindings...)
 	bindings[1], bindings[2] = bindings[2], bindings[1]
 	_ = bindings
-	require.NoError(t, ValidateIdentities(ids, root, w.jSucc, w.jBindings), "root members are looked up by node id")
+	require.NoError(t, assignment.ValidateIdentities(ids, root, w.jSucc, w.jBindings), "root members are looked up by node id")
 	require.Equal(t, h1, mustAssignment(t, w.jSucc, ids))
 	// control: a misplaced binding (positional zip would pair r1 with b) is refused
 	zipped := append([]epochtrust.Binding(nil), w.jBindings...)
 	zipped[0].EVMNodeID, zipped[1].EVMNodeID = zipped[1].EVMNodeID, zipped[0].EVMNodeID
-	require.ErrorIs(t, ValidateIdentities(ids, w.jRoot, w.jSucc, zipped), ErrIdentity)
+	require.ErrorIs(t, assignment.ValidateIdentities(ids, w.jRoot, w.jSucc, zipped), assignment.ErrIdentity)
 	// and a proof placed at another validator's slot fails
-	pops := append([]PoP(nil), w.j.PoPs...)
+	pops := append([]assignment.PoP(nil), w.j.PoPs...)
 	pops[0], pops[1] = pops[1], pops[0]
-	require.ErrorIs(t, VerifyPoPs(PoPContext{Network: 5, Predecessor: w.body, Identities: mustDigest(t, w.jIDs)}, w.jSucc, pops), ErrPoP)
+	require.ErrorIs(t, assignment.VerifyPoPs(assignment.PoPContext{Network: 5, Predecessor: w.body, Identities: mustDigest(t, w.jIDs)}, w.jSucc, pops), assignment.ErrPoP)
 }
 
 // A changed-key primary still needs every fresh proof; only the recovery kind is exempt, and only for exactly K.
@@ -502,15 +510,15 @@ func TestPrimaryStillNeedsEveryFreshProof(t *testing.T) {
 	c.PoPs = c.PoPs[:3]
 	raw, err := c.Encode()
 	require.NoError(t, err)
-	_, _, err = VerifyBinding(raw, w.binding(c))
-	require.ErrorIs(t, err, ErrPoP)
+	_, _, err = assignment.VerifyBinding(raw, w.binding(c))
+	require.ErrorIs(t, err, assignment.ErrPoP)
 	// a primary may not claim the recovery kind to skip proofs while changing a key: the shape refuses it
 	c = w.j
-	c.Kind, c.PoPs, c.ReplacedAssignment = KindRecovery, nil, bytes.Repeat([]byte{1}, 32)
+	c.Kind, c.PoPs, c.ReplacedAssignment = assignment.KindRecovery, nil, bytes.Repeat([]byte{1}, 32)
 	raw, err = c.Encode()
 	require.NoError(t, err)
-	_, _, err = VerifyBinding(raw, w.binding(c))
-	require.ErrorIs(t, err, ErrNotIncumbent, "a recovery-kind candidate whose committee is not K is not exempt")
+	_, _, err = assignment.VerifyBinding(raw, w.binding(c))
+	require.ErrorIs(t, err, assignment.ErrNotIncumbent, "a recovery-kind candidate whose committee is not K is not exempt")
 }
 
 func TestRootAndEVMKeysStayDistinctInIdentityRecords(t *testing.T) {
@@ -528,22 +536,22 @@ func TestProvenanceIsolatedRefusals(t *testing.T) {
 	raw, err := w.j.Encode()
 	require.NoError(t, err)
 	digest := sha256.Sum256(raw)
-	good := Provenance{RecordID: bytes.Repeat([]byte{1}, 32), CandidateDigest: digest[:], RootEpoch: 2, Kind: KindPrimary, Preimage: raw}
+	good := assignment.Provenance{RecordID: bytes.Repeat([]byte{1}, 32), CandidateDigest: digest[:], RootEpoch: 2, Kind: assignment.KindPrimary, Preimage: raw}
 	enc, err := good.Bytes()
 	require.NoError(t, err)
-	back, err := DecodeProvenance(enc)
+	back, err := assignment.DecodeProvenance(enc)
 	require.NoError(t, err)
 	require.Equal(t, good, back)
-	cases := map[string]func(p *Provenance){
-		"short record id":        func(p *Provenance) { p.RecordID = p.RecordID[:31] },
-		"short candidate digest": func(p *Provenance) { p.CandidateDigest = p.CandidateDigest[:31] },
-		"root epoch below two":   func(p *Provenance) { p.RootEpoch = 1 },
-		"digest of another preimage": func(p *Provenance) {
+	cases := map[string]func(p *assignment.Provenance){
+		"short record id":        func(p *assignment.Provenance) { p.RecordID = p.RecordID[:31] },
+		"short candidate digest": func(p *assignment.Provenance) { p.CandidateDigest = p.CandidateDigest[:31] },
+		"root epoch below two":   func(p *assignment.Provenance) { p.RootEpoch = 1 },
+		"digest of another preimage": func(p *assignment.Provenance) {
 			d := sha256.Sum256([]byte("other"))
 			p.CandidateDigest = d[:]
 		},
-		"kind that is not the candidate's": func(p *Provenance) { p.Kind = KindRecovery },
-		"preimage that is not a candidate": func(p *Provenance) {
+		"kind that is not the candidate's": func(p *assignment.Provenance) { p.Kind = assignment.KindRecovery },
+		"preimage that is not a candidate": func(p *assignment.Provenance) {
 			p.Preimage = []byte{1, 2, 3}
 			d := sha256.Sum256(p.Preimage)
 			p.CandidateDigest = d[:]
@@ -564,15 +572,15 @@ func TestAuthorizationIsolatedRefusals(t *testing.T) {
 	w := newLifecycleWorld(t)
 	_, err := w.auth.Digest()
 	require.NoError(t, err)
-	withK := func(mutate func(k []Identity)) *Authorization {
+	withK := func(mutate func(k []assignment.Identity)) *assignment.Authorization {
 		k := cloneIdentities(w.k)
 		mutate(k)
 		return authFor(5, w.body[:], w.baseHash, k) // the exposure commitment follows K, so only the K rule can refuse
 	}
-	cases := map[string]*Authorization{
-		"duplicate staking id": withK(func(k []Identity) { k[1].StakingID = bytes.Clone(k[0].StakingID) }),
-		"unordered":            withK(func(k []Identity) { k[0], k[1] = k[1], k[0] }),
-		"malformed member":     withK(func(k []Identity) { k[0].OperatorPayee = nil }),
+	cases := map[string]*assignment.Authorization{
+		"duplicate staking id": withK(func(k []assignment.Identity) { k[1].StakingID = bytes.Clone(k[0].StakingID) }),
+		"unordered":            withK(func(k []assignment.Identity) { k[0], k[1] = k[1], k[0] }),
+		"malformed member":     withK(func(k []assignment.Identity) { k[0].OperatorPayee = nil }),
 		"empty K":              authFor(5, w.body[:], w.baseHash, nil),
 	}
 	for _, field := range []string{"contracts", "result", "snapshot", "base body", "base assignment", "exposure", "policies"} {
@@ -599,7 +607,7 @@ func TestAuthorizationIsolatedRefusals(t *testing.T) {
 	for name, a := range cases {
 		t.Run(name, func(t *testing.T) {
 			_, err := a.Digest()
-			require.ErrorIs(t, err, ErrAuthorization)
+			require.ErrorIs(t, err, assignment.ErrAuthorization)
 		})
 	}
 }
@@ -608,7 +616,7 @@ func TestAuthorizationIsolatedRefusals(t *testing.T) {
 func TestBindingRefMatchesABIEncoding(t *testing.T) {
 	b32, _ := abi.NewType("bytes32", "", nil)
 	addr, _ := abi.NewType("address", "", nil)
-	id := Identity{StakingID: bytes.Repeat([]byte{1}, 32), Generation: 3, RootNodeID: "root-node", RootKey: append([]byte{2}, bytes.Repeat([]byte{7}, 32)...),
+	id := assignment.Identity{StakingID: bytes.Repeat([]byte{1}, 32), Generation: 3, RootNodeID: "root-node", RootKey: append([]byte{2}, bytes.Repeat([]byte{7}, 32)...),
 		EVMNodeID: "evm-node", EVMKey: append([]byte{3}, bytes.Repeat([]byte{9}, 32)...), OperatorPayee: bytes.Repeat([]byte{0xab}, 20)}
 	k := func(b []byte) [32]byte { var o [32]byte; copy(o[:], ethcrypto.Keccak256(b)); return o }
 	packed, err := abi.Arguments{{Type: b32}, {Type: b32}, {Type: b32}, {Type: b32}, {Type: addr}}.Pack(
@@ -617,12 +625,12 @@ func TestBindingRefMatchesABIEncoding(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := ethcrypto.Keccak256Hash(packed)
-	if got := id.BindingRef(); got != [32]byte(want) {
+	if got := rulesupport.BindingRef(id); got != [32]byte(want) {
 		t.Fatalf("BindingRef %x, want %x", got, want)
 	}
 	rot := id
 	rot.EVMKey = append([]byte{3}, bytes.Repeat([]byte{8}, 32)...)
-	if rot.BindingRef() == id.BindingRef() {
+	if rulesupport.BindingRef(rot) == rulesupport.BindingRef(id) {
 		t.Fatal("an EVM key change must change the binding ref")
 	}
 }

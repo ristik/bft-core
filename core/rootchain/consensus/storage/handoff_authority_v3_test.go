@@ -10,10 +10,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -288,11 +288,11 @@ func TestFreezeAssignmentRulesFollowTheCompanionVersion(t *testing.T) {
 	nodes[0].Stake, nodes[1].Stake = 6, 1
 	weighted := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 2500000000,
 		Epoch: 1, Validators: nodes}
-	require.NoError(t, evmassign.ValidateAssignmentWith(freezeAssignmentRules(freezeV3Version), weighted), "a V3 companion admits the weighted successor")
+	require.NoError(t, assignment.ValidateAssignmentWith(freezeAssignmentRules(freezeV3Version), weighted), "a V3 companion admits the weighted successor")
 	for _, version := range []uint64{1, 2} {
-		require.ErrorIs(t, evmassign.ValidateAssignmentWith(freezeAssignmentRules(version), weighted), epochtrust.ErrAssignment, "version %d keeps the unit rules", version)
+		require.ErrorIs(t, assignment.ValidateAssignmentWith(freezeAssignmentRules(version), weighted), epochtrust.ErrAssignment, "version %d keeps the unit rules", version)
 	}
 	zero := *weighted
 	zero.Validators = []*types.NodeInfo{{NodeID: nodes[0].NodeID, SigKey: nodes[0].SigKey, Stake: 0}, nodes[1]}
-	require.ErrorIs(t, evmassign.ValidateAssignmentWith(freezeAssignmentRules(freezeV3Version), &zero), epochtrust.ErrAssignment, "the bound still holds")
+	require.ErrorIs(t, assignment.ValidateAssignmentWith(freezeAssignmentRules(freezeV3Version), &zero), epochtrust.ErrAssignment, "the bound still holds")
 }

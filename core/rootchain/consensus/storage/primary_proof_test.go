@@ -6,7 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
@@ -17,10 +18,10 @@ type fakePrimary struct {
 	root  [32]byte
 }
 
-func (f *fakePrimary) VerifyPrimary(_ []byte, root [32]byte, _ [32]byte) (evmassign.PrimaryFacts, error) {
+func (f *fakePrimary) VerifyPrimary(req PrimaryProofRequest) error {
 	f.asked++
-	f.root = root
-	return evmassign.PrimaryFacts{}, f.err
+	f.root = req.CertifiedRoot
+	return f.err
 }
 
 func primaryServices(a PrimaryAuthority, election byte) *PosServices {
@@ -32,15 +33,15 @@ func frozenAt(root byte) *ShardInfo {
 }
 
 func proofBytes(t *testing.T) []byte {
-	raw, err := evmassign.PrimaryProof{Witness: []byte("w"), PoPs: []evmassign.EVMPoP{{ID: 1, EVMKey: bytes.Repeat([]byte{2}, 33), Signature: bytes.Repeat([]byte{3}, 65)}}}.Encode()
+	raw, err := assignment.PrimaryProof{Witness: []byte("w"), PoPs: []assignment.EVMPoP{{ID: 1, EVMKey: bytes.Repeat([]byte{2}, 33), Signature: bytes.Repeat([]byte{3}, 65)}}}.Encode()
 	require.NoError(t, err)
 	return raw
 }
 
 // Each gate of the primary-proof admission is isolated: only the one input named differs from an otherwise admissible companion.
 func TestVerifyPrimaryProofGates(t *testing.T) {
-	primary := evmassign.Candidate{Kind: evmassign.KindPrimary}
-	recovery := evmassign.Candidate{Kind: evmassign.KindRecovery}
+	primary := assignment.Candidate{Kind: assignment.KindPrimary}
+	recovery := assignment.Candidate{Kind: assignment.KindRecovery}
 	v4 := FreezeCompanion{Version: freezeV4Version, Proof: proofBytes(t)}
 	v3 := FreezeCompanion{Version: freezeV3Version}
 
@@ -72,7 +73,7 @@ func TestVerifyPrimaryProofGates(t *testing.T) {
 		bad := v4
 		bad.Proof = []byte{0xf6}
 		a := &fakePrimary{}
-		require.ErrorIs(t, verifyPrimaryProof(bad, primary, frozenAt(7), primaryServices(a, 1)), evmassign.ErrPrimaryProofEncoding)
+		require.ErrorIs(t, verifyPrimaryProof(bad, primary, frozenAt(7), primaryServices(a, 1)), assignment.ErrPrimaryProofEncoding)
 		require.Zero(t, a.asked)
 	})
 	t.Run("the authority judges against the frozen parent's state root and its refusal is the refusal", func(t *testing.T) {
@@ -84,8 +85,10 @@ func TestVerifyPrimaryProofGates(t *testing.T) {
 		require.Equal(t, [32]byte(bytes.Repeat([]byte{7}, 32)), a.root)
 	})
 	t.Run("facts that do not show the candidate published are refused", func(t *testing.T) {
-		err := verifyPrimaryProof(v4, primary, frozenAt(7), primaryServices(&fakePrimary{}, 1))
+		refused := errors.New("publication proof refused")
+		err := verifyPrimaryProof(v4, primary, frozenAt(7), primaryServices(&fakePrimary{err: refused}, 1))
 		require.ErrorIs(t, err, ErrPrimaryProofRefused)
+		require.ErrorIs(t, err, refused)
 	})
 }
 

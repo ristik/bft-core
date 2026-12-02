@@ -12,9 +12,9 @@ import (
 
 	"github.com/spf13/cobra"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -55,7 +55,7 @@ func genesisCommittee(tb *types.RootTrustBaseV1) []epochtrust.RootMember {
 	return out
 }
 
-func bindingsOf(ids []evmassign.Identity) []epochtrust.Binding {
+func bindingsOf(ids []assignment.Identity) []epochtrust.Binding {
 	out := make([]epochtrust.Binding, 0, len(ids))
 	for _, i := range ids {
 		out = append(out, epochtrust.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
@@ -67,12 +67,12 @@ func bindingsOf(ids []evmassign.Identity) []epochtrust.Binding {
 // checkGenesisIdentities verifies the records against the genesis trust base and the coupled shard's genesis validators exactly as every
 // later candidate's records are verified (evmassign.ValidateIdentities and ValidateCoupling): one record per root member and per EVM
 // validator, keys and weights equal, bound one to one.
-func checkGenesisIdentities(ids []evmassign.Identity, tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord) error {
+func checkGenesisIdentities(ids []assignment.Identity, tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord) error {
 	root, bindings := genesisCommittee(tb), bindingsOf(ids)
 	if err := epochtrust.ValidateCoupling(root, conf, bindings); err != nil {
 		return errors.Join(ErrGenesisIdentities, err)
 	}
-	if err := evmassign.ValidateIdentities(ids, root, conf, bindings); err != nil {
+	if err := assignment.ValidateIdentities(ids, root, conf, bindings); err != nil {
 		return errors.Join(ErrGenesisIdentities, err)
 	}
 	return nil
@@ -126,17 +126,17 @@ func poaDigest(domain string, parts ...[]byte) [32]byte {
 // poaIdentity is the identity record of one coupled entity under PoA. The staking id, the operator payee and the exposure digest are all
 // derived from the entity's root node id, as the test fixtures derive them (internal/testutils/identityfix), so none of them moves when
 // a later handoff changes the entity's weight: the weight lives in the record, the identity and its payee do not.
-func poaIdentity(root epochtrust.RootMember, evm *types.NodeInfo) evmassign.Identity {
+func poaIdentity(root epochtrust.RootMember, evm *types.NodeInfo) assignment.Identity {
 	staking := poaDigest(poaStakingDomain, []byte(root.NodeID))
 	payee := poaDigest(poaPayeeDomain, []byte(root.NodeID))
 	exposure := poaDigest(poaExposureDomain, staking[:])
-	return evmassign.Identity{StakingID: staking[:evmassign.StakingIDLen], Generation: 1, RootNodeID: root.NodeID, RootKey: root.Key,
-		EVMNodeID: evm.NodeID, EVMKey: append([]byte(nil), evm.SigKey...), Weight: root.Weight, RawWeight: root.Weight, OperatorPayee: payee[:evmassign.PayeeLen],
+	return assignment.Identity{StakingID: staking[:assignment.StakingIDLen], Generation: 1, RootNodeID: root.NodeID, RootKey: root.Key,
+		EVMNodeID: evm.NodeID, EVMKey: append([]byte(nil), evm.SigKey...), Weight: root.Weight, RawWeight: root.Weight, OperatorPayee: payee[:assignment.PayeeLen],
 		ExposureDigest: exposure[:]}
 }
 
 // poaGenesisIdentities builds the genesis records from the trust base, the coupled shard configuration and the root-to-EVM bindings.
-func poaGenesisIdentities(tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord, bindings []epochtrust.Binding) ([]evmassign.Identity, error) {
+func poaGenesisIdentities(tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord, bindings []epochtrust.Binding) ([]assignment.Identity, error) {
 	roots := map[string]epochtrust.RootMember{}
 	for _, m := range genesisCommittee(tb) {
 		roots[m.NodeID] = m
@@ -145,7 +145,7 @@ func poaGenesisIdentities(tb *types.RootTrustBaseV1, conf *types.PartitionDescri
 	for _, v := range conf.Validators {
 		evms[v.NodeID] = v
 	}
-	ids := make([]evmassign.Identity, 0, len(bindings))
+	ids := make([]assignment.Identity, 0, len(bindings))
 	for _, b := range bindings {
 		r, okR := roots[b.RootNodeID]
 		v, okE := evms[b.EVMNodeID]
@@ -235,23 +235,23 @@ const (
 // poaAuthorization is the recovery Authorization the operator publishes with a primary candidate over the given incumbent committee K: K
 // itself, the root body and the acknowledged assignment hash it is based on (read from the context the root reports), and operator-assigned digests for
 // the election inputs a proof-of-stake deployment would read from its contracts.
-func poaAuthorization(c consensus.EVMAssignmentContext, chain uint64, incumbent []evmassign.Identity) (*evmassign.Authorization, error) {
-	if c.Acknowledged == nil || len(c.Predecessor) != evmassign.DigestLen {
+func poaAuthorization(c consensus.EVMAssignmentContext, chain uint64, incumbent []assignment.Identity) (*assignment.Authorization, error) {
+	if c.Acknowledged == nil || len(c.Predecessor) != assignment.DigestLen {
 		return nil, fmt.Errorf("%w: the context is incomplete", ErrGenesisIdentities)
 	}
-	k := append([]evmassign.Identity(nil), incumbent...)
+	k := append([]assignment.Identity(nil), incumbent...)
 	sort.Slice(k, func(i, j int) bool { return bytes.Compare(k[i].StakingID, k[j].StakingID) < 0 })
-	kd, err := evmassign.IdentitiesDigest(k)
+	kd, err := assignment.IdentitiesDigest(k)
 	if err != nil {
 		return nil, err
 	}
 	// K is the committee of the last ACKNOWLEDGED assignment, and the base is that assignment: while a later one is activated and waiting for its
 	// acknowledgement (a supersession's case) the installed configuration is the pending one, which the verifier does not take as the base.
-	base, err := evmassign.AssignmentHash(c.Acknowledged, kd)
+	base, err := assignment.AssignmentHash(c.Acknowledged, kd)
 	if err != nil {
 		return nil, err
 	}
-	exposure, err := evmassign.ExposureCommit(k)
+	exposure, err := assignment.ExposureCommit(k)
 	if err != nil {
 		return nil, err
 	}
@@ -263,7 +263,7 @@ func poaAuthorization(c consensus.EVMAssignmentContext, chain uint64, incumbent 
 	result := poaDigest(poaResultDomain, net[:], c.Predecessor, att[:])
 	snapshot := poaDigest(poaSnapshotDomain, net[:], c.Predecessor, att[:], kd[:])
 	policies := poaDigest(poaPoliciesDomain, net[:], ch[:])
-	a := &evmassign.Authorization{Network: c.Network, Chain: chain, Contracts: contracts[:], ResultID: result[:], SnapshotDigest: snapshot[:],
+	a := &assignment.Authorization{Network: c.Network, Chain: chain, Contracts: contracts[:], ResultID: result[:], SnapshotDigest: snapshot[:],
 		BaseRootBodyID: append([]byte(nil), c.Predecessor...), BaseAssignmentHash: base[:], K: k, ExposureDigest: exposure[:], Policies: policies[:]}
 	if _, err := a.Digest(); err != nil {
 		return nil, err

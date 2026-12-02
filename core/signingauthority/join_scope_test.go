@@ -6,8 +6,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
+	"github.com/unicitynetwork/bft-core/internal/testutils/signingfixture"
+
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -40,8 +42,8 @@ func TestPendingJoinScopeRefresh(t *testing.T) {
 			require.NoError(t, err)
 			succ := *f.Successor
 			succ.Validators = []*types.NodeInfo{{NodeID: enroll.NodeID, SigKey: key, Stake: 1}}
-			req := HandoffPoPRequest{Domain: evmassign.PoPDomain, Successor: &succ, NodeID: enroll.NodeID,
-				Context: evmassign.PoPContext{Network: uint64(enroll.NetworkID), Predecessor: [32]byte{1}}}
+			req := HandoffPoPRequest{Domain: assignment.PoPDomain, Successor: &succ, NodeID: enroll.NodeID,
+				Context: assignment.PoPContext{Network: uint64(enroll.NetworkID), Predecessor: [32]byte{1}}}
 
 			succ.Epoch++
 			_, err = a.SignHandoffPoP(req)
@@ -111,15 +113,14 @@ func TestPendingJoinAuthorityCannotSkipItsOwnActivation(t *testing.T) {
 }
 
 func TestPendingJoinElectionPoPFreezesScope(t *testing.T) {
-	publication := evmstatetest.Load(t, publicationFixture)
-	chainID := new(big.Int).SetBytes(publication.Deployment.ChainID[:])
+	candidate, deployment := signingfixture.Election()
+	chainID := new(big.Int).SetBytes(deployment.ChainID[:])
 	f := q3fixture.New(t, q3fixture.Options{Assignment: true, Params: map[string]string{"chain_id": chainID.String()}})
 	conf := f.ShardConf
 	enroll := Enrollment{AuthorityID: "joiner", NodeID: "fresh-joiner", NetworkID: conf.NetworkID,
 		PartitionID: conf.PartitionID, ShardID: conf.ShardID, ShardEpoch: f.Successor.Epoch,
 		RootEpoch: PinRootEpoch(1), Profile: ProfileLegacyBCRv1}
 	prove := func() {}
-	candidate, deployment := publication.Candidate, publication.Deployment
 	src := &fakePos{view: PosDeploymentView{Network: deployment.NetworkWord, ChainID: deployment.ChainID, Election: deployment.Election}}
 	a, err := New(enroll, currentTrust{base: f.Old}, WithLineage(f.Old, f.UTB),
 		WithPendingJoinScope(), WithRequirePosPolicy(), WithPosSource(src, chainID.Uint64()), WithAdvanceHook(func() { prove() }))
@@ -135,7 +136,7 @@ func TestPendingJoinElectionPoPFreezesScope(t *testing.T) {
 
 	_, err = a.SignElectionPoP(req)
 	require.ErrorIs(t, err, ErrPosPolicy)
-	_, id, err := evmassign.ElectionPoPDigest(candidate, deployment, req.Attempt, key, enroll.NodeID)
+	_, id, err := possign.ElectionPoPDigest(candidate, deployment, req.Attempt, key, enroll.NodeID)
 	require.NoError(t, err)
 	src.bound = map[uint64]bool{id: true}
 	pin := PosPolicy{Network: deployment.NetworkWord, ChainID: deployment.ChainID, Election: deployment.Election, IDs: []uint64{id}}

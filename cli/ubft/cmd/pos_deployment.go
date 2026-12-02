@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/evm/pos/history"
 	"math/big"
 	"os"
 	"strings"
@@ -196,7 +197,7 @@ func enablePosClosure(ctx context.Context, cm *consensus.ConsensusManager, orche
 	if err != nil {
 		return errors.Join(ErrPosDeployment, err)
 	}
-	authority := posclosure.New(posclosure.History{Partition: conf.PartitionID, Shard: conf.ShardID, TrustBases: trustBases, Orchestration: orchestration})
+	authority := posclosure.New(posclosure.History{Partition: conf.PartitionID, Shard: conf.ShardID, TrustBases: trustBases, Orchestration: poshistory.OrchestrationHistory{Orchestration: orchestration}})
 	var primary storage.PrimaryAuthority
 	var retirements storage.RetirementProposer
 	var rejections storage.RejectProposer
@@ -207,7 +208,7 @@ func enablePosClosure(ctx context.Context, cm *consensus.ConsensusManager, orche
 		}
 		if dep.Election != ([20]byte{}) {
 			cm.SetPrimaryWitnessSource(evmstate.RPCWitnessSource{Client: client, Pins: pins})
-			primary = evmstate.Authority{Pins: pins}
+			primary = evmstate.PrimaryProofAuthority{Authority: evmstate.Authority{Pins: pins}}
 			svc, err := posreject.New(posreject.Config{Deployment: dep, Pins: pins, Proofs: posreject.Proofs(posretire.RPCProofs(client)),
 				Submit: cm.SubmitPosControl})
 			if err != nil {

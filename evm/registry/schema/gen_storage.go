@@ -110,9 +110,9 @@ func StorageScenarios() []StorageScenario {
 	put(vr, VRSlot(SlotHookLimits), hw, err)
 	sw, err := Status{Health: HealthFaulted, KnownRootEpoch: 5, RecordCursor: 42, ActivationCount: 2, HolderCount: 1}.Word()
 	put(vr, VRSlot(SlotStatus), sw, err)
-	put(vr, VRSlot(SlotActiveModule), AddrWord(fxModule), nil)
+	put(vr, VRSlot(SlotActiveModule), vrword.AddrWord(fxModule), nil)
 	put(vr, VRSlot(SlotActiveModuleHash), w("module-code"), nil)
-	put(vr, VRSlot(SlotGovernor), AddrWord(fxOther), nil)
+	put(vr, VRSlot(SlotGovernor), vrword.AddrWord(fxOther), nil)
 	cw, err := CountersWord.Pack(map[string]any{"nextChangeId": uint64(10), "identityCount": uint64(5), "nativeAttempt": uint64(2)})
 	put(vr, VRSlot(SlotCounters), cw, err)
 	fees := Fees{Previous: FeeParams{1_000_000, 8, fxOther}, Current: FeeParams{MaxBaseFee, 4, fxSender}, EffectiveBlock: 101}
@@ -144,8 +144,8 @@ func StorageScenarios() []StorageScenario {
 	for j := range ow2 {
 		vr[OutputSlot(nid, uint64(j))] = ow2[j]
 	}
-	payload := mustChange(KindCommitteeLimits, uint64(4), uint64(5), uint64(7))
-	ch := ChangeRecord{Kind: KindCommitteeLimits, State: ChBound, NotBeforeProgress: 2000, NotBeforeTime: 3600, PayloadHash: PayloadHash(payload), BoundTo: rid,
+	payload := mustChange(rootregistry.KindCommitteeLimits, uint64(4), uint64(5), uint64(7))
+	ch := ChangeRecord{Kind: rootregistry.KindCommitteeLimits, State: ChBound, NotBeforeProgress: 2000, NotBeforeTime: 3600, PayloadHash: PayloadHash(payload), BoundTo: rid,
 		ScheduledAt: 2100, PayloadLength: uint32(len(payload))}
 	chw, err := ch.Words()
 	if err != nil {
@@ -155,8 +155,8 @@ func StorageScenarios() []StorageScenario {
 		vr[ChangeSlot(3, uint64(j))] = chw[j]
 	}
 	bytesStorage(ChangePayloadSlot(3), payload, vr)
-	fr := mustChange(KindForceRemove, uint64(2))
-	ch9 := ChangeRecord{Kind: KindForceRemove, State: ChRejected, RejectReason: VerdictConflict, NotBeforeProgress: ^uint64(0), NotBeforeTime: ^uint64(0),
+	fr := mustChange(rootregistry.KindForceRemove, uint64(2))
+	ch9 := ChangeRecord{Kind: rootregistry.KindForceRemove, State: ChRejected, RejectReason: rootregistry.VerdictConflict, NotBeforeProgress: ^uint64(0), NotBeforeTime: ^uint64(0),
 		ActiveRootEpoch: ^uint64(0), PayloadHash: PayloadHash(fr), BoundTo: rid, ScheduledAt: ^uint64(0), PayloadLength: uint32(len(fr))}
 	ch9w, _ := ch9.Words()
 	for j := range ch9w {
@@ -211,7 +211,7 @@ func StorageScenarios() []StorageScenario {
 		{"committeeLimits", n(SlotCommitteeLimits), func(ws []vrword.Word) (any, error) { return DecodeCommitteeLimits(ws[0]) }},
 		{"hookLimits", n(SlotHookLimits), func(ws []vrword.Word) (any, error) { return HookLimitsWord.Unpack(ws[0]) }},
 		{"status", n(SlotStatus), func(ws []vrword.Word) (any, error) { return DecodeStatus(ws[0]) }},
-		{"activeModule", n(SlotActiveModule), func(ws []vrword.Word) (any, error) { a, err := WordAddr(ws[0]); return hexa(a), err }},
+		{"activeModule", n(SlotActiveModule), func(ws []vrword.Word) (any, error) { a, err := vrword.WordAddr(ws[0]); return hexa(a), err }},
 		{"counters", n(SlotCounters), func(ws []vrword.Word) (any, error) { return CountersWord.Unpack(ws[0]) }},
 		{"fees", five(SlotFeesPrevious), func(ws []vrword.Word) (any, error) {
 			f, err := DecodeFees([5]vrword.Word(ws))

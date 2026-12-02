@@ -5,8 +5,8 @@ import (
 	"fmt"
 
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -17,7 +17,7 @@ type HandoffPoPRequest struct {
 	Domain string
 	// Context is the attempt context the proof binds (network, predecessor root body, attempt, frozen parent), as printed by
 	// `root handoff evm-context`.
-	Context evmassign.PoPContext
+	Context assignment.PoPContext
 	// Successor is the candidate binding: the successor configuration of the enrolled shard (a later shard epoch within the
 	// supersession span, or the enrolled one for a pending joiner; EpochStart zero) whose validator set names this authority's node
 	// with this authority's key.
@@ -44,30 +44,30 @@ begins with its own domain tag and a certification preimage cannot), and so cann
 operator channel and on the possession-proof endpoint of the automated root member (its own credential, this operation only; see service);
 a shard node's client channel never reaches it.
 */
-func (a *Authority) SignHandoffPoP(req HandoffPoPRequest) (evmassign.PoP, error) {
+func (a *Authority) SignHandoffPoP(req HandoffPoPRequest) (assignment.PoP, error) {
 	if _, err := a.fenceGate(); err != nil {
-		return evmassign.PoP{}, err
+		return assignment.PoP{}, err
 	}
-	if req.Domain != evmassign.PoPDomain {
-		return evmassign.PoP{}, fmt.Errorf("%w: %q", ErrPoPDomain, req.Domain)
+	if req.Domain != assignment.PoPDomain {
+		return assignment.PoP{}, fmt.Errorf("%w: %q", ErrPoPDomain, req.Domain)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.signer == nil {
-		return evmassign.PoP{}, ErrKeyLost
+		return assignment.PoP{}, ErrKeyLost
 	}
 	if a.state != healthActive {
-		return evmassign.PoP{}, ErrStateUntrusted
+		return assignment.PoP{}, ErrStateUntrusted
 	}
 	if a.retired {
-		return evmassign.PoP{}, fmt.Errorf("%w: a retired authority attests no possession", ErrRetired)
+		return assignment.PoP{}, fmt.Errorf("%w: a retired authority attests no possession", ErrRetired)
 	}
 	enroll := a.enroll
 	succ := req.Successor
 	if err := a.checkPoPBinding(succ, req.NodeID, req.Context); err != nil {
-		return evmassign.PoP{}, err
+		return assignment.PoP{}, err
 	}
-	proof, err := evmassign.SignPoP(a.signer, req.Context, succ, enroll.NodeID)
+	proof, err := assignment.SignPoP(a.signer, req.Context, succ, enroll.NodeID)
 	if err == nil {
 		a.noteJoinScopeProof()
 	}
@@ -86,7 +86,7 @@ func popEpochInRange(enrolled, successor uint64) bool {
 
 // checkPoPBinding is what both possession proofs check before the key signs: the authority's immutable enrollment against the candidate
 // binding and the attempt context. The caller holds a.mu.
-func (a *Authority) checkPoPBinding(succ *types.PartitionDescriptionRecord, nodeID string, ctx evmassign.PoPContext) error {
+func (a *Authority) checkPoPBinding(succ *types.PartitionDescriptionRecord, nodeID string, ctx assignment.PoPContext) error {
 	enroll := a.enroll
 	switch {
 	case succ == nil:
@@ -111,7 +111,7 @@ func (a *Authority) checkPoPBinding(succ *types.PartitionDescriptionRecord, node
 	}
 	// The bounded weights, not the unit rule: a possession proof proves the key, and the root judges the assignment under the mode of the
 	// epoch it is installed in. A weighted rotation out of a unit epoch asks this authority to sign weights the unit rule would refuse.
-	if err := evmassign.ValidateAssignmentWith(weightvalidation.EVMRules(weightvalidation.ModeWeighted), succ); err != nil {
+	if err := assignment.ValidateAssignmentWith(weightvalidation.EVMRules(weightvalidation.ModeWeighted), succ); err != nil {
 		return fmt.Errorf("%w: %v", ErrContextMismatch, err)
 	}
 	pub, err := publicKeyOf(a.signer)

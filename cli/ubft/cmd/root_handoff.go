@@ -16,14 +16,14 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 	basehex "github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
 type rootHandoffOperator interface {
-	PlanHandoff(*types.RootTrustBaseV1, *evmassign.Proposal) (abdrc.HandoffApprovalMsg, error)
+	PlanHandoff(*types.RootTrustBaseV1, *assignment.Proposal) (abdrc.HandoffApprovalMsg, error)
 	AcceptHandoffIntent(abdrc.HandoffApprovalMsg) error
 	EndorseHandoff(context.Context, abdrc.HandoffApprovalMsg) error
 }
@@ -37,7 +37,7 @@ type rootHandoffPlanRequest struct {
 	NextTrustBase *types.RootTrustBaseV1 `json:"nextTrustBase"`
 	// EVMAssignment asks for an EVM-only assignment change (H3). The root members of NextTrustBase must be
 	// the installed ones; combining a root and an EVM membership change is refused.
-	EVMAssignment *evmassign.Proposal `json:"evmAssignment,omitempty"`
+	EVMAssignment *assignment.Proposal `json:"evmAssignment,omitempty"`
 	// Q3Receipts, when present, makes the plan a V3 plan: NextTrustBase's stakes are the exact weights of the successor committee,
 	// and these are the readiness receipts of every member for the candidate the q3-candidate endpoint derived (q3format.EncodeReceipts).
 	Q3Receipts basehex.Bytes `json:"q3Receipts,omitempty"`

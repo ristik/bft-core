@@ -15,12 +15,13 @@ import (
 
 	"github.com/spf13/cobra"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -47,16 +48,16 @@ func rootHandoffEVMContextHandler(operator evmAssignmentContextOperator) http.Ha
 
 // readEVMAssignment reads an operator's proposal file and rejects an unusable shape early. Everything in it is
 // re-verified by the root validators; the CLI check only avoids a wasted round trip.
-func readEVMAssignment(path string) (*evmassign.Proposal, error) {
+func readEVMAssignment(path string) (*assignment.Proposal, error) {
 	raw, err := os.ReadFile(path) // #nosec G304 -- operator supplied local file
 	if err != nil {
 		return nil, fmt.Errorf("reading --next-evm-assignment %q: %w", path, err)
 	}
-	var p evmassign.Proposal
+	var p assignment.Proposal
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, fmt.Errorf("decoding --next-evm-assignment %q: %w", path, err)
 	}
-	if p.Kind == evmassign.KindRecovery {
+	if p.Kind == assignment.KindRecovery {
 		// A recovery is derived from the committed primary: nothing else may be supplied.
 		if len(p.Validators) != 0 || len(p.Bindings) != 0 || len(p.PoPs) != 0 || len(p.Identities) != 0 || p.Authorization != nil || !p.Supersede {
 			return nil, errors.New("--next-evm-assignment of kind recovery is derived and supersedes: it carries no validators, bindings, proofs, identities or authorization")
@@ -81,8 +82,8 @@ func readEVMAssignment(path string) (*evmassign.Proposal, error) {
 
 // checkCoupledProposal refuses before any endorsement a proposal whose EVM participants are not the coupled image of the
 // next root committee (one delegated EVM key per root entity, same weight, distinct keys). A recovery is derived by the root and is not checked here.
-func checkCoupledProposal(next *types.RootTrustBaseV1, p *evmassign.Proposal) error {
-	if p.Kind == evmassign.KindRecovery {
+func checkCoupledProposal(next *types.RootTrustBaseV1, p *assignment.Proposal) error {
+	if p.Kind == assignment.KindRecovery {
 		// A recovery carries no validators or bindings: the root derives exactly K from the committed primary and verifies the coupling of that derived
 		// set to the next committee itself. There is nothing here to compare, and an empty set is not an uncoupled one.
 		return nil
@@ -127,12 +128,12 @@ func readInstalledPDR(path string) (*types.PartitionDescriptionRecord, error) {
 	return &pdr, nil
 }
 
-func readChange(path string) (evmassign.Change, error) {
+func readChange(path string) (assignment.Change, error) {
 	raw, err := os.ReadFile(path) // #nosec G304 -- operator supplied local file
 	if err != nil {
-		return evmassign.Change{}, err
+		return assignment.Change{}, err
 	}
-	var ch evmassign.Change
+	var ch assignment.Change
 	if err := json.Unmarshal(raw, &ch); err != nil {
 		return ch, fmt.Errorf("decoding change %q: %w", path, err)
 	}
@@ -161,19 +162,19 @@ func newShardAssembleCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			byID := map[string]evmassign.PoP{}
+			byID := map[string]assignment.PoP{}
 			for _, path := range strings.Split(pops, ",") {
 				raw, err := os.ReadFile(strings.TrimSpace(path)) // #nosec G304 -- operator supplied local file
 				if err != nil {
 					return err
 				}
-				var p evmassign.PoP
+				var p assignment.PoP
 				if err := json.Unmarshal(raw, &p); err != nil {
 					return fmt.Errorf("decoding proof %q: %w", path, err)
 				}
 				byID[p.NodeID] = p
 			}
-			ordered := make([]evmassign.PoP, 0, len(succ.Validators))
+			ordered := make([]assignment.PoP, 0, len(succ.Validators))
 			for _, v := range succ.Validators {
 				p, ok := byID[v.NodeID]
 				if !ok {
@@ -181,11 +182,11 @@ func newShardAssembleCmd() *cobra.Command {
 				}
 				ordered = append(ordered, p)
 			}
-			change, err := evmassign.EncodeReplaceShardValidators(installed.PartitionID, installed.ShardID, installed, succ, ordered)
+			change, err := assignment.EncodeReplaceShardValidators(installed.PartitionID, installed.ShardID, installed, succ, ordered)
 			if err != nil {
 				return err
 			}
-			if _, err := evmassign.ValidateChanges([]evmassign.Change{change}, nil, pop, handoffstate.D4ControlPartition); err != nil {
+			if _, err := assignment.ValidateChanges([]assignment.Change{change}, nil, pop, handoffstate.D4ControlPartition); err != nil {
 				return err
 			}
 			encoded, err := json.MarshalIndent(change, "", "  ")
@@ -245,46 +246,46 @@ func newEVMContextCmd() *cobra.Command {
 	return cmd
 }
 
-func readContextFile(path string) (consensus.EVMAssignmentContext, evmassign.PoPContext, error) {
+func readContextFile(path string) (consensus.EVMAssignmentContext, assignment.PoPContext, error) {
 	var c consensus.EVMAssignmentContext
 	raw, err := os.ReadFile(path) // #nosec G304 -- operator supplied local file
 	if err != nil {
-		return c, evmassign.PoPContext{}, err
+		return c, assignment.PoPContext{}, err
 	}
 	if err := json.Unmarshal(raw, &c); err != nil {
-		return c, evmassign.PoPContext{}, fmt.Errorf("decoding context %q: %w", path, err)
+		return c, assignment.PoPContext{}, fmt.Errorf("decoding context %q: %w", path, err)
 	}
 	if len(c.Predecessor) != 32 || c.Installed == nil {
-		return c, evmassign.PoPContext{}, fmt.Errorf("context %q is incomplete", path)
+		return c, assignment.PoPContext{}, fmt.Errorf("context %q is incomplete", path)
 	}
-	pop := evmassign.PoPContext{Network: c.Network, Attempt: c.Attempt}
+	pop := assignment.PoPContext{Network: c.Network, Attempt: c.Attempt}
 	copy(pop.Predecessor[:], c.Predecessor)
 	return c, pop, nil
 }
 
 // readIdentities reads the frozen identity records a primary assignment commits to (operator payees included) and returns them with
 // their digest, the value every possession proof signs.
-func readIdentities(path string) ([]evmassign.Identity, [32]byte, error) {
+func readIdentities(path string) ([]assignment.Identity, [32]byte, error) {
 	var none [32]byte
 	raw, err := os.ReadFile(path) // #nosec G304 -- operator supplied local file
 	if err != nil {
 		return nil, none, err
 	}
-	var ids []evmassign.Identity
+	var ids []assignment.Identity
 	if err := json.Unmarshal(raw, &ids); err != nil {
 		return nil, none, fmt.Errorf("decoding identities %q: %w", path, err)
 	}
 	sort.Slice(ids, func(i, j int) bool { return bytes.Compare(ids[i].StakingID, ids[j].StakingID) < 0 })
-	digest, err := evmassign.IdentitiesDigest(ids)
+	digest, err := assignment.IdentitiesDigest(ids)
 	return ids, digest, err
 }
 
-func readAuthorization(path string) (*evmassign.Authorization, error) {
+func readAuthorization(path string) (*assignment.Authorization, error) {
 	raw, err := os.ReadFile(path) // #nosec G304 -- operator supplied local file
 	if err != nil {
 		return nil, err
 	}
-	var a evmassign.Authorization
+	var a assignment.Authorization
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return nil, fmt.Errorf("decoding authorization %q: %w", path, err)
 	}
@@ -340,7 +341,7 @@ func newEVMPoPCmd() *cobra.Command {
 			}
 			// the weighted bounds, not the unit rule: the proof only proves possession, and the root judges the assignment under the mode of
 			// the epoch it is installed in (a weighted rotation from a unit epoch signs weights the unit rule would refuse)
-			if err := evmassign.ValidateAssignmentWith(weightvalidation.EVMRules(weightvalidation.ModeWeighted), succ); err != nil {
+			if err := assignment.ValidateAssignmentWith(weightvalidation.EVMRules(weightvalidation.ModeWeighted), succ); err != nil {
 				return err
 			}
 			if keyFile != "" && (authoritySocket != "" || authorityCredential != "") {
@@ -375,7 +376,7 @@ func newEVMPoPCmd() *cobra.Command {
 			if validator == nil {
 				return fmt.Errorf("node %q is not a successor validator", nodeID)
 			}
-			var proof evmassign.PoP
+			var proof assignment.PoP
 			if authoritySocket != "" {
 				// An authority-backed validator's key never leaves its signing authority: the operator channel signs the proof for
 				// its own key, in this context and for this successor binding, and nothing else.
@@ -388,10 +389,10 @@ func newEVMPoPCmd() *cobra.Command {
 					return err
 				}
 				defer func() { _ = operator.Close() }()
-				if proof, err = operator.SignHandoffPoP(cmd.Context(), signingauthority.HandoffPoPRequest{Domain: evmassign.PoPDomain, Context: pop, Successor: succ, NodeID: nodeID}); err != nil {
+				if proof, err = operator.SignHandoffPoP(cmd.Context(), signingauthority.HandoffPoPRequest{Domain: assignment.PoPDomain, Context: pop, Successor: succ, NodeID: nodeID}); err != nil {
 					return fmt.Errorf("the signing authority refused the possession proof: %w", err)
 				}
-			} else if proof, err = evmassign.SignPoP(signer, pop, succ, nodeID); err != nil {
+			} else if proof, err = assignment.SignPoP(signer, pop, succ, nodeID); err != nil {
 				return err
 			}
 			// The key must be the validator's own: refuse to hand out a proof that would be rejected later.
@@ -432,7 +433,7 @@ func newEVMAssembleCmd() *cobra.Command {
 				if !supersede || !c.Pending {
 					return errors.New("--recovery replaces the installed, unacknowledged primary: give --supersede on a pending assignment")
 				}
-				return writeProposal(cmd, out, evmassign.Proposal{Kind: evmassign.KindRecovery, Supersede: true}, "recovery (derived from the committed primary)")
+				return writeProposal(cmd, out, assignment.Proposal{Kind: assignment.KindRecovery, Supersede: true}, "recovery (derived from the committed primary)")
 			}
 			if identitiesFile == "" || authorizationFile == "" || validatorsFile == "" || pops == "" || bindingsFile == "" {
 				return errors.New("--identities, --authorization, --validators, --pops and --bindings are required for a primary assignment")
@@ -454,19 +455,19 @@ func newEVMAssembleCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			byID := map[string]evmassign.PoP{}
+			byID := map[string]assignment.PoP{}
 			for _, path := range strings.Split(pops, ",") {
 				raw, err := os.ReadFile(strings.TrimSpace(path)) // #nosec G304 -- operator supplied local file
 				if err != nil {
 					return err
 				}
-				var p evmassign.PoP
+				var p assignment.PoP
 				if err := json.Unmarshal(raw, &p); err != nil {
 					return fmt.Errorf("decoding proof %q: %w", path, err)
 				}
 				byID[p.NodeID] = p
 			}
-			ordered := make([]evmassign.PoP, 0, len(succ.Validators))
+			ordered := make([]assignment.PoP, 0, len(succ.Validators))
 			for _, v := range succ.Validators {
 				p, ok := byID[v.NodeID]
 				if !ok {
@@ -474,7 +475,7 @@ func newEVMAssembleCmd() *cobra.Command {
 				}
 				ordered = append(ordered, p)
 			}
-			if err := evmassign.VerifyPoPs(pop, succ, ordered); err != nil {
+			if err := assignment.VerifyPoPs(pop, succ, ordered); err != nil {
 				return err
 			}
 			if supersede && !c.Pending {
@@ -487,7 +488,7 @@ func newEVMAssembleCmd() *cobra.Command {
 			if len(bindings) != len(succ.Validators) {
 				return fmt.Errorf("%d bindings for %d successor validators", len(bindings), len(succ.Validators))
 			}
-			var changes []evmassign.Change
+			var changes []assignment.Change
 			for _, path := range strings.Split(changesFiles, ",") {
 				if strings.TrimSpace(path) == "" {
 					continue
@@ -503,16 +504,16 @@ func newEVMAssembleCmd() *cobra.Command {
 			}
 			aggregatorPop := pop
 			aggregatorPop.Identities = [32]byte{} // an aggregator replacement has no identity records
-			if _, err := evmassign.ValidateChanges(changes, nil, aggregatorPop, handoffstate.D4ControlPartition); err != nil {
+			if _, err := assignment.ValidateChanges(changes, nil, aggregatorPop, handoffstate.D4ControlPartition); err != nil {
 				return err
 			}
-			var evmPops []evmassign.EVMPoP
+			var evmPops []assignment.EVMPoP
 			if evmPopsFile != "" {
 				if evmPops, err = readEVMPoPs(evmPopsFile); err != nil {
 					return err
 				}
 			}
-			return writeProposal(cmd, out, evmassign.Proposal{Kind: evmassign.KindPrimary, Validators: succ.Validators, PoPs: ordered, Supersede: supersede,
+			return writeProposal(cmd, out, assignment.Proposal{Kind: assignment.KindPrimary, Validators: succ.Validators, PoPs: ordered, Supersede: supersede,
 				Bindings: bindings, Changes: changes, Identities: identities, Authorization: authorization, EVMPoPs: evmPops},
 				fmt.Sprintf("assignment epoch %d for %d validators, assignment hash %s", succ.Epoch, len(succ.Validators), mustAssignmentHash(succ, identitiesDigest)))
 		}}
@@ -531,7 +532,7 @@ func newEVMAssembleCmd() *cobra.Command {
 	return cmd
 }
 
-func writeProposal(cmd *cobra.Command, out string, p evmassign.Proposal, what string) error {
+func writeProposal(cmd *cobra.Command, out string, p assignment.Proposal, what string) error {
 	encoded, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return err
@@ -548,23 +549,23 @@ func writeProposal(cmd *cobra.Command, out string, p evmassign.Proposal, what st
 }
 
 func mustAssignmentHash(succ *types.PartitionDescriptionRecord, identities [32]byte) string {
-	h, err := evmassign.AssignmentHash(succ, identities)
+	h, err := assignment.AssignmentHash(succ, identities)
 	if err != nil {
 		return "unavailable"
 	}
 	return "0x" + hex.EncodeToString(h[:])
 }
 
-func readEVMPoPs(path string) ([]evmassign.EVMPoP, error) {
+func readEVMPoPs(path string) ([]assignment.EVMPoP, error) {
 	raw, err := os.ReadFile(path) // #nosec G304 -- operator supplied local file
 	if err != nil {
 		return nil, err
 	}
-	var pops []evmassign.EVMPoP
+	var pops []assignment.EVMPoP
 	if err := json.Unmarshal(raw, &pops); err != nil {
 		return nil, fmt.Errorf("decoding EVM possession proofs %q: %w", path, err)
 	}
-	if _, err := evmassign.EncodePoPs(pops); err != nil {
+	if _, err := assignment.EncodePoPs(pops); err != nil {
 		return nil, fmt.Errorf("EVM possession proofs %q: %w", path, err)
 	}
 	return pops, nil

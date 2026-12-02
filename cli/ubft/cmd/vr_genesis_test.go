@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -97,7 +97,7 @@ func TestTheVRPlanIsReproducible(t *testing.T) {
 	require.Equal(t, v.input, in)
 	require.Equal(t, v.identities, ids)
 	for i, id := range ids {
-		n, err := evmassign.CustodyID(id.StakingID)
+		n, err := possign.CustodyID(id.StakingID)
 		require.NoError(t, err)
 		require.EqualValues(t, i+1, n, "StakingID is the VR id as a 32-byte big-endian word")
 	}

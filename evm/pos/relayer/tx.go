@@ -16,7 +16,8 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
-
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
@@ -61,7 +62,7 @@ type popInput struct {
 }
 
 // SubmitPoPsCalldata is election.submitAssignmentPoPs(resultID, pops): the members' EVM possession proofs, in the order given.
-func SubmitPoPsCalldata(resultID [32]byte, pops []evmassign.EVMPoP) ([]byte, error) {
+func SubmitPoPsCalldata(resultID [32]byte, pops []assignment.EVMPoP) ([]byte, error) {
 	in := make([]popInput, len(pops))
 	for i, p := range pops {
 		in[i] = popInput{Id: p.ID, EvmKey: p.EVMKey, Signature: p.Signature}
@@ -145,8 +146,8 @@ func DelegationDigest(network [32]byte, chainID *big.Int, election [20]byte, r D
 }
 
 func (j Joiner) request(id uint64) (DelegationRequest, error) {
-	rw, err1 := evmassign.NodeIDWord(j.RootNodeID)
-	ew, err2 := evmassign.NodeIDWord(j.EVMNodeID)
+	rw, err1 := possign.NodeIDWord(j.RootNodeID)
+	ew, err2 := possign.NodeIDWord(j.EVMNodeID)
 	if err := errors.Join(err1, err2); err != nil {
 		return DelegationRequest{}, err
 	}

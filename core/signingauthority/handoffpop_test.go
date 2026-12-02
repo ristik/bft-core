@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/handoff"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -18,8 +18,8 @@ func popFixture(t *testing.T) (*Authority, HandoffPoPRequest, []byte) {
 	require.NoError(t, err)
 	succ := &types.PartitionDescriptionRecord{Version: 1, NetworkID: testNetworkID, PartitionID: testPartitionID, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 2500000000,
 		Epoch: shardEpoch + 1, Validators: []*types.NodeInfo{{NodeID: testNodeID, SigKey: pub, Stake: 1}}}
-	req := HandoffPoPRequest{Domain: evmassign.PoPDomain, NodeID: testNodeID, Successor: succ,
-		Context: evmassign.PoPContext{Network: uint64(testNetworkID), Attempt: 2, Predecessor: [32]byte{1}}}
+	req := HandoffPoPRequest{Domain: assignment.PoPDomain, NodeID: testNodeID, Successor: succ,
+		Context: assignment.PoPContext{Network: uint64(testNetworkID), Attempt: 2, Predecessor: [32]byte{1}}}
 	return a, req, pub
 }
 
@@ -30,15 +30,15 @@ func TestHandoffPoPVerifiesInTheHandoff(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, testNodeID, pop.NodeID)
 	require.Equal(t, pub, []byte(pop.Key))
-	require.NoError(t, evmassign.VerifyPoPs(req.Context, req.Successor, []evmassign.PoP{pop}), "the handoff accepts the authority's proof")
+	require.NoError(t, assignment.VerifyPoPs(req.Context, req.Successor, []assignment.PoP{pop}), "the handoff accepts the authority's proof")
 	// Bound to its context: the same proof does not verify for another attempt, predecessor or frozen parent.
-	for name, mutate := range map[string]func(*evmassign.PoPContext){
-		"attempt":     func(c *evmassign.PoPContext) { c.Attempt++ },
-		"predecessor": func(c *evmassign.PoPContext) { c.Predecessor = [32]byte{9} },
+	for name, mutate := range map[string]func(*assignment.PoPContext){
+		"attempt":     func(c *assignment.PoPContext) { c.Attempt++ },
+		"predecessor": func(c *assignment.PoPContext) { c.Predecessor = [32]byte{9} },
 	} {
 		other := req.Context
 		mutate(&other)
-		require.ErrorIs(t, evmassign.VerifyPoPs(other, req.Successor, []evmassign.PoP{pop}), evmassign.ErrPoP, name)
+		require.ErrorIs(t, assignment.VerifyPoPs(other, req.Successor, []assignment.PoP{pop}), assignment.ErrPoP, name)
 	}
 	// It signs no certification round: the signing record is untouched.
 	require.False(t, a.Status().HasReservation)
@@ -51,7 +51,7 @@ func TestHandoffPoPSignsBoundedWeights(t *testing.T) {
 	req.Successor.Validators[0].Stake = 6
 	pop, err := a.SignHandoffPoP(req)
 	require.NoError(t, err)
-	require.NoError(t, evmassign.VerifyPoPs(req.Context, req.Successor, []evmassign.PoP{pop}))
+	require.NoError(t, assignment.VerifyPoPs(req.Context, req.Successor, []assignment.PoP{pop}))
 
 	for name, stake := range map[string]uint64{"zero": 0, "above the member bound": 1 << 62} {
 		a, req, _ := popFixture(t)
@@ -128,11 +128,11 @@ func TestHandoffPoPRefusesAWrongContext(t *testing.T) {
 		require.NoError(t, err)
 		succ := &types.PartitionDescriptionRecord{Version: 1, NetworkID: testNetworkID, PartitionID: testPartitionID, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 2500000000,
 			Epoch: shardEpoch + 1, Validators: []*types.NodeInfo{{NodeID: testNodeID, SigKey: pub, Stake: 1}}}
-		req := HandoffPoPRequest{Domain: evmassign.PoPDomain, NodeID: testNodeID, Successor: succ,
-			Context: evmassign.PoPContext{Network: uint64(testNetworkID), Predecessor: [32]byte{1}}}
+		req := HandoffPoPRequest{Domain: assignment.PoPDomain, NodeID: testNodeID, Successor: succ,
+			Context: assignment.PoPContext{Network: uint64(testNetworkID), Predecessor: [32]byte{1}}}
 		pop, err := a.SignHandoffPoP(req)
 		require.NoError(t, err)
-		require.NoError(t, evmassign.VerifyPoPs(req.Context, succ, []evmassign.PoP{pop}))
+		require.NoError(t, assignment.VerifyPoPs(req.Context, succ, []assignment.PoP{pop}))
 	})
 }
 
@@ -161,7 +161,7 @@ func TestHandoffPoPSuccessorEpochRange(t *testing.T) {
 			pop, err := a.SignHandoffPoP(req)
 			if tc.accept {
 				require.NoError(t, err)
-				require.NoError(t, evmassign.VerifyPoPs(req.Context, req.Successor, []evmassign.PoP{pop}))
+				require.NoError(t, assignment.VerifyPoPs(req.Context, req.Successor, []assignment.PoP{pop}))
 				return
 			}
 			require.ErrorIs(t, err, ErrContextMismatch)

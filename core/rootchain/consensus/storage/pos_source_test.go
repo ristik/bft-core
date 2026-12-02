@@ -6,10 +6,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -143,7 +143,7 @@ func TestPosStepAckNeedsTheRetainedCandidates(t *testing.T) {
 	require.ErrorIs(t, p.ack(fixedCandidates{}, 9, 1_000, 1), ErrPosSource, "the candidate of the pending handoff is not retained")
 	require.ErrorIs(t, p.ack(fixedCandidates{string(body): {0x01}}, 9, 1_000, 1), ErrPosSource, "an undecodable candidate")
 	require.Empty(t, p.records)
-	_ = evmassign.KindPrimary
+	_ = assignment.KindPrimary
 }
 
 func TestOnlyTheEVMShardsCatchUpIsTheAcknowledgement(t *testing.T) {

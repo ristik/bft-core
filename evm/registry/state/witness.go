@@ -7,9 +7,9 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -286,51 +286,34 @@ func BuildRetirementWitness(ctx context.Context, src evmstate.ProofSource, pins 
 // root itself certified.
 type Authority struct{ Pins Pins }
 
-// VerifyOutput authenticates VR and verifies the candidate against the root facts of the frozen parent.
-func (a Authority) VerifyOutput(raw []byte, stateRoot [32]byte, resultID vrword.Word, admission func(vradmit.OutputState) (vradmit.Admission, error)) (vradmit.Verified, error) {
-	state, err := VerifyOutput(raw, stateRoot, a.Pins, resultID)
-	if err != nil {
-		return vradmit.Verified{}, errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, err)
-	}
-	facts, err := admission(state)
-	if err != nil {
-		return vradmit.Verified{}, err
-	}
-	v, err := vradmit.VerifyRegistryOutput(facts)
-	if err != nil {
-		return vradmit.Verified{}, errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, err)
-	}
-	return v, nil
-}
-
 // VerifyReject authenticates the parent witness and checks the due table for the claimed reason.
-func (a Authority) VerifyReject(raw []byte, stateRoot [32]byte, facts storage.VRRejectContext, committee func() ([]evmassign.Identity, []evmassign.Identity, error)) (vradmit.RejectState, error) {
+func (a Authority) VerifyReject(raw []byte, stateRoot [32]byte, facts storage.VRRejectContext, committee func() ([]assignment.Identity, []assignment.Identity, error)) (uint64, error) {
 	state, err := VerifyReject(raw, stateRoot, a.Pins, facts.Record.ResultID)
 	if err != nil {
-		return vradmit.RejectState{}, errors.Join(storage.ErrVRControlRefused, err)
+		return 0, errors.Join(storage.ErrVRControlRefused, err)
 	}
 	acked, _, err := committee()
 	if err != nil {
-		return vradmit.RejectState{}, errors.Join(storage.ErrVRUnavailable, err)
+		return 0, errors.Join(storage.ErrVRUnavailable, err)
 	}
 	kd, err := vradmit.MembersDigestOf(acked)
 	if err != nil {
-		return vradmit.RejectState{}, errors.Join(storage.ErrVRControlRefused, err)
+		return 0, errors.Join(storage.ErrVRControlRefused, err)
 	}
 	if err := vradmit.VerifyReject(state, facts.Record, facts.Deployment, facts.Acknowledged, kd); err != nil {
-		return vradmit.RejectState{}, errors.Join(storage.ErrVRControlRefused, err)
+		return 0, errors.Join(storage.ErrVRControlRefused, err)
 	}
-	return state, nil
+	return state.Output.Output.ExpiresAtProgress, nil
 }
 
 // VerifyRetirement is the three-account HolderRetirement witness.
-func (a Authority) VerifyRetirement(raw []byte, stateRoot [32]byte, h recordcodec.HolderRetirement, blockProgress uint64, inFlight bool) (vrschema.RetirementWitness, error) {
+func (a Authority) VerifyRetirement(raw []byte, stateRoot [32]byte, h recordcodec.HolderRetirement, blockProgress uint64, inFlight bool) (uint64, error) {
 	w, err := VerifyRetirement(raw, stateRoot, a.Pins, h, blockProgress, inFlight)
 	if err != nil {
-		return vrschema.RetirementWitness{}, errors.Join(storage.ErrVRControlRefused, err)
+		return 0, errors.Join(storage.ErrVRControlRefused, err)
 	}
 	if err := vradmit.VerifyRetirement(w, h); err != nil {
-		return vrschema.RetirementWitness{}, errors.Join(storage.ErrVRControlRefused, err)
+		return 0, errors.Join(storage.ErrVRControlRefused, err)
 	}
-	return w, nil
+	return w.Facts.MaxLiabilityAnchor, nil
 }

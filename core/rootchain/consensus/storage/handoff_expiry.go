@@ -8,7 +8,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -26,7 +25,7 @@ func commitDeadlineAtPrepare(parent *handoffstate.ControlState) (uint64, error) 
 	if err != nil {
 		return 0, err
 	}
-	if rules.RuleRequired(rules.Effective(schedule), vrschema.RuleID(vrrules.FreezeCommitExpiryRule), parent.Epoch) {
+	if rules.RuleRequired(rules.Effective(schedule), rules.RuleID(vrrules.FreezeCommitExpiryRule), parent.Epoch) {
 		return vrrules.FreezeCommitExpiryRounds, nil
 	}
 	return 0, nil

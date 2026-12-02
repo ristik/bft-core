@@ -3,7 +3,6 @@ package main
 
 import (
 	"bytes"
-	"flag"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -124,8 +123,6 @@ func scan() (bool, error) {
 }
 
 func main() {
-	reportOnly := flag.Bool("report-only", false, "report forbidden imports without failing for them")
-	flag.Parse()
 	start := time.Now()
 	clean, err := scan()
 	if err != nil {
@@ -133,7 +130,7 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Printf("Core import scan total: %s\n", time.Since(start).Round(time.Millisecond))
-	if !clean && !*reportOnly {
+	if !clean {
 		os.Exit(1)
 	}
 }

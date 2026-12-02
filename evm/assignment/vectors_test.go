@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -85,14 +86,14 @@ func buildVectors(t *testing.T) vectorFile {
 	root := []epochtrust.RootMember{{NodeID: "root-a", Key: bytes.Repeat([]byte{2}, 33), Weight: 1}, {NodeID: "root-b", Key: bytes.Repeat([]byte{3}, 33), Weight: 1}, {NodeID: "root-c", Key: bytes.Repeat([]byte{4}, 33), Weight: 1}}
 	bindings := bindingsFor(root, succ)
 	ids := identitiesFor(root, succ, bindings, "")
-	idDigest, err := IdentitiesDigest(ids)
+	idDigest, err := assignment.IdentitiesDigest(ids)
 	require.NoError(t, err)
-	ctx := PoPContext{Network: 5, Attempt: 1, Predecessor: [32]byte(bytes.Repeat([]byte{0x11}, 32)), Identities: idDigest}
+	ctx := assignment.PoPContext{Network: 5, Attempt: 1, Predecessor: [32]byte(bytes.Repeat([]byte{0x11}, 32)), Identities: idDigest}
 	out.Context = map[string]any{"network": ctx.Network, "attempt": ctx.Attempt, "predecessor": hex.EncodeToString(ctx.Predecessor[:]), "identities": hex.EncodeToString(ctx.Identities[:])}
 
 	cfg, err := epochtrust.ConfigHash(succ)
 	require.NoError(t, err)
-	ah, err := AssignmentHash(succ, ctx.Identities)
+	ah, err := assignment.AssignmentHash(succ, ctx.Identities)
 	require.NoError(t, err)
 	oldHash, err := epochtrust.PDRHash(&old)
 	require.NoError(t, err)
@@ -105,26 +106,26 @@ func buildVectors(t *testing.T) vectorFile {
 	out.Hashes["installedPDRHash"] = hex.EncodeToString(oldHash[:])
 	out.Hashes["activatedPDRHash"] = hex.EncodeToString(activeHash[:])
 
-	var pops []PoP
+	var pops []assignment.PoP
 	for _, v := range succ.Validators {
-		msg, err := PoPMessage(ctx, succ, v.NodeID)
+		msg, err := assignment.PoPMessage(ctx, succ, v.NodeID)
 		require.NoError(t, err)
 		out.Messages[v.NodeID] = hex.EncodeToString(msg)
-		p, err := SignPoP(signers[v.NodeID], ctx, succ, v.NodeID)
+		p, err := assignment.SignPoP(signers[v.NodeID], ctx, succ, v.NodeID)
 		require.NoError(t, err)
 		out.PoPs[v.NodeID] = hex.EncodeToString(p.Signature)
 		pops = append(pops, p)
 	}
 	incumbentRoot := []epochtrust.RootMember{{NodeID: "old-a", Key: bytes.Repeat([]byte{7}, 33), Weight: 1}}
 	incumbent := identitiesFor(incumbentRoot, &old, bindingsFor(incumbentRoot, &old), "")
-	baseHash, err := AssignmentHash(&old, mustDigest(t, incumbent))
+	baseHash, err := assignment.AssignmentHash(&old, mustDigest(t, incumbent))
 	require.NoError(t, err)
 	auth := authFor(5, bytes.Repeat([]byte{0x10}, 32), baseHash, incumbent)
 	out.Hashes["identitiesDigest"] = hex.EncodeToString(idDigest[:])
 	authDigest, err := auth.Digest()
 	require.NoError(t, err)
 	out.Hashes["authorizationDigest"] = hex.EncodeToString(authDigest[:])
-	c, err := NewCandidate(ctx, root, &old, succ, pops, nil, bindings, Lifecycle{Kind: KindPrimary, Identities: ids, Authorization: auth}, nil)
+	c, err := assignment.NewCandidate(ctx, root, &old, succ, pops, nil, bindings, assignment.Lifecycle{Kind: assignment.KindPrimary, Identities: ids, Authorization: auth}, nil)
 	require.NoError(t, err)
 	raw, err := c.Encode()
 	require.NoError(t, err)
@@ -166,15 +167,15 @@ func lifecycleVectors(t *testing.T) []vectorLifecycle {
 	t.Helper()
 	w := newLifecycleWorldWith(t, fixedKeyed(0x41))
 	var out []vectorLifecycle
-	add := func(name, check string, c Candidate, want error) {
+	add := func(name, check string, c assignment.Candidate, want error) {
 		raw, err := c.Encode()
 		require.NoError(t, err, name)
 		var got error
 		switch check {
 		case "VerifyBinding":
-			_, _, got = VerifyBinding(raw, w.binding(c))
+			_, _, got = assignment.VerifyBinding(raw, w.binding(c))
 		case "VerifyAuthorization":
-			got = VerifyAuthorization(c)
+			got = assignment.VerifyAuthorization(c)
 		default:
 			t.Fatal(check)
 		}
@@ -192,22 +193,22 @@ func lifecycleVectors(t *testing.T) []vectorLifecycle {
 	add("recovery-accepted-without-fresh-proofs", "VerifyBinding", rc, nil)
 	swapped := w.j
 	swapped.Identities = cloneIdentities(w.j.Identities)
-	swapped.Identities[2].OperatorPayee = bytes.Repeat([]byte{0xEE}, PayeeLen)
-	add("primary-payee-swapped-after-signing", "VerifyBinding", swapped, ErrPoP)
+	swapped.Identities[2].OperatorPayee = bytes.Repeat([]byte{0xEE}, assignment.PayeeLen)
+	add("primary-payee-swapped-after-signing", "VerifyBinding", swapped, assignment.ErrPoP)
 	short := w.j
 	short.PoPs = w.j.PoPs[:3]
-	add("primary-missing-a-fresh-proof", "VerifyBinding", short, ErrPoP)
-	for name, mutate := range map[string]func(*Identity){
-		"recovery-changed-payee":    func(i *Identity) { i.OperatorPayee = bytes.Repeat([]byte{0xAB}, PayeeLen) },
-		"recovery-changed-exposure": func(i *Identity) { i.ExposureDigest = bytes.Repeat([]byte{0xAB}, DigestLen) },
-		"recovery-changed-weight":   func(i *Identity) { i.Weight = 2 },
-		"recovery-changed-root-key": func(i *Identity) { i.RootKey = bytes.Repeat([]byte{0xAB}, 33) },
-		"recovery-changed-evm-key":  func(i *Identity) { i.EVMKey = bytes.Repeat([]byte{0xAB}, 33) },
+	add("primary-missing-a-fresh-proof", "VerifyBinding", short, assignment.ErrPoP)
+	for name, mutate := range map[string]func(*assignment.Identity){
+		"recovery-changed-payee":    func(i *assignment.Identity) { i.OperatorPayee = bytes.Repeat([]byte{0xAB}, assignment.PayeeLen) },
+		"recovery-changed-exposure": func(i *assignment.Identity) { i.ExposureDigest = bytes.Repeat([]byte{0xAB}, assignment.DigestLen) },
+		"recovery-changed-weight":   func(i *assignment.Identity) { i.Weight = 2 },
+		"recovery-changed-root-key": func(i *assignment.Identity) { i.RootKey = bytes.Repeat([]byte{0xAB}, 33) },
+		"recovery-changed-evm-key":  func(i *assignment.Identity) { i.EVMKey = bytes.Repeat([]byte{0xAB}, 33) },
 	} {
 		c := rc
 		c.Identities = cloneIdentities(rc.Identities)
 		mutate(&c.Identities[0])
-		add(name, "VerifyAuthorization", c, ErrNotIncumbent)
+		add(name, "VerifyAuthorization", c, assignment.ErrNotIncumbent)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -230,7 +231,7 @@ func TestVectors(t *testing.T) {
 	// The vector candidate decodes and verifies from its own bytes.
 	raw, err := hex.DecodeString(got.Candidate)
 	require.NoError(t, err)
-	decoded, err := DecodeCandidate(raw)
+	decoded, err := assignment.DecodeCandidate(raw)
 	require.NoError(t, err)
 	require.Len(t, decoded.PoPs, 3)
 }

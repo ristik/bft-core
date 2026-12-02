@@ -58,7 +58,7 @@ func TestPosCustodyImplementationMismatchIsRefused(t *testing.T) {
 	substitute := []byte("unicity.p85.exposure")
 	hash := ethcrypto.Keccak256Hash(substitute)
 	require.Contains(t, code.Custody, hex.EncodeToString(hash[:]))
-	addressWord := vrschema.AddrWord(impl)
+	addressWord := vrword.AddrWord(impl)
 	require.Contains(t, code.Custody, hex.EncodeToString(addressWord[:]))
 	alloc[impl] = vrAllocAccount{Code: "0x" + hex.EncodeToString(substitute)}
 	require.ErrorContains(t, vrCheckPosCustodyImplementation(d, alloc), "allocated PoS custody implementation does not match")
@@ -67,7 +67,7 @@ func TestPosCustodyImplementationMismatchIsRefused(t *testing.T) {
 
 	// The factory address is another immutable. Even the genuine writer code at that address is refused.
 	factory := common.HexToAddress("0x1e2F6dD5321bf5657C723f7b8BdF944B3D63f693")
-	factoryWord := vrschema.AddrWord(factory)
+	factoryWord := vrword.AddrWord(factory)
 	require.Contains(t, code.Custody, hex.EncodeToString(factoryWord[:]))
 	alloc[factory] = vrAllocAccount{Code: code.Writer}
 	d.GenesisImpl, d.GenesisImplCodeHash = factory.Hex(), vrPosCustodyWriterHash.Hex()

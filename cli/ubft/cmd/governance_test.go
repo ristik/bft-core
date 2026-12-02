@@ -18,9 +18,9 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 )
 
@@ -553,5 +553,5 @@ func TestGovernanceProposeDryRunWritesNothingAndFilesWork(t *testing.T) {
 
 // vrschemaEncodeActivation is a ScheduleActivation payload (kind 9) whose label carries an escape sequence.
 func vrschemaEncodeActivation() ([]byte, error) {
-	return vrschema.EncodeChange(vrschema.KindScheduleActivation, vrword.Word{1}, vrword.Word{2}, uint64(10), uint64(2_000_000_000), "x\x1b[2Ky")
+	return rootregistry.EncodeChange(rootregistry.KindScheduleActivation, vrword.Word{1}, vrword.Word{2}, uint64(10), uint64(2_000_000_000), "x\x1b[2Ky")
 }

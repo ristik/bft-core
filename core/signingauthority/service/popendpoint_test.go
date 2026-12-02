@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -39,7 +39,7 @@ func TestThePoPEndpointSignsTheHandoffPoPForTheMember(t *testing.T) {
 	req := f.popRequest(t)
 	pop, err := c.SignHandoffPoP(context.Background(), req)
 	require.NoError(t, err)
-	require.NoError(t, evmassign.VerifyPoPs(req.Context, req.Successor, []evmassign.PoP{pop}))
+	require.NoError(t, assignment.VerifyPoPs(req.Context, req.Successor, []assignment.PoP{pop}))
 	// the authority's own checks apply on this channel too
 	bad := f.popRequest(t)
 	bad.NodeID = "node-2"
@@ -69,7 +69,7 @@ func TestThePoPEndpointServesNothingElse(t *testing.T) {
 		require.Empty(t, answer.Payload, o.String())
 	}
 	// the operator's credential does not open it, and neither does none
-	payload, err := types.Cbor.Marshal(handoffPoPPayload{Domain: evmassign.PoPDomain})
+	payload, err := types.Cbor.Marshal(handoffPoPPayload{Domain: assignment.PoPDomain})
 	require.NoError(t, err)
 	for name, cred := range map[string][]byte{"operator": f.operatorCredential, "none": nil} {
 		answer, err := rawCall(t, dial, wireRequest{Version: protocolVersion, Op: uint64(opSignHandoffPoP), Credential: cred, Payload: payload})

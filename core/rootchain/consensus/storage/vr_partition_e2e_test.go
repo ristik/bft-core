@@ -9,15 +9,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -60,9 +59,9 @@ func newVXPartitions(t *testing.T, mutate func(*types.PartitionDescriptionRecord
 	succ, err := epochtrust.NewSuccessor(f.current, f.succ.Validators)
 	require.NoError(t, err)
 	f.succ = succ
-	kd, err := evmassign.IdentitiesDigest(f.k)
+	kd, err := assignment.IdentitiesDigest(f.k)
 	require.NoError(t, err)
-	f.baseHash, err = evmassign.AssignmentHash(f.current, kd)
+	f.baseHash, err = assignment.AssignmentHash(f.current, kd)
 	require.NoError(t, err)
 
 	f.agg = &types.PartitionDescriptionRecord{Version: 1, NetworkID: vxNetwork, PartitionID: 9, PartitionTypeID: 9, TypeIDLen: 8, UnitIDLen: 256,
@@ -90,12 +89,12 @@ func newVXPartitions(t *testing.T, mutate func(*types.PartitionDescriptionRecord
 	require.NoError(t, err)
 	succRaw, err := types.Cbor.Marshal(f.aggNext)
 	require.NoError(t, err)
-	update, err := vrschema.EncodeChange(vrschema.KindUpdatePartition, uint64(9), f.agg.ShardID.Bytes(), expected, succRaw)
+	update, err := rootregistry.EncodeChange(rootregistry.KindUpdatePartition, uint64(9), f.agg.ShardID.Bytes(), expected, succRaw)
 	require.NoError(t, err)
 	f.extraShards = []*types.PartitionDescriptionRecord{f.agg}
-	f.extraChanges = []vrschema.RegistryChange{{ID: 5, Kind: uint64(vrschema.KindAddPartition), Payload: add}, {ID: 6, Kind: uint64(vrschema.KindUpdatePartition), Payload: update}}
+	f.extraChanges = []rootregistry.RegistryChange{{ID: 5, Kind: uint64(rootregistry.KindAddPartition), Payload: add}, {ID: 6, Kind: uint64(rootregistry.KindUpdatePartition), Payload: update}}
 	if stale {
-		f.extraChanges[1].Verdict = uint64(vrschema.VerdictConflict)
+		f.extraChanges[1].Verdict = uint64(rootregistry.VerdictConflict)
 	}
 	f.build()
 	f.orch = f.realOrchestration(t)
@@ -106,18 +105,18 @@ func newVXPartitions(t *testing.T, mutate func(*types.PartitionDescriptionRecord
 func (f *vxPartitions) addPayload(t *testing.T) []byte {
 	addRaw, err := types.Cbor.Marshal(f.added)
 	require.NoError(t, err)
-	var pops []evmassign.PoP
+	var pops []assignment.PoP
 	for i, seed := range []byte{41, 42} {
 		v := f.added.Validators[i]
-		msg, err := vrschema.ChangePoPMessage(vxNetwork, vrschema.ValidatorRegistry, 5, uint32(f.added.PartitionID), f.added.ShardID.Bytes(), addRaw, v.NodeID)
+		msg, err := rootregistry.ChangePoPMessage(vxNetwork, f.dep.Registry, 5, uint32(f.added.PartitionID), f.added.ShardID.Bytes(), addRaw, v.NodeID)
 		require.NoError(t, err)
 		sig, err := vxMkKey(t, seed).signer.SignBytes(msg)
 		require.NoError(t, err)
-		pops = append(pops, evmassign.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig})
+		pops = append(pops, assignment.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig})
 	}
 	popRaw, err := types.Cbor.Marshal(pops)
 	require.NoError(t, err)
-	add, err := vrschema.EncodeChange(vrschema.KindAddPartition, addRaw, popRaw)
+	add, err := rootregistry.EncodeChange(rootregistry.KindAddPartition, addRaw, popRaw)
 	require.NoError(t, err)
 	return add
 }
@@ -191,24 +190,21 @@ func (f *vxPartitions) activate(t *testing.T, checkpoint *storage.ExecutedBlock,
 
 // acceptedUpdate reports whether the fixture's UpdatePartition is Accepted.
 func (f *vxPartitions) acceptedUpdate() bool {
-	return f.extraChanges[len(f.extraChanges)-1].Verdict == uint64(vrschema.VerdictAccepted)
+	return f.extraChanges[len(f.extraChanges)-1].Verdict == uint64(rootregistry.VerdictAccepted)
 }
 
 // closure is the CloseLiability of the old epoch the first block of the new one must carry (the closure duty is always on in VR mode),
 // over a closure authority that vouches for it.
 func (f *vxPartitions) closure(t *testing.T, record handoffstate.OrderedHandoffRecord) rctypes.PosControl {
 	asg := [32]byte{0xa5}
-	ids := []evmassign.Identity{f.k[0], f.k[1]}
-	ed, err := evmassign.AssignmentExposureDigest(evmassign.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}, asg, ids)
-	require.NoError(t, err)
-	kd, err := evmassign.KeyHistoryDigest(ids)
-	require.NoError(t, err)
+	ids := []assignment.Identity{f.k[0], f.k[1]}
+	ed, kd := [32]byte{0xc5}, [32]byte{0xc6}
 	hRec, tRoot := [32]byte{0x4a}, [32]byte{0x7e}
 	data := storage.ClosureData{AssignmentID: asg, HRound: record.OrderedRound, HRecordID: hRec, TerminalRoot: tRoot, ExposureDigest: ed, KeyHistoryDigest: kd}.Encode()
 	bundle := []byte("bundle")
 	f.witnesses[sha256.Sum256(bundle)] = bundle
 	f.svc.Authority = vxClosures{facts: storage.ClosureFacts{ClosedEpoch: 1, BundleID: [32]byte{0xb0}, HRecordID: hRec, HRound: record.OrderedRound,
-		TerminalRoot: tRoot, AssignmentID: asg, Closed: ids}}
+		TerminalRoot: tRoot, AssignmentID: asg, Closed: ids, ExposureDigest: ed, KeyHistoryDigest: kd}}
 	return rctypes.PosControl{Registry: true, Network: vxNetwork, ChainID: f.dep.ChainID, Custody: f.dep.Registry, OrderingEpoch: 2, OrderingRound: record.ActivationRound,
 		Op: rctypes.OpCloseLiability, Close: &rctypes.CloseContext{ClosedEpoch: 1, BundleSemanticID: [32]byte{0xb0}}, Data: data, WitnessHash: sha256.Sum256(bundle)}
 }
@@ -330,13 +326,15 @@ func TestVRUpdatePartitionWithAStaleExpectedHashIsRejected(t *testing.T) {
 
 	// a candidate that claims Accepted for it is not what the fold gives: the Freeze is refused
 	g := newVXPartitions(t, nil, true)
-	g.extraChanges[1].Verdict = uint64(vrschema.VerdictAccepted)
+	expected := g.verdicts
+	g.extraChanges[1].Verdict = uint64(rootregistry.VerdictAccepted)
 	g.build()
+	g.verdicts = expected
 	g.orch = g.realOrchestration(t)
 	gen := g.genesis()
 	prep := g.must(gen, g.block(gen, 11, 1_010, [][]byte{g.record("prepare", 0, 11).Bytes()}))
 	_, err = g.exec(prep, g.block(prep, 12, 1_020, [][]byte{g.record("freeze", 0, 12).Bytes(), g.freezeV5(0)}))
-	require.ErrorIs(t, err, vradmit.ErrVerdicts)
+	require.ErrorIs(t, err, errTestRegistryVerdict)
 }
 
 // The acknowledgement gate covers an UpdatePartition: a target shard whose last configuration is not acknowledged refuses the Freeze.
@@ -346,7 +344,7 @@ func TestVRUpdatePartitionWaitsForTheShardsAcknowledgement(t *testing.T) {
 	g.ShardState.States[vxAgg].TR.Epoch++ // a configuration certified, its input record not yet at that epoch
 	prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
 	_, err := f.exec(prep, f.block(prep, 12, 1_020, [][]byte{f.record("freeze", 0, 12).Bytes(), f.freezeV5(0)}))
-	require.ErrorIs(t, err, vradmit.ErrAckGate)
+	require.ErrorIs(t, err, rootregistry.ErrAckGate)
 }
 
 // The install reads only committed, consistent artifacts: a v5 view that is not the retained candidate v6's, a missing v6 (the v5 view
@@ -373,7 +371,7 @@ func TestVRPartitionInstallRefusesInconsistentHistory(t *testing.T) {
 	require.NoError(t, o.SetGenesisIdentities(f.current.PartitionID, f.current.ShardID, f.k))
 	err = storage.InstallCommittedForTest(retained, o, checkpoint, commit)
 	require.ErrorIs(t, err, storage.ErrAssignmentHistory)
-	require.ErrorIs(t, err, vradmit.ErrInstall, "an old-hash mismatch at install is refused, never installed")
+	require.ErrorIs(t, err, rootregistry.ErrInstall, "an old-hash mismatch at install is refused, never installed")
 	confs, err := o.ShardConfigs(commit.ActivationRound)
 	require.NoError(t, err)
 	require.NotContains(t, confs, vxAdded, "nothing of the handoff is installed")
@@ -390,9 +388,9 @@ func TestVRAChangeOfAPartitionAddedInTheSameOutputIsRejectedInvalid(t *testing.T
 	require.NoError(t, err)
 	raw, err := types.Cbor.Marshal(succ)
 	require.NoError(t, err)
-	update, err := vrschema.EncodeChange(vrschema.KindUpdatePartition, uint64(f.added.PartitionID), f.added.ShardID.Bytes(), expected, raw)
+	update, err := rootregistry.EncodeChange(rootregistry.KindUpdatePartition, uint64(f.added.PartitionID), f.added.ShardID.Bytes(), expected, raw)
 	require.NoError(t, err)
-	f.extraChanges[1] = vrschema.RegistryChange{ID: 6, Kind: uint64(vrschema.KindUpdatePartition), Payload: update, Verdict: uint64(vrschema.VerdictInvalid)}
+	f.extraChanges[1] = rootregistry.RegistryChange{ID: 6, Kind: uint64(rootregistry.KindUpdatePartition), Payload: update, Verdict: uint64(rootregistry.VerdictInvalid)}
 	f.build()
 	f.orch = f.realOrchestration(t)
 	checkpoint, commit, retained := f.committed(t)
@@ -409,13 +407,14 @@ func TestVRAChangeOfAPartitionAddedInTheSameOutputIsRejectedInvalid(t *testing.T
 
 	// a candidate that claims Accepted for it is not what the fold gives: the Freeze is refused
 	g := newVXPartitions(t, nil, false)
-	g.extraChanges[1] = vrschema.RegistryChange{ID: 6, Kind: uint64(vrschema.KindUpdatePartition), Payload: update}
+	g.extraChanges[1] = rootregistry.RegistryChange{ID: 6, Kind: uint64(rootregistry.KindUpdatePartition), Payload: update}
 	g.build()
+	g.verdicts[6] = uint64(rootregistry.VerdictInvalid)
 	g.orch = g.realOrchestration(t)
 	gen := g.genesis()
 	prep := g.must(gen, g.block(gen, 11, 1_010, [][]byte{g.record("prepare", 0, 11).Bytes()}))
 	_, err = g.exec(prep, g.block(prep, 12, 1_020, [][]byte{g.record("freeze", 0, 12).Bytes(), g.freezeV5(0)}))
-	require.ErrorIs(t, err, vradmit.ErrVerdicts)
+	require.ErrorIs(t, err, errTestRegistryVerdict)
 }
 
 // vxEntry is the verified history's entry of the fixture's committed handoff (the trusted activation interface), over the body and record
@@ -500,10 +499,11 @@ func TestVRAnAdditionOfASplitShardIsRejectedInvalid(t *testing.T) {
 		f.added.ShardID = half
 		f.extraChanges[0].Payload, f.extraChanges[0].Verdict = f.addPayload(t), uint64(verdict)
 		f.build()
+		f.verdicts[5] = uint64(rootregistry.VerdictInvalid)
 		f.orch = f.realOrchestration(t)
 		return f
 	}
-	f := split(vrschema.VerdictInvalid)
+	f := split(rootregistry.VerdictInvalid)
 	checkpoint, commit, retained := f.committed(t)
 	require.EqualValues(t, 0b010, vradmitStaged(t, checkpoint), "the addition (the second bound change) is rejected")
 	require.NoError(t, storage.InstallCommittedForTest(retained, f.orch, checkpoint, commit))
@@ -517,11 +517,11 @@ func TestVRAnAdditionOfASplitShardIsRejectedInvalid(t *testing.T) {
 	require.NoError(t, err, "the first block of the epoch executes")
 	require.Nil(t, first.ShardState.States[vxAdded])
 
-	g := split(vrschema.VerdictAccepted)
+	g := split(rootregistry.VerdictAccepted)
 	gen := g.genesis()
 	prep := g.must(gen, g.block(gen, 11, 1_010, [][]byte{g.record("prepare", 0, 11).Bytes()}))
 	_, err = g.exec(prep, g.block(prep, 12, 1_020, [][]byte{g.record("freeze", 0, 12).Bytes(), g.freezeV5(0)}))
-	require.ErrorIs(t, err, vradmit.ErrVerdicts)
+	require.ErrorIs(t, err, errTestRegistryVerdict)
 }
 
 // The new partition's first certificate: the first block of the epoch creates the added shard from the installed configuration (the empty

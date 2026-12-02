@@ -3,6 +3,7 @@ package consensus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -10,18 +11,58 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
+
+type missFixture struct {
+	d, R    [32]byte
+	request possession.PoPRequest
+	nodes   []*types.NodeInfo
+	signers []abcrypto.Signer
+}
+
+func newMissFixture(t *testing.T) missFixture {
+	t.Helper()
+	f := missFixture{d: [32]byte{0x71}, R: [32]byte{0x72}}
+	f.request = possession.PoPRequest{Epoch: 1, Network: 5, Predecessor: make([]byte, 32),
+		ResultID: f.R[:], Roster: []uint64{3, 5}, Deadline: 100, Intent: f.d[:]}
+	for i := byte(1); i <= 5; i++ {
+		seed := [32]byte{31: i}
+		signer, err := abcrypto.NewInMemorySecp256K1SignerFromKey(seed[:])
+		require.NoError(t, err)
+		verifier, err := signer.Verifier()
+		require.NoError(t, err)
+		key, err := verifier.MarshalPublicKey()
+		require.NoError(t, err)
+		f.nodes = append(f.nodes, &types.NodeInfo{NodeID: fmt.Sprintf("r%d", i), SigKey: key, Stake: 1})
+		f.signers = append(f.signers, signer)
+	}
+	return f
+}
+
+func (f missFixture) certificate(t *testing.T, id uint64, signers ...int) possession.MissCertificate {
+	t.Helper()
+	d, err := f.request.Digest()
+	require.NoError(t, err)
+	msg, err := possession.MissStatementBytes(d, id)
+	require.NoError(t, err)
+	out := possession.MissCertificate{StakingID: id}
+	for _, i := range signers {
+		sig, err := f.signers[i-1].SignBytes(msg)
+		require.NoError(t, err)
+		out.Sigs = append(out.Sigs, possession.MissSig{NodeID: f.nodes[i-1].NodeID, Sig: sig})
+	}
+	return out
+}
 
 // #1319: the leader orders the PoP request of the committed opening's intent once, and attaches to an Expired rejection the miss
 // certificates it holds that alone reach the quorum, before the same rejection without them.
 
 func TestOrderPoPRequestOncePerIntent(t *testing.T) {
-	w := newVRWorld(t)
+	w := newMissFixture(t)
 	o := opening(w.d, 0, 30, 20, true)
-	v := &vrHandoff{svc: vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"}), opening: func() (storage.VROpening, bool, error) { return o, true, nil }}
-	x := vrManager(v)
+	x := localVRProposer(func() (storage.VROpening, bool, error) { return o, true, nil })
 	trialErr := error(nil)
 	trial := func(*rctypes.BlockData) error { return trialErr }
 	requests := func(b *rctypes.BlockData) [][32]byte {
@@ -46,8 +87,7 @@ func TestOrderPoPRequestOncePerIntent(t *testing.T) {
 	require.Empty(t, requests(b), "a refused trial orders nothing")
 	trialErr = nil
 
-	r, err := vrschedule.PoPRequestOf(w.in, w.d, 1)
-	require.NoError(t, err)
+	r := w.request
 	o.State.Request = &r
 	b = block()
 	x.orderPoPRequestWith(context.Background(), b, trial)
@@ -67,38 +107,15 @@ func TestOrderPoPRequestOncePerIntent(t *testing.T) {
 }
 
 func TestARejectionCarriesTheCertificatesThatStandAlone(t *testing.T) {
-	w := newVRWorld(t)
-	r, err := vrschedule.PoPRequestOf(w.in, w.d, 1)
-	require.NoError(t, err)
-	r.Deadline = 100
-	svc := vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})
-	c := w.committed(0)
-	c.Request, c.Progress, c.ProgressOK = &r, 5, true
-	svc.Update(c)
-	digest, err := r.Digest()
-	require.NoError(t, err)
-	state := func(i, id uint64) {
-		msg, err := possession.MissStatementBytes(digest, id)
-		require.NoError(t, err)
-		sig, err := w.Members[i].RK.Signer.SignBytes(msg)
-		require.NoError(t, err)
-		o, err := svc.OfferMiss(w.Members[i].Root, vrschedule.MissMessage{Request: digest, StakingID: id, Sig: sig})
-		require.NoError(t, err)
-		require.Equal(t, vrschedule.Retained, o)
-	}
-	for _, i := range []uint64{1, 2, 4} {
-		state(i, 3) // quorum 3 of the four incumbents
-	}
-	state(1, 5) // short of it
-
+	w := newMissFixture(t)
+	r := w.request
 	o := opening(w.d, 0, 30, 20, true)
 	o.State.Request = &r
-	v := &vrHandoff{svc: svc, opening: func() (storage.VROpening, bool, error) { return o, true, nil }}
-	x := vrManager(v)
-	tb := &types.RootTrustBaseV1{Epoch: 1}
-	for i := uint64(1); i <= 4; i++ {
-		tb.RootNodes = append(tb.RootNodes, &types.NodeInfo{NodeID: w.Members[i].Root, SigKey: w.Members[i].RK.Pub, Stake: 1})
-	}
+	x := localVRProposer(func() (storage.VROpening, bool, error) { return o, true, nil })
+	digest, err := r.Digest()
+	require.NoError(t, err)
+	x.vr.SetMisses(digest, []possession.MissCertificate{w.certificate(t, 3, 1, 2, 4), w.certificate(t, 5, 1)})
+	tb := &types.RootTrustBaseV1{Epoch: 1, RootNodes: w.nodes[:4]}
 	x.trustBase.Store(tb)
 
 	expired := rctypes.PosControl{Registry: true, Op: rctypes.OpRejectResult, Reject: &rctypes.RejectContext{Attempt: r.Attempt},
@@ -128,36 +145,16 @@ func TestARejectionCarriesTheCertificatesThatStandAlone(t *testing.T) {
 // #1319 review P3-5 and P3-1: the leader keeps the signers the trust base recognizes with a valid statement and judges the quorum on what
 // is left (one stale key does not cost the certificate), against the larger of the trust base's own threshold and Threshold(total).
 func TestTheLeaderTrimsUnknownSignersAndUsesTheTrustBaseThreshold(t *testing.T) {
-	w := newVRWorld(t)
-	r, err := vrschedule.PoPRequestOf(w.in, w.d, 1)
-	require.NoError(t, err)
-	r.Deadline = 100
-	svc := vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})
-	c := w.committed(0)
-	c.Request, c.Progress, c.ProgressOK = &r, 5, true
-	svc.Update(c)
-	digest, err := r.Digest()
-	require.NoError(t, err)
-	for i := uint64(1); i <= 4; i++ {
-		msg, err := possession.MissStatementBytes(digest, 3)
-		require.NoError(t, err)
-		sig, err := w.Members[i].RK.Signer.SignBytes(msg)
-		require.NoError(t, err)
-		o, err := svc.OfferMiss(w.Members[i].Root, vrschedule.MissMessage{Request: digest, StakingID: 3, Sig: sig})
-		require.NoError(t, err)
-		require.Equal(t, vrschedule.Retained, o)
-	}
+	w := newMissFixture(t)
+	r := w.request
 	o := opening(w.d, 0, 30, 20, true)
 	o.State.Request = &r
-	x := vrManager(&vrHandoff{svc: svc, opening: func() (storage.VROpening, bool, error) { return o, true, nil }})
-	tb := &types.RootTrustBaseV1{Epoch: 1}
-	for i := uint64(1); i <= 4; i++ {
-		key := w.Members[i].RK.Pub
-		if i == 4 {
-			key = w.Members[5].RK.Pub // a key the trust base holds for root 4 that did not sign
-		}
-		tb.RootNodes = append(tb.RootNodes, &types.NodeInfo{NodeID: w.Members[i].Root, SigKey: key, Stake: 1})
-	}
+	x := localVRProposer(func() (storage.VROpening, bool, error) { return o, true, nil })
+	digest, err := r.Digest()
+	require.NoError(t, err)
+	x.vr.SetMisses(digest, []possession.MissCertificate{w.certificate(t, 3, 1, 2, 3, 4)})
+	stale := &types.NodeInfo{NodeID: w.nodes[3].NodeID, SigKey: w.nodes[4].SigKey, Stake: w.nodes[3].Stake}
+	tb := &types.RootTrustBaseV1{Epoch: 1, RootNodes: append(append([]*types.NodeInfo(nil), w.nodes[:3]...), stale)}
 	x.trustBase.Store(tb)
 	ms := x.vrMissCertificates(w.R, r.Attempt)
 	require.Len(t, ms, 1, "the certificate survives without the stale signer")

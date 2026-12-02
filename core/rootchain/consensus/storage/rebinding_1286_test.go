@@ -6,8 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -42,9 +42,9 @@ func TestTheRecoveryOfARebindingPrimaryIsAdmittedAtBlockValidation(t *testing.T)
 	t.Run("K's delegates swapped", func(t *testing.T) {
 		p := installPendingRebinding(t)
 		sup := p.supersede(t, nil)
-		c, err := evmassign.DecodeCandidate(sup.preimage)
+		c, err := assignment.DecodeCandidate(sup.preimage)
 		require.NoError(t, err)
-		require.EqualValues(t, evmassign.KindRecovery, c.Kind)
+		require.EqualValues(t, assignment.KindRecovery, c.Kind)
 		b := append([]epochtrust.Binding(nil), c.Bindings...)
 		b[0].EVMNodeID, b[1].EVMNodeID = b[1].EVMNodeID, b[0].EVMNodeID
 		p.f.recovery.bindings = b

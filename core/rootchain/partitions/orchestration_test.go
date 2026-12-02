@@ -13,10 +13,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -540,9 +540,9 @@ func TestDerivedConfigurationWeightRules(t *testing.T) {
 	}
 }
 
-func testProvenance(t *testing.T) evmassign.Provenance {
+func testProvenance(t *testing.T) assignment.Provenance {
 	t.Helper()
-	p, err := identityfix.Provenance(1, 2, evmassign.KindPrimary, 2)
+	p, err := identityfix.Provenance(1, 2, assignment.KindPrimary, 2)
 	require.NoError(t, err)
 	return p
 }

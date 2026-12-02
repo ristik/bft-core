@@ -8,8 +8,9 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -97,7 +98,7 @@ func newVRChangePoPCmd() *cobra.Command {
 			if v == nil {
 				return fmt.Errorf("%w: the key is not a validator of partition %d", ErrVRChange, pdr.PartitionID)
 			}
-			msg, err := vrschema.ChangePoPMessage(c.network, vrschema.ValidatorRegistry, c.changeID, uint32(pdr.PartitionID), pdr.ShardID.Bytes(), raw, v.NodeID)
+			msg, err := rootregistry.ChangePoPMessage(c.network, vrschema.ValidatorRegistry, c.changeID, uint32(pdr.PartitionID), pdr.ShardID.Bytes(), raw, v.NodeID)
 			if err != nil {
 				return err
 			}
@@ -105,7 +106,7 @@ func newVRChangePoPCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out, err := json.MarshalIndent(evmassign.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig}, "", "  ")
+			out, err := json.MarshalIndent(assignment.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig}, "", "  ")
 			if err != nil {
 				return err
 			}
@@ -129,7 +130,7 @@ func newVRAddPartitionCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := evmassign.ValidateAssignment(pdr); err != nil {
+			if err := assignment.ValidateAssignment(pdr); err != nil {
 				return fmt.Errorf("%w: the roots would judge the configuration Invalid: %w", ErrVRChange, err)
 			}
 			pops, err := collectPoPs(pdr, popFiles)
@@ -140,11 +141,11 @@ func newVRAddPartitionCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			payload, err := vrschema.EncodeChange(vrschema.KindAddPartition, raw, popRaw)
+			payload, err := rootregistry.EncodeChange(rootregistry.KindAddPartition, raw, popRaw)
 			if err != nil {
 				return err
 			}
-			if err := judgeChange(c, vrschema.KindAddPartition, payload, nil); err != nil {
+			if err := judgeChange(c, rootregistry.KindAddPartition, payload, nil); err != nil {
 				return err
 			}
 			return c.write(cmd, []byte(vrschema.Hexb(payload)))
@@ -174,11 +175,11 @@ func newVRUpdatePartitionCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			payload, err := vrschema.EncodeChange(vrschema.KindUpdatePartition, uint64(succ.PartitionID), succ.ShardID.Bytes(), expected, raw)
+			payload, err := rootregistry.EncodeChange(rootregistry.KindUpdatePartition, uint64(succ.PartitionID), succ.ShardID.Bytes(), expected, raw)
 			if err != nil {
 				return err
 			}
-			if err := judgeChange(c, vrschema.KindUpdatePartition, payload, current); err != nil {
+			if err := judgeChange(c, rootregistry.KindUpdatePartition, payload, current); err != nil {
 				return err
 			}
 			return c.write(cmd, []byte(vrschema.Hexb(payload)))
@@ -215,36 +216,36 @@ func judgeChange(c vrChangeCommon, kind uint8, payload []byte, installed *types.
 	if err := vrschema.QueueCheck(kind, payload, vrschema.QueueEnv{}); err != nil {
 		return fmt.Errorf("%w: VR would refuse the payload at queue: %w", ErrVRChange, err)
 	}
-	in := vrschema.FoldInput{Network: c.network, Installed: map[vrschema.ShardKey]*types.PartitionDescriptionRecord{},
-		ReservedPartitions: []uint32{0xFFFFFFFF, 0xFFFFFFFE}, PartitionCeiling: vrschema.PartitionCeiling}
+	in := rootregistry.FoldInput{Network: c.network, Installed: map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{},
+		ReservedPartitions: []uint32{0xFFFFFFFF, 0xFFFFFFFE}, PartitionCeiling: rootregistry.PartitionCeiling}
 	if installed != nil {
-		in.Installed[vrschema.ShardKey{Partition: uint32(installed.PartitionID), Shard: string(installed.ShardID.Bytes())}] = installed
+		in.Installed[rootregistry.ShardKey{Partition: uint32(installed.PartitionID), Shard: string(installed.ShardID.Bytes())}] = installed
 	}
-	verdicts, err := vrschema.FoldVerdicts(in, []vrschema.RegistryChange{{ID: c.changeID, Kind: uint64(kind), Payload: payload}})
+	verdicts, err := vrschema.FoldVerdicts(in, []rootregistry.RegistryChange{{ID: c.changeID, Kind: uint64(kind), Payload: payload}})
 	if err != nil {
 		return errors.Join(ErrVRChange, err)
 	}
-	if verdicts[0] != vrschema.VerdictAccepted {
+	if verdicts[0] != rootregistry.VerdictAccepted {
 		return fmt.Errorf("%w: the roots would reject the change: %s", ErrVRChange, vrschema.VerdictNames[verdicts[0]])
 	}
 	return nil
 }
 
 // collectPoPs reads every validator's possession proof and returns them in the configuration's validator order.
-func collectPoPs(pdr *types.PartitionDescriptionRecord, popFiles []string) ([]evmassign.PoP, error) {
-	byNode := map[string]evmassign.PoP{}
+func collectPoPs(pdr *types.PartitionDescriptionRecord, popFiles []string) ([]assignment.PoP, error) {
+	byNode := map[string]assignment.PoP{}
 	for _, f := range popFiles {
 		b, err := os.ReadFile(f) // #nosec G304 -- operator supplied local file
 		if err != nil {
 			return nil, err
 		}
-		var p evmassign.PoP
+		var p assignment.PoP
 		if err := json.Unmarshal(b, &p); err != nil {
 			return nil, fmt.Errorf("decoding possession proof %q: %w", f, err)
 		}
 		byNode[p.NodeID] = p
 	}
-	pops := make([]evmassign.PoP, 0, len(pdr.Validators))
+	pops := make([]assignment.PoP, 0, len(pdr.Validators))
 	for _, v := range pdr.Validators {
 		p, ok := byNode[v.NodeID]
 		if !ok {
@@ -273,7 +274,7 @@ nodes of the shard switch to the new set at the activation round of the next epo
 			if err != nil {
 				return err
 			}
-			if err := evmassign.ValidateSuccessor(current, succ); err != nil {
+			if err := assignment.ValidateSuccessor(current, succ); err != nil {
 				return fmt.Errorf("%w: the roots would judge the successor Invalid (only the validators may change, at epoch + 1): %w", ErrVRChange, err)
 			}
 			pops, err := collectPoPs(succ, popFiles)
@@ -288,11 +289,11 @@ nodes of the shard switch to the new set at the activation round of the next epo
 			if err != nil {
 				return err
 			}
-			payload, err := vrschema.EncodeChange(vrschema.KindReplaceAggregator, uint64(succ.PartitionID), succ.ShardID.Bytes(), expected, raw, popRaw)
+			payload, err := rootregistry.EncodeChange(rootregistry.KindReplaceAggregator, uint64(succ.PartitionID), succ.ShardID.Bytes(), expected, raw, popRaw)
 			if err != nil {
 				return err
 			}
-			if err := judgeChange(c, vrschema.KindReplaceAggregator, payload, current); err != nil {
+			if err := judgeChange(c, rootregistry.KindReplaceAggregator, payload, current); err != nil {
 				return err
 			}
 			return c.write(cmd, []byte(vrschema.Hexb(payload)))
@@ -314,11 +315,11 @@ func newVRCommitteeLimitsCmd() *cobra.Command {
 an output must have nMin <= size <= nMax, or be strictly closer to that range than the committee in force, so lowering nMax below the
 current size shrinks the committee over several outputs instead of failing it.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			payload, err := vrschema.EncodeChange(vrschema.KindCommitteeLimits, uint64(nMin), uint64(nTarget), uint64(nMax))
+			payload, err := rootregistry.EncodeChange(rootregistry.KindCommitteeLimits, uint64(nMin), uint64(nTarget), uint64(nMax))
 			if err != nil {
 				return err
 			}
-			if err := vrschema.QueueCheck(vrschema.KindCommitteeLimits, payload, vrschema.QueueEnv{}); err != nil {
+			if err := vrschema.QueueCheck(rootregistry.KindCommitteeLimits, payload, vrschema.QueueEnv{}); err != nil {
 				return fmt.Errorf("%w: VR would refuse the payload at queue: %w", ErrVRChange, err)
 			}
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), vrschema.Hexb(payload))

@@ -10,72 +10,46 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
-
-// ShardKey names one installed shard: the partition and the shard id bytes (bft-go-base ShardID.Bytes()).
-type ShardKey struct {
-	Partition uint32
-	Shard     string
-}
-
-// FoldInput is everything the verdicts read (design section 3.5.4). It changes only at a committed handoff.
-type FoldInput struct {
-	Network            uint64 // root network id
-	SuccessorRootEpoch uint64
-	Installed          map[ShardKey]*types.PartitionDescriptionRecord
-	ReservedPartitions []uint32 // 0xFFFFFFFF, 0xFFFFFFFE, the EVM partition, the control partition
-	PartitionCeiling   uint32   // 64
-	Schedule           []epochrules.Activation
-}
 
 // ErrFoldList refuses a RegistryChanges list VR could never have bound (the candidate is invalid; no verdict applies).
 var ErrFoldList = errors.New("vrschema: registry change list is not bindable")
 
-// ChangePoPMessage is the VR-context possession message one validator key signs at queue time: CBOR(["UNICITY_VR_CHANGE_POP", 1,
-// network, VR, changeId, partition, shard, keccak256(pdr), nodeId]) with network the root network id, VR the 20-byte address and
-// keccak256 over the exact canonical PDR bytes carried in the payload.
-func ChangePoPMessage(network uint64, registry [20]byte, changeID uint64, partition uint32, shard []byte, pdr []byte, nodeID string) ([]byte, error) {
-	h := ethcrypto.Keccak256(pdr)
-	if shard == nil {
-		shard = []byte{}
-	}
-	return types.Cbor.Marshal([]any{ChangePoPDomain, uint64(1), network, registry[:], changeID, uint64(partition), shard, h, nodeID})
-}
-
 func decodePDR(b []byte) (*types.PartitionDescriptionRecord, error) {
 	var p types.PartitionDescriptionRecord
 	if len(b) == 0 || types.Cbor.Unmarshal(b, &p) != nil {
-		return nil, ErrCanonical
+		return nil, vrword.ErrCanonical
 	}
 	again, err := types.Cbor.Marshal(&p)
 	if err != nil || !bytes.Equal(again, b) {
-		return nil, ErrCanonical
+		return nil, vrword.ErrCanonical
 	}
 	return &p, nil
 }
 
 // decodePoPs accepts exactly the canonical CBOR array of PoPs; null (0xf6) is not an array and re-encodes to 0x80, so it is refused.
-func decodePoPs(b []byte) ([]evmassign.PoP, error) {
-	var ps []evmassign.PoP
+func decodePoPs(b []byte) ([]assignment.PoP, error) {
+	var ps []assignment.PoP
 	if len(b) == 0 || types.Cbor.Unmarshal(b, &ps) != nil {
-		return nil, ErrCanonical
+		return nil, vrword.ErrCanonical
 	}
 	if ps == nil {
-		ps = []evmassign.PoP{}
+		ps = []assignment.PoP{}
 	}
 	again, err := types.Cbor.Marshal(ps)
 	if err != nil || !bytes.Equal(again, b) {
-		return nil, ErrCanonical
+		return nil, vrword.ErrCanonical
 	}
 	return ps, nil
 }
 
 // verifyChangePoPs: exactly one proof per validator, in validator order, by the validator's own key, with a canonical recovery byte.
-func verifyChangePoPs(in FoldInput, changeID uint64, pdr *types.PartitionDescriptionRecord, pdrBytes []byte, pops []evmassign.PoP) error {
+func verifyChangePoPs(in rootregistry.FoldInput, changeID uint64, pdr *types.PartitionDescriptionRecord, pdrBytes []byte, pops []assignment.PoP) error {
 	if len(pops) != len(pdr.Validators) {
 		return errors.New("pop count")
 	}
@@ -84,7 +58,7 @@ func verifyChangePoPs(in FoldInput, changeID uint64, pdr *types.PartitionDescrip
 		if p.NodeID != v.NodeID || !bytes.Equal(p.Key, v.SigKey) || len(p.Signature) != 65 {
 			return fmt.Errorf("pop %d names another validator", i)
 		}
-		msg, err := ChangePoPMessage(in.Network, ValidatorRegistry, changeID, uint32(pdr.PartitionID), pdr.ShardID.Bytes(), pdrBytes, v.NodeID)
+		msg, err := rootregistry.ChangePoPMessage(in.Network, ValidatorRegistry, changeID, uint32(pdr.PartitionID), pdr.ShardID.Bytes(), pdrBytes, v.NodeID)
 		if err != nil {
 			return err
 		}
@@ -143,11 +117,11 @@ func sameValidators(a, b []*types.NodeInfo) bool {
 // Only an Accepted change updates the tentative state (installed PDRs, the partition count, the effective schedule) and enters the
 // Duplicate set. EVM-side and membership kinds are Accepted. The shard acknowledgement gate is not a fold input (AckGate). Local proof
 // verification support is never consulted (proofconfig.go).
-func FoldVerdicts(in FoldInput, rc []RegistryChange) ([]uint8, error) {
+func FoldVerdicts(in rootregistry.FoldInput, rc []rootregistry.RegistryChange) ([]uint8, error) {
 	if err := CheckRegistryChangesShape(rc); err != nil {
 		return nil, err
 	}
-	tentative := map[ShardKey]*types.PartitionDescriptionRecord{}
+	tentative := map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{}
 	for k, v := range in.Installed {
 		tentative[k] = v
 	}
@@ -170,41 +144,41 @@ func FoldVerdicts(in FoldInput, rc []RegistryChange) ([]uint8, error) {
 	for i, c := range rc {
 		k := uint8(c.Kind)
 		dk := fmt.Sprintf("%d/%x", k, PayloadHash(c.Payload))
-		v, derr := DecodeChangePayload(k, c.Payload)
-		verdict := VerdictAccepted
+		v, derr := rootregistry.DecodeChangePayload(k, c.Payload)
+		verdict := rootregistry.VerdictAccepted
 		switch {
 		case accepted[dk]:
-			verdict = VerdictDuplicate
+			verdict = rootregistry.VerdictDuplicate
 		case derr != nil:
-			if !RootSide(k) && k != KindScheduleActivation {
+			if !rootregistry.RootSide(k) && k != rootregistry.KindScheduleActivation {
 				return nil, fmt.Errorf("%w: entry %d of kind %d does not decode", ErrFoldList, i, k)
 			}
-			verdict = VerdictMalformed
+			verdict = rootregistry.VerdictMalformed
 		default:
-			scope, serr := ChangeScope(k, c.Payload)
+			scope, serr := rootregistry.ChangeScope(k, c.Payload)
 			switch {
 			case serr != nil || embeddedMalformed(k, v):
-				verdict = VerdictMalformed // claims no scope
+				verdict = rootregistry.VerdictMalformed // claims no scope
 			case scope != "" && claimed[scope] && !Singleton(k):
-				verdict = VerdictConflict
+				verdict = rootregistry.VerdictConflict
 			default:
 				if scope != "" {
 					claimed[scope] = true
 				}
 				switch k {
-				case KindReplaceAggregator, KindUpdatePartition:
+				case rootregistry.KindReplaceAggregator, rootregistry.KindUpdatePartition:
 					verdict = foldShard(in, c.ID, k, v, tentative)
-				case KindAddPartition:
+				case rootregistry.KindAddPartition:
 					verdict = foldAdd(in, c.ID, v, tentative, added, reserved, partitions())
-				case KindScheduleActivation:
+				case rootregistry.KindScheduleActivation:
 					s := Schedule{RuleID: v[0].(vrword.Word), ReleaseDigest: v[1].(vrword.Word), RootEpoch: v[2].(uint64), NotBeforeUcTime: v[3].(uint64)}
-					if verdict = ScheduleVerdict(s, in.SuccessorRootEpoch, effective); verdict == VerdictAccepted {
+					if verdict = ScheduleVerdict(s, in.SuccessorRootEpoch, effective); verdict == rootregistry.VerdictAccepted {
 						effective[s.RuleID] = epochrules.Activation{RuleID: s.RuleID, RootEpoch: s.RootEpoch, NotBeforeUcTime: s.NotBeforeUcTime, State: epochrules.ActActive, ChangeID: c.ID}
 					}
 				}
 			}
 		}
-		if verdict == VerdictAccepted {
+		if verdict == rootregistry.VerdictAccepted {
 			accepted[dk] = true
 		}
 		out[i] = verdict
@@ -216,14 +190,14 @@ func FoldVerdicts(in FoldInput, rc []RegistryChange) ([]uint8, error) {
 // CBOR PoP list (kinds 6, 7). It is judged before the scope, so a Malformed change never claims one.
 func embeddedMalformed(k uint8, v []any) bool {
 	switch k {
-	case KindReplaceAggregator:
+	case rootregistry.KindReplaceAggregator:
 		_, e1 := decodePDR(v[3].([]byte))
 		_, e2 := decodePoPs(v[4].([]byte))
 		return e1 != nil || e2 != nil
-	case KindUpdatePartition:
+	case rootregistry.KindUpdatePartition:
 		_, e := decodePDR(v[3].([]byte))
 		return e != nil
-	case KindAddPartition:
+	case rootregistry.KindAddPartition:
 		_, e1 := decodePDR(v[0].([]byte))
 		_, e2 := decodePoPs(v[1].([]byte))
 		return e1 != nil || e2 != nil
@@ -233,116 +207,116 @@ func embeddedMalformed(k uint8, v []any) bool {
 
 // CheckRegistryChangesShape is the stateless list shape the fold requires (CheckRegistryChanges without verdict values and without
 // the scoped-singleton rule, which the fold judges defensively as Conflict).
-func CheckRegistryChangesShape(rc []RegistryChange) error {
-	cp := make([]RegistryChange, len(rc))
+func CheckRegistryChangesShape(rc []rootregistry.RegistryChange) error {
+	cp := make([]rootregistry.RegistryChange, len(rc))
 	for i, c := range rc {
 		cp[i] = c
 		cp[i].Verdict = 0
 	}
-	if err := checkRegistryBounds(cp); err != nil {
+	if err := rootregistry.CheckRegistryBounds(cp); err != nil {
 		return errors.Join(ErrFoldList, err)
 	}
 	return nil
 }
 
-func foldShard(in FoldInput, id uint64, k uint8, v []any, tentative map[ShardKey]*types.PartitionDescriptionRecord) uint8 {
-	key := ShardKey{uint32(v[0].(uint64)), string(v[1].([]byte))}
+func foldShard(in rootregistry.FoldInput, id uint64, k uint8, v []any, tentative map[rootregistry.ShardKey]*types.PartitionDescriptionRecord) uint8 {
+	key := rootregistry.ShardKey{Partition: uint32(v[0].(uint64)), Shard: string(v[1].([]byte))}
 	expected, succBytes := v[2].(vrword.Word), v[3].([]byte)
 	succ, err := decodePDR(succBytes)
 	if err != nil {
-		return VerdictMalformed
+		return rootregistry.VerdictMalformed
 	}
-	var pops []evmassign.PoP
-	if k == KindReplaceAggregator {
+	var pops []assignment.PoP
+	if k == rootregistry.KindReplaceAggregator {
 		if pops, err = decodePoPs(v[4].([]byte)); err != nil {
-			return VerdictMalformed
+			return rootregistry.VerdictMalformed
 		}
 	}
 	cur := tentative[key]
 	// the target is an installed shard: one that exists only through an earlier Accepted AddPartition of this list is Invalid (FD-29), so
 	// a kind 6 or 8 change never needs an acknowledgement fact that does not exist yet, and an addition is always an epoch-0 creation
 	if cur == nil || in.Installed[key] == nil || cur.PartitionTypeID == epochtrust.EVMPartitionTypeID {
-		return VerdictInvalid
+		return rootregistry.VerdictInvalid
 	}
 	h, err := epochtrust.PDRHash(cur)
 	if err != nil || h != expected {
-		return VerdictConflict
+		return rootregistry.VerdictConflict
 	}
 	if succ.NetworkID != cur.NetworkID || uint64(succ.NetworkID) != in.Network || succ.PartitionID != cur.PartitionID ||
 		!bytes.Equal(succ.ShardID.Bytes(), []byte(key.Shard)) || uint32(succ.PartitionID) != key.Partition {
-		return VerdictInvalid
+		return rootregistry.VerdictInvalid
 	}
 	switch k {
-	case KindReplaceAggregator:
-		if evmassign.ValidateSuccessor(cur, succ) != nil || ProofConfigValid(succ.PartitionParams) != nil {
-			return VerdictInvalid
+	case rootregistry.KindReplaceAggregator:
+		if assignment.ValidateSuccessor(cur, succ) != nil || rootregistry.ProofConfigValid(succ.PartitionParams) != nil {
+			return rootregistry.VerdictInvalid
 		}
 		if verifyChangePoPs(in, id, succ, succBytes, pops) != nil {
-			return VerdictBadPoP
+			return rootregistry.VerdictBadPoP
 		}
-	case KindUpdatePartition:
-		if succ.IsValid() != nil || ProofConfigValid(succ.PartitionParams) != nil || succ.PartitionTypeID != cur.PartitionTypeID || succ.TypeIDLen != cur.TypeIDLen || succ.UnitIDLen != cur.UnitIDLen ||
+	case rootregistry.KindUpdatePartition:
+		if succ.IsValid() != nil || rootregistry.ProofConfigValid(succ.PartitionParams) != nil || succ.PartitionTypeID != cur.PartitionTypeID || succ.TypeIDLen != cur.TypeIDLen || succ.UnitIDLen != cur.UnitIDLen ||
 			cur.Epoch == ^uint64(0) || succ.Epoch != cur.Epoch+1 || succ.EpochStart != 0 || !sameValidators(cur.Validators, succ.Validators) ||
 			!executableSet(succ.Validators) {
-			return VerdictInvalid
+			return rootregistry.VerdictInvalid
 		}
 	}
 	tentative[key] = succ
-	return VerdictAccepted
+	return rootregistry.VerdictAccepted
 }
 
-func foldAdd(in FoldInput, id uint64, v []any, tentative map[ShardKey]*types.PartitionDescriptionRecord, added map[uint32]bool, reserved map[uint32]bool, count int) uint8 {
+func foldAdd(in rootregistry.FoldInput, id uint64, v []any, tentative map[rootregistry.ShardKey]*types.PartitionDescriptionRecord, added map[uint32]bool, reserved map[uint32]bool, count int) uint8 {
 	pdrBytes := v[0].([]byte)
 	pdr, err := decodePDR(pdrBytes)
 	if err != nil {
-		return VerdictMalformed
+		return rootregistry.VerdictMalformed
 	}
 	pops, err := decodePoPs(v[1].([]byte))
 	if err != nil {
-		return VerdictMalformed
+		return rootregistry.VerdictMalformed
 	}
 	p := uint32(pdr.PartitionID)
 	if added[p] {
-		return VerdictConflict
+		return rootregistry.VerdictConflict
 	}
 	for k := range tentative {
 		if k.Partition == p {
-			return VerdictInvalid
+			return rootregistry.VerdictInvalid
 		}
 	}
 	// a new partition is one unsplit shard: its ShardID has zero bits, the only one-shard scheme (FD-30)
 	if reserved[p] || pdr.PartitionTypeID == epochtrust.EVMPartitionTypeID || uint64(pdr.NetworkID) != in.Network || pdr.Epoch != 0 ||
-		pdr.EpochStart != 0 || pdr.ShardID.Length() != 0 || evmassign.ValidateAssignment(pdr) != nil || ProofConfigValid(pdr.PartitionParams) != nil {
-		return VerdictInvalid
+		pdr.EpochStart != 0 || pdr.ShardID.Length() != 0 || assignment.ValidateAssignment(pdr) != nil || rootregistry.ProofConfigValid(pdr.PartitionParams) != nil {
+		return rootregistry.VerdictInvalid
 	}
 	if uint32(count+1) > in.PartitionCeiling {
-		return VerdictCeiling
+		return rootregistry.VerdictCeiling
 	}
 	if verifyChangePoPs(in, id, pdr, pdrBytes, pops) != nil {
-		return VerdictBadPoP
+		return rootregistry.VerdictBadPoP
 	}
-	tentative[ShardKey{p, string(pdr.ShardID.Bytes())}] = pdr
+	tentative[rootregistry.ShardKey{Partition: p, Shard: string(pdr.ShardID.Bytes())}] = pdr
 	added[p] = true
-	return VerdictAccepted
+	return rootregistry.VerdictAccepted
 }
 
 // AckGate is the shard acknowledgement gate at the Freeze block: every Accepted kind 6 or 8 change targets a shard X with
 // si.TR.Epoch == si.IR.Epoch for X (acked[X] true), and so does the EVM shard. It returns the first unacknowledged change index.
-func AckGate(rc []RegistryChange, verdicts []uint8, acked map[ShardKey]bool, evmAcked bool) (int, bool) {
+func AckGate(rc []rootregistry.RegistryChange, verdicts []uint8, acked map[rootregistry.ShardKey]bool, evmAcked bool) (int, bool) {
 	if !evmAcked {
 		return -1, false
 	}
 	idx := make([]int, 0)
 	for i, c := range rc {
-		if verdicts[i] != VerdictAccepted || (uint8(c.Kind) != KindReplaceAggregator && uint8(c.Kind) != KindUpdatePartition) {
+		if verdicts[i] != rootregistry.VerdictAccepted || (uint8(c.Kind) != rootregistry.KindReplaceAggregator && uint8(c.Kind) != rootregistry.KindUpdatePartition) {
 			continue
 		}
 		idx = append(idx, i)
 	}
 	sort.Ints(idx)
 	for _, i := range idx {
-		v, err := DecodeChangePayload(uint8(rc[i].Kind), rc[i].Payload)
-		if err != nil || !acked[ShardKey{uint32(v[0].(uint64)), string(v[1].([]byte))}] {
+		v, err := rootregistry.DecodeChangePayload(uint8(rc[i].Kind), rc[i].Payload)
+		if err != nil || !acked[rootregistry.ShardKey{Partition: uint32(v[0].(uint64)), Shard: string(v[1].([]byte))}] {
 			return i, false
 		}
 	}

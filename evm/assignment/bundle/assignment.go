@@ -6,8 +6,8 @@ import (
 
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -28,7 +28,7 @@ func AssignmentStepOf(b handoffdelivery.Bundle, v handoffdelivery.Verified) (han
 		step.OldActiveConfHash, step.NewActiveConfHash = installed, installed
 		return step, nil
 	}
-	c, err := evmassign.DecodeCommittedCandidate(b.Candidate)
+	c, err := assignment.DecodeCommittedCandidate(b.Candidate)
 	if err != nil {
 		return step, errors.Join(handoffdelivery.ErrBundle, err)
 	}
@@ -66,7 +66,7 @@ func AssignmentConf(b handoffdelivery.Bundle) (*types.PartitionDescriptionRecord
 	if len(b.Candidate) == 0 {
 		return nil, false, nil
 	}
-	_, activated, err := evmassign.ActivatedFromPreimage(b.Candidate, b.Proof.Record.ActivationRound)
+	_, activated, err := assignment.ActivatedFromPreimage(b.Candidate, b.Proof.Record.ActivationRound)
 	if err != nil {
 		return nil, false, errors.Join(handoffdelivery.ErrBundle, err)
 	}

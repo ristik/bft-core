@@ -10,9 +10,6 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/pos/reject"
-	"github.com/unicitynetwork/bft-core/evm/pos/state"
-	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 )
 
 // This exercises RejectResult at the consensus manager: a non-leader discovers a due result and offers it, the leader orders
@@ -85,31 +82,24 @@ func TestNoRejectionWhereTheBlockOrdersAHandoffRecordOrAlreadyHasOne(t *testing.
 	require.True(t, cm.orderRejectionWith(context.Background(), plain, 11, trialOK), "the control: a queued rejection is ordered")
 }
 
-// The automatic path end to end, with no operator: a non-leader's builder finds the fixture's lost result in a real state, offers it through
-// the signed submission path, the leader takes it into its queue (the witness pulled as a voter would), prefers it to a fresh Prepare and
-// orders it.
+// A rejection prepared by another root is offered through the signed
+// submission path and preferred to a fresh Prepare when trial execution agrees.
 func TestANonLeadersDueRejectionReachesTheLeaderAndIsOrderedBeforeAFreshPrepare(t *testing.T) {
 	cms := submissionCMs(t)
 	leader, other := cms[0], cms[1]
-	r := evmstatetest.LoadRejectable(t, "../../../evm/pos/state/testdata/publication.json", "lost", 100_000)
-	var offered []*drctypes.PosControl
-	svc, err := posreject.New(posreject.Config{Deployment: testDeployment, Pins: r.Pins, Proofs: func([32]byte) evmstate.ProofSource { return r.Source },
-		Submit: func(ctx context.Context, c drctypes.PosControl, witness []byte) error {
-			offered = append(offered, &c)
-			return other.SubmitPosControl(ctx, c, witness)
-		}})
-	require.NoError(t, err)
-	rc := storage.RejectionContext{Parent: storage.EVMParent{StateRoot: r.StateRoot, BlockHash: [32]byte{0xb1}}, Predecessor: [32]byte{0x77}, Attempt: 0}
-	svc.Prepare(rc)
-	svc.Wait()
-	require.Len(t, offered, 1, "offered by the non-leader without an operator")
+	result := [32]byte{0xa1}
+	witness := []byte("certified rejection witness")
+	c := rejection(witness)
+	c.ChainID, c.Custody = testDeployment.ChainID, testDeployment.Custody
+	c.Data = result[:]
+	c.Reject.PredecessorBodyID = [32]byte{0x77}
+	c.Reject.EVMBlockHash, c.Reject.EVMStateRoot = [32]byte{0xb1}, [32]byte{0xb2}
+	require.NoError(t, other.SubmitPosControl(context.Background(), c, witness))
 	require.Equal(t, 1, other.posQueue.len())
 
-	// what the network delivers to the leader: the signed submission; the leader pulls the witness from the submitter
-	p, ok := svc.Ready(rc)
-	require.True(t, ok)
-	require.NoError(t, leader.blockStore().StoreWitness(p.Witness))
-	require.NoError(t, leader.onPosControlSubmission(context.Background(), signed(t, other, *offered[0])))
+	// The witness is pulled before the signed control is accepted by the leader.
+	require.NoError(t, leader.blockStore().StoreWitness(witness))
+	require.NoError(t, leader.onPosControlSubmission(context.Background(), signed(t, other, c)))
 
 	parentQC := leader.blockStore().GetHighQc()
 	round := parentQC.GetRound() + 1
@@ -119,7 +109,7 @@ func TestANonLeadersDueRejectionReachesTheLeaderAndIsOrderedBeforeAFreshPrepare(
 		"a valid due rejection is ordered before a fresh Prepare")
 	block := proposalBlock()
 	require.True(t, leader.orderRejectionWith(context.Background(), block, parentQC.GetRound(), trialOK))
-	require.Equal(t, r.ResultID[:], block.Payload.PosControls[0].Data)
+	require.Equal(t, result[:], block.Payload.PosControls[0].Data)
 }
 
 // Nothing ready, nothing preferred: a leader with no rejection never holds a Prepare back.

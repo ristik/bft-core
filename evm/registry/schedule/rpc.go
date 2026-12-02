@@ -17,7 +17,8 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
@@ -173,9 +174,9 @@ func (r RPC) OpenOutput(ctx context.Context, blockHash, stateRoot [32]byte) (*vr
 
 // Served reads R's served preimages at a block through VR's views: the captured members with their binding preimages and the bound
 // changes with their payloads. Nothing here is verified; NewIntent hash-verifies it against the proven output record.
-func (r RPC) Served(ctx context.Context, blockHash [32]byte, res vrword.Word) ([]evmassign.Identity, []vrschema.RegistryChange, error) {
-	var members []evmassign.Identity
-	var changes []vrschema.RegistryChange
+func (r RPC) Served(ctx context.Context, blockHash [32]byte, res vrword.Word) ([]assignment.Identity, []rootregistry.RegistryChange, error) {
+	var members []assignment.Identity
+	var changes []rootregistry.RegistryChange
 	ret, err := r.call(ctx, blockHash, "output", [32]byte(res))
 	if err != nil {
 		return nil, nil, err
@@ -189,7 +190,7 @@ func (r RPC) Served(ctx context.Context, blockHash [32]byte, res vrword.Word) ([
 		}
 		b := abi.ConvertType(bret[0], new(abiBinding)).(*abiBinding)
 		id := vrword.U64(m.Id)
-		members = append(members, evmassign.Identity{StakingID: id[:], Generation: m.Generation, RootNodeID: b.RootNodeID, RootKey: bytes.Clone(b.RootKey),
+		members = append(members, assignment.Identity{StakingID: id[:], Generation: m.Generation, RootNodeID: b.RootNodeID, RootKey: bytes.Clone(b.RootKey),
 			EVMNodeID: b.EvmNodeID, EVMKey: bytes.Clone(b.EvmKey), Weight: m.Weight, RawWeight: m.RawWeight, OperatorPayee: bytes.Clone(m.Payee[:]),
 			ExposureDigest: bytes.Clone(m.ExposureDigest[:])})
 	}
@@ -199,7 +200,7 @@ func (r RPC) Served(ctx context.Context, blockHash [32]byte, res vrword.Word) ([
 			return nil, nil, err
 		}
 		c := abi.ConvertType(cret[0], new(abiChange)).(*abiChange)
-		changes = append(changes, vrschema.RegistryChange{ID: id, Kind: uint64(c.Kind), Payload: bytes.Clone(c.Payload)})
+		changes = append(changes, rootregistry.RegistryChange{ID: id, Kind: uint64(c.Kind), Payload: bytes.Clone(c.Payload)})
 	}
 	return members, changes, nil
 }

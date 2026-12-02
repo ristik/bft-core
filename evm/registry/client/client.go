@@ -12,6 +12,7 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rpc"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -324,11 +325,11 @@ type ModuleAction struct {
 
 // DecodeModuleAction reads a ModuleAction payload abi.encode(address module, bytes action) whose action is abi.encode(uint64, uint64).
 func DecodeModuleAction(payload []byte) (ModuleAction, bool) {
-	outer, err := vrschema.DecodeABI([]string{"address", "bytes"}, payload)
+	outer, err := vrword.DecodeABI([]string{"address", "bytes"}, payload)
 	if err != nil {
 		return ModuleAction{}, false
 	}
-	inner, err := vrschema.DecodeABI([]string{"uint64", "uint64"}, outer[1].([]byte))
+	inner, err := vrword.DecodeABI([]string{"uint64", "uint64"}, outer[1].([]byte))
 	if err != nil {
 		return ModuleAction{}, false
 	}
@@ -337,11 +338,11 @@ func DecodeModuleAction(payload []byte) (ModuleAction, bool) {
 
 // EncodeModuleAction is the ModuleAction payload for a PoA action (what the Foundation multisig queues as change kind 2).
 func EncodeModuleAction(module ethcommon.Address, action, id uint64) ([]byte, error) {
-	inner, err := vrschema.EncodeABI([]string{"uint64", "uint64"}, []any{action, id})
+	inner, err := vrword.EncodeABI([]string{"uint64", "uint64"}, []any{action, id})
 	if err != nil {
 		return nil, err
 	}
-	return vrschema.EncodeABI([]string{"address", "bytes"}, []any{[20]byte(module), inner})
+	return vrword.EncodeABI([]string{"address", "bytes"}, []any{[20]byte(module), inner})
 }
 
 // IdentitiesOf finds the identities registered by owner from VR's Registered(id indexed, owner indexed, bindingRef) logs, oldest first,

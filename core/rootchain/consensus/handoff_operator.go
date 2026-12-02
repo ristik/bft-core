@@ -14,12 +14,12 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
@@ -368,7 +368,7 @@ func intentSummary(network uint64, predecessor []byte, attempt uint64) []byte {
 // PlanHandoff builds the plan of a handoff from this validator's committed checkpoint and registers it as the validator's intent:
 // the unsigned message the leader orders a Prepare for. It binds no EVM parent. Every old validator is given the same message
 // (AcceptHandoffIntent) and endorses it only after the Prepare is committed (EndorseHandoff).
-func (x *ConsensusManager) PlanHandoff(next *types.RootTrustBaseV1, proposal *evmassign.Proposal) (abdrc.HandoffApprovalMsg, error) {
+func (x *ConsensusManager) PlanHandoff(next *types.RootTrustBaseV1, proposal *assignment.Proposal) (abdrc.HandoffApprovalMsg, error) {
 	// an operator entry point runs in one published consensus context, never during an in-process epoch switch (#1086)
 	var out abdrc.HandoffApprovalMsg
 	err := x.operator(func() (err error) {
@@ -378,7 +378,7 @@ func (x *ConsensusManager) PlanHandoff(next *types.RootTrustBaseV1, proposal *ev
 	return out, err
 }
 
-func (x *ConsensusManager) opPlanHandoff(next *types.RootTrustBaseV1, proposal *evmassign.Proposal) (abdrc.HandoffApprovalMsg, error) {
+func (x *ConsensusManager) opPlanHandoff(next *types.RootTrustBaseV1, proposal *assignment.Proposal) (abdrc.HandoffApprovalMsg, error) {
 	state, err := x.blockStore().GetState()
 	if err != nil {
 		return abdrc.HandoffApprovalMsg{}, ErrHandoffApproval
@@ -505,7 +505,7 @@ func (x *ConsensusManager) pendingIntent(attempt uint64) *abdrc.HandoffApprovalM
 	return &cloned
 }
 
-func (x *ConsensusManager) buildHandoffPlanFromState(next *types.RootTrustBaseV1, state *abdrc.StateMsg, proposal *evmassign.Proposal) (abdrc.HandoffApprovalMsg, error) {
+func (x *ConsensusManager) buildHandoffPlanFromState(next *types.RootTrustBaseV1, state *abdrc.StateMsg, proposal *assignment.Proposal) (abdrc.HandoffApprovalMsg, error) {
 	// The legacy planner derives unit-stake V2 bodies; in a V3 epoch it can only fail on a member's weight (node.Stake != 1) with no
 	// diagnosis, so name the refusal first.
 	if x.currentBodyVersion() == q3format.BodyVersion {
@@ -677,7 +677,7 @@ func (x *ConsensusManager) refuseUncoupledCommitteeChange(old, next *types.RootT
 	if err != nil {
 		return err
 	}
-	if !evmassign.SameCommittee(oldRoot, nextRoot) {
+	if !assignment.SameCommittee(oldRoot, nextRoot) {
 		return errors.Join(ErrHandoffApproval, trust.ErrCoupling)
 	}
 	return nil
@@ -695,8 +695,8 @@ func rootMembers(nodes []*types.NodeInfo) ([]trust.RootMember, error) {
 	return out, nil
 }
 
-func popContext(network uint64, predecessor []byte, attempt uint64) (evmassign.PoPContext, error) {
-	c := evmassign.PoPContext{Network: network, Attempt: attempt}
+func popContext(network uint64, predecessor []byte, attempt uint64) (assignment.PoPContext, error) {
+	c := assignment.PoPContext{Network: network, Attempt: attempt}
 	if len(predecessor) != 32 {
 		return c, ErrHandoffApproval
 	}
@@ -709,14 +709,14 @@ func popContext(network uint64, predecessor []byte, attempt uint64) (evmassign.P
 // possession proofs are missing or wrong, the installed assignment has an
 // unacknowledged successor, or the root members change as well.
 func (x *ConsensusManager) buildAssignmentCandidate(old, next *types.RootTrustBaseV1, predecessor []byte, attempt uint64,
-	state *abdrc.StateMsg, proposal *evmassign.Proposal) ([]byte, [32]byte, error) {
+	state *abdrc.StateMsg, proposal *assignment.Proposal) ([]byte, [32]byte, error) {
 	return x.buildAssignmentCandidateWith(trust.UnitRules, old, next, predecessor, attempt, state, proposal)
 }
 
 // buildAssignmentCandidateWith is buildAssignmentCandidate with the successor's validator weights checked under the rules r: the unit
 // rules for a V2 plan, the weighted rules for a V3 plan.
 func (x *ConsensusManager) buildAssignmentCandidateWith(rules trust.Rules, old, next *types.RootTrustBaseV1, predecessor []byte, attempt uint64,
-	state *abdrc.StateMsg, proposal *evmassign.Proposal) ([]byte, [32]byte, error) {
+	state *abdrc.StateMsg, proposal *assignment.Proposal) ([]byte, [32]byte, error) {
 	var none [32]byte
 	oldRoot, err := rootMembers(old.RootNodes)
 	if err != nil {
@@ -730,7 +730,7 @@ func (x *ConsensusManager) buildAssignmentCandidateWith(rules trust.Rules, old, 
 	if err != nil {
 		return nil, none, err
 	}
-	var supersedes *evmassign.Supersession
+	var supersedes *assignment.Supersession
 	pending := pendingAssignmentAck(shard)
 	switch {
 	case pending && !proposal.Supersede:
@@ -753,25 +753,25 @@ func (x *ConsensusManager) buildAssignmentCandidateWith(rules trust.Rules, old, 
 			return nil, none, errors.Join(ErrHandoffApproval, err)
 		}
 	}
-	lc := evmassign.Lifecycle{Kind: proposal.Kind, Identities: proposal.Identities, Authorization: proposal.Authorization}
+	lc := assignment.Lifecycle{Kind: proposal.Kind, Identities: proposal.Identities, Authorization: proposal.Authorization}
 	if lc.Kind == 0 {
-		lc.Kind = evmassign.KindPrimary
+		lc.Kind = assignment.KindPrimary
 	}
 	validators, bindings, pops := proposal.Validators, proposal.Bindings, proposal.PoPs
 	var succ *types.PartitionDescriptionRecord
-	lifecycle := func() (evmassign.LifecycleContext, error) {
+	lifecycle := func() (assignment.LifecycleContext, error) {
 		return storage.LifecycleFor(x.orchestration, shard.Partition, shard.Shard, shard.IR.Epoch, installed)
 	}
-	if lc.Kind == evmassign.KindRecovery {
+	if lc.Kind == assignment.KindRecovery {
 		// Derived, never chosen: exactly K from the committed primary, with no fresh proofs.
 		lctx, err := lifecycle()
 		if err != nil {
 			return nil, none, errors.Join(ErrHandoffApproval, err)
 		}
 		if lctx.Head == nil {
-			return nil, none, errors.Join(ErrHandoffApproval, evmassign.ErrRecoveryLineage)
+			return nil, none, errors.Join(ErrHandoffApproval, assignment.ErrRecoveryLineage)
 		}
-		if lc, succ, _, bindings, err = evmassign.DeriveRecovery(*lctx.Head, installed); err != nil {
+		if lc, succ, _, bindings, err = assignment.DeriveRecovery(*lctx.Head, installed); err != nil {
 			return nil, none, errors.Join(ErrHandoffApproval, err)
 		}
 		pops = nil
@@ -782,14 +782,14 @@ func (x *ConsensusManager) buildAssignmentCandidateWith(rules trust.Rules, old, 
 	if err != nil {
 		return nil, none, err
 	}
-	candidate, err := evmassign.NewCandidateWith(rules, pop, nextRoot, installed, succ, pops, supersedes, bindings, lc, proposal.Changes)
+	candidate, err := assignment.NewCandidateWith(rules, pop, nextRoot, installed, succ, pops, supersedes, bindings, lc, proposal.Changes)
 	if err != nil {
 		return nil, none, errors.Join(ErrHandoffApproval, err)
 	}
-	if err := evmassign.VerifyInstalledWith(rules, candidate, succ, installed, oldRoot); err != nil {
+	if err := assignment.VerifyInstalledWith(rules, candidate, succ, installed, oldRoot); err != nil {
 		return nil, none, errors.Join(ErrHandoffApproval, err)
 	}
-	if _, err := evmassign.ValidateChanges(candidate.Changes, candidate.SourceRef, pop, handoffstate.D4ControlPartition); err != nil {
+	if _, err := assignment.ValidateChanges(candidate.Changes, candidate.SourceRef, pop, handoffstate.D4ControlPartition); err != nil {
 		return nil, none, errors.Join(ErrHandoffApproval, err)
 	}
 	if err := x.verifyChangesAgainstState(candidate, pop, state); err != nil {
@@ -799,7 +799,7 @@ func (x *ConsensusManager) buildAssignmentCandidateWith(rules trust.Rules, old, 
 	if err != nil {
 		return nil, none, errors.Join(ErrHandoffApproval, err)
 	}
-	if err := evmassign.VerifyLifecycle(candidate, lctx); err != nil {
+	if err := assignment.VerifyLifecycle(candidate, lctx); err != nil {
 		return nil, none, errors.Join(ErrHandoffApproval, err)
 	}
 	raw, err := candidate.Encode()
@@ -812,12 +812,12 @@ func (x *ConsensusManager) buildAssignmentCandidateWith(rules trust.Rules, old, 
 // verifyChangesAgainstState checks the aggregator validator replacements of a candidate against this validator's committed
 // checkpoint: each target is an existing non-EVM shard, the change replaces exactly its installed configuration, and its last
 // replacement is acknowledged. A supersession carries none. The possession proofs were verified with the binding.
-func (x *ConsensusManager) verifyChangesAgainstState(c evmassign.Candidate, _ evmassign.PoPContext, state *abdrc.StateMsg) error {
+func (x *ConsensusManager) verifyChangesAgainstState(c assignment.Candidate, _ assignment.PoPContext, state *abdrc.StateMsg) error {
 	if len(c.Changes) == 0 {
 		return nil
 	}
 	if c.Supersedes != nil {
-		return fmt.Errorf("%w: a supersession carries no aggregator changes", evmassign.ErrChange)
+		return fmt.Errorf("%w: a supersession carries no aggregator changes", assignment.ErrChange)
 	}
 	if state == nil || state.CommittedHead == nil || state.CommittedHead.Block == nil {
 		return ErrHandoffApproval
@@ -827,10 +827,10 @@ func (x *ConsensusManager) verifyChangesAgainstState(c evmassign.Candidate, _ ev
 		return ErrHandoffApproval
 	}
 	for _, ch := range c.Changes {
-		if ch.Kind != evmassign.ChangeReplaceShardValidators {
-			return evmassign.ErrUnsupportedChange
+		if ch.Kind != assignment.ChangeReplaceShardValidators {
+			return assignment.ErrUnsupportedChange
 		}
-		r, succ, err := evmassign.DecodeReplaceShardValidators(ch.Payload)
+		r, succ, err := assignment.DecodeReplaceShardValidators(ch.Payload)
 		if err != nil {
 			return err
 		}
@@ -842,10 +842,10 @@ func (x *ConsensusManager) verifyChangesAgainstState(c evmassign.Candidate, _ ev
 			}
 		}
 		if shard == nil || shard.IR == nil {
-			return fmt.Errorf("%w: shard %d does not exist", evmassign.ErrChange, succ.PartitionID)
+			return fmt.Errorf("%w: shard %d does not exist", assignment.ErrChange, succ.PartitionID)
 		}
 		key := types.PartitionShardID{PartitionID: succ.PartitionID, ShardID: succ.ShardID.Key()}
-		if err := evmassign.VerifyChangeInstalled(evmassign.DecodedChange{Replace: r, Successor: succ}, configs[key]); err != nil {
+		if err := assignment.VerifyChangeInstalled(assignment.DecodedChange{Replace: r, Successor: succ}, configs[key]); err != nil {
 			return err
 		}
 		if pendingAssignmentAck(*shard) {
@@ -858,21 +858,21 @@ func (x *ConsensusManager) verifyChangesAgainstState(c evmassign.Candidate, _ ev
 // verifyApprovalAssignment re-checks the candidate preimage of an approval
 // that carries one. It needs no EVM state, so it is independent of local timing.
 func (x *ConsensusManager) verifyApprovalAssignment(msg *abdrc.HandoffApprovalMsg, body planBody,
-	predecessor []byte, old *types.RootTrustBaseV1) (evmassign.Candidate, error) {
+	predecessor []byte, old *types.RootTrustBaseV1) (assignment.Candidate, error) {
 	if len(msg.CandidatePreimage) == 0 {
-		return evmassign.Candidate{}, nil
+		return assignment.Candidate{}, nil
 	}
 	pop, err := popContext(body.network, predecessor, msg.Attempt)
 	if err != nil {
-		return evmassign.Candidate{}, err
+		return assignment.Candidate{}, err
 	}
-	ctx := evmassign.BindingContext{PoPContext: pop, Digest: msg.Candidate, ControlPartition: handoffstate.D4ControlPartition, Rules: body.assignmentRules()}
+	ctx := assignment.BindingContext{PoPContext: pop, Digest: msg.Candidate, ControlPartition: handoffstate.D4ControlPartition, Rules: body.assignmentRules()}
 	for _, m := range body.members {
 		ctx.SuccessorRoot = append(ctx.SuccessorRoot, trust.RootMember{NodeID: m.NodeID, Key: bytes.Clone(m.Key), Weight: m.Weight})
 	}
-	c, _, err := evmassign.VerifyBinding(msg.CandidatePreimage, ctx)
+	c, _, err := assignment.VerifyBinding(msg.CandidatePreimage, ctx)
 	if err != nil {
-		return evmassign.Candidate{}, errors.Join(ErrHandoffApproval, err)
+		return assignment.Candidate{}, errors.Join(ErrHandoffApproval, err)
 	}
 	return c, nil
 }
@@ -931,7 +931,7 @@ func (x *ConsensusManager) checkPlanBody(msg *abdrc.HandoffApprovalMsg) (planBod
 	}
 	// V3 readiness: every successor member declared itself ready for exactly this body, attempt and candidate; a V2 plan carries none
 	if body.version == 3 {
-		if err := x.verifyPlanReceipts(msg.Body, msg.Receipts, msg.Attempt, msg.Candidate, len(msg.CandidatePreimage) != 0 && cand.Kind == evmassign.KindRecovery); err != nil {
+		if err := x.verifyPlanReceipts(msg.Body, msg.Receipts, msg.Attempt, msg.Candidate, len(msg.CandidatePreimage) != 0 && cand.Kind == assignment.KindRecovery); err != nil {
 			return body, nil, err
 		}
 	} else if len(msg.Receipts) != 0 {
@@ -1098,7 +1098,7 @@ func (x *ConsensusManager) endorseHandoffAtState(ctx context.Context, plan abdrc
 // must replace exactly the assignment installed in this validator's committed
 // checkpoint, which must have a certified acknowledgement.
 func (x *ConsensusManager) verifyEndorsedAssignmentInstalled(plan abdrc.HandoffApprovalMsg, rules trust.Rules, state *abdrc.StateMsg) error {
-	c, err := evmassign.DecodeCandidate(plan.CandidatePreimage)
+	c, err := assignment.DecodeCandidate(plan.CandidatePreimage)
 	if err != nil {
 		return errors.Join(ErrHandoffApproval, err)
 	}
@@ -1116,7 +1116,7 @@ func (x *ConsensusManager) verifyEndorsedAssignmentInstalled(plan abdrc.HandoffA
 	if !pendingAssignmentAck(shard) && c.Supersedes != nil {
 		return fmt.Errorf("%w: %w", ErrHandoffApproval, storage.ErrSupersessionInvalid)
 	}
-	if err := x.verifyChangesAgainstState(c, evmassign.PoPContext{}, state); err != nil {
+	if err := x.verifyChangesAgainstState(c, assignment.PoPContext{}, state); err != nil {
 		return errors.Join(ErrHandoffApproval, err)
 	}
 	var currentRoot []trust.RootMember
@@ -1128,7 +1128,7 @@ func (x *ConsensusManager) verifyEndorsedAssignmentInstalled(plan abdrc.HandoffA
 	if currentRoot == nil {
 		return ErrHandoffApproval // the EVM-only refusal needs the old committee
 	}
-	if err := evmassign.VerifyInstalledWith(rules, c, succ, installed, currentRoot); err != nil {
+	if err := assignment.VerifyInstalledWith(rules, c, succ, installed, currentRoot); err != nil {
 		return errors.Join(ErrHandoffApproval, err)
 	}
 	return nil
@@ -1369,11 +1369,7 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 			return nil, nil // the intent changed since the route judged it: ordered next round, if eligible
 		}
 		// a due election result is rejected first (contracts#73): the Prepare waits for a later round, its intent kept
-		reject := x.preferRejection
-		if x.vr != nil && x.vr.reject != nil {
-			reject = x.vr.reject
-		}
-		if reject(context.Background(), parentQC.GetRound(), round, parentQC) {
+		if x.preferRejection(context.Background(), parentQC.GetRound(), round, parentQC) {
 			return nil, nil
 		}
 		return x.prepareRecordFor(*intent, control, round)

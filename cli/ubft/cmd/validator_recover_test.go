@@ -16,9 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // recoverFixture is a bonded PoS identity owned by the home's operator, registered and delegated with the home's keys at custody
@@ -379,7 +379,7 @@ func newFreshAuthorityRecover(t *testing.T) *freshAuthorityRecover {
 	f.chain.With(func(c *vrfake.Chain) { network, chainID, election = c.Network, c.ChainID, c.Election })
 	src := &chainPosSource{chain: f.chain, view: signingauthority.PosDeploymentView{Network: network, ChainID: vrword.U64(chainID.Uint64()), Election: [20]byte(election)}}
 	policy := signingauthority.RegistrationPolicy{Deployment: signingauthority.RegistrationDeployment{Network: network, ChainID: vrword.U64(chainID.Uint64()), Registry: vrclient.DefaultRegistry},
-		Authorized: []signingauthority.RegistrationAuthorization{{Domain: vrschema.BindingDomainText, Owner: operator, ID: f.id, RootNodeID: root.NodeID, RootKey: root.Public(), Payee: payee}}}
+		Authorized: []signingauthority.RegistrationAuthorization{{Domain: vrregistration.BindingDomainText, Owner: operator, ID: f.id, RootNodeID: root.NodeID, RootKey: root.Public(), Payee: payee}}}
 	socket, cred, info := startAuthority(t, policy, signingauthority.WithPosSource(src, chainID.Uint64()), signingauthority.WithRequirePosPolicy())
 	a, err := loadEVMAuthority(evmAuthorityConfig{Socket: socket, Credential: cred, NodeInfo: info})
 	require.NoError(t, err)

@@ -6,10 +6,9 @@ import (
 	"math"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
@@ -136,11 +135,11 @@ func (a *v1HandoffAuthority) verifyFreezeV3(r handoffstate.OrderedHandoffRecord,
 	}
 	exactRecovery := false
 	if len(proof.Preimage) != 0 {
-		ctx := evmassign.BindingContext{Digest: proof.Candidate, ControlPartition: handoffstate.D4ControlPartition,
-			PoPContext: evmassign.PoPContext{Network: r.Network, Attempt: r.Attempt}, Rules: weightvalidation.EVMRules(weightvalidation.ModeWeighted)}
+		ctx := assignment.BindingContext{Digest: proof.Candidate, ControlPartition: handoffstate.D4ControlPartition,
+			PoPContext: assignment.PoPContext{Network: r.Network, Attempt: r.Attempt}, Rules: weightvalidation.EVMRules(weightvalidation.ModeWeighted)}
 		copy(ctx.Predecessor[:], r.PredecessorBodyID)
 		ctx.SuccessorRoot = append(ctx.SuccessorRoot, body.Members...)
-		cand, _, err := evmassign.VerifyBinding(proof.Preimage, ctx)
+		cand, _, err := assignment.VerifyBinding(proof.Preimage, ctx)
 		if err != nil {
 			return nil, freezeV3Refused(ErrFreezeV3Binding, err)
 		}
@@ -149,7 +148,7 @@ func (a *v1HandoffAuthority) verifyFreezeV3(r handoffstate.OrderedHandoffRecord,
 		// not a safety input, and collecting a new all-member certificate would give the unavailable minority a veto, so a recovery carries
 		// none; the lifecycle rules (incumbent, lineage, one-shot allowance) are checked at the same admission. A primary, or a companion
 		// without a preimage, needs the full receipt set.
-		exactRecovery = cand.Kind == evmassign.KindRecovery
+		exactRecovery = cand.Kind == assignment.KindRecovery
 	}
 	if exactRecovery {
 		if len(proof.Receipts) != 0 {
