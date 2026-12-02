@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""X4 #58 step B3b: the exit assertions of the PoS campaign, read from custody with `cast` (design: https://github.com/ristik/bft-core/issues/58; arch ruling (c): the proposer
+"""X4 #58 step B3b: the exit assertions of the PoS campaign, read from custody with `cast` (arch ruling (c): the proposer
 builds the Retirement control, so an exit is `requestRetirement` on chain, then waiting for `RetirementImported`, then maturity, then the claim).
 
     exit_check.py state    --rpc URL --cast CAST --custody ADDR --id N [--generation G]
