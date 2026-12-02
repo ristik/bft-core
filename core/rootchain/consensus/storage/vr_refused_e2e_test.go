@@ -27,28 +27,29 @@ func (v *evmVerifier) VerifyIRChangeReq(round, _ uint64, r *rctypes.IRChangeReq)
 }
 
 func TestVRRefusedCandidateIsNotPreparedAndTheEVMKeepsCertifying(t *testing.T) {
-	f := newVXReal(t)
-	g := f.g
-	b1 := f.must(g, f.block(g, 11, 960, nil, f.view(11, 1)))
-	f.certificate(1)
+	f := newVXFixture(t)
+	f.intents.in.AnchorUCTime = 950
+	g := f.genesis()
+	b1 := f.must(g, f.block(g, 11, 960, nil, f.intentView(11, 1)))
+	freeze := f.freezeV5(1)
 
 	// the honest candidate passes the check
-	require.NoError(t, b1.VRCandidateCheck(f.orch, f.auth, 12, f.cand, f.body, 0, f.body0()))
+	require.NoError(t, b1.VRCandidateCheck(f.orch, f.auth, 12, f.candRaw, f.q3, 0, f.body[:]))
 
 	// the EVM-only change: the current root committee is the candidate's own
 	var successorRoot []trust.RootMember
-	for _, m := range f.body.Members {
+	for _, m := range f.q3.Members {
 		successorRoot = append(successorRoot, trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
 	}
 	f.auth.Root = successorRoot
-	check := b1.VRCandidateCheck(f.orch, f.auth, 12, f.cand, f.body, 0, f.body0())
+	check := b1.VRCandidateCheck(f.orch, f.auth, 12, f.candRaw, f.q3, 0, f.body[:])
 	require.ErrorIs(t, check, rootregistry.ErrH3)
 	require.ErrorIs(t, check, assignment.ErrEVMOnly)
 
 	// the check predicts the executor: a Prepare would execute, and every root would refuse its Freeze with the same error, the EVM frozen
-	prep := f.must(b1, f.block(b1, 12, 961, [][]byte{f.rec("prepare", 12).Bytes()}))
+	prep := f.must(b1, f.block(b1, 12, 961, [][]byte{f.record("prepare", 0, 12).Bytes()}))
 	require.Equal(t, "prepared", prep.ShardState.Control.Phase)
-	_, err := f.exec(prep, f.block(prep, 13, 962, [][]byte{f.rec("freeze", 13).Bytes(), f.fzRaw}))
+	_, err := f.exec(prep, f.block(prep, 13, 962, [][]byte{f.record("freeze", 0, 13).Bytes(), freeze}))
 	require.ErrorIs(t, err, rootregistry.ErrH3)
 	require.ErrorIs(t, err, assignment.ErrEVMOnly)
 	require.ErrorContains(t, err, check.Error(), "the Freeze is refused with exactly the leader-side check's refusal")
@@ -66,11 +67,11 @@ func TestVRRefusedCandidateIsNotPreparedAndTheEVMKeepsCertifying(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, bytes.Repeat([]byte{0xb0 + 13}, 32), []byte(again.ShardState.States[vxShard].IR.BlockHash), "and keeps certifying")
 	// and the check, over the later parent, still refuses: the leader still orders no Prepare for R
-	require.ErrorIs(t, again.VRCandidateCheck(f.orch, f.auth, 14, f.cand, f.body, 0, f.body0()), rootregistry.ErrH3)
+	require.ErrorIs(t, again.VRCandidateCheck(f.orch, f.auth, 14, f.candRaw, f.q3, 0, f.body[:]), rootregistry.ErrH3)
 }
 
 // evmBlock is the ordinary child of parent at round that certifies the EVM shard.
-func evmBlock(f *vxReal, parent *storage.ExecutedBlock, round uint64) *rctypes.BlockData {
+func evmBlock(f *vxFixture, parent *storage.ExecutedBlock, round uint64) *rctypes.BlockData {
 	b := f.block(parent, round, 960+round-11, nil)
 	b.Payload.Requests = []*rctypes.IRChangeReq{{Partition: vxShard.PartitionID, Shard: types.ShardID{}, CertReason: rctypes.Quorum}}
 	return b

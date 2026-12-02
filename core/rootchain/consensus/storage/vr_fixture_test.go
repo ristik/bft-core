@@ -299,6 +299,9 @@ func (a vxAuthority) VerifyOutput(freeze handoffview.FreezeV5, root [32]byte, ev
 	if freeze.Certificate.Assembly.Slot > facts.CommittedView {
 		return verified, errors.Join(storage.ErrVRFreeze, storage.ErrHandoffRecord)
 	}
+	if err := rootregistry.VerifyCandidateRules(c, facts.Verify, facts.Lifecycle); err != nil {
+		return verified, errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, err)
+	}
 
 	// The test supplies the verified verdicts. The executor must apply those
 	// values to retention, staging, installation and the acknowledgement.

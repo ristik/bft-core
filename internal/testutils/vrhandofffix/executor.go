@@ -15,7 +15,6 @@ import (
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"path/filepath"
-	"testing"
 )
 
 // Executor opens a real block store over the authenticated input the fixture certifies.
@@ -80,7 +79,6 @@ func (f *Fixture) Executor(stateRoot [32]byte, prepare func(*storage.ExecutedBlo
 	parent, err = store.Block(10)
 	require.NoError(t, err)
 	return store, parent
-
 }
 
 func Child(parent *storage.ExecutedBlock, time uint64, records [][]byte, controls ...rctypes.PosControl) *rctypes.BlockData {
