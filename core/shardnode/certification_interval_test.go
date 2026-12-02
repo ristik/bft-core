@@ -28,13 +28,22 @@ func TestCertificationIntervalLearnsEachParentUnderItsRole(t *testing.T) {
 
 func TestCertificationIntervalRetainsDeadlineAcrossRepeats(t *testing.T) {
 	start := time.Now()
-	tracker := &certificationInterval{wait: time.Second}
 	for _, blockHash := range [][]byte{nil, {1}} {
+		tracker := &certificationInterval{wait: time.Second}
 		ir := &types.InputRecord{RoundNumber: 8, BlockHash: blockHash, Hash: []byte{5}}
 		first := &types.UnicityCertificate{InputRecord: ir, UnicitySeal: &types.UnicitySeal{RootChainRoundNumber: 20}}
 		repeat := &types.UnicityCertificate{InputRecord: ir, UnicitySeal: &types.UnicitySeal{RootChainRoundNumber: 32}}
-		deadline := tracker.deadline(executionParentOf(first.InputRecord), 1, start)
-		require.Equal(t, deadline, tracker.deadline(executionParentOf(repeat.InputRecord), 1, start.Add(3*time.Second)))
+		parent := executionParentOf(first.InputRecord)
+		tracker.deadline(parent, 1, start)
+		deadline := tracker.hold(parent, 1, start.Add(100*time.Millisecond))
+		require.Equal(t, start.Add(time.Second), deadline)
+		for i := range tracker.keys {
+			other := executionParentOf(&types.InputRecord{BlockHash: []byte{2, byte(i)}})
+			tracker.deadline(other, 1, start.Add(time.Second))
+		}
+		later := start.Add(3 * time.Second)
+		require.Equal(t, deadline, tracker.hold(executionParentOf(repeat.InputRecord), 1, later))
+		require.Equal(t, later.Add(time.Second), tracker.hold(parent, 2, later))
 	}
 }
 

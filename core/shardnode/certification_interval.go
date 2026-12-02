@@ -95,15 +95,27 @@ type certificationObservation struct {
 	roleToken uint64
 }
 
-// certificationInterval holds only local monotonic readings. Repeats and duplicates keep the
-// parent's first reading under its role lease. A restart, a new lease, or eviction starts a fresh wait.
-// The receive loop can authenticate the next UC while the round is still using the previous one.
+// certificationInterval holds local monotonic readings. The receive loop keeps recent observations
+// while the round retains the deadline of the parent it is handling, even if the cache turns over.
 type certificationInterval struct {
 	wait time.Duration
 	mu   sync.Mutex
 	seen map[certificationObservation]time.Time
 	keys [16]certificationObservation
 	next int
+
+	// Only the round accesses the held deadline, under Round.mu.
+	held         certificationObservation
+	heldDeadline time.Time
+}
+
+func (i *certificationInterval) hold(parent certifiedExecutionParent, token uint64, now time.Time) time.Time {
+	key := certificationObservation{parent: parent, roleToken: token}
+	if i.heldDeadline.IsZero() || i.held != key {
+		i.held = key
+		i.heldDeadline = i.deadline(parent, token, now)
+	}
+	return i.heldDeadline
 }
 
 func (i *certificationInterval) deadline(parent certifiedExecutionParent, token uint64, now time.Time) time.Time {

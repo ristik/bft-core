@@ -712,7 +712,7 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 	}
 	var certificationDeadline time.Time
 	if r.certificationInterval != nil {
-		certificationDeadline = r.certificationInterval.deadline(certificationParent, r.leaseToken, time.Now())
+		certificationDeadline = r.certificationInterval.hold(certificationParent, r.leaseToken, time.Now())
 	}
 	if r.activation != nil {
 		var end func()
