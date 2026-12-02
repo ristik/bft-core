@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
 // recordingReadinessHooks stands in for *shardnode.Node so the install step can be exercised without

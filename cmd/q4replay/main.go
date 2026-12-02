@@ -13,7 +13,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/q4replay"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/faultreplay"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }

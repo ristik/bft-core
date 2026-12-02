@@ -15,12 +15,12 @@ import (
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/handoff"
+	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/handoff"
-	"github.com/unicitynetwork/bft-core/handoffdelivery"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
-	"github.com/unicitynetwork/bft-core/shardnode"
-	"github.com/unicitynetwork/bft-core/signingauthority"
 )
 
 type joinerFixture struct {

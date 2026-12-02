@@ -31,6 +31,6 @@ func TestProductionBuildHasNoQ4Shim(t *testing.T) {
 	}
 	out, err := exec.Command(goBin, "list", "-deps", "-f", "{{.ImportPath}}", "github.com/unicitynetwork/bft-core/cli/ubft").CombinedOutput()
 	require.NoError(t, err, string(out))
-	require.NotContains(t, string(out), "q4shim", "the production binary links the Q4 shim")
-	require.True(t, strings.Contains(string(out), "rootchain/consensus"), "premise: the dependency list is the real one")
+	require.NotContains(t, string(out), "github.com/unicitynetwork/bft-core/core/rootchain/consensus/faultshim", "the production binary links the Q4 shim")
+	require.True(t, strings.Contains(string(out), "core/rootchain/consensus"), "premise: the dependency list is the real one")
 }

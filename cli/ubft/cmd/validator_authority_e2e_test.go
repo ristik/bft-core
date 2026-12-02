@@ -19,10 +19,10 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 
+	"github.com/unicitynetwork/bft-core/core/signingauthority"
+	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	"github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
-	"github.com/unicitynetwork/bft-core/signingauthority"
-	"github.com/unicitynetwork/bft-core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/vrschema"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
 // topRecorder is an archive catch-up whose walk cannot start from any top it is given; it records the tops.

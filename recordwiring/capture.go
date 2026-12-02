@@ -13,9 +13,9 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/certifiedstore"
-	"github.com/unicitynetwork/bft-core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/registrywitness"
-	"github.com/unicitynetwork/bft-core/shardnode"
 )
 
 // CaptureOutcome is what one capture attempt established. Only CapturePublished leaves a new durable record.

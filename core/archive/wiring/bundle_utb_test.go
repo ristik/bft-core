@@ -8,9 +8,9 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/archive"
-	"github.com/unicitynetwork/bft-core/handoffdelivery"
+	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/internal/testutils/handoffbundle"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
 )
 
 type profileHistory struct {

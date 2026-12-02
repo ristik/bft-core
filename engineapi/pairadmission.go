@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/unicitynetwork/bft-core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
 type pairHeader struct {

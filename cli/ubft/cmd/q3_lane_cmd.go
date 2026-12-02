@@ -17,11 +17,11 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/readiness"
+	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/engineapi"
 	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/q3active"
-	"github.com/unicitynetwork/bft-core/q3format"
-	"github.com/unicitynetwork/bft-core/q3ready"
 	"github.com/unicitynetwork/bft-go-base/types"
 	basehex "github.com/unicitynetwork/bft-go-base/types/hex"
 )

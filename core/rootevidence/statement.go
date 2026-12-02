@@ -11,8 +11,8 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/trustbase"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 )
 
 // MaxStatementBytes bounds the encoding of one normalized statement; a larger one is refused before it is stored.

@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/q3format"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 )
 
 func TestUnavailableCapabilityCannotGrantAuthority(t *testing.T) {
@@ -73,6 +73,6 @@ func TestOnlyRuntimeCanBindAuthorityCapability(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
-	require.Equal(t, []string{"q3active/b1.go", "rootinput/b1.go"}, importers)
-	require.Equal(t, []string{"q3active/b1.go"}, binders)
+	require.Equal(t, []string{"core/epoch/runtime/b1.go", "rootinput/b1.go"}, importers)
+	require.Equal(t, []string{"core/epoch/runtime/b1.go"}, binders)
 }

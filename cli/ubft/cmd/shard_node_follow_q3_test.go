@@ -10,9 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/q3active"
-	"github.com/unicitynetwork/bft-core/q3format"
-	"github.com/unicitynetwork/bft-core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
 func TestKnownRootsIsEveryVerifiedEpochsCommitteeAndNotTheBootnodes(t *testing.T) {

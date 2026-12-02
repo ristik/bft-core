@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 )
 
 // TestRootNodeRunChecksTheTargetBlockIntervalAtEntry (review #1172, sol 3): the command refuses an explicit 0 and anything under 100 ms

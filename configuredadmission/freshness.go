@@ -11,12 +11,12 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/configuredprogress"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontierclient"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontierrequester"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontiertransport"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/evmroot"
-	"github.com/unicitynetwork/bft-core/network/protocol/certification"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/frontierclient"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/frontierrequester"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/frontiertransport"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/rootinput"
 	"github.com/unicitynetwork/bft-go-base/types"
 )

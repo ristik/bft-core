@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/gettrustbase"
+	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 )
 
 // The release bundle is the GetTrustBase response format (one tagged CBOR object) holding the complete history, genesis through the release tip.

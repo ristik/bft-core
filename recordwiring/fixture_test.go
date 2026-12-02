@@ -7,9 +7,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	"github.com/unicitynetwork/bft-core/recordwiring"
-	"github.com/unicitynetwork/bft-core/shardnode"
 )
 
 // stubExecutor answers the two reads the wiring may make. It embeds a nil Executor, so any other call,

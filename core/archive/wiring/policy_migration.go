@@ -11,7 +11,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/archive/frontier"
 	"github.com/unicitynetwork/bft-core/core/configuredprogress"
-	"github.com/unicitynetwork/bft-core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
 // migrationPage is how many promised positions one pass verifies on the current replicas after a policy switch (bft-core#1030). The

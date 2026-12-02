@@ -26,9 +26,9 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
-	"github.com/unicitynetwork/bft-core/shardnode"
-	"github.com/unicitynetwork/bft-core/signingauthority"
-	"github.com/unicitynetwork/bft-core/signingauthority/service"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/signingauthority"
+	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/vrschema"
 )
 

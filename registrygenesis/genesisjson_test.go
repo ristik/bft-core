@@ -424,7 +424,7 @@ func TestPinnedRethAgreesWithFundedGenesis(t *testing.T) {
 
 // The M2 vector binds the real legacy config identity without changing its bytes.
 func TestM2LegacyConfigVectorPin(t *testing.T) {
-	raw, err := os.ReadFile("../m2contract/testdata/vectors.json")
+	raw, err := os.ReadFile("../core/epoch/identity/testdata/vectors.json")
 	require.NoError(t, err)
 	var vector struct {
 		LegacyFixture struct {

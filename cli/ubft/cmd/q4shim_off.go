@@ -9,9 +9,9 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-go-base/crypto"
 
-	"github.com/unicitynetwork/bft-core/rootchain"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/rootchain"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 )
 
 // wrapRootNet is the seam of the Q4 fault shim. Without the q4shim build tag it is the identity: a production binary carries no shim

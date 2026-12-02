@@ -11,11 +11,11 @@ import (
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/handoff"
+	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/evmroot"
-	"github.com/unicitynetwork/bft-core/handoff"
-	"github.com/unicitynetwork/bft-core/handoffdelivery"
-	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
-	"github.com/unicitynetwork/bft-core/network/protocol/certification"
 )
 
 type bodyIDHistory struct {

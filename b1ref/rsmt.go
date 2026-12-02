@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"math/bits"
 
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/zkverifier/rsmt"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier/rsmt"
 )
 
 // Member evaluates an RSMT_MEMBER_V1 input:

@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/handoff"
-	"github.com/unicitynetwork/bft-core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/handoff"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
 var pairTestGenesis = [32]byte{0x52, 31: 0x52}

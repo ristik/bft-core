@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 
-	"github.com/unicitynetwork/bft-core/utb"
+	"github.com/unicitynetwork/bft-core/core/trustbase"
 )
 
 func TestUTBExportVerifyImportRoundTrip(t *testing.T) {

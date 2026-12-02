@@ -17,9 +17,9 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
 	"github.com/unicitynetwork/bft-core/internal/testutils/utbchain"
-	"github.com/unicitynetwork/bft-core/network/protocol/certification"
 )
 
 // importReport is what the lane's import step writes for the root it forced to import state before the V3 handoff.

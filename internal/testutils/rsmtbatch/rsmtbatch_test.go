@@ -5,7 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/zkverifier/rsmt"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier/rsmt"
 )
 
 func verify(t *testing.T, env []byte, old, next [32]byte, tau uint64) error {

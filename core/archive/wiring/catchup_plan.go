@@ -9,7 +9,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/unicitynetwork/bft-core/core/archive"
-	"github.com/unicitynetwork/bft-core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
 // MaxPlanBlocks bounds the gap one ArchivePlan walks. A plan keeps a hash, a height and an index entry per block, about 150 bytes:

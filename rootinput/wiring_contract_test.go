@@ -23,9 +23,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evmroot"
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
-	"github.com/unicitynetwork/bft-core/shardnode"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

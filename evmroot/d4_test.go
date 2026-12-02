@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	drctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	base "github.com/unicitynetwork/bft-go-base/types"
 )
 

@@ -10,19 +10,19 @@ A='b1registry/artifact.go'; T='TestMeasuredProfileBoundaries'
 guard('artifact-file-identity',A,'hex.EncodeToString(sum[:]) != "c094a1a6d56236474e68e5fda665f3d6fcc2c789743ede6e671c7f4f89279bcb"','b1registry','TestArtifactFileIdentity')
 for n,c in [('measured-k','k > MaxMeasuredK'),('runtime-pin','p.RuntimeHash != [32]byte(common.HexToHash(CodeHashHex))'),('compiler-pin','p.CompilerHash != CompilerHash()'),('rest-gas','p.RestGas < 1096500+1141500*k')]:guard(n,A,c,'b1registry',T)
 replace('profile-validity',A,'if err := p.Validate(); err != nil {','if err := p.Validate(); err != nil && false {','b1registry',T)
-A='q3format/b1.go'
-guard('history-present',A,'h == nil || len(h.entries) == 0','q3format','TestB1AuthenticatedPrefixPreservesNativeBodiesWeightsAndActualStarts')
-guard('history-prefix-freeze',A,'v.start > origin','q3format','TestB1AuthenticatedPrefixPreservesNativeBodiesWeightsAndActualStarts')
-replace('signing-config-validity',A,'if err := cfg.Validate(); err != nil {','if err := cfg.Validate(); err != nil && false {','q3format','TestB1RefusesMissingOrChangedSuccessorConfiguration')
-guard('genesis-only-legacy-policy',A,'v.epoch != h.entries[0].epoch || v.version != 1 || v.scheme != 1','q3format','TestB1MissingConfigurationNeverDefaultsToLegacy')
-guard('member-key-width',A,'m == nil || len(m.SigKey) != 33','q3format','TestB1MissingConfigurationNeverDefaultsToLegacy')
-replace('history-member-validity',A,'if err := e.Validate(); err != nil {','if err := e.Validate(); err != nil && false {','q3format','TestB1MissingConfigurationNeverDefaultsToLegacy')
-guard('history-quorum-policy',A,'threshold != v.tb.QuorumThreshold','q3format','TestB1MissingConfigurationNeverDefaultsToLegacy')
-guard('history-known-epoch',A,'len(out) == 0','q3format','TestB1AuthenticatedPrefixPreservesNativeBodiesWeightsAndActualStarts')
-A='q3active/b1.go'
-guard('runtime-present',A,'r == nil','q3active','TestB1RefusesIncompleteInterveningActivation')
-guard('runtime-history-present',A,'h == nil','q3active','TestB1RefusesIncompleteInterveningActivation')
-replace('all-intervening-installs-complete',A,'if err := r.Admit(e.Epoch); err != nil {','if err := r.Admit(e.Epoch); err != nil && false {','q3active','TestB1RefusesIncompleteInterveningActivation')
+A='core/epoch/format/b1.go'
+guard('history-present',A,'h == nil || len(h.entries) == 0','core/epoch/format','TestB1AuthenticatedPrefixPreservesNativeBodiesWeightsAndActualStarts')
+guard('history-prefix-freeze',A,'v.start > origin','core/epoch/format','TestB1AuthenticatedPrefixPreservesNativeBodiesWeightsAndActualStarts')
+replace('signing-config-validity',A,'if err := cfg.Validate(); err != nil {','if err := cfg.Validate(); err != nil && false {','core/epoch/format','TestB1RefusesMissingOrChangedSuccessorConfiguration')
+guard('genesis-only-legacy-policy',A,'v.epoch != h.entries[0].epoch || v.version != 1 || v.scheme != 1','core/epoch/format','TestB1MissingConfigurationNeverDefaultsToLegacy')
+guard('member-key-width',A,'m == nil || len(m.SigKey) != 33','core/epoch/format','TestB1MissingConfigurationNeverDefaultsToLegacy')
+replace('history-member-validity',A,'if err := e.Validate(); err != nil {','if err := e.Validate(); err != nil && false {','core/epoch/format','TestB1MissingConfigurationNeverDefaultsToLegacy')
+guard('history-quorum-policy',A,'threshold != v.tb.QuorumThreshold','core/epoch/format','TestB1MissingConfigurationNeverDefaultsToLegacy')
+guard('history-known-epoch',A,'len(out) == 0','core/epoch/format','TestB1AuthenticatedPrefixPreservesNativeBodiesWeightsAndActualStarts')
+A='core/epoch/runtime/b1.go'
+guard('runtime-present',A,'r == nil','core/epoch/runtime','TestB1RefusesIncompleteInterveningActivation')
+guard('runtime-history-present',A,'h == nil','core/epoch/runtime','TestB1RefusesIncompleteInterveningActivation')
+replace('all-intervening-installs-complete',A,'if err := r.Admit(e.Epoch); err != nil {','if err := r.Admit(e.Epoch); err != nil && false {','core/epoch/runtime','TestB1RefusesIncompleteInterveningActivation')
 A='registryproof/b1.go'
 for n,c,t in [('proof-context-and-count','s.r == nil || len(keys) != len(proofs) || len(keys) > 6+524*16','TestFreshB1FixedProofInvariants'),('proof-node-count','len(proof) > 64','TestB1StorageProofResourceGuardsBeforeTrieVerification'),('proof-node-bytes','len(node) > 1<<16','TestB1StorageProofResourceGuardsBeforeTrieVerification'),('proof-bytes','size > 1<<20','TestB1StorageProofResourceGuardsBeforeTrieVerification'),('aggregate-proof-bytes','total > 64<<20','TestB1StorageProofAggregateBound')]:guard(n,A,c,'registryproof',t)
 A='registryproof/registryproof.go'

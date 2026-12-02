@@ -8,8 +8,8 @@ import (
 
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 
-	"github.com/unicitynetwork/bft-core/handoff"
-	"github.com/unicitynetwork/bft-core/handoffdelivery"
+	"github.com/unicitynetwork/bft-core/core/handoff"
+	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 )
 
 // ErrJoinerUnnamed is the status of a deferred node that no installed assignment step names yet: it is a staging-only joiner. It is not a

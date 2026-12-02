@@ -16,10 +16,10 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-go-base/crypto"
 
-	"github.com/unicitynetwork/bft-core/rootchain"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/q4shim"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/rootchain"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/faultshim"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 )
 
 // q4ShimDirEnv names the directory of a Q4 fault lane's shim: control.json is read from it, status.json and trace.jsonl are written to

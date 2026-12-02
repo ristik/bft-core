@@ -1,0 +1,245 @@
+package abdrc
+
+import (
+	"bytes"
+	gocrypto "crypto"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/types/hex"
+
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/testutils"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	test "github.com/unicitynetwork/bft-core/internal/testutils"
+	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
+	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
+	"github.com/unicitynetwork/bft-core/internal/testutils/sig"
+	testtb "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
+)
+
+func TestVoteMsg_AddSignature(t *testing.T) {
+	type fields struct {
+		VoteInfo         *drctypes.RoundInfo
+		LedgerCommitInfo *types.UnicitySeal
+		HighQc           *drctypes.QuorumCert
+		Author           string
+	}
+	type args struct {
+		signer crypto.Signer
+	}
+	s1, _ := testsig.CreateSignerAndVerifier(t)
+	voteInfo := testutils.NewDummyRootRoundInfo(10)
+	tests := []struct {
+		name       string
+		fields     fields
+		args       args
+		wantErrStr string
+	}{
+		{
+			name: "Sign ok",
+			fields: fields{
+				VoteInfo:         voteInfo,
+				LedgerCommitInfo: &types.UnicitySeal{Version: 1, PreviousHash: test.DoHash(t, voteInfo)},
+				HighQc:           &drctypes.QuorumCert{},
+				Author:           "test",
+			},
+			args:       args{signer: s1},
+			wantErrStr: "",
+		},
+		{
+			name: "Vote info hash is nil",
+			fields: fields{
+				VoteInfo:         nil,
+				LedgerCommitInfo: &types.UnicitySeal{Version: 1, PreviousHash: nil, Hash: nil},
+				HighQc:           &drctypes.QuorumCert{},
+				Author:           "test",
+			},
+			args:       args{signer: s1},
+			wantErrStr: "invalid round info hash",
+		},
+		{
+			name: "Signer is nil",
+			fields: fields{
+				VoteInfo:         nil,
+				LedgerCommitInfo: &types.UnicitySeal{Version: 1, PreviousHash: nil, Hash: nil},
+				HighQc:           &drctypes.QuorumCert{},
+				Author:           "test",
+			},
+			args:       args{signer: nil},
+			wantErrStr: "signer is nil",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x := &VoteMsg{
+				VoteInfo:         tt.fields.VoteInfo,
+				LedgerCommitInfo: tt.fields.LedgerCommitInfo,
+				HighQc:           tt.fields.HighQc,
+				Author:           tt.fields.Author,
+			}
+			err := x.Sign(tt.args.signer)
+			if tt.wantErrStr != "" {
+				require.ErrorContains(t, err, tt.wantErrStr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func Test_VoteMsg_Verify(t *testing.T) {
+	const votedRound = 10
+	s1, _ := testsig.CreateSignerAndVerifier(t)
+	s2, _ := testsig.CreateSignerAndVerifier(t)
+	s3, _ := testsig.CreateSignerAndVerifier(t)
+	rootTrust := testtb.NewTrustBaseFromSigners(t, map[string]crypto.Signer{"1": s1, "2": s2, "3": s3})
+
+	tbs, err := trustbase.NewTrustBaseStore(memorydb.New(), logger.New(t))
+	require.NoError(t, err)
+	require.NoError(t, tbs.Store(rootTrust))
+
+	commitQcInfo := testutils.NewDummyRootRoundInfo(votedRound - 2)
+	commitInfo := testutils.NewDummyCommitInfo(t, gocrypto.SHA256, commitQcInfo)
+	sig1, err := s1.SignBytes(testcertificates.UnicitySealBytes(t, commitInfo))
+	require.NoError(t, err)
+	sig2, err := s2.SignBytes(testcertificates.UnicitySealBytes(t, commitInfo))
+	require.NoError(t, err)
+	sig3, err := s3.SignBytes(testcertificates.UnicitySealBytes(t, commitInfo))
+	require.NoError(t, err)
+
+	// valid vote obj - each test creates copy of it to make single field invalid
+	validVoteMsg := func(t *testing.T) *VoteMsg {
+		t.Helper()
+		voteMsgInfo := testutils.NewDummyRootRoundInfo(votedRound)
+		h, err := voteMsgInfo.Hash(gocrypto.SHA256)
+		require.NoError(t, err)
+		vote := &VoteMsg{
+			VoteInfo: voteMsgInfo,
+			LedgerCommitInfo: &types.UnicitySeal{
+				Version:      1,
+				PreviousHash: h,
+			},
+			HighQc: &drctypes.QuorumCert{
+				VoteInfo:         commitQcInfo,
+				LedgerCommitInfo: commitInfo,
+				Signatures:       map[string]hex.Bytes{"1": sig1, "2": sig2, "3": sig3},
+			},
+			Author: "1",
+		}
+		require.NoError(t, vote.Sign(s1))
+		return vote
+	}
+	require.NoError(t, validVoteMsg(t).Verify(tbs), "expected validVoteMsg to return valid vote struct")
+
+	t.Run("VoteInfo is missing", func(t *testing.T) {
+		vi := validVoteMsg(t)
+		vi.VoteInfo = nil
+		require.EqualError(t, vi.Verify(tbs), `vote from '1' is missing vote info`)
+	})
+
+	t.Run("invalid vote info", func(t *testing.T) {
+		vi := validVoteMsg(t)
+		vi.VoteInfo.RoundNumber = 0
+		require.EqualError(t, vi.Verify(tbs), `vote from '1' vote info error: round number is not assigned`)
+	})
+
+	t.Run("missing US", func(t *testing.T) {
+		vi := validVoteMsg(t)
+		vi.LedgerCommitInfo = nil
+		require.EqualError(t, vi.Verify(tbs), `vote from '1' ledger commit info (unicity seal) is missing`)
+	})
+
+	t.Run("invalid vote info hash", func(t *testing.T) {
+		vi := validVoteMsg(t)
+		vi.VoteInfo.Epoch += 1
+		require.ErrorContains(t, vi.Verify(tbs), `vote from '1' vote info hash does not match hash in commit info`)
+
+		vi.VoteInfo.Epoch -= 1
+		vi.LedgerCommitInfo.PreviousHash = nil
+		require.EqualError(t, vi.Verify(tbs), `vote from '1' vote info hash does not match hash in commit info`)
+	})
+
+	t.Run("high QC is missing", func(t *testing.T) {
+		vi := validVoteMsg(t)
+		vi.HighQc = nil
+		require.EqualError(t, vi.Verify(tbs), `vote from '1' high QC is nil`)
+	})
+
+	t.Run("invalid high QC", func(t *testing.T) {
+		vi := validVoteMsg(t)
+		vi.HighQc.VoteInfo = nil
+		require.EqualError(t, vi.Verify(tbs), `vote from '1' high QC is missing vote info`)
+	})
+
+	t.Run("invalid high QC signature", func(t *testing.T) {
+		vi := validVoteMsg(t)
+		vi.HighQc.Signatures["1"] = bytes.Clone(vi.HighQc.Signatures["1"])
+		vi.HighQc.Signatures["1"][0] ^= 1
+		require.ErrorContains(t, vi.Verify(tbs), "high QC error")
+	})
+
+	t.Run("unassigned author", func(t *testing.T) {
+		vi := validVoteMsg(t)
+		vi.Author = ""
+		require.EqualError(t, vi.Verify(tbs), `author is missing`)
+	})
+
+	t.Run("missing author", func(t *testing.T) {
+		vi := validVoteMsg(t)
+		vi.Author = "unknown"
+		require.EqualError(t, vi.Verify(tbs), `vote from 'unknown' signature verification error: author 'unknown' is not part of the trust base`)
+	})
+
+	t.Run("invalid signature", func(t *testing.T) {
+		vi := validVoteMsg(t)
+		vi.Signature[0] = vi.Signature[0] + 1
+		require.EqualError(t, vi.Verify(tbs), `vote from '1' signature verification error: verify bytes failed: verification failed`)
+
+		vi.Signature = []byte{0, 1, 2, 3, 4}
+		require.EqualError(t, vi.Verify(tbs), `vote from '1' signature verification error: verify bytes failed: signature length is 5 b (expected 65 b)`)
+
+		vi.Signature = nil
+		require.EqualError(t, vi.Verify(tbs), `vote from '1' signature verification error: verify bytes failed: invalid nil argument`)
+	})
+}
+
+func TestVoteMsgAnchorWireAndGuard(t *testing.T) {
+	signer, _ := testsig.CreateSignerAndVerifier(t)
+	old := testtb.NewTrustBaseFromSigners(t, map[string]crypto.Signer{"anchor-author": signer}).(*types.RootTrustBaseV1)
+	tbs, err := trustbase.NewTrustBaseStore(memorydb.New(), logger.New(t))
+	require.NoError(t, err)
+	require.NoError(t, tbs.Store(old))
+	oldHash, err := old.Hash(gocrypto.SHA256)
+	require.NoError(t, err)
+	newBase, err := types.NewTrustBase(old.NetworkID, old.RootNodes, types.WithEpoch(2),
+		types.WithEpochStart(7), types.WithPreviousTrustBaseHash(oldHash))
+	require.NoError(t, err)
+	_, err = tbs.InstallV2Projection(newBase)
+	require.NoError(t, err)
+	a := &drctypes.EpochAnchor{GenesisID: bytes.Repeat([]byte{1}, 32), Epoch: 2, Slot: 6,
+		StateRoot: bytes.Repeat([]byte{2}, 32)}
+	info := &drctypes.RoundInfo{Version: 1, RoundNumber: 7, ParentRoundNumber: 6, Epoch: 2,
+		Timestamp: types.NewTimestamp(), CurrentRootHash: bytes.Repeat([]byte{3}, 32)}
+	hash, err := info.Hash(gocrypto.SHA256)
+	require.NoError(t, err)
+	vote := &VoteMsg{VoteInfo: info, LedgerCommitInfo: &types.UnicitySeal{Version: 1, PreviousHash: hash},
+		Anchor: a, Author: "anchor-author"}
+	require.NoError(t, vote.Sign(signer))
+	require.NoError(t, vote.Verify(tbs))
+	encoded, err := types.Cbor.Marshal(vote)
+	require.NoError(t, err)
+	var restored VoteMsg
+	require.NoError(t, types.Cbor.Unmarshal(encoded, &restored))
+	require.Equal(t, vote, &restored)
+	require.Error(t, types.Cbor.Unmarshal([]byte{0xff}, &restored))
+	require.Error(t, restored.UnmarshalCBOR([]byte{0xff}))
+	vote.VoteInfo.Epoch = 1
+	hash, err = vote.VoteInfo.Hash(gocrypto.SHA256)
+	require.NoError(t, err)
+	vote.LedgerCommitInfo.PreviousHash = hash
+	require.ErrorIs(t, vote.Verify(tbs), drctypes.ErrEpochAnchor)
+}

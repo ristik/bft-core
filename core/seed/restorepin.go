@@ -6,9 +6,9 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/activationproof"
+	"github.com/unicitynetwork/bft-core/core/epoch/proof"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
-	"github.com/unicitynetwork/bft-core/utb"
+	"github.com/unicitynetwork/bft-core/core/trustbase"
 )
 
 // RestorePin is the exact input `shard-node restore` consumes from a seed: the checkpoint's canonical UC and TR bytes and the BodyID of the

@@ -7,7 +7,7 @@ package b1authority
 
 import (
 	"github.com/unicitynetwork/bft-core/b1state"
-	"github.com/unicitynetwork/bft-core/q3format"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 )
 
 type Source struct {

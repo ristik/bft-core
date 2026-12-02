@@ -14,7 +14,7 @@ import (
 
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 )
 
 // The contract surface of the submitter: the public entry points and getters of Evidence and StakeCustody (unicity-pos-contracts, src/p85).

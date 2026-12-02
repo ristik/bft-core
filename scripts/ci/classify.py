@@ -160,10 +160,10 @@ def selftest():
     cases = [
         # (name, paths, lanes, t6, targeted, selftests)
         ("docs only", ["docs/ci-lanes.md", "briefs/x.md", "README.md"], [], False, False, False),
-        ("markdown anywhere", ["rootchain/README.md"], [], False, False, False),
+        ("markdown anywhere", ["core/rootchain/README.md"], [], False, False, False),
         ("faucet and deploy", ["faucet/main.go", "deploy/testnet/pins.json"], [], False, False, False),
-        ("a root consensus change", ["rootchain/consensus/consensus_manager.go"], ["combined", "overbound", "abort"], True, False, False),
-        ("a unit test file of consensus is still consensus code", ["rootchain/consensus/consensus_manager_test.go"], ["combined", "overbound", "abort"], True, False, False),
+        ("a root consensus change", ["core/rootchain/consensus/consensus_manager.go"], ["combined", "overbound", "abort"], True, False, False),
+        ("a unit test file of consensus is still consensus code", ["core/rootchain/consensus/consensus_manager_test.go"], ["combined", "overbound", "abort"], True, False, False),
         ("the adapter", ["engineapi/adapter.go"], ["combined", "overbound"], True, True, False),
         ("b1 vectors", ["b1ref/vectors.go"], ["combined"], True, True, False),
         ("only the over-bound neighbours", ["posrelayer/tx.go"], ["combined", "overbound"], False, False, False),
@@ -179,7 +179,7 @@ def selftest():
         ("an unreached deploy file selects nothing", ["deploy/testnet/package.json"], [], False, False, False),
         ("reth-pin.sh feeds the publisher", ["scripts/lib/reth-pin.sh"], ["combined"], False, False, True),
         ("an unnamed Go package selects the umbrella lane only", ["core/archive/frontier/service.go"], ["combined"], False, False, False),
-        ("mixed: docs and one code file", ["docs/a.md", "utbstore/store.go"], ["combined"], False, False, False),
+        ("mixed: docs and one code file", ["docs/a.md", "core/trustbase/store/store.go"], ["combined"], False, False, False),
         ("empty", [], [], False, False, False),
     ]
     bad = 0

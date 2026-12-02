@@ -15,8 +15,8 @@ import (
 	"os"
 
 	"github.com/unicitynetwork/bft-core/b1ref"
-	"github.com/unicitynetwork/bft-core/q3format"
-	"github.com/unicitynetwork/bft-core/utb"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

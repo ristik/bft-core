@@ -17,9 +17,9 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/configuredprogress"
+	"github.com/unicitynetwork/bft-core/core/network"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
-	"github.com/unicitynetwork/bft-core/network"
-	"github.com/unicitynetwork/bft-core/shardnode"
 )
 
 // TestRestoreFetchProfile times a restore of a synthetic N-block archive from two in-process replicas over real libp2p streams, and the

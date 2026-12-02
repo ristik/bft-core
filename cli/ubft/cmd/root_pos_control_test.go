@@ -12,8 +12,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/rootchain/consensus"
-	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 )
 
 type posControlStub struct {

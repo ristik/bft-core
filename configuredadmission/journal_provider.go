@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	"github.com/unicitynetwork/bft-core/core/configuredprogress"
-	"github.com/unicitynetwork/bft-core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
 // JournalProvider serves only certified entries from the locally reverified

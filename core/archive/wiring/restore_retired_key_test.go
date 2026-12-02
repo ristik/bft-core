@@ -11,7 +11,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/archive/frontier"
-	"github.com/unicitynetwork/bft-core/network"
+	"github.com/unicitynetwork/bft-core/core/network"
 )
 
 func resignWith(t *testing.T, signer abcrypto.Signer) func(*types.UnicityCertificate) {

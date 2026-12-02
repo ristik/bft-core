@@ -8,8 +8,8 @@ import (
 
 	basehex "github.com/unicitynetwork/bft-go-base/types/hex"
 
-	"github.com/unicitynetwork/bft-core/rootchain/consensus"
-	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 )
 
 // maxPosControlRequest bounds the request body: a control item and its witness (an EVM storage-proof witness is at most 1 MiB).

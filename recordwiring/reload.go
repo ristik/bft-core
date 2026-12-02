@@ -7,7 +7,7 @@ import (
 	"fmt"
 
 	"github.com/unicitynetwork/bft-core/certifiedstore"
-	"github.com/unicitynetwork/bft-core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
 // Outcome is what a restart established about the durable record and the executor. The outcomes are

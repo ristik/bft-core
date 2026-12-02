@@ -9,7 +9,7 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/utbstore"
+	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 )
 
 type fakeUTBSource struct {
