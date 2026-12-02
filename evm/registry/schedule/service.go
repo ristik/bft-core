@@ -148,8 +148,9 @@ type ServiceConfig struct {
 	// Send hands an outbound message (this root's assembly) to the transport, never under the service's lock; nil sends nothing.
 	Send func(Message)
 	// SendMiss hands this root's miss statements to the transport (#1319), never under the service's lock; nil sends nothing.
-	SendMiss func([]MissMessage)
-	Log      *slog.Logger
+	SendMiss    func([]MissMessage)
+	Log         *slog.Logger
+	LeaderState *handoffview.LeaderState
 }
 
 type readinessKey struct {
@@ -237,7 +238,8 @@ type Service struct {
 	decided [32]byte
 	own     []MissMessage
 	// request is the digest of the committed request (zero when none): only its statements are kept (#1319 review P3-3)
-	request [32]byte
+	request       [32]byte
+	leaderRequest *possession.PoPRequest
 }
 
 // MissBooks bounds the request digests whose miss statements a root keeps; MissResendEvery is how many committed updates pass between two
@@ -304,7 +306,10 @@ func (f followUp) empty() bool { return len(f.pend) == 0 && f.asm == nil && f.ce
 // view prunes the retention window and re-judges the buffered messages. It returns the messages this root sends (its assembly).
 func (s *Service) Update(c Committed) []Message {
 	s.mu.Lock()
+	s.leaderRequest = c.Request
 	f := s.updateLocked(c)
+	s.publishLeaderPlanLocked()
+	s.publishLeaderMissesLocked()
 	s.mu.Unlock()
 	return s.finish(f)
 }
@@ -706,6 +711,9 @@ func (s *Service) apply(j Job, verr error) (Outcome, error, followUp) {
 	var f followUp
 	if o == Retained {
 		f = s.followLocked()
+		if j.msg.Readiness != nil {
+			s.publishLeaderPlanLocked()
+		}
 		if p := j.msg.PoP; p != nil && j.sender != s.cfg.Self && s.cur != nil && !s.cur.relayed[p.EVMNodeID] {
 			// a proof a member sent to this root reaches every honest root: relayed once (#1319)
 			s.cur.relayed[p.EVMNodeID] = true
@@ -1076,6 +1084,7 @@ func (s *Service) runCertificate(t *certTask) {
 	}
 	plan := t.plan
 	st.iret = &plan
+	s.publishLeaderPlanLocked()
 	s.log().Info("VR handoff: a complete verified certificate is held (I-RET)", "intent", fmt.Sprintf("%x", st.digest[:8]), "view", t.view, monitoring.Event(monitoring.EvVRHandoffCertified))
 }
 
@@ -1091,11 +1100,33 @@ type planInput struct {
 func (s *Service) held(planning bool) (planInput, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.heldLocked(planning)
+}
+
+func (s *Service) heldLocked(planning bool) (planInput, bool) {
 	st := s.cur
 	if st == nil || st.iret == nil || (planning && st.prepared) {
 		return planInput{}, false
 	}
 	return planInput{plan: *st.iret, sch: s.sch, tab: s.tab, k: s.k, kr: s.kReadinessLocked(st), st: st}, true
+}
+
+func (s *Service) publishLeaderPlanLocked() {
+	if s.cfg.LeaderState == nil {
+		return
+	}
+	h, ok := s.heldLocked(false)
+	if !ok {
+		s.cfg.LeaderState.SetPlan(false, nil)
+		return
+	}
+	p := h.plan
+	canPrepare := false
+	if !h.st.prepared {
+		_, canPrepare = eligiblePrepare(h)
+	}
+	s.cfg.LeaderState.SetPlan(canPrepare, &handoffview.PreparedPlan{Intent: p.Intent, Result: p.Result, Body: p.Body.Identity(),
+		Attempt: p.Attempt, ExpiresAtProgress: p.ExpiresAtProgress})
 }
 
 // Plan is the Prepare a leader may order (design 5.3.1 stage 5): the current intent's I-RET certificate with the rule-support evidence the
@@ -1106,6 +1137,10 @@ func (s *Service) Plan() (PreparePlan, bool) {
 	if !ok {
 		return PreparePlan{}, false
 	}
+	return eligiblePrepare(h)
+}
+
+func eligiblePrepare(h planInput) (PreparePlan, bool) {
 	p := h.plan
 	p.RuleSupport = supportEvidence(h.sch, h.st.d.RootEpoch+1, h.tab, h.k)
 	p.RuleSupport.KReadiness = h.kr
@@ -1542,6 +1577,7 @@ func (s *Service) OfferMiss(signer string, m MissMessage) (Outcome, error) {
 	if !s.keepMissLocked(signer, m.Request, m.StakingID, m.Sig) {
 		return Dropped, nil
 	}
+	s.publishLeaderMissesLocked()
 	return Retained, nil
 }
 
@@ -1554,12 +1590,27 @@ func (s *Service) MissCertificates(r possession.PoPRequest) []possession.MissCer
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.missCertificatesLocked(r.Roster, digest)
+}
+
+func (s *Service) publishLeaderMissesLocked() {
+	if s.cfg.LeaderState == nil {
+		return
+	}
+	if s.request == ([32]byte{}) || s.leaderRequest == nil {
+		s.cfg.LeaderState.SetMisses([32]byte{}, nil)
+		return
+	}
+	s.cfg.LeaderState.SetMisses(s.request, s.missCertificatesLocked(s.leaderRequest.Roster, s.request))
+}
+
+func (s *Service) missCertificatesLocked(roster []uint64, digest [32]byte) []possession.MissCertificate {
 	b := s.misses[digest]
 	if b == nil {
 		return nil
 	}
 	var out []possession.MissCertificate
-	for _, id := range r.Roster {
+	for _, id := range roster {
 		sigs := b.sigs[id]
 		if len(sigs) == 0 {
 			continue

@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
-	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-go-base/types"
 )

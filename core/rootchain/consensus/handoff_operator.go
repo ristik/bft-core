@@ -1369,11 +1369,7 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 			return nil, nil // the intent changed since the route judged it: ordered next round, if eligible
 		}
 		// a due election result is rejected first (contracts#73): the Prepare waits for a later round, its intent kept
-		reject := x.preferRejection
-		if x.vr != nil && x.vr.reject != nil {
-			reject = x.vr.reject
-		}
-		if reject(context.Background(), parentQC.GetRound(), round, parentQC) {
+		if x.preferRejection(context.Background(), parentQC.GetRound(), round, parentQC) {
 			return nil, nil
 		}
 		return x.prepareRecordFor(*intent, control, round)

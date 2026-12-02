@@ -30,6 +30,7 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/pos/reject"
 	"github.com/unicitynetwork/bft-core/evm/pos/retire"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
+	"github.com/unicitynetwork/bft-core/evm/registry/root"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -52,9 +53,9 @@ const vrSourcesFileName = "vr-sources.json"
 // enableVRHandoff wires the VR handoff root side of a VR-mode manager: the observer over the execution client at rpcURL (eth_getProof
 // and eth_call at the certified block hashes), the persisted sources, the intent provider and the Freeze witness builder.
 func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep rootregistry.Deployment, pins vrstate.Pins, shardConfs []*types.PartitionDescriptionRecord,
-	rpcURL, home, evmKeys, shardRPC string, signer abcrypto.Signer, host *network.Peer, authority ...vrEVMAuthority) error {
+	rpcURL, home, evmKeys, shardRPC string, signer abcrypto.Signer, host *network.Peer, authority ...vrEVMAuthority) (*vrroot.Coordinator, error) {
 	if rpcURL == "" {
-		return fmt.Errorf("%w: a VR generation's roots read VR through --pos-evm-rpc", ErrVRHandoffCmd)
+		return nil, fmt.Errorf("%w: a VR generation's roots read VR through --pos-evm-rpc", ErrVRHandoffCmd)
 	}
 	var evm *types.PartitionDescriptionRecord
 	for _, c := range shardConfs {
@@ -63,30 +64,30 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		}
 	}
 	if evm == nil {
-		return fmt.Errorf("%w: no genesis shard configuration pins VR", ErrVRHandoffCmd)
+		return nil, fmt.Errorf("%w: no genesis shard configuration pins VR", ErrVRHandoffCmd)
 	}
 	client, err := rpc.DialContext(ctx, rpcURL)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrVRHandoffCmd, err)
+		return nil, fmt.Errorf("%w: %w", ErrVRHandoffCmd, err)
 	}
 	sources, err := vrschedule.NewSources(filepath.Join(home, vrSourcesFileName))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	member, err := vrMemberConfig(home, evmKeys, authority...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	shard, err := vrShardSink(shardRPC)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	reader := vrschedule.RPC{Client: client, Pins: pins}
 	var opener vrschedule.Opener
 	if host != nil {
 		opener = vrschedule.FromLibp2p(host)
 	}
-	if err := cm.EnableVRHandoff(ctx, consensus.VRHandoffConfig{
+	coordinator, err := vrroot.New(ctx, cm, vrroot.VRHandoffConfig{
 		Intents: &vrschedule.Intents{Deployment: dep, Pins: pins, Sources: sources, Outputs: vrschedule.NewOutputs()},
 		Reader:  reader,
 		EVM:     types.PartitionShardID{PartitionID: evm.PartitionID, ShardID: evm.ShardID.Key()},
@@ -98,9 +99,11 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		Member:         member,
 		ShardStaged:    shard,
 		ShardStampPath: filepath.Join(home, "vr-shard-stamp"),
-	}, cm.PlanVRRecordsForRound); err != nil {
-		return err
+	})
+	if err != nil {
+		return nil, err
 	}
+	cm.SetVRRecordsForRound(coordinator.PlanVRRecordsForRound)
 	retirements, err := posretire.New(posretire.Config{
 		Deployment: storage.PosDeployment{RootNetwork: dep.RootNetwork,
 			Deployment: assignment.Deployment{NetworkWord: dep.NetworkWord, ChainID: dep.ChainID, Custody: dep.Registry}},
@@ -110,7 +113,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 		StatePath: filepath.Join(home, posRetirementStateFileName),
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cm.SetRetirementProposer(retirements)
 	go retirements.Run(ctx)
@@ -122,20 +125,20 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 			Deployment: assignment.Deployment{NetworkWord: dep.NetworkWord, ChainID: dep.ChainID, Custody: dep.Registry}},
 		VR:     &pins,
 		Proofs: posreject.Proofs(posretire.RPCProofs(client)),
-		Ready:  cm.VRPresence,
+		Ready:  coordinator.Presence,
 	})
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrVRHandoffCmd, err)
+		return nil, fmt.Errorf("%w: %w", ErrVRHandoffCmd, err)
 	}
 	cm.SetRejectionProposer(rejections)
 	if host != nil {
 		// the peer protocol: the installed root committee always, besides the current intent's members the service names
-		svc, queue := cm.VRService()
+		svc, queue := coordinator.VRService()
 		server := vrschedule.NewServer(svc, queue, func(id peer.ID) bool { return slices.Contains(cm.Validators(), id) }).WithSources(sources)
 		host.RegisterProtocolHandler(vrschedule.ProtocolID, server.Handler)
 		go func() { <-ctx.Done(); host.RemoveProtocolHandler(vrschedule.ProtocolID) }()
 	}
-	return nil
+	return coordinator, nil
 }
 
 // enableVRHandoffInVRMode wires the VR handoff root side on a VR-mode root, one whose VR services (the generation's deployment and the
@@ -143,15 +146,12 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 // script (handoff_drive.py) there. A root outside VR mode is unchanged. It must run after the VR services are installed (enableVRServices);
 // checkVRHandoffWired, before the root starts, refuses a VR-mode root whose root side is off. It reports whether the root side is on.
 func enableVRHandoffInVRMode(ctx context.Context, cm *consensus.ConsensusManager, shardConfs []*types.PartitionDescriptionRecord, rpcURL, home, evmKeys, shardRPC string,
-	signer abcrypto.Signer, host *network.Peer, authority ...vrEVMAuthority) (bool, error) {
+	signer abcrypto.Signer, host *network.Peer, authority ...vrEVMAuthority) (*vrroot.Coordinator, error) {
 	dep, pins, on, err := vrHandoffWiring(cm.VRServices(), rpcURL)
 	if err != nil || !on {
-		return false, err
+		return nil, err
 	}
-	if err := enableVRHandoff(ctx, cm, dep, pins, shardConfs, rpcURL, home, evmKeys, shardRPC, signer, host, authority...); err != nil {
-		return false, err
-	}
-	return true, nil
+	return enableVRHandoff(ctx, cm, dep, pins, shardConfs, rpcURL, home, evmKeys, shardRPC, signer, host, authority...)
 }
 
 // vrEVMAuthority is the node's signing authority as the member reaches it: its possession-proof socket and the member's credential.
@@ -167,8 +167,8 @@ const vrMemberFileName = "vr-member.json"
 // configuration names as evmKeys); without one the node signs readiness but cannot send its proof. The root process then holds that EVM
 // validator key (and the file's auth key): a compromised root process compromises the EVM validator too, so give the flag only on a host that
 // already holds both. The member refuses to sign when the key is not the EVM node the intent names for this node.
-func vrMemberConfig(home, evmKeys string, authority ...vrEVMAuthority) (*consensus.VRMemberConfig, error) {
-	m := &consensus.VRMemberConfig{Path: filepath.Join(home, vrMemberFileName)}
+func vrMemberConfig(home, evmKeys string, authority ...vrEVMAuthority) (*vrroot.VRMemberConfig, error) {
+	m := &vrroot.VRMemberConfig{Path: filepath.Join(home, vrMemberFileName)}
 	m.Hold = devMemberHold(home)
 	if len(authority) > 0 && !authority[0].empty() {
 		// the EVM key stays in the node's signing authority: the member reaches its possession-proof endpoint (VT-09, #1201)
@@ -243,12 +243,12 @@ func checkVRRejectionWired(reg *storage.VRServices, rejections storage.RejectPro
 }
 
 type vrHandoffOperator interface {
-	VRIntent() (consensus.VRIntentView, error)
+	VRIntent() (vrroot.VRIntentView, error)
 	VRBody(candidate []byte) (q3format.BodyV3, []byte, error)
 	SubmitVRCertificate(c handoffview.ViewCertificate) error
 	OfferVRMessage(m vrschedule.Message) error
 	VRStage(fromView uint64) (vrschedule.StageSet, [32]byte, error)
-	VRMemberStatus() consensus.VRMemberStatus
+	VRMemberStatus() vrroot.VRMemberStatus
 }
 
 type vrMessageRequest struct {

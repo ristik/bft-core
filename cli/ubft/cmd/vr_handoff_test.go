@@ -13,11 +13,11 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/pos/reject"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
+	"github.com/unicitynetwork/bft-core/evm/registry/root"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
@@ -33,13 +33,13 @@ type fixtureOperator struct {
 	held []vrschedule.PreparePlan
 }
 
-func (o *fixtureOperator) VRIntent() (consensus.VRIntentView, error) {
+func (o *fixtureOperator) VRIntent() (vrroot.VRIntentView, error) {
 	ids := make([]string, 0, len(o.keys))
 	for id := range o.keys {
 		ids = append(ids, id)
 	}
 	order := vrhandoff.AssemblerOrder(o.d.Digest, ids)
-	return consensus.VRIntentView{Intent: o.d.Intent, Digest: o.d.Digest, RootEpoch: o.d.RootEpoch, Incumbents: order, Assembler: order[0]}, nil
+	return vrroot.VRIntentView{Intent: o.d.Intent, Digest: o.d.Digest, RootEpoch: o.d.RootEpoch, Incumbents: order, Assembler: order[0]}, nil
 }
 
 func (o *fixtureOperator) VRBody(candidate []byte) (q3format.BodyV3, []byte, error) {
@@ -65,8 +65,8 @@ func (o *fixtureOperator) SubmitVRCertificate(c handoffview.ViewCertificate) err
 
 func (o *fixtureOperator) OfferVRMessage(vrschedule.Message) error { return nil }
 
-func (o *fixtureOperator) VRMemberStatus() consensus.VRMemberStatus {
-	return consensus.VRMemberStatus{State: "ready"}
+func (o *fixtureOperator) VRMemberStatus() vrroot.VRMemberStatus {
+	return vrroot.VRMemberStatus{State: "ready"}
 }
 
 func (o *fixtureOperator) VRStage(uint64) (vrschedule.StageSet, [32]byte, error) {

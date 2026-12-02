@@ -172,10 +172,10 @@ type (
 		// proposalRequestCheck, when set (tests), replaces the verification requestStillValid applies
 		proposalRequestCheck func(round, parentRound uint64, r *drctypes.IRChangeReq) error
 		posPrefetching       atomic.Int32
-		posQueue             posSubmissions // submitted Retirement and RejectResult controls waiting for a leader
-		witnesses            WitnessFetcher // nil: control witnesses are only what the store already holds
-		q3                   Q3Authority    // the verified Q3 history, nil when the binary does not know it
-		vr                   *vrHandoff     // the VR handoff root side (EnableVRHandoff); nil off VR mode. Kept across an in-process switch: its sources and outputs are of committed history, and a held certificate of the old epoch never matches the new one
+		posQueue             posSubmissions   // submitted Retirement and RejectResult controls waiting for a leader
+		witnesses            WitnessFetcher   // nil: control witnesses are only what the store already holds
+		q3                   Q3Authority      // the verified Q3 history, nil when the binary does not know it
+		vr                   *vrProposalState // local validator-registry proposal inputs, kept across epoch switches
 		vrRecordsForRound    func(round uint64, parent *storage.ExecutedBlock, parentQC *drctypes.QuorumCert) ([][]byte, error)
 		v3Planned            atomic.Pointer[V3Candidate]      // the last candidate PlanV3Candidate derived: the exact body the members declared readiness for
 		q3Staged             atomic.Pointer[Q3Staged]         // the V3 candidate this validator last derived for its operator
@@ -2417,7 +2417,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	// the replacement store executes the recovery blocks and then the live ones: it needs the control collaborators of the one it replaces
 	blockStore.SetPosServices(x.blockStore().PosServices())
 	if x.vr != nil {
-		x.vr.attach(blockStore)
+		blockStore.CopyObserversFrom(x.blockStore())
 	}
 	blockStore.SetLeaderInputs(x.blockStore().LeaderInputs())
 	if x.utbPrevious != nil {

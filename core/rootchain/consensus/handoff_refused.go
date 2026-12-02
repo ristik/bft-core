@@ -258,8 +258,8 @@ func (x *ConsensusManager) noteHandoffRefused(ctx context.Context, key handoffRe
 	x.noteHandoffRefusedMetric(kind, class)
 	e := HandoffRefused{Kind: kind, Epoch: epoch, Attempt: attempt, Reason: err.Error(), FirstRound: round, LastRound: round, Count: 1}
 	copy(e.Body[:], body)
-	if x.vr != nil && x.vr.svc != nil {
-		if p, ok := x.vr.svc.Prepared(); ok && p.Attempt == attempt && p.Body.Identity() == e.Body {
+	if x.vr != nil && x.vr.LeaderState != nil {
+		if p, ok := x.vr.Prepared(); ok && p.Attempt == attempt && p.Body == e.Body {
 			e.Intent, e.Result, e.ExpiresAtProgress = p.Intent, p.Result, p.ExpiresAtProgress
 		}
 	}
@@ -307,8 +307,8 @@ func (x *ConsensusManager) pruneHandoffRefusals(control *handoffstate.ControlSta
 }
 
 func (x *ConsensusManager) heldRefusalIntent() *[32]byte {
-	if x.vr != nil && x.vr.svc != nil {
-		if p, ok := x.vr.svc.Prepared(); ok {
+	if x.vr != nil && x.vr.LeaderState != nil {
+		if p, ok := x.vr.Prepared(); ok {
 			return &p.Intent
 		}
 		return &[32]byte{}
