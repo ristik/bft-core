@@ -10,7 +10,7 @@ ORCH = P('rootchain/partitions/orchestration.go'); SAMPLER = P('rootchain/consen
 COLLECT = P('rootchain/consensus/frontierclient/collector.go'); RECOVERY = P('network/protocol/abdrc/recovery.go')
 CAND = P('evmassign/candidate.go'); HIST = P('q3active/requesthistory.go'); TRUST = P('q3active/trust.go')
 CONS, STORE, PARTS, FRONT, ABDRC, WV, QA = ('./rootchain/consensus', './rootchain/consensus/storage', './rootchain/partitions',
-    './rootchain/consensus/frontierclient', './network/protocol/abdrc', './internal/weightvalidation', './q3active')
+    './rootchain/consensus/frontierclient', './network/protocol/abdrc', './core/weightvalidation', './q3active')
 cases = [
  (BOOT, 'omitted_candidate_of_an_assignment', 'case len(candidate) == 0 && !entry.RootOnly():', 'case false:', CONS, '^TestACoupledHandoffIsNotInstalledAsRootOnly$', 'TestACoupledHandoffIsNotInstalledAsRootOnly'),
  (BOOT, 'candidate_of_a_root_only_record', 'case len(candidate) != 0 && entry.RootOnly():', 'case false:', CONS, '^TestCoupledInstallRefusesAnyOtherCandidate$', 'TestCoupledInstallRefusesAnyOtherCandidate'),
