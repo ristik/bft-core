@@ -251,7 +251,7 @@ cleanup() {
   if [ "$keep" != true ]; then
     echo "=== stopping everything ==="
     stop_evm_validators
-    ./stop.sh -a
+    ./deploy/local/stop.sh -a
   else
     echo "=== leaving test-nodes/ running (-k) ==="
   fi

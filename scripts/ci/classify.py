@@ -96,9 +96,11 @@ def reachable_scripts(root):
             index.setdefault(fn, []).append(os.path.relpath(os.path.join(dp, fn), root))
         for dn in dns:
             index.setdefault(dn, []).append(os.path.relpath(os.path.join(dp, dn), root) + "/")
-    for fn in os.listdir(root):
-        if fn.endswith(".sh") and os.path.isfile(os.path.join(root, fn)):
-            index.setdefault(fn, []).append(fn)
+    for directory in (root, os.path.join(root, "deploy", "local")):
+        for fn in os.listdir(directory):
+            path = os.path.join(directory, fn)
+            if fn.endswith(".sh") and os.path.isfile(path):
+                index.setdefault(fn, []).append(os.path.relpath(path, root))
     seen, queue = set(), [e for e in ENTRY_POINTS if os.path.exists(os.path.join(root, e))]
     queue += [os.path.relpath(os.path.join(scripts_dir, "ci", f), root) for f in os.listdir(os.path.join(scripts_dir, "ci")) if f.endswith(".sh")]
     tok = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")

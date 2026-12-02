@@ -1,6 +1,6 @@
 # EVM shard container topology, `--executor fake` — mirrors setup-evm-nodes.sh/start-evm.sh's
 # 3-root, 4-validator topology (see docs/evm-shard-quickstart.md) as containers instead of local
-# processes, for CI's E2E stage (.github/workflows/ci.yml) and for anyone who'd rather not run seven
+# processes, for CI's E2E stage (.github/workflows/go-ci.yml) and for anyone who'd rather not run seven
 # processes on bare metal. Genesis is a short chain of one-shot init containers (each
 # `service_completed_successfully`), same ceremony helper.sh's shell functions perform, followed by
 # the seven long-running services.
@@ -12,12 +12,12 @@
 # one; extending this file with four `reth` services alongside the four `evmN` ones, wired to their
 # `--engine-url`/`--eth-url`/`--jwt-secret`, is the natural next step there.
 #
-# Usage:
-#   docker compose -f docker-compose.evm.yml up --build --abort-on-container-exit --exit-code-from evm1
-#   docker compose -f docker-compose.evm.yml logs -f evm1
-#   docker compose -f docker-compose.evm.yml down -v
+# Usage from the repository root:
+#   docker compose --project-directory . -f deploy/local/docker-compose.evm.yml up --build --abort-on-container-exit --exit-code-from evm1
+#   docker compose --project-directory . -f deploy/local/docker-compose.evm.yml logs -f evm1
+#   docker compose --project-directory . -f deploy/local/docker-compose.evm.yml down -v
 #
-# Verification note: `docker compose -f docker-compose.evm.yml config` passes (valid YAML, all
+# Verification note: `docker compose --project-directory . -f deploy/local/docker-compose.evm.yml config` passes (valid YAML, all
 # variable interpolation resolves) in this build environment, but a live `up --build` could not be
 # run here — this sandbox's Docker installation has no buildx plugin and its compose build path
 # can't reach the daemon socket, unrelated to anything in this file. Treat the genesis/networking

@@ -3,6 +3,7 @@ root_nodes=3
 reset_db_only=false
 # exit on error
 set -e
+cd "$(dirname "$0")/../.."
 
 # print help
 usage() {

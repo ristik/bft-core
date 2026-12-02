@@ -100,18 +100,3 @@ func (e Enrollment) clone() Enrollment {
 	e.SigningKeyFingerprint = bytes.Clone(e.SigningKeyFingerprint)
 	return e
 }
-
-func (e Enrollment) sameShardAs(other Enrollment) bool {
-	return e.NodeID == other.NodeID && e.NetworkID == other.NetworkID &&
-		e.PartitionID == other.PartitionID && e.ShardID.Equal(other.ShardID) &&
-		e.ShardEpoch == other.ShardEpoch && samePin(e.RootEpoch, other.RootEpoch) &&
-		bytes.Equal(e.ShardConfHash, other.ShardConfHash) &&
-		e.Profile == other.Profile
-}
-
-func samePin(a, b *uint64) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}

@@ -3,7 +3,7 @@
 set -e
 
 # run from the checkout's root: stops the ubft processes of THIS checkout only (see stop below)
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/../.."
 source helper.sh
 
 function stop() {

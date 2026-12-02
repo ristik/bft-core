@@ -82,7 +82,7 @@ Reth's genesis block hash for that chain spec, observed live:
 | UC classification (valid / repeat / sync) | `shardnode/uc.go` | F4 (#12), F6 (#14) |
 | Certified-head persistence and crash recovery | `shardnode/store.go`, `round_recovery_test.go` | F6 (#14) replaces the JSON store |
 | Determinism harness | `shardnode/determinism_test.go` | F8 (#16) |
-| Chaos + compose topologies | `scripts/chaos-evm.sh`, `docker-compose.evm.yml` | F8 (#16), F9 (#17) |
+| Chaos + compose topologies | `scripts/chaos-evm.sh`, `deploy/local/docker-compose.evm.yml` | F8 (#16), F9 (#17) |
 | Genesis generation | `cli/ubft/cmd/engine_api_genesis.go` | F4 (#12) authenticated genesis |
 
 These tests are retained as required by the ticket, not rewritten: the full Go suite still runs, and
@@ -109,7 +109,7 @@ behind `main` (it contains everything `main` has), but it *is* behind `l1`.
 
 ### 3.3 Conflicting: fake versus real execution
 
-The prototype's entire CI story runs `--executor fake`. `docker-compose.evm.yml` says so in its own
+The prototype's entire CI story runs `--executor fake`. `deploy/local/docker-compose.evm.yml` says so in its own
 header comment, and `scripts/reth-by-hand.sh` carried a standing disclaimer that it had "not been
 executed against a live reth".
 

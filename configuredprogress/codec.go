@@ -246,7 +246,6 @@ func verifyDescriptor(raw []byte, o registrygenesis.GenesisOrigin, identity ...[
 	return sha256.Sum256(p), nil
 }
 
-func checkDigest(b []byte) bool { return len(b) == sha256.Size }
 func validRecordKey(k []byte) bool {
 	if len(k) != len("record/")+20+1+64 || !bytes.HasPrefix(k, []byte("record/")) || k[len("record/")+20] != '/' {
 		return false
