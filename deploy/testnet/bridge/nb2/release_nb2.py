@@ -33,6 +33,8 @@ RETURN_RESERVE_SEGMENTS = 64   # spec section 12.5 default (PARAM, #1105)
 # The wallet must verify this total lag, including the tip source's own lag.
 OBSERVATION_LAG_BLOCKS = 1
 WALLET_FRESHNESS_CHECK = 'certified-tip-ancestry-v1'
+# Add only reviewed wallet revisions that enforce freshness and height deadlines for both assets.
+SETTLEMENT_WALLET_REVISIONS: frozenset[str] = frozenset()
 STATE_READ_ONLY = False   # the lanes use seal receipts (section 12.2); a plain state() read is not evidence here
 # ureth flags that would stop a gateway node serving the wallet evidence (section 12.7 "Retention"): any of them makes the manifest refuse
 NOT_PROOF_SOURCE = ('--unicity.no-proof-source', '--unicity.companion-retention-depth', '--prune.receipts.distance', '--prune.receipts.before',
@@ -439,6 +441,8 @@ def block_rate(gen, package, record, sources=None, settlement_evidence=None):
             not b1_admission.integer(final.get('paidBlocksAfterEligibility'), final['inclusionBlocksAfterEligibility'] + 1) or
             not b1_admission.integer(final.get('maxCertifiedBlockIntervalMs'), 1000)):
         raise SystemExit('settlement policy must verify the live tip lag, pinned wallet freshness check and height deadlines')
+    if wallet not in SETTLEMENT_WALLET_REVISIONS:
+        raise SystemExit('pinned wallet revision is not approved for NB2 settlement qualification')
     rate.update(observationLagBlocks=OBSERVATION_LAG_BLOCKS, observationFreshness=freshness, finalSettlement=final,
                 sealArrivals={'burst': 0, 'periodMs': (spacing - OBSERVATION_LAG_BLOCKS) * interval['minimumMs'], 'perPeriod': 1})
     return rate

@@ -74,6 +74,9 @@ relative to the first eligible seal height, as well as a maximum block
 interval for the service commitment. Both envelopes bind the complete
 `blockRate` under `binding.blockRateSha256`. Without the verified policy,
 the curve and holder window stay unset. Both funding flags remain false.
+Qualification also requires a wallet revision on the reviewed list in
+`release_nb2.py`. The list is empty pending wallet support, so current
+releases leave the curve and holder window unset for both assets.
 
 The qualification campaign supplies the holder window and reviews the successful
 execution and service bounds. Publish its reviewed JSON against the checked

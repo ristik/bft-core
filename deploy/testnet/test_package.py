@@ -2227,11 +2227,12 @@ class NB2Release(unittest.TestCase):
     """bridge/nb2/release_nb2.py on a fake generation: the wallets' pins, the limits read where they are in force, and the refusals."""
     IMAGE='sha256:'+'11'*32
     def module(self):
-        import importlib.util
-        sys.path.insert(0,str(Path(__file__).parent/'bridge'))
-        self.addCleanup(sys.path.remove,str(Path(__file__).parent/'bridge'))
-        spec=importlib.util.spec_from_file_location('release_nb2',Path(__file__).parent/'bridge/nb2/release_nb2.py')
-        m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+        bridge = Path(__file__).parent/'bridge'
+        for path in (str(bridge), str(bridge/'nb2')):
+            sys.path.insert(0, path)
+            self.addCleanup(sys.path.remove, path)
+        import release_nb2
+        return release_nb2
     def generation(self,tmp,*,vr_pos=False):
         gen=Path(tmp)/'gen';(gen/'bridge/nb2').mkdir(parents=True);(gen/'network').mkdir();art=Path(tmp)/'artifacts';art.mkdir()
         (gen/'manifest.json').write_text(json.dumps({'generation':'tn-x','chain_id':31337,'genesis_hash':'0x'+'ab'*32,'validators':4,
@@ -2300,7 +2301,9 @@ class NB2Release(unittest.TestCase):
             gen, art, graph = self.generation(tmp)
             package = json.loads((gen/'manifest.json').read_text())
             image = json.loads((art/'bridge-images.json').read_text())
-            image['sources']['native-bridge-plugins'] = 'f'*40
+            pins = json.loads((Path(__file__).parent/'bridge/pins.json').read_text())
+            wallet = pins['native-bridge-plugins']
+            image['sources']['native-bridge-plugins'] = wallet
             (art/'bridge-images.json').write_text(json.dumps(image))
             graph['contracts']['ordinary'] = {'runtimeCodeHash': '0x'+'23'*32}
             entries = [(graph['contracts'][role]['address'], f'native-{role}') for role in ('vault', 'recovery')]
@@ -2389,6 +2392,15 @@ class NB2Release(unittest.TestCase):
             def publish(submitted=provisional, review=evidence, *, settlement_evidence=settlement):
                 return publish_admission.publish(gen, submitted, review, settlement_evidence=settlement_evidence)
 
+            wallet_revisions = m.SETTLEMENT_WALLET_REVISIONS
+            unapproved_wallet = 'pinned wallet revision is not approved'
+            with self.assertRaisesRegex(SystemExit, unapproved_wallet):
+                publish()
+            with self.assertRaisesRegex(SystemExit, unapproved_wallet):
+                self.build(gen, art, graph, qualification=evidence, settlement_evidence=settlement)
+
+            # Exercise qualification with a test-only approval after checking the shipped policy.
+            self.enterContext(patch.object(m, 'SETTLEMENT_WALLET_REVISIONS', frozenset({wallet})))
             qualified = publish()
             self.assertEqual(qualified['blockRate']['sealArrivals'], curve)
             self.assertEqual(qualified['blockRate']['observationLagBlocks'], 1)
@@ -2494,7 +2506,6 @@ class NB2Release(unittest.TestCase):
             self.assertEqual(asset_fee['binding']['token'], token)
             self.assertEqual(asset_fee['qualification'], 'qualified')
             from copy import deepcopy
-            from unittest.mock import patch
             (gen/'manifest.json').write_text(json.dumps(asset_package))
             erc20_graph['buildIndices'] = {'erc20': {'wallet': image['sources']['native-bridge-plugins']}}
             provisional_fee, provisional_peak = m.admission_envelopes(asset_package, erc20_graph, image['sources'],
@@ -2508,6 +2519,14 @@ class NB2Release(unittest.TestCase):
                     return publish_admission.publish(gen, submitted, review,
                         erc20_evidence=(b'activation', 'reviewed-evidence-hash'), native_release=provisional,
                         settlement_evidence=settlement_evidence)
+
+                with patch.object(m, 'SETTLEMENT_WALLET_REVISIONS', wallet_revisions):
+                    self.assertIsNone(candidate['blockRate']['sealArrivals'])
+                    self.assertIsNone(candidate['peakWindowEnvelope']['bounds'])
+                    with self.assertRaisesRegex(SystemExit, unapproved_wallet):
+                        publish_asset(candidate)
+                    with self.assertRaisesRegex(SystemExit, unapproved_wallet):
+                        self.build(gen, art, erc20_graph, qualification=asset_review, settlement_evidence=settlement)
 
                 self.assertEqual(publish_asset(candidate)['feeEnvelope']['qualification'], 'qualified')
                 self.assertEqual(self.build(gen, art, erc20_graph, qualification=asset_review,
