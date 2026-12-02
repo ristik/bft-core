@@ -76,6 +76,8 @@ const EXCLUSION_TIMEOUT_MS = option('NB2_EXCLUSION_TIMEOUT_MS', 300_000, 10_000,
 const archiveSegments = option('NB2_ARCHIVE_SEGMENTS', 2, 2, 4096);
 const peakRestore = process.env.NB2_OFFLINE_PEAK === '1';
 const packetMax = option('NB2_PACKET_OPERATIONS', qualify ? 16 : 2, 1, 16);
+// contracts#114: blocks between seals in the native vault and every factory-activated vault (drive.sh: 11 with the certified block interval).
+const sealSpacing = option('NB2_SEAL_SPACING', 0, 0, Number.MAX_SAFE_INTEGER);
 const receiptReaders = [process.env.NB2_RECEIPT_PRIMARY_RPC ?? rpc, ...(process.env.NB2_RECEIPT_ALT_RPC?.split(',') ?? [])].map((url) => {
   assert.equal(new URL(url).hostname, '127.0.0.1', 'disposable loopback archive required');
   return receiptArchive(new HttpJsonRpc(url, { timeoutMs: 3000, retries: 0 }));
@@ -162,7 +164,11 @@ async function finishCalibrationWindow(name: string, start: Awaited<ReturnType<t
   json(name + '.window.json', { ...start, endMs: Date.now(), endSegment });
 }
 
-const pinsFile = JSON.parse(text('pins.json')) as { registryRuntimeKeccak: string; artifactKeccak: Record<string, string[]> };
+const pinsFile = JSON.parse(text('pins.json')) as {
+  registryRuntimeKeccak: string; artifactKeccak: Record<string, string[]>; sealSpacingAbi?: boolean;
+};
+const sealSpacingAbi = pinsFile.sealSpacingAbi === true;
+assert(sealSpacingAbi || sealSpacing === 0, 'NB2_SEAL_SPACING requires the paced contract pins');
 const artifactBytes = new Map<string, string>();
 for (const [name, hashes] of Object.entries(erc20Mode ? {} : pinsFile.artifactKeccak)) {
   const a = JSON.parse(readFileSync(join(artifacts, name + '.sol', name + '.json'), 'utf8'));
@@ -178,6 +184,10 @@ async function deploy(name: string, args = '0x') {
   for (const line of lines.slice(0, -1)) console.log(line);
   const receipt = await record(name, JSON.parse(lines.at(-1)!), started);
   assert(receipt.contractAddress, name);
+  if (name === 'NativeBridgeVault11') {
+    const tx = await reader.rpc.call<{ input: string }>('eth_getTransactionByHash', [receipt.transactionHash]);
+    assert.equal(tx.input.toLowerCase(), init, 'native vault creation input');
+  }
   return receipt.contractAddress.toLowerCase();
 }
 
@@ -237,8 +247,10 @@ async function deployGraph() {
       hex(gamma), ordinary, hex(salt), '(' + descriptors.map(hex).join(',') + ')', hex(pins)));
   const recoveryHash = await codeHash(recovery);
   if (pinnedEmitters) assert.equal(recovery, pinnedEmitters.recovery.toLowerCase(), 'the recovery is the genesis table\'s');
-  assert.equal(await deploy('NativeBridgeVault11', abi('f(bytes,address,bytes32,bytes32)',
-    hex(gamma), recovery, hex(recoveryHash), hex(profile))), vault);
+  const vaultArgs = [hex(gamma), recovery, hex(recoveryHash), hex(profile)];
+  if (sealSpacingAbi) vaultArgs.push(String(sealSpacing));
+  assert.equal(await deploy('NativeBridgeVault11', abi(
+    `f(bytes,address,bytes32,bytes32${sealSpacingAbi ? ',uint64' : ''})`, ...vaultArgs)), vault);
   const vaultHash = await codeHash(vault);
   assert.equal(hex(await reader.vaultConfig(c.vault)), hex(gamma));
   writeFileSync(join(out, 'gamma.bin'), gamma);
@@ -248,7 +260,7 @@ async function deployGraph() {
     salt: hex(salt), pins: hex(pins), domain: hex(domain), creationAndTemplateHashes: pinsFile.artifactKeccak,
     runtimeHashes: { ordinary: hex(ordinaryHash), recovery: hex(recoveryHash), vault: hex(vaultHash),
       receipts: hex(receiptsHash), lineage: hex(lineageHash), registry: hex(registryHash) },
-    routes: { rpc, aggregator }, route, transfers, depth, packetMax });
+    routes: { rpc, aggregator }, route, transfers, depth, packetMax, sealSpacing });
   return { c, gamma, domain, salt, pins, vault, vaultHash, recovery, recoveryHash, rootGenesis };
 }
 
@@ -299,12 +311,18 @@ async function deployErc20Graphs() {
   const recoveryCode = artifactBytes.get('ERC20BridgeRecovery')!;
   const vaultInitcodeHash = hex(HE(bytes(vaultCode)));
   const recoveryInitcodeHash = hex(HE(bytes(recoveryCode)));
+  const spacingType = sealSpacingAbi ? ',uint64' : '';
+  const spacingArg = sealSpacingAbi ? `,${sealSpacing}` : '';
   const factory = await create('ERC20BridgeFactory', abi(
-    'f((uint16,bytes32,bytes32,uint32,bytes,uint32,uint144),(address,bytes32,bytes32,bytes32,bytes32,bytes32,(bytes32,bytes32,bytes32,bytes32,bytes32,bytes32)))',
+    `f((uint16,bytes32,bytes32,uint32,bytes,uint32,uint144),(address,bytes32,bytes32,bytes32,bytes32,bytes32,(bytes32,bytes32,bytes32,bytes32,bytes32,bytes32)${spacingType}))`,
     `(3,${uct.rootGenesis},${uct.executionGenesis},8,0x80,7,${10n ** 30n})`,
-    `(${ordinary},${hex(await codeHash(ordinary))},${profile},${generation},${vaultInitcodeHash},${recoveryInitcodeHash},(${descriptors.join(',')}))`,
+    `(${ordinary},${hex(await codeHash(ordinary))},${profile},${generation},${vaultInitcodeHash},${recoveryInitcodeHash},(${descriptors.join(',')})${spacingArg})`,
   ));
   const factoryRuntimeHash = hex(await codeHash(factory));
+  if (sealSpacingAbi) {
+    assert.equal(BigInt(await reader.rpc.call<string>('eth_call', [{ to: factory, data: hex(callData('SEAL_SPACING()')) }, 'latest'])),
+      BigInt(sealSpacing), 'the factory seal spacing');
+  }
   const assets = [];
   for (const kind of ['plain', 'fee']) {
     const token = await create('QualificationToken', abi('f(bool)', String(kind === 'fee')), kind + '-token');
@@ -324,7 +342,7 @@ async function deployErc20Graphs() {
     const graphPins = hex(config.erc20!.pins);
     writeFileSync(join(evidenceDir, 'gamma.bin'), gamma);
     json('deployment.json', { token, vault, recovery, factory, lineage, ordinary, receipts: uct.receipts,
-      salt: generation, pins: graphPins, domain, asset: hex(config.asset),
+      salt: generation, pins: graphPins, domain, asset: hex(config.asset), sealSpacing,
       runtimeHashes: { vault: vaultRuntimeCodeHash, recovery: recoveryRuntimeHash,
         token: hex(await codeHash(token)), factory: factoryRuntimeHash,
         ordinary: hex(await codeHash(ordinary)), lineage: hex(await codeHash(lineage)), receipts: uct.runtimeHashes.receipts,
@@ -341,7 +359,8 @@ async function deployErc20Graphs() {
   }
   for (const field of ['token', 'vault', 'recovery', 'domain', 'asset'] as const) assert.notEqual(assets[0][field], assets[1][field]);
   assert(assets.every(a => a.domain !== uct.domain && a.vault !== uct.vault));
-  json('assets.json', { chainId, executionGenesis: hex(executionGenesis), factory, assets, uct: { vault: uct.vault, domain: uct.domain } });
+  json('assets.json', { chainId, executionGenesis: hex(executionGenesis), factory, sealSpacing, assets,
+    uct: { vault: uct.vault, domain: uct.domain } });
 }
 // T6 can exercise its own wallet and load script against this fresh, pinned vault.
 if (!erc20 && process.env.NB2_SCENARIO_DRIVER && !resumeStage) process.exit(0);

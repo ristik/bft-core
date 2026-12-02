@@ -145,7 +145,13 @@ class ERC20PriorActivationTest(unittest.TestCase):
             return gamma
 
         def cast(gen, method, *args):
+            if method == 'abi-decode' and args[0] == 'SEAL_SPACING()(uint64)':
+                return '11'
+            if method == 'abi-encode':
+                encoded.append(args)
             return {'abi-encode': '0x', 'keccak': event, 'sig': '0x12345678', 'abi-decode': gamma}[method]
+
+        encoded = []
 
         native = {'deployer': deployer, 'descriptors': {key: runtime for key in deploy_nb2.DESCRIPTORS},
                   'contracts': {'receipts': {'address': br.create_address(deployer, 0)}, 'registry': {'runtimeCodeHash': runtime}}}
@@ -159,7 +165,7 @@ class ERC20PriorActivationTest(unittest.TestCase):
                 def deploy():
                     calls.clear()
                     return deploy_nb2.deploy_erc20(work, None, work, {'genesis_hash': runtime}, runtime, 100, native, graph,
-                                                   {name: '0x1234' for name in br.ERC20_TEMPLATES})
+                                                   {name: '0x1234' for name in br.ERC20_TEMPLATES}, 11)
 
                 for case, canonical_logs in (
                     ('missing', [unrelated]),
@@ -176,6 +182,11 @@ class ERC20PriorActivationTest(unittest.TestCase):
         self.assertEqual(result['assets'][tokens[0]]['blockHash'], original['blockHash'])
         self.assertEqual(result['assets'][tokens[1]]['activationTx'], fresh['transactionHash'])
         self.assertEqual(result['block'], 14)
+        # contracts#114: the factory release fixes the seal spacing of every vault it activates
+        self.assertEqual(result['sealSpacing'], 11)
+        factory_args = next(args for args in encoded if args[0].startswith('f((uint16'))
+        self.assertTrue(factory_args[0].endswith(',uint64))'))
+        self.assertTrue(factory_args[2].endswith('),11)'))
 
 
 class DeploymentBindingTest(unittest.TestCase):
@@ -386,3 +397,27 @@ class ReleaseAdmissionTest(unittest.TestCase):
             pod['network_mode'] = mode
             with self.assertRaises(SystemExit):
                 release_nb2.effective_argv('ureth1', pod, vr_pos=True)
+
+
+class SealSpacingTest(unittest.TestCase):
+    """contracts#114: new generations record the vault seal spacing; older manifests deploy unpaced."""
+
+    def test_generator_default_follows_the_certified_block_interval(self):
+        import generate
+        self.assertEqual(generate.nb2_spacing(None, ['--min-certified-block-interval', '1000ms']), 11)
+        self.assertEqual(generate.nb2_spacing(None, ['--min-certified-block-interval', '2000ms']), 11)
+        self.assertEqual(generate.nb2_spacing(None, ['--min-certified-block-interval', '500ms']), 0)
+        self.assertEqual(generate.nb2_spacing(None, []), 0)
+        self.assertEqual(generate.nb2_spacing(0, ['--min-certified-block-interval', '1000ms']), 0)
+        self.assertEqual(generate.nb2_spacing(20, ['--min-certified-block-interval', '1000ms']), 20)
+        with self.assertRaisesRegex(ValueError, 'needs the certified block interval'):
+            generate.nb2_spacing(11, [])
+        with self.assertRaisesRegex(ValueError, 'uint64'):
+            generate.nb2_spacing(-1, ['--min-certified-block-interval', '1000ms'])
+
+    def test_deployer_reads_the_manifest_spacing(self):
+        self.assertEqual(deploy_nb2.seal_spacing({}), 0)
+        self.assertEqual(deploy_nb2.seal_spacing({'nb2': {'seal_spacing_blocks': 11}}), 11)
+        for bad in (-1, 2 ** 64, '11', True):
+            with self.assertRaises(SystemExit):
+                deploy_nb2.seal_spacing({'nb2': {'seal_spacing_blocks': bad}})

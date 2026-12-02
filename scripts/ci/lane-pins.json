@@ -60,8 +60,8 @@
     },
     "contracts": {
       "repository": "https://github.com/ristik/unicity-pos-contracts.git",
-      "commit": "f22b522d95668e2133d2d35341c8ea63fab2b3aa",
-      "note": "contracts main at contracts#112 (f22b522d9, isolated NB2 release artifacts) after contracts#111 (e5d6bb7, published PoP-miss guard and custody runtime headroom), including #107 (ERC20 NB2), #109 (reciprocal xrepo pin), #93 (activation-bound tests), #108 (publication fixture repair) and #105 (9b029516, bft-core#1319; its sources are 85950b44: record kind 9 PoPMissed in the SealRegistry, VR and custody; ElectionPolicy.parkMissed parks a certified incumbent)",
+      "commit": "06167f93ac97c1ce094f4691f14a47a681934f5e",
+      "note": "contracts main at contracts#114 (06167f93a, immutable NB2 vault seal spacing, 0 disables) after contracts#112 (f22b522d9, isolated NB2 release artifacts) after contracts#111 (e5d6bb7, published PoP-miss guard and custody runtime headroom), including #107 (ERC20 NB2), #109 (reciprocal xrepo pin), #93 (activation-bound tests), #108 (publication fixture repair) and #105 (9b029516, bft-core#1319; its sources are 85950b44: record kind 9 PoPMissed in the SealRegistry, VR and custody; ElectionPolicy.parkMissed parks a certified incumbent)",
       "branch": "main"
     },
     "state-transition-sdk-js": {

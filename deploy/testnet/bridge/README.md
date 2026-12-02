@@ -39,6 +39,7 @@ The public directory contains `nb2-release.json`, the exact descriptors, and
 | `trust` | Bundle, genesis EntryID, and a 15-minute freshness window (`freshnessMs: 900000`). The wallet authenticates contiguous UTB entries from the gateway. |
 | `pins`, `limits` | Wallet installation pins, deployment block, effective gas and byte ceilings, and proof-source requirements. |
 | `recovery`, `feeEnvelope`, `peakWindowEnvelope` | Wallet recovery inputs and B1 admission envelopes. Releases without the receipt rule retain the historical disposable T7 budgets. |
+| `blockRate` | Vault seal spacing in blocks, the certified block interval policy and the arrival bound they imply. |
 
 On a generation with the bridge receipt rule, the publisher emits
 `unicity-nb2-fee-v1` and `unicity-nb2-peak-v1`. Both bind the same genesis,
@@ -47,13 +48,41 @@ wallet revision, codecs, calibration and effective ingress. The generated
 envelopes have `qualification: unqualified` and null bounds. Historical T7
 measurements remain under `peakWindowEnvelope.measurements`.
 
+### Seal spacing and the arrival bound
+
+A generation that enforces the certified block interval v1 records the NB2 seal
+spacing in `manifest.json` under `nb2.seal_spacing_blocks`. The default is
+`L = 11` blocks with an interval of at least 1 s, otherwise 0. Use
+`generate.py --nb2-seal-spacing` to override it. The generator refuses a positive
+spacing without the interval. `deploy_nb2.py` passes the spacing to
+`NativeBridgeVault11` and to the ERC20 factory release, which fixes it for every
+vault it activates. On each paired validator it verifies the finalized native
+vault creation against the pinned initcode and reads `SEAL_SPACING()` from
+the finalized factory. A manifest without the field deploys with spacing 0.
+
+With interval `I` and at most one certified block unseen at a fresh head,
+`B(t) = 1 + ceil(t / I)`. Any `(L - 1) I` therefore hold at most one seal per
+vault. The publisher derives the 10 s curve from the packaged shard policy and
+the finalized vault or factory. It emits the curve only for `L = 11` and
+`I = 1 s` with independently reviewed evidence for the authenticated tip source
+and the pinned wallet's certified-tip ancestry check. Let `d` be the tip
+source's maximum lag, `T` its authenticated height and `H` the snapshot height.
+The wallet checks `0 ≤ T − H` and `(T − H) + d ≤ 1`.
+
+The settlement policy specifies inclusion and certified payment deadlines
+relative to the first eligible seal height, as well as a maximum block
+interval for the service commitment. Both envelopes bind the complete
+`blockRate` under `binding.blockRateSha256`. Without the verified policy,
+the curve and holder window stay unset. Both funding flags remain false.
+
 The qualification campaign supplies the holder window and reviews the successful
 execution and service bounds. Publish its reviewed JSON against the checked
 release without deploying again.
 
 ```sh
 python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
-  "$GENERATION/bridge/nb2/public/nb2-release.json" reviewed-admission.json qualified-release.json
+  "$GENERATION/bridge/nb2/public/nb2-release.json" reviewed-admission.json qualified-release.json \
+  --settlement-policy "$PRIVATE_POLICY" --settlement-policy-sha256 "$VERIFIED_POLICY_SHA256"
 ```
 
 For the #1410 ERC20 deployment, generate a funding-disabled candidate for one
@@ -71,6 +100,16 @@ python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
 For ERC20 qualification on a deployment that binds the amendment, supply
 `--erc20-evidence`, `--evidence-sha256` and `--native-release` again so the
 publisher can verify that the review still names the deployed asset and indices.
+
+The settlement policy uses schema `unicity-nb2-settlement-policy-v1` with the
+execution `genesis` hash. Its `observationFreshness` contains
+`tipSourcePolicySha256`, `maxTipLagBlocks`, `walletCheck` set to
+`certified-tip-ancestry-v1`, and `walletRevision`. Its `finalSettlement`
+contains `inclusionBlocksAfterEligibility`, `paidBlocksAfterEligibility`, and
+`maxCertifiedBlockIntervalMs`. The review attests to the tip policy's lag
+through use, including read latency, and to wallet behavior for that generation.
+Supply the independently verified `0x`-prefixed SHA-256 of the policy file.
+The publisher creates the output with owner-only permissions.
 
 The TypeScript wallet requires `NB2_ADMISSION_BINDING` from independently
 verified release inputs. Its value is the `0x`-prefixed SHA-256 of the compact,
@@ -130,7 +169,7 @@ separate recipient, one by ordinary redemption and one by recovery. It checks tw
 remaining custody liability. For the PoS handoff workflow, use `--phase mint`
 before handoff and `--phase return` after handoff against the same wallet.
 Keep the wallet's private journal under the disposable generation.
-[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/dc33bf1cce978900a3b3713fa92a37e502526c81/docs/nb2-wallet-guide.md)
+[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/6f87efb7806d13e3330bc552b924905ed9b355c5/docs/nb2-wallet-guide.md)
 
 ## Shared files
 

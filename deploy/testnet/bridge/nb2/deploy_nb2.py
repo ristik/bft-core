@@ -25,6 +25,7 @@ sys.path.insert(0, str(HERE.parent.parent))
 from deploy_bridge import image, record_image, tools   # noqa: E402  (the bridge tools image by its recorded ID, #1092)
 from handoff_ops import compose_files   # noqa: E402
 import release_nb2   # noqa: E402
+from release_nb2 import seal_spacing   # noqa: E402
 import bridge_receipts   # noqa: E402  (deploy/testnet: the bridge-receipt rule's genesis pieces, bft-core#1355)
 from gateway import VAULT_PROOF_CONFIG   # noqa: E402
 
@@ -330,6 +331,7 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target):
         raise SystemExit('execution chain ID differs from generation manifest')
     same('execution genesis', rpc(gen, target, 'eth_getBlockByNumber', '0x0', False)['hash'], manifest['genesis_hash'])
 
+    spacing = seal_spacing(manifest)
     descriptor_hashes = descriptors(gen, manifest, bridge, work)
     fields = [descriptor_hashes[name] for name in DESCRIPTORS]
     profile = descriptor_hashes['semantic-profile']
@@ -406,7 +408,8 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target):
     recovery, recovery_hash = deploy('recovery', 'NativeBridgeRecovery11',
         'f(bytes,address,bytes32,(bytes32,bytes32,bytes32,bytes32,bytes32,bytes32),bytes32)',
         gamma, ordinary, salt, '(' + ','.join(fields) + ')', pins)
-    vault, _ = deploy('vault', 'NativeBridgeVault11', 'f(bytes,address,bytes32,bytes32)', gamma, recovery, recovery_hash, profile)
+    vault, _ = deploy('vault', 'NativeBridgeVault11', 'f(bytes,address,bytes32,bytes32,uint64)', gamma, recovery, recovery_hash, profile,
+                      str(spacing))
     same('vault predicted from the deployer nonce', vault, predicted)
     if receipts_rule:
         pinned = {e['role']: e['address'].lower() for e in receipts_rule['emitters']}
@@ -415,12 +418,12 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target):
 
     result = {'build': 'production', 'fields': config, 'gamma': gamma, 'domain': domain, 'deployer': deployer,
             'contracts': nodes, 'release': release, 'pins': pins, 'pinRecords': ['0x' + r for r in records],
-            'salt': salt, 'recoveryGeneration': hash_fields(gen, 'GEN', salt, domain),
+            'salt': salt, 'recoveryGeneration': hash_fields(gen, 'GEN', salt, domain), 'sealSpacing': spacing,
             'descriptors': descriptor_hashes, 'trustPin': pin, 'firstBlock': nodes['receipts']['block'],
             'compiler': {'solc': '0.8.37', 'evm': 'cancun', 'viaIR': True,
                          'optimizerRuns': {'src/nb2/verifier/**': 1, 'default': 200}}}
     if erc20:
-        result['erc20'] = deploy_erc20(gen, target, work, manifest, pin, qmax, result, erc20, erc20_code)
+        result['erc20'] = deploy_erc20(gen, target, work, manifest, pin, qmax, result, erc20, erc20_code, spacing)
     return result
 
 
@@ -482,7 +485,7 @@ def prior_activation(gen, target, factory, topics, first_block, repeat):
     return receipt, log
 
 
-def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code):
+def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code, spacing):
     dest = work / 'public/descriptors'
     profile_bytes = tools(gen, 'cat', f'{NBP}/protocol/profile-erc20.json', capture=True).encode()
     profile = digest(profile_bytes)
@@ -518,10 +521,11 @@ def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code):
     vault_template, recovery_template = templates['ERC20BridgeVault'][0], templates['ERC20BridgeRecovery'][0]
     factory, factory_hash = part(
         'ERC20BridgeFactory',
-        'f((uint16,bytes32,bytes32,uint32,bytes,uint32,uint144),(address,bytes32,bytes32,bytes32,bytes32,bytes32,(bytes32,bytes32,bytes32,bytes32,bytes32,bytes32)))',
+        'f((uint16,bytes32,bytes32,uint32,bytes,uint32,uint144),(address,bytes32,bytes32,bytes32,bytes32,bytes32,(bytes32,bytes32,bytes32,bytes32,bytes32,bytes32),uint64))',
         f'({NETWORK_ID},{pin},{manifest["genesis_hash"]},{EVM_PARTITION},{EVM_SHARD},{AGG_PARTITION},{qmax})',
-        f'({ordinary},{ordinary_hash},{profile},{salt},{vault_template},{recovery_template},({",".join(fields)}))',
+        f'({ordinary},{ordinary_hash},{profile},{salt},{vault_template},{recovery_template},({",".join(fields)}),{spacing})',
     )
+    same('ERC20 factory seal spacing', factory_spacing(gen, target, factory), str(spacing))
     assets = {}
     children = sorted(graph['children'].items(), key=lambda item: item[1]['tokenNonce'])
     for token, plan in children:
@@ -550,12 +554,18 @@ def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code):
             same(f'ERC20 {role} activation runtime', code_hash(gen, target, plan[role], at), words[i])
         assets[token] = {**plan, 'gamma': gamma, 'domain': words[0], 'vaultRuntimeHash': words[1], 'recoveryRuntimeHash': words[2],
                          'activationTx': receipt['transactionHash'], 'block': int(receipt['blockNumber'], 16), 'blockHash': receipt['blockHash']}
-    return {'fundingQualified': False, 'factory': factory, 'factoryRuntimeHash': factory_hash, 'generation': salt,
+    return {'fundingQualified': False, 'factory': factory, 'factoryRuntimeHash': factory_hash, 'generation': salt, 'sealSpacing': spacing,
             'nodes': nodes, 'assets': assets, 'block': max(asset['block'] for asset in assets.values()), 'semanticProfile': profile}
+
+
+def factory_spacing(gen, target, factory, at='latest'):
+    raw = rpc(gen, target, 'eth_call', {'to': factory, 'data': cast(gen, 'sig', 'SEAL_SPACING()')}, at)
+    return cast(gen, 'abi-decode', 'SEAL_SPACING()(uint64)', raw).split()[0]
 
 
 def verify_erc20(gen, target, head, graph, planned):
     at = canonical_block(head['hash'])
+    same('ERC20 finalized factory seal spacing', factory_spacing(gen, target, graph['factory'], at), str(graph['sealSpacing']))
     for node in graph['nodes'].values():
         same('ERC20 finalized creation runtime', code_hash(gen, target, node['address'], at), node['runtimeCodeHash'])
     for token, asset in graph['assets'].items():
@@ -577,6 +587,15 @@ def verify_graph(gen, record, head, target=ETH):
             creation = rpc(gen, target, 'eth_getBlockByNumber', hex(node['block']), False)
             same(f'{target} {role} canonical creation block', (creation or {}).get('hash'), node['blockHash'])
         same(f'{target} {role} runtime', code_hash(gen, target, node['address'], at), node['runtimeCodeHash'])
+    if record.get('sealSpacing'):
+        vault = nodes['vault']
+        tx = rpc(gen, target, 'eth_getTransactionByHash', vault['transaction'])
+        args = vault['constructorArgs'][2:].lower()
+        if (not tx or tx.get('to') is not None or tx.get('blockHash') != vault['blockHash'] or
+                not tx['input'].lower().endswith(args)):
+            raise SystemExit(f'{target} native vault constructor differs from the finalized creation transaction')
+        initcode = bytes.fromhex(tx['input'][2:-len(args)])
+        same(f'{target} native vault creation code', keccak(gen, initcode), vault['creationCodeHash'])
     address = lambda role: nodes[role]['address']
     runtime = lambda role: nodes[role]['runtimeCodeHash']
     profile = record['descriptors']['semantic-profile']
@@ -626,6 +645,7 @@ def run_deployment(gen, evidence_bin, qmax, output):
     services = release_nb2.active_services(gen, vr_pos=vr_pos)
     limits = release_nb2.admission(gen, manifest, bridge, services)
     sources = limits[0]
+    interval = release_nb2.certified_interval(gen, manifest)
     pins = json.loads((HERE.parent / 'pins.json').read_text())
     for name in ('contracts', 'native-bridge-plugins'):
         same(f'bridge image {name} pin', sources.get(name), pins[name])
@@ -637,6 +657,8 @@ def run_deployment(gen, evidence_bin, qmax, output):
     pin = '0x' + (output / 'public/trust-base.genesis.entryid').read_text().strip().removeprefix('0x')
     same('trust bundle genesis', pin, '0x' + manifest['utb']['genesis_id'].removeprefix('0x'))
     record = deploy_graph(gen, evidence_bin, manifest, output, bridge, pin, qmax, targets[0])
+    record['certifiedBlockInterval'] = interval
+    record['walletRevision'] = sources['native-bridge-plugins']
     record_path = output / 'deployment.json'
     write_json(record_path, record)
     checkpoints = []
@@ -665,6 +687,7 @@ def run_deployment(gen, evidence_bin, qmax, output):
         staged = erc20_path.with_suffix('.tmp')
         write_json(staged, {**erc20, 'chainId': manifest['chain_id'], 'executionGenesis': manifest['genesis_hash'],
                             'rootPin': pin, 'emitterDigest': manifest['bridge_receipts']['pins']['digest'],
+                            'certifiedBlockInterval': interval,
                             'readbackCheckpoints': checkpoints})
         staged.replace(erc20_path)
     pin_proof_vault(gen, doc, erc20)

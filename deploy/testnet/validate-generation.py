@@ -24,6 +24,16 @@ p.add_argument('--generation',type=Path,help='check the shipped files and Compos
 a=p.parse_args()
 if (a.pos_contracts is None) != (a.vr_fresh_measurement is None):
     p.error('--pos-contracts and --vr-fresh-measurement are required together')
+
+def paced(manifest, block):
+    """A new generation at a pinned ubft with the certified block interval v1 enforces 1 s and paces its NB2 vaults at 11 blocks."""
+    evm = dict(manifest['evm_block'])
+    certification = evm.pop('certification')
+    assert evm == block
+    assert certification == {'policy': 'v1', 'minimum_ms': 1000, 'ubft_revision': manifest['artifacts']['sources']['bft'],
+                             'shard_image': manifest['artifacts']['images']['node']}
+    assert manifest['nb2'] == {'seal_spacing_blocks': 11}
+
 def flags_ok(generation):
     errors=ubft_flags.check(a.ubft.resolve(),[json.loads((generation/'compose.yaml').read_text())])
     assert not errors,'; '.join(errors)
@@ -64,7 +74,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
                 'check','config','/etc/prometheus/prometheus.json'],check=True)
         manifest=json.loads((generation/'manifest.json').read_text())
         assert not manifest.get('bridge_receipts'), 'the bridge-receipt rule requires VR-PoS'
-        assert manifest['evm_block']=={'interval_ms':0, 't2_ms':5000}
+        paced(manifest,{'interval_ms':0, 't2_ms':5000})
         network=json.loads((generation/'network/network.json').read_text())
         assert manifest['genesis_hash']==network['genesis_hash']
         assert network['funding_address']==manifest['faucet_address']
@@ -130,7 +140,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         bridge = document['bridge_receipts']
         assert bridge['ruleId'] == bridge_receipts.rule_id(), 'VR-PoS enables the bridge-receipt rule by default'
         assert bridge['pins']['release'] == bridge_receipts.release_digest(document['artifacts']['sources']['ureth'])
-        assert document['evm_block']=={'interval_ms':10000, 't2_ms':20000}
+        paced(document,{'interval_ms':10000, 't2_ms':20000})
         vr_release.stage_network_files(generation/'network', release, document)
         # #1297: plus the retired root key list, which every generation made now pins (an empty one for --first-generation)
         assert set(file.name for file in release.iterdir()) == {*vr_release.NETWORK_FILES, vr_release.root_keys.FILE}

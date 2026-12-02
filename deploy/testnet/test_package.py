@@ -2258,10 +2258,10 @@ class NB2Release(unittest.TestCase):
             if command is None: out.pop(name)
             else: out[name]=self.svc(command)
         return out
-    def build(self,gen,art,record,services=None):
+    def build(self,gen,art,record,services=None,**kwargs):
         m=self.module()
         with patch.object(m,'ARTIFACTS',art):
-            return m.build(gen,record,self.IMAGE,services or self.services())
+            return m.build(gen,record,self.IMAGE,services or self.services(),**kwargs)
     def test_the_pins_are_the_wallets_deployment_pins(self):
         with tempfile.TemporaryDirectory() as tmp:
             r=self.build(*self.generation(tmp))
@@ -2269,7 +2269,10 @@ class NB2Release(unittest.TestCase):
         self.assertIn('ureth1, ureth2, ureth3, ureth4',r['limits']['poolMaxTxInputBytes']['source'])
         self.assertEqual(r['pins'],{'gamma':'0x9301','build':'production','vaultRuntimeCodeHash':'0x'+'a1'*32,
                                     'maxEncodedTxBytes':524288,'userGasLimit':'24000000','gasReserve':'500000',
-                                    'returnReserveSegments':64,'deploymentBlock':12,'stateReadOnly':False})
+                                    'returnReserveSegments':64,'deploymentBlock':12,'stateReadOnly':False,'sealSpacingBlocks':0})
+        # an unpaced generation has no authenticated all-payer arrival bound
+        self.assertEqual(r['blockRate'],{'sealSpacingBlocks':0,'observationLagBlocks':None,'certifiedBlockInterval':None,
+                                        'observationFreshness':None,'finalSettlement':None,'sealArrivals':None})
         self.assertEqual(r['deployment']['firstBlock'],11)
         self.assertEqual(r['trust']['freshnessMs'], 900000)
         self.assertNotIn('origin', r['trust'])
@@ -2303,8 +2306,34 @@ class NB2Release(unittest.TestCase):
             entries = [(graph['contracts'][role]['address'], f'native-{role}') for role in ('vault', 'recovery')]
             package['bridge_receipts'] = {'pins': {'release': '0x'+'44'*32, 'digest': emitter_digest(entries), 'notBeforeUcTime': 0},
                                           'emitters': [{'address': a, 'role': r} for a, r in entries]}
-            (gen/'manifest.json').write_text(json.dumps(package))
+            interval = {'policy': 'v1', 'minimum_ms': 1000, 'ubft_revision': 'b'*40, 'shard_image': 'sha256:'+'5'*64}
+            package['artifacts']['sources']['bft'] = interval['ubft_revision']
+            package['artifacts']['images']['node'] = interval['shard_image']
+            shard_conf = gen/'network/full-shard-conf.json'
+            shard_conf.write_text(json.dumps({'partitionParams': {'min_certified_block_interval': '1s'}}))
+            package['config_sha256'] = {shard_conf.name: hashlib.sha256(shard_conf.read_bytes()).hexdigest()}
+            shard = self.svc(['ubft', 'shard-node', 'run', '--require-certified-block-interval-v1',
+                              '--full-shard-conf', '/network/full-shard-conf.json'],
+                             image=interval['shard_image'], volumes=['./network:/network:ro'])
+            (gen/'compose.yaml').write_text(json.dumps({'services': {
+                **self.services(), **{f'shard{i}': shard for i in range(1, 5)}}}))
+            package['evm_block'] = {'interval_ms': 0, 't2_ms': 5000, 'certification': interval}
+            package['nb2'] = {'seal_spacing_blocks': 11}
+            manifest = gen/'manifest.json'
+            manifest.write_text(json.dumps(package))
+            graph['sealSpacing'] = 11
+            graph['certifiedBlockInterval'] = {'policy': 'v1', 'minimumMs': 1000,
+                'ubftRevision': interval['ubft_revision'], 'shardImage': interval['shard_image']}
+            graph['walletRevision'] = image['sources']['native-bridge-plugins']
+            graph['contracts']['vault']['constructorArgs'] = '0x' + ''.join(f'{v:064x}' for v in (160, 1, 2, 3, 11, 0))
+            graph['readbackCheckpoints'] = [{'validator': i, 'blockHash': '0x'+'cc'*32, 'blockNumber': 13} for i in range(1, 5)]
+            deployment = gen/'bridge/nb2/deployment.json'
+            deployment.write_text(json.dumps(graph))
             provisional = self.build(gen, art, graph)
+            self.assertEqual(provisional['pins']['sealSpacingBlocks'], 11)
+            self.assertEqual(provisional['blockRate'], {'sealSpacingBlocks': 11, 'observationLagBlocks': None, 'certifiedBlockInterval': {
+                'policy': 'v1', 'minimumMs': 1000, 'ubftRevision': 'b'*40, 'shardImage': 'sha256:'+'5'*64},
+                'observationFreshness': None, 'finalSettlement': None, 'sealArrivals': None})
             fee, peak = provisional['feeEnvelope'], provisional['peakWindowEnvelope']
             self.assertIsNone(fee['bounds'])
             self.assertIsNone(peak['bounds'])
@@ -2339,12 +2368,79 @@ class NB2Release(unittest.TestCase):
                 'fee': {'evidenceSha256': '0x'+'ab'*32, 'assetClass': 'native-eoa', 'baseFeeRule': 'd2-protocol-maximum',
                         'baseFeeCeilingWei': str(2**62), 'inclusionTipWei': '1',
                         'replacementFeeCapWei': '0', 'maxReplacementsPerNonce': 0, 'maxCalls': 100, 'maxBlocks': 100,
-                        'maxTimeMs': 1000, 'maxBlocksInWindow': burst, 'ordinaryAttempts': 0},
-                'peak': {'evidenceSha256': '0x'+'ac'*32, 'holderWindowMs': 100, 'observationAgeMs': 5000, 'serviceHorizonMs': 1000,
+                        'maxTimeMs': 30000, 'maxBlocksInWindow': {'burst': 1, 'periodMs': 1000, 'perPeriod': 1}, 'ordinaryAttempts': 0},
+                'peak': {'evidenceSha256': '0x'+'ac'*32, 'holderWindowMs': 100, 'observationAgeMs': 5000, 'serviceHorizonMs': 30000,
                          'arrivals': burst, 'restoreMs': 1, 'burnMs': 1, 'importMs': 1, 'ordinaryMs': 0, 'runMs': 1, 'advanceMs': 1,
-                         'finalMs': 1, 'refreshMs': 0, 'maxRunCalls': 32, 'advanceBatch': 3}}
+                         'finalMs': 28000, 'refreshMs': 0, 'maxRunCalls': 32, 'advanceBatch': 3}}
             import publish_admission
-            qualified = publish_admission.publish(gen, provisional, evidence)
+            policy = {'schema': 'unicity-nb2-settlement-policy-v1', 'genesis': package['genesis_hash'],
+                      'observationFreshness': {'tipSourcePolicySha256': '0x'+'ab'*32, 'maxTipLagBlocks': 1,
+                          'walletCheck': 'certified-tip-ancestry-v1', 'walletRevision': image['sources']['native-bridge-plugins']},
+                      'finalSettlement': {'inclusionBlocksAfterEligibility': 2, 'paidBlocksAfterEligibility': 3,
+                                          'maxCertifiedBlockIntervalMs': 2000}}
+
+            def reviewed_policy(document):
+                raw = json.dumps(document).encode()
+                return raw, '0x' + hashlib.sha256(raw).hexdigest()
+
+            settlement = reviewed_policy(policy)
+            curve = {'burst': 0, 'periodMs': 10000, 'perPeriod': 1}
+
+            def publish(submitted=provisional, review=evidence, *, settlement_evidence=settlement):
+                return publish_admission.publish(gen, submitted, review, settlement_evidence=settlement_evidence)
+
+            qualified = publish()
+            self.assertEqual(qualified['blockRate']['sealArrivals'], curve)
+            self.assertEqual(qualified['blockRate']['observationLagBlocks'], 1)
+            self.assertEqual(qualified['blockRate']['observationFreshness'], policy['observationFreshness'])
+            self.assertEqual(qualified['blockRate']['finalSettlement'], policy['finalSettlement'])
+            self.assertEqual(qualified['feeEnvelope']['binding']['blockRateSha256'], m.b1_admission.digest(qualified['blockRate']))
+            self.assertEqual(qualified['feeEnvelope']['binding'], qualified['peakWindowEnvelope']['binding'])
+            with self.assertRaisesRegex(SystemExit, 'verified freshness policy'):
+                publish(settlement_evidence=None)
+            with self.assertRaisesRegex(SystemExit, 'independently reviewed digest'):
+                publish(settlement_evidence=(settlement[0], '0x'+'de'*32))
+            for change in ({'maxTipLagBlocks': 2}, {'walletCheck': 'timestamp-only'}, {'walletRevision': 'e'*40}):
+                with self.assertRaisesRegex(SystemExit, 'live tip lag'):
+                    publish(settlement_evidence=reviewed_policy({**policy, 'observationFreshness': {**policy['observationFreshness'], **change}}))
+            for change in ({'certifiedBlockInterval': None}, {'sealSpacingBlocks': 21}, {'sealArrivals': {**curve, 'periodMs': 20000}}):
+                with self.assertRaisesRegex(SystemExit, 'release block rate differs'):
+                    publish({**provisional, 'blockRate': {**qualified['blockRate'], **change}})
+            direct = self.build(gen, art, graph, qualification=evidence, settlement_evidence=settlement)
+            self.assertEqual(direct['blockRate'], qualified['blockRate'])
+            with self.assertRaisesRegex(SystemExit, 'verified freshness policy'):
+                self.build(gen, art, graph, qualification=evidence)
+            for bad_fee in ({'maxBlocks': 30}, {'maxTimeMs': 29999}, {'maxBlocksInWindow': {**burst, 'burst': 0}}):
+                with self.assertRaisesRegex(SystemExit, 'fees do not cover'):
+                    publish(review={**evidence, 'fee': {**evidence['fee'], **bad_fee}})
+            with self.assertRaisesRegex(SystemExit, 'final settlement time'):
+                publish(review={**evidence, 'peak': {**evidence['peak'], 'finalMs': 27999}})
+            pdr_bytes = shard_conf.read_bytes()
+            shard_conf.write_text('{"partitionParams":{"min_certified_block_interval":"2s"}}')
+            with self.assertRaisesRegex(SystemExit, 'differs from the generation shard configuration'):
+                self.build(gen, art, graph, qualification=evidence, settlement_evidence=settlement)
+            shard_conf.write_text('{"partitionParams":{}}')
+            with self.assertRaisesRegex(SystemExit, 'certified block interval'):
+                publish(qualified)
+            with self.assertRaisesRegex(SystemExit, 'certified block interval'):
+                self.build(gen, art, graph, qualification=evidence, settlement_evidence=settlement)
+            shard_conf.write_bytes(pdr_bytes)
+            deployment.unlink()
+            with self.assertRaisesRegex(SystemExit, 'finalized vault deployment record'):
+                publish(qualified)
+            deployment.write_text(json.dumps(graph))
+            without_spacing = {k: v for k, v in graph.items() if k != 'sealSpacing'}
+            deployment.write_text(json.dumps(without_spacing))
+            with self.assertRaisesRegex(SystemExit, 'verified vault or factory seal spacing'):
+                publish(qualified)
+            with self.assertRaisesRegex(SystemExit, 'verified vault or factory seal spacing'):
+                self.build(gen, art, without_spacing, qualification=evidence, settlement_evidence=settlement)
+            deployment.write_text(json.dumps(graph))
+            for arrivals in ({'burst': 0, 'periodMs': 10001, 'perPeriod': 1}, {'burst': 0, 'periodMs': 10000, 'perPeriod': 0}):
+                with self.assertRaisesRegex(SystemExit, 'not implied by the deployment seal spacing'):
+                    publish(review={**evidence, 'peak': {**evidence['peak'], 'arrivals': arrivals}})
+            exact = publish(review={**evidence, 'peak': {**evidence['peak'], 'arrivals': curve}})
+            self.assertEqual(exact['peakWindowEnvelope']['bounds']['arrivals'], curve)
             sample = json.loads((Path(m.b1_admission.__file__).parent / 'fixtures/d2-deployment-bound.json').read_text())
             capacity = json.loads((gen/'network/b1-profile.json').read_bytes())['ordinaryCapacity']
             first = int(sample['baseFeeCeilingWei']) + int(sample['inclusionTipWei'])
@@ -2363,7 +2459,7 @@ class NB2Release(unittest.TestCase):
                                           {'throughBlock': 1580, 'maxOrdinaryGas': capacity//2, 'floorWei': sample['baseFeeCeilingWei'],
                                            'denominator': sample['denominator']}]}}
             deployment_review = {**evidence, 'fee': deployment_fee}
-            deployment_release = publish_admission.publish(gen, provisional, deployment_review)
+            deployment_release = publish(review=deployment_review)
             deployment_binding = deployment_release['feeEnvelope']['binding']
             self.assertEqual(deployment_binding['admissionBoundsSha256'],
                 m.b1_admission.digest({'fee': deployment_fee, 'peak': evidence['peak']}))
@@ -2373,20 +2469,20 @@ class NB2Release(unittest.TestCase):
             for bad in ([{**early, 'throughBlock': 7}, late], [early, {**late, 'floorWei': '2000001'}], [early]):
                 invalid = {**deployment_fee, 'erc20Reference': {**reference, 'd2': bad}}
                 with self.assertRaisesRegex(SystemExit, 'call, fee or service bounds'):
-                    publish_admission.publish(gen, provisional, {**evidence, 'fee': invalid})
+                    publish(review={**evidence, 'fee': invalid})
             with self.assertRaisesRegex(SystemExit, 'exact generation'):
                 publish_admission.publish(gen, {**provisional, 'profile': {**provisional['profile'], 'specification': {}}}, evidence)
             self.assertEqual(qualified['feeEnvelope']['qualification'], 'qualified')
             self.assertEqual(qualified['peakWindowEnvelope']['bounds']['holderWindowMs'], 100)
             self.assertFalse(qualified['realValueAuthorized'])
             with self.assertRaisesRegex(SystemExit, 'another graph'):
-                publish_admission.publish(gen, provisional, {**evidence, 'binding': {**binding, 'walletRevision': 'a'*40}})
+                publish(review={**evidence, 'binding': {**binding, 'walletRevision': 'a'*40}})
             with self.assertRaisesRegex(SystemExit, 'call, fee or service bounds'):
-                publish_admission.publish(gen, provisional, {**evidence, 'runAndGapWork': [{**work, 'ownGas': 7}] + [work] * (len(rows)-1)})
+                publish(review={**evidence, 'runAndGapWork': [{**work, 'ownGas': 7}] + [work] * (len(rows)-1)})
             factory = '0x'+'cc'*20
             token = '0x'+'ee'*20
             erc20_graph = {**graph, 'erc20': {'factory': factory, 'token': token, 'tokenRuntime': '0x'+'ef'*32,
-                                             'activationPins': {'fundingQualified': False}}}
+                                             'activationPins': {'fundingQualified': False, 'sealSpacing': 11}}}
             asset_entries = [(address, role.replace('native-', 'erc20-')) for address, role in entries] + [(factory, 'erc20-factory')]
             asset_package = {**package, 'bridge_receipts': {'pins': {**package['bridge_receipts']['pins'], 'digest': emitter_digest(asset_entries)},
                 'emitters': [{'address': a, 'role': r} for a, r in asset_entries]}}
@@ -2404,15 +2500,38 @@ class NB2Release(unittest.TestCase):
             provisional_fee, provisional_peak = m.admission_envelopes(asset_package, erc20_graph, image['sources'],
                 binding['blockPolicySha256'], binding['ingress'], [], [])
             candidate = {**provisional, 'deployment': erc20_graph,
-                         'pins': {**provisional['pins'], 'erc20': {'fundingQualified': False}},
+                         'pins': {**provisional['pins'], 'erc20': erc20_graph['erc20']['activationPins']},
                          'feeEnvelope': provisional_fee, 'peakWindowEnvelope': provisional_peak}
             with patch.object(publish_admission, 'verify_asset_indices', return_value=True), \
                     patch.object(publish_admission, 'erc20_candidate', return_value=candidate):
-                def publish_asset(submitted, review=asset_review):
+                def publish_asset(submitted, review=asset_review, *, settlement_evidence=settlement):
                     return publish_admission.publish(gen, submitted, review,
-                        erc20_evidence=(b'activation', 'reviewed-evidence-hash'), native_release=provisional)
+                        erc20_evidence=(b'activation', 'reviewed-evidence-hash'), native_release=provisional,
+                        settlement_evidence=settlement_evidence)
 
                 self.assertEqual(publish_asset(candidate)['feeEnvelope']['qualification'], 'qualified')
+                self.assertEqual(self.build(gen, art, erc20_graph, qualification=asset_review,
+                                            settlement_evidence=settlement)['blockRate']['sealArrivals'], curve)
+                self.assertFalse(publish_asset(candidate)['pins']['erc20']['fundingQualified'])
+                with self.assertRaisesRegex(SystemExit, 'verified freshness policy'):
+                    publish_asset(candidate, settlement_evidence=None)
+                with self.assertRaisesRegex(SystemExit, 'release block rate differs'):
+                    publish_asset({**candidate, 'blockRate': {**qualified['blockRate'], 'sealArrivals': burst}})
+                shard_conf.write_text('{"partitionParams":{"min_certified_block_interval":"2s"}}')
+                with self.assertRaisesRegex(SystemExit, 'differs from the generation shard configuration'):
+                    self.build(gen, art, erc20_graph, qualification=asset_review, settlement_evidence=settlement)
+                shard_conf.write_text('{"partitionParams":{}}')
+                with self.assertRaisesRegex(SystemExit, 'certified block interval'):
+                    publish_asset(candidate)
+                with self.assertRaisesRegex(SystemExit, 'certified block interval'):
+                    self.build(gen, art, erc20_graph, qualification=asset_review, settlement_evidence=settlement)
+                shard_conf.write_bytes(pdr_bytes)
+                # The ERC20 graph can still carry the native sealSpacing field. Only factory readback counts.
+                with patch.dict(erc20_graph['erc20']['activationPins'], {'fundingQualified': False}, clear=True):
+                    with self.assertRaisesRegex(SystemExit, 'verified vault or factory seal spacing'):
+                        publish_asset(candidate)
+                    with self.assertRaisesRegex(SystemExit, 'verified vault or factory seal spacing'):
+                        self.build(gen, art, erc20_graph, qualification=asset_review, settlement_evidence=settlement)
                 qualified_asset = publish_asset(candidate, {**asset_review, 'fee': {**deployment_fee, 'assetClass': 'erc20-exact'}})
                 self.assertEqual(qualified_asset['feeEnvelope']['bounds']['baseFeeRule'], 'd2-deployment-bound')
                 different_pins = deepcopy(candidate)
@@ -2437,7 +2556,9 @@ class NB2Release(unittest.TestCase):
             checker_spec = importlib.util.spec_from_file_location('b1_campaign_checker', checker_path)
             checker = importlib.util.module_from_spec(checker_spec)
             checker_spec.loader.exec_module(checker)
-            self.assertEqual(checker.checked_admission_binding(qualified['feeEnvelope'], qualified['peakWindowEnvelope'], binding), binding)
+            qualified_binding = qualified['feeEnvelope']['binding']
+            self.assertEqual(checker.checked_admission_binding(qualified['feeEnvelope'], qualified['peakWindowEnvelope'], qualified_binding),
+                             qualified_binding)
             self.assertEqual(checker.checked_admission_binding(deployment_release['feeEnvelope'], deployment_release['peakWindowEnvelope'],
                 deployment_binding), deployment_binding)
             with self.assertRaisesRegex(SystemExit, 'invalid deployment-bound'):

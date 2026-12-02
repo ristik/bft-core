@@ -83,6 +83,7 @@ The driver takes these workload parameters.
 | `NB2_PACKET_OPERATIONS` | `2` | Maximum cut size, 1 through 16. A cut shrinks to fit the hard transport caps. Use 1 for the one-source control. |
 | `NB2_RECEIPT_PRIMARY_RPC` | local validator | Loopback receipt source, checked against the paired genesis. |
 | `NB2_RECEIPT_ALT_RPC` | unset | Comma-separated loopback alternatives tried when receipts are missing, pruned, not yet certified or over a provider's response limit. |
+| `NB2_SEAL_SPACING` | `11` with paced artifacts and a certified block interval of at least 1 s, otherwise `0` | Blocks between seals in the native vault and every factory-activated vault (contracts#114). Only the paced pins support a positive override. The lane records the applied spacing in `seal-spacing.txt` and each `deployment.json`. |
 
 For a post-T6 scenario, set `NB2_SCENARIO_DRIVER` to an absolute executable path.
 It receives the evidence directory, the lane RPC URL and the aggregator URL as
@@ -212,6 +213,12 @@ existing UCT build inputs above. Also set:
 - `NB2_ERC20_ORACLE_SOURCE` to the clean #1338 merge checkout and
   `NB2_ERC20_ORACLE_REV` to `5bf749649d1f61c8ac81c1fc9983019833462115`.
   Run the Go oracle from that checkout before starting the lane.
+
+For the paced campaign select `NB2_PINS=scripts/nb2-t7/pins.json`. Set
+`NB2_ERC20_CONTRACTS` to the same pinned contracts checkout as
+`NB2_CONTRACTS` and use the plug-ins revision selected by those pins.
+The historical launcher selects its original factory and vault ABI and
+records zero spacing for both assets.
 
 To use slot 3, enter a separate network namespace with only loopback up
 and set its ephemeral port range to 40000–60999. Run the launcher as the
