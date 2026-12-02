@@ -9,16 +9,16 @@ import (
 
 // ChangePayloadFields are the field names, in order.
 var ChangePayloadFields = map[uint8][]string{
-	KindSetModule:          {"module", "codeHash", "initData"},
-	KindModuleAction:       {"module", "action"},
-	KindSetGovernor:        {"governor", "codeHash"},
-	KindCommitteeLimits:    {"nMin", "nTarget", "nMax"},
-	KindFeeParams:          {"baseFeeFloor", "changeDenominator", "feeCollector"},
-	KindReplaceAggregator:  {"partition", "shard", "expectedOldPdrHash", "successorPdr", "pops"},
-	KindAddPartition:       {"pdr", "pops"},
-	KindUpdatePartition:    {"partition", "shard", "expectedOldPdrHash", "successorPdr"},
-	KindScheduleActivation: {"ruleId", "releaseDigest", "rootEpoch", "notBeforeUcTime", "label"},
-	KindForceRemove:        {"id"},
+	rootregistry.KindSetModule:          {"module", "codeHash", "initData"},
+	rootregistry.KindModuleAction:       {"module", "action"},
+	rootregistry.KindSetGovernor:        {"governor", "codeHash"},
+	rootregistry.KindCommitteeLimits:    {"nMin", "nTarget", "nMax"},
+	rootregistry.KindFeeParams:          {"baseFeeFloor", "changeDenominator", "feeCollector"},
+	rootregistry.KindReplaceAggregator:  {"partition", "shard", "expectedOldPdrHash", "successorPdr", "pops"},
+	rootregistry.KindAddPartition:       {"pdr", "pops"},
+	rootregistry.KindUpdatePartition:    {"partition", "shard", "expectedOldPdrHash", "successorPdr"},
+	rootregistry.KindScheduleActivation: {"ruleId", "releaseDigest", "rootEpoch", "notBeforeUcTime", "label"},
+	rootregistry.KindForceRemove:        {"id"},
 }
 
 // PoA ModuleAction actions, abi.encode(uint64 action, uint64 id).

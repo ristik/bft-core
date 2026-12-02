@@ -1,4 +1,4 @@
-package consensus
+package vrroot
 
 import (
 	"context"
@@ -71,9 +71,9 @@ func obs(round, parent, ts uint64, evmBlock, root byte) storage.ObservationInput
 	return storage.ObservationInput{RootRound: round, ParentRound: parent, RootUCTime: ts, BlockHash: [32]byte{evmBlock}, StateRoot: [32]byte{root}, ShardRound: uint64(evmBlock)}
 }
 
-func newObsWorker(t *testing.T, reader vrschedule.Reader, sources *vrschedule.Sources, q *fakeObsQueue) *vrHandoff {
+func newObsWorker(t *testing.T, reader vrschedule.Reader, sources *vrschedule.Sources, q *fakeObsQueue) *Coordinator {
 	t.Helper()
-	return &vrHandoff{cfg: VRHandoffConfig{Log: slog.New(slog.DiscardHandler)}, obsWake: make(chan struct{}, 1), obsq: func() storage.ObservationQueue { return q },
+	return &Coordinator{cfg: VRHandoffConfig{Log: slog.New(slog.DiscardHandler)}, obsWake: make(chan struct{}, 1), obsq: func() storage.ObservationQueue { return q },
 		update: func() (vrschedule.Committed, error) {
 			return vrschedule.Committed{}, errors.New("not derivable in this test")
 		},

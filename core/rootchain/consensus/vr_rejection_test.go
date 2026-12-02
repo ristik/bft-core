@@ -212,7 +212,7 @@ func vrRejectionManager(t *testing.T, f *vrhandofffix.Fixture, pins vrstate.Pins
 		Witnesses: store,
 		Registry:  &storage.VRServices{Deployment: f.Dep, State: vrstate.Authority{Pins: pins}},
 	})
-	cm := &ConsensusManager{log: log, pacemaker: &Pacemaker{}, vr: &vrHandoff{opening: store.CommittedVROpening}}
+	cm := &ConsensusManager{log: log, pacemaker: &Pacemaker{}, vr: &vrProposalState{opening: store.CommittedVROpening}}
 	cm.storeRef.Store(store)
 	return cm, parent
 }

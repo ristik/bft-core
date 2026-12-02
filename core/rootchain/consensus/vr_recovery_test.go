@@ -137,7 +137,7 @@ func TestVRRecoveryRoute(t *testing.T) {
 	w := newRecoveryWorld(t)
 	var verdict error
 	judged := 0
-	w.r.manager.vr = &vrHandoff{recoveryEligible: func(*storage.ExecutedBlock, assignment.Candidate) error { judged++; return verdict }}
+	w.r.manager.vr = &vrProposalState{recoveryEligible: func(*storage.ExecutedBlock, assignment.Candidate) error { judged++; return verdict }}
 	x := w.r.manager
 	idle := &handoffstate.ControlState{Epoch: 2, Phase: "idle", VR: vrBytes(t, 2, 0)}
 
@@ -174,7 +174,7 @@ func TestVRRecoveryDropIsPerRegistration(t *testing.T) {
 	x := w.r.manager
 	plan := recoveryPlanOf(w, 0, 2)
 	x.setHandoffIntent(plan)
-	x.vr = &vrHandoff{recoveryEligible: func(*storage.ExecutedBlock, assignment.Candidate) error {
+	x.vr = &vrProposalState{recoveryEligible: func(*storage.ExecutedBlock, assignment.Candidate) error {
 		x.setHandoffIntent(plan) // the operator retries: identical bytes, a new registration
 		return errors.New("read error")
 	}}
@@ -191,7 +191,7 @@ func TestVRRecoveryDropIsPerRegistration(t *testing.T) {
 func TestVRRecoveryRouteFollowsTheCommittedPrepare(t *testing.T) {
 	w := newRecoveryWorld(t)
 	x := w.r.manager
-	x.vr = &vrHandoff{recoveryEligible: func(*storage.ExecutedBlock, assignment.Candidate) error { return ErrVRRecoveryIneligible }}
+	x.vr = &vrProposalState{recoveryEligible: func(*storage.ExecutedBlock, assignment.Candidate) error { return ErrVRRecoveryIneligible }}
 	body := bytes.Repeat([]byte{0x77}, 32)
 	prepare := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 2, Attempt: 0, OrderedRound: 10, ActivationRound: 200, PredecessorBodyID: bytes.Repeat([]byte{1}, 32),
 		NextBodyID: body, FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32), Kind: "prepare"}
@@ -271,8 +271,7 @@ func TestVRExpiryProtectedRecoveryRechecksPendingPrimary(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newRecoveryWorld(t)
 			x := w.r.manager
-			x.vr = &vrHandoff{reject: func(context.Context, uint64, uint64, *rctypes.QuorumCert) bool { return false },
-				svc: vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})}
+			x.vr = &vrProposalState{svc: vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})}
 			parentHash := bytes.Repeat([]byte{0x31}, 32)
 			qc, parent := w.idleVRParent(t, parentHash)
 			c := parent.ShardState.Control
@@ -320,11 +319,10 @@ func TestVRRecoveryLeaderOrdersPrepareFreezeAndH(t *testing.T) {
 	w := newRecoveryWorld(t)
 	x := w.r.manager
 	vrPathUsed := false
-	x.vr = &vrHandoff{reject: func(context.Context, uint64, uint64, *rctypes.QuorumCert) bool { return false },
-		leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
-			vrPathUsed = true
-			return vrschedule.LeaderStep{}, nil
-		}, svc: vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})}
+	x.vr = &vrProposalState{leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
+		vrPathUsed = true
+		return vrschedule.LeaderStep{}, nil
+	}, svc: vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})}
 	parentHash := bytes.Repeat([]byte{0x31}, 32)
 	qc, parent := w.idleVRParent(t, parentHash)
 
@@ -562,8 +560,7 @@ func pendingPrimaryAs(t *testing.T, f *q3fixture.Fixture, index int) (*q3Replica
 func TestVRRecoveryIsDroppedWhenThePrimaryAcknowledgesFirst(t *testing.T) {
 	w := newRecoveryWorld(t)
 	x := w.r.manager
-	x.vr = &vrHandoff{reject: func(context.Context, uint64, uint64, *rctypes.QuorumCert) bool { return false },
-		svc: vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})}
+	x.vr = &vrProposalState{svc: vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})}
 	parentHash := bytes.Repeat([]byte{0x31}, 32)
 	qc, parent := w.idleVRParent(t, parentHash)
 	_, err := x.planVRRecoveryAt(w.committedAt(t, parent.ShardState.Control, parentHash))
@@ -591,10 +588,9 @@ func TestVRRecoveryAcrossARestart(t *testing.T) {
 	ctx := context.Background()
 	w := newRecoveryWorld(t)
 	x := w.r.manager
-	x.vr = &vrHandoff{reject: func(context.Context, uint64, uint64, *rctypes.QuorumCert) bool { return false },
-		leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
-			return vrschedule.LeaderStep{}, nil
-		}, svc: vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})}
+	x.vr = &vrProposalState{leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
+		return vrschedule.LeaderStep{}, nil
+	}, svc: vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})}
 	parentHash := bytes.Repeat([]byte{0x31}, 32)
 	qc, parent := w.idleVRParent(t, parentHash)
 	plan, err := x.planVRRecoveryAt(w.committedAt(t, parent.ShardState.Control, parentHash))
@@ -642,10 +638,9 @@ func TestVRRecoveryLeaderChangeOrdersTheSameFreeze(t *testing.T) {
 	var qcs []*rctypes.QuorumCert
 	var parents []*storage.ExecutedBlock
 	for _, w := range worlds {
-		w.r.manager.vr = &vrHandoff{reject: func(context.Context, uint64, uint64, *rctypes.QuorumCert) bool { return false },
-			leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
-				return vrschedule.LeaderStep{}, nil
-			}, svc: vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})}
+		w.r.manager.vr = &vrProposalState{leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
+			return vrschedule.LeaderStep{}, nil
+		}, svc: vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})}
 		qc, parent := w.idleVRParent(t, parentHash)
 		qcs, parents = append(qcs, qc), append(parents, parent)
 	}
@@ -723,11 +718,10 @@ func TestLeaderWithItsPlanFetchesTheEvidenceBeforeH(t *testing.T) {
 	w := newRecoveryWorld(t)
 	x := w.r.manager
 	vrPathUsed := false
-	x.vr = &vrHandoff{reject: func(context.Context, uint64, uint64, *rctypes.QuorumCert) bool { return false },
-		leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
-			vrPathUsed = true
-			return vrschedule.LeaderStep{}, nil
-		}, svc: vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})}
+	x.vr = &vrProposalState{leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
+		vrPathUsed = true
+		return vrschedule.LeaderStep{}, nil
+	}, svc: vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})}
 	parentHash := bytes.Repeat([]byte{0x31}, 32)
 	qc, parent := w.idleVRParent(t, parentHash)
 

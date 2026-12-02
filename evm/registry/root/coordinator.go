@@ -81,12 +81,13 @@ type VRMemberConfig struct {
 }
 
 type Coordinator struct {
-	root     *consensus.ConsensusManager
-	cfg      VRHandoffConfig
-	observer *vrschedule.Observer
-	svc      *vrschedule.Service
-	queue    *vrschedule.Queue
-	obsWake  chan struct{} // a commit happened: the durable observation queue has new entries (a wakeup only; nothing is carried)
+	hashAlgorithm crypto.Hash
+	root          *consensus.ConsensusManager
+	cfg           VRHandoffConfig
+	observer      *vrschedule.Observer
+	svc           *vrschedule.Service
+	queue         *vrschedule.Queue
+	obsWake       chan struct{} // a commit happened: the durable observation queue has new entries (a wakeup only; nothing is carried)
 	// obsq is the durable observation queue of the CURRENT block store (the manager replaces its block store on recovery and on an epoch switch)
 	obsq     func() storage.ObservationQueue
 	peers    func() []peer.ID
@@ -184,7 +185,7 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 	cfg.Intents.Config = x.VRProtocol().ProtocolConfig
 	svc.Registry.Intents = cfg.Intents
 	leaderState := &handoffview.LeaderState{}
-	v := &Coordinator{root: x, cfg: cfg, obsWake: make(chan struct{}, 1), obsq: func() storage.ObservationQueue { return x.VRStore() }, prefetch: make(chan vrschedule.CertifiedEVM, 64),
+	v := &Coordinator{root: x, hashAlgorithm: x.VRHashAlgorithm(), cfg: cfg, obsWake: make(chan struct{}, 1), obsq: func() storage.ObservationQueue { return x.VRStore() }, prefetch: make(chan vrschedule.CertifiedEVM, 64),
 		observer: &vrschedule.Observer{Reader: cfg.Reader, Sources: cfg.Intents.Sources, Outputs: cfg.Intents.Outputs, Log: cfg.Log,
 			OnPending: func(a []rules.Activation) { x.VRObservePending(a, x.InstalledRootEpoch()) }}}
 	v.svc = vrschedule.NewService(vrschedule.ServiceConfig{Self: x.VRNodeID().String(), Signer: cfg.Signer, Log: cfg.Log, Send: func(m vrschedule.Message) { v.send(ctx, m) },
@@ -784,7 +785,7 @@ func (v *Coordinator) SubmitVRCertificate(c handoffview.ViewCertificate) error {
 // PlanVRRecordsForRound supplies the current root view and proposal checks to the registry planner.
 func (v *Coordinator) PlanVRRecordsForRound(round uint64, parent *storage.ExecutedBlock, parentQC *rctypes.QuorumCert) ([][]byte, error) {
 	build := func(plan vrschedule.PreparePlan) (vrschedule.LeaderStep, error) {
-		return v.leader(plan, parent, round, v.cfg.EVM, func(p, root [32]byte) ([]byte, error) { return v.witnessAt(p, root, plan) }, v.root.VRHashAlgorithm())
+		return v.leader(plan, parent, round, v.cfg.EVM, func(p, root [32]byte) ([]byte, error) { return v.witnessAt(p, root, plan) }, v.hashAlgorithm)
 	}
 	return v.svc.ProposeRecords(round, parent, v.cfg.Log, build, func(step vrschedule.LeaderStep, plan vrschedule.PreparePlan) bool {
 		return v.allowVRProposal(round, parent, parentQC, step, plan)

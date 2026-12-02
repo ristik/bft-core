@@ -1,8 +1,9 @@
-package consensus
+package vrroot
 
 import (
 	"context"
 	"errors"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -24,7 +25,7 @@ import (
 func TestAStagingWriteIsTiedToTheActiveIntent(t *testing.T) {
 	var installed []uint64
 	var failNext bool
-	v := &vrHandoff{}
+	v := &Coordinator{}
 	v.stageIntent = func(epoch uint64, _ []assignment.Identity, _ []trust.Member) error {
 		if failNext && epoch != 0 {
 			return errors.New("refused")
@@ -32,11 +33,11 @@ func TestAStagingWriteIsTiedToTheActiveIntent(t *testing.T) {
 		installed = append(installed, epoch)
 		return nil
 	}
-	x := &ConsensusManager{vr: v}
+	v.root = &consensus.ConsensusManager{}
 
 	// a candidate of an intent that was never active, or whose intent was cleared, is refused before anything is written
 	old := [32]byte{1}
-	require.ErrorIs(t, x.stageVRCandidate(vrschedule.Staged{Intent: old}), ErrVRHandoff)
+	require.ErrorIs(t, v.stageVRCandidate(vrschedule.Staged{Intent: old}), consensus.ErrVRHandoff)
 	require.Empty(t, installed)
 
 	// the intent worker marks an intent active and stages it; the candidate of that intent passes the guard (it then needs a Q3 history, which
@@ -44,20 +45,20 @@ func TestAStagingWriteIsTiedToTheActiveIntent(t *testing.T) {
 	c := derivedFor(t, old)
 	v.stagedMembers(c)
 	require.Equal(t, []uint64{c.Derived.RootEpoch + 1}, installed)
-	err := x.stageVRCandidate(vrschedule.Staged{Intent: old})
+	err := v.stageVRCandidate(vrschedule.Staged{Intent: old})
 	require.ErrorContains(t, err, "no Q3 history")
 
 	// the intent dies: the set is cleared, and the late callback of its candidate cannot write it again
 	v.stagedMembers(vrschedule.Committed{})
 	require.Equal(t, []uint64{c.Derived.RootEpoch + 1, 0}, installed)
-	err = x.stageVRCandidate(vrschedule.Staged{Intent: old})
+	err = v.stageVRCandidate(vrschedule.Staged{Intent: old})
 	require.ErrorContains(t, err, "no longer the active one")
 
 	// another intent replaces it: the first one's candidate is refused, the second one's is not
 	other := [32]byte{2}
 	v.stagedMembers(derivedFor(t, other))
-	require.ErrorContains(t, x.stageVRCandidate(vrschedule.Staged{Intent: old}), "no longer the active one")
-	require.ErrorContains(t, x.stageVRCandidate(vrschedule.Staged{Intent: other}), "no Q3 history")
+	require.ErrorContains(t, v.stageVRCandidate(vrschedule.Staged{Intent: old}), "no longer the active one")
+	require.ErrorContains(t, v.stageVRCandidate(vrschedule.Staged{Intent: other}), "no Q3 history")
 
 	// a refused installation is not cached: the next refresh tries again
 	v.stagedMembers(vrschedule.Committed{})
@@ -83,7 +84,7 @@ func TestTheMemberReportsCatchingUpUntilItDerivesTheIntent(t *testing.T) {
 	in, d := w.Intent()
 	keys, _ := w.Incumbents()
 	svc := vrschedule.NewService(vrschedule.ServiceConfig{Self: "x"})
-	v := &vrHandoff{svc: svc}
+	v := &Coordinator{svc: svc}
 	require.Equal(t, "idle", v.memberStatus(false, "x").State)
 
 	st := v.memberStatus(true, "x")
@@ -119,7 +120,7 @@ func TestThePairedShardNodeHoldsTheActiveIntentsSuccessor(t *testing.T) {
 	var mu sync.Mutex
 	var delivered [][]string
 	fail := true
-	v := &vrHandoff{cfg: VRHandoffConfig{Log: slog.New(slog.DiscardHandler)}, shardKick: make(chan struct{}, 1)}
+	v := &Coordinator{cfg: VRHandoffConfig{Log: slog.New(slog.DiscardHandler)}, shardKick: make(chan struct{}, 1)}
 	v.cfg.ShardStaged = func(_ context.Context, _, _ uint64, ids []string) error {
 		mu.Lock()
 		defer mu.Unlock()
@@ -163,7 +164,7 @@ func TestThePairedShardNodeHoldsTheActiveIntentsSuccessor(t *testing.T) {
 // candidate's succeeded, the intent's end still clears it.
 func TestACandidateInstalledSetIsClearedWithItsIntent(t *testing.T) {
 	var cleared int
-	v := &vrHandoff{}
+	v := &Coordinator{}
 	v.stageIntent = func(epoch uint64, _ []assignment.Identity, _ []trust.Member) error {
 		if epoch == 0 {
 			cleared++
@@ -173,11 +174,11 @@ func TestACandidateInstalledSetIsClearedWithItsIntent(t *testing.T) {
 	}
 	var installed int
 	v.installCandidate = func(vrschedule.Staged) error { installed++; return nil }
-	x := &ConsensusManager{vr: v}
+	v.root = &consensus.ConsensusManager{}
 	d := [32]byte{9}
 	v.stagedMembers(derivedFor(t, d)) // the intent-level installation is refused: nothing is recorded
 	require.False(t, v.intentStaged)
-	require.NoError(t, x.stageVRCandidate(vrschedule.Staged{Intent: d}))
+	require.NoError(t, v.stageVRCandidate(vrschedule.Staged{Intent: d}))
 	require.Equal(t, 1, installed)
 	require.True(t, v.intentStaged, "the candidate's write is recorded")
 	v.stagedMembers(vrschedule.Committed{}) // the intent dies
@@ -189,8 +190,8 @@ func TestACandidateInstalledSetIsClearedWithItsIntent(t *testing.T) {
 // when the wall clock is behind it, so its first clear is never below the shard's last accepted stamp.
 func TestTheStagingStampSurvivesARestartAndABackwardClock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "vr-shard-stamp")
-	mk := func() *vrHandoff {
-		v := &vrHandoff{cfg: VRHandoffConfig{ShardStampPath: path, Log: slog.New(slog.DiscardHandler)}, shardKick: make(chan struct{}, 1)}
+	mk := func() *Coordinator {
+		v := &Coordinator{cfg: VRHandoffConfig{ShardStampPath: path, Log: slog.New(slog.DiscardHandler)}, shardKick: make(chan struct{}, 1)}
 		n, err := readStamp(path)
 		require.NoError(t, err)
 		v.shardStamp = n
@@ -223,7 +224,7 @@ func TestAGenerationIsPersistedBeforeItIsSent(t *testing.T) {
 	path := filepath.Join(dir, "sub", "vr-shard-stamp") // the directory does not exist: the write fails
 	var mu sync.Mutex
 	var sent []uint64
-	v := &vrHandoff{cfg: VRHandoffConfig{ShardStampPath: path, Log: slog.New(slog.DiscardHandler)}, shardKick: make(chan struct{}, 1)}
+	v := &Coordinator{cfg: VRHandoffConfig{ShardStampPath: path, Log: slog.New(slog.DiscardHandler)}, shardKick: make(chan struct{}, 1)}
 	v.cfg.ShardStaged = func(_ context.Context, _, stamp uint64, _ []string) error {
 		mu.Lock()
 		defer mu.Unlock()

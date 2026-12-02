@@ -3,10 +3,10 @@ package consensus
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"errors"
 	"fmt"
-	"log/slog"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/handoff/view"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -19,7 +19,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -216,69 +215,41 @@ func TestHandoffRefusalClass(t *testing.T) {
 	}
 }
 
-// Layer B: a leader does not order the Prepare of a plan whose candidate item (5) of admission refuses; it is judged once per intent
-// identity, and a later attempt is judged again.
-func TestVRRecordsForRoundSkipsThePrepareOfARefusedCandidate(t *testing.T) {
-	w := newVRWorld(t)
-	svc := w.planned()
-	plan, _ := svc.Plan()
+// A refused candidate is checked once per leader attempt and reported with the
+// locally held plan's identity. Missing local data still permits a proposal.
+func TestVRPrepareRefusesCandidateOncePerIntent(t *testing.T) {
+	x := localVRProposer(nil)
+	x.storeRef.Store(nil)
+	x.handoffRefusedCnt = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "t"}, []string{"kind", "class"})
+	control := &handoffstate.ControlState{Network: 5, Epoch: 1}
+	body := q3format.BodyV3{Network: 5, Epoch: 2}
+	plan := &handoffview.PreparedPlan{Intent: [32]byte{1}, Result: [32]byte{2}, Body: body.Identity(), ExpiresAtProgress: 100}
+	x.vr.SetPlan(true, plan)
 	checks := 0
 	verdict := errors.Join(rootregistry.ErrH3, assignment.ErrEVMOnly)
-	v := &vrHandoff{svc: svc,
-		leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
-			return vrschedule.LeaderStep{Kind: "prepare", Records: [][]byte{{1}}}, nil
-		},
-		queryAt: func(*storage.ExecutedBlock) (storage.VRIntentQuery, bool, error) {
-			return storage.VRIntentQuery{}, true, nil
-		},
-		derive: func(storage.VRIntentQuery) (vrschedule.Derived, bool, error) {
-			return vrschedule.Derived{VRIntent: storage.VRIntent{Digest: plan.Intent}}, true, nil
-		},
-		reject: func(context.Context, uint64, uint64, *rctypes.QuorumCert) bool { return false },
-		candidateCheck: func(parentRound, round uint64, p vrschedule.PreparePlan) error {
-			require.EqualValues(t, 9, parentRound)
-			require.Equal(t, plan.Intent, p.Intent)
-			checks++
-			return verdict
-		},
-	}
-	x := vrManager(v)
-	x.handoffRefusedCnt = prometheus.NewCounterVec(prometheus.CounterOpts{Name: "t"}, []string{"kind", "class"})
-	parent := idleParent(plan.Epoch)
-	qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 9}}
-
-	recs, err := x.PlanVRRecordsForRound(10, parent, qc)
-	require.NoError(t, err)
-	require.Empty(t, recs, "the candidate is refused: no Prepare, the block is an ordinary one")
+	check := func() error { checks++; return verdict }
+	require.False(t, x.VRPrepareAllowed(control, nil, plan.Attempt, body, 10, check))
 	require.Equal(t, 1, checks)
 	got := x.HandoffRefusals()
 	require.Len(t, got, 1)
 	require.Equal(t, "prepare", got[0].Kind)
-	require.Equal(t, plan.Intent, got[0].Intent, "the VR intent and result of the held plan are reported")
-	require.Equal(t, [32]byte(plan.Result), got[0].Result)
-	require.Equal(t, w.Out.State.Output.ExpiresAtProgress, got[0].ExpiresAtProgress)
+	require.Equal(t, plan.Intent, got[0].Intent)
+	require.Equal(t, plan.Result, got[0].Result)
+	require.Equal(t, plan.ExpiresAtProgress, got[0].ExpiresAtProgress)
 
-	recs, _ = x.PlanVRRecordsForRound(11, parent, qc)
-	require.Empty(t, recs)
-	require.Equal(t, 1, checks, "judged once per intent identity")
-	recs, _ = x.PlanVRRecordsForRound(11, parent, qc)
-	require.Empty(t, recs)
-	require.EqualValues(t, 2, refusedCount(t, x, "prepare", handoffRefusedDeterministic), "every leader round that leaves it out counts, once")
+	require.False(t, x.VRPrepareAllowed(control, nil, plan.Attempt, body, 11, check))
+	require.False(t, x.VRPrepareAllowed(control, nil, plan.Attempt, body, 11, check))
+	require.Equal(t, 1, checks)
+	require.EqualValues(t, 2, refusedCount(t, x, "prepare", handoffRefusedDeterministic))
 
-	// an input the check lacks does not hold the Prepare back: the Freeze judges the candidate in full, as before
 	x.refused.reset()
 	verdict = storage.ErrVRUnavailable
-	recs, _ = x.PlanVRRecordsForRound(12, parent, qc)
-	require.Len(t, recs, 1)
+	require.True(t, x.VRPrepareAllowed(control, nil, plan.Attempt, body, 12, check))
 	require.Empty(t, x.HandoffRefusals())
-
-	// a candidate the check admits is prepared
 	verdict = nil
-	recs, _ = x.PlanVRRecordsForRound(13, parent, qc)
-	require.Len(t, recs, 1)
+	require.True(t, x.VRPrepareAllowed(control, nil, plan.Attempt, body, 13, check))
 }
 
-// The memory of a dead intent is pruned: another epoch, a passed attempt, a VR intent this root no longer holds.
 func TestHandoffRefusalsArePrunedWithTheirIntent(t *testing.T) {
 	x := &ConsensusManager{}
 	note := func(epoch, attempt uint64, intent byte) {
@@ -313,35 +284,15 @@ func TestFollowerHandoffStatusFiltersRefusalsAgainstTheCommittedHead(t *testing.
 	require.Equal(t, 2, x.refused.len(), "reading follower status leaves the leader cache alone")
 }
 
-// A remembered Freeze is neither returned nor announced as ordered (review of #1307, P2-2): vrRecordsForRound drops it before the
-// vr.handoff.ordering line.
-func TestVRRecordsForRoundDropsARememberedFreezeBeforeOrdering(t *testing.T) {
-	w := newVRWorld(t)
-	svc := w.planned()
-	plan, _ := svc.Plan()
-	records := refusedFreeze(plan.Attempt)
-	v := &vrHandoff{svc: svc,
-		leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
-			return vrschedule.LeaderStep{Kind: "freeze", Records: records}, nil
-		}}
-	x := vrManager(v)
-	var logs bytes.Buffer
-	x.log = slog.New(slog.NewTextHandler(&logs, nil))
-	parent := idleParent(plan.Epoch)
-	parent.ShardState.Control.Phase = "prepared"
-
-	recs, err := x.PlanVRRecordsForRound(10, parent, nil)
-	require.NoError(t, err)
-	require.Len(t, recs, 2, "not remembered: the Freeze is ordered")
-	require.Contains(t, logs.String(), "event=vr.handoff.ordering")
-
-	r, err := storage.DecodeOrderedHandoffRecord(records[0])
+// A remembered Freeze is refused and its last leader round advances.
+func TestVRRecordFilterRemembersRefusedFreeze(t *testing.T) {
+	x := localVRProposer(nil)
+	x.storeRef.Store(nil)
+	raw := refusedFreeze(0)[0]
+	require.True(t, x.VRRecordAllowed(raw, 10))
+	r, err := storage.DecodeOrderedHandoffRecord(raw)
 	require.NoError(t, err)
 	require.True(t, x.refused.add(recordRefusalKey(r), HandoffRefused{Kind: "freeze", Epoch: r.Epoch, Attempt: r.Attempt, FirstRound: 10, LastRound: 10}))
-	logs.Reset()
-	recs, err = x.PlanVRRecordsForRound(11, parent, nil)
-	require.NoError(t, err)
-	require.Empty(t, recs, "a remembered Freeze is not ordered again")
-	require.NotContains(t, logs.String(), "vr.handoff.ordering", "nor announced as ordering")
+	require.False(t, x.VRRecordAllowed(raw, 11))
 	require.EqualValues(t, 11, x.HandoffRefusals()[0].LastRound)
 }
