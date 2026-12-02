@@ -134,7 +134,8 @@ def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_
 
 def publish(gen, release, qualification, *, erc20_evidence=None, native_release=None):
     package = json.loads((gen / 'manifest.json').read_text())
-    profile = '0x' + hashlib.sha256((gen / 'network/b1-profile.json').read_bytes()).hexdigest()
+    profile_bytes = (gen / 'network/b1-profile.json').read_bytes()
+    profile = '0x' + hashlib.sha256(profile_bytes).hexdigest()
     fee, peak = release.get('feeEnvelope') or {}, release.get('peakWindowEnvelope') or {}
     old_binding = fee.get('binding')
     graph = release['deployment']
@@ -161,7 +162,10 @@ def publish(gen, release, qualification, *, erc20_evidence=None, native_release=
     ranges, ordinary = qualification.get('ranges'), qualification.get('ordinaryRanges')
     fee, peak = admission_envelopes(package, checked['deployment'], checked['bridge']['sources'], profile, old_binding['ingress'],
                                    ranges, ordinary, qualification, (checked.get('peakWindowEnvelope') or {}).get('measurements'))
-    if any(v != old_binding.get(k) for k, v in fee['binding'].items() if k != 'calibrationSha256'):
+    if fee['bounds']['baseFeeRule'] == 'd2-deployment-bound':
+        if fee['bounds']['erc20Reference']['ordinaryGasCapacity'] != json.loads(profile_bytes)['ordinaryCapacity']:
+            raise SystemExit('D2 qualification gas capacity differs from the pinned block profile')
+    if any(v != old_binding.get(k) for k, v in fee['binding'].items() if k not in ('calibrationSha256', 'admissionBoundsSha256')):
         raise SystemExit('qualification changed the installed release identity')
     return {**checked, 'realValueAuthorized': False, 'feeEnvelope': fee, 'peakWindowEnvelope': peak,
             'recovery': {**checked['recovery'], 'ranges': ranges, 'ordinaryRanges': ordinary}}

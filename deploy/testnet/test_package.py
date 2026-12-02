@@ -2341,6 +2341,35 @@ class NB2Release(unittest.TestCase):
                          'finalMs': 1, 'refreshMs': 0, 'maxRunCalls': 32, 'advanceBatch': 3}}
             import publish_admission
             qualified = publish_admission.publish(gen, provisional, evidence)
+            sample = json.loads((Path(m.b1_admission.__file__).parent / 'fixtures/d2-deployment-bound.json').read_text())
+            capacity = json.loads((gen/'network/b1-profile.json').read_bytes())['ordinaryCapacity']
+            first = int(sample['baseFeeCeilingWei']) + int(sample['inclusionTipWei'])
+            maximum = first + first // 10 + 1
+            tip = int(sample['inclusionTipWei'])
+            self.assertEqual(str(first), sample['firstFeeWei'])
+            self.assertEqual(str(maximum), sample['replacementFeeCapWei'])
+            self.assertEqual(str(tip + tip // 10 + 1), sample['replacementTipWei'])
+            self.assertEqual(str(maximum * sample['gas']), sample['maximumExposureWei'])
+            deployment_fee = {**evidence['fee'], 'baseFeeRule': 'd2-deployment-bound', **{
+                k: sample[k] for k in ('baseFeeCeilingWei', 'inclusionTipWei', 'maxReplacementsPerNonce', 'replacementFeeCapWei')},
+                'erc20Reference': {'block': 1, 'blockHash': '0x'+'68'*32, 'baseFeeWei': sample['referenceBaseFeeWei'],
+                                   'throughBlock': 1580, 'ordinaryGasCapacity': capacity, 'liveFeeWei': '0', 'liveTipWei': '0',
+                                   'd2': [{'throughBlock': 6, 'maxOrdinaryGas': capacity, 'floorWei': sample['referenceBaseFeeWei'],
+                                           'denominator': sample['denominator']},
+                                          {'throughBlock': 1580, 'maxOrdinaryGas': capacity//2, 'floorWei': sample['baseFeeCeilingWei'],
+                                           'denominator': sample['denominator']}]}}
+            deployment_review = {**evidence, 'fee': deployment_fee}
+            deployment_release = publish_admission.publish(gen, provisional, deployment_review)
+            deployment_binding = deployment_release['feeEnvelope']['binding']
+            self.assertEqual(deployment_binding['admissionBoundsSha256'],
+                m.b1_admission.digest({'fee': deployment_fee, 'peak': evidence['peak']}))
+            self.assertEqual(deployment_binding, deployment_release['peakWindowEnvelope']['binding'])
+            reference = deployment_fee['erc20Reference']
+            early, late = reference['d2']
+            for bad in ([{**early, 'throughBlock': 7}, late], [early, {**late, 'floorWei': '2000001'}], [early]):
+                invalid = {**deployment_fee, 'erc20Reference': {**reference, 'd2': bad}}
+                with self.assertRaisesRegex(SystemExit, 'call, fee or service bounds'):
+                    publish_admission.publish(gen, provisional, {**evidence, 'fee': invalid})
             with self.assertRaisesRegex(SystemExit, 'exact generation'):
                 publish_admission.publish(gen, {**provisional, 'profile': {**provisional['profile'], 'specification': {}}}, evidence)
             self.assertEqual(qualified['feeEnvelope']['qualification'], 'qualified')
@@ -2380,6 +2409,8 @@ class NB2Release(unittest.TestCase):
                         erc20_evidence=(b'activation', 'reviewed-evidence-hash'), native_release=provisional)
 
                 self.assertEqual(publish_asset(candidate)['feeEnvelope']['qualification'], 'qualified')
+                qualified_asset = publish_asset(candidate, {**asset_review, 'fee': {**deployment_fee, 'assetClass': 'erc20-exact'}})
+                self.assertEqual(qualified_asset['feeEnvelope']['bounds']['baseFeeRule'], 'd2-deployment-bound')
                 different_pins = deepcopy(candidate)
                 different_pins['pins']['erc20']['fundingQualified'] = True
                 with self.assertRaisesRegex(SystemExit, 'wallet pins or ingress'):
@@ -2403,6 +2434,11 @@ class NB2Release(unittest.TestCase):
             checker = importlib.util.module_from_spec(checker_spec)
             checker_spec.loader.exec_module(checker)
             self.assertEqual(checker.checked_admission_binding(qualified['feeEnvelope'], qualified['peakWindowEnvelope'], binding), binding)
+            self.assertEqual(checker.checked_admission_binding(deployment_release['feeEnvelope'], deployment_release['peakWindowEnvelope'],
+                deployment_binding), deployment_binding)
+            with self.assertRaisesRegex(SystemExit, 'invalid deployment-bound'):
+                checker.checked_admission_binding({**deployment_release['feeEnvelope'], 'bounds': {**deployment_fee, 'maxBlocks': 99}},
+                    deployment_release['peakWindowEnvelope'], deployment_binding)
             with self.assertRaisesRegex(SystemExit, 'independently verified'):
                 checker.checked_admission_binding(qualified['feeEnvelope'], qualified['peakWindowEnvelope'],
                     {**binding, 'receiptRule': '0x'+'99'*32})
