@@ -8,9 +8,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
-	"github.com/unicitynetwork/bft-core/vrhandoff"
-	"github.com/unicitynetwork/bft-core/vrschema"
 )
 
 type world struct {

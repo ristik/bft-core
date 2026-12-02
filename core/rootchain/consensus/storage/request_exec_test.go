@@ -12,7 +12,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 )
 

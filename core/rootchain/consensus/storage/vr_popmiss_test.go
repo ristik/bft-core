@@ -8,8 +8,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // #1319 (astra option (a)): the predecessor roots commit a PoP request for the intent (control op 6) with a cutoff POP_WINDOW in root

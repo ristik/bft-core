@@ -3,11 +3,11 @@ package q3active
 import (
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 // ErrFreeze is returned by the V3 freeze rules for a body, predecessor or receipt set the old committee must not endorse.

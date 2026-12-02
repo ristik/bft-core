@@ -8,10 +8,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/proof"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
-	"github.com/unicitynetwork/bft-core/vradmit"
-	"github.com/unicitynetwork/bft-core/vrschema"
 )
 
 // A VR handoff, H to bootstrap to acknowledgement (VT-05b, #1177's not-done list): the successor body binds SHA-256 of the candidate v6,

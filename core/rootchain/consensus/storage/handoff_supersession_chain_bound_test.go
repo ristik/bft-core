@@ -10,7 +10,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 // chainOrchestration keeps a derived history of n committed, unacknowledged assignment steps above the acknowledged base (shard epoch 0).

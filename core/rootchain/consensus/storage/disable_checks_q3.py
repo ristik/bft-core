@@ -3,7 +3,7 @@
 from pathlib import Path
 import subprocess
 
-A=Path('core/rootchain/consensus/storage/assignment.go'); C=Path('certifiedstore/record.go'); M=Path('mintproof/bundle_v2.go'); W=Path('core/weightvalidation/source.go')
+A=Path('core/rootchain/consensus/storage/assignment.go'); C=Path('evm/certifiedrecords/store/record.go'); M=Path('evm/bridge/mintproof/bundle_v2.go'); W=Path('core/weightvalidation/source.go')
 orig={p:p.read_text() for p in (A,C,M,W)}
 ST='./core/rootchain/consensus/storage'
 cases=[
@@ -16,9 +16,9 @@ cases=[
  (A,ST,'assign_unit_mode','if mode == weightvalidation.ModeUnit {\n\t\treturn evmassign.ValidateAssignment(succ)','if mode == weightvalidation.ModeUnit && false {\n\t\treturn evmassign.ValidateAssignment(succ)','^TestValidateAssignmentByMode$','TestValidateAssignmentByMode'),
  (A,ST,'assign_weights','if err := weightvalidation.PDR(succ, weightvalidation.RoleEVM, mode); err != nil {','if err := weightvalidation.PDR(succ, weightvalidation.RoleEVM, mode); err != nil && false {','^TestValidateAssignmentByMode$','TestValidateAssignmentByMode'),
  (A,ST,'assign_epoch_start','if succ.EpochStart != 0 {\n\t\treturn fmt.Errorf("%w: activation round is set before commit", evmassign.ErrEpoch)\n\t}\n\treturn nil','if succ.EpochStart != 0 && false {\n\t\treturn fmt.Errorf("%w: activation round is set before commit", evmassign.ErrEpoch)\n\t}\n\treturn nil','^TestValidateAssignmentByMode$','TestValidateAssignmentByMode'),
- (C,'./certifiedstore','cs_mode_error','if err != nil {\n\t\treturn nil, fmt.Errorf("%w: %v", ErrEpoch, err)\n\t}','if err != nil {\n\t\t_ = err\n\t}','^TestAWeightedAssignmentIsAcceptedOnlyUnderAnActivatedRootEpoch$','TestAWeightedAssignmentIsAcceptedOnlyUnderAnActivatedRootEpoch'),
- (C,'./certifiedstore','cs_mode_used','weightvalidation.EVMSet(pdr.Validators, mode)','weightvalidation.EVMSet(pdr.Validators, mode*0+weightvalidation.ModeWeighted)','^TestAWeightedAssignmentIsAcceptedOnlyUnderAnActivatedRootEpoch$','TestAWeightedAssignmentIsAcceptedOnlyUnderAnActivatedRootEpoch'),
- (M,'./mintproof','mp_mode_used','weightvalidation.EVMSet(pdr.Validators, mode)','weightvalidation.EVMSet(pdr.Validators, mode*0+weightvalidation.ModeWeighted)','^TestAWeightedBundleVerifiesOnlyUnderAWeightedTrustBase$','TestAWeightedBundleVerifiesOnlyUnderAWeightedTrustBase'),
+ (C,'./evm/certifiedrecords/store','cs_mode_error','if err != nil {\n\t\treturn nil, fmt.Errorf("%w: %v", ErrEpoch, err)\n\t}','if err != nil {\n\t\t_ = err\n\t}','^TestAWeightedAssignmentIsAcceptedOnlyUnderAnActivatedRootEpoch$','TestAWeightedAssignmentIsAcceptedOnlyUnderAnActivatedRootEpoch'),
+ (C,'./evm/certifiedrecords/store','cs_mode_used','weightvalidation.EVMSet(pdr.Validators, mode)','weightvalidation.EVMSet(pdr.Validators, mode*0+weightvalidation.ModeWeighted)','^TestAWeightedAssignmentIsAcceptedOnlyUnderAnActivatedRootEpoch$','TestAWeightedAssignmentIsAcceptedOnlyUnderAnActivatedRootEpoch'),
+ (M,'./evm/bridge/mintproof','mp_mode_used','weightvalidation.EVMSet(pdr.Validators, mode)','weightvalidation.EVMSet(pdr.Validators, mode*0+weightvalidation.ModeWeighted)','^TestAWeightedBundleVerifiesOnlyUnderAWeightedTrustBase$','TestAWeightedBundleVerifiesOnlyUnderAWeightedTrustBase'),
  (W,'./core/weightvalidation','wv_source_mode','if !ok {\n\t\treturn ModeUnit, nil\n\t}','if !ok {\n\t\treturn ModeWeighted, nil\n\t}','^TestModeFor$','TestModeFor'),
  (W,'./core/weightvalidation','wv_source_err','if err != nil {\n\t\treturn 0, fmt.Errorf("validation mode of root epoch %d: %w", epoch, err)\n\t}','if err != nil {\n\t\t_ = err\n\t}','^TestModeFor$','TestModeFor'),
  (W,'./core/weightvalidation','wv_source_range','if m < ModeUnit || m > ModeWeighted {\n\t\treturn 0, fmt.Errorf("%w: mode %d", ErrContext, m)\n\t}','if m < ModeUnit || m > ModeWeighted && false {\n\t\treturn 0, fmt.Errorf("%w: mode %d", ErrContext, m)\n\t}','^TestModeFor$','TestModeFor'),

@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
-	"github.com/unicitynetwork/bft-core/vradmit"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 var (

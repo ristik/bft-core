@@ -14,7 +14,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"

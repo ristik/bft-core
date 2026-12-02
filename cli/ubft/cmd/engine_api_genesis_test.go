@@ -17,11 +17,11 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
+	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
-	"github.com/unicitynetwork/bft-core/registrygenesis"
-	"github.com/unicitynetwork/bft-core/registryproof"
 )
 
 // finalizedGenesis is the part of the emitted JSON these tests read.
@@ -163,7 +163,7 @@ func TestEngineAPIGenesis_AllocSourceIsUsedVerbatim(t *testing.T) {
 func TestEngineAPIGenesis_ManifestCompilesIntoStandardPipeline(t *testing.T) {
 	shardConf := writeGenesisShardConf(t)
 	manifestPath := filepath.Join(t.TempDir(), "allocation-build.json")
-	baseManifest, err := os.ReadFile(filepath.Join("..", "..", "..", "registrygenesis", "testdata", "allocation-build-v1.example.json"))
+	baseManifest, err := os.ReadFile(filepath.Join("..", "..", "..", "evm", "registry", "genesis", "testdata", "allocation-build-v1.example.json"))
 	require.NoError(t, err)
 	manifestBytes, err := registrygenesis.ExportAllocationManifest(baseManifest)
 	require.NoError(t, err)

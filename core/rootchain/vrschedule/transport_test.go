@@ -10,8 +10,8 @@ import (
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
 	p2p "github.com/unicitynetwork/bft-core/core/network"
+	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
-	"github.com/unicitynetwork/bft-core/vrhandoff"
 )
 
 // The peer protocol over two real libp2p hosts: a pushed message reaches the receiving root's verification queue and its service, a

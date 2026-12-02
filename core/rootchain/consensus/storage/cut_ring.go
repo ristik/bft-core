@@ -4,7 +4,7 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 

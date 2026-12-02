@@ -7,7 +7,7 @@ import (
 	"sync"
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // The stall phases of an opted-in endorsed handoff (the phase label of unicity_root_handoff_stall_total and the phase field of the logs).

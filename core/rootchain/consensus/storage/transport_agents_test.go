@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // P6 (#53): transport agents across the proposal -> selection boundary. Agents fetch the elected candidate with its proofs and

@@ -14,7 +14,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // evidenceHolder is the part of the block store that holds a handoff's evidence (bft-core#1381): the successor body and the bound candidate.

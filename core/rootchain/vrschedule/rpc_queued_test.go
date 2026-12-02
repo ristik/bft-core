@@ -15,8 +15,8 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
-	"github.com/unicitynetwork/bft-core/vrclient"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // The production RPC.QueuedSchedules and RPC.HeaderNumber through an in-process Ethereum JSON-RPC server (astra r7/r8): every VR view read

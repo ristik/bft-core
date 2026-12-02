@@ -7,9 +7,9 @@ import (
 	"math"
 	"sort"
 
-	"github.com/unicitynetwork/bft-core/certifiedstore"
-	"github.com/unicitynetwork/bft-core/evmroot"
-	"github.com/unicitynetwork/bft-core/rootinput"
+	"github.com/unicitynetwork/bft-core/evm/certifiedrecords/store"
+	"github.com/unicitynetwork/bft-core/evm/rootinput"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	bolt "go.etcd.io/bbolt"
 )
 

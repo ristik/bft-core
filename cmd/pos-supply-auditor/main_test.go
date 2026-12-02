@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/unicitynetwork/bft-core/supplyaudit"
+	"github.com/unicitynetwork/bft-core/evm/pos/supplyaudit"
 )
 
 func TestRunEmitsMachineResultAndNonzeroOnViolation(t *testing.T) {

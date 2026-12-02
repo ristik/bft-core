@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/monitoring"
-	"github.com/unicitynetwork/bft-core/vrhandoff"
-	"github.com/unicitynetwork/bft-core/vrschema"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 

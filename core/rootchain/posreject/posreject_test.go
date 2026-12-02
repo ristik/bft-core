@@ -19,7 +19,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 const fixture = "../evmstate/testdata/publication.json"

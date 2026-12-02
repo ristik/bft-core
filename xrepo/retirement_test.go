@@ -15,7 +15,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 // goRetirementPath is produced HERE (XREPO_UPDATE=1 go test ./xrepo) and replayed by the contracts (XRepoRetirement.t.sol) through

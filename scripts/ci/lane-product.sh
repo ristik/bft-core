@@ -71,7 +71,7 @@ compat_one() { # PRODUCT
   effective "$1" "$m" || { rm -rf "$t"; return 1; }
   if [ "$1" = checkout ]; then
     # from #1199 the checkout's set is b1state/execrev.go's table; before it, engineapi/profile.go's map
-    if [ -f "$repo/b1state/execrev.go" ]; then cp "$repo/b1state/execrev.go" "$p"; else cp "$repo/engineapi/profile.go" "$p" 2>/dev/null || { say "FAIL  checkout: no engineapi/profile.go in $repo"; rm -rf "$t"; return 1; }; fi
+    if [ -f "$repo/b1state/execrev.go" ]; then cp "$repo/b1state/execrev.go" "$p"; else cp "$repo/evm/engineapi/profile.go" "$p" 2>/dev/null || { say "FAIL  checkout: no evm/engineapi/profile.go in $repo"; rm -rf "$t"; return 1; }; fi
   else
     local c; c=$(jq -er '.components["bft-core"].commit' "$m") || { say "FAIL  pinned: no bft-core commit"; rm -rf "$t"; return 1; }
     git -C "$repo" show "$c:engineapi/profile.go" >"$p" 2>/dev/null || { say "FAIL  pinned: bft-core $c is not in this clone's history (fetch it, or a full clone)"; rm -rf "$t"; return 1; }
@@ -93,8 +93,9 @@ case "${1:-}" in
   compat-dir)
     d=${2:?DIR}; t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
     effective "${LANE_PRODUCT:-checkout}" "$t/m.json" || exit 1
-    src=$d/engineapi/profile.go; [ -f "$d/b1state/execrev.go" ] && src=$d/b1state/execrev.go
-    [ -f "$src" ] || { say "FAIL  $d has no engineapi/profile.go or b1state/execrev.go"; exit 1; }
+    src=$d/engineapi/profile.go; [ -f "$d/evm/engineapi/profile.go" ] && src=$d/evm/engineapi/profile.go
+    [ -f "$d/b1state/execrev.go" ] && src=$d/b1state/execrev.go
+    [ -f "$src" ] || { say "FAIL  $d has no evm/engineapi/profile.go, engineapi/profile.go or b1state/execrev.go"; exit 1; }
     agree "${LANE_PRODUCT:-checkout} product at $(git -C "$d" rev-parse --short HEAD 2>/dev/null || echo "$d")" "$src" "$t/m.json" ;;
   selftest)
     unset LANE_PRODUCT LANE_PINS_DIR   # each case names its product; a pinned job's environment must not leak into them
@@ -108,7 +109,8 @@ case "${1:-}" in
     a=unicity-b1-cert-batch-v2=0x0000000000000000000000000000000000000100; b=unicity-b2-sdk3=0x0000000000000000000000000000000000000104
     c=unicity-bridge-compose-v2=0x0000000000000000000000000000000000000105
     gofile "$a" "$b" "$c" >"$r/engineapi/profile.go"; git -C "$r" add -A; git -C "$r" -c user.email=a@b -c user.name=a commit -qm old; old=$(git -C "$r" rev-parse HEAD)
-    gofile "$a" "$b" >"$r/engineapi/profile.go"; git -C "$r" -c user.email=a@b -c user.name=a commit -qam new
+    mkdir -p "$r/evm/engineapi"; git -C "$r" rm -q engineapi/profile.go
+    gofile "$a" "$b" >"$r/evm/engineapi/profile.go"; git -C "$r" add evm/engineapi/profile.go; git -C "$r" -c user.email=a@b -c user.name=a commit -qm new
     cp "$0" "$r/scripts/ci/lane-product.sh"
     set3='{"unicity-b1-cert-batch-v2":"0x0000000000000000000000000000000000000100","unicity-b2-sdk3":"0x0000000000000000000000000000000000000104","unicity-bridge-compose-v2":"0x0000000000000000000000000000000000000105"}'
     set2='{"unicity-b1-cert-batch-v2":"0x0000000000000000000000000000000000000100","unicity-b2-sdk3":"0x0000000000000000000000000000000000000104"}'

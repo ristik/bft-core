@@ -11,9 +11,9 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/vradmit"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // A VR-mode primary handoff through the real block executor: the Prepare is PR of the stored attempt, the Freeze v5 is admitted by

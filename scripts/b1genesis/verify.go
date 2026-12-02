@@ -13,7 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/unicitynetwork/bft-core/b1registry"
-	"github.com/unicitynetwork/bft-core/registrygenesis"
+	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 )
 
 // Refusals of the deployed-genesis comparison, each named so a lane (and a test) can tell them apart.

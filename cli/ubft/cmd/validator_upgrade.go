@@ -9,9 +9,9 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/spf13/cobra"
 
-	"github.com/unicitynetwork/bft-core/vrclient"
-	"github.com/unicitynetwork/bft-core/vrrules"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
+	"github.com/unicitynetwork/bft-core/evm/registry/rules"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // `ubft validator upgrade` (VT-07, design section 7.4): the activation schedule as the registry holds it, queued and scheduled changes

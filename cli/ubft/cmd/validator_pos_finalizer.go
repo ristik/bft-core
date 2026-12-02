@@ -19,7 +19,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 
-	"github.com/unicitynetwork/bft-core/vrclient"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
 )
 
 const (

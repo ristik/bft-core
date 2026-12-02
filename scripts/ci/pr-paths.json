@@ -42,13 +42,16 @@
   "lanes": {
     "overbound": [
       "core/rootchain/**",
-      "evmassign/**",
-      "posrelayer/**",
+      "evm/assignment/**",
+      "evm/pos/relayer/**",
       "cli/**",
-      "engineapi/**",
+      "evm/engineapi/**",
       "core/shardnode/**",
       "core/continuity/**",
       "registry*/**",
+      "evm/registry/genesis/**",
+      "evm/registry/proof/**",
+      "evm/registry/witness/**",
       "b1registry/**",
       "scripts/p85*",
       "scripts/lib/p85-lib.sh",
@@ -60,7 +63,7 @@
     ],
     "abort": [
       "core/rootchain/**",
-      "evmroot/**",
+      "evm/rootmodel/**",
       "core/handoff/**",
       "core/epoch/runtime/**",
       "core/epoch/delivery/**",
@@ -79,15 +82,15 @@
       "scripts/h3*"
     ],
     "t6": [
-      "evmassign/**",
+      "evm/assignment/**",
       "core/signingauthority/**",
       "core/rootchain/**",
       "b1state/**",
       "b1ref/**",
       "cli/**",
-      "evmroot/**",
-      "engineapi/**",
-      "mintproof/**",
+      "evm/rootmodel/**",
+      "evm/engineapi/**",
+      "evm/bridge/mintproof/**",
       "scripts/t6*",
       "scripts/t6/**",
       "scripts/lib/h3*.sh",
@@ -99,8 +102,8 @@
     "ureth-targeted": [
       "b1ref/**",
       "b1state/**",
-      "engineapi/**",
-      "parentwitness/**",
+      "evm/engineapi/**",
+      "evm/registry/parentwitness/**",
       "scripts/b1genesis/**",
       "scripts/evmtx/**"
     ]

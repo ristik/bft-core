@@ -26,7 +26,7 @@ cases.extend([
  ('first-origin-before-genesis','b1state/registry.go','} else if epoch < r.Genesis {','} else if false {','./b1state','TestWriteSideGuardsEachFireAlone'),
  ('admit-inner-end-continuity','b1state/codec.go','e.Epoch != prev.Epoch+1 || prev.End == nil || *prev.End != e.Start','e.Epoch != prev.Epoch+1','./b1state','TestAdmitRequiresEachInnerEntryToEndWhereItsSuccessorStarts'),
  ('parent-registry-ready-on-tip','b1state/registry.go','if u != tip {','if false {','./b1state','TestParentRegistryRefusesAReadyParentBehindItsTip'),
- ('derive-absence-proof','rootinput/b1.go','expected[common.Hash(b1state.EntrySlot(e.Epoch, 0))] = common.Hash{}','_ = e','./b1paired','TestDeriveRequiresEveryNewEntryToBeProvenAbsent'),
+ ('derive-absence-proof','evm/rootinput/b1.go','expected[common.Hash(b1state.EntrySlot(e.Epoch, 0))] = common.Hash{}','_ = e','./evm/registry/pairedadmission','TestDeriveRequiresEveryNewEntryToBeProvenAbsent'),
  ('origin-beyond-imported-tip','b1state/registry.go','target, ok := r.entries[epoch]','target, ok := r.entries[epoch]; ok = true','./b1state','TestWriteSideGuardsEachFireAlone'),
  ('imported-usable-mismatch','b1state/registry.go','if next.Ready && next.U != next.Tip {','if false {','./b1state','TestSpanTwoUpdateInstallsBothOrNeither'),
  ('epochs-per-update','b1state/registry.go','if uint64(len(u.NewEntries)) > b {','if false {','./b1state','TestSpanTwoUpdateInstallsBothOrNeither'),

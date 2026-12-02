@@ -19,8 +19,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/seed"
-	"github.com/unicitynetwork/bft-core/vrclient"
-	"github.com/unicitynetwork/bft-core/vrclient/vrfake"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
+	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
 )
 
 // TestStatusExitCode: --exit-code turns the verdict into the exit status and --json carries the verdict and the numeric fields.

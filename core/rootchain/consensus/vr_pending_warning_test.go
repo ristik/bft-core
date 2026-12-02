@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/vrrules"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/rules"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // A ScheduleActivation change bound into the open VR output, with the committed (effective) schedule empty, still produces the root's

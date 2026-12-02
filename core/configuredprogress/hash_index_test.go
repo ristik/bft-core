@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/parentwitness"
-	"github.com/unicitynetwork/bft-core/rootinput"
+	"github.com/unicitynetwork/bft-core/evm/registry/parentwitness"
+	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	bolt "go.etcd.io/bbolt"
 )
 

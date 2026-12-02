@@ -6,7 +6,7 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // VR registration and binding rotation (VT-10, astra's design for #1201). The authority's key is the validator's EVM key, so the EVM

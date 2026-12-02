@@ -9,8 +9,8 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/vrclient"
-	"github.com/unicitynetwork/bft-core/vrclient/vrfake"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
+	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
 )
 
 // #1316: the election-participation gate of `pos-publish --participate`.

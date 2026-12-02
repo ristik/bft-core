@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/vrclient"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"strings"
 	"time"
 
@@ -18,9 +18,9 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
-	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/vrhandoff"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // vrABI is the part of VR's view ABI the roots read (unicity-pos-contracts src/vr: output, binding, change). Nothing it returns is

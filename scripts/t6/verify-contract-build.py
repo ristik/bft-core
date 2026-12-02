@@ -90,6 +90,10 @@ def main() -> int:
                       help="check only the manifest contracts (the registry is verified against its own pin)")
     args = parser.parse_args()
 
+    genesis_dir = args.bft_root / "evm" / "registry" / "genesis"
+    if not genesis_dir.is_dir():
+        genesis_dir = args.bft_root / "registrygenesis"
+
     manifest = read_json(args.manifest)
     manifest_contracts = [] if args.registry_only else manifest.get("contracts", [])
     if not args.registry_only and len(manifest_contracts) != 4:
@@ -100,7 +104,7 @@ def main() -> int:
         rel = Path(contract["artifact"])
         if rel.is_absolute() or ".." in rel.parts:
             fail(f"{contract.get('name')}: unsafe artifact path {rel}")
-        published_path = args.bft_root / "registrygenesis" / rel
+        published_path = genesis_dir / rel
         digest = hashlib.sha256(published_path.read_bytes()).hexdigest()
         if digest.lower() != contract.get("sha256", "").lower():
             fail(f"{contract.get('name')}: manifest artifact SHA-256 does not match {published_path}")
@@ -118,7 +122,7 @@ def main() -> int:
 
     if args.skip_registry:
         return 0
-    embedded_path = args.bft_root / "registrygenesis" / f"seal-registry-v{args.registry_layout}.json"
+    embedded_path = genesis_dir / f"seal-registry-v{args.registry_layout}.json"
     embedded = read_json(embedded_path)
     compiled_registry = read_json(args.contracts_root / "out" / "SealRegistry.sol" / "SealRegistry.json")
     published_runtime = norm_hex(embedded.get("runtimeBytecode"))

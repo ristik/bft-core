@@ -11,8 +11,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/vradmit"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"sync"
 	"sync/atomic"
 

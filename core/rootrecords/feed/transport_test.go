@@ -3,7 +3,7 @@ package recordsfeed
 import (
 	"context"
 	"errors"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"net"
 	"testing"
 	"time"

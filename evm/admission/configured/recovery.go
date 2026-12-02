@@ -1,0 +1,1064 @@
+package configuredadmission
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+
+	"github.com/unicitynetwork/bft-core/core/configuredprogress"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/evm/rootinput"
+	"github.com/unicitynetwork/bft-go-base/types"
+)
+
+// RecoveryExecutor is the Engine adapter's recovery surface. The ordinary
+// Executor interface stays unchanged for fake and non-journal deployments.
+type RecoveryExecutor interface {
+	shardnode.Executor
+	Finalized(context.Context) (shardnode.BlockRef, error)
+	Header(context.Context, shardnode.Hash) (shardnode.BlockRef, shardnode.Hash, error)
+	RecoveryForkchoice(context.Context, shardnode.Hash, shardnode.Hash) (shardnode.Status, error)
+	CheckParentWitness(context.Context, shardnode.BlockRef) error
+	CheckBlockBinding(context.Context, shardnode.Block, shardnode.RoundParams) error
+}
+
+// HeadAdmitter is the execution client's restart admission (engineapi.Adapter): after the client restarts, the tokens it restored from disk are
+// not admitted, and it answers SYNCING to every import until this node has re-authenticated its canonical head from its own trust
+// (engine_admitParentV1). Executors without a paired execution client do not have it.
+type HeadAdmitter interface {
+	PairEnabled() bool
+	AdmitHead(context.Context) error
+}
+
+type RecoveryLimits struct {
+	Blocks   int
+	Bytes    int64
+	Deadline time.Duration
+	Retries  int
+}
+
+func DefaultRecoveryLimits() RecoveryLimits {
+	return RecoveryLimits{Blocks: 256, Bytes: 64 << 20, Deadline: 30 * time.Second, Retries: 3}
+}
+
+// ExecutionRecovery selects authority only from the independently verified
+// journal. It never promotes a candidate or an executor head into authority.
+type ExecutionRecovery struct {
+	mu            sync.Mutex
+	holder        atomic.Pointer[recoveryHolder] // the call holding mu, for the timing trace
+	Store         *configuredprogress.Store
+	Context       configuredprogress.Context
+	JournalLimits configuredprogress.JournalLimits
+	Executor      RecoveryExecutor
+	Gate          *shardnode.FinalityGate
+	Log           *slog.Logger
+	Genesis       shardnode.BlockRef
+	Limits        RecoveryLimits
+	// Freshness gates bootstrap readiness on a live root-quorum receipt (#350). Nil disables the
+	// gate, as in fixtures with no root network.
+	Freshness *Freshness
+	Host      shardnode.EvidenceHost
+	Providers []peer.ID
+	// ProviderSource, when set, names the providers at the time they are needed (the active assignment's validators); Providers is the
+	// fixed list of a deployment that follows no assignment.
+	ProviderSource  interface{ Peers() []peer.ID }
+	TransportLimits shardnode.JournalTransportLimits
+	snapshot        func(context.Context) (configuredprogress.JournalSnapshot, error) // deterministic fault fixtures
+	fetch           func(context.Context, peer.ID, shardnode.JournalFetchRequest) ([]shardnode.JournalFetchEntry, error)
+	// FetchArchive retrieves an authenticated suffix after peer hot-journal
+	// sources are unavailable. Returned entries pass through admitFetched too.
+	FetchArchive func(context.Context, shardnode.BlockRef, []byte) ([]shardnode.JournalFetchEntry, error)
+	// ArchiveCatchUp, when set, closes a gap that one recovery cannot (longer than its bounds, or with its newest blocks not archived
+	// yet) from the archive, one page per call (#769, catchup.go).
+	ArchiveCatchUp ArchiveCatchUp
+	// Prefetch, when set, is told the entries a fetched suffix is about to admit before the first is verified, so that what their
+	// verification will read from the network (the root-record cut of each block's origin, bft-core#1071) is fetched ahead, several at a
+	// time, instead of a round trip per block. It must return at once and decides nothing: every entry is verified as before. The function
+	// it returns ends the batch (called when the suffix is admitted, refused or abandoned): what it fetched and nothing used is dropped.
+	Prefetch        func(context.Context, []shardnode.JournalFetchEntry) func()
+	catchUpSeen     []byte                // the last distinct target a catch-up call was asked for,
+	catchUpPrev     []byte                // and the one before it
+	catchUpRefused  map[peer.ID]time.Time // providers whose tail's top failed the walk at its first record, and when (rev2 B2)
+	catchUpWarned   []byte                // the target of the last catch-up warning, and when it was logged
+	catchUpWarnedAt time.Time             // (one a minute per target)
+}
+
+var (
+	ErrRecoveryUnavailable = errors.New("execution recovery: certified input unavailable")
+	ErrRecoveryConflict    = errors.New("execution recovery: finalized-branch conflict")
+	ErrRecoveryInvalid     = errors.New("execution recovery: invalid peer candidate")
+	ErrRecoveryBudget      = errors.New("execution recovery: bounded replay budget exhausted")
+	ErrRecoveryIdentity    = errors.New("execution recovery: executor identity differs from certified anchor")
+)
+
+func (*ExecutionRecovery) Terminal(err error) bool {
+	return errors.Is(err, ErrRecoveryConflict) || errors.Is(err, ErrRecoveryBudget) || errors.Is(err, configuredprogress.ErrBounds) || errors.Is(err, configuredprogress.ErrConflict) || errors.Is(err, configuredprogress.ErrUntrusted)
+}
+
+type recoveryChain struct {
+	base   shardnode.BlockRef
+	anchor shardnode.BlockRef
+	blocks []configuredprogress.JournalEntry // ordered from the retained base to anchor
+	byHash map[string]int
+	latest *types.UnicityCertificate
+}
+
+func (r *ExecutionRecovery) load(ctx context.Context) (recoveryChain, error) {
+	if r.Store == nil && r.snapshot == nil || r.Executor == nil || r.Gate == nil || len(r.Genesis.Hash) != 32 {
+		return recoveryChain{}, fmt.Errorf("%w: incomplete coordinator wiring", ErrRecoveryUnavailable)
+	}
+	image, err := r.loadImage(ctx)
+	if err != nil {
+		return recoveryChain{}, fmt.Errorf("%w: verifying journal: %w", ErrRecoveryUnavailable, err)
+	}
+	return r.chainFromImage(image)
+}
+
+// loadImage reads the verified journal image: the store's, or the deterministic fixture's.
+func (r *ExecutionRecovery) loadImage(ctx context.Context) (configuredprogress.JournalSnapshot, error) {
+	if r.snapshot != nil {
+		return r.snapshot(ctx)
+	}
+	return r.Store.LoadJournal(ctx, r.Context, r.JournalLimits)
+}
+
+func (r *ExecutionRecovery) chainFromImage(image configuredprogress.JournalSnapshot) (recoveryChain, error) {
+	c := recoveryChain{base: r.Genesis, anchor: r.Genesis, byHash: make(map[string]int)}
+	if image.Restored != nil {
+		a := image.Restored
+		c.base = shardnode.BlockRef{Number: a.Height, Hash: a.Hash[:], StateRoot: a.StateRoot[:]}
+		c.anchor = c.base
+	}
+	if image.Frontier != nil && image.Frontier.Anchor != nil {
+		anchor := image.Frontier.Anchor
+		if anchor.Height >= c.base.Number {
+			c.base = shardnode.BlockRef{Number: anchor.Height, Hash: anchor.Subject.BlockHash[:], StateRoot: anchor.StateRoot[:]}
+			c.anchor = c.base
+		}
+		c.latest = image.Frontier.ResultingUC
+	}
+	frontierEpoch := uint64(0)
+	if c.latest != nil {
+		frontierEpoch = c.latest.GetRootEpoch()
+	}
+	entries := make(map[string]configuredprogress.JournalEntry)
+	for _, e := range image.Candidates {
+		if e.Certified {
+			entries[string(e.Candidate.Hash)] = e
+		}
+	}
+	for _, o := range image.Observations {
+		if image.Frontier != nil && image.Frontier.Anchor != nil && c.latest != nil && rootPositionAtOrBefore(o.UC.GetRootEpoch(), o.UC.GetRootRoundNumber(), frontierEpoch, image.Frontier.Anchor.Round) {
+			// Pruning may retain an older certificate solely because it
+			// authorizes a hot local proposal. The frontier already covers
+			// its body; it is not the recovery target.
+			continue
+		}
+		if o.Unresolved {
+			return recoveryChain{}, fmt.Errorf("%w: missing certified body %x at round %d", ErrRecoveryUnavailable, o.TargetHash, o.UC.GetRoundNumber())
+		}
+		c.latest = o.UC
+		if len(o.TargetHash) == 0 {
+			continue
+		}
+		e, ok := entries[string(o.TargetHash)]
+		if !ok {
+			return recoveryChain{}, fmt.Errorf("%w: missing certified body %x", ErrRecoveryUnavailable, o.TargetHash)
+		}
+		c.anchor = shardnode.BlockRef{Number: e.Candidate.Number, Hash: e.Candidate.Hash, StateRoot: e.Candidate.StateRoot}
+	}
+	if c.latest != nil && c.anchor.Number > 0 && !bytes.Equal(c.latest.InputRecord.Hash, c.anchor.StateRoot) {
+		return recoveryChain{}, fmt.Errorf("%w: quiet tail state differs from retained anchor %x; certified source body may be missing", ErrRecoveryUnavailable, c.anchor.Hash)
+	}
+	// Walk the target's ancestors, not all candidates. A same-height side
+	// branch remains inert even when its payload is present locally.
+	cur := c.anchor
+	for cur.Number > c.base.Number {
+		if len(c.blocks) >= r.walkLimit() {
+			return recoveryChain{}, fmt.Errorf("%w: target %x exceeds %d retained ancestors", ErrRecoveryBudget, c.anchor.Hash, r.walkLimit())
+		}
+		e, ok := entries[string(cur.Hash)]
+		if !ok {
+			return recoveryChain{}, fmt.Errorf("%w: missing certified ancestor %x at height %d", ErrRecoveryUnavailable, cur.Hash, cur.Number)
+		}
+		b := e.Candidate
+		if b.Number != cur.Number || !bytes.Equal(b.StateRoot, cur.StateRoot) || b.ParentNumber+1 != b.Number {
+			return recoveryChain{}, fmt.Errorf("%w: broken certified link at %x", ErrRecoveryConflict, b.Hash)
+		}
+		c.blocks = append(c.blocks, e)
+		cur = shardnode.BlockRef{Number: b.ParentNumber, Hash: b.ParentHash, StateRoot: b.ParentState}
+	}
+	if !equalRef(cur, c.base) {
+		return recoveryChain{}, fmt.Errorf("%w: certified chain does not reach retained frontier from %x", ErrRecoveryConflict, c.anchor.Hash)
+	}
+	for i, j := 0, len(c.blocks)-1; i < j; i, j = i+1, j-1 {
+		c.blocks[i], c.blocks[j] = c.blocks[j], c.blocks[i]
+	}
+	for i, e := range c.blocks {
+		c.byHash[string(e.Candidate.Hash)] = i + 1
+	}
+	return c, nil
+}
+
+func rootPositionAfter(epoch, round, otherEpoch, otherRound uint64) bool {
+	return epoch > otherEpoch || epoch == otherEpoch && round > otherRound
+}
+
+func rootPositionAtOrBefore(epoch, round, otherEpoch, otherRound uint64) bool {
+	return epoch < otherEpoch || epoch == otherEpoch && round <= otherRound
+}
+
+func (r *ExecutionRecovery) walkLimit() int {
+	if r.JournalLimits.Candidates > 0 && r.JournalLimits.Candidates <= configuredprogress.MaxJournalCandidates {
+		return r.JournalLimits.Candidates
+	}
+	return configuredprogress.MaxJournalCandidates
+}
+
+func (r *ExecutionRecovery) limits() RecoveryLimits {
+	l := r.Limits
+	if l.Blocks <= 0 || l.Bytes <= 0 || l.Deadline <= 0 || l.Retries < 0 {
+		return DefaultRecoveryLimits()
+	}
+	return l
+}
+
+func equalRef(a, b shardnode.BlockRef) bool {
+	return a.Number == b.Number && bytes.Equal(a.Hash, b.Hash) && bytes.Equal(a.StateRoot, b.StateRoot)
+}
+
+func (c recoveryChain) index(ref shardnode.BlockRef) (int, bool) {
+	if equalRef(ref, c.base) {
+		return 0, true
+	}
+	i := c.byHash[string(ref.Hash)]
+	if i == 0 {
+		return 0, false
+	}
+	b := c.blocks[i-1].Candidate
+	return i, b.Number == ref.Number && bytes.Equal(b.StateRoot, ref.StateRoot)
+}
+
+func (r *ExecutionRecovery) ancestry(ctx context.Context, c recoveryChain, head shardnode.BlockRef) (int, error) {
+	for n := 0; n <= r.walkLimit(); n++ {
+		if i, ok := c.index(head); ok {
+			return i, nil
+		}
+		if head.Number == 0 {
+			break
+		}
+		ref, parent, err := r.Executor.Header(ctx, head.Hash)
+		if err != nil {
+			return 0, fmt.Errorf("%w: missing executor header %x: %w", ErrRecoveryUnavailable, head.Hash, err)
+		}
+		if !equalRef(ref, head) {
+			return 0, fmt.Errorf("%w: executor header identity changed at %x", ErrRecoveryIdentity, head.Hash)
+		}
+		head, _, err = r.Executor.Header(ctx, parent)
+		if err != nil {
+			return 0, fmt.Errorf("%w: missing executor parent header %x: %w", ErrRecoveryUnavailable, parent, err)
+		}
+	}
+	return 0, fmt.Errorf("%w: no retained common ancestor with executor head", ErrRecoveryConflict)
+}
+
+func (r *ExecutionRecovery) status(ctx context.Context, label string, fn func() (shardnode.Status, error)) error {
+	for attempt := 0; attempt <= r.limits().Retries; attempt++ {
+		s, err := fn()
+		if err == nil && s == shardnode.StatusValid {
+			return nil
+		}
+		if s == shardnode.StatusInvalid {
+			return fmt.Errorf("%w: %s returned INVALID: %v", ErrRecoveryConflict, label, err)
+		}
+		if attempt == r.limits().Retries {
+			if err != nil && r.Log != nil {
+				r.Log.WarnContext(ctx, "execution recovery deferred after retries", "operation", label, "error", err)
+			}
+			return fmt.Errorf("%w: %s remains %s after %d retries: %v", ErrRecoveryUnavailable, label, s, attempt, err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	return ErrRecoveryUnavailable
+}
+
+func (r *ExecutionRecovery) finality(ctx context.Context, c recoveryChain) (shardnode.BlockRef, error) {
+	f, err := r.Executor.Finalized(ctx)
+	if err != nil {
+		return f, fmt.Errorf("%w: finalized identity unavailable: %w", ErrRecoveryUnavailable, err)
+	}
+	if _, ok := c.index(f); !ok {
+		if f.Number < c.base.Number {
+			// below what the journal retains: the archive holds the history in between, whether this block is on it is for replayPrefix to prove
+			return f, fmt.Errorf("%w: %w: finalized %d/%x, retained base %d/%x", ErrRecoveryUnavailable, errBehindBase, f.Number, f.Hash, c.base.Number, c.base.Hash)
+		}
+		return f, fmt.Errorf("%w: finalized %d/%x is outside certified chain to %d/%x", ErrRecoveryConflict, f.Number, f.Hash, c.anchor.Number, c.anchor.Hash)
+	}
+	return f, nil
+}
+
+func (r *ExecutionRecovery) Recover(ctx context.Context, held *types.UnicityCertificate) (shardnode.BlockRef, error) {
+	trace := r.startTrace("Recover")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	defer trace.enter(r)()
+	defer func() { trace.log(ctx, r.Log, held) }()
+	ctx, cancel := context.WithTimeout(ctx, r.limits().Deadline)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return shardnode.BlockRef{}, err
+	}
+	loadStart := time.Now()
+	c, err := r.load(ctx)
+	trace.load = time.Since(loadStart)
+	if err != nil {
+		// Acquisition needs somewhere to ask: hot-journal peers (a transport and at least one provider), or the authenticated archive. After
+		// an assignment shrinks the set to {self} there are no peers, and the archive alone must still be tried; retired peers are never
+		// used in its place.
+		if !r.canAcquire() || !errors.Is(err, ErrRecoveryUnavailable) {
+			return shardnode.BlockRef{}, err
+		}
+		acquireStart := time.Now()
+		fetchErr := r.acquireMissing(ctx)
+		trace.acquire, trace.acquired = time.Since(acquireStart), true
+		if fetchErr != nil {
+			trace.acquireErr = fetchErr.Error()
+			if errors.Is(fetchErr, ErrRecoveryConflict) {
+				// a proven conflict is not "certified input unavailable": health must tell them apart
+				return shardnode.BlockRef{}, fmt.Errorf("peer catch-up after %v: %w", err, fetchErr)
+			}
+			return shardnode.BlockRef{}, fmt.Errorf("%w: peer catch-up: %w", err, fetchErr)
+		}
+		c, err = r.load(ctx)
+		if err != nil {
+			return shardnode.BlockRef{}, err
+		}
+	}
+	if held != nil && c.latest != nil && rootPositionAfter(held.GetRootEpoch(), held.GetRootRoundNumber(), c.latest.GetRootEpoch(), c.latest.GetRootRoundNumber()) {
+		return shardnode.BlockRef{}, fmt.Errorf("%w: held certificate is newer than durable journal", ErrRecoveryUnavailable)
+	}
+	chainStart := time.Now()
+	head, chainErr := r.recoverChain(ctx, c, true)
+	trace.chain = time.Since(chainStart)
+	return head, chainErr
+}
+
+func (r *ExecutionRecovery) recoverChain(ctx context.Context, c recoveryChain, checkCurrent bool) (shardnode.BlockRef, error) {
+	rpcStart := time.Now()
+	head, err := r.Executor.Head(ctx)
+	headTook := time.Since(rpcStart)
+	if err != nil {
+		return head, fmt.Errorf("%w: executor head RPC: %w", ErrRecoveryUnavailable, err)
+	}
+	finStart := time.Now()
+	f, err := r.finality(ctx, c)
+	if errors.Is(err, errBehindBase) {
+		if err = r.replayPrefix(ctx, c, head, f); err != nil {
+			return head, err
+		}
+		if head, err = r.Executor.Head(ctx); err != nil {
+			return head, fmt.Errorf("%w: executor head RPC: %w", ErrRecoveryUnavailable, err)
+		}
+		f, err = r.finality(ctx, c)
+	}
+	if d := headTook + time.Since(finStart); d >= slowRecoveryStep && r.Log != nil {
+		r.Log.LogAttrs(ctx, slog.LevelDebug, "recovery: slow executor reads", slog.Duration("head", headTook), slog.Duration("finality", time.Since(finStart)))
+	}
+	if err != nil {
+		return head, err
+	}
+	if equalRef(head, c.anchor) {
+		if !equalRef(f, c.anchor) {
+			if err := r.commit(ctx, c.anchor); err != nil {
+				return head, err
+			}
+		}
+		return head, nil
+	}
+	// A descendant head may be speculative. It is never finalized by this
+	// coordinator; the certified target is selected solely from the journal.
+	common, err := r.ancestry(ctx, c, head)
+	if err != nil {
+		return head, err
+	}
+	if common == len(c.blocks) && head.Number > c.anchor.Number {
+		return r.move(ctx, c.anchor, f, false)
+	}
+	// A locally built payload can be present in the engine with an unwitnessed
+	// companion. Forkchoice alone would make that companion canonical, even
+	// when the local build is an ancestor of the target. Replay the certified
+	// suffix in that case so Verify imports each witnessed companion first.
+	if !slices.ContainsFunc(c.blocks[common:], func(e configuredprogress.JournalEntry) bool {
+		return e.Candidate.LocallyBuilt
+	}) {
+		// Try retained payloads first when a local build cannot be promoted.
+		// Commit cannot rewind finality, and an exact reread resolves a lost reply.
+		if err = r.commit(ctx, c.anchor); err == nil {
+			return c.anchor, nil
+		}
+		if !errors.Is(err, ErrRecoveryUnavailable) {
+			return head, err
+		}
+	}
+	if err = r.admitHead(ctx, head); err != nil {
+		return head, err
+	}
+	var used int64
+	for i := common; i < len(c.blocks); i++ {
+		if err := ctx.Err(); err != nil {
+			return head, err
+		}
+		e := c.blocks[i].Candidate
+		if i-common >= r.limits().Blocks {
+			return head, fmt.Errorf("%w: replay suffix to %x exceeds %d blocks", ErrRecoveryBudget, c.anchor.Hash, r.limits().Blocks)
+		}
+		used += int64(len(e.Raw))
+		if used > r.limits().Bytes {
+			return head, fmt.Errorf("%w: suffix to %x exceeds %d bytes", ErrRecoveryBudget, c.anchor.Hash, r.limits().Bytes)
+		}
+		if f.Number > e.Number {
+			return head, fmt.Errorf("%w: replay would move below finalized %d/%x", ErrRecoveryConflict, f.Number, f.Hash)
+		}
+		parent := c.base
+		if i > 0 {
+			b := c.blocks[i-1].Candidate
+			parent = shardnode.BlockRef{Number: b.Number, Hash: b.Hash, StateRoot: b.StateRoot}
+		}
+		seal, sealErr := shardnode.SealHash(e.AuthorizingUC)
+		if sealErr != nil {
+			return head, fmt.Errorf("%w: authorizing seal for %x: %w", ErrRecoveryConflict, e.Hash, sealErr)
+		}
+		p := shardnode.RoundParams{Round: e.Round, Epoch: e.AuthorizingTR.Epoch, Timestamp: e.AuthorizingUC.UnicitySeal.Timestamp, SealHash: seal, Leader: e.AuthorizingTR.Leader, Parent: parent, AuthorizingCertificate: e.AuthorizingUC, AuthorizingTechnicalRecord: e.AuthorizingTR}
+		b := shardnode.Block{Number: e.Number, Hash: e.Hash, ParentHash: e.ParentHash, StateRoot: e.StateRoot, Raw: e.Raw, BlockSize: e.BlockSize, StateSize: e.StateSize}
+		verifyCtx := ctx
+		if historical, ok := r.Executor.(interface {
+			HistoricalContext(context.Context) context.Context
+		}); ok {
+			verifyCtx = historical.HistoricalContext(ctx)
+		}
+		if err := r.status(ctx, fmt.Sprintf("Verify %d/%x", e.Number, e.Hash), func() (shardnode.Status, error) { return r.Executor.Verify(verifyCtx, b, p) }); err != nil {
+			return head, err
+		}
+		head, err = r.move(ctx, shardnode.BlockRef{Number: e.Number, Hash: e.Hash, StateRoot: e.StateRoot}, f, false)
+		if err != nil {
+			return head, err
+		}
+		if checkCurrent {
+			next, loadErr := r.load(ctx)
+			if loadErr != nil {
+				return head, loadErr
+			}
+			if !equalRef(next.anchor, c.anchor) {
+				return head, fmt.Errorf("%w: certified target changed during replay from %x to %x; retry with new target", ErrRecoveryUnavailable, c.anchor.Hash, next.anchor.Hash)
+			}
+		}
+	}
+	return r.move(ctx, c.anchor, f, true)
+}
+
+// acquireMissing asks configured shard peers for the exact certified suffix.
+// A response is only a source of bytes: every link, both UC/TR pairs, the raw
+// header hash, and adapter execution are checked before journal backfill.
+func (r *ExecutionRecovery) acquireMissing(ctx context.Context) error {
+	if r.Store == nil && r.snapshot == nil {
+		return ErrRecoveryUnavailable
+	}
+	image, err := r.loadImage(ctx)
+	if err != nil {
+		return err
+	}
+	var target []byte
+	for _, o := range image.Observations {
+		if len(o.TargetHash) == 32 {
+			target = o.TargetHash
+		}
+	}
+	if len(target) != 32 {
+		return fmt.Errorf("%w: no certified target hash to request", ErrRecoveryUnavailable)
+	}
+	partial, found := r.retainedChain(image)
+	if !found {
+		return fmt.Errorf("%w: no retained certified ancestor before target %x", ErrRecoveryUnavailable, target)
+	}
+	var quietHeld *types.UnicityCertificate
+	if bytes.Equal(partial.anchor.Hash, target) && len(image.Observations) > 0 {
+		latest := image.Observations[len(image.Observations)-1]
+		if len(latest.TargetHash) == 0 && !bytes.Equal(latest.UC.InputRecord.Hash, partial.anchor.StateRoot) {
+			target = nil
+			quietHeld = latest.UC
+		}
+	}
+	if bytes.Equal(partial.anchor.Hash, target) {
+		return fmt.Errorf("%w: no retained certified ancestor before target %x", ErrRecoveryUnavailable, target)
+	}
+	finalized, finalErr := r.Executor.Finalized(ctx)
+	if finalErr != nil {
+		return fmt.Errorf("%w: reading finality before catch-up: %w", ErrRecoveryUnavailable, finalErr)
+	}
+	if finalized.Number <= partial.anchor.Number {
+		if _, err = r.recoverChain(ctx, partial, false); err != nil {
+			if errors.Is(err, ErrRecoveryConflict) {
+				return fmt.Errorf("reaching retained ancestor %x: %w", partial.anchor.Hash, err)
+			}
+			return fmt.Errorf("%w: reaching retained ancestor %x: %w", ErrRecoveryUnavailable, partial.anchor.Hash, err)
+		}
+	}
+	return r.fetchFromPeers(ctx, partial.anchor, target, false, quietHeld)
+}
+
+// retainedChain is the longest certified chain the journal holds behind its newest observations: all of it while the journal loads as
+// a chain, else the chain behind a retained certificate whose body is still missing.
+func (r *ExecutionRecovery) retainedChain(image configuredprogress.JournalSnapshot) (recoveryChain, bool) {
+	for end := len(image.Observations); end >= 0; end-- {
+		prefix := image
+		prefix.Observations = image.Observations[:end]
+		if c, err := r.chainFromImage(prefix); err == nil {
+			return c, true
+		}
+	}
+	return recoveryChain{}, false
+}
+
+// AcquireForCertificate fills a gap before the newer root certificate is
+// admitted. It is invoked only after the normal root observation check has
+// authenticated that certificate and found the stored predecessor missing.
+func (r *ExecutionRecovery) AcquireForCertificate(ctx context.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) error {
+	trace := r.startTrace("AcquireForCertificate")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	defer trace.enter(r)()
+	defer func() { trace.log(ctx, r.Log, uc) }()
+	ctx, cancel := context.WithTimeout(ctx, r.limits().Deadline)
+	defer cancel()
+	if _, err := rootinput.AuthenticateObservationV2(ctx, r.Context.Observation, uc, tr); err != nil {
+		return err
+	}
+	if uc.InputRecord == nil || len(uc.InputRecord.BlockHash) != 0 && len(uc.InputRecord.BlockHash) != 32 {
+		return fmt.Errorf("%w: gap target has invalid block hash", ErrRecoveryUnavailable)
+	}
+	c, err := r.load(ctx)
+	if err != nil {
+		if !errors.Is(err, ErrRecoveryUnavailable) {
+			return err
+		}
+		if fetchErr := r.acquireMissing(ctx); fetchErr != nil {
+			return fetchErr
+		}
+		return nil
+	}
+	finalized, finalErr := r.Executor.Finalized(ctx)
+	if finalErr != nil {
+		return fmt.Errorf("%w: reading finality before catch-up: %w", ErrRecoveryUnavailable, finalErr)
+	}
+	if finalized.Number <= c.anchor.Number {
+		if _, err = r.recoverChain(ctx, c, true); err != nil {
+			return err
+		}
+	}
+	return r.fetchFromPeers(ctx, c.anchor, uc.InputRecord.BlockHash, true, uc)
+}
+
+func (r *ExecutionRecovery) fetchFromPeers(ctx context.Context, after shardnode.BlockRef, target []byte, advance bool, expected *types.UnicityCertificate) error {
+	limits := r.TransportLimits
+	if limits.MaxBlocks == 0 {
+		limits = shardnode.DefaultJournalTransportLimits()
+	}
+	var last error
+	var spent int64
+	for index, provider := range r.providerList() {
+		if index >= 4 {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		req := shardnode.JournalFetchRequest{TargetHash: target, AfterHash: after.Hash}
+		if len(target) == 0 && expected != nil {
+			req.HeldRound = expected.GetRoundNumber()
+			req.HeldIdentity, _ = expected.InputRecord.Bytes()
+		}
+		var entries []shardnode.JournalFetchEntry
+		var fetchErr error
+		fetchStart := time.Now()
+		if r.fetch != nil {
+			entries, fetchErr = r.fetch(ctx, provider, req)
+		} else {
+			entries, fetchErr = shardnode.RequestJournalEntries(ctx, r.Host, provider, req, limits)
+		}
+		if r.Log != nil {
+			attrs := []slog.Attr{slog.String("provider", provider.String()), slog.Duration("took", time.Since(fetchStart)), slog.Int("entries", len(entries))}
+			if fetchErr != nil {
+				attrs = append(attrs, slog.String("err", fetchErr.Error()))
+			}
+			r.Log.LogAttrs(ctx, slog.LevelDebug, "recovery: journal fetch from a peer", attrs...)
+		}
+		if fetchErr != nil {
+			last = fetchErr
+			continue
+		}
+		for _, entry := range entries {
+			spent += int64(len(entry.Block.Raw))
+		}
+		if spent > 2*r.limits().Bytes {
+			return fmt.Errorf("%w: total peer fetch bytes exceed %d", ErrRecoveryUnavailable, 2*r.limits().Bytes)
+		}
+		if expected != nil {
+			if len(entries) == 0 || entries[len(entries)-1].ResultingUC == nil {
+				last = fmt.Errorf("provider %s omitted terminal certificate", provider)
+				continue
+			}
+			want, _ := types.Cbor.Marshal(expected)
+			got, _ := types.Cbor.Marshal(entries[len(entries)-1].ResultingUC)
+			if len(target) != 0 && !bytes.Equal(want, got) {
+				last = fmt.Errorf("provider %s returned another terminal certificate", provider)
+				continue
+			}
+			if len(target) == 0 && (!bytes.Equal(entries[len(entries)-1].Block.StateRoot, expected.InputRecord.Hash) || rootinput.CheckEpochCertificates(entries[len(entries)-1].ResultingUC, expected) != nil) {
+				last = fmt.Errorf("provider %s returned a source incompatible with held quiet certificate", provider)
+				continue
+			}
+		}
+		actualTarget := target
+		if len(actualTarget) == 0 && len(entries) > 0 {
+			actualTarget = entries[len(entries)-1].Block.Hash
+		}
+		if _, err := r.catchUpRoomFor(ctx, len(entries), target); err != nil {
+			return err
+		}
+		if err := r.admitFetched(ctx, after, actualTarget, entries, advance, "peer_recovery"); err == nil {
+			return nil
+		} else {
+			// A peer controls its response bytes. Never propagate its conflict or
+			// budget classification into the local terminal-stop classifier.
+			// Durable store faults are local and retain their original class.
+			if errors.Is(err, configuredprogress.ErrBounds) || errors.Is(err, configuredprogress.ErrConflict) || errors.Is(err, configuredprogress.ErrUntrusted) {
+				return err
+			}
+			last = fmt.Errorf("provider %s: %v", provider, err)
+		}
+	}
+	if r.FetchArchive != nil {
+		return r.archiveFallback(ctx, after, target, advance, expected, last)
+	}
+	if last != nil {
+		return fmt.Errorf("%w: target %x unavailable from %d peers: %v", ErrRecoveryUnavailable, target, len(r.providerList()), last)
+	}
+	return fmt.Errorf("%w: target %x unavailable from %d peers", ErrRecoveryUnavailable, target, len(r.providerList()))
+}
+
+// archiveFallback asks the archive for the suffix the peers could not supply. A suffix longer than one recovery, or one whose newest
+// blocks are not archived yet, goes on as a long catch-up when one is wired (#769); a refusal of the data itself keeps its class.
+func (r *ExecutionRecovery) archiveFallback(ctx context.Context, after shardnode.BlockRef, target []byte, advance bool, expected *types.UnicityCertificate, peerErr error) error {
+	catchUp := r.ArchiveCatchUp != nil
+	entries, archiveErr := r.FetchArchive(ctx, after, target)
+	if archiveErr == nil && catchUp {
+		// A suffix one recovery could take may still not fit the journal while the frontier lags: admitting it would stop half way
+		// (or at the journal's bounds); the catch-up pages it instead.
+		if room, err := r.catchUpRoom(ctx, len(entries)); err != nil {
+			return err
+		} else if !room {
+			return r.catchUpPage(ctx, after, target, expected, advance)
+		}
+	}
+	if archiveErr == nil {
+		archiveErr = r.admitArchive(ctx, after, target, entries, advance)
+	}
+	if archiveErr == nil {
+		return nil
+	}
+	if errors.Is(archiveErr, ErrRecoveryBudget) {
+		if catchUp {
+			return r.catchUpPage(ctx, after, target, expected, advance)
+		}
+		return r.archiveBudgetUnavailable(ctx, target, archiveErr)
+	}
+	if errors.Is(archiveErr, ErrRecoveryInvalid) || errors.Is(archiveErr, ErrRecoveryConflict) {
+		return archiveErr
+	}
+	if catchUp {
+		return r.catchUpPage(ctx, after, target, expected, advance)
+	}
+	if peerErr != nil {
+		return fmt.Errorf("%w: target %x unavailable from peers (%v) and archive: %v", ErrRecoveryUnavailable, target, peerErr, archiveErr)
+	}
+	return fmt.Errorf("%w: target %x unavailable from peers and archive: %v", ErrRecoveryUnavailable, target, archiveErr)
+}
+
+func (r *ExecutionRecovery) archiveBudgetUnavailable(ctx context.Context, target []byte, err error) error {
+	retryErr := fmt.Errorf("%w: archive recovery budget exceeded for target %x: %v", ErrRecoveryUnavailable, target, err)
+	if r.Log != nil {
+		r.Log.WarnContext(ctx, "archive recovery deferred", "target", fmt.Sprintf("%x", target), "error", retryErr)
+	}
+	return retryErr
+}
+
+func (r *ExecutionRecovery) admitArchive(ctx context.Context, after shardnode.BlockRef, target []byte, entries []shardnode.JournalFetchEntry, advance bool) error {
+	if err := r.admitFetched(ctx, after, target, entries, advance, "archive_recovery"); err != nil {
+		return err
+	}
+	if r.Log != nil {
+		r.Log.InfoContext(ctx, "certificate suffix recovered", slog.String("source", "archive_recovery"), slog.String("target", fmt.Sprintf("%x", target)))
+	}
+	return nil
+}
+
+func (r *ExecutionRecovery) admitFetched(ctx context.Context, after shardnode.BlockRef, target []byte, entries []shardnode.JournalFetchEntry, advance bool, source string) error {
+	if len(entries) == 0 || len(entries) > r.limits().Blocks {
+		return fmt.Errorf("%w: peer suffix block count", ErrRecoveryBudget)
+	}
+	if !bytes.Equal(entries[len(entries)-1].Block.Hash, target) {
+		return fmt.Errorf("%w: peer suffix ends at %x, requested %x", ErrRecoveryConflict, entries[len(entries)-1].Block.Hash, target)
+	}
+	parent := after
+	if r.Prefetch != nil {
+		defer r.Prefetch(ctx, entries)()
+	}
+	f, err := r.Executor.Finalized(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: finalized identity: %w", ErrRecoveryUnavailable, err)
+	}
+	var total int64
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		b := e.Block
+		if err := checkEntryBounds(e); err != nil {
+			return err
+		}
+		total += int64(len(b.Raw))
+		if total > r.limits().Bytes {
+			return fmt.Errorf("%w: peer suffix exceeds byte limit", ErrRecoveryBudget)
+		}
+		if _, _, err := r.verifyFetched(ctx, parent, e); err != nil {
+			return err
+		}
+		candidate := configuredprogress.JournalCandidate{Round: e.Round, Number: b.Number, ParentNumber: parent.Number, Hash: b.Hash, StateRoot: b.StateRoot, ParentHash: b.ParentHash, ParentState: e.ParentState, Raw: b.Raw, BlockSize: b.BlockSize, StateSize: b.StateSize, AuthorizingUC: e.AuthorizingUC, AuthorizingTR: e.AuthorizingTR}
+		if err := r.Store.PutHistoricalCertifiedJournalCandidate(ctx, r.Context, r.JournalLimits, candidate, e.ResultingUC, e.ResultingTR); err != nil {
+			if errors.Is(err, configuredprogress.ErrConflict) {
+				return fmt.Errorf("%w: peer candidate metadata conflicts with retained body %x: %v", ErrRecoveryUnavailable, b.Hash, err)
+			}
+			return fmt.Errorf("%w: retaining fetched body %x: %w", ErrRecoveryUnavailable, b.Hash, err)
+		}
+		if advance {
+			o, authErr := rootinput.AuthenticateHistoricalObservationV2(ctx, r.Context.Observation, e.ResultingUC, e.ResultingTR)
+			if authErr != nil {
+				return authErr
+			}
+			p, _, prepareErr := r.Store.PrepareObservation(ctx, r.Context, o)
+			if prepareErr != nil {
+				return fmt.Errorf("%w: preparing fetched certificate %x: %w", ErrRecoveryUnavailable, b.Hash, prepareErr)
+			}
+			release, gateErr := r.Gate.Hold(ctx, "journal-peer-admission")
+			if gateErr != nil {
+				return gateErr
+			}
+			_, _, gateErr = r.Store.CommitObservation(p)
+			release()
+			if gateErr != nil {
+				return fmt.Errorf("%w: admitting fetched certificate %x: %w", ErrRecoveryUnavailable, b.Hash, gateErr)
+			}
+		} else if err := r.Store.BackfillJournalObservation(ctx, r.Context, r.JournalLimits, e.ResultingUC, e.ResultingTR); err != nil {
+			return fmt.Errorf("%w: backfilling fetched certificate %x: %w", ErrRecoveryUnavailable, b.Hash, err)
+		}
+		if r.Log != nil {
+			r.Log.InfoContext(ctx, "certificate admitted", slog.String("source", source),
+				slog.String("block", fmt.Sprintf("%x", b.Hash)), slog.Uint64("height", b.Number),
+				slog.Uint64("round", e.ResultingUC.GetRoundNumber()), slog.Uint64("rootRound", e.ResultingUC.GetRootRoundNumber()))
+		}
+		ref := shardnode.BlockRef{Number: b.Number, Hash: b.Hash, StateRoot: b.StateRoot}
+		if b.Number <= f.Number {
+			known, _, headerErr := r.Executor.Header(ctx, b.Hash)
+			if headerErr != nil || !equalRef(known, ref) {
+				return fmt.Errorf("%w: fetched block %d/%x lies below finalized %d/%x but its exact header is unavailable: %v", ErrRecoveryConflict, b.Number, b.Hash, f.Number, f.Hash, headerErr)
+			}
+			parent = ref
+			continue
+		}
+		parent, err = r.move(ctx, ref, f, false)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkEntryBounds refuses a fetched entry whose body or identity fields are out of bounds.
+func checkEntryBounds(e shardnode.JournalFetchEntry) error {
+	b := e.Block
+	if len(b.Raw) == 0 || len(b.Raw) > configuredprogress.MaxCandidateBytes || len(b.Hash) != 32 || len(b.StateRoot) != 32 || len(b.ParentHash) != 32 || len(e.ParentState) != 32 {
+		return fmt.Errorf("%w: peer candidate has invalid body or identity bounds", ErrRecoveryUnavailable)
+	}
+	return nil
+}
+
+// verifyFetched is the part of admitting a fetched entry that touches no store: the link to parent, both certificate pairs against the
+// historical context, the certificate/body association, the block binding and the execution client's Verify. Replaying the archived prefix
+// below the journal's base shares it with admission (#843); admission then writes the entry, the prefix replay does not.
+func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.BlockRef, e shardnode.JournalFetchEntry) (shardnode.Block, shardnode.RoundParams, error) {
+	b := e.Block
+	none := func(err error) (shardnode.Block, shardnode.RoundParams, error) {
+		return shardnode.Block{}, shardnode.RoundParams{}, err
+	}
+	if b.Number != parent.Number+1 || !bytes.Equal(b.ParentHash, parent.Hash) || !bytes.Equal(e.ParentState, parent.StateRoot) {
+		return none(fmt.Errorf("%w: peer suffix broken at %d/%x", ErrRecoveryConflict, b.Number, b.Hash))
+	}
+	if e.AuthorizingUC == nil || e.AuthorizingTR == nil || e.ResultingUC == nil || e.ResultingTR == nil {
+		return none(fmt.Errorf("%w: missing original or resulting UC/TR for %x", ErrRecoveryUnavailable, b.Hash))
+	}
+	if _, err := rootinput.AuthenticateHistoricalObservationV2(ctx, r.Context.Observation, e.AuthorizingUC, e.AuthorizingTR); err != nil {
+		return none(fmt.Errorf("%w: original authorization for %x: %w", ErrRecoveryConflict, b.Hash, err))
+	}
+	if _, err := rootinput.AuthenticateHistoricalObservationV2(ctx, r.Context.Observation, e.ResultingUC, e.ResultingTR); err != nil {
+		return none(fmt.Errorf("%w: resulting certificate for %x: %w", ErrRecoveryConflict, b.Hash, err))
+	}
+	if rootinput.CheckEpochCertificates(e.AuthorizingUC, e.ResultingUC) != nil || !rootPositionAfter(e.ResultingUC.GetRootEpoch(), e.ResultingUC.GetRootRoundNumber(), e.AuthorizingUC.GetRootEpoch(), e.AuthorizingUC.GetRootRoundNumber()) {
+		return none(fmt.Errorf("%w: authorizing and resulting certificates for %x do not share a forward root history", ErrRecoveryConflict, b.Hash))
+	}
+	ir := e.ResultingUC.InputRecord
+	if e.Round != e.AuthorizingTR.Round || ir == nil || ir.RoundNumber != e.Round || !bytes.Equal(ir.BlockHash, b.Hash) || !bytes.Equal(ir.Hash, b.StateRoot) {
+		return none(fmt.Errorf("%w: certificate/body association for %x", ErrRecoveryConflict, b.Hash))
+	}
+	if !bytes.Equal(e.AuthorizingUC.InputRecord.Hash, parent.StateRoot) && parent.Number > 0 {
+		return none(fmt.Errorf("%w: authorizing state differs from parent %x", ErrRecoveryConflict, parent.Hash))
+	}
+	seal, err := shardnode.SealHash(e.AuthorizingUC)
+	if err != nil {
+		return none(err)
+	}
+	p := shardnode.RoundParams{Round: e.Round, Epoch: e.AuthorizingTR.Epoch, Timestamp: e.AuthorizingUC.UnicitySeal.Timestamp, SealHash: seal, Leader: e.AuthorizingTR.Leader, Parent: parent, AuthorizingCertificate: e.AuthorizingUC, AuthorizingTechnicalRecord: e.AuthorizingTR}
+	bindingCtx := ctx
+	if historical, ok := r.Executor.(interface {
+		HistoricalContext(context.Context) context.Context
+	}); ok {
+		bindingCtx = historical.HistoricalContext(ctx)
+	}
+	err = shardnode.RetryBlockBinding(bindingCtx, func(ctx context.Context) error {
+		return r.Executor.CheckBlockBinding(ctx, b, p)
+	})
+	if err != nil {
+		if errors.Is(err, shardnode.ErrBlockBindingUnavailable) {
+			if r.Log != nil {
+				r.Log.WarnContext(ctx, "execution recovery deferred while local block binding is unavailable", "block", fmt.Sprintf("%x", b.Hash), "error", err)
+			}
+			return none(fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryUnavailable, b.Hash, err))
+		}
+		return none(fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryInvalid, b.Hash, err))
+	}
+	if err := r.status(ctx, fmt.Sprintf("fetched Verify %d/%x", b.Number, b.Hash), func() (shardnode.Status, error) { return r.Executor.Verify(bindingCtx, b, p) }); err != nil {
+		return none(err)
+	}
+	return b, p, nil
+}
+
+func (r *ExecutionRecovery) commit(ctx context.Context, target shardnode.BlockRef) error {
+	release, err := r.Gate.Hold(ctx, "journal-recovery-commit")
+	if err != nil {
+		return err
+	}
+	defer release()
+	err = r.status(ctx, fmt.Sprintf("Commit %x", target.Hash), func() (shardnode.Status, error) { return r.Executor.Commit(ctx, target.Hash) })
+	if err != nil && !errors.Is(err, ErrRecoveryUnavailable) {
+		return err
+	}
+	head, readErr := r.Executor.Head(ctx)
+	f, finalErr := r.Executor.Finalized(ctx)
+	if readErr == nil && finalErr == nil && equalRef(head, target) && equalRef(f, target) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: Commit returned VALID but head is %d/%x and finalized is %d/%x (read errors %v, %v), target %d/%x", ErrRecoveryIdentity, head.Number, head.Hash, f.Number, f.Hash, readErr, finalErr, target.Number, target.Hash)
+}
+
+func (r *ExecutionRecovery) move(ctx context.Context, target, finalized shardnode.BlockRef, commit bool) (shardnode.BlockRef, error) {
+	if commit {
+		if err := r.commit(ctx, target); err != nil {
+			return shardnode.BlockRef{}, err
+		}
+		return target, nil
+	}
+	release, err := r.Gate.Hold(ctx, "journal-recovery-forkchoice")
+	if err != nil {
+		return shardnode.BlockRef{}, err
+	}
+	defer release()
+	err = r.status(ctx, fmt.Sprintf("forkchoice %x", target.Hash), func() (shardnode.Status, error) {
+		return r.Executor.RecoveryForkchoice(ctx, target.Hash, finalized.Hash)
+	})
+	if err != nil && !errors.Is(err, ErrRecoveryUnavailable) {
+		return shardnode.BlockRef{}, err
+	}
+	head, readErr := r.Executor.Head(ctx)
+	f, finalErr := r.Executor.Finalized(ctx)
+	if readErr == nil && finalErr == nil && equalRef(head, target) && equalRef(f, finalized) {
+		return head, nil
+	}
+	if err != nil {
+		return head, err
+	}
+	return head, fmt.Errorf("%w: forkchoice returned VALID but head is %d/%x and finalized is %d/%x, target %d/%x: %v, %v", ErrRecoveryIdentity, head.Number, head.Hash, f.Number, f.Hash, target.Number, target.Hash, readErr, finalErr)
+}
+
+type recoveryTicket struct {
+	anchor    shardnode.BlockRef
+	rootEpoch uint64
+	rootRound uint64
+	sealHash  []byte
+}
+
+func (t recoveryTicket) Valid() bool { return len(t.anchor.Hash) == 32 }
+
+func (r *ExecutionRecovery) Prepare(ctx context.Context, held *types.UnicityCertificate) (shardnode.ReadinessTicket, error) {
+	if err := r.Freshness.Require(); err != nil {
+		return nil, err
+	}
+	c, err := r.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if c.latest != nil && (held == nil || held.GetRootEpoch() != c.latest.GetRootEpoch() || held.GetRootRoundNumber() != c.latest.GetRootRoundNumber() || held.UnicitySeal == nil || !bytes.Equal(held.UnicitySeal.Hash, c.latest.UnicitySeal.Hash)) {
+		return nil, fmt.Errorf("%w: held certificate differs from latest durable journal observation", ErrRecoveryUnavailable)
+	}
+	head, err := r.Executor.Head(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !equalRef(head, c.anchor) {
+		return nil, fmt.Errorf("%w: head %d/%x, certified %d/%x", ErrRecoveryIdentity, head.Number, head.Hash, c.anchor.Number, c.anchor.Hash)
+	}
+	if _, err = r.finality(ctx, c); err != nil {
+		return nil, err
+	}
+	if err = r.Executor.CheckParentWitness(ctx, c.anchor); err != nil {
+		return nil, fmt.Errorf("%w: parent witness for %d/%x: %w", ErrRecoveryUnavailable, c.anchor.Number, c.anchor.Hash, err)
+	}
+	var round uint64
+	var epoch uint64
+	if c.latest != nil {
+		round = c.latest.GetRootRoundNumber()
+		epoch = c.latest.GetRootEpoch()
+	}
+	var seal []byte
+	if c.latest != nil {
+		seal = bytes.Clone(c.latest.UnicitySeal.Hash)
+	}
+	return recoveryTicket{anchor: c.anchor, rootEpoch: epoch, rootRound: round, sealHash: seal}, nil
+}
+
+func (r *ExecutionRecovery) Revalidate(ctx context.Context, ticket shardnode.ReadinessTicket, held *types.UnicityCertificate) error {
+	t, ok := ticket.(recoveryTicket)
+	if !ok || !t.Valid() {
+		return ErrRecoveryIdentity
+	}
+	if err := r.Freshness.Require(); err != nil {
+		return err
+	}
+	c, err := r.load(ctx)
+	if err != nil {
+		return err
+	}
+	if !equalRef(t.anchor, c.anchor) || c.latest != nil && (t.rootEpoch != c.latest.GetRootEpoch() || t.rootRound != c.latest.GetRootRoundNumber() || held == nil || held.GetRootEpoch() != t.rootEpoch || held.GetRootRoundNumber() != t.rootRound || held.UnicitySeal == nil || !bytes.Equal(held.UnicitySeal.Hash, t.sealHash) || !bytes.Equal(c.latest.UnicitySeal.Hash, t.sealHash)) {
+		return fmt.Errorf("%w: certified target changed", ErrRecoveryIdentity)
+	}
+	head, err := r.Executor.Head(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: executor head RPC: %w", ErrRecoveryUnavailable, err)
+	}
+	if !equalRef(head, c.anchor) {
+		return fmt.Errorf("%w: head %d/%x, certified %d/%x", ErrRecoveryIdentity, head.Number, head.Hash, c.anchor.Number, c.anchor.Hash)
+	}
+	_, err = r.finality(ctx, c)
+	return err
+}
+
+var _ shardnode.JournalRecovery = (*ExecutionRecovery)(nil)
+var _ shardnode.ChildReadiness = (*ExecutionRecovery)(nil)
+
+// providerList is the peers to ask for a journal suffix: the source's current answer, else the fixed list.
+func (r *ExecutionRecovery) providerList() []peer.ID {
+	if r.ProviderSource != nil {
+		return r.ProviderSource.Peers()
+	}
+	return r.Providers
+}
+
+// canAcquire: there is something to ask for a missing journal body: peers over a transport, or the authenticated archive source.
+func (r *ExecutionRecovery) canAcquire() bool {
+	peers := (r.Host != nil || r.fetch != nil) && len(r.providerList()) > 0
+	return peers || r.FetchArchive != nil
+}
+
+// slowRecoveryStep is the duration from which an executor read inside recovery is logged.
+const slowRecoveryStep = 50 * time.Millisecond
+
+type recoveryHolder struct {
+	op    string
+	since time.Time
+}
+
+// recoveryTrace times one Recover or AcquireForCertificate call for the bft-core#728 trace: the wait for the coordinator's lock (and who held it), then the journal load,
+// the peer catch-up it triggered (the part that dials other validators and the archive) and the chain recovery. Debug level; no behaviour change.
+type recoveryTrace struct {
+	op                   string
+	asked, locked        time.Time
+	holderOp             string
+	holderFor            time.Duration
+	load, acquire, chain time.Duration
+	acquired             bool
+	acquireErr           string
+}
+
+func (r *ExecutionRecovery) startTrace(op string) *recoveryTrace {
+	t := &recoveryTrace{op: op, asked: time.Now()}
+	if h := r.holder.Load(); h != nil {
+		t.holderOp, t.holderFor = h.op, t.asked.Sub(h.since)
+	}
+	return t
+}
+
+// enter records that the lock is now held and returns the function that records its release.
+func (t *recoveryTrace) enter(r *ExecutionRecovery) func() {
+	t.locked = time.Now()
+	me := &recoveryHolder{op: t.op, since: t.locked}
+	r.holder.Store(me)
+	return func() { r.holder.CompareAndSwap(me, nil) }
+}
+
+func (t *recoveryTrace) log(ctx context.Context, l *slog.Logger, uc *types.UnicityCertificate) {
+	if l == nil {
+		return
+	}
+	attrs := []slog.Attr{
+		slog.String("op", t.op),
+		slog.Duration("lockWait", t.locked.Sub(t.asked)), slog.Duration("total", time.Since(t.asked)),
+		slog.Duration("load", t.load), slog.Duration("chain", t.chain),
+	}
+	if uc != nil {
+		attrs = append(attrs, slog.Uint64("rootRound", uc.GetRootRoundNumber()), slog.Uint64("shardRound", uc.GetRoundNumber()))
+	}
+	if t.holderOp != "" {
+		attrs = append(attrs, slog.String("holderWhenAsked", t.holderOp), slog.Duration("heldForWhenAsked", t.holderFor))
+	}
+	if t.acquired {
+		attrs = append(attrs, slog.Duration("peerCatchUp", t.acquire))
+		if t.acquireErr != "" {
+			attrs = append(attrs, slog.String("peerCatchUpErr", t.acquireErr))
+		}
+	}
+	l.LogAttrs(ctx, slog.LevelDebug, "recovery: call timing", attrs...)
+}

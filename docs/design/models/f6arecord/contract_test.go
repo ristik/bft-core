@@ -10,8 +10,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/registryproof"
-	"github.com/unicitynetwork/bft-core/registrywitness"
+	"github.com/unicitynetwork/bft-core/evm/registry/proof"
+	"github.com/unicitynetwork/bft-core/evm/registry/witness"
 	bfttypes "github.com/unicitynetwork/bft-go-base/types"
 )
 

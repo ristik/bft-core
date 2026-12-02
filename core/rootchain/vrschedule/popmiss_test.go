@@ -8,8 +8,8 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
-	"github.com/unicitynetwork/bft-core/vrschema"
 )
 
 // #1319: the root side of the certified handoff-PoP miss (the PoP relay, the statements at the cutoff, their collection).

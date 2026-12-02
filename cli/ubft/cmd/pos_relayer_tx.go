@@ -18,7 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
-	"github.com/unicitynetwork/bft-core/posrelayer"
+	"github.com/unicitynetwork/bft-core/evm/pos/relayer"
 )
 
 // joinerFile is a joiner's identity as the operator keeps it: three secp256k1 keys (hex), two addresses and two peer ids.

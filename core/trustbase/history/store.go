@@ -12,7 +12,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/identity"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	bfttypes "github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )

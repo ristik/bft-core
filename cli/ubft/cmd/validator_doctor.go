@@ -22,7 +22,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 
-	"github.com/unicitynetwork/bft-core/vrclient"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
 )
 
 // The reference hardware (owner decision, design 14): the staging server, 6 cores / 12 threads, 64 GB RAM, 2 x 1 TB NVMe.

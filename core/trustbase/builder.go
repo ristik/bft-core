@@ -20,7 +20,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/trustbase/entry"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // MaxMembers is the committee ceiling of an entry built here: utbentry.MaxMembers, 256 (owner §49), go-base's decoder bound. A committee above it is never

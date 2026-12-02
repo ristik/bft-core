@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // RejectionLogAttrs are the log attributes of a RejectResult control: its result and, for a VR-mode (v2) control, the reason and the
