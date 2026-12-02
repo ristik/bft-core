@@ -37,6 +37,7 @@ WALLET_FRESHNESS_CHECK = 'certified-tip-ancestry-v1'
 SETTLEMENT_WALLET_REVISIONS: frozenset[str] = frozenset({
     'fa36acffcf0c54a82ca3c0ad29a3c841fe9f9b4c',  # native-bridge-plugins#116
     '3260341a41fee0db864cd2c900d267559a98986d',  # native-bridge-plugins#117
+    'f5e8b370ab57f40cb7d5d1128eaefc9f41d85148',  # native-bridge-plugins#118
 })
 STATE_READ_ONLY = False   # the lanes use seal receipts (section 12.2); a plain state() read is not evidence here
 # ureth flags that would stop a gateway node serving the wallet evidence (section 12.7 "Retention"): any of them makes the manifest refuse

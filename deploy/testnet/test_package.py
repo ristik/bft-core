@@ -2396,6 +2396,7 @@ class NB2Release(unittest.TestCase):
             image = json.loads((art/'bridge-images.json').read_text())
             pins = json.loads((Path(__file__).parent/'bridge/pins.json').read_text())
             wallet = pins['native-bridge-plugins']
+            self.assertEqual(wallet, 'f5e8b370ab57f40cb7d5d1128eaefc9f41d85148')
             image['sources']['native-bridge-plugins'] = wallet
             (art/'bridge-images.json').write_text(json.dumps(image))
             graph['contracts']['ordinary'] = {'runtimeCodeHash': '0x'+'23'*32}
@@ -2431,6 +2432,7 @@ class NB2Release(unittest.TestCase):
                 'policy': 'v1', 'minimumMs': 1000, 'ubftRevision': 'b'*40, 'shardImage': 'sha256:'+'5'*64},
                 'observationFreshness': None, 'finalSettlement': None, 'sealArrivals': None})
             fee, peak = provisional['feeEnvelope'], provisional['peakWindowEnvelope']
+            self.assertEqual(fee['binding']['walletRevision'], wallet)
             self.assertIsNone(fee['bounds'])
             self.assertIsNone(peak['bounds'])
             self.assertIn('proofMs', peak['measurements']['sealing'])
@@ -2507,6 +2509,7 @@ class NB2Release(unittest.TestCase):
 
             qualified = publish()
             qualified_binding = qualified['feeEnvelope']['binding']
+            self.assertEqual(qualified_binding['walletRevision'], wallet)
             self.assertEqual(qualified_binding['sealSpacingBlocks'], qualified['pins']['sealSpacingBlocks'])
             self.assertEqual(qualified['pins'], provisional['pins'])
             for key, value in (('executionGenesis', '0x'+'99'*32), ('vaultAddress', '0x'+'99'*20), ('sealSpacingBlocks', 0)):
@@ -2610,7 +2613,9 @@ class NB2Release(unittest.TestCase):
             factory = '0x'+'cc'*20
             token = '0x'+'ee'*20
             erc20_graph = {**graph, 'erc20': {'factory': factory, 'token': token, 'tokenRuntime': '0x'+'ef'*32,
-                                             'activationPins': {'fundingQualified': False, 'sealSpacing': 11}}}
+                'activationPins': {'factory': factory, 'factoryRuntimeHash': '0x'+'41'*32,
+                                   'vaultInitcodeHash': '0x'+'42'*32, 'recoveryInitcodeHash': '0x'+'43'*32,
+                                   'activationTx': '0x'+'44'*32, 'fundingQualified': False, 'sealSpacing': 11}}}
             asset_entries = [(address, role.replace('native-', 'erc20-')) for address, role in entries] + [(factory, 'erc20-factory')]
             asset_package = {**package, 'bridge_receipts': {'pins': {**package['bridge_receipts']['pins'], 'digest': emitter_digest(asset_entries)},
                 'emitters': [{'address': a, 'role': r} for a, r in asset_entries]}}
@@ -2641,6 +2646,7 @@ class NB2Release(unittest.TestCase):
                 self.assertIsNone(candidate['peakWindowEnvelope']['bounds'])
                 qualified_asset = publish_asset(candidate)
                 self.assertEqual(qualified_asset['pins'], candidate['pins'])
+                self.assertEqual(qualified_asset['feeEnvelope']['binding']['walletRevision'], wallet)
                 self.assertEqual(qualified_asset['feeEnvelope']['binding'], qualified_asset['peakWindowEnvelope']['binding'])
                 self.assertEqual(qualified_asset['feeEnvelope']['binding']['sealSpacingBlocks'], qualified_asset['pins']['sealSpacingBlocks'])
                 with self.assertRaisesRegex(SystemExit, 'another graph'):
