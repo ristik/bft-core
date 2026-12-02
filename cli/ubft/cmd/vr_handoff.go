@@ -103,7 +103,6 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 	if err != nil {
 		return nil, err
 	}
-	cm.SetVRRecordsForRound(coordinator.PlanVRRecordsForRound)
 	retirements, err := posretire.New(posretire.Config{
 		Deployment: storage.PosDeployment{RootNetwork: dep.RootNetwork,
 			Deployment: assignment.Deployment{NetworkWord: dep.NetworkWord, ChainID: dep.ChainID, Custody: dep.Registry}},

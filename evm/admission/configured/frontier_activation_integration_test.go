@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"encoding/json"
 	"errors"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -230,7 +231,7 @@ func activationManagers(t *testing.T, pdr *types.PartitionDescriptionRecord) ([]
 		require.NoError(t, ts.Store(trust))
 		db, orch := rootstorage.CreateStorage(t, pdr, signers, obs.Logger())
 		id := root.PeerConf.ID
-		cm, err := consensus.NewConsensusManager(id, ts, orch, mesh.Connect(id), root.Signer, db, obs,
+		cm, err := consensus.NewConsensusManager(id, ts, orch, mesh.Connect(id), root.Signer, db, obs, storage.GenesisPins{},
 			consensus.WithConsensusParams(*params), consensus.WithFrontierSampler(consensus.DefaultFrontierSamplerConfig(trust)), consensus.WithFrontierSigning())
 		require.NoError(t, err)
 		managers = append(managers, cm)

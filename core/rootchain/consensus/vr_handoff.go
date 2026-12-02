@@ -33,8 +33,14 @@ type vrProposalState struct {
 	retained         func([]byte) ([]byte, error)
 }
 
-func (x *ConsensusManager) BindVRLeaderState(state *handoffview.LeaderState) {
+// EnableVRHandoff binds the registry coordinator's leader state and planner before Run.
+func (x *ConsensusManager) EnableVRHandoff(state *handoffview.LeaderState, plan func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error)) error {
+	if state == nil || plan == nil {
+		return fmt.Errorf("%w: the VR leader state and proposal planner are required", ErrVRHandoff)
+	}
 	x.vr = &vrProposalState{LeaderState: state}
+	x.vrRecordsForRound = plan
+	return nil
 }
 
 func (x *ConsensusManager) VRStore() *storage.BlockStore            { return x.blockStore() }
@@ -91,11 +97,6 @@ func (x *ConsensusManager) VRServices() *storage.VRServices {
 		return svc.Registry
 	}
 	return nil
-}
-
-// SetVRRecordsForRound installs the validator-registry proposal planner before Run.
-func (x *ConsensusManager) SetVRRecordsForRound(plan func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error)) {
-	x.vrRecordsForRound = plan
 }
 
 // orderHandoffView adds the next HandoffView to a proposal that orders no handoff record (proposer priority: a Prepare is preferred), once

@@ -165,9 +165,8 @@ const vrOperator = "operator"
 // PullInterval is how often a root whose current intent holds no complete certificate pulls a peer's stage set.
 const PullInterval = 5 * time.Second
 
-// EnableVRHandoff installs the VR handoff root side on a VR-mode manager: the intent provider into the executor's VR services, the commit
-// observer, the protocol service with its verification queue, and their workers (stopped with ctx). It must be called before the manager
-// starts.
+// New installs the VR handoff coordinator, including its intent provider and proposal planner,
+// before the manager starts. The coordinator's workers stop with ctx.
 func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig) (*Coordinator, error) {
 	svc := x.VRStore().PosServices()
 	if svc == nil || svc.Registry == nil || cfg.Intents == nil || cfg.Reader == nil || cfg.Witness == nil {
@@ -183,7 +182,6 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 		cfg.Log = x.VRLogger()
 	}
 	cfg.Intents.Config = x.VRProtocol().ProtocolConfig
-	svc.Registry.Intents = cfg.Intents
 	leaderState := &handoffview.LeaderState{}
 	v := &Coordinator{root: x, hashAlgorithm: x.VRHashAlgorithm(), cfg: cfg, obsWake: make(chan struct{}, 1), obsq: func() storage.ObservationQueue { return x.VRStore() }, prefetch: make(chan vrschedule.CertifiedEVM, 64),
 		observer: &vrschedule.Observer{Reader: cfg.Reader, Sources: cfg.Intents.Sources, Outputs: cfg.Intents.Outputs, Log: cfg.Log,
@@ -256,7 +254,10 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 		defer cancel()
 		return reader.OpenOutput(c, blockHash, stateRoot)
 	}
-	x.BindVRLeaderState(leaderState)
+	if err := x.EnableVRHandoff(leaderState, v.PlanVRRecordsForRound); err != nil {
+		return nil, err
+	}
+	svc.Registry.Intents = cfg.Intents
 	v.attach(x.VRStore())
 	go v.run(ctx)
 	go v.prefetchRun(ctx)

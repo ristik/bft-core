@@ -40,7 +40,8 @@ func (f *Fixture) Executor(stateRoot [32]byte, prepare func(*storage.ExecutedBlo
 	state := rootregistry.GenesisRootState(1, uint32(len(f.K)))
 	registry, err := state.Encode()
 	require.NoError(t, err)
-	parent, err := storage.GenesisBlockWithPins(orch, crypto.SHA256, &storage.GenesisPins{Registry: registry}, storage.ProfileHandoff)
+	genesisPins := storage.GenesisPins{Registry: registry}
+	parent, err := storage.NewGenesisBlock(orch.NetworkID(), crypto.SHA256, genesisPins, storage.ProfileHandoff)
 	require.NoError(t, err)
 	parent.BlockData.Round, parent.BlockData.Timestamp = 10, 950
 	si, err := storage.NewShardInfo(&pdr, crypto.SHA256)
@@ -73,7 +74,7 @@ func (f *Fixture) Executor(stateRoot [32]byte, prepare func(*storage.ExecutedBlo
 	parent.CommitQc.LedgerCommitInfo.Hash = parent.RootHash
 	require.NoError(t, db.WriteBlock(parent, true))
 
-	store, err := storage.New(crypto.SHA256, db, orch, log, storage.ProfileHandoff)
+	store, err := storage.New(crypto.SHA256, db, orch, log, genesisPins, storage.ProfileHandoff)
 	require.NoError(t, err)
 	require.NoError(t, store.ConfigureHandoffAuthority(tb))
 	require.NoError(t, store.EnableV3Freeze(q3active.FreezeRules{}))

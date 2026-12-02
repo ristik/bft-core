@@ -318,11 +318,10 @@ func TestVRRecoveryLeaderOrdersPrepareFreezeAndH(t *testing.T) {
 	w := newRecoveryWorld(t)
 	x := w.r.manager
 	vrPathUsed := false
-	x.BindVRLeaderState(&handoffview.LeaderState{})
-	x.SetVRRecordsForRound(func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
+	require.NoError(t, x.EnableVRHandoff(&handoffview.LeaderState{}, func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
 		vrPathUsed = true
 		return nil, nil
-	})
+	}))
 	parentHash := bytes.Repeat([]byte{0x31}, 32)
 	qc, parent := w.idleVRParent(t, parentHash)
 
@@ -591,10 +590,9 @@ func TestVRRecoveryAcrossARestart(t *testing.T) {
 	ctx := context.Background()
 	w := newRecoveryWorld(t)
 	x := w.r.manager
-	x.BindVRLeaderState(&handoffview.LeaderState{})
-	x.SetVRRecordsForRound(func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
+	require.NoError(t, x.EnableVRHandoff(&handoffview.LeaderState{}, func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
 		return nil, nil
-	})
+	}))
 	parentHash := bytes.Repeat([]byte{0x31}, 32)
 	qc, parent := w.idleVRParent(t, parentHash)
 	plan, err := x.planVRRecoveryAt(w.committedAt(t, parent.ShardState.Control, parentHash))
@@ -642,10 +640,9 @@ func TestVRRecoveryLeaderChangeOrdersTheSameFreeze(t *testing.T) {
 	var qcs []*rctypes.QuorumCert
 	var parents []*storage.ExecutedBlock
 	for _, w := range worlds {
-		w.r.manager.BindVRLeaderState(&handoffview.LeaderState{})
-		w.r.manager.SetVRRecordsForRound(func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
+		require.NoError(t, w.r.manager.EnableVRHandoff(&handoffview.LeaderState{}, func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
 			return nil, nil
-		})
+		}))
 		qc, parent := w.idleVRParent(t, parentHash)
 		qcs, parents = append(qcs, qc), append(parents, parent)
 	}
@@ -723,11 +720,10 @@ func TestLeaderWithItsPlanFetchesTheEvidenceBeforeH(t *testing.T) {
 	w := newRecoveryWorld(t)
 	x := w.r.manager
 	vrPathUsed := false
-	x.BindVRLeaderState(&handoffview.LeaderState{})
-	x.SetVRRecordsForRound(func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
+	require.NoError(t, x.EnableVRHandoff(&handoffview.LeaderState{}, func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
 		vrPathUsed = true
 		return nil, nil
-	})
+	}))
 	parentHash := bytes.Repeat([]byte{0x31}, 32)
 	qc, parent := w.idleVRParent(t, parentHash)
 
