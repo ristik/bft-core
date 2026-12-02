@@ -6,15 +6,19 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
@@ -26,7 +30,7 @@ var (
 // HolderRetirement v2 through the executor over the real three-account witness: projected once at the holder-scoped key; a repeat is no
 // new record; a witness whose facts are not retirable is refused in the frozen check order.
 func TestVRHolderRetirementThroughTheExecutor(t *testing.T) {
-	h := vrschema.HolderRetirement{Holder: 0, ID: 3, Generation: 1, RefDigest: vrschema.Keccak([]byte("exposure chain"))}
+	h := recordcodec.HolderRetirement{Holder: 0, ID: 3, Generation: 1, RefDigest: vrschema.Keccak([]byte("exposure chain"))}
 	build := func(t *testing.T, requested bool) (*vxFixture, rctypes.PosControl) {
 		f := newVXFixture(t)
 		holderCode := vrschema.Keccak([]byte("holder code"))
@@ -37,10 +41,10 @@ func TestVRHolderRetirementThroughTheExecutor(t *testing.T) {
 			f.vrExtra[vrschema.HolderSlot(h.Holder, uint64(j))] = hw[j]
 		}
 		f.state.Status.HolderCount = 1
-		f.sealExtra = map[[32]byte][32]byte{vrstate.SealRecordCount: vrschema.U64(4), vrstate.SealTargetCount: vrschema.U64(4)}
+		f.sealExtra = map[[32]byte][32]byte{vrstate.SealRecordCount: vrword.U64(4), vrstate.SealTargetCount: vrword.U64(4)}
 		facts, err := vrschema.LiabilityFacts{Requested: requested, MaxLiabilityAnchor: 5, RefDigest: h.RefDigest}.Words()
 		require.NoError(t, err)
-		f.holder = &evmstatetest.Contract{Addr: vxHolderAt, CodeHash: holderCode, Storage: map[[32]byte][32]byte{vrschema.LiabilityCursorSlot(): vrschema.U64(4),
+		f.holder = &evmstatetest.Contract{Addr: vxHolderAt, CodeHash: holderCode, Storage: map[[32]byte][32]byte{vrschema.LiabilityCursorSlot(): vrword.U64(4),
 			vrschema.LiabilityFactsSlot(h.ID, h.Generation, 0): facts[0], vrschema.LiabilityFactsSlot(h.ID, h.Generation, 1): facts[1]}}
 		f.writeWorld()
 		witness, _, err := vrstate.BuildRetirementWitness(context.Background(), f.world, f.pins, h)
@@ -76,7 +80,7 @@ func TestVRRuleSupportThroughTheExecutor(t *testing.T) {
 	rule := vrschema.RuleID("fork-a")
 	f.schedule = []rules.Activation{{RuleID: rule, ReleaseDigest: vrschema.Keccak([]byte("release")), RootEpoch: 9, State: rules.ActActive, ChangeID: 2}}
 	g := f.genesis()
-	support := func(cs ...vrschema.SupportCommitment) rctypes.PosControl {
+	support := func(cs ...rulesupport.SupportCommitment) rctypes.PosControl {
 		var out []rctypes.SupportCommitment
 		for _, c := range cs {
 			out = append(out, rctypes.SupportCommitment{Network: c.Network, StakingID: c.StakingID, Generation: c.Generation, RootKeyHash: c.RootKeyHash, BindingRef: c.BindingRef,
@@ -90,9 +94,9 @@ func TestVRRuleSupportThroughTheExecutor(t *testing.T) {
 	require.Empty(t, b.ShardState.Records, "root-only: no record")
 
 	_, err := f.exec(g, f.block(g, 11, 1_010, nil, support(f.commitment(f.identity(5), rule))))
-	require.ErrorIs(t, err, vradmit.ErrSupport, "member 5 is not of the acknowledged committee")
+	require.ErrorIs(t, err, rulesupport.ErrSupport, "member 5 is not of the acknowledged committee")
 	_, err = f.exec(g, f.block(g, 11, 1_010, nil, support(f.commitment(f.k[0], vrschema.RuleID("other")))))
-	require.ErrorIs(t, err, vradmit.ErrSupport, "no scheduled rule")
+	require.ErrorIs(t, err, rulesupport.ErrSupport, "no scheduled rule")
 }
 
 // vxClosures is a closure authority for one closed epoch.
@@ -189,10 +193,10 @@ func TestVRAcknowledgementProjectsTheBoundary(t *testing.T) {
 	jBody, kBody := [32]byte{0xb1}, [32]byte{0xb2}
 	f.candidates[string(jBody[:])], f.candidates[string(kBody[:])] = jRaw, kRaw
 
-	vr := vradmit.GenesisRootState(2, 4)
+	vr := rootregistry.GenesisRootState(2, 4)
 	vr.Support, err = vr.Support.Add(f.commitment(f.k[3], rule), f.commitment(f.k[0], rule)) // member 4 leaves with J
 	require.NoError(t, err)
-	staged, err := vradmit.SupportTable{}.Add(f.commitment(f.identity(5), rule))
+	staged, err := rulesupport.SupportTable{}.Add(f.commitment(f.identity(5), rule))
 	require.NoError(t, err)
 	vr.StagedBody, vr.StagedResult, vr.StagedBitmap, vr.StagedSupport = jBody, f.r, 0b10, staged
 
@@ -266,11 +270,11 @@ func TestVRRecoveryPromotesKSupportFromTheFreeze(t *testing.T) {
 	jBody, kBody := [32]byte{0xb1}, [32]byte{0xb2}
 	f.candidates[string(jBody[:])], f.candidates[string(kBody[:])] = jRaw, kRaw
 
-	vr := vradmit.GenesisRootState(2, 4) // an empty support table
+	vr := rootregistry.GenesisRootState(2, 4) // an empty support table
 	require.Empty(t, vr.Support.Entries)
-	kStaged, err := vradmit.SupportTable{}.Add(f.commitment(f.k[0], rule), f.commitment(f.k[1], rule), f.commitment(f.k[2], rule))
+	kStaged, err := rulesupport.SupportTable{}.Add(f.commitment(f.k[0], rule), f.commitment(f.k[1], rule), f.commitment(f.k[2], rule))
 	require.NoError(t, err)
-	jStaged, err := vradmit.SupportTable{}.Add(f.commitment(f.identity(5), rule))
+	jStaged, err := rulesupport.SupportTable{}.Add(f.commitment(f.identity(5), rule))
 	require.NoError(t, err)
 	vr.StagedBody, vr.StagedResult, vr.StagedBitmap, vr.StagedSupport, vr.StagedKSupport = jBody, f.r, 0, jStaged, kStaged
 

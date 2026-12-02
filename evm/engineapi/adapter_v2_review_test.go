@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
@@ -23,13 +24,13 @@ func TestAdapterV2ShipsIndependentlyAssembledRootInput(t *testing.T) {
 		Version: 2, NetworkID: 3, PartitionID: 8, ShardID: []byte{0x80}, Round: 1, // shard id: empty bit-string, terminator bit only
 		CertifiedEpoch: 0, AuthorizedEpoch: 0,
 		ParentHash: verifier.GenesisOrigin.BlockHash().Bytes(),
-		Origin: evmroot.RootOriginV2{
+		Origin: observation.RootOriginV2{
 			NetworkID: 3, RootRound: uc.UnicitySeal.RootChainRoundNumber, RootEpoch: uc.UnicitySeal.Epoch,
 			ReferenceTime: uc.UnicitySeal.Timestamp, UnicityTreeRoot: uc.UnicitySeal.Hash, InputVersion: uint64(ir.Version),
-			IR:     evmroot.ShardInputRecord{Round: ir.RoundNumber, Epoch: ir.Epoch, PreviousHash: ir.PreviousHash, Hash: ir.Hash, Timestamp: ir.Timestamp, BlockHash: ir.BlockHash},
+			IR:     observation.ShardInputRecord{Round: ir.RoundNumber, Epoch: ir.Epoch, PreviousHash: ir.PreviousHash, Hash: ir.Hash, Timestamp: ir.Timestamp, BlockHash: ir.BlockHash},
 			TRHash: uc.TRHash, ShardConfHash: uc.ShardConfHash,
 		},
-		TE: evmroot.TechnicalRecord{Round: tr.Round, Epoch: tr.Epoch, Leader: tr.Leader, StatHash: tr.StatHash, FeeHash: tr.FeeHash},
+		TE: observation.TechnicalRecord{Round: tr.Round, Epoch: tr.Epoch, Leader: tr.Leader, StatHash: tr.StatHash, FeeHash: tr.FeeHash},
 	}
 	require.NoError(t, independent.Validate())
 	wantBytes, wantCommit := independent.Encode(), independent.ExtraData()

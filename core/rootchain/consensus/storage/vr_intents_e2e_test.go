@@ -12,12 +12,11 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
+	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-core/evm/registry/state"
 )
 
 // The real intent derivation (VT-05b: vrschedule.Intents over vrhandoff) inside the real executor, replacing the fixture's fixed intent:
@@ -120,7 +119,7 @@ func (f *vxReal) rec(kind string, round uint64) handoffstate.OrderedHandoffRecor
 		NextBodyID: id[:], FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32), Kind: kind}
 	if kind == "freeze" {
 		cd := sha256.Sum256(f.cand)
-		r.FrozenID = evmroot.D4FrozenID(id[:], f.body.StateSummary, f.parentEV, cd[:], 0, f.body0())
+		r.FrozenID = handoffstate.D4FrozenID(id[:], f.body.StateSummary, f.parentEV, cd[:], 0, f.body0())
 	}
 	return r
 }

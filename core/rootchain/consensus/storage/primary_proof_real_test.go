@@ -6,9 +6,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/pos/state"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

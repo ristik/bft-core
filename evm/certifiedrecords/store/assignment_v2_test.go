@@ -9,9 +9,9 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -39,12 +39,12 @@ func newV2Deployment(t *testing.T) *v2Deployment {
 		require.NoError(t, err)
 		return &types.NodeInfo{NodeID: id, SigKey: pub, Stake: 1}
 	}
-	succ, err := evmassign.NewSuccessor(chain.Full, []*types.NodeInfo{key("v-a"), key("v-b"), key("v-c")})
+	succ, err := epochtrust.NewSuccessor(chain.Full, []*types.NodeInfo{key("v-a"), key("v-b"), key("v-c")})
 	require.NoError(t, err)
-	d.pdr[1], err = evmassign.Activate(succ, 40)
+	d.pdr[1], err = epochtrust.Activate(succ, 40)
 	require.NoError(t, err)
 	for i := range d.pdr {
-		h, err := evmassign.PDRHash(d.pdr[i])
+		h, err := epochtrust.PDRHash(d.pdr[i])
 		require.NoError(t, err)
 		d.hash[i] = h
 	}
@@ -122,7 +122,7 @@ func TestVersion2RecordVerifiesAnAssignmentOtherThanGenesis(t *testing.T) {
 
 func mustHash(t *testing.T, p *types.PartitionDescriptionRecord) [32]byte {
 	t.Helper()
-	h, err := evmassign.PDRHash(p)
+	h, err := epochtrust.PDRHash(p)
 	require.NoError(t, err)
 	return h
 }
@@ -168,10 +168,10 @@ func TestVersion2RecordIsolatedRefusals(t *testing.T) {
 		require.ErrorIs(t, err, ErrConfig)
 	})
 	t.Run("the PDR changes a non-membership setting", func(t *testing.T) {
-		succ, err := evmassign.NewSuccessor(d.pdr[0], d.pdr[1].Validators)
+		succ, err := epochtrust.NewSuccessor(d.pdr[0], d.pdr[1].Validators)
 		require.NoError(t, err)
 		succ.T2Timeout += 1
-		bad, err := evmassign.Activate(succ, 40)
+		bad, err := epochtrust.Activate(succ, 40)
 		require.NoError(t, err)
 		uc, tr := d.certify(bad, d.blocks[2], d.blocks[1], 1, 1, 2)
 		_, _, err = EncodeVerifiedRecord(ctx, d.ctx, d.record(d.blocks[2], uc, tr, bad))
@@ -179,10 +179,10 @@ func TestVersion2RecordIsolatedRefusals(t *testing.T) {
 		require.ErrorContains(t, err, "non-membership setting")
 	})
 	t.Run("a malformed validator set", func(t *testing.T) {
-		succ, err := evmassign.NewSuccessor(d.pdr[0], d.pdr[1].Validators)
+		succ, err := epochtrust.NewSuccessor(d.pdr[0], d.pdr[1].Validators)
 		require.NoError(t, err)
 		succ.Validators[1].SigKey = bytes.Clone(succ.Validators[0].SigKey)
-		bad, err := evmassign.Activate(succ, 40)
+		bad, err := epochtrust.Activate(succ, 40)
 		require.NoError(t, err)
 		uc, tr := d.certify(bad, d.blocks[2], d.blocks[1], 1, 1, 2)
 		_, _, err = EncodeVerifiedRecord(ctx, d.ctx, d.record(d.blocks[2], uc, tr, bad))

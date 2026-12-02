@@ -17,11 +17,11 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
-	"github.com/unicitynetwork/bft-core/core/rootchain/posclosure"
-	"github.com/unicitynetwork/bft-core/core/rootchain/posreject"
-	"github.com/unicitynetwork/bft-core/core/rootchain/posretire"
+	"github.com/unicitynetwork/bft-core/evm/pos/closure"
+	"github.com/unicitynetwork/bft-core/evm/pos/reject"
+	"github.com/unicitynetwork/bft-core/evm/pos/retire"
+	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

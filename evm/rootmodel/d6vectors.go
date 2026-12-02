@@ -3,6 +3,8 @@ package evmroot
 import (
 	"encoding/hex"
 	"encoding/json"
+
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 )
 
 // D6 vector set: historical trust, proof export (real hash-linked
@@ -383,7 +385,7 @@ func BuildD6Vectors() D6VectorSet {
 
 	// A bundle carrying its own one-member attacker assignment + attacker
 	// signature, against an unrelated trusted checkpoint.
-	attWs := WeightSet{d6Member("pb-attacker", 1)}
+	attWs := epochtrust.WeightSet{d6Member("pb-attacker", 1)}
 	attHeader := Header{Number: 900_000, ParentHash: rep(0x22, 32), ReceiptsRoot: pbReceiptsRoot, Payload: []byte("att")}
 	attSub := attHeader.Hash()
 	attRoot := hashNode(shardAnchorLeaf(7, "0", cfg0, hashNode(attSub, zero)), zero)

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/evm/assignment/bundle"
 	"log/slog"
 	"math/big"
 	"sync"
@@ -16,9 +17,7 @@ import (
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/trie"
-
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
@@ -27,6 +26,7 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/pairedadmission"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // The companion-boundary refusals, each named so a caller can tell one from another (F2c §8). None is
@@ -132,8 +132,8 @@ type VerifierContext struct {
 	ShardID        types.ShardID
 	ShardConfHash  []byte
 	RootEpoch      uint64
-	TrustBases     rootinput.TrustBases
-	EpochAuthority rootinput.RootEpochAuthority
+	TrustBases     observation.TrustBases
+	EpochAuthority observation.RootEpochAuthority
 	// Transition is the canonical acknowledgement derived from an installed
 	// profile-2 anchor and delivered through the authenticated local link.
 	Transition   []byte
@@ -180,7 +180,7 @@ func (v *VerifierContext) InstallVerifiedTransition(bundle handoffdelivery.Bundl
 	if checked.Shard.TR == nil {
 		return handoff.ErrBoundary
 	}
-	step, err := handoffdelivery.AssignmentStepOf(bundle, checked)
+	step, err := assignmentbundle.AssignmentStepOf(bundle, checked)
 	if err != nil {
 		return handoff.ErrBoundary
 	}
@@ -237,25 +237,25 @@ func (v *VerifierContext) transitionFor(oldEpoch, newEpoch uint64) ([]byte, erro
 		if complete {
 			folded, err := handoff.FoldTransitions(steps)
 			if err != nil {
-				return nil, errors.Join(rootinput.ErrV2Context, err)
+				return nil, errors.Join(observation.ErrV2Context, err)
 			}
 			return folded.Encode()
 		}
 		if v.EpochAuthority != nil {
-			return nil, fmt.Errorf("%w: %w", ErrAssignmentSpanUnavailable, rootinput.ErrV2Context)
+			return nil, fmt.Errorf("%w: %w", ErrAssignmentSpanUnavailable, observation.ErrV2Context)
 		}
 	} else {
 		v.transitionMu.RUnlock()
 	}
 	if v.EpochAuthority != nil {
-		return nil, rootinput.ErrV2Context
+		return nil, observation.ErrV2Context
 	}
 	if len(v.Transition) == 0 {
-		return nil, rootinput.ErrV2Context
+		return nil, observation.ErrV2Context
 	}
 	t, err := handoff.DecodeEVMTransition(v.Transition)
 	if err != nil || t.OldRootEpoch != oldEpoch || t.NewRootEpoch != newEpoch {
-		return nil, rootinput.ErrV2Context
+		return nil, observation.ErrV2Context
 	}
 	return bytes.Clone(v.Transition), nil
 }
@@ -288,7 +288,7 @@ func NewAdapter(cfg Config, log *slog.Logger) *Adapter {
 func (a *Adapter) InstallEpochTransition(raw []byte) error {
 	transition, err := handoff.DecodeEVMTransition(raw)
 	if err != nil || a.verifier == nil {
-		return rootinput.ErrV2Context
+		return observation.ErrV2Context
 	}
 	a.transitionMu.Lock()
 	defer a.transitionMu.Unlock()
@@ -300,7 +300,7 @@ func (a *Adapter) InstallEpochTransition(raw []byte) error {
 	if len(previous) != 0 {
 		old, err := handoff.DecodeEVMTransition(previous)
 		if err != nil {
-			return rootinput.ErrV2Context
+			return observation.ErrV2Context
 		}
 		if old.NewRootEpoch == transition.NewRootEpoch && bytes.Equal(previous, raw) {
 			return nil
@@ -308,7 +308,7 @@ func (a *Adapter) InstallEpochTransition(raw []byte) error {
 		current = old.NewRootEpoch
 	}
 	if transition.OldRootEpoch != current {
-		return rootinput.ErrV2Context
+		return observation.ErrV2Context
 	}
 	a.installedTransition = bytes.Clone(raw)
 	return nil
@@ -601,7 +601,7 @@ func (a *Adapter) deriveV2(ctx context.Context, p shardnode.RoundParams, uc *typ
 		var ready bool
 		rootEpoch, ready = a.verifier.EpochAuthority.CurrentRootEpoch()
 		if !ready {
-			return rootinput.ResultV2{}, rootinput.ErrV2Context
+			return rootinput.ResultV2{}, observation.ErrV2Context
 		}
 	} else {
 		if len(transitionBytes) == 0 {
@@ -610,12 +610,12 @@ func (a *Adapter) deriveV2(ctx context.Context, p shardnode.RoundParams, uc *typ
 		if len(transitionBytes) != 0 {
 			installed, err := handoff.DecodeEVMTransition(transitionBytes)
 			if err != nil || (!dynamic && installed.OldRootEpoch != rootEpoch) {
-				return rootinput.ResultV2{}, fmt.Errorf("%w: invalid installed transition", rootinput.ErrV2Context)
+				return rootinput.ResultV2{}, fmt.Errorf("%w: invalid installed transition", observation.ErrV2Context)
 			}
 			rootEpoch = installed.NewRootEpoch
 		}
 	}
-	observationContext := rootinput.ObservationContextV2{
+	observationContext := observation.ObservationContextV2{
 		NetworkID: a.verifier.NetworkID, PartitionID: a.verifier.PartitionID,
 		ShardID: a.verifier.ShardID, ShardConfHash: a.verifier.ShardConfHash,
 		ConfForEpoch: a.verifier.installedConfForEpoch(),
@@ -679,7 +679,7 @@ func (a *Adapter) deriveV2(ctx context.Context, p shardnode.RoundParams, uc *typ
 			}
 			installed, decodeErr := handoff.DecodeEVMTransition(transitionBytes)
 			if decodeErr != nil || installed.OldRootEpoch != snapshot.Fields().RootEpoch || installed.NewRootEpoch != o.Origin().RootEpoch {
-				return rootinput.ResultV2{}, rootinput.ErrV2Context
+				return rootinput.ResultV2{}, observation.ErrV2Context
 			}
 			transition = transitionBytes
 		}

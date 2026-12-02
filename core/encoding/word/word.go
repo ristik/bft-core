@@ -4,6 +4,7 @@ package word
 import (
 	"errors"
 	"fmt"
+	"golang.org/x/crypto/sha3"
 )
 
 // Word is one 32-byte EVM word, big-endian.
@@ -15,6 +16,16 @@ var (
 	ErrRange    = errors.New("vrschema: value out of range")
 	ErrOversize = errors.New("vrschema: oversize")
 )
+
+// Keccak hashes the concatenation of the supplied bytes with legacy Keccak-256.
+func Keccak(parts ...[]byte) (out Word) {
+	hash := sha3.NewLegacyKeccak256()
+	for _, part := range parts {
+		_, _ = hash.Write(part)
+	}
+	hash.Sum(out[:0])
+	return out
+}
 
 // U64 is a uint64 as a big-endian word.
 func U64(v uint64) Word {
@@ -105,4 +116,66 @@ func (p PackedWord) Unpack(w Word) (map[string]any, error) {
 		}
 	}
 	return out, nil
+}
+
+var (
+	ErrLength      = errors.New("vrschema: wrong length")
+	ErrNarrow      = errors.New("vrschema: non-canonical narrow field (nonzero high bytes)")
+	ErrUnknownKind = errors.New("vrschema: unknown kind")
+)
+
+// BoolWord is a canonical bool word.
+func BoolWord(b bool) Word {
+	if b {
+		return U64(1)
+	}
+	return Word{}
+}
+
+// WordU64 reads a uint64 word and refuses nonzero high bytes.
+func WordU64(w Word) (uint64, error) {
+	if [24]byte(w[:24]) != [24]byte{} {
+		return 0, ErrNarrow
+	}
+	var v uint64
+	for i := 24; i < 32; i++ {
+		v = v<<8 | uint64(w[i])
+	}
+	return v, nil
+}
+
+// WordUint reads an unsigned integer of `bits` width (8..64) from a word.
+func WordUint(w Word, bits int) (uint64, error) {
+	v, err := WordU64(w)
+	if err != nil {
+		return 0, err
+	}
+	if bits < 64 && v>>uint(bits) != 0 {
+		return 0, ErrNarrow
+	}
+	return v, nil
+}
+
+// WordBool reads a canonical bool word.
+func WordBool(w Word) (bool, error) {
+	v, err := WordU64(w)
+	if err != nil || v > 1 {
+		return false, ErrBool
+	}
+	return v == 1, nil
+}
+
+// Encode concatenates the words into a byte slice.
+func Encode(ws ...Word) []byte {
+	out := make([]byte, 0, 32*len(ws))
+	for _, w := range ws {
+		out = append(out, w[:]...)
+	}
+	return out
+}
+
+// At reads word i from a buffer already checked for its length.
+func At(b []byte, i int) (w Word) {
+	copy(w[:], b[32*i:32*i+32])
+	return w
 }

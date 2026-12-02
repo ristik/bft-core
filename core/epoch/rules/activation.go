@@ -9,6 +9,14 @@ import (
 	"github.com/unicitynetwork/bft-core/core/encoding/word"
 )
 
+// RulePrefix is the wire domain for rule names.
+const RulePrefix = "unicity.rule/"
+
+// RuleID is the Keccak-256 of a name in the activation rule domain.
+func RuleID(name string) word.Word {
+	return word.Keccak([]byte(RulePrefix + name))
+}
+
 const (
 	ActivationWords       = 3
 	ActActive       uint8 = 1
@@ -121,4 +129,31 @@ func CheckRootSchedule(entries []Activation) error {
 func RuleRequired(effective map[word.Word]Activation, rule word.Word, epoch uint64) bool {
 	a, ok := effective[rule]
 	return ok && a.RootEpoch <= epoch
+}
+
+// ErrBridgeProfile marks a bridge activation or configuration that differs from its pin.
+var ErrBridgeProfile = errors.New("bridge-receipt profile")
+
+// CheckBridgeActivation compares the first registry entry with the validated genesis activation.
+func CheckBridgeActivation(schedule []Activation, pinned Activation) error {
+	schedule = schedule[GenesisActivations(schedule):]
+	if len(schedule) == 0 || schedule[0] != pinned {
+		return fmt.Errorf("%w: the committed schedule does not start with the pinned genesis activation", ErrBridgeProfile)
+	}
+	return nil
+}
+
+// AppendSchedule appends an accepted governance entry and supersedes its earlier active entry.
+func AppendSchedule(entries []Activation, entry Activation) ([]Activation, error) {
+	if len(entries) >= MaxActivations {
+		return entries, word.ErrOversize
+	}
+	out := append([]Activation(nil), entries...)
+	for i, a := range out {
+		if a.RuleID == entry.RuleID && a.State == ActActive {
+			out[i].State = ActSuperseded
+		}
+	}
+	entry.State = ActActive
+	return append(out, entry), nil
 }

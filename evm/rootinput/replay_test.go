@@ -1,17 +1,12 @@
 package rootinput
 
-/*
-Acceptance for the replay predicate (#10 / f2c §2). Every certificate is real and every refusal
-establishes its own premise: each negative first shows the same inputs accepted with only the field
-under test corrected, so an unrelated failure cannot satisfy the case.
-*/
-
 import (
 	"bytes"
 	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -186,7 +181,7 @@ func TestAcceptBlock_OwnsWhatItReturns(t *testing.T) {
 // the one point in AcceptBlock where an external call yields control, so it is where a caller holding
 // the header slices could change them underneath the check.
 type mutatingTrust struct {
-	inner  TrustBases
+	inner  observation.TrustBases
 	mutate func()
 }
 

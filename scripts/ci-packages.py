@@ -32,7 +32,7 @@ def select(packages, selector):
             for root in roots
         )]
 
-    anchors = ("core/rootchain/consensus", "core/archive/wiring", "cli/ubft/cmd", "core/network")
+    anchors = ("core/rootchain/consensus", "evm/archive/wiring", "cli/ubft/cmd", "core/network")
     shards = [[prefix + anchor] for anchor in anchors]
     missing = set(sum(shards, [])) - set(packages)
     if missing:

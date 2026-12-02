@@ -10,13 +10,13 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -88,8 +88,8 @@ func newV2Fixture(t *testing.T) *v2Fixture {
 	b2 := c.Executed(b1, 2, 6)
 	return &v2Fixture{c: c, origin: o, blocks: []certifiedchain.Block{b0, b1, b2}}
 }
-func (f *v2Fixture) obsContext() ObservationContextV2 {
-	return ObservationContextV2{NetworkID: 3, PartitionID: 8, ShardID: types.ShardID{}, ShardConfHash: f.origin.FullShardConfHash().Bytes(), RootEpoch: 1, TrustBases: stubTrustBases{tb: f.c.TrustBase}}
+func (f *v2Fixture) obsContext() observation.ObservationContextV2 {
+	return observation.ObservationContextV2{NetworkID: 3, PartitionID: 8, ShardID: types.ShardID{}, ShardConfHash: f.origin.FullShardConfHash().Bytes(), RootEpoch: 1, TrustBases: stubTrustBases{tb: f.c.TrustBase}}
 }
 func (f *v2Fixture) snapshot(t *testing.T, i int) registryproof.Snapshot {
 	s, e := registryproof.Verify(f.origin.ProofContext(), f.blocks[i].Hash, f.blocks[i].Evidence)
@@ -110,7 +110,7 @@ func TestV2BootstrapFirstCertifiedOrdinaryAndQuiet(t *testing.T) {
 	t.Run("bootstrap timeout assignment", func(t *testing.T) {
 		ir := &types.InputRecord{Version: 1}
 		o, _ := f.signed(t, ir, 7, 4)
-		require.Equal(t, evmroot.OriginBootstrapV2, o.Class())
+		require.Equal(t, observation.OriginBootstrapV2, o.Class())
 		r, e := DeriveV2(ContextV2{Genesis: f.origin, Parent: f.snapshot(t, 0), Round: 7, ParentHash: f.blocks[0].Hash.Bytes()}, o)
 		require.NoError(t, e)
 		p, e := r.Input.Origin.CertifiedProjection()
@@ -194,7 +194,7 @@ func TestV2DerivationBindsSingleInstalledTransition(t *testing.T) {
 	c.Transition, err = tr.Encode()
 	require.NoError(t, err)
 	_, err = DeriveV2(c, o)
-	require.ErrorIs(t, err, ErrV2Context)
+	require.ErrorIs(t, err, observation.ErrV2Context)
 }
 
 func TestV2AcknowledgementRebindsAfterT2Timeout(t *testing.T) {
@@ -269,7 +269,7 @@ func TestV2AuthenticationRefusalsAreOnTheNewPath(t *testing.T) {
 		c := f.obsContext()
 		c.RootEpoch = 2
 		_, err := AuthenticateObservationV2(context.Background(), c, uc, tr)
-		require.ErrorIs(t, err, ErrV2Context)
+		require.ErrorIs(t, err, observation.ErrV2Context)
 	})
 	t.Run("foreign signing key", func(t *testing.T) {
 		foreignSigner, err := abcrypto.NewInMemorySecp256K1Signer()
@@ -415,14 +415,14 @@ func TestV2Profile2SelectsSignerEpochAndSeparatesCurrentFromHistory(t *testing.T
 	_, err := AuthenticateObservationV2(context.Background(), c, old, tr)
 	require.NoError(t, err, "the genesis epoch remains current before handoff")
 	_, err = AuthenticateObservationV2(context.Background(), c, &newUC, tr)
-	require.ErrorIs(t, err, ErrV2Context, "an available future body does not activate an epoch")
+	require.ErrorIs(t, err, observation.ErrV2Context, "an available future body does not activate an epoch")
 	require.Equal(t, uint64(2), bases.seen[len(bases.seen)-1], "the UC selects its own signer base")
 	authority.epoch = 2
 	o, err := AuthenticateObservationV2(context.Background(), c, &newUC, tr)
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), o.Origin().RootEpoch)
 	_, err = AuthenticateObservationV2(context.Background(), c, old, tr)
-	require.ErrorIs(t, err, ErrV2Context, "old proof stays verifiable but cannot become current")
+	require.ErrorIs(t, err, observation.ErrV2Context, "old proof stays verifiable but cannot become current")
 	_, err = AuthenticateHistoricalObservationV2(context.Background(), c, old, tr)
 	require.NoError(t, err)
 	_, err = AuthenticateHistoricalObservationV2(context.Background(), c, &newUC, tr)
@@ -433,10 +433,10 @@ func TestV2Profile2SelectsSignerEpochAndSeparatesCurrentFromHistory(t *testing.T
 	_, err = AuthenticateHistoricalObservationV2(context.Background(), legacy, old, tr)
 	require.NoError(t, err, "profile-off replay accepts its configured epoch")
 	_, err = AuthenticateHistoricalObservationV2(context.Background(), legacy, &newUC, tr)
-	require.ErrorIs(t, err, ErrV2Context, "profile-off replay stays fixed to its configured epoch")
+	require.ErrorIs(t, err, observation.ErrV2Context, "profile-off replay stays fixed to its configured epoch")
 	authority.ready = false
 	_, err = AuthenticateObservationV2(context.Background(), c, &newUC, tr)
-	require.ErrorIs(t, err, ErrV2Context)
+	require.ErrorIs(t, err, observation.ErrV2Context)
 }
 
 func TestV2ExactBootstrapAndOwnedObservation(t *testing.T) {
@@ -477,7 +477,7 @@ func TestV2AuthenticationCopiesInputsBeforeTrustCallback(t *testing.T) {
 	}}
 	o, err := AuthenticateObservationV2(context.Background(), c, uc, tr)
 	require.NoError(t, err)
-	require.Equal(t, evmroot.OriginBootstrapV2, o.Class())
+	require.Equal(t, observation.OriginBootstrapV2, o.Class())
 	require.Equal(t, uint64(1), o.TechnicalRecord().Round)
 	require.Nil(t, o.Certificate().InputRecord.Hash)
 }
@@ -510,11 +510,11 @@ func TestV2RejectsAlternateVerifiedProofContext(t *testing.T) {
 	s, e := registryproof.Verify(alternate, altBlock.Hash, altBlock.Evidence)
 	require.NoError(t, e)
 	_, e = DeriveV2(ContextV2{Genesis: f.origin, Parent: s, Round: 2, ParentHash: altBlock.Hash.Bytes()}, o)
-	require.ErrorIs(t, e, ErrV2Context)
+	require.ErrorIs(t, e, observation.ErrV2Context)
 }
 
 func TestV2RefusesEmptyOptionalSignedBytes(t *testing.T) {
-	o := evmroot.RootOriginV2{NetworkID: 3, RootRound: 1, RootEpoch: 1, UnicityTreeRoot: bytes.Repeat([]byte{1}, 32), InputVersion: 1, TRHash: bytes.Repeat([]byte{2}, 32), ShardConfHash: bytes.Repeat([]byte{3}, 32)}
+	o := observation.RootOriginV2{NetworkID: 3, RootRound: 1, RootEpoch: 1, UnicityTreeRoot: bytes.Repeat([]byte{1}, 32), InputVersion: 1, TRHash: bytes.Repeat([]byte{2}, 32), ShardConfHash: bytes.Repeat([]byte{3}, 32)}
 	o.IR.Hash = []byte{}
 	_, e := o.Class()
 	require.Error(t, e)
@@ -545,7 +545,7 @@ func TestV2DeriveRefusesAnyZeroValueInput(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := DeriveV2(tc.c, tc.o)
-			require.ErrorIs(t, err, ErrV2Context)
+			require.ErrorIs(t, err, observation.ErrV2Context)
 		})
 	}
 }
@@ -553,7 +553,7 @@ func TestV2DeriveRefusesAnyZeroValueInput(t *testing.T) {
 // §49: the observation profile binding admits a root trust base of up to 256 roots and 256 signatures, and refuses 257 of either; the 1 MiB
 // aggregate budget is unchanged.
 func TestObservationProfileBindingAdmitsUp256Roots(t *testing.T) {
-	ctx := ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardConfHash: bytes.Repeat([]byte{1}, 32), RootEpoch: 1}
+	ctx := observation.ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardConfHash: bytes.Repeat([]byte{1}, 32), RootEpoch: 1}
 	tb := func(roots, sigs int) *types.RootTrustBaseV1 {
 		out := &types.RootTrustBaseV1{Version: 1, NetworkID: 5, Epoch: 1, Signatures: map[string]hex.Bytes{}}
 		for i := 0; i < roots; i++ {
@@ -564,11 +564,11 @@ func TestObservationProfileBindingAdmitsUp256Roots(t *testing.T) {
 		}
 		return out
 	}
-	require.Equal(t, 256, MaxObservationRoots)
-	_, err := ObservationProfileBindingV2(ctx, tb(256, 256))
+	require.Equal(t, 256, observation.MaxObservationRoots)
+	_, err := observation.ObservationProfileBindingV2(ctx, tb(256, 256))
 	require.NoError(t, err)
-	_, err = ObservationProfileBindingV2(ctx, tb(257, 0))
-	require.ErrorIs(t, err, ErrV2Context)
-	_, err = ObservationProfileBindingV2(ctx, tb(256, 257))
-	require.ErrorIs(t, err, ErrV2Context)
+	_, err = observation.ObservationProfileBindingV2(ctx, tb(257, 0))
+	require.ErrorIs(t, err, observation.ErrV2Context)
+	_, err = observation.ObservationProfileBindingV2(ctx, tb(256, 257))
+	require.ErrorIs(t, err, observation.ErrV2Context)
 }

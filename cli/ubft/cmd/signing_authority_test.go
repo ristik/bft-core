@@ -16,11 +16,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
-	"github.com/unicitynetwork/bft-go-base/util"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
@@ -29,6 +25,9 @@ import (
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
 	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/util"
 )
 
 // authoritySocketDir is short on purpose: a Unix socket path is limited to about 100 bytes, and the
@@ -530,7 +529,7 @@ func authorityRunFixture(t *testing.T) (run func(args ...string) error, base []s
 
 func TestSigningAuthorityStatusShowsPosPolicy(t *testing.T) {
 	ctx := t.Context()
-	view := signingauthority.PosDeploymentView{Network: [32]byte{31: 7}, ChainID: vrschema.U64(3), Election: [20]byte{19: 0xe1}}
+	view := signingauthority.PosDeploymentView{Network: [32]byte{31: 7}, ChainID: vrword.U64(3), Election: [20]byte{19: 0xe1}}
 	src := &pinSource{view: view, pending: 1}
 	socket, credFile, _ := startAuthority(t, signingauthority.RegistrationPolicy{
 		Deployment: signingauthority.RegistrationDeployment{Network: view.Network, ChainID: view.ChainID, Registry: vrschema.ValidatorRegistry},

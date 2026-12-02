@@ -8,21 +8,24 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/ethereum/go-ethereum/triedb"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 )
 
 // StorageScenario is one account's storage as the frozen layout places it.
 type StorageScenario struct {
 	Name    string
 	Account [20]byte
-	Slots   map[Word]Word
+	Slots   map[vrword.Word]vrword.Word
 	Reads   []StorageRead
 }
 
 // StorageRead is one reader call: the slots it reads (in order) and the decoded result, or the refusal.
 type StorageRead struct {
 	Name   string
-	Slots  []Word
-	Decode func([]Word) (any, error)
+	Slots  []vrword.Word
+	Decode func([]vrword.Word) (any, error)
 }
 
 type proofList [][]byte
@@ -33,7 +36,7 @@ func (p *proofList) Put(_ []byte, v []byte) error {
 }
 func (p *proofList) Delete([]byte) error { return nil }
 
-func trimWord(w Word) []byte {
+func trimWord(w vrword.Word) []byte {
 	i := 0
 	for i < 32 && w[i] == 0 {
 		i++
@@ -43,49 +46,49 @@ func trimWord(w Word) []byte {
 
 // storageTrie builds the account storage trie (secure keys keccak(slot), values rlp(trimmed word)) and returns its root and a
 // root-to-leaf proof per slot.
-func storageTrie(slots map[Word]Word) (Word, map[Word][][]byte, error) {
+func storageTrie(slots map[vrword.Word]vrword.Word) (vrword.Word, map[vrword.Word][][]byte, error) {
 	tr := trie.NewEmpty(triedb.NewDatabase(rawdb.NewMemoryDatabase(), nil))
 	for s, v := range slots {
-		if v == (Word{}) {
+		if v == (vrword.Word{}) {
 			continue
 		}
 		enc, _ := rlp.EncodeToBytes(trimWord(v))
 		k := keccak(s[:])
 		if err := tr.Update(k[:], enc); err != nil {
-			return Word{}, nil, err
+			return vrword.Word{}, nil, err
 		}
 	}
 	root := tr.Hash()
-	proofs := map[Word][][]byte{}
+	proofs := map[vrword.Word][][]byte{}
 	for s := range slots {
 		var pl proofList
 		k := keccak(s[:])
 		if err := tr.Prove(k[:], &pl); err != nil {
-			return Word{}, nil, err
+			return vrword.Word{}, nil, err
 		}
 		proofs[s] = pl
 	}
-	return Word(root), proofs, nil
+	return vrword.Word(root), proofs, nil
 }
 
-func bytesStorage(slot Word, data []byte, into map[Word]Word) {
+func bytesStorage(slot vrword.Word, data []byte, into map[vrword.Word]vrword.Word) {
 	if len(data) < 32 {
-		var v Word
+		var v vrword.Word
 		copy(v[:], data)
 		v[31] = byte(2 * len(data))
 		into[slot] = v
 		return
 	}
-	into[slot] = U64(uint64(2*len(data) + 1))
+	into[slot] = vrword.U64(uint64(2*len(data) + 1))
 	base := BytesDataSlot(slot)
 	for i := 0; i*32 < len(data); i++ {
-		var v Word
+		var v vrword.Word
 		copy(v[:], data[32*i:])
 		into[SlotAdd(base, uint64(i))] = v
 	}
 }
 
-func put(m map[Word]Word, slot Word, v Word, err error) {
+func put(m map[vrword.Word]vrword.Word, slot vrword.Word, v vrword.Word, err error) {
 	if err != nil {
 		panic(err)
 	}
@@ -97,10 +100,10 @@ func StorageScenarios() []StorageScenario {
 	var out []StorageScenario
 	rid := w("result/R")
 	// VR scalars and records
-	vr := map[Word]Word{}
+	vr := map[vrword.Word]vrword.Word{}
 	put(vr, VRSlot(SlotNetwork), fxNetwork, nil)
 	put(vr, VRSlot(SlotOpenOutput), rid, nil)
-	put(vr, VRSlot(SlotLastAcked), GenesisResult, nil)
+	put(vr, VRSlot(SlotLastAcked), rootregistry.GenesisResult, nil)
 	lw, err := CommitteeLimits{4, 5, 7}.Word()
 	put(vr, VRSlot(SlotCommitteeLimits), lw, err)
 	hw, err := HookLimitsWord.Pack(map[string]any{"vMax": uint64(16), "lMax": uint64(8), "rMax": uint64(8), "maxBatch": uint64(32)})
@@ -121,7 +124,7 @@ func StorageScenarios() []StorageScenario {
 		vr[VRSlot(uint64(SlotFeesPrevious+i))] = fw[i]
 	}
 	md, kd := w("members-digest"), w("k-digest")
-	out1 := OutputRecord{State: OutPublished, Attempt: 7, ReservedProgress: 10_000, ExpiresAtProgress: 10_000 + Lifetime, Predecessor: GenesisResult,
+	out1 := OutputRecord{State: OutPublished, Attempt: 7, ReservedProgress: 10_000, ExpiresAtProgress: 10_000 + Lifetime, Predecessor: rootregistry.GenesisResult,
 		SourceModule: fxModule, ModuleTag: PoaModuleTag, MembersDigest: md, KDigest: kd, ChangesDigest: w("changes"), SnapshotDigest: w("snapshot"),
 		PolicyDigest: w("policy"), OutputCommit: w("commit")}
 	ow, err := out1.Words()
@@ -162,8 +165,8 @@ func StorageScenarios() []StorageScenario {
 	bytesStorage(ChangePayloadSlot(^uint64(0)), fr, vr)
 	short := []byte("short-payload")
 	bytesStorage(ChangePayloadSlot(0), short, vr)
-	acts := []Activation{{RuleID: RuleID("a"), ReleaseDigest: w("1"), RootEpoch: 7, NotBeforeUcTime: 5000, State: ActSuperseded, ChangeID: 4},
-		{RuleID: RuleID("a"), ReleaseDigest: w("2"), RootEpoch: 9, NotBeforeUcTime: 6000, State: ActLatched, ChangeID: 6}}
+	acts := []epochrules.Activation{{RuleID: RuleID("a"), ReleaseDigest: w("1"), RootEpoch: 7, NotBeforeUcTime: 5000, State: epochrules.ActSuperseded, ChangeID: 4},
+		{RuleID: RuleID("a"), ReleaseDigest: w("2"), RootEpoch: 9, NotBeforeUcTime: 6000, State: epochrules.ActLatched, ChangeID: 6}}
 	for i, a := range acts {
 		aw, _ := a.Words()
 		for j := range aw {
@@ -175,43 +178,43 @@ func StorageScenarios() []StorageScenario {
 	for j := range hww {
 		vr[HolderSlot(0, uint64(j))] = hww[j]
 	}
-	vr[RetiredSlot(0, 7, 1)] = BoolWord(true)
-	vr[RetiredSlot(7, ^uint64(0), ^uint64(0))] = BoolWord(true)
+	vr[RetiredSlot(0, 7, 1)] = vrword.BoolWord(true)
+	vr[RetiredSlot(7, ^uint64(0), ^uint64(0))] = vrword.BoolWord(true)
 
-	five := func(base int) []Word {
-		var s []Word
+	five := func(base int) []vrword.Word {
+		var s []vrword.Word
 		for i := 0; i < 5; i++ {
 			s = append(s, VRSlot(uint64(base+i)))
 		}
 		return s
 	}
-	outSlots := func(r Word) []Word {
-		var s []Word
+	outSlots := func(r vrword.Word) []vrword.Word {
+		var s []vrword.Word
 		for j := 0; j < OutputWords; j++ {
 			s = append(s, OutputSlot(r, uint64(j)))
 		}
 		return s
 	}
-	chSlots := func(id uint64) []Word {
-		var s []Word
+	chSlots := func(id uint64) []vrword.Word {
+		var s []vrword.Word
 		for j := 0; j < ChangeWords; j++ {
 			s = append(s, ChangeSlot(id, uint64(j)))
 		}
 		return s
 	}
-	n := func(k uint64) []Word { return []Word{VRSlot(k)} }
+	n := func(k uint64) []vrword.Word { return []vrword.Word{VRSlot(k)} }
 	out = append(out, StorageScenario{Name: "vr", Account: ValidatorRegistry, Slots: vr, Reads: []StorageRead{
-		{"network", n(SlotNetwork), func(ws []Word) (any, error) { return Hexw(ws[0]), nil }},
-		{"openOutput", n(SlotOpenOutput), func(ws []Word) (any, error) { return Hexw(ws[0]), nil }},
-		{"lastAcked", n(SlotLastAcked), func(ws []Word) (any, error) { return Hexw(ws[0]), nil }},
-		{"pendingPair", n(SlotPendingPair), func(ws []Word) (any, error) { return Hexw(ws[0]), nil }},
-		{"committeeLimits", n(SlotCommitteeLimits), func(ws []Word) (any, error) { return DecodeCommitteeLimits(ws[0]) }},
-		{"hookLimits", n(SlotHookLimits), func(ws []Word) (any, error) { return HookLimitsWord.Unpack(ws[0]) }},
-		{"status", n(SlotStatus), func(ws []Word) (any, error) { return DecodeStatus(ws[0]) }},
-		{"activeModule", n(SlotActiveModule), func(ws []Word) (any, error) { a, err := WordAddr(ws[0]); return hexa(a), err }},
-		{"counters", n(SlotCounters), func(ws []Word) (any, error) { return CountersWord.Unpack(ws[0]) }},
-		{"fees", five(SlotFeesPrevious), func(ws []Word) (any, error) {
-			f, err := DecodeFees([5]Word(ws))
+		{"network", n(SlotNetwork), func(ws []vrword.Word) (any, error) { return Hexw(ws[0]), nil }},
+		{"openOutput", n(SlotOpenOutput), func(ws []vrword.Word) (any, error) { return Hexw(ws[0]), nil }},
+		{"lastAcked", n(SlotLastAcked), func(ws []vrword.Word) (any, error) { return Hexw(ws[0]), nil }},
+		{"pendingPair", n(SlotPendingPair), func(ws []vrword.Word) (any, error) { return Hexw(ws[0]), nil }},
+		{"committeeLimits", n(SlotCommitteeLimits), func(ws []vrword.Word) (any, error) { return DecodeCommitteeLimits(ws[0]) }},
+		{"hookLimits", n(SlotHookLimits), func(ws []vrword.Word) (any, error) { return HookLimitsWord.Unpack(ws[0]) }},
+		{"status", n(SlotStatus), func(ws []vrword.Word) (any, error) { return DecodeStatus(ws[0]) }},
+		{"activeModule", n(SlotActiveModule), func(ws []vrword.Word) (any, error) { a, err := WordAddr(ws[0]); return hexa(a), err }},
+		{"counters", n(SlotCounters), func(ws []vrword.Word) (any, error) { return CountersWord.Unpack(ws[0]) }},
+		{"fees", five(SlotFeesPrevious), func(ws []vrword.Word) (any, error) {
+			f, err := DecodeFees([5]vrword.Word(ws))
 			return map[string]any{"previous": feeJSON(f.Previous), "current": feeJSON(f.Current), "effectiveBlock": f.EffectiveBlock}, err
 		}},
 		{"outputs[R]", outSlots(rid), outputReader},
@@ -219,23 +222,23 @@ func StorageScenarios() []StorageScenario {
 		{"outputs[unknown]", outSlots(w("result/unknown")), outputReader},
 		{"changes[3]", chSlots(3), changeReader},
 		{"changes[2^64-1]", chSlots(^uint64(0)), changeReader},
-		{"changePayload[3] (long bytes)", []Word{ChangePayloadSlot(3), BytesDataSlot(ChangePayloadSlot(3)), SlotAdd(BytesDataSlot(ChangePayloadSlot(3)), 1), SlotAdd(BytesDataSlot(ChangePayloadSlot(3)), 2)},
-			func(ws []Word) (any, error) { return Hexb(words(ws[1:]...)[:96]), nil }},
-		{"changePayload[0] (short bytes)", []Word{ChangePayloadSlot(0)}, func(ws []Word) (any, error) { return Hexb(ws[0][:ws[0][31]/2]), nil }},
-		{"activations[0]", []Word{ActivationSlot(0, 0), ActivationSlot(0, 1), ActivationSlot(0, 2)}, activationReader},
-		{"activations[1]", []Word{ActivationSlot(1, 0), ActivationSlot(1, 1), ActivationSlot(1, 2)}, activationReader},
-		{"holders[0]", []Word{HolderSlot(0, 0), HolderSlot(0, 1), HolderSlot(0, 2)}, func(ws []Word) (any, error) {
-			h, err := DecodeHolder([3]Word(ws))
+		{"changePayload[3] (long bytes)", []vrword.Word{ChangePayloadSlot(3), BytesDataSlot(ChangePayloadSlot(3)), SlotAdd(BytesDataSlot(ChangePayloadSlot(3)), 1), SlotAdd(BytesDataSlot(ChangePayloadSlot(3)), 2)},
+			func(ws []vrword.Word) (any, error) { return Hexb(vrword.Encode(ws[1:]...)[:96]), nil }},
+		{"changePayload[0] (short bytes)", []vrword.Word{ChangePayloadSlot(0)}, func(ws []vrword.Word) (any, error) { return Hexb(ws[0][:ws[0][31]/2]), nil }},
+		{"activations[0]", []vrword.Word{ActivationSlot(0, 0), ActivationSlot(0, 1), ActivationSlot(0, 2)}, activationReader},
+		{"activations[1]", []vrword.Word{ActivationSlot(1, 0), ActivationSlot(1, 1), ActivationSlot(1, 2)}, activationReader},
+		{"holders[0]", []vrword.Word{HolderSlot(0, 0), HolderSlot(0, 1), HolderSlot(0, 2)}, func(ws []vrword.Word) (any, error) {
+			h, err := DecodeHolder([3]vrword.Word(ws))
 			return map[string]any{"holder": hexa(h.Holder), "codeHash": Hexw(h.CodeHash), "module": hexa(h.Module), "registeredEpoch": h.RegisteredEpoch}, err
 		}},
-		{"retired[0][7][1]", []Word{RetiredSlot(0, 7, 1)}, boolReader},
-		{"retired[7][2^64-1][2^64-1]", []Word{RetiredSlot(7, ^uint64(0), ^uint64(0))}, boolReader},
-		{"retired[0][7][2]", []Word{RetiredSlot(0, 7, 2)}, boolReader},
+		{"retired[0][7][1]", []vrword.Word{RetiredSlot(0, 7, 1)}, boolReader},
+		{"retired[7][2^64-1][2^64-1]", []vrword.Word{RetiredSlot(7, ^uint64(0), ^uint64(0))}, boolReader},
+		{"retired[0][7][2]", []vrword.Word{RetiredSlot(0, 7, 2)}, boolReader},
 	}})
 
 	// liability holder layouts
-	lia := map[Word]Word{}
-	lia[LiabilityCursorSlot()] = U64(40)
+	lia := map[vrword.Word]vrword.Word{}
+	lia[LiabilityCursorSlot()] = vrword.U64(40)
 	facts := []struct {
 		id, gen uint64
 		f       LiabilityFacts
@@ -258,11 +261,11 @@ func StorageScenarios() []StorageScenario {
 	two[0][31] = 2
 	lia[LiabilityFactsSlot(9, 2, 0)], lia[LiabilityFactsSlot(9, 2, 1)] = two[0], two[1]
 	cur := [20]byte{0xcc, 19: 0x0c}
-	fs := func(id, gen uint64) []Word {
-		return []Word{LiabilityFactsSlot(id, gen, 0), LiabilityFactsSlot(id, gen, 1)}
+	fs := func(id, gen uint64) []vrword.Word {
+		return []vrword.Word{LiabilityFactsSlot(id, gen, 0), LiabilityFactsSlot(id, gen, 1)}
 	}
 	out = append(out, StorageScenario{Name: "liability", Account: cur, Slots: lia, Reads: []StorageRead{
-		{"cursor", []Word{LiabilityCursorSlot()}, func(ws []Word) (any, error) { return DecodeLiabilityCursor(ws[0]) }},
+		{"cursor", []vrword.Word{LiabilityCursorSlot()}, func(ws []vrword.Word) (any, error) { return DecodeLiabilityCursor(ws[0]) }},
 		{"facts[0][0] (full word0)", fs(0, 0), factsReader},
 		{"facts[1][1]", fs(1, 1), factsReader},
 		{"facts[2^64-1][2^64-1] (max widths)", fs(^uint64(0), ^uint64(0)), factsReader},
@@ -274,31 +277,31 @@ func StorageScenarios() []StorageScenario {
 	return out
 }
 
-func outputReader(ws []Word) (any, error) {
-	o, err := DecodeOutput([OutputWords]Word(ws))
+func outputReader(ws []vrword.Word) (any, error) {
+	o, err := DecodeOutput([OutputWords]vrword.Word(ws))
 	return map[string]any{"state": OutputStateNames[o.State], "attempt": Dec(o.Attempt), "reservedProgress": Dec(o.ReservedProgress), "expiresAtProgress": Dec(o.ExpiresAtProgress),
 		"predecessor": Hexw(o.Predecessor), "sourceModule": hexa(o.SourceModule), "native": o.Native, "moduleTag": Hexw(o.ModuleTag), "membersDigest": Hexw(o.MembersDigest),
 		"kDigest": Hexw(o.KDigest), "changesDigest": Hexw(o.ChangesDigest), "snapshotDigest": Hexw(o.SnapshotDigest), "policyDigest": Hexw(o.PolicyDigest),
 		"outputCommit": Hexw(o.OutputCommit), "invalidReason": o.InvalidReason, "invalidAtProgress": Dec(o.InvalidAtProgress)}, err
 }
 
-func changeReader(ws []Word) (any, error) {
-	c, err := DecodeChange([ChangeWords]Word(ws))
+func changeReader(ws []vrword.Word) (any, error) {
+	c, err := DecodeChange([ChangeWords]vrword.Word(ws))
 	return map[string]any{"kind": c.Kind, "state": ChangeStateNames[c.State], "rejectReason": c.RejectReason, "notBeforeProgress": Dec(c.NotBeforeProgress),
 		"notBeforeTime": Dec(c.NotBeforeTime), "activeRootEpoch": Dec(c.ActiveRootEpoch), "payloadHash": Hexw(c.PayloadHash), "boundTo": Hexw(c.BoundTo),
 		"scheduledAt": Dec(c.ScheduledAt), "payloadLength": c.PayloadLength}, err
 }
 
-func activationReader(ws []Word) (any, error) {
-	a, err := DecodeActivation([3]Word(ws))
+func activationReader(ws []vrword.Word) (any, error) {
+	a, err := epochrules.DecodeActivation([3]vrword.Word(ws))
 	return map[string]any{"ruleId": Hexw(a.RuleID), "releaseDigest": Hexw(a.ReleaseDigest), "rootEpoch": a.RootEpoch, "notBeforeUcTime": a.NotBeforeUcTime,
 		"state": a.State, "changeId": a.ChangeID}, err
 }
 
-func boolReader(ws []Word) (any, error) { return WordBool(ws[0]) }
+func boolReader(ws []vrword.Word) (any, error) { return vrword.WordBool(ws[0]) }
 
-func factsReader(ws []Word) (any, error) {
-	f, err := DecodeLiabilityFacts([2]Word(ws))
+func factsReader(ws []vrword.Word) (any, error) {
+	f, err := DecodeLiabilityFacts([2]vrword.Word(ws))
 	return map[string]any{"requested": f.Requested, "liveExposures": f.LiveExposures, "lotReferences": f.LotReferences, "maxLiabilityAnchor": Dec(f.MaxLiabilityAnchor),
 		"refDigest": Hexw(f.RefDigest)}, err
 }
@@ -310,7 +313,7 @@ func genStorage() ([]Vector, error) {
 		if err != nil {
 			return nil, err
 		}
-		keys := make([]Word, 0, len(sc.Slots))
+		keys := make([]vrword.Word, 0, len(sc.Slots))
 		for k := range sc.Slots {
 			keys = append(keys, k)
 		}
@@ -326,7 +329,7 @@ func genStorage() ([]Vector, error) {
 		b.add(sc.Name+" storage", "storage.account", map[string]any{"account": hexa(sc.Account)}, map[string]any{"storageRoot": Hexw(root), "slots": stor})
 		for _, r := range sc.Reads {
 			var ss, ws []string
-			var vals []Word
+			var vals []vrword.Word
 			for _, s := range r.Slots {
 				ss = append(ss, Hexw(s))
 				ws = append(ws, Hexw(sc.Slots[s]))

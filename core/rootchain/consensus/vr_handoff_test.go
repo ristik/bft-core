@@ -9,10 +9,11 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
+	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -79,15 +80,15 @@ func newObsWorker(t *testing.T, reader vrschedule.Reader, sources *vrschedule.So
 		observer: &vrschedule.Observer{Reader: reader, Sources: sources, Outputs: vrschedule.NewOutputs()}}
 }
 
-func publishedOutput(r vrschema.Word) *vrhandoff.Output {
-	return &vrhandoff.Output{State: vradmit.OutputState{ResultID: r, OpenOutput: r, Output: vrschema.OutputRecord{State: vrschema.OutPublished, OutputCommit: vrschema.Word{9}}}}
+func publishedOutput(r vrword.Word) *vrhandoff.Output {
+	return &vrhandoff.Output{State: vradmit.OutputState{ResultID: r, OpenOutput: r, Output: vrschema.OutputRecord{State: vrschema.OutPublished, OutputCommit: vrword.Word{9}}}}
 }
 
 // The commit observer's worker consumes the durable queue: committed blocks reach the observer oldest first with their parent links, so the
 // first committed block at which R is published becomes its source, with the verified EVM height; an acknowledged entry leaves the queue and
 // the cursor records where the observer stands.
 func TestTheCommitWorkerRecordsTheSourceFromTheDurableQueue(t *testing.T) {
-	r := vrschema.Word{0x52}
+	r := vrword.Word{0x52}
 	sources, err := vrschedule.NewSources("")
 	require.NoError(t, err)
 	q := &fakeObsQueue{}
@@ -126,7 +127,7 @@ func (o *outageReader) OpenOutput(ctx context.Context, b, root [32]byte) (*vrhan
 // while later blocks still show the result. The entry stays queued across many failed passes (the worker never gives up), and once the
 // client recovers every root ends with the identical source of the original publication boundary.
 func TestARootWhoseOutputReadFailsForThePublishingRoundStillRecordsTheSameSource(t *testing.T) {
-	r := vrschema.Word{0x52}
+	r := vrword.Word{0x52}
 	outs := map[[32]byte]*vrhandoff.Output{{2}: publishedOutput(r), {3}: publishedOutput(r), {4}: publishedOutput(r)}
 	var want vrschedule.SourceEntry
 	for i := 0; i < 4; i++ {
@@ -163,7 +164,7 @@ func TestARootWhoseOutputReadFailsForThePublishingRoundStillRecordsTheSameSource
 
 // A worker that starts late, with its wakeup missed, still consumes the queue: nothing is carried by the notification.
 func TestALateWorkerWithAMissedWakeupConsumesTheQueue(t *testing.T) {
-	r := vrschema.Word{0x52}
+	r := vrword.Word{0x52}
 	sources, err := vrschedule.NewSources("")
 	require.NoError(t, err)
 	q := &fakeObsQueue{}
@@ -184,7 +185,7 @@ func TestALateWorkerWithAMissedWakeupConsumesTheQueue(t *testing.T) {
 // A restart with a non-empty durable queue resumes from the acknowledged cursor: the first queued entry continues the run (it is the child of
 // the last acknowledged block), so a publication in it is recorded rather than primed over.
 func TestARestartWithANonEmptyQueueResumesFromTheAcknowledgedCursor(t *testing.T) {
-	r := vrschema.Word{0x52}
+	r := vrword.Word{0x52}
 	reader := recordingReader{out: map[[32]byte]*vrhandoff.Output{{2}: publishedOutput(r)}}
 	q := &fakeObsQueue{}
 	first, err := vrschedule.NewSources("")
@@ -211,7 +212,7 @@ func TestARestartWithANonEmptyQueueResumesFromTheAcknowledgedCursor(t *testing.T
 }
 
 func TestObservationContinuityBreaksAcrossEpochs(t *testing.T) {
-	first, second := vrschema.Word{1}, vrschema.Word{2}
+	first, second := vrword.Word{1}, vrword.Word{2}
 	sources, err := vrschedule.NewSources("")
 	require.NoError(t, err)
 	q := &fakeObsQueue{}
@@ -246,7 +247,7 @@ func (r *proofWindowReader) OpenOutput(ctx context.Context, hash, root [32]byte)
 }
 
 func TestArchivedProofsResumeAtTheOriginalPublicationBoundary(t *testing.T) {
-	result := vrschema.Word{1}
+	result := vrword.Word{1}
 	sources, err := vrschedule.NewSources("")
 	require.NoError(t, err)
 	reader := &proofWindowReader{recordingReader: recordingReader{out: map[[32]byte]*vrhandoff.Output{

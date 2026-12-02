@@ -8,10 +8,10 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/pos/state"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 )
 
 // The counter regressions of contracts#73 through the real authority: the witness is

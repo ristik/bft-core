@@ -9,12 +9,12 @@ import (
 	"maps"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -85,7 +85,7 @@ func CommittedChain(orchestration Orchestration, partition types.PartitionID, sh
 	if err != nil || base == nil {
 		return evmassign.Chain{}, fmt.Errorf("%w: acknowledged configuration unavailable", ErrAssignmentHistory)
 	}
-	baseHash, err := evmassign.PDRHash(base)
+	baseHash, err := trust.PDRHash(base)
 	if err != nil {
 		return evmassign.Chain{}, err
 	}
@@ -162,7 +162,7 @@ func deriveActivatedPDR(record handoffstate.OrderedHandoffRecord, bodyID []byte,
 		return nil, nil, err
 	}
 	if !bytes.Equal(bodyID, record.NextBodyID) || bodyEpoch != record.Epoch+1 ||
-		!bytes.Equal(changeRecordHash, evmroot.D4CandidateContextHash(record.Network, record.PredecessorBodyID, record.Attempt, cc.digest[:], earliest)) {
+		!bytes.Equal(changeRecordHash, handoffstate.D4CandidateContextHash(record.Network, record.PredecessorBodyID, record.Attempt, cc.digest[:], earliest)) {
 		return nil, nil, ErrAssignmentHistory
 	}
 	c, pdr, err := candidateActivatedPDR(cc.view, record.ActivationRound)
@@ -198,10 +198,10 @@ func validateAssignment(succ *types.PartitionDescriptionRecord, mode weightvalid
 		return evmassign.ValidateAssignment(succ)
 	}
 	if err := weightvalidation.PDR(succ, weightvalidation.RoleEVM, mode); err != nil {
-		return fmt.Errorf("%w: %v", evmassign.ErrAssignment, err)
+		return fmt.Errorf("%w: %v", trust.ErrAssignment, err)
 	}
 	if succ.EpochStart != 0 {
-		return fmt.Errorf("%w: activation round is set before commit", evmassign.ErrEpoch)
+		return fmt.Errorf("%w: activation round is set before commit", trust.ErrEpoch)
 	}
 	return nil
 }
@@ -239,8 +239,8 @@ func ActivationFromHandoff(committed CommittedHandoffs, record handoffstate.Orde
 	if err != nil {
 		return nil, errors.Join(ErrAssignmentHistory, err)
 	}
-	if evmassign.CouplingRequired(pdr) {
-		if err := evmassign.ValidateCoupling(c.RootMembers, pdr, c.Bindings); err != nil {
+	if trust.CouplingRequired(pdr) {
+		if err := trust.ValidateCoupling(c.RootMembers, pdr, c.Bindings); err != nil {
 			return nil, errors.Join(ErrAssignmentHistory, err)
 		}
 	}
@@ -252,7 +252,7 @@ func ActivationFromHandoff(committed CommittedHandoffs, record handoffstate.Orde
 // this package; like CommittedHandoffs it is provenance by the verifier the caller holds, and an entry that is not an activation
 // (a legacy or zero one) answers Handoff false and is refused.
 type VerifiedActivation interface {
-	Handoff() (evmroot.VerifiedHandoff, handoffstate.EpochGenesis, bool)
+	Handoff() (handoffmodel.VerifiedHandoff, handoffstate.EpochGenesis, bool)
 	Epoch() uint64
 	Start() uint64
 	EarliestActivation() uint64
@@ -289,7 +289,7 @@ func ActivationFromVerifiedV3(entry VerifiedActivation, record handoffstate.Orde
 			return nil, fmt.Errorf("%w: the candidate's root member %q is not the activated committee's", ErrAssignmentHistory, m.NodeID)
 		}
 	}
-	if err := evmassign.ValidateCoupling(c.RootMembers, pdr, c.Bindings); err != nil {
+	if err := trust.ValidateCoupling(c.RootMembers, pdr, c.Bindings); err != nil {
 		return nil, errors.Join(ErrAssignmentHistory, err)
 	}
 	coupling := &quorumweight.Coupling{RootEpoch: entry.Epoch(), RootBodyID: bytes.Clone(body[:]), Root: c.RootMembers, Bindings: c.Bindings}
@@ -471,7 +471,7 @@ func deriveActivatedConfigs(record handoffstate.OrderedHandoffRecord, body retai
 	}
 	confs := []*types.PartitionDescriptionRecord{evm}
 	for _, d := range changes {
-		activated, err := evmassign.Activate(d.Successor, record.ActivationRound)
+		activated, err := trust.Activate(d.Successor, record.ActivationRound)
 		if err != nil {
 			return nil, nil, nil, errors.Join(ErrAssignmentHistory, err)
 		}
@@ -512,7 +512,7 @@ func activateEVMAssignment(states map[types.PartitionShardID]*ShardInfo, shardCo
 		if si == nil || conf == nil {
 			continue
 		}
-		if _, derived := derivedShards[key]; derived && conf.PartitionTypeID != evmassign.EVMPartitionTypeID {
+		if _, derived := derivedShards[key]; derived && conf.PartitionTypeID != trust.EVMPartitionTypeID {
 			installed, err := conf.Hash(hashAlg)
 			if err != nil {
 				return nil, err
@@ -531,7 +531,7 @@ func activateEVMAssignment(states map[types.PartitionShardID]*ShardInfo, shardCo
 			out[key] = next
 			continue
 		}
-		if conf.PartitionTypeID != evmassign.EVMPartitionTypeID {
+		if conf.PartitionTypeID != trust.EVMPartitionTypeID {
 			continue
 		}
 		installed, err := conf.Hash(hashAlg)

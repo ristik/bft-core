@@ -7,18 +7,19 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 )
 
 // opening is a committed VR opening: the backoff at (1, 0) with lastView views of intent bound, at committed round, and the intent
 // derivable over it with its anchor round.
 func opening(intent [32]byte, lastView, committed, anchor uint64, derivable bool) storage.VROpening {
-	s := vradmit.GenesisRootState(1, 4)
+	s := rootregistry.GenesisRootState(1, 4)
 	if lastView != 0 {
 		s.Backoff.Intent, s.Backoff.LastView, s.OpenUCTime = intent[:], lastView, 1_000
 	}
@@ -31,7 +32,7 @@ func TestResidenceRuleWaitsFromTheFirstHeldOpening(t *testing.T) {
 	start := time.Now()
 	r := newVRResidence(start)
 	intent := [32]byte{7}
-	want, ok := vradmit.ResidenceWaitMillis(0, 0, 4)
+	want, ok := backoff.ViewResidenceWaitMillis(0, 0, 4)
 	require.True(t, ok)
 
 	o := opening(intent, 0, 20, 20, true) // the anchor block is committed
@@ -49,7 +50,7 @@ func TestResidenceRuleWaitsFromTheFirstHeldOpening(t *testing.T) {
 	o1 := opening(intent, 1, 30, 20, false)
 	later := start.Add(time.Minute)
 	r.observe(o1, later)
-	want1, _ := vradmit.ResidenceWaitMillis(0, 1, 4)
+	want1, _ := backoff.ViewResidenceWaitMillis(0, 1, 4)
 	w, held, ok = r.wait(o1, intent, 2, later.Add(time.Second))
 	require.True(t, ok && held)
 	require.Equal(t, want1-1_000, w)
@@ -67,7 +68,7 @@ func TestResidenceViewZeroIsBoundToTheDerivedIntentsAnchorCommit(t *testing.T) {
 	start := time.Now()
 	r := newVRResidence(start)
 	a, b := [32]byte{0xa}, [32]byte{0xb}
-	want, _ := vradmit.ResidenceWaitMillis(0, 0, 4)
+	want, _ := backoff.ViewResidenceWaitMillis(0, 0, 4)
 
 	early := opening(a, 0, 19, 20, true) // the anchor (round 20) is not committed yet
 	r.observe(early, start)
@@ -102,7 +103,7 @@ func TestResidenceAnAlreadyMatureCommitDoesNotRestartTheWait(t *testing.T) {
 	head, err := x.blockStore().Block(x.blockStore().GetHighQc().GetRound())
 	require.NoError(t, err)
 	intent := [32]byte{7}
-	s := vradmit.GenesisRootState(1, 4)
+	s := rootregistry.GenesisRootState(1, 4)
 	s.Backoff.Intent, s.Backoff.LastView, s.OpenUCTime = intent[:], 1, 1_000
 	raw, err := s.Encode()
 	require.NoError(t, err)
@@ -111,7 +112,7 @@ func TestResidenceAnAlreadyMatureCommitDoesNotRestartTheWait(t *testing.T) {
 	now := time.Now()
 	x.residence = &vrResidence{base: now, clock: func() time.Time { return now }}
 	x.observeVR() // the commit is learned
-	wait, ok := vradmit.ResidenceWaitMillis(0, 1, 4)
+	wait, ok := backoff.ViewResidenceWaitMillis(0, 1, 4)
 	require.True(t, ok)
 	now = now.Add(time.Duration(wait+50) * time.Millisecond)
 	block := &rctypes.BlockData{Epoch: 1, Round: 2, Payload: &rctypes.Payload{PosControls: []rctypes.PosControl{{Registry: true, Op: rctypes.OpHandoffView,
@@ -184,7 +185,7 @@ func TestPlannedAttemptIsCooldownAlignedInVRMode(t *testing.T) {
 	require.NoError(t, err, "the pre-VR planner plans past the lapse")
 	require.EqualValues(t, 4, k)
 
-	vr, err := vradmit.GenesisRootState(1, 4).Encode()
+	vr, err := rootregistry.GenesisRootState(1, 4).Encode()
 	require.NoError(t, err)
 	prepared.VR = vr
 	_, err = plannedAttempt(prepared, 130)

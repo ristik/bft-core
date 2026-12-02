@@ -27,9 +27,9 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
-	"github.com/unicitynetwork/bft-core/core/seed"
 	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
+	"github.com/unicitynetwork/bft-core/evm/archive/seed"
 )
 
 const seedHTTPTimeout = 30 * time.Second

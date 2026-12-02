@@ -8,8 +8,8 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
-
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -127,7 +127,7 @@ func (s ScheduleSource) Read(ctx context.Context) (vrrules.Evidence, error) {
 		return ev, err
 	}
 	for _, a := range acts {
-		ev.Schedule = append(ev.Schedule, vrschema.Activation{RuleID: a.RuleId, ReleaseDigest: a.ReleaseDigest, RootEpoch: a.RootEpoch,
+		ev.Schedule = append(ev.Schedule, epochrules.Activation{RuleID: a.RuleId, ReleaseDigest: a.ReleaseDigest, RootEpoch: a.RootEpoch,
 			NotBeforeUcTime: a.NotBeforeUcTime, State: a.State, ChangeID: a.ChangeId})
 	}
 	for i, ch := range changes {
@@ -138,7 +138,7 @@ func (s ScheduleSource) Read(ctx context.Context) (vrrules.Evidence, error) {
 		if err != nil {
 			continue // a pending change is a warning only; one that does not decode warns nothing
 		}
-		ev.Pending = append(ev.Pending, vrrules.PendingEntry{State: ChangeState(ch.State), Activation: vrschema.Activation{
+		ev.Pending = append(ev.Pending, vrrules.PendingEntry{State: ChangeState(ch.State), Activation: epochrules.Activation{
 			RuleID: sc.RuleID, ReleaseDigest: sc.ReleaseDigest, RootEpoch: sc.RootEpoch, NotBeforeUcTime: sc.NotBeforeUcTime, ChangeID: pending[i]}})
 	}
 	return ev, nil

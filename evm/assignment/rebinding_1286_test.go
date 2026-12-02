@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -13,14 +14,14 @@ import (
 // successor replaces o2's delegate b by a fresh node e (a new node id and key); the other three bindings are kept.
 type rebinding struct {
 	cur, succ *types.PartitionDescriptionRecord
-	root      []RootMember
-	bindings  []Binding
+	root      []epochtrust.RootMember
+	bindings  []epochtrust.Binding
 	auth      *Authorization
 	signers   map[string]keyed
 	ctx       PoPContext
 }
 
-func newRebinding(t *testing.T, succKeys func(old []keyed, fresh keyed) []keyed, bind func(succ *types.PartitionDescriptionRecord) []Binding) rebinding {
+func newRebinding(t *testing.T, succKeys func(old []keyed, fresh keyed) []keyed, bind func(succ *types.PartitionDescriptionRecord) []epochtrust.Binding) rebinding {
 	t.Helper()
 	cur, old := currentPDR(t)
 	root := rootOf("o", 9)
@@ -35,7 +36,7 @@ func newRebinding(t *testing.T, succKeys func(old []keyed, fresh keyed) []keyed,
 		infos[i] = x.info
 		signers[x.id] = x
 	}
-	succ, err := NewSuccessor(cur, infos)
+	succ, err := epochtrust.NewSuccessor(cur, infos)
 	require.NoError(t, err)
 	r := rebinding{cur: cur, succ: succ, root: root, auth: authFor(5, bytes.Clone(append([]byte{1}, make([]byte, 31)...)), base, k), signers: signers}
 	r.bindings = bind(succ)
@@ -46,11 +47,11 @@ func newRebinding(t *testing.T, succKeys func(old []keyed, fresh keyed) []keyed,
 // replaceB keeps a, c, d and replaces b by the fresh e; o2 (b's entity) takes e.
 func replaceB(old []keyed, fresh keyed) []keyed { return []keyed{old[0], fresh, old[2], old[3]} }
 
-func bindExplicit(pairs ...string) func(*types.PartitionDescriptionRecord) []Binding {
-	return func(*types.PartitionDescriptionRecord) []Binding {
-		out := make([]Binding, 0, len(pairs)/2)
+func bindExplicit(pairs ...string) func(*types.PartitionDescriptionRecord) []epochtrust.Binding {
+	return func(*types.PartitionDescriptionRecord) []epochtrust.Binding {
+		out := make([]epochtrust.Binding, 0, len(pairs)/2)
 		for i := 0; i < len(pairs); i += 2 {
-			out = append(out, Binding{RootNodeID: pairs[i], EVMNodeID: pairs[i+1]})
+			out = append(out, epochtrust.Binding{RootNodeID: pairs[i], EVMNodeID: pairs[i+1]})
 		}
 		return out
 	}
@@ -204,23 +205,23 @@ func rebindingPrimaryWorld(t *testing.T) *lifecycleWorld {
 	cur, _ := currentPDR(t)
 	cur.Validators = infos
 	w.current = cur
-	w.kRoot = []RootMember{{NodeID: "r1"}, {NodeID: "r2"}, {NodeID: "r3"}, {NodeID: "r4"}}
+	w.kRoot = []epochtrust.RootMember{{NodeID: "r1"}, {NodeID: "r2"}, {NodeID: "r3"}, {NodeID: "r4"}}
 	for i := range w.kRoot {
 		w.kRoot[i].Key, w.kRoot[i].Weight = bytes.Repeat([]byte{byte(10 + i)}, 33), 1
 	}
-	w.k = identitiesFor(w.kRoot, cur, []Binding{bind("r1", "a"), bind("r2", "b"), bind("r3", "c"), bind("r4", "d")}, "")
+	w.k = identitiesFor(w.kRoot, cur, []epochtrust.Binding{bind("r1", "a"), bind("r2", "b"), bind("r3", "c"), bind("r4", "d")}, "")
 	w.baseHash = mustAssignment(t, cur, w.k)
 	w.auth = authFor(5, w.body[:], w.baseHash, w.k)
 	e := newKey(t, "e")
 	w.keys["e"] = e
-	w.jRoot, w.jBindings = w.kRoot, []Binding{bind("r1", "a"), bind("r2", "b"), bind("r3", "c"), bind("r4", "e")}
-	succ, err := NewSuccessor(cur, []*types.NodeInfo{old[0].info, old[1].info, old[2].info, e.info})
+	w.jRoot, w.jBindings = w.kRoot, []epochtrust.Binding{bind("r1", "a"), bind("r2", "b"), bind("r3", "c"), bind("r4", "e")}
+	succ, err := epochtrust.NewSuccessor(cur, []*types.NodeInfo{old[0].info, old[1].info, old[2].info, e.info})
 	require.NoError(t, err)
 	w.jSucc, w.jIDs = succ, identitiesFor(w.jRoot, succ, w.jBindings, "")
 	w.j = w.primary(t, w.jIDs, w.jRoot, w.jBindings, succ, w.auth, 0)
 	require.NoError(t, VerifyInstalled(w.j, succ, cur, w.kRoot))
 	require.NoError(t, VerifyLifecycle(w.j, w.ctx(0, 0, false)))
-	w.installed, err = Activate(succ, 40)
+	w.installed, err = epochtrust.Activate(succ, 40)
 	require.NoError(t, err)
 	return w
 }
@@ -236,7 +237,7 @@ func TestTheRecoveryOfARebindingPrimaryReinstallsK(t *testing.T) {
 
 	t.Run("a recovery whose bindings swap K's delegates", func(t *testing.T) {
 		bad := rec
-		bad.Bindings = append([]Binding(nil), rec.Bindings...)
+		bad.Bindings = append([]epochtrust.Binding(nil), rec.Bindings...)
 		bad.Bindings[0].EVMNodeID, bad.Bindings[1].EVMNodeID = bad.Bindings[1].EVMNodeID, bad.Bindings[0].EVMNodeID
 		require.False(t, RecoversK(bad, rsucc))
 		require.ErrorIs(t, VerifyInstalled(bad, rsucc, w.installed, w.kRoot), ErrEVMOnly)

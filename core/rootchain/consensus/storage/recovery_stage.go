@@ -105,7 +105,11 @@ func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 		return err
 	}
 	if local != nil && sm.CommittedHead.Anchor == nil {
-		genesis, err := trustedGenesis(local, hashAlg, orchestration, profile)
+		var pins *GenesisPins
+		if anchorStore != nil {
+			pins = anchorStore.genesis
+		}
+		genesis, err := trustedGenesis(local, hashAlg, orchestration, pins, profile)
 		if err != nil {
 			return err
 		}

@@ -11,6 +11,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -81,9 +83,9 @@ func TestVRGenesisRejectsStorageWithoutCode(t *testing.T) {
 // re-planning the fixture reproduces its contracts input and the roots' identities exactly.
 func TestTheVRPlanIsReproducible(t *testing.T) {
 	v := vrFixtureInput(t)
-	var bindings []evmassign.Binding
+	var bindings []epochtrust.Binding
 	for _, i := range v.identities {
-		bindings = append(bindings, evmassign.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
+		bindings = append(bindings, epochtrust.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
 	}
 	word, err := vrHex("network", v.input.Network, 32)
 	require.NoError(t, err)
@@ -122,7 +124,7 @@ func TestTheRootsVRDeploymentIsTheGenesisPDRs(t *testing.T) {
 	dep, pins, err := loadVRRootDeployment(vrTestdata(t, "vr-deployment.json"), 3, confs)
 	require.NoError(t, err)
 	require.Equal(t, vrschema.ValidatorRegistry, dep.Registry)
-	require.Equal(t, vrschema.U64(3), dep.ChainID)
+	require.Equal(t, vrword.U64(3), dep.ChainID)
 	require.Equal(t, vrschema.SealRegistry, pins.SealRegistry)
 	_, _, err = loadVRRootDeployment(vrTestdata(t, "vr-deployment.json"), 4, confs)
 	require.ErrorIs(t, err, ErrVRGenesis, "another root network")
@@ -190,7 +192,7 @@ func allocOf(g map[string]any, a common.Address) map[string]any {
 	panic("no account " + a.Hex())
 }
 
-func slotKey(g map[string]any, a common.Address, slot vrschema.Word) string {
+func slotKey(g map[string]any, a common.Address, slot vrword.Word) string {
 	st, _ := allocOf(g, a)["storage"].(map[string]any)
 	for k := range st {
 		if w, ok := bigWord(k); ok && w == slot {
@@ -201,7 +203,7 @@ func slotKey(g map[string]any, a common.Address, slot vrschema.Word) string {
 }
 
 // setSlot sets one allocated storage word (value as 0x hex; "0x00" clears it).
-func setSlot(t *testing.T, v *vrVerifyInput, a common.Address, slot vrschema.Word, value string) {
+func setSlot(t *testing.T, v *vrVerifyInput, a common.Address, slot vrword.Word, value string) {
 	editGenesis(t, v, func(g map[string]any) {
 		acct := allocOf(g, a)
 		st, _ := acct["storage"].(map[string]any)
@@ -214,7 +216,7 @@ func setSlot(t *testing.T, v *vrVerifyInput, a common.Address, slot vrschema.Wor
 }
 
 // bumpSlot changes the lowest byte of an allocated word by one (a one-byte mutation).
-func bumpSlot(t *testing.T, v *vrVerifyInput, a common.Address, slot vrschema.Word, delta int) {
+func bumpSlot(t *testing.T, v *vrVerifyInput, a common.Address, slot vrword.Word, delta int) {
 	editGenesis(t, v, func(g map[string]any) {
 		st := allocOf(g, a)["storage"].(map[string]any)
 		k := slotKey(g, a, slot)
@@ -290,7 +292,7 @@ func TestTheVRGenerationRefusesAnyMismatch(t *testing.T) {
 		"sol actual maxBatch": func(v *vrVerifyInput) {
 			setSlot(t, v, vr, V(vrschema.SlotHookLimits), lowerHex(func() []byte { w := packed([3]uint64{0, 4, 16}, [3]uint64{4, 4, 1}, [3]uint64{8, 4, 4}); return w[:] }()))
 		},
-		"sol actual governor signer": func(v *vrVerifyInput) { bumpSlot(t, v, governor, vrschema.U64(2), 1) },
+		"sol actual governor signer": func(v *vrVerifyInput) { bumpSlot(t, v, governor, vrword.U64(2), 1) },
 		"sol genesis chain id": func(v *vrVerifyInput) {
 			editGenesis(t, v, func(g map[string]any) { g["config"].(map[string]any)["chainId"] = 4 })
 		},
@@ -318,9 +320,9 @@ func TestTheVRGenerationRefusesAnyMismatch(t *testing.T) {
 		"missing facet": func(v *vrVerifyInput) {
 			editGenesis(t, v, func(g map[string]any) { delete(g["alloc"].(map[string]any), vrGenesisAddress(5).Hex()) })
 		},
-		"composer storage": func(v *vrVerifyInput) { setSlot(t, v, composer, vrschema.U64(1), "0x01") },
+		"composer storage": func(v *vrVerifyInput) { setSlot(t, v, composer, vrword.U64(1), "0x01") },
 		"an extra VR slot": func(v *vrVerifyInput) { setSlot(t, v, vr, V(27), "0x01") },
-		"PoA member state": func(v *vrVerifyInput) { setSlot(t, v, poa, vrschema.MapSlot(vrschema.U64(1), vrschema.Word{}), "0x05") },
+		"PoA member state": func(v *vrVerifyInput) { setSlot(t, v, poa, vrschema.MapSlot(vrword.U64(1), vrword.Word{}), "0x05") },
 		"a VR balance": func(v *vrVerifyInput) {
 			editGenesis(t, v, func(g map[string]any) { allocOf(g, vr)["balance"] = "0x1" })
 		},
@@ -464,7 +466,7 @@ func vrDevFixtureInput(t *testing.T) vrVerifyInput {
 	v.urethFlags, v.feeCollector = strings.TrimSpace(string(flags)), "0x00000000000000000000000000000000000000fe"
 	var funded map[string]string
 	require.NoError(t, vrStrictJSON(dir("dev-funded-accounts.json"), &funded))
-	v.funded = map[common.Address]vrschema.Word{}
+	v.funded = map[common.Address]vrword.Word{}
 	for k, b := range funded {
 		w, ok := bigWord(b)
 		require.True(t, ok)
@@ -501,7 +503,7 @@ func TestADevGenerationsPremineIsExpectedNeverAHole(t *testing.T) {
 		"an owner not funded": {func(v *vrVerifyInput) { delete(v.funded, owner); deleteAlloc(t, v, owner) }, "dev funding does not fund " + owner.Hex()},
 		"a signer not funded": {func(v *vrVerifyInput) { delete(v.funded, signer); deleteAlloc(t, v, signer) }, "dev funding does not fund " + signer.Hex()},
 		"a listed premine not allocated": {func(v *vrVerifyInput) {
-			v.funded[common.HexToAddress("0x000000000000000000000000000000000000beef")] = vrschema.U64(1)
+			v.funded[common.HexToAddress("0x000000000000000000000000000000000000beef")] = vrword.U64(1)
 		}, "is not allocated"},
 		"a premine balance changed": {func(v *vrVerifyInput) {
 			editGenesis(t, v, func(g map[string]any) { allocOf(g, owner)["balance"] = "0x1" })
@@ -532,7 +534,7 @@ func TestADevGenerationsPremineIsExpectedNeverAHole(t *testing.T) {
 	// a non-dev generation takes no funding at all: the account is allocated, so only the dev rule can refuse it
 	beef := common.HexToAddress("0x000000000000000000000000000000000000beef")
 	v := vrFixtureInput(t)
-	v.funded = map[common.Address]vrschema.Word{beef: vrschema.U64(123)}
+	v.funded = map[common.Address]vrword.Word{beef: vrword.U64(123)}
 	editGenesis(t, &v, func(g map[string]any) { g["alloc"].(map[string]any)[beef.Hex()] = map[string]any{"balance": "0x7b"} })
 	_, err = vrVerify(v)
 	require.ErrorContains(t, err, "funded accounts are a development generation's premine only")

@@ -2,6 +2,7 @@ package b1paired_test
 
 import (
 	"context"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -17,7 +18,7 @@ func TestDeriveProvesOnlyTheOpenTipAndTheAbsenceOfTheNewEntries(t *testing.T) {
 	e := newThreeEpochs(t)
 	h, err := e.pair.Authority.B1History(15)
 	require.NoError(t, err)
-	history, err := h.B1Entries(15)
+	history, err := b1projection.Entries(h, 15)
 	require.NoError(t, err)
 	require.Len(t, history, 3)
 	tipWords := func(epoch int) map[common.Hash]bool {

@@ -5,6 +5,8 @@ import (
 	"os"
 	"testing"
 
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
 
@@ -291,7 +293,7 @@ func TestD2_AuthenticationBoundary(t *testing.T) {
 
 	// The verified cert is for a different O_-.
 	b, _ = validSealBlock(cfg)
-	b.Companion.Witness.UC.Cert.OriginID = Hash32{9}
+	b.Companion.Witness.UC.Cert.OriginID = epochtrust.Hash32{9}
 	if r := ValidateImport(b, cfg); r.OK || r.Code != "companion_unauthenticated" {
 		t.Fatalf("cert for a different O_- accepted: %+v", r)
 	}
@@ -404,7 +406,7 @@ func TestD2_CertificateBoundaryFixtures(t *testing.T) {
 	ri := RootInput{
 		Version: ProfileVersion, NetworkID: oOK.NetworkID, PartitionID: 0x45564d00, ShardID: []byte{},
 		Round: trOK.Round, CertifiedEpoch: oOK.IR.Epoch, AuthorizedEpoch: trOK.Epoch,
-		ParentHash: rep(0xEE, 32), Origin: oOK, TE: TechnicalRecord{
+		ParentHash: rep(0xEE, 32), Origin: oOK, TE: observation.TechnicalRecord{
 			Round: trOK.Round, Epoch: trOK.Epoch, Leader: trOK.Leader,
 			StatHash: trOK.StatHash, FeeHash: trOK.FeeHash,
 		},

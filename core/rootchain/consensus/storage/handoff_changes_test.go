@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
@@ -42,7 +44,7 @@ func (f *assignmentFixture) addAggregator(t *testing.T) aggregatorShard {
 // fixture's context. mutate edits the successor before it is signed.
 func (f *assignmentFixture) replace(t *testing.T, a aggregatorShard, installed *types.PartitionDescriptionRecord, mutate func(*types.PartitionDescriptionRecord)) evmassign.Change {
 	t.Helper()
-	succ, err := evmassign.NewSuccessor(installed, []*types.NodeInfo{a.nextKey.info})
+	succ, err := epochtrust.NewSuccessor(installed, []*types.NodeInfo{a.nextKey.info})
 	require.NoError(t, err)
 	if mutate != nil {
 		mutate(succ)
@@ -70,7 +72,7 @@ func TestFreezeAdmitsAnAggregatorKeyReplacementOnlyWhenItReplacesTheInstalledCon
 			stale := *a.conf
 			stale.T2Timeout += time.Second
 			return []evmassign.Change{f.replace(t, a, &stale, nil)}
-		}, evmassign.ErrContext},
+		}, handoffstate.ErrCandidateContext},
 		{"a shard that does not exist", func(t *testing.T, f *assignmentFixture, a aggregatorShard) []evmassign.Change {
 			ghost := *a.conf
 			ghost.PartitionID = 77
@@ -156,7 +158,7 @@ func TestAggregatorKeyReplacementActivatesAtTheBoundaryAndSurvivesRestart(t *tes
 	}
 	s := restart()
 	first := f.addSuccessorBlock(t, s, 7, anchor)
-	newHash, err := evmassign.PDRHash(confs[a.key])
+	newHash, err := epochtrust.PDRHash(confs[a.key])
 	require.NoError(t, err)
 	check := func(block *ExecutedBlock, when string) {
 		t.Helper()
@@ -186,7 +188,7 @@ func TestAggregatorKeyReplacementActivatesAtTheBoundaryAndSurvivesRestart(t *tes
 		require.NoError(t, err)
 		require.EqualValues(t, 1, repaired[f.shard].Epoch)
 		require.EqualValues(t, 1, repaired[a.key].Epoch)
-		got, err := evmassign.PDRHash(repaired[a.key])
+		got, err := epochtrust.PDRHash(repaired[a.key])
 		require.NoError(t, err)
 		require.Equal(t, newHash, got, "the repaired aggregator entry is the identical derived configuration")
 	})
@@ -327,7 +329,7 @@ func TestRotationKeepingTheNodeIDRefusesTheRetiredKey(t *testing.T) {
 	// the replacing root entity takes over old-a's place and delegates the rotated ev-a (same id, new key); the others are unchanged
 	f.replacedRoot, f.replacementEVM = "old-a", "ev-a"
 	f.nextKeys = []evmKey{rotatedEVM, f.oldKeys[1], f.oldKeys[2], f.oldKeys[3]}
-	succ, err := evmassign.NewSuccessor(f.current, []*types.NodeInfo{f.nextKeys[0].info, f.nextKeys[1].info, f.nextKeys[2].info, f.nextKeys[3].info})
+	succ, err := epochtrust.NewSuccessor(f.current, []*types.NodeInfo{f.nextKeys[0].info, f.nextKeys[1].info, f.nextKeys[2].info, f.nextKeys[3].info})
 	require.NoError(t, err)
 	f.succ = succ
 	f.changes = []evmassign.Change{f.replace(t, rotated, a.conf, nil)}

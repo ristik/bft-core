@@ -17,13 +17,13 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/install"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -472,7 +472,7 @@ func (r *Runtime) fenceBundle(b Bundle, epoch uint64) error {
 	if !ok || b.Snapshot == nil {
 		return fmt.Errorf("%w: epoch %d has no verified checkpoint", ErrBundle, epoch)
 	}
-	sched, err := vradmit.AuthenticatedSchedule(b.Snapshot.Control, v.ControlDigest)
+	sched, err := rootregistry.AuthenticatedSchedule(b.Snapshot.Control, v.ControlDigest)
 	if err != nil {
 		return errors.Join(ErrBundle, err)
 	}

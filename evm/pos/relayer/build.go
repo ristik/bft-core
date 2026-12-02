@@ -18,9 +18,9 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 var (
@@ -72,7 +72,7 @@ type Output struct {
 	Identities    []evmassign.Identity
 	Authorization *evmassign.Authorization
 	Validators    []*types.NodeInfo
-	Bindings      []evmassign.Binding
+	Bindings      []epochtrust.Binding
 	PopHashes     map[uint64][32]byte // custody id -> keccak256 of the stored possession signature
 }
 
@@ -255,7 +255,7 @@ func build(ctx context.Context, rd Reader, m Modules, resultID [32]byte, root Ro
 	out := &Output{ResultID: resultID, Attempt: pub.Attempt, Identities: jIDs.ids, Authorization: auth, PopHashes: map[uint64][32]byte{}}
 	for _, x := range jIDs.ids {
 		out.Validators = append(out.Validators, &types.NodeInfo{NodeID: x.EVMNodeID, SigKey: bytes.Clone(x.EVMKey), Stake: x.Weight})
-		out.Bindings = append(out.Bindings, evmassign.Binding{RootNodeID: x.RootNodeID, EVMNodeID: x.EVMNodeID})
+		out.Bindings = append(out.Bindings, epochtrust.Binding{RootNodeID: x.RootNodeID, EVMNodeID: x.EVMNodeID})
 		cid, _ := evmassign.CustodyID(x.StakingID)
 		var h [32]byte
 		var o []any

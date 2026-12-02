@@ -5,14 +5,16 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // supportCase is a gate input over the fixture: J the fixture's successors with fresh commitments for rule in their readiness, K the
 // given members, every K member in supporters committed in the table and referenced by the evidence.
-func supportCase(t *testing.T, w *world, rule vrschema.Activation, k []evmassign.Identity, supporters []evmassign.Identity) SupportInput {
-	var table SupportTable
+func supportCase(t *testing.T, w *world, rule epochrules.Activation, k []evmassign.Identity, supporters []evmassign.Identity) SupportInput {
+	var table rulesupport.SupportTable
 	var refs [][]byte
 	var err error
 	for _, m := range supporters {
@@ -26,13 +28,13 @@ func supportCase(t *testing.T, w *world, rule vrschema.Activation, k []evmassign
 		refs = append(refs, d[:])
 	}
 	sortRefs(refs)
-	cs := map[uint64][]vrschema.SupportCommitment{}
+	cs := map[uint64][]rulesupport.SupportCommitment{}
 	for _, m := range w.j {
 		id, _ := evmassign.CustodyID(m.StakingID)
-		cs[id] = []vrschema.SupportCommitment{w.commitment(m, rule.RuleID)}
+		cs[id] = []rulesupport.SupportCommitment{w.commitment(m, rule.RuleID)}
 	}
 	cert := w.certificate(0, cs)
-	return SupportInput{Network: fxNetwork, SuccessorEpoch: 2, Schedule: []vrschema.Activation{rule}, Table: table,
+	return SupportInput{Network: fxNetwork, SuccessorEpoch: 2, Schedule: []epochrules.Activation{rule}, Table: table,
 		Evidence: vrschema.RuleSupportEvidence{Refs: refs}, Readiness: cert.Readiness, IntentDigest: w.intent[:], J: w.j, K: k}
 }
 
@@ -50,7 +52,7 @@ func sortRefs(rs [][]byte) {
 // latched rules need no new commitment.
 func TestRuleSupportGate(t *testing.T) {
 	w := newWorld(t)
-	rule := vrschema.Activation{RuleID: vrschema.RuleID("fork-a"), RootEpoch: 3, State: vrschema.ActActive, ChangeID: 1}
+	rule := epochrules.Activation{RuleID: vrschema.RuleID("fork-a"), RootEpoch: 3, State: epochrules.ActActive, ChangeID: 1}
 	five := []evmassign.Identity{w.identity(1), w.identity(2), w.identity(3), w.identity(4), w.identity(5)}
 
 	t.Run("4/5 of K admits", func(t *testing.T) {
@@ -74,7 +76,7 @@ func TestRuleSupportGate(t *testing.T) {
 	})
 	t.Run("a latched rule needs no new commitment", func(t *testing.T) {
 		latched := rule
-		latched.State = vrschema.ActLatched
+		latched.State = epochrules.ActLatched
 		in := supportCase(t, w, latched, five, nil)
 		in.Readiness = w.certificate(0, nil).Readiness // no fresh commitments at all
 		for _, m := range w.j {
@@ -93,9 +95,9 @@ func TestRuleSupportGate(t *testing.T) {
 	})
 	t.Run("an unknown reference refuses", func(t *testing.T) {
 		in := supportCase(t, w, rule, five, five[:4])
-		in.Table = SupportTable{}
+		in.Table = rulesupport.SupportTable{}
 		err := VerifyRuleSupport(in)
-		require.ErrorIs(t, err, ErrSupport)
+		require.ErrorIs(t, err, rulesupport.ErrSupport)
 		require.NotErrorIs(t, err, ErrSupportWait)
 	})
 	t.Run("K readiness counts as support", func(t *testing.T) {
@@ -103,7 +105,7 @@ func TestRuleSupportGate(t *testing.T) {
 		raw, err := w.cand.Encode()
 		require.NoError(t, err)
 		for _, m := range five[:4] {
-			in.Evidence.KReadiness = append(in.Evidence.KReadiness, w.readiness(m, 0, raw, []vrschema.SupportCommitment{w.commitment(m, rule.RuleID)}))
+			in.Evidence.KReadiness = append(in.Evidence.KReadiness, w.readiness(m, 0, raw, []rulesupport.SupportCommitment{w.commitment(m, rule.RuleID)}))
 		}
 		require.NoError(t, VerifyRuleSupport(in))
 	})
@@ -112,22 +114,22 @@ func TestRuleSupportGate(t *testing.T) {
 func TestRuleSupportControl(t *testing.T) {
 	w := newWorld(t)
 	rule := vrschema.RuleID("fork-a")
-	sched := []vrschema.Activation{{RuleID: rule, RootEpoch: 9, State: vrschema.ActActive, ChangeID: 1}}
+	sched := []epochrules.Activation{{RuleID: rule, RootEpoch: 9, State: epochrules.ActActive, ChangeID: 1}}
 	c := w.commitment(w.k[0], rule)
-	tbl, err := ApplyRuleSupport(SupportTable{}, fxNetwork, []vrschema.SupportCommitment{c}, w.k, sched)
+	tbl, err := ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{c}, w.k, sched)
 	require.NoError(t, err)
 	require.Len(t, tbl.Entries, 1)
 
-	_, err = ApplyRuleSupport(SupportTable{}, fxNetwork, []vrschema.SupportCommitment{w.commitment(w.identity(5), rule)}, w.k, sched)
-	require.ErrorIs(t, err, ErrSupport, "not a committee binding")
-	_, err = ApplyRuleSupport(SupportTable{}, fxNetwork+1, []vrschema.SupportCommitment{c}, w.k, sched)
-	require.ErrorIs(t, err, ErrSupport, "another network")
-	_, err = ApplyRuleSupport(SupportTable{}, fxNetwork, []vrschema.SupportCommitment{w.commitment(w.k[0], vrschema.RuleID("x"))}, w.k, sched)
-	require.ErrorIs(t, err, ErrSupport, "no such rule")
+	_, err = ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{w.commitment(w.identity(5), rule)}, w.k, sched)
+	require.ErrorIs(t, err, rulesupport.ErrSupport, "not a committee binding")
+	_, err = ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork+1, []rulesupport.SupportCommitment{c}, w.k, sched)
+	require.ErrorIs(t, err, rulesupport.ErrSupport, "another network")
+	_, err = ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{w.commitment(w.k[0], vrschema.RuleID("x"))}, w.k, sched)
+	require.ErrorIs(t, err, rulesupport.ErrSupport, "no such rule")
 	forged := c
 	forged.Sig = w.commitment(w.k[1], rule).Sig
-	_, err = ApplyRuleSupport(SupportTable{}, fxNetwork, []vrschema.SupportCommitment{forged}, w.k, sched)
-	require.ErrorIs(t, err, ErrSupport, "another key's signature")
+	_, err = ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{forged}, w.k, sched)
+	require.ErrorIs(t, err, rulesupport.ErrSupport, "another key's signature")
 
 	// a newer commitment of the pair replaces the old; pruning keeps exactly the current bindings
 	again := w.commitment(w.k[0], rule)
@@ -136,12 +138,12 @@ func TestRuleSupportControl(t *testing.T) {
 	require.Len(t, tbl.Entries, 1)
 	rotated := append([]evmassign.Identity(nil), w.k...)
 	rotated[0].Generation = 2
-	require.Empty(t, tbl.Prune(rotated).Entries)
-	require.Len(t, tbl.Prune(w.k).Entries, 1)
+	require.Empty(t, PruneSupport(tbl, rotated).Entries)
+	require.Len(t, PruneSupport(tbl, w.k).Entries, 1)
 
 	raw, err := tbl.Encode()
 	require.NoError(t, err)
-	back, err := DecodeSupportTable(raw)
+	back, err := rulesupport.DecodeSupportTable(raw)
 	require.NoError(t, err)
 	require.Equal(t, tbl.Entries[0].Sig, back.Entries[0].Sig)
 }
@@ -151,7 +153,7 @@ func TestRuleSupportControl(t *testing.T) {
 func TestCommitmentDoesNotSurviveEVMOnlyRotation(t *testing.T) {
 	w := newWorld(t)
 	rule := vrschema.RuleID("fork-a")
-	sched := []vrschema.Activation{{RuleID: rule, RootEpoch: 9, State: vrschema.ActActive, ChangeID: 1}}
+	sched := []epochrules.Activation{{RuleID: rule, RootEpoch: 9, State: epochrules.ActActive, ChangeID: 1}}
 	old := w.k[0]
 	rotated := old
 	rotated.EVMNodeID = old.EVMNodeID + "-rotated"
@@ -161,31 +163,31 @@ func TestCommitmentDoesNotSurviveEVMOnlyRotation(t *testing.T) {
 
 	c := w.commitment(old, rule)
 	require.NoError(t, VerifyCommitment(c, old))
-	require.ErrorIs(t, VerifyCommitment(c, rotated), ErrSupport, "old-binding commitment against the rotated binding")
+	require.ErrorIs(t, VerifyCommitment(c, rotated), rulesupport.ErrSupport, "old-binding commitment against the rotated binding")
 
 	members := append([]evmassign.Identity{rotated}, w.k[1:]...)
-	_, err := ApplyRuleSupport(SupportTable{}, fxNetwork, []vrschema.SupportCommitment{c}, members, sched)
-	require.ErrorIs(t, err, ErrSupport, "ApplyRuleSupport refuses the old-binding commitment")
+	_, err := ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{c}, members, sched)
+	require.ErrorIs(t, err, rulesupport.ErrSupport, "ApplyRuleSupport refuses the old-binding commitment")
 
-	tbl, err := ApplyRuleSupport(SupportTable{}, fxNetwork, []vrschema.SupportCommitment{c}, w.k, sched)
+	tbl, err := ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{c}, w.k, sched)
 	require.NoError(t, err)
 	require.Len(t, tbl.Entries, 1)
-	require.Empty(t, tbl.Prune(members).Entries, "prune drops the old-binding entry")
-	require.Len(t, tbl.Prune(w.k).Entries, 1, "prune keeps it for the unchanged binding")
+	require.Empty(t, PruneSupport(tbl, members).Entries, "prune drops the old-binding entry")
+	require.Len(t, PruneSupport(tbl, w.k).Entries, 1, "prune keeps it for the unchanged binding")
 
 	fresh := w.commitment(rotated, rule)
 	require.NoError(t, VerifyCommitment(fresh, rotated))
-	tbl, err = ApplyRuleSupport(SupportTable{}, fxNetwork, []vrschema.SupportCommitment{fresh}, members, sched)
+	tbl, err = ApplyRuleSupport(rulesupport.SupportTable{}, fxNetwork, []rulesupport.SupportCommitment{fresh}, members, sched)
 	require.NoError(t, err)
 	require.Len(t, tbl.Entries, 1)
 
 	// the binding ref is signed: rewriting it to the new binding invalidates the signature
 	forged := c
 	forged.BindingRef = fresh.BindingRef
-	require.ErrorIs(t, VerifyCommitment(forged, rotated), ErrSupport, "replayed signature under a rewritten binding ref")
+	require.ErrorIs(t, VerifyCommitment(forged, rotated), rulesupport.ErrSupport, "replayed signature under a rewritten binding ref")
 	short := c
 	short.BindingRef = short.BindingRef[:31]
-	require.ErrorIs(t, VerifyCommitment(short, old), ErrSupport, "shape")
+	require.ErrorIs(t, VerifyCommitment(short, old), rulesupport.ErrSupport, "shape")
 }
 
 // bft-core#1398 (astra r2): successor admission over a full root schedule with every rule due, the genesis entry included: J's readiness
@@ -193,21 +195,21 @@ func TestCommitmentDoesNotSurviveEVMOnlyRotation(t *testing.T) {
 // materializes into a valid durable table. A 66th distinct rule is past the table's bound.
 func TestSupportAdmitsAFullSchedule(t *testing.T) {
 	w := newWorld(t)
-	sch := []vrschema.Activation{{RuleID: vrschema.RuleID("freeze-commit-expiry-v1-n24"), RootEpoch: 1, State: vrschema.ActLatched}}
-	for i := uint64(1); i <= vrschema.MaxActivations; i++ {
-		sch = append(sch, vrschema.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), RootEpoch: 3, State: vrschema.ActActive, ChangeID: i})
+	sch := []epochrules.Activation{{RuleID: vrschema.RuleID("freeze-commit-expiry-v1-n24"), RootEpoch: 1, State: epochrules.ActLatched}}
+	for i := uint64(1); i <= epochrules.MaxActivations; i++ {
+		sch = append(sch, epochrules.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), RootEpoch: 3, State: epochrules.ActActive, ChangeID: i})
 	}
 	required := RequiredRules(sch, 2)
-	require.Len(t, required, vrschema.SupportRules)
-	commitments := func(m evmassign.Identity, rules []vrschema.Activation) []vrschema.SupportCommitment {
-		var cs []vrschema.SupportCommitment
+	require.Len(t, required, rulesupport.SupportRules)
+	commitments := func(m evmassign.Identity, rules []epochrules.Activation) []rulesupport.SupportCommitment {
+		var cs []rulesupport.SupportCommitment
 		for _, r := range rules {
 			cs = append(cs, w.commitment(m, r.RuleID))
 		}
 		return cs
 	}
 	five := []evmassign.Identity{w.identity(1), w.identity(2), w.identity(3), w.identity(4), w.identity(5)}
-	var table SupportTable
+	var table rulesupport.SupportTable
 	var err error
 	for _, m := range five[:4] {
 		table, err = table.Add(commitments(m, required)...)
@@ -215,7 +217,7 @@ func TestSupportAdmitsAFullSchedule(t *testing.T) {
 	}
 	raw, err := table.Encode()
 	require.NoError(t, err, "a table of 65 distinct rules is valid")
-	_, err = DecodeSupportTable(raw)
+	_, err = rulesupport.DecodeSupportTable(raw)
 	require.NoError(t, err)
 	var refs [][]byte
 	for _, e := range table.Entries {
@@ -223,7 +225,7 @@ func TestSupportAdmitsAFullSchedule(t *testing.T) {
 		refs = append(refs, d[:])
 	}
 	sortRefs(refs)
-	cs := map[uint64][]vrschema.SupportCommitment{}
+	cs := map[uint64][]rulesupport.SupportCommitment{}
 	for _, m := range w.j {
 		id, _ := evmassign.CustodyID(m.StakingID)
 		cs[id] = commitments(m, required)
@@ -232,7 +234,7 @@ func TestSupportAdmitsAFullSchedule(t *testing.T) {
 	in := SupportInput{Network: fxNetwork, SuccessorEpoch: 2, Schedule: sch, Table: table, Evidence: vrschema.RuleSupportEvidence{Refs: refs},
 		Readiness: cert.Readiness, IntentDigest: w.intent[:], J: w.j, K: five}
 	for _, r := range in.Readiness {
-		require.Len(t, r.Commitments, vrschema.SupportRules)
+		require.Len(t, r.Commitments, rulesupport.SupportRules)
 	}
 	require.NoError(t, VerifyRuleSupport(in), "the successor is admitted over all 65 due rules")
 	materialized, err := MaterializeJ(in.Table, in.Readiness, in.J)
@@ -241,7 +243,7 @@ func TestSupportAdmitsAFullSchedule(t *testing.T) {
 	require.NoError(t, err)
 
 	// the fence of the gate is kept: a successor without one due rule's commitment waits
-	short := map[uint64][]vrschema.SupportCommitment{}
+	short := map[uint64][]rulesupport.SupportCommitment{}
 	for id, c := range cs {
 		short[id] = c[:len(c)-1]
 	}
@@ -253,5 +255,5 @@ func TestSupportAdmitsAFullSchedule(t *testing.T) {
 	if err == nil {
 		_, err = over.Encode()
 	}
-	require.ErrorIs(t, err, ErrSupport)
+	require.ErrorIs(t, err, rulesupport.ErrSupport)
 }

@@ -4,13 +4,13 @@ import (
 	"crypto"
 	"log/slog"
 
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -100,8 +100,8 @@ func NewMockOrchestrationForTest(confs func(uint64) (map[types.PartitionShardID]
 }
 
 // AckVRForTest projects the VR acknowledgement of the pending handoffs of state over the VR root state vr: the records, and both states after.
-func AckVRForTest(state rootrecords.State, vr vradmit.RootState, candidates interface{ HandoffCandidate([]byte) ([]byte, error) }, round, timestamp,
-	evmEpoch uint64) ([]rootrecords.Record, rootrecords.State, vradmit.RootState, error) {
+func AckVRForTest(state rootrecords.State, vr rootregistry.RootState, candidates interface{ HandoffCandidate([]byte) ([]byte, error) }, round, timestamp,
+	evmEpoch uint64) ([]rootrecords.Record, rootrecords.State, rootregistry.RootState, error) {
 	p := posStep{on: true, state: state}
 	v := vrStep{on: true, state: vr}
 	err := p.ackVR(&v, candidates, round, timestamp, evmEpoch)
@@ -169,7 +169,7 @@ func VRQueryForTest(b *ExecutedBlock, orch Orchestration, svc *PosServices, a *T
 	if err != nil {
 		return VRIntentQuery{}, err
 	}
-	s, err := vradmit.DecodeRootState(b.ShardState.Control.VR)
+	s, err := rootregistry.DecodeRootState(b.ShardState.Control.VR)
 	if err != nil {
 		return VRIntentQuery{}, err
 	}

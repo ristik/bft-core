@@ -6,12 +6,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // The epoch starts at the committed activation round, not at the first block the new committee manages to propose: rounds that time
@@ -36,12 +36,12 @@ func TestActivationHoldsWhenTheFirstNewEpochRoundsTimeOut(t *testing.T) {
 			s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
 			require.NoError(t, err)
 			block := f.addSuccessorBlock(t, s, first, anchor) // its parent is the anchor: nothing was certified in the timed-out rounds
-			evmHash, err := evmassign.PDRHash(h.activated)
+			evmHash, err := epochtrust.PDRHash(h.activated)
 			require.NoError(t, err)
 			evm := block.ShardState.States[f.shard]
 			require.Equal(t, evmHash[:], []byte(evm.ShardConfHash), "the EVM assignment is installed")
 			require.EqualValues(t, 1, evm.TR.Epoch)
-			aggHash, err := evmassign.PDRHash(confs[a.key])
+			aggHash, err := epochtrust.PDRHash(confs[a.key])
 			require.NoError(t, err)
 			agg := block.ShardState.States[a.key]
 			require.Equal(t, aggHash[:], []byte(agg.ShardConfHash), "and so is the aggregator key replacement")
@@ -178,7 +178,7 @@ func TestFirstBlockOfAnEpochAfterARestartReloadsTheAnchorFromTheDatabase(t *test
 	require.EqualValues(t, anchor.Slot, root.GetRound(), "the anchor is reloaded as the root")
 	require.True(t, isEpochAnchorRoot(root), "and it is still recognized as an epoch anchor")
 	got := f.addSuccessorBlock(t, restarted, 8, root.BlockData.Anchor)
-	evmHash, err := evmassign.PDRHash(h.activated)
+	evmHash, err := epochtrust.PDRHash(h.activated)
 	require.NoError(t, err)
 	require.Equal(t, evmHash[:], []byte(got.ShardState.States[f.shard].ShardConfHash), "the reloaded anchor activates the committed assignment")
 	require.Equal(t, want.ShardState.States[f.shard].ShardConfHash, got.ShardState.States[f.shard].ShardConfHash)

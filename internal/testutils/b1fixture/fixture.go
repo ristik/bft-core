@@ -11,12 +11,14 @@ import (
 	"github.com/unicitynetwork/bft-core/b1registry"
 	"github.com/unicitynetwork/bft-core/b1state"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/pairedadmission"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection/authority"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
@@ -66,7 +68,7 @@ func newFixture(t *testing.T, other, start uint64) *Fixture {
 	require.NoError(t, err)
 	rt, err := q3active.New(q3active.Config{DB: memorydb.New(), Genesis: c.TrustBase})
 	require.NoError(t, err)
-	pair := &b1paired.Config{Profile: p, Authority: rt.B1Authority(), Records: EmptyRecords{UCTime: p.GenesisUCTime}, Proofs: func(_ context.Context, s registryproof.Snapshot, keys []common.Hash) ([][][]byte, error) {
+	pair := &b1paired.Config{Profile: p, Authority: b1runtime.Authority(rt), Records: EmptyRecords{UCTime: p.GenesisUCTime}, Proofs: func(_ context.Context, s registryproof.Snapshot, keys []common.Hash) ([][][]byte, error) {
 		return g.B1Proofs(keys), nil
 	}}
 	tr := certifiedchain.Technical(0)
@@ -81,7 +83,7 @@ func newFixture(t *testing.T, other, start uint64) *Fixture {
 	id, err := network.NodeIDFromPublicKeyBytes(key)
 	require.NoError(t, err)
 	require.NoError(t, uc.UnicitySeal.Sign(id.String(), c.Signer))
-	observation, err := rootinput.AuthenticateObservationV2(context.Background(), rootinput.ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardID: types.ShardID{}, ShardConfHash: g.FullShardConfHash().Bytes(), RootEpoch: 1, TrustBases: rt.Trust(nil)}, uc, tr)
+	observation, err := rootinput.AuthenticateObservationV2(context.Background(), observation.ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardID: types.ShardID{}, ShardConfHash: g.FullShardConfHash().Bytes(), RootEpoch: 1, TrustBases: rt.Trust(nil)}, uc, tr)
 	require.NoError(t, err)
 	return &Fixture{pair, g, origin, parent, observation, uc, tr, c, h, rt}
 }

@@ -8,9 +8,9 @@ import (
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/spf13/cobra"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -96,14 +96,14 @@ func buildUpgradeReport(cmd *cobra.Command, gc *govChain) (*upgradeReport, error
 		r.Supported = append(r.Supported, n)
 	}
 	name := func(id [32]byte) string {
-		if n, ok := known[vrschema.Word(id)]; ok {
+		if n, ok := known[vrword.Word(id)]; ok {
 			return n
 		}
 		return "unknown rule " + hexutil.Encode(id[:])[:14] + "…"
 	}
 	add := func(e upgradeEntry, id [32]byte) {
 		e.Rule, e.RuleID = name(id), hexutil.Encode(id[:])
-		e.Supported = known.Has(vrschema.Word(id))
+		e.Supported = known.Has(vrword.Word(id))
 		e.EpochsRemaining = int64(e.RootEpoch) - int64(gc.cfg.KnownRootEpoch)
 		if !e.Supported {
 			r.UpgradeRequired = true

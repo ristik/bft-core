@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"time"
 
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -11,7 +13,7 @@ import (
 // Deterministic fixture world shared by the generators.
 var (
 	fxNetwork     = w("unicity.vr.schema.test-network")
-	fxChainID     = U64(3)
+	fxChainID     = vrword.U64(3)
 	fxRootNetwork = uint64(3)
 	fxModule      = [20]byte{0xa0, 19: 0x01}
 	fxOther       = [20]byte{0xb0, 19: 0x02}
@@ -27,11 +29,11 @@ func fxRegistration(i int, nonce uint64) Registration {
 		Payee: payee, Nonce: nonce}
 }
 
-func fxMember(id uint64, resultID Word) Member {
+func fxMember(id uint64, resultID vrword.Word) Member {
 	return MemberOf(id, 1, 1, 1, fxRegistration(int(id), 0), PoaExposureDigest(fxNetwork, fxChainID, ValidatorRegistry, resultID, id))
 }
 
-func fxMembers(n int, resultID Word) []Member {
+func fxMembers(n int, resultID vrword.Word) []Member {
 	ms := make([]Member, n)
 	for i := range ms {
 		ms[i] = fxMember(uint64(i+1), resultID)
@@ -84,8 +86,8 @@ func mustChange(kind uint8, vals ...any) []byte {
 	return b
 }
 
-func pdrHash(p *types.PartitionDescriptionRecord) Word {
-	h, err := evmassign.PDRHash(p)
+func pdrHash(p *types.PartitionDescriptionRecord) vrword.Word {
+	h, err := epochtrust.PDRHash(p)
 	if err != nil {
 		panic(err)
 	}

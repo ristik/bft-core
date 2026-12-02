@@ -6,8 +6,8 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // ErrFreeze is returned by the V3 freeze rules for a body, predecessor or receipt set the old committee must not endorse.
@@ -32,7 +32,7 @@ func (FreezeRules) VerifyBody(raw []byte) (storage.V3Body, error) {
 	for i, m := range b.Members {
 		members[i] = trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight}
 	}
-	operator, err := evmroot.D4OperatorCandidateDigest(b.Members)
+	operator, err := handoffstate.D4OperatorCandidateDigest(b.Members)
 	if err != nil {
 		return storage.V3Body{}, errors.Join(ErrFreeze, err)
 	}

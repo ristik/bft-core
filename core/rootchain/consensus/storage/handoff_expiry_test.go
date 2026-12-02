@@ -8,10 +8,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -202,8 +203,8 @@ func TestLegacyPrepareArithmeticIsIntegrationsAtTheMaximumRound(t *testing.T) {
 	legacyFloorRefuses := func(activation, ordered uint64) bool { return activation < ordered+prepareActivationFloor }
 	legacyLapsed := func(ordered, round uint64) bool { return round > ordered+PrepareFreezeLapseRounds }
 
-	vr := vradmit.GenesisRootState(1, 4)
-	vr.Schedule = []rules.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word{0xcd},
+	vr := rootregistry.GenesisRootState(1, 4)
+	vr.Schedule = []rules.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrword.Word{0xcd},
 		RootEpoch: 2, State: rules.ActActive, ChangeID: 1}} // a governance activation at root epoch 2
 	vrBytes, err := vr.Encode()
 	require.NoError(t, err)

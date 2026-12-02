@@ -6,9 +6,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -21,7 +23,7 @@ const missRejectRound = 4_200 // root progress 4,199, past the request's cutoff 
 
 // withRequest makes the fixture's intent carry its PoP request (attempt 0, the rejection's).
 func (f *vxFixture) withRequest() {
-	f.intents.in.Request = vrschema.PoPRequest{Epoch: 1, Network: vxNetwork, Predecessor: bytes.Clone(f.body[:]), ResultID: bytes.Clone(f.r[:]), Attempt: 0,
+	f.intents.in.Request = possession.PoPRequest{Epoch: 1, Network: vxNetwork, Predecessor: bytes.Clone(f.body[:]), ResultID: bytes.Clone(f.r[:]), Attempt: 0,
 		Roster: []uint64{1, 2, 3, 5}, Intent: bytes.Clone(f.intent[:])}
 }
 
@@ -32,7 +34,7 @@ func (f *vxFixture) popRequest(round uint64) rctypes.PosControl {
 
 // missCert is the certificate of stakingID by the incumbents at the given positions (1..4 are r1..r4; 5 is the joiner, no incumbent), each
 // signing msgOf(request digest, stakingID).
-func (f *vxFixture) missCert(t *testing.T, r vrschema.PoPRequest, stakingID uint64, msgOf func([32]byte, uint64) []byte, signers ...uint64) rctypes.MissCertificate {
+func (f *vxFixture) missCert(t *testing.T, r possession.PoPRequest, stakingID uint64, msgOf func([32]byte, uint64) []byte, signers ...uint64) rctypes.MissCertificate {
 	d, err := r.Digest()
 	require.NoError(t, err)
 	c := rctypes.MissCertificate{StakingID: stakingID}
@@ -46,14 +48,14 @@ func (f *vxFixture) missCert(t *testing.T, r vrschema.PoPRequest, stakingID uint
 
 func statement(t *testing.T) func([32]byte, uint64) []byte {
 	return func(d [32]byte, id uint64) []byte {
-		b, err := vrschema.MissStatementBytes(d, id)
+		b, err := possession.MissStatementBytes(d, id)
 		require.NoError(t, err)
 		return b
 	}
 }
 
 // missWorld is a fixture whose result is due at the rejection, a committed PoP request, and the honest rejection without certificates.
-func missWorld(t *testing.T) (*vxFixture, *storage.ExecutedBlock, vrschema.PoPRequest, rctypes.PosControl) {
+func missWorld(t *testing.T) (*vxFixture, *storage.ExecutedBlock, possession.PoPRequest, rctypes.PosControl) {
 	f := newVXFixture(t)
 	f.progress = 100 + vrschema.Lifetime
 	f.attempt = 1
@@ -109,16 +111,16 @@ func TestACertifiedMissIsCommittedInItsOwnRecord(t *testing.T) {
 	require.Len(t, recs, 3)
 	require.Equal(t, []rootrecords.Kind{rootrecords.KindOutputRejected, rootrecords.KindPoPMissed, rootrecords.KindSessionClosed},
 		[]rootrecords.Kind{recs[0].Kind, recs[1].Kind, recs[2].Kind})
-	m, err := vrschema.DecodePoPMissed(recs[1].Data)
+	m, err := recordcodec.DecodePoPMissed(recs[1].Data)
 	require.NoError(t, err)
-	require.Equal(t, vrschema.PoPMissed{ResultID: f.r, Deadline: stored.Deadline, MissedBitmap: 0b1000}, m, "bit 3: the fourth roster member, id 5")
+	require.Equal(t, recordcodec.PoPMissed{ResultID: f.r, Deadline: stored.Deadline, MissedBitmap: 0b1000}, m, "bit 3: the fourth roster member, id 5")
 	require.Equal(t, recs[0].Progress, recs[1].Progress)
 	require.True(t, posState(t, rej).IsResolved(f.r))
 	require.Nil(t, rootState(t, rej).Request, "the rejection consumes the request")
 
 	// an incumbent: two members, each on its own certificate
 	two := f.must(req, f.block(req, missRejectRound, 1_900, nil, withMisses(c, f.missCert(t, stored, 2, statement(t), 1, 3, 4), cert)))
-	m, err = vrschema.DecodePoPMissed(two.ShardState.Records[1].Data)
+	m, err = recordcodec.DecodePoPMissed(two.ShardState.Records[1].Data)
 	require.NoError(t, err)
 	require.EqualValues(t, 0b1010, m.MissedBitmap)
 
@@ -144,7 +146,7 @@ func TestABadMissCertificateIsRefused(t *testing.T) {
 	otherRoster := stored
 	otherRoster.Roster = []uint64{1, 2, 3, 4, 5}
 	wrongDomain := func(d [32]byte, id uint64) []byte {
-		b, err := vrschema.MissStatementBytes(d, id)
+		b, err := possession.MissStatementBytes(d, id)
 		require.NoError(t, err)
 		return append([]byte("not a miss: "), b...)
 	}
@@ -158,10 +160,10 @@ func TestABadMissCertificateIsRefused(t *testing.T) {
 		"outside the committee": outside,
 	} {
 		require.ErrorIs(t, exec(req, missRejectRound, withMisses(c, cert)), storage.ErrVRControlRefused, name)
-		require.ErrorIs(t, exec(req, missRejectRound, withMisses(c, cert)), vrschema.ErrPoPMiss, name)
+		require.ErrorIs(t, exec(req, missRejectRound, withMisses(c, cert)), possession.ErrPoPMiss, name)
 	}
 	// one bad certificate refuses the control even beside a good one: the leader leaves the bad one out (it judges each alone)
-	require.ErrorIs(t, exec(req, missRejectRound, withMisses(c, f.missCert(t, stored, 2, statement(t), 1, 2), ok)), vrschema.ErrPoPMiss)
+	require.ErrorIs(t, exec(req, missRejectRound, withMisses(c, f.missCert(t, stored, 2, statement(t), 1, 2), ok)), possession.ErrPoPMiss)
 
 	// before the cutoff
 	early := 4_000
@@ -198,21 +200,21 @@ func TestABadMissCertificateIsRefused(t *testing.T) {
 // keep another member from being certified, nor the expiry from closing.
 func TestMissCertificatesArePerMember(t *testing.T) {
 	f, req, stored, c := missWorld(t)
-	committee := []vrschema.CommitteeMember{}
+	committee := []possession.CommitteeMember{}
 	for i := uint64(1); i <= 4; i++ {
-		committee = append(committee, vrschema.CommitteeMember{NodeID: f.members[i].root, Key: f.members[i].rk.pub, Weight: 1})
+		committee = append(committee, possession.CommitteeMember{NodeID: f.members[i].root, Key: f.members[i].rk.pub, Weight: 1})
 	}
 	certs := []rctypes.MissCertificate{f.missCert(t, stored, 2, statement(t), 4), f.missCert(t, stored, 5, statement(t), 2, 3, 4)}
 	// the leader keeps each certificate that alone reaches the quorum
 	var kept []rctypes.MissCertificate
 	for _, x := range certs {
-		if _, err := vrschema.VerifyMissCertificates(stored, storage.MissCertificatesOf([]rctypes.MissCertificate{x}), committee, 3); err == nil {
+		if _, err := possession.VerifyMissCertificates(stored, storage.MissCertificatesOf([]rctypes.MissCertificate{x}), committee, 3); err == nil {
 			kept = append(kept, x)
 		}
 	}
 	require.Len(t, kept, 1)
 	rej := f.must(req, f.block(req, missRejectRound, 1_900, nil, withMisses(c, kept...)))
-	m, err := vrschema.DecodePoPMissed(rej.ShardState.Records[1].Data)
+	m, err := recordcodec.DecodePoPMissed(rej.ShardState.Records[1].Data)
 	require.NoError(t, err)
 	require.EqualValues(t, 0b1000, m.MissedBitmap, "member 5 only")
 }
@@ -221,9 +223,9 @@ func TestMissCertificatesArePerMember(t *testing.T) {
 // epoch cannot be held: the executor stamps the block's epoch, and the block end drops the request once the epoch changes, which
 // vradmit's TestRootStateCarriesThePoPRequestOnlyWhileHeld covers; the executor's epoch check is the backstop.)
 func TestACertificateOfAnotherRequestIsRefused(t *testing.T) {
-	for name, edit := range map[string]func(*vrschema.PoPRequest){
-		"another attempt": func(r *vrschema.PoPRequest) { r.Attempt = 1 },
-		"another result":  func(r *vrschema.PoPRequest) { r.ResultID = bytes.Repeat([]byte{0x5a}, 32) },
+	for name, edit := range map[string]func(*possession.PoPRequest){
+		"another attempt": func(r *possession.PoPRequest) { r.Attempt = 1 },
+		"another result":  func(r *possession.PoPRequest) { r.ResultID = bytes.Repeat([]byte{0x5a}, 32) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newVXFixture(t)
@@ -256,11 +258,11 @@ func TestTheMissQuorumIsOfTheWholeCommittee(t *testing.T) {
 	}
 	require.NoError(t, exec(f.missCert(t, stored, 5, statement(t), 1, 2, 3)), "4 unit roots: quorum 3")
 	f.auth.Quorum = 4
-	require.ErrorIs(t, exec(f.missCert(t, stored, 5, statement(t), 1, 2, 3)), vrschema.ErrPoPMiss, "the trust base's threshold 4 binds")
+	require.ErrorIs(t, exec(f.missCert(t, stored, 5, statement(t), 1, 2, 3)), possession.ErrPoPMiss, "the trust base's threshold 4 binds")
 	require.NoError(t, exec(f.missCert(t, stored, 5, statement(t), 1, 2, 3, 4)))
 	f.auth.Quorum = 0
 	f.auth.Root = append(append([]trust.RootMember(nil), f.kRoot...), trust.RootMember{NodeID: f.members[5].root, Key: f.members[5].rk.pub, Weight: 1})
-	require.ErrorIs(t, exec(f.missCert(t, stored, 5, statement(t), 1, 2, 3)), vrschema.ErrPoPMiss, "five unit roots: quorum 4")
+	require.ErrorIs(t, exec(f.missCert(t, stored, 5, statement(t), 1, 2, 3)), possession.ErrPoPMiss, "five unit roots: quorum 4")
 	require.NoError(t, exec(f.missCert(t, stored, 5, statement(t), 1, 2, 3, 4)))
 }
 
@@ -270,5 +272,5 @@ func TestStatementsOfOneMemberCannotCertifyAnother(t *testing.T) {
 	of3 := f.missCert(t, stored, 3, statement(t), 1, 2, 3)
 	as5 := rctypes.MissCertificate{StakingID: 5, Sigs: of3.Sigs}
 	_, err := f.exec(req, f.block(req, missRejectRound, 1_900, nil, withMisses(c, as5)))
-	require.ErrorIs(t, err, vrschema.ErrPoPMiss)
+	require.ErrorIs(t, err, possession.ErrPoPMiss)
 }

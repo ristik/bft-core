@@ -16,7 +16,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -193,12 +193,12 @@ func newSecondHandoff(t *testing.T, source *anchorReplica, signers map[string]ab
 	for i, n := range old2.RootNodes {
 		members[i] = trust.Member{StakingID: fmt.Sprintf("epoch3-stake-%d", i), NodeID: n.NodeID, ConsensusKey: bytes.Clone(n.SigKey), Weight: 1}
 	}
-	digest, err := evmroot.D4OperatorCandidateDigest(members)
+	digest, err := handoffstate.D4OperatorCandidateDigest(members)
 	require.NoError(t, err)
 	activation := start + 6
 	body := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 3, EarliestActivation: activation, Members: members,
 		RootThreshold: 3, PredecessorHash: predecessor,
-		ChangeRecordHash: evmroot.D4CandidateContextHash(5, predecessor, 0, digest[:], activation)}
+		ChangeRecordHash: handoffstate.D4CandidateContextHash(5, predecessor, 0, digest[:], activation)}
 	require.NoError(t, body.Validate())
 	bodyID := body.Identity()
 

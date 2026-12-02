@@ -10,10 +10,11 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
@@ -57,14 +58,14 @@ func newAssignmentFixture(t *testing.T) *assignmentFixture {
 	f := &assignmentFixture{c: c, origin: o, blocks: []certifiedchain.Block{b0, b1}}
 	f.pdr[0] = c.Full
 	for epoch := 1; epoch <= 2; epoch++ {
-		succ, err := evmassign.NewSuccessor(f.pdr[epoch-1], f.pdr[epoch-1].Validators)
+		succ, err := epochtrust.NewSuccessor(f.pdr[epoch-1], f.pdr[epoch-1].Validators)
 		require.NoError(t, err)
 		succ.Validators[0].NodeID = "validator-" + string(rune('1'+epoch))
-		f.pdr[epoch], err = evmassign.Activate(succ, uint64(10*epoch))
+		f.pdr[epoch], err = epochtrust.Activate(succ, uint64(10*epoch))
 		require.NoError(t, err)
 	}
 	for i, p := range f.pdr {
-		h, err := evmassign.PDRHash(p)
+		h, err := epochtrust.PDRHash(p)
 		require.NoError(t, err)
 		f.hash[i] = h
 	}
@@ -79,8 +80,8 @@ func (f *assignmentFixture) snapshot(t *testing.T, b certifiedchain.Block, activ
 	return s
 }
 
-func (f *assignmentFixture) obsContext(rootEpoch uint64, extra ...[32]byte) ObservationContextV2 {
-	c := ObservationContextV2{NetworkID: 3, PartitionID: 8, ShardID: types.ShardID{}, ShardConfHash: f.origin.FullShardConfHash().Bytes(),
+func (f *assignmentFixture) obsContext(rootEpoch uint64, extra ...[32]byte) observation.ObservationContextV2 {
+	c := observation.ObservationContextV2{NetworkID: 3, PartitionID: 8, ShardID: types.ShardID{}, ShardConfHash: f.origin.FullShardConfHash().Bytes(),
 		RootEpoch: rootEpoch, TrustBases: stubTrustBases{tb: f.trust(rootEpoch)}}
 	if len(extra) != 0 {
 		// The installed per-epoch configurations: the genesis entry, then one per later shard epoch in order.
@@ -201,7 +202,7 @@ func TestAssignmentAcknowledgementDerivesWithNonzeroEpochs(t *testing.T) {
 				t.Skipf("mutation is refused by the transition codec itself: %v", err)
 			}
 			_, err = f.derive(t, p, snap, 11, o, raw)
-			require.ErrorIs(t, err, ErrV2Context)
+			require.ErrorIs(t, err, observation.ErrV2Context)
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
@@ -223,7 +224,7 @@ func TestAcknowledgementIsBoundToTheCertifiedOriginAndAuthorizedEpoch(t *testing
 		o, err := AuthenticateObservationV2(context.Background(), f.obsContext(2, f.hash[1], f.hash[1]), uc, tr)
 		require.NoError(t, err)
 		_, err = f.derive(t, p, snap, 11, o, raw)
-		require.ErrorIs(t, err, ErrV2Context)
+		require.ErrorIs(t, err, observation.ErrV2Context)
 		require.ErrorContains(t, err, "does not match the certified origin and authorized assignment")
 	})
 	t.Run("certified IR epoch differs from the transition's old epoch", func(t *testing.T) {
@@ -232,7 +233,7 @@ func TestAcknowledgementIsBoundToTheCertifiedOriginAndAuthorizedEpoch(t *testing
 		o, err := AuthenticateObservationV2(context.Background(), f.obsContext(2, f.hash[1]), uc, tr)
 		require.NoError(t, err)
 		_, err = f.derive(t, p, snap, 11, o, raw)
-		require.ErrorIs(t, err, ErrV2Context)
+		require.ErrorIs(t, err, observation.ErrV2Context)
 		require.ErrorContains(t, err, "does not match the certified origin and authorized assignment")
 	})
 }
@@ -264,7 +265,7 @@ func TestSupersessionAcknowledgementFoldsTheCommittedSpan(t *testing.T) {
 		lateObs, err := AuthenticateObservationV2(context.Background(), f.obsContext(3, f.hash[1], f.hash[2]), late, technicalAt(1, 21))
 		require.NoError(t, err)
 		_, err = f.derive(t, p, snap, 21, lateObs, raw)
-		require.ErrorIs(t, err, ErrV2Context)
+		require.ErrorIs(t, err, observation.ErrV2Context)
 		require.ErrorContains(t, err, "does not match the certified origin")
 	})
 	t.Run("the folded span must name the registry base", func(t *testing.T) {
@@ -273,7 +274,7 @@ func TestSupersessionAcknowledgementFoldsTheCommittedSpan(t *testing.T) {
 		raw, err := bad.Encode()
 		require.NoError(t, err)
 		_, err = f.derive(t, p, snap, 21, o, raw)
-		require.ErrorIs(t, err, ErrV2Context)
+		require.ErrorIs(t, err, observation.ErrV2Context)
 	})
 	t.Run("a chain that does not continue is refused by the fold", func(t *testing.T) {
 		gap := f.step(3, 1, f.hash[1], f.hash[2], 0xa2, p.Hash)
@@ -308,15 +309,15 @@ func TestEpochGuardsAreAuthenticatedValuesNotConstants(t *testing.T) {
 		o, err := AuthenticateObservationV2(context.Background(), f.obsContext(1, f.hash[1]), uc, tr)
 		require.NoError(t, err)
 		_, err = f.derive(t, p, snap, 11, o, nil)
-		require.ErrorIs(t, err, ErrV2Context)
+		require.ErrorIs(t, err, observation.ErrV2Context)
 		require.ErrorContains(t, err, "differs from the registry assignment")
 	})
 	t.Run("the root input refuses an authorized epoch ahead of the certified one without a transition", func(t *testing.T) {
-		ri := evmroot.RootInputV2{Version: evmroot.ProfileVersionV2, NetworkID: 3, PartitionID: 8, ShardID: []byte{0x80}, Round: 11,
+		ri := evmroot.RootInputV2{Version: observation.ProfileVersionV2, NetworkID: 3, PartitionID: 8, ShardID: []byte{0x80}, Round: 11,
 			CertifiedEpoch: 0, AuthorizedEpoch: 1, ParentHash: bytes.Repeat([]byte{1}, 32),
-			TE: evmroot.TechnicalRecord{Round: 11, Epoch: 1, Leader: "l", StatHash: bytes.Repeat([]byte{1}, 32), FeeHash: bytes.Repeat([]byte{2}, 32)}}
-		ri.Origin = evmroot.RootOriginV2{NetworkID: 3, RootRound: 12, RootEpoch: 2, UnicityTreeRoot: bytes.Repeat([]byte{1}, 32), InputVersion: 1,
-			IR:     evmroot.ShardInputRecord{Round: 1, Epoch: 0, PreviousHash: bytes.Repeat([]byte{2}, 32), Hash: bytes.Repeat([]byte{3}, 32), BlockHash: bytes.Repeat([]byte{4}, 32)},
+			TE: observation.TechnicalRecord{Round: 11, Epoch: 1, Leader: "l", StatHash: bytes.Repeat([]byte{1}, 32), FeeHash: bytes.Repeat([]byte{2}, 32)}}
+		ri.Origin = observation.RootOriginV2{NetworkID: 3, RootRound: 12, RootEpoch: 2, UnicityTreeRoot: bytes.Repeat([]byte{1}, 32), InputVersion: 1,
+			IR:     observation.ShardInputRecord{Round: 1, Epoch: 0, PreviousHash: bytes.Repeat([]byte{2}, 32), Hash: bytes.Repeat([]byte{3}, 32), BlockHash: bytes.Repeat([]byte{4}, 32)},
 			TRHash: bytes.Repeat([]byte{5}, 32), ShardConfHash: bytes.Repeat([]byte{6}, 32)}
 		require.ErrorContains(t, ri.Validate(), "without an acknowledgement transition")
 		ri.Transitions = [][]byte{{1}}
@@ -342,7 +343,7 @@ func TestObservationIsAuthenticatedUnderTheClaimedShardEpochsConfiguration(t *te
 		}
 	}
 	both := map[uint64][32]byte{0: f.hash[0], 1: f.hash[1]}
-	obs := func(installed map[uint64][32]byte) ObservationContextV2 {
+	obs := func(installed map[uint64][32]byte) observation.ObservationContextV2 {
 		c := f.obsContext(2)
 		c.ConfForEpoch = resolver(installed)
 		return c
@@ -405,7 +406,7 @@ func TestAcknowledgementRootEpochOrderingIsByEpochNotRound(t *testing.T) {
 		snap := f.snapshot(t, p, registryproof.Assignment{Set: true, ShardEpoch: 0, RootEpoch: 1, ActiveConfHash: f.origin.FullShardConfHash()})
 		for _, round := range []uint64{4, 5, 6} {
 			_, err := f.derive(t, p, snap, 11, observe(t, 1, round), raw)
-			require.ErrorIs(t, err, ErrV2Context, "round %d", round)
+			require.ErrorIs(t, err, observation.ErrV2Context, "round %d", round)
 			require.ErrorContains(t, err, "registry assignment")
 		}
 	})
@@ -420,7 +421,7 @@ func TestAcknowledgementRootEpochOrderingIsByEpochNotRound(t *testing.T) {
 		raw2, err := f.step(1, 0, f.hash[0], f.hash[1], 0xa1, p2.Hash).Encode()
 		require.NoError(t, err)
 		_, err = f.derive(t, p2, snap, 11, observe(t, 1, 99), raw2)
-		require.ErrorIs(t, err, ErrV2Context)
+		require.ErrorIs(t, err, observation.ErrV2Context)
 		require.ErrorContains(t, err, "registry assignment")
 	})
 }

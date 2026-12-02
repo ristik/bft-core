@@ -21,7 +21,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
@@ -818,7 +818,7 @@ func TestWrongParentEndorsementDoesNotBlockTheQuorum(t *testing.T) {
 		msg.FrozenParent, msg.ActivationRound, msg.Signer = bytes.Clone(parent), activation, who.PeerConf.ID.String()
 		record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: plan.Attempt, OrderedRound: 1, ActivationRound: activation,
 			PredecessorBodyID: predecessor, NextBodyID: id[:], Kind: "freeze",
-			FrozenID: evmroot.D4FrozenID(id[:], body.StateSummary, parent, plan.Candidate, plan.Attempt, predecessor)}
+			FrozenID: handoffstate.D4FrozenID(id[:], body.StateSummary, parent, plan.Candidate, plan.Attempt, predecessor)}
 		domain, err := storage.EndorsementBytes(record)
 		require.NoError(t, err)
 		abortDomain, err := storage.AbortEndorsementBytes(record)

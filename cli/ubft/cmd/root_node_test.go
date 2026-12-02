@@ -16,21 +16,19 @@ import (
 	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
-
-	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	testsig "github.com/unicitynetwork/bft-core/internal/testutils/sig"
 	testtb "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 var defaultPDR = &types.PartitionDescriptionRecord{
@@ -290,7 +288,7 @@ func TestLoadShardConfsEnablesTheHandoffProfileFirst(t *testing.T) {
 		require.NoError(t, err)
 		pub, err := verifier.MarshalPublicKey()
 		require.NoError(t, err)
-		return &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: evmassign.EVMPartitionTypeID,
+		return &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: epochtrust.EVMPartitionTypeID,
 			UnitIDLen: 256, TypeIDLen: 32, T2Timeout: 2500 * time.Millisecond, EpochStart: 1,
 			Validators: []*types.NodeInfo{{NodeID: "16Uiu2HAmRfQpGuuCgV22ndLtYGpdJcfUKtNJwD79nJ9tCZ8cfjFr", SigKey: pub, Stake: 1}}}
 	}

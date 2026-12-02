@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 )
 
 // The live-vote residence rule of a validator-registry chain (design section 5.3.2, schema section 10.5): an honest root votes for a
@@ -92,7 +92,7 @@ func (r *vrResidence) wait(o storage.VROpening, intent [32]byte, view uint64, no
 	if r.key != (residenceKey{epoch: b.Epoch, attempt: b.Attempt, view: view - 1, intent: intent}) {
 		return 0, false, false // the held opening is of another intent
 	}
-	w, finite := vradmit.ResidenceWaitMillis(b.Level, view-1, b.N)
+	w, finite := backoff.ViewResidenceWaitMillis(b.Level, view-1, b.N)
 	if !finite {
 		return 0, false, false
 	}

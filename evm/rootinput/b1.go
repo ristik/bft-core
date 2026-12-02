@@ -11,9 +11,9 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/unicitynetwork/bft-core/b1registry"
 	"github.com/unicitynetwork/bft-core/b1state"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/b1authority"
 )
 
@@ -28,14 +28,14 @@ type RecordsSource interface {
 	// Cursor is the current progress and UC time, and the length and tip of the complete source log, as of the committed root block
 	// the origin names. The origin carries what authenticates it (its unicity tree root, round, epoch and reference time), so a source
 	// can check the state it is served against it. Records ordered after that block are not part of it.
-	Cursor(ctx context.Context, origin evmroot.RootOriginV2) (rootrecords.Cursor, error)
+	Cursor(ctx context.Context, origin observation.RootOriginV2) (rootrecords.Cursor, error)
 }
 
 // B1Config is local deployment configuration. Proofs fetches untrusted storage
 // proof nodes for the named verified parent; it cannot grant authority.
 type B1Config struct {
 	Profile b1state.Profile
-	// Authority is minted by q3active.Runtime.B1Authority.
+	// Authority is minted by the B1 projection of the verified root runtime.
 	Authority *b1authority.Source
 	Proofs    func(context.Context, registryproof.Snapshot, []common.Hash) ([][][]byte, error)
 	// Records derives the mandatory root-record import. A fresh profile cannot admit a block without it.

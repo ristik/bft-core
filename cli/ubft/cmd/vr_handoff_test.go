@@ -9,16 +9,17 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
-	"github.com/unicitynetwork/bft-core/core/rootchain/posreject"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
+	"github.com/unicitynetwork/bft-core/evm/pos/reject"
+	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
+	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
@@ -181,7 +182,7 @@ func TestTheVRHandoffWiringInRootNodeRun(t *testing.T) {
 	require.NoError(t, checkVRHandoffWired(nil, false))
 
 	want := vrstate.Pins{Registry: [20]byte{1}, RegistryCode: [32]byte{2}}
-	reg := &storage.VRServices{Deployment: vradmit.Deployment{RootNetwork: 3, ChainID: vrschema.U64(7)}, State: vrstate.Authority{Pins: want}}
+	reg := &storage.VRServices{Deployment: vradmit.Deployment{RootNetwork: 3, ChainID: vrword.U64(7)}, State: vrstate.Authority{Pins: want}}
 	_, _, on, err = vrHandoffWiring(reg, "")
 	require.ErrorIs(t, err, ErrVRHandoffCmd, "a VR-mode root without an execution client fails at startup")
 	require.False(t, on)

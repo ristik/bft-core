@@ -5,19 +5,22 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 )
 
 // BranchState is the authenticated state at a proposal's certified parent.
 // Every byte represented here is copied on an old suffix. Round and QC metadata
 // live outside it. Missing parent state cannot be interpreted as pre-handoff.
 type D4BranchState struct {
-	Control     *ControlState
-	Shards      []ShardSnapshot
+	Control     *handoffstate.ControlState
+	Shards      []handoffstate.ShardSnapshot
 	PendingWork [][]byte
 }
 
 func (s D4BranchState) Clone() D4BranchState {
-	out := D4BranchState{PendingWork: make([][]byte, len(s.PendingWork)), Shards: make([]ShardSnapshot, len(s.Shards))}
+	out := D4BranchState{PendingWork: make([][]byte, len(s.PendingWork)), Shards: make([]handoffstate.ShardSnapshot, len(s.Shards))}
 	if s.Control != nil {
 		c := *s.Control
 		out.Control = &c
@@ -58,16 +61,16 @@ type D4Proposal struct {
 
 func CanVoteOldSuffix(parent *D4BranchState, p D4Proposal) error {
 	if parent == nil || parent.Control == nil {
-		return ErrD4Unready
+		return handoffmodel.ErrD4Unready
 	}
 	if parent.Control.Phase != "committed" {
 		return nil
 	}
 	if p.Epoch != parent.Control.Epoch || p.Round <= parent.Control.OrderedRound {
-		return ErrD4Epoch
+		return handoffmodel.ErrD4Epoch
 	}
 	if p.PayloadKind != "" || len(p.Payload) != 0 || p.ScheduledConfig || p.NextEpoch || p.TimeoutUpdate || p.HiddenMutation {
-		return ErrD4Suffix
+		return handoffmodel.ErrD4Suffix
 	}
 	return nil
 }
@@ -116,7 +119,7 @@ type D4Consumer struct {
 	TimeoutCount, RevertCount        uint64
 }
 
-func (c *D4Consumer) Install(v VerifiedHandoff) {
+func (c *D4Consumer) Install(v handoffmodel.VerifiedHandoff) {
 	c.TransitionInstalled = true
 	c.OldEpoch = v.Epoch
 	c.NewEpoch = v.Epoch + 1
@@ -129,42 +132,42 @@ func (c *D4Consumer) Install(v VerifiedHandoff) {
 }
 func CanAcceptShardUC(c *D4Consumer, u D4ShardUC) error {
 	if !u.Valid || u.SignerEpoch != u.Position.Epoch {
-		return ErrD4Proof
+		return handoffmodel.ErrD4Proof
 	}
 	if !c.TransitionInstalled {
 		// This model starts with an existing old certificate. A fresh consumer
 		// with Current == nil needs a separate verified checkpoint import.
 		if c.Current == nil || u.Position.Epoch != c.Current.Position.Epoch || !c.Current.Position.Less(u.Position) {
-			return ErrD4Epoch
+			return handoffmodel.ErrD4Epoch
 		}
 		// A higher-round same-IR old UC may be a minted terminal repeat. Until
 		// the checkpoint supplies IR_H, defer its effects and fetch evidence.
 		if c.OrderedRound != 0 && u.Position.Round >= c.OrderedRound && bytes.Equal(u.InputRecord, c.Current.InputRecord) {
-			return ErrD4Unready
+			return handoffmodel.ErrD4Unready
 		}
 		return nil
 	}
 	if u.Position.Epoch == c.OldEpoch {
 		if u.Position.Round >= c.OrderedRound && bytes.Equal(u.Root, c.TerminalRoot) && bytes.Equal(u.InputRecord, c.TerminalIR[u.Shard]) {
-			return ErrD4TerminalRepeat
+			return handoffmodel.ErrD4TerminalRepeat
 		}
-		return ErrD4Epoch
+		return handoffmodel.ErrD4Epoch
 	}
 	if u.Position.Epoch != c.NewEpoch || !c.Ready {
-		return ErrD4Epoch
+		return handoffmodel.ErrD4Epoch
 	}
 	expected, known := c.TerminalIR[u.Shard]
 	if !known || len(u.Root) != 32 {
-		return ErrD4Proof
+		return handoffmodel.ErrD4Proof
 	}
 	if c.Current != nil && c.Current.Position.Epoch == c.NewEpoch {
 		expected = c.Current.InputRecord
 	}
 	if !bytes.Equal(u.ParentIR, expected) {
-		return ErrD4Proof
+		return handoffmodel.ErrD4Proof
 	}
 	if c.Current != nil && !c.Current.Position.Less(u.Position) {
-		return ErrD4Epoch
+		return handoffmodel.ErrD4Epoch
 	}
 	return nil
 }
@@ -180,7 +183,7 @@ func (c *D4Consumer) Accept(u D4ShardUC) error {
 		cp := u
 		c.Current = &cp
 		c.History = append(c.History, cp)
-	} else if errors.Is(e, ErrD4TerminalRepeat) {
+	} else if errors.Is(e, handoffmodel.ErrD4TerminalRepeat) {
 		c.History = append(c.History, u)
 	}
 	return e
@@ -267,7 +270,7 @@ func D4TraceNames() []string {
 // Each probe is applied to independent state and checked against committed
 // history or certificate history, so removing an admission guard creates a
 // visible invariant violation rather than merely changing an expected error.
-func ExploreD4GuardInvariants(parent D4BranchState, v VerifiedHandoff, g EpochGenesis, newTrust D4TrustBase) error {
+func ExploreD4GuardInvariants(parent D4BranchState, v handoffmodel.VerifiedHandoff, g handoffstate.EpochGenesis, newTrust handoffmodel.D4TrustBase) error {
 	baseline := parent.Clone()
 	payload := D4Proposal{Epoch: v.Epoch, Round: v.OrderRound + 1, PayloadKind: "shard_success", Payload: []byte("evil")}
 	if got, e := ExecuteOldSuffix(&parent, payload); e == nil {
@@ -278,14 +281,14 @@ func ExploreD4GuardInvariants(parent D4BranchState, v VerifiedHandoff, g EpochGe
 	}
 	tampered := g
 	tampered.Start++
-	if CanBootstrapNew(v, tampered, v.Snapshot) == nil {
+	if handoffmodel.CanBootstrapNew(v, tampered, v.Snapshot) == nil {
 		return errors.New("different fixed A* accepted")
 	}
-	b := D4Bootstrap{}
+	b := handoffmodel.D4Bootstrap{}
 	if e := b.Install(v, g, v.Snapshot, newTrust); e != nil {
 		return e
 	}
-	if b.Commit(b.HighestQC, D4QC{}) == nil || len(b.Committed) != 0 {
+	if b.Commit(b.HighestQC, handoffmodel.D4QC{}) == nil || len(b.Committed) != 0 {
 		return errors.New("anchor entered committed history")
 	}
 	c := D4Consumer{}

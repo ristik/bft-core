@@ -8,8 +8,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
@@ -17,7 +20,6 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -28,14 +30,14 @@ func TestAdapterRequiresCanonicalTransitionFromConfiguredEpoch(t *testing.T) {
 	defer closeFn()
 	verifier.Transition = []byte{0x80}
 	_, err := a.deriveV2(context.Background(), params, params.AuthorizingCertificate, params.AuthorizingTechnicalRecord)
-	require.ErrorIs(t, err, rootinput.ErrV2Context)
+	require.ErrorIs(t, err, observation.ErrV2Context)
 	tx := handoff.EVMTransition{OldRootEpoch: 2, NewRootEpoch: 3, OldActiveConfHash: [32]byte{9}, NewActiveConfHash: [32]byte{9}, NextBodyID: [32]byte{1}, GenesisID: [32]byte{2},
 		Ack: handoff.AckRecord{FrozenID: [32]byte{3}, CommitID: [32]byte{4}, FrozenParent: [32]byte{5},
 			SuccessorParent: [32]byte{5}, SuccessorTR: [32]byte{6}, EVMRound: 1}}
 	verifier.Transition, err = tx.Encode()
 	require.NoError(t, err)
 	_, err = a.deriveV2(context.Background(), params, params.AuthorizingCertificate, params.AuthorizingTechnicalRecord)
-	require.ErrorIs(t, err, rootinput.ErrV2Context)
+	require.ErrorIs(t, err, observation.ErrV2Context)
 	tx.OldRootEpoch, tx.NewRootEpoch = 1, 2
 	verifier.Transition, err = tx.Encode()
 	require.NoError(t, err)
@@ -57,16 +59,16 @@ func TestAdapterInstallsConsecutiveTransitions(t *testing.T) {
 		return raw
 	}
 	first, second := makeTransition(1, 1), makeTransition(2, 9)
-	require.ErrorIs(t, a.InstallEpochTransition(second), rootinput.ErrV2Context)
+	require.ErrorIs(t, a.InstallEpochTransition(second), observation.ErrV2Context)
 	require.NoError(t, a.InstallEpochTransition(first))
 	require.NoError(t, a.InstallEpochTransition(first))
-	require.ErrorIs(t, a.InstallEpochTransition(makeTransition(1, 20)), rootinput.ErrV2Context)
+	require.ErrorIs(t, a.InstallEpochTransition(makeTransition(1, 20)), observation.ErrV2Context)
 	require.NoError(t, a.InstallEpochTransition(second))
 	require.NoError(t, a.InstallEpochTransition(second))
 	_, err := a.deriveV2(context.Background(), shardnode.RoundParams{}, nil, nil)
 	require.ErrorIs(t, err, rootinput.ErrContextIncomplete,
 		"a dynamically installed second transition reaches observation authentication")
-	require.ErrorIs(t, a.InstallEpochTransition(first), rootinput.ErrV2Context)
+	require.ErrorIs(t, a.InstallEpochTransition(first), observation.ErrV2Context)
 }
 
 func TestAdapterSelectsEachInstalledHandoffTransition(t *testing.T) {
@@ -86,7 +88,7 @@ func TestAdapterSelectsEachInstalledHandoffTransition(t *testing.T) {
 		require.Equal(t, old+1, decoded.NewRootEpoch)
 	}
 	_, err := v.transitionFor(1, 3)
-	require.ErrorIs(t, err, rootinput.ErrV2Context)
+	require.ErrorIs(t, err, observation.ErrV2Context)
 }
 
 type fixedEpochAuthority struct{}
@@ -96,37 +98,37 @@ func (fixedEpochAuthority) CurrentRootEpoch() (uint64, bool) { return 2, true }
 func TestTransitionLookupFailsClosed(t *testing.T) {
 	v := new(VerifierContext)
 	_, err := v.transitionFor(1, 2)
-	require.ErrorIs(t, err, rootinput.ErrV2Context, "missing installed transition")
+	require.ErrorIs(t, err, observation.ErrV2Context, "missing installed transition")
 	v.Transition = []byte{0x80}
 	_, err = v.transitionFor(1, 2)
-	require.ErrorIs(t, err, rootinput.ErrV2Context, "malformed legacy transition")
+	require.ErrorIs(t, err, observation.ErrV2Context, "malformed legacy transition")
 	tx := handoff.EVMTransition{OldRootEpoch: 2, NewRootEpoch: 3, OldActiveConfHash: [32]byte{9}, NewActiveConfHash: [32]byte{9}, NextBodyID: [32]byte{1}, GenesisID: [32]byte{2},
 		Ack: handoff.AckRecord{FrozenID: [32]byte{3}, CommitID: [32]byte{4}, FrozenParent: [32]byte{5},
 			SuccessorParent: [32]byte{5}, SuccessorTR: [32]byte{6}, EVMRound: 7}}
 	v.Transition, err = tx.Encode()
 	require.NoError(t, err)
 	_, err = v.transitionFor(1, 3)
-	require.ErrorIs(t, err, rootinput.ErrV2Context, "wrong predecessor epoch")
+	require.ErrorIs(t, err, observation.ErrV2Context, "wrong predecessor epoch")
 	_, err = v.transitionFor(2, 4)
-	require.ErrorIs(t, err, rootinput.ErrV2Context, "wrong successor epoch")
+	require.ErrorIs(t, err, observation.ErrV2Context, "wrong successor epoch")
 	_, err = v.transitionFor(2, 3)
 	require.NoError(t, err)
 	v.EpochAuthority = fixedEpochAuthority{}
 	_, err = v.transitionFor(2, 3)
-	require.ErrorIs(t, err, rootinput.ErrV2Context, "verified history cannot use a legacy transition")
+	require.ErrorIs(t, err, observation.ErrV2Context, "verified history cannot use a legacy transition")
 }
 
 func TestInstalledTransitionUsesCommittedSuccessorRound(t *testing.T) {
 	tr := &certification.TechnicalRecord{Round: 41}
 	hash, err := tr.Hash()
 	require.NoError(t, err)
-	bundle := handoffdelivery.Bundle{Body: evmroot.TrustBaseBodyV2{Epoch: 2}}
+	bundle := handoffdelivery.Bundle{Body: epochtrust.TrustBaseBodyV2{Epoch: 2}}
 	bundle.Proof.Record.Epoch = 1
 	bundle.Proof.Record.NextBodyID = bytes.Repeat([]byte{1}, 32)
 	bundle.Proof.Record.FrozenID = bytes.Repeat([]byte{2}, 32)
 	bundle.Proof.Record.SuccessorTRHash = hash
 	bundle.Proof.Control.FrozenParent = bytes.Repeat([]byte{3}, 32)
-	checked := handoffdelivery.Verified{Genesis: evmroot.EpochGenesis{Epoch: 2},
+	checked := handoffdelivery.Verified{Genesis: handoffstate.EpochGenesis{Epoch: 2},
 		Shard: abdrc.ShardInfo{TR: tr, IRTR: *tr, ShardConfHash: bytes.Repeat([]byte{9}, 32)}}
 	v := new(VerifierContext)
 	require.NoError(t, v.InstallHandoffTransition(bundle, checked))
@@ -170,7 +172,7 @@ func TestDeriveV2PropagatesMissingBoundaryTransition(t *testing.T) {
 	require.NoError(t, err)
 	a := NewAdapter(Config{Verifier: verifier}, nil)
 	_, err = a.deriveV2(context.Background(), params, params.AuthorizingCertificate, params.AuthorizingTechnicalRecord)
-	require.ErrorIs(t, err, rootinput.ErrV2Context, "a mismatched verified parent requires its own installed transition")
+	require.ErrorIs(t, err, observation.ErrV2Context, "a mismatched verified parent requires its own installed transition")
 }
 
 func bootstrapAdapterFixture(t *testing.T) (*VerifierContext, shardnode.RoundParams, rootinput.ResultV2) {
@@ -209,7 +211,7 @@ func bootstrapAdapterFixture(t *testing.T) (*VerifierContext, shardnode.RoundPar
 	require.NoError(t, uc.UnicitySeal.Sign(id.String(), c.Signer))
 	verifier := &VerifierContext{NetworkID: 3, PartitionID: 8, ShardID: types.ShardID{}, ShardConfHash: origin.FullShardConfHash().Bytes(), RootEpoch: 1, TrustBases: fixtureTrustBases{tb: c.TrustBase}, Cursor: CursorNotActivated(), GenesisOrigin: origin, BootstrapSnapshot: snapshot}
 	params := shardnode.RoundParams{Round: 1, Parent: shardnode.BlockRef{Number: 0, Hash: origin.BlockHash().Bytes(), StateRoot: origin.StateRoot().Bytes()}, AuthorizingCertificate: uc, AuthorizingTechnicalRecord: tr}
-	observation, err := rootinput.AuthenticateObservationV2(context.Background(), rootinput.ObservationContextV2{NetworkID: verifier.NetworkID, PartitionID: verifier.PartitionID, ShardID: verifier.ShardID, ShardConfHash: verifier.ShardConfHash, RootEpoch: verifier.RootEpoch, TrustBases: verifier.TrustBases}, uc, tr)
+	observation, err := rootinput.AuthenticateObservationV2(context.Background(), observation.ObservationContextV2{NetworkID: verifier.NetworkID, PartitionID: verifier.PartitionID, ShardID: verifier.ShardID, ShardConfHash: verifier.ShardConfHash, RootEpoch: verifier.RootEpoch, TrustBases: verifier.TrustBases}, uc, tr)
 	require.NoError(t, err)
 	want, err := rootinput.DeriveV2(rootinput.ContextV2{Genesis: origin, Parent: snapshot, Round: params.Round, ParentHash: params.Parent.Hash}, observation)
 	require.NoError(t, err)

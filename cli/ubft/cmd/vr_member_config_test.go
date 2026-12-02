@@ -8,8 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
+	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 )
 
 // --vr-evm-keys names the EVM shard node's keys.json: its key and node id become the member's, the member file is in the home, and a wrong

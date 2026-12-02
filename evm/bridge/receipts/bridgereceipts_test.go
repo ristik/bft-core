@@ -4,6 +4,8 @@ import (
 	"encoding/hex"
 	"testing"
 
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -60,14 +62,14 @@ func TestTableValidation(t *testing.T) {
 	}
 	tb, _ := NewTable([]Emitter{{addr(1), NativeVault}})
 	s := tb.Storage()
-	s[vrschema.U64(5)] = vrschema.U64(1)
+	s[vrword.U64(5)] = vrword.U64(1)
 	if _, err := TableFromStorage(s); err == nil {
 		t.Error("extra storage accepted")
 	}
 }
 
 func TestParamsRoundTripAndGenesisEntry(t *testing.T) {
-	p := Pins{ReleaseDigest: vrschema.Word{1}, NotBeforeUcTime: 0, TableDigest: vrschema.Word{2}}
+	p := Pins{ReleaseDigest: vrword.Word{1}, NotBeforeUcTime: 0, TableDigest: vrword.Word{2}}
 	got, err := FromParams(p.Params())
 	if err != nil || got == nil || *got != p {
 		t.Fatalf("%v %v", got, err)
@@ -81,15 +83,15 @@ func TestParamsRoundTripAndGenesisEntry(t *testing.T) {
 		t.Fatal("partial tuple accepted")
 	}
 	a := p.Activation()
-	if a.ChangeID != 1 || a.RootEpoch != 1 || a.State != vrschema.ActLatched || a.RuleID != RuleID() {
+	if a.ChangeID != 1 || a.RootEpoch != 1 || a.State != epochrules.ActLatched || a.RuleID != RuleID() {
 		t.Fatalf("%+v", a)
 	}
-	if p.CheckSchedule([]vrschema.Activation{a}) != nil || p.CheckSchedule(nil) == nil {
+	if p.CheckSchedule([]epochrules.Activation{a}) != nil || p.CheckSchedule(nil) == nil {
 		t.Fatal("schedule check")
 	}
 	b := a
 	b.ChangeID = 2
-	if p.CheckSchedule([]vrschema.Activation{b}) == nil {
+	if p.CheckSchedule([]epochrules.Activation{b}) == nil {
 		t.Fatal("divergent change id accepted")
 	}
 	if (Pins{NotBeforeUcTime: 10}).CheckGenesis(9) == nil || (Pins{NotBeforeUcTime: 9}).CheckGenesis(9) != nil {
@@ -110,7 +112,7 @@ func TestAddressDerivation(t *testing.T) {
 		}
 	}
 	initHash := vrschema.Keccak([]byte{0x00})
-	got := Create2Address([20]byte{}, vrschema.Word{}, initHash)
+	got := Create2Address([20]byte{}, vrword.Word{}, initHash)
 	if hex.EncodeToString(got[:]) != "4d1a2e2bb4f88f0250f26ffff098b0b30b26bf38" {
 		t.Errorf("create2 %x", got)
 	}

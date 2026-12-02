@@ -19,9 +19,10 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/readiness"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3process"
@@ -41,7 +42,7 @@ func laneCommittee(t *testing.T) ([]laneEntity, q3format.BodyV3, q3CandidateFile
 	ctx := context.Background()
 	logF := testobserve.NewFactory(t)
 	var ents []laneEntity
-	var members evmroot.WeightSet
+	var members epochtrust.WeightSet
 	for i, w := range []uint64{6, 1, 1, 1} {
 		home := t.TempDir()
 		cmd := New(logF)
@@ -50,7 +51,7 @@ func laneCommittee(t *testing.T) ([]laneEntity, q3format.BodyV3, q3CandidateFile
 		info, err := util.ReadJsonFile(filepath.Join(home, nodeInfoFileName), &types.NodeInfo{})
 		require.NoError(t, err)
 		ents = append(ents, laneEntity{home: home, info: info})
-		members = append(members, evmroot.Member{StakingID: info.NodeID, NodeID: info.NodeID, ConsensusKey: info.SigKey, Weight: w})
+		members = append(members, epochtrust.Member{StakingID: info.NodeID, NodeID: info.NodeID, ConsensusKey: info.SigKey, Weight: w})
 		_ = i
 	}
 	genesis := sha256.Sum256([]byte("lane genesis"))
@@ -59,7 +60,7 @@ func laneCommittee(t *testing.T) ([]laneEntity, q3format.BodyV3, q3CandidateFile
 		Config: q3format.Q3Config(5, genesis)}
 	require.NoError(t, body.Validate())
 	cand := q3CandidateFile{Body: body.Encode(), Attempt: 1, ActivationRound: 40}
-	operator, err := evmroot.D4OperatorCandidateDigest(members) // a root-only change: the candidate is the operator digest of the members
+	operator, err := handoffstate.D4OperatorCandidateDigest(members) // a root-only change: the candidate is the operator digest of the members
 	require.NoError(t, err)
 	cand.Candidate = operator
 	return ents, body, cand

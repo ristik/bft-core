@@ -10,8 +10,8 @@ import (
 	"math"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -417,18 +417,18 @@ func (m *Machine) Finalize(proof []byte) error {
 // the production unicity tree before comparing it with the committed root.
 // The D4 model snapshot remains separate and is only used in model tests.
 type SnapshotVerifier interface {
-	VerifyHandoffSnapshot(evmroot.VerifiedHandoff) error
+	VerifyHandoffSnapshot(handoffmodel.VerifiedHandoff) error
 }
 
-func (m *Machine) bootstrapMachineFields(v evmroot.VerifiedHandoff, g handoffstate.EpochGenesis) bool {
+func (m *Machine) bootstrapMachineFields(v handoffmodel.VerifiedHandoff, g handoffstate.EpochGenesis) bool {
 	return m.Verified != nil && v.CommitSealRound == m.Verified.CommitSealRound && bytes.Equal(g.FrozenID, m.Freeze.FrozenID[:]) && bytes.Equal(g.NextBodyID, m.Commit.Body[:])
 }
 
-func (m *Machine) Bootstrap(v evmroot.VerifiedHandoff, body trust.TrustBaseBodyV2, g handoffstate.EpochGenesis, s SnapshotVerifier) error {
+func (m *Machine) Bootstrap(v handoffmodel.VerifiedHandoff, body trust.TrustBaseBodyV2, g handoffstate.EpochGenesis, s SnapshotVerifier) error {
 	if m.Phase != Committed || !m.Final || !m.bootstrapMachineFields(v, g) || v.RecordID == nil || !bytes.Equal(v.RecordID, m.Commit.ID[:]) || !bytes.Equal(v.Record.Bytes(), m.Commit.D4Record(m.Context).Bytes()) || v.Epoch != m.Context.Epoch || v.OrderRound != m.Commit.Round || !bytes.Equal(v.Root, m.Verified.StateRoot[:]) || !bytes.Equal(v.ControlDigest, m.Verified.ControlDigest[:]) || g.Epoch != m.Context.Epoch+1 || g.Start != m.Commit.Activation {
 		return ErrProof
 	}
-	derived, err := evmroot.DeriveEpochGenesis(v, body)
+	derived, err := handoffmodel.DeriveEpochGenesis(v, body)
 	if err != nil || !bytes.Equal(g.Bytes(), derived.Bytes()) {
 		return ErrProof
 	}

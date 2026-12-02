@@ -13,6 +13,7 @@ import (
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/stretchr/testify/require"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/rootrecords/feed"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
@@ -221,6 +222,6 @@ func TestB1ActualCompanionReservation(t *testing.T) {
 // withheldRecords is a records source whose root log is not available (every cursor withheld), as a mirror that does not hold it yet.
 type withheldRecords struct{ rootinput.RecordsSource }
 
-func (withheldRecords) Cursor(context.Context, evmroot.RootOriginV2) (rootrecords.Cursor, error) {
+func (withheldRecords) Cursor(context.Context, observation.RootOriginV2) (rootrecords.Cursor, error) {
 	return rootrecords.Cursor{}, fmt.Errorf("mirror: %w", recordsfeed.ErrUnavailable)
 }

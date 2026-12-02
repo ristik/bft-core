@@ -16,11 +16,12 @@ import (
 	libnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/core/configuredprogress"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontierclient"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontiertransport"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/internal/frontiercodec"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/certifiedrecords/store"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
@@ -87,7 +88,7 @@ func reviewPolicyRequester(t *testing.T, opener reviewPolicyOpener) (*Requester,
 	require.NoError(t, err)
 	origin := prepared.Origin()
 	trust := reviewPolicyTrust{chain.TrustBase}
-	oc := rootinput.ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardConfHash: origin.FullShardConfHash().Bytes(), RootEpoch: 1, TrustBases: trust}
+	oc := observation.ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardConfHash: origin.FullShardConfHash().Bytes(), RootEpoch: 1, TrustBases: trust}
 	rc := certifiedstore.Context{NetworkID: 5, PartitionID: 8, FullShardConfHash: origin.FullShardConfHash().Bytes(), Registry: origin.ProofContext(), TrustBases: trust}
 	store, err := configuredprogress.OpenConfiguredV2(t.TempDir()+"/progress.db", configuredprogress.Settings{Retain: 1})
 	require.NoError(t, err)
@@ -299,7 +300,7 @@ func TestReceiptExpiresAtPolicyDeadlineAfterSuccessfulAcquisition(t *testing.T) 
 	require.NoError(t, err)
 	frontierRaw, err := proof.frontier(frontierRequest)
 	require.NoError(t, err)
-	_, err = rootinput.AuthenticateObservationV2(context.Background(), rootinput.ObservationContextV2{NetworkID: profile.NetworkID, PartitionID: profile.PartitionID, ShardID: profile.ShardID, ShardConfHash: profile.FullShardConfHash, RootEpoch: profile.RootEpoch, TrustBases: reviewPolicyTrust{chain.TrustBase}}, proof.pair.UC, proof.pair.TR)
+	_, err = rootinput.AuthenticateObservationV2(context.Background(), observation.ObservationContextV2{NetworkID: profile.NetworkID, PartitionID: profile.PartitionID, ShardID: profile.ShardID, ShardConfHash: profile.FullShardConfHash, RootEpoch: profile.RootEpoch, TrustBases: reviewPolicyTrust{chain.TrustBase}}, proof.pair.UC, proof.pair.TR)
 	require.NoError(t, err)
 	var reply frontiercodec.Reply
 	require.NoError(t, types.Cbor.Unmarshal(frontierRaw, &reply))

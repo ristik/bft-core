@@ -12,7 +12,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -89,7 +89,7 @@ func TestPosElectionInitializationIsBoundToThePlan(t *testing.T) {
 		out[election] = f(alloc[election])
 		return out
 	}
-	setSlot := func(a vrAllocAccount, slot vrschema.Word, v vrschema.Word) vrAllocAccount {
+	setSlot := func(a vrAllocAccount, slot vrword.Word, v vrword.Word) vrAllocAccount {
 		st := map[string]string{}
 		for k, x := range a.Storage {
 			st[k] = x
@@ -106,42 +106,42 @@ func TestPosElectionInitializationIsBoundToThePlan(t *testing.T) {
 	cases := map[string]map[common.Address]vrAllocAccount{
 		"no election storage at all (code kept)": mutate(func(a vrAllocAccount) vrAllocAccount { a.Storage = nil; return a }),
 		"not initialized": mutate(func(a vrAllocAccount) vrAllocAccount {
-			return setSlot(a, vrschema.U64(vrElectionInitializedSlot), vrschema.U64(0))
+			return setSlot(a, vrword.U64(vrElectionInitializedSlot), vrword.U64(0))
 		}),
 		"another network word": mutate(func(a vrAllocAccount) vrAllocAccount {
-			return setSlot(a, vrschema.U64(vrElectionNetworkSlot), vrschema.U64(9))
+			return setSlot(a, vrword.U64(vrElectionNetworkSlot), vrword.U64(9))
 		}),
 		"another cadence": mutate(func(a vrAllocAccount) vrAllocAccount {
-			return setSlot(a, vrschema.U64(vrElectionCadenceSlot), vrschema.U64(1))
+			return setSlot(a, vrword.U64(vrElectionCadenceSlot), vrword.U64(1))
 		}),
 		"another registry": mutate(func(a vrAllocAccount) vrAllocAccount {
-			return setSlot(a, vrschema.U64(vrElectionRegistrySlot), vrschema.U64(1))
+			return setSlot(a, vrword.U64(vrElectionRegistrySlot), vrword.U64(1))
 		}),
 		"a staged binding dropped": mutate(func(a vrAllocAccount) vrAllocAccount {
-			base := vrschema.MapSlot(vrschema.U64(1), vrschema.MapSlot(vrschema.U64(2), vrschema.U64(vrElectionStagedSlot)))
-			return setSlot(a, vrschema.SlotAdd(base, 7), vrschema.Word{})
+			base := vrschema.MapSlot(vrword.U64(1), vrschema.MapSlot(vrword.U64(2), vrword.U64(vrElectionStagedSlot)))
+			return setSlot(a, vrschema.SlotAdd(base, 7), vrword.Word{})
 		}),
 		"the index entries removed (length kept)": mutate(func(a vrAllocAccount) vrAllocAccount {
-			return setSlot(a, vrschema.Keccak(wb(vrschema.U64(vrElectionIndexLenSlot))), vrschema.Word{})
+			return setSlot(a, vrschema.Keccak(wb(vrword.U64(vrElectionIndexLenSlot))), vrword.Word{})
 		}),
 		"a staged root key's bytes removed (hash kept)": mutate(func(a vrAllocAccount) vrAllocAccount {
-			base := vrschema.MapSlot(vrschema.U64(1), vrschema.MapSlot(vrschema.U64(1), vrschema.U64(vrElectionStagedSlot)))
-			return setSlot(a, vrschema.Keccak(wb(vrschema.SlotAdd(base, 1))), vrschema.Word{})
+			base := vrschema.MapSlot(vrword.U64(1), vrschema.MapSlot(vrword.U64(1), vrword.U64(vrElectionStagedSlot)))
+			return setSlot(a, vrschema.Keccak(wb(vrschema.SlotAdd(base, 1))), vrword.Word{})
 		}),
 		"the reverse index position removed": mutate(func(a vrAllocAccount) vrAllocAccount {
-			return setSlot(a, vrschema.MapSlot(vrschema.U64(3), vrschema.U64(vrElectionPositionSlot)), vrschema.Word{})
+			return setSlot(a, vrschema.MapSlot(vrword.U64(3), vrword.U64(vrElectionPositionSlot)), vrword.Word{})
 		}),
 		"the eligibility reader link removed": mutate(func(a vrAllocAccount) vrAllocAccount {
-			return setSlot(a, vrschema.U64(vrElectionReaderSlot), vrschema.Word{})
+			return setSlot(a, vrword.U64(vrElectionReaderSlot), vrword.Word{})
 		}),
-		"an extra slot":         mutate(func(a vrAllocAccount) vrAllocAccount { return setSlot(a, vrschema.U64(0x1234), vrschema.U64(1)) }),
-		"another policy source": mutate(func(a vrAllocAccount) vrAllocAccount { return setSlot(a, vrschema.U64(7), vrschema.U64(7)) }),
+		"an extra slot":         mutate(func(a vrAllocAccount) vrAllocAccount { return setSlot(a, vrword.U64(0x1234), vrword.U64(1)) }),
+		"another policy source": mutate(func(a vrAllocAccount) vrAllocAccount { return setSlot(a, vrword.U64(7), vrword.U64(7)) }),
 		"another maxBatch": mutate(func(a vrAllocAccount) vrAllocAccount {
-			return setSlot(a, vrschema.U64(vrElectionMaxBatchSlot), vrschema.U64(1))
+			return setSlot(a, vrword.U64(vrElectionMaxBatchSlot), vrword.U64(1))
 		}),
-		"no manifest hash": mutate(func(a vrAllocAccount) vrAllocAccount { return setSlot(a, vrschema.U64(1), vrschema.Word{}) }),
+		"no manifest hash": mutate(func(a vrAllocAccount) vrAllocAccount { return setSlot(a, vrword.U64(1), vrword.Word{}) }),
 		"the live index emptied": mutate(func(a vrAllocAccount) vrAllocAccount {
-			return setSlot(a, vrschema.U64(vrElectionIndexLenSlot), vrschema.U64(0))
+			return setSlot(a, vrword.U64(vrElectionIndexLenSlot), vrword.U64(0))
 		}),
 	}
 	for name, a := range cases {
@@ -157,7 +157,7 @@ func TestPosCustodyStorageIsBoundToThePlan(t *testing.T) {
 	custody := common.HexToAddress(d.Custody)
 	require.NoError(t, vrCheckPosCustody(in, d, network, alloc), "the generated alloc passes")
 
-	mutate := func(slot vrschema.Word, v vrschema.Word) map[common.Address]vrAllocAccount {
+	mutate := func(slot vrword.Word, v vrword.Word) map[common.Address]vrAllocAccount {
 		out := map[common.Address]vrAllocAccount{}
 		for k, x := range alloc {
 			out[k] = x
@@ -174,18 +174,18 @@ func TestPosCustodyStorageIsBoundToThePlan(t *testing.T) {
 		out[custody] = a
 		return out
 	}
-	one := vrschema.U64(1)
-	eid := vrschema.PoaExposureDigest(vrschema.Word(network), vrschema.U64(in.ChainID), vrschema.ValidatorRegistry, vrschema.Word(mustHex32(t, in.Pos.AssignmentID)), 2)
+	one := vrword.U64(1)
+	eid := vrschema.PoaExposureDigest(vrword.Word(network), vrword.U64(in.ChainID), vrschema.ValidatorRegistry, vrword.Word(mustHex32(t, in.Pos.AssignmentID)), 2)
 	cursor := vrschema.LiabilityNS
 	for name, a := range map[string]map[common.Address]vrAllocAccount{
-		"initialized cleared (genesisStarted kept)": mutate(vrschema.U64(1), packed([3]uint64{0, 1, 1})),
-		"a member digest":          mutate(vrschema.MapSlot(eid, vrschema.U64(40)), one),
-		"a lot's remaining amount": mutate(vrschema.SlotAdd(vrschema.MapSlot(vrschema.U64(3), vrschema.U64(27)), 1), one),
+		"initialized cleared (genesisStarted kept)": mutate(vrword.U64(1), packed([3]uint64{0, 1, 1})),
+		"a member digest":          mutate(vrschema.MapSlot(eid, vrword.U64(40)), one),
+		"a lot's remaining amount": mutate(vrschema.SlotAdd(vrschema.MapSlot(vrword.U64(3), vrword.U64(27)), 1), one),
 		"the record cursor":        mutate(cursor, one),
-		"an extra slot":            mutate(vrschema.U64(0x4321), one),
-		"a position's owner":       mutate(vrschema.MapSlot(vrschema.U64(1), vrschema.U64(22)), one),
-		"the exposure digest":      mutate(vrschema.SlotAdd(vrschema.MapSlot(vrschema.Word(mustHex32(t, in.Pos.AssignmentID)), vrschema.U64(32)), 5), one),
-		"no manifest hash":         mutate(vrschema.U64(3), vrschema.Word{}),
+		"an extra slot":            mutate(vrword.U64(0x4321), one),
+		"a position's owner":       mutate(vrschema.MapSlot(vrword.U64(1), vrword.U64(22)), one),
+		"the exposure digest":      mutate(vrschema.SlotAdd(vrschema.MapSlot(vrword.Word(mustHex32(t, in.Pos.AssignmentID)), vrword.U64(32)), 5), one),
+		"no manifest hash":         mutate(vrword.U64(3), vrword.Word{}),
 	} {
 		require.ErrorIs(t, vrCheckPosCustody(in, d, network, a), ErrVRGenesis, name)
 	}

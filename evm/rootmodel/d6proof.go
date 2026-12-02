@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"hash"
 
+	canonicalcbor "github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
 
@@ -133,9 +135,9 @@ func AuthenticateOldBlock(subjectHash []byte, chain []Header, trustedHeadHash []
 // substituted root, a replayed seal from another epoch, or a seal from a
 // different assignment all invalidate every signature.
 func AnchorSealStatement(rootStateRoot []byte, epoch uint64, assignmentID []byte) []byte {
-	return sha256Bytes(marshalCBOR(cArray{
-		cText("UNICITY_ANCHOR_SEAL"),
-		cBytes(rootStateRoot), cUint(epoch), cBytes(assignmentID),
+	return sha256Bytes(canonicalcbor.Marshal(canonicalcbor.Array{
+		canonicalcbor.Text("UNICITY_ANCHOR_SEAL"),
+		canonicalcbor.Bytes(rootStateRoot), canonicalcbor.Uint(epoch), canonicalcbor.Bytes(assignmentID),
 	}))
 }
 
@@ -147,11 +149,11 @@ func AnchorSealStatement(rootStateRoot []byte, epoch uint64, assignmentID []byte
 // secp256k1 signature over AnchorSealStatement that verifies against that
 // member's ConsensusKey.
 type AnchorSeal struct {
-	RootStateRoot []byte            // r*
-	Epoch         uint64            // the epoch whose assignment authorises this seal
-	AssignmentID  []byte            // identity of that assignment (e.g. the D3 trust-base body id)
-	Weights       WeightSet         // the authenticated assignment; members carry real ConsensusKeys
-	Signatures    map[string][]byte // NodeID -> signature over AnchorSealStatement(RootStateRoot, Epoch, AssignmentID)
+	RootStateRoot []byte               // r*
+	Epoch         uint64               // the epoch whose assignment authorises this seal
+	AssignmentID  []byte               // identity of that assignment (e.g. the D3 trust-base body id)
+	Weights       epochtrust.WeightSet // the authenticated assignment; members carry real ConsensusKeys
+	Signatures    map[string][]byte    // NodeID -> signature over AnchorSealStatement(RootStateRoot, Epoch, AssignmentID)
 }
 
 // VerifySeal returns the validated unique signer weight, the DERIVED
@@ -165,7 +167,7 @@ func (s AnchorSeal) VerifySeal() (weight, threshold uint64, ok bool) {
 	if !wok {
 		return 0, 0, false
 	}
-	threshold = RootQuorumThreshold(w) // always >= 1
+	threshold = epochtrust.RootQuorumThreshold(w) // always >= 1
 	if len(s.RootStateRoot) == 0 || len(s.Signatures) == 0 {
 		return 0, threshold, false
 	}
@@ -384,11 +386,11 @@ func (b ProofBundle) CarriesEvidence() bool {
 // authenticated back to something in here.
 type VerifierTrustAnchor struct {
 	Network              uint64
-	ChainContext         []byte    // the authenticated chain/config context this verifier trusts
-	Epoch                uint64    // the epoch whose assignment is active at the subject's round
-	BodyIdentity         []byte    // identity of the authenticated trust-base body; the seal's AssignmentID must equal this
-	Weights              WeightSet // that body's members (real keys) — the assignment used to check the seal
-	TrustedHeadHash      []byte    // for ancestry mode: a recently authenticated EVM head
+	ChainContext         []byte               // the authenticated chain/config context this verifier trusts
+	Epoch                uint64               // the epoch whose assignment is active at the subject's round
+	BodyIdentity         []byte               // identity of the authenticated trust-base body; the seal's AssignmentID must equal this
+	Weights              epochtrust.WeightSet // that body's members (real keys) — the assignment used to check the seal
+	TrustedHeadHash      []byte               // for ancestry mode: a recently authenticated EVM head
 	Freshness            FreshnessPolicy
 	CheckpointAgeSeconds uint64 // how old the verifier's own checkpoint is right now
 }

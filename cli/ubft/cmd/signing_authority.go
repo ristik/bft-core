@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"log/slog"
 	"math/big"
 	"net"
@@ -21,15 +20,14 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/spf13/cobra"
-	"golang.org/x/sync/errgroup"
-
-	"github.com/unicitynetwork/bft-go-base/types"
-	"github.com/unicitynetwork/bft-go-base/util"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/util"
+	"golang.org/x/sync/errgroup"
 )
 
 /*
@@ -1140,7 +1138,7 @@ func readPosPolicy(path string) (signingauthority.PosPolicy, error) {
 		p.Election = common.HexToAddress(f.Election)
 	}
 	if f.ChainID != 0 {
-		p.ChainID = vrschema.U64(f.ChainID)
+		p.ChainID = vrword.U64(f.ChainID)
 	}
 	p.IDs = f.IDs
 	return p, nil

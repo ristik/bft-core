@@ -1,15 +1,5 @@
 package cmd
 
-// The genesis committee's identity records and the recovery authorization of the first coupled handoff, for a deployment that runs under
-// proof of authority (docs/design/h3-evm-assignment.md, "Amendment: #85 lifecycle").
-//
-// A coupled EVM assignment must carry the identity records of its committee and an Authorization whose K is the exact last acknowledged
-// committee. Before any rotation that committee is the genesis one, and the orchestration keeps it only if the root recorded it at genesis
-// (partitions.Orchestration.SetGenesisIdentities). Under PoA there is no staking contract to read it from: the operator provisions it, and
-// the staking ids, operator payees and exposure digests are operator-assigned DEV values (deterministic here, so every operator derives
-// the same file), not placeholders for something else. Under proof of stake the genesis manifest supplies the same records and this file
-// is not used.
-
 import (
 	"bytes"
 	"crypto/sha256"
@@ -21,6 +11,7 @@ import (
 	"sort"
 
 	"github.com/spf13/cobra"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
@@ -40,7 +31,7 @@ var (
 func coupledGenesisShard(shardConfs []*types.PartitionDescriptionRecord) (*types.PartitionDescriptionRecord, error) {
 	var coupled *types.PartitionDescriptionRecord
 	for _, conf := range shardConfs {
-		if !evmassign.CouplingRequired(conf) {
+		if !epochtrust.CouplingRequired(conf) {
 			continue
 		}
 		if coupled != nil {
@@ -49,25 +40,25 @@ func coupledGenesisShard(shardConfs []*types.PartitionDescriptionRecord) (*types
 		coupled = conf
 	}
 	if coupled == nil {
-		return nil, fmt.Errorf("%w: no genesis shard configuration has %s=true", ErrGenesisIdentities, evmassign.CouplingParam)
+		return nil, fmt.Errorf("%w: no genesis shard configuration has %s=true", ErrGenesisIdentities, epochtrust.CouplingParam)
 	}
 	return coupled, nil
 }
 
 // genesisCommittee is the root committee of the genesis trust base in the order evmassign validates it against.
-func genesisCommittee(tb *types.RootTrustBaseV1) []evmassign.RootMember {
-	out := make([]evmassign.RootMember, 0, len(tb.RootNodes))
+func genesisCommittee(tb *types.RootTrustBaseV1) []epochtrust.RootMember {
+	out := make([]epochtrust.RootMember, 0, len(tb.RootNodes))
 	for _, n := range tb.RootNodes {
-		out = append(out, evmassign.RootMember{NodeID: n.NodeID, Key: append([]byte(nil), n.SigKey...), Weight: n.Stake})
+		out = append(out, epochtrust.RootMember{NodeID: n.NodeID, Key: append([]byte(nil), n.SigKey...), Weight: n.Stake})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].NodeID < out[j].NodeID })
 	return out
 }
 
-func bindingsOf(ids []evmassign.Identity) []evmassign.Binding {
-	out := make([]evmassign.Binding, 0, len(ids))
+func bindingsOf(ids []evmassign.Identity) []epochtrust.Binding {
+	out := make([]epochtrust.Binding, 0, len(ids))
 	for _, i := range ids {
-		out = append(out, evmassign.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
+		out = append(out, epochtrust.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].RootNodeID < out[j].RootNodeID })
 	return out
@@ -78,7 +69,7 @@ func bindingsOf(ids []evmassign.Identity) []evmassign.Binding {
 // validator, keys and weights equal, bound one to one.
 func checkGenesisIdentities(ids []evmassign.Identity, tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord) error {
 	root, bindings := genesisCommittee(tb), bindingsOf(ids)
-	if err := evmassign.ValidateCoupling(root, conf, bindings); err != nil {
+	if err := epochtrust.ValidateCoupling(root, conf, bindings); err != nil {
 		return errors.Join(ErrGenesisIdentities, err)
 	}
 	if err := evmassign.ValidateIdentities(ids, root, conf, bindings); err != nil {
@@ -135,7 +126,7 @@ func poaDigest(domain string, parts ...[]byte) [32]byte {
 // poaIdentity is the identity record of one coupled entity under PoA. The staking id, the operator payee and the exposure digest are all
 // derived from the entity's root node id, as the test fixtures derive them (internal/testutils/identityfix), so none of them moves when
 // a later handoff changes the entity's weight: the weight lives in the record, the identity and its payee do not.
-func poaIdentity(root evmassign.RootMember, evm *types.NodeInfo) evmassign.Identity {
+func poaIdentity(root epochtrust.RootMember, evm *types.NodeInfo) evmassign.Identity {
 	staking := poaDigest(poaStakingDomain, []byte(root.NodeID))
 	payee := poaDigest(poaPayeeDomain, []byte(root.NodeID))
 	exposure := poaDigest(poaExposureDomain, staking[:])
@@ -145,8 +136,8 @@ func poaIdentity(root evmassign.RootMember, evm *types.NodeInfo) evmassign.Ident
 }
 
 // poaGenesisIdentities builds the genesis records from the trust base, the coupled shard configuration and the root-to-EVM bindings.
-func poaGenesisIdentities(tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord, bindings []evmassign.Binding) ([]evmassign.Identity, error) {
-	roots := map[string]evmassign.RootMember{}
+func poaGenesisIdentities(tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord, bindings []epochtrust.Binding) ([]evmassign.Identity, error) {
+	roots := map[string]epochtrust.RootMember{}
 	for _, m := range genesisCommittee(tb) {
 		roots[m.NodeID] = m
 	}

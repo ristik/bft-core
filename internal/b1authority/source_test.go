@@ -73,6 +73,6 @@ func TestOnlyRuntimeCanBindAuthorityCapability(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
-	require.Equal(t, []string{"core/epoch/runtime/b1.go", "evm/rootinput/b1.go"}, importers)
-	require.Equal(t, []string{"core/epoch/runtime/b1.go"}, binders)
+	require.Equal(t, []string{"evm/registry/projection/authority/runtime.go", "evm/rootinput/b1.go"}, importers)
+	require.Equal(t, []string{"evm/registry/projection/authority/runtime.go"}, binders)
 }

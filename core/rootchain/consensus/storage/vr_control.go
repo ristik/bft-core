@@ -5,10 +5,14 @@ import (
 	"errors"
 	"fmt"
 
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -63,7 +67,7 @@ func (p *posStep) vrControl(i int, c rctypes.PosControl, block *rctypes.BlockDat
 // holderRetire is control op 2 v2 (design section 3.9.3): the three-account witness at the EVM state the parent certified, the frozen check
 // order, then the holder-scoped record once.
 func (p *posStep) holderRetire(c rctypes.PosControl, block *rctypes.BlockData, svc *PosServices, env posEnv) error {
-	h, err := vrschema.DecodeHolderRetirement(c.Data)
+	h, err := recordcodec.DecodeHolderRetirement(c.Data)
 	if err != nil {
 		return errors.Join(ErrVRControlRefused, err)
 	}
@@ -83,10 +87,7 @@ func (p *posStep) holderRetire(c rctypes.PosControl, block *rctypes.BlockData, s
 	}
 	w, err := svc.Registry.State.VerifyRetirement(witness, c.Retire.EVMStateRoot, h, progress, env.InFlight)
 	if err != nil {
-		return errors.Join(ErrVRControlRefused, err)
-	}
-	if err := vradmit.VerifyRetirement(w, h); err != nil {
-		return errors.Join(ErrVRControlRefused, err)
+		return err
 	}
 	next, rec, err := p.state.HolderRetire(h.Holder, h.ID, h.Generation, h.RefDigest, w.Facts.MaxLiabilityAnchor, block.Round, block.Timestamp)
 	if err != nil {
@@ -107,7 +108,7 @@ func (p *posStep) rejectV2(c rctypes.PosControl, block *rctypes.BlockData, svc *
 	if ctl == nil || svc.Registry.State == nil || env.vr == nil {
 		return nil, fmt.Errorf("%w: no control state or VR witness verifier", ErrVRMode)
 	}
-	data, err := vrschema.DecodeOutputRejected(c.Data)
+	data, err := recordcodec.DecodeOutputRejected(c.Data)
 	if err != nil {
 		return nil, errors.Join(ErrVRControlRefused, err)
 	}
@@ -134,20 +135,11 @@ func (p *posStep) rejectV2(c rctypes.PosControl, block *rctypes.BlockData, svc *
 	if err != nil {
 		return nil, err
 	}
-	s, err := svc.Registry.State.VerifyReject(witness, c.Reject.EVMStateRoot, data.ResultID)
+	s, err := svc.Registry.State.VerifyReject(witness, c.Reject.EVMStateRoot, VRRejectContext{
+		Record: data, Deployment: svc.Registry.Deployment, Acknowledged: env.vr.step.state.Acknowledged,
+	}, env.vr.committee)
 	if err != nil {
-		return nil, errors.Join(ErrVRControlRefused, err)
-	}
-	acked, _, err := env.vr.committee()
-	if err != nil {
-		return nil, errors.Join(ErrVRUnavailable, err)
-	}
-	kd, err := vradmit.MembersDigestOf(acked)
-	if err != nil {
-		return nil, errors.Join(ErrVRControlRefused, err)
-	}
-	if err := vradmit.VerifyReject(s, data, svc.Registry.Deployment, env.vr.step.state.Acknowledged, kd); err != nil {
-		return nil, errors.Join(ErrVRControlRefused, err)
+		return nil, err
 	}
 	var deadline uint64
 	var missed uint16
@@ -176,8 +168,8 @@ func (p *posStep) rejectV2(c rctypes.PosControl, block *rctypes.BlockData, svc *
 // expiresAtProgress (the whole response window lay within the lifetime); every certificate names a roster member and is signed by distinct
 // members of the entire predecessor committee whose weight reaches its ordinary commit quorum. It returns the request's deadline and the
 // missed bitmap (bit i: the i-th roster member). Each certificate stands alone; a member without one is not named.
-func (p *posStep) certifiedMisses(c rctypes.PosControl, data vrschema.OutputRejected, s vradmit.RejectState, block *rctypes.BlockData, env posEnv) (uint64, uint16, error) {
-	if data.Reason != vrschema.RejExpired {
+func (p *posStep) certifiedMisses(c rctypes.PosControl, data recordcodec.OutputRejected, s vradmit.RejectState, block *rctypes.BlockData, env posEnv) (uint64, uint16, error) {
+	if data.Reason != recordcodec.RejExpired {
 		return 0, 0, errors.New("certified PoP misses on a rejection that is not an expiry")
 	}
 	r := env.vr.step.state.Request
@@ -207,7 +199,7 @@ func (p *posStep) certifiedMisses(c rctypes.PosControl, data vrschema.OutputReje
 	if err != nil {
 		return 0, 0, err
 	}
-	missed, err := vrschema.VerifyMissCertificates(*r, MissCertificatesOf(c.Reject.Misses), committee, threshold)
+	missed, err := possession.VerifyMissCertificates(*r, MissCertificatesOf(c.Reject.Misses), committee, threshold)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -216,30 +208,30 @@ func (p *posStep) certifiedMisses(c rctypes.PosControl, data vrschema.OutputReje
 
 // MissCommittee is the predecessor root committee as miss signers, and its ordinary commit quorum by weight: the larger of the trust
 // base's own threshold (trustQuorum, 0 when unknown) and Threshold(total).
-func MissCommittee(root []trust.RootMember, trustQuorum uint64) ([]vrschema.CommitteeMember, uint64, error) {
+func MissCommittee(root []trust.RootMember, trustQuorum uint64) ([]possession.CommitteeMember, uint64, error) {
 	if len(root) == 0 {
 		return nil, 0, errors.New("an empty predecessor committee")
 	}
-	out := make([]vrschema.CommitteeMember, len(root))
+	out := make([]possession.CommitteeMember, len(root))
 	var total uint64
 	for i, m := range root {
 		var err error
 		if total, err = quorumweight.Add(total, m.Weight); err != nil {
 			return nil, 0, err
 		}
-		out[i] = vrschema.CommitteeMember{NodeID: m.NodeID, Key: m.Key, Weight: m.Weight}
+		out[i] = possession.CommitteeMember{NodeID: m.NodeID, Key: m.Key, Weight: m.Weight}
 	}
 	threshold, err := quorumweight.Threshold(total)
 	return out, max(threshold, trustQuorum), err
 }
 
 // MissCertificatesOf converts the control's certificates to the schema's.
-func MissCertificatesOf(cs []rctypes.MissCertificate) []vrschema.MissCertificate {
-	out := make([]vrschema.MissCertificate, len(cs))
+func MissCertificatesOf(cs []rctypes.MissCertificate) []possession.MissCertificate {
+	out := make([]possession.MissCertificate, len(cs))
 	for i, c := range cs {
 		out[i].StakingID = c.StakingID
 		for _, x := range c.Sigs {
-			out[i].Sigs = append(out[i].Sigs, vrschema.MissSig{NodeID: x.NodeID, Sig: bytes.Clone(x.Sig)})
+			out[i].Sigs = append(out[i].Sigs, possession.MissSig{NodeID: x.NodeID, Sig: bytes.Clone(x.Sig)})
 		}
 	}
 	return out
@@ -290,9 +282,9 @@ func (p *posStep) ruleSupport(c rctypes.PosControl, block *rctypes.BlockData, sv
 		return errors.Join(ErrVRUnavailable, err)
 	}
 	schedule := env.vr.step.state.Schedule
-	cs := make([]vrschema.SupportCommitment, len(c.Support))
+	cs := make([]rulesupport.SupportCommitment, len(c.Support))
 	for i, x := range c.Support {
-		cs[i] = vrschema.SupportCommitment{Network: x.Network, StakingID: x.StakingID, Generation: x.Generation, RootKeyHash: x.RootKeyHash, BindingRef: x.BindingRef,
+		cs[i] = rulesupport.SupportCommitment{Network: x.Network, StakingID: x.StakingID, Generation: x.Generation, RootKeyHash: x.RootKeyHash, BindingRef: x.BindingRef,
 			RuleID: x.RuleID, ReleaseDigest: x.ReleaseDigest, Sig: x.Sig}
 	}
 	v := env.vr.step
@@ -326,7 +318,7 @@ func (p *posStep) handoffView(c rctypes.PosControl, block *rctypes.BlockData, sv
 		}
 	}
 	intent := c.View.IntentDigest
-	next, err := v.state.ApplyHandoffView(intent[:], c.View.View, vradmit.ViewEnv{IntentDerivable: ok && in.Digest == intent,
+	next, err := v.state.ApplyHandoffView(intent[:], c.View.View, rootregistry.ViewEnv{IntentDerivable: ok && in.Digest == intent,
 		AnchorUCTime: in.AnchorUCTime, InBlock: views, BlockUCTime: block.Timestamp})
 	if err != nil {
 		return errors.Join(ErrVRControlRefused, err)

@@ -1,8 +1,10 @@
-package rootevidence
+package rootevidence_test
 
 import (
 	"context"
 	"errors"
+	. "github.com/unicitynetwork/bft-core/core/rootevidence"
+	evidencefixture "github.com/unicitynetwork/bft-core/internal/testutils/evidence"
 	"log/slog"
 	"path/filepath"
 	"testing"
@@ -11,20 +13,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
-	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 )
 
 func TestObserve(t *testing.T) {
-	f := newFixture(t)
+	f := evidencefixture.New(t)
 
 	t.Run("a committing and a non-committing statement are normalized with their original signatures", func(t *testing.T) {
 		for _, committing := range []bool{true, false} {
-			v := f.vote(t, "1", 2, 12, committing, 0x5e)
-			o, err := Observe(v, f.store)
+			v := f.Vote(t, "1", 2, 12, committing, 0x5e)
+			o, err := Observe(v, f.Store)
 			require.NoError(t, err)
-			require.Equal(t, Slot{"1", 2, 12}, o.Slot())
+			require.Equal(t, Slot{Author: "1", Epoch: 2, Round: 12}, o.Slot())
 			require.EqualValues(t, 11, o.S.Parent)
 			require.Equal(t, []byte(v.Signature), o.S.Signature)
 			require.Equal(t, committing, o.S.Committing)
@@ -43,59 +44,52 @@ func TestObserve(t *testing.T) {
 
 	t.Run("the transport context is not part of the statement", func(t *testing.T) {
 		// no high QC at all: the vote does not verify as a consensus message, its signed statement is genuine and is kept
-		v := f.vote(t, "1", 2, 12, true, 0x5e)
-		require.Error(t, v.Verify(f.store))
-		_, err := Observe(v, f.store)
+		v := f.Vote(t, "1", 2, 12, true, 0x5e)
+		require.Error(t, v.Verify(f.Store))
+		_, err := Observe(v, f.Store)
 		require.NoError(t, err)
 	})
 
 	t.Run("refused: a forged signature, a legacy vote, another author's signature", func(t *testing.T) {
-		v := f.vote(t, "1", 2, 12, true, 0x5e)
+		v := f.Vote(t, "1", 2, 12, true, 0x5e)
 		v.Signature[10] ^= 1
-		_, err := Observe(v, f.store)
+		_, err := Observe(v, f.Store)
 		require.ErrorIs(t, err, votesig.ErrBadSignature)
 
-		v = f.vote(t, "1", 2, 12, true, 0x5e)
+		v = f.Vote(t, "1", 2, 12, true, 0x5e)
 		v.SealSignature[10] ^= 1
-		_, err = Observe(v, f.store)
+		_, err = Observe(v, f.Store)
 		require.ErrorIs(t, err, votesig.ErrBadSignature, "the seal signature is checked on its own")
 
-		v = f.vote(t, "1", 2, 12, false, 0x5e)
+		v = f.Vote(t, "1", 2, 12, false, 0x5e)
 		v.Author = "2"
-		_, err = Observe(v, f.store)
+		_, err = Observe(v, f.Store)
 		require.ErrorIs(t, err, votesig.ErrBadSignature)
 
-		v = f.vote(t, "1", 2, 12, false, 0x5e)
+		v = f.Vote(t, "1", 2, 12, false, 0x5e)
 		v.Scheme, v.SealSignature = 0, nil
-		_, err = Observe(v, f.store)
+		_, err = Observe(v, f.Store)
 		require.ErrorIs(t, err, votesig.ErrScheme)
 
-		_, err = Observe(nil, f.store)
+		_, err = Observe(nil, f.Store)
 		require.ErrorIs(t, err, ErrUnsupported)
-		_, err = Observe(&abdrc.VoteMsg{}, f.store)
+		_, err = Observe(&abdrc.VoteMsg{}, f.Store)
 		require.ErrorIs(t, err, ErrUnsupported)
 	})
 
 	t.Run("an epoch that is not domain-bound is not kept", func(t *testing.T) {
-		v := f.vote(t, "1", 1, 5, false, 0x5e) // epoch 1 signs with the legacy scheme
-		_, err := Observe(v, f.store)
+		v := f.Vote(t, "1", 1, 5, false, 0x5e) // epoch 1 signs with the legacy scheme
+		_, err := Observe(v, f.Store)
 		require.Error(t, err)
 	})
 }
 
-func newJournal(t *testing.T, budget uint64) *Journal {
-	t.Helper()
-	j, err := NewJournal(memorydb.New(), budget)
-	require.NoError(t, err)
-	return j
-}
-
 func TestJournalSlots(t *testing.T) {
-	f := newFixture(t)
-	j := newJournal(t, 0)
-	a := f.observe(t, "1", 2, 12, true, 0x01)
-	b := f.observe(t, "1", 2, 12, true, 0x02)
-	c := f.observe(t, "1", 2, 12, true, 0x03)
+	f := evidencefixture.New(t)
+	j := evidencefixture.NewJournal(t, 0)
+	a := f.Observe(t, "1", 2, 12, true, 0x01)
+	b := f.Observe(t, "1", 2, 12, true, 0x02)
+	c := f.Observe(t, "1", 2, 12, true, 0x03)
 
 	res, err := j.Record(a)
 	require.NoError(t, err)
@@ -129,7 +123,7 @@ func TestJournalSlots(t *testing.T) {
 	require.EqualValues(t, 2, rec.PairSeq)
 
 	// other slots are independent: another author, another round, another epoch
-	for _, o := range []*Observation{f.observe(t, "2", 2, 12, true, 0x02), f.observe(t, "1", 2, 13, true, 0x02)} {
+	for _, o := range []*Observation{f.Observe(t, "2", 2, 12, true, 0x02), f.Observe(t, "1", 2, 13, true, 0x02)} {
 		res, err = j.Record(o)
 		require.NoError(t, err)
 		require.Equal(t, Stored, res)
@@ -137,13 +131,13 @@ func TestJournalSlots(t *testing.T) {
 }
 
 func TestJournalSurvivesRestart(t *testing.T) {
-	f := newFixture(t)
+	f := evidencefixture.New(t)
 	path := filepath.Join(t.TempDir(), "evidence.db")
 	db, err := boltdb.New(path)
 	require.NoError(t, err)
 	j, err := NewJournal(db, 0)
 	require.NoError(t, err)
-	a, b := f.observe(t, "1", 2, 12, true, 0x01), f.observe(t, "1", 2, 12, true, 0x02)
+	a, b := f.Observe(t, "1", 2, 12, true, 0x01), f.Observe(t, "1", 2, 12, true, 0x02)
 	_, err = j.Record(a)
 	require.NoError(t, err)
 	_, err = j.Record(b)
@@ -162,7 +156,7 @@ func TestJournalSurvivesRestart(t *testing.T) {
 	next, err := j.NextSeq()
 	require.NoError(t, err)
 	require.EqualValues(t, 2, next, "sequence numbers continue across a restart")
-	res, err := j.Record(f.observe(t, "2", 2, 12, false, 0x01))
+	res, err := j.Record(f.Observe(t, "2", 2, 12, false, 0x01))
 	require.NoError(t, err)
 	require.Equal(t, Stored, res)
 	next, _ = j.NextSeq()
@@ -170,21 +164,21 @@ func TestJournalSurvivesRestart(t *testing.T) {
 }
 
 func TestJournalBudget(t *testing.T) {
-	f := newFixture(t)
-	first := f.observe(t, "1", 2, 12, true, 0x01)
-	j := newJournal(t, 0)
+	f := evidencefixture.New(t)
+	first := f.Observe(t, "1", 2, 12, true, 0x01)
+	j := evidencefixture.NewJournal(t, 0)
 	_, err := j.Record(first)
 	require.NoError(t, err)
 	one, err := j.Used()
 	require.NoError(t, err)
 	require.NotZero(t, one)
 
-	j = newJournal(t, one+one/2) // room for one statement and a half
+	j = evidencefixture.NewJournal(t, one+one/2) // room for one statement and a half
 	_, err = j.Record(first)
 	require.NoError(t, err)
-	_, err = j.Record(f.observe(t, "2", 2, 12, true, 0x01))
+	_, err = j.Record(f.Observe(t, "2", 2, 12, true, 0x01))
 	require.ErrorIs(t, err, ErrBudget)
-	rec, err := j.Get(Slot{"2", 2, 12})
+	rec, err := j.Get(Slot{Author: "2", Epoch: 2, Round: 12})
 	require.NoError(t, err)
 	require.Nil(t, rec, "a refused observation leaves no trace")
 	next, _ := j.NextSeq()
@@ -193,15 +187,15 @@ func TestJournalBudget(t *testing.T) {
 	require.NoError(t, j.Delete(first.Slot()))
 	used, _ := j.Used()
 	require.Zero(t, used)
-	_, err = j.Record(f.observe(t, "2", 2, 12, true, 0x01))
+	_, err = j.Record(f.Observe(t, "2", 2, 12, true, 0x01))
 	require.NoError(t, err)
 }
 
 func TestExportPagesAndGaps(t *testing.T) {
-	f := newFixture(t)
-	j := newJournal(t, 0)
+	f := evidencefixture.New(t)
+	j := evidencefixture.NewJournal(t, 0)
 	for r := uint64(10); r < 10+MaxPageRecords+6; r++ {
-		_, err := j.Record(f.observe(t, "1", 2, r, false, 0x01))
+		_, err := j.Record(f.Observe(t, "1", 2, r, false, 0x01))
 		require.NoError(t, err)
 	}
 	p, err := j.Export(0, 0)
@@ -229,7 +223,7 @@ func TestExportPagesAndGaps(t *testing.T) {
 
 	// pruned events are a declared gap, never an apparently complete empty page
 	for r := uint64(10); r < 20; r++ {
-		require.NoError(t, j.Delete(Slot{"1", 2, r}))
+		require.NoError(t, j.Delete(Slot{Author: "1", Epoch: 2, Round: r}))
 	}
 	g, err := j.Export(0, 0)
 	require.NoError(t, err)
@@ -244,56 +238,56 @@ func TestExportPagesAndGaps(t *testing.T) {
 }
 
 func TestObserverTapIsIndependentOfConsensusAdmission(t *testing.T) {
-	f := newFixture(t)
-	j := newJournal(t, 0)
-	o := NewObserver(j, f.store, nil, 8)
+	f := evidencefixture.New(t)
+	j := evidencefixture.NewJournal(t, 0)
+	o := NewObserver(j, f.Store, nil, 8)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go o.Run(ctx)
 
 	// the two halves of an offence: neither carries a high QC (not admissible to consensus), and they arrive in any order
-	o.Offer(f.vote(t, "3", 2, 15, true, 0x0b))
-	o.Offer(f.vote(t, "3", 2, 15, true, 0x0a))
+	o.Offer(f.Vote(t, "3", 2, 15, true, 0x0b))
+	o.Offer(f.Vote(t, "3", 2, 15, true, 0x0a))
 	require.Eventually(t, func() bool {
-		rec, err := j.Get(Slot{"3", 2, 15})
+		rec, err := j.Get(Slot{Author: "3", Epoch: 2, Round: 15})
 		return err == nil && rec != nil && rec.Paired()
 	}, 5*time.Second, 10*time.Millisecond)
 	require.Equal(t, Stats{Kept: 2}, o.Stats())
 	require.True(t, o.Healthy())
 
 	// a vote that does not verify is counted, never kept
-	bad := f.vote(t, "3", 2, 16, false, 0x01)
+	bad := f.Vote(t, "3", 2, 16, false, 0x01)
 	bad.Signature[5] ^= 1
 	o.Offer(bad)
 	require.Eventually(t, func() bool { return o.Stats().Rejected == 1 }, 5*time.Second, 10*time.Millisecond)
-	rec, err := j.Get(Slot{"3", 2, 16})
+	rec, err := j.Get(Slot{Author: "3", Epoch: 2, Round: 16})
 	require.NoError(t, err)
 	require.Nil(t, rec)
 
 	// a nil observer is a valid tap
 	var none *Observer
-	none.Offer(f.vote(t, "3", 2, 17, false, 0x01))
+	none.Offer(f.Vote(t, "3", 2, 17, false, 0x01))
 	require.Zero(t, none.Gaps())
 }
 
 func TestObserverOverflowAndFailureAreExplicitGaps(t *testing.T) {
-	f := newFixture(t)
+	f := evidencefixture.New(t)
 
 	// no worker: the queue fills and the overflow is counted, the caller never blocks
-	o := NewObserver(newJournal(t, 0), f.store, nil, 2)
+	o := NewObserver(evidencefixture.NewJournal(t, 0), f.Store, nil, 2)
 	for i := 0; i < 5; i++ {
-		o.Offer(f.vote(t, "1", 2, uint64(10+i), false, 0x01))
+		o.Offer(f.Vote(t, "1", 2, uint64(10+i), false, 0x01))
 	}
 	require.EqualValues(t, 3, o.Stats().Dropped)
 	require.False(t, o.Healthy())
 
 	// a journal that cannot take the record: counted, not kept, not silent
-	j := newJournal(t, 10) // smaller than any record
-	o = NewObserver(j, f.store, nil, 4)
+	j := evidencefixture.NewJournal(t, 10) // smaller than any record
+	o = NewObserver(j, f.Store, nil, 4)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go o.Run(ctx)
-	o.Offer(f.vote(t, "1", 2, 10, false, 0x01))
+	o.Offer(f.Vote(t, "1", 2, 10, false, 0x01))
 	require.Eventually(t, func() bool { return o.Stats().Failed == 1 }, 5*time.Second, 10*time.Millisecond)
 	require.False(t, o.Healthy())
 }
@@ -327,10 +321,10 @@ func TestRetention(t *testing.T) {
 }
 
 func TestJournalPrune(t *testing.T) {
-	f := newFixture(t)
-	j := newJournal(t, 0)
+	f := evidencefixture.New(t)
+	j := evidencefixture.NewJournal(t, 0)
 	for r := uint64(10); r < 15; r++ {
-		_, err := j.Record(f.observe(t, "1", 2, r, false, 0x01))
+		_, err := j.Record(f.Observe(t, "1", 2, r, false, 0x01))
 		require.NoError(t, err)
 	}
 	boom := errors.New("view unavailable")
@@ -346,7 +340,7 @@ func TestJournalPrune(t *testing.T) {
 	require.ErrorIs(t, err, boom)
 	require.Equal(t, 2, n)
 	for r, want := range map[uint64]bool{10: false, 11: false, 12: true, 13: true, 14: true} {
-		rec, gerr := j.Get(Slot{"1", 2, r})
+		rec, gerr := j.Get(Slot{Author: "1", Epoch: 2, Round: r})
 		require.NoError(t, gerr)
 		require.Equal(t, want, rec != nil, "round %d", r)
 	}
@@ -354,13 +348,13 @@ func TestJournalPrune(t *testing.T) {
 
 // A pruned event in the interior of the journal (events above it remain) is a gap for a consumer whose cursor lies below it, and only for it.
 func TestExportReportsAnInteriorHole(t *testing.T) {
-	f := newFixture(t)
-	j := newJournal(t, 0)
+	f := evidencefixture.New(t)
+	j := evidencefixture.NewJournal(t, 0)
 	for r := uint64(10); r < 16; r++ { // events 1..6
-		_, err := j.Record(f.observe(t, "1", 2, r, false, 0x01))
+		_, err := j.Record(f.Observe(t, "1", 2, r, false, 0x01))
 		require.NoError(t, err)
 	}
-	require.NoError(t, j.Delete(Slot{"1", 2, 13})) // event 4
+	require.NoError(t, j.Delete(Slot{Author: "1", Epoch: 2, Round: 13})) // event 4
 
 	below, err := j.Export(2, 0)
 	require.NoError(t, err)
@@ -392,9 +386,9 @@ func (h captureHandler) WithGroup(string) slog.Handler      { return h }
 
 // The observer's counters are readable from the root's log: periodically and once more when the context ends, with the gaps named.
 func TestObserverLogsItsCounters(t *testing.T) {
-	f := newFixture(t)
+	f := evidencefixture.New(t)
 	lines := make(chan map[string]any, 16)
-	o := NewObserver(newJournal(t, 0), f.store, slog.New(captureHandler{lines}), 1)
+	o := NewObserver(evidencefixture.NewJournal(t, 0), f.Store, slog.New(captureHandler{lines}), 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { o.LogStats(ctx, 5*time.Millisecond); close(done) }()
@@ -404,8 +398,8 @@ func TestObserverLogsItsCounters(t *testing.T) {
 	require.EqualValues(t, 0, first["failed"])
 	require.Equal(t, true, first["healthy"])
 	// a full queue is a gap and the line says so (the worker is not running: the queue of one fills)
-	o.Offer(f.vote(t, "1", 2, 12, false, 1))
-	o.Offer(f.vote(t, "1", 2, 12, false, 2))
+	o.Offer(f.Vote(t, "1", 2, 12, false, 1))
+	o.Offer(f.Vote(t, "1", 2, 12, false, 2))
 	require.Eventually(t, func() bool {
 		select {
 		case l := <-lines:

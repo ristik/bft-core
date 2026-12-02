@@ -3,7 +3,11 @@ package vrschema
 import (
 	"fmt"
 
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 )
 
 // VR storage lives under the ERC-7201 namespace V = Erc7201("unicity.vr.registry.v1"). Offsets 0..15 are scalar words, 32..37 are
@@ -34,10 +38,10 @@ const (
 	MapHolders           = 36
 	MapRetired           = 37
 
-	OutputWords     = 11
-	ChangeWords     = 4
-	ActivationWords = rules.ActivationWords
-	HolderWords     = 3
+	OutputWords = 11
+	ChangeWords = 4
+
+	HolderWords = 3
 
 	LiabilityCursor    = 0
 	LiabilityFactsBase = 1
@@ -45,93 +49,96 @@ const (
 
 // Packed word layouts.
 var (
-	CommitteeLimitsWord = PackedWord{{Name: "nMin", Offset: 0, Size: 4, Kind: "uint"}, {Name: "nTarget", Offset: 4, Size: 4, Kind: "uint"}, {Name: "nMax", Offset: 8, Size: 4, Kind: "uint"}}
-	HookLimitsWord      = PackedWord{{Name: "vMax", Offset: 0, Size: 4, Kind: "uint"}, {Name: "lMax", Offset: 4, Size: 4, Kind: "uint"}, {Name: "rMax", Offset: 8, Size: 4, Kind: "uint"}, {Name: "maxBatch", Offset: 12, Size: 4, Kind: "uint"}}
-	StatusWord          = PackedWord{{Name: "health", Offset: 0, Size: 1, Kind: "uint"}, {Name: "knownRootEpoch", Offset: 1, Size: 8, Kind: "uint"}, {Name: "recordCursor", Offset: 9, Size: 8, Kind: "uint"},
+	CommitteeLimitsWord = vrword.PackedWord{{Name: "nMin", Offset: 0, Size: 4, Kind: "uint"}, {Name: "nTarget", Offset: 4, Size: 4, Kind: "uint"}, {Name: "nMax", Offset: 8, Size: 4, Kind: "uint"}}
+	HookLimitsWord      = vrword.PackedWord{{Name: "vMax", Offset: 0, Size: 4, Kind: "uint"}, {Name: "lMax", Offset: 4, Size: 4, Kind: "uint"}, {Name: "rMax", Offset: 8, Size: 4, Kind: "uint"}, {Name: "maxBatch", Offset: 12, Size: 4, Kind: "uint"}}
+	StatusWord          = vrword.PackedWord{{Name: "health", Offset: 0, Size: 1, Kind: "uint"}, {Name: "knownRootEpoch", Offset: 1, Size: 8, Kind: "uint"}, {Name: "recordCursor", Offset: 9, Size: 8, Kind: "uint"},
 		{Name: "activationCount", Offset: 17, Size: 4, Kind: "uint"}, {Name: "holderCount", Offset: 21, Size: 1, Kind: "uint"}}
-	AddressWord   = PackedWord{{Name: "address", Offset: 0, Size: 20, Kind: "address"}}
-	CountersWord  = PackedWord{{Name: "nextChangeId", Offset: 0, Size: 8, Kind: "uint"}, {Name: "identityCount", Offset: 8, Size: 8, Kind: "uint"}, {Name: "nativeAttempt", Offset: 16, Size: 8, Kind: "uint"}}
-	FeesWord      = PackedWord{{Name: "baseFeeFloor", Offset: 0, Size: 8, Kind: "uint"}, {Name: "changeDenominator", Offset: 8, Size: 8, Kind: "uint"}}
-	EffectiveWord = PackedWord{{Name: "effectiveBlock", Offset: 0, Size: 8, Kind: "uint"}}
+	AddressWord   = vrword.PackedWord{{Name: "address", Offset: 0, Size: 20, Kind: "address"}}
+	CountersWord  = vrword.PackedWord{{Name: "nextChangeId", Offset: 0, Size: 8, Kind: "uint"}, {Name: "identityCount", Offset: 8, Size: 8, Kind: "uint"}, {Name: "nativeAttempt", Offset: 16, Size: 8, Kind: "uint"}}
+	FeesWord      = vrword.PackedWord{{Name: "baseFeeFloor", Offset: 0, Size: 8, Kind: "uint"}, {Name: "changeDenominator", Offset: 8, Size: 8, Kind: "uint"}}
+	EffectiveWord = vrword.PackedWord{{Name: "effectiveBlock", Offset: 0, Size: 8, Kind: "uint"}}
 
-	OutputWord0  = PackedWord{{Name: "state", Offset: 0, Size: 1, Kind: "uint"}, {Name: "attempt", Offset: 1, Size: 8, Kind: "uint"}, {Name: "reservedProgress", Offset: 9, Size: 8, Kind: "uint"}, {Name: "expiresAtProgress", Offset: 17, Size: 8, Kind: "uint"}}
-	OutputWord2  = PackedWord{{Name: "sourceModule", Offset: 0, Size: 20, Kind: "address"}, {Name: "native", Offset: 20, Size: 1, Kind: "bool"}}
-	OutputWord10 = PackedWord{{Name: "invalidReason", Offset: 0, Size: 1, Kind: "uint"}, {Name: "invalidAtProgress", Offset: 1, Size: 8, Kind: "uint"}}
+	OutputWord0  = vrword.PackedWord{{Name: "state", Offset: 0, Size: 1, Kind: "uint"}, {Name: "attempt", Offset: 1, Size: 8, Kind: "uint"}, {Name: "reservedProgress", Offset: 9, Size: 8, Kind: "uint"}, {Name: "expiresAtProgress", Offset: 17, Size: 8, Kind: "uint"}}
+	OutputWord2  = vrword.PackedWord{{Name: "sourceModule", Offset: 0, Size: 20, Kind: "address"}, {Name: "native", Offset: 20, Size: 1, Kind: "bool"}}
+	OutputWord10 = vrword.PackedWord{{Name: "invalidReason", Offset: 0, Size: 1, Kind: "uint"}, {Name: "invalidAtProgress", Offset: 1, Size: 8, Kind: "uint"}}
 
-	ChangeWord0 = PackedWord{{Name: "kind", Offset: 0, Size: 1, Kind: "uint"}, {Name: "state", Offset: 1, Size: 1, Kind: "uint"}, {Name: "rejectReason", Offset: 2, Size: 1, Kind: "uint"}, {Name: "notBeforeProgress", Offset: 3, Size: 8, Kind: "uint"},
+	ChangeWord0 = vrword.PackedWord{{Name: "kind", Offset: 0, Size: 1, Kind: "uint"}, {Name: "state", Offset: 1, Size: 1, Kind: "uint"}, {Name: "rejectReason", Offset: 2, Size: 1, Kind: "uint"}, {Name: "notBeforeProgress", Offset: 3, Size: 8, Kind: "uint"},
 		{Name: "notBeforeTime", Offset: 11, Size: 8, Kind: "uint"}, {Name: "activeRootEpoch", Offset: 19, Size: 8, Kind: "uint"}}
-	ChangeWord3 = PackedWord{{Name: "scheduledAt", Offset: 0, Size: 8, Kind: "uint"}, {Name: "payloadLength", Offset: 8, Size: 4, Kind: "uint"}}
+	ChangeWord3 = vrword.PackedWord{{Name: "scheduledAt", Offset: 0, Size: 8, Kind: "uint"}, {Name: "payloadLength", Offset: 8, Size: 4, Kind: "uint"}}
 
-	ActivationWord2 = rules.ActivationWord2
-	HolderWord0     = PackedWord{{Name: "holder", Offset: 0, Size: 20, Kind: "address"}, {Name: "registeredEpoch", Offset: 20, Size: 8, Kind: "uint"}}
+	HolderWord0 = vrword.PackedWord{{Name: "holder", Offset: 0, Size: 20, Kind: "address"}, {Name: "registeredEpoch", Offset: 20, Size: 8, Kind: "uint"}}
 
-	LiabilityCursorWord = PackedWord{{Name: "cursor", Offset: 0, Size: 8, Kind: "uint"}}
-	LiabilityWord0      = PackedWord{{Name: "requested", Offset: 0, Size: 1, Kind: "bool"}, {Name: "liveExposures", Offset: 1, Size: 4, Kind: "uint"}, {Name: "lotReferences", Offset: 5, Size: 4, Kind: "uint"}, {Name: "maxLiabilityAnchor", Offset: 9, Size: 8, Kind: "uint"}}
+	LiabilityCursorWord = vrword.PackedWord{{Name: "cursor", Offset: 0, Size: 8, Kind: "uint"}}
+	LiabilityWord0      = vrword.PackedWord{{Name: "requested", Offset: 0, Size: 1, Kind: "bool"}, {Name: "liveExposures", Offset: 1, Size: 4, Kind: "uint"}, {Name: "lotReferences", Offset: 5, Size: 4, Kind: "uint"}, {Name: "maxLiabilityAnchor", Offset: 9, Size: 8, Kind: "uint"}}
 )
 
 // VRSlot is V + k.
-func VRSlot(k uint64) Word { return SlotAdd(VRNamespace, k) }
+func VRSlot(k uint64) vrword.Word { return SlotAdd(VRNamespace, k) }
 
 // OutputSlot is word j of outputs[resultID].
-func OutputSlot(resultID Word, j uint64) Word {
+func OutputSlot(resultID vrword.Word, j uint64) vrword.Word {
 	return SlotAdd(MapSlot(resultID, VRSlot(MapOutputs)), j)
 }
 
 // ChangeSlot is word j of changes[id].
-func ChangeSlot(id uint64, j uint64) Word { return SlotAdd(MapSlot(U64(id), VRSlot(MapChanges)), j) }
+func ChangeSlot(id uint64, j uint64) vrword.Word {
+	return SlotAdd(MapSlot(vrword.U64(id), VRSlot(MapChanges)), j)
+}
 
 // ChangePayloadSlot is the Solidity bytes slot of changePayload[id].
-func ChangePayloadSlot(id uint64) Word { return MapSlot(U64(id), VRSlot(MapChangePayload)) }
+func ChangePayloadSlot(id uint64) vrword.Word {
+	return MapSlot(vrword.U64(id), VRSlot(MapChangePayload))
+}
 
 // ActivationSlot is word j of activations[i].
-func ActivationSlot(i uint32, j uint64) Word {
-	return SlotAdd(MapSlot(U64(uint64(i)), VRSlot(MapActivations)), j)
+func ActivationSlot(i uint32, j uint64) vrword.Word {
+	return SlotAdd(MapSlot(vrword.U64(uint64(i)), VRSlot(MapActivations)), j)
 }
 
 // HolderSlot is word j of holders[h].
-func HolderSlot(h uint8, j uint64) Word {
-	return SlotAdd(MapSlot(U64(uint64(h)), VRSlot(MapHolders)), j)
+func HolderSlot(h uint8, j uint64) vrword.Word {
+	return SlotAdd(MapSlot(vrword.U64(uint64(h)), VRSlot(MapHolders)), j)
 }
 
 // RetiredSlot is retired[holder][id][generation].
-func RetiredSlot(h uint8, id, generation uint64) Word {
-	return MapSlot(U64(generation), MapSlot(U64(id), MapSlot(U64(uint64(h)), VRSlot(MapRetired))))
+func RetiredSlot(h uint8, id, generation uint64) vrword.Word {
+	return MapSlot(vrword.U64(generation), MapSlot(vrword.U64(id), MapSlot(vrword.U64(uint64(h)), VRSlot(MapRetired))))
 }
 
 // LiabilityCursorSlot is B + 0.
-func LiabilityCursorSlot() Word { return SlotAdd(LiabilityNS, LiabilityCursor) }
+func LiabilityCursorSlot() vrword.Word { return SlotAdd(LiabilityNS, LiabilityCursor) }
 
 // LiabilityFactsSlot is word j (0 or 1) of the facts of (id, generation): q = keccak(id, B+1), s = keccak(generation, q).
-func LiabilityFactsSlot(id, generation uint64, j uint64) Word {
-	q := MapSlot(U64(id), SlotAdd(LiabilityNS, LiabilityFactsBase))
-	return SlotAdd(MapSlot(U64(generation), q), j)
+func LiabilityFactsSlot(id, generation uint64, j uint64) vrword.Word {
+	q := MapSlot(vrword.U64(id), SlotAdd(LiabilityNS, LiabilityFactsBase))
+	return SlotAdd(MapSlot(vrword.U64(generation), q), j)
 }
 
 // ---- decoded records ----
 
 // OutputRecord is outputs[R] decoded.
 type OutputRecord struct {
-	State             uint8    `json:"state"`
-	Attempt           uint64   `json:"attempt"`
-	ReservedProgress  uint64   `json:"reservedProgress"`
-	ExpiresAtProgress uint64   `json:"expiresAtProgress"`
-	Predecessor       Word     `json:"-"`
-	SourceModule      [20]byte `json:"-"`
-	Native            bool     `json:"native"`
-	ModuleTag         Word     `json:"-"`
-	MembersDigest     Word     `json:"-"`
-	KDigest           Word     `json:"-"`
-	ChangesDigest     Word     `json:"-"`
-	SnapshotDigest    Word     `json:"-"`
-	PolicyDigest      Word     `json:"-"`
-	OutputCommit      Word     `json:"-"`
-	InvalidReason     uint8    `json:"invalidReason"`
-	InvalidAtProgress uint64   `json:"invalidAtProgress"`
+	State             uint8       `json:"state"`
+	Attempt           uint64      `json:"attempt"`
+	ReservedProgress  uint64      `json:"reservedProgress"`
+	ExpiresAtProgress uint64      `json:"expiresAtProgress"`
+	Predecessor       vrword.Word `json:"-"`
+	SourceModule      [20]byte    `json:"-"`
+	Native            bool        `json:"native"`
+	ModuleTag         vrword.Word `json:"-"`
+	MembersDigest     vrword.Word `json:"-"`
+	KDigest           vrword.Word `json:"-"`
+	ChangesDigest     vrword.Word `json:"-"`
+	SnapshotDigest    vrword.Word `json:"-"`
+	PolicyDigest      vrword.Word `json:"-"`
+	OutputCommit      vrword.Word `json:"-"`
+	InvalidReason     uint8       `json:"invalidReason"`
+	InvalidAtProgress uint64      `json:"invalidAtProgress"`
 }
 
 // Words encodes the record into its 11 storage words.
-func (o OutputRecord) Words() ([OutputWords]Word, error) {
-	var w [OutputWords]Word
+func (o OutputRecord) Words() ([OutputWords]vrword.Word, error) {
+	var w [OutputWords]vrword.Word
 	var err error
 	if w[0], err = OutputWord0.Pack(map[string]any{"state": uint64(o.State), "attempt": o.Attempt, "reservedProgress": o.ReservedProgress,
 		"expiresAtProgress": o.ExpiresAtProgress}); err != nil {
@@ -149,7 +156,7 @@ func (o OutputRecord) Words() ([OutputWords]Word, error) {
 // DecodeOutput reads outputs[R] from its 11 words. An all-zero record is the unknown id (state None). The state must be a defined
 // state, the expiry must be reservation + LIFETIME for a known id, and the invalidation fields are set exactly when an invalidation was
 // recorded.
-func DecodeOutput(w [OutputWords]Word) (OutputRecord, error) {
+func DecodeOutput(w [OutputWords]vrword.Word) (OutputRecord, error) {
 	var o OutputRecord
 	f0, err := OutputWord0.Unpack(w[0])
 	if err != nil {
@@ -170,45 +177,45 @@ func DecodeOutput(w [OutputWords]Word) (OutputRecord, error) {
 	o.ModuleTag, o.MembersDigest, o.KDigest, o.ChangesDigest, o.SnapshotDigest, o.PolicyDigest, o.OutputCommit = w[3], w[4], w[5], w[6], w[7], w[8], w[9]
 	o.InvalidReason, o.InvalidAtProgress = uint8(f10["invalidReason"].(uint64)), f10["invalidAtProgress"].(uint64)
 	if o.State > OutClosed {
-		return o, fmt.Errorf("%w: output state %d", ErrRange, o.State)
+		return o, fmt.Errorf("%w: output state %d", vrword.ErrRange, o.State)
 	}
 	if o.State == OutNone {
 		for _, x := range w {
-			if x != (Word{}) {
-				return o, fmt.Errorf("%w: an unknown output has nonzero words", ErrReserved)
+			if x != (vrword.Word{}) {
+				return o, fmt.Errorf("%w: an unknown output has nonzero words", vrword.ErrReserved)
 			}
 		}
 		return o, nil
 	}
 	if o.ReservedProgress > ^uint64(0)-Lifetime || o.ExpiresAtProgress != o.ReservedProgress+Lifetime {
-		return o, fmt.Errorf("%w: expiry is not reservation + LIFETIME", ErrRange)
+		return o, fmt.Errorf("%w: expiry is not reservation + LIFETIME", vrword.ErrRange)
 	}
 	if o.InvalidReason == 0 && o.InvalidAtProgress != 0 {
-		return o, fmt.Errorf("%w: invalidation progress without a reason", ErrReserved)
+		return o, fmt.Errorf("%w: invalidation progress without a reason", vrword.ErrReserved)
 	}
 	if o.Native != (o.ModuleTag == RegistryNative) {
-		return o, fmt.Errorf("%w: native flag and REGISTRY_NATIVE tag disagree", ErrRange)
+		return o, fmt.Errorf("%w: native flag and REGISTRY_NATIVE tag disagree", vrword.ErrRange)
 	}
 	return o, nil
 }
 
 // ChangeRecord is changes[id] decoded.
 type ChangeRecord struct {
-	Kind              uint8  `json:"kind"`
-	State             uint8  `json:"state"`
-	RejectReason      uint8  `json:"rejectReason"`
-	NotBeforeProgress uint64 `json:"notBeforeProgress"`
-	NotBeforeTime     uint64 `json:"notBeforeTime"`
-	ActiveRootEpoch   uint64 `json:"activeRootEpoch"`
-	PayloadHash       Word   `json:"-"`
-	BoundTo           Word   `json:"-"`
-	ScheduledAt       uint64 `json:"scheduledAt"`
-	PayloadLength     uint32 `json:"payloadLength"`
+	Kind              uint8       `json:"kind"`
+	State             uint8       `json:"state"`
+	RejectReason      uint8       `json:"rejectReason"`
+	NotBeforeProgress uint64      `json:"notBeforeProgress"`
+	NotBeforeTime     uint64      `json:"notBeforeTime"`
+	ActiveRootEpoch   uint64      `json:"activeRootEpoch"`
+	PayloadHash       vrword.Word `json:"-"`
+	BoundTo           vrword.Word `json:"-"`
+	ScheduledAt       uint64      `json:"scheduledAt"`
+	PayloadLength     uint32      `json:"payloadLength"`
 }
 
 // Words encodes changes[id].
-func (c ChangeRecord) Words() ([ChangeWords]Word, error) {
-	var w [ChangeWords]Word
+func (c ChangeRecord) Words() ([ChangeWords]vrword.Word, error) {
+	var w [ChangeWords]vrword.Word
 	var err error
 	if w[0], err = ChangeWord0.Pack(map[string]any{"kind": uint64(c.Kind), "state": uint64(c.State), "rejectReason": uint64(c.RejectReason),
 		"notBeforeProgress": c.NotBeforeProgress, "notBeforeTime": c.NotBeforeTime, "activeRootEpoch": c.ActiveRootEpoch}); err != nil {
@@ -221,7 +228,7 @@ func (c ChangeRecord) Words() ([ChangeWords]Word, error) {
 
 // DecodeChange reads changes[id]. boundTo is nonzero exactly in state Bound and in the terminal states reached from Bound (Active,
 // and Rejected by a boundary verdict or an activation-time rejection); a Rejected ModuleAction carries no binding.
-func DecodeChange(w [ChangeWords]Word) (ChangeRecord, error) {
+func DecodeChange(w [ChangeWords]vrword.Word) (ChangeRecord, error) {
 	var c ChangeRecord
 	f0, err := ChangeWord0.Unpack(w[0])
 	if err != nil {
@@ -237,44 +244,40 @@ func DecodeChange(w [ChangeWords]Word) (ChangeRecord, error) {
 	c.ScheduledAt, c.PayloadLength = f3["scheduledAt"].(uint64), uint32(f3["payloadLength"].(uint64))
 	if c.State == ChNone {
 		for _, x := range w {
-			if x != (Word{}) {
-				return c, fmt.Errorf("%w: an unknown change has nonzero words", ErrReserved)
+			if x != (vrword.Word{}) {
+				return c, fmt.Errorf("%w: an unknown change has nonzero words", vrword.ErrReserved)
 			}
 		}
 		return c, nil
 	}
 	if c.Kind < KindSetModule || c.Kind > KindForceRemove || c.State > ChCancelled {
-		return c, fmt.Errorf("%w: kind %d state %d", ErrRange, c.Kind, c.State)
+		return c, fmt.Errorf("%w: kind %d state %d", vrword.ErrRange, c.Kind, c.State)
 	}
 	if (c.RejectReason != 0) != (c.State == ChRejected) {
-		return c, fmt.Errorf("%w: reject reason %d in state %d", ErrRange, c.RejectReason, c.State)
+		return c, fmt.Errorf("%w: reject reason %d in state %d", vrword.ErrRange, c.RejectReason, c.State)
 	}
 	if c.PayloadLength > MaxChangePayload {
-		return c, ErrOversize
+		return c, vrword.ErrOversize
 	}
 	return c, nil
 }
 
-type Activation = rules.Activation
-
-func DecodeActivation(w [ActivationWords]Word) (Activation, error) { return rules.DecodeActivation(w) }
-
 // Holder is holders[h] decoded.
 type Holder struct {
-	Holder          [20]byte `json:"holder"`
-	CodeHash        Word     `json:"codeHash"`
-	Module          [20]byte `json:"module"`
-	RegisteredEpoch uint64   `json:"registeredEpoch"`
+	Holder          [20]byte    `json:"holder"`
+	CodeHash        vrword.Word `json:"codeHash"`
+	Module          [20]byte    `json:"module"`
+	RegisteredEpoch uint64      `json:"registeredEpoch"`
 }
 
 // Words encodes holders[h].
-func (h Holder) Words() ([HolderWords]Word, error) {
+func (h Holder) Words() ([HolderWords]vrword.Word, error) {
 	w0, err := HolderWord0.Pack(map[string]any{"holder": h.Holder, "registeredEpoch": h.RegisteredEpoch})
-	return [HolderWords]Word{w0, h.CodeHash, AddrWord(h.Module)}, err
+	return [HolderWords]vrword.Word{w0, h.CodeHash, AddrWord(h.Module)}, err
 }
 
 // DecodeHolder reads holders[h] for h < holderCount: the holder address and code hash are nonzero.
-func DecodeHolder(w [HolderWords]Word) (Holder, error) {
+func DecodeHolder(w [HolderWords]vrword.Word) (Holder, error) {
 	f, err := HolderWord0.Unpack(w[0])
 	if err != nil {
 		return Holder{}, err
@@ -284,8 +287,8 @@ func DecodeHolder(w [HolderWords]Word) (Holder, error) {
 		return Holder{}, err
 	}
 	h := Holder{Holder: f["holder"].([20]byte), RegisteredEpoch: f["registeredEpoch"].(uint64), CodeHash: w[1], Module: m}
-	if h.Holder == ([20]byte{}) || h.CodeHash == (Word{}) {
-		return h, fmt.Errorf("%w: empty holder entry", ErrRange)
+	if h.Holder == ([20]byte{}) || h.CodeHash == (vrword.Word{}) {
+		return h, fmt.Errorf("%w: empty holder entry", vrword.ErrRange)
 	}
 	return h, nil
 }
@@ -300,21 +303,21 @@ type Status struct {
 }
 
 // Word encodes the status scalar.
-func (s Status) Word() (Word, error) {
+func (s Status) Word() (vrword.Word, error) {
 	return StatusWord.Pack(map[string]any{"health": uint64(s.Health), "knownRootEpoch": s.KnownRootEpoch, "recordCursor": s.RecordCursor,
 		"activationCount": uint64(s.ActivationCount), "holderCount": uint64(s.HolderCount)})
 }
 
 // DecodeStatus reads the status scalar.
-func DecodeStatus(w Word) (Status, error) {
+func DecodeStatus(w vrword.Word) (Status, error) {
 	f, err := StatusWord.Unpack(w)
 	if err != nil {
 		return Status{}, err
 	}
 	s := Status{Health: uint8(f["health"].(uint64)), KnownRootEpoch: f["knownRootEpoch"].(uint64), RecordCursor: f["recordCursor"].(uint64),
 		ActivationCount: uint32(f["activationCount"].(uint64)), HolderCount: uint8(f["holderCount"].(uint64))}
-	if s.Health > HealthInconsistent || s.ActivationCount > MaxActivations || s.HolderCount > MaxHolders {
-		return s, fmt.Errorf("%w: status", ErrRange)
+	if s.Health > HealthInconsistent || s.ActivationCount > rules.MaxActivations || s.HolderCount > recordcodec.MaxHolders {
+		return s, fmt.Errorf("%w: status", vrword.ErrRange)
 	}
 	return s, nil
 }
@@ -328,46 +331,46 @@ type CommitteeLimits struct {
 
 // Valid is 1 <= nMin <= nTarget <= nMax <= 16.
 func (l CommitteeLimits) Valid() bool {
-	return 1 <= l.NMin && l.NMin <= l.NTarget && l.NTarget <= l.NMax && l.NMax <= MaxCommittee
+	return 1 <= l.NMin && l.NMin <= l.NTarget && l.NTarget <= l.NMax && l.NMax <= backoff.MaxCommittee
 }
 
 // Word encodes the committee-limits scalar.
-func (l CommitteeLimits) Word() (Word, error) {
+func (l CommitteeLimits) Word() (vrword.Word, error) {
 	return CommitteeLimitsWord.Pack(map[string]any{"nMin": uint64(l.NMin), "nTarget": uint64(l.NTarget), "nMax": uint64(l.NMax)})
 }
 
 // DecodeCommitteeLimits reads the committee-limits scalar and requires valid limits.
-func DecodeCommitteeLimits(w Word) (CommitteeLimits, error) {
+func DecodeCommitteeLimits(w vrword.Word) (CommitteeLimits, error) {
 	f, err := CommitteeLimitsWord.Unpack(w)
 	if err != nil {
 		return CommitteeLimits{}, err
 	}
 	l := CommitteeLimits{uint32(f["nMin"].(uint64)), uint32(f["nTarget"].(uint64)), uint32(f["nMax"].(uint64))}
 	if !l.Valid() {
-		return l, fmt.Errorf("%w: committee limits", ErrRange)
+		return l, fmt.Errorf("%w: committee limits", vrword.ErrRange)
 	}
 	return l, nil
 }
 
 // LiabilityFacts is the holder-owned facts of one (id, generation).
 type LiabilityFacts struct {
-	Requested          bool   `json:"requested"`
-	LiveExposures      uint32 `json:"liveExposures"`
-	LotReferences      uint32 `json:"lotReferences"`
-	MaxLiabilityAnchor uint64 `json:"maxLiabilityAnchor"`
-	RefDigest          Word   `json:"-"`
+	Requested          bool        `json:"requested"`
+	LiveExposures      uint32      `json:"liveExposures"`
+	LotReferences      uint32      `json:"lotReferences"`
+	MaxLiabilityAnchor uint64      `json:"maxLiabilityAnchor"`
+	RefDigest          vrword.Word `json:"-"`
 }
 
 // Words encodes the two fact words.
-func (f LiabilityFacts) Words() ([2]Word, error) {
+func (f LiabilityFacts) Words() ([2]vrword.Word, error) {
 	w0, err := LiabilityWord0.Pack(map[string]any{"requested": f.Requested, "liveExposures": uint64(f.LiveExposures),
 		"lotReferences": uint64(f.LotReferences), "maxLiabilityAnchor": f.MaxLiabilityAnchor})
-	return [2]Word{w0, f.RefDigest}, err
+	return [2]vrword.Word{w0, f.RefDigest}, err
 }
 
 // DecodeLiabilityFacts reads the two fact words; a non-canonical bool or a nonzero reserved byte is refused. All zero is the absent
 // entry: not requested.
-func DecodeLiabilityFacts(w [2]Word) (LiabilityFacts, error) {
+func DecodeLiabilityFacts(w [2]vrword.Word) (LiabilityFacts, error) {
 	f, err := LiabilityWord0.Unpack(w[0])
 	if err != nil {
 		return LiabilityFacts{}, err
@@ -377,7 +380,7 @@ func DecodeLiabilityFacts(w [2]Word) (LiabilityFacts, error) {
 }
 
 // DecodeLiabilityCursor reads B + 0.
-func DecodeLiabilityCursor(w Word) (uint64, error) {
+func DecodeLiabilityCursor(w vrword.Word) (uint64, error) {
 	f, err := LiabilityCursorWord.Unpack(w)
 	if err != nil {
 		return 0, err
@@ -400,20 +403,20 @@ type Fees struct {
 }
 
 // Words encodes the five fee words V+11..V+15.
-func (f Fees) Words() ([5]Word, error) {
+func (f Fees) Words() ([5]vrword.Word, error) {
 	p, err := FeesWord.Pack(map[string]any{"baseFeeFloor": f.Previous.BaseFeeFloor, "changeDenominator": f.Previous.ChangeDenominator})
 	if err != nil {
-		return [5]Word{}, err
+		return [5]vrword.Word{}, err
 	}
 	c, err := FeesWord.Pack(map[string]any{"baseFeeFloor": f.Current.BaseFeeFloor, "changeDenominator": f.Current.ChangeDenominator})
 	if err != nil {
-		return [5]Word{}, err
+		return [5]vrword.Word{}, err
 	}
-	return [5]Word{p, AddrWord(f.Previous.FeeCollector), c, AddrWord(f.Current.FeeCollector), U64(f.EffectiveBlock)}, nil
+	return [5]vrword.Word{p, AddrWord(f.Previous.FeeCollector), c, AddrWord(f.Current.FeeCollector), vrword.U64(f.EffectiveBlock)}, nil
 }
 
 // DecodeFees reads V+11..V+15; both parameter sets must be valid fee parameters.
-func DecodeFees(w [5]Word) (Fees, error) {
+func DecodeFees(w [5]vrword.Word) (Fees, error) {
 	var out Fees
 	for i, set := range []*FeeParams{&out.Previous, &out.Current} {
 		f, err := FeesWord.Unpack(w[2*i])
@@ -429,19 +432,19 @@ func DecodeFees(w [5]Word) (Fees, error) {
 			return out, err
 		}
 	}
-	e, err := WordU64(w[4])
+	e, err := vrword.WordU64(w[4])
 	out.EffectiveBlock = e
 	return out, err
 }
 
 // LayoutEntry is one row of vr-layout.json.
 type LayoutEntry struct {
-	Name    string     `json:"name"`
-	Slot    string     `json:"slot"` // formula
-	Value   string     `json:"value,omitempty"`
-	Words   int        `json:"words,omitempty"`
-	Packed  PackedWord `json:"packed,omitempty"`
-	Comment string     `json:"comment,omitempty"`
+	Name    string            `json:"name"`
+	Slot    string            `json:"slot"` // formula
+	Value   string            `json:"value,omitempty"`
+	Words   int               `json:"words,omitempty"`
+	Packed  vrword.PackedWord `json:"packed,omitempty"`
+	Comment string            `json:"comment,omitempty"`
 }
 
 // Layout is the frozen storage layout (vr-layout.json).
@@ -490,8 +493,8 @@ func VRLayout() Layout {
 			{Name: "outputs[resultId]", Slot: "keccak256(abi.encode(resultId, V+32)) + j", Value: v(32), Words: OutputWords},
 			{Name: "changes[id]", Slot: "keccak256(abi.encode(uint256(id), V+33)) + j", Value: v(33), Words: ChangeWords},
 			{Name: "changePayload[id]", Slot: "keccak256(abi.encode(uint256(id), V+34)) (Solidity bytes)", Value: v(34)},
-			{Name: "activations[i]", Slot: "keccak256(abi.encode(uint256(i), V+35)) + j", Value: v(35), Words: ActivationWords},
-			{Name: "activations[i].word2", Slot: "+2", Packed: ActivationWord2},
+			{Name: "activations[i]", Slot: "keccak256(abi.encode(uint256(i), V+35)) + j", Value: v(35), Words: rules.ActivationWords},
+			{Name: "activations[i].word2", Slot: "+2", Packed: rules.ActivationWord2},
 			{Name: "holders[h]", Slot: "keccak256(abi.encode(uint256(h), V+36)) + j", Value: v(36), Words: HolderWords},
 			{Name: "holders[h].word0", Slot: "+0", Packed: HolderWord0, Comment: "word1 holderCodeHash, word2 module address"},
 			{Name: "retired[h][id][gen]", Slot: "keccak256(abi.encode(uint256(gen), keccak256(abi.encode(uint256(id), keccak256(abi.encode(uint256(h), V+37))))))", Value: v(37), Comment: "canonical bool"},
@@ -520,7 +523,7 @@ func VRLayout() Layout {
 
 func domainTable() map[string]string {
 	return map[string]string{
-		GenesisResultText: hx(GenesisResult), RegistryNativeText: hx(RegistryNative), MembersDomainText: hx(MembersDomain),
+		rootregistry.GenesisResultText: hx(rootregistry.GenesisResult), RegistryNativeText: hx(RegistryNative), MembersDomainText: hx(MembersDomain),
 		ChangesDomainText: hx(ChangesDomain), OutputDomainText: hx(OutputDomain), NativeResultText: hx(NativeResult),
 		RegisterDomainText: hx(RegisterDomain), BindingDomainText: hx(BindingDomain), P85ExposureText: hx(P85ExposureDomain),
 		PoaModuleTagText: hx(PoaModuleTag), RetirementV2Text: hx(RetirementV2), RetirementEventText: hx(RetirementTopic),

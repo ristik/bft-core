@@ -3,6 +3,9 @@ package evmroot
 import (
 	"bytes"
 	"crypto/sha256"
+
+	canonicalcbor "github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 )
 
 // D6 part 3: native supply accounting, bridge liability accounting, and the
@@ -168,7 +171,7 @@ func (w LockWitness) Verify() bool {
 
 // TokenLockIdentity is SHA-256(CBOR([tokenIdentity, permanentLockDigest])) —
 // a function of those two values ONLY. It does not include any witness.
-func TokenLockIdentity(tokenIdentity, permanentLockDigest []byte) Hash32 {
+func TokenLockIdentity(tokenIdentity, permanentLockDigest []byte) epochtrust.Hash32 {
 	return sha256.Sum256(lockIdentity(tokenIdentity, permanentLockDigest))
 }
 
@@ -189,7 +192,7 @@ func RefreshLockWitness(tokenIdentity, permanentLockDigest []byte, old, fresh Lo
 }
 
 func lockIdentity(tokenIdentity, permanentLockDigest []byte) []byte {
-	return marshalCBOR(cArray{cBytes(tokenIdentity), cBytes(permanentLockDigest)})
+	return canonicalcbor.Marshal(canonicalcbor.Array{canonicalcbor.Bytes(tokenIdentity), canonicalcbor.Bytes(permanentLockDigest)})
 }
 
 // TokenProfile fixes the initial enshrined token type restriction: whole

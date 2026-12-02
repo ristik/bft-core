@@ -10,9 +10,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // slowRemote is a mirror over a WAN link: every cut costs one round trip (one exchange on its own stream), and it counts the cuts it
@@ -59,13 +58,13 @@ func (r *slowRemote) Records(_ context.Context, from uint64, max int) ([]rootrec
 }
 
 // origins are n consecutive committed root blocks of one log, one per shard block as a catch-up meets them.
-func origins(t *testing.T, c chain, n int) (Cut, []evmroot.RootOriginV2, []CutKey) {
+func origins(t *testing.T, c chain, n int) (Cut, []observation.RootOriginV2, []CutKey) {
 	t.Helper()
 	var cut Cut
-	var out []evmroot.RootOriginV2
+	var out []observation.RootOriginV2
 	var keys []CutKey
 	for i := range n {
-		var o evmroot.RootOriginV2
+		var o observation.RootOriginV2
 		cut, o = c.cutOf(t, uint64(200+i), uint64(9_000+i))
 		key, err := KeyOf(o)
 		require.NoError(t, err)

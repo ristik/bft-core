@@ -13,11 +13,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -372,7 +372,7 @@ func TestHandoffControlLeafAndSuffix(t *testing.T) {
 	committedRecord := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: 4,
 		PredecessorBodyID: zero, FrozenID: frozen, NextBodyID: body,
 		ActivationRound: 7, SuccessorTRHash: tr, Kind: "commit"}
-	verified := evmroot.VerifiedHandoff{Record: committedRecord, Root: suffix.RootHash,
+	verified := handoffmodel.VerifiedHandoff{Record: committedRecord, Root: suffix.RootHash,
 		ControlDigest: suffix.ShardState.Control.Digest(), CommitSealRound: 5, Epoch: 1}
 	verifySnapshot := RecoveryHandoffSnapshot{Head: checkpoint, Orchestration: s.orchestration}
 	require.NoError(t, verifySnapshot.VerifyHandoffSnapshot(verified))
@@ -427,7 +427,7 @@ func TestRecoveryHandoffSnapshotUsesProductionShardTree(t *testing.T) {
 		return map[types.PartitionShardID]*types.PartitionDescriptionRecord{shard: conf}, nil
 	}}
 	snapshot := RecoveryHandoffSnapshot{Head: head, Orchestration: orchestration}
-	verified := evmroot.VerifiedHandoff{Record: rec, Root: tree.RootHash(), ControlDigest: control.Digest(), CommitSealRound: 4, Epoch: 1}
+	verified := handoffmodel.VerifiedHandoff{Record: rec, Root: tree.RootHash(), ControlDigest: control.Digest(), CommitSealRound: 4, Epoch: 1}
 	require.NoError(t, snapshot.VerifyHandoffSnapshot(verified))
 	head.ShardInfo[0].IRTR.Round++
 	require.Error(t, snapshot.VerifyHandoffSnapshot(verified))
@@ -456,7 +456,7 @@ func TestInstallEpochAnchorFromRecoveryCheckpoint(t *testing.T) {
 		CommitQc: &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{Hash: suffix.RootHash}}}
 	head.ShardInfo, err = toRecoveryShardInfo(suffix)
 	require.NoError(t, err)
-	v := evmroot.VerifiedHandoff{RecordID: rec.ID(), Record: rec, Root: suffix.RootHash,
+	v := handoffmodel.VerifiedHandoff{RecordID: rec.ID(), Record: rec, Root: suffix.RootHash,
 		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: 4, CommitSealRound: 5, Epoch: 1}
 	g := handoffstate.EpochGenesis{Network: 5, Epoch: 2, Start: 7, OrderedRound: 4, NextBodyID: body,
 		RecordID: rec.ID(), Root: suffix.RootHash, ControlDigest: v.ControlDigest, FrozenID: frozen, SuccessorTRHash: tr}
@@ -660,7 +660,7 @@ func TestTwoConsecutiveRootHandoffsRestartAtEachPhase(t *testing.T) {
 			CommitQc: &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{Hash: suffix.RootHash}}}
 		checkpoint.ShardInfo, err = toRecoveryShardInfo(suffix)
 		require.NoError(t, err)
-		verified := evmroot.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
+		verified := handoffmodel.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
 			ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: base + 2,
 			CommitSealRound: base + 3, Epoch: epoch}
 		genesis := handoffstate.EpochGenesis{Network: 5, Epoch: epoch + 1, Start: base + 5,

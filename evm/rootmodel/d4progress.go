@@ -1,6 +1,10 @@
 package evmroot
 
-import "time"
+import (
+	"time"
+
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
+)
 
 type D4ProgressEvent struct {
 	Name string
@@ -25,14 +29,14 @@ type D4OldProgress struct {
 
 func (p *D4OldProgress) Timeout(round uint64) error {
 	if !p.Live || round <= p.Order {
-		return ErrD4Epoch
+		return handoffmodel.ErrD4Epoch
 	}
 	p.Timeouts = append(p.Timeouts, round)
 	return nil
 }
 func (p *D4OldProgress) CertifyEmpty(round uint64) error {
 	if !p.Live || round <= p.Order {
-		return ErrD4Epoch
+		return handoffmodel.ErrD4Epoch
 	}
 	if p.Certified == nil {
 		p.Certified = map[uint64]bool{}
@@ -45,7 +49,7 @@ func (p *D4OldProgress) CertifyEmpty(round uint64) error {
 }
 func (p *D4OldProgress) DeliverProof() error {
 	if p.Seal == 0 {
-		return ErrD4Proof
+		return handoffmodel.ErrD4Proof
 	}
 	p.Delivered = true
 	return nil

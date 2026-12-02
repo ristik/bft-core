@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"errors"
@@ -45,6 +46,7 @@ type (
 		RecoveryHistory  *trusthistorystore.Store
 		Q3               Q3Authority
 		Witnesses        WitnessFetcher
+		Genesis          *storage.GenesisPins
 		// UTBPrevious gives the finalized signed trust-base entry of an epoch (the predecessor of the entry a handoff of that epoch produces).
 		// Set, the manager endorses the successor entry in the committing votes of epochs configured with votesig.Config.UTB and refuses a
 		// certificate of such an epoch whose endorsement is not the one its executed state implies.
@@ -95,6 +97,16 @@ func ValidateTargetBlockInterval(target, localTimeout time.Duration) error {
 // WithTargetBlockInterval sets this node's local target round length (see Optional.TargetBlockInterval).
 func WithTargetBlockInterval(target time.Duration) Option {
 	return func(c *Optional) { c.TargetBlockInterval, c.TargetBlockIntervalSet = target, true }
+}
+
+// WithGenesisPins passes the immutable genesis state validated at startup.
+func WithGenesisPins(p storage.GenesisPins) Option {
+	p.Registry = bytes.Clone(p.Registry)
+	if p.Bridge != nil {
+		activation := *p.Bridge
+		p.Bridge = &activation
+	}
+	return func(c *Optional) { c.Genesis = &p }
 }
 
 func WithConsensusParams(params Parameters) Option {

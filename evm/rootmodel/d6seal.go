@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
 
@@ -44,15 +45,15 @@ func d6SealPub(nodeID string) []byte {
 
 // d6Member is a D3 Member whose ConsensusKey is a REAL compressed secp256k1
 // public key (not the d3Key stand-in), so its signatures verify.
-func d6Member(nodeID string, weight uint64) Member {
-	return Member{StakingID: "stake-" + nodeID, NodeID: nodeID, ConsensusKey: d6SealPub(nodeID), Weight: weight}
+func d6Member(nodeID string, weight uint64) epochtrust.Member {
+	return epochtrust.Member{StakingID: "stake-" + nodeID, NodeID: nodeID, ConsensusKey: d6SealPub(nodeID), Weight: weight}
 }
 
 // d6Assignment is the baseline D6 assignment: the same weights as
 // d3Assignment (10/6/5/2/1, W = 24, root quorum ⌊2·24/3⌋+1 = 17) but with
 // real keys. f_W = 24 − 17 = 7.
-func d6Assignment() WeightSet {
-	return WeightSet{
+func d6Assignment() epochtrust.WeightSet {
+	return epochtrust.WeightSet{
 		d6Member("root-a", 10),
 		d6Member("root-b", 6),
 		d6Member("root-c", 5),

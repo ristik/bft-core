@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -242,13 +242,13 @@ func TestUnitRequestContextRefusals(t *testing.T) {
 func coupled(t *testing.T, ws ...uint64) (*types.PartitionDescriptionRecord, *Coupling) {
 	evm := make([]*types.NodeInfo, len(ws))
 	root := make([]trust.RootMember, len(ws))
-	bind := make([]evmassign.Binding, len(ws))
+	bind := make([]trust.Binding, len(ws))
 	for i, w := range ws {
 		evm[i] = &types.NodeInfo{NodeID: fmt.Sprintf("e%03d", i), SigKey: key(t, i+1), Stake: w}
 		root[i] = trust.RootMember{NodeID: fmt.Sprintf("r%03d", i), Key: key(t, i+1001), Weight: w}
-		bind[i] = evmassign.Binding{RootNodeID: root[i].NodeID, EVMNodeID: evm[i].NodeID}
+		bind[i] = trust.Binding{RootNodeID: root[i].NodeID, EVMNodeID: evm[i].NodeID}
 	}
-	return pdr(evmassign.EVMPartitionTypeID, evm), &Coupling{RootEpoch: 7, RootBodyID: []byte("body-7"), Root: root, Bindings: bind}
+	return pdr(trust.EVMPartitionTypeID, evm), &Coupling{RootEpoch: 7, RootBodyID: []byte("body-7"), Root: root, Bindings: bind}
 }
 
 func TestWeightedRequestContextSkew(t *testing.T) {
@@ -333,13 +333,13 @@ func TestWeightedRequestContextRefusals(t *testing.T) {
 		p, c := coupled(t, 6, 1, 1, 1)
 		c.Root[0].Weight = 1
 		_, err := NewWeightedRequestContext(p, crypto.SHA256, confHash(t, p), c)
-		require.ErrorIs(t, err, evmassign.ErrCoupling)
+		require.ErrorIs(t, err, trust.ErrCoupling)
 	})
 	t.Run("binding to a stranger", func(t *testing.T) {
 		p, c := coupled(t, 2, 1)
 		c.Bindings[0].EVMNodeID = "nobody"
 		_, err := NewWeightedRequestContext(p, crypto.SHA256, confHash(t, p), c)
-		require.ErrorIs(t, err, evmassign.ErrCoupling)
+		require.ErrorIs(t, err, trust.ErrCoupling)
 	})
 	t.Run("zero weight", func(t *testing.T) {
 		p, c := coupled(t, 0, 1)
@@ -359,18 +359,18 @@ func TestWeightedRequestContextRefusals(t *testing.T) {
 		require.ErrorIs(t, err, ErrWeightCap)
 	})
 	t.Run("largest admissible total", func(t *testing.T) {
-		ws := make([]uint64, evmassign.MaxValidators)
+		ws := make([]uint64, trust.MaxValidators)
 		for i := range ws {
-			ws[i] = MaxTotalWeight / evmassign.MaxValidators
+			ws[i] = MaxTotalWeight / trust.MaxValidators
 		}
 		p, c := coupled(t, ws...)
 		x, err := NewWeightedRequestContext(p, crypto.SHA256, confHash(t, p), c)
 		require.NoError(t, err)
-		require.EqualValues(t, evmassign.MaxValidators*(MaxTotalWeight/evmassign.MaxValidators), x.TotalWeight())
+		require.EqualValues(t, trust.MaxValidators*(MaxTotalWeight/trust.MaxValidators), x.TotalWeight())
 		require.LessOrEqual(t, x.TotalWeight(), MaxTotalWeight)
 	})
 	t.Run("member count cap", func(t *testing.T) {
-		ws := make([]uint64, evmassign.MaxValidators+1)
+		ws := make([]uint64, trust.MaxValidators+1)
 		for i := range ws {
 			ws[i] = 1
 		}
@@ -383,7 +383,7 @@ func TestWeightedRequestContextRefusals(t *testing.T) {
 		p.Validators[1].NodeID = p.Validators[0].NodeID
 		_, err := NewWeightedRequestContext(p, crypto.SHA256, confHash(t, p), c)
 		require.ErrorIs(t, err, ErrDuplicateSigner)
-		require.ErrorIs(t, err, evmassign.ErrCoupling, "a repeated identity is also not a bijection")
+		require.ErrorIs(t, err, trust.ErrCoupling, "a repeated identity is also not a bijection")
 		p, c = coupled(t, 1, 1, 1)
 		p.Validators[1].SigKey = p.Validators[0].SigKey
 		_, err = NewWeightedRequestContext(p, crypto.SHA256, confHash(t, p), c)
@@ -408,11 +408,11 @@ func TestTotalWeightCapIsAnIndependentGuard(t *testing.T) {
 		require.NoError(t, err)
 	}
 	c := &RequestContext{policy: PolicyEVMWeighted}
-	_, err := c.finish(pdr(evmassign.EVMPartitionTypeID, vals), func(v *types.NodeInfo) uint64 { return v.Stake }, 1, []byte("b"))
+	_, err := c.finish(pdr(trust.EVMPartitionTypeID, vals), func(v *types.NodeInfo) uint64 { return v.Stake }, 1, []byte("b"))
 	require.ErrorIs(t, err, ErrWeightCap)
 	// exactly at the cap is fine
 	c = &RequestContext{policy: PolicyEVMWeighted}
-	_, err = c.finish(pdr(evmassign.EVMPartitionTypeID, vals[:n-1]), func(v *types.NodeInfo) uint64 { return v.Stake }, 1, []byte("b"))
+	_, err = c.finish(pdr(trust.EVMPartitionTypeID, vals[:n-1]), func(v *types.NodeInfo) uint64 { return v.Stake }, 1, []byte("b"))
 	require.NoError(t, err)
 	require.EqualValues(t, MaxTotalWeight, c.total)
 }

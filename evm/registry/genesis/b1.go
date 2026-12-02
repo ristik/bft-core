@@ -6,6 +6,7 @@ import (
 	"github.com/unicitynetwork/bft-core/b1registry"
 	"github.com/unicitynetwork/bft-core/b1state"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -36,7 +37,7 @@ func GenerateB1(config *types.PartitionDescriptionRecord, p b1state.Profile, h *
 	if err != nil {
 		return nil, err
 	}
-	entries, err := h.B1Entries(first.Start())
+	entries, err := b1projection.Entries(h, first.Start())
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +110,7 @@ func B1Origin(full *types.PartitionDescriptionRecord, p b1state.Profile, h *q3fo
 	if err != nil {
 		return GenesisOrigin{}, err
 	}
-	entry, err := h.B1Entries(first.Start())
+	entry, err := b1projection.Entries(h, first.Start())
 	if err != nil {
 		return GenesisOrigin{}, err
 	}
@@ -136,7 +137,7 @@ func B1Artifact(p b1state.Profile, h *q3format.History) (Artifact, Pins, error) 
 	if err != nil {
 		return Artifact{}, Pins{}, err
 	}
-	entries, err := h.B1Entries(first.Start())
+	entries, err := b1projection.Entries(h, first.Start())
 	if err != nil {
 		return Artifact{}, Pins{}, err
 	}

@@ -8,11 +8,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/handoffbundle"
 )
@@ -60,7 +61,7 @@ func TestHandoffInstallsACheckpointAtScheduleCapacity(t *testing.T) {
 	ctx := context.Background()
 	expiry := vrschema.RuleID(vrrules.FreezeCommitExpiryRule)
 	postponed := vrschema.RuleID("postponed")
-	sched := []rules.Activation{{RuleID: expiry, ReleaseDigest: vrschema.Word{0xcd}, RootEpoch: 1, State: rules.ActLatched}}
+	sched := []rules.Activation{{RuleID: expiry, ReleaseDigest: vrword.Word{0xcd}, RootEpoch: 1, State: rules.ActLatched}}
 	for i := uint64(1); i <= rules.MaxActivations; i++ {
 		state := uint8(rules.ActSuperseded)
 		if i == rules.MaxActivations {
@@ -68,7 +69,7 @@ func TestHandoffInstallsACheckpointAtScheduleCapacity(t *testing.T) {
 		}
 		sched = append(sched, rules.Activation{RuleID: postponed, RootEpoch: 2 + i, State: state, ChangeID: i})
 	}
-	vr := vradmit.GenesisRootState(1, 4)
+	vr := rootregistry.GenesisRootState(1, 4)
 	vr.Schedule = sched
 	raw, err := vr.Encode()
 	require.NoError(t, err)

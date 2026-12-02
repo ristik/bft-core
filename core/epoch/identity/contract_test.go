@@ -56,7 +56,7 @@ func member(i int) trust.Member {
 func members() trust.WeightSet {
 	return trust.WeightSet{member(0), member(1), member(2), member(3)}
 }
-func history(t *testing.T) TrustHistory {
+func history(t *testing.T) trust.TrustHistory {
 	t.Helper()
 	a := trust.V1Anchor{Version: 1, NetworkID: 3, Epoch: 4, HashIncludingSigs: bytes.Repeat([]byte{0xa1}, 32)}
 	p, err := trust.FirstV2PredecessorHash(a)
@@ -67,7 +67,7 @@ func history(t *testing.T) TrustHistory {
 	id := b.Identity()
 	b2 := trust.TrustBaseBodyV2{Version: 2, NetworkID: 3, Epoch: 6, EarliestActivation: 160, Members: members(), RootThreshold: 3, StateSummary: bytes.Repeat([]byte{0xe5}, 32), ChangeRecordHash: bytes.Repeat([]byte{0xf6}, 32), PredecessorHash: id[:]}
 	id2 := b2.Identity()
-	return TrustHistory{Anchor: a, AnchorStart: 0, AnchorEnd: 120, Intervals: []TrustInterval{
+	return trust.TrustHistory{Anchor: a, AnchorStart: 0, AnchorEnd: 120, Intervals: []trust.TrustInterval{
 		{Body: b, Activation: trust.ActivatedTrustBase{BodyIdentity: id[:], EpochStart: 120, ActivationCommitID: bytes.Repeat([]byte{0x77}, 32)}, End: 200},
 		{Body: b2, Activation: trust.ActivatedTrustBase{BodyIdentity: id2[:], EpochStart: 200, ActivationCommitID: bytes.Repeat([]byte{0x88}, 32)}, End: 260},
 	}}
@@ -75,7 +75,7 @@ func history(t *testing.T) TrustHistory {
 
 // relink refreshes derived identities after a body mutation. It never repairs
 // the field being tested: callers use it only for body/context/epoch mutations.
-func relink(h *TrustHistory, from int) {
+func relink(h *trust.TrustHistory, from int) {
 	for i := from; i < len(h.Intervals); i++ {
 		if i > from {
 			id := h.Intervals[i-1].Body.Identity()
@@ -128,7 +128,7 @@ func TestV1AnchorEncodingVectors(t *testing.T) {
 		want oracleEncoded
 	}{{"open", 0, v.OpenAnchor}, {"closed", 120, v.ClosedAnchor}} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := V1AnchorRecord{Anchor: h.Anchor, Start: 0, End: tc.end}
+			r := trust.V1AnchorRecord{Anchor: h.Anchor, Start: 0, End: tc.end}
 			raw, err := r.Encode()
 			if err != nil {
 				t.Fatal(err)
@@ -148,7 +148,7 @@ func TestV1AnchorEncodingVectors(t *testing.T) {
 		t.Fatalf("open anchor: %d, %v", got, err)
 	}
 	h.Intervals = history(t).Intervals
-	if err := h.Validate(); !errors.Is(err, ErrAnchor) {
+	if err := h.Validate(); !errors.Is(err, trust.ErrAnchor) {
 		t.Fatalf("open anchor with successor: %v", err)
 	}
 }
@@ -156,9 +156,9 @@ func TestIntervalEncodingVectors(t *testing.T) {
 	v, h := fixture(t), history(t)
 	for _, tc := range []struct {
 		name string
-		in   TrustInterval
+		in   trust.TrustInterval
 		want oracleEncoded
-	}{{"finite", h.Intervals[0], v.Interval}, {"open", func() TrustInterval { in := h.Intervals[1]; in.End = 0; return in }(), v.OpenInterval}} {
+	}{{"finite", h.Intervals[0], v.Interval}, {"open", func() trust.TrustInterval { in := h.Intervals[1]; in.End = 0; return in }(), v.OpenInterval}} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := tc.in.Encode()
 			if err != nil {
@@ -178,7 +178,7 @@ func TestIntervalEncodingVectors(t *testing.T) {
 		t.Fatalf("open interval: %d, %v", got, err)
 	}
 	h.Intervals[0].End = 0
-	if err := h.Validate(); !errors.Is(err, ErrIntervalBounds) {
+	if err := h.Validate(); !errors.Is(err, trust.ErrIntervalBounds) {
 		t.Fatalf("nonfinal open interval: %v", err)
 	}
 }
@@ -187,43 +187,46 @@ func TestTrustHistoryRefusals(t *testing.T) {
 		name   string
 		want   error
 		detail string
-		mutate func(*TrustHistory)
+		mutate func(*trust.TrustHistory)
 	}{
-		{"invalid anchor", ErrAnchor, "", func(h *TrustHistory) { h.Anchor.Version = 0 }},
-		{"invalid body version", ErrBody, "version", func(h *TrustHistory) { h.Intervals[0].Body.Version = 3; relink(h, 0) }},
-		{"forged predecessor", ErrPredecessor, "", func(h *TrustHistory) { h.Intervals[0].Body.PredecessorHash = bytes.Repeat([]byte{9}, 32); relink(h, 0) }},
-		{"gapped epoch", ErrEpochGap, "", func(h *TrustHistory) { h.Intervals[1].Body.Epoch = 7; relink(h, 1) }},
-		{"reordered intervals", ErrReordered, "", func(h *TrustHistory) { h.Intervals[0], h.Intervals[1] = h.Intervals[1], h.Intervals[0] }},
-		{"wrong body network", ErrContext, "", func(h *TrustHistory) { h.Intervals[0].Body.NetworkID = 4; relink(h, 0) }},
-		{"wrong anchor network", ErrContext, "", func(h *TrustHistory) {
+		{"invalid anchor", trust.ErrAnchor, "", func(h *trust.TrustHistory) { h.Anchor.Version = 0 }},
+		{"invalid body version", trust.ErrBody, "version", func(h *trust.TrustHistory) { h.Intervals[0].Body.Version = 3; relink(h, 0) }},
+		{"forged predecessor", trust.ErrPredecessor, "", func(h *trust.TrustHistory) {
+			h.Intervals[0].Body.PredecessorHash = bytes.Repeat([]byte{9}, 32)
+			relink(h, 0)
+		}},
+		{"gapped epoch", trust.ErrEpochGap, "", func(h *trust.TrustHistory) { h.Intervals[1].Body.Epoch = 7; relink(h, 1) }},
+		{"reordered intervals", trust.ErrReordered, "", func(h *trust.TrustHistory) { h.Intervals[0], h.Intervals[1] = h.Intervals[1], h.Intervals[0] }},
+		{"wrong body network", trust.ErrContext, "", func(h *trust.TrustHistory) { h.Intervals[0].Body.NetworkID = 4; relink(h, 0) }},
+		{"wrong anchor network", trust.ErrContext, "", func(h *trust.TrustHistory) {
 			h.Anchor.NetworkID = 4
 			p, _ := trust.FirstV2PredecessorHash(h.Anchor)
 			h.Intervals[0].Body.PredecessorHash = p
 			relink(h, 0)
 		}},
-		{"empty finite interval", ErrIntervalBounds, "", func(h *TrustHistory) { h.Intervals = h.Intervals[:1]; h.Intervals[0].End = 120 }},
-		{"overlap", ErrIntervalBounds, "", func(h *TrustHistory) { h.Intervals[0].End = 201 }},
-		{"gap", ErrIntervalBounds, "", func(h *TrustHistory) { h.Intervals[0].End = 199 }},
-		{"duplicate key", ErrBody, "duplicate", func(h *TrustHistory) {
+		{"empty finite interval", trust.ErrIntervalBounds, "", func(h *trust.TrustHistory) { h.Intervals = h.Intervals[:1]; h.Intervals[0].End = 120 }},
+		{"overlap", trust.ErrIntervalBounds, "", func(h *trust.TrustHistory) { h.Intervals[0].End = 201 }},
+		{"gap", trust.ErrIntervalBounds, "", func(h *trust.TrustHistory) { h.Intervals[0].End = 199 }},
+		{"duplicate key", trust.ErrBody, "duplicate", func(h *trust.TrustHistory) {
 			h.Intervals[0].Body.Members[1].ConsensusKey = bytes.Clone(h.Intervals[0].Body.Members[0].ConsensusKey)
 			relink(h, 0)
 		}},
-		{"duplicate node", ErrBody, "duplicate NodeID", func(h *TrustHistory) {
+		{"duplicate node", trust.ErrBody, "duplicate NodeID", func(h *trust.TrustHistory) {
 			h.Intervals[0].Body.Members[1].NodeID = h.Intervals[0].Body.Members[0].NodeID
 			relink(h, 0)
 		}},
-		{"duplicate staking", ErrBody, "duplicate StakingID", func(h *TrustHistory) {
+		{"duplicate staking", trust.ErrBody, "duplicate StakingID", func(h *trust.TrustHistory) {
 			h.Intervals[0].Body.Members[1].StakingID = h.Intervals[0].Body.Members[0].StakingID
 			relink(h, 0)
 		}},
-		{"nonunit weight", ErrNonUnitWeight, "", func(h *TrustHistory) {
+		{"nonunit weight", trust.ErrNonUnitWeight, "", func(h *trust.TrustHistory) {
 			h.Intervals[0].Body.Members[0].Weight = 2
 			h.Intervals[0].Body.RootThreshold = 4
 			relink(h, 0)
 		}},
-		{"activation before earliest", ErrActivationBeforeEarliest, "", func(h *TrustHistory) { h.AnchorEnd = 60; h.Intervals[0].Activation.EpochStart = 60 }},
-		{"wrong body activation", ErrActivationBody, "", func(h *TrustHistory) { h.Intervals[0].Activation.BodyIdentity = bytes.Repeat([]byte{7}, 32) }},
-		{"missing commit", ErrMissingCommit, "", func(h *TrustHistory) { h.Intervals[0].Activation.ActivationCommitID = nil }},
+		{"activation before earliest", trust.ErrActivationBeforeEarliest, "", func(h *trust.TrustHistory) { h.AnchorEnd = 60; h.Intervals[0].Activation.EpochStart = 60 }},
+		{"wrong body activation", trust.ErrActivationBody, "", func(h *trust.TrustHistory) { h.Intervals[0].Activation.BodyIdentity = bytes.Repeat([]byte{7}, 32) }},
+		{"missing commit", trust.ErrMissingCommit, "", func(h *trust.TrustHistory) { h.Intervals[0].Activation.ActivationCommitID = nil }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -245,7 +248,7 @@ func TestTrustHistoryRefusals(t *testing.T) {
 func TestOutsideHistory(t *testing.T) {
 	h := history(t)
 	_, err := h.At(260)
-	if !errors.Is(err, ErrRoundOutsideHistory) {
+	if !errors.Is(err, trust.ErrRoundOutsideHistory) {
 		t.Fatalf("want outside-history error, got %v", err)
 	}
 }

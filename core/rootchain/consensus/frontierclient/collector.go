@@ -13,13 +13,13 @@ import (
 	"sort"
 
 	"github.com/fxamacker/cbor/v2"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/internal/frontiercodec"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -537,14 +537,14 @@ func (c *Collector) authenticatePair(pair frontiercodec.Pair) ([32]byte, pairCla
 		return id, pairUnsupported, strict, nil
 	}
 	ir := pair.UC.InputRecord
-	origin := evmroot.RootOriginV2{
+	origin := observation.RootOriginV2{
 		NetworkID: uint64(seal.NetworkID), RootRound: seal.RootChainRoundNumber, RootEpoch: seal.Epoch,
 		ReferenceTime: seal.Timestamp, UnicityTreeRoot: seal.Hash, InputVersion: uint64(ir.Version),
-		IR:     evmroot.ShardInputRecord{Round: ir.RoundNumber, Epoch: ir.Epoch, PreviousHash: ir.PreviousHash, Hash: ir.Hash, Timestamp: ir.Timestamp, BlockHash: ir.BlockHash},
+		IR:     observation.ShardInputRecord{Round: ir.RoundNumber, Epoch: ir.Epoch, PreviousHash: ir.PreviousHash, Hash: ir.Hash, Timestamp: ir.Timestamp, BlockHash: ir.BlockHash},
 		TRHash: pair.UC.TRHash, ShardConfHash: pair.UC.ShardConfHash,
 	}
 	class, err := origin.Class()
-	if err != nil || (class != evmroot.OriginFirstCertifiedV2 && class != evmroot.OriginOrdinaryV2) {
+	if err != nil || (class != observation.OriginFirstCertifiedV2 && class != observation.OriginOrdinaryV2) {
 		return id, pairUnsupported, strict, nil
 	}
 	return id, pairOrdinary, strict, nil

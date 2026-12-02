@@ -14,7 +14,7 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
@@ -377,8 +377,8 @@ func newFreshAuthorityRecover(t *testing.T) *freshAuthorityRecover {
 	var chainID *big.Int
 	var election ethcommon.Address
 	f.chain.With(func(c *vrfake.Chain) { network, chainID, election = c.Network, c.ChainID, c.Election })
-	src := &chainPosSource{chain: f.chain, view: signingauthority.PosDeploymentView{Network: network, ChainID: vrschema.U64(chainID.Uint64()), Election: [20]byte(election)}}
-	policy := signingauthority.RegistrationPolicy{Deployment: signingauthority.RegistrationDeployment{Network: network, ChainID: vrschema.U64(chainID.Uint64()), Registry: vrclient.DefaultRegistry},
+	src := &chainPosSource{chain: f.chain, view: signingauthority.PosDeploymentView{Network: network, ChainID: vrword.U64(chainID.Uint64()), Election: [20]byte(election)}}
+	policy := signingauthority.RegistrationPolicy{Deployment: signingauthority.RegistrationDeployment{Network: network, ChainID: vrword.U64(chainID.Uint64()), Registry: vrclient.DefaultRegistry},
 		Authorized: []signingauthority.RegistrationAuthorization{{Domain: vrschema.BindingDomainText, Owner: operator, ID: f.id, RootNodeID: root.NodeID, RootKey: root.Public(), Payee: payee}}}
 	socket, cred, info := startAuthority(t, policy, signingauthority.WithPosSource(src, chainID.Uint64()), signingauthority.WithRequirePosPolicy())
 	a, err := loadEVMAuthority(evmAuthorityConfig{Socket: socket, Credential: cred, NodeInfo: info})

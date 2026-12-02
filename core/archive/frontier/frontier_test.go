@@ -9,15 +9,15 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/unicitynetwork/bft-core/core/archive"
+	"github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 type bindingTest struct{}
 
 func (bindingTest) VerifyCertified(r Record, material *archive.Record) error {
-	if material == nil || !bytes.Equal(crypto.Keccak256(material.Header), r.Subject.BlockHash[:]) || r.StateRoot[0] != byte(r.Height-1) || r.Round != r.Height+3 {
+	if material == nil || word.Keccak(material.Header) != r.Subject.BlockHash || r.StateRoot[0] != byte(r.Height-1) || r.Round != r.Height+3 {
 		return ErrInvalid
 	}
 	return nil
@@ -40,7 +40,7 @@ func materialFor(height uint64) *archive.Record {
 }
 func setSubject(r *Record, p Policy) *archive.Record {
 	m := materialFor(r.Height)
-	copy(r.Subject.BlockHash[:], crypto.Keccak256(m.Header))
+	r.Subject.BlockHash = word.Keccak(m.Header)
 	r.StateRoot = [32]byte{}
 	r.StateRoot[0] = byte(r.Height - 1)
 	q, _ := archive.EncodeRequest(r.Subject)
@@ -87,7 +87,7 @@ func TestPlanAdvanceInitialCertifiedHeight(t *testing.T) {
 	r := Record{Sequence: 1, Round: 5, Height: 1, Subject: archive.Request{Context: p.Context}}
 	r.StateRoot[0] = 1
 	material := materialFor(1)
-	copy(r.Subject.BlockHash[:], crypto.Keccak256(material.Header))
+	r.Subject.BlockHash = word.Keccak(material.Header)
 	request, err := archive.EncodeRequest(r.Subject)
 	if err != nil {
 		t.Fatal(err)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -34,13 +35,13 @@ type candidateV6Wire struct {
 	Network            uint64
 	Predecessor        []byte
 	Attempt            uint64
-	RootMembers        []RootMember
+	RootMembers        []epochtrust.RootMember
 	OldShardEpoch      uint64
 	OldActiveHash      []byte
 	Assignment         []byte
 	PoPs               []PoP
 	Supersedes         *Supersession
-	Bindings           []Binding
+	Bindings           []epochtrust.Binding
 	Identities         []Identity
 	Authorization      *Authorization
 	ReplacedAssignment []byte
@@ -75,13 +76,13 @@ func DecodeCandidateV6View(data []byte) (Candidate, []byte, []RegistryChangeView
 	}
 	canon := c
 	if canon.RootMembers == nil {
-		canon.RootMembers = []RootMember{}
+		canon.RootMembers = []epochtrust.RootMember{}
 	}
 	if canon.PoPs == nil {
 		canon.PoPs = []PoP{}
 	}
 	if canon.Bindings == nil {
-		canon.Bindings = []Binding{}
+		canon.Bindings = []epochtrust.Binding{}
 	}
 	if canon.Identities == nil {
 		canon.Identities = []Identity{}

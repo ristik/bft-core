@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
@@ -25,7 +25,7 @@ func mustHex(t *testing.T, s string) []byte {
 func rootInputAt(rootRound, shardRound, referenceTime uint64) evmroot.RootInput {
 	return evmroot.RootInput{
 		Round:  shardRound,
-		Origin: evmroot.RootOrigin{RootRound: rootRound, ReferenceTime: referenceTime},
+		Origin: observation.RootOrigin{RootRound: rootRound, ReferenceTime: referenceTime},
 	}
 }
 

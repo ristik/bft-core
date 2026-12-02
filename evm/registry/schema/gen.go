@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
 
@@ -44,7 +45,7 @@ const SpecPath = "docs/design/validator-registry/schema-v1.md"
 func Hexb(b []byte) string { return "0x" + hex.EncodeToString(b) }
 
 // Hexw is 0x-hex of a word.
-func Hexw(w Word) string { return Hexb(w[:]) }
+func Hexw(w vrword.Word) string { return Hexb(w[:]) }
 
 func hexa(a [20]byte) string { return Hexb(a[:]) }
 
@@ -92,7 +93,7 @@ func signerOf(k *ecdsa.PrivateKey) abcrypto.Signer {
 }
 
 // signDigest is the EVM-side 65-byte r||s||v (v in {27, 28}) low-s signature over a 32-byte digest.
-func signDigest(k *ecdsa.PrivateKey, d Word) []byte {
+func signDigest(k *ecdsa.PrivateKey, d vrword.Word) []byte {
 	sig, err := ethcrypto.Sign(d[:], k)
 	if err != nil {
 		panic(err)
@@ -101,7 +102,7 @@ func signDigest(k *ecdsa.PrivateKey, d Word) []byte {
 	return sig
 }
 
-func w(s string) Word { return keccak([]byte(s)) }
+func w(s string) vrword.Word { return keccak([]byte(s)) }
 
 // Generate builds every vector file; the map is file name -> bytes. A vector whose expectation does not hold against this reference
 // is a generator error.
@@ -153,7 +154,7 @@ func Generate() (map[string][]byte, error) {
 	}
 	flat := map[string]any{}
 	for _, sc := range StorageScenarios() {
-		keys := make([]Word, 0, len(sc.Slots))
+		keys := make([]vrword.Word, 0, len(sc.Slots))
 		for k := range sc.Slots {
 			keys = append(keys, k)
 		}

@@ -17,7 +17,7 @@ import (
 	"github.com/unicitynetwork/bft-core/b1registry"
 	"github.com/unicitynetwork/bft-core/b1state"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
@@ -121,16 +121,16 @@ func readFullShardConf(t *testing.T, path string) *types.PartitionDescriptionRec
 // does, so every root validator refuses an uncoupled committee change on any B1 deployment; an explicit opt-out is refused.
 func TestB1Genesis_ExportsTheCouplingParameter(t *testing.T) {
 	d := newB1Deployment(t)
-	require.NotContains(t, d.conf.PartitionParams, evmassign.CouplingParam, "premise: the shard configuration does not name it")
+	require.NotContains(t, d.conf.PartitionParams, epochtrust.CouplingParam, "premise: the shard configuration does not name it")
 	_, _, _, err := d.genesis(t)
 	require.NoError(t, err)
 	full := readFullShardConf(t, filepath.Join(d.dir, "genesis-full-shard-conf.json"))
-	require.Equal(t, "true", full.PartitionParams[evmassign.CouplingParam])
-	require.True(t, evmassign.CouplingRequired(full))
+	require.Equal(t, "true", full.PartitionParams[epochtrust.CouplingParam])
+	require.True(t, epochtrust.CouplingRequired(full))
 	without := *full
 	without.PartitionParams = map[string]string{}
 	for k, v := range full.PartitionParams {
-		if k != evmassign.CouplingParam {
+		if k != epochtrust.CouplingParam {
 			without.PartitionParams[k] = v
 		}
 	}
@@ -142,16 +142,16 @@ func TestB1Genesis_ExportsTheCouplingParameter(t *testing.T) {
 
 	t.Run("naming it explicitly changes nothing", func(t *testing.T) {
 		d := newB1Deployment(t)
-		d.conf.PartitionParams[evmassign.CouplingParam] = "true"
+		d.conf.PartitionParams[epochtrust.CouplingParam] = "true"
 		require.NoError(t, util.WriteJsonFile(d.confPath, d.conf))
 		_, _, _, err := d.genesis(t)
 		require.NoError(t, err)
 		again := readFullShardConf(t, filepath.Join(d.dir, "genesis-full-shard-conf.json"))
-		require.Equal(t, "true", again.PartitionParams[evmassign.CouplingParam])
+		require.Equal(t, "true", again.PartitionParams[epochtrust.CouplingParam])
 	})
 	t.Run("an explicit opt-out is refused", func(t *testing.T) {
 		d := newB1Deployment(t)
-		d.conf.PartitionParams[evmassign.CouplingParam] = "false"
+		d.conf.PartitionParams[epochtrust.CouplingParam] = "false"
 		require.NoError(t, util.WriteJsonFile(d.confPath, d.conf))
 		_, _, _, err := d.genesis(t)
 		require.ErrorContains(t, err, "registry layout 3 genesis requires validator_coupling=true")

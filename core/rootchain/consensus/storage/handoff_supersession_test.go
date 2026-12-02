@@ -7,12 +7,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -151,7 +151,7 @@ func TestSupersessionReplacesAnUnacknowledgedAssignmentOnTheSameParent(t *testin
 	require.NoError(t, sup.admit(t), "a replacement of the pending assignment is admitted without any s=1 signature")
 
 	frozen := mustBlock(t, p.store, 9).ShardState.States[p.f.shard]
-	activated, err := evmassign.Activate(p.f.succ, sup.built.freeze.ActivationRound)
+	activated, err := trust.Activate(p.f.succ, sup.built.freeze.ActivationRound)
 	require.NoError(t, err)
 	tr, err := successorTechnicalRecord(frozen, activated, crypto.SHA256)
 	require.NoError(t, err)
@@ -169,7 +169,7 @@ func TestSupersessionReplacesAnUnacknowledgedAssignmentOnTheSameParent(t *testin
 		CommitQc: &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{Hash: suffix.RootHash}}}
 	head.ShardInfo, err = toRecoveryShardInfo(suffix)
 	require.NoError(t, err)
-	v := evmroot.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
+	v := handoffmodel.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
 		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: 10, CommitSealRound: 11, Epoch: 2}
 	g := handoffstate.EpochGenesis{Network: 5, Epoch: 3, Start: commit.ActivationRound, OrderedRound: 10, NextBodyID: commit.NextBodyID,
 		RecordID: commit.ID(), Root: suffix.RootHash, ControlDigest: v.ControlDigest, FrozenID: commit.FrozenID, SuccessorTRHash: commit.SuccessorTRHash}
@@ -227,7 +227,7 @@ func TestSupersessionEvidenceIsolatedMutations(t *testing.T) {
 			err := sup.admit(t)
 			require.ErrorIs(t, err, ErrHandoffRecord)
 			require.ErrorIs(t, err, ErrSupersessionInvalid)
-			require.ErrorIs(t, err, evmassign.ErrContext)
+			require.ErrorIs(t, err, handoffstate.ErrCandidateContext)
 			require.ErrorContains(t, err, "supersession differs from the committed chain")
 		})
 	}

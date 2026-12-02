@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/evm/assignment/bundle"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -28,21 +29,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/spf13/cobra"
-	"golang.org/x/sync/errgroup"
-
-	"github.com/unicitynetwork/bft-go-base/types"
-
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
-	"github.com/unicitynetwork/bft-core/monitoring"
-
 	"github.com/unicitynetwork/bft-core/b1state"
 	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/archive/frontier"
 	"github.com/unicitynetwork/bft-core/core/archive/policy"
-	"github.com/unicitynetwork/bft-core/core/archive/wiring"
-	"github.com/unicitynetwork/bft-core/core/configuredprogress"
 	"github.com/unicitynetwork/bft-core/core/epoch/delivery"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/epoch/shard"
 	"github.com/unicitynetwork/bft-core/core/handoff"
@@ -53,7 +46,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/core/rootrecords/feed"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/core/shardnode/executortest"
@@ -62,6 +55,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/profile"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/evm/admission/configured"
+	"github.com/unicitynetwork/bft-core/evm/admission/progress"
+	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
 	"github.com/unicitynetwork/bft-core/evm/certifiedrecords/store"
@@ -69,7 +64,11 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/pairedadmission"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
+	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
+	"github.com/unicitynetwork/bft-core/monitoring"
+	"github.com/unicitynetwork/bft-go-base/types"
+	"golang.org/x/sync/errgroup"
 )
 
 const lucStoreFileName = "shard-node-luc.json"
@@ -956,7 +955,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		}
 		journalCtx = configuredprogress.Context{
 			Origin: origin, ExecutionConfigV2: executionID,
-			Observation: rootinput.ObservationContextV2{NetworkID: shardConf.NetworkID, PartitionID: shardConf.PartitionID,
+			Observation: observation.ObservationContextV2{NetworkID: shardConf.NetworkID, PartitionID: shardConf.PartitionID,
 				ShardID: shardConf.ShardID, ShardConfHash: confHash, RootEpoch: trustBases[0].GetEpoch(), TrustBases: initialTrustStore},
 			Record: certifiedstore.Context{NetworkID: shardConf.NetworkID, PartitionID: shardConf.PartitionID,
 				ShardID: shardConf.ShardID, FullShardConfHash: confHash, Registry: origin.ProofContext(), TrustBases: initialTrustStore},
@@ -1414,7 +1413,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					}
 					anchor := &rctypes.EpochAnchor{GenesisID: verified.Genesis.ID(), Epoch: verified.Genesis.Epoch,
 						Slot: verified.Genesis.Start - 1, StateRoot: verified.Record.StateRoot[:]}
-					step, err := handoffdelivery.AssignmentStepOf(bundle, verified)
+					step, err := assignmentbundle.AssignmentStepOf(bundle, verified)
 					if err != nil {
 						return err
 					}
@@ -2553,7 +2552,7 @@ type peerInstaller interface {
 // installAssignmentPeers makes the validators of the assignment a VERIFIED bundle installs the active peer set (who may use this node's
 // archive), in the same install path as the shard configuration set. A root-only bundle changes nothing.
 func installAssignmentPeers(peers peerInstaller, bundle handoffdelivery.Bundle) error {
-	epoch, validators, ok, err := handoffdelivery.AssignmentValidators(bundle)
+	epoch, validators, ok, err := assignmentbundle.AssignmentValidators(bundle)
 	if err != nil {
 		return fmt.Errorf("reading the assignment's validators: %w", err)
 	}

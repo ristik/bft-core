@@ -9,12 +9,14 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
-	"github.com/unicitynetwork/bft-core/core/rootchain/posreject"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/pos/reject"
+	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -81,9 +83,9 @@ func TestVRRejectBuilderDueIsBuiltAndExecuted(t *testing.T) {
 	c, ok := f.built(t, b, f.rejectionContext(0), 11)
 	require.True(t, ok, "due: built")
 	require.True(t, c.Registry, "under the VR tag")
-	data, err := vrschema.DecodeOutputRejected(c.Data)
+	data, err := recordcodec.DecodeOutputRejected(c.Data)
 	require.NoError(t, err)
-	require.Equal(t, vrschema.OutputRejected{ResultID: f.r, Reason: vrschema.RejExpired, ReadyBitmap: 0b0111}, data)
+	require.Equal(t, recordcodec.OutputRejected{ResultID: f.r, Reason: recordcodec.RejExpired, ReadyBitmap: 0b0111}, data)
 	require.Equal(t, [][32]byte{[32]byte(f.r)}, b.Pending())
 
 	rej := f.must(g, f.block(g, 11, 1_010, nil, c))
@@ -129,7 +131,7 @@ func TestVRRejectBuilderNotYetDueIsNotBuilt(t *testing.T) {
 	require.False(t, ok, "not yet due")
 	require.Empty(t, b.Pending())
 
-	f.state.OpenOutput = vrschema.Word{}
+	f.state.OpenOutput = vrword.Word{}
 	f.progress = 100 + vrschema.Lifetime
 	f.writeWorld()
 	b = f.rejectBuilder(t, 0)
@@ -151,7 +153,7 @@ func TestVRRejectBuilderChecksTheWitnessAgainstTheCertifiedRoot(t *testing.T) {
 type spoofedOpenOutput struct {
 	evmstate.ProofSource
 	registry [20]byte
-	result   vrschema.Word
+	result   vrword.Word
 	changed  bool
 }
 
@@ -167,7 +169,7 @@ func (s *spoofedOpenOutput) Proof(ctx context.Context, address [20]byte, slots [
 func TestVRRejectBuilderRequiresTheCertifiedOpenOutput(t *testing.T) {
 	f := newVXFixture(t)
 	f.progress = 100 + vrschema.Lifetime
-	f.state.OpenOutput = vrschema.Word{0x7f} // the genuine state still retains the due output f.r
+	f.state.OpenOutput = vrword.Word{0x7f} // the genuine state still retains the due output f.r
 	f.writeWorld()
 	source := &spoofedOpenOutput{ProofSource: f.world, registry: f.pins.Registry, result: f.r}
 	var logs bytes.Buffer
@@ -223,7 +225,7 @@ func TestVRRejectBuilderForgedOrWrongIsRefusedByVoters(t *testing.T) {
 	})
 	t.Run("another reason", func(t *testing.T) {
 		c := good
-		c.Data = vrschema.OutputRejected{ResultID: f.r, Reason: vrschema.RejInvalidated}.Encode()
+		c.Data = recordcodec.OutputRejected{ResultID: f.r, Reason: recordcodec.RejInvalidated}.Encode()
 		require.ErrorIs(t, exec(c), vradmit.ErrReject)
 	})
 	t.Run("another attempt", func(t *testing.T) {

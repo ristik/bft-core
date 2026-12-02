@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -22,7 +21,7 @@ func batchFixture(t *testing.T, n int) ([]Request, []*Record) {
 	for i := range qs {
 		q, r := fixture()
 		r.Header = append(bytes.Clone(r.Header), byte(i))
-		q.BlockHash = [32]byte(crypto.Keccak256(r.Header))
+		q.BlockHash = [32]byte(headerDigest(r.Header))
 		// a certificate the round index can read: it names this block at round i+1
 		uc, err := types.Cbor.Marshal(&types.UnicityCertificate{Version: 1, InputRecord: &types.InputRecord{Version: 1, RoundNumber: uint64(i + 1), BlockHash: q.BlockHash[:]}})
 		if err != nil {

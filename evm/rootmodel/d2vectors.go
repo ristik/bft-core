@@ -3,6 +3,8 @@ package evmroot
 import (
 	"encoding/json"
 	"math/big"
+
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 )
 
 // D2 vector set: the reth system-call and fee profile, made checkable
@@ -469,7 +471,7 @@ func BuildD2Vectors() D2VectorSet {
 		{"valid", 0, mut(func(*SealBlock) {}), true, ""},
 		{"companion_missing", 0, mut(func(b *SealBlock) { b.Companion.Present = false }), false, "companion_missing"},
 		{"cert_not_verified", 0, mut(func(b *SealBlock) { b.Companion.Witness.UC.Cert.SignaturesValid = false }), false, "companion_unauthenticated"},
-		{"cert_wrong_origin", 0, mut(func(b *SealBlock) { b.Companion.Witness.UC.Cert.OriginID = Hash32{1} }), false, "companion_unauthenticated"},
+		{"cert_wrong_origin", 0, mut(func(b *SealBlock) { b.Companion.Witness.UC.Cert.OriginID = epochtrust.Hash32{1} }), false, "companion_unauthenticated"},
 		{"cert_wrong_authorized_round", 0, mut(func(b *SealBlock) { b.Companion.Witness.UC.Cert.AuthorizedRound = 99 }), false, "companion_unauthenticated"},
 		{"cert_stale_root_round", 0, mut(func(b *SealBlock) { b.LastAppliedRootRound = b.Companion.Witness.UC.Cert.RootRound + 1 }), false, "companion_unauthenticated"},
 		{"witness_te_not_bound_to_trhash", 0, mut(func(b *SealBlock) {

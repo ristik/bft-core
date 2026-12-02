@@ -19,7 +19,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -63,9 +65,9 @@ func (r Role) valid() bool     { return r >= NativeVault && r <= Erc20Factory }
 func (r Role) singleton() bool { return r == NativeVault || r == NativeRecovery || r == Erc20Factory }
 
 // RuleID is keccak256("unicity.rule/bridge-receipt-limit-v1").
-func RuleID() vrschema.Word { return vrschema.RuleID(RuleName) }
+func RuleID() vrword.Word { return vrschema.RuleID(RuleName) }
 
-var ErrProfile = errors.New("bridge-receipt profile")
+var ErrProfile = epochrules.ErrBridgeProfile
 
 // Emitter is one table entry.
 type Emitter struct {
@@ -101,7 +103,7 @@ func NewTable(entries []Emitter) (Table, error) {
 }
 
 // Digest is keccak256(domain ‖ u8 count ‖ (address ‖ u8 role)*), as ureth computes it.
-func (t Table) Digest() vrschema.Word {
+func (t Table) Digest() vrword.Word {
 	pre := []byte(TableDomain)
 	pre = append(pre, byte(len(t)))
 	for _, e := range t {
@@ -112,33 +114,33 @@ func (t Table) Digest() vrschema.Word {
 }
 
 // Storage is the table account's storage: slot 0 the count, slot 1+i role<<160|address.
-func (t Table) Storage() map[vrschema.Word]vrschema.Word {
-	out := map[vrschema.Word]vrschema.Word{{}: vrschema.U64(uint64(len(t)))}
+func (t Table) Storage() map[vrword.Word]vrword.Word {
+	out := map[vrword.Word]vrword.Word{{}: vrword.U64(uint64(len(t)))}
 	for i, e := range t {
-		var w vrschema.Word
+		var w vrword.Word
 		w[11] = byte(e.Role)
 		copy(w[12:], e.Address[:])
-		out[vrschema.U64(uint64(i+1))] = w
+		out[vrword.U64(uint64(i+1))] = w
 	}
 	return out
 }
 
 // TableFromStorage decodes and validates a table account's complete nonzero storage.
-func TableFromStorage(storage map[vrschema.Word]vrschema.Word) (Table, error) {
-	nonzero := map[vrschema.Word]vrschema.Word{}
+func TableFromStorage(storage map[vrword.Word]vrword.Word) (Table, error) {
+	nonzero := map[vrword.Word]vrword.Word{}
 	for k, v := range storage {
-		if v != (vrschema.Word{}) {
+		if v != (vrword.Word{}) {
 			nonzero[k] = v
 		}
 	}
-	head := nonzero[vrschema.Word{}]
+	head := nonzero[vrword.Word{}]
 	count := new(big.Int).SetBytes(head[:])
 	if !count.IsUint64() || count.Uint64() == 0 || count.Uint64() > MaxEmitters || len(nonzero) != int(count.Uint64())+1 {
 		return nil, fmt.Errorf("%w: the table account's storage is not a count and its entries", ErrProfile)
 	}
 	var entries []Emitter
 	for i := uint64(1); i <= count.Uint64(); i++ {
-		w, ok := nonzero[vrschema.U64(i)]
+		w, ok := nonzero[vrword.U64(i)]
 		if !ok || !bytes.Equal(w[:11], make([]byte, 11)) {
 			return nil, fmt.Errorf("%w: table entry %d", ErrProfile, i)
 		}
@@ -158,15 +160,15 @@ func TableFromStorage(storage map[vrschema.Word]vrschema.Word) (Table, error) {
 
 // Pins is the rule's tuple in the generation profile.
 type Pins struct {
-	ReleaseDigest   vrschema.Word
+	ReleaseDigest   vrword.Word
 	NotBeforeUcTime uint64
-	TableDigest     vrschema.Word
+	TableDigest     vrword.Word
 }
 
 // Activation is the latched epoch-1 genesis entry with change id 1.
-func (p Pins) Activation() vrschema.Activation {
-	return vrschema.Activation{RuleID: RuleID(), ReleaseDigest: p.ReleaseDigest, RootEpoch: 1, NotBeforeUcTime: p.NotBeforeUcTime,
-		State: vrschema.ActLatched, ChangeID: 1}
+func (p Pins) Activation() epochrules.Activation {
+	return epochrules.Activation{RuleID: RuleID(), ReleaseDigest: p.ReleaseDigest, RootEpoch: 1, NotBeforeUcTime: p.NotBeforeUcTime,
+		State: epochrules.ActLatched, ChangeID: 1}
 }
 
 // Params is the PartitionParams form.
@@ -190,7 +192,7 @@ func FromParams(params map[string]string) (*Pins, error) {
 	release, err1 := parseWord(r)
 	digest, err2 := parseWord(d)
 	notBefore, err3 := strconv.ParseUint(n, 10, 64)
-	if err := errors.Join(err1, err2, err3); err != nil || release == (vrschema.Word{}) || digest == (vrschema.Word{}) {
+	if err := errors.Join(err1, err2, err3); err != nil || release == (vrword.Word{}) || digest == (vrword.Word{}) {
 		return nil, fmt.Errorf("%w: malformed tuple: %v", ErrProfile, err)
 	}
 	return &Pins{ReleaseDigest: release, NotBeforeUcTime: notBefore, TableDigest: digest}, nil
@@ -215,12 +217,8 @@ func (p Pins) CheckGenesis(genesisUcTime uint64) error {
 // does (the entry is latched at genesis and the list is append-only). A root history may lead with root-only genesis entries (change id 0,
 // which VR does not hold: the Freeze/Commit expiry opt-in, bft-core#1398); the pinned entry is then the first one after them, as it is VR's
 // activations[0]. A VR schedule has no such entry, so for it this is schedule[0].
-func (p Pins) CheckSchedule(schedule []vrschema.Activation) error {
-	schedule = schedule[vrschema.GenesisActivations(schedule):]
-	if len(schedule) == 0 || schedule[0] != p.Activation() {
-		return fmt.Errorf("%w: the committed schedule does not start with the pinned genesis activation", ErrProfile)
-	}
-	return nil
+func (p Pins) CheckSchedule(schedule []epochrules.Activation) error {
+	return epochrules.CheckBridgeActivation(schedule, p.Activation())
 }
 
 // CreateAddress is the CREATE address of sender at nonce: keccak256(rlp([sender, nonce]))[12:].
@@ -241,23 +239,23 @@ func CreateAddress(sender [20]byte, nonce uint64) [20]byte {
 }
 
 // Create2Address is keccak256(0xff ‖ deployer ‖ salt ‖ initcodeHash)[12:].
-func Create2Address(deployer [20]byte, salt, initcodeHash vrschema.Word) [20]byte {
+func Create2Address(deployer [20]byte, salt, initcodeHash vrword.Word) [20]byte {
 	h := vrschema.Keccak([]byte{0xff}, deployer[:], salt[:], initcodeHash[:])
 	return [20]byte(h[12:])
 }
 
 // Erc20Children are the vault and recovery the pinned factory creates for token: salts bytes32(uint256(token)) and
 // keccak256(abi.encode(token)) (ERC20BridgeFactory._vaultSalt, _recoverySalt).
-func Erc20Children(factory, token [20]byte, vaultInitcodeHash, recoveryInitcodeHash vrschema.Word) (vault, recovery [20]byte) {
-	var salt vrschema.Word
+func Erc20Children(factory, token [20]byte, vaultInitcodeHash, recoveryInitcodeHash vrword.Word) (vault, recovery [20]byte) {
+	var salt vrword.Word
 	copy(salt[12:], token[:])
 	return Create2Address(factory, salt, vaultInitcodeHash), Create2Address(factory, vrschema.Keccak(salt[:]), recoveryInitcodeHash)
 }
 
-func hexWord(w vrschema.Word) string { return fmt.Sprintf("0x%x", w[:]) }
+func hexWord(w vrword.Word) string { return fmt.Sprintf("0x%x", w[:]) }
 
-func parseWord(s string) (vrschema.Word, error) {
-	var w vrschema.Word
+func parseWord(s string) (vrword.Word, error) {
+	var w vrword.Word
 	s = strings.TrimPrefix(strings.ToLower(s), "0x")
 	if len(s) != 64 {
 		return w, fmt.Errorf("%q is not 32 bytes of hex", s)

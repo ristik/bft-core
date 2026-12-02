@@ -1,17 +1,5 @@
 package engineapi
 
-// H3 #20 criterion X2: a NONEMPTY H3 assignment transition is derived to identical input, commitment and
-// execution-client input however the old root quorum happened to sign it, on the builder, follower and replay
-// paths, and each of X2's refusals is raised by exactly one isolated mutation.
-//
-// Everything is real up to the execution client's JSON-RPC surface: a four-member root trust base signs the
-// certificate with two different valid three-signer subsets, the transition is installed through
-// VerifierContext.InstallHandoffTransition from a bundle that carries a real candidate (successor PDR plus
-// a signed proof of possession), the parent registry witness is served over RPC and verified by the
-// production ParentWitnessSource, and the three paths are Adapter.PrepareBuild (builder), Adapter.Verify
-// (follower) and Adapter.Verify under Adapter.HistoricalContext (replay). Only reth is a mock, and its
-// handlers capture the bytes the real reth (ureth) would receive.
-
 import (
 	"bytes"
 	"context"
@@ -30,8 +18,11 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/stretchr/testify/require"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
@@ -41,7 +32,6 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/evm/registry/witness"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
@@ -142,7 +132,7 @@ func newX2World(t *testing.T, genesisParent bool) *x2World {
 
 	// The successor assignment replaces validator 0's key by a fresh key that signs its own possession proof.
 	w.pdr[0] = c.Full
-	succ, err := evmassign.NewSuccessor(w.pdr[0], w.pdr[0].Validators)
+	succ, err := epochtrust.NewSuccessor(w.pdr[0], w.pdr[0].Validators)
 	require.NoError(t, err)
 	fresh, err := abcrypto.NewInMemorySecp256K1SignerFromKey(bytes.Repeat([]byte{0x60}, 32))
 	require.NoError(t, err)
@@ -151,10 +141,10 @@ func newX2World(t *testing.T, genesisParent bool) *x2World {
 	key, err := fv.MarshalPublicKey()
 	require.NoError(t, err)
 	succ.Validators[0] = &types.NodeInfo{NodeID: "validator-2", SigKey: key, Stake: 1}
-	w.pdr[1], err = evmassign.Activate(succ, 10)
+	w.pdr[1], err = epochtrust.Activate(succ, 10)
 	require.NoError(t, err)
 	for i, pdr := range w.pdr {
-		h, err := evmassign.PDRHash(pdr)
+		h, err := epochtrust.PDRHash(pdr)
 		require.NoError(t, err)
 		w.hash[i] = h
 	}
@@ -172,12 +162,12 @@ func newX2World(t *testing.T, genesisParent bool) *x2World {
 	tr10 := certification.TechnicalRecord{Round: x2ShardRound - 1, Epoch: 0}
 	hash10, err := tr10.Hash()
 	require.NoError(t, err)
-	w.bundle = handoffdelivery.Bundle{Body: evmroot.TrustBaseBodyV2{Epoch: x2RootEpoch}, Candidate: candidate}
-	w.bundle.Proof.Record = evmroot.OrderedHandoffRecord{Network: 3, Epoch: 1, Attempt: 1, OrderedRound: 6, ActivationRound: 10,
+	w.bundle = handoffdelivery.Bundle{Body: epochtrust.TrustBaseBodyV2{Epoch: x2RootEpoch}, Candidate: candidate}
+	w.bundle.Proof.Record = handoffstate.OrderedHandoffRecord{Network: 3, Epoch: 1, Attempt: 1, OrderedRound: 6, ActivationRound: 10,
 		PredecessorBodyID: bytes.Repeat([]byte{7}, 32), FrozenID: bytes.Repeat([]byte{2}, 32), NextBodyID: bytes.Repeat([]byte{1}, 32),
 		SuccessorTRHash: hash10, Kind: "commit"}
 	w.bundle.Proof.Control.FrozenParent = w.parent.Hash.Bytes()
-	w.verified = handoffdelivery.Verified{Genesis: evmroot.EpochGenesis{Epoch: x2RootEpoch},
+	w.verified = handoffdelivery.Verified{Genesis: handoffstate.EpochGenesis{Epoch: x2RootEpoch},
 		Shard: abdrc.ShardInfo{TR: &tr10, IRTR: tr10, ShardConfHash: w.hash[0][:]}}
 	w.active = registryproof.Assignment{Set: true, ShardEpoch: 0, RootEpoch: 1, ActiveConfHash: common.Hash(w.hash[0])}
 	return w
@@ -421,7 +411,7 @@ func (w *x2World) run(subset ...int) (builder, follower, replay x2Result, uc *ty
 
 	r := w.path(nil, x2RootEpoch+1)
 	_, err = r.a.Verify(context.Background(), block, params)
-	require.ErrorIs(w.t, err, rootinput.ErrV2Context, "premise: a live Verify at a later root epoch refuses the old certificate")
+	require.ErrorIs(w.t, err, observation.ErrV2Context, "premise: a live Verify at a later root epoch refuses the old certificate")
 	require.Zero(w.t, r.seen.newCalls)
 	status, err = r.a.Verify(r.a.HistoricalContext(context.Background()), block, params)
 	require.NoError(w.t, err, "replay path: Verify under HistoricalContext")
@@ -576,16 +566,16 @@ func TestX2RefusalsOnANonemptyAssignmentTransition(t *testing.T) {
 	for _, tc := range []refusal{
 		{name: "omitted body: the installed transition is missing",
 			mutate: func(v *VerifierContext) { v.transitionMu.Lock(); delete(v.transitions, 1); v.transitionMu.Unlock() },
-			want:   []error{ErrAssignmentSpanUnavailable, rootinput.ErrV2Context}},
+			want:   []error{ErrAssignmentSpanUnavailable, observation.ErrV2Context}},
 		{name: "reordered body: the step for the next epoch sits at this epoch",
 			mutate: forge(func(s *handoff.EVMTransition) { s.OldRootEpoch, s.NewRootEpoch = 2, 3 }),
-			want:   []error{ErrAssignmentSpanUnavailable, rootinput.ErrV2Context}},
+			want:   []error{ErrAssignmentSpanUnavailable, observation.ErrV2Context}},
 		{name: "forged body: the old configuration hash is not the registry's",
 			mutate: forge(func(s *handoff.EVMTransition) { s.OldActiveConfHash[0] ^= 1 }),
-			want:   []error{rootinput.ErrV2Context}},
+			want:   []error{observation.ErrV2Context}},
 		{name: "forged body: the successor configuration hash is not the certificate's",
 			mutate: forge(func(s *handoff.EVMTransition) { s.NewActiveConfHash[0] ^= 1 }),
-			want:   []error{rootinput.ErrV2Context}},
+			want:   []error{observation.ErrV2Context}},
 		{name: "wrong network",
 			mutate: func(v *VerifierContext) { v.NetworkID = 4 },
 			want:   []error{rootinput.ErrWrongContext}},
@@ -600,7 +590,7 @@ func TestX2RefusalsOnANonemptyAssignmentTransition(t *testing.T) {
 			want: []error{rootinput.ErrUnauthenticated}},
 		{name: "wrong root epoch: the verifier is past the certificate's epoch",
 			epoch: x2RootEpoch + 1,
-			want:  []error{rootinput.ErrV2Context}},
+			want:  []error{observation.ErrV2Context}},
 		{name: "wrong shard epoch: the installed configuration for the certificate's shard epoch is another",
 			mutate: func(v *VerifierContext) {
 				other := w.hash[0]

@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -48,7 +48,7 @@ func TestUnitModeIsGoBaseUnchanged(t *testing.T) {
 	}
 	require.EqualError(t, PDR(pdr(n), RoleEVM, ModeUnit), pdr(n).IsValid().Error())
 	require.ErrorContains(t, EVMSet(n, ModeUnit), "validator 1")
-	require.Equal(t, evmassign.ValidateSet(n), EVMSet(n, ModeUnit))
+	require.Equal(t, trust.ValidateSet(n), EVMSet(n, ModeUnit))
 	require.NoError(t, PDR(pdr(members(t, 1, 1, 1)), RoleEVM, ModeUnit))
 	require.NoError(t, EVMSet(members(t, 1, 1, 1), ModeUnit))
 }
@@ -131,8 +131,8 @@ func TestWeightedRefusals(t *testing.T) {
 	t.Run("EVM set order and size stay go-base's", func(t *testing.T) {
 		n := good()
 		n[0], n[1] = n[1], n[0]
-		require.ErrorIs(t, EVMSet(n, ModeWeighted), evmassign.ErrValidators)
-		require.ErrorIs(t, EVMSet(members(t, make([]uint64, 0)...), ModeWeighted), evmassign.ErrValidators)
+		require.ErrorIs(t, EVMSet(n, ModeWeighted), trust.ErrValidators)
+		require.ErrorIs(t, EVMSet(members(t, make([]uint64, 0)...), ModeWeighted), trust.ErrValidators)
 	})
 }
 

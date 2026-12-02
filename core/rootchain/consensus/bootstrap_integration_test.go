@@ -34,7 +34,7 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/engineapi"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
@@ -304,11 +304,11 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 		members[i] = trust.Member{StakingID: fmt.Sprintf("stake-%d", i), NodeID: newNodes[i].PeerConf.ID.String(), ConsensusKey: key, Weight: 1}
 	}
 	// A root-members-only handoff: the body binds the operator candidate digest, which Verify recomputes from the members.
-	operatorDigest, err := evmroot.D4OperatorCandidateDigest(members)
+	operatorDigest, err := handoffstate.D4OperatorCandidateDigest(members)
 	require.NoError(t, err)
 	body := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 2, EarliestActivation: 7,
 		Members: members, RootThreshold: 3, PredecessorHash: link,
-		ChangeRecordHash: evmroot.D4CandidateContextHash(5, oldID, 0, operatorDigest[:], 7)}
+		ChangeRecordHash: handoffstate.D4CandidateContextHash(5, oldID, 0, operatorDigest[:], 7)}
 	require.NoError(t, body.Validate())
 	bodyID := body.Identity()
 	_, shardValidators := testutils.CreateTestNodes(t, 3)

@@ -1,18 +1,23 @@
 package vrschema
 
-import "errors"
+import (
+	"errors"
+
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
+)
 
 // RetirementWitness is what the three-account Retirement witness proves at P (design section 3.9.3), decoded from storage words:
 // VR's holder entry and retired bit, the SealRegistry's counts and dedup key, and the holder account's code hash, cursor and facts.
 type RetirementWitness struct {
-	VRHolder        Holder // holders[holder] at P
-	HolderKnown     bool   // holder < holderCount at P
-	Retired         bool   // retired[holder][id][generation]
-	RecordCount     uint64 // SealRegistry records.count
-	TargetCount     uint64 // SealRegistry records.targetCount
-	DedupPresent    bool   // the (RECORDS_RETIREMENT_V2, holder, id, generation) key is present
-	HolderCodeHash  Word   // the holder account's code hash
-	HolderCursor    uint64 // B + 0
+	VRHolder        Holder      // holders[holder] at P
+	HolderKnown     bool        // holder < holderCount at P
+	Retired         bool        // retired[holder][id][generation]
+	RecordCount     uint64      // SealRegistry records.count
+	TargetCount     uint64      // SealRegistry records.targetCount
+	DedupPresent    bool        // the (RECORDS_RETIREMENT_V2, holder, id, generation) key is present
+	HolderCodeHash  vrword.Word // the holder account's code hash
+	HolderCursor    uint64      // B + 0
 	Facts           LiabilityFacts
 	BlockProgress   uint64 // the carrying block's progress
 	HandoffInFlight bool
@@ -35,7 +40,7 @@ var (
 )
 
 // VerifyHolderRetirement is the HolderRetirement (control op 2 v2) admission over the decoded witness, in the frozen check order.
-func VerifyHolderRetirement(w RetirementWitness, h HolderRetirement) error {
+func VerifyHolderRetirement(w RetirementWitness, h recordcodec.HolderRetirement) error {
 	switch {
 	case w.HandoffInFlight:
 		return ErrRetInFlight

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -58,7 +60,7 @@ func EncodeReplaceShardValidators(partition types.PartitionID, shard types.Shard
 	if current == nil || succ == nil {
 		return Change{}, ErrChange
 	}
-	old, err := PDRHash(current)
+	old, err := epochtrust.PDRHash(current)
 	if err != nil {
 		return Change{}, err
 	}
@@ -129,7 +131,7 @@ func ValidateChanges(changes []Change, sourceRef []byte, c PoPContext, controlPa
 		if err != nil {
 			return nil, fmt.Errorf("change %d: %w", i, err)
 		}
-		if succ.PartitionTypeID == EVMPartitionTypeID || succ.PartitionID == controlPartition {
+		if succ.PartitionTypeID == epochtrust.EVMPartitionTypeID || succ.PartitionID == controlPartition {
 			return nil, fmt.Errorf("%w: change %d targets the EVM or control partition", ErrChange, i)
 		}
 		d := DecodedChange{Replace: r, Successor: succ}
@@ -154,15 +156,15 @@ func VerifyChangeInstalled(d DecodedChange, installed *types.PartitionDescriptio
 	if installed == nil {
 		return fmt.Errorf("%w: the target shard has no installed configuration", ErrChange)
 	}
-	if installed.PartitionTypeID == EVMPartitionTypeID {
+	if installed.PartitionTypeID == epochtrust.EVMPartitionTypeID {
 		return fmt.Errorf("%w: the EVM shard changes only through the assignment", ErrChange)
 	}
-	old, err := PDRHash(installed)
+	old, err := epochtrust.PDRHash(installed)
 	if err != nil {
 		return err
 	}
 	if !bytes.Equal(old[:], d.Replace.ExpectedOldPDRHash) {
-		return fmt.Errorf("%w: installed configuration differs from the expected one", ErrContext)
+		return fmt.Errorf("%w: installed configuration differs from the expected one", handoffstate.ErrCandidateContext)
 	}
 	return ValidateSuccessor(installed, d.Successor)
 }

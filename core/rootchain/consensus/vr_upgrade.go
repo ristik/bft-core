@@ -7,12 +7,10 @@ import (
 	"sync"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 )
@@ -110,24 +108,21 @@ func (x *ConsensusManager) upgradeFence(epoch uint64) error {
 	if err != nil {
 		return fmt.Errorf("reading the committed activation schedule: %w", err)
 	}
-	pins, err := x.bridgePins()
-	if err != nil {
-		return err
-	}
+	pins := x.bridgePins()
 	if !ok {
 		// no committed schedule: nothing to fence, unless the generation pins the bridge-receipt rule, whose latched entry every
 		// root history of the generation carries from genesis; a missing schedule is then missing evidence, refused
 		if pins != nil {
 			x.log.Error("refusing to run an epoch without a committed schedule in a generation that pins the bridge-receipt rule",
 				"event", "upgrade.refused", "epoch", epoch)
-			return fmt.Errorf("%w: no committed activation schedule, but the generation pins the bridge-receipt activation", bridgereceipts.ErrProfile)
+			return fmt.Errorf("%w: no committed activation schedule, but the generation pins the bridge-receipt activation", rules.ErrBridgeProfile)
 		}
 		return nil
 	}
 	x.noteSchedule(sched, cur)
 	// an in-process switch into epoch installs the committed schedule: it must still start with the generation's latched bridge entry
 	if pins != nil {
-		if err := pins.CheckSchedule(sched); err != nil {
+		if err := rules.CheckBridgeActivation(sched, *pins); err != nil {
 			x.log.Error("refusing to run an epoch whose schedule lacks the generation's bridge-receipt activation", "event", "upgrade.refused", "epoch", epoch,
 				logger.Error(err))
 			return err
@@ -142,32 +137,32 @@ func (x *ConsensusManager) upgradeFence(epoch uint64) error {
 
 // checkBridgeReceiptBinding refuses to run a root whose generation pins the bridge-receipt rule unless this binary supports it and the
 // committed schedule starts with exactly the pinned latched genesis entry (bridgereceipts.Pins.CheckSchedule).
-func (x *ConsensusManager) bridgePins() (*bridgereceipts.Pins, error) {
-	if x.orchestration == nil {
-		return nil, nil
+func (x *ConsensusManager) bridgePins() *rules.Activation {
+	if x.genesis == nil {
+		return nil
 	}
-	return storage.GenesisBridgeReceipts(x.orchestration)
+	return x.genesis.Bridge
 }
 
 func (x *ConsensusManager) checkBridgeReceiptBinding() error {
 	if x.orchestration == nil {
 		return nil
 	}
-	pins, err := storage.GenesisBridgeReceipts(x.orchestration)
-	if err != nil || pins == nil {
-		return err
+	pins := x.bridgePins()
+	if pins == nil {
+		return nil
 	}
-	if !x.supportedRules().Has(bridgereceipts.RuleID()) {
-		return &vrrules.UpgradeRequired{RuleID: bridgereceipts.RuleID(), ReleaseDigest: pins.ReleaseDigest, RootEpoch: 1, Latched: true}
+	if !x.supportedRules().Has(pins.RuleID) {
+		return &vrrules.UpgradeRequired{RuleID: pins.RuleID, ReleaseDigest: pins.ReleaseDigest, RootEpoch: 1, Latched: true}
 	}
 	sched, _, ok, err := x.blockStore().CommittedSchedule()
 	if err != nil {
 		return fmt.Errorf("reading the committed activation schedule: %w", err)
 	}
 	if !ok {
-		return fmt.Errorf("%w: the generation pins the bridge-receipt rule but the root history has no VR schedule", bridgereceipts.ErrProfile)
+		return fmt.Errorf("%w: the generation pins the bridge-receipt rule but the root history has no VR schedule", rules.ErrBridgeProfile)
 	}
-	return pins.CheckSchedule(sched)
+	return rules.CheckBridgeActivation(sched, *pins)
 }
 
 // ScheduleOfCheckpoint is the activation schedule held by a verified checkpoint's control state (its VR root state, evmroot.ControlState.VR).
@@ -176,7 +171,7 @@ func ScheduleOfCheckpoint(controlVR []byte) ([]rules.Activation, error) {
 	if len(controlVR) == 0 {
 		return nil, nil
 	}
-	s, err := vradmit.DecodeRootState(controlVR)
+	s, err := rootregistry.DecodeRootState(controlVR)
 	if err != nil {
 		return nil, fmt.Errorf("decoding the checkpoint's activation schedule: %w", err)
 	}
@@ -220,23 +215,23 @@ func (x *ConsensusManager) checkCheckpointBridgeBinding(head *abdrc.CommittedBlo
 	if x.orchestration == nil {
 		return nil
 	}
-	pins, err := storage.GenesisBridgeReceipts(x.orchestration)
-	if err != nil || pins == nil {
-		return err
+	pins := x.bridgePins()
+	if pins == nil {
+		return nil
 	}
 	return CheckpointBridgeBinding(*pins, head)
 }
 
 // CheckpointBridgeBinding requires a verified checkpoint's VR schedule to start with the pinned genesis entry.
-func CheckpointBridgeBinding(pins bridgereceipts.Pins, head *abdrc.CommittedBlock) error {
+func CheckpointBridgeBinding(pins rules.Activation, head *abdrc.CommittedBlock) error {
 	if head == nil || head.Control == nil {
-		return fmt.Errorf("%w: the checkpoint carries no VR state", bridgereceipts.ErrProfile)
+		return fmt.Errorf("%w: the checkpoint carries no VR state", rules.ErrBridgeProfile)
 	}
 	sched, err := ScheduleOfCheckpoint(head.Control.VR)
 	if err != nil {
 		return err
 	}
-	return pins.CheckSchedule(sched)
+	return rules.CheckBridgeActivation(sched, pins)
 }
 
 // registerUpgradeMetric exposes unicity_upgrade_required{rule, epoch}: 1 for every effective schedule entry this binary lacks.

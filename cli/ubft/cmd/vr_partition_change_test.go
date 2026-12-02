@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -107,7 +109,7 @@ func TestVRChangeToolingBuildsPayloadsTheRootsAccept(t *testing.T) {
 	installed := *pdr
 	installed.EpochStart = 200
 	currentFile := writeJSONTest(t, dir, "current.json", &installed)
-	succ, err := evmassign.NewSuccessor(&installed, installed.Validators)
+	succ, err := epochtrust.NewSuccessor(&installed, installed.Validators)
 	require.NoError(t, err)
 	succ.T2Timeout = 6 * time.Second
 	succ.PartitionParams = map[string]string{"proof_type": "none", "fee_floor": "3"}
@@ -118,9 +120,9 @@ func TestVRChangeToolingBuildsPayloadsTheRootsAccept(t *testing.T) {
 	require.NoError(t, err)
 	v, err := vrschema.DecodeChangePayload(vrschema.KindUpdatePartition, payload)
 	require.NoError(t, err)
-	h, err := evmassign.PDRHash(&installed)
+	h, err := epochtrust.PDRHash(&installed)
 	require.NoError(t, err)
-	require.Equal(t, h, v[2].(vrschema.Word), "the expected hash is the installed configuration's")
+	require.Equal(t, h, v[2].(vrword.Word), "the expected hash is the installed configuration's")
 
 	changed := *succ
 	changed.Validators = pdr.Validators[:1]
@@ -194,9 +196,9 @@ func TestVRChangeReplaceAggregatorsAndCommitteeLimits(t *testing.T) {
 	v, err := vrschema.DecodeChangePayload(vrschema.KindReplaceAggregator, payload)
 	require.NoError(t, err)
 	require.EqualValues(t, 9, v[0].(uint64))
-	h, err := evmassign.PDRHash(installed)
+	h, err := epochtrust.PDRHash(installed)
 	require.NoError(t, err)
-	require.Equal(t, h, v[2].(vrschema.Word))
+	require.Equal(t, h, v[2].(vrword.Word))
 	verdicts, err := vrschema.FoldVerdicts(vrschema.FoldInput{Network: 5, Installed: map[vrschema.ShardKey]*types.PartitionDescriptionRecord{
 		{Partition: 9, Shard: string(installed.ShardID.Bytes())}: installed}, PartitionCeiling: 64},
 		[]vrschema.RegistryChange{{ID: 21, Kind: uint64(vrschema.KindReplaceAggregator), Payload: payload}})

@@ -12,7 +12,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -189,14 +189,14 @@ func (w *world) link(sp spec) Link {
 		sp.evidence(&ev)
 	}
 	const attempt = 3
-	b.ChangeRecordHash = evmroot.D4CandidateContextHash(w.h.network, tip.bodyID[:], attempt, fill(0x44), b.EarliestActivation)
+	b.ChangeRecordHash = handoffstate.D4CandidateContextHash(w.h.network, tip.bodyID[:], attempt, fill(0x44), b.EarliestActivation)
 	if sp.body != nil {
 		sp.body(&b)
 	}
 	id := b.Identity()
 	rec := handoffstate.OrderedHandoffRecord{Network: w.h.network, Epoch: tip.epoch, Attempt: attempt, OrderedRound: 4, ActivationRound: sp.activate,
 		PredecessorBodyID: tip.bodyID[:], NextBodyID: id[:], SuccessorTRHash: fill(0x77), Kind: "commit",
-		FrozenID: evmroot.D4FrozenID(id[:], fill(0x55), fill(0x66), fill(0x44), attempt, tip.bodyID[:])}
+		FrozenID: handoffstate.D4FrozenID(id[:], fill(0x55), fill(0x66), fill(0x44), attempt, tip.bodyID[:])}
 	if sp.record != nil {
 		sp.record(&rec)
 	}
@@ -324,21 +324,21 @@ func TestActivationRefusals(t *testing.T) {
 		// the authenticated record must bind what it is presented with
 		"another body": {spec{record: func(r *handoffstate.OrderedHandoffRecord) { r.NextBodyID = other(1) }}, ErrBinding, "another body"},
 		"another predecessor": {spec{body: func(b *BodyV3) {
-			b.ChangeRecordHash = evmroot.D4CandidateContextHash(b.Network, other(1), 3, fill(0x44), b.EarliestActivation)
+			b.ChangeRecordHash = handoffstate.D4CandidateContextHash(b.Network, other(1), 3, fill(0x44), b.EarliestActivation)
 		}, record: func(r *handoffstate.OrderedHandoffRecord) {
 			r.PredecessorBodyID = other(1)
-			r.FrozenID = evmroot.D4FrozenID(r.NextBodyID, fill(0x55), fill(0x66), fill(0x44), 3, other(1))
+			r.FrozenID = handoffstate.D4FrozenID(r.NextBodyID, fill(0x55), fill(0x66), fill(0x44), 3, other(1))
 		}}, ErrBinding, "another predecessor"},
 		"A* before A_min":   {spec{activate: 19}, ErrBinding, "before A_min"},
 		"another frozen id": {spec{record: func(r *handoffstate.OrderedHandoffRecord) { r.FrozenID = other(1) }}, ErrBinding, "frozen identity"},
 		"another summary":   {spec{evidence: func(e *Evidence) { e.Summary = other(1) }}, ErrBinding, "frozen identity"},
 		"another parent":    {spec{evidence: func(e *Evidence) { e.FrozenParent = other(1) }}, ErrBinding, "frozen identity"},
 		"another candidate": {spec{body: func(b *BodyV3) {
-			b.ChangeRecordHash = evmroot.D4CandidateContextHash(b.Network, b.PredecessorHash, 3, other(1), b.EarliestActivation)
+			b.ChangeRecordHash = handoffstate.D4CandidateContextHash(b.Network, b.PredecessorHash, 3, other(1), b.EarliestActivation)
 		}}, ErrBinding, "candidate context"},
 		"another attempt": {spec{body: func(b *BodyV3) {
 			tip := w.h.Tip()
-			b.ChangeRecordHash = evmroot.D4CandidateContextHash(b.Network, tip.bodyID[:], 4, fill(0x44), b.EarliestActivation)
+			b.ChangeRecordHash = handoffstate.D4CandidateContextHash(b.Network, tip.bodyID[:], 4, fill(0x44), b.EarliestActivation)
 		}}, ErrBinding, "candidate context"},
 		"short candidate": {spec{evidence: func(e *Evidence) { e.CandidateDigest = e.CandidateDigest[:31] }}, ErrBinding, "incomplete or oversize"},
 		"no summary":      {spec{evidence: func(e *Evidence) { e.Summary = nil }}, ErrBinding, "incomplete or oversize"},

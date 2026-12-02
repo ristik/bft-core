@@ -8,7 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
@@ -25,12 +26,12 @@ func recoveryFixture(t *testing.T, primary *q3fixture.Fixture, acknowledged bool
 	} else {
 		state.IR.Epoch = primary.ShardConf.Epoch
 	}
-	base, err := evmassign.PDRHash(primary.ShardConf)
+	base, err := epochtrust.PDRHash(primary.ShardConf)
 	require.NoError(t, err)
 	record := primary.History.Tip()
 	handoff, _, ok := record.Handoff()
 	require.True(t, ok)
-	chain, err := evmassign.ChainCommit(primary.Body.Epoch-1, primary.ShardConf.Epoch, base[:], [][]byte{handoff.RecordID})
+	chain, err := handoffstate.ChainCommit(primary.Body.Epoch-1, primary.ShardConf.Epoch, base[:], [][]byte{handoff.RecordID})
 	require.NoError(t, err)
 	return q3fixture.New(t, q3fixture.Options{After: primary, Assignment: true, Recovery: true, Installed: installed, ShardState: state, MutateCandidate: func(c *evmassign.Candidate) {
 		c.Supersedes = &evmassign.Supersession{SupersededH: handoff.RecordID, BaseRootEpoch: primary.Body.Epoch - 1,

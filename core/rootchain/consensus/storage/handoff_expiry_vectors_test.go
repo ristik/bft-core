@@ -8,10 +8,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -25,8 +27,8 @@ func handoffExpiryVectors(t *testing.T) map[string]any {
 	t.Helper()
 	const network, epoch, p, f = 5, 1, 11, 12
 	rep := func(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
-	vr := vradmit.GenesisRootState(1, 4)
-	vr.Schedule = []rules.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word(rep(0xcd)),
+	vr := rootregistry.GenesisRootState(1, 4)
+	vr.Schedule = []rules.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrword.Word(rep(0xcd)),
 		RootEpoch: 1, State: rules.ActLatched}}
 	vrBytes, err := vr.Encode()
 	require.NoError(t, err)
@@ -79,9 +81,9 @@ func handoffExpiryVectors(t *testing.T) map[string]any {
 			"max_genesis_activations":     rules.MaxGenesisActivations,
 			"max_governance_activations":  rules.MaxActivations,
 			"root_schedule_capacity":      rules.MaxActivations + rules.MaxGenesisActivations,
-			"support_table_members":       vrschema.SupportMembers,
-			"support_table_rules":         vrschema.SupportRules,
-			"readiness_commitments":       vrschema.SupportRules,
+			"support_table_members":       rulesupport.SupportMembers,
+			"support_table_rules":         rulesupport.SupportRules,
+			"readiness_commitments":       rulesupport.SupportRules,
 			"rule_support_per_control":    vrschema.MaxRuleSupportCommitments,
 			"freeze_evidence_refs":        vrschema.MaxSupportRefs,
 			"freeze_evidence_fresh":       vrschema.MaxSupportFresh,

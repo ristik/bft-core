@@ -11,7 +11,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -84,7 +84,7 @@ func q3ActivationEvidence(src q3EvidenceSource, epoch uint64) (q3format.Link, *a
 		sum := sha256.Sum256(candidate)
 		digest = sum[:]
 	} else {
-		operator, err := evmroot.D4OperatorCandidateDigest(body.Members)
+		operator, err := handoffstate.D4OperatorCandidateDigest(body.Members)
 		if err != nil {
 			return none, nil, nil, errors.Join(ErrNoQ3Evidence, err)
 		}
@@ -92,7 +92,7 @@ func q3ActivationEvidence(src q3EvidenceSource, epoch uint64) (q3format.Link, *a
 	}
 	// The exported preimage and its digest are the ones the committed body binds: never a view of them (a VR handoff's retained v5 view
 	// hashes to another digest), so nothing is served that the receiver's history must refuse.
-	if !bytes.Equal(body.ChangeRecordHash, evmroot.D4CandidateContextHash(record.Network, record.PredecessorBodyID, record.Attempt, digest, body.EarliestActivation)) {
+	if !bytes.Equal(body.ChangeRecordHash, handoffstate.D4CandidateContextHash(record.Network, record.PredecessorBodyID, record.Attempt, digest, body.EarliestActivation)) {
 		return none, nil, nil, fmt.Errorf("%w: the retained candidate is not the one the committed body binds", ErrNoQ3Evidence)
 	}
 	proof, err := basetypes.Cbor.Marshal(handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: *head.Control, ControlPath: path, CommitQC: head.CommitQc})

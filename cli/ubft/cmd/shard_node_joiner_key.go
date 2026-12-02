@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"errors"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/evm/assignment/bundle"
 
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 
@@ -74,7 +75,7 @@ func noteJoinerStep(signing *certificationSigning, bundle handoffdelivery.Bundle
 	if signing == nil || signing.deferred == nil {
 		return nil
 	}
-	conf, ok, err := handoffdelivery.AssignmentConf(bundle)
+	conf, ok, err := assignmentbundle.AssignmentConf(bundle)
 	if err != nil {
 		return fmt.Errorf("reading the activated assignment: %w", err)
 	}

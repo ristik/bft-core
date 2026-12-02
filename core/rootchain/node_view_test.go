@@ -23,7 +23,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -96,10 +96,10 @@ func (c *viewCM) RequestView(p types.PartitionID, s types.ShardID) (*storage.Req
 func weightedPDR(t *testing.T, base *types.PartitionDescriptionRecord, infos []*types.NodeInfo) (*types.PartitionDescriptionRecord, *quorumweight.Coupling) {
 	t.Helper()
 	pdr := *base
-	pdr.PartitionTypeID = evmassign.EVMPartitionTypeID
+	pdr.PartitionTypeID = trust.EVMPartitionTypeID
 	pdr.Validators = infos
 	var root []trust.RootMember
-	var bind []evmassign.Binding
+	var bind []trust.Binding
 	for _, v := range infos {
 		s, err := abcrypto.NewInMemorySecp256K1Signer()
 		require.NoError(t, err)
@@ -108,7 +108,7 @@ func weightedPDR(t *testing.T, base *types.PartitionDescriptionRecord, infos []*
 		key, err := ver.MarshalPublicKey()
 		require.NoError(t, err)
 		root = append(root, trust.RootMember{NodeID: "root-" + v.NodeID, Key: key, Weight: v.Stake})
-		bind = append(bind, evmassign.Binding{RootNodeID: "root-" + v.NodeID, EVMNodeID: v.NodeID})
+		bind = append(bind, trust.Binding{RootNodeID: "root-" + v.NodeID, EVMNodeID: v.NodeID})
 	}
 	return &pdr, &quorumweight.Coupling{RootEpoch: fxRootEp, RootBodyID: fxBody, Root: root, Bindings: bind}
 }

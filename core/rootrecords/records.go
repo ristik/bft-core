@@ -14,7 +14,7 @@ import (
 	"errors"
 	"fmt"
 
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 )
 
 // Kind is the custody record kind; the values are the contract enum's.
@@ -101,9 +101,7 @@ func concat(parts ...[]byte) []byte {
 func RecordID(index uint64, predecessor [32]byte, kind Kind, progress, ucTime uint64, data []byte) [32]byte {
 	pad := (32 - len(data)%32) % 32
 	enc := concat(word(index), predecessor[:], word(uint64(kind)), word(progress), word(ucTime), word(6*32), word(uint64(len(data))), data, make([]byte, pad))
-	var id [32]byte
-	copy(id[:], ethcrypto.Keccak256(enc))
-	return id
+	return vrword.Keccak(enc)
 }
 
 func checkPayload(kind Kind, data []byte) error {

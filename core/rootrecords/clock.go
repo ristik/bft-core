@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 )
 
 var (
@@ -29,7 +29,7 @@ type Clock struct {
 func (c *Clock) Time() uint64 { return c.time }
 
 // Import advances the clock to the origin's seal. Re-importing the same (epoch, round) with the same time is a no-op.
-func (c *Clock) Import(o evmroot.RootOrigin) error {
+func (c *Clock) Import(o observation.RootOrigin) error {
 	if o.ReferenceTime == 0 {
 		return fmt.Errorf("%w: zero time", ErrClockRegress)
 	}

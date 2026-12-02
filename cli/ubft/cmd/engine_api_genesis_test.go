@@ -14,14 +14,13 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-go-base/types"
-	"github.com/unicitynetwork/bft-go-base/util"
-
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
+	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/util"
 )
 
 // finalizedGenesis is the part of the emitted JSON these tests read.
@@ -307,12 +306,12 @@ func TestEngineAPIGenesis_Layout2ExportsTheCouplingParameter(t *testing.T) {
 	t.Run("layout 2 carries it and the hash commits to it", func(t *testing.T) {
 		full, err := exportFull(t, shardConfPath, "--registry-layout", "2")
 		require.NoError(t, err)
-		require.Equal(t, "true", full.PartitionParams[evmassign.CouplingParam])
-		require.True(t, evmassign.CouplingRequired(&full))
+		require.Equal(t, "true", full.PartitionParams[epochtrust.CouplingParam])
+		require.True(t, epochtrust.CouplingRequired(&full))
 		without := full
 		without.PartitionParams = map[string]string{}
 		for k, v := range full.PartitionParams {
-			if k != evmassign.CouplingParam {
+			if k != epochtrust.CouplingParam {
 				without.PartitionParams[k] = v
 			}
 		}
@@ -325,13 +324,13 @@ func TestEngineAPIGenesis_Layout2ExportsTheCouplingParameter(t *testing.T) {
 	t.Run("layout 1 is unchanged", func(t *testing.T) {
 		full, err := exportFull(t, shardConfPath)
 		require.NoError(t, err)
-		require.NotContains(t, full.PartitionParams, evmassign.CouplingParam)
+		require.NotContains(t, full.PartitionParams, epochtrust.CouplingParam)
 	})
 	t.Run("an explicit opt-out is refused", func(t *testing.T) {
 		var base types.PartitionDescriptionRecord
 		_, err := util.ReadJsonFile(shardConfPath, &base)
 		require.NoError(t, err)
-		base.PartitionParams = map[string]string{"chain_id": base.PartitionParams["chain_id"], evmassign.CouplingParam: "false"}
+		base.PartitionParams = map[string]string{"chain_id": base.PartitionParams["chain_id"], epochtrust.CouplingParam: "false"}
 		optOut := filepath.Join(t.TempDir(), "optout.json")
 		require.NoError(t, util.WriteJsonFile(optOut, &base))
 		_, err = exportFull(t, optOut, "--registry-layout", "2")

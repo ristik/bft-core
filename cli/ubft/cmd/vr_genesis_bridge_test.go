@@ -6,6 +6,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -14,7 +16,7 @@ func bridgeFixture(t *testing.T) (bridgereceipts.Table, bridgereceipts.Pins) {
 	table, err := bridgereceipts.NewTable([]bridgereceipts.Emitter{{Address: [20]byte{19: 0xa1}, Role: bridgereceipts.NativeVault},
 		{Address: [20]byte{19: 0xa2}, Role: bridgereceipts.NativeRecovery}})
 	require.NoError(t, err)
-	return table, bridgereceipts.Pins{ReleaseDigest: vrschema.Word{0x55}, NotBeforeUcTime: 0, TableDigest: table.Digest()}
+	return table, bridgereceipts.Pins{ReleaseDigest: vrword.Word{0x55}, NotBeforeUcTime: 0, TableDigest: table.Digest()}
 }
 
 func tableAccount(table bridgereceipts.Table) vrAllocAccount {
@@ -36,9 +38,9 @@ func TestTheBridgeEmitterTableIsHeldToItsDigest(t *testing.T) {
 		"balance": func(a *vrAllocAccount) { a.Balance = "0x1" },
 		"nonce":   func(a *vrAllocAccount) { a.Nonce = "0x1" },
 		"extra slot": func(a *vrAllocAccount) {
-			a.Storage[lowerHex(func() []byte { w := vrschema.U64(9); return w[:] }())] = "0x01"
+			a.Storage[lowerHex(func() []byte { w := vrword.U64(9); return w[:] }())] = "0x01"
 		},
-		"entry": func(a *vrAllocAccount) { w := vrschema.U64(1); a.Storage[lowerHex(w[:])] = "0x01" },
+		"entry": func(a *vrAllocAccount) { w := vrword.U64(1); a.Storage[lowerHex(w[:])] = "0x01" },
 	} {
 		acct := tableAccount(table)
 		mutate(&acct)
@@ -46,7 +48,7 @@ func TestTheBridgeEmitterTableIsHeldToItsDigest(t *testing.T) {
 	}
 	require.Error(t, vrCheckBridgeTable(pins, map[common.Address]vrAllocAccount{}), "no table")
 	wrong := pins
-	wrong.TableDigest = vrschema.Word{9}
+	wrong.TableDigest = vrword.Word{9}
 	require.Error(t, vrCheckBridgeTable(wrong, ok), "digest")
 }
 
@@ -61,7 +63,7 @@ func TestTheBridgeRuleGenesisVRStorage(t *testing.T) {
 	require.NoError(t, vrBridgeGenesisVR(pins, want))
 	require.Equal(t, packed([3]uint64{1, 8, 1}, [3]uint64{17, 4, 1}), want[V(vrschema.SlotStatus)])
 	require.Equal(t, packed([3]uint64{0, 8, 2}, [3]uint64{8, 8, 4}), want[V(vrschema.SlotCounters)])
-	a, err := vrschema.DecodeActivation([vrschema.ActivationWords]vrschema.Word{want[vrschema.ActivationSlot(0, 0)], want[vrschema.ActivationSlot(0, 1)],
+	a, err := epochrules.DecodeActivation([epochrules.ActivationWords]vrword.Word{want[vrschema.ActivationSlot(0, 0)], want[vrschema.ActivationSlot(0, 1)],
 		want[vrschema.ActivationSlot(0, 2)]})
 	require.NoError(t, err)
 	require.Equal(t, pins.Activation(), a)

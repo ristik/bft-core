@@ -9,10 +9,13 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/b1state"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/evm/registry/pairedadmission"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection/authority"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-core/internal/testutils/b1fixture"
@@ -168,14 +171,14 @@ func TestPairRechecksObservationUnderItsOwnRootCommittee(t *testing.T) {
 	id, err := network.NodeIDFromPublicKeyBytes(key)
 	require.NoError(t, err)
 	require.NoError(t, uc.UnicitySeal.Sign(id.String(), attacker))
-	forged, err := rootinput.AuthenticateObservationV2(context.Background(), rootinput.ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardConfHash: f.Genesis.FullShardConfHash().Bytes(), RootEpoch: 1, TrustBases: fixedTrust{attackerBase}}, uc, f.TR)
+	forged, err := rootinput.AuthenticateObservationV2(context.Background(), observation.ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardConfHash: f.Genesis.FullShardConfHash().Bytes(), RootEpoch: 1, TrustBases: fixedTrust{attackerBase}}, uc, f.TR)
 	require.NoError(t, err, "authenticated by a different configured committee")
 	_, err = f.Pair.Derive(context.Background(), f.Parent, forged)
 	require.ErrorIs(t, err, rootinput.ErrUnauthenticated)
 	foreign, err := q3active.New(q3active.Config{DB: memorydb.New(), Genesis: attackerBase})
 	require.NoError(t, err)
 	pair := *f.Pair
-	pair.Authority = foreign.B1Authority()
+	pair.Authority = b1runtime.Authority(foreign)
 	_, err = pair.Derive(context.Background(), f.Parent, f.Observation)
 	require.ErrorIs(t, err, b1paired.ErrAdmission)
 }
@@ -247,7 +250,7 @@ func TestProofFetcherCannotRewriteAdmissionKeys(t *testing.T) {
 
 func TestEntryStorageRefusesInvalidAuthorityEntry(t *testing.T) {
 	f := b1fixture.New(t)
-	entries, err := f.History.B1Entries(5)
+	entries, err := b1projection.Entries(f.History, 5)
 	require.NoError(t, err)
 	_, err = b1state.EntryStorage(entries[0])
 	require.NoError(t, err)

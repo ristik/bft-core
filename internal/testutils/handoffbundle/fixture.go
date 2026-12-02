@@ -9,14 +9,16 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	testutils "github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -25,7 +27,7 @@ import (
 
 type Fixture struct {
 	Proof     handoff.OldCommitProof
-	Body      evmroot.TrustBaseBodyV2
+	Body      epochtrust.TrustBaseBodyV2
 	Snapshot  *abdrc.CommittedBlock
 	Old       *types.RootTrustBaseV1
 	ConfHash  []byte
@@ -78,10 +80,10 @@ func newFixture(t *testing.T, preimage []byte, shardEpoch uint64, ring *rctypes.
 	old := testtrustbase.NewTrustBaseFromSigners(t, oldSigners).(*types.RootTrustBaseV1)
 	oldID, err := old.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	link, err := evmroot.FirstV2PredecessorHash(evmroot.V1Anchor{Version: 1, NetworkID: uint64(old.NetworkID),
+	link, err := epochtrust.FirstV2PredecessorHash(epochtrust.V1Anchor{Version: 1, NetworkID: uint64(old.NetworkID),
 		Epoch: old.Epoch, HashIncludingSigs: oldID})
 	require.NoError(t, err)
-	members := make(evmroot.WeightSet, len(oldNodes))
+	members := make(epochtrust.WeightSet, len(oldNodes))
 	nextNodes := append([]*testutils.TestNode(nil), oldNodes...)
 	nextNodes[0] = testutils.NewTestNode(t)
 	for i, node := range nextNodes {
@@ -89,18 +91,18 @@ func newFixture(t *testing.T, preimage []byte, shardEpoch uint64, ring *rctypes.
 		require.NoError(t, err)
 		key, err := verifier.MarshalPublicKey()
 		require.NoError(t, err)
-		members[i] = evmroot.Member{StakingID: fmt.Sprintf("stake-%d", i), NodeID: node.PeerConf.ID.String(),
+		members[i] = epochtrust.Member{StakingID: fmt.Sprintf("stake-%d", i), NodeID: node.PeerConf.ID.String(),
 			ConsensusKey: key, Weight: 1}
 	}
-	body := evmroot.TrustBaseBodyV2{Version: 2, NetworkID: uint64(old.NetworkID), Epoch: 2,
+	body := epochtrust.TrustBaseBodyV2{Version: 2, NetworkID: uint64(old.NetworkID), Epoch: 2,
 		EarliestActivation: 7, Members: members, RootThreshold: 3, PredecessorHash: link}
 	// A root-members-only handoff: the body binds the candidate digest every holder of the body can recompute.
-	operatorDigest, err := evmroot.D4OperatorCandidateDigest(body.Members)
+	operatorDigest, err := handoffstate.D4OperatorCandidateDigest(body.Members)
 	require.NoError(t, err)
 	if preimage != nil {
 		operatorDigest = sha256.Sum256(preimage)
 	}
-	body.ChangeRecordHash = evmroot.D4CandidateContextHash(uint64(old.NetworkID), oldID, 0, operatorDigest[:], body.EarliestActivation)
+	body.ChangeRecordHash = handoffstate.D4CandidateContextHash(uint64(old.NetworkID), oldID, 0, operatorDigest[:], body.EarliestActivation)
 	require.NoError(t, body.Validate())
 	bodyID := body.Identity()
 	_, shardValidators := testutils.CreateTestNodes(t, 3)
@@ -116,17 +118,17 @@ func newFixture(t *testing.T, preimage []byte, shardEpoch uint64, ring *rctypes.
 	state.RootHash = bytes.Clone(state.IR.Hash) // the last certified root hash is the state hash of the input record
 	trHash, err := state.TR.Hash()
 	require.NoError(t, err)
-	record := evmroot.OrderedHandoffRecord{Network: uint64(old.NetworkID), Epoch: 1, OrderedRound: 4,
+	record := handoffstate.OrderedHandoffRecord{Network: uint64(old.NetworkID), Epoch: 1, OrderedRound: 4,
 		ActivationRound: 7, PredecessorBodyID: oldID, NextBodyID: bodyID[:],
 		FrozenID: bytes.Repeat([]byte{2}, 32), SuccessorTRHash: trHash, Kind: "commit"}
-	control := evmroot.ControlState{Network: record.Network, Epoch: 1, OrderedRound: 4,
+	control := handoffstate.ControlState{Network: record.Network, Epoch: 1, OrderedRound: 4,
 		PredecessorBodyID: oldID, Phase: "committed", RecordBytes: record.Bytes(),
 		PreviousDigest: bytes.Repeat([]byte{4}, 32), FrozenParent: bytes.Repeat([]byte{5}, 32), VR: bytes.Clone(vr)}
 	key := types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}
 	states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: state}, Control: &control, Leader: ring}
 	tree, _, err := states.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
-	path, err := tree.Certificate(evmroot.D4ControlPartition)
+	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 	stamp := types.NewTimestamp()
 	vote := &rctypes.RoundInfo{Version: 1, RoundNumber: 5, ParentRoundNumber: 4, Epoch: 1,
@@ -143,7 +145,7 @@ func newFixture(t *testing.T, preimage []byte, shardEpoch uint64, ring *rctypes.
 		require.NoError(t, err)
 		qc.Signatures[node.PeerConf.ID.String()] = sig
 	}
-	proof := handoff.OldCommitProof{Profile: evmroot.D4Profile, Record: record, Control: control,
+	proof := handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: control,
 		ControlPath: path, CommitQC: qc}
 	_, err = handoff.VerifyOldCommitProof(proof, old)
 	require.NoError(t, err)
@@ -168,13 +170,13 @@ func Next(t *testing.T, first Fixture, old *types.RootTrustBaseV1) Fixture {
 	nextNodes[1] = testutils.NewTestNode(t)
 	verifier, err := nextNodes[1].Signer.Verifier()
 	require.NoError(t, err)
-	body.Members = append(evmroot.WeightSet(nil), body.Members...)
+	body.Members = append(epochtrust.WeightSet(nil), body.Members...)
 	body.Members[1].NodeID = nextNodes[1].PeerConf.ID.String()
 	body.Members[1].ConsensusKey, err = verifier.MarshalPublicKey()
 	require.NoError(t, err)
-	operatorDigest, err := evmroot.D4OperatorCandidateDigest(body.Members)
+	operatorDigest, err := handoffstate.D4OperatorCandidateDigest(body.Members)
 	require.NoError(t, err)
-	body.ChangeRecordHash = evmroot.D4CandidateContextHash(first.Body.NetworkID, priorID[:], 0, operatorDigest[:], body.EarliestActivation)
+	body.ChangeRecordHash = handoffstate.D4CandidateContextHash(first.Body.NetworkID, priorID[:], 0, operatorDigest[:], body.EarliestActivation)
 	require.NoError(t, body.Validate())
 	bodyID := body.Identity()
 	state := *first.State
@@ -185,17 +187,17 @@ func Next(t *testing.T, first Fixture, old *types.RootTrustBaseV1) Fixture {
 	state.RootHash = bytes.Clone(state.IR.Hash) // the last certified root hash is the state hash of the input record
 	trHash, err := state.TR.Hash()
 	require.NoError(t, err)
-	record := evmroot.OrderedHandoffRecord{Network: uint64(old.NetworkID), Epoch: 2, OrderedRound: 8,
+	record := handoffstate.OrderedHandoffRecord{Network: uint64(old.NetworkID), Epoch: 2, OrderedRound: 8,
 		ActivationRound: 11, PredecessorBodyID: priorID[:], NextBodyID: bodyID[:],
 		FrozenID: bytes.Repeat([]byte{6}, 32), SuccessorTRHash: trHash, Kind: "commit"}
-	control := evmroot.ControlState{Network: record.Network, Epoch: 2, OrderedRound: 8,
+	control := handoffstate.ControlState{Network: record.Network, Epoch: 2, OrderedRound: 8,
 		PredecessorBodyID: priorID[:], Phase: "committed", RecordBytes: record.Bytes(),
 		PreviousDigest: bytes.Repeat([]byte{7}, 32), FrozenParent: bytes.Repeat([]byte{8}, 32)}
 	key := types.PartitionShardID{PartitionID: first.Partition, ShardID: first.Shard.Key()}
 	states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: &state}, Control: &control}
 	tree, _, err := states.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
-	path, err := tree.Certificate(evmroot.D4ControlPartition)
+	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 	stamp := types.NewTimestamp()
 	vote := &rctypes.RoundInfo{Version: 1, RoundNumber: 9, ParentRoundNumber: 8, Epoch: 2,
@@ -212,7 +214,7 @@ func Next(t *testing.T, first Fixture, old *types.RootTrustBaseV1) Fixture {
 		require.NoError(t, err)
 		qc.Signatures[node.PeerConf.ID.String()] = sig
 	}
-	proof := handoff.OldCommitProof{Profile: evmroot.D4Profile, Record: record, Control: control,
+	proof := handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: control,
 		ControlPath: path, CommitQC: qc}
 	_, err = handoff.VerifyOldCommitProof(proof, old)
 	require.NoError(t, err)

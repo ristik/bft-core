@@ -4,17 +4,21 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 )
 
 // VRModel is the reference model of VR's output and change state machines (design sections 3.4.2, 3.5.2 and 8.1 S2a): what VR stores
 // and the effects it emits, without gas, modules or storage. VT-02's contract must agree with it on every vector.
 type VRModel struct {
-	Outputs     map[Word]*ModelOutput   `json:"-"`
-	Changes     map[uint64]*ModelChange `json:"-"`
-	OpenOutput  Word
-	PendingPair Word
+	Outputs     map[vrword.Word]*ModelOutput `json:"-"`
+	Changes     map[uint64]*ModelChange      `json:"-"`
+	OpenOutput  vrword.Word
+	PendingPair vrword.Word
 	PendingRec  bool // the staged pair is a RecoveryAck
-	LastAcked   Word
+	LastAcked   vrword.Word
 	Health      uint8
 	Active      [20]byte
 	Detached    map[[20]byte]bool
@@ -42,22 +46,22 @@ type ModelChange struct {
 	NotBeforeP   uint64
 	NotBeforeT   uint64
 	ScheduledAt  uint64
-	BoundTo      Word
+	BoundTo      vrword.Word
 	PayloadSize  int
 	Released     int
 }
 
 // LogRecord is one imported root record as VR applies it.
 type LogRecord struct {
-	Kind           uint8  `json:"kind"`
-	ResultID       Word   `json:"-"`
-	Recovered      bool   `json:"recovered,omitempty"`
-	RejectedBitmap uint16 `json:"rejectedBitmap,omitempty"`
+	Kind           uint8       `json:"kind"`
+	ResultID       vrword.Word `json:"-"`
+	Recovered      bool        `json:"recovered,omitempty"`
+	RejectedBitmap uint16      `json:"rejectedBitmap,omitempty"`
 }
 
 // NewVRModel is the genesis state: lastAcked = GENESIS_RESULT, the given active module, healthy, nothing open.
 func NewVRModel(active [20]byte) *VRModel {
-	return &VRModel{Outputs: map[Word]*ModelOutput{}, Changes: map[uint64]*ModelChange{}, LastAcked: GenesisResult, Active: active,
+	return &VRModel{Outputs: map[vrword.Word]*ModelOutput{}, Changes: map[uint64]*ModelChange{}, LastAcked: rootregistry.GenesisResult, Active: active,
 		Detached: map[[20]byte]bool{}, NextChange: 1}
 }
 
@@ -173,17 +177,17 @@ func (m *VRModel) Cancel(id uint64) error {
 // Native repair additionally needs Scheduled boundary work to bind (at least one id) and MIN_EPOCH_GAP progress units since the epoch's
 // first ordinary round (sinceEpochStart), design section 3.6.2. A module reservation's due rule (design section 3.7.2: no open output,
 // MIN_EPOCH_GAP since the last boundary and the epoch start, pending work) is the module's own and a precondition of the call here.
-func (m *VRModel) Reserve(r Word, source [20]byte, native bool, bind []uint64, imported uint64, sinceEpochStart uint64) error {
+func (m *VRModel) Reserve(r vrword.Word, source [20]byte, native bool, bind []uint64, imported uint64, sinceEpochStart uint64) error {
 	switch {
 	case m.Health == HealthInconsistent:
 		return ErrInconsistent
 	case m.Cursor != imported:
 		return ErrNotCaughtUp
-	case m.OpenOutput != Word{}:
+	case m.OpenOutput != vrword.Word{}:
 		return ErrOpen
-	case m.PendingPair != Word{}:
+	case m.PendingPair != vrword.Word{}:
 		return ErrPair
-	case m.Outputs[r] != nil || r == (Word{}):
+	case m.Outputs[r] != nil || r == (vrword.Word{}):
 		return ErrPreconditionFailed
 	case native && m.Health != HealthFaulted && m.Health != HealthStalled:
 		return ErrPreconditionFailed
@@ -215,7 +219,7 @@ func (m *VRModel) Reserve(r Word, source [20]byte, native bool, bind []uint64, i
 }
 
 // Publish publishes a Ready, valid output (design section 3.4.2 row publish).
-func (m *VRModel) Publish(r Word) (uint8, error) {
+func (m *VRModel) Publish(r vrword.Word) (uint8, error) {
 	o := m.Outputs[r]
 	if o == nil {
 		return PubNotMine, nil
@@ -234,7 +238,7 @@ func (m *VRModel) Publish(r Word) (uint8, error) {
 // Invalidate is total and lock-exempt: by the source it moves Reserved or Published to Invalidated and is otherwise a no-op; by anyone
 // else it reverts NotSource for a known id and is a no-op for an unknown one. Reason 0 is the storage sentinel "not invalidated", so a
 // source call with reason 0 is a no-op in every state; it never reverts.
-func (m *VRModel) Invalidate(r Word, by [20]byte, reason uint8) (bool, error) {
+func (m *VRModel) Invalidate(r vrword.Word, by [20]byte, reason uint8) (bool, error) {
 	o := m.Outputs[r]
 	if o == nil {
 		return false, nil
@@ -253,13 +257,13 @@ func (m *VRModel) Invalidate(r Word, by [20]byte, reason uint8) (bool, error) {
 	return false, nil
 }
 
-func (m *VRModel) release(r Word, o *ModelOutput, resolution uint8, bitmap uint16) {
+func (m *VRModel) release(r vrword.Word, o *ModelOutput, resolution uint8, bitmap uint16) {
 	for i, id := range o.Bound {
 		c := m.Changes[id]
 		c.Released++
 		switch {
 		case resolution == ResClosed:
-			c.State, c.BoundTo = ChScheduled, Word{}
+			c.State, c.BoundTo = ChScheduled, vrword.Word{}
 		case bitmap&(1<<uint(i)) != 0:
 			c.State, c.RejectReason = ChRejected, VerdictConflict // the Boundary carries only the bitmap: Conflict is the generic root-rejection marker (schema 3.3)
 		default:
@@ -267,7 +271,7 @@ func (m *VRModel) release(r Word, o *ModelOutput, resolution uint8, bitmap uint1
 		}
 	}
 	if m.OpenOutput == r {
-		m.OpenOutput = Word{}
+		m.OpenOutput = vrword.Word{}
 	}
 	if !o.Native && !m.Detached[o.Source] {
 		m.emit("onResolved(%x,%d)", r[:4], resolution)
@@ -295,7 +299,7 @@ func (m *VRModel) applyOne(rec LogRecord) {
 	o := m.Outputs[rec.ResultID]
 	terminal := o != nil && (o.State == OutAcknowledged || o.State == OutRecovered || o.State == OutClosed)
 	switch rec.Kind {
-	case RecOutputRejected:
+	case recordcodec.RecOutputRejected:
 		switch {
 		case o == nil:
 			m.anomaly("OutputRejected of an unknown output")
@@ -303,7 +307,7 @@ func (m *VRModel) applyOne(rec LogRecord) {
 			o.State = OutRejected
 			m.emit("Rejected(%x)", rec.ResultID[:4])
 		}
-	case RecSessionClosed:
+	case recordcodec.RecSessionClosed:
 		switch {
 		case o == nil:
 			m.anomaly("SessionClosed of an unknown output")
@@ -313,22 +317,22 @@ func (m *VRModel) applyOne(rec LogRecord) {
 			m.emit("Closed(%x)", rec.ResultID[:4])
 			m.release(rec.ResultID, o, ResClosed, 0)
 		}
-	case RecAck, RecRecoveryAck:
+	case recordcodec.RecAck, recordcodec.RecRecoveryAck:
 		switch {
 		case o == nil:
 			m.anomaly("acknowledgement of an unknown output")
 		case terminal:
 		case o.State == OutPublished || o.State == OutInvalidated:
-			if m.PendingPair != (Word{}) {
+			if m.PendingPair != (vrword.Word{}) {
 				m.anomaly("a second pending pair")
 				return
 			}
-			m.PendingPair, m.PendingRec = rec.ResultID, rec.Kind == RecRecoveryAck
+			m.PendingPair, m.PendingRec = rec.ResultID, rec.Kind == recordcodec.RecRecoveryAck
 			m.emit("PairStaged(%x)", rec.ResultID[:4])
 		default:
 			m.anomaly("acknowledgement of a Reserved or Rejected output")
 		}
-	case RecBoundary:
+	case recordcodec.RecBoundary:
 		if o == nil || m.PendingPair != rec.ResultID || rec.Recovered != m.PendingRec || (o.State != OutPublished && o.State != OutInvalidated) {
 			m.anomaly("Boundary without its pair")
 			return
@@ -340,7 +344,7 @@ func (m *VRModel) applyOne(rec LogRecord) {
 		}
 		m.emit("%s(%x)", OutputStateNames[o.State], rec.ResultID[:4])
 		m.release(rec.ResultID, o, res, rec.RejectedBitmap)
-		m.LastAcked, m.PendingPair, m.PendingRec = rec.ResultID, Word{}, false
+		m.LastAcked, m.PendingPair, m.PendingRec = rec.ResultID, vrword.Word{}, false
 	}
 }
 
@@ -356,12 +360,12 @@ type Snapshot struct {
 }
 
 // Snap is the snapshot under the given output names.
-func (m *VRModel) Snap(names map[Word]string) Snapshot {
-	nm := func(w Word) string {
-		if w == (Word{}) {
+func (m *VRModel) Snap(names map[vrword.Word]string) Snapshot {
+	nm := func(w vrword.Word) string {
+		if w == (vrword.Word{}) {
 			return ""
 		}
-		if w == GenesisResult {
+		if w == rootregistry.GenesisResult {
 			return "GENESIS_RESULT"
 		}
 		if n, ok := names[w]; ok {

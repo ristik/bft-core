@@ -1,7 +1,5 @@
 package evmroot
 
-import "github.com/unicitynetwork/bft-core/core/epoch/trust"
-
 // D6 part 1: the trusted checkpoint, its freshness policy (derived, not
 // asserted), and the separation of live certificate admission (measured
 // against the current authenticated origin) from retirement-related key
@@ -10,8 +8,6 @@ import "github.com/unicitynetwork/bft-core/core/epoch/trust"
 // Normative source: docs/design/d6-historical-trust-proof-custody.md §2,
 // docs/pos/specification/evm-partition.tex §"Execution Evidence and
 // Historical Trust", governance.tex §"Economic Invariants".
-
-type Checkpoint = trust.Checkpoint
 
 // CertEpoch is what the registry says about the signer epoch of a certificate: its interval and whether the epoch is admitted (installed at or
 // below the usable origin epoch). The registry keeps every installed epoch, so there is no window and no expiry of keys.

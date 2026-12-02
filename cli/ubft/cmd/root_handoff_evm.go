@@ -14,12 +14,13 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -86,27 +87,27 @@ func checkCoupledProposal(next *types.RootTrustBaseV1, p *evmassign.Proposal) er
 		// set to the next committee itself. There is nothing here to compare, and an empty set is not an uncoupled one.
 		return nil
 	}
-	root := make([]evmassign.RootMember, 0, len(next.RootNodes))
+	root := make([]epochtrust.RootMember, 0, len(next.RootNodes))
 	for _, n := range next.RootNodes {
 		if n == nil {
 			return errors.New("--next-trust-base has an empty root node")
 		}
-		root = append(root, evmassign.RootMember{NodeID: n.NodeID, Key: n.SigKey, Weight: n.Stake})
+		root = append(root, epochtrust.RootMember{NodeID: n.NodeID, Key: n.SigKey, Weight: n.Stake})
 	}
 	sort.Slice(root, func(i, j int) bool { return root[i].NodeID < root[j].NodeID })
 	succ := &types.PartitionDescriptionRecord{Validators: p.Validators}
-	if err := evmassign.ValidateCoupling(root, succ, p.Bindings); err != nil {
+	if err := epochtrust.ValidateCoupling(root, succ, p.Bindings); err != nil {
 		return fmt.Errorf("--next-evm-assignment is not coupled to --next-trust-base (validator-set changes are always coupled): %w", err)
 	}
 	return nil
 }
 
-func readBindings(path string) ([]evmassign.Binding, error) {
+func readBindings(path string) ([]epochtrust.Binding, error) {
 	raw, err := os.ReadFile(path) // #nosec G304 -- operator supplied local file
 	if err != nil {
 		return nil, err
 	}
-	var b []evmassign.Binding
+	var b []epochtrust.Binding
 	if err := json.Unmarshal(raw, &b); err != nil {
 		return nil, fmt.Errorf("decoding bindings %q: %w", path, err)
 	}
@@ -156,7 +157,7 @@ func newShardAssembleCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			succ, err := evmassign.NewSuccessor(installed, validators)
+			succ, err := epochtrust.NewSuccessor(installed, validators)
 			if err != nil {
 				return err
 			}
@@ -184,7 +185,7 @@ func newShardAssembleCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, err := evmassign.ValidateChanges([]evmassign.Change{change}, nil, pop, evmroot.D4ControlPartition); err != nil {
+			if _, err := evmassign.ValidateChanges([]evmassign.Change{change}, nil, pop, handoffstate.D4ControlPartition); err != nil {
 				return err
 			}
 			encoded, err := json.MarshalIndent(change, "", "  ")
@@ -333,7 +334,7 @@ func newEVMPoPCmd() *cobra.Command {
 					return err
 				}
 			}
-			succ, err := evmassign.NewSuccessor(installed, validators)
+			succ, err := epochtrust.NewSuccessor(installed, validators)
 			if err != nil {
 				return err
 			}
@@ -449,7 +450,7 @@ func newEVMAssembleCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			succ, err := evmassign.NewSuccessor(c.Installed, validators)
+			succ, err := epochtrust.NewSuccessor(c.Installed, validators)
 			if err != nil {
 				return err
 			}
@@ -502,7 +503,7 @@ func newEVMAssembleCmd() *cobra.Command {
 			}
 			aggregatorPop := pop
 			aggregatorPop.Identities = [32]byte{} // an aggregator replacement has no identity records
-			if _, err := evmassign.ValidateChanges(changes, nil, aggregatorPop, evmroot.D4ControlPartition); err != nil {
+			if _, err := evmassign.ValidateChanges(changes, nil, aggregatorPop, handoffstate.D4ControlPartition); err != nil {
 				return err
 			}
 			var evmPops []evmassign.EVMPoP

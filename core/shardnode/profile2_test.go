@@ -10,14 +10,14 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-func profile2Proof(t *testing.T, terminal *types.UnicityCertificate) (evmroot.HandoffProof, evmroot.D4TrustBase) {
+func profile2Proof(t *testing.T, terminal *types.UnicityCertificate) (handoffmodel.HandoffProof, handoffmodel.D4TrustBase) {
 	t.Helper()
-	old, keys := evmroot.D4FixtureTrustBase(7, map[string]uint64{"a": 1, "b": 1, "c": 1, "d": 1})
+	old, keys := handoffmodel.D4FixtureTrustBase(7, map[string]uint64{"a": 1, "b": 1, "c": 1, "d": 1})
 	r := handoffstate.OrderedHandoffRecord{Network: 3, Epoch: 7, Attempt: 1, OrderedRound: 10, ActivationRound: 13,
 		PredecessorBodyID: bytes.Repeat([]byte{0x11}, 32), FrozenID: bytes.Repeat([]byte{0x44}, 32),
 		NextBodyID: bytes.Repeat([]byte{0x22}, 32), SuccessorTRHash: bytes.Repeat([]byte{0x55}, 32), Kind: "commit"}
@@ -32,10 +32,10 @@ func profile2Proof(t *testing.T, terminal *types.UnicityCertificate) (evmroot.Ha
 	require.NoError(t, err)
 	path, err := s.ControlPath()
 	require.NoError(t, err)
-	qc := evmroot.D4QC{Vote: evmroot.D4VoteInfo{Round: 101, Epoch: 7, ParentRound: 100, Timestamp: 1700000000, CurrentRoot: bytes.Clone(root)},
-		Seal: evmroot.D4Seal{Commit: evmroot.D4LedgerCommitInfo{Network: 3, Round: 100, Epoch: 7, Timestamp: 1699999999, Root: bytes.Clone(root)}}}
-	evmroot.D4SignQC(&qc, keys, "a", "b", "c")
-	return evmroot.HandoffProof{Profile: handoffstate.D4Profile, Record: r, Control: ctl, ControlPath: path, CommitQC: qc, Snapshot: s}, old
+	qc := handoffmodel.D4QC{Vote: handoffmodel.D4VoteInfo{Round: 101, Epoch: 7, ParentRound: 100, Timestamp: 1700000000, CurrentRoot: bytes.Clone(root)},
+		Seal: handoffmodel.D4Seal{Commit: handoffmodel.D4LedgerCommitInfo{Network: 3, Round: 100, Epoch: 7, Timestamp: 1699999999, Root: bytes.Clone(root)}}}
+	handoffmodel.D4SignQC(&qc, keys, "a", "b", "c")
+	return handoffmodel.HandoffProof{Profile: handoffstate.D4Profile, Record: r, Control: ctl, ControlPath: path, CommitQC: qc, Snapshot: s}, old
 }
 
 func TestProfile2MintedLateSuffixUC(t *testing.T) {
@@ -162,17 +162,17 @@ func TestProfile2ProofAndContinuityGuards(t *testing.T) {
 	require.ErrorIs(t, wrongPartition.Install(proof), ErrProfile2Epoch)
 	for _, tc := range []struct {
 		name   string
-		mutate func(*evmroot.HandoffProof)
+		mutate func(*handoffmodel.HandoffProof)
 		want   error
 	}{
-		{"record attempt", func(p *evmroot.HandoffProof) { p.Record.Attempt++ }, evmroot.ErrD4Record},
-		{"control key", func(p *evmroot.HandoffProof) { p.ControlPath.Partition++ }, handoffstate.ErrD4Control},
-		{"commit epoch", func(p *evmroot.HandoffProof) { p.CommitQC.Vote.Epoch++ }, evmroot.ErrD4Proof},
-		{"under quorum", func(p *evmroot.HandoffProof) { delete(p.CommitQC.Signatures, "c") }, evmroot.ErrD4Quorum},
-		{"snapshot root", func(p *evmroot.HandoffProof) { p.Snapshot.Shards[0].Root[0] ^= 1 }, handoffstate.ErrD4Snapshot},
+		{"record attempt", func(p *handoffmodel.HandoffProof) { p.Record.Attempt++ }, handoffmodel.ErrD4Record},
+		{"control key", func(p *handoffmodel.HandoffProof) { p.ControlPath.Partition++ }, handoffstate.ErrD4Control},
+		{"commit epoch", func(p *handoffmodel.HandoffProof) { p.CommitQC.Vote.Epoch++ }, handoffmodel.ErrD4Proof},
+		{"under quorum", func(p *handoffmodel.HandoffProof) { delete(p.CommitQC.Signatures, "c") }, handoffmodel.ErrD4Quorum},
+		{"snapshot root", func(p *handoffmodel.HandoffProof) { p.Snapshot.Shards[0].Root[0] ^= 1 }, handoffstate.ErrD4Snapshot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var bad evmroot.HandoffProof
+			var bad handoffmodel.HandoffProof
 			// Clone nested proof data before each mutation so cases are independent.
 			require.NoError(t, json.Unmarshal(mustJSON(t, proof), &bad))
 			tc.mutate(&bad)
@@ -235,7 +235,7 @@ func TestProfile2ReloadAndInstallBindings(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorIs(t, wrongPartition.Install(proof), ErrProfile2Epoch)
 
-	var second evmroot.HandoffProof
+	var second handoffmodel.HandoffProof
 	require.NoError(t, json.Unmarshal(mustJSON(t, proof), &second))
 	second.Record.SuccessorTRHash[0] ^= 1
 	second.Control.RecordBytes = second.Record.Bytes()
@@ -246,8 +246,8 @@ func TestProfile2ReloadAndInstallBindings(t *testing.T) {
 	require.NoError(t, err)
 	second.CommitQC.Vote.CurrentRoot = root
 	second.CommitQC.Seal.Commit.Root = root
-	_, keys := evmroot.D4FixtureTrustBase(7, map[string]uint64{"a": 1, "b": 1, "c": 1, "d": 1})
-	evmroot.D4SignQC(&second.CommitQC, keys, "a", "b", "c")
+	_, keys := handoffmodel.D4FixtureTrustBase(7, map[string]uint64{"a": 1, "b": 1, "c": 1, "d": 1})
+	handoffmodel.D4SignQC(&second.CommitQC, keys, "a", "b", "c")
 	require.ErrorIs(t, c.Install(second), ErrProfile2Epoch)
 	_, err = NewProfile2Consumer(path, 1, old, 10)
 	require.NoError(t, err, "a conflicting second proof must not overwrite the checkpoint")

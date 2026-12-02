@@ -1,5 +1,4 @@
-// Package m2contract defines M2 trust and execution identities for handoff
-// validation, trust-history persistence and execution configuration.
+// Package m2contract defines the M2 execution configuration identity.
 // See docs/design/m2-h1-trust-identity.md.
 package m2contract
 
@@ -7,7 +6,6 @@ import (
 	"crypto/sha256"
 	"errors"
 
-	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	bfttypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -57,29 +55,3 @@ func (c ExecutionConfigV2) Identity() ([32]byte, error) {
 	}
 	return sha256.Sum256(b), nil
 }
-
-type (
-	TrustInterval  = trust.TrustInterval
-	V1AnchorRecord = trust.V1AnchorRecord
-	TrustHistory   = trust.TrustHistory
-)
-
-const (
-	IntervalVersion = trust.IntervalVersion
-	AnchorVersion   = trust.AnchorVersion
-)
-
-var (
-	ErrAnchor                   = trust.ErrAnchor
-	ErrBody                     = trust.ErrBody
-	ErrContext                  = trust.ErrContext
-	ErrEpochGap                 = trust.ErrEpochGap
-	ErrPredecessor              = trust.ErrPredecessor
-	ErrNonUnitWeight            = trust.ErrNonUnitWeight
-	ErrActivationBody           = trust.ErrActivationBody
-	ErrMissingCommit            = trust.ErrMissingCommit
-	ErrActivationBeforeEarliest = trust.ErrActivationBeforeEarliest
-	ErrReordered                = trust.ErrReordered
-	ErrIntervalBounds           = trust.ErrIntervalBounds
-	ErrRoundOutsideHistory      = trust.ErrRoundOutsideHistory
-)

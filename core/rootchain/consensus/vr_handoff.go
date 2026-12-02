@@ -18,15 +18,17 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
+	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/monitoring"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -52,7 +54,7 @@ type VRHandoffConfig struct {
 	Reader  vrschedule.Reader
 	EVM     types.PartitionShardID
 	// Witness builds the Freeze v5 witness over VR at a certified EVM block (the frozen parent P) for result.
-	Witness func(ctx context.Context, blockHash, stateRoot [32]byte, result vrschema.Word) ([]byte, error)
+	Witness func(ctx context.Context, blockHash, stateRoot [32]byte, result vrword.Word) ([]byte, error)
 	Signer  abcrypto.Signer
 	Opener  vrschedule.Opener // nil: the protocol's messages are not sent (a test, or a single root)
 	PiMax   time.Duration
@@ -237,7 +239,7 @@ func (x *ConsensusManager) EnableVRHandoff(ctx context.Context, cfg VRHandoffCon
 		}
 		return out, total
 	}
-	cfg.Intents.MissingSource = func(r vrschema.Word) { v.fetchSource(ctx, [32]byte(r)) }
+	cfg.Intents.MissingSource = func(r vrword.Word) { v.fetchSource(ctx, [32]byte(r)) }
 	v.update = x.vrCommitted
 	v.now = time.Now
 	// through the accessor at each call: the manager replaces its block store (recovery, an epoch switch)
@@ -476,7 +478,7 @@ func (v *vrHandoff) drain(ctx context.Context) (more bool, err error) {
 		v.cfg.Log.Debug("VR handoff: the observation queue is not readable", "error", err)
 		return false, err
 	}
-	v.observer.Resume(cursor.Set, cursor.ID.Epoch, cursor.ID.Round, vrschema.Word(cursor.Prev))
+	v.observer.Resume(cursor.Set, cursor.ID.Epoch, cursor.ID.Round, vrword.Word(cursor.Prev))
 	for _, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -601,7 +603,7 @@ func (x *ConsensusManager) vrCommitted() (vrschedule.Committed, error) {
 	if err != nil || !on {
 		return c, errors.Join(ErrVRHandoff, errors.New("no committed VR state"), err)
 	}
-	s, err := vradmit.DecodeRootState(q.Control.VR)
+	s, err := rootregistry.DecodeRootState(q.Control.VR)
 	if err != nil {
 		return c, err
 	}
@@ -790,50 +792,36 @@ func (x *ConsensusManager) SubmitVRCertificate(c vrschema.ViewCertificate) error
 	return nil
 }
 
-// vrRecordsForRound is the leader's handoff record of a VR chain for the round (vrschedule.LeaderRecords): the Prepare of the planned
-// certificate (proposer priority: a due rejection first), its Freeze v5 once the Prepare bound the frozen parent, then H. A Prepare is
-// ordered only for a plan whose intent is still the one derivable at this parent and whose activation time gate holds; the Freeze reads
-// the witness from the cache the commit of the Prepare filled (the proposal path never waits on the execution client).
-func (x *ConsensusManager) vrRecordsForRound(round uint64, parent *storage.ExecutedBlock, parentQC *rctypes.QuorumCert) ([][]byte, error) {
+// SetVRRecordsForRound installs the validator-registry proposal planner before Run.
+func (x *ConsensusManager) SetVRRecordsForRound(plan func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error)) {
+	x.vrRecordsForRound = plan
+}
+
+// PlanVRRecordsForRound supplies the current root view and proposal checks to the registry planner.
+func (x *ConsensusManager) PlanVRRecordsForRound(round uint64, parent *storage.ExecutedBlock, parentQC *rctypes.QuorumCert) ([][]byte, error) {
+	v := x.vr
+	build := func(plan vrschedule.PreparePlan) (vrschedule.LeaderStep, error) {
+		return v.leader(plan, parent, round, v.cfg.EVM, func(p, root [32]byte) ([]byte, error) { return v.witnessAt(p, root, plan) }, x.params.HashAlgorithm)
+	}
+	return v.svc.ProposeRecords(round, parent, x.log, build, func(step vrschedule.LeaderStep, plan vrschedule.PreparePlan) bool {
+		return x.allowVRProposal(round, parent, parentQC, step, plan)
+	})
+}
+
+func (x *ConsensusManager) allowVRProposal(round uint64, parent *storage.ExecutedBlock, parentQC *rctypes.QuorumCert, step vrschedule.LeaderStep, plan vrschedule.PreparePlan) bool {
 	control := parent.ShardState.Control
 	v := x.vr
-	if control == nil {
-		return nil, nil
-	}
-	plan, ok := v.svc.Plan()
-	if control.Phase == "prepared" || control.Phase == "endorsed" {
-		plan, ok = v.svc.Prepared()
-	}
-	if !ok {
-		return nil, nil
-	}
-	step, err := v.leader(plan, parent, round, v.cfg.EVM, func(p, root [32]byte) ([]byte, error) { return v.witnessAt(p, root, plan) }, x.params.HashAlgorithm)
-	if err != nil {
-		x.log.Warn("VR handoff: no handoff record ordered", "round", round, "attempt", plan.Attempt, "error", err)
-		return nil, nil
-	}
-	if step.Kind == "" {
-		if step.Reason == vrschedule.ReasonOtherBody {
-			// review #1188 B13: this root's I-RET certificate is of another view's body than the committed Prepare's; only roots holding
-			// the prepared body order its Freeze
-			x.log.Info("VR handoff: the prepared body is not this root's certificate; another leader orders its Freeze", "round", round,
-				"attempt", plan.Attempt)
-			return nil, nil
-		}
-		x.log.Debug("VR handoff: no handoff record ordered", "round", round, "reason", step.Reason)
-		return nil, nil
-	}
 	if step.Kind == "prepare" {
 		// the planned certificate's intent must still be the one derivable at this parent (it may have died for a reason the epoch and
 		// attempt do not show: R no longer open, another fold or schedule); judged from the cache only (a miss: not this round)
 		q, on, qerr := v.queryAt(parent)
 		if qerr != nil || !on {
-			return nil, nil
+			return false
 		}
 		d, derivable, derr := v.derive(q)
 		if derr != nil || !derivable || d.Digest != plan.Intent {
 			x.log.Debug("VR handoff: the planned intent is not the one derivable at this parent", "round", round, "error", derr)
-			return nil, nil
+			return false
 		}
 		// A result the branch already resolved (a recovery superseded it, or it was acknowledged) is never prepared again, though VR's output on the
 		// EVM may still read Published until the EVM imports the record that resolved it: a Prepare freezes that very EVM, so it would keep the
@@ -845,18 +833,18 @@ func (x *ConsensusManager) vrRecordsForRound(round uint64, parent *storage.Execu
 			}
 			if resolved(parentQC.GetRound(), [32]byte(rid)) {
 				x.log.Info("VR handoff: the planned result is already resolved at this parent; no Prepare", "round", round, "attempt", plan.Attempt)
-				return nil, nil
+				return false
 			}
 		}
 		// the activation time gate (design 7.1): the Prepare's UC time is at least T of every effective schedule with E <= e_J + 1
 		if q.Root != nil {
 			if facts, ferr := q.Root(); ferr == nil &&
 				rules.PrepareTimeGate(control.Epoch+1, uint64(types.NewTimestamp()), rules.Effective(facts.Fold.Schedule)) != nil {
-				return nil, nil
+				return false
 			}
 		}
 		if v.reject(context.Background(), parentQC.GetRound(), round, parentQC) {
-			return nil, nil
+			return false
 		}
 		// a candidate that item (5) of admission refuses would have every root refuse its Freeze, with the EVM frozen from the Prepare on
 		// and every attempt re-assembling the same candidate (#1306): no Prepare is ordered, and R expires through the RejectResult due
@@ -864,12 +852,12 @@ func (x *ConsensusManager) vrRecordsForRound(round uint64, parent *storage.Execu
 		id := plan.Body.Identity()
 		key := refusalKey(control.Network, control.Epoch, plan.Predecessor, plan.Attempt, id[:], "prepare")
 		if x.skipRefused(key, round) {
-			return nil, nil
+			return false
 		}
 		if err := x.vrCandidateCheck(parentQC.GetRound(), round, plan); err != nil {
 			if handoffRefusalClass(err) == handoffRefusedDeterministic {
 				x.noteHandoffRefused(context.Background(), key, "prepare", control.Epoch, plan.Attempt, id[:], round, err)
-				return nil, nil
+				return false
 			}
 			// an input this root lacks for the check: the Freeze judges the candidate in full, as before
 			x.log.Debug("VR handoff: the candidate check before the Prepare is unavailable", "round", round, "error", err)
@@ -878,11 +866,10 @@ func (x *ConsensusManager) vrRecordsForRound(round uint64, parent *storage.Execu
 	// a step this leader's own executor refused for this identity is not ordered again (#1306): it is not announced as ordered either
 	if len(step.Records) != 0 && step.Kind != "prepare" {
 		if r, err := storage.DecodeOrderedHandoffRecord(step.Records[0]); err == nil && x.skipRefused(recordRefusalKey(r), round) {
-			return nil, nil
+			return false
 		}
 	}
-	x.log.Info("VR handoff: ordering the "+step.Kind, "round", round, "attempt", plan.Attempt, "view", plan.Certificate.Assembly.Slot, monitoring.Event(monitoring.EvVRHandoffOrdering))
-	return step.Records, nil
+	return true
 }
 
 // vrCandidateCheck is registry-mode admission item (5) of the plan's certified candidate over the parent block (#1306).
@@ -1072,20 +1059,20 @@ func (x *ConsensusManager) vrMissCertificates(resultID [32]byte, attempt uint64)
 	for _, c := range x.vr.svc.MissCertificates(*r) {
 		// keep only the signers this committee recognizes with a valid statement (one stale key must not cost the whole certificate), then
 		// require the quorum of what is left
-		msg, err := vrschema.MissStatementBytes(digest, c.StakingID)
+		msg, err := possession.MissStatementBytes(digest, c.StakingID)
 		if err != nil {
 			continue
 		}
-		trimmed := vrschema.MissCertificate{StakingID: c.StakingID}
+		trimmed := possession.MissCertificate{StakingID: c.StakingID}
 		for _, s := range c.Sigs {
-			if key, ok := keys[s.NodeID]; ok && vrschema.Verify(key, s.Sig, msg) == nil {
+			if key, ok := keys[s.NodeID]; ok && possession.VerifySignature(key, s.Sig, msg) == nil {
 				trimmed.Sigs = append(trimmed.Sigs, s)
 			}
 		}
 		if len(trimmed.Sigs) == 0 {
 			continue
 		}
-		if _, err := vrschema.VerifyMissCertificates(*r, []vrschema.MissCertificate{trimmed}, committee, threshold); err != nil {
+		if _, err := possession.VerifyMissCertificates(*r, []possession.MissCertificate{trimmed}, committee, threshold); err != nil {
 			continue
 		}
 		mc := rctypes.MissCertificate{StakingID: trimmed.StakingID}

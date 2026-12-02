@@ -5,6 +5,11 @@ import (
 	"fmt"
 
 	"github.com/fxamacker/cbor/v2"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -29,7 +34,7 @@ type VRControl struct {
 // MaxRuleSupportCommitments bounds the commitments of one RuleSupport control: 64, frozen. It is a block-validity bound that holds on
 // every chain, before and after any activation (bft-core#1398, astra r3): support for more rules than that (the 65 of a full schedule with
 // its genesis entry) is ordered as more than one control (vradmit.RuleSupportBatches).
-const MaxRuleSupportCommitments = MaxActivations
+const MaxRuleSupportCommitments = epochrules.MaxActivations
 
 // ControlShapes are the frozen context and data shapes.
 var ControlShapes = map[uint64]struct {
@@ -37,9 +42,9 @@ var ControlShapes = map[uint64]struct {
 	Data    int
 	Records []uint8
 }{
-	OpCloseLiability:   {"[closedEpoch uint, bundleSemanticID bstr32]", 192, []uint8{RecClosure}},
-	OpHolderRetirement: {"[evmBlockHash bstr32, evmStateRoot bstr32]", 128, []uint8{RecHolderRetirement}},
-	OpRejectResult:     {"[predecessorBodyID bstr32, attempt uint, evmBlockHash bstr32, evmStateRoot bstr32]", 128, []uint8{RecOutputRejected, RecSessionClosed}},
+	OpCloseLiability:   {"[closedEpoch uint, bundleSemanticID bstr32]", 192, []uint8{recordcodec.RecClosure}},
+	OpHolderRetirement: {"[evmBlockHash bstr32, evmStateRoot bstr32]", 128, []uint8{recordcodec.RecHolderRetirement}},
+	OpRejectResult:     {"[predecessorBodyID bstr32, attempt uint, evmBlockHash bstr32, evmStateRoot bstr32]", 128, []uint8{recordcodec.RecOutputRejected, recordcodec.RecSessionClosed}},
 	OpRuleSupport:      {"[commitments: 1..64 SupportCommitment, strictly ascending by (stakingID, ruleId)]", 0, nil},
 	OpHandoffView:      {"[intentDigest bstr32, view uint >= 1]", 0, nil},
 	OpPoPRequest:       {"[intentDigest bstr32]", 0, nil},
@@ -81,7 +86,7 @@ type rejectCtx struct {
 }
 type supportCtx struct {
 	_           struct{} `cbor:",toarray"`
-	Commitments []SupportCommitment
+	Commitments []rulesupport.SupportCommitment
 }
 type rejectMissCtx struct {
 	_         struct{} `cbor:",toarray"`
@@ -89,7 +94,7 @@ type rejectMissCtx struct {
 	Attempt   uint64
 	BlockHash []byte
 	StateRoot []byte
-	Misses    []MissCertificate
+	Misses    []possession.MissCertificate
 }
 type requestCtx struct {
 	_      struct{} `cbor:",toarray"`
@@ -109,31 +114,31 @@ type ControlContext struct {
 	EVMStateRoot     []byte
 	Predecessor      []byte
 	Attempt          uint64
-	Commitments      []SupportCommitment
+	Commitments      []rulesupport.SupportCommitment
 	IntentDigest     []byte
 	View             uint64
 	// Misses are a RejectResult's certified handoff-PoP misses (#1319): empty for an ordinary rejection, whose context keeps its four elements.
-	Misses []MissCertificate
+	Misses []possession.MissCertificate
 }
 
 func (c ControlContext) wire(op uint64) (any, error) {
 	switch op {
 	case OpCloseLiability:
 		if c.ClosedEpoch == 0 || !len32(c.BundleSemanticID) {
-			return nil, ErrRange
+			return nil, vrword.ErrRange
 		}
 		return closeCtx{Epoch: c.ClosedEpoch, Bundle: c.BundleSemanticID}, nil
 	case OpHolderRetirement:
 		if !len32(c.EVMBlockHash, c.EVMStateRoot) {
-			return nil, ErrLength
+			return nil, vrword.ErrLength
 		}
 		return stateCtx{BlockHash: c.EVMBlockHash, StateRoot: c.EVMStateRoot}, nil
 	case OpRejectResult:
 		if !len32(c.Predecessor, c.EVMBlockHash, c.EVMStateRoot) {
-			return nil, ErrLength
+			return nil, vrword.ErrLength
 		}
 		if len(c.Misses) > 0 {
-			if err := CheckMissCertificates(c.Misses); err != nil {
+			if err := possession.CheckMissCertificates(c.Misses); err != nil {
 				return nil, err
 			}
 			return rejectMissCtx{Pred: c.Predecessor, Attempt: c.Attempt, BlockHash: c.EVMBlockHash, StateRoot: c.EVMStateRoot, Misses: c.Misses}, nil
@@ -142,11 +147,11 @@ func (c ControlContext) wire(op uint64) (any, error) {
 	case OpRuleSupport:
 		cs := c.Commitments
 		if len(cs) < 1 || len(cs) > MaxRuleSupportCommitments {
-			return nil, ErrRange
+			return nil, vrword.ErrRange
 		}
 		for i := range cs {
 			if _, err := cs[i].SignedBytes(); err != nil || len(cs[i].Sig) != 65 {
-				return nil, ErrLength
+				return nil, vrword.ErrLength
 			}
 			if i > 0 {
 				k := bytes.Compare(cs[i-1].StakingID, cs[i].StakingID)
@@ -158,37 +163,37 @@ func (c ControlContext) wire(op uint64) (any, error) {
 		return supportCtx{Commitments: cs}, nil
 	case OpHandoffView:
 		if !len32(c.IntentDigest) || isZero(c.IntentDigest) || c.View == 0 {
-			return nil, ErrRange
+			return nil, vrword.ErrRange
 		}
 		return viewCtx{Intent: c.IntentDigest, View: c.View}, nil
 	case OpPoPRequest:
 		if !len32(c.IntentDigest) || isZero(c.IntentDigest) {
-			return nil, ErrRange
+			return nil, vrword.ErrRange
 		}
 		return requestCtx{Intent: c.IntentDigest}, nil
 	}
-	return nil, fmt.Errorf("%w: op %d", ErrUnknownKind, op)
+	return nil, fmt.Errorf("%w: op %d", vrword.ErrUnknownKind, op)
 }
 
 // EncodeVRControl is the canonical item.
 func EncodeVRControl(network uint64, chainID [32]byte, registry [20]byte, epoch, round, op uint64, ctx ControlContext, data []byte, witness [32]byte) ([]byte, error) {
 	shape, ok := ControlShapes[op]
 	if !ok {
-		return nil, fmt.Errorf("%w: op %d", ErrUnknownKind, op)
+		return nil, fmt.Errorf("%w: op %d", vrword.ErrUnknownKind, op)
 	}
 	w, err := ctx.wire(op)
 	if err != nil {
 		return nil, err
 	}
 	if len(data) != shape.Data {
-		return nil, ErrLength
+		return nil, vrword.ErrLength
 	}
 	if len(shape.Records) > 0 {
-		if err := CheckRecordPayload(shape.Records[0], data); err != nil {
+		if err := recordcodec.CheckRecordPayload(shape.Records[0], data); err != nil {
 			return nil, err
 		}
 	} else if witness != ([32]byte{}) {
-		return nil, fmt.Errorf("%w: root-only op with a witness", ErrRange)
+		return nil, fmt.Errorf("%w: root-only op with a witness", vrword.ErrRange)
 	}
 	raw, err := types.Cbor.Marshal(w)
 	if err != nil {
@@ -242,7 +247,7 @@ func DecodeVRControl(b []byte) (uint64, ControlContext, []byte, error) {
 		err = types.Cbor.Unmarshal(w.Context, &x)
 		c.IntentDigest = x.Intent
 	default:
-		return 0, c, nil, fmt.Errorf("%w: op %d", ErrUnknownKind, w.Op)
+		return 0, c, nil, fmt.Errorf("%w: op %d", vrword.ErrUnknownKind, w.Op)
 	}
 	if err != nil {
 		return 0, c, nil, ErrCanonical
@@ -265,23 +270,23 @@ func DecodeVRControl(b []byte) (uint64, ControlContext, []byte, error) {
 
 // ProjectRejectResult is the record pair a RejectResult v2 projects from one control: OutputRejected(data), then SessionClosed(resultId).
 func ProjectRejectResult(data []byte) ([][2]any, error) {
-	return ProjectRejectResultMissed(data, PoPMissed{})
+	return ProjectRejectResultMissed(data, recordcodec.PoPMissed{})
 }
 
 // ProjectRejectResultMissed is the projection with certified misses (#1319): OutputRejected(data), PoPMissed(missed) when its bitmap is
 // nonzero, then SessionClosed(resultId).
-func ProjectRejectResultMissed(data []byte, missed PoPMissed) ([][2]any, error) {
-	o, err := DecodeOutputRejected(data)
+func ProjectRejectResultMissed(data []byte, missed recordcodec.PoPMissed) ([][2]any, error) {
+	o, err := recordcodec.DecodeOutputRejected(data)
 	if err != nil {
 		return nil, err
 	}
-	out := [][2]any{{RecOutputRejected, o.Encode()}}
+	out := [][2]any{{recordcodec.RecOutputRejected, o.Encode()}}
 	if missed.MissedBitmap != 0 {
 		missed.ResultID = o.ResultID
-		if o.Reason != RejExpired {
-			return nil, fmt.Errorf("%w: certified misses outside an expiry", ErrRange)
+		if o.Reason != recordcodec.RejExpired {
+			return nil, fmt.Errorf("%w: certified misses outside an expiry", vrword.ErrRange)
 		}
-		out = append(out, [2]any{RecPoPMissed, missed.Encode()})
+		out = append(out, [2]any{recordcodec.RecPoPMissed, missed.Encode()})
 	}
-	return append(out, [2]any{RecSessionClosed, o.ResultID[:]}), nil
+	return append(out, [2]any{recordcodec.RecSessionClosed, o.ResultID[:]}), nil
 }

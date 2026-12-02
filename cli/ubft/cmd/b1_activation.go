@@ -14,6 +14,7 @@ import (
 	"fmt"
 	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection/authority"
 	"os"
 	"sort"
 	"strconv"
@@ -718,7 +719,7 @@ func newB1PairConfig(p b1state.Profile, rt *q3active.Runtime, ethURL string, tim
 	if rt == nil {
 		return nil, fmt.Errorf("%w: no verified root history", ErrB1Profile)
 	}
-	return &b1paired.Config{Profile: p, Authority: rt.B1Authority(), Proofs: b1ProofFetcher(registrywitness.NewHTTPCaller(ethURL, timeout))}, nil
+	return &b1paired.Config{Profile: p, Authority: b1runtime.Authority(rt), Proofs: b1ProofFetcher(registrywitness.NewHTTPCaller(ethURL, timeout))}, nil
 }
 
 // attachRecordsFeed gives the pair its authenticated route to the root's record log: one remote per root the node knows, asked in turn,

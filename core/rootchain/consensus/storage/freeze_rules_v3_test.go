@@ -50,10 +50,10 @@ func TestFreezeExecutionJudgesAV3CompanionsAssignmentUnderTheBoundedWeights(t *t
 	}
 	err = run(v2)
 	require.ErrorIs(t, err, storage.ErrHandoffRecord)
-	require.ErrorIs(t, err, evmassign.ErrAssignment, "a V2 companion keeps the unit rules: the stake refuses it")
+	require.ErrorIs(t, err, trust.ErrAssignment, "a V2 companion keeps the unit rules: the stake refuses it")
 
 	err = run(v3)
 	require.ErrorIs(t, err, storage.ErrHandoffRecord)
-	require.NotErrorIs(t, err, evmassign.ErrAssignment, "a V3 companion admits the weighted successor under the bounded weights")
+	require.NotErrorIs(t, err, trust.ErrAssignment, "a V3 companion admits the weighted successor under the bounded weights")
 	require.ErrorIs(t, err, storage.ErrLifecycle, "and is stopped by the lifecycle stage this orchestration cannot serve")
 }

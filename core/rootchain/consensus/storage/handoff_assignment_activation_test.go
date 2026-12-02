@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
@@ -14,7 +16,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -56,7 +57,7 @@ type committedAssignment struct {
 	activated  *types.PartitionDescriptionRecord
 	successorT []byte
 	head       *abdrc.CommittedBlock
-	verified   evmroot.VerifiedHandoff
+	verified   handoffmodel.VerifiedHandoff
 	genesis    handoffstate.EpochGenesis
 }
 
@@ -76,7 +77,7 @@ func (f *assignmentFixture) commitAssignment(t *testing.T) committedAssignment {
 	}
 
 	frozen := f.store.tree().Root().ShardState.States[f.shard]
-	activated, err := evmassign.Activate(f.succ, b.freeze.ActivationRound)
+	activated, err := epochtrust.Activate(f.succ, b.freeze.ActivationRound)
 	require.NoError(t, err)
 	tr, err := successorTechnicalRecord(frozen, activated, crypto.SHA256)
 	require.NoError(t, err)
@@ -105,7 +106,7 @@ func (f *assignmentFixture) commitAssignment(t *testing.T) committedAssignment {
 		CommitQc: &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{Hash: suffix.RootHash}}}
 	head.ShardInfo, err = toRecoveryShardInfo(suffix)
 	require.NoError(t, err)
-	v := evmroot.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
+	v := handoffmodel.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
 		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: 4, CommitSealRound: 5, Epoch: 1}
 	g := handoffstate.EpochGenesis{Network: 5, Epoch: 2, Start: 7, OrderedRound: 4, NextBodyID: commit.NextBodyID,
 		RecordID: commit.ID(), Root: suffix.RootHash, ControlDigest: v.ControlDigest, FrozenID: commit.FrozenID, SuccessorTRHash: trHash}
@@ -201,7 +202,7 @@ func TestEVMAssignmentActivatesOnceFromCommittedHistoryAndSurvivesRestart(t *tes
 	}
 	s := restart()
 	first := f.addSuccessorBlock(t, s, 7, anchor)
-	newConfHash, err := evmassign.PDRHash(h.activated)
+	newConfHash, err := epochtrust.PDRHash(h.activated)
 	require.NoError(t, err)
 	check := func(block *ExecutedBlock, rounds string) {
 		t.Helper()
@@ -264,9 +265,9 @@ func TestCrashBetweenAnchorAndDerivedEntryIsRepairedFromCommittedData(t *testing
 	repaired, err := lost.ShardConfigs(7)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, repaired[f.shard].Epoch)
-	repairedHash, err := evmassign.PDRHash(repaired[f.shard])
+	repairedHash, err := epochtrust.PDRHash(repaired[f.shard])
 	require.NoError(t, err)
-	activatedHash, err := evmassign.PDRHash(h.activated)
+	activatedHash, err := epochtrust.PDRHash(h.activated)
 	require.NoError(t, err)
 	require.Equal(t, activatedHash, repairedHash, "the repaired entry is the identical derived configuration")
 	first := f.addSuccessorBlock(t, s, 7, anchor)
@@ -291,9 +292,9 @@ func TestConflictingDerivedEntryRefusesStartup(t *testing.T) {
 	require.NoError(t, err)
 
 	conflicting := freshOrchestration(t, f)
-	other, err := evmassign.NewSuccessor(f.current, []*types.NodeInfo{f.nextKeys[1].info})
+	other, err := epochtrust.NewSuccessor(f.current, []*types.NodeInfo{f.nextKeys[1].info})
 	require.NoError(t, err)
-	rogue, err := evmassign.Activate(other, 7)
+	rogue, err := epochtrust.Activate(other, 7)
 	require.NoError(t, err)
 	rogueProvenance, err := testRogueProvenance(t).Bytes()
 	require.NoError(t, err)
@@ -381,7 +382,7 @@ func TestAbortThenRetryWithAnotherAssignmentInstallsOnlyTheRetry(t *testing.T) {
 	for _, k := range f.nextKeys {
 		infos = append(infos, k.info)
 	}
-	f.succ, err = evmassign.NewSuccessor(f.current, infos)
+	f.succ, err = epochtrust.NewSuccessor(f.current, infos)
 	require.NoError(t, err)
 	retry := f.build(t, freshResult(f.candidate(t), 0x31))
 	require.NotEqual(t, first.freeze.NextBodyID, retry.freeze.NextBodyID)
@@ -389,7 +390,7 @@ func TestAbortThenRetryWithAnotherAssignmentInstallsOnlyTheRetry(t *testing.T) {
 	f.addAt(t, 6, retry.freeze.Bytes(), retry.companion)
 
 	frozen := mustBlock(t, f.store, 6).ShardState.States[f.shard]
-	activated, err := evmassign.Activate(f.succ, retry.freeze.ActivationRound)
+	activated, err := epochtrust.Activate(f.succ, retry.freeze.ActivationRound)
 	require.NoError(t, err)
 	tr, err := successorTechnicalRecord(frozen, activated, crypto.SHA256)
 	require.NoError(t, err)
@@ -404,7 +405,7 @@ func TestAbortThenRetryWithAnotherAssignmentInstallsOnlyTheRetry(t *testing.T) {
 		CommitQc: &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{Hash: suffix.RootHash}}}
 	head.ShardInfo, err = toRecoveryShardInfo(suffix)
 	require.NoError(t, err)
-	v := evmroot.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
+	v := handoffmodel.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
 		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: 7, CommitSealRound: 8, Epoch: 1}
 	g := handoffstate.EpochGenesis{Network: 5, Epoch: 2, Start: commit.ActivationRound, OrderedRound: 7, NextBodyID: commit.NextBodyID,
 		RecordID: commit.ID(), Root: suffix.RootHash, ControlDigest: v.ControlDigest, FrozenID: commit.FrozenID, SuccessorTRHash: commit.SuccessorTRHash}
@@ -625,7 +626,7 @@ func TestARetryOfAnAbortedPrimaryCannotReuseItsElectionResult(t *testing.T) {
 		infos = append(infos, k.info)
 	}
 	var err error
-	f.succ, err = evmassign.NewSuccessor(f.current, infos)
+	f.succ, err = epochtrust.NewSuccessor(f.current, infos)
 	require.NoError(t, err)
 	retry := f.build(t, f.candidate(t)) // the same Authorization, hence the same result
 	f.addAt(t, 5, retry.prepare.Bytes())

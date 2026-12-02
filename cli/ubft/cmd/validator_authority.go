@@ -11,7 +11,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
@@ -167,7 +167,7 @@ func readRegistrationPolicy(path string) (signingauthority.RegistrationPolicy, e
 		return p, fmt.Errorf("registration policy %s: network is 32 bytes of 0x-hex and registry an address", path)
 	}
 	copy(p.Deployment.Network[:], nw)
-	p.Deployment.ChainID = vrschema.U64(f.ChainID)
+	p.Deployment.ChainID = vrword.U64(f.ChainID)
 	p.Deployment.Registry = common.HexToAddress(f.Registry)
 	for i, x := range f.Authorized {
 		a := signingauthority.RegistrationAuthorization{ID: x.ID, RootNodeID: x.RootNodeID}

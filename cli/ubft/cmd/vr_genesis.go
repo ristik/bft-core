@@ -1,20 +1,5 @@
 package cmd
 
-// The genesis plan of a validator-registry (VR) generation (VT-14, ristik/bft-core#1158; design section 2.1 "Genesis consistency"). One
-// plan produces every artifact of the generation, and `verify` refuses any mismatch between them:
-//
-//   - the VR alloc (unicity-pos-contracts script/vr-genesis.sh over the input `plan` writes): identities 1..n, the committee in force,
-//     governor = FoundationMultisig 3-of-5, the PoA module, limits and fees, the three facet accounts, PoaElection and its composer;
-//   - the roots' --genesis-identities, StakingID = the VR id as a 32-byte big-endian word (so evmassign.CustodyID holds);
-//   - the EVM PDR pins (validator_registry, validator_registry_code_hash), which the roots also read to start in VR mode;
-//   - the B1 profile with both hooks on VR (engine-api b1-profile --vr-hook-measurement), and the ureth flags it prints;
-//   - the roots' --vr-deployment, written by `verify` once everything agrees.
-//
-// The order is fixed by what each step needs: the measurement (ureth tests/vr_hook.rs, at the genesis addresses) gives the VR and module
-// code hashes the PDR pins before anything is deployed; the profile gives the generation's MaxGas and SystemGas, which VR's fee
-// configuration repeats; the plan gives the contracts input and the root identities; the contracts give the alloc; `engine-api genesis`
-// folds it into the EVM genesis; `verify` checks the finished set.
-
 import (
 	"bytes"
 	"crypto/sha256"
@@ -34,17 +19,21 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/unicitynetwork/bft-core/b1registry"
 	"github.com/unicitynetwork/bft-core/b1state"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
-	"github.com/unicitynetwork/bft-core/core/rootchain/posclosure"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
 	"github.com/unicitynetwork/bft-core/core/weightcap"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
+	"github.com/unicitynetwork/bft-core/evm/pos/closure"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -275,7 +264,7 @@ func devAddress(domain, nodeID string) string {
 type vrPlanInput struct {
 	tb              *types.RootTrustBaseV1
 	conf            *types.PartitionDescriptionRecord
-	bindings        []evmassign.Binding
+	bindings        []epochtrust.Binding
 	owners          []vrOwner
 	profile         b1state.Profile
 	network         [32]byte
@@ -289,8 +278,8 @@ type vrPlanInput struct {
 // the bindings are read in); every genesis identity is a member with its trust-base stake as raw weight.
 func vrPlan(in vrPlanInput) (vrGenesisInput, []evmassign.Identity, error) {
 	var out vrGenesisInput
-	if v, set := in.conf.PartitionParams[evmassign.CouplingParam]; set && v != "true" {
-		return out, nil, fmt.Errorf("%w: the EVM shard configuration refuses coupled changes (%s=%s)", ErrVRGenesis, evmassign.CouplingParam, v)
+	if v, set := in.conf.PartitionParams[epochtrust.CouplingParam]; set && v != "true" {
+		return out, nil, fmt.Errorf("%w: the EVM shard configuration refuses coupled changes (%s=%s)", ErrVRGenesis, epochtrust.CouplingParam, v)
 	}
 	_, registryHash, pinned, err := vrstate.PinsFromPDR(in.conf)
 	if err != nil || !pinned {
@@ -324,7 +313,7 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []evmassign.Identity, error) {
 	// FoundationMultisig takes its signers strictly ascending (a set): the plan orders them
 	sort.Strings(in.governorSigners)
 	// vMax, lMax and rMax are the P85-compatible limits() view only (VR v1 reads maxBatch alone); the plan fixes them
-	l := vrInputLimits{NMin: in.limits.NMin, NTarget: in.limits.NTarget, NMax: in.limits.NMax, VMax: vrschema.MaxCommittee, LMax: 1, RMax: 4,
+	l := vrInputLimits{NMin: in.limits.NMin, NTarget: in.limits.NTarget, NMax: in.limits.NMax, VMax: backoff.MaxCommittee, LMax: 1, RMax: 4,
 		MaxBatch: b1state.HookMaxRecords}
 	if in.pos != nil {
 		l.MaxBatch = in.profile.HRecords // the PoS-capable VR admits exactly the profile's H (a PoA generation keeps custody's ceiling)
@@ -342,7 +331,7 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []evmassign.Identity, error) {
 	if in.fees.BaseFeeFloor == 0 || in.fees.BaseFeeFloor > vrMaxBaseFee || in.fees.ChangeDenominator == 0 {
 		return out, nil, fmt.Errorf("%w: the base-fee floor must be in 1..2^62 and the change denominator positive", ErrVRGenesis)
 	}
-	if l.NMin < 1 || l.NMin > l.NTarget || l.NTarget > l.NMax || l.NMax > vrschema.MaxCommittee || l.MaxBatch < in.profile.HRecords || l.MaxBatch > b1state.HookMaxRecords {
+	if l.NMin < 1 || l.NMin > l.NTarget || l.NTarget > l.NMax || l.NMax > backoff.MaxCommittee || l.MaxBatch < in.profile.HRecords || l.MaxBatch > b1state.HookMaxRecords {
 		return out, nil, fmt.Errorf("%w: limits need 1 <= nMin <= nTarget <= nMax <= 16 and H <= maxBatch <= 32", ErrVRGenesis)
 	}
 	collector, err := vrAddress("fee collector", in.fees.FeeCollector)
@@ -357,7 +346,7 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []evmassign.Identity, error) {
 	if err != nil {
 		return out, nil, errors.Join(ErrVRGenesis, err)
 	}
-	roots := map[string]evmassign.RootMember{}
+	roots := map[string]epochtrust.RootMember{}
 	for _, m := range genesisCommittee(in.tb) {
 		roots[m.NodeID] = m
 	}
@@ -365,7 +354,7 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []evmassign.Identity, error) {
 	for _, v := range in.conf.Validators {
 		evms[v.NodeID] = v
 	}
-	bindings := append([]evmassign.Binding(nil), in.bindings...)
+	bindings := append([]epochtrust.Binding(nil), in.bindings...)
 	sort.Slice(bindings, func(i, j int) bool { return bindings[i].RootNodeID < bindings[j].RootNodeID })
 	if in.owners != nil && len(in.owners) != len(bindings) {
 		return out, nil, fmt.Errorf("%w: %d owners for %d identities", ErrVRGenesis, len(in.owners), len(bindings))
@@ -382,8 +371,8 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []evmassign.Identity, error) {
 	if err != nil {
 		return out, nil, errors.Join(ErrVRGenesis, err)
 	}
-	network := vrschema.Word(in.network)
-	chainWord := vrschema.U64(chainID)
+	network := vrword.Word(in.network)
+	chainWord := vrword.U64(chainID)
 	ids := make([]evmassign.Identity, 0, len(bindings))
 	out = vrGenesisInput{Format: vrInputFormat, ChainID: chainID, Network: lowerHex(in.network[:]), GovernorSigners: in.governorSigners, Limits: l,
 		KnownRootEpoch: in.tb.Epoch, Fees: in.fees, MaxGas: in.profile.MaxGas, SystemGas: in.profile.SystemGas,
@@ -419,8 +408,8 @@ func vrPlan(in vrPlanInput) (vrGenesisInput, []evmassign.Identity, error) {
 		}
 		out.Identities = append(out.Identities, vrInputIdentity{ID: id, Owner: owner, RootNodeID: r.NodeID, RootKey: lowerHex(r.Key),
 			EVMNodeID: v.NodeID, EVMKey: lowerHex(v.SigKey), Payee: payee, RawWeight: raw[i]})
-		exposure := vrschema.PoaExposureDigest(network, chainWord, vrschema.ValidatorRegistry, vrschema.GenesisResult, id)
-		staking := vrschema.U64(id)
+		exposure := vrschema.PoaExposureDigest(network, chainWord, vrschema.ValidatorRegistry, rootregistry.GenesisResult, id)
+		staking := vrword.U64(id)
 		ids = append(ids, evmassign.Identity{StakingID: staking[:], Generation: 1, RootNodeID: r.NodeID, RootKey: bytes.Clone(r.Key),
 			EVMNodeID: v.NodeID, EVMKey: bytes.Clone(v.SigKey), Weight: q[i], RawWeight: raw[i], OperatorPayee: common.HexToAddress(payee).Bytes(),
 			ExposureDigest: exposure[:]})
@@ -532,9 +521,9 @@ type vrAllocAccount struct {
 }
 
 // vrAllocSlots is the storage of one alloc account as an evmstate slot reader (absent slots are zero).
-type vrAllocSlots map[vrschema.Word]vrschema.Word
+type vrAllocSlots map[vrword.Word]vrword.Word
 
-func (s vrAllocSlots) Word(slot vrschema.Word) (vrschema.Word, error) { return s[slot], nil }
+func (s vrAllocSlots) Word(slot vrword.Word) (vrword.Word, error) { return s[slot], nil }
 
 func vrSlots(a vrAllocAccount) (vrAllocSlots, error) {
 	out := vrAllocSlots{}
@@ -544,7 +533,7 @@ func vrSlots(a vrAllocAccount) (vrAllocSlots, error) {
 		if !ok1 || !ok2 || kb.BitLen() > 256 || vb.BitLen() > 256 {
 			return nil, fmt.Errorf("%w: storage entry %q: %q", ErrVRGenesis, k, v)
 		}
-		var kw, vw vrschema.Word
+		var kw, vw vrword.Word
 		kb.FillBytes(kw[:])
 		vb.FillBytes(vw[:])
 		if _, dup := out[kw]; dup {
@@ -590,7 +579,7 @@ type vrVerifyInput struct {
 	partial      bool
 	// funded are the balance-only accounts the plan funds (no code, storage or nonce), with their exact balances: the only accounts the
 	// genesis may hold besides the SealRegistry and the seven VR accounts.
-	funded map[common.Address]vrschema.Word
+	funded map[common.Address]vrword.Word
 	// devGeneration names a development generation (its network word is vrDevNetworkWord(devGeneration)); funded accounts are accepted
 	// only for one, and then every owner and governor signer the plan generated keys for must be among them.
 	devGeneration string
@@ -653,9 +642,9 @@ func vrGenesisRole(a common.Address) string {
 
 // vrReplan re-derives the plan from the generation's own files and requires it to be exactly input.json and the roots' identities.
 func vrReplan(v vrVerifyInput) error {
-	var bindings []evmassign.Binding
+	var bindings []epochtrust.Binding
 	for _, i := range v.identities {
-		bindings = append(bindings, evmassign.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
+		bindings = append(bindings, epochtrust.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
 	}
 	owners := make([]vrOwner, len(v.input.Identities))
 	for i, p := range v.input.Identities {
@@ -871,16 +860,16 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		return out, err
 	}
 	gasLimit, ok1 := bigWord(g.GasLimit)
-	if !ok1 || vrschema.U64(v.profile.MaxGas) != gasLimit {
+	if !ok1 || vrword.U64(v.profile.MaxGas) != gasLimit {
 		return fail("the genesis gasLimit %s is not the profile's MaxGas %d", g.GasLimit, v.profile.MaxGas)
 	}
 	baseFee, okB := bigWord(g.BaseFeePerGas)
-	if !okB || baseFee != vrschema.U64(vrGenesisBaseFee) || in.Fees.BaseFeeFloor > vrGenesisBaseFee {
+	if !okB || baseFee != vrword.U64(vrGenesisBaseFee) || in.Fees.BaseFeeFloor > vrGenesisBaseFee {
 		return fail("the genesis baseFeePerGas %s is not the plan's %d (at or above VR's floor %d)", g.BaseFeePerGas, vrGenesisBaseFee, in.Fees.BaseFeeFloor)
 	}
 	for name, field := range map[string]string{"timestamp": g.Timestamp, "coinbase": g.Coinbase, "nonce": g.Nonce, "mixHash": g.MixHash,
 		"difficulty": g.Difficulty, "number": g.Number, "parentHash": g.ParentHash, "gasUsed": g.GasUsed} {
-		if w, ok := bigWord(cmpOr(field, "0x0")); !ok || w != (vrschema.Word{}) {
+		if w, ok := bigWord(cmpOr(field, "0x0")); !ok || w != (vrword.Word{}) {
 			return fail("the genesis %s is %q, not zero", name, field)
 		}
 	}
@@ -912,7 +901,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		want, funded := v.funded[a]
 		bal, okBal := bigWord(cmpOr(acct.Balance, "0x0"))
 		nonce, okN := bigWord(cmpOr(acct.Nonce, "0x0"))
-		if !funded || !okBal || !okN || bal != want || nonce != (vrschema.Word{}) || strings.TrimPrefix(cmpOr(acct.Code, "0x"), "0x") != "" || len(acct.Storage) != 0 {
+		if !funded || !okBal || !okN || bal != want || nonce != (vrword.Word{}) || strings.TrimPrefix(cmpOr(acct.Code, "0x"), "0x") != "" || len(acct.Storage) != 0 {
 			return fail("the genesis allocates %s, which the plan does not (only the SealRegistry, the seven VR accounts and listed balance-only accounts)", a)
 		}
 	}
@@ -939,7 +928,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		return out, err
 	}
 	commitment := sealStorage[vrGenesisCommitmentSlot]
-	if commitment == (vrschema.Word{}) {
+	if commitment == (vrword.Word{}) {
 		return fail("the SealRegistry's genesisCommitment is not set")
 	}
 
@@ -965,10 +954,10 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		if err != nil || len(code) == 0 {
 			return fail("%s has no code in the EVM genesis", a.role)
 		}
-		if b, ok := bigWord(cmpOr(acct.Balance, "0x0")); !ok || b != (vrschema.Word{}) {
+		if b, ok := bigWord(cmpOr(acct.Balance, "0x0")); !ok || b != (vrword.Word{}) {
 			return fail("%s holds a balance", a.role)
 		}
-		if n, ok := bigWord(cmpOr(acct.Nonce, "0x0")); !ok || n != (vrschema.Word{}) {
+		if n, ok := bigWord(cmpOr(acct.Nonce, "0x0")); !ok || n != (vrword.Word{}) {
 			return fail("%s has nonce %s, not the genesis construction's 0", a.role, acct.Nonce)
 		}
 		codes[a.role], hashes[a.role] = code, [32]byte(ethcrypto.Keccak256(code))
@@ -1023,7 +1012,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	if code != hashes["registry"] || registry != vrschema.ValidatorRegistry {
 		return fail("the EVM PDR pins VR code %x, the alloc carries %x", code, hashes["registry"])
 	}
-	if !evmassign.CouplingRequired(v.full) || len(v.full.Validators) != in.IdentityCount || len(in.Identities) != in.IdentityCount {
+	if !epochtrust.CouplingRequired(v.full) || len(v.full.Validators) != in.IdentityCount || len(in.Identities) != in.IdentityCount {
 		return fail("the coupled EVM shard has %d validators for %d genesis identities", len(v.full.Validators), in.IdentityCount)
 	}
 
@@ -1051,7 +1040,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 		return fail("%d root genesis identities for %d VR identities", len(v.identities), in.IdentityCount)
 	}
 	for i, id := range v.identities {
-		want := vrschema.U64(uint64(i + 1))
+		want := vrword.U64(uint64(i + 1))
 		if !bytes.Equal(id.StakingID, want[:]) || id.Generation != 1 {
 			return fail("genesis identity %d is not VR id %d at generation 1 as a 32-byte big-endian StakingID", i, i+1)
 		}
@@ -1091,7 +1080,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	modTag := vrModuleTag(in)
 	if !strings.EqualFold(d.CommitteeDigest, lowerHex(committee[:])) || d.Members != uint64(len(v.identities)) || d.IdentityCount != uint64(in.IdentityCount) ||
 		!strings.EqualFold(d.NetworkWord, in.Network) || !strings.EqualFold(d.ModuleTag, lowerHex(modTag[:])) ||
-		!strings.EqualFold(d.LastAcked, lowerHex(vrschema.GenesisResult[:])) {
+		!strings.EqualFold(d.LastAcked, lowerHex(rootregistry.GenesisResult[:])) {
 		return fail("the deployment report's committee, counts or network word are not the plan's")
 	}
 	want := map[string]vrStorage{"registry": wantVR, "module": wantPoA, "governor": wantMultisig}
@@ -1204,7 +1193,7 @@ func vrCheckBridgeTable(p bridgereceipts.Pins, alloc map[common.Address]vrAllocA
 	}
 	bal, okB := bigWord(cmpOr(acct.Balance, "0x0"))
 	nonce, okN := bigWord(cmpOr(acct.Nonce, "0x0"))
-	if !okB || !okN || bal != (vrschema.Word{}) || nonce != (vrschema.Word{}) {
+	if !okB || !okN || bal != (vrword.Word{}) || nonce != (vrword.Word{}) {
 		return fmt.Errorf("%w: the bridge emitter table holds a balance or a nonce", ErrVRGenesis)
 	}
 	storage, err := storageOf(acct)
@@ -1241,7 +1230,7 @@ func vrBridgeGenesisVR(p bridgereceipts.Pins, wantVR vrStorage) error {
 }
 
 // setPacked replaces one Solidity-packed field (offset and size in bytes from the low end) of w.
-func setPacked(w vrschema.Word, off, size, v uint64) vrschema.Word {
+func setPacked(w vrword.Word, off, size, v uint64) vrword.Word {
 	for i := uint64(0); i < size; i++ {
 		w[31-off-i] = byte(v >> (8 * i))
 	}
@@ -1281,9 +1270,9 @@ func loadVRRootDeployment(path string, rootNetwork uint64, shardConfs []*types.P
 	if [20]byte(seal) != vrschema.SealRegistry {
 		return dep, pins, fmt.Errorf("%w: the SealRegistry is at %x", ErrVRGenesis, seal)
 	}
-	dep = vradmit.Deployment{RootNetwork: rootNetwork, NetworkWord: vrschema.Word(word), ChainID: vrschema.U64(f.ChainID), Registry: [20]byte(reg),
+	dep = vradmit.Deployment{RootNetwork: rootNetwork, NetworkWord: vrword.Word(word), ChainID: vrword.U64(f.ChainID), Registry: [20]byte(reg),
 		RegistryCode: [32]byte(code)}
-	pins = vrstate.Pins{Registry: [20]byte(reg), RegistryCode: [32]byte(code), NetworkWord: vrschema.Word(word), SealRegistry: [20]byte(seal),
+	pins = vrstate.Pins{Registry: [20]byte(reg), RegistryCode: [32]byte(code), NetworkWord: vrword.Word(word), SealRegistry: [20]byte(seal),
 		SealRegistryCode: [32]byte(sealCode)}
 	return dep, pins, nil
 }
@@ -1447,14 +1436,14 @@ func newVRGenesisVerifyCmd() *cobra.Command {
 				if err := vrStrictJSON(fundedFile, &funded); err != nil {
 					return err
 				}
-				v.funded = map[common.Address]vrschema.Word{}
+				v.funded = map[common.Address]vrword.Word{}
 				for k, bal := range funded {
 					a, err := vrAddress("funded account", k)
 					if err != nil {
 						return err
 					}
 					w, ok := bigWord(bal)
-					if !ok || w == (vrschema.Word{}) {
+					if !ok || w == (vrword.Word{}) {
 						return fmt.Errorf("%w: funded account %s balance %q", ErrVRGenesis, k, bal)
 					}
 					v.funded[a] = w

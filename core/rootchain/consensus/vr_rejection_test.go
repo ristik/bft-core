@@ -7,18 +7,22 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
-	"github.com/unicitynetwork/bft-core/core/rootchain/posreject"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/pos/reject"
+	"github.com/unicitynetwork/bft-core/evm/pos/state"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+	"github.com/unicitynetwork/bft-core/evm/registry/rootgenesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -32,8 +36,8 @@ func TestVRRejectionFromCertifiedParentThroughProposalTrial(t *testing.T) {
 		wantReason  uint8
 		wantBitmap  uint16
 	}{
-		{name: "expired", wantReason: vrschema.RejExpired, wantBitmap: 0b1010},
-		{name: "invalidated before expiry", invalidated: true, wantReason: vrschema.RejInvalidated},
+		{name: "expired", wantReason: recordcodec.RejExpired, wantBitmap: 0b1010},
+		{name: "invalidated before expiry", invalidated: true, wantReason: recordcodec.RejInvalidated},
 		{name: "live Prepare", prepared: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,7 +112,7 @@ func TestVRRejectionFromCertifiedParentThroughProposalTrial(t *testing.T) {
 			require.Equal(t, child.Epoch, control.OrderingEpoch)
 			require.Equal(t, child.Round, control.OrderingRound)
 			require.True(t, store.HasWitness(control.WitnessHash))
-			want := vrschema.OutputRejected{ResultID: f.R, Reason: tc.wantReason, ReadyBitmap: tc.wantBitmap}
+			want := recordcodec.OutputRejected{ResultID: f.R, Reason: tc.wantReason, ReadyBitmap: tc.wantBitmap}
 			require.Equal(t, want.Encode(), control.Data)
 			_, err = store.Block(child.Round)
 			require.Error(t, err, "the trial does not add the block")
@@ -142,12 +146,12 @@ func vrRejectionWorld(t *testing.T, pins vrstate.Pins, output vradmit.OutputStat
 		vrschema.VRSlot(vrschema.SlotStatus): statusWord,
 	}
 	for i, w := range words {
-		if w != (vrschema.Word{}) {
+		if w != (vrword.Word{}) {
 			slots[vrschema.OutputSlot(output.ResultID, uint64(i))] = w
 		}
 	}
 	return evmstatetest.NewWorld(t, evmstatetest.Contract{Addr: pins.Registry, CodeHash: pins.RegistryCode, Storage: slots},
-		evmstatetest.Contract{Addr: pins.SealRegistry, CodeHash: pins.SealRegistryCode, Storage: map[[32]byte][32]byte{vrstate.SealProgress: vrschema.U64(progress)}})
+		evmstatetest.Contract{Addr: pins.SealRegistry, CodeHash: pins.SealRegistryCode, Storage: map[[32]byte][32]byte{vrstate.SealProgress: vrword.U64(progress)}})
 }
 
 // Seed the committed parent with the EVM state root and reopen it using the ordinary Bolt-backed block store.
@@ -156,7 +160,7 @@ func vrRejectionManager(t *testing.T, f *vrhandofffix.Fixture, pins vrstate.Pins
 	log := logger.New(t)
 	pdr := *f.RC.Installed
 	pdr.Epoch, pdr.EpochStart = 0, 1
-	pdr.PartitionParams = map[string]string{evmassign.CouplingParam: "true",
+	pdr.PartitionParams = map[string]string{epochtrust.CouplingParam: "true",
 		vrstate.ParamValidatorRegistry: fmt.Sprintf("0x%x", pins.Registry), vrstate.ParamValidatorRegistryCodeHash: fmt.Sprintf("0x%x", pins.RegistryCode)}
 	orch, err := partitions.NewOrchestration(pdr.NetworkID, filepath.Join(t.TempDir(), "orchestration.db"), log, partitions.WithNoSync())
 	require.NoError(t, err)
@@ -168,7 +172,9 @@ func vrRejectionManager(t *testing.T, f *vrhandofffix.Fixture, pins vrstate.Pins
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	require.NoError(t, db.SetNetworkProfile(storage.ProfileHandoff))
-	parent, err := storage.NewGenesisBlockOf(orch, crypto.SHA256, storage.ProfileHandoff)
+	genesis, err := rootgenesis.GenesisVR(orch)
+	require.NoError(t, err)
+	parent, err := storage.GenesisBlockWithPins(orch, crypto.SHA256, &storage.GenesisPins{Registry: genesis}, storage.ProfileHandoff)
 	require.NoError(t, err)
 	parent.BlockData.Round = 10
 	parent.BlockData.Timestamp += 10
@@ -181,7 +187,7 @@ func vrRejectionManager(t *testing.T, f *vrhandofffix.Fixture, pins vrstate.Pins
 	control.PredecessorBodyID = f.RC.Predecessor[:]
 	if prepared {
 		previous := control.Digest()
-		next := vrschema.U64(2)
+		next := vrword.U64(2)
 		control.Phase, control.OrderedRound = "prepared", parent.GetRound()
 		control.FrozenParent, control.PreviousDigest = f.Src.EVMBlockHash, previous[:]
 		control.RecordBytes = (handoffstate.OrderedHandoffRecord{Network: control.Network, Epoch: control.Epoch, Kind: "prepare",

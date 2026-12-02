@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/monitoring"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -211,11 +211,11 @@ func (x *ConsensusManager) vrRecoveryRoute(parent *storage.ExecutedBlock, contro
 	}
 	// the attempt the primary proposer would use, and it must already be the stored backoff identity: a Prepare in the block whose end opens
 	// its attempt is refused (vrschedule.LeaderRecords)
-	attempt, ok, err := vradmit.PlannedAttempt(control, round)
+	attempt, ok, err := rootregistry.PlannedAttempt(control, round)
 	if err != nil || !ok {
 		return false
 	}
-	if st, err := vradmit.DecodeRootState(control.VR); err != nil || st.Backoff.Epoch != control.Epoch || st.Backoff.Attempt != attempt {
+	if st, err := rootregistry.DecodeRootState(control.VR); err != nil || st.Backoff.Epoch != control.Epoch || st.Backoff.Attempt != attempt {
 		return false
 	}
 	intent, gen := x.pendingIntentGen(attempt)

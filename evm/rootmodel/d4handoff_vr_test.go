@@ -5,12 +5,13 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 )
 
 // The VR root state is the last positional slot of the control state: absent (and the P85 encoding unchanged) when empty, committed by the
 // digest when present, with the earlier slots kept even when they are empty.
 func TestControlStateVRSlot(t *testing.T) {
-	s := ControlState{Network: 5, Epoch: 1, PredecessorBodyID: make([]byte, 32), Phase: "idle", Pos: []byte{1}}
+	s := handoffstate.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: make([]byte, 32), Phase: "idle", Pos: []byte{1}}
 	p85 := s.Bytes()
 	s.VR = nil
 	require.Equal(t, p85, s.Bytes())
@@ -25,7 +26,7 @@ func TestControlStateVRSlot(t *testing.T) {
 
 // The P85 endorsed state's primary result is the slot after VR, positional, absent when empty.
 func TestControlStatePrimaryResultSlot(t *testing.T) {
-	s := ControlState{Network: 5, Epoch: 1, PredecessorBodyID: make([]byte, 32), Phase: "endorsed", FrozenParent: make([]byte, 32), Pos: []byte{1}}
+	s := handoffstate.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: make([]byte, 32), Phase: "endorsed", FrozenParent: make([]byte, 32), Pos: []byte{1}}
 	without := s.Bytes()
 	s.PrimaryResult = bytes.Repeat([]byte{9}, 32)
 	with := s.Bytes()
@@ -35,7 +36,7 @@ func TestControlStatePrimaryResultSlot(t *testing.T) {
 
 // The endorsed state's candidate digest is the slot after PrimaryResult, positional, absent when empty (bft-core#1381).
 func TestControlStateCandidateDigestSlot(t *testing.T) {
-	s := ControlState{Network: 5, Epoch: 1, PredecessorBodyID: make([]byte, 32), Phase: "endorsed", FrozenParent: make([]byte, 32), Pos: []byte{1}}
+	s := handoffstate.ControlState{Network: 5, Epoch: 1, PredecessorBodyID: make([]byte, 32), Phase: "endorsed", FrozenParent: make([]byte, 32), Pos: []byte{1}}
 	without := s.Bytes()
 	s.CandidateDigest = bytes.Repeat([]byte{7}, 32)
 	with := s.Bytes()

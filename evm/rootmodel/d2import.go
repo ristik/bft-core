@@ -6,6 +6,9 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math/bits"
+
+	canonicalcbor "github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 )
 
 // D2 import-validation model: the ordered predicate set an execution client
@@ -137,8 +140,8 @@ type SealOutcome struct {
 	Digest  []byte // 32-byte digest of the rejected entry's canonical payload, or the rootInput commitment (system)
 }
 
-func (o SealOutcome) canonical() cArray {
-	return cArray{cText(string(o.Kind)), cUint(o.GasUsed), cUint(uint64(o.Status)), cText(o.Reason), optBytes(o.Digest)}
+func (o SealOutcome) canonical() canonicalcbor.Array {
+	return canonicalcbor.Array{canonicalcbor.Text(string(o.Kind)), canonicalcbor.Uint(o.GasUsed), canonicalcbor.Uint(uint64(o.Status)), canonicalcbor.Text(o.Reason), canonicalcbor.OptionalBytes(o.Digest)}
 }
 
 // SealRegistryCommitment is SHA-256(CBOR([outcome_0, outcome_1, …])) over
@@ -147,11 +150,11 @@ func (o SealOutcome) canonical() cArray {
 // seal-registry contract's storage, so it is authenticated by the block's
 // stateRoot (provable via eth_getProof) — NOT by a header field.
 func SealRegistryCommitment(outcomes []SealOutcome) [32]byte {
-	arr := make(cArray, len(outcomes))
+	arr := make(canonicalcbor.Array, len(outcomes))
 	for i, o := range outcomes {
 		arr[i] = o.canonical()
 	}
-	return sha256.Sum256(marshalCBOR(arr))
+	return sha256.Sum256(canonicalcbor.Marshal(arr))
 }
 
 // --- verified inputs the authentication boundary consumes ---------------
@@ -208,9 +211,9 @@ type CompanionAuth struct {
 
 // teHash is H(CBOR(TE_-)) in the same field order the canonical root input
 // commits — the value O_-.TRHash must equal.
-func teHash(te TechnicalRecord) []byte {
-	h := sha256Slice(marshalCBOR(cArray{
-		cUint(te.Round), cUint(te.Epoch), cText(te.Leader), cBytes(te.StatHash), cBytes(te.FeeHash),
+func teHash(te observation.TechnicalRecord) []byte {
+	h := sha256Slice(canonicalcbor.Marshal(canonicalcbor.Array{
+		canonicalcbor.Uint(te.Round), canonicalcbor.Uint(te.Epoch), canonicalcbor.Text(te.Leader), canonicalcbor.Bytes(te.StatHash), canonicalcbor.Bytes(te.FeeHash),
 	}))
 	return h
 }
@@ -275,7 +278,7 @@ func forcedDigest(pos int, e ForcedEntry) []byte {
 	if len(e.Digest) == 32 {
 		return e.Digest
 	}
-	return sha256Slice(marshalCBOR(cArray{cText("UNICITY_FORCED_ENTRY"), cUint(uint64(pos)), cText(e.Sender), cBytes(signedDeltaBytes(e.ValueDelta)), cText(e.Reason)}))
+	return sha256Slice(canonicalcbor.Marshal(canonicalcbor.Array{canonicalcbor.Text("UNICITY_FORCED_ENTRY"), canonicalcbor.Uint(uint64(pos)), canonicalcbor.Text(e.Sender), canonicalcbor.Bytes(signedDeltaBytes(e.ValueDelta)), canonicalcbor.Text(e.Reason)}))
 }
 
 // DerivedSealOutcomes is the seal-registry record list the FinalizeStep

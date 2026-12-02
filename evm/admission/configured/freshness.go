@@ -10,14 +10,14 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
-	"github.com/unicitynetwork/bft-core/core/configuredprogress"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontierclient"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontierrequester"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontiertransport"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -35,7 +35,7 @@ var (
 
 const (
 	guardAuthTimeout = 10 * time.Second
-	bootstrapClass   = evmroot.OriginBootstrapV2
+	bootstrapClass   = observation.OriginBootstrapV2
 )
 
 // Freshness is the shard node's automatic root-quorum bootstrap freshness (F6f, #350). It is
@@ -251,7 +251,7 @@ type BootstrapGuardStatus struct {
 // forwarded to the journal admission, which persists it exactly as it persists any certificate.
 type bootstrapGuard struct {
 	process context.Context
-	obs     rootinput.ObservationContextV2
+	obs     observation.ObservationContextV2
 	binding [32]byte
 	forward func(context.Context, *types.UnicityCertificate, *certification.TechnicalRecord) error
 	log     *slog.Logger
@@ -289,7 +289,7 @@ func newBootstrapGuard(process context.Context, c configuredprogress.Context, tr
 	obs.ShardConfHash = bytes.Clone(obs.ShardConfHash)
 	obs.TrustBases = fixedTrust{trust: &owned}
 	obs.EpochAuthority = nil
-	binding, err := rootinput.AdmissionProfileBindingV2(obs, &owned, c.Origin.Identity().Bytes())
+	binding, err := observation.AdmissionProfileBindingV2(obs, &owned, c.Origin.Identity().Bytes())
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", frontierrequester.ErrSettings, err)
 	}
@@ -298,10 +298,10 @@ func newBootstrapGuard(process context.Context, c configuredprogress.Context, tr
 
 func (g *bootstrapGuard) EvidenceProfileBinding() [32]byte { return g.binding }
 
-func (g *bootstrapGuard) BootstrapState() configuredprogress.BootstrapAdmissionState {
+func (g *bootstrapGuard) BootstrapState() observation.BootstrapAdmissionState {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return configuredprogress.BootstrapAdmissionState{BootstrapInvalidated: g.invalidated, UnsupportedSeen: g.unsupported, ProcessStopped: g.process.Err() != nil}
+	return observation.BootstrapAdmissionState{BootstrapInvalidated: g.invalidated, UnsupportedSeen: g.unsupported, ProcessStopped: g.process.Err() != nil}
 }
 
 // NoteOrdinary latches bootstrap invalidation. The journal admission calls it as soon as it has

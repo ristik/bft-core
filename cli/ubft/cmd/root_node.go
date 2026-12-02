@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/evm/registry/rootgenesis"
 	"io"
 	"log/slog"
 	"net/http"
@@ -41,7 +42,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
-	"github.com/unicitynetwork/bft-core/core/rootchain/poswitness"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/rootrecords/feed"
@@ -50,6 +50,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/profile"
 	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
+	"github.com/unicitynetwork/bft-core/evm/pos/witness"
 )
 
 const (
@@ -481,6 +482,22 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		go observer.LogStats(ctx, 15*time.Second)
 		options = append(options, consensus.WithEvidenceObserver(observer))
 	}
+	genesisPins := storage.GenesisPins{}
+	if consensusParams.NetworkProfileVersion == storage.ProfileHandoff {
+		genesisPins.Registry, err = rootgenesis.GenesisVR(orchestration)
+		if err != nil {
+			return err
+		}
+	}
+	bridge, err := rootgenesis.GenesisBridgeReceipts(orchestration)
+	if err != nil {
+		return err
+	}
+	if bridge != nil {
+		activation := bridge.Activation()
+		genesisPins.Bridge = &activation
+	}
+	options = append(options, consensus.WithGenesisPins(genesisPins))
 	cm, err := consensus.NewConsensusManager(
 		host.ID(),
 		trustBaseStore,

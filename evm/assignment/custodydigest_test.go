@@ -9,6 +9,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 )
 
 func abiArgs(t *testing.T, kinds ...string) abi.Arguments {
@@ -32,8 +33,8 @@ func idRec(id uint64, weight uint64, payee byte, lots []uint64, rootKey, evmKey 
 	sid := make([]byte, 32)
 	copy(sid[24:], w64(id)[24:])
 	ld := LotsDigest(lots)
-	return Identity{StakingID: sid, Generation: 1, RootNodeID: "r", RootKey: bytes.Repeat([]byte{rootKey}, KeyLen), EVMNodeID: "e",
-		EVMKey: bytes.Repeat([]byte{evmKey}, KeyLen), Weight: weight, RawWeight: weight, OperatorPayee: bytes.Repeat([]byte{payee}, PayeeLen), ExposureDigest: ld[:]}
+	return Identity{StakingID: sid, Generation: 1, RootNodeID: "r", RootKey: bytes.Repeat([]byte{rootKey}, epochtrust.KeyLen), EVMNodeID: "e",
+		EVMKey: bytes.Repeat([]byte{evmKey}, epochtrust.KeyLen), Weight: weight, RawWeight: weight, OperatorPayee: bytes.Repeat([]byte{payee}, PayeeLen), ExposureDigest: ld[:]}
 }
 
 func TestLotsDigestIsKeccakOfAbiEncodedUint256Array(t *testing.T) {
@@ -115,11 +116,11 @@ func TestKeyHistoryDigestMatchesAbiEncode(t *testing.T) {
 	same, err := KeyHistoryDigest(c)
 	require.NoError(t, err)
 	require.Equal(t, got, same)
-	c[0].RootKey = bytes.Repeat([]byte{0x99}, KeyLen)
+	c[0].RootKey = bytes.Repeat([]byte{0x99}, epochtrust.KeyLen)
 	rot, _ := KeyHistoryDigest(c)
 	require.NotEqual(t, got, rot)
 	c = append([]Identity(nil), ids...)
-	c[1].EVMKey = bytes.Repeat([]byte{0x98}, KeyLen)
+	c[1].EVMKey = bytes.Repeat([]byte{0x98}, epochtrust.KeyLen)
 	rot, _ = KeyHistoryDigest(c)
 	require.NotEqual(t, got, rot)
 }

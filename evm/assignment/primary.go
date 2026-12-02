@@ -7,6 +7,7 @@ import (
 	"math/big"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 )
 
 // The proof slots of a published primary candidate (unicity-pos-contracts ElectionPolicy.Publication) and the words the root recomputes
@@ -253,7 +254,7 @@ func BindingHash(m Identity) ([32]byte, error) {
 	if err := errors.Join(err1, err2); err != nil {
 		return [32]byte{}, err
 	}
-	if len(m.RootKey) != KeyLen || len(m.EVMKey) != KeyLen || len(m.OperatorPayee) != PayeeLen {
+	if len(m.RootKey) != epochtrust.KeyLen || len(m.EVMKey) != epochtrust.KeyLen || len(m.OperatorPayee) != PayeeLen {
 		return [32]byte{}, fmt.Errorf("%w: malformed record %d", ErrIdentity, id)
 	}
 	return keccak(bindingDomain[:], w64(id), w64(m.Generation), rootWord[:], keccak256Bytes(m.RootKey), evmWord[:], keccak256Bytes(m.EVMKey),

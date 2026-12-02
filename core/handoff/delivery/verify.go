@@ -12,12 +12,12 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	abhash "github.com/unicitynetwork/bft-go-base/hash"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -97,10 +97,10 @@ func VerifySigning(bundle Bundle, old *types.RootTrustBaseV1, cfg votesig.Config
 	if err != nil {
 		return Verified{}, fmt.Errorf("%w: old commit: %v", ErrBundle, err)
 	}
-	verified := evmroot.VerifiedHandoff{RecordID: v.RecordID[:], Root: v.StateRoot[:],
+	verified := handoffmodel.VerifiedHandoff{RecordID: v.RecordID[:], Root: v.StateRoot[:],
 		ControlDigest: v.ControlDigest[:], OrderRound: v.OrderRound,
 		CommitSealRound: v.CommitSealRound, Epoch: v.SignerEpoch, Record: bundle.Proof.Record}
-	g, err := evmroot.DeriveEpochGenesis(verified, bundle.Body)
+	g, err := handoffmodel.DeriveEpochGenesis(verified, bundle.Body)
 	if err != nil {
 		return Verified{}, fmt.Errorf("%w: successor body: %v", ErrBundle, err)
 	}
@@ -112,11 +112,11 @@ func VerifySigning(bundle Bundle, old *types.RootTrustBaseV1, cfg votesig.Config
 		digest = sha256.Sum256(bundle.Candidate)
 	} else {
 		var derr error
-		if digest, derr = evmroot.D4OperatorCandidateDigest(bundle.Body.Members); derr != nil {
+		if digest, derr = handoffstate.D4OperatorCandidateDigest(bundle.Body.Members); derr != nil {
 			return Verified{}, fmt.Errorf("%w: operator candidate: %v", ErrBundle, derr)
 		}
 	}
-	if !bytes.Equal(bundle.Body.ChangeRecordHash, evmroot.D4CandidateContextHash(r.Network, r.PredecessorBodyID, r.Attempt, digest[:], bundle.Body.EarliestActivation)) {
+	if !bytes.Equal(bundle.Body.ChangeRecordHash, handoffstate.D4CandidateContextHash(r.Network, r.PredecessorBodyID, r.Attempt, digest[:], bundle.Body.EarliestActivation)) {
 		return Verified{}, fmt.Errorf("%w: candidate does not match the successor body's change record", ErrBundle)
 	}
 	nextConf := bytes.Clone(shardConfHash)
@@ -230,66 +230,4 @@ func snapshotRoot(s *abdrc.CommittedBlock, partition types.PartitionID, shard ty
 		return nil, nil, err
 	}
 	return tree.RootHash(), target, nil
-}
-
-// AssignmentStepOf derives the EVM assignment context of one verified bundle: from
-// its candidate for an assignment handoff, from the checkpoint's own installed
-// configuration for a root-only one. The candidate was bound by the old root
-// quorum through the successor body, and its claim of the replaced assignment is
-// checked against the verified checkpoint's shard, so a bundle cannot name an
-// assignment the old committee never installed.
-func AssignmentStepOf(b Bundle, v Verified) (handoff.AssignmentStep, error) {
-	var step handoff.AssignmentStep
-	if len(v.Shard.ShardConfHash) != 32 {
-		return step, ErrBundle
-	}
-	installed := [32]byte(v.Shard.ShardConfHash)
-	if len(b.Candidate) == 0 {
-		step.OldShardEpoch, step.NewShardEpoch = v.Shard.IRTR.Epoch, v.Shard.IRTR.Epoch
-		step.OldActiveConfHash, step.NewActiveConfHash = installed, installed
-		return step, nil
-	}
-	c, err := evmassign.DecodeCommittedCandidate(b.Candidate)
-	if err != nil {
-		return step, errors.Join(ErrBundle, err)
-	}
-	succ, err := c.Successor()
-	if err != nil {
-		return step, errors.Join(ErrBundle, err)
-	}
-	activated, err := evmassign.Activate(succ, b.Proof.Record.ActivationRound)
-	if err != nil {
-		return step, errors.Join(ErrBundle, err)
-	}
-	newHash, err := evmassign.PDRHash(activated)
-	if err != nil || len(c.OldActiveHash) != 32 || c.OldShardEpoch != v.Shard.IRTR.Epoch || [32]byte(c.OldActiveHash) != installed {
-		return step, errors.Join(ErrBundle, errors.New("candidate does not replace the checkpoint's installed assignment"))
-	}
-	return handoff.AssignmentStep{Assignment: true, OldShardEpoch: c.OldShardEpoch, NewShardEpoch: succ.Epoch,
-		OldActiveConfHash: installed, NewActiveConfHash: newHash}, nil
-}
-
-// AssignmentValidators is the validator set and shard epoch of the EVM assignment a bundle's candidate installs, for a bundle that
-// carries one (ok false for a root-only handoff, which leaves the shard's validators unchanged). The candidate is the one the verified
-// successor body binds (Verify checked it), so call this on a verified bundle.
-func AssignmentValidators(b Bundle) (epoch uint64, validators []*types.NodeInfo, ok bool, err error) {
-	activated, ok, err := AssignmentConf(b)
-	if err != nil || !ok {
-		return 0, nil, false, err
-	}
-	return activated.Epoch, activated.Validators, true, nil
-}
-
-// AssignmentConf is the full shard configuration the EVM assignment of a bundle activates (validators, keys, parameters), for a bundle
-// that carries one. Its hash is the NextConfHash Verify checked against the root-certified change record, so call this on a verified
-// bundle and compare the hash with the configuration hash installed for the epoch before relying on any field of it.
-func AssignmentConf(b Bundle) (*types.PartitionDescriptionRecord, bool, error) {
-	if len(b.Candidate) == 0 {
-		return nil, false, nil
-	}
-	_, activated, err := evmassign.ActivatedFromPreimage(b.Candidate, b.Proof.Record.ActivationRound)
-	if err != nil {
-		return nil, false, errors.Join(ErrBundle, err)
-	}
-	return activated, true, nil
 }

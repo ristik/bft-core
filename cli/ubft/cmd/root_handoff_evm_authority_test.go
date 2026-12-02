@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
@@ -61,7 +62,7 @@ func TestEVMPoPFromASigningAuthority(t *testing.T) {
 	ctx := consensus.EVMAssignmentContext{Network: uint64(installed.NetworkID), Predecessor: bytes.Repeat([]byte{1}, 32), Attempt: 1, Installed: installed}
 	contextFile := writeJSON(t, dir, "context.json", ctx)
 	validatorsFile := writeJSON(t, dir, "validators.json", infos)
-	authSucc, err := evmassign.NewSuccessor(installed, infos)
+	authSucc, err := epochtrust.NewSuccessor(installed, infos)
 	require.NoError(t, err)
 	identitiesFile, _, _, identitiesDigest := identityFixture(t, dir, installed, authSucc, ctx.Predecessor)
 
@@ -81,7 +82,7 @@ func TestEVMPoPFromASigningAuthority(t *testing.T) {
 	_, popContext, err := readContextFile(contextFile)
 	require.NoError(t, err)
 	popContext.Identities = identitiesDigest
-	succ, err := evmassign.NewSuccessor(installed, infos)
+	succ, err := epochtrust.NewSuccessor(installed, infos)
 	require.NoError(t, err)
 	require.NoError(t, evmassign.VerifyPoPs(popContext, succ, []evmassign.PoP{pop}), "the authority's proof verifies in the handoff")
 

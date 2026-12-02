@@ -14,7 +14,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/weightcap"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -84,7 +84,7 @@ type Coupling struct {
 	RootEpoch  uint64
 	RootBodyID []byte
 	Root       []trust.RootMember
-	Bindings   []evmassign.Binding
+	Bindings   []trust.Binding
 }
 
 // RequestContext is the immutable set of authenticated members, weights, total and threshold under which the requests of
@@ -135,13 +135,13 @@ func NewWeightedRequestContext(pdr *types.PartitionDescriptionRecord, hashAlg cr
 	if err != nil {
 		return nil, err
 	}
-	if pdr.PartitionTypeID != evmassign.EVMPartitionTypeID {
-		return nil, fmt.Errorf("%w: weighted policy is for partition type %d, not %d", ErrRequestContext, evmassign.EVMPartitionTypeID, pdr.PartitionTypeID)
+	if pdr.PartitionTypeID != trust.EVMPartitionTypeID {
+		return nil, fmt.Errorf("%w: weighted policy is for partition type %d, not %d", ErrRequestContext, trust.EVMPartitionTypeID, pdr.PartitionTypeID)
 	}
 	if coupling == nil || len(coupling.RootBodyID) == 0 {
 		return nil, ErrCouplingRequired
 	}
-	if len(pdr.Validators) > evmassign.MaxValidators {
+	if len(pdr.Validators) > trust.MaxValidators {
 		return nil, fmt.Errorf("%w: %d validators", ErrWeightCap, len(pdr.Validators))
 	}
 	// member structure first: ValidateCoupling dereferences every validator
@@ -152,11 +152,11 @@ func NewWeightedRequestContext(pdr *types.PartitionDescriptionRecord, hashAlg cr
 		}
 		if _, dup := seen[v.NodeID]; dup {
 			// a repeated identity is also not a bijection with the root members
-			return nil, fmt.Errorf("%w: %q: %w", ErrDuplicateSigner, v.NodeID, evmassign.ErrCoupling)
+			return nil, fmt.Errorf("%w: %q: %w", ErrDuplicateSigner, v.NodeID, trust.ErrCoupling)
 		}
 		seen[v.NodeID] = struct{}{}
 	}
-	if err := evmassign.ValidateCoupling(coupling.Root, pdr, coupling.Bindings); err != nil {
+	if err := trust.ValidateCoupling(coupling.Root, pdr, coupling.Bindings); err != nil {
 		return nil, fmt.Errorf("coupled root assignment: %w", err)
 	}
 	return c.finish(pdr, func(v *types.NodeInfo) uint64 { return v.Stake }, coupling.RootEpoch, coupling.RootBodyID)

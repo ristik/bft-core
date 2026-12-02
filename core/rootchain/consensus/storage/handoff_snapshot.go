@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -19,7 +19,7 @@ type RecoveryHandoffSnapshot struct {
 	Orchestration Orchestration
 }
 
-func (s RecoveryHandoffSnapshot) VerifyHandoffSnapshot(v evmroot.VerifiedHandoff) error {
+func (s RecoveryHandoffSnapshot) VerifyHandoffSnapshot(v handoffmodel.VerifiedHandoff) error {
 	if s.Head == nil || s.Head.Block == nil || s.Head.Control == nil || s.Orchestration == nil ||
 		v.Epoch == 0 || s.Head.Block.Epoch != v.Epoch || s.Head.Block.Round != v.CommitSealRound ||
 		!s.Head.Control.Matches(v.Record) || !bytes.Equal(s.Head.Control.Digest(), v.ControlDigest) {

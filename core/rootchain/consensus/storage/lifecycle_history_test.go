@@ -39,7 +39,7 @@ func newLifecycleHistory(t *testing.T) *lifecycleHistory {
 	params := map[string]string{"seal_registry_genesis": "g"}
 	h.genesis = evmConf(t, 0, 1, params, "ev-a", "ev-b")
 	root := []trust.RootMember{{NodeID: "r-a", Key: bytes.Repeat([]byte{1}, 33), Weight: 1}, {NodeID: "r-b", Key: bytes.Repeat([]byte{2}, 33), Weight: 1}}
-	h.ids = identityfix.Identities(root, h.genesis, []evmassign.Binding{{RootNodeID: "r-a", EVMNodeID: "ev-a"}, {RootNodeID: "r-b", EVMNodeID: "ev-b"}})
+	h.ids = identityfix.Identities(root, h.genesis, []trust.Binding{{RootNodeID: "r-a", EVMNodeID: "ev-a"}, {RootNodeID: "r-b", EVMNodeID: "ev-b"}})
 	return h
 }
 
@@ -53,7 +53,7 @@ func (h *lifecycleHistory) open(t *testing.T) *partitions.Orchestration {
 // install commits a step of the given kind with a successor derived from the last installed configuration.
 func (h *lifecycleHistory) install(t *testing.T, o *partitions.Orchestration, last *types.PartitionDescriptionRecord, kind uint64, epoch, start uint64, supersedes bool) *types.PartitionDescriptionRecord {
 	t.Helper()
-	succ, err := evmassign.NewSuccessor(last, []*types.NodeInfo{last.Validators[0], last.Validators[1]})
+	succ, err := trust.NewSuccessor(last, []*types.NodeInfo{last.Validators[0], last.Validators[1]})
 	require.NoError(t, err)
 	raw, err := types.Cbor.Marshal(succ)
 	require.NoError(t, err)
@@ -65,7 +65,7 @@ func (h *lifecycleHistory) install(t *testing.T, o *partitions.Orchestration, la
 	require.NoError(t, err)
 	pb, err := prov.Bytes()
 	require.NoError(t, err)
-	activated, err := evmassign.Activate(succ, start)
+	activated, err := trust.Activate(succ, start)
 	require.NoError(t, err)
 	require.NoError(t, o.InstallDerivedShardConfig(activated, pb))
 	return activated
@@ -154,7 +154,7 @@ func TestAMissingIncumbentBaselineIsAnInvalidConfiguration(t *testing.T) {
 	// recording a different baseline for the same shard is a conflict, the same one is idempotent
 	require.NoError(t, o.SetGenesisIdentities(8, types.ShardID{}, h.ids))
 	require.NoError(t, o.SetGenesisIdentities(8, types.ShardID{}, h.ids))
-	other := identityfix.Identities([]trust.RootMember{{NodeID: "r-z", Key: bytes.Repeat([]byte{9}, 33), Weight: 1}}, h.genesis, []evmassign.Binding{{RootNodeID: "r-z", EVMNodeID: "ev-a"}})
+	other := identityfix.Identities([]trust.RootMember{{NodeID: "r-z", Key: bytes.Repeat([]byte{9}, 33), Weight: 1}}, h.genesis, []trust.Binding{{RootNodeID: "r-z", EVMNodeID: "ev-a"}})
 	require.ErrorIs(t, o.SetGenesisIdentities(8, types.ShardID{}, other), partitions.ErrDerivedConflict)
 }
 

@@ -7,18 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"go.opentelemetry.io/otel/metric"
 	"log/slog"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/rpc"
-
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
+	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"go.opentelemetry.io/otel/metric"
 )
 
 const activationSourceUsage = "EVM JSON-RPC URL of the node that serves the validator registry: the node reads the committed activation schedule from it (one pinned block, " +
@@ -119,7 +118,7 @@ func parseCodeHash(s string) (*[32]byte, error) {
 }
 
 // gateCheckpoint is the gate's decision over an authenticated checkpoint schedule (nil for no gate: the roots fence).
-func gateCheckpoint(g *vrrules.Gate) func(uint64, []vrschema.Activation) error {
+func gateCheckpoint(g *vrrules.Gate) func(uint64, []epochrules.Activation) error {
 	if g == nil {
 		return nil
 	}

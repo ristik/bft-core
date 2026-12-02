@@ -16,17 +16,22 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/unicitynetwork/bft-core/core/continuity"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // OutputState is what VR proves about one result R at a certified EVM state: V+0 to V+4, V+6 and outputs[R].
 type OutputState struct {
-	ResultID    vrschema.Word
-	Network     vrschema.Word
-	OpenOutput  vrschema.Word
-	LastAcked   vrschema.Word
-	PendingPair vrschema.Word
+	ResultID    vrword.Word
+	Network     vrword.Word
+	OpenOutput  vrword.Word
+	LastAcked   vrword.Word
+	PendingPair vrword.Word
 	Limits      vrschema.CommitteeLimits
 	Status      vrschema.Status
 	Output      vrschema.OutputRecord
@@ -36,8 +41,8 @@ type OutputState struct {
 // deployment domain), VR's address and code hash (pinned in the genesis EVM PDR).
 type Deployment struct {
 	RootNetwork  uint64
-	NetworkWord  vrschema.Word
-	ChainID      vrschema.Word
+	NetworkWord  vrword.Word
+	ChainID      vrword.Word
 	Registry     [20]byte
 	RegistryCode [32]byte
 }
@@ -46,8 +51,8 @@ type Deployment struct {
 // native repair output carries zero snapshot and policy digests (VT-02), and the recovery authorization (whose digest every recovery
 // reproduces) refuses zero fields, so a zero word is carried as the REGISTRY_NATIVE domain word. The mapping is total and fixed; the
 // true words stay bound by outputCommit.
-func AuthorizationWord(w vrschema.Word) vrschema.Word {
-	if w == (vrschema.Word{}) {
+func AuthorizationWord(w vrword.Word) vrword.Word {
+	if w == (vrword.Word{}) {
 		return vrschema.RegistryNative
 	}
 	return w
@@ -55,7 +60,7 @@ func AuthorizationWord(w vrschema.Word) vrschema.Word {
 
 // ContractsDigest is the Authorization.Contracts a VR-mode candidate carries: keccak256(abi.encode(VR address, VR code hash)). The
 // schema leaves the field to the roots; it binds the recovery authorization to the one pinned VR generation.
-func (d Deployment) ContractsDigest() vrschema.Word {
+func (d Deployment) ContractsDigest() vrword.Word {
 	return vrschema.Keccak(func() []byte { w := vrschema.AddrWord(d.Registry); return w[:] }(), d.RegistryCode[:])
 }
 
@@ -87,21 +92,21 @@ func MemberOf(i evmassign.Identity) (vrschema.Member, error) {
 	if err := errors.Join(err1, err2); err != nil {
 		return vrschema.Member{}, err
 	}
-	if len(i.RootKey) != evmassign.KeyLen || len(i.EVMKey) != evmassign.KeyLen || len(i.OperatorPayee) != 20 || len(i.ExposureDigest) != 32 {
+	if len(i.RootKey) != epochtrust.KeyLen || len(i.EVMKey) != epochtrust.KeyLen || len(i.OperatorPayee) != 20 || len(i.ExposureDigest) != 32 {
 		return vrschema.Member{}, fmt.Errorf("%w: identity %d field widths", evmassign.ErrIdentity, id)
 	}
 	return vrschema.Member{ID: id, Generation: i.Generation, Weight: i.Weight, RawWeight: i.RawWeight, RootNodeWord: rw,
-		RootKeyHash: vrschema.Word(ethcrypto.Keccak256Hash(i.RootKey)), EVMNodeWord: ew, EVMKeyHash: vrschema.Word(ethcrypto.Keccak256Hash(i.EVMKey)),
-		Payee: [20]byte(i.OperatorPayee), ExposureDigest: vrschema.Word(i.ExposureDigest)}, nil
+		RootKeyHash: vrword.Word(ethcrypto.Keccak256Hash(i.RootKey)), EVMNodeWord: ew, EVMKeyHash: vrword.Word(ethcrypto.Keccak256Hash(i.EVMKey)),
+		Payee: [20]byte(i.OperatorPayee), ExposureDigest: vrword.Word(i.ExposureDigest)}, nil
 }
 
 // MembersDigestOf is VR's membersDigest of identity records in ascending StakingID (the ids then ascend too).
-func MembersDigestOf(ids []evmassign.Identity) (vrschema.Word, error) {
+func MembersDigestOf(ids []evmassign.Identity) (vrword.Word, error) {
 	ms := make([]vrschema.Member, 0, len(ids))
 	for _, i := range ids {
 		m, err := MemberOf(i)
 		if err != nil {
-			return vrschema.Word{}, err
+			return vrword.Word{}, err
 		}
 		ms = append(ms, m)
 	}
@@ -110,7 +115,7 @@ func MembersDigestOf(ids []evmassign.Identity) (vrschema.Word, error) {
 
 // VerifyMembers hash-verifies identity records served by an unproven view (the captured-binding preimages of FD-16) against a proven
 // membersDigest: the roots never take a node id, key or payee on a server's word.
-func VerifyMembers(ids []evmassign.Identity, proven vrschema.Word) error {
+func VerifyMembers(ids []evmassign.Identity, proven vrword.Word) error {
 	d, err := MembersDigestOf(ids)
 	if err != nil {
 		return err
@@ -142,7 +147,7 @@ type Admission struct {
 	Candidate  vrschema.CandidateV6
 	State      OutputState
 	// Acknowledged is the root's acknowledged result: the retained candidate's Authorization.ResultID, or GENESIS_RESULT.
-	Acknowledged vrschema.Word
+	Acknowledged vrword.Word
 	// Resolved reports a committed RejectResult, Abort closure or acknowledgement of R (a resolved R never gets a Freeze).
 	Resolved bool
 	// Verify is the H3 context: the candidate's PoP context, successor root members, control partition and weight rules, and the
@@ -170,7 +175,7 @@ type Verified struct {
 	Verdicts  []uint8
 	// KSupport is K's own rule support this Freeze's evidence verified (by K's exact bindings), retained with the primary and promoted on
 	// a recovery acknowledgement (design section 7.3).
-	KSupport SupportTable
+	KSupport rulesupport.SupportTable
 }
 
 // V5Of is the candidate v6 as the v5 candidate the H3 checks and the install path read: the same fields, Version 5, no Changes and no
@@ -246,7 +251,7 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 	if c.Kind != evmassign.KindPrimary || c.Authorization == nil || len(c.SourceRef) != 32 {
 		return out, fmt.Errorf("%w: not a primary registry candidate", ErrH3)
 	}
-	r := vrschema.Word(c.SourceRef)
+	r := vrword.Word(c.SourceRef)
 	if a.Resolved {
 		return out, ErrResolved
 	}
@@ -256,7 +261,7 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 	}
 	// (2)
 	if s.ResultID != r || s.OpenOutput != r || o.State != vrschema.OutPublished || o.Predecessor != s.LastAcked || s.LastAcked != a.Acknowledged ||
-		s.PendingPair != (vrschema.Word{}) {
+		s.PendingPair != (vrword.Word{}) {
 		return out, ErrNotOpen
 	}
 	// (3) the candidate's identities, K and registry changes recompute VR's digests; K is the acknowledged committee
@@ -293,7 +298,7 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 	}
 	// (4)
 	n := len(c.Identities)
-	if n < 1 || n > vrschema.MaxCommittee || (!o.Native && !LimitsSatisfied(s.Limits, len(auth.K), n)) {
+	if n < 1 || n > backoff.MaxCommittee || (!o.Native && !LimitsSatisfied(s.Limits, len(auth.K), n)) {
 		return out, fmt.Errorf("%w: %d members under %+v from %d", ErrLimits, n, s.Limits, len(auth.K))
 	}
 	// (5)
@@ -324,8 +329,8 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 		return out, errors.Join(ErrCertificate, err)
 	}
 	// (7)
-	effective := vrschema.Effective(a.Fold.Schedule)
-	if err := vrschema.PrepareTimeGate(a.Fold.SuccessorRootEpoch, a.PrepareUCTime, effective); err != nil {
+	effective := epochrules.Effective(a.Fold.Schedule)
+	if err := epochrules.PrepareTimeGate(a.Fold.SuccessorRootEpoch, a.PrepareUCTime, effective); err != nil {
 		return out, errors.Join(ErrActivation, err)
 	}
 	sup := a.Support // the gate reads the same committed schedule, successor epoch, committees and certificate as everything else

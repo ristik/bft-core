@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"github.com/unicitynetwork/bft-core/evm/assignment/bundle"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -39,7 +40,7 @@ func TestTwoChangedKeyHandoffsRestoreAtEachPhase(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		step, err := handoffdelivery.AssignmentStepOf(bundle, verified)
+		step, err := assignmentbundle.AssignmentStepOf(bundle, verified)
 		if err != nil {
 			return err
 		}
@@ -106,7 +107,7 @@ func TestHistoricalTrustStoreHandoffRefusalsAndReplay(t *testing.T) {
 	require.Equal(t, [32]byte(f.Body.Identity()), gotBodyID)
 	epoch, _ = store.CurrentRootEpoch()
 	require.EqualValues(t, 1, epoch, "proof persistence alone does not activate certification")
-	step, err := handoffdelivery.AssignmentStepOf(bundle, verified)
+	step, err := assignmentbundle.AssignmentStepOf(bundle, verified)
 	require.NoError(t, err)
 	_, err = handoff.TransitionFromInstalledAnchor(bundle.Proof, f.Old, bundle.Body,
 		&rctypes.EpochAnchor{GenesisID: verified.Genesis.ID(), Epoch: verified.Genesis.Epoch,

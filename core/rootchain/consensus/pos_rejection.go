@@ -6,7 +6,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -202,7 +202,7 @@ func (x *ConsensusManager) withMissCertificates(candidates []drctypes.PosControl
 		// only the first VR Expired candidate gets the extra trial, so the plain candidates keep their places within maxPosTrials (#1319 review
 		// P3-4): a request names one result, so no other candidate could carry its certificates anyway
 		if !attached && c.Registry && c.Op == drctypes.OpRejectResult && c.Reject != nil && c.Reject.Misses == nil {
-			if o, err := vrschema.DecodeOutputRejected(c.Data); err == nil && o.Reason == vrschema.RejExpired {
+			if o, err := recordcodec.DecodeOutputRejected(c.Data); err == nil && o.Reason == recordcodec.RejExpired {
 				if ms := x.vrMissCertificates(o.ResultID, c.Reject.Attempt); len(ms) > 0 {
 					attached = true
 					with := c

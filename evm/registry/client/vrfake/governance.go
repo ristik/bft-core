@@ -7,7 +7,7 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -211,11 +211,11 @@ func queueCode(err error) uint8 {
 	switch {
 	case err == nil:
 		return 0
-	case errIs(err, vrschema.ErrUnknownKind):
+	case errIs(err, vrword.ErrUnknownKind):
 		return 1
-	case errIs(err, vrschema.ErrOversize):
+	case errIs(err, vrword.ErrOversize):
 		return 3
-	case errIs(err, vrschema.ErrLength):
+	case errIs(err, vrword.ErrLength):
 		return 4
 	}
 	return 8

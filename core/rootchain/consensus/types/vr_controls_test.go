@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
@@ -163,7 +164,7 @@ func (f *flexU64) UnmarshalJSON(b []byte) error {
 // holder uint8, OutputRejected's reason uint8 and readyBitmap uint16). This codec and vrschema's accept and refuse the same items, both
 // through the encoders and on raw malformed items.
 func TestVRControlNarrowWordsMatchTheFrozenCodec(t *testing.T) {
-	word := func(v uint64) []byte { w := vrschema.U64(v); return w[:] }
+	word := func(v uint64) []byte { w := vrword.U64(v); return w[:] }
 	cat := func(ws ...[]byte) []byte {
 		var out []byte
 		for _, w := range ws {

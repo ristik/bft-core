@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -34,13 +36,13 @@ type CandidateV6 struct {
 	Network            uint64
 	Predecessor        []byte
 	Attempt            uint64
-	RootMembers        []evmassign.RootMember
+	RootMembers        []epochtrust.RootMember
 	OldShardEpoch      uint64
 	OldActiveHash      []byte
 	Assignment         []byte
 	PoPs               []evmassign.PoP
 	Supersedes         *evmassign.Supersession
-	Bindings           []evmassign.Binding
+	Bindings           []epochtrust.Binding
 	Identities         []evmassign.Identity
 	Authorization      *evmassign.Authorization
 	ReplacedAssignment []byte
@@ -64,12 +66,12 @@ func CheckRegistryChanges(rc []RegistryChange) error {
 	for _, c := range rc {
 		k := uint8(c.Kind)
 		if c.Verdict > uint64(VerdictCeiling) {
-			return fmt.Errorf("%w: verdict %d", ErrRange, c.Verdict)
+			return fmt.Errorf("%w: verdict %d", vrword.ErrRange, c.Verdict)
 		}
 		switch k {
 		case KindSetModule, KindSetGovernor, KindCommitteeLimits, KindFeeParams, KindForceRemove:
 			if c.Verdict != uint64(VerdictAccepted) {
-				return fmt.Errorf("%w: kind %d must be Accepted", ErrRange, k)
+				return fmt.Errorf("%w: kind %d must be Accepted", vrword.ErrRange, k)
 			}
 		}
 		scope, err := ChangeScope(k, c.Payload)
@@ -78,7 +80,7 @@ func CheckRegistryChanges(rc []RegistryChange) error {
 		}
 		if scope != "" {
 			if seen[scope] {
-				return fmt.Errorf("%w: second change of scope %s", ErrRange, scope)
+				return fmt.Errorf("%w: second change of scope %s", vrword.ErrRange, scope)
 			}
 			seen[scope] = true
 		}
@@ -90,7 +92,7 @@ func CheckRegistryChanges(rc []RegistryChange) error {
 // total at most 64 KiB, a bindable kind (never ModuleAction).
 func checkRegistryBounds(rc []RegistryChange) error {
 	if len(rc) > MaxBoundTotal {
-		return fmt.Errorf("%w: %d registry changes", ErrOversize, len(rc))
+		return fmt.Errorf("%w: %d registry changes", vrword.ErrOversize, len(rc))
 	}
 	root, total := 0, 0
 	for i, c := range rc {
@@ -98,10 +100,10 @@ func checkRegistryBounds(rc []RegistryChange) error {
 			return ErrOrder
 		}
 		if c.ID == 0 || c.Kind == 0 || c.Kind > uint64(KindForceRemove) || c.Kind == uint64(KindModuleAction) {
-			return fmt.Errorf("%w: change kind %d", ErrUnknownKind, c.Kind)
+			return fmt.Errorf("%w: change kind %d", vrword.ErrUnknownKind, c.Kind)
 		}
 		if len(c.Payload) > MaxChangePayload {
-			return ErrOversize
+			return vrword.ErrOversize
 		}
 		total += len(c.Payload)
 		if RootSide(uint8(c.Kind)) {
@@ -109,7 +111,7 @@ func checkRegistryBounds(rc []RegistryChange) error {
 		}
 	}
 	if root > MaxBoundRootSide || total > MaxBoundPayload {
-		return fmt.Errorf("%w: binding bounds", ErrOversize)
+		return fmt.Errorf("%w: binding bounds", vrword.ErrOversize)
 	}
 	return nil
 }
@@ -126,7 +128,7 @@ func RejectedBitmap(rc []RegistryChange) uint16 {
 }
 
 // ChangesDigestOf is the VR changesDigest of the list (id, kind, keccak256(payload)).
-func ChangesDigestOf(rc []RegistryChange) (Word, error) {
+func ChangesDigestOf(rc []RegistryChange) (vrword.Word, error) {
 	bc := make([]BoundChange, 0, len(rc))
 	for _, c := range rc {
 		bc = append(bc, BoundChange{ID: c.ID, Kind: uint8(c.Kind), PayloadHash: PayloadHash(c.Payload)})
@@ -148,7 +150,7 @@ func (c CandidateV6) Encode() ([]byte, error) {
 		return nil, err
 	}
 	if len(b) > MaxCandidateBytes {
-		return nil, ErrOversize
+		return nil, vrword.ErrOversize
 	}
 	return b, nil
 }
@@ -157,13 +159,13 @@ func (c CandidateV6) Encode() ([]byte, error) {
 // to the bytes read, so DecodeCandidateV6 refuses it.
 func (c CandidateV6) canonicalLists() CandidateV6 {
 	if c.RootMembers == nil {
-		c.RootMembers = []evmassign.RootMember{}
+		c.RootMembers = []epochtrust.RootMember{}
 	}
 	if c.PoPs == nil {
 		c.PoPs = []evmassign.PoP{}
 	}
 	if c.Bindings == nil {
-		c.Bindings = []evmassign.Binding{}
+		c.Bindings = []epochtrust.Binding{}
 	}
 	if c.Identities == nil {
 		c.Identities = []evmassign.Identity{}
@@ -191,7 +193,7 @@ func DecodeCandidateV6(data []byte) (CandidateV6, error) {
 		Body   CandidateV6
 	}
 	if len(data) == 0 || len(data) > MaxCandidateBytes {
-		return CandidateV6{}, ErrLength
+		return CandidateV6{}, vrword.ErrLength
 	}
 	if err := types.Cbor.Unmarshal(data, &w); err != nil || w.Domain != candidateDomain {
 		return CandidateV6{}, ErrCanonical

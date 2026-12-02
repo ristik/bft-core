@@ -3,7 +3,6 @@ package recordsfeed
 import (
 	"context"
 	"errors"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"net"
 	"testing"
 	"time"
@@ -11,11 +10,11 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	p2p "github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 type serverFake struct {
@@ -193,7 +192,7 @@ func TestTheServerNeverReturnsMoreThanABatchWhateverIsAsked(t *testing.T) {
 	require.Len(t, wire, MaxBatch)
 }
 
-func keyOf(t *testing.T, origin evmroot.RootOriginV2) CutKey {
+func keyOf(t *testing.T, origin observation.RootOriginV2) CutKey {
 	t.Helper()
 	key, err := KeyOf(origin)
 	require.NoError(t, err)

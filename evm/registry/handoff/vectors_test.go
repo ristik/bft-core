@@ -11,7 +11,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -110,7 +111,7 @@ func TestFrozenHandoffVectors(t *testing.T) {
 			msg, err := a.SignedBytes()
 			require.NoError(t, err)
 			require.Equal(t, hx(t, ex["signedBytes"].(string)), msg, v.Name)
-			require.NoError(t, vrschema.Verify(hx(t, in["signerKey"].(string)), a.Sig, msg))
+			require.NoError(t, possession.VerifySignature(hx(t, in["signerKey"].(string)), a.Sig, msg))
 			again, err := types.Cbor.Marshal(a)
 			require.NoError(t, err)
 			require.Equal(t, hx(t, ex["bytes"].(string)), again)
@@ -121,7 +122,7 @@ func TestFrozenHandoffVectors(t *testing.T) {
 				env, err := r.EnvelopeBytes()
 				require.NoError(t, err)
 				require.Equal(t, hx(t, ex["envelopeBytes"].(string)), env, v.Name)
-				require.NoError(t, vrschema.Verify(hx(t, in["signerKey"].(string)), r.EnvelopeSig, env))
+				require.NoError(t, possession.VerifySignature(hx(t, in["signerKey"].(string)), r.EnvelopeSig, env))
 			} else {
 				_, err := vrschema.DecodeReadiness(hx(t, in["bytes"].(string)))
 				require.Error(t, err, v.Name)
@@ -159,7 +160,7 @@ func TestFrozenHandoffVectors(t *testing.T) {
 		in, ex := decode(t, v.Input), decode(t, v.Expect)
 		switch v.Op {
 		case "view.replay":
-			var r vrschema.HandoffViewReplay
+			var r backoff.HandoffViewReplay
 			raw, _ := json.Marshal(in["replay"])
 			require.NoError(t, json.Unmarshal(raw, &r))
 			err := vrhandoff.VerifyHandoffView(r, num(t, in["view"]), num(t, in["blockUcTime"]))
@@ -178,16 +179,16 @@ func TestFrozenHandoffVectors(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &tr))
 			j := ex["judgment"].(map[string]any)
 			if tr.TOverride != 0 {
-				require.Equal(t, num(t, j["residenceWaitMs"]), vrschema.ResidenceWaitMillis(tr.TOverride), v.Name)
+				require.Equal(t, num(t, j["residenceWaitMs"]), backoff.ResidenceWaitMillis(tr.TOverride), v.Name)
 				break
 			}
 			secs, never := vrhandoff.ViewTimeoutSeconds(tr.Level, tr.View, tr.Assemblers)
 			require.Equal(t, num(t, j["tSeconds"]), secs, v.Name)
 			require.Equal(t, j["never"], never, v.Name)
-			wait, finite := vradmit.ResidenceWaitMillis(tr.Level, tr.View, tr.Assemblers)
+			wait, finite := backoff.ViewResidenceWaitMillis(tr.Level, tr.View, tr.Assemblers)
 			require.Equal(t, !never, finite)
 			require.Equal(t, num(t, j["residenceWaitMs"]), wait, v.Name)
-			err := vrhandoff.VerifyHandoffView(vrschema.HandoffViewReplay{IntentDerivable: true, CommittedView: tr.View, BackoffAgrees: true, OpenUCTime: tr.OpenUCTime,
+			err := vrhandoff.VerifyHandoffView(backoff.HandoffViewReplay{IntentDerivable: true, CommittedView: tr.View, BackoffAgrees: true, OpenUCTime: tr.OpenUCTime,
 				Level: tr.Level, N: tr.Assemblers, InBlock: 1}, tr.View+1, tr.ProposalUC)
 			require.Equal(t, j["replayValid"], err == nil, v.Name)
 		default:

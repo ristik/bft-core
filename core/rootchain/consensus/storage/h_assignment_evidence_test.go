@@ -12,7 +12,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -425,7 +425,7 @@ func TestRootOnlyFreezeMustCommitTheOperatorCandidate(t *testing.T) {
 			for _, m := range f.rootMembers()[:3] {
 				ws = append(ws, trust.Member{StakingID: m.NodeID, NodeID: m.NodeID, ConsensusKey: m.Key, Weight: 1})
 			}
-			d, err := evmroot.D4OperatorCandidateDigest(ws)
+			d, err := handoffstate.D4OperatorCandidateDigest(ws)
 			require.NoError(t, err)
 			return d[:]
 		},

@@ -9,11 +9,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -80,7 +80,7 @@ func newV3Freeze(t *testing.T) *v3Freeze {
 	link, err := f.rules.Prior(5, 1, 1, predec)
 	require.NoError(t, err)
 	f.body = V3Body{ID: sha256.Sum256(f.rawBody), Network: 5, Epoch: 2, EarliestActivation: 7, StateSummary: bytes.Repeat([]byte{3}, 32),
-		ChangeRecordHash: evmroot.D4CandidateContextHash(5, predec, 0, f.candidate, 7), PredecessorHash: link,
+		ChangeRecordHash: handoffstate.D4CandidateContextHash(5, predec, 0, f.candidate, 7), PredecessorHash: link,
 		Operator: [32]byte(f.candidate)} // the fake body's members' operator candidate is the one it commits: a root-only V3 body (#1381 review)
 	f.rules.bodies[string(f.rawBody)] = f.body
 	f.auth = &v1HandoffAuthority{trust: tb, predecessor: predec, priorVersion: 1, v3: f.rules}
@@ -89,7 +89,7 @@ func newV3Freeze(t *testing.T) *v3Freeze {
 
 func (f *v3Freeze) record() handoffstate.OrderedHandoffRecord {
 	return handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: 3, ActivationRound: 7, PredecessorBodyID: f.predec,
-		NextBodyID: f.body.ID[:], FrozenID: evmroot.D4FrozenID(f.body.ID[:], f.body.StateSummary, f.parent, f.candidate, 0, f.predec),
+		NextBodyID: f.body.ID[:], FrozenID: handoffstate.D4FrozenID(f.body.ID[:], f.body.StateSummary, f.parent, f.candidate, 0, f.predec),
 		SuccessorTRHash: make([]byte, 32), Kind: "freeze"}
 }
 
@@ -182,7 +182,7 @@ func TestV3FreezeIsAdmittedUnderTheWeightedRulesAndEveryRefusalIsItsOwn(t *testi
 	})
 	refused("another body identity", ErrFreezeV3Context, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		rec.NextBodyID = bytes.Repeat([]byte{7}, 32)
-		rec.FrozenID = evmroot.D4FrozenID(rec.NextBodyID, g.body.StateSummary, g.parent, g.candidate, 0, g.predec)
+		rec.FrozenID = handoffstate.D4FrozenID(rec.NextBodyID, g.body.StateSummary, g.parent, g.candidate, 0, g.predec)
 		return good(g, rec)
 	})
 	refused("readiness receipts refused", ErrFreezeV3Receipts, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
@@ -290,9 +290,9 @@ func TestFreezeAssignmentRulesFollowTheCompanionVersion(t *testing.T) {
 		Epoch: 1, Validators: nodes}
 	require.NoError(t, evmassign.ValidateAssignmentWith(freezeAssignmentRules(freezeV3Version), weighted), "a V3 companion admits the weighted successor")
 	for _, version := range []uint64{1, 2} {
-		require.ErrorIs(t, evmassign.ValidateAssignmentWith(freezeAssignmentRules(version), weighted), evmassign.ErrAssignment, "version %d keeps the unit rules", version)
+		require.ErrorIs(t, evmassign.ValidateAssignmentWith(freezeAssignmentRules(version), weighted), epochtrust.ErrAssignment, "version %d keeps the unit rules", version)
 	}
 	zero := *weighted
 	zero.Validators = []*types.NodeInfo{{NodeID: nodes[0].NodeID, SigKey: nodes[0].SigKey, Stake: 0}, nodes[1]}
-	require.ErrorIs(t, evmassign.ValidateAssignmentWith(freezeAssignmentRules(freezeV3Version), &zero), evmassign.ErrAssignment, "the bound still holds")
+	require.ErrorIs(t, evmassign.ValidateAssignmentWith(freezeAssignmentRules(freezeV3Version), &zero), epochtrust.ErrAssignment, "the bound still holds")
 }

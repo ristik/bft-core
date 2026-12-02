@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -37,7 +38,7 @@ func TestCommitteeLimitsEdgesOnAModuleOutput(t *testing.T) {
 			}
 			// a native output is exempt from the limits whatever they are
 			n := newWorld(t)
-			n.snap, n.pol, n.native = vrschema.Word{}, vrschema.Word{}, true
+			n.snap, n.pol, n.native = vrword.Word{}, vrword.Word{}, true
 			n.build()
 			n.state.Limits = c.limits
 			_, err = VerifyRegistryOutput(n.admission())

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -27,7 +29,7 @@ func newAggregatorFixture(t *testing.T) aggregatorFixture {
 		T2Timeout: 2500 * time.Millisecond, Epoch: 0, EpochStart: 1,
 		PartitionParams: map[string]string{"proof_type": "aggregator_rsmt_v1"}, Validators: []*types.NodeInfo{old.info}}
 	next := []keyed{newKey(t, "agg-new")}
-	succ, err := NewSuccessor(current, []*types.NodeInfo{next[0].info})
+	succ, err := epochtrust.NewSuccessor(current, []*types.NodeInfo{next[0].info})
 	require.NoError(t, err)
 	return aggregatorFixture{current: current, succ: succ, keys: next,
 		ctx: PoPContext{Network: 5, Attempt: 1, Predecessor: [32]byte{1}}}
@@ -85,15 +87,15 @@ func TestValidateChangesRefusals(t *testing.T) {
 	})
 	t.Run("the EVM shard and the control partition are not targets", func(t *testing.T) {
 		evm := newAggregatorFixture(t)
-		evm.current.PartitionTypeID = EVMPartitionTypeID
-		evmSucc, err := NewSuccessor(evm.current, []*types.NodeInfo{evm.keys[0].info})
+		evm.current.PartitionTypeID = epochtrust.EVMPartitionTypeID
+		evmSucc, err := epochtrust.NewSuccessor(evm.current, []*types.NodeInfo{evm.keys[0].info})
 		require.NoError(t, err)
 		evm.succ = evmSucc
 		_, err = ValidateChanges([]Change{evm.change(t)}, nil, evm.ctx, testControlPartition)
 		require.ErrorIs(t, err, ErrChange)
 		control := newAggregatorFixture(t)
 		control.current.PartitionID = testControlPartition
-		cs, err := NewSuccessor(control.current, []*types.NodeInfo{control.keys[0].info})
+		cs, err := epochtrust.NewSuccessor(control.current, []*types.NodeInfo{control.keys[0].info})
 		require.NoError(t, err)
 		control.succ = cs
 		_, err = ValidateChanges([]Change{control.change(t)}, nil, control.ctx, testControlPartition)
@@ -151,26 +153,26 @@ func TestVerifyChangeInstalledIsValidatorsOnly(t *testing.T) {
 	t.Run("the installed configuration must be the expected one", func(t *testing.T) {
 		moved := clonePDR(t, a.current)
 		moved.T2Timeout += time.Second
-		require.ErrorIs(t, VerifyChangeInstalled(decode(a.change(t)), moved), ErrContext)
+		require.ErrorIs(t, VerifyChangeInstalled(decode(a.change(t)), moved), handoffstate.ErrCandidateContext)
 	})
 	t.Run("the successor epoch is the installed one plus one", func(t *testing.T) {
 		later := clonePDR(t, a.current)
 		later.Epoch = 3
 		d := decode(a.change(t))
 		d.Replace.ExpectedOldPDRHash = mustHash(t, later)
-		require.ErrorIs(t, VerifyChangeInstalled(d, later), ErrEpoch)
+		require.ErrorIs(t, VerifyChangeInstalled(d, later), epochtrust.ErrEpoch)
 	})
 	t.Run("a missing or EVM target is refused", func(t *testing.T) {
 		require.ErrorIs(t, VerifyChangeInstalled(decode(a.change(t)), nil), ErrChange)
 		evm := clonePDR(t, a.current)
-		evm.PartitionTypeID = EVMPartitionTypeID
+		evm.PartitionTypeID = epochtrust.EVMPartitionTypeID
 		require.ErrorIs(t, VerifyChangeInstalled(decode(a.change(t)), evm), ErrChange)
 	})
 }
 
 func mustHash(t *testing.T, p *types.PartitionDescriptionRecord) []byte {
 	t.Helper()
-	h, err := PDRHash(p)
+	h, err := epochtrust.PDRHash(p)
 	require.NoError(t, err)
 	return h[:]
 }
@@ -180,10 +182,10 @@ func TestCouplingKeysAreGloballyDistinctAcrossRoles(t *testing.T) {
 	f := newFixture(t)
 	root := rootOf("r", 2)
 	bindings := bindingsFor(root, f.succ)
-	require.NoError(t, ValidateCoupling(root, f.succ, bindings))
+	require.NoError(t, epochtrust.ValidateCoupling(root, f.succ, bindings))
 	// Root entity r1 uses the key of the EVM validator bound to r3: not its own pair, still refused.
-	shared := append([]RootMember(nil), root...)
+	shared := append([]epochtrust.RootMember(nil), root...)
 	shared[0].Key = bytes.Clone(f.succ.Validators[2].SigKey)
-	require.ErrorIs(t, ValidateCoupling(shared, f.succ, bindings), ErrCoupling)
-	require.ErrorContains(t, ValidateCoupling(shared, f.succ, bindings), "signing key of root entity")
+	require.ErrorIs(t, epochtrust.ValidateCoupling(shared, f.succ, bindings), epochtrust.ErrCoupling)
+	require.ErrorContains(t, epochtrust.ValidateCoupling(shared, f.succ, bindings), "signing key of root entity")
 }

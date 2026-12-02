@@ -22,7 +22,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
@@ -84,7 +84,7 @@ func newOperatorAssignmentFixture(t *testing.T, extra ...*types.PartitionDescrip
 	}
 	f.current = &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
 		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 5 * time.Second, Epoch: 0, EpochStart: 1,
-		PartitionParams: map[string]string{"seal_registry_genesis": "g", evmassign.CouplingParam: "true",
+		PartitionParams: map[string]string{"seal_registry_genesis": "g", trust.CouplingParam: "true",
 			// replacing one of four equal members moves D to 1/2: the fixture states the wider (committed) policy it rotates under
 			storage.ParamContinuityMaxDist: "1/2"}, Validators: infos}
 	require.NoError(t, orchestration.AddShardConfig(f.current))
@@ -155,9 +155,9 @@ func rootMembersOf(tb *types.RootTrustBaseV1) []trust.RootMember {
 // incumbent is the last acknowledged committee: the old root committee bound to ev-a..ev-d in sorted order.
 func (f *operatorAssignmentFixture) incumbent() ([]evmassign.Identity, [32]byte) {
 	root := rootMembersOf(f.old)
-	bindings := make([]evmassign.Binding, len(root))
+	bindings := make([]trust.Binding, len(root))
 	for i, m := range root {
-		bindings[i] = evmassign.Binding{RootNodeID: m.NodeID, EVMNodeID: f.oldKeys[i].id}
+		bindings[i] = trust.Binding{RootNodeID: m.NodeID, EVMNodeID: f.oldKeys[i].id}
 	}
 	ids := identityfix.Identities(root, f.current, bindings)
 	d, err := evmassign.IdentitiesDigest(ids)
@@ -172,20 +172,20 @@ func (f *operatorAssignmentFixture) incumbent() ([]evmassign.Identity, [32]byte)
 }
 
 // bindings pairs the sorted committee of next with the successor validators in order.
-func (f *operatorAssignmentFixture) bindings(succ *types.PartitionDescriptionRecord, next *types.RootTrustBaseV1) []evmassign.Binding {
+func (f *operatorAssignmentFixture) bindings(succ *types.PartitionDescriptionRecord, next *types.RootTrustBaseV1) []trust.Binding {
 	oldIDs := rootIDs(f.old)
 	evmOf := map[string]string{}
 	for i, id := range oldIDs {
 		evmOf[id] = f.oldKeys[i].id // every continuing entity keeps its delegated validator
 	}
 	ids := rootIDs(next)
-	out := make([]evmassign.Binding, len(ids))
+	out := make([]trust.Binding, len(ids))
 	for i, id := range ids {
 		evm, ok := evmOf[id]
 		if !ok {
 			evm = "ev-e" // the replacing entity
 		}
-		out[i] = evmassign.Binding{RootNodeID: id, EVMNodeID: evm}
+		out[i] = trust.Binding{RootNodeID: id, EVMNodeID: evm}
 	}
 	return out
 }
@@ -196,7 +196,7 @@ func (f *operatorAssignmentFixture) succForBindings(t *testing.T) *types.Partiti
 	for _, k := range f.nextKeys {
 		infos = append(infos, k.info)
 	}
-	succ, err := evmassign.NewSuccessor(f.current, infos)
+	succ, err := trust.NewSuccessor(f.current, infos)
 	require.NoError(t, err)
 	return succ
 }
@@ -208,13 +208,13 @@ func (f *operatorAssignmentFixture) proposal(t *testing.T, mutate ...func(*evmas
 
 // proposalFor is proposal for the successor committee next; rebind, when set, edits the bindings before the identity records and
 // proofs are derived from them, so the proposal stays internally consistent.
-func (f *operatorAssignmentFixture) proposalFor(t *testing.T, next *types.RootTrustBaseV1, rebind func([]evmassign.Binding), mutate ...func(*evmassign.PoPContext)) *evmassign.Proposal {
+func (f *operatorAssignmentFixture) proposalFor(t *testing.T, next *types.RootTrustBaseV1, rebind func([]trust.Binding), mutate ...func(*evmassign.PoPContext)) *evmassign.Proposal {
 	t.Helper()
 	infos := make([]*types.NodeInfo, 0, len(f.nextKeys))
 	for _, k := range f.nextKeys {
 		infos = append(infos, k.info)
 	}
-	succ, err := evmassign.NewSuccessor(f.current, infos)
+	succ, err := trust.NewSuccessor(f.current, infos)
 	require.NoError(t, err)
 	ctx := evmassign.PoPContext{Network: 5, Attempt: 0}
 	copy(ctx.Predecessor[:], f.predecessor)
@@ -274,7 +274,7 @@ func TestOperatorBuildsAssignmentCandidateAndEndorsersVerifyIt(t *testing.T) {
 	// The body's change-record context binds that digest.
 	body, err := storage.DecodeHandoffBody(plan.Body)
 	require.NoError(t, err)
-	require.Equal(t, evmroot.D4CandidateContextHash(5, f.predecessor, plan.Attempt, plan.Candidate, body.EarliestActivation), body.ChangeRecordHash)
+	require.Equal(t, handoffstate.D4CandidateContextHash(5, f.predecessor, plan.Attempt, plan.Candidate, body.EarliestActivation), body.ChangeRecordHash)
 
 	require.NoError(t, f.cm.endorseHandoffAtState(context.Background(), plan, f.preparedState(t, plan)))
 	require.Len(t, f.cm.handoffPlans, 1)
@@ -313,7 +313,7 @@ func TestOperatorRefusesBadAssignmentProposalsBeforeAnyEndorsement(t *testing.T)
 		{"EVM-only change that is not a binding replacement (committee unchanged)", func(t *testing.T, f *operatorAssignmentFixture) (*types.RootTrustBaseV1, *abdrc.StateMsg, *evmassign.Proposal) {
 			// the committee is unchanged, its last entity delegates the new validator ev-e, and two entities swap their kept delegates
 			// (ev-a, ev-b): only ev-e alone would be a binding replacement (#1286), the swap is not
-			p := f.proposalFor(t, f.sameRoot, func(b []evmassign.Binding) {
+			p := f.proposalFor(t, f.sameRoot, func(b []trust.Binding) {
 				for i := range b {
 					switch b[i].EVMNodeID {
 					case "ev-d":
@@ -331,12 +331,12 @@ func TestOperatorRefusesBadAssignmentProposalsBeforeAnyEndorsement(t *testing.T)
 			p := f.proposal(t)
 			p.Bindings = p.Bindings[:len(p.Bindings)-1]
 			return f.next, f.state, p
-		}, evmassign.ErrCoupling},
+		}, trust.ErrCoupling},
 		{"binding to an EVM key that is not in the set", func(t *testing.T, f *operatorAssignmentFixture) (*types.RootTrustBaseV1, *abdrc.StateMsg, *evmassign.Proposal) {
 			p := f.proposal(t)
 			p.Bindings[0].EVMNodeID = "nobody"
 			return f.next, f.state, p
-		}, evmassign.ErrCoupling},
+		}, trust.ErrCoupling},
 		{"acknowledgement still pending", func(t *testing.T, f *operatorAssignmentFixture) (*types.RootTrustBaseV1, *abdrc.StateMsg, *evmassign.Proposal) {
 			f.state.CommittedHead.ShardInfo[0].IRTR.Epoch = 1
 			return f.next, f.state, f.proposal(t)
@@ -350,7 +350,7 @@ func TestOperatorRefusesBadAssignmentProposalsBeforeAnyEndorsement(t *testing.T)
 			p := f.proposal(t)
 			p.Validators = append(p.Validators, &types.NodeInfo{NodeID: "ev-z", SigKey: f.nextKeys[1].info.SigKey, Stake: 1})
 			return f.next, f.state, p
-		}, evmassign.ErrValidators},
+		}, trust.ErrValidators},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -366,7 +366,7 @@ func TestOperatorRefusesBadAssignmentProposalsBeforeAnyEndorsement(t *testing.T)
 		f := newOperatorAssignmentFixture(t)
 		_, err := f.cm.buildHandoffPlanFromState(f.next, f.state, nil)
 		require.ErrorIs(t, err, ErrHandoffApproval)
-		require.ErrorIs(t, err, evmassign.ErrCoupling)
+		require.ErrorIs(t, err, trust.ErrCoupling)
 	})
 	t.Run("a pending acknowledgement also refuses a root-only handoff", func(t *testing.T) {
 		f := newOperatorAssignmentFixture(t)
@@ -408,7 +408,7 @@ func TestOperatorBuildsAndVerifiesAnAggregatorKeyReplacement(t *testing.T) {
 		return f, sf
 	}
 	change := func(t *testing.T, f *operatorAssignmentFixture, sf shardFixture, installed *types.PartitionDescriptionRecord, mutate func(*types.PartitionDescriptionRecord)) evmassign.Change {
-		succ, err := evmassign.NewSuccessor(installed, []*types.NodeInfo{sf.nextKey.info})
+		succ, err := trust.NewSuccessor(installed, []*types.NodeInfo{sf.nextKey.info})
 		require.NoError(t, err)
 		if mutate != nil {
 			mutate(succ)
@@ -452,7 +452,7 @@ func TestOperatorBuildsAndVerifiesAnAggregatorKeyReplacement(t *testing.T) {
 			stale := *sf.conf
 			stale.T2Timeout += time.Second
 			return []evmassign.Change{change(t, f, sf, &stale, nil)}
-		}, evmassign.ErrContext},
+		}, handoffstate.ErrCandidateContext},
 		{"a shard that does not exist", func(t *testing.T, f *operatorAssignmentFixture, sf shardFixture) []evmassign.Change {
 			ghost := *sf.conf
 			ghost.PartitionID = 77
@@ -464,7 +464,7 @@ func TestOperatorBuildsAndVerifiesAnAggregatorKeyReplacement(t *testing.T) {
 			return []evmassign.Change{ch}
 		}, evmassign.ErrUnsupportedChange},
 		{"a possession proof for another attempt", func(t *testing.T, f *operatorAssignmentFixture, sf shardFixture) []evmassign.Change {
-			succ, err := evmassign.NewSuccessor(sf.conf, []*types.NodeInfo{sf.nextKey.info})
+			succ, err := trust.NewSuccessor(sf.conf, []*types.NodeInfo{sf.nextKey.info})
 			require.NoError(t, err)
 			ctx := evmassign.PoPContext{Network: 5, Attempt: 3}
 			copy(ctx.Predecessor[:], f.predecessor)
@@ -555,7 +555,7 @@ func TestPlannerRefusesASupersessionThatWouldOverflowTheChain(t *testing.T) {
 func TestTheAcknowledgedConfigurationIsTheOneAtTheCertifiedEpoch(t *testing.T) {
 	later := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
 		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 3 * time.Second, Epoch: 1, EpochStart: 100,
-		PartitionParams: map[string]string{"seal_registry_genesis": "g", evmassign.CouplingParam: "true", storage.ParamContinuityMaxDist: "1/2"}}
+		PartitionParams: map[string]string{"seal_registry_genesis": "g", trust.CouplingParam: "true", storage.ParamContinuityMaxDist: "1/2"}}
 	f := newOperatorAssignmentFixture(t)
 	shard := func(epoch uint64) abdrc.ShardInfo {
 		return abdrc.ShardInfo{Partition: 8, IR: &types.InputRecord{BlockHash: f.parent, Epoch: epoch}}

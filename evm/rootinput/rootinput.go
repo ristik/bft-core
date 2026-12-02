@@ -31,6 +31,8 @@ import (
 	"errors"
 	"fmt"
 
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/evm/rootmodel"
@@ -60,9 +62,6 @@ var (
 
 // TrustBases resolves the root trust base for a root epoch. It is the caller's own store —
 // shardnode.TrustBaseStore satisfies it — never anything travelling with a certificate.
-type TrustBases interface {
-	GetByEpoch(ctx context.Context, epoch uint64) (*types.RootTrustBaseV1, error)
-}
 
 /*
 Context is everything the verifier owns: what this node is configured to be, where its trust comes
@@ -78,7 +77,7 @@ type Context struct {
 	PartitionID   types.PartitionID
 	ShardID       types.ShardID
 	ShardConfHash []byte // the configured configuration commitment (#134), 32 bytes
-	TrustBases    TrustBases
+	TrustBases    observation.TrustBases
 
 	Round                uint64 // n — the authorized shard round the caller is deriving
 	ParentHash           []byte // h_parent — the pinned certified EVM parent block hash, 32 bytes
@@ -96,8 +95,8 @@ type Context struct {
 // originals afterwards cannot change what was authenticated or what the commitment covers.
 type Result struct {
 	Input       evmroot.RootInput
-	Encoded     []byte         // canonical deterministic CBOR of Input
-	Commitment  evmroot.Hash32 // extraData = SHA-256(Encoded)
+	Encoded     []byte            // canonical deterministic CBOR of Input
+	Commitment  epochtrust.Hash32 // extraData = SHA-256(Encoded)
 	Authorizing evmroot.AuthorizingRef
 	Certificate *types.UnicityCertificate
 	Technical   *certification.TechnicalRecord
@@ -206,7 +205,7 @@ func Derive(ctx context.Context, c Context, uc *types.UnicityCertificate, tr *ce
 		AuthorizedEpoch: ownedTR.Epoch,
 		ParentHash:      parentHash,
 		Origin:          origin,
-		TE: evmroot.TechnicalRecord{
+		TE: observation.TechnicalRecord{
 			Round:    ownedTR.Round,
 			Epoch:    ownedTR.Epoch,
 			Leader:   ownedTR.Leader,

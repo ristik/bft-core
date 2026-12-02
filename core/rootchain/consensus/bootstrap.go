@@ -13,6 +13,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
@@ -23,7 +24,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -143,7 +143,7 @@ func (x *ConsensusManager) InstallEpochBundle(incoming handoffdelivery.Bundle) (
 type checkedEpochBundle struct {
 	old        *basetypes.RootTrustBaseV1
 	oldSigning votesig.Config
-	v          evmroot.VerifiedHandoff
+	v          handoffmodel.VerifiedHandoff
 	g          handoffstate.EpochGenesis
 	projected  *basetypes.RootTrustBaseV1
 	bodyID     [32]byte
@@ -200,10 +200,10 @@ func (x *ConsensusManager) checkEpochBundle(incoming handoffdelivery.Bundle) (ch
 	if err != nil {
 		return checkedEpochBundle{}, fmt.Errorf("old handoff commit proof: %w", err)
 	}
-	v := evmroot.VerifiedHandoff{RecordID: bytes.Clone(verified.RecordID[:]), Root: bytes.Clone(verified.StateRoot[:]),
+	v := handoffmodel.VerifiedHandoff{RecordID: bytes.Clone(verified.RecordID[:]), Root: bytes.Clone(verified.StateRoot[:]),
 		ControlDigest: bytes.Clone(verified.ControlDigest[:]), OrderRound: verified.OrderRound,
 		CommitSealRound: verified.CommitSealRound, Epoch: verified.SignerEpoch, Record: proof.Record}
-	g, err := evmroot.DeriveEpochGenesis(v, body)
+	g, err := handoffmodel.DeriveEpochGenesis(v, body)
 	if err != nil {
 		return checkedEpochBundle{}, fmt.Errorf("derive epoch genesis: %w", err)
 	}

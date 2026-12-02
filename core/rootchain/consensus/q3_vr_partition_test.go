@@ -7,11 +7,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -48,19 +47,19 @@ func vrRegistry(t *testing.T) func(extra []*types.PartitionDescriptionRecord) []
 		require.NoError(t, err)
 
 		cur := byPartition[vrUpdated]
-		succ, err := evmassign.NewSuccessor(cur, cur.Validators)
+		succ, err := epochtrust.NewSuccessor(cur, cur.Validators)
 		require.NoError(t, err)
 		succ.T2Timeout = 9 * time.Second
-		h, err := evmassign.PDRHash(cur)
+		h, err := epochtrust.PDRHash(cur)
 		require.NoError(t, err)
 		update, err := vrschema.EncodeChange(vrschema.KindUpdatePartition, uint64(vrUpdated), cur.ShardID.Bytes(), h, cbor(succ))
 		require.NoError(t, err)
 
 		old := byPartition[vrReplaced]
 		_, next := testutils.CreateTestNodes(t, 1)
-		repl, err := evmassign.NewSuccessor(old, next)
+		repl, err := epochtrust.NewSuccessor(old, next)
 		require.NoError(t, err)
-		oh, err := evmassign.PDRHash(old)
+		oh, err := epochtrust.PDRHash(old)
 		require.NoError(t, err)
 		replace, err := vrschema.EncodeChange(vrschema.KindReplaceAggregator, uint64(vrReplaced), old.ShardID.Bytes(), oh, cbor(repl), []byte{0x80})
 		require.NoError(t, err)

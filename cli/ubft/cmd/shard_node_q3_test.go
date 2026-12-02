@@ -15,11 +15,11 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/engineapi"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3process"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -431,7 +431,7 @@ func newStageFixture(t *testing.T) stageFixture {
 	prior, err := q3format.Prior{Network: body.Network, Epoch: tipEpoch, BodyVersion: tipVersion, Identity: tipID[:]}.Hash()
 	require.NoError(t, err)
 	body.PredecessorHash = prior
-	body.ChangeRecordHash = evmroot.D4CandidateContextHash(body.Network, tipID[:], 1, digest[:], body.EarliestActivation)
+	body.ChangeRecordHash = handoffstate.D4CandidateContextHash(body.Network, tipID[:], 1, digest[:], body.EarliestActivation)
 	var called [][]string
 	st := &shardQ3Staging{
 		cfg:      func() (q3format.ProtocolConfig, error) { return body.Config, nil },

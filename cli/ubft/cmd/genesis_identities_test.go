@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
@@ -25,7 +26,7 @@ const genesisNetwork = types.NetworkID(5)
 type genesisDeployment struct {
 	tb       *types.RootTrustBaseV1
 	conf     *types.PartitionDescriptionRecord
-	bindings []evmassign.Binding
+	bindings []epochtrust.Binding
 }
 
 func newGenesisDeployment(t *testing.T) genesisDeployment {
@@ -39,12 +40,12 @@ func newGenesisDeployment(t *testing.T) genesisDeployment {
 		tb: &types.RootTrustBaseV1{NetworkID: genesisNetwork, Epoch: 1, RootNodes: roots, QuorumThreshold: 3},
 		conf: &types.PartitionDescriptionRecord{Version: 1, NetworkID: genesisNetwork, PartitionID: 8, ShardID: types.ShardID{}, PartitionTypeID: 8,
 			TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 2500 * time.Millisecond, Validators: evms, Epoch: 0, EpochStart: 1,
-			PartitionParams: map[string]string{evmassign.CouplingParam: "true",
+			PartitionParams: map[string]string{epochtrust.CouplingParam: "true",
 				// the DEV continuity budget (D <= 1/4) does not allow any reweighting of a four-member committee; a weighted rotation commits its own
 				storage.ParamContinuityMaxDist: "1/1"}},
 	}
 	for i := range roots {
-		d.bindings = append(d.bindings, evmassign.Binding{RootNodeID: roots[i].NodeID, EVMNodeID: evms[i].NodeID})
+		d.bindings = append(d.bindings, epochtrust.Binding{RootNodeID: roots[i].NodeID, EVMNodeID: evms[i].NodeID})
 	}
 	return d
 }
@@ -104,8 +105,8 @@ func TestThePoAGenesisIdentitiesAreDerivedFromTheCommitteeAndAreValid(t *testing
 		cause  error
 	}{
 		"a binding to a node that is not in the genesis": {func(d *genesisDeployment) { d.bindings[0].EVMNodeID = "nobody" }, ErrGenesisIdentities},
-		"an EVM validator that is not bound":             {func(d *genesisDeployment) { d.bindings = d.bindings[:3] }, evmassign.ErrCoupling},
-		"unequal weights across a pair":                  {func(d *genesisDeployment) { d.conf.Validators[1].Stake = 2 }, evmassign.ErrCoupling},
+		"an EVM validator that is not bound":             {func(d *genesisDeployment) { d.bindings = d.bindings[:3] }, epochtrust.ErrCoupling},
+		"unequal weights across a pair":                  {func(d *genesisDeployment) { d.conf.Validators[1].Stake = 2 }, epochtrust.ErrCoupling},
 	} {
 		bad := newGenesisDeployment(t)
 		tc.mutate(&bad)
@@ -173,22 +174,22 @@ func TestTheGenesisIdentitiesFileIsRefusedWhenItIsNotThisGenesis(t *testing.T) {
 	require.NoError(t, seedGenesisIdentities(control.orchestration(t), control.tb, []*types.PartitionDescriptionRecord{control.conf}, control.file(t, same(ids))), "control")
 
 	refused("a root key that is not the trust base's", evmassign.ErrIdentity, func(ids []evmassign.Identity) []evmassign.Identity {
-		ids[0].RootKey = bytes.Repeat([]byte{0x02}, evmassign.KeyLen)
+		ids[0].RootKey = bytes.Repeat([]byte{0x02}, epochtrust.KeyLen)
 		return ids
 	}, nil)
 	refused("an EVM key that is not the validator's", evmassign.ErrIdentity, func(ids []evmassign.Identity) []evmassign.Identity {
-		ids[1].EVMKey = bytes.Repeat([]byte{0x03}, evmassign.KeyLen)
+		ids[1].EVMKey = bytes.Repeat([]byte{0x03}, epochtrust.KeyLen)
 		return ids
 	}, nil)
 	refused("a weight that is not the member's", evmassign.ErrIdentity, func(ids []evmassign.Identity) []evmassign.Identity {
 		ids[2].Weight = 5
 		return ids
 	}, nil)
-	refused("a record for a root node that is not in the genesis", evmassign.ErrCoupling, func(ids []evmassign.Identity) []evmassign.Identity {
+	refused("a record for a root node that is not in the genesis", epochtrust.ErrCoupling, func(ids []evmassign.Identity) []evmassign.Identity {
 		ids[3].RootNodeID = "stranger"
 		return ids
 	}, nil)
-	refused("a committee record missing", evmassign.ErrCoupling, func(ids []evmassign.Identity) []evmassign.Identity { return ids[:3] }, nil)
+	refused("a committee record missing", epochtrust.ErrCoupling, func(ids []evmassign.Identity) []evmassign.Identity { return ids[:3] }, nil)
 	refused("no coupled genesis shard", ErrGenesisIdentities, same, func(d *genesisDeployment) []*types.PartitionDescriptionRecord {
 		plain := *d.conf
 		plain.PartitionParams = map[string]string{}
@@ -322,7 +323,7 @@ func TestTheGenesisIdentitiesAndAuthorizationCommandsWriteTheFilesTheRootConsume
 	require.Equal(t, ids, a.K)
 
 	// a binding that names a node outside the genesis: no file
-	bad := append([]evmassign.Binding(nil), d.bindings...)
+	bad := append([]epochtrust.Binding(nil), d.bindings...)
 	bad[0].RootNodeID = "stranger"
 	require.NoError(t, writeJSONFile(bindFile, bad))
 	_, err = runCLI(t, "genesis-identities", "generate", "--trust-base", tbFile, "--shard-conf", confFile, "--bindings", bindFile, "--out", filepath.Join(dir, "no.json"))

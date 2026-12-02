@@ -1,10 +1,5 @@
 package cmd
 
-// The authority-held EVM key against the real ValidatorRegistry bytecode (VT-10, #1201): `ubft validator apply` and `rotate` take the EVM
-// proof of possession from the signing authority's registration operation and VR's own KeyLib verifies it on chain.
-//
-//	UBFT_VALIDATOR_E2E_ANVIL=$(which anvil) go test ./cli/ubft/cmd -run TestValidatorE2EAuthority -v
-
 import (
 	"bytes"
 	"context"
@@ -18,7 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -94,7 +89,7 @@ func TestValidatorE2EAuthority(t *testing.T) {
 	payee, err := v.payee()
 	require.NoError(t, err)
 	newPayee := ethcommon.HexToAddress("0x00000000000000000000000000000000000000c7")
-	chain := vrschema.U64(3)
+	chain := vrword.U64(3)
 
 	// the operator authorizes the registration of this owner, root binding and payee only: the identity id is not known yet
 	regEntry := signingauthority.RegistrationAuthorization{Domain: vrschema.RegisterDomainText, Owner: operator, RootNodeID: root.NodeID, RootKey: root.Public(), Payee: payee}

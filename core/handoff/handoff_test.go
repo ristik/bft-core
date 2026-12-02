@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 var proof = []byte("proof")
@@ -83,8 +83,8 @@ func want(t *testing.T, e, target error) {
 // storage.RecoveryHandoffSnapshot and the production UnicityTree calculation.
 type modelSnapshot handoffstate.FullSnapshot
 
-func (s modelSnapshot) VerifyHandoffSnapshot(v evmroot.VerifiedHandoff) error {
-	return evmroot.CanBootstrapNew(v, handoffstate.EpochGenesis{Root: v.Root, RecordID: v.RecordID, Epoch: v.Epoch + 1, Start: v.Record.ActivationRound}, handoffstate.FullSnapshot(s))
+func (s modelSnapshot) VerifyHandoffSnapshot(v handoffmodel.VerifiedHandoff) error {
+	return handoffmodel.CanBootstrapNew(v, handoffstate.EpochGenesis{Root: v.Root, RecordID: v.RecordID, Epoch: v.Epoch + 1, Start: v.Record.ActivationRound}, handoffstate.FullSnapshot(s))
 }
 
 type setup struct {
@@ -95,7 +95,7 @@ type setup struct {
 	freeze   FreezeRecord
 	commit   CommitRecord
 	ack      AckRecord
-	verified evmroot.VerifiedHandoff
+	verified handoffmodel.VerifiedHandoff
 	genesis  handoffstate.EpochGenesis
 	snapshot handoffstate.FullSnapshot
 }
@@ -116,8 +116,8 @@ func fixture(t *testing.T) setup {
 	s := handoffstate.FullSnapshot{Control: ctl}
 	root, e := s.Root()
 	must(t, e)
-	v := evmroot.VerifiedHandoff{RecordID: rec.ID(), Root: root, ControlDigest: ctl.Digest(), OrderRound: r.Round, CommitSealRound: 7, Epoch: c.Epoch, Record: rec, Snapshot: s}
-	g, e := evmroot.DeriveEpochGenesis(v, body)
+	v := handoffmodel.VerifiedHandoff{RecordID: rec.ID(), Root: root, ControlDigest: ctl.Digest(), OrderRound: r.Round, CommitSealRound: 7, Epoch: c.Epoch, Record: rec, Snapshot: s}
+	g, e := handoffmodel.DeriveEpochGenesis(v, body)
 	must(t, e)
 	ov := &verifier{context: c, allowed: map[string]expected{
 		"prepare": {hash("UNICITY_HANDOFF_PREPARE", c.Candidate[:], c.Attempt), 1},
@@ -258,7 +258,7 @@ func TestBootstrapCanonicalFields(t *testing.T) {
 		{"verified_record_rebound", func(s *setup) {
 			s.verified.Record.SuccessorTRHash[0] ^= 1
 			var e error
-			s.genesis, e = evmroot.DeriveEpochGenesis(s.verified, s.body)
+			s.genesis, e = handoffmodel.DeriveEpochGenesis(s.verified, s.body)
 			if e != nil {
 				panic(e)
 			}
@@ -488,7 +488,7 @@ func TestD4PhaseInterleavings(t *testing.T) {
 	for _, steps := range [][]string{{"prepare", "freeze", "endorse", "commit"}, {"prepare", "abort"}, {"prepare", "freeze", "abort"}, {"prepare", "freeze", "endorse", "abort"}} {
 		s := fixture(t)
 		c := s.m.Context
-		model := evmroot.NewHandoff(evmroot.Candidate{Network: c.Network, OldEpoch: c.Epoch, NextEpoch: c.Epoch + 1, Attempt: c.Attempt, MinActivation: c.MinActivation, PredecessorHash: c.Predecessor[:], CandidateHash: c.Candidate[:]}, 0)
+		model := handoffmodel.NewHandoff(handoffmodel.Candidate{Network: c.Network, OldEpoch: c.Epoch, NextEpoch: c.Epoch + 1, Attempt: c.Attempt, MinActivation: c.MinActivation, PredecessorHash: c.Predecessor[:], CandidateHash: c.Candidate[:]}, 0)
 		for _, step := range steps {
 			switch step {
 			case "prepare":

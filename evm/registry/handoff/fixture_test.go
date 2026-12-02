@@ -9,12 +9,15 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/continuity"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -56,10 +59,10 @@ type fixture struct {
 	out     vrhandoff.Output
 	src     vrhandoff.Source
 	bc      vrhandoff.BodyContext
-	r       vrschema.Word
+	r       vrword.Word
 }
 
-func stakingID(id uint64) []byte { w := vrschema.U64(id); return w[:] }
+func stakingID(id uint64) []byte { w := vrword.U64(id); return w[:] }
 
 func (f *fixture) identity(id uint64) evmassign.Identity {
 	m := f.members[id]
@@ -72,7 +75,7 @@ func (f *fixture) identity(id uint64) evmassign.Identity {
 
 func newFixture(t *testing.T) *fixture {
 	f := &fixture{t: t, members: map[uint64]member{}, r: vrschema.Keccak([]byte("result R"))}
-	f.dep = vradmit.Deployment{RootNetwork: network, NetworkWord: vrschema.Keccak([]byte("net")), ChainID: vrschema.U64(3), Registry: vrschema.ValidatorRegistry,
+	f.dep = vradmit.Deployment{RootNetwork: network, NetworkWord: vrschema.Keccak([]byte("net")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry,
 		RegistryCode: vrschema.Keccak([]byte("vr code"))}
 	for i := uint64(1); i <= 5; i++ {
 		f.members[i] = member{root: "root-" + string(rune('0'+i)), evm: "evm-" + string(rune('0'+i)), rk: mkKey(t, byte(i)), ek: mkKey(t, byte(20+i))}
@@ -85,7 +88,7 @@ func newFixture(t *testing.T) *fixture {
 	for _, i := range []uint64{1, 2, 3, 5} {
 		f.j = append(f.j, f.identity(i))
 	}
-	installed := &types.PartitionDescriptionRecord{Version: 1, NetworkID: network, PartitionID: evmPart, PartitionTypeID: evmassign.EVMPartitionTypeID,
+	installed := &types.PartitionDescriptionRecord{Version: 1, NetworkID: network, PartitionID: evmPart, PartitionTypeID: epochtrust.EVMPartitionTypeID,
 		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 5 * time.Second, Epoch: 3, EpochStart: 11,
 		PartitionParams: map[string]string{"chain": "1", "continuity_max_distance": "1/2"}, Validators: infos}
 	kd, err := evmassign.IdentitiesDigest(f.k)
@@ -96,7 +99,7 @@ func newFixture(t *testing.T) *fixture {
 	f.rc = vrhandoff.RootContext{Deployment: f.dep, Genesis: [32]byte{0x6e}, RootEpoch: 1, Predecessor: [32]byte{1}, Attempt: 0, AttemptOpenRound: 4390,
 		Installed: installed, Lifecycle: evmassign.LifecycleContext{Incumbent: f.k, IncumbentAssignment: base, Policy: continuity.Policy{MaxM: 4, MaxDistNum: 1, MaxDistDen: 2}},
 		Fold: vradmit.FoldContext{Network: network, SuccessorRootEpoch: 2, Installed: map[types.PartitionShardID]*types.PartitionDescriptionRecord{shard: installed},
-			EVMPartition: evmPart, ControlPartition: evmroot.D4ControlPartition}.Input()}
+			EVMPartition: evmPart, ControlPartition: handoffstate.D4ControlPartition}.Input()}
 	limits, err := vrschema.EncodeChange(vrschema.KindCommitteeLimits, uint64(3), uint64(4), uint64(7))
 	require.NoError(t, err)
 	changes := []vrschema.RegistryChange{{ID: 4, Kind: uint64(vrschema.KindCommitteeLimits), Payload: limits}}
@@ -111,10 +114,10 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) output(members []evmassign.Identity, changes []vrschema.RegistryChange) vrhandoff.Output {
 	t := f.t
 	snap, pol := vrschema.Keccak([]byte("snapshot")), vrschema.Keccak([]byte("policy"))
-	s := vradmit.OutputState{ResultID: f.r, Network: f.dep.NetworkWord, OpenOutput: f.r, LastAcked: vrschema.GenesisResult,
+	s := vradmit.OutputState{ResultID: f.r, Network: f.dep.NetworkWord, OpenOutput: f.r, LastAcked: rootregistry.GenesisResult,
 		Limits: vrschema.CommitteeLimits{NMin: 4, NTarget: 4, NMax: 7}, Status: vrschema.Status{KnownRootEpoch: 1},
 		Output: vrschema.OutputRecord{State: vrschema.OutPublished, Attempt: 7, ReservedProgress: 100, ExpiresAtProgress: 100 + vrschema.Lifetime,
-			Predecessor: vrschema.GenesisResult, SourceModule: [20]byte{0xa0, 19: 1}, ModuleTag: vrschema.PoaModuleTag, SnapshotDigest: snap, PolicyDigest: pol}}
+			Predecessor: rootregistry.GenesisResult, SourceModule: [20]byte{0xa0, 19: 1}, ModuleTag: vrschema.PoaModuleTag, SnapshotDigest: snap, PolicyDigest: pol}}
 	o := &s.Output
 	var err error
 	o.MembersDigest, err = vradmit.MembersDigestOf(members)

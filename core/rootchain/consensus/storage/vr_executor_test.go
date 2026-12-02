@@ -7,13 +7,15 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/evm/registry/state"
 )
 
 // A VR-mode primary handoff through the real block executor: the Prepare is PR of the stored attempt, the Freeze v5 is admitted by
@@ -45,7 +47,7 @@ func TestVRPrimaryFreezeThroughTheExecutor(t *testing.T) {
 	require.Equal(t, f.candRaw, v6)
 	c5, err := evmassign.DecodeCandidate(v5)
 	require.NoError(t, err, "the v5 view is what the install, lifecycle and acknowledgement paths decode")
-	require.Equal(t, f.r, vrschema.Word(c5.ResultID()))
+	require.Equal(t, f.r, vrword.Word(c5.ResultID()))
 	require.NotEmpty(t, receipts)
 	require.Len(t, f.intents.queries, 1)
 	require.Equal(t, f.candRaw, f.intents.queries[0].Candidate, "the intent is derived over the certified candidate")
@@ -133,7 +135,7 @@ func TestVRBackoffLapseCooldownAndTheNextAttempt(t *testing.T) {
 }
 
 // rejectControl is the RejectResult v2 of R for the parent's certified EVM state.
-func (f *vxFixture) rejectControl(t *testing.T, round, attempt uint64, data vrschema.OutputRejected) rctypes.PosControl {
+func (f *vxFixture) rejectControl(t *testing.T, round, attempt uint64, data recordcodec.OutputRejected) rctypes.PosControl {
 	witness, _, err := vrstate.BuildRejectWitness(context.Background(), f.world, f.pins, f.r)
 	require.NoError(t, err)
 	h := sha256.Sum256(witness)
@@ -154,9 +156,9 @@ func TestVRRejectResultThroughTheExecutor(t *testing.T) {
 	f.progress = 100 + vrschema.Lifetime // the expiry, counted from reservation
 	f.writeWorld()
 	g := f.genesis()
-	expired := vrschema.OutputRejected{ResultID: f.r, Reason: vrschema.RejExpired}
+	expired := recordcodec.OutputRejected{ResultID: f.r, Reason: recordcodec.RejExpired}
 
-	_, err := f.exec(g, f.block(g, 11, 1_010, nil, f.rejectControl(t, 11, 0, vrschema.OutputRejected{ResultID: f.r, Reason: vrschema.RejInvalid})))
+	_, err := f.exec(g, f.block(g, 11, 1_010, nil, f.rejectControl(t, 11, 0, recordcodec.OutputRejected{ResultID: f.r, Reason: recordcodec.RejInvalid})))
 	require.ErrorIs(t, err, storage.ErrVRControlRefused, "the due table gives Expired")
 	_, err = f.exec(g, f.block(g, 11, 1_010, nil, f.rejectControl(t, 11, 1, expired)))
 	require.ErrorIs(t, err, storage.ErrRejectAttempt, "the root's next attempt is 0 at idle")
@@ -195,7 +197,7 @@ func TestVRRejectFirstRefusesALaterFreezeAndAPrepareProtectsTheAttempt(t *testin
 	f.progress, f.attempt = 100+vrschema.Lifetime, 1 // the candidate of the root's attempt 1, the one after the rejection
 	f.build()
 	g := f.genesis()
-	expired := vrschema.OutputRejected{ResultID: f.r, Reason: vrschema.RejExpired}
+	expired := recordcodec.OutputRejected{ResultID: f.r, Reason: recordcodec.RejExpired}
 	prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
 	_, err := f.exec(prep, f.block(prep, 12, 1_011, nil, f.rejectControl(t, 12, 1, expired)))
 	require.ErrorIs(t, err, storage.ErrRejectNotQuiet, "a Prepare ordered first protects the attempt")

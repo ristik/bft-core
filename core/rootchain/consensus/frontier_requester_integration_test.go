@@ -18,13 +18,14 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/core/configuredprogress"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontierclient"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontierrequester"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontiertransport"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/internal/frontiercodec"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctest "github.com/unicitynetwork/bft-core/core/rootchain/testutils"
+	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/certifiedrecords/store"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
@@ -232,7 +233,7 @@ func runFrontierRequesterIntegration(t *testing.T, scenario string) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, progressStore.Close()) })
 	trust := requesterAdmissionTrust{cms[0].frontier.trust}
-	progressContext := configuredprogress.Context{Origin: origin, Observation: rootinput.ObservationContextV2{NetworkID: pdr.NetworkID, PartitionID: pdr.PartitionID, ShardID: pdr.ShardID, ShardConfHash: conf, RootEpoch: contextValue.RootEpoch, TrustBases: trust}, Record: certifiedstore.Context{NetworkID: pdr.NetworkID, PartitionID: pdr.PartitionID, ShardID: pdr.ShardID, FullShardConfHash: conf, Registry: origin.ProofContext(), TrustBases: trust}}
+	progressContext := configuredprogress.Context{Origin: origin, Observation: observation.ObservationContextV2{NetworkID: pdr.NetworkID, PartitionID: pdr.PartitionID, ShardID: pdr.ShardID, ShardConfHash: conf, RootEpoch: contextValue.RootEpoch, TrustBases: trust}, Record: certifiedstore.Context{NetworkID: pdr.NetworkID, PartitionID: pdr.PartitionID, ShardID: pdr.ShardID, FullShardConfHash: conf, Registry: origin.ProofContext(), TrustBases: trust}}
 	_, _, err = progressStore.Initialize(context.Background(), progressContext)
 	require.NoError(t, err)
 	admission, err := configuredprogress.NewAdmissionCoordinator(ctx, configuredprogress.AdmissionConfig{Store: progressStore, Context: progressContext, Gate: requesterAdmissionGate{}, Invalidate: func() {}, Deliver: func(context.Context, rootinput.VerifiedObservationV2) error { return nil }})

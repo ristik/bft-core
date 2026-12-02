@@ -7,6 +7,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -16,27 +21,27 @@ import (
 // astra 2: one successor's readiness may not carry commitments the committed support state cannot take: an unscheduled rule, another
 // network, or more than the table bound. Admission and the committed transition agree, even when no gate is due.
 func TestReadinessCommitmentsMustEnterCommittedState(t *testing.T) {
-	admit := func(w *world, schedule []vrschema.Activation, cs []vrschema.SupportCommitment) error {
+	admit := func(w *world, schedule []epochrules.Activation, cs []rulesupport.SupportCommitment) error {
 		a := w.admission()
 		a.Fold.Schedule = schedule
 		id, _ := evmassign.CustodyID(w.j[0].StakingID)
-		a.Certificate.Certificate = w.certificate(0, map[uint64][]vrschema.SupportCommitment{id: cs})
+		a.Certificate.Certificate = w.certificate(0, map[uint64][]rulesupport.SupportCommitment{id: cs})
 		_, err := VerifyRegistryOutput(a)
 		return err
 	}
 	w := newWorld(t)
-	var many []vrschema.SupportCommitment
+	var many []rulesupport.SupportCommitment
 	for i := 0; i < 65; i++ {
 		many = append(many, w.commitment(w.j[0], vrschema.RuleID(fmt.Sprintf("unscheduled-%d", i))))
 	}
 	sort.Slice(many, func(i, j int) bool { return bytes.Compare(many[i].RuleID, many[j].RuleID) < 0 })
 	err := admit(w, nil, many)
 	require.ErrorIs(t, err, ErrActivation)
-	require.ErrorIs(t, err, ErrSupport)
+	require.ErrorIs(t, err, rulesupport.ErrSupport)
 
-	far := vrschema.Activation{RuleID: vrschema.RuleID("far"), RootEpoch: 50, State: vrschema.ActActive, ChangeID: 1}
-	require.ErrorIs(t, admit(w, []vrschema.Activation{far}, many[:1]), ErrSupport, "one unscheduled rule, no gate due")
-	require.NoError(t, admit(w, []vrschema.Activation{far}, []vrschema.SupportCommitment{w.commitment(w.j[0], far.RuleID)}),
+	far := epochrules.Activation{RuleID: vrschema.RuleID("far"), RootEpoch: 50, State: epochrules.ActActive, ChangeID: 1}
+	require.ErrorIs(t, admit(w, []epochrules.Activation{far}, many[:1]), rulesupport.ErrSupport, "one unscheduled rule, no gate due")
+	require.NoError(t, admit(w, []epochrules.Activation{far}, []rulesupport.SupportCommitment{w.commitment(w.j[0], far.RuleID)}),
 		"a commitment for a scheduled rule, not yet required")
 	other := w.commitment(w.j[0], far.RuleID)
 	other.Network = fxNetwork + 1
@@ -44,7 +49,7 @@ func TestReadinessCommitmentsMustEnterCommittedState(t *testing.T) {
 	require.NoError(t, err)
 	other.Sig, err = w.signer(other.StakingID).signer.SignBytes(msg)
 	require.NoError(t, err)
-	require.ErrorIs(t, admit(w, []vrschema.Activation{far}, []vrschema.SupportCommitment{other}), ErrSupport, "another network")
+	require.ErrorIs(t, admit(w, []epochrules.Activation{far}, []rulesupport.SupportCommitment{other}), rulesupport.ErrSupport, "another network")
 }
 
 // astra 3 and sol 2: materialization prunes the outgoing bindings before the bound is enforced, so a full committee that replaces a member
@@ -56,7 +61,7 @@ func TestMaterializePrunesBeforeTheBound(t *testing.T) {
 	}
 	rule := vrschema.RuleID("fork")
 	var old, next []evmassign.Identity
-	var table SupportTable
+	var table rulesupport.SupportTable
 	for i := uint64(1); i <= 17; i++ {
 		id := w.identity(i)
 		if i <= 16 {
@@ -72,7 +77,7 @@ func TestMaterializePrunesBeforeTheBound(t *testing.T) {
 	require.Len(t, table.Entries, 16)
 	var readiness []vrschema.Readiness
 	for _, id := range next {
-		readiness = append(readiness, vrschema.Readiness{Commitments: []vrschema.SupportCommitment{w.commitment(id, rule)}})
+		readiness = append(readiness, vrschema.Readiness{Commitments: []rulesupport.SupportCommitment{w.commitment(id, rule)}})
 	}
 	got, err := MaterializeJ(table, readiness, next)
 	require.NoError(t, err)
@@ -85,13 +90,13 @@ func TestMaterializePrunesBeforeTheBound(t *testing.T) {
 	// a rotated binding: the old entry is pruned and the new one materializes
 	rotated := append([]evmassign.Identity(nil), old...)
 	rotated[3].Generation = 2
-	rs := []vrschema.Readiness{{Commitments: []vrschema.SupportCommitment{w.commitment(rotated[3], rule)}}}
+	rs := []vrschema.Readiness{{Commitments: []rulesupport.SupportCommitment{w.commitment(rotated[3], rule)}}}
 	got, err = MaterializeJ(table, rs, rotated)
 	require.NoError(t, err)
 	require.Len(t, got.Entries, 16)
 
 	// a commitment of a binding outside keep never enters the table
-	got, err = MaterializeJ(SupportTable{}, readiness, next[:3])
+	got, err = MaterializeJ(rulesupport.SupportTable{}, readiness, next[:3])
 	require.NoError(t, err)
 	require.Len(t, got.Entries, 3)
 }
@@ -102,17 +107,17 @@ func TestWrongNetworkWordIsRejectable(t *testing.T) {
 	dep := Deployment{RootNetwork: 3, NetworkWord: vrschema.Keccak([]byte("net"))}
 	r := vrschema.Keccak([]byte("R"))
 	s := RejectState{Progress: 100, Output: OutputState{ResultID: r, Network: vrschema.Keccak([]byte("another network")),
-		Output: vrschema.OutputRecord{State: vrschema.OutPublished, ExpiresAtProgress: 100 + vrschema.Lifetime, Predecessor: vrschema.GenesisResult}}}
-	require.True(t, AdmissionFailsAtP(s.Output, dep, vrschema.GenesisResult, vrschema.Word{}))
-	require.NoError(t, VerifyReject(s, vrschema.OutputRejected{ResultID: r, Reason: vrschema.RejInvalid}, dep, vrschema.GenesisResult, vrschema.Word{}))
-	require.ErrorIs(t, VerifyReject(s, vrschema.OutputRejected{ResultID: r, Reason: vrschema.RejExpired}, dep, vrschema.GenesisResult, vrschema.Word{}),
+		Output: vrschema.OutputRecord{State: vrschema.OutPublished, ExpiresAtProgress: 100 + vrschema.Lifetime, Predecessor: rootregistry.GenesisResult}}}
+	require.True(t, AdmissionFailsAtP(s.Output, dep, rootregistry.GenesisResult, vrword.Word{}))
+	require.NoError(t, VerifyReject(s, recordcodec.OutputRejected{ResultID: r, Reason: recordcodec.RejInvalid}, dep, rootregistry.GenesisResult, vrword.Word{}))
+	require.ErrorIs(t, VerifyReject(s, recordcodec.OutputRejected{ResultID: r, Reason: recordcodec.RejExpired}, dep, rootregistry.GenesisResult, vrword.Word{}),
 		ErrReject, "not expired yet")
 	s.Progress = 100 + vrschema.Lifetime
-	require.NoError(t, VerifyReject(s, vrschema.OutputRejected{ResultID: r, Reason: vrschema.RejExpired}, dep, vrschema.GenesisResult, vrschema.Word{}),
+	require.NoError(t, VerifyReject(s, recordcodec.OutputRejected{ResultID: r, Reason: recordcodec.RejExpired}, dep, rootregistry.GenesisResult, vrword.Word{}),
 		"past its expiry it is Expired")
 	s.Output.Output.State = vrschema.OutReserved
 	s.Progress = 100
-	require.ErrorIs(t, VerifyReject(s, vrschema.OutputRejected{ResultID: r, Reason: vrschema.RejInvalid}, dep, vrschema.GenesisResult, vrschema.Word{}),
+	require.ErrorIs(t, VerifyReject(s, recordcodec.OutputRejected{ResultID: r, Reason: recordcodec.RejInvalid}, dep, rootregistry.GenesisResult, vrword.Word{}),
 		ErrReject, "a Reserved R is never Invalid")
 }
 
@@ -120,30 +125,30 @@ func TestWrongNetworkWordIsRejectable(t *testing.T) {
 // commitment with a forged signature, a reference absent from the committed table and a K readiness with a forged envelope are refused.
 func TestEvidenceVerifiesWhenNoGateIsDue(t *testing.T) {
 	w := newWorld(t)
-	far := vrschema.Activation{RuleID: vrschema.RuleID("far"), RootEpoch: 50, State: vrschema.ActActive, ChangeID: 1}
+	far := epochrules.Activation{RuleID: vrschema.RuleID("far"), RootEpoch: 50, State: epochrules.ActActive, ChangeID: 1}
 	admit := func(ev vrschema.RuleSupportEvidence) error {
 		a := w.admission()
-		a.Fold.Schedule = []vrschema.Activation{far}
+		a.Fold.Schedule = []epochrules.Activation{far}
 		a.Support.Evidence = ev
 		_, err := VerifyRegistryOutput(a)
 		return err
 	}
 	require.NoError(t, admit(vrschema.RuleSupportEvidence{}), "the control: no evidence, no gate due")
 	good := w.commitment(w.k[0], far.RuleID)
-	require.NoError(t, admit(vrschema.RuleSupportEvidence{Fresh: []vrschema.SupportCommitment{good}}), "a valid fresh commitment")
+	require.NoError(t, admit(vrschema.RuleSupportEvidence{Fresh: []rulesupport.SupportCommitment{good}}), "a valid fresh commitment")
 
 	forged := good
 	forged.Sig = make([]byte, 65)
-	require.ErrorIs(t, admit(vrschema.RuleSupportEvidence{Fresh: []vrschema.SupportCommitment{forged}}), ErrSupport, "a 65-zero-byte signature")
+	require.ErrorIs(t, admit(vrschema.RuleSupportEvidence{Fresh: []rulesupport.SupportCommitment{forged}}), rulesupport.ErrSupport, "a 65-zero-byte signature")
 
 	ref, err := good.Digest()
 	require.NoError(t, err)
-	require.ErrorIs(t, admit(vrschema.RuleSupportEvidence{Refs: [][]byte{ref[:]}}), ErrSupport, "a reference absent from the committed table")
+	require.ErrorIs(t, admit(vrschema.RuleSupportEvidence{Refs: [][]byte{ref[:]}}), rulesupport.ErrSupport, "a reference absent from the committed table")
 
 	raw, err := w.cand.Encode()
 	require.NoError(t, err)
-	kr := w.readiness(w.k[0], 0, raw, []vrschema.SupportCommitment{good})
+	kr := w.readiness(w.k[0], 0, raw, []rulesupport.SupportCommitment{good})
 	require.NoError(t, admit(vrschema.RuleSupportEvidence{KReadiness: []vrschema.Readiness{kr}}), "a valid K readiness")
 	kr.EnvelopeSig = w.readiness(w.k[1], 0, raw, nil).EnvelopeSig
-	require.ErrorIs(t, admit(vrschema.RuleSupportEvidence{KReadiness: []vrschema.Readiness{kr}}), ErrSupport, "a forged K-readiness envelope")
+	require.ErrorIs(t, admit(vrschema.RuleSupportEvidence{KReadiness: []vrschema.Readiness{kr}}), rulesupport.ErrSupport, "a forged K-readiness envelope")
 }
