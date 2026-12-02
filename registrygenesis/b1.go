@@ -16,7 +16,7 @@ type b1GenesisConfig struct {
 }
 
 // GenerateB1 constructs the fresh allocation from a verified root genesis,
-// never from an injected authority entry. No production caller enables B1.
+// never from an injected authority entry.
 func GenerateB1(config *types.PartitionDescriptionRecord, p b1state.Profile, h *q3format.History, evm EVMParams) (*Genesis, error) {
 	if err := b1registry.ValidateProfile(p); err != nil {
 		return nil, err

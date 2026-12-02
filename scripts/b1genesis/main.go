@@ -1,4 +1,4 @@
-// b1genesis exports an inactive fresh B1 allocation and complete storage manifest.
+// b1genesis exports a fresh B1 allocation and complete storage manifest.
 // It never contacts a node or deploys anything.
 package main
 

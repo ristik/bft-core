@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# H3 acceptance lane (briefs/h3-evm-assignment-design.md section 8, amended: validator-set changes are always coupled): a fresh
+# H3 acceptance lane (docs/design/h3-evm-assignment.md, amended: validator-set changes are always coupled): a fresh
 # fresh-B1 genesis (the one registry layout, validator_coupling=true) with F8's three aggregator shards; a configuration-only epoch
 # advance as the baseline, a refused bad-PoP coupled proposal, a coupled rotation (root entity and its delegated EVM validator)
 # during an in-flight old proposal with a held acknowledgement and a root quorum restart, retired-key rejection (hard

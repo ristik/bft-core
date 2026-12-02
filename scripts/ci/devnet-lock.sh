@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: scripts/ci/devnet-lock.sh <owner> <command...>
-# The repository copy of briefs/devnet-lock.sh (same semantics): serializes paired-devnet runs (shared ports + CPU). Waits for the lock; releases it on exit.
+# Serializes paired-devnet runs (shared ports + CPU). Waits for the lock; releases it on exit.
 # The lock directory is $DEVNET_LOCK_DIR, else $AGRE_ROOT/.devnet-lock, else <repo parent>/.devnet-lock (what the lanes' own default expects), so a Mac and a CI
 # runner use the same convention with their own roots. One devnet per VM on a runner: the lock only ever protects a second command of the same job.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

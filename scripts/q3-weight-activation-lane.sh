@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Q3 #50 slice E: the weight-activation acceptance lane (briefs/q3-design-v2.md section 5 item 3 and section 6 row E). One H3-style devnet lane:
+# Q3 slice E weight-activation acceptance lane (https://github.com/ristik/bft-core/issues/50). One H3-style devnet lane:
 # layout-2 unit PoA -> ONE coupled handoff to mirrored weights 6,1,1,1 that activates Q1
 # scheme 2, Q2 weighted EVM requests and the #399 selector through the committed activation record -> progress, a real TC, a heavy-validator
 # crash across E with original-message recovery/rebroadcast, two independently verifying pairs with identical bytes and state, pair refusal

@@ -1,6 +1,6 @@
 # Root vote evidence service (S3, #55)
 
-Design: `briefs/s3-evidence-service-design.md`. This is the first slice: observation, durable journal, bounded export and the retention rule. The
+This is the first slice: observation, durable journal, bounded export and the retention rule. The
 submitter (builder, `submitEvidence`, `settleEvidence`) follows in its own change.
 
 ## What a root records

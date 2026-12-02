@@ -1,6 +1,6 @@
 # Signed trust-base entries in the committing vote (UTB PR3)
 
-Implements `briefs/utb-signed-entries-design.md` §4. Behind the per-epoch configuration bit `votesig.Config.UTB`; nothing is enabled until a deployment's
+Behind the per-epoch configuration bit `votesig.Config.UTB`; nothing is enabled until a deployment's
 genesis or Q3 tuple says so (fresh deployment, new genesis: owner §29).
 
 ## Wire

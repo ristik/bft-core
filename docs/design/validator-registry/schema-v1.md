@@ -4,10 +4,9 @@
 bft-core (Go), unicity-pos-contracts (Solidity) and ureth (Rust) implement exactly what is written here and test against the shared
 vectors in `testvectors/validator-registry/`. Tracker: ristik/bft-core#1156.
 
-**What it freezes.** The design is the approved VT-01 consolidation (`briefs/validator-registry-design-final.md`, SHA-256
-`b56098fc1abc227dcbd94a6ffa12e060d14ea19e713bbeb97fd7ed812efa8d0f`, including its fidelity corrections). Where the design names a
+**What it freezes.** The design follows the approved VT-01 consolidation, including its fidelity corrections. Where the design names a
 field, a state or a rule without fixing its bytes, this document fixes them. Where the design was ambiguous, the choice taken is listed
-in §16 (Freeze decisions) and in `briefs/owner-questions.md`. This document adds no rule; where it seems to, §16 says why.
+in §16 (Freeze decisions). This document adds no rule; where it seems to, §16 says why.
 
 **Reference implementation.** Package `vrschema/` is the executable form of this text: encoders, strict decoders, digests and the
 pure transition and arithmetic functions. It generates the vectors (`go generate ./vrschema`), and `TestVectorsAreCommitted`
@@ -771,7 +770,7 @@ manifest line. Consumer stubs: unicity-pos-contracts `test/vr/` (storage fixture
 
 ## 16. Freeze decisions
 
-Each is the reading most consistent with the approved chain; each is also in `briefs/owner-questions.md`.
+Each is the reading most consistent with the approved chain.
 
 - **FD-1 VR storage namespace.** VR uses ERC-7201 `unicity.vr.registry.v1` with the explicit map of §2.1. The design fixed only the
   liability namespace; VR is immutable without a proxy, but a namespace keeps the proven slots independent of VT-02's internal state

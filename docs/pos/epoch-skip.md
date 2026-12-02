@@ -1,6 +1,6 @@
 # Shard configuration transitions (epoch skipping, ristik/bft-core#640)
 
-Design: `briefs/epoch-skip-design.md`. This page is the contract the code implements (PR-A: transition operation, proposal filtering,
+This page is the contract the code implements (PR-A: transition operation, proposal filtering,
 execution, request views; PR-B: recovery, restart, synthetic anchors, fresh-profile pin and lane).
 
 ## The applied configuration
@@ -50,7 +50,7 @@ direct successor. The predecessor case (parent not yet installed) still requires
 `PrevEpochFees/PrevEpochStat` hold the previous **applied** epoch's accumulators, rotated once per applied change. Nothing is credited for
 epochs that were never applied. The two slots are not a payout ledger.
 
-## The execution rule is a network profile (ES4, arch ruling `briefs/epoch-skip-profile-ruling.md`)
+## The execution rule is a network profile (ES4)
 
 The root handoff network profile is **3**. Profile 2 is the profile before this rule and is not a profile of this binary: nothing of it is
 read, nor reinterpreted, by profile 3. Fresh deployments select 3 explicitly (`root-node run --profile-3`; the former `--profile-2`

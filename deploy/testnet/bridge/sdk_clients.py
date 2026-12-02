@@ -1,4 +1,4 @@
-"""The public SDK clients of the PoS bridge rehearsal (bft-core #430 row 2; briefs/pos-release-rerun-plan.md §4.2 step 7, §4.3): the JS, Rust and Java SDKs, each at its pinned
+"""The public SDK clients of the PoS bridge rehearsal (bft-core #430 row 2): the JS, Rust and Java SDKs, each at its pinned
 main commit (deploy/testnet/sdk-clients/pins.json), use their own trust-base fetch/cache API (TrustBaseSession / Session with the file store) against the live aggregator,
 in the validators network, and are compared with the roots' served history.
 

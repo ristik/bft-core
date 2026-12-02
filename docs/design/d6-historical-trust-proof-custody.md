@@ -29,7 +29,7 @@ Evidence and Historical Trust, Execution Proof Export; `appendix-bridging.tex`
 
 > **Policy update (owner decisions §24–§25, any-age verification):** the `W_cert` live-certificate window and its mandatory ancestry fallback are
 > **retired**. The registry keeps every validator epoch and a certificate verifies by its signer epoch's quorum at any age
-> ([`briefs/b1-any-age-contract.md`](../../briefs/b1-any-age-contract.md)). The checkpoint-freshness and evidence/hold material below is unchanged.
+> ([B1 imported tip](b1-imported-tip.md)). The checkpoint-freshness and evidence/hold material below is unchanged.
 
 | Concept | Unit | Purpose |
 |---|---|---|

@@ -9,7 +9,7 @@ import (
 )
 
 // VerifyPrimary proves from one certified EVM state root the fixed proof slots of a published primary result and the two custody facts that
-// keep it current (briefs/p85-design-v5.md section 5, "Prepare proves ..."). The witness carries exactly two accounts, Election and custody,
+// keep it current. The witness carries exactly two accounts, Election and custody,
 // each pinned by address and code hash; Election must name the pinned custody and the deployment's network word. The facts feed
 // evmassign.VerifyPrimary, which binds them to the candidate.
 func (a Authority) VerifyPrimary(raw []byte, stateRoot [32]byte, resultID [32]byte) (evmassign.PrimaryFacts, error) {

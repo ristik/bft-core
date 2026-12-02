@@ -1,4 +1,4 @@
-// Package tokenvec is the token-level vector harness of the any-age B1 batch (briefs/b1-any-age-vectors.md family H): fixed
+// Package tokenvec is the token-level vector harness of the any-age B1 batch: fixed
 // token-history scenarios, a Projection interface for the bridge's proof projection to plug into, and Check, which certifies the
 // scenario's anchors with the projection's own state roots, takes the CERT_BATCH_V2 request the projection builds from its token,
 // and holds it to the anchor set and to the reference verifier's verdict and grouping.

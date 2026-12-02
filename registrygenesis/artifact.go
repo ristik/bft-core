@@ -32,7 +32,7 @@ var pinnedArtifactV2JSON []byte
 type Artifact struct {
 	RuntimeCode []byte
 	CodeHash    common.Hash
-	// Layout selects a historical reader (1/2) or the inactive FreshB1 allocation.
+	// Layout selects a historical reader (1/2) or the FreshB1 allocation.
 	// Zero is read as 1.
 	Layout uint64
 	b1     *b1GenesisConfig

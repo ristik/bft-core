@@ -1,5 +1,4 @@
-"""The automatic RejectResult of an abandoned election result on a running package (bft-core #857, contracts#73; briefs/73-reject-result-design.md,
-test 9). Opt-in: it waits out the reservation lifetime (16,384 progress rounds, about two hours at the runner's ~2.2 rounds per second).
+"""The automatic RejectResult of an abandoned election result on a running package (https://github.com/ristik/bft-core/issues/857, contracts#73). Opt-in: it waits out the reservation lifetime (16,384 progress rounds, about two hours at the runner's ~2.2 rounds per second).
 
 Stage `pos-reject`, right after `pos-election`. Precondition: the election holds a reserved result R that nobody publishes (pos-election reserves it and makes
 no handoff). With the counters deliberately unlike (the election's attempt for R and the root's next attempt are compared and must differ), the stage:

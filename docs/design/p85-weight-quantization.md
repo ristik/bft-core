@@ -1,6 +1,6 @@
 # P85 weight quantization (bounded weighted leader lookup, Part 2)
 
-Design: `briefs/leader-lookup.md` as amended by `briefs/leader-lookup-review.md` (F1-F3, A1, A5). Status: implemented in the contracts
+Status: implemented in the contracts
 (election, custody), the root (`evmassign`) and ureth; the security premise is also stated in
 [the weighted trust-base note](d3-weighted-consensus-trust-base.md), [the H3 amendment](h3-evm-assignment.md) and the
 [fault model](../pos/poa-fault-model.md).

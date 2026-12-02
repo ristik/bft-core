@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The any-age final lane (briefs/anyage-final-lane-plan.md, briefs/b1-any-age-acceptance-matrix.md "Minimal final lane"): one fresh-genesis run with
+# The any-age final lane: one fresh-genesis run with
 #   L2  the first post-freeze acknowledgement block of the P85 primary -> stalled successor -> exact recovery installs both entries (span 2).
 # The protocol 6/7 bridge checkpoints (L1a/L1b/L1c: a saved bridge token verified across the handoff and released from the vault) were removed
 # with that bridge (bft-core#1106).

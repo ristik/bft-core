@@ -2,8 +2,7 @@ package b1gen
 
 import "fmt"
 
-// History is a multi-epoch registry for the any-age, reuse and pricing vectors (briefs/b1-any-age-vectors.md families A, B, D and
-// G). Epochs g..8: epoch 0 runs from round 1 to 1000, epoch e >= 1 from 1000e to 1000(e+1), epoch 8 (the usable origin) is open
+// History is a multi-epoch registry for the any-age, reuse and pricing vectors. Epochs g..8: epoch 0 runs from round 1 to 1000, epoch e >= 1 from 1000e to 1000(e+1), epoch 8 (the usable origin) is open
 // from 8000, and O = 1,000,000. Epochs 0..3 are signed by node00..node03, epochs 4..8 by node01..node04: one member replaced at
 // epoch 4, then the same members in successive epochs. Epochs below 4 sign with scheme 1, epochs from 4 with scheme 2 (the UC seal
 // signature map is verified the same way under both). Every member weighs 1, so three signatures reach quorum.

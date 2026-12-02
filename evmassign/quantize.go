@@ -5,7 +5,7 @@ import (
 	"math"
 )
 
-// The weight quantization rule (briefs/leader-lookup.md as amended by leader-lookup-review.md, F2): the committed voting, leader, reward and
+// The weight quantization rule (docs/design/p85-weight-quantization.md): the committed voting, leader, reward and
 // threshold weight q of a committee is derived from the raw bonded weights x so that the committed total never exceeds the profile cap B.
 //
 //	X = sum(x); if X <= B: q = x; else s = ceil(X / (B - n)), q_i = max(1, floor(x_i / s)).

@@ -1,5 +1,5 @@
 // Package weightvalidation is the version-aware validation of root members, root trust bases and partition descriptions
-// for Q3 (briefs/q3-design-v2.md section 6, slice A). It wraps bft-go-base instead of changing it: go-base's NodeInfo.IsValid,
+// for Q3. It wraps bft-go-base instead of changing it: go-base's NodeInfo.IsValid,
 // PartitionDescriptionRecord.IsValid and evmassign.ValidateSet refuse any stake other than 1, and there is no fork of go-base
 // to relax that.
 //

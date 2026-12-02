@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""X4 #58 step A: the certified-snapshot shadow adapter (briefs/x4-shadow-campaign-design.md section 2).
+"""X4 #58 step A: the certified-snapshot shadow adapter (https://github.com/ristik/bft-core/issues/58).
 
     adapter.py run --rpc URL --deployment genesis/deployment.json --out DIR [--cadence 60] [--samples N] [--registry 0xff..02] [--anvil anvil]
     adapter.py replay --recorded DIR          recompute the reference over the recorded inputs and compare with the recorded contract outputs (offline)

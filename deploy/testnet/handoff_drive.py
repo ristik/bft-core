@@ -211,8 +211,7 @@ def norm_hex(value):
 
 
 def binding_refusal(mine, reference, epoch, promoted, expect):
-    """Why joiner health report `mine` is not evidence about the intended node under the intended assignment, or None (bft-core#1057; astra,
-    briefs/astra-q-1029-1043-answer.md Q3). `reference` is a host incumbent's report (validator 1), `expect` what the drive expects: nodeId
+    """Why joiner health report `mine` is not evidence about the intended node under the intended assignment, or None (https://github.com/ristik/bft-core/pull/1057). `reference` is a host incumbent's report (validator 1), `expect` what the drive expects: nodeId
     (the joiner's registered EVM node id), bodyId (the activation body of `epoch`, from the roots' activation record) and, after the election,
     sigKey (the key the installed shard configuration names for the joiner). Checked:
       - the report is about the expected node, of the incumbent's network, partition and shard;
@@ -494,7 +493,7 @@ class Drive(rehearse.Rehearsal):
         if left_out:
             raise Refused(f'the result {result} elects {self.new} and leaves out entity {left_out}, '
                           + ('which --require-member names' if set(left_out) <= self.require else 'a remote joiner prepared for this join (its authority is at the scope of '
-                             'the next epoch: driving this result moves the epoch past it, briefs/handoff-drive-2026-11-12.md gaps 2-3)')
+                             'the next epoch: driving this result moves the epoch past it)')
                           + '. Let it lapse, or rerun with --allow-excluding-joiner if the join is abandoned')
         return {'result': result, 'target': target, 'epochs': epochs, 'old': self.old, 'new': self.new, 'kind': kind, 'electedIds': ids}
 
@@ -1201,8 +1200,7 @@ class Drive(rehearse.Rehearsal):
         """The explicit cold restore (--cold-restore only) of an entity on another machine: the pin (the latest certified record of the epoch, its technical
         record, the trust history's body id) is read HERE from a survivor's archive and shipped; the laptop empties ONLY its selected execution and
         bootstrap stores (remote_joiner.COLD_RESTORE_VOLUMES: never the signing authority's anti-equivocation and session history), restores, and runs
-        the node again. It always starts over: no height or log shortcut decides that an earlier restore is done (astra, briefs/astra-q-1029-1043-answer.md
-        Q2). It ends with the same runtime readiness as the follower path (wait_ready: the node's own health; a close execution height is not
+        the node again. It always starts over: no height or log shortcut decides that an earlier restore is done. It ends with the same runtime readiness as the follower path (wait_ready: the node's own health; a close execution height is not
         completion): following the current epoch before the election (follow False), active at the target after it."""
         self.expect(bool(self.restore_pin), 'the joiner\'s restore needs --restore-pin (scripts/h4-restore-pin of the pinned source)')
         bodies = self.restore_body_ids()

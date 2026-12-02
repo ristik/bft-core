@@ -10,7 +10,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-// The automatic RejectResult of an abandoned election result (contracts#73, briefs/73-reject-result-design.md). Every root with the
+// The automatic RejectResult of an abandoned election result (contracts#73). Every root with the
 // election deployment runs the rejection builder (rootchain/posreject): it discovers the open result at each candidate parent and, once the
 // result is due, offers the control to every root through the signed submission path and to its own proposals. The leader orders a ready,
 // valid rejection at a quiet proposal opportunity, before a fresh Prepare: otherwise the automatic handoff planner could keep starving it.

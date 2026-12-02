@@ -25,7 +25,7 @@ type Profile struct {
 	// record's anchor time. It is part of the profile hash, so a node cannot run with another one.
 	GenesisUCTime uint64
 	// RecordsCustody is the custody contract the mandatory records hook applies the imported root records to after EIP-4788,
-	// HRecords the most records one block's hook applies (briefs/p85-pr1c-control-records.md section 6, step 1) and HookRecordGas the
+	// HRecords the most records one block's hook applies and HookRecordGas the
 	// gross gas the profile reserves for applying one record. All three are zero for a chain without custody (no hook), and all three
 	// are part of the profile hash.
 	RecordsCustody [20]byte
@@ -84,7 +84,7 @@ func (p Profile) validHook() bool {
 	return p.HRecords >= 1 && p.HRecords <= HookMaxRecords && p.HookRecordGas != 0
 }
 
-// The root-record import envelope (briefs/p85-pr1c-control-records.md section 6): the largest admission charge (2000 + 16*16384 bytes
+// The root-record import envelope: the largest admission charge (2000 + 16*16384 bytes
 // + 1000*32 entries) and a bound on the gross gas of the privileged importRootRecords call for 32 maximal entries. The bound is
 // measured against the pinned runtime by ureth (b1_tests::import::the_maximal_import_stays_inside_the_envelope_bound: 11,169,634 gross
 // for 32 maximal entries) with the same 3/2 safety factor the registry's own G_rest uses; it is a price, not a proof.
@@ -99,7 +99,7 @@ const (
 // that this is not below that span, and the ureth registry carries the same check, so raising the span without B cannot strand an acknowledgement.
 const MinEpochsPerUpdate uint64 = 2
 
-// Per-block admission and write work of the permanent registry (briefs/b1-any-age-by-signatures.md section 2). Conservative prices, not runtime
+// Per-block admission and write work of the permanent registry. Conservative prices, not runtime
 // measurements; the exact system bound and RestGas are frozen with the preload codec.
 const (
 	// UpdateGasBase is the fixed admission and finalize reservation of a B1 update.

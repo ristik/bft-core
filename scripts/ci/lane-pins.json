@@ -27,7 +27,7 @@
         "reth-unicity-payload",
         "reth-unicity-store"
       ],
-      "targetedNote": "the plan's targeted selectors (briefs/ci-lane-migration-plan.md section 1): any-age/batch/layout/provider vectors, system-hook ordering and gas, certified RPC/recovery, persistence. Not cargo test --workspace and no generic Ethereum suites."
+      "targetedNote": "Targeted selectors: any-age/batch/layout/provider vectors, system-hook ordering and gas, certified RPC/recovery, persistence. Not cargo test --workspace and no generic Ethereum suites."
     },
     "bft-core": {
       "repository": "https://github.com/ristik/bft-core.git",

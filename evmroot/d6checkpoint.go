@@ -41,8 +41,8 @@ type CertAdmission struct {
 	Reason   string
 }
 
-// AdmitCertificate applies the any-age certificate admission rule against the CURRENT AUTHENTICATED ORIGIN (owner-decisions section 25,
-// briefs/b1-any-age-contract.md section 1): a usable origin exists, the signer epoch is admitted, the certificate round is not ahead of the origin,
+// AdmitCertificate applies the any-age certificate admission rule against the CURRENT AUTHENTICATED origin. A usable origin exists, the signer epoch is admitted,
+// the certificate round is not ahead of the origin,
 // and it lies inside the signer epoch's interval (start <= r, and r < end when the epoch is closed). How old the certificate is does not matter:
 // historical quorums are trusted, so a certificate of a closed epoch verifies exactly like a recent one, and retirement or evidence obligations
 // never prune certificate trust.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""X4 #58 step B: the resumable PoS scenario driver (briefs/x4-shadow-campaign-design.md section 3, briefs/x4-pos-driver-plan.md).
+"""X4 #58 step B: the resumable PoS scenario driver (https://github.com/ristik/bft-core/issues/58).
 
 A checked-in campaign manifest declares the experiment: the interval, the policy windows the schedule must respect, the required counts, and the ordered scenario
 steps with their offsets, budgets, dependencies, exclusivity and idempotent `check` commands. The driver executes the steps against ONE accumulated chain state, with a

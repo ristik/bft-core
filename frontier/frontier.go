@@ -1,5 +1,6 @@
-// Package frontier defines an inert durable certified frontier and prune planner.
-// The configuredprogress journal remains the sole recovery owner.
+// Package frontier persists the certified frontier and plans safe pruning
+// for configured shards. The configuredprogress journal owns recovery.
+// See docs/design/m2-frontier.md.
 package frontier
 
 import (

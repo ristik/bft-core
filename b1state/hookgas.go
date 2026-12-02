@@ -91,7 +91,7 @@ func CheckHookGas(p Profile, caps ElectCaps, recorded, fresh HookMeasurement) er
 // ---- the ValidatorRegistry (VR) records batch (VT-14, ristik/bft-core#1158) -------------------------------------------------------------
 //
 // A VR generation pins its hooks differently. CheckHookRecordGas above prices one P85 record and multiplies it by H; for VR that rule is
-// wrong in both directions (astra, urethhook r2, briefs/astra-review-urethhook-r2-answer.md): the worst record (a switching Boundary of
+// wrong in both directions: the worst record (a switching Boundary of
 // 17,977,590 at VR's caps) times 32 overprices the batch fivefold, while the ordinary records' module allowance is a batch property that a
 // per-record figure does not bound. The VR rule is a FIXED allowance for one records call of H records:
 //

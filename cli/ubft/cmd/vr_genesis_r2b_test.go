@@ -1,6 +1,6 @@
 package cmd
 
-// The round-2 re-review mutations of #1182 (astra, briefs/astra-review-vt14-r2-answer.md), permanent.
+// The round-2 re-review mutations of https://github.com/ristik/bft-core/pull/1182, permanent.
 
 import (
 	"strings"

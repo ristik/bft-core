@@ -16,7 +16,7 @@ import (
 // with chainID a 32-byte unsigned big-endian word, custody bstr20, data the exact ABI words of the record payload and witnessHash the
 // SHA-256 of the retained witness bytes (never carried in the payload). The context is a CBOR array whose shape the op fixes. Every
 // size, ordering and canonical-encoding rule that needs no state is enforced here; proof checks and lifecycle rules belong to the
-// executor (docs/design/h3-evm-assignment.md, briefs/p85-pr1c-control-records.md sections 2-5).
+// executor (docs/design/h3-evm-assignment.md).
 type PosControl struct {
 	Network                      uint64
 	ChainID                      [32]byte

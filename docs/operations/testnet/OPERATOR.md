@@ -203,7 +203,7 @@ genesis carries the contracts' code at the deployed addresses, the deployment fi
 the P85 flags and certify rounds. It does **not** start the EVM shard, so it says nothing about the first blocks or the election clock: that is this smoke.
 
 ## 5b. Packaged handoff runbook (DRAFT: not run on containers; the rehearsal host proves it)
-The P85 lane's handoff (`scripts/p85-recovery-steps.sh`) mapped to this package under arch's ruling (`briefs/package-operator-rpc-ruling.md`): every operator call is made inside ONE
+The P85 lane's handoff (`scripts/p85-recovery-steps.sh`) mapped to this package under arch's ruling: every operator call is made inside ONE
 entity's namespace or from the host through files; the one multi-root step (`propose`) is the wrapper. `$G` is the generation, `$UBFT` the pinned host binary, `W=$G/network/handoff`
 (host-written, uid 10001, mounted read-only into the nodes; **no key and no authority credential ever goes there**). `X1`... below are `docker compose exec -T <service> ubft ...`.
 CI (`validate-handoff.py`) checks that every command and flag below exists in the pinned binary, that the install override renders, and the wrapper's phases on a fake transport.

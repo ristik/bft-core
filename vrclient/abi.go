@@ -1,6 +1,5 @@
 // Package vrclient is the operator side of the ValidatorRegistry (VR) and its PoA module over public JSON-RPC only: the reads `ubft
-// validator status` shows, the owner transactions of the validator lifecycle (design briefs/validator-registry-design-final.md section
-// 3.5.6: `validator apply` = VR.register + PoaElection.submitApplication, requestExit, rejoin, and VR.proposeBinding for a key rotation),
+// validator status` shows, the owner transactions of the validator lifecycle (docs/design/validator-registry/schema-v1.md: `validator apply` = VR.register + PoaElection.submitApplication, requestExit, rejoin, and VR.proposeBinding for a key rotation),
 // their registration proofs of possession (section 3.1), and decoding of calldata and revert data for previews.
 //
 // The ABIs in abi/ are the compiled interfaces of unicity-pos-contracts (src/vr: IVR with VRShared's events and errors, and PoaElection's

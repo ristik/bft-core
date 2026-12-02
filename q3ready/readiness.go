@@ -82,7 +82,7 @@ type Entity struct {
 	Execution Execution
 }
 
-// What a receipt attests (briefs/joiner-readiness-review.md B3): that this entity's own BFT node has verified the history up to the
+// What a receipt attests: that this entity's own BFT node has verified the history up to the
 // predecessor, that every component has staged exactly this candidate, and that its paired execution client is the pinned one and bound,
 // on its authenticated connection, to this chain. It is given before Prepare, so it cannot attest the frozen parent: catching up through
 // the frozen parent is a post-Freeze obligation that gates only this entity's own installation and acknowledgement, never the receipt.

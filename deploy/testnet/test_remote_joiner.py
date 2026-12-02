@@ -1121,7 +1121,7 @@ SELECT_VECTORS = [
 
 
 class ArchiveGate(unittest.TestCase):
-    """The retire gate before stop-validator (#1043 review; astra, briefs/astra-q-1029-1043-answer.md Q4). A writer still on the old policy, one that
+    """The retire gate before stop-validator (#1043 review). A writer still on the old policy, one that
     reports other replicas than its installed assignment derives, one without checkedShardEpoch, or an unavailable report does not pass."""
     R = '16Uiu2RETIREE'
     EXPECTED = ['A', 'B', 'C']

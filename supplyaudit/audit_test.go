@@ -170,7 +170,7 @@ func TestAuditUsesRealExportedGenesisVestingStorage(t *testing.T) {
 }
 
 func TestUrethT4LaneReceiptBurnExcludesSystemPrefix(t *testing.T) {
-	// Captured from live T4 block 3 in briefs/devnet-runs/t4-incremental-20260930T081700Z.
+	// Captured from live T4 block 3 (run t4-incremental-20260930T081700Z).
 	// Its header includes 111003 reserved system gas plus this paid type-2 claim receipt.
 	transactionCount := uint64(1)
 	block := BlockAccounting{

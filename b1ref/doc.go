@@ -1,4 +1,4 @@
-// Package b1ref is the inactive A′ reference oracle for UC, shared-seal and
+// Package b1ref is the A′ reference oracle for UC, shared-seal and
 // RSMT builtins. Certificate requests carry claims only. Full root authority
 // is an explicit simulation of admitted registry state; this oracle does not
 // authenticate injected fixtures or activate a production execution path.

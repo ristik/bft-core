@@ -1,6 +1,6 @@
-// Package b1state specifies the inactive B1 authenticated registry projection.
-// Pure projection and storage fixtures do not authorize a block. Admission must
-// derive entries from verified root history and bind them to a proven parent.
+// Package b1state defines the B1 registry projection used by genesis and
+// paired admission. Admission derives entries from verified root history and
+// binds them to a proven parent.
 package b1state
 
 import (

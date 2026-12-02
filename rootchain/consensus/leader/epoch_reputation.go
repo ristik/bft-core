@@ -20,7 +20,7 @@ const (
 	// RecoveryRun is L, the consecutive rounds of one member's recovery run: enough for the commit chain of three leaders and for a
 	// retained request arriving during its first slot.
 	RecoveryRun = 4
-	// RecoverySpacing is S, the rounds between the starts of two recovery runs (briefs/886-leader-schedule-design.md).
+	// RecoverySpacing is S, the rounds between the starts of two recovery runs (https://github.com/ristik/bft-core/issues/886).
 	RecoverySpacing = 256
 	// activeTableCache bounds the weighted tables kept for active sets; a table is pure, so an evicted one is rebuilt with the same answer.
 	activeTableCache = 16

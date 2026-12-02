@@ -166,7 +166,7 @@ WEIGHT_CHURN = 4   # ElectionPolicy.Reason: None, InvalidProfile, Cardinality, M
 
 
 def pos_join_heavy(r):
-    """Unequal weights on the package (TN-S #437, the design in briefs/tns-joiner-weights-design.md): a SECOND joiner bonds TWO units in its one lot (weight 2) after the
+    """Unequal weights on the package (TN-S #437): a SECOND joiner bonds TWO units in its one lot (weight 2) after the
     committee of five is in place. The election's selection seeds the committee with the incumbents, then outsiders up to nTarget (6), and judges the whole against the
     incumbent committee: five unit weights to five unit weights and one of weight 2 is D = 2*2/7 = 0.571 > 1/2 (the testnet bound, owner decision 19), so the election records
     NoCandidate with the reason WeightChurn and the committee of five stays. No handoff is attempted and nothing is installed: this is a refusal, recorded with the contract's

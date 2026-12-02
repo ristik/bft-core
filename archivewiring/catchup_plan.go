@@ -19,7 +19,7 @@ const MaxPlanBlocks = 1 << 18
 // planPutBatch is how many walked replica records are retained with one shared set of device flushes (as restorePutBatch).
 const planPutBatch = 16
 
-// ArchivePlan is the archive part of a long catch-up (bft-core#769, briefs/769-rejoin-design.md): the certified chain from a retained
+// ArchivePlan is the archive part of a long catch-up (https://github.com/ristik/bft-core/issues/769): the certified chain from a retained
 // anchor (After) up to Top, walked back through the archive without FetchSuffix's cap. Walking is bounded by time and resumes where the
 // previous call stopped; every walked record is verified (RecoverySource.decodeEntry, which accepts receipt-complete copies only) and retained in
 // the local archive, so a resumed or restarted walk reads it back locally. The plan holds only block hashes. A page is read back from

@@ -1,8 +1,8 @@
 # Sourced by scripts/q3-weight-activation-lane.sh (the runner) and scripts/q3-weight-activation-steps.sh (the steps): the Q3 #50 slice E
-# weight-activation lane helpers (briefs/q3-design-v2.md section 5, item 3). Definitions and defaults only: sourcing starts nothing, so the
+# weight-activation lane helpers (https://github.com/ristik/bft-core/issues/50). Definitions and defaults only: sourcing starts nothing, so the
 # runner's --dry-run can load and self-test them without a devnet.
 #
-# Scope: briefs/q3-design-v3-delta.md (v3). One fresh-genesis deployment, one layout, one execution format: no old-binary, layout-1 or
+# Scope: https://github.com/ristik/bft-core/issues/50 (v3). One fresh-genesis deployment, one layout, one execution format: no old-binary, layout-1 or
 # compatibility lanes, no protocol/version negotiation, and no Rust proof verifier. Execution is checked by two independently verifying pairs.
 #
 # Everything the lane calls exists on the stacked PRs it is built on (#424 E-1 runtime wiring, #444 CLI/node admission): `ubft root handoff

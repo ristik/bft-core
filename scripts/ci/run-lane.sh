@@ -161,7 +161,7 @@ case "$kind" in
     p_timeout "$((deadline * 60))" scripts/p85-lane.sh 2>&1 | tee "$out/lane-stdout.log" >/dev/null
     lane_rc=${PIPESTATUS[0]} ;;
   x4shadow)
-    # the PoA-authoritative shadow observation (briefs/x4-shadow-campaign-design.md section 2): the records hook without an election; the adapter observes the checked-in
+    # the PoA-authoritative shadow observation (https://github.com/ristik/bft-core/issues/58): the records hook without an election; the adapter observes the checked-in
     # interval from the election's due moment and passes only on its own PASS (zero divergence, every scheduled sample, the required due counts)
     export P85_SHADOW=1 X4_CAMPAIGN=$repo/scripts/shadow/campaign.json P85_EVIDENCE_PREFIX=x4-shadow-lane P85_LOCK_OWNER=p85-recovery
     log "P85_SHADOW=1 scripts/p85-lane.sh, campaign $(jq -r .name "$X4_CAMPAIGN") (deadline ${deadline} min)"

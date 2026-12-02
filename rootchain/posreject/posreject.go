@@ -1,5 +1,4 @@
-// Package posreject is every root validator's side of the RejectResult of an abandoned election result (contracts#73,
-// briefs/73-reject-result-design.md): at each candidate proposal parent it discovers Election's open result at the EVM state the parent
+// Package posreject is every root validator's side of the RejectResult of an abandoned election result (contracts#73): at each candidate proposal parent it discovers Election's open result at the EVM state the parent
 // certified, collects the three-account witness, and once the proven facts make the result due (lost, or reserved
 // storage.ResultReservationLifetimeProgress rounds ago) it hands the leader the control for exactly that parent and offers it to the other
 // roots through the signed submission path. Nothing here decides anything: every voter judges the control by the full rule

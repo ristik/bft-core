@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# P85 slice 7 lane (briefs/p85-recovery-lane.md): a proof-of-stake genesis on the fresh-B1 layout (custody, election, evidence in the EVM genesis;
+# P85 slice 7 lane (docs/design/pos-architecture.md): a proof-of-stake genesis on the fresh-B1 layout (custody, election, evidence in the EVM genesis;
 # four bonded entities), a joiner entity onboarded through the live contracts, the hook-driven election of J = K + joiner, the EVM possession proofs
 # signed by the signing authorities, the V3 handoff with the v4 Freeze, J stalling with its joiner and one retained member down, and the derived
 # recovery back to K. Every step prints PASS or FAIL. Runs under briefs/devnet-lock.sh.

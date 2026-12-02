@@ -1,11 +1,10 @@
-// Package q3active wires the verified Q3 history and the durable installation journal into the consumers of the root chain
-// (briefs/q3-design-v2.md sections 2, 4 and 6, slice D2): the root consensus manager, the safety module, the shard node, the
-// signing authority and the certificate consumers.
+// Package q3active wires the verified Q3 history and durable installation
+// journal into root consensus, the safety module, shard nodes, the signing
+// authority and certificate consumers.
 //
-// Nothing here is a switch. A Runtime owns one verified history rooted in the trusted genesis trust base and rebuilt, on every
-// start, from the proof bytes the journal retains; whether an epoch is weighted, signs with scheme 2 or may be signed in is
-// derived from that history and from the journal's completion marker, never from a flag or a configuration value. Production
-// is inactive: nothing in the node constructs a Runtime, and a store that is not bound to one behaves exactly as before.
+// A Runtime rebuilds verified history from the trusted genesis trust base and
+// the proofs retained in the journal. The history and the journal's completion
+// marker determine epoch weights, the signature scheme and signing eligibility.
 package q3active
 
 import (

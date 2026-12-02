@@ -1,4 +1,4 @@
-// Command s4-equivocate is the harness of the S4 live slashing exercise (briefs/s4-live-slashing-brief.md): a harness-only signer that produces two
+// Command s4-equivocate is the harness of the S4 live slashing exercise (https://github.com/ristik/bft-core/issues/57): a harness-only signer that produces two
 // native scheme 2 root votes of one key for one (voting epoch, voting round) with different statements, one of them committing (vote and seal
 // signatures), and delivers each over the real root vote protocol (/ab/root-vote) to a chosen root.
 //

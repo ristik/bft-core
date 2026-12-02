@@ -13,7 +13,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-// ArchiveCatchUp is the archive side of a catch-up longer than one recovery (bft-core#769, briefs/769-rejoin-design.md). Production wires
+// ArchiveCatchUp is the archive side of a catch-up longer than one recovery (https://github.com/ristik/bft-core/issues/769). Production wires
 // archivewiring.CatchUp: an ArchivePlan walked back through the archive replicas, and the frontier worker's Advance. Its errors are
 // availability conditions to the coordinator: a page's data is judged by admitFetched, as any fetched suffix is.
 type ArchiveCatchUp interface {
