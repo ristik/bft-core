@@ -11,8 +11,8 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/unicitynetwork/bft-core/core/archive"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evmroot"
-	"github.com/unicitynetwork/bft-core/shardnode"
 )
 
 // BlockFromArchive reconstructs the exact paired Engine payload from a

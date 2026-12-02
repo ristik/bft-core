@@ -10,9 +10,9 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
-	"github.com/unicitynetwork/bft-core/network/protocol/certification"
-	"github.com/unicitynetwork/bft-core/utb"
+	"github.com/unicitynetwork/bft-core/core/trustbase"
 )
 
 // Pins are what the importer holds independently of the seed.

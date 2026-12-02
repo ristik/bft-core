@@ -11,10 +11,10 @@ import (
 	"sort"
 	"time"
 
-	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
-	"github.com/unicitynetwork/bft-core/q3active"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

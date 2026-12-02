@@ -15,7 +15,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/archive"
-	"github.com/unicitynetwork/bft-core/handoffdelivery"
+	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/internal/testutils/handoffbundle"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
 )

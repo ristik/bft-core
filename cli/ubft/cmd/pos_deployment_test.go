@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"
-	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/rootchain/evmstate"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

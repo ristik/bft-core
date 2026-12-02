@@ -1,7 +1,7 @@
 name: h6-helper
 on:
   pull_request:
-    paths: ['scripts/h6/**', 'q3format/receipt*.go', '.github/workflows/h6-helper.yml']
+    paths: ['scripts/h6/**', 'core/epoch/format/receipt*.go', '.github/workflows/h6-helper.yml']
   workflow_dispatch:
 permissions:
   contents: read

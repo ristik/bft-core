@@ -8,7 +8,7 @@ import (
 
 	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
-	"github.com/unicitynetwork/bft-core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
 var ErrPeerGate = errors.New("archive wiring: invalid peer stream gate")

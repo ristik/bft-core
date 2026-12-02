@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/archive/frontier"
+	"github.com/unicitynetwork/bft-core/core/network"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
-	"github.com/unicitynetwork/bft-core/network"
 )
 
 var testPolicyDigest = [32]byte{5}

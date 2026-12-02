@@ -8,7 +8,7 @@ import (
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 )
 
 // D1 fixture-based tests: real types.UnicitySeal / UnicityCertificate /

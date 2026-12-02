@@ -12,9 +12,9 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/configuredprogress"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/engineapi"
 	"github.com/unicitynetwork/bft-core/rootinput"
-	"github.com/unicitynetwork/bft-core/shardnode"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

@@ -19,9 +19,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/configuredprogress"
+	"github.com/unicitynetwork/bft-core/core/network"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
-	"github.com/unicitynetwork/bft-core/network"
-	"github.com/unicitynetwork/bft-core/shardnode"
 )
 
 // latencyHost delays a client's archive exchanges in process, as a WAN link would: one round trip to open a stream (protocol negotiation)

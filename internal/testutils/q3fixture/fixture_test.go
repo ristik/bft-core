@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/q3format"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 )
 
 func TestFixtureIsAVerifiedActivation(t *testing.T) {

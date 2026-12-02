@@ -59,7 +59,7 @@ func TestOnlyLocalAdapterSourceImportsTheWitnessStore(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	for _, want := range []string{"rootinput/rootinput.go", "shardnode/round.go", "cli/ubft/cmd/shard_node_run.go", "engineapi/adapter.go"} {
+	for _, want := range []string{"rootinput/rootinput.go", "core/shardnode/round.go", "cli/ubft/cmd/shard_node_run.go", "engineapi/adapter.go"} {
 		require.True(t, scanned[want], "expected to scan %s", want)
 	}
 	require.Equal(t, []string{filepath.Join("cli", "ubft", "cmd", "b1_activation.go"), filepath.Join("engineapi", "parent_witness_source.go")}, importers,

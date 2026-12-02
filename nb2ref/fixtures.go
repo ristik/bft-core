@@ -19,7 +19,7 @@ import (
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/zkverifier/rsmt"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier/rsmt"
 )
 
 // Deterministic fixtures: root committees and their trust-base history, the EVM shard (receipt tries, headers and their

@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 )
 
 // `handoff plan-request` writes exactly the request `propose` sends to the first root, so a wrapper that performs the plan, intent and endorse phases

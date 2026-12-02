@@ -21,13 +21,13 @@ import (
 
 	"github.com/unicitynetwork/bft-core/cli/ubft/cmd"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
+	"github.com/unicitynetwork/bft-core/core/network"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	testobs "github.com/unicitynetwork/bft-core/internal/testutils/observability"
-	"github.com/unicitynetwork/bft-core/network"
-	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/trustbase"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
 )
 
 // offender is a root of a committee whose keys the harness holds: its own keys.json, the trust base of the epochs the offence lives in and the signing

@@ -11,11 +11,11 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/network"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/engineapi"
-	"github.com/unicitynetwork/bft-core/network"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/zkverifier"
-	"github.com/unicitynetwork/bft-core/shardnode"
 )
 
 // doctorCheck is one preflight check. Framework checks apply to any shard

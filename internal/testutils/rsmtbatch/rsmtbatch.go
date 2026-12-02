@@ -10,7 +10,7 @@ import (
 	"math/bits"
 	"slices"
 
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/zkverifier/rsmt"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier/rsmt"
 )
 
 // preStateTime is the reference time the pre-state's leaves were stored under.

@@ -13,8 +13,8 @@ import (
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/shardnode"
-	"github.com/unicitynetwork/bft-core/signingauthority/service"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 )
 
 // shardNodeSigningFlags select how a shard node signs its certification requests.

@@ -9,7 +9,7 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/utb"
+	"github.com/unicitynetwork/bft-core/core/trustbase"
 )
 
 // vrUTBGenesis is the signed trust-base history's genesis of a VR generation: the entry the epoch-1 trust base builds (the same builder as

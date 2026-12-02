@@ -5,7 +5,7 @@ Keep the four known slow packages apart, then greedily distribute the rest
 using test-source size as a cheap, deterministic estimate of work. Actual
 package timings are recorded by `go test -json` in each job.
 
-Shard 1 holds rootchain/consensus alone: go-ci splits its tests across
+Shard 1 holds core/rootchain/consensus alone: go-ci splits its tests across
 several jobs (scripts/ci-test-split.py), so other packages go to shards 2-4.
 """
 
@@ -21,18 +21,18 @@ def select(packages, selector):
             "core/quorumweight",
             "core/weightvalidation",
             "core/keyvaluedb",
-            "network/protocol",
-            "rootchain/consensus/leader",
-            "rootchain/consensus/trustbase",
-            "rootchain/consensus/types",
-            "rootchain/consensus/votesig",
+            "core/network/protocol",
+            "core/rootchain/consensus/leader",
+            "core/rootchain/consensus/trustbase",
+            "core/rootchain/consensus/types",
+            "core/rootchain/consensus/votesig",
         )
         return [p for p in packages if any(
             p == prefix + root or p.startswith(prefix + root + "/")
             for root in roots
         )]
 
-    anchors = ("rootchain/consensus", "core/archive/wiring", "cli/ubft/cmd", "network")
+    anchors = ("core/rootchain/consensus", "core/archive/wiring", "cli/ubft/cmd", "core/network")
     shards = [[prefix + anchor] for anchor in anchors]
     missing = set(sum(shards, [])) - set(packages)
     if missing:

@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/q3format"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 )
 
 func runManifest(t *testing.T, args ...string) (string, error) {

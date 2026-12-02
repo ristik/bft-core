@@ -10,12 +10,12 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/network"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
-	"github.com/unicitynetwork/bft-core/network"
 	"github.com/unicitynetwork/bft-core/registryproof"
 	"github.com/unicitynetwork/bft-core/registrywitness"
 	"github.com/unicitynetwork/bft-core/rootinput"
-	"github.com/unicitynetwork/bft-core/shardnode"
 )
 
 func TestAdapterV2ContinuesThroughCertifiedParents(t *testing.T) {

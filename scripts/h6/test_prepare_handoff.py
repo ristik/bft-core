@@ -136,7 +136,7 @@ class Files(unittest.TestCase):
 
 class Encoding(unittest.TestCase):
     def test_the_receipt_set_is_the_go_encoders_bytes(self):
-        go = (HERE.parents[1] / 'q3format/receipt_wire_vector_test.go').read_text()
+        go = (HERE.parents[1] / 'core/epoch/format/receipt_wire_vector_test.go').read_text()
         vector = re.search(r'receiptWireVector = "([0-9a-f]+)"', go).group(1)
         # listed out of order: the canonical set is ordered by node id
         receipts = [{'nodeId': 'root-02', 'signature': '0x0a'}, {'nodeId': 'root-01', 'signature': '0x' + b'12345678901234567890123456789012'.hex()}]

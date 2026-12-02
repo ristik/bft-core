@@ -15,8 +15,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/rootinput"
-	"github.com/unicitynetwork/bft-core/shardnode"
 )
 
 // --- Negative 2 ---------------------------------------------------------------

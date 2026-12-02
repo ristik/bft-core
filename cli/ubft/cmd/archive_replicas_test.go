@@ -17,7 +17,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/archive/frontier"
 	"github.com/unicitynetwork/bft-core/core/archive/policy"
 	"github.com/unicitynetwork/bft-core/core/archive/wiring"
-	"github.com/unicitynetwork/bft-core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
 func randPeer(t *testing.T) peer.ID {

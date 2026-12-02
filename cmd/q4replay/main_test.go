@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/q4replay"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/faultreplay"
 )
 
 func bundle(t *testing.T, weight uint64) string {

@@ -17,11 +17,11 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/archive/wiring"
+	"github.com/unicitynetwork/bft-core/core/handoff"
+	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/handoff"
-	"github.com/unicitynetwork/bft-core/handoffdelivery"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
-	"github.com/unicitynetwork/bft-core/shardnode"
 )
 
 // setInstaller is the node surface backed by the real configuration set, recording the order of installs.

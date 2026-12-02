@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/signingauthority"
+	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"go.opentelemetry.io/otel/metric"
 	"log/slog"
 	"os"

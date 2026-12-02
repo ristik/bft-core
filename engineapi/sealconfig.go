@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/unicitynetwork/bft-core/m2contract"
+	"github.com/unicitynetwork/bft-core/core/epoch/identity"
 	"github.com/unicitynetwork/bft-core/vrschema"
 )
 

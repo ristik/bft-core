@@ -11,8 +11,8 @@ import (
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/network"
-	"github.com/unicitynetwork/bft-core/rootchain/poswitness"
+	"github.com/unicitynetwork/bft-core/core/network"
+	"github.com/unicitynetwork/bft-core/core/rootchain/poswitness"
 )
 
 type witnessTestRoot struct {

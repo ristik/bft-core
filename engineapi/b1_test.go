@@ -16,10 +16,10 @@ import (
 	"github.com/unicitynetwork/bft-core/b1paired"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/rootrecords/feed"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evmroot"
 	"github.com/unicitynetwork/bft-core/internal/testutils/b1fixture"
 	"github.com/unicitynetwork/bft-core/rootinput"
-	"github.com/unicitynetwork/bft-core/shardnode"
 )
 
 func TestB1BuildSealsTheLocallyDerivedUpdate(t *testing.T) {

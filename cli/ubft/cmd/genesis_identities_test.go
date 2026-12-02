@@ -10,12 +10,12 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
+	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/evmassign"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/rootchain/partitions"
-	"github.com/unicitynetwork/bft-core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

@@ -13,7 +13,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
 
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 )
 
 // Sender sends one transaction and waits for its outcome (posrelayer.Sender is one). It returns an error unless the transaction succeeded.

@@ -12,8 +12,8 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
-	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 )
 
 func TestObserve(t *testing.T) {

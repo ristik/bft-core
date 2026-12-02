@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/unicitynetwork/bft-core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
 // errBehindBase marks an execution client whose finalized block lies below the journal's retained base: the client lost what it had not

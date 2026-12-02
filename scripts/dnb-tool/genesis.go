@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/unicitynetwork/bft-core/q3format"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/registrygenesis"
 	"github.com/unicitynetwork/bft-go-base/types"
 )

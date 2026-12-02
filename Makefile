@@ -38,9 +38,9 @@ comma = ,
 space = $(empty) $(empty)
 
 # FFI library paths
-SP1_VERIFIER_FFI_DIR           = rootchain/consensus/zkverifier/sp1-verifier-ffi
-LIGHT_CLIENT_VERIFIER_FFI_DIR  = rootchain/consensus/zkverifier/light-client-verifier-ffi
-AGGREGATOR_ZK_VERIFIER_FFI_DIR = rootchain/consensus/zkverifier/aggregator-zk-verifier-ffi
+SP1_VERIFIER_FFI_DIR           = core/rootchain/consensus/zkverifier/sp1-verifier-ffi
+LIGHT_CLIENT_VERIFIER_FFI_DIR  = core/rootchain/consensus/zkverifier/light-client-verifier-ffi
+AGGREGATOR_ZK_VERIFIER_FFI_DIR = core/rootchain/consensus/zkverifier/aggregator-zk-verifier-ffi
 
 all: clean tools test build gosec
 
@@ -67,7 +67,7 @@ build:
     # https://github.com/golang/go/issues/51279
 	cd ./cli/ubft && go build $(GO_BUILD_TAGS) -o ../../build/ubft
 
-# The Q4 fault-lane binary: ubft with the per-peer root fault shim (rootchain/consensus/q4shim) wired in. Never a production binary;
+# The Q4 fault-lane binary: ubft with the per-peer root fault shim (core/rootchain/consensus/faultshim) wired in. Never a production binary;
 # it is written to build/q4shim/ubft (the name stays ubft so the lanes' process matching and teardown see it) and only the Q4 live lane runs it.
 build-q4shim:
 	cd ./cli/ubft && go build -tags $(subst $(space),$(comma),$(strip $(GO_BUILD_TAGS_LIST) q4shim)) -o ../../build/q4shim/ubft

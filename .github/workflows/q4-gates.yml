@@ -13,7 +13,7 @@ on:
       - integration/enshrined-evm
       - main
     paths:
-      - 'rootchain/consensus/**'
+      - 'core/rootchain/consensus/**'
       - 'cli/ubft/**'
       - 'cmd/q4replay/**'
       - 'cmd/q4report/**'
@@ -52,7 +52,7 @@ jobs:
 
       - name: "The q4shim build tag compiles and vets (the tagged seam is not covered by go-ci)"
         run: |
-          go vet -tags q4shim ./cli/ubft/... ./rootchain/consensus/q4shim/...
+          go vet -tags q4shim ./cli/ubft/... ./core/rootchain/consensus/faultshim/...
           make build-q4shim
 
       - name: "Tagged and untagged seam tests (the production binary does not link the shim)"
@@ -61,20 +61,20 @@ jobs:
           go test -count=1 -tags q4shim ./cli/ubft/cmd/ -run 'Q4|ProductionBuild'
 
       - name: "Shim, replay checker and report generator (race detector)"
-        run: go test -race -count=1 ./rootchain/consensus/q4shim/... ./rootchain/consensus/q4replay/... ./cmd/q4replay/... ./cmd/q4report/...
+        run: go test -race -count=1 ./core/rootchain/consensus/faultshim/... ./core/rootchain/consensus/faultreplay/... ./cmd/q4replay/... ./cmd/q4report/...
 
       - name: "Acceptance matrix is consistent (no hole, no stale selector, no unknown field)"
         run: go run ./cmd/q4report -static -matrix docs/pos/q4-acceptance-matrix.json -src . -out /dev/null
 
       - name: "Deterministic rows - fixtures, oracle, delivery adapter, schedule, call-site audit, T2 boundary, admission audit"
         run: |
-          go test -count=1 ./rootchain/consensus/ -timeout 10m \
+          go test -count=1 ./core/rootchain/consensus/ -timeout 10m \
             -run '^(TestQ4Fixture|TestQ4QuorumOracle|TestQ4Delivery|TestQ4Schedule|TestQ4LookupCallSites|TestQ4T2Gate|TestQ4AdmissionAudit|TestQ4BHandoffArithmetic)$'
 
       - name: "Query-cost gate (every mandatory row against the frozen budgets)"
         run: |
           mkdir -p out
-          Q4_COST_OUT="$PWD/out/cost-ci.json" go test -count=1 -v ./rootchain/consensus/leader/ -run 'Q4' | tee out/cost-ci.log
+          Q4_COST_OUT="$PWD/out/cost-ci.json" go test -count=1 -v ./core/rootchain/consensus/leader/ -run 'Q4' | tee out/cost-ci.log
 
       - name: "Live lane helpers still parse (dry run: no lock, no process)"
         run: |

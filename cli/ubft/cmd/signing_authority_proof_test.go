@@ -11,8 +11,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/signingauthority"
-	"github.com/unicitynetwork/bft-core/signingauthority/service"
+	"github.com/unicitynetwork/bft-core/core/signingauthority"
+	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 )
 
 // fakeAdvanceOperator is the authority as advance-with-proof sees it: a scope that advances once, the session it admits, and the client

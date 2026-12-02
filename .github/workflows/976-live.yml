@@ -1,14 +1,14 @@
 name: 976-live
 
-# Opt-in live real-shard tests of #976 (rootchain/consensus/ingress_loss_shard_test.go). They take minutes each on a quiet host, so they are skipped in go-ci's
+# Opt-in live real-shard tests of #976 (core/rootchain/consensus/ingress_loss_shard_test.go). They take minutes each on a quiet host, so they are skipped in go-ci's
 # default `go test ./...` (BFT_976_LIVE is unset there) and run here instead, several times, so a flake shows as a count and not as a timeout of the main suite.
 # The same-host load of a shared runner is part of the profile; failures are kept as artifacts.
 on:
   pull_request:
     paths:
-      - 'rootchain/consensus/ingress_loss_shard_test.go'
-      - 'rootchain/consensus/leader_transport*_test.go'
-      - 'shardnode/executortest/**'
+      - 'core/rootchain/consensus/ingress_loss_shard_test.go'
+      - 'core/rootchain/consensus/leader_transport*_test.go'
+      - 'core/shardnode/executortest/**'
       - '.github/workflows/976-live.yml'
   workflow_dispatch:
 
@@ -44,7 +44,7 @@ jobs:
           BFT_976_ENTRIES: '8'
         run: |
           set -o pipefail
-          go test ./rootchain/consensus -run 'TestIngressLossWithRealShards|TestRealShardsWithoutLoss' -count=1 -timeout 40m -v 2>&1 | tee live-log.txt
+          go test ./core/rootchain/consensus -run 'TestIngressLossWithRealShards|TestRealShardsWithoutLoss' -count=1 -timeout 40m -v 2>&1 | tee live-log.txt
       - name: Keep the log
         if: always()
         uses: actions/upload-artifact@v4
@@ -79,7 +79,7 @@ jobs:
           BFT_976_CYCLES: '6'
         run: |
           set -o pipefail
-          go test ./rootchain/consensus -run 'TestIngressLossWithRealShards(PausedNextLeader|FirstAttemptRate)' -count=1 -timeout 40m -v 2>&1 | tee diag-log.txt
+          go test ./core/rootchain/consensus -run 'TestIngressLossWithRealShards(PausedNextLeader|FirstAttemptRate)' -count=1 -timeout 40m -v 2>&1 | tee diag-log.txt
       - name: Keep the log
         if: always()
         uses: actions/upload-artifact@v4

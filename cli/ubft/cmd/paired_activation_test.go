@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
-	"github.com/unicitynetwork/bft-core/q3active"
-	"github.com/unicitynetwork/bft-core/q3format"
 )
 
 func TestPairedActivationBundleAllowsHexAndJSONOverhead(t *testing.T) {

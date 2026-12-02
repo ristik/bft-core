@@ -13,9 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	p2p "github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
-	p2p "github.com/unicitynetwork/bft-core/network"
 )
 
 type serverFake struct {

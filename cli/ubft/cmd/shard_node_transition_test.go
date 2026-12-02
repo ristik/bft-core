@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/handoff"
+	"github.com/unicitynetwork/bft-core/core/handoff"
 )
 
 func TestLoadEngineEpochTransition(t *testing.T) {

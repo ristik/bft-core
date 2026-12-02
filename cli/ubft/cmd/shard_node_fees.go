@@ -5,10 +5,10 @@ import (
 	"errors"
 	"math"
 
+	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
+	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/engineapi"
-	"github.com/unicitynetwork/bft-core/rootchain/evmstate"
-	"github.com/unicitynetwork/bft-core/rootchain/vrstate"
-	"github.com/unicitynetwork/bft-core/shardnode"
 	"github.com/unicitynetwork/bft-core/vrschema"
 )
 

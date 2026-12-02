@@ -13,8 +13,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/monitoring"
-	"github.com/unicitynetwork/bft-core/signingauthority"
 )
 
 // errAuthorityMetricsAddress is returned for a --metrics-address that is not a loopback address.

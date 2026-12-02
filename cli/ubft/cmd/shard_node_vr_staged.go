@@ -8,7 +8,7 @@ import (
 	"net"
 	"net/http"
 
-	"github.com/unicitynetwork/bft-core/shardnode"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
 // maxVRStaged bounds the staged set a shard node takes from its paired root: the registry's committee ceiling.

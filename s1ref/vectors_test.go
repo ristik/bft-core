@@ -21,7 +21,7 @@ import (
 const (
 	goldenPath = "testdata/s1-vectors-v1.json"
 	goldenSeed = "s1-oracle-v1"
-	q1Path     = "../network/protocol/abdrc/testdata/domain_bound_vectors.json"
+	q1Path     = "../core/network/protocol/abdrc/testdata/domain_bound_vectors.json"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden vector manifest")

@@ -30,10 +30,10 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
-	"github.com/unicitynetwork/bft-core/gettrustbase"
-	"github.com/unicitynetwork/bft-core/network/protocol/certification"
-	"github.com/unicitynetwork/bft-core/utbstore"
+	"github.com/unicitynetwork/bft-core/core/trustbase/query"
+	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 )
 
 func main() {

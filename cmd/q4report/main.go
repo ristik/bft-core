@@ -24,7 +24,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/q4replay"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/faultreplay"
 )
 
 // Matrix is the acceptance matrix: the mandatory rows of the Q4 design with the evidence that closes them.

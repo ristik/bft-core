@@ -14,8 +14,8 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/q4shim"
-	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/faultshim"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 )
 
 type recNet struct{ sent chan any }

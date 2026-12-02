@@ -9,7 +9,7 @@ import (
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 
-	"github.com/unicitynetwork/bft-core/network"
+	"github.com/unicitynetwork/bft-core/core/network"
 )
 
 const (

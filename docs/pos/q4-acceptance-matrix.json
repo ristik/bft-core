@@ -15,28 +15,28 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ3ActivationSelectsTheWeightedLeader",
      "scope": "root consensus only; no EVM, no aggregator shard; real activation on every replica"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ3ActivationRestartRebuildsTheScheduleFromAStar",
      "scope": "restart rebuilds the schedule from A*"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ3ChangedWeightSuccessorResetsTheSchedule",
      "scope": "second handoff resets at its A*"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BHandoffArithmetic",
      "scope": "root consensus only; no EVM, no aggregator shard; A to B, independent arithmetic on both installed trust bases"
     },
@@ -411,21 +411,21 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BCrash",
      "scope": "root consensus only; no EVM, no aggregator shard; scheme 2, 10 cuts, real manager, safety module and fsynced store, in-process close/reopen (not SIGKILL)"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestTwoRestartedNodesStillFormATCWithAllFourNodesOnline",
      "scope": "UNIT-WEIGHT committee, not weighted: the only mixed-HighQC TC coverage; a live weighted run cannot construct it (a node enters round R only through a QC or TC of R-1)"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestSkewedWeightScheme2TCFormsAfterTwoRestarts",
      "scope": "weighted scheme 2 TC after two restarts, in-process"
     },
@@ -457,14 +457,14 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4Fault/A:_heavy_offline_and_heavy_alone_stall,_then_recover_when_the_missing_identities_return",
      "scope": "root consensus only; no EVM, no aggregator shard; all four heavy placements"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveA/heavy_offline_then_restart",
      "scope": "root consensus only; no EVM, no aggregator shard; real Q3 activation, scheme 2"
     },
@@ -585,14 +585,14 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4Fault/B:_the_other_light_subset_progresses,_either_heavy_offline_stalls_and_recovers",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveB/either_weight-3_identity_offline_leaves_6:_stalled,_then_back",
      "scope": "root consensus only; no EVM, no aggregator shard; after a real A to B handoff"
     },
@@ -625,21 +625,21 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4FaultByzantine/A:_Byzantine_heavy_equivocates_and_withholds,_outside_the_assumptions:_quorum_lost",
      "scope": "root consensus only; no EVM, no aggregator shard; classification and the quorum-loss diagnostic only, no liveness claim"
     },
     {
      "kind": "go-test",
      "label": "ORACLE-ONLY",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4QuorumOracle/A_heavy_equivocation:_the_constructive_certificate_pair,_declared_outside_the_assumptions",
      "scope": "constructed certificate pair, not a real manager committing conflicting chains"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveA/Byzantine_heavy_(weight_6,_OUTSIDE_the_assumptions)_equivocates:_classification_only",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
@@ -682,14 +682,14 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4FaultByzantine/B:_Byzantine_heavy_equivocates_and_withholds,_outside_the_assumptions:_quorum_lost",
      "scope": "root consensus only; no EVM, no aggregator shard; classification and quorum-loss diagnostic only"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveB/Byzantine_heavy_(weight_3,_OUTSIDE_the_assumptions):_classification,_no_single-heavy_conflict_claim",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
@@ -736,14 +736,14 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4FaultByzantine/A:_two_Byzantine_lights_equivocate,_honest_H+light_progress",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveA/two_Byzantine_lights_(weight_2,_in_bound)_equivocate:_honest_H+a_progress",
      "scope": "root consensus only; no EVM, no aggregator shard; the checker finds exactly the declared equivocators from the bytes"
     },
@@ -787,14 +787,14 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4FaultByzantine/B:_Byzantine_weight_2_equivocates,_honest_3+3+1_progress",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveB/Byzantine_weight_2_(n2,_in_bound)_equivocates:_honest_3+3+1_progress",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
@@ -841,14 +841,14 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4FaultByzantine/many-small:_eight_Byzantine_lights_equivocate,_honest_H+light_progress",
      "scope": "root consensus only; no EVM, no aggregator shard; root only, EVM coverage absent (request Q=14 not exercised)"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4Fault/no-fault_controls_at_the_same_load",
      "scope": "includes the many-small no-fault control"
     }
@@ -873,14 +873,14 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4Fault/#399_outage_control:_heavy_offline_with_exactly_the_quorum_left",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestWeightedLeaderHeavyOfflineWithQuorumLeftHasABoundedGap",
      "scope": "root consensus only; no EVM, no aggregator shard"
     }
@@ -906,35 +906,35 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4Fault/light_partitions_and_delays,_then_heal_by_releasing_the_stale_traffic",
      "scope": "root consensus only; no EVM, no aggregator shard; A and B rows, stale traffic released, no rollback of the committed head"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveA/two_isolated_lights:_H+a_(weight_7)_progress,_heal",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveA/all_three_lights_isolated:_6|3_stalled,_heal",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveB/n2+d_isolated_(weight_3):_h1+h2_(6)_stalled,_heal",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveB/d_isolated_(weight_1):_8_progresses,_heal",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
@@ -1011,42 +1011,42 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4Delivery",
      "scope": "the deterministic delivery adapter: directional, hold/duplicate/release orders, triggers, immutable payloads, replay of decisions"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveA/heavy_delayed:_quorum_lost_until_release",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveA/lights_delayed_(weight_3):_H_alone_(6)_stalls,_release",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveB/one_heavy_delayed:_6_until_release",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveB/first_successor_proposal_held:_release,_commits_resume",
      "scope": "root consensus only; no EVM, no aggregator shard; the first successor proposal after the handoff"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus/q4shim",
+     "package": "./core/rootchain/consensus/faultshim",
      "test": "",
      "scope": "the live shim: every rule dimension, orders, duplicate, triggers, equivocation variants, control validation"
     },
@@ -1117,14 +1117,14 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4Fault/restarts:_heavy,_then_the_whole_quorum,_over_the_same_fsynced_stores",
      "scope": "root consensus only; no EVM, no aggregator shard; in-process close/reopen"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveB/quorum-wide_restart_recovers_from_the_retained_stores",
      "scope": "root consensus only; no EVM, no aggregator shard; scheme 2 after a real handoff"
     },
@@ -1182,7 +1182,7 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BCrash",
      "scope": "root consensus only; no EVM, no aggregator shard; 10 cuts on the real manager, safety module and BoltDB; the vote post-save cuts check no second statement but not rebroadcast (rev note 3)"
     },
@@ -1264,28 +1264,28 @@
     {
      "kind": "go-test",
      "label": "ORACLE-ONLY",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4QuorumOracle/evidence_checks_refuse_every_tampering_and_each_is_detected_for_its_own_reason",
      "scope": ""
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestOldFormMessagesOfTheActivatedEpochAreRefused",
      "scope": "activated epoch refuses old-form messages"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestInstallVerifiedEpochRefusals",
      "scope": "atomic installation refusals"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestNoSignatureIsMadeBeforeTheJournalIsComplete",
      "scope": "no signing before the journal is complete"
     },
@@ -1325,21 +1325,21 @@
     {
      "kind": "go-test",
      "label": "ORACLE-ONLY",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4QuorumOracle/exhaustive_A_and_B_quorums_and_pairs",
      "scope": ""
     },
     {
      "kind": "go-test",
      "label": "ORACLE-ONLY",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4QuorumOracle/equivocation_is_told_from_an_identical_rebroadcast",
      "scope": ""
     },
     {
      "kind": "go-test",
      "label": "ORACLE-ONLY",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4QuorumOracle/the_oracle_detects_each_deliberate_corruption_of_a_trace",
      "scope": ""
     }
@@ -1357,14 +1357,14 @@
     {
      "kind": "go-test",
      "label": "ORACLE-ONLY",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4Fixture",
      "scope": ""
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BHandoffArithmetic",
      "scope": "root consensus only; no EVM, no aggregator shard; installed on every replica"
     }
@@ -1384,14 +1384,14 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveB/no-fault_control,_schedule_is_root-reputation-v1_from_A*",
      "scope": "root consensus only; no EVM, no aggregator shard; the schedule asserted from A*"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveB/the_carried_identities_alone_(d_never_started)_are_a_quorum:_3+3+2=8",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
@@ -1547,21 +1547,21 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4T2Gate",
      "scope": "PartitionTimeoutGenerator at the frozen T2 values and two block rates"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestT2TimeoutsUnderViewsAreElapsedRoundsOfTheViewsPreviousUC",
      "scope": "Q2: authenticated view, stale-target refusal, pending/pipeline/control/no-UC exclusions, weights never enter"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestPartitionTimeoutGenerator_IndependentShardT2",
      "scope": "independent shards"
     },
@@ -1629,14 +1629,14 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4BLiveA/all_three_lights_isolated:_6|3_stalled,_heal",
      "scope": "root consensus only; no EVM, no aggregator shard; stall window judged offline against the commit observations"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4Fault/A:_heavy_offline_and_heavy_alone_stall,_then_recover_when_the_missing_identities_return",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
@@ -1708,21 +1708,21 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestPacemakerTimeoutAmplificationIsByWeight",
      "scope": "pacemaker and vote register, unit level"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestVoteRegisterTCFormsFromHeavyPlusOneLightMinorityByCount",
      "scope": "unit level"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestVoteRegisterRefusesUnknownAuthorAndOverflow",
      "scope": "unit level"
     }
@@ -1741,35 +1741,35 @@
     {
      "kind": "go-test",
      "label": "ORACLE-ONLY",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4Schedule",
      "scope": "independent reference schedule and conservative windows"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestWeightedLeaderRestartKeepsTheScheduleAndCommits",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestWeightedLeaderSuccessorEpochDispatch",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ3ChangedWeightSuccessorResetsTheSchedule",
      "scope": "root consensus only; no EVM, no aggregator shard"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus/leader",
+     "package": "./core/rootchain/consensus/leader",
      "test": "TestWeightedCallbacksDoNotChangeTheSchedule",
      "scope": "selector unit"
     },
@@ -1813,35 +1813,35 @@
     {
      "kind": "go-test",
      "label": "STATIC",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4LookupCallSites",
      "scope": "every production caller of GetLeaderForRound is in an audited table with its prerequisite; a new caller fails the test"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4AdmissionAudit",
      "scope": "a validly signed far-future vote, timeout and proposal reach the selector with distance 0"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestMessageRoundsAreEvidencedBeforeTheSelectorIsAsked",
      "scope": "probe selector: unjustified proposal rounds, future vote and timeout never ask for the message round"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ3ActivationRestartRebuildsTheScheduleFromAStar",
      "scope": "startup and recovery build at a known start"
     },
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestLeaderAfterRefusesTheSuccessorOverflow",
      "scope": "round+1 is overflow-checked before every successor lookup"
     }
@@ -1858,21 +1858,21 @@
     {
      "kind": "go-test",
      "label": "MEASURED",
-     "package": "./rootchain/consensus/leader",
+     "package": "./core/rootchain/consensus/leader",
      "test": "TestQ4QueryCostGate",
      "scope": "every mandatory row is asserted, none measured-only: constructor plus lookup <= 2 s, <= 512 KiB, <= 2,048 allocs; before-change baseline (2.0-4.0 s at d=1e6, growing with d) is a recorded constant, not re-run"
     },
     {
      "kind": "go-test",
      "label": "MEASURED",
-     "package": "./rootchain/consensus/leader",
+     "package": "./core/rootchain/consensus/leader",
      "test": "TestQ4LookupCostIsConstant",
      "scope": "table length is W/gcd <= B and a lookup allocates nothing at any round"
     },
     {
      "kind": "go-test",
      "label": "MEASURED",
-     "package": "./rootchain/consensus/leader",
+     "package": "./core/rootchain/consensus/leader",
      "test": "TestTableCacheCoalescesConcurrentColdCallers",
      "scope": "eight concurrent cold callers on the cache cost one construction"
     },
@@ -1910,7 +1910,7 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestQ4Fault/no-fault_controls_at_the_same_load",
      "scope": "control at the same host load"
     },
@@ -2116,21 +2116,21 @@
     {
      "kind": "go-test",
      "label": "ORACLE-ONLY",
-     "package": "./rootchain/consensus/q4replay",
+     "package": "./core/rootchain/consensus/faultreplay",
      "test": "TestCheckRefusesEachDeliberateCorruption",
      "scope": "26 deliberate corruptions each refused for its own reason"
     },
     {
      "kind": "go-test",
      "label": "ORACLE-ONLY",
-     "package": "./rootchain/consensus/q4replay",
+     "package": "./core/rootchain/consensus/faultreplay",
      "test": "TestCheckCountsDeclaredInjections",
      "scope": ""
     },
     {
      "kind": "go-test",
      "label": "ORACLE-ONLY",
-     "package": "./rootchain/consensus/q4replay",
+     "package": "./core/rootchain/consensus/faultreplay",
      "test": "TestCheckClassifiesEquivocation",
      "scope": ""
     },
@@ -2156,7 +2156,7 @@
     {
      "kind": "go-test",
      "label": "IN-PROCESS",
-     "package": "./rootchain/consensus",
+     "package": "./core/rootchain/consensus",
      "test": "TestAJoinerRootFollowsStagesSignsNothingAndIsPromotedAfterInstall",
      "scope": "root consensus only; no EVM, no aggregator shard; real manager over a verified history: starts, reports follower, stages, refuses vote/timeout/proposal signatures, promoted after install, removed validator becomes a follower"
     },

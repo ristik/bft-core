@@ -57,7 +57,7 @@ func TestNoProductionPackageImportsTheStore(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	for _, want := range []string{"shardnode/node.go", "shardnode/store.go", "cli/ubft/cmd/shard_node_run.go", "engineapi/adapter.go"} {
+	for _, want := range []string{"core/shardnode/node.go", "core/shardnode/store.go", "cli/ubft/cmd/shard_node_run.go", "engineapi/adapter.go"} {
 		require.True(t, scanned[want], "expected to scan %s", want)
 	}
 	require.Equal(t, []string{filepath.Join("cli", "ubft", "cmd", "shard_node_run.go"), filepath.Join("configuredadmission", "adapter.go"), filepath.Join("configuredadmission", "journal.go"), filepath.Join("core", "configuredprogress", "hash_index.go"), filepath.Join("core", "configuredprogress", "record.go"), filepath.Join("core", "configuredprogress", "store.go")}, importers,
