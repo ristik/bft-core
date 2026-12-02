@@ -10,16 +10,15 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // A ScheduleActivation change bound into the open VR output, with the committed (effective) schedule empty, still produces the root's
 // warning and a gauge sample (state pending); a rule the binary supports does not; enforcement is untouched (astra r2 item 6).
 func TestRootWarnsOfAQueuedChangeWithAnEmptyEffectiveSchedule(t *testing.T) {
 	var logs bytes.Buffer
-	x := &ConsensusManager{log: slog.New(slog.NewTextHandler(&logs, nil)), rules: vrrules.Set{vrschema.RuleID("known"): "known"}}
-	unknown := rules.Activation{RuleID: vrschema.RuleID("unknown"), ReleaseDigest: vrword.Word{7}, RootEpoch: 12, State: rules.ActActive, ChangeID: 3}
-	known := rules.Activation{RuleID: vrschema.RuleID("known"), RootEpoch: 12, State: rules.ActActive, ChangeID: 4}
+	x := &ConsensusManager{log: slog.New(slog.NewTextHandler(&logs, nil)), rules: vrrules.Set{rules.RuleID("known"): "known"}}
+	unknown := rules.Activation{RuleID: rules.RuleID("unknown"), ReleaseDigest: vrword.Word{7}, RootEpoch: 12, State: rules.ActActive, ChangeID: 3}
+	known := rules.Activation{RuleID: rules.RuleID("known"), RootEpoch: 12, State: rules.ActActive, ChangeID: 4}
 
 	x.noteSchedule(nil, 5) // the effective schedule is empty
 	x.notePending([]rules.Activation{unknown, known}, 5)
@@ -41,8 +40,8 @@ func TestRootWarnsOfAQueuedChangeWithAnEmptyEffectiveSchedule(t *testing.T) {
 // once, on every call of the committed-schedule note (VT-12's catalogue).
 func TestRootLogsTheActivationLifecycleEvents(t *testing.T) {
 	var logs bytes.Buffer
-	x := &ConsensusManager{log: slog.New(slog.NewTextHandler(&logs, nil)), rules: vrrules.Set{vrschema.RuleID("r"): "r"}}
-	a := rules.Activation{RuleID: vrschema.RuleID("r"), ReleaseDigest: vrword.Word{9}, RootEpoch: 6, State: rules.ActActive, ChangeID: 1}
+	x := &ConsensusManager{log: slog.New(slog.NewTextHandler(&logs, nil)), rules: vrrules.Set{rules.RuleID("r"): "r"}}
+	a := rules.Activation{RuleID: rules.RuleID("r"), ReleaseDigest: vrword.Word{9}, RootEpoch: 6, State: rules.ActActive, ChangeID: 1}
 	x.noteSchedule([]rules.Activation{a}, 5)
 	require.NotContains(t, logs.String(), "activation.latched")
 	require.NotContains(t, logs.String(), "activation.active")

@@ -3,6 +3,7 @@ package storage_test
 import (
 	"bytes"
 	"fmt"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"sort"
 	"testing"
 
@@ -14,7 +15,6 @@ import (
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // supportControl is one RuleSupport control of the given commitments (in the order given).
@@ -51,13 +51,13 @@ func commitmentsOf(f *vxFixture, members []assignment.Identity, rules []rules.Ac
 // frozen block-validity bounds the opt-in must not move are pinned here too.
 func TestPreActivationRuleSupportValidityIsTheLegacyOne(t *testing.T) {
 	require.Equal(t, 64, rctypes.MaxRuleSupportCommitments)
-	require.Equal(t, 64, vrschema.MaxRuleSupportCommitments)
+	require.Equal(t, 64, rules.MaxActivations)
 	require.Equal(t, 1024, handoffview.MaxSupportRefs)
 	require.Equal(t, 1024, handoffview.MaxSupportFresh)
 
 	f := newVXFixture(t)
 	for i := uint64(1); i <= 17; i++ {
-		f.schedule = append(f.schedule, rules.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrschema.Keccak([]byte("release")),
+		f.schedule = append(f.schedule, rules.Activation{RuleID: rules.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrword.Keccak([]byte("release")),
 			RootEpoch: 9, State: rules.ActActive, ChangeID: i})
 	}
 	require.Zero(t, rules.GenesisActivations(f.schedule), "a chain that never opted in")
@@ -78,10 +78,10 @@ func TestPreActivationRuleSupportValidityIsTheLegacyOne(t *testing.T) {
 // ordered as two controls within the frozen per-control bound, and the durable table holds all 65 rules of that member.
 func TestOptedInSupportOfAFullScheduleIsTwoControls(t *testing.T) {
 	f := newVXFixture(t)
-	f.schedule = []rules.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Keccak([]byte("release")),
+	f.schedule = []rules.Activation{{RuleID: rules.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrword.Keccak([]byte("release")),
 		RootEpoch: 1, State: rules.ActLatched}}
 	for i := uint64(1); i <= rules.MaxActivations; i++ {
-		f.schedule = append(f.schedule, rules.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrschema.Keccak([]byte("release")),
+		f.schedule = append(f.schedule, rules.Activation{RuleID: rules.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrword.Keccak([]byte("release")),
 			RootEpoch: 9, State: rules.ActActive, ChangeID: i})
 	}
 	require.Equal(t, 1, rules.GenesisActivations(f.schedule))

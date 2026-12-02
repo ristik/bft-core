@@ -6,7 +6,6 @@ import (
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
-	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -42,7 +41,7 @@ type Change struct {
 	ID        uint64
 	Kind      uint8
 	Derived   uint64
-	Shard     rootregistry.ShardKey
+	Shard     ShardKey
 	Expected  vrword.Word
 	Successor *types.PartitionDescriptionRecord
 }
@@ -79,9 +78,9 @@ func AcceptedChanges(rc []RegistryChange, verdicts []uint8) ([]Change, error) {
 		if err := types.Cbor.Unmarshal(raw, &pdr); err != nil {
 			return nil, err
 		}
-		shard := rootregistry.ShardKey{Partition: uint32(pdr.PartitionID), Shard: string(pdr.ShardID.Bytes())}
+		shard := ShardKey{Partition: uint32(pdr.PartitionID), Shard: string(pdr.ShardID.Bytes())}
 		if k != KindAddPartition {
-			if named := (rootregistry.ShardKey{Partition: uint32(v[0].(uint64)), Shard: string(v[1].([]byte))}); named != shard {
+			if named := (ShardKey{Partition: uint32(v[0].(uint64)), Shard: string(v[1].([]byte))}); named != shard {
 				return nil, fmt.Errorf("%w: change %d names shard %v and carries the configuration of %v", ErrInstall, c.ID, named, shard)
 			}
 		}

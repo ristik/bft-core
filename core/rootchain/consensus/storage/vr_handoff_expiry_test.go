@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/sha256"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -16,13 +17,12 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 func expirySchedule(epoch uint64, state uint8) []rules.Activation {
-	return []rules.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), RootEpoch: epoch,
-		ReleaseDigest: vrschema.Keccak([]byte("release")), State: state}}
+	return []rules.Activation{{RuleID: rules.RuleID(vrrules.FreezeCommitExpiryRule), RootEpoch: epoch,
+		ReleaseDigest: vrword.Keccak([]byte("release")), State: state}}
 }
 
 // restoreExpiryCheckpoint uses the real checkpoint decoder with a caller-authenticated state hash.

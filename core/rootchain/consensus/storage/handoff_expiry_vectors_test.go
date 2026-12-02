@@ -15,7 +15,6 @@ import (
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 const handoffExpiryVectorsPath = "testdata/handoff-expiry-vectors.json"
@@ -29,7 +28,7 @@ func handoffExpiryVectors(t *testing.T) map[string]any {
 	const network, epoch, p, f = 5, 1, 11, 12
 	rep := func(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
 	vr := rootregistry.GenesisRootState(1, 4)
-	vr.Schedule = []rules.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrword.Word(rep(0xcd)),
+	vr.Schedule = []rules.Activation{{RuleID: rules.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrword.Word(rep(0xcd)),
 		RootEpoch: 1, State: rules.ActLatched}}
 	vrBytes, err := vr.Encode()
 	require.NoError(t, err)
@@ -65,7 +64,7 @@ func handoffExpiryVectors(t *testing.T) map[string]any {
 	return map[string]any{
 		"version":          1,
 		"rule_name":        vrrules.FreezeCommitExpiryRule,
-		"rule_id":          hex.EncodeToString(func() []byte { id := vrschema.RuleID(vrrules.FreezeCommitExpiryRule); return id[:] }()),
+		"rule_id":          hex.EncodeToString(func() []byte { id := rules.RuleID(vrrules.FreezeCommitExpiryRule); return id[:] }()),
 		"deadline_rounds":  vrrules.FreezeCommitExpiryRounds,
 		"protected_blocks": protectedHandoffBlocks,
 		"freeze_round":     f,
@@ -85,7 +84,7 @@ func handoffExpiryVectors(t *testing.T) map[string]any {
 			"support_table_members":       rulesupport.SupportMembers,
 			"support_table_rules":         rulesupport.SupportRules,
 			"readiness_commitments":       rulesupport.SupportRules,
-			"rule_support_per_control":    vrschema.MaxRuleSupportCommitments,
+			"rule_support_per_control":    rules.MaxActivations,
 			"freeze_evidence_refs":        handoffview.MaxSupportRefs,
 			"freeze_evidence_fresh":       handoffview.MaxSupportFresh,
 			"prepare_activation_floor":    PrepareActivationFloorRounds,
