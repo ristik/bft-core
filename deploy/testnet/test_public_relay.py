@@ -216,37 +216,51 @@ class PublicRelayTest(unittest.TestCase):
         self.gateway(guard, proof_vault_file=path)
         edge = self.url
         slots = [f'0x{n:064x}' for n in range(3)]
+        checkpoint_slots = [*slots, f'0x{5:064x}']
         block = {'blockHash': BLOCK, 'requireCanonical': True}
         request = [vault, slots, block]
+        checkpoint = [vault, checkpoint_slots, block]
         pins = {'chainId': 70, 'genesisHash': GENESIS, 'vaults': [vault.lower()]}
         for url in (edge, guard):
             self.url = url
-            self.assertEqual(self.rpc('eth_getProof', request)[0], 400)
+            for params in (request, checkpoint):
+                self.assertEqual(self.rpc('eth_getProof', params)[0], 400)
         self.assertEqual(node.calls, [], 'no upstream calls without a pin file')
 
         path.write_text(json.dumps({**pins, 'genesisHash': BLOCK}))
         for url in (edge, guard):
             self.url = url
-            self.assertEqual(self.rpc('eth_getProof', request)[0], 400)
+            for params in (request, checkpoint):
+                self.assertEqual(self.rpc('eth_getProof', params)[0], 400)
         self.assertEqual(node.calls, [], 'another generation cannot authorize a proof')
 
         # Both running listeners pick up the generation's newly published pins.
         path.write_text(json.dumps(pins))
         for url in (edge, guard):
             self.url = url
-            self.assert_result('eth_getProof', request, proof)
-            self.assertEqual(node.calls[-1], ('eth_getProof', request))
+            for params in (request, checkpoint):
+                with self.subTest(listener=url, params=params):
+                    self.assert_result('eth_getProof', params, proof)
+                    self.assertEqual(node.calls[-1], ('eth_getProof', params))
             calls = len(node.calls)
             for params in (
                 [other_vault, slots, block],
+                [other_vault, checkpoint_slots, block],
+                [vault, slots[:1], block],
                 [vault, slots[:-1], block],
                 [vault, [*slots, slots[-1]], block],
                 [vault, slots[::-1], block],
                 [vault, ['0x0', *slots[1:]], block],
                 [vault, [slots[0], slots[1], f'0x{3:064x}'], block],
+                [vault, [*slots, f'0x{3:064x}'], block],
+                [vault, [*slots, '0x5'], block],
+                [vault, [*slots[:2], checkpoint_slots[-1]], block],
+                [vault, [*slots[:2], checkpoint_slots[-1], slots[-1]], block],
+                [vault, [*checkpoint_slots, f'0x{6:064x}'], block],
                 [vault, slots, {'blockNumber': '0x7', 'requireCanonical': True}],
                 [vault, slots, {'blockHash': BLOCK}],
                 [vault, slots, {**block, 'requireCanonical': False}],
+                [vault, checkpoint_slots, {**block, 'requireCanonical': False}],
                 [vault, slots, {**block, 'requireCanonical': 1}],
                 [vault, slots, {**block, 'extra': False}],
                 [vault, slots, {**block, 'blockHash': '0x1'}],
@@ -265,7 +279,8 @@ class PublicRelayTest(unittest.TestCase):
             path.write_text(json.dumps(invalid))
             for url in (edge, guard):
                 self.url = url
-                self.assertEqual(self.rpc('eth_getProof', request)[0], 400)
+                for params in (request, checkpoint):
+                    self.assertEqual(self.rpc('eth_getProof', params)[0], 400)
 
     def test_wallet_graph_accepts_nine_concurrent_reads(self):
         release = threading.Event()
