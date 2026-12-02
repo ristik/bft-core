@@ -1,7 +1,6 @@
-package consensus
+package configuredadmission
 
 import (
-	"bytes"
 	"context"
 	"crypto"
 	"encoding/json"
@@ -19,16 +18,20 @@ import (
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/stretchr/testify/require"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontiertransport"
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/internal/frontiercodec"
+	constest "github.com/unicitynetwork/bft-core/core/rootchain/consensus/testutils"
+	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	rctest "github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
-	"github.com/unicitynetwork/bft-core/evm/admission/configured"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/certifiedrecords/store"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
+	testobs "github.com/unicitynetwork/bft-core/internal/testutils/observability"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -73,34 +76,33 @@ func (activationGate) Hold(context.Context, string) (func(), error) { return fun
 // restart, and ordinary supersession.
 func TestFreshnessActivationEndToEndWithProductionServing(t *testing.T) {
 	shardNodes, shardInfos := rctest.CreateTestNodes(t, 1)
-	var origin registrygenesis.GenesisOrigin
-	cms, _ := createConsensusManagersWithPDR(t, 4, shardInfos, func(tb *types.RootTrustBaseV1) []Option {
-		return []Option{WithFrontierSampler(DefaultFrontierSamplerConfig(tb)), WithFrontierSigning()}
-	}, nil, func(pdr *types.PartitionDescriptionRecord) {
-		pdr.PartitionParams = map[string]string{registrygenesis.ChainIDParam: "1337"}
-		artifact, prepareErr := registrygenesis.PinnedArtifact()
-		require.NoError(t, prepareErr)
-		pins := registrygenesis.Pins{RootEpoch: 1, RegistryCodeHash: artifact.CodeHash, SystemAddress: registrygenesis.SystemAddress, RegistryAddress: registryproof.RegistryAddress}
-		generated, prepareErr := registrygenesis.Generate(pdr, pins, artifact, registrygenesis.DefaultEVMParams)
-		require.NoError(t, prepareErr)
-		var doc map[string]json.RawMessage
-		require.NoError(t, json.Unmarshal(generated.GenesisJSON(), &doc))
-		var alloc map[string]json.RawMessage
-		require.NoError(t, json.Unmarshal(doc["alloc"], &alloc))
-		for key := range alloc {
-			if strings.EqualFold(strings.TrimPrefix(key, "0x"), strings.TrimPrefix(registryproof.RegistryAddress.Hex(), "0x")) {
-				delete(alloc, key)
-			}
+	pdr := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 0x00ff0001, PartitionTypeID: 999,
+		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 5 * time.Second, Validators: shardInfos, EpochStart: 1}
+
+	pdr.PartitionParams = map[string]string{registrygenesis.ChainIDParam: "1337"}
+	artifact, prepareErr := registrygenesis.PinnedArtifact()
+	require.NoError(t, prepareErr)
+	pins := registrygenesis.Pins{RootEpoch: 1, RegistryCodeHash: artifact.CodeHash, SystemAddress: registrygenesis.SystemAddress, RegistryAddress: registryproof.RegistryAddress}
+	generated, prepareErr := registrygenesis.Generate(pdr, pins, artifact, registrygenesis.DefaultEVMParams)
+	require.NoError(t, prepareErr)
+	var doc map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(generated.GenesisJSON(), &doc))
+	var alloc map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(doc["alloc"], &alloc))
+	for key := range alloc {
+		if strings.EqualFold(strings.TrimPrefix(key, "0x"), strings.TrimPrefix(registryproof.RegistryAddress.Hex(), "0x")) {
+			delete(alloc, key)
 		}
-		doc["alloc"], _ = json.Marshal(alloc)
-		source, _ := json.Marshal(doc)
-		prepared, prepareErr := registrygenesis.PrepareGenesisJSON(pdr, pins, artifact, source, registrygenesis.GenesisJSONLimits{})
-		require.NoError(t, prepareErr)
-		full, prepareErr := prepared.FullConfig()
-		require.NoError(t, prepareErr)
-		*pdr = *full
-		origin = prepared.Origin()
-	})
+	}
+	doc["alloc"], _ = json.Marshal(alloc)
+	source, _ := json.Marshal(doc)
+	prepared, prepareErr := registrygenesis.PrepareGenesisJSON(pdr, pins, artifact, source, registrygenesis.GenesisJSONLimits{})
+	require.NoError(t, prepareErr)
+	full, prepareErr := prepared.FullConfig()
+	require.NoError(t, prepareErr)
+	pdr = full
+	origin := prepared.Origin()
+	cms, trust := activationManagers(t, pdr)
 	ctx, cancel := context.WithCancel(context.Background())
 	var running atomic.Int32
 	for _, cm := range cms {
@@ -111,12 +113,9 @@ func TestFreshnessActivationEndToEndWithProductionServing(t *testing.T) {
 		cancel()
 		require.Eventually(t, func() bool { return running.Load() == 0 }, 3*time.Second, 20*time.Millisecond)
 	})
-	require.Eventually(t, func() bool { return cms[0].pacemaker.GetCurrentRound() >= 5 }, 5*time.Second, 20*time.Millisecond)
-	pdr, err := cms[0].orchestration.ShardConfig(partitionID, shardID, 1)
-	require.NoError(t, err)
+	require.Eventually(t, func() bool { return cms[0].CurrentRound() >= 5 }, 5*time.Second, 20*time.Millisecond)
 	conf, err := pdr.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	trust := cms[0].frontier.trust
 
 	clientHost, err := libp2p.New(libp2p.ListenAddrStrings("/ip4/127.0.0.1/tcp/0"))
 	require.NoError(t, err)
@@ -128,16 +127,16 @@ func TestFreshnessActivationEndToEndWithProductionServing(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, rootHost.Close()) })
 		handlers, handlersErr := cm.FrontierHandlers()
 		require.NoError(t, handlersErr)
-		server, serverErr := frontiertransport.NewServer(ctx, []peer.ID{clientHost.ID()}, DefaultFrontierServerLimits(), handlers)
+		server, serverErr := frontiertransport.NewServer(ctx, []peer.ID{clientHost.ID()}, consensus.DefaultFrontierServerLimits(), handlers)
 		require.NoError(t, serverErr)
 		t.Cleanup(server.Close)
 		rootHost.SetStreamHandler(protocol.ID(frontiertransport.FrontierProtocolID), server.FrontierHandler)
 		rootHost.SetStreamHandler(protocol.ID(frontiertransport.CutProtocolID), server.CutHandler)
 		require.NoError(t, clientHost.Connect(ctx, peer.AddrInfo{ID: rootHost.ID(), Addrs: rootHost.Addrs()}))
-		opener.hosts[cm.id] = rootHost.ID()
+		opener.hosts[cm.VRNodeID()] = rootHost.ID()
 	}
 
-	adm := requesterAdmissionTrust{trust}
+	adm := fixedTrust{trust}
 	progress := configuredprogress.Context{Origin: origin, Observation: observation.ObservationContextV2{NetworkID: pdr.NetworkID, PartitionID: pdr.PartitionID, ShardID: pdr.ShardID, ShardConfHash: conf, RootEpoch: trust.Epoch, TrustBases: adm}, Record: certifiedstore.Context{NetworkID: pdr.NetworkID, PartitionID: pdr.PartitionID, ShardID: pdr.ShardID, FullShardConfHash: conf, Registry: origin.ProofContext(), TrustBases: adm}}
 	store, err := configuredprogress.OpenConfiguredV2(t.TempDir()+"/journal.db", configuredprogress.Settings{Retain: 2})
 	require.NoError(t, err)
@@ -151,9 +150,9 @@ func TestFreshnessActivationEndToEndWithProductionServing(t *testing.T) {
 		AuthenticatedFeed: func(*types.UnicityCertificate, *certification.TechnicalRecord) {},
 		DeliverDurable:    func(context.Context, *types.UnicityCertificate, *certification.TechnicalRecord) error { return nil },
 	}
-	start := func(runCtx context.Context) (*configuredadmission.Freshness, shardnode.CertificateAdmission) {
-		f := &configuredadmission.Freshness{Opener: opener, TrustBase: trust}
-		a, startErr := (configuredadmission.JournalFactory{Store: store, Origin: origin, Limits: limits, Freshness: f}).Start(runCtx, id, activationGate{}, callbacks)
+	start := func(runCtx context.Context) (*Freshness, shardnode.CertificateAdmission) {
+		f := &Freshness{Opener: opener, TrustBase: trust}
+		a, startErr := (JournalFactory{Store: store, Origin: origin, Limits: limits, Freshness: f}).Start(runCtx, id, activationGate{}, callbacks)
 		require.NoError(t, startErr)
 		return f, a
 	}
@@ -174,41 +173,65 @@ func TestFreshnessActivationEndToEndWithProductionServing(t *testing.T) {
 	t.Cleanup(stopRestart)
 	restarted, restartedAdmission := start(restartCtx)
 	t.Cleanup(func() { _ = restartedAdmission.Close() })
-	require.ErrorIs(t, restarted.Require(), configuredadmission.ErrFreshnessRequired)
+	require.ErrorIs(t, restarted.Require(), ErrFreshnessRequired)
 	time.Sleep(100 * time.Millisecond)
-	require.ErrorIs(t, restarted.Require(), configuredadmission.ErrFreshnessRequired)
+	require.ErrorIs(t, restarted.Require(), ErrFreshnessRequired)
 	close(release)
 	require.Eventually(t, func() bool { return restarted.Require() == nil }, 20*time.Second, 20*time.Millisecond, "the restarted process acquires its own receipt")
 
 	// 3. Ordinary progress observed through the admission supersedes bootstrap for good.
-	si, err := cms[0].ShardInfo(partitionID, shardID)
+	si, err := cms[0].ShardInfo(pdr.PartitionID, pdr.ShardID)
 	require.NoError(t, err)
-	require.NoError(t, cms[0].RequestCertification(context.Background(), IRChangeRequest{RootEpoch: cms[0].InstalledRootEpoch(), Partition: partitionID, Shard: shardID, Reason: Quorum, Requests: buildBlockCertificationRequest(t, shardNodes, si.LastCR)}))
-	var ordinary *SignedFrontierResponse
+	ir := &types.InputRecord{Version: 1, RoundNumber: 1, Hash: []byte{1}, BlockHash: []byte{2},
+		SummaryValue: []byte{2, 3, 4}, Timestamp: si.LastCR.UC.UnicitySeal.Timestamp}
+	request := rctest.CreateBlockCertificationRequest(t, ir, pdr.PartitionID, shardNodes[0])
+	require.NoError(t, cms[0].RequestCertification(context.Background(), consensus.IRChangeRequest{RootEpoch: cms[0].InstalledRootEpoch(),
+		Partition: pdr.PartitionID, Shard: pdr.ShardID, Reason: consensus.Quorum, Requests: []*certification.BlockCertificationRequest{request}}))
+	var pair *certification.CertificationResponse
 	require.Eventually(t, func() bool {
-		response, sampleErr := cms[0].SampleSignedFrontier(context.Background(), SignedFrontierRequest{FrontierRequest: FrontierRequest{NetworkID: pdr.NetworkID, PartitionID: pdr.PartitionID, ShardID: pdr.ShardID, FullShardConfHash: conf}, RootEpoch: trust.Epoch, GenesisOriginIdentity: origin.Identity().Bytes(), Nonce: bytes.Repeat([]byte{0xaa}, 32)})
-		if sampleErr != nil {
-			return false
+		shard, err := cms[0].ShardInfo(pdr.PartitionID, pdr.ShardID)
+		if err == nil && shard != nil && shard.LastCR != nil && shard.LastCR.UC.InputRecord.RoundNumber > 0 {
+			pair = shard.LastCR
 		}
-		var wire frontiercodec.Reply
-		var pair frontiercodec.Pair
-		if types.Cbor.Unmarshal(response.CanonicalBytes(), &wire) != nil || types.Cbor.Unmarshal(wire.Pair, &pair) != nil || pair.UC.InputRecord.RoundNumber == 0 {
-			return false
-		}
-		ordinary = response
-		return true
+		return pair != nil
 	}, 5*time.Second, 20*time.Millisecond)
-	var wire frontiercodec.Reply
-	var pair frontiercodec.Pair
-	require.NoError(t, types.Cbor.Unmarshal(ordinary.CanonicalBytes(), &wire))
-	require.NoError(t, types.Cbor.Unmarshal(wire.Pair, &pair))
 	before := restarted
 	require.NoError(t, before.Require())
-	err = restartedAdmission.Submit(context.Background(), pair.UC, pair.TR)
+	err = restartedAdmission.Submit(context.Background(), &pair.UC, &pair.Technical)
 	require.ErrorIs(t, err, configuredprogress.ErrUnavailable, "the journal has no bootstrap certificate to continue from, so nothing is written")
-	require.False(t, errors.Is(err, configuredadmission.ErrFreshnessRequired))
+	require.False(t, errors.Is(err, ErrFreshnessRequired))
 	status, ok = restarted.Status()
 	require.True(t, ok)
 	require.True(t, status.Invalidated, "learning ordinary progress ends bootstrap even though its write failed")
 	require.NoError(t, restarted.Require(), "ordinary progress needs no bootstrap receipt")
+}
+
+func activationManagers(t *testing.T, pdr *types.PartitionDescriptionRecord) ([]*consensus.ConsensusManager, *types.RootTrustBaseV1) {
+	t.Helper()
+	roots, nodes := rctest.CreateTestNodes(t, 4)
+	trust, err := types.NewTrustBase(pdr.NetworkID, nodes)
+	require.NoError(t, err)
+	signers := map[string]abcrypto.Signer{}
+	for _, root := range roots {
+		name := root.PeerConf.ID.String()
+		signers[name] = root.Signer
+		require.NoError(t, trust.Sign(name, root.Signer))
+	}
+	mesh := constest.NewRootMockNetwork(t)
+	params := consensus.NewConsensusParams()
+	params.BlockRate, params.LocalTimeout = 90*time.Millisecond, time.Second
+	obs := testobs.Default(t)
+	var managers []*consensus.ConsensusManager
+	for _, root := range roots {
+		ts, err := tbstore.NewTrustBaseStore(memorydb.New(), obs.Logger())
+		require.NoError(t, err)
+		require.NoError(t, ts.Store(trust))
+		db, orch := constest.CreateStorage(t, pdr, signers, obs.Logger())
+		id := root.PeerConf.ID
+		cm, err := consensus.NewConsensusManager(id, ts, orch, mesh.Connect(id), root.Signer, db, obs,
+			consensus.WithConsensusParams(*params), consensus.WithFrontierSampler(consensus.DefaultFrontierSamplerConfig(trust)), consensus.WithFrontierSigning())
+		require.NoError(t, err)
+		managers = append(managers, cm)
+	}
+	return managers, trust
 }

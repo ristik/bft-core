@@ -30,6 +30,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	abdrctu "github.com/unicitynetwork/bft-core/core/rootchain/consensus/testutils"
+	constest "github.com/unicitynetwork/bft-core/core/rootchain/consensus/testutils"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
@@ -921,7 +922,7 @@ func Test_ConsensusManager_messages(t *testing.T) {
 
 		// leader is expected to broadcast proposal message, snoop for it
 		wire := make(chan *abdrc.ProposalMsg, 1)
-		rootNet.SetFirewall(ForwardMsgs(cmLeader.id, cmOther.id, wire))
+		rootNet.SetFirewall(constest.ForwardMsgs(cmLeader.id, cmOther.id, wire))
 
 		si, err := cmLeader.ShardInfo(partitionID, shardID)
 		require.NoError(t, err)

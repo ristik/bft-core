@@ -5,10 +5,8 @@ import (
 	"context"
 	"crypto"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -31,11 +29,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
-	"github.com/unicitynetwork/bft-core/evm/engineapi"
-	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
-	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 
-	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
@@ -56,8 +50,6 @@ type anchorReplica struct {
 	oldSigners map[string]abcrypto.Signer
 	dbPath     string // the bolt file behind db, to close it and open it again from disk
 }
-
-type oneEpochTrust struct{ tb *types.RootTrustBaseV1 }
 
 func stoppedHandoffReplica(t *testing.T, source *anchorReplica) *ConsensusManager {
 	t.Helper()
@@ -155,82 +147,21 @@ func TestHandoffBundleServeSuffixThenInstallAndInstallThenServe(t *testing.T) {
 	})
 }
 
-func (s oneEpochTrust) GetByEpoch(_ context.Context, epoch uint64) (*types.RootTrustBaseV1, error) {
-	if epoch != s.tb.Epoch {
-		return nil, fmt.Errorf("epoch %d unavailable", epoch)
-	}
-	return s.tb, nil
-}
-
-// This drives the real adapter derivation with a transition exported from an
-// installed root anchor. The root starts at round 7; the shard is assigned 1.
-func TestInstalledTransitionAdapterUsesAssignedShardRound(t *testing.T) {
-	chain := certifiedchain.New(t, 3, 0)
-	var doc map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(chain.Genesis.GenesisJSON(), &doc))
-	var alloc map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal(doc["alloc"], &alloc))
-	for key := range alloc {
-		if strings.EqualFold(strings.TrimPrefix(key, "0x"), strings.TrimPrefix(registryproof.RegistryAddress.Hex(), "0x")) {
-			delete(alloc, key)
-		}
-	}
-	doc["alloc"], _ = json.Marshal(alloc)
-	source, err := json.Marshal(doc)
-	require.NoError(t, err)
-	artifact, err := registrygenesis.PinnedArtifact()
-	require.NoError(t, err)
-	prepared, err := registrygenesis.PrepareGenesisJSON(certifiedchain.Config(3), chain.Pins, artifact, source, registrygenesis.GenesisJSONLimits{})
-	require.NoError(t, err)
-	origin := prepared.Origin()
-	snapshot, err := registryproof.Verify(origin.ProofContext(), origin.BlockHash(), origin.Evidence())
-	require.NoError(t, err)
-	replicas, anchor, _ := newAnchorReplicas(t, 4, origin.BlockHash().Bytes())
+// The installed root anchor supplies the shard's assigned round for the
+// acknowledgement. The shard's round and the root's first round are independent.
+func TestInstalledTransitionUsesAssignedShardRound(t *testing.T) {
+	frozenParent := bytes.Repeat([]byte{0xa1}, 32)
+	replicas, anchor, _ := newAnchorReplicas(t, 4, frozenParent)
 	replica := firstReplica(replicas)
-	// Reuse the verified proof and body already installed by the helper through
-	// the public manager export path, rather than constructing an Ack by hand.
 	transitionBytes, err := replica.manager.InstalledEVMTransition(replica.proof, replica.body)
 	require.NoError(t, err)
 	transition, err := handoff.DecodeEVMTransition(transitionBytes)
 	require.NoError(t, err)
+	tr, err := replica.manager.blockStore().AnchoredTechnicalRecord(replica.proof.Record.SuccessorTRHash)
+	require.NoError(t, err)
+	require.Equal(t, tr.Round, transition.Ack.EVMRound)
 	require.NotEqual(t, anchor.Slot+1, transition.Ack.EVMRound)
-	// The replica's synthetic shard has its own configuration; this deployment's registry is at the genesis one.
-	genesisConf := [32]byte(origin.FullShardConfHash())
-	transition.OldActiveConfHash, transition.NewActiveConfHash = genesisConf, genesisConf
-	transitionBytes, err = transition.Encode()
-	require.NoError(t, err)
-
-	tr := certifiedchain.Technical(0)
-	tr.Round = transition.Ack.EVMRound
-	uc := chain.Certify(chain.Signer, &types.InputRecord{Version: 1}, tr, 4)
-	uc.UnicitySeal.NetworkID = 3
-	uc.UnicitySeal.Epoch = 2
-	uc.UnicitySeal.Signatures = nil
-	verifier, err := chain.Signer.Verifier()
-	require.NoError(t, err)
-	key, err := verifier.MarshalPublicKey()
-	require.NoError(t, err)
-	id, err := network.NodeIDFromPublicKeyBytes(key)
-	require.NoError(t, err)
-	require.NoError(t, uc.UnicitySeal.Sign(id.String(), chain.Signer))
-	tb := *chain.TrustBase
-	tb.Epoch = 2
-	tb.Signatures = nil
-	vc := &engineapi.VerifierContext{NetworkID: 3, PartitionID: 8, ShardID: types.ShardID{},
-		ShardConfHash: origin.FullShardConfHash().Bytes(), RootEpoch: 1, TrustBases: oneEpochTrust{&tb},
-		GenesisOrigin: origin, BootstrapSnapshot: snapshot, Transition: transitionBytes}
-	adapter := engineapi.NewAdapter(engineapi.Config{Verifier: vc}, nil)
-	params := shardnode.RoundParams{Round: tr.Round, Parent: shardnode.BlockRef{Number: 0,
-		Hash: origin.BlockHash().Bytes(), StateRoot: origin.StateRoot().Bytes()},
-		AuthorizingCertificate: uc, AuthorizingTechnicalRecord: tr}
-	_, err = adapter.PrepareBuild(context.Background(), params)
-	require.NoError(t, err)
-	wrong := transition
-	wrong.Ack.EVMRound = anchor.Slot + 1
-	vc.Transition, err = wrong.Encode()
-	require.NoError(t, err)
-	_, err = adapter.PrepareBuild(context.Background(), params)
-	require.NoError(t, err, "a stale template round is rebound to the authenticated shard assignment")
+	require.Equal(t, [32]byte(frozenParent), transition.Ack.FrozenParent)
 }
 
 func newAnchorReplicas(t *testing.T, commitSealRound uint64, frozenParent ...[]byte) (map[peer.ID]*anchorReplica, *rctypes.EpochAnchor, time.Time) {
