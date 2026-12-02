@@ -307,10 +307,15 @@ func (f followUp) empty() bool { return len(f.pend) == 0 && f.asm == nil && f.ce
 // view prunes the retention window and re-judges the buffered messages. It returns the messages this root sends (its assembly).
 func (s *Service) Update(c Committed) []Message {
 	s.mu.Lock()
-	s.leaderRequest = c.Request
+	before, request := s.leaderPlanVersionLocked(), s.request
 	f := s.updateLocked(c)
-	s.publishLeaderPlanLocked()
-	s.publishLeaderMissesLocked()
+	if s.leaderPlanVersionLocked() != before {
+		s.publishLeaderPlanLocked()
+	}
+	if s.request != ([32]byte{}) && (s.request != request || len(f.misses) != 0) {
+		s.leaderRequest = c.Request
+		s.publishLeaderMissesLocked()
+	}
 	s.mu.Unlock()
 	return s.finish(f)
 }
@@ -1112,6 +1117,21 @@ func (s *Service) heldLocked(planning bool) (planInput, bool) {
 	return planInput{plan: *st.iret, sch: s.sch, tab: s.tab, k: s.k, kr: s.kReadinessLocked(st), st: st}, true
 }
 
+type leaderPlanVersion struct {
+	intent      *intentState
+	plan        *PreparePlan
+	basis, view uint64
+	prepared    bool
+}
+
+func (s *Service) leaderPlanVersionLocked() leaderPlanVersion {
+	st := s.cur
+	if st == nil || st.iret == nil {
+		return leaderPlanVersion{}
+	}
+	return leaderPlanVersion{st, st.iret, st.basisVer, st.view, st.prepared}
+}
+
 func (s *Service) publishLeaderPlanLocked() {
 	if s.cfg.LeaderState == nil {
 		return
@@ -1599,7 +1619,6 @@ func (s *Service) publishLeaderMissesLocked() {
 		return
 	}
 	if s.request == ([32]byte{}) || s.leaderRequest == nil {
-		s.cfg.LeaderState.SetMisses([32]byte{}, nil)
 		return
 	}
 	s.cfg.LeaderState.SetMisses(s.request, s.missCertificatesLocked(s.leaderRequest.Roster, s.request))
