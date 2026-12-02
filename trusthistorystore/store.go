@@ -1,4 +1,4 @@
-// Package trusthistorystore persists the inert M2 trust lineage on the same
+// Package trusthistorystore persists the M2 trust lineage on the same
 // transactional key/value infrastructure used by the root trust-base store.
 package trusthistorystore
 

@@ -16,7 +16,7 @@ type Verdict struct {
 	Gas   uint64
 }
 
-// Cert evaluates a CERT_BATCH_V2 request (briefs/b1-any-age-contract.md sections 2 and 3) without a gas limit: the error is a
+// Cert evaluates a CERT_BATCH_V2 request without a gas limit: the error is a
 // halt (ErrMalformed) or an infrastructure failure (ErrInfrastructure); otherwise the verdict carries the full charge.
 func Cert(in []byte, st State, pins Pins) (Verdict, error) { return CertWith(in, st, pins, Standard) }
 

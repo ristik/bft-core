@@ -1,7 +1,7 @@
 package cmd
 
 // `ubft validator`: one node, one CLI (VT-10, bft-core#1150). The operator's side of the validator registry (VR) under proof of
-// authority, Ethereum-familiar (design briefs/validator-registry-design-final.md section 3.5.6):
+// authority, Ethereum-familiar (docs/design/validator-registry/schema-v1.md):
 //
 //	init     create or locate each service's own key (root node, EVM shard node, ureth's devp2p key) and the operator account; write
 //	         validator.json

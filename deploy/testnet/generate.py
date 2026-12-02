@@ -27,7 +27,7 @@ REPO = HERE.parents[1]
 PINS = json.loads((HERE / 'pins.json').read_text())
 FEE = '0x00000000000000000000000000000000000000fe'
 
-# The testnet profile's churn budget (owner decision 19, briefs/p85-churn-bound-note.md): D <= 1/2, the full normalized weight distance between consecutive
+# The testnet profile's churn budget (owner decision 19, docs/design/h3-evm-assignment.md): D <= 1/2, the full normalized weight distance between consecutive
 # committees. A small committee needs it: replacing one of four equal-weight validators is D = 1/2 (the DEV default, 1/4, admits none). The strict-third turnover
 # and the two-thirds overlap gates still apply, so two of four are refused. It is committed in the EVM shard configuration at genesis
 # (rootchain/consensus/storage ContinuityPolicy reads continuity_max_distance as "num/den").

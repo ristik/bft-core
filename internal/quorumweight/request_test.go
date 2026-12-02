@@ -33,7 +33,7 @@ func TestQuorumImpossibleErrors(t *testing.T) {
 	}
 }
 
-// Fixture 2 of briefs/q2-design.md: weights (3,2,1,2,2), W=10, Q=6.
+// Weighted fixture: weights (3,2,1,2,2), W=10, Q=6.
 func TestQuorumImpossibleBoundary(t *testing.T) {
 	const w = 10
 	for _, tc := range []struct {

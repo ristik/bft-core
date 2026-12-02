@@ -2,7 +2,7 @@
 #
 # What this is and is not. It runs the Go adapter and the paired funded-transaction devnet against the upstream, STOCK reth release the scripts pin (scripts/lib/reth-pin.sh,
 # upstream v2.5.0). It says nothing about the Unicity execution client (ureth) or its profile: that is tested by the `ci-lane` workflow (the attested Linux ureth, the combined,
-# over-bound, Abort and T6 lanes, and the targeted `reth-unicity-*` crate tests; briefs/ci-lane-migration-plan.md, owner decision section 34: targeted tests only, no broad upstream
+# over-bound, Abort and T6 lanes, and the targeted `reth-unicity-*` crate tests. Targeted tests only, no broad upstream
 # reth matrix). So this is a MANUAL control now: it no longer runs on pull requests, and its names no longer read like evidence about our profile.
 #
 # Every step of the lane (obtaining and verifying the pinned stock client, the scenarios, evidence collection, archive validation, teardown) is scripts/reth-smoke.sh, the same

@@ -1,4 +1,4 @@
-// Package bridgereceipts is the generation side of the bridge-receipt limit (ristik/bft-core#1355, briefs/design-1355.md revision 2):
+// Package bridgereceipts is the generation side of the bridge-receipt limit (https://github.com/ristik/bft-core/issues/1355):
 // the execution rule that a successful ordinary transaction emitting a proof-bearing event from a pinned bridge emitter is valid only if
 // its canonical receipt is at most 4,083 bytes. Ureth enforces it (reth-unicity-execution bridge_receipts); this package is what the
 // generator, `ubft vr-genesis verify` and the roots share:

@@ -1,6 +1,6 @@
 # Signed trust-base entries: call-site inventory (UTB PR2b/c)
 
-Companion to `briefs/utb-signed-entries-design.md` §3, §8, §10. Source: bft-core at the head of this PR. The new profile (version-2 entries, `utb` builder,
+Companion to [UTB activation](utb-activation.md). Source: bft-core at the head of this PR. The new profile (version-2 entries, `utb` builder,
 `utbstore`) is not enabled; the V1 chain remains the only active lineage. "Switch" means: in the PR that enables the profile, the site derives the entry
 through `utb.BuildUnsigned` (or reads `utbstore`) and uses `EntryID`, not a `RootTrustBaseV1.Hash`.
 

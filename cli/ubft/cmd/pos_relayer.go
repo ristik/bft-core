@@ -1,6 +1,6 @@
 package cmd
 
-// `ubft pos-relayer`: the operator tooling around a primary candidate's EVM possession proofs (briefs/p85-pr3-plan.md, slice 6).
+// `ubft pos-relayer`: the operator tooling around a primary candidate's EVM possession proofs.
 //
 //	sign-pop  a member signs the possession digest of the candidate's identity record for its own EVM key
 //	assemble  the relayer checks the collected proofs, orders them and writes them into the handoff proposal's evmPops

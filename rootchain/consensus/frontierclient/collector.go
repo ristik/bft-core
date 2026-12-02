@@ -1,5 +1,5 @@
 // Package frontierclient strictly verifies and groups signed root frontier
-// replies. It is an inert evidence collector: it performs no I/O and grants no
+// replies. It collects and verifies evidence: it performs no I/O and grants no
 // bootstrap, cut, receipt, readiness, or signing authority. Collector is
 // single-owner and not safe for concurrent Add/Snapshot calls.
 package frontierclient

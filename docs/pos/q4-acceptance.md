@@ -56,7 +56,7 @@ row passes when the injection happened and was classified, and proves no safety 
 ## G2's native UC verification (owner decision §20)
 
 G2's last gap, "native UC cryptographic verification where used", is the B1 precompile (`0x0100`, UC_V1) verifying a real Unicity Certificate inside
-ureth on a live devnet. The owner confirmed this reading (owner question Q6, answered 2026-10-11, `briefs/owner-decisions-2026-10-07.md` §20: verification in the EVM of
+ureth on a live devnet. The owner confirmed this reading (owner question Q6, answered 2026-10-11: verification in the EVM of
 certificates and tokens sharing the system's root of trust, by enshrined host-level builtins), so the row has no gap on it. The evidence is the B3 two-shard live lane (ristik/native-bridge-plugins
 `tests/live`, `scripts/dnb-devnet.sh` with `DNB_AGG_SHARDS=2`): the named lane `b3` reads that run's `rows.log` (a two-anchor redemption that made two `0x0100` calls whose
 B1 verdicts at the execution block are valid), `lane.log` and `ureth-attestation.json` (the cited run's rows exit was 1 on one unrelated gas-1 assertion; its run mode was recorded after the run, not by the runner). Its evidence directory must carry `run-mode.txt` beginning

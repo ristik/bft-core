@@ -15,7 +15,7 @@ import (
 	"github.com/unicitynetwork/bft-core/rootrecords"
 )
 
-// The counter regressions of contracts#73 (briefs/73-reject-result-design.md, tests 1, 2 and 4) through the real authority: the witness is
+// The counter regressions of contracts#73 through the real authority: the witness is
 // gathered from a real Merkle-Patricia state built from the contracts' own fixture, whose election attempt is 1, and verified by
 // evmstate.Authority. The root attempt the control names is the root's, deliberately unlike the election's.
 

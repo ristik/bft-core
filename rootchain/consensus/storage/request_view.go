@@ -1,6 +1,6 @@
 package storage
 
-// Authenticated request round view (Q2-C1, briefs/q2-design-v2.md section 3). One resolver selects, from committed activation
+// Authenticated request round view (Q2-C1). One resolver selects, from committed activation
 // history and a verified parent shard state, the immutable view under which the requests of one shard round are admitted,
 // verified and executed: the assignment (members, weights, thresholds), the authorised configuration, the expected technical
 // record and the previous certified state and UC. Nothing here reads the last committed ShardInfo of a live state and nothing

@@ -1,7 +1,7 @@
-// Package q3format is the inactive Q3 format and history layer (briefs/q3-design-v2.md section 6, slice B): the V3 protocol
-// tuple and trust-base body with their predecessor and version codecs, candidate-bound readiness receipts, the explicit
-// per-epoch history resolver, activation minted only from a verified committed record, and the bounded proof envelope.
-// Nothing in production imports it yet; Rust vectors follow with C2.
+// Package q3format defines the Q3 V3 protocol and history format used by root
+// and shard activation. It provides the trust-base codecs, candidate-bound
+// readiness receipts, epoch history and the bounded activation proof envelope.
+// An activation is minted from a verified committed record.
 //
 // Every value is deterministic CBOR (RFC 8949 section 4.2.1) built from unsigned integers, byte strings, text strings,
 // definite arrays and null only. Decoding refuses everything else, and anything that does not re-encode to the same bytes.

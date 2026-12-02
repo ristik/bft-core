@@ -1,5 +1,5 @@
-// Package requestvectors holds the weighted and unit request-counting vectors of Q2 (briefs/q2-design-v2.md section 5,
-// fixtures 1, 2 and 4) and an independent oracle, so the request buffer and proof verification are run through the same
+// Package requestvectors holds the weighted and unit request-counting vectors of Q2 and an
+// independent oracle, so the request buffer and proof verification are run through the same
 // cases. The oracle shares no code with the production tally: it enumerates completions instead of applying M+U < Q.
 package requestvectors
 

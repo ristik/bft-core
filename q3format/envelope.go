@@ -14,7 +14,7 @@ var (
 	ErrConflict = errors.New("q3format: envelope conflicts with the verified history")
 )
 
-// The proposed transport limits (briefs/q3-design-v2.md section 2), to be checked against maximum-size valid fixtures before
+// The proposed transport limits, to be checked against maximum-size valid fixtures before
 // they are frozen: a longer history travels in consecutive segments, and nothing is ever omitted to fit.
 //
 // MaxLinks bounds one segment, not the history. An activation's envelope carries only its own link and is verified against the

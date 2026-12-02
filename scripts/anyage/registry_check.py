@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline checks of the any-age final lane (briefs/b1-any-age-acceptance-matrix.md, checkpoint L2) on registry dumps.
+"""Offline checks of the any-age final lane on registry dumps.
 
 A dump is the JSON written by anyage_registry_dump (scripts/lib/anyage-lib.sh) for one EVM block: the fixed B1 words and the words of every
 installed entry. This file has no chain access; `--selftest` exercises it on synthetic dumps, including one negative per rule.

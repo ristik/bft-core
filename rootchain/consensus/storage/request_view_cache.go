@@ -1,6 +1,6 @@
 package storage
 
-// Epoch cache of authenticated request views (Q2-C2, briefs/q2-design-v2.md section 3.4). Assignments are cached by
+// Epoch cache of authenticated request views (Q2-C2). Assignments are cached by
 // AssignmentKey and round views by ViewKey, only after the resolver authenticated them. A key that meets different canonical
 // contents is refused, never replaced; a failed resolution is never cached; a miss is reconstructed from the committed history
 // by the caller's snapshot. Nothing here is persisted: a restart starts empty and rebuilds identical keys.

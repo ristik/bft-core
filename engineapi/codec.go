@@ -162,7 +162,7 @@ func (c SealCompanion) MarshalJSON() ([]byte, error) {
 // SealBuildInput is the sealBuildInput parameter of
 // engine_forkchoiceUpdatedWithSealV1, and the JSON envelope ureth's
 // reth_unicity_execution::wire::SealBuildInput deserializes under
-// deny_unknown_fields: rootInput and transitions. Inactive fresh B1 adds
+// deny_unknown_fields: rootInput and transitions. Fresh B1 adds
 // b1Update, always present (0x when there is no update) because ureth requires it.
 //
 // RootInput is canonical CBOR for one root input. Transitions is the outer

@@ -4,9 +4,9 @@
 # signs its proof of possession on the operator channel (`evm-pop --authority-socket`) and is enrolled against the activated
 # configuration, retained validators' authorities advance (`advance-epoch`) at each activation, and a restored validator restores
 # through its surviving authority (a local-key restore is refused by design).
-# Design: briefs/h3-evm-assignment-design.md section 8 as amended: validator-set changes are always coupled (root entity and its
+# Design: docs/design/h3-evm-assignment.md as amended: validator-set changes are always coupled (root entity and its
 # delegated EVM validator). Every epoch change goes through the Q3 flow (candidate, readiness receipts of every successor member, plan, install
-# restart); a joiner (evm5, evm6 and their roots) is started and gives its readiness BEFORE the Commit (briefs/joiner-readiness-review.md).
+# restart); a joiner (evm5, evm6 and their roots) is started and gives its readiness BEFORE the Commit.
 # Root epochs: 1 genesis, 2 configuration-only advance, 3 coupled s=1 (4->5), 4 coupled s=2 (3->6, J={1,2,5,6}), 5 the derived recovery to K = the s=1 set
 # {1,2,3,5} (root 6->3), which supersedes s=2. EVM validators: evm1-4 genesis; evm5, evm6 spare identities that appear only in successor sets.
 # It starts, stops and restores nodes, so it starts only under the runner's lock flag AND the lane flag, sourced by the paired devnet: sourced anywhere else

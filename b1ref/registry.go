@@ -11,7 +11,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/crypto"
 )
 
-// State is the execution state CERT_BATCH_V2 reads: one 32-byte word per registry slot (briefs/b1-any-age-contract.md section 1).
+// State is the execution state CERT_BATCH_V2 reads: one 32-byte word per registry slot.
 // An error is a Host failure: unavailable state, never a verdict. In this package the words are an injected precondition; nothing
 // here establishes that they came from authenticated state.
 type State interface {

@@ -1,4 +1,4 @@
-// utb-evidence is the independent side of the combined UTB lane (briefs/utb-signed-entries-design.md §11.4): it reads the signed trust-base history the way a
+// utb-evidence is the independent side of the combined UTB lane (docs/pos/utb-activation.md): it reads the signed trust-base history the way a
 // client does (from the aggregator's HTTP range, or from a file), authenticates it from the pinned genesis with the shared strict verifier, and prints what it
 // checked. It trusts no node: a root's log saying "signed" is not evidence, the numbers printed here are.
 //

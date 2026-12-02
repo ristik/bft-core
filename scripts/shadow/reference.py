@@ -1,4 +1,4 @@
-"""The independent reference of the X4 shadow comparison (T8/X4 #58, briefs/x4-shadow-campaign-design.md section 2).
+"""The independent reference of the X4 shadow comparison (https://github.com/ristik/bft-core/issues/58).
 
 It derives what ElectionPolicy.elect must produce from RAW inputs only (custody positions, lots, delegations, key registrations, the election's
 parameters and cursors, the registry clock, the incumbent assignment), using its own implementation of the rules: eligibility, weights, the snapshot

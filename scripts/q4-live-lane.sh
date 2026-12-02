@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Q4 #51 live lane (briefs/q4-design-v2.md section 6) on the fresh-B1 stack: REAL-PROCESS representatives of the weighted fault matrix on the paired devnet with F8's
+# Q4 #51 live lane (https://github.com/ristik/bft-core/issues/51) on the fresh-B1 stack: REAL-PROCESS representatives of the weighted fault matrix on the paired devnet with F8's
 # three aggregator shards, through the root fault shim (build/q4shim/ubft) and F8's callbacks. ONE devnet run: the Q3 weight-activation flow first (fresh-B1 unit
 # PoA -> ONE coupled handoff to mirrored weights 6,1,1,1 (scenario A) or 3,3,2,1 (scenario B): scheme 2, weighted EVM requests, root-wrr-v1), then the Q4 fault rows in the activated weighted epoch.
 # The gate (Q4_WEIGHTED_CHECK) is a function of the Q3 flow library that reads the activated epoch from the root's own verified state; the evidence keeps its

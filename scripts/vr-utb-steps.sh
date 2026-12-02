@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The signed trust-base history (UTB) checks of a VR generation (VR_UTB=1, VR_AGG=1; briefs/impl-vr-utb.md). Sourced by scripts/vr-boundary-steps.sh,
+# The signed trust-base history (UTB) checks of a VR generation (VR_UTB=1, VR_AGG=1). Sourced by scripts/vr-boundary-steps.sh,
 # which defines vrb_log and runs in the paired devnet's shell (so agg-lib.sh, utb-lib.sh and m2_rpc_port are loaded). The independent verifier is
 # utb-evidence (scripts/utb-evidence, UTB_VERIFIER: a prebuilt binary); the SDK client is the JS SDK 4.0 (UTB_SDK_JS: a built package or checkout with
 # lib/api/bft/trustbase/TrustBaseHistory.js). Nothing here trusts a node's own claim: every number comes from the history bytes a client would fetch.

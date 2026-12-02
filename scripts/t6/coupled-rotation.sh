@@ -108,7 +108,7 @@ t6_coupled_rotation_s1() {
   # does under set -u), right after the joiner's authority and execution client started: the run must still stop them and exit.
   case "${T6_TEST_FAIL_AFTER_AUTH5:-}" in return) return 1 ;; abort) exit 1 ;; esac
 
-  # The testnet profile's churn budget is D <= 1/2 (owner decision 19, briefs/p85-churn-bound-note.md), committed in the genesis configuration: the rotation
+  # The testnet profile's churn budget is D <= 1/2 (owner decision 19, docs/design/h3-evm-assignment.md), committed in the genesis configuration: the rotation
   # below replaces one of four (D = 1/2, within it), and a candidate that replaces two of four (D = 1) is refused with the distance named.
   # T6_TEST_SKIP_OVER_BOUND=1 (development iterations only, never evidence): omit the refused candidate, to tell its effects from the rotation's
   [ -n "${T6_TEST_SKIP_OVER_BOUND:-}" ] || t6_over_bound_refused "$next" || return 1

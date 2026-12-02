@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# T8 lane step (briefs/t8-p7-design.md, section 7.4): the funded operator reward pool over the real acknowledged history of the P85 lane.
+# T8 lane step: the funded operator reward pool over the real acknowledged history of the P85 lane.
 # Sourcing this file only DEFINES the step; scripts/p85-recovery-steps.sh adds it to the lane's steps when REWARD_LANE=1, so it runs under the
 # devnet lock like every other step and never starts, stops or restarts a node.
 #

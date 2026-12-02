@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # X4 #58: the shadow lane's steps. Sourced by reth-paired-devnet.sh (P85_LANE=1, P85_SHADOW=1) after the first paid certified block, in place of
-# p85-recovery-steps.sh. Design: briefs/x4-shadow-campaign-design.md section 2 and briefs/x4-shadow-adapter-brief.md (A.3).
+# p85-recovery-steps.sh. Tracker: https://github.com/ristik/bft-core/issues/58.
 #
 # The chain carries the staking modules and the records hook but NO authoritative election (the profile has none, the roots run without the PoS flags),
 # so an election is due and never taken: the contract's state stays the one a real election would be asked about. scripts/shadow/adapter.py samples that

@@ -1,7 +1,7 @@
 # T1 final genesis export (synthetic manifest, SealRegistry v2)
 
 Record of the deterministic genesis export on the integration build, run twice from clean checkouts
-with the T1 independent-builds procedure (`briefs/t1-independent-builds.md`, earlier run on `3057e052`). **Not a
+with the T1 independent-builds procedure (earlier run on `3057e052`). **Not a
 production genesis:** the allocation manifest, chain ID `1337` and base shard configuration are the synthetic
 examples. The production export repeats once the owner selects chain ID, supply, allocations, addresses and fee
 parameters. It is not a T5 signoff.

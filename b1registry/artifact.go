@@ -1,5 +1,5 @@
-// Package b1registry pins the fresh B1 registry. Historical registry artifacts
-// are never accepted by this deployment. B1 remains inactive until PR4.
+// Package b1registry pins the registry artifact used by fresh B1 deployments.
+// It supplies the runtime bytecode and storage layout for genesis and admission.
 package b1registry
 
 import (
@@ -61,7 +61,7 @@ func Runtime() ([]byte, error) {
 }
 
 // MinRestGas is the frozen G_rest allowance the profile must reserve for an update of b epochs: the measured base plus the per-epoch term.
-// Measured on the permanent-layout runtime under forge's EVM with 16-member entries (briefs/registry-permanent-layout-for-dev-dev3.md): ureth re-measures
+// Measured on the permanent-layout runtime under forge's EVM with 16-member entries: ureth re-measures
 // under the real client.
 func MinRestGas(b uint64) uint64 { return 1_150_000 + 250_000*b }
 

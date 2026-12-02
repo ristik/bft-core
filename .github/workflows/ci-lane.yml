@@ -1,4 +1,4 @@
-# The combined UTB/P85/any-age lane on GitHub-hosted STANDARD runners (docs/ci-lanes.md; briefs/ci-lane-migration-plan.md step 1).
+# The combined UTB/P85/any-age lane on GitHub-hosted STANDARD runners (docs/ci-lanes.md).
 #
 # Dispatch: Actions -> ci-lane -> Run workflow (workflow_dispatch). A workflow_dispatch workflow must exist on the default branch to be dispatchable (a dispatch with
 # --ref <branch> of a workflow that only exists on that branch answers HTTP 404; verified 2026-10-20), so before this file is on the default branch the lane is run by
@@ -10,7 +10,7 @@
 #
 # Builds publish compact binaries and pinned sources; the run job downloads only those (no Rust target, no Go build cache, no Go/Rust toolchain).
 #
-# Step 2 (briefs/ci-lane-migration-plan.md section 4): besides the combined lane, the focused P85 over-bound control (overbound), the H6 Abort rehearsal (abort), the T6 rehearsal
+# Besides the combined lane, the focused P85 over-bound control (overbound), the H6 Abort rehearsal (abort), the T6 rehearsal
 # on Linux (t6, its own Foundry v1.8.3 pin) and the targeted ureth crate tests (ureth-targeted). `all-live` is combined + overbound + abort + t6, each on its own VM
 # (one devnet per VM). The nightly (schedule) runs all-live and ureth-targeted at the integration branch tip, resolved once in `plan` and recorded; a schedule fires only from the
 # default branch's copy of this file (docs/ci-lanes.md).

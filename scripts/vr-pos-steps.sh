@@ -332,7 +332,7 @@ vrp_recovery() {
   vrp_recovery_evidence 3 handoff || return 1
   H3_ROOTS="$(seq -s ' ' 1 "$n")"
   # K's roots that were in J' switch in process; the retired joiner's root, a follower of epoch 3, installs by the harness's restart path when its in-process
-  # switch fails (a P85 record-log prefix it cannot fetch: filed in briefs/owner-questions.md)
+  # switch fails (a P85 record-log prefix it cannot fetch)
   local inproc; inproc="$(seq -s ' ' 1 "$nj")"
   vrp_install_k 4 "$inproc" || { vrb_log "FAIL: the roots did not install the recovery"; return 1; }
   vrp_recovery_evidence 3 switch "$inproc" || return 1

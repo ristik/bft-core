@@ -15,7 +15,7 @@ import (
 	"github.com/unicitynetwork/bft-core/rootrecords"
 )
 
-// The tests of briefs/73-reject-result-design.md ("Required tests") at the control executor; the counter regressions with real
+// RejectResult tests at the control executor; the counter regressions with real
 // contract-derived witnesses are reject_real_test.go.
 
 // Test 3: the age is exact and cannot wrap. Unlost, 16,383 rounds after the reservation refuses and 16,384 accepts; a registry behind the

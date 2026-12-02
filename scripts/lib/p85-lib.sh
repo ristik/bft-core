@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The proof-of-stake recovery lane's helpers (briefs/p85-recovery-lane.md). Sourced by scripts/p85-recovery-steps.sh and, under P85_LANE=1, by
+# The proof-of-stake recovery lane's helpers (docs/design/pos-architecture.md). Sourced by scripts/p85-recovery-steps.sh and, under P85_LANE=1, by
 # the paired devnet script. Everything in p85_prepare_genesis is offline: it needs the topology `setup-evm-nodes.sh` wrote and a checkout of
 # unicity-pos-contracts (P85_CONTRACTS) with forge on PATH, and it takes no lock.
 #
@@ -131,7 +131,7 @@ p85_check_hook_gas() { # profile
 
 p85_json() { python3 -c "import json,sys;print(json.load(open('$1'))$2)"; }
 
-# P85_SHADOW=1 (X4 #58, briefs/x4-shadow-campaign-design.md): the staking modules are in the genesis and the records hook runs, but the chain has NO authoritative
+# P85_SHADOW=1 (X4 #58, https://github.com/ristik/bft-core/issues/58): the staking modules are in the genesis and the records hook runs, but the chain has NO authoritative
 # election: the profile carries no --election/--elect-measurement and the roots run without --pos-deployment/--pos-evm-rpc/--pos-genesis-identities. The shadow
 # adapter (scripts/shadow) then runs the real election on forks of certified state. The genesis tool takes the election optional (b1state validHook).
 p85_shadow() { [ "${P85_SHADOW:-0}" = 1 ]; }

@@ -1,6 +1,6 @@
 package cmd
 
-// The round-2 review mutations of #1182 (Opus, briefs/opus-review-vt14-r2-answer.md), permanent: every inconsistent generation is refused
+// The round-2 review mutations of https://github.com/ristik/bft-core/pull/1182, permanent: every inconsistent generation is refused
 // against an unmodified control that passes, and the benign variants the review named are accepted.
 
 import (

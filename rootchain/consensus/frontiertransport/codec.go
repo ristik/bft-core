@@ -1,6 +1,6 @@
-// Package frontiertransport implements the inactive bounded wire exchange for
-// root frontier and committed-cut evidence. It performs no gathering, receipt,
-// bootstrap, or node registration.
+// Package frontiertransport implements the bounded wire exchange for root
+// frontier and committed-cut evidence. Roots serve these protocols and the
+// frontier requester uses them to collect bootstrap evidence.
 package frontiertransport
 
 import (

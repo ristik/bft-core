@@ -54,7 +54,7 @@ type selCase struct {
 // weightCap is the profile cap B on a committee's total committed weight.
 const weightCap = 65536
 
-// refQuant is the weight quantization rule (briefs/leader-lookup.md, F2) written again here, independently of evmassign.Quantize and of the
+// refQuant is the weight quantization rule (docs/design/p85-weight-quantization.md) written again here, independently of evmassign.Quantize and of the
 // Solidity library: X <= B keeps x, otherwise s = ceil(X / (B - n)) and q_i = max(1, floor(x_i / s)).
 func refQuant(x []uint64) []uint64 {
 	var total uint64

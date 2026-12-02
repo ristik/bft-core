@@ -1,4 +1,4 @@
-# Library of the any-age final lane (briefs/anyage-final-lane-plan.md). Definitions only: sourcing this file starts nothing and reads nothing.
+# Library of the any-age final lane. Definitions only: sourcing this file starts nothing and reads nothing.
 # Needs cast (Foundry), jq and python3; registry reads are `cast storage` at a block, so they work against any ureth node and any historical block.
 
 ANYAGE_REGISTRY=${ANYAGE_REGISTRY:-0xff00000000000000000000000000000000000002}

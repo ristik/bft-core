@@ -1,6 +1,6 @@
 package b1ref
 
-// Hard limits of CERT_BATCH_V2 (briefs/b1-any-age-contract.md section 4) and of RSMT_MEMBER_V1.
+// Hard limits of CERT_BATCH_V2 and of RSMT_MEMBER_V1.
 const (
 	MaxCallBytes      = 262144
 	MaxUCBytes        = 24576
@@ -48,7 +48,7 @@ const (
 	gasPerMember   = 1000
 	epochWords     = 11 + 8*MaxMembers
 	EpochGas       = gasPerMember*MaxMembers + gasPerRead*epochWords // 29,900 per distinct declared epoch, at the member ceiling
-	gasPerSig      = 7200                                            // profile 7: 6,000 repriced by the measured recovery/verification ratio (briefs/upstream-seal-rule-b1.md, gas decision 2026-11-05); a relative repricing, not an absolute execution-time bound
+	gasPerSig      = 7200                                            // profile 7: 6,000 repriced by the measured recovery/verification ratio; a relative repricing, not an absolute execution-time bound
 	gasPerClaim    = 2000
 	gasPerPathStep = 250
 	rsmtBaseGas    = 2000

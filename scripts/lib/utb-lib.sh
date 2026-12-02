@@ -1,4 +1,4 @@
-# The combined UTB acceptance lane (briefs/utb-signed-entries-design.md §11.4): the any-age/P85 lane machinery (ANYAGE_LANE=1: one aggregation partition, the
+# The combined UTB acceptance lane: the any-age/P85 lane machinery (ANYAGE_LANE=1: one aggregation partition, the
 # EVM shard, exact-K recovery) with the signed trust-base entry profile on from the first voting epoch. Definitions only: sourcing this file starts nothing,
 # reads nothing and takes no port.
 #

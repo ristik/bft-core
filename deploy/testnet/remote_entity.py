@@ -27,11 +27,11 @@ Every root and shard node of the generation dials root<J>/shard<J> by these alia
     remote_entity.py join         <generation> --entity J --ubft UBFT --restore-pin H4PIN [--cast CAST] [--dry-run]
     remote_entity.py retire-plan  <generation> --entity J                                              (prints the retirement sequence; changes nothing)
 
-`join` is the whole act (briefs/laptop-join-runbook.md): fund the laptop's owner from the operator account (--funder) or the generation's funder account (100 UCT bond + gas), register and bond (the
+`join` is the whole act: fund the laptop's owner from the operator account (--funder) or the generation's funder account (100 UCT bond + gas), register and bond (the
 laptop signs), then, right after an acknowledged handoff (driving the open no-change result first if there is one) the trust base of E+1 over the
 committee and the joiner, the joiner's signing authority started at that scope, admitDelegation; then the election's next result must name the joiner
 and handoff_drive.py drives it with this transport. While the joiner is `prepared`, handoff_drive refuses a result that leaves it out (the epoch would move
-and the joiner's authority scope go stale, briefs/handoff-drive-2026-11-12.md gaps 2 and 3) unless --allow-excluding-joiner.
+and the joiner's authority scope go stale) unless --allow-excluding-joiner.
 """
 import argparse
 import base64
@@ -829,7 +829,7 @@ class Join:
             self.save(state='retired', retiredAt=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), retiredShardEpoch=activated_shard_epoch(self.gen, result))
         say(f'entity {self.entity} left the committee in {time.monotonic() - started:.0f} s')
         if not self.evidence_retained:
-            # astra (briefs/astra-q-1029-1043-answer.md, Q4): the archive gate covers this writer's archive only. Without a recorded statement that the
+            # the #1043 review: the archive gate covers this writer's archive only. Without a recorded statement that the
             # surviving providers hold the UTB/Q3 lineage, the record cuts and logs and the other recovery evidence through the handoff, the retired
             # validator is not decommissioned: it keeps running and serving as a follower
             say('the retired validator keeps running as a follower: stopping it needs --evidence-retained NOTE, the operator\'s recorded statement that '
@@ -1109,7 +1109,7 @@ def select_replicas(writer, validators):
 
 def archive_gate(policy, retiree, activated, expected):
     """Why one host writer's archivePolicy (`shard-node status`) does not yet allow stopping the retired validator `retiree` (its EVM node id), or None.
-    The writer must follow the assignment that excludes it (astra, briefs/astra-q-1029-1043-answer.md Q4): its policy was checked at the shard epoch
+    The writer must follow the assignment that excludes it (#1043 review): its policy was checked at the shard epoch
     `activated` of the excluding handoff or later (checkedShardEpoch, bft-core#1044: a node without the field fails closed; shardEpoch is no
     substitute, it stays at the derivation epoch), it reports exactly the replicas `expected` that the installed assignment derives for it (None:
     not derivable, fail closed), the retiree is no current replica and no retained holder, and the migration is complete. An unavailable or

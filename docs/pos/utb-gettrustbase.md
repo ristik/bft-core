@@ -1,6 +1,6 @@
 # GetTrustBase peer protocol and the release bundle
 
-Package `gettrustbase`. Design: briefs/utb-signed-entries-design.md §7 (PR6).
+Package `gettrustbase`.
 
 **Stream.** `/unicity/get-trust-base/1.0.0`, one request and one response per stream, each a uvarint length plus one tagged deterministic CBOR object. Tag numbers 39014 (request) and 39015 (response) are provisional until the registry assigns them (`gettrustbase.RequestTag`/`ResponseTag`, the only place they appear).
 

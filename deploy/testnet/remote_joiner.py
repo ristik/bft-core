@@ -69,7 +69,7 @@ def subnet(project):
 OPERATOR = ['--operator-socket', '/authority/operator.sock', '--operator-credential', '/authority/operator.cred']
 # The explicit cold restore (op_restore_start) empties ONLY the selected execution and bootstrap stores: the shard node's home (its keys and node-info
 # kept), its archive and the execution client's data (not its node key, in ureth-key). It never mounts the signing authority's volume (`auth`: the authority's anti-equivocation and
-# session history, the operator credential), the root's store, the wallet or the tunnel tools (astra, briefs/astra-q-1029-1043-answer.md Q2).
+# session history, the operator credential), the root's store, the wallet or the tunnel tools.
 COLD_RESTORE_VOLUMES = ('evm', 'archive', 'ureth')
 COLD_RESTORE_WIPE = ('find /evm -mindepth 1 -maxdepth 1 ! -name keys.json ! -name node-info.json -exec rm -rf {} + && '
                      'find /archive -mindepth 1 -maxdepth 1 -exec rm -rf {} + && find /ureth -mindepth 1 -maxdepth 1 -exec rm -rf {} +')

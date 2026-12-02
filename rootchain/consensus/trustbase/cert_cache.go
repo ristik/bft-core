@@ -9,7 +9,7 @@ import (
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
 )
 
-// A verified-certificate cache scoped to ONE TrustBaseStore (ristik/bft-core#982, briefs/dev2-timeout-dedupe-design.md, arch's answer): the
+// A verified-certificate cache scoped to ONE TrustBaseStore (https://github.com/ristik/bft-core/issues/982): the
 // successful result of QuorumCert.VerifyWith and TimeoutCert.Verify, keyed by the SHA-256 of the complete certificate encoding, its kind and the
 // verification context (the epochs the verification depends on with their resolved signing configurations). A hit means "this exact certificate
 // verified under this exact context"; it never means the certificate was processed, or is valid for the local branch, and it is never used to

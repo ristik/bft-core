@@ -173,7 +173,7 @@ func readRetirement(custody, registry reader, id, generation uint64, out *storag
 	return nil
 }
 
-// VerifyReject proves from one state root what a RejectResult needs (contracts#73, briefs/73-reject-result-design.md): Election's open
+// VerifyReject proves from one state root what a RejectResult needs (contracts#73): Election's open
 // result, its reservation progress, assignment, predecessor and publication loss, custody's session, assignment and last acknowledged
 // assignment, and the registry's canonical progress. The witness carries exactly the three pinned accounts; Election must name the pinned
 // custody and registry and the deployment's network word, and custody the registry.

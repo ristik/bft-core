@@ -7,7 +7,7 @@ import (
 	"fmt"
 )
 
-// ProfileVersionV2 is the inactive configured-genesis-origin profile of F4f §4.
+// ProfileVersionV2 is the configured-genesis-origin profile of F4f §4.
 const ProfileVersionV2 uint64 = 2
 
 // OriginClassV2 is derived from the authenticated input-record shape; it is never a peer assertion.
@@ -113,7 +113,7 @@ var ErrB1UpdateHash = errors.New("evmroot: B1 update hash must be 32 bytes")
 // ErrRootRecordsHash reports a root input whose rootRecordsHash is missing next to a B1 update hash, present without one, or not 32 bytes.
 var ErrRootRecordsHash = errors.New("evmroot: rootRecordsHash must be 32 bytes and accompany the B1 update hash")
 
-// RootInputV2 is the inactive v2 tuple. It deliberately does not share v1 validation.
+// RootInputV2 is the configured-origin v2 tuple. It deliberately does not share v1 validation.
 type RootInputV2 struct {
 	Version, NetworkID, PartitionID        uint64
 	ShardID                                []byte
