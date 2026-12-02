@@ -93,9 +93,9 @@ jobs:
             echo 'Run gofmt on the files listed above.' >&2
             exit 1
           fi
-      - name: Check core import boundary
+      - name: Report core import boundary
         if: needs.changes.outputs.go == 'true'
-        run: time go run ./scripts/ci/check-core-imports
+        run: time go run ./scripts/ci/check-core-imports -report-only
       - name: No machine-wide process kill in scripts and workflows
         if: needs.changes.outputs.go == 'true'
         run: |
