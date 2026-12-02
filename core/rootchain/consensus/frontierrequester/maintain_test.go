@@ -2,7 +2,6 @@ package frontierrequester
 
 import (
 	"context"
-	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -14,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontiertransport"
-	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -50,9 +48,7 @@ func (c *maintainClock) recorded() []time.Duration {
 
 // answeringRequester is the policy fixture whose roots answer with a genuine quorum and cut, on a clock the
 // test moves.
-func answeringRequester(t *testing.T) (*Requester, *maintainClock, *atomic.Int32, interface {
-	AcknowledgePair(*types.UnicityCertificate, *certification.TechnicalRecord) (bool, error)
-}, *certifiedchain.Chain) {
+func answeringRequester(t *testing.T) (*Requester, *maintainClock, *atomic.Int32, *reviewAdmission, *reviewChain) {
 	t.Helper()
 	var proof *reviewLifecycleProof
 	var frontierCalls atomic.Int32
@@ -72,14 +68,9 @@ func answeringRequester(t *testing.T) (*Requester, *maintainClock, *atomic.Int32
 	return r, clk, &frontierCalls, admission, chain
 }
 
-func supersedingEvidence(t *testing.T, chain *certifiedchain.Chain) (*types.UnicityCertificate, *certification.TechnicalRecord) {
+func supersedingEvidence(t *testing.T, chain *reviewChain) (*types.UnicityCertificate, *certification.TechnicalRecord) {
 	t.Helper()
-	tr := certifiedchain.Technical(0)
-	uc := chain.Certify(chain.Signer, &types.InputRecord{Version: 1, SumOfEarnedFees: 1}, tr, 2)
-	uc.UnicitySeal.NetworkID = 5
-	uc.UnicitySeal.Signatures = nil
-	require.NoError(t, uc.UnicitySeal.Sign(chain.TrustBase.RootNodes[0].NodeID, chain.Signer))
-	return uc, tr
+	return chain.pair(t, &types.InputRecord{Version: 1, SumOfEarnedFees: 1})
 }
 
 // finished waits for Maintain to return, failing the calling test rather than hanging it.
@@ -128,7 +119,7 @@ func TestMaintainStopsOnceBootstrapIsRefusedAndAsksNoRootAgain(t *testing.T) {
 	uc, tr := supersedingEvidence(t, chain)
 	retained, err := admission.AcknowledgePair(uc, tr)
 	require.True(t, retained)
-	require.ErrorIs(t, err, rootinput.ErrV2Shape, "the acknowledged pair is unsupported evidence")
+	require.ErrorIs(t, err, errTestUnsupported, "the acknowledged pair is unsupported evidence")
 	require.ErrorIs(t, finished(t, done), ErrInvalidated)
 	require.ErrorIs(t, r.Validate(receipt), ErrInvalidated)
 	calls := frontierCalls.Load()

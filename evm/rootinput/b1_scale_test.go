@@ -1,4 +1,4 @@
-package q3active
+package rootinput_test
 
 import (
 	"bytes"
@@ -21,7 +21,6 @@ import (
 	"github.com/unicitynetwork/bft-core/b1state"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
-	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection"
@@ -38,7 +37,7 @@ type scaleNodes [][]byte
 func (n *scaleNodes) Put(_, v []byte) error { *n = append(*n, bytes.Clone(v)); return nil }
 func (n *scaleNodes) Delete([]byte) error   { return nil }
 
-// emptyRecords is a root-record source whose log is empty (b1fixture.EmptyRecords: not importable here, b1fixture imports this package).
+// emptyRecords is a root-record source whose log is empty.
 type emptyRecords struct{ UCTime uint64 }
 
 func (emptyRecords) Record(uint64) (rootrecords.Record, error) {
@@ -53,9 +52,18 @@ type installedAt uint64
 
 func (e installedAt) CurrentRootEpoch() (uint64, bool) { return uint64(e), true }
 
-// Evidence row 5c, root side, through the real authority: one B1 derivation (rootinput.Derive over a real q3active runtime) costs the same at 7, 60 and
-// 4,000 permanent epochs when the imported tip and the observed epoch are the same two epochs of the end of the history. The history is the real three
-// activations extended with synthetic copies of the last committee (q3format.Synthesize), each marked completed in the runtime's journal view.
+type scaleTrust struct{ history *q3format.History }
+
+func (s scaleTrust) GetByEpoch(_ context.Context, epoch uint64) (*types.RootTrustBaseV1, error) {
+	entry, err := s.history.ForEpoch(epoch)
+	if err != nil {
+		return nil, err
+	}
+	return entry.Projection(), nil
+}
+
+// Test a B1 derivation over a verified history extended with synthetic copies
+// of the last committee, holding the distance from the imported tip fixed.
 func TestDeriveWorkDoesNotGrowWithThePermanentHistory(t *testing.T) {
 	first := q3fixture.New(t, q3fixture.Options{})
 	second := q3fixture.New(t, q3fixture.Options{After: first})
@@ -77,15 +85,9 @@ func TestDeriveWorkDoesNotGrowWithThePermanentHistory(t *testing.T) {
 	full, err := g.FullConfig()
 	require.NoError(t, err)
 
-	// scenario builds the runtime, the parent at imported tip `tip` and the observation in `epoch` over a permanent history of n epochs.
+	// scenario builds the parent at the imported tip and the observation over n epochs.
 	scenario := func(t *testing.T, n int, tip, epoch uint64) (*rootinput.B1Config, registryproof.Snapshot, rootinput.VerifiedObservationV2) {
 		hist := q3format.Synthesize(base, n-3) // epochs 1..n
-		rt, err := New(Config{DB: memorydb.New(), Genesis: first.Old})
-		require.NoError(t, err)
-		rt.hist.Store(hist)
-		for e := uint64(2); e <= uint64(n); e++ {
-			rt.completed.Store(e, struct{}{})
-		}
 		tipEntry, err := hist.ForEpoch(tip)
 		require.NoError(t, err)
 		ent, err := hist.ForEpoch(epoch)
@@ -117,20 +119,19 @@ func TestDeriveWorkDoesNotGrowWithThePermanentHistory(t *testing.T) {
 			require.NoError(t, uc.UnicitySeal.Sign(node.PeerConf.ID.String(), node.Signer))
 		}
 		o, err := rootinput.AuthenticateHistoricalObservationV2(context.Background(), observation.ObservationContextV2{NetworkID: 5, PartitionID: 8,
-			ShardConfHash: g.FullShardConfHash().Bytes(), RootEpoch: epoch, EpochAuthority: installedAt(epoch), TrustBases: rt.Trust(nil)}, uc, tr)
+			ShardConfHash: g.FullShardConfHash().Bytes(), RootEpoch: epoch, EpochAuthority: installedAt(epoch), TrustBases: scaleTrust{history: hist}}, uc, tr)
 		require.NoError(t, err)
 		authority := b1authority.Bind(nil, func(origin, from uint64, limit int) (*q3format.History, []b1state.Entry, error) {
-			h := rt.History()
-			entries, err := b1projection.EntriesFrom(h, origin, from, limit)
+			entries, err := b1projection.EntriesFrom(hist, origin, from, limit)
 			if err != nil {
 				return nil, nil, err
 			}
 			for _, entry := range entries {
-				if err := rt.Admit(entry.Epoch); err != nil {
+				if _, err := hist.ForEpoch(entry.Epoch); err != nil {
 					return nil, nil, err
 				}
 			}
-			return h, entries, nil
+			return hist, entries, nil
 		})
 		pair := &rootinput.B1Config{Profile: p, Authority: authority, Records: emptyRecords{UCTime: p.GenesisUCTime},
 			Proofs: func(_ context.Context, _ registryproof.Snapshot, keys []common.Hash) ([][][]byte, error) {
