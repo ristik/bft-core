@@ -318,10 +318,11 @@ func TestVRRecoveryLeaderOrdersPrepareFreezeAndH(t *testing.T) {
 	w := newRecoveryWorld(t)
 	x := w.r.manager
 	vrPathUsed := false
-	require.NoError(t, x.EnableVRHandoff(&handoffview.LeaderState{}, func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
+	x.vr = &vrProposalState{LeaderState: &handoffview.LeaderState{}}
+	x.vrRecordsForRound = func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
 		vrPathUsed = true
 		return nil, nil
-	}))
+	}
 	parentHash := bytes.Repeat([]byte{0x31}, 32)
 	qc, parent := w.idleVRParent(t, parentHash)
 
@@ -590,9 +591,10 @@ func TestVRRecoveryAcrossARestart(t *testing.T) {
 	ctx := context.Background()
 	w := newRecoveryWorld(t)
 	x := w.r.manager
-	require.NoError(t, x.EnableVRHandoff(&handoffview.LeaderState{}, func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
+	x.vr = &vrProposalState{LeaderState: &handoffview.LeaderState{}}
+	x.vrRecordsForRound = func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
 		return nil, nil
-	}))
+	}
 	parentHash := bytes.Repeat([]byte{0x31}, 32)
 	qc, parent := w.idleVRParent(t, parentHash)
 	plan, err := x.planVRRecoveryAt(w.committedAt(t, parent.ShardState.Control, parentHash))
@@ -640,9 +642,10 @@ func TestVRRecoveryLeaderChangeOrdersTheSameFreeze(t *testing.T) {
 	var qcs []*rctypes.QuorumCert
 	var parents []*storage.ExecutedBlock
 	for _, w := range worlds {
-		require.NoError(t, w.r.manager.EnableVRHandoff(&handoffview.LeaderState{}, func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
+		w.r.manager.vr = &vrProposalState{LeaderState: &handoffview.LeaderState{}}
+		w.r.manager.vrRecordsForRound = func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
 			return nil, nil
-		}))
+		}
 		qc, parent := w.idleVRParent(t, parentHash)
 		qcs, parents = append(qcs, qc), append(parents, parent)
 	}
@@ -720,10 +723,11 @@ func TestLeaderWithItsPlanFetchesTheEvidenceBeforeH(t *testing.T) {
 	w := newRecoveryWorld(t)
 	x := w.r.manager
 	vrPathUsed := false
-	require.NoError(t, x.EnableVRHandoff(&handoffview.LeaderState{}, func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
+	x.vr = &vrProposalState{LeaderState: &handoffview.LeaderState{}}
+	x.vrRecordsForRound = func(uint64, *storage.ExecutedBlock, *rctypes.QuorumCert) ([][]byte, error) {
 		vrPathUsed = true
 		return nil, nil
-	}))
+	}
 	parentHash := bytes.Repeat([]byte{0x31}, 32)
 	qc, parent := w.idleVRParent(t, parentHash)
 

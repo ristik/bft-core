@@ -38,8 +38,38 @@ func (x *ConsensusManager) EnableVRHandoff(state *handoffview.LeaderState, plan 
 	if state == nil || plan == nil {
 		return fmt.Errorf("%w: the VR leader state and proposal planner are required", ErrVRHandoff)
 	}
+	if err := x.requireVRHandoffServices(); err != nil {
+		return err
+	}
 	x.vr = &vrProposalState{LeaderState: state}
 	x.vrRecordsForRound = plan
+	return nil
+}
+
+func (x *ConsensusManager) requireVRHandoffServices() error {
+	if x.q3 == nil {
+		return fmt.Errorf("%w: a VR handoff needs the verified Q3 history", ErrVRHandoff)
+	}
+	if svc := x.VRServices(); svc == nil || svc.Intents == nil {
+		return fmt.Errorf("%w: the VR services and intent provider are required", ErrVRHandoff)
+	}
+	return nil
+}
+
+func (x *ConsensusManager) checkVRStartup() error {
+	_, _, on, err := x.blockStore().CommittedSchedule()
+	if err != nil {
+		return fmt.Errorf("reading the committed activation schedule: %w", err)
+	}
+	if !on {
+		return nil
+	}
+	if err := x.requireVRHandoffServices(); err != nil {
+		return err
+	}
+	if x.vr == nil || x.vr.LeaderState == nil || x.vrRecordsForRound == nil {
+		return fmt.Errorf("%w: the VR leader state and proposal planner are required", ErrVRHandoff)
+	}
 	return nil
 }
 

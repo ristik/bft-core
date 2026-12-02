@@ -673,6 +673,9 @@ func (x *ConsensusManager) Run(ctx context.Context) error {
 			x.frontier.stopOnce.Do(func() { close(x.frontier.stopped) })
 		}()
 	}
+	if err := x.checkVRStartup(); err != nil {
+		return err
+	}
 	// the activation schedule's fence: never run an epoch whose committed schedule needs a rule this binary lacks (VT-07a)
 	if err := x.upgradeFence(x.InstalledRootEpoch()); err != nil {
 		return err

@@ -2,6 +2,7 @@ package vrschedule
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -9,6 +10,8 @@ import (
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
 )
@@ -104,6 +107,42 @@ func TestMissesAreStatedAtTheCutoffForTheMissingMembersOnly(t *testing.T) {
 	require.Len(t, certs, 1)
 	require.EqualValues(t, 5, certs[0].StakingID)
 	require.Equal(t, m.Root, certs[0].Sigs[0].NodeID)
+}
+
+type signOneMiss struct {
+	abcrypto.Signer
+	calls int
+}
+
+func (s *signOneMiss) SignBytes(msg []byte) ([]byte, error) {
+	s.calls++
+	if s.calls > 1 {
+		return nil, errors.New("test signer stopped")
+	}
+	return s.Signer.SignBytes(msg)
+}
+
+func TestMissSnapshotIncludesPartialSigningAtTheCutoff(t *testing.T) {
+	w := newWorld(t)
+	m := w.Members[1]
+	signer := &signOneMiss{Signer: m.RK.Signer}
+	leader := &handoffview.LeaderState{}
+	var sent []MissMessage
+	s := NewService(ServiceConfig{Self: m.Root, Signer: signer, LeaderState: leader,
+		SendMiss: func(ms []MissMessage) { sent = append(sent, ms...) }})
+	r := w.request(testDeadline)
+	s.Update(w.committedAt(r, 10))
+	require.Empty(t, leader.MissCertificates(*r))
+
+	s.Update(w.committedAt(r, testDeadline))
+	require.Equal(t, 2, signer.calls)
+	require.Empty(t, sent)
+	retained := s.MissCertificates(*r)
+	require.Len(t, retained, 1)
+	require.Equal(t, r.Roster[0], retained[0].StakingID)
+	require.Len(t, retained[0].Sigs, 1)
+	require.Equal(t, m.Root, retained[0].Sigs[0].NodeID)
+	require.Equal(t, retained, leader.MissCertificates(*r))
 }
 
 // A root that learned the request's intent only at or after the cutoff (a restart) states no miss: it never had the chance to receive the

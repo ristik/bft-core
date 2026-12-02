@@ -241,6 +241,7 @@ type Service struct {
 	// request is the digest of the committed request (zero when none): only its statements are kept (#1319 review P3-3)
 	request       [32]byte
 	leaderRequest *possession.PoPRequest
+	missRevision  uint64 // changes to the retained miss certificates
 }
 
 // MissBooks bounds the request digests whose miss statements a root keeps; MissResendEvery is how many committed updates pass between two
@@ -307,13 +308,15 @@ func (f followUp) empty() bool { return len(f.pend) == 0 && f.asm == nil && f.ce
 // view prunes the retention window and re-judges the buffered messages. It returns the messages this root sends (its assembly).
 func (s *Service) Update(c Committed) []Message {
 	s.mu.Lock()
-	before, request := s.leaderPlanVersionLocked(), s.request
+	before, request, missRevision := s.leaderPlanVersionLocked(), s.request, s.missRevision
 	f := s.updateLocked(c)
 	if s.leaderPlanVersionLocked() != before {
 		s.publishLeaderPlanLocked()
 	}
-	if s.request != ([32]byte{}) && (s.request != request || len(f.misses) != 0) {
+	if s.request != ([32]byte{}) && s.request != request {
 		s.leaderRequest = c.Request
+	}
+	if s.request != request || s.missRevision != missRevision {
 		s.publishLeaderMissesLocked()
 	}
 	s.mu.Unlock()
@@ -1461,6 +1464,7 @@ func (s *Service) missesLocked(c Committed) []MissMessage {
 	for d := range s.misses {
 		if d != digest {
 			delete(s.misses, d) // statements of a request that is no longer the committed one
+			s.missRevision++
 		}
 	}
 	if s.decided == digest {
@@ -1557,6 +1561,7 @@ func (s *Service) keepMissLocked(signer string, digest [32]byte, id uint64, sig 
 		return false
 	}
 	b.sigs[id][signer], b.count[signer] = bytes.Clone(sig), b.count[signer]+1
+	s.missRevision++
 	return true
 }
 
@@ -1615,13 +1620,12 @@ func (s *Service) MissCertificates(r possession.PoPRequest) []possession.MissCer
 }
 
 func (s *Service) publishLeaderMissesLocked() {
-	if s.cfg.LeaderState == nil {
+	if s.cfg.LeaderState == nil || s.leaderRequest == nil {
 		return
 	}
-	if s.request == ([32]byte{}) || s.leaderRequest == nil {
-		return
+	if digest, err := s.leaderRequest.Digest(); err == nil {
+		s.cfg.LeaderState.SetMisses(digest, s.missCertificatesLocked(s.leaderRequest.Roster, digest))
 	}
-	s.cfg.LeaderState.SetMisses(s.request, s.missCertificatesLocked(s.leaderRequest.Roster, s.request))
 }
 
 func (s *Service) missCertificatesLocked(roster []uint64, digest [32]byte) []possession.MissCertificate {

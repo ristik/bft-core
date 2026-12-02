@@ -254,10 +254,12 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 		defer cancel()
 		return reader.OpenOutput(c, blockHash, stateRoot)
 	}
+	previousIntents := svc.Registry.Intents
+	svc.Registry.Intents = cfg.Intents
 	if err := x.EnableVRHandoff(leaderState, v.PlanVRRecordsForRound); err != nil {
+		svc.Registry.Intents = previousIntents
 		return nil, err
 	}
-	svc.Registry.Intents = cfg.Intents
 	v.attach(x.VRStore())
 	go v.run(ctx)
 	go v.prefetchRun(ctx)
