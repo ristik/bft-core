@@ -4,6 +4,7 @@ validators=4
 partition_id=8
 chain_id=31337
 t2_timeout=${EVM_T2_MS:-5000}
+min_certified_block_interval=${EVM_MIN_CERTIFIED_BLOCK_INTERVAL:-1s}
 proof_type=exec
 # exit on error
 set -e
@@ -47,7 +48,7 @@ case "${SIGNING:-local}" in
   authority) init_evm_authorities "$validators" "$partition_id" ;;
   *) echo "unknown SIGNING mode: $SIGNING" >&2; exit 2 ;;
 esac
-generate_evm_shard_conf "$validators" "$partition_id" "$chain_id" "$t2_timeout" "$proof_type"
+generate_evm_shard_conf "$validators" "$partition_id" "$chain_id" "$t2_timeout" "$proof_type" "$min_certified_block_interval"
 # Authority enrollment waits for the paired lane's finalized full shard configuration.
 generate_evm_genesis "$partition_id"
 

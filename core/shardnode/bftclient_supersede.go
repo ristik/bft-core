@@ -174,6 +174,9 @@ func (c *BFTClient) receiveDuring(ctx context.Context, q *receiveQueue) (stop fu
 // noteAuthenticated records an authenticated response with the supersession marker and, at debug level, logs it: the arrival time of every certificate, which the
 // delivery log lines (written when a delivery ends) do not give (bft-core#728 trace).
 func (c *BFTClient) noteAuthenticated(ctx context.Context, cr *certification.CertificationResponse, a *certificationAuthorization, source string) {
+	if c.observeCertification != nil {
+		c.observeCertification(a.pairIdentity)
+	}
 	c.superseded.observe(a)
 	if c.log == nil {
 		return

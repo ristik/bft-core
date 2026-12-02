@@ -84,6 +84,10 @@ func New(
 		return nil, err
 	}
 	shardConfHash = bytes.Clone(shardConfHash)
+	wait, err := certificationWait(clientOpts.MinCertifiedBlockInterval, clientOpts.T2Timeout)
+	if err != nil {
+		return nil, err
+	}
 
 	client, err := NewBFTClient(peer, net, signer, partitionID, shardID, shardConfHash, trustBaseStore, nil, log, clientOpts)
 	if err != nil {
@@ -94,6 +98,10 @@ func New(
 	}
 
 	round := NewRound(peer.ID().String(), partitionID, shardID, executor, disseminator, signer, client, log)
+	if wait > 0 {
+		round.certificationInterval = &certificationInterval{wait: wait}
+		client.observeCertification = round.observeCertification
+	}
 	if source, ok := trustBaseStore.(interface{ RootActivationGate() *RootActivationGate }); ok {
 		round.activation = source.RootActivationGate()
 		client.activationGate = round.activation

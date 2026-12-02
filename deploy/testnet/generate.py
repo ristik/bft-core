@@ -451,6 +451,7 @@ def main():
     p.add_argument('--faucet-per-ip-limit',action='store_true',help='also one claim per client IP per 24 hours (off by default: clients behind one NAT would share a claim)')
     p.add_argument('--faucet-subnet',default=DEFAULT_SUBNETS['faucet'],help=f'the faucet network (default {DEFAULT_SUBNETS["faucet"]}); its first address is the guard\'s trusted proxy')
     p.add_argument('--block-interval-ms',type=int,default=BLOCK_INTERVAL_MS,help=f'the EVM shard nodes\' target block interval in ms (default {BLOCK_INTERVAL_MS}; 0 for one block per certification round trip, as in the rehearsal lanes); the shard conf\'s T2 is derived from it')
+    p.add_argument('--min-certified-block-interval-ms', type=int, help='minimum time between certified EVM blocks (default 1000 with a supporting ubft, 0 to disable)')
     p.add_argument('--root-cpus',type=float,default=ROOT_CPUS,help=f'each root node\'s CPU quota (default {ROOT_CPUS}; 0.25..8)')
     p.add_argument('--bridge-receipt-rule',action=argparse.BooleanOptionalAction,default=None,help='the bridge-receipt limit (bft-core#1355, '
                    f'{bridge_receipts.MAX_RECEIPT_BYTES} B), latched at genesis with the NB2 emitters of a dedicated deployer pinned: needs --vr-pos and a '
@@ -543,6 +544,10 @@ def main():
             p.error(f'{Path(tool).name} must be built from clean pinned BFT source')
     if a.block_interval_ms and '--target-block-interval' not in subprocess.run([ubft,'shard-node','run','--help'],capture_output=True,text=True).stdout:
         p.error('the pinned ubft has no shard-node run --target-block-interval (bft-core#1167): bump pins.json past it, or pass --block-interval-ms 0')
+    try:
+        certified_interval_flags=vr_genesis.certified_block_interval_flags(ubft,a.min_certified_block_interval_ms)
+    except vr_genesis.VRGenesisError as e:
+        p.error(str(e))
     vr_authority_follow = None
     vr_paired_activation = None
     if a.vr_pos:
@@ -679,6 +684,7 @@ def main():
                 partition_params=','.join([partition_params,*bridge_receipts.partition_params(pins)])
             cli('shard-conf','generate','--home',home,'--network-id','3','--partition-id','8','--partition-type-id','8',
                 '--shard-id','0x80','--epoch-start','1','--t2-timeout',str(t2_for_block_interval(a.block_interval_ms)),'--partition-params',partition_params,
+                *certified_interval_flags,
                 *sum((['--node-info',out/f'validator{i}/auth/node-info.json'] for i in range(1,a.validators+1)),[]))
             # One B1 profile, then a genesis allocated from it (permanent registry layout), funded with the package's random faucet and unique entropy.
             trust=home/'trust-base.json'

@@ -349,7 +349,14 @@ For the public profile pass `--vr-pos --validators 4 --utb`, a clean
 genesis seats, a target of five and a ceiling of sixteen. Newly generated
 networks default to a 10-second EVM block interval with a 20-second shard T2.
 `--block-interval-ms` overrides it. The fast rehearsal jobs explicitly use
-`--block-interval-ms 0`. Set `--pos-cadence-rounds 400 --pos-cadence-seconds 300`
+`--block-interval-ms 0`. With a supporting pinned `ubft`, new EVM configurations
+also record `min_certified_block_interval=1s`. Shard signers wait from their
+first local verification of the parent certificate, with a 100 ppm fast-clock
+margin. Use `--min-certified-block-interval-ms 0` to disable the signing wait.
+An older pinned binary generates without the parameter, and a configuration
+without the parameter has the signing wait off.
+
+Set `--pos-cadence-rounds 400 --pos-cadence-seconds 300`
 for the public stage and its private rehearsal. For a public generation pass
 the site's RPC URL as `--public-rpc-url`. The existing
 `--captcha-secret-file` must be a regular file with UID 10001 and mode 0400.

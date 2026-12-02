@@ -365,8 +365,13 @@ function enroll_evm_authorities() {
 # $3 chain id (the EVM chainId — distinct from --network-id)
 # $4 t2 timeout in milliseconds
 # $5 proof_type (exec | light_client | sp1 — see the build plan §8)
+# $6 minimum certified block interval (optional)
 function generate_evm_shard_conf() {
   local n=$1 partitionID=$2 chainID=$3 t2=$4 proofType=$5
+  local -a minIntervalArgs=()
+  if [ -n "${6:-}" ]; then
+    minIntervalArgs=(--min-certified-block-interval "$6")
+  fi
   nodeInfoFiles=
   for i in $(seq 1 "$n")
   do
@@ -381,6 +386,7 @@ function generate_evm_shard_conf() {
     --network-id 3 --partition-id "$partitionID" --partition-type-id "$partitionID" \
     --shard-id 0x80 --epoch-start 1 --t2-timeout "$t2" \
     --partition-params "proof_type=$proofType,chain_id=$chainID${EVM_PARTITION_PARAMS_EXTRA:+,$EVM_PARTITION_PARAMS_EXTRA}" \
+    "${minIntervalArgs[@]}" \
     $nodeInfoFiles
 
   echo "generated test-nodes/shard-conf-${partitionID}_0.json"

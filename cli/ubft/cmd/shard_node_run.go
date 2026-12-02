@@ -710,6 +710,10 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if err != nil {
 		return err
 	}
+	minCertifiedBlockInterval, err := shardnode.MinCertifiedBlockInterval(shardConf)
+	if err != nil {
+		return fmt.Errorf("invalid shard configuration: %w", err)
+	}
 	// A block interval the shard's T2 cannot cover turns every paced round into a root-chain timeout: refuse it before anything starts.
 	if err := shardnode.CheckBlockInterval(flags.BlockInterval, shardConf.T2Timeout, consensus.BlockRate*time.Millisecond); err != nil {
 		return fmt.Errorf("--target-block-interval: %w (regenerate the shard conf with a larger --t2-timeout, or lower the interval)", err)
@@ -1147,13 +1151,14 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		store,
 		flags.observe.Logger(),
 		shardnode.BFTClientOptions{
-			HandshakeNodes:           flags.HandshakeNodes,
-			CertNodes:                flags.CertNodes,
-			HeartbeatInterval:        flags.HeartbeatInterval,
-			InactivityTimeout:        flags.InactivityTimeout,
-			T2Timeout:                shardConf.T2Timeout,
-			StartupHandshakeInterval: flags.StartupHandshakeInterval,
-			UTBStore:                 utbEntries,
+			HandshakeNodes:            flags.HandshakeNodes,
+			CertNodes:                 flags.CertNodes,
+			HeartbeatInterval:         flags.HeartbeatInterval,
+			InactivityTimeout:         flags.InactivityTimeout,
+			T2Timeout:                 shardConf.T2Timeout,
+			MinCertifiedBlockInterval: minCertifiedBlockInterval,
+			StartupHandshakeInterval:  flags.StartupHandshakeInterval,
+			UTBStore:                  utbEntries,
 		},
 	)
 	if err != nil {

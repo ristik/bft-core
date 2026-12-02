@@ -10,21 +10,24 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
+
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 )
 
 type (
 	ShardConfGenerateFlags struct {
 		*baseFlags
 
-		NetworkID       uint16
-		PartitionID     uint32
-		PartitionTypeID uint32
-		ShardID         string
-		Epoch           uint64
-		EpochStart      uint64
-		T2Timeout       uint32
-		NodeInfoFiles   []string
-		PartitionParams map[string]string
+		NetworkID                 uint16
+		PartitionID               uint32
+		PartitionTypeID           uint32
+		ShardID                   string
+		Epoch                     uint64
+		EpochStart                uint64
+		T2Timeout                 uint32
+		NodeInfoFiles             []string
+		PartitionParams           map[string]string
+		MinCertifiedBlockInterval time.Duration
 	}
 )
 
@@ -50,6 +53,7 @@ func shardConfGenerateCmd(baseFlags *baseFlags) *cobra.Command {
 	}
 	cmd.Flags().StringSliceVarP(&flags.NodeInfoFiles, "node-info", "n", []string{}, "path to node info files")
 	cmd.Flags().StringToStringVar(&flags.PartitionParams, "partition-params", nil, "partition parameters as key=value pairs")
+	cmd.Flags().DurationVar(&flags.MinCertifiedBlockInterval, "min-certified-block-interval", 0, "minimum certified block interval enforced by shard signers (zero disables the wait)")
 
 	return cmd
 }
@@ -90,6 +94,18 @@ func shardConfGenerate(flags *ShardConfGenerateFlags) error {
 		PartitionParams: flags.PartitionParams,
 	}
 
+	if flags.MinCertifiedBlockInterval != 0 {
+		if _, exists := shardConf.PartitionParams[shardnode.MinCertifiedBlockIntervalParam]; exists {
+			return fmt.Errorf("set either --min-certified-block-interval or partition parameter %s", shardnode.MinCertifiedBlockIntervalParam)
+		}
+		if shardConf.PartitionParams == nil {
+			shardConf.PartitionParams = make(map[string]string)
+		}
+		shardConf.PartitionParams[shardnode.MinCertifiedBlockIntervalParam] = flags.MinCertifiedBlockInterval.String()
+	}
+	if _, err := shardnode.MinCertifiedBlockInterval(shardConf); err != nil {
+		return fmt.Errorf("invalid shard configuration: %w", err)
+	}
 	if err = shardConf.IsValid(); err != nil {
 		return fmt.Errorf("invalid shard configuration: %w", err)
 	}

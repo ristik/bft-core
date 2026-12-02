@@ -57,6 +57,8 @@ type BFTClientOptions struct {
 	// T2Timeout is the configured shard T2. An outstanding submission with no forward certificate delivery triggers a handshake
 	// after this interval (zero disables the submission watchdog).
 	T2Timeout time.Duration
+	// MinCertifiedBlockInterval is the shard configuration's minimum interval, enforced by Node's signing round.
+	MinCertifiedBlockInterval time.Duration
 	// ResubmitMinInterval is the least time between two sends of the same pending certification request (zero: DefaultResubmitMinInterval).
 	ResubmitMinInterval time.Duration
 	// MaxResubmits bounds the re-sends of one pending request (zero: DefaultMaxResubmits; negative disables re-sending).
@@ -164,6 +166,8 @@ type BFTClient struct {
 	opts           BFTClientOptions
 	metrics        *Metrics // optional; nil-safe, see metrics.go
 	health         *Health  // optional; nil-safe, see health.go
+
+	observeCertification func([32]byte) // set by Node when the signing interval is enabled
 
 	admissionFactory     CertificateAdmissionFactory
 	admissionGate        FinalityBoundary
