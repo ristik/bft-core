@@ -211,7 +211,7 @@ def norm_hex(value):
 
 
 def binding_refusal(mine, reference, epoch, promoted, expect):
-    """Why joiner health report `mine` is not evidence about the intended node under the intended assignment, or None (https://github.com/ristik/bft-core/pull/1057). `reference` is a host incumbent's report (validator 1), `expect` what the drive expects: nodeId
+    """Why joiner health report `mine` is not evidence about the intended node under the intended assignment, or None (https://github.com/ristik/bft-core/issues/1057). `reference` is a host incumbent's report (validator 1), `expect` what the drive expects: nodeId
     (the joiner's registered EVM node id), bodyId (the activation body of `epoch`, from the roots' activation record) and, after the election,
     sigKey (the key the installed shard configuration names for the joiner). Checked:
       - the report is about the expected node, of the incumbent's network, partition and shard;
