@@ -74,9 +74,10 @@ relative to the first eligible seal height, as well as a maximum block
 interval for the service commitment. Both envelopes bind the complete
 `blockRate` under `binding.blockRateSha256`. Without the verified policy,
 the curve and holder window stay unset. Both funding flags remain false.
-Qualification also requires a wallet revision on the reviewed list in
-`release_nb2.py`. The list is empty pending wallet support, so current
-releases leave the curve and holder window unset for both assets.
+Qualification requires a wallet revision on the reviewed list in
+`release_nb2.py`. The pinned `fa36acffc` revision enforces inclusion by
+`E+1` and certified payment by `E+2` for both assets, where `E` is the
+first eligible seal height.
 
 The qualification campaign supplies the holder window and reviews the successful
 execution and service bounds. Publish its reviewed JSON against the checked
@@ -172,7 +173,7 @@ separate recipient, one by ordinary redemption and one by recovery. It checks tw
 remaining custody liability. For the PoS handoff workflow, use `--phase mint`
 before handoff and `--phase return` after handoff against the same wallet.
 Keep the wallet's private journal under the disposable generation.
-[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/6f87efb7806d13e3330bc552b924905ed9b355c5/docs/nb2-wallet-guide.md)
+[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/fa36acffcf0c54a82ca3c0ad29a3c841fe9f9b4c/docs/nb2-wallet-guide.md)
 
 ## Shared files
 

@@ -34,7 +34,9 @@ RETURN_RESERVE_SEGMENTS = 64   # spec section 12.5 default (PARAM, #1105)
 OBSERVATION_LAG_BLOCKS = 1
 WALLET_FRESHNESS_CHECK = 'certified-tip-ancestry-v1'
 # Add only reviewed wallet revisions that enforce freshness and height deadlines for both assets.
-SETTLEMENT_WALLET_REVISIONS: frozenset[str] = frozenset()
+SETTLEMENT_WALLET_REVISIONS: frozenset[str] = frozenset({
+    'fa36acffcf0c54a82ca3c0ad29a3c841fe9f9b4c',  # native-bridge-plugins#116
+})
 STATE_READ_ONLY = False   # the lanes use seal receipts (section 12.2); a plain state() read is not evidence here
 # ureth flags that would stop a gateway node serving the wallet evidence (section 12.7 "Retention"): any of them makes the manifest refuse
 NOT_PROOF_SOURCE = ('--unicity.no-proof-source', '--unicity.companion-retention-depth', '--prune.receipts.distance', '--prune.receipts.before',

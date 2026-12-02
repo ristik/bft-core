@@ -2374,12 +2374,12 @@ class NB2Release(unittest.TestCase):
                         'maxTimeMs': 30000, 'maxBlocksInWindow': {'burst': 1, 'periodMs': 1000, 'perPeriod': 1}, 'ordinaryAttempts': 0},
                 'peak': {'evidenceSha256': '0x'+'ac'*32, 'holderWindowMs': 100, 'observationAgeMs': 5000, 'serviceHorizonMs': 30000,
                          'arrivals': burst, 'restoreMs': 1, 'burnMs': 1, 'importMs': 1, 'ordinaryMs': 0, 'runMs': 1, 'advanceMs': 1,
-                         'finalMs': 28000, 'refreshMs': 0, 'maxRunCalls': 32, 'advanceBatch': 3}}
+                         'finalMs': 26000, 'refreshMs': 0, 'maxRunCalls': 32, 'advanceBatch': 3}}
             import publish_admission
             policy = {'schema': 'unicity-nb2-settlement-policy-v1', 'genesis': package['genesis_hash'],
                       'observationFreshness': {'tipSourcePolicySha256': '0x'+'ab'*32, 'maxTipLagBlocks': 1,
                           'walletCheck': 'certified-tip-ancestry-v1', 'walletRevision': image['sources']['native-bridge-plugins']},
-                      'finalSettlement': {'inclusionBlocksAfterEligibility': 2, 'paidBlocksAfterEligibility': 3,
+                      'finalSettlement': {'inclusionBlocksAfterEligibility': 1, 'paidBlocksAfterEligibility': 2,
                                           'maxCertifiedBlockIntervalMs': 2000}}
 
             def reviewed_policy(document):
@@ -2392,15 +2392,6 @@ class NB2Release(unittest.TestCase):
             def publish(submitted=provisional, review=evidence, *, settlement_evidence=settlement):
                 return publish_admission.publish(gen, submitted, review, settlement_evidence=settlement_evidence)
 
-            wallet_revisions = m.SETTLEMENT_WALLET_REVISIONS
-            unapproved_wallet = 'pinned wallet revision is not approved'
-            with self.assertRaisesRegex(SystemExit, unapproved_wallet):
-                publish()
-            with self.assertRaisesRegex(SystemExit, unapproved_wallet):
-                self.build(gen, art, graph, qualification=evidence, settlement_evidence=settlement)
-
-            # Exercise qualification with a test-only approval after checking the shipped policy.
-            self.enterContext(patch.object(m, 'SETTLEMENT_WALLET_REVISIONS', frozenset({wallet})))
             qualified = publish()
             self.assertEqual(qualified['blockRate']['sealArrivals'], curve)
             self.assertEqual(qualified['blockRate']['observationLagBlocks'], 1)
@@ -2426,7 +2417,7 @@ class NB2Release(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, 'fees do not cover'):
                     publish(review={**evidence, 'fee': {**evidence['fee'], **bad_fee}})
             with self.assertRaisesRegex(SystemExit, 'final settlement time'):
-                publish(review={**evidence, 'peak': {**evidence['peak'], 'finalMs': 27999}})
+                publish(review={**evidence, 'peak': {**evidence['peak'], 'finalMs': 25999}})
             pdr_bytes = shard_conf.read_bytes()
             shard_conf.write_text('{"partitionParams":{"min_certified_block_interval":"2s"}}')
             with self.assertRaisesRegex(SystemExit, 'differs from the generation shard configuration'):
@@ -2520,18 +2511,16 @@ class NB2Release(unittest.TestCase):
                         erc20_evidence=(b'activation', 'reviewed-evidence-hash'), native_release=provisional,
                         settlement_evidence=settlement_evidence)
 
-                with patch.object(m, 'SETTLEMENT_WALLET_REVISIONS', wallet_revisions):
-                    self.assertIsNone(candidate['blockRate']['sealArrivals'])
-                    self.assertIsNone(candidate['peakWindowEnvelope']['bounds'])
-                    with self.assertRaisesRegex(SystemExit, unapproved_wallet):
-                        publish_asset(candidate)
-                    with self.assertRaisesRegex(SystemExit, unapproved_wallet):
-                        self.build(gen, art, erc20_graph, qualification=asset_review, settlement_evidence=settlement)
-
-                self.assertEqual(publish_asset(candidate)['feeEnvelope']['qualification'], 'qualified')
+                self.assertIsNone(candidate['blockRate']['sealArrivals'])
+                self.assertIsNone(candidate['peakWindowEnvelope']['bounds'])
+                qualified_asset = publish_asset(candidate)
+                self.assertEqual(qualified_asset['feeEnvelope']['qualification'], 'qualified')
+                self.assertEqual(qualified_asset['blockRate']['sealArrivals'], curve)
+                self.assertEqual(qualified_asset['peakWindowEnvelope']['bounds']['holderWindowMs'], 100)
+                self.assertFalse(qualified_asset['realValueAuthorized'])
+                self.assertFalse(qualified_asset['pins']['erc20']['fundingQualified'])
                 self.assertEqual(self.build(gen, art, erc20_graph, qualification=asset_review,
                                             settlement_evidence=settlement)['blockRate']['sealArrivals'], curve)
-                self.assertFalse(publish_asset(candidate)['pins']['erc20']['fundingQualified'])
                 with self.assertRaisesRegex(SystemExit, 'verified freshness policy'):
                     publish_asset(candidate, settlement_evidence=None)
                 with self.assertRaisesRegex(SystemExit, 'release block rate differs'):
@@ -2590,6 +2579,24 @@ class NB2Release(unittest.TestCase):
             (gen/'manifest.json').write_text(json.dumps(package))
             with self.assertRaisesRegex(SystemExit, 'receipt protection'):
                 publish_admission.publish(gen, provisional, evidence)
+
+            old_wallet = '6f87efb7806d13e3330bc552b924905ed9b355c5'
+            package['bridge_receipts']['emitters'] = [{'address': a, 'role': r} for a, r in entries]
+            manifest.write_text(json.dumps(package))
+            old_graph = {**graph, 'walletRevision': old_wallet}
+            deployment.write_text(json.dumps(old_graph))
+            image['sources']['native-bridge-plugins'] = old_wallet
+            (art/'bridge-images.json').write_text(json.dumps(image))
+            old_release = self.build(gen, art, old_graph)
+            self.assertIsNone(old_release['blockRate']['sealArrivals'])
+            self.assertIsNone(old_release['peakWindowEnvelope']['bounds'])
+            old_settlement = reviewed_policy({**policy, 'observationFreshness': {
+                **policy['observationFreshness'], 'walletRevision': old_wallet}})
+            old_review = {**evidence, 'binding': {**binding, 'walletRevision': old_wallet}}
+            with self.assertRaisesRegex(SystemExit, 'pinned wallet revision is not approved'):
+                publish(old_release, old_review, settlement_evidence=old_settlement)
+            with self.assertRaisesRegex(SystemExit, 'pinned wallet revision is not approved'):
+                self.build(gen, art, old_graph, qualification=old_review, settlement_evidence=old_settlement)
 
     def test_any_validator_that_is_not_pinned_or_not_a_proof_source_is_refused(self):
         u=self.URETH
