@@ -692,7 +692,8 @@ func TestCertifiedBlockIntervalLaunchFlag(t *testing.T) {
 	bin := buildUbft(t)
 	dir := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "build"), 0o700))
-	require.NoError(t, os.Symlink(bin, filepath.Join(dir, "build", "ubft")))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "build", "ubft"),
+		[]byte("#!/bin/sh\necho 'unknown command: certified-block-interval-flag' >&2\nexit 1\n"), 0o700))
 	helper := filepath.Join(repoRoot(t), "helper.sh")
 	conf := filepath.Join(dir, "shard-conf.json")
 	for _, tc := range []struct {
@@ -701,6 +702,7 @@ func TestCertifiedBlockIntervalLaunchFlag(t *testing.T) {
 		want   string
 	}{
 		{name: "absent"},
+		{name: "0s", params: map[string]string{"min_certified_block_interval": "0s"}},
 		{name: "0ms", params: map[string]string{"min_certified_block_interval": "0ms"}},
 		{name: "signed zero", params: map[string]string{"min_certified_block_interval": "+0.000s"}},
 		{name: "positive", params: map[string]string{"min_certified_block_interval": "1s"}, want: "--require-certified-block-interval-v1"},
@@ -715,7 +717,7 @@ func TestCertifiedBlockIntervalLaunchFlag(t *testing.T) {
 			require.Equal(t, tc.want, strings.TrimSpace(string(out)))
 
 			launch := exec.CommandContext(t.Context(), "bash", "-c",
-				`source "$1" && evm_certified_block_interval_flag "$2"`, "test-launcher", helper, conf)
+				`source "$1" && evm_certified_block_interval_flag "$2"`, "test-launcher", helper, filepath.Base(conf))
 			launch.Dir = dir
 			launch.Env = append(os.Environ(), "LANE_SLOT=2")
 			out, err = launch.CombinedOutput()

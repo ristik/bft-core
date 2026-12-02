@@ -345,7 +345,7 @@ class ValidatorContainer(unittest.TestCase):
                 (home/'bootstrap.json').write_text('{"body":"0x01"}')
                 (home/'release/full-shard-conf.json').write_text('{"partitionParams":{"min_certified_block_interval":"1s"}}')
                 with patch.object(validator, 'peers', return_value=['/ip4/1/tcp/1/p2p/a', '/ip4/1/tcp/2/p2p/b']), \
-                        patch.object(validator, 'ubft', return_value=SimpleNamespace(stdout='--require-certified-block-interval-v1\n')):
+                        patch.object(validator, 'command', return_value=SimpleNamespace(stdout='--require-certified-block-interval-v1\n')):
                     shard = [str(x) for x in validator.shard_command({'ports':[1, 2, 3], 'announce':None}, {'utb_genesis_id':'0x01'}, 2)]
                 self.assertEqual(shard[1:3], ['shard-node', 'restore'])   # the fresh node joins from the seed, staging-only
                 self.assertIn('--require-certified-block-interval-v1', shard)
@@ -362,21 +362,24 @@ class ValidatorContainer(unittest.TestCase):
             (release/'fee-collector.txt').write_text('0x' + '33'*20)
             (home/'bootstrap.json').write_text('{"body":"0x01"}')
             flag = '--require-certified-block-interval-v1'
+            query_args = ('shard-conf', 'certified-block-interval-flag', conf)
+            old_release_error = subprocess.CalledProcessError(1, ['ubft', *query_args], stderr='unknown command')
             with patch.object(validator, 'HOME', home), patch.object(validator, 'RELEASE', release), \
-                    patch.object(validator, 'peers', return_value=['/ip4/1/tcp/1/p2p/a', '/ip4/1/tcp/2/p2p/b']):
-                for interval, expected in (('0ms', ''), ('1s', flag)):
+                    patch.object(validator, 'peers', return_value=['/ip4/1/tcp/1/p2p/a', '/ip4/1/tcp/2/p2p/b']), \
+                    patch.object(validator, 'ubft', side_effect=old_release_error):
+                for interval, expected in (('0s', ''), ('0ms', ''), ('1s', flag)):
                     conf.write_text(json.dumps({'partitionParams': {'min_certified_block_interval': interval}}))
                     for mode in ('restore', 'run'):
                         with self.subTest(interval=interval, mode=mode), \
-                                patch.object(validator, 'ubft', return_value=SimpleNamespace(stdout=expected)) as query:
+                                patch.object(validator, 'command', return_value=SimpleNamespace(stdout=expected)) as query:
                             if mode == 'run':
                                 validator.active_file(2).touch()
                             else:
                                 validator.active_file(2).unlink(missing_ok=True)
                             shard = validator.shard_command({'ports':[1, 2, 3], 'announce':None}, {'utb_genesis_id':'0x01'}, 2)
-                            self.assertEqual(shard[1:3], ['shard-node', mode])
+                            self.assertEqual(shard[:3], ['ubft', 'shard-node', mode])
                             self.assertEqual(flag in shard, bool(expected))
-                            query.assert_called_once_with('shard-conf', 'certified-block-interval-flag', conf, output=True)
+                            query.assert_called_once_with('handoff-ubft', *query_args, output=True)
 
 
     def test_recover_resumes_an_older_journal_at_the_transactions_phase(self):

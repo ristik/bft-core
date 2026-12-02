@@ -545,7 +545,7 @@ def shard_command(n, pins, k):
             '--signing-authority-socket', d/'client.sock', '--signing-authority-credential', d/'client.cred',
             '--target-block-interval', '10000ms', *UTB, '--utb-genesis-id', pins['utb_genesis_id']]
     if 'min_certified_block_interval' in params:
-        flag = ubft('shard-conf', 'certified-block-interval-flag', conf, output=True).stdout.strip()
+        flag = command('handoff-ubft', 'shard-conf', 'certified-block-interval-flag', conf, output=True).stdout.strip()
         if flag:
             args.append(flag)
     if active_file(k).exists():

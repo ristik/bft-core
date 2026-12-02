@@ -364,9 +364,10 @@ revision, and the immutable shard image in `manifest.json` under
 `--require-certified-block-interval-v1` on both `shard-node run` and
 `shard-node restore`. A pre-v1 binary exits on that flag before opening the
 shard. A v1 binary exits if the configured interval is missing or zero.
-The local and container launchers query `ubft shard-conf certified-block-interval-flag`
-for a configured value. Any valid zero duration, including `0ms`, leaves the
-startup flag off.
+For a configured value, the container queries the bundled `handoff-ubft` and
+the local helper builds the query executable from its checkout. Any valid zero
+duration, including `0s` and `0ms`, leaves the startup flag off and can run with
+an older release binary.
 Keep the flag and use the generation's pinned image or its digest-verified
 release binary through joins, rotations, restores and rollbacks.
 For standalone `vr_genesis.py` output, use the executable SHA-256 and startup

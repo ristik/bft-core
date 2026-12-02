@@ -731,13 +731,14 @@ function start_one_evm_validator() {
   echo $! > "test-nodes/evm$i/pid"
 }
 
-# Legacy configurations omit the parameter and can start with an older ubft.
-# Delegate the decision for any configured value to the shard's Go parser.
+# Use this checkout's Go parser because build/ubft may predate the query.
 function evm_certified_block_interval_flag() {
+  local conf=$1
   local configured
-  configured=$(python3 -c 'import json,sys; print("min_certified_block_interval" in (json.load(open(sys.argv[1])).get("partitionParams") or {}))' "$1") || return 1
+  configured=$(python3 -c 'import json,sys; print("min_certified_block_interval" in (json.load(open(sys.argv[1])).get("partitionParams") or {}))' "$conf") || return 1
   if [ "$configured" = True ]; then
-    build/ubft shard-conf certified-block-interval-flag "$1"
+    [[ "$conf" = /* ]] || conf="$PWD/$conf"
+    go -C "$(dirname "${BASH_SOURCE[0]}")" run ./cli/ubft shard-conf certified-block-interval-flag "$conf"
   fi
 }
 
