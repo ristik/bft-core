@@ -21,7 +21,7 @@ func TestVRActivationRequiresAndInstallsProposalPlanner(t *testing.T) {
 	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "root.db"), storage.WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	log := logger.New(t)
+	log := logger.NOP() // The cancelled workers may finish after the test returns.
 	store, err := storage.New(crypto.SHA256, db, emptyOrchestrationForPin(), log, storage.GenesisPins{Registry: image}, storage.ProfileHandoff)
 	require.NoError(t, err)
 	services := &storage.PosServices{Registry: &storage.VRServices{}}
