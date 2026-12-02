@@ -19,11 +19,11 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
-	"github.com/unicitynetwork/bft-core/engineapi"
+	"github.com/unicitynetwork/bft-core/evm/engineapi"
+	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
+	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
-	"github.com/unicitynetwork/bft-core/registrygenesis"
-	"github.com/unicitynetwork/bft-core/registryproof"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

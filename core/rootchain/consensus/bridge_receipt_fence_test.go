@@ -4,13 +4,13 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/bridgereceipts"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
+	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	testlogger "github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
-	"github.com/unicitynetwork/bft-core/vradmit"
-	"github.com/unicitynetwork/bft-core/vrschema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

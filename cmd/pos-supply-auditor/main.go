@@ -9,7 +9,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/unicitynetwork/bft-core/supplyaudit"
+	"github.com/unicitynetwork/bft-core/evm/pos/supplyaudit"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }

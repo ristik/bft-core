@@ -12,7 +12,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 func opusStorageJSON(s vrStorage) map[string]any {

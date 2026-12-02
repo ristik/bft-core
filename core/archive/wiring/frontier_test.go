@@ -19,9 +19,9 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"github.com/unicitynetwork/bft-core/engineapi"
+	"github.com/unicitynetwork/bft-core/evm/engineapi"
+	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
-	"github.com/unicitynetwork/bft-core/rootinput"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

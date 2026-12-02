@@ -6,8 +6,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // maxDevExtras bounds each extra list.

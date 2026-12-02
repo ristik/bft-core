@@ -11,8 +11,8 @@ import (
 
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // RejectResult tests at the control executor; the counter regressions with real

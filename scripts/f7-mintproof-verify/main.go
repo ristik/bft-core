@@ -14,7 +14,7 @@ import (
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rlp"
-	"github.com/unicitynetwork/bft-core/mintproof"
+	"github.com/unicitynetwork/bft-core/evm/bridge/mintproof"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

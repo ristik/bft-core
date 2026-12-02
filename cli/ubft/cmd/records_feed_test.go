@@ -8,11 +8,11 @@ import (
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/b1paired"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/rootrecords/feed"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/registry/pairedadmission"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 type noHost struct{}

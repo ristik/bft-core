@@ -9,7 +9,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	bfttypes "github.com/unicitynetwork/bft-go-base/types"
 )
 

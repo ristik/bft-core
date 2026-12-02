@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/rootinput"
+	"github.com/unicitynetwork/bft-core/evm/rootinput"
 )
 
 func TestReviewAcknowledgmentDoesNotWaitForAnotherSubmissionsGate(t *testing.T) {

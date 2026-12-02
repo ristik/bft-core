@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // ErrRecoveryExemption is returned when a link claims the readiness exemption of an exact recovery K and does not earn it.

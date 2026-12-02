@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/registrygenesis"
+	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 )
 
 // The cross-repository genesis vector (see xrepo/README.md). The inputs (a plan, the genesis trust base and the FULL shard

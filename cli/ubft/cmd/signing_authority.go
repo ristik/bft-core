@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/vrrules"
+	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"log/slog"
 	"math/big"
 	"net"
@@ -29,7 +29,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 /*

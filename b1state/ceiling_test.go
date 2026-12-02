@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 // The generic EVM assignment limit is a native resource bound (256, owner §49) and no longer follows the B1 registry; a B1-enabled deployment

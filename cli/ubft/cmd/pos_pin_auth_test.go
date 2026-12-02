@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"github.com/unicitynetwork/bft-core/vrclient"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
 )
 
 // #1222: a pin file may carry the ids alone (the authority derives the deployment); a field it does carry must be well formed.

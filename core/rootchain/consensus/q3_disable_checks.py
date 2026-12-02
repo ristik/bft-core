@@ -8,7 +8,7 @@ BOOT = P('core/rootchain/consensus/bootstrap_q3.go'); CM = P('core/rootchain/con
 ASSIGN = P('core/rootchain/consensus/storage/assignment.go'); SHARD = P('core/rootchain/consensus/storage/sharding.go')
 ORCH = P('core/rootchain/partitions/orchestration.go'); SAMPLER = P('core/rootchain/consensus/frontier_sampler.go')
 COLLECT = P('core/rootchain/consensus/frontierclient/collector.go'); RECOVERY = P('core/network/protocol/abdrc/recovery.go')
-CAND = P('evmassign/candidate.go'); HIST = P('core/epoch/runtime/requesthistory.go'); TRUST = P('core/epoch/runtime/trust.go')
+CAND = P('evm/assignment/candidate.go'); HIST = P('core/epoch/runtime/requesthistory.go'); TRUST = P('core/epoch/runtime/trust.go')
 CONS, STORE, PARTS, FRONT, ABDRC, WV, QA = ('./core/rootchain/consensus', './core/rootchain/consensus/storage', './core/rootchain/partitions',
     './core/rootchain/consensus/frontierclient', './core/network/protocol/abdrc', './core/weightvalidation', './core/epoch/runtime')
 cases = [

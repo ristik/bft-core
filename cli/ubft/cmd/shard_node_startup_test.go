@@ -60,7 +60,7 @@ func (f engineFixture) start(t *testing.T) *httptest.Server {
 	if cfgName == "" {
 		cfgName = "eth_config_cancun_at_genesis.json"
 	}
-	ethConfig, err := os.ReadFile(filepath.Join(repoRoot(t), "engineapi", "testdata", cfgName))
+	ethConfig, err := os.ReadFile(filepath.Join(repoRoot(t), "evm", "engineapi", "testdata", cfgName))
 	require.NoError(t, err)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

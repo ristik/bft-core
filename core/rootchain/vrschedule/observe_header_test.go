@@ -15,8 +15,8 @@ import (
 
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/vrhandoff"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 type headerReader struct {

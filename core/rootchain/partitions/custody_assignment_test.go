@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 // The contracts key a primary election result's assignment by PrimaryAssignmentID(result); the genesis assignment and a recovery's by the

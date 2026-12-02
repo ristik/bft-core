@@ -19,9 +19,9 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/pos/relayer"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
-	"github.com/unicitynetwork/bft-core/posrelayer"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	bfttypes "github.com/unicitynetwork/bft-go-base/types"
 )

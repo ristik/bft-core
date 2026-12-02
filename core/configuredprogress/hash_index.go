@@ -7,8 +7,8 @@ import (
 	"fmt"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/unicitynetwork/bft-core/certifiedstore"
-	"github.com/unicitynetwork/bft-core/registryproof"
+	"github.com/unicitynetwork/bft-core/evm/certifiedrecords/store"
+	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	bolt "go.etcd.io/bbolt"
 )
 

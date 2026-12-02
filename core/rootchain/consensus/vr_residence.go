@@ -8,7 +8,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/vradmit"
+	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 )
 
 // The live-vote residence rule of a validator-registry chain (design section 5.3.2, schema section 10.5): an honest root votes for a

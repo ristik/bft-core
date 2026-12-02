@@ -22,7 +22,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontierclient"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontiertransport"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/internal/frontiercodec"
-	"github.com/unicitynetwork/bft-core/rootinput"
+	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

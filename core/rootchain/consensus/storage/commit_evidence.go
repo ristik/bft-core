@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // The evidence of H (bft-core#1381). An assignment-bearing endorsed Freeze records the digest of its candidate in the authenticated control

@@ -6,8 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
-	"github.com/unicitynetwork/bft-core/vrhandoff"
 )
 
 func fixtureDerived(f *vrhandofffix.Fixture) (Derived, map[string][]byte) {

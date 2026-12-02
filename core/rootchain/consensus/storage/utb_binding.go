@@ -7,7 +7,7 @@ import (
 
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // ErrUTBBinding is returned by ProcessQc for a certificate of a UTB epoch whose trust-base endorsement is not the one the locally executed committed

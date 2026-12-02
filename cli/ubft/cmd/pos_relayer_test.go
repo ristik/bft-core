@@ -2,14 +2,14 @@ package cmd
 
 import (
 	"encoding/hex"
-	"github.com/unicitynetwork/bft-core/registrygenesis"
+	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 func TestPosRelayerInputs(t *testing.T) {

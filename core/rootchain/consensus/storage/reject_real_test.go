@@ -11,8 +11,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // The counter regressions of contracts#73 through the real authority: the witness is

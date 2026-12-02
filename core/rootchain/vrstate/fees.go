@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // ReadFees verifies the five VR fee slots against the certified parent state and the genesis-pinned contract.

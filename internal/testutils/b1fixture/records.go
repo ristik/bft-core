@@ -5,7 +5,7 @@ import (
 	"errors"
 
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // EmptyRecords is a root-record source whose log is empty: the mandatory import of every block is the empty batch at a constant UC time.

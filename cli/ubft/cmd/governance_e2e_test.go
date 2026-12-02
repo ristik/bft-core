@@ -19,7 +19,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/vrclient"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
 )
 
 func writeKeyFile(t *testing.T, dir, name string, k *ecdsa.PrivateKey) string {

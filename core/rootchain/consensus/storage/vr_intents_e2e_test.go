@@ -13,10 +13,10 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
-	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/evmroot"
-	"github.com/unicitynetwork/bft-core/vrhandoff"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // The real intent derivation (VT-05b: vrschedule.Intents over vrhandoff) inside the real executor, replacing the fixture's fixed intent:

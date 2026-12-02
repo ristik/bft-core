@@ -10,7 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 

@@ -8,7 +8,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 var proof = []byte("proof")

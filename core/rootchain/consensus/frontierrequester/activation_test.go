@@ -81,7 +81,7 @@ func TestFreshnessRequesterIsActivatedByProductionStartup(t *testing.T) {
 	root := repoRoot(t)
 
 	const requester = "github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontierrequester"
-	require.Equal(t, []string{filepath.Join("configuredadmission", "freshness.go")}, productionImporters(t, root, requester),
+	require.Equal(t, []string{filepath.Join("evm", "admission", "configured", "freshness.go")}, productionImporters(t, root, requester),
 		"the requester is constructed by configuredadmission's freshness and nowhere else")
 
 	// The shard node's default startup builds the freshness and hands it both to the journal admission

@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 // VerifyPrimary proves from one certified EVM state root the fixed proof slots of a published primary result and the two custody facts that

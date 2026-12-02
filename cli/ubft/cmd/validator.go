@@ -36,8 +36,8 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
-	"github.com/unicitynetwork/bft-core/engineapi"
-	"github.com/unicitynetwork/bft-core/vrclient"
+	"github.com/unicitynetwork/bft-core/evm/engineapi"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
 )
 
 // ErrValidator is returned for a refusal of a `ubft validator` command.

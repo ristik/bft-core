@@ -18,8 +18,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/posretire"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 const retirementRequestBlock = 1351

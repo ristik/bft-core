@@ -20,8 +20,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/readiness"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
-	"github.com/unicitynetwork/bft-core/engineapi"
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/engineapi"
 	"github.com/unicitynetwork/bft-go-base/types"
 	basehex "github.com/unicitynetwork/bft-go-base/types/hex"
 )

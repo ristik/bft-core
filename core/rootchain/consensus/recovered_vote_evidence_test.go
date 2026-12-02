@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // the handoff artifacts of the spied database, forwarded (the followup fixture's store is a plain Bolt database)

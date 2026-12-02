@@ -25,10 +25,10 @@ import (
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
 	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
-	"github.com/unicitynetwork/bft-core/vrschema"
 )
 
 // authoritySocketDir is short on purpose: a Unix socket path is limited to about 100 bytes, and the

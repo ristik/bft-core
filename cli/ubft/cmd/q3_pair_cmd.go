@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/unicitynetwork/bft-core/engineapi"
+	"github.com/unicitynetwork/bft-core/evm/engineapi"
 )
 
 // The pair commands of the Q3 acceptance lane read what a co-hosted BFT/EVM pair retained, show the exact refusal of a tampered binding,

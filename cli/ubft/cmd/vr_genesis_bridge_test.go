@@ -6,8 +6,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/bridgereceipts"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 func bridgeFixture(t *testing.T) (bridgereceipts.Table, bridgereceipts.Pins) {

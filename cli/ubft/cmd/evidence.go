@@ -16,7 +16,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
-	"github.com/unicitynetwork/bft-core/posrelayer"
+	"github.com/unicitynetwork/bft-core/evm/pos/relayer"
 )
 
 // ErrEvidence is a refusal of the evidence command.

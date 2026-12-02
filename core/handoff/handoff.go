@@ -10,7 +10,7 @@ import (
 	"math"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/identity"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

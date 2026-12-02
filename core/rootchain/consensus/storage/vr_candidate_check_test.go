@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
-	"github.com/unicitynetwork/bft-core/vradmit"
+	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 )
 
 // BlockStore.VRCandidateCheck (#1306) judges over the block of the parent round with the store's orchestration and handoff authority: a

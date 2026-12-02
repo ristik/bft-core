@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // The verification service (design section 5.3.4, premise PV in 8.3). Every admitted message is verified off the service's lock by one

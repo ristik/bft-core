@@ -7,7 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // #1303: every root logs each committed RejectResult with the ready bitmap the leader ordered (the evidence of who an expiry parked).

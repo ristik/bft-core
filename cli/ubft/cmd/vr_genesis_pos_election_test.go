@@ -13,7 +13,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // testdata/vr-genesis-pos is a PoS generation's contracts genesis (script/vr-pos-genesis.sh: plan input, deployment report, alloc) as the dev

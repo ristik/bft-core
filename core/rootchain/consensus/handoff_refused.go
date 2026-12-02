@@ -14,9 +14,9 @@ import (
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/monitoring"
-	"github.com/unicitynetwork/bft-core/vradmit"
 )
 
 // A refused handoff record must not stall the root chain (#1306). A leader trial-executes every proposal that orders a handoff record before

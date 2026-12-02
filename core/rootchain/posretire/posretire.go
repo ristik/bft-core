@@ -27,8 +27,8 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/monitoring"
-	"github.com/unicitynetwork/bft-core/vrschema"
 )
 
 // Bounds. Every one of them is a cap on work or memory, never a correctness rule.

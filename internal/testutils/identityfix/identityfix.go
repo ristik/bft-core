@@ -7,7 +7,7 @@ import (
 	"crypto/sha256"
 	"sort"
 
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

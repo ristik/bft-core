@@ -38,9 +38,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/vrclient"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // authorityLifetimeMarker is the fail-stop marker the validator container writes into an authority volume before the authority process

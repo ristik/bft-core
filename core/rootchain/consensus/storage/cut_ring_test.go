@@ -14,7 +14,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 func cutBlock(epoch, round uint64, pos []byte) *ExecutedBlock {

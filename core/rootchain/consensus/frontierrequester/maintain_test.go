@@ -2,7 +2,7 @@ package frontierrequester
 
 import (
 	"context"
-	"github.com/unicitynetwork/bft-core/rootinput"
+	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"io"
 	"sync"
 	"sync/atomic"

@@ -16,9 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"github.com/unicitynetwork/bft-core/vrclient"
-	"github.com/unicitynetwork/bft-core/vrclient/vrfake"
-	"github.com/unicitynetwork/bft-core/vrschema"
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
+	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // recoverFixture is a bonded PoS identity owned by the home's operator, registered and delegated with the home's keys at custody

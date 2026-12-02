@@ -4,7 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"flag"
-	"github.com/unicitynetwork/bft-core/registrygenesis"
+	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"os"
 	"path/filepath"
 	"strings"

@@ -7,7 +7,7 @@ import (
 	"slices"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/proof"
-	"github.com/unicitynetwork/bft-core/evmassign"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 // recoveryExclusion records the authenticated primary that removed this authority. It is held only

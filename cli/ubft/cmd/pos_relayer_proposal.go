@@ -14,8 +14,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/spf13/cobra"
-	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/posrelayer"
+	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/pos/relayer"
 )
 
 // newPosProposalCmd is `ubft pos-relayer proposal`: the inputs of the existing handoff pipeline for the election's published primary result.

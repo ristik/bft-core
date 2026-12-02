@@ -18,10 +18,10 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 
+	"github.com/unicitynetwork/bft-core/evm/registry/client"
+	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
+	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
-	"github.com/unicitynetwork/bft-core/vrclient"
-	"github.com/unicitynetwork/bft-core/vrclient/vrfake"
-	"github.com/unicitynetwork/bft-core/vrschema"
 )
 
 func runGov(t *testing.T, args ...string) (string, error) {

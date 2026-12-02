@@ -10,9 +10,9 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
-	"github.com/unicitynetwork/bft-core/vradmit"
 )
 
 // opening is a committed VR opening: the backoff at (1, 0) with lastView views of intent bound, at committed round, and the intent

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 type oracleEncoded struct {

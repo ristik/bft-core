@@ -9,7 +9,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
-	"github.com/unicitynetwork/bft-core/evmroot"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // aggregatorWith is a type-1 (aggregator) configuration of epoch/start whose first validator has the given stake.

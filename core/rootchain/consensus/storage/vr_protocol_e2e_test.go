@@ -10,7 +10,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
 	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
-	"github.com/unicitynetwork/bft-core/vrhandoff"
+	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 )
 
 // The staged protocol among four roots over the real executor (VT-05b PR B): every root runs a vrschedule.Service over the intent derived
