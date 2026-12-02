@@ -14,8 +14,8 @@ import (
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/internal/testutils/observability"
-	"github.com/unicitynetwork/bft-core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/utb"
 	"github.com/unicitynetwork/bft-core/utbstore"

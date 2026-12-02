@@ -16,9 +16,9 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/handoff"
-	"github.com/unicitynetwork/bft-core/internal/weightvalidation"
-	"github.com/unicitynetwork/bft-core/keyvaluedb"
 	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/q3format"
 	"github.com/unicitynetwork/bft-core/q3install"

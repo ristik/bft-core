@@ -6,13 +6,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evmassign"
 	"github.com/unicitynetwork/bft-core/evmroot"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/rootchain/evmstate"
 	"github.com/unicitynetwork/bft-core/rootchain/evmstate/evmstatetest"
-	"github.com/unicitynetwork/bft-core/rootrecords"
 )
 
 // The counter regressions of contracts#73 through the real authority: the witness is

@@ -10,7 +10,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/unicitynetwork/bft-core/bridgereceipts"
-	"github.com/unicitynetwork/bft-core/logger"
+	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/vradmit"

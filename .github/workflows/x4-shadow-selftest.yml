@@ -4,7 +4,7 @@
 name: x4-shadow-selftest
 on:
   pull_request:
-    paths: ['scripts/shadow/**', 'continuity/testdata/**', '.github/workflows/x4-shadow-selftest.yml']
+    paths: ['scripts/shadow/**', 'core/continuity/testdata/**', '.github/workflows/x4-shadow-selftest.yml']
   workflow_dispatch:
 permissions:
   contents: read

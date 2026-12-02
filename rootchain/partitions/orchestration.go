@@ -11,9 +11,9 @@ import (
 	"math"
 	"time"
 
+	"github.com/unicitynetwork/bft-core/core/logger"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/internal/weightvalidation"
-	"github.com/unicitynetwork/bft-core/logger"
 	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-go-base/types"

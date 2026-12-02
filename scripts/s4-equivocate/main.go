@@ -39,13 +39,13 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/cli/ubft/cmd"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
+	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	testobs "github.com/unicitynetwork/bft-core/internal/testutils/observability"
-	"github.com/unicitynetwork/bft-core/keyvaluedb/boltdb"
 	"github.com/unicitynetwork/bft-core/network"
 	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
 	drctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
-	"github.com/unicitynetwork/bft-core/rootevidence"
 )
 
 // Params is what the two statements are made of. Network and Genesis are the live epoch's signing configuration (the candidate configuration of the

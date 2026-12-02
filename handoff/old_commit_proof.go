@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/evmroot"
-	"github.com/unicitynetwork/bft-core/internal/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
 	abhash "github.com/unicitynetwork/bft-go-base/hash"

@@ -1,8 +1,8 @@
 package q3active
 
 import (
-	"github.com/unicitynetwork/bft-core/internal/quorumweight"
-	"github.com/unicitynetwork/bft-core/internal/weightvalidation"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/q3format"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
 )

@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/unicitynetwork/bft-core/continuity"
+	"github.com/unicitynetwork/bft-core/core/continuity"
 	"github.com/unicitynetwork/bft-core/evmassign"
 	"github.com/unicitynetwork/bft-go-base/types"
 )

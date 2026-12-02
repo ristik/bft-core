@@ -18,7 +18,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/seed"
+	"github.com/unicitynetwork/bft-core/core/seed"
 	"github.com/unicitynetwork/bft-core/vrclient"
 	"github.com/unicitynetwork/bft-core/vrclient/vrfake"
 )

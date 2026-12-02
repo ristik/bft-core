@@ -7,8 +7,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/archive"
-	"github.com/unicitynetwork/bft-core/archive/archivetest"
+	"github.com/unicitynetwork/bft-core/core/archive"
+	"github.com/unicitynetwork/bft-core/core/archive/archivetest"
 )
 
 // A directory-layout record listed, then migrated and removed before it is read (a live archive, bft-core#1049): its packed copy is read.

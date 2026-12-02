@@ -18,9 +18,9 @@ def select(packages, selector):
     if selector == "race":
         # Pure Go unit tests; avoid process/devnet tests and slow discovery.
         roots = (
-            "internal/quorumweight",
-            "internal/weightvalidation",
-            "keyvaluedb",
+            "core/quorumweight",
+            "core/weightvalidation",
+            "core/keyvaluedb",
             "network/protocol",
             "rootchain/consensus/leader",
             "rootchain/consensus/trustbase",
@@ -32,7 +32,7 @@ def select(packages, selector):
             for root in roots
         )]
 
-    anchors = ("rootchain/consensus", "archivewiring", "cli/ubft/cmd", "network")
+    anchors = ("rootchain/consensus", "core/archive/wiring", "cli/ubft/cmd", "network")
     shards = [[prefix + anchor] for anchor in anchors]
     missing = set(sum(shards, [])) - set(packages)
     if missing:

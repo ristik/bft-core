@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/unicitynetwork/bft-core/certifiedstore"
-	"github.com/unicitynetwork/bft-core/configuredprogress"
+	"github.com/unicitynetwork/bft-core/core/configuredprogress"
 	"github.com/unicitynetwork/bft-core/evmroot"
 	"github.com/unicitynetwork/bft-core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/registrygenesis"

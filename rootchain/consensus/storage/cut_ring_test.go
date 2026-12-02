@@ -11,10 +11,10 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"go.etcd.io/bbolt"
 
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evmroot"
 	"github.com/unicitynetwork/bft-core/handoff"
 	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/rootrecords"
 )
 
 func cutBlock(epoch, round uint64, pos []byte) *ExecutedBlock {

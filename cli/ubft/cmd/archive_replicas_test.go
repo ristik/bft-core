@@ -14,9 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/archivepolicy"
-	"github.com/unicitynetwork/bft-core/archivewiring"
-	"github.com/unicitynetwork/bft-core/frontier"
+	"github.com/unicitynetwork/bft-core/core/archive/frontier"
+	"github.com/unicitynetwork/bft-core/core/archive/policy"
+	"github.com/unicitynetwork/bft-core/core/archive/wiring"
 	"github.com/unicitynetwork/bft-core/shardnode"
 )
 

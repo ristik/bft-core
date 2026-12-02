@@ -11,9 +11,9 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
-	"github.com/unicitynetwork/bft-core/internal/quorumweight"
-	"github.com/unicitynetwork/bft-core/keyvaluedb"
-	"github.com/unicitynetwork/bft-core/logger"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
+	"github.com/unicitynetwork/bft-core/core/logger"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 )
 
 var trustBasePrefix = []byte("trust_base_") // append version and epoch number bytes

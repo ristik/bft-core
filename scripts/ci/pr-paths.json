@@ -47,7 +47,7 @@
       "cli/**",
       "engineapi/**",
       "shardnode/**",
-      "continuity/**",
+      "core/continuity/**",
       "registry*/**",
       "b1registry/**",
       "scripts/p85*",

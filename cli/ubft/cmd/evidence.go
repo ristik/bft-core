@@ -14,9 +14,9 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/spf13/cobra"
 
-	"github.com/unicitynetwork/bft-core/keyvaluedb/boltdb"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
+	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/posrelayer"
-	"github.com/unicitynetwork/bft-core/rootevidence"
 )
 
 // ErrEvidence is a refusal of the evidence command.

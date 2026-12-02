@@ -11,9 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/unicitynetwork/bft-core/core/observability"
 	testobs "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
-	"github.com/unicitynetwork/bft-core/observability"
 	"github.com/unicitynetwork/bft-core/shardnode"
 )
 

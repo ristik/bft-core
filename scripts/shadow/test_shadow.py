@@ -21,8 +21,8 @@ import report  # noqa: E402
 from keccak import keccak256  # noqa: E402
 
 ROOT = HERE.parent.parent
-SELECTION_VECTORS = ROOT / "continuity/testdata/selection-vectors.json"
-CONTINUITY_VECTORS = ROOT / "continuity/testdata/continuity-vectors.json"
+SELECTION_VECTORS = ROOT / "core/continuity/testdata/selection-vectors.json"
+CONTINUITY_VECTORS = ROOT / "core/continuity/testdata/continuity-vectors.json"
 RECORDED = HERE / "testdata"
 Z = b"\0" * 32
 UCT = 10**18

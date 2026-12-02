@@ -9,10 +9,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/b1paired"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-core/core/rootrecords/feed"
 	"github.com/unicitynetwork/bft-core/evmroot"
-	"github.com/unicitynetwork/bft-core/keyvaluedb/memorydb"
-	"github.com/unicitynetwork/bft-core/recordsfeed"
-	"github.com/unicitynetwork/bft-core/rootrecords"
 )
 
 type noHost struct{}

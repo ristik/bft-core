@@ -3,7 +3,7 @@
 from pathlib import Path
 import subprocess
 
-A=Path('rootchain/consensus/storage/assignment.go'); C=Path('certifiedstore/record.go'); M=Path('mintproof/bundle_v2.go'); W=Path('internal/weightvalidation/source.go')
+A=Path('rootchain/consensus/storage/assignment.go'); C=Path('certifiedstore/record.go'); M=Path('mintproof/bundle_v2.go'); W=Path('core/weightvalidation/source.go')
 orig={p:p.read_text() for p in (A,C,M,W)}
 ST='./rootchain/consensus/storage'
 cases=[
@@ -19,10 +19,10 @@ cases=[
  (C,'./certifiedstore','cs_mode_error','if err != nil {\n\t\treturn nil, fmt.Errorf("%w: %v", ErrEpoch, err)\n\t}','if err != nil {\n\t\t_ = err\n\t}','^TestAWeightedAssignmentIsAcceptedOnlyUnderAnActivatedRootEpoch$','TestAWeightedAssignmentIsAcceptedOnlyUnderAnActivatedRootEpoch'),
  (C,'./certifiedstore','cs_mode_used','weightvalidation.EVMSet(pdr.Validators, mode)','weightvalidation.EVMSet(pdr.Validators, mode*0+weightvalidation.ModeWeighted)','^TestAWeightedAssignmentIsAcceptedOnlyUnderAnActivatedRootEpoch$','TestAWeightedAssignmentIsAcceptedOnlyUnderAnActivatedRootEpoch'),
  (M,'./mintproof','mp_mode_used','weightvalidation.EVMSet(pdr.Validators, mode)','weightvalidation.EVMSet(pdr.Validators, mode*0+weightvalidation.ModeWeighted)','^TestAWeightedBundleVerifiesOnlyUnderAWeightedTrustBase$','TestAWeightedBundleVerifiesOnlyUnderAWeightedTrustBase'),
- (W,'./internal/weightvalidation','wv_source_mode','if !ok {\n\t\treturn ModeUnit, nil\n\t}','if !ok {\n\t\treturn ModeWeighted, nil\n\t}','^TestModeFor$','TestModeFor'),
- (W,'./internal/weightvalidation','wv_source_err','if err != nil {\n\t\treturn 0, fmt.Errorf("validation mode of root epoch %d: %w", epoch, err)\n\t}','if err != nil {\n\t\t_ = err\n\t}','^TestModeFor$','TestModeFor'),
- (W,'./internal/weightvalidation','wv_source_range','if m < ModeUnit || m > ModeWeighted {\n\t\treturn 0, fmt.Errorf("%w: mode %d", ErrContext, m)\n\t}','if m < ModeUnit || m > ModeWeighted && false {\n\t\treturn 0, fmt.Errorf("%w: mode %d", ErrContext, m)\n\t}','^TestModeFor$','TestModeFor'),
- (W,'./internal/weightvalidation','wv_tb_range','if m := v.ValidationMode(); m >= ModeUnit && m <= ModeWeighted {','if m := v.ValidationMode(); m >= ModeUnit {','^TestModeOfTrustBase$','TestModeOfTrustBase'),
+ (W,'./core/weightvalidation','wv_source_mode','if !ok {\n\t\treturn ModeUnit, nil\n\t}','if !ok {\n\t\treturn ModeWeighted, nil\n\t}','^TestModeFor$','TestModeFor'),
+ (W,'./core/weightvalidation','wv_source_err','if err != nil {\n\t\treturn 0, fmt.Errorf("validation mode of root epoch %d: %w", epoch, err)\n\t}','if err != nil {\n\t\t_ = err\n\t}','^TestModeFor$','TestModeFor'),
+ (W,'./core/weightvalidation','wv_source_range','if m < ModeUnit || m > ModeWeighted {\n\t\treturn 0, fmt.Errorf("%w: mode %d", ErrContext, m)\n\t}','if m < ModeUnit || m > ModeWeighted && false {\n\t\treturn 0, fmt.Errorf("%w: mode %d", ErrContext, m)\n\t}','^TestModeFor$','TestModeFor'),
+ (W,'./core/weightvalidation','wv_tb_range','if m := v.ValidationMode(); m >= ModeUnit && m <= ModeWeighted {','if m := v.ValidationMode(); m >= ModeUnit {','^TestModeOfTrustBase$','TestModeOfTrustBase'),
 ]
 try:
  for path,pkg,name,needle,replacement,selector,marker in cases:

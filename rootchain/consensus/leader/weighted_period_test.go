@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/internal/weightcap"
+	"github.com/unicitynetwork/bft-core/core/weightcap"
 )
 
 func gcdOf(ws []uint64) (g uint64) {

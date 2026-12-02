@@ -9,10 +9,10 @@ import (
 
 	"go.etcd.io/bbolt"
 
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evmroot"
 	"github.com/unicitynetwork/bft-core/handoff"
 	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/rootrecords"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 

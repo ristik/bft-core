@@ -11,10 +11,10 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/unicitynetwork/bft-core/b1registry"
 	"github.com/unicitynetwork/bft-core/b1state"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evmroot"
 	"github.com/unicitynetwork/bft-core/internal/b1authority"
 	"github.com/unicitynetwork/bft-core/registryproof"
-	"github.com/unicitynetwork/bft-core/rootrecords"
 )
 
 var ErrB1Admission = errors.New("b1paired: missing or inconsistent authenticated pair evidence")

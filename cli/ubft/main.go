@@ -9,7 +9,7 @@ import (
 	"syscall"
 
 	"github.com/unicitynetwork/bft-core/cli/ubft/cmd"
-	"github.com/unicitynetwork/bft-core/observability"
+	"github.com/unicitynetwork/bft-core/core/observability"
 )
 
 func main() {

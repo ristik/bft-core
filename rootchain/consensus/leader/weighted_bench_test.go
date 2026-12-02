@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/internal/weightcap"
+	"github.com/unicitynetwork/bft-core/core/weightcap"
 )
 
 // §49: the cost of building the weighted selector at the committee sizes the native format now allows. The construction is O(period*n) with

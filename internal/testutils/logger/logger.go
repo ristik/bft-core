@@ -10,7 +10,7 @@ import (
 
 	"github.com/neilotoole/slogt"
 
-	"github.com/unicitynetwork/bft-core/logger"
+	"github.com/unicitynetwork/bft-core/core/logger"
 )
 
 /*

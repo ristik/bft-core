@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/internal/weightcap"
+	"github.com/unicitynetwork/bft-core/core/weightcap"
 )
 
 // Q4 #51 (C) / #399: the query-cost gate (design v2 section 4, second bullet) over the bounded lookup. The selector now holds one

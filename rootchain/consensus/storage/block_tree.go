@@ -14,11 +14,11 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evmroot"
 	rcnet "github.com/unicitynetwork/bft-core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/network/protocol/certification"
 	abdrc "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/rootrecords"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 

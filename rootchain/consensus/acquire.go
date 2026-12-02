@@ -7,7 +7,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
-	"github.com/unicitynetwork/bft-core/logger"
+	"github.com/unicitynetwork/bft-core/core/logger"
 )
 
 // Acquiring an activation from a root peer (#1086, PR 2). A root that does not commit the handoff out of its installed epoch E itself

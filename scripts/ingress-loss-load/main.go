@@ -19,11 +19,11 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/cli/ubft/cmd"
+	"github.com/unicitynetwork/bft-core/core/observability"
 	"github.com/unicitynetwork/bft-core/internal/testutils/rsmtbatch"
 	"github.com/unicitynetwork/bft-core/network"
 	"github.com/unicitynetwork/bft-core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/network/protocol/handshake"
-	"github.com/unicitynetwork/bft-core/observability"
 )
 
 func main() {

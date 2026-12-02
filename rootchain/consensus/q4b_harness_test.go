@@ -18,6 +18,7 @@ import (
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-core/q3active"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/q4replay"
@@ -25,7 +26,6 @@ import (
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
-	"github.com/unicitynetwork/bft-core/rootrecords"
 )
 
 // Q4 #51 (B) in-process live harness: the validators of a REAL Q3 activation (scheme 2, weighted, root-wrr-v1 chosen by the
