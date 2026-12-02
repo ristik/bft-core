@@ -11,10 +11,10 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -29,8 +29,8 @@ type PreparePlan struct {
 	Predecessor []byte
 	Result      vrword.Word
 	Body        q3format.BodyV3
-	Certificate vrschema.ViewCertificate
-	RuleSupport vrschema.RuleSupportEvidence
+	Certificate handoffview.ViewCertificate
+	RuleSupport handoffview.RuleSupportEvidence
 	// ExpiresAtProgress is status metadata from the certified output.
 	ExpiresAtProgress uint64
 }
@@ -66,7 +66,7 @@ func FreezeRecord(p PreparePlan, control *handoffstate.ControlState, round uint6
 	r := previous
 	r.Kind, r.OrderedRound, r.SuccessorTRHash = "freeze", round, make([]byte, 32)
 	r.FrozenID = handoffstate.D4FrozenID(id[:], p.Body.StateSummary, control.FrozenParent, cd[:], p.Attempt, control.PredecessorBodyID)
-	companion, err := vrschema.FreezeV5{Candidate: p.Certificate.Assembly.Candidate, Certificate: p.Certificate, RuleSupport: p.RuleSupport, Witness: witness}.Encode()
+	companion, err := handoffview.FreezeV5{Candidate: p.Certificate.Assembly.Candidate, Certificate: p.Certificate, RuleSupport: p.RuleSupport, Witness: witness}.Encode()
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +100,7 @@ func CommitRecord(p PreparePlan, control *handoffstate.ControlState, round uint6
 // VerifyPlan verifies a complete view certificate of the derived intent in full, exactly as Freeze validity will judge it (design section
 // 5.3.5): the assembly is the intent's candidate with valid PoPs, signed by its view's assembler among the incumbents, the view is
 // committed, and every successor's readiness is valid over the derived body and trust base. It returns the plan the leader orders.
-func VerifyPlan(d Derived, incumbents map[string][]byte, committedView uint64, c vrschema.ViewCertificate) (PreparePlan, error) {
+func VerifyPlan(d Derived, incumbents map[string][]byte, committedView uint64, c handoffview.ViewCertificate) (PreparePlan, error) {
 	cand, err := vrhandoff.VerifyAssembly(d.Intent, c.Assembly)
 	if err != nil {
 		return PreparePlan{}, err

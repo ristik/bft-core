@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto"
-	"github.com/unicitynetwork/bft-core/evm/assignment/bundle"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -40,10 +39,7 @@ func TestTwoChangedKeyHandoffsRestoreAtEachPhase(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		step, err := assignmentbundle.AssignmentStepOf(bundle, verified)
-		if err != nil {
-			return err
-		}
+		step := unchangedShard(t, bundle, verified)
 		_, err = handoff.TransitionFromInstalledAnchor(bundle.Proof, prior, bundle.Body,
 			&rctypes.EpochAnchor{GenesisID: verified.Genesis.ID(), Epoch: verified.Genesis.Epoch,
 				Slot: verified.Genesis.Start - 1, StateRoot: verified.Record.StateRoot[:]}, verified.Shard.IRTR, step)
@@ -107,8 +103,7 @@ func TestHistoricalTrustStoreHandoffRefusalsAndReplay(t *testing.T) {
 	require.Equal(t, [32]byte(f.Body.Identity()), gotBodyID)
 	epoch, _ = store.CurrentRootEpoch()
 	require.EqualValues(t, 1, epoch, "proof persistence alone does not activate certification")
-	step, err := assignmentbundle.AssignmentStepOf(bundle, verified)
-	require.NoError(t, err)
+	step := unchangedShard(t, bundle, verified)
 	_, err = handoff.TransitionFromInstalledAnchor(bundle.Proof, f.Old, bundle.Body,
 		&rctypes.EpochAnchor{GenesisID: verified.Genesis.ID(), Epoch: verified.Genesis.Epoch,
 			Slot: verified.Genesis.Start - 1, StateRoot: verified.Record.StateRoot[:]}, verified.Shard.IRTR, step)
@@ -175,4 +170,13 @@ func TestHistoricalTrustStoreHandoffRefusalsAndReplay(t *testing.T) {
 	})
 	_, err = store.GetByEpoch(ctx, 100)
 	require.ErrorIs(t, err, trusthistorystore.ErrNotFound)
+}
+
+func unchangedShard(t *testing.T, bundle handoffdelivery.Bundle, verified handoffdelivery.Verified) handoff.AssignmentStep {
+	t.Helper()
+	require.Empty(t, bundle.Candidate, "root-only handoff")
+	require.Len(t, verified.Shard.ShardConfHash, 32)
+	confHash := [32]byte(verified.Shard.ShardConfHash)
+	return handoff.AssignmentStep{OldShardEpoch: verified.Shard.IRTR.Epoch, NewShardEpoch: verified.Shard.IRTR.Epoch,
+		OldActiveConfHash: confHash, NewActiveConfHash: confHash}
 }

@@ -8,6 +8,7 @@ import (
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 )
 
 // VR storage lives under the ERC-7201 namespace V = Erc7201("unicity.vr.registry.v1"). Offsets 0..15 are scalar words, 32..37 are
@@ -250,13 +251,13 @@ func DecodeChange(w [ChangeWords]vrword.Word) (ChangeRecord, error) {
 		}
 		return c, nil
 	}
-	if c.Kind < KindSetModule || c.Kind > KindForceRemove || c.State > ChCancelled {
+	if c.Kind < rootregistry.KindSetModule || c.Kind > rootregistry.KindForceRemove || c.State > ChCancelled {
 		return c, fmt.Errorf("%w: kind %d state %d", vrword.ErrRange, c.Kind, c.State)
 	}
 	if (c.RejectReason != 0) != (c.State == ChRejected) {
 		return c, fmt.Errorf("%w: reject reason %d in state %d", vrword.ErrRange, c.RejectReason, c.State)
 	}
-	if c.PayloadLength > MaxChangePayload {
+	if c.PayloadLength > rootregistry.MaxChangePayload {
 		return c, vrword.ErrOversize
 	}
 	return c, nil
@@ -273,7 +274,7 @@ type Holder struct {
 // Words encodes holders[h].
 func (h Holder) Words() ([HolderWords]vrword.Word, error) {
 	w0, err := HolderWord0.Pack(map[string]any{"holder": h.Holder, "registeredEpoch": h.RegisteredEpoch})
-	return [HolderWords]vrword.Word{w0, h.CodeHash, AddrWord(h.Module)}, err
+	return [HolderWords]vrword.Word{w0, h.CodeHash, vrword.AddrWord(h.Module)}, err
 }
 
 // DecodeHolder reads holders[h] for h < holderCount: the holder address and code hash are nonzero.
@@ -282,7 +283,7 @@ func DecodeHolder(w [HolderWords]vrword.Word) (Holder, error) {
 	if err != nil {
 		return Holder{}, err
 	}
-	m, err := WordAddr(w[2])
+	m, err := vrword.WordAddr(w[2])
 	if err != nil {
 		return Holder{}, err
 	}
@@ -412,7 +413,7 @@ func (f Fees) Words() ([5]vrword.Word, error) {
 	if err != nil {
 		return [5]vrword.Word{}, err
 	}
-	return [5]vrword.Word{p, AddrWord(f.Previous.FeeCollector), c, AddrWord(f.Current.FeeCollector), vrword.U64(f.EffectiveBlock)}, nil
+	return [5]vrword.Word{p, vrword.AddrWord(f.Previous.FeeCollector), c, vrword.AddrWord(f.Current.FeeCollector), vrword.U64(f.EffectiveBlock)}, nil
 }
 
 // DecodeFees reads V+11..V+15; both parameter sets must be valid fee parameters.
@@ -423,7 +424,7 @@ func DecodeFees(w [5]vrword.Word) (Fees, error) {
 		if err != nil {
 			return out, err
 		}
-		col, err := WordAddr(w[2*i+1])
+		col, err := vrword.WordAddr(w[2*i+1])
 		if err != nil {
 			return out, err
 		}
@@ -525,7 +526,7 @@ func domainTable() map[string]string {
 	return map[string]string{
 		rootregistry.GenesisResultText: hx(rootregistry.GenesisResult), RegistryNativeText: hx(RegistryNative), MembersDomainText: hx(MembersDomain),
 		ChangesDomainText: hx(ChangesDomain), OutputDomainText: hx(OutputDomain), NativeResultText: hx(NativeResult),
-		RegisterDomainText: hx(RegisterDomain), BindingDomainText: hx(BindingDomain), P85ExposureText: hx(P85ExposureDomain),
+		vrregistration.RegisterDomainText: hx(vrregistration.RegisterDomain), vrregistration.BindingDomainText: hx(vrregistration.BindingDomain), P85ExposureText: hx(P85ExposureDomain),
 		PoaModuleTagText: hx(PoaModuleTag), RetirementV2Text: hx(RetirementV2), RetirementEventText: hx(RetirementTopic),
 	}
 }

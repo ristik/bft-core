@@ -13,14 +13,13 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
 // The startup fence (astra review of #1228, item 3): a root refuses an epoch >= E of a rule it lacks from the verified checkpoint of the
 // epoch it is about to install or recover, before any durable install step, so a refused start leaves every store as it found it.
 
-var startupRule = vrschema.RuleID("startup-fence-test-v1")
+var startupRule = rules.RuleID("startup-fence-test-v1")
 
 // scheduleVR is the VR root state a checkpoint commits, holding one Active entry for startupRule effective at root epoch e.
 func scheduleVR(t *testing.T, e uint64) []byte {

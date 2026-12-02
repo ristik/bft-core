@@ -17,11 +17,11 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/monitoring"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -64,7 +64,7 @@ type Staged struct {
 	Body            q3format.BodyV3
 	CandidateDigest [32]byte
 	Attempt         uint64
-	Identities      []evmassign.Identity
+	Identities      []assignment.Identity
 }
 
 // MemberConfig is one node's member participation.
@@ -238,17 +238,17 @@ func (m *Member) validateSavedReadiness(encoded string, intent, candidate []byte
 	if err != nil || len(raw) == 0 {
 		return errors.New("the saved readiness is not hex")
 	}
-	r, err := vrschema.DecodeReadiness(raw)
+	r, err := handoffview.DecodeReadiness(raw)
 	if err != nil {
 		return fmt.Errorf("the saved readiness does not decode: %w", err)
 	}
 	if !bytes.Equal(r.IntentDigest, intent) || r.Slot != view || !bytes.Equal(r.CandidateDigest, candidate) {
 		return errors.New("the saved readiness is of another intent, view or candidate than its record")
 	}
-	if rs, err := vrschema.RuleSupportDigest(r.Commitments); err != nil || !bytes.Equal(rs[:], r.RuleSupportDigest) {
+	if rs, err := handoffview.RuleSupportDigest(r.Commitments); err != nil || !bytes.Equal(rs[:], r.RuleSupportDigest) {
 		return errors.New("the saved readiness' rule-support digest is not its commitments'")
 	}
-	receipt, err := vrschema.ReadinessReceipt(r.Receipt, m.cfg.Self)
+	receipt, err := handoffview.ReadinessReceipt(r.Receipt, m.cfg.Self)
 	if err != nil || len(receipt.Signature) == 0 {
 		return fmt.Errorf("the saved readiness is not this node's receipt: %v", err)
 	}
@@ -325,10 +325,10 @@ type memberState struct {
 	intent      vrhandoff.Intent
 	digest      [32]byte
 	rootEpoch   uint64
-	self        evmassign.Identity
+	self        assignment.Identity
 	successor   bool
 	supportOnly bool
-	incumbent   *evmassign.Identity // separate support binding for a root that is also a successor
+	incumbent   *assignment.Identity // separate support binding for a root that is also a successor
 	popHeld     bool
 	view        uint64
 	prepared    bool
@@ -342,7 +342,7 @@ type memberState struct {
 	prepBody     q3format.BodyV3
 	schedule     []rules.Activation
 	table        rulesupport.SupportTable
-	successors   []evmassign.Identity
+	successors   []assignment.Identity
 	// tok names the committed state this snapshot was taken over: a decision to sign or send is released only while it still holds
 	tok stateToken
 }
@@ -617,7 +617,7 @@ func (m *Member) stepReadiness(st memberState, separate bool, lastSent *time.Tim
 		if err != nil {
 			return fmt.Errorf("%w: persisted readiness of view %d: %w", ErrMember, st.view, err)
 		}
-		r, err := vrschema.DecodeReadiness(raw)
+		r, err := handoffview.DecodeReadiness(raw)
 		if err != nil {
 			return fmt.Errorf("%w: persisted readiness of view %d: %w", ErrMember, st.view, err)
 		}

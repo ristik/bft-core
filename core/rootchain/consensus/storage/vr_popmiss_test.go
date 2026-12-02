@@ -11,13 +11,14 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // #1319 (astra option (a)): the predecessor roots commit a PoP request for the intent (control op 6) with a cutoff POP_WINDOW in root
 // progress after it; an Expired RejectResult v2 past the cutoff may carry per-member miss certificates signed by a quorum by weight of the
 // entire predecessor committee; the executor commits the certified members in record kind 9 between the OutputRejected and the
 // SessionClosed. The fixture's committee is r1..r4 at unit weight (quorum 3); the roster is the successors 1, 2, 3, 5.
+
+const testVRLifetime = 16_384
 
 const missRejectRound = 4_200 // root progress 4,199, past the request's cutoff 10 + POP_WINDOW = 4,106
 
@@ -57,7 +58,7 @@ func statement(t *testing.T) func([32]byte, uint64) []byte {
 // missWorld is a fixture whose result is due at the rejection, a committed PoP request, and the honest rejection without certificates.
 func missWorld(t *testing.T) (*vxFixture, *storage.ExecutedBlock, possession.PoPRequest, rctypes.PosControl) {
 	f := newVXFixture(t)
-	f.progress = 100 + vrschema.Lifetime
+	f.progress = 100 + testVRLifetime
 	f.attempt = 1
 	f.build()
 	f.withRequest()
@@ -65,10 +66,9 @@ func missWorld(t *testing.T) (*vxFixture, *storage.ExecutedBlock, possession.PoP
 	req := f.must(g, f.block(g, 11, 1_005, nil, f.popRequest(11)))
 	stored := rootState(t, req).Request
 	require.NotNil(t, stored, "the request is committed")
-	require.EqualValues(t, 10+vrschema.PoPWindow, stored.Deadline, "the cutoff is POP_WINDOW past the block's root progress")
+	require.EqualValues(t, 10+possession.PoPWindow, stored.Deadline, "the cutoff is POP_WINDOW past the block's root progress")
 	require.EqualValues(t, 1, stored.Epoch)
-	c, ok := f.built(t, f.rejectBuilder(t, 0b0111), f.rejectionContext(0), missRejectRound)
-	require.True(t, ok)
+	c := f.rejectControl(t, missRejectRound, 0, recordcodec.OutputRejected{ResultID: f.r, Reason: recordcodec.RejExpired, ReadyBitmap: 0b0111})
 	return f, req, *stored, c
 }
 
@@ -167,8 +167,7 @@ func TestABadMissCertificateIsRefused(t *testing.T) {
 
 	// before the cutoff
 	early := 4_000
-	ec, okEarly := f.built(t, f.rejectBuilder(t, 0b0111), f.rejectionContext(0), uint64(early))
-	require.True(t, okEarly)
+	ec := f.rejectControl(t, uint64(early), 0, recordcodec.OutputRejected{ResultID: f.r, Reason: recordcodec.RejExpired, ReadyBitmap: 0b0111})
 	require.ErrorIs(t, exec(req, uint64(early), withMisses(ec, ok)), storage.ErrVRControlRefused, "before the cutoff")
 	require.NoError(t, exec(req, uint64(early), ec), "the ordinary expiry is not held back")
 
@@ -178,17 +177,16 @@ func TestABadMissCertificateIsRefused(t *testing.T) {
 
 	// a cutoff past the result's expiry: the window did not fit the lifetime
 	late := newVXFixture(t)
-	late.progress = 100 + vrschema.Lifetime
+	late.progress = 100 + testVRLifetime
 	late.attempt = 1
 	late.build()
 	late.withRequest()
 	lg := late.genesis()
-	lateRound := uint64(100 + vrschema.Lifetime - vrschema.PoPWindow + 10)
+	lateRound := uint64(100 + testVRLifetime - possession.PoPWindow + 10)
 	lreq := late.must(lg, late.block(lg, lateRound, 1_005, nil, late.popRequest(lateRound)))
 	lstored := *rootState(t, lreq).Request
-	require.Greater(t, lstored.Deadline, uint64(100+vrschema.Lifetime))
-	lc, okLate := late.built(t, late.rejectBuilder(t, 0b0111), late.rejectionContext(0), lstored.Deadline+5)
-	require.True(t, okLate)
+	require.Greater(t, lstored.Deadline, uint64(100+testVRLifetime))
+	lc := late.rejectControl(t, lstored.Deadline+5, 0, recordcodec.OutputRejected{ResultID: late.r, Reason: recordcodec.RejExpired, ReadyBitmap: 0b0111})
 	lc.OrderingRound = lstored.Deadline + 5
 	_, err := late.exec(lreq, late.block(lreq, lc.OrderingRound, 1_900, nil, withMisses(lc, late.missCert(t, lstored, 5, statement(t), 1, 2, 3))))
 	require.ErrorIs(t, err, storage.ErrVRControlRefused, "a window past the lifetime")
@@ -229,7 +227,7 @@ func TestACertificateOfAnotherRequestIsRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newVXFixture(t)
-			f.progress = 100 + vrschema.Lifetime
+			f.progress = 100 + testVRLifetime
 			f.attempt = 1
 			f.build()
 			f.withRequest()
@@ -237,8 +235,7 @@ func TestACertificateOfAnotherRequestIsRefused(t *testing.T) {
 			g := f.genesis()
 			req := f.must(g, f.block(g, 11, 1_005, nil, f.popRequest(11)))
 			stored := *rootState(t, req).Request
-			c, ok := f.built(t, f.rejectBuilder(t, 0b0111), f.rejectionContext(0), missRejectRound)
-			require.True(t, ok)
+			c := f.rejectControl(t, missRejectRound, 0, recordcodec.OutputRejected{ResultID: f.r, Reason: recordcodec.RejExpired, ReadyBitmap: 0b0111})
 			_, err := f.exec(req, f.block(req, missRejectRound, 1_900, nil, withMisses(c, f.missCert(t, stored, 5, statement(t), 1, 2, 3))))
 			require.ErrorIs(t, err, storage.ErrVRControlRefused)
 			_, err = f.exec(req, f.block(req, missRejectRound, 1_900, nil, c))

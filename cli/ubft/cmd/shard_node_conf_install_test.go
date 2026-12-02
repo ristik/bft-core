@@ -14,14 +14,13 @@ import (
 	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-go-base/types"
-
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // setInstaller is the node surface backed by the real configuration set, recording the order of installs.
@@ -105,7 +104,7 @@ func TestVerifiedAssignmentInstallsTheValidatorSetAndTheConfiguration(t *testing
 		Validators: nodes(self, kept, joiner)}
 	raw, err := types.Cbor.Marshal(succ)
 	require.NoError(t, err)
-	candidate, err := identityfix.Shaped(evmassign.Candidate{Version: evmassign.CandidateVersion, Assignment: raw}).Encode()
+	candidate, err := identityfix.Shaped(assignment.Candidate{Version: assignment.CandidateVersion, Assignment: raw}).Encode()
 	require.NoError(t, err)
 	bundle := handoffdelivery.Bundle{Candidate: candidate}
 	bundle.Proof.Record.ActivationRound = 7

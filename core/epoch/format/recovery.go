@@ -8,7 +8,7 @@ import (
 	"slices"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 )
 
 // ErrRecoveryExemption is returned when a link claims the readiness exemption of an exact recovery K and does not earn it.
@@ -36,11 +36,11 @@ func readiness(b BodyV3, attempt uint64, ev Evidence, preimage, priorPreimage []
 		if sum := sha256.Sum256(preimage); !bytes.Equal(sum[:], ev.CandidateDigest) {
 			return fmt.Errorf("%w: the preimage is not the committed candidate", ErrBinding)
 		}
-		c, err := evmassign.DecodeCommittedCandidate(preimage)
+		c, err := assignment.DecodeCommittedCandidate(preimage)
 		if err != nil {
 			return errors.Join(ErrBinding, err)
 		}
-		if c.Kind == evmassign.KindRecovery {
+		if c.Kind == assignment.KindRecovery {
 			if len(receipts) != 0 {
 				return fmt.Errorf("%w: a recovery carries no readiness receipts", ErrRecoveryExemption)
 			}
@@ -55,12 +55,12 @@ func readiness(b BodyV3, attempt uint64, ev Evidence, preimage, priorPreimage []
 
 // recoveryHolds is the static half of the exemption: the candidate is a well formed recovery of exactly the body's members that replaces the
 // primary the preceding link committed.
-func recoveryHolds(b BodyV3, c evmassign.Candidate, priorPreimage []byte) error {
+func recoveryHolds(b BodyV3, c assignment.Candidate, priorPreimage []byte) error {
 	succ, err := c.Successor()
 	if err != nil {
 		return err
 	}
-	if err := evmassign.VerifyKind(c, succ); err != nil {
+	if err := assignment.VerifyKind(c, succ); err != nil {
 		return err
 	}
 	if len(c.RootMembers) != len(b.Members) {
@@ -76,14 +76,14 @@ func recoveryHolds(b BodyV3, c evmassign.Candidate, priorPreimage []byte) error 
 		}
 	}
 	if len(priorPreimage) == 0 {
-		return fmt.Errorf("%w: a recovery replaces a committed primary and the preceding link committed none", evmassign.ErrRecoveryLineage)
+		return fmt.Errorf("%w: a recovery replaces a committed primary and the preceding link committed none", assignment.ErrRecoveryLineage)
 	}
-	p, err := evmassign.DecodeCommittedCandidate(priorPreimage)
+	p, err := assignment.DecodeCommittedCandidate(priorPreimage)
 	if err != nil {
 		return err
 	}
-	if p.Kind != evmassign.KindPrimary || p.Authorization == nil || c.Authorization == nil {
-		return fmt.Errorf("%w: the preceding link is not a primary with a recovery authorization", evmassign.ErrRecoveryLineage)
+	if p.Kind != assignment.KindPrimary || p.Authorization == nil || c.Authorization == nil {
+		return fmt.Errorf("%w: the preceding link is not a primary with a recovery authorization", assignment.ErrRecoveryLineage)
 	}
 	pa, err := p.Authorization.Digest()
 	if err != nil {
@@ -94,14 +94,14 @@ func recoveryHolds(b BodyV3, c evmassign.Candidate, priorPreimage []byte) error 
 		return err
 	}
 	if pa != ca {
-		return fmt.Errorf("%w: the recovery authorization is not the one the primary published", evmassign.ErrAuthorization)
+		return fmt.Errorf("%w: the recovery authorization is not the one the primary published", assignment.ErrAuthorization)
 	}
 	id, err := p.AssignmentID()
 	if err != nil {
 		return err
 	}
 	if !bytes.Equal(c.ReplacedAssignment, id[:]) {
-		return fmt.Errorf("%w: the recovery does not replace the preceding primary's assignment", evmassign.ErrRecoveryLineage)
+		return fmt.Errorf("%w: the recovery does not replace the preceding primary's assignment", assignment.ErrRecoveryLineage)
 	}
 	return nil
 }

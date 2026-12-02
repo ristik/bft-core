@@ -8,12 +8,11 @@ import (
 	"sort"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
@@ -267,8 +266,8 @@ func (a *v1HandoffAuthority) VerifyFreeze(r handoffstate.OrderedHandoffRecord, c
 // root entities and EVM participants form one coupled set, and a possession
 // proof for every successor key. State-dependent checks run in block execution.
 func (a *v1HandoffAuthority) verifyAssignmentBinding(r handoffstate.OrderedHandoffRecord, proof FreezeCompanion, body trust.TrustBaseBodyV2) error {
-	ctx := evmassign.BindingContext{Digest: proof.Candidate, ControlPartition: handoffstate.D4ControlPartition,
-		PoPContext: evmassign.PoPContext{Network: r.Network, Attempt: r.Attempt}}
+	ctx := assignment.BindingContext{Digest: proof.Candidate, ControlPartition: handoffstate.D4ControlPartition,
+		PoPContext: assignment.PoPContext{Network: r.Network, Attempt: r.Attempt}}
 	if len(r.PredecessorBodyID) != 32 {
 		return ErrHandoffRecord
 	}
@@ -276,7 +275,7 @@ func (a *v1HandoffAuthority) verifyAssignmentBinding(r handoffstate.OrderedHando
 	for _, m := range body.Members {
 		ctx.SuccessorRoot = append(ctx.SuccessorRoot, trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
 	}
-	if _, _, err := evmassign.VerifyBinding(proof.Preimage, ctx); err != nil {
+	if _, _, err := assignment.VerifyBinding(proof.Preimage, ctx); err != nil {
 		return errors.Join(ErrHandoffRecord, err)
 	}
 	return nil

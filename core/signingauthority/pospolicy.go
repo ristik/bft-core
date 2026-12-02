@@ -9,7 +9,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -427,32 +428,32 @@ type PosPoPRequest struct {
 }
 
 // SignPosPoP signs evmassign.PoPDigest for this authority's own key under the pinned election, for a pinned identity, and nothing else.
-func (a *Authority) SignPosPoP(req PosPoPRequest) (evmassign.EVMPoP, error) {
+func (a *Authority) SignPosPoP(req PosPoPRequest) (assignment.EVMPoP, error) {
 	if _, err := a.fenceGate(); err != nil {
-		return evmassign.EVMPoP{}, err
+		return assignment.EVMPoP{}, err
 	}
 	a.posPrepare()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.pos == nil {
-		return evmassign.EVMPoP{}, fmt.Errorf("%w: this authority has no verified P85 election pin", ErrPosPolicy)
+		return assignment.EVMPoP{}, fmt.Errorf("%w: this authority has no verified P85 election pin", ErrPosPolicy)
 	}
 	if err := a.checkPosScope(a.pos.Network, a.pos.ChainID, a.pos.Election, req.ID); err != nil {
-		return evmassign.EVMPoP{}, err
+		return assignment.EVMPoP{}, err
 	}
 	if req.ResultID == [32]byte{} || req.AssignmentID == [32]byte{} || req.Snapshot == [32]byte{} || req.Generation == 0 {
-		return evmassign.EVMPoP{}, fmt.Errorf("%w: the request names no result, assignment, snapshot or generation", ErrContextMismatch)
+		return assignment.EVMPoP{}, fmt.Errorf("%w: the request names no result, assignment, snapshot or generation", ErrContextMismatch)
 	}
 	hs, pub, err := a.ethSigner()
 	if err != nil {
-		return evmassign.EVMPoP{}, err
+		return assignment.EVMPoP{}, err
 	}
-	var d evmassign.ElectionDeployment
+	var d assignment.ElectionDeployment
 	d.NetworkWord, d.ChainID, d.Election = a.pos.Network, a.pos.ChainID, a.pos.Election
-	digest := evmassign.PoPDigest(d, req.ResultID, req.AssignmentID, req.Snapshot, req.Attempt, req.ID, req.Generation, pub)
+	digest := possign.PoPDigest(d, req.ResultID, req.AssignmentID, req.Snapshot, req.Attempt, req.ID, req.Generation, pub)
 	sig, err := ethSign(hs, digest)
 	if err != nil {
-		return evmassign.EVMPoP{}, err
+		return assignment.EVMPoP{}, err
 	}
-	return evmassign.EVMPoP{ID: req.ID, EVMKey: pub, Signature: sig}, nil
+	return assignment.EVMPoP{ID: req.ID, EVMKey: pub, Signature: sig}, nil
 }

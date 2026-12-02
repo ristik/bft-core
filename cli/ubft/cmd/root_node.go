@@ -538,10 +538,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		defer stopWitnesses()
 	}
 	// VT-05b: the VR handoff root side of a VR-mode root (observer, intent, the staged protocol, the leader path), after its VR services
-	vrHandoffOn, err := enableVRHandoffInVRMode(ctx, cm, shardConfs, flags.PosEVMRPC, flags.PathWithDefault("", ""), flags.VRMemberEVMKeys, flags.VRShardRPC, signer, host, flags.VRMemberAuthority)
+	vrCoordinator, err := enableVRHandoffInVRMode(ctx, cm, shardConfs, flags.PosEVMRPC, flags.PathWithDefault("", ""), flags.VRMemberEVMKeys, flags.VRShardRPC, signer, host, flags.VRMemberAuthority)
 	if err != nil {
 		return err
 	}
+	vrHandoffOn := vrCoordinator != nil
 	if (flags.VRMemberEVMKeys != "" || flags.VRShardRPC != "" || !flags.VRMemberAuthority.empty()) && !vrHandoffOn {
 		return fmt.Errorf("%w: --vr-evm-keys, --vr-evm-authority-socket and --vr-shard-rpc need a VR-mode root (--vr-deployment, --pos-evm-rpc): the flag would be ignored", ErrVRHandoffCmd)
 	}
@@ -731,7 +732,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 				mux.HandleFunc("POST /api/v1/pos/control", rootPosControlHandler(cm))
 			}
 			if vrHandoffOn {
-				registerVRHandoffRoutes(mux, cm)
+				registerVRHandoffRoutes(mux, vrCoordinator)
 			}
 			mux.HandleFunc("POST /api/v1/handoff/abort", rootHandoffAbortHandler(cm))
 			mux.HandleFunc("POST /api/v1/handoff/abort/status", rootHandoffAbortStatusHandler(cm))

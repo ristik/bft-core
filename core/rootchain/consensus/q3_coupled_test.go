@@ -6,12 +6,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -66,7 +65,7 @@ func TestCoupledInstallRefusesAnyOtherCandidate(t *testing.T) {
 	for name, candidate := range map[string][]byte{
 		"a candidate of other bytes":    flipped,
 		"a truncated candidate":         f.Candidate[:len(f.Candidate)-1],
-		"a candidate of another record": q3fixture.New(t, q3fixture.Options{Assignment: true, MutateCandidate: func(c *evmassign.Candidate) { c.Attempt++ }}).Candidate,
+		"a candidate of another record": q3fixture.New(t, q3fixture.Options{Assignment: true, MutateCandidate: func(c *assignment.Candidate) { c.Attempt++ }}).Candidate,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := fresh(t)

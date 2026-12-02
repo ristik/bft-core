@@ -13,8 +13,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -83,10 +84,10 @@ func TestVRChangeToolingBuildsPayloadsTheRootsAccept(t *testing.T) {
 	require.NoError(t, err)
 	payload, err := hex.DecodeString(strings.TrimPrefix(payloadHex, "0x"))
 	require.NoError(t, err)
-	verdicts, err := vrschema.FoldVerdicts(vrschema.FoldInput{Network: 5, Installed: map[vrschema.ShardKey]*types.PartitionDescriptionRecord{}, PartitionCeiling: 64},
-		[]vrschema.RegistryChange{{ID: 12, Kind: uint64(vrschema.KindAddPartition), Payload: payload}})
+	verdicts, err := vrschema.FoldVerdicts(rootregistry.FoldInput{Network: 5, Installed: map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{}, PartitionCeiling: 64},
+		[]rootregistry.RegistryChange{{ID: 12, Kind: uint64(rootregistry.KindAddPartition), Payload: payload}})
 	require.NoError(t, err)
-	require.Equal(t, []uint8{vrschema.VerdictAccepted}, verdicts)
+	require.Equal(t, []uint8{rootregistry.VerdictAccepted}, verdicts)
 
 	split := *pdr
 	split.ShardID, _ = types.ShardID{}.Split()
@@ -118,7 +119,7 @@ func TestVRChangeToolingBuildsPayloadsTheRootsAccept(t *testing.T) {
 	require.NoError(t, err)
 	payload, err = hex.DecodeString(strings.TrimPrefix(payloadHex, "0x"))
 	require.NoError(t, err)
-	v, err := vrschema.DecodeChangePayload(vrschema.KindUpdatePartition, payload)
+	v, err := rootregistry.DecodeChangePayload(rootregistry.KindUpdatePartition, payload)
 	require.NoError(t, err)
 	h, err := epochtrust.PDRHash(&installed)
 	require.NoError(t, err)
@@ -133,7 +134,7 @@ func TestVRChangeToolingBuildsPayloadsTheRootsAccept(t *testing.T) {
 
 	raw, err := os.ReadFile(pops[0])
 	require.NoError(t, err)
-	var p evmassign.PoP
+	var p assignment.PoP
 	require.NoError(t, json.Unmarshal(raw, &p))
 	require.Len(t, []byte(p.Signature), 65)
 }
@@ -193,17 +194,17 @@ func TestVRChangeReplaceAggregatorsAndCommitteeLimits(t *testing.T) {
 	require.NoError(t, err)
 	payload, err := hex.DecodeString(strings.TrimPrefix(payloadHex, "0x"))
 	require.NoError(t, err)
-	v, err := vrschema.DecodeChangePayload(vrschema.KindReplaceAggregator, payload)
+	v, err := rootregistry.DecodeChangePayload(rootregistry.KindReplaceAggregator, payload)
 	require.NoError(t, err)
 	require.EqualValues(t, 9, v[0].(uint64))
 	h, err := epochtrust.PDRHash(installed)
 	require.NoError(t, err)
 	require.Equal(t, h, v[2].(vrword.Word))
-	verdicts, err := vrschema.FoldVerdicts(vrschema.FoldInput{Network: 5, Installed: map[vrschema.ShardKey]*types.PartitionDescriptionRecord{
+	verdicts, err := vrschema.FoldVerdicts(rootregistry.FoldInput{Network: 5, Installed: map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{
 		{Partition: 9, Shard: string(installed.ShardID.Bytes())}: installed}, PartitionCeiling: 64},
-		[]vrschema.RegistryChange{{ID: 21, Kind: uint64(vrschema.KindReplaceAggregator), Payload: payload}})
+		[]rootregistry.RegistryChange{{ID: 21, Kind: uint64(rootregistry.KindReplaceAggregator), Payload: payload}})
 	require.NoError(t, err)
-	require.Equal(t, []uint8{vrschema.VerdictAccepted}, verdicts)
+	require.Equal(t, []uint8{rootregistry.VerdictAccepted}, verdicts)
 
 	_, err = runVRChange(t, args("22", pops, succFile)...)
 	require.ErrorContains(t, err, "BadPoP", "proofs for another change id (a lost queue race)")
@@ -222,7 +223,7 @@ func TestVRChangeReplaceAggregatorsAndCommitteeLimits(t *testing.T) {
 	require.NoError(t, err)
 	raw, err := hex.DecodeString(strings.TrimPrefix(out, "0x"))
 	require.NoError(t, err)
-	l, err := vrschema.DecodeChangePayload(vrschema.KindCommitteeLimits, raw)
+	l, err := rootregistry.DecodeChangePayload(rootregistry.KindCommitteeLimits, raw)
 	require.NoError(t, err)
 	require.Equal(t, []any{uint64(4), uint64(7), uint64(16)}, l)
 	for _, bad := range [][3]string{{"0", "1", "1"}, {"3", "2", "5"}, {"1", "5", "4"}, {"1", "5", "17"}} {

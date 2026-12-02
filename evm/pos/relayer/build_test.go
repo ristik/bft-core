@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -80,7 +82,7 @@ func namesOf(t *testing.T, _ *recorded) Names {
 	return n
 }
 
-func rootContext(t *testing.T, k []evmassign.Identity) RootContext {
+func rootContext(t *testing.T, k []assignment.Identity) RootContext {
 	var infos []*types.NodeInfo
 	for _, x := range k {
 		infos = append(infos, &types.NodeInfo{NodeID: x.EVMNodeID, SigKey: x.EVMKey, Stake: x.Weight})
@@ -100,7 +102,7 @@ func buildFixture(t *testing.T, r *recorded, m Modules, names Names) (*Output, R
 	return out, root
 }
 
-func sameRecord(t *testing.T, want, got evmassign.Identity, what string) {
+func sameRecord(t *testing.T, want, got assignment.Identity, what string) {
 	// the builder resolves node ids from the operator's names, so compare everything else
 	want.RootNodeID, want.EVMNodeID, got.RootNodeID, got.EVMNodeID = "", "", "", ""
 	require.Equal(t, want, got, what)
@@ -130,12 +132,12 @@ func TestBuiltInputsAreAcceptedByTheRealVerifyPrimary(t *testing.T) {
 		require.NotZero(t, v.Stake)
 	}
 
-	cand := evmassign.Candidate{Kind: evmassign.KindPrimary, Identities: out.Identities, Authorization: out.Authorization}
+	cand := assignment.Candidate{Kind: assignment.KindPrimary, Identities: out.Identities, Authorization: out.Authorization}
 	require.NoError(t, evmassign.VerifyPrimary(cand, p.Deployment, p.Facts, p.PoPs), "the builder's records are the ones the election committed")
 	// the digests the pipeline hashes are well-formed
 	_, err := out.Authorization.Digest()
 	require.NoError(t, err)
-	_, err = evmassign.IdentitiesDigest(out.Identities)
+	_, err = assignment.IdentitiesDigest(out.Identities)
 	require.NoError(t, err)
 	// the stored possession-proof hashes are the hashes of the signatures the fixture submitted
 	for _, pop := range p.PoPs {
@@ -161,15 +163,15 @@ func TestATamperedBuilderOutputIsRefusedByTheRealVerifyPrimary(t *testing.T) {
 	r, m := newRecorded(t)
 	p := evmstatetest.Load(t, fixturePath)
 	out, _ := buildFixture(t, r, m, namesOf(t, r))
-	verify := func(ids []evmassign.Identity, a *evmassign.Authorization) error {
-		return evmassign.VerifyPrimary(evmassign.Candidate{Kind: evmassign.KindPrimary, Identities: ids, Authorization: a}, p.Deployment, p.Facts, p.PoPs)
+	verify := func(ids []assignment.Identity, a *assignment.Authorization) error {
+		return evmassign.VerifyPrimary(assignment.Candidate{Kind: assignment.KindPrimary, Identities: ids, Authorization: a}, p.Deployment, p.Facts, p.PoPs)
 	}
 	require.NoError(t, verify(out.Identities, out.Authorization))
 
-	clone := func() ([]evmassign.Identity, *evmassign.Authorization) {
-		ids := append([]evmassign.Identity(nil), out.Identities...)
+	clone := func() ([]assignment.Identity, *assignment.Authorization) {
+		ids := append([]assignment.Identity(nil), out.Identities...)
 		a := *out.Authorization
-		a.K = append([]evmassign.Identity(nil), out.Authorization.K...)
+		a.K = append([]assignment.Identity(nil), out.Authorization.K...)
 		return ids, &a
 	}
 	ids, a := clone()
@@ -229,7 +231,7 @@ func TestTheBuilderReportsTheRawWeightTheChainCommitted(t *testing.T) {
 	out, err := Build(context.Background(), r, m, p.ResultID, root, namesOf(t, r))
 	require.NoError(t, err)
 	require.Equal(t, out.Identities[0].Weight+5, out.Identities[0].RawWeight, "x is reported beside q")
-	cand := evmassign.Candidate{Kind: evmassign.KindPrimary, Identities: out.Identities, Authorization: out.Authorization}
+	cand := assignment.Candidate{Kind: assignment.KindPrimary, Identities: out.Identities, Authorization: out.Authorization}
 	require.ErrorIs(t, evmassign.VerifyPrimary(cand, p.Deployment, p.Facts, p.PoPs), evmassign.ErrPrimaryIdentities,
 		"the root refuses records that are not the proven ones, whatever the builder read")
 }
@@ -248,7 +250,7 @@ func TestTheBuilderRefusesWhatItCannotBuild(t *testing.T) {
 			return ret
 		}, want: ErrBuild},
 		"a node id the operator did not name": {names: func(n Names) Names {
-			w, err := evmassign.NodeIDWord("root-a") // the first genesis entity's root node
+			w, err := possign.NodeIDWord("root-a") // the first genesis entity's root node
 			require.NoError(t, err)
 			delete(n, w)
 			return n
@@ -325,21 +327,21 @@ func TestCheckPoPsOrdersAndChecksAgainstTheStoredHashes(t *testing.T) {
 	r, m := newRecorded(t)
 	p := evmstatetest.Load(t, fixturePath)
 	out, _ := buildFixture(t, r, m, namesOf(t, r))
-	shuffled := append([]evmassign.EVMPoP{}, p.PoPs...)
+	shuffled := append([]assignment.EVMPoP{}, p.PoPs...)
 	shuffled[0], shuffled[len(shuffled)-1] = shuffled[len(shuffled)-1], shuffled[0]
 	got, err := CheckPoPs(out, shuffled)
 	require.NoError(t, err)
 	require.Equal(t, p.PoPs, got, "ordered by member, ready for the plan")
 
-	wrong := append([]evmassign.EVMPoP{}, p.PoPs...)
+	wrong := append([]assignment.EVMPoP{}, p.PoPs...)
 	wrong[1].Signature = append(bytes.Clone(p.PoPs[1].Signature[:64]), p.PoPs[1].Signature[64]^1)
 	_, err = CheckPoPs(out, wrong)
 	require.ErrorIs(t, err, ErrBuild, "a signature the election did not store")
 	_, err = CheckPoPs(out, p.PoPs[1:])
 	require.ErrorIs(t, err, ErrBuild, "a member missing")
-	_, err = CheckPoPs(out, append(append([]evmassign.EVMPoP{}, p.PoPs...), p.PoPs[0]))
+	_, err = CheckPoPs(out, append(append([]assignment.EVMPoP{}, p.PoPs...), p.PoPs[0]))
 	require.ErrorIs(t, err, ErrBuild, "a duplicate")
-	stranger := append([]evmassign.EVMPoP{}, p.PoPs...)
+	stranger := append([]assignment.EVMPoP{}, p.PoPs...)
 	stranger[0].EVMKey = bytes.Repeat([]byte{2}, 33)
 	_, err = CheckPoPs(out, stranger)
 	require.ErrorIs(t, err, ErrBuild, "another key")

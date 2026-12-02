@@ -1,7 +1,6 @@
 package vrschema
 
 import (
-	"bytes"
 	"errors"
 	"math/big"
 
@@ -12,13 +11,6 @@ import (
 // Error codes shared by every strict decoder. A decoder never panics and never accepts a second encoding of the same value.
 var (
 	ErrEnvelope = errors.New("vrschema: malformed ABI bytes envelope")
-
-	ErrOrder = errors.New("vrschema: not strictly ascending")
-
-	ErrOffset  = errors.New("vrschema: non-canonical ABI offset")
-	ErrPadding = errors.New("vrschema: nonzero ABI padding")
-
-	ErrCanonical = errors.New("vrschema: non-canonical encoding")
 )
 
 func keccak(parts ...[]byte) (out vrword.Word) {
@@ -33,11 +25,6 @@ func Keccak(parts ...[]byte) vrword.Word { return keccak(parts...) }
 func DomainWord(text string) vrword.Word { return keccak([]byte(text)) }
 
 // AddrWord is an address left-padded to a word.
-func AddrWord(a [20]byte) vrword.Word {
-	var w vrword.Word
-	copy(w[12:], a[:])
-	return w
-}
 
 // BoolWord is a canonical bool word.
 
@@ -46,18 +33,8 @@ func AddrWord(a [20]byte) vrword.Word {
 // WordUint reads an unsigned integer of `bits` width (8..64) from a word.
 
 // WordAddr reads an address word.
-func WordAddr(w vrword.Word) ([20]byte, error) {
-	var a [20]byte
-	if !isZero(w[:12]) {
-		return a, vrword.ErrNarrow
-	}
-	copy(a[:], w[12:])
-	return a, nil
-}
 
 // WordBool reads a canonical bool word.
-
-func isZero(b []byte) bool { return bytes.Equal(b, make([]byte, len(b))) }
 
 // ---- slot arithmetic ----
 

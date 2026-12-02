@@ -9,12 +9,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -25,8 +25,8 @@ func TestQ3InstallRejectsFabricatedSupersession(t *testing.T) {
 		t.Run(map[bool]string{false: "normal coupled activation", true: "nothing pending"}[fabricated], func(t *testing.T) {
 			opts := q3fixture.Options{Assignment: true}
 			if fabricated {
-				opts.MutateCandidate = func(c *evmassign.Candidate) {
-					c.Supersedes = &evmassign.Supersession{SupersededH: make([]byte, 32), BaseRootEpoch: 1, BaseShardEpoch: 0, BaseActiveHash: make([]byte, 32), ChainLen: 1, ChainCommitment: make([]byte, 32)}
+				opts.MutateCandidate = func(c *assignment.Candidate) {
+					c.Supersedes = &assignment.Supersession{SupersededH: make([]byte, 32), BaseRootEpoch: 1, BaseShardEpoch: 0, BaseActiveHash: make([]byte, 32), ChainLen: 1, ChainCommitment: make([]byte, 32)}
 				}
 			}
 			f := q3fixture.New(t, opts)
@@ -53,14 +53,14 @@ func TestQ3InstallRejectsFabricatedSupersession(t *testing.T) {
 // All evidence is committed by the proper old committee, including each isolated
 // mutation. The install must reconstruct the pending chain rather than trusting it.
 func TestSuccessiveCoupledSupersessionInstall(t *testing.T) {
-	cases := map[string]func(*evmassign.Supersession){
+	cases := map[string]func(*assignment.Supersession){
 		"valid":                 nil,
-		"wrong H":               func(s *evmassign.Supersession) { s.SupersededH[0] ^= 1 },
-		"wrong base root":       func(s *evmassign.Supersession) { s.BaseRootEpoch++ },
-		"wrong base shard":      func(s *evmassign.Supersession) { s.BaseShardEpoch++ },
-		"wrong base hash":       func(s *evmassign.Supersession) { s.BaseActiveHash[0] ^= 1 },
-		"wrong commitment":      func(s *evmassign.Supersession) { s.ChainCommitment[0] ^= 1 },
-		"wrong length":          func(s *evmassign.Supersession) { s.ChainLen++ },
+		"wrong H":               func(s *assignment.Supersession) { s.SupersededH[0] ^= 1 },
+		"wrong base root":       func(s *assignment.Supersession) { s.BaseRootEpoch++ },
+		"wrong base shard":      func(s *assignment.Supersession) { s.BaseShardEpoch++ },
+		"wrong base hash":       func(s *assignment.Supersession) { s.BaseActiveHash[0] ^= 1 },
+		"wrong commitment":      func(s *assignment.Supersession) { s.ChainCommitment[0] ^= 1 },
+		"wrong length":          func(s *assignment.Supersession) { s.ChainLen++ },
 		"omitted supersession":  nil,
 		"missing retained link": nil,
 	}
@@ -90,7 +90,7 @@ func TestSuccessiveCoupledSupersessionInstall(t *testing.T) {
 			if mutate != nil {
 				mutate(binding)
 			}
-			second := q3fixture.New(t, q3fixture.Options{After: f, Assignment: true, Recovery: true, Installed: configs[key], ShardState: pending, MutateCandidate: func(c *evmassign.Candidate) {
+			second := q3fixture.New(t, q3fixture.Options{After: f, Assignment: true, Recovery: true, Installed: configs[key], ShardState: pending, MutateCandidate: func(c *assignment.Candidate) {
 				if name != "omitted supersession" {
 					c.Supersedes = binding
 				}
@@ -161,7 +161,7 @@ func TestRequestHistoryAuthenticatesBeforeFilteringShard(t *testing.T) {
 	c := newQ3Cluster(t, q3fixture.Options{Assignment: true})
 	c.activateAll()
 	r := c.heavy()
-	candidate, err := evmassign.DecodeCandidate(c.f.Candidate)
+	candidate, err := assignment.DecodeCandidate(c.f.Candidate)
 	require.NoError(t, err)
 	successor, err := candidate.Successor()
 	require.NoError(t, err)

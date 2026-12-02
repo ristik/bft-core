@@ -7,10 +7,12 @@ import (
 	"testing"
 	"time"
 
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	dcrsecp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
+	"github.com/unicitynetwork/bft-core/internal/testutils/signingfixture"
 )
 
 const posChain = 7
@@ -93,9 +95,9 @@ func TestPosPoPIsThePinnedElectionsDigest(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint64(5), pop.ID)
 	require.Equal(t, pub, pop.EVMKey)
-	var d evmassign.ElectionDeployment
+	var d assignment.ElectionDeployment
 	d.NetworkWord, d.ChainID, d.Election = pin.Network, pin.ChainID, pin.Election
-	want := evmassign.PoPDigest(d, r.ResultID, r.AssignmentID, r.Snapshot, r.Attempt, r.ID, r.Generation, pub)
+	want := possign.PoPDigest(d, r.ResultID, r.AssignmentID, r.Snapshot, r.Attempt, r.ID, r.Generation, pub)
 	sig := append([]byte(nil), pop.Signature...)
 	sig[64] -= 27
 	got, err := ethSigToPub(want, sig)
@@ -346,11 +348,11 @@ func TestStartupPosPolicyIsVerified(t *testing.T) {
 }
 
 func ethSigToPub(digest [32]byte, sig []byte) ([]byte, error) {
-	pub, err := ethcrypto.SigToPub(digest[:], sig)
+	pub, err := signingfixture.RecoverPublicKey(digest[:], sig)
 	if err != nil {
 		return nil, err
 	}
-	return ethcrypto.CompressPubkey(pub), nil
+	return pub, nil
 }
 
 // electionPoPForPin is the election possession fixture with a P85 source deriving its deployment, on its chain.
@@ -367,7 +369,7 @@ func electionPoPForPin(t *testing.T) (*Authority, ElectionPoPRequest, *fakePos) 
 // The pin binds the older election possession (SignElectionPoP) as well: the same PoPDigest must not be obtainable outside it.
 func TestPosPolicyBindsTheElectionPoPToo(t *testing.T) {
 	a, req, src := electionPoPForPin(t)
-	_, id, err := evmassign.ElectionPoPDigest(req.Candidate, req.Deployment, req.Attempt, mustPub(t, a), testNodeID)
+	_, id, err := possign.ElectionPoPDigest(req.Candidate, req.Deployment, req.Attempt, mustPub(t, a), testNodeID)
 	require.NoError(t, err)
 	src.bound[id] = true
 	d := req.Deployment
@@ -445,7 +447,7 @@ func TestStartupPosPolicyConflictAndReuse(t *testing.T) {
 func TestPosPolicyUnboundIdentityIsRefusedWhateverTheRegistrationPolicy(t *testing.T) {
 	owner := [20]byte{0x0a}
 	reg := WithRegistrationPolicy(RegistrationPolicy{Deployment: RegistrationDeployment{Network: [32]byte{1}, ChainID: [32]byte{31: posChain}, Registry: [20]byte{3}},
-		Authorized: []RegistrationAuthorization{{Domain: vrschema.BindingDomainText, Owner: owner, ID: 9, RootNodeID: "root", RootKey: testRootKey(t), Payee: owner}}})
+		Authorized: []RegistrationAuthorization{{Domain: vrregistration.BindingDomainText, Owner: owner, ID: 9, RootNodeID: "root", RootKey: testRootKey(t), Payee: owner}}})
 	src := newFakePos()
 	a := newPosAuthority(t, src, reg)
 	require.ErrorIs(t, a.SetPosPolicy(context.Background(), PosPolicy{IDs: []uint64{9}}), ErrPosPolicy)
@@ -454,9 +456,9 @@ func TestPosPolicyUnboundIdentityIsRefusedWhateverTheRegistrationPolicy(t *testi
 }
 
 func testRootKey(t *testing.T) []byte {
-	k, err := ethcrypto.GenerateKey()
+	k, err := dcrsecp.GeneratePrivateKey()
 	require.NoError(t, err)
-	return ethcrypto.CompressPubkey(&k.PublicKey)
+	return k.PubKey().SerializeCompressed()
 }
 
 // sol's review of #1328: a startup pin of ids alone must not acknowledge a late request that names another election, network word or

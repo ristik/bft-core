@@ -6,33 +6,16 @@ import (
 
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // VerifyFreezeAssignmentForTest drives the EVM-state-dependent half of freeze admission from the external test package.
 var VerifyFreezeAssignmentForTest = verifyFreezeAssignment
-
-// VerifyPrimaryProofForTest drives the primary candidate's EVM-proof admission from the external test package.
-var VerifyPrimaryProofForTest = verifyPrimaryProof
-
-// FreezeV4VersionForTest is the version byte of the proof-bearing Freeze companion.
-const FreezeV4VersionForTest = freezeV4Version
-
-// RejectForTest runs one RejectResult control through the control executor: the PoS record state before it, the handoff control state after
-// the block's handoff record, and the EVM state the parent certified. It returns the replaced control state, the projected records and the
-// PoS record state after it.
-func RejectForTest(state rootrecords.State, control *handoffstate.ControlState, latestRoot [32]byte, latestBlock []byte, block *rctypes.BlockData,
-	c rctypes.PosControl, svc *PosServices) (*handoffstate.ControlState, []rootrecords.Record, rootrecords.State, error) {
-	step := posStep{on: true, state: state}
-	block.Payload.PosControls = []rctypes.PosControl{c}
-	replaced, err := step.controls(block, svc, posEnv{Control: control, LatestEVMRoot: latestRoot, LatestEVMBlock: latestBlock, LatestEVMOK: true})
-	return replaced, step.records, step.state, err
-}
 
 // TestVRAuthority is a handoff authority for the VR-mode executor tests of the external package: it names the predecessor body, the old
 // root committee and the successor-body link, and admits a recovery companion by answering FreezeParent (it records the calls).
@@ -95,7 +78,7 @@ func CheckpointFromExecutedForTest(b *ExecutedBlock) (*abdrc.CommittedBlock, err
 // NewMockOrchestrationForTest is the internal mock orchestration for the external tests: a fixed configuration schedule and the
 // acknowledged identities of the shard.
 func NewMockOrchestrationForTest(confs func(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error),
-	ids func() ([]evmassign.Identity, [32]byte)) Orchestration {
+	ids func() ([]assignment.Identity, [32]byte)) Orchestration {
 	return mockOrchestration{shardConfigs: confs, identities: ids}
 }
 
@@ -160,23 +143,6 @@ func DerivedChangeShardsForTest(candidates interface{ HandoffCandidate([]byte) (
 // admitting root.
 func RetainVRFreezeForTest(s *BlockStore, block *rctypes.BlockData, executed *ExecutedBlock) error {
 	return s.retainVRFreeze(block, executed.vrFrozen)
-}
-
-// VRQueryForTest is the intent query the executor derives over a block as the parent of the next one: its control state, backoff, epoch,
-// certified EVM state and root facts (with the authority's successor link).
-func VRQueryForTest(b *ExecutedBlock, orch Orchestration, svc *PosServices, a *TestVRAuthority) (VRIntentQuery, error) {
-	confs, err := orch.ShardConfigs(b.GetRound())
-	if err != nil {
-		return VRIntentQuery{}, err
-	}
-	s, err := rootregistry.DecodeRootState(b.ShardState.Control.VR)
-	if err != nil {
-		return VRIntentQuery{}, err
-	}
-	root, block, ok := certifiedEVM(b.ShardState, confs)
-	return VRIntentQuery{Control: b.ShardState.Control, Backoff: s.Backoff, Epoch: b.BlockData.Epoch, Round: b.GetRound(), LatestEVMRoot: root,
-		LatestEVMBlock: block, LatestEVMOK: ok,
-		Root: vrRootFacts(b.ShardState, confs, orch, svc.Registry, b.ShardState.Control.Network, b.BlockData.Epoch, a)}, nil
 }
 
 // RetainedCandidateViewForTest is the evmassign view an acknowledgement reads of the committed candidate retained for a body (#1381).

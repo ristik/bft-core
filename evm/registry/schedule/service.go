@@ -13,12 +13,13 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
+	vradmit "github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/monitoring"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -98,7 +99,7 @@ type Committed struct {
 	CommittedView uint64
 	Prepared      bool
 	Incumbents    map[string][]byte
-	K             []evmassign.Identity
+	K             []assignment.Identity
 	Table         rulesupport.SupportTable
 	Schedule      []rules.Activation
 	// FrozenParent and FrozenRoot are the frozen EVM parent a committed Prepare bound and its certified state root (zero otherwise): the
@@ -148,8 +149,9 @@ type ServiceConfig struct {
 	// Send hands an outbound message (this root's assembly) to the transport, never under the service's lock; nil sends nothing.
 	Send func(Message)
 	// SendMiss hands this root's miss statements to the transport (#1319), never under the service's lock; nil sends nothing.
-	SendMiss func([]MissMessage)
-	Log      *slog.Logger
+	SendMiss    func([]MissMessage)
+	Log         *slog.Logger
+	LeaderState *handoffview.LeaderState
 }
 
 type readinessKey struct {
@@ -180,10 +182,10 @@ type intentState struct {
 	digest        [32]byte
 	order         []string
 	incumbents    map[string][]byte
-	successors    []evmassign.Identity
-	byRoot        map[string]evmassign.Identity
-	byEVM         map[string]evmassign.Identity
-	supportByRoot map[string]evmassign.Identity // incumbent bindings eligible for separate support-only readiness
+	successors    []assignment.Identity
+	byRoot        map[string]assignment.Identity
+	byEVM         map[string]assignment.Identity
+	supportByRoot map[string]assignment.Identity // incumbent bindings eligible for separate support-only readiness
 	trustBase     []byte
 	pops          map[string]vrhandoff.PoPOffer
 	popRefused    map[string]int // failed proofs by sender and successor
@@ -217,7 +219,7 @@ type Service struct {
 	// incumbents are the installed root committee of the last committed update, kept whether or not an intent is derivable: with K and the
 	// current intent's members they are one membership version (Members)
 	incumbents map[string][]byte
-	k          []evmassign.Identity
+	k          []assignment.Identity
 	// membership is set by the first update: until then no committed membership is known (Membership)
 	membership bool
 	tab        rulesupport.SupportTable
@@ -237,7 +239,9 @@ type Service struct {
 	decided [32]byte
 	own     []MissMessage
 	// request is the digest of the committed request (zero when none): only its statements are kept (#1319 review P3-3)
-	request [32]byte
+	request       [32]byte
+	leaderRequest *possession.PoPRequest
+	missRevision  uint64 // changes to the retained miss certificates
 }
 
 // MissBooks bounds the request digests whose miss statements a root keeps; MissResendEvery is how many committed updates pass between two
@@ -304,7 +308,17 @@ func (f followUp) empty() bool { return len(f.pend) == 0 && f.asm == nil && f.ce
 // view prunes the retention window and re-judges the buffered messages. It returns the messages this root sends (its assembly).
 func (s *Service) Update(c Committed) []Message {
 	s.mu.Lock()
+	before, request, missRevision := s.leaderPlanVersionLocked(), s.request, s.missRevision
 	f := s.updateLocked(c)
+	if s.leaderPlanVersionLocked() != before {
+		s.publishLeaderPlanLocked()
+	}
+	if s.request != ([32]byte{}) && s.request != request {
+		s.leaderRequest = c.Request
+	}
+	if s.request != request || s.missRevision != missRevision {
+		s.publishLeaderMissesLocked()
+	}
 	s.mu.Unlock()
 	return s.finish(f)
 }
@@ -373,7 +387,7 @@ func (s *Service) updateLocked(c Committed) (f followUp) {
 			}
 		}
 		s.log().Info("VR handoff: intent", "intent", fmt.Sprintf("%x", st.digest[:8]), "attempt", st.d.Intent.Attempt, "anchorRound", st.d.Intent.AnchorRound,
-			"assembler0", vrschema.Assembler(st.order, 0), monitoring.Event(monitoring.EvVRIntentDerived))
+			"assembler0", handoffview.Assembler(st.order, 0), monitoring.Event(monitoring.EvVRIntentDerived))
 	}
 	st := s.cur
 	st.prepared = c.Prepared
@@ -461,16 +475,16 @@ func newIntentState(c Committed) (*intentState, error) {
 		return nil, errors.New("no incumbents")
 	}
 	st := &intentState{d: c.Derived, digest: c.Derived.Digest, order: vrhandoff.AssemblerOrder(c.Derived.Digest, ids), incumbents: c.Incumbents,
-		successors: cand.Identities, byRoot: map[string]evmassign.Identity{}, byEVM: map[string]evmassign.Identity{}, trustBase: tb,
+		successors: cand.Identities, byRoot: map[string]assignment.Identity{}, byEVM: map[string]assignment.Identity{}, trustBase: tb,
 		pops: map[string]vrhandoff.PoPOffer{}, popRefused: map[string]int{}, views: map[uint64]*viewState{}, assembled: map[uint64]bool{},
 		relayed: map[string]bool{}}
 	for _, m := range cand.Identities {
 		st.byRoot[m.RootNodeID], st.byEVM[m.EVMNodeID] = m, m
 	}
-	st.supportByRoot = map[string]evmassign.Identity{}
+	st.supportByRoot = map[string]assignment.Identity{}
 	for _, m := range c.K {
 		j, successor := st.byRoot[m.RootNodeID]
-		if !successor || (bytes.Equal(m.StakingID, j.StakingID) && bytes.Equal(m.RootKey, j.RootKey) && m.BindingRef() != j.BindingRef()) {
+		if !successor || (bytes.Equal(m.StakingID, j.StakingID) && bytes.Equal(m.RootKey, j.RootKey) && rulesupport.BindingRef(m) != rulesupport.BindingRef(j)) {
 			st.supportByRoot[m.RootNodeID] = m
 		}
 	}
@@ -583,7 +597,7 @@ func (s *Service) prepareLocked(sender string, m Message) Job {
 				j.Outcome = Duplicate
 				return j
 			}
-			if _, eq := vs.evidence[vrschema.Assembler(st.order, a.Slot)]; eq {
+			if _, eq := vs.evidence[handoffview.Assembler(st.order, a.Slot)]; eq {
 				j.Outcome = Dropped // the assembler equivocated in this view: nothing more of it is verified
 				return j
 			}
@@ -614,7 +628,7 @@ func (s *Service) prepareLocked(sender string, m Message) Job {
 			j.Outcome, j.Err = Dropped, errors.New("vrschedule: readiness of no successor or K member")
 			return j
 		}
-		j.readyKey = readinessKey{root: member.RootNodeID, binding: member.BindingRef()}
+		j.readyKey = readinessKey{root: member.RootNodeID, binding: rulesupport.BindingRef(member)}
 		j.supportOnly = supportOnly
 		enc, err := r.Encode()
 		if err != nil {
@@ -706,6 +720,9 @@ func (s *Service) apply(j Job, verr error) (Outcome, error, followUp) {
 	var f followUp
 	if o == Retained {
 		f = s.followLocked()
+		if j.msg.Readiness != nil {
+			s.publishLeaderPlanLocked()
+		}
 		if p := j.msg.PoP; p != nil && j.sender != s.cfg.Self && s.cur != nil && !s.cur.relayed[p.EVMNodeID] {
 			// a proof a member sent to this root reaches every honest root: relayed once (#1319)
 			s.cur.relayed[p.EVMNodeID] = true
@@ -751,7 +768,7 @@ func (s *Service) applyLocked(j Job, verr error) (Outcome, error) {
 			if bytes.Equal(enc, vs.assemblyAt) {
 				return Duplicate, nil
 			}
-			return s.equivocated(vs, vrschema.Assembler(st.order, a.Slot), a.Slot, vs.assemblyAt, enc), nil
+			return s.equivocated(vs, handoffview.Assembler(st.order, a.Slot), a.Slot, vs.assemblyAt, enc), nil
 		}
 		if j.conflict || j.body == nil {
 			return Dropped, nil // judged as a conflict of an assembly no longer held
@@ -833,10 +850,10 @@ func (s *Service) refuse(vs *viewState, sender string, err error) (Outcome, erro
 
 // readinessBy classifies the receipt's root and binding before signature verification.
 // An overlapping root's support-only message must name its incumbent binding in every commitment.
-func (s *Service) readinessBy(st *intentState, r vrhandoff.Readiness) (m evmassign.Identity, supportOnly, ok bool) {
+func (s *Service) readinessBy(st *intentState, r vrhandoff.Readiness) (m assignment.Identity, supportOnly, ok bool) {
 	receipts, err := q3format.DecodeReceipts(r.Receipt)
 	if err != nil || len(receipts) != 1 {
-		return evmassign.Identity{}, false, false
+		return assignment.Identity{}, false, false
 	}
 	root := receipts[0].NodeID
 	j, successor := st.byRoot[root]
@@ -847,7 +864,7 @@ func (s *Service) readinessBy(st *intentState, r vrhandoff.Readiness) (m evmassi
 		}
 		if len(r.Commitments) > 0 {
 			for _, c := range r.Commitments {
-				if !vradmit.BindsTo(c, k) {
+				if !rulesupport.BindsTo(c, k) {
 					return j, false, true
 				}
 			}
@@ -972,7 +989,7 @@ type assemblyTask struct {
 // assembleLocked is this root's assembly to make when it is the committed current view's assembler and every successor's proof is held.
 func (s *Service) assembleLocked() *assemblyTask {
 	st := s.cur
-	if st == nil || st.prepared || s.cfg.Signer == nil || st.assembled[st.view] || vrschema.Assembler(st.order, st.view) != s.cfg.Self ||
+	if st == nil || st.prepared || s.cfg.Signer == nil || st.assembled[st.view] || handoffview.Assembler(st.order, st.view) != s.cfg.Self ||
 		len(st.pops) != len(st.successors) {
 		return nil
 	}
@@ -1048,7 +1065,7 @@ func (s *Service) completeLocked() *certTask {
 		if err != nil {
 			continue
 		}
-		cand, err := vrschema.DecodeCandidateV6(vs.assembly.Candidate)
+		cand, err := rootregistry.DecodeCandidateV6(vs.assembly.Candidate)
 		if err != nil {
 			continue
 		}
@@ -1076,6 +1093,7 @@ func (s *Service) runCertificate(t *certTask) {
 	}
 	plan := t.plan
 	st.iret = &plan
+	s.publishLeaderPlanLocked()
 	s.log().Info("VR handoff: a complete verified certificate is held (I-RET)", "intent", fmt.Sprintf("%x", st.digest[:8]), "view", t.view, monitoring.Event(monitoring.EvVRHandoffCertified))
 }
 
@@ -1083,19 +1101,56 @@ type planInput struct {
 	plan PreparePlan
 	sch  []rules.Activation
 	tab  rulesupport.SupportTable
-	k    []evmassign.Identity
-	kr   []vrschema.Readiness // this intent's K-member readiness (support evidence)
+	k    []assignment.Identity
+	kr   []handoffview.Readiness // this intent's K-member readiness (support evidence)
 	st   *intentState
 }
 
 func (s *Service) held(planning bool) (planInput, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.heldLocked(planning)
+}
+
+func (s *Service) heldLocked(planning bool) (planInput, bool) {
 	st := s.cur
 	if st == nil || st.iret == nil || (planning && st.prepared) {
 		return planInput{}, false
 	}
 	return planInput{plan: *st.iret, sch: s.sch, tab: s.tab, k: s.k, kr: s.kReadinessLocked(st), st: st}, true
+}
+
+type leaderPlanVersion struct {
+	intent      *intentState
+	plan        *PreparePlan
+	basis, view uint64
+	prepared    bool
+}
+
+func (s *Service) leaderPlanVersionLocked() leaderPlanVersion {
+	st := s.cur
+	if st == nil || st.iret == nil {
+		return leaderPlanVersion{}
+	}
+	return leaderPlanVersion{st, st.iret, st.basisVer, st.view, st.prepared}
+}
+
+func (s *Service) publishLeaderPlanLocked() {
+	if s.cfg.LeaderState == nil {
+		return
+	}
+	h, ok := s.heldLocked(false)
+	if !ok {
+		s.cfg.LeaderState.SetPlan(false, nil)
+		return
+	}
+	p := h.plan
+	canPrepare := false
+	if !h.st.prepared {
+		_, canPrepare = eligiblePrepare(h)
+	}
+	s.cfg.LeaderState.SetPlan(canPrepare, &handoffview.PreparedPlan{Intent: p.Intent, Result: p.Result, Body: p.Body.Identity(),
+		Attempt: p.Attempt, ExpiresAtProgress: p.ExpiresAtProgress})
 }
 
 // Plan is the Prepare a leader may order (design 5.3.1 stage 5): the current intent's I-RET certificate with the rule-support evidence the
@@ -1106,6 +1161,10 @@ func (s *Service) Plan() (PreparePlan, bool) {
 	if !ok {
 		return PreparePlan{}, false
 	}
+	return eligiblePrepare(h)
+}
+
+func eligiblePrepare(h planInput) (PreparePlan, bool) {
 	p := h.plan
 	p.RuleSupport = supportEvidence(h.sch, h.st.d.RootEpoch+1, h.tab, h.k)
 	p.RuleSupport.KReadiness = h.kr
@@ -1137,8 +1196,8 @@ func (s *Service) Prepared() (PreparePlan, bool) {
 // Only a rule the gate needs K's support for is referenced: required for the successor epoch and not latched (a latched rule is already
 // in force for K). That keeps the evidence within its frozen bound of 16 x 64 whatever the table holds, including support for a full
 // schedule's latched genesis rule (bft-core#1398).
-func supportEvidence(sch []rules.Activation, successorEpoch uint64, tab rulesupport.SupportTable, k []evmassign.Identity) vrschema.RuleSupportEvidence {
-	ev := vrschema.RuleSupportEvidence{}
+func supportEvidence(sch []rules.Activation, successorEpoch uint64, tab rulesupport.SupportTable, k []assignment.Identity) handoffview.RuleSupportEvidence {
+	ev := handoffview.RuleSupportEvidence{}
 	required := map[vrword.Word]bool{}
 	for _, a := range vradmit.RequiredRules(sch, successorEpoch) {
 		if a.State != rules.ActLatched {
@@ -1150,7 +1209,7 @@ func supportEvidence(sch []rules.Activation, successorEpoch uint64, tab rulesupp
 			continue
 		}
 		for _, m := range k {
-			if vradmit.BindsTo(c, m) {
+			if rulesupport.BindsTo(c, m) {
 				d, err := c.Digest()
 				if err == nil {
 					ev.Refs = append(ev.Refs, d[:])
@@ -1280,9 +1339,9 @@ func encodeAssembly(a vrhandoff.Assembly) ([]byte, error) {
 // kReadinessLocked is this intent's K-member readiness, the evidence of K's rule support in a Freeze v5 (design 5.1, 7.3): for each K member
 // at most one verified readiness that carries a commitment, ascending by staking ID. Successor readiness can count for K when its
 // commitments bind the same incumbent identity. A root can also send separate readiness for its incumbent binding.
-func (s *Service) kReadinessLocked(st *intentState) []vrschema.Readiness {
+func (s *Service) kReadinessLocked(st *intentState) []handoffview.Readiness {
 	required := vradmit.RequiredRules(s.sch, st.d.RootEpoch+1)
-	covers := func(r vrschema.Readiness) bool {
+	covers := func(r handoffview.Readiness) bool {
 		for _, a := range required {
 			found := false
 			for _, c := range r.Commitments {
@@ -1297,7 +1356,7 @@ func (s *Service) kReadinessLocked(st *intentState) []vrschema.Readiness {
 		}
 		return true
 	}
-	inK := map[string]evmassign.Identity{}
+	inK := map[string]assignment.Identity{}
 	for _, m := range s.k {
 		inK[m.RootNodeID] = m
 	}
@@ -1309,15 +1368,15 @@ func (s *Service) kReadinessLocked(st *intentState) []vrschema.Readiness {
 	// per K member: the newest retained readiness (a successor's or a support-only one) that is in scope and covers every rule the gate needs
 	// now; failing that, the newest in scope (the plan's check then names what is missing). An older readiness never hides a newer one that
 	// covers more.
-	best := map[string]vrschema.Readiness{}
+	best := map[string]handoffview.Readiness{}
 	bestCovers := map[string]bool{}
-	consider := func(id string, r vrschema.Readiness) {
+	consider := func(id string, r handoffview.Readiness) {
 		incumbent, ok := inK[id]
 		if !ok || len(r.Commitments) == 0 || vradmit.CommitmentsInScope(s.sch, st.d.Intent.Network, r.Commitments) != nil {
 			return
 		}
 		for _, commitment := range r.Commitments {
-			if !vradmit.BindsTo(commitment, incumbent) {
+			if !rulesupport.BindsTo(commitment, incumbent) {
 				return
 			}
 		}
@@ -1345,7 +1404,7 @@ func (s *Service) kReadinessLocked(st *intentState) []vrschema.Readiness {
 			}
 		}
 	}
-	var out []vrschema.Readiness
+	var out []handoffview.Readiness
 	for _, r := range best {
 		out = append(out, r)
 	}
@@ -1405,6 +1464,7 @@ func (s *Service) missesLocked(c Committed) []MissMessage {
 	for d := range s.misses {
 		if d != digest {
 			delete(s.misses, d) // statements of a request that is no longer the committed one
+			s.missRevision++
 		}
 	}
 	if s.decided == digest {
@@ -1423,8 +1483,8 @@ func (s *Service) missesLocked(c Committed) []MissMessage {
 	st := s.cur
 	// the request's own block is at root progress deadline - POP_WINDOW (control op 6)
 	requestedAt := uint64(0)
-	if r.Deadline >= vrschema.PoPWindow {
-		requestedAt = r.Deadline - vrschema.PoPWindow
+	if r.Deadline >= possession.PoPWindow {
+		requestedAt = r.Deadline - possession.PoPWindow
 	}
 	if st == nil || !bytes.Equal(st.digest[:], r.Intent) || !st.sinceOK || st.since > requestedAt || s.cfg.Signer == nil {
 		s.log().Info("VR handoff: no PoP miss is stated: this root did not hold the request's intent from the request's block on",
@@ -1501,6 +1561,7 @@ func (s *Service) keepMissLocked(signer string, digest [32]byte, id uint64, sig 
 		return false
 	}
 	b.sigs[id][signer], b.count[signer] = bytes.Clone(sig), b.count[signer]+1
+	s.missRevision++
 	return true
 }
 
@@ -1542,6 +1603,7 @@ func (s *Service) OfferMiss(signer string, m MissMessage) (Outcome, error) {
 	if !s.keepMissLocked(signer, m.Request, m.StakingID, m.Sig) {
 		return Dropped, nil
 	}
+	s.publishLeaderMissesLocked()
 	return Retained, nil
 }
 
@@ -1554,12 +1616,25 @@ func (s *Service) MissCertificates(r possession.PoPRequest) []possession.MissCer
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.missCertificatesLocked(r.Roster, digest)
+}
+
+func (s *Service) publishLeaderMissesLocked() {
+	if s.cfg.LeaderState == nil || s.leaderRequest == nil {
+		return
+	}
+	if digest, err := s.leaderRequest.Digest(); err == nil {
+		s.cfg.LeaderState.SetMisses(digest, s.missCertificatesLocked(s.leaderRequest.Roster, digest))
+	}
+}
+
+func (s *Service) missCertificatesLocked(roster []uint64, digest [32]byte) []possession.MissCertificate {
 	b := s.misses[digest]
 	if b == nil {
 		return nil
 	}
 	var out []possession.MissCertificate
-	for _, id := range r.Roster {
+	for _, id := range roster {
 		sigs := b.sigs[id]
 		if len(sigs) == 0 {
 			continue

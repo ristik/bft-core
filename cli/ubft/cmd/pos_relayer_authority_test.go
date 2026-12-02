@@ -16,7 +16,9 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/relayer"
@@ -82,13 +84,13 @@ func TestPosRelayerSignPoPFromASigningAuthority(t *testing.T) {
 	c.Assignment, err = bfttypes.Cbor.Marshal(pdr)
 	require.NoError(t, err)
 	c.Network, c.Predecessor = uint64(h.pdr.NetworkID), bytes.Repeat([]byte{1}, 32)
-	c.Identities = append([]evmassign.Identity(nil), c.Identities...)
+	c.Identities = append([]assignment.Identity(nil), c.Identities...)
 	c.Identities[0].EVMKey, c.Identities[0].EVMNodeID = h.key, h.nodeID
 	ctx, err := c.PoPContext()
 	require.NoError(t, err)
-	pop, err := h.op.SignHandoffPoP(context.Background(), signingauthority.HandoffPoPRequest{Domain: evmassign.PoPDomain, NodeID: h.nodeID, Successor: pdr, Context: ctx})
+	pop, err := h.op.SignHandoffPoP(context.Background(), signingauthority.HandoffPoPRequest{Domain: assignment.PoPDomain, NodeID: h.nodeID, Successor: pdr, Context: ctx})
 	require.NoError(t, err)
-	c.PoPs = []evmassign.PoP{pop}
+	c.PoPs = []assignment.PoP{pop}
 	enc, err := c.Encode()
 	require.NoError(t, err)
 	candidateFile := filepath.Join(h.dir, "candidate.hex")
@@ -118,7 +120,7 @@ func TestPosRelayerSignPoPFromASigningAuthority(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &j))
 	got, err := j.pop()
 	require.NoError(t, err)
-	digest, id, err := evmassign.ElectionPoPDigest(c, evmassign.ElectionDeployment{Deployment: evmassign.Deployment{NetworkWord: p.Deployment.NetworkWord,
+	digest, id, err := possign.ElectionPoPDigest(c, assignment.ElectionDeployment{Deployment: assignment.Deployment{NetworkWord: p.Deployment.NetworkWord,
 		ChainID: [32]byte{30: 0x7a, 31: 0x69}, Custody: p.Deployment.Custody}, Election: p.Deployment.Election}, 3, h.key, h.nodeID)
 	require.NoError(t, err)
 	require.Equal(t, id, got.ID)
@@ -142,7 +144,7 @@ func TestPosRelayerSignPoPFromASigningAuthority(t *testing.T) {
 	})
 	t.Run("a candidate that does not name this validator's key is refused by the authority", func(t *testing.T) {
 		other := c
-		other.Identities = append([]evmassign.Identity(nil), c.Identities...)
+		other.Identities = append([]assignment.Identity(nil), c.Identities...)
 		other.Identities[0].EVMNodeID = "someone-else"
 		enc, err := other.Encode()
 		require.NoError(t, err)
@@ -223,9 +225,9 @@ func TestPosRelayerJoinAdmitsWithAnAuthorityHeldEVMKey(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	rootWord, err := evmassign.NodeIDWord("root-joiner")
+	rootWord, err := possign.NodeIDWord("root-joiner")
 	require.NoError(t, err)
-	evmWord, err := evmassign.NodeIDWord(h.nodeID)
+	evmWord, err := possign.NodeIDWord(h.nodeID)
 	require.NoError(t, err)
 	req := evmassign.DelegationRequest{Id: 1, Generation: 1, Expiry: 1_000_000_000, Binding: evmassign.DelegationBinding{RootNodeID: rootWord,
 		RootKey: ethcrypto.CompressPubkey(&rootKey.PublicKey), EvmNodeID: evmWord, EvmKey: h.key}}

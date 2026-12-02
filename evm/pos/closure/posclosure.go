@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -29,7 +30,7 @@ type TrustBases interface {
 // Orchestration is the shard configuration history with the retained identity records.
 type Orchestration interface {
 	ShardConfig(partition types.PartitionID, shard types.ShardID, rootRound uint64) (*types.PartitionDescriptionRecord, error)
-	AcknowledgedIdentities(partition types.PartitionID, shard types.ShardID, epoch uint64) ([]evmassign.Identity, [32]byte, error)
+	AcknowledgedIdentities(partition types.PartitionID, shard types.ShardID, epoch uint64) ([]assignment.Identity, [32]byte, error)
 	// CustodyAssignmentID is the key custody holds that epoch's assignment under (a primary result's is derived from its result id).
 	CustodyAssignmentID(partition types.PartitionID, shard types.ShardID, epoch uint64) ([32]byte, error)
 }
@@ -56,7 +57,7 @@ func (h History) TrustBase(epoch uint64) (*types.RootTrustBaseV1, votesig.Config
 
 // Assignment is the configuration installed at the root round H was ordered, and its identity records: the EVM assignment the handoff
 // terminates (acknowledged or still pending, whichever the root's committee of that epoch was installed with).
-func (h History) Assignment(orderRound uint64) ([]byte, []evmassign.Identity, [32]byte, error) {
+func (h History) Assignment(orderRound uint64) ([]byte, []assignment.Identity, [32]byte, error) {
 	var none [32]byte
 	conf, err := h.Orchestration.ShardConfig(h.Partition, h.Shard, orderRound)
 	if err != nil || conf == nil {
@@ -87,13 +88,18 @@ func New(history History) Authority {
 	return Authority{Verifier: ClosureVerifier{Partition: history.Partition, Shard: history.Shard, History: history}}
 }
 
-func (a Authority) VerifyClosure(witness []byte, closedEpoch uint64) (storage.ClosureFacts, error) {
+func (a Authority) VerifyClosure(witness []byte, closedEpoch uint64, domain assignment.Deployment) (storage.ClosureFacts, error) {
 	ev, err := a.Verifier.Verify(witness, closedEpoch)
 	if err != nil {
 		return storage.ClosureFacts{}, err
 	}
-	return storage.ClosureFacts{ClosedEpoch: ev.ClosedEpoch, BundleID: ev.BundleID, HRecordID: ev.HRecordID, HRound: ev.HRound,
-		TerminalRoot: ev.TerminalRoot, AssignmentID: ev.AssignmentID, Closed: ev.Closed}, nil
+	facts := storage.ClosureFacts{ClosedEpoch: ev.ClosedEpoch, BundleID: ev.BundleID, HRecordID: ev.HRecordID, HRound: ev.HRound,
+		TerminalRoot: ev.TerminalRoot, AssignmentID: ev.AssignmentID, Closed: ev.Closed}
+	facts.ExposureDigest, facts.DigestError = evmassign.AssignmentExposureDigest(domain, facts.AssignmentID, facts.Closed)
+	if facts.DigestError == nil {
+		facts.KeyHistoryDigest, facts.DigestError = evmassign.KeyHistoryDigest(facts.Closed)
+	}
+	return facts, nil
 }
 
 var _ storage.ClosureAuthority = Authority{}

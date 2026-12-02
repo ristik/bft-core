@@ -2,6 +2,7 @@
 package word
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"golang.org/x/crypto/sha3"
@@ -11,10 +12,11 @@ import (
 type Word = [32]byte
 
 var (
-	ErrBool     = errors.New("vrschema: non-canonical bool")
-	ErrReserved = errors.New("vrschema: nonzero reserved bits")
-	ErrRange    = errors.New("vrschema: value out of range")
-	ErrOversize = errors.New("vrschema: oversize")
+	ErrBool      = errors.New("vrschema: non-canonical bool")
+	ErrReserved  = errors.New("vrschema: nonzero reserved bits")
+	ErrRange     = errors.New("vrschema: value out of range")
+	ErrOversize  = errors.New("vrschema: oversize")
+	ErrCanonical = errors.New("vrschema: non-canonical encoding")
 )
 
 // Keccak hashes the concatenation of the supplied bytes with legacy Keccak-256.
@@ -179,3 +181,39 @@ func At(b []byte, i int) (w Word) {
 	copy(w[:], b[32*i:32*i+32])
 	return w
 }
+
+// AreWords reports whether each byte slice holds one complete word.
+func AreWords(bs ...[]byte) bool {
+	for _, b := range bs {
+		if len(b) != 32 {
+			return false
+		}
+	}
+	return true
+}
+
+// AddrWord is an address left-padded to a word.
+func AddrWord(a [20]byte) Word {
+	var w Word
+	copy(w[12:], a[:])
+	return w
+}
+
+// WordAddr reads an address word.
+func WordAddr(w Word) ([20]byte, error) {
+	var a [20]byte
+	if !IsZero(w[:12]) {
+		return a, ErrNarrow
+	}
+	copy(a[:], w[12:])
+	return a, nil
+}
+
+// IsZero reports whether every byte is zero.
+func IsZero(b []byte) bool { return bytes.Equal(b, make([]byte, len(b))) }
+
+var (
+	ErrOrder   = errors.New("vrschema: not strictly ascending")
+	ErrOffset  = errors.New("vrschema: non-canonical ABI offset")
+	ErrPadding = errors.New("vrschema: nonzero ABI padding")
+)

@@ -3,12 +3,12 @@ package posclosure
 import (
 	"bytes"
 	"errors"
-	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/handoffbundle"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -16,7 +16,7 @@ import (
 type fakeHistory struct {
 	old      *types.RootTrustBaseV1
 	confHash []byte
-	ids      []evmassign.Identity
+	ids      []assignment.Identity
 	assign   [32]byte
 	tbErr    error
 	asgErr   error
@@ -28,7 +28,7 @@ func (h *fakeHistory) TrustBase(epoch uint64) (*types.RootTrustBaseV1, votesig.C
 	h.epochs = append(h.epochs, epoch)
 	return h.old, votesig.Config{Scheme: votesig.SchemeLegacy}, h.tbErr
 }
-func (h *fakeHistory) Assignment(round uint64) ([]byte, []evmassign.Identity, [32]byte, error) {
+func (h *fakeHistory) Assignment(round uint64) ([]byte, []assignment.Identity, [32]byte, error) {
 	h.rounds = append(h.rounds, round)
 	return h.confHash, h.ids, h.assign, h.asgErr
 }
@@ -36,7 +36,7 @@ func (h *fakeHistory) Assignment(round uint64) ([]byte, []evmassign.Identity, [3
 func closureFixture(t *testing.T) (handoffbundle.Fixture, handoffdelivery.Bundle, *fakeHistory, ClosureVerifier) {
 	f := handoffbundle.New(t)
 	b := handoffdelivery.Bundle{Proof: f.Proof, Body: f.Body, Snapshot: f.Snapshot}
-	h := &fakeHistory{old: f.Old, confHash: f.ConfHash, ids: []evmassign.Identity{{Weight: 1}}, assign: [32]byte{0xa5}}
+	h := &fakeHistory{old: f.Old, confHash: f.ConfHash, ids: []assignment.Identity{{Weight: 1}}, assign: [32]byte{0xa5}}
 	return f, b, h, ClosureVerifier{Partition: f.Partition, Shard: f.Shard, History: h}
 }
 

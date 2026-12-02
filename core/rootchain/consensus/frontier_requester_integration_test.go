@@ -5,9 +5,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,33 +17,55 @@ import (
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/stretchr/testify/require"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontierclient"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontierrequester"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontiertransport"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/internal/frontiercodec"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctest "github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/admission/progress"
-	"github.com/unicitynetwork/bft-core/evm/certifiedrecords/store"
-	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
-	"github.com/unicitynetwork/bft-core/evm/registry/proof"
-	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-type requesterAdmissionTrust struct{ trust *types.RootTrustBaseV1 }
-
-func (t requesterAdmissionTrust) GetByEpoch(context.Context, uint64) (*types.RootTrustBaseV1, error) {
-	return t.trust, nil
+type requesterAdmission struct {
+	mu            sync.Mutex
+	binding       [32]byte
+	closed        bool
+	first, latest *types.UnicityCertificate
+	trust         *types.RootTrustBaseV1
+	partition     types.PartitionID
+	shard         types.ShardID
+	conf          []byte
 }
 
-type requesterAdmissionGate struct{}
+func (a *requesterAdmission) EvidenceProfileBinding() [32]byte { return a.binding }
 
-func (requesterAdmissionGate) WithinFinality(ctx context.Context, f func() error) error {
-	if err := ctx.Err(); err != nil {
-		return err
+func (a *requesterAdmission) BootstrapState() observation.BootstrapAdmissionState {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return observation.BootstrapAdmissionState{Closed: a.closed, BootstrapInvalidated: a.first != nil}
+}
+
+func (a *requesterAdmission) Close() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.closed = true
+}
+
+func (a *requesterAdmission) AcknowledgePair(uc *types.UnicityCertificate, tr *certification.TechnicalRecord) (bool, error) {
+	if err := uc.Verify(a.trust, crypto.SHA256, a.partition, a.shard, a.conf); err != nil {
+		return false, err
 	}
-	return f()
+	if err := tr.HashMatches(uc.TRHash); err != nil {
+		return false, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.first == nil {
+		a.first = uc
+	}
+	a.latest = uc
+	return true, nil
 }
 
 func TestFrontierRequesterRealManagersAndCommittedCutEndToEnd(t *testing.T) {
@@ -63,34 +83,9 @@ func TestReviewReceiptRejectsClosedAdmission(t *testing.T) {
 func runFrontierRequesterIntegration(t *testing.T, scenario string) {
 	t.Helper()
 	shardNodes, shardInfos := rctest.CreateTestNodes(t, 1)
-	var origin registrygenesis.GenesisOrigin
-	cms, _ := createConsensusManagersWithPDR(t, 4, shardInfos, func(tb *types.RootTrustBaseV1) []Option {
+	cms, _ := createConsensusManagersWithOptions(t, 4, shardInfos, func(tb *types.RootTrustBaseV1) []Option {
 		return []Option{WithFrontierSampler(FrontierSamplerConfig{TrustBase: tb, QueueSize: 2, MaxPending: 4}), WithFrontierSigning()}
-	}, nil, func(pdr *types.PartitionDescriptionRecord) {
-		pdr.PartitionParams = map[string]string{registrygenesis.ChainIDParam: "1337"}
-		artifact, prepareErr := registrygenesis.PinnedArtifact()
-		require.NoError(t, prepareErr)
-		pins := registrygenesis.Pins{RootEpoch: 1, RegistryCodeHash: artifact.CodeHash, SystemAddress: registrygenesis.SystemAddress, RegistryAddress: registryproof.RegistryAddress}
-		generated, prepareErr := registrygenesis.Generate(pdr, pins, artifact, registrygenesis.DefaultEVMParams)
-		require.NoError(t, prepareErr)
-		var doc map[string]json.RawMessage
-		require.NoError(t, json.Unmarshal(generated.GenesisJSON(), &doc))
-		var alloc map[string]json.RawMessage
-		require.NoError(t, json.Unmarshal(doc["alloc"], &alloc))
-		for key := range alloc {
-			if strings.EqualFold(strings.TrimPrefix(key, "0x"), strings.TrimPrefix(registryproof.RegistryAddress.Hex(), "0x")) {
-				delete(alloc, key)
-			}
-		}
-		doc["alloc"], _ = json.Marshal(alloc)
-		source, _ := json.Marshal(doc)
-		prepared, prepareErr := registrygenesis.PrepareGenesisJSON(pdr, pins, artifact, source, registrygenesis.GenesisJSONLimits{})
-		require.NoError(t, prepareErr)
-		full, prepareErr := prepared.FullConfig()
-		require.NoError(t, prepareErr)
-		*pdr = *full
-		origin = prepared.Origin()
-	})
+	}, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	var running atomic.Int32
 	for _, cm := range cms {
@@ -106,7 +101,8 @@ func runFrontierRequesterIntegration(t *testing.T, scenario string) {
 	require.NoError(t, err)
 	conf, err := pdr.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	originIdentity := origin.Identity().Bytes()
+	genesisOrigin := sha256.Sum256([]byte("test genesis origin"))
+	originIdentity := genesisOrigin[:]
 	contextValue := frontiercodec.Context{NetworkID: pdr.NetworkID, PartitionID: pdr.PartitionID, CanonicalShardBytes: pdr.ShardID.Bytes(), FullShardConfHash: conf, RootEpoch: cms[0].frontier.trust.Epoch, GenesisOriginIdentity: originIdentity}
 	for _, cm := range cms {
 		manager := cm
@@ -229,16 +225,11 @@ func runFrontierRequesterIntegration(t *testing.T, scenario string) {
 		require.NoError(t, clientHost.Connect(ctx, peer.AddrInfo{ID: rootHost.ID(), Addrs: rootHost.Addrs()}))
 	}
 
-	progressStore, err := configuredprogress.OpenConfiguredV2(t.TempDir()+"/requester-progress.db", configuredprogress.Settings{Retain: 2})
+	trust := cms[0].frontier.trust
+	pins := observation.ObservationContextV2{NetworkID: pdr.NetworkID, PartitionID: pdr.PartitionID, ShardID: pdr.ShardID, ShardConfHash: conf, RootEpoch: trust.Epoch}
+	profileBinding, err := observation.AdmissionProfileBindingV2(pins, trust, originIdentity)
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, progressStore.Close()) })
-	trust := requesterAdmissionTrust{cms[0].frontier.trust}
-	progressContext := configuredprogress.Context{Origin: origin, Observation: observation.ObservationContextV2{NetworkID: pdr.NetworkID, PartitionID: pdr.PartitionID, ShardID: pdr.ShardID, ShardConfHash: conf, RootEpoch: contextValue.RootEpoch, TrustBases: trust}, Record: certifiedstore.Context{NetworkID: pdr.NetworkID, PartitionID: pdr.PartitionID, ShardID: pdr.ShardID, FullShardConfHash: conf, Registry: origin.ProofContext(), TrustBases: trust}}
-	_, _, err = progressStore.Initialize(context.Background(), progressContext)
-	require.NoError(t, err)
-	admission, err := configuredprogress.NewAdmissionCoordinator(ctx, configuredprogress.AdmissionConfig{Store: progressStore, Context: progressContext, Gate: requesterAdmissionGate{}, Invalidate: func() {}, Deliver: func(context.Context, rootinput.VerifiedObservationV2) error { return nil }})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, admission.Close()) })
+	admission := &requesterAdmission{binding: profileBinding, trust: trust, partition: pdr.PartitionID, shard: pdr.ShardID, conf: conf}
 	peers := make([]frontierrequester.RootPeer, len(rootHosts))
 	for i, rootHost := range rootHosts {
 		peers[i] = frontierrequester.RootPeer{Author: cms[i].id.String(), PeerID: rootHost.ID()}
@@ -276,7 +267,7 @@ func runFrontierRequesterIntegration(t *testing.T, scenario string) {
 	}
 	if scenario == "closed-admission" {
 		require.True(t, replacement.Receipt.Valid())
-		require.NoError(t, admission.Close())
+		admission.Close()
 		require.ErrorIs(t, requester.Validate(replacement.Receipt), frontierrequester.ErrInvalidated)
 		_, err = requester.Resolve(replacement.Receipt)
 		require.ErrorIs(t, err, frontierrequester.ErrInvalidated)
@@ -304,9 +295,10 @@ func runFrontierRequesterIntegration(t *testing.T, scenario string) {
 		var pair frontiercodec.Pair
 		require.NoError(t, types.Cbor.Unmarshal(response.CanonicalBytes(), &wire))
 		require.NoError(t, types.Cbor.Unmarshal(wire.Pair, &pair))
-		_, err = admission.Submit(context.Background(), pair.UC, pair.TR)
+		retained, err := admission.AcknowledgePair(pair.UC, pair.TR)
+		require.True(t, retained)
 		require.NoError(t, err)
-		require.True(t, admission.Status().BootstrapInvalidated)
+		require.True(t, admission.BootstrapState().BootstrapInvalidated)
 		require.ErrorIs(t, requester.Validate(replacement.Receipt), frontierrequester.ErrInvalidated)
 		_, err = requester.Resolve(replacement.Receipt)
 		require.ErrorIs(t, err, frontierrequester.ErrInvalidated)
@@ -333,10 +325,12 @@ func runFrontierRequesterIntegration(t *testing.T, scenario string) {
 		t.Fatal("requester did not drain late ordinary response")
 	}
 	require.ErrorIs(t, ordinary.Err, frontierrequester.ErrOrdinary)
-	status := admission.Status()
-	require.True(t, status.BootstrapInvalidated)
-	require.NotEmpty(t, status.FirstOrdinaryPair)
-	require.NotEmpty(t, status.LatestOrdinaryPair)
+	require.True(t, admission.BootstrapState().BootstrapInvalidated)
+	admission.mu.Lock()
+	first, latest := admission.first, admission.latest
+	admission.mu.Unlock()
+	require.NotNil(t, first)
+	require.NotNil(t, latest)
 
 	canceled, cancelImmediately := context.WithCancel(context.Background())
 	cancelImmediately()

@@ -8,10 +8,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -42,16 +42,16 @@ func (f *assignmentFixture) addAggregator(t *testing.T) aggregatorShard {
 
 // replace builds the candidate change replacing the shard's key set; every successor key signs the possession proof for the
 // fixture's context. mutate edits the successor before it is signed.
-func (f *assignmentFixture) replace(t *testing.T, a aggregatorShard, installed *types.PartitionDescriptionRecord, mutate func(*types.PartitionDescriptionRecord)) evmassign.Change {
+func (f *assignmentFixture) replace(t *testing.T, a aggregatorShard, installed *types.PartitionDescriptionRecord, mutate func(*types.PartitionDescriptionRecord)) assignment.Change {
 	t.Helper()
 	succ, err := epochtrust.NewSuccessor(installed, []*types.NodeInfo{a.nextKey.info})
 	require.NoError(t, err)
 	if mutate != nil {
 		mutate(succ)
 	}
-	p, err := evmassign.SignPoP(a.nextKey.signer, f.pop, succ, a.nextKey.id)
+	p, err := assignment.SignPoP(a.nextKey.signer, f.pop, succ, a.nextKey.id)
 	require.NoError(t, err)
-	ch, err := evmassign.EncodeReplaceShardValidators(installed.PartitionID, installed.ShardID, installed, succ, []evmassign.PoP{p})
+	ch, err := assignment.EncodeReplaceShardValidators(installed.PartitionID, installed.ShardID, installed, succ, []assignment.PoP{p})
 	require.NoError(t, err)
 	return ch
 }
@@ -59,30 +59,30 @@ func (f *assignmentFixture) replace(t *testing.T, a aggregatorShard, installed *
 func TestFreezeAdmitsAnAggregatorKeyReplacementOnlyWhenItReplacesTheInstalledConfiguration(t *testing.T) {
 	cases := []struct {
 		name   string
-		change func(t *testing.T, f *assignmentFixture, a aggregatorShard) []evmassign.Change
+		change func(t *testing.T, f *assignmentFixture, a aggregatorShard) []assignment.Change
 		want   error
 	}{
-		{"a key replacement of an existing shard", func(t *testing.T, f *assignmentFixture, a aggregatorShard) []evmassign.Change {
-			return []evmassign.Change{f.replace(t, a, a.conf, nil)}
+		{"a key replacement of an existing shard", func(t *testing.T, f *assignmentFixture, a aggregatorShard) []assignment.Change {
+			return []assignment.Change{f.replace(t, a, a.conf, nil)}
 		}, nil},
-		{"a proof_type change", func(t *testing.T, f *assignmentFixture, a aggregatorShard) []evmassign.Change {
-			return []evmassign.Change{f.replace(t, a, a.conf, func(s *types.PartitionDescriptionRecord) { s.PartitionParams["proof_type"] = "sp1" })}
-		}, evmassign.ErrConfig},
-		{"a replacement of a configuration that is not the installed one", func(t *testing.T, f *assignmentFixture, a aggregatorShard) []evmassign.Change {
+		{"a proof_type change", func(t *testing.T, f *assignmentFixture, a aggregatorShard) []assignment.Change {
+			return []assignment.Change{f.replace(t, a, a.conf, func(s *types.PartitionDescriptionRecord) { s.PartitionParams["proof_type"] = "sp1" })}
+		}, assignment.ErrConfig},
+		{"a replacement of a configuration that is not the installed one", func(t *testing.T, f *assignmentFixture, a aggregatorShard) []assignment.Change {
 			stale := *a.conf
 			stale.T2Timeout += time.Second
-			return []evmassign.Change{f.replace(t, a, &stale, nil)}
+			return []assignment.Change{f.replace(t, a, &stale, nil)}
 		}, handoffstate.ErrCandidateContext},
-		{"a shard that does not exist", func(t *testing.T, f *assignmentFixture, a aggregatorShard) []evmassign.Change {
+		{"a shard that does not exist", func(t *testing.T, f *assignmentFixture, a aggregatorShard) []assignment.Change {
 			ghost := *a.conf
 			ghost.PartitionID = 77
-			return []evmassign.Change{f.replace(t, a, &ghost, nil)}
-		}, evmassign.ErrChange},
-		{"a reserved kind", func(t *testing.T, f *assignmentFixture, a aggregatorShard) []evmassign.Change {
+			return []assignment.Change{f.replace(t, a, &ghost, nil)}
+		}, assignment.ErrChange},
+		{"a reserved kind", func(t *testing.T, f *assignmentFixture, a aggregatorShard) []assignment.Change {
 			ch := f.replace(t, a, a.conf, nil)
-			ch.Kind = evmassign.ChangeUpdatePartition
-			return []evmassign.Change{ch}
-		}, evmassign.ErrUnsupportedChange},
+			ch.Kind = assignment.ChangeUpdatePartition
+			return []assignment.Change{ch}
+		}, assignment.ErrUnsupportedChange},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,7 +107,7 @@ func TestFreezeAdmitsAnAggregatorKeyReplacementOnlyWhenItReplacesTheInstalledCon
 		a := f.addAggregator(t)
 		f.installShard(t, a.conf, func(si *ShardInfo) { si.TR.Epoch = si.IR.Epoch + 1 })
 		f.shard = types.PartitionShardID{PartitionID: 8, ShardID: f.current.ShardID.Key()}
-		f.changes = []evmassign.Change{f.replace(t, a, a.conf, nil)}
+		f.changes = []assignment.Change{f.replace(t, a, a.conf, nil)}
 		err := f.admit(t, f.build(t, f.candidate(t)))
 		require.ErrorIs(t, err, ErrAssignmentAckPending)
 	})
@@ -117,7 +117,7 @@ func TestFreezeAdmitsAnAggregatorKeyReplacementOnlyWhenItReplacesTheInstalledCon
 		binding, err := p.chain(t).Supersession()
 		require.NoError(t, err)
 		_ = p.supersedeWith(t, binding, 8) // builds the supersession fixture state (committee shift, new EVM set)
-		p.f.changes = []evmassign.Change{p.f.replace(t, a, a.conf, nil)}
+		p.f.changes = []assignment.Change{p.f.replace(t, a, a.conf, nil)}
 		built := p.f.build(t, p.f.candidate(t))
 		p.store.handoffAuth = fixedParentAuthority{predecessor: p.body1, parent: p.f.parent, root: p.f.baseCommittee}
 		s := supersession{p: p, built: built}
@@ -125,7 +125,7 @@ func TestFreezeAdmitsAnAggregatorKeyReplacementOnlyWhenItReplacesTheInstalledCon
 		require.NoError(t, err)
 		_, err = s.addEpoch2(t, p.store, 9, built.freeze.Bytes(), built.companion)
 		require.ErrorIs(t, err, ErrHandoffRecord)
-		require.ErrorIs(t, err, evmassign.ErrChange)
+		require.ErrorIs(t, err, assignment.ErrChange)
 	})
 }
 
@@ -137,7 +137,7 @@ func TestAggregatorKeyReplacementActivatesAtTheBoundaryAndSurvivesRestart(t *tes
 	f.useRealOrchestration(t)
 	f.seedFees(t)
 	a := f.addAggregator(t)
-	f.changes = []evmassign.Change{f.replace(t, a, a.conf, nil)}
+	f.changes = []assignment.Change{f.replace(t, a, a.conf, nil)}
 	h := f.commitAssignment(t)
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
@@ -275,7 +275,7 @@ func TestRetiredKeyRequestIsNotCertifiedInTheActivationBlockOrTheNext(t *testing
 	f.useRealOrchestration(t)
 	f.seedFees(t)
 	a := f.addAggregator(t)
-	f.changes = []evmassign.Change{f.replace(t, a, a.conf, nil)}
+	f.changes = []assignment.Change{f.replace(t, a, a.conf, nil)}
 	h := f.commitAssignment(t)
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
@@ -332,7 +332,7 @@ func TestRotationKeepingTheNodeIDRefusesTheRetiredKey(t *testing.T) {
 	succ, err := epochtrust.NewSuccessor(f.current, []*types.NodeInfo{f.nextKeys[0].info, f.nextKeys[1].info, f.nextKeys[2].info, f.nextKeys[3].info})
 	require.NoError(t, err)
 	f.succ = succ
-	f.changes = []evmassign.Change{f.replace(t, rotated, a.conf, nil)}
+	f.changes = []assignment.Change{f.replace(t, rotated, a.conf, nil)}
 	h := f.commitAssignment(t)
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)

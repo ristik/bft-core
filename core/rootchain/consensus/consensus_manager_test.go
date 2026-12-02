@@ -921,7 +921,7 @@ func Test_ConsensusManager_messages(t *testing.T) {
 
 		// leader is expected to broadcast proposal message, snoop for it
 		wire := make(chan *abdrc.ProposalMsg, 1)
-		rootNet.SetFirewall(ForwardMsgs(cmLeader.id, cmOther.id, wire))
+		rootNet.SetFirewall(abdrctu.ForwardMsgs(cmLeader.id, cmOther.id, wire))
 
 		si, err := cmLeader.ShardInfo(partitionID, shardID)
 		require.NoError(t, err)

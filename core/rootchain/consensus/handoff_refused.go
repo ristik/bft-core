@@ -11,11 +11,11 @@ import (
 	"sort"
 	"sync"
 
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/monitoring"
 )
 
@@ -195,9 +195,9 @@ func (x *ConsensusManager) HandoffRefusals() []HandoffRefused {
 func handoffRefusalClass(err error) string {
 	switch {
 	case errors.Is(err, storage.ErrVRUnavailable), errors.Is(err, storage.ErrWitnessUnavailable), errors.Is(err, storage.ErrNoWitnessStore),
-		errors.Is(err, storage.ErrAssignmentAckPending), errors.Is(err, vradmit.ErrAckGate), errors.Is(err, vradmit.ErrActivation):
+		errors.Is(err, storage.ErrAssignmentAckPending), errors.Is(err, rootregistry.ErrAckGate), errors.Is(err, rootregistry.ErrActivation):
 		return handoffRefusedLocal
-	case errors.Is(err, vradmit.ErrAdmission), errors.Is(err, storage.ErrVRFreeze):
+	case errors.Is(err, rootregistry.ErrAdmission), errors.Is(err, storage.ErrVRFreeze):
 		return handoffRefusedDeterministic
 	}
 	return handoffRefusedLocal
@@ -258,8 +258,8 @@ func (x *ConsensusManager) noteHandoffRefused(ctx context.Context, key handoffRe
 	x.noteHandoffRefusedMetric(kind, class)
 	e := HandoffRefused{Kind: kind, Epoch: epoch, Attempt: attempt, Reason: err.Error(), FirstRound: round, LastRound: round, Count: 1}
 	copy(e.Body[:], body)
-	if x.vr != nil && x.vr.svc != nil {
-		if p, ok := x.vr.svc.Prepared(); ok && p.Attempt == attempt && p.Body.Identity() == e.Body {
+	if x.vr != nil && x.vr.LeaderState != nil {
+		if p, ok := x.vr.Prepared(); ok && p.Attempt == attempt && p.Body == e.Body {
 			e.Intent, e.Result, e.ExpiresAtProgress = p.Intent, p.Result, p.ExpiresAtProgress
 		}
 	}
@@ -307,8 +307,8 @@ func (x *ConsensusManager) pruneHandoffRefusals(control *handoffstate.ControlSta
 }
 
 func (x *ConsensusManager) heldRefusalIntent() *[32]byte {
-	if x.vr != nil && x.vr.svc != nil {
-		if p, ok := x.vr.svc.Prepared(); ok {
+	if x.vr != nil && x.vr.LeaderState != nil {
+		if p, ok := x.vr.Prepared(); ok {
 			return &p.Intent
 		}
 		return &[32]byte{}

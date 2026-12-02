@@ -12,12 +12,12 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/epoch/delivery"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
@@ -30,7 +30,7 @@ const q3JournalDBFileName = "q3-journal.db"
 func newRootQ3Runtime(journal keyvaluedb.KeyValueDB, genesis *types.RootTrustBaseV1, utbGenesis, b1Registry bool) (*q3active.Runtime, error) {
 	cfg := q3active.Config{DB: journal, Genesis: genesis, UTBGenesis: utbGenesis}
 	if b1Registry {
-		cfg.MemberCeiling = evmassign.B1MaxValidators // the installed registry imports at most 16 members per epoch
+		cfg.MemberCeiling = assignment.B1MaxValidators // the installed registry imports at most 16 members per epoch
 	}
 	rt, err := q3active.New(cfg)
 	if err != nil {
@@ -115,7 +115,7 @@ func installWaitLogger(log *slog.Logger, what string, epoch uint64) func(int, er
 
 // rootHandoffQ3Planner is the V3 plan of the operator endpoint, implemented by a manager wired to a verified Q3 history.
 type rootHandoffQ3Planner interface {
-	PlanHandoffV3(*types.RootTrustBaseV1, *evmassign.Proposal, []byte) (abdrc.HandoffApprovalMsg, error)
+	PlanHandoffV3(*types.RootTrustBaseV1, *assignment.Proposal, []byte) (abdrc.HandoffApprovalMsg, error)
 }
 
 // rootQ3CandidateResponse is a V3 candidate for the operator to collect readiness receipts over.
@@ -129,7 +129,7 @@ type rootQ3CandidateResponse struct {
 
 // rootQ3CandidateHandler returns the candidate PlanV3Candidate derives from this validator's committed state. It registers nothing.
 func rootQ3CandidateHandler(operator interface {
-	PlanV3Candidate(*types.RootTrustBaseV1, *evmassign.Proposal) (consensus.V3Candidate, error)
+	PlanV3Candidate(*types.RootTrustBaseV1, *assignment.Proposal) (consensus.V3Candidate, error)
 }) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !localOperatorRequest(w, r) {

@@ -14,7 +14,6 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/handoffbundle"
 )
 
@@ -59,8 +58,8 @@ func TestHandoffInstallFence(t *testing.T) {
 // certified checkpoint gives the same result; a rule this node lacks that is due still refuses it.
 func TestHandoffInstallsACheckpointAtScheduleCapacity(t *testing.T) {
 	ctx := context.Background()
-	expiry := vrschema.RuleID(vrrules.FreezeCommitExpiryRule)
-	postponed := vrschema.RuleID("postponed")
+	expiry := rules.RuleID(vrrules.FreezeCommitExpiryRule)
+	postponed := rules.RuleID("postponed")
 	sched := []rules.Activation{{RuleID: expiry, ReleaseDigest: vrword.Word{0xcd}, RootEpoch: 1, State: rules.ActLatched}}
 	for i := uint64(1); i <= rules.MaxActivations; i++ {
 		state := uint8(rules.ActSuperseded)

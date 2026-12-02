@@ -20,7 +20,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/readiness"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/engineapi"
 	"github.com/unicitynetwork/bft-go-base/types"
 	basehex "github.com/unicitynetwork/bft-go-base/types/hex"
@@ -243,7 +243,7 @@ func writeQ3CandidateDir(dir string, resp rootQ3CandidateResponse) error {
 		return err
 	}
 	if len(resp.CandidatePreimage) != 0 {
-		c, err := evmassign.DecodeCandidate(resp.CandidatePreimage)
+		c, err := assignment.DecodeCandidate(resp.CandidatePreimage)
 		if err != nil {
 			return fmt.Errorf("the root returned a candidate preimage that does not decode: %w", err)
 		}
@@ -543,13 +543,13 @@ func newQ3Cmd() *cobra.Command {
 				if link.Body.Epoch != epoch || !bytes.Equal(digest[:], link.Evidence.CandidateDigest) {
 					return errors.New("the bundle does not bind the candidate for the requested epoch")
 				}
-				_, _, changes, err := evmassign.DecodeCandidateV6View(bundle.Candidate)
+				_, _, changes, err := assignment.DecodeCandidateV6View(bundle.Candidate)
 				if err != nil {
 					return err
 				}
 				report := struct {
-					Epoch           uint64                         `json:"epoch"`
-					RegistryChanges []evmassign.RegistryChangeView `json:"registryChanges"`
+					Epoch           uint64                          `json:"epoch"`
+					RegistryChanges []assignment.RegistryChangeView `json:"registryChanges"`
 				}{epoch, changes}
 				if err := writeJSONFile(registryChangesOut, report); err != nil {
 					return err

@@ -5,15 +5,15 @@ import (
 	"fmt"
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 )
 
 // VerifyPrimary proves from one certified EVM state root the fixed proof slots of a published primary result and the two custody facts that
 // keep it current. The witness carries exactly two accounts, Election and custody,
 // each pinned by address and code hash; Election must name the pinned custody and the deployment's network word. The facts feed
 // evmassign.VerifyPrimary, which binds them to the candidate.
-func (a Authority) VerifyPrimary(raw []byte, stateRoot [32]byte, resultID [32]byte) (evmassign.PrimaryFacts, error) {
-	var f evmassign.PrimaryFacts
+func (a Authority) VerifyPrimary(raw []byte, stateRoot [32]byte, resultID [32]byte) (assignment.PrimaryFacts, error) {
+	var f assignment.PrimaryFacts
 	w, err := decodeWitness(raw)
 	if err != nil {
 		return f, err
@@ -38,7 +38,7 @@ func (a Authority) VerifyPrimary(raw []byte, stateRoot [32]byte, resultID [32]by
 	return f, errors.Join(election.unused(), custody.unused())
 }
 
-func readPrimary(election, custody reader, pins Pins, resultID [32]byte, f *evmassign.PrimaryFacts) error {
+func readPrimary(election, custody reader, pins Pins, resultID [32]byte, f *assignment.PrimaryFacts) error {
 	for _, c := range []struct {
 		name string
 		r    reader

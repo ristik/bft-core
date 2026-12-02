@@ -19,6 +19,8 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -48,7 +50,7 @@ type Names map[[32]byte]string
 func NewNames(peerIDs []string) (Names, error) {
 	n := Names{}
 	for _, id := range peerIDs {
-		w, err := evmassign.NodeIDWord(id)
+		w, err := possign.NodeIDWord(id)
 		if err != nil {
 			return nil, err
 		}
@@ -69,8 +71,8 @@ type RootContext struct {
 type Output struct {
 	ResultID      [32]byte
 	Attempt       uint64
-	Identities    []evmassign.Identity
-	Authorization *evmassign.Authorization
+	Identities    []assignment.Identity
+	Authorization *assignment.Authorization
 	Validators    []*types.NodeInfo
 	Bindings      []epochtrust.Binding
 	PopHashes     map[uint64][32]byte // custody id -> keccak256 of the stored possession signature
@@ -206,7 +208,7 @@ func build(ctx context.Context, rd Reader, m Modules, resultID [32]byte, root Ro
 		return nil, fmt.Errorf("%w: result %x lost a member's coverage", ErrBuild, resultID)
 	case pub.AssignmentID != res.AssignmentID || pub.Incumbent != res.Predecessor:
 		return nil, fmt.Errorf("%w: the publication does not describe the result", ErrBuild)
-	case len(root.Predecessor) != evmassign.DigestLen || root.Acknowledged == nil:
+	case len(root.Predecessor) != assignment.DigestLen || root.Acknowledged == nil:
 		return nil, fmt.Errorf("%w: the root context is incomplete", ErrBuild)
 	}
 	members, err := read[[]frozen](ctx, b, m.Election, election, "frozenMembers", resultID)
@@ -222,7 +224,7 @@ func build(ctx context.Context, rd Reader, m Modules, resultID [32]byte, root Ro
 	}
 	for i, f := range members {
 		x := jIDs.ids[i]
-		if cid, _ := evmassign.CustodyID(x.StakingID); cid != f.ID || x.Generation != f.Generation || x.Weight != f.Weight || x.RawWeight != f.Raw {
+		if cid, _ := possign.CustodyID(x.StakingID); cid != f.ID || x.Generation != f.Generation || x.Weight != f.Weight || x.RawWeight != f.Raw {
 			return nil, fmt.Errorf("%w: exposure %d is not the election's frozen record", ErrBuild, i)
 		}
 		if jIDs.bindings[i] != f.BindingHash {
@@ -234,19 +236,19 @@ func build(ctx context.Context, rd Reader, m Modules, resultID [32]byte, root Ro
 		return nil, fmt.Errorf("the incumbent committee K: %w", err)
 	}
 	k := kIDs.ids
-	kd, err := evmassign.IdentitiesDigest(k)
+	kd, err := assignment.IdentitiesDigest(k)
 	if err != nil {
 		return nil, err
 	}
-	base, err := evmassign.AssignmentHash(root.Acknowledged, kd)
+	base, err := assignment.AssignmentHash(root.Acknowledged, kd)
 	if err != nil {
 		return nil, err
 	}
-	exposure, err := evmassign.ExposureCommit(k)
+	exposure, err := assignment.ExposureCommit(k)
 	if err != nil {
 		return nil, err
 	}
-	auth := &evmassign.Authorization{Network: root.Network, Chain: root.Chain, Contracts: bytes.Clone(pub.ContractsDigest[:]), ResultID: bytes.Clone(resultID[:]),
+	auth := &assignment.Authorization{Network: root.Network, Chain: root.Chain, Contracts: bytes.Clone(pub.ContractsDigest[:]), ResultID: bytes.Clone(resultID[:]),
 		SnapshotDigest: bytes.Clone(pub.SnapshotDigest[:]), BaseRootBodyID: bytes.Clone(root.Predecessor), BaseAssignmentHash: base[:], K: k,
 		ExposureDigest: exposure[:], Policies: bytes.Clone(pub.PolicyDigest[:])}
 	if _, err := auth.Digest(); err != nil {
@@ -256,7 +258,7 @@ func build(ctx context.Context, rd Reader, m Modules, resultID [32]byte, root Ro
 	for _, x := range jIDs.ids {
 		out.Validators = append(out.Validators, &types.NodeInfo{NodeID: x.EVMNodeID, SigKey: bytes.Clone(x.EVMKey), Stake: x.Weight})
 		out.Bindings = append(out.Bindings, epochtrust.Binding{RootNodeID: x.RootNodeID, EVMNodeID: x.EVMNodeID})
-		cid, _ := evmassign.CustodyID(x.StakingID)
+		cid, _ := possign.CustodyID(x.StakingID)
 		var h [32]byte
 		var o []any
 		if o, err = b.call(ctx, m.Election, election, "popHash", resultID, cid); err != nil {
@@ -291,7 +293,7 @@ func decodeExposure(o []any) (exposureView, error) {
 }
 
 type committee struct {
-	ids      []evmassign.Identity
+	ids      []assignment.Identity
 	bindings [][32]byte
 }
 
@@ -317,7 +319,7 @@ func (b builder) identities(ctx context.Context, assignmentID [32]byte, names Na
 			return committee{}, err
 		}
 		if len(out.ids) > 0 {
-			if prev, _ := evmassign.CustodyID(out.ids[len(out.ids)-1].StakingID); e.ID <= prev {
+			if prev, _ := possign.CustodyID(out.ids[len(out.ids)-1].StakingID); e.ID <= prev {
 				return committee{}, fmt.Errorf("%w: custody reported the exposures of %x out of identity order", ErrBuild, assignmentID)
 			}
 		}
@@ -357,10 +359,10 @@ func (b builder) identities(ctx context.Context, assignmentID [32]byte, names Na
 		if !ok1 || !ok2 {
 			return committee{}, fmt.Errorf("%w: member %d", ErrUnknownNode, e.ID)
 		}
-		var sid [evmassign.StakingIDLen]byte
-		binary.BigEndian.PutUint64(sid[evmassign.StakingIDLen-8:], e.ID)
+		var sid [assignment.StakingIDLen]byte
+		binary.BigEndian.PutUint64(sid[assignment.StakingIDLen-8:], e.ID)
 		ld := evmassign.LotsDigest(lotIDs)
-		out.ids = append(out.ids, evmassign.Identity{StakingID: sid[:], Generation: e.Generation, RootNodeID: rootID, RootKey: d.RootKey, EVMNodeID: evmID,
+		out.ids = append(out.ids, assignment.Identity{StakingID: sid[:], Generation: e.Generation, RootNodeID: rootID, RootKey: d.RootKey, EVMNodeID: evmID,
 			EVMKey: d.EvmKey, Weight: e.Weight, RawWeight: e.RawWeight, OperatorPayee: e.OperatorPayee[:], ExposureDigest: ld[:]})
 		out.bindings = append(out.bindings, bh)
 	}
@@ -401,17 +403,17 @@ func (r RPCReader) Call(ctx context.Context, to [20]byte, data []byte) ([]byte, 
 
 // CheckPoPs orders the relayer's collected EVM possession proofs by member and checks them against what the election stored: one proof per
 // frozen member, by the member's own key, whose signature hashes to the stored proof hash. (The root checks the signatures themselves.)
-func CheckPoPs(out *Output, pops []evmassign.EVMPoP) ([]evmassign.EVMPoP, error) {
-	byID := map[uint64]evmassign.EVMPoP{}
+func CheckPoPs(out *Output, pops []assignment.EVMPoP) ([]assignment.EVMPoP, error) {
+	byID := map[uint64]assignment.EVMPoP{}
 	for _, p := range pops {
 		if _, dup := byID[p.ID]; dup {
 			return nil, fmt.Errorf("%w: two proofs for member %d", ErrBuild, p.ID)
 		}
 		byID[p.ID] = p
 	}
-	ordered := make([]evmassign.EVMPoP, 0, len(out.Identities))
+	ordered := make([]assignment.EVMPoP, 0, len(out.Identities))
 	for _, x := range out.Identities {
-		cid, err := evmassign.CustodyID(x.StakingID)
+		cid, err := possign.CustodyID(x.StakingID)
 		if err != nil {
 			return nil, err
 		}

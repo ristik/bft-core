@@ -5,13 +5,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-go-base/types"
-
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // The largest legitimate activation a signing authority is handed fits the operator frame (astra on #1087): a coupled handoff to the
@@ -20,9 +19,9 @@ import (
 // MaxFrameBytes, and the transport carries it to the authority (which refuses it here only because this authority has no lineage pin).
 // The B1 registry ceiling (16) is the deployed bound; the Q3 body's own (256) is measured too.
 func TestTheLargestLegitimateActivationFitsTheOperatorFrame(t *testing.T) {
-	for name, members := range map[string]int{"B1 registry ceiling": evmassign.B1MaxValidators, "Q3 body ceiling": q3format.MaxMembers} {
+	for name, members := range map[string]int{"B1 registry ceiling": assignment.B1MaxValidators, "Q3 body ceiling": q3format.MaxMembers} {
 		t.Run(name, func(t *testing.T) {
-			if members > evmassign.B1MaxValidators && testing.Short() {
+			if members > assignment.B1MaxValidators && testing.Short() {
 				t.Skip("a 256-member fixture")
 			}
 			weights := make([]uint64, members)

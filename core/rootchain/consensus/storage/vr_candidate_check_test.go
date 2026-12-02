@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 )
 
 // BlockStore.VRCandidateCheck (#1306) judges over the block of the parent round with the store's orchestration and handoff authority: a
@@ -20,10 +20,10 @@ func TestBlockStoreVRCandidateCheckJudgesOverTheParentBlock(t *testing.T) {
 
 	err := s.VRCandidateCheck(root.GetRound()+100, root.GetRound()+101, []byte{1}, q3format.BodyV3{}, 0, nil)
 	require.ErrorIs(t, err, ErrVRUnavailable, "no parent block: the check cannot judge")
-	require.NotErrorIs(t, err, vradmit.ErrAdmission)
+	require.NotErrorIs(t, err, rootregistry.ErrAdmission)
 
 	err = s.VRCandidateCheck(root.GetRound(), root.GetRound()+1, []byte{1}, q3format.BodyV3{}, 0, nil)
-	require.ErrorIs(t, err, vradmit.ErrH3, "the held parent's check judges the candidate")
+	require.ErrorIs(t, err, rootregistry.ErrH3, "the held parent's check judges the candidate")
 
 	saved := s.handoffAuth
 	s.handoffAuth = nil

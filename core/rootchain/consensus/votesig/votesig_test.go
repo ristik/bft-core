@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 // The expected bytes below were produced by an independent encoder (not by this package) from the semantic inputs.
@@ -86,26 +85,6 @@ func TestExactBytes(t *testing.T) {
 	require.Equal(t, []any{votesig.VoteTag, uint64(5), cfg.VoteDomain(), vh[:], seq(0xc0), uint64(69998)}, arr)
 	require.Equal(t, "root-vote/"+hex.EncodeToString(cfg.Genesis[:]), cfg.VoteDomain())
 	require.Equal(t, "root-timeout/"+hex.EncodeToString(cfg.Genesis[:]), cfg.TimeoutDomain())
-}
-
-// The D5 model in evmroot is the specification's executable form: for the same inputs the production encoder and the model
-// produce the same bytes, with the message domain being Dv.
-func TestMatchesTheD5Model(t *testing.T) {
-	cfg := testConfig()
-	vi, commit := testVote()
-	model := evmroot.VoteInfo{Network: cfg.Network, MessageDomain: cfg.VoteDomain(), VotingEpoch: vi.Epoch, VotingRound: vi.Round, ParentRound: vi.Parent, ExecStateHash: vi.Exec[:]}
-	want := model.Hash()
-	got, err := cfg.VoteInfoHash(vi)
-	require.NoError(t, err)
-	require.Equal(t, [32]byte(want), got)
-
-	for name, c := range map[string]votesig.Commit{"committing": commit, "non-committing": {}} {
-		lci := evmroot.LedgerCommitInfo{VoteInfoHash: want[:], CommitStateHash: c.Hash, CommitRound: c.Round}
-		require.True(t, lci.BindsVoteInfo(model))
-		pv, err := cfg.VotePreimage(vi, c)
-		require.NoError(t, err)
-		require.Equal(t, evmroot.SigningPreimage(model, lci), pv, name)
-	}
 }
 
 func TestStatementValidation(t *testing.T) {

@@ -25,16 +25,6 @@ func (x *ConsensusManager) SetRejectionProposer(rp storage.RejectProposer) {
 // RejectionProposer is the installed RejectResult builder, nil when there is none.
 func (x *ConsensusManager) RejectionProposer() storage.RejectProposer { return x.rejectionProposer() }
 
-// VRPresence is the readyBitmap of an expiry RejectResult v2 of the result: the successors whose verified possession proof this root's
-// VR handoff service holds for the current intent over it (presence only, never evidence). Zero without the VR handoff.
-func (x *ConsensusManager) VRPresence(resultID [32]byte) uint16 {
-	if x.vr == nil || x.vr.svc == nil {
-		return 0
-	}
-	return x.vr.svc.Presence(resultID)
-}
-
-// rejectionProposer is the RejectResult builder of this chain's P85 services, nil when it has none.
 func (x *ConsensusManager) rejectionProposer() storage.RejectProposer {
 	if svc := x.blockStore().PosServices(); svc != nil {
 		return svc.Rejections

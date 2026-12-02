@@ -14,6 +14,7 @@ import (
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/monitoring"
@@ -455,7 +456,7 @@ func PendingSchedules(out *vrhandoff.Output) []rules.Activation {
 	}
 	var res []rules.Activation
 	for _, c := range out.Changes {
-		if uint8(c.Kind) != vrschema.KindScheduleActivation {
+		if uint8(c.Kind) != rootregistry.KindScheduleActivation {
 			continue
 		}
 		s, err := vrschema.DecodeSchedule(c.Payload)

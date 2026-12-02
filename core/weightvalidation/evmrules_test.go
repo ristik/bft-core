@@ -9,8 +9,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -23,13 +23,13 @@ type coupledWorld struct {
 	succ     *types.PartitionDescriptionRecord
 	root     []trust.RootMember
 	bindings []trust.Binding
-	pops     []evmassign.PoP
-	pop      evmassign.PoPContext
-	ids      []evmassign.Identity
-	auth     *evmassign.Authorization
+	pops     []assignment.PoP
+	pop      assignment.PoPContext
+	ids      []assignment.Identity
+	auth     *assignment.Authorization
 }
 
-func (w *coupledWorld) lifecycle() evmassign.Lifecycle { return identityfix.Primary(w.ids, w.auth) }
+func (w *coupledWorld) lifecycle() assignment.Lifecycle { return identityfix.Primary(w.ids, w.auth) }
 
 func newCoupledWorld(t *testing.T, weights ...uint64) *coupledWorld {
 	t.Helper()
@@ -52,7 +52,7 @@ func newCoupledWorld(t *testing.T, weights ...uint64) *coupledWorld {
 	}
 	current := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256,
 		T2Timeout: 5 * time.Second, Epoch: 0, EpochStart: 1, PartitionParams: map[string]string{"seal_registry_genesis": "g"}, Validators: infos}
-	w := &coupledWorld{current: current, pop: evmassign.PoPContext{Network: 5, Predecessor: sha256.Sum256([]byte("p")), Attempt: 1}}
+	w := &coupledWorld{current: current, pop: assignment.PoPContext{Network: 5, Predecessor: sha256.Sum256([]byte("p")), Attempt: 1}}
 	var next []*types.NodeInfo
 	for i, weight := range weights {
 		s, pub := key()
@@ -67,7 +67,7 @@ func newCoupledWorld(t *testing.T, weights ...uint64) *coupledWorld {
 	require.NoError(t, err)
 	w.succ = succ
 	w.ids = identityfix.Identities(w.root, succ, w.bindings)
-	digest, err := evmassign.IdentitiesDigest(w.ids)
+	digest, err := assignment.IdentitiesDigest(w.ids)
 	require.NoError(t, err)
 	w.pop.Identities = digest
 	var oldRoot []trust.RootMember
@@ -77,21 +77,21 @@ func newCoupledWorld(t *testing.T, weights ...uint64) *coupledWorld {
 		oldBindings = append(oldBindings, trust.Binding{RootNodeID: "o" + v.NodeID, EVMNodeID: v.NodeID})
 	}
 	incumbent := identityfix.Identities(oldRoot, current, oldBindings)
-	incDigest, err := evmassign.IdentitiesDigest(incumbent)
+	incDigest, err := assignment.IdentitiesDigest(incumbent)
 	require.NoError(t, err)
-	baseHash, err := evmassign.AssignmentHash(current, incDigest)
+	baseHash, err := assignment.AssignmentHash(current, incDigest)
 	require.NoError(t, err)
 	w.auth = identityfix.Authorization(5, w.pop.Predecessor[:], baseHash, incumbent)
 	for _, v := range succ.Validators {
-		pop, err := evmassign.SignPoP(signers[v.NodeID], w.pop, succ, v.NodeID)
+		pop, err := assignment.SignPoP(signers[v.NodeID], w.pop, succ, v.NodeID)
 		require.NoError(t, err)
 		w.pops = append(w.pops, pop)
 	}
 	return w
 }
 
-func (w *coupledWorld) candidate(r trust.Rules) (evmassign.Candidate, error) {
-	return evmassign.NewCandidateWith(r, w.pop, w.root, w.current, w.succ, w.pops, nil, w.bindings, w.lifecycle(), nil)
+func (w *coupledWorld) candidate(r trust.Rules) (assignment.Candidate, error) {
+	return assignment.NewCandidateWith(r, w.pop, w.root, w.current, w.succ, w.pops, nil, w.bindings, w.lifecycle(), nil)
 }
 
 // A coupled successor with mirrored weights is a candidate only under the weighted rules; the unit rules (the default of every
@@ -103,23 +103,23 @@ func TestWeightedRulesAdmitAMirroredAssignmentAndUnitRulesDoNot(t *testing.T) {
 
 	_, err = w.candidate(trust.UnitRules)
 	require.ErrorIs(t, err, trust.ErrAssignment, "the unit rules refuse a weight of 6")
-	_, err = evmassign.NewCandidate(w.pop, w.root, w.current, w.succ, w.pops, nil, w.bindings, w.lifecycle(), nil)
+	_, err = assignment.NewCandidate(w.pop, w.root, w.current, w.succ, w.pops, nil, w.bindings, w.lifecycle(), nil)
 	require.ErrorIs(t, err, trust.ErrAssignment, "the unit entry point is unchanged")
 
 	raw, err := c.Encode()
 	require.NoError(t, err)
 	digest := sha256.Sum256(raw)
-	ctx := evmassign.BindingContext{PoPContext: w.pop, SuccessorRoot: w.root, Digest: digest[:], ControlPartition: handoffstate.D4ControlPartition}
-	_, _, err = evmassign.VerifyBinding(raw, ctx)
+	ctx := assignment.BindingContext{PoPContext: w.pop, SuccessorRoot: w.root, Digest: digest[:], ControlPartition: handoffstate.D4ControlPartition}
+	_, _, err = assignment.VerifyBinding(raw, ctx)
 	require.ErrorIs(t, err, trust.ErrAssignment, "the binding context defaults to the unit rules")
 	ctx.Rules = EVMRules(ModeWeighted)
-	_, succ, err := evmassign.VerifyBinding(raw, ctx)
+	_, succ, err := assignment.VerifyBinding(raw, ctx)
 	require.NoError(t, err)
-	require.NoError(t, evmassign.VerifyInstalledWith(EVMRules(ModeWeighted), c, succ, w.current, nil))
-	require.ErrorIs(t, evmassign.VerifyInstalled(c, succ, w.current, nil), trust.ErrAssignment)
-	require.ErrorIs(t, evmassign.ValidateAssignmentWith(trust.UnitRules, succ), trust.ErrAssignment)
-	require.NoError(t, evmassign.ValidateAssignmentWith(EVMRules(ModeWeighted), succ))
-	require.NoError(t, evmassign.ValidateSuccessorWith(EVMRules(ModeWeighted), w.current, succ))
+	require.NoError(t, assignment.VerifyInstalledWith(EVMRules(ModeWeighted), c, succ, w.current, nil))
+	require.ErrorIs(t, assignment.VerifyInstalled(c, succ, w.current, nil), trust.ErrAssignment)
+	require.ErrorIs(t, assignment.ValidateAssignmentWith(trust.UnitRules, succ), trust.ErrAssignment)
+	require.NoError(t, assignment.ValidateAssignmentWith(EVMRules(ModeWeighted), succ))
+	require.NoError(t, assignment.ValidateSuccessorWith(EVMRules(ModeWeighted), w.current, succ))
 
 	t.Run("a unit successor is a weighted candidate too", func(t *testing.T) {
 		_, err := newCoupledWorld(t, 1, 1, 1, 1).candidate(EVMRules(ModeWeighted))

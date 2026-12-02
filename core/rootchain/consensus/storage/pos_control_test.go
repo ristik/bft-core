@@ -8,10 +8,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	handoffassign "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -22,7 +22,7 @@ type fakeAuthority struct {
 	seen  []byte
 }
 
-func (a *fakeAuthority) VerifyClosure(witness []byte, closedEpoch uint64) (ClosureFacts, error) {
+func (a *fakeAuthority) VerifyClosure(witness []byte, _ uint64, _ handoffassign.Deployment) (ClosureFacts, error) {
 	a.seen = witness
 	return a.facts, a.err
 }
@@ -36,16 +36,16 @@ func (w fakeWitnesses) Witness(h [32]byte) ([]byte, error) {
 	return nil, errors.New("missing")
 }
 
-func fid(i uint64, weight uint64) evmassign.Identity {
+func fid(i uint64, weight uint64) handoffassign.Identity {
 	sid := make([]byte, 32)
 	sid[31] = byte(i)
 	payee := make([]byte, 20)
 	payee[0] = byte(i)
-	ld := evmassign.LotsDigest([]uint64{i})
+	ld := [32]byte{31: byte(i)}
 	rk, ek := make([]byte, 33), make([]byte, 33)
 	rk[0], ek[0] = 2, 2
 	rk[1], ek[1] = byte(i), byte(i)+100
-	return evmassign.Identity{StakingID: sid, Generation: 1, RootNodeID: "r", RootKey: rk, EVMNodeID: "e", EVMKey: ek, Weight: weight, RawWeight: weight, OperatorPayee: payee, ExposureDigest: ld[:]}
+	return handoffassign.Identity{StakingID: sid, Generation: 1, RootNodeID: "r", RootKey: rk, EVMNodeID: "e", EVMKey: ek, Weight: weight, RawWeight: weight, OperatorPayee: payee, ExposureDigest: ld[:]}
 }
 
 type closeFx struct {
@@ -67,15 +67,12 @@ func word(v uint64) []byte {
 
 func newCloseFx(t *testing.T) *closeFx {
 	t.Helper()
-	dep := PosDeployment{RootNetwork: 7, Deployment: evmassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
-	ids := []evmassign.Identity{fid(1, 6), fid(2, 1)}
+	dep := PosDeployment{RootNetwork: 7, Deployment: handoffassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
+	ids := []handoffassign.Identity{fid(1, 6), fid(2, 1)}
 	asg := [32]byte{0xa5}
-	ed, err := evmassign.AssignmentExposureDigest(dep.Deployment, asg, ids)
-	require.NoError(t, err)
-	kd, err := evmassign.KeyHistoryDigest(ids)
-	require.NoError(t, err)
+	ed, kd := [32]byte{0xc5}, [32]byte{0xc6}
 	hRec, tRoot := [32]byte{0x4a}, [32]byte{0x7e}
-	facts := ClosureFacts{ClosedEpoch: 1, BundleID: [32]byte{0xb0}, HRecordID: hRec, HRound: 100, TerminalRoot: tRoot, AssignmentID: asg, Closed: ids}
+	facts := ClosureFacts{ClosedEpoch: 1, BundleID: [32]byte{0xb0}, HRecordID: hRec, HRound: 100, TerminalRoot: tRoot, AssignmentID: asg, Closed: ids, ExposureDigest: ed, KeyHistoryDigest: kd}
 	data := append(append(append(append(append(asg[:len(asg):len(asg)], word(100)...), hRec[:]...), tRoot[:]...), ed[:]...), kd[:]...)
 	witness := []byte("canonical bundle")
 	f := &closeFx{auth: &fakeAuthority{facts: facts}, witness: witness}
@@ -83,7 +80,7 @@ func newCloseFx(t *testing.T) *closeFx {
 	f.ctl = rctypes.PosControl{Network: 7, ChainID: dep.ChainID, Custody: dep.Custody, OrderingEpoch: 2, OrderingRound: 105, Op: rctypes.OpCloseLiability,
 		Close: &rctypes.CloseContext{ClosedEpoch: 1, BundleSemanticID: facts.BundleID}, Data: data, WitnessHash: sha256.Sum256(witness)}
 	st := rootrecords.NewState(1, 1)
-	st, err = st.Commit(100, 2, 101, true, [32]byte{0xb1})
+	st, err := st.Commit(100, 2, 101, true, [32]byte{0xb1})
 	require.NoError(t, err)
 	st, err = st.Block(2, 105)
 	require.NoError(t, err)
@@ -138,8 +135,8 @@ func TestCloseLiabilityRefusals(t *testing.T) {
 		"a forged key digest":                          func(f *closeFx) { f.ctl.Data = flip(f.ctl.Data, 160) },
 		"the authority rejects":                        func(f *closeFx) { f.auth.err = errors.New("bad terminal proof") },
 		"another witness":                              func(f *closeFx) { f.ctl.WitnessHash[0]++ },
-		"identities that do not match the digests":     func(f *closeFx) { f.auth.facts.Closed = []evmassign.Identity{fid(1, 6), fid(2, 2)} },
-		"identities the digests cannot be formed from": func(f *closeFx) { f.auth.facts.Closed = []evmassign.Identity{fid(2, 1), fid(1, 6)} },
+		"identities that do not match the digests":     func(f *closeFx) { f.auth.facts.ExposureDigest[0]++ },
+		"identities the digests cannot be formed from": func(f *closeFx) { f.auth.facts.DigestError = errors.New("malformed identities") },
 	}
 	for name, mut := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -230,7 +227,7 @@ func newEVMFx(t *testing.T, op uint64) *evmFx {
 	t.Helper()
 	witness := []byte("accounts")
 	evm := &fakeEVM{}
-	dep := PosDeployment{RootNetwork: 7, Deployment: evmassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
+	dep := PosDeployment{RootNetwork: 7, Deployment: handoffassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
 	f := &evmFx{evm: evm}
 	f.svc = &PosServices{Deployment: dep, Authority: &fakeAuthority{}, Witnesses: fakeWitnesses{sha256.Sum256(witness): witness}, EVM: evm}
 	st := rootrecords.NewState(1, 1)
@@ -432,7 +429,7 @@ func TestAbortClosesTheSessionOfARetainedPrimaryOnly(t *testing.T) {
 	f := newAssignmentFixture(t)
 	primary := f.candidate(t)
 	recovery := primary
-	recovery.Kind, recovery.PoPs, recovery.ReplacedAssignment = evmassign.KindRecovery, nil, bytes.Repeat([]byte{1}, 32)
+	recovery.Kind, recovery.PoPs, recovery.ReplacedAssignment = handoffassign.KindRecovery, nil, bytes.Repeat([]byte{1}, 32)
 	pEnc, err := primary.Encode()
 	require.NoError(t, err)
 	rEnc, err := recovery.Encode()
@@ -494,15 +491,12 @@ func TestClosureIsMandatoryInTheSuccessorsFirstOrdinaryBlock(t *testing.T) {
 	assignment, err := h.candidate.AssignmentID()
 	require.NoError(t, err)
 
-	dep := PosDeployment{RootNetwork: 5, Deployment: evmassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
-	closed := []evmassign.Identity{fid(1, 6), fid(2, 1)}
-	ed, err := evmassign.AssignmentExposureDigest(dep.Deployment, assignment, closed)
-	require.NoError(t, err)
-	kd, err := evmassign.KeyHistoryDigest(closed)
-	require.NoError(t, err)
+	dep := PosDeployment{RootNetwork: 5, Deployment: handoffassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
+	closed := []handoffassign.Identity{fid(1, 6), fid(2, 1)}
+	ed, kd := [32]byte{0xc5}, [32]byte{0xc6}
 	hRec, tRoot := [32]byte{0x4a}, [32]byte{0x7e}
 	witness := []byte("bundle")
-	facts := ClosureFacts{ClosedEpoch: 1, BundleID: [32]byte{0xb0}, HRecordID: hRec, HRound: 4, TerminalRoot: tRoot, AssignmentID: assignment, Closed: closed}
+	facts := ClosureFacts{ClosedEpoch: 1, BundleID: [32]byte{0xb0}, HRecordID: hRec, HRound: 4, TerminalRoot: tRoot, AssignmentID: assignment, Closed: closed, ExposureDigest: ed, KeyHistoryDigest: kd}
 	data := append(append(append(append(append(assignment[:len(assignment):len(assignment)], word(4)...), hRec[:]...), tRoot[:]...), ed[:]...), kd[:]...)
 	control := func(epoch, oe, or uint64) (rctypes.PosControl, error) {
 		return rctypes.PosControl{Network: 5, ChainID: dep.ChainID, Custody: dep.Custody, OrderingEpoch: oe, OrderingRound: or, Op: rctypes.OpCloseLiability,
@@ -606,15 +600,12 @@ func ackedEpochTwo(t *testing.T, evm *fakeEVM, stop uint64) (*BlockStore, *PosSe
 	h := f.commitAssignment(t)
 	assignment, err := h.candidate.AssignmentID()
 	require.NoError(t, err)
-	dep := PosDeployment{RootNetwork: 5, Deployment: evmassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
-	closed := []evmassign.Identity{fid(1, 6), fid(2, 1)}
-	ed, err := evmassign.AssignmentExposureDigest(dep.Deployment, assignment, closed)
-	require.NoError(t, err)
-	kd, err := evmassign.KeyHistoryDigest(closed)
-	require.NoError(t, err)
+	dep := PosDeployment{RootNetwork: 5, Deployment: handoffassign.Deployment{NetworkWord: [32]byte{1}, ChainID: [32]byte{31: 9}, Custody: [20]byte{19: 5}}}
+	closed := []handoffassign.Identity{fid(1, 6), fid(2, 1)}
+	ed, kd := [32]byte{0xc5}, [32]byte{0xc6}
 	hRec, tRoot := [32]byte{0x4a}, [32]byte{0x7e}
 	bundle, retire := []byte("bundle"), []byte("accounts")
-	facts := ClosureFacts{ClosedEpoch: 1, BundleID: [32]byte{0xb0}, HRecordID: hRec, HRound: 4, TerminalRoot: tRoot, AssignmentID: assignment, Closed: closed}
+	facts := ClosureFacts{ClosedEpoch: 1, BundleID: [32]byte{0xb0}, HRecordID: hRec, HRound: 4, TerminalRoot: tRoot, AssignmentID: assignment, Closed: closed, ExposureDigest: ed, KeyHistoryDigest: kd}
 	data := append(append(append(append(append(assignment[:len(assignment):len(assignment)], word(4)...), hRec[:]...), tRoot[:]...), ed[:]...), kd[:]...)
 	svc := &PosServices{Deployment: dep, Authority: &fakeAuthority{facts: facts},
 		Witnesses: fakeWitnesses{sha256.Sum256(bundle): bundle, sha256.Sum256(retire): retire}, EVM: evm}

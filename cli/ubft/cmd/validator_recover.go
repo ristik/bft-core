@@ -415,7 +415,7 @@ func signDelegation(ctx context.Context, ch *validatorChain, election common.Add
 		if want := evmassign.DelegationDigest(network, chainWord, election, dreq); want != digest {
 			return nil, nil, fmt.Errorf("%w: the election's delegation digest %x is not the one the authority signs (%x): the deployment's network word or chain differs from custody's", ErrValidator, digest, want)
 		}
-		evmSig, err = keys.EVMAuth.DelegationPossession(ctx, signingauthority.DelegationPossessionRequest{Network: network, Chain: chainWord, Election: election, Request: dreq})
+		evmSig, err = keys.EVMAuth.DelegationPossession(ctx, signingauthority.DelegationPossessionRequest{Network: network, Chain: chainWord, Election: election, Request: dreq.SigningMessage()})
 		return ownerSig, evmSig, err
 	}
 	evm, err := nodeKeys(keys.EVM)

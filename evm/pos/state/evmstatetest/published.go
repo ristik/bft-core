@@ -22,7 +22,7 @@ import (
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
-
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
 )
@@ -71,12 +71,12 @@ type fixture struct {
 // proofs that the real verification route accepts.
 type Published struct {
 	Pins       evmstate.Pins
-	Deployment evmassign.ElectionDeployment
+	Deployment assignment.ElectionDeployment
 	StateRoot  [32]byte
 	ResultID   [32]byte
-	Facts      evmassign.PrimaryFacts
-	Candidate  evmassign.Candidate
-	PoPs       []evmassign.EVMPoP
+	Facts      assignment.PrimaryFacts
+	Candidate  assignment.Candidate
+	PoPs       []assignment.EVMPoP
 	Witness    []byte
 
 	world *world
@@ -108,7 +108,7 @@ func Load(t testing.TB, path string) *Published {
 	copy(p.Pins.Election[:], unhex(t, fx.Deployment.Election))
 	p.Pins.CustodyCode = [32]byte(ethcrypto.Keccak256Hash([]byte("custody code")))
 	p.Pins.ElectionCode = [32]byte(ethcrypto.Keccak256Hash([]byte("election code")))
-	p.Deployment = evmassign.ElectionDeployment{Deployment: evmassign.Deployment{NetworkWord: p.Pins.NetworkWord, Custody: p.Pins.Custody}, Election: p.Pins.Election}
+	p.Deployment = assignment.ElectionDeployment{Deployment: assignment.Deployment{NetworkWord: p.Pins.NetworkWord, Custody: p.Pins.Custody}, Election: p.Pins.Election}
 	new(big.Int).SetUint64(fx.Deployment.ChainID).FillBytes(p.Deployment.ChainID[:])
 	p.Deployment.Election = p.Pins.Election
 
@@ -139,23 +139,23 @@ func Load(t testing.TB, path string) *Published {
 
 	nz := make([]byte, 32)
 	nz[0] = 1
-	ids := func(list []identity) []evmassign.Identity {
-		out := make([]evmassign.Identity, len(list))
+	ids := func(list []identity) []assignment.Identity {
+		out := make([]assignment.Identity, len(list))
 		for i, x := range list {
 			var sid [32]byte
 			new(big.Int).SetUint64(x.ID).FillBytes(sid[24:])
 			ex := evmassign.LotsDigest(x.LotIDs)
-			out[i] = evmassign.Identity{StakingID: sid[:], Generation: x.Generation, RootNodeID: "root-" + string(rune('a'+i)), RootKey: unhex(t, x.RootKey),
+			out[i] = assignment.Identity{StakingID: sid[:], Generation: x.Generation, RootNodeID: "root-" + string(rune('a'+i)), RootKey: unhex(t, x.RootKey),
 				EVMNodeID: "evm-" + string(rune('a'+i)), EVMKey: unhex(t, x.EVMKey), Weight: x.Weight, RawWeight: x.RawWeight, OperatorPayee: unhex(t, x.Payee), ExposureDigest: ex[:]}
 		}
 		return out
 	}
-	p.Candidate = evmassign.Candidate{Version: evmassign.CandidateVersion, Kind: evmassign.KindPrimary, Network: 1, Attempt: 9,
+	p.Candidate = assignment.Candidate{Version: assignment.CandidateVersion, Kind: assignment.KindPrimary, Network: 1, Attempt: 9,
 		Identities: ids(fx.Identities),
-		Authorization: &evmassign.Authorization{Network: 1, Contracts: p.Facts.ContractsDigest[:], ResultID: p.ResultID[:], SnapshotDigest: p.Facts.SnapshotDigest[:],
+		Authorization: &assignment.Authorization{Network: 1, Contracts: p.Facts.ContractsDigest[:], ResultID: p.ResultID[:], SnapshotDigest: p.Facts.SnapshotDigest[:],
 			BaseRootBodyID: nz, BaseAssignmentHash: nz, K: ids(fx.IncumbentIdentities), ExposureDigest: nz, Policies: p.Facts.PolicyDigest[:]}}
 	for _, x := range fx.Pops {
-		p.PoPs = append(p.PoPs, evmassign.EVMPoP{ID: x.ID, EVMKey: unhex(t, x.EVMKey), Signature: unhex(t, x.Signature)})
+		p.PoPs = append(p.PoPs, assignment.EVMPoP{ID: x.ID, EVMKey: unhex(t, x.EVMKey), Signature: unhex(t, x.Signature)})
 	}
 	require.NoError(t, evmassign.VerifyPrimary(p.Candidate, p.Deployment, p.Facts, p.PoPs), "the fixture's candidate and proofs verify against its own facts")
 	return p

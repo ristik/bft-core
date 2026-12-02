@@ -11,9 +11,8 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
-
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
 
 // SlotProof is one storage slot of an account at a block: its 32-byte value and the root-to-leaf proof nodes.
@@ -92,7 +91,7 @@ func (r *recordingReader) fetch(slots [][32]byte) error {
 func BuildPrimaryWitness(ctx context.Context, src ProofSource, pins Pins, resultID [32]byte) ([]byte, error) {
 	election := &recordingReader{ctx: ctx, src: src, addr: pins.Election, slots: map[[32]byte]SlotProof{}}
 	custody := &recordingReader{ctx: ctx, src: src, addr: pins.Custody, slots: map[[32]byte]SlotProof{}}
-	var f evmassign.PrimaryFacts
+	var f assignment.PrimaryFacts
 	if err := readPrimary(election, custody, pins, resultID, &f); err != nil {
 		return nil, err
 	}

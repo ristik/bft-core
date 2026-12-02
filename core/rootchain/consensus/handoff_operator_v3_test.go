@@ -10,11 +10,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -386,7 +386,7 @@ func TestAStagedCandidatesEVMMembersAreServedUntilTheEpochIsNotTheNextOne(t *tes
 	root.mustOpen(true)
 	t.Cleanup(root.close)
 	require.NoError(t, root.rt.Recover(context.Background()))
-	c, err := evmassign.DecodeCandidate(f.Candidate)
+	c, err := assignment.DecodeCandidate(f.Candidate)
 	require.NoError(t, err)
 	require.NotEmpty(t, c.Identities)
 	digest := sha256.Sum256(f.Candidate)
@@ -411,12 +411,12 @@ func TestAStagedCandidatesEVMMembersAreServedUntilTheEpochIsNotTheNextOne(t *tes
 	require.True(t, root.manager.IsStagedValidator(c.Identities[0].EVMNodeID), "a refused stage leaves the earlier one")
 
 	// a root-only candidate replaces the grant with nothing
-	root.manager.storeStagedEVM(f.Body.Epoch, evmassign.Candidate{}, nil)
+	root.manager.storeStagedEVM(f.Body.Epoch, assignment.Candidate{}, nil)
 	require.False(t, root.manager.IsStagedValidator(c.Identities[0].EVMNodeID))
 	require.False(t, root.manager.IsStagedRoot(f.Body.Members[0].NodeID))
 
 	// the grant is for the next epoch only
-	granted := evmassign.Candidate{Identities: []evmassign.Identity{{EVMNodeID: c.Identities[0].EVMNodeID}}}
+	granted := assignment.Candidate{Identities: []assignment.Identity{{EVMNodeID: c.Identities[0].EVMNodeID}}}
 	root.manager.storeStagedEVM(f.Body.Epoch+1, granted, nil)
 	require.False(t, root.manager.IsStagedValidator(c.Identities[0].EVMNodeID), "not the next epoch")
 	root.manager.storeStagedEVM(f.Body.Epoch, granted, nil)

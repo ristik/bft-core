@@ -12,7 +12,7 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -38,7 +38,7 @@ func TestTheProtocolProducesACertificateFreezeAccepts(t *testing.T) {
 	c, err := vrhandoff.CandidateOf(in)
 	require.NoError(t, err)
 	require.Empty(t, c.PoPs, "the intent's candidate is unsigned")
-	require.EqualValues(t, vrschema.VerdictAccepted, c.RegistryChanges[0].Verdict, "verdicts are set at the intent")
+	require.EqualValues(t, rootregistry.VerdictAccepted, c.RegistryChanges[0].Verdict, "verdicts are set at the intent")
 	require.Equal(t, f.j, c.Identities)
 
 	a := f.assembly(in, d, 0, f.pops(in))
@@ -51,7 +51,7 @@ func TestTheProtocolProducesACertificateFreezeAccepts(t *testing.T) {
 	require.NoError(t, vrhandoff.VerifyCertificate(certInput(f, in, d, cert, 0)))
 
 	// the admission of the same candidate (H3 checks, verdicts, certificate) over VR's output: the candidate is what admission accepts
-	cand, err := vrschema.DecodeCandidateV6(a.Candidate)
+	cand, err := rootregistry.DecodeCandidateV6(a.Candidate)
 	require.NoError(t, err)
 	ci := certInput(f, in, d, cert, 0)
 	successor := make([]epochtrust.RootMember, 0)
@@ -59,14 +59,14 @@ func TestTheProtocolProducesACertificateFreezeAccepts(t *testing.T) {
 		successor = append(successor, epochtrust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
 	}
 	_, err = vradmit.VerifyRegistryOutput(vradmit.Admission{Deployment: f.dep, Candidate: cand, State: f.out.State, Acknowledged: rootregistry.GenesisResult,
-		Verify: evmassign.VerifyContext{BindingContext: evmassign.BindingContext{ControlPartition: 0xFFFFFFFD, SuccessorRoot: successor,
-			PoPContext: evmassign.PoPContext{Network: network, Predecessor: f.rc.Predecessor, Attempt: in.Attempt}, Rules: nil},
+		Verify: assignment.VerifyContext{BindingContext: assignment.BindingContext{ControlPartition: 0xFFFFFFFD, SuccessorRoot: successor,
+			PoPContext: assignment.PoPContext{Network: network, Predecessor: f.rc.Predecessor, Attempt: in.Attempt}, Rules: nil},
 			Current: f.rc.Installed, CurrentRoot: rootsOf(f.k)},
 		Lifecycle: f.rc.Lifecycle, Fold: f.rc.Fold, EVMAcked: true, Certificate: ci})
 	require.NoError(t, err, "the assembled candidate is the registry output admission accepts")
 }
 
-func rootsOf(ids []evmassign.Identity) []epochtrust.RootMember {
+func rootsOf(ids []assignment.Identity) []epochtrust.RootMember {
 	out := []epochtrust.RootMember{}
 	for _, i := range ids {
 		out = append(out, epochtrust.RootMember{NodeID: i.RootNodeID, Key: i.RootKey, Weight: i.Weight})
@@ -79,7 +79,7 @@ func TestTwoRootsDeriveTheSameIntentAndBody(t *testing.T) {
 	f := newFixture(t)
 	a, da := f.intent()
 	g := newFixture(t)
-	g.out.Members = []evmassign.Identity{g.j[3], g.j[1], g.j[0], g.j[2]}
+	g.out.Members = []assignment.Identity{g.j[3], g.j[1], g.j[0], g.j[2]}
 	b, db := g.intent()
 	require.Equal(t, da, db)
 	ra, err := a.Encode()
@@ -172,7 +172,7 @@ func TestPoPsAndAssemblies(t *testing.T) {
 	require.ErrorIs(t, vrhandoff.VerifyPoP(in, other), vrhandoff.ErrAssembly, "a proof of another intent")
 
 	a := f.assembly(in, d, 0, pops)
-	c, err := vrschema.DecodeCandidateV6(a.Candidate)
+	c, err := rootregistry.DecodeCandidateV6(a.Candidate)
 	require.NoError(t, err)
 	c.Identities[0].Weight = 2
 	raw, err := c.Encode()
@@ -181,7 +181,7 @@ func TestPoPsAndAssemblies(t *testing.T) {
 	forged.Candidate = raw
 	_, err = vrhandoff.VerifyAssembly(in, forged)
 	require.ErrorIs(t, err, vrhandoff.ErrAssembly, "the candidate is not the intent's")
-	c, err = vrschema.DecodeCandidateV6(a.Candidate)
+	c, err = rootregistry.DecodeCandidateV6(a.Candidate)
 	require.NoError(t, err)
 	c.PoPs[1], c.PoPs[2] = c.PoPs[2], c.PoPs[1]
 	raw, err = c.Encode()
@@ -218,7 +218,7 @@ func TestCertificatesAcrossViews(t *testing.T) {
 func resign(t *testing.T, seed byte, _ []byte, in vrhandoff.Intent, f *fixture) []byte {
 	ctx, succ, err := vrhandoff.PoPContext(in)
 	require.NoError(t, err)
-	msg, err := evmassign.PoPMessage(ctx, succ, f.members[1].evm)
+	msg, err := assignment.PoPMessage(ctx, succ, f.members[1].evm)
 	require.NoError(t, err)
 	z := sha256.Sum256(msg)
 	curve := ethcrypto.S256()

@@ -9,13 +9,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
-func recoveryFixture(t *testing.T, primary *q3fixture.Fixture, acknowledged bool, edit func(*evmassign.Candidate)) *q3fixture.Fixture {
+func recoveryFixture(t *testing.T, primary *q3fixture.Fixture, acknowledged bool, edit func(*assignment.Candidate)) *q3fixture.Fixture {
 	t.Helper()
 	_, installed, err := activatedOf(primary)
 	require.NoError(t, err)
@@ -33,8 +33,8 @@ func recoveryFixture(t *testing.T, primary *q3fixture.Fixture, acknowledged bool
 	require.True(t, ok)
 	chain, err := handoffstate.ChainCommit(primary.Body.Epoch-1, primary.ShardConf.Epoch, base[:], [][]byte{handoff.RecordID})
 	require.NoError(t, err)
-	return q3fixture.New(t, q3fixture.Options{After: primary, Assignment: true, Recovery: true, Installed: installed, ShardState: state, MutateCandidate: func(c *evmassign.Candidate) {
-		c.Supersedes = &evmassign.Supersession{SupersededH: handoff.RecordID, BaseRootEpoch: primary.Body.Epoch - 1,
+	return q3fixture.New(t, q3fixture.Options{After: primary, Assignment: true, Recovery: true, Installed: installed, ShardState: state, MutateCandidate: func(c *assignment.Candidate) {
+		c.Supersedes = &assignment.Supersession{SupersededH: handoff.RecordID, BaseRootEpoch: primary.Body.Epoch - 1,
 			BaseShardEpoch: primary.ShardConf.Epoch, BaseActiveHash: base[:], ChainLen: 1, ChainCommitment: chain[:]}
 		if edit != nil {
 			edit(c)
@@ -119,20 +119,20 @@ func TestExcludedAuthorityRefusesNonmatchingRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		acknowledged bool
-		edit         func(*evmassign.Candidate)
+		edit         func(*assignment.Candidate)
 		lineageError bool
 	}{
 		{name: "the primary acknowledged", acknowledged: true},
-		{name: "different authorization", lineageError: true, edit: func(c *evmassign.Candidate) {
+		{name: "different authorization", lineageError: true, edit: func(c *assignment.Candidate) {
 			auth := *c.Authorization
 			auth.ResultID = bytes.Clone(auth.ResultID)
 			auth.ResultID[0] ^= 1
 			c.Authorization = &auth
 		}},
-		{name: "different replaced assignment", lineageError: true, edit: func(c *evmassign.Candidate) {
+		{name: "different replaced assignment", lineageError: true, edit: func(c *assignment.Candidate) {
 			c.ReplacedAssignment[0] ^= 1
 		}},
-		{name: "different committed handoff", edit: func(c *evmassign.Candidate) {
+		{name: "different committed handoff", edit: func(c *assignment.Candidate) {
 			c.Supersedes.SupersededH = bytes.Clone(c.Supersedes.SupersededH)
 			c.Supersedes.SupersededH[0] ^= 1
 		}},

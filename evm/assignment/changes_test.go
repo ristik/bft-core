@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -19,7 +20,7 @@ type aggregatorFixture struct {
 	current *types.PartitionDescriptionRecord
 	succ    *types.PartitionDescriptionRecord
 	keys    []keyed
-	ctx     PoPContext
+	ctx     assignment.PoPContext
 }
 
 func newAggregatorFixture(t *testing.T) aggregatorFixture {
@@ -32,30 +33,30 @@ func newAggregatorFixture(t *testing.T) aggregatorFixture {
 	succ, err := epochtrust.NewSuccessor(current, []*types.NodeInfo{next[0].info})
 	require.NoError(t, err)
 	return aggregatorFixture{current: current, succ: succ, keys: next,
-		ctx: PoPContext{Network: 5, Attempt: 1, Predecessor: [32]byte{1}}}
+		ctx: assignment.PoPContext{Network: 5, Attempt: 1, Predecessor: [32]byte{1}}}
 }
 
-func (a aggregatorFixture) change(t *testing.T) Change {
+func (a aggregatorFixture) change(t *testing.T) assignment.Change {
 	t.Helper()
-	var pops []PoP
+	var pops []assignment.PoP
 	for _, k := range a.keys {
-		p, err := SignPoP(k.signer, a.ctx, a.succ, k.id)
+		p, err := assignment.SignPoP(k.signer, a.ctx, a.succ, k.id)
 		require.NoError(t, err)
 		pops = append(pops, p)
 	}
-	ch, err := EncodeReplaceShardValidators(a.current.PartitionID, a.current.ShardID, a.current, a.succ, pops)
+	ch, err := assignment.EncodeReplaceShardValidators(a.current.PartitionID, a.current.ShardID, a.current, a.succ, pops)
 	require.NoError(t, err)
 	return ch
 }
 
 func TestValidateChangesAcceptsOneKeyReplacement(t *testing.T) {
 	a := newAggregatorFixture(t)
-	got, err := ValidateChanges([]Change{a.change(t)}, nil, a.ctx, testControlPartition)
+	got, err := assignment.ValidateChanges([]assignment.Change{a.change(t)}, nil, a.ctx, testControlPartition)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
-	require.NoError(t, VerifyChangeInstalled(got[0], a.current))
+	require.NoError(t, assignment.VerifyChangeInstalled(got[0], a.current))
 	// No changes at all is the common case.
-	none, err := ValidateChanges(nil, nil, a.ctx, testControlPartition)
+	none, err := assignment.ValidateChanges(nil, nil, a.ctx, testControlPartition)
 	require.NoError(t, err)
 	require.Empty(t, none)
 }
@@ -64,26 +65,26 @@ func TestValidateChangesRefusals(t *testing.T) {
 	a := newAggregatorFixture(t)
 	good := a.change(t)
 	t.Run("reserved and unknown kinds are unsupported", func(t *testing.T) {
-		for _, kind := range []uint64{ChangeAddPartition, ChangeUpdatePartition, 0, 99} {
-			_, err := ValidateChanges([]Change{{Kind: kind, Payload: good.Payload}}, nil, a.ctx, testControlPartition)
-			require.ErrorIs(t, err, ErrUnsupportedChange, "kind %d", kind)
+		for _, kind := range []uint64{assignment.ChangeAddPartition, assignment.ChangeUpdatePartition, 0, 99} {
+			_, err := assignment.ValidateChanges([]assignment.Change{{Kind: kind, Payload: good.Payload}}, nil, a.ctx, testControlPartition)
+			require.ErrorIs(t, err, assignment.ErrUnsupportedChange, "kind %d", kind)
 		}
 	})
 	t.Run("a source reference is reserved", func(t *testing.T) {
-		_, err := ValidateChanges([]Change{good}, []byte{1}, a.ctx, testControlPartition)
-		require.ErrorIs(t, err, ErrSourceRef)
+		_, err := assignment.ValidateChanges([]assignment.Change{good}, []byte{1}, a.ctx, testControlPartition)
+		require.ErrorIs(t, err, assignment.ErrSourceRef)
 	})
 	t.Run("count is bounded", func(t *testing.T) {
-		many := make([]Change, MaxChanges+1)
+		many := make([]assignment.Change, assignment.MaxChanges+1)
 		for i := range many {
 			many[i] = good
 		}
-		_, err := ValidateChanges(many, nil, a.ctx, testControlPartition)
-		require.ErrorIs(t, err, ErrChange)
+		_, err := assignment.ValidateChanges(many, nil, a.ctx, testControlPartition)
+		require.ErrorIs(t, err, assignment.ErrChange)
 	})
 	t.Run("two changes for one shard", func(t *testing.T) {
-		_, err := ValidateChanges([]Change{good, good}, nil, a.ctx, testControlPartition)
-		require.ErrorIs(t, err, ErrChange)
+		_, err := assignment.ValidateChanges([]assignment.Change{good, good}, nil, a.ctx, testControlPartition)
+		require.ErrorIs(t, err, assignment.ErrChange)
 	})
 	t.Run("the EVM shard and the control partition are not targets", func(t *testing.T) {
 		evm := newAggregatorFixture(t)
@@ -91,44 +92,44 @@ func TestValidateChangesRefusals(t *testing.T) {
 		evmSucc, err := epochtrust.NewSuccessor(evm.current, []*types.NodeInfo{evm.keys[0].info})
 		require.NoError(t, err)
 		evm.succ = evmSucc
-		_, err = ValidateChanges([]Change{evm.change(t)}, nil, evm.ctx, testControlPartition)
-		require.ErrorIs(t, err, ErrChange)
+		_, err = assignment.ValidateChanges([]assignment.Change{evm.change(t)}, nil, evm.ctx, testControlPartition)
+		require.ErrorIs(t, err, assignment.ErrChange)
 		control := newAggregatorFixture(t)
 		control.current.PartitionID = testControlPartition
 		cs, err := epochtrust.NewSuccessor(control.current, []*types.NodeInfo{control.keys[0].info})
 		require.NoError(t, err)
 		control.succ = cs
-		_, err = ValidateChanges([]Change{control.change(t)}, nil, control.ctx, testControlPartition)
-		require.ErrorIs(t, err, ErrChange)
+		_, err = assignment.ValidateChanges([]assignment.Change{control.change(t)}, nil, control.ctx, testControlPartition)
+		require.ErrorIs(t, err, assignment.ErrChange)
 	})
 	t.Run("every successor key proves possession in this context", func(t *testing.T) {
 		other := a.ctx
 		other.Attempt++
-		_, err := ValidateChanges([]Change{good}, nil, other, testControlPartition)
-		require.ErrorIs(t, err, ErrPoP, "a proof for another attempt")
+		_, err := assignment.ValidateChanges([]assignment.Change{good}, nil, other, testControlPartition)
+		require.ErrorIs(t, err, assignment.ErrPoP, "a proof for another attempt")
 		missing := a
-		ch, err := EncodeReplaceShardValidators(9, a.current.ShardID, a.current, missing.succ, nil)
+		ch, err := assignment.EncodeReplaceShardValidators(9, a.current.ShardID, a.current, missing.succ, nil)
 		require.NoError(t, err)
-		_, err = ValidateChanges([]Change{ch}, nil, a.ctx, testControlPartition)
-		require.ErrorIs(t, err, ErrPoP, "a missing proof")
+		_, err = assignment.ValidateChanges([]assignment.Change{ch}, nil, a.ctx, testControlPartition)
+		require.ErrorIs(t, err, assignment.ErrPoP, "a missing proof")
 	})
 	t.Run("payload shape", func(t *testing.T) {
-		_, err := ValidateChanges([]Change{{Kind: ChangeReplaceShardValidators, Payload: append(bytes.Clone(good.Payload), 0)}}, nil, a.ctx, testControlPartition)
-		require.ErrorIs(t, err, ErrChange, "trailing byte")
-		_, err = ValidateChanges([]Change{{Kind: ChangeReplaceShardValidators, Payload: nil}}, nil, a.ctx, testControlPartition)
-		require.ErrorIs(t, err, ErrChange, "empty")
-		var r ReplaceShardValidators
+		_, err := assignment.ValidateChanges([]assignment.Change{{Kind: assignment.ChangeReplaceShardValidators, Payload: append(bytes.Clone(good.Payload), 0)}}, nil, a.ctx, testControlPartition)
+		require.ErrorIs(t, err, assignment.ErrChange, "trailing byte")
+		_, err = assignment.ValidateChanges([]assignment.Change{{Kind: assignment.ChangeReplaceShardValidators, Payload: nil}}, nil, a.ctx, testControlPartition)
+		require.ErrorIs(t, err, assignment.ErrChange, "empty")
+		var r assignment.ReplaceShardValidators
 		require.NoError(t, types.Cbor.Unmarshal(good.Payload, &r))
 		r.Version = 2
 		raw, err := types.Cbor.Marshal(r)
 		require.NoError(t, err)
-		_, err = ValidateChanges([]Change{{Kind: ChangeReplaceShardValidators, Payload: raw}}, nil, a.ctx, testControlPartition)
-		require.ErrorIs(t, err, ErrChange, "unknown payload version")
+		_, err = assignment.ValidateChanges([]assignment.Change{{Kind: assignment.ChangeReplaceShardValidators, Payload: raw}}, nil, a.ctx, testControlPartition)
+		require.ErrorIs(t, err, assignment.ErrChange, "unknown payload version")
 		r.Version, r.Partition = 1, 10
 		raw, err = types.Cbor.Marshal(r)
 		require.NoError(t, err)
-		_, err = ValidateChanges([]Change{{Kind: ChangeReplaceShardValidators, Payload: raw}}, nil, a.ctx, testControlPartition)
-		require.ErrorIs(t, err, ErrChange, "the successor names another shard")
+		_, err = assignment.ValidateChanges([]assignment.Change{{Kind: assignment.ChangeReplaceShardValidators, Payload: raw}}, nil, a.ctx, testControlPartition)
+		require.ErrorIs(t, err, assignment.ErrChange, "the successor names another shard")
 	})
 }
 
@@ -136,37 +137,37 @@ func TestValidateChangesRefusals(t *testing.T) {
 // (or any other parameter) change cannot ride in a handoff.
 func TestVerifyChangeInstalledIsValidatorsOnly(t *testing.T) {
 	a := newAggregatorFixture(t)
-	decode := func(c Change) DecodedChange {
-		got, err := ValidateChanges([]Change{c}, nil, a.ctx, testControlPartition)
+	decode := func(c assignment.Change) assignment.DecodedChange {
+		got, err := assignment.ValidateChanges([]assignment.Change{c}, nil, a.ctx, testControlPartition)
 		require.NoError(t, err)
 		return got[0]
 	}
-	require.NoError(t, VerifyChangeInstalled(decode(a.change(t)), a.current))
+	require.NoError(t, assignment.VerifyChangeInstalled(decode(a.change(t)), a.current))
 
 	t.Run("a proof_type change is refused", func(t *testing.T) {
 		b := a
 		b.succ = clonePDR(t, a.succ)
 		b.succ.PartitionParams["proof_type"] = "sp1"
 		d := decode(b.change(t))
-		require.ErrorIs(t, VerifyChangeInstalled(d, a.current), ErrConfig)
+		require.ErrorIs(t, assignment.VerifyChangeInstalled(d, a.current), assignment.ErrConfig)
 	})
 	t.Run("the installed configuration must be the expected one", func(t *testing.T) {
 		moved := clonePDR(t, a.current)
 		moved.T2Timeout += time.Second
-		require.ErrorIs(t, VerifyChangeInstalled(decode(a.change(t)), moved), handoffstate.ErrCandidateContext)
+		require.ErrorIs(t, assignment.VerifyChangeInstalled(decode(a.change(t)), moved), handoffstate.ErrCandidateContext)
 	})
 	t.Run("the successor epoch is the installed one plus one", func(t *testing.T) {
 		later := clonePDR(t, a.current)
 		later.Epoch = 3
 		d := decode(a.change(t))
 		d.Replace.ExpectedOldPDRHash = mustHash(t, later)
-		require.ErrorIs(t, VerifyChangeInstalled(d, later), epochtrust.ErrEpoch)
+		require.ErrorIs(t, assignment.VerifyChangeInstalled(d, later), epochtrust.ErrEpoch)
 	})
 	t.Run("a missing or EVM target is refused", func(t *testing.T) {
-		require.ErrorIs(t, VerifyChangeInstalled(decode(a.change(t)), nil), ErrChange)
+		require.ErrorIs(t, assignment.VerifyChangeInstalled(decode(a.change(t)), nil), assignment.ErrChange)
 		evm := clonePDR(t, a.current)
 		evm.PartitionTypeID = epochtrust.EVMPartitionTypeID
-		require.ErrorIs(t, VerifyChangeInstalled(decode(a.change(t)), evm), ErrChange)
+		require.ErrorIs(t, assignment.VerifyChangeInstalled(decode(a.change(t)), evm), assignment.ErrChange)
 	})
 }
 

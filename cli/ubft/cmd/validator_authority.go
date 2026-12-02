@@ -12,11 +12,11 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -85,7 +85,7 @@ func (a *evmAuthority) withOperator(ctx context.Context, f func(context.Context,
 
 // PosPoP asks the authority for the P85 assignment possession proof of one frozen member (typed fields: the authority's pin names the
 // election, chain and network, and its own key and node are the signer).
-func (a *evmAuthority) PosPoP(ctx context.Context, req signingauthority.PosPoPRequest) (pop evmassign.EVMPoP, err error) {
+func (a *evmAuthority) PosPoP(ctx context.Context, req signingauthority.PosPoPRequest) (pop assignment.EVMPoP, err error) {
 	err = a.withOperator(ctx, func(ctx context.Context, op *service.OperatorClient) (e error) {
 		pop, e = op.SignPosPoP(ctx, req)
 		return e
@@ -121,12 +121,12 @@ func (a *evmAuthority) Prove(ctx context.Context, req vrclient.ProofRequest) ([]
 }
 
 func (a *evmAuthority) signRegistration(ctx context.Context, op *service.OperatorClient, req vrclient.ProofRequest) ([]byte, error) {
-	domain := vrschema.RegisterDomainText
+	domain := vrregistration.RegisterDomainText
 	if req.Binding {
-		domain = vrschema.BindingDomainText
+		domain = vrregistration.BindingDomainText
 	}
 	r := req.Registration
-	return op.SignRegistration(ctx, signingauthority.RegistrationRequest{Domain: domain, Owner: req.Sender, ID: req.ID, Registration: vrschema.Registration{
+	return op.SignRegistration(ctx, signingauthority.RegistrationRequest{Domain: domain, Owner: req.Sender, ID: req.ID, Registration: vrregistration.Registration{
 		RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EvmNodeID, EVMKey: r.EvmKey, Payee: r.Payee, Nonce: r.Nonce}})
 }
 
@@ -173,9 +173,9 @@ func readRegistrationPolicy(path string) (signingauthority.RegistrationPolicy, e
 		a := signingauthority.RegistrationAuthorization{ID: x.ID, RootNodeID: x.RootNodeID}
 		switch x.Action {
 		case "register":
-			a.Domain = vrschema.RegisterDomainText
+			a.Domain = vrregistration.RegisterDomainText
 		case "binding":
-			a.Domain = vrschema.BindingDomainText
+			a.Domain = vrregistration.BindingDomainText
 		default:
 			return p, fmt.Errorf("registration policy %s: entry %d: action %q is register or binding", path, i, x.Action)
 		}

@@ -7,12 +7,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -67,7 +67,7 @@ type supersession struct {
 	preimage []byte
 }
 
-func (p pendingAssignment) chain(t *testing.T) evmassign.Chain {
+func (p pendingAssignment) chain(t *testing.T) assignment.Chain {
 	t.Helper()
 	pending := mustBlock(t, p.store, 7).ShardState.States[p.f.shard]
 	chain, err := CommittedChain(p.f.orch, 8, types.ShardID{}, pending.IR.Epoch)
@@ -76,7 +76,7 @@ func (p pendingAssignment) chain(t *testing.T) evmassign.Chain {
 	return chain
 }
 
-func (p pendingAssignment) supersede(t *testing.T, mutate func(*evmassign.Supersession)) supersession {
+func (p pendingAssignment) supersede(t *testing.T, mutate func(*assignment.Supersession)) supersession {
 	t.Helper()
 	binding, err := p.chain(t).Supersession()
 	require.NoError(t, err)
@@ -86,11 +86,11 @@ func (p pendingAssignment) supersede(t *testing.T, mutate func(*evmassign.Supers
 	return p.supersedeWith(t, binding, 8)
 }
 
-func (p pendingAssignment) supersedeWith(t *testing.T, binding *evmassign.Supersession, base uint64) supersession {
+func (p pendingAssignment) supersedeWith(t *testing.T, binding *assignment.Supersession, base uint64) supersession {
 	t.Helper()
 	f := p.f
 	// The only replacement of a committed, unacknowledged primary is the recovery: exactly K, derived from the primary.
-	lc, succ, root, bindings, err := evmassign.DeriveRecovery(evmassign.Head{Candidate: p.first.candidate, Successor: f.succ}, p.installed)
+	lc, succ, root, bindings, err := assignment.DeriveRecovery(assignment.Head{Candidate: p.first.candidate, Successor: f.succ}, p.installed)
 	require.NoError(t, err)
 	f.nextKeys = nil
 	f.baseCommittee = f.successorRoot() // the committee of root epoch 2 is the primary's: the recovery replaces it with K's
@@ -100,7 +100,7 @@ func (p pendingAssignment) supersedeWith(t *testing.T, binding *evmassign.Supers
 	f.supersedes = binding
 	f.rootEpoch = 2
 	f.predecessor = p.body1
-	f.pop = evmassign.PoPContext{Network: 5, Attempt: 0}
+	f.pop = assignment.PoPContext{Network: 5, Attempt: 0}
 	copy(f.pop.Predecessor[:], p.body1)
 	f.base = base
 	built := f.build(t, f.candidate(t))
@@ -211,14 +211,14 @@ func TestSupersessionReplacesAnUnacknowledgedAssignmentOnTheSameParent(t *testin
 func TestSupersessionEvidenceIsolatedMutations(t *testing.T) {
 	cases := []struct {
 		name   string
-		mutate func(*evmassign.Supersession)
+		mutate func(*assignment.Supersession)
 	}{
-		{"superseded H", func(s *evmassign.Supersession) { s.SupersededH = bytes.Repeat([]byte{1}, 32) }},
-		{"base root epoch", func(s *evmassign.Supersession) { s.BaseRootEpoch++ }},
-		{"base shard epoch", func(s *evmassign.Supersession) { s.BaseShardEpoch++ }},
-		{"base active hash", func(s *evmassign.Supersession) { s.BaseActiveHash = bytes.Repeat([]byte{1}, 32) }},
-		{"chain length", func(s *evmassign.Supersession) { s.ChainLen++ }},
-		{"chain commitment", func(s *evmassign.Supersession) { s.ChainCommitment = bytes.Repeat([]byte{1}, 32) }},
+		{"superseded H", func(s *assignment.Supersession) { s.SupersededH = bytes.Repeat([]byte{1}, 32) }},
+		{"base root epoch", func(s *assignment.Supersession) { s.BaseRootEpoch++ }},
+		{"base shard epoch", func(s *assignment.Supersession) { s.BaseShardEpoch++ }},
+		{"base active hash", func(s *assignment.Supersession) { s.BaseActiveHash = bytes.Repeat([]byte{1}, 32) }},
+		{"chain length", func(s *assignment.Supersession) { s.ChainLen++ }},
+		{"chain commitment", func(s *assignment.Supersession) { s.ChainCommitment = bytes.Repeat([]byte{1}, 32) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

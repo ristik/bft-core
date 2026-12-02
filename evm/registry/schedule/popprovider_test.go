@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
@@ -21,12 +21,12 @@ type fakeAuthority struct {
 	fail error
 }
 
-func (f *fakeAuthority) SignHandoffPoP(_ context.Context, req signingauthority.HandoffPoPRequest) (evmassign.PoP, error) {
+func (f *fakeAuthority) SignHandoffPoP(_ context.Context, req signingauthority.HandoffPoPRequest) (assignment.PoP, error) {
 	f.seen = append(f.seen, req)
 	if f.fail != nil {
-		return evmassign.PoP{}, f.fail
+		return assignment.PoP{}, f.fail
 	}
-	return evmassign.SignPoP(f.key, req.Context, req.Successor, req.NodeID)
+	return assignment.SignPoP(f.key, req.Context, req.Successor, req.NodeID)
 }
 
 // The authority provider asks for exactly the canonical context of the committed intent, and the member wraps, verifies and persists the
@@ -45,7 +45,7 @@ func TestTheAuthorityPoPVerifiesAgainstTheIntent(t *testing.T) {
 	require.Len(t, fa.seen, 1)
 	wantCtx, wantSucc, err := vrhandoff.PoPContext(w.in)
 	require.NoError(t, err)
-	require.Equal(t, evmassign.PoPDomain, fa.seen[0].Domain, "the member names the one domain; it supplies no bytes")
+	require.Equal(t, assignment.PoPDomain, fa.seen[0].Domain, "the member names the one domain; it supplies no bytes")
 	require.Equal(t, wantCtx, fa.seen[0].Context)
 	require.Equal(t, wantSucc, fa.seen[0].Successor)
 	require.Equal(t, self.EVM, fa.seen[0].NodeID)

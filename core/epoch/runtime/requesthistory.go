@@ -8,8 +8,8 @@ import (
 	"sync"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -307,7 +307,7 @@ func (h *RequestHistory) derive(hist *q3format.History, last *storage.RequestAct
 	if err != nil {
 		return e, nil, errors.Join(ErrRequestHistory, err)
 	}
-	c, err := evmassign.DecodeCandidate(view)
+	c, err := assignment.DecodeCandidate(view)
 	if err != nil {
 		return e, nil, errors.Join(ErrRequestHistory, err)
 	}
@@ -316,10 +316,10 @@ func (h *RequestHistory) derive(hist *q3format.History, last *storage.RequestAct
 		return e, nil, errors.Join(ErrRequestHistory, err)
 	}
 	for _, ch := range c.Changes {
-		if ch.Kind != evmassign.ChangeReplaceShardValidators {
-			return e, nil, errors.Join(ErrRequestHistory, evmassign.ErrUnsupportedChange)
+		if ch.Kind != assignment.ChangeReplaceShardValidators {
+			return e, nil, errors.Join(ErrRequestHistory, assignment.ErrUnsupportedChange)
 		}
-		_, succ, err := evmassign.DecodeReplaceShardValidators(ch.Payload)
+		_, succ, err := assignment.DecodeReplaceShardValidators(ch.Payload)
 		if err != nil {
 			return e, nil, errors.Join(ErrRequestHistory, err)
 		}

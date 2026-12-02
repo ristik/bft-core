@@ -1,14 +1,13 @@
 package evmassign
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
 	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 )
 
 type quantVectors struct {
@@ -44,9 +43,9 @@ func TestQuantizeReproducesTheSharedVectors(t *testing.T) {
 	require.Greater(t, len(v.Cases), 30)
 	for _, c := range v.Cases {
 		x := u64s(t, c.X)
-		q, s, err := Quantize(x, c.B)
+		q, s, err := assignment.Quantize(x, c.B)
 		if c.Error {
-			require.ErrorIs(t, err, ErrQuantize, c.Name)
+			require.ErrorIs(t, err, assignment.ErrQuantize, c.Name)
 			continue
 		}
 		require.NoError(t, err, c.Name)
@@ -66,7 +65,7 @@ func TestQuantizeInvariants(t *testing.T) {
 			x[i] = (seed*2654435761+uint64(i)*40503)%mag + 1
 			total += x[i]
 		}
-		q, _, err := Quantize(x, b)
+		q, _, err := assignment.Quantize(x, b)
 		require.NoError(t, err)
 		var sum uint64
 		for i := range q {
@@ -88,24 +87,24 @@ func TestQuantizeInvariants(t *testing.T) {
 
 // Each refusal differs from a valid input in one thing.
 func TestQuantizeRefusals(t *testing.T) {
-	_, _, err := Quantize([]uint64{1, 2, 3}, 100)
+	_, _, err := assignment.Quantize([]uint64{1, 2, 3}, 100)
 	require.NoError(t, err)
 	for name, x := range map[string][]uint64{"empty": nil, "a zero": {1, 0, 3}, "overflow": {^uint64(0), 1}} {
-		_, _, err := Quantize(x, 100)
-		require.ErrorIs(t, err, ErrQuantize, name)
+		_, _, err := assignment.Quantize(x, 100)
+		require.ErrorIs(t, err, assignment.ErrQuantize, name)
 	}
-	_, _, err = Quantize([]uint64{1, 1}, 2)
-	require.ErrorIs(t, err, ErrQuantize, "n >= B")
+	_, _, err = assignment.Quantize([]uint64{1, 1}, 2)
+	require.ErrorIs(t, err, assignment.ErrQuantize, "n >= B")
 }
 
-func recordsOf(raw ...uint64) []Identity {
-	q, _, err := Quantize(raw, 65536)
+func recordsOf(raw ...uint64) []assignment.Identity {
+	q, _, err := assignment.Quantize(raw, 65536)
 	if err != nil {
 		panic(err)
 	}
-	out := make([]Identity, len(raw))
+	out := make([]assignment.Identity, len(raw))
 	for i := range raw {
-		out[i] = Identity{StakingID: []byte{byte(i)}, Weight: q[i], RawWeight: raw[i]}
+		out[i] = assignment.Identity{StakingID: []byte{byte(i)}, Weight: q[i], RawWeight: raw[i]}
 	}
 	return out
 }
@@ -114,31 +113,23 @@ func recordsOf(raw ...uint64) []Identity {
 func TestCheckQuantizedJudgesTheCommittedWeightsAgainstTheRawOnes(t *testing.T) {
 	heavy := recordsOf(1_000_000, 1_000_000, 1_000_000, 1_000_000)
 	require.Less(t, heavy[0].Weight, heavy[0].RawWeight, "the control is a quantized set")
-	require.NoError(t, CheckQuantized(heavy))
-	require.NoError(t, CheckQuantized(recordsOf(6, 1, 1, 1)), "below the cap q = x")
+	require.NoError(t, assignment.CheckQuantized(heavy))
+	require.NoError(t, assignment.CheckQuantized(recordsOf(6, 1, 1, 1)), "below the cap q = x")
 
-	for name, mutate := range map[string]func([]Identity){
-		"a weight one above its quantization": func(ids []Identity) { ids[1].Weight++ },
-		"a weight one below it":               func(ids []Identity) { ids[1].Weight-- },
-		"the raw weight raised":               func(ids []Identity) { ids[2].RawWeight *= 2 },
-		"the raw weight lowered":              func(ids []Identity) { ids[2].RawWeight /= 2 },
-		"a zero raw weight":                   func(ids []Identity) { ids[0].RawWeight = 0 },
+	for name, mutate := range map[string]func([]assignment.Identity){
+		"a weight one above its quantization": func(ids []assignment.Identity) { ids[1].Weight++ },
+		"a weight one below it":               func(ids []assignment.Identity) { ids[1].Weight-- },
+		"the raw weight raised":               func(ids []assignment.Identity) { ids[2].RawWeight *= 2 },
+		"the raw weight lowered":              func(ids []assignment.Identity) { ids[2].RawWeight /= 2 },
+		"a zero raw weight":                   func(ids []assignment.Identity) { ids[0].RawWeight = 0 },
 	} {
-		ids := append([]Identity{}, heavy...)
+		ids := append([]assignment.Identity{}, heavy...)
 		mutate(ids)
-		require.ErrorIs(t, CheckQuantized(ids), ErrIdentity, name)
+		require.ErrorIs(t, assignment.CheckQuantized(ids), assignment.ErrIdentity, name)
 	}
 	// q = x is the only valid record for a set within the cap
 	small := recordsOf(6, 1, 1, 1)
 	small[0].Weight = 5
-	require.ErrorIs(t, CheckQuantized(small), ErrIdentity, "a set within the cap is never reduced")
-	require.ErrorIs(t, CheckQuantized(nil), ErrIdentity, "no members")
-}
-
-func TestARecordCannotCommitMoreWeightThanItsRawWeight(t *testing.T) {
-	i := Identity{StakingID: bytes.Repeat([]byte{0}, StakingIDLen), RootNodeID: "r", EVMNodeID: "e", RootKey: bytes.Repeat([]byte{2}, epochtrust.KeyLen), EVMKey: bytes.Repeat([]byte{3}, epochtrust.KeyLen),
-		Weight: 5, RawWeight: 5, OperatorPayee: bytes.Repeat([]byte{1}, PayeeLen), ExposureDigest: bytes.Repeat([]byte{1}, DigestLen)}
-	require.NoError(t, i.valid())
-	i.RawWeight = 4
-	require.ErrorIs(t, i.valid(), ErrIdentity, "q above x")
+	require.ErrorIs(t, assignment.CheckQuantized(small), assignment.ErrIdentity, "a set within the cap is never reduced")
+	require.ErrorIs(t, assignment.CheckQuantized(nil), assignment.ErrIdentity, "no members")
 }

@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	testobserve "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	"github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -92,7 +92,7 @@ func TestValidatorE2EAuthority(t *testing.T) {
 	chain := vrword.U64(3)
 
 	// the operator authorizes the registration of this owner, root binding and payee only: the identity id is not known yet
-	regEntry := signingauthority.RegistrationAuthorization{Domain: vrschema.RegisterDomainText, Owner: operator, RootNodeID: root.NodeID, RootKey: root.Public(), Payee: payee}
+	regEntry := signingauthority.RegistrationAuthorization{Domain: vrregistration.RegisterDomainText, Owner: operator, RootNodeID: root.NodeID, RootKey: root.Public(), Payee: payee}
 	policy := signingauthority.RegistrationPolicy{Deployment: signingauthority.RegistrationDeployment{Network: cfg.Network, ChainID: chain, Registry: a.vr.Registry},
 		Authorized: []signingauthority.RegistrationAuthorization{regEntry}}
 	socket, cred, info := startAuthority(t, policy)

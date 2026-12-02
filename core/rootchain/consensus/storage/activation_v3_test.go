@@ -7,10 +7,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
@@ -95,17 +95,17 @@ func TestAWeightedCandidateThatIsNotTheActivatedCommitteeIsRefused(t *testing.T)
 	}{
 		"an EVM weight that does not mirror its root member":        {q3fixture.Options{Assignment: true, EVMWeights: []uint64{2, 2, 2, 2}}, storage.ErrAssignmentHistory},
 		"a root committee with other weights, coupled consistently": {q3fixture.Options{Assignment: true, CandidateRootWeights: []uint64{3, 3, 3, 3}}, storage.ErrAssignmentHistory},
-		"a root committee with another key": {q3fixture.Options{Assignment: true, MutateCandidate: func(c *evmassign.Candidate) {
+		"a root committee with another key": {q3fixture.Options{Assignment: true, MutateCandidate: func(c *assignment.Candidate) {
 			c.RootMembers[1].Key = c.RootMembers[2].Key
 		}}, storage.ErrAssignmentHistory},
-		"a root committee of more members": {q3fixture.Options{Assignment: true, MutateCandidate: func(c *evmassign.Candidate) {
+		"a root committee of more members": {q3fixture.Options{Assignment: true, MutateCandidate: func(c *assignment.Candidate) {
 			c.RootMembers = append(c.RootMembers, trust.RootMember{NodeID: "z-extra", Key: c.RootMembers[0].Key, Weight: 1})
 		}}, storage.ErrAssignmentHistory},
-		"a root committee of fewer members": {q3fixture.Options{Assignment: true, MutateCandidate: func(c *evmassign.Candidate) {
+		"a root committee of fewer members": {q3fixture.Options{Assignment: true, MutateCandidate: func(c *assignment.Candidate) {
 			c.RootMembers = c.RootMembers[:3]
 		}}, storage.ErrAssignmentHistory},
-		"another network": {q3fixture.Options{Assignment: true, MutateCandidate: func(c *evmassign.Candidate) { c.Network++ }}, storage.ErrAssignmentHistory},
-		"another attempt": {q3fixture.Options{Assignment: true, MutateCandidate: func(c *evmassign.Candidate) { c.Attempt++ }}, storage.ErrAssignmentHistory},
+		"another network": {q3fixture.Options{Assignment: true, MutateCandidate: func(c *assignment.Candidate) { c.Network++ }}, storage.ErrAssignmentHistory},
+		"another attempt": {q3fixture.Options{Assignment: true, MutateCandidate: func(c *assignment.Candidate) { c.Attempt++ }}, storage.ErrAssignmentHistory},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

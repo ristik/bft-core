@@ -6,12 +6,13 @@ import (
 	"testing"
 	"time"
 
-	ethcommon "github.com/ethereum/go-ethereum/common"
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	dcrsecp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/stretchr/testify/require"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
+	"github.com/unicitynetwork/bft-core/internal/testutils/signingfixture"
+
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -19,36 +20,35 @@ func (f *fixture) electionRequest(t *testing.T) signingauthority.ElectionPoPRequ
 	t.Helper()
 	_, key, err := f.operator.Enrollment(context.Background())
 	require.NoError(t, err)
-	p := evmstatetest.Load(t, "../../../evm/pos/state/testdata/publication.json")
-	c := p.Candidate
+	c, deployment := signingfixture.Election()
 	pdr := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: testPartitionID, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256,
 		T2Timeout: 2500000000, Epoch: 1, Validators: []*types.NodeInfo{{NodeID: "node-1", SigKey: key, Stake: 1}}}
 	c.Assignment, err = types.Cbor.Marshal(pdr)
 	require.NoError(t, err)
 	c.Network, c.Predecessor = 5, make([]byte, 32)
 	c.Predecessor[0] = 1
-	c.Identities = append([]evmassign.Identity(nil), c.Identities...)
+	c.Identities = append([]assignment.Identity(nil), c.Identities...)
 	c.Identities[0].EVMKey, c.Identities[0].EVMNodeID = key, "node-1"
 	// a primary candidate carries one handoff possession proof per successor validator: the authority gives its own
 	ctx, err := c.PoPContext()
 	require.NoError(t, err)
-	pop, err := f.operator.SignHandoffPoP(context.Background(), signingauthority.HandoffPoPRequest{Domain: evmassign.PoPDomain, NodeID: "node-1", Successor: pdr, Context: ctx})
+	pop, err := f.operator.SignHandoffPoP(context.Background(), signingauthority.HandoffPoPRequest{Domain: assignment.PoPDomain, NodeID: "node-1", Successor: pdr, Context: ctx})
 	require.NoError(t, err)
-	c.PoPs = []evmassign.PoP{pop}
-	return signingauthority.ElectionPoPRequest{Candidate: c, Deployment: p.Deployment, Attempt: 3}
+	c.PoPs = []assignment.PoP{pop}
+	return signingauthority.ElectionPoPRequest{Candidate: c, Deployment: deployment, Attempt: 3}
 }
 
 func (f *fixture) delegationRequest(t *testing.T) signingauthority.DelegationPossessionRequest {
 	t.Helper()
 	_, key, err := f.operator.Enrollment(context.Background())
 	require.NoError(t, err)
-	node, err := evmassign.NodeIDWord("node-1")
+	node, err := possign.NodeIDWord("node-1")
 	require.NoError(t, err)
-	root, err := evmassign.NodeIDWord("r-joiner")
+	root, err := possign.NodeIDWord("r-joiner")
 	require.NoError(t, err)
 	return signingauthority.DelegationPossessionRequest{Network: [32]byte{7}, Chain: [32]byte{31: 0x7a}, Election: [20]byte{0xF6},
-		Request: evmassign.DelegationRequest{Id: 5, Generation: 1, Expiry: 99, Binding: evmassign.DelegationBinding{RootNodeID: root,
-			RootKey: append([]byte{2}, make([]byte, 32)...), EvmNodeID: node, EvmKey: key, OperatorPayee: ethcommon.Address{1}}}}
+		Request: possign.DelegationRequest{Id: 5, Generation: 1, Expiry: 99, Binding: possign.DelegationBinding{RootNodeID: root,
+			RootKey: append([]byte{2}, make([]byte, 32)...), EvmNodeID: node, EvmKey: key, OperatorPayee: [20]byte{1}}}}
 }
 
 func recovers(t *testing.T, digest [32]byte, sig []byte) []byte {
@@ -56,9 +56,9 @@ func recovers(t *testing.T, digest [32]byte, sig []byte) []byte {
 	require.Len(t, sig, 65)
 	rec := append([]byte(nil), sig...)
 	rec[64] -= 27
-	pub, err := ethcrypto.SigToPub(digest[:], rec)
+	pub, err := signingfixture.RecoverPublicKey(digest[:], rec)
 	require.NoError(t, err)
-	return ethcrypto.CompressPubkey(pub)
+	return pub
 }
 
 // The operator channel serves both EVM possession signatures, and each is the digest evmassign computes, signed by the authority's key.
@@ -70,7 +70,7 @@ func TestTheOperatorChannelSignsTheEVMPossessions(t *testing.T) {
 	er := f.electionRequest(t)
 	pop, err := f.operator.SignElectionPoP(context.Background(), er)
 	require.NoError(t, err)
-	digest, id, err := evmassign.ElectionPoPDigest(er.Candidate, er.Deployment, er.Attempt, key, "node-1")
+	digest, id, err := possign.ElectionPoPDigest(er.Candidate, er.Deployment, er.Attempt, key, "node-1")
 	require.NoError(t, err)
 	require.Equal(t, id, pop.ID)
 	require.Equal(t, key, pop.EVMKey)
@@ -79,7 +79,7 @@ func TestTheOperatorChannelSignsTheEVMPossessions(t *testing.T) {
 	dr := f.delegationRequest(t)
 	sig, err := f.operator.SignDelegationPossession(context.Background(), dr)
 	require.NoError(t, err)
-	require.Equal(t, key, recovers(t, evmassign.DelegationDigest(dr.Network, dr.Chain, dr.Election, dr.Request), sig))
+	require.Equal(t, key, recovers(t, possign.DelegationDigest(dr.Network, dr.Chain, dr.Election, dr.Request), sig))
 }
 
 // The shard node's client channel never reaches either, with its own credential or the operator's.
@@ -130,9 +130,9 @@ func TestTheEVMPossessionRefusalsKeepTheirNamesAcrossTheWire(t *testing.T) {
 
 // foreignKey is a valid compressed key that is nobody's in the candidate.
 func foreignKey(t *testing.T) []byte {
-	k, err := ethcrypto.GenerateKey()
+	k, err := dcrsecp.GeneratePrivateKey()
 	require.NoError(t, err)
-	return ethcrypto.CompressPubkey(&k.PublicKey)
+	return k.PubKey().SerializeCompressed()
 }
 
 // The pinned P85 possession: the operator channel pins once, signs the pinned election's digest and refuses the rest; the client channel
@@ -159,9 +159,9 @@ func TestTheOperatorChannelSignsThePinnedPosPoP(t *testing.T) {
 
 	pop, err := f.operator.SignPosPoP(ctx, req)
 	require.NoError(t, err)
-	var d evmassign.ElectionDeployment
+	var d assignment.ElectionDeployment
 	d.NetworkWord, d.ChainID, d.Election = pin.Network, pin.ChainID, pin.Election
-	require.Equal(t, key, recovers(t, evmassign.PoPDigest(d, req.ResultID, req.AssignmentID, req.Snapshot, req.Attempt, req.ID, req.Generation, key), pop.Signature))
+	require.Equal(t, key, recovers(t, possign.PoPDigest(d, req.ResultID, req.AssignmentID, req.Snapshot, req.Attempt, req.ID, req.Generation, key), pop.Signature))
 	req.ID = 4
 	_, err = f.operator.SignPosPoP(ctx, req)
 	require.ErrorIs(t, err, signingauthority.ErrPosPolicy)

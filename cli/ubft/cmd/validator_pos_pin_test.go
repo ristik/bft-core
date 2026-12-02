@@ -15,9 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 const pinNetwork = "0x00000000000000000000000000000000000000000000000000000000000000aa"
@@ -52,7 +52,7 @@ func TestPinPosPolicyOnALateAuthority(t *testing.T) {
 	key, err := ethcrypto.GenerateKey()
 	require.NoError(t, err)
 	reg := signingauthority.RegistrationPolicy{Deployment: signingauthority.RegistrationDeployment{Network: [32]byte{1}, ChainID: vrword.U64(3), Registry: common.Address{0x03}},
-		Authorized: []signingauthority.RegistrationAuthorization{{Domain: vrschema.RegisterDomainText, Owner: common.Address{0x0a}, RootNodeID: "root", RootKey: ethcrypto.CompressPubkey(&key.PublicKey), Payee: common.Address{0x0b}}}}
+		Authorized: []signingauthority.RegistrationAuthorization{{Domain: vrregistration.RegisterDomainText, Owner: common.Address{0x0a}, RootNodeID: "root", RootKey: ethcrypto.CompressPubkey(&key.PublicKey), Payee: common.Address{0x0b}}}}
 	var network [32]byte
 	network[31] = 0xaa
 	// #1222: the authority verifies the pin against its execution client; the first read finds the id not registered yet
@@ -134,7 +134,7 @@ func TestFreshValidatorApplyPinsAndBondsThroughTheAuthority(t *testing.T) {
 			socket, cred, info := startAuthority(t, signingauthority.RegistrationPolicy{
 				Deployment: signingauthority.RegistrationDeployment{Network: chain.Network, ChainID: vrword.U64(3), Registry: chain.Registry},
 				Authorized: []signingauthority.RegistrationAuthorization{
-					{Domain: vrschema.RegisterDomainText, Owner: owner, Payee: payee, RootNodeID: root.NodeID, RootKey: root.Public()},
+					{Domain: vrregistration.RegisterDomainText, Owner: owner, Payee: payee, RootNodeID: root.NodeID, RootKey: root.Public()},
 				},
 			}, signingauthority.WithPosSource(src, 3), signingauthority.WithRequirePosPolicy())
 			v.cfg.EVMAuthority = &evmAuthorityConfig{Socket: socket, Credential: cred, NodeInfo: info}

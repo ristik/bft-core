@@ -5,6 +5,8 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 )
 
 // #1286: an in-place EVM-key rotation keeps the identity's custody id and generation (the bond cycle) and changes only the EVM node and
@@ -28,14 +30,14 @@ func TestInPlaceEVMRotationDigestsNameTheNewKeyAtTheSameGeneration(t *testing.T)
 	newHash, err := BindingHash(rotated)
 	require.NoError(t, err)
 	require.NotEqual(t, oldHash, newHash, "the frozen binding hash names the new EVM key")
-	require.NotEqual(t, old.BindingRef(), rotated.BindingRef(), "a commitment under the old binding ref does not count for the rotated binding")
+	require.NotEqual(t, rulesupport.BindingRef(old), rulesupport.BindingRef(rotated), "a commitment under the old binding ref does not count for the rotated binding")
 
-	oldDigest := PoPDigest(d, facts.ResultID, facts.AssignmentID, facts.SnapshotDigest, facts.Attempt, cids[0], old.Generation, old.EVMKey)
-	newDigest := PoPDigest(d, facts.ResultID, facts.AssignmentID, facts.SnapshotDigest, facts.Attempt, cids[0], rotated.Generation, rotated.EVMKey)
+	oldDigest := possign.PoPDigest(d, facts.ResultID, facts.AssignmentID, facts.SnapshotDigest, facts.Attempt, cids[0], old.Generation, old.EVMKey)
+	newDigest := possign.PoPDigest(d, facts.ResultID, facts.AssignmentID, facts.SnapshotDigest, facts.Attempt, cids[0], rotated.Generation, rotated.EVMKey)
 	require.NotEqual(t, oldDigest, newDigest)
 	// the same custody generation: the digest of the rotated member is the one the election computes for its frozen generation
 	require.Equal(t, old.Generation, rotated.Generation)
-	require.Equal(t, newDigest, PoPDigest(d, facts.ResultID, facts.AssignmentID, facts.SnapshotDigest, facts.Attempt, cids[0], old.Generation, rotated.EVMKey))
+	require.Equal(t, newDigest, possign.PoPDigest(d, facts.ResultID, facts.AssignmentID, facts.SnapshotDigest, facts.Attempt, cids[0], old.Generation, rotated.EVMKey))
 
 	// a proof by the old key over the new digest does not recover the new key
 	oldKey, err := ethcrypto.GenerateKey()

@@ -3,17 +3,18 @@ package storage_test
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // supportControl is one RuleSupport control of the given commitments (in the order given).
@@ -28,7 +29,7 @@ func supportControl(f *vxFixture, cs []rulesupport.SupportCommitment) rctypes.Po
 }
 
 // commitmentsOf are the commitments of the members for the rules, strictly ascending by (stakingID, ruleId) as a control orders them.
-func commitmentsOf(f *vxFixture, members []evmassign.Identity, rules []rules.Activation) []rulesupport.SupportCommitment {
+func commitmentsOf(f *vxFixture, members []assignment.Identity, rules []rules.Activation) []rulesupport.SupportCommitment {
 	var cs []rulesupport.SupportCommitment
 	for _, m := range members {
 		for _, r := range rules {
@@ -50,13 +51,13 @@ func commitmentsOf(f *vxFixture, members []evmassign.Identity, rules []rules.Act
 // frozen block-validity bounds the opt-in must not move are pinned here too.
 func TestPreActivationRuleSupportValidityIsTheLegacyOne(t *testing.T) {
 	require.Equal(t, 64, rctypes.MaxRuleSupportCommitments)
-	require.Equal(t, 64, vrschema.MaxRuleSupportCommitments)
-	require.Equal(t, 1024, vrschema.MaxSupportRefs)
-	require.Equal(t, 1024, vrschema.MaxSupportFresh)
+	require.Equal(t, 64, rules.MaxActivations)
+	require.Equal(t, 1024, handoffview.MaxSupportRefs)
+	require.Equal(t, 1024, handoffview.MaxSupportFresh)
 
 	f := newVXFixture(t)
 	for i := uint64(1); i <= 17; i++ {
-		f.schedule = append(f.schedule, rules.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrschema.Keccak([]byte("release")),
+		f.schedule = append(f.schedule, rules.Activation{RuleID: rules.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrword.Keccak([]byte("release")),
 			RootEpoch: 9, State: rules.ActActive, ChangeID: i})
 	}
 	require.Zero(t, rules.GenesisActivations(f.schedule), "a chain that never opted in")
@@ -66,7 +67,7 @@ func TestPreActivationRuleSupportValidityIsTheLegacyOne(t *testing.T) {
 	g := f.genesis()
 	_, err := f.exec(g, f.block(g, 11, 1_010, nil, supportControl(f, cs)))
 	require.Error(t, err, "one control of 65 commitments is refused, before as now")
-	batches := vradmit.RuleSupportBatches(cs)
+	batches := slices.Collect(slices.Chunk(cs, rctypes.MaxRuleSupportCommitments))
 	require.Len(t, batches, 2)
 	require.Len(t, batches[0], 64)
 	b := f.must(g, f.block(g, 11, 1_010, nil, supportControl(f, batches[0]), supportControl(f, batches[1])))
@@ -77,10 +78,10 @@ func TestPreActivationRuleSupportValidityIsTheLegacyOne(t *testing.T) {
 // ordered as two controls within the frozen per-control bound, and the durable table holds all 65 rules of that member.
 func TestOptedInSupportOfAFullScheduleIsTwoControls(t *testing.T) {
 	f := newVXFixture(t)
-	f.schedule = []rules.Activation{{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Keccak([]byte("release")),
+	f.schedule = []rules.Activation{{RuleID: rules.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrword.Keccak([]byte("release")),
 		RootEpoch: 1, State: rules.ActLatched}}
 	for i := uint64(1); i <= rules.MaxActivations; i++ {
-		f.schedule = append(f.schedule, rules.Activation{RuleID: vrschema.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrschema.Keccak([]byte("release")),
+		f.schedule = append(f.schedule, rules.Activation{RuleID: rules.RuleID(fmt.Sprintf("rule-%d", i)), ReleaseDigest: vrword.Keccak([]byte("release")),
 			RootEpoch: 9, State: rules.ActActive, ChangeID: i})
 	}
 	require.Equal(t, 1, rules.GenesisActivations(f.schedule))
@@ -89,7 +90,7 @@ func TestOptedInSupportOfAFullScheduleIsTwoControls(t *testing.T) {
 	g := f.genesis()
 	_, err := f.exec(g, f.block(g, 11, 1_010, nil, supportControl(f, cs)))
 	require.Error(t, err, "the per-control bound is frozen after the opt-in too")
-	batches := vradmit.RuleSupportBatches(cs)
+	batches := slices.Collect(slices.Chunk(cs, rctypes.MaxRuleSupportCommitments))
 	require.Len(t, batches, 2)
 	controls := make([]rctypes.PosControl, len(batches))
 	for i, batch := range batches {

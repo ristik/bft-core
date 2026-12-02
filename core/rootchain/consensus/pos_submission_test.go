@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ import (
 
 type noAuthority struct{}
 
-func (noAuthority) VerifyClosure([]byte, uint64) (storage.ClosureFacts, error) {
+func (noAuthority) VerifyClosure([]byte, uint64, assignment.Deployment) (storage.ClosureFacts, error) {
 	return storage.ClosureFacts{}, errors.New("not used")
 }
 

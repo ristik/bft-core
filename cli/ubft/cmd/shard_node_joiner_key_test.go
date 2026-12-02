@@ -12,15 +12,14 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
-
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 type joinerFixture struct {
@@ -56,11 +55,11 @@ func newJoinerFixture(t *testing.T, named bool) joinerFixture {
 		T2Timeout: 2500 * time.Millisecond, Epoch: 1, Validators: validators}
 	raw, err := types.Cbor.Marshal(succ)
 	require.NoError(t, err)
-	candidate, err := identityfix.Shaped(evmassign.Candidate{Version: evmassign.CandidateVersion, Assignment: raw}).Encode()
+	candidate, err := identityfix.Shaped(assignment.Candidate{Version: assignment.CandidateVersion, Assignment: raw}).Encode()
 	require.NoError(t, err)
 	bundle := handoffdelivery.Bundle{Candidate: candidate}
 	bundle.Proof.Record.ActivationRound = 7
-	_, activated, err := evmassign.ActivatedFromPreimage(candidate, 7)
+	_, activated, err := assignment.ActivatedFromPreimage(candidate, 7)
 	require.NoError(t, err)
 	hash, err := activated.Hash(crypto.SHA256)
 	require.NoError(t, err)
@@ -231,11 +230,11 @@ func TestTheLatestInstalledStepThatNamesTheNodeIsBoundAndBindsOnce(t *testing.T)
 		T2Timeout: 2500 * time.Millisecond, Epoch: 3, Validators: validators}
 	raw, err := types.Cbor.Marshal(succ)
 	require.NoError(t, err)
-	candidate, err := identityfix.Shaped(evmassign.Candidate{Version: evmassign.CandidateVersion, Assignment: raw}).Encode()
+	candidate, err := identityfix.Shaped(assignment.Candidate{Version: assignment.CandidateVersion, Assignment: raw}).Encode()
 	require.NoError(t, err)
 	bundle := handoffdelivery.Bundle{Candidate: candidate}
 	bundle.Proof.Record.ActivationRound = 9
-	_, activated, err := evmassign.ActivatedFromPreimage(candidate, 9)
+	_, activated, err := assignment.ActivatedFromPreimage(candidate, 9)
 	require.NoError(t, err)
 	hash, err := activated.Hash(crypto.SHA256)
 	require.NoError(t, err)

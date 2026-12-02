@@ -2,14 +2,15 @@ package xrepo
 
 import (
 	"bytes"
+	"github.com/unicitynetwork/bft-core/evm/pos/history"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -50,10 +51,10 @@ func rootsCustodyIDs(t *testing.T, result [32]byte) (primary, primaryHash, recov
 		require.NoError(t, err)
 		raw, err := types.Cbor.Marshal(succ)
 		require.NoError(t, err)
-		c := identityfix.Shaped(evmassign.Candidate{Version: evmassign.CandidateVersion, Predecessor: bytes.Repeat([]byte{byte(epoch)}, 32), Assignment: raw,
-			Authorization: &evmassign.Authorization{ResultID: bytes.Clone(result[:])}})
-		if kind == evmassign.KindRecovery {
-			c.Kind, c.PoPs, c.ReplacedAssignment = evmassign.KindRecovery, nil, bytes.Repeat([]byte{4}, 32)
+		c := identityfix.Shaped(assignment.Candidate{Version: assignment.CandidateVersion, Predecessor: bytes.Repeat([]byte{byte(epoch)}, 32), Assignment: raw,
+			Authorization: &assignment.Authorization{ResultID: bytes.Clone(result[:])}})
+		if kind == assignment.KindRecovery {
+			c.Kind, c.PoPs, c.ReplacedAssignment = assignment.KindRecovery, nil, bytes.Repeat([]byte{4}, 32)
 		}
 		require.Equal(t, result, c.ResultID(), "the committed candidate names the fixture's election result")
 		prov, err := identityfix.ProvenanceFor(c, byte(epoch), epoch+1)
@@ -66,15 +67,15 @@ func rootsCustodyIDs(t *testing.T, result [32]byte) (primary, primaryHash, recov
 		return activated
 	}
 	read := func(epoch uint64) (custody, hash [32]byte) {
-		custody, err := o.CustodyAssignmentID(partition, types.ShardID{}, epoch)
+		custody, err := (poshistory.OrchestrationHistory{Orchestration: o}).CustodyAssignmentID(partition, types.ShardID{}, epoch)
 		require.NoError(t, err)
 		_, hash, err = o.AcknowledgedIdentities(partition, types.ShardID{}, epoch)
 		require.NoError(t, err)
 		return custody, hash
 	}
-	j := install(genesis, evmassign.KindPrimary, 1, 7)
+	j := install(genesis, assignment.KindPrimary, 1, 7)
 	primary, primaryHash = read(1)
-	install(j, evmassign.KindRecovery, 2, 9)
+	install(j, assignment.KindRecovery, 2, 9)
 	recovery, recoveryHash = read(2)
 	return primary, primaryHash, recovery, recoveryHash
 }

@@ -16,10 +16,10 @@ import (
 	"syscall"
 	"time"
 
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -510,7 +510,7 @@ func (s *Server) operatorOp(ctx context.Context, operation op, payload []byte) (
 			return nil, fmt.Errorf("%w: successor binding: %v", errMalformed, err)
 		}
 		request := signingauthority.HandoffPoPRequest{Domain: wire.Domain, Successor: &succ, NodeID: wire.NodeID,
-			Context: evmassign.PoPContext{Network: wire.Network, Attempt: wire.Attempt}}
+			Context: assignment.PoPContext{Network: wire.Network, Attempt: wire.Attempt}}
 		copy(request.Context.Predecessor[:], wire.Predecessor)
 		copy(request.Context.Identities[:], wire.Identities)
 		pop, err := s.authority.SignHandoffPoP(request)
@@ -531,7 +531,7 @@ func (s *Server) operatorOp(ctx context.Context, operation op, payload []byte) (
 		if len(wire.NetworkWord) != 32 || len(wire.ChainID) != 32 || len(wire.Custody) != 20 || len(wire.Election) != 20 {
 			return nil, fmt.Errorf("%w: the deployment names a 32-byte network word and chain id and 20-byte addresses", errMalformed)
 		}
-		cand, err := evmassign.DecodeCandidate(wire.Candidate)
+		cand, err := assignment.DecodeCandidate(wire.Candidate)
 		if err != nil {
 			return nil, fmt.Errorf("%w: candidate: %v", errMalformed, err)
 		}
@@ -623,7 +623,7 @@ func (s *Server) operatorOp(ctx context.Context, operation op, payload []byte) (
 		if len(wire.Owner) != 20 || len(wire.Payee) != 20 {
 			return nil, fmt.Errorf("%w: the owner and the payee are 20-byte addresses", errMalformed)
 		}
-		request := signingauthority.RegistrationRequest{Domain: wire.Domain, ID: wire.ID, Registration: vrschema.Registration{RootNodeID: wire.RootNodeID,
+		request := signingauthority.RegistrationRequest{Domain: wire.Domain, ID: wire.ID, Registration: vrregistration.Registration{RootNodeID: wire.RootNodeID,
 			RootKey: wire.RootKey, EVMNodeID: wire.EVMNodeID, EVMKey: wire.EVMKey, Nonce: wire.Nonce}}
 		copy(request.Owner[:], wire.Owner)
 		copy(request.Registration.Payee[:], wire.Payee)

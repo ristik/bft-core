@@ -12,12 +12,12 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	abhash "github.com/unicitynetwork/bft-go-base/hash"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -121,7 +121,7 @@ func VerifySigning(bundle Bundle, old *types.RootTrustBaseV1, cfg votesig.Config
 	}
 	nextConf := bytes.Clone(shardConfHash)
 	if len(bundle.Candidate) != 0 {
-		_, activated, derr := evmassign.ActivatedFromPreimage(bundle.Candidate, r.ActivationRound)
+		_, activated, derr := assignment.ActivatedFromPreimage(bundle.Candidate, r.ActivationRound)
 		if derr != nil {
 			return Verified{}, fmt.Errorf("%w: candidate: %v", ErrBundle, derr)
 		}

@@ -8,9 +8,9 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 )
 
 // CertificateInput is what Freeze validity (design section 5.3.5) checks a view certificate against: the intent re-derived from committed
@@ -18,12 +18,12 @@ import (
 // assembler order is derived), the candidate the certificate must carry, the successor identities in identity order, the V3 body and
 // attempt the receipts are bound to, and the signing bytes of the successor trust base derived from the intent.
 type CertificateInput struct {
-	Certificate    vrschema.ViewCertificate
+	Certificate    handoffview.ViewCertificate
 	IntentDigest   [32]byte
 	CommittedView  uint64
 	Incumbents     map[string][]byte
 	CandidateBytes []byte
-	Successors     []evmassign.Identity
+	Successors     []assignment.Identity
 	Body           q3format.BodyV3
 	Attempt        uint64
 	TrustBaseBytes []byte
@@ -52,7 +52,7 @@ func VerifyCertificate(in CertificateInput) error {
 	for id := range in.Incumbents {
 		ids = append(ids, id)
 	}
-	assembler := vrschema.Assembler(vrschema.AssemblerOrder(in.IntentDigest, ids), a.Slot)
+	assembler := handoffview.Assembler(handoffview.AssemblerOrder(in.IntentDigest, ids), a.Slot)
 	msg, err := a.SignedBytes()
 	if err != nil {
 		return err
@@ -85,7 +85,7 @@ func VerifyCertificate(in CertificateInput) error {
 		if err := verifyOwnCommitments(r.Commitments, in.Successors[i]); err != nil {
 			return fmt.Errorf("%w: readiness %d: %w", ErrCertificateShape, i, err)
 		}
-		if receipts[i], err = vrschema.ReadinessReceipt(r.Receipt, names[i]); err != nil {
+		if receipts[i], err = handoffview.ReadinessReceipt(r.Receipt, names[i]); err != nil {
 			return err
 		}
 	}
@@ -93,9 +93,9 @@ func VerifyCertificate(in CertificateInput) error {
 }
 
 // verifyOwnCommitments requires every commitment of a member's readiness to be by that member's exact binding.
-func verifyOwnCommitments(cs []rulesupport.SupportCommitment, m evmassign.Identity) error {
+func verifyOwnCommitments(cs []rulesupport.SupportCommitment, m assignment.Identity) error {
 	for _, c := range cs {
-		if err := VerifyCommitment(c, m); err != nil {
+		if err := rulesupport.VerifyCommitment(c, m); err != nil {
 			return err
 		}
 	}

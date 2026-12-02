@@ -10,10 +10,8 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
-
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -23,10 +21,11 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // toggledConsumer is a participant whose wiring to the runtime can be switched off: an authority that was not given the guarded
@@ -63,7 +62,7 @@ type q3Replica struct {
 	opened    int
 	// incumbent, when set, replaces the fixture's committee as the shard's recorded genesis baseline: the authenticated incumbent the
 	// candidate's recovery authorization is compared with
-	incumbent []evmassign.Identity
+	incumbent []assignment.Identity
 
 	// link, when set, is the manager's network in place of the mock one (a live cluster over skewedNet); durable opens the bolt files
 	// with fsync on, the stores a restart claims to read back

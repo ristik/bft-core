@@ -4,9 +4,9 @@ import (
 	"errors"
 	"fmt"
 
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -102,13 +102,13 @@ func (p *posStep) ack(candidates candidateSource, round, timestamp, evmEpoch uin
 	if candidates == nil {
 		return fmt.Errorf("%w: no retained candidates to project the acknowledgement", ErrPosSource)
 	}
-	var result, assignment [32]byte
+	var result, assignmentID [32]byte
 	for i, h := range p.state.Pending {
 		preimage, err := retainedCandidateView(candidates, h.BodyID[:])
 		if err != nil || len(preimage) == 0 {
 			return errors.Join(ErrPosSource, fmt.Errorf("candidate of pending handoff %d unavailable", i), err)
 		}
-		c, err := evmassign.DecodeCandidate(preimage)
+		c, err := assignment.DecodeCandidate(preimage)
 		if err != nil {
 			return errors.Join(ErrPosSource, err)
 		}
@@ -117,11 +117,11 @@ func (p *posStep) ack(candidates candidateSource, round, timestamp, evmEpoch uin
 		} else if c.ResultID() != result {
 			return fmt.Errorf("%w: the recovery names another election result than its primary", ErrPosSource)
 		}
-		if assignment, err = c.AssignmentID(); err != nil {
+		if assignmentID, err = c.AssignmentID(); err != nil {
 			return errors.Join(ErrPosSource, err)
 		}
 	}
-	next, rec, err := p.state.Ack(round, timestamp, result, assignment, evmEpoch)
+	next, rec, err := p.state.Ack(round, timestamp, result, assignmentID, evmEpoch)
 	if err != nil {
 		return errors.Join(ErrPosSource, err)
 	}
