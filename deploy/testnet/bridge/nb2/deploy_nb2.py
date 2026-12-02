@@ -587,7 +587,7 @@ def verify_graph(gen, record, head, target=ETH):
             creation = rpc(gen, target, 'eth_getBlockByNumber', hex(node['block']), False)
             same(f'{target} {role} canonical creation block', (creation or {}).get('hash'), node['blockHash'])
         same(f'{target} {role} runtime', code_hash(gen, target, node['address'], at), node['runtimeCodeHash'])
-    if record.get('sealSpacing'):
+    if 'sealSpacing' in record:
         vault = nodes['vault']
         tx = rpc(gen, target, 'eth_getTransactionByHash', vault['transaction'])
         args = vault['constructorArgs'][2:].lower()
@@ -676,6 +676,7 @@ def run_deployment(gen, evidence_bin, qmax, output):
         print(f'ureth{i}: verified five contracts and native registry at finalized block '
               f'{checkpoint["blockNumber"]} ({checkpoint["blockHash"]})', flush=True)
     record['readbackCheckpoints'] = checkpoints
+    record['executionGenesis'] = manifest['genesis_hash']
     write_json(record_path, record)
     doc = release_nb2.build(gen, {k: v for k, v in record.items() if k != 'erc20'}, bridge, services, limits=limits)
     path = output / 'public/nb2-release.json'

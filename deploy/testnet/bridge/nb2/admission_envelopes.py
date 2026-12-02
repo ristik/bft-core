@@ -126,7 +126,7 @@ def checked_ordinary(rows, ingress):
 
 
 def binding_of(*, genesis, gamma, vault_runtime, verifier_runtime, recovery_runtime, recovery_pins, profile,
-               block_policy, receipt_rule, emitter_digest, wallet_revision, ingress, ranges, ordinary,
+               block_policy, receipt_rule, emitter_digest, wallet_revision, seal_spacing_blocks, ingress, ranges, ordinary,
                token=None, token_runtime=None):
     return {
         'genesis': genesis, 'gammaSha256': '0x' + hashlib.sha256(bytes.fromhex(gamma.removeprefix('0x'))).hexdigest(),
@@ -135,6 +135,7 @@ def binding_of(*, genesis, gamma, vault_runtime, verifier_runtime, recovery_runt
         'specification': release_specifications(),
         'calibrationSha256': digest({'ranges': ranges, 'ordinaryRanges': ordinary}),
         'receiptRule': receipt_rule, 'emitterDigest': emitter_digest, 'walletRevision': wallet_revision,
+        'sealSpacingBlocks': seal_spacing_blocks,
         'receiptCodec': 'cancun-protected-4083', 'authorityCodec': 'b1-16-128-65-256-32',
         'token': token, 'tokenRuntime': token_runtime, 'ingress': ingress,
     }
@@ -185,7 +186,7 @@ def build(binding, qualification, *, ranges, ordinary, protected, measurements=N
     erc20 = binding['token'] is not None
     fee_bounds = peak_bounds = None
     if qualification is not None:
-        if not isinstance(qualification, dict) or not protected or qualification.get('binding') != binding:
+        if not isinstance(qualification, dict) or not protected or digest(qualification.get('binding')) != digest(binding):
             raise SystemExit('B1 qualification is for another graph or lacks genesis receipt protection')
         if (not all(word(binding[k]) for k in ('genesis', 'gammaSha256', 'vaultRuntime', 'verifierRuntime', 'recoveryRuntime', 'recoveryPins',
                                                 'profileSha256', 'blockPolicySha256', 'receiptRule', 'emitterDigest')) or

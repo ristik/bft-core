@@ -59,6 +59,11 @@ spacing without the interval. `deploy_nb2.py` passes the spacing to
 vault it activates. On each paired validator it verifies the finalized native
 vault creation against the pinned initcode and reads `SEAL_SPACING()` from
 the finalized factory. A manifest without the field deploys with spacing 0.
+Both native and WUCT releases publish the verified `sealSpacingBlocks` in
+`pins` alongside `executionGenesis`, `vaultAddress`, and `vaultRuntimeCodeHash`.
+The common fee and peak envelope binding carries the same value so the wallet
+can verify it against the release binding digest. Both include an explicit zero
+for unpaced vaults.
 
 With interval `I` and at most one certified block unseen at a fresh head,
 `B(t) = 1 + ceil(t / I)`. Any `(L - 1) I` therefore hold at most one seal per
@@ -172,7 +177,7 @@ separate recipient, one by ordinary redemption and one by recovery. It checks tw
 remaining custody liability. For the PoS handoff workflow, use `--phase mint`
 before handoff and `--phase return` after handoff against the same wallet.
 Keep the wallet's private journal under the disposable generation.
-[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/fa36acffcf0c54a82ca3c0ad29a3c841fe9f9b4c/docs/nb2-wallet-guide.md)
+[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/f5e8b370ab57f40cb7d5d1128eaefc9f41d85148/docs/nb2-wallet-guide.md)
 
 ## Shared files
 
