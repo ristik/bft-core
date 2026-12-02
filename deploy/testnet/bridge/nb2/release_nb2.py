@@ -305,7 +305,8 @@ def envelopes():
     return fee, peak, ranges, ordinary
 
 
-def admission_envelopes(package, record, sources, profile_digest, ingress, ranges, ordinary, qualification=None, measurements=None):
+def admission_envelopes(package, record, sources, profile_digest, ingress, ranges, ordinary, qualification=None, measurements=None,
+                        *, seal_spacing_blocks):
     from bridge_receipts import digest as emitter_digest
     rule = package.get('bridge_receipts') or {}
     rule_pins = rule.get('pins', {})
@@ -322,7 +323,8 @@ def admission_envelopes(package, record, sources, profile_digest, ingress, range
         verifier_runtime=nodes.get('ordinary', {}).get('runtimeCodeHash'), recovery_runtime=nodes['recovery']['runtimeCodeHash'],
         recovery_pins=record['pins'], profile=record['descriptors']['semantic-profile'], block_policy=profile_digest,
         receipt_rule=rule_pins.get('release'), emitter_digest=rule_pins.get('digest'), wallet_revision=sources.get('native-bridge-plugins'),
-        ingress=ingress, ranges=ranges, ordinary=ordinary, token=erc20 and erc20['token'], token_runtime=erc20 and erc20['tokenRuntime'])
+        seal_spacing_blocks=seal_spacing_blocks, ingress=ingress, ranges=ranges, ordinary=ordinary,
+        token=erc20 and erc20['token'], token_runtime=erc20 and erc20['tokenRuntime'])
     return b1_admission.build(binding, qualification, ranges=ranges, ordinary=ordinary, protected=protected, measurements=measurements)
 
 
@@ -521,7 +523,8 @@ def build(gen, record, image_id, services, *, limits=None, qualification=None, s
         limits_bound = {'gas': gas, 'calldataBytes': CALLDATA_BYTES, 'signedBytes': signed, 'peerSignedBytes': peer,
                         'frameBytes': b1_admission.MAX_FRAME}
         fee, peak = admission_envelopes(package, record, sources, '0x' + hashlib.sha256(profile_bytes).hexdigest(), limits_bound,
-            ranges, ordinary, qualification, {'sealing': peak['sample'], 'backlog': backlog, 'workloads': fee['workloads']})
+            ranges, ordinary, qualification, {'sealing': peak['sample'], 'backlog': backlog, 'workloads': fee['workloads']},
+            seal_spacing_blocks=rate['sealSpacingBlocks'])
         bind_settlement(fee, peak, rate, b1['ordinaryCapacity'])
     return {
         'schema': 'unicity-nb2-release', 'version': '1.1', 'status': PROVISIONAL, 'realValueAuthorized': False,

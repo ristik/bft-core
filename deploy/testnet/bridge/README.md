@@ -61,7 +61,9 @@ vault creation against the pinned initcode and reads `SEAL_SPACING()` from
 the finalized factory. A manifest without the field deploys with spacing 0.
 Both native and WUCT releases publish the verified `sealSpacingBlocks` in
 `pins` alongside `executionGenesis`, `vaultAddress`, and `vaultRuntimeCodeHash`.
-The spacing pin includes an explicit zero for unpaced vaults.
+The common fee and peak envelope binding carries the same value so the wallet
+can verify it against the release binding digest. Both include an explicit zero
+for unpaced vaults.
 
 With interval `I` and at most one certified block unseen at a fresh head,
 `B(t) = 1 + ceil(t / I)`. Any `(L - 1) I` therefore hold at most one seal per

@@ -2297,10 +2297,20 @@ class NB2Release(unittest.TestCase):
         self.assertEqual(r['limits']['gatewayLogBlockRange']['value'],gateway.LOG_BLOCK_RANGE)
         self.assertEqual(r['limits']['gatewayMaxResultBytes']['value'],gateway.MAX_RESULT_BYTES)
 
-    def test_native_and_wuct_publish_pins_for_verified_spacing_including_zero(self):
+    def test_native_and_wuct_bind_verified_spacing_for_the_wallet_including_zero(self):
         from bridge_receipts import digest as emitter_digest
         m = self.module()
         import publish_admission
+
+        def assert_wallet_binding(release):
+            # The SDK compares both canonical binding digests and requires integer spacing equal to the pin.
+            digest = m.b1_admission.digest
+            fee = release['feeEnvelope']['binding']
+            peak = release['peakWindowEnvelope']['binding']
+            self.assertIs(type(fee['sealSpacingBlocks']), int)
+            self.assertEqual(fee['sealSpacingBlocks'], release['pins']['sealSpacingBlocks'])
+            self.assertEqual(digest(fee), digest(peak))
+            self.assertNotEqual(digest(fee), digest({k: v for k, v in fee.items() if k != 'sealSpacingBlocks'}))
 
         with tempfile.TemporaryDirectory() as tmp:
             gen, art, graph = self.generation(tmp)
@@ -2321,6 +2331,9 @@ class NB2Release(unittest.TestCase):
                               'domain': '0x'+hashlib.sha256(gamma).hexdigest()}}
             package['artifacts']['binary_sha256'] = {}
             graph['contracts'].update(receipts={}, registry={})
+            native_entries = [(graph['contracts'][role]['address'], f'native-{role}') for role in ('vault', 'recovery')]
+            package['bridge_receipts'] = {'pins': {'digest': emitter_digest(native_entries), 'release': block_hash, 'notBeforeUcTime': 0},
+                                          'emitters': [{'address': a, 'role': r} for a, r in native_entries]}
             sources = json.loads(Path(m.__file__).with_name('semantic-profile-sources-tip.json').read_bytes())
             graph['descriptors']['build-index'] = publish_admission.build_index_digest({
                 'sources': package['artifacts']['sources'], 'binarySha256': {}, 'nodeImages': package['artifacts']['images'],
@@ -2340,6 +2353,7 @@ class NB2Release(unittest.TestCase):
                     self.assertEqual({k: native['pins'][k] for k in ('executionGenesis', 'vaultAddress', 'vaultRuntimeCodeHash', 'sealSpacingBlocks')},
                         {'executionGenesis': genesis, 'vaultAddress': native_vault['address'],
                          'vaultRuntimeCodeHash': native_vault['runtimeCodeHash'], 'sealSpacingBlocks': spacing})
+                    assert_wallet_binding(native)
                     with patch.dict(native_vault, {'constructorArgs': '0x' + ''.join(f'{v:064x}' for v in (160, 1, 2, 3, 11-spacing, 0))}):
                         with self.assertRaisesRegex(SystemExit, 'native vault deployment does not verify seal spacing'):
                             self.build(gen, art, graph)
@@ -2367,6 +2381,7 @@ class NB2Release(unittest.TestCase):
                         wuct = candidate(evidence)
                         self.assertEqual({k: wuct['pins'][k] for k in ('executionGenesis', 'vaultAddress', 'vaultRuntimeCodeHash', 'sealSpacingBlocks')},
                             {'executionGenesis': genesis, 'vaultAddress': vault, 'vaultRuntimeCodeHash': vault_runtime, 'sealSpacingBlocks': spacing})
+                        assert_wallet_binding(wuct)
                         self.assertFalse(wuct['pins']['erc20']['fundingQualified'])
                         with self.assertRaisesRegex(SystemExit, 'verified vault or factory seal spacing'):
                             candidate({**evidence, 'sealSpacing': 11-spacing})
@@ -2492,12 +2507,23 @@ class NB2Release(unittest.TestCase):
 
             qualified = publish()
             qualified_binding = qualified['feeEnvelope']['binding']
+            self.assertEqual(qualified_binding['sealSpacingBlocks'], qualified['pins']['sealSpacingBlocks'])
             self.assertEqual(qualified['pins'], provisional['pins'])
             for key, value in (('executionGenesis', '0x'+'99'*32), ('vaultAddress', '0x'+'99'*20), ('sealSpacingBlocks', 0)):
                 with self.subTest(wrong_pin=key), self.assertRaisesRegex(SystemExit, 'differs from the verified deployment'):
                     publish({**provisional, 'pins': {**provisional['pins'], key: value}})
             previous_pins = {k: v for k, v in provisional['pins'].items() if k not in ('executionGenesis', 'vaultAddress')}
             self.assertEqual(publish({**provisional, 'pins': previous_pins})['pins'], provisional['pins'])
+            previous_binding = {k: v for k, v in fee['binding'].items() if k != 'sealSpacingBlocks'}
+            previous_release = {**provisional, 'feeEnvelope': {**fee, 'binding': previous_binding},
+                'peakWindowEnvelope': {**peak, 'binding': previous_binding}}
+            self.assertEqual(publish(previous_release)['feeEnvelope']['binding'], qualified_binding)
+            wrong_review_binding = {**binding, 'sealSpacingBlocks': 0}
+            with self.assertRaisesRegex(SystemExit, 'another graph'):
+                publish(review={**evidence, 'binding': wrong_review_binding})
+            with self.assertRaisesRegex(SystemExit, 'changed the installed release identity'):
+                wrong = {**fee['binding'], 'sealSpacingBlocks': 0}
+                publish({**provisional, 'feeEnvelope': {**fee, 'binding': wrong}, 'peakWindowEnvelope': {**peak, 'binding': wrong}})
             self.assertEqual(qualified['feeEnvelope']['bounds']['baseFeeRule'], 'd2-deployment-bound')
             self.assertEqual(qualified['blockRate']['sealArrivals'], curve)
             self.assertEqual(qualified['blockRate']['observationLagBlocks'], 1)
@@ -2588,18 +2614,19 @@ class NB2Release(unittest.TestCase):
             asset_entries = [(address, role.replace('native-', 'erc20-')) for address, role in entries] + [(factory, 'erc20-factory')]
             asset_package = {**package, 'bridge_receipts': {'pins': {**package['bridge_receipts']['pins'], 'digest': emitter_digest(asset_entries)},
                 'emitters': [{'address': a, 'role': r} for a, r in asset_entries]}}
+            asset_spacing = m.deployment_spacing(asset_package, erc20_graph)
             asset_fee, _ = m.admission_envelopes(asset_package, erc20_graph, image['sources'], binding['blockPolicySha256'],
-                binding['ingress'], rows, [])
+                binding['ingress'], rows, [], seal_spacing_blocks=asset_spacing)
             asset_review = {**evidence, 'binding': asset_fee['binding'], 'fee': {**evidence['fee'], 'assetClass': 'erc20-exact'}}
             asset_fee, _ = m.admission_envelopes(asset_package, erc20_graph, image['sources'], binding['blockPolicySha256'],
-                binding['ingress'], rows, [], asset_review)
+                binding['ingress'], rows, [], asset_review, seal_spacing_blocks=asset_spacing)
             self.assertEqual(asset_fee['binding']['token'], token)
             self.assertEqual(asset_fee['qualification'], 'qualified')
             from copy import deepcopy
             (gen/'manifest.json').write_text(json.dumps(asset_package))
             erc20_graph['buildIndices'] = {'erc20': {'wallet': image['sources']['native-bridge-plugins']}}
             provisional_fee, provisional_peak = m.admission_envelopes(asset_package, erc20_graph, image['sources'],
-                binding['blockPolicySha256'], binding['ingress'], [], [])
+                binding['blockPolicySha256'], binding['ingress'], [], [], seal_spacing_blocks=asset_spacing)
             candidate = {**provisional, 'deployment': erc20_graph,
                          'pins': {**provisional['pins'], 'erc20': erc20_graph['erc20']['activationPins']},
                          'feeEnvelope': provisional_fee, 'peakWindowEnvelope': provisional_peak}
@@ -2614,6 +2641,10 @@ class NB2Release(unittest.TestCase):
                 self.assertIsNone(candidate['peakWindowEnvelope']['bounds'])
                 qualified_asset = publish_asset(candidate)
                 self.assertEqual(qualified_asset['pins'], candidate['pins'])
+                self.assertEqual(qualified_asset['feeEnvelope']['binding'], qualified_asset['peakWindowEnvelope']['binding'])
+                self.assertEqual(qualified_asset['feeEnvelope']['binding']['sealSpacingBlocks'], qualified_asset['pins']['sealSpacingBlocks'])
+                with self.assertRaisesRegex(SystemExit, 'another graph'):
+                    publish_asset(candidate, {**asset_review, 'binding': {**asset_review['binding'], 'sealSpacingBlocks': 0}})
                 self.assertEqual(qualified_asset['feeEnvelope']['qualification'], 'qualified')
                 self.assertEqual(qualified_asset['feeEnvelope']['bounds']['baseFeeRule'], 'd2-deployment-bound')
                 self.assertEqual(qualified_asset['blockRate']['sealArrivals'], curve)
@@ -2661,7 +2692,7 @@ class NB2Release(unittest.TestCase):
                     publish_asset(different_ingress, wider_review)
             with self.assertRaisesRegex(SystemExit, 'call, fee or service bounds'):
                 m.admission_envelopes(asset_package, erc20_graph, image['sources'], binding['blockPolicySha256'], binding['ingress'],
-                    rows, [], {**asset_review, 'peak': {**asset_review['peak'], 'advanceBatch': 4}})
+                    rows, [], {**asset_review, 'peak': {**asset_review['peak'], 'advanceBatch': 4}}, seal_spacing_blocks=asset_spacing)
             (gen/'manifest.json').write_text(json.dumps(package))
             with self.assertRaisesRegex(SystemExit, 'call, fee or service bounds'):
                 publish(review={**evidence, 'fee': {**protocol_maximum_fee, 'baseFeeCeilingWei': str(m.b1_admission.MAX_BASE_FEE - 1)}})

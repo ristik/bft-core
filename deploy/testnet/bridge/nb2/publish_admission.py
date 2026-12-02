@@ -128,8 +128,9 @@ def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_
     signed = min(native['pins']['maxEncodedTxBytes'], peer)
     ingress = {'gas': int(native['pins']['userGasLimit']), 'calldataBytes': native['limits']['calldataBytes']['value'],
                'signedBytes': signed, 'peerSignedBytes': peer, 'frameBytes': MAX_FRAME}
-    fee, peak = admission_envelopes(package, graph, source, profile, ingress, [], []) if adopted else (None, None)
     rate = block_rate(gen, package, graph)
+    fee, peak = (admission_envelopes(package, graph, source, profile, ingress, [], [],
+                                    seal_spacing_blocks=rate['sealSpacingBlocks']) if adopted else (None, None))
     return {**native, 'deployment': graph, 'bridge': {**native['bridge'], 'sources': source},
             'profile': {**{k: v for k, v in native['profile'].items() if k != 'specification'}, 'semanticProfileHash': evidence['semanticProfile'],
                         **({'specification': release_specifications()} if adopted else {})},
@@ -186,7 +187,7 @@ def publish(gen, release, qualification, *, erc20_evidence=None, native_release=
                 release['pins'].get('gamma') != graph['gamma']):
             raise SystemExit('native release wallet pins differ from the finalized vault')
     if (release.get('schema') != 'unicity-nb2-release' or release['package']['genesisHash'] != package['genesis_hash'] or
-            not old_binding or old_binding != peak.get('binding') or old_binding['blockPolicySha256'] != profile or
+            not old_binding or digest(old_binding) != digest(peak.get('binding')) or old_binding['blockPolicySha256'] != profile or
             old_binding.get('specification') != release_specifications() or
             release.get('profile', {}).get('specification') != old_binding['specification']):
         raise SystemExit('input must be a B1 release for the exact generation')
@@ -204,8 +205,12 @@ def publish(gen, release, qualification, *, erc20_evidence=None, native_release=
         raise SystemExit('release differs from the verified deployment, wallet pins or ingress')
     ranges, ordinary = qualification.get('ranges'), qualification.get('ordinaryRanges')
     fee, peak = admission_envelopes(package, checked['deployment'], checked['bridge']['sources'], profile, old_binding['ingress'],
-                                   ranges, ordinary, qualification, (checked.get('peakWindowEnvelope') or {}).get('measurements'))
-    if any(v != old_binding.get(k) for k, v in fee['binding'].items() if k not in ('calibrationSha256', 'admissionBoundsSha256')):
+                                   ranges, ordinary, qualification, (checked.get('peakWindowEnvelope') or {}).get('measurements'),
+                                   seal_spacing_blocks=unqualified_rate['sealSpacingBlocks'])
+    # Older provisional releases can acquire the spacing pin from finalized evidence and a matching new review.
+    installed_binding = {'sealSpacingBlocks': unqualified_rate['sealSpacingBlocks'], **old_binding}
+    if any(digest(v) != digest(installed_binding.get(k)) for k, v in fee['binding'].items()
+           if k not in ('calibrationSha256', 'admissionBoundsSha256')):
         raise SystemExit('qualification changed the installed release identity')
     bind_settlement(fee, peak, rate, json.loads(profile_bytes)['ordinaryCapacity'])
     if old_binding.get('blockRateSha256', fee['binding']['blockRateSha256']) != fee['binding']['blockRateSha256']:
