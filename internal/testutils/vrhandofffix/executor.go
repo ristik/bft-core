@@ -3,6 +3,8 @@ package vrhandofffix
 import (
 	"bytes"
 	"crypto"
+	"path/filepath"
+
 	"github.com/stretchr/testify/require"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
@@ -14,7 +16,6 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
-	"path/filepath"
 )
 
 // Executor opens a real block store over the authenticated input the fixture certifies.

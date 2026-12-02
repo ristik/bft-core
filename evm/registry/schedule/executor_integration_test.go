@@ -57,7 +57,9 @@ func newRegistryExecutorFixtureWithLimits(t *testing.T, limits *vrschema.Committ
 	output.Members = append(append([]assignment.Identity(nil), f.J[2:]...), f.J[:2]...)
 	outputs.Put(world.Root(), &output)
 	intents := &Intents{Deployment: f.Dep, Pins: pins, Config: func() (q3format.ProtocolConfig, error) { return f.BC.Config, nil }, Sources: sources, Outputs: outputs}
-	store.SetPosServices(&storage.PosServices{Witnesses: store, Registry: &storage.VRServices{Deployment: f.Dep, State: vrstate.Authority{Pins: pins}, Intents: intents}})
+	services := f.Services(pins, store)
+	services.Registry.Intents = intents
+	store.SetPosServices(services)
 	return &registryExecutorFixture{Fixture: f, store: store, intents: intents, parent: parent, world: world, pins: pins, shard: shard}
 }
 

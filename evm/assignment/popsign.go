@@ -5,10 +5,10 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"fmt"
-	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 )
 
 // SignEVMPoP is the member's side: its EVM key signs the possession digest of the candidate's identity record that names that key. The

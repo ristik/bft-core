@@ -83,7 +83,6 @@ type vxFixture struct {
 	stateRoot                    [32]byte
 	progress                     uint64 // the SealRegistry's progress in the VR state
 	attempt                      uint64 // the root attempt the candidate, its PoPs, the body and the receipts are for
-	zeroGenesisPred              bool
 	freezeError, retirementError error
 	verdicts                     map[uint64]uint64
 	// extraChanges are bound after the CommitteeLimits change; extraShards are non-EVM shards installed and acknowledged next to the EVM
@@ -471,11 +470,7 @@ func (f *vxFixture) genesis() *storage.ExecutedBlock {
 	gs.Schedule = f.schedule
 	vr, err := gs.Encode()
 	require.NoError(t, err)
-	pred := f.body[:]
-	if f.zeroGenesisPred {
-		pred = make([]byte, 32) // the genesis epoch's control state: its predecessor is the authority's V1 anchor, not carried here
-	}
-	ctl := &handoffstate.ControlState{Network: vxNetwork, Epoch: 1, PredecessorBodyID: pred, Phase: "idle", Pos: rootrecords.NewState(1, 1).Bytes(), VR: vr}
+	ctl := &handoffstate.ControlState{Network: vxNetwork, Epoch: 1, PredecessorBodyID: f.body[:], Phase: "idle", Pos: rootrecords.NewState(1, 1).Bytes(), VR: vr}
 	state := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{vxShard: si}, Changed: storage.ShardSet{}, Control: ctl}
 	for _, p := range f.extraShards {
 		x, err := storage.NewShardInfo(p, crypto.SHA256)

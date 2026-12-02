@@ -1,13 +1,14 @@
 package vrhandofffix
 
 import (
+	"testing"
+
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
-	"testing"
 )
 
 // OutputWorld builds the authenticated registry output and SealRegistry progress.
