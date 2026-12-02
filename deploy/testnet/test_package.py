@@ -2367,11 +2367,20 @@ class NB2Release(unittest.TestCase):
             rows = [{'minReceiptBytes': 0, 'max': item, 'execution': str(execution), 'maxGas': '24000000', 'maxSignedBytes': 524288} for item in shapes]
             binding = {**fee['binding'], 'calibrationSha256': m.b1_admission.digest({'ranges': rows, 'ordinaryRanges': []})}
             burst = {'burst': 0, 'periodMs': 100, 'perPeriod': 1}
+            sample = json.loads((Path(m.b1_admission.__file__).parent / 'fixtures/d2-deployment-bound.json').read_text())
+            capacity = json.loads((gen/'network/b1-profile.json').read_bytes())['ordinaryCapacity']
+            fee_limits = {'evidenceSha256': '0x'+'ab'*32, 'assetClass': 'native-eoa', 'maxCalls': 100, 'maxBlocks': 100,
+                          'maxTimeMs': 30000, 'maxBlocksInWindow': {'burst': 1, 'periodMs': 1000, 'perPeriod': 1}, 'ordinaryAttempts': 0}
+            deployment_fee = {**fee_limits, 'baseFeeRule': 'd2-deployment-bound', **{
+                k: sample[k] for k in ('baseFeeCeilingWei', 'inclusionTipWei', 'maxReplacementsPerNonce', 'replacementFeeCapWei')},
+                'erc20Reference': {'block': 1, 'blockHash': '0x'+'68'*32, 'baseFeeWei': sample['referenceBaseFeeWei'],
+                                   'throughBlock': 1580, 'ordinaryGasCapacity': capacity, 'liveFeeWei': '0', 'liveTipWei': '0',
+                                   'd2': [{'throughBlock': 6, 'maxOrdinaryGas': capacity, 'floorWei': sample['referenceBaseFeeWei'],
+                                           'denominator': sample['denominator']},
+                                          {'throughBlock': 1580, 'maxOrdinaryGas': capacity//2, 'floorWei': sample['baseFeeCeilingWei'],
+                                           'denominator': sample['denominator']}]}}
             evidence = {'binding': binding, 'ranges': rows, 'ordinaryRanges': [], 'runAndGapWork': [work] * len(rows), 'ordinaryWork': [],
-                'fee': {'evidenceSha256': '0x'+'ab'*32, 'assetClass': 'native-eoa', 'baseFeeRule': 'd2-protocol-maximum',
-                        'baseFeeCeilingWei': str(2**62), 'inclusionTipWei': '1',
-                        'replacementFeeCapWei': '0', 'maxReplacementsPerNonce': 0, 'maxCalls': 100, 'maxBlocks': 100,
-                        'maxTimeMs': 30000, 'maxBlocksInWindow': {'burst': 1, 'periodMs': 1000, 'perPeriod': 1}, 'ordinaryAttempts': 0},
+                'fee': deployment_fee,
                 'peak': {'evidenceSha256': '0x'+'ac'*32, 'holderWindowMs': 100, 'observationAgeMs': 5000, 'serviceHorizonMs': 30000,
                          'arrivals': burst, 'restoreMs': 1, 'burnMs': 1, 'importMs': 1, 'ordinaryMs': 0, 'runMs': 1, 'advanceMs': 1,
                          'finalMs': 26000, 'refreshMs': 0, 'maxRunCalls': 32, 'advanceBatch': 3}}
@@ -2388,17 +2397,39 @@ class NB2Release(unittest.TestCase):
 
             settlement = reviewed_policy(policy)
             curve = {'burst': 0, 'periodMs': 10000, 'perPeriod': 1}
+            later_settlement = reviewed_policy({**policy, 'finalSettlement': {**policy['finalSettlement'],
+                'inclusionBlocksAfterEligibility': 2, 'paidBlocksAfterEligibility': 3}})
+            protocol_maximum_fee = {**fee_limits, 'baseFeeRule': 'd2-protocol-maximum',
+                'baseFeeCeilingWei': str(m.b1_admission.MAX_BASE_FEE), 'inclusionTipWei': '1',
+                'replacementFeeCapWei': '0', 'maxReplacementsPerNonce': 0}
+
+            def unsupported_terms(review):
+                return (
+                    ('height deadlines', {**review, 'peak': {**review['peak'], 'finalMs': 28000}}, later_settlement),
+                    ('d2-deployment-bound', {**review, 'fee': {**protocol_maximum_fee, 'assetClass': review['fee']['assetClass']}}, settlement),
+                )
 
             def publish(submitted=provisional, review=evidence, *, settlement_evidence=settlement):
                 return publish_admission.publish(gen, submitted, review, settlement_evidence=settlement_evidence)
 
             qualified = publish()
+            qualified_binding = qualified['feeEnvelope']['binding']
+            self.assertEqual(qualified['feeEnvelope']['bounds']['baseFeeRule'], 'd2-deployment-bound')
             self.assertEqual(qualified['blockRate']['sealArrivals'], curve)
             self.assertEqual(qualified['blockRate']['observationLagBlocks'], 1)
             self.assertEqual(qualified['blockRate']['observationFreshness'], policy['observationFreshness'])
             self.assertEqual(qualified['blockRate']['finalSettlement'], policy['finalSettlement'])
-            self.assertEqual(qualified['feeEnvelope']['binding']['blockRateSha256'], m.b1_admission.digest(qualified['blockRate']))
-            self.assertEqual(qualified['feeEnvelope']['binding'], qualified['peakWindowEnvelope']['binding'])
+            self.assertEqual(qualified_binding['blockRateSha256'], m.b1_admission.digest(qualified['blockRate']))
+            self.assertEqual(qualified_binding['admissionBoundsSha256'],
+                m.b1_admission.digest({'fee': deployment_fee, 'peak': evidence['peak']}))
+            self.assertEqual(qualified_binding, qualified['peakWindowEnvelope']['binding'])
+            for message, review, attestation in unsupported_terms(evidence):
+                with self.subTest(asset='native', terms=message, entry='publisher'):
+                    with self.assertRaisesRegex(SystemExit, message):
+                        publish(review=review, settlement_evidence=attestation)
+                with self.subTest(asset='native', terms=message, entry='builder'):
+                    with self.assertRaisesRegex(SystemExit, message):
+                        self.build(gen, art, graph, qualification=review, settlement_evidence=attestation)
             with self.assertRaisesRegex(SystemExit, 'verified freshness policy'):
                 publish(settlement_evidence=None)
             with self.assertRaisesRegex(SystemExit, 'independently reviewed digest'):
@@ -2444,8 +2475,6 @@ class NB2Release(unittest.TestCase):
                     publish(review={**evidence, 'peak': {**evidence['peak'], 'arrivals': arrivals}})
             exact = publish(review={**evidence, 'peak': {**evidence['peak'], 'arrivals': curve}})
             self.assertEqual(exact['peakWindowEnvelope']['bounds']['arrivals'], curve)
-            sample = json.loads((Path(m.b1_admission.__file__).parent / 'fixtures/d2-deployment-bound.json').read_text())
-            capacity = json.loads((gen/'network/b1-profile.json').read_bytes())['ordinaryCapacity']
             first = int(sample['baseFeeCeilingWei']) + int(sample['inclusionTipWei'])
             maximum = first + first // 10 + 1
             tip = int(sample['inclusionTipWei'])
@@ -2453,20 +2482,6 @@ class NB2Release(unittest.TestCase):
             self.assertEqual(str(maximum), sample['replacementFeeCapWei'])
             self.assertEqual(str(tip + tip // 10 + 1), sample['replacementTipWei'])
             self.assertEqual(str(maximum * sample['gas']), sample['maximumExposureWei'])
-            deployment_fee = {**evidence['fee'], 'baseFeeRule': 'd2-deployment-bound', **{
-                k: sample[k] for k in ('baseFeeCeilingWei', 'inclusionTipWei', 'maxReplacementsPerNonce', 'replacementFeeCapWei')},
-                'erc20Reference': {'block': 1, 'blockHash': '0x'+'68'*32, 'baseFeeWei': sample['referenceBaseFeeWei'],
-                                   'throughBlock': 1580, 'ordinaryGasCapacity': capacity, 'liveFeeWei': '0', 'liveTipWei': '0',
-                                   'd2': [{'throughBlock': 6, 'maxOrdinaryGas': capacity, 'floorWei': sample['referenceBaseFeeWei'],
-                                           'denominator': sample['denominator']},
-                                          {'throughBlock': 1580, 'maxOrdinaryGas': capacity//2, 'floorWei': sample['baseFeeCeilingWei'],
-                                           'denominator': sample['denominator']}]}}
-            deployment_review = {**evidence, 'fee': deployment_fee}
-            deployment_release = publish(review=deployment_review)
-            deployment_binding = deployment_release['feeEnvelope']['binding']
-            self.assertEqual(deployment_binding['admissionBoundsSha256'],
-                m.b1_admission.digest({'fee': deployment_fee, 'peak': evidence['peak']}))
-            self.assertEqual(deployment_binding, deployment_release['peakWindowEnvelope']['binding'])
             reference = deployment_fee['erc20Reference']
             early, late = reference['d2']
             for bad in ([{**early, 'throughBlock': 7}, late], [early, {**late, 'floorWei': '2000001'}], [early]):
@@ -2515,12 +2530,20 @@ class NB2Release(unittest.TestCase):
                 self.assertIsNone(candidate['peakWindowEnvelope']['bounds'])
                 qualified_asset = publish_asset(candidate)
                 self.assertEqual(qualified_asset['feeEnvelope']['qualification'], 'qualified')
+                self.assertEqual(qualified_asset['feeEnvelope']['bounds']['baseFeeRule'], 'd2-deployment-bound')
                 self.assertEqual(qualified_asset['blockRate']['sealArrivals'], curve)
                 self.assertEqual(qualified_asset['peakWindowEnvelope']['bounds']['holderWindowMs'], 100)
                 self.assertFalse(qualified_asset['realValueAuthorized'])
                 self.assertFalse(qualified_asset['pins']['erc20']['fundingQualified'])
                 self.assertEqual(self.build(gen, art, erc20_graph, qualification=asset_review,
                                             settlement_evidence=settlement)['blockRate']['sealArrivals'], curve)
+                for message, review, attestation in unsupported_terms(asset_review):
+                    with self.subTest(asset='WUCT', terms=message, entry='publisher'):
+                        with self.assertRaisesRegex(SystemExit, message):
+                            publish_asset(candidate, review, settlement_evidence=attestation)
+                    with self.subTest(asset='WUCT', terms=message, entry='builder'):
+                        with self.assertRaisesRegex(SystemExit, message):
+                            self.build(gen, art, erc20_graph, qualification=review, settlement_evidence=attestation)
                 with self.assertRaisesRegex(SystemExit, 'verified freshness policy'):
                     publish_asset(candidate, settlement_evidence=None)
                 with self.assertRaisesRegex(SystemExit, 'release block rate differs'):
@@ -2540,8 +2563,6 @@ class NB2Release(unittest.TestCase):
                         publish_asset(candidate)
                     with self.assertRaisesRegex(SystemExit, 'verified vault or factory seal spacing'):
                         self.build(gen, art, erc20_graph, qualification=asset_review, settlement_evidence=settlement)
-                qualified_asset = publish_asset(candidate, {**asset_review, 'fee': {**deployment_fee, 'assetClass': 'erc20-exact'}})
-                self.assertEqual(qualified_asset['feeEnvelope']['bounds']['baseFeeRule'], 'd2-deployment-bound')
                 different_pins = deepcopy(candidate)
                 different_pins['pins']['erc20']['fundingQualified'] = True
                 with self.assertRaisesRegex(SystemExit, 'wallet pins or ingress'):
@@ -2558,20 +2579,17 @@ class NB2Release(unittest.TestCase):
                     rows, [], {**asset_review, 'peak': {**asset_review['peak'], 'advanceBatch': 4}})
             (gen/'manifest.json').write_text(json.dumps(package))
             with self.assertRaisesRegex(SystemExit, 'call, fee or service bounds'):
-                publish_admission.publish(gen, provisional, {**evidence, 'fee': {**evidence['fee'], 'baseFeeCeilingWei': str(2**62-1)}})
+                publish(review={**evidence, 'fee': {**protocol_maximum_fee, 'baseFeeCeilingWei': str(m.b1_admission.MAX_BASE_FEE - 1)}})
             import importlib.util
             checker_path = Path(__file__).resolve().parents[2] / 'scripts/nb2-t7/check-qualification.py'
             checker_spec = importlib.util.spec_from_file_location('b1_campaign_checker', checker_path)
             checker = importlib.util.module_from_spec(checker_spec)
             checker_spec.loader.exec_module(checker)
-            qualified_binding = qualified['feeEnvelope']['binding']
             self.assertEqual(checker.checked_admission_binding(qualified['feeEnvelope'], qualified['peakWindowEnvelope'], qualified_binding),
                              qualified_binding)
-            self.assertEqual(checker.checked_admission_binding(deployment_release['feeEnvelope'], deployment_release['peakWindowEnvelope'],
-                deployment_binding), deployment_binding)
             with self.assertRaisesRegex(SystemExit, 'invalid deployment-bound'):
-                checker.checked_admission_binding({**deployment_release['feeEnvelope'], 'bounds': {**deployment_fee, 'maxBlocks': 99}},
-                    deployment_release['peakWindowEnvelope'], deployment_binding)
+                checker.checked_admission_binding({**qualified['feeEnvelope'], 'bounds': {**deployment_fee, 'maxBlocks': 99}},
+                    qualified['peakWindowEnvelope'], qualified_binding)
             with self.assertRaisesRegex(SystemExit, 'independently verified'):
                 checker.checked_admission_binding(qualified['feeEnvelope'], qualified['peakWindowEnvelope'],
                     {**binding, 'receiptRule': '0x'+'99'*32})

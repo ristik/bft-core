@@ -439,10 +439,10 @@ def block_rate(gen, package, record, sources=None, settlement_evidence=None):
             not re.fullmatch(r'[0-9a-f]{40}', wallet or '') or freshness.get('walletRevision') != wallet or
             wallet != (sources or {}).get('native-bridge-plugins') or
             not isinstance(final, dict) or set(final) != {'inclusionBlocksAfterEligibility', 'paidBlocksAfterEligibility', 'maxCertifiedBlockIntervalMs'} or
-            not b1_admission.integer(final.get('inclusionBlocksAfterEligibility'), 1, spacing - 1) or
-            not b1_admission.integer(final.get('paidBlocksAfterEligibility'), final['inclusionBlocksAfterEligibility'] + 1) or
+            not b1_admission.integer(final.get('inclusionBlocksAfterEligibility'), 1, 1) or
+            not b1_admission.integer(final.get('paidBlocksAfterEligibility'), 2, 2) or
             not b1_admission.integer(final.get('maxCertifiedBlockIntervalMs'), 1000)):
-        raise SystemExit('settlement policy must verify the live tip lag, pinned wallet freshness check and height deadlines')
+        raise SystemExit('settlement policy must verify the live tip lag, pinned wallet freshness check and E+1/E+2 height deadlines')
     if wallet not in SETTLEMENT_WALLET_REVISIONS:
         raise SystemExit('pinned wallet revision is not approved for NB2 settlement qualification')
     rate.update(observationLagBlocks=OBSERVATION_LAG_BLOCKS, observationFreshness=freshness, finalSettlement=final,
@@ -465,6 +465,8 @@ def bind_settlement(fee, peak, rate, ordinary_capacity):
     if not payment_ms <= bounds['finalMs'] <= bounds['serviceHorizonMs']:
         raise SystemExit('qualified final settlement time does not cover the payment height within the service horizon')
     f = fee['bounds']
+    if f['baseFeeRule'] != 'd2-deployment-bound':
+        raise SystemExit('paced settlement qualification requires d2-deployment-bound fees')
     interval = rate['certifiedBlockInterval']['minimumMs']
     horizon = bounds['serviceHorizonMs']
     fee_curve = f['maxBlocksInWindow']
@@ -472,12 +474,11 @@ def bind_settlement(fee, peak, rate, ordinary_capacity):
     if (f['maxTimeMs'] < horizon or f['maxBlocks'] < blocks or fee_curve['burst'] < OBSERVATION_LAG_BLOCKS or
             fee_curve['perPeriod'] < 1 or fee_curve['periodMs'] > interval):
         raise SystemExit('qualified fees do not cover the certified blocks in the service horizon')
-    if f['baseFeeRule'] == 'd2-deployment-bound':
-        ref = f['erc20Reference']
-        if ref['ordinaryGasCapacity'] != ordinary_capacity:
-            raise SystemExit('D2 qualification gas capacity differs from the pinned block profile')
-        if ref['throughBlock'] - ref['block'] < blocks:
-            raise SystemExit('D2 qualification does not cover the certified blocks in the service horizon')
+    ref = f['erc20Reference']
+    if ref['ordinaryGasCapacity'] != ordinary_capacity:
+        raise SystemExit('D2 qualification gas capacity differs from the pinned block profile')
+    if ref['throughBlock'] - ref['block'] < blocks:
+        raise SystemExit('D2 qualification does not cover the certified blocks in the service horizon')
     binding = {**fee['binding'], 'blockRateSha256': b1_admission.digest(rate)}
     fee['binding'] = peak['binding'] = binding
 

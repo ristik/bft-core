@@ -75,9 +75,9 @@ interval for the service commitment. Both envelopes bind the complete
 `blockRate` under `binding.blockRateSha256`. Without the verified policy,
 the curve and holder window stay unset. Both funding flags remain false.
 Qualification requires a wallet revision on the reviewed list in
-`release_nb2.py`. The pinned `fa36acffc` revision enforces inclusion by
-`E+1` and certified payment by `E+2` for both assets, where `E` is the
-first eligible seal height.
+`release_nb2.py`. For both assets, qualification requires inclusion by
+`E+1`, certified payment by `E+2`, and `d2-deployment-bound` fees.
+`E` is the first eligible seal height.
 
 The qualification campaign supplies the holder window and reviews the successful
 execution and service bounds. Publish its reviewed JSON against the checked
@@ -129,8 +129,7 @@ for its deepest memory-using frame. The publisher checks the 1 MiB bound
 for every frame independently of peer and signed-transaction limits. It recomputes memory and the EIP-150 forwarding allowance and checks the quoted execution
 bound for each row. The review must substantiate the work counts against the
 pinned code, including cold access, proof decoding, verification, both settlement
-buffers and a simultaneous full seal. The `d2-protocol-maximum` fee rule uses
-the D2 protocol maximum of `2^62` wei/gas. For `d2-deployment-bound`, supply
+buffers and a simultaneous full seal. For `d2-deployment-bound`, supply
 the certified pricing parent and the last qualified payout block in the fee
 bounds' `erc20Reference` field for either asset class. Its `d2` array covers
 successive child-block ranges ending at each `throughBlock`. Each range caps
