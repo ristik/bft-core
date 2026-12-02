@@ -6,9 +6,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
-	"github.com/unicitynetwork/bft-core/keyvaluedb/memorydb"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )

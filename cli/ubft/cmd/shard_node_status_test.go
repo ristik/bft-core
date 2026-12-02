@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/unicitynetwork/bft-core/archivewiring"
+	"github.com/unicitynetwork/bft-core/core/archive/wiring"
 )
 
 func TestShardNodeStatusCommandReadsJSONAndPrintsSummary(t *testing.T) {

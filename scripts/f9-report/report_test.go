@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/archivewiring"
+	"github.com/unicitynetwork/bft-core/core/archive/wiring"
 )
 
 func TestLoadConfigRejectsUnknownAndUnboundedInputs(t *testing.T) {

@@ -5,8 +5,8 @@ import (
 	stdcrypto "crypto"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evmassign"
-	"github.com/unicitynetwork/bft-core/internal/weightvalidation"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"sync/atomic"
 
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evmroot"
 	"github.com/unicitynetwork/bft-core/handoff"
-	"github.com/unicitynetwork/bft-core/internal/quorumweight"
-	"github.com/unicitynetwork/bft-core/internal/weightvalidation"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"

@@ -5,7 +5,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/unicitynetwork/bft-core/configuredprogress"
+	"github.com/unicitynetwork/bft-core/core/configuredprogress"
 	"github.com/unicitynetwork/bft-core/shardnode"
 )
 

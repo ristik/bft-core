@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evmassign"
 	"github.com/unicitynetwork/bft-core/evmroot"
 	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/rootrecords"
 )
 
 // The P85 root controls the executor orders after a block's certifications. CloseLiability

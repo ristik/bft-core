@@ -8,7 +8,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/b1ref"
-	"github.com/unicitynetwork/bft-core/internal/quorumweight"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 )
 
 // Historical authority (section 11.3), from bridgeprofile/authority.go and certscan.go. The trust input is the network's

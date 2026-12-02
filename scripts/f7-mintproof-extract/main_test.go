@@ -7,8 +7,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/archive"
-	"github.com/unicitynetwork/bft-core/archive/archivetest"
+	"github.com/unicitynetwork/bft-core/core/archive"
+	"github.com/unicitynetwork/bft-core/core/archive/archivetest"
 )
 
 // requestForBlock finds a receipt-complete record in either archive layout (bft-core#1049), and only in the receipt-complete namespace.

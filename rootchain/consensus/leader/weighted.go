@@ -9,7 +9,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/internal/weightcap"
+	"github.com/unicitynetwork/bft-core/core/weightcap"
 	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"
 )
 

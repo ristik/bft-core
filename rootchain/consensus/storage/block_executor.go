@@ -10,12 +10,12 @@ import (
 	"maps"
 	"sort"
 
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evmassign"
 	"github.com/unicitynetwork/bft-core/evmroot"
-	"github.com/unicitynetwork/bft-core/internal/quorumweight"
-	"github.com/unicitynetwork/bft-core/internal/weightvalidation"
 
-	"github.com/unicitynetwork/bft-core/logger"
+	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/rootchain/consensus/types"

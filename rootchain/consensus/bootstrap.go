@@ -6,14 +6,14 @@ import (
 	"crypto"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/rootrecords"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/evmroot"
 	"github.com/unicitynetwork/bft-core/handoff"
 	"github.com/unicitynetwork/bft-core/handoffdelivery"
-	"github.com/unicitynetwork/bft-core/internal/quorumweight"
 	"github.com/unicitynetwork/bft-core/m2contract"
 	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/q3active"

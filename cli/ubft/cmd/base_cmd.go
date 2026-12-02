@@ -11,8 +11,8 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 
-	"github.com/unicitynetwork/bft-core/logger"
-	"github.com/unicitynetwork/bft-core/observability"
+	"github.com/unicitynetwork/bft-core/core/logger"
+	"github.com/unicitynetwork/bft-core/core/observability"
 )
 
 type (

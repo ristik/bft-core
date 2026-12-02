@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/internal/weightcap"
+	"github.com/unicitynetwork/bft-core/core/weightcap"
 	"sort"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
-	"github.com/unicitynetwork/bft-core/continuity"
+	"github.com/unicitynetwork/bft-core/core/continuity"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/unicitynetwork/bft-core/internal/weightvalidation"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/frontiertransport"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/internal/frontiercodec"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"

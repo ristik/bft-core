@@ -8,8 +8,8 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/seed"
 	"github.com/unicitynetwork/bft-core/gettrustbase"
-	"github.com/unicitynetwork/bft-core/seed"
 	"github.com/unicitynetwork/bft-core/utbstore"
 )
 

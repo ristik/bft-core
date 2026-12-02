@@ -9,8 +9,8 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/internal/quorumweight"
-	"github.com/unicitynetwork/bft-core/internal/weightvalidation"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 )
 
 // AdvanceEpoch accepts operator-provisioned successor root trust and shard

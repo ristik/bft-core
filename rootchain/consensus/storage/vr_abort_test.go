@@ -4,8 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/rootrecords"
 )
 
 // #1177 review (astra 1): a valid Freeze F that this root executed and retained, but that lost (no certificate; another branch extends the

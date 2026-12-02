@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/keyvaluedb"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
 )
 
 // scanCounter counts full-journal scans (iterator opens) on the shared db.

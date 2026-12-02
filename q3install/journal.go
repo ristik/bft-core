@@ -19,7 +19,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/unicitynetwork/bft-core/keyvaluedb"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
 	"github.com/unicitynetwork/bft-core/q3format"
 	bfttypes "github.com/unicitynetwork/bft-go-base/types"
 )

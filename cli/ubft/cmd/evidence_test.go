@@ -9,8 +9,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/keyvaluedb/boltdb"
-	"github.com/unicitynetwork/bft-core/rootevidence"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
+	"github.com/unicitynetwork/bft-core/core/rootevidence"
 )
 
 func evidenceObservation(exec byte) *rootevidence.Observation {

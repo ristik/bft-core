@@ -25,8 +25,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	tnop "go.opentelemetry.io/otel/trace/noop"
 
+	"github.com/unicitynetwork/bft-core/core/logger"
 	testlogr "github.com/unicitynetwork/bft-core/internal/testutils/logger"
-	"github.com/unicitynetwork/bft-core/logger"
 )
 
 /*

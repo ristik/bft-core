@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/unicitynetwork/bft-core/seed"
+	"github.com/unicitynetwork/bft-core/core/seed"
 )
 
 // syncView is the sync part of `ubft validator status` (VT-11): the node's height, how fast it closes the gap to the head, the time that takes, and

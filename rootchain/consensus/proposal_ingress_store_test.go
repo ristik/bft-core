@@ -8,10 +8,10 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	testlogger "github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	testobs "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	testtrust "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
-	"github.com/unicitynetwork/bft-core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/rootchain/consensus/leader"
 	tbstore "github.com/unicitynetwork/bft-core/rootchain/consensus/trustbase"
 	testnode "github.com/unicitynetwork/bft-core/rootchain/testutils"

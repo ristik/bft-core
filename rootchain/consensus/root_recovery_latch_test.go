@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto"
 	"errors"
-	"github.com/unicitynetwork/bft-core/rootrecords"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"testing"
 
 	"github.com/stretchr/testify/require"

@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
-	"github.com/unicitynetwork/bft-core/archive"
+	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/network"
 	"github.com/unicitynetwork/bft-core/q3active"
 	"github.com/unicitynetwork/bft-core/q3shard"

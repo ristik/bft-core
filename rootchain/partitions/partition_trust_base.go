@@ -5,7 +5,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/unicitynetwork/bft-core/internal/quorumweight"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
 

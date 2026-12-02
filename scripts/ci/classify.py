@@ -178,7 +178,7 @@ def selftest():
         ("the faucet probe the paired devnet runs", ["deploy/testnet/faucet/devnet_probe.py"], ["combined", "overbound", "abort"], True, True, True),
         ("an unreached deploy file selects nothing", ["deploy/testnet/package.json"], [], False, False, False),
         ("reth-pin.sh feeds the publisher", ["scripts/lib/reth-pin.sh"], ["combined"], False, False, True),
-        ("an unnamed Go package selects the umbrella lane only", ["frontier/service.go"], ["combined"], False, False, False),
+        ("an unnamed Go package selects the umbrella lane only", ["core/archive/frontier/service.go"], ["combined"], False, False, False),
         ("mixed: docs and one code file", ["docs/a.md", "utbstore/store.go"], ["combined"], False, False, False),
         ("empty", [], [], False, False, False),
     ]

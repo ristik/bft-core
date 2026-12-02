@@ -8,10 +8,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/keyvaluedb/memorydb"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
+	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/network/protocol/abdrc"
 	abdrctu "github.com/unicitynetwork/bft-core/rootchain/consensus/testutils"
-	"github.com/unicitynetwork/bft-core/rootevidence"
 )
 
 // The evidence tap sees a vote before the stale-round filter: consensus refuses the vote, the observer still received it.

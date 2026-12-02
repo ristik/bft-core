@@ -6,7 +6,7 @@ import (
 	"crypto"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/rootrecords"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"slices"
 	"sync"
 	"testing"
