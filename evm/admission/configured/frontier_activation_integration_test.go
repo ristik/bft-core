@@ -182,7 +182,8 @@ func TestFreshnessActivationEndToEndWithProductionServing(t *testing.T) {
 	// 3. Ordinary progress observed through the admission supersedes bootstrap for good.
 	si, err := cms[0].ShardInfo(pdr.PartitionID, pdr.ShardID)
 	require.NoError(t, err)
-	ir := &types.InputRecord{Version: 1, RoundNumber: 1, Hash: []byte{1}, BlockHash: []byte{2},
+	stateRoot, blockHash := [32]byte{1}, [32]byte{2}
+	ir := &types.InputRecord{Version: 1, RoundNumber: 1, Hash: stateRoot[:], BlockHash: blockHash[:],
 		SummaryValue: []byte{2, 3, 4}, Timestamp: si.LastCR.UC.UnicitySeal.Timestamp}
 	request := rctest.CreateBlockCertificationRequest(t, ir, pdr.PartitionID, shardNodes[0])
 	require.NoError(t, cms[0].RequestCertification(context.Background(), consensus.IRChangeRequest{RootEpoch: cms[0].InstalledRootEpoch(),

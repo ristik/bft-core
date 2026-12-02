@@ -3,18 +3,18 @@ package storage_test
 import (
 	"bytes"
 	"fmt"
-	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"slices"
 	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 )
 
 // supportControl is one RuleSupport control of the given commitments (in the order given).
@@ -67,7 +67,7 @@ func TestPreActivationRuleSupportValidityIsTheLegacyOne(t *testing.T) {
 	g := f.genesis()
 	_, err := f.exec(g, f.block(g, 11, 1_010, nil, supportControl(f, cs)))
 	require.Error(t, err, "one control of 65 commitments is refused, before as now")
-	batches := vradmit.RuleSupportBatches(cs)
+	batches := slices.Collect(slices.Chunk(cs, rctypes.MaxRuleSupportCommitments))
 	require.Len(t, batches, 2)
 	require.Len(t, batches[0], 64)
 	b := f.must(g, f.block(g, 11, 1_010, nil, supportControl(f, batches[0]), supportControl(f, batches[1])))
@@ -90,7 +90,7 @@ func TestOptedInSupportOfAFullScheduleIsTwoControls(t *testing.T) {
 	g := f.genesis()
 	_, err := f.exec(g, f.block(g, 11, 1_010, nil, supportControl(f, cs)))
 	require.Error(t, err, "the per-control bound is frozen after the opt-in too")
-	batches := vradmit.RuleSupportBatches(cs)
+	batches := slices.Collect(slices.Chunk(cs, rctypes.MaxRuleSupportCommitments))
 	require.Len(t, batches, 2)
 	controls := make([]rctypes.PosControl, len(batches))
 	for i, batch := range batches {

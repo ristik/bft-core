@@ -4,14 +4,14 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 func schedulePayload(t *testing.T, rule string, epoch uint64) []byte {
-	p, err := rootregistry.EncodeChange(rootregistry.KindScheduleActivation, vrschema.RuleID(rule), vrschema.Keccak([]byte("release")), epoch, uint64(10_000), "test")
+	p, err := rootregistry.EncodeChange(rootregistry.KindScheduleActivation, rules.RuleID(rule), vrword.Keccak([]byte("release")), epoch, uint64(10_000), "test")
 	require.NoError(t, err)
 	return p
 }
@@ -32,7 +32,7 @@ func TestVRScheduleActivationIsStagedAtTheFreezeAndCommittedWithH(t *testing.T) 
 	s := rootState(t, fz)
 	require.Empty(t, s.Schedule, "not committed before H")
 	require.Len(t, s.StagedSchedule, 1, "only the Accepted change is staged")
-	require.Equal(t, vrschema.RuleID("fork-a"), s.StagedSchedule[0].RuleID)
+	require.Equal(t, rules.RuleID("fork-a"), s.StagedSchedule[0].RuleID)
 	require.EqualValues(t, 4, s.StagedSchedule[0].RootEpoch)
 	require.EqualValues(t, 5, s.StagedSchedule[0].ChangeID)
 

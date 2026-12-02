@@ -11,13 +11,14 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // #1319 (astra option (a)): the predecessor roots commit a PoP request for the intent (control op 6) with a cutoff POP_WINDOW in root
 // progress after it; an Expired RejectResult v2 past the cutoff may carry per-member miss certificates signed by a quorum by weight of the
 // entire predecessor committee; the executor commits the certified members in record kind 9 between the OutputRejected and the
 // SessionClosed. The fixture's committee is r1..r4 at unit weight (quorum 3); the roster is the successors 1, 2, 3, 5.
+
+const testVRLifetime = 16_384
 
 const missRejectRound = 4_200 // root progress 4,199, past the request's cutoff 10 + POP_WINDOW = 4,106
 
@@ -57,7 +58,7 @@ func statement(t *testing.T) func([32]byte, uint64) []byte {
 // missWorld is a fixture whose result is due at the rejection, a committed PoP request, and the honest rejection without certificates.
 func missWorld(t *testing.T) (*vxFixture, *storage.ExecutedBlock, possession.PoPRequest, rctypes.PosControl) {
 	f := newVXFixture(t)
-	f.progress = 100 + vrschema.Lifetime
+	f.progress = 100 + testVRLifetime
 	f.attempt = 1
 	f.build()
 	f.withRequest()
@@ -178,15 +179,15 @@ func TestABadMissCertificateIsRefused(t *testing.T) {
 
 	// a cutoff past the result's expiry: the window did not fit the lifetime
 	late := newVXFixture(t)
-	late.progress = 100 + vrschema.Lifetime
+	late.progress = 100 + testVRLifetime
 	late.attempt = 1
 	late.build()
 	late.withRequest()
 	lg := late.genesis()
-	lateRound := uint64(100 + vrschema.Lifetime - possession.PoPWindow + 10)
+	lateRound := uint64(100 + testVRLifetime - possession.PoPWindow + 10)
 	lreq := late.must(lg, late.block(lg, lateRound, 1_005, nil, late.popRequest(lateRound)))
 	lstored := *rootState(t, lreq).Request
-	require.Greater(t, lstored.Deadline, uint64(100+vrschema.Lifetime))
+	require.Greater(t, lstored.Deadline, uint64(100+testVRLifetime))
 	lc, okLate := late.built(t, late.rejectBuilder(t, 0b0111), late.rejectionContext(0), lstored.Deadline+5)
 	require.True(t, okLate)
 	lc.OrderingRound = lstored.Deadline + 5
@@ -229,7 +230,7 @@ func TestACertificateOfAnotherRequestIsRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newVXFixture(t)
-			f.progress = 100 + vrschema.Lifetime
+			f.progress = 100 + testVRLifetime
 			f.attempt = 1
 			f.build()
 			f.withRequest()
