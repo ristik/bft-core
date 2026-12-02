@@ -118,7 +118,7 @@ func TestMembershipChangeDuringPayloadConstructionCannotCertifyTheProposalAndThe
 		digest, err := tr.Hash()
 		require.NoError(t, err)
 		var signer = f.signers[f.tb.RootNodes[0].NodeID]
-		ir := &types.InputRecord{Version: 1, Hash: genesis.StateRoot, Timestamp: types.GenesisTime}
+		ir := &types.InputRecord{Version: 1, Hash: []byte(genesis.StateRoot), Timestamp: types.GenesisTime}
 		return testcertificates.CreateUnicityCertificate(t, signer, ir, f.current, rootRound, make([]byte, 32), digest), tr
 	}
 

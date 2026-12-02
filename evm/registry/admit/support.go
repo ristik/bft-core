@@ -12,7 +12,6 @@ import (
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // Rule support (design section 7.3, schema section 10.4). A commitment is signed by one binding's root key; it counts only for that exact
