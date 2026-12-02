@@ -1,8 +1,7 @@
-package storage_test
+package posretire
 
 import (
 	"context"
-	"crypto"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,14 +16,16 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
-	"github.com/unicitynetwork/bft-core/evm/pos/retire"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
+	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
 )
 
 const retirementRequestBlock = 1351
+
+var vxHolderAt = [20]byte{0xb0, 19: 2}
 
 type retirementLogRPC struct {
 	registry  [20]byte
@@ -72,7 +73,9 @@ func (r retirementLogRPC) GetLogs(filter struct {
 
 func TestVRRetirementRediscoversHistoricalRequestAndExecutesAfterClosure(t *testing.T) {
 	ctx := context.Background()
-	f := newVXFixture(t)
+	f := vrhandofffix.New(t)
+	pins := vrstate.Pins{Registry: f.Dep.Registry, RegistryCode: f.Dep.RegistryCode, NetworkWord: f.Dep.NetworkWord,
+		SealRegistry: vrschema.SealRegistry, SealRegistryCode: vrschema.Keccak([]byte("seal code"))}
 	h := recordcodec.HolderRetirement{ID: 5, Generation: 1, RefDigest: vrschema.Keccak([]byte("closed exposure"))}
 
 	// Committee 1–4 has excluded identity 5 and the old assignment's Closure
@@ -84,63 +87,64 @@ func TestVRRetirementRediscoversHistoricalRequestAndExecutesAfterClosure(t *test
 	state, rec, err := state.Close(0, (storage.ClosureData{AssignmentID: [32]byte{1}, HRound: 5}).Encode(), 10, 1000)
 	require.NoError(t, err)
 	require.Equal(t, rootrecords.KindClosure, rec.Kind)
-	state, ack, err := state.AckBoundary(10, 1000, f.r, [32]byte{1}, f.current.Epoch, 0)
+	state, ack, err := state.AckBoundary(10, 1000, f.R, [32]byte{1}, f.RC.Installed.Epoch, 0)
 	require.NoError(t, err)
 	require.Equal(t, rootrecords.KindBoundary, ack[1].Kind)
 
 	holderCode := vrschema.Keccak([]byte("holder code"))
 	hw, err := (vrschema.Holder{Holder: vxHolderAt, CodeHash: holderCode, Module: [20]byte{1}, RegisteredEpoch: 1}).Words()
 	require.NoError(t, err)
-	f.state.Status.HolderCount = 1
-	f.vrExtra = map[[32]byte][32]byte{}
+	output := f.Out.State
+	output.Status.HolderCount = 1
+	registry, seal := vrhandofffix.OutputContracts(t, pins, output, 500)
 	for i, word := range hw {
-		f.vrExtra[vrschema.HolderSlot(h.Holder, uint64(i))] = word
+		registry.Storage[vrschema.HolderSlot(h.Holder, uint64(i))] = word
 	}
 	count := vrword.U64(state.Count)
-	f.sealExtra = map[[32]byte][32]byte{vrstate.SealRecordCount: count, vrstate.SealTargetCount: count}
+	seal.Storage[vrstate.SealRecordCount], seal.Storage[vrstate.SealTargetCount] = count, count
 	words, err := (vrschema.LiabilityFacts{Requested: true, RefDigest: h.RefDigest, MaxLiabilityAnchor: 5}).Words()
 	require.NoError(t, err)
-	f.holder = &evmstatetest.Contract{Addr: vxHolderAt, CodeHash: holderCode, Storage: map[[32]byte][32]byte{
+	holder := evmstatetest.Contract{Addr: vxHolderAt, CodeHash: holderCode, Storage: map[[32]byte][32]byte{
 		vrschema.LiabilityCursorSlot():                     count,
 		vrschema.LiabilityFactsSlot(h.ID, h.Generation, 0): words[0],
 		vrschema.LiabilityFactsSlot(h.ID, h.Generation, 1): words[1],
 	}}
-	f.writeWorld()
-	parent := f.genesis()
-	parent.ShardState.Control.Pos = state.Bytes()
-	ir := parent.ShardState.States[vxShard].IR
-	ir.BlockHash, ir.PreviousHash = nil, ir.Hash
-	tree, _, err := parent.ShardState.UnicityTree(crypto.SHA256)
-	require.NoError(t, err)
-	parent.RootHash = tree.RootHash()
-	evmParent := storage.EVMParent{StateRoot: f.world.Root()}
-	proofBlock := [32]byte(f.parentEV)
+	world := evmstatetest.NewWorld(t, registry, seal, holder)
+	store, parent := f.Executor(world.Root(), func(b *storage.ExecutedBlock, _ []byte) {
+		b.ShardState.Control.Pos = state.Bytes()
+		for _, shard := range b.ShardState.States {
+			shard.IR.BlockHash, shard.IR.PreviousHash = nil, shard.IR.Hash
+		}
+	})
+	store.SetPosServices(f.Services(pins, store))
+	evmParent := storage.EVMParent{StateRoot: world.Root()}
+	proofBlock := [32]byte(f.Src.EVMBlockHash)
 
 	server := rpc.NewServer()
-	require.NoError(t, server.RegisterName("eth", retirementLogRPC{registry: f.pins.Registry, proofRoot: evmParent.StateRoot, proofHash: proofBlock}))
+	require.NoError(t, server.RegisterName("eth", retirementLogRPC{registry: pins.Registry, proofRoot: evmParent.StateRoot, proofHash: proofBlock}))
 	t.Cleanup(server.Stop)
 	client := rpc.DialInProc(server)
 	t.Cleanup(client.Close)
-	chain := posretire.RPCChain{Client: client, Registry: f.pins.Registry}
-	cfg := posretire.Config{
-		Deployment: storage.PosDeployment{RootNetwork: f.dep.RootNetwork,
-			Deployment: assignment.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}},
-		VR:    &f.pins,
+	chain := RPCChain{Client: client, Registry: pins.Registry}
+	cfg := Config{
+		Deployment: storage.PosDeployment{RootNetwork: f.Dep.RootNetwork,
+			Deployment: assignment.Deployment{NetworkWord: f.Dep.NetworkWord, ChainID: f.Dep.ChainID, Custody: f.Dep.Registry}},
+		VR:    &pins,
 		Chain: chain,
 		Proofs: func(blockHash [32]byte) evmstate.ProofSource {
 			if blockHash != proofBlock {
 				t.Errorf("proof read at %x, want %x", blockHash, proofBlock)
 			}
-			return f.world
+			return world
 		},
 		StatePath: filepath.Join(t.TempDir(), "vr-retirement-requests.json"),
 	}
-	discovery, err := posretire.New(cfg)
+	discovery, err := New(cfg)
 	require.NoError(t, err)
 	require.NoError(t, discovery.Poll(ctx), "an upgraded root scans a request already in history")
 	discovery.Flush()
 
-	proposer, err := posretire.New(cfg)
+	proposer, err := New(cfg)
 	require.NoError(t, err)
 	require.Equal(t, []storage.RetirementKey{{ID: h.ID, Generation: h.Generation}}, proposer.Pending(),
 		"after restart the original indexed request is ready to be proved")
@@ -155,22 +159,30 @@ func TestVRRetirementRediscoversHistoricalRequestAndExecutesAfterClosure(t *test
 	require.Equal(t, evmParent.StateRoot, p.Control.Retire.EVMStateRoot)
 	require.Zero(t, p.Control.Retire.EVMBlockHash, "the quiet certificate has a zero block hash")
 	require.Equal(t, h.Encode(), p.Control.Data)
-	f.witnesses[p.Control.WitnessHash] = p.Witness
+	require.NoError(t, store.StoreWitness(p.Witness))
 	p.Control.OrderingEpoch, p.Control.OrderingRound = 1, 11
 
-	proposal := f.block(parent, 11, 1010, nil, p.Control)
+	proposal := vrhandofffix.Child(parent, 1010, nil, p.Control)
 	require.NoError(t, proposal.Payload.IsValid())
-	b := f.must(parent, proposal)
+	_, err = store.Add(proposal, nil)
+	require.NoError(t, err)
+	b, err := store.Block(11)
+	require.NoError(t, err)
 	require.Len(t, b.ShardState.Records, 1)
 	require.Equal(t, rootrecords.KindHolderRetirement, b.ShardState.Records[0].Kind)
 	require.Equal(t, h.Encode(), b.ShardState.Records[0].Data)
-	ref, ok := posState(t, b).IsHolderRetired(h.Holder, h.ID, h.Generation)
+	after, err := rootrecords.DecodeState(b.ShardState.Control.Pos)
+	require.NoError(t, err)
+	ref, ok := after.IsHolderRetired(h.Holder, h.ID, h.Generation)
 	require.True(t, ok)
 	require.Equal(t, h.RefDigest, ref)
 
 	// A still-cached witness from before SealRegistry imports the record cannot
 	// project another record on a child of the block that already ordered it.
 	p.Control.OrderingRound++
-	again := f.must(b, f.block(b, 12, 1020, nil, p.Control))
+	_, err = store.Add(vrhandofffix.Child(b, 1020, nil, p.Control), nil)
+	require.NoError(t, err)
+	again, err := store.Block(12)
+	require.NoError(t, err)
 	require.Empty(t, again.ShardState.Records)
 }

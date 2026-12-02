@@ -17,9 +17,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -111,7 +108,7 @@ func (f *vxPartitions) addPayload(t *testing.T) []byte {
 	var pops []assignment.PoP
 	for i, seed := range []byte{41, 42} {
 		v := f.added.Validators[i]
-		msg, err := vrschema.ChangePoPMessage(vxNetwork, vrschema.ValidatorRegistry, 5, uint32(f.added.PartitionID), f.added.ShardID.Bytes(), addRaw, v.NodeID)
+		msg, err := rootregistry.ChangePoPMessage(vxNetwork, f.dep.Registry, 5, uint32(f.added.PartitionID), f.added.ShardID.Bytes(), addRaw, v.NodeID)
 		require.NoError(t, err)
 		sig, err := vxMkKey(t, seed).signer.SignBytes(msg)
 		require.NoError(t, err)
@@ -201,16 +198,13 @@ func (f *vxPartitions) acceptedUpdate() bool {
 func (f *vxPartitions) closure(t *testing.T, record handoffstate.OrderedHandoffRecord) rctypes.PosControl {
 	asg := [32]byte{0xa5}
 	ids := []assignment.Identity{f.k[0], f.k[1]}
-	ed, err := evmassign.AssignmentExposureDigest(assignment.Deployment{NetworkWord: f.dep.NetworkWord, ChainID: f.dep.ChainID, Custody: f.dep.Registry}, asg, ids)
-	require.NoError(t, err)
-	kd, err := evmassign.KeyHistoryDigest(ids)
-	require.NoError(t, err)
+	ed, kd := [32]byte{0xc5}, [32]byte{0xc6}
 	hRec, tRoot := [32]byte{0x4a}, [32]byte{0x7e}
 	data := storage.ClosureData{AssignmentID: asg, HRound: record.OrderedRound, HRecordID: hRec, TerminalRoot: tRoot, ExposureDigest: ed, KeyHistoryDigest: kd}.Encode()
 	bundle := []byte("bundle")
 	f.witnesses[sha256.Sum256(bundle)] = bundle
 	f.svc.Authority = vxClosures{facts: storage.ClosureFacts{ClosedEpoch: 1, BundleID: [32]byte{0xb0}, HRecordID: hRec, HRound: record.OrderedRound,
-		TerminalRoot: tRoot, AssignmentID: asg, Closed: ids}}
+		TerminalRoot: tRoot, AssignmentID: asg, Closed: ids, ExposureDigest: ed, KeyHistoryDigest: kd}}
 	return rctypes.PosControl{Registry: true, Network: vxNetwork, ChainID: f.dep.ChainID, Custody: f.dep.Registry, OrderingEpoch: 2, OrderingRound: record.ActivationRound,
 		Op: rctypes.OpCloseLiability, Close: &rctypes.CloseContext{ClosedEpoch: 1, BundleSemanticID: [32]byte{0xb0}}, Data: data, WitnessHash: sha256.Sum256(bundle)}
 }
@@ -332,13 +326,15 @@ func TestVRUpdatePartitionWithAStaleExpectedHashIsRejected(t *testing.T) {
 
 	// a candidate that claims Accepted for it is not what the fold gives: the Freeze is refused
 	g := newVXPartitions(t, nil, true)
+	expected := g.verdicts
 	g.extraChanges[1].Verdict = uint64(rootregistry.VerdictAccepted)
 	g.build()
+	g.verdicts = expected
 	g.orch = g.realOrchestration(t)
 	gen := g.genesis()
 	prep := g.must(gen, g.block(gen, 11, 1_010, [][]byte{g.record("prepare", 0, 11).Bytes()}))
 	_, err = g.exec(prep, g.block(prep, 12, 1_020, [][]byte{g.record("freeze", 0, 12).Bytes(), g.freezeV5(0)}))
-	require.ErrorIs(t, err, vradmit.ErrVerdicts)
+	require.ErrorIs(t, err, errTestRegistryVerdict)
 }
 
 // The acknowledgement gate covers an UpdatePartition: a target shard whose last configuration is not acknowledged refuses the Freeze.
@@ -413,11 +409,12 @@ func TestVRAChangeOfAPartitionAddedInTheSameOutputIsRejectedInvalid(t *testing.T
 	g := newVXPartitions(t, nil, false)
 	g.extraChanges[1] = rootregistry.RegistryChange{ID: 6, Kind: uint64(rootregistry.KindUpdatePartition), Payload: update}
 	g.build()
+	g.verdicts[6] = uint64(rootregistry.VerdictInvalid)
 	g.orch = g.realOrchestration(t)
 	gen := g.genesis()
 	prep := g.must(gen, g.block(gen, 11, 1_010, [][]byte{g.record("prepare", 0, 11).Bytes()}))
 	_, err = g.exec(prep, g.block(prep, 12, 1_020, [][]byte{g.record("freeze", 0, 12).Bytes(), g.freezeV5(0)}))
-	require.ErrorIs(t, err, vradmit.ErrVerdicts)
+	require.ErrorIs(t, err, errTestRegistryVerdict)
 }
 
 // vxEntry is the verified history's entry of the fixture's committed handoff (the trusted activation interface), over the body and record
@@ -502,6 +499,7 @@ func TestVRAnAdditionOfASplitShardIsRejectedInvalid(t *testing.T) {
 		f.added.ShardID = half
 		f.extraChanges[0].Payload, f.extraChanges[0].Verdict = f.addPayload(t), uint64(verdict)
 		f.build()
+		f.verdicts[5] = uint64(rootregistry.VerdictInvalid)
 		f.orch = f.realOrchestration(t)
 		return f
 	}
@@ -523,7 +521,7 @@ func TestVRAnAdditionOfASplitShardIsRejectedInvalid(t *testing.T) {
 	gen := g.genesis()
 	prep := g.must(gen, g.block(gen, 11, 1_010, [][]byte{g.record("prepare", 0, 11).Bytes()}))
 	_, err = g.exec(prep, g.block(prep, 12, 1_020, [][]byte{g.record("freeze", 0, 12).Bytes(), g.freezeV5(0)}))
-	require.ErrorIs(t, err, vradmit.ErrVerdicts)
+	require.ErrorIs(t, err, errTestRegistryVerdict)
 }
 
 // The new partition's first certificate: the first block of the epoch creates the added shard from the installed configuration (the empty

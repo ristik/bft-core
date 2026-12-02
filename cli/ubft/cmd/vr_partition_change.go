@@ -98,7 +98,7 @@ func newVRChangePoPCmd() *cobra.Command {
 			if v == nil {
 				return fmt.Errorf("%w: the key is not a validator of partition %d", ErrVRChange, pdr.PartitionID)
 			}
-			msg, err := vrschema.ChangePoPMessage(c.network, vrschema.ValidatorRegistry, c.changeID, uint32(pdr.PartitionID), pdr.ShardID.Bytes(), raw, v.NodeID)
+			msg, err := rootregistry.ChangePoPMessage(c.network, vrschema.ValidatorRegistry, c.changeID, uint32(pdr.PartitionID), pdr.ShardID.Bytes(), raw, v.NodeID)
 			if err != nil {
 				return err
 			}

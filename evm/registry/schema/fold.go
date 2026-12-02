@@ -20,17 +20,6 @@ import (
 // ErrFoldList refuses a RegistryChanges list VR could never have bound (the candidate is invalid; no verdict applies).
 var ErrFoldList = errors.New("vrschema: registry change list is not bindable")
 
-// ChangePoPMessage is the VR-context possession message one validator key signs at queue time: CBOR(["UNICITY_VR_CHANGE_POP", 1,
-// network, VR, changeId, partition, shard, keccak256(pdr), nodeId]) with network the root network id, VR the 20-byte address and
-// keccak256 over the exact canonical PDR bytes carried in the payload.
-func ChangePoPMessage(network uint64, registry [20]byte, changeID uint64, partition uint32, shard []byte, pdr []byte, nodeID string) ([]byte, error) {
-	h := ethcrypto.Keccak256(pdr)
-	if shard == nil {
-		shard = []byte{}
-	}
-	return types.Cbor.Marshal([]any{ChangePoPDomain, uint64(1), network, registry[:], changeID, uint64(partition), shard, h, nodeID})
-}
-
 func decodePDR(b []byte) (*types.PartitionDescriptionRecord, error) {
 	var p types.PartitionDescriptionRecord
 	if len(b) == 0 || types.Cbor.Unmarshal(b, &p) != nil {
@@ -69,7 +58,7 @@ func verifyChangePoPs(in rootregistry.FoldInput, changeID uint64, pdr *types.Par
 		if p.NodeID != v.NodeID || !bytes.Equal(p.Key, v.SigKey) || len(p.Signature) != 65 {
 			return fmt.Errorf("pop %d names another validator", i)
 		}
-		msg, err := ChangePoPMessage(in.Network, ValidatorRegistry, changeID, uint32(pdr.PartitionID), pdr.ShardID.Bytes(), pdrBytes, v.NodeID)
+		msg, err := rootregistry.ChangePoPMessage(in.Network, ValidatorRegistry, changeID, uint32(pdr.PartitionID), pdr.ShardID.Bytes(), pdrBytes, v.NodeID)
 		if err != nil {
 			return err
 		}

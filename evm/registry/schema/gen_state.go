@@ -488,7 +488,7 @@ func genFold(b *vb) {
 		raw := mustCBOR(p)
 		for i := 0; i < n; i++ {
 			v := keys[i]
-			msg, err := ChangePoPMessage(fxRootNetwork, ValidatorRegistry, id, part, p.ShardID.Bytes(), raw, v.NodeID)
+			msg, err := rootregistry.ChangePoPMessage(fxRootNetwork, ValidatorRegistry, id, part, p.ShardID.Bytes(), raw, v.NodeID)
 			if err != nil {
 				panic(err)
 			}

@@ -60,7 +60,7 @@ func ixAdd(t *testing.T, id uint64, p *types.PartitionDescriptionRecord, seeds .
 	var pops []assignment.PoP
 	for i, v := range p.Validators {
 		s, _ := ixKey(t, seeds[i])
-		msg, err := vrschema.ChangePoPMessage(ixNetwork, vrschema.ValidatorRegistry, id, uint32(p.PartitionID), p.ShardID.Bytes(), raw, v.NodeID)
+		msg, err := rootregistry.ChangePoPMessage(ixNetwork, vrschema.ValidatorRegistry, id, uint32(p.PartitionID), p.ShardID.Bytes(), raw, v.NodeID)
 		require.NoError(t, err)
 		sig, err := s.SignBytes(msg)
 		require.NoError(t, err)

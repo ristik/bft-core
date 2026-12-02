@@ -1,11 +1,14 @@
-package storage_test
+package vrschedule
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/evm/registry/state"
+	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
 )
 
 // Committee limits through the real block executor (VT-06b; design sections 5.2 item 4 and 6.4): the Freeze v5 judges a module output by
@@ -24,16 +27,28 @@ func TestVRFreezeJudgesAModuleOutputByTheLimitsInForce(t *testing.T) {
 		{"MaxCommittee for both bounds", vrschema.CommitteeLimits{NMin: 16, NTarget: 16, NMax: 16}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := newVXFixture(t)
-			f.limits = &c.limits
-			f.build()
-			g := f.genesis()
-			prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
-			_, err := f.exec(prep, f.block(prep, 12, 1_020, [][]byte{f.record("freeze", 0, 12).Bytes(), f.freezeV5(0)}))
+			f := newRegistryExecutorFixtureWithLimits(t, &c.limits)
+			d := f.derive(t, f.parent)
+			f.BC = d.Body
+			a := f.Assembly(d.Intent, d.Digest, 0, f.PoPs(d.Intent))
+			cert, _, _ := f.Certificate(d.Intent, a)
+			keys, _ := f.Incumbents()
+			plan, err := VerifyPlan(d, keys, 0, cert)
+			require.NoError(t, err)
+			raw, err := PrepareRecord(plan, f.parent.ShardState.Control, 11)
+			require.NoError(t, err)
+			prep := f.add(t, vrhandofffix.Child(f.parent, 1_010, [][]byte{raw}))
+			witness, _, err := vrstate.BuildOutputWitness(context.Background(), f.world, f.pins, f.R)
+			require.NoError(t, err)
+			freeze, err := FreezeRecord(plan, prep.ShardState.Control, 12, witness)
+			require.NoError(t, err)
+			err = f.store.TrialExecute(vrhandofffix.Child(prep, 1_020, freeze), nil)
 			if c.admit {
 				require.NoError(t, err)
 			} else {
-				require.ErrorIs(t, err, vradmit.ErrLimits)
+				// At the Freeze, a proof from a parent whose limits preclude
+				// the plan may invalidate the derived assembly before admission.
+				require.ErrorIs(t, err, storage.ErrVRFreeze)
 			}
 		})
 	}

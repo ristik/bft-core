@@ -67,7 +67,7 @@ func fxChangePoPs(changeID uint64, pdr *types.PartitionDescriptionRecord, base i
 	raw := mustCBOR(pdr)
 	var ps []assignment.PoP
 	for i, v := range pdr.Validators {
-		msg, err := ChangePoPMessage(fxRootNetwork, ValidatorRegistry, changeID, uint32(pdr.PartitionID), pdr.ShardID.Bytes(), raw, v.NodeID)
+		msg, err := rootregistry.ChangePoPMessage(fxRootNetwork, ValidatorRegistry, changeID, uint32(pdr.PartitionID), pdr.ShardID.Bytes(), raw, v.NodeID)
 		if err != nil {
 			panic(err)
 		}

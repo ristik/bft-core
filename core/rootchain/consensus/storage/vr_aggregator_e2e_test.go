@@ -10,8 +10,6 @@ import (
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -58,7 +56,7 @@ func newVXAggregators(t *testing.T, fault vxAggFault) *vxPartitions {
 	var pops []assignment.PoP
 	for i, seed := range []byte{40, 43} {
 		v := f.aggNext.Validators[i]
-		msg, err := vrschema.ChangePoPMessage(vxNetwork, vrschema.ValidatorRegistry, popID, 9, f.agg.ShardID.Bytes(), raw, v.NodeID)
+		msg, err := rootregistry.ChangePoPMessage(vxNetwork, f.dep.Registry, popID, 9, f.agg.ShardID.Bytes(), raw, v.NodeID)
 		require.NoError(t, err)
 		sig, err := vxMkKey(t, seed).signer.SignBytes(msg)
 		require.NoError(t, err)
@@ -147,13 +145,15 @@ func TestVRReplaceAggregatorsFaultsAreRejectedAndInstallNothing(t *testing.T) {
 
 			// a Freeze that claims Accepted is not what the fold gives
 			g := newVXAggregators(t, fault)
+			expected := g.verdicts
 			g.extraChanges[0].Verdict = uint64(rootregistry.VerdictAccepted)
 			g.build()
+			g.verdicts = expected
 			g.orch = g.realOrchestration(t)
 			gen := g.genesis()
 			prep := g.must(gen, g.block(gen, 11, 1_010, [][]byte{g.record("prepare", 0, 11).Bytes()}))
 			_, err = g.exec(prep, g.block(prep, 12, 1_020, [][]byte{g.record("freeze", 0, 12).Bytes(), g.freezeV5(0)}))
-			require.ErrorIs(t, err, vradmit.ErrVerdicts)
+			require.ErrorIs(t, err, errTestRegistryVerdict)
 		})
 	}
 }
