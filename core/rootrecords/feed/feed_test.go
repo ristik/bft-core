@@ -15,7 +15,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -344,7 +343,6 @@ func TestACachedLogThatDisagreesWithTheAuthenticatedTipIsRefused(t *testing.T) {
 }
 
 // The route is what a pair's B1 config consumes.
-var _ rootinput.RecordsSource = (*Source)(nil)
 
 // The request names the committed block the way the origin does: network, root epoch, root round and tree root. A round alone names
 // nothing a shard can verify (rounds overlap across epochs).

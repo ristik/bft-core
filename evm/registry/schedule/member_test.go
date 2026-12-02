@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	vradmit "github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"os"
 	"path/filepath"
 	"slices"

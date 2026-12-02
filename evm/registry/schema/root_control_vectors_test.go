@@ -1,4 +1,4 @@
-package types_test
+package vrschema_test
 
 import (
 	"encoding/hex"
@@ -24,7 +24,7 @@ func unhex(t *testing.T, s string) []byte {
 // TestVRControlEncodeVectors: every frozen control.encode item decodes as a VR-mode PosControl, re-encodes to exactly the vector's
 // bytes and carries the vector's fields; vrschema's strict decoder accepts what this codec encodes.
 func TestVRControlEncodeVectors(t *testing.T) {
-	raw, err := os.ReadFile("../../../../testvectors/validator-registry/encoding.json")
+	raw, err := os.ReadFile("../../../testvectors/validator-registry/encoding.json")
 	require.NoError(t, err)
 	var f struct {
 		Vectors []struct {
