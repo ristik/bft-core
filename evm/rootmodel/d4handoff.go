@@ -317,7 +317,18 @@ func DeriveEpochGenesis(v VerifiedHandoff, next TrustBaseBodyV2) (EpochGenesis, 
 	if e := next.Validate(); e != nil {
 		return EpochGenesis{}, ErrD4Anchor
 	}
-	return EpochGenesis{r.Network, next.Epoch, r.ActivationRound, r.OrderedRound, bytes.Clone(r.NextBodyID), bytes.Clone(v.RecordID), bytes.Clone(v.Root), bytes.Clone(v.ControlDigest), bytes.Clone(r.FrozenID), bytes.Clone(r.SuccessorTRHash)}, nil
+	return EpochGenesis{
+		Network:         r.Network,
+		Epoch:           next.Epoch,
+		Start:           r.ActivationRound,
+		OrderedRound:    r.OrderedRound,
+		NextBodyID:      bytes.Clone(r.NextBodyID),
+		RecordID:        bytes.Clone(v.RecordID),
+		Root:            bytes.Clone(v.Root),
+		ControlDigest:   bytes.Clone(v.ControlDigest),
+		FrozenID:        bytes.Clone(r.FrozenID),
+		SuccessorTRHash: bytes.Clone(r.SuccessorTRHash),
+	}, nil
 }
 
 type D4ParentKind uint8
