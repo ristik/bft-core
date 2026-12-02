@@ -7,11 +7,12 @@ import (
 	"testing"
 	"time"
 
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	dcrsecp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/stretchr/testify/require"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
+	"github.com/unicitynetwork/bft-core/internal/testutils/signingfixture"
 )
 
 const posChain = 7
@@ -347,11 +348,11 @@ func TestStartupPosPolicyIsVerified(t *testing.T) {
 }
 
 func ethSigToPub(digest [32]byte, sig []byte) ([]byte, error) {
-	pub, err := ethcrypto.SigToPub(digest[:], sig)
+	pub, err := signingfixture.RecoverPublicKey(digest[:], sig)
 	if err != nil {
 		return nil, err
 	}
-	return ethcrypto.CompressPubkey(pub), nil
+	return pub, nil
 }
 
 // electionPoPForPin is the election possession fixture with a P85 source deriving its deployment, on its chain.
@@ -455,9 +456,9 @@ func TestPosPolicyUnboundIdentityIsRefusedWhateverTheRegistrationPolicy(t *testi
 }
 
 func testRootKey(t *testing.T) []byte {
-	k, err := ethcrypto.GenerateKey()
+	k, err := dcrsecp.GeneratePrivateKey()
 	require.NoError(t, err)
-	return ethcrypto.CompressPubkey(&k.PublicKey)
+	return k.PubKey().SerializeCompressed()
 }
 
 // sol's review of #1328: a startup pin of ids alone must not acknowledge a late request that names another election, network word or

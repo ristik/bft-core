@@ -1,24 +1,19 @@
 package signingauthority
 
 import (
-	"crypto/ecdsa"
 	"testing"
 
-	ethcommon "github.com/ethereum/go-ethereum/common"
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	dcrsecp "github.com/decred/dcrd/dcrec/secp256k1/v4"
+	dcrecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 	"github.com/stretchr/testify/require"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
+	"github.com/unicitynetwork/bft-core/internal/testutils/signingfixture"
+
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-const publicationFixture = "../../evm/pos/state/testdata/publication.json"
-
-// electionPoPFixture is the published primary candidate of the contracts' fixture with its member 0 made this authority's validator: its
-// EVM key is the authority's key, its EVM node the enrolled node, and the successor binding names the enrolled network, partition and next
-// shard epoch.
+// electionPoPFixture binds a primary candidate to this authority's key, node, network, partition and next shard epoch.
 func electionPoPFixture(t *testing.T) (*Authority, ElectionPoPRequest, []byte) {
 	t.Helper()
 	f := newFixture(t, 1)
@@ -26,8 +21,7 @@ func electionPoPFixture(t *testing.T) (*Authority, ElectionPoPRequest, []byte) {
 	require.NoError(t, err)
 	pub, err := a.SigningPublicKey()
 	require.NoError(t, err)
-	p := evmstatetest.Load(t, publicationFixture)
-	c := p.Candidate
+	c, deployment := signingfixture.Election()
 	pdr := &types.PartitionDescriptionRecord{Version: 1, NetworkID: testNetworkID, PartitionID: testPartitionID, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256,
 		T2Timeout: 2500000000, Epoch: shardEpoch + 1, Validators: []*types.NodeInfo{{NodeID: testNodeID, SigKey: pub, Stake: 1}}}
 	c.Assignment, err = types.Cbor.Marshal(pdr)
@@ -35,12 +29,12 @@ func electionPoPFixture(t *testing.T) (*Authority, ElectionPoPRequest, []byte) {
 	c.Network, c.Predecessor = uint64(testNetworkID), bytes32(1)
 	c.Identities = append([]assignment.Identity(nil), c.Identities...)
 	c.Identities[0].EVMKey, c.Identities[0].EVMNodeID = pub, testNodeID
-	return a, ElectionPoPRequest{Candidate: c, Deployment: p.Deployment, Attempt: 3}, pub
+	return a, ElectionPoPRequest{Candidate: c, Deployment: deployment, Attempt: 3}, pub
 }
 
 // The proof the authority signs is the one the election and the root verify: the digest evmassign computes, signed by the authority's own
 // key, in the contracts' form (65 bytes, v = 27/28), and recoverable to that key.
-func TestElectionPoPIsTheDigestEvmassignVerifies(t *testing.T) {
+func TestElectionPoPIsTheElectionDigest(t *testing.T) {
 	a, req, pub := electionPoPFixture(t)
 	pop, err := a.SignElectionPoP(req)
 	require.NoError(t, err)
@@ -52,34 +46,24 @@ func TestElectionPoPIsTheDigestEvmassignVerifies(t *testing.T) {
 	require.Contains(t, []byte{27, 28}, pop.Signature[64])
 	sig := append([]byte(nil), pop.Signature...)
 	sig[64] -= 27
-	got, err := ethcrypto.SigToPub(digest[:], sig)
+	got, err := signingfixture.RecoverPublicKey(digest[:], sig)
 	require.NoError(t, err)
-	require.Equal(t, pub, ethcrypto.CompressPubkey(got))
-	// evmassign's own verifier agrees: the authority's proof, with the others, assembles
-	_ = evmassign.AssemblePoPs
+	require.Equal(t, pub, got)
 	require.False(t, a.Status().HasReservation, "no certification round is touched")
 }
 
-// A key that signs through SignEVMPoP gives the identical bytes: the authority's method is the signer of the spec, not a new one.
-func TestElectionPoPEqualsSignEVMPoPForTheSameKey(t *testing.T) {
-	a, req, _ := electionPoPFixture(t)
-	hs, ok := a.signer.(hashSigner)
-	require.True(t, ok)
-	priv := mustPrivate(t, a)
-	want, err := evmassign.SignEVMPoP(priv, req.Candidate, req.Deployment, req.Attempt)
+// A reference secp256k1 signer gives identical bytes for the same key and election digest.
+func TestElectionPoPMatchesReferenceSignature(t *testing.T) {
+	a, req, pub := electionPoPFixture(t)
+	raw, err := a.signer.MarshalPrivateKey()
 	require.NoError(t, err)
+	digest, id, err := possign.ElectionPoPDigest(req.Candidate, req.Deployment, req.Attempt, pub, testNodeID)
+	require.NoError(t, err)
+	compact := dcrecdsa.SignCompact(dcrsecp.PrivKeyFromBytes(raw), digest[:], false)
+	want := assignment.EVMPoP{ID: id, EVMKey: pub, Signature: append(append([]byte(nil), compact[1:]...), compact[0])}
 	got, err := a.SignElectionPoP(req)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
-	_ = hs
-}
-
-func mustPrivate(t *testing.T, a *Authority) *ecdsa.PrivateKey {
-	raw, err := a.signer.MarshalPrivateKey()
-	require.NoError(t, err)
-	k, err := ethcrypto.ToECDSA(raw)
-	require.NoError(t, err)
-	return k
 }
 
 func TestElectionPoPRefusesAWrongContext(t *testing.T) {
@@ -124,7 +108,7 @@ func delegationFixture(t *testing.T) (*Authority, DelegationPossessionRequest, [
 	require.NoError(t, err)
 	r := possign.DelegationRequest{Id: 5, Generation: 1, Expiry: 1_000_000_000,
 		Binding: possign.DelegationBinding{RootNodeID: root, RootKey: append([]byte{2}, make([]byte, 32)...), EvmNodeID: word, EvmKey: pub,
-			OperatorPayee: ethcommon.HexToAddress("0x3Ec29B2041")}}
+			OperatorPayee: [20]byte{15: 0x3e, 16: 0xc2, 17: 0x9b, 18: 0x20, 19: 0x41}}}
 	return a, DelegationPossessionRequest{Network: [32]byte{7}, Chain: [32]byte{31: 0x7a}, Election: [20]byte{0xF6, 0x28}, Request: r}, pub
 }
 
@@ -136,9 +120,9 @@ func TestDelegationPossessionIsTheDigestOfTheSpec(t *testing.T) {
 	require.Len(t, sig, 65)
 	rec := append([]byte(nil), sig...)
 	rec[64] -= 27
-	got, err := ethcrypto.SigToPub(digest[:], rec)
+	got, err := signingfixture.RecoverPublicKey(digest[:], rec)
 	require.NoError(t, err)
-	require.Equal(t, pub, ethcrypto.CompressPubkey(got), "the signature recovers to the authority's key over the delegation digest")
+	require.Equal(t, pub, got, "the signature recovers to the authority's key over the delegation digest")
 	// the digest is bound to every field the contract binds: another payload gives a signature for another digest
 	other := req
 	other.Request.DelegationNonce++

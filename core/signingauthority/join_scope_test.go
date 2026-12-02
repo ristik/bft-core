@@ -8,7 +8,8 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
-	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
+	"github.com/unicitynetwork/bft-core/internal/testutils/signingfixture"
+
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -112,15 +113,14 @@ func TestPendingJoinAuthorityCannotSkipItsOwnActivation(t *testing.T) {
 }
 
 func TestPendingJoinElectionPoPFreezesScope(t *testing.T) {
-	publication := evmstatetest.Load(t, publicationFixture)
-	chainID := new(big.Int).SetBytes(publication.Deployment.ChainID[:])
+	candidate, deployment := signingfixture.Election()
+	chainID := new(big.Int).SetBytes(deployment.ChainID[:])
 	f := q3fixture.New(t, q3fixture.Options{Assignment: true, Params: map[string]string{"chain_id": chainID.String()}})
 	conf := f.ShardConf
 	enroll := Enrollment{AuthorityID: "joiner", NodeID: "fresh-joiner", NetworkID: conf.NetworkID,
 		PartitionID: conf.PartitionID, ShardID: conf.ShardID, ShardEpoch: f.Successor.Epoch,
 		RootEpoch: PinRootEpoch(1), Profile: ProfileLegacyBCRv1}
 	prove := func() {}
-	candidate, deployment := publication.Candidate, publication.Deployment
 	src := &fakePos{view: PosDeploymentView{Network: deployment.NetworkWord, ChainID: deployment.ChainID, Election: deployment.Election}}
 	a, err := New(enroll, currentTrust{base: f.Old}, WithLineage(f.Old, f.UTB),
 		WithPendingJoinScope(), WithRequirePosPolicy(), WithPosSource(src, chainID.Uint64()), WithAdvanceHook(func() { prove() }))

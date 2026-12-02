@@ -4,21 +4,22 @@ import (
 	"context"
 	"testing"
 
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	dcrsecp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/internal/testutils/signingfixture"
+
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 func registrationFixture(t *testing.T) (*fixture, signingauthority.RegistrationRequest, signingauthority.RegistrationDeployment) {
-	rk, err := ethcrypto.GenerateKey()
+	rk, err := dcrsecp.GeneratePrivateKey()
 	require.NoError(t, err)
-	rootKey := ethcrypto.CompressPubkey(&rk.PublicKey)
+	rootKey := rk.PubKey().SerializeCompressed()
 	owner, payee := [20]byte{0xaa}, [20]byte{0xbb}
-	depl := signingauthority.RegistrationDeployment{Network: vrschema.Keccak([]byte("n")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry}
+	depl := signingauthority.RegistrationDeployment{Network: vrword.Keccak([]byte("n")), ChainID: vrword.U64(3), Registry: [20]byte{0: 0xff, 19: 3}}
 	f := newFixtureWith(t, nil, func(*types.RootTrustBaseV1) []signingauthority.Option {
 		return []signingauthority.Option{signingauthority.WithRegistrationPolicy(signingauthority.RegistrationPolicy{Deployment: depl,
 			Authorized: []signingauthority.RegistrationAuthorization{{Domain: vrregistration.RegisterDomainText, Owner: owner, RootNodeID: "r", RootKey: rootKey, Payee: payee}}})}
@@ -35,9 +36,9 @@ func TestTheOperatorChannelSignsARegistrationAndRefusesByName(t *testing.T) {
 	sig, err := f.operator.SignRegistration(context.Background(), req)
 	require.NoError(t, err)
 	d := vrregistration.RegistrationDigest(false, depl.Network, depl.ChainID, depl.Registry, req.Owner, 0, req.Registration)
-	got, err := ethcrypto.SigToPub(d[:], append(append([]byte(nil), sig[:64]...), sig[64]-27))
+	got, err := signingfixture.RecoverPublicKey(d[:], append(append([]byte(nil), sig[:64]...), sig[64]-27))
 	require.NoError(t, err)
-	require.Equal(t, req.Registration.EVMKey, ethcrypto.CompressPubkey(got))
+	require.Equal(t, req.Registration.EVMKey, got)
 
 	bad := req
 	bad.Domain = "UNICITY_H3_EVM_ASSIGNMENT_POP"

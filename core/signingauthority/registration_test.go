@@ -4,11 +4,11 @@ import (
 	"math/big"
 	"testing"
 
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	dcrsecp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/internal/testutils/signingfixture"
 )
 
 type regFixture struct {
@@ -22,11 +22,11 @@ type regFixture struct {
 func newRegFixture(t *testing.T, policy bool) *regFixture {
 	t.Helper()
 	f := newFixture(t, 1)
-	rootKey, err := ethcrypto.GenerateKey()
+	rootKey, err := dcrsecp.GeneratePrivateKey()
 	require.NoError(t, err)
-	rk := ethcrypto.CompressPubkey(&rootKey.PublicKey)
+	rk := rootKey.PubKey().SerializeCompressed()
 	owner, payee := [20]byte{0xaa, 1}, [20]byte{0xbb, 2}
-	depl := RegistrationDeployment{Network: vrschema.Keccak([]byte("net")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry}
+	depl := RegistrationDeployment{Network: vrword.Keccak([]byte("net")), ChainID: vrword.U64(3), Registry: [20]byte{0: 0xff, 19: 3}}
 	x := RegistrationAuthorization{Domain: vrregistration.RegisterDomainText, Owner: owner, RootNodeID: "root-1", RootKey: rk, Payee: payee}
 	p := RegistrationPolicy{Deployment: depl, Authorized: []RegistrationAuthorization{x,
 		{Domain: vrregistration.BindingDomainText, Owner: owner, ID: 7, RootNodeID: "root-1", RootKey: rk, Payee: payee}}}
@@ -57,28 +57,28 @@ func TestRegistrationSignatureIsTheDigestsLowSRSV(t *testing.T) {
 		require.Len(t, sig, 65)
 		require.Contains(t, []byte{27, 28}, sig[64])
 		s := new(big.Int).SetBytes(sig[32:64])
-		require.True(t, s.Cmp(new(big.Int).Rsh(ethcrypto.S256().Params().N, 1)) <= 0, "low s")
+		require.True(t, s.Cmp(new(big.Int).Rsh(dcrsecp.S256().Params().N, 1)) <= 0, "low s")
 		d := vrregistration.RegistrationDigest(binding, f.depl.Network, f.depl.ChainID, f.depl.Registry, req.Owner, req.ID, req.Registration)
 		rec := append(append([]byte(nil), sig[:64]...), sig[64]-27)
-		got, err := ethcrypto.SigToPub(d[:], rec)
+		got, err := signingfixture.RecoverPublicKey(d[:], rec)
 		require.NoError(t, err)
-		require.Equal(t, f.pub, ethcrypto.CompressPubkey(got), "binding=%v", binding)
+		require.Equal(t, f.pub, got, "binding=%v", binding)
 		// bound to its fields: another nonce is another digest
 		other := req.Registration
 		other.Nonce++
 		d2 := vrregistration.RegistrationDigest(binding, f.depl.Network, f.depl.ChainID, f.depl.Registry, req.Owner, req.ID, other)
-		g2, err := ethcrypto.SigToPub(d2[:], rec)
+		g2, err := signingfixture.RecoverPublicKey(d2[:], rec)
 		if err == nil {
-			require.NotEqual(t, f.pub, ethcrypto.CompressPubkey(g2))
+			require.NotEqual(t, f.pub, g2)
 		}
 	}
 }
 
 func TestRegistrationRefusals(t *testing.T) {
 	f := newRegFixture(t, true)
-	other, err := ethcrypto.GenerateKey()
+	other, err := dcrsecp.GeneratePrivateKey()
 	require.NoError(t, err)
-	otherPub := ethcrypto.CompressPubkey(&other.PublicKey)
+	otherPub := other.PubKey().SerializeCompressed()
 	offCurve := append([]byte{2}, make([]byte, 32)...) // x = 0 is not on secp256k1
 	for name, tc := range map[string]struct {
 		mutate func(*RegistrationRequest)
@@ -145,9 +145,9 @@ func TestRegistrationPolicyReloadKeepsKeyPinAndRecord(t *testing.T) {
 	sig, err := f.a.SignRegistration(rot)
 	require.NoError(t, err)
 	d := vrregistration.RegistrationDigest(true, f.depl.Network, f.depl.ChainID, f.depl.Registry, rot.Owner, 7, rot.Registration)
-	got, err := ethcrypto.SigToPub(d[:], append(append([]byte(nil), sig[:64]...), sig[64]-27))
+	got, err := signingfixture.RecoverPublicKey(d[:], append(append([]byte(nil), sig[:64]...), sig[64]-27))
 	require.NoError(t, err)
-	require.Equal(t, f.pub, ethcrypto.CompressPubkey(got), "the same key, under the pin from startup")
+	require.Equal(t, f.pub, got, "the same key, under the pin from startup")
 	pub, err := f.a.SigningPublicKey()
 	require.NoError(t, err)
 	require.Equal(t, f.pub, pub)
@@ -169,7 +169,7 @@ func TestRegistrationPolicyReloadKeepsKeyPinAndRecord(t *testing.T) {
 func TestRegistrationPolicyRefusesEntriesThatCanNeverMatch(t *testing.T) {
 	f := newRegFixture(t, true)
 	good := f.policy.Authorized[0]
-	other, err := ethcrypto.GenerateKey()
+	other, err := dcrsecp.GeneratePrivateKey()
 	require.NoError(t, err)
 	for name, mutate := range map[string]func(*RegistrationAuthorization){
 		"register with an id":   func(x *RegistrationAuthorization) { x.ID = 7 },
@@ -181,7 +181,7 @@ func TestRegistrationPolicyRefusesEntriesThatCanNeverMatch(t *testing.T) {
 		"a zero payee":          func(x *RegistrationAuthorization) { x.Payee = [20]byte{} },
 	} {
 		x := good
-		x.RootKey = ethcrypto.CompressPubkey(&other.PublicKey)
+		x.RootKey = other.PubKey().SerializeCompressed()
 		mutate(&x)
 		fx := newFixture(t, 1)
 		_, err := New(fx.enroll, trustStub{tb: fx.tb}, WithRegistrationPolicy(RegistrationPolicy{Deployment: f.depl, Authorized: []RegistrationAuthorization{x}}))
@@ -204,11 +204,11 @@ func TestAPendingAuthoritySignsARegistration(t *testing.T) {
 	f := newFixture(t, 1)
 	enroll := f.enroll
 	enroll.ShardConfHash = nil
-	rk, err := ethcrypto.GenerateKey()
+	rk, err := dcrsecp.GeneratePrivateKey()
 	require.NoError(t, err)
-	rkb := ethcrypto.CompressPubkey(&rk.PublicKey)
+	rkb := rk.PubKey().SerializeCompressed()
 	owner, payee := [20]byte{1}, [20]byte{2}
-	depl := RegistrationDeployment{Network: vrschema.Keccak([]byte("n")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry}
+	depl := RegistrationDeployment{Network: vrword.Keccak([]byte("n")), ChainID: vrword.U64(3), Registry: [20]byte{0: 0xff, 19: 3}}
 	a, err := New(enroll, trustStub{tb: f.tb}, WithRegistrationPolicy(RegistrationPolicy{Deployment: depl, Authorized: []RegistrationAuthorization{
 		{Domain: vrregistration.RegisterDomainText, Owner: owner, RootNodeID: "r", RootKey: rkb, Payee: payee}}}))
 	require.NoError(t, err)
