@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -33,7 +32,7 @@ func TestMetadataFootprintProfile(t *testing.T) {
 	for i := range qs {
 		q, r := fixture()
 		r.Header = binary.BigEndian.AppendUint32(bytes.Clone(r.Header), uint32(i)) // batchFixture's headers repeat after 256
-		q.BlockHash = [32]byte(crypto.Keccak256(r.Header))
+		q.BlockHash = [32]byte(headerDigest(r.Header))
 		uc, err := types.Cbor.Marshal(&types.UnicityCertificate{Version: 1, InputRecord: &types.InputRecord{Version: 1, RoundNumber: uint64(i + 1), BlockHash: q.BlockHash[:]}})
 		if err != nil {
 			t.Fatal(err)

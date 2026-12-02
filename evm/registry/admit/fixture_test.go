@@ -10,10 +10,13 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/continuity"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -56,12 +59,12 @@ type world struct {
 	members  map[uint64]member
 	current  *types.PartitionDescriptionRecord
 	k, j     []evmassign.Identity
-	kRoot    []evmassign.RootMember
-	jRoot    []evmassign.RootMember
+	kRoot    []epochtrust.RootMember
+	jRoot    []epochtrust.RootMember
 	succ     *types.PartitionDescriptionRecord
 	body     [32]byte
 	baseHash [32]byte
-	r        vrschema.Word
+	r        vrword.Word
 	cand     vrschema.CandidateV6
 	state    OutputState
 	policy   continuity.Policy
@@ -69,11 +72,11 @@ type world struct {
 	intent   [32]byte
 	tb       []byte
 	// the output's snapshot and policy digests and its native flag (a native repair output: zero digests, REGISTRY_NATIVE)
-	snap, pol vrschema.Word
+	snap, pol vrword.Word
 	native    bool
 }
 
-func stakingID(id uint64) []byte { w := vrschema.U64(id); return w[:] }
+func stakingID(id uint64) []byte { w := vrword.U64(id); return w[:] }
 
 func (w *world) identity(id uint64) evmassign.Identity {
 	m := w.members[id]
@@ -84,10 +87,10 @@ func (w *world) identity(id uint64) evmassign.Identity {
 		Weight: 1, RawWeight: 1, OperatorPayee: payee[:], ExposureDigest: exp[:]}
 }
 
-func (w *world) roots(ids []evmassign.Identity) []evmassign.RootMember {
-	out := make([]evmassign.RootMember, 0, len(ids))
+func (w *world) roots(ids []evmassign.Identity) []epochtrust.RootMember {
+	out := make([]epochtrust.RootMember, 0, len(ids))
 	for _, i := range ids {
-		out = append(out, evmassign.RootMember{NodeID: i.RootNodeID, Key: i.RootKey, Weight: i.Weight})
+		out = append(out, epochtrust.RootMember{NodeID: i.RootNodeID, Key: i.RootKey, Weight: i.Weight})
 	}
 	sort.Slice(out, func(a, b int) bool { return out[a].NodeID < out[b].NodeID })
 	return out
@@ -95,7 +98,7 @@ func (w *world) roots(ids []evmassign.Identity) []evmassign.RootMember {
 
 func newWorld(t *testing.T) *world {
 	w := &world{t: t, members: map[uint64]member{}, policy: continuity.Policy{MaxM: 4, MaxDistNum: 1, MaxDistDen: 2}, body: [32]byte{1}}
-	w.dep = Deployment{RootNetwork: fxNetwork, NetworkWord: vrschema.Keccak([]byte("net")), ChainID: vrschema.U64(3), Registry: vrschema.ValidatorRegistry,
+	w.dep = Deployment{RootNetwork: fxNetwork, NetworkWord: vrschema.Keccak([]byte("net")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry,
 		RegistryCode: vrschema.Keccak([]byte("vr-code"))}
 	w.r = vrschema.Keccak([]byte("result R"))
 	w.snap, w.pol = vrschema.Keccak([]byte("snapshot")), vrschema.Keccak([]byte("policy"))
@@ -107,7 +110,7 @@ func newWorld(t *testing.T) *world {
 		w.k = append(w.k, w.identity(i))
 		infos = append(infos, &types.NodeInfo{NodeID: w.members[i].evm, SigKey: w.members[i].ek.pub, Stake: 1})
 	}
-	w.current = &types.PartitionDescriptionRecord{Version: 1, NetworkID: fxNetwork, PartitionID: fxEVMPartition, PartitionTypeID: evmassign.EVMPartitionTypeID,
+	w.current = &types.PartitionDescriptionRecord{Version: 1, NetworkID: fxNetwork, PartitionID: fxEVMPartition, PartitionTypeID: epochtrust.EVMPartitionTypeID,
 		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 5 * time.Second, Epoch: 3, EpochStart: 11, PartitionParams: map[string]string{"chain": "1"}, Validators: infos}
 	w.kRoot = w.roots(w.k)
 	kd, err := evmassign.IdentitiesDigest(w.k)
@@ -121,7 +124,7 @@ func newWorld(t *testing.T) *world {
 		succInfos = append(succInfos, &types.NodeInfo{NodeID: w.members[i].evm, SigKey: w.members[i].ek.pub, Stake: 1})
 	}
 	w.jRoot = w.roots(w.j)
-	w.succ, err = evmassign.NewSuccessor(w.current, succInfos)
+	w.succ, err = epochtrust.NewSuccessor(w.current, succInfos)
 	require.NoError(t, err)
 	w.build()
 	return w
@@ -154,11 +157,11 @@ func (w *world) build() {
 	}
 	assignment, err := types.Cbor.Marshal(w.succ)
 	require.NoError(t, err)
-	old, err := evmassign.PDRHash(w.current)
+	old, err := epochtrust.PDRHash(w.current)
 	require.NoError(t, err)
-	var bindings []evmassign.Binding
+	var bindings []epochtrust.Binding
 	for _, i := range w.j {
-		bindings = append(bindings, evmassign.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
+		bindings = append(bindings, epochtrust.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
 	}
 	sort.Slice(bindings, func(a, b int) bool { return bindings[a].RootNodeID < bindings[b].RootNodeID })
 	limits, err := vrschema.EncodeChange(vrschema.KindCommitteeLimits, uint64(3), uint64(4), uint64(7))
@@ -166,17 +169,17 @@ func (w *world) build() {
 	w.cand = vrschema.CandidateV6{Version: vrschema.CandidateV6Version, Kind: evmassign.KindPrimary, Network: fxNetwork, Predecessor: w.body[:],
 		RootMembers: w.jRoot, OldShardEpoch: w.current.Epoch, OldActiveHash: old[:], Assignment: assignment, PoPs: pops, Bindings: bindings,
 		Identities: w.j, Authorization: auth, SourceRef: w.r[:], RegistryChanges: []vrschema.RegistryChange{{ID: 4, Kind: uint64(vrschema.KindCommitteeLimits), Payload: limits}}}
-	w.state = OutputState{ResultID: w.r, Network: w.dep.NetworkWord, OpenOutput: w.r, LastAcked: vrschema.GenesisResult,
+	w.state = OutputState{ResultID: w.r, Network: w.dep.NetworkWord, OpenOutput: w.r, LastAcked: rootregistry.GenesisResult,
 		Limits: vrschema.CommitteeLimits{NMin: 4, NTarget: 4, NMax: 7}, Status: vrschema.Status{KnownRootEpoch: 1},
 		Output: vrschema.OutputRecord{State: vrschema.OutPublished, Attempt: 7, ReservedProgress: 100, ExpiresAtProgress: 100 + vrschema.Lifetime,
-			Predecessor: vrschema.GenesisResult, SourceModule: [20]byte{0xa0, 19: 1}, ModuleTag: vrschema.PoaModuleTag, SnapshotDigest: snap, PolicyDigest: pol}}
+			Predecessor: rootregistry.GenesisResult, SourceModule: [20]byte{0xa0, 19: 1}, ModuleTag: vrschema.PoaModuleTag, SnapshotDigest: snap, PolicyDigest: pol}}
 	if w.native {
 		w.state.Output.Native, w.state.Output.ModuleTag, w.state.Output.SourceModule = true, vrschema.RegistryNative, [20]byte{}
 	}
 	w.commit()
-	members := evmroot.WeightSet{}
+	members := epochtrust.WeightSet{}
 	for _, i := range w.j {
-		members = append(members, evmroot.Member{StakingID: string(i.StakingID), NodeID: i.RootNodeID, ConsensusKey: i.RootKey, Weight: i.Weight})
+		members = append(members, epochtrust.Member{StakingID: string(i.StakingID), NodeID: i.RootNodeID, ConsensusKey: i.RootKey, Weight: i.Weight})
 	}
 	w.q3 = q3format.BodyV3{Network: fxNetwork, Epoch: 2, EarliestActivation: 50, Members: members, RootThreshold: 3, PredecessorHash: w.body[:],
 		Config: q3format.Q3Config(fxNetwork, [32]byte{0x99})}
@@ -211,7 +214,7 @@ func (w *world) signer(id []byte) key {
 }
 
 // readiness signs one member's readiness for the assembly of view slot, with the given commitments.
-func (w *world) readiness(i evmassign.Identity, slot uint64, candidate []byte, cs []vrschema.SupportCommitment) vrschema.Readiness {
+func (w *world) readiness(i evmassign.Identity, slot uint64, candidate []byte, cs []rulesupport.SupportCommitment) vrschema.Readiness {
 	t := w.t
 	k := w.signer(i.StakingID)
 	cd := sha256.Sum256(candidate)
@@ -233,10 +236,10 @@ func (w *world) readiness(i evmassign.Identity, slot uint64, candidate []byte, c
 	return r
 }
 
-func (w *world) commitment(i evmassign.Identity, rule vrschema.Word) vrschema.SupportCommitment {
+func (w *world) commitment(i evmassign.Identity, rule vrword.Word) rulesupport.SupportCommitment {
 	kh := ethcrypto.Keccak256(i.RootKey)
 	rel := vrschema.Keccak([]byte("release"))
-	c := vrschema.SupportCommitment{Network: fxNetwork, StakingID: i.StakingID, Generation: i.Generation, RootKeyHash: kh, BindingRef: refOf(i), RuleID: rule[:], ReleaseDigest: rel[:]}
+	c := rulesupport.SupportCommitment{Network: fxNetwork, StakingID: i.StakingID, Generation: i.Generation, RootKeyHash: kh, BindingRef: refOf(i), RuleID: rule[:], ReleaseDigest: rel[:]}
 	msg, err := c.SignedBytes()
 	require.NoError(w.t, err)
 	c.Sig, err = w.signer(i.StakingID).signer.SignBytes(msg)
@@ -253,7 +256,7 @@ func (w *world) incumbents() map[string][]byte {
 }
 
 // certificate is the view-slot certificate of the candidate with every member's readiness carrying cs[member].
-func (w *world) certificate(slot uint64, cs map[uint64][]vrschema.SupportCommitment) vrschema.ViewCertificate {
+func (w *world) certificate(slot uint64, cs map[uint64][]rulesupport.SupportCommitment) vrschema.ViewCertificate {
 	t := w.t
 	raw, err := w.cand.Encode()
 	require.NoError(t, err)
@@ -281,7 +284,7 @@ func (w *world) certificate(slot uint64, cs map[uint64][]vrschema.SupportCommitm
 
 func (w *world) admission() Admission {
 	cert := w.certificate(0, nil)
-	return Admission{Deployment: w.dep, Candidate: w.cand, State: w.state, Acknowledged: vrschema.GenesisResult,
+	return Admission{Deployment: w.dep, Candidate: w.cand, State: w.state, Acknowledged: rootregistry.GenesisResult,
 		Verify: evmassign.VerifyContext{BindingContext: evmassign.BindingContext{PoPContext: evmassign.PoPContext{Network: fxNetwork, Predecessor: w.body},
 			SuccessorRoot: w.jRoot, ControlPartition: fxControl}, Current: w.current, CurrentRoot: w.kRoot},
 		Lifecycle: evmassign.LifecycleContext{Incumbent: w.k, IncumbentAssignment: w.baseHash, Policy: w.policy},

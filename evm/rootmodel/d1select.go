@@ -3,6 +3,8 @@ package evmroot
 import (
 	"fmt"
 
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -23,18 +25,18 @@ import (
 // AuthorizingRef is the identity of the certificate a block binds. It is
 // exactly what O_- already commits, surfaced as a small comparable value.
 type AuthorizingRef struct {
-	RootRound uint64 // C^r_-.r  (UnicitySeal.RootChainRoundNumber)
-	OriginID  Hash32 // H(CBOR(O_-)) — pins the whole certified statement, IR included
-	TRHash    Hash32 // UC.TRHash
+	RootRound uint64            // C^r_-.r  (UnicitySeal.RootChainRoundNumber)
+	OriginID  epochtrust.Hash32 // H(CBOR(O_-)) — pins the whole certified statement, IR included
+	TRHash    epochtrust.Hash32 // UC.TRHash
 }
 
 // RefFromOrigin derives the AuthorizingRef a block with this root origin
 // binds. trHash is O_-.TRHash (must be 32 bytes).
-func RefFromOrigin(o RootOrigin) (AuthorizingRef, error) {
+func RefFromOrigin(o observation.RootOrigin) (AuthorizingRef, error) {
 	if len(o.TRHash) != 32 {
 		return AuthorizingRef{}, fmt.Errorf("evmroot: TRHash must be 32 bytes")
 	}
-	var tr Hash32
+	var tr epochtrust.Hash32
 	copy(tr[:], o.TRHash)
 	return AuthorizingRef{RootRound: o.RootRound, OriginID: o.Identity(), TRHash: tr}, nil
 }
@@ -43,11 +45,11 @@ func RefFromOrigin(o RootOrigin) (AuthorizingRef, error) {
 // trust base (signature verification is D3's concern; here it is an input).
 // It carries just what selection validation needs.
 type VerifiedCert struct {
-	SignaturesValid bool   // verified against the trust base for its epoch
-	RootRound       uint64 // UnicitySeal.RootChainRoundNumber
-	AuthorizedRound uint64 // TE_-.Round — the shard round this certificate authorizes
-	OriginID        Hash32 // H(CBOR(O_-)) recomputed from the certificate's own fields
-	TRHash          Hash32 // UC.TRHash
+	SignaturesValid bool              // verified against the trust base for its epoch
+	RootRound       uint64            // UnicitySeal.RootChainRoundNumber
+	AuthorizedRound uint64            // TE_-.Round — the shard round this certificate authorizes
+	OriginID        epochtrust.Hash32 // H(CBOR(O_-)) recomputed from the certificate's own fields
+	TRHash          epochtrust.Hash32 // UC.TRHash
 }
 
 // SelectionResult explains a bound-certificate validation outcome.
@@ -101,22 +103,22 @@ func ValidateBoundCertificate(ref AuthorizingRef, cert VerifiedCert, authorizedR
 // uc.ShardTreeCertificate paths or uc.UnicityTreeCertificate paths — that
 // is what makes alternate valid signature subsets of the same statement
 // produce a byte-identical O_-.
-func RootOriginFromCertificate(uc *types.UnicityCertificate, tr *certification.TechnicalRecord) (RootOrigin, error) {
+func RootOriginFromCertificate(uc *types.UnicityCertificate, tr *certification.TechnicalRecord) (observation.RootOrigin, error) {
 	if uc == nil || uc.InputRecord == nil || uc.UnicitySeal == nil || tr == nil {
-		return RootOrigin{}, fmt.Errorf("evmroot: certificate or technical record is incomplete")
+		return observation.RootOrigin{}, fmt.Errorf("evmroot: certificate or technical record is incomplete")
 	}
 	trHash, err := tr.Hash()
 	if err != nil {
-		return RootOrigin{}, fmt.Errorf("evmroot: hashing technical record: %w", err)
+		return observation.RootOrigin{}, fmt.Errorf("evmroot: hashing technical record: %w", err)
 	}
 	ir := uc.InputRecord
-	return RootOrigin{
+	return observation.RootOrigin{
 		NetworkID:       uint64(uc.UnicitySeal.NetworkID),
 		RootRound:       uc.UnicitySeal.RootChainRoundNumber,
 		RootEpoch:       uc.UnicitySeal.Epoch,
 		ReferenceTime:   uc.UnicitySeal.Timestamp,
 		UnicityTreeRoot: cloneBytes(uc.UnicitySeal.Hash),
-		IR: ShardInputRecord{
+		IR: observation.ShardInputRecord{
 			Round:        ir.RoundNumber,
 			Epoch:        ir.Epoch,
 			PreviousHash: cloneBytes(ir.PreviousHash),
@@ -142,8 +144,8 @@ func cloneBytes(b []byte) []byte {
 // after verifying a certificate whose committed content is o and which
 // authorizes authorizedRound. sigValid records the trust-base verification
 // result (D3's concern).
-func verifiedCertFromOrigin(o RootOrigin, authorizedRound uint64, sigValid bool) VerifiedCert {
-	var tr Hash32
+func verifiedCertFromOrigin(o observation.RootOrigin, authorizedRound uint64, sigValid bool) VerifiedCert {
+	var tr epochtrust.Hash32
 	copy(tr[:], o.TRHash)
 	return VerifiedCert{
 		SignaturesValid: sigValid,

@@ -5,21 +5,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"math"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
-
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/witness"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -38,7 +38,7 @@ func (r *confResolver) lookup(epoch uint64) ([]byte, bool) {
 
 // countingTrust counts the trust-base lookups an import performs.
 type countingTrust struct {
-	inner rootinput.TrustBases
+	inner observation.TrustBases
 	calls int
 }
 
@@ -277,12 +277,12 @@ func TestAdapterV2ImportWorkDoesNotGrowWithSkippedRoundsOrInstalledHistory(t *te
 // the derivation's own binding to the registry (ErrV2Context), which is the proof that authentication passed and is not what refuses it.
 func TestAdapterV2AuthenticatesALateEpochCertificateUnderItsOwnInstalledConfiguration(t *testing.T) {
 	g := newConfEpochChain(t)
-	succ, err := evmassign.NewSuccessor(g.chain.Full, g.chain.Full.Validators)
+	succ, err := epochtrust.NewSuccessor(g.chain.Full, g.chain.Full.Validators)
 	require.NoError(t, err)
 	succ.Validators[0].NodeID = "validator-late"
-	pdr, err := evmassign.Activate(succ, 10)
+	pdr, err := epochtrust.Activate(succ, 10)
 	require.NoError(t, err)
-	late, err := evmassign.PDRHash(pdr)
+	late, err := epochtrust.PDRHash(pdr)
 	require.NoError(t, err)
 	require.NotEqual(t, g.verifier.ShardConfHash, late[:], "premise: the late epoch's configuration is not the genesis one")
 
@@ -314,7 +314,7 @@ func TestAdapterV2AuthenticatesALateEpochCertificateUnderItsOwnInstalledConfigur
 	for _, history := range []int{2, 2048} {
 		t.Run(fmt.Sprintf("its epoch's configuration is installed, with %d installed epochs", history), func(t *testing.T) {
 			err, resolver, trust := derive(t, map[uint64][]byte{0: bytes.Clone(genesis), 1: bytes.Clone(late[:])}, history)
-			require.ErrorIs(t, err, rootinput.ErrV2Context, "authentication passed; the derivation refuses it against the genesis-assignment registry")
+			require.ErrorIs(t, err, observation.ErrV2Context, "authentication passed; the derivation refuses it against the genesis-assignment registry")
 			require.NotErrorIs(t, err, rootinput.ErrUnauthenticated)
 			require.NotErrorIs(t, err, rootinput.ErrConfEpochUnknown)
 			require.Equal(t, 1, resolver.calls, "one configuration lookup, however long the installed history")

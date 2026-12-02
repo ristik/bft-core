@@ -34,7 +34,7 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/engineapi"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
@@ -79,10 +79,10 @@ func stoppedHandoffReplica(t *testing.T, source *anchorReplica) *ConsensusManage
 	params.NetworkProfileVersion = storage.ProfileHandoff
 	id := source.manager.id
 	cm, err := NewConsensusManager(id, trust, source.manager.orchestration, testnetwork.NewRootMockNetwork(),
-		source.oldSigners[id.String()], db, obs, WithConsensusParams(params), WithRecoveryProfile2(history))
+		source.oldSigners[id.String()], db, obs, storage.GenesisPins{}, WithConsensusParams(params), WithRecoveryProfile2(history))
 	require.NoError(t, err)
 	var newStore *storage.BlockStore
-	newStore, err = storage.NewFromCheckpoint(crypto.SHA256, source.oldHead, db, source.manager.orchestration, obs.Logger(), storage.ProfileHandoff)
+	newStore, err = storage.NewFromCheckpoint(crypto.SHA256, source.oldHead, db, source.manager.orchestration, obs.Logger(), storage.GenesisPins{}, storage.ProfileHandoff)
 	require.NoError(t, err)
 	cm.storeRef.Store(newStore)
 	return cm
@@ -304,11 +304,11 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 		members[i] = trust.Member{StakingID: fmt.Sprintf("stake-%d", i), NodeID: newNodes[i].PeerConf.ID.String(), ConsensusKey: key, Weight: 1}
 	}
 	// A root-members-only handoff: the body binds the operator candidate digest, which Verify recomputes from the members.
-	operatorDigest, err := evmroot.D4OperatorCandidateDigest(members)
+	operatorDigest, err := handoffstate.D4OperatorCandidateDigest(members)
 	require.NoError(t, err)
 	body := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 2, EarliestActivation: 7,
 		Members: members, RootThreshold: 3, PredecessorHash: link,
-		ChangeRecordHash: evmroot.D4CandidateContextHash(5, oldID, 0, operatorDigest[:], 7)}
+		ChangeRecordHash: handoffstate.D4CandidateContextHash(5, oldID, 0, operatorDigest[:], 7)}
 	require.NoError(t, body.Validate())
 	bodyID := body.Identity()
 	_, shardValidators := testutils.CreateTestNodes(t, 3)
@@ -412,10 +412,10 @@ func newAnchorReplicasWith(t *testing.T, opts anchorOptions, commitSealRound uin
 		if opts.store != nil {
 			rcDB = opts.store(db)
 		}
-		manager, err := NewConsensusManager(node.PeerConf.ID, trust, orchestration, net, node.Signer, rcDB, obs, WithConsensusParams(params), WithRecoveryProfile2(history))
+		manager, err := NewConsensusManager(node.PeerConf.ID, trust, orchestration, net, node.Signer, rcDB, obs, storage.GenesisPins{}, WithConsensusParams(params), WithRecoveryProfile2(history))
 		require.NoError(t, err)
 		var newStore *storage.BlockStore
-		newStore, err = storage.NewFromCheckpoint(crypto.SHA256, head, rcDB, orchestration, obs.Logger(), storage.ProfileHandoff)
+		newStore, err = storage.NewFromCheckpoint(crypto.SHA256, head, rcDB, orchestration, obs.Logger(), storage.GenesisPins{}, storage.ProfileHandoff)
 		require.NoError(t, err)
 		manager.storeRef.Store(newStore)
 		installed, err := manager.InstallEpochGenesis(proof, head, body)
@@ -571,11 +571,11 @@ func TestEpochAnchorRestartKeepsSuccessorVoteLock(t *testing.T) {
 	replica.manager.pacemaker.Stop()
 	obs := testobservability.Default(t)
 	restarted, err := NewConsensusManager(leader, replica.store, replica.manager.orchestration,
-		testnetwork.NewRootMockNetwork(), replica.manager.safety.signer, replica.db, obs,
+		testnetwork.NewRootMockNetwork(), replica.manager.safety.signer, replica.db, obs, storage.GenesisPins{},
 		WithConsensusParams(*replica.manager.params))
 	require.ErrorIs(t, err, abdrc.ErrRecoveryEpoch)
 	restarted, err = NewConsensusManager(leader, replica.store, replica.manager.orchestration,
-		testnetwork.NewRootMockNetwork(), replica.manager.safety.signer, replica.db, obs,
+		testnetwork.NewRootMockNetwork(), replica.manager.safety.signer, replica.db, obs, storage.GenesisPins{},
 		WithConsensusParams(*replica.manager.params), WithRecoveryProfile2(replica.history))
 	require.NoError(t, err)
 	require.Equal(t, anchor, restarted.epochAnchor)

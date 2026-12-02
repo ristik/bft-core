@@ -8,9 +8,9 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/core/seed"
 	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
+	"github.com/unicitynetwork/bft-core/evm/archive/seed"
 )
 
 // The signed trust-base history is public data, but producing it copies and encodes every retained entry, so it never runs on the operator RPC's

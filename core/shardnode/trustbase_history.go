@@ -9,13 +9,13 @@ import (
 	"sync/atomic"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -147,7 +147,7 @@ func (s *HistoricalTrustBaseStore) InstallHandoff(ctx context.Context, bundle ha
 		return handoffdelivery.Verified{}, err
 	}
 	if s.fence != nil {
-		sched, err := vradmit.AuthenticatedSchedule(bundle.Snapshot.Control, verified.Genesis.ControlDigest)
+		sched, err := rootregistry.AuthenticatedSchedule(bundle.Snapshot.Control, verified.Genesis.ControlDigest)
 		if err != nil {
 			return handoffdelivery.Verified{}, errors.Join(handoffdelivery.ErrBundle, err)
 		}

@@ -7,7 +7,7 @@ import (
 
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -23,12 +23,12 @@ func rotatedPDR(t *testing.T, genesis *types.PartitionDescriptionRecord, mutate 
 		require.NoError(t, err)
 		return &types.NodeInfo{NodeID: id, SigKey: pub, Stake: 1}
 	}
-	succ, err := evmassign.NewSuccessor(genesis, []*types.NodeInfo{key("v-a"), key("v-b"), key("v-c")})
+	succ, err := epochtrust.NewSuccessor(genesis, []*types.NodeInfo{key("v-a"), key("v-b"), key("v-c")})
 	require.NoError(t, err)
 	if mutate != nil {
 		mutate(succ)
 	}
-	pdr, err := evmassign.Activate(succ, 40)
+	pdr, err := epochtrust.Activate(succ, 40)
 	require.NoError(t, err)
 	return pdr
 }

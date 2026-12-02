@@ -16,9 +16,9 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -246,7 +246,7 @@ func TestVRRecordsForRoundSkipsThePrepareOfARefusedCandidate(t *testing.T) {
 	parent := idleParent(plan.Epoch)
 	qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 9}}
 
-	recs, err := x.vrRecordsForRound(10, parent, qc)
+	recs, err := x.PlanVRRecordsForRound(10, parent, qc)
 	require.NoError(t, err)
 	require.Empty(t, recs, "the candidate is refused: no Prepare, the block is an ordinary one")
 	require.Equal(t, 1, checks)
@@ -257,23 +257,23 @@ func TestVRRecordsForRoundSkipsThePrepareOfARefusedCandidate(t *testing.T) {
 	require.Equal(t, [32]byte(plan.Result), got[0].Result)
 	require.Equal(t, w.Out.State.Output.ExpiresAtProgress, got[0].ExpiresAtProgress)
 
-	recs, _ = x.vrRecordsForRound(11, parent, qc)
+	recs, _ = x.PlanVRRecordsForRound(11, parent, qc)
 	require.Empty(t, recs)
 	require.Equal(t, 1, checks, "judged once per intent identity")
-	recs, _ = x.vrRecordsForRound(11, parent, qc)
+	recs, _ = x.PlanVRRecordsForRound(11, parent, qc)
 	require.Empty(t, recs)
 	require.EqualValues(t, 2, refusedCount(t, x, "prepare", handoffRefusedDeterministic), "every leader round that leaves it out counts, once")
 
 	// an input the check lacks does not hold the Prepare back: the Freeze judges the candidate in full, as before
 	x.refused.reset()
 	verdict = storage.ErrVRUnavailable
-	recs, _ = x.vrRecordsForRound(12, parent, qc)
+	recs, _ = x.PlanVRRecordsForRound(12, parent, qc)
 	require.Len(t, recs, 1)
 	require.Empty(t, x.HandoffRefusals())
 
 	// a candidate the check admits is prepared
 	verdict = nil
-	recs, _ = x.vrRecordsForRound(13, parent, qc)
+	recs, _ = x.PlanVRRecordsForRound(13, parent, qc)
 	require.Len(t, recs, 1)
 }
 
@@ -329,7 +329,7 @@ func TestVRRecordsForRoundDropsARememberedFreezeBeforeOrdering(t *testing.T) {
 	parent := idleParent(plan.Epoch)
 	parent.ShardState.Control.Phase = "prepared"
 
-	recs, err := x.vrRecordsForRound(10, parent, nil)
+	recs, err := x.PlanVRRecordsForRound(10, parent, nil)
 	require.NoError(t, err)
 	require.Len(t, recs, 2, "not remembered: the Freeze is ordered")
 	require.Contains(t, logs.String(), "event=vr.handoff.ordering")
@@ -338,7 +338,7 @@ func TestVRRecordsForRoundDropsARememberedFreezeBeforeOrdering(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, x.refused.add(recordRefusalKey(r), HandoffRefused{Kind: "freeze", Epoch: r.Epoch, Attempt: r.Attempt, FirstRound: 10, LastRound: 10}))
 	logs.Reset()
-	recs, err = x.vrRecordsForRound(11, parent, nil)
+	recs, err = x.PlanVRRecordsForRound(11, parent, nil)
 	require.NoError(t, err)
 	require.Empty(t, recs, "a remembered Freeze is not ordered again")
 	require.NotContains(t, logs.String(), "vr.handoff.ordering", "nor announced as ordering")

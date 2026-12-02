@@ -5,10 +5,10 @@ import (
 	"crypto/sha256"
 	"testing"
 
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
-
-	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 )
 
 // D1 fixture-based tests: real types.UnicitySeal / UnicityCertificate /
@@ -251,7 +251,7 @@ func TestExtraData_IndependentOracle(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := sha256.Sum256(enc)
-	if ri.ExtraData() != Hash32(want) {
+	if ri.ExtraData() != epochtrust.Hash32(want) {
 		t.Fatalf("extraData disagrees with the oracle:\n got  %x\n want %x", ri.ExtraData(), want)
 	}
 }

@@ -5,7 +5,14 @@ import (
 	"crypto/sha256"
 	"fmt"
 
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -93,7 +100,7 @@ func genEncoding() ([]Vector, error) {
 	b.decodeCase("codec.elect", "ready without reservation", EncodeElect(PackedElect{Outcome: ElectNotDue, Ready: true}), CodecRange, de)
 
 	do := func(r []byte) error { _, e := DecodeOutputReturn(r); return e }
-	hdr := OutputHeader{ResultID: rid, Predecessor: GenesisResult, Attempt: 7, SnapshotDigest: w("snapshot"), PolicyDigest: w("policy")}
+	hdr := OutputHeader{ResultID: rid, Predecessor: rootregistry.GenesisResult, Attempt: 7, SnapshotDigest: w("snapshot"), PolicyDigest: w("policy")}
 	ready := func(n int) []byte {
 		return EncodeOutput(PackedOutput{Status: StatusReady, Header: hdr, Members: fxMembers(n, rid)})
 	}
@@ -105,12 +112,12 @@ func genEncoding() ([]Vector, error) {
 	r16 := ready(16)
 	b.decodeCase("codec.output", "5409 bytes refused", append(append([]byte{}, r16...), 0), CodecOversize, do)
 	b.decodeCase("codec.output", "Ready n=17 oversize", ready(17), CodecOversize, do)
-	b.decodeCase("codec.output", "Pending with a trailing word", Envelope(words(U64(1), Word{})), CodecLength, do)
+	b.decodeCase("codec.output", "Pending with a trailing word", Envelope(vrword.Encode(vrword.U64(1), vrword.Word{})), CodecLength, do)
 	b.decodeCase("codec.output", "status 3 (NotReady) refused", EncodeOutput(PackedOutput{Status: StatusNotReady}), CodecRange, do)
 	b.decodeCase("codec.output", "status 4", EncodeOutput(PackedOutput{Status: 4}), CodecRange, do)
 	r2 := ready(2)
 	b.decodeCase("codec.output", "header n=3 for 2 members", mutate(r2, 64+32*7-1, 3), CodecCount, do)
-	b.decodeCase("codec.output", "header n=0", Envelope(append(words(U64(0)), words(hdr.ResultID, hdr.Predecessor, U64(7), hdr.SnapshotDigest, hdr.PolicyDigest, U64(0))...)), CodecCount, do)
+	b.decodeCase("codec.output", "header n=0", Envelope(append(vrword.Encode(vrword.U64(0)), vrword.Encode(hdr.ResultID, hdr.Predecessor, vrword.U64(7), hdr.SnapshotDigest, hdr.PolicyDigest, vrword.U64(0))...)), CodecCount, do)
 	b.decodeCase("codec.output", "truncated member", Envelope(r2[64:len(r2)-32]), CodecLength, do)
 	desc := fxMembers(2, rid)
 	desc[0], desc[1] = desc[1], desc[0]
@@ -126,10 +133,10 @@ func genEncoding() ([]Vector, error) {
 	b.decodeCase("codec.adoption", "Ready", EncodeAdoption(StatusReady), CodecOK, da)
 	b.decodeCase("codec.adoption", "NotReady", EncodeAdoption(StatusNotReady), CodecOK, da)
 	b.decodeCase("codec.adoption", "Pending refused", EncodeAdoption(StatusPending), CodecRange, da)
-	b.decodeCase("codec.adoption", "128 bytes oversize", Envelope(words(U64(0), Word{})), CodecOversize, da)
+	b.decodeCase("codec.adoption", "128 bytes oversize", Envelope(vrword.Encode(vrword.U64(0), vrword.Word{})), CodecOversize, da)
 	b.decodeCase("codec.void", "empty", nil, CodecOK, func(r []byte) error { return DecodeVoid(r) })
 	b.decodeCase("codec.void", "one word", make([]byte, 32), CodecOversize, func(r []byte) error { return DecodeVoid(r) })
-	gb := words(U64(1), U64(2), U64(3), U64(4), U64(5), U64(6), U64(7), U64(8))
+	gb := vrword.Encode(vrword.U64(1), vrword.U64(2), vrword.U64(3), vrword.U64(4), vrword.U64(5), vrword.U64(6), vrword.U64(7), vrword.U64(8))
 	dg := func(r []byte) error {
 		_, e := DecodeMetadataWords(r, 8, []int{64, 64, 64, 64, 64, 64, 64, 64})
 		return e
@@ -139,11 +146,11 @@ func genEncoding() ([]Vector, error) {
 	b.decodeCase("codec.metadata", "gasBounds 224", gb[:224], CodecLength, dg)
 	b.decodeCase("codec.metadata", "gasBounds word above uint64", mutate(gb, 0, 1), CodecNarrow, dg)
 	dc := func(r []byte) error { _, e := DecodeMetadataWords(r, 1, []int{32}); return e }
-	b.decodeCase("codec.metadata", "capabilities uint32", words(U64(3)), CodecOK, dc)
-	b.decodeCase("codec.metadata", "capabilities above uint32", words(U64(1<<32)), CodecNarrow, dc)
+	b.decodeCase("codec.metadata", "capabilities uint32", vrword.Encode(vrword.U64(3)), CodecOK, dc)
+	b.decodeCase("codec.metadata", "capabilities above uint32", vrword.Encode(vrword.U64(1<<32)), CodecNarrow, dc)
 
 	// --- elect context and attach context ---
-	ctx := Context{Origin: w("origin"), Progress: 1000, UCTime: 1_700_000_000, KnownRootEpoch: 4, LastAcked: GenesisResult,
+	ctx := Context{Origin: w("origin"), Progress: 1000, UCTime: 1_700_000_000, KnownRootEpoch: 4, LastAcked: rootregistry.GenesisResult,
 		Limits: CommitteeLimits{4, 5, 7}, DueWork: 2, ForceRemoved: 0b100}
 	ce := ctx.Encode()
 	if back, err := DecodeContext(ce); err != nil || back != ctx {
@@ -153,8 +160,8 @@ func genEncoding() ([]Vector, error) {
 		"knownRootEpoch": ctx.KnownRootEpoch, "lastAcked": Hexw(ctx.LastAcked), "nMin": 4, "nTarget": 5, "nMax": 7, "dueWork": 2, "forceRemoved": 4},
 		map[string]any{"bytes": Hexb(ce), "limitsWord": Hexw(ctx.Limits.LimitsWord())})
 	b.add("context limits word high byte", "codec.context", map[string]any{"bytes": Hexb(mutate(ce, 5*32+19, 1))}, map[string]any{"result": string(Classify(func() error { _, e := DecodeContext(mutate(ce, 5*32+19, 1)); return e }()))})
-	ac := AttachContext{LastAcked: GenesisResult, KnownRootEpoch: 4, Progress: 1000, UCTime: 1_700_000_000, IdentityCount: 5, Namespace: ValidatorRegistry,
-		PrevModule: fxModule, PrevTag: PoaModuleTag, HolderIndex: 0, Committee: fxMembers(4, GenesisResult), InitData: []byte("init-data-17-bytes")}
+	ac := AttachContext{LastAcked: rootregistry.GenesisResult, KnownRootEpoch: 4, Progress: 1000, UCTime: 1_700_000_000, IdentityCount: 5, Namespace: ValidatorRegistry,
+		PrevModule: fxModule, PrevTag: PoaModuleTag, HolderIndex: 0, Committee: fxMembers(4, rootregistry.GenesisResult), InitData: []byte("init-data-17-bytes")}
 	ab, err := ac.Encode()
 	if err != nil {
 		b.fail("attach: %v", err)
@@ -187,7 +194,7 @@ func genEncoding() ([]Vector, error) {
 	if _, err := MembersDigest([]Member{ms[1], ms[0]}); err == nil {
 		b.fail("descending members accepted")
 	}
-	kd, _ := MembersDigest(fxMembers(4, GenesisResult))
+	kd, _ := MembersDigest(fxMembers(4, rootregistry.GenesisResult))
 	empty, _ := ChangesDigest(nil)
 	b.add("changesDigest empty", "digest.changes", map[string]any{"changes": []any{}}, map[string]any{"changesDigest": Hexw(empty)})
 	bc := []BoundChange{{ID: 3, Kind: KindCommitteeLimits, PayloadHash: PayloadHash(mustChange(KindCommitteeLimits, uint64(4), uint64(5), uint64(7)))},
@@ -205,16 +212,16 @@ func genEncoding() ([]Vector, error) {
 		if native {
 			tag = RegistryNative
 		}
-		in := OutputCommitInput{Network: fxNetwork, ChainID: fxChainID, Registry: ValidatorRegistry, ResultID: rid, Predecessor: GenesisResult, Attempt: 7,
+		in := OutputCommitInput{Network: fxNetwork, ChainID: fxChainID, Registry: ValidatorRegistry, ResultID: rid, Predecessor: rootregistry.GenesisResult, Attempt: 7,
 			ModuleTag: tag, Native: native, SnapshotDigest: w("snapshot"), PolicyDigest: w("policy"), MembersDigest: md, KDigest: kd, ChangesDigest: cd}
 		b.add(fmt.Sprintf("outputCommit native=%v", native), "digest.outputCommit", map[string]any{"network": Hexw(in.Network), "chainId": Hexw(in.ChainID),
 			"registry": hexa(in.Registry), "resultId": Hexw(rid), "predecessor": Hexw(in.Predecessor), "attempt": 7, "moduleTag": Hexw(tag), "native": native,
 			"snapshotDigest": Hexw(in.SnapshotDigest), "policyDigest": Hexw(in.PolicyDigest), "membersDigest": Hexw(md), "kDigest": Hexw(kd),
 			"changesDigest": Hexw(cd), "sourceModule": hexa(src)}, map[string]any{"outputCommit": Hexw(OutputCommit(in))})
 	}
-	nr := NativeResultID(fxNetwork, fxChainID, ValidatorRegistry, GenesisResult, 2, w("origin"))
+	nr := NativeResultID(fxNetwork, fxChainID, ValidatorRegistry, rootregistry.GenesisResult, 2, w("origin"))
 	b.add("native resultId", "digest.nativeResultId", map[string]any{"network": Hexw(fxNetwork), "chainId": Hexw(fxChainID), "registry": hexa(ValidatorRegistry),
-		"lastAcked": Hexw(GenesisResult), "attempt": 2, "origin": Hexw(w("origin"))}, map[string]any{"resultId": Hexw(nr)})
+		"lastAcked": Hexw(rootregistry.GenesisResult), "attempt": 2, "origin": Hexw(w("origin"))}, map[string]any{"resultId": Hexw(nr)})
 	for _, binding := range []bool{false, true} {
 		reg := fxRegistration(1, 4)
 		id := uint64(0)
@@ -262,33 +269,33 @@ func genEncoding() ([]Vector, error) {
 		kind uint8
 		data []byte
 	}{
-		{"Boundary primary", RecBoundary, Boundary{ResultID: rid, ChangesEpoch: 5, InstalledRootEpoch: 5, InstalledShardEpoch: 9, ActivationRound: 1234, RejectedBitmap: 0b101}.Encode()},
-		{"Boundary recovery", RecBoundary, Boundary{ResultID: rid, ChangesEpoch: 5, InstalledRootEpoch: 6, InstalledShardEpoch: 8, ActivationRound: 1300, Recovered: true}.Encode()},
-		{"Boundary bitmap 16 changes", RecBoundary, Boundary{ResultID: rid, ChangesEpoch: 5, InstalledRootEpoch: 5, InstalledShardEpoch: 9, ActivationRound: 1, RejectedBitmap: 0xffff}.Encode()},
-		{"OutputRejected Expired", RecOutputRejected, OutputRejected{ResultID: rid, Reason: RejExpired, ReadyBitmap: 0b0111}.Encode()},
-		{"OutputRejected Invalidated", RecOutputRejected, OutputRejected{ResultID: rid, Reason: RejInvalidated}.Encode()},
-		{"OutputRejected Invalid with member", RecOutputRejected, OutputRejected{ResultID: rid, Reason: RejInvalid, MemberID: 3}.Encode()},
-		{"HolderRetirement", RecHolderRetirement, HolderRetirement{Holder: 0, ID: 7, Generation: 1, RefDigest: w("ref")}.Encode()},
-		{"HolderRetirement max ids", RecHolderRetirement, HolderRetirement{Holder: 7, ID: ^uint64(0), Generation: ^uint64(0), RefDigest: w("ref")}.Encode()},
-		{"PoPMissed", RecPoPMissed, PoPMissed{ResultID: rid, Deadline: 14_096, MissedBitmap: 0b10000}.Encode()},
-		{"PoPMissed sixteen members", RecPoPMissed, PoPMissed{ResultID: rid, Deadline: ^uint64(0), MissedBitmap: 0xffff}.Encode()},
+		{"Boundary primary", recordcodec.RecBoundary, recordcodec.Boundary{ResultID: rid, ChangesEpoch: 5, InstalledRootEpoch: 5, InstalledShardEpoch: 9, ActivationRound: 1234, RejectedBitmap: 0b101}.Encode()},
+		{"Boundary recovery", recordcodec.RecBoundary, recordcodec.Boundary{ResultID: rid, ChangesEpoch: 5, InstalledRootEpoch: 6, InstalledShardEpoch: 8, ActivationRound: 1300, Recovered: true}.Encode()},
+		{"Boundary bitmap 16 changes", recordcodec.RecBoundary, recordcodec.Boundary{ResultID: rid, ChangesEpoch: 5, InstalledRootEpoch: 5, InstalledShardEpoch: 9, ActivationRound: 1, RejectedBitmap: 0xffff}.Encode()},
+		{"OutputRejected Expired", recordcodec.RecOutputRejected, recordcodec.OutputRejected{ResultID: rid, Reason: recordcodec.RejExpired, ReadyBitmap: 0b0111}.Encode()},
+		{"OutputRejected Invalidated", recordcodec.RecOutputRejected, recordcodec.OutputRejected{ResultID: rid, Reason: recordcodec.RejInvalidated}.Encode()},
+		{"OutputRejected Invalid with member", recordcodec.RecOutputRejected, recordcodec.OutputRejected{ResultID: rid, Reason: recordcodec.RejInvalid, MemberID: 3}.Encode()},
+		{"HolderRetirement", recordcodec.RecHolderRetirement, recordcodec.HolderRetirement{Holder: 0, ID: 7, Generation: 1, RefDigest: w("ref")}.Encode()},
+		{"HolderRetirement max ids", recordcodec.RecHolderRetirement, recordcodec.HolderRetirement{Holder: 7, ID: ^uint64(0), Generation: ^uint64(0), RefDigest: w("ref")}.Encode()},
+		{"PoPMissed", recordcodec.RecPoPMissed, recordcodec.PoPMissed{ResultID: rid, Deadline: 14_096, MissedBitmap: 0b10000}.Encode()},
+		{"PoPMissed sixteen members", recordcodec.RecPoPMissed, recordcodec.PoPMissed{ResultID: rid, Deadline: ^uint64(0), MissedBitmap: 0xffff}.Encode()},
 	}
 	decodeRec := func(kind uint8, data []byte) error {
 		switch kind {
-		case RecBoundary:
-			_, e := DecodeBoundary(data)
+		case recordcodec.RecBoundary:
+			_, e := recordcodec.DecodeBoundary(data)
 			return e
-		case RecOutputRejected:
-			_, e := DecodeOutputRejected(data)
+		case recordcodec.RecOutputRejected:
+			_, e := recordcodec.DecodeOutputRejected(data)
 			return e
-		case RecHolderRetirement:
-			_, e := DecodeHolderRetirement(data)
+		case recordcodec.RecHolderRetirement:
+			_, e := recordcodec.DecodeHolderRetirement(data)
 			return e
-		case RecPoPMissed:
-			_, e := DecodePoPMissed(data)
+		case recordcodec.RecPoPMissed:
+			_, e := recordcodec.DecodePoPMissed(data)
 			return e
 		}
-		return CheckRecordPayload(kind, data)
+		return recordcodec.CheckRecordPayload(kind, data)
 	}
 	for _, r := range recs {
 		if err := decodeRec(r.kind, r.data); err != nil {
@@ -302,28 +309,28 @@ func genEncoding() ([]Vector, error) {
 		kind uint8
 		data []byte
 	}{
-		{"Boundary 192 bytes", RecBoundary, bnd[:192]},
-		{"Boundary 256 bytes", RecBoundary, append(append([]byte{}, bnd...), make([]byte, 32)...)},
-		{"Boundary recovered 2", RecBoundary, mutate(bnd, 5*32+31, 2)},
-		{"Boundary bitmap bit 16", RecBoundary, mutate(bnd, 6*32+29, 1)},
-		{"Boundary epoch high byte", RecBoundary, mutate(bnd, 32, 1)},
-		{"Boundary zero result", RecBoundary, Boundary{ChangesEpoch: 1, InstalledRootEpoch: 1}.Encode()},
-		{"Boundary recovery epoch not +1", RecBoundary, Boundary{ResultID: rid, ChangesEpoch: 5, InstalledRootEpoch: 5, Recovered: true}.Encode()},
-		{"OutputRejected reason 0", RecOutputRejected, OutputRejected{ResultID: rid}.Encode()},
-		{"OutputRejected reason 4", RecOutputRejected, OutputRejected{ResultID: rid, Reason: 4}.Encode()},
-		{"OutputRejected reason high byte", RecOutputRejected, mutate(recs[3].data, 32+30, 1)},
-		{"OutputRejected member outside Invalid", RecOutputRejected, OutputRejected{ResultID: rid, Reason: RejExpired, MemberID: 1}.Encode()},
-		{"OutputRejected bitmap outside Expired", RecOutputRejected, OutputRejected{ResultID: rid, Reason: RejInvalid, ReadyBitmap: 1}.Encode()},
-		{"HolderRetirement holder 8", RecHolderRetirement, HolderRetirement{Holder: 8, ID: 1, Generation: 1}.Encode()},
-		{"HolderRetirement 96 bytes", RecHolderRetirement, recs[6].data[:96]},
-		{"PoPMissed empty bitmap", RecPoPMissed, PoPMissed{ResultID: rid, Deadline: 1}.Encode()},
-		{"PoPMissed zero result", RecPoPMissed, PoPMissed{Deadline: 1, MissedBitmap: 1}.Encode()},
-		{"PoPMissed bitmap bit 16", RecPoPMissed, mutate(recs[8].data, 2*32+29, 1)},
-		{"PoPMissed deadline high byte", RecPoPMissed, mutate(recs[8].data, 32, 1)},
-		{"PoPMissed 128 bytes", RecPoPMissed, append(append([]byte{}, recs[8].data...), make([]byte, 32)...)},
+		{"Boundary 192 bytes", recordcodec.RecBoundary, bnd[:192]},
+		{"Boundary 256 bytes", recordcodec.RecBoundary, append(append([]byte{}, bnd...), make([]byte, 32)...)},
+		{"Boundary recovered 2", recordcodec.RecBoundary, mutate(bnd, 5*32+31, 2)},
+		{"Boundary bitmap bit 16", recordcodec.RecBoundary, mutate(bnd, 6*32+29, 1)},
+		{"Boundary epoch high byte", recordcodec.RecBoundary, mutate(bnd, 32, 1)},
+		{"Boundary zero result", recordcodec.RecBoundary, recordcodec.Boundary{ChangesEpoch: 1, InstalledRootEpoch: 1}.Encode()},
+		{"Boundary recovery epoch not +1", recordcodec.RecBoundary, recordcodec.Boundary{ResultID: rid, ChangesEpoch: 5, InstalledRootEpoch: 5, Recovered: true}.Encode()},
+		{"OutputRejected reason 0", recordcodec.RecOutputRejected, recordcodec.OutputRejected{ResultID: rid}.Encode()},
+		{"OutputRejected reason 4", recordcodec.RecOutputRejected, recordcodec.OutputRejected{ResultID: rid, Reason: 4}.Encode()},
+		{"OutputRejected reason high byte", recordcodec.RecOutputRejected, mutate(recs[3].data, 32+30, 1)},
+		{"OutputRejected member outside Invalid", recordcodec.RecOutputRejected, recordcodec.OutputRejected{ResultID: rid, Reason: recordcodec.RejExpired, MemberID: 1}.Encode()},
+		{"OutputRejected bitmap outside Expired", recordcodec.RecOutputRejected, recordcodec.OutputRejected{ResultID: rid, Reason: recordcodec.RejInvalid, ReadyBitmap: 1}.Encode()},
+		{"HolderRetirement holder 8", recordcodec.RecHolderRetirement, recordcodec.HolderRetirement{Holder: 8, ID: 1, Generation: 1}.Encode()},
+		{"HolderRetirement 96 bytes", recordcodec.RecHolderRetirement, recs[6].data[:96]},
+		{"PoPMissed empty bitmap", recordcodec.RecPoPMissed, recordcodec.PoPMissed{ResultID: rid, Deadline: 1}.Encode()},
+		{"PoPMissed zero result", recordcodec.RecPoPMissed, recordcodec.PoPMissed{Deadline: 1, MissedBitmap: 1}.Encode()},
+		{"PoPMissed bitmap bit 16", recordcodec.RecPoPMissed, mutate(recs[8].data, 2*32+29, 1)},
+		{"PoPMissed deadline high byte", recordcodec.RecPoPMissed, mutate(recs[8].data, 32, 1)},
+		{"PoPMissed 128 bytes", recordcodec.RecPoPMissed, append(append([]byte{}, recs[8].data...), make([]byte, 32)...)},
 		{"kind 10", 10, make([]byte, 32)},
-		{"SessionClosed 64 bytes", RecSessionClosed, make([]byte, 64)},
-		{"Ack id high byte", RecAck, mutate(make([]byte, 128), 32, 1)},
+		{"SessionClosed 64 bytes", recordcodec.RecSessionClosed, make([]byte, 64)},
+		{"Ack id high byte", recordcodec.RecAck, mutate(make([]byte, 128), 32, 1)},
 	} {
 		err := decodeRec(bad.kind, bad.data)
 		if err == nil {
@@ -332,8 +339,8 @@ func genEncoding() ([]Vector, error) {
 		b.add(bad.name, "record.decode", map[string]any{"kind": bad.kind, "data": Hexb(bad.data)}, map[string]any{"ok": false, "error": err.Error()})
 	}
 	for k := uint8(1); k <= 9; k++ {
-		b.add(fmt.Sprintf("width kind %d", k), "record.width", map[string]any{"kind": k, "types": RecordWordTypes[k]}, map[string]any{"width": RecordWidths[k]})
-		if 32*len(RecordWordTypes[k]) != RecordWidths[k] {
+		b.add(fmt.Sprintf("width kind %d", k), "record.width", map[string]any{"kind": k, "types": recordcodec.RecordWordTypes[k]}, map[string]any{"width": RecordWidths[k]})
+		if 32*len(recordcodec.RecordWordTypes[k]) != RecordWidths[k] {
 			b.fail("width %d", k)
 		}
 	}
@@ -351,7 +358,7 @@ func genEncoding() ([]Vector, error) {
 		vals []any
 	}{
 		{"SetModule", KindSetModule, []any{fxModule, w("code"), []byte("init")}},
-		{"ModuleAction Admit", KindModuleAction, []any{fxModule, words(U64(ModuleActionAdmit), U64(5))}},
+		{"ModuleAction Admit", KindModuleAction, []any{fxModule, vrword.Encode(vrword.U64(ModuleActionAdmit), vrword.U64(5))}},
 		{"SetGovernor", KindSetGovernor, []any{fxOther, w("multisig-code")}},
 		{"CommitteeLimits", KindCommitteeLimits, []any{uint64(4), uint64(5), uint64(7)}},
 		{"FeeParams floor 1<<62", KindFeeParams, []any{MaxBaseFee, uint64(8), fxOther}},
@@ -425,7 +432,7 @@ func genEncoding() ([]Vector, error) {
 		{"schedule rootEpoch = known + 2", KindScheduleActivation, []any{RuleID("r"), w("rel"), uint64(6), uint64(13_600), ""}, nil},
 		{"schedule notBefore = ucTime + 3599", KindScheduleActivation, []any{RuleID("r"), w("rel"), uint64(7), uint64(13_599), ""}, nil},
 		{"schedule label of 65 bytes (no label cap)", KindScheduleActivation, []any{RuleID("r"), w("rel"), uint64(7), uint64(13_600), string(make([]byte, 65))}, nil},
-		{"schedule zero ruleId (FD-24)", KindScheduleActivation, []any{Word{}, w("rel"), uint64(7), uint64(13_600), ""}, nil},
+		{"schedule zero ruleId (FD-24)", KindScheduleActivation, []any{vrword.Word{}, w("rel"), uint64(7), uint64(13_600), ""}, nil},
 		{"empty module action (no rule)", KindModuleAction, []any{fxModule, []byte{}}, nil},
 		{"AddPartition with an unreadable partition id (FD-25)", KindAddPartition, []any{[]byte{0x83, 1, 2, 3}, []byte{0x80}}, nil},
 		{"AddPartition with a readable PDR head", KindAddPartition, []any{mustCBOR(fxPDR(9, 3, 0, 10, 2)), []byte{0x80}}, nil},
@@ -433,7 +440,7 @@ func genEncoding() ([]Vector, error) {
 		{"force remove non-member", KindForceRemove, []any{uint64(9)}, nil},
 		{"force remove fifth pending", KindForceRemove, []any{uint64(3)}, func(e QueueEnv) QueueEnv { e.PendingForce = 4; return e }},
 		{"thirty-third pending change", KindCommitteeLimits, []any{uint64(1), uint64(5), uint64(7)}, func(e QueueEnv) QueueEnv { e.Pending = 32; return e }},
-		{"set module zero code hash", KindSetModule, []any{fxModule, Word{}, []byte{}}, nil},
+		{"set module zero code hash", KindSetModule, []any{fxModule, vrword.Word{}, []byte{}}, nil},
 	}
 	for _, q := range queue {
 		e := env
@@ -462,7 +469,7 @@ func genEncoding() ([]Vector, error) {
 		wh   [32]byte
 	}{
 		{"HandoffView", OpHandoffView, ControlContext{IntentDigest: wb("intent"), View: 3}, nil, [32]byte{}},
-		{"RuleSupport two rules", OpRuleSupport, ControlContext{Commitments: []SupportCommitment{sc, sc2}}, nil, [32]byte{}},
+		{"RuleSupport two rules", OpRuleSupport, ControlContext{Commitments: []rulesupport.SupportCommitment{sc, sc2}}, nil, [32]byte{}},
 		{"HolderRetirement v2", OpHolderRetirement, ControlContext{EVMBlockHash: wb("block"), EVMStateRoot: wb("state")}, recs[6].data, w("witness")},
 		{"RejectResult v2", OpRejectResult, ControlContext{Predecessor: wb("pred"), Attempt: 2, EVMBlockHash: wb("block"), EVMStateRoot: wb("state")}, recs[3].data, w("witness")},
 		{"CloseLiability", OpCloseLiability, ControlContext{ClosedEpoch: 4, BundleSemanticID: wb("bundle")}, make([]byte, 192), w("witness")},
@@ -492,13 +499,13 @@ func genEncoding() ([]Vector, error) {
 		{"HandoffView view 0", OpHandoffView, ControlContext{IntentDigest: wb("intent"), View: 0}, nil, [32]byte{}},
 		{"HandoffView with data", OpHandoffView, ControlContext{IntentDigest: wb("intent"), View: 1}, make([]byte, 32), [32]byte{}},
 		{"HandoffView with witness", OpHandoffView, ControlContext{IntentDigest: wb("intent"), View: 1}, nil, w("witness")},
-		{"RuleSupport unsorted", OpRuleSupport, ControlContext{Commitments: []SupportCommitment{sc2, sc}}, nil, [32]byte{}},
+		{"RuleSupport unsorted", OpRuleSupport, ControlContext{Commitments: []rulesupport.SupportCommitment{sc2, sc}}, nil, [32]byte{}},
 		{"RuleSupport empty", OpRuleSupport, ControlContext{}, nil, [32]byte{}},
 		{"RejectResult v1 width", OpRejectResult, ControlContext{Predecessor: wb("pred"), EVMBlockHash: wb("b"), EVMStateRoot: wb("s")}, rid[:], w("witness")},
 		{"PoPRequest zero intent", OpPoPRequest, ControlContext{IntentDigest: make([]byte, 32)}, nil, [32]byte{}},
 		{"PoPRequest with witness", OpPoPRequest, ControlContext{IntentDigest: wb("intent")}, nil, w("witness")},
 		{"RejectResult misses unsorted", OpRejectResult, ControlContext{Predecessor: wb("pred"), Attempt: 2, EVMBlockHash: wb("block"), EVMStateRoot: wb("state"),
-			Misses: []MissCertificate{fxMisses()[1], fxMisses()[0]}}, recs[3].data, w("witness")},
+			Misses: []possession.MissCertificate{fxMisses()[1], fxMisses()[0]}}, recs[3].data, w("witness")},
 		{"op 7", 7, ControlContext{}, nil, [32]byte{}},
 	} {
 		_, err := EncodeVRControl(fxRootNetwork, chain, ValidatorRegistry, 5, 900, c.op, c.ctx, c.data, c.wh)
@@ -510,7 +517,7 @@ func genEncoding() ([]Vector, error) {
 	pr, _ := ProjectRejectResult(recs[3].data)
 	b.add("RejectResult projection", "control.project", map[string]any{"data": Hexb(recs[3].data)},
 		map[string]any{"records": []any{map[string]any{"kind": pr[0][0], "data": Hexb(pr[0][1].([]byte))}, map[string]any{"kind": pr[1][0], "data": Hexb(pr[1][1].([]byte))}}})
-	pm, err := ProjectRejectResultMissed(recs[3].data, PoPMissed{Deadline: 14_096, MissedBitmap: 0b10000})
+	pm, err := ProjectRejectResultMissed(recs[3].data, recordcodec.PoPMissed{Deadline: 14_096, MissedBitmap: 0b10000})
 	if err != nil || len(pm) != 3 {
 		b.fail("RejectResult projection with misses: %v", err)
 	} else {
@@ -550,7 +557,7 @@ func abiJSON(vals []any) []any {
 		switch x := v.(type) {
 		case [20]byte:
 			out[i] = hexa(x)
-		case Word:
+		case vrword.Word:
 			out[i] = Hexw(x)
 		case []byte:
 			out[i] = Hexb(x)
@@ -564,12 +571,12 @@ func abiJSON(vals []any) []any {
 }
 
 // fxSupport is a support commitment by member id's root key (test key 2*id).
-func fxSupport(id uint64, rule, release Word) SupportCommitment {
-	sid := U64(id)
+func fxSupport(id uint64, rule, release vrword.Word) rulesupport.SupportCommitment {
+	sid := vrword.U64(id)
 	kh := keccak(pubOf(genKey(int(2 * id))))
 	ref := Member{ID: id, Generation: 1, RootNodeWord: keccak([]byte(fmt.Sprintf("root-%d", id))), RootKeyHash: kh, EVMNodeWord: keccak([]byte(fmt.Sprintf("evm-%d", id))),
 		EVMKeyHash: keccak(pubOf(genKey(int(2*id + 1)))), Payee: [20]byte{byte(id)}}.BindingRef()
-	c := SupportCommitment{Network: fxRootNetwork, StakingID: sid[:], Generation: 1, RootKeyHash: kh[:], BindingRef: ref[:], RuleID: rule[:], ReleaseDigest: release[:]}
+	c := rulesupport.SupportCommitment{Network: fxRootNetwork, StakingID: sid[:], Generation: 1, RootKeyHash: kh[:], BindingRef: ref[:], RuleID: rule[:], ReleaseDigest: release[:]}
 	msg, err := c.SignedBytes()
 	if err != nil {
 		panic(err)
@@ -581,11 +588,11 @@ func fxSupport(id uint64, rule, release Word) SupportCommitment {
 	return c
 }
 
-func genHandoffEncodings(b *vb, rid Word) {
+func genHandoffEncodings(b *vb, rid vrword.Word) {
 	ids := []evmassign.Identity{}
 	for i := 1; i <= 4; i++ {
 		r := fxRegistration(i, 0)
-		sid := U64(uint64(i))
+		sid := vrword.U64(uint64(i))
 		exp := PoaExposureDigest(fxNetwork, fxChainID, ValidatorRegistry, rid, uint64(i))
 		ids = append(ids, evmassign.Identity{StakingID: sid[:], Generation: 1, RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EVMNodeID,
 			EVMKey: r.EVMKey, Weight: 1, RawWeight: 1, OperatorPayee: r.Payee[:], ExposureDigest: exp[:]})
@@ -596,8 +603,8 @@ func genHandoffEncodings(b *vb, rid Word) {
 	c := CandidateV6{Version: CandidateV6Version, Kind: evmassign.KindPrimary, Network: fxRootNetwork, Predecessor: wb("pred-body"), Attempt: 1,
 		OldShardEpoch: 4, OldActiveHash: wb("old-active"), Assignment: mustCBOR(fxPDR(2, 8, 5, 40, 4)), Identities: ids, SourceRef: rid[:], RegistryChanges: rc}
 	for _, i := range ids {
-		c.RootMembers = append(c.RootMembers, evmassign.RootMember{NodeID: i.RootNodeID, Key: i.RootKey, Weight: 1})
-		c.Bindings = append(c.Bindings, evmassign.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
+		c.RootMembers = append(c.RootMembers, epochtrust.RootMember{NodeID: i.RootNodeID, Key: i.RootKey, Weight: 1})
+		c.Bindings = append(c.Bindings, epochtrust.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
 	}
 	enc, err := c.Encode()
 	if err != nil {
@@ -670,25 +677,25 @@ func genHandoffEncodings(b *vb, rid Word) {
 	asm := Assembly{IntentDigest: idg[:], Slot: 2, Candidate: enc}
 	asb, _ := asm.SignedBytes()
 	asm.Sig, _ = signerOf(genKey(2)).SignBytes(asb)
-	if Verify(pubOf(genKey(2)), asm.Sig, asb) != nil {
+	if possession.VerifySignature(pubOf(genKey(2)), asm.Sig, asb) != nil {
 		b.fail("assembly signature")
 	}
 	b.add("assembly", "handoff.assembly", map[string]any{"intentDigest": Hexb(idg[:]), "slot": 2, "candidate": Hexb(enc), "signerKey": Hexb(pubOf(genKey(2)))},
 		map[string]any{"signedBytes": Hexb(asb), "sig": Hexb(asm.Sig), "bytes": Hexb(mustCBOR(asm))})
-	scs := []SupportCommitment{fxSupport(1, RuleID("vr-handoff-v2"), w("release-1.2.0"))}
+	scs := []rulesupport.SupportCommitment{fxSupport(1, RuleID("vr-handoff-v2"), w("release-1.2.0"))}
 	scm, _ := scs[0].SignedBytes()
 	scd, _ := scs[0].Digest()
 	b.add("support commitment", "handoff.supportCommitment", map[string]any{"network": fxRootNetwork, "stakingId": Hexb(scs[0].StakingID), "generation": 1,
 		"rootKeyHash": Hexb(scs[0].RootKeyHash), "ruleId": Hexb(scs[0].RuleID), "releaseDigest": Hexb(scs[0].ReleaseDigest)},
 		map[string]any{"signedBytes": Hexb(scm), "sig": Hexb(scs[0].Sig), "digest": Hexb(scd[:])})
 	rsd, _ := RuleSupportDigest(scs)
-	rse, _ := RuleSupportDigest([]SupportCommitment{})
+	rse, _ := RuleSupportDigest([]rulesupport.SupportCommitment{})
 	b.add("rule support digest one rule", "handoff.ruleSupportDigest", map[string]any{"commitments": 1}, map[string]any{"digest": Hexb(rsd[:])})
 	b.add("rule support digest empty", "handoff.ruleSupportDigest", map[string]any{"commitments": 0}, map[string]any{"digest": Hexb(rse[:])})
 	var readiness []Readiness
 	body := w("successor-body")
 	for i := 1; i <= 4; i++ {
-		cs := []SupportCommitment{fxSupport(uint64(i), RuleID("vr-handoff-v2"), w("release-1.2.0"))}
+		cs := []rulesupport.SupportCommitment{fxSupport(uint64(i), RuleID("vr-handoff-v2"), w("release-1.2.0"))}
 		d, _ := RuleSupportDigest(cs)
 		rctx := q3format.ReceiptContext{Network: fxRootNetwork, Genesis: w("genesis"), Predecessor: w("pred-body"), Attempt: 1, CandidateDigest: cdig,
 			BodyID: body, Config: w("q3-config")}
@@ -777,7 +784,7 @@ func genHandoffEncodings(b *vb, rid Word) {
 	}
 	ref, _ := fxSupport(3, RuleID("vr-handoff-v2"), w("release-1.2.0")).Digest()
 	kr := func(id uint64) Readiness {
-		cs := []SupportCommitment{fxSupport(id, RuleID("vr-handoff-v2"), w("release-1.2.0"))}
+		cs := []rulesupport.SupportCommitment{fxSupport(id, RuleID("vr-handoff-v2"), w("release-1.2.0"))}
 		d, _ := RuleSupportDigest(cs)
 		r := Readiness{IntentDigest: idg[:], Slot: 2, CandidateDigest: cdig[:], BodyID: body[:], RuleSupportDigest: d[:], Commitments: cs,
 			Receipt: []byte{}, TrustBaseSig: []byte(fmt.Sprintf("k-trust-base-sig-%d", id))}
@@ -785,7 +792,7 @@ func genHandoffEncodings(b *vb, rid Word) {
 		r.EnvelopeSig, _ = signerOf(genKey(int(2 * id))).SignBytes(env)
 		return r
 	}
-	fz := FreezeV5{Candidate: enc, Certificate: cert, RuleSupport: RuleSupportEvidence{Refs: [][]byte{ref[:]}, Fresh: []SupportCommitment{fxSupport(5, RuleID("vr-handoff-v2"), w("release-1.2.0"))},
+	fz := FreezeV5{Candidate: enc, Certificate: cert, RuleSupport: RuleSupportEvidence{Refs: [][]byte{ref[:]}, Fresh: []rulesupport.SupportCommitment{fxSupport(5, RuleID("vr-handoff-v2"), w("release-1.2.0"))},
 		KReadiness: []Readiness{kr(6), kr(7)}}, Witness: []byte("witness-bytes")}
 	fze, err := fz.Encode()
 	if err != nil {
@@ -799,7 +806,11 @@ func genHandoffEncodings(b *vb, rid Word) {
 		name string
 		ks   []Readiness
 	}{{"K readiness descending", []Readiness{kr(7), kr(6)}}, {"K readiness duplicate", []Readiness{kr(6), kr(6)}},
-		{"K readiness without commitments", func() []Readiness { r := kr(6); r.Commitments = []SupportCommitment{}; return []Readiness{r} }()}} {
+		{"K readiness without commitments", func() []Readiness {
+			r := kr(6)
+			r.Commitments = []rulesupport.SupportCommitment{}
+			return []Readiness{r}
+		}()}} {
 		x := fz
 		x.RuleSupport.KReadiness = m.ks
 		_, err := x.Encode()
@@ -813,7 +824,7 @@ func genHandoffEncodings(b *vb, rid Word) {
 		b.fail("freeze with null lists accepted")
 	}
 	b.add("freeze v5 with null evidence lists refused", "handoff.freezeV5", map[string]any{"bytes": Hexb(nullRefs)}, map[string]any{"ok": false})
-	bo := HandoffBackoff{Level: 3, Epoch: 5, Attempt: 2, N: 4, Intent: idg[:], LastView: 6, Prepared: true}
+	bo := backoff.HandoffBackoff{Level: 3, Epoch: 5, Attempt: 2, N: 4, Intent: idg[:], LastView: 6, Prepared: true}
 	boe, _ := bo.Encode()
 	bod, _ := bo.Digest()
 	b.add("backoff state", "handoff.backoffState", map[string]any{"level": 3, "epoch": 5, "attempt": 2, "n": 4, "intent": Hexb(idg[:]), "lastView": 6, "prepared": true, "settled": false},

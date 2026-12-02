@@ -11,6 +11,7 @@ import (
 	"math"
 	"time"
 
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/logger"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
@@ -396,7 +397,7 @@ func (o *Orchestration) InstallDerivedShardConfigs(confs []*types.PartitionDescr
 // (storage.deriveActivatedPDR, under the weighted rules, from a verified V3 body) is the only way one reaches this store, because
 // every other path (genesis, AddShardConfig) keeps go-base's unit validity.
 func validDerived(conf *types.PartitionDescriptionRecord) error {
-	if conf.PartitionTypeID != evmassign.EVMPartitionTypeID {
+	if conf.PartitionTypeID != epochtrust.EVMPartitionTypeID {
 		return weightvalidation.PDR(conf, weightvalidation.RoleAggregator, weightvalidation.ModeUnit)
 	}
 	return weightvalidation.PDR(conf, weightvalidation.RoleEVM, weightvalidation.ModeWeighted)
@@ -423,7 +424,7 @@ func installDerived(tx *bolt.Tx, derived *bolt.Bucket, conf *types.PartitionDesc
 	if last == nil {
 		// only a new partition starts without a predecessor, as one unsplit shard at epoch 0 (FD-30): never another shard of an existing
 		// partition, never the EVM partition
-		if conf.Epoch != 0 || conf.ShardID.Length() != 0 || !newPartition(tx, conf.PartitionID) || conf.PartitionTypeID == evmassign.EVMPartitionTypeID {
+		if conf.Epoch != 0 || conf.ShardID.Length() != 0 || !newPartition(tx, conf.PartitionID) || conf.PartitionTypeID == epochtrust.EVMPartitionTypeID {
 			return ErrDerivedConflict
 		}
 		if err := conf.IsValid(); err != nil {

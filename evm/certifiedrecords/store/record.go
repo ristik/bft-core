@@ -24,10 +24,10 @@ import (
 	"fmt"
 
 	"github.com/ethereum/go-ethereum/common"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -470,11 +470,11 @@ func verifyConfigPDR(c Context, raw []byte, rootEpoch uint64) (*types.PartitionD
 	if pdr.NetworkID != c.NetworkID || pdr.PartitionID != c.PartitionID || !pdr.ShardID.Equal(c.ShardID) {
 		return nil, fmt.Errorf("%w: configuration PDR names another network, partition or shard", ErrWrongContext)
 	}
-	want, err := evmassign.ConfigHash(c.GenesisPDR)
+	want, err := epochtrust.ConfigHash(c.GenesisPDR)
 	if err != nil {
 		return nil, err
 	}
-	got, err := evmassign.ConfigHash(&pdr)
+	got, err := epochtrust.ConfigHash(&pdr)
 	if err != nil || got != want {
 		return nil, fmt.Errorf("%w: configuration PDR changes a non-membership setting of the genesis configuration", ErrWrongContext)
 	}

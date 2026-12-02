@@ -47,11 +47,11 @@ func TestP85AbortAfterRecoveryIsTheSameAsOnTheRootThatSawTheFreeze(t *testing.T)
 	head.CommitQc.VoteInfo.Timestamp = parent.BlockData.Timestamp
 	head.CommitQc.VoteInfo.CurrentRootHash = parent.RootHash
 	state := &abdrc.StateMsg{CommittedHead: head, Pending: []*rctypes.BlockData{parent.BlockData}}
-	require.NoError(t, ValidateRecoveryState(crypto.SHA256, state, 5, f.orch, nil, configure, logger.New(t), ProfileHandoff))
+	require.NoError(t, ValidateRecoveryState(crypto.SHA256, state, 5, f.orch, nil, configure, logger.New(t), GenesisPins{}, ProfileHandoff))
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "recovered.db"), WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	recovered, err := NewFromState(crypto.SHA256, head, db, f.orch, logger.New(t), ProfileHandoff)
+	recovered, err := NewFromState(crypto.SHA256, head, db, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	require.NoError(t, recovered.ConfigureHandoffAuthority(f.tb))
 	_, err = recovered.ProcessQc(parent.BlockData.Qc)
@@ -89,5 +89,5 @@ func TestP85AbortAfterRecoveryIsTheSameAsOnTheRootThatSawTheFreeze(t *testing.T)
 	nextHead.CommitQc.VoteInfo.Timestamp = block.Timestamp
 	nextHead.CommitQc.VoteInfo.CurrentRootHash = warm
 	require.NoError(t, ValidateRecoveryState(crypto.SHA256, &abdrc.StateMsg{CommittedHead: nextHead, Pending: []*rctypes.BlockData{block}}, 6,
-		f.orch, nil, configure, logger.New(t), ProfileHandoff), "recovery over the certified Abort")
+		f.orch, nil, configure, logger.New(t), GenesisPins{}, ProfileHandoff), "recovery over the certified Abort")
 }

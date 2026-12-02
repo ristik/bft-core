@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
@@ -25,7 +25,7 @@ func v3FreezeFor(t *testing.T, predecessor, preimage []byte) (*v3Freeze, evmassi
 	f.auth.predecessor = predecessor
 	f.rules.receiptsErr = errors.New("incomplete receipt set")
 	f.body.Members = c.RootMembers
-	f.body.ChangeRecordHash = evmroot.D4CandidateContextHash(5, predecessor, c.Attempt, digest[:], 7)
+	f.body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, predecessor, c.Attempt, digest[:], 7)
 	link, err := f.rules.Prior(5, 1, 1, predecessor)
 	require.NoError(t, err)
 	f.body.PredecessorHash = link

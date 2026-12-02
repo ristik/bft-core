@@ -16,7 +16,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -81,7 +81,7 @@ type assignmentFixture struct {
 type recoveryPlan struct {
 	lc       evmassign.Lifecycle
 	root     []trust.RootMember
-	bindings []evmassign.Binding
+	bindings []trust.Binding
 }
 
 func newAssignmentFixture(t *testing.T) *assignmentFixture {
@@ -106,7 +106,7 @@ func newAssignmentFixture(t *testing.T) *assignmentFixture {
 	}
 	f.current = &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
 		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 5 * time.Second, Epoch: 0, EpochStart: 1,
-		PartitionParams: map[string]string{"seal_registry_genesis": "g", evmassign.CouplingParam: "true",
+		PartitionParams: map[string]string{"seal_registry_genesis": "g", trust.CouplingParam: "true",
 			// replacing one of four equal members moves D to 1/2: the fixture states the wider (committed) policy it rotates under
 			ParamContinuityMaxDist: "1/2"}, Validators: infos}
 	f.installShard(t, f.current, func(si *ShardInfo) { si.IR.BlockHash = bytes.Clone(f.parent) })
@@ -117,7 +117,7 @@ func newAssignmentFixture(t *testing.T) *assignmentFixture {
 	for _, k := range f.nextKeys {
 		next = append(next, k.info)
 	}
-	f.succ, err = evmassign.NewSuccessor(f.current, next)
+	f.succ, err = trust.NewSuccessor(f.current, next)
 	require.NoError(t, err)
 	f.nextRootKey = newEVMKey(t, "new-e")
 	f.replacementEVM = "ev-e"
@@ -183,15 +183,15 @@ func (f *assignmentFixture) successorRoot() []trust.RootMember {
 }
 
 // bindings pairs each successor root entity with a delegated EVM validator of the successor set, in order.
-func (f *assignmentFixture) bindings() []evmassign.Binding {
+func (f *assignmentFixture) bindings() []trust.Binding {
 	if f.recovery != nil {
 		return f.recovery.bindings
 	}
 	root := f.successorRoot()
-	out := make([]evmassign.Binding, len(root))
+	out := make([]trust.Binding, len(root))
 	for i, m := range root {
 		// every entity keeps its delegated EVM validator ("old-x" -> "ev-x"); the replacing entity takes the new one
-		out[i] = evmassign.Binding{RootNodeID: m.NodeID, EVMNodeID: "ev-" + m.NodeID[len(m.NodeID)-1:]}
+		out[i] = trust.Binding{RootNodeID: m.NodeID, EVMNodeID: "ev-" + m.NodeID[len(m.NodeID)-1:]}
 		if m.NodeID == f.nextRootKey.id || (f.rebind && i == len(root)-1) {
 			out[i].EVMNodeID = f.replacementEVM
 		}
@@ -209,9 +209,9 @@ func (f *assignmentFixture) incumbent() ([]evmassign.Identity, [32]byte) {
 	if f.current0 != nil {
 		installed = f.current0
 	}
-	bindings := make([]evmassign.Binding, len(root))
+	bindings := make([]trust.Binding, len(root))
 	for i, m := range root {
-		bindings[i] = evmassign.Binding{RootNodeID: m.NodeID, EVMNodeID: "ev-" + m.NodeID[len(m.NodeID)-1:]}
+		bindings[i] = trust.Binding{RootNodeID: m.NodeID, EVMNodeID: "ev-" + m.NodeID[len(m.NodeID)-1:]}
 	}
 	ids := identityfix.Identities(root, installed, bindings)
 	d, err := evmassign.IdentitiesDigest(ids)
@@ -250,7 +250,7 @@ func (f *assignmentFixture) candidate(t *testing.T) evmassign.Candidate {
 	if f.current0 != nil {
 		installed = f.current0
 	}
-	old, err := evmassign.PDRHash(installed)
+	old, err := trust.PDRHash(installed)
 	require.NoError(t, err)
 	if f.recovery != nil {
 		lc := f.recovery.lc
@@ -275,7 +275,7 @@ func (f *assignmentFixture) candidate(t *testing.T) evmassign.Candidate {
 func (f *assignmentFixture) rootOnly(t *testing.T, committee []trust.RootMember) builtFreeze {
 	t.Helper()
 	// a root-only body commits the operator candidate of its members (#1381 review)
-	operator, err := evmroot.D4OperatorCandidateDigest(rootOnlyMembers(committee))
+	operator, err := handoffstate.D4OperatorCandidateDigest(rootOnlyMembers(committee))
 	require.NoError(t, err)
 	return f.rootOnlyCommitting(t, committee, operator[:])
 }
@@ -296,13 +296,13 @@ func (f *assignmentFixture) rootOnlyCommitting(t *testing.T, committee []trust.R
 	body.Members = rootOnlyMembers(committee)
 	auth := FreezeAuthorization{Version: 1, Parent: bytes.Clone(f.parent), Candidate: bytes.Clone(candidate)}
 	body.RootThreshold = trust.RootQuorumThreshold(uint64(len(body.Members)))
-	body.ChangeRecordHash = evmroot.D4CandidateContextHash(5, f.predecessor, 0, auth.Candidate, 7)
+	body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, f.predecessor, 0, auth.Candidate, 7)
 	require.NoError(t, body.Validate())
 	auth.Body = body.Encode()
 	id := body.Identity()
 	freeze := legacy.freeze
 	freeze.NextBodyID = id[:]
-	freeze.FrozenID = evmroot.D4FrozenID(id[:], body.StateSummary, f.parent, auth.Candidate, 0, f.predecessor)
+	freeze.FrozenID = handoffstate.D4FrozenID(id[:], body.StateSummary, f.parent, auth.Candidate, 0, f.predecessor)
 	prepare := freeze
 	prepare.Kind, prepare.OrderedRound, prepare.FrozenID = "prepare", 2, make([]byte, 32)
 	message, err := EndorsementBytes(freeze)
@@ -350,7 +350,7 @@ func (f *assignmentFixture) build(t *testing.T, c evmassign.Candidate, mutate ..
 	body := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: rootEpoch + 1, EarliestActivation: f.activation(), Members: members,
 		RootThreshold:    trust.RootQuorumThreshold(uint64(len(members))),
 		StateSummary:     bytes.Repeat([]byte{3}, 32),
-		ChangeRecordHash: evmroot.D4CandidateContextHash(5, f.predecessor, f.pop.Attempt, digest[:], f.activation()), PredecessorHash: link}
+		ChangeRecordHash: handoffstate.D4CandidateContextHash(5, f.predecessor, f.pop.Attempt, digest[:], f.activation()), PredecessorHash: link}
 	auth := FreezeAssignmentAuthorization{Version: 2, Parent: bytes.Clone(f.parent), Candidate: digest[:], Preimage: raw}
 	for _, m := range mutate {
 		m(&auth, &body)
@@ -358,7 +358,7 @@ func (f *assignmentFixture) build(t *testing.T, c evmassign.Candidate, mutate ..
 	require.NoError(t, body.Validate())
 	auth.Body = body.Encode()
 	id := body.Identity()
-	frozen := evmroot.D4FrozenID(id[:], body.StateSummary, f.parent, auth.Candidate, f.pop.Attempt, f.predecessor)
+	frozen := handoffstate.D4FrozenID(id[:], body.StateSummary, f.parent, auth.Candidate, f.pop.Attempt, f.predecessor)
 	base := f.base
 	if base == 0 {
 		base = 2
@@ -432,16 +432,16 @@ func TestFreezeAssignmentBindingIsolatedMutations(t *testing.T) {
 		}, evmassign.ErrPoP, "verification failed"},
 		{"candidate names another attempt", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
 			c.Attempt = 1
-		}, evmassign.ErrContext, "attempt"},
+		}, handoffstate.ErrCandidateContext, "attempt"},
 		{"candidate names another predecessor", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
 			c.Predecessor = bytes.Repeat([]byte{6}, 32)
-		}, evmassign.ErrContext, "predecessor"},
+		}, handoffstate.ErrCandidateContext, "predecessor"},
 		{"candidate names another network", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
 			c.Network = 6
-		}, evmassign.ErrContext, "network"},
+		}, handoffstate.ErrCandidateContext, "network"},
 		{"candidate root members differ from the body", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate, _ *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
 			c.RootMembers = c.RootMembers[:3]
-		}, evmassign.ErrContext, "successor root members"},
+		}, handoffstate.ErrCandidateContext, "successor root members"},
 		{"a root entity without its EVM binding", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate, extra *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
 			grown := append(append([]trust.RootMember(nil), c.RootMembers...), trust.RootMember{NodeID: "zz-new", Key: f.nextKeys[1].info.SigKey, Weight: 1})
 			c.RootMembers = grown
@@ -450,8 +450,8 @@ func TestFreezeAssignmentBindingIsolatedMutations(t *testing.T) {
 					ConsensusKey: f.nextKeys[1].info.SigKey, Weight: 1})
 				body.RootThreshold = trust.RootQuorumThreshold(uint64(len(body.Members)))
 			})
-		}, evmassign.ErrCoupling, ""},
-		{"candidate digest differs from the companion", nil, evmassign.ErrContext, "candidate digest"},
+		}, trust.ErrCoupling, ""},
+		{"candidate digest differs from the companion", nil, handoffstate.ErrCandidateContext, "candidate digest"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -463,7 +463,7 @@ func TestFreezeAssignmentBindingIsolatedMutations(t *testing.T) {
 			} else {
 				extra = append(extra, func(a *FreezeAssignmentAuthorization, body *trust.TrustBaseBodyV2) {
 					a.Candidate = bytes.Repeat([]byte{8}, 32)
-					body.ChangeRecordHash = evmroot.D4CandidateContextHash(5, f.predecessor, 0, a.Candidate, 7)
+					body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, f.predecessor, 0, a.Candidate, 7)
 				})
 			}
 			err := f.admit(t, f.build(t, c, extra...))
@@ -486,10 +486,10 @@ func TestFreezeAssignmentInstalledStateIsolatedMutations(t *testing.T) {
 		want   error
 		reason string
 	}{
-		{"stale installed epoch", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate) { c.OldShardEpoch = 9 }, evmassign.ErrContext, "installed assignment epoch"},
+		{"stale installed epoch", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate) { c.OldShardEpoch = 9 }, handoffstate.ErrCandidateContext, "installed assignment epoch"},
 		{"stale installed configuration hash", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate) {
 			c.OldActiveHash = bytes.Repeat([]byte{1}, 32)
-		}, evmassign.ErrContext, "installed assignment hash"},
+		}, handoffstate.ErrCandidateContext, "installed assignment hash"},
 		{"fee or execution setting changed", func(t *testing.T, f *assignmentFixture, c *evmassign.Candidate) {
 			p := *f.succ
 			p.PartitionParams = map[string]string{"seal_registry_genesis": "other"}
@@ -505,7 +505,7 @@ func TestFreezeAssignmentInstalledStateIsolatedMutations(t *testing.T) {
 			require.NoError(t, err)
 			c.Assignment = raw
 			c.PoPs = f.pops(t, f.pop, &p)
-		}, evmassign.ErrEpoch, ""},
+		}, trust.ErrEpoch, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -576,14 +576,14 @@ func TestRootOnlyCommitteeChangeWithoutEVMBindingIsRefusedAtBlockValidation(t *t
 		f := newAssignmentFixture(t)
 		err := f.admit(t, f.rootOnly(t, f.successorRoot()))
 		require.ErrorIs(t, err, ErrHandoffRecord)
-		require.ErrorIs(t, err, evmassign.ErrCoupling)
+		require.ErrorIs(t, err, trust.ErrCoupling)
 	})
 	t.Run("an added root entity is refused", func(t *testing.T) {
 		f := newAssignmentFixture(t)
 		grown := append(f.rootMembers(), trust.RootMember{NodeID: f.nextRootKey.id, Key: f.nextRootKey.info.SigKey, Weight: 1})
 		sort.Slice(grown, func(i, j int) bool { return grown[i].NodeID < grown[j].NodeID })
 		err := f.admit(t, f.rootOnly(t, grown))
-		require.ErrorIs(t, err, evmassign.ErrCoupling)
+		require.ErrorIs(t, err, trust.ErrCoupling)
 	})
 	t.Run("an unchanged committee still passes", func(t *testing.T) {
 		f := newAssignmentFixture(t)
@@ -606,7 +606,7 @@ func TestEVMOnlyAssignmentChangeAtBlockValidation(t *testing.T) {
 	t.Run("a swapped binding is refused", func(t *testing.T) { evmOnlyAtBlockValidation(t, false, true, evmassign.ErrEVMOnly) })
 	// the block path binds the candidate's members to the freeze's successor committee exactly (listed order included), so a reordered
 	// list never reaches the EVM-only rule: it is refused as a context mismatch (the rule itself compares sets, see evmassign's tests)
-	t.Run("the committee listed in another order", func(t *testing.T) { evmOnlyAtBlockValidation(t, true, false, evmassign.ErrContext) })
+	t.Run("the committee listed in another order", func(t *testing.T) { evmOnlyAtBlockValidation(t, true, false, handoffstate.ErrCandidateContext) })
 }
 
 func evmOnlyAtBlockValidation(t *testing.T, reordered, swapped bool, want error) {
@@ -618,9 +618,9 @@ func evmOnlyAtBlockValidation(t *testing.T, reordered, swapped bool, want error)
 		slices.Reverse(c.RootMembers)
 		require.NotEqual(t, root, c.RootMembers)
 	}
-	c.Bindings = make([]evmassign.Binding, len(root))
+	c.Bindings = make([]trust.Binding, len(root))
 	for i, m := range root {
-		c.Bindings[i] = evmassign.Binding{RootNodeID: m.NodeID, EVMNodeID: f.succ.Validators[i].NodeID}
+		c.Bindings[i] = trust.Binding{RootNodeID: m.NodeID, EVMNodeID: f.succ.Validators[i].NodeID}
 	}
 	if swapped {
 		// the first two entities exchange their kept delegates
@@ -655,7 +655,7 @@ func TestFreezeAdmissionJudgesTheIdentityAndContinuityRules(t *testing.T) {
 	t.Run("the continuity membership budget", func(t *testing.T) {
 		f := newAssignmentFixture(t)
 		conf := *f.current
-		conf.PartitionParams = map[string]string{"seal_registry_genesis": "g", evmassign.CouplingParam: "true", ParamContinuityMaxDist: "1/2", ParamContinuityMaxM: "1"}
+		conf.PartitionParams = map[string]string{"seal_registry_genesis": "g", trust.CouplingParam: "true", ParamContinuityMaxDist: "1/2", ParamContinuityMaxM: "1"}
 		f.current = &conf
 		f.rederive(t)
 		err := f.admit(t, f.build(t, f.candidate(t)))
@@ -668,7 +668,7 @@ func TestFreezeAdmissionJudgesTheIdentityAndContinuityRules(t *testing.T) {
 	t.Run("the continuity weight distance", func(t *testing.T) {
 		f := newAssignmentFixture(t)
 		conf := *f.current
-		conf.PartitionParams = map[string]string{"seal_registry_genesis": "g", evmassign.CouplingParam: "true", ParamContinuityMaxDist: "1/4"}
+		conf.PartitionParams = map[string]string{"seal_registry_genesis": "g", trust.CouplingParam: "true", ParamContinuityMaxDist: "1/4"}
 		f.current = &conf
 		f.rederive(t)
 		err := f.admit(t, f.build(t, f.candidate(t)))
@@ -714,6 +714,6 @@ func (f *assignmentFixture) rederive(t *testing.T) {
 		next = append(next, k.info)
 	}
 	var err error
-	f.succ, err = evmassign.NewSuccessor(f.current, next)
+	f.succ, err = trust.NewSuccessor(f.current, next)
 	require.NoError(t, err)
 }

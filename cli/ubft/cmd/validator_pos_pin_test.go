@@ -13,7 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/client/vrfake"
@@ -51,18 +51,18 @@ func TestApplyPinTemplate(t *testing.T) {
 func TestPinPosPolicyOnALateAuthority(t *testing.T) {
 	key, err := ethcrypto.GenerateKey()
 	require.NoError(t, err)
-	reg := signingauthority.RegistrationPolicy{Deployment: signingauthority.RegistrationDeployment{Network: [32]byte{1}, ChainID: vrschema.U64(3), Registry: common.Address{0x03}},
+	reg := signingauthority.RegistrationPolicy{Deployment: signingauthority.RegistrationDeployment{Network: [32]byte{1}, ChainID: vrword.U64(3), Registry: common.Address{0x03}},
 		Authorized: []signingauthority.RegistrationAuthorization{{Domain: vrschema.RegisterDomainText, Owner: common.Address{0x0a}, RootNodeID: "root", RootKey: ethcrypto.CompressPubkey(&key.PublicKey), Payee: common.Address{0x0b}}}}
 	var network [32]byte
 	network[31] = 0xaa
 	// #1222: the authority verifies the pin against its execution client; the first read finds the id not registered yet
-	src := &pinSource{view: signingauthority.PosDeploymentView{Network: network, ChainID: vrschema.U64(3), Election: common.Address{0xe1}}, pending: 1}
+	src := &pinSource{view: signingauthority.PosDeploymentView{Network: network, ChainID: vrword.U64(3), Election: common.Address{0xe1}}, pending: 1}
 	socket, cred, info := startAuthority(t, reg, signingauthority.WithPosSource(src, 3), signingauthority.WithRequirePosPolicy())
 	a, err := loadEVMAuthority(evmAuthorityConfig{Socket: socket, Credential: cred, NodeInfo: info})
 	require.NoError(t, err)
 	defer func(w time.Duration) { posPinWait = w }(posPinWait)
 	posPinWait = 10 * time.Second
-	pin := signingauthority.PosPolicy{Network: network, ChainID: vrschema.U64(3), Election: common.Address{0xe1}, IDs: []uint64{5}}
+	pin := signingauthority.PosPolicy{Network: network, ChainID: vrword.U64(3), Election: common.Address{0xe1}, IDs: []uint64{5}}
 	ctx := context.Background()
 	require.NoError(t, a.PinPosPolicy(ctx, pin), "a pin the authority cannot verify yet is sent again")
 	require.Equal(t, 2, src.calls)
@@ -129,10 +129,10 @@ func TestFreshValidatorApplyPinsAndBondsThroughTheAuthority(t *testing.T) {
 				c.Pos = vrfake.NewPos()
 			})
 			src := &chainPosSource{chain: chain, view: signingauthority.PosDeploymentView{
-				Network: chain.Network, ChainID: vrschema.U64(3), Election: election,
+				Network: chain.Network, ChainID: vrword.U64(3), Election: election,
 			}}
 			socket, cred, info := startAuthority(t, signingauthority.RegistrationPolicy{
-				Deployment: signingauthority.RegistrationDeployment{Network: chain.Network, ChainID: vrschema.U64(3), Registry: chain.Registry},
+				Deployment: signingauthority.RegistrationDeployment{Network: chain.Network, ChainID: vrword.U64(3), Registry: chain.Registry},
 				Authorized: []signingauthority.RegistrationAuthorization{
 					{Domain: vrschema.RegisterDomainText, Owner: owner, Payee: payee, RootNodeID: root.NodeID, RootKey: root.Public()},
 				},

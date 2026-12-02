@@ -24,7 +24,7 @@ func TestConsensusManagerPinsTheLocalGenesisQC(t *testing.T) {
 	}
 	built := func(t *testing.T, cm *ConsensusManager) *rctypes.QuorumCert {
 		t.Helper()
-		genesis, err := storage.NewGenesisBlock(cm.orchestration.NetworkID(), crypto.SHA256, cm.params.NetworkProfileVersion)
+		genesis, err := storage.NewGenesisBlock(cm.orchestration.NetworkID(), crypto.SHA256, storage.GenesisPins{}, cm.params.NetworkProfileVersion)
 		require.NoError(t, err)
 		return genesis.CommitQc
 	}

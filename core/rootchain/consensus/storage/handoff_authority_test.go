@@ -8,12 +8,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -47,13 +47,13 @@ func newAuthorizedFixture(t *testing.T) authorizedFixture {
 	link, err := trust.FirstV2PredecessorHash(trust.V1Anchor{Version: 1, NetworkID: 5, Epoch: 1, HashIncludingSigs: predecessor})
 	require.NoError(t, err)
 	members := trust.WeightSet{{StakingID: "next-stake", NodeID: tb.RootNodes[0].NodeID, ConsensusKey: tb.RootNodes[0].SigKey, Weight: 1}}
-	operator, err := evmroot.D4OperatorCandidateDigest(members)
+	operator, err := handoffstate.D4OperatorCandidateDigest(members)
 	require.NoError(t, err)
 	body := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 2, EarliestActivation: 7, Members: members, RootThreshold: 1,
-		StateSummary: bytes.Repeat([]byte{3}, 32), ChangeRecordHash: evmroot.D4CandidateContextHash(5, predecessor, 0, operator[:], 7), PredecessorHash: link}
+		StateSummary: bytes.Repeat([]byte{3}, 32), ChangeRecordHash: handoffstate.D4CandidateContextHash(5, predecessor, 0, operator[:], 7), PredecessorHash: link}
 	require.NoError(t, body.Validate())
 	id := body.Identity()
-	frozen := evmroot.D4FrozenID(id[:], body.StateSummary, bytes.Repeat([]byte{5}, 32), operator[:], 0, predecessor)
+	frozen := handoffstate.D4FrozenID(id[:], body.StateSummary, bytes.Repeat([]byte{5}, 32), operator[:], 0, predecessor)
 	trHash, err := s.tree().Root().ShardState.States[types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}].TR.Hash()
 	require.NoError(t, err)
 	return authorizedFixture{store: s, signers: signers, body: body, predecessor: predecessor, frozen: frozen, operator: operator[:], trHash: trHash}
@@ -121,9 +121,9 @@ func TestAuthorizedFirstV2HandoffDerivesEpochGenesis(t *testing.T) {
 	require.Equal(t, f.body.Encode(), retained)
 	commit := f.record("commit", 4, 0)
 	h := addProfileBlock(t, f.store, 4, [][]byte{commit.Bytes()})
-	v := evmroot.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: h.RootHash,
+	v := handoffmodel.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: h.RootHash,
 		ControlDigest: h.ShardState.Control.Digest(), Epoch: 1, OrderRound: 4, CommitSealRound: 4}
-	g, err := evmroot.DeriveEpochGenesis(v, f.body)
+	g, err := handoffmodel.DeriveEpochGenesis(v, f.body)
 	require.NoError(t, err)
 	require.EqualValues(t, 7, g.Start)
 	require.EqualValues(t, 2, g.Epoch)
@@ -132,8 +132,8 @@ func TestAuthorizedFirstV2HandoffDerivesEpochGenesis(t *testing.T) {
 	badV := v
 	badID := bad.Identity()
 	badV.Record.NextBodyID = badID[:]
-	_, err = evmroot.DeriveEpochGenesis(badV, bad)
-	require.ErrorIs(t, err, evmroot.ErrD4Anchor)
+	_, err = handoffmodel.DeriveEpochGenesis(badV, bad)
+	require.ErrorIs(t, err, handoffmodel.ErrD4Anchor)
 }
 
 func TestAbortBlockRejectedAfterCertifiedH(t *testing.T) {
@@ -179,12 +179,12 @@ func TestVerifiedV2AuthorityUsesBodyIDForNextFreeze(t *testing.T) {
 	next := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 3, EarliestActivation: 12,
 		Members: f.body.Members, RootThreshold: f.body.RootThreshold,
 		StateSummary: bytes.Repeat([]byte{6}, 32), PredecessorHash: priorID[:],
-		ChangeRecordHash: evmroot.D4CandidateContextHash(5, priorID[:], 0, candidate, 12)}
+		ChangeRecordHash: handoffstate.D4CandidateContextHash(5, priorID[:], 0, candidate, 12)}
 	require.NoError(t, next.Validate())
 	nextID := next.Identity()
 	r := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 2, Attempt: 0, Kind: "freeze", OrderedRound: 9,
 		ActivationRound: 12, PredecessorBodyID: priorID[:], NextBodyID: nextID[:],
-		FrozenID:        evmroot.D4FrozenID(nextID[:], next.StateSummary, parent, candidate, 0, priorID[:]),
+		FrozenID:        handoffstate.D4FrozenID(nextID[:], next.StateSummary, parent, candidate, 0, priorID[:]),
 		SuccessorTRHash: make([]byte, 32)}
 	message, err := EndorsementBytes(r)
 	require.NoError(t, err)

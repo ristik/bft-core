@@ -16,10 +16,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/core/archive/wiring"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 )

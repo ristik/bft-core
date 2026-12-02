@@ -17,8 +17,8 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/archive/archivetest"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 )
@@ -52,7 +52,7 @@ func TestArchiveTrustBodyIDReadsTheTipEpochBundle(t *testing.T) {
 	for _, sub := range []string{"bundles", ""} {
 		t.Run("in "+sub+"/", func(t *testing.T) {
 			dir := t.TempDir()
-			bundle := handoffdelivery.Bundle{Body: evmroot.TrustBaseBodyV2{Epoch: 3, Version: evmroot.TrustBaseVersion}}
+			bundle := handoffdelivery.Bundle{Body: epochtrust.TrustBaseBodyV2{Epoch: 3, Version: epochtrust.TrustBaseVersion}}
 			raw, err := handoffdelivery.EncodeBundle(bundle)
 			if err != nil {
 				t.Fatal(err)

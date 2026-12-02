@@ -12,12 +12,12 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-const fixturePath = "../../../core/rootchain/evmstate/testdata/publication.json"
+const fixturePath = "../../../evm/pos/state/testdata/publication.json"
 
 // recorded serves the builder from what the real modules answered (unicity-pos-contracts PublicationFixture.t.sol, "relayerReads"): the
 // exact calldata and return data of the getters the builder reads, at the published state. A call outside the record fails the test.

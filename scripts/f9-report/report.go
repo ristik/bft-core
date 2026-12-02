@@ -17,7 +17,7 @@ import (
 
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
-	"github.com/unicitynetwork/bft-core/core/archive/wiring"
+	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
 )
 
 const (

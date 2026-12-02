@@ -34,7 +34,7 @@ func TestTargetBlockIntervalIsRejectedBeforeThePacemaker(t *testing.T) {
 	observe := testobservability.Default(t)
 	store, err := tbstore.NewTrustBaseStore(memorydb.New(), observe.Logger())
 	require.NoError(t, err)
-	cm, err := NewConsensusManager(root.PeerConf.ID, store, nil, net, root.Signer, nil, observe, WithTargetBlockInterval(10*time.Millisecond))
+	cm, err := NewConsensusManager(root.PeerConf.ID, store, nil, net, root.Signer, nil, observe, storage.GenesisPins{}, WithTargetBlockInterval(10*time.Millisecond))
 	require.Nil(t, cm)
 	require.ErrorIs(t, err, ErrTargetBlockInterval)
 }
@@ -125,7 +125,7 @@ func TestExplicitZeroTargetBlockIntervalIsRefused(t *testing.T) {
 	observe := testobservability.Default(t)
 	store, err := tbstore.NewTrustBaseStore(memorydb.New(), observe.Logger())
 	require.NoError(t, err)
-	cm, err := NewConsensusManager(root.PeerConf.ID, store, nil, net, root.Signer, nil, observe, WithTargetBlockInterval(0))
+	cm, err := NewConsensusManager(root.PeerConf.ID, store, nil, net, root.Signer, nil, observe, storage.GenesisPins{}, WithTargetBlockInterval(0))
 	require.Nil(t, cm)
 	require.ErrorIs(t, err, ErrTargetBlockInterval)
 }

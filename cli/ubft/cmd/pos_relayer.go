@@ -1,13 +1,5 @@
 package cmd
 
-// `ubft pos-relayer`: the operator tooling around a primary candidate's EVM possession proofs.
-//
-//	sign-pop  a member signs the possession digest of the candidate's identity record for its own EVM key
-//	assemble  the relayer checks the collected proofs, orders them and writes them into the handoff proposal's evmPops
-//
-// Neither command talks to a node: the candidate, the deployment file and the attempt the election reserved the result under are
-// inputs, and everything is checked again at Freeze admission against the proven EVM state.
-
 import (
 	"bytes"
 	"crypto/ecdsa"
@@ -23,6 +15,7 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/spf13/cobra"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -277,8 +270,8 @@ func buildPosGenesis(plan posGenesisPlan, tb *types.RootTrustBaseV1, conf *types
 		if p.StakingID != uint64(i+1) || p.BondUnits == 0 || len(p.LotIDs) == 0 {
 			return nil, zero, out, fmt.Errorf("%w: identity %d: custody numbers genesis identities 1..N in order, with a bond and lots", ErrPosRelayer, i)
 		}
-		rootKey, err1 := hexBytes("rootKey", p.RootKey, evmassign.KeyLen)
-		evmKey, err2 := hexBytes("evmKey", p.EVMKey, evmassign.KeyLen)
+		rootKey, err1 := hexBytes("rootKey", p.RootKey, epochtrust.KeyLen)
+		evmKey, err2 := hexBytes("evmKey", p.EVMKey, epochtrust.KeyLen)
 		payee, err3 := hexBytes("payee", p.Payee, evmassign.PayeeLen)
 		owner, err4 := hexBytes("owner", p.Owner, 20)
 		wd, err5 := hexBytes("withdrawal", p.Withdrawal, 20)

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -62,10 +63,10 @@ func TestProofPredicateIgnoresTheBuild(t *testing.T) {
 
 func TestRootNeverRestartsAtZero(t *testing.T) {
 	rm := NewRootModel(1)
-	rm.Control = ControlState{Kind: CtlAborted, Attempt: ^uint64(0)}
-	require.ErrorIs(t, rm.Prepare(w("R"), 1), ErrHandoffApproval)
+	rm.Control = backoff.ControlState{Kind: backoff.CtlAborted, Attempt: ^uint64(0)}
+	require.ErrorIs(t, rm.Prepare(w("R"), 1), backoff.ErrHandoffApproval)
 	require.Equal(t, ^uint64(0), rm.Control.Attempt)
-	rm.Control = ControlState{Kind: CtlPrepared, Attempt: 7, OrderedRound: ^uint64(0) - 20}
+	rm.Control = backoff.ControlState{Kind: backoff.CtlPrepared, Attempt: 7, OrderedRound: ^uint64(0) - 20}
 	require.False(t, rm.Quiet(^uint64(0)-10))
 	require.False(t, rm.Quiet(^uint64(0)))
 }

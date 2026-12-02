@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/evm/pos/evidence"
 	"math/big"
 	"strings"
 	"time"
@@ -116,7 +117,7 @@ func newEvidenceCmd() *cobra.Command {
 				defer c.Close()
 				also = append(also, c)
 			}
-			s := &rootevidence.Submitter{Reader: rd, Sender: posrelayer.Sender{Client: client, Key: key, ChainID: chain, Also: also}, Evidence: ev, ChainID: chain, Assignments: ids}
+			s := &posevidence.Submitter{Reader: rd, Sender: posrelayer.Sender{Client: client, Key: key, ChainID: chain, Also: also}, Evidence: ev, ChainID: chain, Assignments: ids}
 			pairs, err := pairsOfOffender(col.Pairs(), offenderKey)
 			if err != nil {
 				return err
@@ -130,7 +131,7 @@ func newEvidenceCmd() *cobra.Command {
 					continue
 				}
 				cmd.Printf("epoch %d round %d %s: %s case=%x tx=%s %s\n", p.Epoch, p.Round, p.Author, res.Outcome, res.CaseID, res.TxHash, res.Reason)
-				if settle && (res.Outcome == rootevidence.Submitted || res.Outcome == rootevidence.AlreadyAdmitted) {
+				if settle && (res.Outcome == posevidence.Submitted || res.Outcome == posevidence.AlreadyAdmitted) {
 					n, err := s.Settle(ctx, res.CaseID)
 					if err != nil {
 						firstErr = errors.Join(firstErr, err)

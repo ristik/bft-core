@@ -3,11 +3,14 @@ package vrschema
 import (
 	"bytes"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"sort"
 
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -18,7 +21,6 @@ import (
 // the signed bytes) by the sender's ROOT key, except a PoP, which the member's EVM key signs over evmassign.PoPMessage.
 
 // ErrHandoff reports a malformed or unverifiable handoff message.
-var ErrHandoff = errors.New("vrschema: invalid handoff message")
 
 // IntentVersion is Intent.Version.
 const IntentVersion = 1
@@ -59,7 +61,7 @@ func len32(bs ...[]byte) bool {
 func (i Intent) Encode() ([]byte, error) {
 	if i.Version != IntentVersion || !len32(i.Genesis, i.PredecessorBodyID, i.Source.ResultID, i.Source.EVMBlockHash, i.Source.OutputCommit) ||
 		len(i.Candidate) == 0 || len(i.Candidate) > MaxCandidateBytes {
-		return nil, fmt.Errorf("%w: intent shape", ErrHandoff)
+		return nil, fmt.Errorf("%w: intent shape", rulesupport.ErrHandoff)
 	}
 	return types.Cbor.Marshal([]any{IntentDomain, i})
 }
@@ -102,52 +104,22 @@ type Assembly struct {
 // SignedBytes is CBOR(["UNICITY_VR_HANDOFF_ASSEMBLY", 1, intentDigest, slot, sha256(candidate)]).
 func (a Assembly) SignedBytes() ([]byte, error) {
 	if !len32(a.IntentDigest) || len(a.Candidate) == 0 || len(a.Candidate) > MaxCandidateBytes {
-		return nil, fmt.Errorf("%w: assembly shape", ErrHandoff)
+		return nil, fmt.Errorf("%w: assembly shape", rulesupport.ErrHandoff)
 	}
 	cd := sha256.Sum256(a.Candidate)
 	return types.Cbor.Marshal([]any{AssemblyDomain, uint64(1), a.IntentDigest, a.Slot, cd[:]})
 }
 
-// SupportCommitment is one rule-support commitment, signed by that binding's root key.
-type SupportCommitment struct {
-	_             struct{} `cbor:",toarray"`
-	Network       uint64   `json:"network"`
-	StakingID     []byte   `json:"stakingId"` // 32-byte big-endian VR id
-	Generation    uint64   `json:"generation"`
-	RootKeyHash   []byte   `json:"rootKeyHash"` // keccak256(rootKey), the member word
-	BindingRef    []byte   `json:"bindingRef"`  // the registry binding ref of the signing member (root and EVM bindings and payee)
-	RuleID        []byte   `json:"ruleId"`
-	ReleaseDigest []byte   `json:"releaseDigest"`
-	Sig           []byte   `json:"sig"`
-}
-
-// SignedBytes is CBOR(["UNICITY_VR_RULE_SUPPORT", 2, network, stakingID, generation, rootKeyHash, bindingRef, ruleId, releaseDigest]).
-func (c SupportCommitment) SignedBytes() ([]byte, error) {
-	if !len32(c.StakingID, c.RootKeyHash, c.BindingRef, c.RuleID, c.ReleaseDigest) {
-		return nil, fmt.Errorf("%w: commitment shape", ErrHandoff)
-	}
-	return types.Cbor.Marshal([]any{RuleSupportDomain, uint64(2), c.Network, c.StakingID, c.Generation, c.RootKeyHash, c.BindingRef, c.RuleID, c.ReleaseDigest})
-}
-
-// Digest is SHA-256 of the commitment's full CBOR (signature included): the reference a Freeze carries for a committed table entry.
-func (c SupportCommitment) Digest() ([32]byte, error) {
-	b, err := types.Cbor.Marshal(c)
-	if err != nil {
-		return [32]byte{}, err
-	}
-	return sha256.Sum256(b), nil
-}
-
 // RuleSupportDigest is SHA-256(CBOR(["UNICITY_VR_RULE_SUPPORT_SET", 1, commitments])) over one member's commitments in strictly
 // ascending ruleId (an empty set is allowed when no rule is effective or latched).
-func RuleSupportDigest(cs []SupportCommitment) ([32]byte, error) {
+func RuleSupportDigest(cs []rulesupport.SupportCommitment) ([32]byte, error) {
 	for i := 1; i < len(cs); i++ {
 		if bytes.Compare(cs[i-1].RuleID, cs[i].RuleID) >= 0 {
-			return [32]byte{}, fmt.Errorf("%w: commitments not strictly ascending by ruleId", ErrHandoff)
+			return [32]byte{}, fmt.Errorf("%w: commitments not strictly ascending by ruleId", rulesupport.ErrHandoff)
 		}
 	}
 	if cs == nil {
-		cs = []SupportCommitment{}
+		cs = []rulesupport.SupportCommitment{}
 	}
 	b, err := types.Cbor.Marshal([]any{RuleSupportSetDomain, uint64(1), cs})
 	if err != nil {
@@ -158,22 +130,22 @@ func RuleSupportDigest(cs []SupportCommitment) ([32]byte, error) {
 
 // Readiness is stage 4, by one successor member (or, for rule support only, a K member).
 type Readiness struct {
-	_                 struct{}            `cbor:",toarray"`
-	IntentDigest      []byte              `json:"intentDigest"`
-	Slot              uint64              `json:"slot"` // the committed view number
-	CandidateDigest   []byte              `json:"candidateDigest"`
-	BodyID            []byte              `json:"bodyId"`
-	RuleSupportDigest []byte              `json:"ruleSupportDigest"`
-	Commitments       []SupportCommitment `json:"commitments"`
-	Receipt           []byte              `json:"receipt"`      // q3format.EncodeReceipts of the singleton set {[nodeID, sig]} over ReceiptContext{..., CandidateDigest, BodyID, ...}
-	TrustBaseSig      []byte              `json:"trustBaseSig"` // over the successor trust base derived from the intent
-	EnvelopeSig       []byte              `json:"envelopeSig"`
+	_                 struct{}                        `cbor:",toarray"`
+	IntentDigest      []byte                          `json:"intentDigest"`
+	Slot              uint64                          `json:"slot"` // the committed view number
+	CandidateDigest   []byte                          `json:"candidateDigest"`
+	BodyID            []byte                          `json:"bodyId"`
+	RuleSupportDigest []byte                          `json:"ruleSupportDigest"`
+	Commitments       []rulesupport.SupportCommitment `json:"commitments"`
+	Receipt           []byte                          `json:"receipt"`      // q3format.EncodeReceipts of the singleton set {[nodeID, sig]} over ReceiptContext{..., CandidateDigest, BodyID, ...}
+	TrustBaseSig      []byte                          `json:"trustBaseSig"` // over the successor trust base derived from the intent
+	EnvelopeSig       []byte                          `json:"envelopeSig"`
 }
 
 // EnvelopeBytes is CBOR(["UNICITY_VR_READINESS", 1, intentDigest, slot, candidateDigest, bodyID, ruleSupportDigest, sha256(trustBaseSig)]).
 func (r Readiness) EnvelopeBytes() ([]byte, error) {
 	if !len32(r.IntentDigest, r.CandidateDigest, r.BodyID, r.RuleSupportDigest) || len(r.TrustBaseSig) == 0 {
-		return nil, fmt.Errorf("%w: readiness shape", ErrHandoff)
+		return nil, fmt.Errorf("%w: readiness shape", rulesupport.ErrHandoff)
 	}
 	tb := sha256.Sum256(r.TrustBaseSig)
 	return types.Cbor.Marshal([]any{ReadinessDomain, uint64(1), r.IntentDigest, r.Slot, r.CandidateDigest, r.BodyID, r.RuleSupportDigest, tb[:]})
@@ -192,17 +164,17 @@ type ViewCertificate struct {
 // singleton set of that member's receipt. Signatures are verified by the caller against the intent's successor keys and trust base.
 func (c ViewCertificate) CheckShape(successors []string, bodyID []byte) error {
 	if len(c.Readiness) != len(successors) {
-		return fmt.Errorf("%w: %d readiness for %d successors", ErrHandoff, len(c.Readiness), len(successors))
+		return fmt.Errorf("%w: %d readiness for %d successors", rulesupport.ErrHandoff, len(c.Readiness), len(successors))
 	}
 	cd := sha256.Sum256(c.Assembly.Candidate)
 	for i, r := range c.Readiness {
 		if !bytes.Equal(r.IntentDigest, c.Assembly.IntentDigest) || r.Slot != c.Assembly.Slot || !bytes.Equal(r.CandidateDigest, cd[:]) ||
 			!bytes.Equal(r.BodyID, bodyID) {
-			return fmt.Errorf("%w: readiness %d does not match the assembly context", ErrHandoff, i)
+			return fmt.Errorf("%w: readiness %d does not match the assembly context", rulesupport.ErrHandoff, i)
 		}
 		rs, err := RuleSupportDigest(r.Commitments)
 		if err != nil || !bytes.Equal(rs[:], r.RuleSupportDigest) {
-			return fmt.Errorf("%w: readiness %d rule-support digest", ErrHandoff, i)
+			return fmt.Errorf("%w: readiness %d rule-support digest", rulesupport.ErrHandoff, i)
 		}
 		if _, err := ReadinessReceipt(r.Receipt, successors[i]); err != nil {
 			return fmt.Errorf("readiness %d: %w", i, err)
@@ -215,10 +187,10 @@ func (c ViewCertificate) CheckShape(successors []string, bodyID []byte) error {
 // commitment, strictly ascending), fresh commitments (strictly ascending by (stakingID, ruleId)), and this intent's K-member readiness,
 // each naming one binding through its commitments, strictly ascending by that stakingID. Duplicates are refused by the strict order.
 type RuleSupportEvidence struct {
-	_          struct{}            `cbor:",toarray"`
-	Refs       [][]byte            `json:"refs"`
-	Fresh      []SupportCommitment `json:"fresh"`
-	KReadiness []Readiness         `json:"kReadiness"`
+	_          struct{}                        `cbor:",toarray"`
+	Refs       [][]byte                        `json:"refs"`
+	Fresh      []rulesupport.SupportCommitment `json:"fresh"`
+	KReadiness []Readiness                     `json:"kReadiness"`
 }
 
 // FreezeV5 is the Freeze companion v5. Witness is the retained witness over exactly one account (VR at the pinned address and code
@@ -237,7 +209,7 @@ const FreezeVersion = 5
 // Encode is CBOR(["UNICITY_VR_FREEZE", 5, companion]).
 func (f FreezeV5) Encode() ([]byte, error) {
 	if !bytes.Equal(f.Candidate, f.Certificate.Assembly.Candidate) {
-		return nil, fmt.Errorf("%w: freeze candidate is not the certified assembly's", ErrHandoff)
+		return nil, fmt.Errorf("%w: freeze candidate is not the certified assembly's", rulesupport.ErrHandoff)
 	}
 	if err := f.RuleSupport.check(); err != nil {
 		return nil, err
@@ -276,65 +248,26 @@ func Assembler(order []string, view uint64) string { return order[view%uint64(le
 func Sign(s abcrypto.Signer, b []byte) ([]byte, error) { return s.SignBytes(b) }
 
 // Verify checks a 65-byte abcrypto signature over bytes by a compressed key.
-func Verify(key, sig, b []byte) error {
-	v, err := abcrypto.NewVerifierSecp256k1(key)
-	if err != nil {
-		return err
-	}
-	return v.VerifyBytes(sig, b)
-}
-
-// HandoffViewReplay is everything the replay rule of control op 5 reads.
-type HandoffViewReplay struct {
-	IntentDerivable  bool   `json:"intentDerivable"` // the named intent is the derivable one and its source is still valid
-	CommittedView    uint64 `json:"committedView"`
-	BackoffAgrees    bool   `json:"backoffAgrees"`    // the backoff bookkeeping admits the view (ApplyBlock)
-	PrepareCommitted bool   `json:"prepareCommitted"` // a Prepare is committed for the intent's attempt
-	OpenUCTime       uint64 `json:"openUcTime"`       // openTime(view-1): committed UC timestamp of the block opening view-1 (view 0: the anchor)
-	Level            uint8  `json:"level"`
-	N                uint32 `json:"n"`
-	InBlock          int    `json:"inBlock"` // HandoffView controls in the carrying block
-}
-
-// VerifyHandoffView is the replay rule: valid iff derivable, the next view, no committed Prepare, block UC time at least
-// openTime(view-1) + T(level, view-1) (a never deadline is never met), and the only HandoffView of its block.
-func VerifyHandoffView(r HandoffViewReplay, view uint64, blockUCTime uint64) error {
-	switch {
-	case !r.IntentDerivable:
-		return errors.New("IntentNotDerivable")
-	case r.CommittedView == ^uint64(0) || view != r.CommittedView+1 || !r.BackoffAgrees:
-		return errors.New("NotNextView")
-	case r.PrepareCommitted:
-		return errors.New("PrepareCommitted")
-	case r.InBlock != 1:
-		return errors.New("NotSoleHandoffView")
-	}
-	at, never := Deadline(r.OpenUCTime, r.Level, view-1, r.N)
-	if never || blockUCTime < at {
-		return errors.New("BeforeReplayFloor")
-	}
-	return nil
-}
 
 // Bounds of the rule-support evidence: 16 members x 64 rules, K has at most 16 members. They are block-validity bounds and frozen
 // (bft-core#1398, astra r3): the evidence carries K's support, which only a rule that is not latched needs, and a full root schedule's 65th
 // rule is its latched genesis entry, so 16 x 64 covers every schedule (the leader references only the rules that need K support).
 const (
-	MaxSupportRefs  = SupportMembers * MaxActivations
-	MaxSupportFresh = SupportMembers * MaxActivations
-	MaxKReadiness   = MaxCommittee
+	MaxSupportRefs  = rulesupport.SupportMembers * epochrules.MaxActivations
+	MaxSupportFresh = rulesupport.SupportMembers * epochrules.MaxActivations
+	MaxKReadiness   = backoff.MaxCommittee
 )
 
 // KReadinessStakingID is the one stakingID every commitment of a K-member readiness names (a K readiness is evidence of exactly one
 // binding, and carries at least one commitment).
 func KReadinessStakingID(r Readiness) ([]byte, error) {
 	if len(r.Commitments) == 0 {
-		return nil, fmt.Errorf("%w: K readiness without commitments", ErrHandoff)
+		return nil, fmt.Errorf("%w: K readiness without commitments", rulesupport.ErrHandoff)
 	}
 	id := r.Commitments[0].StakingID
 	for _, c := range r.Commitments[1:] {
 		if !bytes.Equal(c.StakingID, id) {
-			return nil, fmt.Errorf("%w: K readiness names two bindings", ErrHandoff)
+			return nil, fmt.Errorf("%w: K readiness names two bindings", rulesupport.ErrHandoff)
 		}
 	}
 	return id, nil
@@ -344,20 +277,20 @@ func KReadinessStakingID(r Readiness) ([]byte, error) {
 // (stakingID, ruleId), at most 1024; K readiness strictly ascending by the stakingID it names (one per K member), at most 16.
 func (e RuleSupportEvidence) check() error {
 	if len(e.Refs) > MaxSupportRefs || len(e.Fresh) > MaxSupportFresh || len(e.KReadiness) > MaxKReadiness {
-		return fmt.Errorf("%w: rule-support evidence bounds", ErrOversize)
+		return fmt.Errorf("%w: rule-support evidence bounds", vrword.ErrOversize)
 	}
 	for i, r := range e.Refs {
 		if len(r) != 32 {
-			return fmt.Errorf("%w: rule-support reference %d", ErrHandoff, i)
+			return fmt.Errorf("%w: rule-support reference %d", rulesupport.ErrHandoff, i)
 		}
 		if i > 0 && bytes.Compare(e.Refs[i-1], r) >= 0 {
-			return fmt.Errorf("%w: rule-support references not strictly ascending", ErrHandoff)
+			return fmt.Errorf("%w: rule-support references not strictly ascending", rulesupport.ErrHandoff)
 		}
 	}
 	for i := 1; i < len(e.Fresh); i++ {
 		a, b := e.Fresh[i-1], e.Fresh[i]
 		if k := bytes.Compare(a.StakingID, b.StakingID); k > 0 || (k == 0 && bytes.Compare(a.RuleID, b.RuleID) >= 0) {
-			return fmt.Errorf("%w: fresh commitments not strictly ascending", ErrHandoff)
+			return fmt.Errorf("%w: fresh commitments not strictly ascending", rulesupport.ErrHandoff)
 		}
 	}
 	var prev []byte
@@ -367,7 +300,7 @@ func (e RuleSupportEvidence) check() error {
 			return err
 		}
 		if i > 0 && bytes.Compare(prev, id) >= 0 {
-			return fmt.Errorf("%w: K readiness not strictly ascending by stakingID", ErrHandoff)
+			return fmt.Errorf("%w: K readiness not strictly ascending by stakingID", rulesupport.ErrHandoff)
 		}
 		prev = id
 	}
@@ -376,7 +309,7 @@ func (e RuleSupportEvidence) check() error {
 
 func (r Readiness) canonical() Readiness {
 	if r.Commitments == nil {
-		r.Commitments = []SupportCommitment{}
+		r.Commitments = []rulesupport.SupportCommitment{}
 	}
 	return r
 }
@@ -386,7 +319,7 @@ func (e RuleSupportEvidence) canonical() RuleSupportEvidence {
 		e.Refs = [][]byte{}
 	}
 	if e.Fresh == nil {
-		e.Fresh = []SupportCommitment{}
+		e.Fresh = []rulesupport.SupportCommitment{}
 	}
 	ks := make([]Readiness, len(e.KReadiness))
 	for i, r := range e.KReadiness {
@@ -504,7 +437,7 @@ func ReadinessReceipt(raw []byte, nodeID string) (q3format.Receipt, error) {
 		return q3format.Receipt{}, err
 	}
 	if len(rs) != 1 || rs[0].NodeID != nodeID {
-		return q3format.Receipt{}, fmt.Errorf("%w: readiness receipt is not the singleton of %q", ErrHandoff, nodeID)
+		return q3format.Receipt{}, fmt.Errorf("%w: readiness receipt is not the singleton of %q", rulesupport.ErrHandoff, nodeID)
 	}
 	return rs[0], nil
 }

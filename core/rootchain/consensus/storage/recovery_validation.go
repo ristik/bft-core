@@ -166,7 +166,7 @@ func validateRecoveredHead(block *abdrc.CommittedBlock, rootHash []byte, hashAlg
 
 // trustedGenesis is the genesis block the node trusts: the one in its own storage while it is still there,
 // otherwise the one every node of the network derives (NewGenesisBlock).
-func trustedGenesis(db PersistentStore, hashAlg crypto.Hash, orchestration Orchestration, profile uint64) (*ExecutedBlock, error) {
+func trustedGenesis(db PersistentStore, hashAlg crypto.Hash, orchestration Orchestration, pins GenesisPins, profile uint64) (*ExecutedBlock, error) {
 	if db != nil {
 		blocks, err := db.LoadBlocks()
 		if err != nil {
@@ -178,7 +178,7 @@ func trustedGenesis(db PersistentStore, hashAlg crypto.Hash, orchestration Orche
 			}
 		}
 	}
-	return NewGenesisBlockOf(orchestration, hashAlg, profile)
+	return NewGenesisBlock(orchestration.NetworkID(), hashAlg, pins, profile)
 }
 
 // validateGenesisHead: the genesis block is the same on every node and unsigned, so a genesis head is accepted

@@ -11,8 +11,8 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
-
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -121,7 +121,7 @@ func TestScheduleSourcePinnedRead(t *testing.T) {
 	ch := &schedChain{head: common.Hash{0xab}, code: code, known: 6,
 		acts:    []Activation{{RuleId: rule, ReleaseDigest: [32]byte{1}, RootEpoch: 9, State: 1, ChangeId: 4}},
 		pending: []uint64{7}}
-	raw, err := vrschema.EncodeChange(KindScheduleActivation, vrschema.RuleID("later"), vrschema.Word{2}, uint64(12), uint64(0), "x")
+	raw, err := vrschema.EncodeChange(KindScheduleActivation, vrschema.RuleID("later"), vrword.Word{2}, uint64(12), uint64(0), "x")
 	require.NoError(t, err)
 	ch.changes = map[uint64]ChangeView{7: {Kind: KindScheduleActivation, State: 1, Payload: raw}}
 

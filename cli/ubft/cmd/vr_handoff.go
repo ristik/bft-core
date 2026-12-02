@@ -18,19 +18,20 @@ import (
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/spf13/cobra"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/core/rootchain/posreject"
-	"github.com/unicitynetwork/bft-core/core/rootchain/posretire"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/pos/reject"
+	"github.com/unicitynetwork/bft-core/evm/pos/retire"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
+	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -89,7 +90,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep vr
 		Intents: &vrschedule.Intents{Deployment: dep, Pins: pins, Sources: sources, Outputs: vrschedule.NewOutputs()},
 		Reader:  reader,
 		EVM:     types.PartitionShardID{PartitionID: evm.PartitionID, ShardID: evm.ShardID.Key()},
-		Witness: func(ctx context.Context, blockHash, stateRoot [32]byte, result vrschema.Word) ([]byte, error) {
+		Witness: func(ctx context.Context, blockHash, stateRoot [32]byte, result vrword.Word) ([]byte, error) {
 			return reader.OutputState(ctx, blockHash, stateRoot, result)
 		},
 		Signer:         signer,
@@ -97,7 +98,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep vr
 		Member:         member,
 		ShardStaged:    shard,
 		ShardStampPath: filepath.Join(home, "vr-shard-stamp"),
-	}); err != nil {
+	}, cm.PlanVRRecordsForRound); err != nil {
 		return err
 	}
 	retirements, err := posretire.New(posretire.Config{

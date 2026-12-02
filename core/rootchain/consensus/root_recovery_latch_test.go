@@ -115,7 +115,7 @@ func TestRecoveryFailingAfterTheFirstWriteStillLatchesTheFrontierFault(t *testin
 	faulty := failPendingWrites{root.blockStore().GetDB()}
 	var err error
 	var newStore *storage.BlockStore
-	newStore, err = storage.NewFromCheckpoint(crypto.SHA256, firstReplica(c.replicas).oldHead, faulty, root.orchestration, root.log, storage.ProfileHandoff)
+	newStore, err = storage.NewFromCheckpoint(crypto.SHA256, firstReplica(c.replicas).oldHead, faulty, root.orchestration, root.log, storage.GenesisPins{}, storage.ProfileHandoff)
 	require.NoError(t, err)
 	root.storeRef.Store(newStore)
 	err = recoverTo(t, root, state)

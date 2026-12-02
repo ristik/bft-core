@@ -7,10 +7,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 )
 
 type fakeRetirements struct {
@@ -100,7 +99,7 @@ func TestPreparedRetirementsAreOrderedAfterTheClosuresInAscendingKeyOrderAndStam
 func TestHolderRetirementSortsBeforeLaterControlGroups(t *testing.T) {
 	control := func(holder uint8, id uint64) drctypes.PosControl {
 		return drctypes.PosControl{Registry: true, Op: drctypes.OpRetirement,
-			Data: (vrschema.HolderRetirement{Holder: holder, ID: id, Generation: 1}).Encode()}
+			Data: (recordcodec.HolderRetirement{Holder: holder, ID: id, Generation: 1}).Encode()}
 	}
 	close := drctypes.PosControl{Registry: true, Op: drctypes.OpCloseLiability}
 	view := drctypes.PosControl{Registry: true, Op: drctypes.OpHandoffView}

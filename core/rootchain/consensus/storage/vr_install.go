@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -221,14 +222,14 @@ func RegistryActivationFromVerifiedV3(previous *RequestActivation, entry Verifie
 	if ch.Kind == vrschema.KindAddPartition {
 		return nil, false, fmt.Errorf("%w: epoch %d adds partition %d, which this history already holds", ErrAssignmentHistory, entry.Epoch(), ch.Successor.PartitionID)
 	}
-	h, err := evmassign.PDRHash(previous.pdr)
+	h, err := epochtrust.PDRHash(previous.pdr)
 	if err != nil {
 		return nil, false, errors.Join(ErrAssignmentHistory, err)
 	}
 	if h != ch.Expected || previous.pdr.Epoch == ^uint64(0) || ch.Successor.Epoch != previous.pdr.Epoch+1 || record.ActivationRound <= previous.start {
 		return nil, false, fmt.Errorf("%w: epoch %d: VR change %d does not replace the configuration in force", ErrAssignmentHistory, entry.Epoch(), ch.ID)
 	}
-	activated, err := evmassign.Activate(ch.Successor, record.ActivationRound)
+	activated, err := epochtrust.Activate(ch.Successor, record.ActivationRound)
 	if err != nil {
 		return nil, false, errors.Join(ErrAssignmentHistory, err)
 	}
@@ -259,7 +260,7 @@ func NewPartitionRequestAnchor(pdr *types.PartitionDescriptionRecord, entry Veri
 	if _, err := ActivationFromVerifiedV3(entry, record, preimage, hashAlg, version); err != nil {
 		return nil, err
 	}
-	activated, err := evmassign.Activate(ch.Successor, record.ActivationRound)
+	activated, err := epochtrust.Activate(ch.Successor, record.ActivationRound)
 	if err != nil {
 		return nil, errors.Join(ErrAssignmentHistory, err)
 	}

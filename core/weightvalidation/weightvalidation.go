@@ -18,7 +18,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -224,13 +224,13 @@ func EVMSet(validators []*types.NodeInfo, mode Mode) error {
 		return err
 	}
 	if mode == ModeUnit {
-		return evmassign.ValidateSet(validators)
+		return trust.ValidateSet(validators)
 	}
 	copies := make([]*types.NodeInfo, len(validators))
 	for i, v := range validators {
 		copies[i] = unitCopy(v)
 	}
-	if err := evmassign.ValidateSet(copies); err != nil {
+	if err := trust.ValidateSet(copies); err != nil {
 		return err
 	}
 	_, err := Nodes(validators, RoleEVM, ModeWeighted)
@@ -244,4 +244,4 @@ func (r evmRules) Set(v []*types.NodeInfo) error                 { return EVMSet
 
 // EVMRules is the successor EVM assignment rule set of a mode, for evmassign's *With functions: ModeUnit is evmassign.UnitRules
 // behaviour, ModeWeighted the bounded weights of a verified Q3 activation.
-func EVMRules(mode Mode) evmassign.Rules { return evmRules{mode} }
+func EVMRules(mode Mode) trust.Rules { return evmRules{mode} }

@@ -6,7 +6,7 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -25,7 +25,7 @@ func newRegFixture(t *testing.T, policy bool) *regFixture {
 	require.NoError(t, err)
 	rk := ethcrypto.CompressPubkey(&rootKey.PublicKey)
 	owner, payee := [20]byte{0xaa, 1}, [20]byte{0xbb, 2}
-	depl := RegistrationDeployment{Network: vrschema.Keccak([]byte("net")), ChainID: vrschema.U64(3), Registry: vrschema.ValidatorRegistry}
+	depl := RegistrationDeployment{Network: vrschema.Keccak([]byte("net")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry}
 	x := RegistrationAuthorization{Domain: vrschema.RegisterDomainText, Owner: owner, RootNodeID: "root-1", RootKey: rk, Payee: payee}
 	p := RegistrationPolicy{Deployment: depl, Authorized: []RegistrationAuthorization{x,
 		{Domain: vrschema.BindingDomainText, Owner: owner, ID: 7, RootNodeID: "root-1", RootKey: rk, Payee: payee}}}
@@ -155,7 +155,7 @@ func TestRegistrationPolicyReloadKeepsKeyPinAndRecord(t *testing.T) {
 	// a list made for another deployment (staging against production) is refused whole, and what was authorized stays
 	for name, d := range map[string]RegistrationDeployment{
 		"another network":  {Network: [32]byte{9}, ChainID: f.depl.ChainID, Registry: f.depl.Registry},
-		"another chain id": {Network: f.depl.Network, ChainID: vrschema.U64(99), Registry: f.depl.Registry},
+		"another chain id": {Network: f.depl.Network, ChainID: vrword.U64(99), Registry: f.depl.Registry},
 		"another registry": {Network: f.depl.Network, ChainID: f.depl.ChainID, Registry: [20]byte{9}},
 	} {
 		require.ErrorIs(t, f.a.ReloadRegistrationAuthorizations(d, nil), ErrRegistrationDeployment, name)
@@ -207,7 +207,7 @@ func TestAPendingAuthoritySignsARegistration(t *testing.T) {
 	require.NoError(t, err)
 	rkb := ethcrypto.CompressPubkey(&rk.PublicKey)
 	owner, payee := [20]byte{1}, [20]byte{2}
-	depl := RegistrationDeployment{Network: vrschema.Keccak([]byte("n")), ChainID: vrschema.U64(3), Registry: vrschema.ValidatorRegistry}
+	depl := RegistrationDeployment{Network: vrschema.Keccak([]byte("n")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry}
 	a, err := New(enroll, trustStub{tb: f.tb}, WithRegistrationPolicy(RegistrationPolicy{Deployment: depl, Authorized: []RegistrationAuthorization{
 		{Domain: vrschema.RegisterDomainText, Owner: owner, RootNodeID: "r", RootKey: rkb, Payee: payee}}}))
 	require.NoError(t, err)

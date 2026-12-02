@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
@@ -14,7 +16,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -56,7 +57,7 @@ type committedAssignment struct {
 	activated  *types.PartitionDescriptionRecord
 	successorT []byte
 	head       *abdrc.CommittedBlock
-	verified   evmroot.VerifiedHandoff
+	verified   handoffmodel.VerifiedHandoff
 	genesis    handoffstate.EpochGenesis
 }
 
@@ -76,7 +77,7 @@ func (f *assignmentFixture) commitAssignment(t *testing.T) committedAssignment {
 	}
 
 	frozen := f.store.tree().Root().ShardState.States[f.shard]
-	activated, err := evmassign.Activate(f.succ, b.freeze.ActivationRound)
+	activated, err := epochtrust.Activate(f.succ, b.freeze.ActivationRound)
 	require.NoError(t, err)
 	tr, err := successorTechnicalRecord(frozen, activated, crypto.SHA256)
 	require.NoError(t, err)
@@ -105,7 +106,7 @@ func (f *assignmentFixture) commitAssignment(t *testing.T) committedAssignment {
 		CommitQc: &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{Hash: suffix.RootHash}}}
 	head.ShardInfo, err = toRecoveryShardInfo(suffix)
 	require.NoError(t, err)
-	v := evmroot.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
+	v := handoffmodel.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
 		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: 4, CommitSealRound: 5, Epoch: 1}
 	g := handoffstate.EpochGenesis{Network: 5, Epoch: 2, Start: 7, OrderedRound: 4, NextBodyID: commit.NextBodyID,
 		RecordID: commit.ID(), Root: suffix.RootHash, ControlDigest: v.ControlDigest, FrozenID: commit.FrozenID, SuccessorTRHash: trHash}
@@ -195,13 +196,13 @@ func TestEVMAssignmentActivatesOnceFromCommittedHistoryAndSurvivesRestart(t *tes
 	require.NoError(t, err)
 
 	restart := func() *BlockStore {
-		s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+		s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 		require.NoError(t, err)
 		return s
 	}
 	s := restart()
 	first := f.addSuccessorBlock(t, s, 7, anchor)
-	newConfHash, err := evmassign.PDRHash(h.activated)
+	newConfHash, err := epochtrust.PDRHash(h.activated)
 	require.NoError(t, err)
 	check := func(block *ExecutedBlock, rounds string) {
 		t.Helper()
@@ -259,20 +260,20 @@ func TestCrashBetweenAnchorAndDerivedEntryIsRepairedFromCommittedData(t *testing
 	before, err := lost.ShardConfigs(7)
 	require.NoError(t, err)
 	require.EqualValues(t, 0, before[f.shard].Epoch)
-	s, err := New(crypto.SHA256, f.store.storage, lost, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, lost, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	repaired, err := lost.ShardConfigs(7)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, repaired[f.shard].Epoch)
-	repairedHash, err := evmassign.PDRHash(repaired[f.shard])
+	repairedHash, err := epochtrust.PDRHash(repaired[f.shard])
 	require.NoError(t, err)
-	activatedHash, err := evmassign.PDRHash(h.activated)
+	activatedHash, err := epochtrust.PDRHash(h.activated)
 	require.NoError(t, err)
 	require.Equal(t, activatedHash, repairedHash, "the repaired entry is the identical derived configuration")
 	first := f.addSuccessorBlock(t, s, 7, anchor)
 	require.Equal(t, h.successorT, mustTRHash(t, first.ShardState.States[f.shard]))
 	// Repairing again is idempotent.
-	_, err = New(crypto.SHA256, f.store.storage, lost, logger.New(t), ProfileHandoff)
+	_, err = New(crypto.SHA256, f.store.storage, lost, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 }
 
@@ -291,14 +292,14 @@ func TestConflictingDerivedEntryRefusesStartup(t *testing.T) {
 	require.NoError(t, err)
 
 	conflicting := freshOrchestration(t, f)
-	other, err := evmassign.NewSuccessor(f.current, []*types.NodeInfo{f.nextKeys[1].info})
+	other, err := epochtrust.NewSuccessor(f.current, []*types.NodeInfo{f.nextKeys[1].info})
 	require.NoError(t, err)
-	rogue, err := evmassign.Activate(other, 7)
+	rogue, err := epochtrust.Activate(other, 7)
 	require.NoError(t, err)
 	rogueProvenance, err := testRogueProvenance(t).Bytes()
 	require.NoError(t, err)
 	require.NoError(t, conflicting.InstallDerivedShardConfig(rogue, rogueProvenance))
-	_, err = New(crypto.SHA256, f.store.storage, conflicting, logger.New(t), ProfileHandoff)
+	_, err = New(crypto.SHA256, f.store.storage, conflicting, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.ErrorIs(t, err, partitions.ErrDerivedConflict)
 	// The unrelated REST/config path cannot write an EVM epoch after genesis.
 	require.ErrorIs(t, conflicting.AddShardConfig(rogue), partitions.ErrDerivedOnly)
@@ -321,7 +322,7 @@ func TestMissingCandidateRefusesActivationAndStartup(t *testing.T) {
 	lost := freshOrchestration(t, f)
 	// Anchor installation through a store that cannot return the retained
 	// candidate must refuse, not fall back to the retired configuration.
-	blind, err := New(crypto.SHA256, withoutCandidates{f.store.storage}, lost, logger.New(t), ProfileHandoff)
+	blind, err := New(crypto.SHA256, withoutCandidates{f.store.storage}, lost, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	_, err = blind.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.ErrorIs(t, err, ErrAssignmentHistory)
@@ -337,7 +338,7 @@ func TestInitBlockRefusesAConfigurationThatIsNotTheStoredOne(t *testing.T) {
 	h := f.commitAssignment(t)
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	block := f.addSuccessorBlock(t, s, 7, anchor)
 	old := mockOrchestration{shardConfigs: func(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
@@ -381,7 +382,7 @@ func TestAbortThenRetryWithAnotherAssignmentInstallsOnlyTheRetry(t *testing.T) {
 	for _, k := range f.nextKeys {
 		infos = append(infos, k.info)
 	}
-	f.succ, err = evmassign.NewSuccessor(f.current, infos)
+	f.succ, err = epochtrust.NewSuccessor(f.current, infos)
 	require.NoError(t, err)
 	retry := f.build(t, freshResult(f.candidate(t), 0x31))
 	require.NotEqual(t, first.freeze.NextBodyID, retry.freeze.NextBodyID)
@@ -389,7 +390,7 @@ func TestAbortThenRetryWithAnotherAssignmentInstallsOnlyTheRetry(t *testing.T) {
 	f.addAt(t, 6, retry.freeze.Bytes(), retry.companion)
 
 	frozen := mustBlock(t, f.store, 6).ShardState.States[f.shard]
-	activated, err := evmassign.Activate(f.succ, retry.freeze.ActivationRound)
+	activated, err := epochtrust.Activate(f.succ, retry.freeze.ActivationRound)
 	require.NoError(t, err)
 	tr, err := successorTechnicalRecord(frozen, activated, crypto.SHA256)
 	require.NoError(t, err)
@@ -404,7 +405,7 @@ func TestAbortThenRetryWithAnotherAssignmentInstallsOnlyTheRetry(t *testing.T) {
 		CommitQc: &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{Hash: suffix.RootHash}}}
 	head.ShardInfo, err = toRecoveryShardInfo(suffix)
 	require.NoError(t, err)
-	v := evmroot.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
+	v := handoffmodel.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
 		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: 7, CommitSealRound: 8, Epoch: 1}
 	g := handoffstate.EpochGenesis{Network: 5, Epoch: 2, Start: commit.ActivationRound, OrderedRound: 7, NextBodyID: commit.NextBodyID,
 		RecordID: commit.ID(), Root: suffix.RootHash, ControlDigest: v.ControlDigest, FrozenID: commit.FrozenID, SuccessorTRHash: commit.SuccessorTRHash}
@@ -481,7 +482,7 @@ func TestAcknowledgementEndsThePendingStateAndRetiredKeysStayRefused(t *testing.
 	h := f.commitAssignment(t)
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	f.addSuccessorBlock(t, s, 7, anchor)
 	pending := mustBlock(t, s, 7).ShardState.States[f.shard]
@@ -508,7 +509,7 @@ func TestAcknowledgementEndsThePendingStateAndRetiredKeysStayRefused(t *testing.
 
 	// After a restart the retired keys are still outside the trust base, so a
 	// request signed by them with the new epoch field cannot be admitted.
-	s, err = New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err = New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	si := mustBlock(t, s, 9).ShardState.States[f.shard]
 	for _, retired := range []string{"ev-d"} {
@@ -625,7 +626,7 @@ func TestARetryOfAnAbortedPrimaryCannotReuseItsElectionResult(t *testing.T) {
 		infos = append(infos, k.info)
 	}
 	var err error
-	f.succ, err = evmassign.NewSuccessor(f.current, infos)
+	f.succ, err = epochtrust.NewSuccessor(f.current, infos)
 	require.NoError(t, err)
 	retry := f.build(t, f.candidate(t)) // the same Authorization, hence the same result
 	f.addAt(t, 5, retry.prepare.Bytes())

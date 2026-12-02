@@ -7,15 +7,13 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
-
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 type bodyIDHistory struct {
@@ -49,7 +47,7 @@ func TestRestoreTrustBodyIDRefusalIsTyped(t *testing.T) {
 func TestHandoffTerminalCertificateRefusalIsTyped(t *testing.T) {
 	frozen := []byte{0xf0, 0x0d}
 	build := func() (handoffdelivery.Bundle, handoffdelivery.Verified) {
-		bundle := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Control: evmroot.ControlState{FrozenParent: frozen}}}
+		bundle := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Control: handoffstate.ControlState{FrozenParent: frozen}}}
 		verified := handoffdelivery.Verified{Shard: abdrc.ShardInfo{
 			UC: &types.UnicityCertificate{InputRecord: &types.InputRecord{BlockHash: frozen, RoundNumber: 12}},
 			TR: &certification.TechnicalRecord{},

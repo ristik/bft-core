@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
@@ -31,7 +32,7 @@ const (
 func newVXAggregators(t *testing.T, fault vxAggFault) *vxPartitions {
 	f := &vxPartitions{vxFixture: newVXFixture(t)}
 	f.current.Epoch, f.current.EpochStart = 0, 1
-	succ, err := evmassign.NewSuccessor(f.current, f.succ.Validators)
+	succ, err := epochtrust.NewSuccessor(f.current, f.succ.Validators)
 	require.NoError(t, err)
 	f.succ = succ
 	kd, err := evmassign.IdentitiesDigest(f.k)
@@ -42,7 +43,7 @@ func newVXAggregators(t *testing.T, fault vxAggFault) *vxPartitions {
 	f.agg = &types.PartitionDescriptionRecord{Version: 1, NetworkID: vxNetwork, PartitionID: 9, PartitionTypeID: 9, TypeIDLen: 8, UnitIDLen: 256,
 		T2Timeout: 2500 * time.Millisecond, Epoch: 0, EpochStart: 1, PartitionParams: map[string]string{"proof_type": "aggregator_rsmt_v1"},
 		Validators: []*types.NodeInfo{vxNodeInfo(t, 40, "agg-1")}}
-	f.aggNext, err = evmassign.NewSuccessor(f.agg, []*types.NodeInfo{vxNodeInfo(t, 40, "agg-1"), vxNodeInfo(t, 43, "agg-2")})
+	f.aggNext, err = epochtrust.NewSuccessor(f.agg, []*types.NodeInfo{vxNodeInfo(t, 40, "agg-1"), vxNodeInfo(t, 43, "agg-2")})
 	require.NoError(t, err)
 	if fault == vxAggConfigChanged {
 		f.aggNext.T2Timeout = 7 * time.Second
@@ -70,7 +71,7 @@ func newVXAggregators(t *testing.T, fault vxAggFault) *vxPartitions {
 		moved.T2Timeout += time.Second
 		replaced = &moved
 	}
-	expected, err := evmassign.PDRHash(replaced)
+	expected, err := epochtrust.PDRHash(replaced)
 	require.NoError(t, err)
 	payload, err := vrschema.EncodeChange(vrschema.KindReplaceAggregator, uint64(9), f.agg.ShardID.Bytes(), expected, raw, popRaw)
 	require.NoError(t, err)
@@ -180,7 +181,7 @@ func TestVRRequestActivationOfAnAggregatorReplacement(t *testing.T) {
 	act, ok, err := storage.RegistryActivationFromVerifiedV3(previous, entry, record, v6, crypto.SHA256, 1)
 	require.NoError(t, err)
 	require.True(t, ok)
-	activated, err := evmassign.Activate(f.aggNext, record.ActivationRound)
+	activated, err := epochtrust.Activate(f.aggNext, record.ActivationRound)
 	require.NoError(t, err)
 	require.Equal(t, confHash(t, activated), act.PDRHash())
 

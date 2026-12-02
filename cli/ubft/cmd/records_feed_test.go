@@ -7,12 +7,11 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
-
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/rootrecords/feed"
 	"github.com/unicitynetwork/bft-core/evm/registry/pairedadmission"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 )
 
 type noHost struct{}
@@ -26,7 +25,7 @@ func TestThePairIsGivenAnAuthenticatedRecordsRouteThroughEveryRootItKnows(t *tes
 	require.NoError(t, attachRecordsFeed(cfg, noHost{}, []libp2ppeer.AddrInfo{{ID: "root-a"}, {ID: "root-b"}}, newRootFreeRole(false, nil), nil, nil))
 	require.NotNil(t, cfg.Records)
 	// no root reachable: unavailable, never an empty feed
-	_, err := cfg.Records.Cursor(context.Background(), evmroot.RootOriginV2{RootRound: 3})
+	_, err := cfg.Records.Cursor(context.Background(), observation.RootOriginV2{RootRound: 3})
 	require.Error(t, err)
 }
 
@@ -47,12 +46,12 @@ func TestARootFreeFollowerAsksMirrorsNotRootsForRecords(t *testing.T) {
 	member := false
 	role.setRole(func() bool { return member })
 	require.NoError(t, attachRecordsFeed(cfg, host, roots, role, nil, nil))
-	_, err := cfg.Records.Cursor(context.Background(), evmroot.RootOriginV2{RootRound: 3, UnicityTreeRoot: make([]byte, 32)})
+	_, err := cfg.Records.Cursor(context.Background(), observation.RootOriginV2{RootRound: 3, UnicityTreeRoot: make([]byte, 32)})
 	require.Error(t, err)
 	require.Equal(t, []libp2ppeer.ID{"mirror-1", "mirror-2"}, host.dialled, "a non-active follower dials no root")
 
 	member, host.dialled = true, nil
-	_, _ = cfg.Records.Cursor(context.Background(), evmroot.RootOriginV2{RootRound: 3, UnicityTreeRoot: make([]byte, 32)})
+	_, _ = cfg.Records.Cursor(context.Background(), observation.RootOriginV2{RootRound: 3, UnicityTreeRoot: make([]byte, 32)})
 	require.Equal(t, []libp2ppeer.ID{"root-a", "root-b", "mirror-1", "mirror-2"}, host.dialled, "active: roots first, mirrors as backup")
 }
 

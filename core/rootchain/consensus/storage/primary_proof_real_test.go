@@ -6,9 +6,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/pos/state"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -21,7 +21,7 @@ type realAdmission struct {
 }
 
 func newRealAdmission(t *testing.T) realAdmission {
-	p := evmstatetest.Load(t, "../../evmstate/testdata/publication.json")
+	p := evmstatetest.Load(t, "../../../../evm/pos/state/testdata/publication.json")
 	return realAdmission{p: p, services: &storage.PosServices{
 		Primary:    evmstate.Authority{Pins: p.Pins},
 		Deployment: storage.PosDeployment{Deployment: p.Deployment.Deployment, Election: p.Deployment.Election},

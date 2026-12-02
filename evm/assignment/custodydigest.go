@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 )
 
 // The digests custody keeps over an assignment's exposures, in custody's own ABI/Keccak formulas, which are normative for these three
@@ -145,7 +146,7 @@ func KeyHistoryDigest(ids []Identity) ([32]byte, error) {
 	root := make([][32]byte, len(ids))
 	evm := make([][32]byte, len(ids))
 	for i, x := range ids {
-		if len(x.RootKey) != KeyLen || len(x.EVMKey) != KeyLen {
+		if len(x.RootKey) != epochtrust.KeyLen || len(x.EVMKey) != epochtrust.KeyLen {
 			return [32]byte{}, fmt.Errorf("%w: malformed keys of %d", ErrCustodyDigest, cids[i])
 		}
 		root[i], evm[i] = keccak(x.RootKey), keccak(x.EVMKey)

@@ -14,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 )
 
 const vectorDir = "../../../testvectors/validator-registry"
@@ -84,7 +85,7 @@ func TestForgeStorageIsTheGoLayout(t *testing.T) {
 		}
 		want := map[string]string{}
 		for s, w := range sc.Slots {
-			if w != (Word{}) {
+			if w != (vrword.Word{}) {
 				want[Hexw(s)] = Hexw(w)
 			}
 		}

@@ -8,15 +8,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // supportControl is one RuleSupport control of the given commitments (in the order given).
-func supportControl(f *vxFixture, cs []vrschema.SupportCommitment) rctypes.PosControl {
+func supportControl(f *vxFixture, cs []rulesupport.SupportCommitment) rctypes.PosControl {
 	var out []rctypes.SupportCommitment
 	for _, c := range cs {
 		out = append(out, rctypes.SupportCommitment{Network: c.Network, StakingID: c.StakingID, Generation: c.Generation, RootKeyHash: c.RootKeyHash,
@@ -27,8 +28,8 @@ func supportControl(f *vxFixture, cs []vrschema.SupportCommitment) rctypes.PosCo
 }
 
 // commitmentsOf are the commitments of the members for the rules, strictly ascending by (stakingID, ruleId) as a control orders them.
-func commitmentsOf(f *vxFixture, members []evmassign.Identity, rules []rules.Activation) []vrschema.SupportCommitment {
-	var cs []vrschema.SupportCommitment
+func commitmentsOf(f *vxFixture, members []evmassign.Identity, rules []rules.Activation) []rulesupport.SupportCommitment {
+	var cs []rulesupport.SupportCommitment
 	for _, m := range members {
 		for _, r := range rules {
 			cs = append(cs, f.commitment(m, r.RuleID))
@@ -84,7 +85,7 @@ func TestOptedInSupportOfAFullScheduleIsTwoControls(t *testing.T) {
 	}
 	require.Equal(t, 1, rules.GenesisActivations(f.schedule))
 	cs := commitmentsOf(f, f.k[:1], f.schedule)
-	require.Len(t, cs, vrschema.SupportRules)
+	require.Len(t, cs, rulesupport.SupportRules)
 	g := f.genesis()
 	_, err := f.exec(g, f.block(g, 11, 1_010, nil, supportControl(f, cs)))
 	require.Error(t, err, "the per-control bound is frozen after the opt-in too")
@@ -96,7 +97,7 @@ func TestOptedInSupportOfAFullScheduleIsTwoControls(t *testing.T) {
 	}
 	b := f.must(g, f.block(g, 11, 1_010, nil, controls...))
 	table := rootState(t, b).Support
-	require.Len(t, table.Entries, vrschema.SupportRules, "one member's support of all 65 rules")
+	require.Len(t, table.Entries, rulesupport.SupportRules, "one member's support of all 65 rules")
 	_, err = table.Encode()
 	require.NoError(t, err)
 }

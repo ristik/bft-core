@@ -3,6 +3,9 @@ package evmroot
 import (
 	"errors"
 	"fmt"
+
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 )
 
 // Honest locks are durable. Byzantine voters may sign both branches. The
@@ -49,7 +52,7 @@ func ExploreD4Quorums(signers []D4Signer, threshold uint64) (D4QuorumResult, err
 		}
 	}
 	if threshold == 0 || threshold > total || byz >= threshold {
-		return D4QuorumResult{}, ErrD4Quorum
+		return D4QuorumResult{}, handoffmodel.ErrD4Quorum
 	}
 	result := D4QuorumResult{Threshold: threshold, Total: total, MinHonestBlocking: total}
 	var walk func(int, uint64, uint64, uint64)
@@ -113,8 +116,8 @@ type D4HistoricalUC struct {
 
 func VerifyHistoricalLastCR(ucs []D4HistoricalUC, available map[uint64]bool, current uint64) error {
 	for _, uc := range ucs {
-		if !available[uc.Epoch] || uc.ValidForEpoch != uc.Epoch || uc.Shard == uint32(D4ControlPartition) {
-			return ErrD4Proof
+		if !available[uc.Epoch] || uc.ValidForEpoch != uc.Epoch || uc.Shard == uint32(handoffstate.D4ControlPartition) {
+			return handoffmodel.ErrD4Proof
 		}
 	}
 	_ = current

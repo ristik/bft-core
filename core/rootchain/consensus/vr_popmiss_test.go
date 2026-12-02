@@ -6,10 +6,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
+	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -77,7 +78,7 @@ func TestARejectionCarriesTheCertificatesThatStandAlone(t *testing.T) {
 	digest, err := r.Digest()
 	require.NoError(t, err)
 	state := func(i, id uint64) {
-		msg, err := vrschema.MissStatementBytes(digest, id)
+		msg, err := possession.MissStatementBytes(digest, id)
 		require.NoError(t, err)
 		sig, err := w.Members[i].RK.Signer.SignBytes(msg)
 		require.NoError(t, err)
@@ -101,7 +102,7 @@ func TestARejectionCarriesTheCertificatesThatStandAlone(t *testing.T) {
 	x.trustBase.Store(tb)
 
 	expired := rctypes.PosControl{Registry: true, Op: rctypes.OpRejectResult, Reject: &rctypes.RejectContext{Attempt: r.Attempt},
-		Data: vrschema.OutputRejected{ResultID: w.R, Reason: vrschema.RejExpired, ReadyBitmap: 0b0111}.Encode()}
+		Data: recordcodec.OutputRejected{ResultID: w.R, Reason: recordcodec.RejExpired, ReadyBitmap: 0b0111}.Encode()}
 	got, extra := x.withMissCertificates([]rctypes.PosControl{expired})
 	require.Equal(t, 1, extra)
 	require.Len(t, got, 2, "with the certificates first, then the ordinary rejection")
@@ -116,7 +117,7 @@ func TestARejectionCarriesTheCertificatesThatStandAlone(t *testing.T) {
 	got, _ = x.withMissCertificates([]rctypes.PosControl{other})
 	require.Len(t, got, 1, "another attempt than the request's")
 	invalidated := expired
-	invalidated.Data = vrschema.OutputRejected{ResultID: w.R, Reason: vrschema.RejInvalidated}.Encode()
+	invalidated.Data = recordcodec.OutputRejected{ResultID: w.R, Reason: recordcodec.RejInvalidated}.Encode()
 	got, _ = x.withMissCertificates([]rctypes.PosControl{invalidated})
 	require.Len(t, got, 1, "not an expiry")
 	x.trustBase.Store(&types.RootTrustBaseV1{Epoch: 2, RootNodes: tb.RootNodes})
@@ -138,7 +139,7 @@ func TestTheLeaderTrimsUnknownSignersAndUsesTheTrustBaseThreshold(t *testing.T) 
 	digest, err := r.Digest()
 	require.NoError(t, err)
 	for i := uint64(1); i <= 4; i++ {
-		msg, err := vrschema.MissStatementBytes(digest, 3)
+		msg, err := possession.MissStatementBytes(digest, 3)
 		require.NoError(t, err)
 		sig, err := w.Members[i].RK.Signer.SignBytes(msg)
 		require.NoError(t, err)

@@ -16,13 +16,12 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
-	"github.com/unicitynetwork/bft-core/core/configuredprogress"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontierclient"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontiertransport"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/internal/frontiercodec"
-	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -59,7 +58,7 @@ type RootPeer struct {
 // configuredadmission implement it.
 type Admission interface {
 	EvidenceProfileBinding() [32]byte
-	BootstrapState() configuredprogress.BootstrapAdmissionState
+	BootstrapState() observation.BootstrapAdmissionState
 	AcknowledgePair(*types.UnicityCertificate, *certification.TechnicalRecord) (retained bool, err error)
 }
 
@@ -180,8 +179,8 @@ func newRequester(cfg Config, clk clock, random io.Reader) (*Requester, error) {
 	if cfg.Process == nil || cfg.Opener == nil || cfg.Admission == nil || clk == nil || random == nil || len(cfg.Peers) == 0 || len(cfg.Peers) > MaxPeers || cfg.Profile.TrustBase == nil {
 		return nil, ErrSettings
 	}
-	callerObservation := rootinput.ObservationContextV2{NetworkID: cfg.Profile.NetworkID, PartitionID: cfg.Profile.PartitionID, ShardID: cfg.Profile.ShardID, ShardConfHash: cfg.Profile.FullShardConfHash, RootEpoch: cfg.Profile.RootEpoch}
-	if _, err := rootinput.AdmissionProfileBindingV2(callerObservation, cfg.Profile.TrustBase, cfg.Profile.GenesisOriginIdentity); err != nil {
+	callerObservation := observation.ObservationContextV2{NetworkID: cfg.Profile.NetworkID, PartitionID: cfg.Profile.PartitionID, ShardID: cfg.Profile.ShardID, ShardConfHash: cfg.Profile.FullShardConfHash, RootEpoch: cfg.Profile.RootEpoch}
+	if _, err := observation.AdmissionProfileBindingV2(callerObservation, cfg.Profile.TrustBase, cfg.Profile.GenesisOriginIdentity); err != nil {
 		return nil, fmt.Errorf("%w: profile bounds", ErrSettings)
 	}
 	profile, err := ownProfile(cfg.Profile)
@@ -196,8 +195,8 @@ func newRequester(cfg Config, clk clock, random io.Reader) (*Requester, error) {
 	if _, err = frontierclient.NewCollector(probe); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrSettings, err)
 	}
-	observation := rootinput.ObservationContextV2{NetworkID: profile.NetworkID, PartitionID: profile.PartitionID, ShardID: profile.ShardID, ShardConfHash: bytes.Clone(profile.FullShardConfHash), RootEpoch: profile.RootEpoch}
-	binding, err := rootinput.AdmissionProfileBindingV2(observation, profile.TrustBase, profile.GenesisOriginIdentity)
+	pins := observation.ObservationContextV2{NetworkID: profile.NetworkID, PartitionID: profile.PartitionID, ShardID: profile.ShardID, ShardConfHash: bytes.Clone(profile.FullShardConfHash), RootEpoch: profile.RootEpoch}
+	binding, err := observation.AdmissionProfileBindingV2(pins, profile.TrustBase, profile.GenesisOriginIdentity)
 	if err != nil || binding != cfg.Admission.EvidenceProfileBinding() {
 		return nil, fmt.Errorf("%w: admission profile mismatch", ErrSettings)
 	}

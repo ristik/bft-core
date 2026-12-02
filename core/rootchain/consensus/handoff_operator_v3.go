@@ -8,12 +8,12 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -62,11 +62,11 @@ func (x *ConsensusManager) decodePlanBody(raw []byte) (planBody, error) {
 }
 
 // assignmentRules is the validator weight rule set of the successor EVM assignment of a plan.
-func (b planBody) assignmentRules() evmassign.Rules {
+func (b planBody) assignmentRules() trust.Rules {
 	if b.weightedAssignment {
 		return weightvalidation.EVMRules(weightvalidation.ModeWeighted)
 	}
-	return evmassign.UnitRules
+	return trust.UnitRules
 }
 
 // currentBodyVersion is the version of the body of the epoch this validator is the committee of: 1 for the genesis, 3 for a verified Q3
@@ -331,7 +331,7 @@ func (x *ConsensusManager) v3CandidateFromState(next *types.RootTrustBaseV1, sta
 		if err := x.refuseUncoupledCommitteeChange(old, next, state, nil); err != nil {
 			return none, err
 		}
-		if candidate, err = evmroot.D4OperatorCandidateDigest(members); err != nil {
+		if candidate, err = handoffstate.D4OperatorCandidateDigest(members); err != nil {
 			return none, err
 		}
 	}
@@ -346,7 +346,7 @@ func (x *ConsensusManager) v3CandidateFromState(next *types.RootTrustBaseV1, sta
 	}
 	body := q3format.BodyV3{Network: uint64(old.NetworkID), Epoch: next.Epoch, EarliestActivation: aMin, Members: members, RootThreshold: threshold,
 		StateSummary:     intentSummary(uint64(old.NetworkID), predecessor, attempt),
-		ChangeRecordHash: evmroot.D4CandidateContextHash(uint64(old.NetworkID), predecessor, attempt, candidate[:], aMin),
+		ChangeRecordHash: handoffstate.D4CandidateContextHash(uint64(old.NetworkID), predecessor, attempt, candidate[:], aMin),
 		PredecessorHash:  link, Config: cfg}
 	if err := body.Validate(); err != nil {
 		return none, errors.Join(ErrHandoffApproval, err)
@@ -391,7 +391,7 @@ func (x *ConsensusManager) opStageV3Candidate(body []byte, candidate [32]byte, a
 	if err != nil || !bytes.Equal(b.PredecessorHash, link) {
 		return fmt.Errorf("%w: the body does not name this node's installed tip as its predecessor", ErrHandoffApproval)
 	}
-	if !bytes.Equal(b.ChangeRecordHash, evmroot.D4CandidateContextHash(b.Network, predecessor, attempt, candidate[:], b.EarliestActivation)) {
+	if !bytes.Equal(b.ChangeRecordHash, handoffstate.D4CandidateContextHash(b.Network, predecessor, attempt, candidate[:], b.EarliestActivation)) {
 		return fmt.Errorf("%w: the body's change record is not the one this candidate and attempt determine", ErrHandoffApproval)
 	}
 	self := false
@@ -403,7 +403,7 @@ func (x *ConsensusManager) opStageV3Candidate(body []byte, candidate [32]byte, a
 	}
 	var staged evmassign.Candidate // the verified coupled candidate (zero for a root-only change)
 	if len(preimage) == 0 {
-		operator, err := evmroot.D4OperatorCandidateDigest(b.Members)
+		operator, err := handoffstate.D4OperatorCandidateDigest(b.Members)
 		if err != nil || operator != candidate {
 			return fmt.Errorf("%w: without a preimage the candidate must be the operator digest of the body's members", ErrHandoffApproval)
 		}

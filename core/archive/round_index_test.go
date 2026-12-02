@@ -5,7 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -40,7 +39,7 @@ func TestRoundLookupContextAndRestart(t *testing.T) {
 	}
 	q2, rec2 := q, *rec
 	rec2.Header = append(bytes.Clone(rec.Header), 0x08)
-	copy(q2.BlockHash[:], crypto.Keccak256(rec2.Header))
+	copy(q2.BlockHash[:], headerDigest(rec2.Header))
 	uc.InputRecord.RoundNumber = 8
 	uc.InputRecord.BlockHash = q2.BlockHash[:]
 	rec2.ResultingUC, err = types.Cbor.Marshal(&uc)
@@ -111,7 +110,7 @@ func TestLatestReceiptCompleteSkipsNewerV1AndSurvivesRestart(t *testing.T) {
 	q2, rec2 := q, *rec
 	rec2.Extensions = nil
 	rec2.Header = append(bytes.Clone(rec.Header), 0x08)
-	copy(q2.BlockHash[:], crypto.Keccak256(rec2.Header))
+	copy(q2.BlockHash[:], headerDigest(rec2.Header))
 	uc.InputRecord = &types.InputRecord{RoundNumber: 8, BlockHash: q2.BlockHash[:]}
 	rec2.ResultingUC, err = types.Cbor.Marshal(&uc)
 	if err != nil {

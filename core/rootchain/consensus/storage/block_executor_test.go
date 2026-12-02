@@ -31,7 +31,7 @@ func (f mockIRVerifier2) VerifyIRChangeReq(round, parentRound uint64, irChReq *d
 }
 
 func TestNewGenesisBlock(t *testing.T) {
-	b, err := NewGenesisBlock(5, crypto.SHA256)
+	b, err := NewGenesisBlock(5, crypto.SHA256, GenesisPins{})
 	require.NoError(t, err)
 	require.Equal(t, b.HashAlgo, crypto.SHA256)
 	require.Empty(t, b.ShardState.States)

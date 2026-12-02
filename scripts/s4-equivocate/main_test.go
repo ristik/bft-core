@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	gohex "encoding/hex"
 	"encoding/json"
+	"github.com/unicitynetwork/bft-core/evm/pos/evidence"
 	"os"
 	"path/filepath"
 	"testing"
@@ -163,7 +164,7 @@ func TestHarnessPairIsObservedAcrossTwoJournalsAndSubmittable(t *testing.T) {
 
 			net := sha256.Sum256([]byte("p85-network"))
 			exposure := sha256.Sum256([]byte("exposure"))
-			data, err := rootevidence.SubmitCalldata(net, o.cfg, rec, exposure)
+			data, err := posevidence.SubmitCalldata(net, o.cfg, rec, exposure)
 			require.NoError(t, err)
 			m := evidenceABI(t).Methods["submitEvidence"]
 			args, err := m.Inputs.Unpack(data[4:])

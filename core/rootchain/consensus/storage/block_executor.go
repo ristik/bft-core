@@ -20,7 +20,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -190,11 +190,6 @@ func newRootBlock(block *abdrc.CommittedBlock, hash crypto.Hash, orchestration O
 	}
 	if recovery {
 		// before anything is written: the head is consistent with the authenticated root and with itself
-		if block.GetRound() == rctypes.GenesisRootRound && localGenesis == nil {
-			if localGenesis, err = NewGenesisBlockOf(orchestration, hash, profile); err != nil {
-				return nil, fmt.Errorf("local genesis: %w", err)
-			}
-		}
 		if err := validateRecoveredHead(block, ut.RootHash(), hash, localGenesis); err != nil {
 			return nil, fmt.Errorf("invalid recovery state: %w", err)
 		}
@@ -630,11 +625,11 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 // freezeAssignmentRules are the validator weight rules the successor assignment of a Freeze companion is judged under: the unit rules for
 // the legacy and V2 companions, the bounded weights for a V3 one (the authority already admitted it under them: a weighted rotation out of
 // a unit epoch carries stakes the unit rules refuse).
-func freezeAssignmentRules(version uint64) evmassign.Rules {
+func freezeAssignmentRules(version uint64) trust.Rules {
 	if weightedCompanion(version) {
 		return weightvalidation.EVMRules(weightvalidation.ModeWeighted)
 	}
-	return evmassign.UnitRules
+	return trust.UnitRules
 }
 
 // verifyFreezeAssignment runs the EVM-state-dependent half of freeze
@@ -662,13 +657,13 @@ func verifyFreezeAssignment(companion []byte, si *ShardInfo, installed *types.Pa
 		}
 		// The legacy root-only companion carries no EVM binding: on a chain that requires coupling it must not change
 		// the committee (it could otherwise add a root entity without its delegated EVM key).
-		if evmassign.CouplingRequired(installed) {
+		if trust.CouplingRequired(installed) {
 			next, membersErr := rootOnlySuccessorMembers(fc, v3)
 			if membersErr != nil {
 				return errors.Join(ErrHandoffRecord, membersErr)
 			}
 			if !evmassign.SameCommittee(next, currentRoot) {
-				return errors.Join(ErrHandoffRecord, evmassign.ErrCoupling)
+				return errors.Join(ErrHandoffRecord, trust.ErrCoupling)
 			}
 		}
 		if pending {
@@ -736,7 +731,7 @@ func verifyOperatorCommitment(fc FreezeCompanion, v3 V3FreezeRules) error {
 		if err != nil {
 			return err
 		}
-		if digest, err = evmroot.D4OperatorCandidateDigest(b.Members); err != nil {
+		if digest, err = handoffstate.D4OperatorCandidateDigest(b.Members); err != nil {
 			return err
 		}
 	}

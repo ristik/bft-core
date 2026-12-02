@@ -11,9 +11,9 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/handshake"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -212,7 +212,7 @@ func TestConfiguredAdmissionDropsRetiredEpochAfterInstalledHandoff(t *testing.T)
 	c, fixture := newAdmissionTestClient(t, &admissionSink{}, &admissionTestNet{})
 	stale := fixture.respond(fixture.ucMine)
 	require.Equal(t, uint64(1), stale.UC.GetRootEpoch())
-	c.profile2 = &Profile2Consumer{verified: &evmroot.VerifiedHandoff{Epoch: 1}}
+	c.profile2 = &Profile2Consumer{verified: &handoffmodel.VerifiedHandoff{Epoch: 1}}
 	forwarded := errors.New("current epoch forwarded")
 	c.admission = &admissionTestSession{submitErr: forwarded, callbacks: AdmissionCallbacks{
 		AuthenticatedFeed: func(*types.UnicityCertificate, *certification.TechnicalRecord) {},
@@ -527,7 +527,7 @@ func TestProfile2HandshakeUsesInstalledEpochFloor(t *testing.T) {
 	c, f := newAdmissionTestClient(t, &admissionSink{}, net)
 	epochs := make(chan uint64, 2)
 	c.trustBaseStore = admissionEpochTrustStore{tb: f.tb, epochs: epochs}
-	c.profile2 = &Profile2Consumer{verified: &evmroot.VerifiedHandoff{Epoch: 1}}
+	c.profile2 = &Profile2Consumer{verified: &handoffmodel.VerifiedHandoff{Epoch: 1}}
 	c.admissionEpochSet = true
 	c.admissionEpoch = 1
 	require.NoError(t, c.sendHandshake(context.Background()))

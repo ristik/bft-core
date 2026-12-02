@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -250,7 +250,7 @@ func registryKindsImport(t *testing.T) Import {
 	s = mustBlock(t, s, 2, 101)
 	s = keep(s.AckBoundary(110, 1_000, label("result/J"), label("assignment/J"), 2, 0b01))
 	s = closure(s, 1, 111, 1_001, "G")
-	s = keep(s.RejectOutput(label("result/J2"), vrschema.RejExpired, 0, 0b0101, 120, 1_010))
+	s = keep(s.RejectOutput(label("result/J2"), recordcodec.RejExpired, 0, 0b0101, 120, 1_010))
 	s = mustCommit(t, s, 150, 3, 151, true)
 	s = mustBlock(t, s, 3, 151)
 	s = keep(s.AckBoundary(160, 1_020, label("result/native"), label("assignment/native"), 3, 0))

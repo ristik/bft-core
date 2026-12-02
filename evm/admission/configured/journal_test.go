@@ -13,10 +13,11 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/core/configuredprogress"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -81,7 +82,7 @@ func TestProposalJournalPreservesCurrentEpochStoreFailure(t *testing.T) {
 }
 
 func TestJournalAdmissionReportsActivatedEpoch(t *testing.T) {
-	a := &journalAdmission{epoch: 1, context: configuredprogress.Context{Observation: rootinput.ObservationContextV2{EpochAuthority: fixedJournalEpoch{current: 2}}}}
+	a := &journalAdmission{epoch: 1, context: configuredprogress.Context{Observation: observation.ObservationContextV2{EpochAuthority: fixedJournalEpoch{current: 2}}}}
 	require.EqualValues(t, 2, a.RootEpoch())
 	a.context.Observation.EpochAuthority = fixedJournalEpoch{current: 0}
 	require.EqualValues(t, 1, a.RootEpoch())
@@ -94,7 +95,7 @@ func TestJournalAdmissionDropsRetiredPendingResponse(t *testing.T) {
 	newerSeal := *uc.UnicitySeal
 	newerSeal.RootChainRoundNumber++
 	newer.UnicitySeal = &newerSeal
-	a := &journalAdmission{context: configuredprogress.Context{Observation: rootinput.ObservationContextV2{
+	a := &journalAdmission{context: configuredprogress.Context{Observation: observation.ObservationContextV2{
 		EpochAuthority: fixedJournalEpoch{current: 2},
 	}}, pendingUC: &newer, pendingTR: tr, pendingSince: time.Now(), pendingAttempts: 1}
 	require.NoError(t, a.Submit(context.Background(), uc, tr))
@@ -132,7 +133,7 @@ func TestJournalAdmissionDoesNotDriveRetiredCertificateAfterActivationDuringDeli
 		},
 		DeliverDurable: func(context.Context, *types.UnicityCertificate, *certification.TechnicalRecord) error {
 			driven = true
-			return rootinput.ErrV2Context
+			return observation.ErrV2Context
 		},
 	})
 	require.NoError(t, err)

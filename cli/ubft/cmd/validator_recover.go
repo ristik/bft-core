@@ -1,25 +1,5 @@
 package cmd
 
-// #1286: an in-place EVM-key change of a bonded PoS identity (`validator recover` after an authority loss, and `validator rotate` on the PoS
-// adapter). In PoS the generation is custody's frozen bond cycle and the binding words are VR's exact current binding or its nonzero staged
-// one (astra's ruling). The change is two transactions, VR's binding first (#1222, astra's REORDER):
-//
-//  1. VR.proposeBinding of the new words, with the root key's and the new EVM key's proofs over VR's binding digest (the new key's
-//     authority gives its proof with op 110 while its P85 signing is still gated). VR needs no delegation for it.
-//  2. After it confirms, the new key's authority verifies its P85 pin against VR (the confirmed binding names its node and key), signs the
-//     delegation possession, and ElectionPolicy.admitDelegation of the identical words lands at custody's current generation and nonces. It
-//     fences the old key: the old delegation no longer equals a VR binding, so no later snapshot selects the identity with the old key.
-//     Until it confirms an election can still freeze the old key against the current binding: the old authority stays stopped, and a
-//     result frozen with the dead key follows the normal expiry or recovery. The acknowledgement then installs the binding at the unchanged
-//     custody generation; the bond stays in its lots.
-//
-// A new EVM key is a new EVM node identity: a fresh shard node key (new EVM node id), a fresh authority volume and an empty shard data
-// directory, which join through the joiner path and activate at the boundary; the old node and authority stay stopped, their volumes and
-// the fail-stop marker preserved and never reused.
-//
-// Each step is skipped when its words are already in place (a resumed run compares the exact words after every confirmed transaction). A
-// staged binding that an open result froze is never replaced. The root key never changes here: root-key loss takes the exit path.
-
 import (
 	"bytes"
 	"context"
@@ -36,11 +16,10 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/spf13/cobra"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // authorityLifetimeMarker is the fail-stop marker the validator container writes into an authority volume before the authority process
@@ -82,7 +61,7 @@ func delegationOfBinding(b vrclient.Binding) vrclient.Delegation {
 
 // delegationBindingHash is ElectionPolicy's binding hash of (id, generation, binding): the hash a frozen member records.
 func delegationBindingHash(id, generation uint64, d vrclient.Delegation) [32]byte {
-	wid, wgen := vrschema.U64(id), vrschema.U64(generation)
+	wid, wgen := vrword.U64(id), vrword.U64(generation)
 	return [32]byte(ethcrypto.Keccak256(vrElectionBindingDomain[:], wid[:], wgen[:], d.RootNodeID[:], ethcrypto.Keccak256(d.RootKey),
 		d.EvmNodeID[:], ethcrypto.Keccak256(d.EvmKey), common.LeftPadBytes(d.OperatorPayee[:], 32)))
 }

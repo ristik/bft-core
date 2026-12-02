@@ -12,7 +12,7 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rpc"
-
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -259,8 +259,8 @@ func (c *Client) Activations(ctx context.Context) ([]Activation, error) {
 	if err := c.vr(ctx, "activationCount", &n); err != nil {
 		return nil, err
 	}
-	if n > vrschema.MaxActivations { // the schedule is bounded by the schema: an answer beyond it is refused before anything is allocated or read
-		return nil, fmt.Errorf("%w: activationCount %d exceeds the schema's %d", ErrVR, n, vrschema.MaxActivations)
+	if n > epochrules.MaxActivations { // the schedule is bounded by the schema: an answer beyond it is refused before anything is allocated or read
+		return nil, fmt.Errorf("%w: activationCount %d exceeds the schema's %d", ErrVR, n, epochrules.MaxActivations)
 	}
 	out := make([]Activation, 0, n)
 	for i := uint32(0); i < n; i++ {

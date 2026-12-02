@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -173,7 +173,7 @@ func TestPendingJoinChecksAuthenticatedExecutionChain(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pin := posPin()
-			pin.ChainID = vrschema.U64(tc.pin)
+			pin.ChainID = vrword.U64(tc.pin)
 			src := newFakePos()
 			src.view.ChainID = pin.ChainID
 			a, err := New(enroll, currentTrust{base: f.Old}, WithLineage(f.Old, f.UTB),
@@ -191,7 +191,7 @@ func TestPendingJoinChecksAuthenticatedExecutionChain(t *testing.T) {
 				require.True(t, result.Advanced)
 				require.NoError(t, a.SetPosPolicy(t.Context(), pin))
 				other := pin
-				other.ChainID = vrschema.U64(8)
+				other.ChainID = vrword.U64(8)
 				require.ErrorIs(t, a.SetPosPolicy(t.Context(), other), ErrPosPolicyConflict)
 			} else {
 				require.ErrorIs(t, err, tc.wantErr)

@@ -8,18 +8,19 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 func TestKindsAreTheSchemaKinds(t *testing.T) {
-	for k, want := range map[Kind]uint8{KindSessionClosed: vrschema.RecSessionClosed, KindAck: vrschema.RecAck, KindRecoveryAck: vrschema.RecRecoveryAck,
-		KindClosure: vrschema.RecClosure, KindRetirement: vrschema.RecRetirement, KindBoundary: vrschema.RecBoundary,
-		KindOutputRejected: vrschema.RecOutputRejected, KindHolderRetirement: vrschema.RecHolderRetirement} {
+	for k, want := range map[Kind]uint8{KindSessionClosed: recordcodec.RecSessionClosed, KindAck: recordcodec.RecAck, KindRecoveryAck: recordcodec.RecRecoveryAck,
+		KindClosure: recordcodec.RecClosure, KindRetirement: recordcodec.RecRetirement, KindBoundary: recordcodec.RecBoundary,
+		KindOutputRejected: recordcodec.RecOutputRejected, KindHolderRetirement: recordcodec.RecHolderRetirement} {
 		require.EqualValues(t, want, k)
-		require.Equal(t, len(vrschema.RecordWordTypes[want]), payloadWords[k], "kind %d", k)
+		require.Equal(t, len(recordcodec.RecordWordTypes[want]), payloadWords[k], "kind %d", k)
 	}
-	require.Len(t, payloadWords, len(vrschema.RecordWordTypes))
+	require.Len(t, payloadWords, len(recordcodec.RecordWordTypes))
 }
 
 // The frozen record.decode and record.width vectors (bft-core testvectors/validator-registry/encoding.json): the payload check every
@@ -94,9 +95,9 @@ func TestAckBoundaryPrimary(t *testing.T) {
 	require.Equal(t, KindBoundary, recs[1].Kind)
 	require.Equal(t, recs[0].ID, recs[1].Predecessor)
 	require.Equal(t, Anchor{recs[0].Progress, recs[0].UCTime}, Anchor{recs[1].Progress, recs[1].UCTime})
-	b, err := vrschema.DecodeBoundary(recs[1].Data)
+	b, err := recordcodec.DecodeBoundary(recs[1].Data)
 	require.NoError(t, err)
-	require.Equal(t, vrschema.Boundary{ResultID: id32(0xa1), ChangesEpoch: 2, InstalledRootEpoch: 2, InstalledShardEpoch: 7, ActivationRound: 101,
+	require.Equal(t, recordcodec.Boundary{ResultID: id32(0xa1), ChangesEpoch: 2, InstalledRootEpoch: 2, InstalledShardEpoch: 7, ActivationRound: 101,
 		RejectedBitmap: 0b101}, b)
 	require.EqualValues(t, 2, next.Count)
 	require.True(t, next.IsResolved(id32(0xa1)))
@@ -114,9 +115,9 @@ func TestAckBoundaryRecovery(t *testing.T) {
 	_, recs, err := s.AckBoundary(140, 1_000, id32(0xa1), id32(0xb2), 9, 0)
 	require.NoError(t, err)
 	require.Equal(t, []Kind{KindRecoveryAck, KindBoundary}, kinds(recs))
-	b, err := vrschema.DecodeBoundary(recs[1].Data)
+	b, err := recordcodec.DecodeBoundary(recs[1].Data)
 	require.NoError(t, err)
-	require.Equal(t, vrschema.Boundary{ResultID: id32(0xa1), ChangesEpoch: 2, InstalledRootEpoch: 3, InstalledShardEpoch: 9, ActivationRound: 131,
+	require.Equal(t, recordcodec.Boundary{ResultID: id32(0xa1), ChangesEpoch: 2, InstalledRootEpoch: 3, InstalledShardEpoch: 9, ActivationRound: 131,
 		Recovered: true}, b)
 
 	// a K that is not one root epoch after J has no boundary: nothing is projected
@@ -132,13 +133,13 @@ func TestAckBoundaryRecovery(t *testing.T) {
 
 func TestRejectOutputProjectsThePairOnce(t *testing.T) {
 	s := NewState(1, 1)
-	next, recs, err := s.RejectOutput(id32(0xc1), vrschema.RejExpired, 0, 0b11, 50, 1_000)
+	next, recs, err := s.RejectOutput(id32(0xc1), recordcodec.RejExpired, 0, 0b11, 50, 1_000)
 	require.NoError(t, err)
 	require.Equal(t, []Kind{KindOutputRejected, KindSessionClosed}, kinds(recs))
 	require.Equal(t, id32(0xc1), [32]byte(recs[1].Data))
-	o, err := vrschema.DecodeOutputRejected(recs[0].Data)
+	o, err := recordcodec.DecodeOutputRejected(recs[0].Data)
 	require.NoError(t, err)
-	require.Equal(t, vrschema.OutputRejected{ResultID: id32(0xc1), Reason: vrschema.RejExpired, ReadyBitmap: 0b11}, o)
+	require.Equal(t, recordcodec.OutputRejected{ResultID: id32(0xc1), Reason: recordcodec.RejExpired, ReadyBitmap: 0b11}, o)
 	require.NoError(t, Verify(recs))
 	// the frozen pair is vrschema's projection of the same data
 	pair, err := vrschema.ProjectRejectResult(recs[0].Data)
@@ -146,7 +147,7 @@ func TestRejectOutputProjectsThePairOnce(t *testing.T) {
 	require.Equal(t, recs[0].Data, pair[0][1])
 	require.Equal(t, recs[1].Data, pair[1][1])
 
-	_, _, err = next.RejectOutput(id32(0xc1), vrschema.RejInvalidated, 0, 0, 51, 1_000)
+	_, _, err = next.RejectOutput(id32(0xc1), recordcodec.RejInvalidated, 0, 0, 51, 1_000)
 	require.ErrorIs(t, err, ErrResultResolved)
 	_, _, err = next.SessionClosed(id32(0xc1), 51, 1_000)
 	require.ErrorIs(t, err, ErrResultResolved)
@@ -157,8 +158,8 @@ func TestRejectOutputProjectsThePairOnce(t *testing.T) {
 		ready  uint16
 		id     [32]byte
 	}{
-		"reason 0": {0, 0, 0, id32(1)}, "reason 4": {4, 0, 0, id32(1)}, "member outside Invalid": {vrschema.RejExpired, 3, 0, id32(1)},
-		"bitmap outside Expired": {vrschema.RejInvalid, 0, 1, id32(1)}, "zero result": {vrschema.RejInvalidated, 0, 0, [32]byte{}},
+		"reason 0": {0, 0, 0, id32(1)}, "reason 4": {4, 0, 0, id32(1)}, "member outside Invalid": {recordcodec.RejExpired, 3, 0, id32(1)},
+		"bitmap outside Expired": {recordcodec.RejInvalid, 0, 1, id32(1)}, "zero result": {recordcodec.RejInvalidated, 0, 0, [32]byte{}},
 	} {
 		before := s.Digest()
 		_, _, err := s.RejectOutput(c.id, c.reason, c.member, c.ready, 50, 1_000)
@@ -166,9 +167,9 @@ func TestRejectOutputProjectsThePairOnce(t *testing.T) {
 		require.Equal(t, before, s.Digest(), name)
 	}
 	// an Invalid rejection names its member
-	_, recs, err = s.RejectOutput(id32(0xc2), vrschema.RejInvalid, 4, 0, 50, 1_000)
+	_, recs, err = s.RejectOutput(id32(0xc2), recordcodec.RejInvalid, 4, 0, 50, 1_000)
 	require.NoError(t, err)
-	o, err = vrschema.DecodeOutputRejected(recs[0].Data)
+	o, err = recordcodec.DecodeOutputRejected(recs[0].Data)
 	require.NoError(t, err)
 	require.EqualValues(t, 4, o.MemberID)
 }
@@ -180,9 +181,9 @@ func TestHolderRetireIsOncePerHolderKey(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, rec)
 	require.Equal(t, KindHolderRetirement, rec.Kind)
-	h, err := vrschema.DecodeHolderRetirement(rec.Data)
+	h, err := recordcodec.DecodeHolderRetirement(rec.Data)
 	require.NoError(t, err)
-	require.Equal(t, vrschema.HolderRetirement{Holder: 0, ID: 5, Generation: 1, RefDigest: id32(7)}, h)
+	require.Equal(t, recordcodec.HolderRetirement{Holder: 0, ID: 5, Generation: 1, RefDigest: id32(7)}, h)
 	ref, ok := s1.IsHolderRetired(0, 5, 1)
 	require.True(t, ok)
 	require.Equal(t, id32(7), ref)
@@ -206,7 +207,7 @@ func TestHolderRetireIsOncePerHolderKey(t *testing.T) {
 	// early and out-of-range refusals
 	_, _, err = s3.HolderRetire(2, 5, 1, id32(7), 1_000, 62, 1_000)
 	require.ErrorIs(t, err, ErrRetireEarly)
-	_, _, err = s3.HolderRetire(vrschema.MaxHolders, 5, 1, id32(7), 0, 62, 1_000)
+	_, _, err = s3.HolderRetire(recordcodec.MaxHolders, 5, 1, id32(7), 0, 62, 1_000)
 	require.ErrorIs(t, err, ErrPayload)
 	// order: inserted below an existing key
 	s4, _, err := s3.HolderRetire(0, 2, 9, id32(1), 0, 62, 1_000)
@@ -280,19 +281,19 @@ func TestVerifyRefusesNonCanonicalNewKinds(t *testing.T) {
 
 // vrschemaVerdict is the frozen reference's verdict on a payload: its width and word check, and for kinds 6 to 9 its strict decoder.
 func vrschemaVerdict(kind Kind, data []byte) bool {
-	if err := vrschema.CheckRecordPayload(uint8(kind), data); err != nil {
+	if err := recordcodec.CheckRecordPayload(uint8(kind), data); err != nil {
 		return false
 	}
 	var err error
 	switch kind {
 	case KindBoundary:
-		_, err = vrschema.DecodeBoundary(data)
+		_, err = recordcodec.DecodeBoundary(data)
 	case KindOutputRejected:
-		_, err = vrschema.DecodeOutputRejected(data)
+		_, err = recordcodec.DecodeOutputRejected(data)
 	case KindHolderRetirement:
-		_, err = vrschema.DecodeHolderRetirement(data)
+		_, err = recordcodec.DecodeHolderRetirement(data)
 	case KindPoPMissed:
-		_, err = vrschema.DecodePoPMissed(data)
+		_, err = recordcodec.DecodePoPMissed(data)
 	}
 	return err == nil
 }
@@ -323,19 +324,19 @@ func TestPayloadRulesAreVrschemas(t *testing.T) {
 		// and the projection's own encodings
 		switch kind {
 		case KindBoundary:
-			require.Equal(t, vrschema.Boundary{ResultID: id32(1), ChangesEpoch: 5, InstalledRootEpoch: 6, InstalledShardEpoch: 8, ActivationRound: 9,
+			require.Equal(t, recordcodec.Boundary{ResultID: id32(1), ChangesEpoch: 5, InstalledRootEpoch: 6, InstalledShardEpoch: 8, ActivationRound: 9,
 				Recovered: true, RejectedBitmap: 3}.Encode(), BoundaryPayload(id32(1), 5, 6, 8, 9, true, 3))
 		case KindOutputRejected:
-			require.Equal(t, vrschema.OutputRejected{ResultID: id32(1), Reason: 3, MemberID: 4}.Encode(), OutputRejectedPayload(id32(1), 3, 4, 0))
+			require.Equal(t, recordcodec.OutputRejected{ResultID: id32(1), Reason: 3, MemberID: 4}.Encode(), OutputRejectedPayload(id32(1), 3, 4, 0))
 		case KindHolderRetirement:
-			require.Equal(t, vrschema.HolderRetirement{Holder: 7, ID: 1, Generation: 2, RefDigest: id32(9)}.Encode(), HolderRetirementPayload(7, 1, 2, id32(9)))
+			require.Equal(t, recordcodec.HolderRetirement{Holder: 7, ID: 1, Generation: 2, RefDigest: id32(9)}.Encode(), HolderRetirementPayload(7, 1, 2, id32(9)))
 		case KindPoPMissed:
-			require.Equal(t, vrschema.PoPMissed{ResultID: id32(1), Deadline: 7, MissedBitmap: 0x10}.Encode(), PoPMissedPayload(id32(1), 7, 0x10))
+			require.Equal(t, recordcodec.PoPMissed{ResultID: id32(1), Deadline: 7, MissedBitmap: 0x10}.Encode(), PoPMissedPayload(id32(1), 7, 0x10))
 		}
 	}
 	require.Greater(t, n, 10_000)
-	require.EqualValues(t, vrschema.MaxHolders, MaxHolders)
-	require.Equal(t, []uint8{vrschema.RejExpired, vrschema.RejInvalidated, vrschema.RejInvalid}, []uint8{RejectExpired, RejectInvalidated, RejectInvalid})
+	require.EqualValues(t, recordcodec.MaxHolders, MaxHolders)
+	require.Equal(t, []uint8{recordcodec.RejExpired, recordcodec.RejInvalidated, recordcodec.RejInvalid}, []uint8{RejectExpired, RejectInvalidated, RejectInvalid})
 	for k, bits := range payloadWordBits {
 		require.Len(t, bits, payloadWords[k])
 	}
@@ -350,31 +351,31 @@ func wordOf(v uint64) (w [32]byte) {
 // vrschema's projection; misses outside an expiry project nothing.
 func TestRejectOutputMissedProjectsTheMissBetweenThePair(t *testing.T) {
 	s := NewState(1, 1)
-	next, recs, err := s.RejectOutputMissed(id32(0xc1), vrschema.RejExpired, 0, 0b01111, 4_200, 0b10000, 50, 1_000)
+	next, recs, err := s.RejectOutputMissed(id32(0xc1), recordcodec.RejExpired, 0, 0b01111, 4_200, 0b10000, 50, 1_000)
 	require.NoError(t, err)
 	require.Equal(t, []Kind{KindOutputRejected, KindPoPMissed, KindSessionClosed}, kinds(recs))
 	require.Equal(t, recs[0].Progress, recs[1].Progress)
 	require.Equal(t, recs[1].Progress, recs[2].Progress)
-	m, err := vrschema.DecodePoPMissed(recs[1].Data)
+	m, err := recordcodec.DecodePoPMissed(recs[1].Data)
 	require.NoError(t, err)
-	require.Equal(t, vrschema.PoPMissed{ResultID: id32(0xc1), Deadline: 4_200, MissedBitmap: 0b10000}, m)
+	require.Equal(t, recordcodec.PoPMissed{ResultID: id32(0xc1), Deadline: 4_200, MissedBitmap: 0b10000}, m)
 	require.NoError(t, Verify(recs))
-	three, err := vrschema.ProjectRejectResultMissed(recs[0].Data, vrschema.PoPMissed{Deadline: 4_200, MissedBitmap: 0b10000})
+	three, err := vrschema.ProjectRejectResultMissed(recs[0].Data, recordcodec.PoPMissed{Deadline: 4_200, MissedBitmap: 0b10000})
 	require.NoError(t, err)
 	require.Len(t, three, 3)
 	for i := range three {
 		require.Equal(t, recs[i].Data, three[i][1])
 	}
-	_, _, err = next.RejectOutputMissed(id32(0xc1), vrschema.RejExpired, 0, 0, 4_200, 1, 51, 1_000)
+	_, _, err = next.RejectOutputMissed(id32(0xc1), recordcodec.RejExpired, 0, 0, 4_200, 1, 51, 1_000)
 	require.ErrorIs(t, err, ErrResultResolved)
 	before := s.Digest()
-	_, _, err = s.RejectOutputMissed(id32(0xc3), vrschema.RejInvalidated, 0, 0, 4_200, 1, 50, 1_000)
+	_, _, err = s.RejectOutputMissed(id32(0xc3), recordcodec.RejInvalidated, 0, 0, 4_200, 1, 50, 1_000)
 	require.ErrorIs(t, err, ErrPayload)
 	require.Equal(t, before, s.Digest())
 	// no miss: the ordinary pair, byte for byte RejectOutput's
-	_, plain, err := s.RejectOutputMissed(id32(0xc1), vrschema.RejExpired, 0, 0b11, 0, 0, 50, 1_000)
+	_, plain, err := s.RejectOutputMissed(id32(0xc1), recordcodec.RejExpired, 0, 0b11, 0, 0, 50, 1_000)
 	require.NoError(t, err)
-	_, want, err := s.RejectOutput(id32(0xc1), vrschema.RejExpired, 0, 0b11, 50, 1_000)
+	_, want, err := s.RejectOutput(id32(0xc1), recordcodec.RejExpired, 0, 0b11, 50, 1_000)
 	require.NoError(t, err)
 	require.Equal(t, want, plain)
 }

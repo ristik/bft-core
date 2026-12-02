@@ -4,7 +4,10 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -17,7 +20,7 @@ type FoldContext struct {
 	Installed          map[types.PartitionShardID]*types.PartitionDescriptionRecord
 	EVMPartition       types.PartitionID
 	ControlPartition   types.PartitionID
-	Schedule           []vrschema.Activation
+	Schedule           []epochrules.Activation
 }
 
 // Input is the vrschema FoldInput of the committed state: the installed configurations keyed by (partition, ShardID.Bytes()), the
@@ -25,7 +28,7 @@ type FoldContext struct {
 func (f FoldContext) Input() vrschema.FoldInput {
 	in := vrschema.FoldInput{Network: f.Network, SuccessorRootEpoch: f.SuccessorRootEpoch, Installed: map[vrschema.ShardKey]*types.PartitionDescriptionRecord{},
 		ReservedPartitions: []uint32{0xFFFFFFFF, 0xFFFFFFFE, uint32(f.EVMPartition), uint32(f.ControlPartition)},
-		PartitionCeiling:   vrschema.PartitionCeiling, Schedule: append([]vrschema.Activation(nil), f.Schedule...)}
+		PartitionCeiling:   vrschema.PartitionCeiling, Schedule: append([]epochrules.Activation(nil), f.Schedule...)}
 	for _, pdr := range f.Installed {
 		if pdr == nil {
 			continue
@@ -67,7 +70,7 @@ type Change struct {
 	Kind      uint8
 	Derived   uint64
 	Shard     vrschema.ShardKey
-	Expected  vrschema.Word
+	Expected  vrword.Word
 	Successor *types.PartitionDescriptionRecord
 }
 
@@ -93,11 +96,11 @@ func AcceptedChanges(rc []vrschema.RegistryChange, verdicts []uint8) ([]Change, 
 			return nil, err
 		}
 		var raw []byte
-		var expected vrschema.Word
+		var expected vrword.Word
 		if k == vrschema.KindAddPartition {
 			raw = v[0].([]byte)
 		} else {
-			raw, expected = v[3].([]byte), v[2].(vrschema.Word)
+			raw, expected = v[3].([]byte), v[2].(vrword.Word)
 		}
 		var pdr types.PartitionDescriptionRecord
 		if err := types.Cbor.Unmarshal(raw, &pdr); err != nil {
@@ -171,7 +174,7 @@ func Install(changes []Change, installed map[types.PartitionShardID]*types.Parti
 					return nil, fmt.Errorf("%w: AddPartition %d: partition %d is installed", ErrInstall, c.ID, key.PartitionID)
 				}
 			}
-			if added[key.PartitionID] || c.Successor.Epoch != 0 || c.Successor.PartitionTypeID == evmassign.EVMPartitionTypeID || c.Successor.ShardID.Length() != 0 {
+			if added[key.PartitionID] || c.Successor.Epoch != 0 || c.Successor.PartitionTypeID == epochtrust.EVMPartitionTypeID || c.Successor.ShardID.Length() != 0 {
 				return nil, fmt.Errorf("%w: AddPartition %d is not a new non-EVM unsplit configuration at epoch 0", ErrInstall, c.ID)
 			}
 			for _, r := range reserved {
@@ -182,10 +185,10 @@ func Install(changes []Change, installed map[types.PartitionShardID]*types.Parti
 			added[key.PartitionID] = true
 		case vrschema.KindReplaceAggregator, vrschema.KindUpdatePartition:
 			cur := installed[key]
-			if cur == nil || cur.PartitionTypeID == evmassign.EVMPartitionTypeID {
+			if cur == nil || cur.PartitionTypeID == epochtrust.EVMPartitionTypeID {
 				return nil, fmt.Errorf("%w: change %d: no installed non-EVM configuration of shard %v", ErrInstall, c.ID, c.Shard)
 			}
-			h, err := evmassign.PDRHash(cur)
+			h, err := epochtrust.PDRHash(cur)
 			if err != nil {
 				return nil, errors.Join(ErrInstall, err)
 			}
@@ -198,7 +201,7 @@ func Install(changes []Change, installed map[types.PartitionShardID]*types.Parti
 		if err := InstallFence(c.Successor, available); err != nil {
 			return nil, err
 		}
-		a, err := evmassign.Activate(c.Successor, activation)
+		a, err := epochtrust.Activate(c.Successor, activation)
 		if err != nil {
 			return nil, errors.Join(ErrInstall, err)
 		}

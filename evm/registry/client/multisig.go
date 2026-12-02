@@ -15,7 +15,7 @@ import (
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -289,7 +289,7 @@ func FeeParamsPayload(baseFeeFloor, changeDenominator uint64, collector ethcommo
 
 // ScheduleActivationPayload is the kind 9 payload: ScheduleActivation(ruleId, releaseDigest, rootEpoch, notBeforeUcTime, label).
 func ScheduleActivationPayload(ruleID, releaseDigest [32]byte, rootEpoch, notBeforeUcTime uint64, label string) ([]byte, error) {
-	return vrschema.EncodeChange(KindScheduleActivation, vrschema.Word(ruleID), vrschema.Word(releaseDigest), rootEpoch, notBeforeUcTime, label)
+	return vrschema.EncodeChange(KindScheduleActivation, vrword.Word(ruleID), vrword.Word(releaseDigest), rootEpoch, notBeforeUcTime, label)
 }
 
 // ForceRemovePayload is the kind 10 payload.
@@ -320,7 +320,7 @@ func DescribeChange(kind uint8, payload []byte) string {
 			parts = append(parts, fmt.Sprintf("%s=%q", name, Clean(x)))
 		case [20]byte:
 			parts = append(parts, fmt.Sprintf("%s=%s", name, ethcommon.Address(x).Hex()))
-		case vrschema.Word:
+		case vrword.Word:
 			parts = append(parts, fmt.Sprintf("%s=%s", name, vrschema.Hexw(x)))
 		case []byte:
 			if len(x) > 32 {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network"
@@ -34,7 +35,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"github.com/unicitynetwork/bft-core/monitoring"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -105,6 +105,7 @@ type (
 		// continue without waiting validator to consume the response
 		ucSink             chan []*certification.CertificationResponse
 		params             *Parameters
+		genesis            storage.GenesisPins
 		id                 peer.ID
 		net                RootNet
 		pacemaker          *Pacemaker
@@ -171,10 +172,11 @@ type (
 		// proposalRequestCheck, when set (tests), replaces the verification requestStillValid applies
 		proposalRequestCheck func(round, parentRound uint64, r *drctypes.IRChangeReq) error
 		posPrefetching       atomic.Int32
-		posQueue             posSubmissions                   // submitted Retirement and RejectResult controls waiting for a leader
-		witnesses            WitnessFetcher                   // nil: control witnesses are only what the store already holds
-		q3                   Q3Authority                      // the verified Q3 history, nil when the binary does not know it
-		vr                   *vrHandoff                       // the VR handoff root side (EnableVRHandoff); nil off VR mode. Kept across an in-process switch: its sources and outputs are of committed history, and a held certificate of the old epoch never matches the new one
+		posQueue             posSubmissions // submitted Retirement and RejectResult controls waiting for a leader
+		witnesses            WitnessFetcher // nil: control witnesses are only what the store already holds
+		q3                   Q3Authority    // the verified Q3 history, nil when the binary does not know it
+		vr                   *vrHandoff     // the VR handoff root side (EnableVRHandoff); nil off VR mode. Kept across an in-process switch: its sources and outputs are of committed history, and a held certificate of the old epoch never matches the new one
+		vrRecordsForRound    func(round uint64, parent *storage.ExecutedBlock, parentQC *drctypes.QuorumCert) ([][]byte, error)
 		v3Planned            atomic.Pointer[V3Candidate]      // the last candidate PlanV3Candidate derived: the exact body the members declared readiness for
 		q3Staged             atomic.Pointer[Q3Staged]         // the V3 candidate this validator last derived for its operator
 		q3StagedEVM          atomic.Pointer[stagedEVMMembers] // the EVM validators of the successor assignment of the candidate last staged here
@@ -244,6 +246,7 @@ func NewConsensusManager(
 	signer abcrypto.Signer,
 	rcDB PersistentStore,
 	observe Observability,
+	genesis storage.GenesisPins,
 	opts ...Option,
 ) (*ConsensusManager, error) {
 	// Sanity checks
@@ -323,7 +326,7 @@ func NewConsensusManager(
 		}
 	}
 	// init storage
-	bStore, err := storage.New(cParams.HashAlgorithm, store, orchestration, log, cParams.NetworkProfileVersion)
+	bStore, err := storage.New(cParams.HashAlgorithm, store, orchestration, log, genesis, cParams.NetworkProfileVersion)
 	if err != nil {
 		return nil, fmt.Errorf("consensus block storage init failed: %w", err)
 	}
@@ -333,11 +336,11 @@ func NewConsensusManager(
 	if b, err := bStore.Block(drctypes.GenesisRootRound); err == nil && b.Qc != nil {
 		genesisQC = b.Qc
 	} else {
-		genesis, err := storage.NewGenesisBlockOf(orchestration, crypto.SHA256, cParams.NetworkProfileVersion)
+		genesisBlock, err := storage.NewGenesisBlock(orchestration.NetworkID(), crypto.SHA256, genesis, cParams.NetworkProfileVersion)
 		if err != nil {
 			return nil, fmt.Errorf("deriving the genesis QC: %w", err)
 		}
-		genesisQC = genesis.CommitQc
+		genesisQC = genesisBlock.CommitQc
 	}
 	pin, err := drctypes.GenesisPinOf(genesisQC)
 	if err != nil {
@@ -481,6 +484,7 @@ func NewConsensusManager(
 		ucSink:           make(chan []*certification.CertificationResponse, 1),
 		deferredReady:    make(chan struct{}, 1),
 		params:           cParams,
+		genesis:          genesis.Clone(),
 		id:               nodeID,
 		net:              net,
 		pacemaker:        pm,

@@ -10,8 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/ethereum/go-ethereum/crypto"
 )
 
 // The on-disk layouts of a record (bft-core#1049).
@@ -187,7 +185,7 @@ func assemble(q Request, v2 bool, f map[string][]byte) (*Record, error) {
 			rec.Extensions[k] = v
 		}
 	}
-	if !validRecord(rec) || recordV2(rec) != v2 || !bytes.Equal(crypto.Keccak256(rec.Header), q.BlockHash[:]) {
+	if !validRecord(rec) || recordV2(rec) != v2 || !bytes.Equal(headerDigest(rec.Header), q.BlockHash[:]) {
 		return nil, ErrCorrupt
 	}
 	return rec, nil
@@ -495,7 +493,7 @@ func DirectoryLayoutFiles(q Request, rec *Record, variant bool) (string, map[str
 	if err != nil {
 		return "", nil, err
 	}
-	if !bytes.Equal(crypto.Keccak256(rec.Header), q.BlockHash[:]) {
+	if !bytes.Equal(headerDigest(rec.Header), q.BlockHash[:]) {
 		return "", nil, ErrInvalid
 	}
 	name, err := location(q, recordV2(rec))

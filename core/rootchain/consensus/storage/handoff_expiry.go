@@ -6,8 +6,8 @@ import (
 	"math/bits"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )

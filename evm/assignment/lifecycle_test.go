@@ -13,6 +13,8 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/continuity"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -23,13 +25,13 @@ type lifecycleWorld struct {
 	keys     map[string]keyed
 	current  *types.PartitionDescriptionRecord // installed, bound to K
 	k        []Identity
-	kRoot    []RootMember
+	kRoot    []epochtrust.RootMember
 	baseHash [32]byte
 	body     [32]byte // the predecessor root body of J
 	policy   continuity.Policy
 
-	jRoot     []RootMember
-	jBindings []Binding
+	jRoot     []epochtrust.RootMember
+	jBindings []epochtrust.Binding
 	jIDs      []Identity
 	jSucc     *types.PartitionDescriptionRecord
 	auth      *Authorization
@@ -37,7 +39,7 @@ type lifecycleWorld struct {
 	installed *types.PartitionDescriptionRecord // J activated
 }
 
-func bind(r, e string) Binding { return Binding{RootNodeID: r, EVMNodeID: e} }
+func bind(r, e string) epochtrust.Binding { return epochtrust.Binding{RootNodeID: r, EVMNodeID: e} }
 
 var testPolicy = continuity.Policy{MaxM: 4, MaxDistNum: 1, MaxDistDen: 2}
 
@@ -75,11 +77,11 @@ func newLifecycleWorldWith(t *testing.T, mk func(t *testing.T, id string) keyed)
 	for _, k := range old {
 		w.keys[k.id] = k
 	}
-	w.kRoot = []RootMember{{NodeID: "r1"}, {NodeID: "r2"}, {NodeID: "r3"}, {NodeID: "r4"}}
+	w.kRoot = []epochtrust.RootMember{{NodeID: "r1"}, {NodeID: "r2"}, {NodeID: "r3"}, {NodeID: "r4"}}
 	for i := range w.kRoot {
 		w.kRoot[i].Key, w.kRoot[i].Weight = bytes.Repeat([]byte{byte(10 + i)}, 33), 1
 	}
-	kb := []Binding{bind("r1", "a"), bind("r2", "b"), bind("r3", "c"), bind("r4", "d")}
+	kb := []epochtrust.Binding{bind("r1", "a"), bind("r2", "b"), bind("r3", "c"), bind("r4", "d")}
 	w.k = identitiesFor(w.kRoot, cur, kb, "")
 	w.baseHash = mustAssignment(t, cur, w.k)
 	w.auth = authFor(5, w.body[:], w.baseHash, w.k)
@@ -87,14 +89,14 @@ func newLifecycleWorldWith(t *testing.T, mk func(t *testing.T, id string) keyed)
 	// J: r5 (EVM e) takes r4's place.
 	e := mk(t, "e")
 	w.keys["e"] = e
-	w.jRoot = append(append([]RootMember(nil), w.kRoot[:3]...), RootMember{NodeID: "r5", Key: bytes.Repeat([]byte{20}, 33), Weight: 1})
-	w.jBindings = []Binding{bind("r1", "a"), bind("r2", "b"), bind("r3", "c"), bind("r5", "e")}
-	succ, err := NewSuccessor(cur, []*types.NodeInfo{old[0].info, old[1].info, old[2].info, e.info})
+	w.jRoot = append(append([]epochtrust.RootMember(nil), w.kRoot[:3]...), epochtrust.RootMember{NodeID: "r5", Key: bytes.Repeat([]byte{20}, 33), Weight: 1})
+	w.jBindings = []epochtrust.Binding{bind("r1", "a"), bind("r2", "b"), bind("r3", "c"), bind("r5", "e")}
+	succ, err := epochtrust.NewSuccessor(cur, []*types.NodeInfo{old[0].info, old[1].info, old[2].info, e.info})
 	require.NoError(t, err)
 	w.jSucc = succ
 	w.jIDs = identitiesFor(w.jRoot, succ, w.jBindings, "")
 	w.j = w.primary(t, w.jIDs, w.jRoot, w.jBindings, succ, w.auth, 0)
-	w.installed, err = Activate(succ, 40)
+	w.installed, err = epochtrust.Activate(succ, 40)
 	require.NoError(t, err)
 	return w
 }
@@ -107,7 +109,7 @@ func mustAssignment(t *testing.T, succ *types.PartitionDescriptionRecord, ids []
 }
 
 // primary builds and signs a primary candidate whose proofs are by the keys of the world.
-func (w *lifecycleWorld) primary(t *testing.T, ids []Identity, root []RootMember, bindings []Binding, succ *types.PartitionDescriptionRecord, auth *Authorization, attempt uint64) Candidate {
+func (w *lifecycleWorld) primary(t *testing.T, ids []Identity, root []epochtrust.RootMember, bindings []epochtrust.Binding, succ *types.PartitionDescriptionRecord, auth *Authorization, attempt uint64) Candidate {
 	t.Helper()
 	ctx := PoPContext{Network: 5, Predecessor: w.body, Attempt: attempt, Identities: mustDigest(t, ids)}
 	var pops []PoP
@@ -118,7 +120,7 @@ func (w *lifecycleWorld) primary(t *testing.T, ids []Identity, root []RootMember
 	}
 	raw, err := types.Cbor.Marshal(succ)
 	require.NoError(t, err)
-	old, err := PDRHash(w.current)
+	old, err := epochtrust.PDRHash(w.current)
 	require.NoError(t, err)
 	return Candidate{Version: CandidateVersion, Kind: KindPrimary, Network: 5, Predecessor: bytes.Clone(w.body[:]), Attempt: attempt, RootMembers: root,
 		OldShardEpoch: w.current.Epoch, OldActiveHash: old[:], Assignment: raw, PoPs: pops, Bindings: bindings, Identities: ids, Authorization: auth}
@@ -131,7 +133,7 @@ func (w *lifecycleWorld) recovery(t *testing.T) (Candidate, *types.PartitionDesc
 	require.NoError(t, err)
 	raw, err := types.Cbor.Marshal(succ)
 	require.NoError(t, err)
-	old, err := PDRHash(w.installed)
+	old, err := epochtrust.PDRHash(w.installed)
 	require.NoError(t, err)
 	next := [32]byte{2}
 	return Candidate{Version: CandidateVersion, Kind: KindRecovery, Network: 5, Predecessor: next[:], Attempt: 1, RootMembers: root,
@@ -476,15 +478,15 @@ func TestArrayOrdersAreIndependent(t *testing.T) {
 	require.NoError(t, ValidateIdentities(ids, w.jRoot, w.jSucc, w.jBindings))
 	h1 := mustAssignment(t, w.jSucc, ids)
 	// the same inputs presented to the verifier in another array order give the same hash and the same verdict
-	root := append([]RootMember(nil), w.jRoot...)
+	root := append([]epochtrust.RootMember(nil), w.jRoot...)
 	root[0], root[3] = root[3], root[0]
-	bindings := append([]Binding(nil), w.jBindings...)
+	bindings := append([]epochtrust.Binding(nil), w.jBindings...)
 	bindings[1], bindings[2] = bindings[2], bindings[1]
 	_ = bindings
 	require.NoError(t, ValidateIdentities(ids, root, w.jSucc, w.jBindings), "root members are looked up by node id")
 	require.Equal(t, h1, mustAssignment(t, w.jSucc, ids))
 	// control: a misplaced binding (positional zip would pair r1 with b) is refused
-	zipped := append([]Binding(nil), w.jBindings...)
+	zipped := append([]epochtrust.Binding(nil), w.jBindings...)
 	zipped[0].EVMNodeID, zipped[1].EVMNodeID = zipped[1].EVMNodeID, zipped[0].EVMNodeID
 	require.ErrorIs(t, ValidateIdentities(ids, w.jRoot, w.jSucc, zipped), ErrIdentity)
 	// and a proof placed at another validator's slot fails
@@ -513,10 +515,10 @@ func TestPrimaryStillNeedsEveryFreshProof(t *testing.T) {
 
 func TestRootAndEVMKeysStayDistinctInIdentityRecords(t *testing.T) {
 	w := newLifecycleWorld(t)
-	root := append([]RootMember(nil), w.jRoot...)
+	root := append([]epochtrust.RootMember(nil), w.jRoot...)
 	root[0].Key = bytes.Clone(w.jSucc.Validators[0].SigKey) // a root key equal to an EVM key
 	ids := identitiesFor(root, w.jSucc, w.jBindings, "")
-	require.ErrorIs(t, ValidateCoupling(root, w.jSucc, w.jBindings), ErrCoupling)
+	require.ErrorIs(t, epochtrust.ValidateCoupling(root, w.jSucc, w.jBindings), epochtrust.ErrCoupling)
 	_ = ids
 }
 
@@ -553,7 +555,7 @@ func TestProvenanceIsolatedRefusals(t *testing.T) {
 			p.RecordID, p.CandidateDigest = bytes.Clone(good.RecordID), bytes.Clone(good.CandidateDigest)
 			mutate(&p)
 			_, err := p.Bytes()
-			require.ErrorIs(t, err, ErrContext)
+			require.ErrorIs(t, err, handoffstate.ErrCandidateContext)
 		})
 	}
 }

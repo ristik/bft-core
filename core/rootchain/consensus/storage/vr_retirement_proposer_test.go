@@ -12,14 +12,16 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
-	"github.com/unicitynetwork/bft-core/core/rootchain/posretire"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/pos/retire"
+	"github.com/unicitynetwork/bft-core/evm/pos/state"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/evm/registry/state"
 )
 
 const retirementRequestBlock = 1351
@@ -61,7 +63,7 @@ func (r retirementLogRPC) GetLogs(filter struct {
 		len(filter.Topics) != 1 || hexutil.Encode(filter.Topics[0]) != topic {
 		return nil
 	}
-	id, generation := vrschema.U64(5), vrschema.U64(1)
+	id, generation := vrword.U64(5), vrword.U64(1)
 	return []map[string]any{{
 		"topics": []string{topic, hexutil.Encode(id[:]), hexutil.Encode(generation[:])},
 		"data":   "0x", "blockNumber": hexutil.EncodeUint64(retirementRequestBlock), "removed": false,
@@ -71,7 +73,7 @@ func (r retirementLogRPC) GetLogs(filter struct {
 func TestVRRetirementRediscoversHistoricalRequestAndExecutesAfterClosure(t *testing.T) {
 	ctx := context.Background()
 	f := newVXFixture(t)
-	h := vrschema.HolderRetirement{ID: 5, Generation: 1, RefDigest: vrschema.Keccak([]byte("closed exposure"))}
+	h := recordcodec.HolderRetirement{ID: 5, Generation: 1, RefDigest: vrschema.Keccak([]byte("closed exposure"))}
 
 	// Committee 1–4 has excluded identity 5 and the old assignment's Closure
 	// is already ordered. The certified EVM state has applied the record prefix.
@@ -94,7 +96,7 @@ func TestVRRetirementRediscoversHistoricalRequestAndExecutesAfterClosure(t *test
 	for i, word := range hw {
 		f.vrExtra[vrschema.HolderSlot(h.Holder, uint64(i))] = word
 	}
-	count := vrschema.U64(state.Count)
+	count := vrword.U64(state.Count)
 	f.sealExtra = map[[32]byte][32]byte{vrstate.SealRecordCount: count, vrstate.SealTargetCount: count}
 	words, err := (vrschema.LiabilityFacts{Requested: true, RefDigest: h.RefDigest, MaxLiabilityAnchor: 5}).Words()
 	require.NoError(t, err)

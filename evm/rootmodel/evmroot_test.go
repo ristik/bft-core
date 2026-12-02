@@ -7,32 +7,36 @@ import (
 	"errors"
 	"os"
 	"testing"
+
+	canonicalcbor "github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 )
 
 // --- CBOR encoder: pin against RFC 8949 examples ---------------------------
 
 func TestCBOR_RFC8949Examples(t *testing.T) {
 	cases := []struct {
-		item cborItem
+		item canonicalcbor.Item
 		want string
 	}{
-		{cUint(0), "00"},
-		{cUint(23), "17"},
-		{cUint(24), "1818"},
-		{cUint(255), "18ff"},
-		{cUint(256), "190100"},
-		{cUint(1000000), "1a000f4240"},
-		{cUint(1000000000000), "1b000000e8d4a51000"},
-		{cBytes(nil), "40"},
-		{cBytes{1, 2, 3, 4}, "4401020304"},
-		{cText(""), "60"},
-		{cText("a"), "6161"},
-		{cText("IETF"), "6449455446"},
-		{cArray{}, "80"},
-		{cArray{cUint(1), cUint(2), cUint(3)}, "83010203"},
+		{canonicalcbor.Uint(0), "00"},
+		{canonicalcbor.Uint(23), "17"},
+		{canonicalcbor.Uint(24), "1818"},
+		{canonicalcbor.Uint(255), "18ff"},
+		{canonicalcbor.Uint(256), "190100"},
+		{canonicalcbor.Uint(1000000), "1a000f4240"},
+		{canonicalcbor.Uint(1000000000000), "1b000000e8d4a51000"},
+		{canonicalcbor.Bytes(nil), "40"},
+		{canonicalcbor.Bytes{1, 2, 3, 4}, "4401020304"},
+		{canonicalcbor.Text(""), "60"},
+		{canonicalcbor.Text("a"), "6161"},
+		{canonicalcbor.Text("IETF"), "6449455446"},
+		{canonicalcbor.Array{}, "80"},
+		{canonicalcbor.Array{canonicalcbor.Uint(1), canonicalcbor.Uint(2), canonicalcbor.Uint(3)}, "83010203"},
 	}
 	for _, c := range cases {
-		if got := hex.EncodeToString(marshalCBOR(c.item)); got != c.want {
+		if got := hex.EncodeToString(canonicalcbor.Marshal(c.item)); got != c.want {
 			t.Errorf("encode(%v) = %s, want %s", c.item, got, c.want)
 		}
 	}
@@ -40,11 +44,11 @@ func TestCBOR_RFC8949Examples(t *testing.T) {
 
 func TestCBOR_ArrayLengthHeadsAreShortest(t *testing.T) {
 	// 24-element array must use the 1-byte-arg head 0x98, not 0x9818xx etc.
-	big := make(cArray, 24)
+	big := make(canonicalcbor.Array, 24)
 	for i := range big {
-		big[i] = cUint(0)
+		big[i] = canonicalcbor.Uint(0)
 	}
-	enc := marshalCBOR(big)
+	enc := canonicalcbor.Marshal(big)
 	if enc[0] != 0x98 || enc[1] != 24 {
 		t.Fatalf("24-element array head = % x, want 98 18", enc[:2])
 	}
@@ -59,8 +63,8 @@ func TestDomainHash_Deterministic(t *testing.T) {
 		t.Fatal("DerivePrevRandao not deterministic")
 	}
 	// preimage is exactly CBOR(["UNICITY_EVM_RANDAO", 104, 57])
-	want := sha256.Sum256(marshalCBOR(cArray{cText(DomainPrevRandao), cUint(104), cUint(57)}))
-	if a != Hash32(want) {
+	want := sha256.Sum256(canonicalcbor.Marshal(canonicalcbor.Array{canonicalcbor.Text(DomainPrevRandao), canonicalcbor.Uint(104), canonicalcbor.Uint(57)}))
+	if a != epochtrust.Hash32(want) {
 		t.Fatalf("prevRandao preimage mismatch: %x vs %x", a, want)
 	}
 }
@@ -148,7 +152,7 @@ func TestRootInput_ExtraDataIsSHA256OfCBOR(t *testing.T) {
 		t.Fatalf("sample rootInput invalid: %v", err)
 	}
 	want := sha256.Sum256(ri.Encode())
-	if ri.ExtraData() != Hash32(want) {
+	if ri.ExtraData() != epochtrust.Hash32(want) {
 		t.Fatal("ExtraData is not H(CBOR(rootInput))")
 	}
 	if len(ri.ExtraData()) != 32 {
@@ -176,7 +180,7 @@ func TestRootInput_EpochBoundaryNotEqualityImposed(t *testing.T) {
 	h := sampleRootInput()
 	h.Round, h.CertifiedEpoch, h.AuthorizedEpoch = 58, 1, 2
 	h.Origin.IR.Round, h.Origin.IR.Epoch = 58, 1
-	h.TE = TechnicalRecord{Round: 58, Epoch: 2, Leader: "n", StatHash: rep(1, 32), FeeHash: rep(2, 32)}
+	h.TE = observation.TechnicalRecord{Round: 58, Epoch: 2, Leader: "n", StatHash: rep(1, 32), FeeHash: rep(2, 32)}
 	if h.EpochBoundary() != EpochHandoff {
 		t.Fatalf("handoff boundary misclassified as %s", h.EpochBoundary())
 	}

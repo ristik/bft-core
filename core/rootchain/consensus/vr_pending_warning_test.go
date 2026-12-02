@@ -7,8 +7,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -17,7 +18,7 @@ import (
 func TestRootWarnsOfAQueuedChangeWithAnEmptyEffectiveSchedule(t *testing.T) {
 	var logs bytes.Buffer
 	x := &ConsensusManager{log: slog.New(slog.NewTextHandler(&logs, nil)), rules: vrrules.Set{vrschema.RuleID("known"): "known"}}
-	unknown := rules.Activation{RuleID: vrschema.RuleID("unknown"), ReleaseDigest: vrschema.Word{7}, RootEpoch: 12, State: rules.ActActive, ChangeID: 3}
+	unknown := rules.Activation{RuleID: vrschema.RuleID("unknown"), ReleaseDigest: vrword.Word{7}, RootEpoch: 12, State: rules.ActActive, ChangeID: 3}
 	known := rules.Activation{RuleID: vrschema.RuleID("known"), RootEpoch: 12, State: rules.ActActive, ChangeID: 4}
 
 	x.noteSchedule(nil, 5) // the effective schedule is empty
@@ -41,7 +42,7 @@ func TestRootWarnsOfAQueuedChangeWithAnEmptyEffectiveSchedule(t *testing.T) {
 func TestRootLogsTheActivationLifecycleEvents(t *testing.T) {
 	var logs bytes.Buffer
 	x := &ConsensusManager{log: slog.New(slog.NewTextHandler(&logs, nil)), rules: vrrules.Set{vrschema.RuleID("r"): "r"}}
-	a := rules.Activation{RuleID: vrschema.RuleID("r"), ReleaseDigest: vrschema.Word{9}, RootEpoch: 6, State: rules.ActActive, ChangeID: 1}
+	a := rules.Activation{RuleID: vrschema.RuleID("r"), ReleaseDigest: vrword.Word{9}, RootEpoch: 6, State: rules.ActActive, ChangeID: 1}
 	x.noteSchedule([]rules.Activation{a}, 5)
 	require.NotContains(t, logs.String(), "activation.latched")
 	require.NotContains(t, logs.String(), "activation.active")

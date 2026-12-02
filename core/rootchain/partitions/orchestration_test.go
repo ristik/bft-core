@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
@@ -277,12 +278,12 @@ func TestHandoffProfileRefusesAWrongKeyEVMGenesisEntry(t *testing.T) {
 	t.Cleanup(func() { _ = o.Close() })
 	o.EnableHandoffProfile()
 	genesis := createShardConf(t, 8, types.ShardID{}, 1)
-	genesis.PartitionTypeID = evmassign.EVMPartitionTypeID
+	genesis.PartitionTypeID = epochtrust.EVMPartitionTypeID
 	require.NoError(t, o.AddShardConfig(genesis))
 	require.NoError(t, o.AddShardConfig(genesis), "the identical genesis entry is idempotent")
 
 	wrongKey := createShardConf(t, 8, types.ShardID{}, 1) // same activation key, different validator
-	wrongKey.PartitionTypeID = evmassign.EVMPartitionTypeID
+	wrongKey.PartitionTypeID = epochtrust.EVMPartitionTypeID
 	require.ErrorIs(t, o.AddShardConfig(wrongKey), ErrDerivedConflict)
 	stored, err := o.ShardConfig(8, types.ShardID{}, 1)
 	require.NoError(t, err)
@@ -303,7 +304,7 @@ func TestHandoffProfileFixesTheGenesisShardConfigurations(t *testing.T) {
 		return o
 	}
 	evm := createShardConf(t, 8, types.ShardID{}, 1)
-	evm.PartitionTypeID = evmassign.EVMPartitionTypeID
+	evm.PartitionTypeID = epochtrust.EVMPartitionTypeID
 	aggregator := createShardConf(t, 9, types.ShardID{}, 1)
 	seeded := func(t *testing.T) *Orchestration {
 		o := open(t, true)
@@ -374,7 +375,7 @@ func TestInstallDerivedShardConfigsIsAtomic(t *testing.T) {
 	t.Cleanup(func() { _ = o.Close() })
 	o.EnableHandoffProfile()
 	evm := createShardConf(t, 8, types.ShardID{}, 1)
-	evm.PartitionTypeID = evmassign.EVMPartitionTypeID
+	evm.PartitionTypeID = epochtrust.EVMPartitionTypeID
 	agg := createShardConf(t, 9, types.ShardID{}, 1)
 	require.NoError(t, o.InitGenesisShardConfigs(evm, agg))
 	provenance, err := testProvenance(t).Bytes()
@@ -412,7 +413,7 @@ func TestDerivedFirstConfigurationOfANewPartition(t *testing.T) {
 		t.Cleanup(func() { _ = o.Close() })
 		o.EnableHandoffProfile()
 		evm := createShardConf(t, 8, types.ShardID{}, 1)
-		evm.PartitionTypeID = evmassign.EVMPartitionTypeID
+		evm.PartitionTypeID = epochtrust.EVMPartitionTypeID
 		agg := createShardConf(t, 9, types.ShardID{}, 1)
 		require.NoError(t, o.InitGenesisShardConfigs(evm, agg))
 		return o, evm, agg
@@ -452,7 +453,7 @@ func TestDerivedFirstConfigurationOfANewPartition(t *testing.T) {
 		sibling := createShardConf(t, 9, split, 7)
 		require.ErrorIs(t, o.InstallDerivedShardConfigs([]*types.PartitionDescriptionRecord{sibling}, provenance), ErrDerivedConflict, "a new shard of an existing partition")
 		evmTyped := added(10, 7)
-		evmTyped.PartitionTypeID = evmassign.EVMPartitionTypeID
+		evmTyped.PartitionTypeID = epochtrust.EVMPartitionTypeID
 		require.ErrorIs(t, o.InstallDerivedShardConfigs([]*types.PartitionDescriptionRecord{evmTyped}, provenance), ErrDerivedConflict)
 		require.ErrorIs(t, o.InstallDerivedShardConfigs([]*types.PartitionDescriptionRecord{added(0xFFFFFFFE, 7)}, provenance), ErrDerivedConflict)
 		require.ErrorIs(t, o.InstallDerivedShardConfigs([]*types.PartitionDescriptionRecord{added(10, 0)}, provenance), ErrDerivedConflict, "no activation round")
@@ -487,7 +488,7 @@ func TestDerivedConfigurationWeightRules(t *testing.T) {
 		t.Cleanup(func() { _ = o.Close() })
 		o.EnableHandoffProfile()
 		evm := createShardConf(t, 8, types.ShardID{}, 1)
-		evm.PartitionTypeID = evmassign.EVMPartitionTypeID
+		evm.PartitionTypeID = epochtrust.EVMPartitionTypeID
 		agg := createShardConf(t, 9, types.ShardID{}, 1)
 		require.NoError(t, o.InitGenesisShardConfigs(evm, agg))
 		return o, evm, agg

@@ -112,7 +112,7 @@ func TestFollowerRecoveryReplaysTheHistoricalLastCRFrontier(t *testing.T) {
 	require.Equal(t, want, haveRaw, "the follower serves the state message of the uninterrupted store")
 
 	// and the persisted follower reopens into the same pairs
-	reopened, err := New(follower.hash, follower.storage, c.orch, c.log)
+	reopened, err := New(follower.hash, follower.storage, c.orch, c.log, GenesisPins{})
 	require.NoError(t, err)
 	require.Equal(t, lastCRs(t, mustBlock(t, follower, rC)), lastCRs(t, mustBlock(t, reopened, rC)))
 }

@@ -18,13 +18,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/relayer"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-const publicationFixture = "../../../core/rootchain/evmstate/testdata/publication.json"
+const publicationFixture = "../../../evm/pos/state/testdata/publication.json"
 
 func mustHexBytes(t *testing.T, s string) []byte {
 	b, err := hex.DecodeString(strings.TrimPrefix(s, "0x"))

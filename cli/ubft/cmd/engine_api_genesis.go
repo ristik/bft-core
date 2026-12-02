@@ -9,10 +9,9 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-
 	"github.com/unicitynetwork/bft-core/b1state"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 )
@@ -235,13 +234,13 @@ func engineAPIGenesis(flags *engineAPIGenesisFlags, changed func(string) bool, o
 		if flags.B1Profile != "" {
 			layout = b1RegistryLayout
 		}
-		if v, set := shardConf.PartitionParams[evmassign.CouplingParam]; set && v != "true" {
-			return fmt.Errorf("a registry layout %d genesis requires %s=true, the shard conf says %q", layout, evmassign.CouplingParam, v)
+		if v, set := shardConf.PartitionParams[epochtrust.CouplingParam]; set && v != "true" {
+			return fmt.Errorf("a registry layout %d genesis requires %s=true, the shard conf says %q", layout, epochtrust.CouplingParam, v)
 		}
 		if shardConf.PartitionParams == nil {
 			shardConf.PartitionParams = map[string]string{}
 		}
-		shardConf.PartitionParams[evmassign.CouplingParam] = "true"
+		shardConf.PartitionParams[epochtrust.CouplingParam] = "true"
 	}
 
 	chainID, ok := zkverifier.ParseChainIDFromParams(shardConf.PartitionParams)

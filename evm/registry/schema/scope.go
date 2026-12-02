@@ -3,6 +3,8 @@ package vrschema
 import (
 	"errors"
 	"fmt"
+
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 )
 
 // ErrScope refuses a payload whose binding scope cannot be read (queue time: UnreadableScope).
@@ -34,10 +36,10 @@ func ChangeScope(kind uint8, payload []byte) (string, error) {
 		}
 		return fmt.Sprintf("partition:%d", p), nil
 	case KindScheduleActivation:
-		r := v[0].(Word)
+		r := v[0].(vrword.Word)
 		return fmt.Sprintf("rule:%x", r[:]), nil
 	}
-	return "", fmt.Errorf("%w: kind %d", ErrUnknownKind, kind)
+	return "", fmt.Errorf("%w: kind %d", vrword.ErrUnknownKind, kind)
 }
 
 // PDRTag is bft-go-base's PartitionDescriptionRecordTag: a canonical PDR is CBOR tag 39008 around its array.

@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/unicitynetwork/bft-core/core/archive/wiring"
+	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
 )
 
 var (

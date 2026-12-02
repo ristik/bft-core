@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -16,7 +18,6 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -56,7 +57,7 @@ func vxNodeInfo(t *testing.T, seed byte, id string) *types.NodeInfo {
 func newVXPartitions(t *testing.T, mutate func(*types.PartitionDescriptionRecord), stale bool) *vxPartitions {
 	f := &vxPartitions{vxFixture: newVXFixture(t)}
 	f.current.Epoch, f.current.EpochStart = 0, 1
-	succ, err := evmassign.NewSuccessor(f.current, f.succ.Validators)
+	succ, err := epochtrust.NewSuccessor(f.current, f.succ.Validators)
 	require.NoError(t, err)
 	f.succ = succ
 	kd, err := evmassign.IdentitiesDigest(f.k)
@@ -67,7 +68,7 @@ func newVXPartitions(t *testing.T, mutate func(*types.PartitionDescriptionRecord
 	f.agg = &types.PartitionDescriptionRecord{Version: 1, NetworkID: vxNetwork, PartitionID: 9, PartitionTypeID: 9, TypeIDLen: 8, UnitIDLen: 256,
 		T2Timeout: 2500 * time.Millisecond, Epoch: 0, EpochStart: 1, PartitionParams: map[string]string{"proof_type": "aggregator_rsmt_v1"},
 		Validators: []*types.NodeInfo{vxNodeInfo(t, 40, "agg-1")}}
-	f.aggNext, err = evmassign.NewSuccessor(f.agg, f.agg.Validators)
+	f.aggNext, err = epochtrust.NewSuccessor(f.agg, f.agg.Validators)
 	require.NoError(t, err)
 	f.aggNext.T2Timeout = 7 * time.Second
 	f.aggNext.PartitionParams["fee_floor"] = "12"
@@ -85,7 +86,7 @@ func newVXPartitions(t *testing.T, mutate func(*types.PartitionDescriptionRecord
 		moved.T2Timeout += time.Second
 		replaced = &moved
 	}
-	expected, err := evmassign.PDRHash(replaced)
+	expected, err := epochtrust.PDRHash(replaced)
 	require.NoError(t, err)
 	succRaw, err := types.Cbor.Marshal(f.aggNext)
 	require.NoError(t, err)
@@ -163,7 +164,7 @@ func (f *vxPartitions) rootStore(t *testing.T, record handoffstate.OrderedHandof
 	t.Cleanup(func() { _ = db.Close() })
 	store, err := storage.New(crypto.SHA256, db, storage.NewMockOrchestrationForTest(func(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
 		return map[types.PartitionShardID]*types.PartitionDescriptionRecord{}, nil
-	}, nil), logger.New(t), storage.ProfileHandoff)
+	}, nil), logger.New(t), storage.GenesisPins{}, storage.ProfileHandoff)
 	require.NoError(t, err)
 	id := record.NextBodyID
 	require.NoError(t, store.RetainHandoffArtifacts(id, retained.body[string(id)], retained.v6[string(id)]))
@@ -382,10 +383,10 @@ func TestVRPartitionInstallRefusesInconsistentHistory(t *testing.T) {
 // Freeze is admitted (the acknowledgement gate covers Accepted changes only), and the epoch switch installs the addition alone, at epoch 0.
 func TestVRAChangeOfAPartitionAddedInTheSameOutputIsRejectedInvalid(t *testing.T) {
 	f := newVXPartitions(t, nil, false)
-	succ, err := evmassign.NewSuccessor(f.added, f.added.Validators)
+	succ, err := epochtrust.NewSuccessor(f.added, f.added.Validators)
 	require.NoError(t, err)
 	succ.T2Timeout = 9 * time.Second
-	expected, err := evmassign.PDRHash(f.added)
+	expected, err := epochtrust.PDRHash(f.added)
 	require.NoError(t, err)
 	raw, err := types.Cbor.Marshal(succ)
 	require.NoError(t, err)
@@ -424,8 +425,8 @@ type vxEntry struct {
 	record handoffstate.OrderedHandoffRecord
 }
 
-func (e vxEntry) Handoff() (evmroot.VerifiedHandoff, handoffstate.EpochGenesis, bool) {
-	return evmroot.VerifiedHandoff{Record: e.record}, handoffstate.EpochGenesis{}, true
+func (e vxEntry) Handoff() (handoffmodel.VerifiedHandoff, handoffstate.EpochGenesis, bool) {
+	return handoffmodel.VerifiedHandoff{Record: e.record}, handoffstate.EpochGenesis{}, true
 }
 func (e vxEntry) Epoch() uint64              { return e.record.Epoch + 1 }
 func (e vxEntry) Start() uint64              { return e.record.ActivationRound }
@@ -466,7 +467,7 @@ func TestVRRequestActivationsOfPartitionChanges(t *testing.T) {
 	act, ok, err := storage.RegistryActivationFromVerifiedV3(previous, entry, record, v6, crypto.SHA256, 1)
 	require.NoError(t, err)
 	require.True(t, ok)
-	activated, err := evmassign.Activate(f.aggNext, record.ActivationRound)
+	activated, err := epochtrust.Activate(f.aggNext, record.ActivationRound)
 	require.NoError(t, err)
 	require.Equal(t, confHash(t, activated), act.PDRHash())
 
@@ -476,7 +477,7 @@ func TestVRRequestActivationsOfPartitionChanges(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ok, "a shard the candidate does not change has no registry activation")
 
-	addedConf, err := evmassign.Activate(f.added, record.ActivationRound)
+	addedConf, err := epochtrust.Activate(f.added, record.ActivationRound)
 	require.NoError(t, err)
 	anchor, err := storage.NewPartitionRequestAnchor(addedConf, entry, record, v6, crypto.SHA256, 1)
 	require.NoError(t, err)
@@ -612,7 +613,7 @@ func TestVRDeliveredAndAdmittingRootsRetainTheSameLayout(t *testing.T) {
 		t.Cleanup(func() { _ = db.Close() })
 		s, err := storage.New(crypto.SHA256, db, storage.NewMockOrchestrationForTest(func(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
 			return map[types.PartitionShardID]*types.PartitionDescriptionRecord{}, nil
-		}, nil), logger.New(t), storage.ProfileHandoff)
+		}, nil), logger.New(t), storage.GenesisPins{}, storage.ProfileHandoff)
 		require.NoError(t, err)
 		return s, db
 	}

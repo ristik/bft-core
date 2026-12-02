@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"os"
 	"testing"
+
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 )
 
 func TestD6_NoGlobalSupplyClaim(t *testing.T) {
@@ -301,7 +303,7 @@ func TestD6_ProofBundleOfflineVerification(t *testing.T) {
 	}
 
 	// A fresh one-member ATTACKER assignment + valid attacker signature.
-	attWs := WeightSet{d6Member("attacker", 1)}
+	attWs := epochtrust.WeightSet{d6Member("attacker", 1)}
 	attHeader := Header{Number: 900_000, ParentHash: rep(0x22, 32), ReceiptsRoot: receiptsRoot, Payload: []byte("att")}
 	attSubject := attHeader.Hash()
 	attSRoot := hashNode(attSubject, z)

@@ -10,15 +10,15 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
+	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -121,7 +121,7 @@ func TestRecoveryEligiblePureRule(t *testing.T) {
 // vrBytes is a VR root state whose stored backoff attempt is the given one.
 func vrBytes(t *testing.T, epoch, attempt uint64) []byte {
 	t.Helper()
-	st := vradmit.GenesisRootState(epoch, 4)
+	st := rootregistry.GenesisRootState(epoch, 4)
 	st.Backoff.Attempt = attempt
 	raw, err := st.Encode()
 	require.NoError(t, err)

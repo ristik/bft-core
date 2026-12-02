@@ -10,12 +10,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -58,7 +58,7 @@ func buildChain(t *testing.T, n int) chain {
 }
 
 // cutOf is the committed block's control state and the tree path of its leaf, and the origin that block's certificate names.
-func (c chain) cutOf(t *testing.T, round, refTime uint64) (Cut, evmroot.RootOriginV2) {
+func (c chain) cutOf(t *testing.T, round, refTime uint64) (Cut, observation.RootOriginV2) {
 	t.Helper()
 	control := &handoffstate.ControlState{Network: 5, Epoch: 2, Phase: "idle", PreviousDigest: make([]byte, 32), Pos: c.state.Bytes()}
 	other := make([]byte, 32)
@@ -70,7 +70,7 @@ func (c chain) cutOf(t *testing.T, round, refTime uint64) (Cut, evmroot.RootOrig
 	require.NoError(t, err)
 	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
-	return Cut{Control: control, Path: path}, evmroot.RootOriginV2{NetworkID: 5, RootRound: round, RootEpoch: 2, ReferenceTime: refTime, UnicityTreeRoot: tree.RootHash()}
+	return Cut{Control: control, Path: path}, observation.RootOriginV2{NetworkID: 5, RootRound: round, RootEpoch: 2, ReferenceTime: refTime, UnicityTreeRoot: tree.RootHash()}
 }
 
 type fakeRemote struct {
@@ -142,24 +142,24 @@ func TestACutIsRefusedUnlessEveryLinkToTheOriginHolds(t *testing.T) {
 	npath, err := ntree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 
-	cases := map[string]func() (Cut, evmroot.RootOriginV2){
-		"a tampered source state": func() (Cut, evmroot.RootOriginV2) {
+	cases := map[string]func() (Cut, observation.RootOriginV2){
+		"a tampered source state": func() (Cut, observation.RootOriginV2) {
 			c := cloneCut()
 			c.Control.Pos[len(c.Control.Pos)-1] ^= 1
 			return c, origin
 		},
-		"a tampered control field": func() (Cut, evmroot.RootOriginV2) {
+		"a tampered control field": func() (Cut, observation.RootOriginV2) {
 			c := cloneCut()
 			c.Control.Epoch++
 			return c, origin
 		},
-		"another block's tree root": func() (Cut, evmroot.RootOriginV2) {
+		"another block's tree root": func() (Cut, observation.RootOriginV2) {
 			o := origin
 			o.UnicityTreeRoot = bytes.Clone(origin.UnicityTreeRoot)
 			o.UnicityTreeRoot[0] ^= 1
 			return cloneCut(), o
 		},
-		"a path of a tree with another sibling": func() (Cut, evmroot.RootOriginV2) {
+		"a path of a tree with another sibling": func() (Cut, observation.RootOriginV2) {
 			sibling := make([]byte, 32)
 			sibling[0] = 99
 			tree, err := types.NewUnicityTree(crypto.SHA256, []*types.UnicityTreeData{
@@ -171,29 +171,29 @@ func TestACutIsRefusedUnlessEveryLinkToTheOriginHolds(t *testing.T) {
 			require.NoError(t, err)
 			return Cut{Control: good.Control, Path: path}, origin
 		},
-		"another chain's cut under this origin": func() (Cut, evmroot.RootOriginV2) { return otherCut, origin },
-		"no control state":                      func() (Cut, evmroot.RootOriginV2) { return Cut{Path: good.Path}, origin },
-		"no path":                               func() (Cut, evmroot.RootOriginV2) { return Cut{Control: good.Control}, origin },
-		"an origin without a tree root": func() (Cut, evmroot.RootOriginV2) {
+		"another chain's cut under this origin": func() (Cut, observation.RootOriginV2) { return otherCut, origin },
+		"no control state":                      func() (Cut, observation.RootOriginV2) { return Cut{Path: good.Path}, origin },
+		"no path":                               func() (Cut, observation.RootOriginV2) { return Cut{Control: good.Control}, origin },
+		"an origin without a tree root": func() (Cut, observation.RootOriginV2) {
 			o := origin
 			o.UnicityTreeRoot = nil
 			return good, o
 		},
-		"a state that is not the canonical source state": func() (Cut, evmroot.RootOriginV2) {
+		"a state that is not the canonical source state": func() (Cut, observation.RootOriginV2) {
 			o := origin
 			o.UnicityTreeRoot = gtree.RootHash()
 			return Cut{Control: garbage, Path: gpath}, o
 		},
-		"a control state without a source state": func() (Cut, evmroot.RootOriginV2) {
+		"a control state without a source state": func() (Cut, observation.RootOriginV2) {
 			o := origin
 			o.UnicityTreeRoot = ntree.RootHash()
 			return Cut{Control: noPos, Path: npath}, o
 		},
-		"a round before the epoch's first": func() (Cut, evmroot.RootOriginV2) {
+		"a round before the epoch's first": func() (Cut, observation.RootOriginV2) {
 			_, o := c.cutOf(t, 50, 1_600)
 			return good, o
 		},
-		"a UC time before the log's last record": func() (Cut, evmroot.RootOriginV2) {
+		"a UC time before the log's last record": func() (Cut, observation.RootOriginV2) {
 			_, o := c.cutOf(t, 110, 1_000)
 			return good, o
 		},
@@ -369,7 +369,7 @@ func TestACutOfAnotherNetworkIsNotAuthenticated(t *testing.T) {
 }
 
 func TestACutKeyNeedsATreeRootOfTheRightWidth(t *testing.T) {
-	_, err := KeyOf(evmroot.RootOriginV2{RootRound: 1, UnicityTreeRoot: []byte{1}})
+	_, err := KeyOf(observation.RootOriginV2{RootRound: 1, UnicityTreeRoot: []byte{1}})
 	require.ErrorIs(t, err, ErrAuth)
 }
 
@@ -415,7 +415,7 @@ func TestHistoricalCutsAndRecordsOutliveTheCacheAndARestart(t *testing.T) {
 	maxMirroredCuts = 4 // the bound is an optimization; the test exceeds it many times over
 	db := memorydb.New()
 	type origin struct {
-		origin evmroot.RootOriginV2
+		origin observation.RootOriginV2
 	}
 	var origins []origin
 	remote := &fakeRemote{}
@@ -483,7 +483,7 @@ func TestRetentionFailuresAreSurfaced(t *testing.T) {
 	require.ErrorIs(t, NewSource().SetCutStore(store), ErrAuth)
 }
 
-func (s *Source) cutsOnly(o evmroot.RootOriginV2) (Cut, error) {
+func (s *Source) cutsOnly(o observation.RootOriginV2) (Cut, error) {
 	key, err := KeyOf(o)
 	if err != nil {
 		return Cut{}, err

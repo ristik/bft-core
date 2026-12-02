@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"os"
 
 	"github.com/unicitynetwork/bft-core/b1ref"
@@ -146,7 +147,7 @@ func b1check(args []string) error {
 	if err != nil {
 		return err
 	}
-	entries, err := h.B1Entries(first.Start())
+	entries, err := b1projection.Entries(h, first.Start())
 	if err != nil {
 		return err
 	}

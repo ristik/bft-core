@@ -6,8 +6,8 @@ import (
 	"os"
 	"testing"
 
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 )
 
 // The vectors are the authenticated replacement of the custody contracts' local MockRootRecords fixtures (unicity-pos-contracts
@@ -59,11 +59,7 @@ var closureCases = []closureCase{
 	{"another key-history digest", "keyHistoryDigest", "reject", "ClosureDigestMismatch"},
 }
 
-func label(s string) [32]byte {
-	var a [32]byte
-	copy(a[:], ethcrypto.Keccak256([]byte(s)))
-	return a
-}
+func label(s string) [32]byte { return vrword.Keccak([]byte(s)) }
 
 func toVector(name string, recs []Record) vectorScenario {
 	s := vectorScenario{Name: name}

@@ -16,13 +16,18 @@ import (
 	"sort"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -35,7 +40,7 @@ type (
 	Assembly          = vrschema.Assembly
 	Readiness         = vrschema.Readiness
 	ViewCertificate   = vrschema.ViewCertificate
-	SupportCommitment = vrschema.SupportCommitment
+	SupportCommitment = rulesupport.SupportCommitment
 )
 
 var (
@@ -152,14 +157,14 @@ func UnsignedCandidate(rc RootContext, o Output) (vrschema.CandidateV6, error) {
 		return c, fmt.Errorf("%w: no installed EVM configuration", ErrIntent)
 	case s.Network != d.NetworkWord:
 		return c, fmt.Errorf("%w: VR's network word is not the deployment's", ErrIntent)
-	case r == (vrschema.Word{}) || s.OpenOutput != r || out.State != vrschema.OutPublished:
+	case r == (vrword.Word{}) || s.OpenOutput != r || out.State != vrschema.OutPublished:
 		return c, fmt.Errorf("%w: R is not the open Published output", ErrIntent)
-	case s.PendingPair != (vrschema.Word{}) || rc.Lifecycle.Pending != 0:
+	case s.PendingPair != (vrword.Word{}) || rc.Lifecycle.Pending != 0:
 		return c, fmt.Errorf("%w: an assignment awaits its acknowledgement", ErrIntent)
 	}
 	j := append([]evmassign.Identity(nil), o.Members...)
 	sort.Slice(j, func(a, b int) bool { return bytes.Compare(j[a].StakingID, j[b].StakingID) < 0 })
-	if len(j) == 0 || len(j) > vrschema.MaxCommittee {
+	if len(j) == 0 || len(j) > backoff.MaxCommittee {
 		return c, fmt.Errorf("%w: %d members", ErrIntent, len(j))
 	}
 	if err := vradmit.VerifyMembers(j, out.MembersDigest); err != nil {
@@ -190,21 +195,21 @@ func UnsignedCandidate(rc RootContext, o Output) (vrschema.CandidateV6, error) {
 		changes[i].Verdict = uint64(verdicts[i])
 	}
 	validators := make([]*types.NodeInfo, 0, len(j))
-	root := make([]evmassign.RootMember, 0, len(j))
-	bindings := make([]evmassign.Binding, 0, len(j))
+	root := make([]epochtrust.RootMember, 0, len(j))
+	bindings := make([]epochtrust.Binding, 0, len(j))
 	for _, m := range j {
 		validators = append(validators, &types.NodeInfo{NodeID: m.EVMNodeID, SigKey: bytes.Clone(m.EVMKey), Stake: m.Weight})
-		root = append(root, evmassign.RootMember{NodeID: m.RootNodeID, Key: bytes.Clone(m.RootKey), Weight: m.Weight})
-		bindings = append(bindings, evmassign.Binding{RootNodeID: m.RootNodeID, EVMNodeID: m.EVMNodeID})
+		root = append(root, epochtrust.RootMember{NodeID: m.RootNodeID, Key: bytes.Clone(m.RootKey), Weight: m.Weight})
+		bindings = append(bindings, epochtrust.Binding{RootNodeID: m.RootNodeID, EVMNodeID: m.EVMNodeID})
 	}
 	sort.Slice(root, func(a, b int) bool { return root[a].NodeID < root[b].NodeID })
 	sort.Slice(bindings, func(a, b int) bool { return bindings[a].RootNodeID < bindings[b].RootNodeID })
-	succ, err := evmassign.NewSuccessor(rc.Installed, validators)
+	succ, err := epochtrust.NewSuccessor(rc.Installed, validators)
 	if err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
 	rules := weightvalidation.EVMRules(weightvalidation.ModeWeighted)
-	if err := errors.Join(evmassign.ValidateSuccessorWith(rules, rc.Installed, succ), evmassign.ValidateCoupling(root, succ, bindings),
+	if err := errors.Join(evmassign.ValidateSuccessorWith(rules, rc.Installed, succ), epochtrust.ValidateCoupling(root, succ, bindings),
 		evmassign.ValidateIdentities(j, root, succ, bindings)); err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
@@ -212,7 +217,7 @@ func UnsignedCandidate(rc RootContext, o Output) (vrschema.CandidateV6, error) {
 	if err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
-	old, err := evmassign.PDRHash(rc.Installed)
+	old, err := epochtrust.PDRHash(rc.Installed)
 	if err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
@@ -220,7 +225,7 @@ func UnsignedCandidate(rc RootContext, o Output) (vrschema.CandidateV6, error) {
 	if err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
-	chain, err := vrschema.WordU64(d.ChainID)
+	chain, err := vrword.WordU64(d.ChainID)
 	if err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
@@ -448,7 +453,7 @@ func VerifyAssemblySig(a Assembly, incumbents map[string][]byte) error {
 	if err != nil {
 		return err
 	}
-	if err := vrschema.Verify(incumbents[who], a.Sig, msg); err != nil {
+	if err := possession.VerifySignature(incumbents[who], a.Sig, msg); err != nil {
 		return fmt.Errorf("%w: not signed by view %d's assembler %s: %w", ErrAssembly, a.Slot, who, err)
 	}
 	return nil
@@ -465,15 +470,15 @@ type BodyContext struct {
 func EarliestActivation(i Intent) uint64 { return vrschema.EarliestActivation(i.AnchorRound) }
 
 // members is J's root committee as the body carries it, ascending by node id, with its quorum threshold.
-func members(i Intent) (evmroot.WeightSet, uint64, error) {
+func members(i Intent) (epochtrust.WeightSet, uint64, error) {
 	c, err := CandidateOf(i)
 	if err != nil {
 		return nil, 0, err
 	}
-	ws := make(evmroot.WeightSet, 0, len(c.RootMembers))
+	ws := make(epochtrust.WeightSet, 0, len(c.RootMembers))
 	var total quorumweight.Tally
 	for _, m := range c.RootMembers {
-		ws = append(ws, evmroot.Member{StakingID: m.NodeID, NodeID: m.NodeID, ConsensusKey: bytes.Clone(m.Key), Weight: m.Weight})
+		ws = append(ws, epochtrust.Member{StakingID: m.NodeID, NodeID: m.NodeID, ConsensusKey: bytes.Clone(m.Key), Weight: m.Weight})
 		if err := total.Add(m.NodeID, m.Weight); err != nil {
 			return nil, 0, errors.Join(ErrIntent, err)
 		}
@@ -501,8 +506,8 @@ func DeriveBody(i Intent, rootEpoch uint64, candidateDigest [32]byte, bc BodyCon
 	zero := make([]byte, 32)
 	earliest := EarliestActivation(i)
 	b := q3format.BodyV3{Network: i.Network, Epoch: rootEpoch + 1, EarliestActivation: earliest, Members: ws, RootThreshold: threshold,
-		StateSummary:     evmroot.D4PreFreezeSummary(i.Network, i.PredecessorBodyID, i.Attempt, 0, zero, zero),
-		ChangeRecordHash: evmroot.D4CandidateContextHash(i.Network, i.PredecessorBodyID, i.Attempt, candidateDigest[:], earliest),
+		StateSummary:     handoffstate.D4PreFreezeSummary(i.Network, i.PredecessorBodyID, i.Attempt, 0, zero, zero),
+		ChangeRecordHash: handoffstate.D4CandidateContextHash(i.Network, i.PredecessorBodyID, i.Attempt, candidateDigest[:], earliest),
 		PredecessorHash:  bytes.Clone(bc.PredecessorLink), Config: bc.Config}
 	if err := b.Validate(); err != nil {
 		return b, errors.Join(ErrIntent, err)
@@ -569,7 +574,7 @@ func SignReadiness(i Intent, a Assembly, body q3format.BodyV3, self string, trus
 }
 
 // SignCommitment signs one rule-support commitment of a member's exact binding.
-func SignCommitment(network uint64, m evmassign.Identity, rule, release vrschema.Word, s abcrypto.Signer) (SupportCommitment, error) {
+func SignCommitment(network uint64, m evmassign.Identity, rule, release vrword.Word, s abcrypto.Signer) (SupportCommitment, error) {
 	ref := m.BindingRef()
 	c := SupportCommitment{Network: network, StakingID: bytes.Clone(m.StakingID), Generation: m.Generation, RootKeyHash: ethcrypto.Keccak256(m.RootKey),
 		BindingRef: bytes.Clone(ref[:]),
@@ -602,13 +607,13 @@ func Certificate(a Assembly, successors []evmassign.Identity, readiness map[stri
 func VerifyCertificate(in vradmit.CertificateInput) error { return vradmit.VerifyCertificate(in) }
 
 // VerifyHandoffView is the replay rule of control op 5.
-func VerifyHandoffView(r vrschema.HandoffViewReplay, view, blockUCTime uint64) error {
-	return vrschema.VerifyHandoffView(r, view, blockUCTime)
+func VerifyHandoffView(r backoff.HandoffViewReplay, view, blockUCTime uint64) error {
+	return backoff.VerifyHandoffView(r, view, blockUCTime)
 }
 
 // ViewTimeoutSeconds is T(L, v) = 10 * 2^(L + floor(v/n)) seconds, never when saturated.
 func ViewTimeoutSeconds(level uint8, view uint64, n uint32) (secs uint64, never bool) {
-	return vrschema.ViewTimeoutSeconds(level, view, n)
+	return backoff.ViewTimeoutSeconds(level, view, n)
 }
 
 // CertificateAdmissible says whether a complete certificate of certView may still be carried: any complete certificate of a committed
@@ -625,7 +630,7 @@ func LeaderChoice(certComplete, gatesHold, viewDue, rejectionDue, quietForPrepar
 
 // Deadline is openTime + T(L, v) with the carry check: never is a deadline no timestamp meets.
 func Deadline(open uint64, level uint8, view uint64, n uint32) (at uint64, never bool) {
-	return vrschema.Deadline(open, level, view, n)
+	return backoff.Deadline(open, level, view, n)
 }
 
 // VerifyReadiness is one member's readiness for a verified assembly (design section 5.3.5 item 4, for one member): it names the
@@ -650,17 +655,17 @@ func VerifyReadiness(i Intent, a Assembly, body q3format.BodyV3, member evmassig
 	if err != nil {
 		return errors.Join(ErrReadiness, err)
 	}
-	if err := vrschema.Verify(member.RootKey, receipt.Signature, q3format.ContextFor(body, i.Attempt, cd).Message(member.RootNodeID)); err != nil {
+	if err := possession.VerifySignature(member.RootKey, receipt.Signature, q3format.ContextFor(body, i.Attempt, cd).Message(member.RootNodeID)); err != nil {
 		return fmt.Errorf("%w: receipt: %w", ErrReadiness, err)
 	}
-	if err := vrschema.Verify(member.RootKey, r.TrustBaseSig, trustBase); err != nil {
+	if err := possession.VerifySignature(member.RootKey, r.TrustBaseSig, trustBase); err != nil {
 		return fmt.Errorf("%w: trust-base signature: %w", ErrReadiness, err)
 	}
 	env, err := r.EnvelopeBytes()
 	if err != nil {
 		return errors.Join(ErrReadiness, err)
 	}
-	if err := vrschema.Verify(member.RootKey, r.EnvelopeSig, env); err != nil {
+	if err := possession.VerifySignature(member.RootKey, r.EnvelopeSig, env); err != nil {
 		return fmt.Errorf("%w: envelope: %w", ErrReadiness, err)
 	}
 	return nil

@@ -1,10 +1,5 @@
 package cmd
 
-// The expected genesis storage of a VR generation's contract accounts, reconstructed from the plan alone (VT-14 review, astra and sol
-// P1): `vr-genesis verify` compares the finalized genesis allocation with it slot for slot, so no deployment report stands in for the
-// allocated state. The layouts are the reviewed contracts' (unicity-pos-contracts src/vr/VRLayout.sol, the ERC-7201 struct at V; forge
-// `storageLayout` of PoaElection and FoundationMultisig); a contract whose constructor writes anything else is a different deployment.
-
 import (
 	"bytes"
 	"errors"
@@ -15,6 +10,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -43,11 +40,11 @@ var (
 	vrPoaActive        byte = 4
 )
 
-type vrStorage map[vrschema.Word]vrschema.Word
+type vrStorage map[vrword.Word]vrword.Word
 
 // packed is a Solidity-packed word: each field (offset, size in bytes, value) occupies the low-order bytes from its offset upward.
-func packed(fields ...[3]uint64) vrschema.Word {
-	var w vrschema.Word
+func packed(fields ...[3]uint64) vrword.Word {
+	var w vrword.Word
 	for _, f := range fields {
 		off, size, v := f[0], f[1], f[2]
 		for i := uint64(0); i < size; i++ {
@@ -57,38 +54,38 @@ func packed(fields ...[3]uint64) vrschema.Word {
 	return w
 }
 
-func addrAt(w *vrschema.Word, off int, a common.Address) { copy(w[32-off-20:32-off], a[:]) }
+func addrAt(w *vrword.Word, off int, a common.Address) { copy(w[32-off-20:32-off], a[:]) }
 
-func (s vrStorage) set(slot, value vrschema.Word) {
-	if value != (vrschema.Word{}) {
+func (s vrStorage) set(slot, value vrword.Word) {
+	if value != (vrword.Word{}) {
 		s[slot] = value
 	}
 }
 
 // bytesAt writes a Solidity bytes/string value at slot: short (< 32) inline with 2*len in the low byte, long as 2*len+1 and the data
 // from keccak256(slot).
-func (s vrStorage) bytesAt(slot vrschema.Word, b []byte) {
+func (s vrStorage) bytesAt(slot vrword.Word, b []byte) {
 	if len(b) < 32 {
-		var w vrschema.Word
+		var w vrword.Word
 		copy(w[:], b)
 		w[31] = byte(2 * len(b))
 		s.set(slot, w)
 		return
 	}
-	s.set(slot, vrschema.U64(uint64(2*len(b)+1)))
+	s.set(slot, vrword.U64(uint64(2*len(b)+1)))
 	base := vrschema.BytesDataSlot(slot)
 	for i := 0; i*32 < len(b); i++ {
-		var w vrschema.Word
+		var w vrword.Word
 		copy(w[:], b[i*32:])
 		s.set(vrschema.SlotAdd(base, uint64(i)), w)
 	}
 }
 
-func idKey(id uint64) vrschema.Word { return vrschema.U64(id) }
+func idKey(id uint64) vrword.Word { return vrword.U64(id) }
 
 // vrExpectedState is the planned genesis storage of VR, the PoA module and the multisig. identities are the roots' genesis records, already
 // checked to be the input's identities in id order.
-func vrExpectedState(in vrGenesisInput, identities []evmassign.Identity, moduleCode [32]byte) (vr, poa, multisig vrStorage, committee vrschema.Word, err error) {
+func vrExpectedState(in vrGenesisInput, identities []evmassign.Identity, moduleCode [32]byte) (vr, poa, multisig vrStorage, committee vrword.Word, err error) {
 	vr, poa, multisig = vrStorage{}, vrStorage{}, vrStorage{}
 	V := vrschema.VRSlot
 	network, err := vrHex("network", in.Network, 32)
@@ -99,24 +96,24 @@ func vrExpectedState(in vrGenesisInput, identities []evmassign.Identity, moduleC
 	if err != nil {
 		return nil, nil, nil, committee, err
 	}
-	chainWord := vrschema.U64(in.ChainID)
-	vr.set(V(vrschema.SlotNetwork), vrschema.Word(network))
-	vr.set(V(vrschema.SlotLastAcked), vrschema.GenesisResult)
+	chainWord := vrword.U64(in.ChainID)
+	vr.set(V(vrschema.SlotNetwork), vrword.Word(network))
+	vr.set(V(vrschema.SlotLastAcked), rootregistry.GenesisResult)
 	l := in.Limits
 	vr.set(V(vrschema.SlotCommitteeLimits), packed([3]uint64{0, 4, uint64(l.NMin)}, [3]uint64{4, 4, uint64(l.NTarget)}, [3]uint64{8, 4, uint64(l.NMax)}))
 	vr.set(V(vrschema.SlotHookLimits), packed([3]uint64{0, 4, uint64(l.VMax)}, [3]uint64{4, 4, uint64(l.LMax)}, [3]uint64{8, 4, uint64(l.RMax)},
 		[3]uint64{12, 4, uint64(l.MaxBatch)}))
 	vr.set(V(vrschema.SlotStatus), packed([3]uint64{1, 8, in.KnownRootEpoch}))
-	var w vrschema.Word
+	var w vrword.Word
 	addrAt(&w, 0, vrGenesisAddress(7))
 	vr.set(V(vrschema.SlotActiveModule), w)
 	vr.set(V(vrschema.SlotActiveModuleHash), moduleCode)
-	w = vrschema.Word{}
+	w = vrword.Word{}
 	addrAt(&w, 0, vrGenesisAddress(9))
 	vr.set(V(vrschema.SlotGovernor), w)
 	vr.set(V(vrschema.SlotCounters), packed([3]uint64{0, 8, 1}, [3]uint64{8, 8, uint64(len(in.Identities))}))
 	fees := packed([3]uint64{0, 8, in.Fees.BaseFeeFloor}, [3]uint64{8, 8, in.Fees.ChangeDenominator})
-	w = vrschema.Word{}
+	w = vrword.Word{}
 	addrAt(&w, 0, collector)
 	for _, k := range []uint64{vrschema.SlotFeesPrevious, vrschema.SlotFeesCurrent} {
 		vr.set(V(k), fees)
@@ -156,10 +153,10 @@ func vrExpectedState(in vrGenesisInput, identities []evmassign.Identity, moduleC
 		addrAt(&w, 0, owner)
 		vr.set(ident, w)
 		vr.set(vrschema.SlotAdd(ident, 1), ref)
-		vr.set(vrschema.MapSlot(vrschema.Word(rk), V(39)), vrschema.U64(id<<8|1))
-		vr.set(vrschema.MapSlot(vrschema.Word(ek), V(39)), vrschema.U64(id<<8|2))
+		vr.set(vrschema.MapSlot(vrword.Word(rk), V(39)), vrword.U64(id<<8|1))
+		vr.set(vrschema.MapSlot(vrword.Word(ek), V(39)), vrword.U64(id<<8|2))
 		b := vrschema.MapSlot(ref, V(41))
-		for j, word := range []vrschema.Word{vrschema.Word(rn), vrschema.Word(rk), vrschema.Word(en), vrschema.Word(ek), pw} {
+		for j, word := range []vrword.Word{vrword.Word(rn), vrword.Word(rk), vrword.Word(en), vrword.Word(ek), pw} {
 			vr.set(vrschema.SlotAdd(b, uint64(j)), word)
 		}
 		vr.bytesAt(vrschema.SlotAdd(b, 5), []byte(p.RootNodeID))
@@ -172,7 +169,7 @@ func vrExpectedState(in vrGenesisInput, identities []evmassign.Identity, moduleC
 		k := uint64(len(members))
 		members = append(members, id)
 		rec := identities[k]
-		exposure := vrschema.PoaExposureDigest(vrschema.Word(network), chainWord, vrschema.ValidatorRegistry, vrschema.GenesisResult, id)
+		exposure := vrschema.PoaExposureDigest(vrword.Word(network), chainWord, vrschema.ValidatorRegistry, rootregistry.GenesisResult, id)
 		if !bytes.Equal(rec.ExposureDigest, exposure[:]) {
 			return nil, nil, nil, committee, fmt.Errorf("%w: genesis identity %d's exposure digest is not VR's genesis exposure", ErrVRGenesis, id)
 		}
@@ -181,7 +178,7 @@ func vrExpectedState(in vrGenesisInput, identities []evmassign.Identity, moduleC
 		vr.set(vrschema.SlotAdd(seat, 1), ref)
 		vr.set(vrschema.SlotAdd(seat, 2), exposure)
 	}
-	vr.set(V(42), vrschema.U64(uint64(len(members))))
+	vr.set(V(42), vrword.U64(uint64(len(members))))
 	if committee, err = vradmit.MembersDigestOf(identities); err != nil {
 		return nil, nil, nil, committee, errors.Join(ErrVRGenesis, err)
 	}
@@ -189,8 +186,8 @@ func vrExpectedState(in vrGenesisInput, identities []evmassign.Identity, moduleC
 
 	// PoaElection: _entries[id] = Entry(ACTIVE, 0) at slot 0, _members at slot 1 (uint64, four per slot)
 	for i, id := range members {
-		poa.set(vrschema.MapSlot(idKey(id), vrschema.Word{}), packed([3]uint64{0, 1, uint64(vrPoaActive)}))
-		slot := vrschema.SlotAdd(vrschema.BytesDataSlot(vrschema.U64(1)), uint64(i/4))
+		poa.set(vrschema.MapSlot(idKey(id), vrword.Word{}), packed([3]uint64{0, 1, uint64(vrPoaActive)}))
+		slot := vrschema.SlotAdd(vrschema.BytesDataSlot(vrword.U64(1)), uint64(i/4))
 		cur := poa[slot]
 		off := uint64(i%4) * 8
 		for b := uint64(0); b < 8; b++ {
@@ -198,7 +195,7 @@ func vrExpectedState(in vrGenesisInput, identities []evmassign.Identity, moduleC
 		}
 		poa.set(slot, cur)
 	}
-	poa.set(vrschema.U64(1), vrschema.U64(uint64(len(members))))
+	poa.set(vrword.U64(1), vrword.U64(uint64(len(members))))
 
 	// FoundationMultisig: _signers[0..4] at slots 0..4, ascending
 	signers := append([]string(nil), in.GovernorSigners...)
@@ -210,7 +207,7 @@ func vrExpectedState(in vrGenesisInput, identities []evmassign.Identity, moduleC
 		if err != nil {
 			return nil, nil, nil, committee, err
 		}
-		multisig.set(vrschema.U64(uint64(i)), vrschema.AddrWord(a))
+		multisig.set(vrword.U64(uint64(i)), vrschema.AddrWord(a))
 	}
 	return vr, poa, multisig, committee, nil
 }
@@ -224,7 +221,7 @@ func diffStorage(role string, want, got vrStorage) []string {
 		}
 	}
 	for k, v := range got {
-		if _, ok := want[k]; !ok && v != (vrschema.Word{}) {
+		if _, ok := want[k]; !ok && v != (vrword.Word{}) {
 			out = append(out, fmt.Sprintf("%s slot %x: allocated %x, planned nothing", role, k, v))
 		}
 	}
@@ -249,8 +246,8 @@ func embeds(code []byte, word [32]byte) bool {
 	return bytes.Contains(code, append([]byte{0x7f}, word[:]...))
 }
 
-func bigWord(s string) (vrschema.Word, bool) {
-	var w vrschema.Word
+func bigWord(s string) (vrword.Word, bool) {
+	var w vrword.Word
 	b, ok := new(big.Int).SetString(strings.TrimPrefix(s, "0x"), 16)
 	if !ok || b.Sign() < 0 || b.BitLen() > 256 {
 		return w, false

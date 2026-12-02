@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -27,20 +27,20 @@ type Profile2Consumer struct {
 	mu           sync.Mutex
 	path         string
 	partition    types.PartitionID
-	old          evmroot.D4TrustBase
+	old          handoffmodel.D4TrustBase
 	orderedRound uint64
-	proof        *evmroot.HandoffProof
-	verified     *evmroot.VerifiedHandoff
+	proof        *handoffmodel.HandoffProof
+	verified     *handoffmodel.VerifiedHandoff
 	ready        bool
 }
 
 type profile2Checkpoint struct {
 	Version    uint32
 	EpochFloor uint64
-	Proof      evmroot.HandoffProof
+	Proof      handoffmodel.HandoffProof
 }
 
-func NewProfile2Consumer(path string, partition types.PartitionID, old evmroot.D4TrustBase, orderedRound uint64) (*Profile2Consumer, error) {
+func NewProfile2Consumer(path string, partition types.PartitionID, old handoffmodel.D4TrustBase, orderedRound uint64) (*Profile2Consumer, error) {
 	c := &Profile2Consumer{path: path, partition: partition, old: old, orderedRound: orderedRound}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -56,7 +56,7 @@ func NewProfile2Consumer(path string, partition types.PartitionID, old evmroot.D
 	if cp.Version != 1 {
 		return nil, ErrProfile2Epoch
 	}
-	v, err := evmroot.VerifyHandoff(cp.Proof, old)
+	v, err := handoffmodel.VerifyHandoff(cp.Proof, old)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +68,7 @@ func NewProfile2Consumer(path string, partition types.PartitionID, old evmroot.D
 	return c, nil
 }
 
-func hasProfile2Partition(v evmroot.VerifiedHandoff, partition types.PartitionID) bool {
+func hasProfile2Partition(v handoffmodel.VerifiedHandoff, partition types.PartitionID) bool {
 	for _, s := range v.Snapshot.Shards {
 		if s.Partition == partition {
 			return true
@@ -81,8 +81,8 @@ func hasProfile2Partition(v evmroot.VerifiedHandoff, partition types.PartitionID
 // proof here; missing evidence leaves Classify in the unready state.
 // Install verifies before replacing the single checkpoint. A crash exposes
 // either the old file or the complete proof and epoch floor, never half of each.
-func (c *Profile2Consumer) Install(proof evmroot.HandoffProof) error {
-	v, err := evmroot.VerifyHandoff(proof, c.old)
+func (c *Profile2Consumer) Install(proof handoffmodel.HandoffProof) error {
+	v, err := handoffmodel.VerifyHandoff(proof, c.old)
 	if err != nil {
 		return err
 	}

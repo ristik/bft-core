@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"sort"
 
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -14,13 +15,13 @@ import (
 func sum(tag, id string) [32]byte { return sha256.Sum256([]byte(tag + "/" + id)) }
 
 // Identities returns the identity records of the coupled set, sorted by staking id. Records are found by node id, not by position.
-func Identities(root []evmassign.RootMember, succ *types.PartitionDescriptionRecord, bindings []evmassign.Binding) []evmassign.Identity {
+func Identities(root []epochtrust.RootMember, succ *types.PartitionDescriptionRecord, bindings []epochtrust.Binding) []evmassign.Identity {
 	return IdentitiesWithPayee(root, succ, bindings, "")
 }
 
 // IdentitiesWithPayee is Identities with the payee derived from payeeTag+root node id, so a test can change payees alone.
-func IdentitiesWithPayee(root []evmassign.RootMember, succ *types.PartitionDescriptionRecord, bindings []evmassign.Binding, payeeTag string) []evmassign.Identity {
-	byRoot := map[string]evmassign.RootMember{}
+func IdentitiesWithPayee(root []epochtrust.RootMember, succ *types.PartitionDescriptionRecord, bindings []epochtrust.Binding, payeeTag string) []evmassign.Identity {
+	byRoot := map[string]epochtrust.RootMember{}
 	for _, m := range root {
 		byRoot[m.NodeID] = m
 	}

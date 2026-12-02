@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 )
 
 // RejectionLogAttrs are the log attributes of a RejectResult control: its result and, for a VR-mode (v2) control, the reason and the
@@ -15,7 +15,7 @@ func RejectionLogAttrs(c rctypes.PosControl) []any {
 	if !c.Registry {
 		return append(attrs, "result", fmt.Sprintf("%x", c.Data))
 	}
-	d, err := vrschema.DecodeOutputRejected(c.Data)
+	d, err := recordcodec.DecodeOutputRejected(c.Data)
 	if err != nil {
 		return append(attrs, "data", fmt.Sprintf("%x", c.Data), "decodeError", err.Error())
 	}

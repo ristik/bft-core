@@ -8,7 +8,7 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -199,7 +199,7 @@ func (c *Chain) bindingHash(id, generation uint64, d vrclient.Delegation) [32]by
 
 // BindingHash is ElectionPolicy's binding hash of (id, generation, binding): what a frozen member records.
 func BindingHash(id, generation uint64, d vrclient.Delegation) [32]byte {
-	wid, wgen := vrschema.U64(id), vrschema.U64(generation)
+	wid, wgen := vrword.U64(id), vrword.U64(generation)
 	dom := vrschema.Keccak([]byte("unicity.p85.delegation-binding"))
 	return [32]byte(ethcrypto.Keccak256(dom[:], wid[:], wgen[:], d.RootNodeID[:], ethcrypto.Keccak256(d.RootKey), d.EvmNodeID[:],
 		ethcrypto.Keccak256(d.EvmKey), ethcommon.LeftPadBytes(d.OperatorPayee[:], 32)))

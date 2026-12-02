@@ -114,7 +114,7 @@ func initConsensusManagerOver(t *testing.T, rootNet RootNet, store func(storage.
 		rootNet,
 		rootNode.Signer,
 		rcDB,
-		observe,
+		observe, storage.GenesisPins{},
 		opts...,
 	)
 	require.NoError(t, err)
@@ -130,7 +130,7 @@ func TestRecoveryProfile2ManagerRequiresHistoryAndRoutesVerification(t *testing.
 	require.NoError(t, err)
 
 	// The guard must refuse a nil history before construction touches storage.
-	cm, err := NewConsensusManager(root.PeerConf.ID, store, nil, net, root.Signer, nil, observe, WithRecoveryProfile2(nil))
+	cm, err := NewConsensusManager(root.PeerConf.ID, store, nil, net, root.Signer, nil, observe, storage.GenesisPins{}, WithRecoveryProfile2(nil))
 	require.Nil(t, cm)
 	require.ErrorContains(t, err, "profile 2 recovery requires verified trust history")
 
@@ -581,7 +581,7 @@ func TestGetState_WithoutShards(t *testing.T) {
 		mockNet,
 		rootNode.Signer,
 		rootDB,
-		observe,
+		observe, storage.GenesisPins{},
 	)
 	require.NoError(t, err)
 
@@ -1599,7 +1599,7 @@ func Test_ConsensusManager_changeInTimeoutBlock(t *testing.T) {
 			require.NoError(t, db.WriteBlock(b, true))
 		}
 	}
-	peerStore, err := storage.NewFromState(cm.params.HashAlgorithm, state.CommittedHead, db, cm.orchestration, cm.log)
+	peerStore, err := storage.NewFromState(cm.params.HashAlgorithm, state.CommittedHead, db, cm.orchestration, cm.log, storage.GenesisPins{})
 	require.NoError(t, err)
 	peerVerifier, err := NewIRChangeReqVerifier(cm.params, peerStore)
 	require.NoError(t, err)

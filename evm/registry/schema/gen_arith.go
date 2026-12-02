@@ -1,6 +1,10 @@
 package vrschema
 
-import "fmt"
+import (
+	"fmt"
+
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+)
 
 func genArithmetic() ([]Vector, error) {
 	b := &vb{}
@@ -11,7 +15,7 @@ func genArithmetic() ([]Vector, error) {
 		n    uint32
 		want uint8
 	}{{1, max64, 1, 9}, {0, 0, 4, 1}, {2, 5, 4, 4}, {4, 0, 4, 5}, {8, 0, 1, 9}, {9, 0, 1, 9}, {0, 31, 4, 8}, {0, 35, 4, 9}, {3, 15, 16, 4}} {
-		got := IncLevel(c.l, c.v, c.n)
+		got := backoff.IncLevel(c.l, c.v, c.n)
 		if got != c.want {
 			b.fail("incLevel(%d,%d,%d) = %d", c.l, c.v, c.n, got)
 		}
@@ -23,7 +27,7 @@ func genArithmetic() ([]Vector, error) {
 		n    uint32
 		want uint8
 	}{{9, max64, 1, 8}, {2, 8, 4, 3}, {9, 0, 4, 8}, {0, 0, 4, 0}, {1, 0, 4, 0}, {5, 0, 4, 4}, {4, 0, 4, 3}, {0, 100, 1, 8}} {
-		got := DecLevel(c.l, c.v, c.n)
+		got := backoff.DecLevel(c.l, c.v, c.n)
 		if got != c.want {
 			b.fail("decLevel(%d,%d,%d) = %d", c.l, c.v, c.n, got)
 		}
@@ -34,11 +38,11 @@ func genArithmetic() ([]Vector, error) {
 		v uint64
 		n uint32
 	}{{0, 0, 4}, {1, 0, 4}, {9, 0, 4}, {9, 3, 4}, {1, max64, 1}, {0, 36, 1}, {0, 37, 1}, {5, 31, 1}, {6, 31, 1}, {36, 1 << 63, 1}, {2, 32, 16}} {
-		t, never := ViewTimeoutSeconds(c.l, c.v, c.n)
+		t, never := backoff.ViewTimeoutSeconds(c.l, c.v, c.n)
 		b.add(fmt.Sprintf("T(%d,%s,%d)", c.l, Dec(c.v), c.n), "arith.viewTimeout", map[string]any{"level": c.l, "view": Dec(c.v), "n": c.n},
 			map[string]any{"seconds": Dec(t), "never": never})
 	}
-	if t, _ := ViewTimeoutSeconds(LMax, 0, 4); t != 5120 {
+	if t, _ := backoff.ViewTimeoutSeconds(backoff.LMax, 0, 4); t != 5120 {
 		b.fail("T(LMax, 0) = %d", t)
 	}
 	for _, c := range []struct {
@@ -47,15 +51,15 @@ func genArithmetic() ([]Vector, error) {
 		v    uint64
 		n    uint32
 	}{{1000, 1, 0, 4}, {max64 - 5, 1, 0, 4}, {max64 - 20, 1, 0, 4}, {max64 - 5, 36, 1 << 63, 1}, {0, 9, 0, 1}} {
-		at, never := Deadline(c.open, c.l, c.v, c.n)
+		at, never := backoff.Deadline(c.open, c.l, c.v, c.n)
 		b.add(fmt.Sprintf("deadline open=%s l=%d v=%s", Dec(c.open), c.l, Dec(c.v)), "arith.deadline", map[string]any{"open": Dec(c.open), "level": c.l, "view": Dec(c.v), "n": c.n},
 			map[string]any{"at": Dec(at), "never": never})
 	}
 	for _, d := range []uint64{100_000, 80_000, 10, 0, 20_000} {
-		b.add(fmt.Sprintf("T_req(D=%d ms)", d), "arith.tReq", map[string]any{"dMillis": d}, map[string]any{"seconds": TReq(d)})
+		b.add(fmt.Sprintf("T_req(D=%d ms)", d), "arith.tReq", map[string]any{"dMillis": d}, map[string]any{"seconds": backoff.TReq(d)})
 	}
 	for _, t := range []uint64{20, 80, 5120} {
-		b.add(fmt.Sprintf("residence wait T=%d", t), "arith.residence", map[string]any{"tSeconds": t}, map[string]any{"waitMillis": ResidenceWaitMillis(t)})
+		b.add(fmt.Sprintf("residence wait T=%d", t), "arith.residence", map[string]any{"tSeconds": t}, map[string]any{"waitMillis": backoff.ResidenceWaitMillis(t)})
 	}
 	for bb := uint64(0); bb <= 5; bb++ {
 		b.add(fmt.Sprintf("F_r(b=%d)", bb), "arith.recoveryAllowance", map[string]any{"b": bb}, map[string]any{"rounds": RecoveryAllowance(bb)})

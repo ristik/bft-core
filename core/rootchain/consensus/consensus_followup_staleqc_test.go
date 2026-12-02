@@ -17,7 +17,7 @@ func Test_Followup_RecoveryRetainedParentMustMatchStaleQC(t *testing.T) {
 	f := newFollowup(t, 3, func(_ *abdrc.StateMsg, tip *drctypes.BlockData) { tip.Timestamp++ })
 	cm := f.cm
 	// Construct an honest second branch rooted at B2, certified at B5. B4 remains an uncertified leaf.
-	bs, err := storage.NewFromState(cm.params.HashAlgorithm, clone(t, f.honest.CommittedHead), f.peerDB, cm.orchestration, cm.log)
+	bs, err := storage.NewFromState(cm.params.HashAlgorithm, clone(t, f.honest.CommittedHead), f.peerDB, cm.orchestration, cm.log, storage.GenesisPins{})
 	require.NoError(t, err)
 	verifier, err := NewIRChangeReqVerifier(cm.params, bs)
 	require.NoError(t, err)
@@ -61,7 +61,7 @@ func Test_Followup_RecoveryRetainedParentMustMatchStaleQC(t *testing.T) {
 	require.NoError(t, f.state.Verify(cm.params.HashAlgorithm, cm.trustBase.Load(), cm.trustBaseStore.GenesisPin()))
 	require.NoError(t, storage.ValidateRecoveryState(cm.params.HashAlgorithm, f.state, 4, cm.orchestration, cm.blockStore().GetDB(), func(bs *storage.BlockStore) (storage.IRChangeReqVerifier, error) {
 		return NewIRChangeReqVerifier(cm.params, bs)
-	}, cm.log))
+	}, cm.log, storage.GenesisPins{}))
 	// The generic snapshot validation passes. The recovery-admission path must
 	// additionally bind B4 to the supplied trigger QC before the first write.
 	b8 := clone(t, f.block4)

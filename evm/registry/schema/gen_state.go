@@ -5,6 +5,10 @@ import (
 	"sort"
 	"time"
 
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -13,19 +17,19 @@ import (
 type script struct {
 	vr    *VRModel
 	root  *RootModel
-	names map[Word]string
+	names map[vrword.Word]string
 	steps []any
 	b     *vb
 	name  string
 }
 
 func newScript(b *vb, name string) *script {
-	s := &script{vr: NewVRModel(fxModule), root: NewRootModel(5), names: map[Word]string{}, b: b, name: name}
+	s := &script{vr: NewVRModel(fxModule), root: NewRootModel(5), names: map[vrword.Word]string{}, b: b, name: name}
 	s.vr.Progress, s.vr.UCTime = 10_000, 1_700_000_000
 	return s
 }
 
-func (s *script) id(n string) Word {
+func (s *script) id(n string) vrword.Word {
 	r := w("result/" + n)
 	s.names[r] = n
 	return r
@@ -68,14 +72,14 @@ func (s *script) done(op string) {
 	s.b.add(s.name, op, map[string]any{"steps": len(s.steps)}, map[string]any{"trace": s.steps})
 }
 
-func (s *script) reserve(n string, bind []uint64, want string) Word {
+func (s *script) reserve(n string, bind []uint64, want string) vrword.Word {
 	r := s.id(n)
 	err := s.vr.Reserve(r, fxModule, false, bind, uint64(len(s.vr.Log)), MinEpochGap)
 	s.step("vr", "reserve", map[string]any{"result": n, "bind": bind}, err, want)
 	return r
 }
 
-func (s *script) publish(r Word) {
+func (s *script) publish(r vrword.Word) {
 	_, err := s.vr.Publish(r)
 	s.step("vr", "publish", map[string]any{"result": s.names[r]}, err, "")
 }
@@ -124,19 +128,19 @@ func genOutputTable(b *vb) {
 			case "Invalidated":
 				s.vr.Invalidate(r, fxModule, InvalidWithdrawn)
 			case "Rejected", "Closed":
-				s.vr.Import(LogRecord{Kind: RecOutputRejected, ResultID: r})
+				s.vr.Import(LogRecord{Kind: recordcodec.RecOutputRejected, ResultID: r})
 				s.vr.Apply(1)
 				if st == "Closed" {
-					s.vr.Import(LogRecord{Kind: RecSessionClosed, ResultID: r})
+					s.vr.Import(LogRecord{Kind: recordcodec.RecSessionClosed, ResultID: r})
 					s.vr.Apply(1)
 				}
 			case "Acknowledged", "Recovered":
 				rec := st == "Recovered"
-				k := RecAck
+				k := recordcodec.RecAck
 				if rec {
-					k = RecRecoveryAck
+					k = recordcodec.RecRecoveryAck
 				}
-				s.vr.Import(LogRecord{Kind: k, ResultID: r}, LogRecord{Kind: RecBoundary, ResultID: r, Recovered: rec})
+				s.vr.Import(LogRecord{Kind: k, ResultID: r}, LogRecord{Kind: recordcodec.RecBoundary, ResultID: r, Recovered: rec})
 				s.vr.Apply(2)
 			}
 			s.vr.Effects = nil
@@ -145,9 +149,9 @@ func genOutputTable(b *vb) {
 				if st != "Published" && st != "Invalidated" {
 					continue // not reachable: the Ack before it is an anomaly or a no-op
 				}
-				s.vr.Import(LogRecord{Kind: RecAck, ResultID: r})
+				s.vr.Import(LogRecord{Kind: recordcodec.RecAck, ResultID: r})
 				s.vr.Apply(1)
-				s.step("vr", "applyRootRecords", map[string]any{"imported": []int{int(RecAck)}}, nil, "")
+				s.step("vr", "applyRootRecords", map[string]any{"imported": []int{int(recordcodec.RecAck)}}, nil, "")
 			}
 			var err error
 			var ret any
@@ -161,11 +165,11 @@ func genOutputTable(b *vb) {
 			case "publish":
 				ret, err = s.vr.Publish(r)
 			case "OutputRejected", "SessionClosed", "Ack", "RecoveryAck":
-				k := map[string]uint8{"OutputRejected": RecOutputRejected, "SessionClosed": RecSessionClosed, "Ack": RecAck, "RecoveryAck": RecRecoveryAck}[ev]
+				k := map[string]uint8{"OutputRejected": recordcodec.RecOutputRejected, "SessionClosed": recordcodec.RecSessionClosed, "Ack": recordcodec.RecAck, "RecoveryAck": recordcodec.RecRecoveryAck}[ev]
 				s.vr.Import(LogRecord{Kind: k, ResultID: r})
 				s.vr.Apply(1)
 			case "BoundaryWithPair", "BoundaryWithoutPair":
-				s.vr.Import(LogRecord{Kind: RecBoundary, ResultID: r})
+				s.vr.Import(LogRecord{Kind: recordcodec.RecBoundary, ResultID: r})
 				s.vr.Apply(1)
 			}
 			want := errName(err)
@@ -192,14 +196,14 @@ func genS2a(b *vb) {
 			s.step("vr", "invalidate", map[string]any{"result": "R", "reason": InvalidLost}, err, "")
 		}
 		if variant == "Rejected" {
-			s.vr.Import(LogRecord{Kind: RecOutputRejected, ResultID: r})
+			s.vr.Import(LogRecord{Kind: recordcodec.RecOutputRejected, ResultID: r})
 			s.vr.Apply(1)
-			s.step("vr", "applyRootRecords", map[string]any{"imported": []int{int(RecOutputRejected)}, "note": "a split batch: SessionClosed not yet imported"}, nil, "")
+			s.step("vr", "applyRootRecords", map[string]any{"imported": []int{int(recordcodec.RecOutputRejected)}, "note": "a split batch: SessionClosed not yet imported"}, nil, "")
 		}
 		s.step("root", "freeze", map[string]any{"round": 125}, s.root.Freeze(125, true), "PrepareLapsed")
-		k, ok, _ := PlannableAttempt(s.root.Control, 148)
+		k, ok, _ := backoff.PlannableAttempt(s.root.Control, 148)
 		s.step("root", "plannable", map[string]any{"round": 148, "attempt": k, "defined": ok}, nil, "")
-		k, ok, _ = PlannableAttempt(s.root.Control, 149)
+		k, ok, _ = backoff.PlannableAttempt(s.root.Control, 149)
 		s.step("root", "plannable", map[string]any{"round": 149, "attempt": k, "defined": ok}, nil, "")
 		err := s.vr.Reserve(s.id("R2"), fxModule, false, nil, uint64(len(s.vr.Log)), MinEpochGap)
 		s.step("vr", "reserve", map[string]any{"result": "R2", "note": "no replacement reservation while R is open"}, err, "OutputOpen")
@@ -248,7 +252,7 @@ func genS2a(b *vb) {
 		s.step("vr", "reserve", map[string]any{"result": "R2", "note": "split Ack/Boundary import: R stays open with its pair pending"}, err, "OutputOpen")
 		s.record(recs[1], 1)
 		s.step("vr", "redeliver", map[string]any{"index": 1, "replay": s.vr.Redeliver(1)}, nil, "")
-		s.record(LogRecord{Kind: RecBoundary, ResultID: r}, 1)
+		s.record(LogRecord{Kind: recordcodec.RecBoundary, ResultID: r}, 1)
 		s.done("s2a.success")
 	}
 	{
@@ -274,12 +278,12 @@ func genS2a(b *vb) {
 		s := newScript(b, "cursor gate: an imported but unapplied Ack blocks module and native reservations")
 		r := s.reserve("R", nil, "")
 		s.publish(r)
-		s.vr.Import(LogRecord{Kind: RecAck, ResultID: r}, LogRecord{Kind: RecBoundary, ResultID: r})
-		s.step("vr", "import", map[string]any{"imported": []int{int(RecAck), int(RecBoundary)}, "apply": 0}, nil, "")
+		s.vr.Import(LogRecord{Kind: recordcodec.RecAck, ResultID: r}, LogRecord{Kind: recordcodec.RecBoundary, ResultID: r})
+		s.step("vr", "import", map[string]any{"imported": []int{int(recordcodec.RecAck), int(recordcodec.RecBoundary)}, "apply": 0}, nil, "")
 		s.vr.Apply(2)
 		s.step("vr", "applyRootRecords", map[string]any{"apply": 2}, nil, "")
-		s.vr.Import(LogRecord{Kind: RecSessionClosed, ResultID: w("result/foreign")})
-		s.step("vr", "import", map[string]any{"imported": []int{int(RecSessionClosed)}, "apply": 0}, nil, "")
+		s.vr.Import(LogRecord{Kind: recordcodec.RecSessionClosed, ResultID: w("result/foreign")})
+		s.step("vr", "import", map[string]any{"imported": []int{int(recordcodec.RecSessionClosed)}, "apply": 0}, nil, "")
 		err := s.vr.Reserve(s.id("R2"), fxModule, false, nil, uint64(len(s.vr.Log)), MinEpochGap)
 		s.step("vr", "reserve", map[string]any{"result": "R2"}, err, "CursorBehind")
 		s.vr.Health = HealthFaulted
@@ -292,9 +296,9 @@ func genS2a(b *vb) {
 		c := s.schedule(KindCommitteeLimits)
 		r := s.reserve("R", []uint64{c}, "")
 		s.publish(r)
-		s.record(LogRecord{Kind: RecBoundary, ResultID: r}, 1)
-		s.record(LogRecord{Kind: RecAck, ResultID: r}, 1)
-		s.record(LogRecord{Kind: RecBoundary, ResultID: r}, 1)
+		s.record(LogRecord{Kind: recordcodec.RecBoundary, ResultID: r}, 1)
+		s.record(LogRecord{Kind: recordcodec.RecAck, ResultID: r}, 1)
+		s.record(LogRecord{Kind: recordcodec.RecBoundary, ResultID: r}, 1)
 		err := s.vr.Reserve(s.id("R2"), fxModule, false, nil, uint64(len(s.vr.Log)), MinEpochGap)
 		s.step("vr", "reserve", map[string]any{"result": "R2"}, err, "Inconsistent")
 		_, err = s.vr.Publish(r)
@@ -323,8 +327,8 @@ func genChangeLifecycle(b *vb) {
 		r := s.reserve("R", []uint64{id}, "")
 		s.step("vr", "cancel", map[string]any{"id": id, "note": "never once Bound"}, s.vr.Cancel(id), "NotCancellable")
 		s.publish(r)
-		s.record(LogRecord{Kind: RecOutputRejected, ResultID: r}, 1)
-		s.record(LogRecord{Kind: RecSessionClosed, ResultID: r}, 1)
+		s.record(LogRecord{Kind: recordcodec.RecOutputRejected, ResultID: r}, 1)
+		s.record(LogRecord{Kind: recordcodec.RecSessionClosed, ResultID: r}, 1)
 		s.step("vr", "cancel", map[string]any{"id": id, "note": "back to Scheduled after closure: cancellable"}, s.vr.Cancel(id), "")
 		s.step("vr", "cancel", map[string]any{"id": id}, s.vr.Cancel(id), "NotCancellable")
 		id2, _ := s.vr.Queue(KindForceRemove, 32)
@@ -371,13 +375,13 @@ func genChangeLifecycle(b *vb) {
 		c := s.schedule(KindCommitteeLimits)
 		r := s.reserve("R", []uint64{c}, "")
 		s.publish(r)
-		s.record(LogRecord{Kind: RecOutputRejected, ResultID: r}, 1)
-		s.record(LogRecord{Kind: RecSessionClosed, ResultID: r}, 1)
-		s.record(LogRecord{Kind: RecSessionClosed, ResultID: r}, 1)
+		s.record(LogRecord{Kind: recordcodec.RecOutputRejected, ResultID: r}, 1)
+		s.record(LogRecord{Kind: recordcodec.RecSessionClosed, ResultID: r}, 1)
+		s.record(LogRecord{Kind: recordcodec.RecSessionClosed, ResultID: r}, 1)
 		r2 := s.reserve("R2", []uint64{c}, "")
 		s.publish(r2)
-		s.record(LogRecord{Kind: RecAck, ResultID: r2}, 1)
-		s.record(LogRecord{Kind: RecBoundary, ResultID: r2}, 1)
+		s.record(LogRecord{Kind: recordcodec.RecAck, ResultID: r2}, 1)
+		s.record(LogRecord{Kind: recordcodec.RecBoundary, ResultID: r2}, 1)
 		s.done("change.lifecycle")
 	}
 	sel := []struct {
@@ -422,9 +426,9 @@ func genFold(b *vb) {
 	ctl := fxPDR(1, 1, 0, 60, 3)
 	base := FoldInput{Network: fxRootNetwork, SuccessorRootEpoch: 6, ReservedPartitions: []uint32{0xFFFFFFFF, 0xFFFFFFFE, 2, 1}, PartitionCeiling: PartitionCeiling,
 		Installed: map[ShardKey]*types.PartitionDescriptionRecord{keyOf(evm): evm, keyOf(agg): agg, keyOf(ctl): ctl},
-		Schedule: []Activation{{RuleID: RuleID("latched-rule"), ReleaseDigest: w("r0"), RootEpoch: 4, State: ActLatched, ChangeID: 1},
-			{RuleID: RuleID("scheduled-rule"), ReleaseDigest: w("r1"), RootEpoch: 10, NotBeforeUcTime: 5000, State: ActActive, ChangeID: 2}}}
-	replace := func(id uint64, expected Word, base int) RegistryChange {
+		Schedule: []epochrules.Activation{{RuleID: RuleID("latched-rule"), ReleaseDigest: w("r0"), RootEpoch: 4, State: epochrules.ActLatched, ChangeID: 1},
+			{RuleID: RuleID("scheduled-rule"), ReleaseDigest: w("r1"), RootEpoch: 10, NotBeforeUcTime: 5000, State: epochrules.ActActive, ChangeID: 2}}}
+	replace := func(id uint64, expected vrword.Word, base int) RegistryChange {
 		succ := fxPDR(7, 3, 3, base, 3)
 		return RegistryChange{ID: id, Kind: uint64(KindReplaceAggregator), Payload: mustChange(KindReplaceAggregator, uint64(7), succ.ShardID.Bytes(), expected, mustCBOR(succ), fxChangePoPs(id, succ, base))}
 	}
@@ -666,12 +670,12 @@ func foldJSON(in FoldInput, rc []RegistryChange) map[string]any {
 func genBackoff(b *vb) {
 	intent := w("intent-1")
 	intent2 := w("intent-2")
-	type blk = Block
-	run := func(name string, start HandoffBackoff, blocks []blk, wantErr map[int]string) {
+	type blk = backoff.Block
+	run := func(name string, start backoff.HandoffBackoff, blocks []blk, wantErr map[int]string) {
 		st := start
 		var trace []any
 		for i, bl := range blocks {
-			next, err := ApplyBlock(st, bl)
+			next, err := backoff.ApplyBlock(st, bl)
 			if errName(err) != wantErr[i] {
 				b.fail("backoff %s block %d: %v", name, i, err)
 			}
@@ -682,56 +686,58 @@ func genBackoff(b *vb) {
 		}
 		b.add(name, "backoff.trace", map[string]any{"start": start}, map[string]any{"trace": trace})
 	}
-	hv := func(i Word, v uint64) BackoffEvent { return BackoffEvent{Op: "HV", Intent: i[:], View: v} }
-	g := GenesisBackoff(5, 4)
+	hv := func(i vrword.Word, v uint64) backoff.BackoffEvent {
+		return backoff.BackoffEvent{Op: "HV", Intent: i[:], View: v}
+	}
+	g := backoff.GenesisBackoff(5, 4)
 	b.add("genesis", "backoff.genesis", map[string]any{"epoch": 5, "n": 4}, map[string]any{"state": g})
 	run("views, prepare, freeze at p+24", g, []blk{
-		{Epoch: 5, Round: 10, Events: []BackoffEvent{hv(intent, 1)}, CommitteeSize: 4},
-		{Epoch: 5, Round: 11, Events: []BackoffEvent{hv(intent, 2)}, CommitteeSize: 4},
-		{Epoch: 5, Round: 12, Events: []BackoffEvent{hv(intent, 2)}, CommitteeSize: 4},
-		{Epoch: 5, Round: 20, Events: []BackoffEvent{{Op: "PR", Epoch: 5, Attempt: 0}}, ControlAfter: ControlState{Kind: CtlPrepared, OrderedRound: 20}, CommitteeSize: 4},
-		{Epoch: 5, Round: 44, Events: []BackoffEvent{{Op: "FZ", Epoch: 5, Attempt: 0, View: 2}}, ControlAfter: ControlState{Kind: CtlFrozen, OrderedRound: 20}, CommitteeSize: 4},
-		{Epoch: 6, Round: 60, ControlAfter: ControlState{Kind: CtlIdle}, CommitteeSize: 5},
+		{Epoch: 5, Round: 10, Events: []backoff.BackoffEvent{hv(intent, 1)}, CommitteeSize: 4},
+		{Epoch: 5, Round: 11, Events: []backoff.BackoffEvent{hv(intent, 2)}, CommitteeSize: 4},
+		{Epoch: 5, Round: 12, Events: []backoff.BackoffEvent{hv(intent, 2)}, CommitteeSize: 4},
+		{Epoch: 5, Round: 20, Events: []backoff.BackoffEvent{{Op: "PR", Epoch: 5, Attempt: 0}}, ControlAfter: backoff.ControlState{Kind: backoff.CtlPrepared, OrderedRound: 20}, CommitteeSize: 4},
+		{Epoch: 5, Round: 44, Events: []backoff.BackoffEvent{{Op: "FZ", Epoch: 5, Attempt: 0, View: 2}}, ControlAfter: backoff.ControlState{Kind: backoff.CtlFrozen, OrderedRound: 20}, CommitteeSize: 4},
+		{Epoch: 6, Round: 60, ControlAfter: backoff.ControlState{Kind: backoff.CtlIdle}, CommitteeSize: 5},
 	}, map[int]string{2: "vrschema: control does not match the backoff state: HandoffView 2 after 2"})
-	run("prepared lapse keeps the level; cooldown then abort is one identity", HandoffBackoff{Level: 5, Epoch: 5, N: 4, Intent: make([]byte, 32)}, []blk{
-		{Epoch: 5, Round: 100, Events: []BackoffEvent{{Op: "PR", Epoch: 5}}, ControlAfter: ControlState{Kind: CtlPrepared, OrderedRound: 100}, CommitteeSize: 4},
-		{Epoch: 5, Round: 148, ControlAfter: ControlState{Kind: CtlPrepared, OrderedRound: 100}, CommitteeSize: 4},
-		{Epoch: 5, Round: 149, ControlAfter: ControlState{Kind: CtlPrepared, OrderedRound: 100}, CommitteeSize: 4},
-		{Epoch: 5, Round: 150, ControlAfter: ControlState{Kind: CtlAborted, Attempt: 0}, CommitteeSize: 4},
+	run("prepared lapse keeps the level; cooldown then abort is one identity", backoff.HandoffBackoff{Level: 5, Epoch: 5, N: 4, Intent: make([]byte, 32)}, []blk{
+		{Epoch: 5, Round: 100, Events: []backoff.BackoffEvent{{Op: "PR", Epoch: 5}}, ControlAfter: backoff.ControlState{Kind: backoff.CtlPrepared, OrderedRound: 100}, CommitteeSize: 4},
+		{Epoch: 5, Round: 148, ControlAfter: backoff.ControlState{Kind: backoff.CtlPrepared, OrderedRound: 100}, CommitteeSize: 4},
+		{Epoch: 5, Round: 149, ControlAfter: backoff.ControlState{Kind: backoff.CtlPrepared, OrderedRound: 100}, CommitteeSize: 4},
+		{Epoch: 5, Round: 150, ControlAfter: backoff.ControlState{Kind: backoff.CtlAborted, Attempt: 0}, CommitteeSize: 4},
 	}, nil)
-	run("cooldown and abort in one block open once", HandoffBackoff{Level: 1, Epoch: 5, N: 4, Intent: make([]byte, 32)}, []blk{
-		{Epoch: 5, Round: 100, Events: []BackoffEvent{hv(intent, 1), {Op: "PR", Epoch: 5}}, ControlAfter: ControlState{Kind: CtlPrepared, OrderedRound: 100}, CommitteeSize: 4},
-		{Epoch: 5, Round: 160, ControlAfter: ControlState{Kind: CtlAborted, Attempt: 0}, CommitteeSize: 4},
+	run("cooldown and abort in one block open once", backoff.HandoffBackoff{Level: 1, Epoch: 5, N: 4, Intent: make([]byte, 32)}, []blk{
+		{Epoch: 5, Round: 100, Events: []backoff.BackoffEvent{hv(intent, 1), {Op: "PR", Epoch: 5}}, ControlAfter: backoff.ControlState{Kind: backoff.CtlPrepared, OrderedRound: 100}, CommitteeSize: 4},
+		{Epoch: 5, Round: 160, ControlAfter: backoff.ControlState{Kind: backoff.CtlAborted, Attempt: 0}, CommitteeSize: 4},
 	}, nil)
-	run("attempt 0 of a new epoch is a new identity", HandoffBackoff{Level: 2, Epoch: 5, Attempt: 3, N: 4, Intent: intent[:], LastView: 4}, []blk{
-		{Epoch: 6, Round: 500, ControlAfter: ControlState{Kind: CtlIdle}, CommitteeSize: 7},
+	run("attempt 0 of a new epoch is a new identity", backoff.HandoffBackoff{Level: 2, Epoch: 5, Attempt: 3, N: 4, Intent: intent[:], LastView: 4}, []blk{
+		{Epoch: 6, Round: 500, ControlAfter: backoff.ControlState{Kind: backoff.CtlIdle}, CommitteeSize: 7},
 	}, nil)
-	run("expiry into a different result id: 2 -> 4 -> 5 -> 5 -> 4", HandoffBackoff{Level: 2, Epoch: 5, N: 4, Intent: make([]byte, 32)}, []blk{
-		{Epoch: 5, Round: 10, Events: []BackoffEvent{hv(intent, 1)}, CommitteeSize: 4},
-		{Epoch: 5, Round: 11, Events: []BackoffEvent{hv(intent, 2)}, CommitteeSize: 4},
-		{Epoch: 5, Round: 12, Events: []BackoffEvent{hv(intent, 3)}, CommitteeSize: 4},
-		{Epoch: 5, Round: 13, Events: []BackoffEvent{hv(intent, 4)}, CommitteeSize: 4},
-		{Epoch: 5, Round: 14, Events: []BackoffEvent{hv(intent, 5)}, CommitteeSize: 4},
-		{Epoch: 5, Round: 20, Events: []BackoffEvent{hv(intent2, 1)}, ControlAfter: ControlState{Kind: CtlAborted, Attempt: 0}, CommitteeSize: 4},
-		{Epoch: 5, Round: 20, ControlAfter: ControlState{Kind: CtlAborted, Attempt: 0}, CommitteeSize: 4},
-		{Epoch: 5, Round: 31, Events: []BackoffEvent{hv(intent2, 1)}, ControlAfter: ControlState{Kind: CtlAborted, Attempt: 1}, CommitteeSize: 4},
-		{Epoch: 5, Round: 40, Events: []BackoffEvent{{Op: "PR", Epoch: 5, Attempt: 2}}, ControlAfter: ControlState{Kind: CtlPrepared, Attempt: 2, OrderedRound: 40}, CommitteeSize: 4},
-		{Epoch: 5, Round: 89, ControlAfter: ControlState{Kind: CtlPrepared, Attempt: 2, OrderedRound: 40}, CommitteeSize: 4},
-		{Epoch: 5, Round: 95, Events: []BackoffEvent{{Op: "PR", Epoch: 5, Attempt: 3}}, ControlAfter: ControlState{Kind: CtlPrepared, Attempt: 3, OrderedRound: 95}, CommitteeSize: 4},
-		{Epoch: 5, Round: 100, Events: []BackoffEvent{{Op: "FZ", Epoch: 5, Attempt: 3, View: 0}}, ControlAfter: ControlState{Kind: CtlFrozen, Attempt: 3, OrderedRound: 95}, CommitteeSize: 4},
+	run("expiry into a different result id: 2 -> 4 -> 5 -> 5 -> 4", backoff.HandoffBackoff{Level: 2, Epoch: 5, N: 4, Intent: make([]byte, 32)}, []blk{
+		{Epoch: 5, Round: 10, Events: []backoff.BackoffEvent{hv(intent, 1)}, CommitteeSize: 4},
+		{Epoch: 5, Round: 11, Events: []backoff.BackoffEvent{hv(intent, 2)}, CommitteeSize: 4},
+		{Epoch: 5, Round: 12, Events: []backoff.BackoffEvent{hv(intent, 3)}, CommitteeSize: 4},
+		{Epoch: 5, Round: 13, Events: []backoff.BackoffEvent{hv(intent, 4)}, CommitteeSize: 4},
+		{Epoch: 5, Round: 14, Events: []backoff.BackoffEvent{hv(intent, 5)}, CommitteeSize: 4},
+		{Epoch: 5, Round: 20, Events: []backoff.BackoffEvent{hv(intent2, 1)}, ControlAfter: backoff.ControlState{Kind: backoff.CtlAborted, Attempt: 0}, CommitteeSize: 4},
+		{Epoch: 5, Round: 20, ControlAfter: backoff.ControlState{Kind: backoff.CtlAborted, Attempt: 0}, CommitteeSize: 4},
+		{Epoch: 5, Round: 31, Events: []backoff.BackoffEvent{hv(intent2, 1)}, ControlAfter: backoff.ControlState{Kind: backoff.CtlAborted, Attempt: 1}, CommitteeSize: 4},
+		{Epoch: 5, Round: 40, Events: []backoff.BackoffEvent{{Op: "PR", Epoch: 5, Attempt: 2}}, ControlAfter: backoff.ControlState{Kind: backoff.CtlPrepared, Attempt: 2, OrderedRound: 40}, CommitteeSize: 4},
+		{Epoch: 5, Round: 89, ControlAfter: backoff.ControlState{Kind: backoff.CtlPrepared, Attempt: 2, OrderedRound: 40}, CommitteeSize: 4},
+		{Epoch: 5, Round: 95, Events: []backoff.BackoffEvent{{Op: "PR", Epoch: 5, Attempt: 3}}, ControlAfter: backoff.ControlState{Kind: backoff.CtlPrepared, Attempt: 3, OrderedRound: 95}, CommitteeSize: 4},
+		{Epoch: 5, Round: 100, Events: []backoff.BackoffEvent{{Op: "FZ", Epoch: 5, Attempt: 3, View: 0}}, ControlAfter: backoff.ControlState{Kind: backoff.CtlFrozen, Attempt: 3, OrderedRound: 95}, CommitteeSize: 4},
 	}, map[int]string{5: "vrschema: control does not match the backoff state: HandoffView 1 after 5"})
 	for _, c := range []struct {
 		name string
-		cs   ControlState
+		cs   backoff.ControlState
 		r    uint64
-	}{{"idle", ControlState{}, 5}, {"aborted at 3", ControlState{Kind: CtlAborted, Attempt: 3}, 5}, {"prepared p+48", ControlState{Kind: CtlPrepared, Attempt: 3, OrderedRound: 100}, 148},
-		{"prepared p+49", ControlState{Kind: CtlPrepared, Attempt: 3, OrderedRound: 100}, 149}, {"frozen", ControlState{Kind: CtlFrozen, Attempt: 3, OrderedRound: 100}, 400},
-		{"aborted at 2^64-1 (exhaustion)", ControlState{Kind: CtlAborted, Attempt: ^uint64(0)}, 5}} {
-		k, ok, err := PlannableAttempt(c.cs, c.r)
+	}{{"idle", backoff.ControlState{}, 5}, {"aborted at 3", backoff.ControlState{Kind: backoff.CtlAborted, Attempt: 3}, 5}, {"prepared p+48", backoff.ControlState{Kind: backoff.CtlPrepared, Attempt: 3, OrderedRound: 100}, 148},
+		{"prepared p+49", backoff.ControlState{Kind: backoff.CtlPrepared, Attempt: 3, OrderedRound: 100}, 149}, {"frozen", backoff.ControlState{Kind: backoff.CtlFrozen, Attempt: 3, OrderedRound: 100}, 400},
+		{"aborted at 2^64-1 (exhaustion)", backoff.ControlState{Kind: backoff.CtlAborted, Attempt: ^uint64(0)}, 5}} {
+		k, ok, err := backoff.PlannableAttempt(c.cs, c.r)
 		b.add(c.name, "backoff.plannable", map[string]any{"control": c.cs, "round": c.r}, map[string]any{"attempt": Dec(k), "defined": ok, "error": errName(err)})
 	}
 	for _, r := range []uint64{124, 125} {
-		b.add(fmt.Sprintf("freeze at p+%d", r-100), "backoff.freezeInTime", map[string]any{"orderedRound": 100, "blockRound": r}, map[string]any{"valid": FreezeInTime(100, r)})
+		b.add(fmt.Sprintf("freeze at p+%d", r-100), "backoff.freezeInTime", map[string]any{"orderedRound": 100, "blockRound": r}, map[string]any{"valid": backoff.FreezeInTime(100, r)})
 	}
 }
 
@@ -797,26 +803,26 @@ func genViews(b *vb) {
 		}
 		b.add(c.name, "view.trace", map[string]any{"trace": c.t}, map[string]any{"judgment": j})
 	}
-	if TReq(100_000) != 102 {
-		b.fail("T_req(100 s) = %d", TReq(100_000))
+	if backoff.TReq(100_000) != 102 {
+		b.fail("T_req(100 s) = %d", backoff.TReq(100_000))
 	}
 	rep := []struct {
 		name string
-		r    HandoffViewReplay
+		r    backoff.HandoffViewReplay
 		v    uint64
 		uc   uint64
 	}{
-		{"valid at the floor", HandoffViewReplay{IntentDerivable: true, CommittedView: 0, BackoffAgrees: true, OpenUCTime: 1000, Level: 1, N: 4, InBlock: 1}, 1, 1020},
-		{"one second before the floor", HandoffViewReplay{IntentDerivable: true, CommittedView: 0, BackoffAgrees: true, OpenUCTime: 1000, Level: 1, N: 4, InBlock: 1}, 1, 1019},
-		{"skips a view", HandoffViewReplay{IntentDerivable: true, CommittedView: 0, BackoffAgrees: true, OpenUCTime: 1000, Level: 1, N: 4, InBlock: 1}, 2, 5000},
-		{"after a committed Prepare", HandoffViewReplay{IntentDerivable: true, CommittedView: 3, BackoffAgrees: true, PrepareCommitted: true, OpenUCTime: 1000, Level: 1, N: 4, InBlock: 1}, 4, 9000},
-		{"two in one block", HandoffViewReplay{IntentDerivable: true, CommittedView: 0, BackoffAgrees: true, OpenUCTime: 1000, Level: 1, N: 4, InBlock: 2}, 1, 1020},
-		{"intent not derivable", HandoffViewReplay{IntentDerivable: false, CommittedView: 0, BackoffAgrees: true, OpenUCTime: 1000, Level: 1, N: 4, InBlock: 1}, 1, 1020},
-		{"never deadline", HandoffViewReplay{IntentDerivable: true, CommittedView: 111, BackoffAgrees: true, OpenUCTime: 1000, Level: 9, N: 4, InBlock: 1}, 112, ^uint64(0)},
-		{"deadline carry", HandoffViewReplay{IntentDerivable: true, CommittedView: 0, BackoffAgrees: true, OpenUCTime: ^uint64(0) - 5, Level: 1, N: 4, InBlock: 1}, 1, ^uint64(0)},
+		{"valid at the floor", backoff.HandoffViewReplay{IntentDerivable: true, CommittedView: 0, BackoffAgrees: true, OpenUCTime: 1000, Level: 1, N: 4, InBlock: 1}, 1, 1020},
+		{"one second before the floor", backoff.HandoffViewReplay{IntentDerivable: true, CommittedView: 0, BackoffAgrees: true, OpenUCTime: 1000, Level: 1, N: 4, InBlock: 1}, 1, 1019},
+		{"skips a view", backoff.HandoffViewReplay{IntentDerivable: true, CommittedView: 0, BackoffAgrees: true, OpenUCTime: 1000, Level: 1, N: 4, InBlock: 1}, 2, 5000},
+		{"after a committed Prepare", backoff.HandoffViewReplay{IntentDerivable: true, CommittedView: 3, BackoffAgrees: true, PrepareCommitted: true, OpenUCTime: 1000, Level: 1, N: 4, InBlock: 1}, 4, 9000},
+		{"two in one block", backoff.HandoffViewReplay{IntentDerivable: true, CommittedView: 0, BackoffAgrees: true, OpenUCTime: 1000, Level: 1, N: 4, InBlock: 2}, 1, 1020},
+		{"intent not derivable", backoff.HandoffViewReplay{IntentDerivable: false, CommittedView: 0, BackoffAgrees: true, OpenUCTime: 1000, Level: 1, N: 4, InBlock: 1}, 1, 1020},
+		{"never deadline", backoff.HandoffViewReplay{IntentDerivable: true, CommittedView: 111, BackoffAgrees: true, OpenUCTime: 1000, Level: 9, N: 4, InBlock: 1}, 112, ^uint64(0)},
+		{"deadline carry", backoff.HandoffViewReplay{IntentDerivable: true, CommittedView: 0, BackoffAgrees: true, OpenUCTime: ^uint64(0) - 5, Level: 1, N: 4, InBlock: 1}, 1, ^uint64(0)},
 	}
 	for _, c := range rep {
-		err := VerifyHandoffView(c.r, c.v, c.uc)
+		err := backoff.VerifyHandoffView(c.r, c.v, c.uc)
 		b.add(c.name, "view.replay", map[string]any{"replay": c.r, "view": c.v, "blockUcTime": Dec(c.uc)}, map[string]any{"valid": err == nil, "error": errName(err)})
 	}
 	for _, c := range []struct {
@@ -865,32 +871,32 @@ func genMisc(b *vb) {
 		b.add(c.name, "switch.sequence", map[string]any{"from": c.from, "count": c.count, "boundaryAt": c.at, "codeOK": c.code, "adoptionReady": c.ready,
 			"attachOK": c.attach, "liabilityHolder": c.holder}, map[string]any{"steps": SwitchSequence(c.from, c.count, c.at, c.code, c.ready, c.attach, c.holder)})
 	}
-	eff := Effective([]Activation{{RuleID: RuleID("a"), RootEpoch: 7, NotBeforeUcTime: 5000, State: ActActive, ChangeID: 1},
-		{RuleID: RuleID("b"), RootEpoch: 9, NotBeforeUcTime: 9000, State: ActActive, ChangeID: 2}})
+	eff := epochrules.Effective([]epochrules.Activation{{RuleID: RuleID("a"), RootEpoch: 7, NotBeforeUcTime: 5000, State: epochrules.ActActive, ChangeID: 1},
+		{RuleID: RuleID("b"), RootEpoch: 9, NotBeforeUcTime: 9000, State: epochrules.ActActive, ChangeID: 2}})
 	for _, c := range []struct {
 		name   string
 		ej, uc uint64
 	}{{"e_J = 6 reaches E = 7 via recovery: time gate holds", 6, 5000}, {"e_J = 6, UC time below T", 6, 4999}, {"e_J = 5: E = 7 beyond e_J + 1", 5, 0},
 		{"e_J = 8: both rules, b's time not reached", 8, 8999}} {
-		err := PrepareTimeGate(c.ej, c.uc, eff)
+		err := epochrules.PrepareTimeGate(c.ej, c.uc, eff)
 		b.add(c.name, "activation.timeGate", map[string]any{"successorEpoch": c.ej, "ucTime": c.uc, "schedule": []any{map[string]any{"rule": "a", "E": 7, "T": 5000},
 			map[string]any{"rule": "b", "E": 9, "T": 9000}}}, map[string]any{"ok": err == nil, "error": errName(err)})
 	}
-	entries := []Activation{{RuleID: RuleID("a"), ReleaseDigest: w("1"), RootEpoch: 7, NotBeforeUcTime: 5000, State: ActActive, ChangeID: 1}}
+	entries := []epochrules.Activation{{RuleID: RuleID("a"), ReleaseDigest: w("1"), RootEpoch: 7, NotBeforeUcTime: 5000, State: epochrules.ActActive, ChangeID: 1}}
 	post, _ := AppendSchedule(entries, Schedule{RuleID: RuleID("a"), ReleaseDigest: w("2"), RootEpoch: 9, NotBeforeUcTime: 6000}, 4)
-	lat := Latch(post, 9)
+	lat := epochrules.Latch(post, 9)
 	b.add("postpone then latch", "activation.entries", map[string]any{"start": entries, "append": map[string]any{"rule": "a", "E": 9, "changeId": 4}, "latchAt": 9},
-		map[string]any{"afterAppend": post, "afterLatch": lat, "requiredAt8": RuleRequired(Effective(lat), RuleID("a"), 8), "requiredAt9": RuleRequired(Effective(lat), RuleID("a"), 9)})
-	full := make([]Activation, MaxActivations)
+		map[string]any{"afterAppend": post, "afterLatch": lat, "requiredAt8": epochrules.RuleRequired(epochrules.Effective(lat), RuleID("a"), 8), "requiredAt9": epochrules.RuleRequired(epochrules.Effective(lat), RuleID("a"), 9)})
+	full := make([]epochrules.Activation, epochrules.MaxActivations)
 	for i := range full {
-		full[i] = Activation{RuleID: RuleID(fmt.Sprint(i)), RootEpoch: 100, State: ActActive, ChangeID: uint64(i + 1)}
+		full[i] = epochrules.Activation{RuleID: RuleID(fmt.Sprint(i)), RootEpoch: 100, State: epochrules.ActActive, ChangeID: uint64(i + 1)}
 	}
 	_, err := AppendSchedule(full, Schedule{RuleID: RuleID("x"), RootEpoch: 100}, 65)
-	b.add("sixty-fifth activation", "activation.entries", map[string]any{"count": MaxActivations}, map[string]any{"error": errName(err)})
+	b.add("sixty-fifth activation", "activation.entries", map[string]any{"count": epochrules.MaxActivations}, map[string]any{"error": errName(err)})
 
 	ok := RetirementWitness{VRHolder: Holder{Holder: fxOther, CodeHash: w("holder-code"), Module: fxModule}, HolderKnown: true, RecordCount: 40, TargetCount: 40,
 		HolderCodeHash: w("holder-code"), HolderCursor: 40, Facts: LiabilityFacts{Requested: true, RefDigest: w("ref"), MaxLiabilityAnchor: 900}, BlockProgress: 1000}
-	hr := HolderRetirement{Holder: 0, ID: 7, Generation: 1, RefDigest: w("ref")}
+	hr := recordcodec.HolderRetirement{Holder: 0, ID: 7, Generation: 1, RefDigest: w("ref")}
 	for _, c := range []struct {
 		name string
 		f    func(*RetirementWitness)
@@ -1041,7 +1047,7 @@ func genReviewBoundaries(b *vb) {
 		r := s.reserve("R", []uint64{c}, "")
 		s.root.Abort(false)
 		s.step("root", "abort", map[string]any{"note": "an unrelated attempt ends; no Prepare exists against an unpublished R"}, nil, "")
-		k, ok, _ := PlannableAttempt(s.root.Control, 10)
+		k, ok, _ := backoff.PlannableAttempt(s.root.Control, 10)
 		s.step("root", "plannable", map[string]any{"attempt": k, "defined": ok}, nil, "")
 		_, due := RejectDue(OutReserved, 10_000+Lifetime-1, 10_000+Lifetime, false)
 		s.step("root", "reject", map[string]any{"result": "R", "progress": 10_000 + Lifetime - 1}, s.root.Reject(r, 20, due), "NotDue")
@@ -1053,15 +1059,15 @@ func genReviewBoundaries(b *vb) {
 	// the root never restarts an exhausted or undefined attempt at zero
 	for _, c := range []struct {
 		name  string
-		ctl   ControlState
+		ctl   backoff.ControlState
 		round uint64
 		want  string
 	}{
-		{"Prepare at OrderedRound near 2^64 never dies", ControlState{Kind: CtlPrepared, Attempt: 7, OrderedRound: ^uint64(0) - 20}, ^uint64(0) - 10, "NotQuiet"},
-		{"Prepare at the last round after a cooldown near 2^64", ControlState{Kind: CtlPrepared, Attempt: 7, OrderedRound: ^uint64(0) - 48}, ^uint64(0), "NotQuiet"},
-		{"aborted attempt 2^64-1 is exhausted", ControlState{Kind: CtlAborted, Attempt: ^uint64(0)}, 5, "ErrHandoffApproval"},
-		{"prepared attempt 2^64-1 after its cooldown is exhausted", ControlState{Kind: CtlPrepared, Attempt: ^uint64(0), OrderedRound: 100}, 149, "ErrHandoffApproval"},
-		{"aborted attempt 7 plans attempt 8", ControlState{Kind: CtlAborted, Attempt: 7}, 5, ""},
+		{"Prepare at OrderedRound near 2^64 never dies", backoff.ControlState{Kind: backoff.CtlPrepared, Attempt: 7, OrderedRound: ^uint64(0) - 20}, ^uint64(0) - 10, "NotQuiet"},
+		{"Prepare at the last round after a cooldown near 2^64", backoff.ControlState{Kind: backoff.CtlPrepared, Attempt: 7, OrderedRound: ^uint64(0) - 48}, ^uint64(0), "NotQuiet"},
+		{"aborted attempt 2^64-1 is exhausted", backoff.ControlState{Kind: backoff.CtlAborted, Attempt: ^uint64(0)}, 5, "ErrHandoffApproval"},
+		{"prepared attempt 2^64-1 after its cooldown is exhausted", backoff.ControlState{Kind: backoff.CtlPrepared, Attempt: ^uint64(0), OrderedRound: 100}, 149, "ErrHandoffApproval"},
+		{"aborted attempt 7 plans attempt 8", backoff.ControlState{Kind: backoff.CtlAborted, Attempt: 7}, 5, ""},
 	} {
 		rm := NewRootModel(5)
 		rm.Control = c.ctl
@@ -1092,19 +1098,19 @@ func genReviewBoundaries(b *vb) {
 	}
 	// the root latches at H; VR at its Boundary
 	{
-		rootSched := []Activation{{RuleID: RuleID("a"), ReleaseDigest: w("1"), RootEpoch: 7, NotBeforeUcTime: 5000, State: ActActive, ChangeID: 4}}
-		vrSched := append([]Activation(nil), rootSched...)
+		rootSched := []epochrules.Activation{{RuleID: RuleID("a"), ReleaseDigest: w("1"), RootEpoch: 7, NotBeforeUcTime: 5000, State: epochrules.ActActive, ChangeID: 4}}
+		vrSched := append([]epochrules.Activation(nil), rootSched...)
 		var trace []any
-		rootSched = Latch(rootSched, 7)
+		rootSched = epochrules.Latch(rootSched, 7)
 		trace = append(trace, map[string]any{"event": "H committed into root epoch 7 (root history)", "root": rootSched, "vr": vrSched})
 		post := Schedule{RuleID: RuleID("a"), ReleaseDigest: w("2"), RootEpoch: 12, NotBeforeUcTime: 9000}
-		v := ScheduleVerdict(post, 8, Effective(rootSched))
+		v := ScheduleVerdict(post, 8, epochrules.Effective(rootSched))
 		if v != VerdictLatched {
 			b.fail("root latch: fold gives %d", v)
 		}
 		trace = append(trace, map[string]any{"event": "fold of a candidate into epoch 8 reads the root schedule, Boundary still delayed", "verdict": VerdictNames[v],
-			"withVRScheduleWouldBe": VerdictNames[ScheduleVerdict(post, 8, Effective(vrSched))]})
-		vrSched = Latch(vrSched, 7)
+			"withVRScheduleWouldBe": VerdictNames[ScheduleVerdict(post, 8, epochrules.Effective(vrSched))]})
+		vrSched = epochrules.Latch(vrSched, 7)
 		trace = append(trace, map[string]any{"event": "the matching Boundary is imported and applied", "root": rootSched, "vr": vrSched})
 		b.add("root latches at H, VR at the delayed Boundary", "activation.latch", map[string]any{"rule": "a", "E": 7}, map[string]any{"trace": trace})
 	}

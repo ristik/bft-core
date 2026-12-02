@@ -6,13 +6,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"sync"
-
-	"github.com/ethereum/go-ethereum/crypto"
 )
 
 var ErrUnavailable = errors.New("archive record unavailable")
@@ -83,6 +82,11 @@ func allFields(r *Record) (map[string][]byte, error) {
 	return f, nil
 }
 
+func headerDigest(header []byte) []byte {
+	digest := vrword.Keccak(header)
+	return digest[:]
+}
+
 // ManifestDigest is the digest of the exact versioned manifest payload that
 // Put publishes for this request and record, before its trailing checksum.
 func ManifestDigest(q Request, rec *Record) ([32]byte, error) {
@@ -92,7 +96,7 @@ func ManifestDigest(q Request, rec *Record) ([32]byte, error) {
 		return zero, err
 	}
 	qb, err := EncodeRequest(q)
-	if err != nil || !bytes.Equal(crypto.Keccak256(rec.Header), q.BlockHash[:]) {
+	if err != nil || !bytes.Equal(headerDigest(rec.Header), q.BlockHash[:]) {
 		return zero, ErrInvalid
 	}
 	keys := sortedExtensions(f)
@@ -332,7 +336,7 @@ func (s *Store) putBatch(qs []Request, recs []*Record, variant bool) error {
 		if err != nil {
 			return err
 		}
-		if !bytes.Equal(crypto.Keccak256(rec.Header), q.BlockHash[:]) {
+		if !bytes.Equal(headerDigest(rec.Header), q.BlockHash[:]) {
 			return ErrInvalid
 		}
 		v2 := recordV2(rec)

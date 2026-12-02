@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/unicitynetwork/bft-core/core/epoch/identity"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -268,7 +267,7 @@ func TestPersistedEntryRefusals(t *testing.T) {
 	}{
 		{"damaged encoding", ErrEncoding, nil, func(e *entryDisk) { e.Canonical[0] ^= 1 }},
 		{"missing proof", ErrProof, nil, func(e *entryDisk) { e.Proof = nil }},
-		{"nonunit member", ErrHistory, m2contract.ErrNonUnitWeight, func(e *entryDisk) {
+		{"nonunit member", ErrHistory, trust.ErrNonUnitWeight, func(e *entryDisk) {
 			e.Body.Members[0].Weight = 2
 			e.Body.RootThreshold = 2
 			id := e.Body.Identity()
@@ -372,7 +371,7 @@ func TestAppendRefusesGappedEpoch(t *testing.T) {
 	newID := in.Body.Identity()
 	in.Activation.BodyIdentity = bytes.Clone(newID[:])
 	err = s.AppendVerified(ctx, in, []byte("finalized-proof"))
-	if !errors.Is(err, ErrHistory) || !errors.Is(err, m2contract.ErrEpochGap) {
+	if !errors.Is(err, ErrHistory) || !errors.Is(err, trust.ErrEpochGap) {
 		t.Fatalf("gapped append: %v", err)
 	}
 }
@@ -484,7 +483,7 @@ func TestLoadRejectsKeyBodyEpochMismatchBeforeHistory(t *testing.T) {
 	db := openDB(t, path)
 	defer db.Close()
 	_, err := Open(context.Background(), db, tb, id, proofVerifier{})
-	if !errors.Is(err, ErrHistory) || errors.Is(err, m2contract.ErrEpochGap) {
+	if !errors.Is(err, ErrHistory) || errors.Is(err, trust.ErrEpochGap) {
 		t.Fatalf("key/body epoch mismatch: %v", err)
 	}
 }

@@ -16,14 +16,16 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrschedule"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
+	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -122,7 +124,7 @@ func TestVRRecordsForRoundOrdersThePrepareOnlyWhenItsChecksHold(t *testing.T) {
 	parent := idleParent(plan.Epoch)
 	qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 9}}
 
-	recs, err := x.vrRecordsForRound(10, parent, qc)
+	recs, err := x.PlanVRRecordsForRound(10, parent, qc)
 	require.NoError(t, err)
 	require.Len(t, recs, 1, "every check holds: the Prepare is ordered")
 
@@ -130,38 +132,38 @@ func TestVRRecordsForRoundOrdersThePrepareOnlyWhenItsChecksHold(t *testing.T) {
 	derived.Intent.Source.ResultID = bytes.Repeat([]byte{0x52}, 32)
 	resolved := true
 	v.resolved = func(uint64, [32]byte) bool { return resolved }
-	recs, _ = x.vrRecordsForRound(10, parent, qc)
+	recs, _ = x.PlanVRRecordsForRound(10, parent, qc)
 	require.Empty(t, recs, "the result is resolved: no Prepare")
 	resolved = false
-	recs, _ = x.vrRecordsForRound(10, parent, qc)
+	recs, _ = x.PlanVRRecordsForRound(10, parent, qc)
 	require.Len(t, recs, 1)
 	derived.Intent.Source.ResultID = nil
 
 	derived.Digest = [32]byte{0xdd}
-	recs, _ = x.vrRecordsForRound(10, parent, qc)
+	recs, _ = x.PlanVRRecordsForRound(10, parent, qc)
 	require.Empty(t, recs, "the planned intent is not the one derivable at this parent")
 	derived.Digest = plan.Intent
 	v.derive = func(storage.VRIntentQuery) (vrschedule.Derived, bool, error) {
 		return vrschedule.Derived{}, false, vrschedule.ErrUnavailable
 	}
-	recs, _ = x.vrRecordsForRound(10, parent, qc)
+	recs, _ = x.PlanVRRecordsForRound(10, parent, qc)
 	require.Empty(t, recs, "an uncached output at the parent: not this round")
 	v.derive = func(storage.VRIntentQuery) (vrschedule.Derived, bool, error) { return derived, true, nil }
 
-	schedule = []rules.Activation{{RuleID: vrschema.Word{1}, RootEpoch: plan.Epoch, NotBeforeUcTime: ^uint64(0) >> 1, State: rules.ActActive, ChangeID: 1}}
-	recs, _ = x.vrRecordsForRound(10, parent, qc)
+	schedule = []rules.Activation{{RuleID: vrword.Word{1}, RootEpoch: plan.Epoch, NotBeforeUcTime: ^uint64(0) >> 1, State: rules.ActActive, ChangeID: 1}}
+	recs, _ = x.PlanVRRecordsForRound(10, parent, qc)
 	require.Empty(t, recs, "the activation time gate does not hold yet")
 	schedule = nil
 
 	rejecting = true
-	recs, _ = x.vrRecordsForRound(10, parent, qc)
+	recs, _ = x.PlanVRRecordsForRound(10, parent, qc)
 	require.Empty(t, recs, "a due rejection comes first")
 	rejecting = false
 
 	v.leader = func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
 		return vrschedule.LeaderStep{Reason: vrschedule.ReasonOtherBody}, nil
 	}
-	recs, _ = x.vrRecordsForRound(10, parent, qc)
+	recs, _ = x.PlanVRRecordsForRound(10, parent, qc)
 	require.Empty(t, recs)
 }
 
@@ -173,7 +175,7 @@ func TestVRRecordsForRoundReadsTheWitnessFromTheCache(t *testing.T) {
 	plan, _ := svc.Plan()
 	var mu sync.Mutex
 	fetches := 0
-	v := &vrHandoff{svc: svc, cfg: VRHandoffConfig{Witness: func(context.Context, [32]byte, [32]byte, vrschema.Word) ([]byte, error) {
+	v := &vrHandoff{svc: svc, cfg: VRHandoffConfig{Witness: func(context.Context, [32]byte, [32]byte, vrword.Word) ([]byte, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		fetches++
@@ -189,10 +191,10 @@ func TestVRRecordsForRoundReadsTheWitnessFromTheCache(t *testing.T) {
 	x := vrManager(v)
 	parent := idleParent(plan.Epoch)
 	parent.ShardState.Control.Phase = "prepared"
-	recs, _ := x.vrRecordsForRound(10, parent, nil)
+	recs, _ := x.PlanVRRecordsForRound(10, parent, nil)
 	require.Empty(t, recs, "a cache miss orders nothing")
 	require.Eventually(t, func() bool {
-		recs, _ = x.vrRecordsForRound(11, parent, nil)
+		recs, _ = x.PlanVRRecordsForRound(11, parent, nil)
 		return len(recs) == 1
 	}, 5*time.Second, 10*time.Millisecond)
 	require.Equal(t, []byte("witness"), recs[0])
@@ -231,7 +233,7 @@ func TestOrderHandoffViewWith(t *testing.T) {
 	x.orderHandoffViewWith(context.Background(), b, trial)
 	require.Empty(t, views(b), "the residence wait from the first held opening has not passed")
 	require.Zero(t, trials)
-	wait, ok := vradmit.ResidenceWaitMillis(0, 1, 4)
+	wait, ok := backoff.ViewResidenceWaitMillis(0, 1, 4)
 	require.True(t, ok)
 	now = now.Add(time.Duration(wait) * time.Millisecond)
 
@@ -276,7 +278,7 @@ func TestOrderHandoffViewWith(t *testing.T) {
 // An executed block's certified EVM state is prefetched into the output cache, once.
 func TestVROutputsArePrefetchedAtExecution(t *testing.T) {
 	evm := types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}
-	r := vrschema.Word{0x52}
+	r := vrword.Word{0x52}
 	out := &vrhandoff.Output{State: vradmit.OutputState{ResultID: r}}
 	reads := make(chan [32]byte, 4)
 	outputs := vrschedule.NewOutputs()

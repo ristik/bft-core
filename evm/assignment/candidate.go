@@ -8,7 +8,8 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -21,16 +22,6 @@ const CandidateVersion uint64 = 5
 const MaxCandidateBytes = 256 * 1024
 
 const candidateDomain = "UNICITY_H3_EVM_ASSIGNMENT_CANDIDATE"
-
-type RootMember = trust.RootMember
-
-// Binding couples one successor root entity to its delegated EVM participant. The two keys are distinct credentials; the
-// weights are equal (the EVM set mirrors the root's).
-type Binding struct {
-	_          struct{} `cbor:",toarray"`
-	RootNodeID string   `json:"rootNodeId"`
-	EVMNodeID  string   `json:"evmNodeId"`
-}
 
 // Supersession binds a replacement of an installed, still unacknowledged
 // assignment on the same frozen parent. The base is the registry assignment
@@ -56,13 +47,13 @@ type Candidate struct {
 	Network       uint64
 	Predecessor   []byte // predecessor root BodyID
 	Attempt       uint64
-	RootMembers   []RootMember
+	RootMembers   []epochtrust.RootMember
 	OldShardEpoch uint64
 	OldActiveHash []byte // full hash of the installed configuration being replaced
 	Assignment    []byte // canonical CBOR of the successor PDR, EpochStart zero
 	PoPs          []PoP
 	Supersedes    *Supersession
-	Bindings      []Binding // one per successor root member, sorted by RootNodeID
+	Bindings      []epochtrust.Binding // one per successor root member, sorted by RootNodeID
 	// Identities are the frozen identity records, sorted by StakingID: the one authenticated description of the coupled set that
 	// RootMembers, Bindings and the successor validators must agree with, operator payees included.
 	Identities []Identity
@@ -151,29 +142,29 @@ func DecodeCandidate(data []byte) (Candidate, error) {
 func (c Candidate) Successor() (*types.PartitionDescriptionRecord, error) {
 	var pdr types.PartitionDescriptionRecord
 	if len(c.Assignment) == 0 || types.Cbor.Unmarshal(c.Assignment, &pdr) != nil {
-		return nil, ErrAssignment
+		return nil, epochtrust.ErrAssignment
 	}
 	again, err := types.Cbor.Marshal(&pdr)
 	if err != nil || !bytes.Equal(again, c.Assignment) {
-		return nil, ErrAssignment
+		return nil, epochtrust.ErrAssignment
 	}
 	return &pdr, nil
 }
 
 // NewCandidate assembles the candidate. PoPs must already be collected: every
 // successor key signs PoPMessage for this context before propose.
-func NewCandidate(c PoPContext, root []RootMember, current, succ *types.PartitionDescriptionRecord,
-	pops []PoP, supersedes *Supersession, bindings []Binding, lc Lifecycle, changes []Change) (Candidate, error) {
-	return NewCandidateWith(UnitRules, c, root, current, succ, pops, supersedes, bindings, lc, changes)
+func NewCandidate(c PoPContext, root []epochtrust.RootMember, current, succ *types.PartitionDescriptionRecord,
+	pops []PoP, supersedes *Supersession, bindings []epochtrust.Binding, lc Lifecycle, changes []Change) (Candidate, error) {
+	return NewCandidateWith(epochtrust.UnitRules, c, root, current, succ, pops, supersedes, bindings, lc, changes)
 }
 
 // NewCandidateWith is NewCandidate with the successor's validator set checked under the rules r.
-func NewCandidateWith(r Rules, c PoPContext, root []RootMember, current, succ *types.PartitionDescriptionRecord,
-	pops []PoP, supersedes *Supersession, bindings []Binding, lc Lifecycle, changes []Change) (Candidate, error) {
+func NewCandidateWith(r epochtrust.Rules, c PoPContext, root []epochtrust.RootMember, current, succ *types.PartitionDescriptionRecord,
+	pops []PoP, supersedes *Supersession, bindings []epochtrust.Binding, lc Lifecycle, changes []Change) (Candidate, error) {
 	if err := ValidateSuccessorWith(r, current, succ); err != nil {
 		return Candidate{}, err
 	}
-	if err := ValidateCoupling(root, succ, bindings); err != nil {
+	if err := epochtrust.ValidateCoupling(root, succ, bindings); err != nil {
 		return Candidate{}, err
 	}
 	if err := ValidateIdentities(lc.Identities, root, succ, bindings); err != nil {
@@ -189,7 +180,7 @@ func NewCandidateWith(r Rules, c PoPContext, root []RootMember, current, succ *t
 			return Candidate{}, err
 		}
 	}
-	old, err := PDRHash(current)
+	old, err := epochtrust.PDRHash(current)
 	if err != nil {
 		return Candidate{}, err
 	}
@@ -212,18 +203,18 @@ func NewCandidateWith(r Rules, c PoPContext, root []RootMember, current, succ *t
 type BindingContext struct {
 	PoPContext
 	// SuccessorRoot is the member list of the successor trust-base body.
-	SuccessorRoot []RootMember
+	SuccessorRoot []epochtrust.RootMember
 	// Digest is the candidate hash the approval, companion and D3 context carry.
 	Digest []byte
 	// ControlPartition is the reserved control partition id, which no change may target.
 	ControlPartition types.PartitionID
 	// Rules are the validator weight rules of the successor assignment; nil is UnitRules. Only a verified Q3 activation sets them.
-	Rules Rules
+	Rules epochtrust.Rules
 }
 
-func (b BindingContext) rules() Rules {
+func (b BindingContext) rules() epochtrust.Rules {
 	if b.Rules == nil {
-		return UnitRules
+		return epochtrust.UnitRules
 	}
 	return b.Rules
 }
@@ -234,7 +225,7 @@ type VerifyContext struct {
 	// Current is the authenticated installed EVM configuration.
 	Current *types.PartitionDescriptionRecord
 	// CurrentRoot is the old root committee; nil skips the EVM-only refusal (see VerifyInstalled).
-	CurrentRoot []RootMember
+	CurrentRoot []epochtrust.RootMember
 }
 
 // sameValidators compares the two validator sets, not their order: a successor assignment is sorted by node id (NewSuccessor), while the installed
@@ -263,59 +254,14 @@ func sameValidators(a, b []*types.NodeInfo) bool {
 	return true
 }
 
-// ValidateCoupling checks that the successor root members and the successor EVM validators are one coupled set: the
-// bindings are a bijection between them (sorted, unique, no unknown or missing id), each pair has equal weight, and a
-// signing key is shared across roles: no root key is any entity's EVM key (global distinctness, co-hosted processes must not
-// share private keys).
-func ValidateCoupling(root []RootMember, succ *types.PartitionDescriptionRecord, bindings []Binding) error {
-	if succ == nil || len(root) == 0 || len(bindings) != len(root) || len(succ.Validators) != len(root) {
-		return fmt.Errorf("%w: %d root members, %d EVM validators, %d bindings", ErrCoupling, len(root), lenValidators(succ), len(bindings))
-	}
-	byRoot := make(map[string]RootMember, len(root))
-	for _, m := range root {
-		byRoot[m.NodeID] = m
-	}
-	byEVM := make(map[string]*types.NodeInfo, len(succ.Validators))
-	for _, v := range succ.Validators {
-		byEVM[v.NodeID] = v
-	}
-	seenRoot, seenEVM := map[string]bool{}, map[string]bool{}
-	for i, b := range bindings {
-		if i > 0 && bindings[i-1].RootNodeID >= b.RootNodeID {
-			return fmt.Errorf("%w: bindings are not sorted by unique root node id", ErrCoupling)
-		}
-		m, okR := byRoot[b.RootNodeID]
-		v, okE := byEVM[b.EVMNodeID]
-		if !okR || !okE || seenRoot[b.RootNodeID] || seenEVM[b.EVMNodeID] {
-			return fmt.Errorf("%w: binding %q -> %q is not a one-to-one pair of a root member and an EVM validator", ErrCoupling, b.RootNodeID, b.EVMNodeID)
-		}
-		seenRoot[b.RootNodeID], seenEVM[b.EVMNodeID] = true, true
-		if m.Weight != v.Stake {
-			return fmt.Errorf("%w: %q has root weight %d but EVM weight %d", ErrCoupling, b.RootNodeID, m.Weight, v.Stake)
-		}
-	}
-	// Keys are distinct across roles, not only within a bound pair: no root key is any entity's EVM key (a root key signing
-	// as another entity's EVM participant would defeat the delegation), and no EVM key is a root key.
-	rootKeys := make(map[string]string, len(root))
-	for _, m := range root {
-		rootKeys[string(m.Key)] = m.NodeID
-	}
-	for _, v := range succ.Validators {
-		if owner, shared := rootKeys[string(v.SigKey)]; shared {
-			return fmt.Errorf("%w: EVM validator %q uses the signing key of root entity %q", ErrCoupling, v.NodeID, owner)
-		}
-	}
-	return nil
-}
-
 // sameCommittee compares two root committees as sets: the order a candidate lists its members in is not part of who they are. The
 // EVM-only refusal must not depend on it (a reordered, unchanged committee would otherwise pass as a change). sameRoot, the exact
 // comparison of the listed order, stays for the binding to the preimage.
-func sameCommittee(a, b []RootMember) bool {
+func sameCommittee(a, b []epochtrust.RootMember) bool {
 	if len(a) != len(b) {
 		return false
 	}
-	byID := func(members []RootMember) []RootMember {
+	byID := func(members []epochtrust.RootMember) []epochtrust.RootMember {
 		sorted := slices.Clone(members)
 		sort.SliceStable(sorted, func(i, j int) bool {
 			if sorted[i].NodeID != sorted[j].NodeID {
@@ -328,7 +274,7 @@ func sameCommittee(a, b []RootMember) bool {
 	return sameRoot(byID(a), byID(b))
 }
 
-func sameRoot(a, b []RootMember) bool {
+func sameRoot(a, b []epochtrust.RootMember) bool {
 	if len(a) != len(b) {
 		return false
 	}
@@ -350,7 +296,7 @@ func VerifyBinding(data []byte, v BindingContext) (Candidate, *types.PartitionDe
 	}
 	digest := sha256.Sum256(data)
 	if !bytes.Equal(digest[:], v.Digest) {
-		return Candidate{}, nil, fmt.Errorf("%w: candidate digest", ErrContext)
+		return Candidate{}, nil, fmt.Errorf("%w: candidate digest", handoffstate.ErrCandidateContext)
 	}
 	for _, check := range []struct {
 		ok   bool
@@ -361,11 +307,11 @@ func VerifyBinding(data []byte, v BindingContext) (Candidate, *types.PartitionDe
 		{c.Attempt == v.Attempt, "attempt"},
 	} {
 		if !check.ok {
-			return Candidate{}, nil, fmt.Errorf("%w: %s", ErrContext, check.what)
+			return Candidate{}, nil, fmt.Errorf("%w: %s", handoffstate.ErrCandidateContext, check.what)
 		}
 	}
 	if !sameRoot(c.RootMembers, v.SuccessorRoot) {
-		return Candidate{}, nil, fmt.Errorf("%w: successor root members", ErrContext)
+		return Candidate{}, nil, fmt.Errorf("%w: successor root members", handoffstate.ErrCandidateContext)
 	}
 	succ, err := c.Successor()
 	if err != nil {
@@ -374,7 +320,7 @@ func VerifyBinding(data []byte, v BindingContext) (Candidate, *types.PartitionDe
 	if err := ValidateAssignmentWith(v.rules(), succ); err != nil {
 		return Candidate{}, nil, err
 	}
-	if err := ValidateCoupling(c.RootMembers, succ, c.Bindings); err != nil {
+	if err := epochtrust.ValidateCoupling(c.RootMembers, succ, c.Bindings); err != nil {
 		return Candidate{}, nil, err
 	}
 	if err := VerifyKind(c, succ); err != nil {
@@ -386,7 +332,7 @@ func VerifyBinding(data []byte, v BindingContext) (Candidate, *types.PartitionDe
 	if s := c.Supersedes; s != nil {
 		if len(s.SupersededH) != 32 || len(s.BaseActiveHash) != 32 || len(s.ChainCommitment) != 32 ||
 			s.ChainLen == 0 || s.BaseRootEpoch == 0 || s.BaseShardEpoch >= succ.Epoch-1 {
-			return Candidate{}, nil, fmt.Errorf("%w: supersession shape", ErrContext)
+			return Candidate{}, nil, fmt.Errorf("%w: supersession shape", handoffstate.ErrCandidateContext)
 		}
 	}
 	return c, succ, nil
@@ -409,7 +355,7 @@ func RebindingOnly(c Candidate, succ, current *types.PartitionDescriptionRecord)
 func checkRebinding(c Candidate, succ, current *types.PartitionDescriptionRecord) (int, bool) {
 	a := c.Authorization
 	if a == nil || succ == nil || current == nil || len(a.K) != len(c.RootMembers) || len(succ.Validators) != len(current.Validators) ||
-		len(current.Validators) != len(a.K) || ValidateCoupling(c.RootMembers, succ, c.Bindings) != nil {
+		len(current.Validators) != len(a.K) || epochtrust.ValidateCoupling(c.RootMembers, succ, c.Bindings) != nil {
 		return 0, false
 	}
 	kd, err := IdentitiesDigest(a.K)
@@ -419,10 +365,10 @@ func checkRebinding(c Candidate, succ, current *types.PartitionDescriptionRecord
 	if h, err := AssignmentHash(current, kd); err != nil || !bytes.Equal(h[:], a.BaseAssignmentHash) {
 		return 0, false
 	}
-	kRoot := make([]RootMember, len(a.K))
+	kRoot := make([]epochtrust.RootMember, len(a.K))
 	byRoot := make(map[string]Identity, len(a.K))
 	for i, k := range a.K {
-		kRoot[i] = RootMember{NodeID: k.RootNodeID, Key: k.RootKey, Weight: k.Weight}
+		kRoot[i] = epochtrust.RootMember{NodeID: k.RootNodeID, Key: k.RootKey, Weight: k.Weight}
 		byRoot[k.RootNodeID] = k
 	}
 	if !sameCommittee(kRoot, c.RootMembers) {
@@ -470,8 +416,8 @@ func checkRebinding(c Candidate, succ, current *types.PartitionDescriptionRecord
 // configuration it replaces. currentRoot is the old root committee: an EVM validator change while it is unchanged is
 // refused (ErrEVMOnly) unless it is only binding replacements of retained root members (RebindingOnly). A caller that has only the installed configuration (re-derivation at activation, after the
 // freeze already enforced this) passes nil.
-func VerifyInstalled(c Candidate, succ, current *types.PartitionDescriptionRecord, currentRoot []RootMember) error {
-	return VerifyInstalledWith(UnitRules, c, succ, current, currentRoot)
+func VerifyInstalled(c Candidate, succ, current *types.PartitionDescriptionRecord, currentRoot []epochtrust.RootMember) error {
+	return VerifyInstalledWith(epochtrust.UnitRules, c, succ, current, currentRoot)
 }
 
 // RecoversK reports whether c is a recovery that reinstalls exactly its authorized incumbent K over a committed, unacknowledged
@@ -489,13 +435,13 @@ func RecoversK(c Candidate, succ *types.PartitionDescriptionRecord) bool {
 	if err1 != nil || err2 != nil || kd != cd {
 		return false
 	}
-	kRoot := make([]RootMember, len(a.K))
+	kRoot := make([]epochtrust.RootMember, len(a.K))
 	byRoot := make(map[string]Identity, len(a.K))
 	for i, k := range a.K {
-		kRoot[i] = RootMember{NodeID: k.RootNodeID, Key: k.RootKey, Weight: k.Weight}
+		kRoot[i] = epochtrust.RootMember{NodeID: k.RootNodeID, Key: k.RootKey, Weight: k.Weight}
 		byRoot[k.RootNodeID] = k
 	}
-	if !sameCommittee(kRoot, c.RootMembers) || ValidateCoupling(c.RootMembers, succ, c.Bindings) != nil {
+	if !sameCommittee(kRoot, c.RootMembers) || epochtrust.ValidateCoupling(c.RootMembers, succ, c.Bindings) != nil {
 		return false
 	}
 	next := make(map[string]*types.NodeInfo, len(succ.Validators))
@@ -519,10 +465,10 @@ func RecoversK(c Candidate, succ *types.PartitionDescriptionRecord) bool {
 // entity's authorized one in K (an unchanged EVM set whose delegates moved between entities).
 func swapsAuthorizedBindings(c Candidate) bool {
 	a := c.Authorization
-	kRoot := make([]RootMember, len(a.K))
+	kRoot := make([]epochtrust.RootMember, len(a.K))
 	byRoot := make(map[string]string, len(a.K))
 	for i, k := range a.K {
-		kRoot[i] = RootMember{NodeID: k.RootNodeID, Key: k.RootKey, Weight: k.Weight}
+		kRoot[i] = epochtrust.RootMember{NodeID: k.RootNodeID, Key: k.RootKey, Weight: k.Weight}
 		byRoot[k.RootNodeID] = k.EVMNodeID
 	}
 	if !sameCommittee(kRoot, c.RootMembers) {
@@ -537,7 +483,7 @@ func swapsAuthorizedBindings(c Candidate) bool {
 }
 
 // VerifyInstalledWith is VerifyInstalled under the rules r.
-func VerifyInstalledWith(r Rules, c Candidate, succ, current *types.PartitionDescriptionRecord, currentRoot []RootMember) error {
+func VerifyInstalledWith(r epochtrust.Rules, c Candidate, succ, current *types.PartitionDescriptionRecord, currentRoot []epochtrust.RootMember) error {
 	if err := ValidateSuccessorWith(r, current, succ); err != nil {
 		return err
 	}
@@ -550,15 +496,15 @@ func VerifyInstalledWith(r Rules, c Candidate, succ, current *types.PartitionDes
 			return ErrEVMOnly // the same EVM set with delegates swapped between the authorized root entities
 		}
 	}
-	old, err := PDRHash(current)
+	old, err := epochtrust.PDRHash(current)
 	if err != nil {
 		return err
 	}
 	if c.OldShardEpoch != current.Epoch {
-		return fmt.Errorf("%w: installed assignment epoch", ErrContext)
+		return fmt.Errorf("%w: installed assignment epoch", handoffstate.ErrCandidateContext)
 	}
 	if !bytes.Equal(c.OldActiveHash, old[:]) {
-		return fmt.Errorf("%w: installed assignment hash", ErrContext)
+		return fmt.Errorf("%w: installed assignment hash", handoffstate.ErrCandidateContext)
 	}
 	return nil
 }
@@ -573,28 +519,6 @@ func Verify(data []byte, v VerifyContext) (Candidate, *types.PartitionDescriptio
 		return Candidate{}, nil, err
 	}
 	return c, succ, nil
-}
-
-// ChainCommit folds the committed handoff record IDs of a supersession chain,
-// base first, into one commitment. BFT verifies every step from retained
-// history before it issues the folded acknowledgement.
-func ChainCommit(baseRootEpoch, baseShardEpoch uint64, baseActive []byte, steps [][]byte) ([32]byte, error) {
-	if len(baseActive) != 32 || len(steps) == 0 {
-		return [32]byte{}, ErrContext
-	}
-	acc, err := hashCBOR("UNICITY_H3_SUPERSESSION_CHAIN", uint64(1), baseRootEpoch, baseShardEpoch, baseActive)
-	if err != nil {
-		return acc, err
-	}
-	for _, id := range steps {
-		if len(id) != 32 {
-			return [32]byte{}, ErrContext
-		}
-		if acc, err = hashCBOR("UNICITY_H3_SUPERSESSION_STEP", acc[:], id); err != nil {
-			return acc, err
-		}
-	}
-	return acc, nil
 }
 
 // Provenance is what the orchestration records beside a derived configuration:
@@ -614,12 +538,12 @@ type Provenance struct {
 
 func (p Provenance) Bytes() ([]byte, error) {
 	if len(p.RecordID) != 32 || len(p.CandidateDigest) != 32 || p.RootEpoch < 2 {
-		return nil, ErrContext
+		return nil, handoffstate.ErrCandidateContext
 	}
 	digest := sha256.Sum256(p.Preimage)
 	c, err := DecodeCandidate(p.Preimage)
 	if err != nil || !bytes.Equal(digest[:], p.CandidateDigest) || c.Kind != p.Kind {
-		return nil, fmt.Errorf("%w: provenance candidate", ErrContext)
+		return nil, fmt.Errorf("%w: provenance candidate", handoffstate.ErrCandidateContext)
 	}
 	return types.Cbor.Marshal(p)
 }
@@ -627,10 +551,10 @@ func (p Provenance) Bytes() ([]byte, error) {
 func DecodeProvenance(raw []byte) (Provenance, error) {
 	var p Provenance
 	if err := types.Cbor.Unmarshal(raw, &p); err != nil {
-		return p, ErrContext
+		return p, handoffstate.ErrCandidateContext
 	}
 	if canonical, err := p.Bytes(); err != nil || !bytes.Equal(canonical, raw) {
-		return Provenance{}, ErrContext
+		return Provenance{}, handoffstate.ErrCandidateContext
 	}
 	return p, nil
 }
@@ -661,14 +585,14 @@ func (c Chain) Commitment() ([32]byte, error) {
 	for _, s := range c.Steps {
 		ids = append(ids, s.RecordID)
 	}
-	return ChainCommit(c.BaseRootEpoch, c.BaseShardEpoch, c.BaseActiveHash, ids)
+	return handoffstate.ChainCommit(c.BaseRootEpoch, c.BaseShardEpoch, c.BaseActiveHash, ids)
 }
 
 // Supersession returns the candidate field binding this chain: the latest
 // committed H it replaces and the acknowledged base it extends.
 func (c Chain) Supersession() (*Supersession, error) {
 	if len(c.Steps) == 0 {
-		return nil, ErrContext
+		return nil, handoffstate.ErrCandidateContext
 	}
 	commit, err := c.Commitment()
 	if err != nil {
@@ -689,7 +613,7 @@ func VerifyChain(s *Supersession, c Chain) error {
 	if s == nil || !bytes.Equal(s.SupersededH, want.SupersededH) || s.BaseRootEpoch != want.BaseRootEpoch ||
 		s.BaseShardEpoch != want.BaseShardEpoch || !bytes.Equal(s.BaseActiveHash, want.BaseActiveHash) ||
 		s.ChainLen != want.ChainLen || !bytes.Equal(s.ChainCommitment, want.ChainCommitment) {
-		return fmt.Errorf("%w: supersession differs from the committed chain", ErrContext)
+		return fmt.Errorf("%w: supersession differs from the committed chain", handoffstate.ErrCandidateContext)
 	}
 	return nil
 }
@@ -707,7 +631,7 @@ func ActivatedFromPreimage(preimage []byte, activation uint64) (Candidate, *type
 	if err != nil {
 		return c, nil, err
 	}
-	pdr, err := Activate(succ, activation)
+	pdr, err := epochtrust.Activate(succ, activation)
 	if err != nil {
 		return c, nil, err
 	}

@@ -7,8 +7,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -42,11 +42,11 @@ func (d *v2Deployment) weightedAssignment() (*types.PartitionDescriptionRecord, 
 		require.NoError(d.t, err)
 		validators[i] = &types.NodeInfo{NodeID: string(rune('a' + i)), SigKey: pub, Stake: w}
 	}
-	succ, err := evmassign.NewSuccessor(d.chain.Full, validators)
+	succ, err := epochtrust.NewSuccessor(d.chain.Full, validators)
 	require.NoError(d.t, err)
-	pdr, err := evmassign.Activate(succ, 40)
+	pdr, err := epochtrust.Activate(succ, 40)
 	require.NoError(d.t, err)
-	hash, err := evmassign.PDRHash(pdr)
+	hash, err := epochtrust.PDRHash(pdr)
 	require.NoError(d.t, err)
 	ack := d.chain.ExecutedState(d.blocks[1], 2, 9, []byte("ack"), map[string]common.Hash{
 		"assignment.epoch": w(1), "assignment.rootEpoch": w(2), "assignment.activeConfHash": common.Hash(hash),

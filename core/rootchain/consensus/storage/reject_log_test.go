@@ -6,16 +6,17 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 )
 
 // #1303: every root logs each committed RejectResult with the ready bitmap the leader ordered (the evidence of who an expiry parked).
 func TestACommittedRejectionIsLoggedWithItsOrderedBitmap(t *testing.T) {
-	var rid vrschema.Word
+	var rid vrword.Word
 	rid[0], rid[31] = 0xab, 0xcd
 	v2 := rctypes.PosControl{Registry: true, Op: rctypes.OpRejectResult,
-		Data: vrschema.OutputRejected{ResultID: rid, Reason: vrschema.RejExpired, ReadyBitmap: 0b01111}.Encode()}
+		Data: recordcodec.OutputRejected{ResultID: rid, Reason: recordcodec.RejExpired, ReadyBitmap: 0b01111}.Encode()}
 	legacy := rctypes.PosControl{Op: rctypes.OpRejectResult, Data: bytes.Repeat([]byte{0x11}, 32)}
 	other := rctypes.PosControl{Op: rctypes.OpRetirement}
 	var buf bytes.Buffer

@@ -11,6 +11,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network"
@@ -21,7 +22,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
@@ -47,7 +47,7 @@ func TestProfile2LeaderEmitsEmptySuffixDespiteBufferedRequest(t *testing.T) {
 	tbStore, err := tbstore.NewTrustBaseStore(memorydb.New(), obs.Logger())
 	require.NoError(t, err)
 	require.NoError(t, tbStore.Store(tb))
-	cm, err := NewConsensusManager(rootNode.PeerConf.ID, tbStore, orchestration, net, rootNode.Signer, db, obs, WithConsensusParams(params))
+	cm, err := NewConsensusManager(rootNode.PeerConf.ID, tbStore, orchestration, net, rootNode.Signer, db, obs, storage.GenesisPins{}, WithConsensusParams(params))
 	require.NoError(t, err)
 	record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: 4,
 		ActivationRound: 7, PredecessorBodyID: make([]byte, 32), FrozenID: bytes.Repeat([]byte{2}, 32),
@@ -62,7 +62,7 @@ func TestProfile2LeaderEmitsEmptySuffixDespiteBufferedRequest(t *testing.T) {
 		Control: control, CommitQc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 4, ParentRoundNumber: 3, Epoch: 1, Timestamp: types.NewTimestamp()},
 			LedgerCommitInfo: &types.UnicitySeal{Hash: tree.RootHash(), PreviousHash: bytes.Repeat([]byte{1}, 32)}}}
 	var newStore *storage.BlockStore
-	newStore, err = storage.NewFromCheckpoint(crypto.SHA256, checkpoint, cm.blockStore().GetDB(), cm.orchestration, logger.New(t), storage.ProfileHandoff)
+	newStore, err = storage.NewFromCheckpoint(crypto.SHA256, checkpoint, cm.blockStore().GetDB(), cm.orchestration, logger.New(t), storage.GenesisPins{}, storage.ProfileHandoff)
 	require.NoError(t, err)
 	cm.storeRef.Store(newStore)
 	cm.leaderSelector = constLeader{leader: cm.id}
@@ -121,7 +121,7 @@ func TestLeaderExpiryTrialNeverSignsAnOrdinaryFallback(t *testing.T) {
 	head.CommitQc.VoteInfo = head.Qc.VoteInfo
 	head.CommitQc.LedgerCommitInfo.PreviousHash, err = head.CommitQc.VoteInfo.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	store, err := storage.NewFromCheckpoint(crypto.SHA256, head, cm.blockStore().GetDB(), cm.orchestration, logger.New(t), storage.ProfileHandoff)
+	store, err := storage.NewFromCheckpoint(crypto.SHA256, head, cm.blockStore().GetDB(), cm.orchestration, logger.New(t), storage.GenesisPins{}, storage.ProfileHandoff)
 	require.NoError(t, err)
 	require.NoError(t, store.ConfigureHandoffAuthority(f.old))
 	cm.storeRef.Store(store)
@@ -218,7 +218,7 @@ func TestLeaderEvidenceFetchStopsWithTheProposalContext(t *testing.T) {
 	tbStore, err := tbstore.NewTrustBaseStore(memorydb.New(), obs.Logger())
 	require.NoError(t, err)
 	require.NoError(t, tbStore.Store(tb))
-	cm, err := NewConsensusManager(rootNode.PeerConf.ID, tbStore, orchestration, net, rootNode.Signer, db, obs, WithConsensusParams(params))
+	cm, err := NewConsensusManager(rootNode.PeerConf.ID, tbStore, orchestration, net, rootNode.Signer, db, obs, storage.GenesisPins{}, WithConsensusParams(params))
 	require.NoError(t, err)
 	// the committed head is an endorsed assignment-bearing Freeze whose candidate this root does not hold
 	freeze := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0, OrderedRound: 4, ActivationRound: 40, PredecessorBodyID: make([]byte, 32),
@@ -232,7 +232,7 @@ func TestLeaderEvidenceFetchStopsWithTheProposalContext(t *testing.T) {
 		Payload: &rctypes.Payload{Version: 3}, Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 3, Epoch: 1}}},
 		Control: control, CommitQc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 4, ParentRoundNumber: 3, Epoch: 1, Timestamp: types.NewTimestamp()},
 			LedgerCommitInfo: &types.UnicitySeal{Hash: tree.RootHash(), PreviousHash: bytes.Repeat([]byte{1}, 32)}}}
-	newStore, err := storage.NewFromCheckpoint(crypto.SHA256, checkpoint, cm.blockStore().GetDB(), cm.orchestration, logger.New(t), storage.ProfileHandoff)
+	newStore, err := storage.NewFromCheckpoint(crypto.SHA256, checkpoint, cm.blockStore().GetDB(), cm.orchestration, logger.New(t), storage.GenesisPins{}, storage.ProfileHandoff)
 	require.NoError(t, err)
 	cm.storeRef.Store(newStore)
 	cm.leaderSelector = constLeader{leader: cm.id}

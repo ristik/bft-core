@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 )
 
 var (
@@ -57,7 +57,7 @@ func NewProjector(epoch, firstRound uint64) *Projector {
 func (p *Projector) Anchor() Anchor { return Anchor{p.Tracker.Progress(), p.Clock.Time()} }
 
 // Import advances UC time from a verified root certificate's origin.
-func (p *Projector) Import(o evmroot.RootOrigin) error { return p.Clock.Import(o) }
+func (p *Projector) Import(o observation.RootOrigin) error { return p.Clock.Import(o) }
 
 func (p *Projector) emit(kind Kind, words ...[]byte) (Record, error) {
 	if p.Clock.Time() == 0 {

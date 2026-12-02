@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -53,7 +54,7 @@ func TestNativeSigningSchemes(t *testing.T) {
 	h, err = h.VerifyEnvelope(second.Envelope)
 	require.NoError(t, err)
 	tip := h.Tip()
-	entries, err := h.B1Entries(tip.Start())
+	entries, err := b1projection.Entries(h, tip.Start())
 	require.NoError(t, err)
 	for i := range entries[:len(entries)-1] {
 		end := entries[i+1].Start

@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/core/weightcap"
 	"sort"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/unicitynetwork/bft-core/core/continuity"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/weightcap"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -70,7 +71,7 @@ type Identity struct {
 func (i Identity) valid() error {
 	switch {
 	case len(i.StakingID) != StakingIDLen, len(i.OperatorPayee) != PayeeLen, len(i.ExposureDigest) != DigestLen,
-		i.RootNodeID == "", i.EVMNodeID == "", len(i.RootKey) != KeyLen, len(i.EVMKey) != KeyLen, i.Weight == 0,
+		i.RootNodeID == "", i.EVMNodeID == "", len(i.RootKey) != epochtrust.KeyLen, len(i.EVMKey) != epochtrust.KeyLen, i.Weight == 0,
 		i.RawWeight < i.Weight:
 		return fmt.Errorf("%w: malformed record %x", ErrIdentity, i.StakingID)
 	case isZero(i.OperatorPayee), isZero(i.ExposureDigest):
@@ -135,11 +136,11 @@ func Members(ids []Identity) []continuity.Member {
 // staking id, well formed, and in exact correspondence with the root members, the EVM validators and the bindings. The three
 // arrays are in different orders (root members and bindings by root node id, EVM validators by EVM node id), so correspondence is
 // established by identifier lookup, never positionally.
-func ValidateIdentities(ids []Identity, root []RootMember, succ *types.PartitionDescriptionRecord, bindings []Binding) error {
+func ValidateIdentities(ids []Identity, root []epochtrust.RootMember, succ *types.PartitionDescriptionRecord, bindings []epochtrust.Binding) error {
 	if succ == nil || len(ids) == 0 || len(ids) != len(root) || len(ids) != len(bindings) || len(ids) != len(succ.Validators) {
-		return fmt.Errorf("%w: %d identities, %d root members, %d EVM validators, %d bindings", ErrIdentity, len(ids), len(root), lenValidators(succ), len(bindings))
+		return fmt.Errorf("%w: %d identities, %d root members, %d EVM validators, %d bindings", ErrIdentity, len(ids), len(root), epochtrust.ValidatorCount(succ), len(bindings))
 	}
-	byRoot := make(map[string]RootMember, len(root))
+	byRoot := make(map[string]epochtrust.RootMember, len(root))
 	for _, m := range root {
 		byRoot[m.NodeID] = m
 	}
@@ -425,22 +426,22 @@ func VerifyKind(c Candidate, succ *types.PartitionDescriptionRecord) error {
 // epoch, the primary's non-membership configuration, sorted root members, bindings and EVM validators, and no fresh proofs. Every
 // relayer and every verifier computes the same result; nothing is chosen. installed is the installed (primary) configuration the
 // recovery replaces.
-func DeriveRecovery(head Head, installed *types.PartitionDescriptionRecord) (Lifecycle, *types.PartitionDescriptionRecord, []RootMember, []Binding, error) {
+func DeriveRecovery(head Head, installed *types.PartitionDescriptionRecord) (Lifecycle, *types.PartitionDescriptionRecord, []epochtrust.RootMember, []epochtrust.Binding, error) {
 	a := head.Candidate.Authorization
 	if a == nil || head.Successor == nil || installed == nil {
 		return Lifecycle{}, nil, nil, nil, ErrRecoveryLineage
 	}
-	root := make([]RootMember, 0, len(a.K))
-	bindings := make([]Binding, 0, len(a.K))
+	root := make([]epochtrust.RootMember, 0, len(a.K))
+	bindings := make([]epochtrust.Binding, 0, len(a.K))
 	validators := make([]*types.NodeInfo, 0, len(a.K))
 	for _, i := range a.K {
-		root = append(root, RootMember{NodeID: i.RootNodeID, Key: bytes.Clone(i.RootKey), Weight: i.Weight})
-		bindings = append(bindings, Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
+		root = append(root, epochtrust.RootMember{NodeID: i.RootNodeID, Key: bytes.Clone(i.RootKey), Weight: i.Weight})
+		bindings = append(bindings, epochtrust.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
 		validators = append(validators, &types.NodeInfo{NodeID: i.EVMNodeID, SigKey: bytes.Clone(i.EVMKey), Stake: i.Weight})
 	}
 	sort.Slice(root, func(x, y int) bool { return root[x].NodeID < root[y].NodeID })
 	sort.Slice(bindings, func(x, y int) bool { return bindings[x].RootNodeID < bindings[y].RootNodeID })
-	succ, err := NewSuccessor(installed, validators)
+	succ, err := epochtrust.NewSuccessor(installed, validators)
 	if err != nil {
 		return Lifecycle{}, nil, nil, nil, err
 	}

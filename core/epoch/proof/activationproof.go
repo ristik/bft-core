@@ -23,7 +23,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -238,10 +238,10 @@ func AuthenticateCandidate(entry q3format.Entry, r handoffstate.OrderedHandoffRe
 	var digest [32]byte
 	if len(candidate) != 0 {
 		digest = sha256.Sum256(candidate)
-	} else if digest, err = evmroot.D4OperatorCandidateDigest(body.Members); err != nil {
+	} else if digest, err = handoffstate.D4OperatorCandidateDigest(body.Members); err != nil {
 		return errors.Join(ErrCandidate, err)
 	}
-	if !bytes.Equal(body.ChangeRecordHash, evmroot.D4CandidateContextHash(r.Network, r.PredecessorBodyID, r.Attempt, digest[:], body.EarliestActivation)) {
+	if !bytes.Equal(body.ChangeRecordHash, handoffstate.D4CandidateContextHash(r.Network, r.PredecessorBodyID, r.Attempt, digest[:], body.EarliestActivation)) {
 		return fmt.Errorf("%w: its digest is not the body's change record", ErrCandidate)
 	}
 	if len(candidate) == 0 {

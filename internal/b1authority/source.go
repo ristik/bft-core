@@ -1,8 +1,6 @@
-// Package b1authority holds an opaque capability bound by q3active to its own
-// verified history and durable installation gate. Its constructor is internal
-// and restricted to q3active by the importer test; consumers cannot supply an
-// authority callback. Keeping this type below q3active avoids a storage/Engine
-// dependency cycle.
+// Package b1authority holds the opaque B1 capability for verified root history
+// and its durable installation gate. The importer test restricts the internal
+// constructor to the runtime projection adapter.
 package b1authority
 
 import (
@@ -15,7 +13,7 @@ type Source struct {
 	run     func(origin, from uint64, limit int) (*q3format.History, []b1state.Entry, error)
 }
 
-// Bind is called only by q3active.Runtime.B1Authority.
+// Bind is called only by the B1 projection of the verified root runtime.
 func Bind(history func(uint64) (*q3format.History, error), run func(origin, from uint64, limit int) (*q3format.History, []b1state.Entry, error)) *Source {
 	return &Source{history: history, run: run}
 }

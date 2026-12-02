@@ -44,7 +44,7 @@ func newCommittedHandoff(t *testing.T, later int, beforeCommit ...func(BoltDB)) 
 	db, err := NewBoltStorage(path, WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	s, err := New(crypto.SHA256, db, emptyOrchestration(), logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, db, emptyOrchestration(), logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	s.handoffAuth = testRecordAuthority{}
 	installTestFrozenShard(t, s, bytes.Repeat([]byte{0x42}, 32))
@@ -104,7 +104,7 @@ func TestTheCheckpointSurvivesARestartAfterLaterCommits(t *testing.T) {
 	db, err := NewBoltStorage(h.dbPath, WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	reopened, err := New(crypto.SHA256, db, h.s.orchestration, logger.New(t), ProfileHandoff)
+	reopened, err := New(crypto.SHA256, db, h.s.orchestration, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	require.Equal(t, want, checkpointBytes(t, reopened))
 }
@@ -134,7 +134,7 @@ func TestWithoutAStoredCheckpointTheCurrentCommittedRootIsServed(t *testing.T) {
 	db, err := NewBoltStorage(path, WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	s, err := New(crypto.SHA256, plainStore{db}, emptyOrchestration(), logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, plainStore{db}, emptyOrchestration(), logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	s.handoffAuth = testRecordAuthority{}
 	installTestFrozenShard(t, s, bytes.Repeat([]byte{0x42}, 32))
@@ -208,7 +208,7 @@ func recoverFrom(t *testing.T, donor committedHandoff) *BlockStore {
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "recovered.db"), WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	s, err := NewFromState(crypto.SHA256, state.CommittedHead, db, donor.s.orchestration, logger.New(t), ProfileHandoff)
+	s, err := NewFromState(crypto.SHA256, state.CommittedHead, db, donor.s.orchestration, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	s.handoffAuth = testRecordAuthority{}
 	return s
@@ -379,7 +379,7 @@ func TestTheCheckpointIsServedAfterTheEpochAnchorIsInstalled(t *testing.T) {
 	require.NoError(t, err)
 	_, _, _, err = f.store.HandoffCheckpoint()
 	require.NoError(t, err, "after the install")
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	_, _, _, err = s.HandoffCheckpoint()
 	require.NoError(t, err, "after the restart")

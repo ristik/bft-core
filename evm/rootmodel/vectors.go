@@ -6,6 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+
+	canonicalcbor "github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 )
 
 func sha256Slice(b []byte) []byte {
@@ -135,18 +139,18 @@ type ClockVector struct {
 	FiredExactlyOnce bool     `json:"fired_exactly_once"`
 }
 
-func hx(b []byte) string   { return hex.EncodeToString(b) }
-func hx32(h Hash32) string { return hex.EncodeToString(h[:]) }
+func hx(b []byte) string              { return hex.EncodeToString(b) }
+func hx32(h epochtrust.Hash32) string { return hex.EncodeToString(h[:]) }
 
 // sampleOrigin is the baseline certified statement used across vectors.
-func sampleOrigin() RootOrigin {
-	return RootOrigin{
+func sampleOrigin() observation.RootOrigin {
+	return observation.RootOrigin{
 		NetworkID:       3, // NetworkLocal
 		RootRound:       104,
 		RootEpoch:       1,
 		ReferenceTime:   1_726_000_000,
 		UnicityTreeRoot: rep(0xA1, 32),
-		IR: ShardInputRecord{
+		IR: observation.ShardInputRecord{
 			Round:        57,
 			Epoch:        1,
 			PreviousHash: rep(0x11, 32),
@@ -159,8 +163,8 @@ func sampleOrigin() RootOrigin {
 	}
 }
 
-func sampleTE() TechnicalRecord {
-	return TechnicalRecord{Round: 57, Epoch: 1, Leader: "evm-node-2", StatHash: rep(0x66, 32), FeeHash: rep(0x77, 32)}
+func sampleTE() observation.TechnicalRecord {
+	return observation.TechnicalRecord{Round: 57, Epoch: 1, Leader: "evm-node-2", StatHash: rep(0x66, 32), FeeHash: rep(0x77, 32)}
 }
 
 func rep(b byte, n int) []byte {
@@ -185,7 +189,7 @@ func BuildVectors() VectorSet {
 		UnicityTreeRoot:  hx(u),
 		V1PrevRandao:     hx32(DerivePrevRandao(r, n)),
 		V1BeaconRoot:     hx32(DeriveBeaconRoot(r, n)),
-		V1PrevRandaoCBOR: hx(marshalCBOR(cArray{cText(DomainPrevRandao), cUint(r), cUint(n)})),
+		V1PrevRandaoCBOR: hx(canonicalcbor.Marshal(canonicalcbor.Array{canonicalcbor.Text(DomainPrevRandao), canonicalcbor.Uint(r), canonicalcbor.Uint(n)})),
 		// Frozen, not computed: F2c §9 forbids a second live derivation path, and f2d §5.1 keeps v0
 		// only as a vector. These are the values the deleted v0 prototype derivation produced for
 		// (u = 0xA1 x 32, n = 57) before W4 removed it; evmroot/testdata/vectors.json is the
@@ -199,10 +203,10 @@ func BuildVectors() VectorSet {
 	// all-zero placeholder; a deployment pins the real EVM genesis state
 	// root). h_b is absent -> CBOR null. There is no fabricated quorum
 	// signature; genesis authentication is an explicit rule.
-	genesis := RootOrigin{
+	genesis := observation.RootOrigin{
 		NetworkID: 3, RootRound: 1, RootEpoch: 1, ReferenceTime: 1_681_971_084,
 		UnicityTreeRoot: rep(0x00, 32),
-		IR:              ShardInputRecord{Round: 0, Epoch: 1, PreviousHash: rep(0x00, 32), Hash: rep(0x00, 32), Timestamp: 1_681_971_084, BlockHash: nil},
+		IR:              observation.ShardInputRecord{Round: 0, Epoch: 1, PreviousHash: rep(0x00, 32), Hash: rep(0x00, 32), Timestamp: 1_681_971_084, BlockHash: nil},
 		TRHash:          rep(0x44, 32), ShardConfHash: rep(0x55, 32),
 	}
 	successful := sampleOrigin()
@@ -220,7 +224,7 @@ func BuildVectors() VectorSet {
 	for _, rv := range []struct {
 		name string
 		kind RoundKind
-		o    RootOrigin
+		o    observation.RootOrigin
 	}{
 		{"genesis", RoundGenesis, genesis},
 		{"successful", RoundSuccessful, successful},
@@ -264,7 +268,7 @@ func BuildVectors() VectorSet {
 	// mkRI derives both epochs from the origin's certified IR and the
 	// technical record, and validates every assembled input (genesis
 	// included).
-	mkRI := func(o RootOrigin, te TechnicalRecord, parent []byte, d [][]byte) RootInput {
+	mkRI := func(o observation.RootOrigin, te observation.TechnicalRecord, parent []byte, d [][]byte) RootInput {
 		ri := RootInput{
 			Version: ProfileVersion, NetworkID: 3, PartitionID: 0x45564d00, ShardID: []byte{},
 			Round: te.Round, CertifiedEpoch: o.IR.Epoch, AuthorizedEpoch: te.Epoch,
@@ -281,24 +285,24 @@ func BuildVectors() VectorSet {
 	handoffOrigin.RootRound = 108
 	handoffOrigin.IR.Round = 58
 	handoffOrigin.IR.Epoch = 1
-	handoffTE := TechnicalRecord{Round: 58, Epoch: 2, Leader: "evm-node-3", StatHash: rep(0x66, 32), FeeHash: rep(0x77, 32)}
+	handoffTE := observation.TechnicalRecord{Round: 58, Epoch: 2, Leader: "evm-node-3", StatHash: rep(0x66, 32), FeeHash: rep(0x77, 32)}
 
 	// Genesis INSTALLATION: authorized round 0, certified IR round 0, null
 	// parent (no block yet), pinned commitment state roots, null IR block
 	// hash. This installs the origin; it does not execute a payload.
-	genesisInstallTE := TechnicalRecord{Round: 0, Epoch: 1, Leader: "evm-node-1", StatHash: rep(0x66, 32), FeeHash: rep(0x77, 32)}
+	genesisInstallTE := observation.TechnicalRecord{Round: 0, Epoch: 1, Leader: "evm-node-1", StatHash: rep(0x66, 32), FeeHash: rep(0x77, 32)}
 	genesisInstallRI := mkRI(genesis, genesisInstallTE, nil, nil)
 
 	// FIRST POST-GENESIS PAYLOAD: authorized round 1, but the certified IR
 	// is still the genesis IR (round 0) because nothing has been certified
 	// after round 0. h_parent is the REAL 32-byte pinned EVM genesis block
 	// hash — nulling it here would break D2's header-parent equality check.
-	firstPayloadTE := TechnicalRecord{Round: 1, Epoch: 1, Leader: "evm-node-1", StatHash: rep(0x66, 32), FeeHash: rep(0x77, 32)}
+	firstPayloadTE := observation.TechnicalRecord{Round: 1, Epoch: 1, Leader: "evm-node-1", StatHash: rep(0x66, 32), FeeHash: rep(0x77, 32)}
 	pinnedGenesisBlockHash := sha256Slice([]byte("PINNED_EVM_GENESIS_BLOCK_HASH"))
 	firstPayloadRI := mkRI(genesis, firstPayloadTE, pinnedGenesisBlockHash, nil)
 
 	successRI := mkRI(successful, sampleTE(), rep(0xEE, 32), nil)
-	skipRI := mkRI(func() RootOrigin { o := sampleOrigin(); o.RootRound = 140; return o }(), sampleTE(), rep(0x33, 32), nil)
+	skipRI := mkRI(func() observation.RootOrigin { o := sampleOrigin(); o.RootRound = 140; return o }(), sampleTE(), rep(0x33, 32), nil)
 	transRI := mkRI(successful, sampleTE(), rep(0xEE, 32), [][]byte{rep(0xB0, 48), rep(0xB1, 24)})
 	handoffRI := mkRI(handoffOrigin, handoffTE, rep(0xEE, 32), [][]byte{rep(0xB2, 48)})
 	for _, riv := range []struct {
@@ -335,8 +339,8 @@ func BuildVectors() VectorSet {
 		ri := RootInput{
 			Version: ProfileVersion, NetworkID: 3, PartitionID: 0x45564d00, ShardID: []byte{},
 			Round: 58, CertifiedEpoch: eb.cert, AuthorizedEpoch: eb.auth, ParentHash: rep(0xEE, 32),
-			Origin: func() RootOrigin { o := sampleOrigin(); o.IR.Round = 58; o.IR.Epoch = eb.cert; return o }(),
-			TE:     TechnicalRecord{Round: 58, Epoch: eb.auth, Leader: "n", StatHash: rep(1, 32), FeeHash: rep(2, 32)},
+			Origin: func() observation.RootOrigin { o := sampleOrigin(); o.IR.Round = 58; o.IR.Epoch = eb.cert; return o }(),
+			TE:     observation.TechnicalRecord{Round: 58, Epoch: eb.auth, Leader: "n", StatHash: rep(1, 32), FeeHash: rep(2, 32)},
 		}
 		vs.EpochBoundary = append(vs.EpochBoundary, EpochBoundaryVector{
 			Name: eb.name, CertifiedEpoch: eb.cert, AuthorizedEpoch: eb.auth,
@@ -352,7 +356,7 @@ func BuildVectors() VectorSet {
 	// observed sets both validate this one bound certificate.
 	nodeA := verifiedCertFromOrigin(selOrigin, authRound, true) // node A verified exactly the bound cert
 	nodeB := nodeA                                              // node B also saw a later repeat, but validates the bound one
-	stale := verifiedCertFromOrigin(func() RootOrigin { o := sampleOrigin(); o.RootRound = 90; return o }(), authRound, true)
+	stale := verifiedCertFromOrigin(func() observation.RootOrigin { o := sampleOrigin(); o.RootRound = 90; return o }(), authRound, true)
 	for _, sc := range []struct {
 		name    string
 		ref     AuthorizingRef
@@ -362,7 +366,7 @@ func BuildVectors() VectorSet {
 		{"node_a_accepts_bound_cert", selRef, nodeA, 104},
 		{"node_b_same_result_despite_later_repeat_seen", selRef, nodeB, 104},
 		{"stale_binding_rejected_by_registry_cursor", func() AuthorizingRef {
-			r, _ := RefFromOrigin(func() RootOrigin { o := sampleOrigin(); o.RootRound = 90; return o }())
+			r, _ := RefFromOrigin(func() observation.RootOrigin { o := sampleOrigin(); o.RootRound = 90; return o }())
 			return r
 		}(), stale, 104},
 		{"unverified_binding_rejected", selRef, func() VerifiedCert { c := nodeA; c.SignaturesValid = false; return c }(), 104},

@@ -21,7 +21,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
@@ -80,7 +80,7 @@ func newPlanFixtureOpts(t *testing.T, withQ3 bool) *planFixture {
 		require.NoError(t, store.BindSigningAuthority(rt))
 		opts = append(opts, WithQ3(rt))
 	}
-	cm, err := NewConsensusManager(node.PeerConf.ID, store, orchestration, mockNet, node.Signer, db, obs, opts...)
+	cm, err := NewConsensusManager(node.PeerConf.ID, store, orchestration, mockNet, node.Signer, db, obs, storage.GenesisPins{}, opts...)
 	require.NoError(t, err)
 	nodeVerifier, err := node.Signer.Verifier()
 	require.NoError(t, err)
@@ -346,7 +346,7 @@ func TestLeaderAbortsWhenEVMAdvancesPastFrozenParent(t *testing.T) {
 	require.NoError(t, err)
 	params := *NewConsensusParams()
 	params.NetworkProfileVersion = storage.ProfileHandoff
-	cm, err := NewConsensusManager(node.PeerConf.ID, store, orchestration, testnetwork.NewRootMockNetwork(), node.Signer, db, obs,
+	cm, err := NewConsensusManager(node.PeerConf.ID, store, orchestration, testnetwork.NewRootMockNetwork(), node.Signer, db, obs, storage.GenesisPins{},
 		WithConsensusParams(params), WithRecoveryProfile2(history))
 	require.NoError(t, err)
 
@@ -457,7 +457,7 @@ func newExplicitAbortFixture(t *testing.T, phase ...string) (*ConsensusManager, 
 	params := *NewConsensusParams()
 	params.NetworkProfileVersion = storage.ProfileHandoff
 	net := testnetwork.NewRootMockNetwork()
-	cm, err := NewConsensusManager(nodes[0].PeerConf.ID, store, orchestration, net, nodes[0].Signer, db, obs,
+	cm, err := NewConsensusManager(nodes[0].PeerConf.ID, store, orchestration, net, nodes[0].Signer, db, obs, storage.GenesisPins{},
 		WithConsensusParams(params), WithRecoveryProfile2(history))
 	require.NoError(t, err)
 	predecessor, err := cm.handoffPredecessor()
@@ -818,7 +818,7 @@ func TestWrongParentEndorsementDoesNotBlockTheQuorum(t *testing.T) {
 		msg.FrozenParent, msg.ActivationRound, msg.Signer = bytes.Clone(parent), activation, who.PeerConf.ID.String()
 		record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: plan.Attempt, OrderedRound: 1, ActivationRound: activation,
 			PredecessorBodyID: predecessor, NextBodyID: id[:], Kind: "freeze",
-			FrozenID: evmroot.D4FrozenID(id[:], body.StateSummary, parent, plan.Candidate, plan.Attempt, predecessor)}
+			FrozenID: handoffstate.D4FrozenID(id[:], body.StateSummary, parent, plan.Candidate, plan.Attempt, predecessor)}
 		domain, err := storage.EndorsementBytes(record)
 		require.NoError(t, err)
 		abortDomain, err := storage.AbortEndorsementBytes(record)

@@ -60,7 +60,7 @@ func TestLegacyProposalAdoptionFencesStaleEpochAnchorOnStartup(t *testing.T) {
 		require.NoError(t, err)
 		net := testnetwork.NewRootMockNetwork()
 		restarted, err := NewConsensusManager(id, replica.store, replica.manager.orchestration,
-			net, replica.manager.safety.signer, db, observability.Default(t),
+			net, replica.manager.safety.signer, db, observability.Default(t), storage.GenesisPins{},
 			WithConsensusParams(*replica.manager.params), WithRecoveryProfile2(replica.history))
 		require.NoError(t, err)
 		ctx, cancel := context.WithCancel(context.Background())

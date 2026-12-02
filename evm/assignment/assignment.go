@@ -10,65 +10,37 @@ package evmassign
 
 import (
 	"bytes"
-	"crypto"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
-	"sort"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
 var (
-	ErrAssignment = errors.New("evmassign: invalid successor assignment")
-	ErrConfig     = errors.New("evmassign: non-membership configuration changed")
-	ErrEpoch      = errors.New("evmassign: invalid assignment epoch")
-	ErrValidators = errors.New("evmassign: invalid validator set")
-	ErrPoP        = errors.New("evmassign: invalid proof of possession")
-	ErrCandidate  = errors.New("evmassign: invalid candidate")
-	// ErrCoupling reports a candidate whose root entities and EVM participants are not one coupled set: validator-set
-	// changes are always coupled, one root committee member to one delegated EVM key with the same weight.
-	ErrCoupling = errors.New("evmassign: root entities and EVM participants are not a coupled set")
+	ErrConfig = errors.New("evmassign: non-membership configuration changed")
+
+	ErrPoP       = errors.New("evmassign: invalid proof of possession")
+	ErrCandidate = errors.New("evmassign: invalid candidate")
 	// ErrEVMOnly refuses an EVM validator-set change while the root committee is unchanged. A configuration-only boundary
 	// that keeps both halves identical stays valid, and so does a successor that only replaces the EVM bindings of retained root
 	// members (RebindingOnly, #1286).
 	ErrEVMOnly = errors.New("evmassign: EVM-only validator change is unsupported; root and EVM change together")
-	ErrContext = errors.New("evmassign: candidate context mismatch")
 )
 
-// CouplingParam is the EVM shard configuration parameter that makes validator-set changes always coupled: with
-// validator_coupling=true no handoff may change the root committee without the matching delegated EVM assignment. It is part of
-// the committed (hashed) configuration, so every root validator evaluates the same rule, and it survives assignment changes.
-const CouplingParam = "validator_coupling"
-
-// CouplingRequired reports whether the installed EVM configuration demands coupled committee changes.
-func CouplingRequired(pdr *types.PartitionDescriptionRecord) bool {
-	return pdr != nil && pdr.PartitionParams[CouplingParam] == "true"
-}
-
 // SameCommittee reports whether two root committees are the same set (ids, keys, weights), whatever order they are listed in.
-func SameCommittee(a, b []RootMember) bool { return sameCommittee(a, b) }
-
-// EVMPartitionTypeID identifies the designated EVM partition type. Its
-// configuration changes only through a committed root handoff.
-const EVMPartitionTypeID types.PartitionTypeID = 8
+func SameCommittee(a, b []epochtrust.RootMember) bool { return sameCommittee(a, b) }
 
 const (
-	// MaxValidators bounds the successor set of an EVM assignment as a native resource ceiling (owner §49): 256 members, the same bound as the
-	// trust base entry (utbentry.MaxMembers). It does not depend on the B1 registry; a deployment that carries B1 has the separate
-	// B1MaxValidators guard.
-	MaxValidators = 256
 	// B1MaxValidators is the member ceiling of the B1 registry entry (b1state.MaxMembers; keep, it prices gas). A root handoff in a B1-enabled
 	// deployment above it could not be imported by the installed registry, so it is refused at admission (see q3active.Config.MemberCeiling);
 	// a no-EVM root does not inherit it.
-	B1MaxValidators = 16
-	// KeyLen is the compressed secp256k1 signing key width.
-	KeyLen = 33
-
+	B1MaxValidators  = 16
 	assignmentDomain = "UNICITY_H3_EVM_ASSIGNMENT"
 	popDomain        = "UNICITY_H3_EVM_ASSIGNMENT_POP"
 	// PoPDomain is the domain tag of the possession message. Signers that refuse generic signing (the signing authority) require
@@ -84,124 +56,22 @@ func hashCBOR(v ...any) ([32]byte, error) {
 	return sha256.Sum256(b), nil
 }
 
-// ConfigHash commits to every non-membership setting of the shard
-// configuration, including the immutable seal_registry_genesis section. It
-// ignores exactly the validator list, the shard epoch and the activation round.
-func ConfigHash(pdr *types.PartitionDescriptionRecord) ([32]byte, error) {
-	if pdr == nil {
-		return [32]byte{}, ErrAssignment
-	}
-	c := *pdr
-	c.Validators, c.Epoch, c.EpochStart = nil, 0, 0
-	h, err := c.Hash(crypto.SHA256)
-	if err != nil || len(h) != 32 {
-		return [32]byte{}, ErrAssignment
-	}
-	var out [32]byte
-	copy(out[:], h)
-	return out, nil
-}
-
-// PDRHash is the full configuration hash a certificate commits to.
-func PDRHash(pdr *types.PartitionDescriptionRecord) ([32]byte, error) {
-	var out [32]byte
-	if pdr == nil {
-		return out, ErrAssignment
-	}
-	h, err := pdr.Hash(crypto.SHA256)
-	if err != nil || len(h) != 32 {
-		return out, ErrAssignment
-	}
-	copy(out[:], h)
-	return out, nil
-}
-
-// NewSuccessor builds the canonical successor of current: every setting is
-// copied, the epoch advances by one, the validators are replaced and sorted.
-// EpochStart is zero until the committed activation boundary is known.
-func NewSuccessor(current *types.PartitionDescriptionRecord, validators []*types.NodeInfo) (*types.PartitionDescriptionRecord, error) {
-	if current == nil || current.Epoch == math.MaxUint64 {
-		return nil, ErrEpoch
-	}
-	raw, err := types.Cbor.Marshal(current)
-	if err != nil {
-		return nil, err
-	}
-	var next types.PartitionDescriptionRecord
-	if err := types.Cbor.Unmarshal(raw, &next); err != nil {
-		return nil, err
-	}
-	next.Epoch, next.EpochStart = current.Epoch+1, 0
-	next.Validators = make([]*types.NodeInfo, 0, len(validators))
-	for _, v := range validators {
-		if v == nil {
-			return nil, ErrValidators
-		}
-		next.Validators = append(next.Validators, &types.NodeInfo{NodeID: v.NodeID, SigKey: bytes.Clone(v.SigKey), Stake: v.Stake})
-	}
-	sort.Slice(next.Validators, func(i, j int) bool { return next.Validators[i].NodeID < next.Validators[j].NodeID })
-	return &next, nil
-}
-
-// ValidateSet checks the successor validator set: strictly ordered unique node
-// identities, unique valid 33-byte keys, unit weights, bounded size.
-func ValidateSet(validators []*types.NodeInfo) error {
-	if len(validators) == 0 || len(validators) > MaxValidators {
-		return fmt.Errorf("%w: %d validators", ErrValidators, len(validators))
-	}
-	keys := make(map[string]struct{}, len(validators))
-	for i, v := range validators {
-		if v == nil || v.NodeID == "" || v.Stake != 1 || len(v.SigKey) != KeyLen {
-			return fmt.Errorf("%w: validator %d", ErrValidators, i)
-		}
-		if _, err := abcrypto.NewVerifierSecp256k1(v.SigKey); err != nil {
-			return fmt.Errorf("%w: validator %q key: %v", ErrValidators, v.NodeID, err)
-		}
-		if i > 0 && validators[i-1].NodeID >= v.NodeID {
-			return fmt.Errorf("%w: validators are not strictly ordered by node identity", ErrValidators)
-		}
-		if _, dup := keys[string(v.SigKey)]; dup {
-			return fmt.Errorf("%w: key shared by two validators", ErrValidators)
-		}
-		keys[string(v.SigKey)] = struct{}{}
-	}
-	return nil
-}
-
-// Rules is the validator weight rule set a successor EVM assignment is checked under. The zero choice, UnitRules, is the legacy
-// unit-weight world; a coupled Q3 activation passes the weighted rules (weightvalidation.EVMRules), which this package cannot
-// import. Aggregator replacements never take weights and always use UnitRules.
-type Rules interface {
-	// PDR is the validity of the whole partition description, its validator set included.
-	PDR(*types.PartitionDescriptionRecord) error
-	// Set is the validity of the validator set alone: bounded size, strict order, valid unique keys and the weight rule.
-	Set([]*types.NodeInfo) error
-}
-
-type unitRules struct{}
-
-func (unitRules) PDR(p *types.PartitionDescriptionRecord) error { return p.IsValid() }
-func (unitRules) Set(v []*types.NodeInfo) error                 { return ValidateSet(v) }
-
-// UnitRules is the unit-weight rule set.
-var UnitRules Rules = unitRules{}
-
 // ValidateAssignment checks what depends on the successor alone: a valid PDR
 // with no activation round and a well-formed unit-weight validator set.
 func ValidateAssignment(succ *types.PartitionDescriptionRecord) error {
-	return ValidateAssignmentWith(UnitRules, succ)
+	return ValidateAssignmentWith(epochtrust.UnitRules, succ)
 }
 
 // ValidateAssignmentWith is ValidateAssignment under the rules r.
-func ValidateAssignmentWith(r Rules, succ *types.PartitionDescriptionRecord) error {
+func ValidateAssignmentWith(r epochtrust.Rules, succ *types.PartitionDescriptionRecord) error {
 	if succ == nil {
-		return ErrAssignment
+		return epochtrust.ErrAssignment
 	}
 	if err := r.PDR(succ); err != nil {
-		return fmt.Errorf("%w: %w", ErrAssignment, err)
+		return fmt.Errorf("%w: %w", epochtrust.ErrAssignment, err)
 	}
 	if succ.EpochStart != 0 {
-		return fmt.Errorf("%w: activation round is set before commit", ErrEpoch)
+		return fmt.Errorf("%w: activation round is set before commit", epochtrust.ErrEpoch)
 	}
 	return r.Set(succ.Validators)
 }
@@ -209,25 +79,25 @@ func ValidateAssignmentWith(r Rules, succ *types.PartitionDescriptionRecord) err
 // ValidateSuccessor checks succ against the currently installed configuration:
 // identical in every non-membership setting, epoch+1, EpochStart unset.
 func ValidateSuccessor(current, succ *types.PartitionDescriptionRecord) error {
-	return ValidateSuccessorWith(UnitRules, current, succ)
+	return ValidateSuccessorWith(epochtrust.UnitRules, current, succ)
 }
 
 // ValidateSuccessorWith is ValidateSuccessor under the rules r.
-func ValidateSuccessorWith(r Rules, current, succ *types.PartitionDescriptionRecord) error {
+func ValidateSuccessorWith(r epochtrust.Rules, current, succ *types.PartitionDescriptionRecord) error {
 	if current == nil || succ == nil {
-		return ErrAssignment
+		return epochtrust.ErrAssignment
 	}
 	if err := r.PDR(succ); err != nil {
-		return fmt.Errorf("%w: %w", ErrAssignment, err)
+		return fmt.Errorf("%w: %w", epochtrust.ErrAssignment, err)
 	}
 	if current.Epoch == math.MaxUint64 || succ.Epoch != current.Epoch+1 || succ.EpochStart != 0 {
-		return ErrEpoch
+		return epochtrust.ErrEpoch
 	}
-	a, err := ConfigHash(current)
+	a, err := epochtrust.ConfigHash(current)
 	if err != nil {
 		return err
 	}
-	b, err := ConfigHash(succ)
+	b, err := epochtrust.ConfigHash(succ)
 	if err != nil || a != b {
 		return ErrConfig
 	}
@@ -242,9 +112,9 @@ func ValidateSuccessorWith(r Rules, current, succ *types.PartitionDescriptionRec
 // identity records and passes the zero digest.
 func AssignmentHash(succ *types.PartitionDescriptionRecord, identities [32]byte) ([32]byte, error) {
 	if succ == nil {
-		return [32]byte{}, ErrAssignment
+		return [32]byte{}, epochtrust.ErrAssignment
 	}
-	cfg, err := ConfigHash(succ)
+	cfg, err := epochtrust.ConfigHash(succ)
 	if err != nil {
 		return [32]byte{}, err
 	}
@@ -254,24 +124,6 @@ func AssignmentHash(succ *types.PartitionDescriptionRecord, identities [32]byte)
 	}
 	return hashCBOR(assignmentDomain, uint64(1), uint64(succ.NetworkID), uint64(succ.PartitionID),
 		succ.ShardID.Bytes(), succ.Epoch, set, cfg[:], identities[:])
-}
-
-// Activate returns the configuration the root installs at the committed
-// activation boundary: the assignment with EpochStart set to that round.
-func Activate(succ *types.PartitionDescriptionRecord, activation uint64) (*types.PartitionDescriptionRecord, error) {
-	if succ == nil || succ.EpochStart != 0 || activation == 0 {
-		return nil, ErrAssignment
-	}
-	raw, err := types.Cbor.Marshal(succ)
-	if err != nil {
-		return nil, err
-	}
-	var out types.PartitionDescriptionRecord
-	if err := types.Cbor.Unmarshal(raw, &out); err != nil {
-		return nil, err
-	}
-	out.EpochStart = activation
-	return &out, nil
 }
 
 // PoPContext is everything a possession signature is bound to besides the
@@ -315,7 +167,7 @@ type Proposal struct {
 	// certified acknowledgement, on the same frozen parent.
 	Supersede bool `json:"supersede,omitempty"`
 	// Bindings couple each successor root member to its delegated EVM validator (same weight, distinct keys).
-	Bindings []Binding `json:"bindings"`
+	Bindings []epochtrust.Binding `json:"bindings"`
 	// Changes are aggregator validator (node-key) replacements committed in the same handoff; each is a ReplaceShardValidators.
 	Changes []Change `json:"changes,omitempty"`
 	// Kind selects KindPrimary (the default zero value is read as primary) or KindRecovery. A recovery is derived from the committed
@@ -356,7 +208,7 @@ func SignPoP(signer abcrypto.Signer, c PoPContext, succ *types.PartitionDescript
 // not exempt.
 func VerifyPoPs(c PoPContext, succ *types.PartitionDescriptionRecord, pops []PoP) error {
 	if succ == nil || len(pops) != len(succ.Validators) {
-		return fmt.Errorf("%w: %d proofs for %d validators", ErrPoP, len(pops), lenValidators(succ))
+		return fmt.Errorf("%w: %d proofs for %d validators", ErrPoP, len(pops), epochtrust.ValidatorCount(succ))
 	}
 	for i, v := range succ.Validators {
 		p := pops[i]
@@ -383,11 +235,4 @@ func VerifyPoPs(c PoPContext, succ *types.PartitionDescriptionRecord, pops []PoP
 		}
 	}
 	return nil
-}
-
-func lenValidators(p *types.PartitionDescriptionRecord) int {
-	if p == nil {
-		return 0
-	}
-	return len(p.Validators)
 }

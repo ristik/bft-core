@@ -201,9 +201,9 @@ func TestFrontierProxyExposesTheProfilePinAndFailsClosed(t *testing.T) {
 	require.True(t, found)
 	require.EqualValues(t, storage.ProfileLegacy, pinned)
 	obs := logger.New(t)
-	_, err = storage.New(crypto.SHA256, proxy, emptyOrchestrationForPin(), obs, storage.ProfileHandoff)
+	_, err = storage.New(crypto.SHA256, proxy, emptyOrchestrationForPin(), obs, storage.GenesisPins{}, storage.ProfileHandoff)
 	require.ErrorIs(t, err, storage.ErrNetworkProfile, "a profile-1 store is refused through the proxy as it is bare")
-	_, err = storage.New(crypto.SHA256, db, emptyOrchestrationForPin(), obs, storage.ProfileHandoff)
+	_, err = storage.New(crypto.SHA256, db, emptyOrchestrationForPin(), obs, storage.GenesisPins{}, storage.ProfileHandoff)
 	require.ErrorIs(t, err, storage.ErrNetworkProfile)
 
 	blind := &frontierPersistentStore{PersistentStore: nil}
@@ -212,7 +212,7 @@ func TestFrontierProxyExposesTheProfilePinAndFailsClosed(t *testing.T) {
 	require.ErrorIs(t, blind.SetNetworkProfile(storage.ProfileHandoff), storage.ErrProfilePinUnsupported)
 	// over a blind store the handoff profile refuses to start, the legacy one has nothing to pin
 	blindOverBolt := &frontierPersistentStore{PersistentStore: struct{ PersistentStore }{db}, sampler: &frontierSampler{}, reader: db}
-	_, err = storage.New(crypto.SHA256, blindOverBolt, emptyOrchestrationForPin(), obs, storage.ProfileHandoff)
+	_, err = storage.New(crypto.SHA256, blindOverBolt, emptyOrchestrationForPin(), obs, storage.GenesisPins{}, storage.ProfileHandoff)
 	require.ErrorIs(t, err, storage.ErrNetworkProfile)
 }
 

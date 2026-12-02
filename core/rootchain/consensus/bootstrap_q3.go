@@ -9,6 +9,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -16,7 +17,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -38,7 +38,7 @@ var (
 
 // checkedQ3Epoch is what checkVerifiedEpoch established and InstallVerifiedEpoch installs from.
 type checkedQ3Epoch struct {
-	v          evmroot.VerifiedHandoff
+	v          handoffmodel.VerifiedHandoff
 	g          handoffstate.EpochGenesis
 	cfg        q3format.ProtocolConfig
 	oldID      []byte

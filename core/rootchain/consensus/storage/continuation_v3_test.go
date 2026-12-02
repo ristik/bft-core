@@ -7,10 +7,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -110,7 +110,7 @@ type contStub struct {
 	commit   *[32]byte
 }
 
-func (s contStub) Handoff() (evmroot.VerifiedHandoff, handoffstate.EpochGenesis, bool) {
+func (s contStub) Handoff() (handoffmodel.VerifiedHandoff, handoffstate.EpochGenesis, bool) {
 	v, g, ok := s.VerifiedContinuation.Handoff()
 	if s.record != nil {
 		s.record(&v.Record)

@@ -9,8 +9,8 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/b1state"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/network"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/b1fixture"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -87,11 +87,11 @@ func TestFreshB1CertifiedRecordAssignmentBinding(t *testing.T) {
 		require.NoError(t, err)
 		vals = append(vals, &types.NodeInfo{NodeID: id, SigKey: pub, Stake: 1})
 	}
-	succ, err := evmassign.NewSuccessor(full, vals)
+	succ, err := epochtrust.NewSuccessor(full, vals)
 	require.NoError(t, err)
-	next, err := evmassign.Activate(succ, 40)
+	next, err := epochtrust.Activate(succ, 40)
 	require.NoError(t, err)
-	nextHash, err := evmassign.PDRHash(next)
+	nextHash, err := epochtrust.PDRHash(next)
 	require.NoError(t, err)
 
 	t.Run("the matching assignment is accepted and re-verifies", func(t *testing.T) {
@@ -113,11 +113,11 @@ func TestFreshB1CertifiedRecordAssignmentBinding(t *testing.T) {
 		require.ErrorContains(t, err, "differs from the record's configuration")
 	})
 	t.Run("a different shard epoch", func(t *testing.T) {
-		succ2, err := evmassign.NewSuccessor(next, vals)
+		succ2, err := epochtrust.NewSuccessor(next, vals)
 		require.NoError(t, err)
-		next2, err := evmassign.Activate(succ2, 41)
+		next2, err := epochtrust.Activate(succ2, 41)
 		require.NoError(t, err)
-		next2Hash, err := evmassign.PDRHash(next2)
+		next2Hash, err := epochtrust.PDRHash(next2)
 		require.NoError(t, err)
 		c, r := b1Rotated(t, f, next2, next.Epoch, common.Hash(next2Hash))
 		_, _, err = EncodeVerifiedRecord(ctx, c, r)

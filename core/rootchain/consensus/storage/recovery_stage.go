@@ -36,7 +36,7 @@ func (x *BlockStore) CheckRecoveryHead(head *abdrc.CommittedBlock) error {
 // independently verified trigger QC before the recovery replaces durable state.
 func (x *BlockStore) StageRecoveryResponse(state *abdrc.StateMsg, target *rctypes.QuorumCert, evidence StagedEvidence,
 	newVerifier func(*BlockStore) (IRChangeReqVerifier, error)) error {
-	return validateRecoveryState(x.hash, state, target.GetRound(), x.orchestration, evidence.Overlay(x.storage), newVerifier, x.log, x.profile, x, target)
+	return validateRecoveryState(x.hash, state, target.GetRound(), x.orchestration, evidence.Overlay(x.storage), newVerifier, x.log, x.genesis, x.profile, x, target)
 }
 
 /*
@@ -75,16 +75,16 @@ store accepts appends without a log; the real store checks continuity, and Ensur
 cuts, the profile pin of the real store, and the witnesses (the manager fetches those into the live store before it stages).
 */
 func ValidateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound uint64, orchestration Orchestration, local PersistentStore,
-	newVerifier func(*BlockStore) (IRChangeReqVerifier, error), log *slog.Logger, networkProfile ...uint64) error {
+	newVerifier func(*BlockStore) (IRChangeReqVerifier, error), log *slog.Logger, genesis GenesisPins, networkProfile ...uint64) error {
 	profile, err := profileVersion(networkProfile)
 	if err != nil {
 		return err
 	}
-	return validateRecoveryState(hashAlg, state, toRound, orchestration, local, newVerifier, log, profile, nil, nil)
+	return validateRecoveryState(hashAlg, state, toRound, orchestration, local, newVerifier, log, genesis, profile, nil, nil)
 }
 
 func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound uint64, orchestration Orchestration, local PersistentStore,
-	newVerifier func(*BlockStore) (IRChangeReqVerifier, error), log *slog.Logger, profile uint64, anchorStore *BlockStore, target *rctypes.QuorumCert) error {
+	newVerifier func(*BlockStore) (IRChangeReqVerifier, error), log *slog.Logger, genesis GenesisPins, profile uint64, anchorStore *BlockStore, target *rctypes.QuorumCert) error {
 	if state == nil || state.CommittedHead == nil {
 		return errors.New("recovery state without a committed head")
 	}
@@ -105,11 +105,11 @@ func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 		return err
 	}
 	if local != nil && sm.CommittedHead.Anchor == nil {
-		genesis, err := trustedGenesis(local, hashAlg, orchestration, profile)
+		genesisBlock, err := trustedGenesis(local, hashAlg, orchestration, genesis, profile)
 		if err != nil {
 			return err
 		}
-		if err := mem.WriteBlock(genesis, false); err != nil {
+		if err := mem.WriteBlock(genesisBlock, false); err != nil {
 			return err
 		}
 	}
@@ -117,7 +117,7 @@ func validateRecoveryState(hashAlg crypto.Hash, state *abdrc.StateMsg, toRound u
 	if anchorStore != nil && sm.CommittedHead.Anchor != nil {
 		staged, err = anchorStore.newFromAnchorState(sm.CommittedHead, mem)
 	} else {
-		staged, err = NewFromState(hashAlg, sm.CommittedHead, mem, orchestration, log, profile)
+		staged, err = NewFromState(hashAlg, sm.CommittedHead, mem, orchestration, log, genesis, profile)
 	}
 	if err != nil {
 		return fmt.Errorf("committed head: %w", err)

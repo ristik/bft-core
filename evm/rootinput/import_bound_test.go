@@ -6,14 +6,14 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // countingTrustBases counts the trust-base lookups an authentication performs.
 type countingTrustBases struct {
-	inner TrustBases
+	inner observation.TrustBases
 	calls *int
 }
 

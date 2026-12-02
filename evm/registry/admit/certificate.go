@@ -7,6 +7,8 @@ import (
 	"fmt"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -55,7 +57,7 @@ func VerifyCertificate(in CertificateInput) error {
 	if err != nil {
 		return err
 	}
-	if err := vrschema.Verify(in.Incumbents[assembler], a.Sig, msg); err != nil {
+	if err := possession.VerifySignature(in.Incumbents[assembler], a.Sig, msg); err != nil {
 		return fmt.Errorf("%w: the assembly is not signed by view %d's assembler %s: %w", ErrCertificateShape, a.Slot, assembler, err)
 	}
 	names := make([]string, len(in.Successors))
@@ -74,10 +76,10 @@ func VerifyCertificate(in CertificateInput) error {
 		if err != nil {
 			return err
 		}
-		if err := vrschema.Verify(key, r.EnvelopeSig, env); err != nil {
+		if err := possession.VerifySignature(key, r.EnvelopeSig, env); err != nil {
 			return fmt.Errorf("%w: readiness %d envelope: %w", ErrCertificateShape, i, err)
 		}
-		if err := vrschema.Verify(key, r.TrustBaseSig, in.TrustBaseBytes); err != nil {
+		if err := possession.VerifySignature(key, r.TrustBaseSig, in.TrustBaseBytes); err != nil {
 			return fmt.Errorf("%w: readiness %d trust-base signature: %w", ErrCertificateShape, i, err)
 		}
 		if err := verifyOwnCommitments(r.Commitments, in.Successors[i]); err != nil {
@@ -91,7 +93,7 @@ func VerifyCertificate(in CertificateInput) error {
 }
 
 // verifyOwnCommitments requires every commitment of a member's readiness to be by that member's exact binding.
-func verifyOwnCommitments(cs []vrschema.SupportCommitment, m evmassign.Identity) error {
+func verifyOwnCommitments(cs []rulesupport.SupportCommitment, m evmassign.Identity) error {
 	for _, c := range cs {
 		if err := VerifyCommitment(c, m); err != nil {
 			return err

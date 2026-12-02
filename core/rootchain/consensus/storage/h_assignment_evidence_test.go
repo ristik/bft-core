@@ -12,7 +12,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -55,7 +55,7 @@ func newH1381(t *testing.T) *h1381 {
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "recovered.db"), WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	recovered, err := NewFromState(crypto.SHA256, head, db, f.orch, logger.New(t), ProfileHandoff)
+	recovered, err := NewFromState(crypto.SHA256, head, db, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	require.NoError(t, recovered.ConfigureHandoffAuthority(f.tb))
 	_, err = recovered.ProcessQc(parent.BlockData.Qc)
@@ -236,7 +236,7 @@ func TestRecoveryStagingRetainsPendingFreezeForH(t *testing.T) {
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "before-freeze.db"), WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	local, err := NewFromState(crypto.SHA256, head, db, h.f.orch, logger.New(t), ProfileHandoff)
+	local, err := NewFromState(crypto.SHA256, head, db, h.f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	configure := func(s *BlockStore) (IRChangeReqVerifier, error) {
 		return nil, s.ConfigureHandoffAuthority(h.f.tb)
@@ -279,7 +279,7 @@ func (h *h1381) stateThroughH(t *testing.T, root []byte) *abdrc.StateMsg {
 
 func (h *h1381) stage(t *testing.T, state *abdrc.StateMsg, local PersistentStore) error {
 	configure := func(s *BlockStore) (IRChangeReqVerifier, error) { return nil, s.ConfigureHandoffAuthority(h.f.tb) }
-	return ValidateRecoveryState(crypto.SHA256, state, 7, h.f.orch, local, configure, logger.New(t), ProfileHandoff)
+	return ValidateRecoveryState(crypto.SHA256, state, 7, h.f.orch, local, configure, logger.New(t), GenesisPins{}, ProfileHandoff)
 }
 
 // A recovery response whose head is refused binds nothing durably (#1381 review): a forged head naming the honest body id with another
@@ -425,7 +425,7 @@ func TestRootOnlyFreezeMustCommitTheOperatorCandidate(t *testing.T) {
 			for _, m := range f.rootMembers()[:3] {
 				ws = append(ws, trust.Member{StakingID: m.NodeID, NodeID: m.NodeID, ConsensusKey: m.Key, Weight: 1})
 			}
-			d, err := evmroot.D4OperatorCandidateDigest(ws)
+			d, err := handoffstate.D4OperatorCandidateDigest(ws)
 			require.NoError(t, err)
 			return d[:]
 		},

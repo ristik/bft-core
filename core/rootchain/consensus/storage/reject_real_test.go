@@ -8,10 +8,10 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/pos/state"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 )
 
 // The counter regressions of contracts#73 through the real authority: the witness is
@@ -38,7 +38,7 @@ func (noClosures) VerifyClosure([]byte, uint64) (storage.ClosureFacts, error) {
 }
 
 func newRealReject(t *testing.T, scenario string, progress, rootAttempt uint64) realReject {
-	r := evmstatetest.LoadRejectable(t, "../../evmstate/testdata/publication.json", scenario, progress)
+	r := evmstatetest.LoadRejectable(t, "../../../../evm/pos/state/testdata/publication.json", scenario, progress)
 	dep := storage.PosDeployment{RootNetwork: 7, Deployment: evmassign.Deployment{NetworkWord: r.Pins.NetworkWord, ChainID: [32]byte{31: 9},
 		Custody: r.Pins.Custody}, Election: r.Pins.Election}
 	hash := sha256.Sum256(r.Witness)

@@ -1,7 +1,5 @@
 package vrschema
 
-import "github.com/unicitynetwork/bft-core/core/epoch/rules"
-
 // Output states (outputs[R].word0.state).
 const (
 	OutNone         uint8 = 0 // unknown id
@@ -25,11 +23,6 @@ const (
 )
 
 // OutputRejected reasons (record kind 7).
-const (
-	RejExpired     uint8 = 1
-	RejInvalidated uint8 = 2
-	RejInvalid     uint8 = 3
-)
 
 // Resolutions passed to onResolved.
 const (
@@ -146,24 +139,8 @@ var VerdictNames = map[uint8]string{0: "Accepted", 1: "Conflict", 2: "Duplicate"
 	19: "ActionFailed", 20: "NotActive", 21: "HolderCeiling"}
 
 // Activation entry states (activations[i].state).
-const (
-	ActActive     = rules.ActActive
-	ActSuperseded = rules.ActSuperseded
-	ActLatched    = rules.ActLatched
-)
 
 // Root-record kinds.
-const (
-	RecSessionClosed    uint8 = 1
-	RecAck              uint8 = 2
-	RecRecoveryAck      uint8 = 3
-	RecClosure          uint8 = 4
-	RecRetirement       uint8 = 5
-	RecBoundary         uint8 = 6
-	RecOutputRejected   uint8 = 7
-	RecHolderRetirement uint8 = 8
-	RecPoPMissed        uint8 = 9
-)
 
 // VR-mode root control ops.
 const (

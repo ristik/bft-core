@@ -10,12 +10,12 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/core/archive/wiring"
-	"github.com/unicitynetwork/bft-core/core/configuredprogress"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/evm/admission/progress"
+	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
 	"github.com/unicitynetwork/bft-core/evm/certifiedrecords/store"
-	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-go-base/types"
 	bolt "go.etcd.io/bbolt"
 )
@@ -99,7 +99,7 @@ func TestRestoreCommandAllowsOnlyMatchingCheckpointToReopenPaths(t *testing.T) {
 	trust := staticTrustBases{}
 	confHash := origin.FullShardConfHash().Bytes()
 	c := configuredprogress.Context{Origin: origin,
-		Observation: rootinput.ObservationContextV2{NetworkID: full.NetworkID, PartitionID: full.PartitionID, ShardID: full.ShardID,
+		Observation: observation.ObservationContextV2{NetworkID: full.NetworkID, PartitionID: full.PartitionID, ShardID: full.ShardID,
 			ShardConfHash: confHash, RootEpoch: 1, TrustBases: trust},
 		Record: certifiedstore.Context{NetworkID: full.NetworkID, PartitionID: full.PartitionID, ShardID: full.ShardID,
 			FullShardConfHash: confHash, Registry: origin.ProofContext(), TrustBases: trust}}
@@ -162,7 +162,7 @@ func newRestoreFixture(t *testing.T, epoch uint64, checkpoint string) *restoreFi
 	trust := staticTrustBases{}
 	confHash := origin.FullShardConfHash().Bytes()
 	c := configuredprogress.Context{Origin: origin,
-		Observation: rootinput.ObservationContextV2{NetworkID: full.NetworkID, PartitionID: full.PartitionID, ShardID: full.ShardID,
+		Observation: observation.ObservationContextV2{NetworkID: full.NetworkID, PartitionID: full.PartitionID, ShardID: full.ShardID,
 			ShardConfHash: confHash, RootEpoch: 1, TrustBases: trust},
 		Record: certifiedstore.Context{NetworkID: full.NetworkID, PartitionID: full.PartitionID, ShardID: full.ShardID,
 			FullShardConfHash: confHash, Registry: origin.ProofContext(), TrustBases: trust}}

@@ -9,11 +9,11 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
@@ -56,7 +56,7 @@ type Entry struct {
 	tb                            *types.RootTrustBaseV1 // verifier projection of this epoch's committee
 	// handoff and genesis are what the old committee's verified commit derived, kept for a V3 entry so that an installer takes
 	// them from the verified history and never from a caller-built record.
-	handoff *evmroot.VerifiedHandoff
+	handoff *handoffmodel.VerifiedHandoff
 	genesis *handoffstate.EpochGenesis
 	// rootOnly is true when the candidate digest the committed record binds is the operator candidate recomputed from the body's own
 	// members: no EVM assignment preimage is committed, so none can be omitted.
@@ -114,9 +114,9 @@ func (e Entry) Projection() *types.RootTrustBaseV1 { return cloneTrustBase(e.tb)
 
 // Handoff is the verified old-committee commit this V3 entry was activated by and the epoch genesis derived from it. It is
 // false for a legacy entry. The values are copies.
-func (e Entry) Handoff() (evmroot.VerifiedHandoff, handoffstate.EpochGenesis, bool) {
+func (e Entry) Handoff() (handoffmodel.VerifiedHandoff, handoffstate.EpochGenesis, bool) {
 	if e.handoff == nil || e.genesis == nil {
-		return evmroot.VerifiedHandoff{}, handoffstate.EpochGenesis{}, false
+		return handoffmodel.VerifiedHandoff{}, handoffstate.EpochGenesis{}, false
 	}
 	v, g := *e.handoff, *e.genesis
 	v.RecordID, v.Root, v.ControlDigest = bytes.Clone(v.RecordID), bytes.Clone(v.Root), bytes.Clone(v.ControlDigest)
@@ -230,6 +230,9 @@ func (h *History) ForEpoch(epoch uint64) (Entry, error) {
 	}
 	return Entry{}, fmt.Errorf("%w: epoch %d", ErrUnknownEpoch, epoch)
 }
+
+// Empty reports whether a history holds a verified entry.
+func (h *History) Empty() bool { return h == nil || len(h.entries) == 0 }
 
 // FirstEpoch is the epoch of the genesis entry of this history: the epoch a registry installed from it must name as its genesis epoch.
 func (h *History) FirstEpoch() uint64 { return h.entries[0].epoch }
@@ -408,7 +411,7 @@ func (h *History) WithV3(l Link) (*History, error) {
 	if err := readiness(b, r.Attempt, l.Evidence, l.Preimage, tip.preimage, l.Receipts); err != nil {
 		return nil, err
 	}
-	operator, err := evmroot.D4OperatorCandidateDigest(b.Members)
+	operator, err := handoffstate.D4OperatorCandidateDigest(b.Members)
 	if err != nil {
 		return nil, errors.Join(ErrBody, err)
 	}
@@ -421,7 +424,7 @@ func (h *History) WithV3(l Link) (*History, error) {
 	cfg := b.Config
 	anchor := handoffstate.EpochGenesis{Network: b.Network, Epoch: b.Epoch, Start: r.ActivationRound, OrderedRound: r.OrderedRound, NextBodyID: id[:],
 		RecordID: v.RecordID[:], Root: v.StateRoot[:], ControlDigest: v.ControlDigest[:], FrozenID: r.FrozenID, SuccessorTRHash: r.SuccessorTRHash}
-	verified := evmroot.VerifiedHandoff{RecordID: bytes.Clone(v.RecordID[:]), Root: bytes.Clone(v.StateRoot[:]), ControlDigest: bytes.Clone(v.ControlDigest[:]),
+	verified := handoffmodel.VerifiedHandoff{RecordID: bytes.Clone(v.RecordID[:]), Root: bytes.Clone(v.StateRoot[:]), ControlDigest: bytes.Clone(v.ControlDigest[:]),
 		OrderRound: v.OrderRound, CommitSealRound: v.CommitSealRound, Epoch: v.SignerEpoch, Record: r}
 	e := Entry{epoch: b.Epoch, start: r.ActivationRound, earliest: b.EarliestActivation, version: BodyVersion, scheme: cfg.SigningScheme, priorVersion: tip.version, priorID: tip.bodyID,
 		config: &cfg, bodyID: id, commitID: v.RecordID, tb: tb, handoff: &verified, genesis: &anchor, rootOnly: rootOnly, body: b.Encode(), preimage: bytes.Clone(l.Preimage)}
@@ -436,10 +439,10 @@ func bindCandidate(b BodyV3, r handoffstate.OrderedHandoffRecord, ev Evidence) e
 		return fmt.Errorf("%w: incomplete or oversize evidence", ErrBinding)
 	}
 	id := b.Identity()
-	if !bytes.Equal(evmroot.D4FrozenID(id[:], ev.Summary, ev.FrozenParent, ev.CandidateDigest, r.Attempt, r.PredecessorBodyID), r.FrozenID) {
+	if !bytes.Equal(handoffstate.D4FrozenID(id[:], ev.Summary, ev.FrozenParent, ev.CandidateDigest, r.Attempt, r.PredecessorBodyID), r.FrozenID) {
 		return fmt.Errorf("%w: frozen identity", ErrBinding)
 	}
-	if !bytes.Equal(evmroot.D4CandidateContextHash(r.Network, r.PredecessorBodyID, r.Attempt, ev.CandidateDigest, b.EarliestActivation), b.ChangeRecordHash) {
+	if !bytes.Equal(handoffstate.D4CandidateContextHash(r.Network, r.PredecessorBodyID, r.Attempt, ev.CandidateDigest, b.EarliestActivation), b.ChangeRecordHash) {
 		return fmt.Errorf("%w: candidate context", ErrBinding)
 	}
 	return nil

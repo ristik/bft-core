@@ -29,7 +29,7 @@ func newLastCRPipeline(t *testing.T) *lastCRPipeline {
 	h := f.commitAssignment(t)
 	anchorBlock, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	f.addSuccessorBlock(t, s, 7, anchorBlock)
 	genesisAnchor, err := NewRequestAnchor(f.current, crypto.SHA256, 1, f.predecessor, fxVersion)
@@ -272,7 +272,7 @@ func TestReopenedStoreCertifiesFromTheOldTipLikeTheUninterruptedOne(t *testing.T
 	p.commit(s, 8)
 	proof := p.proof(tip, reqOpts{}, p.members()...)
 
-	reopened, err := New(crypto.SHA256, p.f.store.storage, p.f.orch, logger.New(t), ProfileHandoff)
+	reopened, err := New(crypto.SHA256, p.f.store.storage, p.f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	got, err := p.add(reopened, 11, 10, proof)
 	require.NoError(t, err, "the reopened store accepts the request built on the committed pair")

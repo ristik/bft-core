@@ -9,9 +9,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
@@ -24,7 +25,7 @@ var startupRule = vrschema.RuleID("startup-fence-test-v1")
 // scheduleVR is the VR root state a checkpoint commits, holding one Active entry for startupRule effective at root epoch e.
 func scheduleVR(t *testing.T, e uint64) []byte {
 	t.Helper()
-	raw, err := vradmit.RootState{Backoff: vrschema.HandoffBackoff{Epoch: 1, N: 4, Intent: make([]byte, 32)}, Schedule: []rules.Activation{{RuleID: startupRule, RootEpoch: e, State: rules.ActActive, ChangeID: 1}}}.Encode()
+	raw, err := rootregistry.RootState{Backoff: backoff.HandoffBackoff{Epoch: 1, N: 4, Intent: make([]byte, 32)}, Schedule: []rules.Activation{{RuleID: startupRule, RootEpoch: e, State: rules.ActActive, ChangeID: 1}}}.Encode()
 	require.NoError(t, err)
 	return raw
 }

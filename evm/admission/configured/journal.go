@@ -9,13 +9,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/unicitynetwork/bft-core/core/configuredprogress"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/certifiedrecords/store"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -30,7 +30,7 @@ type JournalFactory struct {
 	CatchUp           func(context.Context, *types.UnicityCertificate, *certification.TechnicalRecord) error
 	OnStop            func(error)
 	Logger            *slog.Logger
-	EpochAuthority    rootinput.RootEpochAuthority
+	EpochAuthority    observation.RootEpochAuthority
 	// Freshness, when set, is started with the admission: it runs the automatic root-quorum
 	// bootstrap acquisition and learns of ordinary progress the admission authenticates (#350).
 	Freshness *Freshness
@@ -68,7 +68,7 @@ func journalContext(origin registrygenesis.GenesisOrigin, id shardnode.Admission
 	if uint64(id.PartitionID) != r.PartitionID || !bytes.Equal(id.ShardID.Bytes(), r.ShardID) || !bytes.Equal(id.FullShardConfHash, origin.FullShardConfHash().Bytes()) {
 		return configuredprogress.Context{}, fmt.Errorf("configuredadmission: journal identity differs from origin")
 	}
-	obs := rootinput.ObservationContextV2{NetworkID: types.NetworkID(r.NetworkID), PartitionID: id.PartitionID, ShardID: id.ShardID, ShardConfHash: bytes.Clone(id.FullShardConfHash), ConfForEpoch: id.ConfForEpoch, RootEpoch: r.RootEpoch, TrustBases: id.TrustBases}
+	obs := observation.ObservationContextV2{NetworkID: types.NetworkID(r.NetworkID), PartitionID: id.PartitionID, ShardID: id.ShardID, ShardConfHash: bytes.Clone(id.FullShardConfHash), ConfForEpoch: id.ConfForEpoch, RootEpoch: r.RootEpoch, TrustBases: id.TrustBases}
 	record := certifiedstore.Context{NetworkID: types.NetworkID(r.NetworkID), PartitionID: id.PartitionID, ShardID: id.ShardID, FullShardConfHash: bytes.Clone(id.FullShardConfHash), Registry: origin.ProofContext(), TrustBases: id.TrustBases}
 	return configuredprogress.Context{Origin: origin, Observation: obs, Record: record}, nil
 }
@@ -147,7 +147,7 @@ func (a *journalAdmission) Submit(ctx context.Context, uc *types.UnicityCertific
 		return err
 	}
 	authenticatedUC, authenticatedTR = o.Certificate(), o.TechnicalRecord()
-	if o.Class() != evmroot.OriginBootstrapV2 {
+	if o.Class() != observation.OriginBootstrapV2 {
 		// Ordinary progress ends bootstrap eligibility the moment it authenticates, before any
 		// write that could fail (F6f section 4).
 		a.freshness.noteOrdinary()

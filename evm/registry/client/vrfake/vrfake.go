@@ -21,7 +21,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/evm/registry/client"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -834,7 +834,7 @@ func (c *Chain) posOf(id uint64) *Position {
 }
 
 func u64word(v uint64) []byte {
-	w := vrschema.U64(v)
+	w := vrword.U64(v)
 	return w[:]
 }
 
@@ -890,7 +890,7 @@ func verifyPoP(key []byte, digest [32]byte, sig []byte) bool {
 }
 
 func (c *Chain) digest(binding bool, sender ethcommon.Address, id uint64, r vrclient.Registration) [32]byte {
-	var chain vrschema.Word
+	var chain vrword.Word
 	c.ChainID.FillBytes(chain[:])
 	return vrschema.RegistrationDigest(binding, c.Network, chain, c.Registry, sender, id, vrschema.Registration{RootNodeID: r.RootNodeID,
 		RootKey: r.RootKey, EVMNodeID: r.EvmNodeID, EVMKey: r.EvmKey, Payee: r.Payee, Nonce: r.Nonce})
@@ -917,7 +917,7 @@ func (c *Chain) log(event string, topics []ethcommon.Hash, data []byte) {
 	c.Logs = append(c.Logs, map[string]any{"address": c.Registry, "topics": append([]ethcommon.Hash{ev.ID}, topics...), "data": hexutil.Bytes(data)})
 }
 
-func idTopic(id uint64) ethcommon.Hash { return ethcommon.Hash(vrschema.U64(id)) }
+func idTopic(id uint64) ethcommon.Hash { return ethcommon.Hash(vrword.U64(id)) }
 
 func (c *Chain) vr(from ethcommon.Address, method string, in []any, write bool) ([]byte, *rpcError) {
 	a := vrclient.VRABI

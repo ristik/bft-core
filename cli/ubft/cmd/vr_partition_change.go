@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -169,7 +170,7 @@ func newVRUpdatePartitionCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			expected, err := evmassign.PDRHash(current)
+			expected, err := epochtrust.PDRHash(current)
 			if err != nil {
 				return err
 			}
@@ -283,7 +284,7 @@ nodes of the shard switch to the new set at the activation round of the next epo
 			if err != nil {
 				return err
 			}
-			expected, err := evmassign.PDRHash(current)
+			expected, err := epochtrust.PDRHash(current)
 			if err != nil {
 				return err
 			}

@@ -5,8 +5,8 @@ import (
 	stdcrypto "crypto"
 	"fmt"
 
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -128,11 +128,11 @@ func verifyConfigPDR(b MintReasonBundleV2, uc *types.UnicityCertificate, expecte
 	if g.NetworkID != pdr.NetworkID || g.PartitionID != pdr.PartitionID || !g.ShardID.Equal(pdr.ShardID) {
 		return nil, fmt.Errorf("%w: configuration PDR is not of the pinned deployment", ErrInvalid)
 	}
-	want, err := evmassign.ConfigHash(g)
+	want, err := epochtrust.ConfigHash(g)
 	if err != nil {
 		return nil, ErrInvalid
 	}
-	got, err := evmassign.ConfigHash(&pdr)
+	got, err := epochtrust.ConfigHash(&pdr)
 	if err != nil || got != want {
 		return nil, fmt.Errorf("%w: configuration PDR changes a non-membership setting of the genesis pin", ErrInvalid)
 	}

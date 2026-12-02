@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"fmt"
 
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -72,7 +72,7 @@ func copyAuthorizations(in []RegistrationAuthorization) ([]RegistrationAuthoriza
 		case x.Owner == [20]byte{} || x.Payee == [20]byte{}:
 			return nil, fmt.Errorf("policy entry: the owner and the payee are nonzero addresses")
 		}
-		if _, err := ethcrypto.DecompressPubkey(x.RootKey); err != nil || len(x.RootKey) != 33 {
+		if _, err := abcrypto.NewVerifierSecp256k1(x.RootKey); err != nil || len(x.RootKey) != 33 {
 			return nil, fmt.Errorf("policy entry: the root key is not a 33-byte compressed point of the curve")
 		}
 		x.RootKey = bytes.Clone(x.RootKey)
@@ -144,7 +144,7 @@ func (a *Authority) SignRegistration(req RegistrationRequest) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %v", ErrContextMismatch, err)
 	}
 	for _, k := range [][]byte{r.RootKey, r.EVMKey} {
-		if _, err := ethcrypto.DecompressPubkey(k); err != nil {
+		if _, err := abcrypto.NewVerifierSecp256k1(k); err != nil {
 			return nil, fmt.Errorf("%w: a key is not a point of the curve", ErrContextMismatch)
 		}
 	}

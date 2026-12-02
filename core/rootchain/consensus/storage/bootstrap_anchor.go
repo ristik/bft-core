@@ -8,14 +8,15 @@ import (
 	"fmt"
 	"slices"
 
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -23,7 +24,7 @@ import (
 // distinct, noncommittable root at A*-1. The proof and new body are verified
 // by the caller; this method rechecks the native checkpoint reconstruction.
 // Transport is a local/test injection point until H4 supplies the snapshot.
-func (x *BlockStore) InstallEpochAnchor(head *abdrc.CommittedBlock, v evmroot.VerifiedHandoff, g handoffstate.EpochGenesis) (*rctypes.EpochAnchor, error) {
+func (x *BlockStore) InstallEpochAnchor(head *abdrc.CommittedBlock, v handoffmodel.VerifiedHandoff, g handoffstate.EpochGenesis) (*rctypes.EpochAnchor, error) {
 	if x.profile != ProfileHandoff || head == nil || g.Start < 2 || g.Epoch != v.Epoch+1 ||
 		g.Network != v.Record.Network || g.OrderedRound != v.OrderRound || g.Start != v.Record.ActivationRound ||
 		!bytes.Equal(g.Root, v.Root) || !bytes.Equal(g.ControlDigest, v.ControlDigest) ||
@@ -188,7 +189,7 @@ func (x *BlockStore) AnchoredAssignmentStep(record handoffstate.OrderedHandoffRe
 	if err != nil {
 		return handoff.AssignmentStep{}, err
 	}
-	newHash, err := evmassign.PDRHash(pdr)
+	newHash, err := epochtrust.PDRHash(pdr)
 	if err != nil || c.OldShardEpoch != si.TR.Epoch || !bytes.Equal(c.OldActiveHash, installed[:]) {
 		return handoff.AssignmentStep{}, errors.Join(ErrAssignmentHistory, err)
 	}
@@ -312,7 +313,7 @@ func (x *BlockStore) newFromAnchorState(head *abdrc.CommittedBlock, db Persisten
 	if err != nil {
 		return nil, err
 	}
-	return withTree(&BlockStore{hash: x.hash, storage: db,
+	return withTree(&BlockStore{hash: x.hash, storage: db, genesis: x.genesis,
 		orchestration: x.orchestration, profile: x.profile, log: x.log, prefixSource: x.recordFetcher()}, tree), nil
 }
 
@@ -358,7 +359,7 @@ func retainHandoffCandidate(db any, bodyID, preimage []byte) error {
 }
 
 // installCommittedAssignment is the BlockStore form of installCommittedAssignmentFrom.
-func (x *BlockStore) installCommittedAssignment(oldRoot *ExecutedBlock, v evmroot.VerifiedHandoff, g handoffstate.EpochGenesis) error {
+func (x *BlockStore) installCommittedAssignment(oldRoot *ExecutedBlock, v handoffmodel.VerifiedHandoff, g handoffstate.EpochGenesis) error {
 	return installCommittedAssignmentFrom(x.storage, x.orchestration, x.hash, oldRoot, v.Record, g.OrderedRound)
 }
 

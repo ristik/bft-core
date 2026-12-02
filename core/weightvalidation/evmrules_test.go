@@ -22,7 +22,7 @@ type coupledWorld struct {
 	current  *types.PartitionDescriptionRecord
 	succ     *types.PartitionDescriptionRecord
 	root     []trust.RootMember
-	bindings []evmassign.Binding
+	bindings []trust.Binding
 	pops     []evmassign.PoP
 	pop      evmassign.PoPContext
 	ids      []evmassign.Identity
@@ -60,10 +60,10 @@ func newCoupledWorld(t *testing.T, weights ...uint64) *coupledWorld {
 		next = append(next, &types.NodeInfo{NodeID: id, SigKey: pub, Stake: weight})
 		signers[id] = s
 		w.root = append(w.root, trust.RootMember{NodeID: "r" + id, Key: bytes.Repeat([]byte{byte(40 + i)}, 33), Weight: weight})
-		w.bindings = append(w.bindings, evmassign.Binding{RootNodeID: "r" + id, EVMNodeID: id})
+		w.bindings = append(w.bindings, trust.Binding{RootNodeID: "r" + id, EVMNodeID: id})
 	}
 	sort.Slice(w.bindings, func(i, j int) bool { return w.bindings[i].RootNodeID < w.bindings[j].RootNodeID })
-	succ, err := evmassign.NewSuccessor(current, next)
+	succ, err := trust.NewSuccessor(current, next)
 	require.NoError(t, err)
 	w.succ = succ
 	w.ids = identityfix.Identities(w.root, succ, w.bindings)
@@ -71,10 +71,10 @@ func newCoupledWorld(t *testing.T, weights ...uint64) *coupledWorld {
 	require.NoError(t, err)
 	w.pop.Identities = digest
 	var oldRoot []trust.RootMember
-	var oldBindings []evmassign.Binding
+	var oldBindings []trust.Binding
 	for i, v := range current.Validators {
 		oldRoot = append(oldRoot, trust.RootMember{NodeID: "o" + v.NodeID, Key: bytes.Repeat([]byte{byte(80 + i)}, 33), Weight: 1})
-		oldBindings = append(oldBindings, evmassign.Binding{RootNodeID: "o" + v.NodeID, EVMNodeID: v.NodeID})
+		oldBindings = append(oldBindings, trust.Binding{RootNodeID: "o" + v.NodeID, EVMNodeID: v.NodeID})
 	}
 	incumbent := identityfix.Identities(oldRoot, current, oldBindings)
 	incDigest, err := evmassign.IdentitiesDigest(incumbent)
@@ -90,7 +90,7 @@ func newCoupledWorld(t *testing.T, weights ...uint64) *coupledWorld {
 	return w
 }
 
-func (w *coupledWorld) candidate(r evmassign.Rules) (evmassign.Candidate, error) {
+func (w *coupledWorld) candidate(r trust.Rules) (evmassign.Candidate, error) {
 	return evmassign.NewCandidateWith(r, w.pop, w.root, w.current, w.succ, w.pops, nil, w.bindings, w.lifecycle(), nil)
 }
 
@@ -101,23 +101,23 @@ func TestWeightedRulesAdmitAMirroredAssignmentAndUnitRulesDoNot(t *testing.T) {
 	c, err := w.candidate(EVMRules(ModeWeighted))
 	require.NoError(t, err, "acceptance control")
 
-	_, err = w.candidate(evmassign.UnitRules)
-	require.ErrorIs(t, err, evmassign.ErrAssignment, "the unit rules refuse a weight of 6")
+	_, err = w.candidate(trust.UnitRules)
+	require.ErrorIs(t, err, trust.ErrAssignment, "the unit rules refuse a weight of 6")
 	_, err = evmassign.NewCandidate(w.pop, w.root, w.current, w.succ, w.pops, nil, w.bindings, w.lifecycle(), nil)
-	require.ErrorIs(t, err, evmassign.ErrAssignment, "the unit entry point is unchanged")
+	require.ErrorIs(t, err, trust.ErrAssignment, "the unit entry point is unchanged")
 
 	raw, err := c.Encode()
 	require.NoError(t, err)
 	digest := sha256.Sum256(raw)
 	ctx := evmassign.BindingContext{PoPContext: w.pop, SuccessorRoot: w.root, Digest: digest[:], ControlPartition: handoffstate.D4ControlPartition}
 	_, _, err = evmassign.VerifyBinding(raw, ctx)
-	require.ErrorIs(t, err, evmassign.ErrAssignment, "the binding context defaults to the unit rules")
+	require.ErrorIs(t, err, trust.ErrAssignment, "the binding context defaults to the unit rules")
 	ctx.Rules = EVMRules(ModeWeighted)
 	_, succ, err := evmassign.VerifyBinding(raw, ctx)
 	require.NoError(t, err)
 	require.NoError(t, evmassign.VerifyInstalledWith(EVMRules(ModeWeighted), c, succ, w.current, nil))
-	require.ErrorIs(t, evmassign.VerifyInstalled(c, succ, w.current, nil), evmassign.ErrAssignment)
-	require.ErrorIs(t, evmassign.ValidateAssignmentWith(evmassign.UnitRules, succ), evmassign.ErrAssignment)
+	require.ErrorIs(t, evmassign.VerifyInstalled(c, succ, w.current, nil), trust.ErrAssignment)
+	require.ErrorIs(t, evmassign.ValidateAssignmentWith(trust.UnitRules, succ), trust.ErrAssignment)
 	require.NoError(t, evmassign.ValidateAssignmentWith(EVMRules(ModeWeighted), succ))
 	require.NoError(t, evmassign.ValidateSuccessorWith(EVMRules(ModeWeighted), w.current, succ))
 
@@ -141,10 +141,10 @@ func TestWeightedRulesAdmitAMirroredAssignmentAndUnitRulesDoNot(t *testing.T) {
 		bent := newCoupledWorld(t, 6, 1, 1, 1)
 		bent.root[0].Weight = 5
 		_, err := bent.candidate(EVMRules(ModeWeighted))
-		require.ErrorIs(t, err, evmassign.ErrCoupling, "weights are admitted, a mismatch with the root committee is not")
+		require.ErrorIs(t, err, trust.ErrCoupling, "weights are admitted, a mismatch with the root committee is not")
 	})
 	t.Run("a unit EVM mode is the unit rules", func(t *testing.T) {
 		_, err := w.candidate(EVMRules(ModeUnit))
-		require.ErrorIs(t, err, evmassign.ErrAssignment)
+		require.ErrorIs(t, err, trust.ErrAssignment)
 	})
 }

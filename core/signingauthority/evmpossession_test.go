@@ -7,12 +7,12 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-const publicationFixture = "../rootchain/evmstate/testdata/publication.json"
+const publicationFixture = "../../evm/pos/state/testdata/publication.json"
 
 // electionPoPFixture is the published primary candidate of the contracts' fixture with its member 0 made this authority's validator: its
 // EVM key is the authority's key, its EVM node the enrolled node, and the successor binding names the enrolled network, partition and next

@@ -3,20 +3,13 @@ package storage
 import (
 	"bytes"
 	"crypto"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -53,91 +46,20 @@ func initialControl(network types.NetworkID) *handoffstate.ControlState {
 		Pos: rootrecords.NewState(1, rctypes.GenesisRootRound+1).Bytes()}
 }
 
-// The genesis EVM PDR pins VR's address and code hash under these PartitionParams (design section 2.1; rootchain/vrstate reads them, and a
-// test holds the two spellings equal: storage cannot import vrstate).
-const (
-	paramValidatorRegistry         = "validator_registry"
-	paramValidatorRegistryCodeHash = "validator_registry_code_hash"
-	paramGenesisFreezeCommitExpiry = "genesis_freeze_commit_expiry_release_digest"
-)
-
-// GenesisVR is the VR root state a genesis starts from (VT-14, ristik/bft-core#1158): when the coupled genesis EVM shard configuration
-// pins the ValidatorRegistry, the encoded vradmit.GenesisRootState of the genesis epoch (1) with N = the genesis committee size; nil for a
-// genesis that pins no VR (P85 and pre-VR chains), whose control state and digest are therefore unchanged. A VR pin on a configuration that
-// is not the one coupled EVM shard, or on more than one, is refused: the mode is the generation's, never ambiguous.
-func GenesisVR(orchestration Orchestration) ([]byte, error) {
-	confs, err := orchestration.ShardConfigs(rctypes.GenesisRootRound)
-	if err != nil {
-		return nil, fmt.Errorf("reading the genesis shard configurations: %w", err)
-	}
-	var pinned *types.PartitionDescriptionRecord
-	for _, c := range confs {
-		_, a := c.PartitionParams[paramValidatorRegistry]
-		_, h := c.PartitionParams[paramValidatorRegistryCodeHash]
-		_, expiry := c.PartitionParams[paramGenesisFreezeCommitExpiry]
-		if !a && !h && !expiry {
-			continue
-		}
-		if !a || !h || !evmassign.CouplingRequired(c) || pinned != nil {
-			return nil, fmt.Errorf("%w: the ValidatorRegistry must be pinned (address and code hash) by exactly one coupled EVM shard configuration", ErrNetworkProfile)
-		}
-		pinned = c
-	}
-	if pinned == nil {
-		return nil, nil
-	}
-	n := len(pinned.Validators)
-	if n == 0 || n > vrschema.MaxCommittee {
-		return nil, fmt.Errorf("%w: a VR genesis committee of %d", ErrNetworkProfile, n)
-	}
-	state := vradmit.GenesisRootState(1, uint32(n))
-	// The Freeze/Commit expiry opt-in (bft-core#1398) is a root-only genesis entry: change id 0, which VR does not hold and which is outside
-	// its governance capacity, so it leads the schedule (rules.GenesisActivations is a leading run).
-	if pin, ok := pinned.PartitionParams[paramGenesisFreezeCommitExpiry]; ok {
-		raw, err := hex.DecodeString(strings.TrimPrefix(pin, "0x"))
-		if err != nil || len(raw) != 32 || bytes.Equal(raw, make([]byte, 32)) {
-			return nil, fmt.Errorf("%w: %s must be a nonzero 32-byte release digest", ErrNetworkProfile, paramGenesisFreezeCommitExpiry)
-		}
-		state.Schedule = append(state.Schedule, rules.Activation{RuleID: vrschema.RuleID(vrrules.FreezeCommitExpiryRule), ReleaseDigest: vrschema.Word(raw),
-			RootEpoch: 1, State: rules.ActLatched}) // change ID zero is genesis, outside governance's 1-based change IDs
-	}
-	// The bridge-receipt rule (ristik/bft-core#1355) is latched at genesis: the root history starts with the same entry VR's activations[0]
-	// holds (change id 1, so the first governance schedule gets id 2 on both sides).
-	pins, err := bridgereceipts.FromParams(pinned.PartitionParams)
-	if err != nil {
-		return nil, errors.Join(ErrNetworkProfile, err)
-	}
-	if pins != nil {
-		if err := pins.CheckGenesis(types.GenesisTime); err != nil {
-			return nil, errors.Join(ErrNetworkProfile, err)
-		}
-		state.Schedule = append(state.Schedule, pins.Activation())
-	}
-	return state.Encode()
+// GenesisPins carries the validated registry state and bridge activation from startup.
+// Legacy and P85 startup pass an explicit empty image.
+type GenesisPins struct {
+	Registry []byte
+	Bridge   *rules.Activation
 }
 
-// GenesisBridgeReceipts is the bridge-receipt tuple the coupled genesis EVM shard configuration pins (ristik/bft-core#1355), nil when it pins
-// none.
-func GenesisBridgeReceipts(orchestration Orchestration) (*bridgereceipts.Pins, error) {
-	confs, err := orchestration.ShardConfigs(rctypes.GenesisRootRound)
-	if err != nil {
-		return nil, fmt.Errorf("reading the genesis shard configurations: %w", err)
+func (p GenesisPins) Clone() GenesisPins {
+	p.Registry = bytes.Clone(p.Registry)
+	if p.Bridge != nil {
+		activation := *p.Bridge
+		p.Bridge = &activation
 	}
-	var out *bridgereceipts.Pins
-	for _, c := range confs {
-		pins, err := bridgereceipts.FromParams(c.PartitionParams)
-		if err != nil {
-			return nil, errors.Join(ErrNetworkProfile, err)
-		}
-		if pins == nil {
-			continue
-		}
-		if out != nil || !evmassign.CouplingRequired(c) {
-			return nil, fmt.Errorf("%w: the bridge-receipt rule must be pinned by exactly one coupled EVM shard configuration", ErrNetworkProfile)
-		}
-		out = pins
-	}
-	return out, nil
+	return p
 }
 
 func checkProfile(v uint64, state ShardStates) error {

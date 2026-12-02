@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
@@ -22,7 +23,7 @@ func installPendingRebinding(t *testing.T) pendingAssignment {
 	h := f.commitAssignment(t)
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	f.addSuccessorBlock(t, s, 7, anchor)
 	f.store = s
@@ -44,7 +45,7 @@ func TestTheRecoveryOfARebindingPrimaryIsAdmittedAtBlockValidation(t *testing.T)
 		c, err := evmassign.DecodeCandidate(sup.preimage)
 		require.NoError(t, err)
 		require.EqualValues(t, evmassign.KindRecovery, c.Kind)
-		b := append([]evmassign.Binding(nil), c.Bindings...)
+		b := append([]epochtrust.Binding(nil), c.Bindings...)
 		b[0].EVMNodeID, b[1].EVMNodeID = b[1].EVMNodeID, b[0].EVMNodeID
 		p.f.recovery.bindings = b
 		swapped := p.supersedeWithPlan(t, p.f.recovery)
@@ -70,7 +71,7 @@ func TestTheRetiredEVMKeyOfARebindingCountsNothingInTheNextShardEpoch(t *testing
 	require.NoError(t, err)
 	require.Positive(t, w)
 	// and after a restart (derived from committed history) the same holds
-	s, err := New(crypto.SHA256, p.f.store.storage, p.f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, p.f.store.storage, p.f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	si = mustBlock(t, s, 7).ShardState.States[p.f.shard]
 	require.False(t, si.IsMember("ev-d"))

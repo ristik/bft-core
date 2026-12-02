@@ -12,11 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -93,7 +93,7 @@ func signedOldProofWithSigners(t *testing.T) (handoff.OldCommitProof, *types.Roo
 	frozen, body, tr := bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32), bytes.Repeat([]byte{4}, 32)
 	rec := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: tb.Epoch, Attempt: 0, OrderedRound: 4, ActivationRound: 7,
 		PredecessorBodyID: make([]byte, 32), FrozenID: frozen, NextBodyID: body, SuccessorTRHash: tr, Kind: "commit"}
-	parent, err := storage.NewGenesisBlock(5, crypto.SHA256, storage.ProfileHandoff)
+	parent, err := storage.NewGenesisBlock(5, crypto.SHA256, storage.GenesisPins{}, storage.ProfileHandoff)
 	require.NoError(t, err)
 	for _, item := range []struct {
 		round            uint64
@@ -237,7 +237,7 @@ func TestInstalledEVMTransitionBindsCommittedFrozenParent(t *testing.T) {
 	rebuildOldProofRoot(t, &p, signers)
 	v, err := handoff.VerifyOldCommitProof(p, tb)
 	require.NoError(t, err)
-	g, err := evmroot.DeriveEpochGenesis(evmroot.VerifiedHandoff{RecordID: v.RecordID[:],
+	g, err := handoffmodel.DeriveEpochGenesis(handoffmodel.VerifiedHandoff{RecordID: v.RecordID[:],
 		Root: v.StateRoot[:], ControlDigest: v.ControlDigest[:], OrderRound: v.OrderRound,
 		CommitSealRound: v.CommitSealRound, Epoch: v.SignerEpoch, Record: p.Record}, body)
 	require.NoError(t, err)

@@ -8,8 +8,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
-	"github.com/unicitynetwork/bft-core/evm/registry/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
@@ -22,7 +23,7 @@ func TestAuthorityRefusesAnEpochOfARuleItLacks(t *testing.T) {
 	f := newFixture(t, 1)
 	rule := vrschema.RuleID("future-rule")
 	entry := func(e uint64, state uint8) []rules.Activation {
-		return []rules.Activation{{RuleID: rule, ReleaseDigest: vrschema.Word{9}, RootEpoch: e, State: state, ChangeID: 1}}
+		return []rules.Activation{{RuleID: rule, ReleaseDigest: vrword.Word{9}, RootEpoch: e, State: state, ChangeID: 1}}
 	}
 	try := func(g *vrrules.Gate) error {
 		a, err := New(f.enroll, trustStub{tb: f.tb}, WithFence(g))

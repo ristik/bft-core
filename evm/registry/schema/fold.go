@@ -8,6 +8,10 @@ import (
 	"sort"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -25,7 +29,7 @@ type FoldInput struct {
 	Installed          map[ShardKey]*types.PartitionDescriptionRecord
 	ReservedPartitions []uint32 // 0xFFFFFFFF, 0xFFFFFFFE, the EVM partition, the control partition
 	PartitionCeiling   uint32   // 64
-	Schedule           []Activation
+	Schedule           []epochrules.Activation
 }
 
 // ErrFoldList refuses a RegistryChanges list VR could never have bound (the candidate is invalid; no verdict applies).
@@ -84,7 +88,7 @@ func verifyChangePoPs(in FoldInput, changeID uint64, pdr *types.PartitionDescrip
 		if err != nil {
 			return err
 		}
-		if err := Verify(v.SigKey, p.Signature, msg); err != nil {
+		if err := possession.VerifySignature(v.SigKey, p.Signature, msg); err != nil {
 			return err
 		}
 		d := sha256.Sum256(msg)
@@ -149,7 +153,7 @@ func FoldVerdicts(in FoldInput, rc []RegistryChange) ([]uint8, error) {
 	}
 	claimed := map[string]bool{}
 	added := map[uint32]bool{}
-	effective := Effective(in.Schedule)
+	effective := epochrules.Effective(in.Schedule)
 	accepted := map[string]bool{}
 	reserved := map[uint32]bool{}
 	for _, p := range in.ReservedPartitions {
@@ -193,9 +197,9 @@ func FoldVerdicts(in FoldInput, rc []RegistryChange) ([]uint8, error) {
 				case KindAddPartition:
 					verdict = foldAdd(in, c.ID, v, tentative, added, reserved, partitions())
 				case KindScheduleActivation:
-					s := Schedule{RuleID: v[0].(Word), ReleaseDigest: v[1].(Word), RootEpoch: v[2].(uint64), NotBeforeUcTime: v[3].(uint64)}
+					s := Schedule{RuleID: v[0].(vrword.Word), ReleaseDigest: v[1].(vrword.Word), RootEpoch: v[2].(uint64), NotBeforeUcTime: v[3].(uint64)}
 					if verdict = ScheduleVerdict(s, in.SuccessorRootEpoch, effective); verdict == VerdictAccepted {
-						effective[s.RuleID] = Activation{RuleID: s.RuleID, RootEpoch: s.RootEpoch, NotBeforeUcTime: s.NotBeforeUcTime, State: ActActive, ChangeID: c.ID}
+						effective[s.RuleID] = epochrules.Activation{RuleID: s.RuleID, RootEpoch: s.RootEpoch, NotBeforeUcTime: s.NotBeforeUcTime, State: epochrules.ActActive, ChangeID: c.ID}
 					}
 				}
 			}
@@ -243,7 +247,7 @@ func CheckRegistryChangesShape(rc []RegistryChange) error {
 
 func foldShard(in FoldInput, id uint64, k uint8, v []any, tentative map[ShardKey]*types.PartitionDescriptionRecord) uint8 {
 	key := ShardKey{uint32(v[0].(uint64)), string(v[1].([]byte))}
-	expected, succBytes := v[2].(Word), v[3].([]byte)
+	expected, succBytes := v[2].(vrword.Word), v[3].([]byte)
 	succ, err := decodePDR(succBytes)
 	if err != nil {
 		return VerdictMalformed
@@ -257,10 +261,10 @@ func foldShard(in FoldInput, id uint64, k uint8, v []any, tentative map[ShardKey
 	cur := tentative[key]
 	// the target is an installed shard: one that exists only through an earlier Accepted AddPartition of this list is Invalid (FD-29), so
 	// a kind 6 or 8 change never needs an acknowledgement fact that does not exist yet, and an addition is always an epoch-0 creation
-	if cur == nil || in.Installed[key] == nil || cur.PartitionTypeID == evmassign.EVMPartitionTypeID {
+	if cur == nil || in.Installed[key] == nil || cur.PartitionTypeID == epochtrust.EVMPartitionTypeID {
 		return VerdictInvalid
 	}
-	h, err := evmassign.PDRHash(cur)
+	h, err := epochtrust.PDRHash(cur)
 	if err != nil || h != expected {
 		return VerdictConflict
 	}
@@ -307,7 +311,7 @@ func foldAdd(in FoldInput, id uint64, v []any, tentative map[ShardKey]*types.Par
 		}
 	}
 	// a new partition is one unsplit shard: its ShardID has zero bits, the only one-shard scheme (FD-30)
-	if reserved[p] || pdr.PartitionTypeID == evmassign.EVMPartitionTypeID || uint64(pdr.NetworkID) != in.Network || pdr.Epoch != 0 ||
+	if reserved[p] || pdr.PartitionTypeID == epochtrust.EVMPartitionTypeID || uint64(pdr.NetworkID) != in.Network || pdr.Epoch != 0 ||
 		pdr.EpochStart != 0 || pdr.ShardID.Length() != 0 || evmassign.ValidateAssignment(pdr) != nil || ProofConfigValid(pdr.PartitionParams) != nil {
 		return VerdictInvalid
 	}

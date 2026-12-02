@@ -57,7 +57,7 @@ func TestCutsOfEveryOriginSurviveTheEpochInstallRestartsAndTheCacheBound(t *test
 	served(f.store, "after the install replaced the block tree")
 
 	restart := func() *BlockStore {
-		s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+		s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 		require.NoError(t, err)
 		return s
 	}

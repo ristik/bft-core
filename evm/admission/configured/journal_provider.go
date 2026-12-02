@@ -5,8 +5,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/unicitynetwork/bft-core/core/configuredprogress"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 )
 
 // JournalProvider serves only certified entries from the locally reverified

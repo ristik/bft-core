@@ -1,6 +1,11 @@
 package evmroot
 
-import "crypto/sha256"
+import (
+	"crypto/sha256"
+
+	canonicalcbor "github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+)
 
 // D5 part 1: the slashable vote domain and the VoteInfo -> LedgerCommitInfo
 // hash binding.
@@ -27,20 +32,22 @@ type VoteInfo struct {
 }
 
 // canonical returns the deterministic CBOR body of a VoteInfo.
-func (v VoteInfo) canonical() cArray {
-	return cArray{
-		cUint(v.Network),
-		cText(v.MessageDomain),
-		cUint(v.VotingEpoch),
-		cUint(v.VotingRound),
-		cUint(v.ParentRound),
-		optBytes(v.ExecStateHash),
+func (v VoteInfo) canonical() canonicalcbor.Array {
+	return canonicalcbor.Array{
+		canonicalcbor.Uint(v.Network),
+		canonicalcbor.Text(v.MessageDomain),
+		canonicalcbor.Uint(v.VotingEpoch),
+		canonicalcbor.Uint(v.VotingRound),
+		canonicalcbor.Uint(v.ParentRound),
+		canonicalcbor.OptionalBytes(v.ExecStateHash),
 	}
 }
 
 // Hash is H(CBOR(VoteInfo)) — the canonical VoteInfo hash that
 // LedgerCommitInfo binds.
-func (v VoteInfo) Hash() Hash32 { return sha256.Sum256(marshalCBOR(v.canonical())) }
+func (v VoteInfo) Hash() epochtrust.Hash32 {
+	return sha256.Sum256(canonicalcbor.Marshal(v.canonical()))
+}
 
 // LedgerCommitInfo is the commit-side statement. VoteInfoHash MUST equal
 // VoteInfo.Hash(); CommitStateHash/CommitRound are empty for a
@@ -66,18 +73,18 @@ func (l LedgerCommitInfo) BindsVoteInfo(vi VoteInfo) bool {
 // caller-supplied domain argument to a verification builtin is NOT part of
 // this preimage and never authenticates anything.
 func SigningPreimage(vi VoteInfo, commit LedgerCommitInfo) []byte {
-	body := cArray{
-		cText(VoteDomainTag),
-		cUint(vi.Network),
-		cText(vi.MessageDomain),
-		cBytes(hashSlice(vi.Hash())),
-		optBytes(commit.CommitStateHash),
-		cUint(commit.CommitRound),
+	body := canonicalcbor.Array{
+		canonicalcbor.Text(VoteDomainTag),
+		canonicalcbor.Uint(vi.Network),
+		canonicalcbor.Text(vi.MessageDomain),
+		canonicalcbor.Bytes(hashSlice(vi.Hash())),
+		canonicalcbor.OptionalBytes(commit.CommitStateHash),
+		canonicalcbor.Uint(commit.CommitRound),
 	}
-	return marshalCBOR(body)
+	return canonicalcbor.Marshal(body)
 }
 
-func hashSlice(h Hash32) []byte { return h[:] }
+func hashSlice(h epochtrust.Hash32) []byte { return h[:] }
 
 // VoteStatement is one authenticated vote for conflict analysis: the
 // accountable key, the signed preimage, and the metadata extracted from the

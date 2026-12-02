@@ -60,6 +60,13 @@ func TestNoProductionPackageImportsTheStore(t *testing.T) {
 	for _, want := range []string{"core/shardnode/node.go", "core/shardnode/store.go", "cli/ubft/cmd/shard_node_run.go", "evm/engineapi/adapter.go"} {
 		require.True(t, scanned[want], "expected to scan %s", want)
 	}
-	require.Equal(t, []string{filepath.Join("cli", "ubft", "cmd", "shard_node_run.go"), filepath.Join("core", "configuredprogress", "hash_index.go"), filepath.Join("core", "configuredprogress", "record.go"), filepath.Join("core", "configuredprogress", "store.go"), filepath.Join("evm", "admission", "configured", "adapter.go"), filepath.Join("evm", "admission", "configured", "journal.go")}, importers,
+	require.Equal(t, []string{
+		filepath.Join("cli", "ubft", "cmd", "shard_node_run.go"),
+		filepath.Join("evm", "admission", "configured", "adapter.go"),
+		filepath.Join("evm", "admission", "configured", "journal.go"),
+		filepath.Join("evm", "admission", "progress", "hash_index.go"),
+		filepath.Join("evm", "admission", "progress", "record.go"),
+		filepath.Join("evm", "admission", "progress", "store.go"),
+	}, importers,
 		"only inactive configured-progress composition may import %s", importPath)
 }

@@ -2,6 +2,8 @@ package vrschema
 
 import (
 	"fmt"
+
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 )
 
 // ChangePayloadTypes are the frozen abi.encode field types of every change kind.
@@ -43,14 +45,14 @@ const (
 func EncodeChange(kind uint8, vals ...any) ([]byte, error) {
 	ts, ok := ChangePayloadTypes[kind]
 	if !ok {
-		return nil, fmt.Errorf("%w: change kind %d", ErrUnknownKind, kind)
+		return nil, fmt.Errorf("%w: change kind %d", vrword.ErrUnknownKind, kind)
 	}
 	b, err := EncodeABI(ts, vals)
 	if err != nil {
 		return nil, err
 	}
 	if len(b) > MaxChangePayload {
-		return nil, ErrOversize
+		return nil, vrword.ErrOversize
 	}
 	return b, nil
 }
@@ -59,10 +61,10 @@ func EncodeChange(kind uint8, vals ...any) ([]byte, error) {
 func DecodeChangePayload(kind uint8, payload []byte) ([]any, error) {
 	ts, ok := ChangePayloadTypes[kind]
 	if !ok {
-		return nil, fmt.Errorf("%w: change kind %d", ErrUnknownKind, kind)
+		return nil, fmt.Errorf("%w: change kind %d", vrword.ErrUnknownKind, kind)
 	}
 	if len(payload) > MaxChangePayload {
-		return nil, ErrOversize
+		return nil, vrword.ErrOversize
 	}
 	return DecodeABI(ts, payload)
 }
@@ -84,7 +86,7 @@ type QueueEnv struct {
 // additions are FD-24 (a nonzero ruleId) and FD-25 (a readable AddPartition partition id). It returns nil or the refusal.
 func QueueCheck(kind uint8, payload []byte, env QueueEnv) error {
 	if kind == 0 || kind > KindForceRemove {
-		return fmt.Errorf("%w: change kind %d", ErrUnknownKind, kind)
+		return fmt.Errorf("%w: change kind %d", vrword.ErrUnknownKind, kind)
 	}
 	if env.Pending >= MaxPendingChanges {
 		return fmt.Errorf("TooManyPending")
@@ -96,13 +98,13 @@ func QueueCheck(kind uint8, payload []byte, env QueueEnv) error {
 	zeroAddr := [20]byte{}
 	switch kind {
 	case KindSetModule, KindSetGovernor:
-		if v[0].([20]byte) == zeroAddr || v[1].(Word) == (Word{}) {
-			return fmt.Errorf("%w: zero address or code hash", ErrRange)
+		if v[0].([20]byte) == zeroAddr || v[1].(vrword.Word) == (vrword.Word{}) {
+			return fmt.Errorf("%w: zero address or code hash", vrword.ErrRange)
 		}
 	case KindCommitteeLimits:
 		l := CommitteeLimits{uint32(v[0].(uint64)), uint32(v[1].(uint64)), uint32(v[2].(uint64))}
 		if !l.Valid() {
-			return fmt.Errorf("%w: committee limits", ErrRange)
+			return fmt.Errorf("%w: committee limits", vrword.ErrRange)
 		}
 	case KindFeeParams:
 		f := FeeParams{BaseFeeFloor: v[0].(uint64), ChangeDenominator: v[1].(uint64), FeeCollector: v[2].([20]byte)}
@@ -114,8 +116,8 @@ func QueueCheck(kind uint8, payload []byte, env QueueEnv) error {
 			return err // VR must read the partition id to defer a second addition of it (freeze decision FD-25)
 		}
 	case KindScheduleActivation:
-		if v[0].(Word) == (Word{}) {
-			return fmt.Errorf("%w: zero ruleId", ErrRange) // zero is the absent entry (freeze decision FD-24)
+		if v[0].(vrword.Word) == (vrword.Word{}) {
+			return fmt.Errorf("%w: zero ruleId", vrword.ErrRange) // zero is the absent entry (freeze decision FD-24)
 		}
 		if v[2].(uint64) < env.KnownRootEpoch+3 || env.KnownRootEpoch > ^uint64(0)-3 {
 			return fmt.Errorf("ScheduleTooEarly")

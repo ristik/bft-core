@@ -3,6 +3,10 @@ package vrschema
 import (
 	"errors"
 	"fmt"
+
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 )
 
 // Module returns are ABI `bytes`: the 64-byte envelope (offset word = 32, length word = len(content)) followed by the content, which
@@ -42,17 +46,17 @@ func Classify(err error) CodecError {
 	switch {
 	case err == nil:
 		return CodecOK
-	case errors.Is(err, ErrOversize):
+	case errors.Is(err, vrword.ErrOversize):
 		return CodecOversize
 	case errors.Is(err, ErrEnvelope):
 		return CodecEnvelope
-	case errors.Is(err, ErrLength):
+	case errors.Is(err, vrword.ErrLength):
 		return CodecLength
-	case errors.Is(err, ErrNarrow):
+	case errors.Is(err, vrword.ErrNarrow):
 		return CodecNarrow
-	case errors.Is(err, ErrBool):
+	case errors.Is(err, vrword.ErrBool):
 		return CodecBool
-	case errors.Is(err, ErrRange):
+	case errors.Is(err, vrword.ErrRange):
 		return CodecRange
 	case errors.Is(err, ErrOrder):
 		return CodecOrder
@@ -68,19 +72,19 @@ func Classify(err error) CodecError {
 
 // Envelope wraps content as abi.encode(bytes content) for a whole-word content.
 func Envelope(content []byte) []byte {
-	off, l := U64(32), U64(uint64(len(content)))
+	off, l := vrword.U64(32), vrword.U64(uint64(len(content)))
 	return append(append(append([]byte{}, off[:]...), l[:]...), content...)
 }
 
 func openEnvelope(ret []byte, cap int) ([]byte, error) {
 	if len(ret) > cap {
-		return nil, ErrOversize
+		return nil, vrword.ErrOversize
 	}
 	if len(ret) < 64 || len(ret)%32 != 0 {
 		return nil, ErrEnvelope
 	}
-	off, err1 := WordU64(wordAt(ret, 0))
-	l, err2 := WordU64(wordAt(ret, 1))
+	off, err1 := vrword.WordU64(vrword.At(ret, 0))
+	l, err2 := vrword.WordU64(vrword.At(ret, 1))
 	if err1 != nil || err2 != nil || off != 32 || l != uint64(len(ret)-64) {
 		return nil, ErrEnvelope
 	}
@@ -89,14 +93,14 @@ func openEnvelope(ret []byte, cap int) ([]byte, error) {
 
 // PackedElect is elect's packed return.
 type PackedElect struct {
-	Outcome  uint8 `json:"outcome"`
-	Ready    bool  `json:"ready"`
-	ResultID Word  `json:"-"`
+	Outcome  uint8       `json:"outcome"`
+	Ready    bool        `json:"ready"`
+	ResultID vrword.Word `json:"-"`
 }
 
 // EncodeElect is the returndata of elect.
 func EncodeElect(p PackedElect) []byte {
-	return Envelope(words(U64(uint64(p.Outcome)), BoolWord(p.Ready), p.ResultID))
+	return Envelope(vrword.Encode(vrword.U64(uint64(p.Outcome)), vrword.BoolWord(p.Ready), p.ResultID))
 }
 
 // DecodeElect: exactly 64 + 96 bytes; outcome 0..3; ready a canonical bool and set only with Reserved; resultId nonzero iff Reserved.
@@ -107,36 +111,36 @@ func DecodeElect(ret []byte) (PackedElect, error) {
 		return p, err
 	}
 	if len(c) != 96 {
-		return p, ErrLength
+		return p, vrword.ErrLength
 	}
-	o, err := WordUint(wordAt(c, 0), 8)
+	o, err := vrword.WordUint(vrword.At(c, 0), 8)
 	if err != nil {
 		return p, err
 	}
 	if o > uint64(ElectNoCandidate) {
-		return p, fmt.Errorf("%w: outcome %d", ErrRange, o)
+		return p, fmt.Errorf("%w: outcome %d", vrword.ErrRange, o)
 	}
-	if p.Ready, err = WordBool(wordAt(c, 1)); err != nil {
+	if p.Ready, err = vrword.WordBool(vrword.At(c, 1)); err != nil {
 		return p, err
 	}
-	p.Outcome, p.ResultID = uint8(o), wordAt(c, 2)
+	p.Outcome, p.ResultID = uint8(o), vrword.At(c, 2)
 	reserved := p.Outcome == ElectReserved
-	if reserved != (p.ResultID != Word{}) {
+	if reserved != (p.ResultID != vrword.Word{}) {
 		return p, errZero
 	}
 	if p.Ready && !reserved {
-		return p, fmt.Errorf("%w: ready without a reservation", ErrRange)
+		return p, fmt.Errorf("%w: ready without a reservation", vrword.ErrRange)
 	}
 	return p, nil
 }
 
 // OutputHeader is the Ready header of packedOutput.
 type OutputHeader struct {
-	ResultID       Word   `json:"-"`
-	Predecessor    Word   `json:"-"`
-	Attempt        uint64 `json:"attempt"`
-	SnapshotDigest Word   `json:"-"`
-	PolicyDigest   Word   `json:"-"`
+	ResultID       vrword.Word `json:"-"`
+	Predecessor    vrword.Word `json:"-"`
+	Attempt        uint64      `json:"attempt"`
+	SnapshotDigest vrword.Word `json:"-"`
+	PolicyDigest   vrword.Word `json:"-"`
 }
 
 // PackedOutput is outputOf's packed return.
@@ -148,10 +152,10 @@ type PackedOutput struct {
 
 // EncodeOutput is the returndata of outputOf. A Pending or NotMine output is the status word only.
 func EncodeOutput(p PackedOutput) []byte {
-	c := words(U64(uint64(p.Status)))
+	c := vrword.Encode(vrword.U64(uint64(p.Status)))
 	if p.Status == StatusReady {
-		c = append(c, words(p.Header.ResultID, p.Header.Predecessor, U64(p.Header.Attempt), p.Header.SnapshotDigest, p.Header.PolicyDigest,
-			U64(uint64(len(p.Members))))...)
+		c = append(c, vrword.Encode(p.Header.ResultID, p.Header.Predecessor, vrword.U64(p.Header.Attempt), p.Header.SnapshotDigest, p.Header.PolicyDigest,
+			vrword.U64(uint64(len(p.Members))))...)
 		for _, m := range p.Members {
 			c = append(c, m.Words()...)
 		}
@@ -168,34 +172,34 @@ func DecodeOutputReturn(ret []byte) (PackedOutput, error) {
 		return p, err
 	}
 	if len(c) < 32 {
-		return p, ErrLength
+		return p, vrword.ErrLength
 	}
-	s, err := WordUint(wordAt(c, 0), 8)
+	s, err := vrword.WordUint(vrword.At(c, 0), 8)
 	if err != nil {
 		return p, err
 	}
 	if s > uint64(StatusNotMine) {
-		return p, fmt.Errorf("%w: status %d", ErrRange, s)
+		return p, fmt.Errorf("%w: status %d", vrword.ErrRange, s)
 	}
 	p.Status = uint8(s)
 	if p.Status != StatusReady {
 		if len(ret) > MaxRetPending || len(c) != 32 {
-			return p, ErrLength
+			return p, vrword.ErrLength
 		}
 		return p, nil
 	}
 	if len(c) < 32+192 || (len(c)-224)%320 != 0 {
-		return p, ErrLength
+		return p, vrword.ErrLength
 	}
-	n, err := WordU64(wordAt(c, 6))
+	n, err := vrword.WordU64(vrword.At(c, 6))
 	if err != nil {
 		return p, err
 	}
-	if n < 1 || n > MaxCommittee || int(n) != (len(c)-224)/320 {
+	if n < 1 || n > backoff.MaxCommittee || int(n) != (len(c)-224)/320 {
 		return p, errCount
 	}
-	p.Header.ResultID, p.Header.Predecessor, p.Header.SnapshotDigest, p.Header.PolicyDigest = wordAt(c, 1), wordAt(c, 2), wordAt(c, 4), wordAt(c, 5)
-	if p.Header.Attempt, err = WordU64(wordAt(c, 3)); err != nil {
+	p.Header.ResultID, p.Header.Predecessor, p.Header.SnapshotDigest, p.Header.PolicyDigest = vrword.At(c, 1), vrword.At(c, 2), vrword.At(c, 4), vrword.At(c, 5)
+	if p.Header.Attempt, err = vrword.WordU64(vrword.At(c, 3)); err != nil {
 		return p, err
 	}
 	for i := 0; i < int(n); i++ {
@@ -212,7 +216,7 @@ func DecodeOutputReturn(ret []byte) (PackedOutput, error) {
 }
 
 // EncodeAdoption is adoptionReady's returndata.
-func EncodeAdoption(status uint8) []byte { return Envelope(words(U64(uint64(status)))) }
+func EncodeAdoption(status uint8) []byte { return Envelope(vrword.Encode(vrword.U64(uint64(status)))) }
 
 // DecodeAdoption: exactly 64 + 32, status Ready or NotReady.
 func DecodeAdoption(ret []byte) (uint8, error) {
@@ -221,14 +225,14 @@ func DecodeAdoption(ret []byte) (uint8, error) {
 		return 0, err
 	}
 	if len(c) != 32 {
-		return 0, ErrLength
+		return 0, vrword.ErrLength
 	}
-	s, err := WordUint(wordAt(c, 0), 8)
+	s, err := vrword.WordUint(vrword.At(c, 0), 8)
 	if err != nil {
 		return 0, err
 	}
 	if s != uint64(StatusReady) && s != uint64(StatusNotReady) {
-		return 0, fmt.Errorf("%w: adoption status %d", ErrRange, s)
+		return 0, fmt.Errorf("%w: adoption status %d", vrword.ErrRange, s)
 	}
 	return uint8(s), nil
 }
@@ -236,7 +240,7 @@ func DecodeAdoption(ret []byte) (uint8, error) {
 // DecodeVoid: a void step returns exactly nothing.
 func DecodeVoid(ret []byte) error {
 	if len(ret) != 0 {
-		return ErrOversize
+		return vrword.ErrOversize
 	}
 	return nil
 }
@@ -244,10 +248,10 @@ func DecodeVoid(ret []byte) error {
 // DecodeMetadataWords: a metadata getter returns exactly k static words; each narrow field is checked by its caller's widths.
 func DecodeMetadataWords(ret []byte, k int, bits []int) ([]uint64, error) {
 	if len(ret) > MaxRetMetadata {
-		return nil, ErrOversize
+		return nil, vrword.ErrOversize
 	}
 	if len(ret) != 32*k {
-		return nil, ErrLength
+		return nil, vrword.ErrLength
 	}
 	out := make([]uint64, 0, k)
 	for i := 0; i < k; i++ {
@@ -255,7 +259,7 @@ func DecodeMetadataWords(ret []byte, k int, bits []int) ([]uint64, error) {
 			out = append(out, 0)
 			continue
 		}
-		v, err := WordUint(wordAt(ret, i), bits[i])
+		v, err := vrword.WordUint(vrword.At(ret, i), bits[i])
 		if err != nil {
 			return nil, err
 		}
@@ -266,19 +270,19 @@ func DecodeMetadataWords(ret []byte, k int, bits []int) ([]uint64, error) {
 
 // Context is the 8-word elect argument.
 type Context struct {
-	Origin         Word
+	Origin         vrword.Word
 	Progress       uint64
 	UCTime         uint64
 	KnownRootEpoch uint64
-	LastAcked      Word
+	LastAcked      vrword.Word
 	Limits         CommitteeLimits
 	DueWork        uint32
 	ForceRemoved   uint16 // bit i: committee()[i] (ascending id) has a Scheduled ForceRemove
 }
 
 // LimitsWord is nMin << 64 | nTarget << 32 | nMax.
-func (l CommitteeLimits) LimitsWord() Word {
-	var w Word
+func (l CommitteeLimits) LimitsWord() vrword.Word {
+	var w vrword.Word
 	put := func(v uint32, at int) {
 		w[at], w[at+1], w[at+2], w[at+3] = byte(v>>24), byte(v>>16), byte(v>>8), byte(v)
 	}
@@ -290,36 +294,36 @@ func (l CommitteeLimits) LimitsWord() Word {
 
 // Encode is the 256-byte context, passed as ABI bytes.
 func (c Context) Encode() []byte {
-	return words(c.Origin, U64(c.Progress), U64(c.UCTime), U64(c.KnownRootEpoch), c.LastAcked, c.Limits.LimitsWord(), U64(uint64(c.DueWork)),
-		U64(uint64(c.ForceRemoved)))
+	return vrword.Encode(c.Origin, vrword.U64(c.Progress), vrword.U64(c.UCTime), vrword.U64(c.KnownRootEpoch), c.LastAcked, c.Limits.LimitsWord(), vrword.U64(uint64(c.DueWork)),
+		vrword.U64(uint64(c.ForceRemoved)))
 }
 
 // DecodeContext is the module-side strict decoder.
 func DecodeContext(b []byte) (Context, error) {
 	var c Context
 	if len(b) != 256 {
-		return c, ErrLength
+		return c, vrword.ErrLength
 	}
 	var err error
-	c.Origin, c.LastAcked = wordAt(b, 0), wordAt(b, 4)
+	c.Origin, c.LastAcked = vrword.At(b, 0), vrword.At(b, 4)
 	for i, p := range []*uint64{&c.Progress, &c.UCTime, &c.KnownRootEpoch} {
-		if *p, err = WordU64(wordAt(b, i+1)); err != nil {
+		if *p, err = vrword.WordU64(vrword.At(b, i+1)); err != nil {
 			return c, err
 		}
 	}
-	lw := wordAt(b, 5)
+	lw := vrword.At(b, 5)
 	if !isZero(lw[:20]) {
-		return c, ErrNarrow
+		return c, vrword.ErrNarrow
 	}
 	get := func(at int) uint32 {
 		return uint32(lw[at])<<24 | uint32(lw[at+1])<<16 | uint32(lw[at+2])<<8 | uint32(lw[at+3])
 	}
 	c.Limits = CommitteeLimits{get(20), get(24), get(28)}
-	d, err := WordUint(wordAt(b, 6), 32)
+	d, err := vrword.WordUint(vrword.At(b, 6), 32)
 	if err != nil {
 		return c, err
 	}
-	f, err := WordUint(wordAt(b, 7), 16)
+	f, err := vrword.WordUint(vrword.At(b, 7), 16)
 	if err != nil {
 		return c, err
 	}
@@ -329,14 +333,14 @@ func DecodeContext(b []byte) (Context, error) {
 
 // AttachContext is the attach and adoptionReady argument.
 type AttachContext struct {
-	LastAcked      Word
+	LastAcked      vrword.Word
 	KnownRootEpoch uint64
 	Progress       uint64
 	UCTime         uint64
 	IdentityCount  uint64
 	Namespace      [20]byte // liabilityNamespace = VR
 	PrevModule     [20]byte
-	PrevTag        Word
+	PrevTag        vrword.Word
 	HolderIndex    uint8 // 0xff when the module is not a liability holder
 	Committee      []Member
 	InitData       []byte
@@ -350,11 +354,11 @@ const NoHolder = 0xff
 
 // Encode is the attach context: 12 header words, then n x 10 member words, then initData zero-padded to a word.
 func (a AttachContext) Encode() ([]byte, error) {
-	if len(a.Committee) < 1 || len(a.Committee) > MaxCommittee || len(a.InitData) > MaxChangePayload {
-		return nil, ErrRange
+	if len(a.Committee) < 1 || len(a.Committee) > backoff.MaxCommittee || len(a.InitData) > MaxChangePayload {
+		return nil, vrword.ErrRange
 	}
-	b := words(U64(AttachContextVersion), a.LastAcked, U64(a.KnownRootEpoch), U64(a.Progress), U64(a.UCTime), U64(a.IdentityCount),
-		AddrWord(a.Namespace), AddrWord(a.PrevModule), a.PrevTag, U64(uint64(a.HolderIndex)), U64(uint64(len(a.Committee))), U64(uint64(len(a.InitData))))
+	b := vrword.Encode(vrword.U64(AttachContextVersion), a.LastAcked, vrword.U64(a.KnownRootEpoch), vrword.U64(a.Progress), vrword.U64(a.UCTime), vrword.U64(a.IdentityCount),
+		AddrWord(a.Namespace), AddrWord(a.PrevModule), a.PrevTag, vrword.U64(uint64(a.HolderIndex)), vrword.U64(uint64(len(a.Committee))), vrword.U64(uint64(len(a.InitData))))
 	for i, m := range a.Committee {
 		if i > 0 && a.Committee[i-1].ID >= m.ID {
 			return nil, ErrOrder
@@ -369,43 +373,43 @@ func (a AttachContext) Encode() ([]byte, error) {
 func DecodeAttachContext(b []byte) (AttachContext, error) {
 	var a AttachContext
 	if len(b) < 12*32 || len(b)%32 != 0 {
-		return a, ErrLength
+		return a, vrword.ErrLength
 	}
-	v, err := WordU64(wordAt(b, 0))
+	v, err := vrword.WordU64(vrword.At(b, 0))
 	if err != nil || v != AttachContextVersion {
-		return a, fmt.Errorf("%w: attach context version", ErrRange)
+		return a, fmt.Errorf("%w: attach context version", vrword.ErrRange)
 	}
-	a.LastAcked, a.PrevTag = wordAt(b, 1), wordAt(b, 8)
+	a.LastAcked, a.PrevTag = vrword.At(b, 1), vrword.At(b, 8)
 	for i, p := range []*uint64{&a.KnownRootEpoch, &a.Progress, &a.UCTime, &a.IdentityCount} {
-		if *p, err = WordU64(wordAt(b, i+2)); err != nil {
+		if *p, err = vrword.WordU64(vrword.At(b, i+2)); err != nil {
 			return a, err
 		}
 	}
-	if a.Namespace, err = WordAddr(wordAt(b, 6)); err != nil {
+	if a.Namespace, err = WordAddr(vrword.At(b, 6)); err != nil {
 		return a, err
 	}
-	if a.PrevModule, err = WordAddr(wordAt(b, 7)); err != nil {
+	if a.PrevModule, err = WordAddr(vrword.At(b, 7)); err != nil {
 		return a, err
 	}
-	h, err := WordUint(wordAt(b, 9), 8)
+	h, err := vrword.WordUint(vrword.At(b, 9), 8)
 	if err != nil {
 		return a, err
 	}
-	if h >= MaxHolders && h != NoHolder {
-		return a, fmt.Errorf("%w: holder index", ErrRange)
+	if h >= recordcodec.MaxHolders && h != NoHolder {
+		return a, fmt.Errorf("%w: holder index", vrword.ErrRange)
 	}
 	a.HolderIndex = uint8(h)
-	n, err := WordU64(wordAt(b, 10))
-	if err != nil || n < 1 || n > MaxCommittee {
+	n, err := vrword.WordU64(vrword.At(b, 10))
+	if err != nil || n < 1 || n > backoff.MaxCommittee {
 		return a, errCount
 	}
-	l, err := WordU64(wordAt(b, 11))
+	l, err := vrword.WordU64(vrword.At(b, 11))
 	if err != nil || l > MaxChangePayload {
-		return a, ErrOversize
+		return a, vrword.ErrOversize
 	}
 	want := 12*32 + int(n)*320 + (int(l)+31)/32*32
 	if len(b) != want {
-		return a, ErrLength
+		return a, vrword.ErrLength
 	}
 	for i := 0; i < int(n); i++ {
 		m, err := DecodeMember(b[384+320*i : 384+320*(i+1)])

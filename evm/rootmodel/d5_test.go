@@ -5,6 +5,8 @@ import (
 	"os"
 	"strconv"
 	"testing"
+
+	canonicalcbor "github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
 )
 
 func TestD5_VoteInfoLedgerCommitBinding(t *testing.T) {
@@ -37,7 +39,7 @@ func TestD5_SigningPreimageBindsDomainEvenForNonCommittingVote(t *testing.T) {
 	if bytes.Equal(p1, p2) {
 		t.Fatal("message domain not bound into the non-committing vote preimage")
 	}
-	if !bytes.HasPrefix(p1, marshalCBOR(cText(VoteDomainTag))[:1]) {
+	if !bytes.HasPrefix(p1, canonicalcbor.Marshal(canonicalcbor.Text(VoteDomainTag))[:1]) {
 		// sanity: preimage is CBOR starting with an array head; the domain
 		// tag text follows. Just assert it is non-empty and deterministic.
 		if len(p1) == 0 {

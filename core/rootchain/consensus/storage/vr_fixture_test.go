@@ -11,19 +11,21 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
-	"github.com/unicitynetwork/bft-core/core/rootchain/vrstate"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -77,7 +79,7 @@ type vxFixture struct {
 	succ     *types.PartitionDescriptionRecord
 	body     [32]byte // the current (predecessor) body
 	baseHash [32]byte
-	r        vrschema.Word
+	r        vrword.Word
 	cand     vrschema.CandidateV6
 	candRaw  []byte
 	state    vradmit.OutputState
@@ -145,7 +147,7 @@ func (i *vxIntents) Intent(q storage.VRIntentQuery) (storage.VRIntent, bool, err
 	return i.in, i.ok, nil
 }
 
-func vxStakingID(id uint64) []byte { w := vrschema.U64(id); return w[:] }
+func vxStakingID(id uint64) []byte { w := vrword.U64(id); return w[:] }
 
 func (f *vxFixture) identity(id uint64) evmassign.Identity {
 	m := f.members[id]
@@ -167,7 +169,7 @@ func vxRoots(ids []evmassign.Identity) []trust.RootMember {
 
 func newVXFixture(t *testing.T) *vxFixture {
 	f := &vxFixture{t: t, members: map[uint64]vxMember{}, body: [32]byte{1}, parentEV: bytes.Repeat([]byte{0xe7}, 32), progress: 500}
-	f.dep = vradmit.Deployment{RootNetwork: vxNetwork, NetworkWord: vrschema.Keccak([]byte("net")), ChainID: vrschema.U64(3), Registry: vrschema.ValidatorRegistry,
+	f.dep = vradmit.Deployment{RootNetwork: vxNetwork, NetworkWord: vrschema.Keccak([]byte("net")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry,
 		RegistryCode: vxVRCode}
 	f.pins = vrstate.Pins{Registry: vrschema.ValidatorRegistry, RegistryCode: vxVRCode, NetworkWord: f.dep.NetworkWord, SealRegistry: vrschema.SealRegistry,
 		SealRegistryCode: vxSealCode}
@@ -180,7 +182,7 @@ func newVXFixture(t *testing.T) *vxFixture {
 		f.k = append(f.k, f.identity(i))
 		infos = append(infos, &types.NodeInfo{NodeID: f.members[i].evm, SigKey: f.members[i].ek.pub, Stake: 1})
 	}
-	f.current = &types.PartitionDescriptionRecord{Version: 1, NetworkID: vxNetwork, PartitionID: vxEVM, PartitionTypeID: evmassign.EVMPartitionTypeID,
+	f.current = &types.PartitionDescriptionRecord{Version: 1, NetworkID: vxNetwork, PartitionID: vxEVM, PartitionTypeID: trust.EVMPartitionTypeID,
 		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 5 * time.Second, Epoch: 3, EpochStart: 11,
 		PartitionParams: map[string]string{"chain": "1", storage.ParamContinuityMaxDist: "1/2"}, Validators: infos}
 	f.kRoot = vxRoots(f.k)
@@ -193,7 +195,7 @@ func newVXFixture(t *testing.T) *vxFixture {
 		f.j = append(f.j, f.identity(i))
 		succInfos = append(succInfos, &types.NodeInfo{NodeID: f.members[i].evm, SigKey: f.members[i].ek.pub, Stake: 1})
 	}
-	f.succ, err = evmassign.NewSuccessor(f.current, succInfos)
+	f.succ, err = trust.NewSuccessor(f.current, succInfos)
 	require.NoError(t, err)
 	f.build()
 	return f
@@ -223,11 +225,11 @@ func (f *vxFixture) build() {
 	}
 	assignment, err := types.Cbor.Marshal(f.succ)
 	require.NoError(t, err)
-	old, err := evmassign.PDRHash(f.current)
+	old, err := trust.PDRHash(f.current)
 	require.NoError(t, err)
-	var bindings []evmassign.Binding
+	var bindings []trust.Binding
 	for _, i := range f.j {
-		bindings = append(bindings, evmassign.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
+		bindings = append(bindings, trust.Binding{RootNodeID: i.RootNodeID, EVMNodeID: i.EVMNodeID})
 	}
 	sort.Slice(bindings, func(a, b int) bool { return bindings[a].RootNodeID < bindings[b].RootNodeID })
 	limits, err := vrschema.EncodeChange(vrschema.KindCommitteeLimits, uint64(3), uint64(4), uint64(7))
@@ -237,10 +239,10 @@ func (f *vxFixture) build() {
 		Identities: f.j, Authorization: auth, SourceRef: f.r[:], RegistryChanges: append([]vrschema.RegistryChange{{ID: 4, Kind: uint64(vrschema.KindCommitteeLimits), Payload: limits}}, f.extraChanges...)}
 	f.candRaw, err = f.cand.Encode()
 	require.NoError(t, err)
-	f.state = vradmit.OutputState{ResultID: f.r, Network: f.dep.NetworkWord, OpenOutput: f.r, LastAcked: vrschema.GenesisResult,
+	f.state = vradmit.OutputState{ResultID: f.r, Network: f.dep.NetworkWord, OpenOutput: f.r, LastAcked: rootregistry.GenesisResult,
 		Limits: vrschema.CommitteeLimits{NMin: 4, NTarget: 4, NMax: 7}, Status: vrschema.Status{KnownRootEpoch: 1},
 		Output: vrschema.OutputRecord{State: vrschema.OutPublished, Attempt: 7, ReservedProgress: 100, ExpiresAtProgress: 100 + vrschema.Lifetime,
-			Predecessor: vrschema.GenesisResult, SourceModule: [20]byte{0xa0, 19: 1}, ModuleTag: vrschema.PoaModuleTag, SnapshotDigest: snap, PolicyDigest: pol}}
+			Predecessor: rootregistry.GenesisResult, SourceModule: [20]byte{0xa0, 19: 1}, ModuleTag: vrschema.PoaModuleTag, SnapshotDigest: snap, PolicyDigest: pol}}
 	if f.limits != nil {
 		f.state.Limits = *f.limits
 	}
@@ -264,7 +266,7 @@ func (f *vxFixture) build() {
 	cdig := sha256.Sum256(f.candRaw)
 	f.q3 = q3format.BodyV3{Network: vxNetwork, Epoch: 2, EarliestActivation: 5, Members: members, RootThreshold: 3, PredecessorHash: bytes.Repeat([]byte{0x11}, 32),
 		StateSummary: bytes.Repeat([]byte{0x22}, 32), Config: q3format.Q3Config(vxNetwork, [32]byte{0x99})}
-	f.q3.ChangeRecordHash = evmroot.D4CandidateContextHash(vxNetwork, f.body[:], f.attempt, cdig[:], f.q3.EarliestActivation)
+	f.q3.ChangeRecordHash = handoffstate.D4CandidateContextHash(vxNetwork, f.body[:], f.attempt, cdig[:], f.q3.EarliestActivation)
 	f.intent = sha256.Sum256([]byte("intent"))
 	f.tb = []byte("successor trust base")
 
@@ -286,25 +288,25 @@ func (f *vxFixture) build() {
 // writeWorld writes VR (and the SealRegistry's progress) from the output state.
 func (f *vxFixture) writeWorld() {
 	t := f.t
-	word := func(w vrschema.Word, err error) vrschema.Word { require.NoError(t, err); return w }
+	word := func(w vrword.Word, err error) vrword.Word { require.NoError(t, err); return w }
 	vr := map[[32]byte][32]byte{vrschema.VRSlot(vrschema.SlotNetwork): f.state.Network, vrschema.VRSlot(vrschema.SlotOpenOutput): f.state.OpenOutput,
 		vrschema.VRSlot(vrschema.SlotLastAcked):       f.state.LastAcked,
 		vrschema.VRSlot(vrschema.SlotCommitteeLimits): word(f.state.Limits.Word()),
 		vrschema.VRSlot(vrschema.SlotStatus):          word(f.state.Status.Word())}
-	if f.state.PendingPair != (vrschema.Word{}) {
+	if f.state.PendingPair != (vrword.Word{}) {
 		vr[vrschema.VRSlot(vrschema.SlotPendingPair)] = f.state.PendingPair
 	}
 	ow, err := f.state.Output.Words()
 	require.NoError(t, err)
 	for j, x := range ow {
-		if x != (vrschema.Word{}) {
+		if x != (vrword.Word{}) {
 			vr[vrschema.OutputSlot(f.r, uint64(j))] = x
 		}
 	}
 	for k, v := range f.vrExtra {
 		vr[k] = v
 	}
-	seal := map[[32]byte][32]byte{vrstate.SealProgress: vrschema.U64(f.progress)}
+	seal := map[[32]byte][32]byte{vrstate.SealProgress: vrword.U64(f.progress)}
 	for k, v := range f.sealExtra {
 		seal[k] = v
 	}
@@ -326,7 +328,7 @@ func (f *vxFixture) signer(id []byte) vxKey {
 }
 
 // readiness signs one member's readiness for the assembly of view slot.
-func (f *vxFixture) readiness(i evmassign.Identity, slot uint64, cs []vrschema.SupportCommitment) vrschema.Readiness {
+func (f *vxFixture) readiness(i evmassign.Identity, slot uint64, cs []rulesupport.SupportCommitment) vrschema.Readiness {
 	t := f.t
 	k := f.signer(i.StakingID)
 	cd := sha256.Sum256(f.candRaw)
@@ -349,10 +351,10 @@ func (f *vxFixture) readiness(i evmassign.Identity, slot uint64, cs []vrschema.S
 }
 
 // commitment is a support commitment of i's exact binding for rule.
-func (f *vxFixture) commitment(i evmassign.Identity, rule vrschema.Word) vrschema.SupportCommitment {
+func (f *vxFixture) commitment(i evmassign.Identity, rule vrword.Word) rulesupport.SupportCommitment {
 	kh := ethcrypto.Keccak256(i.RootKey)
 	rel := vrschema.Keccak([]byte("release"))
-	c := vrschema.SupportCommitment{Network: vxNetwork, StakingID: i.StakingID, Generation: i.Generation, RootKeyHash: kh, BindingRef: refOf(i), RuleID: rule[:], ReleaseDigest: rel[:]}
+	c := rulesupport.SupportCommitment{Network: vxNetwork, StakingID: i.StakingID, Generation: i.Generation, RootKeyHash: kh, BindingRef: refOf(i), RuleID: rule[:], ReleaseDigest: rel[:]}
 	msg, err := c.SignedBytes()
 	require.NoError(f.t, err)
 	c.Sig, err = f.signer(i.StakingID).signer.SignBytes(msg)
@@ -365,7 +367,7 @@ func (f *vxFixture) freezeV5(slot uint64) []byte {
 	return f.freezeV5WithSupport(slot, nil, false)
 }
 
-func (f *vxFixture) freezeV5WithSupport(slot uint64, rule *vrschema.Word, requireIncumbents bool) []byte {
+func (f *vxFixture) freezeV5WithSupport(slot uint64, rule *vrword.Word, requireIncumbents bool) []byte {
 	t := f.t
 	ids := make([]string, 0, len(f.k))
 	for _, i := range f.k {
@@ -383,7 +385,7 @@ func (f *vxFixture) freezeV5WithSupport(slot uint64, rule *vrschema.Word, requir
 	}
 	c := vrschema.ViewCertificate{Assembly: a}
 	for _, i := range f.j {
-		var commitments []vrschema.SupportCommitment
+		var commitments []rulesupport.SupportCommitment
 		if rule != nil {
 			commitments = append(commitments, f.commitment(i, *rule))
 		}
@@ -412,7 +414,7 @@ func (f *vxFixture) genesis() *storage.ExecutedBlock {
 	si.IR = &types.InputRecord{Version: 1, RoundNumber: si.TR.Round - 1, Epoch: si.TR.Epoch, Hash: root[:], BlockHash: bytes.Clone(f.parentEV),
 		PreviousHash: bytes.Repeat([]byte{0x33}, 32), SummaryValue: []byte{}, Timestamp: 900}
 	si.RootHash = bytes.Clone(si.IR.Hash) // the last certified root hash is the state hash of the input record (a checkpoint requires it)
-	gs := vradmit.GenesisRootState(1, 4)
+	gs := rootregistry.GenesisRootState(1, 4)
 	gs.Schedule = f.schedule
 	vr, err := gs.Encode()
 	require.NoError(t, err)
@@ -460,15 +462,15 @@ func (f *vxFixture) record(kind string, attempt, round uint64) handoffstate.Orde
 		NextBodyID: id[:], FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32), Kind: kind}
 	if kind == "freeze" {
 		cd := sha256.Sum256(f.candRaw)
-		r.FrozenID = evmroot.D4FrozenID(id[:], f.q3.StateSummary, f.parentEV, cd[:], attempt, f.body[:])
+		r.FrozenID = handoffstate.D4FrozenID(id[:], f.q3.StateSummary, f.parentEV, cd[:], attempt, f.body[:])
 	}
 	return r
 }
 
 // rootState decodes the VR root state of an executed block.
-func rootState(t *testing.T, b *storage.ExecutedBlock) vradmit.RootState {
+func rootState(t *testing.T, b *storage.ExecutedBlock) rootregistry.RootState {
 	t.Helper()
-	s, err := vradmit.DecodeRootState(b.ShardState.Control.VR)
+	s, err := rootregistry.DecodeRootState(b.ShardState.Control.VR)
 	require.NoError(t, err)
 	return s
 }

@@ -7,13 +7,13 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
-	"github.com/unicitynetwork/bft-go-base/types"
-
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // rootsCustodyIDs commits a primary candidate that names the fixture's election result, and then a recovery, into a real
@@ -36,8 +36,8 @@ func rootsCustodyIDs(t *testing.T, result [32]byte) (primary, primaryHash, recov
 	}
 	genesis := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: partition, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256,
 		T2Timeout: 5 * time.Second, Epoch: 0, EpochStart: 1, PartitionParams: map[string]string{"seal_registry_genesis": "g"}, Validators: validators}
-	root := []evmassign.RootMember{{NodeID: "r-a", Key: bytes.Repeat([]byte{1}, 33), Weight: 1}, {NodeID: "r-b", Key: bytes.Repeat([]byte{2}, 33), Weight: 1}}
-	ids := identityfix.Identities(root, genesis, []evmassign.Binding{{RootNodeID: "r-a", EVMNodeID: "ev-a"}, {RootNodeID: "r-b", EVMNodeID: "ev-b"}})
+	root := []epochtrust.RootMember{{NodeID: "r-a", Key: bytes.Repeat([]byte{1}, 33), Weight: 1}, {NodeID: "r-b", Key: bytes.Repeat([]byte{2}, 33), Weight: 1}}
+	ids := identityfix.Identities(root, genesis, []epochtrust.Binding{{RootNodeID: "r-a", EVMNodeID: "ev-a"}, {RootNodeID: "r-b", EVMNodeID: "ev-b"}})
 
 	o, err := partitions.NewOrchestration(5, filepath.Join(t.TempDir(), "orchestration.db"), logger.New(t), partitions.WithNoSync())
 	require.NoError(t, err)
@@ -46,7 +46,7 @@ func rootsCustodyIDs(t *testing.T, result [32]byte) (primary, primaryHash, recov
 	require.NoError(t, o.SetGenesisIdentities(partition, types.ShardID{}, ids))
 
 	install := func(last *types.PartitionDescriptionRecord, kind, epoch, start uint64) *types.PartitionDescriptionRecord {
-		succ, err := evmassign.NewSuccessor(last, []*types.NodeInfo{last.Validators[0], last.Validators[1]})
+		succ, err := epochtrust.NewSuccessor(last, []*types.NodeInfo{last.Validators[0], last.Validators[1]})
 		require.NoError(t, err)
 		raw, err := types.Cbor.Marshal(succ)
 		require.NoError(t, err)
@@ -60,7 +60,7 @@ func rootsCustodyIDs(t *testing.T, result [32]byte) (primary, primaryHash, recov
 		require.NoError(t, err)
 		pb, err := prov.Bytes()
 		require.NoError(t, err)
-		activated, err := evmassign.Activate(succ, start)
+		activated, err := epochtrust.Activate(succ, start)
 		require.NoError(t, err)
 		require.NoError(t, o.InstallDerivedShardConfig(activated, pb))
 		return activated

@@ -102,7 +102,7 @@ func TestSuccessiveCoupledSupersessionInstall(t *testing.T) {
 				require.NoError(t, dbErr)
 				t.Cleanup(func() { require.NoError(t, empty.Close()) })
 				var newStore *storage.BlockStore
-				newStore, err = storage.NewFromCheckpoint(crypto.SHA256, f.Snapshot, empty, r.orchestration, r.manager.log, storage.ProfileHandoff)
+				newStore, err = storage.NewFromCheckpoint(crypto.SHA256, f.Snapshot, empty, r.orchestration, r.manager.log, storage.GenesisPins{}, storage.ProfileHandoff)
 				require.NoError(t, err)
 				r.manager.storeRef.Store(newStore)
 			}

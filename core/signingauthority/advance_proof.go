@@ -9,8 +9,8 @@ import (
 	"math"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/proof"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -131,7 +131,7 @@ func (a *Authority) AdvanceWithProof(ctx context.Context, bundle []byte) (Advanc
 		if !ok || step.Bundle.Snapshot == nil {
 			return AdvanceResult{}, fmt.Errorf("%w: epoch %d has no verified checkpoint", ErrLineageUnverified, step.Epoch)
 		}
-		sched, err := vradmit.AuthenticatedSchedule(step.Bundle.Snapshot.Control, v.ControlDigest)
+		sched, err := rootregistry.AuthenticatedSchedule(step.Bundle.Snapshot.Control, v.ControlDigest)
 		if err != nil {
 			return AdvanceResult{}, fmt.Errorf("%w: %w", ErrLineageUnverified, err)
 		}

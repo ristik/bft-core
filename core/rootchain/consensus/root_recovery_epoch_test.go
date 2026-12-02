@@ -45,10 +45,10 @@ func restartedRoot(t *testing.T, source *anchorReplica) *ConsensusManager {
 	params := *NewConsensusParams()
 	params.NetworkProfileVersion = storage.ProfileHandoff
 	cm, err := NewConsensusManager(source.manager.id, trust, source.manager.orchestration, testnetwork.NewRootMockNetwork(),
-		source.manager.safety.signer, db, obs, WithConsensusParams(params), WithRecoveryProfile2(history))
+		source.manager.safety.signer, db, obs, storage.GenesisPins{}, WithConsensusParams(params), WithRecoveryProfile2(history))
 	require.NoError(t, err)
 	var newStore *storage.BlockStore
-	newStore, err = storage.NewFromCheckpoint(crypto.SHA256, source.oldHead, db, source.manager.orchestration, obs.Logger(), storage.ProfileHandoff)
+	newStore, err = storage.NewFromCheckpoint(crypto.SHA256, source.oldHead, db, source.manager.orchestration, obs.Logger(), storage.GenesisPins{}, storage.ProfileHandoff)
 	require.NoError(t, err)
 	cm.storeRef.Store(newStore)
 	_, err = cm.InstallEpochGenesis(source.proof, source.oldHead, source.body)

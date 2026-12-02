@@ -84,7 +84,7 @@ func Test_Chain_QCOfAnotherTimestampIsNotAttached(t *testing.T) {
 	reopened, err := NewBoltStorage(path)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reopened.Close() })
-	store, err := New(crypto.SHA256, reopened, c.orch, c.log)
+	store, err := New(crypto.SHA256, reopened, c.orch, c.log, GenesisPins{})
 	require.NoError(t, err)
 	b, err = store.Block(round)
 	require.NoError(t, err)

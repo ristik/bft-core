@@ -47,7 +47,7 @@ func TestRecoveredRootRefusesABrokenEnvelope(t *testing.T) {
 	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "recovered.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	recovered, err := storage.NewFromState(m.params.HashAlgorithm, received.CommittedHead, db, m.orchestration, m.log, m.params.NetworkProfileVersion)
+	recovered, err := storage.NewFromState(m.params.HashAlgorithm, received.CommittedHead, db, m.orchestration, m.log, storage.GenesisPins{}, m.params.NetworkProfileVersion)
 	require.NoError(t, err)
 
 	// no request history: the dispatch of a root without an activation, on both stores

@@ -1,13 +1,13 @@
 package cmd
 
-// The round-2 re-review mutations of https://github.com/ristik/bft-core/pull/1182, permanent.
-
 import (
 	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -19,7 +19,7 @@ func TestAZeroNetworkWordIsRefusedByThePlanAndVerify(t *testing.T) {
 	v.input.Network = "0x" + strings.Repeat("00", 32)
 	v.deployment.NetworkWord = v.input.Network
 	for i := range v.identities {
-		e := vrschema.PoaExposureDigest(vrschema.Word{}, vrschema.U64(v.input.ChainID), vrschema.ValidatorRegistry, vrschema.GenesisResult, uint64(i+1))
+		e := vrschema.PoaExposureDigest(vrword.Word{}, vrword.U64(v.input.ChainID), vrschema.ValidatorRegistry, rootregistry.GenesisResult, uint64(i+1))
 		v.identities[i].ExposureDigest = append([]byte(nil), e[:]...)
 	}
 	opusRewriteState(t, &v)
@@ -34,7 +34,7 @@ func TestFundedAccountsAreExactInBothDirections(t *testing.T) {
 	a := common.HexToAddress("0x000000000000000000000000000000000000beef")
 	funded := func(t *testing.T) vrVerifyInput {
 		v := vrDevFixtureInput(t) // funded accounts are a development generation's premine
-		v.funded[a] = vrschema.U64(123)
+		v.funded[a] = vrword.U64(123)
 		editGenesis(t, &v, func(g map[string]any) { g["alloc"].(map[string]any)[a.Hex()] = map[string]any{"balance": "0x7b"} })
 		return v
 	}
@@ -45,10 +45,10 @@ func TestFundedAccountsAreExactInBothDirections(t *testing.T) {
 		"the listed account disappears": func(v *vrVerifyInput) {
 			editGenesis(t, v, func(g map[string]any) { delete(g["alloc"].(map[string]any), a.Hex()) })
 		},
-		"another balance":       func(v *vrVerifyInput) { v.funded[a] = vrschema.U64(124) },
-		"a listed SealRegistry": func(v *vrVerifyInput) { v.funded[common.Address(vrschema.SealRegistry)] = vrschema.U64(1) },
-		"a listed VR role":      func(v *vrVerifyInput) { v.funded[vrGenesisAddress(7)] = vrschema.U64(1) },
-		"the system caller":     func(v *vrVerifyInput) { v.funded[vrGenesisAddress(1)] = vrschema.U64(1) },
+		"another balance":       func(v *vrVerifyInput) { v.funded[a] = vrword.U64(124) },
+		"a listed SealRegistry": func(v *vrVerifyInput) { v.funded[common.Address(vrschema.SealRegistry)] = vrword.U64(1) },
+		"a listed VR role":      func(v *vrVerifyInput) { v.funded[vrGenesisAddress(7)] = vrword.U64(1) },
+		"the system caller":     func(v *vrVerifyInput) { v.funded[vrGenesisAddress(1)] = vrword.U64(1) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := funded(t)

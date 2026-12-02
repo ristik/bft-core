@@ -2,7 +2,6 @@ package b1paired_test
 
 import (
 	"context"
-	"github.com/unicitynetwork/bft-core/internal/testutils/b1fixture"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -10,11 +9,14 @@ import (
 	"github.com/unicitynetwork/bft-core/b1registry"
 	"github.com/unicitynetwork/bft-core/b1state"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/pairedadmission"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection/authority"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
+	"github.com/unicitynetwork/bft-core/internal/testutils/b1fixture"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3process"
@@ -41,7 +43,7 @@ func TestAuthenticatedSupersessionInstallsEveryMissedEpoch(t *testing.T) {
 			require.NoError(t, err)
 			parent, err := registryproof.Verify(g.ProofContext(), g.EVMGenesisHash(), g.Evidence())
 			require.NoError(t, err)
-			pair := &b1paired.Config{Profile: p, Authority: rt.B1Authority(), Records: b1fixture.EmptyRecords{UCTime: p.GenesisUCTime}, Proofs: func(_ context.Context, _ registryproof.Snapshot, keys []common.Hash) ([][][]byte, error) {
+			pair := &b1paired.Config{Profile: p, Authority: b1runtime.Authority(rt), Records: b1fixture.EmptyRecords{UCTime: p.GenesisUCTime}, Proofs: func(_ context.Context, _ registryproof.Snapshot, keys []common.Hash) ([][][]byte, error) {
 				return g.B1Proofs(keys), nil
 			}}
 			signed := func(epoch, round uint64) rootinput.VerifiedObservationV2 {
@@ -61,7 +63,7 @@ func TestAuthenticatedSupersessionInstallsEveryMissedEpoch(t *testing.T) {
 				for _, node := range nodes[:count] {
 					require.NoError(t, uc.UnicitySeal.Sign(node.PeerConf.ID.String(), node.Signer))
 				}
-				o, err := rootinput.AuthenticateHistoricalObservationV2(ctx, rootinput.ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardConfHash: g.FullShardConfHash().Bytes(), RootEpoch: 3, EpochAuthority: installedEpoch(3), TrustBases: rt.Trust(nil)}, uc, tr)
+				o, err := rootinput.AuthenticateHistoricalObservationV2(ctx, observation.ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardConfHash: g.FullShardConfHash().Bytes(), RootEpoch: 3, EpochAuthority: installedEpoch(3), TrustBases: rt.Trust(nil)}, uc, tr)
 				require.NoError(t, err)
 				return o
 			}

@@ -6,7 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/handoff"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 )
 
 func word(b byte) [32]byte { return [32]byte(bytes.Repeat([]byte{b}, 32)) }
@@ -139,7 +139,7 @@ func TestFoldTransitionsBindsTheCommittedChain(t *testing.T) {
 	require.Equal(t, b.NewActiveConfHash, folded.NewActiveConfHash)
 	require.EqualValues(t, 2, folded.SupersessionSpan)
 	require.Equal(t, b.Ack, folded.Ack, "the acknowledgement fields are the latest committed handoff's")
-	want, err := evmassign.ChainCommit(1, 0, a.OldActiveConfHash[:], [][]byte{a.Ack.CommitID[:], b.Ack.CommitID[:]})
+	want, err := handoffstate.ChainCommit(1, 0, a.OldActiveConfHash[:], [][]byte{a.Ack.CommitID[:], b.Ack.CommitID[:]})
 	require.NoError(t, err)
 	require.Equal(t, want, folded.SupersessionCommitment, "the commitment is the one a verifier recomputes from retained history")
 	_, err = folded.Encode()

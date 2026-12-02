@@ -306,7 +306,7 @@ func Test_NewBlockTree(t *testing.T) {
 	block2 := mockExecutedBlock(block1.GetRound()+1, block1.GetRound())
 
 	t.Run("invalid argument", func(t *testing.T) {
-		bt, err := NewBlockTree(nil, nil)
+		bt, err := NewBlockTree(nil, nil, GenesisPins{})
 		require.EqualError(t, err, `block tree init failed, database is nil`)
 		require.Nil(t, bt)
 	})
@@ -316,7 +316,7 @@ func Test_NewBlockTree(t *testing.T) {
 		db := mockPersistentStore{
 			loadBlocks: func() ([]*ExecutedBlock, error) { return nil, expErr },
 		}
-		bt, err := NewBlockTree(db, nil)
+		bt, err := NewBlockTree(db, nil, GenesisPins{})
 		require.ErrorIs(t, err, expErr)
 		require.Nil(t, bt)
 	})
@@ -325,7 +325,7 @@ func Test_NewBlockTree(t *testing.T) {
 		db := mockPersistentStore{
 			loadBlocks: func() ([]*ExecutedBlock, error) { return []*ExecutedBlock{&block2, &block1}, nil },
 		}
-		bt, err := NewBlockTree(db, nil)
+		bt, err := NewBlockTree(db, nil, GenesisPins{})
 		require.EqualError(t, err, `root block not found`)
 		require.Nil(t, bt)
 	})
@@ -335,7 +335,7 @@ func Test_NewBlockTree(t *testing.T) {
 			// missing block between block2 and root
 			loadBlocks: func() ([]*ExecutedBlock, error) { return []*ExecutedBlock{&block2, &blockRoot}, nil },
 		}
-		bt, err := NewBlockTree(db, orchestration)
+		bt, err := NewBlockTree(db, orchestration, GenesisPins{})
 		require.EqualError(t, err, `cannot add block for round 6, parent block 5 not found`)
 		require.Nil(t, bt)
 	})
@@ -351,7 +351,7 @@ func Test_NewBlockTree(t *testing.T) {
 				return []*ExecutedBlock{&block8, &block7, &block2, &block1, &blockRoot}, nil
 			},
 		}
-		bt, err := NewBlockTree(db, orchestration)
+		bt, err := NewBlockTree(db, orchestration, GenesisPins{})
 		require.NoError(t, err)
 		require.Len(t, bt.roundToNode, 3)
 		require.Len(t, bt.allUncommittedNodes(), 2)
@@ -375,7 +375,7 @@ func Test_NewBlockTree(t *testing.T) {
 		db := mockPersistentStore{
 			loadBlocks: func() ([]*ExecutedBlock, error) { return []*ExecutedBlock{&blockRoot}, nil },
 		}
-		bt, err := NewBlockTree(db, orchestration)
+		bt, err := NewBlockTree(db, orchestration, GenesisPins{})
 		require.ErrorIs(t, err, expErr)
 		require.Nil(t, bt)
 	})
@@ -393,7 +393,7 @@ func Test_NewBlockTree(t *testing.T) {
 		db := mockPersistentStore{
 			loadBlocks: func() ([]*ExecutedBlock, error) { return []*ExecutedBlock{&block1, &blockRoot}, nil },
 		}
-		bt, err := NewBlockTree(db, orchestration)
+		bt, err := NewBlockTree(db, orchestration, GenesisPins{})
 		require.ErrorIs(t, err, expErr)
 		require.Nil(t, bt)
 	})
@@ -405,7 +405,7 @@ func Test_NewBlockTree(t *testing.T) {
 			// nodes in the descending round order!) is selected to be the root (root2 in this case)
 			loadBlocks: func() ([]*ExecutedBlock, error) { return []*ExecutedBlock{&root2, &block1, &blockRoot}, nil },
 		}
-		bt, err := NewBlockTree(db, orchestration)
+		bt, err := NewBlockTree(db, orchestration, GenesisPins{})
 		require.NoError(t, err)
 		require.NotNil(t, bt)
 		require.Equal(t, &root2, bt.Root())
@@ -415,7 +415,7 @@ func Test_NewBlockTree(t *testing.T) {
 		db := mockPersistentStore{
 			loadBlocks: func() ([]*ExecutedBlock, error) { return []*ExecutedBlock{&block2, &block1, &blockRoot}, nil },
 		}
-		bt, err := NewBlockTree(db, orchestration)
+		bt, err := NewBlockTree(db, orchestration, GenesisPins{})
 		require.NoError(t, err)
 		require.NotNil(t, bt)
 		require.Equal(t, &blockRoot, bt.Root())
@@ -442,7 +442,7 @@ func Test_NewBlockTree(t *testing.T) {
 				return nil
 			},
 		}
-		bt, err := NewBlockTree(db, orchestration)
+		bt, err := NewBlockTree(db, orchestration, GenesisPins{})
 		require.NoError(t, err)
 		require.NotNil(t, bt)
 		rootB := bt.Root()
@@ -499,7 +499,7 @@ func Test_BlockTree_Add(t *testing.T) {
 		db := mockPersistentStore{
 			loadBlocks: func() ([]*ExecutedBlock, error) { return []*ExecutedBlock{&block2, &block1, &blockRoot}, nil },
 		}
-		bt, err := NewBlockTree(db, orchestration)
+		bt, err := NewBlockTree(db, orchestration, GenesisPins{})
 		require.NoError(t, err)
 		require.EqualError(t, bt.Add(&blockRoot), `block for round 4 already exists`)
 		require.EqualError(t, bt.Add(&block1), `block for round 5 already exists`)
@@ -514,7 +514,7 @@ func Test_BlockTree_Add(t *testing.T) {
 		db := mockPersistentStore{
 			loadBlocks: func() ([]*ExecutedBlock, error) { return []*ExecutedBlock{&blockRoot}, nil },
 		}
-		bt, err := NewBlockTree(db, orchestration)
+		bt, err := NewBlockTree(db, orchestration, GenesisPins{})
 		require.NoError(t, err)
 		require.EqualError(t, bt.Add(&block2), `cannot add block for round 6, parent block 5 not found`)
 		// make sure the new block is not in the tree
@@ -529,7 +529,7 @@ func Test_BlockTree_Add(t *testing.T) {
 			loadBlocks: func() ([]*ExecutedBlock, error) { return []*ExecutedBlock{&block1, &blockRoot}, nil },
 			writeBlock: func(block *ExecutedBlock, root bool) error { return expErr },
 		}
-		bt, err := NewBlockTree(db, orchestration)
+		bt, err := NewBlockTree(db, orchestration, GenesisPins{})
 		require.NoError(t, err)
 		require.ErrorIs(t, bt.Add(&block2), expErr)
 		// persisting is the last op so the block is in the memory tree!
@@ -543,7 +543,7 @@ func Test_BlockTree_Add(t *testing.T) {
 			loadBlocks: func() ([]*ExecutedBlock, error) { return []*ExecutedBlock{&blockRoot}, nil },
 			writeBlock: func(block *ExecutedBlock, root bool) error { return nil },
 		}
-		bt, err := NewBlockTree(db, orchestration)
+		bt, err := NewBlockTree(db, orchestration, GenesisPins{})
 		require.NoError(t, err)
 		require.Len(t, bt.allUncommittedNodes(), 0)
 

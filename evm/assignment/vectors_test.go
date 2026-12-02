@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -78,9 +80,9 @@ func buildVectors(t *testing.T) vectorFile {
 	}
 	old := *genesis
 	old.Validators = []*types.NodeInfo{infos[0]}
-	succ, err := NewSuccessor(&old, infos)
+	succ, err := epochtrust.NewSuccessor(&old, infos)
 	require.NoError(t, err)
-	root := []RootMember{{NodeID: "root-a", Key: bytes.Repeat([]byte{2}, 33), Weight: 1}, {NodeID: "root-b", Key: bytes.Repeat([]byte{3}, 33), Weight: 1}, {NodeID: "root-c", Key: bytes.Repeat([]byte{4}, 33), Weight: 1}}
+	root := []epochtrust.RootMember{{NodeID: "root-a", Key: bytes.Repeat([]byte{2}, 33), Weight: 1}, {NodeID: "root-b", Key: bytes.Repeat([]byte{3}, 33), Weight: 1}, {NodeID: "root-c", Key: bytes.Repeat([]byte{4}, 33), Weight: 1}}
 	bindings := bindingsFor(root, succ)
 	ids := identitiesFor(root, succ, bindings, "")
 	idDigest, err := IdentitiesDigest(ids)
@@ -88,15 +90,15 @@ func buildVectors(t *testing.T) vectorFile {
 	ctx := PoPContext{Network: 5, Attempt: 1, Predecessor: [32]byte(bytes.Repeat([]byte{0x11}, 32)), Identities: idDigest}
 	out.Context = map[string]any{"network": ctx.Network, "attempt": ctx.Attempt, "predecessor": hex.EncodeToString(ctx.Predecessor[:]), "identities": hex.EncodeToString(ctx.Identities[:])}
 
-	cfg, err := ConfigHash(succ)
+	cfg, err := epochtrust.ConfigHash(succ)
 	require.NoError(t, err)
 	ah, err := AssignmentHash(succ, ctx.Identities)
 	require.NoError(t, err)
-	oldHash, err := PDRHash(&old)
+	oldHash, err := epochtrust.PDRHash(&old)
 	require.NoError(t, err)
-	activated, err := Activate(succ, 40)
+	activated, err := epochtrust.Activate(succ, 40)
 	require.NoError(t, err)
-	activeHash, err := PDRHash(activated)
+	activeHash, err := epochtrust.PDRHash(activated)
 	require.NoError(t, err)
 	out.Hashes["configHash"] = hex.EncodeToString(cfg[:])
 	out.Hashes["assignmentHash"] = hex.EncodeToString(ah[:])
@@ -113,7 +115,7 @@ func buildVectors(t *testing.T) vectorFile {
 		out.PoPs[v.NodeID] = hex.EncodeToString(p.Signature)
 		pops = append(pops, p)
 	}
-	incumbentRoot := []RootMember{{NodeID: "old-a", Key: bytes.Repeat([]byte{7}, 33), Weight: 1}}
+	incumbentRoot := []epochtrust.RootMember{{NodeID: "old-a", Key: bytes.Repeat([]byte{7}, 33), Weight: 1}}
 	incumbent := identitiesFor(incumbentRoot, &old, bindingsFor(incumbentRoot, &old), "")
 	baseHash, err := AssignmentHash(&old, mustDigest(t, incumbent))
 	require.NoError(t, err)
@@ -133,7 +135,7 @@ func buildVectors(t *testing.T) vectorFile {
 
 	steps := [][]byte{bytes.Repeat([]byte{0xa1}, 32), bytes.Repeat([]byte{0xa2}, 32)}
 	for name, n := range map[string]int{"oneStep": 1, "twoSteps": 2} {
-		commit, err := ChainCommit(1, 0, oldHash[:], steps[:n])
+		commit, err := handoffstate.ChainCommit(1, 0, oldHash[:], steps[:n])
 		require.NoError(t, err)
 		out.Chain[name] = hex.EncodeToString(commit[:])
 	}

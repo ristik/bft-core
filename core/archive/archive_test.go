@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -26,7 +25,7 @@ func fixture() (Request, *Record) {
 	q.Context.RegistryCodeHash[0] = 8
 	q.Context.GenesisCommitment[0] = 9
 	q.Context.EVMGenesisHash[0] = 10
-	copy(q.BlockHash[:], crypto.Keccak256(r.Header))
+	copy(q.BlockHash[:], headerDigest(r.Header))
 	return q, r
 }
 

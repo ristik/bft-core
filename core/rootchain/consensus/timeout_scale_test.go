@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"os"
 	"strconv"
 	"strings"
@@ -61,7 +62,7 @@ func newTimeoutScale(t *testing.T, n int) *timeoutScale {
 	params := NewConsensusParams()
 	params.LocalTimeout = time.Hour // the round clock never fires during a measurement
 	receiver := nodes[0]
-	cm, err := NewConsensusManager(receiver.PeerConf.ID, store, orchestration, testnetwork.NewRootMockNetwork(), receiver.Signer, db, obs, WithConsensusParams(*params))
+	cm, err := NewConsensusManager(receiver.PeerConf.ID, store, orchestration, testnetwork.NewRootMockNetwork(), receiver.Signer, db, obs, storage.GenesisPins{}, WithConsensusParams(*params))
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

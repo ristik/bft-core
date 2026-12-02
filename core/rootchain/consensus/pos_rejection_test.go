@@ -10,9 +10,9 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate"
-	"github.com/unicitynetwork/bft-core/core/rootchain/evmstate/evmstatetest"
-	"github.com/unicitynetwork/bft-core/core/rootchain/posreject"
+	"github.com/unicitynetwork/bft-core/evm/pos/reject"
+	"github.com/unicitynetwork/bft-core/evm/pos/state"
+	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 )
 
 // This exercises RejectResult at the consensus manager: a non-leader discovers a due result and offers it, the leader orders
@@ -91,7 +91,7 @@ func TestNoRejectionWhereTheBlockOrdersAHandoffRecordOrAlreadyHasOne(t *testing.
 func TestANonLeadersDueRejectionReachesTheLeaderAndIsOrderedBeforeAFreshPrepare(t *testing.T) {
 	cms := submissionCMs(t)
 	leader, other := cms[0], cms[1]
-	r := evmstatetest.LoadRejectable(t, "../evmstate/testdata/publication.json", "lost", 100_000)
+	r := evmstatetest.LoadRejectable(t, "../../../evm/pos/state/testdata/publication.json", "lost", 100_000)
 	var offered []*drctypes.PosControl
 	svc, err := posreject.New(posreject.Config{Deployment: testDeployment, Pins: r.Pins, Proofs: func([32]byte) evmstate.ProofSource { return r.Source },
 		Submit: func(ctx context.Context, c drctypes.PosControl, witness []byte) error {

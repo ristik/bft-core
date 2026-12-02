@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 )
 
 func sha256Bytes(b []byte) []byte {
@@ -55,12 +57,12 @@ type D3V1ToV2Case struct {
 }
 
 type D3Assignment struct {
-	Members           []Member `json:"members"`
-	TotalWeight       uint64   `json:"total_weight"`
-	MemberCount       int      `json:"member_count"`
-	RootThreshold     uint64   `json:"root_threshold"`      // floor(2W/3)+1
-	ShardThreshold    uint64   `json:"shard_threshold"`     // floor(W/2)+1
-	FaultyWeightBound uint64   `json:"faulty_weight_bound"` // W - root_threshold
+	Members           []epochtrust.Member `json:"members"`
+	TotalWeight       uint64              `json:"total_weight"`
+	MemberCount       int                 `json:"member_count"`
+	RootThreshold     uint64              `json:"root_threshold"`      // floor(2W/3)+1
+	ShardThreshold    uint64              `json:"shard_threshold"`     // floor(W/2)+1
+	FaultyWeightBound uint64              `json:"faulty_weight_bound"` // W - root_threshold
 }
 
 type D3ThresholdCase struct {
@@ -130,14 +132,14 @@ func d3Key(nodeID string) []byte {
 	return append([]byte{0x02}, h...)
 }
 
-func d3Member(nodeID string, weight uint64) Member {
-	return Member{StakingID: "stake-" + nodeID, NodeID: nodeID, ConsensusKey: d3Key(nodeID), Weight: weight}
+func d3Member(nodeID string, weight uint64) epochtrust.Member {
+	return epochtrust.Member{StakingID: "stake-" + nodeID, NodeID: nodeID, ConsensusKey: d3Key(nodeID), Weight: weight}
 }
 
 // d3Assignment is the baseline unequal-weight assignment used across the
 // D3 vectors: 5 members, weights 10/6/5/2/1, W = 24.
-func d3Assignment() WeightSet {
-	return WeightSet{
+func d3Assignment() epochtrust.WeightSet {
+	return epochtrust.WeightSet{
 		d3Member("root-a", 10),
 		d3Member("root-b", 6),
 		d3Member("root-c", 5),
@@ -149,9 +151,9 @@ func d3Assignment() WeightSet {
 func BuildD3Vectors() D3VectorSet {
 	ws := d3Assignment()
 	w, _ := ws.TotalWeight()
-	rt := RootQuorumThreshold(w)
-	st := ShardAttestationThreshold(w)
-	fb := FaultyWeightBound(w)
+	rt := epochtrust.RootQuorumThreshold(w)
+	st := epochtrust.ShardAttestationThreshold(w)
+	fb := epochtrust.FaultyWeightBound(w)
 
 	var vs D3VectorSet
 	vs.Assignment = D3Assignment{
@@ -195,9 +197,9 @@ func BuildD3Vectors() D3VectorSet {
 
 	// Quorum impossibility against the root threshold 17.
 	vs.Impossibility = []D3ImpossCase{
-		{CurrentWeight: 6, RemainingWeight: 8, Threshold: rt, Impossible: QuorumImpossible(6, 8, rt),
+		{CurrentWeight: 6, RemainingWeight: 8, Threshold: rt, Impossible: epochtrust.QuorumImpossible(6, 8, rt),
 			Note: "6 committed + 8 still unvoted = 14 < 17: this value can never reach quorum"},
-		{CurrentWeight: 10, RemainingWeight: 8, Threshold: rt, Impossible: QuorumImpossible(10, 8, rt),
+		{CurrentWeight: 10, RemainingWeight: 8, Threshold: rt, Impossible: epochtrust.QuorumImpossible(10, 8, rt),
 			Note: "10 + 8 = 18 >= 17: still possible"},
 	}
 
@@ -226,15 +228,15 @@ func BuildD3Vectors() D3VectorSet {
 	}
 
 	// Overflow / validation bounds.
-	overCap := WeightSet{d3Member("x", MaxMemberWeight+1)}
+	overCap := epochtrust.WeightSet{d3Member("x", epochtrust.MaxMemberWeight+1)}
 	_, overCapOK := overCap.TotalWeight()
-	huge := make(WeightSet, 300)
+	huge := make(epochtrust.WeightSet, 300)
 	for i := range huge {
-		huge[i] = d3Member(fmt.Sprintf("n%03d", i), MaxMemberWeight)
+		huge[i] = d3Member(fmt.Sprintf("n%03d", i), epochtrust.MaxMemberWeight)
 	}
 	_, hugeOK := huge.TotalWeight()
 	_, okSetOK := d3Assignment().TotalWeight()
-	_, emptyOK := WeightSet(nil).TotalWeight()
+	_, emptyOK := epochtrust.WeightSet(nil).TotalWeight()
 	vs.Overflow = []D3OverflowCase{
 		{Name: "within_bounds", OK: okSetOK, Note: "baseline assignment sums cleanly"},
 		{Name: "empty_assignment", OK: emptyOK, Note: "an empty assignment has no quorum denominator — TotalWeight returns (0, false), never (0, true)"},
@@ -251,12 +253,12 @@ func BuildD3Vectors() D3VectorSet {
 	emptyBody := goodBody
 	emptyBody.Members = nil
 	shortKey := goodBody
-	sk := append(WeightSet(nil), goodBody.Members...)
+	sk := append(epochtrust.WeightSet(nil), goodBody.Members...)
 	sk[0].ConsensusKey = sk[0].ConsensusKey[:16]
 	shortKey.Members = sk
 	for _, bv := range []struct {
 		name string
-		body TrustBaseBodyV2
+		body epochtrust.TrustBaseBodyV2
 	}{
 		{"well_formed", goodBody},
 		{"wrong_version", badVersion},
@@ -277,10 +279,10 @@ func BuildD3Vectors() D3VectorSet {
 	body := goodBody
 	same := body // same fields, rebuilt
 	mutated := body
-	mm := append(WeightSet(nil), body.Members...)
+	mm := append(epochtrust.WeightSet(nil), body.Members...)
 	mm[0].Weight++
 	mutated.Members = mm
-	mutated.RootThreshold = RootQuorumThreshold(func() uint64 { w, _ := mutated.Members.TotalWeight(); return w }())
+	mutated.RootThreshold = epochtrust.RootQuorumThreshold(func() uint64 { w, _ := mutated.Members.TotalWeight(); return w }())
 	vs.TrustBaseID = D3TrustBaseIDCase{
 		Note: "Identity is SHA-256(CBOR(body)) over the complete member records (staking id, node id, consensus key, weight; sorted by node id) " +
 			"plus thresholds/summary/change/predecessor hashes. It has no field for current-epoch signatures or the old-epoch endorsement witness.",
@@ -294,14 +296,14 @@ func BuildD3Vectors() D3VectorSet {
 	// Key binding: a consensus-key substitution and a staking-id swap each
 	// change the identity; two members sharing a consensus key are rejected.
 	keySub := body
-	ks := append(WeightSet(nil), body.Members...)
+	ks := append(epochtrust.WeightSet(nil), body.Members...)
 	ks[0].ConsensusKey = d3Key("attacker")
 	keySub.Members = ks
 	roleSwap := body
-	rsw := append(WeightSet(nil), body.Members...)
+	rsw := append(epochtrust.WeightSet(nil), body.Members...)
 	rsw[0].StakingID, rsw[1].StakingID = rsw[1].StakingID, rsw[0].StakingID
 	roleSwap.Members = rsw
-	dupKey := append(WeightSet(nil), d3Assignment()...)
+	dupKey := append(epochtrust.WeightSet(nil), d3Assignment()...)
 	dupKey[1].ConsensusKey = dupKey[0].ConsensusKey // two node ids, one key
 	vs.KeyBinding = D3KeyBindingCase{
 		Note:                    "The v2 body binds the complete member record; a key or role substitution changes the identity, and a shared consensus key across node ids is rejected by Validate.",
@@ -315,7 +317,7 @@ func BuildD3Vectors() D3VectorSet {
 
 	// v1 -> v2 first predecessor: a tagged transition, never raw v1 bytes.
 	v1Hash := sha256Bytes([]byte("legacy-v1-trust-base-including-signatures"))
-	pred, _ := FirstV2PredecessorHash(V1Anchor{Version: 1, NetworkID: 3, Epoch: 6, HashIncludingSigs: v1Hash})
+	pred, _ := epochtrust.FirstV2PredecessorHash(epochtrust.V1Anchor{Version: 1, NetworkID: 3, Epoch: 6, HashIncludingSigs: v1Hash})
 	vs.V1ToV2 = D3V1ToV2Case{
 		Note:               "The first v2 body's predecessor is SHA-256(CBOR([\"UNICITY_TRUSTBASE_V1_TO_V2\", network, epoch, v1Hash])). The v1 anchor hash (which by v1 rules folds in signatures) is bound through this explicit transition; the v2 encoder never re-encodes legacy bytes.",
 		V1AnchorHash:       hex.EncodeToString(v1Hash),
@@ -327,15 +329,15 @@ func BuildD3Vectors() D3VectorSet {
 }
 
 // d3Body is the baseline well-formed v2 body.
-func d3Body(rootThreshold uint64) TrustBaseBodyV2 {
-	return TrustBaseBodyV2{
-		Version: TrustBaseVersion, NetworkID: 3, Epoch: 7, EarliestActivation: 100_000,
+func d3Body(rootThreshold uint64) epochtrust.TrustBaseBodyV2 {
+	return epochtrust.TrustBaseBodyV2{
+		Version: epochtrust.TrustBaseVersion, NetworkID: 3, Epoch: 7, EarliestActivation: 100_000,
 		Members: d3Assignment(), RootThreshold: rootThreshold,
 		StateSummary: rep(0x5A, 32), ChangeRecordHash: rep(0xC3, 32), PredecessorHash: rep(0xD0, 32),
 	}
 }
 
-func idBytes(b TrustBaseBodyV2) []byte {
+func idBytes(b epochtrust.TrustBaseBodyV2) []byte {
 	h := b.Identity()
 	return h[:]
 }

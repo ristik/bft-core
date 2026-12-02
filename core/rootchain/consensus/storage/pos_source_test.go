@@ -34,7 +34,7 @@ func word32(b []byte, i int) uint64 {
 // successor block ends the freeze, the certified acknowledgement projects its record at the acknowledging block's progress and time,
 // and ordinary and empty blocks leave the committed digest alone.
 func TestRootSourceProjectsTheAcknowledgementOfACommittedAssignment(t *testing.T) {
-	genesis, err := NewGenesisBlock(5, crypto.SHA256, ProfileHandoff)
+	genesis, err := NewGenesisBlock(5, crypto.SHA256, GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	g := posOfBlock(t, genesis)
 	require.EqualValues(t, 1, g.Epoch)
@@ -63,7 +63,7 @@ func TestRootSourceProjectsTheAcknowledgementOfACommittedAssignment(t *testing.T
 
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	b7 := f.addSuccessorBlock(t, s, 7, anchor)
 	started := posOfBlock(t, b7)
@@ -170,7 +170,7 @@ func TestCommitRetainsTheProjectedRecords(t *testing.T) {
 	h := f.commitAssignment(t)
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	b7 := f.addSuccessorBlock(t, s, 7, anchor)
 	pending := b7.ShardState.States[f.shard]
@@ -290,7 +290,7 @@ func TestCommitRefusesToDropProjectedRecords(t *testing.T) {
 	h := f.commitAssignment(t)
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), ProfileHandoff)
+	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	b7 := f.addSuccessorBlock(t, s, 7, anchor)
 	pending := b7.ShardState.States[f.shard]

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
@@ -36,7 +37,7 @@ func TestAdapterV2ContinuesThroughCertifiedParents(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, uc.UnicitySeal.Sign(id.String(), c.Signer))
 			params := shardnode.RoundParams{Round: tr.Round, Parent: shardnode.BlockRef{Number: parent.Number, Hash: parent.Hash.Bytes(), StateRoot: parent.StateRoot.Bytes()}, AuthorizingCertificate: uc, AuthorizingTechnicalRecord: tr}
-			observation, err := rootinput.AuthenticateObservationV2(context.Background(), rootinput.ObservationContextV2{NetworkID: verifier.NetworkID, PartitionID: verifier.PartitionID, ShardID: verifier.ShardID, ShardConfHash: verifier.ShardConfHash, RootEpoch: verifier.RootEpoch, TrustBases: verifier.TrustBases}, uc, tr)
+			observation, err := rootinput.AuthenticateObservationV2(context.Background(), observation.ObservationContextV2{NetworkID: verifier.NetworkID, PartitionID: verifier.PartitionID, ShardID: verifier.ShardID, ShardConfHash: verifier.ShardConfHash, RootEpoch: verifier.RootEpoch, TrustBases: verifier.TrustBases}, uc, tr)
 			require.NoError(t, err)
 			snapshot, err := registryproof.Verify(verifier.GenesisOrigin.ProofContext(), parent.Hash, parent.Evidence)
 			require.NoError(t, err)

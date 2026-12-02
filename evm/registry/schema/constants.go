@@ -3,7 +3,11 @@ package vrschema
 import (
 	"fmt"
 
-	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 )
 
 // SchemaVersion is the version of this schema. Every vector file and the constants table carry it; any change to a frozen encoding or
@@ -33,7 +37,6 @@ const (
 
 // EVM-side domain texts; the domain word is keccak256(text).
 const (
-	GenesisResultText   = "unicity.vr.genesis-result.v1"
 	RegistryNativeText  = "unicity.vr.registry-native.v1"
 	MembersDomainText   = "unicity.vr.members.v1"
 	ChangesDomainText   = "unicity.vr.changes.v1"
@@ -43,28 +46,26 @@ const (
 	BindingDomainText   = "unicity.vr.binding"
 	P85ExposureText     = "unicity.p85.exposure"
 	PoaModuleTagText    = "unicity.vr.poa.v1"
-	RulePrefix          = "unicity.rule/"
+	RulePrefix          = epochrules.RulePrefix
 	RetirementV2Text    = "unicity.seal-registry/records.retirement.v2"
 	RetirementEventText = "RetirementRequested(uint64,uint64)"
 )
 
 // Root-side (CBOR, SHA-256) domain texts.
 const (
-	ChangePoPDomain      = "UNICITY_VR_CHANGE_POP"
-	IntentDomain         = "UNICITY_VR_HANDOFF_INTENT"
-	AssemblyDomain       = "UNICITY_VR_HANDOFF_ASSEMBLY"
-	ReadinessDomain      = "UNICITY_VR_READINESS"
-	RuleSupportDomain    = "UNICITY_VR_RULE_SUPPORT"
+	ChangePoPDomain = "UNICITY_VR_CHANGE_POP"
+	IntentDomain    = "UNICITY_VR_HANDOFF_INTENT"
+	AssemblyDomain  = "UNICITY_VR_HANDOFF_ASSEMBLY"
+	ReadinessDomain = "UNICITY_VR_READINESS"
+
 	RuleSupportSetDomain = "UNICITY_VR_RULE_SUPPORT_SET"
 	CertificateDomain    = "UNICITY_VR_VIEW_CERTIFICATE"
 	FreezeDomain         = "UNICITY_VR_FREEZE"
 	VRControlTag         = "UNICITY_VR_CONTROL"
-	BackoffDomain        = "UNICITY_VR_HANDOFF_BACKOFF"
 )
 
 // Derived constant words.
 var (
-	GenesisResult     = DomainWord(GenesisResultText)
 	RegistryNative    = DomainWord(RegistryNativeText)
 	MembersDomain     = DomainWord(MembersDomainText)
 	ChangesDomain     = DomainWord(ChangesDomainText)
@@ -82,36 +83,29 @@ var (
 
 // Rule and premise constants (design section 10).
 const (
-	Lifetime              = 16_384 // ResultReservationLifetimeProgress; provisional (design section 13)
-	DelayRounds           = 2_000
-	DelaySeconds          = 3_600
-	MaxPendingChanges     = 32
-	MaxBoundRootSide      = 8
-	MaxBoundTotal         = 16
-	MaxBoundPayload       = 64 * 1024
-	MaxChangePayload      = 16 * 1024
-	MaxPendingForce       = 4
-	MaxCommittee          = 16
-	MinEpochGap           = 100
-	ComposerPool          = 6
-	ComposerTrials        = 64
-	MaxHolders            = 8
-	MaxActivations        = rules.MaxActivations
-	MaxGenesisActivations = rules.MaxGenesisActivations
-	SupportMembers        = 16
+	Lifetime          = 16_384 // ResultReservationLifetimeProgress; provisional (design section 13)
+	DelayRounds       = 2_000
+	DelaySeconds      = 3_600
+	MaxPendingChanges = 32
+	MaxBoundRootSide  = 8
+	MaxBoundTotal     = 16
+	MaxBoundPayload   = 64 * 1024
+	MaxChangePayload  = 16 * 1024
+	MaxPendingForce   = 4
+
+	MinEpochGap    = 100
+	ComposerPool   = 6
+	ComposerTrials = 64
+
 	// SupportRules is one rule per entry a full root schedule can make due: every governance entry and every genesis one.
-	SupportRules        = MaxActivations + MaxGenesisActivations
+
 	RecordsPerRootBlock = 32
 	MetadataStaticGas   = 50_000
 	GasMarginNum        = 5
 	GasMarginDen        = 4
-	T0Seconds           = 10
-	LMax                = 9
-	SatExponent         = 37
-	SatSeconds          = uint64(1) << 40
-	EarliestOffset      = 16
-	PrepareLapse        = 24
-	PrepareCooldown     = 48
+
+	EarliestOffset = 16
+
 	ActivationFloor     = 24 + 8
 	RetainedViews       = 4
 	BufferedAhead       = 2
@@ -131,8 +125,7 @@ const (
 	MaxClockSkewSeconds = 30
 	LocalTimeoutSeconds = 10
 	// Premises: assumptions liveness claims depend on, never validity rules.
-	PremiseRhoNum   = 1
-	PremiseRhoDen   = 10_000
+
 	PremiseGf       = 8
 	PremiseTauTgtMS = 450
 	PremiseCFz      = 32
@@ -175,7 +168,7 @@ type Constant struct {
 	Owner string `json:"owner"`
 }
 
-func hx(w Word) string { return fmt.Sprintf("0x%x", w[:]) }
+func hx(w vrword.Word) string { return fmt.Sprintf("0x%x", w[:]) }
 
 // ConstantsTable is the one canonical constants table of schema v1, in the order of the specification.
 func ConstantsTable() []Constant {
@@ -188,7 +181,7 @@ func ConstantsTable() []Constant {
 		{"VALIDATOR_REGISTRY", a(ValidatorRegistry), "genesis", "VR"},
 		{"VR_NAMESPACE", hx(VRNamespace), "schema", "VR"},
 		{"LIABILITY_NAMESPACE", hx(LiabilityNS), "schema", "holders"},
-		{"GENESIS_RESULT", hx(GenesisResult), "schema", "VR, roots"},
+		{"GENESIS_RESULT", hx(rootregistry.GenesisResult), "schema", "VR, roots"},
 		{"REGISTRY_NATIVE", hx(RegistryNative), "schema", "VR, roots"},
 		{"MEMBERS_DOMAIN", hx(MembersDomain), "schema", "VR, roots"},
 		{"CHANGES_DOMAIN", hx(ChangesDomain), "schema", "VR, roots"},
@@ -209,7 +202,7 @@ func ConstantsTable() []Constant {
 		{"MAX_BOUND_PAYLOAD", d(MaxBoundPayload), "rule", "VR, roots"},
 		{"MAX_CHANGE_PAYLOAD", d(MaxChangePayload), "rule", "VR"},
 		{"MAX_PENDING_FORCE_REMOVE", d(MaxPendingForce), "rule", "VR"},
-		{"MAX_COMMITTEE", d(MaxCommittee), "rule", "roots, VR"},
+		{"MAX_COMMITTEE", d(backoff.MaxCommittee), "rule", "roots, VR"},
 		{"MIN_EPOCH_GAP", d(MinEpochGap), "rule", "VR, modules"},
 		{"FORCE_DEADLINE", "maxElectionInterval + 2*LIFETIME", "rule", "VR"},
 		{"STALL_DEADLINE", "maxElectionInterval + 2*LIFETIME", "rule", "VR"},
@@ -217,8 +210,8 @@ func ConstantsTable() []Constant {
 		{"POP_WINDOW", d(PoPWindow), "rule", "roots"},
 		{"COMPOSER_POOL", d(ComposerPool), "rule", "PoA"},
 		{"COMPOSER_TRIALS", d(ComposerTrials), "rule", "PoA"},
-		{"MAX_HOLDERS", d(MaxHolders), "rule", "VR"},
-		{"MAX_ACTIVATIONS", d(MaxActivations), "rule", "VR"},
+		{"MAX_HOLDERS", d(recordcodec.MaxHolders), "rule", "VR"},
+		{"MAX_ACTIVATIONS", d(epochrules.MaxActivations), "rule", "VR"},
 		// the shared (VR) figure: 16 members x 64 governance rules. A root that opted into the root-only genesis schedule entry holds
 		// SupportRules = 65 rules; that root-only bound is pinned in rootchain/consensus/storage/testdata/handoff-expiry-vectors.json
 		// (bft-core#1398), not in this vector, which is byte-for-byte shared with the contracts.
@@ -233,11 +226,11 @@ func ConstantsTable() []Constant {
 		{"CUSTODY_HOLDER_INDEX", "0", "rule", "VR, PoS prototype"},
 		{"pi_max", "enforced per-message verification budget (value fixed by VT-05b)", "rule", "roots"},
 		{"GAS_MARGIN", "measured compound worst case * 5/4", "rule", "profile"},
-		{"T0", d(T0Seconds) + " s", "rule", "roots"},
-		{"LMAX", d(LMax), "rule", "roots"},
+		{"T0", d(backoff.T0Seconds) + " s", "rule", "roots"},
+		{"LMAX", d(backoff.LMax), "rule", "roots"},
 		{"TIMEOUT_SATURATION", "exponent >= 37 or T > 2^40 s: never", "rule", "roots"},
 		{"EARLIEST_ACTIVATION_OFFSET", d(EarliestOffset), "rule", "roots"},
-		{"PREPARE_LAPSE", d(PrepareLapse), "existing", "roots"},
+		{"PREPARE_LAPSE", d(backoff.PrepareLapse), "existing", "roots"},
 		{"PREPARE_COOLDOWN", "dead after > 48", "existing", "roots"},
 		{"ACTIVATION_FLOOR", "24 + 8", "existing", "roots"},
 		{"RETAINED_VIEWS / BUFFERED_AHEAD / INTENTS", "4 / 2 / 2", "rule", "nodes, roots"},

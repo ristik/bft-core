@@ -1,6 +1,10 @@
 package vrschema
 
-import "sort"
+import (
+	"sort"
+
+	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+)
 
 // ViewTrace is a scripted single view transition v -> v+1 under the reference timing model of the view vectors. Times are real
 // milliseconds; UC times are integer seconds. Roots have weight 1. A root's seen time is when it first held the opening commit of v
@@ -42,8 +46,8 @@ func Quorum(n int) int { return 2*n/3 + 1 }
 // Judge evaluates the trace.
 func (t ViewTrace) Judge() ViewJudgment {
 	var j ViewJudgment
-	j.TSeconds, j.Never = ViewTimeoutSeconds(t.Level, t.View, t.Assemblers)
-	at, never := Deadline(t.OpenUCTime, t.Level, t.View, t.Assemblers)
+	j.TSeconds, j.Never = backoff.ViewTimeoutSeconds(t.Level, t.View, t.Assemblers)
+	at, never := backoff.Deadline(t.OpenUCTime, t.Level, t.View, t.Assemblers)
 	if t.TOverride != 0 {
 		j.TSeconds, j.Never, at, never = t.TOverride, false, t.OpenUCTime+t.TOverride, false
 	}
@@ -51,7 +55,7 @@ func (t ViewTrace) Judge() ViewJudgment {
 	if j.Never {
 		return j
 	}
-	j.ResidenceWaitMs = ResidenceWaitMillis(j.TSeconds)
+	j.ResidenceWaitMs = backoff.ResidenceWaitMillis(j.TSeconds)
 	byz := map[int]bool{}
 	for _, b := range t.Byzantine {
 		byz[b] = true

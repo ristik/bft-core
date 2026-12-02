@@ -34,7 +34,7 @@ func Test_RootFromCommittedHeadKeepsPartitionParams(t *testing.T) {
 		require.Equal(t, rsmt, params(bs, 1))
 		require.Empty(t, params(bs, 2))
 		// and what was written is what a restart loads
-		restarted, err := New(crypto.SHA256, db, c.orch, c.log)
+		restarted, err := New(crypto.SHA256, db, c.orch, c.log, GenesisPins{})
 		require.NoError(t, err)
 		require.Equal(t, rsmt, params(restarted, 1))
 	})

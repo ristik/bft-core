@@ -1,8 +1,5 @@
 package cmd
 
-// The round-2 review mutations of https://github.com/ristik/bft-core/pull/1182, permanent: every inconsistent generation is refused
-// against an unmodified control that passes, and the benign variants the review named are accepted.
-
 import (
 	"bytes"
 	"sort"
@@ -12,6 +9,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -149,8 +147,8 @@ func TestTheRound2MutationsAreRefused(t *testing.T) {
 		{"storage: VR module TAG V+16", func(v *vrVerifyInput) { bumpSlot(t, v, vr, vrschema.VRSlot(16), 1) }},
 		{"storage: VR gas bounds V+18", func(v *vrVerifyInput) { bumpSlot(t, v, vr, vrschema.VRSlot(18), 1) }},
 		{"storage: VR status (root epoch)", func(v *vrVerifyInput) { bumpSlot(t, v, vr, vrschema.VRSlot(vrschema.SlotStatus), 1) }},
-		{"storage: PoA members length", func(v *vrVerifyInput) { bumpSlot(t, v, vrGenesisAddress(7), vrschema.U64(1), 1) }},
-		{"storage: facet gets a slot", func(v *vrVerifyInput) { setSlot(t, v, vrGenesisAddress(5), vrschema.U64(0), "0x01") }},
+		{"storage: PoA members length", func(v *vrVerifyInput) { bumpSlot(t, v, vrGenesisAddress(7), vrword.U64(1), 1) }},
+		{"storage: facet gets a slot", func(v *vrVerifyInput) { setSlot(t, v, vrGenesisAddress(5), vrword.U64(0), "0x01") }},
 		{"storage: zero-valued extra slot on VR (must be benign)", func(v *vrVerifyInput) { setSlot(t, v, vr, vrschema.VRSlot(30), "0x00") }},
 		// ---- ureth argument vector
 		{"ureth: --unicity.fee-collector=0x..fd appended", func(v *vrVerifyInput) {

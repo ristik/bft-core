@@ -19,7 +19,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -28,7 +30,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -137,7 +139,7 @@ type Fixture struct {
 	Genesis         [32]byte
 	OldNodes        []*testutils.TestNode
 	NewNodes        []*testutils.TestNode // the successor committee in member order: the first three are old members
-	Members         evmroot.WeightSet
+	Members         epochtrust.WeightSet
 	Body            q3format.BodyV3
 	Evidence        q3format.Evidence
 	Receipts        []q3format.Receipt
@@ -301,7 +303,7 @@ func New(t *testing.T, o Options) *Fixture {
 		require.NoError(t, err)
 		key, err := verifier.MarshalPublicKey()
 		require.NoError(t, err)
-		f.Members = append(f.Members, evmroot.Member{StakingID: fmt.Sprintf("stake-%d", i), NodeID: n.PeerConf.ID.String(), ConsensusKey: key, Weight: o.Weights[i]})
+		f.Members = append(f.Members, epochtrust.Member{StakingID: fmt.Sprintf("stake-%d", i), NodeID: n.PeerConf.ID.String(), ConsensusKey: key, Weight: o.Weights[i]})
 	}
 	var total uint64
 	for _, w := range o.Weights {
@@ -315,7 +317,7 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	body := q3format.BodyV3{Network: Network, Epoch: bodyEpoch, EarliestActivation: aMin, Members: f.Members, RootThreshold: total*2/3 + 1,
 		StateSummary: bytes.Repeat([]byte{0x22}, 32), PredecessorHash: prior, Config: cfg}
-	operator, err := evmroot.D4OperatorCandidateDigest(f.Members)
+	operator, err := handoffstate.D4OperatorCandidateDigest(f.Members)
 	require.NoError(t, err)
 	var shardConf *types.PartitionDescriptionRecord
 	genesisEVM, validators := testutils.CreateTestNodes(t, len(f.Old.RootNodes))
@@ -363,7 +365,7 @@ func New(t *testing.T, o Options) *Fixture {
 	if o.Assignment {
 		operator = f.assignment(t, o, oldID)
 	}
-	body.ChangeRecordHash = evmroot.D4CandidateContextHash(Network, oldID, attempt, operator[:], body.EarliestActivation)
+	body.ChangeRecordHash = handoffstate.D4CandidateContextHash(Network, oldID, attempt, operator[:], body.EarliestActivation)
 	require.NoError(t, body.Validate())
 	f.Body = body
 	bodyID := body.Identity()
@@ -392,10 +394,10 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 
 	f.Evidence = q3format.Evidence{Summary: bytes.Clone(body.StateSummary), FrozenParent: bytes.Clone(o.Frozen), CandidateDigest: operator[:]}
-	record := evmroot.OrderedHandoffRecord{Network: Network, Epoch: oldEpoch, Attempt: attempt, OrderedRound: ordered, ActivationRound: activate,
+	record := handoffstate.OrderedHandoffRecord{Network: Network, Epoch: oldEpoch, Attempt: attempt, OrderedRound: ordered, ActivationRound: activate,
 		PredecessorBodyID: oldID, NextBodyID: bodyID[:], SuccessorTRHash: trHash, Kind: "commit",
-		FrozenID: evmroot.D4FrozenID(bodyID[:], f.Evidence.Summary, f.Evidence.FrozenParent, f.Evidence.CandidateDigest, attempt, oldID)}
-	control := evmroot.ControlState{Network: Network, Epoch: oldEpoch, Attempt: attempt, OrderedRound: ordered, PredecessorBodyID: oldID, Phase: "committed",
+		FrozenID: handoffstate.D4FrozenID(bodyID[:], f.Evidence.Summary, f.Evidence.FrozenParent, f.Evidence.CandidateDigest, attempt, oldID)}
+	control := handoffstate.ControlState{Network: Network, Epoch: oldEpoch, Attempt: attempt, OrderedRound: ordered, PredecessorBodyID: oldID, Phase: "committed",
 		RecordBytes: record.Bytes(), PreviousDigest: bytes.Repeat([]byte{4}, 32), FrozenParent: bytes.Clone(o.Frozen), Pos: bytes.Clone(o.SourceState), VR: bytes.Clone(o.ControlVR)}
 	key := types.PartitionShardID{PartitionID: PartitionID, ShardID: types.ShardID{}.Key()}
 	states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: state}, Changed: storage.ShardSet{key: {}}, Control: &control}
@@ -408,7 +410,7 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	tree, _, err := states.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
-	path, err := tree.Certificate(evmroot.D4ControlPartition)
+	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 	stamp := types.NewTimestamp()
 	vote := &rctypes.RoundInfo{Version: 1, RoundNumber: o.CommitSealRound + 1, ParentRoundNumber: o.CommitSealRound, Epoch: oldEpoch, Timestamp: stamp, CurrentRootHash: tree.RootHash()}
@@ -456,7 +458,7 @@ func New(t *testing.T, o Options) *Fixture {
 			require.NoError(t, err)
 		}
 	}
-	f.Proof = handoff.OldCommitProof{Profile: evmroot.D4Profile, Record: record, Control: control, ControlPath: path, CommitQC: qc}
+	f.Proof = handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: control, ControlPath: path, CommitQC: qc}
 	f.ProofBytes, err = types.Cbor.Marshal(f.Proof)
 	require.NoError(t, err)
 	// the old committee's certificates of the checkpoint: what the shard's last certified record becomes
@@ -526,9 +528,9 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 	if o.Recovery {
 		return f.recoveryAssignment(t, o, oldID)
 	}
-	root := make([]evmassign.RootMember, len(f.Members))
+	root := make([]epochtrust.RootMember, len(f.Members))
 	for i, m := range f.Members {
-		root[i] = evmassign.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight}
+		root[i] = epochtrust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight}
 	}
 	sort.Slice(root, func(i, j int) bool { return root[i].NodeID < root[j].NodeID })
 	if o.CandidateRootWeights != nil {
@@ -590,14 +592,14 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 		validators[i] = keys[i].info
 		f.EVMSigners[keys[i].info.NodeID] = signer
 	}
-	succ, err := evmassign.NewSuccessor(f.ShardConf, validators)
+	succ, err := epochtrust.NewSuccessor(f.ShardConf, validators)
 	require.NoError(t, err)
 	f.Successor = succ
 	ctx := evmassign.PoPContext{Network: Network, Attempt: attempt}
 	copy(ctx.Predecessor[:], oldID)
-	var bindings []evmassign.Binding
+	var bindings []epochtrust.Binding
 	for i, k := range keys {
-		bindings = append(bindings, evmassign.Binding{RootNodeID: root[i].NodeID, EVMNodeID: k.info.NodeID})
+		bindings = append(bindings, epochtrust.Binding{RootNodeID: root[i].NodeID, EVMNodeID: k.info.NodeID})
 	}
 	f.Identities = identityfix.Identities(root, succ, bindings)
 	var err2 error
@@ -608,16 +610,16 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 	if o.After != nil { // K is the last acknowledged committee: the pending primary does not change it
 		f.Incumbent, f.BaseAssignment = o.After.Incumbent, o.After.BaseAssignment
 	} else {
-		var incRoot []evmassign.RootMember
-		var incBindings []evmassign.Binding
+		var incRoot []epochtrust.RootMember
+		var incBindings []epochtrust.Binding
 		for i, v := range f.ShardConf.Validators {
 			verifier, err := f.OldNodes[i].Signer.Verifier()
 			require.NoError(t, err)
 			key, err := verifier.MarshalPublicKey()
 			require.NoError(t, err)
 			id := f.OldNodes[i].PeerConf.ID.String()
-			incRoot = append(incRoot, evmassign.RootMember{NodeID: id, Key: key, Weight: v.Stake})
-			incBindings = append(incBindings, evmassign.Binding{RootNodeID: id, EVMNodeID: v.NodeID})
+			incRoot = append(incRoot, epochtrust.RootMember{NodeID: id, Key: key, Weight: v.Stake})
+			incBindings = append(incBindings, epochtrust.Binding{RootNodeID: id, EVMNodeID: v.NodeID})
 		}
 		f.Incumbent = identityfix.Identities(incRoot, f.ShardConf, incBindings)
 		incDigest, err2 := evmassign.IdentitiesDigest(f.Incumbent)
@@ -635,7 +637,7 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 	sort.Slice(pops, func(i, j int) bool { return pops[i].NodeID < pops[j].NodeID }) // proofs follow the validators' NodeID order
 	raw, err := types.Cbor.Marshal(succ)
 	require.NoError(t, err)
-	old, err := evmassign.PDRHash(f.ShardConf)
+	old, err := epochtrust.PDRHash(f.ShardConf)
 	require.NoError(t, err)
 	c := evmassign.Candidate{Version: evmassign.CandidateVersion, Kind: evmassign.KindPrimary, Network: Network, Predecessor: bytes.Clone(oldID), Attempt: attempt, RootMembers: root,
 		OldShardEpoch: f.ShardConf.Epoch, OldActiveHash: old[:], Assignment: raw, PoPs: pops, Bindings: bindings, Identities: f.Identities, Authorization: f.Authorization}
@@ -684,7 +686,7 @@ func (f *Fixture) recoveryAssignment(t *testing.T, o Options, oldID []byte) [32]
 	}
 	raw, err := types.Cbor.Marshal(succ)
 	require.NoError(t, err)
-	old, err := evmassign.PDRHash(f.ShardConf)
+	old, err := epochtrust.PDRHash(f.ShardConf)
 	require.NoError(t, err)
 	c := evmassign.Candidate{Version: evmassign.CandidateVersion, Kind: evmassign.KindRecovery, Network: Network, Predecessor: bytes.Clone(oldID), Attempt: attempt,
 		RootMembers: root, OldShardEpoch: f.ShardConf.Epoch, OldActiveHash: old[:], Assignment: raw, Bindings: bindings, Identities: lc.Identities,

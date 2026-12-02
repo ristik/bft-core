@@ -1,8 +1,5 @@
 package b1paired_test
 
-// Real-path coverage of the permanent registry's acknowledgement block: the q3active history of three root epochs, rootinput.DeriveV2,
-// B1Config.Derive and b1state.Admit.
-
 import (
 	"bytes"
 	"context"
@@ -21,10 +18,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/b1registry"
 	"github.com/unicitynetwork/bft-core/b1state"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-core/evm/registry/pairedadmission"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection/authority"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-core/internal/testutils/b1fixture"
@@ -68,7 +68,7 @@ func newThreeEpochs(t *testing.T) *threeEpochs {
 	require.NoError(t, err)
 	parent, err := registryproof.Verify(g.ProofContext(), g.EVMGenesisHash(), g.Evidence())
 	require.NoError(t, err)
-	pair := &b1paired.Config{Profile: p, Authority: rt.B1Authority(), Records: b1fixture.EmptyRecords{UCTime: p.GenesisUCTime}, Proofs: func(_ context.Context, _ registryproof.Snapshot, keys []common.Hash) ([][][]byte, error) {
+	pair := &b1paired.Config{Profile: p, Authority: b1runtime.Authority(rt), Records: b1fixture.EmptyRecords{UCTime: p.GenesisUCTime}, Proofs: func(_ context.Context, _ registryproof.Snapshot, keys []common.Hash) ([][][]byte, error) {
 		return g.B1Proofs(keys), nil
 	}}
 	obs := func(epoch, round uint64) rootinput.VerifiedObservationV2 {
@@ -88,7 +88,7 @@ func newThreeEpochs(t *testing.T) *threeEpochs {
 		for _, node := range nodes[:count] {
 			require.NoError(t, uc.UnicitySeal.Sign(node.PeerConf.ID.String(), node.Signer))
 		}
-		o, err := rootinput.AuthenticateHistoricalObservationV2(ctx, rootinput.ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardConfHash: g.FullShardConfHash().Bytes(), RootEpoch: 3, EpochAuthority: installedEpoch(3), TrustBases: rt.Trust(nil)}, uc, tr)
+		o, err := rootinput.AuthenticateHistoricalObservationV2(ctx, observation.ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardConfHash: g.FullShardConfHash().Bytes(), RootEpoch: 3, EpochAuthority: installedEpoch(3), TrustBases: rt.Trust(nil)}, uc, tr)
 		require.NoError(t, err)
 		return o
 	}
@@ -206,7 +206,7 @@ func TestSpanTwoSupersessionAcknowledgementInstallsBothEntriesInOneBlock(t *test
 	for _, node := range e.second.NewNodes[:2] {
 		require.NoError(t, uc.UnicitySeal.Sign(node.PeerConf.ID.String(), node.Signer))
 	}
-	o, err := rootinput.AuthenticateHistoricalObservationV2(context.Background(), rootinput.ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardConfHash: conf2[:], RootEpoch: 3, EpochAuthority: installedEpoch(3), TrustBases: e.rt.Trust(nil)}, uc, tr)
+	o, err := rootinput.AuthenticateHistoricalObservationV2(context.Background(), observation.ObservationContextV2{NetworkID: 5, PartitionID: 8, ShardConfHash: conf2[:], RootEpoch: 3, EpochAuthority: installedEpoch(3), TrustBases: e.rt.Trust(nil)}, uc, tr)
 	require.NoError(t, err)
 
 	c := rootinput.ContextV2{Context: context.Background(), B1: e.pair, Genesis: e.origin, Parent: e.parent, Round: 1, ParentHash: frozen.Bytes(), TransitionsPending: true, Transition: encoded}
@@ -235,7 +235,7 @@ func TestSpanTwoSupersessionAcknowledgementInstallsBothEntriesInOneBlock(t *test
 	}(), 1)
 	c.Parent, c.ParentHash = other, other.ParentHash().Bytes()
 	_, err = rootinput.DeriveV2(c, o)
-	require.ErrorIs(t, err, rootinput.ErrV2Context)
+	require.ErrorIs(t, err, observation.ErrV2Context)
 
 	// span 3 cannot be folded (the root refuses the chain too: storage.CheckSupersessionChainLength)
 	s3 := step(3, 2, conf2, conf(withParam("3")), 6)
@@ -300,7 +300,7 @@ func TestDeriveRequiresEveryNewEntryToBeProvenAbsent(t *testing.T) {
 func (e *threeEpochs) entryWords(t *testing.T, epoch uint64) map[common.Hash]common.Hash {
 	h, err := e.pair.Authority.B1History(15)
 	require.NoError(t, err)
-	history, err := h.B1Entries(15)
+	history, err := b1projection.Entries(h, 15)
 	require.NoError(t, err)
 	entry := history[epoch-history[0].Epoch]
 	w, err := b1state.EntryStorage(entry)

@@ -4,6 +4,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
@@ -65,10 +68,10 @@ func TestAdmissionRefusesOnePerItem(t *testing.T) {
 		}},
 		{"6 EVM shard unacknowledged at the Freeze block", ErrAckGate, func(w *world, a *Admission) { a.EVMAcked = false }},
 		{"7 activation time gate", ErrActivation, func(w *world, a *Admission) {
-			a.Fold.Schedule = []vrschema.Activation{{RuleID: vrschema.RuleID("r"), RootEpoch: 3, NotBeforeUcTime: 5000, State: vrschema.ActActive, ChangeID: 1}}
+			a.Fold.Schedule = []epochrules.Activation{{RuleID: vrschema.RuleID("r"), RootEpoch: 3, NotBeforeUcTime: 5000, State: epochrules.ActActive, ChangeID: 1}}
 		}},
 		{"7 rule support", ErrActivation, func(w *world, a *Admission) {
-			a.Fold.Schedule = []vrschema.Activation{{RuleID: vrschema.RuleID("r"), RootEpoch: 3, State: vrschema.ActActive, ChangeID: 1}}
+			a.Fold.Schedule = []epochrules.Activation{{RuleID: vrschema.RuleID("r"), RootEpoch: 3, State: epochrules.ActActive, ChangeID: 1}}
 		}},
 		{"8 Inconsistent", ErrInconsistent, func(w *world, a *Admission) { a.State.Status.Health = vrschema.HealthInconsistent }},
 		{"9 a readiness missing", ErrCertificate, func(w *world, a *Admission) {
@@ -100,7 +103,7 @@ func TestAdmissionRefusesOnePerItem(t *testing.T) {
 // REGISTRY_NATIVE, so it passes both item 3 and the recovery authorization's nonzero rule in item 5, continuity still applied.
 func TestNativeOutputsAreExemptFromLimits(t *testing.T) {
 	w := newWorld(t)
-	w.snap, w.pol, w.native = vrschema.Word{}, vrschema.Word{}, true
+	w.snap, w.pol, w.native = vrword.Word{}, vrword.Word{}, true
 	w.build()
 	w.state.Limits = vrschema.CommitteeLimits{NMin: 5, NTarget: 5, NMax: 7}
 	a := w.admission()
@@ -109,7 +112,7 @@ func TestNativeOutputsAreExemptFromLimits(t *testing.T) {
 	// the recovery path: the authorization the native J publishes is the one a recovery reproduces
 	_, err = w.cand.Authorization.Digest()
 	require.NoError(t, err)
-	installed, err := evmassign.Activate(w.succ, 40)
+	installed, err := epochtrust.Activate(w.succ, 40)
 	require.NoError(t, err)
 	_, _, _, _, err = evmassign.DeriveRecovery(evmassign.Head{Candidate: V5Of(w.cand), Successor: w.succ}, installed)
 	require.NoError(t, err)

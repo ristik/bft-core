@@ -20,12 +20,14 @@ import (
 	"github.com/unicitynetwork/bft-core/b1registry"
 	"github.com/unicitynetwork/bft-core/b1state"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+	"github.com/unicitynetwork/bft-core/internal/b1authority"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -43,7 +45,7 @@ func (emptyRecords) Record(uint64) (rootrecords.Record, error) {
 	return rootrecords.Record{}, errors.New("the source log is empty")
 }
 
-func (e emptyRecords) Cursor(context.Context, evmroot.RootOriginV2) (rootrecords.Cursor, error) {
+func (e emptyRecords) Cursor(context.Context, observation.RootOriginV2) (rootrecords.Cursor, error) {
 	return rootrecords.Cursor{UCTime: e.UCTime}, nil
 }
 
@@ -91,7 +93,7 @@ func TestDeriveWorkDoesNotGrowWithThePermanentHistory(t *testing.T) {
 		round := ent.Start() + 1
 
 		// the parent: the genesis registry words with the open tip's entry, the cursors at the tip and a usable origin on it
-		entries, err := hist.B1EntriesFrom(round, tip, 0)
+		entries, err := b1projection.EntriesFrom(hist, round, tip, 0)
 		require.NoError(t, err)
 		words := g.B1Words()
 		ew, err := b1state.EntryStorage(entries[0])
@@ -114,10 +116,23 @@ func TestDeriveWorkDoesNotGrowWithThePermanentHistory(t *testing.T) {
 		for _, node := range second.NewNodes[:2] {
 			require.NoError(t, uc.UnicitySeal.Sign(node.PeerConf.ID.String(), node.Signer))
 		}
-		o, err := rootinput.AuthenticateHistoricalObservationV2(context.Background(), rootinput.ObservationContextV2{NetworkID: 5, PartitionID: 8,
+		o, err := rootinput.AuthenticateHistoricalObservationV2(context.Background(), observation.ObservationContextV2{NetworkID: 5, PartitionID: 8,
 			ShardConfHash: g.FullShardConfHash().Bytes(), RootEpoch: epoch, EpochAuthority: installedAt(epoch), TrustBases: rt.Trust(nil)}, uc, tr)
 		require.NoError(t, err)
-		pair := &rootinput.B1Config{Profile: p, Authority: rt.B1Authority(), Records: emptyRecords{UCTime: p.GenesisUCTime},
+		authority := b1authority.Bind(nil, func(origin, from uint64, limit int) (*q3format.History, []b1state.Entry, error) {
+			h := rt.History()
+			entries, err := b1projection.EntriesFrom(h, origin, from, limit)
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, entry := range entries {
+				if err := rt.Admit(entry.Epoch); err != nil {
+					return nil, nil, err
+				}
+			}
+			return h, entries, nil
+		})
+		pair := &rootinput.B1Config{Profile: p, Authority: authority, Records: emptyRecords{UCTime: p.GenesisUCTime},
 			Proofs: func(_ context.Context, _ registryproof.Snapshot, keys []common.Hash) ([][][]byte, error) {
 				return prove(keys), nil
 			}}

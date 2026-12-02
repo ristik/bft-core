@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
@@ -60,19 +61,19 @@ func installedPDR(t *testing.T) *types.PartitionDescriptionRecord {
 // EVM validators of root entities "r-x", and returns the files, the records and their digest. K is a fabricated incumbent.
 func identityFixture(t *testing.T, dir string, installed *types.PartitionDescriptionRecord, succ *types.PartitionDescriptionRecord, predecessor []byte) (idsFile, authFile string, ids []evmassign.Identity, digest [32]byte) {
 	t.Helper()
-	var root []evmassign.RootMember
-	var bindings []evmassign.Binding
+	var root []epochtrust.RootMember
+	var bindings []epochtrust.Binding
 	for i, v := range succ.Validators {
 		id := "r-" + strings.TrimPrefix(v.NodeID, "ev-")
-		root = append(root, evmassign.RootMember{NodeID: id, Key: bytes.Repeat([]byte{byte(0x30 + i)}, 33), Weight: v.Stake})
-		bindings = append(bindings, evmassign.Binding{RootNodeID: id, EVMNodeID: v.NodeID})
+		root = append(root, epochtrust.RootMember{NodeID: id, Key: bytes.Repeat([]byte{byte(0x30 + i)}, 33), Weight: v.Stake})
+		bindings = append(bindings, epochtrust.Binding{RootNodeID: id, EVMNodeID: v.NodeID})
 	}
 	ids = identityfix.Identities(root, succ, bindings)
 	var err error
 	digest, err = evmassign.IdentitiesDigest(ids)
 	require.NoError(t, err)
-	incumbent := identityfix.Identities([]evmassign.RootMember{{NodeID: "r-old", Key: bytes.Repeat([]byte{0x20}, 33), Weight: 1}}, installed,
-		[]evmassign.Binding{{RootNodeID: "r-old", EVMNodeID: installed.Validators[0].NodeID}})
+	incumbent := identityfix.Identities([]epochtrust.RootMember{{NodeID: "r-old", Key: bytes.Repeat([]byte{0x20}, 33), Weight: 1}}, installed,
+		[]epochtrust.Binding{{RootNodeID: "r-old", EVMNodeID: installed.Validators[0].NodeID}})
 	incDigest, err := evmassign.IdentitiesDigest(incumbent)
 	require.NoError(t, err)
 	base, err := evmassign.AssignmentHash(installed, incDigest)
@@ -89,8 +90,8 @@ func TestEVMAssignmentCLIFlow(t *testing.T) {
 	contextFile := writeJSON(t, dir, "context.json", ctx)
 	validatorsFile := writeJSON(t, dir, "validators.json", infos)
 	// Validator-set changes are coupled: each successor root entity has one delegated EVM validator.
-	bindingsFile := writeJSON(t, dir, "bindings.json", []evmassign.Binding{{RootNodeID: "r-a", EVMNodeID: "ev-a"}, {RootNodeID: "r-b", EVMNodeID: "ev-b"}, {RootNodeID: "r-c", EVMNodeID: "ev-c"}})
-	flowSucc, err := evmassign.NewSuccessor(ctx.Installed, infos)
+	bindingsFile := writeJSON(t, dir, "bindings.json", []epochtrust.Binding{{RootNodeID: "r-a", EVMNodeID: "ev-a"}, {RootNodeID: "r-b", EVMNodeID: "ev-b"}, {RootNodeID: "r-c", EVMNodeID: "ev-c"}})
+	flowSucc, err := epochtrust.NewSuccessor(ctx.Installed, infos)
 	require.NoError(t, err)
 	identitiesFile, authorizationFile, _, identitiesDigest := identityFixture(t, dir, ctx.Installed, flowSucc, ctx.Predecessor)
 
@@ -119,7 +120,7 @@ func TestEVMAssignmentCLIFlow(t *testing.T) {
 
 	proposal, err := readEVMAssignment(assignment)
 	require.NoError(t, err)
-	succ, err := evmassign.NewSuccessor(ctx.Installed, proposal.Validators)
+	succ, err := epochtrust.NewSuccessor(ctx.Installed, proposal.Validators)
 	require.NoError(t, err)
 	_, pop, err := readContextFile(contextFile)
 	require.NoError(t, err)
@@ -179,7 +180,7 @@ func TestProposeCarriesTheEVMAssignmentToTheOperator(t *testing.T) {
 	keys := []successorKey{newSuccessorKey(t, "ev-a"), newSuccessorKey(t, "ev-b")}
 	succInfos := []*types.NodeInfo{keys[0].info, keys[1].info}
 	installed := installedPDR(t)
-	succ, err := evmassign.NewSuccessor(installed, succInfos)
+	succ, err := epochtrust.NewSuccessor(installed, succInfos)
 	require.NoError(t, err)
 	pop := evmassign.PoPContext{Network: 5, Attempt: 0, Predecessor: [32]byte{1}}
 	_, _, propIDs, propDigest := identityFixture(t, dir, installed, succ, pop.Predecessor[:])
@@ -192,7 +193,7 @@ func TestProposeCarriesTheEVMAssignmentToTheOperator(t *testing.T) {
 		require.NoError(t, err)
 		proofs = append(proofs, p)
 	}
-	bindings := []evmassign.Binding{{RootNodeID: "r-a", EVMNodeID: "ev-a"}, {RootNodeID: "r-b", EVMNodeID: "ev-b"}}
+	bindings := []epochtrust.Binding{{RootNodeID: "r-a", EVMNodeID: "ev-a"}, {RootNodeID: "r-b", EVMNodeID: "ev-b"}}
 	_, propAuth, _, _ := identityFixture(t, dir, installed, succ, pop.Predecessor[:])
 	var authorization evmassign.Authorization
 	rawAuth, err := os.ReadFile(propAuth)
@@ -255,20 +256,20 @@ func TestEVMContextEndpointIsLocalAndBounded(t *testing.T) {
 func TestProposeRefusesAnUncoupledAssignment(t *testing.T) {
 	dir := t.TempDir()
 	keys := []successorKey{newSuccessorKey(t, "ev-a"), newSuccessorKey(t, "ev-b")}
-	succ, err := evmassign.NewSuccessor(installedPDR(t), []*types.NodeInfo{keys[0].info, keys[1].info})
+	succ, err := epochtrust.NewSuccessor(installedPDR(t), []*types.NodeInfo{keys[0].info, keys[1].info})
 	require.NoError(t, err)
 	rootA, rootB, rootC := newSuccessorKey(t, "r-a"), newSuccessorKey(t, "r-b"), newSuccessorKey(t, "r-c")
-	good := []evmassign.Binding{{RootNodeID: "r-a", EVMNodeID: "ev-a"}, {RootNodeID: "r-b", EVMNodeID: "ev-b"}}
+	good := []epochtrust.Binding{{RootNodeID: "r-a", EVMNodeID: "ev-a"}, {RootNodeID: "r-b", EVMNodeID: "ev-b"}}
 	next := writeJSON(t, dir, "next.json", types.RootTrustBaseV1{RootNodes: []*types.NodeInfo{rootA.info, rootB.info}})
 	grown := writeJSON(t, dir, "grown.json", types.RootTrustBaseV1{RootNodes: []*types.NodeInfo{rootA.info, rootB.info, rootC.info}})
 	pops := make([]evmassign.PoP, 2)        // the CLI checks the coupling before it looks at the proofs
 	shaped := make([]evmassign.Identity, 2) // and before it looks at the identity records
 	for name, tc := range map[string]struct {
 		next     string
-		bindings []evmassign.Binding
+		bindings []epochtrust.Binding
 	}{
 		"a root entity without a binding": {grown, good},
-		"a binding to an unknown EVM key": {next, []evmassign.Binding{{RootNodeID: "r-a", EVMNodeID: "ev-a"}, {RootNodeID: "r-b", EVMNodeID: "zz"}}},
+		"a binding to an unknown EVM key": {next, []epochtrust.Binding{{RootNodeID: "r-a", EVMNodeID: "ev-a"}, {RootNodeID: "r-b", EVMNodeID: "zz"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			assignment := writeJSON(t, dir, "a-"+strings.ReplaceAll(name, " ", "-")+".json", evmassign.Proposal{Validators: succ.Validators, PoPs: pops, Bindings: tc.bindings,
@@ -280,7 +281,7 @@ func TestProposeRefusesAnUncoupledAssignment(t *testing.T) {
 			cmd.SetOut(&bytes.Buffer{})
 			cmd.SetArgs([]string{"handoff", "propose", "--next-trust-base", tc.next,
 				"--root-rpc", server.URL, "--next-evm-assignment", assignment})
-			require.ErrorIs(t, cmd.Execute(), evmassign.ErrCoupling)
+			require.ErrorIs(t, cmd.Execute(), epochtrust.ErrCoupling)
 			require.Zero(t, operator.evmCalls, "nothing reaches the operator")
 		})
 	}
@@ -338,7 +339,7 @@ func TestShardKeyReplacementCLIFlow(t *testing.T) {
 
 	// The change rides in the EVM assignment's proposal.
 	evmValidators := writeJSON(t, dir, "validators.json", evmInfos)
-	evmSucc, err := evmassign.NewSuccessor(ctx.Installed, evmInfos)
+	evmSucc, err := epochtrust.NewSuccessor(ctx.Installed, evmInfos)
 	require.NoError(t, err)
 	evmIdentities, evmAuthorization, _, _ := identityFixture(t, dir, ctx.Installed, evmSucc, ctx.Predecessor)
 	evmPops := make([]string, 0, 2)
@@ -350,7 +351,7 @@ func TestShardKeyReplacementCLIFlow(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(o), 0o600))
 		evmPops = append(evmPops, path)
 	}
-	bindings := writeJSON(t, dir, "bindings.json", []evmassign.Binding{{RootNodeID: "r-a", EVMNodeID: "ev-a"}, {RootNodeID: "r-b", EVMNodeID: "ev-b"}})
+	bindings := writeJSON(t, dir, "bindings.json", []epochtrust.Binding{{RootNodeID: "r-a", EVMNodeID: "ev-a"}, {RootNodeID: "r-b", EVMNodeID: "ev-b"}})
 	assignment := filepath.Join(dir, "assignment.json")
 	_, err = run("evm-assemble", "--context", contextFile, "--validators", evmValidators, "--pops", strings.Join(evmPops, ","),
 		"--bindings", bindings, "--changes", changeFile, "--out", assignment, "--identities", evmIdentities, "--authorization", evmAuthorization)
@@ -383,7 +384,7 @@ func TestEVMPoPSignsBoundedWeightsAndRefusesOutOfBoundOnes(t *testing.T) {
 	pop := func(stakeA uint64) error {
 		infos := []*types.NodeInfo{{NodeID: "ev-a", SigKey: keys[0].info.SigKey, Stake: stakeA}, {NodeID: "ev-b", SigKey: keys[1].info.SigKey, Stake: 1}}
 		validatorsFile := writeJSON(t, dir, "validators.json", infos)
-		succ, err := evmassign.NewSuccessor(ctx.Installed, infos)
+		succ, err := epochtrust.NewSuccessor(ctx.Installed, infos)
 		require.NoError(t, err)
 		identitiesFile, _, _, _ := identityFixture(t, dir, ctx.Installed, succ, ctx.Predecessor)
 		cmd := newRootCmd()
@@ -393,7 +394,7 @@ func TestEVMPoPSignsBoundedWeightsAndRefusesOutOfBoundOnes(t *testing.T) {
 		return cmd.Execute()
 	}
 	require.NoError(t, pop(6), "a bounded weight is signed for")
-	require.ErrorIs(t, pop(0), evmassign.ErrAssignment, "a zero weight is not")
+	require.ErrorIs(t, pop(0), epochtrust.ErrAssignment, "a zero weight is not")
 }
 
 // A recovery is derived by the root from the committed primary and carries no validators or bindings, so the client's early coupling check has
@@ -403,7 +404,7 @@ func TestTheEarlyCouplingCheckSkipsTheDerivedRecoveryOnly(t *testing.T) {
 	next := &types.RootTrustBaseV1{RootNodes: []*types.NodeInfo{a.info, b.info}}
 
 	require.NoError(t, checkCoupledProposal(next, &evmassign.Proposal{Kind: evmassign.KindRecovery, Supersede: true}), "the derived recovery is not checked here")
-	require.ErrorIs(t, checkCoupledProposal(next, &evmassign.Proposal{Kind: evmassign.KindPrimary}), evmassign.ErrCoupling,
+	require.ErrorIs(t, checkCoupledProposal(next, &evmassign.Proposal{Kind: evmassign.KindPrimary}), epochtrust.ErrCoupling,
 		"a primary with no coupled participants is refused")
-	require.ErrorIs(t, checkCoupledProposal(next, &evmassign.Proposal{}), evmassign.ErrCoupling, "the zero kind is a primary")
+	require.ErrorIs(t, checkCoupledProposal(next, &evmassign.Proposal{}), epochtrust.ErrCoupling, "the zero kind is a primary")
 }

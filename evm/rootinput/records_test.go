@@ -7,9 +7,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-core/internal/testutils/b1fixture"
 )
 
@@ -27,7 +27,7 @@ func (f fakeRecords) Record(i uint64) (rootrecords.Record, error) {
 	return f.log[i], nil
 }
 
-func (f fakeRecords) Cursor(context.Context, evmroot.RootOriginV2) (rootrecords.Cursor, error) {
+func (f fakeRecords) Cursor(context.Context, observation.RootOriginV2) (rootrecords.Cursor, error) {
 	return f.cursor, f.cursorErr
 }
 

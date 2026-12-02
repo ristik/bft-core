@@ -5,15 +5,15 @@
     "commit": "f22b522d95668e2133d2d35341c8ea63fab2b3aa"
   },
   "fixtures": [
-    {"producer": "contracts", "contracts": "test/p85/fixtures/publication.json", "bftCore": ["evm/assignment/testdata/publication.json", "core/rootchain/evmstate/testdata/publication.json"],
+    {"producer": "contracts", "contracts": "test/p85/fixtures/publication.json", "bftCore": ["evm/assignment/testdata/publication.json", "evm/pos/state/testdata/publication.json"],
      "pair": "election result, primary assignment id, identity records, exposure/key digests, possession proofs, publication slots -> evmassign.VerifyPrimary, evmstate, posrelayer, xrepo"},
     {"producer": "contracts", "contracts": "test/p85/fixtures/custody-digests.json", "bftCore": ["evm/assignment/testdata/custody-digests.json"],
      "pair": "custody's exposure ids, exposure digests, key digests and exposure chains (genesis, primary, quantized, recovery) -> evmassign digests"},
     {"producer": "contracts", "contracts": "test/p85/fixtures/quant-vectors.json", "bftCore": ["evm/assignment/testdata/quant-vectors.json"],
      "pair": "weight quantization -> evmassign.Quantize"},
-    {"producer": "contracts", "contracts": "test/p85/fixtures/state-slots.json", "bftCore": ["core/rootchain/evmstate/testdata/state-slots.json"],
+    {"producer": "contracts", "contracts": "test/p85/fixtures/state-slots.json", "bftCore": ["evm/pos/state/testdata/state-slots.json"],
      "pair": "custody storage slots of the getters the root proves -> evmstate layout"},
-    {"producer": "contracts", "contracts": "test/p85/fixtures/registry-state-slots.json", "bftCore": ["core/rootchain/evmstate/testdata/registry-state-slots.json"],
+    {"producer": "contracts", "contracts": "test/p85/fixtures/registry-state-slots.json", "bftCore": ["evm/pos/state/testdata/registry-state-slots.json"],
      "pair": "registry storage slots -> evmstate layout"},
     {"producer": "contracts", "contracts": "test/p85/fixtures/xrepo-custody-view.json", "bftCore": ["xrepo/testdata/custody-view.json"],
      "pair": "custody's state after applying the root's records (ids, digests, states, H rounds, closure anchors, offsets, session outcome) -> xrepo"},

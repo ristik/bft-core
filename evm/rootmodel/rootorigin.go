@@ -19,7 +19,9 @@ import (
 	"crypto/sha256"
 	"fmt"
 
-	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	canonicalcbor "github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 )
 
 // ProfileVersion is the D1 root-input profile version this package
@@ -41,8 +43,6 @@ const (
 	DomainPrevRandao = "UNICITY_EVM_RANDAO" // DOM_rho
 	DomainBeaconRoot = "UNICITY_EVM_BEACON" // DOM_beta
 )
-
-type Hash32 = trust.Hash32
 
 // RoundKind classifies the shard round a certificate authorizes. The
 // canonical root input is built the same way for every kind; the kind
@@ -88,107 +88,6 @@ func (k RoundKind) String() string {
 	default:
 		return "unknown"
 	}
-}
-
-// ShardInputRecord is the enshrined-EVM shard input record IR = (n,e,h',h,t,h_b)
-// from evm-partition.tex §"Rounds and Blocks", plus the fields the
-// underlying types.InputRecord always carries. Only the fields listed in
-// the profile enter the canonical body; the rest are validated but not
-// re-committed here.
-type ShardInputRecord struct {
-	Round        uint64 // n  — shard round
-	Epoch        uint64 // e  — shard epoch
-	PreviousHash []byte // h' — previous execution state root (nil only at genesis)
-	Hash         []byte // h  — resulting execution state root (nil only at genesis)
-	Timestamp    uint64 // t  — reference time of the authorizing certificate
-	BlockHash    []byte // h_b — Ethereum block hash, nil iff quiet
-}
-
-// TechnicalRecord mirrors certification.TechnicalRecord. TE_- authorizes
-// the next shard round; the canonical root input commits its hash via
-// TRHash and also carries the record itself in companion data.
-type TechnicalRecord struct {
-	Round    uint64
-	Epoch    uint64
-	Leader   string
-	StatHash []byte
-	FeeHash  []byte
-}
-
-// RootOrigin is O_- : everything the seal feed imports from the committed
-// certification statement authorizing the shard round, with every
-// signature and transport proof excluded. Two certificates that authenticate
-// the same statement with different valid signature subsets or transport
-// encodings MUST produce a byte-identical RootOrigin (see
-// TestAlternateSignatureSubsetsAgree).
-type RootOrigin struct {
-	NetworkID       uint64 // alpha
-	RootRound       uint64 // r   = UnicitySeal.RootChainRoundNumber
-	RootEpoch       uint64 //       UnicitySeal.Epoch
-	ReferenceTime   uint64 // t_r = UnicitySeal.Timestamp
-	UnicityTreeRoot []byte // u   = UnicitySeal.Hash
-	IR              ShardInputRecord
-	TRHash          []byte // hash of TE_- (UC.TRHash)
-	ShardConfHash   []byte // certified configuration commitment (UC.ShardConfHash)
-}
-
-// canonicalBody returns O_- as a deterministic CBOR array in the field
-// order fixed by the profile. This is the signature-free body; it never
-// contains a signature map, a shard-tree path or a unicity-tree path.
-func (o RootOrigin) canonicalBody() cArray {
-	return cArray{
-		cUint(o.NetworkID),
-		cUint(o.RootRound),
-		cUint(o.RootEpoch),
-		cUint(o.ReferenceTime),
-		cBytes(o.UnicityTreeRoot),
-		cArray{
-			cUint(o.IR.Round),
-			cUint(o.IR.Epoch),
-			cBytes(o.IR.PreviousHash), // 32 bytes; at genesis, the pinned genesis commitment (never null)
-			cBytes(o.IR.Hash),         // 32 bytes; at genesis, the pinned genesis commitment (never null)
-			cUint(o.IR.Timestamp),
-			optBytes(o.IR.BlockHash), // null iff quiet (h_b = ⊥)
-		},
-		cBytes(o.TRHash),
-		cBytes(o.ShardConfHash),
-	}
-}
-
-// Encode returns the canonical deterministic-CBOR encoding of O_-.
-func (o RootOrigin) Encode() []byte { return marshalCBOR(o.canonicalBody()) }
-
-// Identity returns H(CBOR(O_-)) — the 32-byte Unicity (SHA-256) identity of
-// the root origin, used wherever the profile needs to name a root origin
-// without carrying its whole body.
-func (o RootOrigin) Identity() Hash32 { return sha256.Sum256(o.Encode()) }
-
-// Validate rejects malformed field widths. Every present digest is exactly
-// 32 bytes. At genesis (IR.Round == 0) IR.PreviousHash/IR.Hash carry the
-// pinned genesis commitment (still 32 bytes, never null) and IR.BlockHash
-// is null; otherwise IR.BlockHash is null iff the round is quiet
-// (IR.Hash == IR.PreviousHash).
-func (o RootOrigin) Validate() error {
-	for name, h := range map[string][]byte{
-		"UnicityTreeRoot": o.UnicityTreeRoot, "TRHash": o.TRHash, "ShardConfHash": o.ShardConfHash,
-		"IR.PreviousHash": o.IR.PreviousHash, "IR.Hash": o.IR.Hash,
-	} {
-		if len(h) != 32 {
-			return fmt.Errorf("evmroot: %s must be 32 bytes, got %d", name, len(h))
-		}
-	}
-	quiet := string(o.IR.PreviousHash) == string(o.IR.Hash)
-	switch {
-	case o.IR.Round == 0:
-		if len(o.IR.BlockHash) != 0 {
-			return fmt.Errorf("evmroot: genesis IR must have a null block hash")
-		}
-	case quiet && len(o.IR.BlockHash) != 0:
-		return fmt.Errorf("evmroot: quiet round (h == h') must have a null block hash")
-	case !quiet && len(o.IR.BlockHash) != 32:
-		return fmt.Errorf("evmroot: non-quiet round block hash must be 32 bytes, got %d", len(o.IR.BlockHash))
-	}
-	return nil
 }
 
 // EpochBoundary classifies the relationship between the certified shard
@@ -247,33 +146,33 @@ type RootInput struct {
 	CertifiedEpoch  uint64 // e_cert — O_-.IR.Epoch
 	AuthorizedEpoch uint64 // e_auth — TE_-.Epoch
 	ParentHash      []byte // h_parent — last certified EVM parent block hash (Ethereum Keccak/RLP hash), carried verbatim
-	Origin          RootOrigin
-	TE              TechnicalRecord
+	Origin          observation.RootOrigin
+	TE              observation.TechnicalRecord
 	Transitions     [][]byte // D — ordered; each entry a canonical committed body
 }
 
-func (ri RootInput) canonicalBody() cArray {
-	te := cArray{
-		cUint(ri.TE.Round),
-		cUint(ri.TE.Epoch),
-		cText(ri.TE.Leader),
-		cBytes(ri.TE.StatHash),
-		cBytes(ri.TE.FeeHash),
+func (ri RootInput) canonicalBody() canonicalcbor.Array {
+	te := canonicalcbor.Array{
+		canonicalcbor.Uint(ri.TE.Round),
+		canonicalcbor.Uint(ri.TE.Epoch),
+		canonicalcbor.Text(ri.TE.Leader),
+		canonicalcbor.Bytes(ri.TE.StatHash),
+		canonicalcbor.Bytes(ri.TE.FeeHash),
 	}
-	d := make(cArray, len(ri.Transitions))
+	d := make(canonicalcbor.Array, len(ri.Transitions))
 	for i, b := range ri.Transitions {
-		d[i] = cBytes(b)
+		d[i] = canonicalcbor.Bytes(b)
 	}
-	return cArray{
-		cUint(ri.Version),
-		cUint(ri.NetworkID),
-		cUint(ri.PartitionID),
-		cBytes(ri.ShardID),
-		cUint(ri.Round),
-		cUint(ri.CertifiedEpoch),
-		cUint(ri.AuthorizedEpoch),
-		optBytes(ri.ParentHash), // null at genesis (no parent block)
-		ri.Origin.canonicalBody(),
+	return canonicalcbor.Array{
+		canonicalcbor.Uint(ri.Version),
+		canonicalcbor.Uint(ri.NetworkID),
+		canonicalcbor.Uint(ri.PartitionID),
+		canonicalcbor.Bytes(ri.ShardID),
+		canonicalcbor.Uint(ri.Round),
+		canonicalcbor.Uint(ri.CertifiedEpoch),
+		canonicalcbor.Uint(ri.AuthorizedEpoch),
+		canonicalcbor.OptionalBytes(ri.ParentHash), // null at genesis (no parent block)
+		ri.Origin.CanonicalFields(),
 		te,
 		d,
 	}
@@ -333,11 +232,11 @@ func (ri RootInput) Validate() error {
 }
 
 // Encode returns the canonical deterministic-CBOR encoding of rootInput.
-func (ri RootInput) Encode() []byte { return marshalCBOR(ri.canonicalBody()) }
+func (ri RootInput) Encode() []byte { return canonicalcbor.Marshal(ri.canonicalBody()) }
 
 // ExtraData returns H(CBOR(rootInput)) — the 32-byte input commitment the
 // block header carries in extraData (appendix-evm.tex Table "Deterministic
 // block parameters"). H is Unicity SHA-256; the encoding is deterministic
 // CBOR. This never involves Keccak or RLP even though rootInput contains an
 // Ethereum parent hash as an opaque field.
-func (ri RootInput) ExtraData() Hash32 { return sha256.Sum256(ri.Encode()) }
+func (ri RootInput) ExtraData() epochtrust.Hash32 { return sha256.Sum256(ri.Encode()) }

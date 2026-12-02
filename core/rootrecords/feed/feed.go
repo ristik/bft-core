@@ -20,10 +20,10 @@ import (
 	"fmt"
 	"sync"
 
+	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -67,7 +67,7 @@ type CutKey struct {
 }
 
 // KeyOf derives the cut key from an authenticated origin.
-func KeyOf(origin evmroot.RootOriginV2) (CutKey, error) {
+func KeyOf(origin observation.RootOriginV2) (CutKey, error) {
 	if len(origin.UnicityTreeRoot) != 32 {
 		return CutKey{}, fmt.Errorf("%w: origin tree root width", ErrAuth)
 	}
@@ -97,7 +97,7 @@ type Remote interface {
 
 // VerifyCut checks the cut against the origin and returns the source state it commits and the cursor of the origin: the progress
 // at the origin's round, the origin's UC time, and the length and tip of the complete source log.
-func VerifyCut(cut Cut, origin evmroot.RootOriginV2) (rootrecords.State, rootrecords.Cursor, error) {
+func VerifyCut(cut Cut, origin observation.RootOriginV2) (rootrecords.State, rootrecords.Cursor, error) {
 	if cut.Control == nil || cut.Path == nil || len(origin.UnicityTreeRoot) == 0 {
 		return rootrecords.State{}, rootrecords.Cursor{}, fmt.Errorf("%w: no control state or path", ErrAuth)
 	}
@@ -263,7 +263,7 @@ func NewSource(remotes ...Remote) *Source { return &Source{remotes: remotes} }
 // used without asking a remote (bft-core#1071): each block's derivation asks for its origin's cursor twice, and a catch-up asks for one
 // per block, each a round trip to a mirror otherwise. The cut is the same bytes a remote would serve; nothing is believed unless it leads
 // to the origin's tree root, and the records are extended from the remotes as before when the log is shorter than the cut says.
-func (s *Source) Cursor(ctx context.Context, origin evmroot.RootOriginV2) (rootrecords.Cursor, error) {
+func (s *Source) Cursor(ctx context.Context, origin observation.RootOriginV2) (rootrecords.Cursor, error) {
 	key, err := KeyOf(origin)
 	if err != nil {
 		return rootrecords.Cursor{}, err
@@ -291,7 +291,7 @@ func (s *Source) Cursor(ctx context.Context, origin evmroot.RootOriginV2) (rootr
 	return rootrecords.Cursor{}, errors.Join(errs...)
 }
 
-func (s *Source) cursorFrom(ctx context.Context, remote Remote, origin evmroot.RootOriginV2) (rootrecords.Cursor, error) {
+func (s *Source) cursorFrom(ctx context.Context, remote Remote, origin observation.RootOriginV2) (rootrecords.Cursor, error) {
 	key, err := KeyOf(origin)
 	if err != nil {
 		return rootrecords.Cursor{}, err
@@ -334,7 +334,7 @@ func (s *Source) knownCut(ctx context.Context, key CutKey) (cut Cut, verified, o
 // cursorWithCut verifies cut against the origin and returns the cursor when the verified log already covers the length it authenticates,
 // else extends the log from the remotes in order. retain retains the cut once verified (a prefetched one; a cut taken from the cache or
 // the store is retained already).
-func (s *Source) cursorWithCut(ctx context.Context, key CutKey, cut Cut, origin evmroot.RootOriginV2, retain bool) (rootrecords.Cursor, error) {
+func (s *Source) cursorWithCut(ctx context.Context, key CutKey, cut Cut, origin observation.RootOriginV2, retain bool) (rootrecords.Cursor, error) {
 	state, cursor, err := VerifyCut(cut, origin)
 	if err != nil {
 		return rootrecords.Cursor{}, err

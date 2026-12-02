@@ -120,14 +120,14 @@ func TestRecoveryQueuesTheCertifiedHeadAndReplayedCommits(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "receiver.db")
 	db, err := NewBoltStorage(path)
 	require.NoError(t, err)
-	receiver, err := New(crypto.SHA256, db, c.orch, c.log)
+	receiver, err := New(crypto.SHA256, db, c.orch, c.log, GenesisPins{})
 	require.NoError(t, err)
 	receiver.SetObservedShard(shard)
 	configure := func(bs *BlockStore) (IRChangeReqVerifier, error) {
 		bs.SetObservedShard(shard)
 		return chainVerifier{bs}, nil
 	}
-	require.NoError(t, ValidateRecoveryState(crypto.SHA256, msg, c.round, c.orch, db, configure, c.log),
+	require.NoError(t, ValidateRecoveryState(crypto.SHA256, msg, c.round, c.orch, db, configure, c.log, GenesisPins{}),
 		"pending QCs commit a certified EVM input even if the same verifier setup enables observation")
 	before, _, err := db.PendingObservations(64)
 	require.NoError(t, err)

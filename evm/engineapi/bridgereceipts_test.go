@@ -11,12 +11,12 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 func TestTheExecutionClientMustAttestTheGenerationsBridgeProfile(t *testing.T) {
-	pins := &bridgereceipts.Pins{ReleaseDigest: vrschema.Word{1}, NotBeforeUcTime: 0, TableDigest: vrschema.Word{2}}
+	pins := &bridgereceipts.Pins{ReleaseDigest: vrword.Word{1}, NotBeforeUcTime: 0, TableDigest: vrword.Word{2}}
 	id := bridgereceipts.RuleID()
 	view := func(release, table string, limit uint64) json.RawMessage {
 		return json.RawMessage(fmt.Sprintf(`{"genesisSpec":"Cancun","bridgeReceipts":{"ruleId":"0x%x","releaseDigest":"%s","notBeforeUcTime":0,"tableDigest":"%s","limit":%d}}`,
@@ -33,7 +33,7 @@ func TestTheExecutionClientMustAttestTheGenerationsBridgeProfile(t *testing.T) {
 
 // A present attestation must carry every field: a missing notBeforeUcTime is not the expected zero.
 func TestAnAttestationWithAMissingFieldIsRefused(t *testing.T) {
-	pins := &bridgereceipts.Pins{ReleaseDigest: vrschema.Word{1}, NotBeforeUcTime: 0, TableDigest: vrschema.Word{2}}
+	pins := &bridgereceipts.Pins{ReleaseDigest: vrword.Word{1}, NotBeforeUcTime: 0, TableDigest: vrword.Word{2}}
 	id := bridgereceipts.RuleID()
 	p := pins.Params()
 	fields := map[string]string{"ruleId": fmt.Sprintf(`"0x%x"`, id[:]), "releaseDigest": `"` + p[bridgereceipts.ParamRelease] + `"`,
@@ -78,7 +78,7 @@ func TestTheAttestationReadFailsClosedExceptOnMethodNotFound(t *testing.T) {
 	}
 	httpFailure := func(w http.ResponseWriter, _ any) { w.WriteHeader(http.StatusBadGateway) }
 	stall := func(w http.ResponseWriter, id any) { time.Sleep(300 * time.Millisecond); empty(w, id) }
-	pins := &bridgereceipts.Pins{ReleaseDigest: vrschema.Word{1}, TableDigest: vrschema.Word{2}}
+	pins := &bridgereceipts.Pins{ReleaseDigest: vrword.Word{1}, TableDigest: vrword.Word{2}}
 	check := func(answer func(w http.ResponseWriter, id any), want *bridgereceipts.Pins, timeout time.Duration) error {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()

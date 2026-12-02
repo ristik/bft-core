@@ -17,7 +17,7 @@ func boltStore(t *testing.T) (storage.BoltDB, *storage.BlockStore) {
 	t.Cleanup(func() { _ = db.Close() })
 	store, err := storage.New(crypto.SHA256, db, storage.NewMockOrchestrationForTest(func(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
 		return map[types.PartitionShardID]*types.PartitionDescriptionRecord{}, nil
-	}, nil), logger.New(t), storage.ProfileHandoff)
+	}, nil), logger.New(t), storage.GenesisPins{}, storage.ProfileHandoff)
 	require.NoError(t, err)
 	return db, store
 }

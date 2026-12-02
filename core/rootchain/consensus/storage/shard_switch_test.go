@@ -358,7 +358,7 @@ func newSwitchChain(t *testing.T) *switchChain {
 	c.db, err = NewBoltStorage(filepath.Join(c.dir, "blocks.db"), WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.db.Close() })
-	c.bs, err = New(crypto.SHA256, c.db, c.orch, log)
+	c.bs, err = New(crypto.SHA256, c.db, c.orch, log, GenesisPins{})
 	require.NoError(t, err)
 	ver := mockIRVerifier{verify: func(uint64, *drctypes.IRChangeReq) (*types.InputRecord, error) {
 		return nil, errors.New("no requests in this chain")
@@ -426,7 +426,7 @@ func TestHeadsBeforeAtAndAfterTheSwitchRecoverIdentically(t *testing.T) {
 		require.Equal(t, want.RootHash, got.RootHash, "round %d", round)
 	}
 	// the disk: a reopened store holds the same blocks, each judged by the same invariant
-	reopened, err := New(crypto.SHA256, c.db, c.orch, logger.New(t))
+	reopened, err := New(crypto.SHA256, c.db, c.orch, logger.New(t), GenesisPins{})
 	require.NoError(t, err)
 	for _, round := range []uint64{45, 46} { // the uncommitted tail is what the disk holds besides the root
 		a := c.blks[round]
@@ -485,7 +485,7 @@ func TestRecoveryRefusesStaleFutureEditedAndMismatchedShardStates(t *testing.T) 
 	conf := *c.conf[0]
 	conf.Validators = c.conf[2].Validators
 	require.NoError(t, foreign.AddShardConfig(&conf))
-	_, err = New(crypto.SHA256, c.db, foreign, logger.New(t))
+	_, err = New(crypto.SHA256, c.db, foreign, logger.New(t), GenesisPins{})
 	require.ErrorIs(t, err, ErrAssignmentHistory)
 }
 

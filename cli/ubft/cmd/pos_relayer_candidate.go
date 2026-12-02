@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 )
@@ -35,12 +36,12 @@ func newPosCandidateCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var next []evmassign.RootMember
+			var next []epochtrust.RootMember
 			for _, n := range tb.RootNodes {
-				next = append(next, evmassign.RootMember{NodeID: n.NodeID, Key: append([]byte(nil), n.SigKey...), Weight: n.Stake})
+				next = append(next, epochtrust.RootMember{NodeID: n.NodeID, Key: append([]byte(nil), n.SigKey...), Weight: n.Stake})
 			}
 			sortRootMembers(next)
-			succ, err := evmassign.NewSuccessor(c.Installed, proposal.Validators)
+			succ, err := epochtrust.NewSuccessor(c.Installed, proposal.Validators)
 			if err != nil {
 				return errors.Join(ErrPosRelayer, err)
 			}
@@ -67,7 +68,7 @@ func newPosCandidateCmd() *cobra.Command {
 	return cmd
 }
 
-func sortRootMembers(m []evmassign.RootMember) {
+func sortRootMembers(m []epochtrust.RootMember) {
 	for i := 1; i < len(m); i++ {
 		for j := i; j > 0 && m[j].NodeID < m[j-1].NodeID; j-- {
 			m[j], m[j-1] = m[j-1], m[j]

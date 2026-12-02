@@ -4,6 +4,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"math"
+
+	canonicalcbor "github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 )
 
 // DerivePrevRandao returns prevRandao = H(DOM_rho, r, n):
@@ -18,7 +21,7 @@ import (
 // data — it is NOT a secure randomness beacon (evm-partition.tex
 // §"Round Parameters"). Contracts needing unpredictability need a separate
 // mechanism.
-func DerivePrevRandao(rootRound, shardRound uint64) Hash32 {
+func DerivePrevRandao(rootRound, shardRound uint64) epochtrust.Hash32 {
 	return domainHash(DomainPrevRandao, rootRound, shardRound)
 }
 
@@ -26,12 +29,12 @@ func DerivePrevRandao(rootRound, shardRound uint64) Hash32 {
 // construction as DerivePrevRandao with domain "UNICITY_EVM_BEACON". Unlike
 // real Ethereum the value never has to be disseminated: every validator
 // recomputes it from the same certificate.
-func DeriveBeaconRoot(rootRound, shardRound uint64) Hash32 {
+func DeriveBeaconRoot(rootRound, shardRound uint64) epochtrust.Hash32 {
 	return domainHash(DomainBeaconRoot, rootRound, shardRound)
 }
 
-func domainHash(domain string, rootRound, shardRound uint64) Hash32 {
-	enc := marshalCBOR(cArray{cText(domain), cUint(rootRound), cUint(shardRound)})
+func domainHash(domain string, rootRound, shardRound uint64) epochtrust.Hash32 {
+	enc := canonicalcbor.Marshal(canonicalcbor.Array{canonicalcbor.Text(domain), canonicalcbor.Uint(rootRound), canonicalcbor.Uint(shardRound)})
 	return sha256.Sum256(enc)
 }
 

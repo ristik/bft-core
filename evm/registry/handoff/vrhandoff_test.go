@@ -9,6 +9,9 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
@@ -51,11 +54,11 @@ func TestTheProtocolProducesACertificateFreezeAccepts(t *testing.T) {
 	cand, err := vrschema.DecodeCandidateV6(a.Candidate)
 	require.NoError(t, err)
 	ci := certInput(f, in, d, cert, 0)
-	successor := make([]evmassign.RootMember, 0)
+	successor := make([]epochtrust.RootMember, 0)
 	for _, m := range ci.Body.Members {
-		successor = append(successor, evmassign.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
+		successor = append(successor, epochtrust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
 	}
-	_, err = vradmit.VerifyRegistryOutput(vradmit.Admission{Deployment: f.dep, Candidate: cand, State: f.out.State, Acknowledged: vrschema.GenesisResult,
+	_, err = vradmit.VerifyRegistryOutput(vradmit.Admission{Deployment: f.dep, Candidate: cand, State: f.out.State, Acknowledged: rootregistry.GenesisResult,
 		Verify: evmassign.VerifyContext{BindingContext: evmassign.BindingContext{ControlPartition: 0xFFFFFFFD, SuccessorRoot: successor,
 			PoPContext: evmassign.PoPContext{Network: network, Predecessor: f.rc.Predecessor, Attempt: in.Attempt}, Rules: nil},
 			Current: f.rc.Installed, CurrentRoot: rootsOf(f.k)},
@@ -63,10 +66,10 @@ func TestTheProtocolProducesACertificateFreezeAccepts(t *testing.T) {
 	require.NoError(t, err, "the assembled candidate is the registry output admission accepts")
 }
 
-func rootsOf(ids []evmassign.Identity) []evmassign.RootMember {
-	out := []evmassign.RootMember{}
+func rootsOf(ids []evmassign.Identity) []epochtrust.RootMember {
+	out := []epochtrust.RootMember{}
 	for _, i := range ids {
-		out = append(out, evmassign.RootMember{NodeID: i.RootNodeID, Key: i.RootKey, Weight: i.Weight})
+		out = append(out, epochtrust.RootMember{NodeID: i.RootNodeID, Key: i.RootKey, Weight: i.Weight})
 	}
 	return out
 }
@@ -119,12 +122,12 @@ func TestTheIntentRefusesWhatVRDidNotCommit(t *testing.T) {
 	})
 	refused("K is not the acknowledged committee", func(f *fixture) { f.rc.Lifecycle.Incumbent = f.j })
 	refused("R not Published", func(f *fixture) { f.out.State.Output.State = vrschema.OutReserved })
-	refused("R not open", func(f *fixture) { f.out.State.OpenOutput = vrschema.Word{} })
-	refused("a pending pair", func(f *fixture) { f.out.State.PendingPair = vrschema.Word{1} })
+	refused("R not open", func(f *fixture) { f.out.State.OpenOutput = vrword.Word{} })
+	refused("a pending pair", func(f *fixture) { f.out.State.PendingPair = vrword.Word{1} })
 	refused("an unacknowledged assignment", func(f *fixture) { f.rc.Lifecycle.Pending = 1 })
-	refused("another deployment", func(f *fixture) { f.rc.Deployment.NetworkWord = vrschema.Word{9} })
+	refused("another deployment", func(f *fixture) { f.rc.Deployment.NetworkWord = vrword.Word{9} })
 	refused("a source of another output commit", func(f *fixture) { f.src.OutputCommit = make([]byte, 32) })
-	refused("a tampered output commit", func(f *fixture) { f.out.State.Output.OutputCommit = vrschema.Word{7} })
+	refused("a tampered output commit", func(f *fixture) { f.out.State.Output.OutputCommit = vrword.Word{7} })
 }
 
 // Two different valid PoP encodings both verify, both assemble (to different candidates and bodies) and both certify; a second proof of a

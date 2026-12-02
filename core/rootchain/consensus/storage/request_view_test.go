@@ -14,7 +14,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
+
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -62,10 +62,10 @@ func (f *viewFixture) member(idOf, keyOf int, stake uint64) *types.NodeInfo {
 func (f *viewFixture) pdr(epoch, start, rootEpoch uint64, body []byte, validators ...*types.NodeInfo) (*types.PartitionDescriptionRecord, *quorumweight.Coupling) {
 	f.t.Helper()
 	sort.Slice(validators, func(i, j int) bool { return validators[i].NodeID < validators[j].NodeID })
-	pdr := &types.PartitionDescriptionRecord{Version: 1, NetworkID: fxNetwork, PartitionID: 1, PartitionTypeID: evmassign.EVMPartitionTypeID,
+	pdr := &types.PartitionDescriptionRecord{Version: 1, NetworkID: fxNetwork, PartitionID: 1, PartitionTypeID: trust.EVMPartitionTypeID,
 		ShardID: types.ShardID{}, UnitIDLen: 256, TypeIDLen: 32, T2Timeout: 2500 * time.Millisecond, Epoch: epoch, EpochStart: start, Validators: validators}
 	var root []trust.RootMember
-	var bind []evmassign.Binding
+	var bind []trust.Binding
 	for _, v := range validators {
 		s, err := abcrypto.NewInMemorySecp256K1Signer()
 		require.NoError(f.t, err)
@@ -74,7 +74,7 @@ func (f *viewFixture) pdr(epoch, start, rootEpoch uint64, body []byte, validator
 		key, err := ver.MarshalPublicKey()
 		require.NoError(f.t, err)
 		root = append(root, trust.RootMember{NodeID: "root-" + v.NodeID, Key: key, Weight: v.Stake})
-		bind = append(bind, evmassign.Binding{RootNodeID: "root-" + v.NodeID, EVMNodeID: v.NodeID})
+		bind = append(bind, trust.Binding{RootNodeID: "root-" + v.NodeID, EVMNodeID: v.NodeID})
 	}
 	return pdr, &quorumweight.Coupling{RootEpoch: rootEpoch, RootBodyID: body, Root: root, Bindings: bind}
 }

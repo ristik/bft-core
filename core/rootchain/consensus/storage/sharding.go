@@ -10,12 +10,12 @@ import (
 	"slices"
 	"time"
 
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	abhash "github.com/unicitynetwork/bft-go-base/hash"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -719,7 +719,7 @@ func (si *ShardInfo) resetTrustBase(shardConf *types.PartitionDescriptionRecord,
 // weightedEVM reports whether conf is an EVM-type configuration with a non-unit validator weight. An aggregator configuration is
 // never weighted: it falls through to the unit rule, which refuses it.
 func weightedEVM(conf *types.PartitionDescriptionRecord) bool {
-	if conf == nil || conf.PartitionTypeID != evmassign.EVMPartitionTypeID {
+	if conf == nil || conf.PartitionTypeID != epochtrust.EVMPartitionTypeID {
 		return false
 	}
 	return slices.ContainsFunc(conf.Validators, func(v *types.NodeInfo) bool { return v != nil && v.Stake != 1 })

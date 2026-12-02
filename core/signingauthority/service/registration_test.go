@@ -6,7 +6,7 @@ import (
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -17,7 +17,7 @@ func registrationFixture(t *testing.T) (*fixture, signingauthority.RegistrationR
 	require.NoError(t, err)
 	rootKey := ethcrypto.CompressPubkey(&rk.PublicKey)
 	owner, payee := [20]byte{0xaa}, [20]byte{0xbb}
-	depl := signingauthority.RegistrationDeployment{Network: vrschema.Keccak([]byte("n")), ChainID: vrschema.U64(3), Registry: vrschema.ValidatorRegistry}
+	depl := signingauthority.RegistrationDeployment{Network: vrschema.Keccak([]byte("n")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry}
 	f := newFixtureWith(t, nil, func(*types.RootTrustBaseV1) []signingauthority.Option {
 		return []signingauthority.Option{signingauthority.WithRegistrationPolicy(signingauthority.RegistrationPolicy{Deployment: depl,
 			Authorized: []signingauthority.RegistrationAuthorization{{Domain: vrschema.RegisterDomainText, Owner: owner, RootNodeID: "r", RootKey: rootKey, Payee: payee}}})}

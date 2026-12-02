@@ -26,6 +26,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/evm/pos/evidence"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -397,7 +398,7 @@ func VariantsFor(journals []*rootevidence.Journal, offenderKey []byte, network [
 	if len(pairs) != 1 {
 		return nil, fmt.Errorf("the journals hold %d offences (of the offender key given: %t), the exercise needs exactly one", len(pairs), len(offenderKey) > 0)
 	}
-	canonical, err := rootevidence.SubmitCalldata(network, cfg, pairs[0], exposure)
+	canonical, err := posevidence.SubmitCalldata(network, cfg, pairs[0], exposure)
 	if err != nil {
 		return nil, err
 	}

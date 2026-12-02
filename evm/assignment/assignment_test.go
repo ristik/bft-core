@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -49,10 +51,10 @@ type fixture struct {
 	next    []keyed
 	succ    *types.PartitionDescriptionRecord
 	ctx     PoPContext
-	root    []RootMember
+	root    []epochtrust.RootMember
 	// oldRoot is the committee being replaced: a different committee, so the fixture's change is a coupled one.
-	oldRoot  []RootMember
-	bindings []Binding
+	oldRoot  []epochtrust.RootMember
+	bindings []epochtrust.Binding
 	ids      []Identity
 	auth     *Authorization
 }
@@ -66,7 +68,7 @@ func newFixture(t *testing.T) fixture {
 	for i, k := range next {
 		infos[i] = k.info
 	}
-	succ, err := NewSuccessor(cur, infos)
+	succ, err := epochtrust.NewSuccessor(cur, infos)
 	require.NoError(t, err)
 	root, oldRoot := rootOf("r", 2), rootOf("o", 9)
 	bindings := bindingsFor(root, succ)
@@ -89,8 +91,8 @@ func mustDigest(t *testing.T, ids []Identity) [32]byte {
 }
 
 // identitiesFor builds one record per binding, found by node id; payee, exposure and staking id derive from the root node id.
-func identitiesFor(root []RootMember, succ *types.PartitionDescriptionRecord, bindings []Binding, payeeTag string) []Identity {
-	byRoot := map[string]RootMember{}
+func identitiesFor(root []epochtrust.RootMember, succ *types.PartitionDescriptionRecord, bindings []epochtrust.Binding, payeeTag string) []Identity {
+	byRoot := map[string]epochtrust.RootMember{}
 	for _, m := range root {
 		byRoot[m.NodeID] = m
 	}
@@ -118,19 +120,19 @@ func authFor(network uint64, baseBody []byte, baseAssignment [32]byte, k []Ident
 }
 
 // rootOf is a four-member root committee; the EVM set of the fixture is the delegated image of it.
-func rootOf(prefix string, seed byte) []RootMember {
-	out := make([]RootMember, 4)
+func rootOf(prefix string, seed byte) []epochtrust.RootMember {
+	out := make([]epochtrust.RootMember, 4)
 	for i := range out {
-		out[i] = RootMember{NodeID: fmt.Sprintf("%s%d", prefix, i+1), Key: bytes.Repeat([]byte{seed + byte(i)}, 33), Weight: 1}
+		out[i] = epochtrust.RootMember{NodeID: fmt.Sprintf("%s%d", prefix, i+1), Key: bytes.Repeat([]byte{seed + byte(i)}, 33), Weight: 1}
 	}
 	return out
 }
 
 // bindingsFor pairs the sorted root members with the successor validators in order.
-func bindingsFor(root []RootMember, succ *types.PartitionDescriptionRecord) []Binding {
-	out := make([]Binding, len(root))
+func bindingsFor(root []epochtrust.RootMember, succ *types.PartitionDescriptionRecord) []epochtrust.Binding {
+	out := make([]epochtrust.Binding, len(root))
 	for i, m := range root {
-		out[i] = Binding{RootNodeID: m.NodeID, EVMNodeID: succ.Validators[i].NodeID}
+		out[i] = epochtrust.Binding{RootNodeID: m.NodeID, EVMNodeID: succ.Validators[i].NodeID}
 	}
 	return out
 }
@@ -218,22 +220,22 @@ func TestValidateSuccessorIsolatedMutations(t *testing.T) {
 		mutate func(p *types.PartitionDescriptionRecord)
 		want   error
 	}{
-		{"epoch repeats", func(p *types.PartitionDescriptionRecord) { p.Epoch = f.current.Epoch }, ErrEpoch},
-		{"epoch skips", func(p *types.PartitionDescriptionRecord) { p.Epoch += 1 }, ErrEpoch},
-		{"activation preset", func(p *types.PartitionDescriptionRecord) { p.EpochStart = 4 }, ErrEpoch},
+		{"epoch repeats", func(p *types.PartitionDescriptionRecord) { p.Epoch = f.current.Epoch }, epochtrust.ErrEpoch},
+		{"epoch skips", func(p *types.PartitionDescriptionRecord) { p.Epoch += 1 }, epochtrust.ErrEpoch},
+		{"activation preset", func(p *types.PartitionDescriptionRecord) { p.EpochStart = 4 }, epochtrust.ErrEpoch},
 		{"fee or execution setting", func(p *types.PartitionDescriptionRecord) { p.PartitionParams["chain"] = "7" }, ErrConfig},
 		{"genesis commitment", func(p *types.PartitionDescriptionRecord) { p.PartitionParams["seal_registry_genesis"] = "x" }, ErrConfig},
 		{"t2 timeout", func(p *types.PartitionDescriptionRecord) { p.T2Timeout = 9 * time.Second }, ErrConfig},
 		{"unit id length", func(p *types.PartitionDescriptionRecord) { p.UnitIDLen = 128 }, ErrConfig},
-		{"non unit weight", func(p *types.PartitionDescriptionRecord) { p.Validators[0].Stake = 2 }, ErrAssignment},
+		{"non unit weight", func(p *types.PartitionDescriptionRecord) { p.Validators[0].Stake = 2 }, epochtrust.ErrAssignment},
 		{"unordered", func(p *types.PartitionDescriptionRecord) {
 			p.Validators[0], p.Validators[1] = p.Validators[1], p.Validators[0]
-		}, ErrValidators},
+		}, epochtrust.ErrValidators},
 		{"duplicate key", func(p *types.PartitionDescriptionRecord) {
 			p.Validators[2].SigKey = bytes.Clone(p.Validators[1].SigKey)
-		}, ErrValidators},
-		{"duplicate id", func(p *types.PartitionDescriptionRecord) { p.Validators[2].NodeID = p.Validators[1].NodeID }, ErrAssignment},
-		{"empty set", func(p *types.PartitionDescriptionRecord) { p.Validators = nil }, ErrValidators},
+		}, epochtrust.ErrValidators},
+		{"duplicate id", func(p *types.PartitionDescriptionRecord) { p.Validators[2].NodeID = p.Validators[1].NodeID }, epochtrust.ErrAssignment},
+		{"empty set", func(p *types.PartitionDescriptionRecord) { p.Validators = nil }, epochtrust.ErrValidators},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -243,21 +245,21 @@ func TestValidateSuccessorIsolatedMutations(t *testing.T) {
 		})
 	}
 	t.Run("set size bound", func(t *testing.T) {
-		infos := make([]*types.NodeInfo, 0, MaxValidators+1)
-		for i := 0; i <= MaxValidators; i++ {
+		infos := make([]*types.NodeInfo, 0, epochtrust.MaxValidators+1)
+		for i := 0; i <= epochtrust.MaxValidators; i++ {
 			infos = append(infos, newKey(t, fmt.Sprintf("v%03d", i)).info)
 		}
-		require.ErrorIs(t, ValidateSet(infos), ErrValidators)
-		require.NoError(t, ValidateSet(infos[:MaxValidators]))
+		require.ErrorIs(t, epochtrust.ValidateSet(infos), epochtrust.ErrValidators)
+		require.NoError(t, epochtrust.ValidateSet(infos[:epochtrust.MaxValidators]))
 		// §49: the bound is the literal 256 (a native resource ceiling), the B1 guard stays 16
-		require.Equal(t, 256, MaxValidators)
+		require.Equal(t, 256, epochtrust.MaxValidators)
 		require.Equal(t, 16, B1MaxValidators)
 		require.Len(t, infos, 257)
-		require.NoError(t, ValidateSet(infos[:256]))
+		require.NoError(t, epochtrust.ValidateSet(infos[:256]))
 	})
 	t.Run("short key", func(t *testing.T) {
 		infos := []*types.NodeInfo{{NodeID: "a", SigKey: []byte{2, 3}, Stake: 1}}
-		require.ErrorIs(t, ValidateSet(infos), ErrValidators)
+		require.ErrorIs(t, epochtrust.ValidateSet(infos), epochtrust.ErrValidators)
 	})
 }
 
@@ -349,7 +351,7 @@ func TestCandidateVerifyContextIsolatedMutations(t *testing.T) {
 
 	rebuild := func(mutate func(c *Candidate)) ([]byte, VerifyContext) {
 		m := c
-		m.RootMembers = append([]RootMember(nil), c.RootMembers...)
+		m.RootMembers = append([]epochtrust.RootMember(nil), c.RootMembers...)
 		mutate(&m)
 		b, err := m.Encode()
 		require.NoError(t, err)
@@ -364,15 +366,15 @@ func TestCandidateVerifyContextIsolatedMutations(t *testing.T) {
 		want   error
 		reason string
 	}{
-		{"network", func(c *Candidate) { c.Network = 6 }, nil, ErrContext, "network"},
-		{"predecessor", func(c *Candidate) { c.Predecessor = bytes.Repeat([]byte{7}, 32) }, nil, ErrContext, "predecessor"},
-		{"attempt", func(c *Candidate) { c.Attempt++ }, nil, ErrContext, "attempt"},
-		{"old shard epoch", func(c *Candidate) { c.OldShardEpoch++ }, nil, ErrContext, "installed assignment epoch"},
-		{"old active hash", func(c *Candidate) { c.OldActiveHash = bytes.Repeat([]byte{7}, 32) }, nil, ErrContext, "installed assignment hash"},
-		{"root members differ from body", func(c *Candidate) { c.RootMembers[0].NodeID = "r9" }, nil, ErrContext, "successor root members"},
+		{"network", func(c *Candidate) { c.Network = 6 }, nil, handoffstate.ErrCandidateContext, "network"},
+		{"predecessor", func(c *Candidate) { c.Predecessor = bytes.Repeat([]byte{7}, 32) }, nil, handoffstate.ErrCandidateContext, "predecessor"},
+		{"attempt", func(c *Candidate) { c.Attempt++ }, nil, handoffstate.ErrCandidateContext, "attempt"},
+		{"old shard epoch", func(c *Candidate) { c.OldShardEpoch++ }, nil, handoffstate.ErrCandidateContext, "installed assignment epoch"},
+		{"old active hash", func(c *Candidate) { c.OldActiveHash = bytes.Repeat([]byte{7}, 32) }, nil, handoffstate.ErrCandidateContext, "installed assignment hash"},
+		{"root members differ from body", func(c *Candidate) { c.RootMembers[0].NodeID = "r9" }, nil, handoffstate.ErrCandidateContext, "successor root members"},
 		{"supersession shape", func(c *Candidate) {
 			c.Supersedes = &Supersession{SupersededH: make([]byte, 31)}
-		}, nil, ErrContext, "supersession shape"},
+		}, nil, handoffstate.ErrCandidateContext, "supersession shape"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -392,7 +394,7 @@ func TestCandidateVerifyContextIsolatedMutations(t *testing.T) {
 		v := f.verifyCtx(c)
 		v.Digest = bytes.Repeat([]byte{1}, 32)
 		_, _, err := Verify(raw, v)
-		require.ErrorIs(t, err, ErrContext)
+		require.ErrorIs(t, err, handoffstate.ErrCandidateContext)
 		require.ErrorContains(t, err, "candidate digest")
 	})
 	t.Run("a coupled committee change verifies", func(t *testing.T) {
@@ -400,11 +402,11 @@ func TestCandidateVerifyContextIsolatedMutations(t *testing.T) {
 		require.NoError(t, err)
 	})
 	t.Run("a root member without its EVM binding is refused", func(t *testing.T) {
-		grown := append(append([]RootMember(nil), f.root...), RootMember{NodeID: "r5", Key: bytes.Repeat([]byte{9}, 33), Weight: 1})
+		grown := append(append([]epochtrust.RootMember(nil), f.root...), epochtrust.RootMember{NodeID: "r5", Key: bytes.Repeat([]byte{9}, 33), Weight: 1})
 		b, v := rebuild(func(c *Candidate) { c.RootMembers = grown })
 		v.SuccessorRoot = grown
 		_, _, err := Verify(b, v)
-		require.ErrorIs(t, err, ErrCoupling)
+		require.ErrorIs(t, err, epochtrust.ErrCoupling)
 	})
 	t.Run("coupling is one-to-one, equal weight and distinct keys", func(t *testing.T) {
 		for name, mutate := range map[string]func(c *Candidate){
@@ -417,14 +419,14 @@ func TestCandidateVerifyContextIsolatedMutations(t *testing.T) {
 			"weight differs":    func(c *Candidate) { c.RootMembers[0].Weight = 2 },
 		} {
 			t.Run(name, func(t *testing.T) {
-				b, v := rebuild(func(c *Candidate) { c.Bindings = append([]Binding(nil), c.Bindings...); mutate(c) })
+				b, v := rebuild(func(c *Candidate) { c.Bindings = append([]epochtrust.Binding(nil), c.Bindings...); mutate(c) })
 				v.SuccessorRoot = nil
 				d := sha256.Sum256(b)
 				dec, _ := DecodeCandidate(b)
 				v.SuccessorRoot = dec.RootMembers
 				v.Digest = d[:]
 				_, _, err := Verify(b, v)
-				require.ErrorIs(t, err, ErrCoupling)
+				require.ErrorIs(t, err, epochtrust.ErrCoupling)
 			})
 		}
 	})
@@ -477,7 +479,7 @@ func TestCandidateVerifyContextIsolatedMutations(t *testing.T) {
 func TestChainCommitBindsBaseAndOrder(t *testing.T) {
 	a, b := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
 	base := bytes.Repeat([]byte{3}, 32)
-	c, err := ChainCommit(1, 1, base, [][]byte{a, b})
+	c, err := handoffstate.ChainCommit(1, 1, base, [][]byte{a, b})
 	require.NoError(t, err)
 	for name, args := range map[string]struct {
 		root, shard uint64
@@ -490,19 +492,19 @@ func TestChainCommitBindsBaseAndOrder(t *testing.T) {
 		"order":       {1, 1, base, [][]byte{b, a}},
 		"truncated":   {1, 1, base, [][]byte{a}},
 	} {
-		got, err := ChainCommit(args.root, args.shard, args.active, args.steps)
+		got, err := handoffstate.ChainCommit(args.root, args.shard, args.active, args.steps)
 		require.NoError(t, err, name)
 		require.NotEqual(t, c, got, name)
 	}
-	_, err = ChainCommit(1, 1, base, nil)
-	require.ErrorIs(t, err, ErrContext)
-	_, err = ChainCommit(1, 1, base, [][]byte{{1}})
-	require.ErrorIs(t, err, ErrContext)
+	_, err = handoffstate.ChainCommit(1, 1, base, nil)
+	require.ErrorIs(t, err, handoffstate.ErrCandidateContext)
+	_, err = handoffstate.ChainCommit(1, 1, base, [][]byte{{1}})
+	require.ErrorIs(t, err, handoffstate.ErrCandidateContext)
 }
 
 func TestActivateSetsOnlyTheActivationRound(t *testing.T) {
 	f := newFixture(t)
-	act, err := Activate(f.succ, 42)
+	act, err := epochtrust.Activate(f.succ, 42)
 	require.NoError(t, err)
 	require.EqualValues(t, 42, act.EpochStart)
 	want, err := AssignmentHash(f.succ, f.ctx.Identities)
@@ -510,12 +512,12 @@ func TestActivateSetsOnlyTheActivationRound(t *testing.T) {
 	got, err := AssignmentHash(act, f.ctx.Identities)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
-	_, err = Activate(act, 43)
-	require.ErrorIs(t, err, ErrAssignment)
-	_, err = Activate(f.succ, 0)
-	require.ErrorIs(t, err, ErrAssignment)
-	full0, _ := PDRHash(f.succ)
-	full1, _ := PDRHash(act)
+	_, err = epochtrust.Activate(act, 43)
+	require.ErrorIs(t, err, epochtrust.ErrAssignment)
+	_, err = epochtrust.Activate(f.succ, 0)
+	require.ErrorIs(t, err, epochtrust.ErrAssignment)
+	full0, _ := epochtrust.PDRHash(f.succ)
+	full1, _ := epochtrust.PDRHash(act)
 	require.NotEqual(t, full0, full1, "the full configuration hash a certificate commits to includes the activation round")
 }
 
@@ -530,7 +532,7 @@ func TestActivatedFromPreimageDerivesTheCertifiedConfigurationHash(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, f.succ.Epoch, activated.Epoch)
 	require.Equal(t, uint64(40), activated.EpochStart)
-	want, err := Activate(f.succ, 40)
+	want, err := epochtrust.Activate(f.succ, 40)
 	require.NoError(t, err)
 	wantHash, err := want.Hash(crypto.SHA256)
 	require.NoError(t, err)

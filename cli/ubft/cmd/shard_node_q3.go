@@ -8,21 +8,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/core/epoch/proof"
+	"github.com/unicitynetwork/bft-core/evm/assignment/bundle"
 	"net/http"
 	"sync"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/proof"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/engineapi"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	"github.com/unicitynetwork/bft-go-base/types"
 	basehex "github.com/unicitynetwork/bft-go-base/types/hex"
 )
@@ -44,7 +46,7 @@ var ErrQ3Candidate = errors.New("shard node: the delivered candidate is not the 
 
 // authenticateQ3Candidate checks the delivered candidate preimage against the verified entry before anything is installed from it
 // (activationproof.AuthenticateCandidate, the rule the signing authority applies too). Its refusal is ErrQ3Candidate.
-func authenticateQ3Candidate(entry q3format.Entry, r evmroot.OrderedHandoffRecord, candidate []byte) error {
+func authenticateQ3Candidate(entry q3format.Entry, r handoffstate.OrderedHandoffRecord, candidate []byte) error {
 	if err := activationproof.AuthenticateCandidate(entry, r, candidate); err != nil {
 		return errors.Join(ErrQ3Candidate, err)
 	}
@@ -193,7 +195,7 @@ func (i *shardQ3Installer) Apply(ctx context.Context, entry q3format.Entry, proo
 	if err := i.Transition(view, verified, newEpoch); err != nil {
 		return err
 	}
-	step, err := handoffdelivery.AssignmentStepOf(view, verified)
+	step, err := assignmentbundle.AssignmentStepOf(view, verified)
 	if err != nil {
 		return err
 	}
@@ -366,7 +368,7 @@ func (s *shardQ3Staging) announceStaged(req shardQ3StageRequest) error {
 // assignment names this node.
 func (s *shardQ3Staging) checkStaged(body q3format.BodyV3, digest [32]byte, req shardQ3StageRequest) error {
 	if len(req.Preimage) == 0 {
-		operator, err := evmroot.D4OperatorCandidateDigest(body.Members)
+		operator, err := handoffstate.D4OperatorCandidateDigest(body.Members)
 		if err != nil || operator != digest {
 			return fmt.Errorf("%w: without a preimage the candidate is the operator digest of the body's members", ErrQ3StageDigest)
 		}
@@ -382,7 +384,7 @@ func (s *shardQ3Staging) checkStaged(body q3format.BodyV3, digest [32]byte, req 
 		if err != nil || body.Epoch != epoch+1 || !bytes.Equal(body.PredecessorHash, prior) {
 			return fmt.Errorf("%w: the body (epoch %d) is not the successor of this node's verified tip (epoch %d, body version %d, body %x)", ErrQ3StageChain, body.Epoch, epoch, version, id[:8])
 		}
-		if !bytes.Equal(body.ChangeRecordHash, evmroot.D4CandidateContextHash(body.Network, id[:], req.Attempt, digest[:], body.EarliestActivation)) {
+		if !bytes.Equal(body.ChangeRecordHash, handoffstate.D4CandidateContextHash(body.Network, id[:], req.Attempt, digest[:], body.EarliestActivation)) {
 			return fmt.Errorf("%w: the body's change record is not the one the candidate and attempt determine", ErrQ3StageBody)
 		}
 	}

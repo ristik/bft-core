@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/proof"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
@@ -44,9 +45,9 @@ func TestVRActivationEvidenceCarriesTheCandidateV6(t *testing.T) {
 	require.NoError(t, err)
 	_, fromView, err := evmassign.ActivatedFromPreimage(view, f.Proof.Record.ActivationRound)
 	require.NoError(t, err)
-	a, err := evmassign.PDRHash(fromV6)
+	a, err := epochtrust.PDRHash(fromV6)
 	require.NoError(t, err)
-	b, err := evmassign.PDRHash(fromView)
+	b, err := epochtrust.PDRHash(fromView)
 	require.NoError(t, err)
 	require.Equal(t, b, a, "the v6 bytes and their view activate the identical configuration")
 

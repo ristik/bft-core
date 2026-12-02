@@ -12,6 +12,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -19,8 +20,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
@@ -335,7 +334,7 @@ func (x *ConsensusManager) handoffPredecessor() ([]byte, error) {
 // the intent's attemptOpenRound and Prepare validation read it (vradmit.PlannedAttempt). The pre-VR planner keeps its lapse rule.
 func plannedAttempt(control *handoffstate.ControlState, round uint64) (uint64, error) {
 	if control != nil && len(control.VR) != 0 {
-		k, ok, err := vradmit.PlannedAttempt(control, round)
+		k, ok, err := rootregistry.PlannedAttempt(control, round)
 		switch {
 		case err != nil:
 			return 0, errors.Join(ErrHandoffApproval, err)
@@ -363,7 +362,7 @@ func plannedAttempt(control *handoffstate.ControlState, round uint64) (uint64, e
 // and the Freeze record's FrozenID commits to the Prepare-bound parent.
 func intentSummary(network uint64, predecessor []byte, attempt uint64) []byte {
 	zero := make([]byte, 32)
-	return evmroot.D4PreFreezeSummary(network, predecessor, attempt, 0, zero, zero)
+	return handoffstate.D4PreFreezeSummary(network, predecessor, attempt, 0, zero, zero)
 }
 
 // PlanHandoff builds the plan of a handoff from this validator's committed checkpoint and registers it as the validator's intent:
@@ -569,7 +568,7 @@ func (x *ConsensusManager) buildHandoffPlanFromState(next *types.RootTrustBaseV1
 	body := trust.TrustBaseBodyV2{Version: 2, NetworkID: uint64(old.NetworkID), Epoch: next.Epoch,
 		EarliestActivation: aMin, Members: members, RootThreshold: rootThreshold,
 		StateSummary:     intentSummary(uint64(old.NetworkID), predecessor, attempt),
-		ChangeRecordHash: evmroot.D4CandidateContextHash(uint64(old.NetworkID), predecessor, attempt, candidate[:], aMin)}
+		ChangeRecordHash: handoffstate.D4CandidateContextHash(uint64(old.NetworkID), predecessor, attempt, candidate[:], aMin)}
 	if old.Epoch == 1 {
 		body.PredecessorHash, err = trust.FirstV2PredecessorHash(trust.V1Anchor{Version: 1,
 			NetworkID: uint64(old.NetworkID), Epoch: old.Epoch, HashIncludingSigs: predecessor})
@@ -665,7 +664,7 @@ func (x *ConsensusManager) refuseRootChangeWhileAckPending(state *abdrc.StateMsg
 // (storage.verifyFreezeAssignment): a root-only handoff that changes the committee on a chain that requires coupling.
 func (x *ConsensusManager) refuseUncoupledCommitteeChange(old, next *types.RootTrustBaseV1, state *abdrc.StateMsg, parent []byte) error {
 	_, installed, err := x.installedEVMFromState(state, parent, true)
-	if err != nil || !evmassign.CouplingRequired(installed) {
+	if err != nil || !trust.CouplingRequired(installed) {
 		// An unavailable configuration is not a reason to refuse here: the planner is only the early refusal, and block
 		// validation (which always has the installed configuration) decides.
 		return nil
@@ -679,7 +678,7 @@ func (x *ConsensusManager) refuseUncoupledCommitteeChange(old, next *types.RootT
 		return err
 	}
 	if !evmassign.SameCommittee(oldRoot, nextRoot) {
-		return errors.Join(ErrHandoffApproval, evmassign.ErrCoupling)
+		return errors.Join(ErrHandoffApproval, trust.ErrCoupling)
 	}
 	return nil
 }
@@ -711,12 +710,12 @@ func popContext(network uint64, predecessor []byte, attempt uint64) (evmassign.P
 // unacknowledged successor, or the root members change as well.
 func (x *ConsensusManager) buildAssignmentCandidate(old, next *types.RootTrustBaseV1, predecessor []byte, attempt uint64,
 	state *abdrc.StateMsg, proposal *evmassign.Proposal) ([]byte, [32]byte, error) {
-	return x.buildAssignmentCandidateWith(evmassign.UnitRules, old, next, predecessor, attempt, state, proposal)
+	return x.buildAssignmentCandidateWith(trust.UnitRules, old, next, predecessor, attempt, state, proposal)
 }
 
 // buildAssignmentCandidateWith is buildAssignmentCandidate with the successor's validator weights checked under the rules r: the unit
 // rules for a V2 plan, the weighted rules for a V3 plan.
-func (x *ConsensusManager) buildAssignmentCandidateWith(rules evmassign.Rules, old, next *types.RootTrustBaseV1, predecessor []byte, attempt uint64,
+func (x *ConsensusManager) buildAssignmentCandidateWith(rules trust.Rules, old, next *types.RootTrustBaseV1, predecessor []byte, attempt uint64,
 	state *abdrc.StateMsg, proposal *evmassign.Proposal) ([]byte, [32]byte, error) {
 	var none [32]byte
 	oldRoot, err := rootMembers(old.RootNodes)
@@ -776,7 +775,7 @@ func (x *ConsensusManager) buildAssignmentCandidateWith(rules evmassign.Rules, o
 			return nil, none, errors.Join(ErrHandoffApproval, err)
 		}
 		pops = nil
-	} else if succ, err = evmassign.NewSuccessor(installed, validators); err != nil {
+	} else if succ, err = trust.NewSuccessor(installed, validators); err != nil {
 		return nil, none, errors.Join(ErrHandoffApproval, err)
 	}
 	pop, err := popContext(uint64(old.NetworkID), predecessor, attempt)
@@ -927,7 +926,7 @@ func (x *ConsensusManager) checkPlanBody(msg *abdrc.HandoffApprovalMsg) (planBod
 	}
 	if !bytes.Equal(body.predecessorHash, link) ||
 		!bytes.Equal(body.stateSummary, intentSummary(body.network, predecessor, msg.Attempt)) ||
-		!bytes.Equal(body.changeRecordHash, evmroot.D4CandidateContextHash(body.network, predecessor, msg.Attempt, msg.Candidate, body.earliest)) {
+		!bytes.Equal(body.changeRecordHash, handoffstate.D4CandidateContextHash(body.network, predecessor, msg.Attempt, msg.Candidate, body.earliest)) {
 		return body, nil, fmt.Errorf("%w: the plan's predecessor link, state summary or change record is not the one this validator derives", ErrHandoffApproval)
 	}
 	// V3 readiness: every successor member declared itself ready for exactly this body, attempt and candidate; a V2 plan carries none
@@ -951,7 +950,7 @@ func (x *ConsensusManager) validateHandoffApproval(msg *abdrc.HandoffApprovalMsg
 	}
 	old := x.trustBase.Load()
 	id := body.id
-	frozen := evmroot.D4FrozenID(id[:], body.stateSummary, msg.FrozenParent, msg.Candidate, msg.Attempt, predecessor)
+	frozen := handoffstate.D4FrozenID(id[:], body.stateSummary, msg.FrozenParent, msg.Candidate, msg.Attempt, predecessor)
 	record := handoffstate.OrderedHandoffRecord{Network: body.network, Epoch: old.Epoch, Attempt: msg.Attempt,
 		OrderedRound: 1, ActivationRound: msg.ActivationRound, PredecessorBodyID: predecessor,
 		NextBodyID: id[:], FrozenID: frozen, Kind: "freeze"}
@@ -1058,7 +1057,7 @@ func (x *ConsensusManager) endorseHandoffAtState(ctx context.Context, plan abdrc
 		return err
 	}
 	id := body.id
-	frozen := evmroot.D4FrozenID(id[:], body.stateSummary, plan.FrozenParent, plan.Candidate, plan.Attempt, predecessor)
+	frozen := handoffstate.D4FrozenID(id[:], body.stateSummary, plan.FrozenParent, plan.Candidate, plan.Attempt, predecessor)
 	record := handoffstate.OrderedHandoffRecord{Network: body.network, Epoch: x.trustBase.Load().Epoch,
 		Attempt: plan.Attempt, OrderedRound: 1, ActivationRound: plan.ActivationRound,
 		PredecessorBodyID: predecessor, NextBodyID: id[:], FrozenID: frozen, Kind: "freeze"}
@@ -1098,7 +1097,7 @@ func (x *ConsensusManager) endorseHandoffAtState(ctx context.Context, plan abdrc
 // verifyEndorsedAssignmentInstalled is the signer's own decision: the candidate
 // must replace exactly the assignment installed in this validator's committed
 // checkpoint, which must have a certified acknowledgement.
-func (x *ConsensusManager) verifyEndorsedAssignmentInstalled(plan abdrc.HandoffApprovalMsg, rules evmassign.Rules, state *abdrc.StateMsg) error {
+func (x *ConsensusManager) verifyEndorsedAssignmentInstalled(plan abdrc.HandoffApprovalMsg, rules trust.Rules, state *abdrc.StateMsg) error {
 	c, err := evmassign.DecodeCandidate(plan.CandidatePreimage)
 	if err != nil {
 		return errors.Join(ErrHandoffApproval, err)
@@ -1320,9 +1319,11 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 				return nil, fmt.Errorf("%w: the retained candidate of the committed Freeze: %w", ErrHandoffApproval, err)
 			}
 			if raw == nil {
-				records, err := x.vrRecordsForRound(round, parent, parentQC)
-				if err != nil || len(records) != 0 {
-					return records, err
+				if x.vrRecordsForRound != nil {
+					records, err := x.vrRecordsForRound(round, parent, parentQC)
+					if err != nil || len(records) != 0 {
+						return records, err
+					}
 				}
 				// no verified view certificate (a restart, a leader change): H from the authenticated endorsed state (#1381 review)
 				return x.authenticatedCommit(round, parent, control)
@@ -1330,6 +1331,9 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 			return x.vrRecoveryCommit(round, parent, control, raw)
 		}
 		if !x.vrRecoveryRoute(parent, control, round) {
+			if x.vrRecordsForRound == nil {
+				return nil, nil
+			}
 			return x.vrRecordsForRound(round, parent, parentQC)
 		}
 	}

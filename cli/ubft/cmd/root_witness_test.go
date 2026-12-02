@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/network"
-	"github.com/unicitynetwork/bft-core/core/rootchain/poswitness"
+	"github.com/unicitynetwork/bft-core/evm/pos/witness"
 )
 
 type witnessTestRoot struct {

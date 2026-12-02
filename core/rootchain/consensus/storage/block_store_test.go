@@ -38,14 +38,14 @@ func initBlockStoreFromGenesis(t *testing.T, shardConf *types.PartitionDescripti
 	}
 	t.Cleanup(func() { _ = orchestration.Close() })
 
-	bStore, err := New(crypto.SHA256, db, orchestration, log)
+	bStore, err := New(crypto.SHA256, db, orchestration, log, GenesisPins{})
 	require.NoError(t, err)
 	return bStore
 }
 
 func Test_BlockStore_New(t *testing.T) {
 	t.Run("invalid arguments", func(t *testing.T) {
-		bs, err := New(crypto.SHA256, nil, nil, nil)
+		bs, err := New(crypto.SHA256, nil, nil, nil, GenesisPins{})
 		require.EqualError(t, err, `storage is nil`)
 		require.Nil(t, bs)
 	})
@@ -55,7 +55,7 @@ func Test_BlockStore_New(t *testing.T) {
 		db := mockPersistentStore{
 			loadBlocks: func() ([]*ExecutedBlock, error) { return nil, expErr },
 		}
-		bs, err := New(crypto.SHA256, db, nil, nil)
+		bs, err := New(crypto.SHA256, db, nil, nil, GenesisPins{})
 		require.ErrorIs(t, err, expErr)
 		require.Nil(t, bs)
 	})
@@ -71,7 +71,7 @@ func Test_BlockStore_New(t *testing.T) {
 		db := mockPersistentStore{
 			loadBlocks: func() ([]*ExecutedBlock, error) { return []*ExecutedBlock{&rootBlock}, nil },
 		}
-		bs, err := New(crypto.SHA256, db, orchestration, nil)
+		bs, err := New(crypto.SHA256, db, orchestration, nil, GenesisPins{})
 		require.NoError(t, err)
 		require.NotNil(t, bs)
 
@@ -200,7 +200,7 @@ func Test_BlockStore_lateQcAfterTc(t *testing.T) {
 	}
 	// loads new store from the DB of the bs
 	reload := func(t *testing.T, bs *BlockStore) *BlockStore {
-		bs, err := New(crypto.SHA256, bs.GetDB(), bs.orchestration, bs.log)
+		bs, err := New(crypto.SHA256, bs.GetDB(), bs.orchestration, bs.log, GenesisPins{})
 		require.NoError(t, err)
 		return bs
 	}
@@ -595,7 +595,7 @@ func Test_BlockStoreStore_LastVote(t *testing.T) {
 		},
 	}
 
-	bStore, err := New(crypto.SHA256, db, orchestration, nil)
+	bStore, err := New(crypto.SHA256, db, orchestration, nil, GenesisPins{})
 	require.NoError(t, err)
 	// the message type is verified by the storage!
 	require.NoError(t, bStore.StoreLastVote(920))
@@ -666,7 +666,7 @@ func Test_BlockStore_RecoveredShardWithoutCertificateIsRefused(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	consistentGenesisRoot(t, storeA, &received)
 	require.NoError(t, db.WriteBlock(storeA.tree().root.data, true))
-	_, err = NewFromState(crypto.SHA256, received.CommittedHead, db, storeA.orchestration, logger.New(t))
+	_, err = NewFromState(crypto.SHA256, received.CommittedHead, db, storeA.orchestration, logger.New(t), GenesisPins{})
 	require.ErrorIs(t, err, ErrRefusedBeforeWrite)
 	require.ErrorContains(t, err, "last response")
 }
@@ -693,7 +693,7 @@ func Test_BlockStore_RecoveredShardWithoutCertificateAndInconsistentEpoch(t *tes
 	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "blocks.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
-	storeB, err := NewFromState(crypto.SHA256, received.CommittedHead, db, storeA.orchestration, logger.New(t))
+	storeB, err := NewFromState(crypto.SHA256, received.CommittedHead, db, storeA.orchestration, logger.New(t), GenesisPins{})
 	if err != nil {
 		return // rejected at recovery: nothing to execute (the binding of the recovered state)
 	}
@@ -721,7 +721,7 @@ func Test_BlockStore_persistence(t *testing.T) {
 
 	orchestration := testpartition.NewOrchestration(t, log)
 	require.NoError(t, orchestration.AddShardConfig(shardConf))
-	storeA, err := New(crypto.SHA256, db, orchestration, log)
+	storeA, err := New(crypto.SHA256, db, orchestration, log, GenesisPins{})
 	require.NoError(t, err)
 	require.NotNil(t, storeA)
 
@@ -732,7 +732,7 @@ func Test_BlockStore_persistence(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	// to make sure we load the state from db send in empty genesis record
-	storeB, err := New(crypto.SHA256, db, orchestration, log)
+	storeB, err := New(crypto.SHA256, db, orchestration, log, GenesisPins{})
 	require.NoError(t, err)
 
 	siA := blockA.ShardState.States[types.PartitionShardID{PartitionID: shardConf.PartitionID, ShardID: shardConf.ShardID.Key()}]

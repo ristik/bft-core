@@ -3,13 +3,12 @@ package handoff
 import (
 	"bytes"
 
-	"github.com/unicitynetwork/bft-core/b1state"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/assignment"
-	"github.com/unicitynetwork/bft-core/evm/rootmodel"
+
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -25,7 +24,6 @@ const MaxSupersessionSpan uint64 = 2
 
 // The B1 registry installs every epoch of a folded acknowledgement in one block (b1state.Profile.MaxEpochsPerUpdate), so its minimum must cover the
 // span: a build with a span above it fails here, not on a live chain.
-var _ [b1state.MinEpochsPerUpdate - MaxSupersessionSpan]struct{}
 
 // EVMTransition is the single acknowledgement payload sent across the trusted
 // local bft-core/ureth link. The Ack encoding binds the EVM round and parent.
@@ -178,7 +176,7 @@ func FoldTransitions(steps []EVMTransition) (EVMTransition, error) {
 	if first.NewShardEpoch != first.OldShardEpoch+1 {
 		return EVMTransition{}, ErrBoundary
 	}
-	commitment, err := evmassign.ChainCommit(first.OldRootEpoch, first.OldShardEpoch, first.OldActiveConfHash[:], ids)
+	commitment, err := handoffstate.ChainCommit(first.OldRootEpoch, first.OldShardEpoch, first.OldActiveConfHash[:], ids)
 	if err != nil {
 		return EVMTransition{}, ErrBoundary
 	}
@@ -244,10 +242,10 @@ func TransitionFromInstalledAnchor(p OldCommitProof, old *types.RootTrustBaseV1,
 	if err != nil || anchor == nil || len(p.Control.FrozenParent) != 32 {
 		return EVMTransition{}, ErrProof
 	}
-	v := evmroot.VerifiedHandoff{RecordID: bytes.Clone(verified.RecordID[:]), Root: bytes.Clone(verified.StateRoot[:]),
+	v := handoffmodel.VerifiedHandoff{RecordID: bytes.Clone(verified.RecordID[:]), Root: bytes.Clone(verified.StateRoot[:]),
 		ControlDigest: bytes.Clone(verified.ControlDigest[:]), OrderRound: verified.OrderRound,
 		CommitSealRound: verified.CommitSealRound, Epoch: verified.SignerEpoch, Record: p.Record}
-	g, err := evmroot.DeriveEpochGenesis(v, body)
+	g, err := handoffmodel.DeriveEpochGenesis(v, body)
 	if err != nil || anchor.Epoch != g.Epoch || anchor.Slot+1 != g.Start ||
 		!bytes.Equal(anchor.GenesisID, g.ID()) || !bytes.Equal(anchor.StateRoot, v.Root) {
 		return EVMTransition{}, ErrProof
