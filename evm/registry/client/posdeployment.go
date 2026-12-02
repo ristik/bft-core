@@ -1,21 +1,5 @@
 package vrclient
 
-// The P85 deployment a signing authority's pin is checked against (#1222). The authority's P85 possession signatures are valid in one
-// election, the digest domain being the network word, the chain id and the ElectionPolicy address, and for identity ids its key may
-// prove for. The operator does not state these alone: the authority derives them from its own execution client, under the pins
-// its activation fence already relies on. Those pins are the execution genesis hash and VR's runtime code hash from the b1 profile, and
-// they identify the deployment. Every read is made at one canonical block hash:
-//
-//   - the network word is VR.config().network;
-//   - VR.activeModule() is the PosElectionAdapter at 0xff..07, with the P85 module tag and a runtime that hashes to the code hash VR
-//     recorded for it;
-//   - the election is the adapter's ELECTION(). The adapter's VR() and the election's registry slot point back to VR, both sides name
-//     the same custody (VR's liability holder), the election's hook caller is the adapter, and the election reports VR's network word;
-//   - each id is a VR identity; the ids whose current or staged binding does not name the authority's EVM node and key together are
-//     reported with their VR owner (Unbound).
-//
-// A malicious execution client can still fabricate these replies. The reader trusts it as the fence does; it is not a proof.
-
 import (
 	"context"
 	"errors"
@@ -26,8 +10,7 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
-
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 )
 
 // PosAdapterAddress is the PosElectionAdapter's genesis address (0xff..07), the module of a PoS generation.
@@ -198,7 +181,7 @@ func (r PosDeploymentReader) Read(ctx context.Context, evmNodeID string, evmKey 
 		return out, fmt.Errorf("%w: the election names custody %s, VR's holder is %s", ErrVR, electionCustody.Hex(), custody.Hex())
 	case hook != PosAdapterAddress:
 		return out, fmt.Errorf("%w: the election's hook caller is %s, not the adapter", ErrVR, hook.Hex())
-	case [32]byte(registry) != vrschema.AddrWord(DefaultRegistry):
+	case [32]byte(registry) != vrword.AddrWord(DefaultRegistry):
 		return out, fmt.Errorf("%w: the election belongs to registry %x, not VR", ErrVR, registry)
 	}
 	out.Election, out.Custody = election, custody

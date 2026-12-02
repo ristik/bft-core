@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -73,19 +74,19 @@ func newVXAggregators(t *testing.T, fault vxAggFault) *vxPartitions {
 	}
 	expected, err := epochtrust.PDRHash(replaced)
 	require.NoError(t, err)
-	payload, err := vrschema.EncodeChange(vrschema.KindReplaceAggregator, uint64(9), f.agg.ShardID.Bytes(), expected, raw, popRaw)
+	payload, err := vrschema.EncodeChange(rootregistry.KindReplaceAggregator, uint64(9), f.agg.ShardID.Bytes(), expected, raw, popRaw)
 	require.NoError(t, err)
 	f.extraShards = []*types.PartitionDescriptionRecord{f.agg}
-	verdict := uint64(vrschema.VerdictAccepted)
+	verdict := uint64(rootregistry.VerdictAccepted)
 	switch fault {
 	case vxAggStale:
-		verdict = uint64(vrschema.VerdictConflict)
+		verdict = uint64(rootregistry.VerdictConflict)
 	case vxAggBadPoP:
-		verdict = uint64(vrschema.VerdictBadPoP)
+		verdict = uint64(rootregistry.VerdictBadPoP)
 	case vxAggConfigChanged:
-		verdict = uint64(vrschema.VerdictInvalid)
+		verdict = uint64(rootregistry.VerdictInvalid)
 	}
-	f.extraChanges = []vrschema.RegistryChange{{ID: 5, Kind: uint64(vrschema.KindReplaceAggregator), Payload: payload, Verdict: verdict}}
+	f.extraChanges = []rootregistry.RegistryChange{{ID: 5, Kind: uint64(rootregistry.KindReplaceAggregator), Payload: payload, Verdict: verdict}}
 	f.build()
 	f.orch = f.realOrchestration(t)
 	return f
@@ -146,7 +147,7 @@ func TestVRReplaceAggregatorsFaultsAreRejectedAndInstallNothing(t *testing.T) {
 
 			// a Freeze that claims Accepted is not what the fold gives
 			g := newVXAggregators(t, fault)
-			g.extraChanges[0].Verdict = uint64(vrschema.VerdictAccepted)
+			g.extraChanges[0].Verdict = uint64(rootregistry.VerdictAccepted)
 			g.build()
 			g.orch = g.realOrchestration(t)
 			gen := g.genesis()
@@ -163,7 +164,7 @@ func TestVRReplaceAggregatorsWaitsForTheShardsAcknowledgement(t *testing.T) {
 	g.ShardState.States[vxAgg].TR.Epoch++
 	prep := f.must(g, f.block(g, 11, 1_010, [][]byte{f.record("prepare", 0, 11).Bytes()}))
 	_, err := f.exec(prep, f.block(prep, 12, 1_020, [][]byte{f.record("freeze", 0, 12).Bytes(), f.freezeV5(0)}))
-	require.ErrorIs(t, err, vradmit.ErrAckGate)
+	require.ErrorIs(t, err, rootregistry.ErrAckGate)
 }
 
 // The request history (what a shard's nodes and consumers verify) carries a kind 6 change as a registry activation: the new validator set

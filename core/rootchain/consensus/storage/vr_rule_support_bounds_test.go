@@ -11,6 +11,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -51,8 +52,8 @@ func commitmentsOf(f *vxFixture, members []assignment.Identity, rules []rules.Ac
 func TestPreActivationRuleSupportValidityIsTheLegacyOne(t *testing.T) {
 	require.Equal(t, 64, rctypes.MaxRuleSupportCommitments)
 	require.Equal(t, 64, vrschema.MaxRuleSupportCommitments)
-	require.Equal(t, 1024, vrschema.MaxSupportRefs)
-	require.Equal(t, 1024, vrschema.MaxSupportFresh)
+	require.Equal(t, 1024, handoffview.MaxSupportRefs)
+	require.Equal(t, 1024, handoffview.MaxSupportFresh)
 
 	f := newVXFixture(t)
 	for i := uint64(1); i <= 17; i++ {

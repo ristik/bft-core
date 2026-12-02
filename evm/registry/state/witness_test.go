@@ -162,7 +162,7 @@ func TestRejectWitnessAndDueTable(t *testing.T) {
 	s, err := VerifyReject(raw, w.Root(), pins, r)
 	require.NoError(t, err)
 	require.Equal(t, uint64(20000), s.Progress)
-	dep := vradmit.Deployment{RootNetwork: 3, NetworkWord: pins.NetworkWord, Registry: pins.Registry, RegistryCode: pins.RegistryCode}
+	dep := rootregistry.Deployment{RootNetwork: 3, NetworkWord: pins.NetworkWord, Registry: pins.Registry, RegistryCode: pins.RegistryCode}
 	k := vrword.Word{}
 	require.NoError(t, vradmit.VerifyReject(s, recordcodec.OutputRejected{ResultID: r, Reason: recordcodec.RejExpired}, dep, rootregistry.GenesisResult, k),
 		"progress 20000 >= expiry 16394")

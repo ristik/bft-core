@@ -1,4 +1,4 @@
-package vrschema
+package registry
 
 import (
 	"bytes"
@@ -14,8 +14,8 @@ import (
 // CandidateV6Version is the candidate version in VR mode.
 const CandidateV6Version uint64 = 6
 
-// candidateDomain is evmassign's candidate domain, unchanged.
-const candidateDomain = "UNICITY_H3_EVM_ASSIGNMENT_CANDIDATE"
+// CandidateDomain is evmassign's candidate domain, unchanged.
+const CandidateDomain = "UNICITY_H3_EVM_ASSIGNMENT_CANDIDATE"
 
 // RegistryChange is one bound VR change in candidate v6, with the root-derived verdict.
 type RegistryChange struct {
@@ -54,12 +54,12 @@ type CandidateV6 struct {
 // DerivedChangeKind maps a VR root-side kind to the evmassign candidate change kind it is derived into.
 var DerivedChangeKind = map[uint8]uint64{KindReplaceAggregator: 1, KindAddPartition: 2, KindUpdatePartition: 3}
 
-// CheckRegistryChanges is the stateless shape of a candidate's RegistryChanges list: the bounds (checkRegistryBounds), a defined root
+// CheckRegistryChanges is the stateless shape of a candidate's RegistryChanges list: the bounds (CheckRegistryBounds), a defined root
 // verdict, EVM-side and membership kinds (1, 3, 4, 5, 10) Accepted, and at most one entry per binding scope (ChangeScope: one per
 // singleton kind, one per shard across kinds 6 and 8, one per partition for kind 7, one per rule for kind 9), since VR's binding
 // selection defers every second change of a scope.
 func CheckRegistryChanges(rc []RegistryChange) error {
-	if err := checkRegistryBounds(rc); err != nil {
+	if err := CheckRegistryBounds(rc); err != nil {
 		return err
 	}
 	seen := map[string]bool{}
@@ -88,16 +88,16 @@ func CheckRegistryChanges(rc []RegistryChange) error {
 	return nil
 }
 
-// checkRegistryBounds: strictly ascending nonzero ids, at most 16 entries, at most 8 root-side, each payload at most 16 KiB and in
+// CheckRegistryBounds: strictly ascending nonzero ids, at most 16 entries, at most 8 root-side, each payload at most 16 KiB and in
 // total at most 64 KiB, a bindable kind (never ModuleAction).
-func checkRegistryBounds(rc []RegistryChange) error {
+func CheckRegistryBounds(rc []RegistryChange) error {
 	if len(rc) > MaxBoundTotal {
 		return fmt.Errorf("%w: %d registry changes", vrword.ErrOversize, len(rc))
 	}
 	root, total := 0, 0
 	for i, c := range rc {
 		if i > 0 && rc[i-1].ID >= c.ID {
-			return ErrOrder
+			return vrword.ErrOrder
 		}
 		if c.ID == 0 || c.Kind == 0 || c.Kind > uint64(KindForceRemove) || c.Kind == uint64(KindModuleAction) {
 			return fmt.Errorf("%w: change kind %d", vrword.ErrUnknownKind, c.Kind)
@@ -127,29 +127,20 @@ func RejectedBitmap(rc []RegistryChange) uint16 {
 	return b
 }
 
-// ChangesDigestOf is the VR changesDigest of the list (id, kind, keccak256(payload)).
-func ChangesDigestOf(rc []RegistryChange) (vrword.Word, error) {
-	bc := make([]BoundChange, 0, len(rc))
-	for _, c := range rc {
-		bc = append(bc, BoundChange{ID: c.ID, Kind: uint8(c.Kind), PayloadHash: PayloadHash(c.Payload)})
-	}
-	return ChangesDigest(bc)
-}
-
 // Encode is the canonical CBOR [domain, candidate]; only the v6-specific shape is checked here (VT-05a adds the v5 lifecycle checks).
 func (c CandidateV6) Encode() ([]byte, error) {
-	if c.Version != CandidateV6Version || len(c.SourceRef) != 32 || isZero(c.SourceRef) || c.Changes != nil {
-		return nil, fmt.Errorf("%w: candidate v6 shape", ErrCanonical)
+	if c.Version != CandidateV6Version || len(c.SourceRef) != 32 || vrword.IsZero(c.SourceRef) || c.Changes != nil {
+		return nil, fmt.Errorf("%w: candidate v6 shape", vrword.ErrCanonical)
 	}
 	if err := CheckRegistryChanges(c.RegistryChanges); err != nil {
 		return nil, err
 	}
 	c = c.canonicalLists()
-	b, err := types.Cbor.Marshal([]any{candidateDomain, c})
+	b, err := types.Cbor.Marshal([]any{CandidateDomain, c})
 	if err != nil {
 		return nil, err
 	}
-	if len(b) > MaxCandidateBytes {
+	if len(b) > assignment.MaxCandidateBytes {
 		return nil, vrword.ErrOversize
 	}
 	return b, nil
@@ -192,18 +183,18 @@ func DecodeCandidateV6(data []byte) (CandidateV6, error) {
 		Domain string
 		Body   CandidateV6
 	}
-	if len(data) == 0 || len(data) > MaxCandidateBytes {
+	if len(data) == 0 || len(data) > assignment.MaxCandidateBytes {
 		return CandidateV6{}, vrword.ErrLength
 	}
-	if err := types.Cbor.Unmarshal(data, &w); err != nil || w.Domain != candidateDomain {
-		return CandidateV6{}, ErrCanonical
+	if err := types.Cbor.Unmarshal(data, &w); err != nil || w.Domain != CandidateDomain {
+		return CandidateV6{}, vrword.ErrCanonical
 	}
 	again, err := w.Body.Encode()
 	if err != nil {
 		return CandidateV6{}, err
 	}
 	if !bytes.Equal(again, data) {
-		return CandidateV6{}, ErrCanonical
+		return CandidateV6{}, vrword.ErrCanonical
 	}
 	return w.Body, nil
 }

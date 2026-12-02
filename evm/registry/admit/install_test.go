@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -67,7 +68,7 @@ func ixAdd(t *testing.T, id uint64, p *types.PartitionDescriptionRecord, seeds .
 	}
 	pb, err := types.Cbor.Marshal(pops)
 	require.NoError(t, err)
-	b, err := vrschema.EncodeChange(vrschema.KindAddPartition, raw, pb)
+	b, err := vrschema.EncodeChange(rootregistry.KindAddPartition, raw, pb)
 	require.NoError(t, err)
 	return b
 }
@@ -76,7 +77,7 @@ func ixUpdate(t *testing.T, cur, succ *types.PartitionDescriptionRecord) []byte 
 	t.Helper()
 	h, err := epochtrust.PDRHash(cur)
 	require.NoError(t, err)
-	b, err := vrschema.EncodeChange(vrschema.KindUpdatePartition, uint64(cur.PartitionID), cur.ShardID.Bytes(), h, ixRaw(t, succ))
+	b, err := vrschema.EncodeChange(rootregistry.KindUpdatePartition, uint64(cur.PartitionID), cur.ShardID.Bytes(), h, ixRaw(t, succ))
 	require.NoError(t, err)
 	return b
 }
@@ -89,8 +90,8 @@ func ixInstalled(ps ...*types.PartitionDescriptionRecord) map[types.PartitionSha
 	return out
 }
 
-func ixFold(installed map[types.PartitionShardID]*types.PartitionDescriptionRecord) vrschema.FoldInput {
-	return FoldContext{Network: ixNetwork, SuccessorRootEpoch: 2, Installed: installed, EVMPartition: 8, ControlPartition: 0xFFFFFFFF}.Input()
+func ixFold(installed map[types.PartitionShardID]*types.PartitionDescriptionRecord) rootregistry.FoldInput {
+	return rootregistry.FoldContext{Network: ixNetwork, SuccessorRootEpoch: 2, Installed: installed, EVMPartition: 8, ControlPartition: 0xFFFFFFFF}.Input()
 }
 
 func allSupported(string) bool { return true }
@@ -105,10 +106,10 @@ func TestCommittedPartitionChangesInstallAtTheActivationRound(t *testing.T) {
 	succ.T2Timeout = 4 * time.Second
 	succ.PartitionParams["note"] = "v2"
 	added := ixPDR(t, 10, 10, 0, 2, 3)
-	limits, err := vrschema.EncodeChange(vrschema.KindCommitteeLimits, uint64(1), uint64(4), uint64(7))
+	limits, err := vrschema.EncodeChange(rootregistry.KindCommitteeLimits, uint64(1), uint64(4), uint64(7))
 	require.NoError(t, err)
-	rc := []vrschema.RegistryChange{{ID: 3, Kind: uint64(vrschema.KindCommitteeLimits), Payload: limits}, {ID: 4, Kind: uint64(vrschema.KindAddPartition), Payload: ixAdd(t, 4, added, 2, 3)},
-		{ID: 6, Kind: uint64(vrschema.KindUpdatePartition), Payload: ixUpdate(t, agg, succ)}}
+	rc := []rootregistry.RegistryChange{{ID: 3, Kind: uint64(rootregistry.KindCommitteeLimits), Payload: limits}, {ID: 4, Kind: uint64(rootregistry.KindAddPartition), Payload: ixAdd(t, 4, added, 2, 3)},
+		{ID: 6, Kind: uint64(rootregistry.KindUpdatePartition), Payload: ixUpdate(t, agg, succ)}}
 	installed := ixInstalled(agg, ixPDR(t, 8, epochtrust.EVMPartitionTypeID, 3, 7))
 	verdicts, err := vrschema.FoldVerdicts(ixFold(installed), rc)
 	require.NoError(t, err)
@@ -116,7 +117,7 @@ func TestCommittedPartitionChangesInstallAtTheActivationRound(t *testing.T) {
 	for i := range rc {
 		rc[i].Verdict = uint64(verdicts[i])
 	}
-	changes, err := CommittedChanges(vrschema.CandidateV6{RegistryChanges: rc})
+	changes, err := rootregistry.CommittedChanges(rootregistry.CandidateV6{RegistryChanges: rc})
 	require.NoError(t, err)
 	require.Len(t, changes, 2)
 	require.Equal(t, uint64(assignment.ChangeAddPartition), changes[0].Derived)
@@ -125,7 +126,7 @@ func TestCommittedPartitionChangesInstallAtTheActivationRound(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, h, changes[1].Expected)
 
-	confs, err := Install(changes, installed, ixReserved, 200, allSupported)
+	confs, err := rootregistry.Install(changes, installed, ixReserved, 200, allSupported)
 	require.NoError(t, err)
 	require.Len(t, confs, 2)
 	require.EqualValues(t, 10, confs[0].PartitionID)
@@ -139,11 +140,11 @@ func TestCommittedPartitionChangesInstallAtTheActivationRound(t *testing.T) {
 	require.Zero(t, changes[0].Successor.EpochStart, "the committed configuration itself is never mutated")
 
 	// a rejected change installs nothing
-	rc[2].Verdict = uint64(vrschema.VerdictConflict)
-	changes, err = CommittedChanges(vrschema.CandidateV6{RegistryChanges: rc})
+	rc[2].Verdict = uint64(rootregistry.VerdictConflict)
+	changes, err = rootregistry.CommittedChanges(rootregistry.CandidateV6{RegistryChanges: rc})
 	require.NoError(t, err)
 	require.Len(t, changes, 1)
-	require.Equal(t, vrschema.KindAddPartition, changes[0].Kind)
+	require.Equal(t, rootregistry.KindAddPartition, changes[0].Kind)
 }
 
 // The install is checked against the installed configurations; a committed change that does not fit them is corrupt history and refused.
@@ -153,61 +154,61 @@ func TestInstallRefusals(t *testing.T) {
 	succ.T2Timeout = 4 * time.Second
 	h, err := epochtrust.PDRHash(agg)
 	require.NoError(t, err)
-	update := Change{ID: 6, Kind: vrschema.KindUpdatePartition, Expected: h, Successor: succ, Shard: vrschema.ShardKey{Partition: 9, Shard: string(agg.ShardID.Bytes())}}
-	add := func(p *types.PartitionDescriptionRecord) Change {
-		return Change{ID: 4, Kind: vrschema.KindAddPartition, Successor: p, Shard: vrschema.ShardKey{Partition: uint32(p.PartitionID), Shard: string(p.ShardID.Bytes())}}
+	update := rootregistry.Change{ID: 6, Kind: rootregistry.KindUpdatePartition, Expected: h, Successor: succ, Shard: rootregistry.ShardKey{Partition: 9, Shard: string(agg.ShardID.Bytes())}}
+	add := func(p *types.PartitionDescriptionRecord) rootregistry.Change {
+		return rootregistry.Change{ID: 4, Kind: rootregistry.KindAddPartition, Successor: p, Shard: rootregistry.ShardKey{Partition: uint32(p.PartitionID), Shard: string(p.ShardID.Bytes())}}
 	}
 	installed := ixInstalled(agg)
 	cases := []struct {
 		name    string
-		changes []Change
+		changes []rootregistry.Change
 		inst    map[types.PartitionShardID]*types.PartitionDescriptionRecord
 		want    error
 	}{
-		{"an old-hash mismatch", []Change{func() Change { c := update; c.Expected = vrword.Word{1}; return c }()}, installed, ErrInstall},
-		{"an update of a shard that is not installed", []Change{update}, ixInstalled(), ErrInstall},
-		{"an update that skips an epoch", []Change{func() Change {
+		{"an old-hash mismatch", []rootregistry.Change{func() rootregistry.Change { c := update; c.Expected = vrword.Word{1}; return c }()}, installed, rootregistry.ErrInstall},
+		{"an update of a shard that is not installed", []rootregistry.Change{update}, ixInstalled(), rootregistry.ErrInstall},
+		{"an update that skips an epoch", []rootregistry.Change{func() rootregistry.Change {
 			c := update
 			c.Successor = ixPDR(t, 9, 9, 2, 1)
 			return c
-		}()}, installed, ErrInstall},
-		{"an update of the EVM partition", []Change{func() Change {
+		}()}, installed, rootregistry.ErrInstall},
+		{"an update of the EVM partition", []rootregistry.Change{func() rootregistry.Change {
 			evm := ixPDR(t, 9, epochtrust.EVMPartitionTypeID, 0, 1)
 			eh, _ := epochtrust.PDRHash(evm)
 			c := update
 			c.Expected = eh
 			return c
-		}()}, ixInstalled(ixPDR(t, 9, epochtrust.EVMPartitionTypeID, 0, 1)), ErrInstall},
-		{"an addition of an installed partition", []Change{add(ixPDR(t, 9, 9, 0, 2))}, installed, ErrInstall},
-		{"an addition of a reserved partition", []Change{add(ixPDR(t, 0xFFFFFFFE, 9, 0, 2))}, installed, ErrInstall},
-		{"an addition of the EVM partition id", []Change{add(ixPDR(t, 8, 9, 0, 2))}, installed, ErrInstall},
-		{"an EVM-typed addition", []Change{add(ixPDR(t, 11, epochtrust.EVMPartitionTypeID, 0, 2))}, installed, ErrInstall},
-		{"an addition past epoch 0", []Change{add(ixPDR(t, 11, 9, 1, 2))}, installed, ErrInstall},
-		{"an addition of a split shard (FD-30)", []Change{func() Change {
+		}()}, ixInstalled(ixPDR(t, 9, epochtrust.EVMPartitionTypeID, 0, 1)), rootregistry.ErrInstall},
+		{"an addition of an installed partition", []rootregistry.Change{add(ixPDR(t, 9, 9, 0, 2))}, installed, rootregistry.ErrInstall},
+		{"an addition of a reserved partition", []rootregistry.Change{add(ixPDR(t, 0xFFFFFFFE, 9, 0, 2))}, installed, rootregistry.ErrInstall},
+		{"an addition of the EVM partition id", []rootregistry.Change{add(ixPDR(t, 8, 9, 0, 2))}, installed, rootregistry.ErrInstall},
+		{"an EVM-typed addition", []rootregistry.Change{add(ixPDR(t, 11, epochtrust.EVMPartitionTypeID, 0, 2))}, installed, rootregistry.ErrInstall},
+		{"an addition past epoch 0", []rootregistry.Change{add(ixPDR(t, 11, 9, 1, 2))}, installed, rootregistry.ErrInstall},
+		{"an addition of a split shard (FD-30)", []rootregistry.Change{func() rootregistry.Change {
 			p := ixPDR(t, 11, 9, 0, 2)
 			p.ShardID, _ = types.ShardID{}.Split()
 			return add(p)
-		}()}, installed, ErrInstall},
-		{"a configuration that already has an activation round", []Change{func() Change {
+		}()}, installed, rootregistry.ErrInstall},
+		{"a configuration that already has an activation round", []rootregistry.Change{func() rootregistry.Change {
 			c := add(ixPDR(t, 11, 9, 0, 2))
 			c.Successor.EpochStart = 7
 			return c
-		}()}, installed, ErrInstall},
-		{"a proof type the build cannot verify", []Change{func() Change {
+		}()}, installed, rootregistry.ErrInstall},
+		{"a proof type the build cannot verify", []rootregistry.Change{func() rootregistry.Change {
 			p := ixPDR(t, 11, 9, 0, 2)
 			p.PartitionParams = map[string]string{"proof_type": "sp1", "vkey_path": "/k", "chain_id": "1"}
 			return add(p)
-		}()}, installed, ErrProofSupportMissing},
+		}()}, installed, rootregistry.ErrProofSupportMissing},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := Install(tc.changes, tc.inst, ixReserved, 200, func(pt string) bool { return pt != "sp1" })
+			_, err := rootregistry.Install(tc.changes, tc.inst, ixReserved, 200, func(pt string) bool { return pt != "sp1" })
 			require.ErrorIs(t, err, tc.want)
 		})
 	}
-	_, err = Install([]Change{update}, installed, ixReserved, 0, allSupported)
-	require.ErrorIs(t, err, ErrInstall, "no activation round")
-	confs, err := Install(nil, installed, ixReserved, 200, allSupported)
+	_, err = rootregistry.Install([]rootregistry.Change{update}, installed, ixReserved, 0, allSupported)
+	require.ErrorIs(t, err, rootregistry.ErrInstall, "no activation round")
+	confs, err := rootregistry.Install(nil, installed, ixReserved, 200, allSupported)
 	require.NoError(t, err)
 	require.Empty(t, confs)
 }
@@ -218,26 +219,26 @@ func TestAChangeOfAPartitionAddedInTheSameListIsInvalid(t *testing.T) {
 	added := ixPDR(t, 10, 10, 0, 2)
 	succ := ixPDR(t, 10, 10, 1, 2)
 	succ.T2Timeout = 9 * time.Second
-	rc := []vrschema.RegistryChange{{ID: 4, Kind: uint64(vrschema.KindAddPartition), Payload: ixAdd(t, 4, added, 2)},
-		{ID: 5, Kind: uint64(vrschema.KindUpdatePartition), Payload: ixUpdate(t, added, succ)}}
+	rc := []rootregistry.RegistryChange{{ID: 4, Kind: uint64(rootregistry.KindAddPartition), Payload: ixAdd(t, 4, added, 2)},
+		{ID: 5, Kind: uint64(rootregistry.KindUpdatePartition), Payload: ixUpdate(t, added, succ)}}
 	installed := ixInstalled(ixPDR(t, 8, epochtrust.EVMPartitionTypeID, 3, 7))
 	verdicts, err := vrschema.FoldVerdicts(ixFold(installed), rc)
 	require.NoError(t, err)
-	require.Equal(t, []uint8{vrschema.VerdictAccepted, vrschema.VerdictInvalid}, verdicts)
-	changes, err := AcceptedChanges(rc, verdicts)
+	require.Equal(t, []uint8{rootregistry.VerdictAccepted, rootregistry.VerdictInvalid}, verdicts)
+	changes, err := rootregistry.AcceptedChanges(rc, verdicts)
 	require.NoError(t, err)
-	confs, err := Install(changes, installed, ixReserved, 200, allSupported)
+	confs, err := rootregistry.Install(changes, installed, ixReserved, 200, allSupported)
 	require.NoError(t, err)
 	require.Len(t, confs, 1)
 	require.EqualValues(t, 0, confs[0].Epoch, "the addition installs its epoch-0 configuration")
 
-	forged, err := AcceptedChanges(rc, []uint8{vrschema.VerdictAccepted, vrschema.VerdictAccepted})
+	forged, err := rootregistry.AcceptedChanges(rc, []uint8{rootregistry.VerdictAccepted, rootregistry.VerdictAccepted})
 	require.NoError(t, err)
-	_, err = Install(forged, installed, ixReserved, 200, allSupported)
-	require.ErrorIs(t, err, ErrInstall, "never composed onto the addition")
+	_, err = rootregistry.Install(forged, installed, ixReserved, 200, allSupported)
+	require.ErrorIs(t, err, rootregistry.ErrInstall, "never composed onto the addition")
 
-	_, err = AcceptedChanges(rc, verdicts[:1])
-	require.ErrorIs(t, err, ErrInstall, "one verdict per change")
+	_, err = rootregistry.AcceptedChanges(rc, verdicts[:1])
+	require.ErrorIs(t, err, rootregistry.ErrInstall, "one verdict per change")
 }
 
 // Vector conformance of the install path: for every frozen fold.verdicts vector that carries a kind 6, 7 or 8 change, the reference fold
@@ -277,7 +278,7 @@ func TestFoldVectorsAcceptedPartitionChangesInstall(t *testing.T) {
 		partition := false
 		for _, c := range in.Changes {
 			k := uint8(c.Kind)
-			partition = partition || k == vrschema.KindReplaceAggregator || k == vrschema.KindAddPartition || k == vrschema.KindUpdatePartition
+			partition = partition || k == rootregistry.KindReplaceAggregator || k == rootregistry.KindAddPartition || k == rootregistry.KindUpdatePartition
 		}
 		if !partition {
 			continue
@@ -286,7 +287,7 @@ func TestFoldVectorsAcceptedPartitionChangesInstall(t *testing.T) {
 			Verdicts []uint8 `json:"verdicts"`
 		}
 		require.NoError(t, json.Unmarshal(v.Expect, &ex), v.Name)
-		fi := vrschema.FoldInput{Network: in.Network, SuccessorRootEpoch: in.SuccessorRootEpoch, Installed: map[vrschema.ShardKey]*types.PartitionDescriptionRecord{},
+		fi := rootregistry.FoldInput{Network: in.Network, SuccessorRootEpoch: in.SuccessorRootEpoch, Installed: map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{},
 			ReservedPartitions: in.Reserved, PartitionCeiling: in.Ceiling}
 		installed := map[types.PartitionShardID]*types.PartitionDescriptionRecord{}
 		var reserved []types.PartitionID
@@ -296,22 +297,22 @@ func TestFoldVectorsAcceptedPartitionChangesInstall(t *testing.T) {
 		for _, i := range in.Installed {
 			var p types.PartitionDescriptionRecord
 			require.NoError(t, types.Cbor.Unmarshal(unhex(i.PDR), &p), v.Name)
-			fi.Installed[vrschema.ShardKey{Partition: uint32(p.PartitionID), Shard: string(p.ShardID.Bytes())}] = &p
+			fi.Installed[rootregistry.ShardKey{Partition: uint32(p.PartitionID), Shard: string(p.ShardID.Bytes())}] = &p
 			installed[types.PartitionShardID{PartitionID: p.PartitionID, ShardID: p.ShardID.Key()}] = &p
 		}
 		for _, s := range in.Schedule {
 			fi.Schedule = append(fi.Schedule, epochrules.Activation{RuleID: vrword.Word(unhex(s.RuleID)), RootEpoch: s.RootEpoch, NotBeforeUcTime: s.NotBeforeUcTime, State: s.State})
 		}
-		var rc []vrschema.RegistryChange
+		var rc []rootregistry.RegistryChange
 		for _, c := range in.Changes {
-			rc = append(rc, vrschema.RegistryChange{ID: c.ID, Kind: c.Kind, Payload: unhex(c.Payload)})
+			rc = append(rc, rootregistry.RegistryChange{ID: c.ID, Kind: c.Kind, Payload: unhex(c.Payload)})
 		}
 		got, err := vrschema.FoldVerdicts(fi, rc)
 		require.NoError(t, err, v.Name)
 		require.Equal(t, ex.Verdicts, got, v.Name)
-		changes, err := AcceptedChanges(rc, got)
+		changes, err := rootregistry.AcceptedChanges(rc, got)
 		require.NoError(t, err, v.Name)
-		confs, err := Install(changes, installed, reserved, 1_000, allSupported)
+		confs, err := rootregistry.Install(changes, installed, reserved, 1_000, allSupported)
 		require.NoError(t, err, v.Name)
 		for _, c := range confs {
 			require.EqualValues(t, 1_000, c.EpochStart, v.Name)

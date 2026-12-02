@@ -16,6 +16,7 @@ import (
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -298,7 +299,7 @@ func ForceRemovePayload(id uint64) ([]byte, error) { return vrschema.EncodeChang
 // DescribeChange reads a change payload for an operator: the kind's fields by name, a ModuleAction's PoA action in words. It does not
 // fail on a payload it cannot read; it says so.
 func DescribeChange(kind uint8, payload []byte) string {
-	vals, err := vrschema.DecodeChangePayload(kind, payload)
+	vals, err := rootregistry.DecodeChangePayload(kind, payload)
 	if err != nil {
 		return fmt.Sprintf("%s: payload not readable (%v)", ChangeKind(kind), err)
 	}

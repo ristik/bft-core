@@ -137,7 +137,7 @@ func (m *VRModel) Execute(id uint64, target [20]byte, step StepOutcome) error {
 	if m.Progress < c.NotBeforeP || m.UCTime < c.NotBeforeT {
 		return ErrDelay
 	}
-	if c.Kind == KindModuleAction {
+	if c.Kind == rootregistry.KindModuleAction {
 		switch {
 		case target != m.Active:
 			c.State, c.RejectReason = ChRejected, RejectNotActive
@@ -265,7 +265,7 @@ func (m *VRModel) release(r vrword.Word, o *ModelOutput, resolution uint8, bitma
 		case resolution == ResClosed:
 			c.State, c.BoundTo = ChScheduled, vrword.Word{}
 		case bitmap&(1<<uint(i)) != 0:
-			c.State, c.RejectReason = ChRejected, VerdictConflict // the Boundary carries only the bitmap: Conflict is the generic root-rejection marker (schema 3.3)
+			c.State, c.RejectReason = ChRejected, rootregistry.VerdictConflict // the Boundary carries only the bitmap: Conflict is the generic root-rejection marker (schema 3.3)
 		default:
 			c.State = ChActive
 		}
@@ -407,9 +407,9 @@ func SelectBinding(cands []BindCandidate) (bound, deferred []uint64) {
 	root, total, bytes := 0, 0, 0
 	seen := map[string]bool{}
 	for _, c := range cs {
-		fits := c.Kind != KindModuleAction && total < MaxBoundTotal && bytes+c.PayloadSize <= MaxBoundPayload &&
-			(!RootSide(c.Kind) || root < MaxBoundRootSide) && (c.Scope == "" || !seen[c.Scope]) &&
-			(c.Kind != KindForceRemove || c.Performed)
+		fits := c.Kind != rootregistry.KindModuleAction && total < rootregistry.MaxBoundTotal && bytes+c.PayloadSize <= rootregistry.MaxBoundPayload &&
+			(!rootregistry.RootSide(c.Kind) || root < rootregistry.MaxBoundRootSide) && (c.Scope == "" || !seen[c.Scope]) &&
+			(c.Kind != rootregistry.KindForceRemove || c.Performed)
 		if !fits {
 			deferred = append(deferred, c.ID)
 			continue
@@ -417,7 +417,7 @@ func SelectBinding(cands []BindCandidate) (bound, deferred []uint64) {
 		bound = append(bound, c.ID)
 		total++
 		bytes += c.PayloadSize
-		if RootSide(c.Kind) {
+		if rootregistry.RootSide(c.Kind) {
 			root++
 		}
 		if c.Scope != "" {

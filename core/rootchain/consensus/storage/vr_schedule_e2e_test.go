@@ -5,12 +5,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 func schedulePayload(t *testing.T, rule string, epoch uint64) []byte {
-	p, err := vrschema.EncodeChange(vrschema.KindScheduleActivation, vrschema.RuleID(rule), vrschema.Keccak([]byte("release")), epoch, uint64(10_000), "test")
+	p, err := vrschema.EncodeChange(rootregistry.KindScheduleActivation, vrschema.RuleID(rule), vrschema.Keccak([]byte("release")), epoch, uint64(10_000), "test")
 	require.NoError(t, err)
 	return p
 }
@@ -21,8 +22,8 @@ func schedulePayload(t *testing.T, rule string, epoch uint64) []byte {
 func TestVRScheduleActivationIsStagedAtTheFreezeAndCommittedWithH(t *testing.T) {
 	f := newVXFixture(t)
 	f.extraChanges = append(f.extraChanges,
-		vrschema.RegistryChange{ID: 5, Kind: uint64(vrschema.KindScheduleActivation), Payload: schedulePayload(t, "fork-a", 4), Verdict: uint64(vrschema.VerdictAccepted)},
-		vrschema.RegistryChange{ID: 6, Kind: uint64(vrschema.KindScheduleActivation), Payload: schedulePayload(t, "fork-b", 3), Verdict: uint64(vrschema.VerdictPastCutoff)})
+		rootregistry.RegistryChange{ID: 5, Kind: uint64(rootregistry.KindScheduleActivation), Payload: schedulePayload(t, "fork-a", 4), Verdict: uint64(rootregistry.VerdictAccepted)},
+		rootregistry.RegistryChange{ID: 6, Kind: uint64(rootregistry.KindScheduleActivation), Payload: schedulePayload(t, "fork-b", 3), Verdict: uint64(rootregistry.VerdictPastCutoff)})
 	f.build()
 	g := f.genesis()
 	require.Empty(t, rootState(t, g).Schedule)

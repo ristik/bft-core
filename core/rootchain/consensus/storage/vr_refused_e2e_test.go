@@ -5,11 +5,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -42,14 +42,14 @@ func TestVRRefusedCandidateIsNotPreparedAndTheEVMKeepsCertifying(t *testing.T) {
 	}
 	f.auth.Root = successorRoot
 	check := b1.VRCandidateCheck(f.orch, f.auth, 12, f.cand, f.body, 0, f.body0())
-	require.ErrorIs(t, check, vradmit.ErrH3)
+	require.ErrorIs(t, check, rootregistry.ErrH3)
 	require.ErrorIs(t, check, assignment.ErrEVMOnly)
 
 	// the check predicts the executor: a Prepare would execute, and every root would refuse its Freeze with the same error, the EVM frozen
 	prep := f.must(b1, f.block(b1, 12, 961, [][]byte{f.rec("prepare", 12).Bytes()}))
 	require.Equal(t, "prepared", prep.ShardState.Control.Phase)
 	_, err := f.exec(prep, f.block(prep, 13, 962, [][]byte{f.rec("freeze", 13).Bytes(), f.fzRaw}))
-	require.ErrorIs(t, err, vradmit.ErrH3)
+	require.ErrorIs(t, err, rootregistry.ErrH3)
 	require.ErrorIs(t, err, assignment.ErrEVMOnly)
 	require.ErrorContains(t, err, check.Error(), "the Freeze is refused with exactly the leader-side check's refusal")
 	_, err = storage.ExtendVerifiedForTest(prep, evmBlock(f, prep, 13), f.orch, f.auth, f.candidates, f.svc, &evmVerifier{})
@@ -66,7 +66,7 @@ func TestVRRefusedCandidateIsNotPreparedAndTheEVMKeepsCertifying(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, bytes.Repeat([]byte{0xb0 + 13}, 32), []byte(again.ShardState.States[vxShard].IR.BlockHash), "and keeps certifying")
 	// and the check, over the later parent, still refuses: the leader still orders no Prepare for R
-	require.ErrorIs(t, again.VRCandidateCheck(f.orch, f.auth, 14, f.cand, f.body, 0, f.body0()), vradmit.ErrH3)
+	require.ErrorIs(t, again.VRCandidateCheck(f.orch, f.auth, 14, f.cand, f.body, 0, f.body0()), rootregistry.ErrH3)
 }
 
 // evmBlock is the ordinary child of parent at round that certifies the EVM shard.

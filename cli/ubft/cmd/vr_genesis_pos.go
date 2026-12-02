@@ -115,7 +115,7 @@ func vrPosExpectedState(in vrGenesisInput, d vrDeploymentFile, identities []assi
 		set(V(18+uint64(half)), packed([3]uint64{0, 8, gasBounds[4*half]}, [3]uint64{8, 8, gasBounds[4*half+1]},
 			[3]uint64{16, 8, gasBounds[4*half+2]}, [3]uint64{24, 8, gasBounds[4*half+3]}))
 	}
-	cw := vrschema.AddrWord(custody)
+	cw := vrword.AddrWord(custody)
 	set(V(20), cw)
 	set(V(21), vrword.Word(custodyHash))
 	set(V(vrschema.SlotStatus), packed([3]uint64{1, 8, in.KnownRootEpoch}, [3]uint64{21, 1, 1}))
@@ -125,7 +125,7 @@ func vrPosExpectedState(in vrGenesisInput, d vrDeploymentFile, identities []assi
 	addrAt(&w, 0, custody)
 	set(h, w)
 	set(vrschema.SlotAdd(h, 1), vrword.Word(custodyHash))
-	mw := vrschema.AddrWord(vrGenesisAddress(7))
+	mw := vrword.AddrWord(vrGenesisAddress(7))
 	set(vrschema.SlotAdd(h, 2), mw)
 	set(vrschema.MapSlot(cw, V(49)), vrword.U64(1))
 	_ = moduleCode
@@ -142,7 +142,7 @@ func vrCheckPosStack(in vrGenesisInput, d vrDeploymentFile, identities []assignm
 	if d.ElectionPublication != "" {
 		hashes["electionPublication"] = d.ElectionPublicationCodeHash
 		election := common.HexToAddress(d.Election)
-		impl := vrschema.AddrWord(common.HexToAddress(d.ElectionPublication))
+		impl := vrword.AddrWord(common.HexToAddress(d.ElectionPublication))
 		hash, err := vrHex("publication implementation code hash", d.ElectionPublicationCodeHash, 32)
 		if err != nil {
 			return err
@@ -202,7 +202,7 @@ func vrCheckPosStack(in vrGenesisInput, d vrDeploymentFile, identities []assignm
 	if err != nil {
 		return err
 	}
-	if got := slots[vrword.U64(vrCustodyDomainSlot)]; got != vrschema.AddrWord(common.Address(vrschema.ValidatorRegistry)) {
+	if got := slots[vrword.U64(vrCustodyDomainSlot)]; got != vrword.AddrWord(common.Address(vrschema.ValidatorRegistry)) {
 		return fail("custody's exposure-digest domain is %x, not VR", got)
 	}
 	network, err := vrHex("network", in.Network, 32)
@@ -295,10 +295,10 @@ func vrPosElectionExpected(in vrGenesisInput, d vrDeploymentFile, network []byte
 	e.set(vrword.U64(vrElectionInitializedSlot), vrword.U64(1))
 	e.set(vrword.U64(1), manifestHash)
 	e.set(vrword.U64(vrElectionNetworkSlot), vrword.Word(network))
-	e.set(vrword.U64(vrElectionCustodySlot), vrschema.AddrWord(custody))
-	e.set(vrword.U64(vrElectionRootsSlot), vrschema.AddrWord(common.Address(vrschema.SealRegistry)))
-	e.set(vrword.U64(vrElectionEvidenceSlot), vrschema.AddrWord(evidence))
-	e.set(vrword.U64(vrElectionSelectionSlot), vrschema.AddrWord(selection))
+	e.set(vrword.U64(vrElectionCustodySlot), vrword.AddrWord(custody))
+	e.set(vrword.U64(vrElectionRootsSlot), vrword.AddrWord(common.Address(vrschema.SealRegistry)))
+	e.set(vrword.U64(vrElectionEvidenceSlot), vrword.AddrWord(evidence))
+	e.set(vrword.U64(vrElectionSelectionSlot), vrword.AddrWord(selection))
 	// policySource (20 bytes) and vMax (uint32) share a word
 	w := packed([3]uint64{20, 4, uint64(in.Limits.VMax)})
 	addrAt(&w, 0, policy)
@@ -308,9 +308,9 @@ func vrPosElectionExpected(in vrGenesisInput, d vrDeploymentFile, network []byte
 		[3]uint64{12, 8, in.Continuity.MaxM}, [3]uint64{20, 8, in.Continuity.DistNum}))
 	e.set(vrword.U64(vrElectionCadenceSlot), packed([3]uint64{0, 8, in.Continuity.DistDen}, [3]uint64{8, 8, in.Pos.CadenceRounds}, [3]uint64{16, 8, in.Pos.CadenceSeconds}))
 	e.set(vrword.U64(vrElectionMaxBatchSlot), vrword.U64(uint64(in.Limits.MaxBatch)))
-	e.set(vrword.U64(vrElectionReaderSlot), vrschema.AddrWord(reader))
-	e.set(vrword.U64(vrElectionHookCallerSlot), vrschema.AddrWord(vrGenesisAddress(7)))
-	e.set(vrword.U64(vrElectionRegistrySlot), vrschema.AddrWord(common.Address(vrschema.ValidatorRegistry)))
+	e.set(vrword.U64(vrElectionReaderSlot), vrword.AddrWord(reader))
+	e.set(vrword.U64(vrElectionHookCallerSlot), vrword.AddrWord(vrGenesisAddress(7)))
+	e.set(vrword.U64(vrElectionRegistrySlot), vrword.AddrWord(common.Address(vrschema.ValidatorRegistry)))
 	e.set(vrword.U64(vrElectionIndexLenSlot), vrword.U64(uint64(len(in.Identities))))
 	for i, id := range in.Identities {
 		sid := uint64(i + 1)
@@ -326,9 +326,9 @@ func vrPosElectionExpected(in vrGenesisInput, d vrDeploymentFile, network []byte
 		e.bytesAt(vrschema.SlotAdd(base, 1), rootKey)
 		e.set(vrschema.SlotAdd(base, 2), evmNode)
 		e.bytesAt(vrschema.SlotAdd(base, 3), evmKey)
-		e.set(vrschema.SlotAdd(base, 4), vrschema.AddrWord(payee))
+		e.set(vrschema.SlotAdd(base, 4), vrword.AddrWord(payee))
 		e.set(vrschema.SlotAdd(base, 5), vrschema.Keccak(wb(vrElectionBindingDomain), wb(vrword.U64(sid)), wb(vrword.U64(1)), wb(rootNode),
-			wb(vrschema.Keccak(rootKey)), wb(evmNode), wb(vrschema.Keccak(evmKey)), wb(vrschema.AddrWord(payee))))
+			wb(vrschema.Keccak(rootKey)), wb(evmNode), wb(vrschema.Keccak(evmKey)), wb(vrword.AddrWord(payee))))
 		e.set(vrschema.SlotAdd(base, 7), vrschema.Keccak(rootKey))
 		e.set(vrschema.SlotAdd(base, 8), vrschema.Keccak(evmKey))
 		// the live index: entry i is identity i+1 (four uint64 to a word), and the reverse position is 1-based
@@ -422,7 +422,7 @@ func vrPosCustodyExpected(in vrGenesisInput, d vrDeploymentFile, network []byte,
 	net := vrword.Word(network)
 	asg := vrword.Word(assignment)
 	U := vrword.U64
-	A := vrschema.AddrWord
+	A := vrword.AddrWord
 	e.set(U(0), U(vrCustodyStatusNotEntered))
 	e.set(U(1), packed([3]uint64{0, 1, 1}, [3]uint64{1, 1, 1})) // genesisStarted, initialized
 	e.set(U(2), asg)

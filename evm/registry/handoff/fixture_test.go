@@ -52,7 +52,7 @@ type member struct {
 
 type fixture struct {
 	t       *testing.T
-	dep     vradmit.Deployment
+	dep     rootregistry.Deployment
 	members map[uint64]member
 	k, j    []assignment.Identity
 	rc      vrhandoff.RootContext
@@ -75,7 +75,7 @@ func (f *fixture) identity(id uint64) assignment.Identity {
 
 func newFixture(t *testing.T) *fixture {
 	f := &fixture{t: t, members: map[uint64]member{}, r: vrschema.Keccak([]byte("result R"))}
-	f.dep = vradmit.Deployment{RootNetwork: network, NetworkWord: vrschema.Keccak([]byte("net")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry,
+	f.dep = rootregistry.Deployment{RootNetwork: network, NetworkWord: vrschema.Keccak([]byte("net")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry,
 		RegistryCode: vrschema.Keccak([]byte("vr code"))}
 	for i := uint64(1); i <= 5; i++ {
 		f.members[i] = member{root: "root-" + string(rune('0'+i)), evm: "evm-" + string(rune('0'+i)), rk: mkKey(t, byte(i)), ek: mkKey(t, byte(20+i))}
@@ -98,11 +98,11 @@ func newFixture(t *testing.T) *fixture {
 	shard := types.PartitionShardID{PartitionID: evmPart, ShardID: types.ShardID{}.Key()}
 	f.rc = vrhandoff.RootContext{Deployment: f.dep, Genesis: [32]byte{0x6e}, RootEpoch: 1, Predecessor: [32]byte{1}, Attempt: 0, AttemptOpenRound: 4390,
 		Installed: installed, Lifecycle: assignment.LifecycleContext{Incumbent: f.k, IncumbentAssignment: base, Policy: continuity.Policy{MaxM: 4, MaxDistNum: 1, MaxDistDen: 2}},
-		Fold: vradmit.FoldContext{Network: network, SuccessorRootEpoch: 2, Installed: map[types.PartitionShardID]*types.PartitionDescriptionRecord{shard: installed},
+		Fold: rootregistry.FoldContext{Network: network, SuccessorRootEpoch: 2, Installed: map[types.PartitionShardID]*types.PartitionDescriptionRecord{shard: installed},
 			EVMPartition: evmPart, ControlPartition: handoffstate.D4ControlPartition}.Input()}
-	limits, err := vrschema.EncodeChange(vrschema.KindCommitteeLimits, uint64(3), uint64(4), uint64(7))
+	limits, err := vrschema.EncodeChange(rootregistry.KindCommitteeLimits, uint64(3), uint64(4), uint64(7))
 	require.NoError(t, err)
-	changes := []vrschema.RegistryChange{{ID: 4, Kind: uint64(vrschema.KindCommitteeLimits), Payload: limits}}
+	changes := []rootregistry.RegistryChange{{ID: 4, Kind: uint64(rootregistry.KindCommitteeLimits), Payload: limits}}
 	f.out = f.output(f.j, changes)
 	f.src = vrhandoff.Source{ResultID: f.r[:], EVMBlockHash: bytes.Repeat([]byte{0xe7}, 32), EVMBlockNumber: 77, CertRootRound: 4400,
 		OutputCommit: bytes.Clone(f.out.State.Output.OutputCommit[:])}
@@ -111,7 +111,7 @@ func newFixture(t *testing.T) *fixture {
 }
 
 // output is VR's published output of members and changes, with every digest VR computes.
-func (f *fixture) output(members []assignment.Identity, changes []vrschema.RegistryChange) vrhandoff.Output {
+func (f *fixture) output(members []assignment.Identity, changes []rootregistry.RegistryChange) vrhandoff.Output {
 	t := f.t
 	snap, pol := vrschema.Keccak([]byte("snapshot")), vrschema.Keccak([]byte("policy"))
 	s := vradmit.OutputState{ResultID: f.r, Network: f.dep.NetworkWord, OpenOutput: f.r, LastAcked: rootregistry.GenesisResult,
@@ -129,7 +129,7 @@ func (f *fixture) output(members []assignment.Identity, changes []vrschema.Regis
 	o.OutputCommit = vrschema.OutputCommit(vrschema.OutputCommitInput{Network: s.Network, ChainID: f.dep.ChainID, Registry: f.dep.Registry, ResultID: f.r,
 		Predecessor: o.Predecessor, Attempt: o.Attempt, ModuleTag: o.ModuleTag, Native: o.Native, SnapshotDigest: o.SnapshotDigest, PolicyDigest: o.PolicyDigest,
 		MembersDigest: o.MembersDigest, KDigest: o.KDigest, ChangesDigest: o.ChangesDigest})
-	return vrhandoff.Output{State: s, Members: append([]assignment.Identity(nil), members...), Changes: append([]vrschema.RegistryChange(nil), changes...)}
+	return vrhandoff.Output{State: s, Members: append([]assignment.Identity(nil), members...), Changes: append([]rootregistry.RegistryChange(nil), changes...)}
 }
 
 func (f *fixture) byStaking(id []byte) member {

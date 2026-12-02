@@ -1,4 +1,4 @@
-package vrschema
+package registry
 
 import (
 	"errors"

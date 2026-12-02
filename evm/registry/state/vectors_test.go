@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -176,7 +177,7 @@ func TestStorageReadVectors(t *testing.T) {
 			require.NoError(t, e)
 			got, err = r.Output(ps[0].Value) // R is VR's open output in the scenario
 		case strings.HasPrefix(name, "changePayload["):
-			got, err = r.Bytes(vrschema.ChangePayloadSlot(idOf(indices(name)[0])), vrschema.MaxChangePayload)
+			got, err = r.Bytes(vrschema.ChangePayloadSlot(idOf(indices(name)[0])), rootregistry.MaxChangePayload)
 			if err == nil {
 				got = fmt.Sprintf("0x%x", got)
 			}

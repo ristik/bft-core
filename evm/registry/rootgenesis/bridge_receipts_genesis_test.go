@@ -55,10 +55,10 @@ func TestTheBridgeRuleIsLatchedInTheGenesisRootSchedule(t *testing.T) {
 	require.NotEqual(t, plain.RootHash, b.RootHash)
 
 	// the first governance schedule (change id 2, another rule, a legal epoch) commits behind the genesis entry, exactly once
-	payload, err := vrschema.EncodeChange(vrschema.KindScheduleActivation, vrschema.RuleID("noop-test-v1"), vrword.Word{0x11}, uint64(5), uint64(0), "noop")
+	payload, err := vrschema.EncodeChange(rootregistry.KindScheduleActivation, vrschema.RuleID("noop-test-v1"), vrword.Word{0x11}, uint64(5), uint64(0), "noop")
 	require.NoError(t, err)
-	staged, err := vradmit.StageSchedule(st, []vrschema.RegistryChange{{ID: 2, Kind: uint64(vrschema.KindScheduleActivation), Payload: payload}},
-		[]uint8{vrschema.VerdictAccepted})
+	staged, err := vradmit.StageSchedule(st, []rootregistry.RegistryChange{{ID: 2, Kind: uint64(rootregistry.KindScheduleActivation), Payload: payload}},
+		[]uint8{rootregistry.VerdictAccepted})
 	require.NoError(t, err)
 	committed, err := staged.CommitSchedule(2)
 	require.NoError(t, err)
@@ -113,10 +113,10 @@ func TestBothGenesisRulesLeadTheRootScheduleInOrder(t *testing.T) {
 
 	recorded := 1 // VR's activationCount: the bridge entry
 	for id := uint64(2); recorded < rules.MaxActivations; id++ {
-		payload, err := vrschema.EncodeChange(vrschema.KindScheduleActivation, vrschema.RuleID(fmt.Sprintf("rule-%d", id)), vrword.Word{0x11}, uint64(90), uint64(0), "r")
+		payload, err := vrschema.EncodeChange(rootregistry.KindScheduleActivation, vrschema.RuleID(fmt.Sprintf("rule-%d", id)), vrword.Word{0x11}, uint64(90), uint64(0), "r")
 		require.NoError(t, err)
-		staged, err := vradmit.StageSchedule(st, []vrschema.RegistryChange{{ID: id, Kind: uint64(vrschema.KindScheduleActivation), Payload: payload}},
-			[]uint8{vrschema.VerdictAccepted})
+		staged, err := vradmit.StageSchedule(st, []rootregistry.RegistryChange{{ID: id, Kind: uint64(rootregistry.KindScheduleActivation), Payload: payload}},
+			[]uint8{rootregistry.VerdictAccepted})
 		require.NoError(t, err)
 		st, err = staged.CommitSchedule(2)
 		require.NoError(t, err)

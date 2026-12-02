@@ -25,11 +25,11 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/monitoring"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -728,7 +728,7 @@ func (x *ConsensusManager) VRIntent() (VRIntentView, error) {
 		view = s.Backoff.LastView
 	}
 	order := vrhandoff.AssemblerOrder(d.Digest, ids)
-	return VRIntentView{Intent: d.Intent, Digest: d.Digest, RootEpoch: d.RootEpoch, View: view, Incumbents: order, Assembler: vrschema.Assembler(order, view)}, nil
+	return VRIntentView{Intent: d.Intent, Digest: d.Digest, RootEpoch: d.RootEpoch, View: view, Incumbents: order, Assembler: handoffview.Assembler(order, view)}, nil
 }
 
 // VRBody is the successor body and the successor trust base an assembled candidate of the current intent determines (what each member's
@@ -776,7 +776,7 @@ func (x *ConsensusManager) VRStage(fromView uint64) (vrschedule.StageSet, [32]by
 
 // SubmitVRCertificate offers a complete view certificate's assembly and readiness to the protocol (an operator path): each is verified
 // as any peer's; the first complete certificate of the intent is retained.
-func (x *ConsensusManager) SubmitVRCertificate(c vrschema.ViewCertificate) error {
+func (x *ConsensusManager) SubmitVRCertificate(c handoffview.ViewCertificate) error {
 	if x.vr == nil {
 		return fmt.Errorf("%w: not enabled", ErrVRHandoff)
 	}

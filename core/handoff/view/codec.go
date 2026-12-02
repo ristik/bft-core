@@ -1,4 +1,4 @@
-package vrschema
+package handoffview
 
 import (
 	"bytes"
@@ -19,8 +19,6 @@ import (
 // The handoff view protocol messages (design section 5.3.1a; Slot is the committed view number, as in design v3 section 6.3). Every message is
 // CBOR toarray with 32-byte digests as byte strings. Every signature is a 65-byte abcrypto secp256k1 signature (SignBytes: SHA-256 of
 // the signed bytes) by the sender's ROOT key, except a PoP, which the member's EVM key signs over evmassign.PoPMessage.
-
-// ErrHandoff reports a malformed or unverifiable handoff message.
 
 // IntentVersion is Intent.Version.
 const IntentVersion = 1
@@ -48,19 +46,10 @@ type Intent struct {
 	Candidate         []byte   `json:"candidate"`
 }
 
-func len32(bs ...[]byte) bool {
-	for _, b := range bs {
-		if len(b) != 32 {
-			return false
-		}
-	}
-	return true
-}
-
 // Encode is CBOR(["UNICITY_VR_HANDOFF_INTENT", intent]).
 func (i Intent) Encode() ([]byte, error) {
-	if i.Version != IntentVersion || !len32(i.Genesis, i.PredecessorBodyID, i.Source.ResultID, i.Source.EVMBlockHash, i.Source.OutputCommit) ||
-		len(i.Candidate) == 0 || len(i.Candidate) > MaxCandidateBytes {
+	if i.Version != IntentVersion || !vrword.AreWords(i.Genesis, i.PredecessorBodyID, i.Source.ResultID, i.Source.EVMBlockHash, i.Source.OutputCommit) ||
+		len(i.Candidate) == 0 || len(i.Candidate) > assignment.MaxCandidateBytes {
 		return nil, fmt.Errorf("%w: intent shape", rulesupport.ErrHandoff)
 	}
 	return types.Cbor.Marshal([]any{IntentDomain, i})
@@ -103,7 +92,7 @@ type Assembly struct {
 
 // SignedBytes is CBOR(["UNICITY_VR_HANDOFF_ASSEMBLY", 1, intentDigest, slot, sha256(candidate)]).
 func (a Assembly) SignedBytes() ([]byte, error) {
-	if !len32(a.IntentDigest) || len(a.Candidate) == 0 || len(a.Candidate) > MaxCandidateBytes {
+	if !vrword.AreWords(a.IntentDigest) || len(a.Candidate) == 0 || len(a.Candidate) > assignment.MaxCandidateBytes {
 		return nil, fmt.Errorf("%w: assembly shape", rulesupport.ErrHandoff)
 	}
 	cd := sha256.Sum256(a.Candidate)
@@ -144,7 +133,7 @@ type Readiness struct {
 
 // EnvelopeBytes is CBOR(["UNICITY_VR_READINESS", 1, intentDigest, slot, candidateDigest, bodyID, ruleSupportDigest, sha256(trustBaseSig)]).
 func (r Readiness) EnvelopeBytes() ([]byte, error) {
-	if !len32(r.IntentDigest, r.CandidateDigest, r.BodyID, r.RuleSupportDigest) || len(r.TrustBaseSig) == 0 {
+	if !vrword.AreWords(r.IntentDigest, r.CandidateDigest, r.BodyID, r.RuleSupportDigest) || len(r.TrustBaseSig) == 0 {
 		return nil, fmt.Errorf("%w: readiness shape", rulesupport.ErrHandoff)
 	}
 	tb := sha256.Sum256(r.TrustBaseSig)
@@ -347,14 +336,14 @@ func (f FreezeV5) canonical() FreezeV5 {
 // strict decodes raw into v, then requires the canonical re-encoding (every list an array, never null) to be exactly raw.
 func strict(raw []byte, v any, again func() ([]byte, error)) error {
 	if err := types.Cbor.Unmarshal(raw, v); err != nil {
-		return fmt.Errorf("%w: %v", ErrCanonical, err)
+		return fmt.Errorf("%w: %v", vrword.ErrCanonical, err)
 	}
 	b, err := again()
 	if err != nil {
 		return err
 	}
 	if !bytes.Equal(b, raw) {
-		return ErrCanonical
+		return vrword.ErrCanonical
 	}
 	return nil
 }
@@ -400,7 +389,7 @@ func DecodeIntent(raw []byte) (Intent, error) {
 	}
 	err := strict(raw, &w, func() ([]byte, error) {
 		if w.Domain != IntentDomain {
-			return nil, ErrCanonical
+			return nil, vrword.ErrCanonical
 		}
 		return w.Body.Encode()
 	})
@@ -417,7 +406,7 @@ func DecodeFreezeV5(raw []byte) (FreezeV5, error) {
 	}
 	err := strict(raw, &w, func() ([]byte, error) {
 		if w.Domain != FreezeDomain || w.Version != FreezeVersion {
-			return nil, ErrCanonical
+			return nil, vrword.ErrCanonical
 		}
 		return w.Body.Encode()
 	})
@@ -441,3 +430,13 @@ func ReadinessReceipt(raw []byte, nodeID string) (q3format.Receipt, error) {
 	}
 	return rs[0], nil
 }
+
+const (
+	IntentDomain         = "UNICITY_VR_HANDOFF_INTENT"
+	AssemblyDomain       = "UNICITY_VR_HANDOFF_ASSEMBLY"
+	ReadinessDomain      = "UNICITY_VR_READINESS"
+	RuleSupportSetDomain = "UNICITY_VR_RULE_SUPPORT_SET"
+	CertificateDomain    = "UNICITY_VR_VIEW_CERTIFICATE"
+	FreezeDomain         = "UNICITY_VR_FREEZE"
+	EarliestOffset       = 16
+)

@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,8 +25,8 @@ import (
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
@@ -750,7 +749,7 @@ func TestASavedReadinessIsVerifiedUnderTheCurrentState(t *testing.T) {
 				_, _, _ = svc.Offer("peer", msg)
 			} else if enc, _ := msg.Readiness.Encode(); enc != nil {
 				// the donor's readiness of other members is offered; this node's own comes from its file
-				if _, err := vrschema.ReadinessReceipt(msg.Readiness.Receipt, joiner.Root); err != nil {
+				if _, err := handoffview.ReadinessReceipt(msg.Readiness.Receipt, joiner.Root); err != nil {
 					_, _, _ = svc.Offer("peer", msg)
 				}
 			}
@@ -774,7 +773,7 @@ func TestASavedReadinessIsVerifiedUnderTheCurrentState(t *testing.T) {
 		}
 		set, _ := svc.Stage(w.d, 0)
 		for _, r := range set.Readiness {
-			_, err := vrschema.ReadinessReceipt(r.Receipt, joiner.Root)
+			_, err := handoffview.ReadinessReceipt(r.Receipt, joiner.Root)
 			require.Error(t, err, "nor admitted into the node's own service")
 		}
 	})
@@ -783,7 +782,7 @@ func TestASavedReadinessIsVerifiedUnderTheCurrentState(t *testing.T) {
 		f := readFile(t, path)
 		raw, err := hex.DecodeString(f.Intents[0].Views[0].Readiness)
 		require.NoError(t, err)
-		r, err := vrschema.DecodeReadiness(raw)
+		r, err := handoffview.DecodeReadiness(raw)
 		require.NoError(t, err)
 		r.Receipt = append([]byte(nil), r.Receipt...)
 		r.Receipt[len(r.Receipt)-1] ^= 1 // the receipt's last byte (inside its signature)
@@ -800,7 +799,7 @@ func TestASavedReadinessIsVerifiedUnderTheCurrentState(t *testing.T) {
 		}
 		set, _ := svc.Stage(w.d, 0)
 		for _, rr := range set.Readiness {
-			_, err := vrschema.ReadinessReceipt(rr.Receipt, joiner.Root)
+			_, err := handoffview.ReadinessReceipt(rr.Receipt, joiner.Root)
 			require.Error(t, err)
 		}
 	})
@@ -1089,7 +1088,7 @@ func TestMembersSupportAFullScheduleThroughSuccessorAdmission(t *testing.T) {
 
 // The service's cost bound admits a readiness of one commitment per rule of a full schedule, and still drops one more.
 func TestTheReadinessBoundIsAFullSchedule(t *testing.T) {
-	r := vrschema.Readiness{Commitments: make([]rulesupport.SupportCommitment, rules.MaxActivations+rules.MaxGenesisActivations)}
+	r := handoffview.Readiness{Commitments: make([]rulesupport.SupportCommitment, rules.MaxActivations+rules.MaxGenesisActivations)}
 	require.NoError(t, formatBound(Message{Readiness: &r}))
 	r.Commitments = append(r.Commitments, rulesupport.SupportCommitment{})
 	require.Error(t, formatBound(Message{Readiness: &r}))
@@ -1117,7 +1116,7 @@ func TestPlanEvidenceStaysWithinTheFrozenBound(t *testing.T) {
 	}
 	ev := supportEvidence(sch, 1, tab, k)
 	require.Len(t, ev.Refs, rulesupport.SupportMembers*rules.MaxActivations)
-	require.Len(t, ev.Refs, vrschema.MaxSupportRefs)
+	require.Len(t, ev.Refs, handoffview.MaxSupportRefs)
 	// the same table before the governance rules are required: only what is required and not latched
 	require.Empty(t, supportEvidence(sch[:1], 1, tab, k).Refs, "the latched genesis rule needs no K evidence")
 }
@@ -1255,7 +1254,7 @@ func TestWeightedIncumbentSupportAfterInPlaceEVMRecovery(t *testing.T) {
 	input := vradmit.SupportInput{Network: w.in.Network, SuccessorEpoch: w.RC.RootEpoch + 1, Schedule: s.sch, IntentDigest: w.d[:],
 		K: w.K, J: w.J, Readiness: want.Certificate.Readiness, Evidence: want.RuleSupport}
 	require.NoError(t, vradmit.VerifyRuleSupport(input))
-	input.Evidence.KReadiness = slices.DeleteFunc(slices.Clone(input.Evidence.KReadiness), func(r vrschema.Readiness) bool {
+	input.Evidence.KReadiness = slices.DeleteFunc(slices.Clone(input.Evidence.KReadiness), func(r handoffview.Readiness) bool {
 		return rulesupport.BindsTo(r.Commitments[0], *incumbent)
 	})
 	require.ErrorIs(t, vradmit.VerifyRuleSupport(input), vradmit.ErrSupportWait)

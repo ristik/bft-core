@@ -16,6 +16,7 @@ import (
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/evm/pos/state"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -157,7 +158,7 @@ func (r Reader) Change(id uint64) (vrschema.ChangeRecord, []byte, error) {
 	if c.State == vrschema.ChNone {
 		return c, nil, nil
 	}
-	payload, err := r.Bytes(vrschema.ChangePayloadSlot(id), vrschema.MaxChangePayload)
+	payload, err := r.Bytes(vrschema.ChangePayloadSlot(id), rootregistry.MaxChangePayload)
 	if err != nil {
 		return c, nil, err
 	}

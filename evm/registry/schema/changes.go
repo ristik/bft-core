@@ -4,21 +4,8 @@ import (
 	"fmt"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 )
-
-// ChangePayloadTypes are the frozen abi.encode field types of every change kind.
-var ChangePayloadTypes = map[uint8][]string{
-	KindSetModule:          {"address", "bytes32", "bytes"},
-	KindModuleAction:       {"address", "bytes"},
-	KindSetGovernor:        {"address", "bytes32"},
-	KindCommitteeLimits:    {"uint32", "uint32", "uint32"},
-	KindFeeParams:          {"uint64", "uint64", "address"},
-	KindReplaceAggregator:  {"uint32", "bytes", "bytes32", "bytes", "bytes"},
-	KindAddPartition:       {"bytes", "bytes"},
-	KindUpdatePartition:    {"uint32", "bytes", "bytes32", "bytes"},
-	KindScheduleActivation: {"bytes32", "bytes32", "uint64", "uint64", "string"},
-	KindForceRemove:        {"uint64"},
-}
 
 // ChangePayloadFields are the field names, in order.
 var ChangePayloadFields = map[uint8][]string{
@@ -43,30 +30,18 @@ const (
 
 // EncodeChange is abi.encode of a kind's fields.
 func EncodeChange(kind uint8, vals ...any) ([]byte, error) {
-	ts, ok := ChangePayloadTypes[kind]
+	ts, ok := rootregistry.ChangePayloadTypes[kind]
 	if !ok {
 		return nil, fmt.Errorf("%w: change kind %d", vrword.ErrUnknownKind, kind)
 	}
-	b, err := EncodeABI(ts, vals)
+	b, err := vrword.EncodeABI(ts, vals)
 	if err != nil {
 		return nil, err
 	}
-	if len(b) > MaxChangePayload {
+	if len(b) > rootregistry.MaxChangePayload {
 		return nil, vrword.ErrOversize
 	}
 	return b, nil
-}
-
-// DecodeChangePayload is the strict decoder of one kind's payload (size bound first, then the exact ABI shape).
-func DecodeChangePayload(kind uint8, payload []byte) ([]any, error) {
-	ts, ok := ChangePayloadTypes[kind]
-	if !ok {
-		return nil, fmt.Errorf("%w: change kind %d", vrword.ErrUnknownKind, kind)
-	}
-	if len(payload) > MaxChangePayload {
-		return nil, vrword.ErrOversize
-	}
-	return DecodeABI(ts, payload)
 }
 
 // QueueEnv is the VR state a queue-time check reads.
@@ -85,37 +60,37 @@ type QueueEnv struct {
 // nonzero address and code hash for SetModule and SetGovernor are what "code present, the hash matches" needs of the payload. The only
 // additions are FD-24 (a nonzero ruleId) and FD-25 (a readable AddPartition partition id). It returns nil or the refusal.
 func QueueCheck(kind uint8, payload []byte, env QueueEnv) error {
-	if kind == 0 || kind > KindForceRemove {
+	if kind == 0 || kind > rootregistry.KindForceRemove {
 		return fmt.Errorf("%w: change kind %d", vrword.ErrUnknownKind, kind)
 	}
 	if env.Pending >= MaxPendingChanges {
 		return fmt.Errorf("TooManyPending")
 	}
-	v, err := DecodeChangePayload(kind, payload)
+	v, err := rootregistry.DecodeChangePayload(kind, payload)
 	if err != nil {
 		return err
 	}
 	zeroAddr := [20]byte{}
 	switch kind {
-	case KindSetModule, KindSetGovernor:
+	case rootregistry.KindSetModule, rootregistry.KindSetGovernor:
 		if v[0].([20]byte) == zeroAddr || v[1].(vrword.Word) == (vrword.Word{}) {
 			return fmt.Errorf("%w: zero address or code hash", vrword.ErrRange)
 		}
-	case KindCommitteeLimits:
+	case rootregistry.KindCommitteeLimits:
 		l := CommitteeLimits{uint32(v[0].(uint64)), uint32(v[1].(uint64)), uint32(v[2].(uint64))}
 		if !l.Valid() {
 			return fmt.Errorf("%w: committee limits", vrword.ErrRange)
 		}
-	case KindFeeParams:
+	case rootregistry.KindFeeParams:
 		f := FeeParams{BaseFeeFloor: v[0].(uint64), ChangeDenominator: v[1].(uint64), FeeCollector: v[2].([20]byte)}
 		if err := ValidateProfile(env.MaxGas, env.SystemGas, f); err != nil {
 			return err
 		}
-	case KindAddPartition:
-		if _, err := ChangeScope(kind, payload); err != nil {
+	case rootregistry.KindAddPartition:
+		if _, err := rootregistry.ChangeScope(kind, payload); err != nil {
 			return err // VR must read the partition id to defer a second addition of it (freeze decision FD-25)
 		}
-	case KindScheduleActivation:
+	case rootregistry.KindScheduleActivation:
 		if v[0].(vrword.Word) == (vrword.Word{}) {
 			return fmt.Errorf("%w: zero ruleId", vrword.ErrRange) // zero is the absent entry (freeze decision FD-24)
 		}
@@ -125,7 +100,7 @@ func QueueCheck(kind uint8, payload []byte, env QueueEnv) error {
 		if env.UCTime > ^uint64(0)-DelaySeconds || v[3].(uint64) < env.UCTime+DelaySeconds {
 			return fmt.Errorf("ScheduleTooSoon")
 		}
-	case KindForceRemove:
+	case rootregistry.KindForceRemove:
 		id := v[0].(uint64)
 		in := false
 		for _, c := range env.Committee {

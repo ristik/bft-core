@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-
 	"log/slog"
 	"sort"
 	"sync"
@@ -14,12 +13,12 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
-
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/monitoring"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -374,7 +373,7 @@ func (s *Service) updateLocked(c Committed) (f followUp) {
 			}
 		}
 		s.log().Info("VR handoff: intent", "intent", fmt.Sprintf("%x", st.digest[:8]), "attempt", st.d.Intent.Attempt, "anchorRound", st.d.Intent.AnchorRound,
-			"assembler0", vrschema.Assembler(st.order, 0), monitoring.Event(monitoring.EvVRIntentDerived))
+			"assembler0", handoffview.Assembler(st.order, 0), monitoring.Event(monitoring.EvVRIntentDerived))
 	}
 	st := s.cur
 	st.prepared = c.Prepared
@@ -584,7 +583,7 @@ func (s *Service) prepareLocked(sender string, m Message) Job {
 				j.Outcome = Duplicate
 				return j
 			}
-			if _, eq := vs.evidence[vrschema.Assembler(st.order, a.Slot)]; eq {
+			if _, eq := vs.evidence[handoffview.Assembler(st.order, a.Slot)]; eq {
 				j.Outcome = Dropped // the assembler equivocated in this view: nothing more of it is verified
 				return j
 			}
@@ -752,7 +751,7 @@ func (s *Service) applyLocked(j Job, verr error) (Outcome, error) {
 			if bytes.Equal(enc, vs.assemblyAt) {
 				return Duplicate, nil
 			}
-			return s.equivocated(vs, vrschema.Assembler(st.order, a.Slot), a.Slot, vs.assemblyAt, enc), nil
+			return s.equivocated(vs, handoffview.Assembler(st.order, a.Slot), a.Slot, vs.assemblyAt, enc), nil
 		}
 		if j.conflict || j.body == nil {
 			return Dropped, nil // judged as a conflict of an assembly no longer held
@@ -973,7 +972,7 @@ type assemblyTask struct {
 // assembleLocked is this root's assembly to make when it is the committed current view's assembler and every successor's proof is held.
 func (s *Service) assembleLocked() *assemblyTask {
 	st := s.cur
-	if st == nil || st.prepared || s.cfg.Signer == nil || st.assembled[st.view] || vrschema.Assembler(st.order, st.view) != s.cfg.Self ||
+	if st == nil || st.prepared || s.cfg.Signer == nil || st.assembled[st.view] || handoffview.Assembler(st.order, st.view) != s.cfg.Self ||
 		len(st.pops) != len(st.successors) {
 		return nil
 	}
@@ -1049,7 +1048,7 @@ func (s *Service) completeLocked() *certTask {
 		if err != nil {
 			continue
 		}
-		cand, err := vrschema.DecodeCandidateV6(vs.assembly.Candidate)
+		cand, err := rootregistry.DecodeCandidateV6(vs.assembly.Candidate)
 		if err != nil {
 			continue
 		}
@@ -1085,7 +1084,7 @@ type planInput struct {
 	sch  []rules.Activation
 	tab  rulesupport.SupportTable
 	k    []assignment.Identity
-	kr   []vrschema.Readiness // this intent's K-member readiness (support evidence)
+	kr   []handoffview.Readiness // this intent's K-member readiness (support evidence)
 	st   *intentState
 }
 
@@ -1138,8 +1137,8 @@ func (s *Service) Prepared() (PreparePlan, bool) {
 // Only a rule the gate needs K's support for is referenced: required for the successor epoch and not latched (a latched rule is already
 // in force for K). That keeps the evidence within its frozen bound of 16 x 64 whatever the table holds, including support for a full
 // schedule's latched genesis rule (bft-core#1398).
-func supportEvidence(sch []rules.Activation, successorEpoch uint64, tab rulesupport.SupportTable, k []assignment.Identity) vrschema.RuleSupportEvidence {
-	ev := vrschema.RuleSupportEvidence{}
+func supportEvidence(sch []rules.Activation, successorEpoch uint64, tab rulesupport.SupportTable, k []assignment.Identity) handoffview.RuleSupportEvidence {
+	ev := handoffview.RuleSupportEvidence{}
 	required := map[vrword.Word]bool{}
 	for _, a := range vradmit.RequiredRules(sch, successorEpoch) {
 		if a.State != rules.ActLatched {
@@ -1281,9 +1280,9 @@ func encodeAssembly(a vrhandoff.Assembly) ([]byte, error) {
 // kReadinessLocked is this intent's K-member readiness, the evidence of K's rule support in a Freeze v5 (design 5.1, 7.3): for each K member
 // at most one verified readiness that carries a commitment, ascending by staking ID. Successor readiness can count for K when its
 // commitments bind the same incumbent identity. A root can also send separate readiness for its incumbent binding.
-func (s *Service) kReadinessLocked(st *intentState) []vrschema.Readiness {
+func (s *Service) kReadinessLocked(st *intentState) []handoffview.Readiness {
 	required := vradmit.RequiredRules(s.sch, st.d.RootEpoch+1)
-	covers := func(r vrschema.Readiness) bool {
+	covers := func(r handoffview.Readiness) bool {
 		for _, a := range required {
 			found := false
 			for _, c := range r.Commitments {
@@ -1310,9 +1309,9 @@ func (s *Service) kReadinessLocked(st *intentState) []vrschema.Readiness {
 	// per K member: the newest retained readiness (a successor's or a support-only one) that is in scope and covers every rule the gate needs
 	// now; failing that, the newest in scope (the plan's check then names what is missing). An older readiness never hides a newer one that
 	// covers more.
-	best := map[string]vrschema.Readiness{}
+	best := map[string]handoffview.Readiness{}
 	bestCovers := map[string]bool{}
-	consider := func(id string, r vrschema.Readiness) {
+	consider := func(id string, r handoffview.Readiness) {
 		incumbent, ok := inK[id]
 		if !ok || len(r.Commitments) == 0 || vradmit.CommitmentsInScope(s.sch, st.d.Intent.Network, r.Commitments) != nil {
 			return
@@ -1346,7 +1345,7 @@ func (s *Service) kReadinessLocked(st *intentState) []vrschema.Readiness {
 			}
 		}
 	}
-	var out []vrschema.Readiness
+	var out []handoffview.Readiness
 	for _, r := range best {
 		out = append(out, r)
 	}

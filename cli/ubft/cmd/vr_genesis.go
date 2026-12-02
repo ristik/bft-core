@@ -33,7 +33,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
 	"github.com/unicitynetwork/bft-core/evm/pos/closure"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -985,7 +985,7 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	// each facet at its own role: the pinned core embeds its hash, the facet's runtime carries its own address (its SELF immutable), and
 	// the three are distinct (a swapped or duplicated facet reverts every delegated call: ValidatorRegistry._delegate checks each role)
 	for _, a := range vrGenesisAccounts[1:4] {
-		self := vrschema.AddrWord(vrGenesisAddress(a.low))
+		self := vrword.AddrWord(vrGenesisAddress(a.low))
 		if !embeds(codes["registry"], hashes[a.role]) || !embeds(codes[a.role], self) {
 			return fail("the allocated %s (%x) is not the facet the pinned VR core delegates to at %s", a.role, hashes[a.role], vrGenesisAddress(a.low))
 		}
@@ -1240,8 +1240,8 @@ func setPacked(w vrword.Word, off, size, v uint64) vrword.Word {
 }
 
 // loadVRRootDeployment reads the roots' --vr-deployment and binds it to the genesis EVM PDR the root runs with.
-func loadVRRootDeployment(path string, rootNetwork uint64, shardConfs []*types.PartitionDescriptionRecord) (vradmit.Deployment, vrstate.Pins, error) {
-	var dep vradmit.Deployment
+func loadVRRootDeployment(path string, rootNetwork uint64, shardConfs []*types.PartitionDescriptionRecord) (rootregistry.Deployment, vrstate.Pins, error) {
+	var dep rootregistry.Deployment
 	var pins vrstate.Pins
 	var f vrRootDeployment
 	if err := vrStrictJSON(path, &f); err != nil {
@@ -1272,7 +1272,7 @@ func loadVRRootDeployment(path string, rootNetwork uint64, shardConfs []*types.P
 	if [20]byte(seal) != vrschema.SealRegistry {
 		return dep, pins, fmt.Errorf("%w: the SealRegistry is at %x", ErrVRGenesis, seal)
 	}
-	dep = vradmit.Deployment{RootNetwork: rootNetwork, NetworkWord: vrword.Word(word), ChainID: vrword.U64(f.ChainID), Registry: [20]byte(reg),
+	dep = rootregistry.Deployment{RootNetwork: rootNetwork, NetworkWord: vrword.Word(word), ChainID: vrword.U64(f.ChainID), Registry: [20]byte(reg),
 		RegistryCode: [32]byte(code)}
 	pins = vrstate.Pins{Registry: [20]byte(reg), RegistryCode: [32]byte(code), NetworkWord: vrword.Word(word), SealRegistry: [20]byte(seal),
 		SealRegistryCode: [32]byte(sealCode)}

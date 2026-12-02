@@ -13,21 +13,22 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-
 	"sort"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
-
+	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -35,12 +36,12 @@ import (
 
 // The protocol messages, exactly as frozen (schema section 10).
 type (
-	Source            = vrschema.Source
-	Intent            = vrschema.Intent
-	PoPOffer          = vrschema.PoPOffer
-	Assembly          = vrschema.Assembly
-	Readiness         = vrschema.Readiness
-	ViewCertificate   = vrschema.ViewCertificate
+	Source            = handoffview.Source
+	Intent            = handoffview.Intent
+	PoPOffer          = handoffview.PoPOffer
+	Assembly          = handoffview.Assembly
+	Readiness         = handoffview.Readiness
+	ViewCertificate   = handoffview.ViewCertificate
 	SupportCommitment = rulesupport.SupportCommitment
 )
 
@@ -59,7 +60,7 @@ var (
 // became plannable, the installed configuration of the EVM shard, its lifecycle (K, the acknowledged committee, and its assignment hash)
 // and the fold's input.
 type RootContext struct {
-	Deployment       vradmit.Deployment
+	Deployment       rootregistry.Deployment
 	Genesis          [32]byte
 	RootEpoch        uint64
 	Predecessor      [32]byte
@@ -67,7 +68,7 @@ type RootContext struct {
 	AttemptOpenRound uint64
 	Installed        *types.PartitionDescriptionRecord
 	Lifecycle        assignment.LifecycleContext
-	Fold             vrschema.FoldInput
+	Fold             rootregistry.FoldInput
 }
 
 // Output is VR's output R at one certified EVM block: State is proven against that block's state root (rootchain/vrstate), Members and
@@ -76,7 +77,7 @@ type RootContext struct {
 type Output struct {
 	State   vradmit.OutputState
 	Members []assignment.Identity
-	Changes []vrschema.RegistryChange
+	Changes []rootregistry.RegistryChange
 }
 
 // RootView and OutputView are the read sides DeriveIntent takes (design section 5.3.6): committed root history, and VR at one certified
@@ -111,7 +112,7 @@ func DeriveIntent(r RootView, v OutputView, src Source) (Intent, [32]byte, error
 
 // AnchorRound is max(source.certRootRound, attemptOpenRound).
 func AnchorRound(src Source, attemptOpenRound uint64) uint64 {
-	return vrschema.AnchorRound(src.CertRootRound, attemptOpenRound)
+	return handoffview.AnchorRound(src.CertRootRound, attemptOpenRound)
 }
 
 // NewIntent is stage 1 over an explicit root context and output: the unsigned candidate v6 (UnsignedCandidate), the source it rests on and
@@ -130,7 +131,7 @@ func NewIntent(rc RootContext, src Source, o Output) (Intent, [32]byte, error) {
 	if err != nil {
 		return Intent{}, none, errors.Join(ErrIntent, err)
 	}
-	in := Intent{Version: vrschema.IntentVersion, Network: rc.Deployment.RootNetwork, Genesis: bytes.Clone(rc.Genesis[:]),
+	in := Intent{Version: handoffview.IntentVersion, Network: rc.Deployment.RootNetwork, Genesis: bytes.Clone(rc.Genesis[:]),
 		PredecessorBodyID: bytes.Clone(rc.Predecessor[:]), Attempt: rc.Attempt, AnchorRound: AnchorRound(src, rc.AttemptOpenRound),
 		Source: Source{ResultID: bytes.Clone(src.ResultID), EVMBlockHash: bytes.Clone(src.EVMBlockHash), EVMBlockNumber: src.EVMBlockNumber,
 			CertRootRound: src.CertRootRound, OutputCommit: bytes.Clone(src.OutputCommit)}, Candidate: raw}
@@ -149,8 +150,8 @@ func NewIntent(rc RootContext, src Source, o Output) (Intent, [32]byte, error) {
 //     bindings are J's, the authorization is K's with R's snapshot and policy digests;
 //   - the verdicts are FoldVerdicts over the committed fold input;
 //   - the candidate passes the H3 shape checks (successor, coupling, identities) and the lifecycle (K, continuity, no pending primary).
-func UnsignedCandidate(rc RootContext, o Output) (vrschema.CandidateV6, error) {
-	var c vrschema.CandidateV6
+func UnsignedCandidate(rc RootContext, o Output) (rootregistry.CandidateV6, error) {
+	var c rootregistry.CandidateV6
 	s, out, d := o.State, o.State.Output, rc.Deployment
 	r := s.ResultID
 	switch {
@@ -176,7 +177,7 @@ func UnsignedCandidate(rc RootContext, o Output) (vrschema.CandidateV6, error) {
 	if err != nil || kd != out.KDigest {
 		return c, errors.Join(ErrIntent, errors.New("K is not the acknowledged committee VR captured"), err)
 	}
-	changes := append([]vrschema.RegistryChange(nil), o.Changes...)
+	changes := append([]rootregistry.RegistryChange(nil), o.Changes...)
 	sort.Slice(changes, func(a, b int) bool { return changes[a].ID < changes[b].ID })
 	chd, err := vrschema.ChangesDigestOf(changes)
 	if err != nil || chd != out.ChangesDigest {
@@ -230,14 +231,14 @@ func UnsignedCandidate(rc RootContext, o Output) (vrschema.CandidateV6, error) {
 	if err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
-	contracts, snap, pol := d.ContractsDigest(), vradmit.AuthorizationWord(out.SnapshotDigest), vradmit.AuthorizationWord(out.PolicyDigest)
+	contracts, snap, pol := vradmit.ContractsDigest(d), vradmit.AuthorizationWord(out.SnapshotDigest), vradmit.AuthorizationWord(out.PolicyDigest)
 	auth := &assignment.Authorization{Network: d.RootNetwork, Chain: chain, Contracts: contracts[:], ResultID: bytes.Clone(r[:]),
 		SnapshotDigest: snap[:], BaseRootBodyID: bytes.Clone(rc.Predecessor[:]), BaseAssignmentHash: bytes.Clone(rc.Lifecycle.IncumbentAssignment[:]),
 		K: k, ExposureDigest: exposure[:], Policies: pol[:]}
-	c = vrschema.CandidateV6{Version: vrschema.CandidateV6Version, Kind: assignment.KindPrimary, Network: d.RootNetwork, Predecessor: bytes.Clone(rc.Predecessor[:]),
+	c = rootregistry.CandidateV6{Version: rootregistry.CandidateV6Version, Kind: assignment.KindPrimary, Network: d.RootNetwork, Predecessor: bytes.Clone(rc.Predecessor[:]),
 		Attempt: rc.Attempt, RootMembers: root, OldShardEpoch: rc.Installed.Epoch, OldActiveHash: old[:], Assignment: assignmentBytes, PoPs: []assignment.PoP{},
 		Bindings: bindings, Identities: j, Authorization: auth, SourceRef: bytes.Clone(r[:]), RegistryChanges: changes}
-	if err := assignment.VerifyLifecycle(vradmit.V5Of(c), rc.Lifecycle); err != nil {
+	if err := assignment.VerifyLifecycle(rootregistry.V5Of(c), rc.Lifecycle); err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
 	if _, err := c.Encode(); err != nil {
@@ -247,8 +248,8 @@ func UnsignedCandidate(rc RootContext, o Output) (vrschema.CandidateV6, error) {
 }
 
 // CandidateOf decodes the intent's unsigned candidate.
-func CandidateOf(i Intent) (vrschema.CandidateV6, error) {
-	c, err := vrschema.DecodeCandidateV6(i.Candidate)
+func CandidateOf(i Intent) (rootregistry.CandidateV6, error) {
+	c, err := rootregistry.DecodeCandidateV6(i.Candidate)
 	if err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}
@@ -265,7 +266,7 @@ func PoPContext(i Intent) (assignment.PoPContext, *types.PartitionDescriptionRec
 	if err != nil {
 		return ctx, nil, err
 	}
-	succ, err := vradmit.V5Of(c).Successor()
+	succ, err := rootregistry.V5Of(c).Successor()
 	if err != nil {
 		return ctx, nil, errors.Join(ErrIntent, err)
 	}
@@ -345,18 +346,18 @@ func verifyOnePoP(ctx assignment.PoPContext, succ *types.PartitionDescriptionRec
 
 // AssemblerOrder lists the incumbents ascending by SHA-256(intentDigest || nodeID); the assembler of view v is order[v mod n].
 func AssemblerOrder(intent [32]byte, incumbents []string) []string {
-	return vrschema.AssemblerOrder(intent, incumbents)
+	return handoffview.AssemblerOrder(intent, incumbents)
 }
 
 // Assembler is the assembler of view v.
 func Assembler(intent [32]byte, incumbents []string, view uint64) string {
-	return vrschema.Assembler(vrschema.AssemblerOrder(intent, incumbents), view)
+	return handoffview.Assembler(handoffview.AssemblerOrder(intent, incumbents), view)
 }
 
 // Assemble is the candidate of stage 3: the intent's unsigned candidate with one verified possession proof per successor validator, in
 // the successor assignment's (EVM node) order. Any valid proof of a member is accepted: two encodings that both verify both assemble.
 // It returns the candidate, its canonical v6 bytes and their digest.
-func Assemble(i Intent, pops []PoPOffer) (vrschema.CandidateV6, []byte, [32]byte, error) {
+func Assemble(i Intent, pops []PoPOffer) (rootregistry.CandidateV6, []byte, [32]byte, error) {
 	var none [32]byte
 	c, err := CandidateOf(i)
 	if err != nil {
@@ -412,15 +413,15 @@ func SignAssembly(i Intent, slot uint64, candidate []byte, s abcrypto.Signer) (A
 // the intent, its candidate is exactly the intent's unsigned candidate plus one possession proof per successor validator in EVM node
 // order, and every proof verifies (bytes are verified, not compared). The assembler's signature is checked by the caller, who knows the
 // committed view and its assembler (VerifyAssemblySig, or vradmit.VerifyCertificate at Freeze).
-func VerifyAssembly(i Intent, a Assembly) (vrschema.CandidateV6, error) {
+func VerifyAssembly(i Intent, a Assembly) (rootregistry.CandidateV6, error) {
 	d, err := i.Digest()
 	if err != nil {
-		return vrschema.CandidateV6{}, errors.Join(ErrIntent, err)
+		return rootregistry.CandidateV6{}, errors.Join(ErrIntent, err)
 	}
 	if !bytes.Equal(a.IntentDigest, d[:]) {
-		return vrschema.CandidateV6{}, fmt.Errorf("%w: of another intent", ErrAssembly)
+		return rootregistry.CandidateV6{}, fmt.Errorf("%w: of another intent", ErrAssembly)
 	}
-	c, err := vrschema.DecodeCandidateV6(a.Candidate)
+	c, err := rootregistry.DecodeCandidateV6(a.Candidate)
 	if err != nil {
 		return c, errors.Join(ErrAssembly, err)
 	}
@@ -468,7 +469,7 @@ type BodyContext struct {
 }
 
 // EarliestActivation is the body's earliest bound, anchorRound + 16.
-func EarliestActivation(i Intent) uint64 { return vrschema.EarliestActivation(i.AnchorRound) }
+func EarliestActivation(i Intent) uint64 { return handoffview.EarliestActivation(i.AnchorRound) }
 
 // members is J's root committee as the body carries it, ascending by node id, with its quorum threshold.
 func members(i Intent) (epochtrust.WeightSet, uint64, error) {
@@ -501,7 +502,7 @@ func DeriveBody(i Intent, rootEpoch uint64, candidateDigest [32]byte, bc BodyCon
 	if err != nil {
 		return q3format.BodyV3{}, err
 	}
-	if rootEpoch == ^uint64(0) || i.AnchorRound > ^uint64(0)-vrschema.EarliestOffset {
+	if rootEpoch == ^uint64(0) || i.AnchorRound > ^uint64(0)-handoffview.EarliestOffset {
 		return q3format.BodyV3{}, fmt.Errorf("%w: epoch or anchor overflow", ErrIntent)
 	}
 	zero := make([]byte, 32)
@@ -549,11 +550,11 @@ func SignReadiness(i Intent, a Assembly, body q3format.BodyV3, self string, trus
 	if err != nil {
 		return Readiness{}, errors.Join(ErrReadiness, err)
 	}
-	enc, err := vrschema.EncodeReadinessReceipt(receipt)
+	enc, err := handoffview.EncodeReadinessReceipt(receipt)
 	if err != nil {
 		return Readiness{}, errors.Join(ErrReadiness, err)
 	}
-	rs, err := vrschema.RuleSupportDigest(commitments)
+	rs, err := handoffview.RuleSupportDigest(commitments)
 	if err != nil {
 		return Readiness{}, errors.Join(ErrReadiness, err)
 	}
@@ -643,7 +644,7 @@ func VerifyReadiness(i Intent, a Assembly, body q3format.BodyV3, member assignme
 	if !bytes.Equal(r.IntentDigest, a.IntentDigest) || r.Slot != a.Slot || !bytes.Equal(r.CandidateDigest, cd[:]) || !bytes.Equal(r.BodyID, id[:]) {
 		return fmt.Errorf("%w: another assembly's context", ErrReadiness)
 	}
-	rs, err := vrschema.RuleSupportDigest(r.Commitments)
+	rs, err := handoffview.RuleSupportDigest(r.Commitments)
 	if err != nil || !bytes.Equal(rs[:], r.RuleSupportDigest) {
 		return fmt.Errorf("%w: rule-support digest", ErrReadiness)
 	}
@@ -652,7 +653,7 @@ func VerifyReadiness(i Intent, a Assembly, body q3format.BodyV3, member assignme
 			return errors.Join(ErrReadiness, err)
 		}
 	}
-	receipt, err := vrschema.ReadinessReceipt(r.Receipt, member.RootNodeID)
+	receipt, err := handoffview.ReadinessReceipt(r.Receipt, member.RootNodeID)
 	if err != nil {
 		return errors.Join(ErrReadiness, err)
 	}

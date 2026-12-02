@@ -36,7 +36,7 @@ func stateCode(t *testing.T, name string) uint8 {
 // TestRejectDueVectors runs reject.due through VerifyReject: a due vector is admitted with its reason, a not-due one refused. An
 // admission failure is a predecessor other than the root's acknowledged result.
 func TestRejectDueVectors(t *testing.T) {
-	dep := Deployment{RootNetwork: 3, NetworkWord: vrschema.Keccak([]byte("net"))}
+	dep := rootregistry.Deployment{RootNetwork: 3, NetworkWord: vrschema.Keccak([]byte("net"))}
 	r := vrschema.Keccak([]byte("R"))
 	for _, v := range vectors(t, "statemachine.json", "reject.due") {
 		var in struct {

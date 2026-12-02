@@ -17,7 +17,7 @@ import (
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/evm/assignment"
 	"github.com/unicitynetwork/bft-core/evm/pos/state/evmstatetest"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -160,7 +160,7 @@ func TestVRClosureDutyAndDomain(t *testing.T) {
 // a primary V3 companion, a V4 or a legacy companion is refused before any authority sees it.
 func TestVRFreezeCompanionFilter(t *testing.T) {
 	f := newVXFixture(t)
-	v5 := vradmit.V5Of(f.cand)
+	v5 := rootregistry.V5Of(f.cand)
 	recovery := v5
 	recovery.Kind, recovery.PoPs, recovery.ReplacedAssignment = assignment.KindRecovery, nil, vxReplaced[:]
 	companion := func(c assignment.Candidate) []byte {
@@ -191,7 +191,7 @@ func TestVRFreezeCompanionFilter(t *testing.T) {
 func TestVRAcknowledgementProjectsTheBoundary(t *testing.T) {
 	f := newVXFixture(t)
 	rule := vrschema.RuleID("fork-a")
-	v5 := vradmit.V5Of(f.cand)
+	v5 := rootregistry.V5Of(f.cand)
 	jRaw, err := v5.Encode()
 	require.NoError(t, err)
 	rec := v5
@@ -268,7 +268,7 @@ func TestVRAcknowledgementProjectsTheBoundary(t *testing.T) {
 func TestVRRecoveryPromotesKSupportFromTheFreeze(t *testing.T) {
 	f := newVXFixture(t)
 	rule := vrschema.RuleID("fork-a")
-	v5 := vradmit.V5Of(f.cand)
+	v5 := rootregistry.V5Of(f.cand)
 	jRaw, err := v5.Encode()
 	require.NoError(t, err)
 	rec := v5

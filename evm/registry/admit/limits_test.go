@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -82,12 +83,12 @@ func TestCommitteeLimitsQueueCheck(t *testing.T) {
 		{[3]uint64{0, 1, 1}, false}, {[3]uint64{2, 1, 3}, false}, {[3]uint64{1, 4, 3}, false}, {[3]uint64{1, 16, 17}, false}, {[3]uint64{17, 17, 17}, false},
 		{[3]uint64{1, 1, 1 << 32}, false},
 	} {
-		p, err := vrschema.EncodeChange(vrschema.KindCommitteeLimits, c.l[0], c.l[1], c.l[2])
+		p, err := vrschema.EncodeChange(rootregistry.KindCommitteeLimits, c.l[0], c.l[1], c.l[2])
 		if err != nil {
 			require.False(t, c.ok, "%v", c.l) // outside uint32: refused by the ABI shape
 			continue
 		}
-		err = vrschema.QueueCheck(vrschema.KindCommitteeLimits, p, vrschema.QueueEnv{})
+		err = vrschema.QueueCheck(rootregistry.KindCommitteeLimits, p, vrschema.QueueEnv{})
 		require.Equal(t, c.ok, err == nil, "%v: %v", c.l, err)
 	}
 }

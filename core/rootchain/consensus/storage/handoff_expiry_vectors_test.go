@@ -14,6 +14,7 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -85,8 +86,8 @@ func handoffExpiryVectors(t *testing.T) map[string]any {
 			"support_table_rules":         rulesupport.SupportRules,
 			"readiness_commitments":       rulesupport.SupportRules,
 			"rule_support_per_control":    vrschema.MaxRuleSupportCommitments,
-			"freeze_evidence_refs":        vrschema.MaxSupportRefs,
-			"freeze_evidence_fresh":       vrschema.MaxSupportFresh,
+			"freeze_evidence_refs":        handoffview.MaxSupportRefs,
+			"freeze_evidence_fresh":       handoffview.MaxSupportFresh,
 			"prepare_activation_floor":    PrepareActivationFloorRounds,
 			"prepare_freeze_lapse_rounds": PrepareFreezeLapseRounds,
 		},

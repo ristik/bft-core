@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -15,7 +16,7 @@ func TestAdmissionAcceptsThePublishedOutput(t *testing.T) {
 	w := newWorld(t)
 	v, err := VerifyRegistryOutput(w.admission())
 	require.NoError(t, err)
-	require.Equal(t, []uint8{vrschema.VerdictAccepted}, v.Verdicts)
+	require.Equal(t, []uint8{rootregistry.VerdictAccepted}, v.Verdicts)
 	require.Equal(t, w.cand.Assignment, v.Successor)
 }
 
@@ -39,8 +40,8 @@ func TestAdmissionRefusesOnePerItem(t *testing.T) {
 			a.Candidate.Identities = ids
 		}},
 		{"3 a registry change not the bound one", ErrCommit, func(w *world, a *Admission) {
-			p, _ := vrschema.EncodeChange(vrschema.KindCommitteeLimits, uint64(4), uint64(4), uint64(7))
-			a.Candidate.RegistryChanges = []vrschema.RegistryChange{{ID: 4, Kind: uint64(vrschema.KindCommitteeLimits), Payload: p}}
+			p, _ := vrschema.EncodeChange(rootregistry.KindCommitteeLimits, uint64(4), uint64(4), uint64(7))
+			a.Candidate.RegistryChanges = []rootregistry.RegistryChange{{ID: 4, Kind: uint64(rootregistry.KindCommitteeLimits), Payload: p}}
 		}},
 		{"3 K is not the acknowledged committee", ErrCommit, func(w *world, a *Admission) { a.Lifecycle.Incumbent = w.j }},
 		{"3 the authorization names another snapshot", ErrCommit, func(w *world, a *Admission) {
@@ -51,26 +52,26 @@ func TestAdmissionRefusesOnePerItem(t *testing.T) {
 		{"4 limits not reached and not closer", ErrLimits, func(w *world, a *Admission) {
 			a.State.Limits = vrschema.CommitteeLimits{NMin: 5, NTarget: 5, NMax: 7}
 		}},
-		{"5 a missing PoP", ErrH3, func(w *world, a *Admission) { a.Candidate.PoPs = a.Candidate.PoPs[1:] }},
-		{"5 a supersession carrying an Accepted root-side change", ErrH3, func(w *world, a *Admission) {
-			add, _ := vrschema.EncodeChange(vrschema.KindAddPartition, []byte{1}, []byte{0x80})
+		{"5 a missing PoP", rootregistry.ErrH3, func(w *world, a *Admission) { a.Candidate.PoPs = a.Candidate.PoPs[1:] }},
+		{"5 a supersession carrying an Accepted root-side change", rootregistry.ErrH3, func(w *world, a *Admission) {
+			add, _ := vrschema.EncodeChange(rootregistry.KindAddPartition, []byte{1}, []byte{0x80})
 			a.Candidate.Supersedes = &assignment.Supersession{}
-			a.Candidate.RegistryChanges = append(append([]vrschema.RegistryChange(nil), a.Candidate.RegistryChanges...),
-				vrschema.RegistryChange{ID: 5, Kind: uint64(vrschema.KindAddPartition), Payload: add})
+			a.Candidate.RegistryChanges = append(append([]rootregistry.RegistryChange(nil), a.Candidate.RegistryChanges...),
+				rootregistry.RegistryChange{ID: 5, Kind: uint64(rootregistry.KindAddPartition), Payload: add})
 			w.cand = a.Candidate
 			w.commit()
 			a.State.Output = w.state.Output
 		}},
-		{"5 continuity", ErrH3, func(w *world, a *Admission) { a.Lifecycle.Policy.MaxM = 0; a.Lifecycle.Policy.MaxDistNum = 0 }},
+		{"5 continuity", rootregistry.ErrH3, func(w *world, a *Admission) { a.Lifecycle.Policy.MaxM = 0; a.Lifecycle.Policy.MaxDistNum = 0 }},
 		{"6 verdict", ErrVerdicts, func(w *world, a *Admission) {
-			a.Candidate.RegistryChanges = []vrschema.RegistryChange{a.Candidate.RegistryChanges[0]}
-			a.Candidate.RegistryChanges[0].Verdict = uint64(vrschema.VerdictConflict)
+			a.Candidate.RegistryChanges = []rootregistry.RegistryChange{a.Candidate.RegistryChanges[0]}
+			a.Candidate.RegistryChanges[0].Verdict = uint64(rootregistry.VerdictConflict)
 		}},
-		{"6 EVM shard unacknowledged at the Freeze block", ErrAckGate, func(w *world, a *Admission) { a.EVMAcked = false }},
-		{"7 activation time gate", ErrActivation, func(w *world, a *Admission) {
+		{"6 EVM shard unacknowledged at the Freeze block", rootregistry.ErrAckGate, func(w *world, a *Admission) { a.EVMAcked = false }},
+		{"7 activation time gate", rootregistry.ErrActivation, func(w *world, a *Admission) {
 			a.Fold.Schedule = []epochrules.Activation{{RuleID: vrschema.RuleID("r"), RootEpoch: 3, NotBeforeUcTime: 5000, State: epochrules.ActActive, ChangeID: 1}}
 		}},
-		{"7 rule support", ErrActivation, func(w *world, a *Admission) {
+		{"7 rule support", rootregistry.ErrActivation, func(w *world, a *Admission) {
 			a.Fold.Schedule = []epochrules.Activation{{RuleID: vrschema.RuleID("r"), RootEpoch: 3, State: epochrules.ActActive, ChangeID: 1}}
 		}},
 		{"8 Inconsistent", ErrInconsistent, func(w *world, a *Admission) { a.State.Status.Health = vrschema.HealthInconsistent }},
@@ -89,7 +90,7 @@ func TestAdmissionRefusesOnePerItem(t *testing.T) {
 			c.break_(w, &a)
 			_, err := VerifyRegistryOutput(a)
 			require.ErrorIs(t, err, c.item)
-			for _, other := range []error{ErrNetwork, ErrNotOpen, ErrCommit, ErrLimits, ErrH3, ErrVerdicts, ErrAckGate, ErrActivation, ErrInconsistent, ErrCertificate, ErrResolved} {
+			for _, other := range []error{ErrNetwork, ErrNotOpen, ErrCommit, ErrLimits, rootregistry.ErrH3, ErrVerdicts, rootregistry.ErrAckGate, rootregistry.ErrActivation, ErrInconsistent, ErrCertificate, ErrResolved} {
 				if other != c.item {
 					require.NotErrorIs(t, err, other, "exactly one item is refused")
 				}
@@ -114,7 +115,7 @@ func TestNativeOutputsAreExemptFromLimits(t *testing.T) {
 	require.NoError(t, err)
 	installed, err := epochtrust.Activate(w.succ, 40)
 	require.NoError(t, err)
-	_, _, _, _, err = assignment.DeriveRecovery(assignment.Head{Candidate: V5Of(w.cand), Successor: w.succ}, installed)
+	_, _, _, _, err = assignment.DeriveRecovery(assignment.Head{Candidate: rootregistry.V5Of(w.cand), Successor: w.succ}, installed)
 	require.NoError(t, err)
 
 	// the same zero words on a module output are still judged by the limits
@@ -130,7 +131,7 @@ func TestNativeOutputsAreExemptFromLimits(t *testing.T) {
 	a = w.admission()
 	a.Lifecycle.Policy.MaxM, a.Lifecycle.Policy.MaxDistNum = 0, 0
 	_, err = VerifyRegistryOutput(a)
-	require.ErrorIs(t, err, ErrH3)
+	require.ErrorIs(t, err, rootregistry.ErrH3)
 
 	// a candidate that carries the raw zero words is refused at item 3 (and could never pass item 5)
 	w.build()
@@ -167,21 +168,21 @@ func TestServedBindingsAreHashVerified(t *testing.T) {
 // refuses the false verdict.
 func TestASupersessionCarriesNoAcceptedRootSideChange(t *testing.T) {
 	sup := &assignment.Supersession{}
-	for _, k := range []uint8{vrschema.KindReplaceAggregator, vrschema.KindAddPartition, vrschema.KindUpdatePartition} {
-		c := vrschema.CandidateV6{Supersedes: sup, RegistryChanges: []vrschema.RegistryChange{{ID: 5, Kind: uint64(k)}}}
-		require.ErrorIs(t, supersessionChanges(c), ErrH3, "kind %d", k)
-		c.RegistryChanges[0].Verdict = uint64(vrschema.VerdictInvalid)
+	for _, k := range []uint8{rootregistry.KindReplaceAggregator, rootregistry.KindAddPartition, rootregistry.KindUpdatePartition} {
+		c := rootregistry.CandidateV6{Supersedes: sup, RegistryChanges: []rootregistry.RegistryChange{{ID: 5, Kind: uint64(k)}}}
+		require.ErrorIs(t, supersessionChanges(c), rootregistry.ErrH3, "kind %d", k)
+		c.RegistryChanges[0].Verdict = uint64(rootregistry.VerdictInvalid)
 		require.NoError(t, supersessionChanges(c), "kind %d rejected: the control", k)
 		c.Supersedes = nil
 		c.RegistryChanges[0].Verdict = 0
 		require.NoError(t, supersessionChanges(c), "kind %d outside a supersession", k)
 	}
-	require.NoError(t, supersessionChanges(vrschema.CandidateV6{Supersedes: sup, RegistryChanges: []vrschema.RegistryChange{{ID: 4, Kind: uint64(vrschema.KindCommitteeLimits)}}}))
+	require.NoError(t, supersessionChanges(rootregistry.CandidateV6{Supersedes: sup, RegistryChanges: []rootregistry.RegistryChange{{ID: 4, Kind: uint64(rootregistry.KindCommitteeLimits)}}}))
 
 	// a false rejected verdict on a change the fold Accepts passes the item 5 rule by its label and is refused at item 6
 	w := newWorld(t)
 	a := w.admission()
-	a.Candidate.RegistryChanges[0].Verdict = uint64(vrschema.VerdictConflict)
+	a.Candidate.RegistryChanges[0].Verdict = uint64(rootregistry.VerdictConflict)
 	_, err := VerifyRegistryOutput(a)
 	require.ErrorIs(t, err, ErrVerdicts)
 }

@@ -1,11 +1,9 @@
-package vrschema
+package word
 
 import (
 	"fmt"
 	"strconv"
 	"strings"
-
-	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 )
 
 // A minimal strict ABI codec for the flat tuples the change payloads use: address, bool, bytes32, uintN (N <= 64), bytes and string.
@@ -45,15 +43,15 @@ func EncodeABI(types []string, vals []any) ([]byte, error) {
 			default:
 				return nil, fmt.Errorf("vrschema: field %d: %T for %s", i, vals[i], t)
 			}
-			off := vrword.U64(uint64(32*len(types) + len(tail)))
+			off := U64(uint64(32*len(types) + len(tail)))
 			head = append(head, off[:]...)
-			l := vrword.U64(uint64(len(b)))
+			l := U64(uint64(len(b)))
 			tail = append(tail, l[:]...)
 			tail = append(tail, b...)
 			tail = append(tail, make([]byte, (32-len(b)%32)%32)...)
 			continue
 		}
-		var w vrword.Word
+		var w Word
 		switch t {
 		case "address":
 			a, ok := vals[i].([20]byte)
@@ -66,9 +64,9 @@ func EncodeABI(types []string, vals []any) ([]byte, error) {
 			if !ok {
 				return nil, fmt.Errorf("vrschema: field %d: %T for bool", i, vals[i])
 			}
-			w = vrword.BoolWord(b)
+			w = BoolWord(b)
 		case "bytes32":
-			x, ok := vals[i].(vrword.Word)
+			x, ok := vals[i].(Word)
 			if !ok {
 				return nil, fmt.Errorf("vrschema: field %d: %T for bytes32", i, vals[i])
 			}
@@ -79,7 +77,7 @@ func EncodeABI(types []string, vals []any) ([]byte, error) {
 			if !ok || !ok2 || (bits < 64 && v>>uint(bits) != 0) {
 				return nil, fmt.Errorf("vrschema: field %d: %v for %s", i, vals[i], t)
 			}
-			w = vrword.U64(v)
+			w = U64(v)
 		}
 		head = append(head, w[:]...)
 	}
@@ -90,31 +88,31 @@ func EncodeABI(types []string, vals []any) ([]byte, error) {
 func DecodeABI(types []string, data []byte) ([]any, error) {
 	n := len(types)
 	if len(data) < 32*n || len(data)%32 != 0 {
-		return nil, vrword.ErrLength
+		return nil, ErrLength
 	}
 	out := make([]any, n)
 	next := 32 * n
 	for i, t := range types {
-		w := vrword.At(data, i)
+		w := At(data, i)
 		if abiDynamic(t) {
-			off, err := vrword.WordU64(w)
+			off, err := WordU64(w)
 			if err != nil || off != uint64(next) {
 				return nil, ErrOffset
 			}
 			if next+32 > len(data) {
-				return nil, vrword.ErrLength
+				return nil, ErrLength
 			}
-			l, err := vrword.WordU64(vrword.At(data[next:], 0))
+			l, err := WordU64(At(data[next:], 0))
 			if err != nil || l > uint64(len(data)-next-32) {
-				return nil, vrword.ErrLength
+				return nil, ErrLength
 			}
 			start := next + 32
 			end := start + int(l)
 			padded := start + (int(l)+31)/32*32
 			if padded > len(data) {
-				return nil, vrword.ErrLength
+				return nil, ErrLength
 			}
-			if !isZero(data[end:padded]) {
+			if !IsZero(data[end:padded]) {
 				return nil, ErrPadding
 			}
 			b := append([]byte(nil), data[start:end]...)
@@ -134,7 +132,7 @@ func DecodeABI(types []string, data []byte) ([]any, error) {
 			}
 			out[i] = a
 		case "bool":
-			b, err := vrword.WordBool(w)
+			b, err := WordBool(w)
 			if err != nil {
 				return nil, err
 			}
@@ -146,7 +144,7 @@ func DecodeABI(types []string, data []byte) ([]any, error) {
 			if !ok {
 				return nil, fmt.Errorf("vrschema: type %s", t)
 			}
-			v, err := vrword.WordUint(w, bits)
+			v, err := WordUint(w, bits)
 			if err != nil {
 				return nil, err
 			}
@@ -154,7 +152,7 @@ func DecodeABI(types []string, data []byte) ([]any, error) {
 		}
 	}
 	if next != len(data) {
-		return nil, vrword.ErrLength
+		return nil, ErrLength
 	}
 	return out, nil
 }

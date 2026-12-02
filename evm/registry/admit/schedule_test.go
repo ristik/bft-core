@@ -9,13 +9,14 @@ import (
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
-func schedChange(t *testing.T, id uint64, rule string, release byte, epoch uint64) vrschema.RegistryChange {
-	p, err := vrschema.EncodeChange(vrschema.KindScheduleActivation, vrschema.RuleID(rule), vrword.Word{release}, epoch, uint64(5000), "x")
+func schedChange(t *testing.T, id uint64, rule string, release byte, epoch uint64) rootregistry.RegistryChange {
+	p, err := vrschema.EncodeChange(rootregistry.KindScheduleActivation, vrschema.RuleID(rule), vrword.Word{release}, epoch, uint64(5000), "x")
 	require.NoError(t, err)
-	return vrschema.RegistryChange{ID: id, Kind: uint64(vrschema.KindScheduleActivation), Payload: p}
+	return rootregistry.RegistryChange{ID: id, Kind: uint64(rootregistry.KindScheduleActivation), Payload: p}
 }
 
 // The root-history transitions of the activation schedule (design section 7.1): staged at the Freeze, committed at H, a postponement
@@ -24,7 +25,7 @@ func schedChange(t *testing.T, id uint64, rule string, release byte, epoch uint6
 func TestRootScheduleStageCommitPostponeLatch(t *testing.T) {
 	a := vrschema.RuleID("a")
 	s := rootregistry.GenesisRootState(1, 4)
-	s, err := StageSchedule(s, []vrschema.RegistryChange{schedChange(t, 1, "a", 1, 9), schedChange(t, 2, "b", 1, 9)}, []uint8{vrschema.VerdictAccepted, vrschema.VerdictPastCutoff})
+	s, err := StageSchedule(s, []rootregistry.RegistryChange{schedChange(t, 1, "a", 1, 9), schedChange(t, 2, "b", 1, 9)}, []uint8{rootregistry.VerdictAccepted, rootregistry.VerdictPastCutoff})
 	require.NoError(t, err)
 	require.Len(t, s.StagedSchedule, 1, "only the Accepted entry")
 	_, err = StageSchedule(s, nil, []uint8{1})
@@ -46,7 +47,7 @@ func TestRootScheduleStageCommitPostponeLatch(t *testing.T) {
 
 	// a postponement supersedes the effective entry
 	s.StagedSchedule = nil
-	s, err = StageSchedule(s, []vrschema.RegistryChange{schedChange(t, 7, "a", 2, 12)}, []uint8{vrschema.VerdictAccepted})
+	s, err = StageSchedule(s, []rootregistry.RegistryChange{schedChange(t, 7, "a", 2, 12)}, []uint8{rootregistry.VerdictAccepted})
 	require.NoError(t, err)
 	s, err = s.CommitSchedule(5)
 	require.NoError(t, err)
@@ -59,7 +60,7 @@ func TestRootScheduleStageCommitPostponeLatch(t *testing.T) {
 	s, err = s.CommitSchedule(12)
 	require.NoError(t, err)
 	require.Equal(t, epochrules.ActLatched, epochrules.Effective(s.Schedule)[a].State)
-	require.Equal(t, vrschema.VerdictLatched, vrschema.ScheduleVerdict(vrschema.Schedule{RuleID: a, RootEpoch: 30}, 13, epochrules.Effective(s.Schedule)))
+	require.Equal(t, rootregistry.VerdictLatched, vrschema.ScheduleVerdict(vrschema.Schedule{RuleID: a, RootEpoch: 30}, 13, epochrules.Effective(s.Schedule)))
 	raw, err = s.Encode()
 	require.NoError(t, err)
 	back, err = rootregistry.DecodeRootState(raw)
@@ -92,7 +93,7 @@ func TestRootScheduleBoundIsIgnoredNotFatal(t *testing.T) {
 func TestKEvidenceSupportKeepsOnlyKBindings(t *testing.T) {
 	w := newWorld(t)
 	rule := vrschema.RuleID("a")
-	in := SupportInput{Network: fxNetwork, K: w.k, J: w.j, Evidence: vrschema.RuleSupportEvidence{
+	in := SupportInput{Network: fxNetwork, K: w.k, J: w.j, Evidence: handoffview.RuleSupportEvidence{
 		Fresh: []rulesupport.SupportCommitment{w.commitment(w.k[0], rule), w.commitment(w.j[3], rule)}}}
 	got, err := KEvidenceSupport(in)
 	require.NoError(t, err)

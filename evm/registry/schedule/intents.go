@@ -14,9 +14,9 @@ import (
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
 )
 
@@ -32,7 +32,7 @@ var ErrUnavailable = errors.New("vrschedule: intent input not observed yet")
 // read from the observed history. Any other query (a HandoffView, the committed opening) reads VR's output at the latest certified EVM
 // block from the observer's cache.
 type Intents struct {
-	Deployment vradmit.Deployment
+	Deployment rootregistry.Deployment
 	Pins       vrstate.Pins
 	// Config is the chain's Q3 protocol configuration: its Genesis is the intent's genesis, and the successor body carries it.
 	Config  func() (q3format.ProtocolConfig, error)
@@ -89,7 +89,7 @@ func (p *Intents) derive(q storage.VRIntentQuery, fetch bool) (Derived, bool, er
 	}
 	var out vrhandoff.Output
 	if q.Candidate != nil {
-		c, err := vrschema.DecodeCandidateV6(q.Candidate)
+		c, err := rootregistry.DecodeCandidateV6(q.Candidate)
 		if err != nil || len(c.SourceRef) != 32 {
 			return none, false, nil
 		}
@@ -98,7 +98,7 @@ func (p *Intents) derive(q storage.VRIntentQuery, fetch bool) (Derived, bool, er
 		if err != nil {
 			return none, false, nil // admission refuses the witness; no intent rests on it
 		}
-		changes := append([]vrschema.RegistryChange(nil), c.RegistryChanges...)
+		changes := append([]rootregistry.RegistryChange(nil), c.RegistryChanges...)
 		for i := range changes {
 			changes[i].Verdict = 0
 		}

@@ -9,13 +9,14 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
 )
 
@@ -33,12 +34,12 @@ type vxReal struct {
 	g     *storage.ExecutedBlock
 	cand  []byte
 	body  q3format.BodyV3
-	cert  vrschema.ViewCertificate
+	cert  handoffview.ViewCertificate
 	fzRaw []byte
 }
 
 func (f *vxFixture) output() vrhandoff.Output {
-	changes := []vrschema.RegistryChange{{ID: 4, Kind: f.cand.RegistryChanges[0].Kind, Payload: f.cand.RegistryChanges[0].Payload}}
+	changes := []rootregistry.RegistryChange{{ID: 4, Kind: f.cand.RegistryChanges[0].Kind, Payload: f.cand.RegistryChanges[0].Payload}}
 	return vrhandoff.Output{State: f.state, Members: append(append([]assignment.Identity(nil), f.j[2:]...), f.j[:2]...), Changes: changes}
 }
 
@@ -109,7 +110,7 @@ func (f *vxReal) certificate(view uint64) {
 	f.cand = raw
 	witness, _, err := vrstate.BuildOutputWitness(context.Background(), f.world, f.pins, f.r)
 	require.NoError(t, err)
-	f.fzRaw, err = vrschema.FreezeV5{Candidate: raw, Certificate: f.cert, Witness: witness}.Encode()
+	f.fzRaw, err = handoffview.FreezeV5{Candidate: raw, Certificate: f.cert, Witness: witness}.Encode()
 	require.NoError(t, err)
 }
 
@@ -178,12 +179,12 @@ func TestVRHandoffWithTheDerivedIntent(t *testing.T) {
 	require.Equal(t, h.RootHash, again.RootHash, "replay is deterministic")
 
 	// a Freeze whose candidate is not the derived intent's is refused even though VR's digests bind it (another authorization chain id)
-	c, err := vrschema.DecodeCandidateV6(f.cand)
+	c, err := rootregistry.DecodeCandidateV6(f.cand)
 	require.NoError(t, err)
 	c.Authorization.Chain++
 	forged, err := c.Encode()
 	require.NoError(t, err)
-	fv, err := vrschema.DecodeFreezeV5(f.fzRaw)
+	fv, err := handoffview.DecodeFreezeV5(f.fzRaw)
 	require.NoError(t, err)
 	fv.Candidate, fv.Certificate.Assembly.Candidate = forged, forged
 	raw, err := fv.Encode()

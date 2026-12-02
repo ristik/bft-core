@@ -8,6 +8,7 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -187,7 +188,7 @@ func genOutputTable(b *vb) {
 func genS2a(b *vb) {
 	for _, variant := range []string{"Published", "Invalidated", "Rejected"} {
 		s := newScript(b, "S2a-1 lapse and cooldown keep R "+variant)
-		c := s.schedule(KindCommitteeLimits)
+		c := s.schedule(rootregistry.KindCommitteeLimits)
 		r := s.reserve("R", []uint64{c}, "")
 		s.publish(r)
 		s.step("root", "prepare", map[string]any{"result": "R", "round": 100}, s.root.Prepare(r, 100), "")
@@ -211,7 +212,7 @@ func genS2a(b *vb) {
 	}
 	{
 		s := newScript(b, "S2a-2 RejectResult first refuses a later Freeze before the closure is imported")
-		c := s.schedule(KindCommitteeLimits)
+		c := s.schedule(rootregistry.KindCommitteeLimits)
 		r := s.reserve("R", []uint64{c}, "")
 		s.publish(r)
 		due, ok := RejectDue(OutPublished, 10_000+Lifetime, 10_000+Lifetime, false)
@@ -225,7 +226,7 @@ func genS2a(b *vb) {
 	}
 	{
 		s := newScript(b, "S2a-3a Prepare first, lapse, rejection admissible only after cooldown and due")
-		c := s.schedule(KindCommitteeLimits)
+		c := s.schedule(rootregistry.KindCommitteeLimits)
 		r := s.reserve("R", []uint64{c}, "")
 		s.publish(r)
 		s.step("root", "prepare", map[string]any{"result": "R", "round": 100}, s.root.Prepare(r, 100), "")
@@ -238,8 +239,8 @@ func genS2a(b *vb) {
 	}
 	{
 		s := newScript(b, "S2a-3b Prepare and Freeze first, success with Active and Rejected changes")
-		c1 := s.schedule(KindCommitteeLimits)
-		c2 := s.schedule(KindScheduleActivation)
+		c1 := s.schedule(rootregistry.KindCommitteeLimits)
+		c2 := s.schedule(rootregistry.KindScheduleActivation)
 		r := s.reserve("R", []uint64{c1, c2}, "")
 		s.publish(r)
 		s.step("root", "prepare", map[string]any{"round": 100}, s.root.Prepare(r, 100), "")
@@ -257,7 +258,7 @@ func genS2a(b *vb) {
 	}
 	{
 		s := newScript(b, "S2a abort of a retained primary closes R; a recovery abort does not")
-		c := s.schedule(KindCommitteeLimits)
+		c := s.schedule(rootregistry.KindCommitteeLimits)
 		r := s.reserve("R", []uint64{c}, "")
 		s.publish(r)
 		s.step("root", "prepare", map[string]any{"round": 100}, s.root.Prepare(r, 100), "")
@@ -293,7 +294,7 @@ func genS2a(b *vb) {
 	}
 	{
 		s := newScript(b, "Inconsistent is absorbing and still completes a committed Ack and Boundary")
-		c := s.schedule(KindCommitteeLimits)
+		c := s.schedule(rootregistry.KindCommitteeLimits)
 		r := s.reserve("R", []uint64{c}, "")
 		s.publish(r)
 		s.record(LogRecord{Kind: recordcodec.RecBoundary, ResultID: r}, 1)
@@ -313,8 +314,8 @@ func genChangeLifecycle(b *vb) {
 	{
 		s := newScript(b, "delays, cancel and binding races")
 		s.vr.Progress, s.vr.UCTime = 0, 0
-		id, err := s.vr.Queue(KindCommitteeLimits, 96)
-		s.step("vr", "queue", map[string]any{"kind": KindCommitteeLimits, "progress": 0, "ucTime": 0, "id": id}, err, "")
+		id, err := s.vr.Queue(rootregistry.KindCommitteeLimits, 96)
+		s.step("vr", "queue", map[string]any{"kind": rootregistry.KindCommitteeLimits, "progress": 0, "ucTime": 0, "id": id}, err, "")
 		for _, pt := range [][2]uint64{{1999, 3600}, {2000, 3599}, {2000, 3600}} {
 			s.vr.Progress, s.vr.UCTime = pt[0], pt[1]
 			err := s.vr.Execute(id, fxModule, StepOK)
@@ -331,7 +332,7 @@ func genChangeLifecycle(b *vb) {
 		s.record(LogRecord{Kind: recordcodec.RecSessionClosed, ResultID: r}, 1)
 		s.step("vr", "cancel", map[string]any{"id": id, "note": "back to Scheduled after closure: cancellable"}, s.vr.Cancel(id), "")
 		s.step("vr", "cancel", map[string]any{"id": id}, s.vr.Cancel(id), "NotCancellable")
-		id2, _ := s.vr.Queue(KindForceRemove, 32)
+		id2, _ := s.vr.Queue(rootregistry.KindForceRemove, 32)
 		s.step("vr", "cancel", map[string]any{"id": id2, "note": "Queued is cancellable"}, s.vr.Cancel(id2), "")
 		s.done("change.lifecycle")
 	}
@@ -341,7 +342,7 @@ func genChangeLifecycle(b *vb) {
 			s.step("vr", "execute", map[string]any{"id": id, "case": name, "step": step}, s.vr.Execute(id, target, step), want)
 		}
 		queue := func() uint64 {
-			id, _ := s.vr.Queue(KindModuleAction, 64)
+			id, _ := s.vr.Queue(rootregistry.KindModuleAction, 64)
 			s.vr.Progress += DelayRounds
 			s.vr.UCTime += DelaySeconds
 			return id
@@ -364,15 +365,15 @@ func genChangeLifecycle(b *vb) {
 	{
 		s := newScript(b, "thirty-two pending changes")
 		for i := 0; i < MaxPendingChanges; i++ {
-			s.vr.Queue(KindForceRemove, 32)
+			s.vr.Queue(rootregistry.KindForceRemove, 32)
 		}
-		_, err := s.vr.Queue(KindForceRemove, 32)
+		_, err := s.vr.Queue(rootregistry.KindForceRemove, 32)
 		s.step("vr", "queue", map[string]any{"pending": MaxPendingChanges}, err, "TooManyPending")
 		s.done("change.lifecycle")
 	}
 	{
 		s := newScript(b, "a closed output releases its changes once and they bind again")
-		c := s.schedule(KindCommitteeLimits)
+		c := s.schedule(rootregistry.KindCommitteeLimits)
 		r := s.reserve("R", []uint64{c}, "")
 		s.publish(r)
 		s.record(LogRecord{Kind: recordcodec.RecOutputRejected, ResultID: r}, 1)
@@ -391,22 +392,22 @@ func genChangeLifecycle(b *vb) {
 		{"count: 17 Scheduled, 16 bound", func() []BindCandidate {
 			var cs []BindCandidate
 			for i := 1; i <= 17; i++ {
-				cs = append(cs, BindCandidate{ID: uint64(i), Kind: KindScheduleActivation, PayloadSize: 256})
+				cs = append(cs, BindCandidate{ID: uint64(i), Kind: rootregistry.KindScheduleActivation, PayloadSize: 256})
 			}
 			return cs
 		}()},
-		{"bytes: 64 KiB total", []BindCandidate{{1, KindAddPartition, 16384, "", false}, {2, KindAddPartition, 16384, "", false}, {3, KindAddPartition, 16384, "", false},
-			{4, KindAddPartition, 16000, "", false}, {5, KindAddPartition, 1000, "", false}, {6, KindCommitteeLimits, 96, "", false}}},
+		{"bytes: 64 KiB total", []BindCandidate{{1, rootregistry.KindAddPartition, 16384, "", false}, {2, rootregistry.KindAddPartition, 16384, "", false}, {3, rootregistry.KindAddPartition, 16384, "", false},
+			{4, rootregistry.KindAddPartition, 16000, "", false}, {5, rootregistry.KindAddPartition, 1000, "", false}, {6, rootregistry.KindCommitteeLimits, 96, "", false}}},
 		{"root-side: 9 root-side, 8 bound", func() []BindCandidate {
 			var cs []BindCandidate
 			for i := 1; i <= 9; i++ {
-				cs = append(cs, BindCandidate{ID: uint64(i), Kind: KindUpdatePartition, PayloadSize: 512})
+				cs = append(cs, BindCandidate{ID: uint64(i), Kind: rootregistry.KindUpdatePartition, PayloadSize: 512})
 			}
-			return append(cs, BindCandidate{ID: 10, Kind: KindFeeParams, PayloadSize: 96})
+			return append(cs, BindCandidate{ID: 10, Kind: rootregistry.KindFeeParams, PayloadSize: 96})
 		}()},
-		{"singletons: a second SetModule and FeeParams defer", []BindCandidate{{1, KindSetModule, 160, "kind:1", false}, {2, KindFeeParams, 96, "kind:5", false}, {3, KindSetModule, 160, "kind:1", false},
-			{4, KindFeeParams, 96, "kind:5", false}, {5, KindSetGovernor, 64, "kind:3", false}}},
-		{"ForceRemove: only performed removals bind", []BindCandidate{{1, KindForceRemove, 32, "", false}, {2, KindForceRemove, 32, "", true}, {3, KindModuleAction, 64, "", false}}},
+		{"singletons: a second SetModule and FeeParams defer", []BindCandidate{{1, rootregistry.KindSetModule, 160, "kind:1", false}, {2, rootregistry.KindFeeParams, 96, "kind:5", false}, {3, rootregistry.KindSetModule, 160, "kind:1", false},
+			{4, rootregistry.KindFeeParams, 96, "kind:5", false}, {5, rootregistry.KindSetGovernor, 64, "kind:3", false}}},
+		{"ForceRemove: only performed removals bind", []BindCandidate{{1, rootregistry.KindForceRemove, 32, "", false}, {2, rootregistry.KindForceRemove, 32, "", true}, {3, rootregistry.KindModuleAction, 64, "", false}}},
 	}
 	for _, c := range sel {
 		bound, deferred := SelectBinding(c.cands)
@@ -424,44 +425,44 @@ func genFold(b *vb) {
 	evm := fxPDR(2, 8, 5, 40, 4)
 	agg := fxPDR(7, 3, 2, 0, 3)
 	ctl := fxPDR(1, 1, 0, 60, 3)
-	base := FoldInput{Network: fxRootNetwork, SuccessorRootEpoch: 6, ReservedPartitions: []uint32{0xFFFFFFFF, 0xFFFFFFFE, 2, 1}, PartitionCeiling: PartitionCeiling,
-		Installed: map[ShardKey]*types.PartitionDescriptionRecord{keyOf(evm): evm, keyOf(agg): agg, keyOf(ctl): ctl},
+	base := rootregistry.FoldInput{Network: fxRootNetwork, SuccessorRootEpoch: 6, ReservedPartitions: []uint32{0xFFFFFFFF, 0xFFFFFFFE, 2, 1}, PartitionCeiling: rootregistry.PartitionCeiling,
+		Installed: map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{keyOf(evm): evm, keyOf(agg): agg, keyOf(ctl): ctl},
 		Schedule: []epochrules.Activation{{RuleID: RuleID("latched-rule"), ReleaseDigest: w("r0"), RootEpoch: 4, State: epochrules.ActLatched, ChangeID: 1},
 			{RuleID: RuleID("scheduled-rule"), ReleaseDigest: w("r1"), RootEpoch: 10, NotBeforeUcTime: 5000, State: epochrules.ActActive, ChangeID: 2}}}
-	replace := func(id uint64, expected vrword.Word, base int) RegistryChange {
+	replace := func(id uint64, expected vrword.Word, base int) rootregistry.RegistryChange {
 		succ := fxPDR(7, 3, 3, base, 3)
-		return RegistryChange{ID: id, Kind: uint64(KindReplaceAggregator), Payload: mustChange(KindReplaceAggregator, uint64(7), succ.ShardID.Bytes(), expected, mustCBOR(succ), fxChangePoPs(id, succ, base))}
+		return rootregistry.RegistryChange{ID: id, Kind: uint64(rootregistry.KindReplaceAggregator), Payload: mustChange(rootregistry.KindReplaceAggregator, uint64(7), succ.ShardID.Bytes(), expected, mustCBOR(succ), fxChangePoPs(id, succ, base))}
 	}
-	update := func(id uint64, part uint32, cur *types.PartitionDescriptionRecord, f func(*types.PartitionDescriptionRecord)) RegistryChange {
+	update := func(id uint64, part uint32, cur *types.PartitionDescriptionRecord, f func(*types.PartitionDescriptionRecord)) rootregistry.RegistryChange {
 		succ := fxPDR(part, uint32(cur.PartitionTypeID), cur.Epoch+1, 0, 0)
 		succ.Validators, succ.ShardID = cur.Validators, cur.ShardID
 		succ.T2Timeout = cur.T2Timeout + 500_000_000
 		if f != nil {
 			f(succ)
 		}
-		return RegistryChange{ID: id, Kind: uint64(KindUpdatePartition), Payload: mustChange(KindUpdatePartition, uint64(part), succ.ShardID.Bytes(), pdrHash(cur), mustCBOR(succ))}
+		return rootregistry.RegistryChange{ID: id, Kind: uint64(rootregistry.KindUpdatePartition), Payload: mustChange(rootregistry.KindUpdatePartition, uint64(part), succ.ShardID.Bytes(), pdrHash(cur), mustCBOR(succ))}
 	}
-	add := func(id uint64, part, typ uint32, popID uint64) RegistryChange {
+	add := func(id uint64, part, typ uint32, popID uint64) rootregistry.RegistryChange {
 		p := fxPDR(part, typ, 0, 20, 2)
-		return RegistryChange{ID: id, Kind: uint64(KindAddPartition), Payload: mustChange(KindAddPartition, mustCBOR(p), fxChangePoPs(popID, p, 20))}
+		return rootregistry.RegistryChange{ID: id, Kind: uint64(rootregistry.KindAddPartition), Payload: mustChange(rootregistry.KindAddPartition, mustCBOR(p), fxChangePoPs(popID, p, 20))}
 	}
-	sched := func(id uint64, rule string, e uint64) RegistryChange {
-		return RegistryChange{ID: id, Kind: uint64(KindScheduleActivation), Payload: mustChange(KindScheduleActivation, RuleID(rule), w("rel"), e, uint64(9000), "")}
+	sched := func(id uint64, rule string, e uint64) rootregistry.RegistryChange {
+		return rootregistry.RegistryChange{ID: id, Kind: uint64(rootregistry.KindScheduleActivation), Payload: mustChange(rootregistry.KindScheduleActivation, RuleID(rule), w("rel"), e, uint64(9000), "")}
 	}
-	limits := RegistryChange{ID: 1, Kind: uint64(KindCommitteeLimits), Payload: mustChange(KindCommitteeLimits, uint64(4), uint64(5), uint64(7))}
-	addP := func(id uint64, part uint32, popID uint64, params map[string]string) RegistryChange {
+	limits := rootregistry.RegistryChange{ID: 1, Kind: uint64(rootregistry.KindCommitteeLimits), Payload: mustChange(rootregistry.KindCommitteeLimits, uint64(4), uint64(5), uint64(7))}
+	addP := func(id uint64, part uint32, popID uint64, params map[string]string) rootregistry.RegistryChange {
 		p := fxPDR(part, 3, 0, 20, 2)
 		p.PartitionParams = params
-		return RegistryChange{ID: id, Kind: uint64(KindAddPartition), Payload: mustChange(KindAddPartition, mustCBOR(p), fxChangePoPs(popID, p, 20))}
+		return rootregistry.RegistryChange{ID: id, Kind: uint64(rootregistry.KindAddPartition), Payload: mustChange(rootregistry.KindAddPartition, mustCBOR(p), fxChangePoPs(popID, p, 20))}
 	}
 	risc0 := map[string]string{"proof_type": "risc0"}
 	// addWith is an AddPartition of a two-validator configuration of part (keys base 20) edited by f, its PoPs signed over the edited bytes
-	addWith := func(id uint64, part uint32, f func(*types.PartitionDescriptionRecord)) RegistryChange {
+	addWith := func(id uint64, part uint32, f func(*types.PartitionDescriptionRecord)) rootregistry.RegistryChange {
 		p := fxPDR(part, 3, 0, 20, 2)
 		if f != nil {
 			f(p)
 		}
-		return RegistryChange{ID: id, Kind: uint64(KindAddPartition), Payload: mustChange(KindAddPartition, mustCBOR(p), fxChangePoPs(id, p, 20))}
+		return rootregistry.RegistryChange{ID: id, Kind: uint64(rootregistry.KindAddPartition), Payload: mustChange(rootregistry.KindAddPartition, mustCBOR(p), fxChangePoPs(id, p, 20))}
 	}
 	s0, s1 := types.ShardID{}.Split()
 	s00, _ := s0.Split()
@@ -472,15 +473,15 @@ func genFold(b *vb) {
 	// split is partition 12 installed as the two one-bit shards of a valid split scheme
 	split0, split1 := fxPDR(12, 3, 1, 70, 2), fxPDR(12, 3, 1, 72, 2)
 	split0.ShardID, split1.ShardID = s0, s1
-	withSplit := func(in FoldInput) FoldInput {
-		inst := map[ShardKey]*types.PartitionDescriptionRecord{keyOf(split0): split0, keyOf(split1): split1}
+	withSplit := func(in rootregistry.FoldInput) rootregistry.FoldInput {
+		inst := map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{keyOf(split0): split0, keyOf(split1): split1}
 		for k, v := range in.Installed {
 			inst[k] = v
 		}
 		in.Installed = inst
 		return in
 	}
-	popsFor := func(id uint64, part uint32, n int) RegistryChange { // a two-validator addition with proofs of the first n keys
+	popsFor := func(id uint64, part uint32, n int) rootregistry.RegistryChange { // a two-validator addition with proofs of the first n keys
 		p := fxPDR(part, 3, 0, 20, 2)
 		keys := fxPDR(part, 3, 0, 20, 3).Validators // the configuration's two validators and a third key
 		var ps []assignment.PoP
@@ -497,112 +498,112 @@ func genFold(b *vb) {
 			}
 			ps = append(ps, assignment.PoP{NodeID: v.NodeID, Key: v.SigKey, Signature: sig})
 		}
-		return RegistryChange{ID: id, Kind: uint64(KindAddPartition), Payload: mustChange(KindAddPartition, raw, mustCBOR(ps))}
+		return rootregistry.RegistryChange{ID: id, Kind: uint64(rootregistry.KindAddPartition), Payload: mustChange(rootregistry.KindAddPartition, raw, mustCBOR(ps))}
 	}
-	badUpdate := func(id uint64) RegistryChange {
-		return RegistryChange{ID: id, Kind: uint64(KindUpdatePartition), Payload: mustChange(KindUpdatePartition, uint64(7), agg.ShardID.Bytes(), pdrHash(agg), []byte{0x80})}
+	badUpdate := func(id uint64) rootregistry.RegistryChange {
+		return rootregistry.RegistryChange{ID: id, Kind: uint64(rootregistry.KindUpdatePartition), Payload: mustChange(rootregistry.KindUpdatePartition, uint64(7), agg.ShardID.Bytes(), pdrHash(agg), []byte{0x80})}
 	}
-	badPoPsAdd := func(id uint64) RegistryChange {
-		return RegistryChange{ID: id, Kind: uint64(KindAddPartition), Payload: mustChange(KindAddPartition, mustCBOR(fxPDR(9, 3, 0, 20, 2)), []byte{0x83, 1, 2, 3})}
+	badPoPsAdd := func(id uint64) rootregistry.RegistryChange {
+		return rootregistry.RegistryChange{ID: id, Kind: uint64(rootregistry.KindAddPartition), Payload: mustChange(rootregistry.KindAddPartition, mustCBOR(fxPDR(9, 3, 0, 20, 2)), []byte{0x83, 1, 2, 3})}
 	}
-	badPoPsReplace := func(id uint64) RegistryChange {
+	badPoPsReplace := func(id uint64) rootregistry.RegistryChange {
 		succ := fxPDR(7, 3, 3, 3, 3)
-		return RegistryChange{ID: id, Kind: uint64(KindReplaceAggregator), Payload: mustChange(KindReplaceAggregator, uint64(7), succ.ShardID.Bytes(), pdrHash(agg), mustCBOR(succ), []byte{0x83, 1, 2, 3})}
+		return rootregistry.RegistryChange{ID: id, Kind: uint64(rootregistry.KindReplaceAggregator), Payload: mustChange(rootregistry.KindReplaceAggregator, uint64(7), succ.ShardID.Bytes(), pdrHash(agg), mustCBOR(succ), []byte{0x83, 1, 2, 3})}
 	}
 	cases := []struct {
 		name string
-		in   func(FoldInput) FoldInput
-		rc   []RegistryChange
+		in   func(rootregistry.FoldInput) rootregistry.FoldInput
+		rc   []rootregistry.RegistryChange
 		want []string // independent expectations, written by hand from the schema text
 	}{
-		{"replace accepted, then update of the same shard conflicts", nil, []RegistryChange{limits, replace(2, pdrHash(agg), 3), update(3, 7, agg, nil)}, []string{"Accepted", "Accepted", "Conflict"}},
-		{"replace with a stale expected hash conflicts", nil, []RegistryChange{replace(2, w("stale"), 3)}, []string{"Conflict"}},
-		{"replace with PoPs for another change id", nil, func() []RegistryChange {
+		{"replace accepted, then update of the same shard conflicts", nil, []rootregistry.RegistryChange{limits, replace(2, pdrHash(agg), 3), update(3, 7, agg, nil)}, []string{"Accepted", "Accepted", "Conflict"}},
+		{"replace with a stale expected hash conflicts", nil, []rootregistry.RegistryChange{replace(2, w("stale"), 3)}, []string{"Conflict"}},
+		{"replace with PoPs for another change id", nil, func() []rootregistry.RegistryChange {
 			c := replace(2, pdrHash(agg), 3)
 			c.ID = 4
-			return []RegistryChange{c}
+			return []rootregistry.RegistryChange{c}
 		}(), []string{"BadPoP"}},
-		{"update with changed validators is invalid", nil, []RegistryChange{update(2, 7, agg, func(p *types.PartitionDescriptionRecord) { p.Validators = fxPDR(7, 3, 3, 9, 3).Validators })}, []string{"Invalid"}},
-		{"update of the EVM partition is invalid", nil, []RegistryChange{update(2, 2, evm, nil)}, []string{"Invalid"}},
-		{"update with a changed type id length is invalid", nil, []RegistryChange{update(2, 7, agg, func(p *types.PartitionDescriptionRecord) { p.TypeIDLen = 16 })}, []string{"Invalid"}},
-		{"two additions of partition 9: accepted, conflict", nil, []RegistryChange{add(2, 9, 3, 2), add(3, 9, 3, 3)}, []string{"Accepted", "Conflict"}},
-		{"identical payload twice: accepted, duplicate", nil, []RegistryChange{add(2, 9, 3, 2), func() RegistryChange { c := add(3, 9, 3, 2); return c }()}, []string{"Accepted", "Duplicate"}},
-		{"addition of a reserved, an installed and an EVM-typed partition", nil, []RegistryChange{add(2, 1, 3, 2), add(3, 7, 3, 3), add(4, 11, 8, 4)}, []string{"Invalid", "Invalid", "Invalid"}},
-		{"partition ceiling", func(in FoldInput) FoldInput { in.PartitionCeiling = 4; return in }, []RegistryChange{add(2, 9, 3, 2), add(3, 10, 3, 3)}, []string{"Accepted", "Ceiling"}},
-		{"malformed PDR bytes", nil, []RegistryChange{{ID: 2, Kind: uint64(KindAddPartition), Payload: mustChange(KindAddPartition, []byte{0x83, 1, 2, 3}, []byte{0x80})}}, []string{"Malformed"}},
-		{"schedule: accepted, past cutoff, latched", nil, []RegistryChange{sched(2, "new-rule", 8), sched(3, "late-rule", 7), sched(4, "latched-rule", 20)}, []string{"Accepted", "PastCutoff", "Latched"}},
-		{"schedule postponement: later accepted", nil, []RegistryChange{sched(2, "scheduled-rule", 12)}, []string{"Accepted"}},
-		{"schedule postponement: earlier refused", nil, []RegistryChange{sched(2, "scheduled-rule", 9)}, []string{"Earlier"}},
-		{"schedule postponement: equal E conflicts", nil, []RegistryChange{sched(2, "scheduled-rule", 10)}, []string{"Conflict"}},
-		{"schedule postponement past the current cutoff", func(in FoldInput) FoldInput { in.SuccessorRootEpoch = 9; return in }, []RegistryChange{sched(2, "scheduled-rule", 14)}, []string{"PastCutoff"}},
-		{"two schedules of one rule in one list", nil, []RegistryChange{sched(2, "new-rule", 8), sched(3, "new-rule", 9)}, []string{"Accepted", "Conflict"}},
-		{"a rejected first schedule still claims its rule", nil, []RegistryChange{sched(2, "new-rule", 7), sched(3, "new-rule", 12)}, []string{"PastCutoff", "Conflict"}},
-		{"an invalid proof configuration consumes no partition slot", func(in FoldInput) FoldInput { in.PartitionCeiling = 4; return in },
-			[]RegistryChange{addP(2, 9, 2, risc0), add(3, 10, 3, 3)}, []string{"Invalid", "Accepted"}},
-		{"a malformed embedded PDR claims no scope: malformed, then valid update", nil, []RegistryChange{badUpdate(2), update(3, 7, agg, nil)}, []string{"Malformed", "Accepted"}},
-		{"a malformed embedded PDR after a valid update of its shard is Malformed", nil, []RegistryChange{update(2, 7, agg, nil), badUpdate(3)}, []string{"Accepted", "Malformed"}},
-		{"a malformed PoP list claims no partition: malformed, then valid addition", nil, []RegistryChange{badPoPsAdd(2), add(3, 9, 3, 3)}, []string{"Malformed", "Accepted"}},
-		{"a malformed PoP list after a valid addition of its partition is Malformed", nil, []RegistryChange{add(2, 9, 3, 2), badPoPsAdd(3)}, []string{"Accepted", "Malformed"}},
-		{"a null PoP list is Malformed", nil, []RegistryChange{{ID: 2, Kind: uint64(KindAddPartition), Payload: mustChange(KindAddPartition, mustCBOR(fxPDR(9, 3, 0, 20, 2)), []byte{0xf6})}}, []string{"Malformed"}},
-		{"an empty PoP list for two validators is BadPoP", nil, []RegistryChange{{ID: 2, Kind: uint64(KindAddPartition), Payload: mustChange(KindAddPartition, mustCBOR(fxPDR(9, 3, 0, 20, 2)), []byte{0x80})}}, []string{"BadPoP"}},
-		{"a replace with a malformed PoP list claims no shard", nil, []RegistryChange{badPoPsReplace(2), replace(3, pdrHash(agg), 3)}, []string{"Malformed", "Accepted"}},
-		{"an invalid proof configuration, then the identical payload", nil, []RegistryChange{addP(2, 9, 2, risc0), addP(3, 9, 2, risc0)}, []string{"Invalid", "Conflict"}},
-		{"sp1 without vkey_path is invalid", nil, []RegistryChange{addP(2, 9, 2, map[string]string{"proof_type": "sp1", "chain_id": "3"})}, []string{"Invalid"}},
+		{"update with changed validators is invalid", nil, []rootregistry.RegistryChange{update(2, 7, agg, func(p *types.PartitionDescriptionRecord) { p.Validators = fxPDR(7, 3, 3, 9, 3).Validators })}, []string{"Invalid"}},
+		{"update of the EVM partition is invalid", nil, []rootregistry.RegistryChange{update(2, 2, evm, nil)}, []string{"Invalid"}},
+		{"update with a changed type id length is invalid", nil, []rootregistry.RegistryChange{update(2, 7, agg, func(p *types.PartitionDescriptionRecord) { p.TypeIDLen = 16 })}, []string{"Invalid"}},
+		{"two additions of partition 9: accepted, conflict", nil, []rootregistry.RegistryChange{add(2, 9, 3, 2), add(3, 9, 3, 3)}, []string{"Accepted", "Conflict"}},
+		{"identical payload twice: accepted, duplicate", nil, []rootregistry.RegistryChange{add(2, 9, 3, 2), func() rootregistry.RegistryChange { c := add(3, 9, 3, 2); return c }()}, []string{"Accepted", "Duplicate"}},
+		{"addition of a reserved, an installed and an EVM-typed partition", nil, []rootregistry.RegistryChange{add(2, 1, 3, 2), add(3, 7, 3, 3), add(4, 11, 8, 4)}, []string{"Invalid", "Invalid", "Invalid"}},
+		{"partition ceiling", func(in rootregistry.FoldInput) rootregistry.FoldInput { in.PartitionCeiling = 4; return in }, []rootregistry.RegistryChange{add(2, 9, 3, 2), add(3, 10, 3, 3)}, []string{"Accepted", "Ceiling"}},
+		{"malformed PDR bytes", nil, []rootregistry.RegistryChange{{ID: 2, Kind: uint64(rootregistry.KindAddPartition), Payload: mustChange(rootregistry.KindAddPartition, []byte{0x83, 1, 2, 3}, []byte{0x80})}}, []string{"Malformed"}},
+		{"schedule: accepted, past cutoff, latched", nil, []rootregistry.RegistryChange{sched(2, "new-rule", 8), sched(3, "late-rule", 7), sched(4, "latched-rule", 20)}, []string{"Accepted", "PastCutoff", "Latched"}},
+		{"schedule postponement: later accepted", nil, []rootregistry.RegistryChange{sched(2, "scheduled-rule", 12)}, []string{"Accepted"}},
+		{"schedule postponement: earlier refused", nil, []rootregistry.RegistryChange{sched(2, "scheduled-rule", 9)}, []string{"Earlier"}},
+		{"schedule postponement: equal E conflicts", nil, []rootregistry.RegistryChange{sched(2, "scheduled-rule", 10)}, []string{"Conflict"}},
+		{"schedule postponement past the current cutoff", func(in rootregistry.FoldInput) rootregistry.FoldInput { in.SuccessorRootEpoch = 9; return in }, []rootregistry.RegistryChange{sched(2, "scheduled-rule", 14)}, []string{"PastCutoff"}},
+		{"two schedules of one rule in one list", nil, []rootregistry.RegistryChange{sched(2, "new-rule", 8), sched(3, "new-rule", 9)}, []string{"Accepted", "Conflict"}},
+		{"a rejected first schedule still claims its rule", nil, []rootregistry.RegistryChange{sched(2, "new-rule", 7), sched(3, "new-rule", 12)}, []string{"PastCutoff", "Conflict"}},
+		{"an invalid proof configuration consumes no partition slot", func(in rootregistry.FoldInput) rootregistry.FoldInput { in.PartitionCeiling = 4; return in },
+			[]rootregistry.RegistryChange{addP(2, 9, 2, risc0), add(3, 10, 3, 3)}, []string{"Invalid", "Accepted"}},
+		{"a malformed embedded PDR claims no scope: malformed, then valid update", nil, []rootregistry.RegistryChange{badUpdate(2), update(3, 7, agg, nil)}, []string{"Malformed", "Accepted"}},
+		{"a malformed embedded PDR after a valid update of its shard is Malformed", nil, []rootregistry.RegistryChange{update(2, 7, agg, nil), badUpdate(3)}, []string{"Accepted", "Malformed"}},
+		{"a malformed PoP list claims no partition: malformed, then valid addition", nil, []rootregistry.RegistryChange{badPoPsAdd(2), add(3, 9, 3, 3)}, []string{"Malformed", "Accepted"}},
+		{"a malformed PoP list after a valid addition of its partition is Malformed", nil, []rootregistry.RegistryChange{add(2, 9, 3, 2), badPoPsAdd(3)}, []string{"Accepted", "Malformed"}},
+		{"a null PoP list is Malformed", nil, []rootregistry.RegistryChange{{ID: 2, Kind: uint64(rootregistry.KindAddPartition), Payload: mustChange(rootregistry.KindAddPartition, mustCBOR(fxPDR(9, 3, 0, 20, 2)), []byte{0xf6})}}, []string{"Malformed"}},
+		{"an empty PoP list for two validators is BadPoP", nil, []rootregistry.RegistryChange{{ID: 2, Kind: uint64(rootregistry.KindAddPartition), Payload: mustChange(rootregistry.KindAddPartition, mustCBOR(fxPDR(9, 3, 0, 20, 2)), []byte{0x80})}}, []string{"BadPoP"}},
+		{"a replace with a malformed PoP list claims no shard", nil, []rootregistry.RegistryChange{badPoPsReplace(2), replace(3, pdrHash(agg), 3)}, []string{"Malformed", "Accepted"}},
+		{"an invalid proof configuration, then the identical payload", nil, []rootregistry.RegistryChange{addP(2, 9, 2, risc0), addP(3, 9, 2, risc0)}, []string{"Invalid", "Conflict"}},
+		{"sp1 without vkey_path is invalid", nil, []rootregistry.RegistryChange{addP(2, 9, 2, map[string]string{"proof_type": "sp1", "chain_id": "3"})}, []string{"Invalid"}},
 		{"protocol-valid sp1 is accepted whatever the local build supports", nil,
-			[]RegistryChange{addP(2, 9, 2, map[string]string{"proof_type": "sp1", "vkey_path": "/keys/sp1.vk", "chain_id": "3"})}, []string{"Accepted"}},
+			[]rootregistry.RegistryChange{addP(2, 9, 2, map[string]string{"proof_type": "sp1", "vkey_path": "/keys/sp1.vk", "chain_id": "3"})}, []string{"Accepted"}},
 		{"an update of a partition added earlier in the list is invalid (FD-29)", nil,
-			[]RegistryChange{add(2, 9, 3, 2), update(3, 9, fxPDR(9, 3, 0, 20, 2), nil)}, []string{"Accepted", "Invalid"}},
+			[]rootregistry.RegistryChange{add(2, 9, 3, 2), update(3, 9, fxPDR(9, 3, 0, 20, 2), nil)}, []string{"Accepted", "Invalid"}},
 		{"a replace of a partition added earlier in the list is invalid (FD-29)", nil,
-			[]RegistryChange{add(2, 9, 3, 2), func() RegistryChange {
+			[]rootregistry.RegistryChange{add(2, 9, 3, 2), func() rootregistry.RegistryChange {
 				succ := fxPDR(9, 3, 1, 30, 2)
-				return RegistryChange{ID: 3, Kind: uint64(KindReplaceAggregator), Payload: mustChange(KindReplaceAggregator, uint64(9), succ.ShardID.Bytes(),
+				return rootregistry.RegistryChange{ID: 3, Kind: uint64(rootregistry.KindReplaceAggregator), Payload: mustChange(rootregistry.KindReplaceAggregator, uint64(9), succ.ShardID.Bytes(),
 					pdrHash(fxPDR(9, 3, 0, 20, 2)), mustCBOR(succ), fxChangePoPs(3, succ, 30))}
 			}()}, []string{"Accepted", "Invalid"}},
 		{"an addition with a one-bit shard id is invalid, either bit (FD-30)", nil,
-			[]RegistryChange{addWith(2, 9, shard(s0)), addWith(3, 10, shard(s1))}, []string{"Invalid", "Invalid"}},
-		{"an addition with a three-bit shard id is invalid (FD-30)", nil, []RegistryChange{addWith(2, 9, shard(s000))}, []string{"Invalid"}},
-		{"an addition with the empty shard id is accepted (FD-30)", nil, []RegistryChange{addWith(2, 9, shard(types.ShardID{}))}, []string{"Accepted"}},
+			[]rootregistry.RegistryChange{addWith(2, 9, shard(s0)), addWith(3, 10, shard(s1))}, []string{"Invalid", "Invalid"}},
+		{"an addition with a three-bit shard id is invalid (FD-30)", nil, []rootregistry.RegistryChange{addWith(2, 9, shard(s000))}, []string{"Invalid"}},
+		{"an addition with the empty shard id is accepted (FD-30)", nil, []rootregistry.RegistryChange{addWith(2, 9, shard(types.ShardID{}))}, []string{"Accepted"}},
 		{"an update of one shard of a split partition keeps its shard id", withSplit,
-			[]RegistryChange{update(2, 12, split0, nil)}, []string{"Accepted"}},
+			[]rootregistry.RegistryChange{update(2, 12, split0, nil)}, []string{"Accepted"}},
 		{"an update of a split partition's shard naming the other shard's configuration conflicts", withSplit,
-			[]RegistryChange{update(2, 12, split1, func(p *types.PartitionDescriptionRecord) { p.ShardID = s0 })}, []string{"Conflict"}},
-		{"a rejected addition consumes no partition slot", func(in FoldInput) FoldInput { in.PartitionCeiling = 4; return in },
-			[]RegistryChange{addWith(2, 9, shard(s0)), addWith(3, 10, nil)}, []string{"Invalid", "Accepted"}},
+			[]rootregistry.RegistryChange{update(2, 12, split1, func(p *types.PartitionDescriptionRecord) { p.ShardID = s0 })}, []string{"Conflict"}},
+		{"a rejected addition consumes no partition slot", func(in rootregistry.FoldInput) rootregistry.FoldInput { in.PartitionCeiling = 4; return in },
+			[]rootregistry.RegistryChange{addWith(2, 9, shard(s0)), addWith(3, 10, nil)}, []string{"Invalid", "Accepted"}},
 		{"a rejected addition installs nothing: an update of its partition is invalid", nil,
-			[]RegistryChange{addWith(2, 9, shard(s0)), update(3, 9, func() *types.PartitionDescriptionRecord { p := fxPDR(9, 3, 0, 20, 2); p.ShardID = s0; return p }(), nil)},
+			[]rootregistry.RegistryChange{addWith(2, 9, shard(s0)), update(3, 9, func() *types.PartitionDescriptionRecord { p := fxPDR(9, 3, 0, 20, 2); p.ShardID = s0; return p }(), nil)},
 			[]string{"Invalid", "Invalid"}},
-		{"an addition with fewer proofs than validators is BadPoP", nil, []RegistryChange{popsFor(2, 9, 1)}, []string{"BadPoP"}},
-		{"an addition with more proofs than validators is BadPoP", nil, []RegistryChange{popsFor(2, 9, 3)}, []string{"BadPoP"}},
-		{"an addition with the validators' proofs is accepted", nil, []RegistryChange{popsFor(2, 9, 2)}, []string{"Accepted"}},
-		{"an addition with no validators is invalid", nil, []RegistryChange{func() RegistryChange {
+		{"an addition with fewer proofs than validators is BadPoP", nil, []rootregistry.RegistryChange{popsFor(2, 9, 1)}, []string{"BadPoP"}},
+		{"an addition with more proofs than validators is BadPoP", nil, []rootregistry.RegistryChange{popsFor(2, 9, 3)}, []string{"BadPoP"}},
+		{"an addition with the validators' proofs is accepted", nil, []rootregistry.RegistryChange{popsFor(2, 9, 2)}, []string{"Accepted"}},
+		{"an addition with no validators is invalid", nil, []rootregistry.RegistryChange{func() rootregistry.RegistryChange {
 			p := fxPDR(9, 3, 0, 20, 2)
 			p.Validators = []*types.NodeInfo{}
-			return RegistryChange{ID: 2, Kind: uint64(KindAddPartition), Payload: mustChange(KindAddPartition, mustCBOR(p), []byte{0x80})}
+			return rootregistry.RegistryChange{ID: 2, Kind: uint64(rootregistry.KindAddPartition), Payload: mustChange(rootregistry.KindAddPartition, mustCBOR(p), []byte{0x80})}
 		}()}, []string{"Invalid"}},
 		{"an addition with a signing key shared by two validators is invalid", nil,
-			[]RegistryChange{addWith(2, 9, func(p *types.PartitionDescriptionRecord) { p.Validators[1].SigKey = p.Validators[0].SigKey })}, []string{"Invalid"}},
+			[]rootregistry.RegistryChange{addWith(2, 9, func(p *types.PartitionDescriptionRecord) { p.Validators[1].SigKey = p.Validators[0].SigKey })}, []string{"Invalid"}},
 		{"an addition with a validator of stake 2 is invalid", nil,
-			[]RegistryChange{addWith(2, 9, func(p *types.PartitionDescriptionRecord) { p.Validators[0].Stake = 2 })}, []string{"Invalid"}},
-		{"T2 at 799 ms is invalid, at 800 ms accepted", nil, []RegistryChange{
+			[]rootregistry.RegistryChange{addWith(2, 9, func(p *types.PartitionDescriptionRecord) { p.Validators[0].Stake = 2 })}, []string{"Invalid"}},
+		{"T2 at 799 ms is invalid, at 800 ms accepted", nil, []rootregistry.RegistryChange{
 			addWith(2, 9, func(p *types.PartitionDescriptionRecord) { p.T2Timeout = 799 * time.Millisecond }),
 			addWith(3, 10, func(p *types.PartitionDescriptionRecord) { p.T2Timeout = 800 * time.Millisecond })}, []string{"Invalid", "Accepted"}},
-		{"unit id length 56 and 520 are invalid, 64 and 512 accepted", nil, []RegistryChange{
+		{"unit id length 56 and 520 are invalid, 64 and 512 accepted", nil, []rootregistry.RegistryChange{
 			addWith(2, 9, func(p *types.PartitionDescriptionRecord) { p.UnitIDLen = 56 }),
 			addWith(3, 10, func(p *types.PartitionDescriptionRecord) { p.UnitIDLen = 64 }),
 			addWith(4, 11, func(p *types.PartitionDescriptionRecord) { p.UnitIDLen = 512 }),
 			addWith(5, 12, func(p *types.PartitionDescriptionRecord) { p.UnitIDLen = 520 })}, []string{"Invalid", "Accepted", "Accepted", "Invalid"}},
-		{"type id length 0 and 32 are accepted, 36 and 40 invalid", nil, []RegistryChange{
+		{"type id length 0 and 32 are accepted, 36 and 40 invalid", nil, []rootregistry.RegistryChange{
 			addWith(2, 9, func(p *types.PartitionDescriptionRecord) { p.TypeIDLen = 0 }),
 			addWith(3, 10, func(p *types.PartitionDescriptionRecord) { p.TypeIDLen = 32 }),
 			addWith(4, 11, func(p *types.PartitionDescriptionRecord) { p.TypeIDLen = 36 }),
 			addWith(5, 12, func(p *types.PartitionDescriptionRecord) { p.TypeIDLen = 40 })}, []string{"Accepted", "Accepted", "Invalid", "Invalid"}},
-		{"version 2 does not decode (Malformed); type 0, another network and epoch 1 are invalid", nil, []RegistryChange{
+		{"version 2 does not decode (Malformed); type 0, another network and epoch 1 are invalid", nil, []rootregistry.RegistryChange{
 			addWith(2, 9, func(p *types.PartitionDescriptionRecord) { p.Version = 2 }),
 			addWith(3, 10, func(p *types.PartitionDescriptionRecord) { p.PartitionTypeID = 0 }),
 			addWith(4, 11, func(p *types.PartitionDescriptionRecord) { p.NetworkID++ }),
 			addWith(5, 12, func(p *types.PartitionDescriptionRecord) { p.Epoch = 1 })}, []string{"Malformed", "Invalid", "Invalid", "Invalid"}},
 		{"update to an unknown proof type is invalid and leaves the shard installed", nil,
-			[]RegistryChange{update(2, 7, agg, func(p *types.PartitionDescriptionRecord) {
+			[]rootregistry.RegistryChange{update(2, 7, agg, func(p *types.PartitionDescriptionRecord) {
 				p.PartitionParams = map[string]string{"proof_type": "zk_magic"}
 			})}, []string{"Invalid"}},
 	}
@@ -625,25 +626,25 @@ func genFold(b *vb) {
 		}
 		b.add(c.name, "fold.verdicts", foldJSON(in, c.rc), map[string]any{"verdicts": ints8(got), "names": names})
 	}
-	_, err := FoldVerdicts(base, []RegistryChange{{ID: 1, Kind: uint64(KindModuleAction), Payload: limits.Payload}})
+	_, err := FoldVerdicts(base, []rootregistry.RegistryChange{{ID: 1, Kind: uint64(rootregistry.KindModuleAction), Payload: limits.Payload}})
 	b.add("a ModuleAction in the list is not bindable", "fold.verdicts", map[string]any{"kinds": []int{2}}, map[string]any{"error": errName(err)})
 	// the acknowledgement gate is not a fold input
-	rc := []RegistryChange{replace(2, pdrHash(agg), 3)}
+	rc := []rootregistry.RegistryChange{replace(2, pdrHash(agg), 3)}
 	v, _ := FoldVerdicts(base, rc)
 	for _, st := range []struct {
 		stage string
 		acked bool
 	}{{"intent", false}, {"readiness", false}, {"freeze (ack arrived between readiness and Freeze)", true}, {"freeze (not acknowledged)", false}} {
-		_, ok := AckGate(rc, v, map[ShardKey]bool{keyOf(agg): st.acked}, true)
+		_, ok := AckGate(rc, v, map[rootregistry.ShardKey]bool{keyOf(agg): st.acked}, true)
 		b.add("ack gate at "+st.stage, "fold.ackGate", map[string]any{"stage": st.stage, "shardAcked": st.acked, "changes": rcJSON(rc)},
 			map[string]any{"verdicts": ints8(v), "gate": ok})
 	}
-	_, ok := AckGate(rc, v, map[ShardKey]bool{keyOf(agg): true}, false)
+	_, ok := AckGate(rc, v, map[rootregistry.ShardKey]bool{keyOf(agg): true}, false)
 	b.add("ack gate EVM shard unacknowledged", "fold.ackGate", map[string]any{"evmAcked": false}, map[string]any{"gate": ok})
 }
 
-func foldJSON(in FoldInput, rc []RegistryChange) map[string]any {
-	keys := make([]ShardKey, 0, len(in.Installed))
+func foldJSON(in rootregistry.FoldInput, rc []rootregistry.RegistryChange) map[string]any {
+	keys := make([]rootregistry.ShardKey, 0, len(in.Installed))
 	for k := range in.Installed {
 		keys = append(keys, k)
 	}
@@ -919,8 +920,8 @@ func genMisc(b *vb) {
 	}
 }
 
-func keyOf(p *types.PartitionDescriptionRecord) ShardKey {
-	return ShardKey{uint32(p.PartitionID), string(p.ShardID.Bytes())}
+func keyOf(p *types.PartitionDescriptionRecord) rootregistry.ShardKey {
+	return rootregistry.ShardKey{uint32(p.PartitionID), string(p.ShardID.Bytes())}
 }
 
 func ints8(v []uint8) []int {
@@ -960,7 +961,7 @@ func genReviewBoundaries(b *vb) {
 		{"light_client chain_id 3", map[string]string{"proof_type": "light_client", "chain_id": "3"}, ""},
 		{"risc0 (no verifier)", map[string]string{"proof_type": "risc0"}, "UnknownProofType"},
 		{"unknown type", map[string]string{"proof_type": "smt"}, "UnknownProofType"}} {
-		got := errName(ProofConfigValid(c.params))
+		got := errName(rootregistry.ProofConfigValid(c.params))
 		if got != c.want {
 			b.fail("proof config %s: %q, want %q", c.name, got, c.want)
 		}
@@ -969,16 +970,16 @@ func genReviewBoundaries(b *vb) {
 
 	// scoped binding selection: deferral, never Conflict
 	pdrA := fxPDR(7, 3, 3, 3, 3)
-	repl := mustChange(KindReplaceAggregator, uint64(7), pdrA.ShardID.Bytes(), w("old"), mustCBOR(pdrA), []byte{0x80})
-	upd := mustChange(KindUpdatePartition, uint64(7), pdrA.ShardID.Bytes(), w("old"), mustCBOR(pdrA))
-	upd8 := mustChange(KindUpdatePartition, uint64(8), pdrA.ShardID.Bytes(), w("old"), mustCBOR(pdrA))
-	add9 := mustChange(KindAddPartition, mustCBOR(fxPDR(9, 3, 0, 10, 2)), []byte{0x80})
-	add9b := mustChange(KindAddPartition, mustCBOR(fxPDR(9, 3, 0, 12, 2)), []byte{0x80})
-	s1 := mustChange(KindScheduleActivation, RuleID("r"), w("1"), uint64(20), uint64(0), "")
-	s2 := mustChange(KindScheduleActivation, RuleID("r"), w("2"), uint64(30), uint64(0), "")
-	s3 := mustChange(KindScheduleActivation, RuleID("q"), w("1"), uint64(20), uint64(0), "")
+	repl := mustChange(rootregistry.KindReplaceAggregator, uint64(7), pdrA.ShardID.Bytes(), w("old"), mustCBOR(pdrA), []byte{0x80})
+	upd := mustChange(rootregistry.KindUpdatePartition, uint64(7), pdrA.ShardID.Bytes(), w("old"), mustCBOR(pdrA))
+	upd8 := mustChange(rootregistry.KindUpdatePartition, uint64(8), pdrA.ShardID.Bytes(), w("old"), mustCBOR(pdrA))
+	add9 := mustChange(rootregistry.KindAddPartition, mustCBOR(fxPDR(9, 3, 0, 10, 2)), []byte{0x80})
+	add9b := mustChange(rootregistry.KindAddPartition, mustCBOR(fxPDR(9, 3, 0, 12, 2)), []byte{0x80})
+	s1 := mustChange(rootregistry.KindScheduleActivation, RuleID("r"), w("1"), uint64(20), uint64(0), "")
+	s2 := mustChange(rootregistry.KindScheduleActivation, RuleID("r"), w("2"), uint64(30), uint64(0), "")
+	s3 := mustChange(rootregistry.KindScheduleActivation, RuleID("q"), w("1"), uint64(20), uint64(0), "")
 	cand := func(id uint64, kind uint8, payload []byte) BindCandidate {
-		sc, err := ChangeScope(kind, payload)
+		sc, err := rootregistry.ChangeScope(kind, payload)
 		if err != nil {
 			b.fail("scope: %v", err)
 		}
@@ -990,9 +991,9 @@ func genReviewBoundaries(b *vb) {
 		bound    []uint64
 		deferred []uint64
 	}{
-		{"two schedules of one rule: the second defers", []BindCandidate{cand(1, KindScheduleActivation, s1), cand(2, KindScheduleActivation, s2), cand(3, KindScheduleActivation, s3)}, []uint64{1, 3}, []uint64{2}},
-		{"kinds 6 and 8 on one shard: the second defers", []BindCandidate{cand(1, KindReplaceAggregator, repl), cand(2, KindUpdatePartition, upd), cand(3, KindUpdatePartition, upd8)}, []uint64{1, 3}, []uint64{2}},
-		{"two additions of one partition: the second defers", []BindCandidate{cand(4, KindAddPartition, add9), cand(5, KindAddPartition, add9b)}, []uint64{4}, []uint64{5}},
+		{"two schedules of one rule: the second defers", []BindCandidate{cand(1, rootregistry.KindScheduleActivation, s1), cand(2, rootregistry.KindScheduleActivation, s2), cand(3, rootregistry.KindScheduleActivation, s3)}, []uint64{1, 3}, []uint64{2}},
+		{"kinds 6 and 8 on one shard: the second defers", []BindCandidate{cand(1, rootregistry.KindReplaceAggregator, repl), cand(2, rootregistry.KindUpdatePartition, upd), cand(3, rootregistry.KindUpdatePartition, upd8)}, []uint64{1, 3}, []uint64{2}},
+		{"two additions of one partition: the second defers", []BindCandidate{cand(4, rootregistry.KindAddPartition, add9), cand(5, rootregistry.KindAddPartition, add9b)}, []uint64{4}, []uint64{5}},
 	} {
 		bound, deferred := SelectBinding(c.cs)
 		if fmt.Sprint(bound) != fmt.Sprint(c.bound) || fmt.Sprint(deferred) != fmt.Sprint(c.deferred) {
@@ -1004,7 +1005,7 @@ func genReviewBoundaries(b *vb) {
 		}
 		b.add(c.name, "change.binding", map[string]any{"scheduled": in}, map[string]any{"bound": c.bound, "deferred": c.deferred})
 	}
-	if p, err := PDRPartition(mustCBOR(fxPDR(9, 3, 0, 10, 2))); err != nil || p != 9 {
+	if p, err := rootregistry.PDRPartition(mustCBOR(fxPDR(9, 3, 0, 10, 2))); err != nil || p != 9 {
 		b.fail("PDRPartition: %d %v", p, err)
 	}
 	for _, c := range []struct {
@@ -1016,14 +1017,14 @@ func genReviewBoundaries(b *vb) {
 		{"no tag", []byte{0x83, 1, 3, 9}, "UnreadableScope"},
 		{"non-shortest partition id", []byte{0xd9, 0x98, 0x60, 0x83, 1, 3, 0x18, 9}, "UnreadableScope"},
 		{"tag, array of 3, uints 1, 3, 9", []byte{0xd9, 0x98, 0x60, 0x83, 1, 3, 9}, "partition:9"}} {
-		got, err := ChangeScope(KindAddPartition, mustChange(KindAddPartition, c.pdr, []byte{0x80}))
+		got, err := rootregistry.ChangeScope(rootregistry.KindAddPartition, mustChange(rootregistry.KindAddPartition, c.pdr, []byte{0x80}))
 		if err != nil {
 			got = "UnreadableScope"
 		}
 		if got != c.want {
 			b.fail("scope %s: %s, want %s", c.name, got, c.want)
 		}
-		b.add(c.name, "change.scope", map[string]any{"kind": KindAddPartition, "pdr": Hexb(c.pdr)}, map[string]any{"scope": c.want})
+		b.add(c.name, "change.scope", map[string]any{"kind": rootregistry.KindAddPartition, "pdr": Hexb(c.pdr)}, map[string]any{"scope": c.want})
 	}
 
 	// the pointer switch, in the design's order
@@ -1043,7 +1044,7 @@ func genReviewBoundaries(b *vb) {
 	// S2a with a Reserved R: attempt changes keep it; only expiry makes it rejectable
 	{
 		s := newScript(b, "S2a-1 attempt changes keep a Reserved R until its expiry")
-		c := s.schedule(KindCommitteeLimits)
+		c := s.schedule(rootregistry.KindCommitteeLimits)
 		r := s.reserve("R", []uint64{c}, "")
 		s.root.Abort(false)
 		s.step("root", "abort", map[string]any{"note": "an unrelated attempt ends; no Prepare exists against an unpublished R"}, nil, "")
@@ -1089,7 +1090,7 @@ func genReviewBoundaries(b *vb) {
 		s := newScript(b, c.name)
 		var bind []uint64
 		if c.bind {
-			bind = []uint64{s.schedule(KindForceRemove)}
+			bind = []uint64{s.schedule(rootregistry.KindForceRemove)}
 		}
 		s.vr.Health = HealthFaulted
 		err := s.vr.Reserve(s.id("N"), [20]byte{}, true, bind, uint64(len(s.vr.Log)), c.gap)
@@ -1105,7 +1106,7 @@ func genReviewBoundaries(b *vb) {
 		trace = append(trace, map[string]any{"event": "H committed into root epoch 7 (root history)", "root": rootSched, "vr": vrSched})
 		post := Schedule{RuleID: RuleID("a"), ReleaseDigest: w("2"), RootEpoch: 12, NotBeforeUcTime: 9000}
 		v := ScheduleVerdict(post, 8, epochrules.Effective(rootSched))
-		if v != VerdictLatched {
+		if v != rootregistry.VerdictLatched {
 			b.fail("root latch: fold gives %d", v)
 		}
 		trace = append(trace, map[string]any{"event": "fold of a candidate into epoch 8 reads the root schedule, Boundary still delayed", "verdict": VerdictNames[v],

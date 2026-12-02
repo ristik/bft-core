@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-
 	"sort"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
@@ -12,6 +11,7 @@ import (
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -46,10 +46,10 @@ type SupportInput struct {
 	// Schedule is the root's committed schedule (root-latched entries included).
 	Schedule []epochrules.Activation
 	Table    rulesupport.SupportTable
-	Evidence vrschema.RuleSupportEvidence
+	Evidence handoffview.RuleSupportEvidence
 	// Readiness is the certificate's readiness, one per successor in identity order; J the successor identities, K the acknowledged
 	// committee with its exact current bindings and committed weights.
-	Readiness    []vrschema.Readiness
+	Readiness    []handoffview.Readiness
 	IntentDigest []byte
 	J, K         []assignment.Identity
 }
@@ -142,7 +142,7 @@ func VerifyRuleSupport(in SupportInput) error {
 		if !bytes.Equal(r.IntentDigest, in.IntentDigest) {
 			return fmt.Errorf("%w: K readiness %d is for another intent", rulesupport.ErrSupport, i)
 		}
-		id, err := vrschema.KReadinessStakingID(r)
+		id, err := handoffview.KReadinessStakingID(r)
 		if err != nil {
 			return errors.Join(rulesupport.ErrSupport, err)
 		}
@@ -240,7 +240,7 @@ func VerifySuccessorSupport(schedule []epochrules.Activation, successorEpoch, ne
 // first, then J's entries are added from J's own readiness (design section 7.3), and only the final table is held to the 16 x 64 bound,
 // so a full committee that replaces or rotates a member materializes (review #1172). A commitment of a binding outside keep never
 // enters the table.
-func MaterializeJ(t rulesupport.SupportTable, readiness []vrschema.Readiness, keep []assignment.Identity) (rulesupport.SupportTable, error) {
+func MaterializeJ(t rulesupport.SupportTable, readiness []handoffview.Readiness, keep []assignment.Identity) (rulesupport.SupportTable, error) {
 	var cs []rulesupport.SupportCommitment
 	for _, r := range readiness {
 		for _, c := range r.Commitments {

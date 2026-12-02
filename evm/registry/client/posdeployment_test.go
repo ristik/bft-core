@@ -13,7 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
-
+	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -97,7 +97,7 @@ func (c *posChain) eval(method string, params []any) (any, error) {
 		if params[0].(common.Address) != c.election || params[1] != hexutil.EncodeUint64(electionRegistrySlot) {
 			return common.Hash{}, nil
 		}
-		return common.Hash(vrschema.AddrWord(c.registry)), nil
+		return common.Hash(vrword.AddrWord(c.registry)), nil
 	case "eth_call":
 		at(1)
 		arg := params[0].(map[string]any)

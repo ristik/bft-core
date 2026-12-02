@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
@@ -29,7 +30,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -113,7 +113,7 @@ type Options struct {
 	// fields with these RegistryChanges (verdicts as given) and a VR result id, and its digest is what the body binds. It is called with
 	// the fixture's extra shard configurations, so a change can name them. The link then carries no preimage (the history's readiness
 	// check decodes the evmassign candidate only); the bundle carries the v6 bytes.
-	Registry func(extra []*types.PartitionDescriptionRecord) []vrschema.RegistryChange
+	Registry func(extra []*types.PartitionDescriptionRecord) []rootregistry.RegistryChange
 	// V6 commits the coupled primary as a validator-registry candidate v6 (vrschema), the bytes a VR chain's body binds: the same fields,
 	// a SourceRef and no registry changes. Its digest, not its v5 view's, is the one every reader must hash (VT-05b, #1159).
 	V6 bool
@@ -645,7 +645,7 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 	}
 	if o.Registry != nil {
 		result := sha256.Sum256([]byte("q3fixture VR result"))
-		v6 := vrschema.CandidateV6{Version: vrschema.CandidateV6Version, Kind: c.Kind, Network: c.Network, Predecessor: c.Predecessor, Attempt: c.Attempt,
+		v6 := rootregistry.CandidateV6{Version: rootregistry.CandidateV6Version, Kind: c.Kind, Network: c.Network, Predecessor: c.Predecessor, Attempt: c.Attempt,
 			RootMembers: c.RootMembers, OldShardEpoch: c.OldShardEpoch, OldActiveHash: c.OldActiveHash, Assignment: c.Assignment, PoPs: c.PoPs,
 			Supersedes: c.Supersedes, Bindings: c.Bindings, Identities: c.Identities, Authorization: c.Authorization, ReplacedAssignment: c.ReplacedAssignment,
 			SourceRef: result[:], RegistryChanges: o.Registry(f.ExtraConfs)}
@@ -658,7 +658,7 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 		if c.Authorization != nil && len(c.Authorization.ResultID) == 32 {
 			ref = bytes.Clone(c.Authorization.ResultID)
 		}
-		f.Candidate, err = vrschema.CandidateV6{Version: vrschema.CandidateV6Version, Kind: c.Kind, Network: c.Network, Predecessor: c.Predecessor,
+		f.Candidate, err = rootregistry.CandidateV6{Version: rootregistry.CandidateV6Version, Kind: c.Kind, Network: c.Network, Predecessor: c.Predecessor,
 			Attempt: c.Attempt, RootMembers: c.RootMembers, OldShardEpoch: c.OldShardEpoch, OldActiveHash: c.OldActiveHash, Assignment: c.Assignment,
 			PoPs: c.PoPs, Supersedes: c.Supersedes, Bindings: c.Bindings, Identities: c.Identities, Authorization: c.Authorization,
 			ReplacedAssignment: c.ReplacedAssignment, SourceRef: ref}.Encode()

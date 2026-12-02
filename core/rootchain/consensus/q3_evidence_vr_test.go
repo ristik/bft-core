@@ -7,11 +7,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/proof"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
@@ -22,9 +21,9 @@ import (
 // acknowledgement must reach is the one the committed H names.
 func TestVRActivationEvidenceCarriesTheCandidateV6(t *testing.T) {
 	f := q3fixture.New(t, q3fixture.Options{Assignment: true, V6: true})
-	v6, err := vrschema.DecodeCandidateV6(f.Candidate)
+	v6, err := rootregistry.DecodeCandidateV6(f.Candidate)
 	require.NoError(t, err, "the committed candidate is a canonical v6")
-	view, err := vradmit.V5Of(v6).Encode()
+	view, err := rootregistry.V5Of(v6).Encode()
 	require.NoError(t, err)
 
 	// H: the evidence from the committed tip is the link the history verifies (the bootstrap of epoch 2)
@@ -81,5 +80,5 @@ func TestVRActivationEvidenceCarriesTheCandidateV6(t *testing.T) {
 	require.Error(t, err)
 	got, err := assignment.DecodeCommittedCandidate(f.Candidate)
 	require.NoError(t, err)
-	require.Equal(t, vradmit.V5Of(v6).Identities, got.Identities)
+	require.Equal(t, rootregistry.V5Of(v6).Identities, got.Identities)
 }

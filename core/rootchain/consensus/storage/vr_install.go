@@ -7,14 +7,13 @@ import (
 	"errors"
 	"fmt"
 
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -31,22 +30,22 @@ import (
 type committedCandidate struct {
 	view     []byte
 	digest   [32]byte
-	registry []vradmit.Change
+	registry []rootregistry.Change
 	vr       bool
 }
 
 // resolveCommittedCandidate reads a committed candidate of either generation: a canonical candidate v6 is a VR handoff's, anything else
 // is the evmassign preimage, decoded by its readers as before.
 func resolveCommittedCandidate(preimage []byte) (committedCandidate, error) {
-	c6, err := vrschema.DecodeCandidateV6(preimage)
+	c6, err := rootregistry.DecodeCandidateV6(preimage)
 	if err != nil {
 		return committedCandidate{view: preimage, digest: sha256.Sum256(preimage)}, nil
 	}
-	view, err := vradmit.V5Of(c6).Encode()
+	view, err := rootregistry.V5Of(c6).Encode()
 	if err != nil {
 		return committedCandidate{}, errors.Join(ErrAssignmentHistory, err)
 	}
-	registry, err := vradmit.CommittedChanges(c6)
+	registry, err := rootregistry.CommittedChanges(c6)
 	if err != nil {
 		return committedCandidate{}, errors.Join(ErrAssignmentHistory, err)
 	}
@@ -159,14 +158,14 @@ func installRegistryChanges(cc committedCandidate, c assignment.Candidate, recor
 		return nil, fmt.Errorf("%w: %w: a supersession carries no root-side changes", ErrAssignmentHistory, assignment.ErrChange)
 	}
 	for _, ch := range cc.registry {
-		if ch.Kind == vrschema.KindAddPartition {
+		if ch.Kind == rootregistry.KindAddPartition {
 			continue
 		}
 		if si := states[ch.Key()]; si != nil && si.TR.Epoch != si.IR.Epoch {
 			return nil, fmt.Errorf("%w: shard %s has an unacknowledged configuration", ErrAssignmentAckPending, ch.Key())
 		}
 	}
-	out, err := vradmit.Install(cc.registry, configs, vrReservedPartitions(evm), record.ActivationRound, vrProofSupport)
+	out, err := rootregistry.Install(cc.registry, configs, vrReservedPartitions(evm), record.ActivationRound, vrProofSupport)
 	if err != nil {
 		return nil, errors.Join(ErrAssignmentHistory, err)
 	}
@@ -178,7 +177,7 @@ func installRegistryChanges(cc committedCandidate, c assignment.Candidate, recor
 // the first block of the epoch creates it from the installed configuration.
 func vrDerivedShards(cc committedCandidate, out map[types.PartitionShardID]struct{}) {
 	for _, ch := range cc.registry {
-		if ch.Kind != vrschema.KindAddPartition {
+		if ch.Kind != rootregistry.KindAddPartition {
 			out[ch.Key()] = struct{}{}
 		}
 	}
@@ -186,18 +185,18 @@ func vrDerivedShards(cc committedCandidate, out map[types.PartitionShardID]struc
 
 // registryChangeOf is the Accepted root-side change of a committed preimage that touches the given shard: a kind 6 or 8 change of the
 // shard, or an AddPartition of its partition. ok is false when there is none (always on a P85 preimage).
-func registryChangeOf(preimage []byte, partition types.PartitionID, shard types.ShardID) (vradmit.Change, bool, error) {
+func registryChangeOf(preimage []byte, partition types.PartitionID, shard types.ShardID) (rootregistry.Change, bool, error) {
 	cc, err := resolveCommittedCandidate(preimage)
 	if err != nil {
-		return vradmit.Change{}, false, err
+		return rootregistry.Change{}, false, err
 	}
 	key := types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}
 	for _, ch := range cc.registry {
-		if ch.Key() == key || (ch.Kind == vrschema.KindAddPartition && ch.Successor.PartitionID == partition) {
+		if ch.Key() == key || (ch.Kind == rootregistry.KindAddPartition && ch.Successor.PartitionID == partition) {
 			return ch, true, nil
 		}
 	}
-	return vradmit.Change{}, false, nil
+	return rootregistry.Change{}, false, nil
 }
 
 // RegistryActivationFromVerifiedV3 is the request activation of a non-EVM shard whose configuration a VR handoff's Accepted kind 6 or 8
@@ -219,7 +218,7 @@ func RegistryActivationFromVerifiedV3(previous *RequestActivation, entry Verifie
 	if _, err := ActivationFromVerifiedV3(entry, record, preimage, hashAlg, version); err != nil {
 		return nil, false, err
 	}
-	if ch.Kind == vrschema.KindAddPartition {
+	if ch.Kind == rootregistry.KindAddPartition {
 		return nil, false, fmt.Errorf("%w: epoch %d adds partition %d, which this history already holds", ErrAssignmentHistory, entry.Epoch(), ch.Successor.PartitionID)
 	}
 	h, err := epochtrust.PDRHash(previous.pdr)
@@ -254,7 +253,7 @@ func NewPartitionRequestAnchor(pdr *types.PartitionDescriptionRecord, entry Veri
 	if err != nil {
 		return nil, err
 	}
-	if !ok || ch.Kind != vrschema.KindAddPartition {
+	if !ok || ch.Kind != rootregistry.KindAddPartition {
 		return nil, fmt.Errorf("%w: epoch %d does not add partition %d", ErrAssignmentHistory, entry.Epoch(), pdr.PartitionID)
 	}
 	if _, err := ActivationFromVerifiedV3(entry, record, preimage, hashAlg, version); err != nil {

@@ -8,6 +8,7 @@ import (
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	vrregistration "github.com/unicitynetwork/bft-core/core/signingauthority/registration"
 )
@@ -55,14 +56,8 @@ const (
 // Root-side (CBOR, SHA-256) domain texts.
 const (
 	ChangePoPDomain = "UNICITY_VR_CHANGE_POP"
-	IntentDomain    = "UNICITY_VR_HANDOFF_INTENT"
-	AssemblyDomain  = "UNICITY_VR_HANDOFF_ASSEMBLY"
-	ReadinessDomain = "UNICITY_VR_READINESS"
 
-	RuleSupportSetDomain = "UNICITY_VR_RULE_SUPPORT_SET"
-	CertificateDomain    = "UNICITY_VR_VIEW_CERTIFICATE"
-	FreezeDomain         = "UNICITY_VR_FREEZE"
-	VRControlTag         = "UNICITY_VR_CONTROL"
+	VRControlTag = "UNICITY_VR_CONTROL"
 )
 
 // Derived constant words.
@@ -87,11 +82,8 @@ const (
 	DelayRounds       = 2_000
 	DelaySeconds      = 3_600
 	MaxPendingChanges = 32
-	MaxBoundRootSide  = 8
-	MaxBoundTotal     = 16
-	MaxBoundPayload   = 64 * 1024
-	MaxChangePayload  = 16 * 1024
-	MaxPendingForce   = 4
+
+	MaxPendingForce = 4
 
 	MinEpochGap    = 100
 	ComposerPool   = 6
@@ -103,8 +95,6 @@ const (
 	MetadataStaticGas   = 50_000
 	GasMarginNum        = 5
 	GasMarginDen        = 4
-
-	EarliestOffset = 16
 
 	ActivationFloor     = 24 + 8
 	RetainedViews       = 4
@@ -119,7 +109,7 @@ const (
 	MaxCandidateBytes   = 256 * 1024 // evmassign.MaxCandidateBytes; separate from the 256 KiB peer-message limit
 	TimerChunkSeconds   = 3_600      // local timers sleep in chunks of at most this and re-check; no time.Duration in consensus code
 	CustodyHolderIndex  = 0          // P85 custody is holder 0 on the PoS-prototype generation
-	PartitionCeiling    = 64
+
 	TargetIntervalMS    = 450
 	TargetIntervalMinMS = 100
 	MaxClockSkewSeconds = 30
@@ -196,10 +186,10 @@ func ConstantsTable() []Constant {
 		{"DELAY_ROUNDS", d(DelayRounds), "rule", "VR"},
 		{"DELAY_SECONDS", d(DelaySeconds), "rule", "VR"},
 		{"MAX_PENDING_CHANGES", d(MaxPendingChanges), "rule", "VR"},
-		{"MAX_BOUND_ROOT_SIDE", d(MaxBoundRootSide), "rule", "VR, roots"},
-		{"MAX_BOUND_TOTAL", d(MaxBoundTotal), "rule", "VR, roots"},
-		{"MAX_BOUND_PAYLOAD", d(MaxBoundPayload), "rule", "VR, roots"},
-		{"MAX_CHANGE_PAYLOAD", d(MaxChangePayload), "rule", "VR"},
+		{"MAX_BOUND_ROOT_SIDE", d(rootregistry.MaxBoundRootSide), "rule", "VR, roots"},
+		{"MAX_BOUND_TOTAL", d(rootregistry.MaxBoundTotal), "rule", "VR, roots"},
+		{"MAX_BOUND_PAYLOAD", d(rootregistry.MaxBoundPayload), "rule", "VR, roots"},
+		{"MAX_CHANGE_PAYLOAD", d(rootregistry.MaxChangePayload), "rule", "VR"},
 		{"MAX_PENDING_FORCE_REMOVE", d(MaxPendingForce), "rule", "VR"},
 		{"MAX_COMMITTEE", d(backoff.MaxCommittee), "rule", "roots, VR"},
 		{"MIN_EPOCH_GAP", d(MinEpochGap), "rule", "VR, modules"},
@@ -228,7 +218,7 @@ func ConstantsTable() []Constant {
 		{"T0", d(backoff.T0Seconds) + " s", "rule", "roots"},
 		{"LMAX", d(backoff.LMax), "rule", "roots"},
 		{"TIMEOUT_SATURATION", "exponent >= 37 or T > 2^40 s: never", "rule", "roots"},
-		{"EARLIEST_ACTIVATION_OFFSET", d(EarliestOffset), "rule", "roots"},
+		{"EARLIEST_ACTIVATION_OFFSET", d(handoffview.EarliestOffset), "rule", "roots"},
 		{"PREPARE_LAPSE", d(backoff.PrepareLapse), "existing", "roots"},
 		{"PREPARE_COOLDOWN", "dead after > 48", "existing", "roots"},
 		{"ACTIVATION_FLOOR", "24 + 8", "existing", "roots"},
@@ -240,7 +230,7 @@ func ConstantsTable() []Constant {
 		{"F_r", "(b+1)*256 + 4 rounds", "derived accounting bound (not an abort, replay or validity rule)", "-"},
 		{"live-vote residence wait", "T(L,v)*(1+rho) on the local monotonic clock since first learning the opening commit", "rule (local voting policy)", "roots"},
 		{"MAX_BASE_FEE", d(MaxBaseFee), "existing", "ureth"},
-		{"PARTITION_CEILING", d(PartitionCeiling), "rule", "roots"},
+		{"PARTITION_CEILING", d(rootregistry.PartitionCeiling), "rule", "roots"},
 		{"--target-block-interval", "default 450 ms, >= 100 ms, < LocalTimeout/2", "local, non-consensus", "roots"},
 		{"MaxClockSkew / LocalTimeout", "30 s / 10 s", "existing", "roots"},
 		{"rho", "1/10000", "premise", "-"},

@@ -1,4 +1,4 @@
-package vradmit
+package registry
 
 import (
 	"errors"
@@ -6,37 +6,10 @@ import (
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
-
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
-
-// FoldContext is the committed root state the verdicts read; it changes only at a committed handoff (design section 3.5.4), so the
-// fold gives the same verdicts at intent, at Freeze and on replay.
-type FoldContext struct {
-	Network            uint64
-	SuccessorRootEpoch uint64
-	Installed          map[types.PartitionShardID]*types.PartitionDescriptionRecord
-	EVMPartition       types.PartitionID
-	ControlPartition   types.PartitionID
-	Schedule           []epochrules.Activation
-}
-
-// Input is the vrschema FoldInput of the committed state: the installed configurations keyed by (partition, ShardID.Bytes()), the
-// reserved partition ids (0xFFFFFFFF, 0xFFFFFFFE, the EVM and the control partition) and the ceiling of 64.
-func (f FoldContext) Input() vrschema.FoldInput {
-	in := vrschema.FoldInput{Network: f.Network, SuccessorRootEpoch: f.SuccessorRootEpoch, Installed: map[vrschema.ShardKey]*types.PartitionDescriptionRecord{},
-		ReservedPartitions: []uint32{0xFFFFFFFF, 0xFFFFFFFE, uint32(f.EVMPartition), uint32(f.ControlPartition)},
-		PartitionCeiling:   vrschema.PartitionCeiling, Schedule: append([]epochrules.Activation(nil), f.Schedule...)}
-	for _, pdr := range f.Installed {
-		if pdr == nil {
-			continue
-		}
-		in.Installed[vrschema.ShardKey{Partition: uint32(pdr.PartitionID), Shard: string(pdr.ShardID.Bytes())}] = pdr
-	}
-	return in
-}
 
 // ErrProofSupportMissing is the installation fence of FD-27: an Accepted, protocol-valid proof configuration this root's build cannot
 // verify. The root refuses to install it and needs a build with the support; it never rejects the change.
@@ -48,11 +21,11 @@ func InstallFence(pdr *types.PartitionDescriptionRecord, available func(proofTyp
 	if pdr == nil {
 		return nil
 	}
-	pt := pdr.PartitionParams[vrschema.ParamProofType]
+	pt := pdr.PartitionParams[ParamProofType]
 	if pt == "" || pt == "none" {
 		return nil
 	}
-	if vrschema.ProofConfigValid(pdr.PartitionParams) != nil {
+	if ProofConfigValid(pdr.PartitionParams) != nil {
 		return fmt.Errorf("%w: an invalid proof configuration was never Accepted", ErrProofSupportMissing)
 	}
 	if !available(pt) {
@@ -63,13 +36,13 @@ func InstallFence(pdr *types.PartitionDescriptionRecord, available func(proofTyp
 
 // Change is one Accepted root-side change of a verified candidate, decoded for the install paths of kinds 6, 7 and 8 (VT-06a/d/e):
 // the evmassign changes of kinds 1 to 3 are derived from them at verification, never carried twice. Derived is that candidate change
-// kind (vrschema.DerivedChangeKind: 1 ReplaceShardValidators, 2 AddPartition, 3 UpdatePartition). Expected is the PDRHash of the
+// kind (DerivedChangeKind: 1 ReplaceShardValidators, 2 AddPartition, 3 UpdatePartition). Expected is the PDRHash of the
 // configuration a kind 6 or 8 change replaces (zero for an addition).
 type Change struct {
 	ID        uint64
 	Kind      uint8
 	Derived   uint64
-	Shard     vrschema.ShardKey
+	Shard     rootregistry.ShardKey
 	Expected  vrword.Word
 	Successor *types.PartitionDescriptionRecord
 }
@@ -81,23 +54,23 @@ func (c Change) Key() types.PartitionShardID {
 
 // AcceptedChanges decodes the Accepted root-side entries (the fold has judged every one of them canonical). The verdicts are the fold's,
 // index by index; a list of another length is refused.
-func AcceptedChanges(rc []vrschema.RegistryChange, verdicts []uint8) ([]Change, error) {
+func AcceptedChanges(rc []RegistryChange, verdicts []uint8) ([]Change, error) {
 	if len(verdicts) != len(rc) {
 		return nil, fmt.Errorf("%w: %d verdicts for %d changes", ErrInstall, len(verdicts), len(rc))
 	}
 	var out []Change
 	for i, c := range rc {
 		k := uint8(c.Kind)
-		if verdicts[i] != vrschema.VerdictAccepted || (k != vrschema.KindReplaceAggregator && k != vrschema.KindAddPartition && k != vrschema.KindUpdatePartition) {
+		if verdicts[i] != VerdictAccepted || (k != KindReplaceAggregator && k != KindAddPartition && k != KindUpdatePartition) {
 			continue
 		}
-		v, err := vrschema.DecodeChangePayload(k, c.Payload)
+		v, err := DecodeChangePayload(k, c.Payload)
 		if err != nil {
 			return nil, err
 		}
 		var raw []byte
 		var expected vrword.Word
-		if k == vrschema.KindAddPartition {
+		if k == KindAddPartition {
 			raw = v[0].([]byte)
 		} else {
 			raw, expected = v[3].([]byte), v[2].(vrword.Word)
@@ -106,23 +79,23 @@ func AcceptedChanges(rc []vrschema.RegistryChange, verdicts []uint8) ([]Change, 
 		if err := types.Cbor.Unmarshal(raw, &pdr); err != nil {
 			return nil, err
 		}
-		shard := vrschema.ShardKey{Partition: uint32(pdr.PartitionID), Shard: string(pdr.ShardID.Bytes())}
-		if k != vrschema.KindAddPartition {
-			if named := (vrschema.ShardKey{Partition: uint32(v[0].(uint64)), Shard: string(v[1].([]byte))}); named != shard {
+		shard := rootregistry.ShardKey{Partition: uint32(pdr.PartitionID), Shard: string(pdr.ShardID.Bytes())}
+		if k != KindAddPartition {
+			if named := (rootregistry.ShardKey{Partition: uint32(v[0].(uint64)), Shard: string(v[1].([]byte))}); named != shard {
 				return nil, fmt.Errorf("%w: change %d names shard %v and carries the configuration of %v", ErrInstall, c.ID, named, shard)
 			}
 		}
-		out = append(out, Change{ID: c.ID, Kind: k, Derived: vrschema.DerivedChangeKind[k], Shard: shard, Expected: expected, Successor: &pdr})
+		out = append(out, Change{ID: c.ID, Kind: k, Derived: DerivedChangeKind[k], Shard: shard, Expected: expected, Successor: &pdr})
 	}
 	return out, nil
 }
 
 // CommittedChanges is AcceptedChanges over a committed candidate v6, whose verdicts are the ones its Freeze admitted (VerifyRegistryOutput
 // required them to equal FoldVerdicts): the install paths read them from the retained candidate, never re-fold.
-func CommittedChanges(c vrschema.CandidateV6) ([]Change, error) {
+func CommittedChanges(c CandidateV6) ([]Change, error) {
 	verdicts := make([]uint8, len(c.RegistryChanges))
 	for i, rc := range c.RegistryChanges {
-		if rc.Verdict > uint64(vrschema.VerdictCeiling) {
+		if rc.Verdict > uint64(VerdictCeiling) {
 			return nil, fmt.Errorf("%w: change %d carries verdict %d", ErrInstall, rc.ID, rc.Verdict)
 		}
 		verdicts[i] = uint8(rc.Verdict)
@@ -168,7 +141,7 @@ func Install(changes []Change, installed map[types.PartitionShardID]*types.Parti
 			return nil, fmt.Errorf("%w: change %d: a second change of shard %v", ErrInstall, c.ID, c.Shard)
 		}
 		switch c.Kind {
-		case vrschema.KindAddPartition:
+		case KindAddPartition:
 			for k := range installed {
 				if k.PartitionID == key.PartitionID {
 					return nil, fmt.Errorf("%w: AddPartition %d: partition %d is installed", ErrInstall, c.ID, key.PartitionID)
@@ -183,7 +156,7 @@ func Install(changes []Change, installed map[types.PartitionShardID]*types.Parti
 				}
 			}
 			added[key.PartitionID] = true
-		case vrschema.KindReplaceAggregator, vrschema.KindUpdatePartition:
+		case KindReplaceAggregator, KindUpdatePartition:
 			cur := installed[key]
 			if cur == nil || cur.PartitionTypeID == epochtrust.EVMPartitionTypeID {
 				return nil, fmt.Errorf("%w: change %d: no installed non-EVM configuration of shard %v", ErrInstall, c.ID, c.Shard)

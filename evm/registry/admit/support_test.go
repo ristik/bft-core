@@ -8,8 +8,8 @@ import (
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
-
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
@@ -37,7 +37,7 @@ func supportCase(t *testing.T, w *world, rule epochrules.Activation, k []assignm
 	}
 	cert := w.certificate(0, cs)
 	return SupportInput{Network: fxNetwork, SuccessorEpoch: 2, Schedule: []epochrules.Activation{rule}, Table: table,
-		Evidence: vrschema.RuleSupportEvidence{Refs: refs}, Readiness: cert.Readiness, IntentDigest: w.intent[:], J: w.j, K: k}
+		Evidence: handoffview.RuleSupportEvidence{Refs: refs}, Readiness: cert.Readiness, IntentDigest: w.intent[:], J: w.j, K: k}
 }
 
 func sortRefs(rs [][]byte) {
@@ -233,7 +233,7 @@ func TestSupportAdmitsAFullSchedule(t *testing.T) {
 		cs[id] = commitments(m, required)
 	}
 	cert := w.certificate(0, cs)
-	in := SupportInput{Network: fxNetwork, SuccessorEpoch: 2, Schedule: sch, Table: table, Evidence: vrschema.RuleSupportEvidence{Refs: refs},
+	in := SupportInput{Network: fxNetwork, SuccessorEpoch: 2, Schedule: sch, Table: table, Evidence: handoffview.RuleSupportEvidence{Refs: refs},
 		Readiness: cert.Readiness, IntentDigest: w.intent[:], J: w.j, K: five}
 	for _, r := range in.Readiness {
 		require.Len(t, r.Commitments, rulesupport.SupportRules)

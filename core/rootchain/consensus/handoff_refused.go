@@ -11,11 +11,11 @@ import (
 	"sort"
 	"sync"
 
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/monitoring"
 )
 
@@ -195,9 +195,9 @@ func (x *ConsensusManager) HandoffRefusals() []HandoffRefused {
 func handoffRefusalClass(err error) string {
 	switch {
 	case errors.Is(err, storage.ErrVRUnavailable), errors.Is(err, storage.ErrWitnessUnavailable), errors.Is(err, storage.ErrNoWitnessStore),
-		errors.Is(err, storage.ErrAssignmentAckPending), errors.Is(err, vradmit.ErrAckGate), errors.Is(err, vradmit.ErrActivation):
+		errors.Is(err, storage.ErrAssignmentAckPending), errors.Is(err, rootregistry.ErrAckGate), errors.Is(err, rootregistry.ErrActivation):
 		return handoffRefusedLocal
-	case errors.Is(err, vradmit.ErrAdmission), errors.Is(err, storage.ErrVRFreeze):
+	case errors.Is(err, rootregistry.ErrAdmission), errors.Is(err, storage.ErrVRFreeze):
 		return handoffRefusedDeterministic
 	}
 	return handoffRefusedLocal

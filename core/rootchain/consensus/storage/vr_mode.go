@@ -16,13 +16,12 @@ import (
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -55,11 +54,41 @@ var (
 	ErrVRUnavailable = errors.New("VR input unavailable")
 )
 
+// VRFreezeFacts are the root facts for one candidate and certified parent.
+type VRFreezeFacts struct {
+	Deployment    rootregistry.Deployment
+	Acknowledged  vrword.Word
+	Resolved      bool
+	Verify        assignment.VerifyContext
+	Lifecycle     assignment.LifecycleContext
+	Fold          rootregistry.FoldInput
+	Acked         map[rootregistry.ShardKey]bool
+	EVMAcked      bool
+	PrepareUCTime uint64
+	Support       rulesupport.SupportTable
+	Intent        VRIntent
+	CommittedView uint64
+	Incumbents    map[string][]byte
+}
+
+// VerifiedVRFreeze contains the stage and retention data the root applies after
+// verifying the candidate's supersession and running the local Freeze transition.
+type VerifiedVRFreeze struct {
+	Supersedes        *assignment.Supersession
+	Result            vrword.Word
+	RejectedBitmap    uint16
+	Support, KSupport rulesupport.SupportTable
+	Schedule          []rules.Activation
+	StageError        error
+	Receipts, V5      []byte
+	RetentionError    error
+}
+
 // VRStateAuthority verifies the VR witnesses against a certified EVM state root (rootchain/vrstate.Authority implements it; storage cannot
 // import the readers, which import it through evmstate).
 type VRStateAuthority interface {
 	// VerifyOutput verifies the Freeze v5 witness at the frozen parent and admits the candidate over the certified root facts.
-	VerifyOutput(witness []byte, stateRoot [32]byte, resultID vrword.Word, admission func(vradmit.OutputState) (vradmit.Admission, error)) (vradmit.Verified, error)
+	VerifyOutput(freeze handoffview.FreezeV5, stateRoot [32]byte, evmAcked bool, parent func(vrword.Word) (VRFreezeFacts, error)) (VerifiedVRFreeze, error)
 	// VerifyReject checks the witness and the claimed reason over the same parent and acknowledged committee.
 	VerifyReject(witness []byte, stateRoot [32]byte, context VRRejectContext, committee func() ([]assignment.Identity, []assignment.Identity, error)) (expiresAtProgress uint64, err error)
 	// VerifyRetirement is the three-account HolderRetirement witness; blockProgress and inFlight are the carrying block's root facts.
@@ -69,7 +98,7 @@ type VRStateAuthority interface {
 // VRRejectContext holds the committed facts needed to judge a rejection.
 type VRRejectContext struct {
 	Record       recordcodec.OutputRejected
-	Deployment   vradmit.Deployment
+	Deployment   rootregistry.Deployment
 	Acknowledged vrword.Word
 }
 
@@ -98,7 +127,7 @@ type VRIntentQuery struct {
 type VRRootFacts struct {
 	Installed *types.PartitionDescriptionRecord
 	Lifecycle assignment.LifecycleContext
-	Fold      vrschema.FoldInput
+	Fold      rootregistry.FoldInput
 	Link      []byte
 	// Predecessor is the authority's current body identity, the predecessor every record of this epoch names (at the genesis epoch the
 	// V1 anchor's hash, which the control state does not carry); nil where no authority is given.
@@ -127,7 +156,7 @@ func vrRootFacts(state ShardStates, confs map[types.PartitionShardID]*types.Part
 		if err != nil {
 			return f, errors.Join(ErrVRUnavailable, err)
 		}
-		f.Fold = vradmit.FoldContext{Network: network, SuccessorRootEpoch: epoch + 1, Installed: confs, EVMPartition: key.PartitionID,
+		f.Fold = rootregistry.FoldContext{Network: network, SuccessorRootEpoch: epoch + 1, Installed: confs, EVMPartition: key.PartitionID,
 			ControlPartition: handoffstate.D4ControlPartition, Schedule: schedule}.Input()
 		if authority != nil {
 			f.Predecessor = bytes.Clone(authority.Predecessor())
@@ -166,7 +195,7 @@ type VRIntents interface {
 // VRServices are the collaborators of the VR-mode executor. Deployment names the VR generation (root network, VR's network and chain id
 // words, its address and code hash). State verifies the witnesses; Intents reads committed history (the committed schedule is the root state's own, RootState.Schedule). A nil Intents refuses every HandoffView and Freeze v5 (fail closed).
 type VRServices struct {
-	Deployment vradmit.Deployment
+	Deployment rootregistry.Deployment
 	State      VRStateAuthority
 	Intents    VRIntents
 }
@@ -199,7 +228,7 @@ type vrStep struct {
 	frozen *vrRetention
 	// intent is the intent the Freeze authority derived for this block's Freeze, reused by its admission.
 	intent *VRIntent
-	fv5    *vrschema.FreezeV5
+	fv5    *handoffview.FreezeV5
 }
 
 // vrRetention is what the store retains for an admitted Freeze v5: the successor body (derived, never carried), the merged readiness
@@ -325,7 +354,7 @@ func (a *v1HandoffAuthority) vrSuccessorLink(network, epoch uint64) ([]byte, err
 }
 
 func (a *vrFreezeAuthority) VerifyFreeze(r handoffstate.OrderedHandoffRecord, companion []byte) ([]byte, error) {
-	if fv, err := vrschema.DecodeFreezeV5(companion); err == nil {
+	if fv, err := handoffview.DecodeFreezeV5(companion); err == nil {
 		return a.verifyV5(r, fv)
 	}
 	fc, err := ParseFreezeCompanion(companion)
@@ -338,7 +367,7 @@ func (a *vrFreezeAuthority) VerifyFreeze(r handoffstate.OrderedHandoffRecord, co
 	return a.handoffAuthority.VerifyFreeze(r, companion)
 }
 
-func (a *vrFreezeAuthority) verifyV5(r handoffstate.OrderedHandoffRecord, fv vrschema.FreezeV5) ([]byte, error) {
+func (a *vrFreezeAuthority) verifyV5(r handoffstate.OrderedHandoffRecord, fv handoffview.FreezeV5) ([]byte, error) {
 	if a.svc == nil || a.svc.Intents == nil {
 		return nil, fmt.Errorf("%w: no intent derivation", ErrVRMode)
 	}
@@ -395,29 +424,18 @@ func (x *ExecutedBlock) admitV5(v *vrStep, pos *posStep, svc *VRServices, r hand
 	if frozen == nil || frozen.IR == nil || len(frozen.IR.Hash) != 32 || installed == nil || svc.State == nil {
 		return errors.Join(ErrHandoffRecord, ErrVRMode)
 	}
-	cand, err := vrschema.DecodeCandidateV6(fv.Candidate)
-	if err != nil {
-		return errors.Join(ErrHandoffRecord, ErrVRFreeze, err)
-	}
-	if cand.Kind != assignment.KindPrimary || len(cand.SourceRef) != 32 {
-		return fmt.Errorf("%w: a Freeze v5 carries a primary registry candidate", ErrVRFreeze)
-	}
-	if pending := frozen.TR.Epoch != frozen.IR.Epoch; pending && cand.Supersedes == nil {
-		return ErrAssignmentAckPending
-	}
-	result := vrword.Word(cand.SourceRef)
 	var root [32]byte
 	copy(root[:], frozen.IR.Hash)
-	verified, err := svc.State.VerifyOutput(fv.Witness, root, result, func(state vradmit.OutputState) (vradmit.Admission, error) {
+	verified, err := svc.State.VerifyOutput(*fv, root, frozen.TR.Epoch == frozen.IR.Epoch, func(result vrword.Word) (VRFreezeFacts, error) {
 		lctx, err := LifecycleFor(orchestration, frozen.PartitionID, frozen.ShardID, frozen.IR.Epoch, installed)
 		if err != nil {
-			return vradmit.Admission{}, errors.Join(ErrHandoffRecord, err)
+			return VRFreezeFacts{}, errors.Join(ErrHandoffRecord, err)
 		}
 		schedule := v.state.Schedule
-		acked := map[vrschema.ShardKey]bool{}
+		acked := map[rootregistry.ShardKey]bool{}
 		for _, si := range states {
 			if si != nil && si.IR != nil {
-				acked[vrschema.ShardKey{Partition: uint32(si.PartitionID), Shard: string(si.ShardID.Bytes())}] = si.TR.Epoch == si.IR.Epoch
+				acked[rootregistry.ShardKey{Partition: uint32(si.PartitionID), Shard: string(si.ShardID.Bytes())}] = si.TR.Epoch == si.IR.Epoch
 			}
 		}
 		current := authority.CurrentRoot()
@@ -430,22 +448,20 @@ func (x *ExecutedBlock) admitV5(v *vrStep, pos *posStep, svc *VRServices, r hand
 			committedView = b.LastView
 		}
 		vc := vrH3Context(r.Network, r.Attempt, r.PredecessorBodyID, in.Body, installed, current)
-		return vradmit.Admission{
-			Deployment: svc.Deployment, Candidate: cand, State: state, Acknowledged: v.state.Acknowledged, Resolved: pos.state.IsResolved(result),
+		return VRFreezeFacts{
+			Deployment: svc.Deployment, Acknowledged: v.state.Acknowledged, Resolved: pos.state.IsResolved(result),
 			Verify: vc, Lifecycle: lctx,
-			Fold: vradmit.FoldContext{Network: r.Network, SuccessorRootEpoch: r.Epoch + 1, Installed: confs, EVMPartition: epochKey.PartitionID,
+			Fold: rootregistry.FoldContext{Network: r.Network, SuccessorRootEpoch: r.Epoch + 1, Installed: confs, EVMPartition: epochKey.PartitionID,
 				ControlPartition: handoffstate.D4ControlPartition, Schedule: schedule}.Input(),
 			Acked: acked, EVMAcked: frozen.TR.Epoch == frozen.IR.Epoch, PrepareUCTime: v.state.PrepareUCTime,
-			Support: vradmit.SupportInput{Table: v.state.Support, Evidence: fv.RuleSupport},
-			Certificate: vradmit.CertificateInput{Certificate: fv.Certificate, IntentDigest: in.Digest, CommittedView: committedView, Incumbents: incumbents,
-				Successors: cand.Identities, Body: in.Body, Attempt: r.Attempt, TrustBaseBytes: in.TrustBase},
+			Support: v.state.Support, Intent: *in, CommittedView: committedView, Incumbents: incumbents,
 		}, nil
 	})
 	if err != nil {
 		return err
 	}
-	if cand.Supersedes != nil {
-		if err := verifySupersession(cand.Supersedes, frozen, orchestration); err != nil {
+	if verified.Supersedes != nil {
+		if err := verifySupersession(verified.Supersedes, frozen, orchestration); err != nil {
 			return err
 		}
 	}
@@ -454,43 +470,18 @@ func (x *ExecutedBlock) admitV5(v *vrStep, pos *posStep, svc *VRServices, r hand
 	if err != nil {
 		return errors.Join(ErrHandoffRecord, ErrVRMode, err)
 	}
-	staged, err := vradmit.MaterializeJ(rulesupport.SupportTable{}, fv.Certificate.Readiness, cand.Identities)
-	if err != nil {
-		return errors.Join(ErrHandoffRecord, ErrVRFreeze, err)
+	if verified.StageError != nil {
+		return errors.Join(ErrHandoffRecord, ErrVRFreeze, verified.StageError)
 	}
-	var body [32]byte
-	copy(body[:], r.NextBodyID)
-	next.StagedBody, next.StagedResult, next.StagedBitmap, next.StagedSupport = body, result, vrschema.RejectedBitmap(cand.RegistryChanges), staged
-	// K's own support this Freeze verified is retained with the primary and promoted if J's recovery is acknowledged instead (section 7.3)
+	copy(next.StagedBody[:], r.NextBodyID)
+	next.StagedResult, next.StagedBitmap, next.StagedSupport = verified.Result, verified.RejectedBitmap, verified.Support
 	next.StagedKSupport = verified.KSupport
-	// the Accepted schedule changes of this candidate enter the committed schedule when its H commits (section 7.1); the verdicts are the
-	// ones the Freeze just verified against the fold
-	verdicts := make([]uint8, len(cand.RegistryChanges))
-	for i, rc := range cand.RegistryChanges {
-		verdicts[i] = uint8(rc.Verdict)
-	}
-	if next, err = vradmit.StageSchedule(next, cand.RegistryChanges, verdicts); err != nil {
-		return errors.Join(ErrHandoffRecord, ErrVRFreeze, err)
-	}
+	next.StagedSchedule = verified.Schedule
 	v.set(next)
-	// what the store retains: the body, the merged receipts, the v5 view the install paths read, and the canonical v6 bytes
-	receipts := make([]q3format.Receipt, 0, len(fv.Certificate.Readiness))
-	for i, rd := range fv.Certificate.Readiness {
-		rc, err := vrschema.ReadinessReceipt(rd.Receipt, cand.Identities[i].RootNodeID)
-		if err != nil {
-			return errors.Join(ErrHandoffRecord, err)
-		}
-		receipts = append(receipts, rc)
+	if verified.RetentionError != nil {
+		return errors.Join(ErrHandoffRecord, verified.RetentionError)
 	}
-	rs, err := q3format.EncodeReceipts(receipts)
-	if err != nil {
-		return errors.Join(ErrHandoffRecord, err)
-	}
-	v5, err := verified.V5.Encode()
-	if err != nil {
-		return errors.Join(ErrHandoffRecord, err)
-	}
-	v.frozen = &vrRetention{Body: in.Body.Encode(), Receipts: rs, V5: v5, V6: bytes.Clone(fv.Candidate)}
+	v.frozen = &vrRetention{Body: in.Body.Encode(), Receipts: verified.Receipts, V5: verified.V5, V6: bytes.Clone(fv.Candidate)}
 	return nil
 }
 
@@ -521,12 +512,12 @@ func (x *ExecutedBlock) VRCandidateCheck(orchestration Orchestration, authority 
 	if x == nil || x.ShardState.Control == nil || orchestration == nil || authority == nil {
 		return fmt.Errorf("%w: no parent control state or authority", ErrVRUnavailable)
 	}
-	cand, err := vrschema.DecodeCandidateV6(candidate)
+	cand, err := rootregistry.DecodeCandidateV6(candidate)
 	if err != nil {
-		return errors.Join(vradmit.ErrH3, err)
+		return errors.Join(rootregistry.ErrH3, err)
 	}
 	if cand.Kind != assignment.KindPrimary || len(cand.SourceRef) != 32 {
-		return fmt.Errorf("%w: not a primary registry candidate", vradmit.ErrH3)
+		return fmt.Errorf("%w: not a primary registry candidate", rootregistry.ErrH3)
 	}
 	confs, err := orchestration.ShardConfigs(round)
 	if err != nil {
@@ -545,7 +536,7 @@ func (x *ExecutedBlock) VRCandidateCheck(orchestration Orchestration, authority 
 		return errors.Join(ErrVRUnavailable, err)
 	}
 	vc := vrH3Context(x.ShardState.Control.Network, attempt, predecessor, body, installed, authority.CurrentRoot())
-	return vradmit.VerifyCandidateRules(cand, vc, lctx)
+	return rootregistry.VerifyCandidateRules(cand, vc, lctx)
 }
 
 // abortVR projects a committed Abort on a VR chain from the branch's own state (design section 4.3 item 4, S2a): the Abort of the attempt

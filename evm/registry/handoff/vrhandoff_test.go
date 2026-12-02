@@ -38,7 +38,7 @@ func TestTheProtocolProducesACertificateFreezeAccepts(t *testing.T) {
 	c, err := vrhandoff.CandidateOf(in)
 	require.NoError(t, err)
 	require.Empty(t, c.PoPs, "the intent's candidate is unsigned")
-	require.EqualValues(t, vrschema.VerdictAccepted, c.RegistryChanges[0].Verdict, "verdicts are set at the intent")
+	require.EqualValues(t, rootregistry.VerdictAccepted, c.RegistryChanges[0].Verdict, "verdicts are set at the intent")
 	require.Equal(t, f.j, c.Identities)
 
 	a := f.assembly(in, d, 0, f.pops(in))
@@ -51,7 +51,7 @@ func TestTheProtocolProducesACertificateFreezeAccepts(t *testing.T) {
 	require.NoError(t, vrhandoff.VerifyCertificate(certInput(f, in, d, cert, 0)))
 
 	// the admission of the same candidate (H3 checks, verdicts, certificate) over VR's output: the candidate is what admission accepts
-	cand, err := vrschema.DecodeCandidateV6(a.Candidate)
+	cand, err := rootregistry.DecodeCandidateV6(a.Candidate)
 	require.NoError(t, err)
 	ci := certInput(f, in, d, cert, 0)
 	successor := make([]epochtrust.RootMember, 0)
@@ -172,7 +172,7 @@ func TestPoPsAndAssemblies(t *testing.T) {
 	require.ErrorIs(t, vrhandoff.VerifyPoP(in, other), vrhandoff.ErrAssembly, "a proof of another intent")
 
 	a := f.assembly(in, d, 0, pops)
-	c, err := vrschema.DecodeCandidateV6(a.Candidate)
+	c, err := rootregistry.DecodeCandidateV6(a.Candidate)
 	require.NoError(t, err)
 	c.Identities[0].Weight = 2
 	raw, err := c.Encode()
@@ -181,7 +181,7 @@ func TestPoPsAndAssemblies(t *testing.T) {
 	forged.Candidate = raw
 	_, err = vrhandoff.VerifyAssembly(in, forged)
 	require.ErrorIs(t, err, vrhandoff.ErrAssembly, "the candidate is not the intent's")
-	c, err = vrschema.DecodeCandidateV6(a.Candidate)
+	c, err = rootregistry.DecodeCandidateV6(a.Candidate)
 	require.NoError(t, err)
 	c.PoPs[1], c.PoPs[2] = c.PoPs[2], c.PoPs[1]
 	raw, err = c.Encode()

@@ -1,5 +1,9 @@
 package vrschema
 
+import (
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+)
+
 // Output states (outputs[R].word0.state).
 const (
 	OutNone         uint8 = 0 // unknown id
@@ -70,31 +74,16 @@ const (
 )
 
 // Change kinds.
-const (
-	KindSetModule          uint8 = 1
-	KindModuleAction       uint8 = 2
-	KindSetGovernor        uint8 = 3
-	KindCommitteeLimits    uint8 = 4
-	KindFeeParams          uint8 = 5
-	KindReplaceAggregator  uint8 = 6
-	KindAddPartition       uint8 = 7
-	KindUpdatePartition    uint8 = 8
-	KindScheduleActivation uint8 = 9
-	KindForceRemove        uint8 = 10
-)
 
 // ChangeKindNames are the frozen kind names.
 var ChangeKindNames = map[uint8]string{1: "SetModule", 2: "ModuleAction", 3: "SetGovernor", 4: "CommitteeLimits", 5: "FeeParams",
 	6: "ReplaceAggregatorValidators", 7: "AddPartition", 8: "UpdatePartition", 9: "ScheduleActivation", 10: "ForceRemove"}
 
 // RootSide reports the kinds counted against the 8 root-side bound changes.
-func RootSide(kind uint8) bool {
-	return kind == KindReplaceAggregator || kind == KindAddPartition || kind == KindUpdatePartition || kind == KindForceRemove
-}
 
 // Singleton reports the kinds of which an output binds at most one.
 func Singleton(kind uint8) bool {
-	return kind == KindSetModule || kind == KindSetGovernor || kind == KindCommitteeLimits || kind == KindFeeParams
+	return kind == rootregistry.KindSetModule || kind == rootregistry.KindSetGovernor || kind == rootregistry.KindCommitteeLimits || kind == rootregistry.KindFeeParams
 }
 
 // Change states (changes[id].word0.state).
@@ -114,16 +103,13 @@ var ChangeStateNames = map[uint8]string{0: "None", 1: "Queued", 2: "Scheduled", 
 // Verdicts carried in candidate v6 RegistryChanges and reasons recorded in changes[id].rejectReason. Codes 1 to 15 are root verdicts
 // (from the fold); codes 16 and up are EVM-side activation-time rejections and failures, which never appear in a candidate.
 const (
-	VerdictAccepted   uint8 = 0
-	VerdictConflict   uint8 = 1
-	VerdictDuplicate  uint8 = 2
-	VerdictMalformed  uint8 = 3 // payload does not decode canonically
-	VerdictInvalid    uint8 = 4 // fails a semantic check of design section 6
-	VerdictBadPoP     uint8 = 5 // a VR-context possession proof fails
-	VerdictPastCutoff uint8 = 6
-	VerdictEarlier    uint8 = 7
-	VerdictLatched    uint8 = 8 // the rule is already latched
-	VerdictCeiling    uint8 = 9 // the partition ceiling would be exceeded
+
+	// payload does not decode canonically
+	// fails a semantic check of design section 6
+	// a VR-context possession proof fails
+
+	// the rule is already latched
+	// the partition ceiling would be exceeded
 
 	RejectCodeMismatch     uint8 = 16 // SetModule/SetGovernor code hash differs at activation
 	RejectHolderMismatch   uint8 = 17

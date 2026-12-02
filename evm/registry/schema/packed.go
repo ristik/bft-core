@@ -6,6 +6,7 @@ import (
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 )
 
@@ -58,13 +59,13 @@ func Classify(err error) CodecError {
 		return CodecBool
 	case errors.Is(err, vrword.ErrRange):
 		return CodecRange
-	case errors.Is(err, ErrOrder):
+	case errors.Is(err, vrword.ErrOrder):
 		return CodecOrder
 	case errors.Is(err, errCount):
 		return CodecCount
 	case errors.Is(err, errZero):
 		return CodecZero
-	case errors.Is(err, ErrPadding):
+	case errors.Is(err, vrword.ErrPadding):
 		return CodecPadding
 	}
 	return CodecError("Other:" + err.Error())
@@ -208,7 +209,7 @@ func DecodeOutputReturn(ret []byte) (PackedOutput, error) {
 			return p, err
 		}
 		if i > 0 && p.Members[i-1].ID >= m.ID {
-			return p, ErrOrder
+			return p, vrword.ErrOrder
 		}
 		p.Members = append(p.Members, m)
 	}
@@ -312,7 +313,7 @@ func DecodeContext(b []byte) (Context, error) {
 		}
 	}
 	lw := vrword.At(b, 5)
-	if !isZero(lw[:20]) {
+	if !vrword.IsZero(lw[:20]) {
 		return c, vrword.ErrNarrow
 	}
 	get := func(at int) uint32 {
@@ -354,14 +355,14 @@ const NoHolder = 0xff
 
 // Encode is the attach context: 12 header words, then n x 10 member words, then initData zero-padded to a word.
 func (a AttachContext) Encode() ([]byte, error) {
-	if len(a.Committee) < 1 || len(a.Committee) > backoff.MaxCommittee || len(a.InitData) > MaxChangePayload {
+	if len(a.Committee) < 1 || len(a.Committee) > backoff.MaxCommittee || len(a.InitData) > rootregistry.MaxChangePayload {
 		return nil, vrword.ErrRange
 	}
 	b := vrword.Encode(vrword.U64(AttachContextVersion), a.LastAcked, vrword.U64(a.KnownRootEpoch), vrword.U64(a.Progress), vrword.U64(a.UCTime), vrword.U64(a.IdentityCount),
-		AddrWord(a.Namespace), AddrWord(a.PrevModule), a.PrevTag, vrword.U64(uint64(a.HolderIndex)), vrword.U64(uint64(len(a.Committee))), vrword.U64(uint64(len(a.InitData))))
+		vrword.AddrWord(a.Namespace), vrword.AddrWord(a.PrevModule), a.PrevTag, vrword.U64(uint64(a.HolderIndex)), vrword.U64(uint64(len(a.Committee))), vrword.U64(uint64(len(a.InitData))))
 	for i, m := range a.Committee {
 		if i > 0 && a.Committee[i-1].ID >= m.ID {
-			return nil, ErrOrder
+			return nil, vrword.ErrOrder
 		}
 		b = append(b, m.Words()...)
 	}
@@ -385,10 +386,10 @@ func DecodeAttachContext(b []byte) (AttachContext, error) {
 			return a, err
 		}
 	}
-	if a.Namespace, err = WordAddr(vrword.At(b, 6)); err != nil {
+	if a.Namespace, err = vrword.WordAddr(vrword.At(b, 6)); err != nil {
 		return a, err
 	}
-	if a.PrevModule, err = WordAddr(vrword.At(b, 7)); err != nil {
+	if a.PrevModule, err = vrword.WordAddr(vrword.At(b, 7)); err != nil {
 		return a, err
 	}
 	h, err := vrword.WordUint(vrword.At(b, 9), 8)
@@ -404,7 +405,7 @@ func DecodeAttachContext(b []byte) (AttachContext, error) {
 		return a, errCount
 	}
 	l, err := vrword.WordU64(vrword.At(b, 11))
-	if err != nil || l > MaxChangePayload {
+	if err != nil || l > rootregistry.MaxChangePayload {
 		return a, vrword.ErrOversize
 	}
 	want := 12*32 + int(n)*320 + (int(l)+31)/32*32
@@ -417,14 +418,14 @@ func DecodeAttachContext(b []byte) (AttachContext, error) {
 			return a, err
 		}
 		if i > 0 && a.Committee[i-1].ID >= m.ID {
-			return a, ErrOrder
+			return a, vrword.ErrOrder
 		}
 		a.Committee = append(a.Committee, m)
 	}
 	start := 384 + int(n)*320
 	a.InitData = append([]byte(nil), b[start:start+int(l)]...)
-	if !isZero(b[start+int(l):]) {
-		return a, ErrPadding
+	if !vrword.IsZero(b[start+int(l):]) {
+		return a, vrword.ErrPadding
 	}
 	return a, nil
 }

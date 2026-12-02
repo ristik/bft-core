@@ -286,23 +286,6 @@ func BuildRetirementWitness(ctx context.Context, src evmstate.ProofSource, pins 
 // root itself certified.
 type Authority struct{ Pins Pins }
 
-// VerifyOutput authenticates VR and verifies the candidate against the root facts of the frozen parent.
-func (a Authority) VerifyOutput(raw []byte, stateRoot [32]byte, resultID vrword.Word, admission func(vradmit.OutputState) (vradmit.Admission, error)) (vradmit.Verified, error) {
-	state, err := VerifyOutput(raw, stateRoot, a.Pins, resultID)
-	if err != nil {
-		return vradmit.Verified{}, errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, err)
-	}
-	facts, err := admission(state)
-	if err != nil {
-		return vradmit.Verified{}, err
-	}
-	v, err := vradmit.VerifyRegistryOutput(facts)
-	if err != nil {
-		return vradmit.Verified{}, errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, err)
-	}
-	return v, nil
-}
-
 // VerifyReject authenticates the parent witness and checks the due table for the claimed reason.
 func (a Authority) VerifyReject(raw []byte, stateRoot [32]byte, facts storage.VRRejectContext, committee func() ([]assignment.Identity, []assignment.Identity, error)) (uint64, error) {
 	state, err := VerifyReject(raw, stateRoot, a.Pins, facts.Record.ResultID)

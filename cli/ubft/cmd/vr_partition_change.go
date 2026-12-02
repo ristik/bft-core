@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -140,11 +141,11 @@ func newVRAddPartitionCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			payload, err := vrschema.EncodeChange(vrschema.KindAddPartition, raw, popRaw)
+			payload, err := vrschema.EncodeChange(rootregistry.KindAddPartition, raw, popRaw)
 			if err != nil {
 				return err
 			}
-			if err := judgeChange(c, vrschema.KindAddPartition, payload, nil); err != nil {
+			if err := judgeChange(c, rootregistry.KindAddPartition, payload, nil); err != nil {
 				return err
 			}
 			return c.write(cmd, []byte(vrschema.Hexb(payload)))
@@ -174,11 +175,11 @@ func newVRUpdatePartitionCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			payload, err := vrschema.EncodeChange(vrschema.KindUpdatePartition, uint64(succ.PartitionID), succ.ShardID.Bytes(), expected, raw)
+			payload, err := vrschema.EncodeChange(rootregistry.KindUpdatePartition, uint64(succ.PartitionID), succ.ShardID.Bytes(), expected, raw)
 			if err != nil {
 				return err
 			}
-			if err := judgeChange(c, vrschema.KindUpdatePartition, payload, current); err != nil {
+			if err := judgeChange(c, rootregistry.KindUpdatePartition, payload, current); err != nil {
 				return err
 			}
 			return c.write(cmd, []byte(vrschema.Hexb(payload)))
@@ -215,16 +216,16 @@ func judgeChange(c vrChangeCommon, kind uint8, payload []byte, installed *types.
 	if err := vrschema.QueueCheck(kind, payload, vrschema.QueueEnv{}); err != nil {
 		return fmt.Errorf("%w: VR would refuse the payload at queue: %w", ErrVRChange, err)
 	}
-	in := vrschema.FoldInput{Network: c.network, Installed: map[vrschema.ShardKey]*types.PartitionDescriptionRecord{},
-		ReservedPartitions: []uint32{0xFFFFFFFF, 0xFFFFFFFE}, PartitionCeiling: vrschema.PartitionCeiling}
+	in := rootregistry.FoldInput{Network: c.network, Installed: map[rootregistry.ShardKey]*types.PartitionDescriptionRecord{},
+		ReservedPartitions: []uint32{0xFFFFFFFF, 0xFFFFFFFE}, PartitionCeiling: rootregistry.PartitionCeiling}
 	if installed != nil {
-		in.Installed[vrschema.ShardKey{Partition: uint32(installed.PartitionID), Shard: string(installed.ShardID.Bytes())}] = installed
+		in.Installed[rootregistry.ShardKey{Partition: uint32(installed.PartitionID), Shard: string(installed.ShardID.Bytes())}] = installed
 	}
-	verdicts, err := vrschema.FoldVerdicts(in, []vrschema.RegistryChange{{ID: c.changeID, Kind: uint64(kind), Payload: payload}})
+	verdicts, err := vrschema.FoldVerdicts(in, []rootregistry.RegistryChange{{ID: c.changeID, Kind: uint64(kind), Payload: payload}})
 	if err != nil {
 		return errors.Join(ErrVRChange, err)
 	}
-	if verdicts[0] != vrschema.VerdictAccepted {
+	if verdicts[0] != rootregistry.VerdictAccepted {
 		return fmt.Errorf("%w: the roots would reject the change: %s", ErrVRChange, vrschema.VerdictNames[verdicts[0]])
 	}
 	return nil
@@ -288,11 +289,11 @@ nodes of the shard switch to the new set at the activation round of the next epo
 			if err != nil {
 				return err
 			}
-			payload, err := vrschema.EncodeChange(vrschema.KindReplaceAggregator, uint64(succ.PartitionID), succ.ShardID.Bytes(), expected, raw, popRaw)
+			payload, err := vrschema.EncodeChange(rootregistry.KindReplaceAggregator, uint64(succ.PartitionID), succ.ShardID.Bytes(), expected, raw, popRaw)
 			if err != nil {
 				return err
 			}
-			if err := judgeChange(c, vrschema.KindReplaceAggregator, payload, current); err != nil {
+			if err := judgeChange(c, rootregistry.KindReplaceAggregator, payload, current); err != nil {
 				return err
 			}
 			return c.write(cmd, []byte(vrschema.Hexb(payload)))
@@ -314,11 +315,11 @@ func newVRCommitteeLimitsCmd() *cobra.Command {
 an output must have nMin <= size <= nMax, or be strictly closer to that range than the committee in force, so lowering nMax below the
 current size shrinks the committee over several outputs instead of failing it.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			payload, err := vrschema.EncodeChange(vrschema.KindCommitteeLimits, uint64(nMin), uint64(nTarget), uint64(nMax))
+			payload, err := vrschema.EncodeChange(rootregistry.KindCommitteeLimits, uint64(nMin), uint64(nTarget), uint64(nMax))
 			if err != nil {
 				return err
 			}
-			if err := vrschema.QueueCheck(vrschema.KindCommitteeLimits, payload, vrschema.QueueEnv{}); err != nil {
+			if err := vrschema.QueueCheck(rootregistry.KindCommitteeLimits, payload, vrschema.QueueEnv{}); err != nil {
 				return fmt.Errorf("%w: VR would refuse the payload at queue: %w", ErrVRChange, err)
 			}
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), vrschema.Hexb(payload))

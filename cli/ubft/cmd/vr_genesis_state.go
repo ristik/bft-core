@@ -146,7 +146,7 @@ func vrExpectedState(in vrGenesisInput, identities []assignment.Identity, module
 		}
 		rn, rk := ethcrypto.Keccak256Hash([]byte(p.RootNodeID)), ethcrypto.Keccak256Hash(rootKey)
 		en, ek := ethcrypto.Keccak256Hash([]byte(p.EVMNodeID)), ethcrypto.Keccak256Hash(evmKey)
-		pw := vrschema.AddrWord(payee)
+		pw := vrword.AddrWord(payee)
 		ref := vrschema.Keccak(rn[:], rk[:], en[:], ek[:], pw[:])
 		ident := vrschema.MapSlot(idKey(id), V(38))
 		w = packed([3]uint64{20, 8, 1})
@@ -207,7 +207,7 @@ func vrExpectedState(in vrGenesisInput, identities []assignment.Identity, module
 		if err != nil {
 			return nil, nil, nil, committee, err
 		}
-		multisig.set(vrword.U64(uint64(i)), vrschema.AddrWord(a))
+		multisig.set(vrword.U64(uint64(i)), vrword.AddrWord(a))
 	}
 	return vr, poa, multisig, committee, nil
 }

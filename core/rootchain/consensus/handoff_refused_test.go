@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -61,7 +62,7 @@ func refusingLeader(t *testing.T, records func() [][]byte, refusal *error) (*Con
 }
 
 func TestLeaderLeavesOutARefusedFreezeAndDoesNotReproposeIt(t *testing.T) {
-	refusal := errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, vradmit.ErrH3, assignment.ErrEVMOnly)
+	refusal := errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, rootregistry.ErrH3, assignment.ErrEVMOnly)
 	cm, trials, propose := refusingLeader(t, func() [][]byte { return refusedFreeze(0) }, &refusal)
 
 	p := propose()
@@ -97,8 +98,8 @@ func TestLeaderLeavesOutARefusedFreezeAndDoesNotReproposeIt(t *testing.T) {
 func TestLeaderRetriesAHandoffRecordRefusedForALocalReason(t *testing.T) {
 	for name, cause := range map[string]error{
 		"VR input unavailable":    errors.Join(storage.ErrVRUnavailable, errors.New("VR proof at the frozen parent")),
-		"acknowledgement gate":    errors.Join(storage.ErrVRFreeze, fmt.Errorf("%w: entry 0 (-1: the EVM shard)", vradmit.ErrAckGate)),
-		"activation gates":        errors.Join(storage.ErrVRFreeze, vradmit.ErrActivation, errors.New("support is not sufficient yet")),
+		"acknowledgement gate":    errors.Join(storage.ErrVRFreeze, fmt.Errorf("%w: entry 0 (-1: the EVM shard)", rootregistry.ErrAckGate)),
+		"activation gates":        errors.Join(storage.ErrVRFreeze, rootregistry.ErrActivation, errors.New("support is not sufficient yet")),
 		"acknowledgement pending": storage.ErrAssignmentAckPending,
 		"an unclassified refusal": errors.New("invalid root handoff record"),
 	} {
@@ -197,15 +198,15 @@ func TestHandoffRefusalClass(t *testing.T) {
 		err  error
 		want string
 	}{
-		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, vradmit.ErrH3), handoffRefusedDeterministic},
+		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, rootregistry.ErrH3), handoffRefusedDeterministic},
 		{vradmit.ErrCertificate, handoffRefusedDeterministic},
 		{errors.New("VR Freeze refused: the frozen commitment"), handoffRefusedLocal}, // an unclassified error is never remembered
 		{errors.Join(storage.ErrVRFreeze, storage.ErrVRUnavailable), handoffRefusedLocal},
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrWitnessUnavailable), handoffRefusedLocal},
 		{storage.ErrAssignmentAckPending, handoffRefusedLocal},
 		// the admission items that read state ordinary blocks change (review of #1307, P2-1)
-		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, fmt.Errorf("%w: entry 2", vradmit.ErrAckGate)), handoffRefusedLocal},
-		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, vradmit.ErrActivation), handoffRefusedLocal},
+		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, fmt.Errorf("%w: entry 2", rootregistry.ErrAckGate)), handoffRefusedLocal},
+		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, rootregistry.ErrActivation), handoffRefusedLocal},
 		// the items the Prepare fixes stay deterministic
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, vradmit.ErrCommit), handoffRefusedDeterministic},
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, vradmit.ErrVerdicts), handoffRefusedDeterministic},
@@ -222,7 +223,7 @@ func TestVRRecordsForRoundSkipsThePrepareOfARefusedCandidate(t *testing.T) {
 	svc := w.planned()
 	plan, _ := svc.Plan()
 	checks := 0
-	verdict := errors.Join(vradmit.ErrH3, assignment.ErrEVMOnly)
+	verdict := errors.Join(rootregistry.ErrH3, assignment.ErrEVMOnly)
 	v := &vrHandoff{svc: svc,
 		leader: func(vrschedule.PreparePlan, *storage.ExecutedBlock, uint64, types.PartitionShardID, func(p, root [32]byte) ([]byte, error), crypto.Hash) (vrschedule.LeaderStep, error) {
 			return vrschedule.LeaderStep{Kind: "prepare", Records: [][]byte{{1}}}, nil

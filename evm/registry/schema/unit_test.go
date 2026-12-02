@@ -7,7 +7,9 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 )
 
@@ -50,7 +52,7 @@ func TestLevelArithmeticIsBoundedAndMonotone(t *testing.T) {
 }
 
 func TestABIRoundTripAndStrictness(t *testing.T) {
-	for kind, types := range ChangePayloadTypes {
+	for kind, types := range rootregistry.ChangePayloadTypes {
 		vals := make([]any, len(types))
 		for i, ty := range types {
 			switch ty {
@@ -68,14 +70,14 @@ func TestABIRoundTripAndStrictness(t *testing.T) {
 		}
 		enc, err := EncodeChange(kind, vals...)
 		require.NoError(t, err)
-		back, err := DecodeChangePayload(kind, enc)
+		back, err := rootregistry.DecodeChangePayload(kind, enc)
 		require.NoError(t, err)
 		require.Equal(t, vals, back)
 		for cut := 32; cut <= len(enc); cut += 32 {
 			if cut == len(enc) {
 				continue
 			}
-			_, err := DecodeChangePayload(kind, enc[:cut])
+			_, err := rootregistry.DecodeChangePayload(kind, enc[:cut])
 			require.Error(t, err, "kind %d truncated to %d", kind, cut)
 		}
 	}
@@ -105,7 +107,7 @@ func TestPackedWordRefusesReservedBytes(t *testing.T) {
 func TestOutputModelReleasesOnce(t *testing.T) {
 	m := NewVRModel(fxModule)
 	m.Progress, m.UCTime = DelayRounds, DelaySeconds
-	id, _ := m.Queue(KindCommitteeLimits, 96)
+	id, _ := m.Queue(rootregistry.KindCommitteeLimits, 96)
 	m.Progress, m.UCTime = 2*DelayRounds, 2*DelaySeconds
 	require.NoError(t, m.Execute(id, fxModule, StepOK))
 	r := w("r")
@@ -134,7 +136,7 @@ func TestRuleSupportEvidenceBoundIsFrozen(t *testing.T) {
 		}
 		return out
 	}
-	require.NoError(t, RuleSupportEvidence{Refs: refs(1024)}.check())
-	require.ErrorIs(t, RuleSupportEvidence{Refs: refs(1025)}.check(), vrword.ErrOversize)
-	require.ErrorIs(t, RuleSupportEvidence{Fresh: make([]rulesupport.SupportCommitment, 1025)}.check(), vrword.ErrOversize)
+	require.NoError(t, handoffview.RuleSupportEvidence{Refs: refs(1024)}.check())
+	require.ErrorIs(t, handoffview.RuleSupportEvidence{Refs: refs(1025)}.check(), vrword.ErrOversize)
+	require.ErrorIs(t, handoffview.RuleSupportEvidence{Fresh: make([]rulesupport.SupportCommitment, 1025)}.check(), vrword.ErrOversize)
 }

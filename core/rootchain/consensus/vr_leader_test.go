@@ -19,6 +19,7 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -26,7 +27,6 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -114,7 +114,7 @@ func TestVRRecordsForRoundOrdersThePrepareOnlyWhenItsChecksHold(t *testing.T) {
 		},
 		queryAt: func(*storage.ExecutedBlock) (storage.VRIntentQuery, bool, error) {
 			return storage.VRIntentQuery{Root: func() (storage.VRRootFacts, error) {
-				return storage.VRRootFacts{Fold: vrschema.FoldInput{Schedule: schedule}}, nil
+				return storage.VRRootFacts{Fold: rootregistry.FoldInput{Schedule: schedule}}, nil
 			}}, true, nil
 		},
 		derive: func(storage.VRIntentQuery) (vrschedule.Derived, bool, error) { return derived, true, nil },

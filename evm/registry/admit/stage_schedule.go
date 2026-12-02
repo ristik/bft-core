@@ -11,13 +11,13 @@ import (
 
 // StageSchedule records, at a Freeze, the entries its Accepted kind 9 changes append (verdicts index by index, the fold's): they enter
 // Schedule when H commits. A list of another length is refused.
-func StageSchedule(s rootregistry.RootState, rc []vrschema.RegistryChange, verdicts []uint8) (rootregistry.RootState, error) {
+func StageSchedule(s rootregistry.RootState, rc []rootregistry.RegistryChange, verdicts []uint8) (rootregistry.RootState, error) {
 	if len(verdicts) != len(rc) {
 		return s, fmt.Errorf("%w: %d verdicts for %d changes", rootregistry.ErrRootState, len(verdicts), len(rc))
 	}
 	s.StagedSchedule = nil
 	for i, c := range rc {
-		if uint8(c.Kind) != vrschema.KindScheduleActivation || verdicts[i] != vrschema.VerdictAccepted {
+		if uint8(c.Kind) != rootregistry.KindScheduleActivation || verdicts[i] != rootregistry.VerdictAccepted {
 			continue
 		}
 		sc, err := vrschema.DecodeSchedule(c.Payload)

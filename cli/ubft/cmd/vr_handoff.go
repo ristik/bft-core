@@ -20,18 +20,17 @@ import (
 	"github.com/spf13/cobra"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/signingauthority/service"
-
 	"github.com/unicitynetwork/bft-core/evm/pos/reject"
 	"github.com/unicitynetwork/bft-core/evm/pos/retire"
-	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
-	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -52,7 +51,7 @@ const vrSourcesFileName = "vr-sources.json"
 
 // enableVRHandoff wires the VR handoff root side of a VR-mode manager: the observer over the execution client at rpcURL (eth_getProof
 // and eth_call at the certified block hashes), the persisted sources, the intent provider and the Freeze witness builder.
-func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep vradmit.Deployment, pins vrstate.Pins, shardConfs []*types.PartitionDescriptionRecord,
+func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep rootregistry.Deployment, pins vrstate.Pins, shardConfs []*types.PartitionDescriptionRecord,
 	rpcURL, home, evmKeys, shardRPC string, signer abcrypto.Signer, host *network.Peer, authority ...vrEVMAuthority) error {
 	if rpcURL == "" {
 		return fmt.Errorf("%w: a VR generation's roots read VR through --pos-evm-rpc", ErrVRHandoffCmd)
@@ -211,16 +210,16 @@ func vrMemberConfig(home, evmKeys string, authority ...vrEVMAuthority) (*consens
 // vrHandoffWiring is what the installed VR services and --pos-evm-rpc decide: off outside VR mode; in VR mode the generation's deployment
 // and pins, and an execution client is required. A VR-mode root cannot execute a HandoffView or a Freeze v5 without the intent it derives
 // through that client (review #1188 r2 N1), so it is refused at startup rather than stall at the first handoff.
-func vrHandoffWiring(reg *storage.VRServices, rpcURL string) (vradmit.Deployment, vrstate.Pins, bool, error) {
+func vrHandoffWiring(reg *storage.VRServices, rpcURL string) (rootregistry.Deployment, vrstate.Pins, bool, error) {
 	if reg == nil {
-		return vradmit.Deployment{}, vrstate.Pins{}, false, nil
+		return rootregistry.Deployment{}, vrstate.Pins{}, false, nil
 	}
 	if rpcURL == "" {
-		return vradmit.Deployment{}, vrstate.Pins{}, false, fmt.Errorf("%w: a VR-mode root derives the handoff intent through its execution client: --pos-evm-rpc is required", ErrVRHandoffCmd)
+		return rootregistry.Deployment{}, vrstate.Pins{}, false, fmt.Errorf("%w: a VR-mode root derives the handoff intent through its execution client: --pos-evm-rpc is required", ErrVRHandoffCmd)
 	}
 	a, ok := reg.State.(vrstate.Authority)
 	if !ok {
-		return vradmit.Deployment{}, vrstate.Pins{}, false, fmt.Errorf("%w: the VR state authority carries no pins", ErrVRHandoffCmd)
+		return rootregistry.Deployment{}, vrstate.Pins{}, false, fmt.Errorf("%w: the VR state authority carries no pins", ErrVRHandoffCmd)
 	}
 	return reg.Deployment, a.Pins, true, nil
 }
@@ -246,7 +245,7 @@ func checkVRRejectionWired(reg *storage.VRServices, rejections storage.RejectPro
 type vrHandoffOperator interface {
 	VRIntent() (consensus.VRIntentView, error)
 	VRBody(candidate []byte) (q3format.BodyV3, []byte, error)
-	SubmitVRCertificate(c vrschema.ViewCertificate) error
+	SubmitVRCertificate(c handoffview.ViewCertificate) error
 	OfferVRMessage(m vrschedule.Message) error
 	VRStage(fromView uint64) (vrschedule.StageSet, [32]byte, error)
 	VRMemberStatus() consensus.VRMemberStatus
@@ -340,7 +339,7 @@ func registerVRHandoffRoutes(mux *http.ServeMux, op vrHandoffOperator) {
 			http.Error(w, "invalid certificate submission", http.StatusBadRequest)
 			return
 		}
-		c, err := vrschema.DecodeViewCertificate(req.Certificate)
+		c, err := handoffview.DecodeViewCertificate(req.Certificate)
 		if err != nil {
 			http.Error(w, "invalid certificate: "+err.Error(), http.StatusBadRequest)
 			return
@@ -428,7 +427,7 @@ func decodeVRMessage(req vrMessageRequest) (vrschedule.Message, error) {
 		m.Assembly, n = &a, n+1
 	}
 	if len(req.Readiness) != 0 {
-		r, err := vrschema.DecodeReadiness(req.Readiness)
+		r, err := handoffview.DecodeReadiness(req.Readiness)
 		if err != nil {
 			return m, err
 		}
@@ -519,7 +518,7 @@ func vrDrive(c vrClient, roots []string, rootKeys, evmKeys map[string]abcrypto.S
 	if err := c.do(http.MethodGet, roots[0]+"/api/v1/vr/intent", nil, &ir); err != nil {
 		return err
 	}
-	in, err := vrschema.DecodeIntent(ir.Intent)
+	in, err := handoffview.DecodeIntent(ir.Intent)
 	if err != nil {
 		return err
 	}
@@ -612,7 +611,7 @@ func vrDriveProtocol(c vrClient, roots []string, rootKeys, evmKeys map[string]ab
 	if err := c.do(http.MethodGet, roots[0]+"/api/v1/vr/intent", nil, &ir); err != nil {
 		return err
 	}
-	in, err := vrschema.DecodeIntent(ir.Intent)
+	in, err := handoffview.DecodeIntent(ir.Intent)
 	if err != nil {
 		return err
 	}
