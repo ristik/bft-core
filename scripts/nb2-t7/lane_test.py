@@ -18,6 +18,20 @@ while :; do sleep .05; done
 """
 
 
+class SealSpacingTests(unittest.TestCase):
+    def test_lane_spacing_follows_the_certified_block_interval(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('seal_spacing', SCRIPTS / 'seal_spacing.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for interval, spacing in ((None, 0), ('0s', 0), ('999ms', 0), ('1s', 11), ('1000ms', 11), ('1.5s', 11), ('1m', 11)):
+            params = {} if interval is None else {'min_certified_block_interval': interval}
+            self.assertEqual(module.spacing({'partitionParams': params}), spacing, interval)
+        self.assertEqual(module.spacing({'partitionParams': None}), 0)
+        with self.assertRaises(ValueError):
+            module.spacing({'partitionParams': {'min_certified_block_interval': '1 s'}})
+
+
 class LaneTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -32,8 +46,8 @@ class LaneTests(unittest.TestCase):
                         NB2_PLUGIN_SOURCE=str(self.root / 'plugin'),
                         URETH_BIN=str(self.root / 'bin/ureth'), UTB_VERIFIER=str(self.root / 'bin/utb'),
                         NB2_URETH_SOURCE=str(self.root / 'ureth'), NB2_LANE_SLOT='0',
-                        NB2_STOP_GRACE_SECONDS='2', CHILD_PID=str(self.root / 'child-pid'))
-        for name in ('run.sh', 'drive.sh', 'shutdown.sh', 'driver.ts', 'receipt.ts'):
+                        NB2_STOP_GRACE_SECONDS='2', CHILD_PID=str(self.root / 'child-pid'), NB2_SEAL_SPACING='0')
+        for name in ('run.sh', 'drive.sh', 'shutdown.sh', 'driver.ts', 'receipt.ts', 'seal_spacing.py'):
             shutil.copy(SCRIPTS / name, self.root / 'scripts/nb2-t7')
         for name in ('build/ubft', 'build/utb-evidence', 'agg', 'bin/utb', 'bin/cast'):
             self.executable(name, '#!/bin/sh\nexit 0\n')
@@ -359,6 +373,26 @@ while [ ! -e "$ALLOW_EXIT" ]; do /bin/sleep .05; done
         self.assertEqual(self.interrupt_twice('drive.sh', 'rpc', 'agg', '1', 'history'),
                          ['child-ready', 'child-term', 'child-exit'])
         self.assertEqual(list((self.root / 'output').glob('.driver.*')), [])
+
+    def test_driver_spacing_respects_the_artifact_pins(self):
+        self.stub_driver()
+        self.executable('plugin/node_modules/.bin/tsx', '#!/bin/sh\necho "$NB2_SEAL_SPACING"\n')
+        (self.root / 'test-nodes/shard-conf-8_0.json').write_text(
+            '{"partitionParams":{"min_certified_block_interval":"1s"}}')
+        pins = self.root / 'output/pins.json'
+        for paced, override, expected in ((False, '', '0'), (True, '', '11'), (True, '0', '0'), (False, '11', None)):
+            with self.subTest(paced=paced, override=override):
+                pins.write_text(json.dumps({'sealSpacingAbi': paced}))
+                result = subprocess.run(
+                    ['bash', 'scripts/nb2-t7/drive.sh', 'rpc', 'agg', '1', 'history'],
+                    cwd=self.root, env={**self.env, 'NB2_SEAL_SPACING': override},
+                    capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 2 if expected is None else 0, result.stderr)
+                if expected is None:
+                    self.assertIn('NB2_SEAL_SPACING requires the paced contract pins', result.stderr)
+                else:
+                    self.assertEqual(result.stdout.strip(), expected)
+                    self.assertEqual((self.root / 'output/seal-spacing.txt').read_text().strip(), expected)
 
     def test_stalled_driver_is_killed_before_scratch_removal(self):
         self.stub_driver()

@@ -1,6 +1,7 @@
 {
   "bftRelease": "0aec34ba3f4e6cefc5e6110936baec5f474cbbe0",
   "contracts": "9b02951640877d6b4054df2ab6fce307629d6e61",
+  "erc20Contracts": "de62921f10be506f3cd7a559ae8541bcb644d0f4",
   "plugin": "ab816019a96774dceeb3c39e3071fe9519930d23",
   "erc20Plugin": "43c4535deccee68f45a2400848ec9b28dbec9999",
   "erc20AdmissionPlugin": "f38ef9b2f7e4042ba742198f989764d7cc0c69b0",

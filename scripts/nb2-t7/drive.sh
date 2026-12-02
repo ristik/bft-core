@@ -66,6 +66,20 @@ python3 "$here/descriptors.py" --pins "$NB2_OUT/pins.json" --plugin-source "$NB2
   sha256sum build/ubft "$UTB_VERIFIER" "$AGG_BIN" "$URETH_BIN" "$NB2_PLUGIN/package-lock.json" "$NB2_OUT/plugin-lib.sha256"
   go version -m "$AGG_BIN"
 } >"$NB2_OUT/builds.txt"
+# Only the paced artifact set has constructor support for the spacing override.
+if jq -e '.sealSpacingAbi == true' "$NB2_OUT/pins.json" >/dev/null; then
+  if [[ -z "${NB2_SEAL_SPACING:-}" ]]; then
+    NB2_SEAL_SPACING=$(python3 "$here/seal_spacing.py" "test-nodes/shard-conf-8_0.json")
+  fi
+else
+  if [[ "${NB2_SEAL_SPACING:-0}" != 0 ]]; then
+    echo "NB2_SEAL_SPACING requires the paced contract pins" >&2
+    exit 2
+  fi
+  NB2_SEAL_SPACING=0
+fi
+export NB2_SEAL_SPACING
+printf '%s\n' "$NB2_SEAL_SPACING" >"$NB2_OUT/seal-spacing.txt"
 driver=( "$NB2_PLUGIN/node_modules/.bin/tsx" "$scratch/driver.ts" "$NB2_OUT" "$rpc" "$agg" "$chain"
   "${NB2_ARTIFACTS:-$NB2_CONTRACTS/out}" "$here/create.py" "$scratch" )
 if [[ "${NB2_QUALIFY_ERC20:-0}" = 1 ]]; then

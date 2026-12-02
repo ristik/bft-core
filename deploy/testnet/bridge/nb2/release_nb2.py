@@ -17,7 +17,8 @@ import admission_envelopes as b1_admission
 HERE = Path(__file__).resolve().parent
 TESTNET = HERE.parent.parent
 ARTIFACTS = TESTNET / 'artifacts'
-T7 = HERE.parents[3] / 'docs/design/nb2-t7-qualification-evidence.json'
+REPO = HERE.parents[3]
+T7 = REPO / 'docs/design/nb2-t7-qualification-evidence.json'
 PROVISIONAL = 'testnet-provisional'
 MAX_CALL_GAS = 24_000_000
 CALLDATA_BYTES = 393_216
@@ -29,6 +30,11 @@ NBP = '/opt/bridge/native-bridge-plugins'
 L_MAX = 512 << 10
 GAS_RESERVE = 500_000   # spec section 12.4, fixed by #1098
 RETURN_RESERVE_SEGMENTS = 64   # spec section 12.5 default (PARAM, #1105)
+# The wallet must verify this total lag, including the tip source's own lag.
+OBSERVATION_LAG_BLOCKS = 1
+WALLET_FRESHNESS_CHECK = 'certified-tip-ancestry-v1'
+# Add only reviewed wallet revisions that enforce freshness and height deadlines for both assets.
+SETTLEMENT_WALLET_REVISIONS: frozenset[str] = frozenset()
 STATE_READ_ONLY = False   # the lanes use seal receipts (section 12.2); a plain state() read is not evidence here
 # ureth flags that would stop a gateway node serving the wallet evidence (section 12.7 "Retention"): any of them makes the manifest refuse
 NOT_PROOF_SOURCE = ('--unicity.no-proof-source', '--unicity.companion-retention-depth', '--prune.receipts.distance', '--prune.receipts.before',
@@ -317,6 +323,163 @@ def admission_envelopes(package, record, sources, profile_digest, ingress, range
     return b1_admission.build(binding, qualification, ranges=ranges, ordinary=ordinary, protected=protected, measurements=measurements)
 
 
+def certified_interval(gen, package):
+    """Verify the interval against the packaged PDR and the effective shard launch commands."""
+    interval = (package.get('evm_block') or {}).get('certification')
+    if not interval:
+        return None
+    from handoff_ops import load_compose
+    from vr_genesis import REQUIRE_CERTIFIED_BLOCK_INTERVAL
+
+    t7_scripts = str(REPO / 'scripts/nb2-t7')
+    if t7_scripts not in sys.path:
+        sys.path.insert(0, t7_scripts)
+    from seal_spacing import duration_ms
+
+    name = 'full-shard-conf.json'
+    config = gen / 'network' / name
+    if not config.is_file() or not (gen / 'compose.yaml').is_file():
+        return None
+    pdr = config.read_bytes()
+    value = (json.loads(pdr).get('partitionParams') or {}).get('min_certified_block_interval')
+    if value is None:
+        return None
+    try:
+        minimum_ms = duration_ms(value)
+    except (TypeError, ValueError):
+        raise SystemExit('invalid certified block interval in the generation shard configuration') from None
+    if minimum_ms == 0:
+        return None
+    rev = package['artifacts']['sources'].get('bft')
+    image = package['artifacts']['images'].get('node')
+    if (hashlib.sha256(pdr).hexdigest() != package.get('config_sha256', {}).get(name) or
+            type(interval.get('minimum_ms')) is not int or
+            interval != {'policy': 'v1', 'minimum_ms': minimum_ms, 'ubft_revision': rev, 'shard_image': image} or
+            not rev or not image):
+        raise SystemExit('certified block interval differs from the generation shard configuration or artifact pins')
+    services = load_compose(gen)['services']
+    names = {name for name in services if re.fullmatch(r'shard[1-9][0-9]*', name)}
+    if not {f'shard{i}' for i in range(1, package['validators'] + 1)}.issubset(names):
+        return None
+    for name in names:
+        service = services[name]
+        command = service.get('entrypoint')
+        if (service.get('image') != image or not isinstance(command, list) or
+                not all(isinstance(arg, str) for arg in command) or command[:2] != ['ubft', 'shard-node'] or
+                command[2:3] not in (['run'], ['restore']) or
+                REQUIRE_CERTIFIED_BLOCK_INTERVAL not in command or
+                any(arg.startswith(REQUIRE_CERTIFIED_BLOCK_INTERVAL + '=') for arg in command) or
+                flag(command, '--full-shard-conf') != '/network/full-shard-conf.json' or
+                './network:/network:ro' not in service.get('volumes', ()) or
+                'extends' in service or 'command' in service):
+            return None
+    return {'policy': 'v1', 'minimumMs': int(minimum_ms), 'ubftRevision': rev, 'shardImage': image}
+
+
+def seal_spacing(package):
+    """Missing spacing in a generation manifest denotes a historical unpaced deployment."""
+    value = (package.get('nb2') or {}).get('seal_spacing_blocks', 0)
+    if type(value) is not int or not 0 <= value < 2 ** 64:
+        raise SystemExit('generation nb2.seal_spacing_blocks must be a uint64')
+    return value
+
+
+def deployment_spacing(package, record):
+    """Read the factory activation evidence or the finalized native vault constructor."""
+    erc20 = record.get('erc20')
+    if erc20:
+        if erc20['activationPins'].get('fundingQualified') is not False:
+            raise SystemExit('ERC20 release requires funding-disabled deployment evidence')
+        spacing = erc20['activationPins'].get('sealSpacing', 0)
+    else:
+        spacing = record.get('sealSpacing', 0)
+        if spacing:
+            args = record['contracts']['vault'].get('constructorArgs', '')
+            # Five ABI head words. The first is the offset to Gamma and the last is the spacing.
+            if (not re.fullmatch(r'0x[0-9a-fA-F]{384,}', args) or int(args[2:66], 16) != 160 or
+                    int(args[258:322], 16) != spacing):
+                raise SystemExit('native vault deployment does not verify seal spacing')
+    if type(spacing) is not int or spacing != seal_spacing(package):
+        raise SystemExit('verified vault or factory seal spacing differs from the generation')
+    return spacing
+
+
+def block_rate(gen, package, record, sources=None, settlement_evidence=None):
+    """The pinned premises of the all-payer seal arrival bound (contracts#114, bft-core#1421).
+
+    With the certified block interval v1 at I ms, at most one certified block unseen at the starting snapshot and vault seal spacing L,
+    B(t) = 1 + ceil(t / I) blocks, so any (L - 1) I ms hold at most one seal per vault: arrivals {burst 0, (L - 1) I ms, 1}. A generation
+    without all three premises has no authenticated arrival bound."""
+    spacing = deployment_spacing(package, record)
+    interval = certified_interval(gen, package)
+    rate = {'sealSpacingBlocks': spacing, 'observationLagBlocks': None,
+            'certifiedBlockInterval': interval, 'observationFreshness': None, 'finalSettlement': None, 'sealArrivals': None}
+    if settlement_evidence is None:
+        return rate
+    if spacing != 11 or not interval or interval['minimumMs'] != 1000 or interval != record.get('certifiedBlockInterval'):
+        raise SystemExit('qualified arrivals are not implied by the deployment seal spacing and certified block interval')
+
+    evidence, verified_digest = settlement_evidence
+    if not b1_admission.word(verified_digest) or '0x' + hashlib.sha256(evidence).hexdigest() != verified_digest:
+        raise SystemExit('settlement policy evidence differs from its independently reviewed digest')
+    review = json.loads(evidence)
+    if not isinstance(review, dict):
+        raise SystemExit('settlement policy evidence must be an object')
+    freshness = review.get('observationFreshness') or {}
+    final = review.get('finalSettlement') or {}
+    erc20 = record.get('erc20')
+    wallet = record.get('buildIndices', {}).get('erc20', {}).get('wallet') if erc20 else record.get('walletRevision')
+    if (review.get('schema') != 'unicity-nb2-settlement-policy-v1' or review.get('genesis') != package['genesis_hash'] or
+            not isinstance(freshness, dict) or set(freshness) != {'tipSourcePolicySha256', 'maxTipLagBlocks', 'walletCheck', 'walletRevision'} or
+            not b1_admission.word(freshness.get('tipSourcePolicySha256')) or
+            not b1_admission.integer(freshness.get('maxTipLagBlocks'), 0, OBSERVATION_LAG_BLOCKS) or
+            freshness.get('walletCheck') != WALLET_FRESHNESS_CHECK or
+            not re.fullmatch(r'[0-9a-f]{40}', wallet or '') or freshness.get('walletRevision') != wallet or
+            wallet != (sources or {}).get('native-bridge-plugins') or
+            not isinstance(final, dict) or set(final) != {'inclusionBlocksAfterEligibility', 'paidBlocksAfterEligibility', 'maxCertifiedBlockIntervalMs'} or
+            not b1_admission.integer(final.get('inclusionBlocksAfterEligibility'), 1, spacing - 1) or
+            not b1_admission.integer(final.get('paidBlocksAfterEligibility'), final['inclusionBlocksAfterEligibility'] + 1) or
+            not b1_admission.integer(final.get('maxCertifiedBlockIntervalMs'), 1000)):
+        raise SystemExit('settlement policy must verify the live tip lag, pinned wallet freshness check and height deadlines')
+    if wallet not in SETTLEMENT_WALLET_REVISIONS:
+        raise SystemExit('pinned wallet revision is not approved for NB2 settlement qualification')
+    rate.update(observationLagBlocks=OBSERVATION_LAG_BLOCKS, observationFreshness=freshness, finalSettlement=final,
+                sealArrivals={'burst': 0, 'periodMs': (spacing - OBSERVATION_LAG_BLOCKS) * interval['minimumMs'], 'perPeriod': 1})
+    return rate
+
+
+def bind_settlement(fee, peak, rate, ordinary_capacity):
+    """Verify qualification against the deployment and bind the policy the wallet must enforce."""
+    bounds = peak.get('bounds')
+    if bounds is None:
+        return
+    offered = bounds['arrivals']
+    implied = rate['sealArrivals']
+    if (implied is None or offered['burst'] < implied['burst'] or offered['perPeriod'] < implied['perPeriod'] or
+            offered['periodMs'] > implied['periodMs']):
+        raise SystemExit('qualified arrivals are not implied by the deployment seal spacing, certified block interval and verified freshness policy')
+    final = rate['finalSettlement']
+    payment_ms = (rate['sealSpacingBlocks'] + final['paidBlocksAfterEligibility']) * final['maxCertifiedBlockIntervalMs']
+    if not payment_ms <= bounds['finalMs'] <= bounds['serviceHorizonMs']:
+        raise SystemExit('qualified final settlement time does not cover the payment height within the service horizon')
+    f = fee['bounds']
+    interval = rate['certifiedBlockInterval']['minimumMs']
+    horizon = bounds['serviceHorizonMs']
+    fee_curve = f['maxBlocksInWindow']
+    blocks = OBSERVATION_LAG_BLOCKS + (horizon + interval - 1) // interval
+    if (f['maxTimeMs'] < horizon or f['maxBlocks'] < blocks or fee_curve['burst'] < OBSERVATION_LAG_BLOCKS or
+            fee_curve['perPeriod'] < 1 or fee_curve['periodMs'] > interval):
+        raise SystemExit('qualified fees do not cover the certified blocks in the service horizon')
+    if f['baseFeeRule'] == 'd2-deployment-bound':
+        ref = f['erc20Reference']
+        if ref['ordinaryGasCapacity'] != ordinary_capacity:
+            raise SystemExit('D2 qualification gas capacity differs from the pinned block profile')
+        if ref['throughBlock'] - ref['block'] < blocks:
+            raise SystemExit('D2 qualification does not cover the certified blocks in the service horizon')
+    binding = {**fee['binding'], 'blockRateSha256': b1_admission.digest(rate)}
+    fee['binding'] = peak['binding'] = binding
+
+
 def peer_signed_limit(gen, package, services):
     # The pinned ETH capability enforces the message limit after decoding the frame.
     # Leave room for the packet ID and request/response RLP framing around a single transaction.
@@ -328,9 +491,10 @@ def peer_signed_limit(gen, package, services):
     return min(caps) - 64
 
 
-def build(gen, record, image_id, services, *, limits=None, qualification=None):
+def build(gen, record, image_id, services, *, limits=None, qualification=None, settlement_evidence=None):
     package = json.loads((gen / 'manifest.json').read_text())
     sources, profile_bytes, b1, pool, pool_gas, gw, validators = limits or admission(gen, package, image_id, services)
+    rate = block_rate(gen, package, record, sources, settlement_evidence if qualification is not None else None)
     vault, recovery = (record['contracts'][role] for role in ('vault', 'recovery'))
     gas = min(b1['ordinaryCapacity'], MAX_CALL_GAS)
     peer = peer_signed_limit(gen, package, services)
@@ -344,6 +508,7 @@ def build(gen, record, image_id, services, *, limits=None, qualification=None):
                         'frameBytes': b1_admission.MAX_FRAME}
         fee, peak = admission_envelopes(package, record, sources, '0x' + hashlib.sha256(profile_bytes).hexdigest(), limits_bound,
             ranges, ordinary, qualification, {'sealing': peak['sample'], 'backlog': backlog, 'workloads': fee['workloads']})
+        bind_settlement(fee, peak, rate, b1['ordinaryCapacity'])
     return {
         'schema': 'unicity-nb2-release', 'version': '1.1', 'status': PROVISIONAL, 'realValueAuthorized': False,
         'package': {'generation': package['generation'], 'chainId': package['chain_id'], 'genesisHash': package['genesis_hash'],
@@ -357,11 +522,12 @@ def build(gen, record, image_id, services, *, limits=None, qualification=None):
         'pins': {'gamma': record['gamma'], 'build': record['build'], 'vaultRuntimeCodeHash': vault['runtimeCodeHash'],
                  'maxEncodedTxBytes': signed, 'userGasLimit': str(gas), 'gasReserve': str(GAS_RESERVE),
                  'returnReserveSegments': RETURN_RESERVE_SEGMENTS, 'deploymentBlock': vault['block'], 'stateReadOnly': STATE_READ_ONLY,
+                 'sealSpacingBlocks': rate['sealSpacingBlocks'],
                  **({'erc20': record['erc20']['activationPins']} if 'erc20' in record else {})},
         'recovery': {'status': PROVISIONAL, 'salt': record['salt'], 'address': recovery['address'],
                      'runtimeHash': recovery['runtimeCodeHash'], 'pins': record['pins'], 'ranges': ranges,
                      'ordinaryRanges': ordinary, 'backlog': backlog},
-        'feeEnvelope': fee, 'peakWindowEnvelope': peak,
+        'feeEnvelope': fee, 'peakWindowEnvelope': peak, 'blockRate': rate,
         'limits': {
             'maxEncodedTxBytes': {'value': signed, 'source': 'minimum of reference, pool, RPC and peer limits'},
             'peerMaxSignedTxBytes': {'value': peer, 'source': 'minimum ETH message size minus packet framing'},

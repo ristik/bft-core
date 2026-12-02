@@ -51,6 +51,23 @@ FUNDER_BALANCE = '5000'
 # under bridge_receipts.NATIVE_NONCES, so the genesis emitter table of the bridge-receipt rule (bft-core#1355) pins the vault and the recovery
 # before genesis. No other tool may send from it: a spent nonce makes deploy_nb2.py refuse the generation. 100 UCT covers the creations.
 BRIDGE_DEPLOYER_BALANCE = '100'
+# NB2 vault seal spacing L (contracts#114): a payout that would close a segment needs block.number - lastSealBlock >= L. With the certified
+# block interval v1 at 1 s and at most one certified block unseen at the starting snapshot, B(t) = 1 + ceil(t / 1 s), so L = B(10 s) = 11 gives
+# at most one seal per vault in any 10 s (briefs: all-payer arrival bound). A generation without the interval has no B(t), so it stays unpaced.
+NB2_SEAL_SPACING = 11
+NB2_SPACING_INTERVAL_MS = 1000
+
+
+def nb2_spacing(requested, certified_interval_flags):
+    """The seal spacing of a new generation: L = 11 when it enforces a certified block interval of at least 1 s, 0 (off) otherwise."""
+    interval_ms = int(certified_interval_flags[1].removesuffix('ms')) if certified_interval_flags else 0
+    if requested is None:
+        return NB2_SEAL_SPACING if interval_ms >= NB2_SPACING_INTERVAL_MS else 0
+    if not 0 <= requested < 2**64:
+        raise ValueError('--nb2-seal-spacing must be a uint64')
+    if requested and not interval_ms:
+        raise ValueError('--nb2-seal-spacing needs the certified block interval: without it no block-rate bound backs the spacing')
+    return requested
 # The two bridged networks whose gateway address a service trusts as its proxy: the faucet guard trusts the faucet network's gateway, the RPC gateway and the
 # lock-proof endpoint trust the edge network's (the address the host's nginx reaches published ports from). Docker refuses a second network on a subnet in
 # use, also by a stopped generation's networks, so two generations on one host need different subnets (--faucet-subnet, --edge-subnet).
@@ -453,6 +470,8 @@ def main():
     p.add_argument('--faucet-subnet',default=DEFAULT_SUBNETS['faucet'],help=f'the faucet network (default {DEFAULT_SUBNETS["faucet"]}); its first address is the guard\'s trusted proxy')
     p.add_argument('--block-interval-ms',type=int,default=BLOCK_INTERVAL_MS,help=f'the EVM shard nodes\' target block interval in ms (default {BLOCK_INTERVAL_MS}; 0 for one block per certification round trip, as in the rehearsal lanes); the shard conf\'s T2 is derived from it')
     p.add_argument('--min-certified-block-interval-ms', type=int, help='minimum time between certified EVM blocks (default 1000 with a supporting ubft, 0 to disable)')
+    p.add_argument('--nb2-seal-spacing', type=int, help='minimum execution blocks between NB2 vault seals, fixed in the native vault and the ERC20 factory at '
+                   f'deployment (default {NB2_SEAL_SPACING} with the certified block interval enabled, otherwise 0; 0 disables it)')
     p.add_argument('--root-cpus',type=float,default=ROOT_CPUS,help=f'each root node\'s CPU quota (default {ROOT_CPUS}; 0.25..8)')
     p.add_argument('--bridge-receipt-rule',action=argparse.BooleanOptionalAction,default=None,help='the bridge-receipt limit (bft-core#1355, '
                    f'{bridge_receipts.MAX_RECEIPT_BYTES} B), latched at genesis with the NB2 emitters of a dedicated deployer pinned: needs --vr-pos and a '
@@ -548,6 +567,10 @@ def main():
     try:
         certified_interval_flags=vr_genesis.certified_block_interval_flags(ubft,a.min_certified_block_interval_ms)
     except vr_genesis.VRGenesisError as e:
+        p.error(str(e))
+    try:
+        nb2_seal_spacing=nb2_spacing(a.nb2_seal_spacing,certified_interval_flags)
+    except ValueError as e:
         p.error(str(e))
     vr_authority_follow = None
     vr_paired_activation = None
@@ -854,6 +877,8 @@ def main():
             'authority_status':{str(i):json.loads(authority(i,'status','--operator-socket',out/f'validator{i}/auth/operator.sock','--operator-credential',out/f'validator{i}/auth/operator.cred')) for i in range(1,a.validators+1)} if not a.offline_validation else {},
             'root_signing_keys':root_keys.manifest_entries(roots,root_signing),
             'config_sha256':{f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in network_files}}
+        # deploy_nb2.py reads the spacing from here. A manifest without it predates the rule, and its vaults are deployed unpaced.
+        manifest['nb2']={'seal_spacing_blocks':nb2_seal_spacing}
         if certified_interval_flags:
             manifest['evm_block']['certification'] = {
                 'policy': 'v1', 'minimum_ms': int(certified_interval_flags[1].removesuffix('ms')),

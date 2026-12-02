@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Sourced by run.sh to build before claiming the slot.
-: "${NB2_ERC20_CONTRACTS:?path to contracts #107 merge checkout}"
+: "${NB2_ERC20_CONTRACTS:?path to the ERC20 contracts checkout selected by the lane pins}"
 : "${NB2_ERC20_PLUGIN:?path to pinned plug-ins checkout}"
 : "${NB2_ERC20_ORACLE_SOURCE:?path to the bft-core #1338 merge checkout}"
 : "${NB2_ERC20_ORACLE_REV:?pinned bft-core #1338 merge commit}"
-export NB2_ERC20_CONTRACTS_REV=de62921f10be506f3cd7a559ae8541bcb644d0f4
+NB2_ERC20_CONTRACTS_REV=$(jq -er .erc20Contracts "$pins")
+export NB2_ERC20_CONTRACTS_REV
 if [[ "${NB2_ERC20_ADMISSION:-0}" = 1 ]]; then
   admission_plugin=$(jq -er .erc20AdmissionPlugin "$pins")
   NB2_ERC20_PLUGIN_REV=${NB2_ERC20_PLUGIN_REV:-$admission_plugin}
@@ -18,7 +19,10 @@ else
   plugin_untracked=no
 fi
 export NB2_ERC20_PLUGIN_REV
-test "$(git -C "$NB2_ERC20_CONTRACTS" rev-parse HEAD)" = "$NB2_ERC20_CONTRACTS_REV"
+if [[ "$(git -C "$NB2_ERC20_CONTRACTS" rev-parse HEAD)" != "$NB2_ERC20_CONTRACTS_REV" ]]; then
+  echo "ERC20 contracts checkout must be at $NB2_ERC20_CONTRACTS_REV" >&2
+  exit 2
+fi
 plugin_head=$(git -C "$NB2_ERC20_PLUGIN" rev-parse HEAD)
 if [[ "$plugin_head" != "$NB2_ERC20_PLUGIN_REV" ]]; then
   echo "ERC20 plug-ins checkout must be at $NB2_ERC20_PLUGIN_REV, got $plugin_head" >&2

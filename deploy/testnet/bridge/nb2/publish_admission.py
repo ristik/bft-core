@@ -4,12 +4,14 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 import sys
 
-from release_nb2 import TESTNET, admission_envelopes, active_services, is_vr_package, peer_signed_limit
-from admission_envelopes import HOLDER_SPEC, MAX_FRAME, release_specifications, word
+from release_nb2 import (TESTNET, active_services, admission_envelopes, bind_settlement, block_rate,
+                         is_vr_package, peer_signed_limit, seal_spacing)
+from admission_envelopes import HOLDER_SPEC, MAX_FRAME, digest, release_specifications, word
 
 sys.path.insert(0, str(TESTNET))
 
@@ -88,6 +90,7 @@ def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_
         'factory': evidence['factory'], 'factoryRuntimeHash': evidence['factoryRuntimeHash'],
         'vaultInitcodeHash': hashes['ERC20BridgeVault'][0], 'recoveryInitcodeHash': hashes['ERC20BridgeRecovery'][0],
         'activationTx': result['activationTx'], 'fundingQualified': False, 'payoutLogs': [{'topics': 3, 'dataLength': 32}],
+        'sealSpacing': evidence.get('sealSpacing', 0),
     }
     native_release = native['deployment']
     native_descriptors = native_release['descriptors']
@@ -101,7 +104,8 @@ def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_
         raise SystemExit('native build index does not match the deployed descriptor')
     erc20_index = {'nativeBuildIndex': native_descriptors['build-index'], 'artifactKeccak': hashes,
                    'wallet': native['bridge']['sources']['native-bridge-plugins']}
-    graph = {'build': native['deployment']['build'], 'trustPin': evidence['rootPin'], 'readbackCheckpoints': checkpoints, 'gamma': result['gamma'], 'domain': result['domain'], 'pins': pins,
+    graph = {'build': native['deployment']['build'], 'trustPin': evidence['rootPin'], 'readbackCheckpoints': checkpoints,
+             'certifiedBlockInterval': evidence.get('certifiedBlockInterval'), 'gamma': result['gamma'], 'domain': result['domain'], 'pins': pins,
              'salt': evidence['generation'], 'descriptors': {**native_descriptors, 'semantic-profile': evidence['semanticProfile'],
                                                             'build-index': build_index_digest(erc20_index)},
              'buildIndices': {'native': native_index, 'erc20': erc20_index},
@@ -123,16 +127,36 @@ def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_
     ingress = {'gas': int(native['pins']['userGasLimit']), 'calldataBytes': native['limits']['calldataBytes']['value'],
                'signedBytes': signed, 'peerSignedBytes': peer, 'frameBytes': MAX_FRAME}
     fee, peak = admission_envelopes(package, graph, source, profile, ingress, [], []) if adopted else (None, None)
+    rate = block_rate(gen, package, graph)
     return {**native, 'deployment': graph, 'bridge': {**native['bridge'], 'sources': source},
             'profile': {**{k: v for k, v in native['profile'].items() if k != 'specification'}, 'semanticProfileHash': evidence['semanticProfile'],
                         **({'specification': release_specifications()} if adopted else {})},
             'pins': {**native['pins'], 'gamma': result['gamma'], 'vaultRuntimeCodeHash': result['vaultRuntimeHash'],
-                     'deploymentBlock': result['block'], 'maxEncodedTxBytes': signed, 'erc20': activation},
+                     'deploymentBlock': result['block'], 'maxEncodedTxBytes': signed, 'erc20': activation,
+                     'sealSpacingBlocks': rate['sealSpacingBlocks']},
             'recovery': {**native['recovery'], 'salt': graph['salt'], 'address': result['recovery'], 'runtimeHash': result['recoveryRuntimeHash'],
-                         'pins': pins, 'ranges': [], 'ordinaryRanges': []}, 'feeEnvelope': fee, 'peakWindowEnvelope': peak}
+                         'pins': pins, 'ranges': [], 'ordinaryRanges': []},
+            'feeEnvelope': fee, 'peakWindowEnvelope': peak, 'blockRate': rate}
 
 
-def publish(gen, release, qualification, *, erc20_evidence=None, native_release=None):
+def verified_native_vault(gen, package, graph):
+    """Use the generation's finalized deployment record, independently of the submitted release."""
+    path = gen / 'bridge/nb2/deployment.json'
+    if not path.is_file() and seal_spacing(package) == 0:
+        return {}
+    if not path.is_file():
+        raise SystemExit("native qualification requires the generation's finalized vault deployment record")
+    record = json.loads(path.read_bytes())
+    vault = record['contracts']['vault']
+    checkpoints = record.get('readbackCheckpoints', [])
+    if (vault != graph['contracts']['vault'] or checkpoints != graph.get('readbackCheckpoints') or
+            {row['validator'] for row in checkpoints} != set(range(1, package['validators']+1)) or
+            any(not word(row['blockHash']) or row['blockNumber'] < vault['block'] for row in checkpoints)):
+        raise SystemExit("native vault differs from the generation's finalized deployment record")
+    return {k: v for k, v in record.items() if k != 'erc20'}
+
+
+def publish(gen, release, qualification, *, erc20_evidence=None, native_release=None, settlement_evidence=None):
     package = json.loads((gen / 'manifest.json').read_text())
     profile_bytes = (gen / 'network/b1-profile.json').read_bytes()
     profile = '0x' + hashlib.sha256(profile_bytes).hexdigest()
@@ -152,22 +176,35 @@ def publish(gen, release, qualification, *, erc20_evidence=None, native_release=
         if (checked['deployment'] != graph or checked['pins'] != release['pins'] or
                 checked['feeEnvelope']['binding']['ingress'] != (old_binding or {}).get('ingress')):
             raise SystemExit('ERC20 release differs from the independently pinned deployment, wallet pins or ingress')
+        verified = checked['deployment']
     else:
         checked = release
+        verified = verified_native_vault(gen, package, graph)
+        if (release['pins'].get('vaultRuntimeCodeHash') != graph['contracts']['vault']['runtimeCodeHash'] or
+                release['pins'].get('gamma') != graph['gamma']):
+            raise SystemExit('native release wallet pins differ from the finalized vault')
     if (release.get('schema') != 'unicity-nb2-release' or release['package']['genesisHash'] != package['genesis_hash'] or
             not old_binding or old_binding != peak.get('binding') or old_binding['blockPolicySha256'] != profile or
             old_binding.get('specification') != release_specifications() or
             release.get('profile', {}).get('specification') != old_binding['specification']):
         raise SystemExit('input must be a B1 release for the exact generation')
+    sources = checked['bridge']['sources']
+    unqualified_rate = block_rate(gen, package, verified)
+    rate = block_rate(gen, package, verified, sources, settlement_evidence) if settlement_evidence else unqualified_rate
+    submitted_rate = release.get('blockRate')
+    historical = submitted_rate is None and rate['sealSpacingBlocks'] == 0
+    if (digest(release['pins'].get('sealSpacingBlocks', 0)) != digest(rate['sealSpacingBlocks']) or
+            (not historical and digest(submitted_rate) not in (digest(unqualified_rate), digest(rate)))):
+        raise SystemExit('release block rate differs from the verified deployment')
     ranges, ordinary = qualification.get('ranges'), qualification.get('ordinaryRanges')
     fee, peak = admission_envelopes(package, checked['deployment'], checked['bridge']['sources'], profile, old_binding['ingress'],
                                    ranges, ordinary, qualification, (checked.get('peakWindowEnvelope') or {}).get('measurements'))
-    if fee['bounds']['baseFeeRule'] == 'd2-deployment-bound':
-        if fee['bounds']['erc20Reference']['ordinaryGasCapacity'] != json.loads(profile_bytes)['ordinaryCapacity']:
-            raise SystemExit('D2 qualification gas capacity differs from the pinned block profile')
     if any(v != old_binding.get(k) for k, v in fee['binding'].items() if k not in ('calibrationSha256', 'admissionBoundsSha256')):
         raise SystemExit('qualification changed the installed release identity')
-    return {**checked, 'realValueAuthorized': False, 'feeEnvelope': fee, 'peakWindowEnvelope': peak,
+    bind_settlement(fee, peak, rate, json.loads(profile_bytes)['ordinaryCapacity'])
+    if old_binding.get('blockRateSha256', fee['binding']['blockRateSha256']) != fee['binding']['blockRateSha256']:
+        raise SystemExit('qualification changed the installed settlement policy')
+    return {**checked, 'realValueAuthorized': False, 'feeEnvelope': fee, 'peakWindowEnvelope': peak, 'blockRate': rate,
             'recovery': {**checked['recovery'], 'ranges': ranges, 'ordinaryRanges': ordinary}}
 
 
@@ -181,8 +218,12 @@ def main():
     parser.add_argument('--wallet-revision')
     parser.add_argument('--erc20-evidence', type=Path, help='independently pinned deployment evidence for ERC20 qualification')
     parser.add_argument('--native-release', type=Path, help='verified native release for ERC20 qualification')
+    parser.add_argument('--settlement-policy', type=Path, help='private reviewed tip-source, wallet and final-settlement evidence')
+    parser.add_argument('--settlement-policy-sha256', help='independently verified 0x-prefixed SHA-256 of the settlement policy')
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
+    if bool(args.settlement_policy) != bool(args.settlement_policy_sha256):
+        parser.error('--settlement-policy and --settlement-policy-sha256 must be supplied together')
     release = json.loads(args.release.read_text())
     if args.erc20_token:
         if not args.evidence_sha256 or not args.wallet_revision or not re.fullmatch(r'[0-9a-f]{40}', args.wallet_revision):
@@ -194,8 +235,10 @@ def main():
             parser.error('--erc20-evidence requires --evidence-sha256 and --native-release')
         qualified = publish(args.generation, release, json.loads(args.qualification.read_text()),
                             erc20_evidence=(args.erc20_evidence.read_bytes(), args.evidence_sha256) if args.erc20_evidence else None,
-                            native_release=json.loads(args.native_release.read_bytes()) if args.native_release else None)
-    with args.output.open('x') as out:
+                            native_release=json.loads(args.native_release.read_bytes()) if args.native_release else None,
+                            settlement_evidence=(args.settlement_policy.read_bytes(), args.settlement_policy_sha256)
+                            if args.settlement_policy else None)
+    with os.fdopen(os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as out:
         out.write(json.dumps(qualified, sort_keys=True, indent=2) + '\n')
 
 
