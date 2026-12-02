@@ -136,6 +136,28 @@ def partition_params(chain_id, measurement, freeze_commit_release_digest=None, u
     return ','.join(params)
 
 
+REQUIRE_CERTIFIED_BLOCK_INTERVAL = '--require-certified-block-interval-v1'
+
+
+def certified_block_interval_flags(ubft, interval_ms):
+    """New EVM configurations default to 1 s with a signer binary that implements the wait."""
+    flag = '--min-certified-block-interval'
+    if interval_ms == 0:
+        return []
+    if interval_ms is not None and interval_ms < 0:
+        raise VRGenesisError(f'{flag}-ms must be nonnegative')
+    supported = (flag in run(ubft, 'shard-conf', 'generate', '--help')
+                 and 'certified-block-interval-flag' in run(ubft, 'shard-conf', '--help')
+                 and all(REQUIRE_CERTIFIED_BLOCK_INTERVAL in run(ubft, 'shard-node', command, '--help')
+                         for command in ('run', 'restore')))
+    if not supported:
+        if interval_ms is not None:
+            raise VRGenesisError(f'this ubft cannot enforce the certified block interval v1. Use an updated binary')
+        print(f'{ubft} lacks the certified block interval v1 startup check. Generating with the signing interval off', file=sys.stderr)
+        return []
+    return [flag, f'{interval_ms if interval_ms is not None else 1000}ms']
+
+
 def funded_base_genesis(chain_id, max_gas, entropy):
     return {'config': {'chainId': chain_id, 'homesteadBlock': 0, 'eip150Block': 0, 'eip155Block': 0, 'eip158Block': 0, 'byzantiumBlock': 0,
         'constantinopleBlock': 0, 'petersburgBlock': 0, 'istanbulBlock': 0, 'berlinBlock': 0, 'londonBlock': 0, 'mergeNetsplitBlock': 0,
@@ -332,6 +354,7 @@ def plan(a):
     if out.exists():
         raise VRGenesisError(f'{out} exists: a generation is never regenerated in place')
     ubft, contracts = str(Path(a.ubft).resolve()), Path(a.contracts).resolve()
+    interval_flags = certified_block_interval_flags(ubft, a.min_certified_block_interval_ms)
     pos_hash = None
     if a.ureth:
         check_fixture_copies(contracts, Path(a.ureth).resolve())
@@ -368,6 +391,7 @@ def plan(a):
     run(ubft, 'shard-conf', 'generate', '--home', home, '--network-id', NETWORK_ID, '--partition-id', PARTITION, '--partition-type-id', PARTITION,
         '--shard-id', '0x80', '--epoch-start', '1', '--t2-timeout', '5000', '--partition-params',
         partition_params(a.chain_id, measurement, a.freeze_commit_release_digest),
+        *interval_flags,
         *sum((['--node-info', home / f'evm{i}/node-info.json'] for i in range(1, a.validators + 1)), []))
     trust, conf = home / 'trust-base.json', home / f'shard-conf-{PARTITION}_0.json'
 
@@ -454,6 +478,11 @@ def plan(a):
     summary = {'generation': generation, 'validators': a.validators, 'chainId': a.chain_id, 'networkId': NETWORK_ID,
                'deployment': json.loads((out / 'vr/deployment.json').read_text()), 'profile': {k: profile[k] for k in ('hRecords', 'hookRecordGas', 'electGas', 'systemGas', 'maxGas')},
                'utbGenesisId': (out / 'utb-genesis.id').read_text().strip(), 'ureth': ureth, 'roots': roots, 'evms': evms, 'freshMeasurement': provenance, 'devFunded': funded}
+    if interval_flags:
+        summary['certifiedBlockInterval'] = {
+            'policy': 'v1', 'minimumMs': int(interval_flags[1].removesuffix('ms')),
+            'ubftSHA256': hashlib.sha256(Path(ubft).read_bytes()).hexdigest(),
+            'requiredStartupFlag': REQUIRE_CERTIFIED_BLOCK_INTERVAL}
     (out / 'vr-genesis-summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     return summary
 
@@ -469,6 +498,7 @@ def main():
     p.add_argument('--fresh-measurement', help='instead of --ureth: an externally taken fresh measurement (never the recorded file)')
     p.add_argument('--validators', type=int, default=4)
     p.add_argument('--chain-id', type=int, default=CHAIN_ID)
+    p.add_argument('--min-certified-block-interval-ms', type=int, help='minimum time between certified EVM blocks (default 1000 with a supporting ubft, 0 to disable)')
     p.add_argument('--generation', help='the generation name (default: the output directory name)')
     p.add_argument('--network-word', help="VR's network word (default: sha256('unicity.testnet.vr.' + generation))")
     p.add_argument('--governor-signers', help='the FoundationMultisig signers, five comma-separated addresses (default: DEV keyless signers)')

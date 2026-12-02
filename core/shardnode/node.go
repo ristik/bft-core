@@ -84,6 +84,10 @@ func New(
 		return nil, err
 	}
 	shardConfHash = bytes.Clone(shardConfHash)
+	wait, err := certificationWait(clientOpts.MinCertifiedBlockInterval, clientOpts.T2Timeout)
+	if err != nil {
+		return nil, err
+	}
 
 	client, err := NewBFTClient(peer, net, signer, partitionID, shardID, shardConfHash, trustBaseStore, nil, log, clientOpts)
 	if err != nil {
@@ -94,6 +98,10 @@ func New(
 	}
 
 	round := NewRound(peer.ID().String(), partitionID, shardID, executor, disseminator, signer, client, log)
+	if wait > 0 {
+		round.certificationInterval = &certificationInterval{wait: wait}
+		client.observeCertification = round.observeCertification
+	}
 	if source, ok := trustBaseStore.(interface{ RootActivationGate() *RootActivationGate }); ok {
 		round.activation = source.RootActivationGate()
 		client.activationGate = round.activation
@@ -354,6 +362,10 @@ func (n *Node) EnableRecovery(opts RecoveryOptions) error {
 // Run leaves no fetch running against a peer that is no longer being listened to.
 func (n *Node) Run(ctx context.Context) error {
 	defer n.recovery.Close()
+	opts := n.client.opts
+	if err := CheckCertifiedBlockInterval(opts.MinCertifiedBlockInterval, n.round.pacer.interval, opts.T2Timeout, opts.RootBlockRate); err != nil {
+		return err
+	}
 	g, gctx := errgroup.WithContext(ctx)
 	if n.journalRecovery != nil {
 		// The client must remain available to receive a missing root certificate

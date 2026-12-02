@@ -74,6 +74,8 @@ type Round struct {
 	// pacer is the best-effort block interval (pacing.go, bft-core#1167): it only delays this node's
 	// build or extends its wait, and is never part of what a block must satisfy. Guarded by mu.
 	pacer blockPacer
+	// certificationInterval times this role's authorization before the common signature.
+	certificationInterval *certificationInterval
 
 	mu      sync.Mutex
 	pending *pendingSubmission // what we last submitted, awaiting certification
@@ -370,8 +372,8 @@ func (r *Round) SetSupersessionWatch(watch func(held *types.UnicityCertificate, 
 	r.watchSupersession = watch
 }
 
-// errAwaitSuperseded is the cause of a follower's wait ending because a repeat UC replaced the certificate it was handling.
-var errAwaitSuperseded = errors.New("the certificate was superseded by a repeat UC while waiting for the leader's block")
+// errAwaitSuperseded is the cause of a wait ending because a repeat UC replaced the certificate being handled.
+var errAwaitSuperseded = errors.New("the certificate was superseded by a repeat UC")
 
 // SetEvidenceBuffer attaches the optional serving buffer, which is then fed by every certificate
 // this node handles. Safe to call, or not, at any point before Run starts.
@@ -589,6 +591,17 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		return fmt.Errorf("shardnode: HandleCertificate re-entered while a recovery attempt is running off the round lock — certificates must be driven sequentially")
 	}
 
+	var certificationParent certifiedExecutionParent
+	if r.certificationInterval != nil {
+		if uc.InputRecord == nil {
+			return errors.New("certificate has no input record for the signing wait")
+		}
+		certificationParent = executionParentOf(uc.InputRecord)
+		// Also covers verified deliveries that bypass the receive queue and certificates
+		// re-learned by a newly started process.
+		r.observeCertification(certificationParent)
+	}
+
 	// OBSERVATION COMES FIRST, BEFORE ANY FALLIBLE APPLICATION. uc is authenticated evidence
 	// (P-ctx, verified by BFTClient) about what the root chain certified; whether this node then
 	// manages to apply it is a separate question with a separate answer. Folding it in here means
@@ -696,6 +709,10 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		skipReason = nonVotingFollower
 		r.health.updateVoting(false, nonVotingFollower)
 		return nil
+	}
+	var certificationDeadline time.Time
+	if r.certificationInterval != nil {
+		certificationDeadline = r.certificationInterval.hold(certificationParent, r.leaseToken, time.Now())
 	}
 	if r.activation != nil {
 		var end func()
@@ -1045,6 +1062,15 @@ func (r *Round) HandleCertificate(ctx context.Context, uc *types.UnicityCertific
 		skipReason = readinessErr.Error()
 		r.recordReadinessAbstained(ctx, readinessErr)
 		return nil
+	}
+	if !certificationDeadline.IsZero() {
+		if err := r.waitToCertify(ctx, uc, certificationDeadline); err != nil {
+			if errors.Is(err, errAwaitSuperseded) {
+				skipReason = err.Error()
+				return nil
+			}
+			return fmt.Errorf("waiting to sign round %d: %w", exp.Round, err)
+		}
 	}
 	if err := r.revalidateUnderFinality(ctx, readinessTicket, uc); err != nil {
 		if errors.Is(err, errReadinessRevoked) {
