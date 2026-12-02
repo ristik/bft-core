@@ -19,7 +19,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/observability"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
-	constest "github.com/unicitynetwork/bft-core/core/rootchain/consensus/testutils"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/testutils/rootstorage"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
@@ -662,5 +662,5 @@ func (cl constLeader) UpdateWithTrustBase(trustBase types.RootTrustBase, current
 }
 
 func createStorage(t *testing.T, shardConf *types.PartitionDescriptionRecord, signers map[string]abcrypto.Signer, obs Observability) (PersistentStore, *partitions.Orchestration) {
-	return constest.CreateStorage(t, shardConf, signers, obs.Logger())
+	return rootstorage.CreateStorage(t, shardConf, signers, obs.Logger())
 }

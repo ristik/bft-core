@@ -23,6 +23,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/frontiertransport"
 	constest "github.com/unicitynetwork/bft-core/core/rootchain/consensus/testutils"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/testutils/rootstorage"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	rctest "github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
@@ -227,7 +228,7 @@ func activationManagers(t *testing.T, pdr *types.PartitionDescriptionRecord) ([]
 		ts, err := tbstore.NewTrustBaseStore(memorydb.New(), obs.Logger())
 		require.NoError(t, err)
 		require.NoError(t, ts.Store(trust))
-		db, orch := constest.CreateStorage(t, pdr, signers, obs.Logger())
+		db, orch := rootstorage.CreateStorage(t, pdr, signers, obs.Logger())
 		id := root.PeerConf.ID
 		cm, err := consensus.NewConsensusManager(id, ts, orch, mesh.Connect(id), root.Signer, db, obs,
 			consensus.WithConsensusParams(*params), consensus.WithFrontierSampler(consensus.DefaultFrontierSamplerConfig(trust)), consensus.WithFrontierSigning())

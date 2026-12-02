@@ -1,7 +1,11 @@
-package testutils
+package rootstorage
 
 import (
 	"crypto"
+	"log/slog"
+	"path/filepath"
+	"testing"
+
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -9,9 +13,6 @@ import (
 	testlogger "github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
-	"log/slog"
-	"path/filepath"
-	"testing"
 )
 
 func CreateStorage(t *testing.T, shardConf *types.PartitionDescriptionRecord, signers map[string]abcrypto.Signer, log *slog.Logger) (storage.BoltDB, *partitions.Orchestration) {
