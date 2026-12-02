@@ -246,6 +246,7 @@ class PublicRelayTest(unittest.TestCase):
             for params in (
                 [other_vault, slots, block],
                 [other_vault, checkpoint_slots, block],
+                [vault, slots[:1], block],
                 [vault, slots[:-1], block],
                 [vault, [*slots, slots[-1]], block],
                 [vault, slots[::-1], block],
