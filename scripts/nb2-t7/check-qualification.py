@@ -209,6 +209,16 @@ def checked_admission_binding(fee, peak, identity):
         raise SystemExit('admission release differs from the independently verified full campaign identity')
     if (fee.get('schema') != 'unicity-nb2-fee-v1' or peak.get('schema') != 'unicity-nb2-peak-v1' or binding != peak.get('binding')):
         raise SystemExit('admission release does not carry one B1 envelope binding')
+    bounds = fee.get('bounds') or {}
+    if 'admissionBoundsSha256' in binding or bounds.get('baseFeeRule') == 'd2-deployment-bound':
+        from sys import path
+        path.insert(0, str(Path(__file__).resolve().parents[2] / 'deploy/testnet/bridge/nb2'))
+        from admission_envelopes import digest as bounds_digest, valid_fee
+        asset = 'native-eoa' if binding.get('token') is None else 'erc20-exact'
+        if (bounds.get('baseFeeRule') != 'd2-deployment-bound' or
+                binding.get('admissionBoundsSha256') != bounds_digest({'fee': bounds, 'peak': peak.get('bounds')}) or
+                not valid_fee(bounds, asset)):
+            raise SystemExit('invalid deployment-bound B1 fee envelope in the verified release')
     return binding
 
 

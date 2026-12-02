@@ -86,8 +86,18 @@ for its deepest memory-using frame. The publisher checks the 1 MiB bound
 for every frame independently of peer and signed-transaction limits. It recomputes memory and the EIP-150 forwarding allowance and checks the quoted execution
 bound for each row. The review must substantiate the work counts against the
 pinned code, including cold access, proof decoding, verification, both settlement
-buffers and a simultaneous full seal. The fee envelope uses the D2 protocol maximum of `2^62` wei/gas. This holds across
-changes to the floor or denominator. Review the ERC20 runtime and log policy for an ERC20 release. The receipt rule must already protect its vault, recovery
+buffers and a simultaneous full seal. The `d2-protocol-maximum` fee rule uses
+the D2 protocol maximum of `2^62` wei/gas. For `d2-deployment-bound`, supply
+the certified pricing parent and the last qualified payout block in the fee
+bounds' `erc20Reference` field for either asset class. Its `d2` array covers
+successive child-block ranges ending at each `throughBlock`. Each range caps
+all senders' total ordinary gas in the parent with `maxOrdinaryGas` and gives
+the child floor bound in `floorWei` and the D2 `denominator`. Include
+scheduled policy changes and the reference parent's load. The publisher checks
+the pinned ordinary capacity and computes the worst-case base fee and bid.
+The SHA-256 of the compact, key-sorted object containing the `fee` and `peak`
+bounds becomes `admissionBoundsSha256` in both envelope bindings. Review the ERC20 runtime and log policy for an ERC20
+release. The receipt rule must already protect its vault, recovery
 contract and factory. Publication leaves `realValueAuthorized` false.
 
 Use `scripts/nb2-t7/check-qualification.py --admission-release ... --admission-identity ...` to include the
