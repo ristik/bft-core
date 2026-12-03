@@ -41,6 +41,7 @@ SETTLEMENT_WALLET_REVISIONS: frozenset[str] = frozenset({
     '7dccd090ce8f0950bbd0f1bf255b273c38a5889f',  # native-bridge-plugins#119
     'c415a013037db9cf78ad5ca2eb0e0cc93d68586b',  # native-bridge-plugins#122
     '7586560bd9d79aa2d1eb413134cefb2757b470e4',  # native-bridge-plugins#123
+    'f153a9914c12d12382bef8de5a6da62908b86a3c',  # native-bridge-plugins#124
 })
 STATE_READ_ONLY = False   # the lanes use seal receipts (section 12.2); a plain state() read is not evidence here
 # ureth flags that would stop a gateway node serving the wallet evidence (section 12.7 "Retention"): any of them makes the manifest refuse
