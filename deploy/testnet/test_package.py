@@ -3224,8 +3224,8 @@ class NB2DriverKeys(unittest.TestCase):
                 ('cert-batch-v2', release / 'cert-batch-v2-tip.json', {'sources': ureth}),
                 ('rsmt-member-v1', historical / 'rsmt-member-v1.json', {'sources': ureth}),
                 ('execution', historical / 'execution.json', {'rules': ureth}),
-                ('primitive-vectors', historical / 'primitive-vectors.json', {'artifacts': bft}),
-                ('registry-layout', historical / 'registry-layout.json', {'sources': bft, 'native': ureth}),
+                ('primitive-vectors', release / 'primitive-vectors-tip.json', {'artifacts': bft}),
+                ('registry-layout', release / 'registry-layout-tip.json', {'sources': bft, 'native': ureth}),
                 ('semantic-profile', release / 'semantic-profile-tip.json', {}),
             ):
                 with self.subTest(descriptor=name):
