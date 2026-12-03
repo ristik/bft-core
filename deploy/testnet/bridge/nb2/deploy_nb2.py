@@ -655,6 +655,8 @@ def run_deployment(gen, evidence_bin, qmax, output, *, wuct_instances=0):
     manifest = json.loads((gen / 'manifest.json').read_text())
     if not manifest.get('utb'):
         raise SystemExit('NB2 v1.1 requires a UTB generation')
+    if wuct_instances and not manifest.get('bridge_receipts'):
+        raise SystemExit('--wuct-instances requires a generation with the pinned v2 factory')
     global RELEASE_URETH, RELEASE_URETH_LOCK
     source = manifest['artifacts']['sources']['ureth']
     if manifest.get('bridge_receipts'):
