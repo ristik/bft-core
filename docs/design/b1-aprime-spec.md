@@ -128,16 +128,16 @@ precedes decoding/crypto. Malformed/OOG consume forwarded gas. Infrastructure
 errors have no EVM result (`Run` reports used=0). RSMT is unchanged, stateless,
 and does not authenticate its caller-supplied root; its maximum is 264,522.
 
-`b1ref/b1gen` independently constructs native CBOR, trees and real signatures
-without importing the oracle. `b1state/testdata/generate.go` independently
+`reference/sealregistry/b1gen` independently constructs native CBOR, trees and real signatures
+without importing the oracle. `evm/registry/projection/testdata/generate.go` independently
 constructs the profile/Update bytes, commitments and storage slots without
 importing `b1state`. Reproduce with:
 
 ```
-GOCACHE=/private/tmp/gocache-b1pr1 go test ./b1ref -run TestGeneratorDeterministic -update
-GOCACHE=/private/tmp/gocache-b1pr1 go run ./b1state/testdata/generate.go > b1state/testdata/projection.json
-GOCACHE=/private/tmp/gocache-b1pr1 go test ./b1state ./b1ref ./b1ref/b1gen -count=1
-GOCACHE=/private/tmp/gocache-b1pr1 python3 b1state/testdata/guard_mutations.py
+GOCACHE=/private/tmp/gocache-b1pr1 go test ./reference/sealregistry -run TestGeneratorDeterministic -update
+GOCACHE=/private/tmp/gocache-b1pr1 go run ./evm/registry/projection/testdata/generate.go > evm/registry/projection/testdata/projection.json
+GOCACHE=/private/tmp/gocache-b1pr1 go test ./evm/registry/projection ./reference/sealregistry ./reference/sealregistry/b1gen -count=1
+GOCACHE=/private/tmp/gocache-b1pr1 python3 evm/registry/projection/testdata/guard_mutations.py
 ```
 
 ## Explicit follow-up gates

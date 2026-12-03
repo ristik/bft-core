@@ -24,7 +24,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
 	"github.com/unicitynetwork/bft-core/internal/testutils/utbchain"
-	"github.com/unicitynetwork/bft-core/nb2ref"
+	"github.com/unicitynetwork/bft-core/reference/nativebridge"
 )
 
 // aggregator serves a store's history the way the patched aggregator does: GET ?from=E[&snapshotEnd=E&snapshotEntryId=0x..], the PR6 response.

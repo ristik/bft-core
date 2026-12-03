@@ -2,7 +2,7 @@
 name: testnet-bridge-pos
 on:
   pull_request:
-    paths: ['deploy/testnet/bridge/nb2/**', 'scripts/nb2-evidence/**', 'nb2ref/**', 'deploy/testnet/bridge/sdk_clients.py', 'deploy/testnet/bridge/deploy_bridge.py', 'deploy/testnet/bridge/build-bridge-image.py',
+    paths: ['deploy/testnet/bridge/nb2/**', 'scripts/nb2-evidence/**', 'reference/nativebridge/**', 'deploy/testnet/bridge/sdk_clients.py', 'deploy/testnet/bridge/deploy_bridge.py', 'deploy/testnet/bridge/build-bridge-image.py',
             'deploy/testnet/bridge/Dockerfile.tools',
             'deploy/testnet/bridge/pins.json', 'deploy/testnet/sdk-clients/**', 'scripts/dnb-tool/**', '.github/workflows/testnet-bridge-pos.yml',
             # bft-core#1091: the only --utb generation CI builds, and its pos-advance is the authorities' proof-verified advance on a UTB chain; a bft pin or a

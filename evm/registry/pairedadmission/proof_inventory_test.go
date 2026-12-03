@@ -2,12 +2,12 @@ package b1paired_test
 
 import (
 	"context"
-	"github.com/unicitynetwork/bft-core/evm/registry/projection"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection/entries"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/b1state"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
 )

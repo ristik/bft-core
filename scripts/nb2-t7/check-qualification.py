@@ -8,6 +8,13 @@ from pathlib import Path
 import subprocess
 
 DESCRIPTORS = ('cert-batch-v2', 'rsmt-member-v1', 'registry-layout', 'execution', 'build-index', 'primitive-vectors')
+# These names are part of the serialized release descriptors. Resolve moved
+# sources without changing the names or the digest of the evidence.
+BFT_DESCRIPTOR_PATHS = {
+    'b1ref/testdata/b1-vectors-anyage.json': 'reference/sealregistry/testdata/b1-vectors-anyage.json',
+    'b1registry/seal-registry.json': 'evm/registry/artifact/seal-registry.json',
+    'b1state/storage_spec.go': 'evm/registry/projection/storage_spec.go',
+}
 CASES = {
     'transfer-600': (44, 390_000_000),
     'transfer-600-split-1': (46, 395_000_000),
@@ -60,9 +67,14 @@ def source_file(checkout, revision, filename):
     return subprocess.check_output(['git', '-C', str(checkout), 'show', f'{revision}:{filename}'])
 
 
+def bft_descriptor_path(checkout, name):
+    moved = checkout / BFT_DESCRIPTOR_PATHS.get(name, name)
+    return moved if moved.is_file() else checkout / name
+
+
 def source_map(values, checkout, revision=None):
     for name, expected in values.items():
-        content = (checkout / name).read_bytes() if revision is None else source_file(checkout, revision, name)
+        content = bft_descriptor_path(checkout, name).read_bytes() if revision is None else source_file(checkout, revision, name)
         require(sha(content), expected, name)
 
 

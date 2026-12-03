@@ -2,8 +2,8 @@ package b1runtime_test
 
 import (
 	"context"
-	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection/authority"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection/entries"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3process"
 	"testing"
 

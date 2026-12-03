@@ -13,7 +13,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 
-	"github.com/unicitynetwork/bft-core/nb2ref"
+	"github.com/unicitynetwork/bft-core/reference/nativebridge"
 )
 
 // The reference side of the NB2-09 (bft-core#1105) live run: Γ built by the Go reference (the deployment encodes exactly these bytes, and the

@@ -2,7 +2,7 @@ name: testnet-bridge
 # Rehearse NB2 v1.1 on the container package with the pinned wallet.
 on:
   pull_request:
-    paths: ['deploy/testnet/bridge/**', 'scripts/dnb-tool/**', 'scripts/nb2-evidence/**', 'nb2ref/**', '.github/workflows/testnet-bridge.yml']
+    paths: ['deploy/testnet/bridge/**', 'scripts/dnb-tool/**', 'scripts/nb2-evidence/**', 'reference/nativebridge/**', '.github/workflows/testnet-bridge.yml']
   push:
     branches: ['tnb-rehearsal/**']
   workflow_dispatch:
