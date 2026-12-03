@@ -206,6 +206,58 @@ class PublicRelayTest(unittest.TestCase):
     def assert_result(self, method, params, result):
         self.assertEqual(self.rpc(method, params), (200, dict(jsonrpc='2.0', id='caller', result=result)))
 
+    def test_issuer_proofs_use_finalized_factory_roles_on_both_listeners(self):
+        from gateway import child_role_slot
+
+        path = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / VAULT_PROOF_CONFIG
+        factory, vault, recovery, foreign = ('0x' + f'{i:02x}' * 20 for i in range(1, 5))
+        roles = {child_role_slot(recovery): 4, child_role_slot(foreign): (1 << 248) + 3}
+        proof = {'accountProof': [], 'storageProof': []}
+        node = Node(answers={
+            'eth_getProof': {'result': proof},
+            'eth_getStorageAt': lambda params: {'result': f'0x{roles.get(params[1], 0):064x}'},
+        })
+        native = '0x' + '99' * 20
+        path.write_text(json.dumps({'chainId': 70, 'genesisHash': GENESIS, 'vaults': [native], 'factory': factory}))
+        guard = self.guard(node, proof_vault_file=path)
+        self.gateway(guard, proof_vault_file=path)
+        edge = self.url
+        block = {'blockHash': BLOCK, 'requireCanonical': True}
+        role_keys = [child_role_slot(vault), child_role_slot(recovery)]
+        accounting = [f'0x{i:064x}' for i in (0, 1, 2, 5)]
+        live_ids = [f'0x{i:064x}' for i in (80, 81)]
+
+        # Late activation needs no rewrite of the shared file or restart.
+        roles[role_keys[0]] = 3
+        for url in (edge, guard):
+            self.url = url
+            self.assert_result('eth_getProof', [factory, role_keys, block, [vault, recovery]], proof)
+            self.assertEqual(node.calls[-1], ('eth_getProof', [factory, role_keys, block]))
+            self.assert_result('eth_getProof', [vault, accounting, block], proof)
+            lookups = sum(method == 'eth_getStorageAt' for method, _ in node.calls)
+            self.assert_result('eth_getProof', [vault, live_ids, block], proof)
+            self.assertEqual(sum(method == 'eth_getStorageAt' for method, _ in node.calls), lookups)
+
+        for url in (edge, guard):
+            self.url = url
+            for params in ([foreign, accounting, block], [recovery, accounting, block],
+                           [vault, ['0x' + '99' * 32], block],
+                           [factory, ['0x' + '99' * 32], block, [vault]],
+                           [factory, role_keys, block], [foreign, role_keys, block, [vault, recovery]],
+                           [factory, [*role_keys, child_role_slot(foreign)], block, [vault, recovery, foreign]]):
+                self.assertEqual(self.rpc('eth_getProof', params)[0], 400, params)
+        self.url = edge
+        self.assertEqual(self.rpc('eth_getStorageAt', [factory, role_keys[0], 'finalized', vault])[0], 400)
+        lookups = [params for method, params in node.calls if method == 'eth_getStorageAt']
+        self.assertTrue(lookups)
+        self.assertTrue(all(len(params) == 3 and params[0] == factory and params[2] == 'finalized' for params in lookups))
+
+        from gateway import Limiter
+        self.server.role_limit = Limiter(0, 1, 0, 1)
+        self.assertEqual(self.rpc('eth_getProof', ['0x' + '12' * 20, accounting, block])[0], 400)
+        self.assertEqual(self.rpc('eth_getProof', ['0x' + '13' * 20, accounting, block])[0], 429)
+        self.assert_result('eth_getProof', [vault, live_ids, block], proof)
+
     def test_vault_proof_requires_exact_request_and_matching_generation_pins_at_both_listeners(self):
         path = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / VAULT_PROOF_CONFIG
         vault = '0x' + 'aB' * 20
