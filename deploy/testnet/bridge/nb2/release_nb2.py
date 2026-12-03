@@ -465,7 +465,7 @@ def block_rate(gen, package, record, sources=None, settlement_evidence=None):
     return rate
 
 
-def bind_settlement(fee, peak, rate, ordinary_capacity):
+def bind_settlement(fee, peak, rate, package, profile_bytes):
     """Verify qualification against the deployment and bind the policy the wallet must enforce."""
     bounds = peak.get('bounds')
     if bounds is None:
@@ -490,8 +490,7 @@ def bind_settlement(fee, peak, rate, ordinary_capacity):
             fee_curve['perPeriod'] < 1 or fee_curve['periodMs'] > interval):
         raise SystemExit('qualified fees do not cover the certified blocks in the service horizon')
     ref = f['erc20Reference']
-    if ref['ordinaryGasCapacity'] != ordinary_capacity:
-        raise SystemExit('D2 qualification gas capacity differs from the pinned block profile')
+    b1_admission.verify_d2_profile(profile_bytes, package.get('config_sha256', {}).get('b1-profile.json'))
     if ref['throughBlock'] - ref['block'] < blocks:
         raise SystemExit('D2 qualification does not cover the certified blocks in the service horizon')
     binding = {**fee['binding'], 'blockRateSha256': b1_admission.digest(rate)}
@@ -527,7 +526,7 @@ def build(gen, record, image_id, services, *, limits=None, qualification=None, s
         fee, peak = admission_envelopes(package, record, sources, '0x' + hashlib.sha256(profile_bytes).hexdigest(), limits_bound,
             ranges, ordinary, qualification, {'sealing': peak['sample'], 'backlog': backlog, 'workloads': fee['workloads']},
             seal_spacing_blocks=rate['sealSpacingBlocks'])
-        bind_settlement(fee, peak, rate, b1['ordinaryCapacity'])
+        bind_settlement(fee, peak, rate, package, profile_bytes)
     return {
         'schema': 'unicity-nb2-release', 'version': '1.1', 'status': PROVISIONAL, 'realValueAuthorized': False,
         'package': {'generation': package['generation'], 'chainId': package['chain_id'], 'genesisHash': package['genesis_hash'],

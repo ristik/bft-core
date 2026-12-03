@@ -212,7 +212,7 @@ def publish(gen, release, qualification, *, erc20_evidence=None, native_release=
     if any(digest(v) != digest(installed_binding.get(k)) for k, v in fee['binding'].items()
            if k not in ('calibrationSha256', 'admissionBoundsSha256')):
         raise SystemExit('qualification changed the installed release identity')
-    bind_settlement(fee, peak, rate, json.loads(profile_bytes)['ordinaryCapacity'])
+    bind_settlement(fee, peak, rate, package, profile_bytes)
     if old_binding.get('blockRateSha256', fee['binding']['blockRateSha256']) != fee['binding']['blockRateSha256']:
         raise SystemExit('qualification changed the installed settlement policy')
     return {**checked, 'pins': pins, 'realValueAuthorized': False, 'feeEnvelope': fee, 'peakWindowEnvelope': peak, 'blockRate': rate,

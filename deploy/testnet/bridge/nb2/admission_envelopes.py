@@ -11,6 +11,9 @@ MAX_CALLDATA = 393_216
 MAX_SIGNED = 524_288
 MAX_FRAME = 1_048_576
 MAX_BASE_FEE = 2**62
+D2_DENOMINATOR = 8
+D2_ORDINARY_CAPACITY = 60_000_000
+D2_BASE_FEE_CEILING = 2_000_000
 BASE_SPEC = 'docs/design/nb2-continuation-v1.1.md'
 HOLDER_SPEC = 'docs/design/nb2-continuation-v1.1-holder-commitment.md'
 
@@ -40,6 +43,15 @@ def arrival(bound):
     return isinstance(bound, dict) and integer(bound.get('burst'), 0) and integer(bound.get('periodMs'), 1) and integer(bound.get('perPeriod'), 0)
 
 
+def verify_d2_profile(profile_bytes, pinned_sha256):
+    """Verify the B1 profile bytes used to derive the D2 gas target."""
+    if profile_bytes is None or hashlib.sha256(profile_bytes).hexdigest() != pinned_sha256:
+        raise SystemExit('D2 block profile differs from the pinned generation')
+    profile = json.loads(profile_bytes)
+    if not isinstance(profile, dict) or not integer(profile.get('ordinaryCapacity'), D2_ORDINARY_CAPACITY, D2_ORDINARY_CAPACITY):
+        raise SystemExit('D2 qualification requires 60000000 ordinary gas capacity in the pinned block profile')
+
+
 def valid_deployment_fee(fee):
     """Bound each child using the maximum total ordinary gas of its parent."""
     ref = fee.get('erc20Reference')
@@ -48,7 +60,7 @@ def valid_deployment_fee(fee):
     block, end, capacity = (ref.get(k) for k in ('block', 'throughBlock', 'ordinaryGasCapacity'))
     erc20 = fee['assetClass'] == 'erc20-exact'
     if (not integer(block, 0) or not integer(end, block + (1579 if erc20 else 1)) or end - block > 100_000 or
-            not integer(capacity, MAX_GAS if erc20 else 2) or capacity % 2 or not isinstance(ref.get('d2'), list) or not ref['d2'] or
+            not integer(capacity, D2_ORDINARY_CAPACITY, D2_ORDINARY_CAPACITY) or not isinstance(ref.get('d2'), list) or not ref['d2'] or
             not wei(ref.get('baseFeeWei'), 1, int(fee['baseFeeCeilingWei'])) or
             not wei(ref.get('liveFeeWei')) or not wei(ref.get('liveTipWei'))):
         return False
@@ -60,14 +72,15 @@ def valid_deployment_fee(fee):
     base, target = int(ref['baseFeeWei']), capacity // 2
     for row in ref['d2']:
         if (not isinstance(row, dict) or not integer(row.get('throughBlock'), block + 1, end) or
-                not integer(row.get('maxOrdinaryGas'), 0, capacity) or not integer(row.get('denominator'), 1) or
-                not wei(row.get('floorWei'), 1, MAX_BASE_FEE)):
+                not integer(row.get('maxOrdinaryGas'), 0, capacity) or
+                not integer(row.get('denominator'), D2_DENOMINATOR, D2_DENOMINATOR) or
+                not wei(row.get('floorWei'), 1, ceiling)):
             return False
         floor = int(row['floorWei'])
         excess = row['maxOrdinaryGas'] - target
         for _ in range(block, row['throughBlock']):
             if excess > 0:
-                base += max(1, base * excess // (target * row['denominator']))
+                base += max(1, base * excess // (target * D2_DENOMINATOR))
             base = min(MAX_BASE_FEE, max(base, floor))
             if base > ceiling:
                 return False
@@ -90,7 +103,8 @@ def valid_fee(fee, asset):
             integer(fee.get('maxCalls'), 1) and integer(fee.get('maxBlocks'), 1, 100000) and integer(fee.get('maxTimeMs'), 1) and
             arrival(fee.get('maxBlocksInWindow')) and integer(fee.get('ordinaryAttempts'), 0) and
             ((fee.get('baseFeeRule') == 'd2-protocol-maximum' and fee.get('baseFeeCeilingWei') == str(MAX_BASE_FEE)) or
-             (fee.get('baseFeeRule') == 'd2-deployment-bound' and wei(fee.get('baseFeeCeilingWei'), 1, MAX_BASE_FEE) and valid_deployment_fee(fee))))
+             (fee.get('baseFeeRule') == 'd2-deployment-bound' and wei(fee.get('baseFeeCeilingWei'), 1, D2_BASE_FEE_CEILING)
+              and valid_deployment_fee(fee))))
 
 
 def valid_peak(peak, erc20):

@@ -137,11 +137,14 @@ pinned code, including cold access, proof decoding, verification, both settlemen
 buffers and a simultaneous full seal. For `d2-deployment-bound`, supply
 the certified pricing parent and the last qualified payout block in the fee
 bounds' `erc20Reference` field for either asset class. Its `d2` array covers
-successive child-block ranges ending at each `throughBlock`. Each range caps
-all senders' total ordinary gas in the parent with `maxOrdinaryGas` and gives
-the child floor bound in `floorWei` and the D2 `denominator`. Include
-scheduled policy changes and the reference parent's load. The publisher checks
-the pinned ordinary capacity and computes the worst-case base fee and bid.
+successive child-block ranges ending at each `throughBlock`. Each range gives
+a reviewed bound on all senders' ordinary gas in the parent in `maxOrdinaryGas`,
+the child floor bound in `floorWei` and the D2 `denominator`. Each interval must
+use denominator 8. The publisher checks `ordinaryGasCapacity` against the
+generation's pinned B1 profile and requires 60,000,000, giving a D2 target of
+30,000,000 gas. Include scheduled policy changes and the reference parent's
+load when bounding `maxOrdinaryGas`. The starting fee, every floor and the
+worst-case base fee must fit the reviewed ceiling of at most 2,000,000 wei/gas.
 The SHA-256 of the compact, key-sorted object containing the `fee` and `peak`
 bounds becomes `admissionBoundsSha256` in both envelope bindings. Review the ERC20 runtime and log policy for an ERC20
 release. The receipt rule must already protect its vault, recovery
@@ -149,6 +152,9 @@ contract and factory. Publication leaves `realValueAuthorized` false.
 
 Use `scripts/nb2-t7/check-qualification.py --admission-release ... --admission-identity ...` to include the
 envelopes in the campaign evidence when the wallet and deployment pins match.
+For deployment-bound fees, pass the generation's `network/b1-profile.json`
+with `--admission-block-profile`. The checker verifies its checksum against
+the independently pinned binding before using the profile's capacity.
 
 The release is marked `testnet-provisional` and `realValueAuthorized: false`.
 The samples set a disposable test-value envelope. Sustained peak recovery, live
