@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the pinned reference-wallet smoke through a disposable generation's gateway."""
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -30,6 +31,7 @@ def main():
     services = active_services(gen, vr_pos=vr_pos)
     authority = execution_rpc(gen, 'ureth1', services['ureth1'], vr_pos=vr_pos)
     network = authority.network or validators_network(gen)
+    release_sha256 = hashlib.sha256((gen / 'bridge/nb2/public/nb2-release.json').read_bytes()).hexdigest()
     command = [
         'docker', 'run', '--rm', '--read-only', '--network', network, '--user', '10001:10001',
         '-e', 'HOME=/tmp/home', '--tmpfs', '/tmp', '-v', f'{gen / "bridge"}:/work',
@@ -38,7 +40,8 @@ def main():
     ]
 
     def run(phase):
-        return subprocess.check_output([*command, phase, '/work/nb2/wallet-smoke-private', rpc, authority.url], text=True).strip()
+        return subprocess.check_output([*command, phase, '/work/nb2/wallet-smoke-private', rpc, authority.url, release_sha256],
+                                       text=True).strip()
 
     if a.phase in ('all', 'mint'):
         key_address = run('key')

@@ -1,6 +1,6 @@
 /** Exercise the pinned reference wallet through the package gateway using disposable test value. */
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -15,14 +15,23 @@ import {
 } from '../../../wallet/core.js';
 import type { PayerPolicy } from '../../../wallet/recovery.js';
 
-const [phase, work, rpc, authority] = process.argv.slice(2);
+const [phase, work, rpc, authority, releaseSha256] = process.argv.slice(2);
 const hex = (bytes: Uint8Array) => '0x' + toHex(bytes);
 const key = join(work, 'test-key');
 const pub = '/work/nb2/public';
 const releasePath = join(pub, 'nb2-release.json');
-const deployment = JSON.parse(readFileSync(releasePath, 'utf8'));
+const releaseBytes = readFileSync(releasePath);
+assert.equal(createHash('sha256').update(releaseBytes).digest('hex'), releaseSha256);
+const deployment = JSON.parse(releaseBytes.toString('utf8'));
 assert.equal(deployment.status, 'testnet-provisional');
 assert.equal(deployment.realValueAuthorized, false);
+assert.equal(deployment.pins.erc20, undefined);
+if (deployment.admissionEnvelope !== undefined) {
+  assert.equal(deployment.admissionEnvelope.qualification, 'unqualified');
+  assert.equal(deployment.admissionEnvelope.bounds, null);
+  assert.equal(deployment.admissionEnvelope.binding.token, null);
+  assert.equal(deployment.admissionEnvelope.binding.tokenRuntime, null);
+}
 
 if (phase === 'key') {
   if (!existsSync(key)) writeFileSync(key, randomBytes(32), { mode: 0o600, flag: 'wx' });
@@ -45,9 +54,10 @@ async function walk(stage: string) {
   assert.equal(genesis.hash.toLowerCase(), deployment.package.genesisHash.toLowerCase());
   const aggregator = rpc.replace(/\/$/, '') + '/aggregator';
   const gatewayAgg = new GatewayAggregator(aggregator);
+  const releasePin = { releaseSha256 };
   const wallet = new Wallet(join(work, 'wallet'), readFileSync(key), {
     release: releasePath, trustBundle: join(pub, 'trust-base.bundle.cbor'),
-    trustPin: join(pub, 'trust-base.genesis.entryid'), rpc, aggregator,
+    trustPin: join(pub, 'trust-base.genesis.entryid'), rpc, aggregator, ...releasePin,
   });
   await wallet.open({ aggregator: gatewayAgg, trustFreshnessMs: deployment.trust.freshnessMs });
 
