@@ -94,11 +94,24 @@ class LivenessWatchTest(unittest.TestCase):
 
     def test_optional_certified_tip_reports_degraded_while_shards_keep_their_state(self):
         baseline = self.evaluate()
-        self.snapshot['certified-tip'] = {'healthy': False}
+        generation = 'tn-watch'
+        genesis = '0x' + '11' * 32
+        services = {f'pod{i}': {} for i in range(1, 5)}
+        services['certified-tip'] = {}
+        compose = {'name': generation, 'services': services}
+        with (patch.object(watch, 'load_compose', return_value=compose),
+              patch.object(watch.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '')),
+              patch('public_routes.certified_tip_health') as tip):
+            tip.return_value = {'genesis': '0x' + '22' * 32}
+            mismatched = watch.collect(Path('.'), generation, 4, genesis)
+            tip.return_value = {'genesis': genesis}
+            matched = watch.collect(Path('.'), generation, 4, genesis)
+        self.snapshot['certified-tip'] = mismatched['certified-tip']
         paused = self.evaluate()
         self.assertEqual(paused['checks']['certified-tip']['state'], 'degraded')
+        self.assertIn('genesis differs', paused['checks']['certified-tip']['reason'])
         self.assertEqual({k: v for k, v in paused['checks'].items() if k != 'certified-tip'}, baseline['checks'])
-        self.snapshot['certified-tip'] = {'healthy': True}
+        self.snapshot['certified-tip'] = matched['certified-tip']
         self.assertEqual(self.evaluate(previous=paused)['checks']['certified-tip']['state'], 'ok')
 
     def test_healthy(self):
@@ -431,7 +444,7 @@ class LivenessWatchTest(unittest.TestCase):
                   subprocess.CompletedProcess([], 0, f'{container} metrics1\n'),
                   subprocess.CompletedProcess([], 0, b'{}'),
               ]) as run):
-            self.assertEqual({'1': {}}, watch.collect(Path('.'), 'test', 1))
+            self.assertEqual({'1': {}}, watch.collect(Path('.'), 'test', 1, '0x' + '11' * 32))
         self.assertEqual(['docker', '--host', 'unix:///var/run/docker.sock', 'exec', container, 'python3', '-B', '-c'],
                          run.call_args.args[0][:8])
 

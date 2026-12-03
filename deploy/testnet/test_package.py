@@ -2350,7 +2350,7 @@ class NB2Release(unittest.TestCase):
                              image=self.IMAGE, volumes=['./network:/network:ro'])
             generate.write(gen / 'compose.yaml', {'services': {
                 **self.services(), **{f'shard{i}': shard for i in range(1, 5)},
-                'certified-tip': {'image': self.IMAGE, 'environment': {'EXECUTION_GENESIS': genesis}}}})
+                'certified-tip': {'image': self.IMAGE, 'environment': {'EXECUTION_GENESIS': genesis, 'VALIDATORS': '4'}}}})
             image = json.loads((art / 'bridge-images.json').read_text())
             image['sources']['native-bridge-plugins'] = wallet
             generate.write(art / 'bridge-images.json', image)
@@ -2364,6 +2364,10 @@ class NB2Release(unittest.TestCase):
             release = self.build(gen, art, graph)
             self.assertNotIn('admissionMode', release)
             self.assertNotIn('certifiedTip', release)
+            input_path, review_path, output_path = gen / 'release.json', gen / 'review.json', gen / 'paced.json'
+            generate.write(input_path, release)
+            installed = gen / 'bridge/nb2/deployment-release.sha256'
+            installed.write_text(hashlib.sha256(input_path.read_bytes()).hexdigest() + '\n')
             review = {'schema': 'unicity-nb2-settlement-policy-v1', 'genesis': genesis,
                       'observationFreshness': {'tipSourcePolicySha256': m.b1_admission.digest({'publicKey': tip_key}),
                           'maxTipLagBlocks': 0, 'walletCheck': 'certified-tip-ancestry-v1', 'walletRevision': wallet},
@@ -2373,7 +2377,8 @@ class NB2Release(unittest.TestCase):
             evidence = raw, '0x' + hashlib.sha256(raw).hexdigest()
 
             def publish(doc=release, policy=evidence):
-                return publish_admission.publish_paced_native_test(gen, doc, 'pos.example.net', policy)
+                return publish_admission.publish_paced_native_test(
+                    gen, (json.dumps(doc, indent=2) + '\n').encode(), 'pos.example.net', policy)
 
             with patch.object(m, 'PACED_NATIVE_TEST_WALLET_REVISIONS', frozenset()):
                 with self.assertRaisesRegex(SystemExit, 'wallet revision is not approved'):
@@ -2388,8 +2393,6 @@ class NB2Release(unittest.TestCase):
                     'observationFreshness': review['observationFreshness'], 'finalSettlement': review['finalSettlement']})
                 for name in ('feeEnvelope', 'peakWindowEnvelope', 'pins'):
                     self.assertEqual(published[name], release[name])
-                input_path, review_path, output_path = gen / 'release.json', gen / 'review.json', gen / 'paced.json'
-                generate.write(input_path, release)
                 review_path.write_bytes(raw)
                 with patch('sys.argv', ['publish_admission.py', str(gen), str(input_path), str(output_path),
                             '--paced-native-test', '--tip-hostname', 'pos.example.net', '--settlement-policy',
@@ -2424,6 +2427,20 @@ class NB2Release(unittest.TestCase):
                 for name in ('realValueAuthorized', 'feeEnvelope', 'peakWindowEnvelope'):
                     with self.subTest(missing=name), self.assertRaises(SystemExit):
                         publish({k: v for k, v in release.items() if k != name})
+                for location, name, value in (
+                    ('recovery', 'ranges', []), ('pins', 'userGasLimit', '100'),
+                    ('pins', 'maxEncodedTxBytes', 12), ('limits', 'calldataBytes', {'value': 1}),
+                ):
+                    doc = copy.deepcopy(release)
+                    doc[location][name] = value
+                    with self.subTest(field=name), self.assertRaisesRegex(SystemExit, 'installed deployment release digest'):
+                        publish(doc)
+                generate.write(deployment, {**graph, 'erc20': {'assets': {'wrapped': {'fundingQualified': True}}}})
+                with self.assertRaisesRegex(SystemExit, 'deployment funding flags false'):
+                    publish()
+                generate.write(deployment, {**graph, 'erc20': {'assets': {'wrapped': {'fundingQualified': False}}}})
+                self.assertEqual(publish(), published)
+                generate.write(deployment, graph)
                 with self.assertRaisesRegex(SystemExit, 'independently reviewed digest'):
                     publish(policy=(raw, '0x' + '00' * 32))
                 generate.write(manifest, {**package, 'nb2': {'seal_spacing_blocks': 0}})
@@ -4628,14 +4645,30 @@ class StagingKnobs(unittest.TestCase):
             gen.mkdir()
             with patch.object(self, 'images', return_value={**self.images(), 'certified-tip': image}):
                 normal = self.topo()
-                enabled = self.topo(certified_tip_genesis=genesis, port_offset=3000)
+                boot = self.topo(certified_tip=True, vr_pos=True, port_offset=3000)
+                enabled = self.topo(certified_tip=True, certified_tip_genesis=genesis, vr_pos=True, port_offset=3000)
             self.assertNotIn('certified-tip', normal['services'])
+            self.assertNotIn('tip-peers', normal['networks'])
+            generate.check_authorities_unchanged(boot, enabled, 4)
+            self.assertNotIn('certified-tip', boot['services'])
+            self.assertEqual(enabled['networks']['tip-peers'], {'internal': True})
+            for i in range(1, 5):
+                pod = enabled['services'][f'pod{i}']
+                peer = enabled['services'][f'tip-peer{i}']
+                self.assertEqual(pod['networks']['tip-peers'], {'aliases': [f'tip-peer{i}']})
+                self.assertEqual(peer['network_mode'], f'service:pod{i}')
+                self.assertEqual(peer['environment'], {'TN_TIP_PEER_ALIAS': f'tip-peer{i}',
+                                                      'TN_TIP_EXECUTION_RPC': 'http://127.0.0.1:8545'})
+                self.assertNotIn('ports', peer)
+                self.assertNotIn('ports', pod)
             tip = enabled['services']['certified-tip']
             self.assertEqual(tip['image'], image)
             self.assertEqual(tip['restart'], 'unless-stopped')
             self.assertEqual(tip['user'], f'{generate.TIP_UID}:{generate.TIP_UID}')
             self.assertTrue(tip['read_only'])
-            self.assertEqual(tip['environment'], {'EXECUTION_GENESIS': genesis})
+            self.assertEqual(tip['environment'], {'EXECUTION_GENESIS': genesis, 'VALIDATORS': '4'})
+            self.assertEqual(tip['networks'], ['tip-peers', 'edge'])
+            self.assertNotIn('tip-peers', enabled['services']['rpc']['networks'])
             self.assertEqual(tip['healthcheck']['test'], ['CMD', '/certified-tip', 'healthcheck'])
             self.assertEqual(tip['volumes'], [f'./{generate.TIP_KEY}:/run/certified-tip.key:ro'])
             for name, service in enabled['services'].items():

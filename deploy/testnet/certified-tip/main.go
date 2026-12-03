@@ -1,5 +1,5 @@
-// The generation's NB2 certified-tip endpoint. The wallet verifies the certificate
-// and its header binding independently of the signature made here.
+// The generation's NB2 certified-tip endpoint. Validator corroboration and
+// header binding gate the attestation. Wallets verify root signatures themselves.
 package main
 
 import (
@@ -16,16 +16,21 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	secp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
+	eth "github.com/ethereum/go-ethereum/core/types"
+	ab "github.com/unicitynetwork/bft-go-base/types"
 )
 
 const (
 	listen          = ":8546"
 	lifetime        = time.Second
-	maxReply        = 8 << 20
+	pollEvery       = 250 * time.Millisecond
+	pollTimeout     = 500 * time.Millisecond
+	maxReply        = 256 << 10
 	tipMethod       = "unicity_getCertifiedTipV1"
 	companionMethod = "unicity_getSealCompanionV1"
 )
@@ -39,20 +44,38 @@ type request struct {
 	Params  json.RawMessage `json:"params"`
 }
 
-type head struct {
-	Number     string `json:"number"`
-	Hash       string `json:"hash"`
-	ParentHash string `json:"parentHash"`
-	Timestamp  string `json:"timestamp"`
+type candidate struct {
+	Genesis   string          `json:"genesis"`
+	Parent    json.RawMessage `json:"parent"`
+	Child     json.RawMessage `json:"child"`
+	Witnesses []string        `json:"witnesses"`
+}
+
+type certifiedHead struct {
+	number        uint64
+	parent, child string
+	witnessDigest [32]byte
+}
+
+type snapshot struct {
+	head        certifiedHead
+	proof       candidate
+	attestation map[string]string
+	expires     time.Time
 }
 
 type service struct {
-	rpcURL  string
+	peers   []string
 	client  *http.Client
 	genesis string
 	key     *secp.PrivateKey
 	slots   chan struct{}
 	now     func() time.Time
+
+	mu       sync.Mutex
+	latest   *snapshot
+	recent   []*snapshot // keep evidence for attestations that can still be in use
+	lastHead certifiedHead
 }
 
 func hexBytes(s string, size int) []byte {
@@ -73,85 +96,171 @@ func quantity(s string) (uint64, error) {
 	return strconv.ParseUint(s[2:], 16, 64)
 }
 
-func (s *service) rpc(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
-	body, err := json.Marshal(request{"2.0", json.RawMessage("1"), method, params})
+// readCandidate opens the headers and bound witness fields. A validator's
+// possession of a structurally valid witness is not enough on its own: sample
+// requires independently agreeing validators before it publishes the evidence.
+func (s *service) readCandidate(ctx context.Context, peer string, now time.Time) (snapshot, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, peer, nil)
 	if err != nil {
-		return nil, err
+		return snapshot{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.rpcURL, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, err
+		return snapshot{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, errUnavailable
+		return snapshot{}, errUnavailable
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxReply+1))
-	if err != nil || len(raw) > maxReply {
-		return nil, errUnavailable
+	var proof candidate
+	if err != nil || len(raw) > maxReply || json.Unmarshal(raw, &proof) != nil ||
+		proof.Genesis != s.genesis || len(proof.Witnesses) != 2 {
+		return snapshot{}, errUnavailable
 	}
-	var reply struct {
-		Result json.RawMessage `json:"result"`
-		Error  json.RawMessage `json:"error"`
+	var parent, child eth.Header
+	if json.Unmarshal(proof.Parent, &parent) != nil || json.Unmarshal(proof.Child, &child) != nil ||
+		!parent.Number.IsUint64() || !child.Number.IsUint64() || child.Number.Uint64() < 2 ||
+		parent.Number.Uint64() != child.Number.Uint64()-1 ||
+		child.Time > uint64(now.Unix()+1) || uint64(now.Unix()) > child.Time+5 {
+		return snapshot{}, errUnavailable
 	}
-	if json.Unmarshal(raw, &reply) != nil || len(reply.Result) == 0 || len(reply.Error) != 0 {
-		return nil, errUnavailable
+	parentHash, childHash := parent.Hash(), child.Hash()
+	if child.ParentHash != parentHash {
+		return snapshot{}, errUnavailable
 	}
-	return reply.Result, nil
+	ucBytes, ucErr := hex.DecodeString(strings.TrimPrefix(proof.Witnesses[0], "0x"))
+	record, recordErr := hex.DecodeString(strings.TrimPrefix(proof.Witnesses[1], "0x"))
+	var uc ab.UnicityCertificate
+	recordHash := sha256.Sum256(record)
+	if ucErr != nil || recordErr != nil || len(record) == 0 || len(record) > 4096 ||
+		!strings.HasPrefix(proof.Witnesses[0], "0x") || !strings.HasPrefix(proof.Witnesses[1], "0x") ||
+		ab.Cbor.Unmarshal(ucBytes, &uc) != nil || uc.InputRecord == nil ||
+		!bytes.Equal(uc.InputRecord.BlockHash, parentHash[:]) ||
+		!bytes.Equal(uc.InputRecord.Hash, parent.Root[:]) || !bytes.Equal(uc.TRHash, recordHash[:]) {
+		return snapshot{}, errUnavailable
+	}
+	// Re-encode just the checked headers; arbitrary RPC response fields cannot
+	// change the reply picked from the agreeing validators.
+	proof.Parent, _ = json.Marshal(&parent)
+	proof.Child, _ = json.Marshal(&child)
+	return snapshot{head: certifiedHead{parent.Number.Uint64(), parentHash.Hex(), childHash.Hex(), sha256.Sum256(ucBytes)},
+		proof: proof}, nil
 }
 
-func (s *service) attestation(ctx context.Context) (map[string]string, error) {
-	// Bind N to the parent of the latest canonical child. For lag zero, wait if
-	// that child has not published its certificate companion yet.
+func (s *service) sample(ctx context.Context) {
 	start := s.now()
-	raw, err := s.rpc(ctx, "eth_getBlockByNumber", json.RawMessage(`["latest",false]`))
-	var child head
-	if err != nil || json.Unmarshal(raw, &child) != nil {
-		return nil, errUnavailable
+	ctx, cancel := context.WithTimeout(ctx, pollTimeout)
+	defer cancel()
+	results := make(chan snapshot, len(s.peers))
+	for _, peer := range s.peers {
+		go func() {
+			result, _ := s.readCandidate(ctx, peer, start)
+			results <- result
+		}()
 	}
-	number, err := quantity(child.Number)
-	stamp, stampErr := quantity(child.Timestamp)
-	parent := hexBytes(child.ParentHash, 32)
-	if err != nil || number < 2 || parent == nil || hexBytes(child.Hash, 32) == nil ||
-		stampErr != nil || stamp > uint64(start.Unix()+1) || uint64(start.Unix()) > stamp+5 {
-		return nil, errUnavailable
-	}
-	raw, err = s.rpc(ctx, companionMethod, json.RawMessage(`["`+child.Hash+`"]`))
-	var certificate struct {
-		Status    string `json:"status"`
-		Companion struct {
-			Witnesses []string `json:"witnesses"`
-		} `json:"companion"`
-	}
-	expiry := start.Add(lifetime)
-	if err != nil || json.Unmarshal(raw, &certificate) != nil || certificate.Status != "found" ||
-		len(certificate.Companion.Witnesses) < 2 || len(certificate.Companion.Witnesses[0]) <= 2 ||
-		len(certificate.Companion.Witnesses[1]) <= 2 || !s.now().Before(expiry) {
-		return nil, errUnavailable
+	answers := 0
+	var highest uint64
+	votes := make(map[certifiedHead]int)
+	proofs := make(map[certifiedHead]snapshot)
+	for range s.peers {
+		result := <-results
+		if result.head.number != 0 {
+			answers++
+			highest = max(highest, result.head.number)
+			votes[result.head]++
+			proofs[result.head] = result
+		}
 	}
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.latest = nil
+	now := s.now()
+	for len(s.recent) > 0 && !now.Before(s.recent[0].expires) {
+		s.recent[0] = nil
+		s.recent = s.recent[1:]
+	}
+	quorum := 2*len(s.peers)/3 + 1
+	support := max(2, len(s.peers)-quorum+1)
+	expiry := start.Add(lifetime)
+	if answers < quorum || !now.Before(expiry) {
+		return
+	}
+	var chosen snapshot
+	for head, count := range votes {
+		if head.number == highest && count >= support {
+			if chosen.head.number != 0 {
+				return
+			}
+			chosen = proofs[head]
+		}
+	}
+	if chosen.head.number == 0 || chosen.head.number < s.lastHead.number ||
+		(chosen.head.number == s.lastHead.number && chosen.head.parent != s.lastHead.parent) {
+		return
+	}
+	chosen.attestation = s.sign(chosen.head, expiry)
+	if chosen.attestation == nil {
+		return
+	}
+	chosen.expires = expiry
+	s.lastHead, s.latest = chosen.head, &chosen
+	s.recent = append(s.recent, s.latest)
+}
+
+func (s *service) sign(head certifiedHead, expiry time.Time) map[string]string {
 	// SHA-256(domain || genesis || BE64(N) || hash || BE64(lag) || BE64(expiry)).
 	message := append([]byte("nb2/certified-tip/v1"), hexBytes(s.genesis, 32)...)
-	message = binary.BigEndian.AppendUint64(message, number-1)
-	message = append(message, parent...)
+	message = binary.BigEndian.AppendUint64(message, head.number)
+	message = append(message, hexBytes(head.parent, 32)...)
 	message = binary.BigEndian.AppendUint64(message, 0)
 	message = binary.BigEndian.AppendUint64(message, uint64(expiry.UnixMilli()))
 	digest := sha256.Sum256(message)
 	signature := ecdsa.SignCompact(s.key, digest[:], true)
 	recovery := signature[0] - 31
 	if recovery > 1 {
-		return nil, errUnavailable
+		return nil
 	}
 	return map[string]string{
-		"number": "0x" + strconv.FormatUint(number-1, 16), "hash": child.ParentHash,
+		"number": "0x" + strconv.FormatUint(head.number, 16), "hash": head.parent,
 		"validUntilMs": "0x" + strconv.FormatInt(expiry.UnixMilli(), 16),
 		"signature":    "0x" + hex.EncodeToString(append(signature[1:], recovery)),
-	}, nil
+	}
+}
+
+func (s *service) response(method, selector string) any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if method == tipMethod || method == "eth_blockNumber" {
+		if s.latest == nil || !now.Before(s.latest.expires) {
+			return nil
+		}
+		if method == tipMethod {
+			return s.latest.attestation
+		}
+		return "0x" + strconv.FormatUint(s.latest.head.number+1, 16)
+	}
+	for i := len(s.recent) - 1; i >= 0; i-- {
+		item := s.recent[i]
+		if !now.Before(item.expires) {
+			break
+		}
+		if method == companionMethod && selector == item.head.child {
+			return map[string]any{"status": "found", "companion": map[string]any{"witnesses": item.proof.Witnesses}}
+		}
+		if method == "eth_getBlockByNumber" {
+			number, _ := quantity(selector)
+			if number == item.head.number {
+				return item.proof.Parent
+			}
+			if number == item.head.number+1 {
+				return item.proof.Child
+			}
+		}
+	}
+	return nil
 }
 
 func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -163,11 +272,9 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
-		if _, err := s.attestation(ctx); err != nil {
+		if s.response(tipMethod, "") == nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -197,20 +304,23 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		result, err = s.attestation(ctx)
+		result = s.response(tipMethod, "")
 	case "eth_blockNumber", "eth_getBlockByNumber", companionMethod:
-		// The SDK opens the attested header and the child's companion here.
-		// The gateway applies its existing method, parameter and response limits.
+		// The wallet opens the evidence retained with its attested header.
 		if !evidenceParams(req.Method, params) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		result, err = s.rpc(ctx, req.Method, req.Params)
+		var selector string
+		if len(params) > 0 {
+			_ = json.Unmarshal(params[0], &selector)
+		}
+		result = s.response(req.Method, selector)
 	default:
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if err != nil {
+	if result == nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
@@ -258,7 +368,23 @@ func main() {
 	key := secp.NewPrivateKey(&scalar)
 	clear(raw)
 	scalar.Zero()
-	s := &service{"http://rpc:8545", client, genesis, key, make(chan struct{}, 4), time.Now}
+	count, err := strconv.Atoi(os.Getenv("VALIDATORS"))
+	if err != nil || count < 3 || count > 16 {
+		log.Fatal("invalid certified-tip validator count")
+	}
+	peers := make([]string, count)
+	for i := range peers {
+		peers[i] = "http://tip-peer" + strconv.Itoa(i+1) + listen
+	}
+	s := &service{peers: peers, client: client, genesis: genesis, key: key, slots: make(chan struct{}, 32), now: time.Now}
+	go func() {
+		ticker := time.NewTicker(pollEvery)
+		defer ticker.Stop()
+		for {
+			s.sample(context.Background())
+			<-ticker.C
+		}
+	}()
 	server := &http.Server{
 		Addr: listen, Handler: s, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 3 * time.Second,
 		WriteTimeout: 4 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 4096,

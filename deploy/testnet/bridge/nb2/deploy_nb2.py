@@ -692,7 +692,14 @@ def run_deployment(gen, evidence_bin, qmax, output):
                             'readbackCheckpoints': checkpoints})
         staged.replace(erc20_path)
     pin_proof_vault(gen, doc, erc20)
+    installed_digest = hashlib.sha256(temp.read_bytes()).hexdigest()
     temp.replace(path)
+    # Keep the digest of the installed base release beside the private deployment record.
+    # The paced publisher checks it before reusing any quoted range or transaction limit.
+    release_digest = output / 'deployment-release.sha256'
+    staged_digest = release_digest.with_suffix('.tmp')
+    staged_digest.write_text(installed_digest + '\n')
+    staged_digest.replace(release_digest)
     if os.getuid() == 0:
         subprocess.run(['chown', '-R', '10001:10001', str(gen / 'bridge')], check=True)
     print(json.dumps({'release': str(path), 'domain': record['domain'],

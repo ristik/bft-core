@@ -189,8 +189,27 @@ signer, policy, release digest and wallet pin.
 Install the `/certified-tip` POST route with `public_routes.py` on the same HTTPS
 host as the demo. Check the service's Compose health and the `certified-tip`
 check in `liveness_watch.py`. The host loopback `/healthz` provides the compressed
-public key and genesis. The public route provides the signed tip and the header
-and companion reads needed to verify it. Each attestation lasts one second.
+public key and genesis. The watcher compares that genesis with the generation
+manifest. The public route serves the signed tip and its exact header and
+companion evidence from the signer's recent samples. A signature expires one
+second after sampling began.
+
+The signer polls each configured validator on a dedicated internal network.
+Each peer checks its local execution chain and genesis and returns its latest
+child, parent and certificate witnesses. The signer recomputes the header
+hashes and checks the certificate's parent, state root and technical record
+bindings. In a generation of N validators, at least `floor(2N/3) + 1` must
+return valid candidates. At the highest reported height, at least two and
+more than `N - quorum` must agree on the child, parent and certificate witness.
+For four validators, three must answer and two must corroborate the highest
+candidate. A lagging validator can count toward the response quorum. An
+uncorroborated higher candidate, conflicting corroboration or too few valid
+responses causes the signer to withhold new attestations. The wallet verifies
+the root signatures and applies its own expiry and ancestry checks.
+
+Public requests use the cached sample and do not consume the gateway's RPC
+budget or trigger validator work. The peers expose only the tip evidence on
+their internal network, and the validators' raw RPC is never published.
 When the signer or the certified tip is unavailable, the wallet waits before
 signing or broadcasting a paced burn. Receipt reconciliation and the other
 generation services can continue.
@@ -229,9 +248,12 @@ python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
   --settlement-policy "$PRIVATE_POLICY" --settlement-policy-sha256 "$VERIFIED_POLICY_SHA256"
 ```
 
-The publisher checks the native deployment record and generation policy,
-the reviewed wallet revision, and the running signer's public identity. It
-adds `admissionMode: paced-native-test-v1` and the signer's public key and URL
+The publisher checks the full finalized deployment record for funding flags
+before selecting the native vault. It verifies the input's exact bytes against
+the digest recorded at installation in `bridge/nb2/deployment-release.sha256`
+before reusing recovery ranges or transaction limits. It also checks the
+generation policy, reviewed wallet revision and running signer's public identity.
+It adds `admissionMode: paced-native-test-v1` and the signer's public key and URL
 in `certifiedTip`. Pin the exact output bytes in the wallet build and update
 the published checksums before staging the release. Exercise the exact pinned
 wallet and release from native lock through certified payment.

@@ -300,7 +300,7 @@ def check_shipped_ureth_flags(compose, path, n):
 def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, with_pos=False, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, utb_aggregator='integration', *,
              payout=FAUCET_PAYOUT, subnets=None, root_cpus=ROOT_CPUS, block_interval_ms=0, port_offset=0,
              vr_pos=False, vr_authority_follow=None, vr_paired_activation=None, captcha_secret_file='./faucet-secrets/hcaptcha-secret', public_p2p_ip=None,
-             ureth_peers=None, require_certified_block_interval=False, certified_tip_genesis=None):
+             ureth_peers=None, require_certified_block_interval=False, certified_tip=False, certified_tip_genesis=None):
     """JSON is a YAML subset, accepted directly by Docker Compose. `utb`: the pinned EntryID of the UTB genesis entry (0x..), or None for the package without the signed history.
     `payout`: the faucet signer's payout per claim (UCT, network.json's). `subnets`: bridged_subnets(), the faucet and edge networks. `root_cpus`: each root's CPU quota.
     `block_interval_ms`: the shard nodes' --target-block-interval (0: none). `port_offset`: added to every host-published port (HOST_PORTS), so
@@ -348,6 +348,8 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         holder = {'validators':{'aliases':['root%d'%i,'shard%d'%i]}}
         if i == 1: holder = {'validators':{'aliases':['root1','shard1','aggregator']},'aggregator':{}}   # the aggregator's namespace, the only way to its MongoDB
         if vr_pos: holder['validators']['aliases'].append(f'ureth{i}')
+        if certified_tip:
+            holder['tip-peers'] = {'aliases': [f'tip-peer{i}']}
         if public_p2p_ip:
             # Docker publishes through an external bridge. Keep the services' private DNS and listeners on the existing networks.
             holder['p2p'] = {}
@@ -355,6 +357,10 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         if vr_pos:
             service(f'evm-rpc{i}', images['rpc'], ['python3','-u','gateway.py'], [network],
                 memory='128m', pod=f'pod{i}', environment={'TN_LOCAL_EXECUTION_ALIAS':f'ureth{i}'})
+        if certified_tip:
+            service(f'tip-peer{i}', images['rpc'], ['python3', '-u', 'gateway.py'], [network],
+                memory='64m', cpu=0.15, pod=f'pod{i}', environment={
+                    'TN_TIP_PEER_ALIAS': f'tip-peer{i}', 'TN_TIP_EXECUTION_RPC': f'http://{execution}:8545'})
         service('metrics%d'%i, images['rpc'], ['python3','-u','metrics_relay.py'], memory='64m', cpu=0.1, pod='pod%d'%i,
             environment={'ROOT_RPC':operator_rpc.listen(rpc_bind,operator_rpc.ROOT_PORT),'SHARD_RPC':operator_rpc.listen(rpc_bind,operator_rpc.SHARD_PORT)})
         service('root%d'%i, node, ['ubft','root-node','run','--home','/state','--address','/ip4/0.0.0.0/tcp/8000',
@@ -427,10 +433,10 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         environment=aggregator_environment(root_boot,rpc_bind,utb,utb_aggregator),depends_on={'mongo':{'condition':'service_healthy'}})
     service('rpc',images['rpc'],['python3','-u','gateway.py'],[network],memory='128m',networks=['validators','edge'],environment={'TRUSTED_PROXY_IP':subnets['edge']['gateway']},
         ports=[f"127.0.0.1:{HOST_PORTS['rpc']+port_offset}:8545"],healthcheck={'test':['CMD','python3','-c',"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8545/healthz', timeout=10)"],'interval':'30s','timeout':'12s','retries':3})
-    if certified_tip_genesis:
+    if certified_tip and certified_tip_genesis:
         service('certified-tip', images['certified-tip'], ['/certified-tip'],
-            [f'./{TIP_KEY}:/run/certified-tip.key:ro'], memory='128m', cpu=0.25, networks=['validators', 'edge'],
-            user=f'{TIP_UID}:{TIP_UID}', environment={'EXECUTION_GENESIS': certified_tip_genesis},
+            [f'./{TIP_KEY}:/run/certified-tip.key:ro'], memory='128m', cpu=0.25, networks=['tip-peers', 'edge'],
+            user=f'{TIP_UID}:{TIP_UID}', environment={'EXECUTION_GENESIS': certified_tip_genesis, 'VALIDATORS': str(n)},
             ports=[f"127.0.0.1:{HOST_PORTS['certified-tip']+port_offset}:8546"],
             healthcheck={'test': ['CMD', '/certified-tip', 'healthcheck'], 'interval': '10s', 'timeout': '3s', 'retries': 3})
     service('relay',images['guard'],['python3','-u','relay.py'],['./network/network.json:/config/network.json:ro'],memory='128m',networks=['validators','faucet'])
@@ -443,7 +449,8 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         ['./monitoring/prometheus.json:/etc/prometheus/prometheus.json:ro','./monitoring/alerts.json:/etc/prometheus/alerts.json:ro','./metrics:/prometheus'],
         memory='256m',networks=['validators','faucet'],user='10001:10001',ports=[f"127.0.0.1:{HOST_PORTS['prometheus']+port_offset}:9090"])
     return {'name':out.name,'services':services,
-        'networks':{**({'p2p':{}} if public_p2p_ip else {}), 'validators':{'internal':True},'aggregator':{'internal':True},'faucet':{'ipam':{'config':[dict(subnets['faucet'])]}},'edge':{'ipam':{'config':[dict(subnets['edge'])]}}},
+        'networks':{**({'p2p':{}} if public_p2p_ip else {}), **({'tip-peers': {'internal': True}} if certified_tip else {}),
+                    'validators':{'internal':True},'aggregator':{'internal':True},'faucet':{'ipam':{'config':[dict(subnets['faucet'])]}},'edge':{'ipam':{'config':[dict(subnets['edge'])]}}},
         'secrets':{'faucet_keystore':{'file':'./faucet-secrets/keystore.json'},'faucet_password':{'file':'./faucet-secrets/password'},
                    'hcaptcha_secret':{'file':str(captcha_secret_file)}}}
 
@@ -675,7 +682,7 @@ def main():
             # entrypoint takes, the UTB lineage pin included, must be known here already (bft-core#1091: started without --lineage-utb-genesis,
             # every authority of a --utb generation refused the first activation); main() checks the final compose names the same entrypoints
             topology_options=dict(utb=utb_pin,utb_aggregator=a.utb_aggregator,payout=a.faucet_payout,subnets=subnets,
-                require_certified_block_interval=bool(certified_interval_flags),
+                require_certified_block_interval=bool(certified_interval_flags),certified_tip=a.certified_tip,
                 root_cpus=a.root_cpus,port_offset=check_port_offset(a.port_offset),block_interval_ms=a.block_interval_ms,
                 vr_pos=a.vr_pos,vr_authority_follow=vr_authority_follow,vr_paired_activation=vr_paired_activation,captcha_secret_file=secret,public_p2p_ip=a.public_p2p_ip)
             boot=immutable(topology(out,a.validators,{'root':roots,'evm':evms},records['images'],a.captcha_sitekey,**topology_options))

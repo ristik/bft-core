@@ -145,7 +145,7 @@ def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_
             'feeEnvelope': fee, 'peakWindowEnvelope': peak, 'blockRate': rate}
 
 
-def verified_native_vault(gen, package, graph):
+def verified_native_vault(gen, package, graph, *, paced_native_test=False):
     """Use the generation's finalized deployment record, independently of the submitted release."""
     path = gen / 'bridge/nb2/deployment.json'
     if not path.is_file() and seal_spacing(package) == 0 and 'sealSpacing' not in graph:
@@ -153,6 +153,8 @@ def verified_native_vault(gen, package, graph):
     if not path.is_file():
         raise SystemExit("native qualification requires the generation's finalized vault deployment record")
     record = json.loads(path.read_bytes())
+    if paced_native_test and not test_value_flags(record):
+        raise SystemExit('paced native test admission requires all deployment funding flags false')
     vault = record['contracts']['vault']
     checkpoints = record.get('readbackCheckpoints', [])
     if (vault != graph['contracts']['vault'] or checkpoints != graph.get('readbackCheckpoints') or
@@ -170,7 +172,8 @@ def test_value_flags(value):
     return not isinstance(value, list) or all(map(test_value_flags, value))
 
 
-def publish_paced_native_test(gen, release, hostname, settlement_evidence):
+def publish_paced_native_test(gen, release_bytes, hostname, settlement_evidence):
+    release = json.loads(release_bytes)
     if (release.get('schema') != 'unicity-nb2-release' or release.get('version') != '1.1' or
             release.get('status') != PROVISIONAL or 'admissionMode' in release or 'certifiedTip' in release or
             release.get('realValueAuthorized') is not False or not test_value_flags(release)):
@@ -199,9 +202,7 @@ def publish_paced_native_test(gen, release, hostname, settlement_evidence):
         raise SystemExit('paced native test admission requires all generation funding flags false')
     if not seal_spacing(package):
         raise SystemExit('paced native test admission requires positive deployed seal spacing')
-    verified = verified_native_vault(gen, package, graph)
-    if not test_value_flags(verified):
-        raise SystemExit('paced native test admission requires all deployment funding flags false')
+    verified = verified_native_vault(gen, package, graph, paced_native_test=True)
     base_rate = block_rate(gen, package, verified)
     if not base_rate['certifiedBlockInterval'] or verified.get('certifiedBlockInterval') != base_rate['certifiedBlockInterval']:
         raise SystemExit('paced native test admission requires the verified certified block interval')
@@ -231,11 +232,18 @@ def publish_paced_native_test(gen, release, hostname, settlement_evidence):
             rate['observationFreshness']['maxTipLagBlocks'] != 0):
         raise SystemExit('paced native test policy must cover the block target and require zero tip-source lag')
 
+    try:
+        installed_digest = (gen / 'bridge/nb2/deployment-release.sha256').read_text().strip()
+    except OSError:
+        raise SystemExit('paced native test admission requires the installed deployment release digest') from None
+    if hashlib.sha256(release_bytes).hexdigest() != installed_digest:
+        raise SystemExit('paced native test input differs from the installed deployment release digest')
+
     from handoff_ops import load_compose
     compose = load_compose(gen)
     service = compose['services'].get('certified-tip', {})
     if (not service or not service.get('image') or service['image'] != package['artifacts']['images'].get('certified-tip') or
-            service.get('environment', {}).get('EXECUTION_GENESIS') != genesis):
+            service.get('environment') != {'EXECUTION_GENESIS': genesis, 'VALIDATORS': str(package['validators'])}):
         raise SystemExit('paced native test admission requires the packaged certified-tip service')
     try:
         tip = certified_tip_health(compose)
@@ -330,12 +338,13 @@ def main():
     args = parser.parse_args()
     if bool(args.settlement_policy) != bool(args.settlement_policy_sha256):
         parser.error('--settlement-policy and --settlement-policy-sha256 must be supplied together')
-    release = json.loads(args.release.read_text())
+    release_bytes = args.release.read_bytes()
+    release = json.loads(release_bytes)
     if args.paced_native_test:
         if (not args.tip_hostname or not args.settlement_policy or args.qualification or
                 any((args.erc20_token, args.erc20_evidence, args.native_release, args.wallet_revision, args.evidence_sha256))):
             parser.error('--paced-native-test requires --tip-hostname and --settlement-policy, and excludes qualification and ERC20 inputs')
-        qualified = publish_paced_native_test(args.generation, release, args.tip_hostname,
+        qualified = publish_paced_native_test(args.generation, release_bytes, args.tip_hostname,
                                              (args.settlement_policy.read_bytes(), args.settlement_policy_sha256))
     elif args.qualification is None or args.tip_hostname or 'admissionMode' in release:
         parser.error('qualification requires a review JSON for a deployment release')

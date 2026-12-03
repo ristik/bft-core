@@ -91,7 +91,7 @@ def loopback_address(service):
     return address
 
 
-def collect(directory, generation, validator_count):
+def collect(directory, generation, validator_count, genesis_hash):
     compose = load_compose(directory)
     if compose['name'] != generation:
         raise ValueError('manifest generation differs from the Compose project')
@@ -137,8 +137,9 @@ def collect(directory, generation, validator_count):
     if 'certified-tip' in services:
         try:
             from public_routes import certified_tip_health
-            certified_tip_health(compose)
-            snapshot['certified-tip'] = {'healthy': True}
+            tip = certified_tip_health(compose)
+            snapshot['certified-tip'] = ({'healthy': True} if tip['genesis'] == genesis_hash else
+                                         {'healthy': False, 'reason': 'certified tip genesis differs from the generation'})
         except (*PROBE_ERRORS, ImportError, SystemExit, http.client.HTTPException):
             snapshot['certified-tip'] = {'healthy': False}
     return snapshot
@@ -285,7 +286,7 @@ def evaluate(snapshot, previous, now, validator_count, stall_seconds, height_gap
         if i == 'certified-tip':
             healthy = pod.get('healthy') is True
             checks.set(i, 'ok' if healthy else 'degraded',
-                       'certified tip available' if healthy else 'certified tip unavailable')
+                       'certified tip available' if healthy else pod.get('reason', 'certified tip unavailable'))
             continue
         root = parse_metrics(data(pod, 'root_metrics', ''), ROOT_METRICS)
         epoch = counter(root.get('unicity_root_epoch'))
@@ -492,7 +493,7 @@ def publish(directory, status):
     # ALERT HOOK (owner approval required): an alert consumer can read status.json here.
 
 
-def sample(directory, generation, validator_count, previous, args):
+def sample(directory, generation, validator_count, previous, args, genesis_hash):
     expected, shard_config_error = set(), None
     try:
         expected = expected_shards(directory)
@@ -500,7 +501,7 @@ def sample(directory, generation, validator_count, previous, args):
         shard_config_error = f'shard configuration unavailable or invalid ({error})'
     snapshot, collection_error = {}, None
     try:
-        snapshot = collect(directory, generation, validator_count)
+        snapshot = collect(directory, generation, validator_count, genesis_hash)
     except PROBE_ERRORS as error:
         collection_error = f'generation collection failed ({error})'
     return evaluate(snapshot, previous, time.time(), validator_count, args.stall_seconds,
@@ -551,7 +552,7 @@ def main():
                     previous = read_status(out, identity)
                 while True:
                     started = time.monotonic()
-                    previous = dict(identity, **sample(directory, generation, validator_count, previous, args))
+                    previous = dict(identity, **sample(directory, generation, validator_count, previous, args, identity['genesis_hash']))
                     publish(out, previous)
                     if args.once:
                         return EXIT_CODES[previous['state']]

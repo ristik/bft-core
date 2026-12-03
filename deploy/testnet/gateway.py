@@ -28,7 +28,7 @@ import time
 import urllib.error
 import urllib.request
 
-from public_relay import Relay, ResponseTooLarge
+from public_relay import Relay, ResponseTooLarge, Unavailable, payload
 
 # The reads a native bridge v2 wallet builds its evidence from (bft-core#1102): certified header evidence (the companion of the child block
 # carries the certificate of its parent), the block's receipts for the receipt-trie path, vault logs, and the companion retention horizon.
@@ -428,12 +428,62 @@ class ExecutionHandler(Handler):
         super().log_filter(params)
 
 
+class TipPeerHandler(Handler):
+    """One validator's tip evidence on the private signer network."""
+
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        self.reply(405, {'error': 'method not allowed'})
+
+    def do_GET(self):
+        if self.path != '/':
+            return self.reply(404, {'error': 'not found'})
+        if not self.server.allowed(self.client_address[0]):
+            return self.reply(429, {'error': 'rate limit'})
+        relay = self.server.relay
+        url, = relay.urls
+        deadline = time.monotonic() + 0.45
+
+        def read(method, params):
+            return relay.rpc(url, payload(method, params), deadline, max_bytes=MAX_RESULT_BYTES)['result']
+
+        try:
+            relay.identity(url, deadline)
+            child = read('eth_getBlockByNumber', ['latest', False])
+            number = _quantity(child['number'])
+            if number is None or number < 2 or not _hash(child['hash']):
+                raise ValueError('invalid child')
+            companion = read('unicity_getSealCompanionV1', [child['hash']])
+            if companion['status'] != 'found':
+                raise ValueError('missing child evidence')
+            parent = read('eth_getBlockByNumber', [hex(number - 1), False])
+            witnesses = companion['companion']['witnesses']
+            if not isinstance(witnesses, list) or len(witnesses) != 2 or not all(isinstance(w, str) for w in witnesses):
+                raise ValueError('missing witnesses')
+            # The wallet's certified-header RPC needs the header fields and
+            # witnesses. Omit the full transaction and companion bodies.
+            for block in (child, parent):
+                block.pop('transactions', None)
+            self.reply(200, {'genesis': relay.genesis_hash, 'parent': parent, 'child': child, 'witnesses': witnesses})
+        except (Unavailable, ResponseTooLarge, KeyError, TypeError, ValueError, AttributeError):
+            self.reply(503, {'error': 'certified head unavailable'})
+
+
 if __name__ == '__main__':
     network_file = Path(os.environ.get('FAUCET_CONFIG', '/network/network.json'))
     cfg = json.loads(network_file.read_text())
     proof_vault_file = network_file.with_name(VAULT_PROOF_CONFIG)
     local = os.environ.get('TN_LOCAL_EXECUTION_ALIAS')
-    if local:
+    tip_peer = os.environ.get('TN_TIP_PEER_ALIAS')
+    if tip_peer:
+        bind = socket.gethostbyname(tip_peer)
+        if ipaddress.ip_address(bind).is_loopback:
+            raise ValueError('tip peer must bind its private network address')
+        cfg['validator_rpc_urls'] = [os.environ['TN_TIP_EXECUTION_RPC']]
+        server = Server((bind, 8546), TipPeerHandler, Relay(cfg, small_body_limit=MAX_BODY))
+    elif local:
         bind = socket.gethostbyname(local)
         if ipaddress.ip_address(bind).is_loopback:
             raise ValueError('validator wallet relay must bind its private network address')
