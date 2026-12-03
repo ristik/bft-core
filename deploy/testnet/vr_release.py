@@ -25,7 +25,8 @@ NETWORK_FILES = (
 
 
 def checked(*args):
-    return subprocess.check_output(args, text=True).strip()
+    # Compose's -T disables its TTY but still attaches caller stdin by default.
+    return subprocess.check_output(args, stdin=subprocess.DEVNULL, text=True).strip()
 
 
 def digest(file):

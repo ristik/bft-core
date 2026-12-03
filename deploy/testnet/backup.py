@@ -9,7 +9,8 @@ import tarfile
 
 
 def compose(generation,*args):
-    return subprocess.check_output(['docker','compose','-f',str(generation/'compose.yaml'),*args],text=True)
+    return subprocess.check_output(['docker','compose','-f',str(generation/'compose.yaml'),*args],
+                                   stdin=subprocess.DEVNULL, text=True)
 
 def status(generation):
     config=json.loads((generation/'compose.yaml').read_text())

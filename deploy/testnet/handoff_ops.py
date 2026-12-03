@@ -317,7 +317,8 @@ def main():
         # all at once: each command waits for the COMMITTED Abort, which needs the approvals of a quorum, so one after another the first would wait out its timeout
         commands = abort_commands(a.generation, transport.entities, [f for f in a.flags if f != '--'])
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(commands)) as pool:
-            done = dict(zip(commands, pool.map(lambda c: subprocess.run(c, text=True, capture_output=True), commands.values())))
+            done = dict(zip(commands, pool.map(lambda c: subprocess.run(c, stdin=subprocess.DEVNULL, text=True, capture_output=True),
+                                               commands.values())))
         for i, result in done.items():
             print(f'entity {i}: exit {result.returncode}\n{result.stdout}{result.stderr}')
         raise SystemExit(1 if any(result.returncode for result in done.values()) else 0)

@@ -24,7 +24,7 @@ def advance(generation, epoch, evidence, only=None):
     evidence.mkdir(parents=True, exist_ok=True)
 
     def exec_command(service, *args):
-        return subprocess.check_output([*cmd, 'exec', '-T', service, *args])
+        return subprocess.check_output([*cmd, 'exec', '-T', service, *args], stdin=subprocess.DEVNULL)
 
     bundles = []
     for e in range(2, epoch + 1):

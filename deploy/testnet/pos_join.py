@@ -31,7 +31,8 @@ def joiner_file(owner_key, root_key, withdrawal, payee, root_node_id, evm_node_i
 
 def compose(r, *args, check=True):
     """docker compose with the generation's file AND the joiner override."""
-    return subprocess.run(['docker', 'compose', '-f', str(r.gen / 'compose.yaml'), '-f', str(r.gen / 'compose.joiner.json'), *args], check=check, text=True, capture_output=True).stdout
+    return subprocess.run(['docker', 'compose', '-f', str(r.gen / 'compose.yaml'), '-f', str(r.gen / 'compose.joiner.json'), *args],
+                          stdin=subprocess.DEVNULL, check=check, text=True, capture_output=True).stdout
 
 
 def new_wallet(r):
@@ -47,7 +48,8 @@ def new_wallet(r):
 
 def exec_in(r, service, *command):
     """`docker compose exec` of a joiner service (the base file does not know it)."""
-    run = subprocess.run(['docker', 'compose', '-f', str(r.gen / 'compose.yaml'), '-f', str(r.gen / 'compose.joiner.json'), 'exec', '-T', service, *command], text=True, capture_output=True)
+    run = subprocess.run(['docker', 'compose', '-f', str(r.gen / 'compose.yaml'), '-f', str(r.gen / 'compose.joiner.json'), 'exec', '-T', service, *command],
+                         stdin=subprocess.DEVNULL, text=True, capture_output=True)
     if run.returncode:
         raise RuntimeError(f'{service}: {" ".join(command[:4])}: exit {run.returncode}: {run.stderr.strip()[-400:]}')
     return run.stdout

@@ -4360,6 +4360,13 @@ class StagingKnobs(unittest.TestCase):
         filters = [entry.args[0]['params'][0] for entry in forward.call_args_list[1:]]
         self.assertEqual([(f['fromBlock'], f['toBlock']) for f in filters], [('0x0', '0x270f'), ('0x2710', '0x2710')])
 
+    def test_vr_release_does_not_forward_caller_stdin(self):
+        child = 'import sys; print(repr(sys.stdin.read()))'
+        exporter = f'import sys, vr_release; print(vr_release.checked(sys.executable, "-c", {child!r}))'
+        run = subprocess.run([sys.executable, '-B', '-c', exporter], cwd=Path(__file__).resolve().parent,
+                             input='caller input\n', text=True, capture_output=True, check=True, timeout=10)
+        self.assertEqual(run.stdout.strip(), "''")
+
     def test_vr_release_checks_staged_network_files_and_rejects_symlinks(self):
         import hashlib
         import vr_release
