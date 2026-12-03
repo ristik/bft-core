@@ -182,6 +182,7 @@ class Rehearsal:
         self.log = (self.evidence / 'rehearsal.log').open('a')
         self.results = []
         self.pods = ()
+        self.manual_vr_publication = False
         self.reset_args = {}
         self.ubft = None
         self.restore_pin = None
@@ -379,7 +380,8 @@ class Rehearsal:
         self.compose('config', '--quiet')
         # every service except the signing authorities (live since generation, never restarted) and the faucet signer (it verifies hCaptcha itself and
         # is the only service that talks to a third party: the host starts it, the rehearsal does not); the faucet guard has no dependency on it
-        start = [s for s in self.services() if not s.startswith('authority') and s != 'signer']
+        excluded = ('authority', 'participant') if self.manual_vr_publication else ('authority',)
+        start = [s for s in self.services() if not s.startswith(excluded) and s != 'signer']
         self.compose('up', '-d', '--no-deps', *start)
         def missing():
             running = set(self.compose('ps', '--services', '--status', 'running').split())
@@ -2041,6 +2043,8 @@ def main():
     r.recover_index = a.vr_recover_validator
     r.reset_args = {k[len('reset_'):]: v for k, v in vars(a).items() if k.startswith('reset_')}
     wanted = a.stages.split(',')
+    # These stages drive specific proof submissions and finalizer timings themselves.
+    r.manual_vr_publication = bool(set(wanted) & {name for name, _ in VR_STAGES})
     ordered = STAGES + POS_STAGES + VR_STAGES + UTB_STAGES
     unknown = set(wanted) - {s for s, _ in ordered}
     if unknown:

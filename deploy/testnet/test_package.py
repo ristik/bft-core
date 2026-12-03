@@ -130,6 +130,36 @@ class BlockInterval(unittest.TestCase):
         shard=got['shard5']['entrypoint']
         self.assertEqual(shard[shard.index('--target-block-interval')+1],'10000ms')
         self.assertIn(flag,shard)
+class ElectionParticipants(unittest.TestCase):
+    def test_vr_pos_starts_one_isolated_participant_per_validator(self):
+        images = {name: 'sha256:' + 'a' * 64 for name in ('node', 'rpc', 'guard', 'signer')}
+        ids = {'root': [f'r{i}' for i in range(4)], 'evm': [f'e{i}' for i in range(4)]}
+        services = generate.topology(Path('tn-fixture'), 4, ids, images, 'captcha', vr_pos=True)['services']
+        self.assertEqual({name for name in services if name.startswith('participant')}, {f'participant{i}' for i in range(1, 5)})
+        for i in range(1, 5):
+            participant = services[f'participant{i}']
+            self.assertEqual(participant['network_mode'], f'service:pod{i}')
+            self.assertEqual(participant['restart'], 'unless-stopped')
+            self.assertEqual(participant['volumes'], [f'./validator{i}/participant:/participant',
+                             f'./validator{i}/auth:/participant/authority:ro', './manifest.json:/generation.json:ro', './network:/network:ro'])
+            self.assertEqual(set(participant['depends_on']), {f'{role}{i}' for role in ('root', 'authority', 'ureth')})
+        poa = generate.topology(Path('tn-fixture'), 4, ids, images, 'captcha')['services']
+        self.assertFalse(any(name.startswith('participant') for name in poa))
+
+    def test_funders_are_distinct_and_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in (1, 2):
+                (root / f'validator{i}').mkdir()
+            keys = [{'address': f'0x{i:040x}', 'privateKey': f'0x{i:064x}'} for i in (1, 2)]
+            alloc = generate.participant_alloc(root, 2, iter(keys).__next__)
+            for i, key in enumerate(keys, 1):
+                self.assertEqual(alloc[key['address']]['balance'], str(generate.PARTICIPANT_GAS_WEI))
+                account = root / f'validator{i}/participant/operator/payer.key'
+                self.assertEqual(account.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(account.read_text().strip(), key['privateKey'])
+
+
 class B1Layout(unittest.TestCase):
     def test_the_package_is_on_the_single_b1_layout(self):
         source=(generate.HERE/'generate.py').read_text()
