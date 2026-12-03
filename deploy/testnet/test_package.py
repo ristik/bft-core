@@ -2397,7 +2397,7 @@ class NB2Release(unittest.TestCase):
             image = json.loads((art/'bridge-images.json').read_text())
             pins = json.loads((Path(__file__).parent/'bridge/pins.json').read_text())
             wallet = pins['native-bridge-plugins']
-            self.assertEqual(wallet, 'c415a013037db9cf78ad5ca2eb0e0cc93d68586b')
+            self.assertEqual(wallet, '7586560bd9d79aa2d1eb413134cefb2757b470e4')
             image['sources']['native-bridge-plugins'] = wallet
             (art/'bridge-images.json').write_text(json.dumps(image))
             graph['contracts']['ordinary'] = {'runtimeCodeHash': '0x'+'23'*32}
@@ -2555,6 +2555,22 @@ class NB2Release(unittest.TestCase):
             for change in ({'maxTipLagBlocks': 2}, {'walletCheck': 'timestamp-only'}, {'walletRevision': 'e'*40}):
                 with self.assertRaisesRegex(SystemExit, 'live tip lag'):
                     publish(settlement_evidence=reviewed_policy({**policy, 'observationFreshness': {**policy['observationFreshness'], **change}}))
+            # At d = 1 the previous minimum L = d + 4 cannot admit a new idle-window burn.
+            short_vault = {**graph['contracts']['vault'],
+                           'constructorArgs': '0x' + ''.join(f'{v:064x}' for v in (160, 1, 2, 3, 5, 0))}
+            short_graph = {**graph, 'sealSpacing': 5, 'contracts': {**graph['contracts'], 'vault': short_vault}}
+            with patch.dict(package['nb2'], {'seal_spacing_blocks': 5}):
+                manifest.write_text(json.dumps(package))
+                deployment.write_text(json.dumps(short_graph))
+                short = self.build(gen, art, short_graph)
+                self.assertEqual(short['pins']['sealSpacingBlocks'], 5)
+                self.assertIsNone(short['blockRate']['sealArrivals'])
+                with self.assertRaisesRegex(SystemExit, 'qualified arrivals are not implied'):
+                    publish(short)
+                with self.assertRaisesRegex(SystemExit, 'qualified arrivals are not implied'):
+                    self.build(gen, art, short_graph, qualification=evidence, settlement_evidence=settlement)
+            manifest.write_text(json.dumps(package))
+            deployment.write_text(json.dumps(graph))
             for change in ({'certifiedBlockInterval': None}, {'sealSpacingBlocks': 21}, {'sealArrivals': {**curve, 'periodMs': 20000}}):
                 with self.assertRaisesRegex(SystemExit, 'release block rate differs'):
                     publish({**provisional, 'blockRate': {**qualified['blockRate'], **change}})

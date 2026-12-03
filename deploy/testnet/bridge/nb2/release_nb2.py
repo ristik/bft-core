@@ -40,6 +40,7 @@ SETTLEMENT_WALLET_REVISIONS: frozenset[str] = frozenset({
     'f5e8b370ab57f40cb7d5d1128eaefc9f41d85148',  # native-bridge-plugins#118
     '7dccd090ce8f0950bbd0f1bf255b273c38a5889f',  # native-bridge-plugins#119
     'c415a013037db9cf78ad5ca2eb0e0cc93d68586b',  # native-bridge-plugins#122
+    '7586560bd9d79aa2d1eb413134cefb2757b470e4',  # native-bridge-plugins#123
 })
 STATE_READ_ONLY = False   # the lanes use seal receipts (section 12.2); a plain state() read is not evidence here
 # ureth flags that would stop a gateway node serving the wallet evidence (section 12.7 "Retention"): any of them makes the manifest refuse
@@ -434,6 +435,7 @@ def block_rate(gen, package, record, sources=None, settlement_evidence=None):
             'certifiedBlockInterval': interval, 'observationFreshness': None, 'finalSettlement': None, 'sealArrivals': None}
     if settlement_evidence is None:
         return rate
+    # L = 11 and the d <= 1 check below satisfy the wallet's L >= d + 5 admission rule.
     if spacing != 11 or not interval or interval['minimumMs'] != 1000 or interval != record.get('certifiedBlockInterval'):
         raise SystemExit('qualified arrivals are not implied by the deployment seal spacing and certified block interval')
 
