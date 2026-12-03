@@ -71,10 +71,12 @@ def rotation():
             raise ValueError(f'HTTP {response.status}')
         return json.loads(body)['result']
     try:
-        block = rpc('eth_blockNumber', [])
-        opened = rpc('eth_call', [{'to':election, 'data':'0x5552dcb8'}, block])
-        attempt = rpc('eth_call', [{'to':election, 'data':'0xa28f2873'}, block])
-        return {'data': {'block': int(block, 16), 'open_result': opened, 'attempt_at': int(attempt, 16)}}
+        block = rpc('eth_getBlockByNumber', ['finalized', False])
+        at = {'blockHash': block['hash'], 'requireCanonical': True}
+        opened = rpc('eth_call', [{'to':election, 'data':'0x5552dcb8'}, at])
+        # ElectionPolicy sets attemptTime from the seal registry's UC clock when it reserves this result.
+        attempt = rpc('eth_call', [{'to':election, 'data':'0xa28f2873'}, at])
+        return {'data': {'block': int(block['number'], 16), 'open_result': opened, 'attempt_at': int(attempt, 16)}}
     except (OSError, HTTPException, ValueError, KeyError, TypeError) as err:
         return {'error': type(err).__name__}
     finally:
@@ -290,18 +292,16 @@ def rotation_check(checks, snapshot, epoch, cadence):
         return
     result = seen['open_result']
     opened = int(result, 16) != 0
-    last = checks.previous.get(name, {}).get('last_good')
-    if last and last['value']['epoch'] == epoch:
-        since = last['at']
-    else:
-        attempt_at = counter(seen.get('attempt_at'))
-        since = min(checks.now, attempt_at) if last is None and opened and attempt_at else checks.now
-    age = max(0, checks.now - since)
+    reserved_at = counter(seen.get('attempt_at')) if opened else None
+    if opened and not reserved_at:
+        checks.set(name, 'degraded', 'certified reservation time unavailable')
+        return
+    age = max(0, checks.now - reserved_at) if opened else 0
     overdue = opened and age >= 3 * cadence
     checks.set(name, 'stalled' if overdue else 'ok',
                'rotation overdue' if overdue else ('open election within the rotation window' if opened else 'no open election'),
-               {'epoch': epoch, 'open_result': result if opened else None, 'age_seconds': age, 'budget_seconds': 3 * cadence},
-               progress_at=since)
+               {'epoch': epoch, 'open_result': result if opened else None, 'reserved_at': reserved_at,
+                'age_seconds': age, 'budget_seconds': 3 * cadence})
 
 
 def evaluate(snapshot, previous, now, validator_count, stall_seconds, height_gap, capacity_percent, expected,

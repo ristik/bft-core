@@ -4418,14 +4418,19 @@ class StagingKnobs(unittest.TestCase):
             good.mkdir()
             vr_release.stage_network_files(net, good, manifest)
             self.assertFalse((good / root_keys.FILE).exists(), 'a generation that pins no retired-key list ships none')
+            self.assertFalse((good / 'vr-participant.py').exists())
             # #1297: the pinned retired-root-keys list ships with the release, checked against its digest
             listed = b'{"format":"unicity-retired-root-keys/1","keyHashes":[]}\n'
             (net / root_keys.FILE).write_bytes(listed)
+            helper = (generate.HERE / 'vr_participant.py').read_bytes()
+            (net / 'vr-participant.py').write_bytes(helper)
             manifest['config_sha256'][root_keys.FILE] = sha(listed)
+            manifest['config_sha256']['vr-participant.py'] = sha(helper)
             shipped = Path(tmp) / 'shipped'
             shipped.mkdir()
             vr_release.stage_network_files(net, shipped, manifest)
             self.assertEqual((shipped / root_keys.FILE).read_bytes(), listed)
+            self.assertEqual((shipped / 'vr-participant.py').read_bytes(), helper)
             (net / root_keys.FILE).write_bytes(b'{}')
             with tempfile.TemporaryDirectory() as out, self.assertRaisesRegex(ValueError, root_keys.FILE):
                 vr_release.stage_network_files(net, Path(out), manifest)
@@ -4436,12 +4441,13 @@ class StagingKnobs(unittest.TestCase):
                 ('trust-base.json', b'stale'),
                 ('ureth-flags.txt', files['ureth-flags.txt'].replace(b'31', b'32')),
                 ('fee-collector.txt', files['fee-collector.txt'].replace(b'fe', b'fd')),
+                ('vr-participant.py', b'# tampered helper'),
             ):
                 with self.subTest(name=name), tempfile.TemporaryDirectory() as out:
                     (net / name).write_bytes(stale)
                     with self.assertRaisesRegex(ValueError, name):
                         vr_release.stage_network_files(net, Path(out), manifest)
-                    (net / name).write_bytes(files[name])
+                    (net / name).write_bytes(helper if name == 'vr-participant.py' else files[name])
             for name in ('ureth-flags.txt', 'fee-collector.txt'):
                 with self.subTest(missing_digest=name), tempfile.TemporaryDirectory() as out:
                     expected = manifest['config_sha256'].pop(name)

@@ -73,7 +73,7 @@ def main(root):
                      '--evm-authority-credential', 'authority/operator.cred', '--evm-authority-node-info',
                      'authority/node-info.json')
             result = open_result(election)
-            if int(result, 16):
+            if int(result, 16) or any((HOME / 'vr-transactions').glob('*/*.json')):
                 if result != last_result:
                     print(f'network={vr["rootNetwork"]} chain={chain} member={member} result={result}', flush=True)
                     last_result = result

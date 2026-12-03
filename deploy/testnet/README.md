@@ -663,7 +663,7 @@ the account that pays for the transaction):
 
 ## Driving a handoff (PoS profile)
 
-For `--vr-pos`, Compose starts a `participantN` service in each genesis validator's pod. Its own authority supplies assignment proofs and its dedicated gas account starts with 10 test UCT. Keep the participant running after the first activation. Check that the open result collects the frozen roster's proofs, is published and acknowledged, and that certification continues under the next epoch. The liveness watcher reports `vr.rotation` as stalled when a result is open and the root quorum's epoch has held for three configured cadence periods. Use the [validator handbook](../../docs/operations/validator-handbook.md) to run the same publication loop for a validator outside the generated stack.
+For `--vr-pos`, Compose starts a `participantN` service in each genesis validator's pod. Its own authority supplies assignment proofs and its dedicated gas account starts with 10 test UCT. Keep the participant running after the first activation. Check that the open result collects the frozen roster's proofs, is published and acknowledged, and that certification continues under the next epoch. The liveness watcher reports `vr.rotation` as stalled when a result remains open for three configured cadence periods after its certified reservation. Use the [validator handbook](../../docs/operations/validator-handbook.md) to run the same publication loop for a validator outside the generated stack.
 
 The named VR proof, handoff and finalizer rehearsal stages drive their own transactions, so their `up` skips the participants. For a manually driven rehearsal on an already running private generation, stop its `participantN` services before starting the manual stages.
 

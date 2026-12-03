@@ -104,10 +104,10 @@ class LivenessWatchTest(unittest.TestCase):
 
     def test_rotation_overdue_while_the_chain_keeps_advancing(self):
         cadence = 300
-        def rotation(snapshot, previous, elapsed, opened):
+        def rotation(snapshot, previous, elapsed, opened, reservation=None):
             for pod in snapshot.values():
                 pod['rotation'] = {'data': {'block': 50 + elapsed, 'open_result': '0x' + ('1' if opened else '0') * 64,
-                                            'attempt_at': int(self.now)}}
+                                            'attempt_at': int(self.now) if reservation is None else reservation}}
             return watch.evaluate(snapshot, previous, self.now + elapsed, 4, STALL, 5, 75, EXPECTED,
                                   rotation_cadence=cadence)
 
@@ -119,12 +119,12 @@ class LivenessWatchTest(unittest.TestCase):
         self.assertEqual(late['checks']['vr.rotation']['reason'], 'rotation overdue')
         self.assertEqual(late['checks']['vr.rotation']['state'], 'stalled')
         self.assertEqual(rotation(self.advancing(901), late, 901, False)['checks']['vr.rotation']['state'], 'ok')
-        advanced = self.advancing(902)
-        for pod in advanced.values():
-            bump_metric(pod, 'root_metrics', 'unicity_root_epoch')
-        rotated = rotation(advanced, late, 902, True)
-        self.assertEqual(rotated['checks']['vr.rotation']['value']['age_seconds'], 0)
-        self.assertEqual(rotated['checks']['vr.rotation']['state'], 'ok')
+        empty = rotation(self.snapshot, {}, 0, False)
+        fresh = rotation(self.advancing(1_801), empty, 1_801, True, reservation=int(self.now) + 1_800)
+        self.assertAlmostEqual(fresh['checks']['vr.rotation']['value']['age_seconds'], 1, delta=1)
+        self.assertEqual(fresh['checks']['vr.rotation']['state'], 'ok')
+        old = rotation(self.advancing(1_801), {}, 1_801, True)
+        self.assertEqual(old['checks']['vr.rotation']['state'], 'stalled')
 
     def test_finalized_height_stops_while_head_moves_and_recovers(self):
         first = self.evaluate()
