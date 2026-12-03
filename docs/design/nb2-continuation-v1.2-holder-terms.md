@@ -4,7 +4,7 @@ These terms apply to returns admitted under `unicity-nb2-admission-v2`. They rep
 
 ## Payment and time
 
-The vault pays the signed recipient at most once per redemption ID. A signed return burn that has been recorded cannot be undone. There is no promised payout time. Higher fees, competing seals, missing proofs, or an exhausted fee budget can delay payment. The payer may wait or approve higher caps or a larger budget. Another payer may fund the same return under their own consent.
+The vault pays the signed recipient at most once per redemption ID. A signed return burn that has been recorded cannot be undone. There is no promised payout time. Higher fees, competing seals, missing proofs, or an exhausted fee budget can delay payment, with no upper limit. The principal stays in the vault for this return until it is paid. The payer may wait or approve higher caps or a larger budget. Another payer may fund the same return under their own consent.
 
 ## Fee consent
 
@@ -18,4 +18,4 @@ Each restored copy needs fresh, copy-bound consent. If earlier fees are unknown,
 
 For a native UCT return, the wallet must prove at the certified admission block that the signed recipient account has empty code and a nonzero nonce before it signs the burn. ERC20 returns use the recovered route only.
 
-Real-value use requires the owner’s separate approval. An admission envelope or a wallet quote alone grants no permission to fund a release with real value.
+Real-value use requires the owner’s separate approval. An admission envelope or a wallet quote does not give that approval.
