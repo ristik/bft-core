@@ -49,7 +49,9 @@ def stage_network_files(source, stage, manifest):
             "Keep the already-verified static release. Re-export starts with the next generation, "
             "whose manifest must pin both files."
         )
-    for name in NETWORK_FILES:
+    # Older generations have neither a pinned participant helper nor a pinned retired-key list.
+    optional = tuple(name for name in ('vr-participant.py', root_keys.FILE) if config_digests.get(name))
+    for name in NETWORK_FILES + optional:
         target = stage / name
         copy_regular(source, name, target)
         if name == 'utb-genesis.id':
@@ -59,13 +61,6 @@ def stage_network_files(source, stage, manifest):
             matches = digest(target) == expected
         if not matches:
             raise ValueError(f'{name}: differs from the generation manifest')
-    # #1297: the retired root key hashes of the earlier root histories, which `ubft validator apply/rotate` refuse by default (release/<name>).
-    # A generation made before the list existed pins none and ships none.
-    if config_digests.get(root_keys.FILE):
-        target = stage / root_keys.FILE
-        copy_regular(source, root_keys.FILE, target)
-        if digest(target) != config_digests[root_keys.FILE]:
-            raise ValueError(f'{root_keys.FILE}: differs from the generation manifest')
 
 
 def copy_bootstrap_seed(source, seed):

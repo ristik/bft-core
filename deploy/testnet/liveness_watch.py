@@ -31,7 +31,7 @@ import signal
 import sys
 
 signal.alarm(10)
-root, shard = sys.argv[1:]
+root, shard, election = sys.argv[1:]
 requests = (
     ('root_metrics', root, '/api/v1/metrics'),
     ('round_info', root, '/api/v1/roundInfo'),
@@ -59,8 +59,35 @@ def fetch(request):
     finally:
         conn.close()
 
+def rotation():
+    # Read the local execution only. Pin the two calls to the same block.
+    conn = HTTPConnection('127.0.0.1', 8545, timeout=4)
+    def rpc(method, params):
+        conn.request('POST', '/', json.dumps({'jsonrpc':'2.0', 'id':1, 'method':method, 'params':params}),
+                     {'Content-Type':'application/json'})
+        response = conn.getresponse()
+        body = response.read(4096)
+        if response.status != 200:
+            raise ValueError(f'HTTP {response.status}')
+        return json.loads(body)['result']
+    try:
+        block = rpc('eth_getBlockByNumber', ['finalized', False])
+        at = {'blockHash': block['hash'], 'requireCanonical': True}
+        opened = rpc('eth_call', [{'to':election, 'data':'0x5552dcb8'}, at])
+        # ElectionPolicy sets attemptTime from the seal registry's UC clock when it reserves this result.
+        attempt = rpc('eth_call', [{'to':election, 'data':'0xa28f2873'}, at])
+        return {'data': {'block': int(block['number'], 16), 'open_result': opened, 'attempt_at': int(attempt, 16)}}
+    except (OSError, HTTPException, ValueError, KeyError, TypeError) as err:
+        return {'error': type(err).__name__}
+    finally:
+        conn.close()
+
 with ThreadPoolExecutor(max_workers=len(requests)) as pool:
-    print(json.dumps(dict(pool.map(fetch, requests))))
+    election_read = pool.submit(rotation) if election else None
+    result = dict(pool.map(fetch, requests))
+    if election_read is not None:
+        result['rotation'] = election_read.result()
+    print(json.dumps(result))
 '''
 
 METRIC_LINE = re.compile(r'^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{.*\})?\s+(\S+)(?:\s+\S+)?$')
@@ -90,7 +117,7 @@ def loopback_address(service):
     return address
 
 
-def collect(directory, generation, validator_count):
+def collect(directory, generation, validator_count, election=''):
     compose = load_compose(directory)
     if compose['name'] != generation:
         raise ValueError('manifest generation differs from the Compose project')
@@ -124,7 +151,7 @@ def collect(directory, generation, validator_count):
             matches = containers.get(metrics, [])
             if len(matches) != 1:
                 return str(i), {'error': f'expected one running {metrics} container, found {len(matches)}'}
-            result = subprocess.run([*command, 'exec', matches[0], 'python3', '-B', '-c', PROBE, *addresses],
+            result = subprocess.run([*command, 'exec', matches[0], 'python3', '-B', '-c', PROBE, *addresses, election],
                                     capture_output=True, timeout=15, env=env, check=True)
             reply = json.loads(result.stdout)
             return str(i), reply if isinstance(reply, dict) else {'error': 'invalid probe reply'}
@@ -254,8 +281,31 @@ class Checks:
                 'checks': self.results}
 
 
+def rotation_check(checks, snapshot, epoch, cadence):
+    name = 'vr.rotation'
+    candidates = [data(as_object(pod), 'rotation', {}) for pod in snapshot.values()]
+    seen = max((row for row in candidates if counter(row.get('block')) is not None
+                and re.fullmatch(r'0x[0-9a-f]{64}', str(row.get('open_result')))),
+               key=lambda row: counter(row['block']), default=None)
+    if epoch is None or seen is None:
+        checks.set(name, 'degraded', 'rotation state unavailable')
+        return
+    result = seen['open_result']
+    opened = int(result, 16) != 0
+    reserved_at = counter(seen.get('attempt_at')) if opened else None
+    if opened and not reserved_at:
+        checks.set(name, 'degraded', 'certified reservation time unavailable')
+        return
+    age = max(0, checks.now - reserved_at) if opened else 0
+    overdue = opened and age >= 3 * cadence
+    checks.set(name, 'stalled' if overdue else 'ok',
+               'rotation overdue' if overdue else ('open election within the rotation window' if opened else 'no open election'),
+               {'epoch': epoch, 'open_result': result if opened else None, 'reserved_at': reserved_at,
+                'age_seconds': age, 'budget_seconds': 3 * cadence})
+
+
 def evaluate(snapshot, previous, now, validator_count, stall_seconds, height_gap, capacity_percent, expected,
-             *, shard_config_error=None, collection_error=None):
+             *, shard_config_error=None, collection_error=None, rotation_cadence=None):
     checks = Checks(previous, now, stall_seconds)
     if collection_error:
         for name in checks.previous.keys() | {f'shard.{key}.uc' for key in expected}:
@@ -376,6 +426,8 @@ def evaluate(snapshot, previous, now, validator_count, stall_seconds, height_gap
     checks.set('root.quorum', 'ok' if progressing >= quorum else 'stalled', reason,
                {'epoch': epoch, 'committee_size': size, 'quorum': quorum,
                 'reachable': len(members), 'progressing': progressing})
+    if rotation_cadence:
+        rotation_check(checks, snapshot, epoch if len(members) >= quorum else None, rotation_cadence)
 
     previous_shards = {name[6:-3] for name in checks.previous if name.startswith('shard.') and name.endswith('.uc')}
     for key in sorted(expected | shard_tips.keys() | previous_shards):
@@ -478,7 +530,7 @@ def publish(directory, status):
     # ALERT HOOK (owner approval required): an alert consumer can read status.json here.
 
 
-def sample(directory, generation, validator_count, previous, args):
+def sample(directory, generation, validator_count, previous, args, election='', cadence=None):
     expected, shard_config_error = set(), None
     try:
         expected = expected_shards(directory)
@@ -486,12 +538,12 @@ def sample(directory, generation, validator_count, previous, args):
         shard_config_error = f'shard configuration unavailable or invalid ({error})'
     snapshot, collection_error = {}, None
     try:
-        snapshot = collect(directory, generation, validator_count)
+        snapshot = collect(directory, generation, validator_count, election)
     except PROBE_ERRORS as error:
         collection_error = f'generation collection failed ({error})'
     return evaluate(snapshot, previous, time.time(), validator_count, args.stall_seconds,
                     args.max_height_gap, args.capacity_percent, expected,
-                    shard_config_error=shard_config_error, collection_error=collection_error)
+                    shard_config_error=shard_config_error, collection_error=collection_error, rotation_cadence=cadence)
 
 
 def main():
@@ -522,6 +574,12 @@ def main():
         generation = manifest['generation']
         genesis_hash = manifest['genesis_hash']
         validator_count = manifest['validators']
+        pos = as_object(manifest.get('pos'))
+        election, cadence = '', None
+        if pos.get('profile') == 'vr-pos16':
+            election, cadence = pos.get('election'), counter(pos.get('cadence_seconds'))
+            if not isinstance(election, str) or not re.fullmatch(r'0x[0-9a-fA-F]{40}', election) or not cadence:
+                raise ValueError('VR-PoS manifest has invalid election or cadence')
         if (not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', generation) or
                 not re.fullmatch(r'0x[0-9a-fA-F]{64}', genesis_hash) or
                 type(validator_count) is not int or not 1 <= validator_count <= MAX_PODS):
@@ -537,7 +595,7 @@ def main():
                     previous = read_status(out, identity)
                 while True:
                     started = time.monotonic()
-                    previous = dict(identity, **sample(directory, generation, validator_count, previous, args))
+                    previous = dict(identity, **sample(directory, generation, validator_count, previous, args, election, cadence))
                     publish(out, previous)
                     if args.once:
                         return EXIT_CODES[previous['state']]

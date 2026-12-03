@@ -20,6 +20,7 @@ import pos
 import root_keys
 import bridge_receipts
 import ureth_key
+import vr_dev_keys
 import vr_genesis
 
 HERE = Path(__file__).resolve().parent
@@ -47,6 +48,8 @@ FAUCET_PAYOUT, FAUCET_BALANCE, FAUCET_DAILY_CLAIMS = '200', '50000', 50
 # top-ups about 20, the NB2 driver keys 75, the load and the deployments well under 1), a laptop join 102 (one bond unit and gas), so a public generation
 # has room for about 40 joins besides.
 FUNDER_BALANCE = '5000'
+# Separate gas accounts for the automatic genesis election participants, funded once in genesis.
+PARTICIPANT_GAS_WEI = 10 * 10**18
 # The bridge deployer (bridge-deployer-secrets/, host-private): the one account that creates the NB2 graph (and an ERC20 factory), from nonce 0
 # under bridge_receipts.NATIVE_NONCES, so the genesis emitter table of the bridge-receipt rule (bft-core#1355) pins the vault and the recovery
 # before genesis. No other tool may send from it: a spent nonce makes deploy_nb2.py refuse the generation. 100 UCT covers the creations.
@@ -260,6 +263,21 @@ def authority_services(compose, n):
     """The n authority service definitions of a compose dictionary."""
     return {i: compose['services'][f'authority{i}'] for i in range(1, n+1)}
 
+
+def participant_alloc(directory, count, new_key=vr_dev_keys.cast_new_key):
+    alloc = {}
+    for i in range(1, count + 1):
+        home = directory / f'validator{i}' / 'participant'
+        home.mkdir(mode=0o700)
+        (home / 'authority').mkdir(mode=0o700)
+        (home / 'operator').mkdir(mode=0o700)
+        key = new_key()
+        if key['address'] in alloc:
+            raise ValueError('participant gas payer was generated twice')
+        vr_dev_keys.write_exclusive(home / 'operator/payer.key', key['privateKey'] + '\n', 0o600)
+        alloc[key['address']] = {'balance': str(PARTICIPANT_GAS_WEI)}
+    return alloc
+
 def check_authorities_unchanged(boot, final, n):
     """The final compose must define exactly the authority services the generation started (bft-core#1091; astra on #1090: the whole service, image,
     entrypoint, command, environment and mounts alike, not only its arguments): an authority is never recreated, so anything only the final compose
@@ -342,6 +360,12 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         if vr_pos:
             service(f'evm-rpc{i}', images['rpc'], ['python3','-u','gateway.py'], [network],
                 memory='128m', pod=f'pod{i}', environment={'TN_LOCAL_EXECUTION_ALIAS':f'ureth{i}'})
+            service(f'participant{i}', node,
+                ['python3', '-u', '/network/vr-participant.py', operator_rpc.listen(rpc_bind, operator_rpc.ROOT_PORT)],
+                [f'./validator{i}/participant:/participant', f'./validator{i}/auth:/participant/authority:ro',
+                 './manifest.json:/generation.json:ro', network],
+                memory='128m', cpu=0.25, pod=f'pod{i}', init=True,
+                environment={'UBFT_HOME': '/participant'}, depends_on=[f'authority{i}', f'root{i}', f'ureth{i}'])
         service('metrics%d'%i, images['rpc'], ['python3','-u','metrics_relay.py'], memory='64m', cpu=0.1, pod='pod%d'%i,
             environment={'ROOT_RPC':operator_rpc.listen(rpc_bind,operator_rpc.ROOT_PORT),'SHARD_RPC':operator_rpc.listen(rpc_bind,operator_rpc.SHARD_PORT)})
         service('root%d'%i, node, ['ubft','root-node','run','--home','/state','--address','/ip4/0.0.0.0/tcp/8000',
@@ -557,6 +581,11 @@ def main():
     if image_sources_error(records, a.utb_aggregator): p.error(image_sources_error(records, a.utb_aggregator))
     if any(not re.fullmatch(r'sha256:[0-9a-f]{64}',records['images'].get(k,'')) for k in ('node','guard','signer','rpc')):
         p.error('images must be immutable local image IDs from build-images.py')
+    if a.vr_pos and not a.offline_validation:
+        participant_runtime = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'python3',
+                                              records['images']['node'], '--version'], stdin=subprocess.DEVNULL, capture_output=True)
+        if participant_runtime.returncode:
+            p.error('the node image has no participant runtime: rebuild it with build-images.py')
     ubft=str(a.ubft.resolve())
     for tool in (ubft,str(a.b1genesis.resolve())):
         version=subprocess.check_output(['go','version','-m',tool],text=True)
@@ -740,6 +769,12 @@ def main():
             if bridge:
                 if set(bridge['alloc'])&set(alloc): raise SystemExit('the bridge deployer collides with a funded account')
                 alloc={**alloc,**bridge['alloc']}
+            if a.vr_pos:
+                participant_accounts = participant_alloc(out, a.validators)
+                if participant_accounts.keys() & alloc.keys():
+                    raise ValueError('a participant gas payer collides with a funded account')
+                alloc.update(participant_accounts)
+                shutil.copy2(HERE / 'vr_participant.py', out / 'network/vr-participant.py')
             funded=funded_base_genesis(a.chain_id,max_gas,alloc,secrets.token_hex(32))
             write(home/'funded.json',funded)
             if genesis:
@@ -778,6 +813,8 @@ def main():
                 shutil.copy2(home/'b1-profile.json',out/'network/b1-profile.json')
                 if not a.offline_validation: os.chown(out/'network/b1-profile.json',10001,10001)
                 vr_ids={row['evmNodeId']: ident for ident,row in enumerate(json.loads((home/'genesis-identities.json').read_text()),1)}
+                for i, evm_id in enumerate(evms, 1):
+                    (out / f'validator{i}/participant/member').write_text(f'{vr_ids[evm_id]}\n')
             if not a.offline_validation: os.chown(out/'network/full-shard-conf.json',10001,10001)
             for i in range(1,a.validators+1):
                 auth=out/f'validator{i}/auth'
@@ -861,7 +898,7 @@ def main():
         write(out/'compose.yaml',final)
         network_files = list((out/'network').glob('*.json'))
         if vr_info:
-            network_files.extend(out/'network'/name for name in ('ureth-flags.txt', 'fee-collector.txt'))
+            network_files.extend(out/'network'/name for name in ('ureth-flags.txt', 'fee-collector.txt', 'vr-participant.py'))
         manifest={'offline_validation_only':a.offline_validation,'generation':out.name,'chain_id':a.chain_id,'genesis_hash':'0x'+block,'validators':a.validators,'operator_rpc':{'bind':a.rpc_bind,'root_port':operator_rpc.ROOT_PORT,'shard_port':operator_rpc.SHARD_PORT},
             'faucet_address':faucet_address, 'funder_address':funder_address, 'artifacts':records,
             'bridge_receipts':({k:v for k,v in bridge.items() if k!='alloc'} if bridge else None),

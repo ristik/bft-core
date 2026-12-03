@@ -130,6 +130,36 @@ class BlockInterval(unittest.TestCase):
         shard=got['shard5']['entrypoint']
         self.assertEqual(shard[shard.index('--target-block-interval')+1],'10000ms')
         self.assertIn(flag,shard)
+class ElectionParticipants(unittest.TestCase):
+    def test_vr_pos_starts_one_isolated_participant_per_validator(self):
+        images = {name: 'sha256:' + 'a' * 64 for name in ('node', 'rpc', 'guard', 'signer')}
+        ids = {'root': [f'r{i}' for i in range(4)], 'evm': [f'e{i}' for i in range(4)]}
+        services = generate.topology(Path('tn-fixture'), 4, ids, images, 'captcha', vr_pos=True)['services']
+        self.assertEqual({name for name in services if name.startswith('participant')}, {f'participant{i}' for i in range(1, 5)})
+        for i in range(1, 5):
+            participant = services[f'participant{i}']
+            self.assertEqual(participant['network_mode'], f'service:pod{i}')
+            self.assertEqual(participant['restart'], 'unless-stopped')
+            self.assertEqual(participant['volumes'], [f'./validator{i}/participant:/participant',
+                             f'./validator{i}/auth:/participant/authority:ro', './manifest.json:/generation.json:ro', './network:/network:ro'])
+            self.assertEqual(set(participant['depends_on']), {f'{role}{i}' for role in ('root', 'authority', 'ureth')})
+        poa = generate.topology(Path('tn-fixture'), 4, ids, images, 'captcha')['services']
+        self.assertFalse(any(name.startswith('participant') for name in poa))
+
+    def test_funders_are_distinct_and_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in (1, 2):
+                (root / f'validator{i}').mkdir()
+            keys = [{'address': f'0x{i:040x}', 'privateKey': f'0x{i:064x}'} for i in (1, 2)]
+            alloc = generate.participant_alloc(root, 2, iter(keys).__next__)
+            for i, key in enumerate(keys, 1):
+                self.assertEqual(alloc[key['address']]['balance'], str(generate.PARTICIPANT_GAS_WEI))
+                account = root / f'validator{i}/participant/operator/payer.key'
+                self.assertEqual(account.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(account.read_text().strip(), key['privateKey'])
+
+
 class B1Layout(unittest.TestCase):
     def test_the_package_is_on_the_single_b1_layout(self):
         source=(generate.HERE/'generate.py').read_text()
@@ -4388,14 +4418,19 @@ class StagingKnobs(unittest.TestCase):
             good.mkdir()
             vr_release.stage_network_files(net, good, manifest)
             self.assertFalse((good / root_keys.FILE).exists(), 'a generation that pins no retired-key list ships none')
+            self.assertFalse((good / 'vr-participant.py').exists())
             # #1297: the pinned retired-root-keys list ships with the release, checked against its digest
             listed = b'{"format":"unicity-retired-root-keys/1","keyHashes":[]}\n'
             (net / root_keys.FILE).write_bytes(listed)
+            helper = (generate.HERE / 'vr_participant.py').read_bytes()
+            (net / 'vr-participant.py').write_bytes(helper)
             manifest['config_sha256'][root_keys.FILE] = sha(listed)
+            manifest['config_sha256']['vr-participant.py'] = sha(helper)
             shipped = Path(tmp) / 'shipped'
             shipped.mkdir()
             vr_release.stage_network_files(net, shipped, manifest)
             self.assertEqual((shipped / root_keys.FILE).read_bytes(), listed)
+            self.assertEqual((shipped / 'vr-participant.py').read_bytes(), helper)
             (net / root_keys.FILE).write_bytes(b'{}')
             with tempfile.TemporaryDirectory() as out, self.assertRaisesRegex(ValueError, root_keys.FILE):
                 vr_release.stage_network_files(net, Path(out), manifest)
@@ -4406,12 +4441,13 @@ class StagingKnobs(unittest.TestCase):
                 ('trust-base.json', b'stale'),
                 ('ureth-flags.txt', files['ureth-flags.txt'].replace(b'31', b'32')),
                 ('fee-collector.txt', files['fee-collector.txt'].replace(b'fe', b'fd')),
+                ('vr-participant.py', b'# tampered helper'),
             ):
                 with self.subTest(name=name), tempfile.TemporaryDirectory() as out:
                     (net / name).write_bytes(stale)
                     with self.assertRaisesRegex(ValueError, name):
                         vr_release.stage_network_files(net, Path(out), manifest)
-                    (net / name).write_bytes(files[name])
+                    (net / name).write_bytes(helper if name == 'vr-participant.py' else files[name])
             for name in ('ureth-flags.txt', 'fee-collector.txt'):
                 with self.subTest(missing_digest=name), tempfile.TemporaryDirectory() as out:
                     expected = manifest['config_sha256'].pop(name)
