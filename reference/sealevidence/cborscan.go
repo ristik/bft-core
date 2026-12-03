@@ -1,4 +1,4 @@
-// Derived from b1ref/cborscan.go and kept as a separate copy: S1 classifies some
+// Derived from reference/sealregistry/cborscan.go and kept as a separate copy: S1 classifies some
 // shapes differently from the provisional B1 oracle (design, "Errors, bounds and
 // candidate gas"), so the two scanners must be free to diverge.
 

@@ -18,8 +18,6 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/spf13/cobra"
-	"github.com/unicitynetwork/bft-core/b1registry"
-	"github.com/unicitynetwork/bft-core/b1state"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	backoff "github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
@@ -30,6 +28,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/weightcap"
+	"github.com/unicitynetwork/bft-core/evm/registry/artifact"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 
 	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
 	"github.com/unicitynetwork/bft-core/evm/pos/closure"

@@ -53,7 +53,7 @@ import (
 	"github.com/ethereum/go-ethereum/triedb"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/nb2ref"
+	"github.com/unicitynetwork/bft-core/reference/nativebridge"
 )
 
 // Event topics of section 13.2.

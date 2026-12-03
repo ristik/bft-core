@@ -41,7 +41,7 @@ manifest() {
 }
 
 # the native set of a product's source on stdin, as sorted "name address" lines. Two forms: the unicityNativePrecompiles map of a pre-#1199
-# engineapi/profile.go (the frozen product), and the revision table of b1state/execrev.go (ExecutionRevisionNatives: {"name", [20]byte{18: 0x01, 19: 0x00}},
+# engineapi/profile.go (the frozen product), and the revision table of evm/registry/projection/execrev.go (ExecutionRevisionNatives: {"name", [20]byte{18: 0x01, 19: 0x00}},
 # from #1199 on, where engineapi derives its check from that one table)
 profile_set() {
   awk '/^var unicityNativePrecompiles = map\[string\]string\{/ {on=1; next} on && /^\}/ {exit} on && match($0, /"[^"]+":[ \t]*"0x[0-9a-fA-F]+"/) {
@@ -70,8 +70,8 @@ compat_one() { # PRODUCT
   m=$t/m.json; p=$t/profile.go
   effective "$1" "$m" || { rm -rf "$t"; return 1; }
   if [ "$1" = checkout ]; then
-    # from #1199 the checkout's set is b1state/execrev.go's table; before it, engineapi/profile.go's map
-    if [ -f "$repo/b1state/execrev.go" ]; then cp "$repo/b1state/execrev.go" "$p"; else cp "$repo/evm/engineapi/profile.go" "$p" 2>/dev/null || { say "FAIL  checkout: no evm/engineapi/profile.go in $repo"; rm -rf "$t"; return 1; }; fi
+    # From #1199 the checkout uses the revision table. Older trees use the Engine API map.
+    if [ -f "$repo/evm/registry/projection/execrev.go" ]; then cp "$repo/evm/registry/projection/execrev.go" "$p"; else cp "$repo/evm/engineapi/profile.go" "$p" 2>/dev/null || { say "FAIL  checkout: no evm/engineapi/profile.go in $repo"; rm -rf "$t"; return 1; }; fi
   else
     local c; c=$(jq -er '.components["bft-core"].commit' "$m") || { say "FAIL  pinned: no bft-core commit"; rm -rf "$t"; return 1; }
     git -C "$repo" show "$c:engineapi/profile.go" >"$p" 2>/dev/null || { say "FAIL  pinned: bft-core $c is not in this clone's history (fetch it, or a full clone)"; rm -rf "$t"; return 1; }
@@ -95,7 +95,8 @@ case "${1:-}" in
     effective "${LANE_PRODUCT:-checkout}" "$t/m.json" || exit 1
     src=$d/engineapi/profile.go; [ -f "$d/evm/engineapi/profile.go" ] && src=$d/evm/engineapi/profile.go
     [ -f "$d/b1state/execrev.go" ] && src=$d/b1state/execrev.go
-    [ -f "$src" ] || { say "FAIL  $d has no evm/engineapi/profile.go, engineapi/profile.go or b1state/execrev.go"; exit 1; }
+    [ -f "$d/evm/registry/projection/execrev.go" ] && src=$d/evm/registry/projection/execrev.go
+    [ -f "$src" ] || { say "FAIL  $d has no execution revision table or Engine API profile"; exit 1; }
     agree "${LANE_PRODUCT:-checkout} product at $(git -C "$d" rev-parse --short HEAD 2>/dev/null || echo "$d")" "$src" "$t/m.json" ;;
   selftest)
     unset LANE_PRODUCT LANE_PINS_DIR   # each case names its product; a pinned job's environment must not leak into them

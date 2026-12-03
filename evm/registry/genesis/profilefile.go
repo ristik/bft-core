@@ -6,7 +6,7 @@ import (
 	"os"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/unicitynetwork/bft-core/b1state"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 )
 
 // ReadB1ProfileFile reads a B1 profile in either JSON form: b1state.Profile's own (hashes as arrays of numbers), or the file

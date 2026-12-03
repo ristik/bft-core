@@ -1,10 +1,10 @@
 package b1runtime
 
 import (
-	"github.com/unicitynetwork/bft-core/b1state"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection/entries"
 	"github.com/unicitynetwork/bft-core/internal/b1authority"
 )
 

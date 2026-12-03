@@ -16,8 +16,8 @@ import (
 	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/b1ref"
-	"github.com/unicitynetwork/bft-core/b1ref/b1gen"
+	"github.com/unicitynetwork/bft-core/reference/sealregistry"
+	"github.com/unicitynetwork/bft-core/reference/sealregistry/b1gen"
 )
 
 var update = flag.Bool("update", false, "rewrite the committed corpus files")

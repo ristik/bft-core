@@ -15,10 +15,10 @@ import (
 	"github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/b1ref"
-	"github.com/unicitynetwork/bft-core/b1ref/b1gen"
-	"github.com/unicitynetwork/bft-core/b1state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
+	"github.com/unicitynetwork/bft-core/reference/sealregistry"
+	"github.com/unicitynetwork/bft-core/reference/sealregistry/b1gen"
 )
 
 // PostTermCorpusFormat identifies the layout of the post-term seal corpus.

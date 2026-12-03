@@ -165,7 +165,7 @@ def selftest():
         ("a root consensus change", ["core/rootchain/consensus/consensus_manager.go"], ["combined", "overbound", "abort"], True, False, False),
         ("a unit test file of consensus is still consensus code", ["core/rootchain/consensus/consensus_manager_test.go"], ["combined", "overbound", "abort"], True, False, False),
         ("the adapter", ["evm/engineapi/adapter.go"], ["combined", "overbound"], True, True, False),
-        ("b1 vectors", ["b1ref/vectors.go"], ["combined"], True, True, False),
+        ("b1 vectors", ["reference/sealregistry/vectors.go"], ["combined"], True, True, False),
         ("only the over-bound neighbours", ["evm/pos/relayer/tx.go"], ["combined", "overbound"], False, False, False),
         ("the H6 abort lane", ["scripts/h6/abort-rehearsal-lane.sh"], ["combined", "abort"], False, False, False),
         ("T6", ["scripts/t6-rehearsal.sh"], ["combined", "overbound"][:1], True, False, False),
