@@ -7,8 +7,8 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/b1state"
 	"github.com/unicitynetwork/bft-core/evm/registry/genesis"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/internal/testutils/b1fixture"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"

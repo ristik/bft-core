@@ -3,12 +3,17 @@
 The protocol and independent fixture pins are in [the frozen specification](../../docs/design/nb2-continuation-v1.1.md). The binary golden files are listed in `MANIFEST`. The independent producer has no dependency on the bridge verifier.
 
 ```sh
-go run ./nb2ref/cmd/nb2flatgold /tmp/nb2-flat-golden
-NB2_FLAT_VECTOR_OUT=/tmp/nb2-flat-traces go test -count=1 ./nb2ref -run '^TestFlat' -skip '^TestFlatPublished'
-go test -count=1 ./nb2ref/... ./docs/design/models/nb2settlement
+go run ./reference/nativebridge/cmd/nb2flatgold /tmp/nb2-flat-golden
+NB2_FLAT_VECTOR_OUT=/tmp/nb2-flat-traces go test -count=1 ./reference/nativebridge -run '^TestFlat' -skip '^TestFlatPublished'
+go test -count=1 ./reference/nativebridge/... ./docs/design/models/nb2settlement
 ```
 
-The signed expectation producer in `nb2ref/flat_expect_test.go` computes checkpoint bytes, SID and claim roots, event data and the final verdict from the signed recipe before the Go verifier runs. Its recursive sparse-tree builder takes complete leaf sets and does not use packet openings. Cold outcomes and adjacent archive heads have separate expected-value checks.
+Run the [replay supplement](../nb2-continuation-v1.1-supplement) on this checkout with
+`go test -count=1 ./reference/nativebridge -run '^TestFlatSupplement$'`. For its frozen
+Rust replay, point `NB2_FLAT_BFT` at BFT commit `8c1b6ca9f` for the registry artifact
+and `NB2_FLAT_SUPPLEMENT` at the supplement corpus.
+
+The signed expectation producer in `reference/nativebridge/flat_expect_test.go` computes checkpoint bytes, SID and claim roots, event data and the final verdict from the signed recipe before the Go verifier runs. Its recursive sparse-tree builder takes complete leaf sets and does not use packet openings. Cold outcomes and adjacent archive heads have separate expected-value checks.
 
 The signed fixture corpus uses the same `gamma.bin`, generation salt and dependency digest for every case. Each lineage directory contains exact E, the UTB bundle, certificate-authority registry words and the independent consensus pins used to verify them, S, the page root and the six-word verdict. Held evidence has an empty verdict. Its 129-byte `holding.bin` is owner33, state32, tokenID32 and amount32, concatenated.
 

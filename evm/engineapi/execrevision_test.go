@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/b1state"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 )
 
 // nativeRev2 is the native set of the current execution revision, as ExpectUnicityPrecompiles enforces it.

@@ -8,7 +8,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/b1state"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
@@ -16,6 +15,7 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/pairedadmission"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"github.com/unicitynetwork/bft-core/evm/registry/projection/authority"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection/entries"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-core/internal/testutils/b1fixture"

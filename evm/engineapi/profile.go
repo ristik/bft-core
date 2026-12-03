@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/unicitynetwork/bft-core/b1state"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 )
 
 /*

@@ -54,8 +54,14 @@ class DescriptorPinsTest(unittest.TestCase):
         package.mkdir(parents=True)
         for name in ('cert-batch-v2', 'rsmt-member-v1', 'execution'):
             verify.write(package / f'{name}-tip.json', {'sources': {'rule.rs': ''}, 'ureth': 'template'})
-        for name in ('registry-layout', 'primitive-vectors', 'semantic-profile-sources'):
+        for name in ('primitive-vectors', 'semantic-profile-sources'):
             verify.write(package / f'{name}-tip.json', {})
+        self.registry_name = 'b1registry/seal-registry.json'
+        self.registry_artifact = self.root / 'evm/registry/artifact/seal-registry.json'
+        self.registry_artifact.parent.mkdir(parents=True)
+        self.registry_artifact.write_text('{}')
+        self.registry_sources = {self.registry_name: verify.digest(self.registry_artifact)}
+        verify.write(package / 'registry-layout-tip.json', {'sources': self.registry_sources})
         self.profile_file = package / 'semantic-profile-tip.json'
         verify.write(self.profile_file, {'specification': {'spec.md': wire_spec_sha}})
         self.output = self.root / 'descriptors'
@@ -85,6 +91,22 @@ class DescriptorPinsTest(unittest.TestCase):
         self.assertEqual(execution['ureth'], self.ureth_pin)
         self.assertEqual(execution['sources']['rule.rs'], verify.digest(self.ureth / 'rule.rs'))
         self.assertEqual((self.output / 'semantic-profile.json').read_bytes(), self.profile_file.read_bytes())
+        registry = verify.read(self.output / 'registry-layout.json')
+        self.assertEqual(registry['sources'], self.registry_sources)
+        verify.source_map(registry['sources'], self.root)
+
+    def test_rejects_stale_legacy_source_when_relocated_file_is_missing(self):
+        stale = self.root / self.registry_name
+        stale.parent.mkdir()
+        self.registry_artifact.rename(stale)
+
+        with self.assertRaises(FileNotFoundError) as generate_error:
+            self.generate()
+        self.assertEqual(Path(generate_error.exception.filename), self.registry_artifact)
+
+        with self.assertRaises(FileNotFoundError) as verify_error:
+            verify.source_map(self.registry_sources, self.root)
+        self.assertEqual(Path(verify_error.exception.filename), self.registry_artifact)
 
     def test_refuses_wrong_wire_profile_source(self):
         pins = verify.read(self.pins)

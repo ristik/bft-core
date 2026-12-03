@@ -9,10 +9,10 @@ import (
 	"sort"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/unicitynetwork/bft-core/b1registry"
-	"github.com/unicitynetwork/bft-core/b1state"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-core/evm/registry/artifact"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/internal/b1authority"
 )

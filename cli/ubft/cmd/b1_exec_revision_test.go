@@ -12,8 +12,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/b1registry"
-	"github.com/unicitynetwork/bft-core/b1state"
+	"github.com/unicitynetwork/bft-core/evm/registry/artifact"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 )
 
 func legacyTestdata(name string) string { return filepath.Join("testdata", "vr-genesis-legacy", name) }

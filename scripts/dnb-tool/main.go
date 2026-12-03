@@ -12,12 +12,12 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/unicitynetwork/bft-core/evm/registry/projection"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection/entries"
 	"os"
 
-	"github.com/unicitynetwork/bft-core/b1ref"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/reference/sealregistry"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 

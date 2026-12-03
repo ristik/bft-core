@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/unicitynetwork/bft-core/nb2ref"
+	"github.com/unicitynetwork/bft-core/reference/nativebridge"
 )
 
 // The Γ the deployment encodes decodes under the build that admits its K, with the section 4.2 derivations.

@@ -4,8 +4,8 @@
 package b1authority
 
 import (
-	"github.com/unicitynetwork/bft-core/b1state"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 )
 
 type Source struct {

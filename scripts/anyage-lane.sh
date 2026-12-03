@@ -76,7 +76,7 @@ preflight() {
   if [ -n "${P85_CONTRACTS:-}" ] && [ -x "$P85_CONTRACTS/script/p85-genesis.sh" ]; then
     check "contracts checkout clean" bash -c "[ -z \"\$(git -C '$P85_CONTRACTS' status --porcelain --untracked-files=no)\" ]"
     art=$(python3 -c "import json;print(json.load(open('$P85_CONTRACTS/artifacts/seal-registry.json'))['codeHash'])" 2>/dev/null)
-    want=$(sed -n 's/^const CodeHashHex = "\(0x[0-9a-f]*\)"/\1/p' "$REPO_ROOT/b1registry/artifact.go")
+    want=$(sed -n 's/^const CodeHashHex = "\(0x[0-9a-f]*\)"/\1/p' "$REPO_ROOT/evm/registry/artifact/artifact.go")
     if [ -n "$art" ] && [ "$art" = "$want" ]; then yes "contracts registry artifact code hash equals bft-core's pin ($want)"; else no "contracts registry code hash '$art' != bft-core pin '$want'"; fi
     check "xrepo shared fixtures identical to the contracts checkout" python3 "$REPO_ROOT/xrepo/check.py" --bft-core "$REPO_ROOT" --contracts "$P85_CONTRACTS"
   else

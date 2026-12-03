@@ -9,10 +9,10 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
-	"github.com/unicitynetwork/bft-core/b1state"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	"github.com/unicitynetwork/bft-core/evm/registry/projection"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 

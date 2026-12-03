@@ -57,7 +57,8 @@ def generate(repo, ureth, plugin, binary, output, wallet_index, pins, plugin_sou
             if key in record:
                 native = name in ('cert-batch-v2', 'rsmt-member-v1', 'execution') or key == 'native'
                 record[key] = {path: verify.sha(verify.source_file(ureth, pins['ureth'], path))
-                               if native else verify.digest(repo / path) for path in record[key]}
+                               if native else verify.digest(verify.bft_descriptor_path(repo, path))
+                               for path in record[key]}
         verify.write(output / f'{name}.json', record)
     # The wallet pins these exact profile bytes. Bind the amended text through
     # the release's build descriptor while preserving that profile identity.

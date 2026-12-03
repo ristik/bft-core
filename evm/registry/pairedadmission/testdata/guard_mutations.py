@@ -6,10 +6,10 @@ def guard(name,file,condition,pkg,test):
  cases.append((name,file,condition,'false && ('+condition+')',pkg,test))
 def replace(name,file,old,new,pkg,test):
  cases.append((name,file,old,new,pkg,test))
-A='b1registry/artifact.go'; T='TestMeasuredProfileBoundaries'
-guard('artifact-file-identity',A,'hex.EncodeToString(sum[:]) != "c094a1a6d56236474e68e5fda665f3d6fcc2c789743ede6e671c7f4f89279bcb"','b1registry','TestArtifactFileIdentity')
-for n,c in [('measured-k','k > MaxMeasuredK'),('runtime-pin','p.RuntimeHash != [32]byte(common.HexToHash(CodeHashHex))'),('compiler-pin','p.CompilerHash != CompilerHash()'),('rest-gas','p.RestGas < 1096500+1141500*k')]:guard(n,A,c,'b1registry',T)
-replace('profile-validity',A,'if err := p.Validate(); err != nil {','if err := p.Validate(); err != nil && false {','b1registry',T)
+A='evm/registry/artifact/artifact.go'; T='TestMeasuredProfileBoundaries'
+guard('artifact-file-identity',A,'hex.EncodeToString(sum[:]) != "c094a1a6d56236474e68e5fda665f3d6fcc2c789743ede6e671c7f4f89279bcb"','evm/registry/artifact','TestArtifactFileIdentity')
+for n,c in [('measured-k','k > MaxMeasuredK'),('runtime-pin','p.RuntimeHash != [32]byte(common.HexToHash(CodeHashHex))'),('compiler-pin','p.CompilerHash != CompilerHash()'),('rest-gas','p.RestGas < 1096500+1141500*k')]:guard(n,A,c,'evm/registry/artifact',T)
+replace('profile-validity',A,'if err := p.Validate(); err != nil {','if err := p.Validate(); err != nil && false {','evm/registry/artifact',T)
 A='core/epoch/format/b1.go'
 guard('history-present',A,'h == nil || len(h.entries) == 0','core/epoch/format','TestB1AuthenticatedPrefixPreservesNativeBodiesWeightsAndActualStarts')
 guard('history-prefix-freeze',A,'v.start > origin','core/epoch/format','TestB1AuthenticatedPrefixPreservesNativeBodiesWeightsAndActualStarts')
@@ -67,13 +67,13 @@ guard('origin-config-present',A,'full == nil','evm/registry/genesis',T)
 A='evm/registry/genesis/registrygenesis.go'
 guard('allocation-gas-pin',A,'art.b1 != nil && evm.GasLimit != art.b1.profile.MaxGas','evm/registry/genesis',T)
 replace('proof-query-ownership','evm/rootinput/b1.go','c.Proofs(ctx, parent, append([]common.Hash(nil), keys...))','c.Proofs(ctx, parent, keys)','evm/registry/pairedadmission','TestProofFetcherCannotRewriteAdmissionKeys')
-A='b1registry/artifact.go'
-replace('artifact-runtime-metadata',A,'if json.Unmarshal(artifact, &a) != nil || a.Profile != "sealRegistry" || a.CodeHash != common.HexToHash(CodeHashHex) || crypto.Keccak256Hash(a.RuntimeBytecode) != a.CodeHash || a.OpenSelector != "0x724236c0" {','if decodeErr := json.Unmarshal(artifact, &a); false && (decodeErr != nil || a.Profile != "sealRegistry" || a.CodeHash != common.HexToHash(CodeHashHex) || crypto.Keccak256Hash(a.RuntimeBytecode) != a.CodeHash || a.OpenSelector != "0x724236c0") {','b1registry','TestArtifactFileIdentity')
-guard('artifact-slot-count',A,'len(names) != len(a.SlotKeys)','b1registry','TestArtifactFileIdentity')
-guard('artifact-slot-keys',A,'a.SlotKeys[i].Name != n || a.SlotKeys[i].Key != common.Hash(b1state.FixedSlot(n))','b1registry','TestArtifactFileIdentity')
+A='evm/registry/artifact/artifact.go'
+replace('artifact-runtime-metadata',A,'if json.Unmarshal(artifact, &a) != nil || a.Profile != "sealRegistry" || a.CodeHash != common.HexToHash(CodeHashHex) || crypto.Keccak256Hash(a.RuntimeBytecode) != a.CodeHash || a.OpenSelector != "0x724236c0" {','if decodeErr := json.Unmarshal(artifact, &a); false && (decodeErr != nil || a.Profile != "sealRegistry" || a.CodeHash != common.HexToHash(CodeHashHex) || crypto.Keccak256Hash(a.RuntimeBytecode) != a.CodeHash || a.OpenSelector != "0x724236c0") {','evm/registry/artifact','TestArtifactFileIdentity')
+guard('artifact-slot-count',A,'len(names) != len(a.SlotKeys)','evm/registry/artifact','TestArtifactFileIdentity')
+guard('artifact-slot-keys',A,'a.SlotKeys[i].Name != n || a.SlotKeys[i].Key != common.Hash(b1state.FixedSlot(n))','evm/registry/artifact','TestArtifactFileIdentity')
 for n,c in [('retention-update','!bytes.Equal(envelope.SealCompanion.B1Update, input.B1Update)'),('retention-input','!bytes.Equal(envelope.SealCompanion.RootInput, input.Encoded)'),('retention-commitment','!bytes.Equal(payload.ExtraData, input.Commitment[:])')]:guard(n,'evm/engineapi/adapter.go',c,'evm/engineapi','TestB1BuildSealsTheLocallyDerivedUpdate')
 replace('bootstrap-parent-clock','evm/rootinput/b1.go','if parent.Genesis() {','if false && parent.Genesis() {','evm/registry/pairedadmission','TestBootstrapInstallsAuthorityBeforeOperationalClock')
-replace('export-entry-validity','b1state/storage.go','if err := e.Validate(); err != nil {','if err := e.Validate(); err != nil && false {','evm/registry/pairedadmission','TestEntryStorageRefusesInvalidAuthorityEntry')
+replace('export-entry-validity','evm/registry/projection/storage.go','if err := e.Validate(); err != nil {','if err := e.Validate(); err != nil && false {','evm/registry/pairedadmission','TestEntryStorageRefusesInvalidAuthorityEntry')
 guard('fresh-allocation-config-required','evm/registry/genesis/registrygenesis.go','art.b1 == nil','evm/registry/genesis','TestFreshB1ArtifactGuards')
 guard('authority-capability-present','internal/b1authority/source.go','s == nil || s.history == nil','internal/b1authority','TestUnavailableCapabilityCannotGrantAuthority')
 guard('proof-layout-selector','evm/registry/parentwitness/wire.go','r.Context.Layout > registryproof.FreshB1','evm/registry/parentwitness','TestRegistryLayoutIsCarriedIntoTheProofContextAndNeverDroppedOnTheWire')

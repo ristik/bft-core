@@ -93,7 +93,7 @@ The sequential guard audit is reproducible with:
 
 ```
 GOCACHE=/private/tmp/gocache-b1-audit GOMAXPROCS=4 \
-  python3 b1paired/testdata/guard_mutations.py
+  python3 evm/registry/pairedadmission/testdata/guard_mutations.py
 ```
 
 It checks its named-test baseline before mutating, restores each source in a

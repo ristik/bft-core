@@ -1,6 +1,6 @@
 // Command b1vectors writes the B1 builtin test-vector manifest for a seed.
 //
-//	go run ./cmd/b1vectors -seed b1-oracle-v1 -out b1ref/testdata/b1-vectors-v1.json
+//	go run ./cmd/b1vectors -seed b1-oracle-v1 -out reference/sealregistry/testdata/b1-vectors-v1.json
 package main
 
 import (
@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/unicitynetwork/bft-core/b1ref/b1gen"
+	"github.com/unicitynetwork/bft-core/reference/sealregistry/b1gen"
 )
 
 func main() {
