@@ -214,28 +214,31 @@ def sealing_sample(windows, loaded):
     }
 
 
-def checked_admission_binding(fee, peak, identity, *, block_profile=None):
-    binding = fee.get('binding')
-    if identity != binding or not binding:
+def checked_admission_binding(envelope, identity, *, block_profile=None):
+    from sys import path
+    path.insert(0, str(Path(__file__).resolve().parents[2] / 'deploy/testnet/bridge/nb2'))
+    from admission_envelopes import (BINDING_FIELDS, SCHEMA, digest as binding_digest, release_specifications, valid_bounds,
+                                     valid_ingress, verify_block_profile, word)
+
+    if (not isinstance(envelope, dict) or set(envelope) != {'schema', 'qualification', 'binding', 'bounds'} or
+            envelope['schema'] != SCHEMA or envelope['qualification'] != 'qualified'):
+        raise SystemExit('admission release must carry a qualified v2 envelope')
+    binding, bounds = envelope['binding'], envelope['bounds']
+    if not isinstance(binding, dict) or binding.keys() != BINDING_FIELDS:
+        raise SystemExit('invalid v2 admission binding fields')
+    if binding_digest(identity) != binding_digest(binding):
         raise SystemExit('admission release differs from the independently verified full campaign identity')
-    if (fee.get('schema') != 'unicity-nb2-fee-v1' or peak.get('schema') != 'unicity-nb2-peak-v1' or binding != peak.get('binding')):
-        raise SystemExit('admission release does not carry one B1 envelope binding')
-    bounds = fee.get('bounds') or {}
-    if 'admissionBoundsSha256' in binding or bounds.get('baseFeeRule') == 'd2-deployment-bound':
-        from sys import path
-        path.insert(0, str(Path(__file__).resolve().parents[2] / 'deploy/testnet/bridge/nb2'))
-        from admission_envelopes import digest as bounds_digest, valid_fee, verify_d2_profile, word
-        asset = 'native-eoa' if binding.get('token') is None else 'erc20-exact'
-        if (bounds.get('baseFeeRule') != 'd2-deployment-bound' or
-                binding.get('admissionBoundsSha256') != bounds_digest({'fee': bounds, 'peak': peak.get('bounds')}) or
-                not valid_fee(bounds, asset)):
-            raise SystemExit('invalid deployment-bound B1 fee envelope in the verified release')
-        profile_digest = binding.get('blockPolicySha256')
-        if not word(profile_digest):
-            raise SystemExit('deployment-bound B1 fee envelope lacks a pinned block profile digest')
-        if block_profile is None:
-            raise SystemExit('deployment-bound B1 fee envelopes require --admission-block-profile')
-        verify_d2_profile(block_profile, profile_digest[2:])
+    if binding.get('specification') != release_specifications():
+        raise SystemExit('v2 admission requires the v1.2 holder terms')
+    if (not valid_bounds(bounds, binding.get('token') is not None) or not valid_ingress(binding.get('ingress')) or
+            binding.get('admissionBoundsSha256') != binding_digest(bounds)):
+        raise SystemExit('invalid B1 admission bounds in the verified release')
+    profile_digest = binding.get('blockPolicySha256')
+    if not word(profile_digest):
+        raise SystemExit('B1 admission envelope lacks a pinned block profile digest')
+    if block_profile is None:
+        raise SystemExit('B1 admission requires --admission-block-profile')
+    verify_block_profile(block_profile, profile_digest)
     return binding
 
 
@@ -248,13 +251,13 @@ def main():
     p.add_argument('--ureth-bin', type=Path)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--admission-identity', type=Path, help='independently verified campaign admission binding')
-    p.add_argument('--admission-release', type=Path, help='attach published admission envelopes for an exact campaign graph')
-    p.add_argument('--admission-block-profile', type=Path, help='generation network/b1-profile.json for deployment-bound fees')
+    p.add_argument('--admission-release', type=Path, help='attach a published admission envelope for an exact campaign graph')
+    p.add_argument('--admission-block-profile', type=Path, help='exact generation network/b1-profile.json for B1 admission')
     p.add_argument('runs', type=Path, nargs='+')
     args = p.parse_args()
     report = {'schema': 'nb2-t7-test-qualification-evidence', 'version': 1, 'status': 'qualification-incomplete',
               'realValueAuthorized': False,
-              'feeEnvelope': None, 'peakWindowEnvelope': None, 'generations': {},
+              'admissionEnvelope': None, 'generations': {},
               'corporaSha256': {name: digest(args.repo / 'testvectors' / name / 'MANIFEST') for name in
                                 ('nb2-continuation-v1.1', 'nb2-continuation-v1.1/transcripts', 'nb2-continuation-v1.1-supplement')}}
     for run in args.runs:
@@ -290,12 +293,20 @@ def main():
         report['generations'][run.name] = graph
     if args.admission_release:
         release = read(args.admission_release)
-        fee, peak = release.get('feeEnvelope') or {}, release.get('peakWindowEnvelope') or {}
-        binding = checked_admission_binding(fee, peak, read(args.admission_identity) if args.admission_identity else None,
+        envelope = release.get('admissionEnvelope')
+        binding = checked_admission_binding(envelope, read(args.admission_identity) if args.admission_identity else None,
                                             block_profile=args.admission_block_profile.read_bytes() if args.admission_block_profile else None)
-        sources = read(args.repo / 'deploy/testnet/bridge/nb2/semantic-profile-sources-tip.json')
-        specification = {path: sources[path] for path in ('docs/design/nb2-continuation-v1.1.md',
-                                                           'docs/design/nb2-continuation-v1.1-holder-commitment.md')}
+        from admission_envelopes import RETIRED_FIELDS, digest as binding_digest, funding_disabled, integer, release_specifications
+        if (release.get('schema') != 'unicity-nb2-release' or release.get('realValueAuthorized') is not False or
+                not funding_disabled(release) or RETIRED_FIELDS.intersection(release)):
+            raise SystemExit('input must be a funding-disabled v2 admission release')
+        recovery = release['recovery']
+        require(binding['calibrationSha256'], binding_digest({'ranges': recovery['ranges'], 'ordinaryRanges': recovery['ordinaryRanges']}),
+                'admission calibration digest')
+        spacing = release['pins'].get('sealSpacingBlocks')
+        if not integer(spacing, 0) or binding.get('sealSpacingBlocks') != spacing:
+            raise SystemExit('admission envelope does not bind vault seal spacing')
+        specification = release_specifications()
         source_map(specification, args.repo)
         require(binding.get('specification'), specification, 'admission specification')
         require(release.get('profile', {}).get('specification'), specification, 'release profile specification')
@@ -309,7 +320,7 @@ def main():
                 break
         else:
             raise SystemExit('admission release does not match a verified campaign generation')
-        report['feeEnvelope'], report['peakWindowEnvelope'] = fee, peak
+        report['admissionEnvelope'] = envelope
     write(args.output, report)
 
 

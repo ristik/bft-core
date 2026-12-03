@@ -104,12 +104,23 @@ def _b1_tip_read(params):
 VAULT_PROOF_SLOTS = [f'0x{slot:064x}' for slot in range(3)]
 VAULT_CHECKPOINT_PROOF_SLOTS = [*VAULT_PROOF_SLOTS, f'0x{5:064x}']
 VAULT_PROOF_CONFIG = 'nb2-proof-vaults.json'
+# The package only pins production NB2 vaults. Both the native and WUCT vaults use K=64.
+VAULT_SEGMENT_SIZE = 64
 
 
 def _vault_proof_read(params):
-    return (len(params) == 3 and _address(params[0])
-            and params[1] in (VAULT_PROOF_SLOTS, VAULT_CHECKPOINT_PROOF_SLOTS)
-            and _canonical_hash_selector(params[2]))
+    if len(params) != 3 or not _address(params[0]) or not _canonical_hash_selector(params[2]):
+        return False
+    keys = params[1]
+    if not isinstance(keys, list):
+        return False
+    if keys in ([], VAULT_PROOF_SLOTS, VAULT_CHECKPOINT_PROOF_SLOTS):
+        return True
+    if len(keys) >= VAULT_SEGMENT_SIZE or not all(_hash(key) for key in keys):
+        return False
+    slots = [int(key, 16) for key in keys]
+    start = slots[0]
+    return start in (16, 16 + VAULT_SEGMENT_SIZE) and slots == list(range(start, start + len(slots)))
 
 
 def read_proof_vaults(path, chain_id, genesis_hash):
@@ -131,8 +142,8 @@ def read_proof_vaults(path, chain_id, genesis_hash):
 # The exact parameters of each wallet evidence read besides eth_getLogs (check_log_filter); a refusal names the accepted shape.
 EVIDENCE_PARAMS = {
     'eth_getStorageAt': ('[B1 registry, imported tip slot, {blockHash, requireCanonical: true}]', _b1_tip_read),
-    'eth_getProof': ('[pinned NB2 vault, [BE32(0), BE32(1), BE32(2)] or [BE32(0), BE32(1), BE32(2), BE32(5)], '
-                     '{blockHash, requireCanonical: true}]', _vault_proof_read),
+    'eth_getProof': ('[payer, [], {blockHash, requireCanonical: true}] or [pinned NB2 vault, accounting slots '
+                     'or a live ID slot prefix, {blockHash, requireCanonical: true}]', _vault_proof_read),
     'eth_getBlockByHash': ('[blockHash, false]', lambda p: len(p) == 2 and _hash(p[0]) and p[1] is False),
     'eth_getBlockReceipts': ('[blockHash] or [hex block number]', lambda p: len(p) == 1 and (_hash(p[0]) or _quantity(p[0]) is not None)),
     'eth_getRawTransactionByBlockHashAndIndex': ('[blockHash, hex transaction index]',
@@ -329,7 +340,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 shape, ok = EVIDENCE_PARAMS[method]
                 if not ok(params):
                     return self.reply(400, {'error': f'{method}: params must be exactly {shape}'})
-                if method == 'eth_getProof' and not self.server.proof_vault_pinned(params[0]):
+                if method == 'eth_getProof' and params[1] and not self.server.proof_vault_pinned(params[0]):
                     return self.reply(400, {'error': 'eth_getProof: vault is not pinned for this generation'})
             if method in HEAVY_METHODS and not self.server.heavy_limit.allowed(ip):
                 return self.reply(429, {'error': f'rate limit ({method})'})

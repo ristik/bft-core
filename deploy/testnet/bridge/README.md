@@ -31,7 +31,7 @@ real-value gate. [#1282](https://github.com/ristik/bft-core/issues/1282)
 
 The public directory contains `nb2-release.json`, the exact descriptors, and
 `trust-base.bundle.cbor` with `trust-base.genesis.entryid`.
-For deployment-bound fees, place the generation's original
+For qualified admission, place the generation's original
 `network/b1-profile.json` beside the wallet release as `b1-profile.json`.
 The wallet verifies its bytes against the admission binding.
 
@@ -41,71 +41,47 @@ The wallet verifies its bytes against the admission binding.
 | `deployment`, `profile` | Graph, constructor arguments, transactions and blocks, Γ and its domain, runtime hashes, descriptors and binding digests. |
 | `trust` | Bundle, genesis EntryID, and a 15-minute freshness window (`freshnessMs: 900000`). The wallet authenticates contiguous UTB entries from the gateway. |
 | `pins`, `limits` | Wallet installation pins, deployment block, effective gas and byte ceilings, and proof-source requirements. |
-| `recovery`, `feeEnvelope`, `peakWindowEnvelope` | Wallet recovery inputs and B1 admission envelopes. Releases without the receipt rule retain the historical disposable T7 budgets. |
-| `blockRate` | Vault seal spacing in blocks, the certified block interval policy and the arrival bound they imply. |
+| `recovery` | Gas and byte calibration for recovery. The default test release also carries the disposable T7 quote inputs. |
+| `admissionEnvelope` | `unicity-nb2-admission-v2`, with one deployment binding and reviewed call-count bounds. |
 
-On a generation with the bridge receipt rule, the publisher emits
-`unicity-nb2-fee-v1` and `unicity-nb2-peak-v1`. Both bind the same genesis,
-Γ hash, runtimes, recovery pins, receipt rule and emitter digest, B1 policy,
-wallet revision, codecs, calibration and effective ingress. The generated
-envelopes have `qualification: unqualified` and null bounds. Historical T7
-measurements remain under `peakWindowEnvelope.measurements`.
+The default native release has `qualification: unqualified`, null bounds and
+`realValueAuthorized: false`. Pin its exact bytes when enabling test-only mode.
+Its quote inputs are observations from the T7 runs. The qualified release uses
+native UCT to an EOA or recovered-only WUCT. The payer supplies the fee caps
+and budget when authorizing a return. [Holder terms](../../../docs/design/nb2-continuation-v1.2-holder-terms.md)
 
-### Seal spacing and the arrival bound
+### Seal spacing
 
 A generation that enforces the certified block interval v1 records the NB2 seal
-spacing in `manifest.json` under `nb2.seal_spacing_blocks`. The default is
-`L = 11` blocks with an interval of at least 1 s, otherwise 0. Use
-`generate.py --nb2-seal-spacing` to override it. The generator refuses a positive
-spacing without the interval. `deploy_nb2.py` passes the spacing to
-`NativeBridgeVault11` and to the ERC20 factory release, which fixes it for every
-vault it activates. On each paired validator it verifies the finalized native
-vault creation against the pinned initcode and reads `SEAL_SPACING()` from
-the finalized factory. A manifest without the field deploys with spacing 0.
-Both native and WUCT releases publish the verified `sealSpacingBlocks` in
-`pins` alongside `executionGenesis`, `vaultAddress`, and `vaultRuntimeCodeHash`.
-The common fee and peak envelope binding carries the same value so the wallet
-can verify it against the release binding digest. Both include an explicit zero
-for unpaced vaults.
+spacing under `nb2.seal_spacing_blocks`. The generator defaults to 11 blocks
+with an interval of at least one second and zero otherwise. The deployer checks
+the finalized native vault constructor and reads `SEAL_SPACING()` from the
+finalized ERC20 factory. Both releases bind the verified value in `pins` and
+`admissionEnvelope.binding`, including explicit zero for unpaced vaults.
 
-With interval `I` and at most one certified block unseen at a fresh head,
-`B(t) = 1 + ceil(t / I)`. Any `(L - 1) I` therefore hold at most one seal per
-vault. The publisher derives the 10 s curve from the packaged shard policy and
-the finalized vault or factory. It emits the curve only for `L = 11` and
-`I = 1 s` with independently reviewed evidence for the authenticated tip source
-and the pinned wallet's certified-tip ancestry check. Let `d` be the tip
-source's maximum lag, `T` its authenticated height and `H` the snapshot height.
-The wallet checks `0 ≤ T − H` and `(T − H) + d ≤ 1`.
+### Publish reviewed admission bounds
 
-The settlement policy specifies inclusion and certified payment deadlines
-relative to the first eligible seal height, as well as a maximum block
-interval for the service commitment. Both envelopes bind the complete
-`blockRate` under `binding.blockRateSha256`. Without the verified policy,
-the curve and holder window stay unset. Both funding flags remain false.
-Qualification requires a wallet revision on the reviewed list in
-`release_nb2.py` and `d2-deployment-bound` fees for both assets. When vault
-spacing controls the window, the deadlines are `E+1` for inclusion and
-`E+2` for certified payment, where `E` is the first eligible seal height.
-At an idle vault, the pinned wallet uses `H+L−1` and `H+L` and commits to
-that window with `settlementWindowVersion: 1` in the signed burn admission.
-The publisher's `L = 11` and `d ≤ 1` requirements satisfy the wallet's
-`L ≥ d + 5` preparation margin.
+The review contains `binding`, `bounds`, `ranges`, `ordinaryRanges`,
+`runAndGapWork` and `ordinaryWork`. Each work array follows its corresponding
+ranges. The publisher checks the measured execution inputs, including cold
+access, per-frame memory and EIP-150 forwarding. The generation must already
+protect the vault and recovery emitters, plus the factory for WUCT. The exact
+B1 profile must specify 60,000,000 ordinary gas after system and forced gas.
 
-The qualification campaign supplies the holder window and reviews the successful
-execution and service bounds. Publish its reviewed JSON against the checked
-release without deploying again.
+The envelope binds the execution genesis, Γ, contract runtimes, seal spacing,
+recovery pins, receipt rule, emitter and token identities, wallet revision,
+codecs and ingress. Its `admissionBoundsSha256` hashes only the `bounds` object
+as compact key-sorted JSON. Supply the `0x`-prefixed SHA-256 of the entire
+independently reviewed binding as `NB2_ADMISSION_BINDING` to the reference
+wallet. Publication leaves `realValueAuthorized` and `fundingQualified` false.
 
 ```sh
 python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
-  "$GENERATION/bridge/nb2/public/nb2-release.json" reviewed-admission.json qualified-release.json \
-  --settlement-policy "$PRIVATE_POLICY" --settlement-policy-sha256 "$VERIFIED_POLICY_SHA256"
+  "$GENERATION/bridge/nb2/public/nb2-release.json" reviewed-admission.json qualified-release.json
 ```
 
-For the #1410 ERC20 deployment, generate a funding-disabled candidate for one
-factory token from the verified and checksummed deployment evidence.
-The publisher opens the token's deployed Γ pins with the ERC20 build index and
-its referenced native index. The archived #1410 deployment predates the holder
-commitment amendment. Its release supports the wallet loader test with funding disabled.
+For WUCT, start by publishing a funding-disabled candidate from the checksummed
+ERC20 deployment evidence that binds the holder commitment and its wallet revision.
 
 ```sh
 python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
@@ -113,60 +89,13 @@ python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
   --evidence-sha256 "$VERIFIED_EVIDENCE_SHA256" --wallet-revision "$WALLET_COMMIT"
 ```
 
-For ERC20 qualification on a deployment that binds the amendment, supply
-`--erc20-evidence`, `--evidence-sha256` and `--native-release` again so the
-publisher can verify that the review still names the deployed asset and indices.
+For WUCT qualification, supply `--erc20-evidence`, `--evidence-sha256` and
+`--native-release` again. The publisher checks the deployed asset and both build
+indices. It writes the output with owner-only permissions.
 
-The settlement policy uses schema `unicity-nb2-settlement-policy-v1` with the
-execution `genesis` hash. Its `observationFreshness` contains
-`tipSourcePolicySha256`, `maxTipLagBlocks`, `walletCheck` set to
-`certified-tip-ancestry-v1`, and `walletRevision`. Its `finalSettlement`
-contains `inclusionBlocksAfterEligibility`, `paidBlocksAfterEligibility`, and
-`maxCertifiedBlockIntervalMs`. The review attests to the tip policy's lag
-through use, including read latency, and to wallet behavior for that generation.
-Supply the independently verified `0x`-prefixed SHA-256 of the policy file.
-The publisher creates the output with owner-only permissions.
-
-The TypeScript wallet requires `NB2_ADMISSION_BINDING` from independently
-verified release inputs. Its value is the `0x`-prefixed SHA-256 of the compact,
-key-sorted JSON binding object. The reference wallet checks the executing
-checkout revision. Embedded SDK callers supply the independently pinned wallet
-revision and binding digest.
-
-The review input contains `binding`, `fee`, `peak`, `ranges`, `ordinaryRanges`,
-`runAndGapWork` and `ordinaryWork`. The work arrays follow their respective
-ranges and give `ownGas`, `coldGas`, `memoryWords` and `calls`. Each child call
-specifies `overheadGas`, `childGas`, `afterGas` and `peakFrameMemoryWords`
-for its deepest memory-using frame. The publisher checks the 1 MiB bound
-for every frame independently of peer and signed-transaction limits. It recomputes memory and the EIP-150 forwarding allowance and checks the quoted execution
-bound for each row. The review must substantiate the work counts against the
-pinned code, including cold access, proof decoding, verification, both settlement
-buffers and a simultaneous full seal. For `d2-deployment-bound`, supply
-the certified pricing parent and the last qualified payout block in the fee
-bounds' `erc20Reference` field for either asset class. Its `d2` array covers
-successive child-block ranges ending at each `throughBlock`. Each range gives
-a reviewed bound on all senders' ordinary gas in the parent in `maxOrdinaryGas`,
-the child floor bound in `floorWei` and the D2 `denominator`. Each interval must
-use denominator 8. The publisher checks `ordinaryGasCapacity` against the
-generation's pinned B1 profile and requires 60,000,000, giving a D2 target of
-30,000,000 gas. Include scheduled policy changes and the reference parent's
-load when bounding `maxOrdinaryGas`. The starting fee, every floor and the
-worst-case base fee must fit the reviewed ceiling of at most 2,000,000 wei/gas.
-The SHA-256 of the compact, key-sorted object containing the `fee` and `peak`
-bounds becomes `admissionBoundsSha256` in both envelope bindings. Review the ERC20 runtime and log policy for an ERC20
-release. The receipt rule must already protect its vault, recovery
-contract and factory. Publication leaves `realValueAuthorized` false.
-
-Use `scripts/nb2-t7/check-qualification.py --admission-release ... --admission-identity ...` to include the
-envelopes in the campaign evidence when the wallet and deployment pins match.
-For deployment-bound fees, pass the generation's `network/b1-profile.json`
-with `--admission-block-profile`. The checker verifies its checksum against
-the independently pinned binding before using the profile's capacity.
-
-The release is marked `testnet-provisional` and `realValueAuthorized: false`.
-The samples set a disposable test-value envelope. Sustained peak recovery, live
-oversized archive history and the combined worst-case fee and reserve remain
-qualification gates. [#1269](https://github.com/ristik/bft-core/issues/1269)
+Use `scripts/nb2-t7/check-qualification.py --admission-release ... --admission-identity ... --admission-block-profile ...`
+to attach the envelope to a matching campaign generation. Supply the original
+`network/b1-profile.json` for the checker to verify against the binding.
 
 ## Wallet freshness and settlement
 
