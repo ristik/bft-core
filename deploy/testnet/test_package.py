@@ -76,7 +76,7 @@ class LaneKeysAreNotInherited(unittest.TestCase):
 class PortOffset(unittest.TestCase):
     """--port-offset (the lane slot scheme, scripts/lib/lane-slot.sh): host-published ports shift together, the default is 8545/8088/9090."""
     def test_published_ports(self):
-        self.assertEqual(generate.HOST_PORTS,{'rpc':8545,'faucet':8088,'prometheus':9090})
+        self.assertEqual(generate.HOST_PORTS,{'rpc':8545,'faucet':8088,'prometheus':9090,'certified-tip':8546})
         self.assertEqual(generate.check_port_offset(0),0); self.assertEqual(generate.check_port_offset(1000),1000)
     def test_refuses_bad_offsets(self):
         for bad in (-1,20001,60000):
@@ -2139,6 +2139,30 @@ class Topology(unittest.TestCase):
 
 
 class Restore(unittest.TestCase):
+    def test_backup_omits_tip_signing_key_and_restore_uses_surviving_host_file(self):
+        import backup
+        import tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            gen = base / 'tn-live'
+            gen.mkdir()
+            (gen / generate.TIP_KEY_DIR).mkdir()
+            (gen / generate.TIP_KEY).write_bytes(b'host-private')
+            manifest = {'offline_validation_only': False, 'genesis_hash': '0x' + 'ab' * 32, 'config_sha256': {}}
+            generate.write(gen / 'manifest.json', manifest)
+            generate.write(gen / 'compose.yaml', {'services': {
+                'certified-tip': {'volumes': [f'./{generate.TIP_KEY}:/run/certified-tip.key:ro']}}})
+            archive, restored = base / 'backup.tar.gz', base / 'tn-restored'
+            with patch.object(backup, 'compose'), patch.object(backup, 'status', return_value={}), patch('builtins.print'):
+                with patch('sys.argv', ['backup.py', 'backup', str(gen), str(archive)]):
+                    backup.main()
+                with tarfile.open(archive) as tar:
+                    self.assertFalse(any(generate.TIP_KEY_DIR in name for name in tar.getnames()))
+                with patch('sys.argv', ['backup.py', 'restore', str(restored), str(archive), '--live-generation', str(gen)]):
+                    backup.main()
+            volumes = json.loads((restored / 'compose.yaml').read_text())['services']['certified-tip']['volumes']
+            self.assertEqual(volumes, [f'{gen.resolve() / generate.TIP_KEY}:/run/certified-tip.key:ro'])
+
     def test_restore_integrity_and_path_refusal(self):
         import hashlib
         import subprocess
@@ -2297,6 +2321,127 @@ class NB2Release(unittest.TestCase):
         self.assertGreaterEqual(r['limits']['gatewayMaxRawTxBodyBytes']['value'],2*524288+(64<<10))   # section 12.7
         self.assertEqual(r['limits']['gatewayLogBlockRange']['value'],gateway.LOG_BLOCK_RANGE)
         self.assertEqual(r['limits']['gatewayMaxResultBytes']['value'],gateway.MAX_RESULT_BYTES)
+
+    def test_paced_native_test_publisher(self):
+        import copy
+        import hashlib
+        m = self.module()
+        import publish_admission
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gen, art, graph = self.generation(tmp)
+            manifest = gen / 'manifest.json'
+            package = json.loads(manifest.read_text())
+            genesis, wallet = package['genesis_hash'], 'cd' * 20
+            tip_key = '0x02' + 'aa' * 32
+            tip = {'genesis': genesis, 'publicKey': tip_key}
+            package['artifacts']['sources']['bft'] = 'bc' * 20
+            package['artifacts']['images']['node'] = self.IMAGE
+            package['artifacts']['images']['certified-tip'] = self.IMAGE
+            package.update(offline_validation_only=False, nb2={'seal_spacing_blocks': 11}, evm_block={
+                'interval_ms': 1000, 'certification': {'policy': 'v1', 'minimum_ms': 1000,
+                    'ubft_revision': 'bc' * 20, 'shard_image': self.IMAGE}})
+            pdr = b'{"partitionParams":{"min_certified_block_interval":"1s"}}'
+            (gen / 'network/full-shard-conf.json').write_bytes(pdr)
+            package['config_sha256'] = {'full-shard-conf.json': hashlib.sha256(pdr).hexdigest()}
+            generate.write(manifest, package)
+            shard = self.svc(['ubft', 'shard-node', 'run', '--require-certified-block-interval-v1',
+                              '--full-shard-conf', '/network/full-shard-conf.json'],
+                             image=self.IMAGE, volumes=['./network:/network:ro'])
+            generate.write(gen / 'compose.yaml', {'services': {
+                **self.services(), **{f'shard{i}': shard for i in range(1, 5)},
+                'certified-tip': {'image': self.IMAGE, 'environment': {'EXECUTION_GENESIS': genesis}}}})
+            image = json.loads((art / 'bridge-images.json').read_text())
+            image['sources']['native-bridge-plugins'] = wallet
+            generate.write(art / 'bridge-images.json', image)
+            graph.update(sealSpacing=11, executionGenesis=genesis, walletRevision=wallet,
+                         certifiedBlockInterval=m.certified_interval(gen, package),
+                         readbackCheckpoints=[{'validator': i, 'blockHash': '0x' + 'cc' * 32, 'blockNumber': 13}
+                                              for i in range(1, 5)])
+            graph['contracts']['vault']['constructorArgs'] = '0x' + ''.join(f'{v:064x}' for v in (160, 1, 2, 3, 11, 192)) + 'aa' * 192
+            deployment = gen / 'bridge/nb2/deployment.json'
+            generate.write(deployment, graph)
+            release = self.build(gen, art, graph)
+            self.assertNotIn('admissionMode', release)
+            self.assertNotIn('certifiedTip', release)
+            review = {'schema': 'unicity-nb2-settlement-policy-v1', 'genesis': genesis,
+                      'observationFreshness': {'tipSourcePolicySha256': m.b1_admission.digest({'publicKey': tip_key}),
+                          'maxTipLagBlocks': 0, 'walletCheck': 'certified-tip-ancestry-v1', 'walletRevision': wallet},
+                      'finalSettlement': {'inclusionBlocksAfterEligibility': 1, 'paidBlocksAfterEligibility': 2,
+                                          'maxCertifiedBlockIntervalMs': 5000}}
+            raw = json.dumps(review).encode()
+            evidence = raw, '0x' + hashlib.sha256(raw).hexdigest()
+
+            def publish(doc=release, policy=evidence):
+                return publish_admission.publish_paced_native_test(gen, doc, 'pos.example.net', policy)
+
+            with patch.object(m, 'PACED_NATIVE_TEST_WALLET_REVISIONS', frozenset()):
+                with self.assertRaisesRegex(SystemExit, 'wallet revision is not approved'):
+                    publish()
+            with (patch.object(m, 'PACED_NATIVE_TEST_WALLET_REVISIONS', frozenset({wallet})),
+                  patch.object(publish_admission, 'certified_tip_health', return_value=tip) as health):
+                published = publish()
+                self.assertEqual(published['admissionMode'], 'paced-native-test-v1')
+                self.assertEqual(published['certifiedTip'], {'url': 'https://pos.example.net/certified-tip', 'publicKey': tip_key})
+                self.assertEqual(published['blockRate'], {**release['blockRate'], 'observationLagBlocks': 1,
+                    'sealArrivals': {'burst': 0, 'periodMs': 10000, 'perPeriod': 1},
+                    'observationFreshness': review['observationFreshness'], 'finalSettlement': review['finalSettlement']})
+                for name in ('feeEnvelope', 'peakWindowEnvelope', 'pins'):
+                    self.assertEqual(published[name], release[name])
+                input_path, review_path, output_path = gen / 'release.json', gen / 'review.json', gen / 'paced.json'
+                generate.write(input_path, release)
+                review_path.write_bytes(raw)
+                with patch('sys.argv', ['publish_admission.py', str(gen), str(input_path), str(output_path),
+                            '--paced-native-test', '--tip-hostname', 'pos.example.net', '--settlement-policy',
+                            str(review_path), '--settlement-policy-sha256', evidence[1]]):
+                    publish_admission.main()
+                self.assertEqual(json.loads(output_path.read_text()), published)
+
+                for location, name, value, reason in (
+                    (None, 'realValueAuthorized', True, 'funding flags false'),
+                    (None, 'realValueAuthorized', None, 'funding flags false'),
+                    ('deployment', 'fundingQualified', True, 'funding flags false'),
+                    ('deployment', 'fundingQualified', 0, 'funding flags false'),
+                    (None, 'status', 'production', 'provisional release'),
+                    (None, 'admissionMode', 'other-mode', 'provisional release'),
+                    ('pins', 'erc20', {'fundingQualified': False}, 'ERC20/WUCT'),
+                    ('feeEnvelope', 'qualification', 'qualified', 'both envelopes'),
+                    ('feeEnvelope', 'status', 'qualified', 'both envelopes'),
+                    ('peakWindowEnvelope', 'qualification', 'qualified', 'both envelopes'),
+                    ('package', 'chainId', 1, 'verified deployment'),
+                    ('package', 'genesisHash', '0x' + 'ff' * 32, 'verified deployment'),
+                    ('pins', 'vaultAddress', '0x' + 'ff' * 20, 'verified deployment'),
+                    ('pins', 'vaultRuntimeCodeHash', '0x' + 'ff' * 32, 'verified deployment'),
+                    ('pins', 'sealSpacingBlocks', 0, 'verified deployment'),
+                    ('trust', 'genesisEntryId', '0x' + 'ff' * 32, 'verified deployment'),
+                    ('blockRate', 'certifiedBlockInterval', None, 'verified deployment'),
+                    ('bridge', 'sources', {'native-bridge-plugins': 'ff' * 20}, 'pinned wallet'),
+                ):
+                    doc = copy.deepcopy(release)
+                    (doc if location is None else doc[location])[name] = value
+                    with self.subTest(field=name), self.assertRaisesRegex(SystemExit, reason):
+                        publish(doc)
+                for name in ('realValueAuthorized', 'feeEnvelope', 'peakWindowEnvelope'):
+                    with self.subTest(missing=name), self.assertRaises(SystemExit):
+                        publish({k: v for k, v in release.items() if k != name})
+                with self.assertRaisesRegex(SystemExit, 'independently reviewed digest'):
+                    publish(policy=(raw, '0x' + '00' * 32))
+                generate.write(manifest, {**package, 'nb2': {'seal_spacing_blocks': 0}})
+                with self.assertRaisesRegex(SystemExit, 'positive deployed seal spacing'):
+                    publish()
+                generate.write(manifest, {**package, 'evm_block': {'interval_ms': 1000}})
+                with self.assertRaisesRegex(SystemExit, 'verified certified block interval'):
+                    publish()
+                generate.write(manifest, {**package, 'fundingQualified': True})
+                with self.assertRaisesRegex(SystemExit, 'generation funding flags false'):
+                    publish()
+                generate.write(manifest, package)
+                health.return_value = {**tip, 'publicKey': '0x03' + 'ff' * 32}
+                with self.assertRaisesRegex(SystemExit, 'live certified tip public identity'):
+                    publish()
+                health.side_effect = OSError
+                with self.assertRaisesRegex(SystemExit, 'service is unavailable'):
+                    publish()
 
     def test_native_and_wuct_bind_verified_spacing_for_the_wallet_including_zero(self):
         from bridge_receipts import digest as emitter_digest
@@ -4473,6 +4618,53 @@ class StagingKnobs(unittest.TestCase):
             for zone in set(re.findall(r'zone=(\w+)',routes))|set(re.findall(r'limit_conn (\w+)',routes)):
                 self.assertIn(f'zone={zone}:',zones)
             with self.assertRaises(SystemExit), patch('sys.stderr'): public_routes.main([str(gen),'--hostname','pos.staging.unicity.network'])   # never overwrites
+
+    def test_certified_tip_is_opt_in_private_and_restartable(self):
+        import public_routes
+        image = 'sha256:' + '5' * 64
+        genesis = '0x' + 'ab' * 32
+        with tempfile.TemporaryDirectory() as tmp:
+            gen = Path(tmp) / 'tn-tip'
+            gen.mkdir()
+            with patch.object(self, 'images', return_value={**self.images(), 'certified-tip': image}):
+                normal = self.topo()
+                enabled = self.topo(certified_tip_genesis=genesis, port_offset=3000)
+            self.assertNotIn('certified-tip', normal['services'])
+            tip = enabled['services']['certified-tip']
+            self.assertEqual(tip['image'], image)
+            self.assertEqual(tip['restart'], 'unless-stopped')
+            self.assertEqual(tip['user'], f'{generate.TIP_UID}:{generate.TIP_UID}')
+            self.assertTrue(tip['read_only'])
+            self.assertEqual(tip['environment'], {'EXECUTION_GENESIS': genesis})
+            self.assertEqual(tip['healthcheck']['test'], ['CMD', '/certified-tip', 'healthcheck'])
+            self.assertEqual(tip['volumes'], [f'./{generate.TIP_KEY}:/run/certified-tip.key:ro'])
+            for name, service in enabled['services'].items():
+                self.assertNotIn('certified-tip', service.get('depends_on', ()))
+                if name != 'certified-tip':
+                    self.assertNotIn(generate.TIP_KEY_DIR, json.dumps(service['volumes']))
+            with patch.object(generate.os, 'fchown') as chown:
+                generate.provision_tip_key(gen)
+            self.assertEqual(chown.call_args.args[1:], (generate.TIP_UID, generate.TIP_UID))
+            key = gen / generate.TIP_KEY
+            self.assertEqual(key.stat().st_mode & 0o777, 0o400)
+            self.assertEqual(key.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(key.stat().st_size, 32)
+            generate.write(gen / 'compose.yaml', enabled)
+            if os.environ.get('TN_REQUIRE_COMPOSE') == '1':
+                subprocess.run(['docker', 'compose', '-f', str(gen / 'compose.yaml'), 'config', '--quiet'], check=True)
+            with patch('builtins.print'):
+                public_routes.main([str(gen), '--hostname', 'pos.example.net'])
+            routes = (gen / 'public/nginx/routes.conf').read_text()
+            route = routes.split('location = /certified-tip {', 1)[1].split('\n}\n', 1)[0]
+            self.assertIn('limit_req zone=tn_rpc burst=60 nodelay;', route)
+            self.assertIn('limit_conn tn_conn 16;', route)
+            self.assertIn('proxy_pass http://127.0.0.1:11546/;', route)
+            self.assertNotIn('/healthz', route)
+            self.assertFalse((gen / 'public' / generate.TIP_KEY).exists())
+            tip['ports'] = ['11546:8546']
+            generate.write(gen / 'compose.yaml', enabled)
+            with self.assertRaises(SystemExit):
+                public_routes.upstreams(gen)
     def test_release_stages_only_manifest_regular_files(self):
         import hashlib
         import public_routes

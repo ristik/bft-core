@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Attach reviewed B1 envelopes to an already verified deployment release."""
+"""Publish admission for an already verified NB2 deployment release."""
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
 from pathlib import Path
 import sys
 
-from release_nb2 import (TESTNET, active_services, admission_envelopes, bind_settlement, block_rate,
-                         is_vr_package, peer_signed_limit, seal_spacing, vault_deployment_pins)
+from release_nb2 import (TESTNET, PROVISIONAL, PACED_NATIVE_TEST, active_services, admission_envelopes, bind_settlement,
+                         block_rate, is_vr_package, peer_signed_limit, seal_spacing, vault_deployment_pins)
 from admission_envelopes import HOLDER_SPEC, MAX_FRAME, digest, release_specifications, word
 
 sys.path.insert(0, str(TESTNET))
+from public_routes import HOSTNAME, TIP_ROUTE, certified_tip_health
 
 DESCRIPTORS = ('cert-batch-v2', 'rsmt-member-v1', 'registry-layout', 'execution', 'build-index', 'primitive-vectors')
 
@@ -54,6 +56,8 @@ def verify_asset_indices(package, graph, indices):
 def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_revision):
     """Use #1410's checksummed finalized output, the planned CREATE2 graph and the native release."""
     from bridge_receipts import digest as emitter_digest
+    if 'admissionMode' in native:
+        raise SystemExit('ERC20 publication requires a native deployment release')
     if hashlib.sha256(evidence_bytes).hexdigest() != evidence_sha256:
         raise SystemExit('ERC20 deployment evidence digest differs')
     evidence = json.loads(evidence_bytes)
@@ -158,7 +162,96 @@ def verified_native_vault(gen, package, graph):
     return {k: v for k, v in record.items() if k != 'erc20'}
 
 
+def test_value_flags(value):
+    """Every funding authorization appearing in the input must be JSON false."""
+    if isinstance(value, dict):
+        return all(item is False if name in ('realValueAuthorized', 'fundingQualified') else test_value_flags(item)
+                   for name, item in value.items())
+    return not isinstance(value, list) or all(map(test_value_flags, value))
+
+
+def publish_paced_native_test(gen, release, hostname, settlement_evidence):
+    if (release.get('schema') != 'unicity-nb2-release' or release.get('version') != '1.1' or
+            release.get('status') != PROVISIONAL or 'admissionMode' in release or 'certifiedTip' in release or
+            release.get('realValueAuthorized') is not False or not test_value_flags(release)):
+        raise SystemExit('paced native test admission requires a provisional release with all funding flags false')
+    if not HOSTNAME.fullmatch(hostname) or settlement_evidence is None:
+        raise SystemExit('paced native test admission requires a public tip hostname and reviewed settlement policy')
+    graph, pins, network = (release.get(name) for name in ('deployment', 'pins', 'package'))
+    if not all(isinstance(item, dict) for item in (graph, pins, network)):
+        raise SystemExit('paced native test admission requires the native deployment and wallet pins')
+    if any('erc20' in item for item in (release, graph, pins)):
+        raise SystemExit('paced native test admission refuses ERC20/WUCT')
+    for name in ('feeEnvelope', 'peakWindowEnvelope'):
+        envelope = release.get(name)
+        if not isinstance(envelope, dict) or envelope.get('status', PROVISIONAL) != PROVISIONAL or not (
+                envelope.get('qualification') == 'unqualified' and 'bounds' in envelope and envelope['bounds'] is None or
+                'qualification' not in envelope and envelope.get('status') == PROVISIONAL and 'bounds' not in envelope):
+            raise SystemExit('paced native test admission requires both envelopes to be unqualified')
+        binding = envelope.get('binding')
+        if binding is not None and (not isinstance(binding, dict) or any(binding.get(k) is not None for k in ('token', 'tokenRuntime'))):
+            raise SystemExit('paced native test admission refuses ERC20/WUCT bindings')
+
+    package = json.loads((gen / 'manifest.json').read_text())
+    if package.get('offline_validation_only') is not False:
+        raise SystemExit('paced native test admission requires a live generation')
+    if not test_value_flags(package):
+        raise SystemExit('paced native test admission requires all generation funding flags false')
+    if not seal_spacing(package):
+        raise SystemExit('paced native test admission requires positive deployed seal spacing')
+    verified = verified_native_vault(gen, package, graph)
+    if not test_value_flags(verified):
+        raise SystemExit('paced native test admission requires all deployment funding flags false')
+    base_rate = block_rate(gen, package, verified)
+    if not base_rate['certifiedBlockInterval'] or verified.get('certifiedBlockInterval') != base_rate['certifiedBlockInterval']:
+        raise SystemExit('paced native test admission requires the verified certified block interval')
+
+    spacing = base_rate['sealSpacingBlocks']
+    vault_pins = vault_deployment_pins(package, verified, spacing)
+    genesis, chain_id = package['genesis_hash'], package['chain_id']
+    trust_pin = verified.get('trustPin')
+    if (type(chain_id) is not int or not 0 < chain_id < 2 ** 53 or
+            digest(network.get('chainId')) != digest(chain_id) or network.get('genesisHash') != genesis or
+            graph.get('executionGenesis') != genesis or not word(genesis) or
+            not word(trust_pin) or (release.get('trust') or {}).get('genesisEntryId') != trust_pin or
+            digest(graph) != digest(verified) or digest(release.get('blockRate')) != digest(base_rate) or
+            any(digest(pins.get(k)) != digest(value) for k, value in vault_pins.items()) or
+            not re.fullmatch(r'0x[0-9a-f]{40}', str(vault_pins['vaultAddress'])) or
+            not word(vault_pins['vaultRuntimeCodeHash']) or pins.get('gamma') != verified.get('gamma') or
+            pins.get('build') not in ('production', 'test') or pins.get('build') != verified.get('build') or
+            pins.get('deploymentBlock') != verified['contracts']['vault']['block']):
+        raise SystemExit('paced native test release differs from the verified deployment')
+
+    sources = (release.get('bridge') or {}).get('sources') or {}
+    rate = block_rate(gen, package, verified, sources, settlement_evidence, paced_native_test=True)
+    final = rate['finalSettlement']
+    target = package['evm_block'].get('interval_ms')
+    maximum = final['maxCertifiedBlockIntervalMs']
+    if (type(target) is not int or target < 0 or maximum < target or (spacing + 2) * maximum >= 2 ** 53 or
+            rate['observationFreshness']['maxTipLagBlocks'] != 0):
+        raise SystemExit('paced native test policy must cover the block target and require zero tip-source lag')
+
+    from handoff_ops import load_compose
+    compose = load_compose(gen)
+    service = compose['services'].get('certified-tip', {})
+    if (not service or not service.get('image') or service['image'] != package['artifacts']['images'].get('certified-tip') or
+            service.get('environment', {}).get('EXECUTION_GENESIS') != genesis):
+        raise SystemExit('paced native test admission requires the packaged certified-tip service')
+    try:
+        tip = certified_tip_health(compose)
+    except (OSError, ValueError, KeyError, SystemExit, http.client.HTTPException):
+        raise SystemExit('packaged certified-tip service is unavailable') from None
+    public_key = tip['publicKey']
+    if (tip['genesis'] != genesis or
+            digest({'publicKey': public_key}) != rate['observationFreshness']['tipSourcePolicySha256']):
+        raise SystemExit('live certified tip public identity differs from the reviewed policy')
+    return {**release, 'admissionMode': PACED_NATIVE_TEST, 'blockRate': rate,
+            'certifiedTip': {'url': f'https://{hostname}{TIP_ROUTE}', 'publicKey': public_key}}
+
+
 def publish(gen, release, qualification, *, erc20_evidence=None, native_release=None, settlement_evidence=None):
+    if 'admissionMode' in release:
+        raise SystemExit('qualification requires a deployment release')
     package = json.loads((gen / 'manifest.json').read_text())
     profile_bytes = (gen / 'network/b1-profile.json').read_bytes()
     profile = '0x' + hashlib.sha256(profile_bytes).hexdigest()
@@ -223,7 +316,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('generation', type=Path)
     parser.add_argument('release', type=Path)
-    parser.add_argument('qualification', type=Path, help='review JSON, or checksummed #1410 evidence with --erc20-token')
+    parser.add_argument('qualification', type=Path, nargs='?', help='review JSON, or checksummed #1410 evidence with --erc20-token')
+    parser.add_argument('--paced-native-test', action='store_true', help='publish paced test-only native UCT admission')
+    parser.add_argument('--tip-hostname', help='public hostname used by public_routes.py for the packaged tip route')
     parser.add_argument('--erc20-token')
     parser.add_argument('--evidence-sha256')
     parser.add_argument('--wallet-revision')
@@ -236,7 +331,15 @@ def main():
     if bool(args.settlement_policy) != bool(args.settlement_policy_sha256):
         parser.error('--settlement-policy and --settlement-policy-sha256 must be supplied together')
     release = json.loads(args.release.read_text())
-    if args.erc20_token:
+    if args.paced_native_test:
+        if (not args.tip_hostname or not args.settlement_policy or args.qualification or
+                any((args.erc20_token, args.erc20_evidence, args.native_release, args.wallet_revision, args.evidence_sha256))):
+            parser.error('--paced-native-test requires --tip-hostname and --settlement-policy, and excludes qualification and ERC20 inputs')
+        qualified = publish_paced_native_test(args.generation, release, args.tip_hostname,
+                                             (args.settlement_policy.read_bytes(), args.settlement_policy_sha256))
+    elif args.qualification is None or args.tip_hostname or 'admissionMode' in release:
+        parser.error('qualification requires a review JSON for a deployment release')
+    elif args.erc20_token:
         if not args.evidence_sha256 or not args.wallet_revision or not re.fullmatch(r'[0-9a-f]{40}', args.wallet_revision):
             parser.error('ERC20 generation requires --evidence-sha256 and --wallet-revision')
         qualified = erc20_candidate(args.generation, release, args.qualification.read_bytes(), args.evidence_sha256,

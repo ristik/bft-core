@@ -92,6 +92,15 @@ class LivenessWatchTest(unittest.TestCase):
                 journal['pruneFrontier']['height'] += 1
         return snapshot
 
+    def test_optional_certified_tip_reports_degraded_while_shards_keep_their_state(self):
+        baseline = self.evaluate()
+        self.snapshot['certified-tip'] = {'healthy': False}
+        paused = self.evaluate()
+        self.assertEqual(paused['checks']['certified-tip']['state'], 'degraded')
+        self.assertEqual({k: v for k, v in paused['checks'].items() if k != 'certified-tip'}, baseline['checks'])
+        self.snapshot['certified-tip'] = {'healthy': True}
+        self.assertEqual(self.evaluate(previous=paused)['checks']['certified-tip']['state'], 'ok')
+
     def test_healthy(self):
         first = self.evaluate()
         second = self.evaluate(self.advancing(), first, STALL)

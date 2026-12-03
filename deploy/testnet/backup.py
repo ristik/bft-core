@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 import tarfile
 
+from generate import TIP_KEY, TIP_KEY_DIR
+
 
 def compose(generation,*args):
     return subprocess.check_output(['docker','compose','-f',str(generation/'compose.yaml'),*args],text=True)
@@ -69,7 +71,7 @@ def main():
         (generation/'backup-authorities.json').write_text(json.dumps(authority_status,indent=2)+'\n')
         def keep(info):
             # Credentials are not authority keys/state. Do not archive open sockets/locks.
-            return None if info.name.endswith(('.sock','.sock.lock')) else info
+            return None if info.name == f'generation/{TIP_KEY_DIR}' or info.name.endswith(('.sock','.sock.lock')) else info
         with tarfile.open(archive,'w:gz') as tar:
             tar.add(generation,arcname='generation',filter=keep)
         archive.chmod(0o600)
@@ -89,6 +91,8 @@ def main():
         config=json.loads((generation/'compose.yaml').read_text())
         for svc in config['services'].values():
             svc['volumes']=[str(live / mount.split(':')[0][2:])+':/authority' if mount.endswith('/auth:/authority') else mount for mount in svc['volumes']]
+        if 'certified-tip' in config['services']:
+            config['services']['certified-tip']['volumes'] = [f'{live / TIP_KEY}:/run/certified-tip.key:ro']
         (generation/'compose.yaml').write_text(json.dumps(config,indent=2)+'\n')
         print('Restored offline. Authority mounts point to surviving original lifetimes. Chown restored files, then start non-authority services ONLY.')
 

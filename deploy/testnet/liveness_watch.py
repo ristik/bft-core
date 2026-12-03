@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 import fcntl
+import http.client
 import json
 import math
 import os
@@ -132,7 +133,15 @@ def collect(directory, generation, validator_count):
             return str(i), {'error': type(error).__name__}
 
     with ThreadPoolExecutor(max_workers=len(ids)) as pool:
-        return dict(pool.map(probe, ids))
+        snapshot = dict(pool.map(probe, ids))
+    if 'certified-tip' in services:
+        try:
+            from public_routes import certified_tip_health
+            certified_tip_health(compose)
+            snapshot['certified-tip'] = {'healthy': True}
+        except (*PROBE_ERRORS, ImportError, SystemExit, http.client.HTTPException):
+            snapshot['certified-tip'] = {'healthy': False}
+    return snapshot
 
 
 def as_object(value):
@@ -273,6 +282,11 @@ def evaluate(snapshot, previous, now, validator_count, stall_seconds, height_gap
 
     for i, reply in snapshot.items():
         pod = as_object(reply)
+        if i == 'certified-tip':
+            healthy = pod.get('healthy') is True
+            checks.set(i, 'ok' if healthy else 'degraded',
+                       'certified tip available' if healthy else 'certified tip unavailable')
+            continue
         root = parse_metrics(data(pod, 'root_metrics', ''), ROOT_METRICS)
         epoch = counter(root.get('unicity_root_epoch'))
         size = counter(root.get('unicity_root_committee_size'))

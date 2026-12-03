@@ -43,6 +43,9 @@ SETTLEMENT_WALLET_REVISIONS: frozenset[str] = frozenset({
     '7586560bd9d79aa2d1eb413134cefb2757b470e4',  # native-bridge-plugins#123
     'f153a9914c12d12382bef8de5a6da62908b86a3c',  # native-bridge-plugins#124
 })
+PACED_NATIVE_TEST = 'paced-native-test-v1'
+# Populate with the reviewed Part A merge revision alongside bridge/pins.json.
+PACED_NATIVE_TEST_WALLET_REVISIONS: frozenset[str] = frozenset()
 STATE_READ_ONLY = False   # the lanes use seal receipts (section 12.2); a plain state() read is not evidence here
 # ureth flags that would stop a gateway node serving the wallet evidence (section 12.7 "Retention"): any of them makes the manifest refuse
 NOT_PROOF_SOURCE = ('--unicity.no-proof-source', '--unicity.companion-retention-depth', '--prune.receipts.distance', '--prune.receipts.before',
@@ -424,7 +427,7 @@ def vault_deployment_pins(package, record, spacing):
             'vaultRuntimeCodeHash': vault['runtimeCodeHash'], 'sealSpacingBlocks': spacing}
 
 
-def block_rate(gen, package, record, sources=None, settlement_evidence=None):
+def block_rate(gen, package, record, sources=None, settlement_evidence=None, *, paced_native_test=False):
     """The pinned premises of the all-payer seal arrival bound (contracts#114, bft-core#1421).
 
     With the certified block interval v1 at I ms, at most one certified block unseen at the starting snapshot and vault seal spacing L,
@@ -462,7 +465,8 @@ def block_rate(gen, package, record, sources=None, settlement_evidence=None):
             not b1_admission.integer(final.get('paidBlocksAfterEligibility'), 2, 2) or
             not b1_admission.integer(final.get('maxCertifiedBlockIntervalMs'), 1000)):
         raise SystemExit('settlement policy must verify the live tip lag, pinned wallet freshness check and E+1/E+2 height deadlines')
-    if wallet not in SETTLEMENT_WALLET_REVISIONS:
+    approved_wallets = PACED_NATIVE_TEST_WALLET_REVISIONS if paced_native_test else SETTLEMENT_WALLET_REVISIONS
+    if wallet not in approved_wallets:
         raise SystemExit('pinned wallet revision is not approved for NB2 settlement qualification')
     rate.update(observationLagBlocks=OBSERVATION_LAG_BLOCKS, observationFreshness=freshness, finalSettlement=final,
                 sealArrivals={'burst': 0, 'periodMs': (spacing - OBSERVATION_LAG_BLOCKS) * interval['minimumMs'], 'perPeriod': 1})

@@ -16,6 +16,7 @@ import tempfile
 import time
 
 import operator_rpc
+import evm_keys
 import pos
 import root_keys
 import bridge_receipts
@@ -88,7 +89,19 @@ FOLLOWER_AWAIT_CAP_MS = 5000   # shardnode.DefaultAwaitTimeout, the cap of a fol
 
 # The host loopback ports the package publishes. --port-offset adds to all of them; keep the offset a multiple of the lane slot stride (1000) so the
 # published ports stay clear of the lane ports (scripts/lib/lane-slot.sh).
-HOST_PORTS = {'rpc': 8545, 'faucet': 8088, 'prometheus': 9090}
+HOST_PORTS = {'rpc': 8545, 'faucet': 8088, 'prometheus': 9090, 'certified-tip': 8546}
+TIP_KEY_DIR = 'certified-tip-private'
+TIP_KEY = f'{TIP_KEY_DIR}/signing.key'
+TIP_UID = 10002
+
+
+def provision_tip_key(out):
+    """The key lives on the generation host and is mounted into just the signer."""
+    (out / TIP_KEY_DIR).mkdir(mode=0o700)
+    fd = os.open(out / TIP_KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+    with os.fdopen(fd, 'wb') as private:
+        private.write((secrets.randbelow(evm_keys.N - 1) + 1).to_bytes(32, 'big'))
+        os.fchown(private.fileno(), TIP_UID, TIP_UID)
 P2P_PORTS = {'root': (8000, 26662), 'shard': (9000, 28111)}
 
 
@@ -287,7 +300,7 @@ def check_shipped_ureth_flags(compose, path, n):
 def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, with_pos=False, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, utb_aggregator='integration', *,
              payout=FAUCET_PAYOUT, subnets=None, root_cpus=ROOT_CPUS, block_interval_ms=0, port_offset=0,
              vr_pos=False, vr_authority_follow=None, vr_paired_activation=None, captcha_secret_file='./faucet-secrets/hcaptcha-secret', public_p2p_ip=None,
-             ureth_peers=None, require_certified_block_interval=False):
+             ureth_peers=None, require_certified_block_interval=False, certified_tip_genesis=None):
     """JSON is a YAML subset, accepted directly by Docker Compose. `utb`: the pinned EntryID of the UTB genesis entry (0x..), or None for the package without the signed history.
     `payout`: the faucet signer's payout per claim (UCT, network.json's). `subnets`: bridged_subnets(), the faucet and edge networks. `root_cpus`: each root's CPU quota.
     `block_interval_ms`: the shard nodes' --target-block-interval (0: none). `port_offset`: added to every host-published port (HOST_PORTS), so
@@ -414,6 +427,12 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         environment=aggregator_environment(root_boot,rpc_bind,utb,utb_aggregator),depends_on={'mongo':{'condition':'service_healthy'}})
     service('rpc',images['rpc'],['python3','-u','gateway.py'],[network],memory='128m',networks=['validators','edge'],environment={'TRUSTED_PROXY_IP':subnets['edge']['gateway']},
         ports=[f"127.0.0.1:{HOST_PORTS['rpc']+port_offset}:8545"],healthcheck={'test':['CMD','python3','-c',"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8545/healthz', timeout=10)"],'interval':'30s','timeout':'12s','retries':3})
+    if certified_tip_genesis:
+        service('certified-tip', images['certified-tip'], ['/certified-tip'],
+            [f'./{TIP_KEY}:/run/certified-tip.key:ro'], memory='128m', cpu=0.25, networks=['validators', 'edge'],
+            user=f'{TIP_UID}:{TIP_UID}', environment={'EXECUTION_GENESIS': certified_tip_genesis},
+            ports=[f"127.0.0.1:{HOST_PORTS['certified-tip']+port_offset}:8546"],
+            healthcheck={'test': ['CMD', '/certified-tip', 'healthcheck'], 'interval': '10s', 'timeout': '3s', 'retries': 3})
     service('relay',images['guard'],['python3','-u','relay.py'],['./network/network.json:/config/network.json:ro'],memory='128m',networks=['validators','faucet'])
     service('signer',images['signer'],['/bin/sh','/app/backend-entrypoint.sh'],memory='512m',networks=['faucet'],
         environment={'WEB3_PROVIDER':'http://relay:8545','HCAPTCHA_SITEKEY':captcha,'FAUCET_PAYOUT':payout},secrets=['faucet_keystore','faucet_password','hcaptcha_secret'])
@@ -470,6 +489,7 @@ def main():
     p.add_argument('--faucet-subnet',default=DEFAULT_SUBNETS['faucet'],help=f'the faucet network (default {DEFAULT_SUBNETS["faucet"]}); its first address is the guard\'s trusted proxy')
     p.add_argument('--block-interval-ms',type=int,default=BLOCK_INTERVAL_MS,help=f'the EVM shard nodes\' target block interval in ms (default {BLOCK_INTERVAL_MS}; 0 for one block per certification round trip, as in the rehearsal lanes); the shard conf\'s T2 is derived from it')
     p.add_argument('--min-certified-block-interval-ms', type=int, help='minimum time between certified EVM blocks (default 1000 with a supporting ubft, 0 to disable)')
+    p.add_argument('--certified-tip', action='store_true', help='run the certified-tip service for paced native test admission')
     p.add_argument('--nb2-seal-spacing', type=int, help='minimum execution blocks between NB2 vault seals, fixed in the native vault and the ERC20 factory at '
                    f'deployment (default {NB2_SEAL_SPACING} with the certified block interval enabled, otherwise 0; 0 disables it)')
     p.add_argument('--root-cpus',type=float,default=ROOT_CPUS,help=f'each root node\'s CPU quota (default {ROOT_CPUS}; 0.25..8)')
@@ -555,7 +575,8 @@ def main():
     records=json.loads(a.images.read_text())
     if a.utb_aggregator != 'integration' and not a.utb: p.error('--utb-aggregator needs --utb')
     if image_sources_error(records, a.utb_aggregator): p.error(image_sources_error(records, a.utb_aggregator))
-    if any(not re.fullmatch(r'sha256:[0-9a-f]{64}',records['images'].get(k,'')) for k in ('node','guard','signer','rpc')):
+    required_images = ('node', 'guard', 'signer', 'rpc') + (('certified-tip',) if a.certified_tip else ())
+    if any(not re.fullmatch(r'sha256:[0-9a-f]{64}', records['images'].get(k, '')) for k in required_images):
         p.error('images must be immutable local image IDs from build-images.py')
     ubft=str(a.ubft.resolve())
     for tool in (ubft,str(a.b1genesis.resolve())):
@@ -572,6 +593,9 @@ def main():
         nb2_seal_spacing=nb2_spacing(a.nb2_seal_spacing,certified_interval_flags)
     except ValueError as e:
         p.error(str(e))
+    if a.certified_tip and (nb2_seal_spacing != NB2_SEAL_SPACING or
+                            certified_interval_flags[1] != f'{NB2_SPACING_INTERVAL_MS}ms'):
+        p.error('--certified-tip requires 11-block seal spacing and a 1000 ms certified minimum interval')
     vr_authority_follow = None
     vr_paired_activation = None
     if a.vr_pos:
@@ -855,7 +879,8 @@ def main():
         write(out/'network/network.json',network)
         if not vr_info: flags=[*flags,'--unicity.genesis-commitment='+genesis_commitment(json.loads((home/'genesis.json').read_text()))]
         final=immutable(topology(out,a.validators,{'root':roots,'evm':evms},records['images'],a.captcha_sitekey,flags,max_gas,bool(genesis),a.rpc_bind,
-                                 ureth_peers=ureth_key.node_ids(out,a.validators),**topology_options))
+                                 ureth_peers=ureth_key.node_ids(out,a.validators),certified_tip_genesis='0x'+block if a.certified_tip else None,
+                                 **topology_options))
         check_authorities_unchanged(boot,final,a.validators)
         if vr_info: check_shipped_ureth_flags(final,out/'network/ureth-flags.txt',a.validators)
         write(out/'compose.yaml',final)
@@ -894,6 +919,8 @@ def main():
         else:
             for path in [out,*out.rglob('*')]:
                 if not path.is_socket(): os.chown(path,10001,10001)
+            if a.certified_tip:
+                provision_tip_key(out)
             print('Authorities are live and enrolled. Do NOT restart them. Start remaining services with docker compose up -d.')
 
 if __name__=='__main__': main()

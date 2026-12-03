@@ -7,6 +7,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import tempfile
 
 from imagetag import build   # noqa: E402  per-pin immutable tags (bft-core#1092)
 
@@ -23,6 +24,7 @@ def main():
         p.add_argument('--' + name + '-source', required=True, type=pathlib.Path)
     p.add_argument('--aggregator-variant', choices=('integration', 'upstream'), default='integration',
                    help='which aggregator the aggregator-go source must be: the integration aggregator (pin aggregator-go) or the upstream-facing one (pin aggregator-go-upstream: Mongo trust-base history, UTB_BUNDLE_FILE)')
+    p.add_argument('--certified-tip', action='store_true', help='also build the NB2 testnet certified-tip service')
     a = p.parse_args()
     sources = dict(PINS)
     if a.aggregator_variant == 'upstream':
@@ -64,6 +66,14 @@ def main():
     for kind, dockerfile in (('guard', 'Dockerfile.gateway'), ('signer', 'Dockerfile.backend')):
         images[kind], tags[kind] = build(kind, pin, '-f', str(HERE / 'faucet' / dockerfile), str(HERE / 'faucet'))
     images['rpc'], tags['rpc'] = build('rpc', pin, '-f', str(HERE / 'Dockerfile.rpc'), str(HERE))
+    if a.certified_tip:
+        go_image = json.loads((HERE / 'bridge/pins.json').read_text())['go']
+        with tempfile.TemporaryDirectory(prefix='tn-certified-tip-') as tmp:
+            for name in ('go.mod', 'go.sum'):
+                shutil.copyfile(HERE.parents[1] / name, pathlib.Path(tmp) / name)
+            for name in ('Dockerfile', 'main.go'):
+                shutil.copyfile(HERE / 'certified-tip' / name, pathlib.Path(tmp) / name)
+            images['certified-tip'], tags['certified-tip'] = build('certified-tip', pin, '--build-arg', 'GO_IMAGE=' + go_image, tmp)
     (artifacts / 'images.json').write_text(json.dumps({'sources': sources, 'binary_sha256': records, 'images': images, 'tags': tags}, indent=2) + '\n')
     print(artifacts / 'images.json')
 

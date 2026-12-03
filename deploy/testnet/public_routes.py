@@ -10,6 +10,7 @@ It writes, and changes nothing else (no nginx reload, no copy into the web root)
   OUT/nginx/routes.conf  the locations (nginx `server` context: the host's server block includes it), every upstream on the host loopback port the
                          generation's compose files publish:
                            /rpc                 the RPC gateway (JSON-RPC POST)
+                           /certified-tip       the optional NB2 certified-tip service (JSON-RPC POST)
                            /aggregator          the gateway's aggregator route (POST), and /api/v1/trustbases (GET)
                            /faucet/             the faucet page, with /api/network and /api/claim (its script calls them by absolute path)
                            /demo/               WEB_ROOT/demo: a static wallet build, deployed separately
@@ -28,6 +29,7 @@ they trust X-Forwarded-For only from the generation's edge/faucet network gatewa
 import argparse
 from contextlib import ExitStack, contextmanager
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -50,6 +52,8 @@ limit_conn_zone $binary_remote_addr zone=tn_conn:10m;
 
 HOSTNAME = re.compile(r'(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}')
 WEB_ROOT = re.compile(r'/[A-Za-z0-9._/-]+')
+TIP_ROUTE = '/certified-tip'
+TIP_PORT = 8546
 
 
 def loopback_port(compose, service, container_port):
@@ -64,9 +68,30 @@ def loopback_port(compose, service, container_port):
 
 
 def upstreams(gen):
-    """{'rpc', 'faucet'}: the loopback ports of GEN's compose file."""
+    """The public services' loopback ports in GEN's compose file."""
     compose = json.loads((gen / 'compose.yaml').read_text())
-    return {'rpc': loopback_port(compose, 'rpc', 8545), 'faucet': loopback_port(compose, 'faucet', 8080)}
+    ports = {'rpc': loopback_port(compose, 'rpc', 8545), 'faucet': loopback_port(compose, 'faucet', 8080)}
+    if 'certified-tip' in compose['services']:
+        ports['certified-tip'] = loopback_port(compose, 'certified-tip', TIP_PORT)
+    return ports
+
+
+def certified_tip_health(compose):
+    """Read the packaged signer's public identity only through its loopback health endpoint."""
+    conn = http.client.HTTPConnection('127.0.0.1', loopback_port(compose, 'certified-tip', TIP_PORT), timeout=3)
+    try:
+        conn.request('GET', '/healthz')
+        response = conn.getresponse()
+        if response.status != 200:
+            raise ValueError(f'certified-tip health returned HTTP {response.status}')
+        result = json.loads(response.read(1024))
+        if (not isinstance(result, dict) or set(result) != {'genesis', 'publicKey'} or
+                not re.fullmatch(r'0x[0-9a-f]{64}', str(result['genesis'])) or
+                not re.fullmatch(r'0x0[23][0-9a-f]{64}', str(result['publicKey']))):
+            raise ValueError('invalid certified-tip public identity')
+        return result
+    finally:
+        conn.close()
 
 
 def routes(ports, web_root, generation):
@@ -128,6 +153,20 @@ location = /api/claim {{
     proxy_pass http://127.0.0.1:{ports['faucet']};
 }}
 """]
+    if 'certified-tip' in ports:
+        out.append(f"""location = {TIP_ROUTE} {{
+    limit_except POST {{ deny all; }}
+    limit_conn tn_conn 16;
+    limit_req zone=tn_rpc burst=60 nodelay;
+    client_max_body_size 1k;
+    client_body_timeout 3s;
+    proxy_connect_timeout 2s;
+    proxy_read_timeout 5s;
+    proxy_cache off;
+    access_log off;
+    proxy_pass http://127.0.0.1:{ports['certified-tip']}/;
+}}
+""")
     out.append(f"""# A static wallet build, deployed separately into {web_root}/demo.
 location = /demo {{ return 301 /demo/; }}
 location /demo/ {{
@@ -234,7 +273,8 @@ def main(argv=None):
                 p.error(f'cannot stage release: {error}')
         stage.rename(out)
     print(json.dumps({'generation': gen.name, 'hostname': a.hostname, 'out': str(out), 'upstreams': ports,
-                      'routes': ['/rpc', '/aggregator', '/api/v1/trustbases', '/faucet/', '/api/network', '/api/claim', '/demo/', '/release/']}, indent=2))
+                      'routes': ['/rpc', '/aggregator', '/api/v1/trustbases', '/faucet/', '/api/network', '/api/claim', '/demo/', '/release/']
+                                + ([TIP_ROUTE] if 'certified-tip' in ports else [])}, indent=2))
 
 
 if __name__ == '__main__':

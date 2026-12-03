@@ -168,6 +168,74 @@ The samples set a disposable test-value envelope. Sustained peak recovery, live
 oversized archive history and the combined worst-case fee and reserve remain
 qualification gates. [#1269](https://github.com/ristik/bft-core/issues/1269)
 
+## Paced native test admission
+
+Build the optional signer with `build-images.py --certified-tip` and pass
+`--certified-tip --block-interval-ms 1000 --min-certified-block-interval-ms 1000
+--nb2-seal-spacing 11` to `generate.py`. Use the normal native NB2 deployment and
+the bridge tools built at the reviewed paced-test wallet revision. Both funding
+flags must be false wherever they occur, and the release must be
+`testnet-provisional` with unqualified fee and peak envelopes. This mode admits
+native test UCT at market fees under the payer's limits. Qualified publication
+continues to use its reviewed fee, holder and settlement inputs.
+
+The generation creates a fresh signing key on its host. The Compose service is
+the only container with the read-only key mount. It runs under a separate UID,
+restarts after a process exit, and keeps the same key across restarts. The
+package backup excludes the key and a same-host restore mounts the original
+file. Keep that file for the lifetime of the release. A lost key requires a new
+signer, policy, release digest and wallet pin.
+
+Install the `/certified-tip` POST route with `public_routes.py` on the same HTTPS
+host as the demo. Check the service's Compose health and the `certified-tip`
+check in `liveness_watch.py`. The host loopback `/healthz` provides the compressed
+public key and genesis. The public route provides the signed tip and the header
+and companion reads needed to verify it. Each attestation lasts one second.
+When the signer or the certified tip is unavailable, the wallet waits before
+signing or broadcasting a paced burn. Receipt reconciliation and the other
+generation services can continue.
+
+For the 1 s target, use `blockRate.certifiedBlockInterval.minimumMs = 1000`,
+eleven blocks of seal spacing, one block of total observation lag and zero
+block lag at the signer. Set the inclusion and certified payment offsets to
+`E+1` and `E+2`. Carry `maxCertifiedBlockIntervalMs = 5000` only after review
+on the live generation. That upper bound allows up to 65 s for thirteen
+certified intervals from a full spacing wait through certified payment.
+Waiting for funds or affordable gas, restore, proof delivery and catch-up
+take their own time.
+
+Review the 5 s assumption on the actual generation before publishing. Check
+the running shard commands and the packaged shard configuration for the 1 s
+target and certified minimum. With synchronized clocks, sample faster than the
+target and record the time each new certified height becomes available, along
+with its hash and its child's verified companion. Compare consecutive heights
+through normal load, busy ingress, rotations and validator restarts. Verify
+the public tip with the pinned wallet, check that its signed height follows the
+newest certified head served by the generation, and check signature expiry
+and the one-block total lag through signing and broadcast. Repeat on the same
+genesis after timing or routing changes. Investigate missed heights and gaps
+over 5 s before relying on the bound. A 1 s target or an average block time
+covers neither the longest certified gap nor the public proof latency.
+
+Record the reviewed values in the settlement policy described above. Compute
+`observationFreshness.tipSourcePolicySha256` over the compact JSON
+`{"publicKey":"0x..."}` using SHA-256 with a `0x` prefix. Pin the policy file's
+SHA-256 independently and publish to a fresh output file.
+
+```sh
+python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
+  "$GENERATION/bridge/nb2/public/nb2-release.json" paced-release.json \
+  --paced-native-test --tip-hostname "$PUBLIC_HOSTNAME" \
+  --settlement-policy "$PRIVATE_POLICY" --settlement-policy-sha256 "$VERIFIED_POLICY_SHA256"
+```
+
+The publisher checks the native deployment record and generation policy,
+the reviewed wallet revision, and the running signer's public identity. It
+adds `admissionMode: paced-native-test-v1` and the signer's public key and URL
+in `certifiedTip`. Pin the exact output bytes in the wallet build and update
+the published checksums before staging the release. Exercise the exact pinned
+wallet and release from native lock through certified payment.
+
 ## Wallet freshness and settlement
 
 The wallet refreshes UTB history when the signed seal names a newer epoch or the
