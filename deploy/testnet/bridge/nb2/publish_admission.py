@@ -10,8 +10,9 @@ import re
 from pathlib import Path
 import sys
 
-from release_nb2 import (TESTNET, PROVISIONAL, PACED_NATIVE_TEST, active_services, admission_envelopes, bind_settlement,
-                         block_rate, is_vr_package, peer_signed_limit, seal_spacing, vault_deployment_pins)
+from release_nb2 import (TESTNET, PROVISIONAL, PACED_NATIVE_TEST, OBSERVATION_LAG_BLOCKS, active_services,
+                         admission_envelopes, bind_settlement, block_rate, is_vr_package, peer_signed_limit,
+                         seal_spacing, vault_deployment_pins)
 from admission_envelopes import HOLDER_SPEC, MAX_FRAME, digest, release_specifications, word
 
 sys.path.insert(0, str(TESTNET))
@@ -229,8 +230,8 @@ def publish_paced_native_test(gen, release_bytes, hostname, settlement_evidence)
     target = package['evm_block'].get('interval_ms')
     maximum = final['maxCertifiedBlockIntervalMs']
     if (type(target) is not int or target < 0 or maximum < target or (spacing + 2) * maximum >= 2 ** 53 or
-            rate['observationFreshness']['maxTipLagBlocks'] != 0):
-        raise SystemExit('paced native test policy must cover the block target and require zero tip-source lag')
+            rate['observationFreshness']['maxTipLagBlocks'] != OBSERVATION_LAG_BLOCKS):
+        raise SystemExit('paced native test policy must cover the block target and reserve one block of tip-source lag')
 
     try:
         installed_digest = (gen / 'bridge/nb2/deployment-release.sha256').read_text().strip()
@@ -242,8 +243,11 @@ def publish_paced_native_test(gen, release_bytes, hostname, settlement_evidence)
     from handoff_ops import load_compose
     compose = load_compose(gen)
     service = compose['services'].get('certified-tip', {})
+    utb_pin = (package.get('utb') or {}).get('genesis_id')
     if (not service or not service.get('image') or service['image'] != package['artifacts']['images'].get('certified-tip') or
-            service.get('environment') != {'EXECUTION_GENESIS': genesis, 'VALIDATORS': str(package['validators'])}):
+            not isinstance(utb_pin, str) or '0x' + utb_pin.removeprefix('0x') != trust_pin or
+            service.get('environment') != {'EXECUTION_GENESIS': genesis, 'VALIDATORS': str(package['validators']),
+                                           'UTB_GENESIS_ID': utb_pin}):
         raise SystemExit('paced native test admission requires the packaged certified-tip service')
     try:
         tip = certified_tip_health(compose)

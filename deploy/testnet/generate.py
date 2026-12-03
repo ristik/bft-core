@@ -349,7 +349,7 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         if i == 1: holder = {'validators':{'aliases':['root1','shard1','aggregator']},'aggregator':{}}   # the aggregator's namespace, the only way to its MongoDB
         if vr_pos: holder['validators']['aliases'].append(f'ureth{i}')
         if certified_tip:
-            holder['tip-peers'] = {'aliases': [f'tip-peer{i}']}
+            holder['tip-peers'] = {'aliases': [f'tip-peer{i}'] + (['tip-aggregator'] if i == 1 else [])}
         if public_p2p_ip:
             # Docker publishes through an external bridge. Keep the services' private DNS and listeners on the existing networks.
             holder['p2p'] = {}
@@ -435,8 +435,10 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         ports=[f"127.0.0.1:{HOST_PORTS['rpc']+port_offset}:8545"],healthcheck={'test':['CMD','python3','-c',"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8545/healthz', timeout=10)"],'interval':'30s','timeout':'12s','retries':3})
     if certified_tip and certified_tip_genesis:
         service('certified-tip', images['certified-tip'], ['/certified-tip'],
-            [f'./{TIP_KEY}:/run/certified-tip.key:ro'], memory='128m', cpu=0.25, networks=['tip-peers', 'edge'],
-            user=f'{TIP_UID}:{TIP_UID}', environment={'EXECUTION_GENESIS': certified_tip_genesis, 'VALIDATORS': str(n)},
+            [f'./{TIP_KEY}:/run/certified-tip.key:ro', './network/utb-genesis.cbor:/run/utb-genesis.cbor:ro'],
+            memory='128m', cpu=0.25, networks=['tip-peers', 'edge'],
+            user=f'{TIP_UID}:{TIP_UID}', environment={'EXECUTION_GENESIS': certified_tip_genesis,
+                'VALIDATORS': str(n), 'UTB_GENESIS_ID': utb},
             ports=[f"127.0.0.1:{HOST_PORTS['certified-tip']+port_offset}:8546"],
             healthcheck={'test': ['CMD', '/certified-tip', 'healthcheck'], 'interval': '10s', 'timeout': '3s', 'retries': 3})
     service('relay',images['guard'],['python3','-u','relay.py'],['./network/network.json:/config/network.json:ro'],memory='128m',networks=['validators','faucet'])
@@ -603,6 +605,8 @@ def main():
     if a.certified_tip and (nb2_seal_spacing != NB2_SEAL_SPACING or
                             certified_interval_flags[1] != f'{NB2_SPACING_INTERVAL_MS}ms'):
         p.error('--certified-tip requires 11-block seal spacing and a 1000 ms certified minimum interval')
+    if a.certified_tip and not a.utb:
+        p.error('--certified-tip requires signed trust-base history')
     vr_authority_follow = None
     vr_paired_activation = None
     if a.vr_pos:
@@ -657,6 +661,8 @@ def main():
                 utb_pin=found.group(1)
                 cli('trust-base','utb-manifest','--check',home/'utb/utb-manifest.json')
                 shutil.copy2(home/'utb/utb-genesis.cbor',out/'network/utb-genesis.cbor')
+                if a.certified_tip:
+                    (out/'network/utb-genesis.cbor').chmod(0o644)
                 shutil.copy2(home/'utb/utb-manifest.json',out/'network/utb-manifest.json')
                 (out/'network/utb-genesis.id').write_text(utb_pin+'\n')
                 if a.utb_aggregator == 'upstream':

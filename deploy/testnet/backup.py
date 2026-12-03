@@ -92,7 +92,9 @@ def main():
         for svc in config['services'].values():
             svc['volumes']=[str(live / mount.split(':')[0][2:])+':/authority' if mount.endswith('/auth:/authority') else mount for mount in svc['volumes']]
         if 'certified-tip' in config['services']:
-            config['services']['certified-tip']['volumes'] = [f'{live / TIP_KEY}:/run/certified-tip.key:ro']
+            tip = config['services']['certified-tip']
+            tip['volumes'] = [f'{live / TIP_KEY}:/run/certified-tip.key:ro' if mount.endswith(':/run/certified-tip.key:ro')
+                              else mount for mount in tip['volumes']]
         (generation/'compose.yaml').write_text(json.dumps(config,indent=2)+'\n')
         print('Restored offline. Authority mounts point to surviving original lifetimes. Chown restored files, then start non-authority services ONLY.')
 

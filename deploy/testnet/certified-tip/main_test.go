@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,11 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	eth "github.com/ethereum/go-ethereum/core/types"
 	ab "github.com/unicitynetwork/bft-go-base/types"
+
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
+	gettrustbase "github.com/unicitynetwork/bft-core/core/trustbase/query"
+	utbstore "github.com/unicitynetwork/bft-core/core/trustbase/store"
+	"github.com/unicitynetwork/bft-core/nb2ref"
 )
 
 type upstreamFunc func(*http.Request) (*http.Response, error)
@@ -30,7 +36,7 @@ func (f upstreamFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
-func rawHead(t *testing.T, genesis string, number int64, timestamp uint64) (candidate, *eth.Header, *eth.Header) {
+func rawHead(t *testing.T, genesis string, number int64, timestamp uint64, committee *nb2ref.Committee, epoch, round uint64) (candidate, *eth.Header, *eth.Header) {
 	t.Helper()
 	root, zero := common.HexToHash("0xbeef"), uint64(0)
 	parent := &eth.Header{Number: big.NewInt(number), Time: timestamp - 1, Root: root, Difficulty: big.NewInt(0),
@@ -39,31 +45,69 @@ func rawHead(t *testing.T, genesis string, number int64, timestamp uint64) (cand
 	child.Number, child.ParentHash, child.Time = big.NewInt(number+1), parent.Hash(), timestamp
 	parentJSON, _ := json.Marshal(parent)
 	childJSON, _ := json.Marshal(child)
-	record := []byte{0x81, 0x01}
-	digest := sha256.Sum256(record)
-	uc, err := ab.Cbor.Marshal(&ab.UnicityCertificate{InputRecord: &ab.InputRecord{
-		BlockHash: parent.Hash().Bytes(), Hash: parent.Root.Bytes(),
-	}, TRHash: digest[:]})
+	record := []byte("fixture-technical-record")
+	uc, err := committee.CertifyShards(nb2ref.SealOpts{Network: evmNetwork, Epoch: epoch, RootRound: round},
+		[]nb2ref.ShardInput{{PDR: nb2ref.FixturePDR(evmNetwork, 8, ab.ShardID{}, 1, "validator"),
+			IR: &ab.InputRecord{Version: 1, RoundNumber: round, Epoch: 1, PreviousHash: make([]byte, 32),
+				Hash: parent.Root.Bytes(), SummaryValue: []byte{}, Timestamp: timestamp, BlockHash: parent.Hash().Bytes()}}}, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return candidate{genesis, parentJSON, childJSON, []string{"0x" + hex.EncodeToString(uc), "0x8101"}}, parent, child
+	return candidate{genesis, parentJSON, childJSON, []string{"0x" + hex.EncodeToString(uc), "0x" + hex.EncodeToString(record)}}, parent, child
 }
 
 func TestCertifiedTip(t *testing.T) {
 	now := time.UnixMilli(1700000000000)
 	genesis := "0x" + strings.Repeat("12", 32)
 	key := secp.PrivKeyFromBytes([]byte{1})
-	newer, parent, child := rawHead(t, genesis, 11, uint64(now.Unix()))
-	older, _, _ := rawHead(t, genesis, 8, uint64(now.Unix()-3))
-	higher, _, _ := rawHead(t, genesis, 12, uint64(now.Unix()))
-	wrong, _, _ := rawHead(t, "0x"+strings.Repeat("12", 31)+"34", 11, uint64(now.Unix()))
+	committee, err := nb2ref.NewCommittee("generation", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := nb2ref.NewCommittee("next epoch", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchor, err := committee.Genesis(evmNetwork, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, err := anchor.EntryID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchorBytes, err := anchor.MarshalCBOR()
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := utbstore.Open(memorydb.New(), anchor, pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trustServer, err := gettrustbase.NewServer(remote, gettrustbase.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer, parent, child := rawHead(t, genesis, 11, uint64(now.Unix()), committee, 1, 10)
+	older, _, _ := rawHead(t, genesis, 8, uint64(now.Unix()-3), committee, 1, 8)
+	higher, _, _ := rawHead(t, genesis, 12, uint64(now.Unix()), committee, 1, 11)
+	badSignature, _, _ := rawHead(t, genesis, 13, uint64(now.Unix()), next, 1, 12)
+	rotated, rotatedParent, _ := rawHead(t, genesis, 13, uint64(now.Unix()), next, 2, 20)
+	wrong, _, _ := rawHead(t, "0x"+strings.Repeat("12", 31)+"34", 11, uint64(now.Unix()), committee, 1, 10)
 	invalid := newer
 	invalid.Witnesses = []string{newer.Witnesses[0], "0x8102"}
 	peers := []string{"http://peer1", "http://peer2", "http://peer3", "http://peer4"}
 	bodies := map[string]candidate{"peer1": older, "peer2": newer, "peer3": newer, "peer4": newer}
-	var seen atomic.Int64
+	var seen, trustReads atomic.Int64
 	rpc := upstreamFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "aggregator" {
+			trustReads.Add(1)
+			from, _ := strconv.ParseUint(req.URL.Query().Get("from"), 10, 64)
+			page := trustServer.Respond(&gettrustbase.Request{Version: gettrustbase.Version, Network: evmNetwork, FromEpoch: from,
+				MaxEntries: ab.DefaultTrustBaseMaxEntries, MaxBytes: ab.DefaultTrustBaseMaxResponse})
+			raw, err := page.Encode()
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(raw))}, err
+		}
 		seen.Add(1)
 		if req.Method != http.MethodGet {
 			return nil, fmt.Errorf("unexpected peer request %s", req.Method)
@@ -75,8 +119,19 @@ func TestCertifiedTip(t *testing.T) {
 		raw, _ := json.Marshal(c)
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(raw))}, nil
 	})
-	s := &service{peers: peers, client: &http.Client{Transport: rpc}, genesis: genesis, key: key,
+	client := &http.Client{Transport: rpc}
+	trust, err := openTrust(anchorBytes, pin, client, "http://aggregator/api/v1/trustbases")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &service{peers: peers, client: client, genesis: genesis, key: key, trust: trust,
 		slots: make(chan struct{}, 32), now: func() time.Time { return now }}
+	if err := trust.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := trust.input.VerifyEVMUC(hexBytes(newer.Witnesses[0], (len(newer.Witnesses[0])-2)/2), &trust.config); err != nil {
+		t.Fatal(err)
+	}
 	call := func(method, params string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"wallet","method":%q,"params":%s}`, method, params)
@@ -102,7 +157,7 @@ func TestCertifiedTip(t *testing.T) {
 	}
 	sig := hexBytes(response.Result["signature"], 65)
 	message := "nb2/certified-tip/v1"
-	framing, err := hex.DecodeString(genesis[2:] + "000000000000000b" + parent.Hash().Hex()[2:] + "0000000000000000" + fmt.Sprintf("%016x", now.UnixMilli()+1000))
+	framing, err := hex.DecodeString(genesis[2:] + "000000000000000b" + parent.Hash().Hex()[2:] + "0000000000000001" + fmt.Sprintf("%016x", now.UnixMilli()+1000))
 	if err != nil || sig == nil || sig[64] > 1 {
 		t.Fatal("invalid signature framing")
 	}
@@ -120,7 +175,7 @@ func TestCertifiedTip(t *testing.T) {
 		t.Fatal("health must return only the public identity")
 	}
 
-	before := seen.Load()
+	before, trustBefore := seen.Load(), trustReads.Load()
 	if call(tipMethod, `["0x00"]`).Code != 400 ||
 		call("eth_sendRawTransaction", `["0x00"]`).Code != 400 ||
 		call("eth_getBlockByNumber", `["0xb",true]`).Code != 400 {
@@ -141,13 +196,18 @@ func TestCertifiedTip(t *testing.T) {
 		}()
 	}
 	clients.Wait()
-	if seen.Load() != before {
+	if seen.Load() != before || trustReads.Load() != trustBefore {
 		t.Fatal("public requests must never consume the private peer RPC budget")
 	}
 	delete(bodies, "peer4")
 	s.sample(context.Background())
 	if tip().Code != 200 {
 		t.Fatal("one unreachable validator must not block a corroborated fresh head")
+	}
+	bodies["peer4"] = badSignature
+	s.sample(context.Background())
+	if tip().Code != 200 {
+		t.Fatal("an unauthenticated higher claim must not block the valid head")
 	}
 	bodies["peer4"] = higher
 	s.sample(context.Background())
@@ -168,7 +228,26 @@ func TestCertifiedTip(t *testing.T) {
 	if call(companionMethod, fmt.Sprintf(`[%q]`, child.Hash().Hex())).Code != 503 {
 		t.Fatal("expired evidence must be unavailable")
 	}
-	bodies["peer3"], bodies["peer4"] = newer, newer
+	// A genuine rotation is installed from the signed history page. The
+	// previous committee's still-valid observation can be a lagging reply.
+	transition, err := committee.Successor(anchor, next, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transitionBytes, err := transition.MarshalCBOR()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remote.Append(transitionBytes); err != nil {
+		t.Fatal(err)
+	}
+	bodies["peer2"], bodies["peer3"], bodies["peer4"] = rotated, rotated, rotated
+	s.sample(context.Background())
+	reply = tip()
+	if reply.Code != 200 || json.Unmarshal(reply.Body.Bytes(), &response) != nil ||
+		response.Result["hash"] != rotatedParent.Hash().Hex() || response.Result["number"] != "0xd" {
+		t.Fatal("signer must verify a new committee after fetching its authenticated epoch")
+	}
 	now = now.Add(5 * time.Second)
 	s.sample(context.Background())
 	if tip().Code != 503 {

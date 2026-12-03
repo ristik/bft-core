@@ -2150,8 +2150,9 @@ class Restore(unittest.TestCase):
             (gen / generate.TIP_KEY).write_bytes(b'host-private')
             manifest = {'offline_validation_only': False, 'genesis_hash': '0x' + 'ab' * 32, 'config_sha256': {}}
             generate.write(gen / 'manifest.json', manifest)
+            utb_mount = './network/utb-genesis.cbor:/run/utb-genesis.cbor:ro'
             generate.write(gen / 'compose.yaml', {'services': {
-                'certified-tip': {'volumes': [f'./{generate.TIP_KEY}:/run/certified-tip.key:ro']}}})
+                'certified-tip': {'volumes': [f'./{generate.TIP_KEY}:/run/certified-tip.key:ro', utb_mount]}}})
             archive, restored = base / 'backup.tar.gz', base / 'tn-restored'
             with patch.object(backup, 'compose'), patch.object(backup, 'status', return_value={}), patch('builtins.print'):
                 with patch('sys.argv', ['backup.py', 'backup', str(gen), str(archive)]):
@@ -2161,7 +2162,7 @@ class Restore(unittest.TestCase):
                 with patch('sys.argv', ['backup.py', 'restore', str(restored), str(archive), '--live-generation', str(gen)]):
                     backup.main()
             volumes = json.loads((restored / 'compose.yaml').read_text())['services']['certified-tip']['volumes']
-            self.assertEqual(volumes, [f'{gen.resolve() / generate.TIP_KEY}:/run/certified-tip.key:ro'])
+            self.assertEqual(volumes, [f'{gen.resolve() / generate.TIP_KEY}:/run/certified-tip.key:ro', utb_mount])
 
     def test_restore_integrity_and_path_refusal(self):
         import hashlib
@@ -2338,6 +2339,7 @@ class NB2Release(unittest.TestCase):
             package['artifacts']['sources']['bft'] = 'bc' * 20
             package['artifacts']['images']['node'] = self.IMAGE
             package['artifacts']['images']['certified-tip'] = self.IMAGE
+            package['utb'] = {'genesis_id': graph['trustPin']}
             package.update(offline_validation_only=False, nb2={'seal_spacing_blocks': 11}, evm_block={
                 'interval_ms': 1000, 'certification': {'policy': 'v1', 'minimum_ms': 1000,
                     'ubft_revision': 'bc' * 20, 'shard_image': self.IMAGE}})
@@ -2350,7 +2352,8 @@ class NB2Release(unittest.TestCase):
                              image=self.IMAGE, volumes=['./network:/network:ro'])
             generate.write(gen / 'compose.yaml', {'services': {
                 **self.services(), **{f'shard{i}': shard for i in range(1, 5)},
-                'certified-tip': {'image': self.IMAGE, 'environment': {'EXECUTION_GENESIS': genesis, 'VALIDATORS': '4'}}}})
+                'certified-tip': {'image': self.IMAGE, 'environment': {'EXECUTION_GENESIS': genesis, 'VALIDATORS': '4',
+                                                                    'UTB_GENESIS_ID': graph['trustPin']}}}})
             image = json.loads((art / 'bridge-images.json').read_text())
             image['sources']['native-bridge-plugins'] = wallet
             generate.write(art / 'bridge-images.json', image)
@@ -2370,7 +2373,7 @@ class NB2Release(unittest.TestCase):
             installed.write_text(hashlib.sha256(input_path.read_bytes()).hexdigest() + '\n')
             review = {'schema': 'unicity-nb2-settlement-policy-v1', 'genesis': genesis,
                       'observationFreshness': {'tipSourcePolicySha256': m.b1_admission.digest({'publicKey': tip_key}),
-                          'maxTipLagBlocks': 0, 'walletCheck': 'certified-tip-ancestry-v1', 'walletRevision': wallet},
+                          'maxTipLagBlocks': 1, 'walletCheck': 'certified-tip-ancestry-v1', 'walletRevision': wallet},
                       'finalSettlement': {'inclusionBlocksAfterEligibility': 1, 'paidBlocksAfterEligibility': 2,
                                           'maxCertifiedBlockIntervalMs': 5000}}
             raw = json.dumps(review).encode()
@@ -2443,6 +2446,10 @@ class NB2Release(unittest.TestCase):
                 generate.write(deployment, graph)
                 with self.assertRaisesRegex(SystemExit, 'independently reviewed digest'):
                     publish(policy=(raw, '0x' + '00' * 32))
+                no_lag = {**review, 'observationFreshness': {**review['observationFreshness'], 'maxTipLagBlocks': 0}}
+                no_lag_bytes = json.dumps(no_lag).encode()
+                with self.assertRaisesRegex(SystemExit, 'reserve one block of tip-source lag'):
+                    publish(policy=(no_lag_bytes, '0x' + hashlib.sha256(no_lag_bytes).hexdigest()))
                 generate.write(manifest, {**package, 'nb2': {'seal_spacing_blocks': 0}})
                 with self.assertRaisesRegex(SystemExit, 'positive deployed seal spacing'):
                     publish()
@@ -4640,13 +4647,14 @@ class StagingKnobs(unittest.TestCase):
         import public_routes
         image = 'sha256:' + '5' * 64
         genesis = '0x' + 'ab' * 32
+        utb = '0x' + 'cd' * 32
         with tempfile.TemporaryDirectory() as tmp:
             gen = Path(tmp) / 'tn-tip'
             gen.mkdir()
             with patch.object(self, 'images', return_value={**self.images(), 'certified-tip': image}):
                 normal = self.topo()
-                boot = self.topo(certified_tip=True, vr_pos=True, port_offset=3000)
-                enabled = self.topo(certified_tip=True, certified_tip_genesis=genesis, vr_pos=True, port_offset=3000)
+                boot = self.topo(certified_tip=True, utb=utb, vr_pos=True, port_offset=3000)
+                enabled = self.topo(certified_tip=True, certified_tip_genesis=genesis, utb=utb, vr_pos=True, port_offset=3000)
             self.assertNotIn('certified-tip', normal['services'])
             self.assertNotIn('tip-peers', normal['networks'])
             generate.check_authorities_unchanged(boot, enabled, 4)
@@ -4655,7 +4663,7 @@ class StagingKnobs(unittest.TestCase):
             for i in range(1, 5):
                 pod = enabled['services'][f'pod{i}']
                 peer = enabled['services'][f'tip-peer{i}']
-                self.assertEqual(pod['networks']['tip-peers'], {'aliases': [f'tip-peer{i}']})
+                self.assertEqual(pod['networks']['tip-peers'], {'aliases': [f'tip-peer{i}'] + (['tip-aggregator'] if i == 1 else [])})
                 self.assertEqual(peer['network_mode'], f'service:pod{i}')
                 self.assertEqual(peer['environment'], {'TN_TIP_PEER_ALIAS': f'tip-peer{i}',
                                                       'TN_TIP_EXECUTION_RPC': 'http://127.0.0.1:8545'})
@@ -4666,11 +4674,12 @@ class StagingKnobs(unittest.TestCase):
             self.assertEqual(tip['restart'], 'unless-stopped')
             self.assertEqual(tip['user'], f'{generate.TIP_UID}:{generate.TIP_UID}')
             self.assertTrue(tip['read_only'])
-            self.assertEqual(tip['environment'], {'EXECUTION_GENESIS': genesis, 'VALIDATORS': '4'})
+            self.assertEqual(tip['environment'], {'EXECUTION_GENESIS': genesis, 'VALIDATORS': '4', 'UTB_GENESIS_ID': utb})
             self.assertEqual(tip['networks'], ['tip-peers', 'edge'])
             self.assertNotIn('tip-peers', enabled['services']['rpc']['networks'])
             self.assertEqual(tip['healthcheck']['test'], ['CMD', '/certified-tip', 'healthcheck'])
-            self.assertEqual(tip['volumes'], [f'./{generate.TIP_KEY}:/run/certified-tip.key:ro'])
+            self.assertEqual(tip['volumes'], [f'./{generate.TIP_KEY}:/run/certified-tip.key:ro',
+                                             './network/utb-genesis.cbor:/run/utb-genesis.cbor:ro'])
             for name, service in enabled['services'].items():
                 self.assertNotIn('certified-tip', service.get('depends_on', ()))
                 if name != 'certified-tip':
@@ -4698,6 +4707,41 @@ class StagingKnobs(unittest.TestCase):
             generate.write(gen / 'compose.yaml', enabled)
             with self.assertRaises(SystemExit):
                 public_routes.upstreams(gen)
+
+    def test_tip_peer_only_fetches_evidence_after_the_child_hash_changes(self):
+        from unittest.mock import Mock
+
+        children = [
+            {'number': '0x3', 'hash': '0x' + digit * 64, 'transactions': []}
+            for digit in ('a', 'b')
+        ]
+        parent = {'number': '0x2', 'hash': '0x' + 'c' * 64}
+        companion = {'status': 'found', 'companion': {'witnesses': ['0x12', '0x34']}}
+        relay = Mock(urls=('http://private-execution',), genesis_hash='0x' + 'd' * 64)
+        relay.rpc.side_effect = [{'result': value} for value in (
+            children[0].copy(), companion, parent.copy(), children[0].copy(),
+            children[1].copy(), companion, parent.copy(),
+        )]
+        handler = object.__new__(gateway.TipPeerHandler)
+        handler.server = Mock(relay=relay, tip_evidence=None)
+        handler.path = '/'
+        handler.client_address = ('test-peer', 0)
+        handler.reply = Mock()
+        handler.do_GET()
+        self.assertEqual(relay.rpc.call_count, 3)
+        relay.identity.assert_called_once()
+        first = handler.reply.call_args.args
+        handler.do_GET()
+        self.assertEqual(relay.rpc.call_count, 4)
+        relay.identity.assert_called_once()
+        self.assertEqual(handler.reply.call_args.args, first)
+        handler.do_GET()
+        self.assertEqual(relay.rpc.call_count, 7)
+        self.assertEqual(relay.identity.call_count, 2)
+        self.assertEqual(handler.reply.call_args.args[1]['child']['hash'], children[1]['hash'])
+        self.assertEqual([json.loads(call.args[1])['method'] for call in relay.rpc.call_args_list],
+                         ['eth_getBlockByNumber', 'unicity_getSealCompanionV1', 'eth_getBlockByNumber',
+                          'eth_getBlockByNumber', 'eth_getBlockByNumber', 'unicity_getSealCompanionV1', 'eth_getBlockByNumber'])
     def test_release_stages_only_manifest_regular_files(self):
         import hashlib
         import public_routes

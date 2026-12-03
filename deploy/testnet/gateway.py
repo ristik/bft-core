@@ -450,11 +450,14 @@ class TipPeerHandler(Handler):
             return relay.rpc(url, payload(method, params), deadline, max_bytes=MAX_RESULT_BYTES)['result']
 
         try:
-            relay.identity(url, deadline)
             child = read('eth_getBlockByNumber', ['latest', False])
             number = _quantity(child['number'])
             if number is None or number < 2 or not _hash(child['hash']):
                 raise ValueError('invalid child')
+            cached = self.server.tip_evidence
+            if cached is not None and child['hash'] == cached['child']['hash']:
+                return self.reply(200, cached)
+            relay.identity(url, deadline)
             companion = read('unicity_getSealCompanionV1', [child['hash']])
             if companion['status'] != 'found':
                 raise ValueError('missing child evidence')
@@ -466,7 +469,9 @@ class TipPeerHandler(Handler):
             # witnesses. Omit the full transaction and companion bodies.
             for block in (child, parent):
                 block.pop('transactions', None)
-            self.reply(200, {'genesis': relay.genesis_hash, 'parent': parent, 'child': child, 'witnesses': witnesses})
+            evidence = {'genesis': relay.genesis_hash, 'parent': parent, 'child': child, 'witnesses': witnesses}
+            self.server.tip_evidence = evidence
+            self.reply(200, evidence)
         except (Unavailable, ResponseTooLarge, KeyError, TypeError, ValueError, AttributeError):
             self.reply(503, {'error': 'certified head unavailable'})
 
@@ -483,6 +488,7 @@ if __name__ == '__main__':
             raise ValueError('tip peer must bind its private network address')
         cfg['validator_rpc_urls'] = [os.environ['TN_TIP_EXECUTION_RPC']]
         server = Server((bind, 8546), TipPeerHandler, Relay(cfg, small_body_limit=MAX_BODY))
+        server.tip_evidence = None
     elif local:
         bind = socket.gethostbyname(local)
         if ipaddress.ip_address(bind).is_loopback:

@@ -68,12 +68,19 @@ def main():
     images['rpc'], tags['rpc'] = build('rpc', pin, '-f', str(HERE / 'Dockerfile.rpc'), str(HERE))
     if a.certified_tip:
         go_image = json.loads((HERE / 'bridge/pins.json').read_text())['go']
-        with tempfile.TemporaryDirectory(prefix='tn-certified-tip-') as tmp:
-            for name in ('go.mod', 'go.sum'):
-                shutil.copyfile(HERE.parents[1] / name, pathlib.Path(tmp) / name)
-            for name in ('Dockerfile', 'main.go'):
-                shutil.copyfile(HERE / 'certified-tip' / name, pathlib.Path(tmp) / name)
-            images['certified-tip'], tags['certified-tip'] = build('certified-tip', pin, '--build-arg', 'GO_IMAGE=' + go_image, tmp)
+        # Build the package signer against the same tracked BFT source as the
+        # node image, including its NB2 verifier and UTB history store.
+        with tempfile.TemporaryDirectory(prefix='tn-certified-tip-') as tmp, tempfile.TemporaryFile() as archive:
+            subprocess.run(['git', '-C', str(a.bft_source.resolve()), 'archive', sources['bft']],
+                           stdout=archive, check=True)
+            archive.seek(0)
+            subprocess.run(['tar', '-x', '-C', tmp], stdin=archive, check=True)
+            signer = pathlib.Path(tmp) / 'deploy/testnet/certified-tip'
+            signer.mkdir(parents=True, exist_ok=True)
+            for name in ('Dockerfile', 'main.go', 'trust.go'):
+                shutil.copyfile(HERE / 'certified-tip' / name, signer / name)
+            images['certified-tip'], tags['certified-tip'] = build(
+                'certified-tip', pin, '-f', str(signer / 'Dockerfile'), '--build-arg', 'GO_IMAGE=' + go_image, tmp)
     (artifacts / 'images.json').write_text(json.dumps({'sources': sources, 'binary_sha256': records, 'images': images, 'tags': tags}, indent=2) + '\n')
     print(artifacts / 'images.json')
 

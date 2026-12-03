@@ -22,13 +22,13 @@ import (
 	secp "github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
 	eth "github.com/ethereum/go-ethereum/core/types"
-	ab "github.com/unicitynetwork/bft-go-base/types"
 )
 
 const (
 	listen          = ":8546"
 	lifetime        = time.Second
-	pollEvery       = 250 * time.Millisecond
+	pollEvery       = 900 * time.Millisecond
+	tipLagBlocks    = 1
 	pollTimeout     = 500 * time.Millisecond
 	maxReply        = 256 << 10
 	tipMethod       = "unicity_getCertifiedTipV1"
@@ -71,6 +71,7 @@ type service struct {
 	key     *secp.PrivateKey
 	slots   chan struct{}
 	now     func() time.Time
+	trust   *tipTrust
 
 	mu       sync.Mutex
 	latest   *snapshot
@@ -96,26 +97,29 @@ func quantity(s string) (uint64, error) {
 	return strconv.ParseUint(s[2:], 16, 64)
 }
 
-// readCandidate opens the headers and bound witness fields. A validator's
-// possession of a structurally valid witness is not enough on its own: sample
-// requires independently agreeing validators before it publishes the evidence.
-func (s *service) readCandidate(ctx context.Context, peer string, now time.Time) (snapshot, error) {
+func (s *service) readCandidate(ctx context.Context, peer string) candidate {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, peer, nil)
 	if err != nil {
-		return snapshot{}, err
+		return candidate{}
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return snapshot{}, err
+		return candidate{}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return snapshot{}, errUnavailable
+		return candidate{}
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxReply+1))
 	var proof candidate
-	if err != nil || len(raw) > maxReply || json.Unmarshal(raw, &proof) != nil ||
-		proof.Genesis != s.genesis || len(proof.Witnesses) != 2 {
+	if err != nil || len(raw) > maxReply || json.Unmarshal(raw, &proof) != nil {
+		return candidate{}
+	}
+	return proof
+}
+
+func (s *service) verifyCandidate(proof candidate, now time.Time) (snapshot, error) {
+	if proof.Genesis != s.genesis || len(proof.Witnesses) != 2 {
 		return snapshot{}, errUnavailable
 	}
 	var parent, child eth.Header
@@ -131,11 +135,13 @@ func (s *service) readCandidate(ctx context.Context, peer string, now time.Time)
 	}
 	ucBytes, ucErr := hex.DecodeString(strings.TrimPrefix(proof.Witnesses[0], "0x"))
 	record, recordErr := hex.DecodeString(strings.TrimPrefix(proof.Witnesses[1], "0x"))
-	var uc ab.UnicityCertificate
 	recordHash := sha256.Sum256(record)
 	if ucErr != nil || recordErr != nil || len(record) == 0 || len(record) > 4096 ||
-		!strings.HasPrefix(proof.Witnesses[0], "0x") || !strings.HasPrefix(proof.Witnesses[1], "0x") ||
-		ab.Cbor.Unmarshal(ucBytes, &uc) != nil || uc.InputRecord == nil ||
+		!strings.HasPrefix(proof.Witnesses[0], "0x") || !strings.HasPrefix(proof.Witnesses[1], "0x") {
+		return snapshot{}, errUnavailable
+	}
+	uc, err := s.trust.input.VerifyEVMUC(ucBytes, &s.trust.config)
+	if err != nil ||
 		!bytes.Equal(uc.InputRecord.BlockHash, parentHash[:]) ||
 		!bytes.Equal(uc.InputRecord.Hash, parent.Root[:]) || !bytes.Equal(uc.TRHash, recordHash[:]) {
 		return snapshot{}, errUnavailable
@@ -152,20 +158,23 @@ func (s *service) sample(ctx context.Context) {
 	start := s.now()
 	ctx, cancel := context.WithTimeout(ctx, pollTimeout)
 	defer cancel()
-	results := make(chan snapshot, len(s.peers))
+	results := make(chan candidate, len(s.peers))
 	for _, peer := range s.peers {
 		go func() {
-			result, _ := s.readCandidate(ctx, peer, start)
-			results <- result
+			results <- s.readCandidate(ctx, peer)
 		}()
 	}
+	trustErr := s.trust.refresh(ctx)
 	answers := 0
 	var highest uint64
 	votes := make(map[certifiedHead]int)
 	proofs := make(map[certifiedHead]snapshot)
 	for range s.peers {
-		result := <-results
-		if result.head.number != 0 {
+		proof := <-results
+		if trustErr != nil {
+			continue
+		}
+		if result, err := s.verifyCandidate(proof, start); err == nil {
 			answers++
 			highest = max(highest, result.head.number)
 			votes[result.head]++
@@ -214,7 +223,7 @@ func (s *service) sign(head certifiedHead, expiry time.Time) map[string]string {
 	message := append([]byte("nb2/certified-tip/v1"), hexBytes(s.genesis, 32)...)
 	message = binary.BigEndian.AppendUint64(message, head.number)
 	message = append(message, hexBytes(head.parent, 32)...)
-	message = binary.BigEndian.AppendUint64(message, 0)
+	message = binary.BigEndian.AppendUint64(message, tipLagBlocks)
 	message = binary.BigEndian.AppendUint64(message, uint64(expiry.UnixMilli()))
 	digest := sha256.Sum256(message)
 	signature := ecdsa.SignCompact(s.key, digest[:], true)
@@ -376,7 +385,17 @@ func main() {
 	for i := range peers {
 		peers[i] = "http://tip-peer" + strconv.Itoa(i+1) + listen
 	}
-	s := &service{peers: peers, client: client, genesis: genesis, key: key, slots: make(chan struct{}, 32), now: time.Now}
+	anchor := hexBytes(os.Getenv("UTB_GENESIS_ID"), 32)
+	rawGenesis, err := os.ReadFile("/run/utb-genesis.cbor")
+	if anchor == nil || err != nil {
+		log.Fatal("missing certified-tip trust-base genesis")
+	}
+	trust, err := openTrust(rawGenesis, [32]byte(anchor), client, "http://tip-aggregator:8080/api/v1/trustbases")
+	if err != nil {
+		log.Fatal("invalid certified-tip trust-base genesis")
+	}
+	s := &service{peers: peers, client: client, genesis: genesis, key: key, slots: make(chan struct{}, 32),
+		now: time.Now, trust: trust}
 	go func() {
 		ticker := time.NewTicker(pollEvery)
 		defer ticker.Stop()

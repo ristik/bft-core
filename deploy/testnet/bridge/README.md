@@ -173,7 +173,7 @@ qualification gates. [#1269](https://github.com/ristik/bft-core/issues/1269)
 Build the optional signer with `build-images.py --certified-tip` and pass
 `--certified-tip --block-interval-ms 1000 --min-certified-block-interval-ms 1000
 --nb2-seal-spacing 11` to `generate.py`. Use the normal native NB2 deployment and
-the bridge tools built at the reviewed paced-test wallet revision. Both funding
+the signed UTB history and bridge tools built at the reviewed paced-test wallet revision. Both funding
 flags must be false wherever they occur, and the release must be
 `testnet-provisional` with unqualified fee and peak envelopes. This mode admits
 native test UCT at market fees under the payer's limits. Qualified publication
@@ -194,11 +194,18 @@ manifest. The public route serves the signed tip and its exact header and
 companion evidence from the signer's recent samples. A signature expires one
 second after sampling began.
 
-The signer polls each configured validator on a dedicated internal network.
-Each peer checks its local execution chain and genesis and returns its latest
-child, parent and certificate witnesses. The signer recomputes the header
-hashes and checks the certificate's parent, state root and technical record
-bindings. In a generation of N validators, at least `floor(2N/3) + 1` must
+The signer polls each configured validator every 900 ms on a dedicated
+internal network. Each peer reads its latest child first. For an unchanged
+child hash, it serves the cached evidence after that one execution read. On
+a change it checks the chain ID and genesis and reads the parent and
+companion, for at most five execution reads in that poll.
+
+The signer extends the verified UTB history from the generation's pinned
+genesis EntryID using signed pages from the internal aggregator. It verifies
+the certificate's root signatures and inclusion paths under the committee
+for its root epoch and round, then checks the header, state root and technical
+record bindings. Only authenticated candidates count toward quorum or set
+the highest height. In a generation of N validators, at least `floor(2N/3) + 1` must
 return valid candidates. At the highest reported height, at least two and
 more than `N - quorum` must agree on the child, parent and certificate witness.
 For four validators, three must answer and two must corroborate the highest
@@ -215,8 +222,13 @@ signing or broadcasting a paced burn. Receipt reconciliation and the other
 generation services can continue.
 
 For the 1 s target, use `blockRate.certifiedBlockInterval.minimumMs = 1000`,
-eleven blocks of seal spacing, one block of total observation lag and zero
-block lag at the signer. Set the inclusion and certified payment offsets to
+eleven blocks of seal spacing, and `maxTipLagBlocks = 1`. A usable attestation
+is at most one second old from the start of its poll. With the verified
+one-second minimum interval, one more certified block can have arrived in
+that time. The signer reserves that one block in the signed policy, so the
+wallet's own certified observation must match the attested height to stay
+within one block total. If the next poll cannot produce a fresh corroborated
+sample before expiry, the endpoint waits for one. Set the inclusion and certified payment offsets to
 `E+1` and `E+2`. Carry `maxCertifiedBlockIntervalMs = 5000` only after review
 on the live generation. That upper bound allows up to 65 s for thirteen
 certified intervals from a full spacing wait through certified payment.
