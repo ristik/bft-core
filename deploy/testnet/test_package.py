@@ -2238,7 +2238,8 @@ class NB2Release(unittest.TestCase):
         (gen/'manifest.json').write_text(json.dumps({'generation':'tn-x','chain_id':31337,'genesis_hash':'0x'+'ab'*32,'validators':4,
             'pos':{'profile':'vr-pos16'} if vr_pos else None,'artifacts':{'sources':{'ureth':'u'},'images':{'node':'n'}}}))
         (art/'bridge-images.json').write_text(json.dumps({'sources':{'contracts':'c'*40,'native-bridge-plugins':'p'*40},'images':{'bridge':self.IMAGE}}))
-        (gen/'network/b1-profile.json').write_text(json.dumps({'maxGas':269547540+60000000,'ordinaryCapacity':60000000}))
+        (gen/'network/b1-profile.json').write_text(json.dumps({
+            'maxGas': 329547540, 'systemGas': 269547540, 'forcedGas': 0, 'ordinaryCapacity': 60000000}))
         record={'build':'production','gamma':'0x9301','domain':'0x'+'dd'*32,'firstBlock':11,
                 'contracts':{'vault':{'address':'0x'+'aa'*20,'block':12,'runtimeCodeHash':'0x'+'a1'*32},
                              'recovery':{'address':'0x'+'bb'*20,'runtimeCodeHash':'0x'+'b1'*32}},
@@ -2396,7 +2397,7 @@ class NB2Release(unittest.TestCase):
             image = json.loads((art/'bridge-images.json').read_text())
             pins = json.loads((Path(__file__).parent/'bridge/pins.json').read_text())
             wallet = pins['native-bridge-plugins']
-            self.assertEqual(wallet, '7dccd090ce8f0950bbd0f1bf255b273c38a5889f')
+            self.assertEqual(wallet, 'c415a013037db9cf78ad5ca2eb0e0cc93d68586b')
             image['sources']['native-bridge-plugins'] = wallet
             (art/'bridge-images.json').write_text(json.dumps(image))
             graph['contracts']['ordinary'] = {'runtimeCodeHash': '0x'+'23'*32}

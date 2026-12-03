@@ -31,6 +31,9 @@ real-value gate. [#1282](https://github.com/ristik/bft-core/issues/1282)
 
 The public directory contains `nb2-release.json`, the exact descriptors, and
 `trust-base.bundle.cbor` with `trust-base.genesis.entryid`.
+For deployment-bound fees, place the generation's original
+`network/b1-profile.json` beside the wallet release as `b1-profile.json`.
+The wallet verifies its bytes against the admission binding.
 
 | Release field | Contents |
 | --- | --- |
@@ -183,7 +186,7 @@ separate recipient, one by ordinary redemption and one by recovery. It checks tw
 remaining custody liability. For the PoS handoff workflow, use `--phase mint`
 before handoff and `--phase return` after handoff against the same wallet.
 Keep the wallet's private journal under the disposable generation.
-[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/7dccd090ce8f0950bbd0f1bf255b273c38a5889f/docs/nb2-wallet-guide.md)
+[Reference wallet guide](https://github.com/ristik/native-bridge-plugins/blob/c415a013037db9cf78ad5ca2eb0e0cc93d68586b/docs/nb2-wallet-guide.md)
 
 ## Shared files
 
