@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
@@ -22,6 +23,7 @@ import (
 type txAttempt struct {
 	Raw      hexutil.Bytes `json:"raw"`
 	Accepted bool          `json:"accepted"`
+	SavedAt  int64         `json:"savedAt,omitempty"`
 	// Cleared durably before the first RPC send. Missing in legacy or ambiguous attempts.
 	NeverBroadcast bool `json:"neverBroadcast,omitempty"`
 }
@@ -84,6 +86,7 @@ type txJournal struct {
 	lock      *flock.Flock
 	pending   *pendingTx
 	nextNonce uint64
+	reuse     *types.Transaction // an obsolete participant call whose nonce is still free in certified state
 }
 
 // WithJournal opens the sender's transaction journal in dir. CloseJournal releases the lock.
@@ -232,7 +235,11 @@ func (s Sender) confirm(ctx context.Context, tx Tx, floor func(*Receipt) error) 
 		if call, err := DecodeCall(tx.Data); err == nil && call.Contract == "StakeCustody" && call.Method == "bond" {
 			return errors.New("confirm the finalized bond and its custody position before clearing the journal")
 		}
-		if err := s.checkCanonicalReceipt(ctx, mined); err != nil {
+		if s.participating {
+			if _, err := s.finalizedReceipt(ctx, mined, 0); err != nil {
+				return s.handleReceiptError(err)
+			}
+		} else if err := s.checkCanonicalReceipt(ctx, mined); err != nil {
 			return s.handleReceiptError(err)
 		}
 	}
@@ -364,6 +371,12 @@ func (s Sender) checkOperation(tx Tx) error {
 		return nil
 	}
 	if j.pending != nil {
+		if s.participating && j.reuse != nil {
+			if txPurpose(tx) == j.pending.Purpose || s.Journaled(tx) {
+				return errors.New("the saved election operation is obsolete; waiting for a new operation at its nonce")
+			}
+			return nil // the next call replaces the obsolete call atomically, at the same nonce
+		}
 		if s.Journaled(tx) {
 			return nil
 		}
@@ -545,6 +558,9 @@ func (s Sender) sendJournaled(ctx context.Context, txs []*types.Transaction) (et
 	if p.Attempts[last].NeverBroadcast {
 		p.Attempts = slices.Clone(p.Attempts)
 		p.Attempts[last].NeverBroadcast = false
+		if s.participating {
+			p.Attempts[last].SavedAt = time.Now().Unix()
+		}
 		if err := j.save(&p); err != nil {
 			return txs[last].Hash(), nil, err
 		}

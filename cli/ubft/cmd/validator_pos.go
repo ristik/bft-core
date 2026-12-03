@@ -724,6 +724,8 @@ func validatorPosPublishCmd(base *baseFlags) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			w := cmd.OutOrStdout()
+			asParticipant := participate && !ownProof
+			f.explicitResolve = asParticipant
 			v, keys, ch, s, err := openTx(cmd, f)
 			if err != nil {
 				return err
@@ -737,14 +739,36 @@ func validatorPosPublishCmd(base *baseFlags) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if rid == ([32]byte{}) {
-				return fmt.Errorf("%w: the election has no open result (no election has been reserved)", ErrValidator)
-			}
 			if participate && expectedResult == "" {
 				return fmt.Errorf("%w: --participate requires a certified --result", ErrValidator)
 			}
 			if expectedResult != "" && !strings.EqualFold(common.Hash(rid).Hex(), expectedResult) {
 				return fmt.Errorf("%w: the open result differs from expected %s", ErrValidator, expectedResult)
+			}
+			if asParticipant {
+				if memberID == 0 {
+					memberID, _, err = findID(ctx, v, ch, s.From())
+					if err != nil {
+						return err
+					}
+				}
+				if rid != ([32]byte{}) {
+					gate, err := readPosParticipation(ctx, ch, memberID)
+					if err != nil {
+						return err
+					}
+					if gate.Reason != "" {
+						fmt.Fprintf(w, "no election transactions: %s\n", gate.Reason)
+						return nil
+					}
+				}
+				s, err = s.ResumeParticipation(ctx, ch.vr, election, memberID, rid)
+				if err != nil || rid == ([32]byte{}) {
+					return err
+				}
+			}
+			if rid == ([32]byte{}) {
+				return fmt.Errorf("%w: the election has no open result (no election has been reserved)", ErrValidator)
 			}
 			members, err := ch.vr.FrozenMembers(ctx, election, rid)
 			if err != nil {
@@ -754,20 +778,6 @@ func validatorPosPublishCmd(base *baseFlags) *cobra.Command {
 				return publishOwnPosProof(ctx, w, v, keys, ch, s, election, rid, members, f.DryRun)
 			}
 			if participate {
-				if memberID == 0 {
-					memberID, _, err = findID(ctx, v, ch, s.From())
-					if err != nil {
-						return err
-					}
-				}
-				gate, err := readPosParticipation(ctx, ch, memberID)
-				if err != nil {
-					return err
-				}
-				if gate.Reason != "" {
-					fmt.Fprintf(w, "no election transactions: %s\n", gate.Reason)
-					return nil
-				}
 				for _, member := range members {
 					if member.Id == memberID {
 						if err := submitMemberProof(ctx, w, keys, ch, s, election, rid, member, f.DryRun); err != nil {
