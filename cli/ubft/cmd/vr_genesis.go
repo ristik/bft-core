@@ -1206,6 +1206,11 @@ func vrCheckBridgeTable(p bridgereceipts.Pins, alloc map[common.Address]vrAllocA
 	if err != nil {
 		return errors.Join(ErrVRGenesis, err)
 	}
+	for _, emitter := range table {
+		if _, exists := alloc[common.Address(emitter.Address)]; emitter.Role == bridgereceipts.Erc20Factory && exists {
+			return fmt.Errorf("%w: the ERC20 factory must be absent at genesis", ErrVRGenesis)
+		}
+	}
 	if table.Digest() != p.TableDigest {
 		return fmt.Errorf("%w: the genesis emitter table digest %x is not the pinned %x", ErrVRGenesis, table.Digest(), p.TableDigest)
 	}

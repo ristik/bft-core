@@ -13,8 +13,11 @@ import (
 )
 
 func bridgeFixture(t *testing.T) (bridgereceipts.Table, bridgereceipts.Pins) {
-	table, err := bridgereceipts.NewTable([]bridgereceipts.Emitter{{Address: [20]byte{19: 0xa1}, Role: bridgereceipts.NativeVault},
-		{Address: [20]byte{19: 0xa2}, Role: bridgereceipts.NativeRecovery}})
+	table, err := bridgereceipts.NewTable([]bridgereceipts.Emitter{
+		{Address: [20]byte{19: 0xa1}, Role: bridgereceipts.NativeVault},
+		{Address: [20]byte{19: 0xa2}, Role: bridgereceipts.NativeRecovery},
+		{Address: [20]byte{19: 0xa3}, Role: bridgereceipts.Erc20Factory},
+	})
 	require.NoError(t, err)
 	return table, bridgereceipts.Pins{ReleaseDigest: vrword.Word{0x55}, NotBeforeUcTime: 0, TableDigest: table.Digest()}
 }
@@ -50,6 +53,8 @@ func TestTheBridgeEmitterTableIsHeldToItsDigest(t *testing.T) {
 	wrong := pins
 	wrong.TableDigest = vrword.Word{9}
 	require.Error(t, vrCheckBridgeTable(wrong, ok), "digest")
+	ok[common.Address{19: 0xa3}] = vrAllocAccount{Code: "0xfe"}
+	require.ErrorContains(t, vrCheckBridgeTable(pins, ok), "factory must be absent")
 }
 
 // VR's expected genesis storage gains exactly the latched entry, activationCount 1 and nextChangeId 2; every other field of the
