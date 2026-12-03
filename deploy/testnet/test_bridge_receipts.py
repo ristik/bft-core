@@ -158,7 +158,7 @@ class ERC20PriorActivationTest(unittest.TestCase):
                                  require_nonce=lambda gen, target, sender, nonce, label: calls.append((sender, nonce)))):
                 def deploy():
                     calls.clear()
-                    return deploy_nb2.deploy_erc20(work, None, work, {'genesis_hash': runtime}, runtime, 100, native, graph,
+                    return deploy_nb2.deploy_erc20(work, None, work, {'genesis_hash': runtime}, runtime, native, graph,
                                                    {name: '0x1234' for name in br.ERC20_TEMPLATES}, 11, wuct_instances=2)
 
                 for case, canonical_logs in (
@@ -180,7 +180,58 @@ class ERC20PriorActivationTest(unittest.TestCase):
         self.assertEqual(result['sealSpacing'], 11)
         factory_args = next(args for args in encoded if args[0].startswith('f((uint16'))
         self.assertTrue(factory_args[0].endswith(',uint64))'))
+        self.assertEqual(int(factory_args[1].removesuffix(')').rsplit(',', 1)[1]), (1 << 144) - 1)
         self.assertTrue(factory_args[2].endswith('),11)'))
+
+
+class NativeLiabilityCapTest(unittest.TestCase):
+    def test_native_default_reaches_the_vault_constructor(self):
+        reviewed = _json.loads((deploy_nb2.REPO / 'scripts/nb2-t7/pins.json').read_text())
+        runtime = reviewed['artifactKeccak']['FlatReceipts'][1]
+        genesis = '0x' + 'ab' * 32
+        deployer = '0x' + '11' * 20
+        native = br.native_plan(deployer)
+        erc20 = br.factory_plan(build_fixture(), deployer)
+        calls = {}
+
+        def gamma_command(command, *, text):
+            cap = int(command[command.index('-qmax') + 1])
+            self.assertEqual(cap, 10 ** 27)
+            gamma = '0x' + cap.to_bytes(18, 'big').hex()
+            return _json.dumps({'gamma': gamma, 'domain': deploy_nb2.digest(bytes.fromhex(gamma[2:]))})
+
+        def cast(gen, method, *args):
+            if method == 'compute-address':
+                return native['addresses']['NativeBridgeVault11']
+            self.assertEqual(method, 'abi-encode')
+            calls[args[0]] = args[1:]
+            return '0x'
+
+        def create(gen, code, label, *, nonce, **kwargs):
+            return {'contractAddress': native['addresses'][label], 'blockHash': genesis,
+                    'blockNumber': hex(nonce + 1), 'transactionHash': genesis}
+
+        def rpc(gen, target, method, *args):
+            return {'eth_chainId': '0x1', 'eth_getBlockByNumber': {'hash': genesis},
+                    'eth_getTransactionCount': '0x3'}[method]
+
+        with (
+            _tempfile.TemporaryDirectory() as tmp,
+            patch.object(deploy_nb2.subprocess, 'check_output', side_effect=gamma_command),
+            patch.object(deploy_nb2, 'create', create),
+            patch.multiple(deploy_nb2, cast=cast, rpc=rpc, artifact=lambda *a: '0x',
+                           bound_deployer=lambda *a: (deployer, 'bridge-deployer-secrets'), require_nonce=lambda *a: None,
+                           code_hash=lambda g, t, address, *a: reviewed['registryRuntimeKeccak'] if address == deploy_nb2.REGISTRY else runtime,
+                           authenticated_bridge=lambda *a: {'native': native, 'erc20': erc20,
+                                                            'emitters': [{'address': a, 'role': r} for a, r in br.emitters(native, erc20)]},
+                           descriptors=lambda *a: {name: genesis for name in (*deploy_nb2.DESCRIPTORS, 'semantic-profile')},
+                           hash_fields=lambda *a: genesis, deploy_erc20=lambda *a, **k: {}),
+        ):
+            deploy_nb2.deploy_graph(None, 'nb2-evidence', {'chain_id': 1, 'genesis_hash': genesis},
+                                    _Path(tmp), None, genesis, deploy_nb2.NATIVE_QMAX_DEFAULT, None)
+
+        args = calls['f(bytes,address,bytes32,bytes32,uint64)']
+        self.assertEqual(int(args[0], 16), 10 ** 27)
 
 
 class FinalizedFactoryTest(unittest.TestCase):

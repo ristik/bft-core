@@ -45,7 +45,8 @@ RELEASE_URETH = 'fe30ad3b7ae52e72f90d04c1e301280fce6b8cee'
 RELEASE_URETH_LOCK = '2af3ca2bb0f80e3187e81de50f96dab0f8e445d2426d51a1b9837e79b2d16d1e'
 REGISTRY = '0xff00000000000000000000000000000000000002'
 NETWORK_ID, EVM_PARTITION, EVM_SHARD, AGG_PARTITION = 3, 8, '0x80', 7
-QMAX_DEFAULT = 10 ** 27
+NATIVE_QMAX_DEFAULT = 10 ** 27
+ERC20_QMAX = (1 << 144) - 1
 DESCRIPTORS = ('cert-batch-v2', 'rsmt-member-v1', 'registry-layout', 'execution', 'build-index', 'primitive-vectors')
 CONTRACT_NAMES = ('FlatReceipts', 'FlatLineage', 'NativeBridgeVerifier11', 'NativeBridgeRecovery11', 'NativeBridgeVault11')
 ESTIMATE_ATTEMPTS = 6
@@ -428,7 +429,7 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target, *
             'compiler': {'solc': '0.8.37', 'evm': 'cancun', 'viaIR': True,
                          'optimizerRuns': {'src/nb2/verifier/**': 1, 'default': 200}}}
     if erc20:
-        result['erc20'] = deploy_erc20(gen, target, work, manifest, pin, qmax, result, erc20, erc20_code, spacing, wuct_instances=wuct_instances)
+        result['erc20'] = deploy_erc20(gen, target, work, manifest, pin, result, erc20, erc20_code, spacing, wuct_instances=wuct_instances)
     return result
 
 
@@ -490,7 +491,7 @@ def prior_activation(gen, target, factory, topics, first_block, repeat):
     return receipt, log
 
 
-def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code, spacing, *, wuct_instances):
+def deploy_erc20(gen, target, work, manifest, pin, native, graph, code, spacing, *, wuct_instances):
     dest = work / 'public/descriptors'
     profile_bytes = tools(gen, 'cat', f'{NBP}/protocol/profile-erc20.json', capture=True).encode()
     profile = digest(profile_bytes)
@@ -527,7 +528,7 @@ def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code, sp
     factory, factory_hash = part(
         'ERC20BridgeFactory',
         'f((uint16,bytes32,bytes32,uint32,bytes,uint32,uint144),(address,bytes32,bytes32,bytes32,bytes32,bytes32,(bytes32,bytes32,bytes32,bytes32,bytes32,bytes32),uint64))',
-        f'({NETWORK_ID},{pin},{manifest["genesis_hash"]},{EVM_PARTITION},{EVM_SHARD},{AGG_PARTITION},{qmax})',
+        f'({NETWORK_ID},{pin},{manifest["genesis_hash"]},{EVM_PARTITION},{EVM_SHARD},{AGG_PARTITION},{ERC20_QMAX})',
         f'({ordinary},{ordinary_hash},{profile},{salt},{vault_template},{recovery_template},({",".join(fields)}),{spacing})',
     )
     same('ERC20 factory seal spacing', factory_spacing(gen, target, factory), str(spacing))
@@ -740,7 +741,7 @@ def main():
     p.add_argument('generation', type=Path)
     p.add_argument('--nb2-evidence', type=Path, required=True,
                    help='build from this checkout with go build ./scripts/nb2-evidence')
-    p.add_argument('--qmax', type=int, default=QMAX_DEFAULT)
+    p.add_argument('--qmax', type=int, default=NATIVE_QMAX_DEFAULT, help='native UCT vault liability cap')
     p.add_argument('--wuct-instances', type=int, default=0,
                    help='sample WUCT tokens to deploy and activate after genesis (default 0)')
     a = p.parse_args()
