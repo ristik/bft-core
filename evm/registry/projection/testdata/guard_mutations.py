@@ -1,5 +1,5 @@
 import os, pathlib, subprocess, json
-root=pathlib.Path(__file__).resolve().parents[2]
+root=pathlib.Path(__file__).resolve().parents[4]
 # Disable one independent guard at a time, run its named negative test, restore. b1state guards only: the b1ref reference's own guards are mutation-checked by its owner.
 cases=[
  ('member-bounds','evm/registry/projection/types.go','len(e.Members) == 0 || len(e.Members) > MaxMembers','false','./evm/registry/projection','TestMembersIsolatedRefusals'),

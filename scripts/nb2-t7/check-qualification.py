@@ -68,8 +68,7 @@ def source_file(checkout, revision, filename):
 
 
 def bft_descriptor_path(checkout, name):
-    moved = checkout / BFT_DESCRIPTOR_PATHS.get(name, name)
-    return moved if moved.is_file() else checkout / name
+    return checkout / BFT_DESCRIPTOR_PATHS.get(name, name)
 
 
 def source_map(values, checkout, revision=None):
