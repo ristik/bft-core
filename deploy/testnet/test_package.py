@@ -2396,7 +2396,7 @@ class NB2Release(unittest.TestCase):
             image = json.loads((art/'bridge-images.json').read_text())
             pins = json.loads((Path(__file__).parent/'bridge/pins.json').read_text())
             wallet = pins['native-bridge-plugins']
-            self.assertEqual(wallet, 'f5e8b370ab57f40cb7d5d1128eaefc9f41d85148')
+            self.assertEqual(wallet, '7dccd090ce8f0950bbd0f1bf255b273c38a5889f')
             image['sources']['native-bridge-plugins'] = wallet
             (art/'bridge-images.json').write_text(json.dumps(image))
             graph['contracts']['ordinary'] = {'runtimeCodeHash': '0x'+'23'*32}
