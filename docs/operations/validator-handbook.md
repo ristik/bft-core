@@ -2,6 +2,12 @@
 
 This guide operates one validator on a Validator Registry (VR) proof-of-stake generation with the P85 prototype contracts. One validator runs a root node, an EVM shard node, ureth for execution, and a signing authority for the shard's certification key. The Foundation publishes the network release and endpoints. Use its authenticated release announcement to obtain the release digest and the UTB genesis EntryID.
 
+## Public Regen9
+
+The public network is `tn-public-regen9`, chain ID `1480579750`. Test value only. See the [network identity and RPC check](testnet/TESTER.md#public-regen9).
+
+Use the [manual installation](#1-install-the-release) and sections 2–4 to join Regen9. The public release provides the Linux amd64 binaries, the signed seed, and routable root and shard peers. The container quick start applies to generations with a separately published validator image bundle.
+
 ## Quick start with the validator container
 
 Use an amd64 Linux Docker host with a reachable IPv4 address. Forward TCP 27652
@@ -205,7 +211,9 @@ The authority's enrolled key lives in the authority process. Keep its tmux windo
 
 Use a synchronized clock and persistent SSD storage. Allow inbound root and shard libp2p TCP and the release's ureth devp2p ports. Use outbound access to the public RPC, seed and peers. Keep operator RPC, metrics, Engine API and signing sockets on loopback or a private admin network. Archive replay needs the local ureth debug API for header witnesses. The reference host has 6 CPU cores / 12 threads, 64 GB RAM and two 1 TB NVMe drives. Size for your release and retention policy, and check `validator doctor`.
 
-Install the matching Linux `ubft` and `unicity-reth` from the release's checksum manifest. The rehearsal release is built for Linux x86-64. These examples use Bash, curl, jq, GnuPG and the GNU core utilities. Run them from a fresh login shell. Keep the same values when supervising services or starting another shell.
+Install the matching Linux amd64 `ubft` and `unicity-reth` from the release's checksum manifest. These examples use Bash, curl, jq, GnuPG and the GNU core utilities. Run them from a fresh login shell. Keep the same values when supervising services or starting another shell.
+
+The values below pin the public Regen9 release. For another generation or a rehearsal, replace the URLs, genesis EntryID and `SHA256SUMS` digest with the values from its authenticated release announcement.
 
 ```bash
 umask 077
@@ -213,11 +221,11 @@ export UBFT_HOME="$HOME/validator"
 export PATH="$HOME/.local/bin:$PATH"
 install -d -m 700 "$UBFT_HOME" "$HOME/.local/bin"
 cd "$UBFT_HOME"
-read -rp 'Public EVM RPC URL: ' RPC_URL
-read -rp 'Public release URL: ' RELEASE_URL
-read -rp 'Public seed URL: ' SEED_URL
-read -rp 'Pinned UTB genesis EntryID: ' GENESIS_PIN
-read -rp 'Release SHA256SUMS digest: ' RELEASE_DIGEST
+RPC_URL=https://pos.staging.unicity.network/rpc
+RELEASE_URL=https://pos.staging.unicity.network/release
+SEED_URL="$RELEASE_URL/seed"
+GENESIS_PIN=0x0364eddff994f5cd4a7c4cfeac16342bfcfaeb9bbdc75522f6810a506d4ae12d
+RELEASE_DIGEST=a727c2f1eecec57b81e66dea5c6e96bb270eddc6b7a0d96db6565f2a78e4a2fb
 install -d -m 700 release logs
 install_release() (
   set -eo pipefail
@@ -228,6 +236,7 @@ install_release() (
     curl -fsS "${RELEASE_URL%/}/$name" -o "release/$name"
   done < release/SHA256SUMS
   (cd release && sha256sum -c SHA256SUMS)
+  test "$(cat release/utb-genesis.id)" = "$GENESIS_PIN"
   install -m 755 release/ubft release/unicity-reth "$HOME/.local/bin/"
   ubft validator --help
   unicity-reth --version
@@ -237,7 +246,13 @@ install_release
 
 Continue after all manifest entries verify. The commands below use free local ports 26652 (root), 28152 (shard), 30303 (ureth devp2p), 8545 (Ethereum RPC), 8551 (Engine), 25852 (root status) and 28352 (shard status). Adapt the ports together if these are in use.
 
-Install the host signing CLI from the validator bundle published for this release. Obtain its URL, SHA256SUMS digest and reviewed revision from the authenticated operator announcement. Use the release's `ubft` for the root and shard and the bundle's `handoff-ubft` for authority, join and recovery operations.
+For Regen9, the verified release binary also provides the authority, apply and recovery commands. Use it as the host signing CLI in sections 2–4.
+
+```bash
+HANDOFF_UBFT="$HOME/.local/bin/ubft"
+```
+
+For a rehearsal or release that specifies a separate host signing CLI, obtain the validator bundle URL, SHA256SUMS digest and reviewed revision from its authenticated operator announcement. Use the release's `ubft` for the root and shard and install the bundle's `handoff-ubft` with the following block.
 
 ```bash
 read -rp 'Validator bundle URL: ' VALIDATOR_BUNDLE_URL
@@ -357,7 +372,7 @@ The check decrypts into a pipe and compares the archive's entry list before publ
 
 ### Choose the release's execution proof profile
 
-**VT-07 release.** Set ureth to serve archive state proofs and point the root's `--pos-evm-rpc` at that private execution endpoint. The VT-07 root retains observations in a durable queue and can request an exact block hash long after it was certified. A bounded proof window can leave that entry at the front of the queue and delay later publications.
+**VT-07 release, including Regen9.** Set ureth to serve archive state proofs and point the root's `--pos-evm-rpc` at that private execution endpoint. The VT-07 root retains observations in a durable queue and can request an exact block hash long after it was certified. A bounded proof window can leave that entry at the front of the queue and delay later publications.
 
 ```bash
 URETH_PROOF_ARGS=(--unicity.archive-state-proofs)
@@ -437,9 +452,16 @@ timeout 45 bash -c '
 ```
 
 ```bash
+EXTRA_SHARD_CONF=()
+SHARD_CADENCE=()
+if [[ $(jq -er .generation release/manifest.json) == tn-public-regen9 ]]; then
+  EXTRA_SHARD_CONF=(--shard-conf release/aggregator-conf.json)
+  SHARD_CADENCE=(--target-block-interval 1s --require-certified-block-interval-v1)
+fi
 ROOT_ARGS=(--home "$UBFT_HOME/root" "${ROOT_P2P[@]}"
   --bootnodes "$ROOT_PEERS" --metrics prometheus --rpc-server-address 127.0.0.1:25852
-  --trust-base release/trust-base.json --shard-conf release/full-shard-conf.json --profile-3 --q3-lane --b1-registry
+  --trust-base release/trust-base.json --shard-conf release/full-shard-conf.json "${EXTRA_SHARD_CONF[@]}"
+  --profile-3 --q3-lane --b1-registry
   --genesis-identities release/genesis-identities.json --vr-deployment release/vr-deployment.json
   --pos-evm-rpc "$ROOT_EXEC_RPC" --vr-shard-rpc http://127.0.0.1:28352
   --vr-evm-authority-socket "$UBFT_HOME/authority/pop.sock"
@@ -454,7 +476,7 @@ SHARD_ARGS=(--home "$UBFT_HOME/evm" "${SHARD_P2P[@]}"
   --jwt-secret "$UBFT_HOME/jwt/jwt.hex" --engine-fee-collector "$FEE_COLLECTOR"
   --execution-journal "$UBFT_HOME/evm/execution-journal.db" --archive-store "$UBFT_HOME/evm/archive"
   --archive-prune --archive-replica "${ARCHIVE_PEERS[0]}" --archive-replica "${ARCHIVE_PEERS[1]}"
-  --trust-history-profile-2 --q3-lane --journal-candidates 4096 --journal-observations 8192 --journal-bytes 134217728
+  --trust-history-profile-2 --q3-lane "${SHARD_CADENCE[@]}" --journal-candidates 4096 --journal-observations 8192 --journal-bytes 134217728
   --signing-authority-socket "$UBFT_HOME/authority/client.sock"
   --signing-authority-credential "$UBFT_HOME/authority/client.cred" "${UTB[@]}")
 ubft shard-node restore "${SHARD_ARGS[@]}" --tip-uc seed-pin.uc.cbor --tip-tr seed-pin.tr.cbor \
@@ -637,7 +659,7 @@ Stage a verified, compatible release before the scheduled root epoch, and coordi
 
 ### Native bridge
 
-**Bridge receipt limit.** Regen8 enforces `bridge-receipt-limit-v1` from genesis. Block producers and validators enforce a 4,083-byte limit on the entire canonical receipt when it contains a protected event from a vault or recovery emitter in the genesis table at `0xff000000000000000000000000000000000000e1`. Extra logs anywhere in the receipt count toward the limit. [Genesis activation](https://github.com/ristik/bft-core/pull/1391) · [Execution enforcement](https://github.com/ristik/ureth/pull/125)
+**Bridge receipt limit.** Regen9 enforces `bridge-receipt-limit-v1` from genesis. Block producers and validators enforce a 4,083-byte limit on the entire canonical receipt when it contains a protected event from a vault or recovery emitter in the genesis table at `0xff000000000000000000000000000000000000e1`. Extra logs anywhere in the receipt count toward the limit. [Genesis activation](https://github.com/ristik/bft-core/pull/1391) · [Execution enforcement](https://github.com/ristik/ureth/pull/125)
 
 **Known limitation on unrestricted host chains.** A deposit with a receipt above the verifier's proof limits cannot be recovered offline. For an oversized shared segment seal, the continuation wallet can reconstruct the history from archived segment IDs and authenticate it against a certified vault head. A separate remedy for unrestricted host chains remains open. [#1355](https://github.com/ristik/bft-core/issues/1355)
 
