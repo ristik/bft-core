@@ -282,6 +282,56 @@ class PublicRelayTest(unittest.TestCase):
                 for params in (request, checkpoint):
                     self.assertEqual(self.rpc('eth_getProof', params)[0], 400)
 
+    def test_account_and_live_vault_prefix_proofs_at_both_listeners(self):
+        path = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / VAULT_PROOF_CONFIG
+        vault, payer = '0x' + 'ab' * 20, '0x' + 'cd' * 20
+        proof = {'accountProof': [], 'storageProof': []}
+        node = Node(answers={'eth_getProof': {'result': proof}})
+        guard = self.guard(node, proof_vault_file=path)
+        self.gateway(guard, proof_vault_file=path)
+        edge = self.url
+        block = {'blockHash': BLOCK, 'requireCanonical': True}
+
+        def slots(*values):
+            return [f'0x{value:064x}' for value in values]
+
+        account = [payer, [], block]
+        live = [[vault, slots(*range(start, start + count)), block]
+                for start in (16, 80) for count in (1, 63)]
+        for url in (edge, guard):
+            self.url = url
+            self.assert_result('eth_getProof', account, proof)
+            before = len(node.calls)
+            for params in live:
+                self.assertEqual(self.rpc('eth_getProof', params)[0], 400)
+            self.assertEqual(len(node.calls), before)
+
+        path.write_text(json.dumps({'chainId': 70, 'genesisHash': GENESIS, 'vaults': [vault]}))
+        for url in (edge, guard):
+            self.url = url
+            for params in (account, *live):
+                self.assert_result('eth_getProof', params, proof)
+                self.assertEqual(node.calls[-1], ('eth_getProof', params))
+            before = len(node.calls)
+            for params in (
+                [payer, slots(16), block],
+                [vault, slots(*range(16, 80)), block],
+                [vault, slots(17), block],
+                [vault, slots(16, 18), block],
+                [vault, slots(80, 80), block],
+                [vault, slots(81, 80), block],
+                [vault, slots(79, 80), block],
+                [vault, ['0x10'], block],
+                [vault, {}, block],
+                ['0x01', [], block],
+                [payer, [], 'latest'],
+                [payer, [], {**block, 'requireCanonical': False}],
+                [vault, slots(16), {**block, 'requireCanonical': False}],
+            ):
+                with self.subTest(listener=url, params=params):
+                    self.assertEqual(self.rpc('eth_getProof', params)[0], 400)
+            self.assertEqual(len(node.calls), before)
+
     def test_wallet_graph_accepts_nine_concurrent_reads(self):
         release = threading.Event()
         workers_busy = threading.Event()

@@ -839,15 +839,19 @@ a `blockHash` or a numeric window of at most 10,000 blocks, at most 4 topic posi
 `eth_getLogs`, `eth_getBlockReceipts` and `eth_getProof`, the 8 MiB cap on a relayed answer (413), and the aggregator route's allow-list, bound and
 separate rate limit.
 
-For NB2 checkpoint preflight, the gateway and the validator execution guard
-accept only `eth_getProof` for a generation-pinned vault, with exactly
-`[0, 1, 2]` or `[0, 1, 2, 5]` in that order as 32-byte hex keys. Slot 5
-authenticates the last seal height for checkpoint renewal. Both shapes use a
-`blockHash` selector with literal `requireCanonical: true`. The NB2 deployment tool writes
-`network/nb2-proof-vaults.json` from the verified release after finalized graph
-readback. Both listeners read the same file from their read-only network mount.
-Without pins matching the generation's chain ID and genesis hash, proof requests
-are refused. This support rolls out with the next generation's package.
+The gateway and the validator execution guard admit NB2 `eth_getProof` with a
+`blockHash` selector and literal `requireCanonical: true`. An account proof
+uses an empty storage-key array. Storage proofs require a generation-pinned
+vault and accept three shapes in order as 32-byte hex keys.
+
+- `[0, 1, 2]` opens the packed accounting word and the two archive heads.
+- `[0, 1, 2, 5]` also opens the last seal height.
+- A contiguous prefix of 1 to 63 live ID slots starts at `16` or `80`, the two
+  segment buffers for the production vault's `K = 64`.
+
+The deployer writes `network/nb2-proof-vaults.json` after finalized graph
+readback. Both listeners read it from their read-only network mount and require
+matching chain ID and genesis hash for every vault storage proof.
 
 CI also builds aggregator-go from `pins.json`'s revision and runs
 `validate-generation.py --aggregator <pinned-binary>`: a native three-root probe
