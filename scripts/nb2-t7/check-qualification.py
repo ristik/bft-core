@@ -203,7 +203,7 @@ def sealing_sample(windows, loaded):
     }
 
 
-def checked_admission_binding(fee, peak, identity):
+def checked_admission_binding(fee, peak, identity, *, block_profile=None):
     binding = fee.get('binding')
     if identity != binding or not binding:
         raise SystemExit('admission release differs from the independently verified full campaign identity')
@@ -213,12 +213,18 @@ def checked_admission_binding(fee, peak, identity):
     if 'admissionBoundsSha256' in binding or bounds.get('baseFeeRule') == 'd2-deployment-bound':
         from sys import path
         path.insert(0, str(Path(__file__).resolve().parents[2] / 'deploy/testnet/bridge/nb2'))
-        from admission_envelopes import digest as bounds_digest, valid_fee
+        from admission_envelopes import digest as bounds_digest, valid_fee, verify_d2_profile, word
         asset = 'native-eoa' if binding.get('token') is None else 'erc20-exact'
         if (bounds.get('baseFeeRule') != 'd2-deployment-bound' or
                 binding.get('admissionBoundsSha256') != bounds_digest({'fee': bounds, 'peak': peak.get('bounds')}) or
                 not valid_fee(bounds, asset)):
             raise SystemExit('invalid deployment-bound B1 fee envelope in the verified release')
+        profile_digest = binding.get('blockPolicySha256')
+        if not word(profile_digest):
+            raise SystemExit('deployment-bound B1 fee envelope lacks a pinned block profile digest')
+        if block_profile is None:
+            raise SystemExit('deployment-bound B1 fee envelopes require --admission-block-profile')
+        verify_d2_profile(block_profile, profile_digest[2:])
     return binding
 
 
@@ -232,6 +238,7 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--admission-identity', type=Path, help='independently verified campaign admission binding')
     p.add_argument('--admission-release', type=Path, help='attach published admission envelopes for an exact campaign graph')
+    p.add_argument('--admission-block-profile', type=Path, help='generation network/b1-profile.json for deployment-bound fees')
     p.add_argument('runs', type=Path, nargs='+')
     args = p.parse_args()
     report = {'schema': 'nb2-t7-test-qualification-evidence', 'version': 1, 'status': 'qualification-incomplete',
@@ -273,7 +280,8 @@ def main():
     if args.admission_release:
         release = read(args.admission_release)
         fee, peak = release.get('feeEnvelope') or {}, release.get('peakWindowEnvelope') or {}
-        binding = checked_admission_binding(fee, peak, read(args.admission_identity) if args.admission_identity else None)
+        binding = checked_admission_binding(fee, peak, read(args.admission_identity) if args.admission_identity else None,
+                                            block_profile=args.admission_block_profile.read_bytes() if args.admission_block_profile else None)
         sources = read(args.repo / 'deploy/testnet/bridge/nb2/semantic-profile-sources-tip.json')
         specification = {path: sources[path] for path in ('docs/design/nb2-continuation-v1.1.md',
                                                            'docs/design/nb2-continuation-v1.1-holder-commitment.md')}

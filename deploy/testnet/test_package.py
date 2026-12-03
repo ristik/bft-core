@@ -2408,7 +2408,9 @@ class NB2Release(unittest.TestCase):
             package['artifacts']['images']['node'] = interval['shard_image']
             shard_conf = gen/'network/full-shard-conf.json'
             shard_conf.write_text(json.dumps({'partitionParams': {'min_certified_block_interval': '1s'}}))
-            package['config_sha256'] = {shard_conf.name: hashlib.sha256(shard_conf.read_bytes()).hexdigest()}
+            block_profile = gen/'network/b1-profile.json'
+            profile_bytes = block_profile.read_bytes()
+            package['config_sha256'] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in (shard_conf, block_profile)}
             shard = self.svc(['ubft', 'shard-node', 'run', '--require-certified-block-interval-v1',
                               '--full-shard-conf', '/network/full-shard-conf.json'],
                              image=interval['shard_image'], volumes=['./network:/network:ro'])
@@ -2463,14 +2465,15 @@ class NB2Release(unittest.TestCase):
             binding = {**fee['binding'], 'calibrationSha256': m.b1_admission.digest({'ranges': rows, 'ordinaryRanges': []})}
             burst = {'burst': 0, 'periodMs': 100, 'perPeriod': 1}
             sample = json.loads((Path(m.b1_admission.__file__).parent / 'fixtures/d2-deployment-bound.json').read_text())
-            capacity = json.loads((gen/'network/b1-profile.json').read_bytes())['ordinaryCapacity']
+            capacity = json.loads(profile_bytes)['ordinaryCapacity']
+            self.assertEqual(capacity, sample['ordinaryGasCapacity'])
             fee_limits = {'evidenceSha256': '0x'+'ab'*32, 'assetClass': 'native-eoa', 'maxCalls': 100, 'maxBlocks': 100,
                           'maxTimeMs': 30000, 'maxBlocksInWindow': {'burst': 1, 'periodMs': 1000, 'perPeriod': 1}, 'ordinaryAttempts': 0}
             deployment_fee = {**fee_limits, 'baseFeeRule': 'd2-deployment-bound', **{
                 k: sample[k] for k in ('baseFeeCeilingWei', 'inclusionTipWei', 'maxReplacementsPerNonce', 'replacementFeeCapWei')},
                 'erc20Reference': {'block': 1, 'blockHash': '0x'+'68'*32, 'baseFeeWei': sample['referenceBaseFeeWei'],
                                    'throughBlock': 1580, 'ordinaryGasCapacity': capacity, 'liveFeeWei': '0', 'liveTipWei': '0',
-                                   'd2': [{'throughBlock': 6, 'maxOrdinaryGas': capacity, 'floorWei': sample['referenceBaseFeeWei'],
+                                   'd2': [{'throughBlock': 6, 'maxOrdinaryGas': capacity//2, 'floorWei': sample['referenceBaseFeeWei'],
                                            'denominator': sample['denominator']},
                                           {'throughBlock': 1580, 'maxOrdinaryGas': capacity//2, 'floorWei': sample['baseFeeCeilingWei'],
                                            'denominator': sample['denominator']}]}}
@@ -2528,6 +2531,7 @@ class NB2Release(unittest.TestCase):
                 wrong = {**fee['binding'], 'sealSpacingBlocks': 0}
                 publish({**provisional, 'feeEnvelope': {**fee, 'binding': wrong}, 'peakWindowEnvelope': {**peak, 'binding': wrong}})
             self.assertEqual(qualified['feeEnvelope']['bounds']['baseFeeRule'], 'd2-deployment-bound')
+            self.assertEqual(qualified['feeEnvelope']['bounds']['erc20Reference']['ordinaryGasCapacity'], 60_000_000)
             self.assertEqual(qualified['blockRate']['sealArrivals'], curve)
             self.assertEqual(qualified['blockRate']['observationLagBlocks'], 1)
             self.assertEqual(qualified['blockRate']['observationFreshness'], policy['observationFreshness'])
@@ -2555,6 +2559,13 @@ class NB2Release(unittest.TestCase):
                     publish({**provisional, 'blockRate': {**qualified['blockRate'], **change}})
             direct = self.build(gen, art, graph, qualification=evidence, settlement_evidence=settlement)
             self.assertEqual(direct['blockRate'], qualified['blockRate'])
+            with patch.dict(package['config_sha256'], {block_profile.name: '42'*32}):
+                manifest.write_text(json.dumps(package))
+                with self.assertRaisesRegex(SystemExit, 'D2 block profile differs from the pinned generation'):
+                    publish()
+                with self.assertRaisesRegex(SystemExit, 'D2 block profile differs from the pinned generation'):
+                    self.build(gen, art, graph, qualification=evidence, settlement_evidence=settlement)
+            manifest.write_text(json.dumps(package))
             with self.assertRaisesRegex(SystemExit, 'verified freshness policy'):
                 self.build(gen, art, graph, qualification=evidence)
             for bad_fee in ({'maxBlocks': 30}, {'maxTimeMs': 29999}, {'maxBlocksInWindow': {**burst, 'burst': 0}}):
@@ -2597,10 +2608,21 @@ class NB2Release(unittest.TestCase):
             self.assertEqual(str(maximum * sample['gas']), sample['maximumExposureWei'])
             reference = deployment_fee['erc20Reference']
             early, late = reference['d2']
-            for bad in ([{**early, 'throughBlock': 7}, late], [early, {**late, 'floorWei': '2000001'}], [early]):
-                invalid = {**deployment_fee, 'erc20Reference': {**reference, 'd2': bad}}
-                with self.assertRaisesRegex(SystemExit, 'call, fee or service bounds'):
-                    publish(review={**evidence, 'fee': invalid})
+            invalid_references = {
+                'first denominator': {**reference, 'd2': [{**early, 'denominator': 9}, late]},
+                'later denominator': {**reference, 'd2': [early, {**late, 'denominator': 10**9}]},
+                'capacity': {**reference, 'ordinaryGasCapacity': 58_000_000},
+                'starting fee': {**reference, 'baseFeeWei': '2000001'},
+                'scheduled floor': {**reference, 'd2': [early, {**late, 'floorWei': '2000001'}]},
+                'growth': {**reference, 'd2': [{**early, 'throughBlock': 7, 'maxOrdinaryGas': capacity}, late]},
+                'coverage': {**reference, 'd2': [early]},
+            }
+            for name, invalid in invalid_references.items():
+                with self.subTest(asset='native', d2=name), self.assertRaisesRegex(SystemExit, 'call, fee or service bounds'):
+                    publish(review={**evidence, 'fee': {**deployment_fee, 'erc20Reference': invalid}})
+            excessive_ceiling = {**deployment_fee, 'baseFeeCeilingWei': '2000001', 'maxReplacementsPerNonce': 0, 'replacementFeeCapWei': '0'}
+            with self.assertRaisesRegex(SystemExit, 'call, fee or service bounds'):
+                publish(review={**evidence, 'fee': excessive_ceiling})
             with self.assertRaisesRegex(SystemExit, 'exact generation'):
                 publish_admission.publish(gen, {**provisional, 'profile': {**provisional['profile'], 'specification': {}}}, evidence)
             self.assertEqual(qualified['feeEnvelope']['qualification'], 'qualified')
@@ -2653,6 +2675,10 @@ class NB2Release(unittest.TestCase):
                     publish_asset(candidate, {**asset_review, 'binding': {**asset_review['binding'], 'sealSpacingBlocks': 0}})
                 self.assertEqual(qualified_asset['feeEnvelope']['qualification'], 'qualified')
                 self.assertEqual(qualified_asset['feeEnvelope']['bounds']['baseFeeRule'], 'd2-deployment-bound')
+                self.assertEqual(qualified_asset['feeEnvelope']['bounds']['erc20Reference']['ordinaryGasCapacity'], 60_000_000)
+                for name, invalid in invalid_references.items():
+                    with self.subTest(asset='WUCT', d2=name), self.assertRaisesRegex(SystemExit, 'call, fee or service bounds'):
+                        publish_asset(candidate, {**asset_review, 'fee': {**asset_review['fee'], 'erc20Reference': invalid}})
                 self.assertEqual(qualified_asset['blockRate']['sealArrivals'], curve)
                 self.assertEqual(qualified_asset['peakWindowEnvelope']['bounds']['holderWindowMs'], 100)
                 self.assertFalse(qualified_asset['realValueAuthorized'])
@@ -2707,14 +2733,34 @@ class NB2Release(unittest.TestCase):
             checker_spec = importlib.util.spec_from_file_location('b1_campaign_checker', checker_path)
             checker = importlib.util.module_from_spec(checker_spec)
             checker_spec.loader.exec_module(checker)
-            self.assertEqual(checker.checked_admission_binding(qualified['feeEnvelope'], qualified['peakWindowEnvelope'], qualified_binding),
-                             qualified_binding)
             with self.assertRaisesRegex(SystemExit, 'invalid deployment-bound'):
                 checker.checked_admission_binding({**qualified['feeEnvelope'], 'bounds': {**deployment_fee, 'maxBlocks': 99}},
-                    qualified['peakWindowEnvelope'], qualified_binding)
+                    qualified['peakWindowEnvelope'], qualified_binding, block_profile=profile_bytes)
             with self.assertRaisesRegex(SystemExit, 'independently verified'):
                 checker.checked_admission_binding(qualified['feeEnvelope'], qualified['peakWindowEnvelope'],
-                    {**binding, 'receiptRule': '0x'+'99'*32})
+                    {**binding, 'receiptRule': '0x'+'99'*32}, block_profile=profile_bytes)
+            with self.assertRaisesRegex(SystemExit, 'require --admission-block-profile'):
+                checker.checked_admission_binding(qualified['feeEnvelope'], qualified['peakWindowEnvelope'], qualified_binding)
+            with self.assertRaisesRegex(SystemExit, 'D2 block profile differs from the pinned generation'):
+                checker.checked_admission_binding(qualified['feeEnvelope'], qualified['peakWindowEnvelope'],
+                    qualified_binding, block_profile=profile_bytes + b'\n')
+            wrong_profile = json.dumps({**json.loads(profile_bytes), 'ordinaryCapacity': 58_000_000}).encode()
+            wrong_binding = {**qualified_binding, 'blockPolicySha256': '0x' + hashlib.sha256(wrong_profile).hexdigest()}
+            with self.assertRaisesRegex(SystemExit, 'requires 60000000 ordinary gas capacity'):
+                checker.checked_admission_binding({**qualified['feeEnvelope'], 'binding': wrong_binding},
+                    {**qualified['peakWindowEnvelope'], 'binding': wrong_binding}, wrong_binding, block_profile=wrong_profile)
+            for release in (qualified, qualified_asset):
+                checked_fee, checked_peak = release['feeEnvelope'], release['peakWindowEnvelope']
+                self.assertEqual(checker.checked_admission_binding(checked_fee, checked_peak, checked_fee['binding'],
+                    block_profile=profile_bytes), checked_fee['binding'])
+                for name, invalid in invalid_references.items():
+                    changed_fee = {**checked_fee['bounds'], 'erc20Reference': invalid}
+                    changed_binding = {**checked_fee['binding'], 'admissionBoundsSha256':
+                        m.b1_admission.digest({'fee': changed_fee, 'peak': checked_peak['bounds']})}
+                    with self.subTest(checker=release['feeEnvelope']['bounds']['assetClass'], d2=name), \
+                         self.assertRaisesRegex(SystemExit, 'invalid deployment-bound'):
+                        checker.checked_admission_binding({**checked_fee, 'bounds': changed_fee, 'binding': changed_binding},
+                            {**checked_peak, 'binding': changed_binding}, changed_binding, block_profile=profile_bytes)
             package['bridge_receipts']['emitters'] = package['bridge_receipts']['emitters'][:1]
             (gen/'manifest.json').write_text(json.dumps(package))
             with self.assertRaisesRegex(SystemExit, 'receipt protection'):
