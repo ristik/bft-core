@@ -1,6 +1,6 @@
 # NB2 continuation v1.2 holder terms
 
-These terms apply to returns admitted under `unicity-nb2-admission-v2`. They replace the holder commitment in sections 7–9 of the [v1.1 holder amendment](nb2-continuation-v1.1-holder-commitment.md) and supersede any requirement in that amendment that depends on a payout deadline, service horizon, or pre-funded rebids. The [v1.1 protocol](nb2-continuation-v1.1.md) and the other requirements of the amendment continue to apply, including authenticated deployment and asset data, certified evidence, and reviewed execution limits.
+These terms govern returns admitted under `unicity-nb2-admission-v2` and take precedence over conflicting holder or wallet requirements in the [v1.1 protocol](nb2-continuation-v1.1.md) and its [holder amendment](nb2-continuation-v1.1-holder-commitment.md). For these returns the approved asset route and the release’s counts of extra seals and retries replace the old route preference, fixed reserve, arrival-rate formula, payout windows and pre-funded rebids. All compatible protocol, backup and release-qualification requirements continue to apply.
 
 ## Payment and time
 
@@ -8,11 +8,19 @@ The vault pays the signed recipient at most once per redemption ID. A signed ret
 
 ## Fee consent
 
-Before the burn, the wallet must show the reserve for a route through payout at the payer’s caps, including fallback calls and allowed retries. It must refuse the burn if the certified balance, approved budget, or nonce limit cannot cover the route. The wallet must account for prior fees and outstanding signed attempts before asking for another signature. It may authorize fees only within the approved budget and caps. A mined revert costs its transaction fee and consumes its nonce, even when it makes no payment.
+Before asking the holder to sign the burn, the wallet must show the maximum fee for the quoted route at the payer’s caps, including fallback calls, the reserve for extra seals and allowed retries. It must explain that fees can use up the budget while the principal is still in the vault.
+
+It must refuse the burn if the certified balance, approved budget, or nonce limit cannot cover the route.
+
+Before asking the payer to sign any fee-bearing transaction, the wallet must durably reserve its maximum fee against one budget for this return across both routes. Count the highest exposure at each nonce once and add it across nonces, carrying prior exposure forward on renewal. If another payer settles after signing, the wallet must reconcile certified payment and suppress its own broadcast. The signed nonce stays reserved until certified account state shows it was consumed.
+
+A mined revert costs its transaction fee and consumes its nonce, even when it makes no payment.
 
 ## Restore
 
-Each restored copy needs fresh, copy-bound consent. If earlier fees are unknown, the wallet can bound only the additional spend authorized on that copy. Use one writer per wallet directory. Keep the private backup and preserve signed attempts until certified evidence resolves them.
+A restored copy can check for certified payment immediately. Before signing or rebroadcasting with incomplete fee history, it needs fresh payer consent bound to that copy. Reopening the same intact journal preserves its existing authorization.
+
+If earlier fees are unknown, the wallet can bound only the additional spend authorized on that copy. Use one writer per wallet directory. Keep the private backup and preserve signed attempts until certified evidence resolves them.
 
 ## Assets and funding
 
