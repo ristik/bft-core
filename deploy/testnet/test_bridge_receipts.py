@@ -4,11 +4,17 @@ import unittest
 import bridge_receipts as br
 
 
+def build_fixture():
+    return {'version': 2, 'artifactKeccak': {
+        name: ['0x' + f'{i:02x}' * 32, '0x' + '22' * 32] for i, name in enumerate(br.ERC20_TEMPLATES, 1)
+    }}
+
+
 class BridgeReceiptsTest(unittest.TestCase):
     def test_digest_and_rule_vectors_match_go_and_rust(self):
-        entries = [('0x' + 'a2' * 20, 'native-recovery'), ('0x' + 'a1' * 20, 'native-vault')]
-        self.assertEqual(br.digest(entries), '0x41984ee4a0cd883ec55e15ea55472ba505a47f5208de29b349459751750819b3')
-        self.assertEqual(br.rule_id(), '0x56165c67754f0de35029df351bf50c2138ba2007bddfeb14004e265297773420')
+        entries = [('0x' + 'a2' * 20, 'native-recovery'), ('0x' + 'a1' * 20, 'native-vault'), ('0x' + 'a3' * 20, 'erc20-factory')]
+        self.assertEqual(br.digest(entries), '0x86fe3403a2430cb07d95dfec7a0ed21c4df9dc1140c41382f41813794e825d92')
+        self.assertEqual(br.rule_id(), '0x2d85a60da0b677fda77ca9bb382151be671ebc1cded123ab901e7d64d0670b94')
 
     def test_address_derivations(self):
         sender = '0x6ac7ea33f8831ea9dcc53393aaa88b25a785dbf0'
@@ -27,37 +33,27 @@ class BridgeReceiptsTest(unittest.TestCase):
     def test_native_plan_and_table_account(self):
         plan = br.native_plan('0x' + '11' * 20)
         self.assertEqual(plan['addresses']['NativeBridgeVault11'], br.create_address('0x' + '11' * 20, 4))
-        account = br.table_account(br.emitters(plan))
+        account = br.table_account(br.emitters(plan, br.factory_plan(build_fixture(), plan['deployer'])))
         self.assertEqual(account['code'], '0xfe')
-        self.assertEqual(int(account['storage']['0x' + '00' * 32], 16), 2)
+        self.assertEqual(int(account['storage']['0x' + '00' * 32], 16), 3)
 
-    def test_erc20_plan_adds_factory_and_children(self):
-        native = br.native_plan('0x' + '11' * 20)
-        erc20 = br.erc20_plan({'deployer': '0x' + '11' * 20, 'factoryNonce': 5, 'tokens': ['0x' + '33' * 20],
-                               'vaultInitcodeHash': '0x' + '44' * 32, 'recoveryInitcodeHash': '0x' + '55' * 32})
-        roles = sorted(r for _, r in br.emitters(native, erc20))
-        self.assertEqual(roles, ['erc20-factory', 'erc20-recovery', 'erc20-vault', 'native-recovery', 'native-vault'])
-
-    def test_managed_erc20_plan_binds_all_deployments_and_activations(self):
+    def test_factory_plan_binds_no_tokens(self):
         deployer = '0x' + '11' * 20
-        inputs = {'version': 1, 'tokenCount': 2, 'artifactKeccak': {
-            name: ['0x' + f'{i:02x}' * 32, '0x' + '22' * 32] for i, name in enumerate(br.ERC20_TEMPLATES, 1)
-        }}
-        plan = br.managed_erc20_plan(inputs, deployer)
+        inputs = build_fixture()
+        plan = br.factory_plan(inputs, deployer)
         self.assertEqual(plan['factory'], br.create_address(deployer, 7))
-        hashes = inputs['artifactKeccak']
-        for i in range(2):
-            token = br.create_address(deployer, 8 + i)
-            vault, recovery = br.erc20_children(plan['factory'], token, hashes['ERC20BridgeVault'][0], hashes['ERC20BridgeRecovery'][0])
-            self.assertEqual(plan['children'][token], {'vault': vault, 'recovery': recovery, 'tokenNonce': 8+i, 'activationNonce': 10+i})
-        emitters = br.emitters(br.native_plan(deployer), plan)
-        self.assertEqual(len(emitters), 7)
-        self.assertEqual(br.table_account(emitters)['storage']['0x' + '00' * 32], '0x' + '00' * 31 + '07')
-        for bad in (0, True, 15, '1'):
+        self.assertNotIn('children', plan)
+        entries = br.emitters(br.native_plan(deployer), plan)
+        self.assertEqual({role for _, role in entries}, set(br.ROLES))
+        self.assertEqual(br.child_role_slot('0x' + '00' * 19 + '01'),
+                         '0xada5013122d395ba3c54772283fb069b10426056ef8ca54750cb9bb552a59e7d')
+        token = br.create_address(deployer, 8)
+        pair = br.factory_pair(plan, token)
+        self.assertTrue(set(pair.values()).isdisjoint(a for a, _ in entries))
+        for bad in ({**inputs, 'version': 1}, {**inputs, 'tokenCount': 2},
+                    {**inputs, 'artifactKeccak': {k: v for k, v in inputs['artifactKeccak'].items() if k != 'WUCT'}}):
             with self.assertRaises(br.BridgeReceiptsError):
-                br.managed_erc20_plan({**inputs, 'tokenCount': bad}, deployer)
-        with self.assertRaises(br.BridgeReceiptsError):
-            br.managed_erc20_plan({**inputs, 'artifactKeccak': {k: v for k, v in hashes.items() if k != 'WUCT'}}, deployer)
+                br.factory_plan(bad, deployer)
 
     def test_vr_patch(self):
         pins = {'release': '0x' + '55' * 32, 'notBeforeUcTime': 0, 'digest': '0x' + '66' * 32}
@@ -96,10 +92,8 @@ class ERC20PriorActivationTest(unittest.TestCase):
         event = '0x' + '56' * 32
         gamma = '0x1234'
         domain = deploy_nb2.digest(bytes.fromhex(gamma[2:]))
-        graph = br.managed_erc20_plan({'version': 1, 'tokenCount': 2, 'artifactKeccak': {
-            name: ['0x' + f'{i:02x}' * 32, runtime] for i, name in enumerate(br.ERC20_TEMPLATES, 1)
-        }}, deployer)
-        tokens = list(graph['children'])
+        graph = br.factory_plan(build_fixture(), deployer)
+        tokens = [br.create_address(deployer, nonce) for nonce in (8, 9)]
         calls = []
 
         def receipt(block, tx, token=None):
@@ -107,7 +101,7 @@ class ERC20PriorActivationTest(unittest.TestCase):
             tx_hash = '0x' + f'{tx:02x}' * 32
             logs = []
             if token:
-                plan = graph['children'][token]
+                plan = br.factory_pair(graph, token)
                 topics = [event, *('0x' + '00' * 12 + a[2:] for a in (token, plan['vault'], plan['recovery']))]
                 logs = [{'address': graph['factory'], 'topics': topics, 'data': domain + runtime[2:] * 2,
                          'blockNumber': hex(block), 'blockHash': block_hash, 'transactionHash': tx_hash, 'logIndex': '0x0'}]
@@ -165,7 +159,7 @@ class ERC20PriorActivationTest(unittest.TestCase):
                 def deploy():
                     calls.clear()
                     return deploy_nb2.deploy_erc20(work, None, work, {'genesis_hash': runtime}, runtime, 100, native, graph,
-                                                   {name: '0x1234' for name in br.ERC20_TEMPLATES}, 11)
+                                                   {name: '0x1234' for name in br.ERC20_TEMPLATES}, 11, wuct_instances=2)
 
                 for case, canonical_logs in (
                     ('missing', [unrelated]),
@@ -189,6 +183,53 @@ class ERC20PriorActivationTest(unittest.TestCase):
         self.assertTrue(factory_args[2].endswith('),11)'))
 
 
+class FinalizedFactoryTest(unittest.TestCase):
+    def test_finalized_factory_creation_and_exact_child_roles(self):
+        deployer = '0x' + '11' * 20
+        token = '0x' + '22' * 20
+        plan = br.factory_plan(build_fixture(), deployer)
+        pair = br.factory_pair(plan, token)
+        factory = plan['factory']
+        runtime = '0x' + '30' * 32
+        block = '0x' + '41' * 32
+        tx_hash = '0x' + '42' * 32
+        observed = {br.child_role_slot(address): f'0x{br.CHILD_ROLES[role]:064x}' for role, address in pair.items()}
+        creation = {'blockHash': block, 'from': deployer, 'to': None, 'nonce': '0x7', 'input': '0x1234'}
+        receipt = {'blockHash': block, 'contractAddress': factory, 'status': '0x1'}
+        graph = {
+            'factory': factory, 'factoryRuntimeHash': runtime, 'sealSpacing': 11,
+            'nodes': {'ERC20BridgeFactory': {'address': factory, 'runtimeCodeHash': runtime, 'block': 7,
+                                              'blockHash': block, 'transaction': tx_hash, 'constructorArgs': '0x34'}},
+            'assets': {token: {**pair, 'block': 7, 'blockHash': block,
+                               'vaultRuntimeHash': runtime, 'recoveryRuntimeHash': runtime}},
+        }
+
+        def rpc(gen, target, method, *args):
+            if method == 'eth_getBlockByNumber':
+                return {'hash': block}
+            if method == 'eth_getTransactionByHash':
+                return creation
+            if method == 'eth_getTransactionReceipt':
+                return receipt
+            self.assertEqual(method, 'eth_getStorageAt')
+            self.assertEqual(args[0], factory)
+            self.assertEqual(args[2], deploy_nb2.canonical_block(block))
+            return observed[args[1]]
+
+        with patch.multiple(deploy_nb2, rpc=rpc, artifact=lambda *args: '0x12',
+                            code_hash=lambda *args: runtime, factory_spacing=lambda *args: '11'):
+            def verify():
+                deploy_nb2.verify_erc20(None, None, {'hash': block}, graph, plan, deployer)
+
+            verify()
+            with patch.dict(creation, {'input': '0x1235'}), self.assertRaisesRegex(SystemExit, 'constructor inputs'):
+                verify()
+            wrong = br.child_role_slot(pair['vault'])
+            with patch.dict(observed, {wrong: f'0x{(1 << 255) + 3:064x}'}):
+                with self.assertRaisesRegex(SystemExit, 'vault registry word'):
+                    verify()
+
+
 class DeploymentBindingTest(unittest.TestCase):
     """deploy_nb2 holds the manifest's bridge-receipt section to the authenticated genesis and binds every signing attempt to its nonce."""
 
@@ -209,9 +250,10 @@ class DeploymentBindingTest(unittest.TestCase):
 
     def plan(self):
         native = br.native_plan('0x' + '11' * 20)
-        emitters = br.emitters(native)
+        erc20 = br.factory_plan(_json.loads(br.ERC20_BUILD.read_text()), native['deployer'])
+        emitters = br.emitters(native, erc20)
         pins = {'release': '0x' + '55' * 32, 'notBeforeUcTime': 0, 'digest': br.digest(emitters)}
-        section = {'pins': pins, 'native': native, 'keys': 'funder-secrets',
+        section = {'ruleId': br.rule_id(), 'pins': pins, 'native': native, 'erc20': erc20, 'keys': 'funder-secrets',
                    'emitters': [{'address': a, 'role': r} for a, r in emitters]}
         params = dict(p.split('=', 1) for p in br.partition_params(pins))
         return section, params, emitters
@@ -312,11 +354,22 @@ class DeploymentBindingTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 deploy_nb2.authenticated_bridge(gen, manifest)
             # a genesis table that is not the manifest's, a missing one, and one with a balance
-            other = [('0x' + '98' * 20, 'native-vault'), ('0x' + '97' * 20, 'native-recovery')]
+            other = [('0x' + '98' * 20, 'native-vault'), ('0x' + '97' * 20, 'native-recovery'),
+                     ('0x' + '96' * 20, 'erc20-factory')]
             for table_entries, account in ((other, None), (None, None), (emitters, {**br.table_account(emitters), 'balance': '0x1'})):
                 gen, manifest = self.generation(params, section, table_entries, account)
                 with self.assertRaises(SystemExit):
                     deploy_nb2.authenticated_bridge(gen, manifest)
+            with self.assertRaisesRegex(SystemExit, 'must pin bridge receipt rule v2'):
+                deploy_nb2.authenticated_bridge(gen, {**manifest, 'bridge_receipts': {
+                    **section, 'ruleId': '0x56165c67754f0de35029df351bf50c2138ba2007bddfeb14004e265297773420'}})
+            gen, manifest = self.generation(params, section, emitters)
+            genesis_path = gen / 'network/genesis.json'
+            genesis = _json.loads(genesis_path.read_text())
+            genesis['alloc'][section['erc20']['factory']] = {'balance': '0x0', 'code': '0xfe'}
+            genesis_path.write_text(_json.dumps(genesis))
+            with self.assertRaisesRegex(SystemExit, 'factory must be absent at genesis'):
+                deploy_nb2.authenticated_bridge(gen, manifest)
             # a running chain that is not the generation's genesis
             deploy_nb2.rpc, _ = self.relay('0x' + 'cd' * 32)
             gen, manifest = self.generation(params, section, emitters)

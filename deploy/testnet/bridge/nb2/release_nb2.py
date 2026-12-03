@@ -278,18 +278,24 @@ def disposable_recovery():
 
 def admission_envelope(package, record, sources, profile_digest, ingress, ranges, ordinary, qualification=None,
                        *, seal_spacing_blocks):
-    from bridge_receipts import digest as emitter_digest
+    from bridge_receipts import BridgeReceiptsError, CHILD_ROLES, digest as emitter_digest, rule_id
     rule = package.get('bridge_receipts') or {}
     rule_pins = rule.get('pins', {})
     entries = [(row['address'].lower(), row['role']) for row in rule.get('emitters', [])]
     nodes = record['contracts']
     erc20 = record.get('erc20')
-    kind = 'erc20' if erc20 else 'native'
-    required = {(nodes[role]['address'].lower(), f'{kind}-{role}') for role in ('vault', 'recovery')}
+    protected = False
     if erc20:
-        required.add((erc20['factory'].lower(), 'erc20-factory'))
-    protected = bool(entries and rule_pins.get('notBeforeUcTime') == 0 and required.issubset(entries) and
-                     emitter_digest(entries) == rule_pins.get('digest'))
+        protected_emitters = ((erc20['factory'].lower(), 'erc20-factory') in entries and
+                              erc20.get('childRoles') == CHILD_ROLES)
+    else:
+        protected_emitters = all((nodes[role]['address'].lower(), f'native-{role}') in entries
+                                 for role in ('vault', 'recovery')) if entries else False
+    if rule.get('ruleId') == rule_id() and rule_pins.get('notBeforeUcTime') == 0 and protected_emitters:
+        try:
+            protected = emitter_digest(entries) == rule_pins.get('digest')
+        except BridgeReceiptsError:
+            pass
     binding = b1_admission.binding_of(genesis=package['genesis_hash'], gamma=record['gamma'], vault_runtime=nodes['vault']['runtimeCodeHash'],
         verifier_runtime=nodes.get('ordinary', {}).get('runtimeCodeHash'), recovery_runtime=nodes['recovery']['runtimeCodeHash'],
         recovery_pins=record['pins'], profile=record['descriptors']['semantic-profile'], block_policy=profile_digest,

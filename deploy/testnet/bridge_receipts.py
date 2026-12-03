@@ -10,9 +10,9 @@ receipt is at most 4,083 bytes (ureth enforces it). A generation with the rule c
 
 The emitter addresses are fixed before genesis by a nonce plan of a dedicated deployer account (never the funder, whose nonces every tool
 of the package spends): NB2 deploys FlatReceipts, FlatLineage, the verifier, the recovery and the vault at nonces 0..4, so the recovery and
-the vault are CREATE(deployer, 3) and CREATE(deployer, 4). An ERC20 plan adds the factory (CREATE at its planned nonce) and, per approved
-token, the factory's CREATE2 vault and recovery (ERC20BridgeFactory.predict). The table is independent of the genesis hash, so the bridge
-constructors can still bind the genesis without a circular commitment.
+the vault are CREATE(deployer, 3) and CREATE(deployer, 4). The ERC20 factory is the third static emitter (CREATE at nonce 7). The factory has no
+allocation at genesis. Its slot-zero child role mapping starts empty, and entries are added
+as tokens activate their vault and recovery. The table is independent of the genesis hash.
 
 The Go twin is bft-core's bridgereceipts package; the Rust twin is reth-unicity-execution bridge_receipts. The cross-language digest
 vector is checked in all three.
@@ -24,14 +24,14 @@ from pathlib import Path
 
 from evm_keys import keccak256
 
-RULE_NAME = 'bridge-receipt-limit-v1'
+RULE_NAME = 'bridge-receipt-limit-v2'
 MAX_RECEIPT_BYTES = 4083
-MAX_EMITTERS = 32
 TABLE = '0xff000000000000000000000000000000000000e1'
 TABLE_CODE = '0xfe'
 TABLE_DOMAIN = b'unicity.bridge-emitters.v1'
-ROLES = {'native-vault': 1, 'native-recovery': 2, 'erc20-vault': 3, 'erc20-recovery': 4, 'erc20-factory': 5}
-SINGLETON_ROLES = {'native-vault', 'native-recovery', 'erc20-factory'}
+ROLES = {'native-vault': 1, 'native-recovery': 2, 'erc20-factory': 5}
+CHILD_ROLES = {'vault': 3, 'recovery': 4}
+ERC20_BUILD = Path(__file__).with_name('bridge-erc20-build.json')
 # deploy_nb2.deploy_graph's creation order from a fresh deployer
 NATIVE_NONCES = {'FlatReceipts': 0, 'FlatLineage': 1, 'NativeBridgeVerifier11': 2, 'NativeBridgeRecovery11': 3, 'NativeBridgeVault11': 4}
 ERC20_NONCES = {'ERC20FlatLineage': 5, 'ERC20BridgeVerifier': 6, 'ERC20BridgeFactory': 7}
@@ -40,7 +40,7 @@ PARAM_RELEASE, PARAM_NOT_BEFORE, PARAM_DIGEST = 'bridge_receipt_release', 'bridg
 # The reviewed ureth releases that carry the rule, with the SHA-256 of their Cargo.lock (the NB2 execution descriptor binds it). A package whose
 # ureth pin is not listed cannot generate a rule-bearing generation, and deploy_nb2.py refuses one.
 RULE_URETH_RELEASES = {
-    '8cdc106ea4beb8c5f60950dcfe9dcdbe51a360ce': '2af3ca2bb0f80e3187e81de50f96dab0f8e445d2426d51a1b9837e79b2d16d1e',
+    'fe30ad3b7ae52e72f90d04c1e301280fce6b8cee': '2af3ca2bb0f80e3187e81de50f96dab0f8e445d2426d51a1b9837e79b2d16d1e',
 }
 
 VR = '0xff00000000000000000000000000000000000003'
@@ -104,18 +104,23 @@ def erc20_children(factory, token, vault_initcode_hash, recovery_initcode_hash):
             create2_address(factory, _hex(keccak256(salt)), recovery_initcode_hash))
 
 
+def child_role_slot(address):
+    """Key of the emitting child in the factory's slot-zero mapping."""
+    return _hex(keccak256(bytes(12) + _addr(address) + bytes(32)))
+
+
 def table(entries):
     """Validated entries [(address, role name)], ascending by address."""
     out = sorted(((a.lower(), r) for a, r in entries), key=lambda e: _addr(e[0]))
-    if not 1 <= len(out) <= MAX_EMITTERS:
-        raise BridgeReceiptsError(f'{len(out)} emitters (1..{MAX_EMITTERS})')
+    if len(out) != len(ROLES):
+        raise BridgeReceiptsError('expected exactly three static emitters')
     seen = set()
     for i, (a, r) in enumerate(out):
         if r not in ROLES or _addr(a) == bytes(20) or a == TABLE:
             raise BridgeReceiptsError(f'emitter {a} with role {r}')
         if i and out[i - 1][0] == a:
             raise BridgeReceiptsError(f'duplicate emitter {a}')
-        if r in SINGLETON_ROLES and r in seen:
+        if r in seen:
             raise BridgeReceiptsError(f'a second {r}')
         seen.add(r)
     return out
@@ -141,56 +146,43 @@ def native_plan(deployer):
             'addresses': {name: create_address(deployer, n) for name, n in NATIVE_NONCES.items()}}
 
 
-def erc20_plan(plan):
-    """An ERC20 plan {deployer, factoryNonce, tokens: [...], vaultInitcodeHash, recoveryInitcodeHash}: the factory and its children."""
-    factory = create_address(plan['deployer'], int(plan['factoryNonce']))
-    children = {t.lower(): erc20_children(factory, t, plan['vaultInitcodeHash'], plan['recoveryInitcodeHash']) for t in plan['tokens']}
-    return {'factory': factory, 'children': {t: {'vault': v, 'recovery': r} for t, (v, r) in children.items()}}
-
-
-def managed_erc20_plan(plan, deployer):
-    """Derive the full deployment order from one pinned artifact set and a number of immutable WUCT instances."""
-    if not isinstance(plan, dict) or set(plan) != {'version', 'tokenCount', 'artifactKeccak'} or type(plan['version']) is not int or plan['version'] != 1:
-        raise BridgeReceiptsError('expected an ERC20 deployment plan version 1')
-    count = plan['tokenCount']
-    if type(count) is not int or not 1 <= count <= (MAX_EMITTERS - 3) // 2:
-        raise BridgeReceiptsError('ERC20 tokenCount exceeds the emitter table capacity or is zero')
-    hashes = plan['artifactKeccak']
+def factory_plan(build, deployer):
+    """Derive only the pinned factory and helper deployments from the dedicated deployer's nonce plan."""
+    if not isinstance(build, dict) or set(build) != {'version', 'artifactKeccak'} or type(build['version']) is not int or build['version'] != 2:
+        raise BridgeReceiptsError('expected an ERC20 factory build version 2')
+    hashes = build['artifactKeccak']
     if not isinstance(hashes, dict) or set(hashes) != set(ERC20_TEMPLATES):
         raise BridgeReceiptsError('expected all ERC20 and WUCT artifact hashes')
     for name, pair in hashes.items():
         if not isinstance(pair, list) or len(pair) != 2 or any(
                 not isinstance(h, str) or not re.fullmatch(r'0x[0-9a-f]{64}', h) or int(h, 16) == 0 for h in pair):
             raise BridgeReceiptsError(f'invalid ERC20 artifact hashes for {name}')
-    first = ERC20_NONCES['ERC20BridgeFactory'] + 1
-    tokens = [create_address(deployer, first + i) for i in range(count)]
-    graph = erc20_plan({'deployer': deployer, 'factoryNonce': ERC20_NONCES['ERC20BridgeFactory'], 'tokens': tokens,
-                        'vaultInitcodeHash': hashes['ERC20BridgeVault'][0], 'recoveryInitcodeHash': hashes['ERC20BridgeRecovery'][0]})
-    for i, token in enumerate(tokens):
-        graph['children'][token].update(tokenNonce=first + i, activationNonce=first + count + i)
-    graph.update(plan=plan, nonces=dict(ERC20_NONCES),
-                 addresses={name: create_address(deployer, nonce) for name, nonce in ERC20_NONCES.items()})
-    return graph
+    addresses = {name: create_address(deployer, nonce) for name, nonce in ERC20_NONCES.items()}
+    return {'factory': addresses['ERC20BridgeFactory'], 'nonces': dict(ERC20_NONCES), 'addresses': addresses, 'plan': build}
 
 
-def template_plan(directory, count):
+def factory_pair(graph, token):
+    hashes = graph['plan']['artifactKeccak']
+    vault, recovery = erc20_children(graph['factory'], token, hashes['ERC20BridgeVault'][0], hashes['ERC20BridgeRecovery'][0])
+    return {'vault': vault, 'recovery': recovery}
+
+
+def template_build(directory):
     """Hash the exact checked-out Forge artifacts that the deployment will load."""
     hashes = {}
     for name in ERC20_TEMPLATES:
         artifact = json.loads((directory / f'{name}.sol' / f'{name}.json').read_text())
         hashes[name] = [_hex(keccak256(bytes.fromhex(artifact[field]['object'].removeprefix('0x'))))
                         for field in ('bytecode', 'deployedBytecode')]
-    plan = {'version': 1, 'tokenCount': count, 'artifactKeccak': hashes}
-    managed_erc20_plan(plan, '0x' + '01' * 20)
-    return plan
+    return {'version': 2, 'artifactKeccak': hashes}
 
-def emitters(native, erc20=None):
-    entries = [(native['addresses']['NativeBridgeVault11'], 'native-vault'), (native['addresses']['NativeBridgeRecovery11'], 'native-recovery')]
-    if erc20:
-        entries.append((erc20['factory'], 'erc20-factory'))
-        for c in erc20['children'].values():
-            entries += [(c['vault'], 'erc20-vault'), (c['recovery'], 'erc20-recovery')]
-    return table(entries)
+
+def emitters(native, erc20):
+    return table([
+        (native['addresses']['NativeBridgeVault11'], 'native-vault'),
+        (native['addresses']['NativeBridgeRecovery11'], 'native-recovery'),
+        (erc20['factory'], 'erc20-factory'),
+    ])
 
 
 def partition_params(pins):
@@ -245,8 +237,7 @@ def verify_deployment(manifest_bridge, deployed):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='Build a protected ERC20 genesis deployment plan from pinned Forge artifacts')
+    parser = argparse.ArgumentParser(description='Hash pinned Forge artifacts for the v2 factory build')
     parser.add_argument('--erc20-artifacts', type=Path, required=True)
-    parser.add_argument('--wuct-instances', type=int, default=1)
     args = parser.parse_args()
-    print(json.dumps(template_plan(args.erc20_artifacts, args.wuct_instances), indent=2))
+    print(json.dumps(template_build(args.erc20_artifacts), indent=2))

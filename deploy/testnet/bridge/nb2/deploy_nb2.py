@@ -41,7 +41,7 @@ NBP = '/opt/bridge/native-bridge-plugins'
 REPO = HERE.parents[3]
 # The package ships the imported-tip certificate relation. The T7 membership
 # and execution descriptor sources still match this ureth pin.
-RELEASE_URETH = '8cdc106ea4beb8c5f60950dcfe9dcdbe51a360ce'
+RELEASE_URETH = 'fe30ad3b7ae52e72f90d04c1e301280fce6b8cee'
 RELEASE_URETH_LOCK = '2af3ca2bb0f80e3187e81de50f96dab0f8e445d2426d51a1b9837e79b2d16d1e'
 REGISTRY = '0xff00000000000000000000000000000000000002'
 NETWORK_ID, EVM_PARTITION, EVM_SHARD, AGG_PARTITION = 3, 8, '0x80', 7
@@ -193,6 +193,8 @@ def authenticated_bridge(gen, manifest, target=ETH):
                          + ('the PDR pins the rule but the manifest has no section' if pinned else 'the manifest has a section the PDR does not pin'))
     if not section:
         return None
+    if section.get('ruleId') != bridge_receipts.rule_id():
+        raise SystemExit('the manifest must pin bridge receipt rule v2')
     entries = [(e['address'], e['role']) for e in section['emitters']]
     digest = bridge_receipts.digest(entries)
     if digest != params[bridge_receipts.PARAM_DIGEST].lower() or digest != section['pins']['digest'].lower():
@@ -209,8 +211,9 @@ def authenticated_bridge(gen, manifest, target=ETH):
             roles.get('native-recovery') != native['addresses']['NativeBridgeRecovery11'].lower():
         raise SystemExit('the protected table does not hold the planned native vault and recovery')
     erc20 = section.get('erc20')
-    if erc20 is not None and erc20 != bridge_receipts.managed_erc20_plan(erc20['plan'], native['deployer']):
-        raise SystemExit('the manifest ERC20 deployment differs from its fixed CREATE/CREATE2 plan')
+    build = json.loads(bridge_receipts.ERC20_BUILD.read_text())
+    if erc20 != bridge_receipts.factory_plan(build, native['deployer']):
+        raise SystemExit('the manifest ERC20 factory differs from the pinned build and nonce plan')
     if bridge_receipts.table(entries) != bridge_receipts.emitters(native, erc20):
         raise SystemExit('the planned bridge graph does not match all genesis emitters')
     # the table the execution genesis allocated, word for word, and that genesis is the running chain's: the block-0 hash derived from the
@@ -221,6 +224,8 @@ def authenticated_bridge(gen, manifest, target=ETH):
         raise SystemExit(f'execution genesis mismatch: the local genesis.json derives {local}, the manifest names {manifest["genesis_hash"]}, '
                          f'the running chain has {live}')
     alloc = {k.lower().removeprefix('0x'): v for k, v in json.loads((gen / 'network/genesis.json').read_text())['alloc'].items()}
+    if erc20['factory'].removeprefix('0x') in alloc:
+        raise SystemExit('the ERC20 factory must be absent at genesis')
     account = alloc.get(bridge_receipts.TABLE.lower().removeprefix('0x'))
     want = bridge_receipts.table_account(entries)
     canon = lambda storage: {'0x' + int(k, 16).to_bytes(32, 'big').hex(): '0x' + int(v, 16).to_bytes(32, 'big').hex()
@@ -321,7 +326,7 @@ def require_nonce(gen, target, deployer, nonce, label):
             raise SystemExit(f'{label}: the bridge deployer\'s {tag} nonce is {have}, the plan\'s {nonce}: aborting on nonce drift')
 
 
-def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target):
+def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target, *, wuct_instances=0):
     reviewed = json.loads((REPO / 'scripts/nb2-t7/pins.json').read_text())
     templates = reviewed['artifactKeccak']
     code = {name: artifact(gen, name, templates[name]) for name in CONTRACT_NAMES}
@@ -423,7 +428,7 @@ def deploy_graph(gen, evidence_bin, manifest, work, bridge, pin, qmax, target):
             'compiler': {'solc': '0.8.37', 'evm': 'cancun', 'viaIR': True,
                          'optimizerRuns': {'src/nb2/verifier/**': 1, 'default': 200}}}
     if erc20:
-        result['erc20'] = deploy_erc20(gen, target, work, manifest, pin, qmax, result, erc20, erc20_code, spacing)
+        result['erc20'] = deploy_erc20(gen, target, work, manifest, pin, qmax, result, erc20, erc20_code, spacing, wuct_instances=wuct_instances)
     return result
 
 
@@ -485,7 +490,7 @@ def prior_activation(gen, target, factory, topics, first_block, repeat):
     return receipt, log
 
 
-def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code, spacing):
+def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code, spacing, *, wuct_instances):
     dest = work / 'public/descriptors'
     profile_bytes = tools(gen, 'cat', f'{NBP}/protocol/profile-erc20.json', capture=True).encode()
     profile = digest(profile_bytes)
@@ -506,7 +511,7 @@ def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code, sp
         same(f'{name} planned CREATE address', receipt['contractAddress'], address)
         node = {'runtimeCodeHash': code_hash(gen, target, address, canonical_block(receipt['blockHash'])),
                 'address': address, 'block': int(receipt['blockNumber'], 16), 'blockHash': receipt['blockHash'],
-                'transaction': receipt['transactionHash']}
+                'transaction': receipt['transactionHash'], 'constructorArgs': '0x' + abi}
         return node
 
     def part(name, signature, *args):
@@ -527,7 +532,12 @@ def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code, sp
     )
     same('ERC20 factory seal spacing', factory_spacing(gen, target, factory), str(spacing))
     assets = {}
-    children = sorted(graph['children'].items(), key=lambda item: item[1]['tokenNonce'])
+    first = graph['nonces']['ERC20BridgeFactory'] + 1
+    children = []
+    for i in range(wuct_instances):
+        token = bridge_receipts.create_address(deployer, first + i)
+        plan = bridge_receipts.factory_pair(graph, token)
+        children.append((token, {**plan, 'tokenNonce': first + i, 'activationNonce': first + wuct_instances + i}))
     for token, plan in children:
         nodes[token] = deploy('WUCT', token, plan['tokenNonce'])
         same('immutable WUCT runtime', nodes[token]['runtimeCodeHash'], templates['WUCT'][1])
@@ -545,7 +555,7 @@ def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code, sp
             receipt, log = prior_activation(gen, target, factory, topics, nodes[token]['block'], receipt)
         at = canonical_block(receipt['blockHash'])
         if not re.fullmatch(r'0x[0-9a-fA-F]{192}', log['data']):
-            raise SystemExit('ERC20 activation differs from the genesis emitter plan')
+            raise SystemExit('ERC20 activation differs from the predicted pair')
         words = ['0x' + log['data'][i:i+64].lower() for i in range(2, 194, 64)]
         cfg_call = cast(gen, 'sig', 'config()')
         gamma = cast(gen, 'abi-decode', 'config()(bytes)', rpc(gen, target, 'eth_call', {'to': plan['vault'], 'data': cfg_call}, at))
@@ -555,7 +565,8 @@ def deploy_erc20(gen, target, work, manifest, pin, qmax, native, graph, code, sp
         assets[token] = {**plan, 'gamma': gamma, 'domain': words[0], 'vaultRuntimeHash': words[1], 'recoveryRuntimeHash': words[2],
                          'activationTx': receipt['transactionHash'], 'block': int(receipt['blockNumber'], 16), 'blockHash': receipt['blockHash']}
     return {'fundingQualified': False, 'factory': factory, 'factoryRuntimeHash': factory_hash, 'generation': salt, 'sealSpacing': spacing,
-            'nodes': nodes, 'assets': assets, 'block': max(asset['block'] for asset in assets.values()), 'semanticProfile': profile}
+            'nodes': nodes, 'assets': assets, 'block': max([nodes['ERC20BridgeFactory']['block'], *(asset['block'] for asset in assets.values())]),
+            'semanticProfile': profile}
 
 
 def factory_spacing(gen, target, factory, at='latest'):
@@ -563,17 +574,37 @@ def factory_spacing(gen, target, factory, at='latest'):
     return cast(gen, 'abi-decode', 'SEAL_SPACING()(uint64)', raw).split()[0]
 
 
-def verify_erc20(gen, target, head, graph, planned):
+def verify_erc20(gen, target, head, graph, planned, deployer):
     at = canonical_block(head['hash'])
+    factory = graph['nodes']['ERC20BridgeFactory']
+    same('finalized ERC20 factory address', factory['address'], planned['factory'])
+    same('factory address in deployment evidence', graph['factory'], factory['address'])
+    same('factory runtime in deployment evidence', graph['factoryRuntimeHash'], factory['runtimeCodeHash'])
+    block = rpc(gen, target, 'eth_getBlockByNumber', hex(factory['block']), False)
+    same('ERC20 factory finalized creation block', block['hash'], factory['blockHash'])
+    tx = rpc(gen, target, 'eth_getTransactionByHash', factory['transaction'])
+    receipt = rpc(gen, target, 'eth_getTransactionReceipt', factory['transaction'])
+    if (tx['to'] is not None or int(tx['nonce'], 16) != planned['nonces']['ERC20BridgeFactory'] or
+            receipt['status'] != '0x1'):
+        raise SystemExit('ERC20 factory deployment is not the successful pinned CREATE')
+    same('ERC20 factory deployer', tx['from'], deployer)
+    same('ERC20 factory creation transaction block', tx['blockHash'], factory['blockHash'])
+    same('ERC20 factory creation receipt block', receipt['blockHash'], factory['blockHash'])
+    same('ERC20 factory creation receipt address', receipt['contractAddress'], planned['factory'])
+    code = artifact(gen, 'ERC20BridgeFactory', planned['plan']['artifactKeccak']['ERC20BridgeFactory'], 'out-nb2-erc20')
+    same('ERC20 factory creation and constructor inputs', tx['input'], code + factory['constructorArgs'][2:])
     same('ERC20 finalized factory seal spacing', factory_spacing(gen, target, graph['factory'], at), str(graph['sealSpacing']))
     for node in graph['nodes'].values():
         same('ERC20 finalized creation runtime', code_hash(gen, target, node['address'], at), node['runtimeCodeHash'])
     for token, asset in graph['assets'].items():
         block = rpc(gen, target, 'eth_getBlockByNumber', hex(asset['block']), False)
         same('ERC20 finalized activation block', block['hash'], asset['blockHash'])
-        for role in ('vault', 'recovery'):
-            same(f'ERC20 finalized {role} address', asset[role], planned['children'][token][role])
+        pair = bridge_receipts.factory_pair(planned, token)
+        for role, value in bridge_receipts.CHILD_ROLES.items():
+            same(f'ERC20 finalized {role} address', asset[role], pair[role])
             same(f'ERC20 finalized {role} runtime', code_hash(gen, target, asset[role], at), asset[f'{role}RuntimeHash'])
+            word = rpc(gen, target, 'eth_getStorageAt', graph['factory'], bridge_receipts.child_role_slot(asset[role]), at)
+            same(f'ERC20 finalized {role} registry word', word, f'0x{value:064x}')
 
 
 def verify_graph(gen, record, head, target=ETH):
@@ -620,7 +651,7 @@ def verify_graph(gen, record, head, target=ETH):
             same(f'{target.url} {role} {getter}', cast(gen, 'abi-decode', getter, raw), value)
 
 
-def run_deployment(gen, evidence_bin, qmax, output):
+def run_deployment(gen, evidence_bin, qmax, output, *, wuct_instances=0):
     manifest = json.loads((gen / 'manifest.json').read_text())
     if not manifest.get('utb'):
         raise SystemExit('NB2 v1.1 requires a UTB generation')
@@ -656,7 +687,7 @@ def run_deployment(gen, evidence_bin, qmax, output):
           '--out', '/work/nb2/public/trust-base.bundle.cbor', '--out-pin', '/work/nb2/public/trust-base.genesis.entryid')
     pin = '0x' + (output / 'public/trust-base.genesis.entryid').read_text().strip().removeprefix('0x')
     same('trust bundle genesis', pin, '0x' + manifest['utb']['genesis_id'].removeprefix('0x'))
-    record = deploy_graph(gen, evidence_bin, manifest, output, bridge, pin, qmax, targets[0])
+    record = deploy_graph(gen, evidence_bin, manifest, output, bridge, pin, qmax, targets[0], wuct_instances=wuct_instances)
     record['certifiedBlockInterval'] = interval
     record['walletRevision'] = sources['native-bridge-plugins']
     record_path = output / 'deployment.json'
@@ -670,11 +701,14 @@ def run_deployment(gen, evidence_bin, qmax, output):
         head = wait_finalized(gen, target, block)
         verify_graph(gen, record, head, target)
         if 'erc20' in record:
-            verify_erc20(gen, target, head, record['erc20'], manifest['bridge_receipts']['erc20'])
+            verify_erc20(gen, target, head, record['erc20'], manifest['bridge_receipts']['erc20'], record['deployer'])
         checkpoint = {'validator': i, 'blockHash': head['hash'], 'blockNumber': int(head['number'], 16)}
         checkpoints.append(checkpoint)
         print(f'ureth{i}: verified five contracts and native registry at finalized block '
               f'{checkpoint["blockNumber"]} ({checkpoint["blockHash"]})', flush=True)
+    if 'erc20' in record:
+        for asset in record['erc20']['assets'].values():
+            asset['childRoles'] = dict(bridge_receipts.CHILD_ROLES)
     record['readbackCheckpoints'] = checkpoints
     record['executionGenesis'] = manifest['genesis_hash']
     write_json(record_path, record)
@@ -705,7 +739,11 @@ def main():
     p.add_argument('--nb2-evidence', type=Path, required=True,
                    help='build from this checkout with go build ./scripts/nb2-evidence')
     p.add_argument('--qmax', type=int, default=QMAX_DEFAULT)
+    p.add_argument('--wuct-instances', type=int, default=0,
+                   help='sample WUCT tokens to deploy and activate after genesis (default 0)')
     a = p.parse_args()
+    if a.wuct_instances < 0:
+        p.error('--wuct-instances must be nonnegative')
     gen = a.generation.resolve()
     output = gen / 'bridge/nb2'
     (output / 'public').mkdir(parents=True, exist_ok=True)
@@ -716,7 +754,7 @@ def main():
             raise SystemExit('another NB2 deployment is active for this generation') from None
         if (output / '.deployment-started').exists() or (output / 'deployment.json').exists():
             raise SystemExit('this generation already attempted an NB2 deployment; use a fresh generation')
-        run_deployment(gen, a.nb2_evidence.resolve(), a.qmax, output)
+        run_deployment(gen, a.nb2_evidence.resolve(), a.qmax, output, wuct_instances=a.wuct_instances)
 
 
 if __name__ == '__main__':
