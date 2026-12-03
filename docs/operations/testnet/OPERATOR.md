@@ -77,11 +77,12 @@ Configure nginx from [nginx.conf.example](../../../deploy/testnet/nginx.conf.exa
 [faucet/nginx.conf.example](../../../deploy/testnet/faucet/nginx.conf.example) (real names, TLS, `nginx -t`, reload).
 **No container step of this guide has yet run on a live server** ([evidence](../../../deploy/testnet/evidence/README.md)).
 
-**EVM block interval** ([#1167](https://github.com/ristik/bft-core/issues/1167)). `--block-interval-ms 10000` paces the EVM shard to about one block
-every 10 s, the testnet cadence (it becomes each shard node's `shard-node run --target-block-interval` and is recorded as `evm_block` in `manifest.json`).
-The default is still 0 (unpaced): the pinned ubft has no such flag, and the generator refuses a nonzero interval with it rather than drop the
-interval. The default becomes 10000 together with the pin and image bump that carries the flag ([#1169](https://github.com/ristik/bft-core/issues/1169)). It is best effort and per node: the leader waits until the interval has passed since its previous block, a follower waits that much
-longer for it, and nothing checks it, so blocks stay valid whatever the interval. The shard conf's T2 is derived from it (10 s gives 20 s:
+**EVM block interval.** Public Regen9 uses a 1 s target, a 1 s certified minimum and a 5 s shard T2. The generation's `manifest.json` records these values under `evm_block`. [Public network identity](TESTER.md#public-regen9)
+
+The generator's default target is 10 s. `--block-interval-ms` sets the target used by each shard node's `--target-block-interval`.
+Target pacing is best effort and per node. The leader waits until the interval has passed since its previous block, and a follower gives it that much longer.
+The certified minimum is enforced separately by shard signers using their first local verification of the execution parent. The shard conf's T2 must cover
+both waits (a 10 s target gives 20 s:
 `shard-node run` refuses an interval its T2 cannot cover, and `shard-node doctor --target-block-interval` reports the same rule). A larger T2 also means a
 silent leader's round times out after 20 s instead of 5 s, and a transaction waits up to one interval plus a round trip for its block when it reaches
 every validator (the gateway and the faucet relay send to all). The genesis execution clients also gossip pending transactions among themselves: each

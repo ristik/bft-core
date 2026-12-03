@@ -28,10 +28,10 @@ arrivals. If the published limit applies only to background traffic, budget the 
 of the qualification test adds them (an election's Ack, Boundary and incumbent Closure) on top of the stream; the at-the-limit run counts them
 inside the allowance.
 
-Planning assumptions behind the numbers, not guarantees: an EVM block about every **10 s** and a root round about every **1 s**, so about 10 root
+The original planning example used an EVM block about every **10 s** and a root round about every **1 s**, so about 10 root
 blocks per EVM block. The limit is tight in those terms: 72 arrivals per ten EVM blocks is 0.72 per root block on average, a steady 1.6 per root
 block already saturates 16 per EVM block, and the protocol's 32 per root block can be sustained for about 5% of root blocks. If the EVM block
-interval grows or blocks are missed, the arrivals allowed per wall-clock second shrink proportionally.
+interval grows or blocks are missed, the arrivals allowed per wall-clock second shrink proportionally. [Public Regen9](testnet/TESTER.md#public-regen9) targets a 1 s EVM interval. Use observed eligible block counts for its wall-clock budget.
 
 ## What to monitor
 
