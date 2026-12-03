@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"os"
 	"testing"
 	"time"
 
@@ -22,9 +23,19 @@ type participationRPC struct {
 	proof    common.Hash
 	progress uint64
 	baseFee  *big.Int
+	pooled   map[common.Hash]bool
 }
 
 func (r *participationRPC) CallContext(ctx context.Context, result any, method string, args ...any) error {
+	if method == "eth_getTransactionByHash" {
+		type lookup = struct {
+			BlockHash *common.Hash `json:"blockHash"`
+		}
+		if r.pooled[args[0].(common.Hash)] {
+			*result.(**lookup) = &lookup{}
+		}
+		return nil
+	}
 	if method == "eth_getBlockByNumber" && args[0] == "latest" {
 		// Match the participant's base-fee read, independent of receipt reconstruction.
 		head := result.(*struct {
@@ -145,6 +156,7 @@ func TestParticipationReusesObsoleteNonceForNextResult(t *testing.T) {
 			_, _, err = first.Send(ctx, participantPlan(t, first, rpc.open))
 			require.Error(t, err)
 			first.CloseJournal()
+			rpc.pooled = map[common.Hash]bool{rpc.sent[0].Hash(): true}
 			if obsolete == "expired" {
 				rpc.progress = 100
 			} else {
@@ -173,9 +185,94 @@ func TestParticipationReusesObsoleteNonceForNextResult(t *testing.T) {
 			require.Len(t, rpc.sent, 2)
 			require.Equal(t, rpc.sent[0].Nonce(), rpc.sent[1].Nonce())
 			require.Equal(t, plan.Tx.Data, rpc.sent[1].Data())
+			require.Equal(t, bumpFee(rpc.sent[0].GasFeeCap()), rpc.sent[1].GasFeeCap())
 			require.True(t, next.Journaled(plan.Tx))
 		})
 	}
+}
+
+func TestParticipationReusesEvictedNonceAtMarketPriceAfterExpiry(t *testing.T) {
+	for _, pooled := range []bool{false, true} {
+		name := "never accepted"
+		if pooled {
+			name = "pooled then evicted"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			_, view, rpc, open := participationFixture(t)
+			first, err := open().ResumeParticipation(ctx, view, participantElection, 1, rpc.open)
+			require.NoError(t, err)
+			plan := participantPlan(t, first, rpc.open)
+			plan.FeeCap = big.NewInt(participantFeeCap)
+			rpc.sendErr = errors.New("failed before receiving a broadcast response")
+			_, _, err = first.Send(ctx, plan)
+			require.ErrorIs(t, err, rpc.sendErr)
+			first.CloseJournal()
+			old := rpc.sent[0]
+			require.Equal(t, int64(participantFeeCap), old.GasFeeCap().Int64())
+			rpc.progress = 100
+			rpc.sendErr = nil
+			if pooled {
+				rpc.pooled = map[common.Hash]bool{old.Hash(): true}
+				parked, err := open().ResumeParticipation(ctx, view, participantElection, 1, rpc.open)
+				require.ErrorContains(t, err, "fee ceiling")
+				require.Equal(t, [][]byte{rpc.raw[0], rpc.raw[0]}, rpc.raw)
+				require.True(t, parked.Journaled(plan.Tx))
+				parked.CloseJournal()
+				rpc.pooled = nil
+			} else {
+				parked, err := open().ResumeParticipation(ctx, view, participantElection, 1, rpc.open)
+				require.NoError(t, err)
+				_, err = parked.Plan(ctx, plan.Tx)
+				require.ErrorContains(t, err, "operation is obsolete")
+				require.Len(t, rpc.raw, 1)
+				parked.CloseJournal()
+			}
+			rpc.open = common.Hash{2}
+			rpc.receipt = func(hash common.Hash) *Receipt {
+				if hash != old.Hash() {
+					return &Receipt{Status: 1, BlockNumber: 80}
+				}
+				return nil
+			}
+			next, err := open().ResumeParticipation(ctx, view, participantElection, 1, rpc.open)
+			require.NoError(t, err)
+			plan = participantPlan(t, next, rpc.open)
+			_, receipt, err := next.Send(ctx, plan)
+			require.NoError(t, err)
+			require.EqualValues(t, 1, receipt.Status)
+			successor := rpc.sent[len(rpc.sent)-1]
+			require.Equal(t, old.Nonce(), successor.Nonce())
+			require.Equal(t, plan.Tx.Data, successor.Data())
+			require.Equal(t, plan.Tip, successor.GasTipCap())
+			require.Equal(t, plan.FeeCap, successor.GasFeeCap())
+		})
+	}
+}
+
+func TestParticipationWaitsWhenFinalizedRPCGoesBackOneBlock(t *testing.T) {
+	ctx := context.Background()
+	_, view, rpc, open := participationFixture(t)
+	first, err := open().ResumeParticipation(ctx, view, participantElection, 1, rpc.open)
+	require.NoError(t, err)
+	plan := participantPlan(t, first, rpc.open)
+	rpc.sendErr = errors.New("failed before accepting the broadcast")
+	_, _, err = first.Send(ctx, plan)
+	require.ErrorIs(t, err, rpc.sendErr)
+	require.Equal(t, rpc.finalizedBlock, first.journal.pending.FinalizedHeight)
+	saved, err := os.ReadFile(first.journal.path)
+	require.NoError(t, err)
+	first.CloseJournal()
+
+	rpc.finalizedBlock--
+	rpc.open = common.Hash{2} // The preceding result is still open at the older block.
+	second, err := open().ResumeParticipation(ctx, view, participantElection, 1, rpc.open)
+	require.ErrorIs(t, err, errParticipationLag)
+	require.True(t, second.Journaled(plan.Tx))
+	require.Len(t, rpc.raw, 1)
+	after, err := os.ReadFile(second.journal.path)
+	require.NoError(t, err)
+	require.Equal(t, saved, after)
 }
 
 func TestParticipationPriceSpikeBumpsTheSameNonceWithinTheLimit(t *testing.T) {

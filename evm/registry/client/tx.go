@@ -198,14 +198,14 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 	if p.SimErr != nil {
 		return ethcommon.Hash{}, nil, fmt.Errorf("not sent: the simulation refused it: %w", p.SimErr)
 	}
-	nonce, err := s.planNonce(ctx, p.From)
+	nonce, height, err := s.planNonce(ctx, p.From)
 	if err != nil {
 		return ethcommon.Hash{}, nil, err
 	}
 	if s.participating {
 		var prior *types.Transaction
-		if s.journal != nil {
-			prior = s.journal.reuse
+		if s.journal != nil && s.journal.reuse != nil {
+			prior = s.journal.reuse.pooled
 		}
 		p.Tip, p.FeeCap = participationFees(p.Tip, p.FeeCap, p.BaseFee, prior)
 		if p.FeeCap == nil {
@@ -225,7 +225,7 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 		return ethcommon.Hash{}, nil, err
 	}
 	if s.journal != nil {
-		entry := &pendingTx{Purpose: txPurpose(p.Tx), Family: txFamily(p.Tx), Scope: p.Tx.Generation,
+		entry := &pendingTx{Purpose: txPurpose(p.Tx), Family: txFamily(p.Tx), Scope: p.Tx.Generation, FinalizedHeight: height,
 			Intent: intentOf(p.Tx), Attempts: []txAttempt{{Raw: raw, NeverBroadcast: s.participating || isSignerSetApply(p.Tx.Data)}}}
 		if err := s.journal.save(entry); err != nil {
 			return tx.Hash(), nil, err
@@ -242,24 +242,31 @@ func (s Sender) Send(ctx context.Context, p Plan) (ethcommon.Hash, *Receipt, err
 	return s.waitForReceipt(ctx, []ethcommon.Hash{tx.Hash()})
 }
 
-func (s Sender) planNonce(ctx context.Context, from ethcommon.Address) (uint64, error) {
+func (s Sender) planNonce(ctx context.Context, from ethcommon.Address) (uint64, uint64, error) {
 	if s.participating {
-		view, _, err := New(s.RPC, ethcommon.Address{}).PinCanonical(ctx, "finalized")
+		view, height, err := New(s.RPC, ethcommon.Address{}).PinCanonical(ctx, "finalized")
 		if err != nil {
-			return 0, err
+			return 0, 0, err
+		}
+		var reuse *participantNonceReuse
+		if s.journal != nil {
+			reuse = s.journal.reuse
+			if reuse != nil && height < reuse.height {
+				return 0, 0, errParticipationLag
+			}
 		}
 		nonce, err := s.nonceAt(ctx, view)
-		if err == nil && s.journal != nil && (nonce < s.journal.nextNonce || s.journal.reuse != nil && nonce != s.journal.reuse.Nonce()) {
-			return 0, errors.New("the certified account nonce changed during election planning; poll again")
+		if err == nil && s.journal != nil && (nonce < s.journal.nextNonce || reuse != nil && nonce != reuse.nonce) {
+			return 0, 0, errors.New("the certified account nonce changed during election planning; poll again")
 		}
-		return nonce, err
+		return nonce, height, err
 	}
 	var nonce hexutil.Uint64
 	err := s.RPC.CallContext(ctx, &nonce, "eth_getTransactionCount", from, "pending")
 	if s.journal != nil {
-		return max(uint64(nonce), s.journal.nextNonce), err
+		return max(uint64(nonce), s.journal.nextNonce), 0, err
 	}
-	return uint64(nonce), err
+	return uint64(nonce), 0, err
 }
 
 func (s Sender) checkSend(ctx context.Context, tx Tx) error {

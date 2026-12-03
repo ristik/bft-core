@@ -29,17 +29,18 @@ type txAttempt struct {
 }
 
 type pendingTx struct {
-	Purpose    string        `json:"purpose"`
-	Family     string        `json:"family,omitempty"`
-	Scope      *TxGeneration `json:"generationScope,omitempty"`
-	Intent     *txIntent     `json:"intent,omitempty"`
-	Attempts   []txAttempt   `json:"attempts"`
-	Mined      *minedTx      `json:"mined,omitempty"`
-	ConsumedAt *uint64       `json:"consumedAt,omitempty"`
-	ResolvedAt *uint64       `json:"resolvedAt,omitempty"`
-	Outcome    string        `json:"outcome,omitempty"`
-	Superseded bool          `json:"superseded,omitempty"`
-	Abandoned  bool          `json:"abandoned,omitempty"`
+	Purpose         string        `json:"purpose"`
+	Family          string        `json:"family,omitempty"`
+	FinalizedHeight uint64        `json:"finalizedHeight,omitempty"`
+	Scope           *TxGeneration `json:"generationScope,omitempty"`
+	Intent          *txIntent     `json:"intent,omitempty"`
+	Attempts        []txAttempt   `json:"attempts"`
+	Mined           *minedTx      `json:"mined,omitempty"`
+	ConsumedAt      *uint64       `json:"consumedAt,omitempty"`
+	ResolvedAt      *uint64       `json:"resolvedAt,omitempty"`
+	Outcome         string        `json:"outcome,omitempty"`
+	Superseded      bool          `json:"superseded,omitempty"`
+	Abandoned       bool          `json:"abandoned,omitempty"`
 }
 
 // A receipt also proves the signed bytes reached the network.
@@ -86,7 +87,7 @@ type txJournal struct {
 	lock      *flock.Flock
 	pending   *pendingTx
 	nextNonce uint64
-	reuse     *types.Transaction // an obsolete participant call whose nonce is still free in certified state
+	reuse     *participantNonceReuse
 }
 
 // WithJournal opens the sender's transaction journal in dir. CloseJournal releases the lock.

@@ -20,6 +20,13 @@ const (
 	participantRetryWait = 15 * time.Second
 )
 
+var errParticipationLag = errors.New("waiting for the finalized RPC to reach the saved election height")
+
+type participantNonceReuse struct {
+	nonce, height uint64
+	pooled        *types.Transaction
+}
+
 // ResumeParticipation resolves only the configured member's election transactions.
 // A finalized nonce or a certified obsolete call permits progress. An obsolete
 // call holds its nonce until it is consumed or atomically replaced by the next call.
@@ -42,9 +49,12 @@ func (s Sender) resumeParticipation(ctx context.Context, client *Client, electio
 	if err != nil {
 		return err
 	}
-	view, _, err := client.PinCanonical(ctx, "finalized")
+	view, height, err := client.PinCanonical(ctx, "finalized")
 	if err != nil {
 		return err
+	}
+	if height < p.FinalizedHeight {
+		return errParticipationLag
 	}
 	nonce, err := s.nonceAt(ctx, view)
 	if err != nil {
@@ -87,8 +97,7 @@ func (s Sender) resumeParticipation(ctx context.Context, client *Client, electio
 		return err
 	}
 	if obsolete {
-		j.reuse = last
-		return nil
+		return s.reuseParticipantNonce(ctx, p, txs, height)
 	}
 	if txs, err = s.retryParticipation(ctx, &p, txs, now); err != nil {
 		return err
@@ -98,6 +107,32 @@ func (s Sender) resumeParticipation(ctx context.Context, client *Client, electio
 		return err
 	}
 	return errors.New("waiting for the election transaction's nonce to be certified")
+}
+
+func (s Sender) reuseParticipantNonce(ctx context.Context, p pendingTx, txs []*types.Transaction, height uint64) error {
+	reuse := &participantNonceReuse{nonce: txs[0].Nonce(), height: height}
+	// An older attempt can still be in the pool if the newest broadcast failed.
+	for i := len(txs) - 1; i >= 0; i-- {
+		var known *struct {
+			BlockHash *common.Hash `json:"blockHash"`
+		}
+		if err := s.RPC.CallContext(ctx, &known, "eth_getTransactionByHash", txs[i].Hash()); err != nil {
+			return err
+		}
+		if known == nil {
+			continue
+		}
+		if known.BlockHash != nil {
+			return errors.New("waiting for the election transaction's nonce to be certified")
+		}
+		if bumpFee(txs[i].GasFeeCap()).Cmp(big.NewInt(participantFeeCap)) > 0 {
+			return errors.Join(errors.New("waiting for the pooled election transaction at the fee ceiling"), s.broadcast(ctx, p.Attempts[i].Raw))
+		}
+		reuse.pooled = txs[i]
+		break
+	}
+	s.journal.reuse = reuse
+	return nil
 }
 
 func participationCall(tx Tx, election, registry common.Address, member uint64) ([32]byte, string, error) {
