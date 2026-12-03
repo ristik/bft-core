@@ -13,6 +13,12 @@ MAX_FRAME = 1_048_576
 SCHEMA = 'unicity-nb2-admission-v2'
 ORDINARY_CAPACITY = 60_000_000
 RETIRED_FIELDS = {'feeEnvelope', 'peakWindowEnvelope', 'blockRate'}
+BINDING_FIELDS = frozenset({
+    'genesis', 'gammaSha256', 'vaultRuntime', 'verifierRuntime', 'recoveryRuntime', 'recoveryPins',
+    'profileSha256', 'blockPolicySha256', 'specification', 'calibrationSha256', 'admissionBoundsSha256',
+    'receiptRule', 'emitterDigest', 'walletRevision', 'sealSpacingBlocks', 'receiptCodec', 'authorityCodec',
+    'token', 'tokenRuntime', 'ingress',
+})
 BASE_SPEC = 'docs/design/nb2-continuation-v1.1.md'
 HOLDER_SPEC = 'docs/design/nb2-continuation-v1.2-holder-terms.md'
 

@@ -2354,6 +2354,10 @@ class NB2Release(unittest.TestCase):
                               'domain': '0x'+hashlib.sha256(gamma).hexdigest()}}
             package['artifacts']['binary_sha256'] = {}
             graph['contracts'].update(receipts={}, registry={})
+            wallet = 'b' * 40
+            image = json.loads((art / 'bridge-images.json').read_bytes())
+            image['sources']['native-bridge-plugins'] = wallet
+            (art / 'bridge-images.json').write_text(json.dumps(image))
             native_entries = [(graph['contracts'][role]['address'], f'native-{role}') for role in ('vault', 'recovery')]
             package['bridge_receipts'] = {'pins': {'digest': emitter_digest(native_entries), 'release': block_hash, 'notBeforeUcTime': 0},
                                           'emitters': [{'address': a, 'role': r} for a, r in native_entries]}
@@ -2410,6 +2414,20 @@ class NB2Release(unittest.TestCase):
                             candidate({**evidence, 'sealSpacing': 11-spacing})
                         with self.assertRaisesRegex(SystemExit, 'lacks finalized factory seal spacing'):
                             candidate({k: v for k, v in evidence.items() if k != 'sealSpacing'})
+                        release_path = Path(tmp) / 'native.json'
+                        evidence_path = Path(tmp) / 'evidence.json'
+                        output = Path(tmp) / 'erc20.json'
+                        release_path.write_text(json.dumps(native))
+                        with patch.dict(nodes['ERC20BridgeVerifier'], {'fundingQualified': True}):
+                            evidence_path.write_text(json.dumps(evidence))
+                        evidence_sha256 = hashlib.sha256(evidence_path.read_bytes()).hexdigest()
+                        with patch.object(sys, 'argv', [
+                            'publish_admission.py', str(gen), str(release_path), str(evidence_path), str(output),
+                            '--erc20-token', token, '--evidence-sha256', evidence_sha256, '--wallet-revision', wallet,
+                        ]):
+                            with self.assertRaisesRegex(SystemExit, 'evidence must have funding disabled'):
+                                publish_admission.main()
+                        self.assertFalse(output.exists())
 
     def test_v2_native_release_binds_exact_review_and_block_profile(self):
         from bridge_receipts import digest as emitter_digest
@@ -2514,6 +2532,14 @@ class NB2Release(unittest.TestCase):
             spec.loader.exec_module(checker)
             published = qualified['admissionEnvelope']
             self.assertEqual(checker.checked_admission_binding(published, binding, block_profile=profile_bytes), binding)
+            for field, value in (('blockRateSha256', '0x' + '99' * 32), ('maxFeePerGas', '1'), ('expiresAtUcTime', 1)):
+                with self.subTest(retired_field=field):
+                    obsolete = {**binding, field: value}
+                    with self.assertRaisesRegex(SystemExit, 'invalid v2 admission binding fields'):
+                        checker.checked_admission_binding({**published, 'binding': obsolete}, obsolete, block_profile=profile_bytes)
+            incomplete = {key: value for key, value in binding.items() if key != 'sealSpacingBlocks'}
+            with self.assertRaisesRegex(SystemExit, 'invalid v2 admission binding fields'):
+                checker.checked_admission_binding({**published, 'binding': incomplete}, incomplete, block_profile=profile_bytes)
             obsolete = {**binding, 'specification': old_terms}
             with self.assertRaisesRegex(SystemExit, 'v1.2 holder terms'):
                 checker.checked_admission_binding({**published, 'binding': obsolete}, obsolete, block_profile=profile_bytes)

@@ -217,14 +217,16 @@ def sealing_sample(windows, loaded):
 def checked_admission_binding(envelope, identity, *, block_profile=None):
     from sys import path
     path.insert(0, str(Path(__file__).resolve().parents[2] / 'deploy/testnet/bridge/nb2'))
-    from admission_envelopes import (SCHEMA, digest as binding_digest, release_specifications, valid_bounds,
+    from admission_envelopes import (BINDING_FIELDS, SCHEMA, digest as binding_digest, release_specifications, valid_bounds,
                                      valid_ingress, verify_block_profile, word)
 
     if (not isinstance(envelope, dict) or set(envelope) != {'schema', 'qualification', 'binding', 'bounds'} or
             envelope['schema'] != SCHEMA or envelope['qualification'] != 'qualified'):
         raise SystemExit('admission release must carry a qualified v2 envelope')
     binding, bounds = envelope['binding'], envelope['bounds']
-    if not isinstance(binding, dict) or not binding or binding_digest(identity) != binding_digest(binding):
+    if not isinstance(binding, dict) or binding.keys() != BINDING_FIELDS:
+        raise SystemExit('invalid v2 admission binding fields')
+    if binding_digest(identity) != binding_digest(binding):
         raise SystemExit('admission release differs from the independently verified full campaign identity')
     if binding.get('specification') != release_specifications():
         raise SystemExit('v2 admission requires the v1.2 holder terms')

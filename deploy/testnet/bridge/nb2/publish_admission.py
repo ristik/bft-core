@@ -59,12 +59,14 @@ def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_
     if hashlib.sha256(evidence_bytes).hexdigest() != evidence_sha256:
         raise SystemExit('ERC20 deployment evidence digest differs')
     evidence = json.loads(evidence_bytes)
+    if not isinstance(evidence, dict) or evidence.get('fundingQualified') is not False or not funding_disabled(evidence):
+        raise SystemExit('ERC20 deployment evidence must have funding disabled')
     package = json.loads((gen / 'manifest.json').read_text())
     rule = package['bridge_receipts']
     planned = rule['erc20']
     entries = [(row['address'], row['role']) for row in rule['emitters']]
     result = evidence['assets'].get(token)
-    if (evidence['fundingQualified'] is not False or native['realValueAuthorized'] is not False or not result or
+    if (native['realValueAuthorized'] is not False or not result or
             evidence['factory'] != planned['factory'] or evidence['chainId'] != package['chain_id'] or
             evidence['executionGenesis'] != package['genesis_hash'] or native['package']['genesisHash'] != package['genesis_hash'] or
             evidence['rootPin'] != native['trust']['genesisEntryId'] or
