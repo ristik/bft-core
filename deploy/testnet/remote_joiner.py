@@ -171,8 +171,8 @@ class Failure(RuntimeError):
     pass
 
 
-def run(cmd, check=True, input=None, text=True, timeout=None):
-    done = subprocess.run(cmd, input=input, capture_output=True, text=text, timeout=timeout)
+def run(cmd, check=True, input=None, text=True, timeout=None, *, stdin=None):
+    done = subprocess.run(cmd, input=input, stdin=stdin, capture_output=True, text=text, timeout=timeout)
     if check and done.returncode:
         err = done.stderr if text else done.stderr.decode(errors='replace')
         raise Failure(f'{" ".join(map(str, cmd[:6]))}: exit {done.returncode}: {err.strip()[-600:]}')
@@ -333,7 +333,8 @@ class Laptop:
         return self.one(self.node_image, [f'/v/{rel}'], [f'{self.vol(volume)}:/v:ro'], entrypoint='cat', text=False).stdout
 
     def exec(self, service, *command, check=True):
-        return run(['docker', 'compose', '-p', self.project, '--project-directory', str(self.home), *self.files(), 'exec', '-T', service, *command], check=check)
+        return run(['docker', 'compose', '-p', self.project, '--project-directory', str(self.home), *self.files(), 'exec', '-T', service, *command],
+                   stdin=subprocess.DEVNULL, check=check)
 
     def network(self):
         return f'{self.project}_validators'

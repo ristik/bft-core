@@ -257,7 +257,8 @@ class Recovery:
 
     # --- docker -------------------------------------------------------------------------------------------------------------------
     def dc(self, *args, check=True):
-        return subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), *args], check=check, text=True, capture_output=True)
+        return subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), *args],
+                              stdin=subprocess.DEVNULL, check=check, text=True, capture_output=True)
 
     def exec(self, service, *args, check=True):
         return self.dc('exec', '-T', service, *args, check=check)
@@ -268,7 +269,7 @@ class Recovery:
         try:
             self.exec(service, 'ubft', *args, '--out', remote)
             return subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), 'exec', '-T', service, 'cat', remote],
-                                  check=True, capture_output=True).stdout
+                                  stdin=subprocess.DEVNULL, check=True, capture_output=True).stdout
         finally:
             self.exec(service, 'rm', '-f', '--', remote, check=False)
 

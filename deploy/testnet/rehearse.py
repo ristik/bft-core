@@ -308,7 +308,8 @@ class Rehearsal:
 
     # --- docker and RPC --------------------------------------------------------------------------------------------------------
     def compose(self, *args, check=True):
-        return subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), *args], check=check, text=True, capture_output=True).stdout
+        return subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), *args],
+                              stdin=subprocess.DEVNULL, check=check, text=True, capture_output=True).stdout
 
     def services(self):
         return self.compose('config', '--services').split()
@@ -735,7 +736,8 @@ class Rehearsal:
         return run.stdout
 
     def exec_in(self, service, *command, binary=False):
-        run = subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), 'exec', '-T', service, *command], text=not binary, capture_output=True)
+        run = subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), 'exec', '-T', service, *command],
+                             stdin=subprocess.DEVNULL, text=not binary, capture_output=True)
         if run.returncode:
             stderr = run.stderr if isinstance(run.stderr, str) else run.stderr.decode(errors='replace')
             raise Failure(f'{service}: {" ".join(command[:5])}: exit {run.returncode}: {stderr.strip()[-500:]}')
@@ -1505,7 +1507,8 @@ class Rehearsal:
             restore_file.unlink(missing_ok=True)   # a failed restore leaves no override behind for the next Compose call
 
     def exec_rc(self, service, *command):
-        run = subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), 'exec', '-T', service, *command], text=True, capture_output=True)
+        run = subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), 'exec', '-T', service, *command],
+                             stdin=subprocess.DEVNULL, text=True, capture_output=True)
         return run.returncode, run.stdout, run.stderr
 
     UTB_VERIFIED = re.compile(r'^ok: epochs (\d+)\.\.(\d+), tip (0x[0-9a-f]{64})$', re.M)
