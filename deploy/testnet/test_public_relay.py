@@ -555,6 +555,39 @@ class PublicRelayTest(unittest.TestCase):
         self.assertEqual(self.rpc('eth_call', [{}]), (200, dict(jsonrpc='2.0', id='caller', error=error)))
         self.assert_result('eth_getBalance', [], '0x5')
 
+    def test_reads_prefer_a_current_validator_and_share_the_finalized_probe(self):
+        def backend(height, balance):
+            return Node(answers={
+                'eth_getBlockByNumber': lambda params: {'result': {'number': hex(height), 'hash': BLOCK}
+                                                        if params[0] == 'finalized' else {'hash': GENESIS}},
+                'eth_getBalance': {'result': balance},
+            })
+
+        preferred, current = backend(2, '0x1'), backend(7, '0x2')
+        self.gateway(preferred, current)
+        self.assert_result('eth_getBalance', [], '0x2')
+        self.assert_result('eth_getBalance', [], '0x2')
+        probe = ('eth_getBlockByNumber', ['finalized', False])
+        self.assertEqual(preferred.calls.count(probe), 1)
+        self.assertEqual(current.calls.count(probe), 1)
+        self.assertNotIn(('eth_getBalance', []), preferred.calls)
+        self.assert_result('eth_getBlockByNumber', ['finalized', False], {'number': '0x7', 'hash': BLOCK})
+
+    def test_advertising_a_higher_tip_cannot_hide_a_block_from_another_peer(self):
+        def backend(height, block):
+            def blocks(params):
+                if params[0] == 'finalized':
+                    return {'result': {'number': hex(height), 'hash': BLOCK}}
+                return {'result': {'hash': GENESIS} if params[0] == '0x0' else block}
+            return Node(answers={'eth_getBlockByNumber': blocks})
+
+        block = {'number': '0x7', 'hash': BLOCK}
+        honest, missing = backend(8, block), backend(250, None)
+        self.gateway(honest, missing)
+        self.assert_result('eth_getBlockByNumber', ['0x7', False], block)
+        for node in (missing, honest):
+            self.assertIn(('eth_getBlockByNumber', ['0x7', False]), node.calls)
+
     def test_lagging_validator_cannot_hide_receipt_or_answer_future_logs(self):
         receipt = {'transactionHash': TX, 'blockNumber': '0x7', 'blockHash': BLOCK}
         lagging = Node(head='0x6', answers={'eth_getLogs': {'result': []}})

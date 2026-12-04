@@ -23,6 +23,7 @@ SEND_GROUPS = 4
 SEND_WIDTH = 4
 LARGE_SEND_GROUPS = 2
 RETRY_AFTER = 5
+FINALIZED_LAG_BLOCKS = 2
 CONTROL_BYTES = 16 << 10
 HASH = re.compile(r'0x[0-9a-fA-F]{64}')
 QUANTITY = re.compile(r'0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,15})')
@@ -126,6 +127,8 @@ class Relay:
         self.small_body_limit = small_body_limit
         self.retry_at = {}
         self.lock = threading.Lock()
+        self.finality_lock = threading.Lock()
+        self.finality = (0, {})  # (expiry, finalized heights by validator)
         self.read_slots = threading.BoundedSemaphore(READ_SLOTS)
         self.send_slots = threading.BoundedSemaphore(SEND_GROUPS)
         self.large_send_slots = threading.BoundedSemaphore(LARGE_SEND_GROUPS)
@@ -238,6 +241,40 @@ class Relay:
             now = time.monotonic()
             return sorted(self.urls, key=lambda url: self.retry_at.get(url, 0) > now)
 
+    def freshest_read_order(self, deadline):
+        """Use finalized heights to order attempts. Each peer still has to serve the read."""
+        if len(self.urls) < 2:
+            return self.read_order()
+        if time.monotonic() >= self.finality[0]:
+            # Share a short refresh across readers and leave the rest of the deadline for the actual read.
+            budget = min(PROBE_TIMEOUT, remaining(deadline) / 4)
+            probe_deadline = time.monotonic() + budget
+            if self.finality_lock.acquire(timeout=budget):
+                try:
+                    if time.monotonic() >= self.finality[0]:
+                        heights = {}
+                        urls = self.read_order()
+                        for index, url in enumerate(urls):
+                            if time.monotonic() >= probe_deadline:
+                                break
+                            attempt = fair_slice(probe_deadline, len(urls) - index)
+                            try:
+                                height, _ = self.finalized_head(url, attempt)
+                                heights[url] = height
+                            except (Unavailable, ResponseTooLarge):
+                                continue
+                        self.finality = (time.monotonic() + RETRY_AFTER, heights)
+                finally:
+                    self.finality_lock.release()
+
+        expires, heights = self.finality
+        with self.lock:
+            now = time.monotonic()
+            cooling_down = {url for url in self.urls if self.retry_at.get(url, 0) > now}
+        eligible = (height for url, height in heights.items() if now < expires and url not in cooling_down)
+        cutoff = max(eligible, default=0) - FINALIZED_LAG_BLOCKS
+        return sorted(self.urls, key=lambda url: (url in cooling_down, heights.get(url, cutoff) < cutoff))
+
     def head(self, url, deadline):
         head = quantity(self.rpc(url, payload('eth_blockNumber', []), deadline).get('result'))
         if head is None:
@@ -263,6 +300,14 @@ class Relay:
                 return False
         return number is None or self.head(url, deadline) >= number
 
+    def finalized_head(self, url, deadline):
+        header = self.rpc(url, payload('eth_getBlockByNumber', ['finalized', False]), deadline, max_bytes=8 << 20).get('result')
+        if isinstance(header, dict) and is_hash(header.get('hash')):
+            height = quantity(header.get('number'))
+            if height is not None:
+                return height, header['hash']
+        raise Unavailable('validator finalized head unavailable')
+
     def finalized_covers(self, url, block_hash, deadline):
         header = self.rpc(url, payload('eth_getBlockByHash', [block_hash, False]), deadline, max_bytes=8 << 20).get('result')
         if not isinstance(header, dict) or not same_hash(header.get('hash'), block_hash):
@@ -270,17 +315,14 @@ class Relay:
         number = quantity(header.get('number'))
         if number is None:
             return False
-        finalized = self.rpc(url, payload('eth_getBlockByNumber', ['finalized', False]), deadline, max_bytes=8 << 20).get('result')
-        if not isinstance(finalized, dict) or not is_hash(finalized.get('hash')):
-            return False
-        height = quantity(finalized.get('number'))
-        return height is not None and (height > number or height == number and same_hash(finalized['hash'], block_hash))
+        height, finalized_hash = self.finalized_head(url, deadline)
+        return height > number or height == number and same_hash(finalized_hash, block_hash)
 
     def read(self, method, params, max_bytes, deadline, *, finalized_block=None):
         body = payload(method, params)
         miss = None
         error = None
-        urls = self.read_order()
+        urls = self.freshest_read_order(deadline)
         for index, url in enumerate(urls):
             if time.monotonic() >= deadline:
                 break
