@@ -12,6 +12,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 )
 
 // RejectResult tests at the control executor. Counter regressions with real
@@ -319,7 +320,7 @@ func (f *assignmentFixture) seedEVMState(t *testing.T) {
 	f.installShard(t, f.current, func(si *ShardInfo) {
 		si.IR.BlockHash = bytes.Clone(f.parent)
 		si.IR.Hash = bytes.Repeat([]byte{0xe2}, 32)
-		si.Fees["ev-a"] = 7
+		si.Fees[nodeid.Named("ev-a")] = 7
 		var err error
 		si.TR.FeeHash, err = si.feeHash(crypto.SHA256)
 		require.NoError(t, err)

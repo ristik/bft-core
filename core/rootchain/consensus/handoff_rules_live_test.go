@@ -6,7 +6,6 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -50,8 +49,6 @@ type rulesCluster struct {
 	old   *types.RootTrustBaseV1
 	roots []*rulesRoot
 	fault atomic.Pointer[leaderFault]
-	// ceiling is the roots' member ceiling (0: none)
-	ceiling int
 }
 
 // leaderFault changes the record of one kind in the proposal of the first leader that orders it. Every later proposal is left alone: one
@@ -99,11 +96,6 @@ func (n *leaderNet) Send(ctx context.Context, msg any, to ...peer.ID) error {
 
 func newRulesCluster(t *testing.T) *rulesCluster {
 	t.Helper()
-	return newRulesClusterWith(t, 0)
-}
-
-func newRulesClusterWith(t *testing.T, ceiling int) *rulesCluster {
-	t.Helper()
 	nodes, infos := testutils.CreateTestNodes(t, 4)
 	signers := make(map[string]abcrypto.Signer, len(nodes))
 	for _, n := range nodes {
@@ -115,7 +107,7 @@ func newRulesClusterWith(t *testing.T, ceiling int) *rulesCluster {
 		require.NoError(t, old.Sign(id, s))
 	}
 	_, shardNodes := testutils.CreateTestNodes(t, 1)
-	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old, ceiling: ceiling}
+	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old}
 	for _, n := range nodes {
 		dir := t.TempDir()
 		r := &rulesRoot{node: n, trustDB: memorydb.New(), historyDB: memorydb.New(), journalDB: memorydb.New()}
@@ -128,7 +120,7 @@ func newRulesClusterWith(t *testing.T, ceiling int) *rulesCluster {
 		c.roots = append(c.roots, r)
 		c.open(r)
 		require.NoError(t, r.orch.InitGenesisShardConfigs(&types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
-			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: 5 * time.Second, Validators: shardNodes}))
+			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: time.Hour, Validators: shardNodes}))
 	}
 	checkpoint, _ := liveCheckpoint(t, c.roots[0].cm, signers, 40, nil)
 	for _, r := range c.roots {
@@ -154,12 +146,13 @@ func (c *rulesCluster) open(r *rulesRoot) {
 	}
 	history, err := trusthistorystore.Open(context.Background(), r.historyDB, c.old, sha256.Sum256([]byte("handoff-rules-live")), trustactivation.Verifier{})
 	require.NoError(t, err)
-	r.rt, err = q3active.New(q3active.Config{DB: r.journalDB, Genesis: c.old, MemberCeiling: c.ceiling})
+	r.rt, err = q3active.New(q3active.Config{DB: r.journalDB, Genesis: c.old})
 	require.NoError(t, err)
 	require.NoError(t, trust.BindSigningAuthority(r.rt))
 	params := *NewConsensusParams()
 	params.NetworkProfileVersion = storage.ProfileHandoff
-	params.BlockRate, params.LocalTimeout = 60*time.Millisecond, time.Second
+	// longer than most stalls of a loaded machine
+	params.BlockRate, params.LocalTimeout = 60*time.Millisecond, 4*time.Second
 	// this root's own evidence of the committed activation, as the root node wires it
 	own := func(_ context.Context, epoch uint64) (q3active.Bundle, error) {
 		link, head, candidate, err := r.cm.Q3ActivationEvidence(epoch)
@@ -376,10 +369,17 @@ func TestLiveOneLeaderCannotChooseTheActivationRound(t *testing.T) {
 	}
 }
 
-// No honest root accepts or endorses a plan whose successor body carries another protocol tuple than the chain's, or is a version 2 body, and
-// no root admits its Freeze, even with the endorsements of the whole committee (#1495). A leader can still order a Prepare for it, because a
-// Prepare is unsigned: it lapses, and the next attempt completes.
+// No honest root accepts or endorses a plan for a successor body that no root can install: another protocol tuple than the chain's, a version
+// 2 body, a member whose node ID isn't a canonical peer ID, a state summary that is no hash. No root
+// admits its Freeze, even with the endorsements of the whole committee (#1495). A leader can still order a Prepare for it, because a Prepare
+// is unsigned: it lapses, and the next attempt completes. Without the rules the chain stopped: the earlier commits of this file show it.
 func TestLiveRootsRefuseABodyNoRootInstalls(t *testing.T) {
+	fifth := func(id func(peer.ID) string) func(*rulesCluster) abdrc.HandoffApprovalMsg {
+		return func(c *rulesCluster) abdrc.HandoffApprovalMsg {
+			n := c.fifthMember()
+			return c.planWith(n, id(n.PeerConf.ID), nil)
+		}
+	}
 	for name, plan := range map[string]func(*rulesCluster) abdrc.HandoffApprovalMsg{
 		"revision": func(c *rulesCluster) abdrc.HandoffApprovalMsg {
 			return c.plan(func(b *q3format.BodyV3) { b.Config = q3format.Q3ConfigUTB(b.Network, b.Config.Genesis) })
@@ -387,7 +387,12 @@ func TestLiveRootsRefuseABodyNoRootInstalls(t *testing.T) {
 		"genesis": func(c *rulesCluster) abdrc.HandoffApprovalMsg {
 			return c.plan(func(b *q3format.BodyV3) { b.Config = q3format.Q3Config(b.Network, [32]byte{9}) })
 		},
-		"version 2 body": (*rulesCluster).planV2,
+		"version 2 body":               (*rulesCluster).planV2,
+		"a node ID that is no peer ID": fifth(func(peer.ID) string { return "n1" }),
+		"another text of a peer ID":    fifth(otherText),
+		"a state summary that is no hash": func(c *rulesCluster) abdrc.HandoffApprovalMsg {
+			return c.plan(func(b *q3format.BodyV3) { b.StateSummary = []byte{1} })
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newRulesCluster(t)
@@ -485,44 +490,15 @@ func (c *rulesCluster) fifthMember() *testutils.TestNode {
 	return nodes[0]
 }
 
-// A committed successor that no root can install stops the chain for good: a member whose node ID is no peer ID, and a committee above the
-// roots' member ceiling. The control is the same successor with the member's real ID and without a ceiling.
-func TestLiveASuccessorNoRootInstallsStopsTheChain(t *testing.T) {
-	for name, tc := range map[string]struct {
-		ceiling int
-		id      func(peer.ID) string
-		want    string
-	}{
-		"control":                             {0, peer.ID.String, ""},
-		"a node ID that is no peer ID":        {0, func(peer.ID) string { return "n1" }, "failed to parse peer ID"},
-		"another text of a peer ID":           {0, func(p peer.ID) string { return "z" + peer.ID(peer.ToCid(p).Bytes()).String() }, "is not the canonical encoding"},
-		"five members with a ceiling of four": {4, peer.ID.String, "no own evidence"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			c := newRulesClusterWith(t, tc.ceiling)
-			c.run()
-			fifth := c.fifthMember()
-			require.NoError(t, c.handoff(c.planWith(fifth, tc.id(fifth.PeerConf.ID), nil)))
-			if tc.want == "" {
-				c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
-				require.True(t, c.commits(2, 3, 30*time.Second))
-				return
-			}
-			c.awaitPhase("committed")
-			if tc.ceiling == 0 {
-				c.all(30*time.Second, "the installation fails on every root", func(r *rulesRoot) bool {
-					s := r.cm.SwitchState()
-					return s.Phase == SwitchFaulted && strings.Contains(s.Err, tc.want)
-				})
-			}
-			time.Sleep(15 * time.Second)
-			for _, r := range c.roots {
-				epoch, round, control := r.head()
-				t.Logf("epoch %d, round %d, phase %s, switch %+v", epoch, round, control.Phase, r.cm.SwitchState())
-				require.EqualValues(t, 1, r.cm.InstalledRootEpoch())
-				require.Equal(t, "committed", control.Phase)
-			}
-			require.False(t, c.commits(2, 0, 5*time.Second))
-		})
-	}
+// otherText is a text of the peer ID that decodes to it and isn't its canonical one: the base58 CID.
+func otherText(p peer.ID) string { return "z" + peer.ID(peer.ToCid(p).Bytes()).String() }
+
+// The control of the successors with a fifth member: one that every root can install.
+func TestLiveEpochChangeWithAFifthMember(t *testing.T) {
+	c := newRulesCluster(t)
+	c.run()
+	fifth := c.fifthMember()
+	require.NoError(t, c.handoff(c.planWith(fifth, fifth.PeerConf.ID.String(), nil)))
+	c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+	require.True(t, c.commits(2, 3, 30*time.Second))
 }

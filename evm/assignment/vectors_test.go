@@ -14,6 +14,7 @@ import (
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -61,7 +62,7 @@ func fixedKey(t *testing.T, seed byte) (abcrypto.Signer, *types.NodeInfo, string
 	require.NoError(t, err)
 	pub, err := v.MarshalPublicKey()
 	require.NoError(t, err)
-	return s, &types.NodeInfo{NodeID: "validator-" + string(rune('a'+seed-1)), SigKey: pub, Stake: 1}, hex.EncodeToString(key)
+	return s, &types.NodeInfo{NodeID: nodeid.Named("validator-" + string(rune('a'+seed-1))), SigKey: pub, Stake: 1}, hex.EncodeToString(key)
 }
 
 func buildVectors(t *testing.T) vectorFile {
@@ -83,7 +84,7 @@ func buildVectors(t *testing.T) vectorFile {
 	old.Validators = []*types.NodeInfo{infos[0]}
 	succ, err := epochtrust.NewSuccessor(&old, infos)
 	require.NoError(t, err)
-	root := []epochtrust.RootMember{{NodeID: "root-a", Key: bytes.Repeat([]byte{2}, 33), Weight: 1}, {NodeID: "root-b", Key: bytes.Repeat([]byte{3}, 33), Weight: 1}, {NodeID: "root-c", Key: bytes.Repeat([]byte{4}, 33), Weight: 1}}
+	root := []epochtrust.RootMember{{NodeID: nodeid.Named("root-a"), Key: bytes.Repeat([]byte{2}, 33), Weight: 1}, {NodeID: nodeid.Named("root-b"), Key: bytes.Repeat([]byte{3}, 33), Weight: 1}, {NodeID: nodeid.Named("root-c"), Key: bytes.Repeat([]byte{4}, 33), Weight: 1}}
 	bindings := bindingsFor(root, succ)
 	ids := identitiesFor(root, succ, bindings, "")
 	idDigest, err := assignment.IdentitiesDigest(ids)
@@ -116,7 +117,7 @@ func buildVectors(t *testing.T) vectorFile {
 		out.PoPs[v.NodeID] = hex.EncodeToString(p.Signature)
 		pops = append(pops, p)
 	}
-	incumbentRoot := []epochtrust.RootMember{{NodeID: "old-a", Key: bytes.Repeat([]byte{7}, 33), Weight: 1}}
+	incumbentRoot := []epochtrust.RootMember{{NodeID: nodeid.Named("old-a"), Key: bytes.Repeat([]byte{7}, 33), Weight: 1}}
 	incumbent := identitiesFor(incumbentRoot, &old, bindingsFor(incumbentRoot, &old), "")
 	baseHash, err := assignment.AssignmentHash(&old, mustDigest(t, incumbent))
 	require.NoError(t, err)

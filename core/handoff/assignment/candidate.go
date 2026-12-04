@@ -320,6 +320,9 @@ func VerifyBinding(data []byte, v BindingContext) (Candidate, *types.PartitionDe
 	if err := ValidateAssignmentWith(v.rules(), succ); err != nil {
 		return Candidate{}, nil, err
 	}
+	if err := epochtrust.CheckNodeIDs(c.RootMembers, succ); err != nil {
+		return Candidate{}, nil, err
+	}
 	if err := epochtrust.ValidateCoupling(c.RootMembers, succ, c.Bindings); err != nil {
 		return Candidate{}, nil, err
 	}
@@ -483,9 +486,15 @@ func swapsAuthorizedBindings(c Candidate) bool {
 }
 
 // VerifyInstalledWith is VerifyInstalled under the rules r.
+//
+// It also holds the registry's member ceiling. Whether the ceiling applies is read from the installed configuration, which the root state commits
+// to, and not from a setting of the node: every root has the same answer for the same block (#1495).
 func VerifyInstalledWith(r epochtrust.Rules, c Candidate, succ, current *types.PartitionDescriptionRecord, currentRoot []epochtrust.RootMember) error {
 	if err := ValidateSuccessorWith(r, current, succ); err != nil {
 		return err
+	}
+	if epochtrust.CouplingRequired(current) && len(c.RootMembers) > B1MaxValidators {
+		return fmt.Errorf("%w: %d members, the registry imports at most %d", ErrMemberCeiling, len(c.RootMembers), B1MaxValidators)
 	}
 	if currentRoot != nil && sameCommittee(c.RootMembers, currentRoot) {
 		if !sameValidators(succ.Validators, current.Validators) {

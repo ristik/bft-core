@@ -97,7 +97,6 @@ type (
 		RecordsPublicReads bool
 		Q3Lane             bool // the Q3 acceptance lane: a verified Q3 history, the install journal and the V3 handoff pipeline
 		Q3JournalDBFile    string
-		B1Registry         bool // the deployment carries the B1 registry: a handoff above its 16 members is refused at admission
 
 		BlockRate uint32
 		// TargetBlockInterval is this node's local, non-consensus target round length (--target-block-interval): it feeds only the
@@ -200,7 +199,9 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&flags.Q3Lane, "q3-lane", false, "run the Q3 acceptance lane: verified Q3 history, install journal and V3 handoffs (requires --profile-3)")
 	cmd.Flags().StringVar(&flags.Q3JournalDBFile, "q3-journal-db", "",
 		fmt.Sprintf("Q3 install journal database (default: %s)", filepath.Join("$UBFT_HOME", q3JournalDBFileName)))
-	cmd.Flags().BoolVar(&flags.B1Registry, "b1-registry", false, "the deployment carries the B1 registry: refuse a handoff whose committee is above the registry's 16 members (a gas bound); a no-EVM deployment leaves it off (requires --q3-lane)")
+	cmd.Flags().Bool("b1-registry", false, "has no effect")
+	// the member ceiling decides which blocks are valid, so it follows from the EVM shard configuration of the chain and not from a setting (#1495)
+	_ = cmd.Flags().MarkDeprecated("b1-registry", "it has no effect: the registry's member ceiling follows from the chain's EVM shard configuration")
 	cmd.Flags().StringVar(&flags.UTBGenesisFile, "utb-genesis", "", "enable the signed trust-base entry (UTB) profile: the canonical genesis entry file (see: trust-base utb-genesis); requires --utb-genesis-id and profile 2")
 	cmd.Flags().StringVar(&flags.UTBGenesisID, "utb-genesis-id", "", "the EntryID of the UTB genesis entry (0x-prefixed SHA-256): the pin the genesis file must match")
 	cmd.Flags().StringVar(&flags.UTBBundleAddress, "utb-bundle-address", "",
@@ -372,9 +373,6 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if flags.Q3Lane && !flags.HandoffProfile {
 		return errors.New("q3-lane requires profile 3")
 	}
-	if flags.B1Registry && !flags.Q3Lane {
-		return errors.New("b1-registry requires q3-lane")
-	}
 	if flags.UTBGenesisFile != "" {
 		trustBaseStore.EnableUTBProfile() // the first voting epoch is a UTB epoch whether or not a verified Q3 history later takes over the answers
 	}
@@ -387,7 +385,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if closer, ok := journalDB.(io.Closer); ok {
 			defer closer.Close()
 		}
-		if q3rt, err = newRootQ3Runtime(journalDB, trustBase, flags.UTBGenesisFile != "", flags.B1Registry); err != nil {
+		if q3rt, err = newRootQ3Runtime(journalDB, trustBase, flags.UTBGenesisFile != ""); err != nil {
 			return err
 		}
 		// the first trust base is the pinned genesis the verified history is rooted in; the store accepts a V3 epoch's projection only

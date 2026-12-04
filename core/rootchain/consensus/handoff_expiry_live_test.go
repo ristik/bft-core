@@ -154,7 +154,7 @@ func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcry
 	if control != nil {
 		state.Control = control(&shard)
 	}
-	tree, _, err := state.UnicityTree(crypto.SHA256)
+	tree, shardTrees, err := state.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
 	ts := types.NewTimestamp()
 	sign := func(vote *rctypes.RoundInfo, commit []byte, committedRound uint64) *rctypes.QuorumCert {
@@ -179,9 +179,18 @@ func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcry
 	block := &rctypes.BlockData{Version: 3, Round: head, Epoch: 1, Timestamp: ts, Qc: parentQC, Payload: &rctypes.Payload{Version: 3}}
 	qc := sign(&rctypes.RoundInfo{RoundNumber: head, ParentRoundNumber: head - 1, Epoch: 1, Timestamp: ts, CurrentRootHash: tree.RootHash()}, nil, 0)
 	commitQC := sign(qc.VoteInfo, tree.RootHash(), head)
+	// the shard's certificate of the head: without it a root that falls behind cannot recover from the others
+	uc := &types.UnicityCertificate{Version: 1, InputRecord: shard.IR, ShardConfHash: shard.ShardConfHash, UnicitySeal: commitQC.LedgerCommitInfo}
+	uc.TRHash, err = shard.TR.Hash()
+	require.NoError(t, err)
+	uc.ShardTreeCertificate, err = shardTrees[8].Certificate(shard.ShardID)
+	require.NoError(t, err)
+	uc.UnicityTreeCertificate, err = tree.Certificate(8)
+	require.NoError(t, err)
+	uc.UnicitySeal.Signatures = commitQC.Signatures
 	checkpoint := &abdrc.CommittedBlock{Block: block, Qc: qc, CommitQc: commitQC, Control: state.Control,
 		ShardInfo: []abdrc.ShardInfo{{Partition: 8, T2Timeout: shard.T2Timeout, RootHash: shard.RootHash, PrevEpochStat: shard.PrevEpochStat,
-			Stat: shard.Stat, PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash}}}
+			Stat: shard.Stat, PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, UC: uc, TR: &shard.TR, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash}}}
 	return checkpoint, &shard
 }
 

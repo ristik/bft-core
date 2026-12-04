@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/backoff"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 )
@@ -14,4 +15,5 @@ func TestTheB1GuardIsTheRegistryCeiling(t *testing.T) {
 	require.Equal(t, MaxMembers, assignment.B1MaxValidators)
 	require.Greater(t, epochtrust.MaxValidators, MaxMembers)
 	require.LessOrEqual(t, ElectMaxCommittee, MaxMembers)
+	require.LessOrEqual(t, backoff.MaxCommittee, MaxMembers) // no root derives a larger successor from the registry
 }

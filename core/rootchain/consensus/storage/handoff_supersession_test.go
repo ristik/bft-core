@@ -14,6 +14,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -193,8 +194,8 @@ func TestSupersessionReplacesAnUnacknowledgedAssignmentOnTheSameParent(t *testin
 	require.EqualValues(t, 2, si.TR.Epoch)
 	require.EqualValues(t, 0, si.IR.Epoch, "P's acknowledged state is untouched")
 	require.Equal(t, bytes.Repeat([]byte{5}, 32), []byte(si.IR.BlockHash), "same frozen parent")
-	require.Contains(t, si.nodeIDs, "ev-d", "the recovery installs exactly K")
-	for _, superseded := range []string{"ev-e"} {
+	require.Contains(t, si.nodeIDs, nodeid.Named("ev-d"), "the recovery installs exactly K")
+	for _, superseded := range []string{nodeid.Named("ev-e")} {
 		require.NotContains(t, si.nodeIDs, superseded, "the superseded set cannot certify a late acknowledgement")
 		err := si.ValidRequest(&certification.BlockCertificationRequest{PartitionID: 8, NodeID: superseded,
 			InputRecord: &types.InputRecord{Version: 1, Epoch: si.TR.Epoch}})
@@ -202,7 +203,7 @@ func TestSupersessionReplacesAnUnacknowledgedAssignmentOnTheSameParent(t *testin
 	}
 	// Control: a member of the replacement set sending the same stale-shaped request is not refused for membership,
 	// so the refusal above is the membership check and not some other validity rule that also fires.
-	err = si.ValidRequest(&certification.BlockCertificationRequest{PartitionID: 8, NodeID: "ev-d",
+	err = si.ValidRequest(&certification.BlockCertificationRequest{PartitionID: 8, NodeID: nodeid.Named("ev-d"),
 		InputRecord: &types.InputRecord{Version: 1, Epoch: si.TR.Epoch}})
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrNodeNotInTrustBase, "an active member is refused for another reason")

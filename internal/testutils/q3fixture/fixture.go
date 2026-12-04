@@ -31,6 +31,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -587,7 +588,7 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 		require.NoError(t, err)
 		pub, err := verifier.MarshalPublicKey()
 		require.NoError(t, err)
-		keys[i] = evmKey{signer, &types.NodeInfo{NodeID: fmt.Sprintf("evm-%d", i), SigKey: pub, Stake: weight}}
+		keys[i] = evmKey{signer, &types.NodeInfo{NodeID: nodeid.Named(fmt.Sprintf("evm-%d", i)), SigKey: pub, Stake: weight}}
 		validators[i] = keys[i].info
 		f.EVMSigners[keys[i].info.NodeID] = signer
 	}

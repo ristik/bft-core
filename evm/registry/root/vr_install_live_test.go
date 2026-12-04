@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/sha256"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -12,7 +13,9 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
@@ -26,6 +29,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	"github.com/unicitynetwork/bft-core/evm/pos/closure"
 	"github.com/unicitynetwork/bft-core/evm/pos/history"
+	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
@@ -73,9 +77,12 @@ func (c *liveConn) Send(_ context.Context, msg any, to ...peer.ID) error {
 // 4, who is seated, has staged a new binding.
 type registryRoots struct {
 	*vrhandofffix.Fixture
-	cms    []*consensus.ConsensusManager
-	orchs  []consensus.Orchestration
-	plan   vrschedule.PreparePlan
+	cms   []*consensus.ConsensusManager
+	orchs []consensus.Orchestration
+	plan  vrschedule.PreparePlan
+	// frozen are, by root, the results of executing the Freeze that the root would order
+	mu     sync.Mutex
+	frozen map[int][]error
 	shard  types.PartitionShardID
 	staged vrhandofffix.Member
 }
@@ -84,7 +91,7 @@ func newRegistryRoots(t *testing.T, change func(*vrhandofffix.Member)) *registry
 	t.Helper()
 	f := vrhandofffix.New(t)
 	f.RC.Installed.T2Timeout = time.Hour // no certificate of the EVM shard is repeated during the test
-	r := &registryRoots{Fixture: f, staged: vrhandofffix.NewMember(t, 14, 34), shard: types.PartitionShardID{PartitionID: f.RC.Installed.PartitionID,
+	r := &registryRoots{Fixture: f, frozen: map[int][]error{}, staged: vrhandofffix.NewMember(t, 14, 34), shard: types.PartitionShardID{PartitionID: f.RC.Installed.PartitionID,
 		ShardID: f.RC.Installed.ShardID.Key()}}
 	if change != nil {
 		change(&r.staged)
@@ -106,7 +113,7 @@ func newRegistryRoots(t *testing.T, change func(*vrhandofffix.Member)) *registry
 	now := types.NewTimestamp()
 	net := &liveNet{}
 	var first *vrschedule.Intents
-	for _, id := range f.K {
+	for at, id := range f.K {
 		seed := f.Root(world.Root(), now, nil)
 		self, err := peer.Decode(id.RootNodeID)
 		require.NoError(t, err)
@@ -116,12 +123,13 @@ func newRegistryRoots(t *testing.T, change func(*vrhandofffix.Member)) *registry
 		require.NoError(t, trust.Store(seed.Trust))
 		history, err := trusthistorystore.Open(t.Context(), memorydb.New(), seed.Trust, sha256.Sum256([]byte("registry-live")), trustactivation.Verifier{})
 		require.NoError(t, err)
-		rt, err := q3active.New(q3active.Config{DB: memorydb.New(), Genesis: seed.Trust, MemberCeiling: assignment.B1MaxValidators})
+		rt, err := q3active.New(q3active.Config{DB: memorydb.New(), Genesis: seed.Trust})
 		require.NoError(t, err)
 		require.NoError(t, trust.BindSigningAuthority(rt))
 		params := *consensus.NewConsensusParams()
 		params.NetworkProfileVersion = storage.ProfileHandoff
-		params.BlockRate, params.LocalTimeout = 60*time.Millisecond, time.Second
+		// the shard has no certificate, so a root that misses a round cannot recover: the timeout is longer than the stalls of a loaded machine
+		params.BlockRate, params.LocalTimeout = 60*time.Millisecond, 4*time.Second
 		var cm *consensus.ConsensusManager
 		own := func(_ context.Context, epoch uint64) (q3active.Bundle, error) {
 			link, head, candidate, err := cm.Q3ActivationEvidence(epoch)
@@ -151,8 +159,15 @@ func newRegistryRoots(t *testing.T, change func(*vrhandofffix.Member)) *registry
 		intents := &vrschedule.Intents{Deployment: f.Dep, Pins: pins, Config: rt.ProtocolConfig, Sources: sources, Outputs: outputs}
 		services.Registry.Intents = intents
 		cm.SetPosServices(services)
-		require.NoError(t, cm.EnableVRHandoff(&handoffview.LeaderState{}, func(round uint64, parent *storage.ExecutedBlock, _ *rctypes.QuorumCert) ([][]byte, error) {
+		require.NoError(t, cm.EnableVRHandoff(&handoffview.LeaderState{}, func(round uint64, parent *storage.ExecutedBlock, qc *rctypes.QuorumCert) ([][]byte, error) {
 			step, err := vrschedule.LeaderRecords(r.plan, parent, round, r.shard, func(_, _ [32]byte) ([]byte, error) { return witness, nil }, crypto.SHA256)
+			if step.Kind == "freeze" { // the same execution decides every root's vote
+				block := &rctypes.BlockData{Version: 3, Epoch: 1, Round: round, Timestamp: parent.BlockData.Timestamp + 1, Qc: qc,
+					Payload: &rctypes.Payload{Version: 3, HandoffRecords: step.Records}}
+				r.mu.Lock()
+				r.frozen[at] = append(r.frozen[at], cm.VRStore().TrialExecute(block, nil))
+				r.mu.Unlock()
+			}
 			return step.Records, err
 		}))
 		require.NoError(t, rt.Attach(q3active.Participants{Root: cm, Safety: cm.SafetyModule(), Shard: rt.Trust(nil), Authority: rt.Trust(nil)}))
@@ -162,12 +177,12 @@ func newRegistryRoots(t *testing.T, change func(*vrhandofffix.Member)) *registry
 		}
 		r.cms, r.orchs = append(r.cms, cm), append(r.orchs, seed.Orchestration)
 	}
-	r.certify(first)
+	r.certify(first, world.Root(), change == nil)
 	return r
 }
 
 // certify makes the complete certificate of the output's intent: the possession proofs and the readiness of every elected validator.
-func (r *registryRoots) certify(intents *vrschedule.Intents) {
+func (r *registryRoots) certify(intents *vrschedule.Intents, world [32]byte, installable bool) {
 	t := r.T
 	t.Helper()
 	parent, err := r.cms[0].VRStore().Block(10)
@@ -177,7 +192,10 @@ func (r *registryRoots) certify(intents *vrschedule.Intents) {
 	require.True(t, on)
 	d, ok, err := intents.Derive(q)
 	require.NoError(t, err)
-	require.True(t, ok, "the roots derive the intent of the published output")
+	require.Equal(t, installable, ok, "the roots derive an intent only from an output that every node can install")
+	if !ok {
+		d = r.derive(*intents, q, world)
+	}
 	r.BC = d.Body
 	seated := r.Members[4]
 	r.Members[4] = r.staged
@@ -190,6 +208,61 @@ func (r *registryRoots) certify(intents *vrschedule.Intents) {
 	keys, _ := r.Incumbents()
 	r.plan, err = vrschedule.VerifyPlan(d, keys, 0, certificate)
 	require.NoError(t, err)
+}
+
+// derive is the intent of an output with the staged node IDs as a root without the node ID rule derives it: the intent of the same output
+// with the IDs of the staged keys, and then the staged IDs in place of those.
+func (r *registryRoots) derive(intents vrschedule.Intents, q storage.VRIntentQuery, world [32]byte) vrschedule.Derived {
+	t := r.T
+	t.Helper()
+	plain := vrhandofffix.NewMember(t, 14, 34)
+	j := slices.Clone(r.J)
+	j[3].RootNodeID, j[3].EVMNodeID = plain.Root, plain.EVM
+	out := r.Output(j, nil)
+	src := r.Src
+	src.OutputCommit = bytes.Clone(out.State.Output.OutputCommit[:])
+	sources, err := vrschedule.NewSources("")
+	require.NoError(t, err)
+	_, err = sources.Record(vrschedule.SourceEntry{Source: src, CertUCTime: 1})
+	require.NoError(t, err)
+	outputs := vrschedule.NewOutputs()
+	outputs.Put(world, &out)
+	intents.Sources, intents.Outputs = sources, outputs
+	d, ok, err := intents.Derive(q)
+	require.NoError(t, err)
+	require.True(t, ok, "the roots derive the intent of the output with peer IDs")
+
+	c, err := vrhandoff.CandidateOf(d.Intent)
+	require.NoError(t, err)
+	text := strings.NewReplacer(plain.Root, r.staged.Root, plain.EVM, r.staged.EVM)
+	succ, err := rootregistry.V5Of(c).Successor()
+	require.NoError(t, err)
+	for _, v := range succ.Validators {
+		v.NodeID = text.Replace(v.NodeID)
+	}
+	slices.SortFunc(succ.Validators, func(a, b *types.NodeInfo) int { return strings.Compare(a.NodeID, b.NodeID) })
+	c.Assignment, err = types.Cbor.Marshal(succ)
+	require.NoError(t, err)
+	for i := range c.RootMembers {
+		c.RootMembers[i].NodeID = text.Replace(c.RootMembers[i].NodeID)
+		c.Bindings[i].RootNodeID, c.Bindings[i].EVMNodeID = text.Replace(c.Bindings[i].RootNodeID), text.Replace(c.Bindings[i].EVMNodeID)
+	}
+	slices.SortFunc(c.RootMembers, func(a, b epochtrust.RootMember) int { return strings.Compare(a.NodeID, b.NodeID) })
+	slices.SortFunc(c.Bindings, func(a, b epochtrust.Binding) int { return strings.Compare(a.RootNodeID, b.RootNodeID) })
+	c.Identities = r.J
+	d.Intent.Candidate, err = c.Encode()
+	require.NoError(t, err)
+	d.Intent.Source.OutputCommit = bytes.Clone(r.Src.OutputCommit)
+	d.Digest, err = d.Intent.Digest()
+	require.NoError(t, err)
+	return d
+}
+
+// refusals are the results of executing the Freeze that a root would order.
+func (r *registryRoots) refusals(i int) []error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.frozen[i])
 }
 
 func (r *registryRoots) run() {
@@ -254,35 +327,39 @@ func (r *registryRoots) assignment() *types.PartitionDescriptionRecord {
 	return confs[r.shard]
 }
 
-// One seated validator stages a binding whose root node ID no root can install. The roots commit the epoch change, no root installs it, and
-// the chain stops for good.
-func TestRegistryLiveOneRootNodeIDStopsTheChain(t *testing.T) {
-	r := newRegistryRoots(t, func(m *vrhandofffix.Member) { m.Root = "n1" })
-	r.run()
-	r.all("every root commits the epoch change", func(i int) bool { _, _, c := r.head(i); return c.Phase == "committed" })
-	r.all("the installation fails on every root", func(i int) bool {
-		s := r.cms[i].SwitchState()
-		return s.Phase == consensus.SwitchFaulted && strings.Contains(s.Err, "failed to parse peer ID")
-	})
-	stopped := make([]uint64, len(r.cms))
-	for i := range r.cms {
-		_, stopped[i], _ = r.head(i)
+// One seated validator stages a binding whose root node ID or EVM node ID no node can install. No root derives an intent from the output, so no
+// honest root makes a certificate for it or orders a Prepare. A faulty validator still makes a complete certificate, with the signatures of
+// the whole committee, and the leaders order its Prepare: every root refuses the Freeze, the Prepare lapses, and the chain goes on in epoch 1.
+// Without the rules it stopped: the earlier commit of this file shows it. The registry must not store such a binding in the first place,
+// because the election picks it again (unicity-pos-contracts).
+func TestRegistryLiveOneRegistrationDoesNotStopTheChain(t *testing.T) {
+	for name, change := range map[string]func(*vrhandofffix.Member){
+		"root node ID": func(m *vrhandofffix.Member) { m.Root = "n1" },
+		"EVM node ID":  func(m *vrhandofffix.Member) { m.EVM = "n1" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRegistryRoots(t, change)
+			r.run()
+			r.all("every root commits the Prepare", func(i int) bool { _, _, c := r.head(i); return c.Phase == "prepared" })
+			r.all("the Prepare lapses and its cooldown passes", func(i int) bool {
+				_, round, c := r.head(i)
+				return c.Phase == "prepared" && storage.PrepareMayFollowLapse(&c, round)
+			})
+			from := make([]uint64, len(r.cms))
+			for i := range r.cms {
+				_, from[i], _ = r.head(i)
+			}
+			r.all("every root commits further blocks of epoch 1", func(i int) bool { e, round, _ := r.head(i); return e == 1 && round > from[i]+20 })
+			for i, cm := range r.cms {
+				require.EqualValues(t, 1, cm.InstalledRootEpoch())
+				require.Equal(t, consensus.SwitchRunning, cm.SwitchState().Phase)
+				refusals := r.refusals(i)
+				require.NotEmpty(t, refusals, "root %d led a round in which it ordered the Freeze", i)
+				for _, err := range refusals {
+					require.ErrorIs(t, err, storage.ErrVRFreeze)
+					require.ErrorContains(t, err, "no intent is derivable")
+				}
+			}
+		})
 	}
-	time.Sleep(10 * time.Second)
-	for i, cm := range r.cms {
-		_, round, _ := r.head(i)
-		require.Equal(t, stopped[i], round, "no further block")
-		require.EqualValues(t, 1, cm.InstalledRootEpoch())
-	}
-}
-
-// The same with the EVM node ID: the roots enter epoch 2, but no shard node can install the new assignment.
-func TestRegistryLiveOneEVMNodeIDStopsTheShard(t *testing.T) {
-	r := newRegistryRoots(t, func(m *vrhandofffix.Member) { m.EVM = "n1" })
-	r.run()
-	conf := r.assignment()
-	require.EqualValues(t, 1, conf.Epoch)
-	peers, err := shardnode.NewActivePeers(peer.ID("self"), r.RC.Installed.Validators)
-	require.NoError(t, err)
-	require.ErrorIs(t, peers.Install(conf.Epoch, conf.Validators), shardnode.ErrActivePeersInvalid)
 }

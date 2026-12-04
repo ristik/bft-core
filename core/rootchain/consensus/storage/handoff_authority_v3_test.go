@@ -14,6 +14,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -67,7 +68,7 @@ type v3Freeze struct {
 func newV3Freeze(t *testing.T) *v3Freeze {
 	t.Helper()
 	signers := map[string]abcrypto.Signer{}
-	for _, id := range []string{"old-a", "old-b", "old-c", "old-d"} {
+	for _, id := range []string{nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"), nodeid.Named("old-d")} {
 		s, err := abcrypto.NewInMemorySecp256K1Signer()
 		require.NoError(t, err)
 		signers[id] = s
@@ -116,7 +117,7 @@ func (f *v3Freeze) verify(t *testing.T, r handoffstate.OrderedHandoffRecord, com
 func TestV3FreezeIsAdmittedUnderTheWeightedRulesAndEveryRefusalIsItsOwn(t *testing.T) {
 	f := newV3Freeze(t)
 	r := f.record()
-	parent, err := f.verify(t, r, f.companion(t, r, "old-a", "old-b", "old-c"))
+	parent, err := f.verify(t, r, f.companion(t, r, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")))
 	require.NoError(t, err, "the control: one valid V3 freeze")
 	require.Equal(t, f.parent, parent)
 	require.Len(t, f.rules.asked, 1)
@@ -140,7 +141,7 @@ func TestV3FreezeIsAdmittedUnderTheWeightedRulesAndEveryRefusalIsItsOwn(t *testi
 		}
 	}
 	good := func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
-		return g.companion(t, *rec, "old-a", "old-b", "old-c")
+		return g.companion(t, *rec, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))
 	}
 	refused("rules not enabled", ErrFreezeV3Disabled, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		g.auth.v3 = nil
@@ -190,12 +191,12 @@ func TestV3FreezeIsAdmittedUnderTheWeightedRulesAndEveryRefusalIsItsOwn(t *testi
 		return good(g, rec)
 	})
 	refused("below the weighted quorum", ErrFreezeV3Quorum, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
-		return g.companion(t, *rec, "old-a", "old-b")
+		return g.companion(t, *rec, nodeid.Named("old-a"), nodeid.Named("old-b"))
 	})
 	refused("a signature over another record", ErrFreezeV3Quorum, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		other := *rec
 		other.Attempt = 1
-		return g.companion(t, other, "old-a", "old-b", "old-c")
+		return g.companion(t, other, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))
 	})
 }
 
@@ -207,10 +208,10 @@ func TestAV3EpochsCommitteeOrdersV3SuccessorsOnly(t *testing.T) {
 	f.body.PredecessorHash = link
 	f.rules.bodies[string(f.rawBody)] = f.body
 	r := f.record()
-	_, err = f.auth.VerifyFreeze(r, f.companion(t, r, "old-a", "old-b", "old-c"))
+	_, err = f.auth.VerifyFreeze(r, f.companion(t, r, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")))
 	require.NoError(t, err, "control: a V3 successor of a V3 epoch")
 
-	v2, err := (FreezeAuthorization{Version: 1, Body: []byte("v2"), Parent: f.parent, Candidate: f.candidate, Signatures: map[string]hex.Bytes{"old-a": {1}}}).Bytes()
+	v2, err := (FreezeAuthorization{Version: 1, Body: []byte("v2"), Parent: f.parent, Candidate: f.candidate, Signatures: map[string]hex.Bytes{nodeid.Named("old-a"): {1}}}).Bytes()
 	require.NoError(t, err)
 	_, err = f.auth.VerifyFreeze(r, v2)
 	require.ErrorIs(t, err, ErrHandoffRecord, "a V2 successor body of a V3 epoch is refused")
@@ -221,7 +222,7 @@ func TestAV3EpochsCommitteeOrdersV3SuccessorsOnly(t *testing.T) {
 func TestAGenesisCommitteeWithTheV3RulesOrdersV3SuccessorsOnly(t *testing.T) {
 	f := newAuthorizedFixture(t)
 	freeze := f.record("freeze", 3, 0)
-	companion := f.companion(t, freeze, "old-a", "old-b", "old-c", "old-d")
+	companion := f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"), nodeid.Named("old-d"))
 	_, err := f.store.VerifyFreezeCompanion(freeze, companion)
 	require.NoError(t, err, "control: a chain without the V3 rules")
 	require.NoError(t, f.store.EnableV3Freeze(&fakeV3{bodies: map[string]V3Body{}}))
@@ -232,14 +233,14 @@ func TestAGenesisCommitteeWithTheV3RulesOrdersV3SuccessorsOnly(t *testing.T) {
 func TestV3FreezeCompanionIsCanonicalAndCarriesReceipts(t *testing.T) {
 	f := newV3Freeze(t)
 	r := f.record()
-	raw := f.companion(t, r, "old-a", "old-b", "old-c")
+	raw := f.companion(t, r, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))
 	parsed, err := ParseFreezeCompanion(raw)
 	require.NoError(t, err)
 	require.EqualValues(t, freezeV3Version, parsed.Version)
 	require.Equal(t, []byte("receipts"), parsed.Receipts)
 
 	noReceipts, err := (FreezeV3Authorization{Version: freezeV3Version, Body: f.rawBody, Parent: f.parent, Candidate: f.candidate,
-		Signatures: map[string]hex.Bytes{"old-a": {1}}}).Bytes()
+		Signatures: map[string]hex.Bytes{nodeid.Named("old-a"): {1}}}).Bytes()
 	require.NoError(t, err)
 	_, err = ParseFreezeCompanion(noReceipts)
 	require.ErrorIs(t, err, ErrHandoffRecord, "a V3 companion without receipts")
@@ -258,7 +259,7 @@ func TestAdmittedV3FreezeRetainsBodyAndReceipts(t *testing.T) {
 	prepare.Kind, prepare.FrozenID, prepare.OrderedRound = "prepare", make([]byte, 32), 2
 	addProfileBlock(t, s, 2, [][]byte{prepare.Bytes()})
 	freeze := f.record()
-	addProfileBlock(t, s, 3, [][]byte{freeze.Bytes(), f.companion(t, freeze, "old-a", "old-b", "old-c")})
+	addProfileBlock(t, s, 3, [][]byte{freeze.Bytes(), f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))})
 
 	body, err := s.HandoffBody(freeze.NextBodyID)
 	require.NoError(t, err)
@@ -276,7 +277,7 @@ func TestAdmittedV3FreezeRetainsBodyAndReceipts(t *testing.T) {
 	prepare2, freeze2 := g.record(), g.record()
 	prepare2.Kind, prepare2.FrozenID, prepare2.OrderedRound = "prepare", make([]byte, 32), 2
 	addProfileBlock(t, s2, 2, [][]byte{prepare2.Bytes()})
-	block := freezeBlock(t, s2, 3, [][]byte{freeze2.Bytes(), g.companion(t, freeze2, "old-a", "old-b", "old-c")})
+	block := freezeBlock(t, s2, 3, [][]byte{freeze2.Bytes(), g.companion(t, freeze2, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))})
 	_, err = s2.Add(block, nil)
 	require.ErrorIs(t, err, ErrFreezeV3Receipts)
 	none, err := s2.HandoffReceipts(freeze2.NextBodyID)

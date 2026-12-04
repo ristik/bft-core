@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -29,7 +30,7 @@ func newRebinding(t *testing.T, succKeys func(old []keyed, fresh keyed) []keyed,
 	k := identitiesFor(root, cur, bindingsFor(root, cur), "")
 	base, err := assignment.AssignmentHash(cur, mustDigest(t, k))
 	require.NoError(t, err)
-	fresh := newKey(t, "e")
+	fresh := newKey(t, nodeid.Named("e"))
 	keys := succKeys(old, fresh)
 	infos := make([]*types.NodeInfo, len(keys))
 	signers := map[string]keyed{}
@@ -88,7 +89,7 @@ func (r rebinding) verify(t *testing.T, c assignment.Candidate) error {
 
 // #1286 (astra): a retained root entity replaces its delegated EVM node and key in an assignment handoff with the committee unchanged.
 func TestABindingReplacementOfARetainedRootEntityIsAllowed(t *testing.T) {
-	r := newRebinding(t, replaceB, bindExplicit("o1", "a", "o2", "e", "o3", "c", "o4", "d"))
+	r := newRebinding(t, replaceB, bindExplicit(nodeid.Named("o1"), nodeid.Named("a"), nodeid.Named("o2"), nodeid.Named("e"), nodeid.Named("o3"), nodeid.Named("c"), nodeid.Named("o4"), nodeid.Named("d")))
 	c := r.candidate(t, r.pops(t, r.ctx))
 	require.True(t, assignment.RebindingOnly(c, r.succ, r.cur))
 	require.NoError(t, assignment.VerifyInstalled(c, r.succ, r.cur, r.root))
@@ -96,7 +97,7 @@ func TestABindingReplacementOfARetainedRootEntityIsAllowed(t *testing.T) {
 	// the retired node and key are not in the successor set (that they count nothing in s+1 is the storage test
 	// TestTheRetiredEVMKeyOfARebindingCountsNothingInTheNextShardEpoch)
 	for _, v := range r.succ.Validators {
-		require.NotEqual(t, "b", v.NodeID)
+		require.NotEqual(t, nodeid.Named("b"), v.NodeID)
 		require.False(t, bytes.Equal(v.SigKey, r.cur.Validators[1].SigKey))
 	}
 }
@@ -104,27 +105,27 @@ func TestABindingReplacementOfARetainedRootEntityIsAllowed(t *testing.T) {
 func TestEVMOnlyChangesOtherThanABindingReplacementStayRefused(t *testing.T) {
 	t.Run("a swapped binding between equal-weight entities", func(t *testing.T) {
 		// o2 takes c (o3's delegate) and o3 takes the fresh e: the same sizes and weights, but o2's replacement is another entity's node
-		r := newRebinding(t, replaceB, bindExplicit("o1", "a", "o2", "c", "o3", "e", "o4", "d"))
+		r := newRebinding(t, replaceB, bindExplicit(nodeid.Named("o1"), nodeid.Named("a"), nodeid.Named("o2"), nodeid.Named("c"), nodeid.Named("o3"), nodeid.Named("e"), nodeid.Named("o4"), nodeid.Named("d")))
 		c := r.candidate(t, r.pops(t, r.ctx))
 		require.False(t, assignment.RebindingOnly(c, r.succ, r.cur))
 		require.ErrorIs(t, assignment.VerifyInstalled(c, r.succ, r.cur, r.root), assignment.ErrEVMOnly)
 	})
 	t.Run("a pure swap of two delegates with the EVM set unchanged", func(t *testing.T) {
-		r := newRebinding(t, func(old []keyed, _ keyed) []keyed { return old }, bindExplicit("o1", "b", "o2", "a", "o3", "c", "o4", "d"))
+		r := newRebinding(t, func(old []keyed, _ keyed) []keyed { return old }, bindExplicit(nodeid.Named("o1"), nodeid.Named("b"), nodeid.Named("o2"), nodeid.Named("a"), nodeid.Named("o3"), nodeid.Named("c"), nodeid.Named("o4"), nodeid.Named("d")))
 		c := r.candidate(t, r.pops(t, r.ctx))
 		require.ErrorIs(t, assignment.VerifyInstalled(c, r.succ, r.cur, r.root), assignment.ErrEVMOnly)
 	})
 	t.Run("the authorized bindings with the EVM set unchanged (a configuration-only boundary) are allowed", func(t *testing.T) {
-		r := newRebinding(t, func(old []keyed, _ keyed) []keyed { return old }, bindExplicit("o1", "a", "o2", "b", "o3", "c", "o4", "d"))
+		r := newRebinding(t, func(old []keyed, _ keyed) []keyed { return old }, bindExplicit(nodeid.Named("o1"), nodeid.Named("a"), nodeid.Named("o2"), nodeid.Named("b"), nodeid.Named("o3"), nodeid.Named("c"), nodeid.Named("o4"), nodeid.Named("d")))
 		c := r.candidate(t, r.pops(t, r.ctx))
 		require.NoError(t, assignment.VerifyInstalled(c, r.succ, r.cur, r.root))
 	})
 	t.Run("a weight change", func(t *testing.T) {
-		r := newRebinding(t, replaceB, bindExplicit("o1", "a", "o2", "e", "o3", "c", "o4", "d"))
+		r := newRebinding(t, replaceB, bindExplicit(nodeid.Named("o1"), nodeid.Named("a"), nodeid.Named("o2"), nodeid.Named("e"), nodeid.Named("o3"), nodeid.Named("c"), nodeid.Named("o4"), nodeid.Named("d")))
 		c := r.candidate(t, r.pops(t, r.ctx))
 		heavy := clonePDR(t, r.succ)
 		for _, v := range heavy.Validators {
-			if v.NodeID == "e" {
+			if v.NodeID == nodeid.Named("e") {
 				v.Stake = 2
 			}
 		}
@@ -132,33 +133,33 @@ func TestEVMOnlyChangesOtherThanABindingReplacementStayRefused(t *testing.T) {
 	})
 	t.Run("an EVM validator added without its root entity (a count change)", func(t *testing.T) {
 		r := newRebinding(t, func(old []keyed, fresh keyed) []keyed { return append(append([]keyed{}, old...), fresh) },
-			bindExplicit("o1", "a", "o2", "b", "o3", "c", "o4", "d"))
+			bindExplicit(nodeid.Named("o1"), nodeid.Named("a"), nodeid.Named("o2"), nodeid.Named("b"), nodeid.Named("o3"), nodeid.Named("c"), nodeid.Named("o4"), nodeid.Named("d")))
 		c := assignment.Candidate{RootMembers: r.root, Bindings: r.bindings, Authorization: r.auth}
 		require.False(t, assignment.RebindingOnly(c, r.succ, r.cur))
 		require.ErrorIs(t, assignment.VerifyInstalled(c, r.succ, r.cur, r.root), assignment.ErrEVMOnly)
 	})
 	t.Run("an EVM validator removed without its root entity", func(t *testing.T) {
-		r := newRebinding(t, func(old []keyed, _ keyed) []keyed { return old[:3] }, bindExplicit("o1", "a", "o2", "b", "o3", "c"))
+		r := newRebinding(t, func(old []keyed, _ keyed) []keyed { return old[:3] }, bindExplicit(nodeid.Named("o1"), nodeid.Named("a"), nodeid.Named("o2"), nodeid.Named("b"), nodeid.Named("o3"), nodeid.Named("c")))
 		c := assignment.Candidate{RootMembers: r.root, Bindings: r.bindings, Authorization: r.auth}
 		require.False(t, assignment.RebindingOnly(c, r.succ, r.cur))
 		require.ErrorIs(t, assignment.VerifyInstalled(c, r.succ, r.cur, r.root), assignment.ErrEVMOnly)
 	})
 	t.Run("a key change under a kept node id", func(t *testing.T) {
 		r := newRebinding(t, func(old []keyed, _ keyed) []keyed {
-			b2 := newKey(t, "b") // the same node id b with another key
+			b2 := newKey(t, nodeid.Named("b")) // the same node id b with another key
 			return []keyed{old[0], b2, old[2], old[3]}
-		}, bindExplicit("o1", "a", "o2", "b", "o3", "c", "o4", "d"))
+		}, bindExplicit(nodeid.Named("o1"), nodeid.Named("a"), nodeid.Named("o2"), nodeid.Named("b"), nodeid.Named("o3"), nodeid.Named("c"), nodeid.Named("o4"), nodeid.Named("d")))
 		c := r.candidate(t, r.pops(t, r.ctx))
 		require.ErrorIs(t, assignment.VerifyInstalled(c, r.succ, r.cur, r.root), assignment.ErrEVMOnly)
 	})
 	t.Run("without the frozen incumbent authorization (the legacy path stays fenced)", func(t *testing.T) {
-		r := newRebinding(t, replaceB, bindExplicit("o1", "a", "o2", "e", "o3", "c", "o4", "d"))
+		r := newRebinding(t, replaceB, bindExplicit(nodeid.Named("o1"), nodeid.Named("a"), nodeid.Named("o2"), nodeid.Named("e"), nodeid.Named("o3"), nodeid.Named("c"), nodeid.Named("o4"), nodeid.Named("d")))
 		c := r.candidate(t, r.pops(t, r.ctx))
 		c.Authorization = nil
 		require.ErrorIs(t, assignment.VerifyInstalled(c, r.succ, r.cur, r.root), assignment.ErrEVMOnly)
 	})
 	t.Run("an authorization whose K is not the installed assignment", func(t *testing.T) {
-		r := newRebinding(t, replaceB, bindExplicit("o1", "a", "o2", "e", "o3", "c", "o4", "d"))
+		r := newRebinding(t, replaceB, bindExplicit(nodeid.Named("o1"), nodeid.Named("a"), nodeid.Named("o2"), nodeid.Named("e"), nodeid.Named("o3"), nodeid.Named("c"), nodeid.Named("o4"), nodeid.Named("d")))
 		c := r.candidate(t, r.pops(t, r.ctx))
 		a := *c.Authorization
 		a.BaseAssignmentHash = bytes.Repeat([]byte{7}, 32)
@@ -169,12 +170,12 @@ func TestEVMOnlyChangesOtherThanABindingReplacementStayRefused(t *testing.T) {
 
 // The replacement's possession proof is VerifyBinding's: every successor key, the new one included, signs for this attempt.
 func TestABindingReplacementNeedsFreshAttemptBoundProofs(t *testing.T) {
-	r := newRebinding(t, replaceB, bindExplicit("o1", "a", "o2", "e", "o3", "c", "o4", "d"))
+	r := newRebinding(t, replaceB, bindExplicit(nodeid.Named("o1"), nodeid.Named("a"), nodeid.Named("o2"), nodeid.Named("e"), nodeid.Named("o3"), nodeid.Named("c"), nodeid.Named("o4"), nodeid.Named("d")))
 	t.Run("the new key's proof signed by the retired key", func(t *testing.T) {
 		pops := r.pops(t, r.ctx)
 		for i, v := range r.succ.Validators {
-			if v.NodeID == "e" {
-				p, err := assignment.SignPoP(newKey(t, "b").signer, r.ctx, r.succ, "e")
+			if v.NodeID == nodeid.Named("e") {
+				p, err := assignment.SignPoP(newKey(t, nodeid.Named("b")).signer, r.ctx, r.succ, nodeid.Named("e"))
 				require.NoError(t, err)
 				pops[i] = p
 			}
@@ -197,7 +198,7 @@ func TestABindingReplacementNeedsFreshAttemptBoundProofs(t *testing.T) {
 func rebindingPrimaryWorld(t *testing.T) *lifecycleWorld {
 	t.Helper()
 	w := &lifecycleWorld{keys: map[string]keyed{}, policy: testPolicy, body: [32]byte{1}}
-	old := []keyed{newKey(t, "a"), newKey(t, "b"), newKey(t, "c"), newKey(t, "d")}
+	old := []keyed{newKey(t, nodeid.Named("a")), newKey(t, nodeid.Named("b")), newKey(t, nodeid.Named("c")), newKey(t, nodeid.Named("d"))}
 	infos := make([]*types.NodeInfo, len(old))
 	for i, k := range old {
 		infos[i] = k.info
@@ -206,16 +207,16 @@ func rebindingPrimaryWorld(t *testing.T) *lifecycleWorld {
 	cur, _ := currentPDR(t)
 	cur.Validators = infos
 	w.current = cur
-	w.kRoot = []epochtrust.RootMember{{NodeID: "r1"}, {NodeID: "r2"}, {NodeID: "r3"}, {NodeID: "r4"}}
+	w.kRoot = []epochtrust.RootMember{{NodeID: nodeid.Named("r1")}, {NodeID: nodeid.Named("r2")}, {NodeID: nodeid.Named("r3")}, {NodeID: nodeid.Named("r4")}}
 	for i := range w.kRoot {
 		w.kRoot[i].Key, w.kRoot[i].Weight = bytes.Repeat([]byte{byte(10 + i)}, 33), 1
 	}
-	w.k = identitiesFor(w.kRoot, cur, []epochtrust.Binding{bind("r1", "a"), bind("r2", "b"), bind("r3", "c"), bind("r4", "d")}, "")
+	w.k = identitiesFor(w.kRoot, cur, []epochtrust.Binding{bind(nodeid.Named("r1"), nodeid.Named("a")), bind(nodeid.Named("r2"), nodeid.Named("b")), bind(nodeid.Named("r3"), nodeid.Named("c")), bind(nodeid.Named("r4"), nodeid.Named("d"))}, "")
 	w.baseHash = mustAssignment(t, cur, w.k)
 	w.auth = authFor(5, w.body[:], w.baseHash, w.k)
-	e := newKey(t, "e")
-	w.keys["e"] = e
-	w.jRoot, w.jBindings = w.kRoot, []epochtrust.Binding{bind("r1", "a"), bind("r2", "b"), bind("r3", "c"), bind("r4", "e")}
+	e := newKey(t, nodeid.Named("e"))
+	w.keys[nodeid.Named("e")] = e
+	w.jRoot, w.jBindings = w.kRoot, []epochtrust.Binding{bind(nodeid.Named("r1"), nodeid.Named("a")), bind(nodeid.Named("r2"), nodeid.Named("b")), bind(nodeid.Named("r3"), nodeid.Named("c")), bind(nodeid.Named("r4"), nodeid.Named("e"))}
 	succ, err := epochtrust.NewSuccessor(cur, []*types.NodeInfo{old[0].info, old[1].info, old[2].info, e.info})
 	require.NoError(t, err)
 	w.jSucc, w.jIDs = succ, identitiesFor(w.jRoot, succ, w.jBindings, "")

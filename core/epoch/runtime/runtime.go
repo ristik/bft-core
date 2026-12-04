@@ -75,9 +75,9 @@ type Config struct {
 	// UTBGenesis makes the genesis epoch a UTB epoch: the deployment endorses the signed trust-base entry from its first handoff, and every activation
 	// must carry the UTB protocol tuple.
 	UTBGenesis bool
-	// MemberCeiling, when positive, refuses at admission a handoff whose committee has more members (ErrMemberCeiling). Zero is the native
-	// bound only. A deployment that carries the B1 registry sets evmassign.B1MaxValidators (the registry's gas-priced 16): a larger committee
-	// could not be imported by the installed registry, so it must not be admitted. A no-EVM deployment leaves it zero.
+	// MemberCeiling, when positive, refuses the activation of an epoch with more members (ErrMemberCeiling). A shard node with the B1 registry
+	// sets assignment.B1MaxValidators, which its registry imports at most. A root leaves it zero: it refuses such a committee at the Freeze, by the
+	// chain's own configuration (assignment.VerifyInstalledWith), and after the commit record a local setting may not refuse it any more (#1495).
 	MemberCeiling int
 }
 
