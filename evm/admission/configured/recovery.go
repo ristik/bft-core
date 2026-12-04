@@ -868,9 +868,24 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 	}); ok {
 		bindingCtx = historical.HistoricalContext(ctx)
 	}
-	err = shardnode.RetryBlockBinding(bindingCtx, func(ctx context.Context) error {
-		return r.Executor.CheckBlockBinding(ctx, b, p)
-	})
+	verify := func() (shardnode.Status, error) { return r.Executor.Verify(bindingCtx, b, p) }
+	bind := func(ctx context.Context) error { return r.Executor.CheckBlockBinding(ctx, b, p) }
+	if executor, ok := r.Executor.(interface {
+		VerifyFetched(context.Context, shardnode.Block, shardnode.RoundParams) (shardnode.Status, error, error)
+	}); ok {
+		bind = func(ctx context.Context) error {
+			status, verifyErr, bindingErr := executor.VerifyFetched(ctx, b, p)
+			if bindingErr == nil {
+				retry := verify
+				verify = func() (shardnode.Status, error) {
+					verify = retry
+					return status, verifyErr
+				}
+			}
+			return bindingErr
+		}
+	}
+	err = shardnode.RetryBlockBinding(bindingCtx, bind)
 	if err != nil {
 		if errors.Is(err, shardnode.ErrBlockBindingUnavailable) {
 			if r.Log != nil {
@@ -880,7 +895,7 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 		}
 		return none(fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryInvalid, b.Hash, err))
 	}
-	if err := r.status(ctx, fmt.Sprintf("fetched Verify %d/%x", b.Number, b.Hash), func() (shardnode.Status, error) { return r.Executor.Verify(bindingCtx, b, p) }); err != nil {
+	if err := r.status(ctx, fmt.Sprintf("fetched Verify %d/%x", b.Number, b.Hash), func() (shardnode.Status, error) { return verify() }); err != nil {
 		return none(err)
 	}
 	return b, p, nil

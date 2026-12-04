@@ -164,6 +164,11 @@ func TestB1BuildSealsTheLocallyDerivedUpdate(t *testing.T) {
 		status, err := a.Verify(verifyCtx, block, p)
 		require.Equal(t, shardnode.StatusSyncing, status, "historical %t", replay)
 		require.ErrorIs(t, err, recordsfeed.ErrUnavailable)
+		require.ErrorIs(t, a.CheckBlockBinding(verifyCtx, block, p), shardnode.ErrBlockBindingUnavailable)
+		_, verifyErr, bindingErr := a.VerifyFetched(verifyCtx, block, p)
+		require.NoError(t, verifyErr)
+		require.ErrorIs(t, bindingErr, shardnode.ErrBlockBindingUnavailable)
+		require.ErrorIs(t, bindingErr, recordsfeed.ErrUnavailable)
 	}
 	require.Equal(t, 2, imported, "an unjudged block imports no payload")
 	f.Pair.Records = available

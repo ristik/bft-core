@@ -872,6 +872,23 @@ func (a *Adapter) Seal(ctx context.Context, id shardnode.BuildID) (shardnode.Blo
 // a candidate, so a leader cannot consume journal capacity with arbitrary
 // claimed hashes. This does not import the payload or move forkchoice.
 func (a *Adapter) CheckBlockBinding(ctx context.Context, b shardnode.Block, p shardnode.RoundParams) error {
+	return a.checkBlockBinding(ctx, b, p, nil)
+}
+
+// VerifyFetched binds and submits one historical block in the same call. The
+// derived input stays local to these exact block, parent and certificate bytes.
+// Binding errors are returned separately so recovery can retry missing sources
+// without mistaking them for an execution verdict.
+func (a *Adapter) VerifyFetched(ctx context.Context, b shardnode.Block, p shardnode.RoundParams) (status shardnode.Status, verifyErr, bindingErr error) {
+	var input rootinput.ResultV2
+	if err := a.checkBlockBinding(ctx, b, p, &input); err != nil {
+		return shardnode.StatusInvalid, nil, err
+	}
+	status, verifyErr = a.verify(ctx, b, p, &input)
+	return status, verifyErr, nil
+}
+
+func (a *Adapter) checkBlockBinding(ctx context.Context, b shardnode.Block, p shardnode.RoundParams, bound *rootinput.ResultV2) error {
 	envelope, err := DecodeBlock(b)
 	if err != nil {
 		return err
@@ -914,7 +931,7 @@ func (a *Adapter) CheckBlockBinding(ctx context.Context, b shardnode.Block, p sh
 	}
 	input, err := a.deriveV2(ctx, p, p.AuthorizingCertificate, p.AuthorizingTechnicalRecord)
 	if err != nil {
-		if errors.Is(err, ErrParentWitnessUnavailable) || errors.Is(err, ErrParentWitnessBudget) || errors.Is(err, ErrParentWitnessStopped) || errors.Is(err, ErrParentWitnessSuperseded) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, ErrParentWitnessUnavailable) || errors.Is(err, ErrParentWitnessBudget) || errors.Is(err, ErrParentWitnessStopped) || errors.Is(err, ErrParentWitnessSuperseded) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || sourceUnavailable(err) {
 			return fmt.Errorf("%w: %w", shardnode.ErrBlockBindingUnavailable, err)
 		}
 		return fmt.Errorf("engineapi: block binding authorizing pair: %w", err)
@@ -975,6 +992,9 @@ func (a *Adapter) CheckBlockBinding(ctx context.Context, b shardnode.Block, p sh
 	if computed := header.Hash(); computed != common.Hash(payload.BlockHash) {
 		return fmt.Errorf("engineapi: raw payload block hash %x is not its computed header hash %x", payload.BlockHash, computed)
 	}
+	if bound != nil {
+		*bound = input
+	}
 	return nil
 }
 
@@ -982,6 +1002,10 @@ func (a *Adapter) CheckBlockBinding(ctx context.Context, b shardnode.Block, p sh
 // configuration and checked genesis snapshot. It compares the canonical bytes and header commitment
 // before asking the execution client to execute. The follower never re-selects from its own inbox.
 func (a *Adapter) Verify(ctx context.Context, b shardnode.Block, p shardnode.RoundParams) (shardnode.Status, error) {
+	return a.verify(ctx, b, p, nil)
+}
+
+func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.RoundParams, bound *rootinput.ResultV2) (shardnode.Status, error) {
 	if len(b.Raw) == 0 {
 		if a.verifier != nil && a.verifier.B1 != nil {
 			return shardnode.StatusInvalid, ErrCompanionMissing
@@ -1047,21 +1071,26 @@ func (a *Adapter) Verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 		return shardnode.StatusInvalid, fmt.Errorf("engineapi: verifying round %d: %w", p.Round, err)
 	}
 
-	derived, err := a.deriveV2(ctx, p, uc, tr)
-	if err != nil {
-		if isParentWitnessAcquisitionError(err) {
-			if errors.Is(err, ErrParentWitnessUnavailable) {
-				return shardnode.StatusSyncing, transientProofError{err}
+	var derived rootinput.ResultV2
+	if bound != nil {
+		derived = *bound
+	} else {
+		derived, err = a.deriveV2(ctx, p, uc, tr)
+		if err != nil {
+			if isParentWitnessAcquisitionError(err) {
+				if errors.Is(err, ErrParentWitnessUnavailable) {
+					return shardnode.StatusSyncing, transientProofError{err}
+				}
+				return shardnode.StatusSyncing, fmt.Errorf("engineapi: acquiring parent witness for round %d: %w", p.Round, err)
 			}
-			return shardnode.StatusSyncing, fmt.Errorf("engineapi: acquiring parent witness for round %d: %w", p.Round, err)
+			if sourceUnavailable(err) {
+				// The root log the import is derived from is not available here yet (a non-active follower asks only mirrors, which may not
+				// hold it yet): this node cannot judge the block, it has not found it invalid. Reported as syncing, so recovery retries
+				// instead of stopping on a finalized-branch conflict (bft-core#1067, case 1).
+				return shardnode.StatusSyncing, fmt.Errorf("engineapi: the root log for round %d is not available yet: %w", p.Round, err)
+			}
+			return shardnode.StatusInvalid, fmt.Errorf("engineapi: authenticating the bound certificate for round %d: %w", p.Round, err)
 		}
-		if sourceUnavailable(err) {
-			// The root log the import is derived from is not available here yet (a non-active follower asks only mirrors, which may not
-			// hold it yet): this node cannot judge the block, it has not found it invalid. Reported as syncing, so recovery retries
-			// instead of stopping on a finalized-branch conflict (bft-core#1067, case 1).
-			return shardnode.StatusSyncing, fmt.Errorf("engineapi: the root log for round %d is not available yet: %w", p.Round, err)
-		}
-		return shardnode.StatusInvalid, fmt.Errorf("engineapi: authenticating the bound certificate for round %d: %w", p.Round, err)
 	}
 
 	// The leader published bytes; this node derived bytes. They must be the same bytes. This is
