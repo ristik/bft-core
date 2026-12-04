@@ -1,6 +1,6 @@
 module github.com/unicitynetwork/bft-core
 
-go 1.24.0
+go 1.24.13
 
 require (
 	github.com/ainvaltin/httpsrv v0.3.1
