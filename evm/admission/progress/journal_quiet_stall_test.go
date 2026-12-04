@@ -95,8 +95,11 @@ func TestEvictSupersededQuietObservationsKeepsNewestPerRecordAndAuthorizations(t
 
 	var n int
 	require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
-		var err error
-		n, err = evictSupersededObservations(tx.Bucket(bucketName), nil, 0, 0, false, nil, nil)
+		jx, err := s.journalTx(tx, tx.Bucket(bucketName))
+		if err != nil {
+			return err
+		}
+		n, err = evictSupersededObservations(tx.Bucket(bucketName), jx, nil, 0, 0, false, nil, nil)
 		return err
 	}))
 	require.Equal(t, 2, n)

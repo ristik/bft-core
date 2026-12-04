@@ -51,6 +51,8 @@ type FrontierWorker struct {
 	auditCursor        uint64
 	lastCapacityWarn   time.Time
 	lastNoProgressWarn time.Time
+	// PageLockWait is how long a catch-up page's advance waits for a pass in progress; zero is five seconds.
+	PageLockWait time.Duration
 	// advancing serializes frontier advances: the worker's own passes and Advance from a long catch-up (#769) would otherwise
 	// invalidate each other's planned coverage (frontier.ErrStale) on every pass. It also guards the policy state below: a policy
 	// switch is adopted only between advances.
@@ -140,7 +142,54 @@ func (w *FrontierWorker) pass(ctx context.Context, mark func(string)) error {
 	if err != nil {
 		return err
 	}
-	return w.advance(ctx, mark, passCoverage)
+	return w.advance(ctx, mark, passCoverage, true)
+}
+
+// ErrFrontierBusy is what AdvancePage returns when the worker holds the advance lock: the page's optional advance does not wait for it.
+var ErrFrontierBusy = errors.New("archive wiring: the frontier worker is advancing")
+
+// lock takes the advance lock, waiting no longer than ctx: sync.Mutex cannot observe a context, so it polls.
+func (w *FrontierWorker) lock(ctx context.Context) error {
+	for wait := time.Millisecond; ; wait = min(2*wait, 50*time.Millisecond) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if w.advancing.TryLock() {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+	}
+}
+
+// defaultPageLockWait is how long AdvancePage waits for a worker that is advancing: a worker pass under a catch-up's load lasts seconds, and a page
+// that never gets the lock leaves the journal to the worker's own pace (4 or 16 blocks per pass), which is what filled it.
+const defaultPageLockWait = 5 * time.Second
+
+// AdvancePage is the optional advance after an admitted catch-up page (bft-core#1481): at most max blocks (never raised by the busy
+// journal's adaptive size, which only the background pass has). It waits for a worker that is advancing no longer than PageLockWait (default 5 s) and
+// never past its call (ErrFrontierBusy then), and does not run for a call that has no time left. The worker's passes cover what it leaves.
+func (w *FrontierWorker) AdvancePage(ctx context.Context, max int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	wait := w.PageLockWait
+	if wait <= 0 {
+		wait = defaultPageLockWait
+	}
+	waited, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	if err := w.lock(waited); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return ErrFrontierBusy
+	}
+	defer w.advancing.Unlock()
+	return w.advanceLocked(ctx, max)
 }
 
 // Advance covers and prunes up to max consecutive certified blocks above the frontier, as a pass does after its audit, under the same
@@ -148,19 +197,31 @@ func (w *FrontierWorker) pass(ctx context.Context, mark func(string)) error {
 // two replicas. A long catch-up (#769) calls it after each admitted page so that the journal stays inside its limits. It does not
 // advance past a block it cannot cover; that is not an error unless no block is covered and the first one is missing.
 func (w *FrontierWorker) Advance(ctx context.Context, max int) error {
-	w.advancing.Lock()
+	if err := w.lock(ctx); err != nil {
+		return err
+	}
 	defer w.advancing.Unlock()
+	return w.advanceLocked(ctx, max)
+}
+
+func (w *FrontierWorker) advanceLocked(ctx context.Context, max int) error {
 	if err := w.syncPolicy(ctx); err != nil {
 		return err
 	}
 	if !w.configValid() || max <= 0 {
 		return ErrConfig
 	}
-	return w.advance(ctx, func(string) {}, max)
+	return w.advance(ctx, func(string) {}, max, false)
 }
 
 // advance runs under w.advancing.
-func (w *FrontierWorker) advance(ctx context.Context, mark func(string), max int) error {
+func (w *FrontierWorker) advance(ctx context.Context, mark func(string), max int, adaptive bool) error {
+	// The advance's context covers every replica read it makes, the check of the existing anchor's copies first (bft-core#1481): the installed
+	// policy was built with a context that is never canceled.
+	if cache := w.readBacks(); cache != nil {
+		cache.begin(ctx)
+		defer cache.clear()
+	}
 	err := w.Journal.VerifyFrontierCopies(ctx, w.Context, w.Limits)
 	mark("verifyCopies")
 	if err != nil {
@@ -180,7 +241,7 @@ func (w *FrontierWorker) advance(ctx context.Context, mark func(string), max int
 		return err
 	}
 	w.warnCapacity(ctx, image)
-	if max == passCoverage {
+	if adaptive {
 		usage := JournalUsage{CandidatesUsed: len(image.Candidates), CandidatesCap: w.Limits.Candidates, ObservationsUsed: len(image.Observations),
 			ObservationsCap: w.Limits.Observations, BytesUsed: image.Bytes, BytesCap: w.Limits.Bytes}
 		if usage.Percent() >= publisherBusyPercent {
