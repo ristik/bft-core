@@ -205,8 +205,9 @@ to make verification easier. Startup races retry through restart policies;
 persistent restart loops are failures, not readiness.
 
 Configure host nginx with [nginx.conf.example](nginx.conf.example) and the
-[faucet nginx example](faucet/nginx.conf.example); provide real names and TLS
-certificates, `nginx -t`, then reload. Only open host TCP 443 (80 for certificate
+[faucet nginx example](faucet/nginx.conf.example). Set the RPC example's chain
+ID from `manifest.json` to publish `/rpc/<chain-id>`. Provide real names and TLS
+certificates, run `nginx -t`, then reload. Only open host TCP 443 (80 for certificate
 renewal if needed), with SSH restricted to operators. Do not publish 8545/8088/9090.
 The bridged faucet and edge subnets (`--faucet-subnet`, `--edge-subnet`; default
 172.30.88.0/24 and 172.30.89.0/24) must be unused: generate.py refuses, before any key
@@ -245,7 +246,7 @@ docker compose -f G/compose.yaml --project-directory G up -d --no-deps signer
 public_routes.py G --hostname NAME [--web-root /var/www/pos-staging]
 ```
 
-`public_routes.py` writes `G/public/nginx/{zones,routes}.conf` (/rpc, /aggregator,
+`public_routes.py` writes `G/public/nginx/{zones,routes}.conf` (/rpc/<chain-id>, /rpc, /aggregator,
 /api/v1/trustbases, /faucet/ with /api/network and /api/claim, /demo/, /release/); its docstring has
 the install steps. Publishing the native bridge v2 files (`G/bridge/nb2/public/`) is
 bft-core#1178; the protocol 6/7 bridge's /lockproof/ and /bridge/ routes were removed with
@@ -389,8 +390,12 @@ interval with that pin.
 
 Set `--pos-cadence-rounds 400 --pos-cadence-seconds 300`
 for the public stage and its private rehearsal. For a public generation pass
-the site's RPC URL as `--public-rpc-url`. The existing
-`--captcha-secret-file` must be a regular file with UID 10001 and mode 0400.
+the site's origin or `/rpc` URL as `--public-rpc-url`. The generator appends the
+decimal chain ID and puts the wallet URL in the faucet's `/api/network`, the
+release `manifest.json` under `rpc_url` and `nb2-release.json` under
+`package.rpcUrl`. The generated nginx routes and the gateway both refuse the
+other generations' `/rpc/<chain-id>` paths. Scripts and the demo can use `/rpc`.
+The `--captcha-secret-file` must be a regular file with UID 10001 and mode 0400.
 This profile mounts it directly. Use a different path with a fixture secret for
 the private rehearsal.
 

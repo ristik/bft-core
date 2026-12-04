@@ -14,6 +14,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 import operator_rpc
 import pos
@@ -452,6 +453,16 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         'secrets':{'faucet_keystore':{'file':'./faucet-secrets/keystore.json'},'faucet_password':{'file':'./faucet-secrets/password'},
                    'hcaptcha_secret':{'file':str(captcha_secret_file)}}}
 
+def wallet_rpc_url(url, chain_id):
+    endpoint = urlsplit(url)
+    path = f'/rpc/{chain_id}'
+    if (endpoint.scheme not in ('http', 'https') or not endpoint.hostname or endpoint.username is not None
+            or endpoint.query or endpoint.fragment or endpoint.path.rstrip('/') not in ('', '/rpc', path)
+            or any(c.isspace() for c in url) or '\\' in url):
+        raise ValueError(f'--public-rpc-url must be an HTTP(S) origin, /rpc, or {path}')
+    return endpoint._replace(path=path).geturl()
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--out',required=True,type=Path)
@@ -485,7 +496,7 @@ def main():
     p.add_argument('--captcha-secret-file',required=True,type=Path)
     p.add_argument('--public-p2p-ip', type=ipaddress.IPv4Address,
         help='public IPv4 assigned to this Docker host; publish and announce only VR root and shard P2P')
-    p.add_argument('--public-rpc-url',help='wallet-facing RPC URL to advertise from the faucet')
+    p.add_argument('--public-rpc-url',help='public RPC origin or /rpc URL, advertised to wallets as /rpc/<chain-id>')
     p.add_argument('--faucet-payout',default=FAUCET_PAYOUT,help=f'UCT per faucet claim, decimal (default {FAUCET_PAYOUT}): the signer\'s payout and the guard\'s check of it')
     p.add_argument('--faucet-balance',default=FAUCET_BALANCE,help=f'the faucet account\'s genesis balance, UCT, decimal (default {FAUCET_BALANCE})')
     p.add_argument('--funder-balance',default=FUNDER_BALANCE,help=f'the funder account\'s genesis balance, UCT, decimal (default {FUNDER_BALANCE}): it pays every transfer of the package\'s tools, so the faucet key stays the signer\'s alone')
@@ -515,6 +526,7 @@ def main():
         faucet=faucet_settings(a.faucet_payout,a.faucet_balance,a.faucet_daily_claims,a.faucet_per_ip_limit)
         funder_wei=uct_wei(a.funder_balance,'--funder-balance')
         subnets=bridged_subnets(a.faucet_subnet,a.edge_subnet)
+        public_rpc = wallet_rpc_url(a.public_rpc_url, a.chain_id) if a.public_rpc_url is not None else None
     except ValueError as e: p.error(str(e))
     if a.public_p2p_ip and (not a.vr_pos or not a.public_p2p_ip.is_global or a.public_p2p_ip.is_multicast):
         p.error('--public-p2p-ip requires --vr-pos and a globally routable unicast IPv4 address on the host')
@@ -884,7 +896,7 @@ def main():
         network.update(chain_id=a.chain_id,genesis_hash='0x'+block,funding_address=faucet_address,
             validator_rpc_urls=[f'http://ureth{i}:8545' for i in range(1,a.validators+1)],captcha_sitekey=a.captcha_sitekey,
             trusted_proxy_ip=subnets['faucet']['gateway'],**faucet['network'])
-        if a.public_rpc_url: network['public_rpc_url']=a.public_rpc_url
+        if public_rpc: network['public_rpc_url']=public_rpc
         write(out/'network/network.json',network)
         if not vr_info: flags=[*flags,'--unicity.genesis-commitment='+genesis_commitment(json.loads((home/'genesis.json').read_text()))]
         final=immutable(topology(out,a.validators,{'root':roots,'evm':evms},records['images'],a.captcha_sitekey,flags,max_gas,bool(genesis),a.rpc_bind,
@@ -912,6 +924,8 @@ def main():
             'config_sha256':{f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in network_files}}
         # deploy_nb2.py reads the spacing from here. A manifest without it predates the rule, and its vaults are deployed unpaced.
         manifest['nb2']={'seal_spacing_blocks':nb2_seal_spacing}
+        if public_rpc:
+            manifest['rpc_url'] = public_rpc
         if certified_interval_flags:
             manifest['evm_block']['certification'] = {
                 'policy': 'v1', 'minimum_ms': int(certified_interval_flags[1].removesuffix('ms')),
