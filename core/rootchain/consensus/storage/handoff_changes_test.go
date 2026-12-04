@@ -13,6 +13,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -325,9 +326,9 @@ func TestRotationKeepingTheNodeIDRefusesTheRetiredKey(t *testing.T) {
 	// The aggregator keeps its node id "agg-old" and gets a new key; EVM validator ev-a keeps its id with a new key too.
 	rotatedAgg := newEVMKey(t, a.oldKey.id)
 	rotated := aggregatorShard{conf: a.conf, key: a.key, oldKey: a.oldKey, nextKey: rotatedAgg}
-	rotatedEVM := newEVMKey(t, "ev-a")
+	rotatedEVM := newEVMKey(t, nodeid.Named("ev-a"))
 	// the replacing root entity takes over old-a's place and delegates the rotated ev-a (same id, new key); the others are unchanged
-	f.replacedRoot, f.replacementEVM = "old-a", "ev-a"
+	f.replacedRoot, f.replacementEVM = nodeid.Named("old-a"), nodeid.Named("ev-a")
 	f.nextKeys = []evmKey{rotatedEVM, f.oldKeys[1], f.oldKeys[2], f.oldKeys[3]}
 	succ, err := epochtrust.NewSuccessor(f.current, []*types.NodeInfo{f.nextKeys[0].info, f.nextKeys[1].info, f.nextKeys[2].info, f.nextKeys[3].info})
 	require.NoError(t, err)

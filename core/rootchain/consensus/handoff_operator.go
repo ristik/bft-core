@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 
@@ -1549,6 +1550,12 @@ func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, con
 	}
 	activation, ok := storage.PrepareActivationRound(round)
 	if !ok || body.earliest > activation {
+		level := slog.LevelDebug
+		if x.stallNotes.first("prepare", handoffStallKey{control.Epoch, intent.Attempt, fmt.Sprintf("%x", body.id)}) {
+			level = slog.LevelWarn
+		}
+		x.log.Log(context.Background(), level, "handoff: the accepted plan is not ordered yet, its body may not activate by the round that a Prepare gives now",
+			"round", round, "attempt", intent.Attempt, "activationRound", activation, "earliestActivation", body.earliest)
 		return nil, nil
 	}
 	id := body.id

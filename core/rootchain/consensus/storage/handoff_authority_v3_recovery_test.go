@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
@@ -37,7 +38,7 @@ func (f *v3Freeze) companionWith(t *testing.T, r handoffstate.OrderedHandoffReco
 	message, err := EndorsementBytes(r)
 	require.NoError(t, err)
 	sigs := map[string]hex.Bytes{}
-	for _, name := range []string{"old-a", "old-b", "old-c"} {
+	for _, name := range []string{nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")} {
 		sig, err := f.signers[name].SignBytes(message)
 		require.NoError(t, err)
 		sigs[name] = sig

@@ -14,7 +14,8 @@ import (
 var ErrFreeze = errors.New("q3active: V3 freeze refused")
 
 // FreezeRules is storage.V3FreezeRules over the q3format body and receipt formats, for one chain: a V3 body is validated in full by
-// q3format and must carry exactly Config, and the receipts are checked against the body they name. The zero value accepts no body.
+// q3format, must carry exactly Config and must be one that every root can install, and the receipts are checked against the body they name.
+// The zero value accepts no body.
 type FreezeRules struct {
 	Config q3format.ProtocolConfig
 }
@@ -41,9 +42,15 @@ func (r FreezeRules) VerifyBody(raw []byte) (storage.V3Body, error) {
 	if b.Config != r.Config {
 		return storage.V3Body{}, fmt.Errorf("%w: the body's protocol tuple (revision %d) is not this chain's (revision %d)", ErrFreeze, b.Config.Revision, r.Config.Revision)
 	}
+	if len(b.StateSummary) != 32 { // the history and the trust base entry of the epoch carry it as a hash
+		return storage.V3Body{}, fmt.Errorf("%w: state summary of %d bytes", ErrFreeze, len(b.StateSummary))
+	}
 	members := make([]trust.RootMember, len(b.Members))
 	for i, m := range b.Members {
 		members[i] = trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight}
+	}
+	if err := trust.CheckNodeIDs(members, nil); err != nil {
+		return storage.V3Body{}, errors.Join(ErrFreeze, err)
 	}
 	operator, err := handoffstate.D4OperatorCandidateDigest(b.Members)
 	if err != nil {

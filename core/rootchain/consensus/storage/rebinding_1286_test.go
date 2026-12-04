@@ -9,6 +9,7 @@ import (
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -60,19 +61,19 @@ func TestTheRetiredEVMKeyOfARebindingCountsNothingInTheNextShardEpoch(t *testing
 	p := installPendingRebinding(t)
 	si := mustBlock(t, p.store, 7).ShardState.States[p.f.shard]
 	require.NotEqual(t, si.TR.Epoch, si.IR.Epoch, "J is installed and not acknowledged")
-	err := si.ValidRequest(&certification.BlockCertificationRequest{PartitionID: 8, NodeID: "ev-d",
+	err := si.ValidRequest(&certification.BlockCertificationRequest{PartitionID: 8, NodeID: nodeid.Named("ev-d"),
 		InputRecord: &types.InputRecord{Version: 1, Epoch: si.TR.Epoch}})
 	require.ErrorIs(t, err, ErrNodeNotInTrustBase)
-	require.False(t, si.IsMember("ev-d"))
-	_, err = si.SignerWeight("ev-d")
+	require.False(t, si.IsMember(nodeid.Named("ev-d")))
+	_, err = si.SignerWeight(nodeid.Named("ev-d"))
 	require.Error(t, err, "no signing weight for the retired key")
-	require.True(t, si.IsMember("ev-e"))
-	w, err := si.SignerWeight("ev-e")
+	require.True(t, si.IsMember(nodeid.Named("ev-e")))
+	w, err := si.SignerWeight(nodeid.Named("ev-e"))
 	require.NoError(t, err)
 	require.Positive(t, w)
 	// and after a restart (derived from committed history) the same holds
 	s, err := New(crypto.SHA256, p.f.store.storage, p.f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	si = mustBlock(t, s, 7).ShardState.States[p.f.shard]
-	require.False(t, si.IsMember("ev-d"))
+	require.False(t, si.IsMember(nodeid.Named("ev-d")))
 }

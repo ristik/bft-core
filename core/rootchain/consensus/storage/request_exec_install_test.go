@@ -10,6 +10,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -49,7 +50,7 @@ func checkPendingAcknowledgement(t *testing.T, rebind bool) {
 	f.useRealOrchestration(t)
 	f.installShard(t, f.current, func(si *ShardInfo) {
 		si.IR.BlockHash = bytes.Clone(f.parent)
-		si.Fees["ev-a"] = 7
+		si.Fees[nodeid.Named("ev-a")] = 7
 		var err error
 		si.TR.FeeHash, err = si.feeHash(crypto.SHA256)
 		require.NoError(t, err)

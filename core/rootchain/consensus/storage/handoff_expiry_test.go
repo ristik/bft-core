@@ -12,6 +12,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -80,7 +81,7 @@ func TestHandoffExpiryAuthorityAndVectors(t *testing.T) {
 	_, err = applyHandoffRecord(parent, early.Bytes(), network, epoch, early.OrderedRound, auth, proof)
 	require.ErrorIs(t, err, ErrHandoffRecord, "expiry proof cannot replace early old-set signatures")
 	early.FrozenID = make([]byte, 32)
-	signatures := f.abortCompanion(t, early, "old-a", "old-b", "old-c")
+	signatures := f.abortCompanion(t, early, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))
 	signed, err := applyHandoffRecord(parent, early.Bytes(), network, epoch, early.OrderedRound, auth, signatures)
 	require.NoError(t, err)
 	require.Equal(t, "signed_abort", HandoffTerminalOutcome(signed))
@@ -146,7 +147,7 @@ func TestLegacyEndorsedRefusesExpiryCompanion(t *testing.T) {
 	committed, err := applyHandoffRecord(parent, commit.Bytes(), network, epoch, late, f.store.handoffAuth, nil)
 	require.NoError(t, err, "a legacy H may be ordered past F+24")
 	require.Equal(t, "commit", HandoffTerminalOutcome(committed))
-	signed, err := applyHandoffRecord(parent, abort.Bytes(), network, epoch, late, f.store.handoffAuth, f.abortCompanion(t, abort, "old-a", "old-b", "old-c"))
+	signed, err := applyHandoffRecord(parent, abort.Bytes(), network, epoch, late, f.store.handoffAuth, f.abortCompanion(t, abort, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")))
 	require.NoError(t, err)
 	require.Equal(t, "signed_abort", HandoffTerminalOutcome(signed))
 	require.Zero(t, signed.ProtectedBlocks)

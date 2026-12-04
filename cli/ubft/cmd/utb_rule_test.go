@@ -63,7 +63,7 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 	}
 
 	for _, rule := range []bool{false, true} {
-		rt, err := newRootQ3Runtime(memorydb.New(), tb, true, rule, false)
+		rt, err := newRootQ3Runtime(memorydb.New(), tb, true, rule)
 		require.NoError(t, err)
 		cfg, err := rt.Signing(1)
 		require.NoError(t, err)

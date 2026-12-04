@@ -225,3 +225,29 @@ generations latch the rule at genesis
 Implemented in bft-core#1398 (design note revision 2, reviewed before the
 owner decision). Operator view: [root-handoff-abort.md](../operations/root-handoff-abort.md#endorsed-expiry).
 
+
+## Amendment: only a committee that every root can install (#1495)
+
+Nothing can be aborted after H, so everything that the installation of the
+next epoch requires of the successor body is checked before H: by each root
+before it accepts or endorses a plan, and by block validation of the Freeze.
+
+- On a chain with the V3 rules the body is version 3 and carries exactly the
+  chain's protocol tuple. A chain that has already done a version 2 handoff
+  therefore can't do another one after its roots enable the V3 rules
+  (`--q3-lane`). Such a chain has to be regenerated.
+- Every node ID, of a root member and of an EVM validator, is the canonical
+  text of a peer ID.
+- On a chain with the registry the committee has at most 16 members, which
+  is what the registry can import. The rule applies where the installed EVM
+  shard configuration has `validator_coupling=true`, as every chain with the
+  registry does. The root state commits to that configuration and no epoch
+  change alters the parameter, so all roots decide alike. The root flag
+  `--b1-registry`, which set the ceiling before, has no effect.
+- With a validator registry the same rules apply to the output that the roots
+  derive. No intent exists for an output that fails them, so no honest root
+  certifies or prepares it, and a Freeze of it is refused. The epoch doesn't
+  change until the registry publishes an output that passes. The election
+  would pick the same validator again, so the registry itself has to refuse
+  such a node ID when a validator registers or rebinds. That is a change of
+  the contract, and takes effect with the next generation.

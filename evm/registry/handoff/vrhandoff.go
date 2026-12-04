@@ -211,7 +211,7 @@ func UnsignedCandidate(rc RootContext, o Output) (rootregistry.CandidateV6, erro
 		return c, errors.Join(ErrIntent, err)
 	}
 	rules := weightvalidation.EVMRules(weightvalidation.ModeWeighted)
-	if err := errors.Join(assignment.ValidateSuccessorWith(rules, rc.Installed, succ), epochtrust.ValidateCoupling(root, succ, bindings),
+	if err := errors.Join(assignment.ValidateSuccessorWith(rules, rc.Installed, succ), epochtrust.CheckNodeIDs(root, succ), epochtrust.ValidateCoupling(root, succ, bindings),
 		assignment.ValidateIdentities(j, root, succ, bindings)); err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -78,7 +79,7 @@ func newFixture(t *testing.T) *fixture {
 	f.dep = rootregistry.Deployment{RootNetwork: network, NetworkWord: vrschema.Keccak([]byte("net")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry,
 		RegistryCode: vrschema.Keccak([]byte("vr code"))}
 	for i := uint64(1); i <= 5; i++ {
-		f.members[i] = member{root: "root-" + string(rune('0'+i)), evm: "evm-" + string(rune('0'+i)), rk: mkKey(t, byte(i)), ek: mkKey(t, byte(20+i))}
+		f.members[i] = member{root: nodeid.Named("root-" + string(rune('0'+i))), evm: nodeid.Named("evm-" + string(rune('0'+i))), rk: mkKey(t, byte(i)), ek: mkKey(t, byte(20+i))}
 	}
 	var infos []*types.NodeInfo
 	for i := uint64(1); i <= 4; i++ {

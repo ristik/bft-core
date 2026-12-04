@@ -243,6 +243,9 @@ func (a *v1HandoffAuthority) VerifyFreeze(r handoffstate.OrderedHandoffRecord, c
 		if member.Weight != 1 {
 			return nil, ErrHandoffRecord
 		}
+		if err := trust.CheckNodeID(member.NodeID); err != nil {
+			return nil, errors.Join(ErrHandoffRecord, err)
+		}
 	}
 	if proof.Version == 2 {
 		if err := a.verifyAssignmentBinding(r, proof, body); err != nil {

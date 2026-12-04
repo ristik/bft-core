@@ -18,6 +18,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -43,7 +44,7 @@ func (f *assignmentFixture) seedFees(t *testing.T) {
 	t.Helper()
 	f.installShard(t, f.current, func(si *ShardInfo) {
 		si.IR.BlockHash = bytes.Clone(f.parent)
-		si.Fees["ev-a"] = 7
+		si.Fees[nodeid.Named("ev-a")] = 7
 		var err error
 		si.TR.FeeHash, err = si.feeHash(crypto.SHA256)
 		require.NoError(t, err)
@@ -214,13 +215,13 @@ func TestEVMAssignmentActivatesOnceFromCommittedHistoryAndSurvivesRestart(t *tes
 		trHash, err := si.TR.Hash()
 		require.NoError(t, err)
 		require.Equal(t, h.successorT, trHash, rounds+": the installed TR is exactly the one H committed")
-		require.Contains(t, si.nodeIDs, "ev-e", rounds)
-		require.NotContains(t, si.nodeIDs, "ev-d", rounds+": a retired key is not in the shard's trust base")
-		require.ErrorIs(t, si.Verify("ev-d", func(abcrypto.Verifier) error { return nil }), ErrNodeNotInTrustBase, rounds)
+		require.Contains(t, si.nodeIDs, nodeid.Named("ev-e"), rounds)
+		require.NotContains(t, si.nodeIDs, nodeid.Named("ev-d"), rounds+": a retired key is not in the shard's trust base")
+		require.ErrorIs(t, si.Verify(nodeid.Named("ev-d"), func(abcrypto.Verifier) error { return nil }), ErrNodeNotInTrustBase, rounds)
 		var prev map[string]uint64
 		require.NoError(t, types.Cbor.Unmarshal(si.PrevEpochFees, &prev), rounds)
-		require.EqualValues(t, 7, prev["ev-a"], rounds+": the retired epoch's fees are rolled exactly once")
-		require.Zero(t, si.Fees["ev-a"], rounds)
+		require.EqualValues(t, 7, prev[nodeid.Named("ev-a")], rounds+": the retired epoch's fees are rolled exactly once")
+		require.Zero(t, si.Fees[nodeid.Named("ev-a")], rounds)
 	}
 	check(first, "activation block")
 	for round := uint64(8); round <= 10; round++ {
@@ -229,7 +230,7 @@ func TestEVMAssignmentActivatesOnceFromCommittedHistoryAndSurvivesRestart(t *tes
 	// A restart reloads the new set, never the retired one.
 	s = restart()
 	check(mustBlock(t, s, 10), "after restart")
-	for _, retired := range []string{"ev-d"} {
+	for _, retired := range []string{nodeid.Named("ev-d")} {
 		require.NotContains(t, mustBlock(t, s, 10).ShardState.States[f.shard].nodeIDs, retired)
 	}
 }
@@ -376,8 +377,8 @@ func TestAbortThenRetryWithAnotherAssignmentInstallsOnlyTheRetry(t *testing.T) {
 	// Attempt 1 carries a different successor set and fresh proofs of possession.
 	f.pop.Attempt = 1
 	f.base = 5
-	f.nextKeys = []evmKey{f.oldKeys[0], f.oldKeys[1], f.oldKeys[2], newEVMKey(t, "ev-h")}
-	f.replacementEVM = "ev-h"
+	f.nextKeys = []evmKey{f.oldKeys[0], f.oldKeys[1], f.oldKeys[2], newEVMKey(t, nodeid.Named("ev-h"))}
+	f.replacementEVM = nodeid.Named("ev-h")
 	infos := make([]*types.NodeInfo, 0, 4)
 	for _, k := range f.nextKeys {
 		infos = append(infos, k.info)
@@ -418,8 +419,8 @@ func TestAbortThenRetryWithAnotherAssignmentInstallsOnlyTheRetry(t *testing.T) {
 	for _, n := range installed[f.shard].Validators {
 		ids = append(ids, n.NodeID)
 	}
-	require.Contains(t, ids, "ev-h", "only attempt 1's assignment is installed")
-	require.NotContains(t, ids, "ev-e", "the aborted attempt's assignment is never installed")
+	require.Contains(t, ids, nodeid.Named("ev-h"), "only attempt 1's assignment is installed")
+	require.NotContains(t, ids, nodeid.Named("ev-e"), "the aborted attempt's assignment is never installed")
 	require.EqualValues(t, 1, installed[f.shard].Epoch)
 	aborted, err := f.store.HandoffCandidate(first.freeze.NextBodyID)
 	require.NoError(t, err)
@@ -465,7 +466,7 @@ func (f *assignmentFixture) abortCompanionFor(t *testing.T, r handoffstate.Order
 	message, err := AbortEndorsementBytes(r)
 	require.NoError(t, err)
 	sigs := map[string]hex.Bytes{}
-	for _, name := range []string{"old-a", "old-b", "old-c"} {
+	for _, name := range []string{nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")} {
 		sig, err := f.signers[name].SignBytes(message)
 		require.NoError(t, err)
 		sigs[name] = sig
@@ -504,7 +505,7 @@ func TestAcknowledgementEndsThePendingStateAndRetiredKeysStayRefused(t *testing.
 	require.Equal(t, pending.ShardConfHash, acked.ShardConfHash)
 	var prev map[string]uint64
 	require.NoError(t, types.Cbor.Unmarshal(acked.PrevEpochFees, &prev))
-	require.EqualValues(t, 7, prev["ev-a"], "certifying the ack does not run the epoch switch again")
+	require.EqualValues(t, 7, prev[nodeid.Named("ev-a")], "certifying the ack does not run the epoch switch again")
 	f.addSuccessorBlock(t, s, 9, nil)
 
 	// After a restart the retired keys are still outside the trust base, so a
@@ -512,7 +513,7 @@ func TestAcknowledgementEndsThePendingStateAndRetiredKeysStayRefused(t *testing.
 	s, err = New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	si := mustBlock(t, s, 9).ShardState.States[f.shard]
-	for _, retired := range []string{"ev-d"} {
+	for _, retired := range []string{nodeid.Named("ev-d")} {
 		err = si.ValidRequest(&certification.BlockCertificationRequest{PartitionID: 8, NodeID: retired,
 			InputRecord: &types.InputRecord{Version: 1, Epoch: si.TR.Epoch}})
 		require.ErrorIs(t, err, ErrNodeNotInTrustBase, retired)
@@ -619,8 +620,8 @@ func TestARetryOfAnAbortedPrimaryCannotReuseItsElectionResult(t *testing.T) {
 
 	f.pop.Attempt = 1
 	f.base = 5
-	f.nextKeys = []evmKey{f.oldKeys[0], f.oldKeys[1], f.oldKeys[2], newEVMKey(t, "ev-h")}
-	f.replacementEVM = "ev-h"
+	f.nextKeys = []evmKey{f.oldKeys[0], f.oldKeys[1], f.oldKeys[2], newEVMKey(t, nodeid.Named("ev-h"))}
+	f.replacementEVM = nodeid.Named("ev-h")
 	infos := make([]*types.NodeInfo, 0, 4)
 	for _, k := range f.nextKeys {
 		infos = append(infos, k.info)
