@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Rehearse automatic expiry on a fresh four-validator private VR generation."""
 import argparse
+import base64
 """Four-root H6 expiry qualification on the disposable Compose generation."""
 import concurrent.futures
 import datetime as dt
@@ -27,7 +28,9 @@ def configure():
     for path in ("generation", "evidence", "gate", "proof_tool", "ubft", "cast"):
         parser.add_argument(path, type=lambda value: Path(value).resolve())
     parser.add_argument("--restart-root", type=int, choices=nodes, default=4)
-    parser.add_argument("--fresh-primary", action="store_true", help="complete a new primary after expiry")
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--fresh-primary", action="store_true", help="complete a new primary after expiry")
+    cases.add_argument("--late-commit", action="store_true", help="deliver a timely Commit proof to a root after the cutoff")
     args = parser.parse_args()
     if not args.generation.name.startswith("tn-h6-expiry-"):
         parser.error("requires a fresh generation created by the expiry launcher")
@@ -48,8 +51,8 @@ def save(path, data):
 def run(*args, timeout=8, check=True):
     return subprocess.run([str(a) for a in args], text=True, capture_output=True, check=check, timeout=timeout)
 
-def compose(*args, timeout=12):
-    return run("docker", "compose", "-f", generation / "compose.yaml", *args, timeout=timeout)
+def compose(*args, timeout=12, check=True):
+    return run("docker", "compose", "-f", generation / "compose.yaml", *args, timeout=timeout, check=check)
 
 def until(label, probe, seconds, interval=0.35):
     deadline = time.monotonic() + seconds
@@ -263,6 +266,76 @@ def captured(cap, kind):
     return first(found) if found else None
 
 
+def start_participants():
+    compose("up", "-d", "--no-deps", *(f"participant{i}" for i in nodes), timeout=90)
+
+
+def wait_install(rec, epoch):
+    def installed():
+        state = sample("await-install")
+        if any(state[i].get("status", {}).get("activeEpoch") != epoch for i in nodes):
+            return None
+        return rec.activation_record(1, epoch)
+
+    return until("installed successor activation", installed, 180)
+
+
+def abort_target(commit):
+    target = {key: commit[key] for key in ("network", "attempt")}
+    target["oldEpoch"] = commit["epoch"]
+    for key in ("predecessorBodyId", "nextBodyId"):
+        target[key] = base64.b64encode(bytes.fromhex(commit[key])).decode("ascii")
+    return target
+
+
+def late_commit(rec):
+    behind = restart_root
+    available = tuple(i for i in nodes if i != behind)
+    cap = Capture(["freeze", "commit", "abort"], 0, evidence, genesis_trust)
+    try:
+        gate_write("hold 3 1 0")
+        start_participants()
+        _, freeze = until("the committed Freeze", lambda: captured(cap, "freeze"), 740)
+        assert not cap.get("commit") and not cap.get("abort"), "an unexpected terminal record while Commit was held"
+        compose("stop", "-t", "2", f"root{behind}", timeout=12)
+        assert f"root{behind}" not in compose("ps", "--services", "--status", "running").stdout.split()
+        gate.unlink()
+        event("commit-gate-released", attempt=0, offline_root=behind)
+        _, commit = until("the timely Commit from the running roots", lambda: captured(cap, "commit"), 45)
+        assert commit["orderedRound"] < freeze["expiryRound"], commit
+        assert commit["frozenId"] == freeze["frozenId"] and commit["nextBodyId"] == freeze["nextBodyId"], commit
+        assert behind not in cap.get("commit") and not cap.get("abort"), "unexpected proof while the receiving root was offline"
+
+        def past_cutoff():
+            observed = sample("late-proof-offline")
+            return observed if all(root_tip(observed, i) >= freeze["expiryRound"] for i in available) else None
+
+        cutoff = until("the running roots pass the expiry round", past_cutoff, 120)
+        save("late-proof-cutoff.json", cutoff)
+        compose("start", f"root{behind}", timeout=20)
+        epoch = commit["epoch"] + 1
+        save("late-proof-activation.json", wait_install(rec, epoch))
+        target = abort_target(commit)
+        statuses = {}
+        for i in nodes:
+            status = get_ns(pids[i], "http://127.0.0.1:8002/api/v1/handoff/abort/status", target)
+            assert status["state"] == "too_late" and status["outcome"] == "commit", status
+            assert status["recordId"] == "0x" + commit["recordId"], status
+            statuses[i] = status
+        save("late-abort-status.json", statuses)
+        refused = compose("exec", "-T", f"root{behind}", "ubft", "root", "handoff", "abort",
+                          "--root-rpc", rec.root_rpc, "--network", commit["network"], "--old-epoch", commit["epoch"],
+                          "--attempt", commit["attempt"], "--predecessor-body-id", commit["predecessorBodyId"],
+                          "--next-body-id", commit["nextBodyId"], timeout=8, check=False)
+        assert refused.returncode != 0 and "handoff already committed" in refused.stderr, refused
+        save("late-abort-refusal.json", {"stdout": refused.stdout, "stderr": refused.stderr})
+        assert not cap.get("abort"), "both Commit and Abort were certified for the same attempt"
+        event("late-commit-pass", ordered=commit["orderedRound"], expiry=freeze["expiryRound"], late_root=behind)
+    finally:
+        cap.close()
+        save("capture-errors.json", {str(key): value for key, value in cap.errors.items()})
+
+
 def fresh_primary(rec, freeze, abort):
     result = freeze["stagedResult"]
     assert int(result, 16) and abort["closedResults"].count(result) == 1, (freeze, abort)
@@ -304,13 +377,7 @@ def fresh_primary(rec, freeze, abort):
         assert commit["nextBodyId"] == successor["nextBodyId"] and commit["frozenId"] == successor["frozenId"], commit
         assert commit["orderedRound"] < successor["expiryRound"], commit
         epoch = successor["epoch"] + 1
-        def installed():
-            if any(rec.root_view(i)["activeEpoch"] != epoch for i in nodes):
-                return None
-            return rec.activation_record(1, epoch)
-
-        activation = until("installed successor activation", installed, 120)
-        save("fresh-primary/activation.json", activation)
+        save("fresh-primary/activation.json", wait_install(rec, epoch))
 
         def utb_tip():
             tip, entry, _ = rehearsal.utb_history("fresh-primary", rehearsal.manifest["utb"]["genesis_id"])
@@ -339,12 +406,18 @@ def main():
     before_utb, before_id, before_bundle = rehearsal.utb_history("before", rehearsal.manifest["utb"]["genesis_id"])
     assert before_utb == 1
     payment("before")
+    if args.late_commit:
+        try:
+            late_commit(rec)
+        finally:
+            pool.shutdown(wait=True)
+        return
     cap = Capture(["freeze", "commit", "abort"], 0, evidence, genesis_trust)
     time.sleep(3)
     assert not cap.get("freeze") and not cap.get("commit") and not cap.get("abort"), "handoff record before the lane armed"
     gate_write("hold 3 1 0")
     try:
-        compose("up", "-d", "--no-deps", *(f"participant{i}" for i in nodes), timeout=90)
+        start_participants()
         def wait_freeze():
             data = sample("await-freeze")
             assert not cap.get("commit"), "a Commit committed while the attempt was held"

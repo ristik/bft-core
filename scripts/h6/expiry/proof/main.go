@@ -148,6 +148,7 @@ func capture(snapshot, trust, kind string, attempt uint64, output string) error 
 	out := map[string]any{
 		"network": r.Network, "epoch": r.Epoch, "attempt": r.Attempt, "phase": c.Phase, "kind": r.Kind,
 		"frozenId": hex.EncodeToString(r.FrozenID), "frozenParent": hex.EncodeToString(c.FrozenParent),
+		"predecessorBodyId": hex.EncodeToString(r.PredecessorBodyID), "activationRound": r.ActivationRound,
 		"nextBodyId": hex.EncodeToString(r.NextBodyID), "recordId": hex.EncodeToString(r.ID()),
 		"orderedRound": r.OrderedRound, "committedRound": round, "qcRound": q.GetRound(),
 		"expiryRound": c.CommitExpiryRound, "deadline": c.CommitDeadlineRounds, "protected": c.ProtectedBlocks,
