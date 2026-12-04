@@ -12,6 +12,8 @@ import tarfile
 import tempfile
 import uuid
 
+from bridge_receipts import ISSUER_INITCODE_FILES
+from evm_keys import keccak256
 import handoff_ops
 import root_keys
 import operator_rpc
@@ -37,6 +39,26 @@ def digest(file):
 def copy_regular(source, name, destination):
     with release_file(source, name) as src, destination.open('xb') as dst:
         shutil.copyfileobj(src, dst)
+
+
+def stage_wallet_files(source, stage, manifest):
+    for name in ('nb2-release.json', 'trust-base.bundle.cbor', 'trust-base.genesis.entryid'):
+        copy_regular(source, name, stage / name)
+    profile = source / 'issuer-network.json'
+    if not (profile.exists() or profile.is_symlink()):
+        return
+    copy_regular(source, profile.name, stage / profile.name)
+    network = json.loads((stage / profile.name).read_bytes())
+    if (network.get('schema') != 'unicity-nb2-issuer-network-v1' or network.get('realValueAuthorized') is not False or
+            network.get('executionGenesis') != manifest['genesis_hash'] or network.get('chainId') != str(manifest['chain_id']) or
+            network.get('blockProfileSha256') != digest(stage / 'b1-profile.json')):
+        raise ValueError('issuer network profile differs from this release')
+    for filename, (_, pin) in ISSUER_INITCODE_FILES.items():
+        target = stage / filename
+        copy_regular(source, filename, target)
+        raw = target.read_text().strip()
+        if not re.fullmatch(r'0x(?:[0-9a-fA-F]{2})+', raw) or '0x' + keccak256(bytes.fromhex(raw[2:])).hex() != network.get(pin):
+            raise ValueError(f'{filename} differs from the issuer network profile')
 
 
 def stage_network_files(source, stage, manifest):
@@ -127,8 +149,7 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
         (stage / 'root-peers.txt').write_text(''.join(root_peers))
         (stage / 'shard-peers.txt').write_text(''.join(shard_peers))
         if wallet_dir:
-            for name in ('nb2-release.json', 'trust-base.bundle.cbor', 'trust-base.genesis.entryid'):
-                copy_regular(wallet_dir, name, stage / name)
+            stage_wallet_files(wallet_dir, stage, manifest)
         # The shard shares the root's network namespace and already has the
         # certified archive mounted. Only the exported public seed leaves it.
         container_out = '/tmp/public-seed-' + uuid.uuid4().hex

@@ -1,7 +1,8 @@
 """Bounded public JSON-RPC reverse proxy. No batches, signing, admin or Engine API.
 
 Two public routes:
-  POST /                    the execution chain's allow-listed methods (PUBLIC), through the relay to healthy validators. Bodies up to MAX_BODY,
+  POST /                    the execution chain's allow-listed methods (PUBLIC), through the relay to healthy validators. Also available at
+                            /rpc and /rpc/<this generation's chain ID>. Bodies up to MAX_BODY,
                             except LARGE_METHODS up to MAX_RAW_TX_BODY: a bridge redemption carries its whole return proof (the 2 MiB direct
                             envelope is about 4.2 MB as hex), and a wallet checks it with eth_call and eth_estimateGas on the same calldata before
                             it sends it; at most LARGE_SLOTS bodies above MAX_BODY are read at once. The wallet evidence methods
@@ -377,11 +378,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(400, {'error': 'invalid proxy address'})
         if self.path == '/aggregator':
             return self.aggregator_post(ip)
+        chain_path = f'/rpc/{self.server.relay.chain_id}'
+        if self.path.startswith('/rpc/') and self.path != chain_path:
+            return self.reply(404, {'error': 'not found'})
         if not self.server.allowed(ip):
             return self.reply(429, {'error': 'rate limit'})
         large = False
         try:
-            if self.path != '/' or self.headers.get('Transfer-Encoding'):
+            if self.path not in ('/', '/rpc', chain_path) or self.headers.get('Transfer-Encoding'):
                 raise ValueError('path/encoding')
             length = int(self.headers.get('Content-Length', '0'))
             if not 0 < length <= MAX_RAW_TX_BODY:

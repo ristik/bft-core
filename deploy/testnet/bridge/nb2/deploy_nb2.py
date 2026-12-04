@@ -310,11 +310,14 @@ def descriptors(gen, manifest, bridge, work):
                                 'semanticProfileSources': profile_sources}, sort_keys=True) + '\n').encode()
         else:
             data = (corpus / f'{name}.json').read_bytes()
-            if name in ('rsmt-member-v1', 'execution'):
-                descriptor = json.loads(data)
-                descriptor['ureth'] = RELEASE_URETH
+        if name in ('cert-batch-v2', 'rsmt-member-v1', 'execution'):
+            descriptor = json.loads(data)
+            source = native['sources']['ureth']
+            # Preserve the recorded descriptor bytes when the source already matches.
+            if name != 'cert-batch-v2' or descriptor['ureth'] != source:
+                descriptor['ureth'] = source
                 if name == 'execution':
-                    descriptor['rules']['Cargo.lock'] = RELEASE_URETH_LOCK
+                    descriptor['rules']['Cargo.lock'] = bridge_receipts.RULE_URETH_RELEASES.get(source, RELEASE_URETH_LOCK)
                 data = (json.dumps(descriptor, sort_keys=True) + '\n').encode()
         (dest / f'{name}.json').write_bytes(data)
         hashes[name] = digest(data)
@@ -659,14 +662,13 @@ def run_deployment(gen, evidence_bin, qmax, output, *, wuct_instances=0):
         raise SystemExit('NB2 v1.1 requires a UTB generation')
     if wuct_instances and not manifest.get('bridge_receipts'):
         raise SystemExit('--wuct-instances requires a generation with the pinned v2 factory')
-    global RELEASE_URETH, RELEASE_URETH_LOCK
     source = manifest['artifacts']['sources']['ureth']
     if manifest.get('bridge_receipts'):
         # a generation with the bridge-receipt rule runs a ureth release that carries it; its descriptors name that release
         if source not in bridge_receipts.RULE_URETH_RELEASES:
             raise SystemExit('generation ureth is not a reviewed release with the bridge-receipt rule')
-        RELEASE_URETH, RELEASE_URETH_LOCK = source, bridge_receipts.RULE_URETH_RELEASES[source]
-    elif source != RELEASE_URETH:
+    # The reviewed #129 merge has the exact execution tree of the pre-merge release.
+    elif source not in (RELEASE_URETH, '06434a3e0cd20d912c768dd52e55710717892f81'):
         raise SystemExit('generation ureth is outside the reviewed NB2 native descriptors')
     profile = json.loads((gen / 'network/b1-profile.json').read_bytes())
     if type(profile.get('executionRevision')) is not int or profile['executionRevision'] != 2:
@@ -722,6 +724,13 @@ def run_deployment(gen, evidence_bin, qmax, output, *, wuct_instances=0):
     write_json(temp, doc)
     erc20 = record.get('erc20')
     if erc20:
+        hashes = manifest['bridge_receipts']['erc20']['plan']['artifactKeccak']
+        for filename, (contract, _) in bridge_receipts.ISSUER_INITCODE_FILES.items():
+            code = artifact(gen, contract, hashes[contract], 'out-nb2-erc20')
+            destination = output / 'public' / filename
+            staged_code = destination.with_suffix('.tmp')
+            staged_code.write_text(code + '\n')
+            staged_code.replace(destination)
         erc20_path = output / 'public/erc20-deployment.json'
         staged = erc20_path.with_suffix('.tmp')
         write_json(staged, {**erc20, 'chainId': manifest['chain_id'], 'executionGenesis': manifest['genesis_hash'],

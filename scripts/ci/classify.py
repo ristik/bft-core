@@ -176,6 +176,7 @@ def selftest():
         ("a script the paired devnet reaches is lane code, however it is named", ["scripts/d1-monitor.py"], ["combined"], False, False, False),
         ("any-age registry check is a lane input (rev3 B1)", ["scripts/anyage/registry_check.py"], ["combined"], False, False, False),
         ("the faucet probe the paired devnet runs", ["deploy/testnet/faucet/devnet_probe.py"], ["combined", "overbound", "abort"], True, True, True),
+        ("the faucet probe's EVM key helper", ["deploy/testnet/evm_keys.py"], ["combined", "overbound", "abort"], True, True, True),
         ("an unreached deploy file selects nothing", ["deploy/testnet/package.json"], [], False, False, False),
         ("reth-pin.sh feeds the publisher", ["scripts/lib/reth-pin.sh"], ["combined"], False, False, True),
         ("an unnamed Go package selects the umbrella lane only", ["core/archive/frontier/service.go"], ["combined"], False, False, False),

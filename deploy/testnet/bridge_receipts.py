@@ -31,6 +31,10 @@ TABLE_CODE = '0xfe'
 TABLE_DOMAIN = b'unicity.bridge-emitters.v1'
 ROLES = {'native-vault': 1, 'native-recovery': 2, 'erc20-factory': 5}
 CHILD_ROLES = {'vault': 3, 'recovery': 4}
+ISSUER_INITCODE_FILES = {
+    'erc20-vault.initcode': ('ERC20BridgeVault', 'vaultInitcodeHash'),
+    'erc20-recovery.initcode': ('ERC20BridgeRecovery', 'recoveryInitcodeHash'),
+}
 ERC20_BUILD = Path(__file__).with_name('bridge-erc20-build.json')
 # deploy_nb2.deploy_graph's creation order from a fresh deployer
 NATIVE_NONCES = {'FlatReceipts': 0, 'FlatLineage': 1, 'NativeBridgeVerifier11': 2, 'NativeBridgeRecovery11': 3, 'NativeBridgeVault11': 4}
@@ -41,6 +45,7 @@ PARAM_RELEASE, PARAM_NOT_BEFORE, PARAM_DIGEST = 'bridge_receipt_release', 'bridg
 # ureth pin is not listed cannot generate a rule-bearing generation, and deploy_nb2.py refuses one.
 RULE_URETH_RELEASES = {
     'fe30ad3b7ae52e72f90d04c1e301280fce6b8cee': '2af3ca2bb0f80e3187e81de50f96dab0f8e445d2426d51a1b9837e79b2d16d1e',
+    '06434a3e0cd20d912c768dd52e55710717892f81': '2af3ca2bb0f80e3187e81de50f96dab0f8e445d2426d51a1b9837e79b2d16d1e',
 }
 
 VR = '0xff00000000000000000000000000000000000003'

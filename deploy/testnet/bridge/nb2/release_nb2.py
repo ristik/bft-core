@@ -424,6 +424,7 @@ def build(gen, record, image_id, services, *, limits=None):
     return {
         'schema': 'unicity-nb2-release', 'version': '1.1', 'status': PROVISIONAL, 'realValueAuthorized': False,
         'package': {'generation': package['generation'], 'chainId': package['chain_id'], 'genesisHash': package['genesis_hash'],
+                    **({'rpcUrl': package['rpc_url']} if 'rpc_url' in package else {}),
                     'validators': package['validators'], 'sources': package['artifacts']['sources'], 'images': package['artifacts']['images']},
         'bridge': {'image': image_id, 'sources': sources},
         'deployment': record,
