@@ -573,6 +573,25 @@ class PublicRelayTest(unittest.TestCase):
         self.assertNotIn(('eth_getBalance', []), preferred.calls)
         self.assert_result('eth_getBlockByNumber', ['finalized', False], {'number': '0x7', 'hash': BLOCK})
 
+    def test_finalized_read_prefers_a_sampled_current_validator(self):
+        probe = ('eth_getBlockByNumber', ['finalized', False])
+        stale = {'number': '0x2', 'hash': BLOCK}
+        fresh = {'number': '0x7', 'hash': BLOCK}
+
+        def first_block(params):
+            if params[0] == '0x0':
+                return {'result': {'hash': GENESIS}}
+            return None if first.calls.count(probe) == 1 else {'result': stale}
+
+        first = Node(answers={'eth_getBlockByNumber': first_block})
+        current = Node(answers={'eth_getBlockByNumber': lambda params: {
+            'result': {'hash': GENESIS} if params[0] == '0x0' else fresh,
+        }})
+        self.gateway(first, current)
+        self.assert_result(*probe, fresh)
+        self.assertEqual(first.calls.count(probe), 1)
+        self.assertEqual(current.calls.count(probe), 2)
+
     def test_advertising_a_higher_tip_cannot_hide_a_block_from_another_peer(self):
         def backend(height, block):
             def blocks(params):
