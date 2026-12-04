@@ -10,6 +10,7 @@ import tempfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import ubft_flags   # noqa: E402  every flag a generated compose file passes ubft must be one the pinned ubft accepts (bft-core#1075)
+import utb_protocol  # noqa: E402
 
 HERE=Path(__file__).resolve().parent
 p=argparse.ArgumentParser(description=__doc__)
@@ -35,7 +36,11 @@ def paced(manifest, block):
     assert manifest['nb2'] == {'seal_spacing_blocks': 11}
 
 def flags_ok(generation):
-    errors=ubft_flags.check(a.ubft.resolve(),[json.loads((generation/'compose.yaml').read_text())])
+    compose = json.loads((generation/'compose.yaml').read_text())
+    manifest = json.loads((generation/'manifest.json').read_text())
+    pin = utb_protocol.generation_pin(generation/'network', manifest.get('utb'))
+    utb_protocol.check_compose(compose, pin, manifest['validators'])
+    errors=ubft_flags.check(a.ubft.resolve(),[compose])
     assert not errors,'; '.join(errors)
 if a.generation:
     import importlib.util

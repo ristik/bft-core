@@ -27,12 +27,22 @@ if '--out' not in args: p.error('supply generator --out for a new generation')
 # generate.py would refuse them only after the teardown. The variant choices are the generator's own.
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import generate
+import utb_protocol
 q=argparse.ArgumentParser(add_help=False)
 q.add_argument('--images',type=Path,default=generate.HERE/'artifacts/images.json')
 q.add_argument('--utb',action=argparse.BooleanOptionalAction,default=True)
 q.add_argument('--utb-aggregator',choices=generate.UTB_AGGREGATORS,default='integration')
+q.add_argument('--final-handoff-endorsement', action='store_true')
+q.add_argument('--ubft', type=Path)
 known,_=q.parse_known_args(args)
 if not known.utb and known.utb_aggregator!='integration': p.error('--utb-aggregator needs --utb')
+if known.final_handoff_endorsement:
+    if not known.utb or known.ubft is None:
+        p.error('--final-handoff-endorsement needs --utb and --ubft')
+    try:
+        utb_protocol.require_binary(known.ubft.resolve())
+    except (ValueError, OSError, subprocess.SubprocessError) as err:
+        p.error(str(err))
 if not known.images.is_file(): p.error(f'image records {known.images} not found')
 err=generate.image_sources_error(json.loads(known.images.read_text()),known.utb_aggregator if known.utb else 'integration')
 if err: p.error(err)

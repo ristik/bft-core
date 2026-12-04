@@ -19,6 +19,7 @@ from unittest.mock import patch
 import gateway
 import operator_rpc
 import generate
+import utb_protocol
 import pos
 import metrics_relay
 import handoff_ops
@@ -351,6 +352,45 @@ class UtbProfile(unittest.TestCase):
             self.assertIn('--lineage-utb-genesis',entry,'bft-core#1091: a UTB chain\'s authority verifies the first activation only with the UTB genesis')
             plain=self.topo(4,None)['services']['authority%d'%i]['entrypoint']
             self.assertNotIn('--lineage-utb-genesis',plain)
+
+    def test_final_handoff_pin_reaches_every_role_and_rejects_mixed_compose(self):
+        from copy import deepcopy
+        pin = '0x' + 'ef' * 32
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'tn-fixture'
+            ids = {'root': ['r1', 'r2'], 'evm': ['s1', 's2']}
+            compose = generate.topology(path, 2, ids, self.images, 'captcha', utb=self.PIN, utb_protocol_pin=pin)
+        utb_protocol.check_compose(compose, pin, 2)
+        for service, flag in (('root1', utb_protocol.NODE_FLAG), ('shard2', utb_protocol.NODE_FLAG),
+                              ('authority2', utb_protocol.AUTHORITY_FLAG)):
+            mixed = deepcopy(compose)
+            entry = mixed['services'][service]['entrypoint']
+            index = entry.index(flag)
+            self.assertEqual(entry[index + 1], pin)
+            for args in ([], [flag, self.PIN], [flag, pin, flag + '=' + pin]):
+                candidate = deepcopy(mixed)
+                candidate['services'][service]['entrypoint'][index:index+2] = args
+                with self.assertRaisesRegex(ValueError, service + ': mixed or missing'):
+                    utb_protocol.check_compose(candidate, pin, 2)
+        with self.assertRaisesRegex(ValueError, 'mixed or missing'):
+            utb_protocol.check_compose(compose, None, 2)
+
+    def test_final_handoff_pin_must_match_the_manifest_and_its_genesis(self):
+        pin = '0x' + 'ef' * 32
+        with tempfile.TemporaryDirectory() as tmp:
+            network = Path(tmp)
+            manifest = network / utb_protocol.MANIFEST
+            manifest.write_text(json.dumps({'derived': {'protocolRevision': 3, 'voteCodec': 4,
+                'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
+            meta = {'genesis_id': self.PIN, 'protocol_config_id': pin}
+            self.assertEqual(utb_protocol.generation_pin(network, meta), pin)
+            with self.assertRaisesRegex(ValueError, 'this genesis'):
+                utb_protocol.generation_pin(network, {**meta, 'genesis_id': pin})
+            with self.assertRaisesRegex(ValueError, 'differs from its UTB manifest'):
+                utb_protocol.generation_pin(network, {'genesis_id': self.PIN})
+            manifest.unlink()
+            with self.assertRaisesRegex(ValueError, 'differs from its UTB manifest'):
+                utb_protocol.generation_pin(network, meta)
     def test_the_authorities_are_started_with_the_entrypoints_of_the_final_compose(self):
         # bft-core#1091: the authorities were started from a first compose written without the UTB pin and never recreated
         generate.check_authorities_unchanged(self.boot(4,self.PIN),self.topo(4,self.PIN),4)
@@ -371,7 +411,8 @@ class UtbProfile(unittest.TestCase):
         import rehearse
         class R: pass
         for manifest,want in (({},['--no-utb']),({'utb':{'aggregator':'integration'}},['--utb','--utb-aggregator','integration']),
-                              ({'utb':{'aggregator':'upstream'}},['--utb','--utb-aggregator','upstream'])):
+                              ({'utb':{'aggregator':'upstream'}},['--utb','--utb-aggregator','upstream']),
+                              ({'utb':{'protocol_config_id':self.PIN}},['--utb','--utb-aggregator','integration','--final-handoff-endorsement'])):
             r=R(); r.manifest=manifest
             self.assertEqual(rehearse.Rehearsal.reset_utb_args(r),want)
         self.assertIn('*self.reset_utb_args()',(Path(generate.__file__).with_name('rehearse.py')).read_text(),'the reset stage passes them to reset.py')

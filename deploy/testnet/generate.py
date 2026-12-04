@@ -21,6 +21,7 @@ import pos
 import root_keys
 import bridge_receipts
 import ureth_key
+import utb_protocol
 import vr_dev_keys
 import vr_genesis
 
@@ -253,12 +254,13 @@ UTB_ENTRIES_DB = '/state/utb-entries.db'
 AGGREGATOR_CONF_DIR = '/shardconf'   # the aggregator's writable checkpoint mount (./aggregator-conf)
 UTB_AGGREGATOR_DIR = '/utb'   # the aggregator's own writable store (its /state is the read-only key mount)
 
-def utb_node_flags(pin):
+def utb_node_flags(pin, protocol_pin=None):
     """The signed trust-base entry (UTB) profile of a root or shard node: the genesis entry, its EntryID as the separately recorded pin, and the node's own entries store on its persistent
     volume (the root's /state and the shard's /state are the entity's validatorN/root and validatorN/evm). Empty without a pin: the package is then exactly the one without UTB."""
     if not pin: return []
     if not re.fullmatch(r'0x[0-9a-f]{64}', pin): raise ValueError('the UTB genesis EntryID must be 0x followed by 64 lowercase hex digits')
-    return ['--utb-genesis', UTB_GENESIS_FILE, '--utb-genesis-id', pin, '--utb-entries-db', UTB_ENTRIES_DB]
+    return ['--utb-genesis', UTB_GENESIS_FILE, '--utb-genesis-id', pin, '--utb-entries-db', UTB_ENTRIES_DB,
+            *utb_protocol.flag(protocol_pin)]
 
 def authority_services(compose, n):
     """The n authority service definitions of a compose dictionary."""
@@ -306,7 +308,7 @@ def check_shipped_ureth_flags(compose, path, n):
 def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, with_pos=False, rpc_bind=operator_rpc.DEFAULT_BIND, utb=None, utb_aggregator='integration', *,
              payout=FAUCET_PAYOUT, subnets=None, root_cpus=ROOT_CPUS, block_interval_ms=0, port_offset=0,
              vr_pos=False, vr_authority_follow=None, vr_paired_activation=None, captcha_secret_file='./faucet-secrets/hcaptcha-secret', public_p2p_ip=None,
-             ureth_peers=None, require_certified_block_interval=False):
+             ureth_peers=None, require_certified_block_interval=False, utb_protocol_pin=None):
     """JSON is a YAML subset, accepted directly by Docker Compose. `utb`: the pinned EntryID of the UTB genesis entry (0x..), or None for the package without the signed history.
     `payout`: the faucet signer's payout per claim (UCT, network.json's). `subnets`: bridged_subnets(), the faucet and edge networks. `root_cpus`: each root's CPU quota.
     `block_interval_ms`: the shard nodes' --target-block-interval (0: none). `port_offset`: added to every host-published port (HOST_PORTS), so
@@ -373,7 +375,7 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
             '--bootnodes', ','.join('/dns4/root%d/tcp/8000/p2p/%s' % (j,ids['root'][j-1]) for j in range(1,n+1) if j!=i),
             '--profile-3','--q3-lane','--b1-registry'] + root_flags + [
             '--shard-conf','/network/full-shard-conf.json','--shard-conf','/network/aggregator-conf.json',
-            '--rpc-server-address',operator_rpc.listen(rpc_bind,operator_rpc.ROOT_PORT),'--metrics','prometheus'] + utb_node_flags(utb) + common,
+            '--rpc-server-address',operator_rpc.listen(rpc_bind,operator_rpc.ROOT_PORT),'--metrics','prometheus'] + utb_node_flags(utb, utb_protocol_pin) + common,
             root_mounts, memory='384m', cpu=root_cpus, pod='pod%d'%i)
         service('authority%d'%i, node, ['ubft','signing-authority','run','--home','/authority',
             '--client-socket','/authority/client.sock','--operator-socket','/authority/operator.sock',
@@ -382,7 +384,8 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
             '--shard-epoch','0','--root-epoch','1'] + common
             # bft-core#1085: the authority verifies every activation itself from the generation's genesis trust base (advance-with-proof); the
             # operator-trusted advance-epoch is then refused (a recovery policy needs --recovery-unchecked-advance)
-            + ['--lineage-genesis-trust-base','/network/trust-base.json'] + (['--lineage-utb-genesis'] if utb else []) + authority_flags,
+            + ['--lineage-genesis-trust-base','/network/trust-base.json'] + (['--lineage-utb-genesis'] if utb else [])
+            + utb_protocol.flag(utb_protocol_pin, utb_protocol.AUTHORITY_FLAG) + authority_flags,
             [auth,network], pod=f'pod{i}' if vr_pos else None)
         # A new authority process has a new key. Never auto-restart this lifetime.
         services['authority%d'%i]['restart']='no'
@@ -412,7 +415,7 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
             '--signing-authority-socket','/authority/client.sock','--signing-authority-credential','/authority/client.cred']
             + (['--paired-activation-rpc', vr_paired_activation] if vr_pos and vr_paired_activation else [])
             + ([vr_genesis.REQUIRE_CERTIFIED_BLOCK_INTERVAL] if require_certified_block_interval else [])
-            + block_interval_flags(block_interval_ms) + utb_node_flags(utb) + common,   # no --archive-replica: the node derives its replicas from the shard's validators (the next three in peer-ID order, any two make a block durable)
+            + block_interval_flags(block_interval_ms) + utb_node_flags(utb, utb_protocol_pin) + common,   # no --archive-replica: the node derives its replicas from the shard's validators (the next three in peer-ID order, any two make a block durable)
             [evm,auth,network,'./validator%d/jwt:/jwt:ro'%i,'./validator%d/archive:/archive'%i],memory='2048m',cpu=1.5,pod='pod%d'%i)
         if public_p2p_ip:
             published = []
@@ -483,6 +486,8 @@ def main():
     p.add_argument('--pos-cadence-rounds',type=int,default=pos.CADENCE_ROUNDS,help='election cadence: ordinary root rounds after the last acknowledged rotation')
     p.add_argument('--pos-cadence-seconds',type=int,default=pos.CADENCE_SECONDS,help='election cadence: UC seconds after the last acknowledged rotation')
     p.add_argument('--utb',action=argparse.BooleanOptionalAction,default=True,help='the signed trust-base entry (UTB) profile, ON by default: the roots produce and serve the signed history, shard nodes and the aggregator verify it from the genesis entry pinned in the manifest. --no-utb is the escape hatch for the package without it (old tests)')
+    p.add_argument('--final-handoff-endorsement', action='store_true',
+                   help='select UTB endorsements after handoff finality for this new genesis')
     p.add_argument('--utb-aggregator',choices=UTB_AGGREGATORS,default='integration',help='with --utb: which aggregator the images carry (build-images.py --aggregator-variant): the integration aggregator (genesis entry file, own store) or the upstream-facing one (one-entry bundle, expected network, history in its MongoDB)')
     p.add_argument('--port-offset',type=int,default=0,help='added to every host-published port (RPC 8545, faucet 8088, Prometheus 9090) so a second generation can run on the same host; default 0: unchanged. Lane slot N uses 1000*N (scripts/lane-slot.sh); tooling then needs TN_PUBLIC_RPC and TN_FAUCET set to the shifted ports')
     p.add_argument('--prior-generation',action='append',default=[],type=Path,metavar='PATH',
@@ -586,6 +591,8 @@ def main():
         p.error(f'--prior-generation: {error}')
     records=json.loads(a.images.read_text())
     if a.utb_aggregator != 'integration' and not a.utb: p.error('--utb-aggregator needs --utb')
+    if a.final_handoff_endorsement and not a.utb:
+        p.error('--final-handoff-endorsement needs --utb')
     if image_sources_error(records, a.utb_aggregator): p.error(image_sources_error(records, a.utb_aggregator))
     if any(not re.fullmatch(r'sha256:[0-9a-f]{64}',records['images'].get(k,'')) for k in ('node','guard','signer','rpc')):
         p.error('images must be immutable local image IDs from build-images.py')
@@ -599,6 +606,11 @@ def main():
         version=subprocess.check_output(['go','version','-m',tool],text=True)
         if 'vcs.revision='+PINS['bft'] not in version or 'vcs.modified=true' in version:
             p.error(f'{Path(tool).name} must be built from clean pinned BFT source')
+    if a.final_handoff_endorsement:
+        try:
+            utb_protocol.require_binary(ubft)
+        except (ValueError, OSError, subprocess.SubprocessError) as err:
+            p.error(str(err))
     if a.block_interval_ms and '--target-block-interval' not in subprocess.run([ubft,'shard-node','run','--help'],capture_output=True,text=True).stdout:
         p.error('the pinned ubft has no shard-node run --target-block-interval (bft-core#1167): bump pins.json past it, or pass --block-interval-ms 0')
     try:
@@ -653,21 +665,30 @@ def main():
             (out/'network').mkdir()
             shutil.copy2(home/'trust-base.json',out/'network/trust-base.json')
             root_keys.write(out/'network',retired)
-            utb_pin=None
+            utb_pin = protocol_pin = None
             if a.utb:
                 # The pin is the EntryID of the genesis entry derived from THIS trust base at generation time, recorded in the manifest and passed to every process as its own
                 # argument; no process derives its trust from the file it validates. The tool's --check recomputes the manifest from the files.
-                text=cli('trust-base','utb-manifest','--trust-base',home/'trust-base.json','--out-dir',home/'utb')
+                utb_dir = out/'network' if a.final_handoff_endorsement else home/'utb'
+                manifest_flags = ['--final-handoff-endorsement', '--relative-paths'] if a.final_handoff_endorsement else []
+                trust_base = out/'network/trust-base.json' if a.final_handoff_endorsement else home/'trust-base.json'
+                text=cli('trust-base','utb-manifest','--trust-base',trust_base,'--out-dir',utb_dir,*manifest_flags)
                 found=re.search(r'^utb genesis id +(0x[0-9a-f]{64})$',text,re.M)
                 if not found: raise RuntimeError('the manifest tool printed no UTB genesis id:\n'+text)
                 utb_pin=found.group(1)
-                cli('trust-base','utb-manifest','--check',home/'utb/utb-manifest.json')
-                shutil.copy2(home/'utb/utb-genesis.cbor',out/'network/utb-genesis.cbor')
-                shutil.copy2(home/'utb/utb-manifest.json',out/'network/utb-manifest.json')
+                cli('trust-base','utb-manifest','--check',utb_dir/utb_protocol.MANIFEST)
+                if a.final_handoff_endorsement:
+                    protocol_pin = utb_protocol.manifest_pin(utb_dir/utb_protocol.MANIFEST, utb_pin)
+                    if protocol_pin is None:
+                        raise ValueError('the generated UTB manifest did not select final handoff endorsement')
+                else:
+                    shutil.copy2(utb_dir/'utb-genesis.cbor',out/'network/utb-genesis.cbor')
+                    shutil.copy2(utb_dir/utb_protocol.MANIFEST,out/'network'/utb_protocol.MANIFEST)
                 (out/'network/utb-genesis.id').write_text(utb_pin+'\n')
                 if a.utb_aggregator == 'upstream':
                     # the one-entry release bundle (the genesis, tagged and verified against the pin) from the tool that owns the format; the aggregator's history is its MongoDB
-                    cli('trust-base','utb-export','--utb-genesis',home/'utb/utb-genesis.cbor','--utb-genesis-id',utb_pin,'--utb-entries-db',home/'utb/export.db','--out',home/'utb/utb-bundle.cbor')
+                    (home/'utb').mkdir(exist_ok=True)
+                    cli('trust-base','utb-export','--utb-genesis',utb_dir/'utb-genesis.cbor','--utb-genesis-id',utb_pin,'--utb-entries-db',home/'utb/export.db','--out',home/'utb/utb-bundle.cbor')
                     cli('trust-base','utb-verify','--bundle',home/'utb/utb-bundle.cbor','--utb-genesis-id',utb_pin)
                     shutil.copy2(home/'utb/utb-bundle.cbor',out/'network/utb-bundle.cbor')
                 else:
@@ -688,10 +709,12 @@ def main():
             # entrypoint takes, the UTB lineage pin included, must be known here already (bft-core#1091: started without --lineage-utb-genesis,
             # every authority of a --utb generation refused the first activation); main() checks the final compose names the same entrypoints
             topology_options=dict(utb=utb_pin,utb_aggregator=a.utb_aggregator,payout=a.faucet_payout,subnets=subnets,
+                utb_protocol_pin=protocol_pin,
                 require_certified_block_interval=bool(certified_interval_flags),
                 root_cpus=a.root_cpus,port_offset=check_port_offset(a.port_offset),block_interval_ms=a.block_interval_ms,
                 vr_pos=a.vr_pos,vr_authority_follow=vr_authority_follow,vr_paired_activation=vr_paired_activation,captcha_secret_file=secret,public_p2p_ip=a.public_p2p_ip)
             boot=immutable(topology(out,a.validators,{'root':roots,'evm':evms},records['images'],a.captcha_sitekey,**topology_options))
+            utb_protocol.check_compose(boot, protocol_pin, a.validators)
             write(out/'compose.yaml',boot)
             def authority(i,*args):
                 auth=out/f'validator{i}/auth'
@@ -713,11 +736,14 @@ def main():
                     vr_flags=['--pop-socket',str(auth/'pop/pop.sock'),'--pop-credential',str(auth/'pop/pop.cred'),
                         '--fence-provision-file',str(auth/'fence.json'),'--lineage-genesis-trust-base',str(home/'trust-base.json'),
                         '--lineage-utb-genesis','--vr-generation','--require-pos-policy'] if a.vr_pos else []
+                    if protocol_pin is not None and not a.vr_pos:
+                        vr_flags += ['--lineage-genesis-trust-base', str(home/'trust-base.json'), '--lineage-utb-genesis']
                     proc=subprocess.Popen([ubft,'signing-authority','run','--home',str(auth),
                         '--client-socket',str(auth/'client.sock'),'--operator-socket',str(auth/'operator.sock'),
                         '--operator-credential',str(auth/'operator.cred'),'--authority-id',f'paired-evm-{i}',
                         '--node-id',evms[i-1],'--network-id','3','--partition-id','8','--shard-id','0x80',
-                        '--shard-epoch','0','--root-epoch','1','--trust-base',str(home/'trust-base.json'),*vr_flags],stdout=log,stderr=log)
+                        '--shard-epoch','0','--root-epoch','1','--trust-base',str(home/'trust-base.json'),*vr_flags,
+                        *utb_protocol.flag(protocol_pin, utb_protocol.AUTHORITY_FLAG)],stdout=log,stderr=log)
                     processes.append((proc,log))
                 for _ in range(100):
                     try:
@@ -902,6 +928,7 @@ def main():
         final=immutable(topology(out,a.validators,{'root':roots,'evm':evms},records['images'],a.captcha_sitekey,flags,max_gas,bool(genesis),a.rpc_bind,
                                  ureth_peers=ureth_key.node_ids(out,a.validators),**topology_options))
         check_authorities_unchanged(boot,final,a.validators)
+        utb_protocol.check_compose(final, protocol_pin, a.validators)
         if vr_info: check_shipped_ureth_flags(final,out/'network/ureth-flags.txt',a.validators)
         write(out/'compose.yaml',final)
         network_files = list((out/'network').glob('*.json'))
@@ -914,6 +941,7 @@ def main():
             'evm_block':{'interval_ms':a.block_interval_ms,'t2_ms':t2_for_block_interval(a.block_interval_ms)},
             'utb':({'genesis_id':utb_pin,'genesis_sha256':hashlib.sha256((out/'network/utb-genesis.cbor').read_bytes()).hexdigest(),'genesis_file':'network/utb-genesis.cbor',
                     'aggregator':a.utb_aggregator,
+                    **({'protocol_config_id':protocol_pin} if protocol_pin is not None else {}),
                     **({'bundle_file':'network/utb-bundle.cbor','bundle_sha256':hashlib.sha256((out/'network/utb-bundle.cbor').read_bytes()).hexdigest(),'expected_network':TRUST_BASE_NETWORK_ID}
                        if a.utb_aggregator == 'upstream' else {'aggregator_store':'aggregator-utb'})} if utb_pin else None),
             'pos':vr_info or ({'genesis_assignment':genesis.assignment,'first_pass_assignment':genesis.first,'custody':genesis.deployment['custody'],'election':genesis.deployment['election'],

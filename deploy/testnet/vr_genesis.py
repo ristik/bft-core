@@ -278,10 +278,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, fund
     bindings = [{'rootNodeId': root, 'evmNodeId': evm} for root, evm in zip(roots, evms, strict=True)]
     (network / 'genesis-bindings.json').write_text(json.dumps(bindings) + '\n')
     (network / 'funded-accounts.json').write_text(json.dumps(balances) + '\n')
-    root_genesis = re.search(r'^root genesis id +(0x[0-9a-f]{64})$',
-        run(ubft, 'trust-base', 'utb-manifest', '--trust-base', trust, '--out-dir', home / 'utb'), re.M)
-    if root_genesis is None:
-        raise VRGenesisError('the manifest tool printed no root genesis id')
+    root_genesis = json.loads((network / 'utb-manifest.json').read_bytes())['derived']['rootGenesisId']
 
     def write_plan(assignment):
         run(ubft, 'vr-genesis', 'plan', '--trust-base', trust, '--shard-conf', conf,
@@ -291,7 +288,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, fund
             '--fee-collector', FEE_COLLECTOR, '--out-input', network / 'vr-input.json',
             '--out-identities', home / 'genesis-identities.json', '--utb-genesis', home / 'vr-utb.cbor',
             '--utb-genesis-id', home / 'vr-utb.id', '--pos', '--pos-bond-unit', POS_BOND_UNIT,
-            '--pos-treasury', POS_TREASURY, '--pos-root-genesis', root_genesis[1], '--pos-assignment-id', assignment,
+            '--pos-treasury', POS_TREASURY, '--pos-root-genesis', root_genesis, '--pos-assignment-id', assignment,
             '--pos-reward-funding', POS_REWARD_FUNDING, '--pos-reward-rate', POS_REWARD_RATE,
             '--pos-cadence-rounds', a.pos_cadence_rounds, '--pos-cadence-seconds', a.pos_cadence_seconds)
 
