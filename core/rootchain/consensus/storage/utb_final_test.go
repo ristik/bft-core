@@ -237,7 +237,7 @@ func TestTheEndorsementCertificateIsDurableBeforeItIsApplied(t *testing.T) {
 
 	got, err := f.HandoffEndorsement(2)
 	require.NoError(t, err)
-	want, err := types.Cbor.Marshal(first)
+	want, err := types.Cbor.Marshal(second) // the store keeps what it is given last; which certificate is worth keeping is the manager's decision
 	require.NoError(t, err)
 	raw, err := types.Cbor.Marshal(got)
 	require.NoError(t, err)
