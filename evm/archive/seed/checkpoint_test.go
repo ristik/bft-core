@@ -1,0 +1,162 @@
+package seed
+
+import (
+	"context"
+	"encoding/json"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+	gethtypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-go-base/types"
+
+	utb "github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
+)
+
+func checkpointFixture(t *testing.T, height uint64) (*Manifest, map[string][]byte, CheckpointOptions) {
+	t.Helper()
+	chain := certifiedchain.New(t, 5, 0)
+	header := gethtypes.Header{Number: new(big.Int).SetUint64(height), Root: common.Hash{7}, Difficulty: big.NewInt(0)}
+	raw, err := rlp.EncodeToBytes(&header)
+	require.NoError(t, err)
+	ir := chain.InputRecord(0)
+	ir.RoundNumber, ir.Hash, ir.BlockHash = height, header.Root.Bytes(), header.Hash().Bytes()
+	tr := certifiedchain.Technical(height)
+	uc := chain.Certify(chain.Signer, ir, tr, 4+height)
+	uc.UnicitySeal.NetworkID = chain.TrustBase.NetworkID
+	uc.UnicitySeal.Signatures = nil
+	require.NoError(t, uc.UnicitySeal.Sign(chain.TrustBase.RootNodes[0].NodeID, chain.Signer))
+	ucRaw, err := types.Cbor.Marshal(uc)
+	require.NoError(t, err)
+	trRaw, err := types.Cbor.Marshal(tr)
+	require.NoError(t, err)
+	entry, err := utb.BuildUnsigned(nil, utb.FromProjection(chain.TrustBase))
+	require.NoError(t, err)
+	entryRaw, err := entry.MarshalCBOR()
+	require.NoError(t, err)
+	utbRaw, err := types.EncodeTrustBaseBundle([][]byte{entryRaw})
+	require.NoError(t, err)
+	bundle, err := types.DecodeTrustBaseBundle(utbRaw, types.TrustBaseLimits{MaxBytes: len(utbRaw), MaxEntries: 8})
+	require.NoError(t, err)
+	pin, err := entry.EntryID()
+	require.NoError(t, err)
+	m, files := assemble(bundle, pin, utbRaw, ucRaw, trRaw, uc, pin, time.Unix(1, 0))
+	m.Format = CheckpointFormat
+	m.ExecutionCheckpoint = &ExecutionCheckpoint{Height: height}
+	for _, f := range []struct{ name, content string }{
+		{CheckpointHeader, string(raw)}, {"state/manifest.json", "opaque execution manifest"}, {"state/state-00000000.bin", "opaque state"},
+	} {
+		data := []byte(f.content)
+		m.Files = append(m.Files, File{Name: f.name, Size: int64(len(data)), SHA256: sum(data)})
+		files[f.name] = data
+	}
+	return m, files, CheckpointOptions{Pins: Pins{GenesisID: pin, ShardConf: chain.Full}, Genesis: chain.TrustBase}
+}
+
+func TestCheckpointManifestLimitsAndPin(t *testing.T) {
+	m, files, opt := checkpointFixture(t, 3)
+	raw, err := m.Encode()
+	require.NoError(t, err)
+	_, err = DecodeManifest(raw)
+	require.Error(t, err, "legacy seed tools must not drop execution state")
+	_, _, err = verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis)
+	require.NoError(t, err)
+	m.ExecutionCheckpoint.Height++
+	_, _, err = verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis)
+	require.ErrorContains(t, err, "checkpoint header")
+	m.Checkpoint.RootEpoch++
+	raw, err = m.Encode()
+	require.NoError(t, err)
+	_, err = decodeCheckpointManifest(raw, maxCheckpointBytes)
+	require.ErrorContains(t, err, "activation-2.cbor")
+	m.Checkpoint.RootEpoch--
+	m.Files[len(m.Files)-1].Name = "state/../outside"
+	raw, err = m.Encode()
+	require.NoError(t, err)
+	_, err = decodeCheckpointManifest(raw, maxCheckpointBytes)
+	require.ErrorContains(t, err, "invalid, duplicate or out of order")
+	m.Files[len(m.Files)-1].Name = "state/state-00000000.bin"
+	raw, err = m.Encode()
+	require.NoError(t, err)
+	_, err = decodeCheckpointManifest(raw, 4)
+	require.ErrorContains(t, err, "byte limit")
+}
+
+func TestCheckpointFetchResumesTheVerifiedSelection(t *testing.T) {
+	old, oldFiles, _ := checkpointFixture(t, 2)
+	m, files, opt := checkpointFixture(t, 3)
+	oldRaw, err := old.Encode()
+	require.NoError(t, err)
+	raw, err := m.Encode()
+	require.NoError(t, err)
+	oldID, id := ManifestDigest(oldRaw), ManifestDigest(raw)
+	oldFiles[ManifestName], files[ManifestName] = oldRaw, raw
+	index := checkpointIndex{Format: checkpointIndexFormat, Checkpoints: []string{oldID, id}}
+	indexRaw, err := json.Marshal(index)
+	require.NoError(t, err)
+	index.Checkpoints = []string{oldID}
+	changedIndex, err := json.Marshal(index)
+	require.NoError(t, err)
+
+	var changed atomic.Bool
+	var stateManifestReads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/"+checkpointIndexName {
+			if changed.Load() {
+				_, _ = w.Write(changedIndex)
+			} else {
+				_, _ = w.Write(indexRaw)
+			}
+			return
+		}
+		generation, path, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		payload := files
+		if generation == oldID {
+			payload = oldFiles
+		}
+		if path == "state/manifest.json" {
+			stateManifestReads.Add(1)
+		}
+		body := payload[path]
+		if path == "state/state-00000000.bin" && !changed.Load() {
+			body = []byte(strings.Repeat("?", len(body)))
+		}
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+	out := filepath.Join(t.TempDir(), "seed")
+	bad := opt
+	bad.Pins.GenesisID[0] ^= 1
+	_, err = FetchCheckpoint(context.Background(), server.URL, out, bad)
+	require.ErrorContains(t, err, "pinned genesis")
+	require.NoDirExists(t, out+".download")
+	_, err = FetchCheckpoint(context.Background(), server.URL, out, opt)
+	require.ErrorContains(t, err, "size and digest")
+	require.NoDirExists(t, out)
+	require.FileExists(t, filepath.Join(out+".download", "state", ManifestName))
+	require.EqualValues(t, 1, stateManifestReads.Load())
+	changed.Store(true)
+	v, err := FetchCheckpoint(context.Background(), server.URL, out, opt)
+	require.NoError(t, err)
+	require.Equal(t, id, v.ManifestDigest)
+	require.EqualValues(t, 1, stateManifestReads.Load(), "verified files are reused")
+	server.Close()
+	v, err = FetchCheckpoint(context.Background(), server.URL, out, opt)
+	require.NoError(t, err)
+	require.Equal(t, id, v.ManifestDigest)
+
+	// An existing tree is checked on reuse, including its opaque files.
+	require.NoError(t, os.WriteFile(filepath.Join(out, "state", "state-00000000.bin"), []byte("bad"), 0o600))
+	_, err = FetchCheckpoint(context.Background(), server.URL, out, opt)
+	require.ErrorContains(t, err, "size and digest")
+}
