@@ -87,6 +87,55 @@ class ValidatorContainer(unittest.TestCase):
                 validator.bootstrap(settings, {'sha256sums':hashlib.sha256(b'expected').hexdigest()})
             tool.assert_not_called()
 
+    def test_root_launcher_refuses_swapped_binaries_and_reopens_a_pinned_store(self):
+        class RootStarted(Exception):
+            pass
+
+        for generation, binary, restart in (('v1', 'v2', False), ('v2', 'v1', False), ('v2', 'v2', True)):
+            with self.subTest(generation=generation, binary=binary, restart=restart), tempfile.TemporaryDirectory() as d:
+                home = Path(d)
+                release = home/'release'
+                root = home/'root'
+                root.mkdir()
+                db = root/'rootchain.db'
+                (home/'network.json').write_text(json.dumps({'rpc': 'http://127.0.0.1:8545',
+                                                            'ports': [27652, 29252, 31452], 'announce': None}))
+                ubft_path = home/'pinned-ubft'
+                ubft_path.write_bytes(binary.encode())
+                reth_path = home/'reth'
+                reth_path.write_bytes(b'reth')
+                files = {name: b'fixture' for name in validator.FILES}
+                files.update({'seed/manifest.json': b'{}', 'utb-genesis.id': b'0xpin\n'})
+                sums = ''.join(f'{hashlib.sha256(data).hexdigest()}  {name}\n' for name, data in
+                               sorted({**files, 'ubft': generation.encode(), 'unicity-reth': b'reth'}.items())).encode()
+                pins = {'sha256sums': hashlib.sha256(sums).hexdigest(), 'utb_genesis_id': '0xpin'}
+                if restart:
+                    db.write_bytes(b'committed root store')
+                    (home/'bootstrap.json').touch()
+                    (home/'authority').mkdir()
+                    (home/'authority/fingerprint').touch()
+                    (release/'seed').mkdir(parents=True)
+                    for name, data in files.items():
+                        (release/name).write_bytes(data)
+
+                with patch.object(validator, 'HOME', home), patch.object(validator, 'RELEASE', release), \
+                        patch.object(validator, 'BINARIES', {'ubft': ubft_path, 'unicity-reth': reth_path}), \
+                        patch.object(validator, 'download', return_value=sums), patch.object(validator, 'link_authority'), \
+                        patch.object(validator, 'wait_for'), patch.object(validator.signal, 'signal'), \
+                        patch.object(validator, 'shard_command', side_effect=RootStarted), \
+                        patch.object(validator.subprocess, 'Popen') as launch:
+                    settings = SimpleNamespace(release_url='https://example.invalid/release')
+                    if not restart:
+                        with self.assertRaisesRegex(ValueError, 'ubft differs from the authenticated release'):
+                            validator.run(settings, pins)
+                        launch.assert_not_called()
+                        self.assertFalse(db.exists())
+                    else:
+                        with self.assertRaises(RootStarted):
+                            validator.run(settings, pins)
+                        self.assertEqual(launch.call_args.args[0][:5], [str(ubft_path), 'root-node', 'run', '--home', str(root)])
+                        self.assertEqual(db.read_bytes(), b'committed root store')
+
     def test_pack_refuses_a_release_that_differs_from_the_image_lock(self):
         image = {'Os': 'linux', 'Architecture': 'amd64', 'Id': 'sha256:' + 'a'*64,
                  'Config': {'Labels': {'org.unicity.handoff-ubft.revision': 'b'*40,
