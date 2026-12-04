@@ -14,7 +14,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/unicitynetwork/bft-go-base/types"
 
-	"github.com/unicitynetwork/bft-core/core/trustbase/pinage"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 )
 
@@ -75,15 +74,11 @@ type compareOptions struct {
 	Network          *uint64
 	MinSources       int
 	AllowUnavailable bool
-	// Seal, when given, is a committee seal of the epoch: it dates the entry. Its time is authenticated by the entry's own committee.
-	Seal *types.UnicitySeal
-	Now  time.Time
 }
 
 type compareReport struct {
 	Results []sourceResult
 	Agreed  *sourceResult
-	Age     string
 }
 
 // compareSources asks every source for the entry of one epoch and checks that the sources that answered name the same network and the same EntryID.
@@ -92,7 +87,13 @@ type compareReport struct {
 // sources is always an error.
 func compareSources(ctx context.Context, sources []string, fetch utbPageFunc, o compareOptions) (*compareReport, error) {
 	rep := &compareReport{}
+	seen := map[string]bool{}
 	for _, src := range sources {
+		if key := strings.TrimSuffix(src, "/"); seen[key] { // the same source twice is one source
+			continue
+		} else {
+			seen[key] = true
+		}
 		r := sourceResult{Source: src}
 		resp, ents, err := fetch(ctx, src, o.Epoch, o.Epoch)
 		switch {
@@ -153,31 +154,13 @@ func compareSources(ctx context.Context, sources []string, fetch utbPageFunc, o 
 		return rep, fmt.Errorf("the sources agree on entry 0x%x, not on the expected 0x%x", first.EntryID, *o.ExpectID)
 	}
 	rep.Agreed = first
-	rep.Age = "unknown: an entry carries no authenticated time (give --seal, a committee seal of this epoch)"
-	if o.Seal != nil {
-		e, err := types.DecodeRootTrustBaseV2(first.Entry)
-		if err != nil {
-			return rep, err
-		}
-		if o.Seal.Epoch != e.Epoch || o.Seal.RootChainRoundNumber < e.EpochStart {
-			return rep, errors.New("the seal is not a seal of the compared epoch")
-		}
-		if err := o.Seal.Verify(e); err != nil {
-			return rep, fmt.Errorf("the seal does not verify under the compared entry: %w", err)
-		}
-		a, err := pinage.Assess(pinage.Policy{}, o.Seal.Timestamp, 0, o.Now)
-		if err != nil {
-			return rep, err
-		}
-		rep.Age = fmt.Sprintf("at least %s (authenticated seal time %s)", a.Age, time.Unix(int64(o.Seal.Timestamp), 0).UTC().Format(time.RFC3339)) // #nosec G115
-	}
 	return rep, nil
 }
 
 func trustBaseUTBCompareCmd() *cobra.Command {
 	var sources []string
 	var epoch, network uint64
-	var expectID, entryOut, sealFile string
+	var expectID, entryOut string
 	var minSources int
 	var allowUnavailable bool
 	var timeout time.Duration
@@ -191,7 +174,7 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 			if epoch == 0 || len(sources) == 0 {
 				return errors.New("--epoch and at least one --source are required")
 			}
-			o := compareOptions{Epoch: epoch, MinSources: minSources, AllowUnavailable: allowUnavailable, Now: time.Now()}
+			o := compareOptions{Epoch: epoch, MinSources: minSources, AllowUnavailable: allowUnavailable}
 			if cmd.Flags().Changed("network") {
 				o.Network = &network
 			}
@@ -203,17 +186,6 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 				var id [types.TrustBaseV2IDLen]byte
 				copy(id[:], b)
 				o.ExpectID = &id
-			}
-			if sealFile != "" {
-				raw, err := readBounded(sealFile, maxPinFileBytes)
-				if err != nil {
-					return err
-				}
-				var seal types.UnicitySeal
-				if err := types.Cbor.Unmarshal(raw, &seal); err != nil {
-					return fmt.Errorf("the seal file: %w", err)
-				}
-				o.Seal = &seal
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
@@ -229,7 +201,7 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "agreed: network %d, epoch %d, entry 0x%x; age %s\n", rep.Agreed.Network, epoch, rep.Agreed.EntryID, rep.Age)
+			fmt.Fprintf(out, "agreed: network %d, epoch %d, entry 0x%x (an entry carries no authenticated time: its age is not shown; take a recent epoch)\n", rep.Agreed.Network, epoch, rep.Agreed.EntryID)
 			if entryOut != "" {
 				if err := os.WriteFile(entryOut, rep.Agreed.Entry, 0o644); err != nil { // #nosec G306 -- a public signed entry
 					return err
@@ -243,7 +215,6 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 	cmd.Flags().Uint64Var(&network, "network", 0, "the expected network ID")
 	cmd.Flags().StringVar(&expectID, "expect-id", "", "the EntryID obtained independently (0x-prefixed); a different agreed entry is an error")
 	cmd.Flags().StringVar(&entryOut, "entry-out", "", "write the agreed entry (canonical bytes) here, for --utb-pin-entry")
-	cmd.Flags().StringVar(&sealFile, "seal", "", "a committee-signed unicity seal (tagged CBOR) of this epoch: dates the entry")
 	cmd.Flags().IntVar(&minSources, "min-sources", 2, "the least number of agreeing sources")
 	cmd.Flags().BoolVar(&allowUnavailable, "allow-unavailable", false, "go on when some sources are behind or unreachable (they are still listed)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "bound for the whole comparison")
@@ -265,7 +236,7 @@ func trustBaseUTBSyncCmd(base *baseFlags) *cobra.Command {
 				return err
 			}
 			if pin == nil {
-				return errors.New("--utb-pin-epoch and --utb-pin-id are required")
+				return errors.New("--utb-pin-id is required")
 			}
 			f := sf.runFlags(base)
 			store, closeStore, err := openUTBEntryStoreAt(base, f.UTBGenesisFile, f.UTBGenesisID, f.UTBEntriesDBFile, shardUTBEntriesDBFileName, nil, pin)
@@ -276,10 +247,11 @@ func trustBaseUTBSyncCmd(base *baseFlags) *cobra.Command {
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
 			added, err := syncPinnedFromURLs(ctx, store, urls, httpUTBPage(&http.Client{Timeout: 30 * time.Second}))
-			fmt.Fprintf(cmd.OutOrStdout(), "added %d entries; tip epoch %d (pin %d)\n", added, store.Tip().Epoch, pin.Epoch)
+			fmt.Fprintf(cmd.OutOrStdout(), "added %d entries; tip epoch %d\n", added, store.Tip().Epoch)
 			return err
 		}}
 	sf.add(cmd)
+	cmd.Flags().Lookup("utb-entries-db").Usage = "the pinned UTB entries database (default: $UBFT_HOME/" + shardUTBEntriesDBFileName + ")"
 	pf.add(cmd)
 	cmd.Flags().StringArrayVar(&urls, "source", nil, "base URL of a source serving GET /api/v1/trustbases (repeat; each is tried in turn)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "bound for the whole sync")
@@ -287,11 +259,11 @@ func trustBaseUTBSyncCmd(base *baseFlags) *cobra.Command {
 	return cmd
 }
 
-// syncPinnedFromURLs appends the entries after the store's tip one page at a time. The loop ends when a source has nothing newer; an entry the store
-// refuses ends that source's turn and is reported if no source makes progress.
+// syncPinnedFromURLs appends the entries after the store's tip one page at a time. The loop ends when a source has nothing newer. An entry the store
+// refuses ends that source's turn and is always reported, also when another source added entries: a source on a conflicting history is a finding.
 func syncPinnedFromURLs(ctx context.Context, store *utbstore.Store, urls []string, fetch utbPageFunc) (int, error) {
 	added := 0
-	var last error
+	var problems []error
 	for _, u := range urls {
 		for {
 			if err := ctx.Err(); err != nil {
@@ -300,20 +272,21 @@ func syncPinnedFromURLs(ctx context.Context, store *utbstore.Store, urls []strin
 			next := store.Tip().Epoch + 1
 			resp, ents, err := fetch(ctx, u, next, 0)
 			if err != nil {
-				last = fmt.Errorf("%s: %w", u, err)
+				problems = append(problems, fmt.Errorf("%s: %w", u, err))
 				break
 			}
 			if resp.Status == types.TrustBaseStatusNotYetAvailable {
 				break // nothing newer here; an advertised tip is not trusted either way
 			}
 			if resp.Status != types.TrustBaseStatusOK || resp.FromEpoch != next || len(ents) == 0 {
-				last = fmt.Errorf("%s: status %s", u, resp.Status)
+				problems = append(problems, fmt.Errorf("%s: status %s", u, resp.Status))
 				break
 			}
 			refused := false
 			for _, raw := range ents {
 				if _, err := store.Append(raw); err != nil {
-					last, refused = fmt.Errorf("%s: %w", u, err), true
+					problems = append(problems, fmt.Errorf("%s: %w", u, err))
+					refused = true
 					break
 				}
 				added++
@@ -323,8 +296,5 @@ func syncPinnedFromURLs(ctx context.Context, store *utbstore.Store, urls []strin
 			}
 		}
 	}
-	if added == 0 && last != nil {
-		return added, last
-	}
-	return added, nil
+	return added, errors.Join(problems...)
 }

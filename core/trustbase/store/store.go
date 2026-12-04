@@ -297,6 +297,9 @@ func (s *Store) Range(from, to uint64, maxEntries, maxBytes int) (entries [][]by
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	first, last := s.entries[0].Epoch, s.entries[len(s.entries)-1].Epoch
+	if from < first && s.pinned {
+		return nil, 0, false, fmt.Errorf("%w: epoch %d, lowest held %d", ErrBelowBase, from, first) // a pinned store does not answer for what it lacks
+	}
 	if from < first {
 		from = first
 	}

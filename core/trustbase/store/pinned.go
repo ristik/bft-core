@@ -13,6 +13,8 @@ package utbstore
 // Stored format. A genesis-rooted store keeps schema 1 and is untouched by this file. A pinned store keeps schema 2 (an older binary refuses to open it)
 // and the keys
 //
+//	utb/genesis     a marker that is not a genesis entry. A binary from before the pin feature reads this key as "another genesis is stored" and refuses
+//	                the database instead of writing the genesis entry over the pin
 //	utb/genesis-id  the deployment's genesis EntryID (32 bytes), the deployment identity
 //	utb/anchor      the canonical bytes of the pinned entry (the durable lower bound of the trusted base)
 //	utb/e/<epoch>   entries above the pin, as in schema 1
@@ -23,7 +25,6 @@ package utbstore
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -35,13 +36,15 @@ import (
 var (
 	pinnedSchemaValue = []byte{2}
 	genesisIDKey      = []byte("utb/genesis-id")
+	pinnedMarker      = []byte("pinned: not a genesis entry")
 	anchorKey         = []byte("utb/anchor")
 )
 
 const belowPrefix = "utb/b/"
 
 // Pin names the trusted starting entry. Entry is the entry's canonical bytes; it is required when the database is new and optional afterwards (the
-// database holds it). Epoch and EntryID are what the operator pinned and are checked against the entry and against any stored base.
+// database holds it). EntryID is what the operator pinned and is checked against the entry and against any stored base. Epoch is optional (zero: taken
+// from the entry or the stored base); when given it must match.
 type Pin struct {
 	Epoch   uint64
 	EntryID [types.TrustBaseV2IDLen]byte
@@ -69,10 +72,7 @@ func OpenPinned(db keyvaluedb.KeyValueDB, genesis *types.RootTrustBaseV2, genesi
 	if err != nil || gid != genesisPin {
 		return nil, ErrGenesis
 	}
-	if pin.Epoch <= genesis.Epoch {
-		return nil, fmt.Errorf("%w: epoch %d is not above the genesis epoch %d (a genesis-rooted store needs no pin)", ErrPin, pin.Epoch, genesis.Epoch)
-	}
-	s := &Store{db: db, pinned: true, anchorEpoch: pin.Epoch, genesisID: gid, genesisEp: genesis.Epoch}
+	s := &Store{db: db, pinned: true, genesisID: gid, genesisEp: genesis.Epoch}
 
 	var schema []byte
 	hasSchema, err := db.Read(schemaKey, &schema)
@@ -91,6 +91,7 @@ func OpenPinned(db keyvaluedb.KeyValueDB, genesis *types.RootTrustBaseV2, genesi
 		if err != nil {
 			return nil, err
 		}
+		s.anchorEpoch = anchor.Epoch
 		if err := s.initializePinned(pin.Entry); err != nil {
 			return nil, err
 		}
@@ -119,8 +120,10 @@ func (s *Store) checkPinEntry(genesis *types.RootTrustBaseV2, pin Pin) (*types.R
 	switch {
 	case id != pin.EntryID:
 		return nil, fmt.Errorf("%w: the entry's EntryID is %x, the pin names %x", ErrPin, id, pin.EntryID)
-	case e.Epoch != pin.Epoch:
+	case pin.Epoch != 0 && e.Epoch != pin.Epoch:
 		return nil, fmt.Errorf("%w: the entry is epoch %d, the pin names epoch %d", ErrPin, e.Epoch, pin.Epoch)
+	case e.Epoch <= genesis.Epoch:
+		return nil, fmt.Errorf("%w: epoch %d is not above the genesis epoch %d (a genesis-rooted store needs no pin)", ErrPin, e.Epoch, genesis.Epoch)
 	case e.NetworkID != genesis.NetworkID:
 		return nil, fmt.Errorf("%w: the entry is for network %d, the deployment's genesis for network %d", ErrPin, e.NetworkID, genesis.NetworkID)
 	case e.IsGenesis():
@@ -139,7 +142,7 @@ func (s *Store) initializePinned(entry []byte) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, kv := range []struct{ k, v []byte }{{schemaKey, pinnedSchemaValue}, {genesisIDKey, s.genesisID[:]}, {anchorKey, entry}} {
+	for _, kv := range []struct{ k, v []byte }{{schemaKey, pinnedSchemaValue}, {genesisKey, pinnedMarker}, {genesisIDKey, s.genesisID[:]}, {anchorKey, entry}} {
 		if err := tx.Write(kv.k, kv.v); err != nil {
 			return err
 		}
@@ -167,9 +170,14 @@ func (s *Store) loadPinned(genesis *types.RootTrustBaseV2, pin Pin) (*Store, err
 	if err != nil {
 		return nil, err
 	}
-	if anchor.Epoch != pin.Epoch || aid != pin.EntryID {
+	if (pin.Epoch != 0 && anchor.Epoch != pin.Epoch) || aid != pin.EntryID {
 		return nil, fmt.Errorf("%w: the database is pinned at epoch %d (%x); the pin given is epoch %d (%x). The trusted base never moves silently: "+
 			"start with the stored pin, or use a new database", ErrPin, anchor.Epoch, aid, pin.Epoch, pin.EntryID)
+	}
+	s.anchorEpoch = anchor.Epoch
+	var marker []byte
+	if ok, err := db.Read(genesisKey, &marker); err != nil || !ok || !bytes.Equal(marker, pinnedMarker) {
+		return nil, fmt.Errorf("%w: the pinned database lacks its marker", ErrIncompatible)
 	}
 	if anchor.NetworkID != genesis.NetworkID || anchor.IsGenesis() || anchor.Epoch <= genesis.Epoch {
 		return nil, fmt.Errorf("%w: the stored pinned entry does not belong to this deployment", ErrIncompatible)
@@ -227,8 +235,8 @@ func (s *Store) loadPinned(genesis *types.RootTrustBaseV2, pin Pin) (*Store, err
 }
 
 // checkBelow decodes b strictly as the entry directly below the lowest held entry: its EntryID must be that entry's PreviousEntryID (the hash link),
-// and a genesis entry must be the deployment's. When the held entry above it is not the pin, that entry's witness (verified from its predecessor only
-// now that the predecessor is held) must also check. The pin's own witness is never examined.
+// and a genesis entry must be the deployment's. The held entry above it must verify as its successor (its witness is verified from its predecessor only
+// now that the predecessor is held) must also check, the pinned one included.
 func (s *Store) checkBelow(b []byte, loading bool) (*types.RootTrustBaseV2, error) {
 	if len(b) > maxEntryBytes {
 		return nil, fmt.Errorf("%w: %d bytes", ErrEntry, len(b))
@@ -264,10 +272,10 @@ func (s *Store) checkBelow(b []byte, loading bool) (*types.RootTrustBaseV2, erro
 	} else if e.Epoch <= s.genesisEp {
 		return nil, fmt.Errorf("%w: epoch %d is not above the genesis epoch", ErrEntry, e.Epoch)
 	}
-	if above.Epoch != s.anchorEpoch {
-		if err := above.VerifySuccessor(e); err != nil {
-			return nil, fmt.Errorf("%w: epoch %d: %v", ErrEntry, above.Epoch, err)
-		}
+	// The held entry above is verified against its predecessor now that the predecessor is held. This includes the pinned entry: its witness was never
+	// examined, so a pin whose witness does not verify (a damaged copy) is found here, and the history is not reported complete.
+	if err := above.VerifySuccessor(e); err != nil {
+		return nil, fmt.Errorf("%w: epoch %d does not verify under its predecessor: %v", ErrEntry, above.Epoch, err)
 	}
 	return e, nil
 }
@@ -321,33 +329,4 @@ func (s *Store) Complete() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return !s.pinned || s.entries[0].IsGenesis()
-}
-
-// ErrBelowFloor is returned for a certificate seal of an epoch the store does not hold below its base.
-var ErrBelowFloor = errors.New("utbstore: the epoch is below the lowest held entry; it cannot be verified from this store")
-
-// VerifySeal verifies a unicity seal, the committee-signed statement of chain time, under the held entry of the epoch the seal names. It refuses a seal
-// of an epoch below the lowest held entry (ErrBelowFloor) or above the tip (ErrNotFound), The round window of the epoch is the caller's check
-// (Entry gives the start rounds). The returned values are authenticated by the epoch's committee quorum.
-func (s *Store) VerifySeal(seal *types.UnicitySeal) (round, timestamp uint64, err error) {
-	if seal == nil {
-		return 0, 0, errors.New("utbstore: no seal")
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	first, last := s.entries[0].Epoch, s.entries[len(s.entries)-1].Epoch
-	switch {
-	case seal.Epoch < first:
-		return 0, 0, fmt.Errorf("%w: seal epoch %d, lowest held %d", ErrBelowFloor, seal.Epoch, first)
-	case seal.Epoch > last:
-		return 0, 0, fmt.Errorf("%w: seal epoch %d, tip %d", ErrNotFound, seal.Epoch, last)
-	}
-	e := s.entries[seal.Epoch-first]
-	if seal.NetworkID != e.NetworkID {
-		return 0, 0, fmt.Errorf("utbstore: seal for network %d, store for %d", seal.NetworkID, e.NetworkID)
-	}
-	if err := seal.Verify(e); err != nil {
-		return 0, 0, fmt.Errorf("utbstore: %w", err)
-	}
-	return seal.RootChainRoundNumber, seal.Timestamp, nil
 }

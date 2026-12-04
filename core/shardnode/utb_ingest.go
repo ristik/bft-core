@@ -59,13 +59,18 @@ func (c *BFTClient) applyTrustBaseUpdates(ctx context.Context, updates []hex.Byt
 		case errors.Is(err, utbstore.ErrBelowBase):
 			continue // an older entry than the pinned base: not needed, never a gap
 		case errors.Is(err, utbstore.ErrGap):
+			if c.log != nil {
+				c.log.WarnContext(ctx, "an attached trust-base entry does not directly follow the store's tip",
+					slog.Uint64("tip", store.Tip().Epoch), slog.Uint64("entry", entryEpoch(raw)))
+			}
 			if c.opts.OnTrustBaseGap != nil {
 				c.opts.OnTrustBaseGap(store.Tip().Epoch, entryEpoch(raw))
 			}
 			return // the rest follow the gap
 		default:
 			if c.log != nil {
-				c.log.WarnContext(ctx, "dropping an invalid trust-base update", slog.String("err", err.Error()))
+				c.log.WarnContext(ctx, "dropping an invalid trust-base update", slog.String("err", err.Error()),
+					slog.Uint64("tip", store.Tip().Epoch), slog.Uint64("entry", entryEpoch(raw)))
 			}
 			return // an entry that does not authenticate is not followed by anything the client can use
 		}

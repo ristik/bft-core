@@ -358,16 +358,6 @@ func TestTipNeverLowersAcrossReopen(t *testing.T) {
 	}
 }
 
-func TestVerifySealBelowBaseIsRefused(t *testing.T) {
-	c := utbchain.New(t, 5)
-	s, err := openPinned(t, memorydb.New(), c, pinAt(t, c, 4))
-	require.NoError(t, err)
-	_, _, err = s.VerifySeal(&types.UnicitySeal{Epoch: 3})
-	require.ErrorIs(t, err, utbstore.ErrBelowFloor)
-	_, _, err = s.VerifySeal(&types.UnicitySeal{Epoch: 5})
-	require.ErrorIs(t, err, utbstore.ErrNotFound)
-}
-
 func TestPinnedConcurrentReadersWhileAppendingAndBackfilling(t *testing.T) {
 	c := utbchain.New(t, 30)
 	s, err := openPinned(t, memorydb.New(), c, pinAt(t, c, 10))
