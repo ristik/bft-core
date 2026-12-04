@@ -16,6 +16,8 @@ import (
 // some 40 MB at this bound, which is days of outage at testnet block rates. A longer outage is an operator restore.
 const MaxPlanBlocks = 1 << 18
 
+var errArchivePlanLimit = fmt.Errorf("%w: catch-up gap exceeds %d blocks; restore from a recent verified snapshot and follow the validator signing recovery procedure", ErrArchiveRecoveryUnavailable, MaxPlanBlocks)
+
 // planPutBatch is how many walked replica records are retained with one shared set of device flushes (as restorePutBatch).
 const planPutBatch = 16
 
@@ -101,7 +103,7 @@ func (s *RecoverySource) Extend(ctx context.Context, p *ArchivePlan, until time.
 			return nil
 		}
 		if len(p.walked) >= MaxPlanBlocks {
-			return fmt.Errorf("%w: catch-up gap exceeds %d blocks; restore the validator", ErrArchiveRecoveryUnavailable, MaxPlanBlocks)
+			return errArchivePlanLimit
 		}
 		q := archive.Request{Context: s.Subject, BlockHash: p.next}
 		want := MaxChainRecords
@@ -121,7 +123,7 @@ func (s *RecoverySource) Extend(ctx context.Context, p *ArchivePlan, until time.
 				break
 			}
 			if len(p.walked) >= MaxPlanBlocks {
-				return fmt.Errorf("%w: catch-up gap exceeds %d blocks; restore the validator", ErrArchiveRecoveryUnavailable, MaxPlanBlocks)
+				return errArchivePlanLimit
 			}
 			if err := s.acceptWalked(p, v, &pendingQ, &pendingRec); err != nil {
 				return err

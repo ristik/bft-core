@@ -85,6 +85,19 @@ func heights(entries []shardnode.JournalFetchEntry) []uint64 {
 	return out
 }
 
+func TestArchivePlanLimitAdvisesVerifiedSnapshot(t *testing.T) {
+	local, err := archive.Open(t.TempDir())
+	require.NoError(t, err)
+	source := &RecoverySource{Local: local, Limits: DefaultLimits()}
+	// A plan that already retained MaxPlanBlocks reaches the limit before another read.
+	plan := &ArchivePlan{walked: make([][32]byte, MaxPlanBlocks)}
+	err = source.Extend(context.Background(), plan, far())
+	require.ErrorIs(t, err, ErrArchiveRecoveryUnavailable)
+	require.ErrorContains(t, err, "restore from a recent verified snapshot")
+	require.ErrorContains(t, err, "validator signing recovery procedure")
+	require.Equal(t, MaxPlanBlocks, plan.Walked())
+}
+
 func TestArchivePlan_WalksPastTheSuffixCapAndPagesFromTheAnchor(t *testing.T) {
 	t.Parallel()
 	p := newPlanFixture(t, 20)
