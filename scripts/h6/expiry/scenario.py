@@ -2,7 +2,6 @@
 """Rehearse automatic expiry on a fresh four-validator private VR generation."""
 import argparse
 import base64
-"""Four-root H6 expiry qualification on the disposable Compose generation."""
 import concurrent.futures
 import datetime as dt
 import json
@@ -137,8 +136,8 @@ def root_tip(data, i):
 class Capture:
     """Background independent observer. The root status API exposes no handoff field, so every 0.15 s it copies each root's
     rootchain.db and runs h6-proof (commit QC verified against the pinned genesis trust base) for each wanted kind. The first
-    verified proof per (root, kind) is kept as <kind>-root<i>.json. Freeze-to-expiry is 25 root rounds (about 12 s), so this
-    must not share the sampling loop."""
+    verified proof per (root, kind) is kept as <kind>-root<i>.json. Freeze-to-expiry is 25 root rounds, so this must not
+    share the sampling loop."""
     def __init__(self, kinds, attempt, output, trust, signing_scheme=1):
         self.kinds = kinds
         self.attempt = attempt
@@ -468,6 +467,16 @@ def exact_recovery(rec, committee_available):
         scheme = activation["signingScheme"]
         cap = Capture(["freeze", "commit", "abort", "abort-1", "abort-0"], 0, work / "expired", old_trust, scheme)
         gate_write("hold 3 2 0")
+
+        def recovery_eligible():
+            code, payload = transport.post(1, "/api/v1/handoff/plan", request)
+            if code == 422 and b"no unacknowledged primary" in payload:
+                # The new root can be active before it commits the shard's next technical record.
+                return False
+            assert code == 200 and plan_identity(payload)[0] == 0, (code, payload)
+            return True
+
+        until("the installed root exposes the pending primary", recovery_eligible, 45)
         driver = Wrapper(transport, nodes, lambda row: event("recovery-proposal", details=row), max_attempts=1)
         driver.propose(request)
         _, frozen = until("the exact recovery's Freeze", lambda: captured(cap, "freeze"), 45)
