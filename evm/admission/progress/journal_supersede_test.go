@@ -174,8 +174,11 @@ func TestEvictDeadCandidatesKeepsCertifiedAncestorsAndLiveProposal(t *testing.T)
 	evict := func(irRound, next uint64) int {
 		var n int
 		require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
-			var err error
-			n, err = evictDeadCandidates(tx.Bucket(bucketName), &types.UnicityCertificate{InputRecord: &types.InputRecord{RoundNumber: irRound}}, &certification.TechnicalRecord{Round: next})
+			jx, err := s.journalTx(tx, tx.Bucket(bucketName))
+			if err != nil {
+				return err
+			}
+			n, err = evictDeadCandidates(tx.Bucket(bucketName), jx, &types.UnicityCertificate{InputRecord: &types.InputRecord{RoundNumber: irRound}}, &certification.TechnicalRecord{Round: next})
 			return err
 		}))
 		return n
@@ -216,8 +219,11 @@ func TestEvictSupersededObservationsKeepsAssociationNewestAndAuthorizations(t *t
 
 	var n int
 	require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
-		var err error
-		n, err = evictSupersededObservations(tx.Bucket(bucketName), nil, 0, 0, false, nil, nil)
+		jx, err := s.journalTx(tx, tx.Bucket(bucketName))
+		if err != nil {
+			return err
+		}
+		n, err = evictSupersededObservations(tx.Bucket(bucketName), jx, nil, 0, 0, false, nil, nil)
 		return err
 	}))
 	require.Equal(t, 1, n)

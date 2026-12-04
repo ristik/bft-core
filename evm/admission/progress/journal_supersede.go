@@ -60,8 +60,38 @@ func deadCandidate(round uint64, uc *types.UnicityCertificate, tr *certification
 }
 
 // evictDeadCandidates deletes every uncertified candidate that the authenticated pair (uc, tr) proves dead (rule 1). The caller has authenticated
-// the pair and commits it durably no later than this transaction.
-func evictDeadCandidates(b *bolt.Bucket, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) (int, error) {
+// the pair and commits it durably no later than this transaction. It looks only at the uncertified candidates, which the journal index lists
+// (bft-core#1480); a candidate that has a resulting certificate is never dead, so the answer is the one a scan of every candidate gives
+// (evictDeadCandidatesScan, which the tests compare against).
+func evictDeadCandidates(b *bolt.Bucket, jx *journalTx, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) (int, error) {
+	evicted := 0
+	for _, k := range jx.uncertified() {
+		info, _ := jx.candidate(string(k))
+		if !deadCandidate(info.round, uc, tr) {
+			continue
+		}
+		raw := b.Get(k)
+		if raw == nil {
+			return evicted, fmt.Errorf("%w: journal index lists a candidate the database does not hold", ErrContext)
+		}
+		w, err := decodeCandidate(raw)
+		if err != nil {
+			return evicted, err
+		}
+		if w.Status != 0 || len(w.ResultingUC) != 0 || len(w.ResultingTR) != 0 || !deadCandidate(w.Round, uc, tr) || b.Get(archiveSelectionKey(w.Hash)) != nil {
+			continue
+		}
+		if err := b.Delete(k); err != nil {
+			return evicted, err
+		}
+		jx.deleteCandidate(k)
+		evicted++
+	}
+	return evicted, nil
+}
+
+// evictDeadCandidatesScan is evictDeadCandidates by a scan of every candidate, the reference the index version must agree with.
+func evictDeadCandidatesScan(b *bolt.Bucket, uc *types.UnicityCertificate, tr *certification.TechnicalRecord) (int, error) {
 	evicted := 0
 	curs := b.Cursor()
 	for k, raw := curs.Seek(journalCandidatePrefix); k != nil && bytes.HasPrefix(k, journalCandidatePrefix); {
@@ -96,7 +126,7 @@ func supersessionGroup(target, ir []byte) string {
 // evictSupersededObservations deletes every resolved repeat observation that a later observation of the same certified input record of the same
 // block, or of the same quiet or bootstrap input record, supersedes (rule 2). The incoming observation (newKey, newEpoch, newRootRound, newTarget,
 // newIR) is not stored yet; if newResolved, it counts as the latest of its group. A nil newKey means there is no incoming observation.
-func evictSupersededObservations(b *bolt.Bucket, newKey []byte, newEpoch, newRootRound uint64, newResolved bool, newTarget, newIR []byte) (int, error) {
+func evictSupersededObservations(b *bolt.Bucket, jx *journalTx, newKey []byte, newEpoch, newRootRound uint64, newResolved bool, newTarget, newIR []byte) (int, error) {
 	type position struct {
 		epoch, root uint64
 		ir          []byte
@@ -175,6 +205,7 @@ func evictSupersededObservations(b *bolt.Bucket, newKey []byte, newEpoch, newRoo
 		if err := b.Delete(e.key); err != nil {
 			return evicted, err
 		}
+		jx.deleteObservation(e.key)
 		evicted++
 	}
 	return evicted, nil
@@ -225,11 +256,14 @@ func (s *Store) EvictSuperseded(ctx context.Context, c Context, limits JournalLi
 		if err := readJournalMeta(b, state.i.descriptorDigest, limits); err != nil {
 			return err
 		}
-		var e error
-		if candidates, e = evictDeadCandidates(b, uc, tr); e != nil {
+		jx, e := s.journalTx(tx, b)
+		if e != nil {
 			return e
 		}
-		observations, e = evictSupersededObservations(b, nil, 0, 0, false, nil, nil)
+		if candidates, e = evictDeadCandidates(b, jx, uc, tr); e != nil {
+			return e
+		}
+		observations, e = evictSupersededObservations(b, jx, nil, 0, 0, false, nil, nil)
 		return e
 	})
 	if errors.Is(err, ErrStale) {
