@@ -131,8 +131,10 @@ An operator may instead pin a recent entry. The pin is operator trust: the entry
    Disagreeing, invalid, behind or unreachable sources are an error; the same URL counts once.
 2. Start the shard node with `--utb-genesis`/`--utb-genesis-id` as always (the genesis entry stays the deployment check, but a pin is only compared with its network and start round until older entries are fetched by hash link) and
    `--utb-pin-id 0x... --utb-pin-entry pin.cbor` (the entry file is needed only for a new database). To catch up before starting, run
-   `ubft trust-base utb-sync` with the same flags and `--source URL`: bounded pages from the pin forward, durable per entry, restart continues. It exits non-zero if any source served a conflicting history, also when another source added entries.
+   `ubft trust-base utb-sync` with the same flags and `--source URL`: bounded pages from the pin forward, durable per entry, restart continues. It exits non-zero if any source served a conflicting history, also when another source added entries or the source's history is not longer than the store's (each source's advertised end is compared with the entry the store holds); the store keeps the first history it received, so after a conflict start again with an empty database.
 3. The database never moves silently: opening it with another pin is refused; use the stored pin or a new database. A pinned database has schema 2 and carries a marker under the old genesis key, so a binary from before this feature refuses it ("another genesis is stored") and leaves it untouched.
+
+**A wrong pin.** If the pinned entry is not the real one, a follower may refuse its own sources (their committees are not in the stored history) and stop making progress; the remedy is a new database with the right pin. Compare several sources before pinning.
 
 **The age of the pin is not checked.** An entry carries no authenticated time. The node logs one line saying so at every start: take a recent entry. The approved checkpoint profile will bring an authenticated time, and with it the operator's age limit and the default warning.
 

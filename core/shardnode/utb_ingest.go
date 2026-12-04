@@ -60,7 +60,7 @@ func (c *BFTClient) applyTrustBaseUpdates(ctx context.Context, updates []hex.Byt
 			continue // an older entry than the pinned base: not needed, never a gap
 		case errors.Is(err, utbstore.ErrGap):
 			if c.log != nil {
-				c.log.WarnContext(ctx, "an attached trust-base entry does not directly follow the store's tip",
+				c.log.WarnContext(ctx, "an attached trust-base entry does not directly follow the store's tip: the store is behind or missed entries (on a pinned store the entry epoch may also lie above a history that conflicts with the pin)",
 					slog.Uint64("tip", store.Tip().Epoch), slog.Uint64("entry", entryEpoch(raw)))
 			}
 			if c.opts.OnTrustBaseGap != nil {

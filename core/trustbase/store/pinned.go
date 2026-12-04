@@ -171,8 +171,8 @@ func (s *Store) loadPinned(genesis *types.RootTrustBaseV2, pin Pin) (*Store, err
 		return nil, err
 	}
 	if (pin.Epoch != 0 && anchor.Epoch != pin.Epoch) || aid != pin.EntryID {
-		return nil, fmt.Errorf("%w: the database is pinned at epoch %d (%x); the pin given is epoch %d (%x). The trusted base never moves silently: "+
-			"start with the stored pin, or use a new database", ErrPin, anchor.Epoch, aid, pin.Epoch, pin.EntryID)
+		return nil, fmt.Errorf("%w: the database is pinned at epoch %d (%x); the pin given is %x. The trusted base never moves silently: "+
+			"start with the stored pin, or use a new database", ErrPin, anchor.Epoch, aid, pin.EntryID)
 	}
 	s.anchorEpoch = anchor.Epoch
 	var marker []byte
@@ -209,7 +209,7 @@ func (s *Store) loadPinned(genesis *types.RootTrustBaseV2, pin Pin) (*Store, err
 		if !ok {
 			break
 		}
-		e, err := s.checkBelow(b, true)
+		e, err := s.checkBelow(b)
 		if err != nil {
 			return nil, fmt.Errorf("%w: epoch %d: %v", ErrIncompatible, epoch, err)
 		}
@@ -235,9 +235,9 @@ func (s *Store) loadPinned(genesis *types.RootTrustBaseV2, pin Pin) (*Store, err
 }
 
 // checkBelow decodes b strictly as the entry directly below the lowest held entry: its EntryID must be that entry's PreviousEntryID (the hash link),
-// and a genesis entry must be the deployment's. The held entry above it must verify as its successor (its witness is verified from its predecessor only
-// now that the predecessor is held) must also check, the pinned one included.
-func (s *Store) checkBelow(b []byte, loading bool) (*types.RootTrustBaseV2, error) {
+// and a genesis entry must be the deployment's. The held entry above it must also verify as its successor: its witness can be checked only now that its
+// predecessor is held, and that includes the pinned entry's own.
+func (s *Store) checkBelow(b []byte) (*types.RootTrustBaseV2, error) {
 	if len(b) > maxEntryBytes {
 		return nil, fmt.Errorf("%w: %d bytes", ErrEntry, len(b))
 	}
@@ -292,7 +292,7 @@ func (s *Store) Backfill(b []byte) (bool, error) {
 	if s.entries[0].IsGenesis() {
 		return false, fmt.Errorf("%w: the history already reaches the genesis entry", ErrBelowBase)
 	}
-	e, err := s.checkBelow(b, false)
+	e, err := s.checkBelow(b)
 	if err != nil {
 		return false, err
 	}

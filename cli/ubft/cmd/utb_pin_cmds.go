@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -167,8 +168,8 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "utb-compare",
 		Short: "Compare the signed trust-base entry of one epoch across several independent sources before pinning it",
 		Long: "Asks every --source (the base URL of a root or gateway serving GET /api/v1/trustbases) for the entry of --epoch and shows network, epoch, EntryID, " +
-			"start round, member count and age. Sources that disagree, serve an invalid entry, are behind or unreachable are an error (exit status non-zero). " +
-			"An entry carries no authenticated time: the age is shown only with --seal, a committee-signed unicity seal of that epoch. --entry-out writes the " +
+			"start round and member count. Sources that disagree, serve an invalid entry, are behind or unreachable are an error (exit status non-zero). " +
+			"An entry carries no authenticated time, so no age is shown: take a recent epoch. --entry-out writes the " +
 			"agreed entry for --utb-pin-entry; pass the EntryID you obtained independently as --expect-id and then as --utb-pin-id.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if epoch == 0 || len(sources) == 0 {
@@ -285,6 +286,9 @@ func syncPinnedFromURLs(ctx context.Context, store *utbstore.Store, urls []strin
 			refused := false
 			for _, raw := range ents {
 				if _, err := store.Append(raw); err != nil {
+					if added > 0 {
+						err = fmt.Errorf("%w%s", err, conflictHint(store))
+					}
 					problems = append(problems, fmt.Errorf("%s: %w", u, err))
 					refused = true
 					break
@@ -296,5 +300,48 @@ func syncPinnedFromURLs(ctx context.Context, store *utbstore.Store, urls []strin
 			}
 		}
 	}
+	problems = append(problems, checkSourcesAgainstStore(ctx, store, urls, fetch)...)
 	return added, errors.Join(problems...)
+}
+
+// conflictHint tells the operator what a conflict between sources means: the store keeps the first history it received.
+func conflictHint(store *utbstore.Store) string {
+	return fmt.Sprintf("; the store holds the first history it received and may already have followed the conflicting one (its tip is epoch %d): if the genuine source is not the one that "+
+		"was followed, start again with an empty database and compare the sources with utb-compare first", store.Tip().Epoch)
+}
+
+// checkSourcesAgainstStore asks every source once more for what follows the store's tip. A source that has nothing newer answers with its own end epoch
+// and the EntryID of that end entry: if the store holds that epoch, the entries must be the same. This catches a source whose history is not newer
+// than the store's (equal, shorter, or leaving the store's history) and that the page loop therefore never compared. A source that is ahead of the
+// store was already reported by the loop (its entries were refused).
+func checkSourcesAgainstStore(ctx context.Context, store *utbstore.Store, urls []string, fetch utbPageFunc) []error {
+	var problems []error
+	followed := conflictHint(store)
+	for _, u := range urls {
+		resp, _, err := fetch(ctx, u, store.Tip().Epoch+1, 0)
+		switch {
+		case err != nil:
+			problems = append(problems, fmt.Errorf("%s: could not compare its end with the store: %w", u, err))
+			continue
+		case resp.Status != types.TrustBaseStatusNotYetAvailable:
+			continue // ahead of the store: its entries were offered to the store above and any refusal is reported there
+		}
+		end := resp.EffectiveEnd
+		if end < store.GenesisEpoch() {
+			continue // below the pinned base: nothing to compare
+		}
+		held, err := store.Entry(end)
+		if err != nil {
+			continue
+		}
+		id, err := held.EntryID()
+		if err != nil {
+			problems = append(problems, err)
+			continue
+		}
+		if !bytes.Equal(id[:], resp.EndEntryID) {
+			problems = append(problems, fmt.Errorf("%s: conflicting history: its end is epoch %d, entry 0x%x, the store holds 0x%x for that epoch%s", u, end, resp.EndEntryID, id, followed))
+		}
+	}
+	return problems
 }

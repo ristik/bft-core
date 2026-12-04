@@ -2749,7 +2749,6 @@ func committedAnchor(ctx context.Context, executor shardnode.Executor) ([32]byte
 	return [32]byte(ref.Hash), ref.Number, nil
 }
 
-
 // openShardUTBStore opens the shard node's store of finalized trust-base entries: rooted in the genesis entry, or, with --utb-pin-id, at the pinned
 // entry. It returns a nil store without the UTB profile. Pin flags without --utb-genesis are refused: the genesis entry stays the deployment check.
 func openShardUTBStore(flags *shardNodeRunFlags, trustBase *types.RootTrustBaseV1, log *slog.Logger) (*utbstore.Store, func(), error) {

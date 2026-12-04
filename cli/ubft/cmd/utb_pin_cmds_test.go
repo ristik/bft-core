@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -303,9 +306,6 @@ func TestShardNodeStartUpOpensTheStoreAtTheOperatorsPin(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, st)
 
-	src, err := os.ReadFile("shard_node_run.go")
-	require.NoError(t, err)
-	require.Contains(t, string(src), "openShardUTBStore(flags, trustBases[0], operatorLog)", "shardNodeRun opens its store through the pin-aware step")
 }
 
 func TestPinnedBundleCacheRefusesAnIncompleteHistory(t *testing.T) {
@@ -378,4 +378,117 @@ func buildAlt(ms []utbchain.Member, prev *types.RootTrustBaseV2, f utb.Successor
 		}
 	}
 	return e.MarshalCBOR()
+}
+
+// forkStore serves a history that equals the chain up to epoch `common` and then leaves it (every later entry correctly signed by the same committee,
+// with other contents) up to epoch `to`.
+func forkStore(t *testing.T, c *utbchain.Chain, common, to uint64) *gettrustbase.Server {
+	st := c.Store(t, common)
+	prev, err := types.DecodeRootTrustBaseV2(c.Entries[common-2])
+	require.NoError(t, err)
+	for e := common + 1; e <= to; e++ {
+		f := utbchain.Facts(c.Members, e, e*100)
+		f.StateHash = bytes.Repeat([]byte{0x99}, 32)
+		b, err := buildAlt(c.Members, prev, f)
+		require.NoError(t, err)
+		_, err = st.Append(b)
+		require.NoError(t, err)
+		prev, err = types.DecodeRootTrustBaseV2(b)
+		require.NoError(t, err)
+	}
+	srv, err := gettrustbase.NewServer(st, gettrustbase.Config{})
+	require.NoError(t, err)
+	return srv
+}
+
+// R1 of the second review: a source on a conflicting history is reported whatever its length and its place in the source list, because the store keeps
+// the first history that arrives and a later "nothing newer" answer carries the source's end, which is compared with the entry the store holds.
+func TestSyncNamesEveryConflictingSourceInAllSixForkCases(t *testing.T) {
+	c := utbchain.New(t, 14)
+	pin := utbstore.Pin{EntryID: entryID(t, c.Entries[1]), Entry: c.Entries[1]} // epoch 3
+	for name, tc := range map[string]struct {
+		order    []string
+		forkTo   uint64
+		wantTip  uint64
+		wantFork bool // the store ended on the fork
+	}{
+		"real, then a fork of the same length": {[]string{"real", "fork"}, 12, 12, false},
+		"real, then a shorter fork":            {[]string{"real", "fork"}, 9, 12, false},
+		"a fork of the same length, then real": {[]string{"fork", "real"}, 12, 12, true},
+		"a longer fork, then real":             {[]string{"fork", "real"}, 14, 14, true},
+		"a shorter fork, then real":            {[]string{"fork", "real"}, 9, 9, true},
+		"real, then a longer fork":             {[]string{"real", "fork"}, 14, 12, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			real, err := gettrustbase.NewServer(c.Store(t, 12), gettrustbase.Config{})
+			require.NoError(t, err)
+			s := served{srv: map[string]*gettrustbase.Server{"real": real, "fork": forkStore(t, c, 5, tc.forkTo)}, err: map[string]error{}}
+			st, err := utbstore.OpenPinned(memorydb.New(), c.Genesis, c.Pin(t), pin)
+			require.NoError(t, err)
+			_, err = syncPinnedFromURLs(context.Background(), st, tc.order, s.page)
+			require.Error(t, err, "a conflicting source must give a non-zero exit")
+			require.ErrorContains(t, err, tc.order[1], "the message names the source that disagrees with the first")
+			if tc.wantFork {
+				require.ErrorContains(t, err, "already have followed", "and says the store may have followed the conflicting history")
+			}
+			require.Equal(t, tc.wantTip, st.Tip().Epoch)
+		})
+	}
+	t.Run("agreeing sources, also of different lengths, are not reported", func(t *testing.T) {
+		s := newServed(t, c, map[string]uint64{"a": 12, "b": 12, "c": 8})
+		st, err := utbstore.OpenPinned(memorydb.New(), c.Genesis, c.Pin(t), pin)
+		require.NoError(t, err)
+		n, err := syncPinnedFromURLs(context.Background(), st, []string{"c", "a", "b"}, s.page)
+		require.NoError(t, err)
+		require.Equal(t, 9, n)
+	})
+}
+
+// The two start-up wires that only a whole node would show, pinned by their syntax: shardNodeRun must not clear or replace the pin before the store is
+// opened, and the store it opens must be the one handed to the certification client.
+func TestShardNodeRunKeepsThePinAndPassesTheStoreToItsClient(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "shard_node_run.go", nil, 0)
+	require.NoError(t, err)
+	var fn *ast.FuncDecl
+	for _, d := range file.Decls {
+		if f, ok := d.(*ast.FuncDecl); ok && f.Name.Name == "shardNodeRun" {
+			fn = f
+		}
+	}
+	require.NotNil(t, fn)
+	opened, passed := false, false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for _, l := range x.Lhs {
+				if sel, ok := l.(*ast.SelectorExpr); ok && (sel.Sel.Name == "UTBPin" || sel.Sel.Name == "UTBGenesisFile" || sel.Sel.Name == "ID" || sel.Sel.Name == "EntryFile") {
+					t.Errorf("shardNodeRun assigns %s before it opens the store", sel.Sel.Name)
+				}
+			}
+			if call, ok := firstCall(x.Rhs); ok && call == "openShardUTBStore" {
+				opened = true
+			}
+		case *ast.KeyValueExpr:
+			if k, ok := x.Key.(*ast.Ident); ok && k.Name == "UTBStore" {
+				if v, ok := x.Value.(*ast.Ident); ok && v.Name == "utbEntries" {
+					passed = true
+				}
+			}
+		}
+		return true
+	})
+	require.True(t, opened, "shardNodeRun opens its entry store through openShardUTBStore")
+	require.True(t, passed, "the opened store is passed to the certification client as UTBStore")
+}
+
+func firstCall(exprs []ast.Expr) (string, bool) {
+	for _, e := range exprs {
+		if c, ok := e.(*ast.CallExpr); ok {
+			if id, ok := c.Fun.(*ast.Ident); ok {
+				return id.Name, true
+			}
+		}
+	}
+	return "", false
 }
