@@ -163,6 +163,28 @@ func mustEncodeBundle(t *testing.T, b q3active.Bundle) []byte {
 	return raw
 }
 
+// A package from a peer is durable before the barrier ends the old epoch's signatures: a root that crashes right there installs it from its own journal, when
+// its peer is gone. A chain without the rule stages with the installation, as before.
+func TestAPackageFromAPeerIsDurableBeforeTheBarrier(t *testing.T) {
+	ctx := context.Background()
+	for name, final := range map[string]bool{"final rule": true, "no signed entries": false} {
+		t.Run(name, func(t *testing.T) {
+			f := q3fixture.New(t, q3fixture.Options{UTBFinal: final})
+			r := openAlone(t, f, 0, func(r *q3Replica) { r.noCheckpoint, r.switchFor = true, acquiringSwitch(&peerFetch{}) })
+			_, err := r.manager.acquirer().AdoptActivation(ctx, mustEncodeBundle(t, r.bundle()), 2)
+			require.NoError(t, err)
+			require.NoError(t, r.manager.signingFence(1), "the old epoch still signs")
+			_, staged, err := r.rt.StagedBundleAt(ctx, 2)
+			require.NoError(t, err)
+			require.Equal(t, final, staged)
+			r.close()
+			r.mustOpen(true)
+			require.NoError(t, r.rt.Recover(ctx))
+			require.Equal(t, map[bool]uint64{true: 2, false: 1}[final], r.manager.InstalledRootEpoch())
+		})
+	}
+}
+
 // Startup, the offline install and the recovery of a staged journal go through the runtime's Activate and Recover: H alone stages nothing, and a journal whose
 // installation was cut finishes from its own package, after a restart, with the entry published.
 func TestTheRuntimeInstallsAndRecoversOnlyTheCompletePackage(t *testing.T) {

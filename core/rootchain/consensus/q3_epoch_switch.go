@@ -78,6 +78,10 @@ func (s *Q3EpochSwitch) FetchActivation(ctx context.Context, from peer.ID, epoch
 
 // AdoptActivation authenticates a bundle a root peer served (FetchActivation) against this root's own history and install checks, as
 // Capture does its own evidence; nothing is written.
+//
+// Out of an epoch that endorses final handoffs (#1493) the authenticated bundle is staged in the journal before it is returned, so before the switch's
+// barrier ends the old epoch's signatures: this root may hold no endorsement of its own, and after a crash its peer may no longer be there. A package of this
+// root's own evidence is on its disk already.
 func (s *Q3EpochSwitch) AdoptActivation(_ context.Context, raw []byte, epoch uint64) (CapturedActivation, error) {
 	if s == nil || s.Runtime == nil {
 		return nil, ErrNoPeerActivation
@@ -89,6 +93,11 @@ func (s *Q3EpochSwitch) AdoptActivation(_ context.Context, raw []byte, epoch uin
 	c, err := s.authenticate(b, epoch)
 	if err != nil {
 		return nil, errors.Join(ErrNoPeerActivation, err)
+	}
+	if s.Runtime.History().UTBFinal() {
+		if err := s.Runtime.Stage(b); err != nil {
+			return nil, errors.Join(ErrNoPeerActivation, err)
+		}
 	}
 	return c, nil
 }

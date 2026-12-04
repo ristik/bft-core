@@ -406,6 +406,21 @@ func (r *Runtime) Authenticate(b Bundle) error {
 // carries every participant to completion in the section 4 order. It returns nil only after the completion marker is durable and
 // the epoch is admitted.
 func (r *Runtime) Activate(ctx context.Context, b Bundle) error {
+	return r.admitBundle(b, func(claim q3format.Claim, raw []byte) error {
+		if err := r.journal.Install(ctx, claim, raw); err != nil {
+			return err
+		}
+		r.complete(claim.Epoch)
+		return nil
+	})
+}
+
+// Stage makes the bundle durable in the journal after the checks of Activate, and installs nothing. Activate with the same bundle goes on from it, and after a
+// crash Recover does.
+func (r *Runtime) Stage(b Bundle) error { return r.admitBundle(b, r.journal.Stage) }
+
+// admitBundle runs next on an authenticated bundle the activation schedule's fence admits, with the runtime's activations held back.
+func (r *Runtime) admitBundle(b Bundle, next func(claim q3format.Claim, raw []byte) error) error {
 	if _, err := r.participants(); err != nil {
 		return err
 	}
@@ -434,11 +449,7 @@ func (r *Runtime) Activate(ctx context.Context, b Bundle) error {
 	if err := r.fenceBundle(b, claim.Epoch); err != nil {
 		return err
 	}
-	if err := r.journal.Install(ctx, claim, raw); err != nil {
-		return err
-	}
-	r.complete(claim.Epoch)
-	return nil
+	return next(claim, raw)
 }
 
 // SetFence installs the activation-schedule fence (vrrules.Gate.CheckCheckpoint): Activate and Recover refuse an epoch it refuses, deciding
