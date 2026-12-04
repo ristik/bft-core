@@ -104,26 +104,31 @@ func TestAStartThatAwaitsTheEndorsementDoesNotWaitForItsPeers(t *testing.T) {
 	log, none := slog.New(slog.DiscardHandler), errors.New("not served")
 	ctx := context.Background()
 
-	b, wait, err := q3InstallBundle(ctx, log, 2, own(nil), long, true, peers(none))
+	b, wait, err := q3InstallBundle(ctx, log, 2, own(nil), long, true, true, peers(none))
 	require.NoError(t, err)
 	require.False(t, wait)
 	require.Equal(t, []byte{1}, b.Candidate, "this root's own package")
 
-	b, wait, err = q3InstallBundle(ctx, log, 2, own(handoff.ErrNotEndorsed), long, true, peers(nil))
+	b, wait, err = q3InstallBundle(ctx, log, 2, own(handoff.ErrNotEndorsed), long, true, true, peers(nil))
 	require.NoError(t, err)
 	require.False(t, wait)
 	require.Equal(t, []byte{2}, b.Candidate, "a peer's")
 	require.Zero(t, asked.wait)
 
-	_, wait, err = q3InstallBundle(ctx, log, 2, own(handoff.ErrNotEndorsed), long, true, peers(none))
+	_, wait, err = q3InstallBundle(ctx, log, 2, own(handoff.ErrNotEndorsed), long, true, true, peers(none))
 	require.NoError(t, err)
 	require.True(t, wait, "the start goes on in the old epoch")
 
-	_, wait, err = q3InstallBundle(ctx, log, 2, own(handoff.ErrNotEndorsed), long, false, peers(none))
+	_, wait, err = q3InstallBundle(ctx, log, 2, own(handoff.ErrNotEndorsed), long, true, false, peers(none))
 	require.ErrorIs(t, err, handoff.ErrNotEndorsed, "without the in-process switch nothing would install it later")
 	require.False(t, wait)
 
-	_, wait, err = q3InstallBundle(ctx, log, 2, own(none), long, true, peers(none))
+	_, wait, err = q3InstallBundle(ctx, log, 2, own(handoff.ErrNotEndorsed), long, false, true, peers(none))
+	require.ErrorIs(t, err, errNoQ3Bundle)
+	require.False(t, wait, "a root that does not vote in the old epoch helps nobody by starting in it")
+	require.Equal(t, time.Hour, asked.wait, "it asks for as long as it was told to")
+
+	_, wait, err = q3InstallBundle(ctx, log, 2, own(none), long, true, true, peers(none))
 	require.ErrorIs(t, err, errNoQ3Bundle)
 	require.False(t, wait, "any other missing evidence is as before")
 	require.Equal(t, time.Hour, asked.wait)

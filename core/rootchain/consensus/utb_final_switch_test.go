@@ -185,6 +185,30 @@ func TestAPackageFromAPeerIsDurableBeforeTheBarrier(t *testing.T) {
 	}
 }
 
+// A root that was started to install an epoch and had to start in an earlier one keeps its target: it installs every epoch up to it, also when nobody sends it
+// a message of a later epoch.
+func TestARootKeepsTheEpochItWasStartedToInstall(t *testing.T) {
+	first := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
+	second := q3fixture.New(t, q3fixture.Options{After: first})
+	for name, target := range map[string]uint64{"none": 0, "epoch 2": 2, "epoch 3": 3} {
+		t.Run(name, func(t *testing.T) {
+			fetch := &peerFetch{serve: func(_ peer.ID, epoch uint64) (q3active.Bundle, error) {
+				if epoch == 3 {
+					return secondBundle(second), nil
+				}
+				return q3active.Bundle{Envelope: first.EnvelopeBytes, Snapshot: first.Snapshot}, nil
+			}}
+			r := openAlone(t, first, 0, func(r *q3Replica) { r.noCheckpoint, r.switchFor = true, acquiringSwitch(fetch) })
+			r.manager.AwaitEpoch(target)
+			want := max(target, 1)
+			runAlone(t, r)
+			require.Eventually(t, func() bool { return r.manager.SwitchState().Epoch == want }, 10*time.Second, 5*time.Millisecond)
+			time.Sleep(4 * acquireTick)
+			require.Equal(t, want, r.manager.SwitchState().Epoch, "and no further")
+		})
+	}
+}
+
 // Startup, the offline install and the recovery of a staged journal go through the runtime's Activate and Recover: H alone stages nothing, and a journal whose
 // installation was cut finishes from its own package, after a restart, with the entry published.
 func TestTheRuntimeInstallsAndRecoversOnlyTheCompletePackage(t *testing.T) {
