@@ -170,7 +170,7 @@ Policy (owner, 2026-12-04): the limit is the operator's decision. Without one, a
 
 ## 8. Vectors
 
-[`testvectors/utb-checkpoint/vectors.json`](../../testvectors/utb-checkpoint/vectors.json) is one file for every language. It has valid descriptors and their hashes, entries with EntryIDs and two signature sets each, the refusals with a reason, both meanings of the field under both profiles, and one complete evidence. `check.py` next to it is an independent implementation from this text. The [README](../../testvectors/utb-checkpoint/README.md) says how to use them.
+[`testvectors/utb-checkpoint/vectors.json`](../../testvectors/utb-checkpoint/vectors.json) is one file for every language. It has valid descriptors and their hashes, entries with EntryIDs and two signature sets each, the refusals with a reason, both meanings of the field under both profiles, and one complete evidence. `check.py` next to it is a second implementation that shares no code with the Go package. The [README](../../testvectors/utb-checkpoint/README.md) says how to use them.
 
 ## 9. Wiring plan
 
