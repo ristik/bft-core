@@ -34,7 +34,7 @@ for option in "$@"; do
         cadence_rounds=28
         cadence_seconds=90
         shard_interval=0
-        shard_timeout_ms=60000
+        shard_timeout_ms=20000
         root_interval=4s
     fi
     previous=$option
