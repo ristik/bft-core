@@ -3,6 +3,7 @@ package vrschedule
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -48,22 +49,22 @@ func TestThePoPRequestOfAnIntentIsItsRosterInMemberOrder(t *testing.T) {
 func TestARetainedProofIsRelayedOnce(t *testing.T) {
 	w := newWorld(t)
 	var relayed []Message
-	s := NewService(ServiceConfig{Self: "root-1", Send: func(m Message) {
+	s := NewService(ServiceConfig{Self: w.Members[1].Root, Send: func(m Message) {
 		if m.PoP != nil {
 			relayed = append(relayed, m)
 		}
 	}})
 	s.Update(w.committed(0))
 	pops := w.PoPs(w.in)
-	o, _, err := s.Offer("root-5", Message{PoP: &pops[3]})
+	o, _, err := s.Offer(w.Members[5].Root, Message{PoP: &pops[3]})
 	require.NoError(t, err)
 	require.Equal(t, Retained, o)
 	require.Len(t, relayed, 1)
 	require.Equal(t, pops[3].EVMNodeID, relayed[0].PoP.EVMNodeID)
-	o, _, _ = s.Offer("root-2", Message{PoP: &pops[3]})
+	o, _, _ = s.Offer(w.Members[2].Root, Message{PoP: &pops[3]})
 	require.Equal(t, Duplicate, o)
 	require.Len(t, relayed, 1, "a duplicate is not relayed")
-	o, _, _ = s.Offer("root-1", Message{PoP: &pops[0]})
+	o, _, _ = s.Offer(w.Members[1].Root, Message{PoP: &pops[0]})
 	require.Equal(t, Retained, o)
 	require.Len(t, relayed, 1, "this root's own proof is the member's to send")
 }
@@ -79,7 +80,7 @@ func TestMissesAreStatedAtTheCutoffForTheMissingMembersOnly(t *testing.T) {
 	s.Update(w.committedAt(r, 10))
 	pops := w.PoPs(w.in)
 	for i := range pops[:3] { // members 1, 2, 3 prove; 5 does not
-		_, _, err := s.Offer("root-2", Message{PoP: &pops[i]})
+		_, _, err := s.Offer(w.Members[2].Root, Message{PoP: &pops[i]})
 		require.NoError(t, err)
 	}
 	s.Update(w.committedAt(r, testDeadline-1))
@@ -96,7 +97,7 @@ func TestMissesAreStatedAtTheCutoffForTheMissingMembersOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, possession.VerifySignature(m.RK.Pub, st.Sig, msg))
 	// decided once: a late proof changes nothing, and only the periodic re-send repeats the same statement
-	_, _, err = s.Offer("root-2", Message{PoP: &pops[3]})
+	_, _, err = s.Offer(w.Members[2].Root, Message{PoP: &pops[3]})
 	require.NoError(t, err)
 	for i := 0; i < MissResendEvery; i++ {
 		s.Update(w.committedAt(r, testDeadline+1+uint64(i)))
@@ -163,7 +164,7 @@ func TestNoMissIsStatedForAnIntentLearnedAfterTheCutoff(t *testing.T) {
 // not. The certificates are one per member, signatures ascending by node id, each member on its own.
 func TestPeerMissStatementsAreVerifiedAndCertificatesArePerMember(t *testing.T) {
 	w := newWorld(t)
-	s := NewService(ServiceConfig{Self: "root-1"})
+	s := NewService(ServiceConfig{Self: w.Members[1].Root})
 	r := w.request(testDeadline)
 	s.Update(w.committedAt(r, 10))
 	digest, err := r.Digest()
@@ -200,7 +201,9 @@ func TestPeerMissStatementsAreVerifiedAndCertificatesArePerMember(t *testing.T) 
 	certs := s.MissCertificates(*r)
 	require.Len(t, certs, 2)
 	require.EqualValues(t, 3, certs[0].StakingID)
-	require.Equal(t, []string{"root-2", "root-3", "root-4"}, []string{certs[0].Sigs[0].NodeID, certs[0].Sigs[1].NodeID, certs[0].Sigs[2].NodeID})
+	signers := []string{w.Members[2].Root, w.Members[3].Root, w.Members[4].Root}
+	slices.Sort(signers)
+	require.Equal(t, signers, []string{certs[0].Sigs[0].NodeID, certs[0].Sigs[1].NodeID, certs[0].Sigs[2].NodeID})
 	require.EqualValues(t, 5, certs[1].StakingID)
 	require.Len(t, certs[1].Sigs, 1)
 	// the committee of four unit weights has quorum 3: member 3's certificate stands, member 5's does not, and neither blocks the other
@@ -337,7 +340,7 @@ func TestRestartedRootsCannotFormAQuorumOfMisses(t *testing.T) {
 // #1319 review P3-3: statements of any other request digest than the committed one are dropped before verification.
 func TestStatementsOfAnotherRequestAreDropped(t *testing.T) {
 	w := newWorld(t)
-	s := NewService(ServiceConfig{Self: "root-1"})
+	s := NewService(ServiceConfig{Self: w.Members[1].Root})
 	r := w.request(testDeadline)
 	other := *r
 	other.Attempt++

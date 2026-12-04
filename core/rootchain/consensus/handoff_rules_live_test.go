@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -49,6 +50,8 @@ type rulesCluster struct {
 	old   *types.RootTrustBaseV1
 	roots []*rulesRoot
 	fault atomic.Pointer[leaderFault]
+	// ceiling is the roots' member ceiling (0: none)
+	ceiling int
 }
 
 // leaderFault changes the record of one kind in the proposal of the first leader that orders it. Every later proposal is left alone: one
@@ -96,6 +99,11 @@ func (n *leaderNet) Send(ctx context.Context, msg any, to ...peer.ID) error {
 
 func newRulesCluster(t *testing.T) *rulesCluster {
 	t.Helper()
+	return newRulesClusterWith(t, 0)
+}
+
+func newRulesClusterWith(t *testing.T, ceiling int) *rulesCluster {
+	t.Helper()
 	nodes, infos := testutils.CreateTestNodes(t, 4)
 	signers := make(map[string]abcrypto.Signer, len(nodes))
 	for _, n := range nodes {
@@ -107,7 +115,7 @@ func newRulesCluster(t *testing.T) *rulesCluster {
 		require.NoError(t, old.Sign(id, s))
 	}
 	_, shardNodes := testutils.CreateTestNodes(t, 1)
-	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old}
+	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old, ceiling: ceiling}
 	for _, n := range nodes {
 		dir := t.TempDir()
 		r := &rulesRoot{node: n, trustDB: memorydb.New(), historyDB: memorydb.New(), journalDB: memorydb.New()}
@@ -146,7 +154,7 @@ func (c *rulesCluster) open(r *rulesRoot) {
 	}
 	history, err := trusthistorystore.Open(context.Background(), r.historyDB, c.old, sha256.Sum256([]byte("handoff-rules-live")), trustactivation.Verifier{})
 	require.NoError(t, err)
-	r.rt, err = q3active.New(q3active.Config{DB: r.journalDB, Genesis: c.old})
+	r.rt, err = q3active.New(q3active.Config{DB: r.journalDB, Genesis: c.old, MemberCeiling: c.ceiling})
 	require.NoError(t, err)
 	require.NoError(t, trust.BindSigningAuthority(r.rt))
 	params := *NewConsensusParams()
@@ -249,16 +257,33 @@ func (c *rulesCluster) commits(epoch, n uint64, within time.Duration) bool {
 // plan derives the successor (the same four keys, weights 6,1,1,1) on the first root, lets the caller change its body, and has every
 // successor member sign its readiness for exactly that body.
 func (c *rulesCluster) plan(change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
+	return c.planWith(nil, "", change)
+}
+
+// planWith is plan with a fifth member (weight 1) under the given node ID.
+func (c *rulesCluster) planWith(fifth *testutils.TestNode, id string, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
 	t := c.t
 	t.Helper()
 	next := *c.old
 	next.Epoch, next.RootNodes = 2, nil
+	signers := map[string]abcrypto.Signer{}
 	for i, n := range c.old.RootNodes {
 		stake := uint64(1)
 		if i == 0 {
 			stake = 6
 		}
 		next.RootNodes = append(next.RootNodes, &types.NodeInfo{NodeID: n.NodeID, SigKey: n.SigKey, Stake: stake})
+	}
+	for _, r := range c.roots {
+		signers[r.node.PeerConf.ID.String()] = r.node.Signer
+	}
+	if fifth != nil {
+		v, err := fifth.Signer.Verifier()
+		require.NoError(t, err)
+		key, err := v.MarshalPublicKey()
+		require.NoError(t, err)
+		next.RootNodes = append(next.RootNodes, &types.NodeInfo{NodeID: id, SigKey: key, Stake: 1})
+		signers[id] = fifth.Signer
 	}
 	state, err := c.roots[0].cm.blockStore().GetState()
 	require.NoError(t, err)
@@ -269,13 +294,9 @@ func (c *rulesCluster) plan(change func(*q3format.BodyV3)) abdrc.HandoffApproval
 	}
 	var receipts []q3format.Receipt
 	for _, m := range cand.Body.Members {
-		for _, r := range c.roots {
-			if r.node.PeerConf.ID.String() == m.NodeID {
-				receipt, err := q3format.SignReceipt(q3format.ContextFor(cand.Body, cand.Attempt, cand.Candidate), m.NodeID, r.node.Signer)
-				require.NoError(t, err)
-				receipts = append(receipts, receipt)
-			}
-		}
+		receipt, err := q3format.SignReceipt(q3format.ContextFor(cand.Body, cand.Attempt, cand.Candidate), m.NodeID, signers[m.NodeID])
+		require.NoError(t, err)
+		receipts = append(receipts, receipt)
 	}
 	raw, err := q3format.EncodeReceipts(receipts)
 	require.NoError(t, err)
@@ -455,4 +476,53 @@ func (c *rulesCluster) verifyFreeze(r *rulesRoot, plan abdrc.HandoffApprovalMsg)
 	require.NoError(t, err)
 	_, err = r.cm.blockStore().VerifyFreezeCompanion(record, companion)
 	return err
+}
+
+// fifthMember is a joining root for the cases of a successor of five.
+func (c *rulesCluster) fifthMember() *testutils.TestNode {
+	nodes, _ := testutils.CreateTestNodes(c.t, 1)
+	c.net.connect(nodes[0].PeerConf.ID)
+	return nodes[0]
+}
+
+// A committed successor that no root can install stops the chain for good: a member whose node ID is no peer ID, and a committee above the
+// roots' member ceiling. The control is the same successor with the member's real ID and without a ceiling.
+func TestLiveASuccessorNoRootInstallsStopsTheChain(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ceiling int
+		id      func(peer.ID) string
+		want    string
+	}{
+		"control":                             {0, peer.ID.String, ""},
+		"a node ID that is no peer ID":        {0, func(peer.ID) string { return "n1" }, "failed to parse peer ID"},
+		"another text of a peer ID":           {0, func(p peer.ID) string { return "z" + peer.ID(peer.ToCid(p).Bytes()).String() }, "is not the canonical encoding"},
+		"five members with a ceiling of four": {4, peer.ID.String, "no own evidence"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newRulesClusterWith(t, tc.ceiling)
+			c.run()
+			fifth := c.fifthMember()
+			require.NoError(t, c.handoff(c.planWith(fifth, tc.id(fifth.PeerConf.ID), nil)))
+			if tc.want == "" {
+				c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+				require.True(t, c.commits(2, 3, 30*time.Second))
+				return
+			}
+			c.awaitPhase("committed")
+			if tc.ceiling == 0 {
+				c.all(30*time.Second, "the installation fails on every root", func(r *rulesRoot) bool {
+					s := r.cm.SwitchState()
+					return s.Phase == SwitchFaulted && strings.Contains(s.Err, tc.want)
+				})
+			}
+			time.Sleep(15 * time.Second)
+			for _, r := range c.roots {
+				epoch, round, control := r.head()
+				t.Logf("epoch %d, round %d, phase %s, switch %+v", epoch, round, control.Phase, r.cm.SwitchState())
+				require.EqualValues(t, 1, r.cm.InstalledRootEpoch())
+				require.Equal(t, "committed", control.Phase)
+			}
+			require.False(t, c.commits(2, 0, 5*time.Second))
+		})
+	}
 }
