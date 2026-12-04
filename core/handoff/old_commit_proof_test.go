@@ -216,6 +216,24 @@ func TestVerifyOldCommitProofSecp256k1(t *testing.T) {
 	}
 }
 
+func TestOldCommitProofFromSuffixAfterExpiry(t *testing.T) {
+	p, tb, signers := signedOldProofWithSigners(t)
+	const freezeRound, deadline = uint64(3), uint64(24)
+	expiry := freezeRound + deadline + 1
+	p.Control.CommitDeadlineRounds, p.Control.CommitExpiryRound = deadline, expiry
+	p.Record.OrderedRound, p.Record.ActivationRound = expiry-1, expiry+7
+	p.CommitQC.LedgerCommitInfo.RootChainRoundNumber = expiry + 2
+	p.CommitQC.VoteInfo.ParentRoundNumber = expiry + 2
+	p.CommitQC.VoteInfo.RoundNumber = expiry + 3
+	rebuildOldProofRoot(t, &p, signers)
+
+	verified, err := handoff.VerifyOldCommitProof(p, tb)
+	require.NoError(t, err)
+	require.Equal(t, expiry-1, verified.OrderRound)
+	require.Greater(t, verified.CommitSealRound, expiry)
+	require.Equal(t, p.Record.ID(), verified.RecordID[:])
+}
+
 func TestInstalledEVMTransitionBindsCommittedFrozenParent(t *testing.T) {
 	p, tb, signers := signedOldProofWithSigners(t)
 	link, err := trust.FirstV2PredecessorHash(trust.V1Anchor{Version: 1,

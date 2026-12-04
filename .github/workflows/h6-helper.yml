@@ -1,7 +1,12 @@
 name: h6-helper
 on:
   pull_request:
-    paths: ['scripts/h6/**', 'core/epoch/format/receipt*.go', '.github/workflows/h6-helper.yml']
+    paths:
+      - 'scripts/h6/**'
+      - 'core/epoch/format/receipt*.go'
+      - 'core/rootchain/consensus/**'
+      - 'cli/ubft/**'
+      - '.github/workflows/h6-helper.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,3 +22,7 @@ jobs:
           cache: true
       - run: python3 -m unittest discover -s scripts/h6 -p test_prepare_handoff.py -v
       - run: go test ./cli/ubft/cmd -run TestPrepareHandoffHelper -count=1
+      - name: Check the expiry gate build
+        run: |
+          go test -tags h6hooks ./core/rootchain/consensus -run '^TestH6CommitGate' -count=1
+          go vet -tags h6hooks ./core/rootchain/consensus ./cli/ubft ./scripts/h6/expiry/proof
