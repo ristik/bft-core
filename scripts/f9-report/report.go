@@ -17,6 +17,7 @@ import (
 
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
 )
 
@@ -354,7 +355,8 @@ func readSample(ctx context.Context, node nodeConfig, client *http.Client, at ti
 	if len(metricBytes) > maxResponseBytes {
 		return sample{}, fmt.Errorf("metrics response exceeds %d bytes", maxResponseBytes)
 	}
-	parser := &expfmt.TextParser{}
+	// prometheus/common 0.70 panics on a zero-value TextParser; Legacy keeps the name rules of the version before.
+	parser := expfmt.NewTextParser(model.LegacyValidation)
 	families, err := parser.TextToMetricFamilies(strings.NewReader(string(metricBytes)))
 	if err != nil {
 		return sample{}, fmt.Errorf("parsing Prometheus metrics: %w", err)

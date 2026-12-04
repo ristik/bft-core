@@ -5,7 +5,7 @@ below is copy-pasteable as written and has been run verbatim from a clean checko
 explaining beyond what's here, that's a bug in the scripts, not a gap in this doc — see
 `docs/troubleshooting.md` if something doesn't match what you see.
 
-Needs: Go 1.24+, a C compiler, nothing else. Run everything from the repository root.
+Needs: Go 1.25.7+, a C compiler, nothing else. Run everything from the repository root.
 
 ## 1. Build and generate the topology
 
