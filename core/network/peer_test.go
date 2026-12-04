@@ -197,6 +197,9 @@ func TestBootstrapNodes(t *testing.T) {
 
 	all := map[string]*Peer{"bootstrap": bootstrapNode, "peer1": peer1}
 	requireRoutingTable(t, peer1, "peer1", 1, test.WaitDuration, all)
+	// peer2 learns peer1 from the bootstrap node's routing table when it joins, so the bootstrap node must hold
+	// peer1 by then (it adds it after its own liveness query, independently of peer1 adding it).
+	requireRoutingTable(t, bootstrapNode, "bootstrap", 1, test.WaitDuration, all)
 
 	peerConf2, err := NewPeerConfiguration(randomTestAddressStr, nil, generateKeyPair(t), bootstrapNodeAddrInfo, nil)
 	require.NoError(t, err)

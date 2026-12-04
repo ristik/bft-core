@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/libp2p/go-libp2p"
@@ -105,6 +106,8 @@ func newPeer(ctx context.Context, conf *PeerConfiguration, log *slog.Logger, pro
 	}
 
 	var kademliaDHT *dht.IpfsDHT
+	// hostStarted is set once libp2p.New has returned, i.e. once the host's identify handlers are registered.
+	var hostStarted atomic.Bool
 
 	opts := []config.Option{
 		libp2p.ListenAddrStrings(address),
@@ -112,7 +115,7 @@ func newPeer(ctx context.Context, conf *PeerConfiguration, log *slog.Logger, pro
 		libp2p.Peerstore(peerStore),
 		// Let this host use the DHT to find other hosts
 		libp2p.Routing(func(h host.Host) (routing.PeerRouting, error) {
-			kademliaDHT, err = newDHT(ctx, h, conf.BootstrapPeers, dht.ModeServer, log)
+			kademliaDHT, err = newDHT(ctx, h, startedBootstrapPeers(&hostStarted, conf.BootstrapPeers), dht.ModeServer, log)
 			return kademliaDHT, err
 		}),
 
@@ -139,6 +142,8 @@ func newPeer(ctx context.Context, conf *PeerConfiguration, log *slog.Logger, pro
 	if err != nil {
 		return nil, err
 	}
+	// The host is started: let the DHT dial the bootstrap peers now (Bootstrap re-runs its low-peers routine).
+	hostStarted.Store(true)
 	if err = kademliaDHT.Bootstrap(ctx); err != nil {
 		return nil, fmt.Errorf("bootstrapping DHT: %w", err)
 	}
@@ -721,8 +726,26 @@ func NodeIDFromPublicKeyBytes(pubKey []byte) (peer.ID, error) {
 	return id, nil
 }
 
-func newDHT(ctx context.Context, h host.Host, bootstrapPeers []peer.AddrInfo, opt dht.ModeOpt, log *slog.Logger) (*dht.IpfsDHT, error) {
-	kdht, err := dht.New(ctx, h, dht.ProtocolPrefix(dhtProtocolPrefix), dht.BootstrapPeers(bootstrapPeers...), dht.Mode(opt))
+// startedBootstrapPeers returns the bootstrap peers once started is set, and none before.
+//
+// libp2p.New builds the DHT (the Routing option) before it starts the host, and the DHT dials its bootstrap peers
+// from a goroutine it launches at construction. A dial that wins that race reaches the bootstrap node before this
+// host has registered its identify handler (BasicHost.Start). The bootstrap node's identify request fails with
+// "protocols not supported: /ipfs/id/1.0.0" and is not repeated, so the node never learns that this peer speaks
+// the DHT protocol and never adds it to its routing table; the peer stays missing until the DHT's periodic
+// two-minute re-check. go-libp2p up to 0.43 hid the race: Start updated the identify snapshot a second time and
+// so pushed the protocols to every connected peer. 0.44 dropped that update (#1485).
+func startedBootstrapPeers(started *atomic.Bool, peers []peer.AddrInfo) func() []peer.AddrInfo {
+	return func() []peer.AddrInfo {
+		if !started.Load() {
+			return nil
+		}
+		return peers
+	}
+}
+
+func newDHT(ctx context.Context, h host.Host, bootstrapPeers func() []peer.AddrInfo, opt dht.ModeOpt, log *slog.Logger) (*dht.IpfsDHT, error) {
+	kdht, err := dht.New(ctx, h, dht.ProtocolPrefix(dhtProtocolPrefix), dht.BootstrapPeersFunc(bootstrapPeers), dht.Mode(opt))
 	if err != nil {
 		return nil, fmt.Errorf("creating DHT: %w", err)
 	}
