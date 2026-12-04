@@ -106,7 +106,7 @@ func newPeer(ctx context.Context, conf *PeerConfiguration, log *slog.Logger, pro
 	}
 
 	var kademliaDHT *dht.IpfsDHT
-	// hostStarted is set once libp2p.New has returned, i.e. once the host's identify handlers are registered.
+	// hostStarted is set after libp2p.New registers identify and the listeners are open.
 	var hostStarted atomic.Bool
 
 	opts := []config.Option{
@@ -138,9 +138,22 @@ func newPeer(ctx context.Context, conf *PeerConfiguration, log *slog.Logger, pro
 		opts = append(opts, libp2p.ConnectionGater(conf.Gater))
 	}
 	opts = append(opts, extra...)
+	// libp2p normally opens listeners before BasicHost starts identify. Keep the
+	// configured addresses and open them after the host starts. An empty slice
+	// suppresses default listeners while preserving the configured relay policy.
+	var listenAddrs []ma.Multiaddr
+	opts = append(opts, func(cfg *config.Config) error {
+		listenAddrs = cfg.ListenAddrs
+		cfg.ListenAddrs = []ma.Multiaddr{}
+		return nil
+	})
 	h, err := libp2p.New(opts...)
 	if err != nil {
 		return nil, err
+	}
+	p := &Peer{host: h, conf: conf, dht: kademliaDHT}
+	if err := h.Network().Listen(listenAddrs...); err != nil {
+		return nil, errors.Join(err, p.Close())
 	}
 	// Before the DHT's dial moved after the start, its Connect put these addresses in the peerstore during libp2p.New. Callers open
 	// streams to a bootstrap peer by ID as soon as NewPeer returns (without BootstrapConnect), so they must be there before it does.
@@ -150,15 +163,11 @@ func newPeer(ctx context.Context, conf *PeerConfiguration, log *slog.Logger, pro
 	// The host is started: let the DHT dial the bootstrap peers now (Bootstrap re-runs its low-peers routine).
 	hostStarted.Store(true)
 	if err = kademliaDHT.Bootstrap(ctx); err != nil {
-		return nil, fmt.Errorf("bootstrapping DHT: %w", err)
+		return nil, errors.Join(fmt.Errorf("bootstrapping DHT: %w", err), p.Close())
 	}
 	log.DebugContext(ctx, fmt.Sprintf("addresses=%v; bootstrap peers=%v", h.Addrs(), conf.BootstrapPeers))
 
-	return &Peer{
-		host: h,
-		conf: conf,
-		dht:  kademliaDHT,
-	}, nil
+	return p, nil
 }
 
 // bootstrapPeers filters out the self peer from the list of bootnodes.

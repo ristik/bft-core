@@ -130,7 +130,7 @@ Sources for `utb-compare` and `utb-sync` are HTTP bases that serve the signed tr
 
 1. Obtain the EntryID independently (release notes, several operators) and compare the sources:
    `ubft trust-base utb-compare --source URL1 --source URL2 --epoch N --expect-id 0x... --entry-out pin.cbor`.
-   Disagreeing, invalid, behind or unreachable sources are an error; the same URL counts once.
+   An agreed EntryID that differs from `--expect-id` causes the command to fail without writing `pin.cbor`. The default requires two distinct agreeing sources, and the same URL counts once. If you have an independently obtained EntryID and only one source, pass `--min-sources 1` alongside `--expect-id`. Disagreement and invalid entries always fail. `--allow-unavailable` permits behind or unreachable sources when enough others agree.
 2. Start the shard node with `--utb-genesis`/`--utb-genesis-id` as always (the genesis entry stays the deployment check, but a pin is only compared with its network and start round until older entries are fetched by hash link) and
    `--utb-pin-id 0x... --utb-pin-entry pin.cbor` (the entry file is needed only for a new database). To catch up before starting, run
    `ubft trust-base utb-sync` with the same flags and `--source URL`: bounded pages from the pin forward, durable per entry, restart continues. It exits non-zero if any source served a conflicting history, also when another source added entries or the source's history is not longer than the store's (each source's advertised end is compared with the entry the store holds); the store keeps the first history it received, so after a conflict start again with an empty database.
