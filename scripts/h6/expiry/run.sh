@@ -163,14 +163,18 @@ done
 timeout -k 15s 14m "${run[@]}" python3 -u - "$generation" "$evidence/base" "$cast" <<'PY' > "$evidence/base.log" 2>&1
 import sys
 import subprocess
-from rehearse import Rehearsal
+from rehearse import PUBLIC_RPC, Rehearsal
 r = Rehearsal(*sys.argv[1:])
-r.manual_vr_publication = True
+# The funded payment driver never uses the faucet services. Keep participation
+# off until the observer has armed the gate.
+services = ['rpc', 'mongo', 'aggregator']
+services += [f'{name}{i}' for i in range(1, 5) for name in ('pod', 'root', 'shard', 'ureth', 'evm-rpc')]
 try:
-    r.up()
+    r.compose('up', '-d', '--no-deps', *services)
 except subprocess.CalledProcessError as error:
     print(error.stderr, file=sys.stderr)
     raise
+r.wait('the slot gateway to serve a pinned validator', lambda: r.http(PUBLIC_RPC, 'GET', '/healthz')[0] == 200, 300)
 r.identity()
 r.pos_smoke()
 PY
