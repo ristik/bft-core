@@ -646,6 +646,8 @@ def main():
         time.sleep(2)
         proofs = cap.get("abort")
         outcomes = root_outcomes()
+        assert all(proof["recordId"] == abort["recordId"] for proof in proofs.values()), "conflicting certified Aborts"
+        assert not cap.get("commit"), "both Commit and Abort were certified for the same attempt"
         agreement = {}
         for i in nodes:
             by_proof = i in proofs and proofs[i]["recordId"] == abort["recordId"]
