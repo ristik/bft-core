@@ -218,7 +218,7 @@ the RPC gateway only the edge network's (the manifest's
 `networks`); nginx must overwrite X-Forwarded-For. Adjust the exact peer config deliberately if
 the host differs. Never disable hCaptcha publicly. Publish NOTICE.txt, the current
 chain/genesis manifest, wallet setup, status URL and the incident-owner role's reporting channel.
-[TESTER.md](../../docs/operations/testnet/TESTER.md#public-regen9) gives the live Regen9 network identity, wallet setup and read-only endpoint check. Test value only.
+[TESTER.md](../../docs/operations/testnet/TESTER.md#public-testnet-current-generation) gives the current public network identity, wallet setup and read-only endpoint check. Test value only.
 
 Use a fresh external wallet pinned to the generated chain ID/genesis. Claim test
 UCT via the faucet, wait for a successful receipt, then submit a signed native
@@ -347,7 +347,7 @@ For the public profile pass `--vr-pos --validators 4 --utb`, a clean
 `--pos-contracts` checkout at `pins.json`'s `vr-contracts` commit, and
 `--vr-fresh-measurement` from the independent
 [sixteen-seat measurement](measurements/README.md). The profile fixes four
-genesis seats, a target of five and a ceiling of sixteen. Public Regen9 uses
+genesis seats, a target of five and a ceiling of sixteen. The public testnet uses
 `--block-interval-ms 1000`, a 1-second certified minimum and a 5-second shard T2.
 The generator default is a 10-second EVM block interval with a 20-second shard T2.
 The fast rehearsal jobs explicitly use
