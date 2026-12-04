@@ -67,6 +67,77 @@ class ValidatorImageBuild(unittest.TestCase):
                         self.assertNotIn('dummy-password', stderr.getvalue())
 
 
+class CheckpointContainer(unittest.TestCase):
+    pin = {'network': 5, 'epoch': 2, 'height': 777, 'blockHash': '0x' + '1'*64,
+           'bodyId': '0x' + '2'*64, 'entryId': '0x' + '3'*64, 'stateRoot': '0x' + '4'*64}
+
+    def test_import_retry_uses_the_same_checkpoint_and_the_certified_hash(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            release = home/'release'
+            release.mkdir()
+            (release/'ureth-flags.txt').write_text('--unicity.fee-collector=0xfe --engine.persistence-threshold=64')
+            a = SimpleNamespace(action='follow', seed_url='https://seed.example', release_url='https://release.example',
+                                rpc_url='https://rpc.example', ports=[27652, 29252, 31452], announce_addresses=None)
+            pins = {'utb_genesis_id': '0x' + '5'*64}
+
+            def ubft(*args, **_):
+                if args[:2] == ('seed', 'fetch'):
+                    (home/'checkpoint-seed').mkdir()
+                elif args[:2] == ('seed', 'restore-pin'):
+                    dest = args[args.index('--out') + 1]
+                    self.assertEqual(args[args.index('--base-evidence') + 1], home/'checkpoint-seed/checkpoint-evidence.cbor')
+                    for extension in ('.uc.cbor', '.tr.cbor', '.admission.json'):
+                        Path(str(dest) + extension).write_bytes(b'pin evidence')
+                    return SimpleNamespace(stdout=json.dumps(self.pin))
+                elif args[:2] == ('shard-node', 'init'):
+                    dest = args[args.index('--home') + 1]
+                    dest.mkdir()
+                    (dest/'node-info.json').write_text('{}')
+
+            def interrupted(*args, **_):
+                self.assertIn('--trusted-hash', args)
+                self.assertEqual(args[args.index('--trusted-hash') + 1], self.pin['blockHash'])
+                self.assertEqual(args[args.index('--admission') + 1], home/'seed-pin.admission.json')
+                self.assertIn('--unicity.fee-collector=0xfe', args)
+                self.assertNotIn('--engine.persistence-threshold=64', args)
+                args[args.index('--datadir') + 1].mkdir()  # the importer renamed its completed image
+                raise subprocess.TimeoutExpired('checkpoint-import', 10)
+
+            with patch.object(validator, 'HOME', home), patch.object(validator, 'RELEASE', release), \
+                    patch.object(validator, 'bootstrap'), patch.object(validator, 'check_pin_age'), \
+                    patch.object(validator, 'ubft', side_effect=ubft) as tool, \
+                    patch.object(validator, 'command', side_effect=interrupted) as execution:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    validator.init(a, pins)
+                self.assertNotIn('pin', validator.read(validator.checkpoint_start()))
+                validator.init(a, pins)
+                validator.init(a, pins)
+                self.assertEqual([c.args[:2] for c in tool.call_args_list].count(('seed', 'fetch')), 1)
+                execution.assert_called_once()
+                self.assertEqual(validator.read(validator.checkpoint_start())['pin'], self.pin)
+                self.assertFalse((home/'authority').exists())
+                self.assertFalse((home/'validator.json').exists())
+
+    def test_independent_confirmation_is_bound_to_the_checkpoint_entry(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(validator, 'HOME', Path(d)), \
+                patch.object(validator.time, 'time', return_value=2000000):
+            a = SimpleNamespace(max_pin_age=7)
+            timestamp = 2000000 - 6*86400
+            path = Path(d)/'utb-confirmation.json'
+            path.write_text(json.dumps({**self.pin, 'confirmedAt': timestamp}))
+            validator.check_pin_age(a, self.pin)
+            path.write_text(json.dumps({**self.pin, 'entryId': 'another entry', 'confirmedAt': timestamp}))
+            with self.assertRaisesRegex(ValueError, 'trust-base utb-compare'):
+                validator.check_pin_age(a, self.pin)
+            path.write_text(json.dumps({**self.pin, 'confirmedAt': timestamp - 2*86400}))
+            with self.assertRaisesRegex(ValueError, '8.0 days ago'):
+                validator.check_pin_age(a, self.pin)
+            with redirect_stderr(io.StringIO()) as stderr:
+                validator.check_pin_age(SimpleNamespace(max_pin_age=None), self.pin)
+                self.assertIn('--confirmation-out', stderr.getvalue())
+
+
 class ValidatorContainer(unittest.TestCase):
     def test_active_status_omits_the_follower_flag(self):
         self.assertEqual(validator.active_member_epoch({'activeEpoch':2}, 1), 2)

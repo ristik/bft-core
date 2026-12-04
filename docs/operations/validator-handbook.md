@@ -88,6 +88,19 @@ still want its keys and logs.
 The manual procedure below is the reference for incident recovery and
 for validating the resulting committee and certification evidence.
 
+## Follow from a certified checkpoint
+
+Use this on a generation that publishes a checkpoint catalog and a validator image that supports `follow`. With the verified image from the quick start, start on a fresh volume using the independently obtained UTB genesis EntryID. Give `--seed-url` if the catalog is outside the release’s `checkpoints` directory.
+
+```bash
+docker run --rm --name unicity-follower --network host \
+  -v unicity-follower:/data "$IMAGE" follow --utb-genesis-id "$PIN"
+```
+
+The command selects the highest published checkpoint that verifies, imports its execution state, and follows the network. The log shows download progress, import time, and time to the head once catch-up has a measurable rate. After an interruption, repeat the same command on the same volume. The volume holds the selected checkpoint and completed downloads. `init` with `--seed-url` and `run` are also available as separate stages. A checkpoint follower runs without a signing authority. It can follow and serve its local execution RPC. Validator registration and voting require full replay on a fresh volume. To choose replay, use `init --full-replay` and the `authority` and `run` commands in the quick start. Existing replay volumes keep that path.
+
+An independent confirmation of the chosen pin is local to the volume. If it is missing or older than seven days, `follow` prints the `ubft trust-base utb-compare` command for that epoch. Compare an independently obtained EntryID across two independent trust-base mirrors and use `--confirmation-out /data/utb-confirmation.json`. The command can be run with `docker run --rm --entrypoint ubft -v unicity-follower:/data "$IMAGE" trust-base utb-compare ...`. Add `--max-pin-age DAYS` to make the age check mandatory.
+
 ## Authority loss
 
 Keep the authority volume and its fail-stop marker intact. The marker is

@@ -11,6 +11,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -388,7 +389,7 @@ func seedImportCmd(base *baseFlags) *cobra.Command {
 func seedRestorePinCmd() *cobra.Command {
 	var dir, trustBase, outPrefix string
 	var bundles []string
-	var noUTB, checkpoint bool
+	var noUTB, checkpoint, asJSON bool
 	var pf seedPinFlags
 	var af baseAdmissionFlags
 	cmd := &cobra.Command{Use: "restore-pin", Short: "Verify a seed against this node's shard configuration and stage the restore pin (tip UC, TR and trust BodyID) without touching any validator state",
@@ -404,6 +405,10 @@ func seedRestorePinCmd() *cobra.Command {
 			var v *seed.Verified
 			var genesis *types.RootTrustBaseV1
 			var raws [][]byte
+			var verified *seed.VerifiedCheckpoint
+			if asJSON && !checkpoint {
+				return errors.New("--json is supported with --checkpoint")
+			}
 			if checkpoint {
 				if noUTB || len(bundles) != 0 {
 					return errors.New("--checkpoint uses the seed's own verified activation bundles and requires UTB")
@@ -412,7 +417,7 @@ func seedRestorePinCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				verified, err := seed.ReadCheckpointPin(dir, opt)
+				verified, err = seed.ReadCheckpointPin(dir, opt)
 				if err != nil {
 					return err
 				}
@@ -467,6 +472,27 @@ func seedRestorePinCmd() *cobra.Command {
 			if uc.GetRootEpoch() != rp.RootEpoch {
 				return errors.New("the staged pin is of another epoch than the verified checkpoint")
 			}
+			if asJSON {
+				for _, entry := range verified.Bundle.Entries {
+					if entry.Epoch == rp.RootEpoch {
+						id, err := entry.EntryID()
+						if err != nil {
+							return err
+						}
+						return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
+							Network   types.NetworkID `json:"network"`
+							Epoch     uint64          `json:"epoch"`
+							EntryID   string          `json:"entryId"`
+							Height    uint64          `json:"height"`
+							BlockHash string          `json:"blockHash"`
+							StateRoot string          `json:"stateRoot"`
+							BodyID    string          `json:"bodyId"`
+						}{entry.NetworkID, rp.RootEpoch, fmt.Sprintf("0x%x", id), verified.Manifest.ExecutionCheckpoint.Height,
+							fmt.Sprintf("0x%x", uc.InputRecord.BlockHash), fmt.Sprintf("0x%x", uc.InputRecord.Hash), fmt.Sprintf("0x%x", rp.BodyID)})
+					}
+				}
+				return errors.New("the verified history is missing the checkpoint's epoch")
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "epoch=%d blockHash=0x%x bodyID=0x%x\n", rp.RootEpoch, uc.InputRecord.BlockHash, rp.BodyID) // bodyID last: documented commands take the rest of the line
 			return nil
 		}}
@@ -478,6 +504,7 @@ func seedRestorePinCmd() *cobra.Command {
 	cmd.Flags().StringVar(&outPrefix, "out", "", "prefix of the staged files: <out>.uc.cbor and <out>.tr.cbor, and <out>.admission.json with --base-evidence (created exclusively)")
 	cmd.Flags().BoolVar(&noUTB, "no-utb", false, "the deployment is not a UTB one")
 	cmd.Flags().BoolVar(&checkpoint, "checkpoint", false, "verify the format 2 pin and activation bundles from the checkpoint seed")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the verified format 2 pin as JSON")
 	_ = cmd.MarkFlagRequired("trust-base")
 	_ = cmd.MarkFlagRequired("out")
 	return cmd

@@ -372,6 +372,34 @@ func TestCertifiedBaseFlagAndResume(t *testing.T) {
 
 type followOnlyRecorder struct{ reason string }
 
+func TestCertifiedBaseFollowerWithNoAuthority(t *testing.T) {
+	ctx := context.Background()
+	f := newRestoreFixture(t, 3, "")
+	require.NoError(t, os.Remove(f.flags.ExecutionJournal))
+	f.flags.Restore, f.flags.Q3Lane = true, true
+	f.flags.SigningAuthoritySocket = ""
+	_, err := restoreStart(f.flags)
+	require.ErrorContains(t, err, "surviving --signing-authority-socket")
+	f.flags.CertifiedBase = true
+	_, err = restoreStart(f.flags)
+	require.NoError(t, err)
+	withoutSigner, err := certifiedBaseWithoutSigner(f.flags, configuredprogress.RestoreCheckpoint{})
+	require.NoError(t, err)
+	require.True(t, withoutSigner)
+	scope, err := restoreResumeScope(f.flags)
+	require.NoError(t, err)
+	_, err = requestCertifiedBase(ctx, f.flags.ExecutionJournal, baseJournalContext(t), f.uc, f.tr, scope, func(context.Context) error { return nil })
+	require.NoError(t, err)
+	f.flags.Restore, f.flags.CertifiedBase = false, false
+	withoutSigner, err = certifiedBaseWithoutSigner(f.flags, configuredprogress.RestoreCheckpoint{})
+	require.NoError(t, err)
+	require.True(t, withoutSigner, "ordinary restart takes its signer restriction from the durable journal")
+	f.flags.SigningAuthorityCredential = "a-credential-without-a-socket"
+	withoutSigner, err = certifiedBaseWithoutSigner(f.flags, configuredprogress.RestoreCheckpoint{})
+	require.NoError(t, err)
+	require.False(t, withoutSigner, "an inconsistent authority configuration is still validated")
+}
+
 func (n *followOnlyRecorder) SetFollowOnly(reason string) { n.reason = reason }
 
 // The journal alone decides that a node only follows: from the request on, after every reopening, whatever the flags say, with an activation

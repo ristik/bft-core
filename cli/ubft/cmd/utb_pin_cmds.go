@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -161,7 +163,7 @@ func compareSources(ctx context.Context, sources []string, fetch utbPageFunc, o 
 func trustBaseUTBCompareCmd() *cobra.Command {
 	var sources []string
 	var epoch, network uint64
-	var expectID, entryOut string
+	var expectID, entryOut, confirmationOut string
 	var minSources int
 	var allowUnavailable bool
 	var timeout time.Duration
@@ -175,6 +177,9 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if epoch == 0 || len(sources) == 0 {
 				return errors.New("--epoch and at least one --source are required")
+			}
+			if confirmationOut != "" && (expectID == "" || minSources < 2) {
+				return errors.New("--confirmation-out requires an independent --expect-id and at least two agreeing sources")
 			}
 			o := compareOptions{Epoch: epoch, MinSources: minSources, AllowUnavailable: allowUnavailable}
 			if cmd.Flags().Changed("network") {
@@ -210,6 +215,12 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 				}
 				fmt.Fprintf(out, "wrote the entry to %s\n", entryOut)
 			}
+			if confirmationOut != "" {
+				if err := writeUTBConfirmation(confirmationOut, rep.Agreed.Network, epoch, rep.Agreed.EntryID); err != nil {
+					return err
+				}
+				fmt.Fprintf(out, "wrote the independent confirmation to %s\n", confirmationOut)
+			}
 			return nil
 		}}
 	cmd.Flags().StringArrayVar(&sources, "source", nil, "base URL of a source of signed trust-base pages: an aggregator or a gateway forwarding its GET /api/v1/trustbases, not a root's own route (repeat for each independent source)")
@@ -217,10 +228,33 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 	cmd.Flags().Uint64Var(&network, "network", 0, "the expected network ID")
 	cmd.Flags().StringVar(&expectID, "expect-id", "", "independently obtained EntryID (32-byte hex); a different agreed entry is an error")
 	cmd.Flags().StringVar(&entryOut, "entry-out", "", "write the agreed entry (canonical bytes) here, for --utb-pin-entry")
+	cmd.Flags().StringVar(&confirmationOut, "confirmation-out", "", "write a local timestamped confirmation of the compared EntryID")
 	cmd.Flags().IntVar(&minSources, "min-sources", 2, "minimum number of distinct agreeing sources")
 	cmd.Flags().BoolVar(&allowUnavailable, "allow-unavailable", false, "go on when some sources are behind or unreachable (they are still listed)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "bound for the whole comparison")
 	return cmd
+}
+
+func writeUTBConfirmation(path string, network types.NetworkID, epoch uint64, entryID [types.TrustBaseV2IDLen]byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".utb-confirmation-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = json.NewEncoder(f).Encode(struct {
+		Network     types.NetworkID `json:"network"`
+		Epoch       uint64          `json:"epoch"`
+		EntryID     string          `json:"entryId"`
+		ConfirmedAt int64           `json:"confirmedAt"`
+	}{network, epoch, fmt.Sprintf("0x%x", entryID), time.Now().Unix()})
+	if err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // trustBaseUTBSyncCmd extends a pinned entry store from a served history, page by page from the pin forward. Every entry is verified by the store

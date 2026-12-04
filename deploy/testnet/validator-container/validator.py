@@ -10,6 +10,8 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -227,6 +229,8 @@ def bootstrap(a, pins):
             if digest(data) != expected:
                 raise ValueError(f'public peer list differs from the image pin: {name}')
             write(output/name, data)
+    if checkpoint_start().exists():
+        return
     proof = HOME/'bootstrap.json'
     if not proof.exists():
         for name in ('root', 'evm'):
@@ -275,6 +279,10 @@ def wait_for(description, read_value, limit=None):
 
 def init(a, pins):
     with lock('.init.lock'):
+        if use_checkpoint(a):
+            with lock('.node.lock'):
+                init_checkpoint(a, pins)
+            return
         bootstrap(a, pins)
         if not CONFIG.exists():
             ubft('validator', 'init', '--rpc', a.rpc_url, '--local-rpc', EXECUTION, '--shard-rpc', SHARD,
@@ -286,6 +294,130 @@ def init(a, pins):
             }).encode())
         info = read(CONFIG)
         print(f"Payee {info['payee']}. Fund 100 UCT plus gas. One faucet claim pays 200 UCT.")
+
+
+def checkpoint_start():
+    return HOME/'checkpoint-start.json'
+
+
+def use_checkpoint(a):
+    if checkpoint_start().exists():
+        if getattr(a, 'full_replay', False):
+            raise ValueError('full replay requires a fresh volume; this volume has a certified checkpoint selection')
+        return True
+    # Keep the existing validator volume on its original startup path.
+    if CONFIG.exists() or (HOME/'bootstrap.json').exists() or ureth_dir().exists():
+        if getattr(a, 'seed_url', None):
+            raise ValueError('checkpoint startup requires a fresh volume; this volume uses full replay')
+        return False
+    return not getattr(a, 'full_replay', False) and (
+        getattr(a, 'action', '') == 'follow' or bool(getattr(a, 'seed_url', None)))
+
+
+def check_pin_age(a, pin):
+    path = HOME/'utb-confirmation.json'
+    max_age = getattr(a, 'max_pin_age', None)
+    try:
+        record = read(path)
+    except (OSError, ValueError):
+        record = None
+    age = None
+    if (isinstance(record, dict) and all(record.get(k) == pin[k] for k in ('network', 'epoch', 'entryId'))
+            and type(record.get('confirmedAt')) is int and 0 < record['confirmedAt'] <= time.time()):
+        age = (time.time() - record['confirmedAt']) / 86400
+    if age is None or age > 7 or (max_age is not None and age > max_age):
+        how_old = 'has no local independent confirmation' if age is None else f'was confirmed {age:.1f} days ago'
+        command = (f"ubft trust-base utb-compare --epoch {pin['epoch']} --network {pin['network']} "
+                   f"--expect-id {pin['entryId']} --source <independent-mirror-1> --source <independent-mirror-2> "
+                   '--confirmation-out /data/utb-confirmation.json')
+        message = f'checkpoint pin {how_old}. Confirm the independent EntryID with: {command}'
+        if max_age is not None and (age is None or age > max_age):
+            raise ValueError(message)
+        print(f'warning: {message}', file=sys.stderr, flush=True)
+
+
+def import_checkpoint(checkpoint, pin):
+    target = ureth_dir()
+    if target.exists():
+        return  # the shard restore checks the client's exact head and finality before admitting N
+    stage = HOME/'.checkpoint-execution'
+    imported = stage/target.name
+    if stage.is_symlink() or imported.is_symlink():
+        raise ValueError('checkpoint execution staging paths must be real directories')
+    if not imported.exists():
+        # This directory belongs to this volume's checkpoint importer. A killed
+        # import may leave a hidden staging tree inside it that would use space on retry.
+        if stage.exists():
+            shutil.rmtree(stage)
+        stage.mkdir(mode=0o700)
+        # The signed release uses --unicity.flag=value tokens. Builder and engine flags
+        # are for `node` only; the import re-executes with the same Unicity settings.
+        execution = [arg for arg in (RELEASE/'ureth-flags.txt').read_text().split() if arg.startswith('--unicity.')]
+        started = time.monotonic()
+        print(f"importing certified checkpoint at block {pin['height']}", flush=True)
+        command(BINARIES['unicity-reth'], 'checkpoint-import', '--chain', RELEASE/'genesis.json', '--datadir', imported,
+                '--input', checkpoint/'state', '--trusted-hash', pin['blockHash'], '--admission', HOME/'seed-pin.admission.json',
+                '--max-input-bytes', 64 << 30, *execution, timeout=3600)
+        print(f'checkpoint state import completed in {time.monotonic() - started:.1f} s', flush=True)
+    imported.rename(target)
+    with directory(HOME) as parent:
+        os.fsync(parent)
+    stage.rmdir()
+
+
+def init_checkpoint(a, pins):
+    marker = checkpoint_start()
+    if marker.exists():
+        selection = read(marker)
+    else:
+        source = getattr(a, 'seed_url', None) or a.release_url.rstrip('/') + '/checkpoints'
+        selection = {'source': source, 'genesis': pins['utb_genesis_id']}
+        write(marker, json.dumps(selection).encode())
+    if selection['genesis'] != pins['utb_genesis_id']:
+        raise ValueError('this volume belongs to a different UTB genesis')
+    bootstrap(a, pins)
+    if 'pin' in selection:
+        check_pin_age(a, selection['pin'])
+    else:
+        checkpoint = HOME/'checkpoint-seed'
+        flags = ['--utb-genesis-id', pins['utb_genesis_id'], '--full-shard-conf', RELEASE/'full-shard-conf.json',
+                 '--trust-base', RELEASE/'trust-base.json']
+        if not checkpoint.exists():
+            started = time.monotonic()
+            ubft('seed', 'fetch', '--checkpoint', '--from', getattr(a, 'seed_url', None) or selection['source'],
+                 '--out', checkpoint, *flags, timeout=1860)
+            print(f'checkpoint download completed in {time.monotonic() - started:.1f} s', flush=True)
+        with tempfile.TemporaryDirectory(prefix='.checkpoint-pin-', dir=HOME) as temp:
+            prefix = Path(temp)/'seed-pin'
+            pin = json.loads(ubft('seed', 'restore-pin', '--checkpoint', '--json', '--dir', checkpoint,
+                                 '--out', prefix, '--base-evidence', checkpoint/'checkpoint-evidence.cbor',
+                                 '--genesis', RELEASE/'genesis.json', '--b1-profile', RELEASE/'b1-profile.json',
+                                 *flags, output=True).stdout)
+            check_pin_age(a, pin)
+            for name in ('seed-pin.uc.cbor', 'seed-pin.tr.cbor', 'seed-pin.admission.json'):
+                write(HOME/name, (Path(temp)/name).read_bytes())
+        import_checkpoint(checkpoint, pin)
+        evm = evm_dir()
+        if not evm.exists():
+            with tempfile.TemporaryDirectory(prefix='.checkpoint-shard-', dir=HOME) as temp:
+                staged = Path(temp)/'evm'
+                ubft('shard-node', 'init', '--home', staged, '--generate')
+                staged.rename(evm)
+                with directory(HOME) as parent:
+                    os.fsync(parent)
+        for key in (HOME/'ureth-key/p2p-secret', HOME/'jwt/jwt.hex'):
+            if not key.exists():
+                key.parent.mkdir(mode=0o700, exist_ok=True)
+                write(key, (secrets.token_hex(32) + '\n').encode())
+        ubft('trust-base', 'utb-import', '--bundle', checkpoint/'utb-bundle.cbor', *UTB,
+             '--utb-genesis-id', pins['utb_genesis_id'], '--utb-entries-db', evm/'shard-utb-entries.db')
+        selection['pin'] = pin
+        write(marker, json.dumps(selection).encode())
+    if not (HOME/'network.json').exists():
+        write(HOME/'network.json', json.dumps({'rpc': a.rpc_url, 'release': a.release_url, 'ports': a.ports,
+                                               'announce': a.announce_addresses}).encode())
+    a.checkpoint_pin_checked = True
+    print('Certified-checkpoint node is follow-only. Validator registration requires full replay in a new volume.', flush=True)
 
 
 def authority(*args, home=None, binary='ubft', **options):
@@ -530,6 +662,7 @@ def shard_command(n, pins, k):
     """The shard node of slot k: `run` once the slot's activation journal exists, before that a staging-only `restore` from the
     verified seed pin into the slot's own (empty) home, as a joiner starts."""
     d, evm = auth_dir(k), evm_dir(k)
+    certified = checkpoint_start().exists()
     roots, shards = peers('root'), peers('shard')
     conf = RELEASE/'full-shard-conf.json'
     params = (read(conf).get('partitionParams') or {}) if conf.is_file() else {}
@@ -547,12 +680,16 @@ def shard_command(n, pins, k):
             '--archive-prune', '--archive-replica', shards[0].rsplit('/',1)[1],
             '--archive-replica', shards[1].rsplit('/',1)[1], '--trust-history-profile-2', '--q3-lane',
             '--journal-candidates', 4096, '--journal-observations', 8192, '--journal-bytes', 134217728,
-            '--signing-authority-socket', d/'client.sock', '--signing-authority-credential', d/'client.cred',
+            *([] if certified else ['--signing-authority-socket', d/'client.sock', '--signing-authority-credential', d/'client.cred']),
             '--target-block-interval', f'{interval}ms', *UTB, '--utb-genesis-id', pins['utb_genesis_id']]
     if 'min_certified_block_interval' in params:
         flag = command('handoff-ubft', 'shard-conf', 'certified-block-interval-flag', conf, output=True).stdout.strip()
         if flag:
             args.append(flag)
+    if certified:
+        pin = read(checkpoint_start())['pin']
+        return ['ubft', 'shard-node', 'restore', *args, '--certified-base', '--follow-source', ','.join(shards),
+                '--tip-uc', HOME/'seed-pin.uc.cbor', '--tip-tr', HOME/'seed-pin.tr.cbor', '--trust-body-id', pin['bodyId']]
     if active_file(k).exists():
         return ['ubft', 'shard-node', 'run', *args]
     return ['ubft', 'shard-node', 'restore', *args, '--tip-uc', HOME/'seed-pin.uc.cbor', '--tip-tr', HOME/'seed-pin.tr.cbor',
@@ -569,9 +706,78 @@ def run(a, pins):
         os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
+def follow(a, pins):
+    init(a, pins)
+    run(a, pins)
+
+
+def checkpoint_status():
+    with urllib.request.urlopen(SHARD + '/api/v1/operator/status', timeout=2) as response:
+        status = json.load(response)
+    if not status.get('followOnly') or not status.get('restoreBase'):
+        raise ValueError('the shard node has not installed its certified base yet')
+    return status
+
+
+def follow_progress(network, started, previous):
+    now = time.monotonic()
+    try:
+        local = rpc(EXECUTION, 'eth_getBlockByNumber', ['finalized', False])
+        public = rpc(network['rpc'], 'eth_getBlockByNumber', ['finalized', False])
+        height, target = int(local['number'], 16), int(public['number'], 16)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        print(f'checkpoint catch-up elapsed {now - started:.0f} s, head comparison unavailable ({error})', flush=True)
+        return previous
+    gap = max(0, target - height)
+    eta = 'measuring'
+    if height == target and local['hash'].lower() == public['hash'].lower():
+        eta = 'caught up'
+    elif gap == 0:
+        eta = 'heads differ'
+    elif previous:
+        old_time, old_gap = previous
+        closing = (old_gap - gap) / (now - old_time)
+        eta = f'{gap / closing:.0f} s' if closing > 0 else 'measuring'
+    print(f'checkpoint catch-up finalized {height}/{target}, elapsed {now - started:.0f} s, ETA {eta}', flush=True)
+    return now, gap
+
+
+def serve_checkpoint_follower(network, procs):
+    class Health(BaseHTTPRequestHandler):
+        def do_GET(self):
+            try:
+                ready = bool(checkpoint_status()) and all(p.poll() is None for p in procs.values())
+            except (OSError, ValueError):
+                ready = False
+            self.send_response(200 if ready else 503)
+            self.end_headers()
+            self.wfile.write(b'{"ready":true,"followOnly":true}\n' if ready else b'{"ready":false}\n')
+
+    started = time.monotonic()
+    next_report = started
+    previous = None
+    with HTTPServer(('127.0.0.1', 29452), Health) as health:
+        health.timeout = 1
+        while True:
+            for name, process in procs.items():
+                if process.poll() is not None:
+                    raise RuntimeError(f'{name} exited with status {process.returncode}')
+            if time.monotonic() >= next_report:
+                previous = follow_progress(network, started, previous)
+                next_report = time.monotonic() + (60 if previous and previous[1] == 0 else 10)
+            health.handle_request()
+
+
 def node(a, pins):
     n = read(HOME/'network.json')
     bootstrap(a, pins)
+    certified = checkpoint_start().exists()
+    if certified:
+        state = read(checkpoint_start())
+        if state['genesis'] != pins['utb_genesis_id'] or 'pin' not in state:
+            raise ValueError('checkpoint initialization is incomplete; repeat the same init or follow command')
+        if not getattr(a, 'checkpoint_pin_checked', False):
+            check_pin_age(a, state['pin'])
     k = slot()
     procs = {}
 
@@ -594,6 +800,11 @@ def node(a, pins):
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
     try:
+        if certified:
+            start('ureth', ureth_command(n, k))
+            wait_for('execution', lambda: rpc(EXECUTION, 'eth_chainId', []), limit=50)
+            start('shard', shard_command(n, pins, k))
+            return serve_checkpoint_follower(n, procs)
         private_rpc = ['--allow-private-http'] if pins.get('private_rehearsal') else []
         start('rpc', ['python3', '/opt/validator/validator_rpc.py', '--upstream', n['rpc'], '--listen-port', 18485,
                       *private_rpc])
@@ -700,6 +911,9 @@ def local_status(*extra):
 
 
 def show_status(_a, _pins):
+    if checkpoint_start().exists():
+        print(json.dumps(checkpoint_status(), indent=2))
+        return 0
     result = local_status()
     report = json.loads(result.stdout)
     try:
@@ -1164,7 +1378,11 @@ def main():
     os.umask(0o077)
     os.environ['UBFT_HOME'] = str(HOME)
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=['init', 'authority', 'run', 'join', 'status', 'exit', 'incumbent', 'recover'])
+    p.add_argument('action', choices=['follow', 'init', 'authority', 'run', 'join', 'status', 'exit', 'incumbent', 'recover'])
+    p.add_argument('--utb-genesis-id', help='UTB genesis EntryID from the authenticated release announcement')
+    p.add_argument('--seed-url', help='static checkpoint catalog URL (follow defaults to the release URL plus /checkpoints)')
+    p.add_argument('--full-replay', action='store_true', help='use the full replay startup path and its surviving signing authority')
+    p.add_argument('--max-pin-age', type=int, metavar='DAYS', help='refuse a checkpoint without independent pin confirmation within DAYS')
     p.add_argument('--ports', type=int, nargs=3, default=(27652, 29252, 31452))
     p.add_argument('--announce-addresses', help='a reachable IPv4 multiaddress prefix, e.g. /ip4/192.0.2.10')
     p.add_argument('--root-epoch', type=int, help='override the initial root epoch hint')
@@ -1174,6 +1392,18 @@ def main():
     p.add_argument('--member-id', type=int)
     a = p.parse_args()
     pins = read(LOCK)
+    if a.utb_genesis_id and a.utb_genesis_id.lower() != pins['utb_genesis_id'].lower():
+        p.error('--utb-genesis-id differs from the authenticated image pin')
+    if (a.action == 'follow' or a.seed_url) and not a.utb_genesis_id:
+        p.error('supply the independently obtained --utb-genesis-id')
+    if a.seed_url and (a.full_replay or a.action not in ('init', 'follow')):
+        p.error('--seed-url selects checkpoint startup during init or follow')
+    if a.max_pin_age is not None and a.max_pin_age <= 0:
+        p.error('--max-pin-age requires a positive number of days')
+    if checkpoint_start().exists() and a.full_replay:
+        p.error('full replay requires a fresh volume; this volume has a certified checkpoint selection')
+    if checkpoint_start().exists() and a.action not in ('follow', 'init', 'run', 'status'):
+        p.error('this is a certified-checkpoint follower; validator duties require full replay in a new volume')
     a.release_url, a.rpc_url = (pins[k] for k in ('release_url', 'rpc_url'))
     if a.announce_addresses:
         prefix, kind, address = a.announce_addresses.split('/')
@@ -1185,7 +1415,7 @@ def main():
     if HOME.stat().st_mode & 0o077:
         p.error('/data must be private (0700)')
     try:
-        fn = {'init':init, 'authority':authority_process, 'run':run, 'join':join, 'status':show_status, 'exit':leave,
+        fn = {'follow':follow, 'init':init, 'authority':authority_process, 'run':run, 'join':join, 'status':show_status, 'exit':leave,
               'incumbent':incumbent, 'recover':recover}
         raise SystemExit(fn[a.action](a, pins) or 0)
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
