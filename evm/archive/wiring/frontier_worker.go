@@ -51,6 +51,8 @@ type FrontierWorker struct {
 	auditCursor        uint64
 	lastCapacityWarn   time.Time
 	lastNoProgressWarn time.Time
+	// PageLockWait is how long a catch-up page's advance waits for a pass in progress; zero is five seconds.
+	PageLockWait time.Duration
 	// advancing serializes frontier advances: the worker's own passes and Advance from a long catch-up (#769) would otherwise
 	// invalidate each other's planned coverage (frontier.ErrStale) on every pass. It also guards the policy state below: a policy
 	// switch is adopted only between advances.
@@ -163,14 +165,27 @@ func (w *FrontierWorker) lock(ctx context.Context) error {
 	}
 }
 
+// defaultPageLockWait is how long AdvancePage waits for a worker that is advancing: a worker pass under a catch-up's load lasts seconds, and a page
+// that never gets the lock leaves the journal to the worker's own pace (4 or 16 blocks per pass), which is what filled it.
+const defaultPageLockWait = 5 * time.Second
+
 // AdvancePage is the optional advance after an admitted catch-up page (bft-core#1481): at most max blocks (never raised by the busy
-// journal's adaptive size, which only the background pass has), and it does not wait for the worker (ErrFrontierBusy) or run for a call that
-// has no time left. The worker's passes cover what it leaves.
+// journal's adaptive size, which only the background pass has). It waits for a worker that is advancing no longer than PageLockWait (default 5 s) and
+// never past its call (ErrFrontierBusy then), and does not run for a call that has no time left. The worker's passes cover what it leaves.
 func (w *FrontierWorker) AdvancePage(ctx context.Context, max int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !w.advancing.TryLock() {
+	wait := w.PageLockWait
+	if wait <= 0 {
+		wait = defaultPageLockWait
+	}
+	waited, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	if err := w.lock(waited); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return ErrFrontierBusy
 	}
 	defer w.advancing.Unlock()
