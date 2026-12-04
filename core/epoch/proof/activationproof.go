@@ -80,6 +80,9 @@ func NewUTBFinalLineage(genesis *types.RootTrustBaseV1) (*Lineage, error) {
 // Tip is the last epoch the lineage holds.
 func (l *Lineage) Tip() uint64 { return l.hist.Tip().Epoch() }
 
+// UTBFinal says that the pinned chain endorses the successor entry only once the handoff is final (NewUTBFinalLineage).
+func (l *Lineage) UTBFinal() bool { return l.hist.UTBFinal() }
+
 // Network is the pinned network.
 func (l *Lineage) Network() types.NetworkID { return types.NetworkID(l.hist.Network()) }
 
