@@ -22,7 +22,9 @@ import (
 //   - a proposal, vote or timeout of an epoch above the installed one, authenticated by the transport as sent by its author, a root of the
 //     installed committee or of the staged successor: the successor has started, and this root is behind. A member of E waits
 //     laggardGrace first, since its own commit (and its own evidence) is normally only milliseconds behind;
-//   - a handoff this root committed itself but holds no own evidence of (checkEpochSwitch);
+//   - a handoff this root committed itself but holds no own evidence of (checkEpochSwitch). When only the endorsement of the successor's trust-base
+//     entry is missing it waits laggardGrace first: the next certificates of the old epoch normally bring it. Roots that have it switch and stop voting,
+//     so a root that missed it may never see it in a certificate, and takes the complete package from one of them;
 //   - a joiner (not a member of E) whose staged candidate names it for E+1: it asks every stagedPoll, so that it switches even when no
 //     successor message reaches it first, as when it leads the successor's first round itself (nobody sends anything before that proposal).
 //
@@ -49,6 +51,9 @@ type acquisition struct {
 	last      time.Time // the last such message
 	senders   []peer.ID // their authenticated senders, the most recent first
 	committed uint64    // an activation this root committed without its own evidence
+	// unendorsed is the activation this root committed and holds no endorsement of yet, and unendorsedSince when it first saw that
+	unendorsed      uint64
+	unendorsedSince time.Time
 
 	target   uint64 // the epoch being fetched; zero while no fetch runs
 	gen      uint64 // the context generation the fetch started under
@@ -75,7 +80,19 @@ func (a *acquisition) resetAttempts() {
 	if a.cancel != nil {
 		a.cancel()
 	}
-	a.target, a.cancel, a.failures, a.next, a.committed = 0, nil, 0, time.Time{}, 0
+	a.target, a.cancel, a.failures, a.next, a.committed, a.unendorsed = 0, nil, 0, time.Time{}, 0, 0
+}
+
+// awaitEndorsement is the wait of a root that committed the handoff and holds no endorsement yet: after laggardGrace it also asks the root peers.
+func (x *ConsensusManager) awaitEndorsement(ctx context.Context, target uint64, now time.Time) {
+	a := &x.acq
+	if a.unendorsed != target {
+		a.unendorsed, a.unendorsedSince = target, now
+		x.log.InfoContext(ctx, "the epoch's handoff is final and its trust-base entry is not endorsed yet: this root goes on in the epoch", "target", target)
+	}
+	if x.acquirer() != nil && now.Sub(a.unendorsedSince) >= laggardGrace {
+		a.committed = target
+	}
 }
 
 // note records an authenticated sender of a message of a later epoch.

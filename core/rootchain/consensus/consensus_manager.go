@@ -408,6 +408,9 @@ func NewConsensusManager(
 	} else if err != nil {
 		return nil, fmt.Errorf("reading durable proposal record: %w", err)
 	}
+	if err := checkStoredEndorsementRule(bStore.GetHighQc(), trustBaseStore.SigningConfig); err != nil {
+		return nil, err
+	}
 	// The lookup reads the manager's CURRENT block store: recovery replaces x.blockStore(), and a store captured here would go stale.
 	// The manager is assigned below, before anything can sign.
 	var manager *ConsensusManager

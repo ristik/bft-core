@@ -29,7 +29,7 @@ type RestorePin struct {
 //     one the seed's UTB history names (same members and weights), so the two authenticated histories agree.
 //
 // bundles must cover epochs 2..RootEpoch in order.
-func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, utbDeployment bool, bundles [][]byte, shardConf *types.PartitionDescriptionRecord) (*RestorePin, error) {
+func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, utbDeployment, utbFinal bool, bundles [][]byte, shardConf *types.PartitionDescriptionRecord) (*RestorePin, error) {
 	epoch := v.UC.GetRootEpoch()
 	if genesis == nil || genesis.Epoch != 1 {
 		return nil, refuse("the genesis trust base (epoch 1) is required")
@@ -73,6 +73,9 @@ func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, utbDeploymen
 		return pin, nil
 	}
 	lin, err := activationproof.NewLineage(genesis, utbDeployment)
+	if utbFinal {
+		lin, err = activationproof.NewUTBFinalLineage(genesis)
+	}
 	if err != nil {
 		return nil, refuse("starting the history from the genesis trust base: %v", err)
 	}

@@ -201,8 +201,17 @@ func WithPendingJoinChainID(chainID uint64) Option {
 // WithLineage pins the authority's root lineage to the deployment's genesis root trust base (utb: the chain is a UTB chain). The
 // authority then advances by AdvanceWithProof, verifying every activation itself from this pin.
 func WithLineage(genesis *types.RootTrustBaseV1, utb bool) Option {
+	return withLineage(func() (*activationproof.Lineage, error) { return activationproof.NewLineage(genesis, utb) })
+}
+
+// WithUTBFinalLineage is WithLineage for a UTB chain that endorses final handoffs (#1493).
+func WithUTBFinalLineage(genesis *types.RootTrustBaseV1) Option {
+	return withLineage(func() (*activationproof.Lineage, error) { return activationproof.NewUTBFinalLineage(genesis) })
+}
+
+func withLineage(start func() (*activationproof.Lineage, error)) Option {
 	return func(a *Authority) error {
-		l, err := activationproof.NewLineage(genesis, utb)
+		l, err := start()
 		if err != nil {
 			return err
 		}

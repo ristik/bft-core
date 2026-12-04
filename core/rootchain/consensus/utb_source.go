@@ -149,6 +149,26 @@ func (x *ConsensusManager) handoffEndorsement(epoch uint64) (*drctypes.QuorumCer
 	return qc, err
 }
 
+// ErrEndorsementRule refuses to start a root whose database was written under the other endorsement rule than it is configured with.
+var ErrEndorsementRule = errors.New("the stored certificates are of another trust-base endorsement rule than this root is started with")
+
+// checkStoredEndorsementRule compares the rule the root is started with to the certificates it stored. A root that returned under the committing-vote rule by
+// a wrong flag would endorse an entry with the vote that commits the handoff, which is what the final rule exists to prevent (#1493). Chains without the
+// final rule are not looked at.
+func checkStoredEndorsementRule(high *drctypes.QuorumCert, cfgOf func(uint64) (votesig.Config, error)) error {
+	if high == nil || high.VoteInfo == nil || high.GetRound() <= drctypes.GenesisRootRound || len(high.Signatures) == 0 {
+		return nil
+	}
+	cfg, err := cfgOf(high.VoteInfo.Epoch)
+	if err != nil {
+		return nil // an epoch without a configuration is refused where it is used
+	}
+	if want := cfg.Envelope(); want != high.Envelope && (cfg.UTBFinal || high.Envelope == votesig.EnvelopeUTBFinal) {
+		return fmt.Errorf("%w: envelope version %d is stored, %d is configured for epoch %d", ErrEndorsementRule, high.Envelope, want, high.VoteInfo.Epoch)
+	}
+	return nil
+}
+
 var (
 	// ErrUTBStoreMissing: the old epoch is a UTB epoch but this root has no entry store, so it cannot retain the entry the install must leave behind.
 	ErrUTBStoreMissing = errors.New("the old epoch is a UTB epoch and no trust-base entry store is configured")

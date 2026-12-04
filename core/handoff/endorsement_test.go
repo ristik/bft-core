@@ -87,8 +87,8 @@ func TestActivationProofNeedsTheLaterEndorsementCertificate(t *testing.T) {
 		"the endorsement in the commit certificate":        func(p *handoff.OldCommitProof) { p.CommitQC.UTB = p.Endorsement.UTB },
 		"a later certificate without the endorsement":      func(p *handoff.OldCommitProof) { p.Endorsement.UTB = nil },
 		"the envelope of the committing-vote rule":         func(p *handoff.OldCommitProof) { p.Endorsement.Envelope = votesig.EnvelopeUTB },
-		"of another state":                                 func(p *handoff.OldCommitProof) { p.Endorsement.VoteInfo.CurrentRootHash = make([]byte, 32) },
-		"of another epoch":                                 func(p *handoff.OldCommitProof) { p.Endorsement.VoteInfo.Epoch++ },
+		"of another state": func(p *handoff.OldCommitProof) { p.Endorsement.VoteInfo.CurrentRootHash = make([]byte, 32) },
+		"of another epoch": func(p *handoff.OldCommitProof) { p.Endorsement.VoteInfo.Epoch++ },
 		"of the block that commits the handoff": func(p *handoff.OldCommitProof) {
 			p.Endorsement.VoteInfo.ParentRoundNumber = p.Record.OrderedRound
 		},

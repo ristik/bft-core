@@ -19,6 +19,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/util"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 )
 
@@ -94,7 +95,7 @@ func currentBuild() (revision string, modified bool, goBase, goVersion string) {
 }
 
 // deriveUTBManifest computes every derived value of the manifest from the genesis trust base, and writes the genesis entry to outDir.
-func deriveUTBManifest(trustBasePath, outDir string, components map[string]string, relative bool) (*utbManifest, error) {
+func deriveUTBManifest(trustBasePath, outDir string, components map[string]string, relative, final bool) (*utbManifest, error) {
 	// the manifest names its files absolutely, so a check from any directory recomputes the same thing
 	var err error
 	if trustBasePath, err = filepath.Abs(trustBasePath); err != nil {
@@ -129,6 +130,9 @@ func deriveUTBManifest(trustBasePath, outDir string, components map[string]strin
 	var genesis [32]byte
 	copy(genesis[:], rootID)
 	cfg, plain := q3format.Q3ConfigUTB(uint64(tb.NetworkID), genesis), q3format.Q3Config(uint64(tb.NetworkID), genesis)
+	if final {
+		cfg = q3format.Q3ConfigUTBFinal(uint64(tb.NetworkID), genesis)
+	}
 	cfgID, plainID := cfg.Identity(), plain.Identity()
 
 	m := &utbManifest{Schema: utbManifestSchema, Components: components}
@@ -190,7 +194,7 @@ func checkUTBManifest(manifestPath string) error {
 		}
 		return filepath.Join(filepath.Dir(manifestPath), p)
 	}
-	again, err := deriveUTBManifest(resolve(m.Inputs.TrustBaseFile), tmp, m.Components, false)
+	again, err := deriveUTBManifest(resolve(m.Inputs.TrustBaseFile), tmp, m.Components, false, m.Derived.VoteCodec == votesig.EnvelopeUTBFinal)
 	if err != nil {
 		return err
 	}
@@ -219,7 +223,7 @@ func checkUTBManifest(manifestPath string) error {
 
 func trustBaseUTBManifestCmd() *cobra.Command {
 	var tbPath, outDir, check string
-	var relative bool
+	var relative, final bool
 	var components []string
 	cmd := &cobra.Command{Use: "utb-manifest", Short: "Generate (or --check) the manifest and genesis artifacts of a fresh UTB deployment from its genesis trust base",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -241,7 +245,7 @@ func trustBaseUTBManifestCmd() *cobra.Command {
 				}
 				comp[name] = value
 			}
-			m, err := deriveUTBManifest(tbPath, outDir, comp, relative)
+			m, err := deriveUTBManifest(tbPath, outDir, comp, relative, final)
 			if err != nil {
 				return err
 			}
@@ -265,6 +269,7 @@ func trustBaseUTBManifestCmd() *cobra.Command {
 	cmd.Flags().StringVar(&outDir, "out-dir", "utb-deployment", "where to write the genesis entry and the manifest")
 	cmd.Flags().StringArrayVar(&components, "component", nil, "a pinned build or checkout of the deployment, name=digest-or-commit (repeatable)")
 	cmd.Flags().BoolVar(&relative, "relative-paths", false, "name the trust base and the genesis entry relative to the manifest (a self-contained evidence pack)")
+	cmd.Flags().BoolVar(&final, "final-handoff-endorsement", false, "the deployment endorses the next trust-base entry only once the handoff is final (vote codec 4, #1493): every node then takes the manifest's protocolConfigId as --utb-protocol-config-id, every signing authority as --lineage-protocol-config-id")
 	cmd.Flags().StringVar(&check, "check", "", "recompute and compare a manifest instead of generating one")
 	return cmd
 }

@@ -85,6 +85,7 @@ type (
 		UTBGenesisFile           string // the canonical genesis entry of the signed trust-base chain (utb-genesis); enables the UTB profile
 		UTBGenesisID             string // its EntryID, the pin
 		UTBEntriesDBFile         string
+		UTBProtocolConfigID      string // the pinned identity of the deployment's protocol tuple (utbFinalRule)
 		EvidenceJournalFile      string // the root vote evidence journal (S3); empty disables the observer
 		UTBCaptureUCResp         string // lane diagnostics: write each distinct version 2 certification response that carries entries here, before it is sent
 		HandoffProfile           bool
@@ -203,6 +204,7 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&flags.B1Registry, "b1-registry", false, "the deployment carries the B1 registry: refuse a handoff whose committee is above the registry's 16 members (a gas bound); a no-EVM deployment leaves it off (requires --q3-lane)")
 	cmd.Flags().StringVar(&flags.UTBGenesisFile, "utb-genesis", "", "enable the signed trust-base entry (UTB) profile: the canonical genesis entry file (see: trust-base utb-genesis); requires --utb-genesis-id and profile 2")
 	cmd.Flags().StringVar(&flags.UTBGenesisID, "utb-genesis-id", "", "the EntryID of the UTB genesis entry (0x-prefixed SHA-256): the pin the genesis file must match")
+	cmd.Flags().StringVar(&flags.UTBProtocolConfigID, "utb-protocol-config-id", "", utbProtocolPinUsage)
 	cmd.Flags().StringVar(&flags.UTBBundleAddress, "utb-bundle-address", "",
 		"with --utb-genesis: serve the complete signed trust-base history (GET /api/v1/utb/bundle, nothing else) read-only on this separate listener, for `ubft seed export`. "+
 			"The result is built once per trust-base tip and reused, with bounded concurrency; bind loopback or put a cache in front. Never the operator RPC address")
@@ -375,8 +377,15 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if flags.B1Registry && !flags.Q3Lane {
 		return errors.New("b1-registry requires q3-lane")
 	}
-	if flags.UTBGenesisFile != "" {
-		trustBaseStore.EnableUTBProfile() // the first voting epoch is a UTB epoch whether or not a verified Q3 history later takes over the answers
+	utbFinal, err := utbFinalRule(trustBase, flags.UTBGenesisFile != "", flags.UTBProtocolConfigID)
+	if err != nil {
+		return err
+	}
+	switch { // the first voting epoch is a UTB epoch whether or not a verified Q3 history later takes over the answers
+	case utbFinal:
+		trustBaseStore.EnableUTBFinalProfile()
+	case flags.UTBGenesisFile != "":
+		trustBaseStore.EnableUTBProfile()
 	}
 	var q3rt *q3active.Runtime
 	if flags.Q3Lane {
@@ -387,7 +396,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if closer, ok := journalDB.(io.Closer); ok {
 			defer closer.Close()
 		}
-		if q3rt, err = newRootQ3Runtime(journalDB, trustBase, flags.UTBGenesisFile != "", flags.B1Registry); err != nil {
+		if q3rt, err = newRootQ3Runtime(journalDB, trustBase, flags.UTBGenesisFile != "", utbFinal, flags.B1Registry); err != nil {
 			return err
 		}
 		// the first trust base is the pinned genesis the verified history is rooted in; the store accepts a V3 epoch's projection only
@@ -609,7 +618,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		}
 		retry := defaultInstallRetry(flags.InstallHandoffWait)
 		if q3rt != nil {
-			if err := installQ3Epochs(ctx, log, host, peers, q3rt, cm, flags.InstallHandoffEpoch, retry); err != nil {
+			if err := installQ3Epochs(ctx, log, host, peers, q3rt, cm, flags.InstallHandoffEpoch, retry, flags.InProcessSwitch); err != nil {
 				return err
 			}
 		}
