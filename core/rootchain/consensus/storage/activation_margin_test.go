@@ -1,10 +1,12 @@
 package storage
 
 import (
+	"bytes"
 	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 )
 
 // The margin between a record and the activation round it must still commit before is one named number, used by the Prepare floor and by
@@ -49,4 +51,44 @@ func TestTheActivationMarginIsOneNumberForThePrepareFloorAndTheCommitAdjustment(
 		require.True(t, ok)
 		require.EqualValues(t, uint64(math.MaxUint64), got)
 	})
+}
+
+// The Commit's activation round is a function of the endorsed state and the Commit's own round: one value is admitted at each round, whoever
+// leads it, and it is at most PrepareActivationFloorRounds after the Prepare or HandoffActivationMarginRounds after the Commit.
+func TestCommitActivationRoundIsFixedByBlockValidation(t *testing.T) {
+	exactActivationRounds(t)
+	zero, body, frozen, tr, parent := make([]byte, 32), bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32), bytes.Repeat([]byte{4}, 32)
+	auth := movingParentAuthority{parent: &parent}
+	const prepared, freeze = uint64(100), uint64(101)
+	const activation = prepared + PrepareActivationFloorRounds
+	rec := func(kind string, round, activation uint64) []byte {
+		r := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: kind, OrderedRound: round, ActivationRound: activation, PredecessorBodyID: zero,
+			NextBodyID: body, FrozenID: frozen, SuccessorTRHash: zero}
+		switch kind {
+		case "prepare":
+			r.FrozenID = zero
+		case "commit":
+			r.SuccessorTRHash = tr
+		}
+		return r.Bytes()
+	}
+	p, err := applyHandoffRecord(initialControl(5), rec("prepare", prepared, activation), 5, 1, prepared, auth, nil)
+	require.NoError(t, err)
+	p.FrozenParent = parent
+	_, err = applyHandoffRecord(p, rec("freeze", freeze, activation+1), 5, 1, freeze, auth, []byte{0xa0})
+	require.ErrorIs(t, err, ErrHandoffRecord, "a Freeze repeats the Prepare's activation round")
+	endorsed, err := applyHandoffRecord(p, rec("freeze", freeze, activation), 5, 1, freeze, auth, []byte{0xa0})
+	require.NoError(t, err)
+	for _, round := range []uint64{freeze + 1, activation - HandoffActivationMarginRounds, activation - HandoffActivationMarginRounds + 1, activation, activation + 1000} {
+		want := max(activation, round+HandoffActivationMarginRounds)
+		committed, err := applyHandoffRecord(endorsed, rec("commit", round, want), 5, 1, round, auth, nil)
+		require.NoError(t, err, "round %d", round)
+		require.Equal(t, "committed", committed.Phase)
+		for _, other := range []uint64{0, round, want - 1, want + 1, 1 << 62, math.MaxUint64} {
+			_, err := applyHandoffRecord(endorsed, rec("commit", round, other), 5, 1, round, auth, nil)
+			require.ErrorIs(t, err, ErrHandoffRecord, "round %d, activation %d", round, other)
+		}
+	}
+	_, err = applyHandoffRecord(endorsed, rec("commit", math.MaxUint64-3, math.MaxUint64), 5, 1, math.MaxUint64-3, auth, nil)
+	require.ErrorIs(t, err, ErrHandoffRecord, "the margin overflows")
 }

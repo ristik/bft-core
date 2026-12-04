@@ -38,15 +38,15 @@ type PreparePlan struct {
 // ErrRecord reports a record the plan cannot make at this control state.
 var ErrRecord = errors.New("vrschedule: no handoff record for this control state")
 
-// PrepareRecord is the Prepare of the plan at round: its body's identity and an activation round at the floor or the body's earliest
-// activation, whichever is later.
+// PrepareRecord is the Prepare of the plan at round: its body's identity and the activation round every root requires at that round.
 func PrepareRecord(p PreparePlan, control *handoffstate.ControlState, round uint64) ([]byte, error) {
-	if control == nil || round > ^uint64(0)-storage.PrepareActivationFloorRounds {
+	activation, ok := storage.PrepareActivationRound(round)
+	if control == nil || !ok || p.Body.EarliestActivation > activation {
 		return nil, ErrRecord
 	}
 	id := p.Body.Identity()
 	r := handoffstate.OrderedHandoffRecord{Network: control.Network, Epoch: control.Epoch, Attempt: p.Attempt, OrderedRound: round,
-		ActivationRound: max(p.Body.EarliestActivation, round+storage.PrepareActivationFloorRounds), PredecessorBodyID: bytes.Clone(p.Predecessor),
+		ActivationRound: activation, PredecessorBodyID: bytes.Clone(p.Predecessor),
 		NextBodyID: id[:], Kind: "prepare", FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}
 	return r.Bytes(), nil
 }

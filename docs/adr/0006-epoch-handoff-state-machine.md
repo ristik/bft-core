@@ -71,9 +71,16 @@ apply a terminal repeat as a timeout or reject a subsequent new UC.
    and a faulty leader in the rotation adds at most one skipped round per
    faulty leader before the next honest one; 24 keeps a margin of about three
    times and no new constant was needed. The Prepare's activation round is
-   `max(A_min, prepareRound + 24 + 8)`, so a Freeze ordered at the very end of
-   the window still commits before activation; block validation enforces that
-   floor (`ErrPrepareActivationFloor`), not only the leader. The lapse is a function of the
+   exactly `prepareRound + 24 + 8`, so a Freeze ordered at the very end of
+   the window still commits before activation. The Freeze repeats it and is
+   refused if the body's `A_min` is later, and the Commit's is exactly
+   `max(prepareRound + 24 + 8, commitRound + 8)`. Block validation enforces these
+   values (`ErrActivationRound`), not only the leader: the Prepare and the
+   Commit carry no signature besides the leader's, so a free value would let one
+   faulty leader start the next epoch at a round no chain reaches (#1495).
+   With the V3 rules a Freeze is also refused unless its body is a V3 body with
+   exactly the chain's own protocol tuple, from the first handoff on, because no
+   root installs another one and a committed handoff cannot be aborted. The lapse is a function of the
    Prepare's ordered round and the
    executing block's round, so every root agrees; the EVM certifies again, the
    lapsed attempt is dead (a Freeze or an endorsement for it is refused) and the next Prepare

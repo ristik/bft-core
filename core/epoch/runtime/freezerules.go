@@ -13,20 +13,33 @@ import (
 // ErrFreeze is returned by the V3 freeze rules for a body, predecessor or receipt set the old committee must not endorse.
 var ErrFreeze = errors.New("q3active: V3 freeze refused")
 
-// FreezeRules is storage.V3FreezeRules over the q3format body and receipt formats. It holds no state: a V3 body is validated in full
-// by q3format, and the receipts are checked against the body they name.
-type FreezeRules struct{}
+// FreezeRules is storage.V3FreezeRules over the q3format body and receipt formats, for one chain: a V3 body is validated in full by
+// q3format and must carry exactly Config, and the receipts are checked against the body they name. The zero value accepts no body.
+type FreezeRules struct {
+	Config q3format.ProtocolConfig
+}
 
 var _ storage.V3FreezeRules = FreezeRules{}
 
-// FreezeRules is the V3 rule set the old committee applies at Freeze. The runtime is the Q3 authority a manager is wired to, and the
-// rules are not a property of one runtime, so this is a plain accessor.
-func (*Runtime) FreezeRules() storage.V3FreezeRules { return FreezeRules{} }
+// FreezeRules is the V3 rule set the old committee applies at Freeze: the tuple is the one this chain's own plans carry, which no epoch
+// changes. Without a verified history no body is accepted.
+func (r *Runtime) FreezeRules() storage.V3FreezeRules {
+	cfg, err := r.ProtocolConfig()
+	if err != nil {
+		return FreezeRules{}
+	}
+	return FreezeRules{Config: cfg}
+}
 
-func (FreezeRules) VerifyBody(raw []byte) (storage.V3Body, error) {
+func (r FreezeRules) VerifyBody(raw []byte) (storage.V3Body, error) {
 	b, err := q3format.DecodeBody(raw)
 	if err != nil {
 		return storage.V3Body{}, errors.Join(ErrFreeze, err)
+	}
+	// Checked here, before the body is endorsed or ordered: a committed epoch change cannot be aborted, and no root installs an epoch of
+	// another tuple than its history's.
+	if b.Config != r.Config {
+		return storage.V3Body{}, fmt.Errorf("%w: the body's protocol tuple (revision %d) is not this chain's (revision %d)", ErrFreeze, b.Config.Revision, r.Config.Revision)
 	}
 	members := make([]trust.RootMember, len(b.Members))
 	for i, m := range b.Members {

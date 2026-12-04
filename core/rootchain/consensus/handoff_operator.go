@@ -26,7 +26,7 @@ import (
 
 var (
 	ErrHandoffApproval = errors.New("root handoff: invalid operator approval")
-	// ErrHandoffNeedsV3Plan refuses a legacy (V2) plan in an epoch that is a V3 (weighted) epoch: its successor is a V3 body, planned
+	// ErrHandoffNeedsV3Plan refuses a legacy (V2) plan on a chain with a Q3 history, the genesis epoch included: its successor is a V3 body, planned
 	// with --q3 or --readiness-receipts. It is decided from the root's authenticated current epoch, never from the request.
 	ErrHandoffNeedsV3Plan = fmt.Errorf("%w: this epoch is a V3 (weighted) epoch: plan with --q3 or --readiness-receipts", ErrHandoffApproval)
 	// ErrEndorseBeforePrepare refuses an endorsement while no Prepare of the planned attempt is in this validator's committed
@@ -379,6 +379,9 @@ func (x *ConsensusManager) PlanHandoff(next *types.RootTrustBaseV1, proposal *as
 }
 
 func (x *ConsensusManager) opPlanHandoff(next *types.RootTrustBaseV1, proposal *assignment.Proposal) (abdrc.HandoffApprovalMsg, error) {
+	if x.q3 != nil {
+		return abdrc.HandoffApprovalMsg{}, ErrHandoffNeedsV3Plan // from the first handoff on, also out of the genesis epoch
+	}
 	state, err := x.blockStore().GetState()
 	if err != nil {
 		return abdrc.HandoffApprovalMsg{}, ErrHandoffApproval
@@ -1533,9 +1536,8 @@ func parentHasFrozenShard(parent *storage.ExecutedBlock, frozenParent []byte) bo
 	return found == 1
 }
 
-// prepareRecordFor is the Prepare record for the held intent at the given round. Its activation round leaves the whole endorsement
-// window (PrepareFreezeLapseRounds) and the usual margin before activation, so a Freeze ordered as late as the window allows can
-// still be committed before the handoff activates.
+// prepareRecordFor is the Prepare record for the held intent at the given round. Its activation round is the one every root requires
+// (storage.PrepareActivationRound). A plan whose body may not activate by then is not ordered: its Freeze would be refused.
 func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, control *handoffstate.ControlState, round uint64) ([][]byte, error) {
 	body, err := x.decodePlanBody(intent.Body)
 	if err != nil || body.epoch != control.Epoch+1 {
@@ -1545,16 +1547,14 @@ func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, con
 	if err != nil {
 		return nil, nil
 	}
-	if round > ^uint64(0)-storage.PrepareActivationFloorRounds {
-		return nil, ErrHandoffApproval
+	activation, ok := storage.PrepareActivationRound(round)
+	if !ok || body.earliest > activation {
+		return nil, nil
 	}
 	id := body.id
 	record := handoffstate.OrderedHandoffRecord{Network: body.network, Epoch: control.Epoch, Attempt: intent.Attempt, OrderedRound: round,
-		ActivationRound: intent.ActivationRound, PredecessorBodyID: predecessor, NextBodyID: id[:], Kind: "prepare",
+		ActivationRound: activation, PredecessorBodyID: predecessor, NextBodyID: id[:], Kind: "prepare",
 		FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}
-	if floor := round + storage.PrepareActivationFloorRounds; record.ActivationRound < floor {
-		record.ActivationRound = floor
-	}
 	return [][]byte{record.Bytes()}, nil
 }
 
