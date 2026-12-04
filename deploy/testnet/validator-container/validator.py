@@ -448,6 +448,10 @@ def init_checkpoint(a, pins):
                                      '--genesis', RELEASE/'genesis.json', '--b1-profile', RELEASE/'b1-profile.json',
                                      *flags, output=True).stdout)
             except subprocess.CalledProcessError as error:
+                # A failed verification can leave a corrupt cache from a previous
+                # replacement. Let the explicit option start a new selection again.
+                if error.returncode > 0 and not imported_checkpoint_exists() and selection.pop('explicitSelection', False):
+                    write(marker, json.dumps(selection).encode())
                 detail = (error.stderr or str(error)).strip()
                 raise ValueError(f'{detail}; to select a new snapshot before import, repeat with another --seed-url or --new-checkpoint') from error
             if not downloading:

@@ -208,6 +208,36 @@ class CheckpointContainer(unittest.TestCase):
                 tool.assert_called_once()
             self.assertTrue((home/'ureth/fixture').is_file())
 
+    def test_explicit_reselection_can_recover_a_corrupt_replacement_cache(self):
+        class DownloadStarted(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            checkpoint = home/'checkpoint-seed'
+            checkpoint.mkdir()
+            pins = {'utb_genesis_id': '0x' + '5'*64}
+            a = SimpleNamespace(action='follow', seed_url=None, new_checkpoint=True, rpc_url='https://rpc.example')
+
+            def ubft(*args, **_):
+                if args[:2] == ('seed', 'restore-pin'):
+                    raise subprocess.CalledProcessError(1, 'restore-pin', stderr='corrupt checkpoint evidence')
+                self.assertEqual(args[:2], ('seed', 'fetch'))
+                self.assertFalse(checkpoint.exists())
+                raise DownloadStarted
+
+            with patch.object(validator, 'HOME', home), patch.object(validator, 'bootstrap'), \
+                    patch.object(validator, 'ubft', side_effect=ubft):
+                marker = validator.checkpoint_start()
+                marker.write_text(json.dumps({'genesis': pins['utb_genesis_id'], 'source': 'https://seed.example',
+                                              'explicitSelection': True}))
+                with self.assertRaisesRegex(ValueError, 'corrupt checkpoint evidence'):
+                    validator.init(a, pins)
+                self.assertTrue(checkpoint.exists())
+                self.assertNotIn('explicitSelection', validator.read(marker))
+                with self.assertRaises(DownloadStarted):
+                    validator.init(a, pins)
+
     def test_existing_full_replay_volume_retains_its_start_mode(self):
         with tempfile.TemporaryDirectory() as d, patch.object(validator, 'HOME', Path(d)):
             a = SimpleNamespace(action='follow', seed_url=None, full_replay=False)
