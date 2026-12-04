@@ -11,15 +11,16 @@ import (
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/unicitynetwork/bft-go-base/types"
+
+	"github.com/unicitynetwork/bft-core/core/archive"
 )
 
 const (
-	CheckpointFormat = "unicity.seed.v2"
-	CheckpointHeader = "checkpoint-header.rlp"
-	CheckpointState  = "state"
+	CheckpointFormat   = "unicity.seed.v2"
+	CheckpointEvidence = "checkpoint-evidence.cbor"
+	CheckpointState    = "state"
 
-	maxCheckpointHeaderBytes = 64 << 10
-	maxActivationBytes       = 4 << 20 // the restore command's per-bundle limit
+	maxActivationBytes = 4 << 20 // the restore command's per-bundle limit
 	// Week-scale epochs and activation bundles of tens of KiB fit many years
 	// of history in these bounds on evidence loaded before authentication.
 	maxCheckpointUTBBytes        = 8 << 20
@@ -76,10 +77,10 @@ func decodeCheckpointManifest(raw []byte, limit int64) (*Manifest, error) {
 				max = maxCheckpointUTBBytes
 			}
 		case i == len(PayloadFiles):
-			if f.Name != CheckpointHeader {
-				return nil, refuse("missing %s", CheckpointHeader)
+			if f.Name != CheckpointEvidence {
+				return nil, refuse("missing %s", CheckpointEvidence)
 			}
-			max = maxCheckpointHeaderBytes
+			max = archive.MaxBaseEvidenceBytes
 		case i < evidenceCount:
 			want := activationName(uint64(i-len(PayloadFiles)) + 1)
 			if f.Name != want {
@@ -136,23 +137,33 @@ func verifyCheckpointEvidence(raw []byte, m *Manifest, files map[string][]byte, 
 	if err != nil {
 		return nil, nil, err
 	}
+	// The certificate authenticates the header and height here. restore-pin
+	// verifies the complete authorizing pair before deriving local admission.
+	evidence, err := archive.DecodeBaseEvidence(files[CheckpointEvidence])
+	if err != nil {
+		return nil, nil, refuse("decoding checkpoint admission evidence: %v", err)
+	}
 	var header gethtypes.Header
-	if err := rlp.DecodeBytes(files[CheckpointHeader], &header); err != nil {
+	if err := rlp.DecodeBytes(evidence.Header, &header); err != nil {
 		return nil, nil, refuse("decoding the checkpoint header: %v", err)
 	}
 	if header.Number == nil || !header.Number.IsUint64() || header.Number.Uint64() != m.ExecutionCheckpoint.Height ||
 		!bytes.Equal(header.Hash().Bytes(), v.UC.InputRecord.BlockHash) || !bytes.Equal(header.Root.Bytes(), v.UC.InputRecord.Hash) {
 		return nil, nil, refuse("the checkpoint header does not match the certified block and manifest height")
 	}
-	var bundles [][]byte
-	for epoch := uint64(2); epoch <= v.UC.GetRootEpoch(); epoch++ {
-		bundles = append(bundles, files[activationName(epoch)])
-	}
-	pin, err := ResolveRestorePin(v, genesis, true, bundles, pins.ShardConf)
+	pin, err := ResolveRestorePin(v, genesis, true, checkpointActivations(v), pins.ShardConf)
 	if err != nil {
 		return nil, nil, err
 	}
 	return v, pin, nil
+}
+
+func checkpointActivations(v *Verified) [][]byte {
+	var bundles [][]byte
+	for epoch := uint64(2); epoch <= v.UC.GetRootEpoch(); epoch++ {
+		bundles = append(bundles, v.Files[activationName(epoch)])
+	}
+	return bundles
 }
 
 // copyCheckpointFile streams an opaque file and checks the length and digest. Callers must

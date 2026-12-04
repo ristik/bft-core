@@ -148,7 +148,7 @@ func buildPublishEvidence(in ExportInput, opt CheckpointOptions, maxHeight uint6
 		files[name] = data
 		m.Files = append(m.Files, File{Name: name, Size: int64(len(data)), SHA256: sum(data)})
 	}
-	appendEvidence(CheckpointHeader, tip.Header)
+	appendEvidence(CheckpointEvidence, tip.Evidence)
 	if m.Checkpoint.RootEpoch > maxCheckpointFiles {
 		return nil, refuse("checkpoint epoch exceeds the manifest limits")
 	}

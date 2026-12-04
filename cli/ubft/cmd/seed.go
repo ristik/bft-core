@@ -400,6 +400,9 @@ func seedRestorePinCmd() *cobra.Command {
 				return err
 			}
 			var rp *seed.RestorePin
+			var v *seed.Verified
+			var genesis *types.RootTrustBaseV1
+			var raws [][]byte
 			if checkpoint {
 				if noUTB || len(bundles) != 0 {
 					return errors.New("--checkpoint uses the seed's own verified activation bundles and requires UTB")
@@ -413,16 +416,16 @@ func seedRestorePinCmd() *cobra.Command {
 					return err
 				}
 				rp = verified.Pin
+				v, genesis, raws = verified.Verified, opt.Genesis, verified.ActivationBundles()
 			} else {
-				v, err := seed.VerifyDir(dir, pins)
+				v, err = seed.VerifyDir(dir, pins)
 				if err != nil {
 					return err
 				}
-				genesis, err := util.ReadJsonFile(trustBase, &types.RootTrustBaseV1{})
+				genesis, err = util.ReadJsonFile(trustBase, &types.RootTrustBaseV1{})
 				if err != nil {
 					return fmt.Errorf("reading --trust-base: %w", err)
 				}
-				var raws [][]byte
 				for _, b := range bundles {
 					raw, err := seed.ReadFileBounded(b, 4<<20)
 					if err != nil {

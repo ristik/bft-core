@@ -102,6 +102,11 @@ type VerifiedCheckpoint struct {
 	Pin *RestorePin
 }
 
+// ActivationBundles returns the verified history in epoch order for admission preflight.
+func (v *VerifiedCheckpoint) ActivationBundles() [][]byte {
+	return checkpointActivations(v.Verified)
+}
+
 // ReadCheckpointPin verifies the metadata needed to restore and gets the certified block
 // hash and BodyID. The caller still has to run the execution importer on state/.
 func ReadCheckpointPin(dir string, opt CheckpointOptions) (*VerifiedCheckpoint, error) {

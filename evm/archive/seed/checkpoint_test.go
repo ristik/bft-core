@@ -26,11 +26,19 @@ import (
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 )
 
+func checkpointHeader(height uint64) *gethtypes.Header {
+	h := &gethtypes.Header{Number: new(big.Int).SetUint64(height), Root: common.Hash{7}, Difficulty: big.NewInt(0)}
+	if height > 1 {
+		h.ParentHash = checkpointHeader(height - 1).Hash()
+	}
+	return h
+}
+
 func checkpointFixture(t *testing.T, height uint64) (*Manifest, map[string][]byte, CheckpointOptions) {
 	t.Helper()
 	chain := certifiedchain.New(t, 5, 0)
-	header := gethtypes.Header{Number: new(big.Int).SetUint64(height), Root: common.Hash{7}, Difficulty: big.NewInt(0)}
-	raw, err := rlp.EncodeToBytes(&header)
+	header := checkpointHeader(height)
+	raw, err := rlp.EncodeToBytes(header)
 	require.NoError(t, err)
 	ir := chain.InputRecord(0)
 	ir.RoundNumber, ir.Hash, ir.BlockHash = height, header.Root.Bytes(), header.Hash().Bytes()
@@ -42,6 +50,8 @@ func checkpointFixture(t *testing.T, height uint64) (*Manifest, map[string][]byt
 	ucRaw, err := types.Cbor.Marshal(uc)
 	require.NoError(t, err)
 	trRaw, err := types.Cbor.Marshal(tr)
+	require.NoError(t, err)
+	evidence, err := (archive.BaseEvidence{Header: raw, RootInput: []byte("root input"), UC: ucRaw, TR: trRaw}).Encode()
 	require.NoError(t, err)
 	entry, err := utb.BuildUnsigned(nil, utb.FromProjection(chain.TrustBase))
 	require.NoError(t, err)
@@ -57,7 +67,7 @@ func checkpointFixture(t *testing.T, height uint64) (*Manifest, map[string][]byt
 	m.Format = CheckpointFormat
 	m.ExecutionCheckpoint = &ExecutionCheckpoint{Height: height}
 	for _, f := range []struct{ name, content string }{
-		{CheckpointHeader, string(raw)}, {"state/manifest.json", "opaque execution manifest"}, {"state/state-00000000.bin", "opaque state"},
+		{CheckpointEvidence, string(evidence)}, {"state/manifest.json", "opaque execution manifest"}, {"state/state-00000000.bin", "opaque state"},
 	} {
 		data := []byte(f.content)
 		m.Files = append(m.Files, File{Name: f.name, Size: int64(len(data)), SHA256: sum(data)})
@@ -228,8 +238,10 @@ func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {
 			FullShardConfHash: [32]byte{1}, RegistryAddress: [20]byte{2}, RegistryCodeHash: [32]byte{3},
 			GenesisCommitment: [32]byte{4}, EVMGenesisHash: [32]byte{5},
 		}, BlockHash: common.HexToHash(m.Checkpoint.BlockHash)}
-		rec := &archive.Record{Header: files[CheckpointHeader], Body: []byte("b"), CanonicalRootInput: []byte("i"),
-			OriginalUC: []byte("o"), OriginalTR: []byte("o"), ResultingUC: files[TipUCFile], ResultingTR: files[TipTRFile], Companion: []byte("c")}
+		evidence, err := archive.DecodeBaseEvidence(files[CheckpointEvidence])
+		require.NoError(t, err)
+		rec := &archive.Record{Header: evidence.Header, Body: []byte("b"), CanonicalRootInput: evidence.RootInput,
+			OriginalUC: evidence.UC, OriginalTR: evidence.TR, ResultingUC: files[TipUCFile], ResultingTR: files[TipTRFile], Companion: []byte("c")}
 		require.NoError(t, store.Put(q, rec))
 	}
 	put(first, files)
@@ -244,6 +256,11 @@ func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {
 		require.NoError(t, os.Mkdir(path, 0o700))
 		return os.WriteFile(filepath.Join(path, ManifestName), []byte("opaque"), 0o600)
 	}
+	_, err = PublishCheckpoint(ctx, in, opt, 2, out, 1, export)
+	require.ErrorContains(t, err, "no valid record of block 1")
+	require.Zero(t, exports, "publication must refuse an unmarked archive with a gap")
+	parent, parentFiles, _ := checkpointFixture(t, 1)
+	put(parent, parentFiles)
 	v, err := PublishCheckpoint(ctx, in, opt, 2, out, 1, export)
 	require.NoError(t, err)
 	_, err = PublishCheckpoint(ctx, in, opt, 2, out, 1, export)
