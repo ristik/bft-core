@@ -20,6 +20,7 @@ ISSUER_TEMPLATES = ('FixedSupplyToken', 'CappedMintToken')
 ISSUER_SCHEMA = 'unicity-nb2-issuer-network-v1'
 CALIBRATION_SCHEMA = 'unicity-nb2-issuer-calibration-v1'
 ISSUER_PLANNER = '3444c89fc0039115bbc335ff4dfc07c439dbba2d'
+ISSUER_BATCH_PLANNER = '80bcb180cfe310050246f84a076b44f38b52769b'
 ISSUER_CONTRACTS = 'e54a0225a3ecc70941bc190e94c7e37fcdf3d985'
 # Both source pins produce the same factory and bridge artifacts in the approved build descriptor.
 ISSUER_BRIDGE_SOURCES = {ISSUER_CONTRACTS, '5bf66e3b34089542fb50321abdf1f75c15bc4d78'}
@@ -32,6 +33,9 @@ def verify_issuer_measurements(calibration, scope, ingress):
             not isinstance(calibration['measurements'], dict) or
             set(calibration['measurements']) != set(ISSUER_TEMPLATES)):
         raise SystemExit('issuer calibration must cover both templates and match the pinned rule, build and seal spacing')
+    planner = scope.get('planner')
+    if planner not in (ISSUER_PLANNER, ISSUER_BATCH_PLANNER):
+        raise SystemExit('unsupported issuer recovery planner')
     measurements = {}
     for template in ISSUER_TEMPLATES:
         measured = calibration['measurements'][template]
@@ -46,6 +50,11 @@ def verify_issuer_measurements(calibration, scope, ingress):
                 + 1 + bounds['settlementRetries'] or
                 measured['payoutLogs'] != [{'topics': 3, 'dataLength': 32}]):
             raise SystemExit(f'incomplete issuer calibration or payout policy for {template}')
+        batch_rows = [row for row in ranges if row['max']['entry'] == 'run' and row['max']['operations'] > 1]
+        if (planner == ISSUER_PLANNER and batch_rows or
+                planner == ISSUER_BATCH_PLANNER and not any(
+                    row['minReceiptBytes'] == 1 and row['max']['receiptBytes'] == 26489 for row in batch_rows)):
+            raise SystemExit(f'issuer calibration packet widths do not match the planner for {template}')
         for row in ranges:
             shape = row['max']
             reserve = 500_000 if shape['entry'] == 'redeemRecovered' else 0
@@ -122,10 +131,13 @@ def issuer_network(gen, native, calibration_bytes, calibration_sha256):
         raise SystemExit('issuer network ingress or B1 block profile differs from the verified release')
     if native['bridge']['sources']['contracts'] not in ISSUER_BRIDGE_SOURCES:
         raise SystemExit('issuer network uses an unmeasured factory source')
-    scope = {'planner': ISSUER_PLANNER, 'contracts': ISSUER_CONTRACTS, 'ureth': ureth,
+    calibration = json.loads(calibration_bytes)
+    measured_scope = calibration.get('scope') if isinstance(calibration, dict) else None
+    planner = measured_scope.get('planner') if isinstance(measured_scope, dict) else None
+    scope = {'planner': planner, 'contracts': ISSUER_CONTRACTS, 'ureth': ureth,
              'bridgeBuildSha256': digest(build), 'semanticProfileHash': factory['semanticProfile'],
              'receiptRule': rule_id(), 'sealSpacingBlocks': spacing}
-    measurements = verify_issuer_measurements(json.loads(calibration_bytes), scope, ingress)
+    measurements = verify_issuer_measurements(calibration, scope, ingress)
     hashes = build['artifactKeccak']
     return {'schema': ISSUER_SCHEMA, 'realValueAuthorized': False,
             'chainId': str(package['chain_id']), 'executionGenesis': genesis, 'rootGenesis': root,
@@ -133,7 +145,7 @@ def issuer_network(gen, native, calibration_bytes, calibration_sha256):
             'factory': plan['factory'], 'factoryRuntimeHash': node['runtimeCodeHash'], 'factoryBlock': str(node['block']),
             'vaultInitcodeHash': hashes['ERC20BridgeVault'][0], 'recoveryInitcodeHash': hashes['ERC20BridgeRecovery'][0],
             'sealSpacingBlocks': spacing, 'blockProfileSha256': profile_digest, 'ingress': ingress,
-            'planner': ISSUER_PLANNER, 'measurements': measurements}
+            'planner': planner, 'measurements': measurements}
 
 
 def verified_native_vault(gen, package, graph):

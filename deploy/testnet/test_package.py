@@ -2422,6 +2422,18 @@ class NB2Release(unittest.TestCase):
             self.assertIs(profile['realValueAuthorized'], False)
             self.assertNotIn('fundingQualified', profile)
             self.assertEqual(profile['measurements']['FixedSupplyToken'], {k: v for k, v in template.items() if k != 'runAndGapWork'})
+            batch = {**calibration, 'scope': {**calibration['scope'], 'planner': publish_admission.ISSUER_BATCH_PLANNER}}
+            with self.assertRaisesRegex(SystemExit, 'packet widths do not match the planner'):
+                publish(batch)
+            resume = next(i for i, row in enumerate(ranges) if row['minReceiptBytes'] == 1 and row['max']['entry'] == 'run')
+            wider = {**ranges[resume], 'max': {**ranges[resume]['max'], 'operations': 2}}
+            batch_template = {**template, 'ranges': ranges + [wider],
+                              'runAndGapWork': template['runAndGapWork'] + [template['runAndGapWork'][resume]]}
+            batch['measurements'] = {name: batch_template for name in publish_admission.ISSUER_TEMPLATES}
+            batched_profile = publish(batch)
+            self.assertEqual(batched_profile['planner'], publish_admission.ISSUER_BATCH_PLANNER)
+            stable_pins = lambda doc: {k: v for k, v in doc.items() if k not in ('planner', 'measurements')}
+            self.assertEqual(stable_pins(profile), stable_pins(batched_profile))
             for wrong_scope in ('contracts', 'ureth', 'receiptRule', 'sealSpacingBlocks'):
                 with self.subTest(wrong_scope=wrong_scope), self.assertRaisesRegex(SystemExit, 'match the pinned rule'):
                     publish({**calibration, 'scope': {**calibration['scope'], wrong_scope: 'different'}})
@@ -2452,6 +2464,24 @@ class NB2Release(unittest.TestCase):
         with patch.dict(calibration['measurements']['FixedSupplyToken']['bounds'], {'maxRunCalls': 605}):
             with self.assertRaisesRegex(SystemExit, 'incomplete issuer calibration'):
                 publish_admission.verify_issuer_measurements(calibration, calibration['scope'], ingress)
+
+    def test_published_issuer_batches_keep_legacy_single_operation_quotes(self):
+        m = self.module()
+        import publish_admission
+
+        folder = Path(m.__file__).parent
+        legacy = json.loads((folder / 'issuer-calibration-v1.json').read_bytes())
+        batches = json.loads((folder / 'issuer-calibration-batches-v1.json').read_bytes())
+        ingress = {'gas': 24_000_000, 'calldataBytes': 393_216, 'signedBytes': 524_288,
+                   'peerSignedBytes': 10_485_696, 'frameBytes': 1_048_576}
+        self.assertEqual(batches['scope']['planner'], publish_admission.ISSUER_BATCH_PLANNER)
+        self.assertEqual({**batches['scope'], 'planner': publish_admission.ISSUER_PLANNER}, legacy['scope'])
+        measurements = publish_admission.verify_issuer_measurements(batches, batches['scope'], ingress)
+        for template in publish_admission.ISSUER_TEMPLATES:
+            baseline = legacy['measurements'][template]['ranges']
+            ranges = measurements[template]['ranges']
+            self.assertEqual(ranges[:len(baseline)], baseline)
+            self.assertTrue(any(r['max']['operations'] == 16 and r['minReceiptBytes'] == 1 for r in ranges))
 
     def test_v2_native_release_binds_exact_review_and_block_profile(self):
         from bridge_receipts import digest as emitter_digest, rule_id
