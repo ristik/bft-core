@@ -21,11 +21,12 @@ import (
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
 // RuleName is the rule (unicity.rule/bridge-receipt-limit-v2).
-const RuleName = "bridge-receipt-limit-v2"
+const RuleName = vrrules.BridgeReceiptRuleName
 
 // MaxReceiptBytes is R, the limit on the canonical encoded receipt.
 const MaxReceiptBytes = 4083

@@ -90,6 +90,17 @@ func TestABridgeRulePinMustBeCompleteAndCoupled(t *testing.T) {
 	require.ErrorIs(t, err, storage.ErrNetworkProfile, "not coupled")
 }
 
+func TestBridgeGenesisRuleRejectsTheOtherVersion(t *testing.T) {
+	current := bridgePins().Activation()
+	v1 := current
+	v1.RuleID = vrschema.RuleID("bridge-receipt-limit-v1")
+	require.NoError(t, vrrules.Fence([]rules.Activation{current}, vrrules.Known(), 1))
+	require.ErrorIs(t, vrrules.Fence([]rules.Activation{v1}, vrrules.Known(), 1), vrrules.ErrUpgradeRequired)
+	require.ErrorIs(t, vrrules.Fence([]rules.Activation{current}, vrrules.Set{v1.RuleID: "bridge-receipt-limit-v1"}, 1),
+		vrrules.ErrUpgradeRequired)
+	require.ErrorIs(t, bridgePins().CheckSchedule([]rules.Activation{v1}), rules.ErrBridgeProfile)
+}
+
 // bft-core#1398 with #1355: a generation that opts into both rules starts its root history with the root-only expiry entry (change id 0)
 // and then the bridge entry VR also holds (change id 1, VR's activations[0]). The bridge binding still finds its entry, on the root
 // schedule and on VR's, and both sides count the same governance entries: VR starts at one (the bridge entry), the root at one after its
