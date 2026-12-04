@@ -343,6 +343,13 @@ sudo ss -ltnp
 
 ### VR proof-of-stake package
 
+For a fresh deployment using endorsements after handoff finality, add
+`--final-handoff-endorsement` with a supporting pinned `ubft`. The checked
+`network/utb-manifest.json` supplies the tuple pin for every root, shard node
+and signing authority. Keep that pin with the digested release and pass it to
+`seed restore-pin` as shown in the [validator handbook](../../docs/operations/validator-handbook.md).
+The endorsement rule is a genesis choice.
+
 For the public profile pass `--vr-pos --validators 4 --utb`, a clean
 `--pos-contracts` checkout at `pins.json`'s `vr-contracts` commit, and
 `--vr-fresh-measurement` from the independent

@@ -37,6 +37,7 @@ import pos_join
 import pos_owner
 import pos_reject
 import pos_sample
+import utb_protocol
 
 PUBLIC_RPC = os.environ.get('TN_PUBLIC_RPC', '127.0.0.1:8545')   # a generation co-hosted beside another publishes its gateway elsewhere (its compose.yaml ports)
 
@@ -228,9 +229,14 @@ class Rehearsal:
         return [], ['--prior-generation', str(keys)]
 
     def reset_utb_args(self):
-        """The signed-history profile of the old generation, for the replacement: --no-utb, or --utb with the aggregator variant its manifest records."""
+        """Keep the old generation's profile while deriving the replacement's own pin."""
         utb = self.manifest.get('utb')
-        return ['--utb', '--utb-aggregator', utb.get('aggregator', 'integration')] if utb else ['--no-utb']
+        if not utb:
+            return ['--no-utb']
+        args = ['--utb', '--utb-aggregator', utb.get('aggregator', 'integration')]
+        if utb.get('protocol_config_id') is not None:
+            args.append('--final-handoff-endorsement')
+        return args
 
     def block_interval_s(self):
         """The generation's EVM block interval in seconds (generate.py --block-interval-ms, bft-core#1167); 0 for a fast package or one from before it."""
@@ -377,6 +383,8 @@ class Rehearsal:
 
     # --- stages ----------------------------------------------------------------------------------------------------------------
     def up(self):
+        pin = utb_protocol.generation_pin(self.gen / 'network', self.manifest.get('utb'))
+        utb_protocol.check_compose(json.loads((self.gen / 'compose.yaml').read_bytes()), pin, self.n)
         self.compose('config', '--quiet')
         # every service except the signing authorities (live since generation, never restarted) and the faucet signer (it verifies hCaptcha itself and
         # is the only service that talks to a third party: the host starts it, the rehearsal does not); the faucet guard has no dependency on it

@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 import generate
 import handoff_ops
 import recovery_election
+import utb_protocol
 import vr_recover
 import vr_release
 
@@ -298,6 +299,19 @@ class ValidatorContainer(unittest.TestCase):
                 validator.bootstrap(settings, {'sha256sums':hashlib.sha256(b'expected').hexdigest()})
             tool.assert_not_called()
 
+    def test_final_handoff_release_must_match_the_validator_image_lock(self):
+        genesis, config = '0x' + 'ab'*32, '0x' + 'ef'*32
+        with tempfile.TemporaryDirectory() as tmp:
+            release = Path(tmp)
+            (release/'utb-genesis.id').write_text(genesis + '\n')
+            (release/'manifest.json').write_text(json.dumps({'utb': {'genesis_id': genesis, 'protocol_config_id': config}}))
+            (release/utb_protocol.MANIFEST).write_text(json.dumps({'derived': {'protocolRevision': 3, 'voteCodec': 4,
+                'protocolConfigId': config, 'utbGenesisEntryId': genesis}}))
+            pins = {'utb_genesis_id': genesis, 'utb_protocol_config_id': config}
+            validator.check_release_pins(release, pins)
+            with self.assertRaisesRegex(ValueError, 'UTB protocol config differs from the image pin'):
+                validator.check_release_pins(release, {'utb_genesis_id': genesis})
+
     def test_root_launcher_refuses_swapped_binaries_and_reopens_a_pinned_store(self):
         class RootStarted(Exception):
             pass
@@ -316,7 +330,7 @@ class ValidatorContainer(unittest.TestCase):
                 reth_path = home/'reth'
                 reth_path.write_bytes(b'reth')
                 files = {name: b'fixture' for name in validator.FILES}
-                files.update({'seed/manifest.json': b'{}', 'utb-genesis.id': b'0xpin\n'})
+                files.update({'manifest.json': b'{}', 'seed/manifest.json': b'{}', 'utb-genesis.id': b'0xpin\n'})
                 sums = ''.join(f'{hashlib.sha256(data).hexdigest()}  {name}\n' for name, data in
                                sorted({**files, 'ubft': generation.encode(), 'unicity-reth': b'reth'}.items())).encode()
                 pins = {'sha256sums': hashlib.sha256(sums).hexdigest(), 'utb_genesis_id': '0xpin'}
@@ -637,8 +651,14 @@ class ValidatorContainer(unittest.TestCase):
                                 validator.active_file(2).touch()
                             else:
                                 validator.active_file(2).unlink(missing_ok=True)
-                            shard = validator.shard_command({'ports':[1, 2, 3], 'announce':None}, {'utb_genesis_id':'0x01'}, 2)
+                            pins = {'utb_genesis_id':'0x01', 'utb_protocol_config_id':'0x' + 'ab'*32}
+                            node = {'ports':[1, 2, 3], 'announce':None}
+                            shard = validator.shard_command(node, pins, 2)
+                            root = validator.root_command(node, pins, 2)
                             self.assertEqual(shard[:3], ['ubft', 'shard-node', mode])
+                            for entry in (shard, root):
+                                start = entry.index(utb_protocol.NODE_FLAG)
+                                self.assertEqual(entry[start + 1], pins['utb_protocol_config_id'])
                             self.assertEqual(shard[shard.index('--target-block-interval') + 1], '1000ms')
                             self.assertEqual(flag in shard, bool(expected))
                             query.assert_called_once_with('handoff-ubft', *query_args, output=True)
