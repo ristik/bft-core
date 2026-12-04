@@ -798,6 +798,10 @@ func (r *ExecutionRecovery) admitFetched(ctx context.Context, after shardnode.Bl
 		ref := shardnode.BlockRef{Number: b.Number, Hash: b.Hash, StateRoot: b.StateRoot}
 		if b.Number <= f.Number {
 			known, _, headerErr := r.Executor.Header(ctx, b.Hash)
+			if headerErr != nil && ctx.Err() != nil {
+				// the call ended during the read: that proves nothing about the block (bft-core#1481)
+				return fmt.Errorf("%w: reading the header of fetched block %d/%x: %w", ErrRecoveryUnavailable, b.Number, b.Hash, headerErr)
+			}
 			if headerErr != nil || !equalRef(known, ref) {
 				return fmt.Errorf("%w: fetched block %d/%x lies below finalized %d/%x but its exact header is unavailable: %v", ErrRecoveryConflict, b.Number, b.Hash, f.Number, f.Hash, headerErr)
 			}
@@ -898,6 +902,9 @@ func (r *ExecutionRecovery) commit(ctx context.Context, target shardnode.BlockRe
 	if err != nil {
 		return err
 	}
+	if cause := errors.Join(readErr, finalErr); cause != nil && ctx.Err() != nil {
+		return fmt.Errorf("%w: the call ended while reading head and finality after Commit: %w", ErrRecoveryUnavailable, cause) // not a proven mismatch (bft-core#1481)
+	}
 	return fmt.Errorf("%w: Commit returned VALID but head is %d/%x and finalized is %d/%x (read errors %v, %v), target %d/%x", ErrRecoveryIdentity, head.Number, head.Hash, f.Number, f.Hash, readErr, finalErr, target.Number, target.Hash)
 }
 
@@ -926,6 +933,9 @@ func (r *ExecutionRecovery) move(ctx context.Context, target, finalized shardnod
 	}
 	if err != nil {
 		return head, err
+	}
+	if cause := errors.Join(readErr, finalErr); cause != nil && ctx.Err() != nil {
+		return head, fmt.Errorf("%w: the call ended while reading head and finality after forkchoice: %w", ErrRecoveryUnavailable, cause) // not a proven mismatch (bft-core#1481)
 	}
 	return head, fmt.Errorf("%w: forkchoice returned VALID but head is %d/%x and finalized is %d/%x, target %d/%x: %v, %v", ErrRecoveryIdentity, head.Number, head.Hash, f.Number, f.Hash, target.Number, target.Hash, readErr, finalErr)
 }

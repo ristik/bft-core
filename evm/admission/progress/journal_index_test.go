@@ -377,18 +377,16 @@ func TestJournalIndexFollowsSupersededObservations(t *testing.T) {
 }
 
 // bft-core#1481 review 2: rebuilding the index enforces the hard limits before it decodes the record that would cross one, as the count it
-// replaced did on raw key and value sizes. A damaged or oversized journal gives ErrBounds (not a decode error of the excess), holds no memory for
-// the excess, and leaves the index it had.
+// replaced did on raw key and value sizes. The journal is filled exactly to the limit with valid records, and the first record beyond it is
+// malformed: the rebuild gives ErrBounds, not the decode error of that record, and leaves the index it had. At the limit itself it succeeds.
 func TestJournalIndexRebuildEnforcesTheHardLimitsBeforeDecoding(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		prefix []byte
-		copies int
-		bytes  int
+		limit  int
 	}{
-		{"one observation too many, the excess undecodable", journalObservationPrefix, MaxJournalObservations, 0},
-		{"one candidate too many, the excess undecodable", journalCandidatePrefix, MaxJournalCandidates, 0},
-		{"more raw bytes than the journal may hold", journalObservationPrefix, 3, MaxJournalBytes / 2},
+		{"observations", journalObservationPrefix, MaxJournalObservations},
+		{"candidates", journalCandidatePrefix, MaxJournalCandidates},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, 0)
@@ -402,36 +400,70 @@ func TestJournalIndexRebuildEnforcesTheHardLimitsBeforeDecoding(t *testing.T) {
 			prior := s.jix.base
 			s.jix.mu.Unlock()
 			require.NotNil(t, prior)
-			// a writer that bypasses the index: copies of a decodable record fill the journal to its hard limit (the sizes case: junk of
-			// that size), then one more that cannot be decoded; the next indexed writer must rebuild, and the rebuild must refuse
+			rebuild := func() error {
+				return s.db.Update(func(tx *bolt.Tx) error {
+					_, err := s.journalTx(tx, tx.Bucket(bucketName))
+					return err
+				})
+			}
+			// a writer that bypasses the index: valid copies of a record of the kind, up to exactly the limit of that kind
 			require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
 				b := tx.Bucket(bucketName)
 				var valid []byte
+				have := 0
 				c := b.Cursor()
 				for k, v := c.Seek(tc.prefix); k != nil && bytes.HasPrefix(k, tc.prefix); k, v = c.Next() {
-					valid = bytes.Clone(v)
-					break
+					if valid == nil {
+						valid = bytes.Clone(v)
+					}
+					have++
 				}
 				require.NotEmpty(t, valid)
-				for i := 0; i < tc.copies; i++ {
-					value := valid
-					if tc.bytes > 0 {
-						value = make([]byte, tc.bytes)
-					}
-					if err := b.Put(append(bytes.Clone(tc.prefix), 'z', byte(i>>8), byte(i)), value); err != nil {
+				for i := 0; have < tc.limit; i++ {
+					if err := b.Put(append(bytes.Clone(tc.prefix), 'z', byte(i>>8), byte(i)), valid); err != nil {
 						return err
 					}
+					have++
 				}
-				return b.Put(append(bytes.Clone(tc.prefix), 'z', 0xff, 0xff, 0xff), []byte("junk"))
+				return nil
 			}))
-			err := s.db.Update(func(tx *bolt.Tx) error {
-				_, err := s.journalTx(tx, tx.Bucket(bucketName))
-				return err
-			})
-			require.ErrorIs(t, err, ErrBounds)
+			require.NoError(t, rebuild(), "exactly at the limit, with valid records, the index is rebuilt")
 			s.jix.mu.Lock()
-			require.Same(t, prior, s.jix.base, "the index it had is untouched by the refusal")
+			rebuilt := s.jix.base
+			s.jix.mu.Unlock()
+			require.NotSame(t, prior, rebuilt)
+			// the first record beyond the limit is malformed (it sorts last and was never decoded before the count crossed)
+			require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
+				return tx.Bucket(bucketName).Put(append(bytes.Clone(tc.prefix), 'z', 0xff, 0xff, 0xff), []byte("junk"))
+			}))
+			require.ErrorIs(t, rebuild(), ErrBounds)
+			s.jix.mu.Lock()
+			require.Same(t, rebuilt, s.jix.base, "the index it had is untouched by the refusal")
 			s.jix.mu.Unlock()
 		})
 	}
+}
+
+// the combined raw size is a limit too, judged before the record that crosses it is decoded
+func TestJournalIndexRebuildEnforcesTheByteLimitBeforeDecoding(t *testing.T) {
+	f := newFixture(t, 0)
+	limits := JournalLimits{Candidates: 8, Observations: 16, Bytes: 16 << 20}
+	chain := newCatchupChain(f, 2)
+	s, _ := openJournal(t, f, limits)
+	defer s.Close()
+	admitJournal(t, s, f, chain.obs[0])
+	require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketName)
+		for i := 0; i < 3; i++ { // each of them under the per-record bound, together over the journal's bytes
+			if err := b.Put(append(bytes.Clone(journalObservationPrefix), 'y', byte(i)), make([]byte, MaxJournalBytes/3)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		_, err := s.journalTx(tx, tx.Bucket(bucketName))
+		return err
+	})
+	require.ErrorIs(t, err, ErrBounds)
 }

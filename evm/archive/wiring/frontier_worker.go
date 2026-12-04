@@ -216,6 +216,12 @@ func (w *FrontierWorker) advanceLocked(ctx context.Context, max int) error {
 
 // advance runs under w.advancing.
 func (w *FrontierWorker) advance(ctx context.Context, mark func(string), max int, adaptive bool) error {
+	// The advance's context covers every replica read it makes, the check of the existing anchor's copies first (bft-core#1481): the installed
+	// policy was built with a context that is never canceled.
+	if cache := w.readBacks(); cache != nil {
+		cache.begin(ctx)
+		defer cache.clear()
+	}
 	err := w.Journal.VerifyFrontierCopies(ctx, w.Context, w.Limits)
 	mark("verifyCopies")
 	if err != nil {
@@ -280,7 +286,6 @@ func (w *FrontierWorker) advance(ctx context.Context, mark func(string), max int
 	if readBacks != nil {
 		// The planned run is read back from the acknowledging replicas in chain reads (bft-core#1071) before the loop below checks it block
 		// by block; the read-backs stand for single reads only within this advance.
-		readBacks.begin(ctx)
 		defer readBacks.clear()
 		w.readBackPlanned(ctx, readBacks, image, certified, height, finalized, max)
 	}
