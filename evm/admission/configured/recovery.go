@@ -730,19 +730,26 @@ func (r *ExecutionRecovery) admitFetched(ctx context.Context, after shardnode.Bl
 	if err != nil {
 		return fmt.Errorf("%w: finalized identity: %w", ErrRecoveryUnavailable, err)
 	}
+	// The byte budget is judged before anything is admitted (bft-core#1480): a suffix refused half way had already moved the executor's head
+	// and the journal, and the catch-up that follows a budget refusal plans from the old anchor again.
 	var total int64
 	for _, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		b := e.Block
 		if err := checkEntryBounds(e); err != nil {
 			return err
 		}
-		total += int64(len(b.Raw))
+		total += int64(len(e.Block.Raw))
 		if total > r.limits().Bytes {
 			return fmt.Errorf("%w: peer suffix exceeds byte limit", ErrRecoveryBudget)
 		}
+	}
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		b := e.Block
 		if _, _, err := r.verifyFetched(ctx, parent, e); err != nil {
 			return err
 		}
