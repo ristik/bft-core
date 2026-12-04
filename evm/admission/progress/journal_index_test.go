@@ -151,6 +151,9 @@ func TestJournalIndexEquivalentToScanUnderRandomOperations(t *testing.T) {
 			}
 			chain := newCatchupChain(f, 60)
 			s, path := openJournal(t, f, limits)
+			// The test changes the fault hook between operations. Sample inline
+			// so a sample cannot read the hook during one of those changes.
+			s.jc.inline = true
 			defer func() { s.Close() }()
 			ctx := context.Background()
 			admitJournal(t, s, f, chain.obs[0])
@@ -255,6 +258,7 @@ func TestJournalIndexEquivalentToScanUnderRandomOperations(t *testing.T) {
 						var err error
 						s, err = OpenConfiguredV2(path, Settings{Retain: 3})
 						require.NoError(t, err)
+						s.jc.inline = true
 						require.NoError(t, s.EnableJournal(ctx, f.ctx, limits))
 					}
 				}

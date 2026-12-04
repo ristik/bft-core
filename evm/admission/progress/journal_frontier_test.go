@@ -545,6 +545,8 @@ func TestFrontierKeepsLocalAuthorizationUntilBodyIsPruned(t *testing.T) {
 func TestFrontierCommitAndPruneGuards(t *testing.T) {
 	s, c, _, item, limits := frontierTestSetup(t, t.TempDir()+"/journal.db")
 	defer s.Close()
+	s.jc.inline = true // the fault hook changes below: no background sample may read it meanwhile
+	s.jc.wg.Wait()
 	s.checkpoint = func(name string) error {
 		if name == "before-frontier-commit" {
 			return errors.New("injected")

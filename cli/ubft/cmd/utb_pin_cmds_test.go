@@ -104,9 +104,15 @@ func TestCompareSources(t *testing.T) {
 		require.NoError(t, err)
 	})
 	t.Run("too few agreeing sources", func(t *testing.T) {
-		s := newServed(t, c, map[string]uint64{"a": 10})
+		s := newServed(t, c, map[string]uint64{"a": 10, "old": 5})
 		_, err := compareSources(ctx, []string{"a"}, s.page, o)
-		require.ErrorContains(t, err, "at least 2")
+		require.ErrorContains(t, err, "at least 2 are required by --min-sources")
+		_, err = compareSources(ctx, []string{"a", "old"}, s.page, o)
+		require.ErrorContains(t, err, "at least 2 are required by --min-sources")
+		one := compareOptions{Epoch: 7, MinSources: 1, ExpectID: &good}
+		rep, err := compareSources(ctx, []string{"a"}, s.page, one)
+		require.NoError(t, err)
+		require.Equal(t, good, rep.Agreed.EntryID)
 	})
 	t.Run("a divergent source is a disagreement", func(t *testing.T) {
 		s := newServed(t, c, map[string]uint64{"a": 10, "b": 10})
@@ -138,8 +144,9 @@ func TestCompareSources(t *testing.T) {
 		o3 := o
 		other := [32]byte{1}
 		o3.ExpectID = &other
-		_, err = compareSources(ctx, []string{"a", "b"}, s.page, o3)
-		require.ErrorContains(t, err, "expected")
+		rep, err := compareSources(ctx, []string{"a", "b"}, s.page, o3)
+		require.ErrorContains(t, err, fmt.Sprintf("entry 0x%x but --expect-id requires 0x%x", good, other))
+		require.Nil(t, rep.Agreed)
 		o4 := o
 		o4.ExpectID = &good
 		_, err = compareSources(ctx, []string{"a", "b"}, s.page, o4)
@@ -157,6 +164,14 @@ func TestCompareSources(t *testing.T) {
 		_, err := compareSources(ctx, []string{"a", "b"}, pf, o)
 		require.ErrorContains(t, err, "invalid entry")
 	})
+}
+
+func TestUTBCompareRejectsAnExplicitEmptyOrInvalidID(t *testing.T) {
+	for _, id := range []string{"", "0x01", "not hex"} {
+		cmd := trustBaseUTBCompareCmd()
+		cmd.SetArgs([]string{"--source", "unused", "--epoch", "7", "--expect-id", id})
+		require.ErrorContains(t, cmd.Execute(), "--expect-id must be a 32-byte hex string")
+	}
 }
 
 func TestSyncPinnedFromURLsIsBoundedByTheStoreNotTheSource(t *testing.T) {

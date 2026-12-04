@@ -151,6 +151,8 @@ func TestJournalKeepsSameHeightBranchesAndQuietTail(t *testing.T) {
 func TestJournalFaultBoundariesLeaveNoSignatureAuthorityOrPartialCertification(t *testing.T) {
 	f := newFixture(t, 2)
 	s, path := openJournal(t, f, testJournalLimits)
+	s.jc.inline = true // the fault hook changes below: no background sample may read it meanwhile
+	s.jc.wg.Wait()
 	bootstrap := f.bootstrap(1, 4)
 	admitJournal(t, s, f, bootstrap)
 	candidate := candidateB1(f, bootstrap)
