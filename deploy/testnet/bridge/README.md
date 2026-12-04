@@ -98,6 +98,13 @@ Distribute the profile and its SHA-256 with the generation's original
 The issuer provides the network and token address. The wallet verifies each
 token and its factory activation from certified data.
 
+For the batch planner, use `issuer-calibration-batches-v1.json`, its reviewed
+SHA-256 and a distinct output path. The current generation can publish this
+profile if its finalized factory, execution and receipt pins match. Keep both
+profile files available with their digests. A wallet opened under the original
+profile can finish its saved returns with a wallet release that supports both
+planners. Open a separate wallet against the new profile to use its batch quotes.
+
 Use `scripts/nb2-t7/check-qualification.py --admission-release ... --admission-identity ... --admission-block-profile ...`
 to attach the envelope to a matching campaign generation. Supply the original
 `network/b1-profile.json` for the checker to verify against the binding.
