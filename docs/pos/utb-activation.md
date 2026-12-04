@@ -26,8 +26,9 @@ A UTB deployment endorses with the committing vote (vote codec 3) unless its pin
 | `root-node run`, `shard-node run`, `seed restore-pin` | `--utb-protocol-config-id 0x…` |
 | signing authority | `--lineage-protocol-config-id 0x…` |
 
-A pin that is neither tuple of this genesis is a start-up error, and without a pin the rule is codec 3. A root does not start on a database whose certificates are of the other
-rule (`ErrEndorsementRule`), because a root that returned under codec 3 by a missing flag would sign too early. **The rule is fixed at genesis**: a running network cannot change it.
+A pin that is neither tuple of this genesis is a start-up error, and without a pin the rule is codec 3. Codec 4 needs `--q3-lane` as well (`handoff.ErrFinalNeedsV3`). A root's
+database is bound to the rule at its first start, and a start under another one is refused (`storage.ErrSigningRule`), because a root that returned under codec 3 by a missing flag
+would sign too early. **The rule is fixed at genesis**: a running network cannot change it.
 
 `deploy/testnet` does not set these flags yet. They have to be added with the generation that activates the rule.
 

@@ -64,6 +64,9 @@ certificates use envelope version 4, of the same shape as version 3. A chain has
 it, and an epoch refuses votes and certificates of the other version. Nodes learn the rule of the genesis epoch from the pinned tuple identity, see
 `utb-activation.md`.
 
+**Only with the V3 rules from the genesis epoch on.** A root, shard node or restore refuses codec 4 without `--q3-lane` (`handoff.ErrFinalNeedsV3`), and the verifiers of V2
+bundles refuse an old epoch of this rule. There is no V2 installation path for it.
+
 **Signing.** Let H be the ordered handoff record, in round h.
 
 | Round (no timeouts) | What is certified | Endorsement |
@@ -82,15 +85,31 @@ it, and an epoch refuses votes and certificates of the other version. Nodes lear
 `VerifyOldCommitProofSigning` proves that H is final. Only `VerifyActivationProof`, which also needs E over the entry the record implies, permits an installation. A
 proof without E fails with `handoff.ErrNotEndorsed`. Neither certificate is part of the signed entry.
 
-**Retention and installation.** `ProcessQc` stores E durably before it applies it, and the first E is kept. The signed entry is published by the installation. Every path
-into the next epoch goes through the same check: the in-process switch from own evidence, a package from a peer, start-up and offline installs, the recovery of a
-staged journal, and the V2 and Q3 installers. A root that holds H and no E stays in the old epoch, keeps voting and looks again after every event. After one second it
-also asks its peers for the complete package.
+**Retention and installation.** `ProcessQc` stores E durably before it applies it. Consensus is more tolerant than an installation: under scheme 1 it accepts a certificate
+with a quorum and an invalid vote besides it. So a root stores E only when it passes the check of an installation, without such surplus votes, and keeps the first usable one. An
+unusable stored copy counts as none and is replaced. The signed entry is published by the installation. Every path into the next epoch goes through the same check: the in-process
+switch from own evidence, a package from a peer, start-up and offline installs, and the recovery of a staged journal.
 
-**When the last old root may leave.** When a quorum certificate of the **successor** epoch exists. A root signs in that epoch only after its installation journal holds
-the complete package, so such a certificate proves that a quorum of the successor can serve it. The operator sees it at any successor root, with `GET /api/v1/roundInfo`: the
-new epoch **and a committed round that has moved on since**. The epoch alone is not enough, because a root that has just installed shows the anchor of the new epoch as committed.
-Where the handoff also changes a shard's committee, the existing instruction to serve until it is acknowledged is sufficient: the successor certifies the acknowledgement.
+A voter that holds H and no E stays in the old epoch, keeps voting and looks again after every event. After one second it also asks its peers for the complete package: the staged
+successor's and the installed committee's roots alternately, at most sixteen per attempt, the next attempt behind the last one. A package from a peer is durable in the journal
+before the switch ends the old epoch's signatures. A root started with `--install-handoff-epoch` keeps that target until it is installed.
+
+**The signing state.** A root marks its database with the identity of the chain's protocol tuple when it starts with a fresh one, before its first signature, and checks the mark at
+every start (`storage.ErrSigningRule`). An older executable refuses a marked database. A finished installation is refused with a root database of an earlier epoch
+(`ErrStaleRootDatabase`, on every chain with the V3 history): the key would sign with an outdated record. **A backup of the same epoch cannot be recognized. Never restore a root
+database.** The database of the signed entries is different: nothing is signed by it, and a start rebuilds missing entries from the journal.
+
+**What the vote's signatures do not cover.** The envelope version and the entry are outside the inner vote, so a vote does not itself name the rule. A network of codec 4 has its own
+genesis and fresh keys, and the tuple identity covers the genesis, so one key meets both rules only if an operator starts it with an empty database and the wrong flags on purpose.
+The mark prevents it on the same database. The signed bytes are therefore unchanged.
+
+**The signing authority** of such a chain has no operator-trusted advance (`--recovery-unchecked-advance` is refused), and signs in an epoch only when its own lineage has verified the
+activation of that epoch with both proofs. An authority without a lineage pin does not know the chain's rule and is not protected: pin it.
+
+**When the last old root may leave.** When a successor serves the complete package **and** a certificate of the successor epoch exists. `ubft validator exit --check-stop` checks both
+on the validator's own root: it finds the epoch that dropped this root, fetches the package of that epoch from a member of the successor committee, verifies it like an installation, and
+looks for a verified certificate of that epoch or a later one. It sends nothing and fails with the reason while the nodes have to keep running. The container's `exit --claim` runs
+it. Stopping a process without it stays possible.
 
 **Where it can wait.** If the old quorum is lost after H commits and before E exists, the change can neither proceed nor be aborted until enough old weight returns. Rounds
 without a certificate delay E and do not change the entry. No time limit applies, and nothing depends on how long an epoch lasts.

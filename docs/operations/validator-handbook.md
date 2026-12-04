@@ -81,9 +81,12 @@ the results. After the maturity conditions in section 6 hold, run
 `docker exec unicity-node ubft-validator exit --claim --yes`. A claim waits
 for an election transaction the node has in flight and says so. It prints
 its progress as it runs, and each run keeps its output in `/data/exit-logs/`,
-including a run that timed out (`rc=timeout`) or was interrupted. After a successful claim the command says that
-the node and authority containers can be stopped. Keep the volume while you
-still want its keys and logs.
+including a run that timed out (`rc=timeout`) or was interrupted. After a successful claim the command checks that
+the next committee no longer needs your node, and says that the node and
+authority containers can be stopped. If the check fails, the claim still
+stands: keep both containers running and repeat
+`docker exec unicity-node ubft-validator exit --check-stop` later. Keep the
+volume while you still want its keys and logs.
 
 The manual procedure below is the reference for incident recovery and
 for validating the resulting committee and certification evidence.
@@ -377,7 +380,7 @@ backup_validator() (
 backup_validator
 ```
 
-The check decrypts into a pipe and compares the archive's entry list before publishing the encrypted backup. Keep the JWT and authority credentials private. Start only one instance per identity. Always pass the same `--p2p-secret-key` to ureth so its enode survives a datadir rebuild.
+The backup holds no databases on purpose. Never restore a root database from a copy: an older one does not know what the key has signed since, and the software recognizes only a copy from an earlier epoch. The check decrypts into a pipe and compares the archive's entry list before publishing the encrypted backup. Keep the JWT and authority credentials private. Start only one instance per identity. Always pass the same `--p2p-secret-key` to ureth so its enode survives a datadir rebuild.
 
 ## 3. Verify the seed and start as a follower
 
@@ -712,6 +715,14 @@ ubft validator status --custody "$CUSTODY" --json --exit-code
 ```
 
 On PoS, exit requests custody retirement. Keep serving until the committee has excluded your identity through an acknowledged handoff. Wait for closure, the HolderRetirement record and custody's maturity gates. With the default withdrawal address, the operator account can then mature and claim. A different withdrawal address must claim its own credit through custody.
+
+Before you stop the nodes, let the software check that the next committee no longer needs them:
+
+```bash
+ubft validator exit --check-stop --root-rpc http://127.0.0.1:25852 --execution http://127.0.0.1:8545
+```
+
+Both endpoints are your own validator's, and `validator exit` without `--check-stop` would send a transaction. The check fetches the installation package of the epoch that dropped your root from a root of the next committee, verifies it, and looks for a verified certificate of that epoch or a later one. It fails with the reason while your nodes have to keep running. Then repeat it later.
 
 Custody also refuses `mature` with `TermAnchorPending` while a closed term of your lots has no report anchors ([D5 §2.1](../design/d5-accountability-retirement-inbox.md#21-post-term-seal-offence-1297)). Anyone can capture them with `custody.anchorTerm(assignmentID, hRecordID, terminalRoot)`, using the words of the term's Closure record. There is no keeper. `validator claim` first sends one `anchorTerm` for each such term, then matures and claims. If the dry run shows `SuccessorNotInstalled`, the successor epoch is not installed yet: run the claim again later. The floors then count from the anchor.
 
