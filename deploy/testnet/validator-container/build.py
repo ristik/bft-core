@@ -43,6 +43,26 @@ def load_rehearsal_lock(path):
     return lock
 
 
+def publication_lock(release, url):
+    endpoint = urlsplit(url)
+    if (endpoint.path.rstrip('/') != '/release' or endpoint.query or endpoint.fragment or
+            endpoint.username is not None or not endpoint.hostname or endpoint.scheme not in ('http', 'https')):
+        raise ValueError('validator release URL must name an HTTP(S) /release endpoint')
+    if endpoint.scheme == 'http' and not IPv4Address(endpoint.hostname).is_private:
+        raise ValueError('plain HTTP is restricted to private validator rehearsals')
+    manifest = json.loads((release/'manifest.json').read_bytes())
+    chain = manifest['chain_id']
+    origin = f'{endpoint.scheme}://{endpoint.netloc}'
+    rpc = manifest.get('rpc_url') or origin + '/rpc'
+    if rpc not in (origin + '/rpc', f'{origin}/rpc/{chain}'):
+        raise ValueError('release RPC URL differs from the publication origin or chain')
+    lock = {'release_url': url.rstrip('/'), 'rpc_url': rpc,
+            'utb_genesis_id': manifest['utb']['genesis_id'], 'sha256sums': sha(release/'SHA256SUMS')}
+    if endpoint.scheme == 'http':
+        lock['private_rehearsal'] = True
+    return lock
+
+
 def sha(path):
     with path.open('rb') as f:
         return hashlib.file_digest(f, 'sha256').hexdigest()
@@ -81,13 +101,18 @@ def main():
     cli.add_argument('--foundry-archive', required=True, type=Path)
     cli.add_argument('--handoff-revision', required=True, help='full reviewed commit SHA from which to build the signing and join CLI')
     cli.add_argument('--tag', required=True)
-    cli.add_argument('--rehearsal-lock', type=Path, help='independent pins for a private loopback release')
+    locks = cli.add_mutually_exclusive_group()
+    locks.add_argument('--rehearsal-lock', type=Path, help='independent pins for a private loopback release')
+    locks.add_argument('--release-url', help='derive the image lock from the staged generation release')
     cli.add_argument('--public-peers', type=Path, help='directory of the verified public peer lists for this release')
     a = cli.parse_args()
     release = a.verified_release
     try:
-        lock = load_rehearsal_lock(a.rehearsal_lock) if a.rehearsal_lock else PUBLIC.copy()
-    except (OSError, ValueError) as err:
+        if a.release_url:
+            lock = publication_lock(release, a.release_url)
+        else:
+            lock = load_rehearsal_lock(a.rehearsal_lock) if a.rehearsal_lock else PUBLIC.copy()
+    except (KeyError, OSError, ValueError) as err:
         cli.error(str(err))
     checksums = (release/'SHA256SUMS').read_bytes()
     if hashlib.sha256(checksums).hexdigest() != lock['sha256sums']:
@@ -96,27 +121,32 @@ def main():
     pin_path = release/'utb-genesis.id'
     if sha(pin_path) != entries['utb-genesis.id'] or pin_path.read_text().strip() != lock['utb_genesis_id']:
         cli.error('release UTB pin differs')
-    if a.public_peers:
+    peers = a.public_peers or (release if a.release_url else None)
+    if peers:
         peer_digests = {}
         for name in ('root-peers.txt', 'shard-peers.txt'):
             original = (release/name).read_text().splitlines()
-            public = (a.public_peers/name).read_text().splitlines()
+            public = (peers/name).read_text().splitlines()
             peer_ids = lambda lines: [line.rsplit('/p2p/',1)[1] for line in lines]
             if len(public) != 4 or peer_ids(public) != peer_ids(original):
                 cli.error(f'{name}: public addresses must preserve the verified release peer identities')
-            peer_digests[name] = sha(a.public_peers/name)
+            peer_digests[name] = sha(peers/name)
         lock['public_peers'] = peer_digests
     elif not a.rehearsal_lock:
         cli.error('the public image requires both verified public peer lists')
     foundry = json.loads((HERE.parents[2]/'scripts/ci/lane-pins.json').read_text())['toolchains']['foundry']
     if sha(a.foundry_archive) != foundry['sha256']:
         cli.error('Foundry archive differs from the CI pin')
+    status = json.loads(subprocess.check_output(['docker', 'info', '--format', '{{json .DriverStatus}}']))
+    if dict(status or []).get('driver-type') != 'io.containerd.snapshotter.v1':
+        cli.error('building a validator bundle requires the Docker containerd image store')
     with tempfile.TemporaryDirectory(prefix='validator-image-') as temp:
         source, context = Path(temp)/'source', Path(temp)/'context'
         context.mkdir()
         checkout_revision(a.handoff_revision, source)
         build_handoff(source, context/'handoff-ubft')
-        package = source/'deploy/testnet/validator-container'
+        # A generation release uses the current packaging scripts with its pinned binaries.
+        package = HERE if a.release_url else source/'deploy/testnet/validator-container'
         for name in ('ubft','unicity-reth'):
             shutil.copyfile(release/name, context/name)
             if sha(context/name) != entries[name]:

@@ -1,0 +1,4224 @@
+{
+  "measurements": {
+    "CappedMintToken": {
+      "bounds": {
+        "advanceBatch": 3,
+        "assetClass": "erc20-exact",
+        "evidenceSha256": "0x237b35addd0ab2ccf1d81789c4ee7a83cd91b7ee6f823ea7700f6e1ce1db3df8",
+        "maxCalls": 1024,
+        "maxReplacementsPerNonce": 2,
+        "maxRunCalls": 604,
+        "ordinaryAttempts": 0,
+        "reserveSegments": 256,
+        "settlementRetries": 2
+      },
+      "payoutLogs": [
+        {
+          "dataLength": 32,
+          "topics": 3
+        }
+      ],
+      "ranges": [
+        {
+          "execution": "12729892",
+          "max": {
+            "calldataBytes": 101700,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 24740,
+            "operations": 1,
+            "pages": 17,
+            "receiptBytes": 0
+          },
+          "maxGas": "16924071",
+          "maxSignedBytes": 101888,
+          "minReceiptBytes": 0
+        },
+        {
+          "execution": "13822621",
+          "max": {
+            "calldataBytes": 120228,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 16482,
+            "operations": 1,
+            "pages": 17,
+            "receiptBytes": 26489
+          },
+          "maxGas": "18531794",
+          "maxSignedBytes": 120416,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "915437",
+          "max": {
+            "calldataBytes": 26916,
+            "entry": "advanceGaps",
+            "gaps": 1,
+            "openingBytes": 0,
+            "operations": 0,
+            "pages": 0,
+            "receiptBytes": 26489
+          },
+          "maxGas": "1550181",
+          "maxSignedBytes": 27102,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "917545",
+          "max": {
+            "calldataBytes": 27172,
+            "entry": "advanceGaps",
+            "gaps": 2,
+            "openingBytes": 0,
+            "operations": 0,
+            "pages": 0,
+            "receiptBytes": 26489
+          },
+          "maxGas": "1556806",
+          "maxSignedBytes": 27358,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "919653",
+          "max": {
+            "calldataBytes": 27428,
+            "entry": "advanceGaps",
+            "gaps": 3,
+            "openingBytes": 0,
+            "operations": 0,
+            "pages": 0,
+            "receiptBytes": 26489
+          },
+          "maxGas": "1563432",
+          "maxSignedBytes": 27614,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "1402347",
+          "max": {
+            "calldataBytes": 26628,
+            "entry": "redeemRecovered",
+            "gaps": 0,
+            "openingBytes": 0,
+            "operations": 0,
+            "pages": 0,
+            "receiptBytes": 26489
+          },
+          "maxGas": "2629865",
+          "maxSignedBytes": 26814,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "1402761",
+          "max": {
+            "calldataBytes": 26916,
+            "entry": "redeemRecovered",
+            "gaps": 1,
+            "openingBytes": 0,
+            "operations": 0,
+            "pages": 0,
+            "receiptBytes": 26489
+          },
+          "maxGas": "2634970",
+          "maxSignedBytes": 27102,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "1405565",
+          "max": {
+            "calldataBytes": 27172,
+            "entry": "redeemRecovered",
+            "gaps": 2,
+            "openingBytes": 0,
+            "operations": 0,
+            "pages": 0,
+            "receiptBytes": 26489
+          },
+          "maxGas": "2642430",
+          "maxSignedBytes": 27358,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "3613687",
+          "max": {
+            "calldataBytes": 27780,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 518,
+            "operations": 2,
+            "pages": 6,
+            "receiptBytes": 0
+          },
+          "maxGas": "4801905",
+          "maxSignedBytes": 27965,
+          "minReceiptBytes": 0
+        },
+        {
+          "execution": "7179362",
+          "max": {
+            "calldataBytes": 51012,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 1162,
+            "operations": 4,
+            "pages": 11,
+            "receiptBytes": 0
+          },
+          "maxGas": "9452427",
+          "maxSignedBytes": 51197,
+          "minReceiptBytes": 0
+        },
+        {
+          "execution": "12581140",
+          "max": {
+            "calldataBytes": 57604,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 3218,
+            "operations": 8,
+            "pages": 12,
+            "receiptBytes": 0
+          },
+          "maxGas": "16040032",
+          "maxSignedBytes": 57789,
+          "minReceiptBytes": 0
+        },
+        {
+          "execution": "19106617",
+          "max": {
+            "calldataBytes": 46692,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 10402,
+            "operations": 16,
+            "pages": 8,
+            "receiptBytes": 0
+          },
+          "maxGas": "23696013",
+          "maxSignedBytes": 46878,
+          "minReceiptBytes": 0
+        },
+        {
+          "execution": "5358295",
+          "max": {
+            "calldataBytes": 73444,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 32964,
+            "operations": 2,
+            "pages": 3,
+            "receiptBytes": 26489
+          },
+          "maxGas": "7626058",
+          "maxSignedBytes": 73631,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "7310796",
+          "max": {
+            "calldataBytes": 94436,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 49446,
+            "operations": 3,
+            "pages": 4,
+            "receiptBytes": 26489
+          },
+          "maxGas": "10304932",
+          "maxSignedBytes": 94623,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "8629068",
+          "max": {
+            "calldataBytes": 109700,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 60192,
+            "operations": 4,
+            "pages": 5,
+            "receiptBytes": 26489
+          },
+          "maxGas": "12131082",
+          "maxSignedBytes": 109887,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "10263435",
+          "max": {
+            "calldataBytes": 116292,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 62240,
+            "operations": 5,
+            "pages": 6,
+            "receiptBytes": 26489
+          },
+          "maxGas": "14197794",
+          "maxSignedBytes": 116479,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "11659124",
+          "max": {
+            "calldataBytes": 122852,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 64288,
+            "operations": 6,
+            "pages": 7,
+            "receiptBytes": 26489
+          },
+          "maxGas": "15977581",
+          "maxSignedBytes": 123039,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "13120222",
+          "max": {
+            "calldataBytes": 129412,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 66336,
+            "operations": 7,
+            "pages": 8,
+            "receiptBytes": 26489
+          },
+          "maxGas": "17835859",
+          "maxSignedBytes": 129600,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "14553533",
+          "max": {
+            "calldataBytes": 135972,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 68384,
+            "operations": 8,
+            "pages": 9,
+            "receiptBytes": 26489
+          },
+          "maxGas": "19660792",
+          "maxSignedBytes": 136160,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "15986835",
+          "max": {
+            "calldataBytes": 142564,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 70432,
+            "operations": 9,
+            "pages": 10,
+            "receiptBytes": 26489
+          },
+          "maxGas": "21486226",
+          "maxSignedBytes": 142752,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "17418312",
+          "max": {
+            "calldataBytes": 149124,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 72480,
+            "operations": 10,
+            "pages": 11,
+            "receiptBytes": 26489
+          },
+          "maxGas": "23308959",
+          "maxSignedBytes": 149312,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "17484079",
+          "max": {
+            "calldataBytes": 146660,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 74528,
+            "operations": 11,
+            "pages": 10,
+            "receiptBytes": 26489
+          },
+          "maxGas": "23348455",
+          "maxSignedBytes": 146848,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "17643478",
+          "max": {
+            "calldataBytes": 144164,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 76576,
+            "operations": 12,
+            "pages": 9,
+            "receiptBytes": 26489
+          },
+          "maxGas": "23499798",
+          "maxSignedBytes": 144352,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "17807044",
+          "max": {
+            "calldataBytes": 141700,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 78624,
+            "operations": 13,
+            "pages": 8,
+            "receiptBytes": 26489
+          },
+          "maxGas": "23656653",
+          "maxSignedBytes": 141888,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "17969060",
+          "max": {
+            "calldataBytes": 139236,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 80672,
+            "operations": 14,
+            "pages": 7,
+            "receiptBytes": 26489
+          },
+          "maxGas": "23811648",
+          "maxSignedBytes": 139424,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "18137392",
+          "max": {
+            "calldataBytes": 136772,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 82720,
+            "operations": 15,
+            "pages": 6,
+            "receiptBytes": 26489
+          },
+          "maxGas": "23974223",
+          "maxSignedBytes": 136960,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "17664961",
+          "max": {
+            "calldataBytes": 129764,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 84768,
+            "operations": 16,
+            "pages": 4,
+            "receiptBytes": 26489
+          },
+          "maxGas": "23295178",
+          "maxSignedBytes": 129952,
+          "minReceiptBytes": 1
+        }
+      ],
+      "runAndGapWork": [
+        {
+          "calls": [
+            {
+              "afterGas": 385574,
+              "childGas": 8419625,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 32768
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 706128,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 32768,
+          "ownGas": 865188
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 2753822,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 32768
+            },
+            {
+              "afterGas": 292541,
+              "childGas": 296008,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 327578,
+              "childGas": 5797560,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 32768
+            },
+            {
+              "afterGas": 3505,
+              "childGas": 500200,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 32768,
+          "ownGas": 1493268
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3937,
+              "childGas": 572078,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 2487
+            },
+            {
+              "afterGas": 7241,
+              "childGas": 296040,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 878,
+          "ownGas": 8021
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3937,
+              "childGas": 572078,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 2487
+            },
+            {
+              "afterGas": 9349,
+              "childGas": 296040,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 878,
+          "ownGas": 8021
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3937,
+              "childGas": 572078,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 2487
+            },
+            {
+              "afterGas": 11457,
+              "childGas": 296040,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 878,
+          "ownGas": 8021
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3795,
+              "childGas": 572141,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 2487
+            },
+            {
+              "afterGas": 195885,
+              "childGas": 296040,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 142,
+              "childGas": 2581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 315,
+              "childGas": 2581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 181,
+              "childGas": 25674,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 117,
+              "childGas": 581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 412,
+              "childGas": 581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            }
+          ],
+          "coldGas": 275600,
+          "memoryWords": 865,
+          "ownGas": 6673
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3795,
+              "childGas": 572141,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 2487
+            },
+            {
+              "afterGas": 196299,
+              "childGas": 296040,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 142,
+              "childGas": 2581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 315,
+              "childGas": 2581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 181,
+              "childGas": 25674,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 117,
+              "childGas": 581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 412,
+              "childGas": 581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            }
+          ],
+          "coldGas": 275600,
+          "memoryWords": 865,
+          "ownGas": 6673
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3795,
+              "childGas": 572141,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 2487
+            },
+            {
+              "afterGas": 199103,
+              "childGas": 296040,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 142,
+              "childGas": 2581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 315,
+              "childGas": 2581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 181,
+              "childGas": 25674,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 117,
+              "childGas": 581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 412,
+              "childGas": 581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            }
+          ],
+          "coldGas": 275600,
+          "memoryWords": 865,
+          "ownGas": 6673
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 383581,
+              "childGas": 790479,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 2489
+            },
+            {
+              "afterGas": 248507,
+              "childGas": 213084,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 454
+            },
+            {
+              "afterGas": 3505,
+              "childGas": 646928,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 10864,
+          "ownGas": 1027991
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 383627,
+              "childGas": 790479,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 14923
+            },
+            {
+              "afterGas": 257211,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 257606,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 248840,
+              "childGas": 212172,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 453
+            },
+            {
+              "afterGas": 3505,
+              "childGas": 1001864,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 11265,
+          "ownGas": 3280180
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 383627,
+              "childGas": 790479,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 14214
+            },
+            {
+              "afterGas": 257211,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 257735,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 267718,
+              "childGas": 205147,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 449
+            },
+            {
+              "afterGas": 258062,
+              "childGas": 184712,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 492
+            },
+            {
+              "afterGas": 258507,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258518,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 250406,
+              "childGas": 213084,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 454
+            },
+            {
+              "afterGas": 3505,
+              "childGas": 1723736,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 10936,
+          "ownGas": 6104898
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 383627,
+              "childGas": 790479,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 14251
+            },
+            {
+              "afterGas": 257211,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 257735,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 267718,
+              "childGas": 205147,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 449
+            },
+            {
+              "afterGas": 258062,
+              "childGas": 184712,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 492
+            },
+            {
+              "afterGas": 258507,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258647,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 269026,
+              "childGas": 206059,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 450
+            },
+            {
+              "afterGas": 259556,
+              "childGas": 190163,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 500
+            },
+            {
+              "afterGas": 259524,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259799,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 269746,
+              "childGas": 204288,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 448
+            },
+            {
+              "afterGas": 259232,
+              "childGas": 185520,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 493
+            },
+            {
+              "afterGas": 259728,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259577,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 250042,
+              "childGas": 211287,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 452
+            },
+            {
+              "afterGas": 1341,
+              "childGas": 3025512,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 3505,
+              "childGas": 265032,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 11117,
+          "ownGas": 7296611
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13361
+            },
+            {
+              "afterGas": 271355,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 257628,
+              "childGas": 205386,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 251541,
+              "childGas": 207183,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 440000,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 11639,
+          "ownGas": 2513221
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571681,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13624
+            },
+            {
+              "afterGas": 277694,
+              "childGas": 296008,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 257427,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 258345,
+              "childGas": 206141,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 251154,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 615968,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12148,
+          "ownGas": 3789472
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13885
+            },
+            {
+              "afterGas": 284039,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 259467,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 257964,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259452,
+              "childGas": 206297,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 251469,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 792936,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12461,
+          "ownGas": 4431500
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13889
+            },
+            {
+              "afterGas": 289310,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 260028,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259416,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259980,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259791,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 251847,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 970904,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12502,
+          "ownGas": 5405563
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13893
+            },
+            {
+              "afterGas": 296915,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 257928,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259812,
+              "childGas": 207157,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259443,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259596,
+              "childGas": 206167,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259608,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 252312,
+              "childGas": 207157,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 1149872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12556,
+          "ownGas": 6141644
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13897
+            },
+            {
+              "afterGas": 303293,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 259698,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259410,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 258357,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260319,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260193,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260028,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 252678,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 1329840,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12593,
+          "ownGas": 6940141
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13906
+            },
+            {
+              "afterGas": 308327,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 259296,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259251,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259293,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259641,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259677,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260049,
+              "childGas": 207027,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259980,
+              "childGas": 205256,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 252555,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 1510808,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12658,
+          "ownGas": 7712838
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13910
+            },
+            {
+              "afterGas": 318395,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 259464,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259836,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259761,
+              "childGas": 207157,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259467,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259875,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260187,
+              "childGas": 205386,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260385,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259638,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 253443,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 1692776,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12686,
+          "ownGas": 8479985
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13915
+            },
+            {
+              "afterGas": 322277,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 258714,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 258987,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259326,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259662,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259860,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 258870,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260109,
+              "childGas": 206141,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259932,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259944,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 251955,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 1875744,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12772,
+          "ownGas": 9250798
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13917
+            },
+            {
+              "afterGas": 334898,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 259647,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259104,
+              "childGas": 207183,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259437,
+              "childGas": 207183,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260028,
+              "childGas": 205412,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259902,
+              "childGas": 207157,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259815,
+              "childGas": 206271,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260349,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260454,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260553,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260631,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 252807,
+              "childGas": 207157,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 2059712,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12675,
+          "ownGas": 8643923
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571681,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13924
+            },
+            {
+              "afterGas": 341039,
+              "childGas": 296008,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 258189,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 258471,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259041,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258885,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259650,
+              "childGas": 205256,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258993,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259170,
+              "childGas": 206271,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259434,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259461,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259980,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259989,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 252195,
+              "childGas": 205386,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 2244680,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12784,
+          "ownGas": 8149234
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13929
+            },
+            {
+              "afterGas": 347726,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 259254,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259887,
+              "childGas": 205386,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259764,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259314,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259902,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259677,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259890,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260112,
+              "childGas": 205412,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260634,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260493,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260556,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260385,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 253014,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 2430648,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12783,
+          "ownGas": 7637943
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571681,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13934
+            },
+            {
+              "afterGas": 347513,
+              "childGas": 296008,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 257346,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 258768,
+              "childGas": 205386,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258525,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 258564,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259038,
+              "childGas": 207157,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259647,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259125,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259926,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259629,
+              "childGas": 205412,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259395,
+              "childGas": 206297,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259608,
+              "childGas": 205412,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260625,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260328,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 252624,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 2617616,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12893,
+          "ownGas": 7142808
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13938
+            },
+            {
+              "afterGas": 354125,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 259242,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259410,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259374,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259650,
+              "childGas": 205256,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259632,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258645,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259698,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260067,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259698,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260238,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260700,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259998,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260649,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 261084,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 253917,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 2805584,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12891,
+          "ownGas": 6636401
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13687
+            },
+            {
+              "afterGas": 360200,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 258615,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258900,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259005,
+              "childGas": 205256,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258498,
+              "childGas": 206167,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259569,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259614,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260343,
+              "childGas": 207157,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260619,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260172,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260448,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260367,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260814,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260625,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260610,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260457,
+              "childGas": 206141,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 253551,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 2994552,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12952,
+          "ownGas": 5488395
+        }
+      ]
+    },
+    "FixedSupplyToken": {
+      "bounds": {
+        "advanceBatch": 3,
+        "assetClass": "erc20-exact",
+        "evidenceSha256": "0x237b35addd0ab2ccf1d81789c4ee7a83cd91b7ee6f823ea7700f6e1ce1db3df8",
+        "maxCalls": 1024,
+        "maxReplacementsPerNonce": 2,
+        "maxRunCalls": 604,
+        "ordinaryAttempts": 0,
+        "reserveSegments": 256,
+        "settlementRetries": 2
+      },
+      "payoutLogs": [
+        {
+          "dataLength": 32,
+          "topics": 3
+        }
+      ],
+      "ranges": [
+        {
+          "execution": "12729892",
+          "max": {
+            "calldataBytes": 101700,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 24740,
+            "operations": 1,
+            "pages": 17,
+            "receiptBytes": 0
+          },
+          "maxGas": "16924071",
+          "maxSignedBytes": 101888,
+          "minReceiptBytes": 0
+        },
+        {
+          "execution": "13822621",
+          "max": {
+            "calldataBytes": 120228,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 16482,
+            "operations": 1,
+            "pages": 17,
+            "receiptBytes": 26489
+          },
+          "maxGas": "18531794",
+          "maxSignedBytes": 120416,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "915437",
+          "max": {
+            "calldataBytes": 26916,
+            "entry": "advanceGaps",
+            "gaps": 1,
+            "openingBytes": 0,
+            "operations": 0,
+            "pages": 0,
+            "receiptBytes": 26489
+          },
+          "maxGas": "1550181",
+          "maxSignedBytes": 27102,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "917545",
+          "max": {
+            "calldataBytes": 27172,
+            "entry": "advanceGaps",
+            "gaps": 2,
+            "openingBytes": 0,
+            "operations": 0,
+            "pages": 0,
+            "receiptBytes": 26489
+          },
+          "maxGas": "1556806",
+          "maxSignedBytes": 27358,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "919653",
+          "max": {
+            "calldataBytes": 27428,
+            "entry": "advanceGaps",
+            "gaps": 3,
+            "openingBytes": 0,
+            "operations": 0,
+            "pages": 0,
+            "receiptBytes": 26489
+          },
+          "maxGas": "1563432",
+          "maxSignedBytes": 27614,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "1402347",
+          "max": {
+            "calldataBytes": 26628,
+            "entry": "redeemRecovered",
+            "gaps": 0,
+            "openingBytes": 0,
+            "operations": 0,
+            "pages": 0,
+            "receiptBytes": 26489
+          },
+          "maxGas": "2629865",
+          "maxSignedBytes": 26814,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "1402761",
+          "max": {
+            "calldataBytes": 26916,
+            "entry": "redeemRecovered",
+            "gaps": 1,
+            "openingBytes": 0,
+            "operations": 0,
+            "pages": 0,
+            "receiptBytes": 26489
+          },
+          "maxGas": "2634970",
+          "maxSignedBytes": 27102,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "1405565",
+          "max": {
+            "calldataBytes": 27172,
+            "entry": "redeemRecovered",
+            "gaps": 2,
+            "openingBytes": 0,
+            "operations": 0,
+            "pages": 0,
+            "receiptBytes": 26489
+          },
+          "maxGas": "2642430",
+          "maxSignedBytes": 27358,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "3613687",
+          "max": {
+            "calldataBytes": 27780,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 518,
+            "operations": 2,
+            "pages": 6,
+            "receiptBytes": 0
+          },
+          "maxGas": "4801905",
+          "maxSignedBytes": 27965,
+          "minReceiptBytes": 0
+        },
+        {
+          "execution": "7179362",
+          "max": {
+            "calldataBytes": 51012,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 1162,
+            "operations": 4,
+            "pages": 11,
+            "receiptBytes": 0
+          },
+          "maxGas": "9452427",
+          "maxSignedBytes": 51197,
+          "minReceiptBytes": 0
+        },
+        {
+          "execution": "12581140",
+          "max": {
+            "calldataBytes": 57604,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 3218,
+            "operations": 8,
+            "pages": 12,
+            "receiptBytes": 0
+          },
+          "maxGas": "16040032",
+          "maxSignedBytes": 57789,
+          "minReceiptBytes": 0
+        },
+        {
+          "execution": "19106617",
+          "max": {
+            "calldataBytes": 46692,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 10402,
+            "operations": 16,
+            "pages": 8,
+            "receiptBytes": 0
+          },
+          "maxGas": "23696013",
+          "maxSignedBytes": 46878,
+          "minReceiptBytes": 0
+        },
+        {
+          "execution": "5358295",
+          "max": {
+            "calldataBytes": 73444,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 32964,
+            "operations": 2,
+            "pages": 3,
+            "receiptBytes": 26489
+          },
+          "maxGas": "7626058",
+          "maxSignedBytes": 73631,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "7310796",
+          "max": {
+            "calldataBytes": 94436,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 49446,
+            "operations": 3,
+            "pages": 4,
+            "receiptBytes": 26489
+          },
+          "maxGas": "10304932",
+          "maxSignedBytes": 94623,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "8629068",
+          "max": {
+            "calldataBytes": 109700,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 60192,
+            "operations": 4,
+            "pages": 5,
+            "receiptBytes": 26489
+          },
+          "maxGas": "12131082",
+          "maxSignedBytes": 109887,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "10263435",
+          "max": {
+            "calldataBytes": 116292,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 62240,
+            "operations": 5,
+            "pages": 6,
+            "receiptBytes": 26489
+          },
+          "maxGas": "14197794",
+          "maxSignedBytes": 116479,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "11659124",
+          "max": {
+            "calldataBytes": 122852,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 64288,
+            "operations": 6,
+            "pages": 7,
+            "receiptBytes": 26489
+          },
+          "maxGas": "15977581",
+          "maxSignedBytes": 123039,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "13120222",
+          "max": {
+            "calldataBytes": 129412,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 66336,
+            "operations": 7,
+            "pages": 8,
+            "receiptBytes": 26489
+          },
+          "maxGas": "17835859",
+          "maxSignedBytes": 129600,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "14553533",
+          "max": {
+            "calldataBytes": 135972,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 68384,
+            "operations": 8,
+            "pages": 9,
+            "receiptBytes": 26489
+          },
+          "maxGas": "19660792",
+          "maxSignedBytes": 136160,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "15986835",
+          "max": {
+            "calldataBytes": 142564,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 70432,
+            "operations": 9,
+            "pages": 10,
+            "receiptBytes": 26489
+          },
+          "maxGas": "21486226",
+          "maxSignedBytes": 142752,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "17418312",
+          "max": {
+            "calldataBytes": 149124,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 72480,
+            "operations": 10,
+            "pages": 11,
+            "receiptBytes": 26489
+          },
+          "maxGas": "23308959",
+          "maxSignedBytes": 149312,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "17484079",
+          "max": {
+            "calldataBytes": 146660,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 74528,
+            "operations": 11,
+            "pages": 10,
+            "receiptBytes": 26489
+          },
+          "maxGas": "23348455",
+          "maxSignedBytes": 146848,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "17643478",
+          "max": {
+            "calldataBytes": 144164,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 76576,
+            "operations": 12,
+            "pages": 9,
+            "receiptBytes": 26489
+          },
+          "maxGas": "23499798",
+          "maxSignedBytes": 144352,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "17807044",
+          "max": {
+            "calldataBytes": 141700,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 78624,
+            "operations": 13,
+            "pages": 8,
+            "receiptBytes": 26489
+          },
+          "maxGas": "23656653",
+          "maxSignedBytes": 141888,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "17969060",
+          "max": {
+            "calldataBytes": 139236,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 80672,
+            "operations": 14,
+            "pages": 7,
+            "receiptBytes": 26489
+          },
+          "maxGas": "23811648",
+          "maxSignedBytes": 139424,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "18137392",
+          "max": {
+            "calldataBytes": 136772,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 82720,
+            "operations": 15,
+            "pages": 6,
+            "receiptBytes": 26489
+          },
+          "maxGas": "23974223",
+          "maxSignedBytes": 136960,
+          "minReceiptBytes": 1
+        },
+        {
+          "execution": "17664961",
+          "max": {
+            "calldataBytes": 129764,
+            "entry": "run",
+            "gaps": 0,
+            "openingBytes": 84768,
+            "operations": 16,
+            "pages": 4,
+            "receiptBytes": 26489
+          },
+          "maxGas": "23295178",
+          "maxSignedBytes": 129952,
+          "minReceiptBytes": 1
+        }
+      ],
+      "runAndGapWork": [
+        {
+          "calls": [
+            {
+              "afterGas": 385574,
+              "childGas": 8419625,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 32768
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 706128,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 32768,
+          "ownGas": 865188
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 2753822,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 32768
+            },
+            {
+              "afterGas": 292541,
+              "childGas": 296008,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 327578,
+              "childGas": 5797560,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 32768
+            },
+            {
+              "afterGas": 3505,
+              "childGas": 500200,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 32768,
+          "ownGas": 1493268
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3937,
+              "childGas": 572078,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 2487
+            },
+            {
+              "afterGas": 7241,
+              "childGas": 296040,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 878,
+          "ownGas": 8021
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3937,
+              "childGas": 572078,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 2487
+            },
+            {
+              "afterGas": 9349,
+              "childGas": 296040,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 878,
+          "ownGas": 8021
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3937,
+              "childGas": 572078,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 2487
+            },
+            {
+              "afterGas": 11457,
+              "childGas": 296040,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 878,
+          "ownGas": 8021
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3795,
+              "childGas": 572141,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 2487
+            },
+            {
+              "afterGas": 195885,
+              "childGas": 296040,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 142,
+              "childGas": 2581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 315,
+              "childGas": 2581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 181,
+              "childGas": 25674,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 117,
+              "childGas": 581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 412,
+              "childGas": 581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            }
+          ],
+          "coldGas": 275600,
+          "memoryWords": 865,
+          "ownGas": 6673
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3795,
+              "childGas": 572141,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 2487
+            },
+            {
+              "afterGas": 196299,
+              "childGas": 296040,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 142,
+              "childGas": 2581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 315,
+              "childGas": 2581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 181,
+              "childGas": 25674,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 117,
+              "childGas": 581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 412,
+              "childGas": 581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            }
+          ],
+          "coldGas": 275600,
+          "memoryWords": 865,
+          "ownGas": 6673
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3795,
+              "childGas": 572141,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 2487
+            },
+            {
+              "afterGas": 199103,
+              "childGas": 296040,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 142,
+              "childGas": 2581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 315,
+              "childGas": 2581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 181,
+              "childGas": 25674,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 117,
+              "childGas": 581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            },
+            {
+              "afterGas": 412,
+              "childGas": 581,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 5
+            }
+          ],
+          "coldGas": 275600,
+          "memoryWords": 865,
+          "ownGas": 6673
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 383581,
+              "childGas": 790479,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 2489
+            },
+            {
+              "afterGas": 248507,
+              "childGas": 213084,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 454
+            },
+            {
+              "afterGas": 3505,
+              "childGas": 646928,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 10864,
+          "ownGas": 1027991
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 383627,
+              "childGas": 790479,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 14923
+            },
+            {
+              "afterGas": 257211,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 257606,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 248840,
+              "childGas": 212172,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 453
+            },
+            {
+              "afterGas": 3505,
+              "childGas": 1001864,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 11265,
+          "ownGas": 3280180
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 383627,
+              "childGas": 790479,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 14214
+            },
+            {
+              "afterGas": 257211,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 257735,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 267718,
+              "childGas": 205147,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 449
+            },
+            {
+              "afterGas": 258062,
+              "childGas": 184712,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 492
+            },
+            {
+              "afterGas": 258507,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258518,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 250406,
+              "childGas": 213084,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 454
+            },
+            {
+              "afterGas": 3505,
+              "childGas": 1723736,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 10936,
+          "ownGas": 6104898
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 383627,
+              "childGas": 790479,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 14251
+            },
+            {
+              "afterGas": 257211,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 257735,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 267718,
+              "childGas": 205147,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 449
+            },
+            {
+              "afterGas": 258062,
+              "childGas": 184712,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 492
+            },
+            {
+              "afterGas": 258507,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258647,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 269026,
+              "childGas": 206059,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 450
+            },
+            {
+              "afterGas": 259556,
+              "childGas": 190163,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 500
+            },
+            {
+              "afterGas": 259524,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259799,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 269746,
+              "childGas": 204288,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 448
+            },
+            {
+              "afterGas": 259232,
+              "childGas": 185520,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 493
+            },
+            {
+              "afterGas": 259728,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259577,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 250042,
+              "childGas": 211287,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 452
+            },
+            {
+              "afterGas": 1341,
+              "childGas": 3025512,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 3505,
+              "childGas": 265032,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 11117,
+          "ownGas": 7296611
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13361
+            },
+            {
+              "afterGas": 271355,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 257628,
+              "childGas": 205386,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 251541,
+              "childGas": 207183,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 440000,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 11639,
+          "ownGas": 2513221
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571681,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13624
+            },
+            {
+              "afterGas": 277694,
+              "childGas": 296008,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 257427,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 258345,
+              "childGas": 206141,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 251154,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 615968,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12148,
+          "ownGas": 3789472
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13885
+            },
+            {
+              "afterGas": 284039,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 259467,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 257964,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259452,
+              "childGas": 206297,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 251469,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 792936,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12461,
+          "ownGas": 4431500
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13889
+            },
+            {
+              "afterGas": 289310,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 260028,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259416,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259980,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259791,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 251847,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 970904,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12502,
+          "ownGas": 5405563
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13893
+            },
+            {
+              "afterGas": 296915,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 257928,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259812,
+              "childGas": 207157,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259443,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259596,
+              "childGas": 206167,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259608,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 252312,
+              "childGas": 207157,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 1149872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12556,
+          "ownGas": 6141644
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13897
+            },
+            {
+              "afterGas": 303293,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 259698,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259410,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 258357,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260319,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260193,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260028,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 252678,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 1329840,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12593,
+          "ownGas": 6940141
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13906
+            },
+            {
+              "afterGas": 308327,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 259296,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259251,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259293,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259641,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259677,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260049,
+              "childGas": 207027,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259980,
+              "childGas": 205256,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 252555,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 1510808,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12658,
+          "ownGas": 7712838
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13910
+            },
+            {
+              "afterGas": 318395,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 259464,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259836,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259761,
+              "childGas": 207157,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259467,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259875,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260187,
+              "childGas": 205386,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260385,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259638,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 253443,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 1692776,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12686,
+          "ownGas": 8479985
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13915
+            },
+            {
+              "afterGas": 322277,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 258714,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 258987,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259326,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259662,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259860,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 258870,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260109,
+              "childGas": 206141,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259932,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259944,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 251955,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 1875744,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12772,
+          "ownGas": 9250798
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13917
+            },
+            {
+              "afterGas": 334898,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 259647,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259104,
+              "childGas": 207183,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259437,
+              "childGas": 207183,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260028,
+              "childGas": 205412,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259902,
+              "childGas": 207157,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259815,
+              "childGas": 206271,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260349,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260454,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260553,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260631,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 252807,
+              "childGas": 207157,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 2059712,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12675,
+          "ownGas": 8643923
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571681,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13924
+            },
+            {
+              "afterGas": 341039,
+              "childGas": 296008,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 258189,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 258471,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259041,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258885,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259650,
+              "childGas": 205256,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258993,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259170,
+              "childGas": 206271,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259434,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259461,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259980,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259989,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 252195,
+              "childGas": 205386,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 2244680,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12784,
+          "ownGas": 8149234
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13929
+            },
+            {
+              "afterGas": 347726,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 259254,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259887,
+              "childGas": 205386,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259764,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259314,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259902,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259677,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259890,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260112,
+              "childGas": 205412,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260634,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260493,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260556,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260385,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 253014,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 2430648,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12783,
+          "ownGas": 7637943
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571681,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13934
+            },
+            {
+              "afterGas": 347513,
+              "childGas": 296008,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 257346,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 258768,
+              "childGas": 205386,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258525,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 258564,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259038,
+              "childGas": 207157,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259647,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259125,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259926,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259629,
+              "childGas": 205412,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259395,
+              "childGas": 206297,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259608,
+              "childGas": 205412,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260625,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260328,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 252624,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 2617616,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12893,
+          "ownGas": 7142808
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13938
+            },
+            {
+              "afterGas": 354125,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 259242,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259410,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259374,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259650,
+              "childGas": 205256,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 259632,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258645,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259698,
+              "childGas": 206219,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260067,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259698,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260238,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260700,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259998,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260649,
+              "childGas": 205308,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 261084,
+              "childGas": 207079,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 253917,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 2805584,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12891,
+          "ownGas": 6636401
+        },
+        {
+          "calls": [
+            {
+              "afterGas": 3907,
+              "childGas": 571872,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 13687
+            },
+            {
+              "afterGas": 360200,
+              "childGas": 296024,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            },
+            {
+              "afterGas": 258615,
+              "childGas": 205334,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258900,
+              "childGas": 206193,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259005,
+              "childGas": 205256,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 258498,
+              "childGas": 206167,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 259569,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 259614,
+              "childGas": 206245,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 260343,
+              "childGas": 207157,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260619,
+              "childGas": 205360,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 260172,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260448,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260367,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260814,
+              "childGas": 207053,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260625,
+              "childGas": 207131,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260610,
+              "childGas": 207105,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 446
+            },
+            {
+              "afterGas": 260457,
+              "childGas": 206141,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 445
+            },
+            {
+              "afterGas": 253551,
+              "childGas": 205282,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 444
+            },
+            {
+              "afterGas": 2867,
+              "childGas": 2994552,
+              "overheadGas": 100,
+              "peakFrameMemoryWords": 0
+            }
+          ],
+          "coldGas": 10000,
+          "memoryWords": 12952,
+          "ownGas": 5488395
+        }
+      ]
+    }
+  },
+  "schema": "unicity-nb2-issuer-calibration-v1",
+  "scope": {
+    "bridgeBuildSha256": "0x89fe99dd723c59aa90c277661b5e2e5c154e00cc2180546d337d454121af7dd3",
+    "contracts": "e54a0225a3ecc70941bc190e94c7e37fcdf3d985",
+    "planner": "80bcb180cfe310050246f84a076b44f38b52769b",
+    "receiptRule": "0x2d85a60da0b677fda77ca9bb382151be671ebc1cded123ab901e7d64d0670b94",
+    "sealSpacingBlocks": 11,
+    "semanticProfileHash": "0xf05dd5c3563165d73c1cf91a5af79ec7afcaa77edc90061c6e7666bf53a8b0b6",
+    "ureth": "06434a3e0cd20d912c768dd52e55710717892f81"
+  }
+}

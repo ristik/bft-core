@@ -408,6 +408,7 @@ class ValidatorContainer(unittest.TestCase):
             release = home/'release'
             release.mkdir()
             conf = release/'full-shard-conf.json'
+            (release/'manifest.json').write_text('{"evm_block":{"interval_ms":1000}}')
             (release/'fee-collector.txt').write_text('0x' + '33'*20)
             (home/'bootstrap.json').write_text('{"body":"0x01"}')
             flag = '--require-certified-block-interval-v1'
@@ -427,6 +428,7 @@ class ValidatorContainer(unittest.TestCase):
                                 validator.active_file(2).unlink(missing_ok=True)
                             shard = validator.shard_command({'ports':[1, 2, 3], 'announce':None}, {'utb_genesis_id':'0x01'}, 2)
                             self.assertEqual(shard[:3], ['ubft', 'shard-node', mode])
+                            self.assertEqual(shard[shard.index('--target-block-interval') + 1], '1000ms')
                             self.assertEqual(flag in shard, bool(expected))
                             query.assert_called_once_with('handoff-ubft', *query_args, output=True)
 
@@ -642,7 +644,7 @@ class ValidatorContainer(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'owns the authority namespace'):
             generate.check_authorities_unchanged(private, final, 4)
 
-    def test_mismatched_oci_manifest_refuses_before_docker_load(self):
+    def test_loader_resolves_the_verified_image_on_both_docker_stores(self):
         def payload(value):
             return json.dumps(value).encode()
 
@@ -681,8 +683,24 @@ class ValidatorContainer(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'does not match the pinned image ID'):
                     loader.load_bundle(bundle, pin('sha256:' + '0'*64))
                 docker.assert_not_called()
-                self.assertEqual(loader.load_bundle(bundle, pin(entry['digest'])), entry['digest'])
-                docker.assert_called_once()
+            manifest_id, config_id = entry['digest'], cfg['digest']
+            checksums = pin(manifest_id)
+            for local_id, inspections in ((manifest_id, [manifest_id]), (config_id, [manifest_id, config_id]), (None, [manifest_id, config_id])):
+                def run(cmd, **_):
+                    if cmd[1] == 'load':
+                        return SimpleNamespace(returncode=0)
+                    if cmd[-1] == local_id:
+                        return SimpleNamespace(returncode=0, stdout=local_id + '\n')
+                    return SimpleNamespace(returncode=1, stdout='')
+
+                with self.subTest(local_id=local_id), patch.object(loader.subprocess, 'run', side_effect=run) as docker:
+                    if local_id:
+                        self.assertEqual(loader.load_bundle(bundle, checksums), local_id)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'cannot resolve its verified'):
+                            loader.load_bundle(bundle, checksums)
+                    self.assertEqual(docker.call_args_list[0].args[0], ['docker', 'load', '-i', str(archive_path)])
+                    self.assertEqual([call.args[0][-1] for call in docker.call_args_list[1:]], inspections)
 
 
 class VRRecoverStage(unittest.TestCase):

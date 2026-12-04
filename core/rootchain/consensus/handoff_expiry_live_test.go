@@ -37,7 +37,7 @@ import (
 type expiryCluster struct {
 	t        *testing.T
 	managers []*ConsensusManager
-	net      *mockNetwork
+	net      *skewedNet
 	freeze   handoffstate.OrderedHandoffRecord
 	expiry   uint64
 	head     uint64
@@ -73,7 +73,8 @@ func newExpiryCluster(t *testing.T, head, roundsToExpiry uint64, rootOnly bool) 
 	params.BlockRate = 90 * time.Millisecond
 	params.LocalTimeout = 1000 * time.Millisecond
 	params.NetworkProfileVersion = storage.ProfileHandoff
-	c := &expiryCluster{t: t, net: newMockNetwork(t), head: head, expiry: head + roundsToExpiry}
+	// Keep proposals queued for slow receivers. The injected leader refusal is the fault in this fixture.
+	c := &expiryCluster{t: t, net: newSkewedNet(t), head: head, expiry: head + roundsToExpiry}
 	dbs := make([]storage.BoltDB, len(nodes))
 	orchs := make([]*partitions.Orchestration, len(nodes))
 	for i, n := range nodes {
@@ -90,7 +91,7 @@ func newExpiryCluster(t *testing.T, head, roundsToExpiry uint64, rootOnly bool) 
 		require.NoError(t, store.Store(trust))
 		history, err := trusthistorystore.Open(context.Background(), memorydb.New(), trust, sha256.Sum256([]byte("expiry-live")), trustactivation.Verifier{})
 		require.NoError(t, err)
-		cm, err := NewConsensusManager(n.PeerConf.ID, store, orch, c.net.Connect(n.PeerConf.ID), n.Signer, db, obs, storage.GenesisPins{},
+		cm, err := NewConsensusManager(n.PeerConf.ID, store, orch, c.net.connect(n.PeerConf.ID), n.Signer, db, obs, storage.GenesisPins{},
 			WithConsensusParams(*params), WithRecoveryProfile2(history))
 		require.NoError(t, err)
 		require.NoError(t, orch.InitGenesisShardConfigs(shardConf))
@@ -231,14 +232,14 @@ func TestLiveRootsCommitTheExpiryAbortPastAFaultyLeader(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var proposals []proposal
-	c.net.SetFirewall(func(from, to peer.ID, msg any) bool {
+	c.net.filter = func(_, _ peer.ID, msg any) bool {
 		if p, ok := msg.(*abdrc.ProposalMsg); ok && p.Block != nil && p.Block.Payload != nil {
 			mu.Lock()
 			proposals = append(proposals, proposal{p.Block.Author, p.Block.Round, len(p.Block.Payload.HandoffRecords)})
 			mu.Unlock()
 		}
 		return false
-	})
+	}
 	c.run()
 
 	// done once every root has committed the Abort and both protected blocks
@@ -364,12 +365,12 @@ func TestLeaderReconstructsHFromTheAuthenticatedFreezeBeforeExpiry(t *testing.T)
 			require.Zero(t, stallCount(t, cm, handoffStallCommitBuild))
 
 			sent := make(chan *abdrc.ProposalMsg, 8)
-			c.net.SetFirewall(func(_, _ peer.ID, msg any) bool {
+			c.net.filter = func(_, _ peer.ID, msg any) bool {
 				if p, ok := msg.(*abdrc.ProposalMsg); ok {
 					sent <- p
 				}
 				return true // nobody else runs
-			})
+			}
 			if refused {
 				cm.handoffTrial = func(*rctypes.BlockData) error { return errors.New("forced Commit refusal") }
 			}

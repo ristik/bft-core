@@ -33,6 +33,8 @@ import os
 import re
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 from pathlib import Path, PurePosixPath
 
@@ -169,24 +171,41 @@ def release_file(source, name):
             yield file
 
 
-def stage_release(source, destination):
+BUNDLE_DIR = 'validator-container'
+BUNDLE_FILES = frozenset(('load.py', 'manifest.json', 'handoff-ubft', 'validator-image.tar.gz',
+                          'root-peers.txt', 'shard-peers.txt'))
+
+
+def checksum_entries(manifest):
+    names = set()
+    for line in manifest.decode('ascii').splitlines():
+        match = re.fullmatch(r'([0-9a-f]{64}) [ *]([A-Za-z0-9._/-]+)', line)
+        if not match:
+            raise ValueError('invalid SHA256SUMS entry')
+        digest, name = match.groups()
+        path = PurePosixPath(name)
+        if (path.is_absolute() or not path.parts or path.as_posix() != name or '..' in path.parts or
+                name == 'SHA256SUMS' or name in names):
+            raise ValueError(f'{name}: invalid or duplicate release path')
+        names.add(name)
+        yield name, digest
+    if not names:
+        raise ValueError('empty SHA256SUMS')
+
+
+def stage_release(source, destination, expected_files=None):
     """Publish SHA256SUMS and its verified regular files into a fresh directory."""
     with release_file(source, 'SHA256SUMS') as file:
         manifest = file.read()
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix='.release-') as temp:
         stage = Path(temp) / 'release'
         stage.mkdir(mode=0o755)
-        names = set()
-        for line in manifest.decode('ascii').splitlines():
-            match = re.fullmatch(r'([0-9a-f]{64}) [ *]([A-Za-z0-9._/-]+)', line)
-            if not match:
-                raise ValueError('invalid SHA256SUMS entry')
-            digest, name = match.groups()
-            path = PurePosixPath(name)
-            if (path.is_absolute() or not path.parts or path.as_posix() != name or '..' in path.parts or
-                    name == 'SHA256SUMS' or name in names):
-                raise ValueError(f'{name}: invalid or duplicate release path')
-            names.add(name)
+        entries = dict(checksum_entries(manifest))
+        if expected_files is not None and entries.keys() != expected_files:
+            raise ValueError('unexpected validator bundle files')
+        for name, digest in entries.items():
+            if PurePosixPath(name).parts[0] == BUNDLE_DIR:
+                raise ValueError('the validator bundle has its own checksum manifest')
             target = stage / name
             target.parent.mkdir(parents=True, exist_ok=True)
             with release_file(source, name) as src, target.open('x+b') as dst:
@@ -195,16 +214,58 @@ def stage_release(source, destination):
                 if hashlib.file_digest(dst, 'sha256').hexdigest() != digest:
                     raise ValueError(f'{name}: checksum mismatch')
             target.chmod(0o644)
-        if not names:
-            raise ValueError('empty SHA256SUMS')
         (stage / 'SHA256SUMS').write_bytes(manifest)
         (stage / 'SHA256SUMS').chmod(0o644)
+        bundle = source / BUNDLE_DIR
+        if expected_files is None and (bundle.exists() or bundle.is_symlink()):
+            stage_release(bundle, stage / BUNDLE_DIR, BUNDLE_FILES)
+            released = json.loads((stage / 'manifest.json').read_bytes())
+            packed = json.loads((stage / BUNDLE_DIR / 'manifest.json').read_bytes())
+            if (packed.get('sourceReleaseSha256') != hashlib.sha256(manifest).hexdigest() or
+                    packed.get('chainId') != released.get('chain_id') or
+                    packed.get('genesisHash') != released.get('genesis_hash')):
+                raise ValueError('validator bundle belongs to another release')
         for directory, _, _ in os.walk(stage):
             Path(directory).chmod(0o755)
         stage.rename(destination)
 
 
+def served_digest(url, resolve):
+    resolve_args = ['--noproxy', '*', '--resolve', resolve] if resolve else []
+    with subprocess.Popen(['curl', '--disable', '--proto', '=http,https', '--fail', '--silent', '--show-error', '--connect-timeout', '10',
+                           '--max-time', '300', *resolve_args, '--', url], stdout=subprocess.PIPE) as fetch:
+        digest = hashlib.file_digest(fetch.stdout, 'sha256').hexdigest()
+        if fetch.wait():
+            raise ValueError(f'could not download {url}')
+        return digest
+
+
+def verify_release(source, url, resolve=None):
+    with release_file(source, 'SHA256SUMS') as file:
+        expected = file.read()
+    if served_digest(url + '/SHA256SUMS', resolve) != hashlib.sha256(expected).hexdigest():
+        raise ValueError(f'{url}/SHA256SUMS differs from the staged release')
+    for name, digest in checksum_entries(expected):
+        if served_digest(f'{url}/{name}', resolve) != digest:
+            raise ValueError(f'{url}/{name} differs from its checksum')
+
+
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ['verify-release']:
+        p = argparse.ArgumentParser(description='Download and check the staged release and validator bundle')
+        p.add_argument('source', type=Path)
+        p.add_argument('url', help='served /release URL, including an isolated loopback preview')
+        p.add_argument('--resolve', help='curl host:port:address override, preserving TLS verification for the URL hostname')
+        a = p.parse_args(argv[1:])
+        try:
+            url = a.url.rstrip('/')
+            verify_release(a.source, url, a.resolve)
+            verify_release(a.source / BUNDLE_DIR, f'{url}/{BUNDLE_DIR}', a.resolve)
+        except (ValueError, OSError) as exc:
+            p.error(str(exc))
+        print('Downloaded and verified the release and validator bundle')
+        return
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('generation', type=Path)
     p.add_argument('--hostname', required=True, help='the one public host name (TLS is the host server block\'s)')
