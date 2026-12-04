@@ -14,10 +14,24 @@ contracts=$(realpath -e "$5")
 cast=$(realpath -e "$6")
 shift 6
 fresh=0
+cadence_rounds=400
+cadence_seconds=300
+shard_interval=4000
+root_interval=0
+previous=
 for option in "$@"; do
     if [[ $option == --fresh-primary ]]; then
         fresh=1
     fi
+    if [[ $previous == --exact-recovery && $option == available ]]; then
+        # Give an already running execution committee time to deliver its
+        # acknowledgement in two ordinary root turns.
+        cadence_rounds=80
+        cadence_seconds=120
+        shard_interval=1000
+        root_interval=2s
+    fi
+    previous=$option
 done
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 repo=$(cd -- "$here/../../.." && pwd)
@@ -141,8 +155,8 @@ timeout -k 15s 15m "${run[@]}" python3 -u - "$work/overlay" "$fresh" "$name" "$c
     --vr-pos --utb --no-bridge-receipt-rule --pos-contracts "$contracts" \
     --vr-fresh-measurement "$pkg/measurements/vr-hook-pos16-independent.json" --vr-freeze-commit-release-digest "$release" \
     --captcha-sitekey private-fixture --captcha-secret-file "$work/captcha-fixture" \
-    --faucet-subnet "$faucet_net" --edge-subnet "$edge_net" --block-interval-ms 4000 \
-    --pos-cadence-rounds 400 --pos-cadence-seconds 300 > "$evidence/generate.log" 2>&1 <<'PY'
+    --faucet-subnet "$faucet_net" --edge-subnet "$edge_net" --block-interval-ms "$shard_interval" \
+    --pos-cadence-rounds "$cadence_rounds" --pos-cadence-seconds "$cadence_seconds" > "$evidence/generate.log" 2>&1 <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -173,7 +187,7 @@ PY
 
 # Leave the generated authorities and pinned images alone. Only the four root
 # services use the tagged binary and read-only gate mount.
-"${run[@]}" python3 - "$generation/compose.yaml" "$work/overlay" "$name" "$offset" <<'PY'
+"${run[@]}" python3 - "$generation/compose.yaml" "$work/overlay" "$name" "$offset" "$root_interval" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -190,6 +204,8 @@ for i in range(1, 5):
     service = compose['services'][f'root{i}']
     assert service['entrypoint'][0] == 'ubft'
     service['entrypoint'][0] = '/h6-expiry/ubft'
+    if sys.argv[5] != '0':
+        service['entrypoint'] += ['--target-block-interval', sys.argv[5]]
     service.setdefault('environment', {})['UBFT_H6_COMMIT_GATE'] = '/h6-expiry/commit-gate'
     service['volumes'].append(f'{overlay}:/h6-expiry:ro')
 path.write_text(json.dumps(compose, indent=2) + '\n')
