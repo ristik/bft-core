@@ -24,6 +24,6 @@ Append one of these options to the launcher to run an additional case on a fresh
 
 `--restart-root 1` through `--restart-root 4` chooses the root interrupted in the main and late-Commit cases. The in-process recovery tests also exercise queuing a retry at the first protected parent, checkpoint restore, and a timeout-certificate jump between protected turns.
 
-The available-committee fixture gives each root round a two-second target so the execution committee can deliver its acknowledgement during the protected turns. The number of protected turns and the expiry rule stay the same.
+The available-committee fixture gives each root round a four-second target and lets the execution committee produce at its natural pace. The number of protected turns and the expiry rule stay the same.
 
 The launcher prints its per-run evidence directory. `events.jsonl` and `outside-samples.jsonl` record the observer's time and progress. `freeze-root*.json` and `abort-root*.json` retain the independently verified proofs. `exit-status` and `teardown.log` record the outcome and private project cleanup. `SHA256SUMS` inventories the evidence.

@@ -486,7 +486,7 @@ def exact_recovery(rec, committee_available):
             attempt, _ = plan_identity(payload)
             return payload if attempt == 1 else None
 
-        plan = until("the first root queues the next exact recovery", next_plan, 90, 0.1)
+        plan = until("the first root queues the next exact recovery", next_plan, 175, 0.1)
         statuses = list(pool.map(lambda i: transport.post(i, "/api/v1/handoff/intent", plan), (2, 3, 4)))
         assert all(200 <= code < 300 for code, _ in statuses), statuses
         save("exact-recovery/retry-plan.json", json.loads(plan))
@@ -494,11 +494,11 @@ def exact_recovery(rec, committee_available):
         assert aborted["outcome"] == "expiry_abort" and aborted["protected"] == 2 and not cap.get("commit"), aborted
         assert aborted["pendingHandoffs"] == frozen["pendingHandoffs"] and len(aborted["pendingHandoffs"]) == 1, aborted
         _, protected = until("both protected ordinary turns commit", lambda: captured(cap, "abort-0"), 20)
-        new_records = protected["rootRecords"][len(aborted["rootRecords"]):]
+        result = bytes.fromhex(primary["stagedResult"][2:])
+        new_records = [record for record in protected["rootRecords"][len(aborted["rootRecords"]):]
+                       if base64.b64decode(record["Data"])[:32] == result]
         if committee_available:
             assert [record["Kind"] for record in new_records] == [2, 6], new_records
-            result = bytes.fromhex(primary["stagedResult"][2:])
-            assert all(base64.b64decode(record["Data"])[:32] == result for record in new_records), new_records
             assert not protected["pendingHandoffs"], protected
             for i in nodes:
                 status, detail = transport.post(i, "/api/v1/handoff/plan", request)

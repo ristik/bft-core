@@ -30,8 +30,10 @@ for option in "$@"; do
     if [[ $previous == --exact-recovery && $option == available ]]; then
         # Give an already running execution committee time to deliver its
         # acknowledgement in two ordinary root turns.
-        shard_interval=1000
-        root_interval=2s
+        cadence_rounds=28
+        cadence_seconds=90
+        shard_interval=0
+        root_interval=4s
     fi
     previous=$option
 done
