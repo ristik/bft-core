@@ -492,3 +492,116 @@ func firstCall(exprs []ast.Expr) (string, bool) {
 	}
 	return "", false
 }
+
+// phased serves each source from its own server, and after a source has answered "nothing newer" once (the end of its pages) the next question to it is
+// the final comparison: that one is answered by the late server (the source moved forward), or by a status (the source is busy).
+type phased struct {
+	early, late map[string]*gettrustbase.Server
+	busy        map[string]bool
+	ended       map[string]bool
+}
+
+func (p *phased) page(_ context.Context, src string, from, to uint64) (*types.TrustBaseResponse, [][]byte, error) {
+	srv := p.early[src]
+	if p.ended[src] {
+		if p.busy[src] {
+			return &types.TrustBaseResponse{Version: types.TrustBaseResponseVersion, Network: 5, Status: types.TrustBaseStatusBusy}, nil, nil
+		}
+		if l := p.late[src]; l != nil {
+			srv = l
+		}
+	}
+	s := served{srv: map[string]*gettrustbase.Server{src: srv}, err: map[string]error{}}
+	resp, ents, err := s.page(context.Background(), src, from, to)
+	if err == nil && resp.Status == types.TrustBaseStatusNotYetAvailable {
+		p.ended[src] = true
+	}
+	return resp, ents, err
+}
+
+// Round 3 of the review: a source whose final answer is not "nothing newer" is still compared (its first entry must follow the store's tip) or reported
+// as not comparable; an honest source that moved forward stays quiet.
+func TestSyncFinalComparisonHandlesSourcesThatMovedOrAreBusy(t *testing.T) {
+	c := utbchain.New(t, 14)
+	pin := utbstore.Pin{EntryID: entryID(t, c.Entries[3]), Entry: c.Entries[3]} // epoch 5
+	srv := func(st *utbstore.Store) *gettrustbase.Server {
+		s, err := gettrustbase.NewServer(st, gettrustbase.Config{})
+		require.NoError(t, err)
+		return s
+	}
+	run := func(order []string, p *phased) (*utbstore.Store, error) {
+		p.ended = map[string]bool{}
+		st, err := utbstore.OpenPinned(memorydb.New(), c.Genesis, c.Pin(t), pin)
+		require.NoError(t, err)
+		_, err = syncPinnedFromURLs(context.Background(), st, order, p.page)
+		return st, err
+	}
+	newP := func() *phased {
+		return &phased{
+			early: map[string]*gettrustbase.Server{"real": srv(c.Store(t, 12)), "fork": forkStore(t, c, 5, 12), "real2": srv(c.Store(t, 12))},
+			late:  map[string]*gettrustbase.Server{},
+			busy:  map[string]bool{},
+		}
+	}
+	t.Run("fork, then real; the real source moved forward before the comparison", func(t *testing.T) {
+		p := newP()
+		p.late["real"] = srv(c.Store(t, 14))
+		st, err := run([]string{"fork", "real"}, p)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "real")
+		require.ErrorContains(t, err, "conflicting")
+		require.Equal(t, uint64(12), st.Tip().Epoch)
+	})
+	t.Run("fork, then real; the real source is busy the second time", func(t *testing.T) {
+		p := newP()
+		p.busy["real"] = true
+		_, err := run([]string{"fork", "real"}, p)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "could not compare")
+		require.ErrorContains(t, err, "real")
+	})
+	t.Run("real, then fork; the fork moved forward before the comparison", func(t *testing.T) {
+		p := newP()
+		p.late["fork"] = forkStore(t, c, 5, 14)
+		st, err := run([]string{"real", "fork"}, p)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "fork")
+		require.ErrorContains(t, err, "conflicting")
+		require.Equal(t, uint64(12), st.Tip().Epoch)
+	})
+	t.Run("real, then fork; the fork is busy the second time", func(t *testing.T) {
+		p := newP()
+		p.busy["fork"] = true
+		_, err := run([]string{"real", "fork"}, p)
+		require.ErrorContains(t, err, "could not compare")
+	})
+	t.Run("honest sources that moved forward, or one of them, stay quiet", func(t *testing.T) {
+		p := newP()
+		p.late["real"] = srv(c.Store(t, 14))
+		p.late["real2"] = srv(c.Store(t, 14))
+		st, err := run([]string{"real", "real2"}, p)
+		require.NoError(t, err)
+		require.Equal(t, uint64(12), st.Tip().Epoch)
+		p = newP()
+		p.late["real2"] = srv(c.Store(t, 14))
+		_, err = run([]string{"real", "real2"}, p)
+		require.NoError(t, err)
+	})
+}
+
+func TestTheConflictHintAlsoAppearsWhenALaterRunAddedNothing(t *testing.T) {
+	c := utbchain.New(t, 14)
+	fork := forkStore(t, c, 5, 12)
+	st, err := utbstore.OpenPinned(memorydb.New(), c.Genesis, c.Pin(t), utbstore.Pin{EntryID: entryID(t, c.Entries[3]), Entry: c.Entries[3]})
+	require.NoError(t, err)
+	s := served{srv: map[string]*gettrustbase.Server{"fork": fork}, err: map[string]error{}}
+	_, err = syncPinnedFromURLs(context.Background(), st, []string{"fork"}, s.page)
+	require.NoError(t, err)
+	// a later run against the genuine source: nothing is added, the entries are refused, and the operator is told what that means
+	real, err := gettrustbase.NewServer(c.Store(t, 14), gettrustbase.Config{})
+	require.NoError(t, err)
+	s2 := served{srv: map[string]*gettrustbase.Server{"real": real}, err: map[string]error{}}
+	n, err := syncPinnedFromURLs(context.Background(), st, []string{"real"}, s2.page)
+	require.Zero(t, n)
+	require.ErrorContains(t, err, "already have followed")
+}

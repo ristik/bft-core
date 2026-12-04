@@ -167,7 +167,7 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 	var timeout time.Duration
 	cmd := &cobra.Command{Use: "utb-compare",
 		Short: "Compare the signed trust-base entry of one epoch across several independent sources before pinning it",
-		Long: "Asks every --source (the base URL of a root or gateway serving GET /api/v1/trustbases) for the entry of --epoch and shows network, epoch, EntryID, " +
+		Long: "Asks every --source (the base URL of an aggregator's signed trust-base pages, GET /api/v1/trustbases, directly or through a gateway that forwards it unchanged; a root's own HTTP route of that name serves V1 trust bases in another format and is not a source) for the entry of --epoch and shows network, epoch, EntryID, " +
 			"start round and member count. Sources that disagree, serve an invalid entry, are behind or unreachable are an error (exit status non-zero). " +
 			"An entry carries no authenticated time, so no age is shown: take a recent epoch. --entry-out writes the " +
 			"agreed entry for --utb-pin-entry; pass the EntryID you obtained independently as --expect-id and then as --utb-pin-id.",
@@ -211,7 +211,7 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 			}
 			return nil
 		}}
-	cmd.Flags().StringArrayVar(&sources, "source", nil, "base URL of a source (repeat for each independent source)")
+	cmd.Flags().StringArrayVar(&sources, "source", nil, "base URL of a source of signed trust-base pages: an aggregator or a gateway forwarding its GET /api/v1/trustbases, not a root's own route (repeat for each independent source)")
 	cmd.Flags().Uint64Var(&epoch, "epoch", 0, "the epoch whose entry is compared (all sources are asked for exactly this epoch)")
 	cmd.Flags().Uint64Var(&network, "network", 0, "the expected network ID")
 	cmd.Flags().StringVar(&expectID, "expect-id", "", "the EntryID obtained independently (0x-prefixed); a different agreed entry is an error")
@@ -254,7 +254,7 @@ func trustBaseUTBSyncCmd(base *baseFlags) *cobra.Command {
 	sf.add(cmd)
 	cmd.Flags().Lookup("utb-entries-db").Usage = "the pinned UTB entries database (default: $UBFT_HOME/" + shardUTBEntriesDBFileName + ")"
 	pf.add(cmd)
-	cmd.Flags().StringArrayVar(&urls, "source", nil, "base URL of a source serving GET /api/v1/trustbases (repeat; each is tried in turn)")
+	cmd.Flags().StringArrayVar(&urls, "source", nil, "base URL of a source of signed trust-base pages: an aggregator or a gateway forwarding its GET /api/v1/trustbases, not a root's own route (repeat; each is tried in turn)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 10*time.Minute, "bound for the whole sync")
 	_ = cmd.MarkFlagRequired("source")
 	return cmd
@@ -286,9 +286,7 @@ func syncPinnedFromURLs(ctx context.Context, store *utbstore.Store, urls []strin
 			refused := false
 			for _, raw := range ents {
 				if _, err := store.Append(raw); err != nil {
-					if added > 0 {
-						err = fmt.Errorf("%w%s", err, conflictHint(store))
-					}
+					err = fmt.Errorf("%w%s", err, conflictHint(store))
 					problems = append(problems, fmt.Errorf("%s: %w", u, err))
 					refused = true
 					break
@@ -304,6 +302,19 @@ func syncPinnedFromURLs(ctx context.Context, store *utbstore.Store, urls []strin
 	return added, errors.Join(problems...)
 }
 
+// followsTip reports whether raw is a valid successor of the store's current tip entry.
+func followsTip(store *utbstore.Store, raw []byte) error {
+	e, err := types.DecodeRootTrustBaseV2(raw)
+	if err != nil {
+		return err
+	}
+	tip, err := store.Entry(store.Tip().Epoch)
+	if err != nil {
+		return err
+	}
+	return e.VerifySuccessor(tip)
+}
+
 // conflictHint tells the operator what a conflict between sources means: the store keeps the first history it received.
 func conflictHint(store *utbstore.Store) string {
 	return fmt.Sprintf("; the store holds the first history it received and may already have followed the conflicting one (its tip is epoch %d): if the genuine source is not the one that "+
@@ -312,19 +323,28 @@ func conflictHint(store *utbstore.Store) string {
 
 // checkSourcesAgainstStore asks every source once more for what follows the store's tip. A source that has nothing newer answers with its own end epoch
 // and the EntryID of that end entry: if the store holds that epoch, the entries must be the same. This catches a source whose history is not newer
-// than the store's (equal, shorter, or leaving the store's history) and that the page loop therefore never compared. A source that is ahead of the
-// store was already reported by the loop (its entries were refused).
+// than the store's (equal, shorter, or leaving the store's history) and that the page loop therefore never compared. A source whose final answer carries entries is checked against the tip, any other
+// status is reported as not comparable.
 func checkSourcesAgainstStore(ctx context.Context, store *utbstore.Store, urls []string, fetch utbPageFunc) []error {
 	var problems []error
 	followed := conflictHint(store)
 	for _, u := range urls {
-		resp, _, err := fetch(ctx, u, store.Tip().Epoch+1, 0)
+		tip := store.Tip().Epoch
+		resp, ents, err := fetch(ctx, u, tip+1, 0)
 		switch {
 		case err != nil:
 			problems = append(problems, fmt.Errorf("%s: could not compare its end with the store: %w", u, err))
 			continue
+		case resp.Status == types.TrustBaseStatusOK && len(ents) > 0:
+			// the source moved on since its pages were read (or has entries the loop never saw): its first entry must follow the store's tip, whatever
+			// its status said before. An honest source that moved forward passes; one on another history does not.
+			if err := followsTip(store, ents[0]); err != nil {
+				problems = append(problems, fmt.Errorf("%s: conflicting history: its entry after the store's tip (epoch %d) does not follow it: %w%s", u, tip, err, followed))
+			}
+			continue
 		case resp.Status != types.TrustBaseStatusNotYetAvailable:
-			continue // ahead of the store: its entries were offered to the store above and any refusal is reported there
+			problems = append(problems, fmt.Errorf("%s: could not compare its end with the store: status %s", u, resp.Status))
+			continue
 		}
 		end := resp.EffectiveEnd
 		if end < store.GenesisEpoch() {

@@ -126,6 +126,8 @@ Without any `--utb-pin-*` flag nothing changes: the entry store is rooted in the
 
 An operator may instead pin a recent entry. The pin is operator trust: the entry whose EntryID you name is a genuine finalized entry of this deployment. The EntryID hashes the whole unsigned entry (members, weights, threshold, start round, predecessor), so the bytes are fixed by it; the entry's own signatures are not examined at the start. Everything after the pin is verified exactly as before (network, next epoch, start round, previous EntryID, strict quorum of the predecessor's members). A source's advertised tip carries no authority.
 
+Sources for `utb-compare` and `utb-sync` are HTTP bases that serve the signed trust-base pages on `GET /api/v1/trustbases`: an aggregator, or a gateway that forwards that route unchanged (the testnet public gateway does). A root's own HTTP route of the same name returns V1 trust bases in another format and is not a source; a root answers over the `GetTrustBase` libp2p stream instead, which these commands do not use.
+
 1. Obtain the EntryID independently (release notes, several operators) and compare the sources:
    `ubft trust-base utb-compare --source URL1 --source URL2 --epoch N --expect-id 0x... --entry-out pin.cbor`.
    Disagreeing, invalid, behind or unreachable sources are an error; the same URL counts once.
@@ -134,7 +136,7 @@ An operator may instead pin a recent entry. The pin is operator trust: the entry
    `ubft trust-base utb-sync` with the same flags and `--source URL`: bounded pages from the pin forward, durable per entry, restart continues. It exits non-zero if any source served a conflicting history, also when another source added entries or the source's history is not longer than the store's (each source's advertised end is compared with the entry the store holds); the store keeps the first history it received, so after a conflict start again with an empty database.
 3. The database never moves silently: opening it with another pin is refused; use the stored pin or a new database. A pinned database has schema 2 and carries a marker under the old genesis key, so a binary from before this feature refuses it ("another genesis is stored") and leaves it untouched.
 
-**A wrong pin.** If the pinned entry is not the real one, a follower may refuse its own sources (their committees are not in the stored history) and stop making progress; the remedy is a new database with the right pin. Compare several sources before pinning.
+**A wrong pin.** If the pinned entry is not the real one, a root-free follower refuses connections to every peer that the stored history lists as a root member, so a wrong pin that lists the follower's own sources cuts it off from them and it stops making progress; the remedy is a new database with the right pin. Compare several sources before pinning.
 
 **The age of the pin is not checked.** An entry carries no authenticated time. The node logs one line saying so at every start: take a recent entry. The approved checkpoint profile will bring an authenticated time, and with it the operator's age limit and the default warning.
 
