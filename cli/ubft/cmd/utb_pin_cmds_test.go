@@ -16,7 +16,6 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
-	"github.com/unicitynetwork/bft-core/core/trustbase/pinage"
 	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/internal/testutils/utbchain"
@@ -281,16 +280,6 @@ func TestPinFlagsValidateAndOpenTheStore(t *testing.T) {
 	_, _, err = openUTBEntryStore(base, genesisFile, genesisID, db, "x", nil)
 	require.ErrorIs(t, err, utbstore.ErrPinnedDB)
 	require.ErrorContains(t, err, "pinned entry")
-}
-
-func TestWithPinRefusalReturnsTheReasonOfARefusedPin(t *testing.T) {
-	err := withPinRefusal(context.Background(), func(ctx context.Context, refuse func(error)) error {
-		refuse(fmt.Errorf("%w: too old", pinage.ErrRefused))
-		<-ctx.Done()
-		return errors.New("shutting down")
-	})
-	require.ErrorIs(t, err, pinage.ErrRefused)
-	require.NoError(t, withPinRefusal(context.Background(), func(context.Context, func(error)) error { return nil }))
 }
 
 // buildAlt builds an alternative entry that is correctly signed by the first three members.

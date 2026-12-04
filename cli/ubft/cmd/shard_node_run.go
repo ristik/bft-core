@@ -637,14 +637,16 @@ func restoreStart(flags *shardNodeRunFlags) (restoreStartup, error) {
 	}
 	return out, nil
 }
-func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(string) bool) error {
-	return withPinRefusal(ctx, func(ctx context.Context, refuse func(error)) error {
-		flags.pinRefuse = refuse
-		return shardNodeRunPinned(ctx, flags, changed)
-	})
-}
-
-func shardNodeRunPinned(ctx context.Context, flags *shardNodeRunFlags, changed func(string) bool) error {
+func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(string) bool) (runErr error) {
+	// a refused UTB pin (pinage) cancels the run with its reason, which is then the run's error
+	ctx, cancelRun := context.WithCancelCause(ctx)
+	defer cancelRun(nil)
+	flags.pinRefuse = func(e error) { cancelRun(e) }
+	defer func() {
+		if cause := context.Cause(ctx); errors.Is(cause, pinage.ErrRefused) {
+			runErr = cause
+		}
+	}()
 	operatorLog := slog.Default() // (a unit test drives this function with no base flags)
 	if flags.baseFlags != nil {
 		operatorLog = operatorLogger(flags.observe)

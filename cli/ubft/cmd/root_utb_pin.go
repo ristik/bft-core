@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -100,17 +99,6 @@ func (f *utbPinFlags) pinGate(store *utbstore.Store, log *slog.Logger, refuse fu
 
 var errPinNotForRoot = errors.New("--utb-pin-* is not supported on a root: a root starts from the genesis round and its epoch handoffs read every entry from the genesis epoch; " +
 	"start the root without a pin (a pinned history serves shard nodes and followers)")
-
-// withPinRefusal runs f with a context that a refused pin cancels; the refusal is then the run's error.
-func withPinRefusal(ctx context.Context, f func(ctx context.Context, refuse func(error)) error) error {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	err := f(ctx, func(e error) { cancel(e) })
-	if cause := context.Cause(ctx); errors.Is(cause, pinage.ErrRefused) {
-		return cause
-	}
-	return err
-}
 
 // utbPinSealObserver is the gate's seal hook, nil without a pin.
 func utbPinSealObserver(g *pinage.Gate) func(*types.UnicitySeal) {
