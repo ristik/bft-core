@@ -22,14 +22,8 @@ func TestUTBProfileMakesTheFallbackConfigurationAUTBEpoch(t *testing.T) {
 		require.True(t, cfg.UTB, "epoch %d", epoch)
 		require.EqualValues(t, votesig.SchemeLegacy, cfg.Scheme)
 	}
-	require.False(t, cfg.UTBFinal)
+	require.False(t, cfg.UTBFinal, "only a bound V3 history selects the final-handoff rule")
 	require.EqualValues(t, 3, cfg.Envelope())
-	s.EnableUTBFinalProfile()
-	for epoch := uint64(1); epoch <= 3; epoch++ {
-		cfg, err = s.SigningConfig(epoch)
-		require.NoError(t, err)
-		require.EqualValues(t, 4, cfg.Envelope(), "epoch %d", epoch)
-	}
 	_, err = s.SigningConfig(9)
 	require.Error(t, err, "an epoch without an installed trust base is still no implicit configuration")
 }

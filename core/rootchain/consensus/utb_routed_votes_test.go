@@ -22,7 +22,9 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
+	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
@@ -57,7 +59,7 @@ type utbWorld4 struct {
 	members []utbchain.Member
 	trust   *types.RootTrustBaseV1
 	genesis *types.RootTrustBaseV2
-	body    epochtrust.TrustBaseBodyV2
+	body    q3format.BodyV3
 	roots   []*utbRoot4
 	faulty  int
 	base    uint64 // the round of the committed endorsed head all roots start from
@@ -80,6 +82,7 @@ type utbRoot4 struct {
 	db     storage.BoltDB
 	orch   *partitions.Orchestration
 	entry  *utbstore.Store
+	q3DB   *memorydb.MemoryDB // the install journal of its verified V3 history
 	cm     *ConsensusManager
 	inbox  []any // its own messages, not yet handled
 	stop   context.CancelFunc
@@ -109,6 +112,8 @@ type utbWorldOptions struct {
 	author     int // of the head
 	now        uint64
 	stake      string                    // distinguishes the body of another attempt
+	weights    []uint64                  // of the old committee, in node-id order; nil: one each
+	disjoint   bool                      // the successor has no member of the old committee
 	selector   func(w *utbWorld4) Leader // nil: the manager's own (legacy policy, the one of a genesis epoch)
 	signing    votesig.Config            // scheme 0: the UTB profile of a genesis epoch (scheme 1)
 	final      bool                      // a root endorses the entry once the handoff is final (#1493), and not with the vote that commits it
@@ -145,7 +150,14 @@ func newUTBWorld4(t *testing.T, o utbWorldOptions) *utbWorld4 {
 	weights := make(epochtrust.WeightSet, len(w.members))
 	for i, m := range w.members {
 		infos[i] = &types.NodeInfo{NodeID: m.ID, SigKey: m.Key, Stake: 1}
-		weights[i] = epochtrust.Member{StakingID: fmt.Sprintf("stake%s-%d", o.stake, i), NodeID: m.ID, ConsensusKey: m.Key, Weight: 1}
+		if o.weights != nil {
+			infos[i].Stake = o.weights[i]
+		}
+		next := m
+		if o.disjoint {
+			next = utbchain.Committee(t, 4+i)[0]
+		}
+		weights[i] = epochtrust.Member{StakingID: fmt.Sprintf("stake%s-%d", o.stake, i), NodeID: next.ID, ConsensusKey: next.Key, Weight: 1}
 	}
 	var err error
 	w.trust, err = types.NewTrustBase(5, infos)
@@ -157,15 +169,22 @@ func newUTBWorld4(t *testing.T, o utbWorldOptions) *utbWorld4 {
 	require.NoError(t, err)
 	predecessor, err := w.trust.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	link, err := epochtrust.FirstV2PredecessorHash(epochtrust.V1Anchor{Version: 1, NetworkID: 5, Epoch: 1, HashIncludingSigs: predecessor})
+	link, err := q3format.Prior{Network: 5, Epoch: 1, BodyVersion: 1, Identity: predecessor}.Hash()
 	require.NoError(t, err)
-	w.body = epochtrust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 2, EarliestActivation: o.activation, Members: weights, RootThreshold: 3, PredecessorHash: link}
+	tuple := q3format.Q3ConfigUTB
+	if o.final {
+		tuple = q3format.Q3ConfigUTBFinal
+	}
+	w.body = q3format.BodyV3{Network: 5, Epoch: 2, EarliestActivation: o.activation, Members: weights, RootThreshold: 3, PredecessorHash: link,
+		StateSummary: bytes.Repeat([]byte{0x22}, 32), Config: tuple(5, [32]byte(predecessor))}
 	candidate, err := handoffstate.D4OperatorCandidateDigest(w.body.Members)
 	require.NoError(t, err)
 	w.body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, predecessor, 0, candidate[:], o.activation)
 	require.NoError(t, w.body.Validate())
 
-	w.o.signing.UTBFinal = o.final // of scheme 1 the manager takes it from its trust-base store
+	if w.o.signing.Scheme == votesig.SchemeDomainBound {
+		w.o.signing.Genesis, w.o.signing.UTBFinal = [32]byte(predecessor), o.final
+	}
 	o = w.o
 	for i, m := range w.members {
 		id, err := peer.Decode(m.ID)
@@ -180,7 +199,7 @@ func newUTBWorld4(t *testing.T, o utbWorldOptions) *utbWorld4 {
 		require.NoError(t, r.db.StoreHandoffBody(id[:], w.body.Encode())) // what executing the Freeze retains
 		s, err := storage.NewFromCheckpoint(crypto.SHA256, head, r.cm.safety.storage.(PersistentStore), r.orch, r.cm.log, storage.GenesisPins{}, storage.ProfileHandoff)
 		require.NoError(t, err)
-		require.NoError(t, s.ConfigureHandoffAuthority(w.trust))
+		require.NoError(t, configureHandoffAuthorities(s, w.trust, nil, r.cm.q3, nil))
 		r.useStore(s)
 		if o.signing.Scheme == votesig.SchemeDomainBound { // the empty block the head's commit certificate is of
 			_, err := s.Add(&drctypes.BlockData{Version: 3, Author: w.members[o.author].ID, Round: o.base + 1, Epoch: 1, Timestamp: w.now, Qc: head.Qc,
@@ -198,6 +217,20 @@ func newUTBWorld4(t *testing.T, o utbWorldOptions) *utbWorld4 {
 	r.cm.processNewRoundEvent(w.ctx)
 	r.settle()
 	return w
+}
+
+// utbAuthority is the verified V3 history of a root, as production binds it. A world of the domain-bound scheme signs its genesis epoch like an
+// activated one, which no history does: so the committee and its genesis are the same in both schemes.
+type utbAuthority struct {
+	*q3active.Runtime
+	genesis votesig.Config
+}
+
+func (a utbAuthority) Signing(epoch uint64) (votesig.Config, error) {
+	if a.genesis.Scheme == votesig.SchemeDomainBound && epoch == 1 {
+		return a.genesis, nil
+	}
+	return a.Runtime.Signing(epoch)
 }
 
 var utbEmptyDatabases = sync.OnceValue(func() map[string][]byte {
@@ -249,13 +282,13 @@ func (r *utbRoot4) open(o utbWorldOptions) {
 	r.trust, err = tbstore.NewTrustBaseStore(memorydb.New(), obs.Logger())
 	require.NoError(t, err)
 	require.NoError(t, r.trust.Store(w.trust))
-	if o.signing.Scheme == votesig.SchemeDomainBound {
-		require.NoError(t, r.trust.ActivateSigning(1, o.signing))
-	} else if o.final {
-		r.trust.EnableUTBFinalProfile()
-	} else {
-		r.trust.EnableUTBProfile()
+	if r.q3DB == nil {
+		r.q3DB = memorydb.New()
 	}
+	rt, err := q3active.New(q3active.Config{DB: r.q3DB, Genesis: w.trust, UTBGenesis: true, UTBFinal: o.final})
+	require.NoError(t, err)
+	authority := utbAuthority{Runtime: rt, genesis: o.signing}
+	require.NoError(t, r.trust.BindSigningAuthority(authority))
 	history, err := trusthistorystore.Open(context.Background(), memorydb.New(), w.trust, sha256.Sum256([]byte("utb-routed")), trustactivation.Verifier{})
 	require.NoError(t, err)
 	params := *NewConsensusParams()
@@ -263,7 +296,7 @@ func (r *utbRoot4) open(o utbWorldOptions) {
 	params.NetworkProfileVersion = storage.ProfileHandoff
 	db := utbDecisions{BoltDB: r.db, signed: r.signed}
 	r.cm, err = NewConsensusManager(r.id, r.trust, r.orch, r, w.members[r.i].Signer, db, obs, storage.GenesisPins{}, WithConsensusParams(params),
-		WithRecoveryProfile2(history), WithUTBStore(r.entry))
+		WithRecoveryProfile2(history), WithUTBStore(r.entry), WithQ3(authority))
 	require.NoError(t, err)
 	if !r.opened {
 		require.NoError(t, r.orch.InitGenesisShardConfigs(&types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
@@ -427,7 +460,6 @@ func (w *utbWorld4) restart(i int) {
 	r.stop()
 	r.down = false
 	r.open(w.o)
-	require.NoError(w.t, r.cm.blockStore().ConfigureHandoffAuthority(w.trust))
 	w.notef("root %d restarts", i)
 	r.start()
 }
@@ -571,7 +603,7 @@ func (r *utbRoot4) resolved() bool {
 func (w *utbWorld4) entryOf(c *handoffstate.ControlState) ([]byte, handoffstate.OrderedHandoffRecord) {
 	record, err := storage.DecodeOrderedHandoffRecord(c.RecordBytes)
 	require.NoError(w.t, err)
-	e, err := utb.BuildUnsigned(w.genesis, utb.FromBodyV2(w.body, record.ActivationRound))
+	e, err := utb.BuildUnsigned(w.genesis, utb.FromWeightSet(5, 2, record.ActivationRound, w.body.Members, w.body.RootThreshold, w.body.StateSummary, w.body.ChangeRecordHash))
 	require.NoError(w.t, err)
 	raw, err := e.SigBytes()
 	require.NoError(w.t, err)
@@ -785,13 +817,16 @@ const utbAll = 0b1111
 func has(mask uint8, i int) bool { return mask&(1<<i) != 0 }
 
 // play runs the schedule from the first round after the head.
-func (w *utbWorld4) play(schedule []utbRound) {
+func (w *utbWorld4) play(schedule []utbRound) { w.playFrom(0, schedule) }
+
+// playFrom goes on with the schedule after its first rounds have been played.
+func (w *utbWorld4) playFrom(done int, schedule []utbRound) {
 	first := w.base + 1
 	if w.o.signing.Scheme == votesig.SchemeDomainBound {
 		first++ // the empty block that commits the head is in the round after it
 	}
-	for i, s := range schedule {
-		round := first + uint64(i)
+	for i, s := range schedule[done:] {
+		round := first + uint64(done+i)
 		toFaulty := func(e *utbEnvelope) bool { return e.kind == "vote" && e.to == w.faulty }
 		w.pump(func(e *utbEnvelope) bool { return e.kind == "proposal" && e.round == round && has(s.proposal, e.to) })
 		w.pump(func(e *utbEnvelope) bool {

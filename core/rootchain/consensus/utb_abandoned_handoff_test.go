@@ -60,7 +60,7 @@ func utbAbandonedOrdering() []utbRound {
 
 // utbLegacyWorld is a head in round 40 and a time at which C elects F.
 func utbLegacyWorld(t *testing.T, change func(*utbWorldOptions)) *utbWorld4 {
-	o := utbWorldOptions{faulty: utbF, base: 40, freeze: 38, activation: 46, author: utbD, now: 4102444802}
+	o := utbWorldOptions{faulty: utbF, base: 40, freeze: 38, activation: 46, author: utbD, now: 4102444810}
 	if change != nil {
 		change(&o)
 	}
@@ -78,7 +78,11 @@ func (w *utbWorld4) trace() {
 func TestUTBAbandonedOrderingGetsAQuorum(t *testing.T) {
 	eachEndorsementRule(t, func(t *testing.T, final bool) *utbWorld4 {
 		w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.final = final })
-		w.play(utbAbandonedOrdering())
+		w.play(utbAbandonedOrdering()[:1])
+		elected, err := w.roots[utbC].cm.leaderSelector.GetLeaderForRound(43)
+		require.NoError(t, err)
+		require.Equal(t, utbF, w.index(elected), "premise: C gives its vote for round 42 to F")
+		w.playFrom(1, utbAbandonedOrdering())
 		require.True(t, w.settleHandoff())
 		w.trace()
 		require.Len(t, w.committed, 1, "the handoff commits once")
@@ -118,7 +122,7 @@ func requireAbandoned(t *testing.T, w *utbWorld4, collected bool) {
 // attempt with another body then commits, and the two entries have the same predecessor.
 func TestUTBAbortedHandoffGetsAQuorum(t *testing.T) {
 	eachEndorsementRule(t, func(t *testing.T, final bool) *utbWorld4 {
-		w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.freeze, o.now, o.final = 20, 4102444800, final }) // it expires in round 45
+		w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.freeze, o.final = 20, final }) // it expires in round 45
 		w.play(utbAbandonedOrdering())
 		require.True(t, w.settleHandoff())
 		w.trace()

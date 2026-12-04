@@ -77,10 +77,10 @@ func TestActivationProofNeedsTheLaterEndorsementCertificate(t *testing.T) {
 	_, _, err = handoff.VerifyActivationProof(onlyFinal, f.Old, cfg)
 	require.ErrorIs(t, err, handoff.ErrNotEndorsed)
 	first := f.Snapshot.ShardInfo[0]
-	_, err = handoffdelivery.VerifySigning(handoffdelivery.Bundle{Proof: onlyFinal, Body: f.Body, Snapshot: f.Snapshot}, f.Old, cfg, first.Partition, first.Shard, first.ShardConfHash)
-	require.ErrorIs(t, err, handoff.ErrNotEndorsed, "a bundle installs an epoch")
-	_, err = handoffdelivery.VerifySigning(handoffdelivery.Bundle{Proof: f.Proof, Body: f.Body, Snapshot: f.Snapshot}, f.Old, cfg, first.Partition, first.Shard, first.ShardConfHash)
-	require.NoError(t, err)
+	for _, p := range []handoff.OldCommitProof{onlyFinal, f.Proof} {
+		_, err = handoffdelivery.VerifySigning(handoffdelivery.Bundle{Proof: p, Body: f.Body, Snapshot: f.Snapshot}, f.Old, cfg, first.Partition, first.Shard, first.ShardConfHash)
+		require.ErrorIs(t, err, handoff.ErrFinalNeedsV3, "a V2 bundle does not install the successor of such an epoch, whatever its proof")
+	}
 
 	for name, mut := range map[string]func(p *handoff.OldCommitProof){
 		"the commit certificate itself as the endorsement": func(p *handoff.OldCommitProof) { p.Endorsement = p.CommitQC },

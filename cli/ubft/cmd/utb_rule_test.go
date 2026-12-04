@@ -45,18 +45,19 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 
 	for _, tc := range []struct {
 		name, pin string
-		utb       bool
+		utb, v3   bool
 		final, ok bool
 	}{
-		{"no pin", "", true, false, true},
-		{"no pin, no profile", "", false, false, true},
-		{"the committing-vote tuple", committing, true, false, true},
-		{"the final-handoff tuple", final, true, true, true},
-		{"a pin without the profile", final, false, false, false},
-		{"a malformed pin", "0x12", true, false, false},
-		{"another deployment's tuple", "0x" + string(bytesHex(make([]byte, 32))), true, false, false},
+		{"no pin", "", true, true, false, true},
+		{"no pin, no profile", "", false, false, false, true},
+		{"the committing-vote tuple", committing, true, false, false, true},
+		{"the final-handoff tuple", final, true, true, true, true},
+		{"the final-handoff tuple without the V3 rules", final, true, false, false, false},
+		{"a pin without the profile", final, false, true, false, false},
+		{"a malformed pin", "0x12", true, true, false, false},
+		{"another deployment's tuple", "0x" + string(bytesHex(make([]byte, 32))), true, true, false, false},
 	} {
-		got, err := utbFinalRule(tb, tc.utb, tc.pin)
+		got, err := utbFinalRule(tb, tc.utb, tc.v3, tc.pin)
 		require.Equal(t, tc.ok, err == nil, "%s: %v", tc.name, err)
 		require.Equal(t, tc.final, got, tc.name)
 	}
@@ -67,7 +68,7 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 		cfg, err := rt.Signing(1)
 		require.NoError(t, err)
 		require.Equal(t, rule, cfg.UTBFinal)
-		cfg, err = freshnessSigning(nil, true, rule, tb)(1)
+		cfg, err = freshnessSigning(rt, true, tb)(1)
 		require.NoError(t, err)
 		require.Equal(t, rule, cfg.UTBFinal)
 	}

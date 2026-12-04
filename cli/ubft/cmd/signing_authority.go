@@ -488,7 +488,7 @@ func (flags *signingAuthorityRunFlags) lineageOptions(log interface {
 	}
 	// what the lineage starts from, stated at start: a UTB chain's first activation extends only a lineage pinned with --lineage-utb-genesis (#1091)
 	log.Info("signing authority lineage pinned", "genesis", hex.EncodeToString(id), "network", genesis.NetworkID, "utbGenesis", flags.LineageUTB)
-	final, err := utbFinalRule(genesis, flags.LineageUTB, flags.LineageConfigID)
+	final, err := utbFinalRule(genesis, flags.LineageUTB, true, flags.LineageConfigID)
 	if err != nil {
 		return nil, err
 	}

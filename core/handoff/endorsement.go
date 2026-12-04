@@ -15,6 +15,10 @@ import (
 // from it, and the old committee goes on voting until the endorsement exists (#1493). Every other fault of a proof is ErrProof.
 var ErrNotEndorsed = errors.New("the handoff is final, its successor trust-base entry is not endorsed yet")
 
+// ErrFinalNeedsV3 refuses the final-handoff endorsement rule (votesig.Config.UTBFinal) for anything of the V2 handoff: its bodies, installer, delivery and
+// history. The rule exists only on a chain with the V3 rules from the genesis epoch on, whose history checks the endorsed entry itself.
+var ErrFinalNeedsV3 = errors.New("the final-handoff endorsement rule needs the V3 rules from the genesis epoch on")
+
 // The two wire forms of a proof. A proof without an endorsement certificate is the six-item array it always was; the seventh item is never null.
 type commitProofWire struct {
 	_           struct{} `cbor:",toarray"`

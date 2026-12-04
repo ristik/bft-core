@@ -7,12 +7,8 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/handoff"
-	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
-	"github.com/unicitynetwork/bft-core/core/trustbase"
-	"github.com/unicitynetwork/bft-core/core/trustbase/store"
-	"github.com/unicitynetwork/bft-core/internal/testutils/handoffbundle"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
 
@@ -66,29 +62,6 @@ func TestInstallVerifiedEpochOfTheFinalRuleNeedsBothProofs(t *testing.T) {
 	stored, err := r.manager.utbStore.Entry(2)
 	require.NoError(t, err)
 	require.NoError(t, stored.VerifySuccessor(genesis))
-}
-
-func TestRetainInstalledUTBOfTheFinalRuleForAV2Bundle(t *testing.T) {
-	f, genesis, successor := handoffbundle.WithUTBFinal(t, handoffbundle.New(t))
-	cfg := votesig.Config{Scheme: votesig.SchemeLegacy, Network: uint64(f.Old.NetworkID), UTB: true, UTBFinal: true}
-	id, err := genesis.EntryID()
-	require.NoError(t, err)
-	s, err := utbstore.Open(memorydb.New(), genesis, id)
-	require.NoError(t, err)
-	x := &ConsensusManager{utbStore: s}
-	facts := utb.FromBodyV2(f.Body, f.Proof.Record.ActivationRound)
-
-	onlyFinal := f.Proof
-	onlyFinal.Endorsement = nil
-	require.ErrorIs(t, x.retainInstalledUTB(1, cfg, onlyFinal, facts), ErrUTBMismatch)
-	require.ErrorIs(t, x.checkInstalledUTB(1, cfg, f.Proof, utb.FromBodyV2(f.Body, f.Proof.Record.ActivationRound+1)), ErrUTBMismatch)
-	require.EqualValues(t, 1, s.Tip().Epoch)
-	require.NoError(t, x.retainInstalledUTB(1, cfg, f.Proof, facts))
-	stored, err := s.Entry(2)
-	require.NoError(t, err)
-	want, _ := successor.EntryID()
-	got, _ := stored.EntryID()
-	require.Equal(t, want, got)
 }
 
 // The evidence a root assembles carries the retained certificate, and is the fixture's own proof byte for byte.

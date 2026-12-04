@@ -20,6 +20,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
+	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network"
@@ -407,6 +408,9 @@ func NewConsensusManager(
 		log.Warn("legacy proposal signing fenced until a successor epoch", "epoch", legacyEpoch)
 	} else if err != nil {
 		return nil, fmt.Errorf("reading durable proposal record: %w", err)
+	}
+	if cfg, err := trustBaseStore.SigningConfig(trustBase.Epoch); err == nil && cfg.UTBFinal && optional.Q3 == nil {
+		return nil, fmt.Errorf("epoch %d: %w", trustBase.Epoch, handoff.ErrFinalNeedsV3)
 	}
 	if err := checkStoredEndorsementRule(bStore.GetHighQc(), trustBaseStore.SigningConfig); err != nil {
 		return nil, err

@@ -196,7 +196,10 @@ func (x *ConsensusManager) checkEpochBundle(incoming handoffdelivery.Bundle) (ch
 	if err != nil {
 		return checkedEpochBundle{}, fmt.Errorf("old root trust lineage: %w", err)
 	}
-	verified, _, err := handoff.VerifyActivationProof(proof, old, oldSigning)
+	if oldSigning.UTBFinal {
+		return checkedEpochBundle{}, fmt.Errorf("old handoff commit proof: %w", handoff.ErrFinalNeedsV3)
+	}
+	verified, err := handoff.VerifyOldCommitProofSigning(proof, old, oldSigning)
 	if err != nil {
 		return checkedEpochBundle{}, fmt.Errorf("old handoff commit proof: %w", err)
 	}
@@ -223,11 +226,6 @@ func (x *ConsensusManager) checkEpochBundle(incoming handoffdelivery.Bundle) (ch
 	}
 	projected.StateHash = bytes.Clone(body.StateSummary)
 	projected.ChangeRecordHash = bytes.Clone(body.ChangeRecordHash)
-	if oldSigning.UTBFinal {
-		if err := x.checkInstalledUTB(proof.Record.Epoch, oldSigning, proof, utb.FromBodyV2(body, g.Start)); err != nil {
-			return checkedEpochBundle{}, fmt.Errorf("signed trust-base entry: %w", err)
-		}
-	}
 	bodyID := body.Identity()
 	interval := trust.TrustInterval{Body: body, Activation: trust.ActivatedTrustBase{
 		BodyIdentity: bodyID[:], EpochStart: g.Start, ActivationCommitID: bytes.Clone(verified.RecordID[:])}}
@@ -358,12 +356,8 @@ func (x *ConsensusManager) HandoffBundle(_ context.Context, epoch uint64) (*hand
 	if err != nil {
 		return nil, err
 	}
-	endorsement, err := x.handoffEndorsement(epoch)
-	if err != nil {
-		return nil, errors.Join(handoffdelivery.ErrBundle, err)
-	}
 	bundle := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Profile: handoffstate.D4Profile,
-		Record: record, Control: *head.Control, ControlPath: path, CommitQC: head.CommitQc, Endorsement: endorsement}, Body: body, Snapshot: head,
+		Record: record, Control: *head.Control, ControlPath: path, CommitQC: head.CommitQc}, Body: body, Snapshot: head,
 		Candidate: candidate}
 	old, err := x.trustBaseStore.GetByEpoch(record.Epoch)
 	if err != nil || len(head.ShardInfo) == 0 {

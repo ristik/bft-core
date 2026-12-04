@@ -2,7 +2,6 @@ package consensus
 
 import (
 	"context"
-	"crypto"
 	"errors"
 	"testing"
 	"time"
@@ -14,11 +13,12 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffdelivery "github.com/unicitynetwork/bft-core/core/handoff/delivery"
-	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
-	"github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/internal/testutils/handoffbundle"
+	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -191,81 +191,23 @@ func TestTheRuntimeInstallsAndRecoversOnlyTheCompletePackage(t *testing.T) {
 	require.NoError(t, r.rt.Gate(ctx, f.Claim))
 }
 
-// The V2 installer, with the check its operator path runs on each peer's answer.
-func TestTheV2InstallerNeedsBothProofs(t *testing.T) {
-	replicas, _, _ := newAnchorReplicas(t, 4)
-	var source *anchorReplica
-	for id, replica := range replicas {
-		if replica.oldSigners[id.String()] != nil {
-			source = replica
-			break
-		}
-	}
-	require.NotNil(t, source)
-	old, err := source.store.GetByEpoch(1)
-	require.NoError(t, err)
-	var complete handoffdelivery.Bundle
-	raw, err := types.Cbor.Marshal(handoffdelivery.Bundle{Proof: source.proof, Body: source.body, Snapshot: source.oldHead})
-	require.NoError(t, err)
-	require.NoError(t, types.Cbor.Unmarshal(raw, &complete))
-	genesis, err := utb.BuildUnsigned(nil, utb.FromProjection(old))
-	require.NoError(t, err)
-	commit := complete.Proof.CommitQC
-	commit.Envelope = votesig.EnvelopeUTBFinal
-	complete.Snapshot.CommitQc = commit
-	endorse := func(activation uint64) *drctypes.QuorumCert {
-		entry, err := utb.BuildUnsigned(genesis, utb.FromBodyV2(source.body, activation))
-		require.NoError(t, err)
-		unsigned, err := entry.SigBytes()
-		require.NoError(t, err)
-		vote, seal := *commit.VoteInfo, *commit.LedgerCommitInfo
-		vote.RoundNumber, vote.ParentRoundNumber, seal.RootChainRoundNumber = vote.RoundNumber+1, vote.ParentRoundNumber+1, seal.RootChainRoundNumber+1
-		seal.PreviousHash, err = vote.Hash(crypto.SHA256)
-		require.NoError(t, err)
-		seal.Signatures = nil
-		message, err := seal.SigBytes()
-		require.NoError(t, err)
-		qc := &drctypes.QuorumCert{VoteInfo: &vote, LedgerCommitInfo: &seal, Signatures: map[string]hex.Bytes{}, Envelope: votesig.EnvelopeUTBFinal,
-			UTB: &drctypes.UTBCertificate{Unsigned: unsigned, Signatures: map[string]hex.Bytes{}}}
-		for id, signer := range source.oldSigners {
-			qc.Signatures[id], err = signer.SignBytes(message)
-			require.NoError(t, err)
-			qc.UTB.Signatures[id], err = signer.SignBytes(unsigned)
-			require.NoError(t, err)
-		}
-		return qc
-	}
-	entries := openGenesisUTBStore(t, memorydb.New(), old)
-	cm := stoppedHandoffReplicaWith(t, source, func(trust *tbstore.TrustBaseStore) []Option {
-		trust.EnableUTBFinalProfile()
-		return []Option{WithUTBStore(entries)}
-	})
-	for name, tc := range map[string]struct {
-		endorsement *drctypes.QuorumCert
-		want        error
-	}{"only H": {nil, handoff.ErrNotEndorsed}, "another entry": {endorse(source.proof.Record.ActivationRound + 1), ErrUTBMismatch}} {
-		bad := complete
-		bad.Proof.Endorsement = tc.endorsement
-		require.ErrorIs(t, cm.CheckEpochBundle(bad), tc.want, name)
-		_, err = cm.InstallEpochBundle(bad)
-		require.ErrorIs(t, err, tc.want, name)
-		require.Nil(t, cm.epochAnchor, name)
-		require.EqualValues(t, 1, entries.Tip().Epoch, name)
-	}
-	complete.Proof.Endorsement = endorse(source.proof.Record.ActivationRound)
-	require.NoError(t, cm.CheckEpochBundle(complete))
-	require.EqualValues(t, 1, entries.Tip().Epoch, "the check publishes nothing")
-	_, err = cm.InstallEpochBundle(complete)
-	require.NoError(t, err)
-	require.NotNil(t, cm.epochAnchor)
-	stored, err := entries.Entry(2)
-	require.NoError(t, err)
-	require.NoError(t, stored.VerifySuccessor(genesis))
+// The rule exists only with the V3 rules from the genesis epoch on: a root without the verified V3 history does not start under it, and nothing of the V2
+// installer or delivery takes a package of such a chain, complete or not.
+func TestTheFinalRuleNeedsTheV3Rules(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
+	r := openAlone(t, f, 0, nil)
+	v2 := handoffbundle.New(t)
+	bundle := handoffdelivery.Bundle{Proof: f.Proof, Body: v2.Body, Snapshot: f.Snapshot}
+	require.ErrorIs(t, r.manager.CheckEpochBundle(bundle), handoff.ErrFinalNeedsV3)
+	_, err := r.manager.InstallEpochBundle(bundle)
+	require.ErrorIs(t, err, handoff.ErrFinalNeedsV3)
+	requireOldEpoch(t, r, "a V2 package")
 
-	// the package is archived whole, so this root serves it to a successor that asks later
-	served, err := cm.HandoffBundle(context.Background(), 2)
-	require.NoError(t, err)
-	require.NotNil(t, served.Proof.Endorsement)
+	params := *NewConsensusParams()
+	params.NetworkProfileVersion = storage.ProfileHandoff
+	_, err = NewConsensusManager(r.id(), r.trust, r.orchestration, r.net, r.node.Signer, *r.db, testobservability.Default(t), storage.GenesisPins{},
+		WithConsensusParams(params), WithRecoveryProfile2(r.history), WithUTBStore(r.manager.utbStore))
+	require.ErrorIs(t, err, handoff.ErrFinalNeedsV3)
 }
 
 // A root whose database was written under one endorsement rule does not start under the other.

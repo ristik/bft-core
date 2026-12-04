@@ -53,18 +53,11 @@ type anchorReplica struct {
 
 func stoppedHandoffReplica(t *testing.T, source *anchorReplica) *ConsensusManager {
 	t.Helper()
-	return stoppedHandoffReplicaWith(t, source, func(*tbstore.TrustBaseStore) []Option { return nil })
-}
-
-// stoppedHandoffReplicaWith lets configure set the deployment's profile on the trust-base store and add manager options before the manager is built.
-func stoppedHandoffReplicaWith(t *testing.T, source *anchorReplica, configure func(*tbstore.TrustBaseStore) []Option) *ConsensusManager {
-	t.Helper()
 	old, err := source.store.GetByEpoch(1)
 	require.NoError(t, err)
 	trust, err := tbstore.NewTrustBaseStore(memorydb.New(), testobservability.Default(t).Logger())
 	require.NoError(t, err)
 	require.NoError(t, trust.Store(old))
-	options := configure(trust)
 	obs := testobservability.Default(t)
 	db, err := storage.NewBoltStorage(filepath.Join(t.TempDir(), "before-install.db"), storage.WithNoSync())
 	require.NoError(t, err)
@@ -72,13 +65,13 @@ func stoppedHandoffReplicaWith(t *testing.T, source *anchorReplica, configure fu
 	bodyID := source.body.Identity()
 	require.NoError(t, db.StoreHandoffBody(bodyID[:], source.body.Encode()))
 	identity := sha256.Sum256([]byte("bundle-order-test"))
-	history, err := trusthistorystore.Open(context.Background(), memorydb.New(), old, identity, trustactivation.Verifier{Signing: trust.SigningConfig})
+	history, err := trusthistorystore.Open(context.Background(), memorydb.New(), old, identity, trustactivation.Verifier{})
 	require.NoError(t, err)
 	params := *NewConsensusParams()
 	params.NetworkProfileVersion = storage.ProfileHandoff
 	id := source.manager.id
 	cm, err := NewConsensusManager(id, trust, source.manager.orchestration, testnetwork.NewRootMockNetwork(),
-		source.oldSigners[id.String()], db, obs, storage.GenesisPins{}, append(options, WithConsensusParams(params), WithRecoveryProfile2(history))...)
+		source.oldSigners[id.String()], db, obs, storage.GenesisPins{}, WithConsensusParams(params), WithRecoveryProfile2(history))
 	require.NoError(t, err)
 	var newStore *storage.BlockStore
 	newStore, err = storage.NewFromCheckpoint(crypto.SHA256, source.oldHead, db, source.manager.orchestration, obs.Logger(), storage.GenesisPins{}, storage.ProfileHandoff)

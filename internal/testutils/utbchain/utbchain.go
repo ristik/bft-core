@@ -30,9 +30,13 @@ type Chain struct {
 	Entries [][]byte
 }
 
-func Committee(t *testing.T) []Member {
+// Committee is the members of the given key numbers, or the committee of four.
+func Committee(t *testing.T, keys ...int) []Member {
+	if keys == nil {
+		keys = []int{0, 1, 2, 3}
+	}
 	var out []Member
-	for i := 0; i < 4; i++ {
+	for _, i := range keys {
 		s, err := abcrypto.NewInMemorySecp256K1SignerFromKey(bytes.Repeat([]byte{byte(i + 1)}, 32))
 		require.NoError(t, err)
 		v, _ := s.Verifier()

@@ -165,16 +165,15 @@ func TestEveryRuntimeAShardOrRootBuildsTakesTheProfileFlag(t *testing.T) {
 	root, err := os.ReadFile("root_q3.go")
 	require.NoError(t, err)
 	require.Contains(t, string(root), "UTBGenesis: utbGenesis, UTBFinal: utbFinal")
-	require.Equal(t, 2, bytes.Count(shard, []byte("UTBFinal: utbFinal, MemberCeiling")))
-	require.Contains(t, string(shard), "shardnode.WithUTBFinalProfile()")
+	require.Equal(t, 1, bytes.Count(shard, []byte("UTBFinal: utbFinal, MemberCeiling")), "only the V3 lane runs the final-handoff rule")
 }
 
 // The bootstrap frontier requester verifies the QCs by the signing configuration of the root epoch: a UTB shard without the Q3 runtime (profile 2 only) must not fall back to the
 // plain legacy scheme (every QC of the UTB envelope was rejected as unauthenticated).
 func TestFreshnessSigningFollowsTheProfileOfTheShard(t *testing.T) {
 	anchor := &types.RootTrustBaseV1{NetworkID: 3}
-	require.Nil(t, freshnessSigning(nil, false, false, anchor), "no Q3 runtime and no UTB profile: the requester's plain legacy default")
-	f := freshnessSigning(nil, true, false, anchor)
+	require.Nil(t, freshnessSigning(nil, false, anchor), "no Q3 runtime and no UTB profile: the requester's plain legacy default")
+	f := freshnessSigning(nil, true, anchor)
 	require.NotNil(t, f)
 	cfg, err := f(1)
 	require.NoError(t, err)

@@ -377,14 +377,11 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if flags.B1Registry && !flags.Q3Lane {
 		return errors.New("b1-registry requires q3-lane")
 	}
-	utbFinal, err := utbFinalRule(trustBase, flags.UTBGenesisFile != "", flags.UTBProtocolConfigID)
+	utbFinal, err := utbFinalRule(trustBase, flags.UTBGenesisFile != "", flags.Q3Lane, flags.UTBProtocolConfigID)
 	if err != nil {
 		return err
 	}
-	switch { // the first voting epoch is a UTB epoch whether or not a verified Q3 history later takes over the answers
-	case utbFinal:
-		trustBaseStore.EnableUTBFinalProfile()
-	case flags.UTBGenesisFile != "":
+	if flags.UTBGenesisFile != "" { // the first voting epoch is a UTB epoch whether or not a verified Q3 history later takes over the answers
 		trustBaseStore.EnableUTBProfile()
 	}
 	var q3rt *q3active.Runtime

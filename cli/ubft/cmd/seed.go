@@ -382,7 +382,7 @@ func seedRestorePinCmd() *cobra.Command {
 				}
 				raws = append(raws, raw)
 			}
-			final, err := utbFinalRule(genesis, !noUTB, configID)
+			final, err := utbFinalRule(genesis, !noUTB, true, configID)
 			if err != nil {
 				return err
 			}

@@ -30,8 +30,6 @@ type signingRegistry struct {
 	// utb marks a deployment of the signed trust-base entry profile that has no verified Q3 history: every epoch's fallback configuration is then the
 	// legacy scheme with the UTB envelope, from the first voting epoch. A bound authority (the Q3 history) answers for itself.
 	utb bool
-	// utbFinal is the endorsement rule of that deployment (votesig.Config.UTBFinal); set only with utb.
-	utbFinal bool
 }
 
 // EnableUTBProfile makes the legacy-scheme fallback configuration of every epoch a UTB epoch. It is set once at start-up from the deployment's pinned
@@ -39,14 +37,6 @@ type signingRegistry struct {
 func (s *TrustBaseStore) EnableUTBProfile() {
 	s.mu.Lock()
 	s.signing.utb = true
-	s.mu.Unlock()
-	s.bumpVerifyGeneration()
-}
-
-// EnableUTBFinalProfile is EnableUTBProfile for a deployment whose epochs endorse the successor entry only once the handoff is final (#1493).
-func (s *TrustBaseStore) EnableUTBFinalProfile() {
-	s.mu.Lock()
-	s.signing.utb, s.signing.utbFinal = true, true
 	s.mu.Unlock()
 	s.bumpVerifyGeneration()
 }
@@ -160,5 +150,5 @@ func (s *TrustBaseStore) SigningConfig(epoch uint64) (votesig.Config, error) {
 			return s.signing.byEpoch[e], nil
 		}
 	}
-	return votesig.Config{Scheme: votesig.SchemeLegacy, Network: uint64(tb.NetworkID), UTB: s.signing.utb, UTBFinal: s.signing.utbFinal}, nil
+	return votesig.Config{Scheme: votesig.SchemeLegacy, Network: uint64(tb.NetworkID), UTB: s.signing.utb}, nil
 }
