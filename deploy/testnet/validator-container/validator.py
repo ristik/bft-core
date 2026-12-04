@@ -336,8 +336,10 @@ def check_pin_age(a, pin):
         print(f'warning: {message}', file=sys.stderr, flush=True)
 
 
-def import_checkpoint(checkpoint, pin):
+def import_checkpoint(checkpoint, pin, limit):
     target = ureth_dir()
+    if target.is_symlink():
+        raise ValueError('checkpoint execution destination must be a real directory')
     if target.exists():
         return  # the shard restore checks the client's exact head and finality before admitting N
     stage = HOME/'.checkpoint-execution'
@@ -357,7 +359,7 @@ def import_checkpoint(checkpoint, pin):
         print(f"importing certified checkpoint at block {pin['height']}", flush=True)
         command(BINARIES['unicity-reth'], 'checkpoint-import', '--chain', RELEASE/'genesis.json', '--datadir', imported,
                 '--input', checkpoint/'state', '--trusted-hash', pin['blockHash'], '--admission', HOME/'seed-pin.admission.json',
-                '--max-input-bytes', 64 << 30, *execution, timeout=3600)
+                '--max-input-bytes', limit, *execution, timeout=3600)
         print(f'checkpoint state import completed in {time.monotonic() - started:.1f} s', flush=True)
     imported.rename(target)
     with directory(HOME) as parent:
@@ -380,12 +382,16 @@ def init_checkpoint(a, pins):
         check_pin_age(a, selection['pin'])
     else:
         checkpoint = HOME/'checkpoint-seed'
+        limit = getattr(a, 'max_checkpoint_bytes', None) or selection.get('maxBytes', 64 << 30)
+        if selection.get('maxBytes') != limit:
+            selection['maxBytes'] = limit
+            write(marker, json.dumps(selection).encode())
         flags = ['--utb-genesis-id', pins['utb_genesis_id'], '--full-shard-conf', RELEASE/'full-shard-conf.json',
                  '--trust-base', RELEASE/'trust-base.json']
         if not checkpoint.exists():
             started = time.monotonic()
             ubft('seed', 'fetch', '--checkpoint', '--from', getattr(a, 'seed_url', None) or selection['source'],
-                 '--out', checkpoint, *flags, timeout=1860)
+                 '--out', checkpoint, '--max-checkpoint-bytes', limit, *flags, timeout=1860)
             print(f'checkpoint download completed in {time.monotonic() - started:.1f} s', flush=True)
         with tempfile.TemporaryDirectory(prefix='.checkpoint-pin-', dir=HOME) as temp:
             prefix = Path(temp)/'seed-pin'
@@ -396,7 +402,7 @@ def init_checkpoint(a, pins):
             check_pin_age(a, pin)
             for name in ('seed-pin.uc.cbor', 'seed-pin.tr.cbor', 'seed-pin.admission.json'):
                 write(HOME/name, (Path(temp)/name).read_bytes())
-        import_checkpoint(checkpoint, pin)
+        import_checkpoint(checkpoint, pin, limit)
         evm = evm_dir()
         if not evm.exists():
             with tempfile.TemporaryDirectory(prefix='.checkpoint-shard-', dir=HOME) as temp:
@@ -1383,6 +1389,7 @@ def main():
     p.add_argument('--seed-url', help='static checkpoint catalog URL (follow defaults to the release URL plus /checkpoints)')
     p.add_argument('--full-replay', action='store_true', help='use the full replay startup path and its surviving signing authority')
     p.add_argument('--max-pin-age', type=int, metavar='DAYS', help='refuse a checkpoint without independent pin confirmation within DAYS')
+    p.add_argument('--max-checkpoint-bytes', type=int, help='maximum bytes in the downloaded checkpoint (default 64 GiB)')
     p.add_argument('--ports', type=int, nargs=3, default=(27652, 29252, 31452))
     p.add_argument('--announce-addresses', help='a reachable IPv4 multiaddress prefix, e.g. /ip4/192.0.2.10')
     p.add_argument('--root-epoch', type=int, help='override the initial root epoch hint')
@@ -1400,6 +1407,8 @@ def main():
         p.error('--seed-url selects checkpoint startup during init or follow')
     if a.max_pin_age is not None and a.max_pin_age <= 0:
         p.error('--max-pin-age requires a positive number of days')
+    if a.max_checkpoint_bytes is not None and not 0 < a.max_checkpoint_bytes <= 64 << 30:
+        p.error('--max-checkpoint-bytes requires a positive byte limit of at most 64 GiB')
     if checkpoint_start().exists() and a.full_replay:
         p.error('full replay requires a fresh volume; this volume has a certified checkpoint selection')
     if checkpoint_start().exists() and a.action not in ('follow', 'init', 'run', 'status'):
