@@ -1,6 +1,6 @@
 # H6 Freeze/Commit expiry rehearsal
 
-Run this on a Linux dev host with Docker Compose, passwordless `sudo`, `nsenter`, Go, Python 3, `jq`, `curl`, and Foundry. Use a reserved private slot, 2 or 3. The launcher takes the shared `scripts/lane-slot.sh` lock, creates a new generation with four validators and a new chain ID, and publishes only the three slot-offset loopback ports. Its captcha fixture is local and the signer is never started. It tears down its own Compose project and releases the slot after checking for leftover containers and networks.
+Run this on a Linux dev host with Docker Compose, passwordless `sudo`, `nsenter`, Go with cgo and a C compiler, Python 3, `jq`, `curl`, and Foundry. Use a reserved private slot, 2 or 3. The launcher takes the shared `scripts/lane-slot.sh` lock, creates a new generation with four validators and a new chain ID, and publishes only the three slot-offset loopback ports. Its captcha fixture is local and the signer is never started. It tears down its own Compose project and releases the slot after checking for leftover containers and networks.
 
 From the repository checkout:
 

@@ -76,7 +76,7 @@ cp "$pkg/pins.json" "$evidence/pins.json"
 cp "$images" "$evidence/images.json"
 (
     cd "$repo"
-    CGO_ENABLED=0 go build -tags h6hooks -o "$work/overlay/ubft" ./cli/ubft
+    go build -tags h6hooks -o "$work/overlay/ubft" ./cli/ubft
     go build -o "$work/h6-proof" ./scripts/h6/expiry/proof
 )
 go version -m "$work/overlay/ubft" > "$evidence/tagged-build.txt"
