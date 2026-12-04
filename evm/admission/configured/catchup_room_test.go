@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -101,4 +103,70 @@ func TestCatchUpRoomFreesStallHistoryBelowTheBounds(t *testing.T) {
 	admitPeerObservation(t, store, jc, u2, r2)
 	_, err = store.LoadJournal(ctx, jc, limits)
 	require.NoError(t, err)
+}
+
+// planOnce is an archive catch-up whose walk is counted: a plan is started (the archive walked) only when none is live.
+type planOnce struct {
+	entry   shardnode.JournalFetchEntry
+	live    bool
+	walks   int
+	dropped int
+}
+
+func (f *planOnce) Walk(context.Context, shardnode.BlockRef, []byte, time.Time) (bool, int, error) {
+	if !f.live {
+		f.walks++
+		f.live = true
+	}
+	return true, 1, nil
+}
+func (f *planOnce) Live(shardnode.BlockRef) bool { return f.live }
+func (f *planOnce) Page(context.Context, shardnode.BlockRef, int) ([]shardnode.JournalFetchEntry, int, error) {
+	return []shardnode.JournalFetchEntry{f.entry}, 1, nil
+}
+func (f *planOnce) Drop()                                      { f.live = false; f.dropped++ }
+func (f *planOnce) AdvanceFrontier(context.Context, int) error { return nil }
+
+// bft-core#1480: a page that ends because its call ran out of time keeps the walk plan. The blocks it admitted are durable and the next call
+// continues from them; dropping the plan made every later call walk the archive back again (2000 to 3000 blocks, a third of its time) and
+// left less time for the page, until the node no longer closed the gap. A page the data refuses drops the plan.
+func TestCatchUpKeepsThePlanWhenACallRunsOutOfTime(t *testing.T) {
+	ctx := context.Background()
+	chain, _, jc, _ := adapterFixtureBlocks(t, 1)
+	limits := configuredprogress.JournalLimits{Candidates: 64, Observations: 128, Bytes: 64 << 20}
+	store, err := configuredprogress.OpenConfiguredV2(t.TempDir()+"/journal.db", configuredprogress.Settings{Retain: 8})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	_, _, err = store.Initialize(ctx, jc)
+	require.NoError(t, err)
+	require.NoError(t, store.EnableJournal(ctx, jc, limits))
+	boot, bootTR := journalBootstrap(t, chain)
+	admitPeerObservation(t, store, jc, boot, bootTR)
+
+	b0 := chain.Blocks[0]
+	after := shardnode.BlockRef{Number: b0.Number, Hash: b0.Hash.Bytes(), StateRoot: b0.StateRoot.Bytes()}
+	target := bytes.Repeat([]byte{7}, 32)
+	entry := shardnode.JournalFetchEntry{Block: shardnode.Block{Number: 1, Hash: target}} // the page fails before the entry is read
+	newRecovery := func(cu *planOnce) *ExecutionRecovery {
+		cu.entry = entry
+		return &ExecutionRecovery{Store: store, Context: jc, JournalLimits: limits, ArchiveCatchUp: cu, Limits: RecoveryLimits{Blocks: 8, Bytes: 1 << 20, Deadline: 30 * time.Second, Retries: 0},
+			Executor: &replayExecutor{head: after, finalized: after}}
+	}
+	t.Run("deadline", func(t *testing.T) {
+		cu := &planOnce{}
+		r := newRecovery(cu)
+		timedOut, cancel := context.WithCancel(ctx)
+		r.Prefetch = func(context.Context, []shardnode.JournalFetchEntry) func() { cancel(); return func() {} } // the call's time ends as the page starts
+		require.ErrorIs(t, r.catchUpPage(timedOut, after, target, nil, true), ErrRecoveryUnavailable)
+		require.Zero(t, cu.dropped, "running out of time is not a reason to forget the walk")
+		r.Prefetch = nil
+		_ = r.catchUpPage(ctx, after, target, nil, true) // the next call continues the plan; this page's data is nothing, so it ends there
+		require.Equal(t, 1, cu.walks, "the page needed two calls and the archive was walked once")
+	})
+	t.Run("data", func(t *testing.T) {
+		cu := &planOnce{}
+		r := newRecovery(cu)
+		require.Error(t, r.catchUpPage(ctx, after, target, nil, true))
+		require.Equal(t, 1, cu.dropped, "a page the data refuses is not kept")
+	})
 }
