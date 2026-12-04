@@ -96,7 +96,12 @@ func (r *ExecutionRecovery) catchUpPage(ctx context.Context, after shardnode.Blo
 	entries = withinBytes(entries, r.limits().Bytes)
 	last := entries[len(entries)-1].Block
 	if err := r.admitFetched(ctx, after, last.Hash, entries, advance, "archive_catchup"); err != nil {
-		catchUp.Drop()
+		if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+			catchUp.Drop()
+		}
+		// Out of time (bft-core#1480): the blocks this page admitted are durable and the next call continues from the new anchor. The plan
+		// is what the archive walk cost (a third of a call, thousands of blocks): dropping it made every later call walk again and leave
+		// less time for the page. A refusal of the data still drops it.
 		return err
 	}
 	image, err := r.Store.LoadJournal(ctx, r.Context, r.JournalLimits)
