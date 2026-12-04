@@ -99,9 +99,47 @@ func newExpiryCluster(t *testing.T, head, roundsToExpiry uint64, rootOnly bool) 
 	}
 
 	// The endorsed state, built over the genesis state of the first root (every root has the same genesis).
+	checkpoint, shard := liveCheckpoint(t, c.managers[0], signers, head, func(shard *storage.ShardInfo) *handoffstate.ControlState {
+		pred, err := c.managers[0].handoffPredecessor()
+		require.NoError(t, err)
+		f := c.expiry - vrrules.FreezeCommitExpiryRounds - 1
+		c.freeze = handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", OrderedRound: f, ActivationRound: c.expiry + 100,
+			PredecessorBodyID: pred, FrozenID: bytes.Repeat([]byte{2}, 32), NextBodyID: bytes.Repeat([]byte{3}, 32), SuccessorTRHash: make([]byte, 32)}
+		control := &handoffstate.ControlState{Network: 5, Epoch: 1, Phase: "endorsed", OrderedRound: f, PredecessorBodyID: pred,
+			RecordBytes: c.freeze.Bytes(), PreviousDigest: bytes.Repeat([]byte{1}, 32), FrozenParent: bytes.Clone(shard.IR.BlockHash),
+			CommitDeadlineRounds: vrrules.FreezeCommitExpiryRounds, CommitExpiryRound: c.expiry}
+		if !rootOnly {
+			control.CandidateDigest = bytes.Repeat([]byte{4}, 32) // assignment-bearing: H needs a candidate no root holds
+		}
+		return control
+	})
+	c.dbs, c.shard = dbs, shard
+	for i, cm := range c.managers {
+		s, err := storage.NewFromCheckpoint(crypto.SHA256, checkpoint, dbs[i], orchs[i], cm.log, storage.GenesisPins{}, storage.ProfileHandoff)
+		require.NoError(t, err)
+		require.NoError(t, s.ConfigureHandoffAuthority(trust))
+		cm.storeRef.Store(s)
+		c.committed = append(c.committed, map[uint64]committedState{})
+		s.SetCommitObserver(func(blocks []*storage.ExecutedBlock) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			for _, b := range blocks {
+				ctl := b.ShardState.Control
+				c.committed[i][b.GetRound()] = committedState{control: ctl.Digest(), root: bytes.Clone(b.RootHash), phase: ctl.Phase, protected: ctl.ProtectedBlocks}
+			}
+		})
+	}
+	return c
+}
+
+// liveCheckpoint is the committed checkpoint at round head of epoch 1 that live roots are restored from, signed by the given roots: a
+// certified shard over the genesis state of cm, and the control state the caller gives (nil keeps the genesis one).
+func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcrypto.Signer, head uint64,
+	control func(*storage.ShardInfo) *handoffstate.ControlState) (*abdrc.CommittedBlock, *storage.ShardInfo) {
+	t.Helper()
 	// A seed block executed over the genesis picks up the configured shard (as the leader fixtures do); its state is the base.
-	seedStore := c.managers[0].blockStore()
-	_, err = seedStore.Add(&rctypes.BlockData{Version: 3, Round: 2, Epoch: 1, Timestamp: types.NewTimestamp(), Qc: seedStore.GetHighQc(),
+	seedStore := cm.blockStore()
+	_, err := seedStore.Add(&rctypes.BlockData{Version: 3, Round: 2, Epoch: 1, Timestamp: types.NewTimestamp(), Qc: seedStore.GetHighQc(),
 		Payload: &rctypes.Payload{Version: 3}}, nil)
 	require.NoError(t, err)
 	seed, err := seedStore.Block(2)
@@ -113,16 +151,8 @@ func newExpiryCluster(t *testing.T, head, roundsToExpiry uint64, rootOnly bool) 
 	ir.BlockHash, ir.Hash = bytes.Repeat([]byte{5}, 32), bytes.Repeat([]byte{0x37}, 32)
 	shard.IR, shard.RootHash = &ir, bytes.Clone(ir.Hash)
 	state.States = map[types.PartitionShardID]*storage.ShardInfo{key: &shard}
-	pred, err := c.managers[0].handoffPredecessor()
-	require.NoError(t, err)
-	f := c.expiry - vrrules.FreezeCommitExpiryRounds - 1
-	c.freeze = handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", OrderedRound: f, ActivationRound: c.expiry + 100,
-		PredecessorBodyID: pred, FrozenID: bytes.Repeat([]byte{2}, 32), NextBodyID: bytes.Repeat([]byte{3}, 32), SuccessorTRHash: make([]byte, 32)}
-	state.Control = &handoffstate.ControlState{Network: 5, Epoch: 1, Phase: "endorsed", OrderedRound: f, PredecessorBodyID: pred,
-		RecordBytes: c.freeze.Bytes(), PreviousDigest: bytes.Repeat([]byte{1}, 32), FrozenParent: bytes.Clone(ir.BlockHash),
-		CommitDeadlineRounds: vrrules.FreezeCommitExpiryRounds, CommitExpiryRound: c.expiry}
-	if !rootOnly {
-		state.Control.CandidateDigest = bytes.Repeat([]byte{4}, 32) // assignment-bearing: H needs a candidate no root holds
+	if control != nil {
+		state.Control = control(&shard)
 	}
 	tree, _, err := state.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
@@ -152,23 +182,7 @@ func newExpiryCluster(t *testing.T, head, roundsToExpiry uint64, rootOnly bool) 
 	checkpoint := &abdrc.CommittedBlock{Block: block, Qc: qc, CommitQc: commitQC, Control: state.Control,
 		ShardInfo: []abdrc.ShardInfo{{Partition: 8, T2Timeout: shard.T2Timeout, RootHash: shard.RootHash, PrevEpochStat: shard.PrevEpochStat,
 			Stat: shard.Stat, PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash}}}
-	c.dbs, c.shard = dbs, &shard
-	for i, cm := range c.managers {
-		s, err := storage.NewFromCheckpoint(crypto.SHA256, checkpoint, dbs[i], orchs[i], cm.log, storage.GenesisPins{}, storage.ProfileHandoff)
-		require.NoError(t, err)
-		require.NoError(t, s.ConfigureHandoffAuthority(trust))
-		cm.storeRef.Store(s)
-		c.committed = append(c.committed, map[uint64]committedState{})
-		s.SetCommitObserver(func(blocks []*storage.ExecutedBlock) {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			for _, b := range blocks {
-				ctl := b.ShardState.Control
-				c.committed[i][b.GetRound()] = committedState{control: ctl.Digest(), root: bytes.Clone(b.RootHash), phase: ctl.Phase, protected: ctl.ProtectedBlocks}
-			}
-		})
-	}
-	return c
+	return checkpoint, &shard
 }
 
 func (c *expiryCluster) leaderOf(round uint64) int {
