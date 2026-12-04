@@ -3,6 +3,8 @@ package configuredadmission
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -112,6 +114,8 @@ type planOnce struct {
 	walks    int
 	dropped  int
 	advanced []int // the sizes of the frontier advances asked for
+	pages    []int // the sizes of the optional advances after a page
+	pageErr  error // what the optional advance after a page returns
 }
 
 func (f *planOnce) Walk(context.Context, shardnode.BlockRef, []byte, time.Time) (bool, int, error) {
@@ -129,6 +133,10 @@ func (f *planOnce) Drop() { f.live = false; f.dropped++ }
 func (f *planOnce) AdvanceFrontier(_ context.Context, n int) error {
 	f.advanced = append(f.advanced, n)
 	return nil
+}
+func (f *planOnce) AdvanceFrontierPage(_ context.Context, n int) error {
+	f.pages = append(f.pages, n)
+	return f.pageErr
 }
 
 // bft-core#1480: a page that ends because its call ran out of time keeps the walk plan. The blocks it admitted are durable and the next call
@@ -175,10 +183,18 @@ func TestCatchUpKeepsThePlanWhenACallRunsOutOfTime(t *testing.T) {
 	})
 }
 
-// bft-core#1480: a page admitted by a catch-up is covered by the frontier at once, so the journal keeps the page and not the whole gap. The frontier
-// worker covers 4 blocks every 2 seconds (16 when the journal is more than half full), less than a catch-up admits, so the journal filled to
-// the point where every full journal load cost more than the page it followed.
-func TestCatchUpAsksTheFrontierToCoverAnAdmittedPage(t *testing.T) {
+// pageFixture: a returning node that holds blocks 0 and 1 and a provider's page of blocks 2 and 3, with the executor at block 1.
+type pageFixture struct {
+	store   *configuredprogress.Store
+	jc      configuredprogress.Context
+	limits  configuredprogress.JournalLimits
+	refs    []shardnode.BlockRef
+	known   map[string]bool
+	entries []shardnode.JournalFetchEntry
+}
+
+func newPageFixture(t *testing.T) *pageFixture {
+	t.Helper()
 	chain, _, journalCtx, _ := adapterFixtureBlocks(t, 3)
 	ctx := context.Background()
 	limits := configuredprogress.JournalLimits{Candidates: 64, Observations: 64, Bytes: 16 << 20}
@@ -210,22 +226,151 @@ func TestCatchUpAsksTheFrontierToCoverAnAdmittedPage(t *testing.T) {
 			admitPeerObservation(t, returning, journalCtx, uc[i], tr[i])
 		}
 	}
-	refs := make([]shardnode.BlockRef, 4)
-	known := map[string]bool{}
+	fx := &pageFixture{store: returning, jc: journalCtx, limits: limits, refs: make([]shardnode.BlockRef, 4), known: map[string]bool{}}
 	for i, b := range chain.Blocks {
-		refs[i] = shardnode.BlockRef{Number: b.Number, Hash: b.Hash.Bytes(), StateRoot: b.StateRoot.Bytes()}
+		fx.refs[i] = shardnode.BlockRef{Number: b.Number, Hash: b.Hash.Bytes(), StateRoot: b.StateRoot.Bytes()}
 		if i <= 1 {
-			known[string(refs[i].Hash)] = true
+			fx.known[string(fx.refs[i].Hash)] = true
 		}
 	}
 	served := JournalProvider{Store: provider, Context: journalCtx, Limits: limits}
-	entries, err := served.FetchJournal(ctx, shardnode.JournalFetchRequest{TargetHash: refs[3].Hash, AfterHash: refs[1].Hash})
+	entries, err := served.FetchJournal(ctx, shardnode.JournalFetchRequest{TargetHash: fx.refs[3].Hash, AfterHash: fx.refs[1].Hash})
 	require.NoError(t, err)
 	require.Len(t, entries, 2)
-	cu := &planOnce{entries: entries}
-	r := &ExecutionRecovery{Store: returning, Context: journalCtx, JournalLimits: limits, ArchiveCatchUp: cu, Gate: shardnode.NewFinalityGate(), Genesis: refs[0],
-		Executor: &replayExecutor{head: refs[1], finalized: refs[1], refs: refs, known: known}, Limits: RecoveryLimits{Blocks: 64, Bytes: 1 << 20, Deadline: 3 * time.Second, Retries: 0}}
-	err = r.catchUpPage(ctx, refs[1], refs[3].Hash, nil, false)
-	require.NoError(t, err)
-	require.Equal(t, []int{2}, cu.advanced, "the admitted page of two blocks is offered to the frontier at once")
+	fx.entries = entries
+	return fx
+}
+
+func (fx *pageFixture) recovery(cu ArchiveCatchUp, exec RecoveryExecutor) *ExecutionRecovery {
+	return &ExecutionRecovery{Store: fx.store, Context: fx.jc, JournalLimits: fx.limits, ArchiveCatchUp: cu, Gate: shardnode.NewFinalityGate(), Genesis: fx.refs[0], Executor: exec,
+		Limits: RecoveryLimits{Blocks: 64, Bytes: 1 << 20, Deadline: 3 * time.Second, Retries: 0}}
+}
+
+func (fx *pageFixture) executor() *replayExecutor {
+	return &replayExecutor{head: fx.refs[1], finalized: fx.refs[1], refs: fx.refs, known: fx.known}
+}
+
+// bft-core#1480: a page admitted by a catch-up is covered by the frontier at once, so the journal keeps the page and not the whole gap. The frontier
+// worker covers 4 blocks every 2 seconds (16 when the journal is more than half full), less than a catch-up admits, so the journal filled to
+// the point where every full journal load cost more than the page it followed. The advance is the optional one (never more than the page).
+func TestCatchUpAsksTheFrontierToCoverAnAdmittedPage(t *testing.T) {
+	fx := newPageFixture(t)
+	cu := &planOnce{entries: fx.entries}
+	require.NoError(t, fx.recovery(cu, fx.executor()).catchUpPage(context.Background(), fx.refs[1], fx.refs[3].Hash, nil, false))
+	require.Equal(t, []int{2}, cu.pages, "the admitted page of two blocks is offered to the frontier at once")
+	require.Empty(t, cu.advanced, "and the mandatory advance (the no-room path) is not what a page uses")
+}
+
+// bft-core#1481 review 1: after the page, a frontier condition that can wait (missing replica copies, stale work, archive binding or
+// acknowledgment) is only logged, but a confirmed local journal error keeps its class: the page stays admitted either way.
+func TestCatchUpAfterAPageKeepsALocalJournalErrorsClass(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		terminal bool
+		class    error
+	}{
+		{"transient replica error", fmt.Errorf("frontier advance: %w: replica copies", errors.New("no two matching copies")), false, nil},
+		{"transient archive binding", fmt.Errorf("frontier advance: archive binding: %w", errors.New("binding differs")), false, nil},
+		{"untrusted store", fmt.Errorf("frontier advance: reading the restore pin: %w", configuredprogress.ErrUntrusted), true, configuredprogress.ErrUntrusted},
+		{"bounds from durable state", fmt.Errorf("frontier advance: decoding frontier state: %w", configuredprogress.ErrBounds), true, configuredprogress.ErrBounds},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newPageFixture(t)
+			cu := &planOnce{entries: fx.entries, pageErr: tc.err}
+			r := fx.recovery(cu, fx.executor())
+			err := r.catchUpPage(context.Background(), fx.refs[1], fx.refs[3].Hash, nil, false)
+			if tc.class == nil {
+				require.NoError(t, err, "the page reached the target; a frontier that waits is not an error")
+			} else {
+				require.ErrorIs(t, err, tc.class)
+				require.True(t, r.Terminal(err))
+			}
+			image, loadErr := fx.store.LoadJournal(context.Background(), fx.jc, fx.limits)
+			require.NoError(t, loadErr)
+			var top uint64
+			for _, e := range image.Candidates {
+				if e.Certified {
+					top = max(top, e.Candidate.Number)
+				}
+			}
+			require.EqualValues(t, 3, top, "the page stays admitted")
+		})
+	}
+}
+
+// slowExecutor wraps the replay executor with the failures of a real one.
+type slowExecutor struct {
+	*replayExecutor
+	finalizedErr error  // returned by Finalized when set
+	afterVerify  func() // runs after each Verify
+}
+
+func (e *slowExecutor) Finalized(ctx context.Context) (shardnode.BlockRef, error) {
+	if e.finalizedErr != nil {
+		return shardnode.BlockRef{}, e.finalizedErr
+	}
+	return e.replayExecutor.Finalized(ctx)
+}
+
+func (e *slowExecutor) Verify(ctx context.Context, b shardnode.Block, p shardnode.RoundParams) (shardnode.Status, error) {
+	s, err := e.replayExecutor.Verify(ctx, b, p)
+	if e.afterVerify != nil {
+		e.afterVerify()
+	}
+	return s, err
+}
+
+// bft-core#1481 review 3: the plan is kept only when this recovery call itself ran out of time or was canceled (its own context), and an
+// independently established data refusal has priority over a timeout in the same error chain.
+func TestCatchUpPlanRetentionFollowsTheCallsOwnContext(t *testing.T) {
+	t.Run("an inner timeout with a live caller drops the plan", func(t *testing.T) {
+		fx := newPageFixture(t)
+		cu := &planOnce{entries: fx.entries}
+		exec := &slowExecutor{replayExecutor: fx.executor(), finalizedErr: fmt.Errorf("executor: %w", context.DeadlineExceeded)} // the HTTP client's own 10 s
+		r := fx.recovery(cu, exec)
+		err := r.catchUpPage(context.Background(), fx.refs[1], fx.refs[3].Hash, nil, false)
+		require.Error(t, err)
+		require.Equal(t, 1, cu.dropped, "the caller is live: a failing executor is not the call running out of time")
+	})
+	t.Run("a call canceled after a committed prefix keeps it", func(t *testing.T) {
+		fx := newPageFixture(t)
+		cu := &planOnce{entries: fx.entries}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		exec := &slowExecutor{replayExecutor: fx.executor(), afterVerify: cancel} // the first block is admitted, then the call ends
+		r := fx.recovery(cu, exec)
+		err := r.catchUpPage(ctx, fx.refs[1], fx.refs[3].Hash, nil, false)
+		require.ErrorIs(t, err, ErrRecoveryUnavailable)
+		require.ErrorIs(t, err, context.Canceled, "the cancellation stays in the chain")
+		require.Zero(t, cu.dropped, "the call's own cancellation keeps the walk")
+		image, loadErr := fx.store.LoadJournal(context.Background(), fx.jc, fx.limits)
+		require.NoError(t, loadErr)
+		var top uint64
+		for _, e := range image.Candidates {
+			top = max(top, e.Candidate.Number)
+		}
+		require.EqualValues(t, 2, top, "the prefix is durable")
+	})
+	t.Run("a refusal of the data wins over a timeout in the same chain", func(t *testing.T) {
+		fx := newPageFixture(t)
+		cu := &planOnce{entries: fx.entries}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		exec := &slowExecutor{replayExecutor: fx.executor(), finalizedErr: errors.Join(ErrRecoveryConflict, context.DeadlineExceeded)}
+		r := fx.recovery(cu, exec)
+		err := r.catchUpPage(ctx, fx.refs[1], fx.refs[3].Hash, nil, false)
+		require.ErrorIs(t, err, ErrRecoveryConflict)
+		require.Equal(t, 1, cu.dropped, "a conflict is not forgiven because a timeout came with it")
+	})
+}
+
+// The last retry of an executor status keeps its cause in the chain (a deadline is not flattened by %v).
+func TestStatusKeepsTheCauseOfItsLastRetry(t *testing.T) {
+	r := &ExecutionRecovery{Limits: RecoveryLimits{Blocks: 8, Bytes: 1 << 20, Deadline: time.Second, Retries: 0}}
+	err := r.status(context.Background(), "op", func() (shardnode.Status, error) {
+		return shardnode.StatusSyncing, fmt.Errorf("rpc: %w", context.DeadlineExceeded)
+	})
+	require.ErrorIs(t, err, ErrRecoveryUnavailable)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }

@@ -375,3 +375,63 @@ func TestJournalIndexFollowsSupersededObservations(t *testing.T) {
 		s.jix.mu.Unlock()
 	}
 }
+
+// bft-core#1481 review 2: rebuilding the index enforces the hard limits before it decodes the record that would cross one, as the count it
+// replaced did on raw key and value sizes. A damaged or oversized journal gives ErrBounds (not a decode error of the excess), holds no memory for
+// the excess, and leaves the index it had.
+func TestJournalIndexRebuildEnforcesTheHardLimitsBeforeDecoding(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		prefix []byte
+		copies int
+		bytes  int
+	}{
+		{"one observation too many, the excess undecodable", journalObservationPrefix, MaxJournalObservations, 0},
+		{"one candidate too many, the excess undecodable", journalCandidatePrefix, MaxJournalCandidates, 0},
+		{"more raw bytes than the journal may hold", journalObservationPrefix, 3, MaxJournalBytes / 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, 0)
+			limits := JournalLimits{Candidates: 8, Observations: 16, Bytes: 16 << 20}
+			chain := newCatchupChain(f, 2)
+			s, _ := openJournal(t, f, limits)
+			defer s.Close()
+			admitJournal(t, s, f, chain.obs[0])
+			require.NoError(t, chain.admit(context.Background(), s, limits, 1))
+			s.jix.mu.Lock()
+			prior := s.jix.base
+			s.jix.mu.Unlock()
+			require.NotNil(t, prior)
+			// a writer that bypasses the index: copies of a decodable record fill the journal to its hard limit (the sizes case: junk of
+			// that size), then one more that cannot be decoded; the next indexed writer must rebuild, and the rebuild must refuse
+			require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
+				b := tx.Bucket(bucketName)
+				var valid []byte
+				c := b.Cursor()
+				for k, v := c.Seek(tc.prefix); k != nil && bytes.HasPrefix(k, tc.prefix); k, v = c.Next() {
+					valid = bytes.Clone(v)
+					break
+				}
+				require.NotEmpty(t, valid)
+				for i := 0; i < tc.copies; i++ {
+					value := valid
+					if tc.bytes > 0 {
+						value = make([]byte, tc.bytes)
+					}
+					if err := b.Put(append(bytes.Clone(tc.prefix), 'z', byte(i>>8), byte(i)), value); err != nil {
+						return err
+					}
+				}
+				return b.Put(append(bytes.Clone(tc.prefix), 'z', 0xff, 0xff, 0xff), []byte("junk"))
+			}))
+			err := s.db.Update(func(tx *bolt.Tx) error {
+				_, err := s.journalTx(tx, tx.Bucket(bucketName))
+				return err
+			})
+			require.ErrorIs(t, err, ErrBounds)
+			s.jix.mu.Lock()
+			require.Same(t, prior, s.jix.base, "the index it had is untouched by the refusal")
+			s.jix.mu.Unlock()
+		})
+	}
+}

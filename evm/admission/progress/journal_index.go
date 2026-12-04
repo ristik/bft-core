@@ -121,11 +121,20 @@ func observationInfo(k, raw []byte) (journalObservationInfo, error) {
 	return journalObservationInfo{size: len(k) + len(raw), target: string(w.TargetHash)}, nil
 }
 
-// scanJournalIndex builds the index from the database: every candidate and observation record, decoded once.
+// scanJournalIndex builds the index from the database: every candidate and observation record, decoded once. The hard limits are enforced on
+// the raw records before the one that would cross a limit is decoded, as journalCount does: a damaged or oversized journal is ErrBounds, however
+// its excess decodes, and costs no more than the limits allow.
 func scanJournalIndex(b *bolt.Bucket, txid int) (*journalIndexBase, error) {
 	x := newJournalIndexBase(txid)
 	curs := b.Cursor()
+	var candidates, observations int
+	var n int64
 	for k, raw := curs.Seek(journalCandidatePrefix); k != nil && bytes.HasPrefix(k, journalCandidatePrefix); k, raw = curs.Next() {
+		candidates++
+		n += int64(len(k) + len(raw))
+		if candidates > MaxJournalCandidates || n > MaxJournalBytes {
+			return nil, ErrBounds
+		}
 		c, err := candidateInfo(k, raw)
 		if err != nil {
 			return nil, err
@@ -133,6 +142,11 @@ func scanJournalIndex(b *bolt.Bucket, txid int) (*journalIndexBase, error) {
 		x.setCand(string(k), c)
 	}
 	for k, raw := curs.Seek(journalObservationPrefix); k != nil && bytes.HasPrefix(k, journalObservationPrefix); k, raw = curs.Next() {
+		observations++
+		n += int64(len(k) + len(raw))
+		if observations > MaxJournalObservations || n > MaxJournalBytes {
+			return nil, ErrBounds
+		}
 		o, err := observationInfo(k, raw)
 		if err != nil {
 			return nil, err

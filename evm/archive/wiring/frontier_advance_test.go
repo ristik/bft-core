@@ -2,9 +2,12 @@ package archivewiring
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
+	"time"
 
+	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/archive"
@@ -90,4 +93,77 @@ func TestFrontierAdvance_IsSerializedWithTheWorkersPasses(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.EqualValues(t, 24, anchorHeight(t, f))
+}
+
+// bft-core#1481 review 4: the optional advance after a catch-up page covers at most the page's own count, even when the journal is busy
+// (the worker's background pass raises four to sixteen there; a page of four must not).
+func TestFrontierAdvance_APageIsNeverRaisedByAdaptiveSizing(t *testing.T) {
+	t.Parallel()
+	f, w := advanceFixture(t, 40) // 40 of 64 candidates: over the busy mark
+	require.NoError(t, w.AdvancePage(context.Background(), passCoverage))
+	require.EqualValues(t, passCoverage, anchorHeight(t, f), "a page of four covers four on a busy journal")
+	require.NoError(t, w.Advance(context.Background(), passCoverage))
+	require.EqualValues(t, 2*passCoverage, anchorHeight(t, f), "Advance with the worker's own count is not adaptive either")
+	require.NoError(t, w.Pass(context.Background()))
+	require.EqualValues(t, 2*passCoverage+busyPassCoverage, anchorHeight(t, f), "the background pass keeps its adaptive size")
+}
+
+// The page's advance yields at once to a worker that holds the lock, and to a call that has expired; neither waits.
+func TestFrontierAdvance_APageYieldsToABusyWorkerAndAnExpiredCall(t *testing.T) {
+	t.Parallel()
+	f, w := advanceFixture(t, 12)
+	w.advancing.Lock()
+	started := time.Now()
+	require.ErrorIs(t, w.AdvancePage(context.Background(), 4), ErrFrontierBusy)
+	require.Less(t, time.Since(started), time.Second, "a busy worker is not waited for")
+	// the mandatory advance waits for the lock but not past its call
+	expired, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	started = time.Now()
+	require.ErrorIs(t, w.Advance(expired, 4), context.DeadlineExceeded)
+	require.Less(t, time.Since(started), 2*time.Second, "the lock wait observes the call's deadline")
+	w.advancing.Unlock()
+	canceled, stop := context.WithCancel(context.Background())
+	stop()
+	require.ErrorIs(t, w.AdvancePage(canceled, 4), context.Canceled)
+	require.Zero(t, anchorHeight(t, f), "nothing was covered by a call that had no time")
+	require.NoError(t, w.AdvancePage(context.Background(), 4))
+	require.EqualValues(t, 4, anchorHeight(t, f))
+}
+
+type recordingHost struct {
+	mu   sync.Mutex
+	errs []error // the context error seen at each stream request
+}
+
+func (h *recordingHost) RegisterProtocolHandler(string, libp2pnetwork.StreamHandler) {}
+func (h *recordingHost) CreateStream(ctx context.Context, _ peer.ID, _ string) (libp2pnetwork.Stream, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.errs = append(h.errs, ctx.Err())
+	return nil, errors.New("no stream in this test")
+}
+
+// Read-backs obey the call: a single read made during an advance uses the advance's context, not the longer-lived one the installed
+// policy was built with.
+func TestReplicaAvailability_SingleReadsObeyTheAdvancesCall(t *testing.T) {
+	t.Parallel()
+	f, _ := advanceFixture(t, 2)
+	q, rec := f.record(t, 0)
+	digest, err := archive.ManifestDigest(q, rec)
+	require.NoError(t, err)
+	host := &recordingHost{}
+	cache := &ReadBackCache{}
+	v := ReplicaAvailability{Context: context.Background(), Host: host, Replicas: []peer.ID{"first"}, Limits: DefaultLimits(), ReadBacks: cache}
+	call, cancel := context.WithCancel(context.Background())
+	cancel()
+	cache.begin(call)
+	require.Error(t, v.VerifyAvailable(peer.ID("first").String(), q, digest))
+	cache.clear()
+	require.Error(t, v.VerifyAvailable(peer.ID("first").String(), q, digest))
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	require.NotEmpty(t, host.errs)
+	require.Error(t, host.errs[0], "the read during the advance saw the call's cancellation")
+	require.NoError(t, host.errs[len(host.errs)-1], "after the advance the installed context applies again")
 }

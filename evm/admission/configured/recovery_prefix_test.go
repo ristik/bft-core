@@ -348,8 +348,9 @@ func (f *fakeCatchUp) Page(ctx context.Context, from shardnode.BlockRef, max int
 	}
 	return entries, above, nil
 }
-func (f *fakeCatchUp) Drop()                                      { f.dropped = true }
-func (f *fakeCatchUp) AdvanceFrontier(context.Context, int) error { return nil }
+func (f *fakeCatchUp) Drop()                                          { f.dropped = true }
+func (f *fakeCatchUp) AdvanceFrontier(context.Context, int) error     { return nil }
+func (f *fakeCatchUp) AdvanceFrontierPage(context.Context, int) error { return nil }
 
 // restartedExecutor is an execution client that restarted alone: it restored its tokens from disk but has not admitted them, so it answers
 // SYNCING to every import until the node has admitted its head (ureth: "parent accounting token is not retained"). It records the order.
