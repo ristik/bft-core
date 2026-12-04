@@ -19,6 +19,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 
@@ -52,13 +53,14 @@ import (
 //     other message waits in flight until the schedule delivers it, so the schedule can delay, drop and reorder, and it cannot change or read one.
 //   - The faulty root runs the same manager. It keeps what it receives, and the schedule chooses which of its messages leave. Its raw signature on an
 //     entry is made with its own key alone.
-//   - Every endorsement an honest root makes is recorded when its vote becomes durable, which is before the vote is sent.
+//   - Every endorsement is recorded where the key makes it, before the vote is durable: a share exists from then on, also when it never leaves the root.
 type utbWorld4 struct {
 	t       *testing.T
 	ctx     context.Context
 	o       utbWorldOptions
 	members []utbchain.Member
 	trust   *types.RootTrustBaseV1
+	pinned  *types.RootTrustBaseV1 // the genesis of the V3 history: the same committee, with the equal weights a genesis has
 	genesis *types.RootTrustBaseV2
 	body    q3format.BodyV3
 	roots   []*utbRoot4
@@ -73,6 +75,14 @@ type utbWorld4 struct {
 	log          []string
 	proposals    map[uint64]*utbEnvelope // the last proposal sent for each round, to deliver one again
 	onSend       func(msg any) any       // set by a test that has a faulty leader change what it sends
+	signings     []utbSigning            // every raw signature of an honest root on an entry, in order
+	seed         *storage.ShardStates    // the shards of the genesis, which every head starts from
+}
+
+// utbSigning is one use of an honest root's key on an unsigned entry, in the round the root was in.
+type utbSigning struct {
+	root  int
+	round uint64
 }
 
 type utbRoot4 struct {
@@ -93,7 +103,9 @@ type utbRoot4 struct {
 	// crashOnVote stops the root right before its next vote that carries an endorsement would leave it: the vote is durable and never sent
 	crashOnVote bool
 	unsent      []byte // the encoding of that vote
-	mute        bool   // nothing it sends reaches another root
+	// failWrite makes the next write of a vote that carries an endorsement fail, once: the share exists and the root has no record of it
+	failWrite, failed bool
+	mute              bool // nothing it sends reaches another root
 }
 
 type utbEnvelope struct {
@@ -114,31 +126,49 @@ type utbWorldOptions struct {
 	author     int // of the head
 	now        uint64
 	stake      string                    // distinguishes the body of another attempt
-	weights    []uint64                  // of the old committee, in node-id order; nil: one each
+	weights    []uint64                  // of the old committee, in node-id order; nil: one each. Only under scheme 2, the scheme of the epochs that have weights
 	disjoint   bool                      // the successor has no member of the old committee
 	selector   func(w *utbWorld4) Leader // nil: the manager's own (legacy policy, the one of a genesis epoch)
 	signing    votesig.Config            // scheme 0: the UTB profile of a genesis epoch (scheme 1)
 	final      bool                      // a root endorses the entry once the handoff is final (#1493), and not with the vote that commits it
 }
 
-// utbDecisions records every durable signed vote.
-type utbDecisions struct {
-	storage.BoltDB
-	signed func(*abdrc.VoteMsg)
+// utbSigner is the root's key. It reports every entry it signs, whatever the code around it does with the signature.
+type utbSigner struct {
+	abcrypto.Signer
+	signed func(entry []byte, sig hex.Bytes)
 }
 
-func (s utbDecisions) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) error {
-	if err := s.BoltDB.RecordSignedDecision(kind, epoch, round, statement, message); err != nil {
-		return err
+func (s utbSigner) SignBytes(data []byte) ([]byte, error) {
+	sig, err := s.Signer.SignBytes(data)
+	if err != nil {
+		return nil, err
 	}
+	if _, err := utb.DecodeUnsigned(data); err == nil {
+		s.signed(data, sig)
+	}
+	return sig, nil
+}
+
+// utbDecisions sees every signed vote when it is made durable, and can fail to make it so.
+type utbDecisions struct {
+	storage.BoltDB
+	write func(*abdrc.VoteMsg) error
+}
+
+var errUTBWrite = errors.New("disk full")
+
+func (s utbDecisions) RecordSignedDecision(kind storage.DecisionKind, epoch, round uint64, statement, message []byte) error {
 	if kind == storage.DecisionVote {
 		var v abdrc.VoteMsg
 		if err := types.Cbor.Unmarshal(message, &v); err != nil {
 			return err
 		}
-		s.signed(&v)
+		if err := s.write(&v); err != nil {
+			return err
+		}
 	}
-	return nil
+	return s.BoltDB.RecordSignedDecision(kind, epoch, round, statement, message)
 }
 
 func newUTBWorld4(t *testing.T, o utbWorldOptions) *utbWorld4 {
@@ -149,17 +179,11 @@ func newUTBWorld4(t *testing.T, o utbWorldOptions) *utbWorld4 {
 		held: map[string]map[int]hex.Bytes{}, committed: map[string]uint64{}, proposals: map[uint64]*utbEnvelope{}}
 	slices.SortFunc(w.members, func(a, b utbchain.Member) int { return strings.Compare(a.ID, b.ID) })
 	infos := make([]*types.NodeInfo, len(w.members))
-	weights := make(epochtrust.WeightSet, len(w.members))
 	for i, m := range w.members {
 		infos[i] = &types.NodeInfo{NodeID: m.ID, SigKey: m.Key, Stake: 1}
 		if o.weights != nil {
 			infos[i].Stake = o.weights[i]
 		}
-		next := m
-		if o.disjoint {
-			next = utbchain.Committee(t, 4+i)[0]
-		}
-		weights[i] = epochtrust.Member{StakingID: fmt.Sprintf("stake%s-%d", o.stake, i), NodeID: next.ID, ConsensusKey: next.Key, Weight: 1}
 	}
 	var err error
 	w.trust, err = types.NewTrustBase(5, infos)
@@ -167,34 +191,83 @@ func newUTBWorld4(t *testing.T, o utbWorldOptions) *utbWorld4 {
 	for _, m := range w.members {
 		require.NoError(t, w.trust.Sign(m.ID, m.Signer))
 	}
+	w.pinned = w.trust
+	if o.weights != nil {
+		equal := make([]*types.NodeInfo, len(infos))
+		for i, n := range infos {
+			equal[i] = &types.NodeInfo{NodeID: n.NodeID, SigKey: n.SigKey, Stake: 1}
+		}
+		w.pinned, err = types.NewTrustBase(5, equal)
+		require.NoError(t, err)
+		for _, m := range w.members {
+			require.NoError(t, w.pinned.Sign(m.ID, m.Signer))
+		}
+	}
 	w.genesis, err = utb.BuildUnsigned(nil, utb.FromProjection(w.trust))
 	require.NoError(t, err)
 	predecessor, err := w.trust.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	link, err := q3format.Prior{Network: 5, Epoch: 1, BodyVersion: 1, Identity: predecessor}.Hash()
-	require.NoError(t, err)
-	tuple := q3format.Q3ConfigUTB
-	if o.final {
-		tuple = q3format.Q3ConfigUTBFinal
-	}
-	w.body = q3format.BodyV3{Network: 5, Epoch: 2, EarliestActivation: o.activation, Members: weights, RootThreshold: 3, PredecessorHash: link,
-		StateSummary: bytes.Repeat([]byte{0x22}, 32), Config: tuple(5, [32]byte(predecessor))}
-	candidate, err := handoffstate.D4OperatorCandidateDigest(w.body.Members)
-	require.NoError(t, err)
-	w.body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, predecessor, 0, candidate[:], o.activation)
-	require.NoError(t, w.body.Validate())
-
 	if w.o.signing.Scheme == votesig.SchemeDomainBound {
 		w.o.signing.Genesis, w.o.signing.UTBFinal = [32]byte(predecessor), o.final
 	}
-	o = w.o
 	for i, m := range w.members {
 		id, err := peer.Decode(m.ID)
 		require.NoError(t, err)
 		r := &utbRoot4{w: w, i: i, id: id, dir: t.TempDir()}
 		w.roots = append(w.roots, r)
-		r.open(o)
+		r.open(w.o)
 	}
+	w.begin()
+	return w
+}
+
+// attempt is the successor body the handoff of the world is for.
+func (w *utbWorld4) attempt(predecessor []byte) q3format.BodyV3 {
+	t, o := w.t, w.o
+	weights := make(epochtrust.WeightSet, len(w.members))
+	for i, next := range w.members {
+		if o.disjoint {
+			next = utbchain.Committee(t, 4+i)[0]
+		}
+		weights[i] = epochtrust.Member{StakingID: fmt.Sprintf("stake%s-%d", o.stake, i), NodeID: next.ID, ConsensusKey: next.Key, Weight: 1}
+	}
+	pinned, err := w.pinned.Hash(crypto.SHA256)
+	require.NoError(t, err)
+	link, err := q3format.Prior{Network: 5, Epoch: 1, BodyVersion: 1, Identity: pinned}.Hash()
+	require.NoError(t, err)
+	tuple := q3format.Q3ConfigUTB
+	if o.final {
+		tuple = q3format.Q3ConfigUTBFinal
+	}
+	body := q3format.BodyV3{Network: 5, Epoch: 2, EarliestActivation: o.activation, Members: weights, RootThreshold: 3, PredecessorHash: link,
+		StateSummary: bytes.Repeat([]byte{0x22}, 32), Config: tuple(5, [32]byte(pinned))}
+	candidate, err := handoffstate.D4OperatorCandidateDigest(body.Members)
+	require.NoError(t, err)
+	body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, predecessor, 0, candidate[:], o.activation)
+	require.NoError(t, body.Validate())
+	return body
+}
+
+// again is another attempt of the same handoff after the last one was aborted: every root starts from its disk, with all that it has signed and stored, and
+// the committed head is the new attempt's.
+func (w *utbWorld4) again(change func(*utbWorldOptions)) {
+	change(&w.o)
+	w.base, w.wire, w.heard = w.o.base, nil, nil
+	for _, r := range w.roots {
+		r.down, r.inbox = true, nil
+		r.stop()
+		r.down = false
+		r.open(w.o)
+	}
+	w.begin()
+}
+
+// begin starts all roots from the committed head of the world's options.
+func (w *utbWorld4) begin() {
+	t, o := w.t, w.o
+	predecessor, err := w.trust.Hash(crypto.SHA256)
+	require.NoError(t, err)
+	w.body = w.attempt(predecessor)
 	head := w.head(o, predecessor)
 	for _, r := range w.roots {
 		id := w.body.Identity()
@@ -218,7 +291,6 @@ func newUTBWorld4(t *testing.T, o utbWorldOptions) *utbWorld4 {
 	r := w.roots[w.index(first)]
 	r.cm.processNewRoundEvent(w.ctx)
 	r.settle()
-	return w
 }
 
 // utbAuthority is the verified V3 history of a root, as production binds it. A world of the domain-bound scheme signs its genesis epoch like an
@@ -287,7 +359,7 @@ func (r *utbRoot4) open(o utbWorldOptions) {
 	if r.q3DB == nil {
 		r.q3DB = memorydb.New()
 	}
-	rt, err := q3active.New(q3active.Config{DB: r.q3DB, Genesis: w.trust, UTBGenesis: true, UTBFinal: o.final})
+	rt, err := q3active.New(q3active.Config{DB: r.q3DB, Genesis: w.pinned, UTBGenesis: true, UTBFinal: o.final})
 	require.NoError(t, err)
 	authority := utbAuthority{Runtime: rt, genesis: o.signing}
 	require.NoError(t, r.trust.BindSigningAuthority(authority))
@@ -296,13 +368,13 @@ func (r *utbRoot4) open(o utbWorldOptions) {
 	params := *NewConsensusParams()
 	params.BlockRate, params.LocalTimeout = time.Hour, 10*time.Hour // the test is the clock
 	params.NetworkProfileVersion = storage.ProfileHandoff
-	db := utbDecisions{BoltDB: r.db, signed: r.signed}
-	r.cm, err = NewConsensusManager(r.id, r.trust, r.orch, r, w.members[r.i].Signer, db, obs, storage.GenesisPins{}, WithConsensusParams(params),
+	db := utbDecisions{BoltDB: r.db, write: r.write}
+	r.cm, err = NewConsensusManager(r.id, r.trust, r.orch, r, utbSigner{w.members[r.i].Signer, r.signed}, db, obs, storage.GenesisPins{}, WithConsensusParams(params),
 		WithRecoveryProfile2(history), WithUTBStore(r.entry), WithQ3(authority))
 	require.NoError(t, err)
 	if !r.opened {
 		require.NoError(t, r.orch.InitGenesisShardConfigs(&types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
-			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: 5 * time.Second, Validators: w.trust.RootNodes}))
+			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: 5 * time.Second, Validators: w.pinned.RootNodes}))
 	}
 	r.opened = true
 	r.cm.safety.now = func() uint64 { return w.now } // the proposer takes max(wall clock, parent), so every timestamp is the head's
@@ -351,12 +423,15 @@ func (r *utbRoot4) start() {
 // head is the committed state all roots start from: an endorsed handoff, signed by the whole committee.
 func (w *utbWorld4) head(o utbWorldOptions, predecessor []byte) *abdrc.CommittedBlock {
 	t := w.t
-	seedStore := w.roots[0].cm.blockStore()
-	_, err := seedStore.Add(&drctypes.BlockData{Version: 3, Round: 2, Epoch: 1, Timestamp: w.now, Qc: seedStore.GetHighQc(), Payload: &drctypes.Payload{Version: 3}}, nil)
-	require.NoError(t, err)
-	seed, err := seedStore.Block(2)
-	require.NoError(t, err)
-	state := seed.ShardState
+	if w.seed == nil {
+		seedStore := w.roots[0].cm.blockStore()
+		_, err := seedStore.Add(&drctypes.BlockData{Version: 3, Round: 2, Epoch: 1, Timestamp: w.now, Qc: seedStore.GetHighQc(), Payload: &drctypes.Payload{Version: 3}}, nil)
+		require.NoError(t, err)
+		seed, err := seedStore.Block(2)
+		require.NoError(t, err)
+		w.seed = &seed.ShardState
+	}
+	state := *w.seed
 	key := types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}
 	shard := *state.States[key]
 	ir := *shard.IR
@@ -378,7 +453,10 @@ func (w *utbWorld4) head(o utbWorldOptions, predecessor []byte) *abdrc.Committed
 		}
 		register := NewVoteRegister()
 		var qc *drctypes.QuorumCert
-		for _, m := range w.members[:3] {
+		for _, m := range w.members {
+			if qc != nil {
+				break
+			}
 			info := &drctypes.RoundInfo{Version: 1, RoundNumber: round, ParentRoundNumber: round - 1, Epoch: 1, Timestamp: w.now, CurrentRootHash: root}
 			v := &abdrc.VoteMsg{VoteInfo: info, Author: m.ID, Envelope: w.envelope()}
 			seal := func(hash []byte) {
@@ -401,7 +479,7 @@ func (w *utbWorld4) head(o utbWorldOptions, predecessor []byte) *abdrc.Committed
 				require.NoError(t, v.Sign(m.Signer))
 			}
 			v.Envelope = w.envelope()
-			got, err := register.InsertVote(v, w.trust)
+			got, err := register.InsertVote(v, profile2QuorumInfo{w.trust})
 			require.NoError(t, err)
 			if got != nil {
 				qc = got
@@ -424,18 +502,34 @@ func (w *utbWorld4) envelope() uint64 {
 	return votesig.EnvelopeUTB
 }
 
-// signed records an endorsement when the vote that carries it is durable.
-func (r *utbRoot4) signed(v *abdrc.VoteMsg) {
-	if v.UTB == nil {
-		return
-	}
-	r.w.notef("round %d: root %d signs entry %s", v.VoteInfo.RoundNumber, r.i, r.w.name(v.UTB.Unsigned))
+// signed records an endorsement at the moment the key has made it. A root votes in the round it is in.
+func (r *utbRoot4) signed(entry []byte, sig hex.Bytes) {
+	round := r.round()
+	r.w.notef("round %d: root %d signs entry %s", round, r.i, r.w.name(entry))
 	if r.i != r.w.faulty {
 		if r.w.o.final {
-			r.requireFinalAncestor(v)
+			r.requireFinalAncestor(round, entry)
 		}
-		addShare(r.w.issued, v.UTB.Unsigned, r.i, v.UTB.Signature)
+		r.w.signings = append(r.w.signings, utbSigning{r.i, round})
+		addShare(r.w.issued, entry, r.i, sig)
 	}
+}
+
+// write is called before a signed vote is made durable.
+func (r *utbRoot4) write(v *abdrc.VoteMsg) error {
+	if v.UTB == nil {
+		return nil
+	}
+	if r.i != r.w.faulty {
+		require.Contains(r.w.t, r.w.issued[string(v.UTB.Unsigned)], r.i, "the key's use was seen before the write")
+		require.Equal(r.w.t, r.round(), v.VoteInfo.RoundNumber, "and in the round of the vote")
+	}
+	if r.failWrite {
+		r.failWrite, r.failed = false, true
+		r.w.notef("round %d: root %d cannot write its vote", v.VoteInfo.RoundNumber, r.i)
+		return errUTBWrite
+	}
+	return nil
 }
 
 func addShare(to map[string]map[int]hex.Bytes, entry []byte, signer int, sig hex.Bytes) {
@@ -617,9 +711,9 @@ func (w *utbWorld4) entryOf(c *handoffstate.ControlState) ([]byte, handoffstate.
 
 // requireFinalAncestor checks an honest signature at the moment it is made, from the chain the root voted on and without the code that decided: the block
 // is empty, its own certificate is valid and commits a block of the voted chain that holds the handoff, and the entry is that handoff's.
-func (r *utbRoot4) requireFinalAncestor(v *abdrc.VoteMsg) {
+func (r *utbRoot4) requireFinalAncestor(round uint64, entry []byte) {
 	t, store := r.w.t, r.cm.blockStore()
-	block, err := store.Block(v.VoteInfo.RoundNumber)
+	block, err := store.Block(round)
 	require.NoError(t, err)
 	require.True(t, block.BlockData.Payload.IsEmpty(), "an endorsement is signed with an empty block")
 	require.NoError(t, block.BlockData.Qc.VerifyWith(r.trust))
@@ -637,7 +731,7 @@ func (r *utbRoot4) requireFinalAncestor(v *abdrc.VoteMsg) {
 	require.Equal(t, final.BlockData.Round, at.BlockData.Round, "it is an ancestor of the voted block")
 	raw, record := r.w.entryOf(final.ShardState.Control)
 	require.LessOrEqual(t, record.OrderedRound, seal.RootChainRoundNumber)
-	require.Equal(t, raw, []byte(v.UTB.Unsigned))
+	require.Equal(t, raw, entry)
 }
 
 // eachCertificate visits every endorsement certificate inside a message, wherever the message keeps it.
@@ -770,6 +864,18 @@ func (w *utbWorld4) requireEndorsed() {
 	}
 	require.NoError(t, w.check(w.issued))
 	require.Empty(t, w.abandoned(w.issued), "no honest root ever signed another entry")
+	w.requireSignedAfterTheCommit()
+}
+
+// requireSignedAfterTheCommit is the rule as a property of the outcome: the vote that can commit the handoff ordered in a round is of a later round, and the
+// first signature on its entry is of a round after that vote.
+func (w *utbWorld4) requireSignedAfterTheCommit() {
+	require.NotEmpty(w.t, w.signings)
+	for _, ordered := range w.committed {
+		for _, s := range w.signings {
+			require.Greater(w.t, s.round, ordered+1, "root %d signed the entry with a vote that could only commit the handoff", s.root)
+		}
+	}
 }
 
 // observe notes the committed handoff, if the root's committed state holds one.

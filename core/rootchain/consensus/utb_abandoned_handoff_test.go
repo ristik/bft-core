@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"errors"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"reflect"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 )
@@ -119,7 +121,7 @@ func requireAbandoned(t *testing.T, w *utbWorld4, collected bool) {
 }
 
 // The same with an expired handoff: H1 is abandoned, the next ordered record is the mandatory abort, and the epoch does not change at all. A second
-// attempt with another body then commits, and the two entries have the same predecessor.
+// attempt with another body then commits, on the stores of the first, and the two entries have the same predecessor.
 func TestUTBAbortedHandoffGetsAQuorum(t *testing.T) {
 	eachEndorsementRule(t, func(t *testing.T, final bool) *utbWorld4 {
 		w := utbLegacyWorld(t, func(o *utbWorldOptions) { o.freeze, o.final = 20, final }) // it expires in round 45
@@ -129,19 +131,17 @@ func TestUTBAbortedHandoffGetsAQuorum(t *testing.T) {
 		require.Empty(t, w.committed, "the handoff is aborted")
 		requireAbandoned(t, w, true)
 
-		second := newUTBWorld4(t, utbWorldOptions{faulty: utbF, base: 100, freeze: 98, activation: 106, author: utbD, now: w.now, stake: "-second", final: final})
-		require.True(t, second.settleHandoff())
+		first := slices.Collect(maps.Keys(w.issued))
+		w.again(func(o *utbWorldOptions) { o.base, o.freeze, o.activation, o.stake = 100, 98, 106, "-second" })
+		require.True(t, w.settleHandoff())
+		require.Len(t, w.committed, 1)
 		if final {
-			second.requireEndorsed()
+			w.requireEndorsed()
 		}
-		second.trace()
-		require.Len(t, second.committed, 1)
-		require.NotEmpty(t, second.issued)
-		for unsigned, shares := range second.issued {
-			require.NoError(t, second.witness(unsigned, shares), "the second attempt has its own quorum from the same predecessor")
-			for old := range w.issued {
-				require.NotEqual(t, old, unsigned)
-			}
+		w.trace()
+		for unsigned := range w.committed {
+			require.NotContains(t, first, unsigned)
+			require.NoError(t, w.witness(unsigned, w.issued[unsigned]), "the second attempt has its own quorum from the same predecessor")
 		}
 		return w
 	})
@@ -164,6 +164,35 @@ func TestUTBEndorsementOfACrashedRoot(t *testing.T) {
 	require.Len(t, w.committed, 1)
 	require.NoError(t, w.check(w.held))
 	requireAbandoned(t, w, false)
+}
+
+// The key signs before the vote is durable, so a root whose disk fails has made a share it knows nothing of, and after a restart it may vote for another block of
+// that round. The share exists all the same: by the final rule it is on the entry of the committed handoff, like the one the root makes later.
+func TestUTBEndorsementWhoseWriteFails(t *testing.T) {
+	for _, scheme := range []uint64{votesig.SchemeLegacy, votesig.SchemeDomainBound} {
+		t.Run("scheme "+strconv.FormatUint(scheme, 10), func(t *testing.T) {
+			w := suffixWorld(t, scheme)
+			w.roots[utbF].mute = true // the quorum needs the root whose write fails
+			c := w.roots[utbC]
+			c.failWrite = true
+			require.True(t, w.runUntil(func() bool { return c.failed }))
+			require.Len(t, w.committed, 1)
+			require.Len(t, w.issued, 1)
+			for _, shares := range w.issued {
+				require.Contains(t, shares, utbC, "the share was made")
+			}
+			require.NoError(t, w.check(w.issued))
+			round := w.signings[slices.IndexFunc(w.signings, func(s utbSigning) bool { return s.root == utbC })].round
+			statement, _, err := c.db.SignedDecision(storage.DecisionVote, 1, round)
+			require.NoError(t, err)
+			require.Nil(t, statement, "and the root has no record of it")
+			c.down, c.inbox = true, nil
+			w.restart(utbC)
+			w.requireEndorsed()
+			w.trace()
+			require.Len(t, w.issued, 1)
+		})
+	}
 }
 
 // utbFixedRotation is root-wrr-v1. With equal weights it is a plain rotation: the root before F in it leads every round whose votes go to F.
@@ -243,7 +272,7 @@ func (w *utbWorld4) takeVotes(round uint64) *drctypes.QuorumCert {
 		e.done = true
 		w.wire = slices.DeleteFunc(w.wire, func(x *utbEnvelope) bool { return x == e })
 		w.keep(e)
-		got, err := register.InsertVote(e.decode(w.t).(*abdrc.VoteMsg), w.trust)
+		got, err := register.InsertVote(e.decode(w.t).(*abdrc.VoteMsg), profile2QuorumInfo{w.trust})
 		require.NoError(w.t, err)
 		if got != nil {
 			qc = got
@@ -272,7 +301,7 @@ func (w *utbWorld4) heardTimeouts(round uint64) (high *drctypes.QuorumCert, tc *
 		if m.Timeout.Round != round || tc != nil {
 			continue
 		}
-		got, _, err := register.InsertTimeoutVote(m, w.trust)
+		got, _, err := register.InsertTimeoutVote(m, profile2QuorumInfo{w.trust})
 		require.NoError(w.t, err)
 		if high == nil || m.Timeout.HighQc.GetRound() > high.GetRound() {
 			high = m.Timeout.HighQc
@@ -325,6 +354,15 @@ func playUTBRecoveryRun(t *testing.T, final bool) *utbWorld4 {
 	require.Len(t, w.committed, 1)
 	requireAbandoned(t, w, true)
 	return w
+}
+
+// utbRandomGroups gives the old committee of a later epoch equal or unequal weights, and the handoff a successor that keeps its members or has none of them. No
+// single root has a third of the weight, so the three honest ones are a quorum.
+func utbRandomGroups(rng *rand.Rand, scheme uint64, o *utbWorldOptions) {
+	if scheme == votesig.SchemeDomainBound {
+		o.weights = [][]uint64{nil, {1, 2, 2, 2}, {3, 3, 3, 1}, {3, 2, 3, 3}, {5, 4, 4, 3}}[rng.IntN(5)]
+	}
+	o.disjoint = rng.IntN(2) == 0
 }
 
 // utbRandomSchedule is either a schedule of independent random rounds in a random world, or the known one with up to three random rounds in it.
@@ -388,6 +426,7 @@ func TestUTBEndorsementRandomSchedules(t *testing.T) {
 					require.Zero(t, collected.Load(), "a fixed rotation never gives the faulty root the quorum")
 				}
 				if final {
+					require.Zero(t, stuck.Load(), "once the network is synchronous again, every handoff commits or aborts")
 					require.Zero(t, issued.Load())
 					require.Zero(t, unsigned.Load(), "every committed entry got its quorum")
 				}
@@ -398,12 +437,17 @@ func TestUTBEndorsementRandomSchedules(t *testing.T) {
 					rng := rand.New(rand.NewPCG(seed, 1493))
 					o := utbWorldOptions{base: 40, activation: 46, now: 4102444800 + uint64(rng.IntN(1000)), selector: policy.selector, final: final}
 					s := utbRandomSchedule(rng, &o)
+					if final {
+						utbRandomGroups(rng, policy.scheme, &o)
+					}
 					o.useScheme(policy.scheme)
 					w := newUTBWorld4(t, o)
 					w.play(s)
 					ran.Add(1)
 					if !w.settleHandoff() {
 						stuck.Add(1)
+						w.trace()
+						t.Logf("not resolved: %+v, %+v", s, o)
 					}
 					if len(w.committed) > 1 {
 						conflicts.Add(1)
@@ -412,9 +456,10 @@ func TestUTBEndorsementRandomSchedules(t *testing.T) {
 						if !w.settleEndorsement() {
 							unsigned.Add(1)
 							w.trace()
-							t.Logf("no quorum: %+v, faulty %d, freeze %d, author %d, now %d", s, o.faulty, o.freeze, o.author, o.now)
+							t.Logf("no quorum: %+v, %+v", s, o)
 						}
 						require.Empty(t, w.abandoned(w.issued))
+						w.requireSignedAfterTheCommit()
 					}
 					if err := w.check(w.issued); err != nil {
 						issued.Add(1)
