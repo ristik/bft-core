@@ -15,6 +15,9 @@ var ErrBundleInstall = errors.New("gettrustbase: bundle refused by the entry sto
 
 // ExportStore writes the store's entire retained history as one bundle.
 func ExportStore(s Source) ([]byte, error) {
+	if err := RequireComplete(s); err != nil {
+		return nil, err
+	}
 	tip := s.Tip()
 	var raw [][]byte
 	for from := s.GenesisEpoch(); ; {
@@ -29,6 +32,18 @@ func ExportStore(s Source) ([]byte, error) {
 		from = next
 	}
 	return types.EncodeTrustBaseBundle(raw)
+}
+
+// ErrIncompleteHistory: the store starts from a pinned entry, so it cannot produce a bundle that verifies from the genesis pin.
+var ErrIncompleteHistory = errors.New("gettrustbase: the store starts from a pinned entry and lacks the history below it; a bundle must run from the genesis entry " +
+	"(export from a store with the complete history, or fetch the older entries into this one by hash links first)")
+
+// RequireComplete refuses a source whose history does not reach the genesis entry (a pinned store that was not backfilled).
+func RequireComplete(s Source) error {
+	if c, ok := s.(interface{ Complete() bool }); ok && !c.Complete() {
+		return ErrIncompleteHistory
+	}
+	return nil
 }
 
 // Installer is a store that bundles load into. *utbstore.Store implements it.
