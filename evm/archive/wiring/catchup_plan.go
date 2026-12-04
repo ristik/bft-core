@@ -293,3 +293,11 @@ func (c *CatchUp) AdvanceFrontier(ctx context.Context, max int) error {
 	}
 	return c.Frontier.Advance(ctx, max)
 }
+
+// AdvanceFrontierPage is the optional advance after an admitted page: the worker's AdvancePage.
+func (c *CatchUp) AdvanceFrontierPage(ctx context.Context, max int) error {
+	if c.Frontier == nil {
+		return ErrConfig
+	}
+	return c.Frontier.AdvancePage(ctx, max)
+}
