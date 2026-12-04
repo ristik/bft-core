@@ -34,6 +34,9 @@ type utbBundleCache struct {
 
 // get returns the encoded bundle for the store's current tip. Concurrent callers wait on the one build.
 func (c *utbBundleCache) get() ([]byte, error) {
+	if err := gettrustbase.RequireComplete(c.src); err != nil {
+		return nil, err
+	}
 	tip := c.src.Tip()
 	c.mu.Lock()
 	defer c.mu.Unlock()

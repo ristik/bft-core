@@ -336,6 +336,7 @@ type shardNodeRunFlags struct {
 	UTBGenesisFile       string // enables the signed trust-base entry (UTB) profile: the canonical genesis entry (trust-base utb-genesis)
 	UTBGenesisID         string // its EntryID, the pin
 	UTBEntriesDBFile     string
+	UTBPin               utbPinFlags // start the UTB history from a pinned recent entry (shard nodes and followers only)
 	PairedActivationRPC  string
 	Q3Lane               bool // the Q3 acceptance lane: this node's own verified V3 runtime from the pinned genesis
 	Q3JournalDB          string
@@ -502,6 +503,7 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 	cmd.Flags().StringVar(&flags.UTBGenesisFile, "utb-genesis", "", "enable the signed trust-base entry (UTB) profile: the canonical genesis entry file (see: trust-base utb-genesis); requires --utb-genesis-id")
 	cmd.Flags().StringVar(&flags.UTBGenesisID, "utb-genesis-id", "", "the EntryID of the UTB genesis entry (0x-prefixed SHA-256): the pin the genesis file must match")
 	cmd.Flags().StringVar(&flags.UTBEntriesDBFile, "utb-entries-db", "", fmt.Sprintf("UTB finalized entries database (default: %s)", filepath.Join("$UBFT_HOME", shardUTBEntriesDBFileName)))
+	flags.UTBPin.add(cmd)
 	cmd.Flags().IntVar(&flags.HandshakeNodes, "handshake-nodes", shardnode.DefaultBFTClientOptions.HandshakeNodes, "number of root nodes to handshake with")
 	cmd.Flags().IntVar(&flags.CertNodes, "cert-nodes", shardnode.DefaultBFTClientOptions.CertNodes, "number of root nodes to submit each certification request to")
 	cmd.Flags().DurationVar(&flags.HeartbeatInterval, "heartbeat-interval", shardnode.DefaultBFTClientOptions.HeartbeatInterval, "how often to check for root-chain inactivity")
@@ -633,6 +635,7 @@ func restoreStart(flags *shardNodeRunFlags) (restoreStartup, error) {
 	}
 	return out, nil
 }
+
 func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(string) bool) error {
 	operatorLog := slog.Default() // (a unit test drives this function with no base flags)
 	if flags.baseFlags != nil {
@@ -772,15 +775,11 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if err != nil {
 		return fmt.Errorf("creating trust base store: %w", err)
 	}
-	var utbEntries *utbstore.Store
-	if flags.UTBGenesisFile != "" {
-		store, closeStore, utbErr := openUTBEntryStore(flags.baseFlags, flags.UTBGenesisFile, flags.UTBGenesisID, flags.UTBEntriesDBFile, shardUTBEntriesDBFileName, trustBases[0])
-		if utbErr != nil {
-			return utbErr
-		}
-		defer closeStore()
-		utbEntries = store
+	utbEntries, closeUTB, err := openShardUTBStore(flags, trustBases[0], operatorLog)
+	if err != nil {
+		return err
 	}
+	defer closeUTB()
 	var trustBaseStore shardnode.TrustBaseStore = initialTrustStore
 	var historicalTrust *shardnode.HistoricalTrustBaseStore
 
@@ -2748,4 +2747,28 @@ func committedAnchor(ctx context.Context, executor shardnode.Executor) ([32]byte
 		return [32]byte{}, 0, fmt.Errorf("the executor's committed block has a %d-byte hash", len(ref.Hash))
 	}
 	return [32]byte(ref.Hash), ref.Number, nil
+}
+
+// openShardUTBStore opens the shard node's store of finalized trust-base entries: rooted in the genesis entry, or, with --utb-pin-id, at the pinned
+// entry. It returns a nil store without the UTB profile. Pin flags without --utb-genesis are refused: the genesis entry stays the deployment check.
+func openShardUTBStore(flags *shardNodeRunFlags, trustBase *types.RootTrustBaseV1, log *slog.Logger) (*utbstore.Store, func(), error) {
+	if flags.UTBGenesisFile == "" {
+		if flags.UTBPin.set() {
+			return nil, func() {}, errors.New("--utb-pin-* needs --utb-genesis and --utb-genesis-id: the genesis entry stays the deployment check")
+		}
+		return nil, func() {}, nil
+	}
+	startPin, err := flags.UTBPin.pin()
+	if err != nil {
+		return nil, nil, err
+	}
+	store, closeStore, err := openUTBEntryStoreAt(flags.baseFlags, flags.UTBGenesisFile, flags.UTBGenesisID, flags.UTBEntriesDBFile, shardUTBEntriesDBFileName, trustBase, startPin)
+	if err != nil {
+		return nil, nil, err
+	}
+	if startPin != nil {
+		log.Warn("utb pin: the signed trust-base history starts from a pinned entry; the age of the pin is NOT checked (an entry carries no authenticated time): take a recent entry. "+
+			"The pin does not shorten the certificate trust history or a root's start yet", "tip", store.Tip().Epoch, "pinnedEntry", flags.UTBPin.ID)
+	}
+	return store, closeStore, nil
 }

@@ -67,6 +67,8 @@ func newTrustBaseCmd(baseConfig *baseFlags) *cobra.Command {
 	cmd.AddCommand(trustBaseUTBExportCmd(baseConfig))
 	cmd.AddCommand(trustBaseUTBImportCmd(baseConfig))
 	cmd.AddCommand(trustBaseUTBVerifyCmd())
+	cmd.AddCommand(trustBaseUTBCompareCmd())
+	cmd.AddCommand(trustBaseUTBSyncCmd(baseConfig))
 	return cmd
 }
 
