@@ -2424,7 +2424,12 @@ class NB2Release(unittest.TestCase):
         measurements = publish_admission.verify_issuer_measurements(calibration, calibration['scope'], ingress)
         self.assertEqual(calibration['scope']['planner'], publish_admission.ISSUER_PLANNER)
         self.assertEqual(measurements['FixedSupplyToken'], measurements['CappedMintToken'])
-        self.assertEqual(measurements['FixedSupplyToken']['bounds']['maxRunCalls'], 3)
+        bounds = measurements['FixedSupplyToken']['bounds']
+        self.assertEqual(bounds['maxRunCalls'], 604)
+        self.assertEqual(bounds['maxCalls'], 1024)
+        with patch.dict(calibration['measurements']['FixedSupplyToken']['bounds'], {'maxRunCalls': 605}):
+            with self.assertRaisesRegex(SystemExit, 'incomplete issuer calibration'):
+                publish_admission.verify_issuer_measurements(calibration, calibration['scope'], ingress)
 
     def test_v2_native_release_binds_exact_review_and_block_profile(self):
         from bridge_receipts import digest as emitter_digest, rule_id
@@ -2506,7 +2511,7 @@ class NB2Release(unittest.TestCase):
             self.assertFalse(m.b1_admission.valid_bounds({**bounds, 'settlementRetries': True}, False))
             wuct_bounds = {**bounds, 'assetClass': 'erc20-exact', 'advanceBatch': 3}
             self.assertTrue(m.b1_admission.valid_bounds(wuct_bounds, True))
-            for change in ({'ordinaryAttempts': 1}, {'advanceBatch': 4}, {'maxRunCalls': 33}):
+            for change in ({'ordinaryAttempts': 1}, {'advanceBatch': 4}, {'maxRunCalls': 605}):
                 self.assertFalse(m.b1_admission.valid_bounds({**wuct_bounds, **change}, True))
             for bad_release in ({**provisional, 'realValueAuthorized': True}, {**provisional, 'fundingQualified': 0}):
                 with self.assertRaisesRegex(SystemExit, 'funding-disabled v2'):

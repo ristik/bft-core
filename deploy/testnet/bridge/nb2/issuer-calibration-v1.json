@@ -4,12 +4,12 @@
       "bounds": {
         "advanceBatch": 3,
         "assetClass": "erc20-exact",
-        "evidenceSha256": "0xe394ee8280400245bddd55532982019fb230289025f4f35a830248c6d2008f42",
-        "maxCalls": 8,
+        "evidenceSha256": "0x28df559a7297234ea5b04d9ac069fa3dc8b25b1393d4246e092c54bcc5cc2e74",
+        "maxCalls": 1024,
         "maxReplacementsPerNonce": 2,
-        "maxRunCalls": 3,
+        "maxRunCalls": 604,
         "ordinaryAttempts": 0,
-        "reserveSegments": 6,
+        "reserveSegments": 256,
         "settlementRetries": 2
       },
       "payoutLogs": [
@@ -20,37 +20,37 @@
       ],
       "ranges": [
         {
-          "execution": "4027231",
+          "execution": "12729892",
           "max": {
-            "calldataBytes": 37572,
+            "calldataBytes": 101700,
             "entry": "run",
             "gaps": 0,
             "openingBytes": 24740,
             "operations": 1,
-            "pages": 3,
+            "pages": 17,
             "receiptBytes": 0
           },
-          "maxGas": "5454830",
-          "maxSignedBytes": 37758,
+          "maxGas": "16924071",
+          "maxSignedBytes": 101888,
           "minReceiptBytes": 0
         },
         {
-          "execution": "13066167",
+          "execution": "13822621",
           "max": {
-            "calldataBytes": 90084,
+            "calldataBytes": 120228,
             "entry": "run",
             "gaps": 0,
             "openingBytes": 16482,
             "operations": 1,
-            "pages": 12,
+            "pages": 17,
             "receiptBytes": 26489
           },
-          "maxGas": "17141745",
-          "maxSignedBytes": 90272,
+          "maxGas": "18531794",
+          "maxSignedBytes": 120416,
           "minReceiptBytes": 1
         },
         {
-          "execution": "915160",
+          "execution": "915437",
           "max": {
             "calldataBytes": 26916,
             "entry": "advanceGaps",
@@ -60,12 +60,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "1549848",
+          "maxGas": "1550181",
           "maxSignedBytes": 27102,
           "minReceiptBytes": 1
         },
         {
-          "execution": "917268",
+          "execution": "917545",
           "max": {
             "calldataBytes": 27172,
             "entry": "advanceGaps",
@@ -75,12 +75,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "1556474",
+          "maxGas": "1556806",
           "maxSignedBytes": 27358,
           "minReceiptBytes": 1
         },
         {
-          "execution": "919361",
+          "execution": "919653",
           "max": {
             "calldataBytes": 27428,
             "entry": "advanceGaps",
@@ -90,12 +90,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "1563082",
+          "maxGas": "1563432",
           "maxSignedBytes": 27614,
           "minReceiptBytes": 1
         },
         {
-          "execution": "1402175",
+          "execution": "1402347",
           "max": {
             "calldataBytes": 26628,
             "entry": "redeemRecovered",
@@ -105,12 +105,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "2629658",
+          "maxGas": "2629865",
           "maxSignedBytes": 26814,
           "minReceiptBytes": 1
         },
         {
-          "execution": "1402499",
+          "execution": "1402761",
           "max": {
             "calldataBytes": 26916,
             "entry": "redeemRecovered",
@@ -120,12 +120,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "2634655",
+          "maxGas": "2634970",
           "maxSignedBytes": 27102,
           "minReceiptBytes": 1
         },
         {
-          "execution": "1405420",
+          "execution": "1405565",
           "max": {
             "calldataBytes": 27172,
             "entry": "redeemRecovered",
@@ -135,7 +135,7 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "2642256",
+          "maxGas": "2642430",
           "maxSignedBytes": 27358,
           "minReceiptBytes": 1
         }
@@ -144,10 +144,10 @@
         {
           "calls": [
             {
-              "afterGas": 385829,
-              "childGas": 1812854,
+              "afterGas": 385574,
+              "childGas": 8419625,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 3094
+              "peakFrameMemoryWords": 32768
             },
             {
               "afterGas": 2867,
@@ -157,8 +157,8 @@
             }
           ],
           "coldGas": 10000,
-          "memoryWords": 14098,
-          "ownGas": 638884
+          "memoryWords": 32768,
+          "ownGas": 865188
         },
         {
           "calls": [
@@ -189,19 +189,19 @@
           ],
           "coldGas": 10000,
           "memoryWords": 32768,
-          "ownGas": 736814
+          "ownGas": 1493268
         },
         {
           "calls": [
             {
               "afterGas": 3937,
-              "childGas": 571838,
+              "childGas": 572078,
               "overheadGas": 100,
               "peakFrameMemoryWords": 2483
             },
             {
               "afterGas": 7241,
-              "childGas": 296008,
+              "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             }
@@ -214,13 +214,13 @@
           "calls": [
             {
               "afterGas": 3937,
-              "childGas": 571838,
+              "childGas": 572078,
               "overheadGas": 100,
               "peakFrameMemoryWords": 2483
             },
             {
               "afterGas": 9349,
-              "childGas": 296008,
+              "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             }
@@ -233,13 +233,13 @@
           "calls": [
             {
               "afterGas": 3937,
-              "childGas": 571838,
+              "childGas": 572078,
               "overheadGas": 100,
               "peakFrameMemoryWords": 2483
             },
             {
-              "afterGas": 11442,
-              "childGas": 296008,
+              "afterGas": 11457,
+              "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             }
@@ -252,13 +252,13 @@
           "calls": [
             {
               "afterGas": 3795,
-              "childGas": 571901,
+              "childGas": 572141,
               "overheadGas": 100,
               "peakFrameMemoryWords": 2487
             },
             {
-              "afterGas": 195990,
-              "childGas": 296008,
+              "afterGas": 195885,
+              "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             },
@@ -301,13 +301,13 @@
           "calls": [
             {
               "afterGas": 3795,
-              "childGas": 571901,
+              "childGas": 572141,
               "overheadGas": 100,
               "peakFrameMemoryWords": 2487
             },
             {
-              "afterGas": 196314,
-              "childGas": 296008,
+              "afterGas": 196299,
+              "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             },
@@ -350,13 +350,13 @@
           "calls": [
             {
               "afterGas": 3795,
-              "childGas": 571901,
+              "childGas": 572141,
               "overheadGas": 100,
               "peakFrameMemoryWords": 2487
             },
             {
-              "afterGas": 199235,
-              "childGas": 296008,
+              "afterGas": 199103,
+              "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             },
@@ -401,12 +401,12 @@
       "bounds": {
         "advanceBatch": 3,
         "assetClass": "erc20-exact",
-        "evidenceSha256": "0xe394ee8280400245bddd55532982019fb230289025f4f35a830248c6d2008f42",
-        "maxCalls": 8,
+        "evidenceSha256": "0x28df559a7297234ea5b04d9ac069fa3dc8b25b1393d4246e092c54bcc5cc2e74",
+        "maxCalls": 1024,
         "maxReplacementsPerNonce": 2,
-        "maxRunCalls": 3,
+        "maxRunCalls": 604,
         "ordinaryAttempts": 0,
-        "reserveSegments": 6,
+        "reserveSegments": 256,
         "settlementRetries": 2
       },
       "payoutLogs": [
@@ -417,37 +417,37 @@
       ],
       "ranges": [
         {
-          "execution": "4027231",
+          "execution": "12729892",
           "max": {
-            "calldataBytes": 37572,
+            "calldataBytes": 101700,
             "entry": "run",
             "gaps": 0,
             "openingBytes": 24740,
             "operations": 1,
-            "pages": 3,
+            "pages": 17,
             "receiptBytes": 0
           },
-          "maxGas": "5454830",
-          "maxSignedBytes": 37758,
+          "maxGas": "16924071",
+          "maxSignedBytes": 101888,
           "minReceiptBytes": 0
         },
         {
-          "execution": "13066167",
+          "execution": "13822621",
           "max": {
-            "calldataBytes": 90084,
+            "calldataBytes": 120228,
             "entry": "run",
             "gaps": 0,
             "openingBytes": 16482,
             "operations": 1,
-            "pages": 12,
+            "pages": 17,
             "receiptBytes": 26489
           },
-          "maxGas": "17141745",
-          "maxSignedBytes": 90272,
+          "maxGas": "18531794",
+          "maxSignedBytes": 120416,
           "minReceiptBytes": 1
         },
         {
-          "execution": "915160",
+          "execution": "915437",
           "max": {
             "calldataBytes": 26916,
             "entry": "advanceGaps",
@@ -457,12 +457,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "1549848",
+          "maxGas": "1550181",
           "maxSignedBytes": 27102,
           "minReceiptBytes": 1
         },
         {
-          "execution": "917268",
+          "execution": "917545",
           "max": {
             "calldataBytes": 27172,
             "entry": "advanceGaps",
@@ -472,12 +472,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "1556474",
+          "maxGas": "1556806",
           "maxSignedBytes": 27358,
           "minReceiptBytes": 1
         },
         {
-          "execution": "919361",
+          "execution": "919653",
           "max": {
             "calldataBytes": 27428,
             "entry": "advanceGaps",
@@ -487,12 +487,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "1563082",
+          "maxGas": "1563432",
           "maxSignedBytes": 27614,
           "minReceiptBytes": 1
         },
         {
-          "execution": "1402175",
+          "execution": "1402347",
           "max": {
             "calldataBytes": 26628,
             "entry": "redeemRecovered",
@@ -502,12 +502,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "2629658",
+          "maxGas": "2629865",
           "maxSignedBytes": 26814,
           "minReceiptBytes": 1
         },
         {
-          "execution": "1402499",
+          "execution": "1402761",
           "max": {
             "calldataBytes": 26916,
             "entry": "redeemRecovered",
@@ -517,12 +517,12 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "2634655",
+          "maxGas": "2634970",
           "maxSignedBytes": 27102,
           "minReceiptBytes": 1
         },
         {
-          "execution": "1405420",
+          "execution": "1405565",
           "max": {
             "calldataBytes": 27172,
             "entry": "redeemRecovered",
@@ -532,7 +532,7 @@
             "pages": 0,
             "receiptBytes": 26489
           },
-          "maxGas": "2642256",
+          "maxGas": "2642430",
           "maxSignedBytes": 27358,
           "minReceiptBytes": 1
         }
@@ -541,10 +541,10 @@
         {
           "calls": [
             {
-              "afterGas": 385829,
-              "childGas": 1812854,
+              "afterGas": 385574,
+              "childGas": 8419625,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 3094
+              "peakFrameMemoryWords": 32768
             },
             {
               "afterGas": 2867,
@@ -554,8 +554,8 @@
             }
           ],
           "coldGas": 10000,
-          "memoryWords": 14098,
-          "ownGas": 638884
+          "memoryWords": 32768,
+          "ownGas": 865188
         },
         {
           "calls": [
@@ -586,19 +586,19 @@
           ],
           "coldGas": 10000,
           "memoryWords": 32768,
-          "ownGas": 736814
+          "ownGas": 1493268
         },
         {
           "calls": [
             {
               "afterGas": 3937,
-              "childGas": 571838,
+              "childGas": 572078,
               "overheadGas": 100,
               "peakFrameMemoryWords": 2483
             },
             {
               "afterGas": 7241,
-              "childGas": 296008,
+              "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             }
@@ -611,13 +611,13 @@
           "calls": [
             {
               "afterGas": 3937,
-              "childGas": 571838,
+              "childGas": 572078,
               "overheadGas": 100,
               "peakFrameMemoryWords": 2483
             },
             {
               "afterGas": 9349,
-              "childGas": 296008,
+              "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             }
@@ -630,13 +630,13 @@
           "calls": [
             {
               "afterGas": 3937,
-              "childGas": 571838,
+              "childGas": 572078,
               "overheadGas": 100,
               "peakFrameMemoryWords": 2483
             },
             {
-              "afterGas": 11442,
-              "childGas": 296008,
+              "afterGas": 11457,
+              "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             }
@@ -649,13 +649,13 @@
           "calls": [
             {
               "afterGas": 3795,
-              "childGas": 571901,
+              "childGas": 572141,
               "overheadGas": 100,
               "peakFrameMemoryWords": 2487
             },
             {
-              "afterGas": 195990,
-              "childGas": 296008,
+              "afterGas": 195885,
+              "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             },
@@ -698,13 +698,13 @@
           "calls": [
             {
               "afterGas": 3795,
-              "childGas": 571901,
+              "childGas": 572141,
               "overheadGas": 100,
               "peakFrameMemoryWords": 2487
             },
             {
-              "afterGas": 196314,
-              "childGas": 296008,
+              "afterGas": 196299,
+              "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             },
@@ -747,13 +747,13 @@
           "calls": [
             {
               "afterGas": 3795,
-              "childGas": 571901,
+              "childGas": 572141,
               "overheadGas": 100,
               "peakFrameMemoryWords": 2487
             },
             {
-              "afterGas": 199235,
-              "childGas": 296008,
+              "afterGas": 199103,
+              "childGas": 296040,
               "overheadGas": 100,
               "peakFrameMemoryWords": 0
             },
@@ -799,7 +799,7 @@
   "scope": {
     "bridgeBuildSha256": "0x89fe99dd723c59aa90c277661b5e2e5c154e00cc2180546d337d454121af7dd3",
     "contracts": "e54a0225a3ecc70941bc190e94c7e37fcdf3d985",
-    "planner": "9c7320609812b0bbcc482db49d64015d1631f8d5",
+    "planner": "3444c89fc0039115bbc335ff4dfc07c439dbba2d",
     "receiptRule": "0x2d85a60da0b677fda77ca9bb382151be671ebc1cded123ab901e7d64d0670b94",
     "sealSpacingBlocks": 11,
     "semanticProfileHash": "0xf05dd5c3563165d73c1cf91a5af79ec7afcaa77edc90061c6e7666bf53a8b0b6",

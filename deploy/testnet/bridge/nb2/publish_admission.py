@@ -19,7 +19,7 @@ sys.path.insert(0, str(TESTNET))
 ISSUER_TEMPLATES = ('FixedSupplyToken', 'CappedMintToken')
 ISSUER_SCHEMA = 'unicity-nb2-issuer-network-v1'
 CALIBRATION_SCHEMA = 'unicity-nb2-issuer-calibration-v1'
-ISSUER_PLANNER = '9c7320609812b0bbcc482db49d64015d1631f8d5'
+ISSUER_PLANNER = '3444c89fc0039115bbc335ff4dfc07c439dbba2d'
 ISSUER_CONTRACTS = 'e54a0225a3ecc70941bc190e94c7e37fcdf3d985'
 # Both source pins produce the same factory and bridge artifacts in the approved build descriptor.
 ISSUER_BRIDGE_SOURCES = {ISSUER_CONTRACTS, '5bf66e3b34089542fb50321abdf1f75c15bc4d78'}

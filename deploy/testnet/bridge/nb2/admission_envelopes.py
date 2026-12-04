@@ -59,7 +59,7 @@ def verify_block_profile(profile_bytes, pinned_sha256):
 
 def valid_bounds(bounds, erc20):
     limits = {
-        'ordinaryAttempts': (0, 0 if erc20 else 64), 'maxRunCalls': (1, 32 if erc20 else 604),
+        'ordinaryAttempts': (0, 0 if erc20 else 64), 'maxRunCalls': (1, 604),
         'advanceBatch': (3, 3) if erc20 else (1, 1024), 'reserveSegments': (1, 1024),
         'settlementRetries': (0, 64), 'maxCalls': (1, 2**53-1), 'maxReplacementsPerNonce': (0, 64),
     }
