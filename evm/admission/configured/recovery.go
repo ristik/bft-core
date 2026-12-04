@@ -866,6 +866,7 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 		bindingCtx = historical.HistoricalContext(ctx)
 	}
 	verify := func() (shardnode.Status, error) { return r.Executor.Verify(bindingCtx, b, p) }
+	importBlock := verify
 	bind := func(ctx context.Context) error { return r.Executor.CheckBlockBinding(ctx, b, p) }
 	if executor, ok := r.Executor.(interface {
 		VerifyFetched(context.Context, shardnode.Block, shardnode.RoundParams) (shardnode.Status, error, error)
@@ -873,9 +874,8 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 		bind = func(ctx context.Context) error {
 			status, verifyErr, bindingErr := executor.VerifyFetched(ctx, b, p)
 			if bindingErr == nil {
-				retry := verify
-				verify = func() (shardnode.Status, error) {
-					verify = retry
+				importBlock = func() (shardnode.Status, error) {
+					importBlock = verify
 					return status, verifyErr
 				}
 			}
@@ -892,7 +892,31 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 		}
 		return none(fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryInvalid, b.Hash, err))
 	}
-	if err := r.status(ctx, fmt.Sprintf("fetched Verify %d/%x", b.Number, b.Hash), func() (shardnode.Status, error) { return verify() }); err != nil {
+	// A client that restarted alone answers SYNCING, with no error, to this import until its head is admitted again from this node's own
+	// verification, and the shard node, which keeps running, did that only at its own start and in the replays above (bft-core#1491, #843).
+	// This is the one place every fetched suffix passes (peers, archive, the long catch-up), so the admission is made here, once per
+	// import, when the import is refused that way: a client that answers anything else (an error, VALID) is not asked. A failed admission
+	// is the cause of every later answer of this import, also when status retries (production: Retries 3): the plain SYNCING says nothing.
+	var admitErr error
+	admitted := false
+	verifyWithReadmission := func() (shardnode.Status, error) {
+		s, err := importBlock()
+		if admitErr != nil && (s != shardnode.StatusValid || err != nil) {
+			return s, errors.Join(admitErr, err)
+		}
+		if s != shardnode.StatusSyncing || err != nil || admitted {
+			return s, err
+		}
+		if a, ok := r.Executor.(HeadAdmitter); !ok || !a.PairEnabled() {
+			return s, err
+		}
+		admitted = true
+		if admitErr = r.admitHead(ctx, parent); admitErr != nil {
+			return s, admitErr
+		}
+		return verify()
+	}
+	if err := r.status(ctx, fmt.Sprintf("fetched Verify %d/%x", b.Number, b.Hash), verifyWithReadmission); err != nil {
 		return none(err)
 	}
 	return b, p, nil
