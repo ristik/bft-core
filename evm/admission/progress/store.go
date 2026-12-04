@@ -112,6 +112,7 @@ type Store struct {
 	log        *slog.Logger
 	vm         verifyMemo   // successful certificate verifications of the loads, see verifymemo.go
 	jc         journalCache // the last full journal load and its sampler, see journal_cache.go
+	jix        journalIndex // derived data of the journal records, see journal_index.go
 }
 
 // frontierP is the frontier policy in force, nil until EnableFrontier. Every operation reads it once, so a policy switch never mixes two

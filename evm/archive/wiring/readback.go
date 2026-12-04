@@ -24,6 +24,27 @@ type ReadBackCache struct {
 	mu   sync.Mutex
 	seen map[readBackKey]readBack
 	now  func() time.Time // tests
+	call context.Context  // the running advance's call: its single reads end with it (bft-core#1481)
+}
+
+// begin makes the running advance's context the one single reads use until clear.
+func (c *ReadBackCache) begin(ctx context.Context) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.call = ctx
+	c.mu.Unlock()
+}
+
+// callContext is the running advance's context, nil outside one.
+func (c *ReadBackCache) callContext() context.Context {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.call
 }
 
 type readBackKey struct {
@@ -94,6 +115,7 @@ func (c *ReadBackCache) clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.seen = nil
+	c.call = nil
 }
 
 // readBackRun reads blocks (consecutive, oldest first: each the parent of the next) back from each replica, newest first, in chain reads

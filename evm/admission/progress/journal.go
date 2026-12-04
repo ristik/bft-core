@@ -414,6 +414,10 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 		if err := readJournalMeta(b, state.i.descriptorDigest, limits); err != nil {
 			return err
 		}
+		jx, err := s.journalTx(tx, b)
+		if err != nil {
+			return err
+		}
 		if fp != nil {
 			frontierImage, e := readFrontier(b, state.i.descriptorDigest, *fp)
 			if e != nil {
@@ -474,7 +478,7 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 			}
 			candidateChanged := !bytes.Equal(old, raw)
 			if candidateChanged {
-				count, observed, total, countErr := journalCount(b)
+				count, observed, total, countErr := jx.count()
 				if countErr != nil {
 					return countErr
 				}
@@ -483,9 +487,8 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 				}
 			}
 			if resultUC != nil {
-				cursor := b.Cursor()
-				for k, observationRaw := cursor.Seek(journalObservationPrefix); k != nil && bytes.HasPrefix(k, journalObservationPrefix); k, observationRaw = cursor.Next() {
-					o, decodeErr := decodeObservation(observationRaw)
+				for _, k := range jx.observationsOf(v.Hash) {
+					o, decodeErr := decodeObservation(b.Get(k))
 					if decodeErr != nil {
 						return decodeErr
 					}
@@ -504,19 +507,24 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 					if putErr := b.Put(k, updated); putErr != nil {
 						return putErr
 					}
+					if putErr := jx.putObservation(k, updated); putErr != nil {
+						return putErr
+					}
 				}
 			}
 			if candidateChanged {
 				if err = b.Put(key, raw); err != nil {
 					return err
 				}
+				if err = jx.putCandidate(key, raw); err != nil {
+					return err
+				}
 			}
 			return nil
 		}
 		if v.LocallyBuilt {
-			cursor := b.Cursor()
-			for k, raw := cursor.Seek(journalCandidatePrefix); k != nil && bytes.HasPrefix(k, journalCandidatePrefix); k, raw = cursor.Next() {
-				prior, e := decodeCandidate(raw)
+			for _, k := range jx.locallyBuilt() {
+				prior, e := decodeCandidate(b.Get(k))
 				if e != nil {
 					return e
 				}
@@ -533,9 +541,8 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 			}
 		}
 		// A root certificate may be durable before its candidate body arrives.
-		cursor := b.Cursor()
-		for k, raw := cursor.Seek(journalObservationPrefix); k != nil && bytes.HasPrefix(k, journalObservationPrefix); k, raw = cursor.Next() {
-			o, e := decodeObservation(raw)
+		for _, k := range jx.observationsOf(v.Hash) {
+			o, e := decodeObservation(b.Get(k))
 			if e != nil {
 				return e
 			}
@@ -560,6 +567,9 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 			if e = b.Put(k, updated); e != nil {
 				return e
 			}
+			if e = jx.putObservation(k, updated); e != nil {
+				return e
+			}
 		}
 		var durableUC *types.UnicityCertificate
 		var durableTR *certification.TechnicalRecord
@@ -579,18 +589,18 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 		if err != nil {
 			return err
 		}
-		count, observed, n, err := journalCount(b)
+		count, observed, n, err := jx.count()
 		if err != nil {
 			return err
 		}
 		if (count >= limits.Candidates || n+int64(len(key)+len(raw)) > limits.Bytes) && durableUC != nil {
 			// At the bound, first free the uncertified candidates the durable certificate proves dead (bft-core#1019).
-			evicted, e := evictDeadCandidates(b, durableUC, durableTR)
+			evicted, e := evictDeadCandidates(b, jx, durableUC, durableTR)
 			if e != nil {
 				return e
 			}
 			if evicted > 0 {
-				if count, observed, n, err = journalCount(b); err != nil {
+				if count, observed, n, err = jx.count(); err != nil {
 					return err
 				}
 			}
@@ -604,12 +614,19 @@ func (s *Store) putJournalCandidate(ctx context.Context, c Context, limits Journ
 		if err := b.Put(key, raw); err != nil {
 			return err
 		}
+		if err := jx.putCandidate(key, raw); err != nil {
+			return err
+		}
 		return s.at("before-candidate-commit")
 	})
 }
 
 func (s *Store) appendJournalObservation(tx *bolt.Tx, pair *verifiedPair, dd [32]byte) error {
 	b := tx.Bucket(bucketName)
+	jx, err := s.journalTx(tx, b)
+	if err != nil {
+		return err
+	}
 	if pair == nil {
 		return ErrUntrusted
 	}
@@ -685,6 +702,9 @@ func (s *Store) appendJournalObservation(tx *bolt.Tx, pair *verifiedPair, dd [32
 				if e = b.Put(ck, updated); e != nil {
 					return e
 				}
+				if e = jx.putCandidate(ck, updated); e != nil {
+					return e
+				}
 			}
 		} else {
 			w.Unresolved = true
@@ -694,7 +714,7 @@ func (s *Store) appendJournalObservation(tx *bolt.Tx, pair *verifiedPair, dd [32
 	if err != nil {
 		return err
 	}
-	count, observed, n, err := journalCount(b)
+	count, observed, n, err := jx.count()
 	if err != nil {
 		return err
 	}
@@ -702,7 +722,7 @@ func (s *Store) appendJournalObservation(tx *bolt.Tx, pair *verifiedPair, dd [32
 	// certificate of the stuck height is admitted no single certificate can prove them dead any more, so candidates left for later could
 	// only be freed by the frontier, which cannot pass the stuck height on a node that must first catch up to it. Their authorizing
 	// observations become evictable with them.
-	evicted, err := evictDeadCandidates(b, uc, tr)
+	evicted, err := evictDeadCandidates(b, jx, uc, tr)
 	if err != nil {
 		return err
 	}
@@ -714,12 +734,12 @@ func (s *Store) appendJournalObservation(tx *bolt.Tx, pair *verifiedPair, dd [32
 		if e != nil {
 			return e
 		}
-		if superseded, e = evictSupersededObservations(b, key, uc.GetRootEpoch(), w.RootRound, !w.Unresolved, target, irBytes); e != nil {
+		if superseded, e = evictSupersededObservations(b, jx, key, uc.GetRootEpoch(), w.RootRound, !w.Unresolved, target, irBytes); e != nil {
 			return e
 		}
 	}
 	if evicted+superseded > 0 {
-		if count, observed, n, err = journalCount(b); err != nil {
+		if count, observed, n, err = jx.count(); err != nil {
 			return err
 		}
 	}
@@ -730,6 +750,9 @@ func (s *Store) appendJournalObservation(tx *bolt.Tx, pair *verifiedPair, dd [32
 		return err
 	}
 	if err = b.Put(key, raw); err != nil {
+		return err
+	}
+	if err = jx.putObservation(key, raw); err != nil {
 		return err
 	}
 	return s.at("before-journal-observation-commit")

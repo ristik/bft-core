@@ -340,6 +340,9 @@ func TestExecutionRecoveryLostReplyAndReadinessInvalidation(t *testing.T) {
 	e.head = e.refs[5]
 	e.headErr = errors.New("RPC loss")
 	require.ErrorIs(t, r.Revalidate(context.Background(), ticket, held), ErrRecoveryUnavailable)
+	_, err = r.Prepare(context.Background(), held)
+	require.ErrorContains(t, err, "RPC loss", "a failed head read is returned as it failed, not as an identity mismatch")
+	require.NotErrorIs(t, err, ErrRecoveryIdentity)
 	e.headErr = nil
 	e.witnessErr = errors.New("missing parent proof")
 	_, err = r.Prepare(context.Background(), held)

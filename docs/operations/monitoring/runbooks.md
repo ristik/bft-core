@@ -7,7 +7,7 @@ Common first steps, for every alert:
 1. `ubft validator status --json` (add `--exit-code` in scripts: 0 ok, 1 warning, 2 critical, 3 unknown) shows the validator's VR record, committee, record counters, sync state and its verdict with the findings.
 2. `ubft validator doctor` checks the local setup.
 3. Logs carry stable `event=` names (`events.md`); search for the event the alert names.
-4. See `metrics-catalogue.md` for metric names. The alert pack defaults were chosen for a 10 s EVM target. Tune them in the rule file for the deployed generation. [Public Regen9 cadence](../testnet/TESTER.md#public-regen9)
+4. See `metrics-catalogue.md` for metric names. The alert pack defaults were chosen for a 10 s EVM target. Tune them in the rule file for the deployed generation. [Public testnet cadence](../testnet/TESTER.md#public-testnet-current-generation)
 
 Severity: *critical* pages the on-call operator; *warning* is for the next working window. Never delete a node database, a safety store (`vr-member.json`, the root and key stores) or an authority's state to clear an alert.
 

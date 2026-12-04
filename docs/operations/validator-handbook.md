@@ -2,17 +2,19 @@
 
 This guide operates one validator on a Validator Registry (VR) proof-of-stake generation with the P85 prototype contracts. One validator runs a root node, an EVM shard node, ureth for execution, and a signing authority for the shard's certification key. The Foundation publishes the network release and endpoints. Use its authenticated release announcement to obtain the release digest and the UTB genesis EntryID.
 
-## Public Regen9
+## Public testnet (current generation)
 
-The public network is `tn-public-regen9`, chain ID `1480579750`. Test value only. See the [network identity and RPC check](testnet/TESTER.md#public-regen9).
+The current identity (generation, chain ID, genesis hash, UTB genesis EntryID, RPC URL) is in the [public manifest](https://pos.staging.unicity.network/release/manifest.json) and in the [network identity and RPC check](testnet/TESTER.md#public-testnet-current-generation); take pins from there, not from older copies. Test value only.
 
-Use the [manual installation](#1-install-the-release) and sections 2–3 to follow Regen9. The public release provides the Linux amd64 binaries, the signed seed, and routable root and shard peers. The container quick start applies to generations that publish a validator image bundle.
+Use the [manual installation](#1-install-the-release) and sections 2–3 to follow the public testnet. The public release provides the Linux amd64 binaries, the signed seed, and routable root and shard peers. The current release also publishes a validator image bundle under `/release/validator-container/`, so the container quick start applies. No sync time is promised: how long a new node takes to catch up depends on the published trust-base bundle and the network's age, and a faster bundle is not yet available.
 
 ## Quick start with the validator container
 
 Use an amd64 Linux Docker host with a reachable IPv4 address. Forward TCP 27652
-and 29252 to that host if a router owns the public address. A laptop without
-those inbound routes cannot join. The operator and Engine RPCs and ureth stay
+and 29252 to that host if a router owns the public address. Reachable ports
+remain the recommendation. Following the network works with outgoing
+connections only (seen on a home connection). Taking part in the committee
+without inbound routes has not been tested yet, so do not rely on it. The operator and Engine RPCs and ureth stay
 on loopback. The public peer lists are in the
 `/release/validator-container/` bundle.
 
@@ -222,7 +224,7 @@ Use a synchronized clock and persistent SSD storage. Allow inbound root and shar
 
 Install the matching Linux amd64 `ubft` and `unicity-reth` from the release's checksum manifest. These examples use Bash, curl, jq, GnuPG and the GNU core utilities. Run them from a fresh login shell. Keep the same values when supervising services or starting another shell.
 
-The values below pin the public Regen9 release. For another generation or a rehearsal, replace the URLs, genesis EntryID and `SHA256SUMS` digest with the values from its authenticated release announcement.
+The values below pin the current public release (check them against the [public manifest](https://pos.staging.unicity.network/release/manifest.json) and its `SHA256SUMS`). For another generation or a rehearsal, replace the URLs, genesis EntryID and `SHA256SUMS` digest with the values from its authenticated release announcement.
 
 ```bash
 umask 077
@@ -230,11 +232,11 @@ export UBFT_HOME="$HOME/validator"
 export PATH="$HOME/.local/bin:$PATH"
 install -d -m 700 "$UBFT_HOME" "$HOME/.local/bin"
 cd "$UBFT_HOME"
-RPC_URL=https://pos.staging.unicity.network/rpc
+RPC_URL=https://pos.staging.unicity.network/rpc/1634792822
 RELEASE_URL=https://pos.staging.unicity.network/release
 SEED_URL="$RELEASE_URL/seed"
-GENESIS_PIN=0x0364eddff994f5cd4a7c4cfeac16342bfcfaeb9bbdc75522f6810a506d4ae12d
-RELEASE_DIGEST=a727c2f1eecec57b81e66dea5c6e96bb270eddc6b7a0d96db6565f2a78e4a2fb
+GENESIS_PIN=0x8a6d5f37808d8a0156524131e896004f4da93e6c1eef16b2bc31d8693119e2d8
+RELEASE_DIGEST=26b0bbedb9accf10fdb2354513cbdec39eac915c31bbcbaa61cb4bab24e19630
 install -d -m 700 release logs
 install_release() (
   set -eo pipefail
@@ -255,7 +257,7 @@ install_release
 
 Continue after all manifest entries verify. The commands below use free local ports 26652 (root), 28152 (shard), 30303 (ureth devp2p), 8545 (Ethereum RPC), 8551 (Engine), 25852 (root status) and 28352 (shard status). Adapt the ports together if these are in use.
 
-For Regen9, the verified release binary also provides the authority, apply and recovery commands. Use it as the host signing CLI in sections 2–4.
+On the public testnet, the verified release binary also provides the authority, apply and recovery commands. Use it as the host signing CLI in sections 2–4.
 
 ```bash
 HANDOFF_UBFT="$HOME/.local/bin/ubft"
@@ -381,7 +383,7 @@ The check decrypts into a pipe and compares the archive's entry list before publ
 
 ### Choose the release's execution proof profile
 
-**VT-07 release, including Regen9.** Set ureth to serve archive state proofs and point the root's `--pos-evm-rpc` at that private execution endpoint. The VT-07 root retains observations in a durable queue and can request an exact block hash long after it was certified. A bounded proof window can leave that entry at the front of the queue and delay later publications.
+**VT-07 release, including the current public testnet.** Set ureth to serve archive state proofs and point the root's `--pos-evm-rpc` at that private execution endpoint. The VT-07 root retains observations in a durable queue and can request an exact block hash long after it was certified. A bounded proof window can leave that entry at the front of the queue and delay later publications.
 
 ```bash
 URETH_PROOF_ARGS=(--unicity.archive-state-proofs)
@@ -463,7 +465,7 @@ timeout 45 bash -c '
 ```bash
 EXTRA_SHARD_CONF=()
 SHARD_CADENCE=()
-if [[ $(jq -er .generation release/manifest.json) == tn-public-regen9 ]]; then
+if [[ $(jq -er .generation release/manifest.json) == tn-public-regen10 ]]; then
   EXTRA_SHARD_CONF=(--shard-conf release/aggregator-conf.json)
   SHARD_CADENCE=(--target-block-interval 1s --require-certified-block-interval-v1)
 fi
@@ -670,7 +672,7 @@ Stage a verified, compatible release before the scheduled root epoch, and coordi
 
 ### Native bridge
 
-**Bridge receipt limit.** Regen9 enforces `bridge-receipt-limit-v1` from genesis. Block producers and validators enforce a 4,083-byte limit on the entire canonical receipt when it contains a protected event from a vault or recovery emitter in the genesis table at `0xff000000000000000000000000000000000000e1`. Extra logs anywhere in the receipt count toward the limit. [Genesis activation](https://github.com/ristik/bft-core/pull/1391) · [Execution enforcement](https://github.com/ristik/ureth/pull/125)
+**Bridge receipt limit.** The current public testnet enforces `bridge-receipt-limit-v2` (manifest `bridge_receipts.rule`) from genesis. Block producers and validators enforce a 4,083-byte limit on the entire canonical receipt when it contains a protected event from a vault or recovery emitter in the genesis table at `0xff000000000000000000000000000000000000e1`. Extra logs anywhere in the receipt count toward the limit. [Genesis activation](https://github.com/ristik/bft-core/pull/1391) · [Execution enforcement](https://github.com/ristik/ureth/pull/125)
 
 **Known limitation on unrestricted host chains.** A deposit with a receipt above the verifier's proof limits cannot be recovered offline. For an oversized shared segment seal, the continuation wallet can reconstruct the history from archived segment IDs and authenticate it against a certified vault head. A separate remedy for unrestricted host chains remains open. [#1355](https://github.com/ristik/bft-core/issues/1355)
 

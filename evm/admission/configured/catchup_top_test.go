@@ -22,8 +22,9 @@ func (f *topRecorder) Live(shardnode.BlockRef) bool { return false }
 func (f *topRecorder) Page(context.Context, shardnode.BlockRef, int) ([]shardnode.JournalFetchEntry, int, error) {
 	return nil, 0, errors.New("unused")
 }
-func (f *topRecorder) Drop()                                      {}
-func (f *topRecorder) AdvanceFrontier(context.Context, int) error { return nil }
+func (f *topRecorder) Drop()                                          {}
+func (f *topRecorder) AdvanceFrontier(context.Context, int) error     { return nil }
+func (f *topRecorder) AdvanceFrontierPage(context.Context, int) error { return nil }
 
 // An earlier certified target the walk could not start from is not offered again (bft-core#1071: the staging joiner's catch-up had
 // passed such a target, and the rotation of earlier targets offered it again as the one before the current target): the next calls
