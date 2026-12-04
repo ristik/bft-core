@@ -60,10 +60,22 @@ func (s *Store) InstallCrossEpochReplayedTip(ctx context.Context, c Context, lim
 // carry the certified-base kinds (CertifiedBase).
 func (s *Store) InstallCertifiedBase(ctx context.Context, c Context, limits JournalLimits, candidate JournalCandidate,
 	resultUC *types.UnicityCertificate, resultTR *certification.TechnicalRecord,
-	tipUC *types.UnicityCertificate, tipTR *certification.TechnicalRecord, anchor RestoreAnchor, intent RestoreCheckpoint, manifest [32]byte) error {
+	tipUC *types.UnicityCertificate, tipTR *certification.TechnicalRecord, anchor RestoreAnchor, intent RestoreCheckpoint, manifest [32]byte,
+	ordinary func(epoch, round uint64) error) error {
 	if !intent.CertifiedBase || !intent.CrossEpoch() || intent.Pin == ([32]byte{}) || intent.Target != ([32]byte{}) || intent.VerifiedHeight != 0 || intent.Finalizing ||
 		manifest == ([32]byte{}) || anchor.Height < 2 || tipUC == nil || tipUC.GetRootEpoch() < c.Observation.RootEpoch {
 		return ErrConflict
+	}
+	if ordinary == nil || candidate.AuthorizingUC == nil || resultUC == nil {
+		return ErrConflict
+	}
+	for _, cert := range []struct {
+		name string
+		uc   *types.UnicityCertificate
+	}{{"authorizing certificate", candidate.AuthorizingUC}, {"resulting certificate", resultUC}, {"pin", tipUC}} {
+		if err := ordinary(cert.uc.GetRootEpoch(), cert.uc.GetRootRoundNumber()); err != nil {
+			return fmt.Errorf("%w: the %s of the base: %w", ErrConflict, cert.name, err)
+		}
 	}
 	uc, tr, err := pairBytes(tipUC, tipTR)
 	if err != nil {

@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
+	"github.com/unicitynetwork/bft-core/core/archive"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/epoch/shard"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
-	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -34,10 +37,8 @@ type basePinCheck struct {
 	UC      *types.UnicityCertificate
 	TR      *certification.TechnicalRecord
 	BodyID  string // --trust-body-id
-	Client  interface {
-		Head(context.Context) (shardnode.BlockRef, error)
-		Finalized(context.Context) (shardnode.BlockRef, error)
-	}
+	Limits  archivewiring.PinLimits
+	Client  archivewiring.BaseClient
 	Self    libp2ppeer.ID
 	Boot    []libp2ppeer.AddrInfo
 	Sources []libp2ppeer.ID // follow sources and archive replicas, beside the verified shard validators
@@ -45,16 +46,35 @@ type basePinCheck struct {
 	Log     *slog.Logger
 }
 
+// epochEndWait bounds the question whether the pin's root epoch has ended. In a running epoch every source says no at once.
+const epochEndWait = 15 * time.Second
+
+// rootIntervals are the intervals of the verified root epochs up to epoch, the last one closed by the activation after it if a source can show
+// it. The epoch of a recent pin usually still runs, and then nothing ends it: no answer is no error. Whatever is learned here bounds the epoch's
+// rounds and is installed nowhere.
+func rootIntervals(ctx context.Context, verified *q3format.History, epoch uint64, follower func(q3shard.Q3Activator) *q3shard.Q3Follower, log *slog.Logger) *archivewiring.RootIntervals {
+	out := archivewiring.NewRootIntervals(verified)
+	if out.ActiveEpoch() > epoch {
+		return out // the history itself goes on
+	}
+	ctx, cancel := context.WithTimeout(ctx, epochEndWait)
+	defer cancel()
+	if err := follower(out).CatchUp(ctx, epoch+1); err != nil && log != nil {
+		log.Info("no source shows the end of the pin's root epoch", "rootEpoch", epoch, "detail", err)
+	}
+	return out
+}
+
 // checkCertifiedBasePin verifies the pin completely, in memory: the activations from the pinned genesis to the pin's root epoch, from the
-// sources and by the rules of the restore's own catch-up, then the trust body identity, the certificate and its technical record, and that
-// the execution client is exactly at the certified block. Everything is verified again when the base is installed; this pass exists so that
+// sources and by the rules of the restore's own catch-up and within the limits of the node's runtime, then the trust body identity, the
+// certificate, its root round and its technical record, and that the execution client is exactly at the certified block. Everything is verified again when the base is installed; this pass exists so that
 // a wrong pin, or a genuine one next to another state, leaves nothing behind that would refuse the right one.
 func checkCertifiedBasePin(ctx context.Context, c basePinCheck) error {
 	bodyID, err := hexToHash(c.BodyID)
 	if err != nil {
 		return fmt.Errorf("--trust-body-id: %w", err)
 	}
-	history, err := archivewiring.NewPinHistory(c.Genesis, c.UTB, c.Shard)
+	history, err := archivewiring.NewPinHistory(c.Genesis, c.UTB, c.Shard, c.Limits)
 	if err != nil {
 		return fmt.Errorf("certified base history: %w", err)
 	}
@@ -63,13 +83,16 @@ func checkCertifiedBasePin(ctx context.Context, c basePinCheck) error {
 		boot = append(boot, p.ID)
 	}
 	anchor := c.Genesis.GetEpoch()
-	follower := shardQ3Follower(history, anchor, boot, func() []libp2ppeer.ID { return append(history.Validators(c.Self), c.Sources...) },
-		func() bool { return true }, // a node that starts from a base only follows: it asks no root
-		knownRoots(anchor, history.ActiveEpoch, history.GetByEpoch), c.Fetch)
-	if err := follower.CatchUp(ctx, c.UC.GetRootEpoch()); err != nil {
+	follower := func(rt q3shard.Q3Activator) *q3shard.Q3Follower {
+		return shardQ3Follower(rt, anchor, boot, func() []libp2ppeer.ID { return append(history.Validators(c.Self), c.Sources...) },
+			func() bool { return true }, // a node that starts from a base only follows: it asks no root
+			knownRoots(anchor, history.ActiveEpoch, history.GetByEpoch), c.Fetch)
+	}
+	if err := follower(history).CatchUp(ctx, c.UC.GetRootEpoch()); err != nil {
 		return fmt.Errorf("%w: verifying the activations up to the pin's root epoch %d: %w", archivewiring.ErrPin, c.UC.GetRootEpoch(), err)
 	}
-	hash, state, err := history.CheckBasePin(ctx, c.UC, c.TR, [32]byte(bodyID))
+	hash, state, err := history.CheckBasePin(ctx, c.UC, c.TR, [32]byte(bodyID),
+		rootIntervals(ctx, history.Verified(), c.UC.GetRootEpoch(), follower, c.Log).Ordinary)
 	if err != nil {
 		return err
 	}
@@ -131,4 +154,17 @@ func followCertifiedBase(journal *configuredprogress.Store, q3 bool, role *shard
 		log.Info("this node only follows", "reason", reason)
 	}
 	return true, nil
+}
+
+// openShardArchive opens the node's archive. A node that started from a certified base marks it before anything is written to it, on every
+// start, so that the mark is there whichever directory the command names.
+func openShardArchive(dir string, followOnly bool) (*archive.Store, error) {
+	store, err := archive.Open(dir)
+	if err != nil || !followOnly {
+		return store, err
+	}
+	if err := store.MarkPartialHistory(); err != nil {
+		return nil, fmt.Errorf("marking the archive %s as one without the full history: %w", dir, err)
+	}
+	return store, nil
 }

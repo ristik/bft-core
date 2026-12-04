@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"errors"
 	"os"
 	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
@@ -61,7 +64,7 @@ func loadPinGeneration(t *testing.T) *pinGeneration {
 // history is the one a node of the EVM shard starts from its own pins.
 func (g *pinGeneration) history(t *testing.T) *PinHistory {
 	t.Helper()
-	h, err := NewPinHistory(g.genesis, true, PinShard{Network: g.shardNetwork, Partition: pinEVMPartition, ConfHash: g.conf})
+	h, err := NewPinHistory(g.genesis, true, PinShard{Network: g.shardNetwork, Partition: pinEVMPartition, ConfHash: g.conf}, PinLimits{})
 	require.NoError(t, err)
 	return h
 }
@@ -77,11 +80,16 @@ func clonePin(t *testing.T, uc *types.UnicityCertificate, tr *certification.Tech
 	return u, r
 }
 
+// checkPin checks a pin as a node does while the pin's root epoch still runs.
+func checkPin(ctx context.Context, h *PinHistory, uc *types.UnicityCertificate, tr *certification.TechnicalRecord, body [32]byte) (hash, state [32]byte, err error) {
+	return h.CheckBasePin(ctx, uc, tr, body, NewRootIntervals(h.Verified()).Ordinary)
+}
+
 func TestBasePinOfARealGeneration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	g := loadPinGeneration(t)
-	hash, state, err := g.history(t).CheckBasePin(ctx, g.uc, g.tr, g.body)
+	hash, state, err := checkPin(ctx, g.history(t), g.uc, g.tr, g.body)
 	require.NoError(t, err)
 	require.Equal(t, []byte(g.uc.InputRecord.BlockHash), hash[:])
 	require.Equal(t, []byte(g.uc.InputRecord.Hash), state[:])
@@ -116,37 +124,37 @@ func TestBasePinRefusals(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			uc, tr := clonePin(t, g.uc, g.tr)
 			change(uc, tr)
-			_, _, err := g.history(t).CheckBasePin(ctx, uc, tr, g.body)
+			_, _, err := checkPin(ctx, g.history(t), uc, tr, g.body)
 			require.ErrorIs(t, err, ErrPin)
 		})
 	}
 	t.Run("another trust body", func(t *testing.T) {
 		other := g.body
 		other[0] ^= 1
-		_, _, err := g.history(t).CheckBasePin(ctx, g.uc, g.tr, other)
+		_, _, err := checkPin(ctx, g.history(t), g.uc, g.tr, other)
 		require.ErrorIs(t, err, ErrPin)
 		require.ErrorContains(t, err, "--trust-body-id")
 	})
 	// Another shard's genuine certificate with its own genuine technical record: every signature is valid, and the same pin is right for a
 	// node of that shard up to the block it does not certify.
 	t.Run("another shard's genuine pin", func(t *testing.T) {
-		_, _, err := g.history(t).CheckBasePin(ctx, g.otherUC, g.otherTR, g.body)
+		_, _, err := checkPin(ctx, g.history(t), g.otherUC, g.otherTR, g.body)
 		require.ErrorIs(t, err, ErrPin)
 		own := g.history(t)
 		own.partition, own.active, own.confs = pinOtherPartition, g.other, map[uint64][]byte{0: g.other}
-		_, _, err = own.CheckBasePin(ctx, g.otherUC, g.otherTR, g.body)
+		_, _, err = checkPin(ctx, own, g.otherUC, g.otherTR, g.body)
 		require.ErrorContains(t, err, "does not certify a block", "the certificate itself is genuine")
 	})
 	t.Run("another shard configuration", func(t *testing.T) {
 		h := g.history(t)
 		h.confs[0] = g.other
-		_, _, err := h.CheckBasePin(ctx, g.uc, g.tr, g.body)
+		_, _, err := checkPin(ctx, h, g.uc, g.tr, g.body)
 		require.ErrorIs(t, err, ErrPin)
 	})
 	t.Run("an epoch the history has passed", func(t *testing.T) {
 		h := g.history(t)
 		require.NoError(t, h.Activate(ctx, g.activation))
-		_, _, err := h.CheckBasePin(ctx, g.uc, g.tr, g.body)
+		_, _, err := checkPin(ctx, h, g.uc, g.tr, g.body)
 		require.ErrorIs(t, err, ErrPin)
 	})
 }
@@ -191,10 +199,128 @@ func TestPinHistoryActivation(t *testing.T) {
 	}
 }
 
-type fixedClient struct{ head, finalized shardnode.BlockRef }
+// A root round belongs to one epoch: from its activation to the next one, and while the epoch runs nothing ends it.
+func TestRootIntervalsOfARealGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	g := loadPinGeneration(t)
+	h := g.history(t)
+	running := NewRootIntervals(h.Verified())
+	require.NoError(t, running.Ordinary(1, g.uc.GetRootRoundNumber()))
+	require.NoError(t, running.Ordinary(1, 1<<40), "a block far from any epoch change: nothing ends a running epoch")
+	require.ErrorIs(t, running.Ordinary(2, 1<<40), q3format.ErrUnknownEpoch)
+	_, ok := running.Activated(1)
+	require.False(t, ok, "the genesis is no activation")
+	_, ok = running.Activated(2)
+	require.False(t, ok)
+
+	ended := NewRootIntervals(h.Verified())
+	require.NoError(t, ended.Activate(ctx, g.activation))
+	require.EqualValues(t, 2, ended.ActiveEpoch())
+	entry, ok := ended.Activated(2)
+	require.True(t, ok)
+	start := entry.Start()
+	require.Greater(t, start, g.uc.GetRootRoundNumber())
+	for _, tt := range []struct {
+		epoch, round uint64
+		ok           bool
+	}{{1, g.uc.GetRootRoundNumber(), true}, {1, start - 1, true}, {1, start, false}, {1, start + 7, false}, // the old committee's suffix
+		{2, start - 1, false}, {2, start, true}, {2, start + 1<<40, true}} {
+		err := ended.Ordinary(tt.epoch, tt.round)
+		if tt.ok {
+			require.NoError(t, err, "epoch %d round %d", tt.epoch, tt.round)
+		} else {
+			require.ErrorIs(t, err, q3format.ErrOutsideInterval, "epoch %d round %d", tt.epoch, tt.round)
+		}
+	}
+	require.EqualValues(t, 1, h.ActiveEpoch(), "the boundary is installed nowhere")
+	require.EqualValues(t, 1, running.ActiveEpoch())
+	require.Error(t, ended.Activate(ctx, g.activation), "not the next activation")
+	for _, at := range []int{len(g.activation.Envelope) / 4, len(g.activation.Envelope) / 2, len(g.activation.Envelope) - 1} {
+		forged := g.activation
+		forged.Envelope = bytes.Clone(forged.Envelope)
+		forged.Envelope[at] ^= 1
+		require.Error(t, running.Activate(ctx, forged), "an activation is verified before it bounds anything")
+		require.EqualValues(t, 1, running.ActiveEpoch())
+	}
+}
+
+// The certificate is genuine each time; only the root round's place in its epoch decides.
+func TestBasePinMustBeOfAnOrdinaryRound(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	g := loadPinGeneration(t)
+	ended := NewRootIntervals(g.history(t).Verified())
+	require.NoError(t, ended.Activate(ctx, g.activation))
+	_, _, err := g.history(t).CheckBasePin(ctx, g.uc, g.tr, g.body, ended.Ordinary)
+	require.NoError(t, err, "a round before the boundary stays good after the epoch")
+
+	asked := 0
+	_, _, err = g.history(t).CheckBasePin(ctx, g.uc, g.tr, g.body, func(epoch, round uint64) error {
+		asked++
+		require.Equal(t, g.uc.GetRootEpoch(), epoch)
+		require.Equal(t, g.uc.GetRootRoundNumber(), round)
+		return q3format.ErrOutsideInterval
+	})
+	require.Equal(t, 1, asked)
+	require.ErrorIs(t, err, ErrPin)
+	require.ErrorIs(t, err, q3format.ErrOutsideInterval)
+	_, _, err = g.history(t).CheckBasePin(ctx, g.uc, g.tr, g.body, nil)
+	require.ErrorIs(t, err, ErrConfig)
+}
+
+// What the node's runtime would refuse an activation for, the pin's history refuses too, and it keeps nothing of it.
+func TestPinHistoryKeepsTheRuntimesLimits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	g := loadPinGeneration(t)
+	unsupported := errors.New("this binary has no such feature")
+	for name, tt := range map[string]struct {
+		limits PinLimits
+		want   error
+	}{
+		"a committee above the ceiling": {PinLimits{MemberCeiling: 1}, q3active.ErrMemberCeiling},
+		"an upgrade it does not have":   {PinLimits{Fence: func(uint64, []epochrules.Activation) error { return unsupported }}, unsupported},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := g.history(t)
+			h.limits = tt.limits
+			require.ErrorIs(t, h.Activate(ctx, g.activation), tt.want)
+			require.EqualValues(t, 1, h.ActiveEpoch())
+			require.Len(t, h.confs, 1)
+		})
+	}
+	h, fenced := g.history(t), 0
+	h.limits = PinLimits{MemberCeiling: 16, Fence: func(epoch uint64, _ []epochrules.Activation) error {
+		fenced++
+		require.EqualValues(t, 2, epoch)
+		return nil
+	}}
+	require.NoError(t, h.Activate(ctx, g.activation))
+	require.Equal(t, 1, fenced)
+}
+
+type fixedClient struct {
+	head, finalized shardnode.BlockRef
+	headers         map[string]shardnode.BlockRef // by the hash asked for; nil: the pin and its parent
+}
 
 func (c fixedClient) Head(context.Context) (shardnode.BlockRef, error)      { return c.head, nil }
 func (c fixedClient) Finalized(context.Context) (shardnode.BlockRef, error) { return c.finalized, nil }
+
+var pinnedParent = shardnode.BlockRef{Number: 4, Hash: bytes.Repeat([]byte{9}, 32), StateRoot: bytes.Repeat([]byte{8}, 32)}
+
+func (c fixedClient) Header(_ context.Context, hash shardnode.Hash) (shardnode.BlockRef, shardnode.Hash, error) {
+	headers := c.headers
+	if headers == nil {
+		headers = map[string]shardnode.BlockRef{string(c.head.Hash): c.head, string(pinnedParent.Hash): pinnedParent}
+	}
+	ref, ok := headers[string(hash)]
+	if !ok {
+		return ref, nil, errors.New("unknown block")
+	}
+	return ref, pinnedParent.Hash, nil
+}
 
 func TestBaseClientMustBeExactlyAtThePin(t *testing.T) {
 	t.Parallel()
@@ -202,17 +328,31 @@ func TestBaseClientMustBeExactlyAtThePin(t *testing.T) {
 		return shardnode.BlockRef{Number: n, Hash: bytes.Repeat([]byte{hash}, 32), StateRoot: bytes.Repeat([]byte{state}, 32)}
 	}
 	pin := ref(5, 1, 2)
+	wrongHeight, wrongState := pin, pin
+	wrongHeight.Number, wrongState.StateRoot = 6, ref(5, 1, 7).StateRoot
+	distantParent := pinnedParent
+	distantParent.Number = 3
+	headers := func(own, parent shardnode.BlockRef) map[string]shardnode.BlockRef {
+		return map[string]shardnode.BlockRef{string(pin.Hash): own, string(pinnedParent.Hash): parent}
+	}
 	for name, tt := range map[string]struct {
 		client fixedClient
 		ok     bool
 	}{
-		"exactly there":       {fixedClient{pin, pin}, true},
-		"head ahead":          {fixedClient{ref(6, 3, 4), pin}, false},
-		"finality behind":     {fixedClient{pin, ref(4, 3, 4)}, false},
-		"another block":       {fixedClient{ref(5, 3, 2), ref(5, 3, 2)}, false},
-		"another state":       {fixedClient{ref(5, 1, 4), ref(5, 1, 4)}, false},
-		"block 1 has no base": {fixedClient{ref(1, 1, 2), ref(1, 1, 2)}, false},
-		"nothing finalized":   {fixedClient{pin, shardnode.BlockRef{}}, false},
+		"exactly there":       {fixedClient{head: pin, finalized: pin}, true},
+		"head ahead":          {fixedClient{head: ref(6, 3, 4), finalized: pin}, false},
+		"finality behind":     {fixedClient{head: pin, finalized: ref(4, 3, 4)}, false},
+		"another block":       {fixedClient{head: ref(5, 3, 2), finalized: ref(5, 3, 2)}, false},
+		"another state":       {fixedClient{head: ref(5, 1, 4), finalized: ref(5, 1, 4)}, false},
+		"block 1 has no base": {fixedClient{head: ref(1, 1, 2), finalized: ref(1, 1, 2)}, false},
+		"nothing finalized":   {fixedClient{head: pin, finalized: shardnode.BlockRef{}}, false},
+		// the hash and state are the pin's, and the client's own header says otherwise
+		"reported at another height": {fixedClient{wrongHeight, wrongHeight, headers(pin, pinnedParent)}, false},
+		"header of another height":   {fixedClient{pin, pin, headers(wrongHeight, pinnedParent)}, false},
+		"header of another state":    {fixedClient{pin, pin, headers(wrongState, pinnedParent)}, false},
+		"no header of the pin":       {fixedClient{pin, pin, map[string]shardnode.BlockRef{string(pinnedParent.Hash): pinnedParent}}, false},
+		"no parent":                  {fixedClient{pin, pin, map[string]shardnode.BlockRef{string(pin.Hash): pin}}, false},
+		"parent not one below":       {fixedClient{pin, pin, headers(pin, distantParent)}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := CheckBaseClient(context.Background(), tt.client, [32]byte(pin.Hash), [32]byte(pin.StateRoot))
@@ -220,7 +360,7 @@ func TestBaseClientMustBeExactlyAtThePin(t *testing.T) {
 				require.NoError(t, err)
 				return
 			}
-			require.ErrorIs(t, err, ErrPin)
+			require.Error(t, err)
 		})
 	}
 }

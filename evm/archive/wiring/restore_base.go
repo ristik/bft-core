@@ -27,6 +27,9 @@ type CertifiedBase struct {
 	Executor BaseExecutor
 	// Admit is the node's restart admission of the client's head (engineapi.Adapter.AdmitHead). It is required.
 	Admit func(context.Context) error
+	// Ordinary refuses a root round outside the interval its verified root epoch has for ordinary certificates (RootIntervals.Ordinary). It is
+	// required: the block's two certificates and the pin must each have been signed in an ordinary round of their own epoch.
+	Ordinary func(epoch, round uint64) error
 }
 
 // CertifiedBaseIntent is the durable request for a certified base. It is of another kind than a replay's, so neither can resume the other, and
@@ -41,8 +44,8 @@ func CertifiedBaseIntent(uc *types.UnicityCertificate, tr *certification.Technic
 // an empty journal. It writes nothing to the client. Before the final transaction only the record of the block is retained, so every
 // refusal and every interruption can be repeated with the same request.
 func (r *ArchiveRestore) installBase(ctx context.Context) error {
-	if r.Base.Executor == nil || r.Base.Admit == nil {
-		return fmt.Errorf("%w: a certified base needs an execution client with restart admission", ErrRestore)
+	if r.Base.Executor == nil || r.Base.Admit == nil || r.Base.Ordinary == nil {
+		return fmt.Errorf("%w: a certified base needs an execution client with restart admission and the root epochs' intervals", ErrRestore)
 	}
 	if len(r.TipUC.InputRecord.BlockHash) != 32 {
 		return fmt.Errorf("%w: the pinned certificate does not certify a block; a certified base needs one that does", ErrRestore)
@@ -68,7 +71,7 @@ func (r *ArchiveRestore) installBase(ctx context.Context) error {
 
 	// The block, from this node's own verification of its archived record.
 	target := [32]byte(r.TipUC.InputRecord.BlockHash)
-	q, rec, _, header, local, err := r.fetchChecked(ctx, target, true, [32]byte{})
+	q, rec, _, header, _, err := r.fetchChecked(ctx, target, true, [32]byte{})
 	if err != nil {
 		return fmt.Errorf("%w: block %x: %w", ErrRestore, target, err)
 	}
@@ -121,10 +124,13 @@ func (r *ArchiveRestore) installBase(ctx context.Context) error {
 		return restoreCause(err, "the execution client's head is not admitted: %v", err)
 	}
 
-	if !local {
-		if err := r.Archive.PutBatch([]archive.Request{q}, []*archive.Record{rec}); err != nil {
-			return fmt.Errorf("%w: retaining the base record: %v", ErrRestore, err)
-		}
+	if err := r.Archive.MarkPartialHistory(); err != nil {
+		return fmt.Errorf("%w: marking the archive: %v", ErrRestore, err)
+	}
+	// Also when the record was read from this archive: an earlier run may have left it readable and not durable (a failed directory sync), and
+	// the base names it as complete. The put of a record already stored writes nothing and returns only once it is durable.
+	if err := r.Archive.PutBatch([]archive.Request{q}, []*archive.Record{rec}); err != nil {
+		return fmt.Errorf("%w: retaining the base record: %v", ErrRestore, err)
 	}
 	manifest, err := archive.ManifestDigest(q, rec)
 	if err != nil {
@@ -138,7 +144,7 @@ func (r *ArchiveRestore) installBase(ctx context.Context) error {
 		Hash: block.Hash, StateRoot: block.StateRoot, ParentHash: block.ParentHash, ParentState: parent.StateRoot, Raw: block.Raw,
 		BlockSize: block.BlockSize, StateSize: block.StateSize, AuthorizingUC: original, AuthorizingTR: originalTR}
 	anchor := configuredprogress.RestoreAnchor{Height: block.Number, Hash: target, StateRoot: [32]byte(block.StateRoot), RootRound: result.GetRootRoundNumber()}
-	if err := r.Journal.InstallCertifiedBase(ctx, r.Context, r.JournalLimits, candidate, result, resultTR, r.TipUC, r.TipTR, anchor, checkpoint, manifest); err != nil {
+	if err := r.Journal.InstallCertifiedBase(ctx, r.Context, r.JournalLimits, candidate, result, resultTR, r.TipUC, r.TipTR, anchor, checkpoint, manifest, r.Base.Ordinary); err != nil {
 		return fmt.Errorf("%w: installing the certified base: %w", ErrRestore, err)
 	}
 	if r.Log != nil {

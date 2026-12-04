@@ -25,7 +25,8 @@ type ExportInput struct {
 	UTBBundle []byte
 	// GenesisID is the pinned genesis EntryID the exporter checks its own export against.
 	GenesisID [types.TrustBaseV2IDLen]byte
-	// ArchiveDir is the shard node's archive directory (immutable record files, readable while the node runs).
+	// ArchiveDir is the shard node's archive directory (immutable record files, readable while the node runs). An archive of a node that
+	// started from a certified base is marked in the directory (archive.PartialHistory) and refused.
 	ArchiveDir string
 	// StatusJSON, when set, is the shard node's /api/v1/operator/status answer: its frontier pins go into the manifest.
 	StatusJSON []byte
@@ -124,6 +125,10 @@ type nodeStatus struct {
 	StartedFrom   string    `json:"startedFrom"`
 }
 
+func errPartialHistory() error {
+	return refuse("this node started from a certified base and holds no history below it: export the seed from a node with the full history")
+}
+
 // readNodeStatus reads the frontier pins of the exporting node, and refuses a node that started from a certified base: its archive has no
 // history below the base, and the manifest has no field that would say so.
 func readNodeStatus(raw []byte) (nodeStatus, error) {
@@ -132,13 +137,20 @@ func readNodeStatus(raw []byte) (nodeStatus, error) {
 		return st, refuse("the shard node status: %v", err)
 	}
 	if st.StartedFrom == "certified-base" { // archivewiring.StartedFromCertifiedBase
-		return st, refuse("this node started from a certified base and holds no history below it: export the seed from a node with the full history")
+		return st, errPartialHistory()
 	}
 	return st, nil
 }
 
 // Export writes a seed directory and verifies it before returning: an exporter never publishes a seed its own checks refuse.
 func Export(in ExportInput, outDir string, replace bool) (*Verified, error) {
+	partial, err := archive.PartialHistory(in.ArchiveDir)
+	if err != nil {
+		return nil, err
+	}
+	if partial { // the archive says so itself: no status and no running node are needed
+		return nil, errPartialHistory()
+	}
 	tip, err := ScanArchiveTip(in.ArchiveDir)
 	if err != nil {
 		return nil, err

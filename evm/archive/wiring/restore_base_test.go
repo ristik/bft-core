@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
@@ -14,9 +15,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/archive"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	configuredadmission "github.com/unicitynetwork/bft-core/evm/admission/configured"
 	configuredprogress "github.com/unicitynetwork/bft-core/evm/admission/progress"
+	"github.com/unicitynetwork/bft-core/evm/archive/seed"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -29,6 +32,17 @@ type baseFixture struct {
 	admitted   int
 	admitErr   error
 	bindingErr error
+	// starts are the activation rounds of the fixture's root epochs, as a verified history knows them
+	starts map[uint64]uint64
+}
+
+// ordinary is RootIntervals.Ordinary over the fixture's epochs.
+func (f *baseFixture) ordinary(epoch, round uint64) error {
+	start, ok := f.starts[epoch]
+	if next, ended := f.starts[epoch+1]; !ok || round < start || ended && round >= next {
+		return fmt.Errorf("%w: epoch %d round %d", q3format.ErrOutsideInterval, epoch, round)
+	}
+	return nil
 }
 
 type baseExecutorFixture struct {
@@ -67,7 +81,16 @@ func newBaseFixture(t *testing.T, n uint64, mutate func(*wiringFixture, *types.U
 	f.restore.ResumeScope = [32]byte{1}
 	executor := baseExecutorFixture{f.executor, f}
 	f.restore.Adapter = executor
-	f.restore.Base = &CertifiedBase{Executor: executor, Admit: func(context.Context) error { f.admitted++; return f.admitErr }}
+	f.restore.Base = &CertifiedBase{Executor: executor, Admit: func(context.Context) error { f.admitted++; return f.admitErr }, Ordinary: f.ordinary}
+	f.starts = map[uint64]uint64{}
+	for _, e := range chain.entries {
+		for _, uc := range []*types.UnicityCertificate{e.Candidate.AuthorizingUC, e.ResultingUC} { // the first one of an epoch authorizes its first block
+			if epoch := uc.GetRootEpoch(); f.starts[epoch] == 0 {
+				f.starts[epoch] = uc.GetRootRoundNumber()
+			}
+		}
+	}
+	f.starts[1] = 1
 	f.request(t)
 	return f
 }
@@ -205,7 +228,12 @@ func TestCertifiedBaseRefusals(t *testing.T) {
 		"binding refused":        {func(f *baseFixture) { f.bindingErr = errors.New("another root input") }, "root input"},
 		"epoch not yet verified": {func(f *baseFixture) { f.chain.epoch.epoch.Store(1) }, "tip pin"},
 		"epoch already past":     {func(f *baseFixture) { f.chain.epoch.epoch.Store(3) }, "tip pin"},
-		"no admission":           {func(f *baseFixture) { f.restore.Base = &CertifiedBase{Executor: f.restore.Base.Executor} }, "restart admission"},
+		"no admission": {func(f *baseFixture) {
+			f.restore.Base = &CertifiedBase{Executor: f.restore.Base.Executor, Ordinary: f.ordinary}
+		}, "restart admission"},
+		"no intervals": {func(f *baseFixture) {
+			f.restore.Base = &CertifiedBase{Executor: f.restore.Base.Executor, Admit: f.restore.Base.Admit}
+		}, "intervals"},
 	}
 	for name, tt := range client {
 		t.Run(name, func(t *testing.T) {
@@ -318,6 +346,129 @@ func TestCertifiedBaseRefusals(t *testing.T) {
 		require.ErrorContains(t, f.restore.Restore(ctx), "another restore pin")
 		f.unfinished(t)
 	})
+}
+
+// A certificate of the old committee from after the next activation is genuine and no ordinary certificate: neither of the block's two
+// certificates nor the pin may be one. In a running epoch no activation bounds it, however far the block is from the last one.
+func TestCertifiedBaseNeedsCertificatesOfOrdinaryRounds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	entry := func(f *baseFixture, n uint64) configuredprogress.JournalEntry {
+		for _, e := range f.chain.entries {
+			if e.Candidate.Number == n {
+				return e
+			}
+		}
+		t.Fatalf("no block %d", n)
+		panic("unreachable")
+	}
+	// repin is another genuine certificate of block n in its own epoch, some rounds later (a repeat of the same input record)
+	repin := func(t *testing.T, f *baseFixture, n, later uint64) uint64 {
+		uc := entry(f, n).ResultingUC
+		round := uc.GetRootRoundNumber() + later
+		f.restore.TipUC, f.restore.TipTR = signWiringEpoch(t, f.chain.chain, f.chain.signers[uc.GetRootEpoch()], uc.InputRecord, n+1, round, uc.GetRootEpoch())
+		f.request(t)
+		return round
+	}
+	for name, tt := range map[string]struct {
+		n       uint64
+		prepare func(*testing.T, *baseFixture)
+		want    string // "" is accepted
+	}{
+		"the authorizing certificate is of the suffix": {5, func(_ *testing.T, f *baseFixture) {
+			f.starts[3] = entry(f, 5).Candidate.AuthorizingUC.GetRootRoundNumber()
+		}, "authorizing certificate"},
+		"the resulting certificate is of the suffix": {5, func(_ *testing.T, f *baseFixture) {
+			f.starts[3] = entry(f, 5).ResultingUC.GetRootRoundNumber()
+		}, "resulting certificate"},
+		"the pin is of the suffix":                 {5, func(t *testing.T, f *baseFixture) { f.starts[3] = repin(t, f, 5, 4) }, "pin"},
+		"the pin is of the genesis epoch's suffix": {3, func(t *testing.T, f *baseFixture) { f.starts[2] = repin(t, f, 3, 4) }, "pin"},
+		"the pin is the last ordinary round":       {5, func(t *testing.T, f *baseFixture) { f.starts[3] = repin(t, f, 5, 4) + 1 }, ""},
+		"a round before the epoch":                 {5, func(_ *testing.T, f *baseFixture) { f.starts[2] = entry(f, 5).ResultingUC.GetRootRoundNumber() + 1 }, "authorizing certificate"},
+		"the middle of a running epoch":            {5, func(t *testing.T, f *baseFixture) { delete(f.starts, 3); repin(t, f, 5, 1<<40) }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newBaseFixture(t, tt.n, nil)
+			tt.prepare(t, f)
+			err := f.restore.Restore(ctx)
+			if tt.want == "" {
+				require.NoError(t, err)
+				require.NoError(t, f.journal.CheckArchiveRestoreComplete())
+				return
+			}
+			require.ErrorIs(t, err, q3format.ErrOutsideInterval)
+			require.ErrorContains(t, err, "the "+tt.want+" of the base")
+			f.unfinished(t)
+		})
+	}
+}
+
+// The base names its record as complete, so it waits until the record is durable: also when an earlier run published it, could not sync the
+// directory, and left it readable.
+func TestCertifiedBaseWaitsForADurableRecord(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every directory")
+	}
+	ctx := context.Background()
+	f := newBaseFixture(t, 5, nil)
+	// A run that ends before the commit shows where the record goes. Then that directory takes files and cannot be opened, so not synced either.
+	f.journal.SetFaultHook(func(point string) error {
+		if point == "before-replayed-tip-commit" {
+			return errRestoreInterrupted
+		}
+		return nil
+	})
+	require.ErrorIs(t, f.restore.Restore(ctx), errRestoreInterrupted)
+	var stored string
+	require.NoError(t, archive.StoredNames(f.archivePath, 8, func(names []string) error { stored = names[0]; return nil }))
+	path := filepath.Join(f.archivePath, filepath.FromSlash(stored))
+	require.NoError(t, os.Remove(path))
+	f.reopenRestoreStores(t)
+	require.NoError(t, os.Chmod(filepath.Dir(path), 0o300))
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(path), 0o700) })
+
+	require.ErrorContains(t, f.restore.Restore(ctx), "retaining the base record")
+	f.unfinished(t)
+	require.FileExists(t, path, "published, not synced")
+	_, err := f.local.Get(archive.Request{Context: f.restore.Subject, BlockHash: [32]byte(f.base.Hash)})
+	require.NoError(t, err, "and readable")
+	for range 2 { // in the same process and, with a new store, as in the next one
+		f.host.failures = -1
+		require.ErrorContains(t, f.restore.Restore(ctx), "retaining the base record", "a readable record is not yet a durable one")
+		f.unfinished(t)
+		f.reopenRestoreStores(t)
+	}
+	require.NoError(t, os.Chmod(filepath.Dir(path), 0o700))
+	require.NoError(t, f.restore.Restore(ctx))
+	require.NoError(t, f.journal.CheckArchiveRestoreComplete())
+}
+
+// The archive itself says that it has no history below the base, before it holds any record: in every copy, with the node gone.
+func TestACertifiedBasesArchiveIsMarkedBeforeItsRecord(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newBaseFixture(t, 5, nil)
+	marked := func() bool {
+		partial, err := archive.PartialHistory(f.archivePath)
+		require.NoError(t, err)
+		return partial
+	}
+	require.False(t, marked())
+	stop := errors.New("stopped before the record")
+	f.local.Fault = func(string) error {
+		require.True(t, marked())
+		return stop
+	}
+	require.ErrorContains(t, f.restore.Restore(ctx), stop.Error())
+	f.unfinished(t)
+	f.local.Fault = nil
+	require.NoError(t, f.restore.Restore(ctx))
+	require.True(t, marked())
+	_, err := seed.Export(seed.ExportInput{ArchiveDir: f.archivePath}, filepath.Join(t.TempDir(), "seed"), false)
+	require.ErrorIs(t, err, seed.ErrSeed)
+	require.ErrorContains(t, err, "certified base")
 }
 
 // A crash at the last moment leaves the request, and the same request completes; a refused transaction leaves no part of the base.

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"errors"
@@ -12,8 +13,12 @@ import (
 
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/archive"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
+	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	q3shard "github.com/unicitynetwork/bft-core/core/epoch/shard"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
@@ -23,12 +28,27 @@ import (
 	"github.com/unicitynetwork/bft-go-base/util"
 )
 
-type baseClient struct{ ref shardnode.BlockRef }
+// baseClient is a client exactly at ref, with ref's header and its parent's. header, if set, is what its own header of ref says instead.
+type baseClient struct {
+	ref    shardnode.BlockRef
+	header *shardnode.BlockRef
+}
 
 func (c baseClient) Head(context.Context) (shardnode.BlockRef, error)      { return c.ref, nil }
 func (c baseClient) Finalized(context.Context) (shardnode.BlockRef, error) { return c.ref, nil }
+func (c baseClient) Header(_ context.Context, hash shardnode.Hash) (shardnode.BlockRef, shardnode.Hash, error) {
+	parent := shardnode.BlockRef{Number: c.ref.Number - 1, Hash: bytes.Repeat([]byte{4}, 32), StateRoot: bytes.Repeat([]byte{5}, 32)}
+	switch {
+	case bytes.Equal(hash, parent.Hash):
+		return parent, nil, nil
+	case c.header != nil:
+		return *c.header, parent.Hash, nil
+	}
+	return c.ref, parent.Hash, nil
+}
 
-// realPin is a genuine epoch-1 pin of the EVM shard of a recorded UTB generation, the activation after it, and a client at its block.
+// realPin is a genuine epoch-1 pin of the EVM shard of a recorded UTB generation, the activation after it, and a client at its block. The epoch
+// still runs: no source has the activation that ends it.
 func realPin(t *testing.T) (basePinCheck, q3active.Bundle) {
 	t.Helper()
 	const dir = "../../../core/epoch/proof/testdata/"
@@ -41,8 +61,10 @@ func realPin(t *testing.T) (basePinCheck, q3active.Bundle) {
 	body, err := tb.Hash(crypto.SHA256)
 	require.NoError(t, err)
 	c := basePinCheck{Genesis: tb, UTB: true, BodyID: fmt.Sprintf("0x%x", body), Self: rootTestID(t), Sources: []libp2ppeer.ID{rootTestID(t)},
-		Fetch: func(context.Context, libp2ppeer.ID, uint64) (q3active.Bundle, error) {
-			t.Error("a pin of the genesis epoch needs no activation")
+		Fetch: func(_ context.Context, _ libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {
+			if epoch != 2 {
+				t.Errorf("a pin of the genesis epoch asks at most what ends that epoch, not for epoch %d", epoch)
+			}
 			return q3active.Bundle{}, errors.New("not served")
 		}}
 	for _, si := range activation.Snapshot.ShardInfo {
@@ -52,7 +74,7 @@ func realPin(t *testing.T) (basePinCheck, q3active.Bundle) {
 		}
 	}
 	require.NotNil(t, c.UC)
-	c.Client = baseClient{shardnode.BlockRef{Number: 9, Hash: shardnode.Hash(c.UC.InputRecord.BlockHash), StateRoot: shardnode.Hash(c.UC.InputRecord.Hash)}}
+	c.Client = baseClient{ref: shardnode.BlockRef{Number: 9, Hash: shardnode.Hash(c.UC.InputRecord.BlockHash), StateRoot: shardnode.Hash(c.UC.InputRecord.Hash)}}
 	return c, activation
 }
 
@@ -108,7 +130,13 @@ func TestARefusedBasePinLeavesNothingBehind(t *testing.T) {
 			}
 		},
 		"a client at another block": func(c *basePinCheck) {
-			c.Client = baseClient{shardnode.BlockRef{Number: 9, Hash: make([]byte, 32), StateRoot: shardnode.Hash(c.UC.InputRecord.Hash)}}
+			c.Client = baseClient{ref: shardnode.BlockRef{Number: 9, Hash: make([]byte, 32), StateRoot: shardnode.Hash(c.UC.InputRecord.Hash)}}
+		},
+		"a client whose header is of another height": func(c *basePinCheck) {
+			ref := c.Client.(baseClient).ref
+			header := ref
+			header.Number++
+			c.Client = baseClient{ref: ref, header: &header}
 		},
 		"an epoch nobody can show": func(c *basePinCheck) {
 			c.UC = clone()
@@ -171,9 +199,11 @@ func TestABasePinsHistoryComesFromFollowSources(t *testing.T) {
 	require.NotContains(t, asked, root)
 }
 
-// A whole pin as an operator has it, from a private testnet generation (testdata/certified-base-pin): the release's trust base and shard
+// realEpochTwoPin is a whole pin as an operator has it, from a private testnet generation (testdata/certified-base-pin): the release's trust base and shard
 // configuration, the activation of root epoch 2, and the certificate, technical record and BodyID that `seed restore-pin` verified.
-func TestARealEpochTwoPinIsAccepted(t *testing.T) {
+// The pin's epoch still runs: the sources have its activation and no later one. served counts the activations that were taken from a source.
+func realEpochTwoPin(t *testing.T) (check func() basePinCheck, served *int) {
+	t.Helper()
 	const dir = "testdata/certified-base-pin/"
 	tb, err := util.ReadJsonFile(dir+"trust-base.json", &types.RootTrustBaseV1{})
 	require.NoError(t, err)
@@ -197,29 +227,36 @@ func TestARealEpochTwoPinIsAccepted(t *testing.T) {
 	shard, err := archivewiring.PinShardOf(conf)
 	require.NoError(t, err)
 
-	served := 0
-	check := func() basePinCheck {
+	served = new(int)
+	return func() basePinCheck {
 		return basePinCheck{Genesis: tb, UTB: true, Shard: shard, UC: uc, TR: tr, BodyID: info.Body, Self: rootTestID(t), Boot: []libp2ppeer.AddrInfo{{ID: rootTestID(t)}},
-			Client: baseClient{shardnode.BlockRef{Number: info.Number, Hash: hash, StateRoot: shardnode.Hash(uc.InputRecord.Hash)}},
+			Client: baseClient{ref: shardnode.BlockRef{Number: info.Number, Hash: hash, StateRoot: shardnode.Hash(uc.InputRecord.Hash)}},
 			Fetch: func(_ context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {
-				require.EqualValues(t, 2, epoch)
-				served++
+				if epoch != 2 {
+					require.EqualValues(t, 3, epoch)
+					return q3active.Bundle{}, errors.New("the epoch still runs")
+				}
+				*served++
 				return activation, nil
 			}}
-	}
+	}, served
+}
+
+func TestARealEpochTwoPinIsAccepted(t *testing.T) {
+	check, served := realEpochTwoPin(t)
 	require.NoError(t, checkCertifiedBasePin(context.Background(), check()))
-	require.Positive(t, served, "the activation came from a validator of the shard configuration, with no other source configured")
+	require.Positive(t, *served, "the activation came from a validator of the shard configuration, with no other source configured")
 
 	// the epoch-2 certificate does not pass as one of the genesis epoch, and the genesis BodyID not as epoch 2's
 	c := check()
-	raw, err = types.Cbor.Marshal(uc)
+	raw, err := types.Cbor.Marshal(c.UC)
 	require.NoError(t, err)
 	c.UC = &types.UnicityCertificate{}
 	require.NoError(t, types.Cbor.Unmarshal(raw, c.UC))
 	c.UC.UnicitySeal.Epoch = 1
 	require.ErrorIs(t, checkCertifiedBasePin(context.Background(), c), archivewiring.ErrPin)
 	c = check()
-	body, err := tb.Hash(crypto.SHA256)
+	body, err := c.Genesis.Hash(crypto.SHA256)
 	require.NoError(t, err)
 	c.BodyID = fmt.Sprintf("0x%x", body)
 	require.ErrorIs(t, checkCertifiedBasePin(context.Background(), c), archivewiring.ErrPin)
@@ -227,6 +264,74 @@ func TestARealEpochTwoPinIsAccepted(t *testing.T) {
 	c = check()
 	c.UTB = false
 	require.ErrorIs(t, checkCertifiedBasePin(context.Background(), c), archivewiring.ErrPin)
+}
+
+// A genuine pin whose history this binary or this deployment cannot follow is refused before the request takes the journal's place.
+func TestAPinTheRuntimeWouldRefuseLeavesNothingBehind(t *testing.T) {
+	ctx := context.Background()
+	check, _ := realEpochTwoPin(t)
+	journalCtx, dir := baseJournalContext(t), t.TempDir()
+	unsupported := errors.New("this binary has no such upgrade")
+	request := func(c basePinCheck) error {
+		_, err := requestCertifiedBase(ctx, filepath.Join(dir, "journal.db"), journalCtx, c.UC, c.TR, [32]byte{7},
+			func(ctx context.Context) error { return checkCertifiedBasePin(ctx, c) })
+		return err
+	}
+	for name, tt := range map[string]struct {
+		limits archivewiring.PinLimits
+		want   error
+	}{
+		"a committee above the ceiling": {archivewiring.PinLimits{MemberCeiling: 1}, q3active.ErrMemberCeiling},
+		"an upgrade it does not have":   {archivewiring.PinLimits{Fence: func(uint64, []epochrules.Activation) error { return unsupported }}, unsupported},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := check()
+			c.Limits = tt.limits
+			require.ErrorContains(t, request(c), tt.want.Error())
+			left, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			require.Empty(t, left, "nothing was written")
+		})
+	}
+	c := check()
+	c.Limits = archivewiring.PinLimits{MemberCeiling: 16, Fence: func(uint64, []epochrules.Activation) error { return nil }}
+	require.NoError(t, request(c))
+}
+
+// The end of the pin's epoch is learned from the sources if it has ended, and from the node's own history if that goes on. In a running epoch
+// there is none, and that is no error.
+func TestRootIntervalsLearnTheEndOfThePinsEpoch(t *testing.T) {
+	ctx := context.Background()
+	c, activation := realPin(t)
+	history, err := archivewiring.NewPinHistory(c.Genesis, true, c.Shard, archivewiring.PinLimits{})
+	require.NoError(t, err)
+	asked := 0
+	follower := func(serves bool) func(q3shard.Q3Activator) *q3shard.Q3Follower {
+		return func(rt q3shard.Q3Activator) *q3shard.Q3Follower {
+			return shardQ3Follower(rt, 1, nil, func() []libp2ppeer.ID { return c.Sources }, func() bool { return true }, knownRoots(1, history.ActiveEpoch, history.GetByEpoch),
+				func(context.Context, libp2ppeer.ID, uint64) (q3active.Bundle, error) {
+					asked++
+					if !serves {
+						return q3active.Bundle{}, errors.New("the epoch still runs")
+					}
+					return activation, nil
+				})
+		}
+	}
+	const far = 1 << 40
+	running := rootIntervals(ctx, history.Verified(), 1, follower(false), nil)
+	require.Positive(t, asked)
+	require.NoError(t, running.Ordinary(1, far))
+	ended := rootIntervals(ctx, history.Verified(), 1, follower(true), nil)
+	require.ErrorIs(t, ended.Ordinary(1, far), q3format.ErrOutsideInterval)
+	require.NoError(t, ended.Ordinary(1, c.UC.GetRootRoundNumber()))
+	require.EqualValues(t, 1, history.ActiveEpoch(), "nothing is installed")
+
+	require.NoError(t, history.Activate(ctx, activation))
+	asked = 0
+	known := rootIntervals(ctx, history.Verified(), 1, follower(false), nil)
+	require.Zero(t, asked)
+	require.ErrorIs(t, known.Ordinary(1, far), q3format.ErrOutsideInterval)
 }
 
 func TestCertifiedBaseFlagAndResume(t *testing.T) {
@@ -345,4 +450,19 @@ func TestStatusSummaryNamesACertifiedBase(t *testing.T) {
 	s.StartedFrom = archivewiring.StartedFromReplay
 	require.Contains(t, operatorStatusSummary(s), "restore base h=104")
 	require.NotContains(t, operatorStatusSummary(s), "CERTIFIED BASE")
+}
+
+// Every start of a node that started from a base marks the archive it is given before anything else is written to it; others stay unmarked.
+func TestAFollowOnlyNodesArchiveIsMarkedAtEveryStart(t *testing.T) {
+	for _, followOnly := range []bool{false, true, true} {
+		dir := filepath.Join(t.TempDir(), "archive")
+		store, err := openShardArchive(dir, followOnly)
+		require.NoError(t, err)
+		require.NotNil(t, store)
+		partial, err := archive.PartialHistory(dir)
+		require.NoError(t, err)
+		require.Equal(t, followOnly, partial)
+	}
+	_, err := openShardArchive(filepath.Join(t.TempDir(), "no", "parent"), true)
+	require.Error(t, err)
 }

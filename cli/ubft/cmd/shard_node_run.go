@@ -1012,7 +1012,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 						return err
 					}
 					return checkCertifiedBasePin(ctx, basePinCheck{Genesis: trustBases[0], UTB: flags.UTBGenesisFile != "", Shard: shard, UC: restoreUC, TR: restoreTR,
-						BodyID: flags.RestoreTrustBodyID, Client: adapter, Self: peer.ID(), Boot: bootNodes, Sources: baseHistorySources(followSources, flags.ArchiveReplicas),
+						BodyID: flags.RestoreTrustBodyID, Limits: archivewiring.PinLimits{MemberCeiling: q3MemberCeiling(flags), Fence: gateCheckpoint(activationGate)}, Client: adapter, Self: peer.ID(), Boot: bootNodes, Sources: baseHistorySources(followSources, flags.ArchiveReplicas),
 						Fetch: func(ctx context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {
 							return q3delivery.Request(ctx, peer, id, epoch)
 						}, Log: flags.observe.Logger()})
@@ -1083,11 +1083,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if closer, ok := journalDB.(io.Closer); ok {
 				defer closer.Close()
 			}
-			q3Ceiling := 0 // a deployment that carries the B1 registry cannot import a committee above its 16 members
-			if flags.B1Profile != "" {
-				q3Ceiling = assignment.B1MaxValidators
-			}
-			if q3rt, jErr = q3active.New(q3active.Config{DB: journalDB, Genesis: trustBases[0], UTBGenesis: flags.UTBGenesisFile != "", MemberCeiling: q3Ceiling}); jErr != nil {
+			if q3rt, jErr = q3active.New(q3active.Config{DB: journalDB, Genesis: trustBases[0], UTBGenesis: flags.UTBGenesisFile != "", MemberCeiling: q3MemberCeiling(flags)}); jErr != nil {
 				return fmt.Errorf("q3 runtime: %w", jErr)
 			}
 			if activationGate != nil {
@@ -1301,7 +1297,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if e != nil {
 				return fmt.Errorf("checking archive subject: %w", e)
 			}
-			archiveLocal, e = archive.Open(flags.ArchiveStore)
+			archiveLocal, e = openShardArchive(flags.ArchiveStore, followOnly)
 			if e != nil {
 				return fmt.Errorf("opening archive: %w", e)
 			}
@@ -1782,11 +1778,16 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					Limits: archiveTransportLimits, Adapter: executor.(*engineapi.Adapter), Genesis: genesis, TipUC: uc, TipTR: tr,
 					Log: flags.observe.Logger(), ResumeScope: restoreScope}
 				if pendingBase {
-					if q3Admit == nil {
+					if q3Admit == nil || q3rt == nil || q3Follower == nil {
 						return errors.New("a certified base needs the paired execution client")
 					}
+					intervals := rootIntervals(ctx, q3rt.History(), uc.GetRootEpoch(), func(rt q3shard.Q3Activator) *q3shard.Q3Follower {
+						f := *q3Follower // the same sources, another activator: nothing is installed
+						f.Runtime = rt
+						return &f
+					}, flags.observe.Logger())
 					restorer.Base = &archivewiring.CertifiedBase{Executor: executor.(*engineapi.Adapter),
-						Admit: func(ctx context.Context) error { return admitRestartedHead(ctx, q3Admit) }}
+						Admit: func(ctx context.Context) error { return admitRestartedHead(ctx, q3Admit) }, Ordinary: intervals.Ordinary}
 				}
 				return restorer.Restore(ctx)
 			}
@@ -2058,7 +2059,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	var laneEndpoints []func(*http.ServeMux)
 	laneEndpoints = append(laneEndpoints, vrStagedEndpoint{stage: activePeers.StageGeneration}.register) // the paired root's staged VR successor (VT-09b)
 	if q3rt != nil {
-		laneEndpoints = append(laneEndpoints, (&shardQ3Staging{cfg: q3rt.ProtocolConfig, self: peer.ID().String(), onStaged: activePeers.Stage, tip: func() (uint64, uint64, [32]byte, error) {
+		laneEndpoints = append(laneEndpoints, (&shardQ3Staging{cfg: q3rt.ProtocolConfig, self: peer.ID().String(), followOnly: signing.followOnly, onStaged: activePeers.Stage, tip: func() (uint64, uint64, [32]byte, error) {
 			h := q3rt.History()
 			if h == nil {
 				return 0, 0, [32]byte{}, ErrQ3StageChain
@@ -2687,6 +2688,15 @@ func q3MirrorPeers(active *shardnode.ActivePeers, replicas []libp2ppeer.ID) func
 	return func() []libp2ppeer.ID {
 		return append(active.Peers(), fixed...)
 	}
+}
+
+// q3MemberCeiling is the committee ceiling of the node's root runtime: a deployment that carries the B1 registry cannot import a committee
+// above its 16 members.
+func q3MemberCeiling(flags *shardNodeRunFlags) int {
+	if flags.B1Profile != "" {
+		return assignment.B1MaxValidators
+	}
+	return 0
 }
 
 // knownRoots names every root identity this node knows from authenticated committee data: the committee of every verified epoch from the

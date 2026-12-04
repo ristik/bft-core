@@ -70,6 +70,9 @@ func NewLineage(genesis *types.RootTrustBaseV1, utb bool) (*Lineage, error) {
 // Tip is the last epoch the lineage holds.
 func (l *Lineage) Tip() uint64 { return l.hist.Tip().Epoch() }
 
+// History is the verified history through the lineage's tip. It is immutable.
+func (l *Lineage) History() *q3format.History { return l.hist }
+
 // Network is the pinned network.
 func (l *Lineage) Network() types.NetworkID { return types.NetworkID(l.hist.Network()) }
 
