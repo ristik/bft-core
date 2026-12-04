@@ -154,7 +154,7 @@ func trustBaseUTBVerifyCmd() *cobra.Command {
 			return err
 		}}
 	cmd.Flags().StringVar(&in, "bundle", "", "the bundle file")
-	cmd.Flags().StringVar(&url, "url", "", "instead of --bundle: the base URL of a served history (GET <url>/api/v1/trustbases, a root or the public gateway), read page by page "+
+	cmd.Flags().StringVar(&url, "url", "", "instead of --bundle: the base URL of a served history (GET <url>/api/v1/trustbases, an aggregator, or a gateway that forwards it, as the public testnet gateway does; a root's own route serves V1 trust bases and is not a source), read page by page "+
 		"from --from at one snapshot and assembled into one bundle")
 	cmd.Flags().Uint64Var(&from, "from", 1, "with --url: the genesis epoch of the history")
 	cmd.Flags().StringVar(&forwardedFor, "forwarded-for", "", "with --url: an X-Forwarded-For client address (a gateway that trusts its proxy)")
