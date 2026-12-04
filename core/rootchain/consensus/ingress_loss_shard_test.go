@@ -946,9 +946,8 @@ func (w *shardWorld) distinctNodes(evs []requestEvent) map[string]bool {
 	return out
 }
 
-// Inactivity / duplicate window: the first attempt of every validator is lost (dropped at both ingress roots, then the drop ends), no repeat can come before
-// the re-send, and the shard's own path recovers it: its inactivity handshake, the root's authenticated answer with the certificate it already holds, and the
-// byte-identical re-send of the signed request.
+// Inactivity / duplicate window: lose every validator's first send for the same authorized attempt, then admit its byte-identical
+// re-send before the next T2 repeat. An earlier repeat can authorize that attempt while the drop is still armed.
 func TestIngressLossWithRealShardsRecoversThroughTheDuplicateResend(t *testing.T) {
 	requireLive976(t)
 	w := newShardWorld(t, shardWorldConfig{names: liveRootNames(), options: q3fixture.Options{PeerEVM: true, EVMT2: wideT2}, timeout: 2 * time.Second, blockRate: phaseLockBlockRate, shardOpts: retryOptions(10)})
@@ -960,14 +959,16 @@ func TestIngressLossWithRealShardsRecoversThroughTheDuplicateResend(t *testing.T
 	w.setDrop(func(*certification.BlockCertificationRequest) bool { return true })
 	armed := time.Now()
 	w.addPending(marker)
-	// What must be lost is each validator's attempt that carries the pending block. Requests that were already in flight when the drop was armed (a re-send of
-	// the previous round's heartbeat, whose certificate is still on its way) are not that attempt: if the drop ended on one of them the shard would simply
-	// receive the next certificate and build its first block attempt unhindered, and no duplicate-triggered re-send would be needed (#1193).
+	// Requests can reach ingress before the sampler records their authorizing certificate. Match the technical round and parent state
+	// before opening ingress or setting the next T2 deadline. The pending block hash alone is shared by repeat-authorized attempts.
+	var u certSample
 	var lostEvents []requestEvent
-	w.waitFor("every validator's attempt carrying the pending block is dropped", 2*time.Minute, func() bool {
+	w.waitFor("the authorization is sampled and every validator's request carrying the pending block is dropped", 2*time.Minute, func() bool {
+		u = w.lastCert()
 		lostEvents = lostEvents[:0]
 		for _, e := range w.requestsSince(armed) {
-			if e.dropped && bytes.Equal(e.blockHash, expected.Hash) {
+			if e.dropped && e.round == u.nextRound && e.epoch == liveShardEpoch &&
+				bytes.Equal(e.prev, u.ir.Hash) && bytes.Equal(e.blockHash, expected.Hash) {
 				lostEvents = append(lostEvents, e)
 			}
 		}
@@ -975,7 +976,6 @@ func TestIngressLossWithRealShardsRecoversThroughTheDuplicateResend(t *testing.T
 	})
 	opened := time.Now() // before the drop ends: a re-send delivered the instant it lifts must not fall between the two
 	w.setDrop(nil)       // lost on the way: the drop ends, nothing is replayed
-	u := w.lastCert()
 	lost := map[[32]byte]bool{}
 	for _, e := range lostEvents {
 		lost[e.fp] = true
@@ -992,6 +992,7 @@ func TestIngressLossWithRealShardsRecoversThroughTheDuplicateResend(t *testing.T
 		}
 		return false
 	})
+	require.Equal(t, lostEvents[0].attempt(), keyOfIR(fresh.ir), "the lost attempt is the one the roots certified")
 	for _, s := range w.certsSince(u.seal) {
 		same, err := types.EqualIR(u.ir, s.ir)
 		require.NoError(t, err)
