@@ -80,3 +80,32 @@ func TestARootDoesNotStartFromAnOlderDatabase(t *testing.T) {
 		})
 	}
 }
+
+// An older copy of the entry database holds nothing the root signs by, so the root repairs it: every missing entry is in the package its journal keeps.
+func TestARootRebuildsAnOlderEntryDatabase(t *testing.T) {
+	ctx := context.Background()
+	var ofEpoch2 *memorydb.MemoryDB
+	r := twoEpochs(t, q3fixture.Options{UTBFinal: true}, func(r *q3Replica) { ofEpoch2 = backupOf(t, r.utbDB) })
+	current := r.utbDB
+	for name, older := range map[string]*memorydb.MemoryDB{"only the genesis entry": memorydb.New(), "without the last entry": ofEpoch2} {
+		t.Run(name, func(t *testing.T) {
+			r.utbDB = older
+			r.mustOpen(true)
+			defer r.close()
+			require.Less(t, r.manager.utbStore.Tip().Epoch, uint64(3), "premise: it is an older one")
+			require.NoError(t, r.rt.Recover(ctx))
+			require.EqualValues(t, 3, r.manager.utbStore.Tip().Epoch)
+			was := openGenesisUTBStore(t, current, r.f.Old)
+			for epoch := uint64(2); epoch <= 3; epoch++ {
+				want, err := was.Get(epoch)
+				require.NoError(t, err)
+				got, err := r.manager.utbStore.Get(epoch)
+				require.NoError(t, err)
+				require.Equal(t, want, got)
+			}
+			entry, _ := r.rt.Activated(3)
+			r.manager.utbStore = openGenesisUTBStore(t, memorydb.New(), r.f.Old)
+			require.Error(t, r.manager.HoldsVerifiedEpoch(entry), "an epoch without its entry is not installed")
+		})
+	}
+}

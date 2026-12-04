@@ -220,9 +220,35 @@ func (x *ConsensusManager) InstallVerifiedEpoch(entry q3format.Entry, proof hand
 	return a, nil
 }
 
+// RestoreVerifiedEpoch makes the signed trust-base entry of a finished installation durable again when this root's entry database does not hold it: the
+// entry is in the package the journal keeps, and is verified like at the installation. The journal restores the epochs in order at a start, so a database
+// restored from an older copy gets every missing entry from its own predecessor. Nothing else of a root is volatile, and a chain without the final-handoff
+// rule has nothing to restore here.
+func (x *ConsensusManager) RestoreVerifiedEpoch(entry q3format.Entry, proof handoff.OldCommitProof, _ *abdrc.CommittedBlock, _ []byte) error {
+	v, _, ok := entry.Handoff()
+	if !ok {
+		return ErrNotVerifiedEpoch
+	}
+	oldSigning, err := x.trustBaseStore.SigningConfig(v.Epoch)
+	if err != nil || !oldSigning.UTBFinal {
+		return err
+	}
+	old, err := x.trustBaseStore.GetByEpoch(v.Epoch)
+	if err != nil {
+		return err
+	}
+	if _, _, err := handoff.VerifyActivationProof(proof, old, oldSigning); err != nil {
+		return err
+	}
+	if err := x.retainInstalledUTB(v.Epoch, oldSigning, proof, utb.FromProjection(entry.Projection())); err != nil {
+		return fmt.Errorf("signed trust-base entry of epoch %d: %w", entry.Epoch(), err)
+	}
+	return nil
+}
+
 // HoldsVerifiedEpoch reports whether the manager's durable state is exactly the verified entry's installation: the trust-base
 // store holds the entry's projection (members, exact weights, threshold, start) and the durable epoch-anchor record is that epoch's
-// anchor, or a later epoch's, with a signing record that is not below it. The install journal calls it to check, never to install.
+// anchor, or a later epoch's, with a signing record that is not below it. A chain of the final-handoff rule also holds the epoch's signed entry. The install journal calls it to check, never to install.
 //
 // A database that is older than the journal's finished installation is refused, and is not brought forward by installing the epoch again: it does not know
 // what the key has signed since it was written. An older copy of the same epoch cannot be told from the current one; only never restoring a root database
@@ -255,6 +281,16 @@ func (x *ConsensusManager) HoldsVerifiedEpoch(entry q3format.Entry) error {
 	}
 	if voted := x.safety.storage.GetHighestVotedRound(); voted < anchor.Slot {
 		return fmt.Errorf("%w: the highest voted round %d is below the anchor of epoch %d at %d", ErrStaleRootDatabase, voted, anchor.Epoch, anchor.Slot)
+	}
+	if signing, err := x.trustBaseStore.SigningConfig(g.Epoch - 1); err != nil {
+		return err
+	} else if signing.UTBFinal { // the entry was published with the installation (InstallVerifiedEpoch, RestoreVerifiedEpoch), and the next endorsement builds on it
+		if x.utbStore == nil {
+			return ErrUTBStoreMissing
+		}
+		if _, err := x.utbStore.Entry(g.Epoch); err != nil {
+			return fmt.Errorf("the signed trust-base entry of epoch %d: %w", g.Epoch, err)
+		}
 	}
 	return nil
 }
