@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -149,12 +150,12 @@ func TestFrozenEVMShardSelectionRejectsIsolatedMutations(t *testing.T) {
 	other := types.PartitionShardID{PartitionID: 10}
 	base := func() (ShardStates, map[types.PartitionShardID]*types.PartitionDescriptionRecord) {
 		return ShardStates{States: map[types.PartitionShardID]*ShardInfo{
-				evm:   {IR: &types.InputRecord{BlockHash: bytes.Clone(parent)}},
-				agg:   {IR: &types.InputRecord{BlockHash: bytes.Repeat([]byte{1}, 32)}},
-				other: {IR: &types.InputRecord{BlockHash: bytes.Repeat([]byte{2}, 32)}},
-			}}, map[types.PartitionShardID]*types.PartitionDescriptionRecord{
-				evm: {PartitionTypeID: 8}, agg: {PartitionTypeID: 9}, other: {PartitionTypeID: 9},
-			}
+			evm:   {IR: &types.InputRecord{BlockHash: bytes.Clone(parent)}},
+			agg:   {IR: &types.InputRecord{BlockHash: bytes.Repeat([]byte{1}, 32)}},
+			other: {IR: &types.InputRecord{BlockHash: bytes.Repeat([]byte{2}, 32)}},
+		}}, map[types.PartitionShardID]*types.PartitionDescriptionRecord{
+			evm: {PartitionTypeID: 8}, agg: {PartitionTypeID: 9}, other: {PartitionTypeID: 9},
+		}
 	}
 	state, configs := base()
 	key, err := frozenShard(state, configs, parent)
@@ -1336,11 +1337,9 @@ func TestLapsedPrepareIsReportedOnceAsAnOutcome(t *testing.T) {
 	require.Equal(t, 1, count(), "a Freeze that came in time is no lapse")
 }
 
-// The activation floor is a block-validation rule, not only the leader's choice.
-func TestPrepareActivationFloorIsEnforcedByBlockValidation(t *testing.T) {
-	restore := prepareActivationFloor
-	prepareActivationFloor = PrepareActivationFloorRounds
-	t.Cleanup(func() { prepareActivationFloor = restore })
+// The Prepare's activation round is a block-validation rule, not its leader's choice.
+func TestPrepareActivationRoundIsFixedByBlockValidation(t *testing.T) {
+	exactActivationRounds(t)
 	zero := make([]byte, 32)
 	body := bytes.Repeat([]byte{1}, 32)
 	const round = uint64(3)
@@ -1357,7 +1356,8 @@ func TestPrepareActivationFloorIsEnforcedByBlockValidation(t *testing.T) {
 			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}, nil)
 		return err
 	}
-	require.ErrorIs(t, prepareWith(t, round+PrepareActivationFloorRounds-1), ErrPrepareActivationFloor)
-	require.ErrorIs(t, prepareWith(t, round+8), ErrPrepareActivationFloor, "the old +8 margin is no longer enough")
 	require.NoError(t, prepareWith(t, round+PrepareActivationFloorRounds))
+	for _, activation := range []uint64{0, round, round + 8, round + PrepareActivationFloorRounds - 1, round + PrepareActivationFloorRounds + 1, 1 << 62, math.MaxUint64} {
+		require.ErrorIs(t, prepareWith(t, activation), ErrActivationRound, "activation %d", activation)
+	}
 }

@@ -77,7 +77,7 @@ func (f *Fixture) Executor(stateRoot [32]byte, prepare func(*storage.ExecutedBlo
 	store, err := storage.New(crypto.SHA256, db, orch, log, genesisPins, storage.ProfileHandoff)
 	require.NoError(t, err)
 	require.NoError(t, store.ConfigureHandoffAuthority(tb))
-	require.NoError(t, store.EnableV3Freeze(q3active.FreezeRules{}))
+	require.NoError(t, store.EnableV3Freeze(q3active.FreezeRules{Config: f.BC.Config}))
 	parent, err = store.Block(10)
 	require.NoError(t, err)
 	return store, parent

@@ -216,6 +216,19 @@ func TestAV3EpochsCommitteeOrdersV3SuccessorsOnly(t *testing.T) {
 	require.ErrorIs(t, err, ErrHandoffRecord, "a V2 successor body of a V3 epoch is refused")
 }
 
+// With the V3 rules on, the genesis committee orders V3 successors only, too (#1495): the Freeze of a V2 body is refused although the whole
+// quorum endorsed it, because the history that installs the successor holds no V2 epoch. Without the rules the same Freeze is admitted.
+func TestAGenesisCommitteeWithTheV3RulesOrdersV3SuccessorsOnly(t *testing.T) {
+	f := newAuthorizedFixture(t)
+	freeze := f.record("freeze", 3, 0)
+	companion := f.companion(t, freeze, "old-a", "old-b", "old-c", "old-d")
+	_, err := f.store.VerifyFreezeCompanion(freeze, companion)
+	require.NoError(t, err, "control: a chain without the V3 rules")
+	require.NoError(t, f.store.EnableV3Freeze(&fakeV3{bodies: map[string]V3Body{}}))
+	_, err = f.store.VerifyFreezeCompanion(freeze, companion)
+	require.ErrorIs(t, err, ErrHandoffRecord)
+}
+
 func TestV3FreezeCompanionIsCanonicalAndCarriesReceipts(t *testing.T) {
 	f := newV3Freeze(t)
 	r := f.record()

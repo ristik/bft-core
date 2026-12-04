@@ -813,7 +813,7 @@ func TestRejectResultKeepsTheUnacknowledgedRootOnlyParent(t *testing.T) {
 
 	// and the Prepare that opens the next attempt carries it on
 	prepare := handoffstate.OrderedHandoffRecord{Network: 7, Epoch: 1, Attempt: 1, OrderedRound: 60, PredecessorBodyID: bytes32(0x77), NextBodyID: bytes32(0x99),
-		FrozenID: make([]byte, 32), ActivationRound: 60 + prepareActivationFloor, SuccessorTRHash: make([]byte, 32), Kind: "prepare"}
+		FrozenID: make([]byte, 32), ActivationRound: 60 + PrepareActivationFloorRounds, SuccessorTRHash: make([]byte, 32), Kind: "prepare"}
 	next, err := applyHandoffRecord(replaced, prepare.Bytes(), 7, 1, 60, testRecordAuthority{predecessor: bytes32(0x77)}, nil)
 	require.NoError(t, err)
 	require.Equal(t, "prepared", next.Phase)

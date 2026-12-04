@@ -224,7 +224,9 @@ func (a *v1HandoffAuthority) VerifyFreeze(r handoffstate.OrderedHandoffRecord, c
 	if weightedCompanion(proof.Version) {
 		return a.verifyFreezeV3(r, proof)
 	}
-	if a.priorVersion == freezeV3Version { // a V3 epoch's committee orders V3 successors only
+	// A committee with the V3 rules orders V3 successors only, the genesis committee included: the verified history that installs the
+	// successor holds no V2 epoch.
+	if a.priorVersion == freezeV3Version || a.v3 != nil {
 		return nil, ErrHandoffRecord
 	}
 	body, err := decodeD3Body(proof.Body)

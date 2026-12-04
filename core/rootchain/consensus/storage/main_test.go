@@ -5,9 +5,14 @@ import (
 	"testing"
 )
 
-// The fixtures of this package run compressed timelines (a handoff activates a few rounds after its Prepare), so the Prepare
-// activation floor is lowered for them; TestPrepareActivationFloorIsEnforcedByBlockValidation restores it.
+// The fixtures of this package run compressed timelines (a handoff activates a few rounds after its Prepare), so the exact activation
+// rounds are off for them; the tests of that rule turn it on (exactActivationRounds).
 func TestMain(m *testing.M) {
-	prepareActivationFloor = 0
+	compressedTimelines = true
 	os.Exit(m.Run())
+}
+
+func exactActivationRounds(t *testing.T) {
+	compressedTimelines = false
+	t.Cleanup(func() { compressedTimelines = true })
 }

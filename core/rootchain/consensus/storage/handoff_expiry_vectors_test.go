@@ -25,6 +25,7 @@ const handoffExpiryVectorsPath = "testdata/handoff-expiry-vectors.json"
 // the rule selection (N), the companion, the expiry round and the protected count, and the control digests that commit them.
 func handoffExpiryVectors(t *testing.T) map[string]any {
 	t.Helper()
+	exactActivationRounds(t)
 	const network, epoch, p, f = 5, 1, 11, 12
 	rep := func(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
 	vr := rootregistry.GenesisRootState(1, 4)
@@ -33,7 +34,7 @@ func handoffExpiryVectors(t *testing.T) map[string]any {
 	vrBytes, err := vr.Encode()
 	require.NoError(t, err)
 	idle := &handoffstate.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: make([]byte, 32), Phase: "idle", VR: vrBytes}
-	prepare := handoffstate.OrderedHandoffRecord{Network: network, Epoch: epoch, Kind: "prepare", OrderedRound: p, ActivationRound: p + 40,
+	prepare := handoffstate.OrderedHandoffRecord{Network: network, Epoch: epoch, Kind: "prepare", OrderedRound: p, ActivationRound: p + PrepareActivationFloorRounds,
 		PredecessorBodyID: make([]byte, 32), NextBodyID: rep(0x02), FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}
 	frozenParent := rep(0x05)
 	auth := movingParentAuthority{parent: &frozenParent}

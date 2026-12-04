@@ -375,6 +375,14 @@ func TestAV2PlanInAV3EpochIsRefusedByName(t *testing.T) {
 		require.ErrorIs(t, err, ErrHandoffNeedsV3Plan, "the operator entry point refuses before it registers any intent")
 		require.Nil(t, f.cm.pendingIntent(0))
 	})
+
+	t.Run("so does the genesis epoch of a chain with a Q3 history", func(t *testing.T) {
+		f.cm.q3 = activeV3Epoch{}
+		defer func() { f.cm.q3 = nil }()
+		require.EqualValues(t, 1, f.cm.trustBase.Load().Epoch)
+		_, err := f.cm.PlanHandoff(&next, nil)
+		require.ErrorIs(t, err, ErrHandoffNeedsV3Plan)
+	})
 }
 
 // A root serves its records to the EVM validators of the candidate staged on it while that candidate is the next epoch (a joiner that is
