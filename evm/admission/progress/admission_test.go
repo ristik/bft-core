@@ -346,55 +346,46 @@ func TestAdmissionRefusesCompetingFirstOrdinaryLatch(t *testing.T) {
 func TestAdmissionCancellationWhileBlockedAtGateDoesNotCommit(t *testing.T) {
 	f := newFixture(t, 1)
 	s, _ := f.open(2)
-	defer s.Close()
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	_, _, err := s.Initialize(context.Background(), f.ctx)
 	require.NoError(t, err)
-	gate := &admissionGate{}
-	gate.mu.Lock()
+	gate := &blockedAdmissionGate{entered: make(chan struct{}, 2), release: make(chan struct{})}
+	releaseGate := sync.OnceFunc(func() { close(gate.release) })
+	defer releaseGate()
 	var invalidations atomic.Int32
 	clock := newControlledClock()
-	committing, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	s.SetFaultHook(func(point string) error {
-		if point == "before-observation-commit" {
-			once.Do(func() { close(committing) })
-			<-release
-		}
-		return nil
-	})
 	c := newTestAdmission(t, f, s, gate, clock, admissionPolicy{attempts: 3, duration: time.Second, spacing: time.Second, cooldown: time.Hour}, func() { invalidations.Add(1) }, func(context.Context, rootinput.VerifiedObservationV2) error { return nil })
-	authenticated := make(chan struct{})
-	c.onAuthenticated = func(rootinput.VerifiedObservationV2) { close(authenticated) }
 	u, tr := f.sign(f.c.InputRecord(1), 2, 5)
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() { _, e := c.Submit(ctx, u, tr); done <- e }()
-	select {
-	case <-authenticated:
-	case <-time.After(2 * time.Second):
-		gate.mu.Unlock()
-		t.Fatal("submission did not authenticate")
+	// Both the caller and the worker reach the closed gate before cancellation.
+	for range 2 {
+		select {
+		case <-gate.entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("caller and worker did not reach the finality gate")
+		}
 	}
 	cancel()
-	gate.mu.Unlock()
-	require.ErrorIs(t, <-done, context.Canceled)
-	require.True(t, c.Status().BootstrapInvalidated, "authenticated ordinary knowledge is sticky even when gate acquisition is canceled")
-	// The retained observation is intentionally worker-owned after caller cancellation. The worker is held at its commit, after it has
-	// notified the invalidation, so the state the canceled caller left is observed before the worker's own commit.
 	select {
-	case <-committing:
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
 	case <-time.After(2 * time.Second):
-		t.Fatal("worker did not reach its commit")
+		t.Fatal("canceled caller did not leave the finality gate")
 	}
-	require.EqualValues(t, 1, invalidations.Load())
+	require.True(t, c.Status().BootstrapInvalidated, "authenticated ordinary knowledge is sticky even when gate acquisition is canceled")
 	st, _, err := s.Load(context.Background(), f.ctx)
 	require.NoError(t, err)
 	require.Zero(t, st.Revision(), "nothing committed by the canceled caller")
-	close(release)
+	// The worker still owns the retained observation and can commit it when the gate opens.
+	releaseGate()
 	waitAdmission(t, func() bool {
 		st, _, err := s.Load(context.Background(), f.ctx)
 		return err == nil && st.Revision() == 1
 	})
+	require.EqualValues(t, 1, invalidations.Load())
 }
 
 func TestAdmissionEpisodeDeadlineReachesBlockingDelivery(t *testing.T) {
