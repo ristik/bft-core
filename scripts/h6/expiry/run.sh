@@ -123,6 +123,7 @@ import sys
 from generate import HOST_PORTS
 for port in HOST_PORTS.values():
     with socket.socket() as test:
+        test.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         test.bind(('127.0.0.1', port + int(sys.argv[1])))
 PY
 printf 'private-h6-expiry-captcha-fixture\n' | sudo -n install -m 0400 -o 10001 -g 10001 /dev/stdin "$work/captcha-fixture"

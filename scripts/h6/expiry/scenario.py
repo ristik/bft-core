@@ -391,9 +391,17 @@ def fresh_primary(rec, freeze, abort):
             return {"result": result, "output": status, "record": records[0], "finalized": block_id(tip)}
 
         save("fresh-primary/session-closed.json", until("the aborted result's SessionClosed in finalized EVM state", closed, 180))
+        # A fresh election alone can select the same assignment. Stage a payee
+        # change on a fixture identity while keeping the signing keys live.
+        payee = "0x" + secrets.token_hex(20)
+        operator = rec.home(1, "h6-payee-operator")
+        rotated = rec.cli(1, operator, "validator", "rotate", "--new-payee", payee, "--wait", "90s",
+                          mounts=[(rec.gen / "validator1/auth", "/home/authority")])
+        rehearsal.keep_redacted(next_dir / "rotate-payee.log", rotated.stdout + rotated.stderr)
         _, successor = until("the new primary's committed Freeze", lambda: captured(cap, "freeze"), 740)
         assert successor["stagedResult"] != result and int(successor["stagedResult"], 16), successor
         assert successor["nextBodyId"] != freeze["nextBodyId"] and successor["assignmentId"] != freeze["assignmentId"], successor
+        assert any(base64.b64decode(member["operatorPayee"]).hex() == payee[2:] for member in successor["candidate"]["Identities"]), successor
         calldata = rehearsal.cast_run("calldata", "output(bytes32)", successor["stagedResult"])
         parent = {"blockHash": "0x" + successor["frozenParent"], "requireCanonical": True}
         output = decode_output(rpc(1, "eth_call", {"to": registry, "data": calldata}, parent))
@@ -441,7 +449,7 @@ def exact_recovery(rec, committee_available):
         old_trust = work / "trust-base-epoch2.json"
         trusts = [rec.fetch(f"root{i}", "q3", "trust-base", "--root-rpc", rec.root_rpc, "--epoch", "2") for i in nodes]
         assert all(json.loads(tb) == json.loads(trusts[0]) for tb in trusts), "roots installed different trust bases"
-        old_trust.write_text(trusts[0])
+        old_trust.write_bytes(trusts[0])
         cap.close()
         cap = Capture(["freeze", "commit", "abort", "abort-1", "abort-0"], 0, work / "expired", old_trust)
         gate_write("hold 3 2 0")
