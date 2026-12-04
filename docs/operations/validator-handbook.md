@@ -305,7 +305,7 @@ NETWORK_WORD=$(jq -er '.networkWord' release/vr-deployment.json)
 ELECTION=$(jq -er '.election' release/deployment.json)
 CUSTODY=$(jq -er '.custody' release/deployment.json)
 REGISTRY=0xff00000000000000000000000000000000000003
-ubft validator init --rpc "$RPC_URL" --chain-id "$CHAIN_ID" --ports 26652,28152,30303
+ubft validator init --rpc "$RPC_URL" --chain-id "$CHAIN_ID" --shard-rpc http://127.0.0.1:28352 --ports 26652,28152,30303
 OPERATOR=$(jq -er '.payee' validator.json)
 ROOT_EPOCH=$(ubft validator status --sample 0 --json | jq -er '.rootEpoch | select(. >= 1)')
 read -rp 'Confirmed successor shard epoch: ' NEXT_SHARD_EPOCH
@@ -343,12 +343,14 @@ AUTHORITY_PID=$!
 
 The authority verifies root activations from the release's genesis trust base and reads VR from the local ureth instance started in Section 3. It verifies VR against the release's B1 profile and execution genesis hash. The authority starts with the observed successor shard epoch. Verified activations can refresh that target until the authority gives a shard-bound possession proof. Save the confirmed cutoff and epochs with your service configuration.
 
+`--shard-rpc` is where your shard node will serve its RPC (`--rpc-server-address`). `validator apply` and `rejoin` ask it whether it can vote, so it must be running by then. A node that started at a certified block (`shard-node restore --certified-base`) only follows and is refused: [what it can and cannot do](../single-epoch-archive-restore.md#start-from-a-certified-block).
+
 VR assigns the identity id at application, so the authority's P85 pin (the ids its key may sign possession proofs for) is installed then, on the operator channel. The authority verifies it before it signs anything P85: it derives the network word and the election from its execution client (VR's network word and active PoS module, under the execution genesis hash and the b1 profile's VR code hash), requires the client's chain id to be the b1 profile's (the enrolled shard configuration's once enrollment is complete), and requires every id to be a VR identity bound to this node and key. A wrong field in the pin file is refused. With a provisioned identity, give the pin at startup with `--pos-policy`; it is verified the same way. Wait for `signing authority running` in `logs/authority.log`, then select the authority in the validator config.
 
 ```bash
 AUTH=(--operator-socket "$UBFT_HOME/authority/operator.sock" --operator-credential "$UBFT_HOME/authority/operator.cred")
 "$HANDOFF_UBFT" signing-authority node-info "${AUTH[@]}" --out authority/node-info.json
-ubft validator init --force --rpc "$RPC_URL" --chain-id "$CHAIN_ID" --ports 26652,28152,30303 \
+ubft validator init --force --rpc "$RPC_URL" --chain-id "$CHAIN_ID" --shard-rpc http://127.0.0.1:28352 --ports 26652,28152,30303 \
   --evm-authority-socket authority/operator.sock --evm-authority-credential authority/operator.cred \
   --evm-authority-node-info authority/node-info.json
 ubft validator doctor

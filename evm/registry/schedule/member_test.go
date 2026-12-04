@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	vradmit "github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"os"
@@ -1412,4 +1413,80 @@ func TestWeightedIncumbentSupportAfterPayeeChange(t *testing.T) {
 		require.True(t, ok, "root %s has a Prepare plan", id)
 		require.Equal(t, plan, got, "root %s produced the same plan", id)
 	}
+}
+
+// A successor member whose paired shard node only follows (it started from a certified base) declares nothing: no possession proof and no
+// readiness, signed now or saved by an earlier run, whatever its service holds of its peers. Its answer counts at each step, so the member
+// goes on once the shard node can vote.
+func TestAMemberWithAShardNodeThatCannotVoteDeclaresNothing(t *testing.T) {
+	w := newWorld(t)
+	s := w.swarm(t, nil)
+	s.update(0)
+	joiner := w.Members[5].Root
+	followsOnly := errors.New("follows only")
+	duty := followsOnly
+	withDuty := func() {
+		t.Helper()
+		x := w.byRoot(joiner)
+		svc := NewService(ServiceConfig{Self: joiner, Signer: x.RK.Signer, Send: func(msg Message) { s.record(joiner, msg) }})
+		m, err := NewMember(svc, MemberConfig{Self: joiner, RootSigner: x.RK.Signer, EVMSigner: x.EK.Signer, Path: s.paths[joiner],
+			Send: func(msg Message) { s.record(joiner, msg) }, Supports: s.supports, ShardDuty: func() error { return duty }})
+		require.NoError(t, err)
+		s.svcs[joiner], s.members[joiner] = svc, m
+		svc.Update(w.committed(0))
+	}
+
+	// before its possession proof
+	withDuty()
+	require.ErrorIs(t, s.members[joiner].Step(), followsOnly)
+	require.Empty(t, s.bus)
+	_, err := os.Stat(s.paths[joiner])
+	require.ErrorIs(t, err, os.ErrNotExist, "nothing is signed, so nothing is recorded")
+	set, _ := s.svcs[joiner].Stage(w.d, 0)
+	require.Empty(t, set.PoPs, "its own service does not serve one either")
+
+	// once the shard node can vote, the view completes with it
+	duty = nil
+	s.run(t)
+	signed := readFile(t, s.paths[joiner])
+	require.Len(t, signed.Intents[0].Views, 1)
+	donor, _ := s.svcs[w.Members[1].Root].Stage(w.d, 0)
+
+	// the same home next to a shard node restored from a base: the saved proof and readiness are not offered again
+	duty = followsOnly
+	withDuty()
+	for _, m := range donor.Offers() {
+		if m.Assembly != nil || m.PoP != nil && m.PoP.EVMNodeID != w.byRoot(joiner).EVM {
+			_, _, _ = s.svcs[joiner].Offer("peer", m)
+		}
+	}
+	s.bus = nil
+	require.ErrorIs(t, s.members[joiner].Step(), followsOnly)
+	require.Empty(t, s.bus)
+	set, _ = s.svcs[joiner].Stage(w.d, 0)
+	require.Empty(t, set.Readiness)
+	require.Equal(t, signed, readFile(t, s.paths[joiner]), "the safety record of what it signed is kept")
+
+	duty = nil
+	require.NoError(t, s.members[joiner].Step())
+	set, _ = s.svcs[joiner].Stage(w.d, 0)
+	require.Len(t, set.Readiness, 1, "the saved readiness is offered again only then")
+}
+
+// Rule support of an incumbent that is no successor gives no weight in the next epoch: its shard node is not asked.
+func TestAnIncumbentsRuleSupportDoesNotNeedItsShardNode(t *testing.T) {
+	w := newWorld(t)
+	rule := rules.Activation{RuleID: vrschema.RuleID("rule-a"), ReleaseDigest: vrword.Word{0xaa}, RootEpoch: 2, State: rules.ActActive, ChangeID: 1}
+	s := w.swarm(t, []rules.Activation{rule})
+	s.update(0)
+	asked := 0
+	for id, svc := range s.svcs {
+		if st, ok := svc.memberState(id); ok && st.supportOnly {
+			s.members[id].cfg.ShardDuty = func() error { asked++; return errors.New("follows only") }
+		}
+	}
+	s.run(t)
+	set, _ := s.svcs[w.Members[1].Root].Stage(w.d, 0)
+	require.Len(t, set.Readiness, 5, "four successors and the leaving incumbent's support")
+	require.Zero(t, asked)
 }

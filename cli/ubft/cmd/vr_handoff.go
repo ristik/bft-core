@@ -82,6 +82,7 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 	if err != nil {
 		return nil, err
 	}
+	member.ShardDuty = vrShardDuty(ctx, shardRPC)
 	reader := vrschedule.RPC{Client: client, Pins: pins}
 	var opener vrschedule.Opener
 	if host != nil {

@@ -484,6 +484,7 @@ Root-key loss is refused: take the exit path. Start the node on the new authorit
 		RunE: func(cmd *cobra.Command, _ []string) error { return validatorRecover(cmd, f) },
 	}
 	f.txFlags.add(cmd)
+	f.addShardRPC(cmd)
 	cmd.Flags().StringVar(&f.EVMKeys, "new-evm-keys", "", "the EVM shard node's new key file (instead of --new-evm-authority-*)")
 	cmd.Flags().StringVar(&f.EVMAuthoritySocket, "new-evm-authority-socket", "", "the fresh signing authority holding the new EVM key: its operator socket, relative to the validator home (needs --new-evm-authority-credential and --new-evm-node-info)")
 	cmd.Flags().StringVar(&f.EVMAuthorityCredential, "new-evm-authority-credential", "", "the operator credential of the fresh authority")
@@ -540,6 +541,13 @@ func validatorRecover(cmd *cobra.Command, f *recoverFlags) error {
 	newAuth := f.EVMAuthoritySocket != "" || f.EVMAuthorityCredential != "" || f.EVMNodeInfo != ""
 	if newAuth == (f.EVMKeys != "") {
 		return fmt.Errorf("%w: pass the new EVM key: --new-evm-keys or --new-evm-authority-* (one of them)", ErrValidator)
+	}
+	lv, err := f.load()
+	if err != nil {
+		return err
+	}
+	if err := f.checkEnrollment(ctx, cmd.ErrOrStderr(), lv, false); err != nil {
+		return err
 	}
 	v, keys, ch, s, err := openTx(cmd, &f.txFlags)
 	if err != nil {
