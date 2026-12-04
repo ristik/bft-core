@@ -396,6 +396,8 @@ func TestFrontierReauthenticatesStoredAnchor(t *testing.T) {
 func TestFrontierAdvanceTransactionRechecksNewObligations(t *testing.T) {
 	s, f, c, _, item, limits := frontierTestSetupWithFixture(t, t.TempDir()+"/journal.db")
 	defer s.Close()
+	s.jc.inline = true // the fault hook changes below: no background sample may read it meanwhile
+	s.jc.wg.Wait()
 	s.checkpoint = func(step string) error {
 		if step != "before-frontier-transaction" {
 			return nil
