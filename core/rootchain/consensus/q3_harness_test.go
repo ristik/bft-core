@@ -190,6 +190,10 @@ func (r *q3Replica) open(withQ3 bool) error {
 		require.NoError(t, err)
 		manager.storeRef.Store(newStore)
 		manager.blockStore().SetLeaderInputs(inputs)
+		if r.f.UTBFinal { // the collaborators NewConsensusManager gives its own store
+			newStore.SetUTBBinding(utbBindingFor(trust.SigningConfig, newStore, manager.utbStore.Entry))
+			newStore.SetUTBRetention(utbRetentionFor(trust.SigningConfig, newStore, manager.utbStore))
+		}
 	}
 	r.opened++
 	r.shard = rt.Trust(nil)

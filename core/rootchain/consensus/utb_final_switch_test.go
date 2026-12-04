@@ -102,6 +102,22 @@ func TestARootWithOnlyTheFinalHandoffStaysUntilTheEndorsementArrives(t *testing.
 	requireSwitched(t, r)
 }
 
+// A crash after the endorsement is durable and before anything is staged: the restarted root has both proofs on its disk and switches from them.
+func TestARootThatCrashedWithTheEndorsementSwitchesFromItsDisk(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
+	r := openAlone(t, f, 0, func(r *q3Replica) {
+		r.switchFor = func(r *q3Replica) EpochSwitch { return &Q3EpochSwitch{Runtime: r.rt, Bundle: endorsedEvidence(r)} }
+	})
+	require.NoError(t, r.manager.blockStore().StoreHandoffEndorsement(f.Proof.Endorsement))
+	requireOldEpoch(t, r, "before the crash")
+	r.close()
+	r.mustOpen(true)
+	require.NoError(t, r.rt.Recover(context.Background()))
+	requireOldEpoch(t, r, "the start alone installs nothing")
+	runAlone(t, r)
+	requireSwitched(t, r)
+}
+
 // Peer acquisition and adoption: a root that missed the endorsement asks its peers after the grace and installs the complete package; a package with only H
 // is refused whoever serves it, and that peer is not asked again.
 func TestARootWithoutTheEndorsementTakesTheCompletePackageFromAPeer(t *testing.T) {

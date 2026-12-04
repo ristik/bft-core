@@ -1,0 +1,190 @@
+package consensus
+
+import (
+	"context"
+	"crypto"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/stretchr/testify/require"
+
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/handoff"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
+	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
+	"github.com/unicitynetwork/bft-go-base/types"
+)
+
+// liveEvidence is a root's own evidence with the endorsement it has itself made durable, and none before. The fixture certifies the handoff (its checkpoint
+// retains no freeze artifacts, so the rest of the package is the fixture's); the second proof is the one the running committee signs.
+func liveEvidence(r *q3Replica) func(context.Context, uint64) (q3active.Bundle, error) {
+	return func(ctx context.Context, epoch uint64) (q3active.Bundle, error) {
+		if b, ok, err := r.rt.StagedBundleAt(ctx, epoch); err != nil || ok {
+			return b, err
+		}
+		qc, err := r.manager.handoffEndorsement(epoch)
+		if err != nil {
+			return q3active.Bundle{}, err
+		}
+		p := r.f.Proof
+		p.Endorsement = qc
+		raw, err := types.Cbor.Marshal(p)
+		if err != nil {
+			return q3active.Bundle{}, err
+		}
+		env := r.f.Envelope
+		env.Links = append([]q3format.Link(nil), env.Links...)
+		env.Links[len(env.Links)-1].Proof = raw
+		enc, err := env.Encode()
+		return q3active.Bundle{Envelope: enc, Snapshot: r.f.Snapshot, Candidate: r.f.Candidate}, err
+	}
+}
+
+func mustPeer(t *testing.T, id string) peer.ID {
+	p, err := peer.Decode(id)
+	if err != nil {
+		t.Error(err)
+	}
+	return p
+}
+
+// headCertificate is the old committee's certificate of the checkpoint block, which the fixture leaves out: it commits nothing.
+func headCertificate(t *testing.T, f *q3fixture.Fixture) *drctypes.QuorumCert {
+	t.Helper()
+	seal := f.Snapshot.CommitQc.LedgerCommitInfo
+	register := NewVoteRegister()
+	for _, n := range f.OldNodes {
+		info := &drctypes.RoundInfo{Version: 1, RoundNumber: seal.RootChainRoundNumber, ParentRoundNumber: seal.RootChainRoundNumber - 1, Epoch: 1, Timestamp: seal.Timestamp,
+			CurrentRootHash: seal.Hash}
+		h, err := info.Hash(crypto.SHA256)
+		require.NoError(t, err)
+		v := &abdrc.VoteMsg{VoteInfo: info, Author: n.PeerConf.ID.String(), LedgerCommitInfo: &types.UnicitySeal{Version: 1, PreviousHash: h}}
+		require.NoError(t, v.Sign(n.Signer))
+		v.Envelope = votesig.EnvelopeUTBFinal
+		qc, err := register.InsertVote(v, f.Old)
+		require.NoError(t, err)
+		if qc != nil {
+			return qc
+		}
+	}
+	t.Fatal("no certificate")
+	return nil
+}
+
+// The whole handover with running managers, for equal and for unequal successor weights. The old members hold the final handoff and nobody an endorsement:
+// they go on in the old epoch, endorse the next entry there, keep the certificate, install and switch in process. A root that joins takes the complete
+// package from one of them. The successor then commits without any of the old epoch's signatures.
+func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
+	for name, weights := range map[string][]uint64{"weights 6,1,1,1": nil, "weights 3,2,2,2": {3, 2, 2, 2}} {
+		t.Run(name, func(t *testing.T) {
+			fetch := &peerFetch{replicas: map[peer.ID]*q3Replica{}}
+			c := newQ3LiveWith(t, q3fixture.Options{UTBFinal: true, Weights: weights}, func(_ int, r *q3Replica) {
+				r.tune = func(p *Parameters) { p.LocalTimeout = time.Second }
+				r.switchFor = func(r *q3Replica) EpochSwitch {
+					return &Q3EpochSwitch{Runtime: r.rt, Bundle: liveEvidence(r), Fetch: fetch.fetch}
+				}
+				fetch.replicas[r.id()] = r
+			})
+			ctx := context.Background()
+			i := slices.IndexFunc(c.f.OldNodes, func(n *testutils.TestNode) bool { return !slices.Contains(c.f.NewNodes, n) })
+			require.GreaterOrEqual(t, i, 0, "one old member leaves")
+			leaver := newQ3Replica(t, c.f, c.f.OldNodes[i])
+			leaver.link, leaver.durable = c.net.connect(leaver.id()), true
+			leaver.tune, leaver.switchFor = c.replicas[0].tune, c.replicas[0].switchFor
+			leaver.mustOpen(true)
+			t.Cleanup(leaver.close)
+			members := c.replicas
+			c.replicas = append(slices.Clone(members), leaver)
+			fetch.replicas[leaver.id()] = leaver
+			id := c.f.Body.Identity()
+			certified := headCertificate(t, c.f)
+			for _, r := range c.replicas {
+				// the checkpoint of the fixture is the block of the handoff alone; a root that committed it holds the body the Freeze retained and the empty
+				// block whose certificate is the commit
+				require.NoError(t, r.db.StoreHandoffBody(id[:], c.f.Body.Encode()))
+				commit := c.f.Snapshot.CommitQc
+				store := r.manager.blockStore()
+				_, err := store.Add(&drctypes.BlockData{Version: 3, Author: leaver.id().String(), Round: commit.GetRound(), Epoch: 1, Timestamp: commit.VoteInfo.Timestamp,
+					Qc: certified, Payload: &drctypes.Payload{Version: 3}}, nil)
+				require.NoError(t, err)
+				_, err = store.ProcessQc(commit)
+				require.NoError(t, err)
+				require.NoError(t, r.rt.Recover(ctx))
+				requireOldEpoch(t, r, "before the start")
+				_, err = liveEvidence(r)(ctx, 2)
+				require.ErrorIs(t, err, handoff.ErrNotEndorsed)
+			}
+			var mu sync.Mutex
+			entries, switched := map[string]map[string]bool{}, map[string]bool{}
+			tap := func(_ peer.ID, msg any) {
+				epoch, author, ok := futureEpochOf(msg)
+				if !ok {
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if epoch == 2 {
+					// the rule for when the last old root may leave: whoever signs in the successor epoch holds the complete package durably, so a certificate
+					// of that epoch proves that a quorum of the successor does
+					if _, held, err := fetch.replicas[mustPeer(t, author)].rt.StagedBundleAt(ctx, 2); err != nil || !held {
+						t.Errorf("%s signed in the new epoch without the package in its journal: %v", author, err)
+					}
+					switched[author] = true
+				} else if switched[author] {
+					t.Errorf("%s signed in the old epoch after it had signed in the new one", author)
+				}
+				if v, vote := msg.(*abdrc.VoteMsg); vote && v.UTB != nil {
+					if entries[string(v.UTB.Unsigned)] == nil {
+						entries[string(v.UTB.Unsigned)] = map[string]bool{}
+					}
+					entries[string(v.UTB.Unsigned)][author] = true
+				}
+			}
+			c.tap.Store(&tap)
+			start := time.Now()
+			for i := range c.replicas {
+				c.start(i)
+			}
+			all := c.replicas
+			c.replicas = members // the leaver follows: it commits no block of the successor itself
+			t.Logf("every member committed a successor block after %v", awaitSuccessorCommit(t, c, start, 45*time.Second))
+			c.replicas = all
+			require.Eventually(t, func() bool { return leaver.manager.SwitchState().Phase == SwitchFollowing }, 10*time.Second, 5*time.Millisecond)
+			mu.Lock()
+			signed := len(entries)
+			mu.Unlock()
+			require.Equal(t, 1, signed, "one entry, signed with votes of the old epoch")
+			for _, r := range c.replicas {
+				requireSwitched(t, r)
+				b, ok, err := r.rt.StagedBundleAt(ctx, 2)
+				require.NoError(t, err)
+				require.True(t, ok)
+				require.NoError(t, r.rt.Authenticate(b), "each root can serve the complete package now")
+			}
+
+			// every old member is gone, with its disk: a root that starts from the genesis installs from the one member that never was in the old committee
+			joiner := members[joinerIndex]
+			b, _, err := joiner.rt.StagedBundleAt(ctx, 2)
+			require.NoError(t, err)
+			for i, r := range c.replicas {
+				if r != joiner {
+					c.stop(i)
+				}
+			}
+			late := newQ3Replica(t, c.f, members[0].node)
+			late.mustOpen(true)
+			t.Cleanup(late.close)
+			require.NoError(t, late.rt.Recover(ctx))
+			require.NoError(t, late.rt.Activate(ctx, b))
+			require.EqualValues(t, 2, late.manager.InstalledRootEpoch())
+			require.EqualValues(t, 2, late.manager.utbStore.Tip().Epoch)
+		})
+	}
+}
