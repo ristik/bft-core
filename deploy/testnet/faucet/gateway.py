@@ -8,9 +8,14 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import time
 import urllib.error
 import urllib.request
+
+
+if not __package__:  # Standalone faucet scripts and tests run from this directory.
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 
 PAYOUT = re.compile(r'[0-9]+(\.[0-9]+)?')
@@ -192,6 +197,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (ValueError, KeyError, TypeError):
             self.reply(400, dict(message='Invalid address or JSON body'))
             return
+        digits = address[2:]
+        if digits != digits.lower() and digits != digits.upper():
+            from evm_keys import checksum_address  # Only the claim handler needs the key helper.
+            if address != checksum_address(digits):
+                self.reply(400, dict(code='invalid_address_checksum', message='Invalid recipient address checksum. Copy the address again from your wallet.'))
+                return
         guard = self.server.guard
         cfg = guard.cfg
         if body.get('chain_id') != cfg['chain_id'] or body.get('genesis_hash') != cfg['genesis_hash']:

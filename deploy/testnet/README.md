@@ -633,7 +633,7 @@ leaves the old network destroyed: retain a backup first when recovery is desired
 ```sh
 sudo -E python3 /path/to/repo/deploy/testnet/reset.py \
   --old /srv/testnet/tn-20261007 --lose-all-assets -- \
-  --out /srv/testnet/tn-20261008 --validators 4 --chain-id 31337 \
+  --out /srv/testnet/tn-20261008 --validators 4 --chain-id 31338 \
   --prior-generation /srv/evidence/tn-20261007-utb-keys.json \
   --ubft /srv/src/bft-pinned/build/ubft \
   --keygen /path/to/repo/build/tn-keygen \

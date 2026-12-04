@@ -9,7 +9,7 @@ const recipient = '0x' + 'ab'.repeat(20);
 const network = {chain_id: 31337, genesis_hash: '0x' + '12'.repeat(32), captcha_sitekey: 'fixture-site',
   rpc_url: 'https://pos.example.org/rpc/31337', payout: '200'};
 
-async function claim(address, request) {
+async function claim(address, request, rejection) {
   const nodes = {address: {value: address}, result: {}, terms: {}, claim: {disabled: true}};
   const submissions = [];
   const context = {
@@ -20,6 +20,7 @@ async function claim(address, request) {
       assert.equal(url, '/api/claim');
       assert.equal(options.headers['h-captcha-response'], 'fixture-captcha');
       submissions.push(JSON.parse(options.body));
+      if (rejection) return {ok: false, status: 400, json: async () => rejection};
       return {ok: true, json: async () => ({msg: '0x' + '34'.repeat(32)})};
     },
     URL,
@@ -50,6 +51,13 @@ test('a pasted address claims on the genesis supplied by the faucet without a wa
   const result = await claim('  ' + recipient + '  ');
   assert.deepEqual(result.submissions, [{address: recipient, chain_id: network.chain_id, genesis_hash: network.genesis_hash}]);
   assert.match(result.message, /Sent 200 UCT/);
+});
+
+test('a pasted address with a bad checksum shows the correction on the page', async () => {
+  const message = 'Invalid recipient address checksum. Copy the address again from your wallet.';
+  const result = await claim('0x5aaeb6053F3E94C9b9A09f33669435E7Ef1BeAed', undefined,
+    {code: 'invalid_address_checksum', message});
+  assert.equal(result.message, message);
 });
 
 test('adding a wallet network uses the generation URL and chain-specific name', async () => {
