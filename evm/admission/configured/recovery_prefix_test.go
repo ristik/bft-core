@@ -356,11 +356,13 @@ func (f *fakeCatchUp) AdvanceFrontierPage(context.Context, int) error { return n
 // SYNCING to every import until the node has admitted its head (ureth: "parent accounting token is not retained"). It records the order.
 type restartedExecutor struct {
 	*replayExecutor
-	pair      bool
-	admitted  bool
-	admitErr  error
-	admitCall int
-	events    []string
+	pair     bool
+	admitted bool
+	admitErr error
+	// syncingErr, when set, makes an unadmitted import answer SYNCING with this error (a transient failure of the adapter), not the engine's own
+	syncingErr error
+	admitCall  int
+	events     []string
 }
 
 func (e *restartedExecutor) PairEnabled() bool { return e.pair }
@@ -376,7 +378,8 @@ func (e *restartedExecutor) AdmitHead(context.Context) error {
 func (e *restartedExecutor) Verify(ctx context.Context, b shardnode.Block, p shardnode.RoundParams) (shardnode.Status, error) {
 	e.events = append(e.events, fmt.Sprintf("verify %d", b.Number))
 	if e.pair && !e.admitted {
-		return shardnode.StatusSyncing, errors.New("seal import answered SYNCING: parent accounting token is not retained")
+		// as the adapter does for an unadmitted client: the engine's SYNCING, no error (ureth logs "parent accounting token is not retained")
+		return shardnode.StatusSyncing, e.syncingErr
 	}
 	return e.replayExecutor.Verify(ctx, b, p)
 }
