@@ -103,8 +103,9 @@ imported state of N. Nothing is replayed, so the start takes no longer for an ol
 - It has no history below N: not in its archive, not in its journal. `ubft seed export` refuses on such a node.
 - It trusts the quorum that certified N for everything before N. A replayed node has executed those blocks itself.
 
-Do not admit a node that started this way to the committee yet. The shard would count its stake and never get its vote, and the log says
-so at the activation (`the shard is one vote short until the node is restored by a replay`).
+Do not admit a node that started this way to the committee yet, and do not bring a member back this way. The shard would count its stake
+and never get its vote, and every round it should lead waits for the leader timeout. The log says so at the activation (`the shard is
+one vote short until the node is restored by a replay`).
 
 ### Steps
 
