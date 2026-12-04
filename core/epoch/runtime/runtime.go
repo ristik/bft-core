@@ -75,6 +75,9 @@ type Config struct {
 	// UTBGenesis makes the genesis epoch a UTB epoch: the deployment endorses the signed trust-base entry from its first handoff, and every activation
 	// must carry the UTB protocol tuple.
 	UTBGenesis bool
+	// UTBFinal, valid only with UTBGenesis, makes every epoch endorse the entry only once the handoff is final (vote codec 4, #1493). It is one choice
+	// for the deployment, taken from its pinned protocol tuple.
+	UTBFinal bool
 	// MemberCeiling, when positive, refuses at admission a handoff whose committee has more members (ErrMemberCeiling). Zero is the native
 	// bound only. A deployment that carries the B1 registry sets evmassign.B1MaxValidators (the registry's gas-priced 16): a larger committee
 	// could not be imported by the installed registry, so it must not be admitted. A no-EVM deployment leaves it zero.
@@ -132,7 +135,12 @@ func New(cfg Config) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.UTBGenesis {
+	switch {
+	case cfg.UTBFinal && !cfg.UTBGenesis:
+		return nil, fmt.Errorf("%w: the final-handoff endorsement rule needs a UTB genesis", q3format.ErrConfig)
+	case cfg.UTBFinal:
+		h = h.WithUTBFinalGenesis()
+	case cfg.UTBGenesis:
 		h = h.WithUTBGenesis()
 	}
 	staged, err := j.Staged()

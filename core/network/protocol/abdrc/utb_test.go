@@ -40,7 +40,7 @@ func (f *dbFixture) entry(t *testing.T, epoch, network uint64) []byte {
 func (f *dbFixture) utbVote(t *testing.T, author string, committing bool, entry []byte) *VoteMsg {
 	v := f.voteV2(t, author, 2, 12, committing, f.legacyQC(t, 1, 11))
 	if entry != nil {
-		require.NoError(t, v.SignUTB(f.signers[author], entry))
+		require.NoError(t, v.SignUTB(f.signers[author], entry, votesig.EnvelopeUTB))
 	} else {
 		v.Envelope = votesig.EnvelopeUTB
 	}
@@ -54,7 +54,7 @@ func TestUTBVoteVerifiesAndRoundTrips(t *testing.T) {
 			require.NoError(t, v.Verify(f.store))
 			raw, err := types.Cbor.Marshal(v)
 			require.NoError(t, err)
-			require.True(t, votesig.PeekEnvelopeUTB(raw))
+			require.Equal(t, votesig.EnvelopeUTB, votesig.PeekEnvelopeUTB(raw))
 			var back VoteMsg
 			require.NoError(t, types.Cbor.Unmarshal(raw, &back))
 			require.EqualValues(t, votesig.EnvelopeUTB, back.Envelope)
@@ -75,7 +75,7 @@ func TestUTBEnvelopeFollowsTheEpochConfigurationOnly(t *testing.T) {
 		g := newDBFixture(t)
 		g.activate(t, 2) // scheme 2, not UTB
 		v := g.voteV2(t, "1", 2, 12, true, g.legacyQC(t, 1, 11))
-		require.NoError(t, v.SignUTB(g.signers["1"], entry))
+		require.NoError(t, v.SignUTB(g.signers["1"], entry, votesig.EnvelopeUTB))
 		require.ErrorIs(t, v.Verify(g.store), votesig.ErrEnvelope)
 		v.UTB, v.Envelope = nil, votesig.EnvelopeUTB
 		require.ErrorIs(t, v.Verify(g.store), votesig.ErrEnvelope)
@@ -94,9 +94,45 @@ func TestUTBEnvelopeFollowsTheEpochConfigurationOnly(t *testing.T) {
 		var back VoteMsg
 		require.ErrorIs(t, types.Cbor.Unmarshal(nested, &back), votesig.ErrEnvelope)
 		foreign := bytes.Clone(raw)
-		foreign[1] = 0x04
+		foreign[1] = 0x05
 		require.Error(t, types.Cbor.Unmarshal(foreign, &back))
 	})
+}
+
+// The version of the envelope is the gate of the endorsement rule (#1493): a vote of one rule does not verify in an epoch of the other, so the two
+// halves of a mixed committee cannot count their votes together.
+func TestAVoteOfTheOtherEndorsementRuleIsRefused(t *testing.T) {
+	utbEpoch, _ := utbFixture(t)
+	finalEpoch := newDBFixture(t)
+	finalEpoch.cfg.UTB, finalEpoch.cfg.UTBFinal = true, true
+	finalEpoch.activate(t, 2)
+	for name, tc := range map[string]struct {
+		f        *dbFixture
+		envelope uint64
+		ok       bool
+	}{
+		"version 3 in an epoch of the committing-vote rule": {utbEpoch, votesig.EnvelopeUTB, true},
+		"version 4 in an epoch of the committing-vote rule": {utbEpoch, votesig.EnvelopeUTBFinal, false},
+		"version 4 in an epoch of the final rule":           {finalEpoch, votesig.EnvelopeUTBFinal, true},
+		"version 3 in an epoch of the final rule":           {finalEpoch, votesig.EnvelopeUTB, false},
+		"no envelope in an epoch of the final rule":         {finalEpoch, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := tc.f.voteV2(t, "1", 2, 12, true, tc.f.legacyQC(t, 1, 11))
+			v.Envelope = tc.envelope
+			raw, err := types.Cbor.Marshal(v)
+			require.NoError(t, err)
+			require.Equal(t, tc.envelope, votesig.PeekEnvelopeUTB(raw))
+			var back VoteMsg
+			require.NoError(t, types.Cbor.Unmarshal(raw, &back))
+			require.Equal(t, tc.envelope, back.Envelope)
+			if tc.ok {
+				require.NoError(t, back.Verify(tc.f.store))
+				return
+			}
+			require.ErrorIs(t, back.Verify(tc.f.store), votesig.ErrEnvelope)
+		})
+	}
 }
 
 func TestUTBVoteNegatives(t *testing.T) {
@@ -110,7 +146,7 @@ func TestUTBVoteNegatives(t *testing.T) {
 	}
 	check("on a non-committing vote", func(v *VoteMsg) {
 		*v = *f.utbVote(t, "1", false, nil)
-		require.NoError(t, v.SignUTB(f.signers["1"], entry))
+		require.NoError(t, v.SignUTB(f.signers["1"], entry, votesig.EnvelopeUTB))
 	}, votesig.ErrUTB)
 	check("another author's signature", func(v *VoteMsg) { v.UTB.Signature = f.utbVote(t, "2", true, entry).UTB.Signature }, votesig.ErrUTB)
 	check("a signature over other bytes", func(v *VoteMsg) { v.UTB.Signature = f.utbVote(t, "1", true, f.entry(t, 3, 6)).UTB.Signature }, votesig.ErrUTB)
@@ -169,7 +205,7 @@ func TestUTBCertificateVerifiesAndRoundTrips(t *testing.T) {
 			require.NoError(t, qc.VerifyWith(f.store))
 			raw, err := types.Cbor.Marshal(qc)
 			require.NoError(t, err)
-			require.True(t, votesig.PeekEnvelopeUTB(raw))
+			require.Equal(t, votesig.EnvelopeUTB, votesig.PeekEnvelopeUTB(raw))
 			var back drctypes.QuorumCert
 			require.NoError(t, types.Cbor.Unmarshal(raw, &back))
 			require.EqualValues(t, votesig.EnvelopeUTB, back.Envelope)

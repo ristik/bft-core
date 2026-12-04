@@ -53,7 +53,7 @@ func (c *UTBCertificate) UnmarshalCBOR(data []byte) error {
 	return nil
 }
 
-// qcV3Wire is the version 3 envelope of a certificate: [3, inner, utb|null].
+// qcV3Wire is the endorsement envelope of a certificate: [version, inner, utb|null], version 3 or 4.
 type qcV3Wire struct {
 	_       struct{} `cbor:",toarray"`
 	Version uint64
@@ -63,16 +63,16 @@ type qcV3Wire struct {
 
 // ErrEnvelope helpers ----------------------------------------------------------------------------------------------------------------------------
 
-// checkEnvelope is the epoch rule: a version 3 envelope exactly in a UTB epoch. The genesis certificate is fixed by the software and exempt.
+// checkEnvelope is the epoch rule: exactly the envelope version the epoch's configuration requires. The genesis certificate is fixed by the software and exempt.
 func (x *QuorumCert) checkEnvelope(cfg votesig.Config) error {
 	if x.GetRound() == GenesisRootRound {
 		return nil
 	}
-	if cfg.UTB != (x.Envelope == votesig.EnvelopeUTB) {
-		return fmt.Errorf("%w: certificate envelope %d, epoch UTB=%v", votesig.ErrEnvelope, x.Envelope, cfg.UTB)
+	if cfg.Envelope() != x.Envelope {
+		return fmt.Errorf("%w: certificate envelope %d, the epoch requires %d", votesig.ErrEnvelope, x.Envelope, cfg.Envelope())
 	}
-	if x.Envelope != votesig.EnvelopeUTB && x.UTB != nil {
-		return fmt.Errorf("%w: endorsement outside the version 3 envelope", votesig.ErrEnvelope)
+	if !votesig.IsEnvelopeUTB(x.Envelope) && x.UTB != nil {
+		return fmt.Errorf("%w: endorsement outside the endorsement envelope", votesig.ErrEnvelope)
 	}
 	return nil
 }

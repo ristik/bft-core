@@ -75,6 +75,17 @@ func TestUTBTupleIsTheOnlyOtherValidProtocolConfig(t *testing.T) {
 	mixed = utb
 	mixed.SigningScheme = 1
 	require.ErrorIs(t, mixed.Validate(), q3format.ErrConfig)
+	final := q3format.Q3ConfigUTBFinal(5, g)
+	require.NoError(t, final.Validate())
+	require.True(t, final.UTB())
+	require.True(t, final.UTBFinal())
+	require.False(t, utb.UTBFinal())
+	require.Equal(t, utb.Revision, final.Revision, "the endorsement rule is gated by the vote codec alone, not by the revision")
+	require.EqualValues(t, 4, final.VoteCodec)
+	require.NotEqual(t, utb.Identity(), final.Identity(), "a body, a receipt and a pin name the rule")
+	mixed = final
+	mixed.Revision = q3format.ConfigRevision
+	require.ErrorIs(t, mixed.Validate(), q3format.ErrConfig, "revision 2 with vote codec 4")
 	mixed = plain
 	mixed.Revision = 4
 	require.ErrorIs(t, mixed.Validate(), q3format.ErrConfig)
@@ -115,6 +126,25 @@ func TestUTBEnvelopeCannotChangeMidChain(t *testing.T) {
 	plain := q3fixture.New(t, q3fixture.Options{})
 	_, err = plain.NewHistory(t).WithUTBGenesis().VerifyEnvelope(plain.Envelope)
 	require.ErrorIs(t, err, q3format.ErrConfig, "a non-UTB epoch after a UTB one")
+	_, err = f.NewHistory(t).WithUTBFinalGenesis().VerifyEnvelope(f.Envelope)
+	require.ErrorIs(t, err, q3format.ErrConfig, "a downgrade of the endorsement rule: vote codec 3 after an epoch of vote codec 4")
+}
+
+// The genesis epoch of a chain of the final-handoff endorsement rule signs with the version 4 envelope; the other chains' configurations do not change.
+func TestUTBFinalGenesisSigningConfig(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{})
+	h, err := q3format.NewHistory(f.Old)
+	require.NoError(t, err)
+	for name, tc := range map[string]struct {
+		h        *q3format.History
+		envelope uint64
+	}{"plain": {h, 0}, "committing-vote rule": {h.WithUTBGenesis(), 3}, "final rule": {h.WithUTBFinalGenesis(), 4}} {
+		cfg, err := tc.h.Signing(1)
+		require.NoError(t, err, name)
+		require.NoError(t, cfg.Validate(), name)
+		require.Equal(t, tc.envelope, cfg.Envelope(), name)
+	}
+	require.False(t, h.WithUTBFinalGenesis().WithUTBGenesis().UTBFinal(), "the two genesis forms exclude each other")
 }
 
 // A UTB chain's old commit proofs are endorsed and the endorsement is the entry the history derives.

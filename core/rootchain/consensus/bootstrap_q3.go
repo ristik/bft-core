@@ -146,7 +146,7 @@ func (x *ConsensusManager) InstallVerifiedEpoch(entry q3format.Entry, proof hand
 	}
 	projected := entry.Projection()
 	projected.PreviousEntryHash = oldID
-	signing := votesig.Config{Scheme: cfg.SigningScheme, Network: cfg.Network, Genesis: cfg.Genesis, UTB: cfg.UTB()}
+	signing := cfg.Signing()
 	safetyStore, ok := x.blockStore().GetDB().(epochAnchorSafetyStore)
 	if !ok {
 		return nil, errors.New("durable epoch anchor safety store unavailable")

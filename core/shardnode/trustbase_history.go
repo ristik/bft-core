@@ -26,6 +26,7 @@ type HistoricalTrustBaseStore struct {
 	profile2 bool
 	active   atomic.Uint64
 	utb      atomic.Bool
+	utbFinal atomic.Bool // the final-handoff endorsement rule of the profile (votesig.Config.UTBFinal); set only with utb
 	fence    func(epoch uint64, schedule []rules.Activation) error
 }
 
@@ -39,7 +40,7 @@ func (s *HistoricalTrustBaseStore) EnableUTBProfile() { s.utb.Store(true) }
 // BundleSigning is the signing configuration the old epoch's commit certificate of a bundle is verified under: the legacy scheme, with the UTB envelope when the
 // profile is on. (A Q3 shard takes the configuration from its verified history instead.)
 func (s *HistoricalTrustBaseStore) BundleSigning(old *types.RootTrustBaseV1) votesig.Config {
-	return votesig.Config{Scheme: votesig.SchemeLegacy, Network: uint64(old.NetworkID), UTB: s.utb.Load()}
+	return votesig.Config{Scheme: votesig.SchemeLegacy, Network: uint64(old.NetworkID), UTB: s.utb.Load(), UTBFinal: s.utbFinal.Load()}
 }
 
 // HistoryOption configures a HistoricalTrustBaseStore before its durable history is opened.
@@ -48,6 +49,11 @@ type HistoryOption func(*HistoricalTrustBaseStore)
 // WithUTBProfile makes the store verify by the signed trust-base entry profile from the start. It must be an option and not a later call: opening the store re-verifies every
 // stored activation proof, and those handoffs were committed in the version 3 envelope.
 func WithUTBProfile() HistoryOption { return func(s *HistoricalTrustBaseStore) { s.utb.Store(true) } }
+
+// WithUTBFinalProfile is WithUTBProfile for a deployment whose roots endorse the successor entry only once the handoff is final (#1493).
+func WithUTBFinalProfile() HistoryOption {
+	return func(s *HistoricalTrustBaseStore) { s.utb.Store(true); s.utbFinal.Store(true) }
+}
 
 // WithFence makes InstallHandoff apply f (vrrules.Gate.CheckCheckpoint) to the activation schedule of the verified checkpoint the bundle
 // carries, before anything of the epoch is appended (design 7.4). The schedule is authenticated by the handoff's control digest, so the
@@ -66,7 +72,7 @@ func NewHistoricalTrustBaseStore(ctx context.Context, db keyvaluedb.KeyValueDB, 
 		// the activation proof of every stored handoff is verified (on append and again when the store opens) by the rule of its old epoch: the legacy scheme, in
 		// the UTB envelope once the profile is on
 		verifier = trustactivation.Verifier{Signing: func(uint64) (votesig.Config, error) {
-			return votesig.Config{Scheme: votesig.SchemeLegacy, Network: uint64(anchor.NetworkID), UTB: out.utb.Load()}, nil
+			return votesig.Config{Scheme: votesig.SchemeLegacy, Network: uint64(anchor.NetworkID), UTB: out.utb.Load(), UTBFinal: out.utbFinal.Load()}, nil
 		}}
 	}
 	s, err := trusthistorystore.Open(ctx, db, anchor, executionID, verifier)

@@ -40,8 +40,9 @@ type QuorumCert struct {
 	// signed round data, including the timestamp on new votes.
 	Scheme         uint64               `cbor:"-" json:"-"`
 	SealSignatures map[string]hex.Bytes `cbor:"-" json:"sealSignatures,omitempty"`
-	// Envelope is 0 for the historical wire forms and votesig.EnvelopeUTB (3) for the envelope [3, inner, utb] of an epoch configured with
-	// Config.UTB. UTB is the aggregate trust-base endorsement of a certificate that commits the outgoing handoff; nil otherwise.
+	// Envelope is 0 for the historical wire forms and the version of the envelope [version, inner, utb] of an epoch configured with Config.UTB
+	// (votesig.EnvelopeUTB, or EnvelopeUTBFinal with Config.UTBFinal). UTB is the aggregate trust-base endorsement: in version 3 of the certificate
+	// that commits the outgoing handoff, in version 4 of a later one whose block's justification proves it final; nil otherwise.
 	Envelope uint64          `cbor:"-" json:"-"`
 	UTB      *UTBCertificate `cbor:"-" json:"utb,omitempty"`
 }
@@ -111,7 +112,7 @@ type qcV2Wire struct {
 
 // MarshalCBOR writes the legacy array, or the scheme wrapper for a scheme 2 certificate.
 func (x QuorumCert) MarshalCBOR() ([]byte, error) {
-	if x.Envelope == votesig.EnvelopeUTB {
+	if votesig.IsEnvelopeUTB(x.Envelope) {
 		utbCert := x.UTB
 		inner := x
 		inner.Envelope, inner.UTB = 0, nil
@@ -119,7 +120,7 @@ func (x QuorumCert) MarshalCBOR() ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		return types.Cbor.Marshal(qcV3Wire{Version: votesig.EnvelopeUTB, Inner: ib, UTB: utbCert})
+		return types.Cbor.Marshal(qcV3Wire{Version: x.Envelope, Inner: ib, UTB: utbCert})
 	}
 	if x.UTB != nil || x.Envelope != 0 {
 		return nil, fmt.Errorf("%w: envelope %d", votesig.ErrEnvelope, x.Envelope)
@@ -137,19 +138,19 @@ func (x QuorumCert) MarshalCBOR() ([]byte, error) {
 
 // UnmarshalCBOR reads the legacy array or the scheme 2 wrapper; any other wrapper version is refused before verification.
 func (x *QuorumCert) UnmarshalCBOR(data []byte) error {
-	if votesig.PeekEnvelopeUTB(data) {
+	if version := votesig.PeekEnvelopeUTB(data); version != 0 {
 		var w qcV3Wire
 		if err := types.Cbor.Unmarshal(data, &w); err != nil {
 			return fmt.Errorf("%w: %w", ErrMalformedQC, err)
 		}
-		if w.Version != votesig.EnvelopeUTB || votesig.PeekEnvelopeUTB(w.Inner) {
+		if w.Version != version || votesig.PeekEnvelopeUTB(w.Inner) != 0 {
 			return fmt.Errorf("%w: envelope", ErrMalformedQC)
 		}
 		var inner QuorumCert
 		if err := inner.UnmarshalCBOR(w.Inner); err != nil {
 			return err
 		}
-		inner.Envelope, inner.UTB = votesig.EnvelopeUTB, w.UTB
+		inner.Envelope, inner.UTB = version, w.UTB
 		*x = inner
 		return nil
 	}

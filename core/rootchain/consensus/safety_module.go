@@ -381,7 +381,7 @@ func (s *SafetyModule) MakeVote(block *drctypes.BlockData, execStateID []byte, h
 		return s.makeVoteDomainBound(cfg, block, execStateID, highQC, lastRoundTC, unsigned)
 	}
 	if cfg.UTB {
-		return s.makeVoteLegacyUTB(block, execStateID, highQC, lastRoundTC, unsigned)
+		return s.makeVoteLegacyUTB(cfg, block, execStateID, highQC, lastRoundTC, unsigned)
 	}
 	if err := s.isSafeToVote(block, lastRoundTC); err != nil {
 		return nil, fmt.Errorf("%w, %w", ErrNotSafeToVote, err)
@@ -614,7 +614,7 @@ func (s *SafetyModule) makeVoteDomainBound(cfg votesig.Config, block *drctypes.B
 	return voteMsg, nil
 }
 
-// endorse puts the vote of a UTB epoch in the version 3 envelope and, when the committed state holds the outgoing handoff, adds the voter's own
+// endorse puts the vote of a UTB epoch in the epoch's envelope and, when the vote endorses the successor entry (unsigned is not nil), adds the voter's own
 // signature over the unsigned successor entry (scheme 1: a second signature next to the one over the seal bytes; scheme 2: a third, independent of
 // the vote and seal signatures, over the same bytes).
 func (s *SafetyModule) endorse(v *abdrc.VoteMsg, cfg votesig.Config, unsigned []byte) error {
@@ -622,16 +622,16 @@ func (s *SafetyModule) endorse(v *abdrc.VoteMsg, cfg votesig.Config, unsigned []
 		return nil
 	}
 	if unsigned == nil {
-		v.Envelope = votesig.EnvelopeUTB
+		v.Envelope = cfg.Envelope()
 		return nil
 	}
-	return v.SignUTB(s.signer, unsigned)
+	return v.SignUTB(s.signer, unsigned, cfg.Envelope())
 }
 
 // makeVoteLegacyUTB is the scheme 1 vote of an epoch configured with Config.UTB. Its statement (the native seal bytes and the endorsed entry) is
 // recorded durably with the complete signed vote before the vote is returned, exactly as a scheme 2 vote is, so a restart returns the recorded
 // message and a different endorsement for the same (epoch, round) is refused. Scheme 1 votes of other epochs keep their unchanged path.
-func (s *SafetyModule) makeVoteLegacyUTB(block *drctypes.BlockData, execStateID []byte, highQC *drctypes.QuorumCert, lastRoundTC *drctypes.TimeoutCert, unsigned []byte) (*abdrc.VoteMsg, error) {
+func (s *SafetyModule) makeVoteLegacyUTB(cfg votesig.Config, block *drctypes.BlockData, execStateID []byte, highQC *drctypes.QuorumCert, lastRoundTC *drctypes.TimeoutCert, unsigned []byte) (*abdrc.VoteMsg, error) {
 	decisions, err := s.decisions()
 	if err != nil {
 		return nil, err
@@ -678,7 +678,7 @@ func (s *SafetyModule) makeVoteLegacyUTB(block *drctypes.BlockData, execStateID 
 	if err := voteMsg.Sign(s.signer); err != nil {
 		return nil, err
 	}
-	if err := s.endorse(voteMsg, votesig.Config{UTB: true}, unsigned); err != nil {
+	if err := s.endorse(voteMsg, cfg, unsigned); err != nil {
 		return nil, err
 	}
 	message, err := types.Cbor.Marshal(voteMsg)

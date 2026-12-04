@@ -155,6 +155,8 @@ type History struct {
 	// utbGenesis says the genesis epoch itself is a UTB epoch (a fresh deployment whose genesis configuration enables the signed trust-base
 	// endorsement from its first epoch): the first handoff is then endorsed too, which a Q3 activation's own tuple cannot arrange for the epoch before it.
 	utbGenesis bool
+	// utbFinal says the genesis epoch of that deployment endorses only a final handoff (votesig.Config.UTBFinal); set only with utbGenesis.
+	utbFinal bool
 	// tail is claimed by the one extension that may append into the spare capacity after entries (see extend). It is shared by the copies
 	// of a history that share its entries (WithUTBGenesis), and nil for a history that must always be copied to extend.
 	tail *atomic.Bool
@@ -166,7 +168,18 @@ func (h *History) UTB() bool { return h.utbGenesis }
 // WithUTBGenesis returns the history with its genesis epoch a UTB epoch: the genesis epoch signs with scheme 1 and the version 3 envelope.
 func (h *History) WithUTBGenesis() *History {
 	c := *h
-	c.utbGenesis = true
+	c.utbGenesis, c.utbFinal = true, false
+	return &c
+}
+
+// UTBFinal reports whether the chain's epochs endorse the successor entry only once the handoff is final (votesig.Config.UTBFinal).
+func (h *History) UTBFinal() bool { return h.utbFinal }
+
+// WithUTBFinalGenesis is WithUTBGenesis for a chain of the final-handoff endorsement rule (#1493): the genesis epoch uses envelope version 4, and every
+// activation must carry the tuple of vote codec 4.
+func (h *History) WithUTBFinalGenesis() *History {
+	c := *h
+	c.utbGenesis, c.utbFinal = true, true
 	return &c
 }
 
@@ -245,9 +258,10 @@ func (h *History) Signing(epoch uint64) (votesig.Config, error) {
 		return votesig.Config{}, err
 	}
 	if e.config == nil {
-		return votesig.Config{Scheme: votesig.SchemeLegacy, Network: h.network, UTB: h.utbGenesis && e.epoch == h.entries[0].epoch}, nil
+		return votesig.Config{Scheme: votesig.SchemeLegacy, Network: h.network, UTB: h.utbGenesis && e.epoch == h.entries[0].epoch,
+			UTBFinal: h.utbFinal && e.epoch == h.entries[0].epoch}, nil
 	}
-	return votesig.Config{Scheme: e.config.SigningScheme, Network: e.config.Network, Genesis: e.config.Genesis, UTB: e.config.UTB()}, nil
+	return e.config.Signing(), nil
 }
 
 // LeaderPolicy is the leader selection policy of an epoch's rounds: "legacy" for a verified legacy epoch, the tuple's policy for a
@@ -299,7 +313,7 @@ func (h *History) extend(e Entry) *History {
 	if len(entries) == cap(entries) || h.tail == nil || !h.tail.CompareAndSwap(false, true) {
 		entries = append(make([]Entry, 0, 2*len(h.entries)+1), h.entries...)
 	}
-	return &History{network: h.network, genesis: h.genesis, entries: append(entries, e), utbGenesis: h.utbGenesis, tail: new(atomic.Bool)}
+	return &History{network: h.network, genesis: h.genesis, entries: append(entries, e), utbGenesis: h.utbGenesis, utbFinal: h.utbFinal, tail: new(atomic.Bool)}
 }
 
 // Evidence is the frozen-state input the committed record binds: the pre-freeze summary, the frozen EVM parent and the
@@ -371,9 +385,9 @@ func (h *History) WithV3(l Link) (*History, error) {
 	if b.Config.Genesis != h.genesis {
 		return nil, ErrGenesis
 	}
-	// the envelope is one choice for the whole chain: a UTB epoch endorses the entry of its successor, so an epoch that is not UTB would leave that
+	// the envelope version is one choice for the whole chain, so no activation can downgrade (or upgrade) the endorsement rule: a UTB epoch endorses the entry of its successor, so an epoch that is not UTB would leave that
 	// entry unendorsed, and a UTB epoch after a non-UTB one would start a chain no pinned genesis entry reaches
-	if tipCfg, err := h.Signing(tip.epoch); err != nil || tipCfg.UTB != b.Config.UTB() {
+	if tipCfg, err := h.Signing(tip.epoch); err != nil || tipCfg.Envelope() != b.Config.Signing().Envelope() {
 		return nil, fmt.Errorf("%w: the UTB envelope of the body's tuple differs from its predecessor epoch's", ErrConfig)
 	}
 	switch {
