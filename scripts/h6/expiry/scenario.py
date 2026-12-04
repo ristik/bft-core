@@ -16,6 +16,7 @@ import time
 
 from rehearse import Rehearsal
 from vr_recover import Recovery
+from vr_reject import OUT_CLOSED, decode_output, decode_record
 
 nodes = range(1, 5)
 abort_round_slack = 8
@@ -26,6 +27,7 @@ def configure():
     for path in ("generation", "evidence", "gate", "proof_tool", "ubft", "cast"):
         parser.add_argument(path, type=lambda value: Path(value).resolve())
     parser.add_argument("--restart-root", type=int, choices=nodes, default=4)
+    parser.add_argument("--fresh-primary", action="store_true", help="complete a new primary after expiry")
     args = parser.parse_args()
     if not args.generation.name.startswith("tn-h6-expiry-"):
         parser.error("requires a fresh generation created by the expiry launcher")
@@ -120,8 +122,12 @@ class Capture:
     rootchain.db and runs h6-proof (commit QC verified against the pinned genesis trust base) for each wanted kind. The first
     verified proof per (root, kind) is kept as <kind>-root<i>.json. Freeze-to-expiry is 25 root rounds (about 12 s), so this
     must not share the sampling loop."""
-    def __init__(self, kinds):
+    def __init__(self, kinds, attempt, output, trust):
         self.kinds = kinds
+        self.attempt = attempt
+        self.output = output
+        self.trust = trust
+        self.output.mkdir(exist_ok=True)
         self.found = {}
         self.errors = {}
         self.lock = threading.Lock()
@@ -131,7 +137,7 @@ class Capture:
 
     def one(self, i, kinds):
         raw = generation / f"validator{i}/root/rootchain.db"
-        snap = evidence / f".snap-{i}.db"
+        snap = self.output / f".snap-{i}.db"
         try:
             shutil.copyfile(raw, snap)
         except OSError as exc:
@@ -139,8 +145,8 @@ class Capture:
         out = {}
         try:
             for kind in kinds:
-                dest = evidence / f"{kind}-root{i}.json"
-                done = run(proof_tool, snap, genesis_trust, kind, dest, check=False, timeout=6)
+                dest = self.output / f"{kind}-root{i}.json"
+                done = run(proof_tool, snap, self.trust, kind, self.attempt, dest, check=False, timeout=6)
                 if done.returncode == 0:
                     out[kind] = json.loads(dest.read_text())
                 else:
@@ -251,6 +257,72 @@ def first(found):
     i = min(found)
     return i, found[i]
 
+
+def captured(cap, kind):
+    found = cap.get(kind)
+    return first(found) if found else None
+
+
+def fresh_primary(rec, freeze, abort):
+    result = freeze["stagedResult"]
+    assert int(result, 16) and abort["closedResults"].count(result) == 1, (freeze, abort)
+    attempt = abort["backoffAttempt"]
+    assert attempt == freeze["attempt"] + 1
+    gate_write(f"hold 3 1 {attempt}")
+    next_dir = evidence / "fresh-primary"
+    cap = Capture(["freeze", "commit", "abort"], attempt, next_dir, genesis_trust)
+    try:
+        registry = rec.deployment["registry"]
+        vr_call = rehearsal.cast_run("calldata", "output(bytes32)", result)
+        contract = rehearsal.REGISTRY
+        count_call = rehearsal.cast_run("calldata", "recordCount()")
+
+        def closed():
+            tip = rpc(1, "eth_getBlockByNumber", "finalized", False)
+            selector = {"blockHash": tip["hash"], "requireCanonical": True}
+            status = decode_output(rpc(1, "eth_call", {"to": registry, "data": vr_call}, selector))
+            if status["state"] != OUT_CLOSED:
+                return None
+            count = int(rpc(1, "eth_call", {"to": contract, "data": count_call}, selector), 16)
+            records = []
+            for index in range(count):
+                calldata = rehearsal.cast_run("calldata", "recordAt(uint64)", str(index))
+                record = decode_record(rpc(1, "eth_call", {"to": contract, "data": calldata}, selector))
+                if record["kind"] == 1 and record["data"] == [int(result, 16)]:
+                    records.append(record)
+            assert len(records) == 1, (count, records)
+            return {"result": result, "output": status, "record": records[0], "finalized": block_id(tip)}
+
+        save("fresh-primary/session-closed.json", until("the aborted result's SessionClosed in finalized EVM state", closed, 180))
+        _, successor = until("the new primary's committed Freeze", lambda: captured(cap, "freeze"), 740)
+        assert successor["stagedResult"] != result and int(successor["stagedResult"], 16), successor
+        assert successor["nextBodyId"] != freeze["nextBodyId"] and successor["stagedBody"] != freeze["stagedBody"], successor
+        gate.unlink()
+        event("commit-gate-released", attempt=attempt)
+        _, commit = until("the fresh primary's independently verified Commit", lambda: captured(cap, "commit"), 45)
+        assert not cap.get("abort"), "both Commit and Abort were certified for the fresh primary"
+        assert commit["nextBodyId"] == successor["nextBodyId"] and commit["frozenId"] == successor["frozenId"], commit
+        assert commit["orderedRound"] < successor["expiryRound"], commit
+        epoch = successor["epoch"] + 1
+        def installed():
+            if any(rec.root_view(i)["activeEpoch"] != epoch for i in nodes):
+                return None
+            return rec.activation_record(1, epoch)
+
+        activation = until("installed successor activation", installed, 120)
+        save("fresh-primary/activation.json", activation)
+
+        def utb_tip():
+            tip, entry, _ = rehearsal.utb_history("fresh-primary", rehearsal.manifest["utb"]["genesis_id"])
+            return (tip, entry) if tip >= epoch else None
+
+        assert until("the verified UTB entry for the fresh primary", utb_tip, 90) == (epoch, commit["utbEntryId"])
+        payment("fresh-primary")
+        event("fresh-primary-pass", closed=result, fresh=successor["stagedResult"], entry=commit["utbEntryId"])
+    finally:
+        cap.close()
+        save("fresh-primary/capture-errors.json", {str(key): value for key, value in cap.errors.items()})
+
 def main():
     global pids, pool
     others = tuple(i for i in nodes if i != restart_root)
@@ -267,7 +339,7 @@ def main():
     before_utb, before_id, before_bundle = rehearsal.utb_history("before", rehearsal.manifest["utb"]["genesis_id"])
     assert before_utb == 1
     payment("before")
-    cap = Capture(["freeze", "commit", "abort"])
+    cap = Capture(["freeze", "commit", "abort"], 0, evidence, genesis_trust)
     time.sleep(3)
     assert not cap.get("freeze") and not cap.get("commit") and not cap.get("abort"), "handoff record before the lane armed"
     gate_write("hold 3 1 0")
@@ -394,6 +466,10 @@ def main():
     finally:
         cap.close()
         save("capture-errors.json", {str(k): v for k, v in cap.errors.items()})
+    try:
+        if args.fresh_primary:
+            fresh_primary(rec, freeze, abort)
+    finally:
         pool.shutdown(wait=True)
 
 

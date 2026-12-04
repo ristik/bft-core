@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"time"
 
 	"go.etcd.io/bbolt"
@@ -24,17 +25,22 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 5 || (os.Args[3] != "freeze" && os.Args[3] != "commit" && os.Args[3] != "abort") {
-		fmt.Fprintln(os.Stderr, "usage: h6-proof <db-snapshot> <genesis-trust-base> <freeze|commit|abort> <out.json>")
+	if len(os.Args) != 6 || (os.Args[3] != "freeze" && os.Args[3] != "commit" && os.Args[3] != "abort") {
+		fmt.Fprintln(os.Stderr, "usage: h6-proof <db-snapshot> <old-trust-base> <freeze|commit|abort> <attempt> <out.json>")
 		os.Exit(2)
 	}
-	if err := capture(os.Args[1], os.Args[2], os.Args[3], os.Args[4]); err != nil {
+	attempt, err := strconv.ParseUint(os.Args[4], 10, 64)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "invalid attempt:", err)
+		os.Exit(2)
+	}
+	if err := capture(os.Args[1], os.Args[2], os.Args[3], attempt, os.Args[5]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func capture(snapshot, trust, kind, output string) error {
+func capture(snapshot, trust, kind string, attempt uint64, output string) error {
 	rawTrust, err := os.ReadFile(trust)
 	if err != nil {
 		return err
@@ -73,7 +79,8 @@ func capture(snapshot, trust, kind, output string) error {
 				continue
 			}
 			r, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
-			if err == nil && r.Kind == kind && (head == nil || b.GetRound() > head.GetRound()) {
+			if err == nil && r.Kind == kind && r.Epoch == tb.Epoch && r.Attempt == attempt &&
+				(head == nil || b.GetRound() > head.GetRound()) {
 				head = b
 			}
 		}
@@ -100,8 +107,10 @@ func capture(snapshot, trust, kind, output string) error {
 	if err != nil {
 		return err
 	}
-	if c.CommitDeadlineRounds != 24 || c.CommitExpiryRound == 0 || c.Epoch != 1 || r.Network != uint64(tb.NetworkID) {
-		return errors.New("the commitment lacks the epoch-1 expiry rule or does not match the pinned trust base")
+	if c.CommitDeadlineRounds != 24 || c.CommitExpiryRound == 0 || c.Network != r.Network ||
+		c.Epoch != r.Epoch || c.Attempt != r.Attempt || c.OrderedRound != r.OrderedRound ||
+		r.Epoch != tb.Epoch || r.Network != uint64(tb.NetworkID) {
+		return errors.New("the commitment lacks the expiry rule or does not match the old trust base")
 	}
 	tree, _, err := head.ShardState.UnicityTree(crypto.SHA256)
 	if err != nil {
@@ -123,7 +132,8 @@ func capture(snapshot, trust, kind, output string) error {
 		!bytes.Equal(head.RootHash, boundRoot) {
 		return errors.New("commit QC does not authenticate the selected control and carrier")
 	}
-	if err := q.VerifyScheme(&tb, votesig.Config{Scheme: votesig.SchemeLegacy, Network: uint64(tb.NetworkID), UTB: true}); err != nil {
+	cfg := votesig.Config{Scheme: votesig.SchemeLegacy, Network: uint64(tb.NetworkID), UTB: true}
+	if err := q.VerifyScheme(&tb, cfg); err != nil {
 		return fmt.Errorf("verify old committee QC: %w", err)
 	}
 	names := make([]string, 0, len(q.Signatures))
@@ -144,9 +154,17 @@ func capture(snapshot, trust, kind, output string) error {
 		"outcome": storage.HandoffTerminalOutcome(c), "commitSigners": names, "record": c.RecordBytes, "carriedRecords": carried,
 		"proofCBOR": proofBytes, "controlRoot": hex.EncodeToString(boundRoot),
 	}
+	if r.Kind == "commit" {
+		p := handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: r, Control: *c, ControlPath: path, CommitQC: q}
+		if _, err := handoff.VerifyOldCommitProofSigning(p, &tb, cfg); err != nil {
+			return fmt.Errorf("verify successor handoff: %w", err)
+		}
+		out["utbEntryId"] = fmt.Sprintf("0x%x", q.UTB.EntryID())
+	}
 	if state, err := registry.DecodeRootState(c.VR); err == nil {
 		out["backoffAttempt"] = state.Backoff.Attempt
 		out["stagedResult"] = fmt.Sprintf("0x%x", state.StagedResult)
+		out["stagedBody"] = fmt.Sprintf("0x%x", state.StagedBody)
 	}
 	pos, err := rootrecords.DecodeState(c.Pos)
 	if err != nil {
@@ -177,6 +195,13 @@ func capture(snapshot, trust, kind, output string) error {
 		return errors.New("root records do not match the authenticated tip")
 	}
 	out["rootRecords"] = records
+	closed := []string{}
+	for _, record := range records {
+		if record.Kind == rootrecords.KindSessionClosed {
+			closed = append(closed, fmt.Sprintf("0x%x", record.Data))
+		}
+	}
+	out["closedResults"] = closed
 	out["pendingHandoffs"] = pos.Pending
 	for key, shard := range head.ShardState.States {
 		if shard.LastCR == nil {

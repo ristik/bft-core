@@ -2,8 +2,8 @@
 set -euo pipefail
 umask 077
 
-if [[ $# != 6 || ( $1 != 2 && $1 != 3 ) ]]; then
-    echo 'Usage: run.sh SLOT EVIDENCE_PARENT PINNED_BIN_DIR IMAGES_JSON CONTRACTS_DIR CAST' >&2
+if [[ $# < 6 || ( $1 != 2 && $1 != 3 ) ]]; then
+    echo 'Usage: run.sh SLOT EVIDENCE_PARENT PINNED_BIN_DIR IMAGES_JSON CONTRACTS_DIR CAST [SCENARIO OPTIONS]' >&2
     exit 2
 fi
 slot=$1
@@ -12,6 +12,7 @@ bin=$(realpath -e "$3")
 images=$(realpath -e "$4")
 contracts=$(realpath -e "$5")
 cast=$(realpath -e "$6")
+shift 6
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 repo=$(cd -- "$here/../../.." && pwd)
 pkg=$repo/deploy/testnet
@@ -79,8 +80,12 @@ cp "$images" "$evidence/images.json"
     go build -tags h6hooks -o "$work/overlay/ubft" ./cli/ubft
     go build -o "$work/h6-proof" ./scripts/h6/expiry/proof
 )
+chmod 0755 "$work/overlay/ubft"
 go version -m "$work/overlay/ubft" > "$evidence/tagged-build.txt"
 sha256sum "$work/overlay/ubft" "$work/h6-proof" "$bin/ubft" "$bin/b1genesis" "$bin/tn-keygen" > "$evidence/binary-sha256.txt"
+node_image=$(jq -er '.images.node | select(test("^sha256:[0-9a-f]{64}$"))' "$images")
+timeout 20s sudo -n docker run --rm --network none --read-only --volume "$work/overlay:/h6-expiry:ro" \
+    --entrypoint /h6-expiry/ubft "$node_image" root-node --help > "$evidence/container-preflight.log" 2>&1
 
 sudo -n test ! -e "$generation"
 # The slot tool's native profile includes host-side peer listeners above the
@@ -157,12 +162,17 @@ done
 
 timeout -k 15s 14m "${run[@]}" python3 -u - "$generation" "$evidence/base" "$cast" <<'PY' > "$evidence/base.log" 2>&1
 import sys
+import subprocess
 from rehearse import Rehearsal
 r = Rehearsal(*sys.argv[1:])
 r.manual_vr_publication = True
-r.up()
+try:
+    r.up()
+except subprocess.CalledProcessError as error:
+    print(error.stderr, file=sys.stderr)
+    raise
 r.identity()
 r.pos_smoke()
 PY
-timeout -k 15s 22m "${run[@]}" python3 -u "$here/scenario.py" \
-    "$generation" "$evidence" "$gate" "$work/h6-proof" "$bin/ubft" "$cast" 2>&1 | tee "$evidence/scenario.log"
+timeout -k 15s 45m "${run[@]}" python3 -u "$here/scenario.py" \
+    "$generation" "$evidence" "$gate" "$work/h6-proof" "$bin/ubft" "$cast" "$@" 2>&1 | tee "$evidence/scenario.log"
