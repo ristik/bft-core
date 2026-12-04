@@ -20,7 +20,6 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
-	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network"
@@ -266,6 +265,11 @@ func NewConsensusManager(
 		return nil, errors.New("profile 2 recovery requires verified trust history")
 	}
 
+	// before anything reads or writes the database: every start, also one that installs or recovers an epoch, comes through here
+	if err := bindSigningRule(rcDB, trustBaseStore, optional.Q3); err != nil {
+		return nil, err
+	}
+
 	cParams := optional.Params
 	minRoundLen := cParams.BlockRate / 2
 	if target := optional.TargetBlockInterval; optional.TargetBlockIntervalSet {
@@ -408,12 +412,6 @@ func NewConsensusManager(
 		log.Warn("legacy proposal signing fenced until a successor epoch", "epoch", legacyEpoch)
 	} else if err != nil {
 		return nil, fmt.Errorf("reading durable proposal record: %w", err)
-	}
-	if cfg, err := trustBaseStore.SigningConfig(trustBase.Epoch); err == nil && cfg.UTBFinal && optional.Q3 == nil {
-		return nil, fmt.Errorf("epoch %d: %w", trustBase.Epoch, handoff.ErrFinalNeedsV3)
-	}
-	if err := checkStoredEndorsementRule(bStore.GetHighQc(), trustBaseStore.SigningConfig); err != nil {
-		return nil, err
 	}
 	// The lookup reads the manager's CURRENT block store: recovery replaces x.blockStore(), and a store captured here would go stale.
 	// The manager is assigned below, before anything can sign.

@@ -16,12 +16,10 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/internal/testutils/handoffbundle"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
-	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
 // The one gate in front of the next epoch, for a chain that endorses final handoffs (#1493): every path needs the commit of the handoff and the later
@@ -210,22 +208,29 @@ func TestTheFinalRuleNeedsTheV3Rules(t *testing.T) {
 	require.ErrorIs(t, err, handoff.ErrFinalNeedsV3)
 }
 
-// A root whose database was written under one endorsement rule does not start under the other.
+// The signing state is bound to the rule at the first start, before anything is signed, and every later start checks it (#1493): a root does not come back
+// under the other rule, even when its first vote is all its database holds.
 func TestARootDoesNotStartUnderTheOtherEndorsementRule(t *testing.T) {
-	high := func(envelope uint64) *drctypes.QuorumCert {
-		return &drctypes.QuorumCert{VoteInfo: &drctypes.RoundInfo{Epoch: 1, RoundNumber: 9}, Signatures: map[string]hex.Bytes{"a": {1}}, Envelope: envelope}
+	final := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
+	other := *final
+	other.UTBFinal = false // the same genesis and keys, started without the pin of the tuple
+	for name, rules := range map[string][2]*q3fixture.Fixture{"final, then without the pin": {final, &other}, "without the pin, then final": {&other, final}} {
+		t.Run(name, func(t *testing.T) {
+			r := newQ3Replica(t, rules[0], final.OldNodes[0])
+			r.noCheckpoint = true
+			r.mustOpen(true)
+			t.Cleanup(r.close)
+			require.LessOrEqual(t, r.manager.blockStore().GetHighQc().GetRound(), uint64(drctypes.GenesisRootRound), "premise: the high certificate is still the genesis one")
+			require.NoError(t, r.db.RecordSignedDecision(storage.DecisionVote, 1, 2, []byte{1}, []byte{2}))
+			r.close()
+
+			r.f = rules[1]
+			require.ErrorIs(t, r.open(true), storage.ErrSigningRule)
+			if rules[0] == final {
+				require.ErrorIs(t, r.open(false), storage.ErrSigningRule, "nor without the V3 history")
+			}
+			r.f = rules[0]
+			r.mustOpen(true)
+		})
 	}
-	cfg := func(c votesig.Config) func(uint64) (votesig.Config, error) {
-		return func(uint64) (votesig.Config, error) { return c, nil }
-	}
-	plain, committing, final := votesig.Config{Scheme: 1}, votesig.Config{Scheme: 1, UTB: true}, votesig.Config{Scheme: 1, UTB: true, UTBFinal: true}
-	require.NoError(t, checkStoredEndorsementRule(high(4), cfg(final)))
-	require.NoError(t, checkStoredEndorsementRule(high(3), cfg(committing)))
-	require.NoError(t, checkStoredEndorsementRule(high(0), cfg(plain)))
-	require.ErrorIs(t, checkStoredEndorsementRule(high(4), cfg(committing)), ErrEndorsementRule, "a downgrade by a missing flag")
-	require.ErrorIs(t, checkStoredEndorsementRule(high(4), cfg(plain)), ErrEndorsementRule)
-	require.ErrorIs(t, checkStoredEndorsementRule(high(3), cfg(final)), ErrEndorsementRule)
-	fresh := high(0)
-	fresh.VoteInfo.RoundNumber = drctypes.GenesisRootRound
-	require.NoError(t, checkStoredEndorsementRule(fresh, cfg(final)), "a fresh database")
 }

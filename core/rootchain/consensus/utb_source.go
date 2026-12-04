@@ -193,24 +193,39 @@ func (x *ConsensusManager) handoffEndorsement(record handoffstate.OrderedHandoff
 	return handoff.StrictCertificate(commit, tb, cfg), endorsement, nil
 }
 
-// ErrEndorsementRule refuses to start a root whose database was written under the other endorsement rule than it is configured with.
-var ErrEndorsementRule = errors.New("the stored certificates are of another trust-base endorsement rule than this root is started with")
+// signingRuleStore is the durable store of a root that can bind its signing state to a rule (storage.BoltDB).
+type signingRuleStore interface{ BindSigningRule(rule []byte) error }
 
-// checkStoredEndorsementRule compares the rule the root is started with to the certificates it stored. A root that returned under the committing-vote rule by
-// a wrong flag would endorse an entry with the vote that commits the handoff, which is what the final rule exists to prevent (#1493). Chains without the
-// final rule are not looked at.
-func checkStoredEndorsementRule(high *drctypes.QuorumCert, cfgOf func(uint64) (votesig.Config, error)) error {
-	if high == nil || high.VoteInfo == nil || high.GetRound() <= drctypes.GenesisRootRound || len(high.Signatures) == 0 {
-		return nil
-	}
-	cfg, err := cfgOf(high.VoteInfo.Epoch)
+// bindSigningRule binds the root's signing state to the rule of the chain before the first signature, and checks it at every start. Under the final-handoff
+// endorsement rule (#1493) it is named by the identity of the chain's protocol tuple, which names the network and the genesis too. A root that came back
+// under the committing-vote rule by a missing flag would endorse an entry with the vote that commits the handoff, which the rule exists to prevent. A chain
+// without the rule has no mark and gets none.
+func bindSigningRule(db PersistentStore, trust *trustbase.TrustBaseStore, q3 Q3Authority) error {
+	genesis, err := trust.LoadFirst()
 	if err != nil {
-		return nil // an epoch without a configuration is refused where it is used
+		return err
 	}
-	if want := cfg.Envelope(); want != high.Envelope && (cfg.UTBFinal || high.Envelope == votesig.EnvelopeUTBFinal) {
-		return fmt.Errorf("%w: envelope version %d is stored, %d is configured for epoch %d", ErrEndorsementRule, high.Envelope, want, high.VoteInfo.Epoch)
+	cfg, err := trust.SigningConfig(genesis.Epoch)
+	if err != nil {
+		return fmt.Errorf("the signing rule of the genesis epoch: %w", err)
 	}
-	return nil
+	store, ok := db.(signingRuleStore)
+	switch {
+	case !cfg.UTBFinal && ok:
+		return store.BindSigningRule(nil)
+	case !cfg.UTBFinal:
+		return nil
+	case q3 == nil:
+		return fmt.Errorf("epoch %d: %w", genesis.Epoch, handoff.ErrFinalNeedsV3)
+	case !ok:
+		return fmt.Errorf("%w: the root database cannot be bound to one", storage.ErrSigningRule)
+	}
+	tuple, err := q3.ProtocolConfig()
+	if err != nil {
+		return err
+	}
+	id := tuple.Identity()
+	return store.BindSigningRule(id[:])
 }
 
 var (
