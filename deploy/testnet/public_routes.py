@@ -9,7 +9,7 @@ It writes, and changes nothing else (no nginx reload, no copy into the web root)
                          fails with a duplicate zone
   OUT/nginx/routes.conf  the locations (nginx `server` context: the host's server block includes it), every upstream on the host loopback port the
                          generation's compose files publish:
-                           /rpc                 the RPC gateway (JSON-RPC POST)
+                           /rpc/<chain-id>      the RPC gateway for this generation (JSON-RPC POST), with /rpc for scripts and the demo
                            /aggregator          the gateway's aggregator route (POST), and /api/v1/trustbases (GET)
                            /faucet/             the faucet page, with /api/network and /api/claim (its script calls them by absolute path)
                            /demo/               WEB_ROOT/demo: a static wallet build, deployed separately
@@ -71,12 +71,13 @@ def upstreams(gen):
     return {'rpc': loopback_port(compose, 'rpc', 8545), 'faucet': loopback_port(compose, 'faucet', 8080)}
 
 
-def routes(ports, web_root, generation):
+def routes(ports, web_root, generation, chain_id):
     """routes.conf: the locations, for nginx's server context."""
     proxy = '    proxy_set_header X-Forwarded-For $remote_addr;\n    proxy_set_header Host $host;\n'
     out = [f'# Public routes of generation {generation} (written by deploy/testnet/public_routes.py). Upstreams bind the host loopback.\n',
-           f"""# RPC: the gateway takes JSON-RPC POSTs at its "/". POST only, on purpose: no OPTIONS, so no CORS preflight; the clients are same-origin (/demo/) or not browsers.
-location = /rpc {{
+           '# RPC routes share the same request and connection limits.\n']
+    for path, suffix in (('/rpc', '/'), (f'/rpc/{chain_id}', '')):
+        out.append(f"""location = {path} {{
     limit_except POST {{ deny all; }}
     limit_conn tn_conn 32;
     limit_req zone=tn_rpc burst=60 nodelay;
@@ -86,8 +87,10 @@ location = /rpc {{
 {proxy}    proxy_connect_timeout 2s;
     proxy_read_timeout 45s;
     proxy_send_timeout 30s;
-    proxy_pass http://127.0.0.1:{ports['rpc']}/;
+    proxy_pass http://127.0.0.1:{ports['rpc']}{suffix};
 }}
+""")
+    out.append(f"""location ^~ /rpc/ {{ return 404; }}
 # the aggregator (the gateway's /aggregator route) and its trust-base pages
 location = /aggregator {{
     limit_except POST {{ deny all; }}
@@ -129,7 +132,7 @@ location = /api/claim {{
 {proxy}    proxy_read_timeout 30s;
     proxy_pass http://127.0.0.1:{ports['faucet']};
 }}
-"""]
+""")
     out.append(f"""# A static wallet build, deployed separately into {web_root}/demo.
 location = /demo {{ return 301 /demo/; }}
 location /demo/ {{
@@ -280,6 +283,9 @@ def main(argv=None):
     if out.exists():
         p.error(f'{out} exists: choose a new directory')
     ports = upstreams(gen)
+    chain_id = json.loads((gen / 'manifest.json').read_text()).get('chain_id')
+    if type(chain_id) is not int or not 0 < chain_id < 2**53:
+        p.error('generation manifest must contain a valid chain_id')
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix='.public-') as temp:
         stage = Path(temp) / 'public'
@@ -287,7 +293,7 @@ def main(argv=None):
         stage.chmod(0o755)
         (stage / 'nginx').mkdir()
         (stage / 'nginx/zones.conf').write_text(ZONES)
-        (stage / 'nginx/routes.conf').write_text(routes(ports, web_root, gen.name))
+        (stage / 'nginx/routes.conf').write_text(routes(ports, web_root, gen.name, chain_id))
         if a.release_source:
             try:
                 stage_release(a.release_source, stage / 'release')
@@ -295,7 +301,7 @@ def main(argv=None):
                 p.error(f'cannot stage release: {error}')
         stage.rename(out)
     print(json.dumps({'generation': gen.name, 'hostname': a.hostname, 'out': str(out), 'upstreams': ports,
-                      'routes': ['/rpc', '/aggregator', '/api/v1/trustbases', '/faucet/', '/api/network', '/api/claim', '/demo/', '/release/']}, indent=2))
+                      'routes': ['/rpc', f'/rpc/{chain_id}', '/aggregator', '/api/v1/trustbases', '/faucet/', '/api/network', '/api/claim', '/demo/', '/release/']}, indent=2))
 
 
 if __name__ == '__main__':

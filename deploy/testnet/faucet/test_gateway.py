@@ -3,6 +3,8 @@ import http.server
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -183,6 +185,36 @@ class GuardTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         got = json.load(urllib.request.urlopen(f'http://127.0.0.1:{server.server_port}/api/network'))
         self.assertEqual(got, dict(chain_id=31337, genesis_hash=self.cfg['genesis_hash'], captcha_sitekey='site', payout='200', limit_per_ip=False))
+        self.cfg['public_rpc_url'] = 'https://pos.example.org/rpc/31337'
+        got = json.load(urllib.request.urlopen(f'http://127.0.0.1:{server.server_port}/api/network'))
+        self.assertEqual(got['rpc_url'], self.cfg['public_rpc_url'])
+
+    def test_claim_rejects_bad_checksum_before_reserving_and_accepts_single_case(self):
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), gateway.Handler)
+        server.guard = self.guard
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f'http://127.0.0.1:{server.server_port}/api/claim'
+
+        def claim(address):
+            body = dict(address=address, chain_id=31337, genesis_hash=self.cfg['genesis_hash'])
+            request = urllib.request.Request(url, json.dumps(body).encode(), {'h-captcha-response': 'c'})
+            return urllib.request.urlopen(request, timeout=5)
+
+        mixed = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed'
+        bad = mixed.replace('5aAe', '5aae')
+        with patch.object(self.guard, 'health', return_value={'status': 'ready'}), patch.object(gateway, 'request', return_value={'msg': 'tx'}) as backend:
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                claim(bad)
+            with caught.exception as response:
+                self.assertEqual(response.code, 400)
+                self.assertEqual(json.load(response)['code'], 'invalid_address_checksum')
+            backend.assert_not_called()
+            for address in (mixed, '0x' + 'ab' * 20, '0x' + 'CD' * 20):
+                with claim(address) as response:
+                    self.assertEqual(response.status, 200)
+            self.assertEqual([call.args[1]['address'] for call in backend.call_args_list], [mixed, '0x' + 'ab' * 20, '0x' + 'CD' * 20])
 
     def test_per_ip_mode_names_the_client_ip_to_the_signer(self):
         guard = gateway.Guard(dict(self.cfg, limit_per_ip=True), str(Path(self.tmp.name) / 'per-ip-http.sqlite'))
@@ -206,6 +238,14 @@ class GuardTests(unittest.TestCase):
             self.assertEqual(claim('0x' + '57'*20), 429)   # same client IP (not from the trusted proxy: the socket peer)
             self.assertEqual(backend.call_count, 1)
             self.assertEqual(backend.call_args.args[2]['X-Forwarded-For'], '127.0.0.1')
+
+
+class PageTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('node'), 'requires Node.js for the faucet page script')
+    def test_browser_claim_flows(self):
+        test = Path(__file__).with_name('test_index.js')
+        result = subprocess.run(['node', '--test', str(test)], text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class RelayTests(unittest.TestCase):
