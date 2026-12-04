@@ -553,9 +553,12 @@ def shard_command(n, pins, k):
         flag = command('handoff-ubft', 'shard-conf', 'certified-block-interval-flag', conf, output=True).stdout.strip()
         if flag:
             args.append(flag)
+    # The shard node runs the reviewed handoff executable (the build of the image's handoff revision, with the catch-up fix of bft-core#1481), not
+    # the release's ubft: the release and its checksums stay as published; the image authenticates this executable by its own digest.
+    node = 'handoff-ubft'
     if active_file(k).exists():
-        return ['ubft', 'shard-node', 'run', *args]
-    return ['ubft', 'shard-node', 'restore', *args, '--tip-uc', HOME/'seed-pin.uc.cbor', '--tip-tr', HOME/'seed-pin.tr.cbor',
+        return [node, 'shard-node', 'run', *args]
+    return [node, 'shard-node', 'restore', *args, '--tip-uc', HOME/'seed-pin.uc.cbor', '--tip-tr', HOME/'seed-pin.tr.cbor',
             '--trust-body-id', read(HOME/'bootstrap.json')['body']]
 
 
