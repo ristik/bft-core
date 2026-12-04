@@ -88,13 +88,19 @@ published templates. The publisher accepts the original v2 factory source from #
 when its bridge artifacts match the reviewed contracts-main build.
 
 ```sh
+PUBLIC="$GENERATION/bridge/nb2/public"
 python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
-  "$GENERATION/bridge/nb2/public/nb2-release.json" deploy/testnet/bridge/nb2/issuer-calibration-v1.json issuer-network.json \
+  "$PUBLIC/nb2-release.json" deploy/testnet/bridge/nb2/issuer-calibration-v1.json "$PUBLIC/issuer-network.json" \
   --issuer-network --calibration-sha256 "$CALIBRATION_SHA256"
 ```
 
-Distribute the profile and its SHA-256 with the generation's original
-`b1-profile.json`, `trust-base.bundle.cbor` and `trust-base.genesis.entryid`.
+The deployer writes `erc20-vault.initcode` and `erc20-recovery.initcode` into
+the public wallet directory from the pinned bridge build after finalized
+readback. Pass `--wallet-dir "$PUBLIC"` to `vr_release.py`. The exporter includes
+the issuer profile and both activation files in `SHA256SUMS`, alongside the
+original `b1-profile.json`, `trust-base.bundle.cbor` and `trust-base.genesis.entryid`.
+Announce the release URL, `issuer-network.json` SHA-256, RPC URL, and compatible
+wallet version through the authenticated operator channel.
 The issuer provides the network and token address. The wallet verifies each
 token and its factory activation from certified data.
 

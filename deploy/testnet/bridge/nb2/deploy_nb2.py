@@ -722,6 +722,13 @@ def run_deployment(gen, evidence_bin, qmax, output, *, wuct_instances=0):
     write_json(temp, doc)
     erc20 = record.get('erc20')
     if erc20:
+        hashes = manifest['bridge_receipts']['erc20']['plan']['artifactKeccak']
+        for filename, (contract, _) in bridge_receipts.ISSUER_INITCODE_FILES.items():
+            code = artifact(gen, contract, hashes[contract], 'out-nb2-erc20')
+            destination = output / 'public' / filename
+            staged_code = destination.with_suffix('.tmp')
+            staged_code.write_text(code + '\n')
+            staged_code.replace(destination)
         erc20_path = output / 'public/erc20-deployment.json'
         staged = erc20_path.with_suffix('.tmp')
         write_json(staged, {**erc20, 'chainId': manifest['chain_id'], 'executionGenesis': manifest['genesis_hash'],
