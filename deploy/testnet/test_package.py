@@ -4128,6 +4128,44 @@ class StagingKnobs(unittest.TestCase):
                              input='caller input\n', text=True, capture_output=True, check=True, timeout=10)
         self.assertEqual(run.stdout.strip(), "''")
 
+    def test_vr_release_stages_both_issuer_initcodes_and_refuses_a_mismatched_artifact(self):
+        import vr_release
+        from evm_keys import keccak256
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / 'wallet'
+            source.mkdir()
+            for name in ('nb2-release.json', 'trust-base.bundle.cbor', 'trust-base.genesis.entryid'):
+                (source / name).write_bytes(b'wallet fixture')
+            manifest = {'chain_id': 9, 'genesis_hash': '0x' + '99' * 32}
+
+            def stage(name):
+                path = base / name
+                path.mkdir()
+                (path / 'b1-profile.json').write_text('{}\n')
+                return path
+
+            native = stage('native')
+            vr_release.stage_wallet_files(source, native, manifest)
+            self.assertFalse((native / 'issuer-network.json').exists())
+            issuer = stage('issuer')
+            vault, recovery = b'\x60\x01', b'\x60\x02'
+            profile = {'schema': 'unicity-nb2-issuer-network-v1', 'realValueAuthorized': False,
+                       'chainId': '9', 'executionGenesis': manifest['genesis_hash'],
+                       'blockProfileSha256': vr_release.digest(issuer / 'b1-profile.json'),
+                       'vaultInitcodeHash': '0x' + keccak256(vault).hex(),
+                       'recoveryInitcodeHash': '0x' + keccak256(recovery).hex()}
+            (source / 'issuer-network.json').write_text(json.dumps(profile))
+            (source / 'erc20-vault.initcode').write_text('0x' + vault.hex() + '\n')
+            (source / 'erc20-recovery.initcode').write_text('0x' + recovery.hex() + '\n')
+            vr_release.stage_wallet_files(source, issuer, manifest)
+            for name in ('issuer-network.json', 'erc20-vault.initcode', 'erc20-recovery.initcode'):
+                self.assertEqual((issuer / name).read_bytes(), (source / name).read_bytes())
+
+            (source / 'erc20-recovery.initcode').write_text('0x' + vault.hex() + '\n')
+            with self.assertRaisesRegex(ValueError, 'erc20-recovery.initcode differs'):
+                vr_release.stage_wallet_files(source, stage('tampered'), manifest)
+
     def test_vr_release_checks_staged_network_files_and_rejects_symlinks(self):
         import hashlib
         import vr_release

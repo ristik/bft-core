@@ -31,6 +31,10 @@ TABLE_CODE = '0xfe'
 TABLE_DOMAIN = b'unicity.bridge-emitters.v1'
 ROLES = {'native-vault': 1, 'native-recovery': 2, 'erc20-factory': 5}
 CHILD_ROLES = {'vault': 3, 'recovery': 4}
+ISSUER_INITCODE_FILES = {
+    'erc20-vault.initcode': ('ERC20BridgeVault', 'vaultInitcodeHash'),
+    'erc20-recovery.initcode': ('ERC20BridgeRecovery', 'recoveryInitcodeHash'),
+}
 ERC20_BUILD = Path(__file__).with_name('bridge-erc20-build.json')
 # deploy_nb2.deploy_graph's creation order from a fresh deployer
 NATIVE_NONCES = {'FlatReceipts': 0, 'FlatLineage': 1, 'NativeBridgeVerifier11': 2, 'NativeBridgeRecovery11': 3, 'NativeBridgeVault11': 4}
