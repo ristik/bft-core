@@ -3,6 +3,7 @@ package configuredprogress
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
@@ -19,7 +20,7 @@ import (
 func (s *Store) InstallReplayedTip(ctx context.Context, c Context, limits JournalLimits, candidate JournalCandidate,
 	resultUC *types.UnicityCertificate, resultTR *certification.TechnicalRecord,
 	tipUC *types.UnicityCertificate, tipTR *certification.TechnicalRecord, anchor RestoreAnchor) error {
-	return s.installReplayedTip(ctx, c, limits, candidate, resultUC, resultTR, tipUC, tipTR, anchor, RestoreCheckpoint{}, nil, nil)
+	return s.installReplayedTip(ctx, c, limits, candidate, resultUC, resultTR, tipUC, tipTR, anchor, RestoreCheckpoint{}, nil, nil, nil)
 }
 
 // InstallSameEpochReplayedTip retains the original bootstrap observation and
@@ -31,7 +32,7 @@ func (s *Store) InstallSameEpochReplayedTip(ctx context.Context, c Context, limi
 	if checkpoint.CrossEpoch() || !checkpoint.names(anchor) || firstUC == nil || firstTR == nil {
 		return ErrConflict
 	}
-	return s.installReplayedTip(ctx, c, limits, candidate, resultUC, resultTR, tipUC, tipTR, anchor, checkpoint, firstUC, firstTR)
+	return s.installReplayedTip(ctx, c, limits, candidate, resultUC, resultTR, tipUC, tipTR, anchor, checkpoint, nil, firstUC, firstTR)
 }
 
 // InstallCrossEpochReplayedTip binds completion of this exact restore request
@@ -49,14 +50,46 @@ func (s *Store) InstallCrossEpochReplayedTip(ctx context.Context, c Context, lim
 	if string(uc) != checkpoint.UC || string(tr) != checkpoint.TR {
 		return ErrConflict
 	}
-	return s.installReplayedTip(ctx, c, limits, candidate, resultUC, resultTR, tipUC, tipTR, anchor, checkpoint, nil, nil)
+	return s.installReplayedTip(ctx, c, limits, candidate, resultUC, resultTR, tipUC, tipTR, anchor, checkpoint, nil, nil, nil)
+}
+
+// InstallCertifiedBase installs a certified block that was not replayed here as the journal's base: the execution client holds its imported
+// state, and the caller has verified the block's record under this node's own trust and confirmed that the client's head and finality are
+// exactly this block. intent is the durable, still unresolved request. It completes in the same transaction as the base, so a crash
+// leaves either the request alone (repeat it) or the finished base, and never a base that another request could have written. Both records
+// carry the certified-base kinds (CertifiedBase).
+func (s *Store) InstallCertifiedBase(ctx context.Context, c Context, limits JournalLimits, candidate JournalCandidate,
+	resultUC *types.UnicityCertificate, resultTR *certification.TechnicalRecord,
+	tipUC *types.UnicityCertificate, tipTR *certification.TechnicalRecord, anchor RestoreAnchor, intent RestoreCheckpoint, manifest [32]byte) error {
+	if !intent.CertifiedBase || !intent.CrossEpoch() || intent.Pin == ([32]byte{}) || intent.Target != ([32]byte{}) || intent.VerifiedHeight != 0 || intent.Finalizing ||
+		manifest == ([32]byte{}) || anchor.Height < 2 || tipUC == nil || tipUC.GetRootEpoch() < c.Observation.RootEpoch {
+		return ErrConflict
+	}
+	uc, tr, err := pairBytes(tipUC, tipTR)
+	if err != nil {
+		return err
+	}
+	if string(uc) != intent.UC || string(tr) != intent.TR {
+		return ErrConflict
+	}
+	anchor.CertifiedBase = true
+	done := intent
+	done.Target, done.VerifiedHeight, done.Finalizing = anchor.Hash, anchor.Height, true
+	done.VerifiedPrefix = sha256.Sum256(append([]byte("certified-base/v1"), manifest[:]...)) // the one record this base rests on
+	if !done.names(anchor) {
+		return ErrConflict
+	}
+	return s.installReplayedTip(ctx, c, limits, candidate, resultUC, resultTR, tipUC, tipTR, anchor, intent, &done, nil, nil)
 }
 
 func (s *Store) installReplayedTip(ctx context.Context, c Context, limits JournalLimits, candidate JournalCandidate,
 	resultUC *types.UnicityCertificate, resultTR *certification.TechnicalRecord,
 	tipUC *types.UnicityCertificate, tipTR *certification.TechnicalRecord, anchor RestoreAnchor,
-	checkpoint RestoreCheckpoint, firstUC *types.UnicityCertificate, firstTR *certification.TechnicalRecord) error {
+	checkpoint RestoreCheckpoint, completed *RestoreCheckpoint, firstUC *types.UnicityCertificate, firstTR *certification.TechnicalRecord) error {
 	s.vm.reset() // an install: whatever the memo holds was verified under the previous state (bft-core#728)
+	if anchor.CertifiedBase != (completed != nil) {
+		return ErrConflict // a base and a replay finish through their own installs only
+	}
 	if !s.journal || limits.check() != nil || candidate.LocallyBuilt || candidate.AuthorizingUC == nil || candidate.AuthorizingTR == nil ||
 		resultUC == nil || resultTR == nil || tipUC == nil || tipTR == nil || resultUC.InputRecord == nil || tipUC.InputRecord == nil ||
 		candidate.Number == 0 || candidate.Number != candidate.ParentNumber+1 || candidate.Round == 0 ||
@@ -83,6 +116,9 @@ func (s *Store) installReplayedTip(ctx context.Context, c Context, limits Journa
 	tip, err := rootinput.AuthenticateObservationV2(ctx, c.Observation, tipUC, tipTR)
 	if err != nil {
 		return err
+	}
+	if completed != nil && (result.Class() == observation.OriginBootstrapV2 || tip.Class() == observation.OriginBootstrapV2) {
+		return ErrConflict // a journal's first ordinary certificate cannot be the bootstrap one
 	}
 	state, _, err := s.Load(ctx, c)
 	if err != nil {
@@ -188,12 +224,7 @@ func (s *Store) installReplayedTip(ctx context.Context, c Context, limits Journa
 	if err != nil {
 		return err
 	}
-	aw := restoreAnchorWire{Version: journalVersion, Descriptor: state.i.descriptorDigest[:], Height: anchor.Height, Hash: anchor.Hash[:], StateRoot: anchor.StateRoot[:], RootRound: anchor.RootRound}
-	anchorPayload, err := marshal(aw)
-	if err != nil {
-		return err
-	}
-	anchorRaw, err := encodeEnvelope(restoreAnchorKind, anchorPayload, 4096)
+	anchorRaw, err := encodeRestoreAnchor(state.i.descriptorDigest, anchor)
 	if err != nil {
 		return err
 	}
@@ -246,6 +277,11 @@ func (s *Store) installReplayedTip(ctx context.Context, c Context, limits Journa
 		}
 		if err := b.Put(journalCoverageBaseKey, coverageRaw); err != nil {
 			return err
+		}
+		if completed != nil {
+			if err := writeRestoreCheckpoint(b, *completed); err != nil {
+				return err
+			}
 		}
 		return s.at("before-replayed-tip-commit")
 	})

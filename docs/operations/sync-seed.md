@@ -2,7 +2,7 @@
 
 A new validator starts as a follower from a **public seed** and catches up from peers. No access to our servers is needed: the seed is untrusted data
 that the importer verifies from two things it holds itself, the **pinned UTB genesis EntryID** and (optionally) its own shard configuration.
-Any synced validator can export and serve a seed; we also publish snapshots (owner input 11).
+Any synced validator can export and serve a seed (not a node that started from a certified base: it has no history below it); we also publish snapshots (owner input 11).
 
 ## How a node syncs today, and what each piece trusts
 

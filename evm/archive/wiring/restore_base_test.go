@@ -1,0 +1,402 @@
+package archivewiring
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/archive"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
+	configuredadmission "github.com/unicitynetwork/bft-core/evm/admission/configured"
+	configuredprogress "github.com/unicitynetwork/bft-core/evm/admission/progress"
+	"github.com/unicitynetwork/bft-go-base/types"
+)
+
+type baseFixture struct {
+	*retryRestoreFixture
+	chain      *wiringFixture
+	n          uint64
+	intent     configuredprogress.RestoreCheckpoint
+	base       shardnode.BlockRef
+	admitted   int
+	admitErr   error
+	bindingErr error
+}
+
+type baseExecutorFixture struct {
+	*restoreExecutorFixture
+	f *baseFixture
+}
+
+func (e baseExecutorFixture) CheckBlockBinding(context.Context, shardnode.Block, shardnode.RoundParams) error {
+	return e.f.bindingErr
+}
+
+// newBaseFixture is a served chain of eight blocks (epoch 1: 1-3, epoch 2: 4-6, epoch 3: 7-8), an execution client that holds only blocks n-1
+// and n, and an empty journal that carries the durable base request for n.
+func newBaseFixture(t *testing.T, n uint64, mutate func(*wiringFixture, *types.UnicityCertificate)) *baseFixture {
+	t.Helper()
+	chain := newWiringFixtureOpts(t, wiringOpts{blocks: 8, epochs: joinerEpochs,
+		limits: configuredprogress.JournalLimits{Candidates: 16, Observations: 32, Bytes: 16 << 20}})
+	var served func(int, *wiringFixture, *types.UnicityCertificate)
+	if mutate != nil {
+		served = func(_ int, w *wiringFixture, uc *types.UnicityCertificate) { mutate(w, uc) }
+	}
+	f := &baseFixture{retryRestoreFixture: serveRetryRestoreFixture(t, chain, 0, fastRetry(300*time.Millisecond), served, nil), chain: chain, n: n}
+	require.NoError(t, f.journal.Close())
+	for _, e := range chain.entries {
+		ref := shardnode.BlockRef{Number: e.Candidate.Number, Hash: e.Candidate.Hash, StateRoot: e.Candidate.StateRoot}
+		if ref.Number == n {
+			f.base = ref
+			f.restore.TipUC, f.restore.TipTR = e.ResultingUC, e.ResultingTR
+		}
+		if ref.Number == n || ref.Number == n-1 {
+			f.executor.blocks[string(ref.Hash)], f.executor.parents[string(ref.Hash)] = ref, e.Candidate.ParentHash
+		}
+	}
+	f.executor.head, f.executor.finalized = f.base, f.base
+	chain.epoch.epoch.Store(joinerEpochs(int(n)))
+	f.restore.ResumeScope = [32]byte{1}
+	executor := baseExecutorFixture{f.executor, f}
+	f.restore.Adapter = executor
+	f.restore.Base = &CertifiedBase{Executor: executor, Admit: func(context.Context) error { f.admitted++; return f.admitErr }}
+	f.request(t)
+	return f
+}
+
+// request makes the base request for the current pin durable in a new journal, as the command does before anything else.
+func (f *baseFixture) request(t *testing.T) {
+	t.Helper()
+	intent, err := CertifiedBaseIntent(f.restore.TipUC, f.restore.TipTR, f.restore.ResumeScope)
+	require.NoError(t, err)
+	f.journalPath = filepath.Join(t.TempDir(), "base.db")
+	if dir := os.Getenv("CERTIFIED_BASE_CRASH_DIR"); dir != "" {
+		f.journalPath = filepath.Join(dir, "base.db")
+	}
+	f.intent, err = configuredprogress.CreateCrossEpochRestore(context.Background(), f.journalPath, configuredprogress.Settings{Retain: 16}, f.restore.Context, intent)
+	require.NoError(t, err)
+	f.journal, err = configuredprogress.OpenConfiguredV2(f.journalPath, configuredprogress.Settings{Retain: 16})
+	require.NoError(t, err)
+	journal := f.journal
+	t.Cleanup(func() { _ = journal.Close() })
+	f.restore.Journal = f.journal
+	require.NoError(t, f.journal.EnableJournal(context.Background(), f.restore.Context, f.limits))
+}
+
+// unfinished: no base, the request is as it was, and an ordinary start refuses the journal.
+func (f *baseFixture) unfinished(t *testing.T) {
+	t.Helper()
+	stored, err := f.journal.RestoreCheckpoint()
+	require.NoError(t, err)
+	require.Equal(t, f.intent, stored)
+	require.ErrorIs(t, f.journal.CheckArchiveRestoreComplete(), configuredprogress.ErrUnavailable)
+	image, err := f.journal.LoadJournal(context.Background(), f.restore.Context, f.limits)
+	require.NoError(t, err)
+	require.Nil(t, image.RestoreBase)
+	base, requested, err := f.journal.CertifiedBase()
+	require.NoError(t, err)
+	require.True(t, requested, "the kind is durable from the request on")
+	require.Nil(t, base)
+	require.Empty(t, image.Candidates)
+	require.Empty(t, image.Observations)
+}
+
+func TestCertifiedBaseInstallsTheVerifiedBlock(t *testing.T) {
+	t.Parallel()
+	for _, n := range []uint64{3, 4, 5} { // inside the genesis epoch, at the first block of an epoch, inside a later epoch
+		f := newBaseFixture(t, n, nil)
+		ctx := context.Background()
+		require.NoError(t, f.restore.Restore(ctx))
+		require.Equal(t, 1, f.admitted)
+		require.NoError(t, f.journal.CheckArchiveRestoreComplete())
+		image, err := f.journal.LoadJournal(ctx, f.restore.Context, f.limits)
+		require.NoError(t, err)
+		require.Equal(t, n, image.RestoreBase.Height)
+		require.Equal(t, image.RestoreBase, image.Restored)
+		require.Equal(t, n, image.CoverageBase.Height)
+		base, requested, err := f.journal.CertifiedBase()
+		require.NoError(t, err)
+		require.True(t, requested)
+		require.Equal(t, image.RestoreBase, base)
+		require.True(t, base.CertifiedBase)
+		require.Len(t, image.Candidates, 1)
+		require.Equal(t, []byte(f.base.Hash), []byte(image.Candidates[0].Candidate.Hash))
+		for _, e := range f.chain.entries {
+			_, err = f.local.Get(archive.Request{Context: f.restore.Subject, BlockHash: [32]byte(e.Candidate.Hash)})
+			require.Equal(t, e.Candidate.Number == n, err == nil, "only the base itself is archived: block %d", e.Candidate.Number)
+		}
+		// What others are told: the base as the newest record, and nothing at all for an earlier round (never the base as a first record).
+		q, _, err := f.local.GetLatest(archive.RoundRequest{Context: f.restore.Subject, Round: math.MaxUint64})
+		require.NoError(t, err)
+		require.Equal(t, [32]byte(f.base.Hash), q.BlockHash)
+		_, _, err = f.local.GetLatest(archive.RoundRequest{Context: f.restore.Subject, Round: image.Candidates[0].Candidate.Round - 1})
+		require.ErrorIs(t, err, archive.ErrUnavailable)
+		status, err := ReadOperatorStatus(ctx, f.journal, f.restore.Context, f.limits, f.local, f.restore.Subject, nil, 1, nil, nil, nil)
+		require.NoError(t, err)
+		require.Equal(t, StartedFromCertifiedBase, status.StartedFrom)
+		require.Equal(t, n, status.HistoryFrom)
+		require.True(t, status.FollowOnly)
+		require.Equal(t, n, status.RestoreBase.Height)
+		require.Zero(t, status.Archive.UncoveredBlocks, "blocks below the base are not a backlog of this node")
+
+		// The ordinary recovery starts from it, and its conflict rule is the same as ever.
+		recovery := &configuredadmission.ExecutionRecovery{Store: f.journal, Context: f.restore.Context, JournalLimits: f.limits,
+			Executor: baseExecutorFixture{f.executor, f}, Gate: shardnode.NewFinalityGate(), Genesis: f.executor.genesis, Limits: configuredadmission.DefaultRecoveryLimits()}
+		got, err := recovery.Recover(ctx, nil)
+		require.NoError(t, err)
+		require.True(t, sameBlockRef(f.base, got))
+		ahead := shardnode.BlockRef{Number: n + 1, Hash: bytes.Repeat([]byte{9}, 32), StateRoot: bytes.Repeat([]byte{8}, 32)}
+		f.executor.blocks[string(ahead.Hash)], f.executor.parents[string(ahead.Hash)] = ahead, f.base.Hash
+		f.executor.head, f.executor.finalized = ahead, ahead
+		_, err = recovery.Recover(ctx, nil)
+		require.ErrorIs(t, err, configuredadmission.ErrRecoveryConflict, "a client ahead of the base is still a conflict")
+
+		f.executor.head, f.executor.finalized = f.base, f.base
+		require.ErrorContains(t, f.restore.Restore(ctx), "empty BFT journal", "no second base")
+
+		// Removing the journal does not make the node a validator: a client that is ahead of an empty journal is a conflict, as ever.
+		empty, err := configuredprogress.OpenConfiguredV2(filepath.Join(t.TempDir(), "empty.db"), configuredprogress.Settings{Retain: 16})
+		require.NoError(t, err)
+		_, _, err = empty.Initialize(ctx, f.restore.Context)
+		require.NoError(t, err)
+		require.NoError(t, empty.EnableJournal(ctx, f.restore.Context, f.limits))
+		recovery.Store = empty
+		_, err = recovery.Recover(ctx, nil)
+		require.ErrorIs(t, err, configuredadmission.ErrRecoveryConflict)
+		require.NoError(t, empty.Close())
+	}
+}
+
+func TestCertifiedBaseRefusals(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ref := func(number uint64, b byte) shardnode.BlockRef {
+		return shardnode.BlockRef{Number: number, Hash: bytes.Repeat([]byte{b}, 32), StateRoot: bytes.Repeat([]byte{b}, 32)}
+	}
+	client := map[string]struct {
+		change func(*baseFixture)
+		want   string
+	}{
+		"client at genesis": {func(f *baseFixture) { f.executor.head, f.executor.finalized = f.executor.genesis, f.executor.genesis }, "exactly at the certified block"},
+		"client one ahead":  {func(f *baseFixture) { f.executor.head = ref(6, 7) }, "exactly at the certified block"},
+		"finality one ahead": {func(f *baseFixture) { f.executor.head, f.executor.finalized = ref(6, 7), ref(6, 7) },
+			"exactly at the certified block"},
+		"finality behind": {func(f *baseFixture) { f.executor.finalized = ref(4, 7) }, "exactly at the certified block"},
+		"another block at the same height": {func(f *baseFixture) { f.executor.head, f.executor.finalized = ref(5, 7), ref(5, 7) },
+			"exactly at the certified block"},
+		"another state at the block": {func(f *baseFixture) {
+			f.executor.head.StateRoot, f.executor.finalized.StateRoot = ref(5, 7).StateRoot, ref(5, 7).StateRoot
+		}, "exactly at the certified block"},
+		"another state at the parent": {func(f *baseFixture) {
+			parent := f.executor.blocks[string(f.executor.parents[string(f.base.Hash)])]
+			parent.StateRoot = ref(4, 7).StateRoot
+			f.executor.blocks[string(parent.Hash)] = parent
+		}, "parent of block 5 differs"},
+		"no parent":              {func(f *baseFixture) { delete(f.executor.blocks, string(f.executor.parents[string(f.base.Hash)])) }, "parent of block 5 differs"},
+		"admission refused":      {func(f *baseFixture) { f.admitErr = errors.New("another companion") }, "not admitted"},
+		"binding refused":        {func(f *baseFixture) { f.bindingErr = errors.New("another root input") }, "root input"},
+		"epoch not yet verified": {func(f *baseFixture) { f.chain.epoch.epoch.Store(1) }, "tip pin"},
+		"epoch already past":     {func(f *baseFixture) { f.chain.epoch.epoch.Store(3) }, "tip pin"},
+		"no admission":           {func(f *baseFixture) { f.restore.Base = &CertifiedBase{Executor: f.restore.Base.Executor} }, "restart admission"},
+	}
+	for name, tt := range client {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newBaseFixture(t, 5, nil)
+			want, base := *f.executor, f.restore.Base
+			parents := map[string]shardnode.BlockRef{}
+			for k, v := range f.executor.blocks {
+				parents[k] = v
+			}
+			tt.change(f)
+			require.ErrorContains(t, f.restore.Restore(ctx), tt.want)
+			f.unfinished(t)
+			// the same request, with the cause removed, completes
+			f.executor.head, f.executor.finalized, f.executor.blocks = want.head, want.finalized, parents
+			f.admitErr, f.bindingErr, f.restore.Base = nil, nil, base
+			f.chain.epoch.epoch.Store(2)
+			require.NoError(t, f.restore.Restore(ctx))
+		})
+	}
+
+	clone := func(t *testing.T, uc *types.UnicityCertificate) *types.UnicityCertificate {
+		raw, err := types.Cbor.Marshal(uc)
+		require.NoError(t, err)
+		var out types.UnicityCertificate
+		require.NoError(t, types.Cbor.Unmarshal(raw, &out))
+		return &out
+	}
+	for name, change := range map[string]func(*types.UnicityCertificate){
+		"too little weight":     func(uc *types.UnicityCertificate) { clear(uc.UnicitySeal.Signatures) },
+		"wrong epoch":           func(uc *types.UnicityCertificate) { uc.UnicitySeal.Epoch = 1 },
+		"another block":         func(uc *types.UnicityCertificate) { uc.InputRecord.BlockHash = bytes.Repeat([]byte{7}, 32) },
+		"another state":         func(uc *types.UnicityCertificate) { uc.InputRecord.Hash = bytes.Repeat([]byte{7}, 32) },
+		"another network":       func(uc *types.UnicityCertificate) { uc.UnicitySeal.NetworkID++ },
+		"another configuration": func(uc *types.UnicityCertificate) { uc.ShardConfHash = bytes.Repeat([]byte{7}, 32) },
+		"another partition":     func(uc *types.UnicityCertificate) { uc.UnicityTreeCertificate.Partition++ },
+	} {
+		t.Run("pin "+name, func(t *testing.T) {
+			t.Parallel()
+			f := newBaseFixture(t, 5, nil)
+			f.restore.TipUC = clone(t, f.restore.TipUC)
+			change(f.restore.TipUC)
+			f.request(t)
+			require.ErrorContains(t, f.restore.Restore(ctx), "tip pin")
+			f.unfinished(t)
+			require.Zero(t, f.admitted)
+		})
+	}
+
+	t.Run("a valid pin of another block", func(t *testing.T) { // everything verifies, but the client holds the state of block 5
+		t.Parallel()
+		f := newBaseFixture(t, 5, nil)
+		for _, e := range f.chain.entries {
+			if e.Candidate.Number == 6 {
+				f.restore.TipUC, f.restore.TipTR = e.ResultingUC, e.ResultingTR
+			}
+		}
+		f.request(t)
+		require.ErrorContains(t, f.restore.Restore(ctx), "exactly at the certified block 6")
+		f.unfinished(t)
+	})
+	t.Run("a served record that differs", func(t *testing.T) {
+		t.Parallel()
+		f := newBaseFixture(t, 5, func(_ *wiringFixture, uc *types.UnicityCertificate) { uc.InputRecord.SummaryValue = []byte{1} })
+		require.ErrorIs(t, f.restore.Restore(ctx), ErrRestore)
+		f.unfinished(t)
+	})
+	t.Run("a pin that certifies no block", func(t *testing.T) {
+		t.Parallel()
+		f := newBaseFixture(t, 5, nil)
+		quiet := *f.restore.TipUC.InputRecord
+		quiet.RoundNumber++
+		quiet.PreviousHash, quiet.BlockHash = bytes.Clone(quiet.Hash), nil
+		f.restore.TipUC, f.restore.TipTR = signWiringEpoch(t, f.chain.chain, f.chain.signers[2], &quiet, quiet.RoundNumber+1, f.restore.TipUC.GetRootRoundNumber()+1, 2)
+		f.request(t)
+		require.ErrorContains(t, f.restore.Restore(ctx), "does not certify a block")
+		f.unfinished(t)
+	})
+	t.Run("another request", func(t *testing.T) {
+		t.Parallel()
+		f := newBaseFixture(t, 5, nil)
+		f.restore.ResumeScope = [32]byte{2}
+		require.ErrorContains(t, f.restore.Restore(ctx), "does not hold this base request")
+		f.unfinished(t)
+	})
+	t.Run("a base over the request of a replay", func(t *testing.T) {
+		t.Parallel()
+		f := newBaseFixture(t, 5, nil)
+		intent, err := CrossEpochRestoreIntent(f.restore.TipUC, f.restore.TipTR, f.restore.ResumeScope)
+		require.NoError(t, err)
+		path := filepath.Join(t.TempDir(), "replay.db")
+		_, err = configuredprogress.CreateCrossEpochRestore(ctx, path, configuredprogress.Settings{Retain: 16}, f.restore.Context, intent)
+		require.NoError(t, err)
+		replay, err := configuredprogress.OpenConfiguredV2(path, configuredprogress.Settings{Retain: 16})
+		require.NoError(t, err)
+		defer replay.Close()
+		require.NoError(t, replay.EnableJournal(ctx, f.restore.Context, f.limits))
+		f.restore.Journal = replay
+		require.ErrorContains(t, f.restore.Restore(ctx), "does not hold this base request")
+		_, requested, err := replay.CertifiedBase()
+		require.NoError(t, err)
+		require.False(t, requested)
+	})
+	t.Run("a replay of the base request", func(t *testing.T) {
+		t.Parallel()
+		f := newBaseFixture(t, 5, nil)
+		f.restore.Base, f.restore.ResumeScope = nil, [32]byte{2}
+		require.ErrorContains(t, f.restore.Restore(ctx), "another restore pin")
+		f.restore.ResumeScope = [32]byte{1} // the same pin and paths: the request is of another kind
+		require.ErrorContains(t, f.restore.Restore(ctx), "another restore pin")
+		f.unfinished(t)
+	})
+}
+
+// A crash at the last moment leaves the request, and the same request completes; a refused transaction leaves no part of the base.
+func TestCertifiedBaseInterruptedBeforeTheCommit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newBaseFixture(t, 5, nil)
+	f.journal.SetFaultHook(func(point string) error {
+		if point == "before-replayed-tip-commit" {
+			return errRestoreInterrupted
+		}
+		return nil
+	})
+	require.ErrorIs(t, f.restore.Restore(ctx), errRestoreInterrupted)
+	f.unfinished(t)
+	f.reopenRestoreStores(t)
+	f.unfinished(t)
+	f.host.failures = -1 // the record is already here
+	require.NoError(t, f.restore.Restore(ctx))
+	require.NoError(t, f.journal.CheckArchiveRestoreComplete())
+	checkpoint, anchor, err := configuredprogress.ReadArchiveRestoreState(f.copyJournal(t))
+	require.NoError(t, err)
+	require.True(t, checkpoint.MatchesRequest(f.intent) && checkpoint.Finalizing)
+	require.Equal(t, checkpoint.Target, anchor.Hash)
+}
+
+func (f *baseFixture) copyJournal(t *testing.T) string {
+	t.Helper()
+	require.NoError(t, f.journal.Close())
+	return f.journalPath
+}
+
+// A process killed inside the base transaction, right before its commit, leaves the request and no part of the base; killed right after the
+// commit, it leaves the finished base. The journal is read as the command reads it at the next start.
+func TestCertifiedBaseSurvivesSIGKILLAroundTheCommit(t *testing.T) {
+	t.Parallel()
+	for _, point := range []string{"before-commit", "after-commit"} {
+		t.Run(point, func(t *testing.T) {
+			dir := t.TempDir()
+			cmd := exec.Command(os.Args[0], "-test.run=^TestCertifiedBaseCrashChild$", "-test.count=1")
+			cmd.Env = append(os.Environ(), "CERTIFIED_BASE_CRASH_POINT="+point, "CERTIFIED_BASE_CRASH_DIR="+dir)
+			out, err := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			require.True(t, errors.As(err, &exit) && exit.ProcessState.Sys().(syscall.WaitStatus).Signal() == syscall.SIGKILL, "the child was not killed: %v\n%s", err, out)
+			checkpoint, anchor, err := configuredprogress.ReadArchiveRestoreState(filepath.Join(dir, "base.db"))
+			require.NoError(t, err)
+			require.True(t, checkpoint.CertifiedBase)
+			journal, err := configuredprogress.OpenConfiguredV2(filepath.Join(dir, "base.db"), configuredprogress.Settings{Retain: 16})
+			require.NoError(t, err)
+			defer journal.Close()
+			if point == "before-commit" {
+				require.Nil(t, anchor)
+				require.Zero(t, checkpoint.Target)
+				require.False(t, checkpoint.Finalizing)
+				require.ErrorIs(t, journal.CheckArchiveRestoreComplete(), configuredprogress.ErrUnavailable)
+				return
+			}
+			require.True(t, anchor.CertifiedBase)
+			require.EqualValues(t, 5, anchor.Height)
+			require.Equal(t, anchor.Hash, checkpoint.Target)
+			require.NoError(t, journal.CheckArchiveRestoreComplete())
+		})
+	}
+}
+
+func TestCertifiedBaseCrashChild(t *testing.T) {
+	point := os.Getenv("CERTIFIED_BASE_CRASH_POINT")
+	if point == "" {
+		return
+	}
+	f := newBaseFixture(t, 5, nil)
+	if point == "before-commit" {
+		f.journal.SetFaultHook(func(at string) error {
+			if at == "before-replayed-tip-commit" {
+				killSelf(t)
+			}
+			return nil
+		})
+	}
+	require.NoError(t, f.restore.Restore(context.Background()))
+	killSelf(t)
+}

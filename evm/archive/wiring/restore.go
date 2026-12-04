@@ -50,6 +50,9 @@ type ArchiveRestore struct {
 	// ResumeScope binds a command's checkpoint to its independently supplied
 	// local paths and trust pin. Library callers can leave it zero.
 	ResumeScope [32]byte
+	// Base, when set, takes the pinned block as the journal's base from an execution client that already holds its imported state,
+	// instead of replaying the archive from genesis (restore_base.go).
+	Base *CertifiedBase
 }
 
 // restorePutBatch is how many authenticated records the restore retains with one shared set of device flushes.
@@ -149,6 +152,9 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 	tipObservation, err := rootinput.AuthenticateObservationV2(ctx, r.Context.Observation, r.TipUC, r.TipTR)
 	if err != nil {
 		return fmt.Errorf("%w: tip pin: %v", ErrRestore, err)
+	}
+	if r.Base != nil {
+		return r.installBase(ctx)
 	}
 	image, err := r.Journal.LoadJournal(ctx, r.Context, r.JournalLimits)
 	if err != nil {

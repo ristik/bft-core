@@ -48,7 +48,7 @@ alongside the authority status:
 ```sh
 build/ubft shard-node status --url REPLACE_SHARD_RPC_BASE_URL \
   > REPLACE_EVIDENCE_DIR/node-status-before.json
-jq '{currentRootEpoch,activatedHandoffs,journal,pruneFrontier,restoreBase,latestLocalV2Archive,replicas,authority}' \
+jq '{currentRootEpoch,activatedHandoffs,journal,pruneFrontier,startedFrom,historyFrom,followOnly,restoreBase,latestLocalV2Archive,replicas,authority}' \
   REPLACE_EVIDENCE_DIR/node-status-before.json
 build/ubft shard-node certified-parent --url REPLACE_SHARD_RPC_BASE_URL \
   > REPLACE_EVIDENCE_DIR/certified-parent-before.txt

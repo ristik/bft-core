@@ -93,6 +93,72 @@ forged records, and an absent or unhealthy signing authority. Restore history
 comes from the paired seal and certificate checks. Generic EL P2P, snap and
 pipeline sync cannot serve as restore sources.
 
+## Start from a certified block
+
+`ubft shard-node restore --certified-base` starts a node at the pinned certified block N, next to an execution client that already holds the
+imported state of N. Nothing is replayed, so the start takes no longer for an older chain. What the node gives up:
+
+- **It only follows. It never votes**, builds or signs, also after a restart with `shard-node run`, and also when an activation names it as
+  a validator. The journal decides this, and no flag changes it. To get the vote, restore the node by a replay into fresh paths.
+- It has no history below N: not in its archive, not in its journal. `ubft seed export` refuses on such a node.
+- It trusts the quorum that certified N for everything before N. A replayed node has executed those blocks itself.
+
+Do not admit a node that started this way to the committee yet. The shard would count its stake and never get its vote, and the log says
+so at the activation (`the shard is one vote short until the node is restored by a replay`).
+
+### Steps
+
+1. Take the pin from `ubft seed restore-pin`, which prints `epoch=… blockHash=… bodyID=…`, or obtain UC, TR and BodyID as described above.
+2. Import the state of exactly that block into a fresh execution datadir. The client must check it against `blockHash`. Start the client:
+   its head and its finality are both N.
+3. Run the restore command of the section above with `--certified-base`, `--q3-lane` and `--trust-history-profile-2`, with empty BFT and
+   archive paths. A signing authority must still be configured and answer; it is never asked to sign.
+
+The same command can be repeated at any time: after an interruption it finishes the base, and after that it starts the node. The status
+endpoint shows `startedFrom: "certified-base"`, `historyFrom: N` and `followOnly: true`, health shows `followOnly` with the reason, and
+`ubft shard-node status` prints `STARTED FROM A CERTIFIED BASE`.
+
+### What is checked, and when
+
+**Before anything is written to the journal** (`checkCertifiedBasePin`, `cli/ubft/cmd/shard_node_base.go`), in memory: every activation from the
+pinned genesis to the pin's root epoch, the BodyID against that history, the certificate's signatures, weight, network, shard and shard
+configuration, the technical record, that a block after block 1 is certified, and that the client's head and finality are that block. A
+refusal says `restore pin refused, nothing was written`, and the right pin works next with the same paths. (With `--utb-genesis`, the store
+of verified trust-base entries is opened earlier. It does not depend on the pin and stays.)
+
+**Again before the base is written** (`installBase`, `evm/archive/wiring/restore_base.go`): the history is installed through the ordinary catch-up,
+the pin is authenticated as in a replay, the full record of N is fetched and verified, the client is compared with it (head, finality,
+header, parent, root input) and admitted, and head and finality are read once more. Then one transaction writes the base and completes
+the request.
+
+A refusal in this second pass leaves the request in place. If the pin was right and the cause is gone, repeat the command. To start over with
+another pin, remove the journal and its siblings and the local archive, and give the client a new datadir; the message names the paths.
+
+### Safety argument
+
+N is the pinned block. The table lists each place that assumed genesis or an empty client, what holds instead, and what shows it.
+
+| Place | What holds at a certified base | Still refused | Code | Tests |
+|---|---|---|---|---|
+| Pin | Complete check before the request is durable | A pin of another shard, network, configuration, epoch, block or BodyID; too few signatures | `archivewiring.PinHistory`, `CheckBasePin` | `TestBasePinOfARealGeneration`, `TestBasePinRefusals`, `TestPinHistoryActivation`, `TestARefusedBasePinLeavesNothingBehind` |
+| Client start | Head **and** finality are exactly N, read before the request, before the checks and before the write | N+1, N-1, another block or state, a client at genesis; a replay beside an imported client | `CheckBaseClient`, `clientAt` | `TestBaseClientMustBeExactlyAtThePin`, `TestCertifiedBaseRefusals` |
+| Record of N | The same record checks as in a replay; hash and state root are the pin's | A base without its full record; another block's record | `installBase` (`fetchChecked`) | `TestCertifiedBaseRefusals` |
+| Request | Durable first, with the kind "base"; it completes in the base's own transaction | Resuming a replay as a base or the reverse; another pin; any in-between progress | `restore_checkpoint.go`, `shard-node-base-scope/v1` | `TestCertifiedBaseKindIsDurableAndExplicit`, `TestCertifiedBaseFlagAndResume` |
+| Install | One transaction, into an empty journal only | A second base; a base over any entry or anchor | `InstallCertifiedBase` | `TestCertifiedBaseInstallsTheVerifiedBlock`, `TestCertifiedBaseSurvivesSIGKILLAroundTheCommit` |
+| Kind of the journal | Request and anchor have their own record kinds (14, 15) and must agree. Replay records keep their bytes | An older binary on a base journal (`ErrVersion`), a lost or mixed kind (`ErrUntrusted`) | `checkBaseKinds` | `TestCertifiedBaseRecordsMustAgree`, `TestReplayRecordsKeepTheirBytes` |
+| Restart admission | For an unfinished base only, the client's head is admitted after the history through N's epoch is verified, and before the base is written | Skipping the admission. Every other start keeps its order | `pendingBase` in `shard_node_run.go`, `CertifiedBase.Admit` | `TestCertifiedBaseRefusals` |
+| Recovery conflict | Unchanged. The anchor is N, so N is inside the chain | A client ahead of a journal without a base, also after the journal was removed | `evm/admission/configured/recovery.go` | `TestCertifiedBaseInstallsTheVerifiedBlock` |
+| Coverage, pruning, audits | Start at N+1, as after a replay; a base without its coverage record is refused | Availability claims for blocks below N | `readCoverageBase` | `TestCertifiedBaseInstallsTheVerifiedBlock`, `TestCertifiedBaseKindIsDurableAndExplicit` |
+| Local archive | Holds N and what follows. An earlier round gets "unavailable" | Serving as a source of full history; a seed from it | `archive.Store.GetLatest`, `readNodeStatus` | `TestCertifiedBaseInstallsTheVerifiedBlock`, `TestExportRefusesANodeThatStartedFromACertifiedBase` |
+| Vote | The published role, the role lease of round and client, and the one signer are closed, each on its own, from the journal's kind and before the node runs. No joiner key is bound | A vote after a restart, after an activation that names the node, with the authority or the local key | `followCertifiedBase`, `core/shardnode/followonly.go` | `TestANodeThatStartedFromABaseFollowsOnlyAfterEveryRestart`, `TestRound_FollowOnlyNeverSigns` |
+| History, shard configuration, root records | Unchanged: verified from the genesis trust base, not from the client or the pin | Taking the pin's epoch as the trust root | `Q3Follower.CatchUp` | `TestABasePinsHistoryComesFromFollowSources` |
+
+No finality or conflict check is weaker than in a replay. One check moves (the restart admission of an unfinished base), and two conditions
+are replaced: "the client is at genesis" by "the client is exactly at the verified N", and "every ancestor was executed here" by "N is
+certified by its epoch's quorum". The second is the trust decision of every checkpoint start. N's hash fixes all its ancestors.
+
+Not covered: the root node (it cannot start at a base) and a vote from a base, which needs its own decision and its own argument.
+
 ## Sources lost or lying during a restore
 
 The restore has two phases. The **fetch walk** goes from the pinned tip to genesis, authenticates each record against the configured

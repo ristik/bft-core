@@ -407,7 +407,7 @@ func seedRestorePinCmd() *cobra.Command {
 			if uc.GetRootEpoch() != rp.RootEpoch {
 				return errors.New("the staged pin is of another epoch than the verified checkpoint")
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "epoch=%d bodyID=0x%x\n", rp.RootEpoch, rp.BodyID)
+			fmt.Fprintf(cmd.OutOrStdout(), "epoch=%d blockHash=0x%x bodyID=0x%x\n", rp.RootEpoch, uc.InputRecord.BlockHash, rp.BodyID) // bodyID last: documented commands take the rest of the line
 			return nil
 		}}
 	cmd.Flags().StringVar(&dir, "dir", "seed", "the seed directory")

@@ -127,7 +127,7 @@ Severity: critical.
 
 **Confirm.** `GET /api/v1/health` on the shard node: `voting`, `nonVotingReason`, `executorError`.
 
-**Fix.** Follow `nonVotingReason`: a restore or recovery gate clears when the execution catch-up finishes (UnicityShardExecutionCatchUp). An executor error means ureth is down or its JWT/Engine endpoint changed (UnicityEvmUnreachable).
+**Fix.** `followOnly: true` means the node started from a certified base and never votes; only a restore by replay gives it a vote (`docs/single-epoch-archive-restore.md`). Otherwise follow `nonVotingReason`: a restore or recovery gate clears when the execution catch-up finishes (UnicityShardExecutionCatchUp). An executor error means ureth is down or its JWT/Engine endpoint changed (UnicityEvmUnreachable).
 
 **Escalate when.** Escalate when `nonVotingReason` names a safety refusal.
 

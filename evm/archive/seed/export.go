@@ -117,6 +117,26 @@ func bundleEpochs(dir string) []uint64 {
 	return out
 }
 
+type nodeStatus struct {
+	CertifiedTip  *BlockPin `json:"certifiedTip"`
+	PruneFrontier *BlockPin `json:"pruneFrontier"`
+	RestoreBase   *BlockPin `json:"restoreBase"`
+	StartedFrom   string    `json:"startedFrom"`
+}
+
+// readNodeStatus reads the frontier pins of the exporting node, and refuses a node that started from a certified base: its archive has no
+// history below the base, and the manifest has no field that would say so.
+func readNodeStatus(raw []byte) (nodeStatus, error) {
+	var st nodeStatus
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return st, refuse("the shard node status: %v", err)
+	}
+	if st.StartedFrom == "certified-base" { // archivewiring.StartedFromCertifiedBase
+		return st, refuse("this node started from a certified base and holds no history below it: export the seed from a node with the full history")
+	}
+	return st, nil
+}
+
 // Export writes a seed directory and verifies it before returning: an exporter never publishes a seed its own checks refuse.
 func Export(in ExportInput, outDir string, replace bool) (*Verified, error) {
 	tip, err := ScanArchiveTip(in.ArchiveDir)
@@ -140,13 +160,9 @@ func Export(in ExportInput, outDir string, replace bool) (*Verified, error) {
 	cp := &m.Checkpoint
 	m.Archive.BundleEpochs = bundleEpochs(in.ArchiveDir)
 	if len(in.StatusJSON) > 0 {
-		var st struct {
-			CertifiedTip  *BlockPin `json:"certifiedTip"`
-			PruneFrontier *BlockPin `json:"pruneFrontier"`
-			RestoreBase   *BlockPin `json:"restoreBase"`
-		}
-		if err := json.Unmarshal(in.StatusJSON, &st); err != nil {
-			return nil, refuse("the shard node status: %v", err)
+		st, err := readNodeStatus(in.StatusJSON)
+		if err != nil {
+			return nil, err
 		}
 		m.Archive.CertifiedTip, m.Archive.PruneFrontier, m.Archive.RestoreBase = st.CertifiedTip, st.PruneFrontier, st.RestoreBase
 	}
