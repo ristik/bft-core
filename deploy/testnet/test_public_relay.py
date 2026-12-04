@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 
 from faucet import gateway as faucet_gateway, relay as faucet_relay
-from gateway import ExecutionHandler, Handler, Limiter, MAX_BODY, Relay, Server, VAULT_PROOF_CONFIG, guard_limits
+from gateway import ExecutionHandler, Handler, Limiter, MAX_BODY, Relay, Server, VAULT_PROOF_CONFIG, child_role_slot, guard_limits
 
 GENESIS = '0x' + 'aa' * 32
 TX = '0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347'
@@ -205,6 +205,103 @@ class PublicRelayTest(unittest.TestCase):
 
     def assert_result(self, method, params, result):
         self.assertEqual(self.rpc(method, params), (200, dict(jsonrpc='2.0', id='caller', result=result)))
+
+    def test_issuer_proofs_use_finalized_factory_roles_on_both_listeners(self):
+        path = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / VAULT_PROOF_CONFIG
+        factory, vault, recovery, foreign = ('0x' + f'{i:02x}' * 20 for i in range(1, 5))
+        roles = {child_role_slot(recovery): 4, child_role_slot(foreign): (1 << 248) + 3}
+        proof = {'accountProof': [], 'storageProof': []}
+        header = {'hash': BLOCK, 'number': '0x7'}
+        node = Node(answers={
+            'eth_getProof': {'result': proof},
+            'eth_getStorageAt': lambda params: {'result': f'0x{roles.get(params[1], 0):064x}'},
+            'eth_getBlockByHash': {'result': header},
+            'eth_getBlockByNumber': lambda params: {'result': header if params[0] == 'finalized' else {'hash': GENESIS}},
+        })
+        native = '0x' + '99' * 20
+        path.write_text(json.dumps({'chainId': 70, 'genesisHash': GENESIS, 'vaults': [native], 'factory': factory}))
+        guard = self.guard(node, proof_vault_file=path)
+        self.gateway(guard, proof_vault_file=path)
+        edge = self.url
+        block = {'blockHash': BLOCK, 'requireCanonical': True}
+        role_keys = [child_role_slot(vault), child_role_slot(recovery)]
+        accounting = [f'0x{i:064x}' for i in (0, 1, 2, 5)]
+        live_ids = [f'0x{i:064x}' for i in (80, 81)]
+
+        # Late activation needs no rewrite of the shared file or restart.
+        roles[role_keys[0]] = 3
+        for url in (edge, guard):
+            self.url = url
+            self.assert_result('eth_getProof', [factory, role_keys, block, [vault, recovery]], proof)
+            self.assertEqual(node.calls[-1], ('eth_getProof', [factory, role_keys, block]))
+            self.assert_result('eth_getProof', [vault, accounting, block], proof)
+            lookups = sum(method == 'eth_getStorageAt' for method, _ in node.calls)
+            self.assert_result('eth_getProof', [vault, live_ids, block], proof)
+            self.assertEqual(sum(method == 'eth_getStorageAt' for method, _ in node.calls), lookups)
+
+        for url in (edge, guard):
+            self.url = url
+            for params in ([foreign, accounting, block], [recovery, accounting, block],
+                           [vault, ['0x' + '99' * 32], block],
+                           [factory, ['0x' + '99' * 32], block, [vault]],
+                           [factory, role_keys, block], [foreign, role_keys, block, [vault, recovery]],
+                           [factory, [*role_keys, child_role_slot(foreign)], block, [vault, recovery, foreign]]):
+                self.assertEqual(self.rpc('eth_getProof', params)[0], 400, params)
+        self.url = edge
+        self.assertEqual(self.rpc('eth_getStorageAt', [factory, role_keys[0], block, vault])[0], 400)
+        lookups = [params for method, params in node.calls if method == 'eth_getStorageAt']
+        self.assertTrue(lookups)
+        self.assertTrue(all(len(params) == 3 and params[0] == factory and params[2] == block for params in lookups))
+
+        from gateway import Limiter
+        self.server.role_limit = Limiter(0, 1, 0, 1)
+        self.assertEqual(self.rpc('eth_getProof', ['0x' + '12' * 20, accounting, block])[0], 400)
+        self.assertEqual(self.rpc('eth_getProof', ['0x' + '13' * 20, accounting, block])[0], 429)
+        self.assert_result('eth_getProof', [vault, live_ids, block], proof)
+
+    def test_issuer_role_lookup_skips_a_peer_behind_the_requested_block(self):
+        path = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / VAULT_PROOF_CONFIG
+        factory, vault, foreign = ('0x' + f'{i:02x}' * 20 for i in range(1, 4))
+        path.write_text(json.dumps({'chainId': 70, 'genesisHash': GENESIS, 'vaults': [], 'factory': factory}))
+        old = '0x' + 'bb' * 32
+        headers = {old: {'hash': old, 'number': '0x6'}, BLOCK: {'hash': BLOCK, 'number': '0x7'}}
+        older_block = {'blockHash': old, 'requireCanonical': True}
+        burn_block = {'blockHash': BLOCK, 'requireCanonical': True}
+        proof = {'accountProof': [], 'storageProof': []}
+        vault_slot = child_role_slot(vault)
+        keys = [f'0x{i:064x}' for i in (0, 1, 2)]
+
+        def backend(finalized):
+            def storage(params):
+                # This peer would return zero for the old finalized state, even though it knows the burn block.
+                role = 3 if params == [factory, vault_slot, burn_block] and finalized == BLOCK else 0
+                return {'result': f'0x{role:064x}'}
+
+            return Node(answers={
+                'eth_getBlockByHash': lambda params: {'result': headers.get(params[0])},
+                'eth_getBlockByNumber': lambda params: {'result': headers[finalized] if params[0] == 'finalized' else {'hash': GENESIS}},
+                'eth_getStorageAt': storage,
+                'eth_getProof': {'result': proof},
+            })
+
+        lagging, current = backend(old), backend(BLOCK)
+        self.gateway(*(self.guard(node, proof_vault_file=path) for node in (lagging, current)), proof_vault_file=path)
+        self.server.role_limit = Limiter(0, 4, 0, 4)
+        with patch('public_relay.REQUEST_TIMEOUT', 2):
+            self.assertEqual(self.rpc('eth_getProof', [vault, keys, older_block])[0], 400)
+            head = current.answers['eth_getBlockByNumber']
+            current.answers['eth_getBlockByNumber'] = lagging.answers['eth_getBlockByNumber']
+            self.assertEqual(self.rpc('eth_getProof', [vault, keys, burn_block])[0], 503)
+            current.answers['eth_getBlockByNumber'] = head
+            self.assert_result('eth_getProof', [vault, keys, burn_block], proof)
+            self.assertEqual(self.rpc('eth_getProof', [foreign, keys, burn_block])[0], 400)
+            self.assertEqual(self.rpc('eth_getProof', [foreign, keys, burn_block])[0], 400)
+            self.assertEqual(self.rpc('eth_getProof', [factory, keys, burn_block])[0], 429)
+        self.assertEqual([params for method, params in lagging.calls if method == 'eth_getStorageAt'],
+                         [[factory, vault_slot, older_block]])
+        self.assertIn(('eth_getProof', [vault, keys, burn_block]), current.calls)
+        absent = ('eth_getStorageAt', [factory, child_role_slot(foreign), burn_block])
+        self.assertEqual(current.calls.count(absent), 1)
 
     def test_vault_proof_requires_exact_request_and_matching_generation_pins_at_both_listeners(self):
         path = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / VAULT_PROOF_CONFIG
@@ -457,6 +554,58 @@ class PublicRelayTest(unittest.TestCase):
         self.gateway(down, good)
         self.assertEqual(self.rpc('eth_call', [{}]), (200, dict(jsonrpc='2.0', id='caller', error=error)))
         self.assert_result('eth_getBalance', [], '0x5')
+
+    def test_reads_prefer_a_current_validator_and_share_the_finalized_probe(self):
+        def backend(height, balance):
+            return Node(answers={
+                'eth_getBlockByNumber': lambda params: {'result': {'number': hex(height), 'hash': BLOCK}
+                                                        if params[0] == 'finalized' else {'hash': GENESIS}},
+                'eth_getBalance': {'result': balance},
+            })
+
+        preferred, current = backend(2, '0x1'), backend(7, '0x2')
+        self.gateway(preferred, current)
+        self.assert_result('eth_getBalance', [], '0x2')
+        self.assert_result('eth_getBalance', [], '0x2')
+        probe = ('eth_getBlockByNumber', ['finalized', False])
+        self.assertEqual(preferred.calls.count(probe), 1)
+        self.assertEqual(current.calls.count(probe), 1)
+        self.assertNotIn(('eth_getBalance', []), preferred.calls)
+        self.assert_result('eth_getBlockByNumber', ['finalized', False], {'number': '0x7', 'hash': BLOCK})
+
+    def test_finalized_read_prefers_a_sampled_current_validator(self):
+        probe = ('eth_getBlockByNumber', ['finalized', False])
+        stale = {'number': '0x2', 'hash': BLOCK}
+        fresh = {'number': '0x7', 'hash': BLOCK}
+
+        def first_block(params):
+            if params[0] == '0x0':
+                return {'result': {'hash': GENESIS}}
+            return None if first.calls.count(probe) == 1 else {'result': stale}
+
+        first = Node(answers={'eth_getBlockByNumber': first_block})
+        current = Node(answers={'eth_getBlockByNumber': lambda params: {
+            'result': {'hash': GENESIS} if params[0] == '0x0' else fresh,
+        }})
+        self.gateway(first, current)
+        self.assert_result(*probe, fresh)
+        self.assertEqual(first.calls.count(probe), 1)
+        self.assertEqual(current.calls.count(probe), 2)
+
+    def test_advertising_a_higher_tip_cannot_hide_a_block_from_another_peer(self):
+        def backend(height, block):
+            def blocks(params):
+                if params[0] == 'finalized':
+                    return {'result': {'number': hex(height), 'hash': BLOCK}}
+                return {'result': {'hash': GENESIS} if params[0] == '0x0' else block}
+            return Node(answers={'eth_getBlockByNumber': blocks})
+
+        block = {'number': '0x7', 'hash': BLOCK}
+        honest, missing = backend(8, block), backend(250, None)
+        self.gateway(honest, missing)
+        self.assert_result('eth_getBlockByNumber', ['0x7', False], block)
+        for node in (missing, honest):
+            self.assertIn(('eth_getBlockByNumber', ['0x7', False]), node.calls)
 
     def test_lagging_validator_cannot_hide_receipt_or_answer_future_logs(self):
         receipt = {'transactionHash': TX, 'blockNumber': '0x7', 'blockHash': BLOCK}

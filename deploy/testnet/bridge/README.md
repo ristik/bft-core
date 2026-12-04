@@ -80,18 +80,23 @@ python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
   "$GENERATION/bridge/nb2/public/nb2-release.json" reviewed-admission.json qualified-release.json
 ```
 
-For WUCT, start by publishing a funding-disabled candidate from the checksummed
-ERC20 deployment evidence that binds the holder commitment and its wallet revision.
+For issuer ERC20s, publish one network profile after the factory's finalized
+readback. Supply the reviewed calibration and its independent SHA-256. The
+calibration pins the contracts and execution revisions, factory build, ERC20
+semantic profile, receipt rule and seal spacing. Its measurements cover both
+published templates. The publisher accepts the original v2 factory source from #115
+when its bridge artifacts match the reviewed contracts-main build.
 
 ```sh
 python3 deploy/testnet/bridge/nb2/publish_admission.py "$GENERATION" \
-  "$NATIVE_RELEASE" erc20-deployment.json wuct-release.json --erc20-token "$TOKEN" \
-  --evidence-sha256 "$VERIFIED_EVIDENCE_SHA256" --wallet-revision "$WALLET_COMMIT"
+  "$GENERATION/bridge/nb2/public/nb2-release.json" deploy/testnet/bridge/nb2/issuer-calibration-v1.json issuer-network.json \
+  --issuer-network --calibration-sha256 "$CALIBRATION_SHA256"
 ```
 
-For WUCT qualification, supply `--erc20-evidence`, `--evidence-sha256` and
-`--native-release` again. The publisher checks the deployed asset and both build
-indices. It writes the output with owner-only permissions.
+Distribute the profile and its SHA-256 with the generation's original
+`b1-profile.json`, `trust-base.bundle.cbor` and `trust-base.genesis.entryid`.
+The issuer provides the network and token address. The wallet verifies each
+token and its factory activation from certified data.
 
 Use `scripts/nb2-t7/check-qualification.py --admission-release ... --admission-identity ... --admission-block-profile ...`
 to attach the envelope to a matching campaign generation. Supply the original
