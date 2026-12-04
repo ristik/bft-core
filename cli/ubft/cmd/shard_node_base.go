@@ -37,12 +37,19 @@ type basePinCheck struct {
 	TR      *certification.TechnicalRecord
 	BodyID  string // --trust-body-id
 	Limits  archivewiring.PinLimits
-	Client  archivewiring.BaseClient
+	Client  baseCheckClient
+	Origin  [32]byte // the execution genesis block
 	Self    libp2ppeer.ID
 	Boot    []libp2ppeer.AddrInfo
 	Sources []libp2ppeer.ID // follow sources and archive replicas, beside the verified shard validators
 	Fetch   func(ctx context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error)
 	Log     *slog.Logger
+}
+
+// baseCheckClient is what the check of a pin asks the execution client. Production supplies *engineapi.Adapter.
+type baseCheckClient interface {
+	archivewiring.BaseClient
+	archivewiring.BaseAdmissionClient
 }
 
 // epochEndWait bounds the question whether the pin's root epoch has ended. In a running epoch every source says no at once.
@@ -66,8 +73,9 @@ func rootIntervals(ctx context.Context, verified *q3format.History, epoch uint64
 
 // checkCertifiedBasePin verifies the pin completely, in memory: the activations from the pinned genesis to the pin's root epoch, from the
 // sources and by the rules of the restore's own catch-up and within the limits of the node's runtime, then the trust body identity, the
-// certificate, its root round and its technical record, and that the execution client is exactly at the certified block. Everything is verified again when the base is installed; this pass exists so that
-// a wrong pin, or a genuine one next to another state, leaves nothing behind that would refuse the right one.
+// certificate, its root round and its technical record, that the execution client is exactly at the certified block, and that it can go on from
+// it: its head is admitted as after a restart. Everything is verified again when the base is installed; this pass exists so that a wrong pin, a
+// genuine one next to another state, or an import with a wrong companion leaves nothing behind that would refuse the right one.
 func checkCertifiedBasePin(ctx context.Context, c basePinCheck) error {
 	bodyID, err := hexToHash(c.BodyID)
 	if err != nil {
@@ -90,12 +98,15 @@ func checkCertifiedBasePin(ctx context.Context, c basePinCheck) error {
 	if err := follower(history).CatchUp(ctx, c.UC.GetRootEpoch()); err != nil {
 		return fmt.Errorf("%w: verifying the activations up to the pin's root epoch %d: %w", archivewiring.ErrPin, c.UC.GetRootEpoch(), err)
 	}
-	hash, state, err := history.CheckBasePin(ctx, c.UC, c.TR, [32]byte(bodyID),
-		rootIntervals(ctx, history.Verified(), c.UC.GetRootEpoch(), follower, c.Log).Ordinary)
+	ordinary := rootIntervals(ctx, history.Verified(), c.UC.GetRootEpoch(), follower, c.Log).Ordinary
+	hash, state, err := history.CheckBasePin(ctx, c.UC, c.TR, [32]byte(bodyID), ordinary)
 	if err != nil {
 		return err
 	}
 	if err := archivewiring.CheckBaseClient(ctx, c.Client, hash, state); err != nil {
+		return err
+	}
+	if err := history.AdmitBaseClient(ctx, c.Client, hash, c.Origin, ordinary); err != nil {
 		return err
 	}
 	if c.Log != nil {

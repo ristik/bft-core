@@ -20,6 +20,7 @@ import (
 	configuredadmission "github.com/unicitynetwork/bft-core/evm/admission/configured"
 	configuredprogress "github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/archive/seed"
+	"github.com/unicitynetwork/bft-core/evm/engineapi"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -225,6 +226,7 @@ func TestCertifiedBaseRefusals(t *testing.T) {
 		}, "parent of block 5 differs"},
 		"no parent":              {func(f *baseFixture) { delete(f.executor.blocks, string(f.executor.parents[string(f.base.Hash)])) }, "parent of block 5 differs"},
 		"admission refused":      {func(f *baseFixture) { f.admitErr = errors.New("another companion") }, "not admitted"},
+		"an unusable import":     {func(f *baseFixture) { f.admitErr = engineapi.ErrAdmissionRefused }, "import the block again into a new data directory"},
 		"binding refused":        {func(f *baseFixture) { f.bindingErr = errors.New("another root input") }, "root input"},
 		"epoch not yet verified": {func(f *baseFixture) { f.chain.epoch.epoch.Store(1) }, "tip pin"},
 		"epoch already past":     {func(f *baseFixture) { f.chain.epoch.epoch.Store(3) }, "tip pin"},

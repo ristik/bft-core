@@ -133,9 +133,11 @@ it an incumbent would only block elections.
 ### Steps
 
 1. Take the pin from `ubft seed restore-pin`, which prints `epoch=… blockHash=… bodyID=…`, or obtain UC, TR and BodyID as described above.
-   The newest one that has a state export is best: the node then has the least to follow.
-2. Import the state of exactly that block into a fresh execution datadir. The client must check it against `blockHash`. Start the client:
-   its head and its finality are both N.
+   The newest one that has a state export is best: the node then has the least to follow. With `--base-evidence FILE --genesis genesis.json`
+   (and `--b1-profile`, as for the shard node) it also writes `PREFIX.admission.json`, which the import needs. Whoever exports the seed writes
+   the evidence with `ubft seed export --base-evidence FILE`.
+2. Import the state of exactly that block into a fresh execution datadir, with `--trusted-hash` set to `blockHash` and `--admission` to
+   `PREFIX.admission.json`. Start the client: its head and its finality are both N.
 3. Run the restore command of the section above with `--certified-base`, `--q3-lane` and `--trust-history-profile-2`, with empty BFT and
    archive paths. A signing authority must still be configured and answer; it is never asked to sign.
 
@@ -143,12 +145,24 @@ The same command can be repeated at any time: after an interruption it finishes 
 endpoint shows `startedFrom: "certified-base"`, `historyFrom: N` and `followOnly: true`, health shows `followOnly` with the reason, and
 `ubft shard-node status` prints `STARTED FROM A CERTIFIED BASE`.
 
+### The admission file
+
+The client stores two things with block N that the block's hash does not cover: the binding to the root (one of its fields, the activation, is
+not in the block) and the witnesses, which are the certificate and technical record that authorized N. Whoever supplies the state files could
+change them, and the node would refuse its own client later. So they never come from the state files. `ubft seed restore-pin` takes the untrusted evidence
+of N (its header, root input, certificate and technical record) and accepts it only if the header has the pinned hash, the header commits to
+the root input, the certificate verifies under its own root epoch in an ordinary round, and the root input is the one of exactly this
+certificate and record. It derives the binding itself, from the verified activations and the node's own genesis. The result is the same for
+every node: a later epoch's activation is named by its committed record, and the genesis epoch has a fixed value.
+
 ### What is checked, and when
 
 **Before anything is written to the journal** (`checkCertifiedBasePin`, `cli/ubft/cmd/shard_node_base.go`), in memory: every activation from the
 pinned genesis to the pin's root epoch, the BodyID against that history, the certificate's signatures, weight, network, shard and shard
 configuration, the technical record, that a block after block 1 is certified, and that the client's head and finality are that block by the
-client's own header. The activations are also held to what the node's runtime would refuse later, the committee ceiling and upgrades this binary does not have. The
+client's own header. Then the client's head is admitted (`AdmitBaseClient`, `evm/archive/wiring/base_admission.go`): the root input and the
+witnesses that the client holds for N must pass the checks of the admission file, and the client must accept the binding that this node
+derives. Otherwise the refusal says to import N again into a new data directory, and from another source if it repeats. The activations are also held to what the node's runtime would refuse later, the committee ceiling and upgrades this binary does not have. The
 pin's root round must be an ordinary one of its epoch (below). A
 refusal says `restore pin refused, nothing was written`, and the right pin works next with the same paths. (With `--utb-genesis`, the store
 of verified trust-base entries is opened earlier. It does not depend on the pin and stays.)
@@ -179,6 +193,7 @@ N is the pinned block. The table lists each place that assumed genesis or an emp
 | Limits of this binary and deployment | The runtime's own checks of committee ceiling and upgrades, shared, before the request | A pin whose history the node could not follow | `PinLimits`, `q3active.CheckMemberCeiling`, `CheckSchedule` | `TestPinHistoryKeepsTheRuntimesLimits`, `TestAPinTheRuntimeWouldRefuseLeavesNothingBehind` |
 | Root rounds | Pin, authorizing and resulting certificate are each inside their epoch's verified interval | A certificate of the old committee's suffix, or from before the activation | `RootIntervals`, `rootIntervals`, `InstallCertifiedBase` | `TestRootIntervalsOfARealGeneration`, `TestBasePinMustBeOfAnOrdinaryRound`, `TestRootIntervalsLearnTheEndOfThePinsEpoch`, `TestCertifiedBaseNeedsCertificatesOfOrdinaryRounds` |
 | Client start | Head **and** finality are exactly N, read before the request, before the checks and before the write; before the request also by the header of N and its parent | N+1, N-1, another block, height or state, a client at genesis; a replay beside an imported client | `CheckBaseClient`, `clientAt` | `TestBaseClientMustBeExactlyAtThePin`, `TestCertifiedBaseRefusals` |
+| What the client holds beside N | The retained root input and certificate pair are verified and the client's head is admitted before the request. For the import, the binding and the pair come from this node's own verification | Another activation in the binding, missing, garbage or another genuine pair, a client of another network | `AdmitBaseClient`, `BaseAdmission`, `rootinput.CertifiedInput` | `TestAnImportWithAnotherCompanionLeavesNothingBehind`, `TestTheImportsAdmissionIsTheExportersOwn` |
 | Record of N | The same record checks as in a replay; hash and state root are the pin's. Durable before the base, also when found locally | A base without its full record; another block's record; a record whose directory could not be synced | `installBase` (`fetchChecked`, `PutBatch`) | `TestCertifiedBaseRefusals`, `TestCertifiedBaseWaitsForADurableRecord` |
 | Request | Durable first, with the kind "base"; it completes in the base's own transaction | Resuming a replay as a base or the reverse; another pin; any in-between progress | `restore_checkpoint.go`, `shard-node-base-scope/v1` | `TestCertifiedBaseKindIsDurableAndExplicit`, `TestCertifiedBaseFlagAndResume` |
 | Install | One transaction, into an empty journal only | A second base; a base over any entry or anchor | `InstallCertifiedBase` | `TestCertifiedBaseInstallsTheVerifiedBlock`, `TestCertifiedBaseSurvivesSIGKILLAroundTheCommit` |

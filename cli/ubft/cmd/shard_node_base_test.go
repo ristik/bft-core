@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"crypto"
 	"errors"
@@ -27,26 +26,19 @@ import (
 	"github.com/unicitynetwork/bft-go-base/util"
 )
 
-// baseClient is a client exactly at ref, with ref's header and its parent's. header, if set, is what its own header of ref says instead.
-type baseClient struct {
-	ref    shardnode.BlockRef
-	header *shardnode.BlockRef
+// headerAt is an imported client whose own header of the block has another height than its head and finality.
+type headerAt struct {
+	*importedClient
+	number uint64
 }
 
-func (c baseClient) Head(context.Context) (shardnode.BlockRef, error)      { return c.ref, nil }
-func (c baseClient) Finalized(context.Context) (shardnode.BlockRef, error) { return c.ref, nil }
-func (c baseClient) Header(_ context.Context, hash shardnode.Hash) (shardnode.BlockRef, shardnode.Hash, error) {
-	parent := shardnode.BlockRef{Number: c.ref.Number - 1, Hash: bytes.Repeat([]byte{4}, 32), StateRoot: bytes.Repeat([]byte{5}, 32)}
-	switch {
-	case bytes.Equal(hash, parent.Hash):
-		return parent, nil, nil
-	case c.header != nil:
-		return *c.header, parent.Hash, nil
-	}
-	return c.ref, parent.Hash, nil
+func (c headerAt) Header(ctx context.Context, hash shardnode.Hash) (shardnode.BlockRef, shardnode.Hash, error) {
+	ref, parent, err := c.importedClient.Header(ctx, hash)
+	ref.Number = c.number
+	return ref, parent, err
 }
 
-// realPin is a genuine epoch-1 pin of the EVM shard of a recorded UTB generation, the activation after it, and a client at its block. The epoch
+// realPin is a genuine epoch-1 pin of the EVM shard of a recorded UTB generation and the activation after it. The epoch
 // still runs: no source has the activation that ends it.
 func realPin(t *testing.T) (basePinCheck, q3active.Bundle) {
 	t.Helper()
@@ -73,7 +65,6 @@ func realPin(t *testing.T) (basePinCheck, q3active.Bundle) {
 		}
 	}
 	require.NotNil(t, c.UC)
-	c.Client = baseClient{ref: shardnode.BlockRef{Number: 9, Hash: shardnode.Hash(c.UC.InputRecord.BlockHash), StateRoot: shardnode.Hash(c.UC.InputRecord.Hash)}}
 	return c, activation
 }
 
@@ -94,7 +85,10 @@ func baseJournalContext(t *testing.T) configuredprogress.Context {
 // A pin that the node's own verification refuses leaves no journal, so the right pin works next, with the same paths and nothing removed.
 func TestARefusedBasePinLeavesNothingBehind(t *testing.T) {
 	ctx := context.Background()
-	good, activation := realPin(t)
+	check, _ := realEpochTwoPin(t)
+	good := check()
+	activation, err := good.Fetch(ctx, "", 2)
+	require.NoError(t, err)
 	journalCtx, scope := baseJournalContext(t), [32]byte{7}
 	dir := t.TempDir()
 	journal := filepath.Join(dir, "journal.db")
@@ -129,26 +123,19 @@ func TestARefusedBasePinLeavesNothingBehind(t *testing.T) {
 			}
 		},
 		"a client at another block": func(c *basePinCheck) {
-			c.Client = baseClient{ref: shardnode.BlockRef{Number: 9, Hash: make([]byte, 32), StateRoot: shardnode.Hash(c.UC.InputRecord.Hash)}}
+			client := newImportedClient(t)
+			client.header["hash"] = hex0x(make([]byte, 32))
+			c.Client = client
 		},
 		"a client whose header is of another height": func(c *basePinCheck) {
-			ref := c.Client.(baseClient).ref
-			header := ref
-			header.Number++
-			c.Client = baseClient{ref: ref, header: &header}
+			c.Client = headerAt{newImportedClient(t), 141}
 		},
 		"an epoch nobody can show": func(c *basePinCheck) {
 			c.UC = clone()
-			c.UC.UnicitySeal.Epoch = 2
-			c.Fetch = func(context.Context, libp2ppeer.ID, uint64) (q3active.Bundle, error) {
-				return q3active.Bundle{}, errors.New("not served")
-			}
+			c.UC.UnicitySeal.Epoch = 3
 		},
 		"an activation of another shard configuration": func(c *basePinCheck) {
-			c.UC = clone()
-			c.UC.UnicitySeal.Epoch = 2
 			c.Shard.ConfHash = make([]byte, 32)
-			c.Fetch = func(context.Context, libp2ppeer.ID, uint64) (q3active.Bundle, error) { return activation, nil }
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -200,7 +187,8 @@ func TestABasePinsHistoryComesFromFollowSources(t *testing.T) {
 
 // realEpochTwoPin is a whole pin as an operator has it, from a private testnet generation (testdata/certified-base-pin): the release's trust base and shard
 // configuration, the activation of root epoch 2, and the certificate, technical record and BodyID that `seed restore-pin` verified.
-// The pin's epoch still runs: the sources have its activation and no later one. served counts the activations that were taken from a source.
+// The client holds its block
+// (newImportedClient). The pin's epoch still runs: the sources have its activation and no later one. served counts the activations that were taken from a source.
 func realEpochTwoPin(t *testing.T) (check func() basePinCheck, served *int) {
 	t.Helper()
 	const dir = "testdata/certified-base-pin/"
@@ -213,9 +201,10 @@ func realEpochTwoPin(t *testing.T) (check func() basePinCheck, served *int) {
 	activation, _, err := q3active.DecodeBundle(raw)
 	require.NoError(t, err)
 	info, err := util.ReadJsonFile(dir+"info.json", &struct {
-		Body   string `json:"body"`
-		Hash   string `json:"hash"`
-		Number uint64 `json:"number"`
+		Body             string `json:"body"`
+		Hash             string `json:"hash"`
+		Number           uint64 `json:"number"`
+		ExecutionGenesis string `json:"executionGenesis"`
 	}{})
 	require.NoError(t, err)
 	uc, tr, err := loadRestorePin(dir+"pin.uc.cbor", dir+"pin.tr.cbor")
@@ -223,13 +212,17 @@ func realEpochTwoPin(t *testing.T) (check func() basePinCheck, served *int) {
 	require.EqualValues(t, 2, uc.GetRootEpoch())
 	hash, err := hexToHash(info.Hash)
 	require.NoError(t, err)
+	require.Equal(t, []byte(uc.InputRecord.BlockHash), []byte(hash))
+	origin, err := hexToHash(info.ExecutionGenesis)
+	require.NoError(t, err)
+	client := newImportedClient(t)
 	shard, err := archivewiring.PinShardOf(conf)
 	require.NoError(t, err)
 
 	served = new(int)
 	return func() basePinCheck {
 		return basePinCheck{Genesis: tb, UTB: true, Shard: shard, UC: uc, TR: tr, BodyID: info.Body, Self: rootTestID(t), Boot: []libp2ppeer.AddrInfo{{ID: rootTestID(t)}},
-			Client: baseClient{ref: shardnode.BlockRef{Number: info.Number, Hash: hash, StateRoot: shardnode.Hash(uc.InputRecord.Hash)}},
+			Client: client, Origin: [32]byte(origin),
 			Fetch: func(_ context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {
 				if epoch != 2 {
 					require.EqualValues(t, 3, epoch)

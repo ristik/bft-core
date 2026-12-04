@@ -248,17 +248,7 @@ func admitRestartedHead(ctx context.Context, a headAdmitter) error {
 // pinned to (the history's own), the execution genesis it was configured with, and the verified activation of a root epoch for an input
 // that carries no transition.
 func q3PairConfig(rt *q3active.Runtime, network uint64, executionGenesis [32]byte) *engineapi.PairConfig {
-	return &engineapi.PairConfig{
-		Pins:             engineapi.PairPins{NetworkID: network, RootGenesisID: rt.History().Genesis()},
-		ExecutionGenesis: executionGenesis,
-		ActivationID: func(epoch uint64) ([32]byte, bool) {
-			e, ok := rt.Activated(epoch)
-			if !ok {
-				return [32]byte{}, false
-			}
-			return e.ActivationCommitID(), true
-		},
-	}
+	return engineapi.NewPairConfig(network, rt.History().Genesis(), executionGenesis, rt.Activated)
 }
 
 // pairEnabler is what a lane shard node's executor must offer to carry the pair binding.

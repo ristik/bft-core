@@ -4,5 +4,6 @@
  "activeEpoch": 2,
  "body": "0x803cfd1993b4679b0c6d98467657d08bc1c62d5790bf41dbba95b9764c6f74dd",
  "hash": "0x2e61213e90d56d8a1a1f3b808c146df678d4b411d05ad74be59f40ea3bfa2b64",
- "number": 140
+ "number": 140,
+ "executionGenesis": "0x55a7b08c0d61335975d56f960c9b313959d9c0971a037fff0614660938a72ea7"
 }

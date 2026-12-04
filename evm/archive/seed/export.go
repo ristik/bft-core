@@ -34,6 +34,8 @@ type ExportInput struct {
 	// the client does not hold that block (an exporter whose execution client disagrees with its archive exports nothing).
 	Ureth func(height uint64, blockHash string) (*UrethRef, error)
 	Now   time.Time
+	// BaseEvidence, when set, is a new file that gets the checkpoint block's ArchiveTip.Evidence.
+	BaseEvidence string
 }
 
 // ArchiveTip is the newest certified record of an archive: the checkpoint the seed is taken at.
@@ -42,6 +44,8 @@ type ArchiveTip struct {
 	UC, TR           []byte
 	Header           []byte
 	RootEpoch, Round uint64
+	// Evidence is the block's encoded archive.BaseEvidence: what a node needs of the record to start at this block. It is untrusted like the rest.
+	Evidence []byte
 }
 
 // ScanArchiveTip finds the archive's newest certified record by root epoch and root round (shard rounds restart at a handoff, so the shard round
@@ -49,6 +53,7 @@ type ArchiveTip struct {
 // authenticates it against the trust-base history before a seed leaves.
 func ScanArchiveTip(dir string) (*ArchiveTip, error) {
 	var best *ArchiveTip
+	var bestRec *archive.Record
 	var bestV2 bool
 	err := archive.StoredNames(dir, 1024, func(names []string) error {
 		for _, name := range names {
@@ -69,6 +74,7 @@ func ScanArchiveTip(dir string) (*ArchiveTip, error) {
 			better := best == nil || v2 != bestV2 && v2 || v2 == bestV2 && (e > best.RootEpoch || e == best.RootEpoch && r > best.Round)
 			if better {
 				best, bestV2 = &ArchiveTip{Request: q, UC: rec.ResultingUC, TR: rec.ResultingTR, Header: rec.Header, RootEpoch: e, Round: r}, v2
+				bestRec = rec
 			}
 		}
 		return nil
@@ -78,6 +84,9 @@ func ScanArchiveTip(dir string) (*ArchiveTip, error) {
 	}
 	if best == nil {
 		return nil, refuse("the archive holds no certified record")
+	}
+	if best.Evidence, err = archive.BaseEvidenceOf(bestRec).Encode(); err != nil {
+		return nil, refuse("the archive tip's evidence: %v", err)
 	}
 	return best, nil
 }
@@ -200,7 +209,15 @@ func Export(in ExportInput, outDir string, replace bool) (*Verified, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the node's own seed does not verify, nothing exported: %w", err)
 	}
+	if in.BaseEvidence != "" {
+		if err := writeNew(in.BaseEvidence, tip.Evidence); err != nil {
+			return nil, err
+		}
+	}
 	if err := WriteDir(outDir, payload, manifest, replace); err != nil {
+		if in.BaseEvidence != "" {
+			_ = os.Remove(in.BaseEvidence) // this call created it: the repeated export writes it again
+		}
 		return nil, err
 	}
 	return v, nil

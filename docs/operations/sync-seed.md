@@ -97,6 +97,8 @@ genesis trust base plus the activation bundles of epochs 2 to the checkpoint's, 
 signing authority uses, and checked against the seed's own history for the same committee), stages the exact `PREFIX.uc.cbor` and `PREFIX.tr.cbor`, and loads
 them back with the restore's loader. It touches no validator state; run it **before** stopping the node or clearing its journal, archive or execution
 client, and restore only if it succeeds: `shard-node restore --tip-uc PREFIX.uc.cbor --tip-tr PREFIX.tr.cbor --trust-body-id 0x...` (signing authority, as always).
+To start at the checkpoint's block instead of replaying to it, also export and pass `--base-evidence`:
+[start from a certified block](../single-epoch-archive-restore.md#start-from-a-certified-block).
 Then start the root and the execution client, and follow `ubft validator status`:
 
 ```

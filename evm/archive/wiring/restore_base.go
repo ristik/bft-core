@@ -121,6 +121,9 @@ func (r *ArchiveRestore) installBase(ctx context.Context) error {
 		return restoreCause(err, "block %d does not carry this node's derivation of its root input: %v", block.Number, err)
 	}
 	if err := r.Base.Admit(ctx); err != nil {
+		if unusableImport(err) { // the request was made with another client directory, or by an earlier binary
+			return fmt.Errorf("%w: the execution client's head is not admitted: %w. To repair it, %s", ErrRestore, err, importAgain)
+		}
 		return restoreCause(err, "the execution client's head is not admitted: %v", err)
 	}
 

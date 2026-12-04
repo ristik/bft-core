@@ -187,8 +187,7 @@ func (h *PinHistory) CheckBasePin(ctx context.Context, uc *types.UnicityCertific
 	if want != bodyID {
 		return hash, state, fmt.Errorf("%w: --trust-body-id is not the verified trust base of root epoch %d", ErrPin, epoch)
 	}
-	o, err := rootinput.AuthenticateObservationV2(ctx, observation.ObservationContextV2{NetworkID: h.network, PartitionID: h.partition, ShardID: h.shard,
-		ShardConfHash: h.active, ConfForEpoch: h.confForEpoch, RootEpoch: h.anchor, TrustBases: h, EpochAuthority: h}, uc, tr)
+	o, err := rootinput.AuthenticateObservationV2(ctx, h.observation(), uc, tr)
 	if err != nil {
 		return hash, state, fmt.Errorf("%w: %w", ErrPin, err)
 	}
