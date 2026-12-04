@@ -223,10 +223,10 @@ func TestBootstrapNodes(t *testing.T) {
 	require.Eventually(t, func() bool { return peer1.dht.RoutingTable().Find(peer2.dht.Host().ID()) != "" }, test.WaitDuration, test.WaitTick)
 }
 
-// A host whose start is slow must still be added to its bootstrap node's routing table (#1485). The AddrsFactory runs between the
-// host's Listen and the start of its identify service; stalling its first call 500 ms there is the window in which a DHT that dials
-// from inside libp2p.New reaches the bootstrap node before the handler exists (the bootstrap node's identify request then fails and
-// is not repeated). Without the fix the bootstrap node did not hold the peer after 8 s.
+// A host whose start is slow must still be added to its bootstrap node's routing table (#1485). The AddrsFactory runs before
+// the host's identify service starts; stalling its first call 500 ms there is the window in which a DHT that dials from inside
+// libp2p.New reaches the bootstrap node before the handler exists (the bootstrap node's identify request then fails and is not
+// repeated). The listeners open only after the start, so the peer announces a fixed address to have one during the window. Without the fix the bootstrap node did not hold the peer after 8 s.
 func TestBootstrapNodeAddsAPeerWhoseHostStartsSlowly(t *testing.T) {
 	log := logger.New(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -242,11 +242,12 @@ func TestBootstrapNodeAddsAPeerWhoseHostStartsSlowly(t *testing.T) {
 	conf, err := NewPeerConfiguration(randomTestAddressStr, nil, generateKeyPair(t), boot, nil)
 	require.NoError(t, err)
 	var stalled atomic.Bool
-	slow := libp2p.AddrsFactory(func(addrs []ma.Multiaddr) []ma.Multiaddr {
+	announced := ma.StringCast("/ip4/127.0.0.1/tcp/4001")
+	slow := libp2p.AddrsFactory(func([]ma.Multiaddr) []ma.Multiaddr {
 		if stalled.CompareAndSwap(false, true) {
 			time.Sleep(500 * time.Millisecond)
 		}
-		return addrs
+		return []ma.Multiaddr{announced}
 	})
 	p, err := newPeer(ctx, conf, log, nil, slow)
 	require.NoError(t, err)
