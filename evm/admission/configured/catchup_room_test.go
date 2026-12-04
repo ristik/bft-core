@@ -374,3 +374,101 @@ func TestStatusKeepsTheCauseOfItsLastRetry(t *testing.T) {
 	require.ErrorIs(t, err, ErrRecoveryUnavailable)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
+
+// readExec fails its reads the way a call that ended does, or answers them with another identity.
+type readExec struct {
+	*replayExecutor
+	cancelAfterForkchoice context.CancelFunc // the call ends right after forkchoice answered VALID
+	cancelOnHeader        context.CancelFunc // the call ends while a header is read
+	headerErr             error              // a header read that fails with the call live
+	wrongHead             *shardnode.BlockRef
+}
+
+func (e *readExec) Head(ctx context.Context) (shardnode.BlockRef, error) {
+	if err := ctx.Err(); err != nil {
+		return shardnode.BlockRef{}, err
+	}
+	if e.wrongHead != nil {
+		return *e.wrongHead, nil
+	}
+	return e.replayExecutor.Head(ctx)
+}
+
+func (e *readExec) Finalized(ctx context.Context) (shardnode.BlockRef, error) {
+	if err := ctx.Err(); err != nil {
+		return shardnode.BlockRef{}, err
+	}
+	return e.replayExecutor.Finalized(ctx)
+}
+
+func (e *readExec) RecoveryForkchoice(ctx context.Context, h, f shardnode.Hash) (shardnode.Status, error) {
+	s, err := e.replayExecutor.RecoveryForkchoice(ctx, h, f)
+	if e.cancelAfterForkchoice != nil {
+		e.cancelAfterForkchoice()
+	}
+	return s, err
+}
+
+func (e *readExec) Header(ctx context.Context, h shardnode.Hash) (shardnode.BlockRef, shardnode.Hash, error) {
+	if e.cancelOnHeader != nil {
+		e.cancelOnHeader()
+		return shardnode.BlockRef{}, nil, ctx.Err()
+	}
+	if e.headerErr != nil {
+		return shardnode.BlockRef{}, nil, e.headerErr
+	}
+	return e.replayExecutor.Header(ctx, h)
+}
+
+// bft-core#1481 round 2, point 2: a call that ends while the executor's head or finality is read back after VALID, or while a historical
+// header is read, keeps the cancellation as the cause: it is neither the terminal conflict nor an identity mismatch, and the plan stays. A read
+// that succeeds and shows another identity is a proven mismatch and still drops the plan.
+func TestCatchUpACanceledReadIsNotAProvenMismatch(t *testing.T) {
+	t.Run("the call ends after forkchoice VALID", func(t *testing.T) {
+		fx := newPageFixture(t)
+		cu := &planOnce{entries: fx.entries}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		r := fx.recovery(cu, &readExec{replayExecutor: fx.executor(), cancelAfterForkchoice: cancel})
+		err := r.catchUpPage(ctx, fx.refs[1], fx.refs[3].Hash, nil, false)
+		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, err, ErrRecoveryUnavailable)
+		require.NotErrorIs(t, err, ErrRecoveryIdentity)
+		require.NotErrorIs(t, err, ErrRecoveryConflict)
+		require.False(t, r.Terminal(err))
+		require.Zero(t, cu.dropped, "the call's own cancellation keeps the plan")
+	})
+	t.Run("a successful read of another identity drops the plan", func(t *testing.T) {
+		fx := newPageFixture(t)
+		cu := &planOnce{entries: fx.entries}
+		other := fx.refs[0]
+		r := fx.recovery(cu, &readExec{replayExecutor: fx.executor(), wrongHead: &other})
+		err := r.catchUpPage(context.Background(), fx.refs[1], fx.refs[3].Hash, nil, false)
+		require.ErrorIs(t, err, ErrRecoveryIdentity)
+		require.Equal(t, 1, cu.dropped)
+	})
+	t.Run("the call ends while a historical header is read", func(t *testing.T) {
+		fx := newPageFixture(t)
+		cu := &planOnce{entries: fx.entries}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		exec := &readExec{replayExecutor: fx.executor(), cancelOnHeader: cancel}
+		exec.finalized = fx.refs[3] // the page lies below finality: its exact headers are read
+		r := fx.recovery(cu, exec)
+		err := r.catchUpPage(ctx, fx.refs[1], fx.refs[3].Hash, nil, false)
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, ErrRecoveryConflict)
+		require.False(t, r.Terminal(err))
+		require.Zero(t, cu.dropped)
+	})
+	t.Run("a header that cannot be read with the call live is still a conflict", func(t *testing.T) {
+		fx := newPageFixture(t)
+		cu := &planOnce{entries: fx.entries}
+		exec := &readExec{replayExecutor: fx.executor(), headerErr: errors.New("unknown header")}
+		exec.finalized = fx.refs[3]
+		r := fx.recovery(cu, exec)
+		err := r.catchUpPage(context.Background(), fx.refs[1], fx.refs[3].Hash, nil, false)
+		require.ErrorIs(t, err, ErrRecoveryConflict)
+		require.Equal(t, 1, cu.dropped)
+	})
+}

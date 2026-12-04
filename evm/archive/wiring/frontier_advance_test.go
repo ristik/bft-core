@@ -173,3 +173,49 @@ func TestReplicaAvailability_SingleReadsObeyTheAdvancesCall(t *testing.T) {
 	require.Error(t, host.errs[0], "the read during the advance saw the call's cancellation")
 	require.NoError(t, host.errs[len(host.errs)-1], "after the advance the installed context applies again")
 }
+
+// blockedHost never answers a stream until the request's context ends.
+type blockedHost struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (h *blockedHost) RegisterProtocolHandler(string, libp2pnetwork.StreamHandler) {}
+func (h *blockedHost) CreateStream(ctx context.Context, _ peer.ID, _ string) (libp2pnetwork.Stream, error) {
+	h.mu.Lock()
+	h.calls++
+	h.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(30 * time.Second):
+		return nil, errors.New("blocked replica never answered")
+	}
+}
+
+// bft-core#1481 round 2, point 1: the call's context covers the whole advance, the check of the existing anchor's copies included. The replica
+// policy is the installed one a node has (it was built with a context that is never canceled, and no test installs the call's context itself): an
+// AdvancePage of a call with a short deadline over a replica that does not answer returns with the call, not after the transport's own deadline.
+func TestFrontierAdvance_APagesCallCoversTheCheckOfTheExistingAnchor(t *testing.T) {
+	t.Parallel()
+	f, w := advanceFixture(t, 12)
+	require.NoError(t, w.AdvancePage(context.Background(), 4))
+	require.EqualValues(t, 4, anchorHeight(t, f), "an anchor exists")
+	host := &blockedHost{}
+	cache := &ReadBackCache{}
+	names := []peer.ID{"first", "second"}
+	policy := frontier.Policy{Context: f.subject, Replicas: [2]string{names[0].String(), names[1].String()}, Binding: CertifiedBinding{Context: f.context, Subject: f.subject},
+		Availability: ReplicaAvailability{Context: context.WithoutCancel(context.Background()), Host: host, Replicas: names, Limits: DefaultLimits(), ReadBacks: cache}}
+	require.NoError(t, f.store.EnableFrontier(context.Background(), f.context, f.limits, policy))
+	w.ReadBacks = cache
+	call, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	err := w.AdvancePage(call, 4)
+	require.Error(t, err)
+	require.Less(t, time.Since(started), 5*time.Second, "the call's deadline ended the replica read (err %v)", err)
+	host.mu.Lock()
+	require.Positive(t, host.calls, "the check of the existing anchor did read the replicas")
+	host.mu.Unlock()
+	require.EqualValues(t, 4, anchorHeight(t, f))
+}
