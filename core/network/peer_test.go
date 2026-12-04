@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/crypto"
+	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/stretchr/testify/assert"
@@ -197,6 +200,9 @@ func TestBootstrapNodes(t *testing.T) {
 
 	all := map[string]*Peer{"bootstrap": bootstrapNode, "peer1": peer1}
 	requireRoutingTable(t, peer1, "peer1", 1, test.WaitDuration, all)
+	// peer2 learns peer1 from the bootstrap node's routing table when it joins, so the bootstrap node must hold
+	// peer1 by then (it adds it after its own liveness query, independently of peer1 adding it).
+	requireRoutingTable(t, bootstrapNode, "bootstrap", 1, test.WaitDuration, all)
 
 	peerConf2, err := NewPeerConfiguration(randomTestAddressStr, nil, generateKeyPair(t), bootstrapNodeAddrInfo, nil)
 	require.NoError(t, err)
@@ -210,6 +216,71 @@ func TestBootstrapNodes(t *testing.T) {
 	requireRoutingTable(t, peer1, "peer1", 2, test.WaitDuration, all)
 	require.Eventually(t, func() bool { return peer2.dht.RoutingTable().Find(peer1.dht.Host().ID()) != "" }, test.WaitDuration, test.WaitTick)
 	require.Eventually(t, func() bool { return peer1.dht.RoutingTable().Find(peer2.dht.Host().ID()) != "" }, test.WaitDuration, test.WaitTick)
+}
+
+// A host whose start is slow must still be added to its bootstrap node's routing table (#1485). The AddrsFactory runs between the
+// host's Listen and the start of its identify service; stalling its first call 500 ms there is the window in which a DHT that dials
+// from inside libp2p.New reaches the bootstrap node before the handler exists (the bootstrap node's identify request then fails and
+// is not repeated). Without the fix the bootstrap node did not hold the peer after 8 s.
+func TestBootstrapNodeAddsAPeerWhoseHostStartsSlowly(t *testing.T) {
+	log := logger.New(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	bootConf, err := NewPeerConfiguration(randomTestAddressStr, nil, generateKeyPair(t), nil, nil)
+	require.NoError(t, err)
+	bootstrapNode, err := NewPeer(ctx, bootConf, log, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = bootstrapNode.Close() })
+	boot := []peer.AddrInfo{{ID: bootstrapNode.ID(), Addrs: bootstrapNode.MultiAddresses()}}
+
+	conf, err := NewPeerConfiguration(randomTestAddressStr, nil, generateKeyPair(t), boot, nil)
+	require.NoError(t, err)
+	var stalled atomic.Bool
+	slow := libp2p.AddrsFactory(func(addrs []ma.Multiaddr) []ma.Multiaddr {
+		if stalled.CompareAndSwap(false, true) {
+			time.Sleep(500 * time.Millisecond)
+		}
+		return addrs
+	})
+	p, err := newPeer(ctx, conf, log, nil, slow)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = p.Close() })
+	require.True(t, stalled.Load(), "the start was not stalled: the test no longer covers the window")
+
+	all := map[string]*Peer{"bootstrap": bootstrapNode, "peer": p}
+	requireRoutingTable(t, bootstrapNode, "bootstrap", 1, test.WaitDuration, all)
+	require.NotEmpty(t, bootstrapNode.dht.RoutingTable().Find(p.ID()))
+}
+
+// A stream opened by peer ID as soon as NewPeer returns, without BootstrapConnect, reaches a bootstrap peer: its addresses are in the
+// peerstore before NewPeer returns (they were, when the DHT dialed from inside libp2p.New). Without them the routed host asks the
+// still empty DHT and fails with "failed to find any peer in table".
+func TestNewPeerKnowsItsBootstrapPeersAddressesOnReturn(t *testing.T) {
+	log := logger.New(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	const proto = "/test/bootstrap-stream/1"
+	bootConf, err := NewPeerConfiguration(randomTestAddressStr, nil, generateKeyPair(t), nil, nil)
+	require.NoError(t, err)
+	bootstrapNode, err := NewPeer(ctx, bootConf, log, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = bootstrapNode.Close() })
+	bootstrapNode.RegisterProtocolHandler(proto, func(s libp2pnetwork.Stream) { _ = s.Close() })
+	boot := []peer.AddrInfo{{ID: bootstrapNode.ID(), Addrs: bootstrapNode.MultiAddresses()}}
+
+	for i := 0; i < 5; i++ { // each host races its own DHT goroutine
+		conf, err := NewPeerConfiguration(randomTestAddressStr, nil, generateKeyPair(t), boot, nil)
+		require.NoError(t, err)
+		p, err := NewPeer(ctx, conf, log, nil)
+		require.NoError(t, err)
+		require.NotEmpty(t, p.host.Peerstore().Addrs(bootstrapNode.ID()), "the bootstrap peer's address is known on return")
+		s, err := p.host.NewStream(ctx, bootstrapNode.ID(), proto)
+		require.NoError(t, err)
+		_ = s.Close()
+		require.NoError(t, p.Close())
+	}
 }
 
 func TestBootstrap_OneBootStrapConnectionFails_StillOK(t *testing.T) {
