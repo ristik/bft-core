@@ -263,7 +263,20 @@ class Relay:
                 return False
         return number is None or self.head(url, deadline) >= number
 
-    def read(self, method, params, max_bytes, deadline):
+    def finalized_covers(self, url, block_hash, deadline):
+        header = self.rpc(url, payload('eth_getBlockByHash', [block_hash, False]), deadline, max_bytes=8 << 20).get('result')
+        if not isinstance(header, dict) or not same_hash(header.get('hash'), block_hash):
+            return False
+        number = quantity(header.get('number'))
+        if number is None:
+            return False
+        finalized = self.rpc(url, payload('eth_getBlockByNumber', ['finalized', False]), deadline, max_bytes=8 << 20).get('result')
+        if not isinstance(finalized, dict) or not is_hash(finalized.get('hash')):
+            return False
+        height = quantity(finalized.get('number'))
+        return height is not None and (height > number or height == number and same_hash(finalized['hash'], block_hash))
+
+    def read(self, method, params, max_bytes, deadline, *, finalized_block=None):
         body = payload(method, params)
         miss = None
         error = None
@@ -277,6 +290,9 @@ class Relay:
             attempt = deadline if method in BRIDGE_PREFLIGHT else fair_slice(deadline, len(urls) - index)
             try:
                 self.identity(url, attempt)
+                if finalized_block is not None and not self.finalized_covers(url, finalized_block, attempt):
+                    self.health(url, True)
+                    continue
                 covered = self.covers(url, method, params, attempt)
                 if not covered and method in {'eth_getLogs', 'eth_getBlockReceipts'}:
                     self.health(url, True)
@@ -290,6 +306,8 @@ class Relay:
                         error = reply
                     continue
                 result = reply['result']
+                if finalized_block is not None and not is_hash(result):
+                    continue
                 if method == 'eth_blockNumber' and quantity(result) is None:
                     raise Unavailable('validator head unavailable')
                 if result is None:
@@ -467,14 +485,14 @@ class Relay:
             raise Unavailable('no validator acknowledged this transaction')
         return reply
 
-    def call(self, method, params, max_bytes=8 << 20):
+    def call(self, method, params, max_bytes=8 << 20, *, finalized_block=None):
         deadline = time.monotonic() + REQUEST_TIMEOUT
         if method == 'eth_sendRawTransaction':
             return self.send(params, deadline)
         if not self.read_slots.acquire(timeout=min(READ_SLOT_WAIT, remaining(deadline))):
             raise Unavailable('all read slots occupied')
         try:
-            job = self.read_pool.submit(self.read, method, params, max_bytes, deadline)
+            job = self.read_pool.submit(self.read, method, params, max_bytes, deadline, finalized_block=finalized_block)
         except RuntimeError:
             self.read_slots.release()
             raise

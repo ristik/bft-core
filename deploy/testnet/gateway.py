@@ -140,7 +140,7 @@ def _issuer_role_proof(params):
 
 
 def _role_lookup(params):
-    return (len(params) == 4 and _address(params[0]) and params[2] == 'finalized' and
+    return (len(params) == 4 and _address(params[0]) and _canonical_hash_selector(params[2]) and
             _address(params[3]) and int(params[3], 16) != 0 and params[1] == child_role_slot(params[3]))
 
 
@@ -283,34 +283,39 @@ class Server(http.server.HTTPServer):
             return frozenset(), None
         return read_proof_config(self.proof_vault_file, self.relay.chain_id, self.relay.genesis_hash)
 
-    def proof_vault(self, vault, ip, *, guard):
+    def proof_vault(self, vault, block, ip, *, guard):
         vaults, factory = self.proof_config()
         address = vault.lower()
         if address in vaults:
             return True
         if factory is None:
             return False
-        key = (factory, address)
+        registered = (factory, address)
+        missing = (*registered, block['blockHash'].lower())
         with self.role_lock:
-            cached = self.role_cache.get(key)
-            if cached and time.monotonic() < cached[1]:
-                self.role_cache.move_to_end(key)
-                return cached[0]
+            for key in (registered, missing):
+                cached = self.role_cache.get(key)
+                if cached and time.monotonic() < cached[1]:
+                    self.role_cache.move_to_end(key)
+                    return cached[0]
         if not self.role_limit.allowed(ip):
             return None
-        params = [factory, child_role_slot(address), 'finalized']
-        if not guard:
-            params.append(address)
-        reply = self.relay.call('eth_getStorageAt', params, max_bytes=1024)
+        params = [factory, child_role_slot(address), block]
+        if guard:
+            reply = self.relay.call('eth_getStorageAt', params, max_bytes=1024, finalized_block=block['blockHash'])
+        else:
+            reply = self.relay.call('eth_getStorageAt', [*params, address], max_bytes=1024)
         role = reply.get('result')
-        authorized = _hash(role) and int(role, 16) == 3
-        if _hash(role):
-            # Positive roles are immutable. Retry unregistered addresses shortly after activation.
-            with self.role_lock:
-                self.role_cache[key] = (authorized, time.monotonic() + (300 if authorized else 2))
-                self.role_cache.move_to_end(key)
-                if len(self.role_cache) > 1024:
-                    self.role_cache.popitem(last=False)
+        if not _hash(role):
+            raise ValueError('issuer role word unavailable')
+        authorized = int(role, 16) == 3
+        # A registered vault's role is immutable. A refusal only describes the queried block.
+        key = registered if authorized else missing
+        with self.role_lock:
+            self.role_cache[key] = (authorized, time.monotonic() + (300 if authorized else 2))
+            self.role_cache.move_to_end(key)
+            if len(self.role_cache) > 1024:
+                self.role_cache.popitem(last=False)
         return authorized
 
     def process_request(self, sock, address):
@@ -394,6 +399,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not isinstance(body.get('id'), (str, int, type(None))):
                 raise ValueError('id')
             method, params = body['method'], body.get('params', [])
+            role_read = False
             if method == 'eth_getLogs':
                 try:
                     self.log_filter(params)
@@ -409,7 +415,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         return self.reply(400, {'error': 'issuer factory is not pinned for this generation'})
                     if not self.server.role_limit.allowed(ip):
                         return self.reply(429, {'error': 'issuer role lookup rate limit'})
-                    params = params[:3]
             if method in HEAVY_METHODS and not self.server.heavy_limit.allowed(ip):
                 return self.reply(429, {'error': f'rate limit ({method})'})
             try:
@@ -420,12 +425,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         if self.execution_guard:
                             params = params[:3]
                     else:
-                        authorized = self.server.proof_vault(params[0], ip, guard=self.execution_guard)
+                        authorized = self.server.proof_vault(params[0], params[2], ip, guard=self.execution_guard)
                         if authorized is None:
                             return self.reply(429, {'error': 'issuer role lookup rate limit'})
                         if not authorized:
                             return self.reply(400, {'error': 'eth_getProof: address is not a pinned or registered vault'})
-                result = self.server.relay.call(method, params, max_bytes=MAX_RESULT_BYTES)
+                if role_read:
+                    result = self.server.relay.call(method, params[:3], max_bytes=1024, finalized_block=params[2]['blockHash'])
+                else:
+                    result = self.server.relay.call(method, params, max_bytes=MAX_RESULT_BYTES)
                 result['id'] = body.get('id')
             except ResponseTooLarge:
                 return self.reply(413, {'error': f'{method}: the answer is above {MAX_RESULT_BYTES} bytes; ask for less (a narrower eth_getLogs window)'})

@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 
 from faucet import gateway as faucet_gateway, relay as faucet_relay
-from gateway import ExecutionHandler, Handler, Limiter, MAX_BODY, Relay, Server, VAULT_PROOF_CONFIG, guard_limits
+from gateway import ExecutionHandler, Handler, Limiter, MAX_BODY, Relay, Server, VAULT_PROOF_CONFIG, child_role_slot, guard_limits
 
 GENESIS = '0x' + 'aa' * 32
 TX = '0x1dcc4de8dec75d7aab85b567b6ccd41ad312451b948a7413f0a142fd40d49347'
@@ -207,15 +207,16 @@ class PublicRelayTest(unittest.TestCase):
         self.assertEqual(self.rpc(method, params), (200, dict(jsonrpc='2.0', id='caller', result=result)))
 
     def test_issuer_proofs_use_finalized_factory_roles_on_both_listeners(self):
-        from gateway import child_role_slot
-
         path = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / VAULT_PROOF_CONFIG
         factory, vault, recovery, foreign = ('0x' + f'{i:02x}' * 20 for i in range(1, 5))
         roles = {child_role_slot(recovery): 4, child_role_slot(foreign): (1 << 248) + 3}
         proof = {'accountProof': [], 'storageProof': []}
+        header = {'hash': BLOCK, 'number': '0x7'}
         node = Node(answers={
             'eth_getProof': {'result': proof},
             'eth_getStorageAt': lambda params: {'result': f'0x{roles.get(params[1], 0):064x}'},
+            'eth_getBlockByHash': {'result': header},
+            'eth_getBlockByNumber': lambda params: {'result': header if params[0] == 'finalized' else {'hash': GENESIS}},
         })
         native = '0x' + '99' * 20
         path.write_text(json.dumps({'chainId': 70, 'genesisHash': GENESIS, 'vaults': [native], 'factory': factory}))
@@ -247,16 +248,60 @@ class PublicRelayTest(unittest.TestCase):
                            [factory, [*role_keys, child_role_slot(foreign)], block, [vault, recovery, foreign]]):
                 self.assertEqual(self.rpc('eth_getProof', params)[0], 400, params)
         self.url = edge
-        self.assertEqual(self.rpc('eth_getStorageAt', [factory, role_keys[0], 'finalized', vault])[0], 400)
+        self.assertEqual(self.rpc('eth_getStorageAt', [factory, role_keys[0], block, vault])[0], 400)
         lookups = [params for method, params in node.calls if method == 'eth_getStorageAt']
         self.assertTrue(lookups)
-        self.assertTrue(all(len(params) == 3 and params[0] == factory and params[2] == 'finalized' for params in lookups))
+        self.assertTrue(all(len(params) == 3 and params[0] == factory and params[2] == block for params in lookups))
 
         from gateway import Limiter
         self.server.role_limit = Limiter(0, 1, 0, 1)
         self.assertEqual(self.rpc('eth_getProof', ['0x' + '12' * 20, accounting, block])[0], 400)
         self.assertEqual(self.rpc('eth_getProof', ['0x' + '13' * 20, accounting, block])[0], 429)
         self.assert_result('eth_getProof', [vault, live_ids, block], proof)
+
+    def test_issuer_role_lookup_skips_a_peer_behind_the_requested_block(self):
+        path = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / VAULT_PROOF_CONFIG
+        factory, vault, foreign = ('0x' + f'{i:02x}' * 20 for i in range(1, 4))
+        path.write_text(json.dumps({'chainId': 70, 'genesisHash': GENESIS, 'vaults': [], 'factory': factory}))
+        old = '0x' + 'bb' * 32
+        headers = {old: {'hash': old, 'number': '0x6'}, BLOCK: {'hash': BLOCK, 'number': '0x7'}}
+        older_block = {'blockHash': old, 'requireCanonical': True}
+        burn_block = {'blockHash': BLOCK, 'requireCanonical': True}
+        proof = {'accountProof': [], 'storageProof': []}
+        vault_slot = child_role_slot(vault)
+        keys = [f'0x{i:064x}' for i in (0, 1, 2)]
+
+        def backend(finalized):
+            def storage(params):
+                # This peer would return zero for the old finalized state, even though it knows the burn block.
+                role = 3 if params == [factory, vault_slot, burn_block] and finalized == BLOCK else 0
+                return {'result': f'0x{role:064x}'}
+
+            return Node(answers={
+                'eth_getBlockByHash': lambda params: {'result': headers.get(params[0])},
+                'eth_getBlockByNumber': lambda params: {'result': headers[finalized] if params[0] == 'finalized' else {'hash': GENESIS}},
+                'eth_getStorageAt': storage,
+                'eth_getProof': {'result': proof},
+            })
+
+        lagging, current = backend(old), backend(BLOCK)
+        self.gateway(*(self.guard(node, proof_vault_file=path) for node in (lagging, current)), proof_vault_file=path)
+        self.server.role_limit = Limiter(0, 4, 0, 4)
+        with patch('public_relay.REQUEST_TIMEOUT', 2):
+            self.assertEqual(self.rpc('eth_getProof', [vault, keys, older_block])[0], 400)
+            head = current.answers['eth_getBlockByNumber']
+            current.answers['eth_getBlockByNumber'] = lagging.answers['eth_getBlockByNumber']
+            self.assertEqual(self.rpc('eth_getProof', [vault, keys, burn_block])[0], 503)
+            current.answers['eth_getBlockByNumber'] = head
+            self.assert_result('eth_getProof', [vault, keys, burn_block], proof)
+            self.assertEqual(self.rpc('eth_getProof', [foreign, keys, burn_block])[0], 400)
+            self.assertEqual(self.rpc('eth_getProof', [foreign, keys, burn_block])[0], 400)
+            self.assertEqual(self.rpc('eth_getProof', [factory, keys, burn_block])[0], 429)
+        self.assertEqual([params for method, params in lagging.calls if method == 'eth_getStorageAt'],
+                         [[factory, vault_slot, older_block]])
+        self.assertIn(('eth_getProof', [vault, keys, burn_block]), current.calls)
+        absent = ('eth_getStorageAt', [factory, child_role_slot(foreign), burn_block])
+        self.assertEqual(current.calls.count(absent), 1)
 
     def test_vault_proof_requires_exact_request_and_matching_generation_pins_at_both_listeners(self):
         path = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / VAULT_PROOF_CONFIG
