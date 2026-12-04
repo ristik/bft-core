@@ -104,6 +104,12 @@ func (*ExecutionRecovery) Terminal(err error) bool {
 	return errors.Is(err, ErrRecoveryConflict) || errors.Is(err, ErrRecoveryBudget) || errors.Is(err, configuredprogress.ErrBounds) || errors.Is(err, configuredprogress.ErrConflict) || errors.Is(err, configuredprogress.ErrUntrusted)
 }
 
+// confirmedLocalJournalError is whether err says the node's own durable journal is damaged or out of bounds: the classes Terminal already stops
+// on for the store (an untrusted record, a record beyond its bounds), as opposed to a frontier that has to wait for the archive replicas.
+func confirmedLocalJournalError(err error) bool {
+	return errors.Is(err, configuredprogress.ErrUntrusted) || errors.Is(err, configuredprogress.ErrBounds)
+}
+
 type recoveryChain struct {
 	base   shardnode.BlockRef
 	anchor shardnode.BlockRef
@@ -284,7 +290,10 @@ func (r *ExecutionRecovery) status(ctx context.Context, label string, fn func() 
 			if err != nil && r.Log != nil {
 				r.Log.WarnContext(ctx, "execution recovery deferred after retries", "operation", label, "error", err)
 			}
-			return fmt.Errorf("%w: %s remains %s after %d retries: %v", ErrRecoveryUnavailable, label, s, attempt, err)
+			if err != nil {
+				return fmt.Errorf("%w: %s remains %s after %d retries: %w", ErrRecoveryUnavailable, label, s, attempt, err)
+			}
+			return fmt.Errorf("%w: %s remains %s after %d retries", ErrRecoveryUnavailable, label, s, attempt)
 		}
 		select {
 		case <-ctx.Done():

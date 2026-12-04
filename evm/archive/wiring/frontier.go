@@ -130,6 +130,9 @@ func (v ReplicaAvailability) VerifyAvailable(name string, q archive.Request, exp
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if call := v.ReadBacks.callContext(); call != nil {
+		ctx = call // an advance is running: a single read ends with its call
+	}
 	// the exact manifest the promise names, whichever representation the replica serves by default (bft-core#876)
 	if _, err := FetchExact(ctx, v.Host, id, q, expected, v.Limits); err != nil {
 		return fmt.Errorf("%w: %v", frontier.ErrUnavailable, err)

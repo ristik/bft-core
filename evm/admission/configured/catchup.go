@@ -28,6 +28,9 @@ type ArchiveCatchUp interface {
 	Drop()
 	// AdvanceFrontier covers and prunes up to max blocks above the frontier, under the frontier's unchanged rules.
 	AdvanceFrontier(ctx context.Context, max int) error
+	// AdvanceFrontierPage is the optional advance after an admitted page (bft-core#1481): at most max blocks, and it yields to a busy worker or
+	// to a call that has no time left rather than waiting. Its errors are availability conditions, except a confirmed local journal error.
+	AdvanceFrontierPage(ctx context.Context, max int) error
 }
 
 // catchUpPageSize is how many blocks one call admits: a quarter of the journal's candidate limit leaves room for the certificates
@@ -96,12 +99,13 @@ func (r *ExecutionRecovery) catchUpPage(ctx context.Context, after shardnode.Blo
 	entries = withinBytes(entries, r.limits().Bytes)
 	last := entries[len(entries)-1].Block
 	if err := r.admitFetched(ctx, after, last.Hash, entries, advance, "archive_catchup"); err != nil {
-		if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		// Out of time (bft-core#1480): the blocks this page admitted are durable and the next call continues from the new anchor. The plan is
+		// what the archive walk cost (a third of a call, thousands of blocks): dropping it made every later call walk again and leave less time
+		// for the page. Only this call's own context ending keeps it (bft-core#1481): a timeout of something inside the call (the executor's
+		// own client) with the caller still live, or any refusal of the data, drops it.
+		if !keepsPlan(ctx, err) {
 			catchUp.Drop()
 		}
-		// Out of time (bft-core#1480): the blocks this page admitted are durable and the next call continues from the new anchor. The plan
-		// is what the archive walk cost (a third of a call, thousands of blocks): dropping it made every later call walk again and leave
-		// less time for the page. A refusal of the data still drops it.
 		return err
 	}
 	image, err := r.Store.LoadJournal(ctx, r.Context, r.JournalLimits)
@@ -115,12 +119,18 @@ func (r *ExecutionRecovery) catchUpPage(ctx context.Context, after shardnode.Blo
 	if _, err := r.recoverChain(ctx, c, false); err != nil {
 		return err
 	}
-	// The frontier covers this page now (bft-core#1480), under its own rules: a block it cannot cover yet stays in the journal and the worker's
-	// passes continue. Left to the worker's own passes (4 blocks every 2 s, 16 when the journal is more than half full) the journal filled
-	// with the gap, and every full journal load, a cost proportional to what it holds, then cost more than the page it followed. A frontier
-	// that cannot advance is not a catch-up error: it waits for the archive copies as it always did.
-	if err := catchUp.AdvanceFrontier(ctx, len(entries)); err != nil && r.Log != nil {
-		r.Log.DebugContext(ctx, "archive catch-up: the frontier did not cover the page", slog.String("cause", err.Error()))
+	// The frontier covers this page now (bft-core#1480), under its own rules and no more than the page: a block it cannot cover yet stays in
+	// the journal and the worker's passes continue. Left to those passes (4 blocks every 2 s, 16 when the journal is more than half full) the
+	// journal filled with the gap, and every full journal load, a cost proportional to what it holds, then cost more than the page it followed.
+	// A frontier that has to wait (replica copies, stale work, the archive's binding, a busy worker) is not a catch-up error; a confirmed local
+	// journal error (an untrusted or out-of-bounds durable record) keeps its class, the page staying admitted.
+	if err := catchUp.AdvanceFrontierPage(ctx, len(entries)); err != nil {
+		if confirmedLocalJournalError(err) {
+			return fmt.Errorf("archive catch-up: frontier after the page at %d: %w", last.Number, err)
+		}
+		if r.Log != nil {
+			r.Log.DebugContext(ctx, "archive catch-up: the frontier did not cover the page", slog.String("cause", err.Error()))
+		}
 	}
 	left := above - len(entries)
 	if left == 0 {
@@ -131,6 +141,15 @@ func (r *ExecutionRecovery) catchUpPage(ctx context.Context, after shardnode.Blo
 		return nil
 	}
 	return fmt.Errorf("%w: catching up from the archive: at height %d, %d planned blocks above", ErrRecoveryUnavailable, last.Number, left)
+}
+
+// keepsPlan is whether a page that failed with err leaves the walk plan in place: the call's own context has ended, and the failure is not
+// a refusal of the data, which has priority over a timeout in the same chain.
+func keepsPlan(ctx context.Context, err error) bool {
+	if ctx.Err() == nil {
+		return false
+	}
+	return !errors.Is(err, ErrRecoveryInvalid) && !errors.Is(err, ErrRecoveryConflict) && !errors.Is(err, ErrRecoveryIdentity)
 }
 
 // catchUpTop is the block the archive walk starts from (rev2 R1): the newest blocks are in the peers' hot journals and not archived yet,
