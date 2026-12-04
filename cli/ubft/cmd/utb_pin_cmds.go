@@ -143,7 +143,7 @@ func compareSources(ctx context.Context, sources []string, fetch utbPageFunc, o 
 		}
 	}
 	if first == nil || agree < o.MinSources {
-		return rep, fmt.Errorf("%d agreeing source(s) answered for epoch %d, at least %d are required by --min-sources", agree, o.Epoch, o.MinSources)
+		return rep, fmt.Errorf("%d agreeing source(s) answered for epoch %d, at least %d are required by --min-sources (use 1 only together with an independently obtained --expect-id)", agree, o.Epoch, o.MinSources)
 	}
 	if bad > 0 && !o.AllowUnavailable {
 		return rep, fmt.Errorf("%d of %d sources did not serve epoch %d (use --allow-unavailable to go on with the others)", bad, len(seen), o.Epoch)
