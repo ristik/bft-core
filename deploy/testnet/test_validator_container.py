@@ -137,6 +137,40 @@ class CheckpointContainer(unittest.TestCase):
                 validator.check_pin_age(SimpleNamespace(max_pin_age=None), self.pin)
                 self.assertIn('--confirmation-out', stderr.getvalue())
 
+    def test_partial_execution_import_is_retried_in_a_clean_staging_directory(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            release = home/'release'
+            release.mkdir()
+            (release/'ureth-flags.txt').write_text('--unicity.fee-collector=0xfe')
+            abandoned = home/'.checkpoint-execution/.unicity-checkpoint-staging-test'
+            abandoned.mkdir(parents=True)
+            (abandoned/'checkpoint-import-incomplete').touch()
+
+            def finish(*args, **_):
+                self.assertFalse(abandoned.exists())
+                self.assertEqual(args[args.index('--max-input-bytes') + 1], 1234)
+                dest = args[args.index('--datadir') + 1]
+                dest.mkdir()
+                (dest/'fixture').touch()
+
+            with patch.object(validator, 'HOME', home), patch.object(validator, 'RELEASE', release), \
+                    patch.object(validator, 'command', side_effect=finish) as tool:
+                validator.import_checkpoint(home/'checkpoint-seed', self.pin, 1234)
+                validator.import_checkpoint(home/'checkpoint-seed', self.pin, 1234)
+                tool.assert_called_once()
+            self.assertTrue((home/'ureth/fixture').is_file())
+
+    def test_existing_full_replay_volume_retains_its_start_mode(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(validator, 'HOME', Path(d)):
+            a = SimpleNamespace(action='follow', seed_url=None, full_replay=False)
+            self.assertTrue(validator.use_checkpoint(a), 'fresh follow defaults to a checkpoint')
+            (Path(d)/'bootstrap.json').touch()
+            self.assertFalse(validator.use_checkpoint(a))
+            a.seed_url = 'https://seed.example'
+            with self.assertRaisesRegex(ValueError, 'this volume uses full replay'):
+                validator.use_checkpoint(a)
+
 
 class ValidatorContainer(unittest.TestCase):
     def test_active_status_omits_the_follower_flag(self):

@@ -306,7 +306,7 @@ def use_checkpoint(a):
             raise ValueError('full replay requires a fresh volume; this volume has a certified checkpoint selection')
         return True
     # Keep the existing validator volume on its original startup path.
-    if CONFIG.exists() or (HOME/'bootstrap.json').exists() or ureth_dir().exists():
+    if CONFIG.exists() or (HOME/'bootstrap.json').exists() or evm_dir().exists() or ureth_dir().exists():
         if getattr(a, 'seed_url', None):
             raise ValueError('checkpoint startup requires a fresh volume; this volume uses full replay')
         return False
