@@ -256,25 +256,35 @@ func (f *flaky) Page(ctx context.Context, id peer.ID, r *Request) (*types.TrustB
 func TestOverLibp2pLimitsBusyOversizeAndSlowClients(t *testing.T) {
 	es := chain(t, nodes(t, 4), 3)
 	a, b := connect(t)
-	srv := newServer(t, store(t, es, 3), Config{MaxPerPeer: 1, Timeout: 300 * time.Millisecond})
+	// MaxPerPeer 1 makes every request race for the one slot, so the test orders them through the server's own count
+	// instead of timing: a poll sent before the held stream's handler ran took the slot itself, the held stream got
+	// Busy and no poll ever saw Busy; a request sent right after a response met the previous handler still releasing
+	// (1 run in 100 on four busy cores, with the libp2p before 0.44 as with 0.49). Timeout only bounds the held stream, whose deadline this test does not assert.
+	srv := newServer(t, store(t, es, 3), Config{MaxPerPeer: 1, Timeout: 2 * time.Second})
 	srv.Register(a.p)
 	c := &Client{Peer: b.p}
+	slots := func() int {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		return srv.perPeer[b.p.ID()]
+	}
 
 	// one in-flight request per peer: a second concurrent stream from the same peer is Busy
-	held, err := b.p.CreateStream(context.Background(), a.p.ID(), ProtocolID) // opened, never written: occupies the slot until the deadline
+	held, err := b.p.CreateStream(context.Background(), a.p.ID(), ProtocolID) // the handler takes the slot and holds it until the stream is reset or its Timeout
 	require.NoError(t, err)
 	_, err = held.Write([]byte{0x05}) // a frame head with no body: the handler is reading and holds the slot
 	require.NoError(t, err)
-	require.Eventually(t, func() bool { // the handler must have taken the slot
-		r, _, err := c.Page(context.Background(), a.p.ID(), req(1))
-		return err == nil && r.Status == types.TrustBaseStatusBusy
-	}, time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return slots() == 1 }, 5*time.Second, 5*time.Millisecond) // the handler has taken the slot
+	r, _, err := c.Page(context.Background(), a.p.ID(), req(1))
+	require.NoError(t, err)
+	require.Equal(t, types.TrustBaseStatusBusy, r.Status)
 	_ = held.Reset()
-	// the slot is released at the deadline; then the request is served
-	require.Eventually(t, func() bool {
-		r, _, err := c.Page(context.Background(), a.p.ID(), req(1))
-		return err == nil && r.Status == types.TrustBaseStatusOK
-	}, 3*time.Second, 50*time.Millisecond)
+	// the held stream's handler fails its read and frees the slot; then the request is served
+	require.Eventually(t, func() bool { return slots() == 0 }, 5*time.Second, 5*time.Millisecond)
+	r, _, err = c.Page(context.Background(), a.p.ID(), req(1))
+	require.NoError(t, err)
+	require.Equal(t, types.TrustBaseStatusOK, r.Status)
+	require.Eventually(t, func() bool { return slots() == 0 }, 5*time.Second, 5*time.Millisecond) // its handler has released
 
 	// an oversize frame is refused before allocation and never served
 	s, err := b.p.CreateStream(context.Background(), a.p.ID(), ProtocolID)
@@ -289,6 +299,7 @@ func TestOverLibp2pLimitsBusyOversizeAndSlowClients(t *testing.T) {
 	require.Equal(t, types.TrustBaseStatusInvalidRequest, got.Status)
 
 	// a garbage request body is InvalidRequest, not a hang
+	require.Eventually(t, func() bool { return slots() == 0 }, 5*time.Second, 5*time.Millisecond) // the refused stream's handler has released
 	s2, err := b.p.CreateStream(context.Background(), a.p.ID(), ProtocolID)
 	require.NoError(t, err)
 	require.NoError(t, writeFrame(s2, []byte{0x01, 0x02, 0x03}))
