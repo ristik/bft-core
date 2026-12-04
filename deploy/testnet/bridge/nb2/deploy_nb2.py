@@ -279,9 +279,10 @@ def pin_proof_vault(gen, release, erc20=None):
     temp = path.with_suffix('.tmp')
     package = release['package']
     vaults = [release['deployment']['contracts']['vault']['address']]
+    pins = {'chainId': package['chainId'], 'genesisHash': package['genesisHash'], 'vaults': vaults}
     if erc20:
-        vaults.extend(asset['vault'] for asset in erc20['assets'].values())
-    write_json(temp, {'chainId': package['chainId'], 'genesisHash': package['genesisHash'], 'vaults': vaults})
+        pins['factory'] = erc20['factory']
+    write_json(temp, pins)
     temp.chmod(0o644)
     temp.replace(path)
 

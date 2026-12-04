@@ -28,6 +28,7 @@ import time
 import urllib.error
 import urllib.request
 
+from evm_keys import keccak256
 from public_relay import Relay, ResponseTooLarge
 
 # The reads a native bridge v2 wallet builds its evidence from (bft-core#1102): certified header evidence (the companion of the child block
@@ -123,27 +124,55 @@ def _vault_proof_read(params):
     return start in (16, 16 + VAULT_SEGMENT_SIZE) and slots == list(range(start, start + len(slots)))
 
 
-def read_proof_vaults(path, chain_id, genesis_hash):
-    """Read this generation's pins. Deploy publishes the file atomically while the gateway and guards are running."""
+def child_role_slot(address):
+    return '0x' + keccak256(bytes(12) + bytes.fromhex(address[2:]) + bytes(32)).hex()
+
+
+def _issuer_role_proof(params):
+    # The preimages let the guard verify that only childRole mapping slots are exposed.
+    if len(params) != 4 or not _address(params[0]) or not _canonical_hash_selector(params[2]):
+        return False
+    keys, children = params[1], params[3]
+    return (isinstance(children, list) and 1 <= len(children) <= 2 and
+            all(_address(child) and int(child, 16) != 0 for child in children) and
+            len({child.lower() for child in children}) == len(children) and
+            keys == [child_role_slot(child) for child in children])
+
+
+def _role_lookup(params):
+    return (len(params) == 4 and _address(params[0]) and _canonical_hash_selector(params[2]) and
+            _address(params[3]) and int(params[3], 16) != 0 and params[1] == child_role_slot(params[3]))
+
+
+def read_proof_config(path, chain_id, genesis_hash):
+    """Read the generation's finalized native vault and optional v2 factory pin."""
     try:
         cfg = json.loads(path.read_text())
         if (type(cfg['chainId']) is not int or cfg['chainId'] != chain_id
                 or not _hash(genesis_hash) or not _hash(cfg['genesisHash'])
                 or cfg['genesisHash'].lower() != genesis_hash.lower()):
-            return frozenset()
+            return frozenset(), None
         vaults = cfg['vaults']
-        if not isinstance(vaults, list) or not all(_address(vault) for vault in vaults):
-            return frozenset()
-        return frozenset(vault.lower() for vault in vaults)
+        factory = cfg.get('factory')
+        if (not isinstance(vaults, list) or not all(_address(vault) for vault in vaults)
+                or factory is not None and (not _address(factory) or int(factory, 16) == 0)):
+            return frozenset(), None
+        return frozenset(vault.lower() for vault in vaults), factory and factory.lower()
     except (OSError, ValueError, KeyError, TypeError):
-        return frozenset()
+        return frozenset(), None
+
+
+def read_proof_vaults(path, chain_id, genesis_hash):
+    return read_proof_config(path, chain_id, genesis_hash)[0]
 
 
 # The exact parameters of each wallet evidence read besides eth_getLogs (check_log_filter); a refusal names the accepted shape.
 EVIDENCE_PARAMS = {
     'eth_getStorageAt': ('[B1 registry, imported tip slot, {blockHash, requireCanonical: true}]', _b1_tip_read),
     'eth_getProof': ('[payer, [], {blockHash, requireCanonical: true}] or [pinned NB2 vault, accounting slots '
-                     'or a live ID slot prefix, {blockHash, requireCanonical: true}]', _vault_proof_read),
+                     'or a live ID slot prefix, {blockHash, requireCanonical: true}] or [pinned factory, child role keys, '
+                     '{blockHash, requireCanonical: true}, corresponding child addresses]',
+                     lambda p: _vault_proof_read(p) or _issuer_role_proof(p)),
     'eth_getBlockByHash': ('[blockHash, false]', lambda p: len(p) == 2 and _hash(p[0]) and p[1] is False),
     'eth_getBlockReceipts': ('[blockHash] or [hex block number]', lambda p: len(p) == 1 and (_hash(p[0]) or _quantity(p[0]) is not None)),
     'eth_getRawTransactionByBlockHashAndIndex': ('[blockHash, hex transaction index]',
@@ -217,6 +246,7 @@ class Limiter:
 def guard_limits(server):
     """A validator's execution guard: the limits of GUARD_RPC_LIMIT and GUARD_HEAVY_LIMIT."""
     server.rpc_limit, server.heavy_limit = Limiter(*GUARD_RPC_LIMIT), Limiter(*GUARD_HEAVY_LIMIT)
+    server.role_limit = Limiter(24, 32, 24, 32)
 
 
 def upstream(url, payload=None, content_type='application/json'):
@@ -243,13 +273,50 @@ class Server(http.server.HTTPServer):
         self.rpc_limit = Limiter(*RPC_LIMIT)
         self.heavy_limit = Limiter(*HEAVY_LIMIT)   # HEAVY_METHODS, in addition to rpc_limit
         self.agg_limit = Limiter(*AGG_LIMIT)
+        self.role_limit = Limiter(2, 8, 24, 32)
+        self.role_cache = collections.OrderedDict()
+        self.role_lock = threading.Lock()
         self.requests = self.errors = self.agg_requests = self.agg_errors = 0
 
-    def proof_vault_pinned(self, vault):
+    def proof_config(self):
         if self.proof_vault_file is None:
+            return frozenset(), None
+        return read_proof_config(self.proof_vault_file, self.relay.chain_id, self.relay.genesis_hash)
+
+    def proof_vault(self, vault, block, ip, *, guard):
+        vaults, factory = self.proof_config()
+        address = vault.lower()
+        if address in vaults:
+            return True
+        if factory is None:
             return False
-        pins = read_proof_vaults(self.proof_vault_file, self.relay.chain_id, self.relay.genesis_hash)
-        return vault.lower() in pins
+        registered = (factory, address)
+        missing = (*registered, block['blockHash'].lower())
+        with self.role_lock:
+            for key in (registered, missing):
+                cached = self.role_cache.get(key)
+                if cached and time.monotonic() < cached[1]:
+                    self.role_cache.move_to_end(key)
+                    return cached[0]
+        if not self.role_limit.allowed(ip):
+            return None
+        params = [factory, child_role_slot(address), block]
+        if guard:
+            reply = self.relay.call('eth_getStorageAt', params, max_bytes=1024, finalized_block=block['blockHash'])
+        else:
+            reply = self.relay.call('eth_getStorageAt', [*params, address], max_bytes=1024)
+        role = reply.get('result')
+        if not _hash(role):
+            raise ValueError('issuer role word unavailable')
+        authorized = int(role, 16) == 3
+        # A registered vault's role is immutable. A refusal only describes the queried block.
+        key = registered if authorized else missing
+        with self.role_lock:
+            self.role_cache[key] = (authorized, time.monotonic() + (300 if authorized else 2))
+            self.role_cache.move_to_end(key)
+            if len(self.role_cache) > 1024:
+                self.role_cache.popitem(last=False)
+        return authorized
 
     def process_request(self, sock, address):
         sock.settimeout(5)
@@ -274,6 +341,7 @@ class Server(http.server.HTTPServer):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     methods, large_methods = PUBLIC, LARGE_METHODS
+    execution_guard = False
 
     def log_filter(self, params):
         check_log_filter(params)
@@ -331,6 +399,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not isinstance(body.get('id'), (str, int, type(None))):
                 raise ValueError('id')
             method, params = body['method'], body.get('params', [])
+            role_read = False
             if method == 'eth_getLogs':
                 try:
                     self.log_filter(params)
@@ -338,14 +407,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.reply(400, {'error': f'eth_getLogs: {e} (one address; blockHash, or numeric fromBlock..toBlock of at most {LOG_BLOCK_RANGE} blocks)'})
             elif method in EVIDENCE_PARAMS:
                 shape, ok = EVIDENCE_PARAMS[method]
-                if not ok(params):
+                role_read = method == 'eth_getStorageAt' and self.execution_guard and _role_lookup(params)
+                if not role_read and not ok(params):
                     return self.reply(400, {'error': f'{method}: params must be exactly {shape}'})
-                if method == 'eth_getProof' and params[1] and not self.server.proof_vault_pinned(params[0]):
-                    return self.reply(400, {'error': 'eth_getProof: vault is not pinned for this generation'})
+                if role_read:
+                    if params[0].lower() != self.server.proof_config()[1]:
+                        return self.reply(400, {'error': 'issuer factory is not pinned for this generation'})
+                    if not self.server.role_limit.allowed(ip):
+                        return self.reply(429, {'error': 'issuer role lookup rate limit'})
             if method in HEAVY_METHODS and not self.server.heavy_limit.allowed(ip):
                 return self.reply(429, {'error': f'rate limit ({method})'})
             try:
-                result = self.server.relay.call(method, params, max_bytes=MAX_RESULT_BYTES)
+                if method == 'eth_getProof' and params[1]:
+                    if len(params) == 4:
+                        if params[0].lower() != self.server.proof_config()[1]:
+                            return self.reply(400, {'error': 'issuer factory is not pinned for this generation'})
+                        if self.execution_guard:
+                            params = params[:3]
+                    else:
+                        authorized = self.server.proof_vault(params[0], params[2], ip, guard=self.execution_guard)
+                        if authorized is None:
+                            return self.reply(429, {'error': 'issuer role lookup rate limit'})
+                        if not authorized:
+                            return self.reply(400, {'error': 'eth_getProof: address is not a pinned or registered vault'})
+                if role_read:
+                    result = self.server.relay.call(method, params[:3], max_bytes=1024, finalized_block=params[2]['blockHash'])
+                else:
+                    result = self.server.relay.call(method, params, max_bytes=MAX_RESULT_BYTES)
                 result['id'] = body.get('id')
             except ResponseTooLarge:
                 return self.reply(413, {'error': f'{method}: the answer is above {MAX_RESULT_BYTES} bytes; ask for less (a narrower eth_getLogs window)'})
@@ -417,6 +505,7 @@ class Metrics(http.server.BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 class ExecutionHandler(Handler):
+    execution_guard = True
     """Internal access to one validator's bounded wallet RPC methods."""
     # The public gateway's duplicate check hashes the raw transaction it relays (public_relay.duplicate_hash: web3_sha3, then eth_getTransactionByHash) on
     # these guards: a pure function, internal only, as large as the transaction (bft-core#1287).
