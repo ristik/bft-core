@@ -13,7 +13,6 @@ import (
 
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
-	"github.com/unicitynetwork/bft-core/core/archive"
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	observation "github.com/unicitynetwork/bft-core/core/epoch/observation"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
@@ -452,17 +451,17 @@ func TestStatusSummaryNamesACertifiedBase(t *testing.T) {
 	require.NotContains(t, operatorStatusSummary(s), "CERTIFIED BASE")
 }
 
-// Every start of a node that started from a base marks the archive it is given before anything else is written to it; others stay unmarked.
-func TestAFollowOnlyNodesArchiveIsMarkedAtEveryStart(t *testing.T) {
-	for _, followOnly := range []bool{false, true, true} {
-		dir := filepath.Join(t.TempDir(), "archive")
-		store, err := openShardArchive(dir, followOnly)
-		require.NoError(t, err)
-		require.NotNil(t, store)
-		partial, err := archive.PartialHistory(dir)
-		require.NoError(t, err)
-		require.Equal(t, followOnly, partial)
+// A node that started from a base marks the archive it is given at every start, before the archive's server exists and before any restore.
+// (The order inside shardNodeRun is not visible to a test of its parts.)
+func TestShardNodeRunMarksAFollowOnlyNodesArchiveFirst(t *testing.T) {
+	raw, err := os.ReadFile("shard_node_run.go")
+	require.NoError(t, err)
+	src, last := string(raw), 0
+	for _, step := range []string{"followOnly, err := followCertifiedBase(", "archiveLocal, e = archive.Open(flags.ArchiveStore)", "if followOnly {\n\t\t\t\tif e = archiveLocal.MarkPartialHistory()",
+		"archivewiring.NewServer(archiveLocal", "restorer.Base = &archivewiring.CertifiedBase{"} {
+		require.Equal(t, 1, strings.Count(src, step), step)
+		at := strings.Index(src, step)
+		require.Greater(t, at, last, step)
+		last = at
 	}
-	_, err := openShardArchive(filepath.Join(t.TempDir(), "no", "parent"), true)
-	require.Error(t, err)
 }

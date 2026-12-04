@@ -8,7 +8,6 @@ import (
 	"time"
 
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
-	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/epoch/shard"
@@ -154,17 +153,4 @@ func followCertifiedBase(journal *configuredprogress.Store, q3 bool, role *shard
 		log.Info("this node only follows", "reason", reason)
 	}
 	return true, nil
-}
-
-// openShardArchive opens the node's archive. A node that started from a certified base marks it before anything is written to it, on every
-// start, so that the mark is there whichever directory the command names.
-func openShardArchive(dir string, followOnly bool) (*archive.Store, error) {
-	store, err := archive.Open(dir)
-	if err != nil || !followOnly {
-		return store, err
-	}
-	if err := store.MarkPartialHistory(); err != nil {
-		return nil, fmt.Errorf("marking the archive %s as one without the full history: %w", dir, err)
-	}
-	return store, nil
 }

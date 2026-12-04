@@ -1297,9 +1297,14 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if e != nil {
 				return fmt.Errorf("checking archive subject: %w", e)
 			}
-			archiveLocal, e = openShardArchive(flags.ArchiveStore, followOnly)
+			archiveLocal, e = archive.Open(flags.ArchiveStore)
 			if e != nil {
 				return fmt.Errorf("opening archive: %w", e)
+			}
+			if followOnly {
+				if e = archiveLocal.MarkPartialHistory(); e != nil { // at every start, before anything else is written to it, whichever directory the command names
+					return fmt.Errorf("marking the archive %s as one without the full history: %w", flags.ArchiveStore, e)
+				}
 			}
 			archiveAllowed, e = shardPeers(peer, shardConf.Validators)
 			if e != nil {
