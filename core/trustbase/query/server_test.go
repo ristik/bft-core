@@ -259,7 +259,7 @@ func TestOverLibp2pLimitsBusyOversizeAndSlowClients(t *testing.T) {
 	// MaxPerPeer 1 makes every request race for the one slot, so the test orders them through the server's own count
 	// instead of timing: a poll sent before the held stream's handler ran took the slot itself, the held stream got
 	// Busy and no poll ever saw Busy; a request sent right after a response met the previous handler still releasing
-	// (1 run in 100 on four busy cores, with the libp2p before 0.44 as with 0.49). Timeout only bounds the held stream.
+	// (1 run in 100 on four busy cores, with the libp2p before 0.44 as with 0.49). Timeout only bounds the held stream, whose deadline this test does not assert.
 	srv := newServer(t, store(t, es, 3), Config{MaxPerPeer: 1, Timeout: 2 * time.Second})
 	srv.Register(a.p)
 	c := &Client{Peer: b.p}
@@ -270,7 +270,7 @@ func TestOverLibp2pLimitsBusyOversizeAndSlowClients(t *testing.T) {
 	}
 
 	// one in-flight request per peer: a second concurrent stream from the same peer is Busy
-	held, err := b.p.CreateStream(context.Background(), a.p.ID(), ProtocolID) // opened, never written: occupies the slot until the deadline
+	held, err := b.p.CreateStream(context.Background(), a.p.ID(), ProtocolID) // the handler takes the slot and holds it until the stream is reset or its Timeout
 	require.NoError(t, err)
 	_, err = held.Write([]byte{0x05}) // a frame head with no body: the handler is reading and holds the slot
 	require.NoError(t, err)

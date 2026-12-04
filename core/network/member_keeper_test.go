@@ -65,6 +65,9 @@ func TestAMemberThatCannotBeDialledIsReachedOverItsOwnOutboundConnection(t *test
 	keeper.Set(ctx, []peer.ID{host.ID()})
 	go keeper.Maintain(ctx, MaintainConfig{Interval: 100 * time.Millisecond, RapidWindow: time.Minute, DialTimeout: 2 * time.Second})
 	require.Eventually(t, func() bool { return len(keeper.Disconnected()) == 0 }, 5*time.Second, 20*time.Millisecond)
+	// the joiner has its side of the connection; the host must have accepted it too, or its stream dials the unreachable
+	// address instead of using the connection (what the test proves is the use of that connection, not how fast it is accepted)
+	require.Eventually(t, func() bool { return host.host.Network().Connectedness(joiner.ID()) == libp2pnetwork.Connected }, 5*time.Second, 5*time.Millisecond)
 	took, err := reach(ctx, host, joiner.ID(), time.Second)
 	require.NoError(t, err, "the host reaches the joiner over the joiner's own connection")
 	t.Logf("host to joiner over the inbound connection: %s", took)

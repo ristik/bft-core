@@ -142,6 +142,11 @@ func newPeer(ctx context.Context, conf *PeerConfiguration, log *slog.Logger, pro
 	if err != nil {
 		return nil, err
 	}
+	// Before the DHT's dial moved after the start, its Connect put these addresses in the peerstore during libp2p.New. Callers open
+	// streams to a bootstrap peer by ID as soon as NewPeer returns (without BootstrapConnect), so they must be there before it does.
+	for _, bp := range bootstrapPeers(conf.BootstrapPeers, h.ID()) {
+		h.Peerstore().AddAddrs(bp.ID, bp.Addrs, peerstore.TempAddrTTL)
+	}
 	// The host is started: let the DHT dial the bootstrap peers now (Bootstrap re-runs its low-peers routine).
 	hostStarted.Store(true)
 	if err = kademliaDHT.Bootstrap(ctx); err != nil {
@@ -728,13 +733,12 @@ func NodeIDFromPublicKeyBytes(pubKey []byte) (peer.ID, error) {
 
 // startedBootstrapPeers returns the bootstrap peers once started is set, and none before.
 //
-// libp2p.New builds the DHT (the Routing option) before it starts the host, and the DHT dials its bootstrap peers
-// from a goroutine it launches at construction. A dial that wins that race reaches the bootstrap node before this
-// host has registered its identify handler (BasicHost.Start). The bootstrap node's identify request fails with
-// "protocols not supported: /ipfs/id/1.0.0" and is not repeated, so the node never learns that this peer speaks
-// the DHT protocol and never adds it to its routing table; the peer stays missing until the DHT's periodic
-// two-minute re-check. go-libp2p up to 0.43 hid the race: Start updated the identify snapshot a second time and
-// so pushed the protocols to every connected peer. 0.44 dropped that update (#1485).
+// libp2p.New builds the DHT (the Routing option) before it starts the host, and the DHT dials its bootstrap peers from a goroutine it
+// launches at construction. A dial that wins that race reaches the bootstrap node before this host has registered its identify handler
+// (BasicHost.Start). The bootstrap node's identify request fails with "protocols not supported: /ipfs/id/1.0.0" and is not repeated,
+// so it never learns that this peer speaks the DHT protocol and does not add it to its routing table. Before go-libp2p 0.44 the
+// handler registered a moment later was followed by a push of the protocols (the second signed peer record, made by the goroutine
+// Start launched, changed the identify snapshot); 0.44 makes the record before the first snapshot and nothing is pushed (#1485).
 func startedBootstrapPeers(started *atomic.Bool, peers []peer.AddrInfo) func() []peer.AddrInfo {
 	return func() []peer.AddrInfo {
 		if !started.Load() {
