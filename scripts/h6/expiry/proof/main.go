@@ -1,0 +1,196 @@
+package main
+
+import (
+	"bytes"
+	"crypto"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"sort"
+	"time"
+
+	"go.etcd.io/bbolt"
+
+	"github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-go-base/types"
+)
+
+func main() {
+	if len(os.Args) != 5 || (os.Args[3] != "freeze" && os.Args[3] != "commit" && os.Args[3] != "abort") {
+		fmt.Fprintln(os.Stderr, "usage: h6-proof <db-snapshot> <genesis-trust-base> <freeze|commit|abort> <out.json>")
+		os.Exit(2)
+	}
+	if err := capture(os.Args[1], os.Args[2], os.Args[3], os.Args[4]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func capture(snapshot, trust, kind, output string) error {
+	rawTrust, err := os.ReadFile(trust)
+	if err != nil {
+		return err
+	}
+	var tb types.RootTrustBaseV1
+	if err := json.Unmarshal(rawTrust, &tb); err != nil {
+		return err
+	}
+	db, err := bbolt.Open(snapshot, 0400, &bbolt.Options{ReadOnly: true, Timeout: time.Second})
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var head *storage.ExecutedBlock
+	var carried [][]byte
+	if err := db.View(func(tx *bbolt.Tx) error {
+		bucket := tx.Bucket([]byte("blocks"))
+		if bucket == nil {
+			return errors.New("snapshot has no blocks")
+		}
+		var seen []storage.ExecutedBlock
+		if err := bucket.ForEach(func(_ []byte, raw []byte) error {
+			var b storage.ExecutedBlock
+			if err := types.Cbor.Unmarshal(raw, &b); err != nil {
+				return err
+			}
+			seen = append(seen, b)
+			return nil
+		}); err != nil {
+			return err
+		}
+		for i := range seen {
+			b := &seen[i]
+			control := b.ShardState.Control
+			if b.CommitQc == nil || control == nil {
+				continue
+			}
+			r, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
+			if err == nil && r.Kind == kind && (head == nil || b.GetRound() > head.GetRound()) {
+				head = b
+			}
+		}
+		if head != nil {
+			for i := range seen {
+				b := &seen[i]
+				if b.GetRound() == head.ShardState.Control.OrderedRound && b.BlockData.Payload != nil {
+					records := b.BlockData.Payload.HandoffRecords
+					if len(records) > 0 && bytes.Equal(records[0], head.ShardState.Control.RecordBytes) {
+						carried = records
+					}
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if head == nil {
+		return fmt.Errorf("snapshot has no committed %s", kind)
+	}
+	c := head.ShardState.Control
+	r, err := storage.DecodeOrderedHandoffRecord(c.RecordBytes)
+	if err != nil {
+		return err
+	}
+	if c.CommitDeadlineRounds != 24 || c.CommitExpiryRound == 0 || c.Epoch != 1 || r.Network != uint64(tb.NetworkID) {
+		return errors.New("the commitment lacks the epoch-1 expiry rule or does not match the pinned trust base")
+	}
+	tree, _, err := head.ShardState.UnicityTree(crypto.SHA256)
+	if err != nil {
+		return err
+	}
+	path, err := tree.Certificate(handoffstate.D4ControlPartition)
+	if err != nil {
+		return err
+	}
+	boundRoot, err := handoff.ControlRoot(c, path)
+	if err != nil {
+		return err
+	}
+	q := head.CommitQc
+	round := head.GetRound()
+	seal := q.LedgerCommitInfo
+	if seal == nil || q.VoteInfo == nil || seal.RootChainRoundNumber != round || q.GetParentRound() != round || q.GetRound() != round+1 ||
+		seal.NetworkID != tb.NetworkID || seal.Epoch != tb.Epoch || q.VoteInfo.Epoch != tb.Epoch || !bytes.Equal(seal.Hash, boundRoot) ||
+		!bytes.Equal(head.RootHash, boundRoot) {
+		return errors.New("commit QC does not authenticate the selected control and carrier")
+	}
+	if err := q.VerifyScheme(&tb, votesig.Config{Scheme: votesig.SchemeLegacy, Network: uint64(tb.NetworkID), UTB: true}); err != nil {
+		return fmt.Errorf("verify old committee QC: %w", err)
+	}
+	names := make([]string, 0, len(q.Signatures))
+	for name := range q.Signatures {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	proofBytes, err := types.Cbor.Marshal([]any{c, path, q})
+	if err != nil {
+		return err
+	}
+	out := map[string]any{
+		"network": r.Network, "epoch": r.Epoch, "attempt": r.Attempt, "phase": c.Phase, "kind": r.Kind,
+		"frozenId": hex.EncodeToString(r.FrozenID), "frozenParent": hex.EncodeToString(c.FrozenParent),
+		"nextBodyId": hex.EncodeToString(r.NextBodyID), "recordId": hex.EncodeToString(r.ID()),
+		"orderedRound": r.OrderedRound, "committedRound": round, "qcRound": q.GetRound(),
+		"expiryRound": c.CommitExpiryRound, "deadline": c.CommitDeadlineRounds, "protected": c.ProtectedBlocks,
+		"outcome": storage.HandoffTerminalOutcome(c), "commitSigners": names, "record": c.RecordBytes, "carriedRecords": carried,
+		"proofCBOR": proofBytes, "controlRoot": hex.EncodeToString(boundRoot),
+	}
+	if state, err := registry.DecodeRootState(c.VR); err == nil {
+		out["backoffAttempt"] = state.Backoff.Attempt
+		out["stagedResult"] = fmt.Sprintf("0x%x", state.StagedResult)
+	}
+	pos, err := rootrecords.DecodeState(c.Pos)
+	if err != nil {
+		return err
+	}
+	var records []rootrecords.Record
+	if err := db.View(func(tx *bbolt.Tx) error {
+		b := tx.Bucket([]byte("metadata"))
+		if b == nil || pos.Count > 1024 {
+			return errors.New("unexpected root record store")
+		}
+		for i := uint64(0); i < pos.Count; i++ {
+			key := binary.BigEndian.AppendUint64([]byte("p85/record/"), i)
+			var record rootrecords.Record
+			if err := types.Cbor.Unmarshal(b.Get(key), &record); err != nil {
+				return err
+			}
+			records = append(records, record)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := rootrecords.Verify(records); err != nil {
+		return err
+	}
+	if len(records) > 0 && records[len(records)-1].ID != pos.Tip {
+		return errors.New("root records do not match the authenticated tip")
+	}
+	out["rootRecords"] = records
+	out["pendingHandoffs"] = pos.Pending
+	for key, shard := range head.ShardState.States {
+		if shard.LastCR == nil {
+			continue
+		}
+		raw, err := types.Cbor.Marshal(shard.LastCR)
+		if err != nil {
+			return err
+		}
+		out[fmt.Sprintf("partition%dLastCertificate", key.PartitionID)] = raw
+	}
+	data, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(output, append(data, '\n'), 0644)
+}
