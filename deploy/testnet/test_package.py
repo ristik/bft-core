@@ -2346,113 +2346,112 @@ class NB2Release(unittest.TestCase):
             release = self.build(gen, artifacts, deployment)
         self.assertEqual(release['package']['rpcUrl'], rpc_url)
 
-    def test_native_and_wuct_bind_verified_spacing_for_the_wallet_including_zero(self):
-        from bridge_receipts import CHILD_ROLES, digest as emitter_digest, factory_pair, rule_id
+    def test_issuer_profile_uses_only_the_finalized_network_and_reusable_calibration(self):
+        from bridge_receipts import ERC20_BUILD, RULE_URETH_RELEASES, digest as emitter_digest, emitters, factory_plan, native_plan, release_digest, rule_id
         m = self.module()
         import publish_admission
 
-        def assert_wallet_binding(release):
-            binding = release['admissionEnvelope']['binding']
-            self.assertIs(type(binding['sealSpacingBlocks']), int)
-            self.assertEqual(binding['sealSpacingBlocks'], release['pins']['sealSpacingBlocks'])
-            self.assertEqual(binding['admissionBoundsSha256'], m.b1_admission.digest(None))
-
         with tempfile.TemporaryDirectory() as tmp:
             gen, art, graph = self.generation(tmp)
-            manifest = gen/'manifest.json'
-            package = json.loads(manifest.read_text())
-            genesis = package['genesis_hash']
-            factory, token = ('0x' + f'{i:02x}' * 20 for i in (1, 2))
-            factory_runtime, token_runtime, vault_runtime, recovery_runtime, block_hash = (
-                '0x' + f'{i:02x}' * 32 for i in range(1, 6))
-            nodes = {'ERC20BridgeFactory': {'runtimeCodeHash': factory_runtime}, token: {'address': token, 'runtimeCodeHash': token_runtime},
-                     'ERC20BridgeVerifier': {}, 'ERC20FlatLineage': {}}
-            planned = {'factory': factory, 'plan': {'artifactKeccak': {
-                'WUCT': [token_runtime] * 2, 'ERC20BridgeVault': [vault_runtime] * 2,
-                'ERC20BridgeRecovery': [recovery_runtime] * 2,
-            }}}
-            pair = factory_pair(planned, token)
-            vault, recovery = pair['vault'], pair['recovery']
-            generation = '0x' + '66'*32
-            gamma = bytes.fromhex('54' + token[2:] + '5820' + generation[2:] + '5820' + '33'*32)
-            assets = {token: {'vault': vault, 'recovery': recovery, 'block': 12, 'blockHash': block_hash, 'activationTx': block_hash,
-                              'vaultRuntimeHash': vault_runtime, 'recoveryRuntimeHash': recovery_runtime, 'gamma': '0x'+gamma.hex(),
-                              'childRoles': dict(CHILD_ROLES),
-                              'domain': '0x'+hashlib.sha256(gamma).hexdigest()}}
-            package['artifacts']['binary_sha256'] = {}
-            graph['contracts'].update(receipts={}, registry={})
-            wallet = 'b' * 40
+            manifest = gen / 'manifest.json'
+            package = json.loads(manifest.read_bytes())
+            profile_path = gen / 'network/b1-profile.json'
+            package['config_sha256'] = {'b1-profile.json': hashlib.sha256(profile_path.read_bytes()).hexdigest()}
+            ureth = next(iter(RULE_URETH_RELEASES))
+            package['artifacts']['sources']['ureth'] = ureth
+            package['utb'] = {'genesis_id': graph['trustPin']}
+            package['nb2'] = {'seal_spacing_blocks': 11}
+            graph['deployer'] = '0x' + '99' * 20
+            plan = native_plan(graph['deployer'])
+            build = json.loads(ERC20_BUILD.read_bytes())
+            factory = factory_plan(build, graph['deployer'])
+            roles = emitters(plan, factory)
+            release_pin = release_digest(ureth)
+            block = '0x' + '25' * 32
+            graph['executionGenesis'] = package['genesis_hash']
+            graph['sealSpacing'] = 11
+            graph['contracts']['vault'].update(address=plan['addresses']['NativeBridgeVault11'],
+                constructorArgs='0x' + ''.join(f'{v:064x}' for v in (160, 1, 2, 3, 11, 0)))
+            graph['contracts']['recovery']['address'] = plan['addresses']['NativeBridgeRecovery11']
+            graph['readbackCheckpoints'] = [{'validator': i, 'blockHash': block, 'blockNumber': 14} for i in range(1, 5)]
+            package['bridge_receipts'] = {'ruleId': rule_id(), 'pins': {'digest': emitter_digest(roles), 'release': release_pin, 'notBeforeUcTime': 0},
+                                          'emitters': [{'address': a, 'role': r} for a, r in roles], 'native': plan, 'erc20': factory}
+            manifest.write_text(json.dumps(package))
+            (gen / 'compose.yaml').write_text(json.dumps({'services': self.services()}))
+            premerge = '5bf66e3b34089542fb50321abdf1f75c15bc4d78'
             image = json.loads((art / 'bridge-images.json').read_bytes())
-            image['sources']['native-bridge-plugins'] = wallet
+            image['sources']['contracts'] = premerge
             (art / 'bridge-images.json').write_text(json.dumps(image))
-            native_entries = [(graph['contracts'][role]['address'], f'native-{role}') for role in ('vault', 'recovery')]
-            entries = native_entries + [(factory, 'erc20-factory')]
-            emitter = emitter_digest(entries)
-            package['bridge_receipts'] = {'ruleId': rule_id(), 'pins': {'digest': emitter, 'release': block_hash, 'notBeforeUcTime': 0},
-                                          'emitters': [{'address': a, 'role': r} for a, r in entries]}
-            sources = json.loads(Path(m.__file__).with_name('semantic-profile-sources-tip.json').read_bytes())
-            graph['descriptors']['build-index'] = publish_admission.build_index_digest({
-                'sources': package['artifacts']['sources'], 'binarySha256': {}, 'nodeImages': package['artifacts']['images'],
-                'bridgeImage': self.IMAGE, 'semanticProfileSources': sources})
-            graph['executionGenesis'] = genesis
-            graph['readbackCheckpoints'] = [{'validator': i, 'blockHash': block_hash, 'blockNumber': 13} for i in range(1, 5)]
-            (gen/'compose.yaml').write_text(json.dumps({'services': self.services()}))
+            native = self.build(gen, art, graph)
+            profile_hash = '0x' + '33' * 32
+            factory_hash = '0x' + 'c0' * 32
+            factory_record = {'fundingQualified': False, 'factory': factory['factory'], 'factoryRuntimeHash': factory_hash,
+                              'semanticProfile': profile_hash, 'sealSpacing': 11, 'assets': {},
+                              'nodes': {'ERC20BridgeFactory': {'address': factory['factory'], 'block': 13, 'blockHash': block,
+                                         'transaction': '0x' + '68' * 32, 'runtimeCodeHash': factory_hash}}}
+            record_path = gen / 'bridge/nb2/deployment.json'
+            record_path.write_text(json.dumps({**graph, 'erc20': factory_record}))
+            bounds = {'assetClass': 'erc20-exact', 'ordinaryAttempts': 0, 'maxRunCalls': 3, 'advanceBatch': 3,
+                      'reserveSegments': 6, 'settlementRetries': 2, 'maxCalls': 8, 'maxReplacementsPerNonce': 2,
+                      'evidenceSha256': '0x' + '84' * 32}
+            shapes = [('run', 1, 0, 0), ('run', 1, 0, 26489)]
+            shapes += [('advanceGaps', 0, g, 26489) for g in range(1, 4)]
+            shapes += [('redeemRecovered', 0, g, 26489) for g in range(3)]
+            ranges = [{'minReceiptBytes': int(receipt > 0),
+                       'max': {'entry': entry, 'operations': ops, 'pages': ops * 12, 'gaps': gaps,
+                               'calldataBytes': 100000, 'receiptBytes': receipt, 'openingBytes': ops * 25000},
+                       'execution': '1000000', 'maxGas': '4000000', 'maxSignedBytes': 101000}
+                      for entry, ops, gaps, receipt in shapes]
+            template = {'bounds': bounds, 'ranges': ranges, 'payoutLogs': [{'topics': 3, 'dataLength': 32}],
+                        'runAndGapWork': [{'ownGas': 1000000, 'coldGas': 0, 'memoryWords': 0, 'calls': []} for _ in ranges]}
+            calibration = {'schema': publish_admission.CALIBRATION_SCHEMA,
+                           'scope': {'planner': publish_admission.ISSUER_PLANNER, 'contracts': publish_admission.ISSUER_CONTRACTS, 'ureth': ureth,
+                                     'bridgeBuildSha256': publish_admission.digest(build), 'semanticProfileHash': profile_hash,
+                                     'receiptRule': rule_id(), 'sealSpacingBlocks': 11},
+                           'measurements': {name: template for name in publish_admission.ISSUER_TEMPLATES}}
 
-            for spacing in (0, 11):
-                with self.subTest(spacing=spacing):
-                    package['nb2'] = {'seal_spacing_blocks': spacing}
-                    manifest.write_text(json.dumps(package))
-                    graph['sealSpacing'] = spacing
-                    native_vault = graph['contracts']['vault']
-                    native_vault['constructorArgs'] = '0x' + ''.join(f'{v:064x}' for v in (160, 1, 2, 3, spacing, 0))
-                    native = self.build(gen, art, graph)
-                    self.assertEqual({k: native['pins'][k] for k in ('executionGenesis', 'vaultAddress', 'vaultRuntimeCodeHash', 'sealSpacingBlocks')},
-                        {'executionGenesis': genesis, 'vaultAddress': native_vault['address'],
-                         'vaultRuntimeCodeHash': native_vault['runtimeCodeHash'], 'sealSpacingBlocks': spacing})
-                    assert_wallet_binding(native)
-                    with patch.dict(native_vault, {'constructorArgs': '0x' + ''.join(f'{v:064x}' for v in (160, 1, 2, 3, 11-spacing, 0))}):
-                        with self.assertRaisesRegex(SystemExit, 'native vault deployment does not verify seal spacing'):
-                            self.build(gen, art, graph)
-                    with patch.dict(graph, {'executionGenesis': block_hash}):
-                        with self.assertRaisesRegex(SystemExit, 'different execution genesis'):
-                            self.build(gen, art, graph)
+            def publish(document=calibration):
+                raw = json.dumps(document).encode()
+                return publish_admission.issuer_network(gen, native, raw, hashlib.sha256(raw).hexdigest())
 
-                    asset_package = {**package, 'bridge_receipts': {**package['bridge_receipts'], 'erc20': planned}}
-                    manifest.write_text(json.dumps(asset_package))
-                    evidence = {'fundingQualified': False, 'factory': factory, 'factoryRuntimeHash': factory_runtime,
-                                'chainId': package['chain_id'], 'executionGenesis': genesis, 'rootPin': graph['trustPin'],
-                                'emitterDigest': emitter, 'readbackCheckpoints': graph['readbackCheckpoints'], 'assets': assets,
-                                'nodes': nodes, 'generation': generation, 'semanticProfile': block_hash, 'sealSpacing': spacing}
+            profile = publish()
+            self.assertEqual(profile['factoryBlock'], '13')
+            self.assertEqual(profile['factoryRuntimeHash'], factory_hash)
+            self.assertEqual(profile['rootGenesis'], graph['trustPin'])
+            self.assertEqual(profile['sealSpacingBlocks'], 11)
+            self.assertIs(profile['realValueAuthorized'], False)
+            self.assertNotIn('fundingQualified', profile)
+            self.assertEqual(profile['measurements']['FixedSupplyToken'], {k: v for k, v in template.items() if k != 'runAndGapWork'})
+            for wrong_scope in ('contracts', 'ureth', 'receiptRule', 'sealSpacingBlocks'):
+                with self.subTest(wrong_scope=wrong_scope), self.assertRaisesRegex(SystemExit, 'match the pinned rule'):
+                    publish({**calibration, 'scope': {**calibration['scope'], wrong_scope: 'different'}})
+            with self.assertRaisesRegex(SystemExit, 'cover both templates'):
+                publish({**calibration, 'measurements': {'FixedSupplyToken': template}})
+            with self.assertRaisesRegex(SystemExit, 'full signed call'), patch.dict(ranges[-1], {'maxSignedBytes': 100000}):
+                publish()
+            with self.assertRaisesRegex(SystemExit, 'finalized factory'), patch.dict(factory_record, {'sealSpacing': 0}):
+                record_path.write_text(json.dumps({**graph, 'erc20': factory_record}))
+                publish()
+            record_path.write_text(json.dumps({**graph, 'erc20': factory_record}))
+            with self.assertRaisesRegex(SystemExit, 'calibration digest differs'):
+                publish_admission.issuer_network(gen, native, json.dumps(calibration).encode(), '0' * 64)
 
-                    def candidate(evidence):
-                        raw = json.dumps(evidence).encode()
-                        return publish_admission.erc20_candidate(gen, native, raw, hashlib.sha256(raw).hexdigest(), token,
-                                                                native['bridge']['sources']['native-bridge-plugins'])
+    def test_published_template_limits_fit_the_issuer_publisher(self):
+        m = self.module()
+        import publish_admission
 
-                    with patch.object(publish_admission, 'verify_asset_indices', return_value=True):
-                        wuct = candidate(evidence)
-                        self.assertEqual({k: wuct['pins'][k] for k in ('executionGenesis', 'vaultAddress', 'vaultRuntimeCodeHash', 'sealSpacingBlocks')},
-                            {'executionGenesis': genesis, 'vaultAddress': vault, 'vaultRuntimeCodeHash': vault_runtime, 'sealSpacingBlocks': spacing})
-                        assert_wallet_binding(wuct)
-                        self.assertFalse(wuct['pins']['erc20']['fundingQualified'])
-                        with self.assertRaisesRegex(SystemExit, 'verified vault or factory seal spacing'):
-                            candidate({**evidence, 'sealSpacing': 11-spacing})
-                        with self.assertRaisesRegex(SystemExit, 'lacks finalized factory seal spacing'):
-                            candidate({k: v for k, v in evidence.items() if k != 'sealSpacing'})
-                        release_path = Path(tmp) / 'native.json'
-                        evidence_path = Path(tmp) / 'evidence.json'
-                        output = Path(tmp) / 'erc20.json'
-                        release_path.write_text(json.dumps(native))
-                        with patch.dict(nodes['ERC20BridgeVerifier'], {'fundingQualified': True}):
-                            evidence_path.write_text(json.dumps(evidence))
-                        evidence_sha256 = hashlib.sha256(evidence_path.read_bytes()).hexdigest()
-                        with patch.object(sys, 'argv', [
-                            'publish_admission.py', str(gen), str(release_path), str(evidence_path), str(output),
-                            '--erc20-token', token, '--evidence-sha256', evidence_sha256, '--wallet-revision', wallet,
-                        ]):
-                            with self.assertRaisesRegex(SystemExit, 'evidence must have funding disabled'):
-                                publish_admission.main()
-                        self.assertFalse(output.exists())
+        calibration = json.loads(Path(m.__file__).with_name('issuer-calibration-v1.json').read_bytes())
+        ingress = {'gas': 24_000_000, 'calldataBytes': 393_216, 'signedBytes': 524_288,
+                   'peerSignedBytes': 10_485_696, 'frameBytes': 1_048_576}
+        measurements = publish_admission.verify_issuer_measurements(calibration, calibration['scope'], ingress)
+        self.assertEqual(calibration['scope']['planner'], publish_admission.ISSUER_PLANNER)
+        self.assertEqual(measurements['FixedSupplyToken'], measurements['CappedMintToken'])
+        bounds = measurements['FixedSupplyToken']['bounds']
+        self.assertEqual(bounds['maxRunCalls'], 604)
+        self.assertEqual(bounds['maxCalls'], 1024)
+        with patch.dict(calibration['measurements']['FixedSupplyToken']['bounds'], {'maxRunCalls': 605}):
+            with self.assertRaisesRegex(SystemExit, 'incomplete issuer calibration'):
+                publish_admission.verify_issuer_measurements(calibration, calibration['scope'], ingress)
 
     def test_v2_native_release_binds_exact_review_and_block_profile(self):
         from bridge_receipts import digest as emitter_digest, rule_id
@@ -2534,7 +2533,7 @@ class NB2Release(unittest.TestCase):
             self.assertFalse(m.b1_admission.valid_bounds({**bounds, 'settlementRetries': True}, False))
             wuct_bounds = {**bounds, 'assetClass': 'erc20-exact', 'advanceBatch': 3}
             self.assertTrue(m.b1_admission.valid_bounds(wuct_bounds, True))
-            for change in ({'ordinaryAttempts': 1}, {'advanceBatch': 4}, {'maxRunCalls': 33}):
+            for change in ({'ordinaryAttempts': 1}, {'advanceBatch': 4}, {'maxRunCalls': 605}):
                 self.assertFalse(m.b1_admission.valid_bounds({**wuct_bounds, **change}, True))
             for bad_release in ({**provisional, 'realValueAuthorized': True}, {**provisional, 'fundingQualified': 0}):
                 with self.assertRaisesRegex(SystemExit, 'funding-disabled v2'):
