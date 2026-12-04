@@ -45,6 +45,7 @@ PARAM_RELEASE, PARAM_NOT_BEFORE, PARAM_DIGEST = 'bridge_receipt_release', 'bridg
 # ureth pin is not listed cannot generate a rule-bearing generation, and deploy_nb2.py refuses one.
 RULE_URETH_RELEASES = {
     'fe30ad3b7ae52e72f90d04c1e301280fce6b8cee': '2af3ca2bb0f80e3187e81de50f96dab0f8e445d2426d51a1b9837e79b2d16d1e',
+    '06434a3e0cd20d912c768dd52e55710717892f81': '2af3ca2bb0f80e3187e81de50f96dab0f8e445d2426d51a1b9837e79b2d16d1e',
 }
 
 VR = '0xff00000000000000000000000000000000000003'
