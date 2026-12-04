@@ -90,12 +90,12 @@ func Verify(bundle Bundle, old *types.RootTrustBaseV1, partition types.Partition
 }
 
 // VerifySigning is Verify by the rule of the old epoch: cfg is its signing configuration, and the commit QC of the proof must be in the
-// wire form the configuration requires. Verify is VerifySigning in the legacy scheme, for the verifiers (shard-side history stores) that
+// wire form the configuration requires. A bundle installs an epoch, so its proof must also be endorsed where the epoch's rule demands it. Verify is VerifySigning in the legacy scheme, for the verifiers (shard-side history stores) that
 // hold no signing configuration of their own.
 func VerifySigning(bundle Bundle, old *types.RootTrustBaseV1, cfg votesig.Config, partition types.PartitionID, shard types.ShardID, shardConfHash []byte) (Verified, error) {
-	v, err := handoff.VerifyOldCommitProofSigning(bundle.Proof, old, cfg)
+	v, _, err := handoff.VerifyActivationProof(bundle.Proof, old, cfg)
 	if err != nil {
-		return Verified{}, fmt.Errorf("%w: old commit: %v", ErrBundle, err)
+		return Verified{}, fmt.Errorf("%w: old commit: %w", ErrBundle, err)
 	}
 	verified := handoffmodel.VerifiedHandoff{RecordID: v.RecordID[:], Root: v.StateRoot[:],
 		ControlDigest: v.ControlDigest[:], OrderRound: v.OrderRound,

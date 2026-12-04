@@ -49,7 +49,9 @@ type Options struct {
 	// EVMT2 is the EVM shard's T2 timeout; zero keeps the fixture's 2.5 s. A test that needs a recovery path to finish well before a T2 repeat is eligible widens it.
 	EVMT2 time.Duration
 	// UTB makes the activation's protocol tuple the envelope-version-3 one (q3format.Q3ConfigUTB).
-	UTB             bool
+	UTB bool
+	// UTBFinal is UTB with the final-handoff endorsement rule (q3format.Q3ConfigUTBFinal): the proof carries the endorsement in a second certificate.
+	UTBFinal        bool
 	Weights         []uint64 // successor weights in member order; four members or more
 	WeightsByNodeID bool     // assign Weights in canonical NodeID order instead of fixture order
 	CommitSealRound uint64   // the old committee's commit round (>= the ordered round 4)
@@ -133,7 +135,9 @@ type ExtraShard struct {
 // Fixture is one activation and everything that authenticates it.
 type Fixture struct {
 	// UTB says the chain is a UTB chain: its genesis epoch is a UTB epoch, every activation carries the UTB tuple and every old commit proof is endorsed.
-	UTB             bool
+	UTB bool
+	// UTBFinal says it is a chain of the final-handoff endorsement rule (with UTB).
+	UTBFinal        bool
 	Old             *types.RootTrustBaseV1
 	Genesis         [32]byte
 	OldNodes        []*testutils.TestNode
@@ -176,18 +180,58 @@ func Signers(nodes []*testutils.TestNode) map[string]abcrypto.Signer {
 	return out
 }
 
-// New builds the fixture.
 // NewHistory is a fresh history from the chain's genesis, a UTB one when the chain is.
 func (f *Fixture) NewHistory(t *testing.T) *q3format.History {
 	t.Helper()
 	h, err := q3format.NewHistory(f.Old)
 	require.NoError(t, err)
-	if f.UTB {
+	switch {
+	case f.UTBFinal:
+		h = h.WithUTBFinalGenesis()
+	case f.UTB:
 		h = h.WithUTBGenesis()
 	}
 	return h
 }
 
+// certify is the old committee's certificate of an empty block of the handoff's state in the round, which commits the round before it.
+func (f *Fixture) certify(t *testing.T, cfg votesig.Config, epoch, round uint64, signedBy int, stamp uint64, root []byte) *rctypes.QuorumCert {
+	t.Helper()
+	vote := &rctypes.RoundInfo{Version: 1, RoundNumber: round, ParentRoundNumber: round - 1, Epoch: epoch, Timestamp: stamp, CurrentRootHash: root}
+	seal := &types.UnicitySeal{Version: 1, NetworkID: Network, RootChainRoundNumber: round - 1, Epoch: epoch, Timestamp: stamp, Hash: root}
+	qc := &rctypes.QuorumCert{VoteInfo: vote, LedgerCommitInfo: seal, Signatures: map[string]hex.Bytes{}}
+	if cfg.Scheme == votesig.SchemeDomainBound {
+		vote.Timestamp = 0 // a scheme 2 vote info carries no timestamp
+		vi := votesig.VoteInfo{Epoch: vote.Epoch, Round: vote.RoundNumber, Parent: vote.ParentRoundNumber}
+		copy(vi.Exec[:], vote.CurrentRootHash)
+		vh, err := cfg.VoteInfoHash(vi)
+		require.NoError(t, err)
+		seal.PreviousHash = vh[:]
+		pv, sealBytes, _, err := rctypes.DomainBoundStatement(cfg, vote, seal, true)
+		require.NoError(t, err)
+		qc.Scheme, qc.SealSignatures = votesig.SchemeDomainBound, map[string]hex.Bytes{}
+		for _, n := range f.OldNodes[:signedBy] {
+			id := n.PeerConf.ID.String()
+			qc.Signatures[id], err = n.Signer.SignBytes(pv)
+			require.NoError(t, err)
+			qc.SealSignatures[id], err = n.Signer.SignBytes(sealBytes)
+			require.NoError(t, err)
+		}
+		return qc
+	}
+	voteHash, err := vote.Hash(crypto.SHA256)
+	require.NoError(t, err)
+	seal.PreviousHash = voteHash
+	message, err := seal.SigBytes()
+	require.NoError(t, err)
+	for _, n := range f.OldNodes[:signedBy] {
+		qc.Signatures[n.PeerConf.ID.String()], err = n.Signer.SignBytes(message)
+		require.NoError(t, err)
+	}
+	return qc
+}
+
+// New builds the fixture.
 func New(t *testing.T, o Options) *Fixture {
 	t.Helper()
 	if o.Weights == nil {
@@ -218,7 +262,8 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	require.GreaterOrEqual(t, len(o.Weights), 4)
 	f := &Fixture{FrozenParent: bytes.Clone(o.Frozen), CommitSealRound: o.CommitSealRound}
-	f.UTB = o.UTB || (o.After != nil && o.After.UTB) || (o.Chain != nil && o.Chain.UTB)
+	f.UTBFinal = o.UTBFinal || (o.After != nil && o.After.UTBFinal) || (o.Chain != nil && o.Chain.UTBFinal)
+	f.UTB = f.UTBFinal || o.UTB || (o.After != nil && o.After.UTB) || (o.Chain != nil && o.Chain.UTB)
 	o.UTB = f.UTB
 	switch {
 	case o.After != nil:
@@ -313,6 +358,9 @@ func New(t *testing.T, o Options) *Fixture {
 	cfg := q3format.Q3Config(Network, f.Genesis)
 	if o.UTB {
 		cfg = q3format.Q3ConfigUTB(Network, f.Genesis)
+	}
+	if f.UTBFinal {
+		cfg = q3format.Q3ConfigUTBFinal(Network, f.Genesis)
 	}
 	body := q3format.BodyV3{Network: Network, Epoch: bodyEpoch, EarliestActivation: aMin, Members: f.Members, RootThreshold: total*2/3 + 1,
 		StateSummary: bytes.Repeat([]byte{0x22}, 32), PredecessorHash: prior, Config: cfg}
@@ -412,38 +460,8 @@ func New(t *testing.T, o Options) *Fixture {
 	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 	stamp := types.NewTimestamp()
-	vote := &rctypes.RoundInfo{Version: 1, RoundNumber: o.CommitSealRound + 1, ParentRoundNumber: o.CommitSealRound, Epoch: oldEpoch, Timestamp: stamp, CurrentRootHash: tree.RootHash()}
-	seal := &types.UnicitySeal{Version: 1, NetworkID: Network, RootChainRoundNumber: o.CommitSealRound, Epoch: oldEpoch, Timestamp: stamp, Hash: tree.RootHash()}
-	qc := &rctypes.QuorumCert{VoteInfo: vote, LedgerCommitInfo: seal, Signatures: map[string]hex.Bytes{}}
-	if oldCfg.Scheme == votesig.SchemeDomainBound {
-		vote.Timestamp = 0 // a scheme 2 vote info carries no timestamp
-		vi := votesig.VoteInfo{Epoch: vote.Epoch, Round: vote.RoundNumber, Parent: vote.ParentRoundNumber}
-		copy(vi.Exec[:], vote.CurrentRootHash)
-		vh, err := oldCfg.VoteInfoHash(vi)
-		require.NoError(t, err)
-		seal.PreviousHash = vh[:]
-		pv, sealBytes, _, err := rctypes.DomainBoundStatement(oldCfg, vote, seal, true)
-		require.NoError(t, err)
-		qc.Scheme, qc.SealSignatures = votesig.SchemeDomainBound, map[string]hex.Bytes{}
-		for _, n := range f.OldNodes[:o.SignedBy] {
-			id := n.PeerConf.ID.String()
-			qc.Signatures[id], err = n.Signer.SignBytes(pv)
-			require.NoError(t, err)
-			qc.SealSignatures[id], err = n.Signer.SignBytes(sealBytes)
-			require.NoError(t, err)
-		}
-	} else {
-		voteHash, err := vote.Hash(crypto.SHA256)
-		require.NoError(t, err)
-		seal.PreviousHash = voteHash
-		message, err := seal.SigBytes()
-		require.NoError(t, err)
-		for _, n := range f.OldNodes[:o.SignedBy] {
-			sig, err := n.Signer.SignBytes(message)
-			require.NoError(t, err)
-			qc.Signatures[n.PeerConf.ID.String()] = sig
-		}
-	}
+	qc := f.certify(t, oldCfg, oldEpoch, o.CommitSealRound+1, o.SignedBy, stamp, tree.RootHash())
+	f.Proof = handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: control, ControlPath: path, CommitQC: qc}
 	if f.UTB { // the old committee endorses the successor entry the committed handoff implies, with the same signers as the certificate
 		chain, err := hOld.UTBUnsigned()
 		require.NoError(t, err)
@@ -451,13 +469,19 @@ func New(t *testing.T, o Options) *Fixture {
 		require.NoError(t, err)
 		unsigned, err := entry.SigBytes()
 		require.NoError(t, err)
-		qc.Envelope, qc.UTB = votesig.EnvelopeUTB, &rctypes.UTBCertificate{Unsigned: unsigned, Signatures: map[string]hex.Bytes{}}
+		endorsed := qc
+		qc.Envelope = votesig.EnvelopeUTB
+		if f.UTBFinal { // not in the certificate that commits the handoff but in one of the empty block after it
+			endorsed = f.certify(t, oldCfg, oldEpoch, o.CommitSealRound+2, o.SignedBy, stamp, tree.RootHash())
+			qc.Envelope, endorsed.Envelope = votesig.EnvelopeUTBFinal, votesig.EnvelopeUTBFinal
+			f.Proof.Endorsement = endorsed
+		}
+		endorsed.UTB = &rctypes.UTBCertificate{Unsigned: unsigned, Signatures: map[string]hex.Bytes{}}
 		for _, n := range f.OldNodes[:o.SignedBy] {
-			qc.UTB.Signatures[n.PeerConf.ID.String()], err = n.Signer.SignBytes(unsigned)
+			endorsed.UTB.Signatures[n.PeerConf.ID.String()], err = n.Signer.SignBytes(unsigned)
 			require.NoError(t, err)
 		}
 	}
-	f.Proof = handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: control, ControlPath: path, CommitQC: qc}
 	f.ProofBytes, err = types.Cbor.Marshal(f.Proof)
 	require.NoError(t, err)
 	// the old committee's certificates of the checkpoint: what the shard's last certified record becomes

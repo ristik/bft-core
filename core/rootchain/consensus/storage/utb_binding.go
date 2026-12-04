@@ -8,6 +8,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
 
 // ErrUTBBinding is returned by ProcessQc for a certificate of a UTB epoch whose trust-base endorsement is not the one the locally executed committed
@@ -120,6 +121,47 @@ func (x *BlockStore) FinalHandoff(block *rctypes.BlockData) (record handoffstate
 		return record, false, fmt.Errorf("%w: round %d is not a block of the suffix of the handoff ordered in round %d", ErrHandoffSuffix, block.Round, final.OrderedRound)
 	}
 	return final, true, nil
+}
+
+// handoffEndorsementStore is the optional durable store of endorsement certificates (votesig.Config.UTBFinal).
+type handoffEndorsementStore interface {
+	StoreHandoffEndorsement(epoch uint64, data []byte) error
+	HandoffEndorsement(epoch uint64) ([]byte, error)
+}
+
+// StoreHandoffEndorsement makes the endorsement certificate of the outgoing epoch durable: the second of the two proofs an activation needs. Every root of
+// an epoch that endorses final handoffs needs a store that can keep it, so a store without the capability is an error, not a silent loss.
+func (x *BlockStore) StoreHandoffEndorsement(qc *rctypes.QuorumCert) error {
+	store, ok := x.GetDB().(handoffEndorsementStore)
+	if !ok {
+		return fmt.Errorf("%w: the block store keeps no endorsement certificate", ErrHandoffRecord)
+	}
+	if qc == nil || qc.VoteInfo == nil || qc.UTB == nil {
+		return fmt.Errorf("%w: not an endorsement certificate", ErrHandoffRecord)
+	}
+	raw, err := basetypes.Cbor.Marshal(qc)
+	if err != nil {
+		return fmt.Errorf("encoding the endorsement certificate: %w", err)
+	}
+	return store.StoreHandoffEndorsement(qc.VoteInfo.Epoch+1, raw)
+}
+
+// HandoffEndorsement is the retained endorsement certificate of the handoff into the epoch, nil when this root holds none (always, in an epoch that does not
+// endorse final handoffs). It is evidence, not authority: whoever installs or serves it verifies it with the proof it belongs to.
+func (x *BlockStore) HandoffEndorsement(epoch uint64) (*rctypes.QuorumCert, error) {
+	store, ok := x.GetDB().(handoffEndorsementStore)
+	if !ok {
+		return nil, nil
+	}
+	raw, err := store.HandoffEndorsement(epoch)
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	qc := &rctypes.QuorumCert{}
+	if err := basetypes.Cbor.Unmarshal(raw, qc); err != nil {
+		return nil, fmt.Errorf("%w: retained endorsement certificate of epoch %d: %w", ErrHandoffRecord, epoch, err)
+	}
+	return qc, nil
 }
 
 // ErrUTBRetention is returned by ProcessQc when the endorsed entry of a committing certificate cannot be made durable. The certificate is then neither

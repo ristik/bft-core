@@ -168,7 +168,7 @@ func TestColdQuorumFinalizesTheSuccessorEntryAfterRefill(t *testing.T) {
 	require.NoError(t, qc.VerifyWith(tbs))
 	binding := storage.NewUTBBinding(tbs.SigningConfig, UTBSuccessor{State: committedHandoff{record: record, db: cold[0]}, Previous: previous}.Entry)
 	require.NoError(t, binding(qc), "the certificate carries the entry the cold root's executed state implies")
-	require.NoError(t, utbRetentionFor(finalized)(qc))
+	require.NoError(t, appendUTB(finalized, qc.UTB))
 	require.EqualValues(t, 2, finalized.Tip().Epoch, "the successor entry is finalized")
 }
 

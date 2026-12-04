@@ -93,12 +93,17 @@ func (x *ConsensusManager) checkVerifiedEpoch(entry q3format.Entry, proof handof
 	if err != nil {
 		return checkedQ3Epoch{}, fmt.Errorf("old root trust lineage: %w", err)
 	}
-	verified, err := handoff.VerifyOldCommitProofSigning(proof, old, oldSigning)
+	verified, _, err := handoff.VerifyActivationProof(proof, old, oldSigning)
 	if err != nil {
 		return checkedQ3Epoch{}, fmt.Errorf("old handoff commit proof: %w", err)
 	}
 	if !bytes.Equal(verified.RecordID[:], v.RecordID) { // the record commits to its body, boundary and control state, and the proof's QC to its root
 		return checkedQ3Epoch{}, fmt.Errorf("%w: the proof is not the one that activated the epoch", ErrNotVerifiedEpoch)
+	}
+	if oldSigning.UTBFinal {
+		if err := x.checkInstalledUTB(v.Epoch, oldSigning, proof, utb.FromProjection(entry.Projection())); err != nil {
+			return checkedQ3Epoch{}, fmt.Errorf("signed trust-base entry: %w", err)
+		}
 	}
 	first := head.ShardInfo[0]
 	if _, err := handoffdelivery.VerifySnapshot(proof, verified, head, first.Partition, first.Shard, first.ShardConfHash); err != nil {

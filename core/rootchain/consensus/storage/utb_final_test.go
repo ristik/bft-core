@@ -7,8 +7,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/types/hex"
 
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 )
 
 // finalStore is a store whose block 3 froze the handoff; H can be ordered in any later round.
@@ -183,4 +185,62 @@ func TestFinalBindingFollowsTheCertifiedBlock(t *testing.T) {
 	unknown.VoteInfo.RoundNumber = 70
 	require.Error(t, b(unknown), "the certified block is recovered first")
 	require.NotErrorIs(t, b(unknown), ErrUTBBinding)
+}
+
+// The certificate that carries the endorsement is durable, whole, before it is applied: a failure leaves it unapplied, and a crash right after the write
+// finds it. The certificate that commits the handoff is not stored there, and of two endorsement certificates the first is kept.
+func TestTheEndorsementCertificateIsDurableBeforeItIsApplied(t *testing.T) {
+	f := newFinalStore(t)
+	entry := []byte{1, 2, 3}
+	f.SetUTBBinding(NewUTBFinalBinding(f.Block, func(b *rctypes.BlockData) ([]byte, error) {
+		if _, ok, err := f.FinalHandoff(b); err != nil || !ok {
+			return nil, err
+		}
+		return entry, nil
+	}))
+	fail := errors.New("disk full")
+	var failing error = fail
+	f.SetUTBRetention(func(qc *rctypes.QuorumCert) error {
+		require.Less(t, f.GetHighQc().GetRound(), qc.GetRound(), "before the certificate is inserted")
+		if failing != nil {
+			return failing
+		}
+		return f.StoreHandoffEndorsement(qc)
+	})
+	endorsed := func(round uint64) *rctypes.QuorumCert {
+		qc := f.qc(round)
+		qc.Envelope = votesig.EnvelopeUTBFinal
+		qc.UTB = &rctypes.UTBCertificate{Unsigned: entry, Signatures: map[string]hex.Bytes{"a": bytes.Repeat([]byte{byte(round)}, 65)}}
+		return qc
+	}
+	f.add(4, 3, f.commitRecord(4))
+	f.add(5, 4)
+	_, err := f.ProcessQc(f.qc(5))
+	require.NoError(t, err, "the commit of the handoff needs no endorsement")
+	none, err := f.HandoffEndorsement(2)
+	require.NoError(t, err)
+	require.Nil(t, none)
+
+	f.add(6, 5)
+	first := endorsed(6)
+	_, err = f.ProcessQc(first)
+	require.ErrorIs(t, err, ErrUTBRetention)
+	require.ErrorIs(t, err, fail)
+	require.EqualValues(t, 5, f.GetHighQc().GetRound(), "the certificate is not applied")
+	failing = nil
+	_, err = f.ProcessQc(first)
+	require.NoError(t, err)
+	f.add(7, 6)
+	bare, second := f.qc(7), endorsed(7)
+	_, err = f.ProcessQc(second)
+	require.NoError(t, err)
+
+	got, err := f.HandoffEndorsement(2)
+	require.NoError(t, err)
+	want, err := types.Cbor.Marshal(first)
+	require.NoError(t, err)
+	raw, err := types.Cbor.Marshal(got)
+	require.NoError(t, err)
+	require.Equal(t, want, raw)
+	require.Error(t, f.StoreHandoffEndorsement(bare), "a certificate without the endorsement is not one")
 }

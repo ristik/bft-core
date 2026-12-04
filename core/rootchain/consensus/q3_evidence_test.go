@@ -45,7 +45,7 @@ func sourceOf(t *testing.T, f *q3fixture.Fixture) fixtureSource {
 func TestTheActivationEvidenceOfACommittedHandoffIsTheLinkTheHistoryAuthenticates(t *testing.T) {
 	for name, opts := range map[string]q3fixture.Options{"root-only": {}, "coupled": {Assignment: true}} {
 		f := q3fixture.New(t, opts)
-		link, head, candidate, err := q3ActivationEvidence(sourceOf(t, f), f.Claim.Epoch)
+		link, head, candidate, err := q3ActivationEvidence(sourceOf(t, f), f.Claim.Epoch, nil)
 		require.NoError(t, err, name)
 		require.Equal(t, f.Evidence, link.Evidence, name)
 		require.Equal(t, f.ProofBytes, link.Proof, name+": the commit proof is the retained record, control state, path and QC")
@@ -79,7 +79,7 @@ func TestTheActivationEvidenceRefusesWhatIsNotTheCommittedV3Handoff(t *testing.T
 		t.Helper()
 		s := good
 		mutate(&s)
-		_, _, _, err := q3ActivationEvidence(s, epoch)
+		_, _, _, err := q3ActivationEvidence(s, epoch, nil)
 		require.ErrorIs(t, err, ErrNoQ3Evidence, name)
 	}
 	refused("another successor epoch than the checkpoint's", func(*fixtureSource) {}, f.Claim.Epoch+1)
@@ -99,7 +99,7 @@ func TestTheActivationEvidenceRefusesWhatIsNotTheCommittedV3Handoff(t *testing.T
 	refused("no retained readiness receipts", func(s *fixtureSource) { s.receipts = nil }, f.Claim.Epoch)
 	refused("receipts that are not a canonical set", func(s *fixtureSource) { s.receipts = []byte{0x80} }, f.Claim.Epoch)
 
-	_, _, _, err := q3ActivationEvidence(good, f.Claim.Epoch)
+	_, _, _, err := q3ActivationEvidence(good, f.Claim.Epoch, nil)
 	require.NoError(t, err, "the control")
 
 	// a manager that is not wired to a verified Q3 history has no evidence to give

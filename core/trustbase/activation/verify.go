@@ -67,7 +67,7 @@ func (vf Verifier) VerifyActivation(_ context.Context, prior trusthistorystore.R
 			return fmt.Errorf("%w: %v", trusthistorystore.ErrProof, err)
 		}
 	}
-	v, err := handoff.VerifyOldCommitProofSigning(p, old, cfg)
+	v, _, err := handoff.VerifyActivationProof(p, old, cfg)
 	if err != nil {
 		return fmt.Errorf("%w: %v", trusthistorystore.ErrProof, err)
 	}

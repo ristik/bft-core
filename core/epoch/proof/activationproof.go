@@ -214,7 +214,7 @@ func ShardTransition(prev *Lineage, step Step, partition types.PartitionID, shar
 	if err != nil {
 		return Transition{}, errors.Join(ErrLineage, err)
 	}
-	rec, err := handoff.VerifyOldCommitProofSigning(step.Proof, old, oldSigning)
+	rec, _, err := handoff.VerifyActivationProof(step.Proof, old, oldSigning)
 	if err != nil || !bytes.Equal(rec.RecordID[:], verified.RecordID) {
 		return Transition{}, fmt.Errorf("%w: the proof is not the one that activated epoch %d", ErrLineage, step.Epoch)
 	}

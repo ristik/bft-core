@@ -106,17 +106,47 @@ func utbBindingFor(cfgOf func(uint64) (votesig.Config, error), blocks *storage.B
 	}
 }
 
-// utbRetentionFor appends the signed entry a committing certificate carries to the permanent store. The store verifies it strictly from its own
-// predecessor, so an entry that does not extend the finalized chain is refused here and the certificate is not applied.
-func utbRetentionFor(store *utbstore.Store) storage.UTBRetention {
+// utbRetentionFor is what a block store does with a certificate that carries an endorsement before it applies it. By the committing-vote rule the
+// certificate commits the handoff, and its entry is appended to the permanent store at once. By the final rule the certificate itself is kept, as the
+// second proof of the activation: the entry is published by the installation, when both proofs are durable (retainInstalledUTB).
+func utbRetentionFor(cfgOf func(uint64) (votesig.Config, error), blocks *storage.BlockStore, store *utbstore.Store) storage.UTBRetention {
 	return func(qc *drctypes.QuorumCert) error {
-		signed, err := utb.Signed(qc.UTB.Unsigned, qc.UTB.Signatures)
-		if err != nil {
+		cfg, err := cfgOf(qc.VoteInfo.Epoch)
+		switch {
+		case err != nil:
 			return err
+		case cfg.UTBFinal:
+			return blocks.StoreHandoffEndorsement(qc)
+		case store == nil:
+			return nil
 		}
-		_, err = store.Append(signed)
+		return appendUTB(store, qc.UTB)
+	}
+}
+
+// appendUTB appends the signed entry of an endorsement to the permanent store. The store verifies it strictly from its own predecessor, so an entry that
+// does not extend the finalized chain is refused here.
+func appendUTB(store *utbstore.Store, endorsement *drctypes.UTBCertificate) error {
+	signed, err := utb.Signed(endorsement.Unsigned, endorsement.Signatures)
+	if err != nil {
 		return err
 	}
+	_, err = store.Append(signed)
+	return err
+}
+
+// handoffEndorsement is the endorsement certificate a package for the activation of the epoch carries: the retained one when the epoch before it endorses
+// final handoffs, handoff.ErrNotEndorsed while there is none (nothing is served or installed then), and nil for any other epoch.
+func (x *ConsensusManager) handoffEndorsement(epoch uint64) (*drctypes.QuorumCert, error) {
+	cfg, err := x.trustBaseStore.SigningConfig(epoch - 1)
+	if err != nil || !cfg.UTBFinal {
+		return nil, err
+	}
+	qc, err := x.blockStore().HandoffEndorsement(epoch)
+	if err == nil && qc == nil {
+		err = handoff.ErrNotEndorsed
+	}
+	return qc, err
 }
 
 var (
@@ -129,16 +159,38 @@ var (
 // retainInstalledUTB is the installer's side of the endorsement: when the old epoch is a UTB epoch, the verified old commit proof must carry the old
 // committee's endorsement of exactly the entry the installed epoch implies (derived from the verified body or history entry and the finalized entry of
 // the old epoch), and that entry is made durable in the permanent store before the epoch is installed. The proof was already verified, strictly, by
-// handoff.VerifyOldCommitProofSigning; the store verifies the entry again from its own predecessor.
+// handoff.VerifyActivationProof; the store verifies the entry again from its own predecessor.
 func (x *ConsensusManager) retainInstalledUTB(oldEpoch uint64, oldSigning votesig.Config, proof handoff.OldCommitProof, facts utb.SuccessorFacts) error {
 	if !oldSigning.UTB {
 		return nil
 	}
+	if err := x.checkInstalledUTB(oldEpoch, oldSigning, proof, facts); err != nil {
+		return err
+	}
+	return appendUTB(x.utbStore, endorsementOf(oldSigning, proof))
+}
+
+// endorsementOf is the endorsement a proof carries, by the rule of the old epoch.
+func endorsementOf(oldSigning votesig.Config, proof handoff.OldCommitProof) *drctypes.UTBCertificate {
+	qc := proof.CommitQC
+	if oldSigning.UTBFinal {
+		qc = proof.Endorsement
+	}
+	if qc == nil {
+		return nil
+	}
+	return qc.UTB
+}
+
+// checkInstalledUTB is the read-only half of retainInstalledUTB: the endorsement is of the entry the handoff implies. An epoch that endorses final handoffs
+// runs it in the check of a package too, before anything of the old epoch stops.
+func (x *ConsensusManager) checkInstalledUTB(oldEpoch uint64, oldSigning votesig.Config, proof handoff.OldCommitProof, facts utb.SuccessorFacts) error {
 	if x.utbStore == nil {
 		return ErrUTBStoreMissing
 	}
-	if proof.CommitQC == nil || proof.CommitQC.UTB == nil {
-		return fmt.Errorf("%w: the commit certificate carries no endorsement", ErrUTBMismatch)
+	endorsement := endorsementOf(oldSigning, proof)
+	if endorsement == nil {
+		return fmt.Errorf("%w: the proof carries no endorsement", ErrUTBMismatch)
 	}
 	prev, err := x.utbStore.Entry(oldEpoch)
 	if err != nil {
@@ -152,8 +204,8 @@ func (x *ConsensusManager) retainInstalledUTB(oldEpoch uint64, oldSigning votesi
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(want, proof.CommitQC.UTB.Unsigned) {
+	if !bytes.Equal(want, endorsement.Unsigned) {
 		return ErrUTBMismatch
 	}
-	return utbRetentionFor(x.utbStore)(proof.CommitQC)
+	return nil
 }

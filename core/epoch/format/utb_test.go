@@ -5,8 +5,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/handoff"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // The unsigned UTB chain of a real Q3 history is the same whether it is derived from the projection every installer holds or from the activated
@@ -163,5 +166,68 @@ func TestUTBChainCommitProofsAreEndorsedWithTheHistorysEntry(t *testing.T) {
 		want, err := chain[i+1].SigBytes()
 		require.NoError(t, err)
 		require.Equal(t, want, []byte(fx.Proof.CommitQC.UTB.Unsigned), "the endorsement of epoch %d is the entry of the history", i+2)
+	}
+}
+
+// A chain that endorses final handoffs accepts an activation, new or as a reference to one it holds, only with the later endorsement certificate, and only
+// when that is of the entry the history derives. The signed entry itself is the ordinary one.
+func TestUTBFinalHistoryNeedsTheEndorsementOfItsOwnEntry(t *testing.T) {
+	first := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
+	second := q3fixture.New(t, q3fixture.Options{After: first})
+	require.True(t, second.UTBFinal)
+	genesis := first.NewHistory(t)
+	one, err := genesis.VerifyEnvelope(first.Envelope)
+	require.NoError(t, err)
+	two, err := one.VerifyEnvelope(second.Envelope)
+	require.NoError(t, err)
+	chain, err := two.UTBUnsigned()
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		f      *q3fixture.Fixture
+		before *q3format.History
+	}{{first, genesis}, {second, one}} {
+		raw, err := utb.Signed(tc.f.Proof.Endorsement.UTB.Unsigned, tc.f.Proof.Endorsement.UTB.Signatures)
+		require.NoError(t, err)
+		signed := &types.RootTrustBaseV2{}
+		require.NoError(t, types.Cbor.Unmarshal(raw, signed))
+		require.NoError(t, signed.VerifySuccessor(chain[tc.f.Claim.Epoch-2]), "the verification of released SDKs, under the old committee")
+
+		link := func(change func(p *handoff.OldCommitProof)) q3format.Envelope {
+			var p handoff.OldCommitProof
+			require.NoError(t, types.Cbor.Unmarshal(tc.f.ProofBytes, &p))
+			change(&p)
+			l := tc.f.Envelope.Links[len(tc.f.Envelope.Links)-1]
+			l.Proof, err = types.Cbor.Marshal(p)
+			require.NoError(t, err)
+			e := tc.f.Envelope
+			e.Links = []q3format.Link{l}
+			return e
+		}
+		withoutE := link(func(p *handoff.OldCommitProof) { p.Endorsement = nil })
+		// a real quorum of the old committee under an entry the handoff does not imply: what a history without the comparison would take
+		otherEntry := link(func(p *handoff.OldCommitProof) {
+			other := *chain[tc.f.Claim.Epoch-1]
+			other.EpochStart++
+			unsigned, err := other.SigBytes()
+			require.NoError(t, err)
+			p.Endorsement.UTB.Unsigned = unsigned
+			for _, n := range tc.f.OldNodes {
+				id := n.PeerConf.ID.String()
+				if _, ok := p.Endorsement.UTB.Signatures[id]; ok {
+					p.Endorsement.UTB.Signatures[id], err = n.Signer.SignBytes(unsigned)
+					require.NoError(t, err)
+				}
+			}
+		})
+		for name, h := range map[string]*q3format.History{"a new activation": tc.before, "a retained one": two} {
+			_, err = h.VerifyEnvelope(withoutE)
+			require.ErrorIs(t, err, handoff.ErrNotEndorsed, name)
+			_, err = h.VerifyEnvelope(otherEntry)
+			require.ErrorIs(t, err, handoff.ErrProof, name)
+			require.ErrorIs(t, err, votesig.ErrUTB, name)
+			_, err = h.VerifyEnvelope(link(func(*handoff.OldCommitProof) {}))
+			require.NoError(t, err, name)
+		}
 	}
 }

@@ -67,6 +67,9 @@ var updateFields = flag.Bool("update-bundle-fields", false, "rewrite testdata/bu
 // holds the quorum it collected) of the certificates it forms locally. Every other leaf is hashed. The block's own QC (Block.Qc) is part
 // of the proposed block and identical on every root, so it is hashed.
 func excludedLeaf(path string) bool {
+	if strings.HasPrefix(path, "Bundle.Proof.Endorsement") {
+		return true // which later certificate of the suffix carries the endorsement is per root, and its entry is derived from the handoff
+	}
 	for _, p := range []string{
 		"Bundle.Proof.CommitQC.Signatures{}",
 		"Bundle.Proof.OptionalQC.Signatures{}",

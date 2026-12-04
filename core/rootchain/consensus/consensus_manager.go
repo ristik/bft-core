@@ -437,9 +437,7 @@ func NewConsensusManager(
 			return UTBSuccessor{State: manager.blockStore(), Previous: optional.UTBPrevious}.FinalEntry(block)
 		}))
 		bStore.SetUTBBinding(utbBindingFor(trustBaseStore.SigningConfig, bStore, optional.UTBPrevious))
-		if optional.UTBStore != nil {
-			bStore.SetUTBRetention(utbRetentionFor(optional.UTBStore))
-		}
+		bStore.SetUTBRetention(utbRetentionFor(trustBaseStore.SigningConfig, bStore, optional.UTBStore))
 	}
 	// the in-process epoch switch's fence is in front of every signature (#1086); without a switch it never refuses
 	safetyOptions = append(safetyOptions, WithSigningFence(func(epoch uint64) error { return manager.signingFence(epoch) }))
@@ -2427,9 +2425,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	blockStore.SetLeaderInputs(x.blockStore().LeaderInputs())
 	if x.utbPrevious != nil {
 		blockStore.SetUTBBinding(utbBindingFor(x.utbSigningConfig(), blockStore, x.utbPrevious))
-		if x.utbStore != nil {
-			blockStore.SetUTBRetention(utbRetentionFor(x.utbStore))
-		}
+		blockStore.SetUTBRetention(utbRetentionFor(x.utbSigningConfig(), blockStore, x.utbStore))
 	}
 	recoveryRound := blockStore.GetHighQc().GetRound()
 	if a := blockStore.RootAnchor(); a != nil && recoveryRound < a.Slot {

@@ -247,3 +247,26 @@ func WithUTB(t *testing.T, f Fixture) (genesis, successor *types.RootTrustBaseV2
 	}
 	return genesis, successor
 }
+
+// WithUTBFinal is WithUTB for an old epoch that endorses final handoffs (votesig.Config.UTBFinal): the commit certificate carries no endorsement, and the
+// proof gets the certificate of the next empty block, which does. It returns the fixture with that proof.
+func WithUTBFinal(t *testing.T, f Fixture) (final Fixture, genesis, successor *types.RootTrustBaseV2) {
+	t.Helper()
+	genesis, successor = WithUTB(t, f)
+	commit := f.Proof.CommitQC
+	vote, seal := *commit.VoteInfo, *commit.LedgerCommitInfo
+	vote.RoundNumber, vote.ParentRoundNumber = vote.RoundNumber+1, vote.ParentRoundNumber+1
+	voteHash, err := vote.Hash(crypto.SHA256)
+	require.NoError(t, err)
+	seal.RootChainRoundNumber, seal.PreviousHash, seal.Signatures = seal.RootChainRoundNumber+1, voteHash, nil
+	message, err := seal.SigBytes()
+	require.NoError(t, err)
+	later := &rctypes.QuorumCert{VoteInfo: &vote, LedgerCommitInfo: &seal, Signatures: map[string]hex.Bytes{}, Envelope: votesig.EnvelopeUTBFinal, UTB: commit.UTB}
+	for _, n := range f.OldNodes[:3] {
+		later.Signatures[n.PeerConf.ID.String()], err = n.Signer.SignBytes(message)
+		require.NoError(t, err)
+	}
+	commit.Envelope, commit.UTB = votesig.EnvelopeUTBFinal, nil
+	f.Proof.Endorsement = later
+	return f, genesis, successor
+}
