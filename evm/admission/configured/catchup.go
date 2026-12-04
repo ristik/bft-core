@@ -115,7 +115,13 @@ func (r *ExecutionRecovery) catchUpPage(ctx context.Context, after shardnode.Blo
 	if _, err := r.recoverChain(ctx, c, false); err != nil {
 		return err
 	}
-	// The frontier covers this page later: the worker's passes, or the next call when it finds no room.
+	// The frontier covers this page now (bft-core#1480), under its own rules: a block it cannot cover yet stays in the journal and the worker's
+	// passes continue. Left to the worker's own passes (4 blocks every 2 s, 16 when the journal is more than half full) the journal filled
+	// with the gap, and every full journal load, a cost proportional to what it holds, then cost more than the page it followed. A frontier
+	// that cannot advance is not a catch-up error: it waits for the archive copies as it always did.
+	if err := catchUp.AdvanceFrontier(ctx, len(entries)); err != nil && r.Log != nil {
+		r.Log.DebugContext(ctx, "archive catch-up: the frontier did not cover the page", slog.String("cause", err.Error()))
+	}
 	left := above - len(entries)
 	if left == 0 {
 		catchUp.Drop()

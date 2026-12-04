@@ -107,10 +107,11 @@ func TestCatchUpRoomFreesStallHistoryBelowTheBounds(t *testing.T) {
 
 // planOnce is an archive catch-up whose walk is counted: a plan is started (the archive walked) only when none is live.
 type planOnce struct {
-	entry   shardnode.JournalFetchEntry
-	live    bool
-	walks   int
-	dropped int
+	entries  []shardnode.JournalFetchEntry
+	live     bool
+	walks    int
+	dropped  int
+	advanced []int // the sizes of the frontier advances asked for
 }
 
 func (f *planOnce) Walk(context.Context, shardnode.BlockRef, []byte, time.Time) (bool, int, error) {
@@ -122,10 +123,13 @@ func (f *planOnce) Walk(context.Context, shardnode.BlockRef, []byte, time.Time) 
 }
 func (f *planOnce) Live(shardnode.BlockRef) bool { return f.live }
 func (f *planOnce) Page(context.Context, shardnode.BlockRef, int) ([]shardnode.JournalFetchEntry, int, error) {
-	return []shardnode.JournalFetchEntry{f.entry}, 1, nil
+	return f.entries, len(f.entries), nil
 }
-func (f *planOnce) Drop()                                      { f.live = false; f.dropped++ }
-func (f *planOnce) AdvanceFrontier(context.Context, int) error { return nil }
+func (f *planOnce) Drop() { f.live = false; f.dropped++ }
+func (f *planOnce) AdvanceFrontier(_ context.Context, n int) error {
+	f.advanced = append(f.advanced, n)
+	return nil
+}
 
 // bft-core#1480: a page that ends because its call ran out of time keeps the walk plan. The blocks it admitted are durable and the next call
 // continues from them; dropping the plan made every later call walk the archive back again (2000 to 3000 blocks, a third of its time) and
@@ -148,7 +152,7 @@ func TestCatchUpKeepsThePlanWhenACallRunsOutOfTime(t *testing.T) {
 	target := bytes.Repeat([]byte{7}, 32)
 	entry := shardnode.JournalFetchEntry{Block: shardnode.Block{Number: 1, Hash: target}} // the page fails before the entry is read
 	newRecovery := func(cu *planOnce) *ExecutionRecovery {
-		cu.entry = entry
+		cu.entries = []shardnode.JournalFetchEntry{entry}
 		return &ExecutionRecovery{Store: store, Context: jc, JournalLimits: limits, ArchiveCatchUp: cu, Limits: RecoveryLimits{Blocks: 8, Bytes: 1 << 20, Deadline: 30 * time.Second, Retries: 0},
 			Executor: &replayExecutor{head: after, finalized: after}}
 	}
@@ -169,4 +173,59 @@ func TestCatchUpKeepsThePlanWhenACallRunsOutOfTime(t *testing.T) {
 		require.Error(t, r.catchUpPage(ctx, after, target, nil, true))
 		require.Equal(t, 1, cu.dropped, "a page the data refuses is not kept")
 	})
+}
+
+// bft-core#1480: a page admitted by a catch-up is covered by the frontier at once, so the journal keeps the page and not the whole gap. The frontier
+// worker covers 4 blocks every 2 seconds (16 when the journal is more than half full), less than a catch-up admits, so the journal filled to
+// the point where every full journal load cost more than the page it followed.
+func TestCatchUpAsksTheFrontierToCoverAnAdmittedPage(t *testing.T) {
+	chain, _, journalCtx, _ := adapterFixtureBlocks(t, 3)
+	ctx := context.Background()
+	limits := configuredprogress.JournalLimits{Candidates: 64, Observations: 64, Bytes: 16 << 20}
+	open := func() *configuredprogress.Store {
+		s, err := configuredprogress.OpenConfiguredV2(t.TempDir()+"/journal.db", configuredprogress.Settings{Retain: 8})
+		require.NoError(t, err)
+		_, _, err = s.Initialize(ctx, journalCtx)
+		require.NoError(t, err)
+		require.NoError(t, s.EnableJournal(ctx, journalCtx, limits))
+		t.Cleanup(func() { require.NoError(t, s.Close()) })
+		return s
+	}
+	provider, returning := open(), open()
+	boot, bootTR := journalBootstrap(t, chain)
+	admitPeerObservation(t, provider, journalCtx, boot, bootTR)
+	admitPeerObservation(t, returning, journalCtx, boot, bootTR)
+	uc, tr := []*types.UnicityCertificate{boot}, []*certification.TechnicalRecord{bootTR}
+	for i := 1; i <= 3; i++ {
+		u, r := signPeerBlock(t, chain, i)
+		uc, tr = append(uc, u), append(tr, r)
+	}
+	for i := 1; i <= 3; i++ {
+		b, prev := chain.Blocks[i], chain.Blocks[i-1]
+		candidate := configuredprogress.JournalCandidate{Round: b.Round, Number: b.Number, ParentNumber: prev.Number, Hash: b.Hash.Bytes(), StateRoot: b.StateRoot.Bytes(), ParentHash: prev.Hash.Bytes(), ParentState: prev.StateRoot.Bytes(), Raw: []byte{byte(i)}, AuthorizingUC: uc[i-1], AuthorizingTR: tr[i-1]}
+		require.NoError(t, provider.PutJournalCandidate(ctx, journalCtx, limits, candidate))
+		admitPeerObservation(t, provider, journalCtx, uc[i], tr[i])
+		if i == 1 {
+			require.NoError(t, returning.PutJournalCandidate(ctx, journalCtx, limits, candidate))
+			admitPeerObservation(t, returning, journalCtx, uc[i], tr[i])
+		}
+	}
+	refs := make([]shardnode.BlockRef, 4)
+	known := map[string]bool{}
+	for i, b := range chain.Blocks {
+		refs[i] = shardnode.BlockRef{Number: b.Number, Hash: b.Hash.Bytes(), StateRoot: b.StateRoot.Bytes()}
+		if i <= 1 {
+			known[string(refs[i].Hash)] = true
+		}
+	}
+	served := JournalProvider{Store: provider, Context: journalCtx, Limits: limits}
+	entries, err := served.FetchJournal(ctx, shardnode.JournalFetchRequest{TargetHash: refs[3].Hash, AfterHash: refs[1].Hash})
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	cu := &planOnce{entries: entries}
+	r := &ExecutionRecovery{Store: returning, Context: journalCtx, JournalLimits: limits, ArchiveCatchUp: cu, Gate: shardnode.NewFinalityGate(), Genesis: refs[0],
+		Executor: &replayExecutor{head: refs[1], finalized: refs[1], refs: refs, known: known}, Limits: RecoveryLimits{Blocks: 64, Bytes: 1 << 20, Deadline: 3 * time.Second, Retries: 0}}
+	err = r.catchUpPage(ctx, refs[1], refs[3].Hash, nil, false)
+	require.NoError(t, err)
+	require.Equal(t, []int{2}, cu.advanced, "the admitted page of two blocks is offered to the frontier at once")
 }
