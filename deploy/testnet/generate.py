@@ -439,10 +439,10 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         environment=aggregator_environment(root_boot,rpc_bind,utb,utb_aggregator),depends_on={'mongo':{'condition':'service_healthy'}})
     service('rpc',images['rpc'],['python3','-u','gateway.py'],[network],memory='128m',networks=['validators','edge'],environment={'TRUSTED_PROXY_IP':subnets['edge']['gateway']},
         ports=[f"127.0.0.1:{HOST_PORTS['rpc']+port_offset}:8545"],healthcheck={'test':['CMD','python3','-c',"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8545/healthz', timeout=10)"],'interval':'30s','timeout':'12s','retries':3})
-    service('relay',images['guard'],['python3','-u','relay.py'],['./network/network.json:/config/network.json:ro'],memory='128m',networks=['validators','faucet'])
+    service('relay',images['guard'],['python3','-u','-m','faucet.relay'],['./network/network.json:/config/network.json:ro'],memory='128m',networks=['validators','faucet'])
     service('signer',images['signer'],['/bin/sh','/app/backend-entrypoint.sh'],memory='512m',networks=['faucet'],
         environment={'WEB3_PROVIDER':'http://relay:8545','HCAPTCHA_SITEKEY':captcha,'FAUCET_PAYOUT':payout},secrets=['faucet_keystore','faucet_password','hcaptcha_secret'])
-    service('faucet',images['guard'],['python3','-u','gateway.py'],['./network/network.json:/config/network.json:ro','./claims:/state'],
+    service('faucet',images['guard'],['python3','-u','-m','faucet.gateway'],['./network/network.json:/config/network.json:ro','./claims:/state'],
         memory='128m',networks=['faucet'],ports=[f"127.0.0.1:{HOST_PORTS['faucet']+port_offset}:8080"],depends_on=['signer'])
     service('prometheus','prom/prometheus:v3.2.1@sha256:6927e0919a144aa7616fd0137d4816816d42f6b816de3af269ab065250859a62',
         ['/bin/prometheus','--config.file=/etc/prometheus/prometheus.json','--storage.tsdb.path=/prometheus','--storage.tsdb.retention.time=7d','--storage.tsdb.retention.size=1GB'],
