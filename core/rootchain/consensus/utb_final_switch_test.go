@@ -3,6 +3,7 @@ package consensus
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -277,6 +278,38 @@ func TestARootDoesNotStartUnderTheOtherEndorsementRule(t *testing.T) {
 			}
 			r.f = rules[0]
 			r.mustOpen(true)
+		})
+	}
+}
+
+// A root that left has installed the successor epoch already and has published it. It still verifies a successor's package of that epoch as strictly as an
+// installation does, which is what it may stop on (`ubft validator exit --check-stop`).
+func TestARootThatLeftVerifiesASuccessorsPackage(t *testing.T) {
+	for name, o := range map[string]q3fixture.Options{"root change": {UTBFinal: true}, "with an EVM assignment": {UTBFinal: true, Assignment: true}} {
+		t.Run(name, func(t *testing.T) {
+			f := q3fixture.New(t, o)
+			r := newQ3Replica(t, f, f.OldNodes[3])
+			r.switchFor = ownSwitch
+			r.mustOpen(true)
+			t.Cleanup(r.close)
+			require.NoError(t, r.rt.Recover(context.Background()))
+			runAlone(t, r)
+			require.Eventually(t, func() bool { return r.manager.SwitchState().Epoch == 2 }, 10*time.Second, 5*time.Millisecond)
+			require.Equal(t, SwitchFollowing, r.manager.SwitchState().Phase, "premise: it left")
+
+			b := r.bundle()
+			require.NoError(t, r.rt.Authenticate(b))
+			proof := f.Proof
+			proof.Endorsement = nil
+			bare := f.Envelope
+			bare.Links = slices.Clone(bare.Links)
+			var err error
+			last := &bare.Links[len(bare.Links)-1]
+			last.Proof, err = types.Cbor.Marshal(proof)
+			require.NoError(t, err)
+			b.Envelope, err = bare.Encode()
+			require.NoError(t, err)
+			require.Error(t, r.rt.Authenticate(b), "a package without the endorsement")
 		})
 	}
 }

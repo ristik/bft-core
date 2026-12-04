@@ -733,6 +733,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 					ShardConfig: func(partition types.PartitionID, shard types.ShardID, epoch uint64) (*types.PartitionDescriptionRecord, error) {
 						return orchestration.ShardConfigByEpoch(partition, shard, epoch)
 					}}.register(mux)
+				leaveCheck{self: host.ID(), genesisEpoch: trustBase.GetEpoch(), installed: cm.InstalledRootEpoch, trust: trustBaseStore.GetByEpoch, verify: q3rt.Authenticate,
+					fetch: func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
+						return q3delivery.Request(ctx, host, from, epoch)
+					}}.register(mux)
 			}
 			if flags.PosDeploymentFile != "" || flags.VRDeploymentFile != "" {
 				mux.HandleFunc("POST /api/v1/pos/control", rootPosControlHandler(cm))
