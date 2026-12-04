@@ -13,6 +13,12 @@ images=$(realpath -e "$4")
 contracts=$(realpath -e "$5")
 cast=$(realpath -e "$6")
 shift 6
+fresh=0
+for option in "$@"; do
+    if [[ $option == --fresh-primary ]]; then
+        fresh=1
+    fi
+done
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 repo=$(cd -- "$here/../../.." && pwd)
 pkg=$repo/deploy/testnet
@@ -129,14 +135,41 @@ PY
 printf 'private-h6-expiry-captcha-fixture\n' | sudo -n install -m 0400 -o 10001 -g 10001 /dev/stdin "$work/captcha-fixture"
 generate_started=1
 # The bridge receipt rule is independent of root expiry and is not qualified here.
-timeout -k 15s 15m "${run[@]}" python3 -u "$pkg/generate.py" \
+timeout -k 15s 15m "${run[@]}" python3 -u - "$work/overlay" "$fresh" "$name" "$chain_id" \
     --out "$generation" --first-generation --validators 4 --chain-id "$chain_id" --port-offset "$offset" \
     --ubft "$bin/ubft" --b1genesis "$bin/b1genesis" --keygen "$bin/tn-keygen" --images "$images" \
     --vr-pos --utb --no-bridge-receipt-rule --pos-contracts "$contracts" \
     --vr-fresh-measurement "$pkg/measurements/vr-hook-pos16-independent.json" --vr-freeze-commit-release-digest "$release" \
     --captcha-sitekey private-fixture --captcha-secret-file "$work/captcha-fixture" \
     --faucet-subnet "$faucet_net" --edge-subnet "$edge_net" --block-interval-ms 4000 \
-    --pos-cadence-rounds 400 --pos-cadence-seconds 300 > "$evidence/generate.log" 2>&1
+    --pos-cadence-rounds 400 --pos-cadence-seconds 300 > "$evidence/generate.log" 2>&1 <<'PY'
+import json
+from pathlib import Path
+import sys
+import generate
+import vr_genesis
+
+overlay, fresh, name, chain_id = sys.argv[1:5]
+sys.argv = [generate.__file__, *sys.argv[5:]]
+if fresh == "1":
+    # Pin this fixture authority at startup. The operator will authorize the
+    # one new payee after SessionClosed through the normal authority command.
+    policy = Path(overlay) / "registration-pin.json"
+    policy.write_text(json.dumps({"network": vr_genesis.dev_network_word(name), "chainId": int(chain_id),
+                                  "registry": vr_genesis.VR, "authorized": []}) + "\n")
+    policy.chmod(0o644)
+    topology = generate.topology
+
+    def test_topology(*args, **kwargs):
+        layout = topology(*args, **kwargs)
+        authority = layout["services"]["authority1"]
+        authority["volumes"].append(f"{policy}:/h6-registration-pin.json:ro")
+        authority["entrypoint"] += ["--registration-policy", "/h6-registration-pin.json"]
+        return layout
+
+    generate.topology = test_topology
+generate.main()
+PY
 
 # Leave the generated authorities and pinned images alone. Only the four root
 # services use the tagged binary and read-only gate mount.

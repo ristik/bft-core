@@ -17,7 +17,7 @@ import time
 
 from handoff_ops import Wrapper, plan_identity
 from rehearse import Rehearsal
-from vr_recover import Recovery
+from vr_recover import OPERATOR, Recovery, genesis_identity
 from vr_reject import OUT_CLOSED, OUT_PUBLISHED, decode_output, decode_record
 
 nodes = range(1, 5)
@@ -139,11 +139,12 @@ class Capture:
     rootchain.db and runs h6-proof (commit QC verified against the pinned genesis trust base) for each wanted kind. The first
     verified proof per (root, kind) is kept as <kind>-root<i>.json. Freeze-to-expiry is 25 root rounds (about 12 s), so this
     must not share the sampling loop."""
-    def __init__(self, kinds, attempt, output, trust):
+    def __init__(self, kinds, attempt, output, trust, signing_scheme=1):
         self.kinds = kinds
         self.attempt = attempt
         self.output = output
         self.trust = trust
+        self.signing_scheme = signing_scheme
         self.output.mkdir(exist_ok=True)
         self.found = {}
         self.errors = {}
@@ -163,7 +164,7 @@ class Capture:
         try:
             for kind in kinds:
                 dest = self.output / f"{kind}-root{i}.json"
-                done = run(proof_tool, snap, self.trust, kind, self.attempt, dest, check=False, timeout=6)
+                done = run(proof_tool, snap, self.trust, self.signing_scheme, kind, self.attempt, dest, check=False, timeout=6)
                 if done.returncode == 0:
                     out[kind] = json.loads(dest.read_text())
                 else:
@@ -394,6 +395,17 @@ def fresh_primary(rec, freeze, abort):
         # A fresh election alone can select the same assignment. Stage a payee
         # change on a fixture identity while keeping the signing keys live.
         payee = "0x" + secrets.token_hex(20)
+        ident, owner, root_node, _ = genesis_identity(rec.gen, 1)
+        vr = json.loads((rec.gen / "network/vr-deployment.json").read_text())
+        root = json.loads((rec.gen / "validator1/root/node-info.json").read_text())
+        policy = {"network": vr["networkWord"], "chainId": vr["chainId"], "registry": registry,
+                  "authorized": [{"action": "binding", "owner": owner, "id": ident, "payee": payee,
+                                  "rootNodeId": root_node, "rootKey": root["sigKey"]}]}
+        policy_file = rec.gen / "validator1/auth/h6-payee-policy.json"
+        policy_file.write_text(json.dumps(policy) + "\n")
+        policy_file.chmod(0o644)
+        rec.exec("authority1", "ubft", "signing-authority", "registration-policy", *OPERATOR,
+                 "--policy", "/authority/" + policy_file.name)
         operator = rec.home(1, "h6-payee-operator")
         rotated = rec.cli(1, operator, "validator", "rotate", "--new-payee", payee, "--wait", "90s",
                           mounts=[(rec.gen / "validator1/auth", "/home/authority")])
@@ -443,7 +455,8 @@ def exact_recovery(rec, committee_available):
         gate.unlink()
         _, primary_commit = until("the primary's Commit", lambda: captured(cap, "commit"), 45)
         assert primary_commit["nextBodyId"] == primary["nextBodyId"] and not cap.get("abort")
-        save("exact-recovery/primary-activation.json", wait_install(rec, 2))
+        activation = wait_install(rec, 2)
+        save("exact-recovery/primary-activation.json", activation)
         verify_utb(primary_commit, "recovery-primary")
 
         old_trust = work / "trust-base-epoch2.json"
@@ -451,7 +464,8 @@ def exact_recovery(rec, committee_available):
         assert all(json.loads(tb) == json.loads(trusts[0]) for tb in trusts), "roots installed different trust bases"
         old_trust.write_bytes(trusts[0])
         cap.close()
-        cap = Capture(["freeze", "commit", "abort", "abort-1", "abort-0"], 0, work / "expired", old_trust)
+        scheme = activation["signingScheme"]
+        cap = Capture(["freeze", "commit", "abort", "abort-1", "abort-0"], 0, work / "expired", old_trust, scheme)
         gate_write("hold 3 2 0")
         driver = Wrapper(transport, nodes, lambda row: event("recovery-proposal", details=row), max_attempts=1)
         driver.propose(request)
@@ -494,7 +508,7 @@ def exact_recovery(rec, committee_available):
             return
 
         assert not new_records and protected["pendingHandoffs"] == aborted["pendingHandoffs"], protected
-        retry = Capture(["freeze", "commit", "abort"], 1, work / "retry", old_trust)
+        retry = Capture(["freeze", "commit", "abort"], 1, work / "retry", old_trust, scheme)
         try:
             gate_write("hold 3 2 1")
             # The Prepare may already be ordered from the queued intents.

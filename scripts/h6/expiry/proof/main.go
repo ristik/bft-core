@@ -27,22 +27,27 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 6 {
-		fmt.Fprintln(os.Stderr, "usage: h6-proof <db-snapshot> <old-trust-base> <freeze|commit|abort|abort-1|abort-0> <attempt> <out.json>")
+	if len(os.Args) != 7 {
+		fmt.Fprintln(os.Stderr, "usage: h6-proof <db-snapshot> <old-trust-base> <scheme> <freeze|commit|abort|abort-1|abort-0> <attempt> <out.json>")
 		os.Exit(2)
 	}
-	attempt, err := strconv.ParseUint(os.Args[4], 10, 64)
+	scheme, err := strconv.ParseUint(os.Args[3], 10, 8)
+	if err != nil || (scheme != votesig.SchemeLegacy && scheme != votesig.SchemeDomainBound) {
+		fmt.Fprintln(os.Stderr, "old epoch signing scheme must be 1 or 2")
+		os.Exit(2)
+	}
+	attempt, err := strconv.ParseUint(os.Args[5], 10, 64)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "invalid attempt:", err)
 		os.Exit(2)
 	}
-	if err := capture(os.Args[1], os.Args[2], os.Args[3], attempt, os.Args[5]); err != nil {
+	if err := capture(os.Args[1], os.Args[2], os.Args[4], attempt, scheme, os.Args[6]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func capture(snapshot, trust, kind string, attempt uint64, output string) error {
+func capture(snapshot, trust, kind string, attempt, scheme uint64, output string) error {
 	match := func(rKind string, _ uint64) bool { return rKind == kind }
 	switch kind {
 	case "abort-1":
@@ -144,7 +149,7 @@ func capture(snapshot, trust, kind string, attempt uint64, output string) error 
 		!bytes.Equal(head.RootHash, boundRoot) {
 		return errors.New("commit QC does not authenticate the selected control and carrier")
 	}
-	cfg := votesig.Config{Scheme: votesig.SchemeLegacy, Network: uint64(tb.NetworkID), UTB: true}
+	cfg := votesig.Config{Scheme: scheme, Network: uint64(tb.NetworkID), UTB: true}
 	if err := q.VerifyScheme(&tb, cfg); err != nil {
 		return fmt.Errorf("verify old committee QC: %w", err)
 	}
