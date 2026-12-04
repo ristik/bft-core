@@ -28,6 +28,13 @@ var (
 	ErrConflict     = errors.New("utbstore: an entry of this epoch with different unsigned bytes is already stored")
 	ErrGap          = errors.New("utbstore: entry does not directly follow the stored tip")
 	ErrNotFound     = errors.New("utbstore: no such epoch")
+	// ErrBelowBase: the entry's epoch is below the lowest entry this pinned store holds. Older entries enter only through Backfill, by the hash links.
+	ErrBelowBase = errors.New("utbstore: entry precedes the pinned base")
+	// ErrPinnedDB: the database starts from a pinned entry, so it lacks the history below the pin. A root (it replays from the genesis round), the bundle
+	// export and every other consumer that needs the whole history refuse it; a shard node or follower opens it with its pin.
+	ErrPinnedDB = errors.New("utbstore: the database starts from a pinned entry and lacks the history below it; only a shard node or follower started with the same --utb-pin-* can open it")
+	// ErrPin: the pin is not acceptable (invalid, or it differs from the base the database already holds).
+	ErrPin = errors.New("utbstore: pin refused")
 )
 
 const (
@@ -51,8 +58,14 @@ type Tip struct {
 type Store struct {
 	mu      sync.RWMutex
 	db      keyvaluedb.KeyValueDB
-	entries []*types.RootTrustBaseV2 // index i is epoch genesis+i
+	entries []*types.RootTrustBaseV2 // index i is epoch entries[0].Epoch+i; the genesis, or (pinned store) the lowest backfilled entry or the pin
 	raw     [][]byte
+	// pinned is set for a store opened at a trusted non-genesis entry (OpenPinned). anchorEpoch and genesis then describe the durable lower bound and the
+	// deployment's genesis identity; both are zero values for a store rooted in the genesis entry.
+	pinned      bool
+	anchorEpoch uint64
+	genesisID   [types.TrustBaseV2IDLen]byte
+	genesisEp   uint64
 }
 
 // Open initializes an empty database with the genesis entry or loads and re-verifies an existing one. genesis must be a valid genesis entry whose
@@ -77,6 +90,12 @@ func Open(db keyvaluedb.KeyValueDB, genesis *types.RootTrustBaseV2, pin [types.T
 		return nil, err
 	}
 	s := &Store{db: db}
+	var sch []byte
+	if ok, err := db.Read(schemaKey, &sch); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrIncompatible, err)
+	} else if ok && bytes.Equal(sch, pinnedSchemaValue) {
+		return nil, fmt.Errorf("%w: %w", ErrIncompatible, ErrPinnedDB)
+	}
 	var stored []byte
 	found, err := db.Read(genesisKey, &stored)
 	if err != nil {
@@ -181,6 +200,8 @@ func (s *Store) Append(b []byte) (bool, error) {
 	tip := s.entries[len(s.entries)-1]
 	first := s.entries[0].Epoch
 	switch {
+	case e.Epoch < first && s.pinned:
+		return false, fmt.Errorf("%w: epoch %d, lowest held %d", ErrBelowBase, e.Epoch, first)
 	case e.Epoch < first:
 		return false, fmt.Errorf("%w: epoch %d precedes the genesis %d", ErrGap, e.Epoch, first)
 	case e.Epoch <= tip.Epoch:
@@ -195,6 +216,9 @@ func (s *Store) Append(b []byte) (bool, error) {
 		}
 		if id != haveID {
 			return false, fmt.Errorf("%w (epoch %d)", ErrConflict, e.Epoch)
+		}
+		if e.Epoch == first && s.pinned { // the lowest held entry (the pin or a backfilled one) is authenticated by its EntryID, not by a witness held here
+			return false, nil
 		}
 		if e.Epoch == first { // the genesis is authenticated by the pin, it has no witness
 			if e.Signatures != nil {

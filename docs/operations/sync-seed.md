@@ -119,3 +119,21 @@ reached through a symlink such as a stable `current` link; it is resolved once, 
 retained versions) uses the resolved path, with descriptor-relative, no-follow opens where files are read or removed. A hostile writer that swaps a component of
 that parent **after** it was resolved is not defended against: such a writer already has write access to the operator's own directory, which is outside the
 tool's threat model. Keep the destination (and its parents) writable by the operator only.
+
+## Starting the signed trust-base history from a pinned entry (shard nodes and followers)
+
+Without any `--utb-pin-*` flag nothing changes: the entry store is rooted in the genesis entry and every entry is verified from it.
+
+An operator may instead pin a recent entry. The pin is operator trust: the entry whose EntryID you name is a genuine finalized entry of this deployment. The EntryID hashes the whole unsigned entry (members, weights, threshold, start round, predecessor), so the bytes are fixed by it; the entry's own signatures are not examined. Everything after the pin is verified exactly as before (network, next epoch, start round, previous EntryID, strict quorum of the predecessor's members). A source's advertised tip carries no authority.
+
+1. Obtain the EntryID independently (release notes, several operators) and compare the sources:
+   `ubft trust-base utb-compare --source URL1 --source URL2 --epoch N --expect-id 0x... --entry-out pin.cbor`.
+   Disagreeing, invalid, behind or unreachable sources are an error. An entry carries no time; pass `--seal` (a committee seal of epoch N) to see an authenticated age.
+2. Start the shard node with `--utb-genesis`/`--utb-genesis-id` as always (the genesis entry stays the deployment check) and
+   `--utb-pin-epoch N --utb-pin-id 0x... --utb-pin-entry pin.cbor` (the entry file is needed only for a new database). To catch up before starting, run
+   `ubft trust-base utb-sync` with the same flags and `--source URL`: bounded pages from the pin forward, durable per entry, restart continues.
+3. The database never moves silently: opening it with another pin (higher or lower) is refused; use the stored pin or a new database. A pinned database has schema 2 and cannot be opened by an older binary.
+
+Age. The only authenticated time is the committee-signed unicity seal timestamp. `--utb-pin-seal FILE` gives the seal of the pinned epoch (verified against the pinned entry); the age is then measured from it, using the first verified certificate and the local clock. By default an old pin (`--utb-pin-warn-age`, default 7 days) only logs a warning. `--utb-max-pin-age D` makes the start refuse when the pin is at least D old, and also when no pin seal was given (a limit that cannot be checked is not met). An invalid signature, a conflicting entry or a seal from the future always stops.
+
+What a pinned history cannot do. A root refuses it (a root starts from the genesis round and its handoffs read entries from the genesis epoch). Exports, bundles and seeds need the complete history and refuse until older entries were fetched by hash links (`Store.Backfill`, from the pin down to the genesis entry; there is no operator command for it yet). Certificates of epochs below the pin are not verified from this store: they are refused with an explicit error.

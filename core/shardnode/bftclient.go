@@ -96,6 +96,9 @@ type BFTClientOptions struct {
 	OnTrustBaseGap func(have, got uint64)
 	// OnTrustBaseEntry is called for each entry newly appended, in epoch order, so a consumer can derive the committee it names (utb.Projection).
 	OnTrustBaseEntry func(entry *types.RootTrustBaseV2)
+	// OnVerifiedSeal, when set, receives the unicity seal of every certificate this client verified under its own epoch rules, before the certificate is
+	// classified. A pinned trust-base start uses the first ones as authenticated chain time (pinage.Gate). It must not block.
+	OnVerifiedSeal func(seal *types.UnicitySeal)
 }
 
 // startupHandshakeDelay is the wait before startup handshake attempt n (0-based): the base interval for the first
@@ -1515,6 +1518,9 @@ func (c *BFTClient) handleCertificationResponse(ctx context.Context, cr *certifi
 	}
 	if err := cr.UC.Verify(quorumweight.Checked(tb), crypto.SHA256, c.partitionID, c.shardID, conf); err != nil {
 		return fmt.Errorf("verifying unicity certificate: %w", err)
+	}
+	if c.opts.OnVerifiedSeal != nil {
+		c.opts.OnVerifiedSeal(cr.UC.UnicitySeal)
 	}
 
 	c.mu.Lock()

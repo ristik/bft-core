@@ -51,6 +51,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/shardnode/executortest"
 	"github.com/unicitynetwork/bft-core/core/signingauthority"
 	"github.com/unicitynetwork/bft-core/core/trustbase/mirror"
+	"github.com/unicitynetwork/bft-core/core/trustbase/pinage"
 	"github.com/unicitynetwork/bft-core/core/trustbase/profile"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/evm/admission/configured"
@@ -336,6 +337,8 @@ type shardNodeRunFlags struct {
 	UTBGenesisFile       string // enables the signed trust-base entry (UTB) profile: the canonical genesis entry (trust-base utb-genesis)
 	UTBGenesisID         string // its EntryID, the pin
 	UTBEntriesDBFile     string
+	UTBPin               utbPinFlags // start the UTB history from a pinned recent entry (shard nodes and followers only)
+	pinRefuse            func(error) // set by shardNodeRun: a refused pin stops the node with its reason
 	PairedActivationRPC  string
 	Q3Lane               bool // the Q3 acceptance lane: this node's own verified V3 runtime from the pinned genesis
 	Q3JournalDB          string
@@ -502,6 +505,7 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 	cmd.Flags().StringVar(&flags.UTBGenesisFile, "utb-genesis", "", "enable the signed trust-base entry (UTB) profile: the canonical genesis entry file (see: trust-base utb-genesis); requires --utb-genesis-id")
 	cmd.Flags().StringVar(&flags.UTBGenesisID, "utb-genesis-id", "", "the EntryID of the UTB genesis entry (0x-prefixed SHA-256): the pin the genesis file must match")
 	cmd.Flags().StringVar(&flags.UTBEntriesDBFile, "utb-entries-db", "", fmt.Sprintf("UTB finalized entries database (default: %s)", filepath.Join("$UBFT_HOME", shardUTBEntriesDBFileName)))
+	flags.UTBPin.add(cmd)
 	cmd.Flags().IntVar(&flags.HandshakeNodes, "handshake-nodes", shardnode.DefaultBFTClientOptions.HandshakeNodes, "number of root nodes to handshake with")
 	cmd.Flags().IntVar(&flags.CertNodes, "cert-nodes", shardnode.DefaultBFTClientOptions.CertNodes, "number of root nodes to submit each certification request to")
 	cmd.Flags().DurationVar(&flags.HeartbeatInterval, "heartbeat-interval", shardnode.DefaultBFTClientOptions.HeartbeatInterval, "how often to check for root-chain inactivity")
@@ -634,6 +638,13 @@ func restoreStart(flags *shardNodeRunFlags) (restoreStartup, error) {
 	return out, nil
 }
 func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(string) bool) error {
+	return withPinRefusal(ctx, func(ctx context.Context, refuse func(error)) error {
+		flags.pinRefuse = refuse
+		return shardNodeRunPinned(ctx, flags, changed)
+	})
+}
+
+func shardNodeRunPinned(ctx context.Context, flags *shardNodeRunFlags, changed func(string) bool) error {
 	operatorLog := slog.Default() // (a unit test drives this function with no base flags)
 	if flags.baseFlags != nil {
 		operatorLog = operatorLogger(flags.observe)
@@ -773,13 +784,31 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		return fmt.Errorf("creating trust base store: %w", err)
 	}
 	var utbEntries *utbstore.Store
+	var utbPinGate *pinage.Gate
 	if flags.UTBGenesisFile != "" {
-		store, closeStore, utbErr := openUTBEntryStore(flags.baseFlags, flags.UTBGenesisFile, flags.UTBGenesisID, flags.UTBEntriesDBFile, shardUTBEntriesDBFileName, trustBases[0])
+		startPin, pinErr := flags.UTBPin.pin()
+		if pinErr != nil {
+			return pinErr
+		}
+		store, closeStore, utbErr := openUTBEntryStoreAt(flags.baseFlags, flags.UTBGenesisFile, flags.UTBGenesisID, flags.UTBEntriesDBFile, shardUTBEntriesDBFileName, trustBases[0], startPin)
 		if utbErr != nil {
 			return utbErr
 		}
 		defer closeStore()
 		utbEntries = store
+		if startPin != nil {
+			gate, gateErr := flags.UTBPin.pinGate(store, operatorLog, flags.pinRefuse)
+			if gateErr != nil {
+				return gateErr
+			}
+			if a := gate.Check(); a.Level == pinage.Refuse {
+				return fmt.Errorf("%w: %s", pinage.ErrRefused, a.Message)
+			}
+			utbPinGate = gate
+			operatorLog.Info("utb pin: the signed trust-base history starts from a pinned entry", "epoch", startPin.Epoch, "entryId", fmt.Sprintf("0x%x", startPin.EntryID), "tip", store.Tip().Epoch)
+		}
+	} else if flags.UTBPin.set() {
+		return errors.New("--utb-pin-* needs --utb-genesis and --utb-genesis-id: the genesis entry stays the deployment check")
 	}
 	var trustBaseStore shardnode.TrustBaseStore = initialTrustStore
 	var historicalTrust *shardnode.HistoricalTrustBaseStore
@@ -1172,6 +1201,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			RootBlockRate:             rootBlockRate,
 			StartupHandshakeInterval:  flags.StartupHandshakeInterval,
 			UTBStore:                  utbEntries,
+			OnVerifiedSeal:            utbPinSealObserver(utbPinGate),
 		},
 	)
 	if err != nil {

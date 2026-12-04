@@ -56,6 +56,8 @@ func (c *BFTClient) applyTrustBaseUpdates(ctx context.Context, updates []hex.Byt
 					c.opts.OnTrustBaseEntry(entry)
 				}
 			}
+		case errors.Is(err, utbstore.ErrBelowBase):
+			continue // an older entry than the pinned base: not needed, never a gap
 		case errors.Is(err, utbstore.ErrGap):
 			if c.opts.OnTrustBaseGap != nil {
 				c.opts.OnTrustBaseGap(store.Tip().Epoch, entryEpoch(raw))
