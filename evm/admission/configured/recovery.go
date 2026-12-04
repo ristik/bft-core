@@ -880,7 +880,26 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 		}
 		return none(fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryInvalid, b.Hash, err))
 	}
-	if err := r.status(ctx, fmt.Sprintf("fetched Verify %d/%x", b.Number, b.Hash), func() (shardnode.Status, error) { return r.Executor.Verify(bindingCtx, b, p) }); err != nil {
+	// A client that restarted alone answers SYNCING to this import until its head is admitted again from this node's own verification, and
+	// the shard node, which keeps running, did that only at its own start and in the replays above (bft-core#1491, #843). This is the one
+	// place every fetched suffix passes (peers, archive, the long catch-up), so the admission is made here, and only when the import was
+	// refused as unadmitted: a client that was not restarted is not asked. Once per import: a failed admission is the retry's cause.
+	admitted := false
+	verify := func() (shardnode.Status, error) {
+		s, err := r.Executor.Verify(bindingCtx, b, p)
+		if s != shardnode.StatusSyncing || admitted {
+			return s, err
+		}
+		if a, ok := r.Executor.(HeadAdmitter); !ok || !a.PairEnabled() {
+			return s, err
+		}
+		admitted = true
+		if aerr := r.admitHead(ctx, parent); aerr != nil {
+			return s, aerr
+		}
+		return r.Executor.Verify(bindingCtx, b, p)
+	}
+	if err := r.status(ctx, fmt.Sprintf("fetched Verify %d/%x", b.Number, b.Hash), verify); err != nil {
 		return none(err)
 	}
 	return b, p, nil
