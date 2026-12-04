@@ -108,11 +108,14 @@ def main():
     a = cli.parse_args()
     release = a.verified_release
     try:
+        status = json.loads(subprocess.check_output(['docker', 'info', '--format', '{{json .DriverStatus}}']))
+        if dict(status or []).get('driver-type') != 'io.containerd.snapshotter.v1':
+            raise ValueError('building a validator bundle requires Docker’s containerd image store')
         if a.release_url:
             lock = publication_lock(release, a.release_url)
         else:
             lock = load_rehearsal_lock(a.rehearsal_lock) if a.rehearsal_lock else PUBLIC.copy()
-    except (KeyError, OSError, ValueError) as err:
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as err:
         cli.error(str(err))
     checksums = (release/'SHA256SUMS').read_bytes()
     if hashlib.sha256(checksums).hexdigest() != lock['sha256sums']:

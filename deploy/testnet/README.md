@@ -442,7 +442,7 @@ described in [Sync from a seed](../../docs/operations/sync-seed.md).
 
 For every public release, pass `--validator-bundle-url "$ORIGIN/release"`
 and `--validator-foundry-archive "$FOUNDRY_ARCHIVE"` to the final export.
-Use a Linux amd64 Docker builder and the Linux Foundry archive pinned by
+Use a Linux amd64 Docker builder with the containerd image store and the Linux Foundry archive pinned by
 `.github/workflows/ci-lane.yml`. Confirm the generated peer lists use the
 addresses advertised to outside validators. The export builds and seals the
 image bundle alongside the chain files. The bundles have separate checksum

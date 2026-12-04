@@ -33,10 +33,10 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path, PurePosixPath
-from urllib.request import urlopen
 
 # A wallet page fires its reads in parallel (a plan's return: about fifteen eth_getCode at once, then eth_getBlockByNumber; the aggregator and
 # trust-base calls likewise), so the routes admit a burst of 60 from one address, as the gateway does (gateway.RPC_LIMIT, AGG_LIMIT), and many
@@ -227,16 +227,24 @@ def stage_release(source, destination, expected_files=None):
         stage.rename(destination)
 
 
-def verify_release(source, url):
+def served_digest(url, resolve):
+    resolve_args = ['--noproxy', '*', '--resolve', resolve] if resolve else []
+    with subprocess.Popen(['curl', '--disable', '--proto', '=http,https', '--fail', '--silent', '--show-error', '--connect-timeout', '10',
+                           '--max-time', '300', *resolve_args, '--', url], stdout=subprocess.PIPE) as fetch:
+        digest = hashlib.file_digest(fetch.stdout, 'sha256').hexdigest()
+        if fetch.wait():
+            raise ValueError(f'could not download {url}')
+        return digest
+
+
+def verify_release(source, url, resolve=None):
     with release_file(source, 'SHA256SUMS') as file:
         expected = file.read()
-    with urlopen(url + '/SHA256SUMS', timeout=30) as received:
-        if received.read(len(expected) + 1) != expected:
-            raise ValueError(f'{url}/SHA256SUMS differs from the staged release')
+    if served_digest(url + '/SHA256SUMS', resolve) != hashlib.sha256(expected).hexdigest():
+        raise ValueError(f'{url}/SHA256SUMS differs from the staged release')
     for name, digest in checksum_entries(expected):
-        with urlopen(f'{url}/{name}', timeout=30) as received:
-            if hashlib.file_digest(received, 'sha256').hexdigest() != digest:
-                raise ValueError(f'{url}/{name} differs from its checksum')
+        if served_digest(f'{url}/{name}', resolve) != digest:
+            raise ValueError(f'{url}/{name} differs from its checksum')
 
 
 def main(argv=None):
@@ -245,11 +253,12 @@ def main(argv=None):
         p = argparse.ArgumentParser(description='Download and check the staged release and validator bundle')
         p.add_argument('source', type=Path)
         p.add_argument('url', help='served /release URL, including an isolated loopback preview')
+        p.add_argument('--resolve', help='curl host:port:address override, preserving TLS verification for the URL hostname')
         a = p.parse_args(argv[1:])
         try:
             url = a.url.rstrip('/')
-            verify_release(a.source, url)
-            verify_release(a.source / BUNDLE_DIR, f'{url}/{BUNDLE_DIR}')
+            verify_release(a.source, url, a.resolve)
+            verify_release(a.source / BUNDLE_DIR, f'{url}/{BUNDLE_DIR}', a.resolve)
         except (ValueError, OSError) as exc:
             p.error(str(exc))
         print('Downloaded and verified the release and validator bundle')

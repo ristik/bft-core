@@ -19,8 +19,9 @@ on loopback. The public peer lists are in the
 Obtain the release URL, the validator bundle's `SHA256SUMS` digest, the chain
 ID and the execution genesis hash from the authenticated announcement. The
 tarball contains the one image used by both roles. The checksummed loader
-verifies its OCI manifest and platform before handing it to Docker. Start in
-an empty directory.
+verifies its OCI manifest and platform before handing it to Docker, then
+prints the verified local image ID. It supports the classic and containerd
+image stores. Start in an empty directory.
 
 ```bash
 set -euo pipefail
