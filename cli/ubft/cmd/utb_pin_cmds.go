@@ -142,17 +142,17 @@ func compareSources(ctx context.Context, sources []string, fetch utbPageFunc, o 
 			bad++
 		}
 	}
-	if bad > 0 && !o.AllowUnavailable {
-		return rep, fmt.Errorf("%d of %d sources did not serve epoch %d (use --allow-unavailable to go on with the others)", bad, len(sources), o.Epoch)
-	}
 	if first == nil || agree < o.MinSources {
-		return rep, fmt.Errorf("%d agreeing source(s) answered for epoch %d, at least %d are required", agree, o.Epoch, o.MinSources)
+		return rep, fmt.Errorf("%d agreeing source(s) answered for epoch %d, at least %d are required by --min-sources", agree, o.Epoch, o.MinSources)
+	}
+	if bad > 0 && !o.AllowUnavailable {
+		return rep, fmt.Errorf("%d of %d sources did not serve epoch %d (use --allow-unavailable to go on with the others)", bad, len(seen), o.Epoch)
 	}
 	if o.Network != nil && uint64(first.Network) != *o.Network {
 		return rep, fmt.Errorf("the sources are on network %d, expected %d", first.Network, *o.Network)
 	}
 	if o.ExpectID != nil && first.EntryID != *o.ExpectID {
-		return rep, fmt.Errorf("the sources agree on entry 0x%x, not on the expected 0x%x", first.EntryID, *o.ExpectID)
+		return rep, fmt.Errorf("the sources agree on entry 0x%x but --expect-id requires 0x%x", first.EntryID, *o.ExpectID)
 	}
 	rep.Agreed = first
 	return rep, nil
@@ -168,7 +168,8 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "utb-compare",
 		Short: "Compare the signed trust-base entry of one epoch across several independent sources before pinning it",
 		Long: "Asks every --source (the base URL of an aggregator's signed trust-base pages, GET /api/v1/trustbases, directly or through a gateway that forwards it unchanged; a root's own HTTP route of that name serves V1 trust bases in another format and is not a source) for the entry of --epoch and shows network, epoch, EntryID, " +
-			"start round and member count. Sources that disagree, serve an invalid entry, are behind or unreachable are an error (exit status non-zero). " +
+			"start round and member count. By default, two sources must agree. Set --min-sources 1 when you have an independently obtained --expect-id and only one source. " +
+			"Sources that disagree or serve an invalid entry cause an error. Behind or unreachable sources also cause an error unless --allow-unavailable is set and enough sources agree. " +
 			"An entry carries no authenticated time, so no age is shown: take a recent epoch. --entry-out writes the " +
 			"agreed entry for --utb-pin-entry; pass the EntryID you obtained independently as --expect-id and then as --utb-pin-id.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -179,10 +180,10 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 			if cmd.Flags().Changed("network") {
 				o.Network = &network
 			}
-			if expectID != "" {
+			if cmd.Flags().Changed("expect-id") {
 				b, err := hex.DecodeString(strings.TrimPrefix(expectID, "0x"))
 				if err != nil || len(b) != types.TrustBaseV2IDLen {
-					return fmt.Errorf("--expect-id must be a 0x-prefixed %d-byte hex string", types.TrustBaseV2IDLen)
+					return fmt.Errorf("--expect-id must be a %d-byte hex string, with an optional 0x prefix", types.TrustBaseV2IDLen)
 				}
 				var id [types.TrustBaseV2IDLen]byte
 				copy(id[:], b)
@@ -214,9 +215,9 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 	cmd.Flags().StringArrayVar(&sources, "source", nil, "base URL of a source of signed trust-base pages: an aggregator or a gateway forwarding its GET /api/v1/trustbases, not a root's own route (repeat for each independent source)")
 	cmd.Flags().Uint64Var(&epoch, "epoch", 0, "the epoch whose entry is compared (all sources are asked for exactly this epoch)")
 	cmd.Flags().Uint64Var(&network, "network", 0, "the expected network ID")
-	cmd.Flags().StringVar(&expectID, "expect-id", "", "the EntryID obtained independently (0x-prefixed); a different agreed entry is an error")
+	cmd.Flags().StringVar(&expectID, "expect-id", "", "independently obtained EntryID (32-byte hex); a different agreed entry is an error")
 	cmd.Flags().StringVar(&entryOut, "entry-out", "", "write the agreed entry (canonical bytes) here, for --utb-pin-entry")
-	cmd.Flags().IntVar(&minSources, "min-sources", 2, "the least number of agreeing sources")
+	cmd.Flags().IntVar(&minSources, "min-sources", 2, "minimum number of distinct agreeing sources")
 	cmd.Flags().BoolVar(&allowUnavailable, "allow-unavailable", false, "go on when some sources are behind or unreachable (they are still listed)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "bound for the whole comparison")
 	return cmd
