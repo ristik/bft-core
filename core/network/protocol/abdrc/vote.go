@@ -275,8 +275,9 @@ func (x *VoteMsg) Verify(tbs *trustbase.TrustBaseStore) error {
 	return x.verifyUTB(tbs)
 }
 
-// verifyUTB checks the endorsement a vote carries: a committing vote of the epoch before the entry's, for the configured network, signed by the
-// voter over exactly the unsigned entry bytes. That the entry is the one the committed state implies is checked where the executed block is known.
+// verifyUTB checks the endorsement a vote carries: a vote of the epoch before the entry's, for the configured network, signed by the voter over exactly the
+// unsigned entry bytes. In a version 3 epoch the vote itself commits the handoff; in a version 4 epoch the handoff is final already, so the vote may
+// follow a round gap and commit nothing. That the entry is the one the committed state implies is checked where the executed block is known.
 func (x *VoteMsg) verifyUTB(tbs *trustbase.TrustBaseStore) error {
 	if x.UTB == nil {
 		return nil
@@ -291,7 +292,7 @@ func (x *VoteMsg) verifyUTB(tbs *trustbase.TrustBaseStore) error {
 	if !cfg.UTB || x.Envelope != cfg.Envelope() {
 		return bad("outside a UTB epoch")
 	}
-	if x.LedgerCommitInfo.RootChainRoundNumber == 0 { // the one committing predicate: a commit round
+	if !cfg.UTBFinal && x.LedgerCommitInfo.RootChainRoundNumber == 0 { // the one committing predicate: a commit round
 		return bad("a non-committing vote carries one")
 	}
 	entry, err := utbentry.Decode(x.UTB.Unsigned)

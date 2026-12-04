@@ -433,6 +433,8 @@ func NewConsensusManager(
 		// the successor entry of a committing vote comes from the manager's CURRENT block store, like the executed block above
 		safetyOptions = append(safetyOptions, WithUTB(func(committed *drctypes.RoundInfo, epoch uint64) ([]byte, error) {
 			return UTBSuccessor{State: manager.blockStore(), Previous: optional.UTBPrevious}.Entry(committed, epoch)
+		}), WithUTBFinal(func(block *drctypes.BlockData) ([]byte, error) {
+			return UTBSuccessor{State: manager.blockStore(), Previous: optional.UTBPrevious}.FinalEntry(block)
 		}))
 		bStore.SetUTBBinding(utbBindingFor(trustBaseStore.SigningConfig, bStore, optional.UTBPrevious))
 		if optional.UTBStore != nil {

@@ -60,6 +60,68 @@ func NewUTBBinding(cfgOf func(epoch uint64) (votesig.Config, error), entryOf fun
 	}
 }
 
+// NewUTBFinalBinding is the check for an epoch configured with Config.UTBFinal (#1493). There the endorsement is not of the certificate's own commit: it
+// is on the certificate of a block whose justification already proves the handoff final, so it is decided from the certified block. blockOf is the
+// store's executed block of a round and entryOf the unsigned successor entry a vote for that block endorses (nil when its justification proves no
+// outgoing handoff final). It is the voter's own function, so a certificate carries an endorsement exactly when every honest voter's vote did.
+func NewUTBFinalBinding(blockOf func(round uint64) (*ExecutedBlock, error), entryOf func(block *rctypes.BlockData) ([]byte, error)) UTBBinding {
+	return func(qc *rctypes.QuorumCert) error {
+		if qc == nil || qc.VoteInfo == nil || qc.LedgerCommitInfo == nil || qc.GetRound() == rctypes.GenesisRootRound {
+			return nil
+		}
+		block, err := blockOf(qc.GetRound())
+		if err != nil {
+			return fmt.Errorf("certified block of round %d: %w", qc.GetRound(), err) // it must be recovered first, as without the profile
+		}
+		want, err := entryOf(block.BlockData)
+		switch {
+		case err != nil:
+			return fmt.Errorf("%w: certified round %d: %v", ErrUTBBinding, qc.GetRound(), err)
+		case want == nil && qc.UTB != nil:
+			return fmt.Errorf("%w: round %d carries an endorsement, its justification proves no outgoing handoff final", ErrUTBBinding, qc.GetRound())
+		case want != nil && qc.UTB == nil:
+			return fmt.Errorf("%w: round %d follows the final handoff without its endorsement", ErrUTBBinding, qc.GetRound())
+		case want != nil && !bytes.Equal(want, qc.UTB.Unsigned):
+			return fmt.Errorf("%w: round %d endorses another entry than the final handoff implies", ErrUTBBinding, qc.GetRound())
+		}
+		return nil
+	}
+}
+
+// FinalHandoff reports the handoff record that the justification of a block proves final: the block's own QC is a commit certificate of the block's
+// epoch, its commit is the block that carried the record or a later one of the state-preserving suffix, and the parent it certifies, executed here,
+// holds the record in the committed phase. It is decided from the block alone, so every voter and every verifier of a certificate of the block decides
+// alike; a timeout certificate, a high round or this root's own committed state plays no part. ok is false when the justification proves no
+// handoff of the epoch final: the block that carries the record, the block whose own certificate first commits it, and a block on a parent whose
+// certificate commits nothing. (On a chain, the first block whose justified ancestry holds the commit certificate is the one that carries it as its
+// QC, so requiring it there loses no block that could be endorsed first.)
+func (x *BlockStore) FinalHandoff(block *rctypes.BlockData) (record handoffstate.OrderedHandoffRecord, ok bool, err error) {
+	if block == nil || block.Anchor != nil || block.Qc == nil || block.Qc.VoteInfo == nil || block.Qc.LedgerCommitInfo == nil {
+		return record, false, nil
+	}
+	qc, seal := block.Qc, block.Qc.LedgerCommitInfo
+	if qc.GetRound() == rctypes.GenesisRootRound || seal.RootChainRoundNumber == 0 || qc.VoteInfo.Epoch != block.Epoch || seal.Epoch != block.Epoch {
+		return record, false, nil
+	}
+	parent, err := x.tree().FindBlock(qc.GetRound())
+	if err != nil {
+		return record, false, err
+	}
+	if err := CheckQcOfBlock(qc, parent); err != nil {
+		return record, false, fmt.Errorf("%w: the block's QC does not certify the executed parent: %w", ErrUTBBinding, err)
+	}
+	final, committed := committedRecord(parent)
+	if !committed || final.Epoch != block.Epoch || seal.RootChainRoundNumber < final.OrderedRound {
+		return record, false, nil
+	}
+	// from the block that carried the record on, the suffix keeps the state: a certificate that commits another root, or a block that is not empty,
+	// is not of this suffix
+	if !bytes.Equal(seal.Hash, parent.RootHash) || block.Payload == nil || !block.Payload.IsEmpty() {
+		return record, false, fmt.Errorf("%w: round %d is not a block of the suffix of the handoff ordered in round %d", ErrHandoffSuffix, block.Round, final.OrderedRound)
+	}
+	return final, true, nil
+}
+
 // ErrUTBRetention is returned by ProcessQc when the endorsed entry of a committing certificate cannot be made durable. The certificate is then neither
 // inserted nor committed, so no commit is visible without its entry.
 var ErrUTBRetention = errors.New("the endorsed trust-base entry cannot be retained")

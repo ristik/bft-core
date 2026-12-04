@@ -44,6 +44,9 @@ type committedHandoff struct {
 func (c committedHandoff) HandoffCommittedAt(uint64, uint64, []byte) (handoffstate.OrderedHandoffRecord, bool, error) {
 	return c.record, true, nil
 }
+func (c committedHandoff) FinalHandoff(*drctypes.BlockData) (handoffstate.OrderedHandoffRecord, bool, error) {
+	return c.record, true, nil
+}
 func (c committedHandoff) HandoffBody(id []byte) ([]byte, error) { return c.db.HandoffBody(id) }
 
 func boltDB(t *testing.T, name string) storage.BoltDB {

@@ -99,6 +99,28 @@ func TestUTBEnvelopeFollowsTheEpochConfigurationOnly(t *testing.T) {
 	})
 }
 
+// With the final rule the vote that endorses may follow a round gap and commit nothing; with the committing-vote rule it may not.
+func TestANonCommittingVoteEndorsesOnlyUnderTheFinalRule(t *testing.T) {
+	for name, final := range map[string]bool{"final rule": true, "committing-vote rule": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newDBFixture(t)
+			f.cfg.UTB, f.cfg.UTBFinal = true, final
+			f.activate(t, 2)
+			v := f.voteV2(t, "1", 2, 12, false, f.legacyQC(t, 1, 11))
+			require.NoError(t, v.SignUTB(f.signers["1"], f.entry(t, 3, 5), f.cfg.Envelope()))
+			if !final {
+				require.ErrorIs(t, v.Verify(f.store), votesig.ErrUTB)
+				return
+			}
+			require.NoError(t, v.Verify(f.store))
+			v.UTB.Signature[3] ^= 1
+			require.ErrorIs(t, v.Verify(f.store), votesig.ErrUTB)
+			require.NoError(t, v.SignUTB(f.signers["1"], f.entry(t, 4, 5), f.cfg.Envelope()))
+			require.ErrorIs(t, v.Verify(f.store), votesig.ErrUTB, "an entry of another epoch")
+		})
+	}
+}
+
 // The version of the envelope is the gate of the endorsement rule (#1493): a vote of one rule does not verify in an epoch of the other, so the two
 // halves of a mixed committee cannot count their votes together.
 func TestAVoteOfTheOtherEndorsementRuleIsRefused(t *testing.T) {

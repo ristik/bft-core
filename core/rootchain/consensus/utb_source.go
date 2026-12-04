@@ -20,6 +20,7 @@ import (
 // Freeze retained on every root.
 type UTBHandoffState interface {
 	HandoffCommittedAt(round, epoch uint64, rootHash []byte) (handoffstate.OrderedHandoffRecord, bool, error)
+	FinalHandoff(block *drctypes.BlockData) (handoffstate.OrderedHandoffRecord, bool, error)
 	HandoffBody(id []byte) ([]byte, error)
 }
 
@@ -43,6 +44,23 @@ func (s UTBSuccessor) Entry(committed *drctypes.RoundInfo, epoch uint64) ([]byte
 	if !ok || record.Epoch != epoch {
 		return nil, nil
 	}
+	return s.entryOf(record)
+}
+
+// FinalEntry is the entry a vote for block endorses in an epoch configured with Config.UTBFinal: the same derivation, once the block's own justification
+// proves the handoff final (storage.FinalHandoff), and nil before. It matches SafetyModule's UTBFinalSource and the storage binding's entry source, so
+// live voting, recovery and the check of a certificate decide with one function.
+func (s UTBSuccessor) FinalEntry(block *drctypes.BlockData) ([]byte, error) {
+	record, ok, err := s.State.FinalHandoff(block)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return s.entryOf(record)
+}
+
+// entryOf derives the unsigned entry from the ordered handoff record alone: nothing of the round, the certificate or the signers that commit or endorse
+// it is in the entry.
+func (s UTBSuccessor) entryOf(record handoffstate.OrderedHandoffRecord) ([]byte, error) {
 	raw, err := s.State.HandoffBody(record.NextBodyID)
 	if err != nil || len(raw) == 0 {
 		return nil, fmt.Errorf("%w: successor body of the committed record: %w", ErrUTBSuccessor, errors.Join(err, errors.New("not retained")))
@@ -61,9 +79,9 @@ func (s UTBSuccessor) Entry(committed *drctypes.RoundInfo, epoch uint64) ([]byte
 	} else {
 		return nil, fmt.Errorf("%w: the retained body decodes as neither version: %w", ErrUTBSuccessor, errors.Join(err2, err3))
 	}
-	prev, err := s.Previous(epoch)
+	prev, err := s.Previous(record.Epoch)
 	if err != nil {
-		return nil, fmt.Errorf("%w: finalized entry of epoch %d: %w", ErrUTBSuccessor, epoch, err)
+		return nil, fmt.Errorf("%w: finalized entry of epoch %d: %w", ErrUTBSuccessor, record.Epoch, err)
 	}
 	entry, err := utb.BuildUnsigned(prev, facts)
 	if err != nil {
@@ -72,10 +90,20 @@ func (s UTBSuccessor) Entry(committed *drctypes.RoundInfo, epoch uint64) ([]byte
 	return entry.SigBytes()
 }
 
-// utbBindingFor is the contextual check of a block store's certificates: in a UTB epoch a committing certificate carries exactly the entry the store's own
-// executed state implies, derived like the endorsement a vote makes.
+// utbBindingFor is the contextual check of a block store's certificates: in a UTB epoch the certificate that must carry the endorsement (by the epoch's rule,
+// the one that commits the handoff or one of a block whose justification proves it final) carries exactly the entry the store's own executed state implies,
+// derived like the endorsement a vote makes.
 func utbBindingFor(cfgOf func(uint64) (votesig.Config, error), blocks *storage.BlockStore, previous func(uint64) (*types.RootTrustBaseV2, error)) storage.UTBBinding {
-	return storage.NewUTBBinding(cfgOf, UTBSuccessor{State: blocks, Previous: previous}.Entry)
+	source := UTBSuccessor{State: blocks, Previous: previous}
+	committing, final := storage.NewUTBBinding(cfgOf, source.Entry), storage.NewUTBFinalBinding(blocks.Block, source.FinalEntry)
+	return func(qc *drctypes.QuorumCert) error {
+		if qc != nil && qc.VoteInfo != nil {
+			if cfg, err := cfgOf(qc.VoteInfo.Epoch); err == nil && cfg.UTBFinal {
+				return final(qc)
+			}
+		}
+		return committing(qc) // it reports a configuration error itself
+	}
 }
 
 // utbRetentionFor appends the signed entry a committing certificate carries to the permanent store. The store verifies it strictly from its own

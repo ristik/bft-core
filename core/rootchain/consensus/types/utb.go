@@ -79,7 +79,7 @@ func (x *QuorumCert) checkEnvelope(cfg votesig.Config) error {
 
 // verifyUTB checks the certificate's endorsement, if it has one. It is structural and cryptographic only: that the entry is the one the committed
 // state implies is the contextual binding the committer checks (the executed block is needed for it). The endorsement is bound to the certificate:
-// it is of a committing certificate, of the epoch after the certificate's, of the configured network, signed by exactly the certificate's voters
+// it is of a committing certificate (only in a version 3 epoch: in a version 4 epoch the handoff is final before it), of the epoch after the certificate's, of the configured network, signed by exactly the certificate's voters
 // (strictly, every signature valid, no unknown signer) and its weight reaches the voting committee's threshold.
 func (x *QuorumCert) verifyUTB(tb types.RootTrustBase, cfg votesig.Config) error {
 	if x.UTB == nil {
@@ -91,7 +91,7 @@ func (x *QuorumCert) verifyUTB(tb types.RootTrustBase, cfg votesig.Config) error
 	if x.GetRound() == GenesisRootRound {
 		return bad("the genesis certificate carries none")
 	}
-	if x.LedgerCommitInfo.RootChainRoundNumber == 0 { // the one committing predicate (ProcessQc, the binding and the vote use it): a commit round
+	if !cfg.UTBFinal && x.LedgerCommitInfo.RootChainRoundNumber == 0 { // the one committing predicate (ProcessQc, the binding and the vote use it): a commit round
 		return bad("a non-committing certificate carries one")
 	}
 	entry, err := utbentry.Decode(x.UTB.Unsigned)
