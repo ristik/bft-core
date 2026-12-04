@@ -1139,7 +1139,7 @@ func TestRuleSupportKeepsRecoveryBindingsSeparate(t *testing.T) {
 			require.NotEqual(t, rulesupport.BindingRef(*incumbent), rulesupport.BindingRef(w.J[0]))
 
 			rule := rules.Activation{
-				RuleID: vrschema.RuleID("bridge-receipt-limit-v1"), ReleaseDigest: vrword.Word{0xaa},
+				RuleID: vrschema.RuleID(vrrules.BridgeReceiptRuleName), ReleaseDigest: vrword.Word{0xaa},
 				RootEpoch: w.RC.RootEpoch + 1, State: test.state, ChangeID: 1,
 			}
 			if test.state == rules.ActLatched {
@@ -1204,7 +1204,7 @@ func rebindingWorld(t *testing.T, weights [4]uint64) *world {
 	return w
 }
 
-var incumbentSupportRule = rules.Activation{RuleID: vrschema.RuleID("bridge-receipt-limit-v1"), ReleaseDigest: vrword.Word{0xaa},
+var incumbentSupportRule = rules.Activation{RuleID: vrschema.RuleID(vrrules.BridgeReceiptRuleName), ReleaseDigest: vrword.Word{0xaa},
 	RootEpoch: 2, State: rules.ActActive, ChangeID: 1}
 
 func TestWeightedIncumbentSupportAfterInPlaceEVMRecovery(t *testing.T) {

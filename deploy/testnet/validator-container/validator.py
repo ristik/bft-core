@@ -48,6 +48,7 @@ FILES = frozenset({
 # `rotate` read release/retired-root-keys.json under the validator home (/data) by default, as the host package's do; a release without it
 # checks nothing.
 OPTIONAL_FILES = frozenset({'retired-root-keys.json'})
+# Root startup and bootstrap invoke the same ubft path that bootstrap hashes.
 BINARIES = {'ubft': '/usr/local/bin/ubft', 'unicity-reth': '/usr/local/bin/unicity-reth'}
 
 
@@ -107,7 +108,7 @@ def command(*args, output=False, check=True, timeout=120):
 
 
 def ubft(*args, **options):
-    return command('ubft', *args, **options)
+    return command(BINARIES['ubft'], *args, **options)
 
 
 def read(path):
@@ -518,7 +519,7 @@ def ureth_command(n, k):
 def root_command(n, pins, k):
     d = auth_dir(k)
     utb = [*UTB, '--utb-genesis-id', pins['utb_genesis_id']]
-    return ['ubft', 'root-node', 'run', '--home', HOME/'root', *p2p(n, 'root', 0), '--bootnodes', ','.join(peers('root')),
+    return [BINARIES['ubft'], 'root-node', 'run', '--home', HOME/'root', *p2p(n, 'root', 0), '--bootnodes', ','.join(peers('root')),
             '--rpc-server-address', '127.0.0.1:26852', '--trust-base', RELEASE/'trust-base.json',
             '--shard-conf', RELEASE/'full-shard-conf.json', '--shard-conf', RELEASE/'aggregator-conf.json',
             '--profile-3', '--q3-lane', '--b1-registry', '--genesis-identities', RELEASE/'genesis-identities.json',
