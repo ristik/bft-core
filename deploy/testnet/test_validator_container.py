@@ -137,6 +137,53 @@ class CheckpointContainer(unittest.TestCase):
                 validator.check_pin_age(SimpleNamespace(max_pin_age=None), self.pin)
                 self.assertIn('--confirmation-out', stderr.getvalue())
 
+    def test_refused_execution_snapshot_can_be_reselected_in_the_same_volume(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            checkpoint = home/'checkpoint-seed'
+            payload = b'opaque snapshot manifest'
+            refused = '0x' + hashlib.sha256(payload).hexdigest()
+            a = SimpleNamespace(action='follow', seed_url='https://first.example', release_url='https://release.example',
+                                rpc_url='https://rpc.example', ports=[27652, 29252, 31452], announce_addresses=None,
+                                max_pin_age=7, max_snapshot_age=12)
+            pins = {'utb_genesis_id': '0x' + '5'*64}
+            calls = []
+
+            def ubft(*args, **kwargs):
+                if args[:2] == ('seed', 'fetch'):
+                    calls.append(args[args.index('--from') + 1])
+                    self.assertIsNone(kwargs['timeout'])
+                    self.assertIn('168h', args)
+                    self.assertIn('12h', args)
+                    if len(calls) == 2:
+                        self.assertEqual(args[args.index('--exclude-checkpoint') + 1], refused)
+                    checkpoint.mkdir()
+                    (checkpoint/'manifest.json').write_bytes(payload)
+                elif args[:2] == ('seed', 'restore-pin'):
+                    dest = args[args.index('--out') + 1]
+                    for extension in ('.uc.cbor', '.tr.cbor', '.admission.json'):
+                        Path(str(dest) + extension).write_bytes(b'pin evidence')
+                    return SimpleNamespace(stdout=json.dumps({**self.pin, 'certifiedAt': int(validator.time.time())}))
+                elif args[:2] == ('shard-node', 'init'):
+                    args[args.index('--home') + 1].mkdir()
+
+            with patch.object(validator, 'HOME', home), patch.object(validator, 'bootstrap'), \
+                    patch.object(validator, 'check_pin_age'), patch.object(validator, 'ubft', side_effect=ubft), \
+                    patch.object(validator, 'import_checkpoint', side_effect=[subprocess.CalledProcessError(1, 'checkpoint-import'), None]):
+                with redirect_stderr(io.StringIO()) as stderr, self.assertRaisesRegex(ValueError, 'another --seed-url or --new-checkpoint'):
+                    validator.init(a, pins)
+                self.assertIn(refused, stderr.getvalue())
+                self.assertFalse(checkpoint.exists())
+                with self.assertRaisesRegex(ValueError, 'another --seed-url or --new-checkpoint'):
+                    validator.init(a, pins)
+                a.seed_url = 'https://other.example'
+                validator.init(a, pins)
+                self.assertEqual(calls, ['https://first.example', 'https://other.example'])
+                a.seed_url = 'https://third.example'
+                with self.assertRaisesRegex(ValueError, 'fresh volume'):
+                    validator.init(a, pins)
+                self.assertTrue(checkpoint.exists())
+
     def test_partial_execution_import_is_retried_in_a_clean_staging_directory(self):
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)

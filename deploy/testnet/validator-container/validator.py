@@ -307,11 +307,11 @@ def use_checkpoint(a):
         return True
     # Keep the existing validator volume on its original startup path.
     if CONFIG.exists() or (HOME/'bootstrap.json').exists() or evm_dir().exists() or ureth_dir().exists():
-        if getattr(a, 'seed_url', None):
+        if getattr(a, 'seed_url', None) or getattr(a, 'new_checkpoint', False):
             raise ValueError('checkpoint startup requires a fresh volume; this volume uses full replay')
         return False
     return not getattr(a, 'full_replay', False) and (
-        getattr(a, 'action', '') == 'follow' or bool(getattr(a, 'seed_url', None)))
+        getattr(a, 'action', '') == 'follow' or bool(getattr(a, 'seed_url', None)) or getattr(a, 'new_checkpoint', False))
 
 
 def check_pin_age(a, pin):
@@ -367,6 +367,41 @@ def import_checkpoint(checkpoint, pin, limit):
     stage.rmdir()
 
 
+def imported_checkpoint_exists():
+    target = ureth_dir()
+    journal = evm_dir()/'execution-journal.db'
+    return any(os.path.lexists(path) for path in (target, HOME/'.checkpoint-execution'/target.name, journal))
+
+
+def discard_checkpoint(checkpoint):
+    if imported_checkpoint_exists():
+        raise ValueError('this volume already has an execution checkpoint or BFT journal; use a fresh volume to choose another snapshot')
+    for path in (checkpoint, checkpoint.with_name(checkpoint.name + '.download'), HOME/'.checkpoint-execution'):
+        if os.path.lexists(path):
+            if path.is_symlink() or not path.is_dir():
+                raise ValueError(f'checkpoint staging path {path} must be a real directory')
+            shutil.rmtree(path)
+
+
+def select_checkpoint(a, marker, selection, checkpoint):
+    requested = getattr(a, 'seed_url', None)
+    source = requested or selection['source']
+    refused = selection.get('refused')
+    explicit = getattr(a, 'new_checkpoint', False)
+    replace = (explicit and (refused or not selection.get('explicitSelection'))) or (requested and source != selection['source'])
+    if refused or replace:
+        discard_checkpoint(checkpoint)
+        if not replace:
+            raise ValueError(f'checkpoint {refused} was refused; repeat with another --seed-url or --new-checkpoint')
+        if refused:
+            selection['excluded'] = [*selection.get('excluded', []), refused][-8:]
+        selection.pop('refused', None)
+        selection['source'] = source
+        selection['explicitSelection'] = explicit
+        write(marker, json.dumps(selection).encode())
+    return source
+
+
 def init_checkpoint(a, pins):
     marker = checkpoint_start()
     if marker.exists():
@@ -379,30 +414,65 @@ def init_checkpoint(a, pins):
         raise ValueError('this volume belongs to a different UTB genesis')
     bootstrap(a, pins)
     if 'pin' in selection:
+        if ((getattr(a, 'new_checkpoint', False) and not selection.get('explicitSelection'))
+                or getattr(a, 'seed_url', None) not in (None, selection['source'])):
+            raise ValueError('this volume already has an imported checkpoint; choose another snapshot in a fresh volume')
         check_pin_age(a, selection['pin'])
     else:
         checkpoint = HOME/'checkpoint-seed'
+        source = select_checkpoint(a, marker, selection, checkpoint)
         limit = getattr(a, 'max_checkpoint_bytes', None) or selection.get('maxBytes', 64 << 30)
         if selection.get('maxBytes') != limit:
             selection['maxBytes'] = limit
             write(marker, json.dumps(selection).encode())
         flags = ['--utb-genesis-id', pins['utb_genesis_id'], '--full-shard-conf', RELEASE/'full-shard-conf.json',
                  '--trust-base', RELEASE/'trust-base.json']
-        if not checkpoint.exists():
+        downloading = not checkpoint.exists()
+        if downloading:
             started = time.monotonic()
-            ubft('seed', 'fetch', '--checkpoint', '--from', getattr(a, 'seed_url', None) or selection['source'],
-                 '--out', checkpoint, '--max-checkpoint-bytes', limit, *flags, timeout=1860)
+            policy = ['--pin-confirmation', HOME/'utb-confirmation.json', '--checkpoint-head-rpc', a.rpc_url]
+            if (days := getattr(a, 'max_pin_age', None)) is not None:
+                policy.extend(('--max-pin-age', f'{days * 24}h'))
+            if (hours := getattr(a, 'max_snapshot_age', None)) is not None:
+                policy.extend(('--max-snapshot-age', f'{hours}h'))
+            for digest in selection.get('excluded', []):
+                policy.extend(('--exclude-checkpoint', digest))
+            ubft('seed', 'fetch', '--checkpoint', '--from', source, '--out', checkpoint,
+                 '--max-checkpoint-bytes', limit, *flags, *policy, timeout=None)
             print(f'checkpoint download completed in {time.monotonic() - started:.1f} s', flush=True)
         with tempfile.TemporaryDirectory(prefix='.checkpoint-pin-', dir=HOME) as temp:
             prefix = Path(temp)/'seed-pin'
-            pin = json.loads(ubft('seed', 'restore-pin', '--checkpoint', '--json', '--dir', checkpoint,
-                                 '--out', prefix, '--base-evidence', checkpoint/'checkpoint-evidence.cbor',
-                                 '--genesis', RELEASE/'genesis.json', '--b1-profile', RELEASE/'b1-profile.json',
-                                 *flags, output=True).stdout)
-            check_pin_age(a, pin)
+            try:
+                pin = json.loads(ubft('seed', 'restore-pin', '--checkpoint', '--json', '--dir', checkpoint,
+                                     '--out', prefix, '--base-evidence', checkpoint/'checkpoint-evidence.cbor',
+                                     '--genesis', RELEASE/'genesis.json', '--b1-profile', RELEASE/'b1-profile.json',
+                                     *flags, output=True).stdout)
+            except subprocess.CalledProcessError as error:
+                detail = (error.stderr or str(error)).strip()
+                raise ValueError(f'{detail}; to select a new snapshot before import, repeat with another --seed-url or --new-checkpoint') from error
+            if not downloading:
+                check_pin_age(a, pin)
+            if (hours := getattr(a, 'max_snapshot_age', None)) is not None:
+                now = time.time()
+                certified = pin.get('certifiedAt', 0)
+                if not 0 < certified <= now or now - certified > hours * 3600:
+                    raise ValueError('certified snapshot exceeds --max-snapshot-age; repeat with another --seed-url or --new-checkpoint')
             for name in ('seed-pin.uc.cbor', 'seed-pin.tr.cbor', 'seed-pin.admission.json'):
                 write(HOME/name, (Path(temp)/name).read_bytes())
-        import_checkpoint(checkpoint, pin, limit)
+        try:
+            import_checkpoint(checkpoint, pin, limit)
+        except subprocess.CalledProcessError as error:
+            # Signals and an already-published EL directory are an interruption.
+            # An ordinary refusal needs another selection, and its payload can go.
+            if error.returncode < 0 or imported_checkpoint_exists():
+                raise
+            manifest = checkpoint/'manifest.json'
+            refused = '0x' + file_digest(manifest)
+            selection['refused'] = refused
+            write(marker, json.dumps(selection).encode())
+            print(f'execution client refused checkpoint {refused}', file=sys.stderr, flush=True)
+            discard_checkpoint(checkpoint)
+            raise ValueError(f'checkpoint {refused} was refused; repeat with another --seed-url or --new-checkpoint') from error
         evm = evm_dir()
         if not evm.exists():
             with tempfile.TemporaryDirectory(prefix='.checkpoint-shard-', dir=HOME) as temp:
@@ -775,15 +845,15 @@ def serve_checkpoint_follower(network, procs):
 
 
 def node(a, pins):
-    n = read(HOME/'network.json')
-    bootstrap(a, pins)
     certified = checkpoint_start().exists()
     if certified:
         state = read(checkpoint_start())
-        if state['genesis'] != pins['utb_genesis_id'] or 'pin' not in state:
+        if state['genesis'] != pins['utb_genesis_id'] or 'pin' not in state or not (HOME/'network.json').exists():
             raise ValueError('checkpoint initialization is incomplete; repeat the same init or follow command')
         if not getattr(a, 'checkpoint_pin_checked', False):
             check_pin_age(a, state['pin'])
+    n = read(HOME/'network.json')
+    bootstrap(a, pins)
     k = slot()
     procs = {}
 
@@ -1387,8 +1457,10 @@ def main():
     p.add_argument('action', choices=['follow', 'init', 'authority', 'run', 'join', 'status', 'exit', 'incumbent', 'recover'])
     p.add_argument('--utb-genesis-id', help='UTB genesis EntryID from the authenticated release announcement')
     p.add_argument('--seed-url', help='static checkpoint catalog URL (follow defaults to the release URL plus /checkpoints)')
+    p.add_argument('--new-checkpoint', action='store_true', help='replace the selected snapshot before execution import completes')
     p.add_argument('--full-replay', action='store_true', help='use the full replay startup path and its surviving signing authority')
     p.add_argument('--max-pin-age', type=int, metavar='DAYS', help='refuse a checkpoint without independent pin confirmation within DAYS')
+    p.add_argument('--max-snapshot-age', type=int, metavar='HOURS', help='refuse snapshots certified more than HOURS ago')
     p.add_argument('--max-checkpoint-bytes', type=int, help='maximum bytes in the downloaded checkpoint (default 64 GiB)')
     p.add_argument('--ports', type=int, nargs=3, default=(27652, 29252, 31452))
     p.add_argument('--announce-addresses', help='a reachable IPv4 multiaddress prefix, e.g. /ip4/192.0.2.10')
@@ -1401,12 +1473,16 @@ def main():
     pins = read(LOCK)
     if a.utb_genesis_id and a.utb_genesis_id.lower() != pins['utb_genesis_id'].lower():
         p.error('--utb-genesis-id differs from the authenticated image pin')
-    if (a.action == 'follow' or a.seed_url) and not a.utb_genesis_id:
+    if (a.action == 'follow' or a.seed_url or a.new_checkpoint) and not a.utb_genesis_id:
         p.error('supply the independently obtained --utb-genesis-id')
     if a.seed_url and (a.full_replay or a.action not in ('init', 'follow')):
         p.error('--seed-url selects checkpoint startup during init or follow')
+    if a.new_checkpoint and (a.full_replay or a.action not in ('init', 'follow')):
+        p.error('--new-checkpoint selects a snapshot during init or follow')
     if a.max_pin_age is not None and a.max_pin_age <= 0:
         p.error('--max-pin-age requires a positive number of days')
+    if a.max_snapshot_age is not None and a.max_snapshot_age <= 0:
+        p.error('--max-snapshot-age requires a positive number of hours')
     if a.max_checkpoint_bytes is not None and not 0 < a.max_checkpoint_bytes <= 64 << 30:
         p.error('--max-checkpoint-bytes requires a positive byte limit of at most 64 GiB')
     if checkpoint_start().exists() and a.full_replay:

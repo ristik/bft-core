@@ -480,14 +480,15 @@ func seedRestorePinCmd() *cobra.Command {
 							return err
 						}
 						return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
-							Network   types.NetworkID `json:"network"`
-							Epoch     uint64          `json:"epoch"`
-							EntryID   string          `json:"entryId"`
-							Height    uint64          `json:"height"`
-							BlockHash string          `json:"blockHash"`
-							StateRoot string          `json:"stateRoot"`
-							BodyID    string          `json:"bodyId"`
-						}{entry.NetworkID, rp.RootEpoch, fmt.Sprintf("0x%x", id), verified.Manifest.ExecutionCheckpoint.Height,
+							Network     types.NetworkID `json:"network"`
+							Epoch       uint64          `json:"epoch"`
+							EntryID     string          `json:"entryId"`
+							Height      uint64          `json:"height"`
+							CertifiedAt uint64          `json:"certifiedAt"`
+							BlockHash   string          `json:"blockHash"`
+							StateRoot   string          `json:"stateRoot"`
+							BodyID      string          `json:"bodyId"`
+						}{entry.NetworkID, rp.RootEpoch, fmt.Sprintf("0x%x", id), verified.Manifest.ExecutionCheckpoint.Height, uc.InputRecord.Timestamp,
 							fmt.Sprintf("0x%x", uc.InputRecord.BlockHash), fmt.Sprintf("0x%x", uc.InputRecord.Hash), fmt.Sprintf("0x%x", rp.BodyID)})
 					}
 				}
