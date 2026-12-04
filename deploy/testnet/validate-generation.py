@@ -140,6 +140,9 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         bridge = document['bridge_receipts']
         assert bridge['ruleId'] == bridge_receipts.rule_id(), 'VR-PoS enables the bridge-receipt rule by default'
         assert bridge['pins']['release'] == bridge_receipts.release_digest(document['artifacts']['sources']['ureth'])
+        entries = [(e['address'], e['role']) for e in bridge['emitters']]
+        assert bridge_receipts.digest(entries) == bridge['pins']['digest']
+        assert entries == bridge_receipts.emitters(bridge['native'], bridge['erc20'])
         paced(document,{'interval_ms':10000, 't2_ms':20000})
         vr_release.stage_network_files(generation/'network', release, document)
         # A fresh generation pins the participant helper and the retired root key list (empty for --first-generation).

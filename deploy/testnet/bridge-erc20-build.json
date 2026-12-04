@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "artifactKeccak": {
+    "ERC20FlatLineage": [
+      "0x4691938172e7515d70fd10311fc76c9e62d8b8192aac15f38ecb06cb837fce7f",
+      "0xa71c8df49657c565c3ab99683b266e401447671b6905f647447911f8f909efa9"
+    ],
+    "ERC20BridgeVerifier": [
+      "0x933724554e19ca14c649028415fca1c1b5a15283ca62a8626afdb1fe3d65f9f9",
+      "0x250373279fd3bb0821c0bc0ae00061fbbf65eefc63ea6a28874687c095e7f266"
+    ],
+    "ERC20BridgeFactory": [
+      "0x4d89036347165aed045c5ef7d2ba2bd5e80e9835a39c25027614fd192d28849d",
+      "0x8d0b775a028557161725bc0eb35c64c7ca21da32db31087a850d466df878fc4e"
+    ],
+    "ERC20BridgeVault": [
+      "0xe61d4ba9e9dc44d538e0cfa70eae01ad5f9aaffd03bea819c88c25ee1e0955ed",
+      "0xb8b582422fde2ed3e75b19e2c0970c6caf69f709bc4654868f3afa3ed643ec94"
+    ],
+    "ERC20BridgeRecovery": [
+      "0x7c559c74ba5868984fe3c61dca462f291c04491e996c05239c39874e0cd3c9c5",
+      "0x56f218261f48109f760d13d1aa189ae8dd13f3a72a25b0ab85e915a51795d7f6"
+    ],
+    "WUCT": [
+      "0xad90e6e98f45b7c855fc04d1e8e7eb91f615017d0265e17c73e9310b53802b22",
+      "0x551f2bd38d5574ba25f42a217d22c85f468794c5d18365410340bf115c291e5f"
+    ]
+  }
+}
