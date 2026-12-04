@@ -4,29 +4,29 @@
 every balance and transaction is then gone ([NOTICE](../../../deploy/testnet/NOTICE.txt)). Never use a key that guards anything valuable; make a new one for this network.
 There is a single aggregator, and the root trusts its signature: it does not verify the aggregator's tree (no consistency proof).
 
-## Public Regen9
+## Public testnet (current generation)
 
 | Field | Value |
 |---|---|
-| Generation | `tn-public-regen9` |
-| RPC | `https://pos.staging.unicity.network/rpc` |
+| Generation | `tn-public-regen10` |
+| RPC | `https://pos.staging.unicity.network/rpc/1634792822` |
 | Faucet | [Get test UCT](https://pos.staging.unicity.network/faucet/) |
-| EVM chain ID | `1480579750` (`0x583fdaa6`) |
-| EVM block-zero hash | `0x7095d7153ce9492abf1b731d3b1a66ab75572808de04e2be98d839458b1bf224` |
-| Signed UTB genesis EntryID | `0x0364eddff994f5cd4a7c4cfeac16342bfcfaeb9bbdc75522f6810a506d4ae12d` |
-| NB2 release SHA-256 | `be8f3c83137ed1826b6c764ff3278efc769723b5e94a42ce1bcef76bfa4db4cd` |
+| EVM chain ID | `1634792822` (`0x6170f576`) |
+| EVM block-zero hash | `0x3a7847251a627ec5fed97eb069568b9fddb8da95d50d4fd9d1606714426c2bf5` |
+| Signed UTB genesis EntryID | `0x8a6d5f37808d8a0156524131e896004f4da93e6c1eef16b2bc31d8693119e2d8` |
+| NB2 release SHA-256 | `2334542364ef95dca04ccfd45afe24a582b7f0820b7fb3fe55b0626e1d89809e` |
 | EVM block interval | 1 s target and 1 s certified minimum |
 
-Check the generation against the [public manifest](https://pos.staging.unicity.network/release/manifest.json). After a reset, get fresh pins from the operator's release announcement and set up a new wallet profile for that generation. New releases publish the wallet RPC as `rpc_url` in the manifest, for example `https://pos.staging.unicity.network/rpc/<chain-id>`. Use that generation-specific URL in MetaMask. `/rpc` remains available for scripts and the demo.
+The [public manifest](https://pos.staging.unicity.network/release/manifest.json) is the authority for these values (`generation`, `chain_id`, `genesis_hash`, `utb.genesis_id`, `rpc_url`); the table repeats them for convenience, and if the two differ, the manifest wins and this page is out of date. After a reset, get fresh pins from the operator's release announcement and set up a new wallet profile for that generation. New releases publish the wallet RPC as `rpc_url` in the manifest, for example `https://pos.staging.unicity.network/rpc/<chain-id>`. Use that generation-specific URL in MetaMask. `/rpc` remains available for scripts and the demo.
 
 ## 1. Check that the endpoint is the published network
 
 Run from the bft-core checkout.
 
 ```bash
-export ETH_RPC_URL=https://pos.staging.unicity.network/rpc
-python3 deploy/testnet/tester-check.py --rpc "$ETH_RPC_URL" --chain-id 1480579750 \
-  --genesis-hash 0x7095d7153ce9492abf1b731d3b1a66ab75572808de04e2be98d839458b1bf224
+export ETH_RPC_URL=https://pos.staging.unicity.network/rpc/1634792822
+python3 deploy/testnet/tester-check.py --rpc "$ETH_RPC_URL" --chain-id 1634792822 \
+  --genesis-hash 0x3a7847251a627ec5fed97eb069568b9fddb8da95d50d4fd9d1606714426c2bf5
 ```
 
 It needs only Python 3 and sends no transaction. `ok` on chain ID, `net_version` and block-zero hash means the endpoint serves the published network. Exit status 1
@@ -40,9 +40,9 @@ Any EVM wallet works. Add a custom network with:
 
 | field | value |
 |---|---|
-| network name | Unicity testnet 1480579750 |
-| RPC URL | `https://pos.staging.unicity.network/rpc` |
-| chain ID | `1480579750` |
+| network name | Unicity testnet 1634792822 |
+| RPC URL | `https://pos.staging.unicity.network/rpc/1634792822` |
+| chain ID | `1634792822` |
 | currency symbol | `UCT` (18 decimals) |
 
 Create a **new** account for it. The gateway does not serve `eth_feeHistory`, so a wallet that cannot estimate fees without it needs a legacy (gas-price) transaction: choose that option, or set the gas price by hand (`eth_gasPrice` returns it). A wallet that pinned a previous generation's chain ID or block-zero hash is wrong after a reset; remove that network and add it again.
@@ -51,13 +51,13 @@ With command-line tools (Foundry's `cast`):
 
 ```sh
 cast wallet new                      # prints an address and a private key; keep the key private
-cast chain-id                        # must print 1480579750
+cast chain-id                        # must print 1634792822
 cast block 0 --field hash            # compare with the block-zero hash above
 ```
 
 ## 3. Get test UCT
 
-Open the [Regen9 faucet](https://pos.staging.unicity.network/faucet/), connect a Regen9 wallet, solve the captcha and claim. New generations also offer a recipient address field for claiming without connecting a wallet. A claim gives 200 test UCT, once per address every 24 hours, subject to
+Open the [faucet](https://pos.staging.unicity.network/faucet/), connect a wallet on the current generation, solve the captcha and claim. New generations also offer a recipient address field for claiming without connecting a wallet. A claim gives 200 test UCT, once per address every 24 hours, subject to
 availability. The faucet verifies the address, chain ID and block-zero hash. If MetaMask reports an RPC conflict when adding the network, remove the old entry named in the error. The legacy faucet used the name `Unicity testnet` and the unversioned `/rpc` URL. Wait for the transaction
 it reports to have a successful receipt:
 
@@ -91,11 +91,11 @@ or request you sent, the response you got, and the output of `tester-check.py`. 
 
 Only if the operator's `manifest.json` has a `pos` block. Everything in [NOTICE](../../../deploy/testnet/NOTICE.txt) applies, and **stake and reward credits are test value that vanishes on reset**.
 
-The following commands read the current contracts without registering a validator. To run your own validator, follow the [Regen9 validator handbook](../validator-handbook.md#public-regen9).
+The following commands read the current contracts without registering a validator. To run your own validator, follow the [validator handbook](../validator-handbook.md#public-testnet-current-generation).
 
 ```bash
 POS=$(curl -fsS https://pos.staging.unicity.network/release/manifest.json | jq -e --arg genesis \
-  0x7095d7153ce9492abf1b731d3b1a66ab75572808de04e2be98d839458b1bf224 \
+  0x3a7847251a627ec5fed97eb069568b9fddb8da95d50d4fd9d1606714426c2bf5 \
   'select(.genesis_hash == $genesis) | .pos')
 REG=0xff00000000000000000000000000000000000002
 CUSTODY=$(jq -er .custody <<< "$POS")

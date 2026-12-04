@@ -8,7 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
 	"github.com/unicitynetwork/bft-core/internal/testutils/utbchain"
 )
@@ -158,4 +160,24 @@ func TestCoalescingIngestsVersion2UpdatesBeforeItDropsAStaleResponse(t *testing.
 	require.True(t, ok, "%T", batch[0])
 	require.EqualValues(t, 52, got.UC.GetRootRoundNumber())
 	require.EqualValues(t, 4, client.opts.UTBStore.Tip().Epoch, "the entries of both responses, including the dropped one's, were applied in order")
+}
+
+// A pinned store ignores the older entries a root attaches (it never needs them): not a gap, not a warning, and the newer ones still land.
+func TestPinnedStoreIgnoresEntriesBelowItsBase(t *testing.T) {
+	r := newIngestRig(t, 1)
+	b := r.chain.Entries[3] // epoch 5
+	e, err := types.DecodeRootTrustBaseV2(b)
+	require.NoError(t, err)
+	id, _ := e.EntryID()
+	pinned, err := utbstore.OpenPinned(memorydb.New(), r.chain.Genesis, r.chain.Pin(t), utbstore.Pin{Epoch: 5, EntryID: id, Entry: b})
+	require.NoError(t, err)
+	r.c.opts.UTBStore = pinned
+	for _, epochs := range [][]uint64{{3, 4}, {4, 5}, {5, 6}} { // the envelope carries at most two entries
+		out := r.c.ingestTrustBaseUpdates(context.Background(), r.v2(t, baseResponse(t), epochs...))
+		_, ok := out.(*certification.CertificationResponse)
+		require.True(t, ok)
+	}
+	require.EqualValues(t, 6, pinned.Tip().Epoch)
+	require.Equal(t, []uint64{6}, r.entries)
+	require.Empty(t, r.gaps)
 }

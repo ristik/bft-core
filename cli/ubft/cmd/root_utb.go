@@ -29,6 +29,12 @@ func (f *rootNodeRunFlags) openUTBStore(genesisTrustBase *types.RootTrustBaseV1)
 // openUTBEntryStore opens the store of finalized entries rooted in the genesis entry file and its pin, after checking that the file is the genesis entry
 // the deployment's own genesis trust base builds. Roots and shard nodes use it alike.
 func openUTBEntryStore(base *baseFlags, genesisFile, genesisID, dbFile, defaultDBName string, genesisTrustBase *types.RootTrustBaseV1) (*utbstore.Store, func(), error) {
+	return openUTBEntryStoreAt(base, genesisFile, genesisID, dbFile, defaultDBName, genesisTrustBase, nil)
+}
+
+// openUTBEntryStoreAt is openUTBEntryStore with an optional pin: the store then starts at the operator's trusted non-genesis entry (the genesis entry
+// and its pin stay the deployment check). A nil pin is the unchanged genesis-rooted start.
+func openUTBEntryStoreAt(base *baseFlags, genesisFile, genesisID, dbFile, defaultDBName string, genesisTrustBase *types.RootTrustBaseV1, startPin *utbstore.Pin) (*utbstore.Store, func(), error) {
 	if genesisID == "" {
 		return nil, nil, errors.New("--utb-genesis requires --utb-genesis-id: the genesis entry is authenticated by its pinned identity")
 	}
@@ -75,7 +81,12 @@ func openUTBEntryStore(base *baseFlags, genesisFile, genesisID, dbFile, defaultD
 			_ = closer.Close()
 		}
 	}
-	store, err := utbstore.Open(db, genesis, pin)
+	var store *utbstore.Store
+	if startPin != nil {
+		store, err = utbstore.OpenPinned(db, genesis, pin, *startPin)
+	} else {
+		store, err = utbstore.Open(db, genesis, pin)
+	}
 	if err != nil {
 		closeDB()
 		return nil, nil, fmt.Errorf("opening the UTB entry store: %w", err)
