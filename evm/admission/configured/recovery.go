@@ -841,11 +841,8 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 	if e.AuthorizingUC == nil || e.AuthorizingTR == nil || e.ResultingUC == nil || e.ResultingTR == nil {
 		return none(fmt.Errorf("%w: missing original or resulting UC/TR for %x", ErrRecoveryUnavailable, b.Hash))
 	}
-	if _, err := rootinput.AuthenticateHistoricalObservationV2(ctx, r.Context.Observation, e.AuthorizingUC, e.AuthorizingTR); err != nil {
-		return none(fmt.Errorf("%w: original authorization for %x: %w", ErrRecoveryConflict, b.Hash, err))
-	}
-	if _, err := rootinput.AuthenticateHistoricalObservationV2(ctx, r.Context.Observation, e.ResultingUC, e.ResultingTR); err != nil {
-		return none(fmt.Errorf("%w: resulting certificate for %x: %w", ErrRecoveryConflict, b.Hash, err))
+	if err := r.authenticateFetchedCertificates(ctx, e); err != nil {
+		return none(err)
 	}
 	if rootinput.CheckEpochCertificates(e.AuthorizingUC, e.ResultingUC) != nil || !rootPositionAfter(e.ResultingUC.GetRootEpoch(), e.ResultingUC.GetRootRoundNumber(), e.AuthorizingUC.GetRootEpoch(), e.AuthorizingUC.GetRootRoundNumber()) {
 		return none(fmt.Errorf("%w: authorizing and resulting certificates for %x do not share a forward root history", ErrRecoveryConflict, b.Hash))
@@ -899,6 +896,30 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 		return none(err)
 	}
 	return b, p, nil
+}
+
+// authenticateFetchedCertificates overlaps the two independent historical
+// authentications with one worker. The authorizing failure keeps precedence.
+func (r *ExecutionRecovery) authenticateFetchedCertificates(ctx context.Context, e shardnode.JournalFetchEntry) error {
+	checkCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var checks sync.WaitGroup
+	var resultErr error
+	checks.Go(func() {
+		_, resultErr = rootinput.AuthenticateHistoricalObservationV2(checkCtx, r.Context.Observation, e.ResultingUC, e.ResultingTR)
+	})
+	_, authErr := rootinput.AuthenticateHistoricalObservationV2(checkCtx, r.Context.Observation, e.AuthorizingUC, e.AuthorizingTR)
+	if authErr != nil {
+		cancel()
+	}
+	checks.Wait()
+	if authErr != nil {
+		return fmt.Errorf("%w: original authorization for %x: %w", ErrRecoveryConflict, e.Block.Hash, authErr)
+	}
+	if resultErr != nil {
+		return fmt.Errorf("%w: resulting certificate for %x: %w", ErrRecoveryConflict, e.Block.Hash, resultErr)
+	}
+	return nil
 }
 
 func (r *ExecutionRecovery) commit(ctx context.Context, target shardnode.BlockRef) error {

@@ -98,6 +98,11 @@ func (r *ExecutionRecovery) catchUpPage(ctx context.Context, after shardnode.Blo
 	}
 	entries = withinBytes(entries, r.limits().Bytes)
 	last := entries[len(entries)-1].Block
+	if prefetch, ok := catchUp.(interface {
+		PrefetchPage(context.Context, shardnode.BlockRef, int)
+	}); ok && above > len(entries) {
+		prefetch.PrefetchPage(ctx, shardnode.BlockRef{Number: last.Number, Hash: last.Hash, StateRoot: last.StateRoot}, page)
+	}
 	if err := r.admitFetched(ctx, after, last.Hash, entries, advance, "archive_catchup"); err != nil {
 		// Out of time (bft-core#1480): the blocks this page admitted are durable and the next call continues from the new anchor. The plan is
 		// what the archive walk cost (a third of a call, thousands of blocks): dropping it made every later call walk again and leave less time
