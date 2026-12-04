@@ -271,9 +271,14 @@ class Relay:
         with self.lock:
             now = time.monotonic()
             cooling_down = {url for url in self.urls if self.retry_at.get(url, 0) > now}
-        eligible = (height for url, height in heights.items() if now < expires and url not in cooling_down)
+        if now >= expires:
+            heights = {}
+        eligible = (height for url, height in heights.items() if url not in cooling_down)
         cutoff = max(eligible, default=0) - FINALIZED_LAG_BLOCKS
-        return sorted(self.urls, key=lambda url: (url in cooling_down, heights.get(url, cutoff) < cutoff))
+        current = {url for url, height in heights.items() if height >= cutoff}
+        # A false height from an operator-configured peer can delay reads, as the old
+        # first-peer preference could. The wallet verifies hashes and certificates before moving funds.
+        return sorted(self.urls, key=lambda url: (url in cooling_down, url not in current))
 
     def head(self, url, deadline):
         head = quantity(self.rpc(url, payload('eth_blockNumber', []), deadline).get('result'))
