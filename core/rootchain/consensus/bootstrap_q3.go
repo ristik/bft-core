@@ -24,6 +24,8 @@ var (
 	// ErrNotVerifiedEpoch is returned when an epoch is installed from an entry that is not a verified V3 activation: a legacy entry,
 	// a zero entry, or one whose activation record the history did not mint.
 	ErrNotVerifiedEpoch = errors.New("epoch is not a verified Q3 activation")
+	// ErrStaleRootDatabase is returned when the root's safety record is behind an installation the journal holds as finished.
+	ErrStaleRootDatabase = errors.New("the root database is older than the installed epoch")
 	// ErrNotStopped is returned when an epoch is installed into a manager that is not the stopped profile-2 consensus the install
 	// requires.
 	ErrNotStopped = errors.New("epoch genesis requires stopped profile-2 consensus")
@@ -220,7 +222,11 @@ func (x *ConsensusManager) InstallVerifiedEpoch(entry q3format.Entry, proof hand
 
 // HoldsVerifiedEpoch reports whether the manager's durable state is exactly the verified entry's installation: the trust-base
 // store holds the entry's projection (members, exact weights, threshold, start) and the durable epoch-anchor record is that epoch's
-// anchor, or the epoch's has since been succeeded. The install journal calls it to check, never to install.
+// anchor, or a later epoch's, with a signing record that is not below it. The install journal calls it to check, never to install.
+//
+// A database that is older than the journal's finished installation is refused, and is not brought forward by installing the epoch again: it does not know
+// what the key has signed since it was written. An older copy of the same epoch cannot be told from the current one; only never restoring a root database
+// protects against that.
 func (x *ConsensusManager) HoldsVerifiedEpoch(entry q3format.Entry) error {
 	_, g, ok := entry.Handoff()
 	if !ok {
@@ -241,8 +247,14 @@ func (x *ConsensusManager) HoldsVerifiedEpoch(entry q3format.Entry) error {
 	if err != nil {
 		return err
 	}
-	if anchor == nil || (anchor.Epoch == g.Epoch && !bytes.Equal(anchor.GenesisID, g.ID())) {
+	switch {
+	case anchor == nil || (anchor.Epoch == g.Epoch && !bytes.Equal(anchor.GenesisID, g.ID())):
 		return fmt.Errorf("%w: the durable epoch anchor is not epoch %d's", ErrNotVerifiedEpoch, entry.Epoch())
+	case anchor.Epoch < g.Epoch:
+		return fmt.Errorf("%w: the root database is of epoch %d and the installation of epoch %d is finished, the database is an older copy", ErrStaleRootDatabase, anchor.Epoch, g.Epoch)
+	}
+	if voted := x.safety.storage.GetHighestVotedRound(); voted < anchor.Slot {
+		return fmt.Errorf("%w: the highest voted round %d is below the anchor of epoch %d at %d", ErrStaleRootDatabase, voted, anchor.Epoch, anchor.Slot)
 	}
 	return nil
 }
