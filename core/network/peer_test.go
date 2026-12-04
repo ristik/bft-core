@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -11,9 +12,13 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p"
+	"github.com/libp2p/go-libp2p/config"
 	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/host"
 	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/routing"
+	"github.com/libp2p/go-libp2p/p2p/protocol/identify"
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -251,6 +256,50 @@ func TestBootstrapNodeAddsAPeerWhoseHostStartsSlowly(t *testing.T) {
 	all := map[string]*Peer{"bootstrap": bootstrapNode, "peer": p}
 	requireRoutingTable(t, bootstrapNode, "bootstrap", 1, test.WaitDuration, all)
 	require.NotEmpty(t, bootstrapNode.dht.RoutingTable().Find(p.ID()))
+}
+
+// Observe the TCP listen event at the startup boundary, before the swarm starts
+// accepting connections. At that point a dial may already queue on the socket.
+func TestNewPeerRegistersIdentifyBeforeListening(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), test.WaitDuration)
+	defer cancel()
+	log := logger.New(t)
+	bootConf, err := NewPeerConfiguration(randomTestAddressStr, nil, generateKeyPair(t), nil, nil)
+	require.NoError(t, err)
+
+	var listened, identifyReady atomic.Bool
+	observeListen := func(cfg *config.Config) error {
+		makeRouting := cfg.Routing
+		cfg.Routing = func(h host.Host) (routing.PeerRouting, error) {
+			h.Network().Notify(&libp2pnetwork.NotifyBundle{
+				ListenF: func(_ libp2pnetwork.Network, addr ma.Multiaddr) {
+					if _, err := addr.ValueForProtocol(ma.P_TCP); err == nil {
+						identifyReady.Store(slices.Contains(h.Mux().Protocols(), identify.ID))
+						listened.Store(true)
+					}
+				},
+			})
+			return makeRouting(h)
+		}
+		return nil
+	}
+	boot, err := newPeer(ctx, bootConf, log, nil, observeListen)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = boot.Close() })
+	require.True(t, listened.Load(), "the test must observe the TCP listener opening")
+	require.True(t, identifyReady.Load(), "an inbound connection can arrive before identify starts")
+	require.NotEmpty(t, boot.MultiAddresses(), "listen addresses are published before NewPeer returns")
+
+	followerConf, err := NewPeerConfiguration(randomTestAddressStr, nil, generateKeyPair(t),
+		[]peer.AddrInfo{{ID: boot.ID(), Addrs: boot.MultiAddresses()}}, nil)
+	require.NoError(t, err)
+	follower, err := NewPeer(ctx, followerConf, log, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = follower.Close() })
+	require.Eventually(t, func() bool {
+		return follower.dht.RoutingTable().Find(boot.ID()) == boot.ID() &&
+			boot.dht.RoutingTable().Find(follower.ID()) == follower.ID()
+	}, test.WaitDuration, test.WaitTick, "a normal bootstrap must populate both routing tables")
 }
 
 // A stream opened by peer ID as soon as NewPeer returns, without BootstrapConnect, reaches a bootstrap peer: its addresses are in the
