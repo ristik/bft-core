@@ -100,7 +100,7 @@ func TestAShardNodesNoteSpeaksForItWhileItIsDown(t *testing.T) {
 
 			// only for this validator and chain
 			other := *conf
-			other.NetworkID++
+			other.PartitionParams = map[string]string{"validator_registry": "0x02"} // another generation with the same network and shard IDs
 			otherHash, err := other.Hash(crypto.SHA256)
 			require.NoError(t, err)
 			require.ErrorIs(t, vrShardDuty(ctx, down, pop, shardReplayedOf(conf, hash, "", ""))("evm-2"), ErrShardDutyUnknown, "a rotated key needs its own")

@@ -11,7 +11,6 @@ import (
 	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/evm/archive/seed"
 	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
-	registrygenesis "github.com/unicitynetwork/bft-core/evm/registry/genesis"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -42,17 +41,8 @@ func (f *baseAdmissionFlags) admission(ctx context.Context, rp *seed.RestorePin,
 	if err != nil {
 		return nil, err
 	}
-	var origin registrygenesis.GenesisOrigin
-	if f.b1Profile != "" {
-		profile, history, err := loadB1Deployment(f.b1Profile, genesis, conf)
-		if err != nil {
-			return nil, err
-		}
-		origin, _, err = loadB1GenesisOrigin(conf, profile, history, f.genesis, "")
-		if err != nil {
-			return nil, err
-		}
-	} else if origin, _, err = loadGenesisOriginLayout(conf, f.genesis, "", genesis.GetEpoch(), f.layout); err != nil {
+	executionGenesis, err := f.executionGenesis(genesis, conf)
+	if err != nil {
 		return nil, err
 	}
 	shard, err := archivewiring.PinShardOf(conf)
@@ -72,7 +62,21 @@ func (f *baseAdmissionFlags) admission(ctx context.Context, rp *seed.RestorePin,
 			return nil, fmt.Errorf("activation bundle %d: %w", i+1, err)
 		}
 	}
-	return baseAdmissionFile(ctx, history, evidence, rp, uc, [32]byte(origin.BlockHash()))
+	return baseAdmissionFile(ctx, history, evidence, rp, uc, executionGenesis)
+}
+
+// executionGenesis is the hash of block 0, from the finalized genesis validated as the shard node validates it.
+func (f *baseAdmissionFlags) executionGenesis(genesis *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord) ([32]byte, error) {
+	if f.b1Profile == "" {
+		origin, _, err := loadGenesisOriginLayout(conf, f.genesis, "", genesis.GetEpoch(), f.layout)
+		return [32]byte(origin.BlockHash()), err
+	}
+	profile, history, err := loadB1Deployment(f.b1Profile, genesis, conf)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	origin, _, err := loadB1GenesisOrigin(conf, profile, history, f.genesis, "")
+	return [32]byte(origin.BlockHash()), err
 }
 
 func baseAdmissionFile(ctx context.Context, history *archivewiring.PinHistory, evidence archive.BaseEvidence, rp *seed.RestorePin, uc *types.UnicityCertificate,
