@@ -78,14 +78,39 @@ func headCertificate(t *testing.T, f *q3fixture.Fixture) *drctypes.QuorumCert {
 	return nil
 }
 
+// oldTimeout is the old committee's timeout certificate of a round: no block has a certificate after the one that commits the handoff.
+func oldTimeout(t *testing.T, f *q3fixture.Fixture, round uint64, high *drctypes.QuorumCert) (last *drctypes.TimeoutCert) {
+	t.Helper()
+	for at := high.GetRound() + 1; at <= round; at++ {
+		register := NewVoteRegister()
+		var next *drctypes.TimeoutCert
+		for _, n := range f.OldNodes {
+			if next != nil {
+				break
+			}
+			m := abdrc.NewTimeoutMsg(drctypes.NewTimeout(at, 1, high), n.PeerConf.ID.String(), last)
+			require.NoError(t, m.Sign(n.Signer))
+			var err error
+			next, _, err = register.InsertTimeoutVote(m, f.Old)
+			require.NoError(t, err)
+		}
+		require.NotNil(t, next)
+		last = next
+	}
+	return last
+}
+
 // The whole handover with running managers, for equal and for unequal successor weights. The old members hold the final handoff and nobody an endorsement:
 // they go on in the old epoch, endorse the next entry there, keep the certificate, install and switch in process. A root that joins takes the complete
 // package from one of them. The successor then commits without any of the old epoch's signatures.
 func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
-	for name, weights := range map[string][]uint64{"weights 6,1,1,1": nil, "weights 3,2,2,2": {3, 2, 2, 2}} {
+	for name, tc := range map[string]struct {
+		weights []uint64
+		timeout uint64 // the old epoch has timed out through this round when the roots start
+	}{"weights 6,1,1,1": {}, "weights 3,2,2,2": {weights: []uint64{3, 2, 2, 2}}, "endorsed in rounds after the successor's start": {timeout: 40}} {
 		t.Run(name, func(t *testing.T) {
 			fetch := &peerFetch{replicas: map[peer.ID]*q3Replica{}}
-			c := newQ3LiveWith(t, q3fixture.Options{UTBFinal: true, Weights: weights}, func(_ int, r *q3Replica) {
+			c := newQ3LiveWith(t, q3fixture.Options{UTBFinal: true, Weights: tc.weights}, func(_ int, r *q3Replica) {
 				r.tune = func(p *Parameters) { p.LocalTimeout = time.Second }
 				r.switchFor = func(r *q3Replica) EpochSwitch {
 					return &Q3EpochSwitch{Runtime: r.rt, Bundle: liveEvidence(r), Fetch: fetch.fetch}
@@ -116,6 +141,10 @@ func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
 				require.NoError(t, err)
 				_, err = store.ProcessQc(commit)
 				require.NoError(t, err)
+				if tc.timeout != 0 {
+					require.Greater(t, tc.timeout, c.f.Proof.Record.ActivationRound)
+					require.NoError(t, r.db.WriteTC(oldTimeout(t, c.f, tc.timeout, commit)))
+				}
 				require.NoError(t, r.rt.Recover(ctx))
 				requireOldEpoch(t, r, "before the start")
 				_, err = liveEvidence(r)(ctx, 2)
@@ -141,6 +170,9 @@ func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
 					t.Errorf("%s signed in the old epoch after it had signed in the new one", author)
 				}
 				if v, vote := msg.(*abdrc.VoteMsg); vote && v.UTB != nil {
+					if v.VoteInfo.RoundNumber <= tc.timeout {
+						t.Errorf("an endorsement in round %d, the old epoch was past it", v.VoteInfo.RoundNumber)
+					}
 					if entries[string(v.UTB.Unsigned)] == nil {
 						entries[string(v.UTB.Unsigned)] = map[string]bool{}
 					}
