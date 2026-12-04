@@ -17,6 +17,7 @@ fresh=0
 cadence_rounds=400
 cadence_seconds=300
 shard_interval=4000
+shard_timeout_ms=0
 root_interval=0
 previous=
 for option in "$@"; do
@@ -33,6 +34,7 @@ for option in "$@"; do
         cadence_rounds=28
         cadence_seconds=90
         shard_interval=0
+        shard_timeout_ms=60000
         root_interval=4s
     fi
     previous=$option
@@ -153,7 +155,7 @@ PY
 printf 'private-h6-expiry-captcha-fixture\n' | sudo -n install -m 0400 -o 10001 -g 10001 /dev/stdin "$work/captcha-fixture"
 generate_started=1
 # The bridge receipt rule is independent of root expiry and is not qualified here.
-timeout -k 15s 15m "${run[@]}" python3 -u - "$work/overlay" "$fresh" "$name" "$chain_id" \
+timeout -k 15s 15m "${run[@]}" python3 -u - "$work/overlay" "$fresh" "$name" "$chain_id" "$shard_timeout_ms" \
     --out "$generation" --first-generation --validators 4 --chain-id "$chain_id" --port-offset "$offset" \
     --ubft "$bin/ubft" --b1genesis "$bin/b1genesis" --keygen "$bin/tn-keygen" --images "$images" \
     --vr-pos --utb --no-bridge-receipt-rule --pos-contracts "$contracts" \
@@ -167,8 +169,12 @@ import sys
 import generate
 import vr_genesis
 
-overlay, fresh, name, chain_id = sys.argv[1:5]
-sys.argv = [generate.__file__, *sys.argv[5:]]
+overlay, fresh, name, chain_id, shard_timeout_ms = sys.argv[1:6]
+sys.argv = [generate.__file__, *sys.argv[6:]]
+if shard_timeout_ms != "0":
+    # Keep a timeout repeat from replacing the installed committee's pending
+    # technical record before its first request can be ordered after Abort.
+    generate.t2_for_block_interval = lambda _interval: int(shard_timeout_ms)
 if fresh == "1":
     # Pin this fixture authority at startup. The operator will authorize the
     # one new payee after SessionClosed through the normal authority command.

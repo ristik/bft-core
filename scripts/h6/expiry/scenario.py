@@ -483,8 +483,18 @@ def exact_recovery(rec, committee_available):
         assert frozen["stagedResult"] == primary["stagedResult"], frozen
         gate_write(f"refuse 3 2 0 {frozen['frozenId']}")
         if committee_available:
+            # Resume shortly before expiry so the ordinary resend budget
+            # still includes both protected turns after frozen ingress opens.
+            def approaching_expiry():
+                row = get_ns(pids[1], "http://127.0.0.1:8002/api/v1/roundInfo")
+                round_number = int(row["roundNumber"])
+                return round_number if round_number >= frozen["expiryRound"] - 3 else None
+
+            resumed_at = until("the root approaches recovery expiry", approaching_expiry, 150)
+            assert resumed_at < frozen["expiryRound"], (resumed_at, frozen["expiryRound"])
             compose("unpause", *shards, timeout=15)
             paused = False
+            event("installed-committee-resumed", round=resumed_at, cutoff=frozen["expiryRound"])
 
         # Ask all roots for the retry as soon as the Abort is committed. A
         # running leader and voter still have to honor both protected turns.
