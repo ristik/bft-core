@@ -880,22 +880,27 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 		}
 		return none(fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryInvalid, b.Hash, err))
 	}
-	// A client that restarted alone answers SYNCING to this import until its head is admitted again from this node's own verification, and
-	// the shard node, which keeps running, did that only at its own start and in the replays above (bft-core#1491, #843). This is the one
-	// place every fetched suffix passes (peers, archive, the long catch-up), so the admission is made here, and only when the import was
-	// refused as unadmitted: a client that was not restarted is not asked. Once per import: a failed admission is the retry's cause.
+	// A client that restarted alone answers SYNCING, with no error, to this import until its head is admitted again from this node's own
+	// verification, and the shard node, which keeps running, did that only at its own start and in the replays above (bft-core#1491, #843).
+	// This is the one place every fetched suffix passes (peers, archive, the long catch-up), so the admission is made here, once per
+	// import, when the import is refused that way: a client that answers anything else (an error, VALID) is not asked. A failed admission
+	// is the cause of every later answer of this import, also when status retries (production: Retries 3): the plain SYNCING says nothing.
+	var admitErr error
 	admitted := false
 	verify := func() (shardnode.Status, error) {
 		s, err := r.Executor.Verify(bindingCtx, b, p)
-		if s != shardnode.StatusSyncing || admitted {
+		if s != shardnode.StatusSyncing || err != nil {
 			return s, err
+		}
+		if admitted {
+			return s, admitErr
 		}
 		if a, ok := r.Executor.(HeadAdmitter); !ok || !a.PairEnabled() {
 			return s, err
 		}
 		admitted = true
-		if aerr := r.admitHead(ctx, parent); aerr != nil {
-			return s, aerr
+		if admitErr = r.admitHead(ctx, parent); admitErr != nil {
+			return s, admitErr
 		}
 		return r.Executor.Verify(bindingCtx, b, p)
 	}

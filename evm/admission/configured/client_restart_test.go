@@ -2,6 +2,7 @@ package configuredadmission
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -58,6 +59,26 @@ func TestFetchedBlocksReadmitTheHeadOfARestartedClient(t *testing.T) {
 		e.admitErr = nil
 		require.NoError(t, r.fetchFromPeers(context.Background(), p.refs[3], p.refs[5].Hash, false, nil))
 		require.Equal(t, p.refs[5], e.head)
+	})
+	t.Run("with the production retry count the cause of the failed admission stays", func(t *testing.T) {
+		p, r, e := setup(t)
+		r.Limits.Retries = DefaultRecoveryLimits().Retries
+		require.Equal(t, 3, r.Limits.Retries, "the production setting")
+		e.admitErr = errMismatchForRestart
+		err := r.fetchFromPeers(context.Background(), p.refs[3], p.refs[5].Hash, false, nil)
+		require.ErrorIs(t, err, ErrRecoveryUnavailable)
+		require.ErrorContains(t, err, errMismatchForRestart.Error(), "not the plain SYNCING of the last retry")
+		require.Equal(t, 1, e.admitCall, "one admission per import, not one per retry")
+		require.Empty(t, e.forkchoice)
+		e.admitErr = nil
+		require.NoError(t, r.fetchFromPeers(context.Background(), p.refs[3], p.refs[5].Hash, false, nil))
+		require.Equal(t, p.refs[5], e.head)
+	})
+	t.Run("a SYNCING that comes with an error is not an unadmitted client", func(t *testing.T) {
+		p, r, e := setup(t)
+		e.syncingErr = errors.New("a connection reset")
+		_ = r.fetchFromPeers(context.Background(), p.refs[3], p.refs[5].Hash, false, nil)
+		require.Zero(t, e.admitCall)
 	})
 	t.Run("an executor without a paired client is not asked", func(t *testing.T) {
 		p, r, e := setup(t)
