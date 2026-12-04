@@ -197,7 +197,7 @@
               "afterGas": 3937,
               "childGas": 572078,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2483
+              "peakFrameMemoryWords": 2487
             },
             {
               "afterGas": 7241,
@@ -216,7 +216,7 @@
               "afterGas": 3937,
               "childGas": 572078,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2483
+              "peakFrameMemoryWords": 2487
             },
             {
               "afterGas": 9349,
@@ -235,7 +235,7 @@
               "afterGas": 3937,
               "childGas": 572078,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2483
+              "peakFrameMemoryWords": 2487
             },
             {
               "afterGas": 11457,
@@ -594,7 +594,7 @@
               "afterGas": 3937,
               "childGas": 572078,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2483
+              "peakFrameMemoryWords": 2487
             },
             {
               "afterGas": 7241,
@@ -613,7 +613,7 @@
               "afterGas": 3937,
               "childGas": 572078,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2483
+              "peakFrameMemoryWords": 2487
             },
             {
               "afterGas": 9349,
@@ -632,7 +632,7 @@
               "afterGas": 3937,
               "childGas": 572078,
               "overheadGas": 100,
-              "peakFrameMemoryWords": 2483
+              "peakFrameMemoryWords": 2487
             },
             {
               "afterGas": 11457,
