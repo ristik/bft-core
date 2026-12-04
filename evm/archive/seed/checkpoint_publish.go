@@ -1,0 +1,248 @@
+package seed
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/unicitynetwork/bft-core/core/archive"
+)
+
+// PublishCheckpoint builds an immutable generation for a static HTTP directory. maxHeight
+// is the caller's bound for persisted finality. export must create the supplied state path
+// with the execution client's read-only exporter and refuses if it cannot export that height.
+func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOptions, maxHeight uint64, out string, keep int,
+	export func(ctx context.Context, height uint64, path string) error,
+) (*VerifiedCheckpoint, error) {
+	if keep < 1 || keep > maxCheckpointVersions {
+		return nil, refuse("keep must be within 1..%d", maxCheckpointVersions)
+	}
+	if maxHeight < 2 || in.Ureth == nil {
+		return nil, refuse("publishing requires a finalized execution height and the replica's execution RPC")
+	}
+	if err := mkdirCheckpoint(out, 0o755); err != nil {
+		return nil, err
+	}
+	unlock, err := lockCheckpoint(filepath.Join(out, ".publish.lock"))
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	index := checkpointIndex{Format: checkpointIndexFormat}
+	if raw, err := ReadFileBounded(filepath.Join(out, checkpointIndexName), maxCheckpointIndex); err == nil {
+		index, err = decodeCheckpointIndex(raw)
+		if err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	checkpoint, err := buildPublishEvidence(in, opt, maxHeight)
+	if err != nil {
+		return nil, err
+	}
+	// Avoid rewriting a large state export if the replica has not advanced since publication.
+	if len(index.Checkpoints) > 0 {
+		last, err := ReadCheckpointPin(filepath.Join(out, index.Checkpoints[0]), opt)
+		if err != nil {
+			return nil, fmt.Errorf("checking the last publication: %w", err)
+		}
+		if last.Manifest.ExecutionCheckpoint.Height >= checkpoint.Manifest.ExecutionCheckpoint.Height {
+			return last, nil
+		}
+	}
+
+	stage, err := os.MkdirTemp(out, ".checkpoint-publish-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(stage)
+	state := filepath.Join(stage, CheckpointState)
+	if err := export(ctx, checkpoint.Manifest.ExecutionCheckpoint.Height, state); err != nil {
+		return nil, err
+	}
+	if err := finishCheckpointPublication(ctx, stage, checkpoint, opt.byteLimit()); err != nil {
+		return nil, err
+	}
+	digest := checkpoint.ManifestDigest
+	generation := filepath.Join(out, digest)
+	if err := publishLocked(stage, generation, false); err != nil {
+		return nil, err
+	}
+	if err := syncDirectory(out); err != nil {
+		return nil, err
+	}
+	versions := append([]string{digest}, index.Checkpoints...)
+	index.Checkpoints = versions[:min(len(versions), keep)]
+	if err := writeCheckpointFile(filepath.Join(out, checkpointIndexName), func(w io.Writer) error {
+		return json.NewEncoder(w).Encode(index)
+	}); err != nil {
+		return nil, err
+	}
+	if err := syncDirectory(out); err != nil {
+		return nil, err
+	}
+	for _, retired := range versions[len(index.Checkpoints):] {
+		if err := removePublishedCheckpoint(out, retired, opt); err != nil {
+			return checkpoint, fmt.Errorf("checkpoint published but retention failed: %w", err)
+		}
+	}
+	return checkpoint, syncDirectory(out)
+}
+
+func buildPublishEvidence(in ExportInput, opt CheckpointOptions, maxHeight uint64) (*VerifiedCheckpoint, error) {
+	tip, err := seedArchiveTip(in.ArchiveDir, func(tip *ArchiveTip) bool {
+		height, err := tip.Height()
+		return err == nil && height >= 2 && height <= maxHeight
+	})
+	if err != nil {
+		return nil, err
+	}
+	verified, err := exportEvidence(in, tip)
+	if err != nil {
+		return nil, err
+	}
+	height, err := tip.Height()
+	if err != nil {
+		return nil, err
+	}
+	m, files := verified.Manifest, verified.Files
+	m.Format = CheckpointFormat
+	m.ExecutionCheckpoint = &ExecutionCheckpoint{Height: height}
+	m.Ureth.Mode = "checkpoint"
+	appendEvidence := func(name string, data []byte) {
+		files[name] = data
+		m.Files = append(m.Files, File{Name: name, Size: int64(len(data)), SHA256: sum(data)})
+	}
+	appendEvidence(CheckpointHeader, tip.Header)
+	if m.Checkpoint.RootEpoch > maxCheckpointFiles {
+		return nil, refuse("checkpoint epoch exceeds the manifest limits")
+	}
+	if m.Checkpoint.RootEpoch > 1 {
+		store, err := archive.Open(in.ArchiveDir)
+		if err != nil {
+			return nil, err
+		}
+		var total int64
+		for epoch := uint64(2); epoch <= m.Checkpoint.RootEpoch; epoch++ {
+			raw, err := store.GetBundle(archive.BundleRequest{Context: tip.Request.Context, Epoch: epoch})
+			if err != nil {
+				return nil, fmt.Errorf("reading activation bundle for epoch %d from the replica archive: %w", epoch, err)
+			}
+			total += int64(len(raw))
+			if len(raw) > maxActivationBytes || total > maxActivationsTotal {
+				return nil, refuse("activation bundles exceed the format limits at epoch %d", epoch)
+			}
+			appendEvidence(activationName(epoch), raw)
+		}
+	}
+	raw, err := m.Encode()
+	if err != nil {
+		return nil, err
+	}
+	v, pin, err := verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis)
+	if err != nil {
+		return nil, err
+	}
+	return &VerifiedCheckpoint{Verified: v, Pin: pin}, nil
+}
+
+func finishCheckpointPublication(ctx context.Context, dir string, v *VerifiedCheckpoint, limit int64) error {
+	statePath := filepath.Join(dir, CheckpointState)
+	state, err := openSeedDir(statePath)
+	if err != nil {
+		return err
+	}
+	defer state.Close()
+	contents, err := os.ReadDir(statePath)
+	if err != nil {
+		return err
+	}
+	var total int64
+	for _, f := range v.Manifest.Files {
+		total += f.Size
+	}
+	if len(contents) > maxCheckpointFiles-len(v.Manifest.Files) {
+		return refuse("execution export exceeds the file count limit")
+	}
+	for _, item := range contents {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := CheckpointState + "/" + item.Name()
+		if _, ok := checkpointStateFile(name); !ok {
+			return refuse("invalid execution export filename %q", name)
+		}
+		f, stat, err := state.openRegular(item.Name(), maxCheckpointFileBytes)
+		if err != nil {
+			return err
+		}
+		total += stat.Size()
+		if total > limit {
+			f.Close()
+			return refuse("execution export exceeds the %d byte limit", limit)
+		}
+		h := sha256.New()
+		n, err := io.Copy(h, io.LimitReader(f, stat.Size()+1))
+		if err == nil {
+			err = f.Chmod(0o644)
+		}
+		if err == nil {
+			err = f.Sync()
+		}
+		f.Close()
+		if err != nil || n != stat.Size() {
+			return refuse("reading unpublished export file %s: read %d of %d bytes: %v", name, n, stat.Size(), err)
+		}
+		v.Manifest.Files = append(v.Manifest.Files, File{Name: name, Size: n, SHA256: hex.EncodeToString(h.Sum(nil))})
+	}
+	raw, err := v.Manifest.Encode()
+	if err != nil {
+		return err
+	}
+	if _, err := decodeCheckpointManifest(raw, limit); err != nil {
+		return err
+	}
+	for _, f := range v.Manifest.Files[:v.Manifest.evidenceCount()] {
+		if err := writeCheckpointFile(filepath.Join(dir, f.Name), func(w io.Writer) error {
+			_, err := w.Write(v.Files[f.Name])
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	if err := writeCheckpointFile(filepath.Join(dir, ManifestName), func(w io.Writer) error { _, err := w.Write(raw); return err }); err != nil {
+		return err
+	}
+	for _, d := range []string{statePath, dir} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			return err
+		}
+		if err := syncDirectory(d); err != nil {
+			return err
+		}
+	}
+	v.ManifestRaw, v.ManifestDigest = raw, ManifestDigest(raw)
+	return nil
+}
+
+func removePublishedCheckpoint(out, digest string, opt CheckpointOptions) error {
+	path := filepath.Join(out, digest)
+	v, err := ReadCheckpointPin(path, opt)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if v.ManifestDigest != digest {
+		return refuse("retired directory %s does not hold its named checkpoint", path)
+	}
+	return os.RemoveAll(path)
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/archive"
 	utb "github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 )
@@ -159,4 +160,51 @@ func TestCheckpointFetchResumesTheVerifiedSelection(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(out, "state", "state-00000000.bin"), []byte("bad"), 0o600))
 	_, err = FetchCheckpoint(context.Background(), server.URL, out, opt)
 	require.ErrorContains(t, err, "size and digest")
+}
+
+func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {
+	ctx := context.Background()
+	first, files, opt := checkpointFixture(t, 2)
+	archiveDir := filepath.Join(t.TempDir(), "archive")
+	store, err := archive.Open(archiveDir)
+	require.NoError(t, err)
+	put := func(m *Manifest, files map[string][]byte) {
+		q := archive.Request{Context: archive.Context{
+			NetworkID: types.NetworkID(m.Network.NetworkID), PartitionID: types.PartitionID(m.Checkpoint.PartitionID),
+			RootEpoch: m.Checkpoint.RootEpoch, ExecutionIdentity: []byte("fixture"),
+			FullShardConfHash: [32]byte{1}, RegistryAddress: [20]byte{2}, RegistryCodeHash: [32]byte{3},
+			GenesisCommitment: [32]byte{4}, EVMGenesisHash: [32]byte{5},
+		}, BlockHash: common.HexToHash(m.Checkpoint.BlockHash)}
+		rec := &archive.Record{Header: files[CheckpointHeader], Body: []byte("b"), CanonicalRootInput: []byte("i"),
+			OriginalUC: []byte("o"), OriginalTR: []byte("o"), ResultingUC: files[TipUCFile], ResultingTR: files[TipTRFile], Companion: []byte("c")}
+		require.NoError(t, store.Put(q, rec))
+	}
+	put(first, files)
+	out := filepath.Join(t.TempDir(), "catalog")
+	in := ExportInput{GenesisID: opt.Pins.GenesisID, UTBBundle: files[UTBFile], ArchiveDir: archiveDir, Now: time.Unix(1, 0),
+		Ureth: func(height uint64, hash string) (*UrethRef, error) {
+			return &UrethRef{HeadNumber: height, HeadHash: hash}, nil
+		}}
+	exports := 0
+	export := func(_ context.Context, _ uint64, path string) error {
+		exports++
+		require.NoError(t, os.Mkdir(path, 0o700))
+		return os.WriteFile(filepath.Join(path, ManifestName), []byte("opaque"), 0o600)
+	}
+	v, err := PublishCheckpoint(ctx, in, opt, 2, out, 1, export)
+	require.NoError(t, err)
+	_, err = PublishCheckpoint(ctx, in, opt, 2, out, 1, export)
+	require.NoError(t, err)
+	require.Equal(t, 1, exports)
+	next, nextFiles, _ := checkpointFixture(t, 3)
+	put(next, nextFiles)
+	latest, err := PublishCheckpoint(ctx, in, opt, 3, out, 1, export)
+	require.NoError(t, err)
+	require.NotEqual(t, v.ManifestDigest, latest.ManifestDigest)
+	require.NoDirExists(t, filepath.Join(out, v.ManifestDigest))
+	server := httptest.NewServer(http.FileServer(http.Dir(out)))
+	t.Cleanup(server.Close)
+	got, err := FetchCheckpoint(ctx, server.URL, filepath.Join(t.TempDir(), "seed"), opt)
+	require.NoError(t, err)
+	require.Equal(t, latest.ManifestDigest, got.ManifestDigest)
 }

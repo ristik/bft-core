@@ -150,3 +150,19 @@ Sources for `utb-compare` and `utb-sync` are HTTP bases that serve the signed tr
 - A root: it refuses a pinned database (it starts from the genesis round and its handoffs read entries from the genesis epoch). A root start from a checkpoint is plan step 6.
 
 Also not available with a pinned database: exports, bundles and seeds need the complete history and refuse until older entries were fetched by hash links (`Store.Backfill`, from the pin down to the genesis entry; no operator command yet). Certificates and entries of epochs below the pin are not verified from this store: entries below the base are skipped by the ingest, and a pinned store does not serve them.
+
+## Publishing execution checkpoints
+
+For networks that ship `checkpoint-export` in `unicity-reth` and certified-base restore in `ubft`, run the publisher on a dedicated, full-history following replica. Give the static web server read access to the catalog directory and serve `index.json` and the digest-named subdirectories. Disable directory listings and access to dotfiles. Allow the index to revalidate on each request. The digest directories are immutable.
+
+```sh
+nice -n 10 ubft seed publish --watch \
+  --bundle-url http://127.0.0.1:8001 --eth-rpc http://127.0.0.1:8545 \
+  --utb-genesis-id "$PIN" --trust-base ./trust-base.json \
+  --full-shard-conf ./full-shard-conf.json --archive ./replica-archive \
+  --chain ./genesis.json --datadir ./replica-execution --out ./checkpoint-catalog
+```
+
+The job exports every six hours and retains the latest three generations by default. `--interval` and `--keep` change those settings. Omit `--watch` for one run from an existing scheduler. The publisher reads replica data with the checkpoint exporter’s read-only access. It defaults to a 128-block margin behind the replica’s reported finality for persistence. Adjust `--lag-blocks` for the replica’s persistence settings. If export refuses the current state or required data has been pruned, the catalog stays on its last published generation.
+
+The catalog is untrusted. A downloader verifies the selected generation against the locally supplied network pins and can reuse verified files after interruption. If a generation has expired at the original source, repeat the download against a mirror that still has its digest directory.
