@@ -108,14 +108,20 @@ func TestFrontierAdvance_APageIsNeverRaisedByAdaptiveSizing(t *testing.T) {
 	require.EqualValues(t, 2*passCoverage+busyPassCoverage, anchorHeight(t, f), "the background pass keeps its adaptive size")
 }
 
-// The page's advance yields at once to a worker that holds the lock, and to a call that has expired; neither waits.
+// The page's advance waits for a worker that is advancing no longer than PageLockWait, and does not run for a call that has expired.
 func TestFrontierAdvance_APageYieldsToABusyWorkerAndAnExpiredCall(t *testing.T) {
 	t.Parallel()
 	f, w := advanceFixture(t, 12)
+	w.PageLockWait = 100 * time.Millisecond
 	w.advancing.Lock()
 	started := time.Now()
 	require.ErrorIs(t, w.AdvancePage(context.Background(), 4), ErrFrontierBusy)
-	require.Less(t, time.Since(started), time.Second, "a busy worker is not waited for")
+	require.Less(t, time.Since(started), time.Second, "a busy worker is waited for no longer than PageLockWait")
+	// a worker that finishes within the wait is waited for
+	go func() { time.Sleep(30 * time.Millisecond); w.advancing.Unlock() }()
+	require.NoError(t, w.AdvancePage(context.Background(), 4))
+	require.EqualValues(t, 4, anchorHeight(t, f), "the page's advance ran after the worker")
+	w.advancing.Lock()
 	// the mandatory advance waits for the lock but not past its call
 	expired, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
@@ -126,9 +132,9 @@ func TestFrontierAdvance_APageYieldsToABusyWorkerAndAnExpiredCall(t *testing.T) 
 	canceled, stop := context.WithCancel(context.Background())
 	stop()
 	require.ErrorIs(t, w.AdvancePage(canceled, 4), context.Canceled)
-	require.Zero(t, anchorHeight(t, f), "nothing was covered by a call that had no time")
+	require.EqualValues(t, 4, anchorHeight(t, f), "nothing more was covered by a call that had no time")
 	require.NoError(t, w.AdvancePage(context.Background(), 4))
-	require.EqualValues(t, 4, anchorHeight(t, f))
+	require.EqualValues(t, 8, anchorHeight(t, f))
 }
 
 type recordingHost struct {
