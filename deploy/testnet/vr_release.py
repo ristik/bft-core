@@ -24,6 +24,7 @@ NETWORK_FILES = (
     'full-shard-conf.json', 'b1-profile.json', 'trust-base.json', 'utb-genesis.cbor',
     'utb-genesis.id', 'ureth-flags.txt', 'fee-collector.txt', 'aggregator-conf.json',
 )
+VALIDATOR_TOOLS = Path(__file__).resolve().with_name('validator-container')
 
 
 def checked(*args):
@@ -106,7 +107,22 @@ def published_peer(entrypoint, bindings):
     return address
 
 
-def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed=None):
+def build_validator_bundle(stage, manifest, release_url, foundry):
+    revision = manifest['artifacts']['sources']['bft']
+    if not re.fullmatch(r'[0-9a-f]{40}', revision):
+        raise ValueError('expected a full BFT release revision for the validator bundle')
+    image = f'unicity-validator:release-{digest(stage / "SHA256SUMS")[:16]}'
+    commands = (
+        (VALIDATOR_TOOLS/'build.py', stage, '--foundry-archive', foundry, '--handoff-revision', revision,
+         '--tag', image, '--release-url', release_url),
+        (VALIDATOR_TOOLS/'pack.py', image, stage, stage, stage/'validator-container'),
+    )
+    for path, *args in commands:
+        subprocess.run(['python3', '-B', str(path), *map(str, args)], check=True, stdin=subprocess.DEVNULL)
+
+
+def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed=None,
+                   validator_bundle_url=None, validator_foundry_archive=None):
     with release_file(generation, 'manifest.json') as file:
         manifest_bytes = file.read()
     manifest = json.loads(manifest_bytes)
@@ -180,6 +196,9 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
         files = sorted(file for file in stage.rglob('*') if file.is_file())
         sums = ''.join(f'{digest(file)}  {file.relative_to(stage).as_posix()}\n' for file in files)
         (stage / 'SHA256SUMS').write_text(sums)
+        # The image embeds the core release checksum. Seal the sibling bundle separately.
+        if validator_bundle_url:
+            build_validator_bundle(stage, manifest, validator_bundle_url, validator_foundry_archive)
         if out.exists():
             raise FileExistsError(out)
         stage.rename(out)
@@ -194,8 +213,13 @@ def main():
     p.add_argument('--ureth', type=Path, required=True)
     p.add_argument('--wallet-dir', type=Path, help='public files from the NB2 deployment')
     p.add_argument('--bootstrap-seed', type=Path, help='reuse the previously verified epoch-one seed for a later release update')
+    p.add_argument('--validator-bundle-url', help='build the public validator bundle for this served /release URL')
+    p.add_argument('--validator-foundry-archive', type=Path, help='CI-pinned Linux Foundry archive for the validator bundle')
     a = p.parse_args()
-    export_release(a.generation.resolve(), a.out.absolute(), a.ubft.resolve(), a.ureth.resolve(), a.wallet_dir, a.bootstrap_seed)
+    if bool(a.validator_bundle_url) != bool(a.validator_foundry_archive):
+        p.error('supply both --validator-bundle-url and --validator-foundry-archive')
+    export_release(a.generation.resolve(), a.out.absolute(), a.ubft.resolve(), a.ureth.resolve(), a.wallet_dir, a.bootstrap_seed,
+                   a.validator_bundle_url, a.validator_foundry_archive)
 
 
 if __name__ == '__main__':

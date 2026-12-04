@@ -31,9 +31,15 @@ def main():
     genesis_id = (a.source_release/'utb-genesis.id').read_text().strip()
     if release_digest != release_lock['sha256sums'] or genesis_id != release_lock['utb_genesis_id']:
         cli.error('source release differs from the validator image lock')
+    network = json.loads((a.source_release/'manifest.json').read_bytes())
+    chain, genesis = network['chain_id'], network['genesis_hash']
+    if (type(chain) is not int or chain <= 0 or not re.fullmatch(r'0x[0-9a-f]{64}', genesis) or
+            json.loads((a.source_release/'genesis.json').read_bytes())['config']['chainId'] != chain):
+        cli.error('source release has an invalid chain ID or execution genesis')
     with tempfile.TemporaryDirectory(prefix='.validator-image-', dir=a.out.parent) as temp:
         stage = Path(temp)/'bundle'
         stage.mkdir()
+        shutil.copyfile(Path(__file__).with_name('load.py'), stage/'load.py')
         for name in ('root-peers.txt','shard-peers.txt'):
             shutil.copyfile(a.peers/name, stage/name)
         # Export the exact executable built into the image for operators deploying on the host.
@@ -59,6 +65,7 @@ def main():
             'archive':tar.name, 'archiveSha256':digest(tar),
             'handoffUbftRevision':revision, 'handoffUbftSha256':handoff_digest,
             'sourceReleaseSha256':release_digest, 'utbGenesisId':genesis_id,
+            'chainId':chain, 'genesisHash':genesis,
         }
         verify_archive(tar, manifest['imageId'], manifest['platform'])
         (stage/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')

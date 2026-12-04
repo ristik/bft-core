@@ -4317,6 +4317,48 @@ class StagingKnobs(unittest.TestCase):
                     with self.assertRaises((ValueError, OSError)):
                         public_routes.stage_release(source, base / 'rejected')
                     self.assertFalse((base / 'rejected').exists())
+    def test_release_stages_the_validator_bundle_for_its_own_chain(self):
+        import hashlib
+        import public_routes
+
+        def seal(directory, files):
+            sums = ''.join(f'{hashlib.sha256((directory / name).read_bytes()).hexdigest()}  {name}\n'
+                           for name in sorted(files))
+            (directory / 'SHA256SUMS').write_text(sums)
+            return hashlib.sha256(sums.encode()).hexdigest()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / 'source'
+            bundle = source / 'validator-container'
+            bundle.mkdir(parents=True)
+            genesis = '0x' + '1' * 64
+            (source / 'manifest.json').write_text(json.dumps({'chain_id': 123, 'genesis_hash': genesis}))
+            core_digest = seal(source, ['manifest.json'])
+            files = {'load.py', 'manifest.json', 'handoff-ubft', 'validator-image.tar.gz',
+                     'root-peers.txt', 'shard-peers.txt'}
+            for name in files:
+                (bundle / name).write_text(name)
+            (bundle / 'private').write_text('not a release file')
+            manifest = {'chainId': 123, 'genesisHash': genesis, 'sourceReleaseSha256': core_digest}
+            (bundle / 'manifest.json').write_text(json.dumps(manifest))
+            seal(bundle, files)
+            public_routes.stage_release(source, base / 'staged')
+            self.assertEqual({file.name for file in (base / 'staged/validator-container').iterdir()},
+                             files | {'SHA256SUMS'})
+            for field, value in (('chainId', 124), ('genesisHash', '0x' + '2' * 64),
+                                 ('sourceReleaseSha256', '3' * 64)):
+                with self.subTest(field=field):
+                    (bundle / 'manifest.json').write_text(json.dumps({**manifest, field: value}))
+                    seal(bundle, files)
+                    with self.assertRaisesRegex(ValueError, 'another release'):
+                        public_routes.stage_release(source, base / 'rejected')
+                    self.assertFalse((base / 'rejected').exists())
+            seal(bundle, files | {'private'})
+            with self.assertRaisesRegex(ValueError, 'unexpected validator bundle files'):
+                public_routes.stage_release(source, base / 'rejected')
+            self.assertFalse((base / 'rejected').exists())
+
     def test_public_routes_retries_after_failed_release_under_restrictive_umask(self):
         import hashlib
         import public_routes

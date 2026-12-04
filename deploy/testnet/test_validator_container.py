@@ -408,6 +408,7 @@ class ValidatorContainer(unittest.TestCase):
             release = home/'release'
             release.mkdir()
             conf = release/'full-shard-conf.json'
+            (release/'manifest.json').write_text('{"evm_block":{"interval_ms":1000}}')
             (release/'fee-collector.txt').write_text('0x' + '33'*20)
             (home/'bootstrap.json').write_text('{"body":"0x01"}')
             flag = '--require-certified-block-interval-v1'
@@ -427,6 +428,7 @@ class ValidatorContainer(unittest.TestCase):
                                 validator.active_file(2).unlink(missing_ok=True)
                             shard = validator.shard_command({'ports':[1, 2, 3], 'announce':None}, {'utb_genesis_id':'0x01'}, 2)
                             self.assertEqual(shard[:3], ['ubft', 'shard-node', mode])
+                            self.assertEqual(shard[shard.index('--target-block-interval') + 1], '1000ms')
                             self.assertEqual(flag in shard, bool(expected))
                             query.assert_called_once_with('handoff-ubft', *query_args, output=True)
 

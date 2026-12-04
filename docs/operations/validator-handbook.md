@@ -6,7 +6,7 @@ This guide operates one validator on a Validator Registry (VR) proof-of-stake ge
 
 The public network is `tn-public-regen9`, chain ID `1480579750`. Test value only. See the [network identity and RPC check](testnet/TESTER.md#public-regen9).
 
-Use the [manual installation](#1-install-the-release) and sections 2–4 to join Regen9. The public release provides the Linux amd64 binaries, the signed seed, and routable root and shard peers. The container quick start applies to generations with a separately published validator image bundle.
+Use the [manual installation](#1-install-the-release) and sections 2–3 to follow Regen9. The public release provides the Linux amd64 binaries, the signed seed, and routable root and shard peers. The container quick start applies to generations that publish a validator image bundle.
 
 ## Quick start with the validator container
 
@@ -16,21 +16,28 @@ those inbound routes cannot join. The operator and Engine RPCs and ureth stay
 on loopback. The public peer lists are in the
 `/release/validator-container/` bundle.
 
-Obtain the container bundle's `SHA256SUMS` digest from the authenticated
-announcement. The tarball is a `docker save` archive for the one image used by
-both roles. Use the loader from a trusted checkout of this handbook's release.
-It checks the archive's OCI manifest and platform before handing it to Docker.
+Obtain the release URL, the validator bundle's `SHA256SUMS` digest, the chain
+ID and the execution genesis hash from the authenticated announcement. The
+tarball contains the one image used by both roles. The checksummed loader
+verifies its OCI manifest and platform before handing it to Docker. Start in
+an empty directory.
 
 ```bash
 set -euo pipefail
-RELEASE=https://pos.staging.unicity.network/release/validator-container
+read -rp 'Published release URL (ending in /release): ' RELEASE
+BUNDLE=${RELEASE%/}/validator-container
 read -rp 'Published container SHA256SUMS digest: ' BUNDLE_DIGEST
-curl -fsS "$RELEASE/SHA256SUMS" -o SHA256SUMS
+read -rp 'Published chain ID: ' CHAIN_ID
+read -rp 'Published genesis hash: ' GENESIS_HASH
+curl -fsS "$BUNDLE/SHA256SUMS" -o SHA256SUMS
 printf '%s  SHA256SUMS\n' "$BUNDLE_DIGEST" | sha256sum -c -
-while read -r digest name; do curl -fsS "$RELEASE/$name" -o "$name"; done < SHA256SUMS
+for name in manifest.json load.py validator-image.tar.gz handoff-ubft root-peers.txt shard-peers.txt; do
+    curl -fsS "$BUNDLE/$name" -o "$name"
+done
 sha256sum -c SHA256SUMS
-# Set BFT_CORE to the absolute path of the trusted bft-core checkout.
-IMAGE=$(python3 "$BFT_CORE/deploy/testnet/validator-container/load.py" "$PWD" "$BUNDLE_DIGEST")
+jq -e --argjson chain "$CHAIN_ID" --arg genesis "$GENESIS_HASH" \
+    '.chainId == $chain and .genesisHash == $genesis' manifest.json
+IMAGE=$(python3 load.py "$PWD" "$BUNDLE_DIGEST")
 ```
 
 Keep the named volume private. Start the authority once. Both roles can share
@@ -48,19 +55,20 @@ docker run -d --name unicity-authority --restart=no --network host \
   -v unicity-validator:/data "$IMAGE" authority
 docker run -d --name unicity-node --network host \
   -v unicity-validator:/data "$IMAGE" run
-docker exec unicity-node ubft-validator join --yes
 docker exec unicity-node ubft-validator status
 ```
 
-Use the faucet page to fund the printed payee. One 200 UCT claim covers the
-100 UCT bond and gas. The join command resumes from the private journal.
-Every validator submits its own frozen-member proof and can publish the
-result once all proofs are recorded. The joining node uses the activation
-proof from its own synced root and verifies it from its pinned lineage.
+This starts a follower. Use its local execution RPC at `127.0.0.1:18552` to
+compare the finalized height and block hash with the published RPC as the
+network advances. Voting requires a funded operator payee, registration and
+a 100 UCT bond plus gas, admission through the generation's election policy,
+and activation at a later boundary. Enrollment and activation require a
+separate check for each generation. See [section 4](#4-apply-stake-and-join)
+for the operator procedure.
 
 Keep the authority container running during node updates. Replace only
-`unicity-node`, with the same data volume, then repeat `join --yes` if the
-join was interrupted. For authority process loss, follow [Authority loss](#authority-loss).
+`unicity-node`, with the same data volume. For authority process loss,
+follow [Authority loss](#authority-loss).
 For retirement run
 `docker exec unicity-node ubft-validator exit --yes`. Keep both containers
 running until the next election excludes the identity. From the retirement

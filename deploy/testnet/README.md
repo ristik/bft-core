@@ -433,13 +433,28 @@ next election. At two units per second, expiry alone takes about 2.3 hours.
 Run `vr_release.py G --out RELEASE --ubft BIN --ureth BIN` after
 the first certified blocks. It exports the release manifests, binaries, peer
 addresses and independently checked `RELEASE/seed/`. Supply `--wallet-dir`
-with the deployment's public NB2 files for the final export. The peer
-addresses are for operators on the dev host's private validator network.
+with the deployment's public NB2 files for the final export.
 Export the bootstrap seed while the archive checkpoint is in root epoch one.
 Keep the verified `RELEASE/seed/` and pass it as `--bootstrap-seed` on later
 releases for generations whose manifests pin both `ureth-flags.txt` and
 `fee-collector.txt`. A new successor-epoch seed needs the verified activation bundles
 described in [Sync from a seed](../../docs/operations/sync-seed.md).
+
+For every public release, pass `--validator-bundle-url "$ORIGIN/release"`
+and `--validator-foundry-archive "$FOUNDRY_ARCHIVE"` to the final export.
+Use a Linux amd64 Docker builder and the Linux Foundry archive pinned by
+`.github/workflows/ci-lane.yml`. Confirm the generated peer lists use the
+addresses advertised to outside validators. The export builds and seals the
+image bundle alongside the chain files. The bundles have separate checksum
+manifests because the image pins the chain release's checksum manifest.
+
+Stage the release with `public_routes.py --release-source` and serve it at
+`/release/`. Before announcing the release, check the deployed HTTPS route
+with `python3 deploy/testnet/public_routes.py verify-release "$RELEASE" "$ORIGIN/release"`.
+This downloads both manifests and every file they name. Announce the release
+URL, chain ID, execution genesis hash, UTB genesis EntryID, and the digest
+from `sha256sum "$RELEASE/validator-container/SHA256SUMS"`. Outside operators
+follow the [validator container quick start](../../docs/operations/validator-handbook.md#quick-start-with-the-validator-container).
 
 Keep the already-verified static release for `tn-public-20261122`. Its manifest
 predates the startup-file digests. Release re-export starts with the next
