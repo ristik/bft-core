@@ -1,0 +1,214 @@
+# Signed checkpoint in the trust-base history
+
+Status: specification, codec, verifier and vectors. **No node uses it yet.** The wiring into voting, certificate checks, installation and replay is listed in section 9 and needs its own review and a regenerated genesis. Tracked in [#1483](https://github.com/ristik/bft-core/issues/1483).
+
+Every epoch handoff already makes the outgoing root committee sign the next entry of the trust-base history (UTB). The entry has a 32-byte field, `StateHash`, that today holds a hash of what was planned before the handoff started. Under the profile described here it holds the hash of a *checkpoint descriptor*: which state the handoff froze, down to one EVM block and its state root. A new validator that trusts a recent entry can then check a downloaded state against it and skip the blocks before it.
+
+Related: [D3](d3-weighted-consensus-trust-base.md) (successor body), [D4](d4-epoch-handoff-state-machine.md) and [ADR 0006](../adr/0006-epoch-handoff-state-machine.md) (handoff), [ADR 0013](../adr/0013-strict-root-uc-time.md) (certified time). Code: [`core/trustbase/checkpoint`](../../core/trustbase/checkpoint). Vectors: [`testvectors/utb-checkpoint`](../../testvectors/utb-checkpoint).
+
+Terms: **H** is the ordered commit record of the handoff. **N** is the EVM block the handoff froze. **IR** is the input record of the EVM shard that certified N. **A\*** is the first root round of the next epoch. The **empty suffix** is the run of root blocks after H that the outgoing epoch still makes and that change nothing.
+
+## 1. The descriptor
+
+`StateHash = SHA-256(descriptor)`, where the descriptor is this definite-length CBOR array of 17 elements:
+
+```text
+["UNICITY_UTB_CHECKPOINT", 1, networkID, previousEntryID, oldEpoch, nextEpoch,
+ H.orderedRound, H.activationRound, H.recordID, handoffRoot,
+ evmPartitionID, shardIDBytes, shardConfHash,
+ IR.roundNumber, IR.blockHash, IR.hash, IR.timestamp]
+```
+
+| # | Field | Type | Range | Source |
+| --- | --- | --- | --- | --- |
+| 0 | domain | text | exactly `UNICITY_UTB_CHECKPOINT` | constant |
+| 1 | version | uint | 1 | constant |
+| 2 | networkID | uint | 1 to 65535 | H |
+| 3 | previousEntryID | 32 bytes | not all zero | EntryID of the outgoing epoch's finalized entry |
+| 4 | oldEpoch | uint | at least 1 | H |
+| 5 | nextEpoch | uint | oldEpoch + 1 | H |
+| 6 | H.orderedRound | uint | at least 1 | H |
+| 7 | H.activationRound | uint | at least orderedRound + 3 | H |
+| 8 | H.recordID | 32 bytes | | SHA-256 of H's bytes |
+| 9 | handoffRoot | 32 bytes | | Unicity tree root of the executed state at H |
+| 10 | evmPartitionID | uint | 1 to 0xfffffffd | the frozen shard in that state |
+| 11 | shardIDBytes | 1 to 33 bytes | last byte not zero | `ShardID.Bytes()`: the bits, then a one bit, then zeros to the byte |
+| 12 | shardConfHash | 32 bytes | | the frozen shard's configuration hash in that state |
+| 13 | IR.roundNumber | uint | at least 1 | IR; a shard round, not the number of N |
+| 14 | IR.blockHash | 32 bytes | | IR; the hash of N's header |
+| 15 | IR.hash | 32 bytes | | IR; the state root of N |
+| 16 | IR.timestamp | uint | at least 1 | IR; Unix seconds, see section 7 |
+
+**Encoding.** RFC 8949 core deterministic encoding: definite lengths, every integer and length in its shortest form, no tags, nothing after the array. Integers are unsigned and up to 64 bits, so a JavaScript reader needs `BigInt`. The longest valid descriptor is 326 bytes and a decoder refuses a longer input unread.
+
+**A decoder accepts exactly these bytes.** It refuses another number of elements, another major type, another domain, an unknown version, a wrong length and a value outside its range. An unknown version is never read as version 1. Partitions 0xfffffffe and 0xffffffff are the root's own leaves and never a shard.
+
+**Entry and EntryID are unchanged.** The outgoing committee signs the tag 39000 entry with its signatures encoded as null, and EntryID is SHA-256 of those bytes. The bft-go-base codec, bounds and signature rules stay as they are.
+
+## 2. When each field is fixed, and why every honest signer has the same
+
+A root endorses the entry in its vote for block *c*+1, when that vote commits a block *c* whose executed state holds H. The vote signs nothing the voter did not execute or restore under an authenticated root.
+
+| Fields | Fixed when | Same for every honest signer because |
+| --- | --- | --- |
+| networkID, epochs, orderedRound, activationRound, recordID | H is ordered | H's bytes are in the control state of *c*, which the tree root commits |
+| previousEntryID | the outgoing epoch was installed | the entry store holds one EntryID per epoch; the signatures it was collected with are not part of the ID |
+| handoffRoot | H is executed | it is the root the voter compares its own execution with |
+| evmPartitionID, shardIDBytes, shardConfHash, IR.* | Prepare binds N, and the shard is frozen from that block on | they are in the tree leaf under handoffRoot |
+
+- **Empty suffix.** *c* can be H's block or any later suffix block. Suffix blocks copy the control state, every shard's state and the tree root unchanged, and the descriptor uses H's round, not *c*. So every choice of *c* gives the same descriptor.
+- **Signer subsets.** No signature, signer set, certificate or sealed round is in the descriptor or in the EntryID.
+- **Aborted or lapsed Prepare.** There is no H, so there is no successor entry and no descriptor.
+- **Retry.** Another attempt has another attempt number and so another record ID. Its Prepare binds the block that is certified then.
+- **Handoff ordered again on another branch.** This gives another orderedRound and another descriptor. Only one of the two can commit. Section 6 says what that means for an entry's signatures.
+
+**Availability on each path.** This was checked in the code, not in a run. No field needs an EVM client, a block body, an archive or another signing round.
+
+| Path | Where the fields come from |
+| --- | --- |
+| Leader and follower | the executed block of the committed round (`BlockStore.HandoffCommittedAt` already finds it and compares its root) |
+| Recovered root | recovery delivers the control state and every shard's IR, technical record and configuration hash, and checks them against the committed root |
+| Replay and certificate check | the same executed blocks, through the same source as the vote |
+| In-process epoch switch, installers | the verified handoff snapshot and the commit proof. The outgoing epoch signs nothing after the switch |
+
+Two things besides the state are needed, and a signer needs both already today: the retained successor body and the finalized entry of the outgoing epoch. A root without them does not endorse.
+
+**N is certified and final before H.** A root admits H only if its own *committed* state already holds N as the EVM shard's last block. From Prepare until the next epoch the root refuses every certification of that shard, so IR cannot change in between. This does not depend on whether H itself commits.
+
+**Several shards.** handoffRoot commits every shard's IR, technical record and configuration, so the aggregator shards are covered without fields of their own. The handoff itself requires exactly one live shard of the EVM partition type, and Prepare fails otherwise. A network with two EVM partitions therefore needs another handoff design first, and then a new descriptor version.
+
+**An epoch without a new EVM block is possible.** An assignment that was not acknowledged can be replaced on the same frozen block. Consecutive entries may then name the same N, IR and timestamp. A verifier must not require any of them to increase.
+
+**A quiet shard round has no block hash.** Prepare is refused in that state, so a descriptor always has a 32-byte block hash.
+
+## 3. What is left out, and why
+
+| Left out | Reason |
+| --- | --- |
+| Sealed round, seal timestamp, QC bytes, signatures | honest roots can hold different valid ones for the same H; including them would give one handoff several identities |
+| The successor's EntryID | it depends on this hash |
+| Number of N | it is in the header, which is the preimage of `IR.blockHash` |
+| Other fields of IR, technical records, configurations, leader state, record log | committed through handoffRoot |
+| Hashes of snapshot files, chunk lists, manifests | they describe one publisher's export, not the state. Publishing a snapshot never touches voting |
+
+The network, epoch, activation and predecessor fields repeat what the entry says. That is deliberate: the descriptor can be read on its own, and a verifier compares them.
+
+## 4. How a chain gets this profile
+
+The field is 32 opaque bytes under either meaning, so a reader can never tell from a successor entry which one applies.
+
+1. **Genesis names the profile.** The genesis trust base of a chain with this profile, and so its UTB genesis entry, has this constant as its `StateHash`:
+
+   ```text
+   SHA-256(CBOR(["UNICITY_UTB_STATE_HASH_PROFILE", 1, "UNICITY_UTB_CHECKPOINT", 1]))
+   = 1b04a4304a13742acab2eeefc4738db2cca4dd8004aea940c7e522307084062e
+   ```
+
+   It describes no state, because a genesis has no handoff. It makes the profile part of the root genesis identity and of the pinned genesis EntryID. A genesis without a `StateHash` has the old meaning. Any other value is refused.
+2. **The handoff rules name it too.** A successor body carries the protocol tuple. The profile gets its own tuple revision (4), which is valid exactly on a chain whose genesis has the constant. The whole chain makes one choice, as it does for the UTB envelope today.
+3. **A verifier takes the profile from the authenticated genesis entry** and not from the entry it is checking. Node start already requires that entry and its pin, also for a start from a recent pin. A client that holds only a recent pin must have the profile configured next to that pin.
+4. **Nothing falls back.** Under this profile an entry whose `StateHash` is an intent summary is refused. Under the old one a descriptor is refused.
+
+The successor body keeps its `StateSummary`, the hash of the plan. It is an input of H's frozen identity and of the handoff evidence. Only the entry stops copying it.
+
+## 5. What a verifier checks
+
+`checkpoint.Verify` does the following, from the entry down to N. The caller supplies what it has authenticated itself: the profile, the signing configuration of the outgoing epoch, and the two entries, one of which is its pin or is in its verified history.
+
+1. The entry is a valid successor of its predecessor: network, epoch, start round, EntryID link, and a strict quorum of the predecessor's members.
+2. The descriptor decodes, hashes to the entry's `StateHash`, and has the entry's network, epoch, start round and predecessor.
+3. **H is committed**: the outgoing committee's commit certificate verifies under the outgoing epoch's signing rule, seals a round not before H, and endorses exactly this entry.
+4. The committed record and root are the descriptor's: record ID, rounds, and the control leaf under handoffRoot. The control state froze `IR.blockHash`.
+5. The shard configuration hashes to shardConfHash, and is of this network and shard and of the EVM partition type.
+6. IR has the descriptor's four values and, with the technical record hash and the configuration hash, leads through both tree paths to handoffRoot.
+7. The header's Keccak-256 hash is `IR.blockHash` and its state root is `IR.hash`. The header then gives the number N.
+
+Two valid proofs of one handoff give the same descriptor and EntryID and may differ in the sealed round and the signers.
+
+**Not proved by this, and needed before a node acts on it:**
+
+- The state data. The importer recomputes the state root from the accounts, storage and code.
+- The whole root state. A root that starts here rebuilds the tree from every shard, the control state and the leader state, as `handoffdelivery.VerifySnapshot` does, and verifies the last certificate of each shard.
+- The successor body. The entry's members are authenticated by the quorum. A root installer also has the body and checks that it gives those members.
+- Root record log, pending work and signing history (steps 6 and 7 of #1483).
+- Which history is the right one. Only the independently obtained pin decides that.
+
+## 6. Finality: an entry's signatures are not a commit proof
+
+**The endorsement signs the entry and no voting round.** A certificate's endorsements all come from one round, but the entry alone does not show that. Signatures made in different rounds add up to a quorum of the entry even when no round had one.
+
+`TestEndorsementsOfDifferentRoundsAreNotACommit` shows it with the real voting and timeout rules of four roots. One is faulty and messages are delayed. The handoff is ordered in round 10 and abandoned, ordered again in round 12 and committed. Both successor entries then verify against their predecessor, although consensus committed one handoff only and no honest root broke a rule. The test covers signing and certificates. It does not run the network layer, where votes go to the next leader only, so it does not say how easily a faulty root could collect the signatures.
+
+This is so today as well, whenever the abandoned and the committed handoff give different entries, for instance for another attempt. The checkpoint makes it more likely to matter: the same handoff ordered again often has the same activation round, and so the same entry today, but it always has another descriptor.
+
+**Rule of this profile:** nothing may treat an entry as a final checkpoint on its signatures alone. `checkpoint.Verify` always requires the commit proof.
+
+**Open decision, before the wiring.** Clients that follow entries only (wallets, the aggregator, a node syncing entries from a pin) have no commit proof. There are two ways to go:
+
+| | A: keep the endorsement where it is | B: endorse one step later |
+| --- | --- | --- |
+| Rule | a checkpoint needs the commit proof; entry-only clients keep today's assumption | a root signs the entry only in a vote for a block that itself carries the certificate that commits H |
+| Effect | two entries with a quorum each remain possible even with less than a third of the weight faulty | every quorum of an entry includes an honest root that saw the commit, so only one entry per epoch can get one |
+| Cost | none | one more suffix round before the entry is complete; changes which certificate carries the endorsement, and the commit proof |
+
+B is a sketch. It changes root consensus, so it needs its own design note, a liveness check over the suffix and a review before anyone builds it.
+
+A lock on the first endorsed entry is no alternative. If the endorsed handoff is abandoned, the locked roots could not endorse the one that commits, and the handoff could stop for good. The descriptor is the same under A and B.
+
+## 7. Time and the age of a pin
+
+`IR.timestamp` is the certified time of the certificate that N's round was built on. It is *not* the time N was certified, the time of H, or N's header time. It is at most a certificate interval behind when the chain runs normally, and can be far behind after a stall. N's header time is a separate clock that can run ahead of certified time and must not be used here.
+
+A node may compute `age = own clock - IR.timestamp` of the entry it was **pinned** to:
+
+- With an honest outgoing quorum, certified time is at most 30 seconds ahead of the voters' clocks ([ADR 0013](../adr/0013-strict-root-uc-time.md)) and can lag. The computed age is therefore right or too high, apart from that tolerance and the node's own clock error. A warning comes too early rather than too late.
+- The age belongs to the pin. Verifying later entries from the pin does not make the pin younger, and neither does a later seal, a file date or the download time.
+- A timestamp ahead of the node's clock by more than the tolerance means a wrong clock or a wrong pin. Say so; do not treat it as age zero.
+- **It gives no protection against a forged history.** Members whose stake is unlocked can sign another history with any time in it. The time only helps an operator notice that an honest pin is old.
+
+Policy (owner, 2026-12-04): the limit is the operator's decision. Without one, an old pin gives a clear warning and the node starts. With one, the node stops when the pin is older. The guidance explains the risk of a pin older than the stake lock-up. A conflicting fingerprint or an invalid signature always stops the start.
+
+## 8. Vectors
+
+[`testvectors/utb-checkpoint/vectors.json`](../../testvectors/utb-checkpoint/vectors.json) is one file for every language. It has valid descriptors and their hashes, entries with EntryIDs and two signature sets each, the refusals with a reason, both meanings of the field under both profiles, and one complete evidence. `check.py` next to it is an independent implementation from this text. The [README](../../testvectors/utb-checkpoint/README.md) says how to use them.
+
+## 9. Wiring plan
+
+Nothing here is done. Order matters: each step is inert until the genesis of step 1 exists.
+
+| Step | Change | Where |
+| --- | --- | --- |
+| 0 | Decide section 6 (A or B) | owner |
+| 1 | Profile: genesis constant written by the tooling on request, read once at start, checked against the tuple. Tuple revision 4, which is also a UTB revision | `cli/ubft/cmd/trust_base.go`, `utb_manifest.go`, `root_utb.go`, `vr_genesis_utb.go`; `core/epoch/format/config.go` (`Validate`, `UTB`), `history.go` (`WithV3`); `core/epoch/runtime/freezerules.go`; `core/trustbase/profile` |
+| 2 | **Refuse an undescribable handoff before H.** Build the descriptor at Prepare with a placeholder record, and again when H is ordered; a failure refuses the block deterministically | `core/rootchain/consensus/storage/block_executor.go`, `block_store.go` |
+| 3 | Return the state with the record: control state, root, frozen shard, IR and configuration hash | `storage/utb_binding.go` (`HandoffCommittedAt`) |
+| 4 | Vote, certificate check, recovery, staged recovery: one derivation through `UTBSuccessor.Entry` | `consensus/utb_source.go`, `consensus_manager.go` |
+| 5 | Installers pass the descriptor built from the verified snapshot and proof | `consensus/bootstrap.go`, `bootstrap_q3.go` (`retainInstalledUTB`) |
+| 6 | Q3 history: `History.UTBUnsigned` derives entries from projections and has no shard state. Give it the verified descriptors or remove it; only tests and a fixture call it | `core/epoch/format/utb.go`, `internal/testutils/q3fixture`, `handoffbundle` |
+| 7 | Keep and serve the descriptor and its evidence next to the entry | entry store, archive export, snapshot work of #1483 |
+
+**Step 2 is a liveness condition.** Today Prepare checks that the block hash has 32 bytes. The length of `IR.hash` is not checked when a certification request is accepted or at Prepare, only at some kinds of Freeze (a registry-mode Freeze v5 and one with a primary proof). If H were ordered over a state that has no descriptor, no root could endorse it, and after H only empty blocks are allowed. The chain would stop.
+
+**Keep the runtime projection as it is.** `History` and `installEpoch` copy the body's summary into the V1 trust base they use at run time, and `trustbase/verified_v2.go` compares it. It is not exported as an entry. Changing it is not needed, and every comparison would have to change with it. `utb.FromBodyV2`, `FromWeightSet` and `FromProjection` must then take the state hash as an argument for a successor, so that no caller can copy the summary into an entry by accident.
+
+**Tests for the wiring**
+
+- The same entry from the vote, the certificate check, recovery, staged recovery, replay, both installers and the in-process switch.
+- Certificates sealed at H and at later suffix rounds, and with different signers, give one EntryID.
+- Abort, lapse, retry, supersession on the same frozen block, a changed shard configuration, aggregator shards with their own certificates.
+- A state without a descriptor is refused at Prepare and at H, on every root alike.
+- The existing chain profile gives byte-identical entries before and after.
+- A regenerated testnet through several handoffs, with each entry opened and verified by `check.py`'s rules.
+
+**Old and mixed binaries.** An existing chain is not affected: its genesis has no constant. On a chain with the new genesis, a binary without this profile starts, because to it the constant is an opaque hash. It cannot decode the first successor body (unknown tuple revision), so it does not endorse the handoff and does not follow the chain past it. If it still voted, its entry would be another one, and votes for different entries are never counted together. So a mixed committee stops at its first handoff when the new binaries have no quorum, and it never finalizes two meanings. All roots of a new generation must run the new binary from the start; the deployment preflight should compare versions, because the start does not fail by itself.
+
+**Other components**
+
+| Component | Effect |
+| --- | --- |
+| bft-go-base | none: same entry codec, bounds and signatures |
+| JS and Java SDKs | the field stays opaque for following entries. New pins and fixtures for a new generation. A checkpoint-aware SDK adds the descriptor codec and these vectors |
+| Rust SDK | no code for these entries was found, so no effect now; the vectors serve a later implementation |
+| Aggregator | keeps entries without reading the field. New genesis entry and pin |
+| Bridge verifier and ureth | they get epoch authority from the registry, which does not contain this field. Fixtures with a pinned genesis identity are regenerated. An end-to-end run over an epoch change is needed |
+| Operations | a new genesis and new pins; no in-place upgrade |
