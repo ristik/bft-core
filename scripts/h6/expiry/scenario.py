@@ -164,7 +164,8 @@ class Capture:
         try:
             for kind in kinds:
                 dest = self.output / f"{kind}-root{i}.json"
-                done = run(proof_tool, snap, self.trust, self.signing_scheme, kind, self.attempt, dest, check=False, timeout=6)
+                done = run(proof_tool, snap, genesis_trust, self.trust, self.signing_scheme, kind, self.attempt, dest,
+                           check=False, timeout=6)
                 if done.returncode == 0:
                     out[kind] = json.loads(dest.read_text())
                 else:

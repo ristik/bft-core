@@ -16,6 +16,7 @@ import (
 
 	"go.etcd.io/bbolt"
 
+	epochformat "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
@@ -27,27 +28,39 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 7 {
-		fmt.Fprintln(os.Stderr, "usage: h6-proof <db-snapshot> <old-trust-base> <scheme> <freeze|commit|abort|abort-1|abort-0> <attempt> <out.json>")
+	if len(os.Args) != 8 {
+		fmt.Fprintln(os.Stderr, "usage: h6-proof <db-snapshot> <genesis-trust-base> <old-trust-base> <scheme> <freeze|commit|abort|abort-1|abort-0> <attempt> <out.json>")
 		os.Exit(2)
 	}
-	scheme, err := strconv.ParseUint(os.Args[3], 10, 8)
+	scheme, err := strconv.ParseUint(os.Args[4], 10, 8)
 	if err != nil || (scheme != votesig.SchemeLegacy && scheme != votesig.SchemeDomainBound) {
 		fmt.Fprintln(os.Stderr, "old epoch signing scheme must be 1 or 2")
 		os.Exit(2)
 	}
-	attempt, err := strconv.ParseUint(os.Args[5], 10, 64)
+	attempt, err := strconv.ParseUint(os.Args[6], 10, 64)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "invalid attempt:", err)
 		os.Exit(2)
 	}
-	if err := capture(os.Args[1], os.Args[2], os.Args[4], attempt, scheme, os.Args[6]); err != nil {
+	if err := capture(os.Args[1], os.Args[2], os.Args[3], os.Args[5], attempt, scheme, os.Args[7]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func capture(snapshot, trust, kind string, attempt, scheme uint64, output string) error {
+func readTrust(path string) (*types.RootTrustBaseV1, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var trust types.RootTrustBaseV1
+	if err := json.Unmarshal(raw, &trust); err != nil {
+		return nil, err
+	}
+	return &trust, nil
+}
+
+func capture(snapshot, genesisTrust, trust, kind string, attempt, scheme uint64, output string) error {
 	match := func(rKind string, _ uint64) bool { return rKind == kind }
 	switch kind {
 	case "abort-1":
@@ -58,13 +71,20 @@ func capture(snapshot, trust, kind string, attempt, scheme uint64, output string
 	default:
 		return fmt.Errorf("unknown capture kind %q", kind)
 	}
-	rawTrust, err := os.ReadFile(trust)
+	genesis, err := readTrust(genesisTrust)
 	if err != nil {
 		return err
 	}
-	var tb types.RootTrustBaseV1
-	if err := json.Unmarshal(rawTrust, &tb); err != nil {
+	history, err := epochformat.NewHistory(genesis)
+	if err != nil {
 		return err
+	}
+	tb, err := readTrust(trust)
+	if err != nil {
+		return err
+	}
+	if history.Network() != uint64(tb.NetworkID) {
+		return errors.New("old trust base belongs to a different network")
 	}
 	db, err := bbolt.Open(snapshot, 0400, &bbolt.Options{ReadOnly: true, Timeout: time.Second})
 	if err != nil {
@@ -149,8 +169,8 @@ func capture(snapshot, trust, kind string, attempt, scheme uint64, output string
 		!bytes.Equal(head.RootHash, boundRoot) {
 		return errors.New("commit QC does not authenticate the selected control and carrier")
 	}
-	cfg := votesig.Config{Scheme: scheme, Network: uint64(tb.NetworkID), UTB: true}
-	if err := q.VerifyScheme(&tb, cfg); err != nil {
+	cfg := votesig.Config{Scheme: scheme, Network: uint64(tb.NetworkID), Genesis: history.Genesis(), UTB: true}
+	if err := q.VerifyScheme(tb, cfg); err != nil {
 		return fmt.Errorf("verify old committee QC: %w", err)
 	}
 	names := make([]string, 0, len(q.Signatures))
@@ -174,7 +194,7 @@ func capture(snapshot, trust, kind string, attempt, scheme uint64, output string
 	}
 	if r.Kind == "commit" {
 		p := handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: r, Control: *c, ControlPath: path, CommitQC: q}
-		if _, err := handoff.VerifyOldCommitProofSigning(p, &tb, cfg); err != nil {
+		if _, err := handoff.VerifyOldCommitProofSigning(p, tb, cfg); err != nil {
 			return fmt.Errorf("verify successor handoff: %w", err)
 		}
 		out["utbEntryId"] = fmt.Sprintf("0x%x", q.UTB.EntryID())

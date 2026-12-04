@@ -23,11 +23,13 @@ for option in "$@"; do
     if [[ $option == --fresh-primary ]]; then
         fresh=1
     fi
+    if [[ $previous == --exact-recovery ]]; then
+        cadence_rounds=80
+        cadence_seconds=120
+    fi
     if [[ $previous == --exact-recovery && $option == available ]]; then
         # Give an already running execution committee time to deliver its
         # acknowledgement in two ordinary root turns.
-        cadence_rounds=80
-        cadence_seconds=120
         shard_interval=1000
         root_interval=2s
     fi
