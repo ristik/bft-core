@@ -29,7 +29,7 @@ func liveEvidence(r *q3Replica) func(context.Context, uint64) (q3active.Bundle, 
 		if b, ok, err := r.rt.StagedBundleAt(ctx, epoch); err != nil || ok {
 			return b, err
 		}
-		qc, err := r.manager.handoffEndorsement(epoch)
+		_, qc, err := r.manager.handoffEndorsement(r.f.Proof.Record, r.f.Proof.CommitQC)
 		if err != nil {
 			return q3active.Bundle{}, err
 		}

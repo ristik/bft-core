@@ -205,8 +205,8 @@ func (db BoltDB) HandoffCheckpoint(epoch uint64) ([]byte, error) {
 	return data, err
 }
 
-// StoreHandoffEndorsement retains the endorsement certificate of the handoff into successor epoch `epoch`. Every later certificate of the suffix endorses
-// the same entry, so the first copy is kept and a second store is a no-op, as for the checkpoint.
+// StoreHandoffEndorsement retains the endorsement certificate of the handoff into successor epoch `epoch`, in place of the one it holds. The caller has
+// verified it, and keeps the first usable one (retainEndorsement): every later certificate of the suffix endorses the same entry.
 func (db BoltDB) StoreHandoffEndorsement(epoch uint64, data []byte) error {
 	if epoch < 2 || !validHandoffBundleSize(len(data)) {
 		return ErrHandoffRecord
@@ -218,11 +218,7 @@ func (db BoltDB) StoreHandoffEndorsement(epoch uint64, data []byte) error {
 		if b == nil {
 			return ErrHandoffRecord
 		}
-		key := handoffMetadataKey(keyHandoffEndorsement, number[:])
-		if b.Get(key) != nil {
-			return nil
-		}
-		return b.Put(key, data)
+		return b.Put(handoffMetadataKey(keyHandoffEndorsement, number[:]), data)
 	})
 }
 

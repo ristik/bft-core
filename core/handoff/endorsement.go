@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -89,20 +90,50 @@ func VerifyActivationProof(p OldCommitProof, tb *types.RootTrustBaseV1, cfg vote
 	case p.Endorsement == nil:
 		return VerifiedRecord{}, nil, ErrNotEndorsed
 	}
-	if err := verifyEndorsementQC(p, v, tb, cfg); err != nil {
+	if err := VerifyEndorsement(p.Endorsement, p.Record, v.StateRoot[:], tb, cfg); err != nil {
 		return VerifiedRecord{}, nil, err
 	}
 	return v, p.Endorsement.UTB, nil
 }
 
-// verifyEndorsementQC checks the later certificate on its own, without the blocks between it and the commit: a certificate of the old epoch under its
-// committee, scheme and quorum, for a block of the state-preserving suffix (it certifies the very root the handoff was committed under, and its parent is
-// already past the block that carried the record), with the endorsement of exactly its voters. A strict quorum of them includes an honest one, which signs
-// the entry only with a justification that proves the handoff final.
-func verifyEndorsementQC(p OldCommitProof, v VerifiedRecord, tb *types.RootTrustBaseV1, cfg votesig.Config) error {
+// StrictCertificate is the certificate without the signatures an installation refuses. Consensus accepts a certificate of signing scheme 1 whose valid
+// signatures reach the quorum and that also has an invalid one of a member, which counts for nothing; a proof is verified strictly. One faulty leader could
+// otherwise give every root a certificate no root can install from. Such a signature is dropped with its voter's endorsement; nothing else changes, and a
+// certificate without one, or of scheme 2, is returned as it is. What is left is to be verified like any other.
+func StrictCertificate(qc *rctypes.QuorumCert, tb *types.RootTrustBaseV1, cfg votesig.Config) *rctypes.QuorumCert {
+	if qc == nil || qc.LedgerCommitInfo == nil || tb == nil || cfg.Scheme == votesig.SchemeDomainBound {
+		return qc
+	}
+	message, err := qc.LedgerCommitInfo.SigBytes()
+	if err != nil {
+		return qc
+	}
+	out := *qc
+	for id, sig := range qc.Signatures {
+		if _, err := tb.VerifySignature(message, sig, id); err == nil {
+			continue
+		}
+		if len(out.Signatures) == len(qc.Signatures) {
+			out.Signatures = maps.Clone(qc.Signatures)
+			if qc.UTB != nil {
+				out.UTB = &rctypes.UTBCertificate{Unsigned: qc.UTB.Unsigned, Signatures: maps.Clone(qc.UTB.Signatures)}
+			}
+		}
+		delete(out.Signatures, id)
+		if out.UTB != nil {
+			delete(out.UTB.Signatures, id)
+		}
+	}
+	return &out
+}
+
+// VerifyEndorsement checks the later certificate on its own, for the committed record and the root it was committed under, without the blocks between it
+// and the commit: a certificate of the old epoch under its committee, scheme and quorum, for a block of the state-preserving suffix (it certifies the very
+// root the handoff was committed under, and its parent is already past the block that carried the record), with the endorsement of exactly its voters. A
+// strict quorum of them includes an honest one, which signs the entry only with a justification that proves the handoff final.
+func VerifyEndorsement(e *rctypes.QuorumCert, record handoffstate.OrderedHandoffRecord, root []byte, tb *types.RootTrustBaseV1, cfg votesig.Config) error {
 	bad := func(what string) error { return fmt.Errorf("%w: endorsement certificate: %s", ErrProof, what) }
-	e := p.Endorsement
-	if e.VoteInfo == nil || e.LedgerCommitInfo == nil || e.UTB == nil {
+	if e == nil || tb == nil || e.VoteInfo == nil || e.LedgerCommitInfo == nil || e.UTB == nil {
 		return bad("incomplete")
 	}
 	if (cfg.Scheme == votesig.SchemeDomainBound) != (e.Scheme == votesig.SchemeDomainBound) {
@@ -110,14 +141,14 @@ func verifyEndorsementQC(p OldCommitProof, v VerifiedRecord, tb *types.RootTrust
 	}
 	seal := e.LedgerCommitInfo
 	switch {
-	case e.VoteInfo.Epoch != v.SignerEpoch:
+	case e.VoteInfo.Epoch != record.Epoch || tb.Epoch != record.Epoch:
 		return bad("of another epoch")
-	case e.GetParentRound() <= v.OrderRound || e.GetRound() <= e.GetParentRound():
+	case e.GetParentRound() <= record.OrderedRound || e.GetRound() <= e.GetParentRound():
 		return bad("its block does not follow the commit of the handoff")
-	case !bytes.Equal(e.VoteInfo.CurrentRootHash, v.StateRoot[:]):
+	case !bytes.Equal(e.VoteInfo.CurrentRootHash, root):
 		return bad("of another state")
-	case seal.RootChainRoundNumber != 0 && (seal.RootChainRoundNumber != e.GetParentRound() || e.GetRound() != e.GetParentRound()+1 || seal.Epoch != v.SignerEpoch ||
-		seal.NetworkID != tb.NetworkID || !bytes.Equal(seal.Hash, v.StateRoot[:])):
+	case seal.RootChainRoundNumber != 0 && (seal.RootChainRoundNumber != e.GetParentRound() || e.GetRound() != e.GetParentRound()+1 || seal.Epoch != record.Epoch ||
+		seal.NetworkID != tb.NetworkID || !bytes.Equal(seal.Hash, root)):
 		return bad("commits outside the suffix of the handoff")
 	case seal.RootChainRoundNumber == 0 && len(seal.Hash) != 0:
 		return bad("half-empty commit")

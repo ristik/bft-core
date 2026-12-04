@@ -192,7 +192,7 @@ func (r *q3Replica) open(withQ3 bool) error {
 		manager.blockStore().SetLeaderInputs(inputs)
 		if r.f.UTBFinal { // the collaborators NewConsensusManager gives its own store
 			newStore.SetUTBBinding(utbBindingFor(trust.SigningConfig, newStore, manager.utbStore.Entry))
-			newStore.SetUTBRetention(utbRetentionFor(trust.SigningConfig, newStore, manager.utbStore))
+			newStore.SetUTBRetention(utbRetentionFor(trust.SigningConfig, trust, newStore, manager.utbStore, obs.Logger()))
 		}
 	}
 	r.opened++

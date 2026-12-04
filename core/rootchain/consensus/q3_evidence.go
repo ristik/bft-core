@@ -29,16 +29,13 @@ var ErrNoQ3Evidence = errors.New("no committed Q3 activation evidence for the ep
 // re-authenticated against the verified entry. The evidence is the leader's and every endorser's identical retained copy, so any root
 // peer can serve it.
 //
-// Out of an epoch that endorses final handoffs there is no evidence until this validator also holds the endorsement certificate (handoff.ErrNotEndorsed).
+// Out of an epoch that endorses final handoffs there is no evidence until this validator also holds the endorsement certificate: handoff.ErrNotEndorsed then
+// says that it does hold the committed handoff. A validator without the handoff gets ErrNoQ3Evidence alone.
 func (x *ConsensusManager) Q3ActivationEvidence(epoch uint64) (q3format.Link, *abdrc.CommittedBlock, []byte, error) {
 	if x.q3 == nil || x.params.NetworkProfileVersion != storage.ProfileHandoff || epoch < 2 {
 		return q3format.Link{}, nil, nil, fmt.Errorf("%w: epoch %d", ErrNoQ3Evidence, epoch)
 	}
-	endorsement, err := x.handoffEndorsement(epoch)
-	if err != nil {
-		return q3format.Link{}, nil, nil, fmt.Errorf("%w: epoch %d: %w", ErrNoQ3Evidence, epoch, err)
-	}
-	return q3ActivationEvidence(x.blockStore(), epoch, endorsement)
+	return q3ActivationEvidence(x.blockStore(), epoch, x.handoffEndorsement)
 }
 
 // q3EvidenceSource is what the evidence is assembled from: the committed checkpoint of the handoff and the artifacts retained when the
@@ -51,11 +48,21 @@ type q3EvidenceSource interface {
 	HandoffCommittedPreimage(id []byte) ([]byte, error)
 }
 
-func q3ActivationEvidence(src q3EvidenceSource, epoch uint64, endorsement *drctypes.QuorumCert) (q3format.Link, *abdrc.CommittedBlock, []byte, error) {
+// endorse gives the two certificates of the package (ConsensusManager.handoffEndorsement) and is asked once the committed handoff is there; nil takes the
+// checkpoint's own and no endorsement.
+func q3ActivationEvidence(src q3EvidenceSource, epoch uint64, endorse func(handoffstate.OrderedHandoffRecord, *drctypes.QuorumCert) (commit, endorsement *drctypes.QuorumCert, err error)) (q3format.Link, *abdrc.CommittedBlock, []byte, error) {
 	none := q3format.Link{}
 	head, path, record, err := src.HandoffCheckpoint()
 	if err != nil || head == nil || head.Control == nil || head.CommitQc == nil || record.Epoch+1 != epoch {
 		return none, nil, nil, fmt.Errorf("%w: no committed checkpoint into epoch %d", ErrNoQ3Evidence, epoch)
+	}
+	var endorsement *drctypes.QuorumCert
+	if endorse != nil {
+		strict := *head
+		if strict.CommitQc, endorsement, err = endorse(record, head.CommitQc); err != nil {
+			return none, nil, nil, fmt.Errorf("%w: epoch %d: %w", ErrNoQ3Evidence, epoch, err)
+		}
+		head = &strict
 	}
 	rawBody, err := src.HandoffBody(record.NextBodyID)
 	if err != nil || len(rawBody) == 0 {

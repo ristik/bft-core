@@ -7,7 +7,9 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
@@ -67,7 +69,10 @@ func TestInstallVerifiedEpochOfTheFinalRuleNeedsBothProofs(t *testing.T) {
 // The evidence a root assembles carries the retained certificate, and is the fixture's own proof byte for byte.
 func TestQ3EvidenceCarriesTheEndorsementCertificate(t *testing.T) {
 	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
-	link, _, _, err := q3ActivationEvidence(sourceOf(t, f), f.Claim.Epoch, f.Proof.Endorsement)
+	link, _, _, err := q3ActivationEvidence(sourceOf(t, f), f.Claim.Epoch,
+		func(_ handoffstate.OrderedHandoffRecord, commit *drctypes.QuorumCert) (*drctypes.QuorumCert, *drctypes.QuorumCert, error) {
+			return commit, f.Proof.Endorsement, nil
+		})
 	require.NoError(t, err)
 	require.Equal(t, f.ProofBytes, link.Proof)
 }

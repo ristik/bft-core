@@ -26,6 +26,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -71,6 +72,7 @@ type utbWorld4 struct {
 	committed    map[string]uint64   // the entries of committed handoffs -> the round that ordered it
 	log          []string
 	proposals    map[uint64]*utbEnvelope // the last proposal sent for each round, to deliver one again
+	onSend       func(msg any) any       // set by a test that has a faulty leader change what it sends
 }
 
 type utbRoot4 struct {
@@ -332,7 +334,7 @@ func (r *utbRoot4) open(o utbWorldOptions) {
 func (r *utbRoot4) useStore(s *storage.BlockStore) {
 	s.SetLeaderInputs(r.cm.blockStore().LeaderInputs())
 	s.SetUTBBinding(utbBindingFor(r.trust.SigningConfig, s, r.entry.Entry))
-	s.SetUTBRetention(utbRetentionFor(r.trust.SigningConfig, s, r.entry))
+	s.SetUTBRetention(utbRetentionFor(r.trust.SigningConfig, r.trust, s, r.entry, r.cm.log))
 	r.cm.storeRef.Store(s)
 	var err error
 	r.cm.irReqVerifier, err = NewIRChangeReqVerifier(r.cm.params, s)
@@ -477,6 +479,9 @@ func (r *utbRoot4) Send(_ context.Context, msg any, receivers ...peer.ID) error 
 	w := r.w
 	if r.down {
 		return nil
+	}
+	if w.onSend != nil {
+		msg = w.onSend(msg)
 	}
 	raw, err := types.Cbor.Marshal(msg)
 	if err != nil {
@@ -701,6 +706,21 @@ func (r *utbRoot4) endorsement() *drctypes.QuorumCert {
 	return qc
 }
 
+// installable checks the two certificates of the root's own package as an installation does.
+func (r *utbRoot4) installable() error {
+	head, path, record, err := r.cm.blockStore().HandoffCheckpoint()
+	require.NoError(r.w.t, err)
+	commit, endorsement, err := r.cm.handoffEndorsement(record, head.CommitQc)
+	if err != nil {
+		return err
+	}
+	cfg, err := r.trust.SigningConfig(1)
+	require.NoError(r.w.t, err)
+	_, _, err = handoff.VerifyActivationProof(handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: *head.Control, ControlPath: path,
+		CommitQC: commit, Endorsement: endorsement}, r.w.trust, cfg)
+	return err
+}
+
 // settleEndorsement goes on from a committed handoff, with a synchronous network and clocks that run out only where the roots are stuck, until two
 // honest roots hold the endorsement of the next entry durably.
 func (w *utbWorld4) settleEndorsement() bool {
@@ -746,6 +766,7 @@ func (w *utbWorld4) requireEndorsed() {
 		require.NoError(t, err)
 		require.NoError(t, e.VerifySuccessor(w.genesis))
 		require.EqualValues(t, 1, r.entry.Tip().Epoch, "the entry is published by the installation, and nothing is installed here")
+		require.NoError(t, r.installable())
 	}
 	require.NoError(t, w.check(w.issued))
 	require.Empty(t, w.abandoned(w.issued), "no honest root ever signed another entry")

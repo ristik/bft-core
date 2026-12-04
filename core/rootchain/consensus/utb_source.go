@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
@@ -109,19 +111,56 @@ func utbBindingFor(cfgOf func(uint64) (votesig.Config, error), blocks *storage.B
 // utbRetentionFor is what a block store does with a certificate that carries an endorsement before it applies it. By the committing-vote rule the
 // certificate commits the handoff, and its entry is appended to the permanent store at once. By the final rule the certificate itself is kept, as the
 // second proof of the activation: the entry is published by the installation, when both proofs are durable (retainInstalledUTB).
-func utbRetentionFor(cfgOf func(uint64) (votesig.Config, error), blocks *storage.BlockStore, store *utbstore.Store) storage.UTBRetention {
+func utbRetentionFor(cfgOf func(uint64) (votesig.Config, error), trust *trustbase.TrustBaseStore, blocks *storage.BlockStore, store *utbstore.Store, log *slog.Logger) storage.UTBRetention {
 	return func(qc *drctypes.QuorumCert) error {
 		cfg, err := cfgOf(qc.VoteInfo.Epoch)
 		switch {
 		case err != nil:
 			return err
 		case cfg.UTBFinal:
-			return blocks.StoreHandoffEndorsement(qc)
+			return retainEndorsement(trust, cfg, blocks, qc, log)
 		case store == nil:
 			return nil
 		}
 		return appendUTB(store, qc.UTB)
 	}
+}
+
+// retainEndorsement makes the certificate durable as the second proof of the activation, if an installation would accept it: it is verified with the same
+// function, against the handoff the certified block's own justification proves final. The first usable one is kept. A certificate that is valid in consensus
+// and not for an installation is not stored and not refused either, because the chain goes on and a later certificate endorses the same entry.
+func retainEndorsement(trust *trustbase.TrustBaseStore, cfg votesig.Config, blocks *storage.BlockStore, qc *drctypes.QuorumCert, log *slog.Logger) error {
+	block, err := blocks.Block(qc.GetRound())
+	if err != nil {
+		return err
+	}
+	record, final, err := blocks.FinalHandoff(block.BlockData)
+	if err != nil || !final {
+		return errors.Join(fmt.Errorf("%w: no final handoff precedes the endorsement", storage.ErrUTBBinding), err)
+	}
+	tb, err := trust.GetByEpoch(record.Epoch)
+	if err != nil {
+		return err
+	}
+	qc = handoff.StrictCertificate(qc, tb, cfg)
+	if err := handoff.VerifyEndorsement(qc, record, block.RootHash, tb, cfg); err != nil {
+		log.Warn("an endorsement certificate is not usable for an installation, a later one is awaited", "round", qc.GetRound(), "error", err)
+		return nil
+	}
+	if have, err := usableEndorsement(blocks, record, block.RootHash, tb, cfg); err == nil && have != nil {
+		return nil
+	}
+	return blocks.StoreHandoffEndorsement(qc)
+}
+
+// usableEndorsement is the retained endorsement certificate of the handoff if an installation accepts it, nil when there is none, and an error when the
+// stored copy is not usable.
+func usableEndorsement(blocks *storage.BlockStore, record handoffstate.OrderedHandoffRecord, root []byte, tb *types.RootTrustBaseV1, cfg votesig.Config) (*drctypes.QuorumCert, error) {
+	qc, err := blocks.HandoffEndorsement(record.Epoch + 1)
+	if err != nil || qc == nil {
+		return nil, err
+	}
+	return qc, handoff.VerifyEndorsement(qc, record, root, tb, cfg)
 }
 
 // appendUTB appends the signed entry of an endorsement to the permanent store. The store verifies it strictly from its own predecessor, so an entry that
@@ -135,18 +174,23 @@ func appendUTB(store *utbstore.Store, endorsement *drctypes.UTBCertificate) erro
 	return err
 }
 
-// handoffEndorsement is the endorsement certificate a package for the activation of the epoch carries: the retained one when the epoch before it endorses
-// final handoffs, handoff.ErrNotEndorsed while there is none (nothing is served or installed then), and nil for any other epoch.
-func (x *ConsensusManager) handoffEndorsement(epoch uint64) (*drctypes.QuorumCert, error) {
-	cfg, err := x.trustBaseStore.SigningConfig(epoch - 1)
+// handoffEndorsement is the endorsement certificate a package for the activation of the handoff carries: the retained one when the old epoch endorses final
+// handoffs, handoff.ErrNotEndorsed while there is no usable one (nothing is served or installed then), and nil for any other epoch. The commit certificate
+// is the one the package carries, which such an epoch's package needs in its strict form too.
+func (x *ConsensusManager) handoffEndorsement(record handoffstate.OrderedHandoffRecord, commit *drctypes.QuorumCert) (strict, endorsement *drctypes.QuorumCert, err error) {
+	cfg, err := x.trustBaseStore.SigningConfig(record.Epoch)
 	if err != nil || !cfg.UTBFinal {
-		return nil, err
+		return commit, nil, err
 	}
-	qc, err := x.blockStore().HandoffEndorsement(epoch)
-	if err == nil && qc == nil {
-		err = handoff.ErrNotEndorsed
+	tb, err := x.trustBaseStore.GetByEpoch(record.Epoch)
+	if err != nil {
+		return nil, nil, err
 	}
-	return qc, err
+	endorsement, err = usableEndorsement(x.blockStore(), record, commit.LedgerCommitInfo.Hash, tb, cfg)
+	if err != nil || endorsement == nil { // an unusable copy is replaced by the next certificate of the suffix
+		return nil, nil, errors.Join(handoff.ErrNotEndorsed, err)
+	}
+	return handoff.StrictCertificate(commit, tb, cfg), endorsement, nil
 }
 
 // ErrEndorsementRule refuses to start a root whose database was written under the other endorsement rule than it is configured with.
