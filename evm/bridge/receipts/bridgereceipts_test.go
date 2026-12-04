@@ -2,6 +2,7 @@ package bridgereceipts
 
 import (
 	"encoding/hex"
+	"slices"
 	"testing"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
@@ -18,53 +19,53 @@ func addr(b byte) (a [20]byte) {
 
 // The digest and rule id are the ones ureth computes (crates/unicity/execution/src/bridge_receipts.rs, the cross-language vector).
 func TestDigestVectorMatchesUreth(t *testing.T) {
-	tb, err := NewTable([]Emitter{{addr(0xa2), NativeRecovery}, {addr(0xa1), NativeVault}})
+	tb, err := NewTable([]Emitter{{addr(0xa2), NativeRecovery}, {addr(0xa1), NativeVault}, {addr(0xa3), Erc20Factory}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := tb.Digest()
-	if got := hex.EncodeToString(d[:]); got != "41984ee4a0cd883ec55e15ea55472ba505a47f5208de29b349459751750819b3" {
+	if got := hex.EncodeToString(d[:]); got != "86fe3403a2430cb07d95dfec7a0ed21c4df9dc1140c41382f41813794e825d92" {
 		t.Fatalf("digest %s", got)
 	}
 	id := RuleID()
-	if got := hex.EncodeToString(id[:]); got != "56165c67754f0de35029df351bf50c2138ba2007bddfeb14004e265297773420" {
+	if got := hex.EncodeToString(id[:]); got != "2d85a60da0b677fda77ca9bb382151be671ebc1cded123ab901e7d64d0670b94" {
 		t.Fatalf("rule id %s", got)
 	}
 	back, err := TableFromStorage(tb.Storage())
-	if err != nil || len(back) != 2 || back[0] != tb[0] || back[1] != tb[1] {
+	if err != nil || !slices.Equal(back, tb) {
 		t.Fatalf("round trip %v %v", back, err)
 	}
 }
 
 func TestTableValidation(t *testing.T) {
 	for name, entries := range map[string][]Emitter{
-		"empty":         nil,
-		"zero address":  {{[20]byte{}, NativeVault}},
-		"table address": {{TableAddress, NativeVault}},
-		"bad role":      {{addr(1), 9}},
-		"duplicate":     {{addr(1), Erc20Vault}, {addr(1), Erc20Recovery}},
-		"two native":    {{addr(1), NativeVault}, {addr(2), NativeVault}},
-		"two factories": {{addr(1), Erc20Factory}, {addr(2), Erc20Factory}},
+		"empty":             nil,
+		"missing factory":   {{addr(1), NativeVault}, {addr(2), NativeRecovery}},
+		"zero address":      {{[20]byte{}, NativeVault}, {addr(2), NativeRecovery}, {addr(3), Erc20Factory}},
+		"table address":     {{TableAddress, NativeVault}, {addr(2), NativeRecovery}, {addr(3), Erc20Factory}},
+		"child role":        {{addr(1), NativeVault}, {addr(2), NativeRecovery}, {addr(3), Erc20Vault}},
+		"duplicate address": {{addr(1), NativeVault}, {addr(2), NativeRecovery}, {addr(1), Erc20Factory}},
+		"duplicate role":    {{addr(1), NativeVault}, {addr(2), NativeVault}, {addr(3), Erc20Factory}},
 	} {
 		if _, err := NewTable(entries); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	many := make([]Emitter, 33)
-	for i := range many {
-		many[i] = Emitter{addr(byte(i + 1)), Erc20Vault}
+	tb, err := NewTable([]Emitter{{addr(1), NativeVault}, {addr(2), NativeRecovery}, {addr(3), Erc20Factory}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := NewTable(many); err == nil {
-		t.Error("33 emitters accepted")
-	}
-	if _, err := NewTable(many[:32]); err != nil {
-		t.Error(err)
-	}
-	tb, _ := NewTable([]Emitter{{addr(1), NativeVault}})
 	s := tb.Storage()
-	s[vrword.U64(5)] = vrword.U64(1)
+	s[vrword.U64(4)] = vrword.U64(1)
 	if _, err := TableFromStorage(s); err == nil {
 		t.Error("extra storage accepted")
+	}
+}
+
+func TestChildRoleSlotVector(t *testing.T) {
+	slot := ChildRoleSlot([20]byte{19: 1})
+	if got := hex.EncodeToString(slot[:]); got != "ada5013122d395ba3c54772283fb069b10426056ef8ca54750cb9bb552a59e7d" {
+		t.Fatalf("factory slot %s", got)
 	}
 }
 

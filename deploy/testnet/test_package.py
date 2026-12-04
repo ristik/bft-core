@@ -2325,7 +2325,7 @@ class NB2Release(unittest.TestCase):
         self.assertEqual(r['limits']['gatewayMaxResultBytes']['value'],gateway.MAX_RESULT_BYTES)
 
     def test_native_and_wuct_bind_verified_spacing_for_the_wallet_including_zero(self):
-        from bridge_receipts import digest as emitter_digest
+        from bridge_receipts import CHILD_ROLES, digest as emitter_digest, factory_pair, rule_id
         m = self.module()
         import publish_admission
 
@@ -2340,17 +2340,22 @@ class NB2Release(unittest.TestCase):
             manifest = gen/'manifest.json'
             package = json.loads(manifest.read_text())
             genesis = package['genesis_hash']
-            factory, token, vault, recovery = ('0x' + f'{i:02x}' * 20 for i in range(1, 5))
+            factory, token = ('0x' + f'{i:02x}' * 20 for i in (1, 2))
             factory_runtime, token_runtime, vault_runtime, recovery_runtime, block_hash = (
                 '0x' + f'{i:02x}' * 32 for i in range(1, 6))
             nodes = {'ERC20BridgeFactory': {'runtimeCodeHash': factory_runtime}, token: {'address': token, 'runtimeCodeHash': token_runtime},
                      'ERC20BridgeVerifier': {}, 'ERC20FlatLineage': {}}
-            entries = [(factory, 'erc20-factory'), (vault, 'erc20-vault'), (recovery, 'erc20-recovery')]
-            emitter = emitter_digest(entries)
+            planned = {'factory': factory, 'plan': {'artifactKeccak': {
+                'WUCT': [token_runtime] * 2, 'ERC20BridgeVault': [vault_runtime] * 2,
+                'ERC20BridgeRecovery': [recovery_runtime] * 2,
+            }}}
+            pair = factory_pair(planned, token)
+            vault, recovery = pair['vault'], pair['recovery']
             generation = '0x' + '66'*32
             gamma = bytes.fromhex('54' + token[2:] + '5820' + generation[2:] + '5820' + '33'*32)
             assets = {token: {'vault': vault, 'recovery': recovery, 'block': 12, 'blockHash': block_hash, 'activationTx': block_hash,
                               'vaultRuntimeHash': vault_runtime, 'recoveryRuntimeHash': recovery_runtime, 'gamma': '0x'+gamma.hex(),
+                              'childRoles': dict(CHILD_ROLES),
                               'domain': '0x'+hashlib.sha256(gamma).hexdigest()}}
             package['artifacts']['binary_sha256'] = {}
             graph['contracts'].update(receipts={}, registry={})
@@ -2359,8 +2364,10 @@ class NB2Release(unittest.TestCase):
             image['sources']['native-bridge-plugins'] = wallet
             (art / 'bridge-images.json').write_text(json.dumps(image))
             native_entries = [(graph['contracts'][role]['address'], f'native-{role}') for role in ('vault', 'recovery')]
-            package['bridge_receipts'] = {'pins': {'digest': emitter_digest(native_entries), 'release': block_hash, 'notBeforeUcTime': 0},
-                                          'emitters': [{'address': a, 'role': r} for a, r in native_entries]}
+            entries = native_entries + [(factory, 'erc20-factory')]
+            emitter = emitter_digest(entries)
+            package['bridge_receipts'] = {'ruleId': rule_id(), 'pins': {'digest': emitter, 'release': block_hash, 'notBeforeUcTime': 0},
+                                          'emitters': [{'address': a, 'role': r} for a, r in entries]}
             sources = json.loads(Path(m.__file__).with_name('semantic-profile-sources-tip.json').read_bytes())
             graph['descriptors']['build-index'] = publish_admission.build_index_digest({
                 'sources': package['artifacts']['sources'], 'binarySha256': {}, 'nodeImages': package['artifacts']['images'],
@@ -2388,11 +2395,7 @@ class NB2Release(unittest.TestCase):
                         with self.assertRaisesRegex(SystemExit, 'different execution genesis'):
                             self.build(gen, art, graph)
 
-                    asset_package = {**package, 'bridge_receipts': {
-                        'pins': {'digest': emitter}, 'emitters': [{'address': a, 'role': r} for a, r in entries],
-                        'erc20': {'factory': factory, 'children': {token: {'vault': vault, 'recovery': recovery}},
-                                  'plan': {'artifactKeccak': {'WUCT': [token_runtime]*2, 'ERC20BridgeVault': [vault_runtime]*2,
-                                                             'ERC20BridgeRecovery': [recovery_runtime]*2}}}}}
+                    asset_package = {**package, 'bridge_receipts': {**package['bridge_receipts'], 'erc20': planned}}
                     manifest.write_text(json.dumps(asset_package))
                     evidence = {'fundingQualified': False, 'factory': factory, 'factoryRuntimeHash': factory_runtime,
                                 'chainId': package['chain_id'], 'executionGenesis': genesis, 'rootPin': graph['trustPin'],
@@ -2430,7 +2433,7 @@ class NB2Release(unittest.TestCase):
                         self.assertFalse(output.exists())
 
     def test_v2_native_release_binds_exact_review_and_block_profile(self):
-        from bridge_receipts import digest as emitter_digest
+        from bridge_receipts import digest as emitter_digest, rule_id
         import importlib.util
         m = self.module()
         import publish_admission
@@ -2442,8 +2445,9 @@ class NB2Release(unittest.TestCase):
             profile = gen / 'network/b1-profile.json'
             profile_bytes = profile.read_bytes()
             entries = [(graph['contracts'][role]['address'], f'native-{role}') for role in ('vault', 'recovery')]
+            entries.append(('0x' + 'cc' * 20, 'erc20-factory'))
             package.update(nb2={'seal_spacing_blocks': 11}, config_sha256={'b1-profile.json': hashlib.sha256(profile_bytes).hexdigest()},
-                           bridge_receipts={'pins': {'release': '0x'+'44'*32, 'digest': emitter_digest(entries), 'notBeforeUcTime': 0},
+                           bridge_receipts={'ruleId': rule_id(), 'pins': {'release': '0x'+'44'*32, 'digest': emitter_digest(entries), 'notBeforeUcTime': 0},
                                             'emitters': [{'address': a, 'role': r} for a, r in entries]})
             manifest.write_text(json.dumps(package))
             image = json.loads((art / 'bridge-images.json').read_bytes())
@@ -3220,8 +3224,8 @@ class NB2DriverKeys(unittest.TestCase):
                 ('cert-batch-v2', release / 'cert-batch-v2-tip.json', {'sources': ureth}),
                 ('rsmt-member-v1', historical / 'rsmt-member-v1.json', {'sources': ureth}),
                 ('execution', historical / 'execution.json', {'rules': ureth}),
-                ('primitive-vectors', historical / 'primitive-vectors.json', {'artifacts': bft}),
-                ('registry-layout', historical / 'registry-layout.json', {'sources': bft, 'native': ureth}),
+                ('primitive-vectors', release / 'primitive-vectors-tip.json', {'artifacts': bft}),
+                ('registry-layout', release / 'registry-layout-tip.json', {'sources': bft, 'native': ureth}),
                 ('semantic-profile', release / 'semantic-profile-tip.json', {}),
             ):
                 with self.subTest(descriptor=name):

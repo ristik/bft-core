@@ -139,30 +139,28 @@ release manifest, recovery runbook, rehearsal stages, PoS stages and load driver
 runs it (`compose.bridge.yaml`) is retired with its pins; it is not migrated.
 ## Protected ERC20 test deployment
 
-Build the bridge tools image from the package's pinned sources. Read
-`/opt/bridge/contracts/out-nb2-erc20` from that image and make the genesis plan
-before generating the network.
+Build the bridge tools image from the package's pinned sources. A VR-PoS
+generation with bridge receipt rule v2 pins the factory artifacts from
+`deploy/testnet/bridge-erc20-build.json`. To reproduce the artifact hashes, run
+the following with `PATH_TO_ARTIFACTS` set to the image's `out-nb2-erc20` directory.
 
 ```sh
-python3 deploy/testnet/bridge_receipts.py --erc20-artifacts PATH --wuct-instances 1 > erc20-plan.json
-# Add to the VR-PoS generate.py command:
-# --bridge-erc20-plan erc20-plan.json
+python3 deploy/testnet/bridge_receipts.py --erc20-artifacts "$PATH_TO_ARTIFACTS"
 ```
 
 WUCT is the pinned immutable-behavior test asset. Its transfer path has no
 tax, callback, or privileged blocklist. The dedicated deployment key creates
-the native graph first, followed by the ERC20 helpers, factory, and the planned
-WUCT instances. Factory activation transactions follow the creations. The
-deployer checks the artifact bytes and both account nonce views before signing.
-The factory and each CREATE2 vault and recovery appear in the immutable
-genesis emitter table.
+the native graph first, followed by the ERC20 helpers and factory. The genesis
+table contains the native vault, native recovery and predicted factory.
+The factory is deployed after genesis with an empty child-role mapping. Every
+successful activation records the resulting vault and recovery in that mapping.
 
-Run the normal NB2 deploy command against the fresh generation. The deployer
-checks each activation and all asset runtimes at finalized checkpoints on all
-validators. If someone has already activated a planned token, the deployer
+Run the normal NB2 deploy command against the fresh generation. Add
+`--wuct-instances 1` to deploy one sample WUCT after genesis. The deployer checks the pinned factory creation and
+configuration, each activation, the registered roles and all asset runtimes
+at finalized checkpoints on all validators. If someone has already activated a sample token, the deployer
 still spends its scheduled activation nonce. It recovers the original factory
 event from its finalized receipt and publishes the original transaction.
 `bridge/nb2/public/erc20-deployment.json` records the resulting graph
-and keeps `fundingQualified=false`. The table has to be chosen at genesis.
-Other tokens activated through the permissionless factory fall outside the
-protected test deployment.
+and keeps `fundingQualified=false`. Future tokens can activate through the same
+factory and receive receipt protection in the current generation.

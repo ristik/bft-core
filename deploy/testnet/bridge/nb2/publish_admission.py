@@ -54,7 +54,7 @@ def verify_asset_indices(package, graph, indices):
 
 def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_revision):
     """Use #1410's checksummed finalized output, the planned CREATE2 graph and the native release."""
-    from bridge_receipts import digest as emitter_digest
+    from bridge_receipts import CHILD_ROLES, digest as emitter_digest, factory_pair, rule_id
     require_release(native)
     if hashlib.sha256(evidence_bytes).hexdigest() != evidence_sha256:
         raise SystemExit('ERC20 deployment evidence digest differs')
@@ -66,7 +66,7 @@ def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_
     planned = rule['erc20']
     entries = [(row['address'], row['role']) for row in rule['emitters']]
     result = evidence['assets'].get(token)
-    if (native['realValueAuthorized'] is not False or not result or
+    if (native['realValueAuthorized'] is not False or not result or rule.get('ruleId') != rule_id() or
             evidence['factory'] != planned['factory'] or evidence['chainId'] != package['chain_id'] or
             evidence['executionGenesis'] != package['genesis_hash'] or native['package']['genesisHash'] != package['genesis_hash'] or
             evidence['rootPin'] != native['trust']['genesisEntryId'] or
@@ -78,7 +78,8 @@ def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_
             any(not word(row['blockHash']) or row['blockNumber'] < result['block'] for row in checkpoints)):
         raise SystemExit('incomplete finalized ERC20 readback')
     nodes = evidence['nodes']
-    if (any(result[role] != planned['children'][token][role] for role in ('vault', 'recovery')) or
+    pair = factory_pair(planned, token)
+    if (any(result[role] != address for role, address in pair.items()) or result.get('childRoles') != CHILD_ROLES or
             nodes['ERC20BridgeFactory']['runtimeCodeHash'] != evidence['factoryRuntimeHash'] or nodes[token]['address'] != token or
             not all(word(result[k]) for k in ('vaultRuntimeHash', 'recoveryRuntimeHash', 'activationTx', 'blockHash'))):
         raise SystemExit('ERC20 activation differs from verified emitters and runtimes')
@@ -114,6 +115,7 @@ def erc20_candidate(gen, native, evidence_bytes, evidence_sha256, token, wallet_
                                                             'build-index': build_index_digest(erc20_index)},
              'buildIndices': {'native': native_index, 'erc20': erc20_index},
              'erc20': {'factory': activation['factory'], 'token': token, 'tokenRuntime': nodes[token]['runtimeCodeHash'],
+                       'childRoles': result['childRoles'],
                        'activationPins': activation, 'deploymentEvidenceSha256': evidence_sha256},
              'contracts': {'ordinary': nodes['ERC20BridgeVerifier'], 'lineage': nodes['ERC20FlatLineage'],
                            **{role: native_release['contracts'][role] for role in ('receipts', 'registry')},

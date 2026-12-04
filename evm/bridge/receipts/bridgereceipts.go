@@ -21,18 +21,16 @@ import (
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	epochrules "github.com/unicitynetwork/bft-core/core/epoch/rules"
-	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
 )
 
-// RuleName is the rule (unicity.rule/bridge-receipt-limit-v1).
-const RuleName = vrrules.BridgeReceiptRuleName
+// RuleName is the rule (unicity.rule/bridge-receipt-limit-v2).
+const RuleName = "bridge-receipt-limit-v2"
 
 // MaxReceiptBytes is R, the limit on the canonical encoded receipt.
 const MaxReceiptBytes = 4083
 
-// MaxEmitters bounds the table.
-const MaxEmitters = 32
+const staticEmitters = 3
 
 // The PartitionParams of the coupled EVM shard configuration that pin the rule.
 const (
@@ -61,10 +59,11 @@ const (
 	Erc20Factory   Role = 5
 )
 
-func (r Role) valid() bool     { return r >= NativeVault && r <= Erc20Factory }
-func (r Role) singleton() bool { return r == NativeVault || r == NativeRecovery || r == Erc20Factory }
+func (r Role) validStaticRole() bool {
+	return r == NativeVault || r == NativeRecovery || r == Erc20Factory
+}
 
-// RuleID is keccak256("unicity.rule/bridge-receipt-limit-v1").
+// RuleID is keccak256("unicity.rule/bridge-receipt-limit-v2").
 func RuleID() vrword.Word { return vrschema.RuleID(RuleName) }
 
 var ErrProfile = epochrules.ErrBridgeProfile
@@ -78,23 +77,23 @@ type Emitter struct {
 // Table is the emitter table, ascending by address.
 type Table []Emitter
 
-// NewTable sorts and validates entries: 1..32 entries, distinct nonzero addresses other than the table's, known roles, at most one
-// native vault, native recovery and ERC20 factory.
+// NewTable sorts and validates the three static emitters: one native vault, one
+// native recovery and one ERC20 factory, at distinct nonzero addresses.
 func NewTable(entries []Emitter) (Table, error) {
 	t := append(Table(nil), entries...)
 	sort.Slice(t, func(i, j int) bool { return bytes.Compare(t[i].Address[:], t[j].Address[:]) < 0 })
-	if len(t) == 0 || len(t) > MaxEmitters {
-		return nil, fmt.Errorf("%w: %d emitters (1..%d)", ErrProfile, len(t), MaxEmitters)
+	if len(t) != staticEmitters {
+		return nil, fmt.Errorf("%w: expected %d static emitters, got %d", ErrProfile, staticEmitters, len(t))
 	}
 	seen := map[Role]bool{}
 	for i, e := range t {
-		if e.Address == ([20]byte{}) || e.Address == TableAddress || !e.Role.valid() {
+		if e.Address == ([20]byte{}) || e.Address == TableAddress || !e.Role.validStaticRole() {
 			return nil, fmt.Errorf("%w: emitter %x with role %d", ErrProfile, e.Address, e.Role)
 		}
 		if i > 0 && t[i-1].Address == e.Address {
 			return nil, fmt.Errorf("%w: duplicate emitter %x", ErrProfile, e.Address)
 		}
-		if e.Role.singleton() && seen[e.Role] {
+		if seen[e.Role] {
 			return nil, fmt.Errorf("%w: a second emitter with role %d", ErrProfile, e.Role)
 		}
 		seen[e.Role] = true
@@ -135,7 +134,7 @@ func TableFromStorage(storage map[vrword.Word]vrword.Word) (Table, error) {
 	}
 	head := nonzero[vrword.Word{}]
 	count := new(big.Int).SetBytes(head[:])
-	if !count.IsUint64() || count.Uint64() == 0 || count.Uint64() > MaxEmitters || len(nonzero) != int(count.Uint64())+1 {
+	if !count.IsUint64() || count.Uint64() != staticEmitters || len(nonzero) != int(count.Uint64())+1 {
 		return nil, fmt.Errorf("%w: the table account's storage is not a count and its entries", ErrProfile)
 	}
 	var entries []Emitter
@@ -242,6 +241,13 @@ func CreateAddress(sender [20]byte, nonce uint64) [20]byte {
 func Create2Address(deployer [20]byte, salt, initcodeHash vrword.Word) [20]byte {
 	h := vrschema.Keccak([]byte{0xff}, deployer[:], salt[:], initcodeHash[:])
 	return [20]byte(h[12:])
+}
+
+// ChildRoleSlot is the Solidity slot-zero mapping key for the emitting child address.
+func ChildRoleSlot(emitter [20]byte) vrword.Word {
+	var words [64]byte
+	copy(words[12:32], emitter[:])
+	return vrschema.Keccak(words[:])
 }
 
 // Erc20Children are the vault and recovery the pinned factory creates for token: salts bytes32(uint256(token)) and
