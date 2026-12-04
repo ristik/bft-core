@@ -13,4 +13,15 @@ Use the immutable local image records built by `deploy/testnet/build-images.py`,
 
 The scenario checks the QCs against the genesis trust base and binds each control record to its authenticated root. It holds Commit until it has independently verified Freeze, then targets refusal at that exact Freeze. It checks expiry, root and aggregator progress during the freeze, a root restart, and matching Abort evidence on all four roots. After Abort it requires two finalized payments, identical execution and receipt history through the frozen parent, and a byte-identical verified UTB bundle.
 
+Append one of these options to the launcher to run an additional case on a fresh generation.
+
+| Option | Evidence |
+| --- | --- |
+| `--fresh-primary` | Check the aborted result's single `SessionClosed` in finalized execution, then a different published result and successor body, the new Commit and exact UTB entry, and a finalized payment. |
+| `--late-commit` | With one root offline, order Commit before expiry. Restart that root after its peers pass the cutoff. Check installation and the refusal of an operator Abort for the same attempt. |
+| `--exact-recovery available` | Restore the installed shard committee during an exact-recovery Freeze. Check for a single Ack and Boundary in the protected turns and refusal of the stale retry. |
+| `--exact-recovery unavailable` | Keep the installed shard committee offline through both protected turns. Check the preserved pending primary, a retry deriving the authorized identities, keys and weights, the recovery Commit and exact UTB entry, and a finalized payment. |
+
+`--restart-root 1` through `--restart-root 4` chooses the root interrupted in the main and late-Commit cases. The in-process recovery tests also exercise queuing a retry at the first protected parent, checkpoint restore, and a timeout-certificate jump between protected turns.
+
 The launcher prints its per-run evidence directory. `events.jsonl` and `outside-samples.jsonl` record the observer's time and progress. `freeze-root*.json` and `abort-root*.json` retain the independently verified proofs. `exit-status` and `teardown.log` record the outcome and private project cleanup.

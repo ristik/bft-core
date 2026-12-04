@@ -15,8 +15,8 @@ import sys
 import threading
 import time
 
-from rehearse import Rehearsal
 from handoff_ops import Wrapper, plan_identity
+from rehearse import Rehearsal
 from vr_recover import Recovery
 from vr_reject import OUT_CLOSED, decode_output, decode_record
 
@@ -459,7 +459,7 @@ def exact_recovery(rec, committee_available):
 
         plan = until("the first root queues the next exact recovery", next_plan, 90, 0.1)
         statuses = list(pool.map(lambda i: transport.post(i, "/api/v1/handoff/intent", plan), (2, 3, 4)))
-        assert all(code == 200 for code, _ in statuses), statuses
+        assert all(200 <= code < 300 for code, _ in statuses), statuses
         save("exact-recovery/retry-plan.json", json.loads(plan))
         _, aborted = until("the exact recovery's verified expiry Abort", lambda: captured(cap, "abort"), 20)
         assert aborted["outcome"] == "expiry_abort" and aborted["protected"] == 2 and not cap.get("commit"), aborted
@@ -468,6 +468,8 @@ def exact_recovery(rec, committee_available):
         new_records = protected["rootRecords"][len(aborted["rootRecords"]):]
         if committee_available:
             assert [record["Kind"] for record in new_records] == [2, 6], new_records
+            result = bytes.fromhex(primary["stagedResult"][2:])
+            assert all(base64.b64decode(record["Data"])[:32] == result for record in new_records), new_records
             assert not protected["pendingHandoffs"], protected
             for i in nodes:
                 status, detail = transport.post(i, "/api/v1/handoff/plan", request)
