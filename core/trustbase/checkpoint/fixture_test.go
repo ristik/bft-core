@@ -3,7 +3,6 @@ package checkpoint_test
 import (
 	"bytes"
 	"crypto"
-	"crypto/sha256"
 	"testing"
 	"time"
 
@@ -41,7 +40,8 @@ func rep32(b byte) (out [32]byte) {
 // fixture is one committed handoff of a chain with the checkpoint profile. Everything in it is fixed, and its tree is the one the root executor builds.
 type fixture struct {
 	members  []utbchain.Member
-	genesis  *types.RootTrustBaseV2
+	trusted  *types.RootTrustBaseV1 // the genesis trust base
+	genesis  *types.RootTrustBaseV2 // the entry it gives, the same under both profiles
 	previous *types.RootTrustBaseV2 // of the outgoing epoch: the genesis, or the entry of epoch 2
 	signing  votesig.Config         // of the outgoing epoch
 	epoch    uint64                 // the outgoing epoch
@@ -117,8 +117,28 @@ type options struct {
 	sharded    bool // the frozen shard is the half 1 of its partition, so its shard path has a step. No handoff of today has such a shard.
 }
 
-// rootGenesis is the identity scheme 2 signatures are bound to.
-var rootGenesis = sha256.Sum256([]byte("utb-checkpoint test genesis"))
+// genesisTrustBase is a version 1 genesis trust base, signed by its own members as ubft does.
+func genesisTrustBase(t *testing.T, network types.NetworkID, members []utbchain.Member) *types.RootTrustBaseV1 {
+	t.Helper()
+	var nodes []*types.NodeInfo
+	for _, m := range members {
+		nodes = append(nodes, &types.NodeInfo{NodeID: m.ID, SigKey: m.Key, Stake: 1})
+	}
+	tb, err := types.NewTrustBase(network, nodes, types.WithEpochStart(1))
+	require.NoError(t, err)
+	for _, m := range members {
+		require.NoError(t, tb.Sign(m.ID, m.Signer))
+	}
+	return tb
+}
+
+// rootGenesisOf is the root genesis identity: what scheme 2 signatures and the protocol tuple are bound to.
+func rootGenesisOf(t *testing.T, tb *types.RootTrustBaseV1) [32]byte {
+	t.Helper()
+	id, err := tb.Hash(crypto.SHA256)
+	require.NoError(t, err)
+	return [32]byte(id)
+}
 
 func newFixtureOf(t *testing.T, o options) *fixture {
 	t.Helper()
@@ -126,14 +146,14 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 	if header == nil {
 		header = defaultHeader()
 	}
-	marker := checkpoint.GenesisStateHash()
 	f := &fixture{members: utbchain.Committee(t)}
-	f.genesis = build(t, nil, facts(f.members, 1, 1, marker[:]))
+	f.trusted = genesisTrustBase(t, network, f.members)
+	f.genesis = build(t, nil, utb.FromProjection(f.trusted))
 	f.previous, f.epoch, f.ordered, f.active = f.genesis, 1, orderedRound, activation
 	f.signing = votesig.Config{Scheme: votesig.SchemeLegacy, Network: network, UTB: true}
 	if o.scheme2 {
 		f.previous, f.epoch, f.ordered, f.active = newFixture(t).entry, 2, orderedRound+400, activation+400
-		f.signing.Scheme, f.signing.Genesis = votesig.SchemeDomainBound, rootGenesis
+		f.signing.Scheme, f.signing.Genesis = votesig.SchemeDomainBound, rootGenesisOf(t, f.trusted)
 	}
 
 	frozen := word.Keccak(header)

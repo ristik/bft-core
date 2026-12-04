@@ -21,7 +21,7 @@ var ErrEvidence = errors.New("utb checkpoint: evidence refused")
 
 // Trust is what the caller has authenticated itself before it looks at any evidence.
 type Trust struct {
-	Profile Profile // ProfileOfGenesis of the pinned genesis entry
+	Profile Profile // ProfileOf the validator's pinned configuration
 	// Entry is the successor entry and Previous the entry of the outgoing epoch, whose members committed the handoff. One of them is authenticated by a pin
 	// or a verified history; Verify checks the link between them.
 	Previous, Entry *types.RootTrustBaseV2

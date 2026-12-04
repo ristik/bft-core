@@ -6,11 +6,12 @@ Shared vectors for the checkpoint descriptor that a signed trust-base entry name
 
 | Section | An implementation must |
 | --- | --- |
-| `profile` | build `preimage` and get `genesisStateHash` as its SHA-256 |
-| `genesis` | read `profile` from the genesis entry, or refuse it with `reason` |
+| `configs` | build `preimage` from the fields of the protocol tuple and get `configId` as its SHA-256 |
+| `deployments` | (validators only) get `profile` from the pins `genesisEntryId` and `configId` and the files `trustBase` and `genesisEntry`, or refuse them with `reason` |
 | `descriptors` | encode `fields` to `cbor`, decode `cbor` to `fields`, get `hash` as its SHA-256 |
 | `decodeRejections` | refuse `cbor` |
 | `entries` | get `entryId` from `unsigned`, open `descriptor` against it, and verify both `signed` forms against `predecessor` with the same `entryId` |
+| `sizes` | nothing. `bytes` is the length of `entry`, and `withoutCheckpoint` that of the same entry on a chain without the checkpoint. They are equal |
 | `openRejections` | refuse the pair of `entry` (unsigned) and `descriptor` under `profile`; each descriptor decodes |
 | `intentSummaries` | check the old meaning of the field under `profile`, accepting it only where there is no `reason` |
 | `evidence` | verify from the entry to block number and time, as in sections 5 and 10 of the specification. `signing` and `predecessor` are what the verifier has authenticated itself |

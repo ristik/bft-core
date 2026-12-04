@@ -101,21 +101,50 @@ The network, epoch, activation and predecessor fields repeat what the entry says
 
 ## 4. How a chain gets this profile
 
-The field is 32 opaque bytes under either meaning, so a reader can never tell from a successor entry which one applies.
+The field is 32 opaque bytes under either meaning, so a reader can never tell from an entry which one applies. The profile is therefore part of the **validators' configuration**. The trust-base history doesn't name it and doesn't grow.
 
-1. **Genesis names the profile.** The genesis trust base of a chain with this profile, and so its UTB genesis entry, has this constant as its `StateHash`:
+**The genesis entry is the one of today, byte for byte.** Its `StateHash` is absent. A successor entry has 32 bytes there today and 32 bytes here. The `sizes` vectors state the length of every entry with and without the checkpoint, and the difference is 0. A client that follows entries needs no change.
+
+### 4.1 Where the profile is named
+
+1. **The protocol tuple names it.** Every version 3 successor body already carries the tuple, and no epoch changes it. The profile gets its own tuple revision, 4. It means everything that revision 3 means, and that `StateHash` of every successor entry is the hash of a version 1 descriptor. Another descriptor version needs another revision.
 
    ```text
-   SHA-256(CBOR(["UNICITY_UTB_STATE_HASH_PROFILE", 1, "UNICITY_UTB_CHECKPOINT", 1]))
-   = 1b04a4304a13742acab2eeefc4738db2cca4dd8004aea940c7e522307084062e
+   tuple    = [revision, network, rootGenesisID, 2, 3, "D3", "root-reputation-v1", "mirrored-root-v1", "unit-v1"]
+   configID = SHA-256(CBOR(["UNICITY_Q3_PROTOCOL_CONFIG", tuple]))
    ```
 
-   It describes no state, because a genesis has no handoff. It makes the profile part of the root genesis identity and of the pinned genesis EntryID. A genesis without a `StateHash` has the old meaning. Any other value is refused.
-2. **The handoff rules name it too.** A successor body of version 3 carries the protocol tuple. The profile gets its own tuple revision (4), which is valid exactly on a chain whose genesis has the constant. The whole chain makes one choice.
-   - **The exact tuple is required before H.** A validator checks it before it endorses a plan, and every root checks it when it admits the Freeze: the revision, the network, the root genesis identity and all other members. "Is a UTB revision" is not enough, because revisions 3 and 4 both are.
-   - **A version 2 body is refused at the Freeze, from the first handoff on, with no exception for the genesis epoch.** It has no tuple. An old binary could read it and endorse an entry with the old meaning while new ones endorse the descriptor.
-3. **A verifier takes the profile from the authenticated genesis entry** and not from the entry it is checking. Node start already requires that entry and its pin, also for a start from a recent pin. A client that holds only a recent pin must have the profile configured next to that pin.
-4. **Nothing falls back.** Under this profile an entry whose `StateHash` is an intent summary is refused. Under the old one a descriptor is refused.
+   `rootGenesisID` is SHA-256 of the encoded genesis trust base (the version 1 record, with its signatures). The root genesis identity is an input of the tuple and does not change: naming the profile in the genesis trust base would put a field into a file that clients load too.
+2. **`configID` is the pin.** The deployment tooling computes it today: `ubft trust-base utb-manifest` writes `protocolConfigId` and `protocolRevision` into `utb-manifest.json`, and `--check` recomputes them. No new identity is needed.
+3. **A validator gets it where it gets the pin of the genesis entry.** Every root and shard validator of the trust-base profile has `--utb-genesis-id`, and gets `--protocol-config-id` next to it. In the validator image both are in `release-lock.json`, next to the digest of the release that covers the genesis files. The trust in the image, or in whatever channel the operator used, is the trust in the profile.
+
+One value commits to the whole deployment. `configID` contains the revision, the network and `rootGenesisID`. `rootGenesisID` is the hash of the genesis trust base. The genesis trust base gives exactly one genesis entry, and so its EntryID: network, epoch, start round, members sorted by node ID, weights and threshold are copied, and `previousEntryID` is zero.
+
+### 4.2 What a validator checks at start
+
+It has the two pins and gets the genesis trust base and the genesis entry from anywhere. `checkpoint.ProfileOf` is this check:
+
+1. The genesis entry is the one that the trust base gives, its hash is the pinned EntryID, and its `StateHash` is absent.
+2. The pinned `configID` is that of revision 3 or of revision 4, for this trust base's network and hash. The match gives the profile. There is no separate switch that could disagree with the pin.
+
+**A start from a recent pin is the same.** Such a validator has no history, but it has the genesis files and the two pins, as it must have the genesis entry and its EntryID today. The recent pin (epoch and EntryID) authenticates one entry and says nothing about the meaning of its `StateHash`. When the validator imports the checkpoint, it also has the body of that epoch, whose identity H names. **The tuple in that body must be exactly the pinned one.** The outgoing committee endorsed that body, so a wrong configuration is found here and not at the next epoch change. An entry of epoch 1 has no body, and then the pin alone decides.
+
+| Case | Refused |
+| --- | --- |
+| **Missing**: no `configID`, on a chain with signed entries | at start. Absence doesn't mean the old profile. A node of an existing chain is given the `configID` of its revision 3 when it gets a binary with this profile |
+| **Unauthenticated**: a peer, an archive or a seed offers the profile, a tuple or a `configID` | never read as configuration. A tuple in a received body is compared with the pin |
+| **Mixed**: pins and files of different deployments | at start, because no revision gives the pinned `configID` |
+| **Unknown** revision, or the one without signed entries | at start |
+| **Changed or downgraded**: another `configID` than at the first start | at start. The node records it in the entry store, next to the genesis EntryID |
+| **Another tuple in a plan or a Freeze**, also in the genesis epoch | by every honest validator before it endorses the plan, and by every root when it executes the block. Section 4.3 |
+| An entry with an intent summary under this profile, or with a descriptor under the old one | by `checkpoint.Open`. Nothing falls back |
+
+**One genesis trust base, one profile.** Two deployments that differ only in the tuple would have the same genesis entry and the same EntryID, and a client couldn't tell them apart. So a genesis trust base must never be used for a second deployment, and each generation has new root keys. No node can check this.
+
+### 4.3 What the roots check at an epoch change
+
+- **The exact tuple is required before H.** A validator checks it before it endorses a plan, and every root checks it when it admits the Freeze: the revision, the network, the root genesis identity and all other members. "Is a UTB revision" is not enough, because revisions 3 and 4 both are.
+- **A version 2 body is refused at the Freeze, from the first handoff on, with no exception for the genesis epoch.** It has no tuple. An old binary could read it and endorse an entry with the old meaning while new ones endorse the descriptor.
 
 The successor body keeps its `StateSummary`, the hash of the plan. It is an input of H's frozen identity and of the handoff evidence. Only the entry stops copying it.
 
@@ -152,11 +181,14 @@ This is so today as well, whenever the abandoned and the committed handoff give 
 
 **Rule of this profile:** nothing may treat an entry as a final checkpoint on its signatures alone. `checkpoint.Verify` always requires the commit proof.
 
-**How endorsements are proven is defined by [#1493](https://github.com/ristik/bft-core/issues/1493), not here.** It concerns every client that follows entries: wallets, the aggregator and a node syncing entries from a pin. The proposal there binds each endorsement to the committing vote and delivers the entry with the commit certificate. Whatever is decided:
+**How endorsements get a meaning of their own is defined by [#1493](https://github.com/ristik/bft-core/issues/1493), not here. Status: owner decision pending.** The design proposed there keeps the format of today and changes when a root signs:
 
-- The 17 fields, their bytes, the hash and the EntryID do not depend on it.
-- The endorsement part of the evidence in section 10 changes with it, and so do the vectors that contain one. Until then those are the form of today.
-- The new endorsement rule needs its own version gate in the authenticated configuration, with refusal of a downgrade. Neither the genesis constant nor tuple revision 4 of section 4 stands for it.
+- A root signs the successor entry only in a vote whose justification already proves that H is committed, so one voting round later than today.
+- A quorum of entry signatures then proves that the handoff was final, also to a client that checks nothing else. The entry, its signatures and the size of the history stay.
+- **The evidence for a checkpoint is then the commit proof plus the raw signatures of the entry.** The certificate that first commits H carries no endorsement. Step 3 of section 5 no longer asks for one, and step 1 already checks the signatures of the entry.
+- The rule needs its own authenticated version gate, with refusal of a downgrade. Neither the profile nor tuple revision 4 of section 4 stands for it.
+
+Until that is decided, the evidence in section 10 and the verifier have the form of today, where the certificate carries the endorsement. The 17 fields, their bytes, the hash and the EntryID don't depend on it. The certificates in the vectors do.
 
 ## 7. Time and the age of a pin
 
@@ -177,13 +209,13 @@ Policy (owner, 2026-12-04): the limit is the operator's decision. Without one, a
 
 ## 9. Wiring plan
 
-Nothing here is done. Order matters: each step is inert until the genesis of step 1 exists.
+Nothing here is done. Order matters: each step is inert until a deployment pins the tuple of step 1.
 
 | Step | Change | Where |
 | --- | --- | --- |
 | 0 | The endorsement rule of #1493, with its own version gate | separate design and owner decision |
 | 0 | The exact handoff rules of [#1495](https://github.com/ristik/bft-core/issues/1495): activation round, tuple and body version. They are needed before step 2, because the descriptor repeats the activation round | separate design and owner decision |
-| 1 | Profile: genesis constant written by the tooling on request, read once at start, checked against the tuple. Tuple revision 4, which is also a UTB revision, compared exactly in the plan check **and** at the Freeze. V2 bodies refused at the Freeze | `cli/ubft/cmd/trust_base.go`, `utb_manifest.go`, `root_utb.go`, `vr_genesis_utb.go`; `core/epoch/format/config.go` (`Validate`, `UTB`), `history.go` (`WithV3`); `core/epoch/runtime/freezerules.go`; the plan check `checkPlanBody`; the Freeze admission of `core/rootchain/consensus/storage`; `core/trustbase/profile` |
+| 1 | Profile: `utb-manifest` writes the `configID` of the requested revision, `--protocol-config-id` on root and shard validators, the check of section 4.2 at start, the recorded value in the entry store, the value in the release and its lock. Tuple revision 4, which is also a UTB revision, compared exactly in the plan check **and** at the Freeze. V2 bodies refused at the Freeze | `cli/ubft/cmd/utb_manifest.go`, `root_utb.go`, `root_q3.go`, `shard_node_run.go`, `vr_genesis_utb.go`; `core/trustbase/store`; `deploy/testnet/vr_release.py`, `validator-container`; `core/epoch/format/config.go` (`Validate`, `UTB`), `history.go` (`WithV3`); `core/epoch/runtime/freezerules.go`; the plan check `checkPlanBody`; the Freeze admission of `core/rootchain/consensus/storage`; `core/trustbase/profile` |
 | 2 | **Refuse an undescribable handoff before H**, see below | `core/rootchain/consensus/storage/block_executor.go`, `block_store.go` |
 | 3 | Return the state with the record: control state, root, frozen shard, IR and configuration hash | `storage/utb_binding.go` (`HandoffCommittedAt`) |
 | 4 | Vote, certificate check, recovery, staged recovery: one derivation through `UTBSuccessor.Entry` | `consensus/utb_source.go`, `consensus_manager.go` |
@@ -213,16 +245,16 @@ The check at the commit record can fail only if the state changed after Prepare,
 - The existing chain profile gives byte-identical entries before and after.
 - A regenerated testnet through several handoffs, with each entry opened and verified by `check.py`'s rules.
 
-**Old and mixed binaries.** An existing chain is not affected: its genesis has no constant. On a chain with the new genesis, a binary without this profile starts, because to it the constant is an opaque hash. It cannot decode a version 3 body with an unknown tuple revision, so it does not endorse the handoff and does not follow the chain past it. This holds only because version 2 bodies are refused (section 4); an old binary can read those. If it still voted, its entry would be another one, and votes for different entries are never counted together. So a mixed committee stops at its first handoff when the new binaries have no quorum, and it never finalizes two meanings. All roots of a new generation must run the new binary from the start; the deployment preflight should compare versions, because the start does not fail by itself.
+**Old and mixed binaries.** An existing chain keeps its tuple and its entries. On a chain with this profile, a binary without it doesn't know `--protocol-config-id` and doesn't start with that flag. Started without the flag, it runs, because the genesis files are those of any chain. It cannot decode a version 3 body with an unknown tuple revision, so it does not endorse the handoff and does not follow the chain past it. This holds only because version 2 bodies are refused (section 4); an old binary can read those. If it still voted, its entry would be another one, and votes for different entries are never counted together. So a mixed committee stops at its first handoff when the new binaries have no quorum, and it never finalizes two meanings. All roots of a new generation must run the new binary from the start; the deployment preflight should compare versions.
 
 **Other components**
 
 | Component | Effect |
 | --- | --- |
 | bft-go-base | none: same entry codec, bounds and signatures |
-| JS and Java SDKs | the field stays opaque for following entries. New pins and fixtures for a new generation. A checkpoint-aware SDK adds the descriptor codec and these vectors |
-| Rust SDK | no code for these entries was found, so no effect now; the vectors serve a later implementation |
-| Aggregator | keeps entries without reading the field. New genesis entry and pin |
+| JS and Java SDKs | the field stays opaque for following entries, and the size doesn't change. New pins and fixtures for a new generation, as for every generation. A checkpoint-aware SDK adds the descriptor codec and these vectors |
+| Rust SDK | the fork that the bridge plug-ins pin (`de79e6c1e393`) decodes these entries and verifies successors strictly. `StateHash` is 32 opaque bytes to it, so it needs no change. Read in its source, not run |
+| Aggregator | keeps entries without reading the field, and needs no profile. New genesis entry and pin |
 | Bridge verifier and ureth | they get epoch authority from the registry, which does not contain this field. Fixtures with a pinned genesis identity are regenerated. An end-to-end run over an epoch change is needed |
 | Operations | a new genesis and new pins; no in-place upgrade |
 

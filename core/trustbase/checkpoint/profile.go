@@ -2,17 +2,19 @@ package checkpoint
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 
-	"github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-// Profile says what StateHash means in every successor entry of one chain. It comes from the chain's genesis entry (ProfileOfGenesis), never from a
-// successor entry: both meanings are 32 opaque bytes.
+// Profile says what StateHash means in every successor entry of one chain. It comes from the validator's authenticated configuration (ProfileOf), never
+// from an entry: both meanings are 32 opaque bytes, and the genesis entry is the same under both.
 type Profile uint8
 
 const (
@@ -22,37 +24,70 @@ const (
 	Checkpoint Profile = 2
 )
 
-const profileDomain = "UNICITY_UTB_STATE_HASH_PROFILE"
+// ConfigRevision is the revision of the protocol tuple of a chain with the checkpoint profile. It means revision 3 (q3format.ConfigRevisionUTB) and version
+// 1 of the descriptor. No node knows it yet: q3format refuses it.
+const ConfigRevision = 4
 
 var (
-	ErrProfile = errors.New("utb checkpoint: the chain's profile gives StateHash another meaning")
+	ErrProfile = errors.New("utb checkpoint: not the profile of the validator's configuration")
 	// ErrEntry: the descriptor, or the summary, is not the one the entry carries.
 	ErrEntry = errors.New("utb checkpoint: not what the trust-base entry names")
 )
 
-// GenesisStateHash is the StateHash of the genesis entry, and of the genesis trust base it is built from, of a chain with the checkpoint profile. A genesis
-// has no handoff to describe; this constant makes the profile part of the genesis identity and of the pinned EntryID.
-func GenesisStateHash() [hashLen]byte {
-	return sha256.Sum256(canonicalcbor.Marshal(canonicalcbor.Array{canonicalcbor.Text(profileDomain), canonicalcbor.Uint(1), canonicalcbor.Text(Domain), canonicalcbor.Uint(Version)}))
+// Config is the protocol tuple of a chain with the checkpoint profile. Its Identity is the pin that names the profile.
+func Config(network uint64, rootGenesis [hashLen]byte) q3format.ProtocolConfig {
+	c := q3format.Q3ConfigUTB(network, rootGenesis)
+	c.Revision = ConfigRevision
+	return c
 }
 
-// ProfileOfGenesis reads the profile of a chain from its genesis entry, which the caller has authenticated by its pinned EntryID. A StateHash that is
-// neither absent nor the checkpoint constant names no known profile and is refused.
-func ProfileOfGenesis(genesis *types.RootTrustBaseV2) (Profile, error) {
-	if genesis == nil {
-		return 0, fmt.Errorf("%w: no genesis entry", ErrProfile)
+// Pins are the two values a validator has from its deployment's authenticated configuration, never from a peer, also when it starts from a recent entry.
+type Pins struct {
+	GenesisEntryID [hashLen]byte // of the trust-base history
+	ConfigID       [hashLen]byte // the identity of the chain's protocol tuple
+}
+
+// ProfileOf is the profile that the pins name for the deployment of this genesis trust base and genesis entry, whose bytes may come from anywhere. The
+// tuple's identity commits to the root genesis identity, which is the hash of the trust base, and the trust base determines the genesis entry.
+func ProfileOf(genesis *types.RootTrustBaseV1, entry *types.RootTrustBaseV2, pins Pins) (Profile, error) {
+	refuse := func(format string, a ...any) (Profile, error) {
+		return 0, fmt.Errorf("%w: "+format, append([]any{ErrProfile}, a...)...)
 	}
-	if err := genesis.VerifyGenesis(); err != nil {
-		return 0, fmt.Errorf("%w: %w", ErrProfile, err)
-	}
-	marker := GenesisStateHash()
 	switch {
-	case len(genesis.StateHash) == 0:
+	case genesis == nil || entry == nil:
+		return refuse("the genesis trust base and the genesis entry are required")
+	case pins.GenesisEntryID == [hashLen]byte{} || pins.ConfigID == [hashLen]byte{}:
+		return refuse("both pins are required")
+	}
+	want, err := utb.BuildUnsigned(nil, utb.FromProjection(genesis))
+	if err != nil {
+		return refuse("genesis trust base: %w", err)
+	}
+	wantID, err := want.EntryID()
+	if err != nil {
+		return refuse("genesis entry: %w", err)
+	}
+	if err := entry.VerifyGenesis(); err != nil {
+		return refuse("genesis entry: %w", err)
+	}
+	if id, err := entry.EntryID(); err != nil || id != wantID || id != pins.GenesisEntryID {
+		return refuse("the genesis entry is not the pinned one that the genesis trust base gives")
+	}
+	if len(entry.StateHash) != 0 {
+		return refuse("the genesis entry has a state hash")
+	}
+	root, err := genesis.Hash(crypto.SHA256)
+	if err != nil {
+		return refuse("genesis trust base: %w", err)
+	}
+	network, rootID := uint64(genesis.NetworkID), [hashLen]byte(root)
+	switch pins.ConfigID {
+	case q3format.Q3ConfigUTB(network, rootID).Identity():
 		return IntentSummary, nil
-	case bytes.Equal(genesis.StateHash, marker[:]):
+	case Config(network, rootID).Identity():
 		return Checkpoint, nil
 	}
-	return 0, fmt.Errorf("%w: unknown genesis state hash %x", ErrProfile, []byte(genesis.StateHash))
+	return refuse("the pinned protocol tuple is none that this software knows for this genesis")
 }
 
 // Open decodes a descriptor and checks that it is the one the entry names: its hash is the entry's StateHash, and the fields both hold are equal. It

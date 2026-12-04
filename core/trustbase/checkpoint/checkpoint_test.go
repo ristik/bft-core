@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
@@ -293,20 +294,44 @@ func TestVerifyRefusesACommittedStateThatIsNoCheckpoint(t *testing.T) {
 	}
 }
 
-func TestProfileOfGenesis(t *testing.T) {
+// The owner's limit: the trust-base history has the same bytes with and without the checkpoint, except for the value of StateHash.
+func TestTheHistoryDoesNotGrow(t *testing.T) {
 	f := newFixture(t)
-	p, err := checkpoint.ProfileOfGenesis(f.genesis)
+	today, err := f.genesis.MarshalCBOR()
+	require.NoError(t, err)
+	without, err := build(t, nil, facts(f.members, 1, 1, nil)).MarshalCBOR()
+	require.NoError(t, err)
+	require.Equal(t, without, today, "the genesis entry and its pin are the ones of a chain without the checkpoint")
+	signed, err := f.entry.MarshalCBOR()
+	require.NoError(t, err)
+	before := *f.entry
+	before.StateHash, before.Signatures = rep(0x22), nil
+	plain, err := sign(t, &before, f.members[:3]...).MarshalCBOR()
+	require.NoError(t, err)
+	require.Len(t, signed, len(plain))
+}
+
+func TestProfileOfNeedsItsInputs(t *testing.T) {
+	f := newFixture(t)
+	pins := checkpoint.Pins{GenesisEntryID: entryID(t, f.genesis), ConfigID: checkpoint.Config(network, rootGenesisOf(t, f.trusted)).Identity()}
+	p, err := checkpoint.ProfileOf(f.trusted, f.genesis, pins)
 	require.NoError(t, err)
 	require.Equal(t, checkpoint.Checkpoint, p)
-	legacy := build(t, nil, facts(f.members, 1, 1, nil))
-	p, err = checkpoint.ProfileOfGenesis(legacy)
-	require.NoError(t, err)
-	require.Equal(t, checkpoint.IntentSummary, p)
-	require.NotEqual(t, entryID(t, legacy), entryID(t, f.genesis), "the pin names the profile")
-	for _, e := range []*types.RootTrustBaseV2{nil, f.entry, build(t, nil, facts(f.members, 1, 1, rep(1)))} {
-		_, err = checkpoint.ProfileOfGenesis(e)
-		require.ErrorIs(t, err, checkpoint.ErrProfile)
+	for name, call := range map[string]func() (checkpoint.Profile, error){
+		"no trust base":     func() (checkpoint.Profile, error) { return checkpoint.ProfileOf(nil, f.genesis, pins) },
+		"no entry":          func() (checkpoint.Profile, error) { return checkpoint.ProfileOf(f.trusted, nil, pins) },
+		"a successor entry": func() (checkpoint.Profile, error) { return checkpoint.ProfileOf(f.trusted, f.entry, pins) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := call()
+			require.ErrorIs(t, err, checkpoint.ErrProfile)
+		})
 	}
+}
+
+// No node accepts the tuple yet, so a chain with this profile can't be started by accident.
+func TestNoNodeKnowsTheTupleYet(t *testing.T) {
+	require.ErrorIs(t, checkpoint.Config(network, rep32(1)).Validate(), q3format.ErrConfig)
 }
 
 func TestReservedPartitionsAreTheRootsOwn(t *testing.T) {

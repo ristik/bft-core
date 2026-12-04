@@ -119,7 +119,8 @@ def dec(b):
 
 # --- the profile -------------------------------------------------------------------------------------------------------------------------------------
 
-GENESIS_STATE_HASH_PREIMAGE = enc(["UNICITY_UTB_STATE_HASH_PROFILE", 1, DOMAIN, 1])
+def config_preimage(revision, network, root_genesis):  # section 4
+    return enc(["UNICITY_Q3_PROTOCOL_CONFIG", [revision, network, root_genesis, 2, 3, "D3", "root-reputation-v1", "mirrored-root-v1", "unit-v1"]])
 
 
 def decode_descriptor(raw):  # section 1
@@ -173,13 +174,21 @@ def check_successor(prev, e):  # 10.2
     quorum(prev, e["unsigned"], e["signatures"])
 
 
-def profile_of_genesis(e):  # section 4
-    if e["previousEntryId"] != ZERO or e["signatures"] is not None:
-        raise Refused("profile")
-    if e["stateHash"] is None:
-        return "intent-summary"
-    if e["stateHash"] == sha(GENESIS_STATE_HASH_PREIMAGE):
-        return "checkpoint"
+def genesis_entry(trust_base):  # section 4: the one entry that a genesis trust base gives
+    t = dec(trust_base)
+    need(isinstance(t, Tag) and t.number == 39000 and len(t.value) == 10 and t.value[0] == 1, "trust base", "profile")
+    _, network, epoch, start, nodes, threshold, state_hash, change_hash, _, _ = t.value
+    nodes = sorted(nodes, key=lambda n: n[0].encode())
+    return network, enc(Tag(39000, [2, network, epoch, start, nodes, threshold, state_hash or None, change_hash or None, ZERO, None]))
+
+
+def profile_of(c):  # section 4
+    trust_base, entry, entry_pin, config_pin = (bytes.fromhex(c[k]) for k in ("trustBase", "genesisEntry", "genesisEntryId", "configId"))
+    network, want = genesis_entry(trust_base)
+    need(entry == want and sha(entry) == entry_pin and decode_entry(entry)["stateHash"] is None, "genesis entry", "profile")
+    for revision, profile in ((3, "intent-summary"), (4, "checkpoint")):
+        if config_pin == sha(config_preimage(revision, network, sha(trust_base))):
+            return profile
     raise Refused("profile")
 
 
@@ -453,11 +462,17 @@ def main():
     v = json.loads(pathlib.Path(__file__).with_name("vectors.json").read_text())
     hx = bytes.fromhex
     assert keccak(b"").hex() == "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"
-    assert hx(v["profile"]["preimage"]) == GENESIS_STATE_HASH_PREIMAGE and hx(v["profile"]["genesisStateHash"]) == sha(GENESIS_STATE_HASH_PREIMAGE)
-    for c in v["genesis"]:
-        e = decode_entry(hx(c["entry"]))
-        assert e["id"] == hx(c["entryId"])
-        assert expect(c, lambda: profile_of_genesis(e)) == c.get("profile")
+    for c in v["configs"]:
+        raw = config_preimage(int(c["revision"]), int(c["networkId"]), hx(c["rootGenesisId"]))
+        assert raw == hx(c["preimage"]) and sha(raw) == hx(c["configId"]), c["name"]
+    for c in v["deployments"]:
+        assert expect(c, lambda: profile_of(c)) == c.get("profile")
+    for c in v["sizes"]:
+        raw = hx(c["entry"])
+        e = dec(raw).value
+        if e[6] is not None:  # the same entry with an intent summary
+            e[6] = sha(enc(["UNICITY_HANDOFF_PREFREEZE_STATE", 1, e[1], ZERO, 0, 0, ZERO, ZERO]))
+        assert len(raw) == int(c["bytes"]) == int(c["withoutCheckpoint"]) == len(enc(Tag(39000, e))), c["name"]
     for c in v["descriptors"]:
         fields = [hx(c["fields"][n]) if n in BYTE_FIELDS else int(c["fields"][n]) for n in NAMES]
         raw = enc([DOMAIN, 1] + fields)
