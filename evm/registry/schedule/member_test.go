@@ -1430,7 +1430,7 @@ func TestAMemberWithAShardNodeThatCannotVoteDeclaresNothing(t *testing.T) {
 		x := w.byRoot(joiner)
 		svc := NewService(ServiceConfig{Self: joiner, Signer: x.RK.Signer, Send: func(msg Message) { s.record(joiner, msg) }})
 		m, err := NewMember(svc, MemberConfig{Self: joiner, RootSigner: x.RK.Signer, EVMSigner: x.EK.Signer, Path: s.paths[joiner],
-			Send: func(msg Message) { s.record(joiner, msg) }, Supports: s.supports, ShardDuty: func() error { return duty }})
+			Send: func(msg Message) { s.record(joiner, msg) }, Supports: s.supports, ShardDuty: func(node string) error { require.Equal(t, x.EVM, node); return duty }})
 		require.NoError(t, err)
 		s.svcs[joiner], s.members[joiner] = svc, m
 		svc.Update(w.committed(0))
@@ -1482,7 +1482,7 @@ func TestAnIncumbentsRuleSupportDoesNotNeedItsShardNode(t *testing.T) {
 	asked := 0
 	for id, svc := range s.svcs {
 		if st, ok := svc.memberState(id); ok && st.supportOnly {
-			s.members[id].cfg.ShardDuty = func() error { asked++; return errors.New("follows only") }
+			s.members[id].cfg.ShardDuty = func(string) error { asked++; return errors.New("follows only") }
 		}
 	}
 	s.run(t)

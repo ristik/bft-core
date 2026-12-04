@@ -766,9 +766,11 @@ func (r *ArchiveRestore) fetchChecked(ctx context.Context, hash [32]byte, resumi
 		rec, err := r.readRestoreRecord(q, want, exact)
 		if err == nil {
 			uc, _, header, err := r.checkRecord(q, rec)
-			return q, rec, uc, header, true, err
-		}
-		if !errors.Is(err, archive.ErrUnavailable) {
+			if !errors.Is(err, configuredprogress.ErrBaseRounds) {
+				return q, rec, uc, header, true, err
+			}
+			// retained by an earlier run that did not know the epoch's end yet: a source may have the block with other certificates
+		} else if !errors.Is(err, archive.ErrUnavailable) {
 			return archive.Request{}, nil, nil, nil, false, err
 		}
 	}
@@ -864,14 +866,22 @@ func (r *ArchiveRestore) fetchCheckedOnce(ctx context.Context, hash [32]byte) (a
 		if err == nil {
 			return q, rec, uc, tr, header, false, nil
 		}
+		if errors.Is(err, configuredprogress.ErrBaseRounds) {
+			lastFetch = err // another source may hold the block with other certificates; if none does, this is the reason
+		}
 	}
 	return archive.Request{}, nil, nil, nil, nil, transient, unavailableBecause(lastFetch)
 }
 
 func (r *ArchiveRestore) checkRecord(q archive.Request, rec *archive.Record) (*types.UnicityCertificate, *certification.TechnicalRecord, *gethtypes.Header, error) {
-	_, _, result, tr, err := decodeRestorePairs(rec)
+	original, _, result, tr, err := decodeRestorePairs(rec)
 	if err != nil || result.GetRootEpoch() > r.TipUC.GetRootEpoch() {
 		return nil, nil, nil, ErrRestore
+	}
+	if r.Base != nil { // before the record can be retained
+		if err := configuredprogress.CheckBaseRounds(r.Base.Ordinary, original, result, r.TipUC); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	var header gethtypes.Header
 	if rlp.DecodeBytes(rec.Header, &header) != nil || header.Number == nil {

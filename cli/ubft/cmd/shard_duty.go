@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -26,7 +27,7 @@ var ErrShardDutyUnknown = errors.New("the paired shard node did not say whether 
 const shardDutyTimeout = 3 * time.Second
 
 // checkShardDuty asks the shard node at base (its --rpc-server-address) whether it can ever vote. The answer is the process's own, taken from
-// its journal at startup, so it is asked anew each time and never remembered. A node that does not answer is ErrShardDutyUnknown.
+// its journal at startup, so it is asked anew each time and never remembered here. A node that does not answer is ErrShardDutyUnknown.
 func checkShardDuty(ctx context.Context, base string) error {
 	ctx, cancel := context.WithTimeout(ctx, shardDutyTimeout)
 	defer cancel()
@@ -60,13 +61,28 @@ func checkShardDuty(ctx context.Context, base string) error {
 	return nil
 }
 
-// vrShardDuty is the root member's question to its paired shard node (--vr-shard-rpc) before it gives a possession proof or a readiness. A
-// root that cannot ask gives neither: without the paired node's answer nothing shows that the weight it would add has a vote behind it.
-func vrShardDuty(ctx context.Context, shardRPC string) func() error {
-	return func() error {
-		if shardRPC == "" {
-			return fmt.Errorf("%w: give the root node --vr-shard-rpc", ErrShardDutyUnknown)
+// vrShardDuty is the root member's question before it gives a possession proof or a readiness: can the paired shard node vote? The shard node's own
+// answer (--vr-shard-rpc) decides when there is one. While it doesn't answer, its validator's note beside the signing authority does
+// (shardReplayed, beside --vr-evm-authority-socket): a full shard node that is down until a handoff's cutoff then costs the validator no seat,
+// and one that started from a base has withdrawn the note. Without either the member declares nothing, because nothing shows that the weight it
+// would add has a vote behind it.
+func vrShardDuty(ctx context.Context, shardRPC, authoritySocket string, chain shardReplayed) func(evmNodeID string) error {
+	return func(evmNodeID string) error {
+		live := fmt.Errorf("%w: give the root node --vr-shard-rpc", ErrShardDutyUnknown)
+		if shardRPC != "" {
+			live = checkShardDuty(ctx, shardRPC)
 		}
-		return checkShardDuty(ctx, shardRPC)
+		if live == nil || errors.Is(live, ErrShardFollowOnly) {
+			return live
+		}
+		if authoritySocket == "" {
+			return live
+		}
+		want := chain
+		want.Node = evmNodeID
+		if err := checkShardReplayed(filepath.Join(filepath.Dir(authoritySocket), shardReplayedFile), want); err != nil {
+			return fmt.Errorf("%w; %w", live, err)
+		}
+		return nil
 	}
 }

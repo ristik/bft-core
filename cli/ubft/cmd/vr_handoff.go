@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,7 +83,15 @@ func enableVRHandoff(ctx context.Context, cm *consensus.ConsensusManager, dep ro
 	if err != nil {
 		return nil, err
 	}
-	member.ShardDuty = vrShardDuty(ctx, shardRPC)
+	evmConf, err := evm.Hash(crypto.SHA256)
+	if err != nil {
+		return nil, fmt.Errorf("%w: hashing the EVM shard configuration: %w", ErrVRHandoffCmd, err)
+	}
+	authoritySocket := ""
+	if len(authority) > 0 {
+		authoritySocket = authority[0].Socket
+	}
+	member.ShardDuty = vrShardDuty(ctx, shardRPC, authoritySocket, shardReplayedOf(evm, evmConf, "", ""))
 	reader := vrschedule.RPC{Client: client, Pins: pins}
 	var opener vrschedule.Opener
 	if host != nil {

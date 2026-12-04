@@ -132,7 +132,7 @@ func (r *ArchiveRestore) installBase(ctx context.Context) error {
 	}
 	// Also when the record was read from this archive: an earlier run may have left it readable and not durable (a failed directory sync), and
 	// the base names it as complete. The put of a record already stored writes nothing and returns only once it is durable.
-	if err := r.Archive.PutBatch([]archive.Request{q}, []*archive.Record{rec}); err != nil {
+	if err := putExact(r.Archive, q, rec); err != nil {
 		return fmt.Errorf("%w: retaining the base record: %v", ErrRestore, err)
 	}
 	manifest, err := archive.ManifestDigest(q, rec)

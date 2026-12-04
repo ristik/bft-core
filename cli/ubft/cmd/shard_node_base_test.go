@@ -93,7 +93,7 @@ func TestARefusedBasePinLeavesNothingBehind(t *testing.T) {
 	dir := t.TempDir()
 	journal := filepath.Join(dir, "journal.db")
 	request := func(c basePinCheck) (configuredprogress.RestoreCheckpoint, error) {
-		return requestCertifiedBase(ctx, journal, journalCtx, c.UC, c.TR, scope, func(ctx context.Context) error { return checkCertifiedBasePin(ctx, c) })
+		return requestCertifiedBase(ctx, journal, "", journalCtx, c.UC, c.TR, scope, func(ctx context.Context) error { return checkCertifiedBasePin(ctx, c) })
 	}
 	clone := func() *types.UnicityCertificate {
 		raw, err := types.Cbor.Marshal(good.UC)
@@ -265,7 +265,7 @@ func TestAPinTheRuntimeWouldRefuseLeavesNothingBehind(t *testing.T) {
 	journalCtx, dir := baseJournalContext(t), t.TempDir()
 	unsupported := errors.New("this binary has no such upgrade")
 	request := func(c basePinCheck) error {
-		_, err := requestCertifiedBase(ctx, filepath.Join(dir, "journal.db"), journalCtx, c.UC, c.TR, [32]byte{7},
+		_, err := requestCertifiedBase(ctx, filepath.Join(dir, "journal.db"), "", journalCtx, c.UC, c.TR, [32]byte{7},
 			func(ctx context.Context) error { return checkCertifiedBasePin(ctx, c) })
 		return err
 	}
@@ -347,7 +347,7 @@ func TestCertifiedBaseFlagAndResume(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, baseScope, replayScope)
 
-	intent, err := requestCertifiedBase(ctx, f.flags.ExecutionJournal, baseJournalContext(t), f.uc, f.tr, baseScope, func(context.Context) error { return nil })
+	intent, err := requestCertifiedBase(ctx, f.flags.ExecutionJournal, "", baseJournalContext(t), f.uc, f.tr, baseScope, func(context.Context) error { return nil })
 	require.NoError(t, err)
 	start, err := restoreStart(f.flags)
 	require.NoError(t, err, "the same command resumes")
@@ -379,7 +379,7 @@ func (n *followOnlyRecorder) SetFollowOnly(reason string) { n.reason = reason }
 func TestANodeThatStartedFromABaseFollowsOnlyAfterEveryRestart(t *testing.T) {
 	f := newJoinerFixture(t, true)
 	path := filepath.Join(t.TempDir(), "journal.db")
-	_, err := requestCertifiedBase(context.Background(), path, baseJournalContext(t), &types.UnicityCertificate{Version: 1, InputRecord: &types.InputRecord{Version: 1}, UnicitySeal: &types.UnicitySeal{Version: 1, Epoch: 2}},
+	_, err := requestCertifiedBase(context.Background(), path, "", baseJournalContext(t), &types.UnicityCertificate{Version: 1, InputRecord: &types.InputRecord{Version: 1}, UnicitySeal: &types.UnicitySeal{Version: 1, Epoch: 2}},
 		&certification.TechnicalRecord{Round: 1}, [32]byte{1}, func(context.Context) error { return nil })
 	require.NoError(t, err)
 
@@ -450,8 +450,9 @@ func TestShardNodeRunMarksAFollowOnlyNodesArchiveFirst(t *testing.T) {
 	raw, err := os.ReadFile("shard_node_run.go")
 	require.NoError(t, err)
 	src, last := string(raw), 0
-	for _, step := range []string{"followOnly, err := followCertifiedBase(", "archiveLocal, e = archive.Open(flags.ArchiveStore)", "if followOnly {\n\t\t\t\tif e = archiveLocal.MarkPartialHistory()",
-		"archivewiring.NewServer(archiveLocal", "restorer.Base = &archivewiring.CertifiedBase{"} {
+	for _, step := range []string{"requestCertifiedBase(ctx, flags.ExecutionJournal, flags.SigningAuthoritySocket,",
+		"followOnly, err := followCertifiedBase(", "publishShardReplayed(flags.SigningAuthoritySocket, followOnly,", "archiveLocal, e = archive.Open(flags.ArchiveStore)", "if followOnly {\n\t\t\t\tif e = archiveLocal.MarkPartialHistory()",
+		"archivewiring.NewServer(archiveLocal", "archiveServer.SetServes(", "archiveServer.Register(", "restorer.Base = &archivewiring.CertifiedBase{"} {
 		require.Equal(t, 1, strings.Count(src, step), step)
 		at := strings.Index(src, step)
 		require.Greater(t, at, last, step)

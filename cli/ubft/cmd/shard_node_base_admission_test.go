@@ -109,7 +109,7 @@ func TestAnImportWithAnotherCompanionLeavesNothingBehind(t *testing.T) {
 	request := func(client *importedClient) error {
 		c := check()
 		c.Client = client
-		_, err := requestCertifiedBase(ctx, journal, journalCtx, c.UC, c.TR, [32]byte{7}, func(ctx context.Context) error { return checkCertifiedBasePin(ctx, c) })
+		_, err := requestCertifiedBase(ctx, journal, "", journalCtx, c.UC, c.TR, [32]byte{7}, func(ctx context.Context) error { return checkCertifiedBasePin(ctx, c) })
 		return err
 	}
 	// a genuine pair of the same network, shard and epoch that did not authorize the block: the pin's own

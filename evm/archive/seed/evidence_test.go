@@ -18,10 +18,38 @@ import (
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 )
 
-// The evidence for a start at the seed's block comes from the same archive record as the seed, and an export that fails leaves no evidence behind.
-func TestExportWritesTheEvidenceOfItsBlock(t *testing.T) {
+type exportFixture struct {
+	in      ExportInput
+	dir     string
+	header  []byte
+	request archive.Request // of block 2, the certified one
+	record  *archive.Record
+	genesis common.Hash
+}
+
+// put stores a record of a header as an archive holds it.
+func (f *exportFixture) put(t *testing.T, h *gethtypes.Header) {
+	t.Helper()
+	store, err := archive.Open(f.in.ArchiveDir)
+	require.NoError(t, err)
+	q, rec := f.request, *f.record
+	q.BlockHash = h.Hash()
+	rec.Header, err = rlp.EncodeToBytes(h)
+	require.NoError(t, err)
+	rec.ResultingUC, rec.ResultingTR = []byte("uc"), []byte("tr") // only the newest block's certificate is read
+	require.NoError(t, store.Put(q, &rec))
+}
+
+func (f *exportFixture) first() *gethtypes.Header {
+	return &gethtypes.Header{Number: big.NewInt(1), ParentHash: f.genesis, Difficulty: big.NewInt(0)}
+}
+
+// newExportFixture is an exporter whose archive holds the certified block 2 alone.
+func newExportFixture(t *testing.T) *exportFixture {
+	t.Helper()
+	f := &exportFixture{dir: t.TempDir(), genesis: common.Hash{1}}
 	chain := certifiedchain.New(t, 5, 0)
-	header := gethtypes.Header{Number: big.NewInt(2), Root: common.Hash{7}, Difficulty: big.NewInt(0)}
+	header := gethtypes.Header{Number: big.NewInt(2), ParentHash: f.first().Hash(), Root: common.Hash{7}, Difficulty: big.NewInt(0)}
 	headerRaw, err := rlp.EncodeToBytes(&header)
 	require.NoError(t, err)
 	ir := chain.InputRecord(0)
@@ -43,19 +71,55 @@ func TestExportWritesTheEvidenceOfItsBlock(t *testing.T) {
 	pin, err := entry.EntryID()
 	require.NoError(t, err)
 
-	dir := t.TempDir()
-	store, err := archive.Open(filepath.Join(dir, "archive"))
+	f.header = headerRaw
+	f.in = ExportInput{UTBBundle: history, GenesisID: pin, ArchiveDir: filepath.Join(f.dir, "archive"), Now: time.Unix(1, 0)}
+	store, err := archive.Open(f.in.ArchiveDir)
 	require.NoError(t, err)
-	rec := &archive.Record{Header: headerRaw, Body: []byte("b"), CanonicalRootInput: []byte("root input"), OriginalUC: []byte("uc"), OriginalTR: []byte("tr"),
+	f.record = &archive.Record{Header: headerRaw, Body: []byte("b"), CanonicalRootInput: []byte("root input"), OriginalUC: []byte("uc"), OriginalTR: []byte("tr"),
 		ResultingUC: ucRaw, ResultingTR: trRaw, Companion: []byte("c")}
-	require.NoError(t, store.Put(archive.Request{Context: archive.Context{NetworkID: types.NetworkID(chain.TrustBase.NetworkID), PartitionID: uc.GetPartitionID(),
+	f.request = archive.Request{Context: archive.Context{NetworkID: types.NetworkID(chain.TrustBase.NetworkID), PartitionID: uc.GetPartitionID(),
 		RootEpoch: uc.GetRootEpoch(), ExecutionIdentity: []byte("fixture"), FullShardConfHash: [32]byte{1}, RegistryAddress: [20]byte{2}, RegistryCodeHash: [32]byte{3},
-		GenesisCommitment: [32]byte{4}, EVMGenesisHash: [32]byte{5}}, BlockHash: header.Hash()}, rec))
+		GenesisCommitment: [32]byte{4}, EVMGenesisHash: [32]byte{5}}, BlockHash: header.Hash()}
+	require.NoError(t, store.Put(f.request, f.record))
+	return f
+}
 
-	in := ExportInput{UTBBundle: history, GenesisID: pin, ArchiveDir: filepath.Join(dir, "archive"), Now: time.Unix(1, 0), BaseEvidence: filepath.Join(dir, "evidence.cbor")}
+// A missing mark is no full history: an archive without one exports only if its records reach from the certified tip down to block 1.
+func TestExportNeedsEveryBlockOfAnUnmarkedArchive(t *testing.T) {
+	f := newExportFixture(t)
+	out := filepath.Join(f.dir, "seed")
+	refused := func() {
+		t.Helper()
+		_, err := Export(f.in, out, false)
+		require.ErrorIs(t, err, ErrSeed)
+		require.ErrorContains(t, err, "history unknown: the archive holds no valid record of block 1")
+		require.NoDirExists(t, out)
+	}
+	refused() // the archive of a base, from before the mark or copied without it
+
+	f.put(t, &gethtypes.Header{Number: big.NewInt(1), ParentHash: common.Hash{2}, Difficulty: big.NewInt(0)})
+	refused() // a block 1 of another chain is not this one's
+
+	f.put(t, f.first())
+	_, err := Export(f.in, out, false)
+	require.NoError(t, err)
+
+	store, err := archive.Open(f.in.ArchiveDir)
+	require.NoError(t, err)
+	require.NoError(t, store.MarkPartialHistory())
+	_, err = Export(f.in, filepath.Join(f.dir, "another"), false)
+	require.ErrorContains(t, err, "started from a certified base", "a marked archive exports nothing, whatever it holds")
+}
+
+// The evidence for a start at the seed's block comes from the same archive record as the seed, and an export that fails leaves no evidence behind.
+func TestExportWritesTheEvidenceOfItsBlock(t *testing.T) {
+	f := newExportFixture(t)
+	f.put(t, f.first())
+	in, dir, headerRaw := f.in, f.dir, f.header
+	in.BaseEvidence = filepath.Join(dir, "evidence.cbor")
 	out := filepath.Join(dir, "seed")
 	require.NoError(t, os.Mkdir(out, 0o755))
-	_, err = Export(in, out, false)
+	_, err := Export(in, out, false)
 	require.Error(t, err, "the seed directory exists")
 	require.NoFileExists(t, in.BaseEvidence)
 

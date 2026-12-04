@@ -79,7 +79,7 @@ type VRMemberConfig struct {
 	Supports  func(rules.Activation) bool
 	Hold      func() bool // development test hook: true holds the readiness back (see vrschedule.MemberConfig.Hold)
 	// ShardDuty says why the paired shard node cannot vote (see vrschedule.MemberConfig.ShardDuty)
-	ShardDuty func() error
+	ShardDuty func(evmNodeID string) error
 }
 
 type Coordinator struct {

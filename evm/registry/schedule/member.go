@@ -87,12 +87,13 @@ type MemberConfig struct {
 	EVMNodeID string
 	// Stage stages a verified candidate for the pre-connection and the in-process switch; its error is logged, never fatal.
 	Stage func(Staged) error
-	// ShardDuty, asked before every possession proof and readiness of a successor member (a saved one that is re-offered included), says why
-	// the paired shard node cannot vote, or that it could not be asked; the member then gives neither. The successor's weight counts from the
-	// activation on, so a node whose shard node only follows must not declare itself. Withholding the proof, and not only the readiness, lets
-	// the result expire with a certified miss, so the next election does without this member. It is not asked for an incumbent's separate
-	// support of a rule, which adds no weight. Nil asks nobody (tests); root-node run always sets it.
-	ShardDuty func() error
+	// ShardDuty, asked with the EVM node ID the intent names before every possession proof and readiness of a successor member (a saved one
+	// that is re-offered included), says why the paired shard node cannot vote, or that nothing shows that it can; the member then gives
+	// neither. A full shard node that is only down is no reason: the certified miss at the cutoff would cost an honest incumbent its next seat.
+	// The successor's weight counts from the activation on, so a node whose shard node only follows must not declare itself. Withholding the
+	// proof, and not only the readiness, lets the result expire with a certified miss, so the next election does without this member. It is not
+	// asked for an incumbent's separate support of a rule, which adds no weight. Nil asks nobody (tests); root-node run always sets it.
+	ShardDuty func(evmNodeID string) error
 	// Hold, when set and true, makes the member hold back its readiness (the possession proof goes out): a development test hook that lets a
 	// lane restart a member between its proof and its readiness. Production nodes leave it nil.
 	Hold func() bool
@@ -447,7 +448,7 @@ func (m *Member) Step() error {
 	}
 	if st.successor && !st.prepared && m.cfg.ShardDuty != nil {
 		// asked outside the lock; what follows is released only over the state st was taken from
-		if err := m.cfg.ShardDuty(); err != nil {
+		if err := m.cfg.ShardDuty(st.self.EVMNodeID); err != nil {
 			return fmt.Errorf("%w: no possession proof and no readiness are given: %w", ErrMember, err)
 		}
 	}

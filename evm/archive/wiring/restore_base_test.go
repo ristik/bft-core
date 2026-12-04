@@ -13,14 +13,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/peerstore"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/archive"
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	configuredadmission "github.com/unicitynetwork/bft-core/evm/admission/configured"
 	configuredprogress "github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/evm/archive/seed"
 	"github.com/unicitynetwork/bft-core/evm/engineapi"
+	"github.com/unicitynetwork/bft-core/evm/rootinput"
+	testpeer "github.com/unicitynetwork/bft-core/internal/testutils/peer"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -402,8 +407,114 @@ func TestCertifiedBaseNeedsCertificatesOfOrdinaryRounds(t *testing.T) {
 			require.ErrorIs(t, err, q3format.ErrOutsideInterval)
 			require.ErrorContains(t, err, "the "+tt.want+" of the base")
 			f.unfinished(t)
+			_, err = f.local.Get(archive.Request{Context: f.restore.Subject, BlockHash: [32]byte(f.base.Hash)})
+			require.ErrorIs(t, err, archive.ErrUnavailable, "a refused record is not retained")
 		})
 	}
+}
+
+// A record of the block with a certificate from after the pin cannot be the base's. It hides no other source's record, neither on the way here nor
+// when an earlier run has left it in the local archive.
+func TestCertifiedBasePassesOverARecordWithALaterCertificate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	late := func(f *wiringFixture, uc *types.UnicityCertificate) *types.UnicityCertificate {
+		out, _ := signWiringEpoch(t, f.chain, f.signers[uc.GetRootEpoch()], uc.InputRecord, 6, uc.GetRootRoundNumber()+4, uc.GetRootEpoch())
+		return out
+	}
+	for _, where := range []string{"the first source", "the local archive"} {
+		t.Run(where, func(t *testing.T) {
+			t.Parallel()
+			first := true
+			f := newBaseFixture(t, 5, func(w *wiringFixture, uc *types.UnicityCertificate) {
+				if where == "the first source" && first && uc.GetRoundNumber() == 5 { // the sources are filled one after the other
+					first, *uc = false, *late(w, uc)
+				}
+			})
+			q := archive.Request{Context: f.restore.Subject, BlockHash: [32]byte(f.base.Hash)}
+			want, err := f.stores[1].Get(q)
+			require.NoError(t, err)
+			if where == "the local archive" {
+				rec := *want
+				rec.ResultingUC, err = types.Cbor.Marshal(late(f.chain, f.restore.TipUC))
+				require.NoError(t, err)
+				require.NoError(t, f.local.Put(q, &rec))
+			} else {
+				require.False(t, first)
+			}
+			require.NoError(t, f.restore.Restore(ctx))
+			require.NoError(t, f.journal.CheckArchiveRestoreComplete())
+			digest, err := archive.ManifestDigest(q, want)
+			require.NoError(t, err)
+			_, err = f.local.GetExact(q, digest)
+			require.NoError(t, err, "the base's own record is retained")
+		})
+	}
+}
+
+// While the base's epoch runs, as far as the node knows, its record may still turn out to be handoff evidence. It is served once a later state of
+// the same epoch or the authenticated handoff shows that it is ordinary history, and never if the handoff shows the opposite.
+func TestTheBasesRecordIsServedOnceItIsKnownToBeOrdinary(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newBaseFixture(t, 5, nil)
+	q := archive.Request{Context: f.restore.Subject, BlockHash: [32]byte(f.base.Hash)}
+	other := archive.Request{Context: f.restore.Subject, BlockHash: [32]byte{1}}
+	rec, err := f.stores[0].Get(q)
+	require.NoError(t, err)
+	delete(f.starts, 3)
+	serving := func() *BaseServing { // as after a restart: nothing is remembered
+		return &BaseServing{Journal: f.journal, Context: f.restore.Context, Ended: func(epoch uint64) bool { return f.starts[epoch+1] != 0 }, Ordinary: f.ordinary}
+	}
+	require.False(t, serving().Serves(ctx, q, rec), "no base yet")
+	require.False(t, serving().Serves(ctx, other, rec), "no base yet")
+	require.NoError(t, f.restore.Restore(ctx))
+	require.False(t, serving().Serves(ctx, q, rec))
+	require.True(t, serving().Serves(ctx, other, rec), "only the base is withheld")
+
+	digest, err := archive.ManifestDigest(q, rec)
+	require.NoError(t, err)
+	server, err := NewServer(f.local, f.restore.Subject, func(context.Context, archive.Request, *archive.Record) error { return nil }, []peer.ID{f.senderID}, DefaultLimits())
+	require.NoError(t, err)
+	s := serving()
+	server.SetServes(func(q archive.Request, rec *archive.Record) bool { return s.Serves(ctx, q, rec) })
+	holder := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+	server.Register(ctx, holder)
+	f.host.EvidenceHost.(*network.Peer).Network().Peerstore().AddAddrs(holder.ID(), holder.MultiAddresses(), peerstore.PermanentAddrTTL)
+	reads := func() (got []bool) {
+		_, err := Fetch(ctx, f.host, holder.ID(), q, DefaultLimits())
+		got = append(got, err == nil)
+		_, err = FetchExact(ctx, f.host, holder.ID(), q, digest, DefaultLimits())
+		got = append(got, err == nil)
+		_, _, err = FetchLatest(ctx, f.host, holder.ID(), archive.RoundRequest{Context: f.restore.Subject, Round: math.MaxUint64}, DefaultLimits())
+		return append(got, err == nil)
+	}
+	require.Equal(t, []bool{false, false, false}, reads())
+
+	start := f.restore.TipUC.GetRootRoundNumber()
+	f.starts[3] = start
+	require.False(t, serving().Serves(ctx, q, rec), "the handoff came first: the certificate is of the suffix")
+	f.starts[3] = start + 1
+	require.True(t, serving().Serves(ctx, q, rec), "the certificate's round is inside its ended epoch")
+	require.Equal(t, []bool{true, true, true}, reads())
+	delete(f.starts, 3)
+
+	observe := func(ir *types.InputRecord, assigned, round uint64) {
+		t.Helper()
+		uc, tr := signWiringEpoch(t, f.chain.chain, f.chain.signers[2], ir, assigned, round, 2)
+		o, err := rootinput.AuthenticateObservationV2(ctx, f.restore.Context.Observation, uc, tr)
+		require.NoError(t, err)
+		prepared, _, err := f.journal.PrepareObservation(ctx, f.restore.Context, o)
+		require.NoError(t, err)
+		_, _, err = f.journal.CommitObservation(prepared)
+		require.NoError(t, err)
+	}
+	observe(f.restore.TipUC.InputRecord, 6, start+1)
+	require.False(t, serving().Serves(ctx, q, rec), "a repeat of the same state says nothing about the epoch")
+	next := *f.restore.TipUC.InputRecord
+	next.RoundNumber, next.PreviousHash, next.Hash, next.BlockHash = next.RoundNumber+1, next.Hash, bytes.Repeat([]byte{6}, 32), bytes.Repeat([]byte{7}, 32)
+	observe(&next, 7, start+2)
+	require.True(t, serving().Serves(ctx, q, rec), "a later state of the same epoch was certified")
 }
 
 // The base names its record as complete, so it waits until the record is durable: also when an earlier run published it, could not sync the

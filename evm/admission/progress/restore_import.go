@@ -53,6 +53,29 @@ func (s *Store) InstallCrossEpochReplayedTip(ctx context.Context, c Context, lim
 	return s.installReplayedTip(ctx, c, limits, candidate, resultUC, resultTR, tipUC, tipTR, anchor, checkpoint, nil, nil, nil)
 }
 
+// ErrBaseRounds is the refusal of a base whose certificates are not of the ordinary rounds they must be of.
+var ErrBaseRounds = fmt.Errorf("%w: root rounds of the base", ErrConflict)
+
+// CheckBaseRounds refuses a certified base unless its three certificates are of ordinary rounds of their epochs and the pin is not older than the
+// certificate it stands for. The install checks it last; a caller checks it before it retains the block's record.
+func CheckBaseRounds(ordinary func(epoch, round uint64) error, authorizing, result, pin *types.UnicityCertificate) error {
+	if ordinary == nil || authorizing == nil || result == nil || pin == nil {
+		return ErrConflict
+	}
+	for _, cert := range []struct {
+		name string
+		uc   *types.UnicityCertificate
+	}{{"authorizing certificate", authorizing}, {"resulting certificate", result}, {"pin", pin}} {
+		if err := ordinary(cert.uc.GetRootEpoch(), cert.uc.GetRootRoundNumber()); err != nil {
+			return fmt.Errorf("%w: the %s of the base: %w", ErrBaseRounds, cert.name, err)
+		}
+	}
+	if result.GetRootEpoch() == pin.GetRootEpoch() && result.GetRootRoundNumber() > pin.GetRootRoundNumber() {
+		return fmt.Errorf("%w: the resulting certificate is of root round %d, after the pin's %d", ErrBaseRounds, result.GetRootRoundNumber(), pin.GetRootRoundNumber())
+	}
+	return nil
+}
+
 // InstallCertifiedBase installs a certified block that was not replayed here as the journal's base: the execution client holds its imported
 // state, and the caller has verified the block's record under this node's own trust and confirmed that the client's head and finality are
 // exactly this block. intent is the durable, still unresolved request. It completes in the same transaction as the base, so a crash
@@ -66,16 +89,8 @@ func (s *Store) InstallCertifiedBase(ctx context.Context, c Context, limits Jour
 		manifest == ([32]byte{}) || anchor.Height < 2 || tipUC == nil || tipUC.GetRootEpoch() < c.Observation.RootEpoch {
 		return ErrConflict
 	}
-	if ordinary == nil || candidate.AuthorizingUC == nil || resultUC == nil {
-		return ErrConflict
-	}
-	for _, cert := range []struct {
-		name string
-		uc   *types.UnicityCertificate
-	}{{"authorizing certificate", candidate.AuthorizingUC}, {"resulting certificate", resultUC}, {"pin", tipUC}} {
-		if err := ordinary(cert.uc.GetRootEpoch(), cert.uc.GetRootRoundNumber()); err != nil {
-			return fmt.Errorf("%w: the %s of the base: %w", ErrConflict, cert.name, err)
-		}
+	if err := CheckBaseRounds(ordinary, candidate.AuthorizingUC, resultUC, tipUC); err != nil {
+		return err
 	}
 	uc, tr, err := pairBytes(tipUC, tipTR)
 	if err != nil {

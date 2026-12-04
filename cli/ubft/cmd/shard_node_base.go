@@ -120,14 +120,18 @@ func baseHistorySources(followSources []libp2ppeer.AddrInfo, replicas []string) 
 	return append(followSourceIDs(followSources), decodePeerIDs(replicas)...)
 }
 
-// requestCertifiedBase makes the request for a certified base durable, after check has accepted its pin. A refusal leaves no journal.
-func requestCertifiedBase(ctx context.Context, journal string, c configuredprogress.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord,
+// requestCertifiedBase makes the request for a certified base durable, after check has accepted its pin. A refusal leaves no journal. Before the
+// request is written, the validator's note that its shard node can vote is gone.
+func requestCertifiedBase(ctx context.Context, journal, authoritySocket string, c configuredprogress.Context, uc *types.UnicityCertificate, tr *certification.TechnicalRecord,
 	scope [32]byte, check func(context.Context) error) (configuredprogress.RestoreCheckpoint, error) {
 	if err := check(ctx); err != nil {
 		return configuredprogress.RestoreCheckpoint{}, err
 	}
 	intent, err := archivewiring.CertifiedBaseIntent(uc, tr, scope)
 	if err != nil {
+		return configuredprogress.RestoreCheckpoint{}, err
+	}
+	if err := withdrawShardReplayed(authoritySocket); err != nil {
 		return configuredprogress.RestoreCheckpoint{}, err
 	}
 	intent, err = configuredprogress.CreateCrossEpochRestore(ctx, journal, configuredprogress.Settings{Retain: 128}, c, intent)

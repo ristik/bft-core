@@ -1002,7 +1002,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			}
 			if flags.CertifiedBase {
 				// checked completely first: a request that this node's own verification refuses must never take the journal's place
-				restoreCheckpoint, err = requestCertifiedBase(ctx, flags.ExecutionJournal, journalCtx, restoreUC, restoreTR, restoreScope, func(ctx context.Context) error {
+				restoreCheckpoint, err = requestCertifiedBase(ctx, flags.ExecutionJournal, flags.SigningAuthoritySocket, journalCtx, restoreUC, restoreTR, restoreScope, func(ctx context.Context) error {
 					if err := peer.BootstrapConnect(ctx, flags.observe.Logger()); err != nil {
 						return fmt.Errorf("certified base bootstrap connect: %w", err)
 					}
@@ -1265,6 +1265,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		if err != nil {
 			return err
 		}
+		if err := publishShardReplayed(flags.SigningAuthoritySocket, followOnly, shardReplayedOf(shardConf, confHash, peer.ID().String(), flags.ExecutionJournal), flags.observe.Logger()); err != nil {
+			return err
+		}
 		journalCtx.Observation.ConfForEpoch = node.ShardConfForEpoch
 		journalCtx.Observation.TrustBases = trustBaseStore
 		journalCtx.Record.TrustBases = trustBaseStore
@@ -1341,6 +1344,12 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			archiveServer.SetDefaultRepresentation(func(q archive.Request) ([32]byte, bool) {
 				return journalStore.ArchiveDigestOf(ctx, journalCtx, limits, q.BlockHash)
 			})
+			if followOnly {
+				serving := &archivewiring.BaseServing{Journal: journalStore, Context: journalCtx,
+					Ended:    func(epoch uint64) bool { _, err := q3rt.History().ForEpoch(epoch + 1); return err == nil },
+					Ordinary: func(epoch, round uint64) error { return q3rt.History().Ordinary(epoch, round) }}
+				archiveServer.SetServes(func(q archive.Request, rec *archive.Record) bool { return serving.Serves(ctx, q, rec) })
+			}
 			if flags.TrustHistoryProfile2 {
 				archiveServer.SetBundleVerifier(archivewiring.BundleAdmission(historicalTrust, node.ShardConfForEpoch))
 			}

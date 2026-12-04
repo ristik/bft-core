@@ -74,6 +74,9 @@ ubft seed import --dir ./seed --home $UBFT_HOME --utb-genesis utb-genesis.cbor -
   --root-utb-db root/root-utb-entries.db --shard-utb-db evm/shard-utb-entries.db --source https://a.example/seed
 ```
 
+The archive must hold every block from 1 to its newest certified one. `seed export` reads all its records and follows the parent hashes down; if
+one is missing it exports nothing (`history unknown`), whatever the shard node's status says.
+
 `seed export` takes the history from the root's **isolated bundle listener**: start the root with `--utb-bundle-address 127.0.0.1:PORT` (with
 `--utb-genesis`; off by default). It serves one read-only route, `GET /api/v1/utb/bundle`, never the operator RPC (which stays private): the encoded history
 is built once per trust-base tip and reused, with at most four requests in service and an aggregate size budget of 256 MiB. That budget is also the **seed
