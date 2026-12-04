@@ -40,6 +40,8 @@ def strip_follow(svc):
     return svc,value
 
 class FakeRelay:
+    chain_id = 70
+
     def __init__(self): self.calls=[]; self.max_bytes=[]; self.too_large=False
     def call(self, method, params, max_bytes=None):
         self.calls.append((method,params)); self.max_bytes.append(max_bytes)
@@ -1849,6 +1851,16 @@ class PublicRPC(unittest.TestCase):
     def test_public_preserves_id(self):
         status,result=self.rpc('eth_sendRawTransaction')
         self.assertEqual((status,result['id']),(200,17))
+    def test_only_the_current_chain_specific_rpc_route_is_served(self):
+        body = json.dumps({'jsonrpc': '2.0', 'id': 3, 'method': 'eth_chainId', 'params': []})
+        for path in ('/', '/rpc', '/rpc/70'):
+            self.assertEqual(self.send(body, path)[0], 200, path)
+        self.relay.chain_id = 71
+        for path in ('/rpc/70', '/rpc/071', '/rpc/71/', '/rpc/71/extra'):
+            self.assertEqual(self.send(body, path)[0], 404, path)
+        self.assertEqual(len(self.relay.calls), 3)
+        self.assertEqual(self.send(body, '/rpc/71')[0], 200)
+        self.assertEqual(self.send(body, '/rpc')[0], 200)
     def call(self, method, params, rid=1, *, client=None):
         return self.send(json.dumps({'jsonrpc':'2.0','id':rid,'method':method,'params':params}), client=client)
     def test_wallet_evidence_reads_are_public(self):
@@ -2323,6 +2335,16 @@ class NB2Release(unittest.TestCase):
         self.assertGreaterEqual(r['limits']['gatewayMaxRawTxBodyBytes']['value'],2*524288+(64<<10))   # section 12.7
         self.assertEqual(r['limits']['gatewayLogBlockRange']['value'],gateway.LOG_BLOCK_RANGE)
         self.assertEqual(r['limits']['gatewayMaxResultBytes']['value'],gateway.MAX_RESULT_BYTES)
+
+    def test_release_names_the_generation_wallet_rpc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gen, artifacts, deployment = self.generation(tmp)
+            manifest_path = gen/'manifest.json'
+            manifest = json.loads(manifest_path.read_text())
+            rpc_url = generate.wallet_rpc_url('https://pos.example.org/rpc', manifest['chain_id'])
+            manifest_path.write_text(json.dumps({**manifest, 'rpc_url': rpc_url}))
+            release = self.build(gen, artifacts, deployment)
+        self.assertEqual(release['package']['rpcUrl'], rpc_url)
 
     def test_issuer_profile_uses_only_the_finalized_network_and_reusable_calibration(self):
         from bridge_receipts import ERC20_BUILD, RULE_URETH_RELEASES, digest as emitter_digest, emitters, factory_plan, native_plan, release_digest, rule_id
@@ -4255,6 +4277,7 @@ class StagingKnobs(unittest.TestCase):
     def generation(self,tmp):
         gen=Path(tmp)/'tn-pos-staging-x'; (gen/'bridge/public').mkdir(parents=True)
         (gen/'compose.yaml').write_text(json.dumps(self.topo()))
+        (gen/'manifest.json').write_text(json.dumps({'chain_id': 1480579750}))
         # a generation of the removed protocol 6/7 bridge: its overlay and tester files are not published any more (#1139)
         (gen/'compose.bridge.yaml').write_text(json.dumps({'services':{'lockproof':{'ports':['127.0.0.1:8090:8090']}}}))
         (gen/'bridge/public/tester-config.json').write_text(json.dumps({'ethUrl':'http://rpc:8545','lockProofUrl':'http://lockproof:8090'}))
@@ -4265,7 +4288,9 @@ class StagingKnobs(unittest.TestCase):
             gen=self.generation(tmp)
             with patch('builtins.print') as printed:
                 public_routes.main([str(gen),'--hostname','pos.staging.unicity.network'])
-            self.assertIn('/release/', json.loads(printed.call_args.args[0])['routes'])
+            paths = json.loads(printed.call_args.args[0])['routes']
+            self.assertIn('/release/', paths)
+            self.assertIn('/rpc/1480579750', paths)
             routes=(gen/'public/nginx/routes.conf').read_text(); zones=(gen/'public/nginx/zones.conf').read_text()
             for loc in ('location = /rpc ','location = /aggregator ','location = /api/v1/trustbases ','location /faucet/ ','location = /api/network ','location = /api/claim ',
                         'location /demo/ ', 'location /release/ '):
@@ -4277,14 +4302,25 @@ class StagingKnobs(unittest.TestCase):
             self.assertEqual(routes.count('{'),routes.count('}'))
             # a wallet page's parallel burst (2026-11-26): /rpc 32 open and burst 60, the other routes on the shared zones 16 and burst 60
             def location(name): return routes[routes.index(name):].split('\n}\n',1)[0]
-            self.assertIn('limit_conn tn_conn 32;\n    limit_req zone=tn_rpc burst=60 nodelay;',location('location = /rpc '))
+            for loc in ('location = /rpc ', 'location = /rpc/1480579750 '):
+                self.assertIn('limit_conn tn_conn 32;\n    limit_req zone=tn_rpc burst=60 nodelay;',location(loc))
+            self.assertIn('proxy_pass http://127.0.0.1:8545;', location('location = /rpc/1480579750 '))
+            self.assertIn('location ^~ /rpc/ { return 404; }', routes)
             for loc in ('location = /aggregator ','location = /api/v1/trustbases ','location /release/ '):
                 self.assertIn('limit_conn tn_conn 16;\n    limit_req zone=tn_agg burst=60 nodelay;',location(loc),loc)
-            self.assertEqual(routes.count('limit_conn tn_conn'),4)
+            self.assertEqual(routes.count('limit_conn tn_conn'),5)
             self.assertIn('zone=tn_rpc:10m rate=20r/s;',zones); self.assertIn('zone=tn_agg:10m rate=20r/s;',zones)
             for zone in set(re.findall(r'zone=(\w+)',routes))|set(re.findall(r'limit_conn (\w+)',routes)):
                 self.assertIn(f'zone={zone}:',zones)
             with self.assertRaises(SystemExit), patch('sys.stderr'): public_routes.main([str(gen),'--hostname','pos.staging.unicity.network'])   # never overwrites
+    def test_wallet_rpc_url_binds_the_generation_chain_id(self):
+        origin = 'https://pos.example.org'
+        for url in (origin, origin + '/', origin + '/rpc', origin + '/rpc/70'):
+            self.assertEqual(generate.wallet_rpc_url(url, 70), origin + '/rpc/70')
+        self.assertEqual(generate.wallet_rpc_url(origin + '/rpc', 71), origin + '/rpc/71')
+        for url in (origin + '/rpc/71', origin + '/rpc?x=y', 'https://name@pos.example.org', '/rpc'):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                generate.wallet_rpc_url(url, 70)
     def test_release_stages_only_manifest_regular_files(self):
         import hashlib
         import public_routes

@@ -114,11 +114,10 @@ def unpack(source, paths):
 
 def build_inputs():
     """The files the images and the pinned tools are built from, besides the pinned sources themselves (named by pins.json): the build scripts,
-    the Dockerfiles and every file their build contexts COPY from this checkout. Dockerfile.node's context is the build's own artifacts (from
-    the pins); faucet/ is hashed whole; Dockerfile.rpc's context is deploy/testnet, so its COPY sources are read from it (fail closed on a form
-    this does not parse)."""
+    the Dockerfiles and their COPY sources. Dockerfile.node uses artifacts built from the pins. The faucet images use faucet/ and evm_keys.py.
+    Dockerfile.rpc's COPY sources are read from the Dockerfile (fail closed on a form this does not parse)."""
     files = ['deploy/testnet/pins.json', 'deploy/testnet/build-images.py', 'deploy/testnet/imagetag.py', 'deploy/testnet/Dockerfile.node',
-             'deploy/testnet/Dockerfile.rpc', 'scripts/ci/rehearsal-bundle.py']
+             'deploy/testnet/Dockerfile.rpc', 'deploy/testnet/evm_keys.py', 'scripts/ci/rehearsal-bundle.py']
     files += out('git', '-C', str(REPO), 'ls-files', 'deploy/testnet/faucet').splitlines()
     for line in (TESTNET / 'Dockerfile.rpc').read_text().splitlines():
         words = line.split()

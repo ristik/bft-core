@@ -17,7 +17,7 @@ There is a single aggregator, and the root trusts its signature: it does not ver
 | NB2 release SHA-256 | `be8f3c83137ed1826b6c764ff3278efc769723b5e94a42ce1bcef76bfa4db4cd` |
 | EVM block interval | 1 s target and 1 s certified minimum |
 
-Check the generation against the [public manifest](https://pos.staging.unicity.network/release/manifest.json). After a reset, get fresh pins from the operator's release announcement and set up a new wallet profile for that generation.
+Check the generation against the [public manifest](https://pos.staging.unicity.network/release/manifest.json). After a reset, get fresh pins from the operator's release announcement and set up a new wallet profile for that generation. New releases publish the wallet RPC as `rpc_url` in the manifest, for example `https://pos.staging.unicity.network/rpc/<chain-id>`. Use that generation-specific URL in MetaMask. `/rpc` remains available for scripts and the demo.
 
 ## 1. Check that the endpoint is the published network
 
@@ -40,7 +40,7 @@ Any EVM wallet works. Add a custom network with:
 
 | field | value |
 |---|---|
-| network name | Unicity Regen9 testnet |
+| network name | Unicity testnet 1480579750 |
 | RPC URL | `https://pos.staging.unicity.network/rpc` |
 | chain ID | `1480579750` |
 | currency symbol | `UCT` (18 decimals) |
@@ -57,8 +57,8 @@ cast block 0 --field hash            # compare with the block-zero hash above
 
 ## 3. Get test UCT
 
-Open the [Regen9 faucet](https://pos.staging.unicity.network/faucet/), connect a Regen9 wallet, solve the captcha and claim. A claim gives 200 test UCT, once per address every 24 hours, subject to
-availability. The faucet refuses an address that is not valid and a wallet pinned to another chain or block-zero hash, before it asks for the captcha. Wait for the transaction
+Open the [Regen9 faucet](https://pos.staging.unicity.network/faucet/), connect a Regen9 wallet, solve the captcha and claim. New generations also offer a recipient address field for claiming without connecting a wallet. A claim gives 200 test UCT, once per address every 24 hours, subject to
+availability. The faucet verifies the address, chain ID and block-zero hash. If MetaMask reports an RPC conflict when adding the network, remove the old entry named in the error. The legacy faucet used the name `Unicity testnet` and the unversioned `/rpc` URL. Wait for the transaction
 it reports to have a successful receipt:
 
 ```bash

@@ -91,8 +91,14 @@ def public_point(k):
 def address(private_hex):
     x, y = public_point(int(private_hex.removeprefix('0x'), 16))
     digest = keccak256(x.to_bytes(32, 'big') + y.to_bytes(32, 'big'))[12:].hex()
-    upper = keccak256(digest.encode()).hex()   # EIP-55 checksum
-    return '0x' + ''.join(c.upper() if int(upper[i], 16) >= 8 else c for i, c in enumerate(digest))
+    return checksum_address(digest)
+
+
+def checksum_address(address_hex):
+    """Apply EIP-55 casing to a validated 40-digit hex address."""
+    lower = address_hex.lower()
+    digest = keccak256(lower.encode('ascii')).hex()
+    return '0x' + ''.join(c.upper() if int(digest[i], 16) >= 8 else c for i, c in enumerate(lower))
 
 
 def new_key():
