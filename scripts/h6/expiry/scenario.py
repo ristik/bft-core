@@ -16,6 +16,7 @@ import threading
 import time
 
 from rehearse import Rehearsal
+from handoff_ops import Wrapper, plan_identity
 from vr_recover import Recovery
 from vr_reject import OUT_CLOSED, decode_output, decode_record
 
@@ -31,6 +32,8 @@ def configure():
     cases = parser.add_mutually_exclusive_group()
     cases.add_argument("--fresh-primary", action="store_true", help="complete a new primary after expiry")
     cases.add_argument("--late-commit", action="store_true", help="deliver a timely Commit proof to a root after the cutoff")
+    cases.add_argument("--exact-recovery", choices=("available", "unavailable"),
+                       help="rehearse exact recovery with the installed shard committee available or unavailable")
     args = parser.parse_args()
     if not args.generation.name.startswith("tn-h6-expiry-"):
         parser.error("requires a fresh generation created by the expiry launcher")
@@ -79,6 +82,17 @@ def get_ns(pid, url, body=None):
     done = run("nsenter", "--target", pid, "--net", "curl", "--silent", "--show-error", "--fail",
                "--max-time", "2", *payload, url, timeout=3)
     return json.loads(done.stdout)
+
+
+class LoopbackRoots:
+    """The rehearsal's four operator endpoints, reached inside their own pods."""
+
+    def post(self, i, path, body):
+        response = run("nsenter", "--target", pids[i], "--net", "curl", "--silent", "--show-error",
+                       "--max-time", "2", "-H", "Content-Type: application/json", "--data", body.decode(),
+                       "--write-out", "\n%{http_code}", "http://127.0.0.1:8002" + path, timeout=3).stdout
+        payload, _, status = response.rpartition("\n")
+        return int(status), payload.encode()
 
 def rpc(i, method, *params):
     body = dict(jsonrpc="2.0", id=1, method=method, params=params)
@@ -280,6 +294,16 @@ def wait_install(rec, epoch):
     return until("installed successor activation", installed, 180)
 
 
+def verify_utb(commit, label):
+    epoch = commit["epoch"] + 1
+
+    def tip():
+        number, entry, _ = rehearsal.utb_history(label, rehearsal.manifest["utb"]["genesis_id"])
+        return (number, entry) if number >= epoch else None
+
+    assert until("the installed successor's verified UTB entry", tip, 90) == (epoch, commit["utbEntryId"])
+
+
 def abort_target(commit):
     target = {key: commit[key] for key in ("network", "attempt")}
     target["oldEpoch"] = commit["epoch"]
@@ -379,16 +403,111 @@ def fresh_primary(rec, freeze, abort):
         epoch = successor["epoch"] + 1
         save("fresh-primary/activation.json", wait_install(rec, epoch))
 
-        def utb_tip():
-            tip, entry, _ = rehearsal.utb_history("fresh-primary", rehearsal.manifest["utb"]["genesis_id"])
-            return (tip, entry) if tip >= epoch else None
-
-        assert until("the verified UTB entry for the fresh primary", utb_tip, 90) == (epoch, commit["utbEntryId"])
+        verify_utb(commit, "fresh-primary")
         payment("fresh-primary")
         event("fresh-primary-pass", closed=result, fresh=successor["stagedResult"], entry=commit["utbEntryId"])
     finally:
         cap.close()
         save("fresh-primary/capture-errors.json", {str(key): value for key, value in cap.errors.items()})
+
+
+def exact_recovery(rec, committee_available):
+    shards = tuple(f"shard{i}" for i in nodes)
+    transport = LoopbackRoots()
+    request = b'{"vrRecovery":true}'
+    work = evidence / "exact-recovery"
+    work.mkdir()
+    cap = Capture(["freeze", "commit", "abort"], 0, work / "primary", genesis_trust)
+    paused = False
+    try:
+        gate_write("hold 3 1 0")
+        start_participants()
+        _, primary = until("the installed primary's Freeze", lambda: captured(cap, "freeze"), 740)
+        assert not cap.get("commit") and not cap.get("abort")
+        compose("pause", *shards, timeout=15)
+        paused = True
+        gate.unlink()
+        _, primary_commit = until("the primary's Commit", lambda: captured(cap, "commit"), 45)
+        assert primary_commit["nextBodyId"] == primary["nextBodyId"] and not cap.get("abort")
+        save("exact-recovery/primary-activation.json", wait_install(rec, 2))
+        verify_utb(primary_commit, "recovery-primary")
+
+        old_trust = work / "trust-base-epoch2.json"
+        trusts = [rec.fetch(f"root{i}", "q3", "trust-base", "--root-rpc", rec.root_rpc, "--epoch", "2") for i in nodes]
+        assert all(json.loads(tb) == json.loads(trusts[0]) for tb in trusts), "roots installed different trust bases"
+        old_trust.write_text(trusts[0])
+        cap.close()
+        cap = Capture(["freeze", "commit", "abort", "abort-1", "abort-0"], 0, work / "expired", old_trust)
+        gate_write("hold 3 2 0")
+        driver = Wrapper(transport, nodes, lambda row: event("recovery-proposal", details=row), max_attempts=1)
+        driver.propose(request)
+        _, frozen = until("the exact recovery's Freeze", lambda: captured(cap, "freeze"), 45)
+        assert frozen["stagedResult"] == primary["stagedResult"], frozen
+        gate_write(f"refuse 3 2 0 {frozen['frozenId']}")
+        if committee_available:
+            compose("unpause", *shards, timeout=15)
+            paused = False
+
+        # Ask all roots for the retry as soon as the Abort is committed. A
+        # running leader and voter still have to honor both protected turns.
+        def next_plan():
+            code, payload = transport.post(1, "/api/v1/handoff/plan", request)
+            if code != 200:
+                return None
+            attempt, _ = plan_identity(payload)
+            return payload if attempt == 1 else None
+
+        plan = until("the first root queues the next exact recovery", next_plan, 90, 0.1)
+        statuses = list(pool.map(lambda i: transport.post(i, "/api/v1/handoff/intent", plan), (2, 3, 4)))
+        assert all(code == 200 for code, _ in statuses), statuses
+        save("exact-recovery/retry-plan.json", json.loads(plan))
+        _, aborted = until("the exact recovery's verified expiry Abort", lambda: captured(cap, "abort"), 20)
+        assert aborted["outcome"] == "expiry_abort" and aborted["protected"] == 2 and not cap.get("commit"), aborted
+        assert aborted["pendingHandoffs"] == frozen["pendingHandoffs"] and len(aborted["pendingHandoffs"]) == 1, aborted
+        _, protected = until("both protected ordinary turns commit", lambda: captured(cap, "abort-0"), 20)
+        new_records = protected["rootRecords"][len(aborted["rootRecords"]):]
+        if committee_available:
+            assert [record["Kind"] for record in new_records] == [2, 6], new_records
+            assert not protected["pendingHandoffs"], protected
+            for i in nodes:
+                status, detail = transport.post(i, "/api/v1/handoff/plan", request)
+                assert status != 200 and b"no unacknowledged primary" in detail, (status, detail)
+            verify_utb(primary_commit, "recovery-acknowledged")
+            payment("installed-committee")
+            event("recovery-available-pass", abort=aborted["orderedRound"], acknowledged=protected["committedRound"])
+            return
+
+        assert not new_records and protected["pendingHandoffs"] == aborted["pendingHandoffs"], protected
+        retry = Capture(["freeze", "commit", "abort"], 1, work / "retry", old_trust)
+        try:
+            gate_write("hold 3 2 1")
+            # The Prepare may already be ordered from the queued intents.
+            # Reuse the exact plan returned by root 1 and collect its endorsements.
+            deadline = time.monotonic() + 40
+            refusals = list(pool.map(lambda i: driver.endorse(i, plan, deadline), nodes))
+            assert refusals.count(None) >= 3, refusals
+            _, successor = until("the next exact recovery's certified Freeze", lambda: captured(retry, "freeze"), 45)
+            candidate = successor["candidate"]
+            authorization = primary["candidate"]["Authorization"]
+            assert candidate["Identities"] == authorization["k"] and candidate["Authorization"] == authorization, candidate
+            assert successor["orderedRound"] > protected["committedRound"], (successor, protected)
+            gate.unlink()
+            _, commit = until("the next exact recovery's verified Commit", lambda: captured(retry, "commit"), 45)
+            assert not retry.get("abort") and commit["nextBodyId"] == successor["nextBodyId"], commit
+            save("exact-recovery/recovery-activation.json", wait_install(rec, 3))
+            compose("unpause", *shards, timeout=15)
+            paused = False
+            verify_utb(commit, "exact-recovery")
+            payment("recovered-committee")
+            event("recovery-unavailable-pass", abort=aborted["orderedRound"], entry=commit["utbEntryId"])
+        finally:
+            retry.close()
+            save("exact-recovery/retry/capture-errors.json", {str(key): value for key, value in retry.errors.items()})
+    finally:
+        cap.close()
+        if paused:
+            compose("unpause", *shards, timeout=15, check=False)
+        save("exact-recovery/capture-errors.json", {str(key): value for key, value in cap.errors.items()})
 
 def main():
     global pids, pool
@@ -409,6 +528,12 @@ def main():
     if args.late_commit:
         try:
             late_commit(rec)
+        finally:
+            pool.shutdown(wait=True)
+        return
+    if args.exact_recovery:
+        try:
+            exact_recovery(rec, args.exact_recovery == "available")
         finally:
             pool.shutdown(wait=True)
         return

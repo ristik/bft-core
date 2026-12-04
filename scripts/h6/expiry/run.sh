@@ -42,6 +42,9 @@ cleanup() {
     if (( generate_started )); then
         for cf in "$generation/compose.yaml" "$generation/compose.boot.yaml"; do
             if sudo -n test -s "$cf"; then
+                if [[ $cf == "$generation/compose.yaml" ]]; then
+                    timeout 15s "${compose[@]}" -f "$cf" unpause shard1 shard2 shard3 shard4 >> "$evidence/teardown.log" 2>&1
+                fi
                 timeout 45s "${compose[@]}" -f "$cf" logs --no-color --timestamps > "$evidence/$(basename "$cf").log" 2>&1
                 timeout -k 8s 120s "${compose[@]}" -f "$cf" down --remove-orphans --timeout 15 >> "$evidence/teardown.log" 2>&1
             fi

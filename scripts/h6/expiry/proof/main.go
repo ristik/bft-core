@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
@@ -25,8 +27,8 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 6 || (os.Args[3] != "freeze" && os.Args[3] != "commit" && os.Args[3] != "abort") {
-		fmt.Fprintln(os.Stderr, "usage: h6-proof <db-snapshot> <old-trust-base> <freeze|commit|abort> <attempt> <out.json>")
+	if len(os.Args) != 6 {
+		fmt.Fprintln(os.Stderr, "usage: h6-proof <db-snapshot> <old-trust-base> <freeze|commit|abort|abort-1|abort-0> <attempt> <out.json>")
 		os.Exit(2)
 	}
 	attempt, err := strconv.ParseUint(os.Args[4], 10, 64)
@@ -41,6 +43,16 @@ func main() {
 }
 
 func capture(snapshot, trust, kind string, attempt uint64, output string) error {
+	match := func(rKind string, _ uint64) bool { return rKind == kind }
+	switch kind {
+	case "abort-1":
+		match = func(rKind string, protected uint64) bool { return rKind == "abort" && protected == 1 }
+	case "abort-0":
+		match = func(rKind string, protected uint64) bool { return rKind == "abort" && protected == 0 }
+	case "freeze", "commit", "abort":
+	default:
+		return fmt.Errorf("unknown capture kind %q", kind)
+	}
 	rawTrust, err := os.ReadFile(trust)
 	if err != nil {
 		return err
@@ -79,8 +91,8 @@ func capture(snapshot, trust, kind string, attempt uint64, output string) error 
 				continue
 			}
 			r, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
-			if err == nil && r.Kind == kind && r.Epoch == tb.Epoch && r.Attempt == attempt &&
-				(head == nil || b.GetRound() > head.GetRound()) {
+			if err == nil && match(r.Kind, control.ProtectedBlocks) && r.Epoch == tb.Epoch && r.Attempt == attempt &&
+				(head == nil || b.GetRound() < head.GetRound()) {
 				head = b
 			}
 		}
@@ -171,11 +183,22 @@ func capture(snapshot, trust, kind string, attempt uint64, output string) error 
 	if err != nil {
 		return err
 	}
-	var records []rootrecords.Record
+	records := []rootrecords.Record{}
+	var candidate []byte
 	if err := db.View(func(tx *bbolt.Tx) error {
 		b := tx.Bucket([]byte("metadata"))
 		if b == nil || pos.Count > 1024 {
 			return errors.New("unexpected root record store")
+		}
+		if r.Kind == "freeze" {
+			for _, prefix := range []string{"handoff/vrcandidate/", "handoff/candidate/"} {
+				raw := b.Get(append([]byte(prefix), r.NextBodyID...))
+				sum := sha256.Sum256(raw)
+				if len(raw) != 0 && bytes.Equal(sum[:], c.CandidateDigest) {
+					candidate = bytes.Clone(raw)
+					break
+				}
+			}
 		}
 		for i := uint64(0); i < pos.Count; i++ {
 			key := binary.BigEndian.AppendUint64([]byte("p85/record/"), i)
@@ -196,6 +219,13 @@ func capture(snapshot, trust, kind string, attempt uint64, output string) error 
 		return errors.New("root records do not match the authenticated tip")
 	}
 	out["rootRecords"] = records
+	if candidate != nil {
+		c, err := assignment.DecodeCommittedCandidate(candidate)
+		if err != nil {
+			return fmt.Errorf("decode the Freeze's authenticated candidate: %w", err)
+		}
+		out["candidate"] = c
+	}
 	closed := []string{}
 	for _, record := range records {
 		if record.Kind == rootrecords.KindSessionClosed {
