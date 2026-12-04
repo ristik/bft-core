@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,23 +34,107 @@ func checkpointOptions(pins seed.Pins, trustBase string, limit int64) (seed.Chec
 	return seed.CheckpointOptions{Pins: pins, Genesis: genesis, MaxBytes: limit}, nil
 }
 
-func checkpointDownloadProgress(w io.Writer) func(int64, int64) {
-	started := time.Now()
-	var last time.Time
-	return func(received, total int64) {
+func checkpointDownloadProgress(w io.Writer) func(int64, int64, int64) {
+	var started, last time.Time
+	return func(cached, transferred, total int64) {
 		now := time.Now()
+		if transferred == 0 {
+			started = now
+		}
+		received := cached + transferred
 		if received != total && now.Sub(last) < time.Second {
 			return
 		}
 		elapsed := now.Sub(started)
 		eta := "waiting for first file"
-		if received > 0 {
-			remaining := float64(elapsed) * float64(total-received) / float64(received)
-			eta = (time.Duration(remaining)).Round(time.Second).String()
+		if received == total {
+			eta = "complete"
+		} else if transferred > 0 {
+			remaining := elapsed.Seconds() * float64(total-received) / float64(transferred)
+			eta = fmt.Sprintf("%.0f s", remaining)
 		}
-		fmt.Fprintf(w, "checkpoint state %d/%d bytes, elapsed %s, ETA %s\n", received, total, elapsed.Round(time.Second), eta)
+		fmt.Fprintf(w, "checkpoint state %d/%d bytes (%d cached, %d transferred), elapsed %s, ETA %s\n", received, total, cached, transferred, elapsed.Round(time.Second), eta)
 		last = now
 	}
+}
+
+type checkpointFetchPolicy struct {
+	confirmation, headRPC     string
+	maxPinAge, maxSnapshotAge time.Duration
+}
+
+func (p *checkpointFetchPolicy) add(cmd *cobra.Command) {
+	f := cmd.Flags()
+	f.StringVar(&p.confirmation, "pin-confirmation", "", "local timestamped confirmation written by trust-base utb-compare")
+	f.StringVar(&p.headRPC, "checkpoint-head-rpc", "", "execution RPC used to report the finalized blocks remaining")
+	f.DurationVar(&p.maxPinAge, "max-pin-age", 0, "require independent confirmation within this duration (checkpoint only)")
+	f.DurationVar(&p.maxSnapshotAge, "max-snapshot-age", 0, "refuse a snapshot older than this duration (checkpoint only)")
+}
+
+func (p checkpointFetchPolicy) check(ctx context.Context, w io.Writer, v *seed.VerifiedCheckpoint) error {
+	if p.maxPinAge < 0 || p.maxSnapshotAge < 0 {
+		return errors.New("checkpoint age limits must be positive durations")
+	}
+	now := time.Now()
+	stamp := v.UC.InputRecord.Timestamp
+	height := v.Manifest.ExecutionCheckpoint.Height
+	if stamp == 0 || stamp > uint64(now.Unix()) {
+		if p.maxSnapshotAge > 0 {
+			return errors.New("cannot establish snapshot age under --max-snapshot-age")
+		}
+		fmt.Fprintf(w, "warning: certified snapshot block %d has unknown age\n", height)
+	} else {
+		age := now.Sub(time.Unix(int64(stamp), 0))
+		fmt.Fprintf(w, "certified snapshot block %d, age %s\n", height, age.Round(time.Second))
+		if p.maxSnapshotAge > 0 && age > p.maxSnapshotAge {
+			return fmt.Errorf("snapshot age %s exceeds --max-snapshot-age %s", age.Round(time.Second), p.maxSnapshotAge)
+		}
+		if age > 24*time.Hour {
+			fmt.Fprintln(w, "warning: the certified snapshot is older than one day")
+		}
+	}
+	if p.confirmation != "" || p.maxPinAge > 0 {
+		if err := p.checkPinConfirmation(w, v, now); err != nil {
+			return err
+		}
+	}
+	if p.headRPC != "" {
+		if head, err := finalizedHeight(ctx, p.headRPC, 0); err == nil {
+			fmt.Fprintf(w, "%d finalized blocks remaining at the reference RPC\n", head-min(head, height))
+		} else {
+			fmt.Fprintln(w, "remaining finalized blocks unavailable from the reference RPC")
+		}
+	}
+	return nil
+}
+
+func (p checkpointFetchPolicy) checkPinConfirmation(w io.Writer, v *seed.VerifiedCheckpoint, now time.Time) error {
+	epoch := v.Pin.RootEpoch
+	entry := v.Bundle.Entries[epoch-1]
+	id, err := entry.EntryID()
+	if err != nil {
+		return err
+	}
+	entryID := fmt.Sprintf("0x%x", id)
+	var record struct {
+		Network     types.NetworkID `json:"network"`
+		Epoch       uint64          `json:"epoch"`
+		EntryID     string          `json:"entryId"`
+		ConfirmedAt int64           `json:"confirmedAt"`
+	}
+	raw, err := seed.ReadFileBounded(p.confirmation, 4096)
+	valid := err == nil && json.Unmarshal(raw, &record) == nil && record.Network == entry.NetworkID &&
+		record.Epoch == epoch && record.EntryID == entryID && record.ConfirmedAt > 0 && record.ConfirmedAt <= now.Unix()
+	age := now.Sub(time.Unix(record.ConfirmedAt, 0))
+	if valid && age <= 7*24*time.Hour && (p.maxPinAge == 0 || age <= p.maxPinAge) {
+		return nil
+	}
+	message := fmt.Sprintf("checkpoint pin has no recent independent confirmation; confirm the independent EntryID with: ubft trust-base utb-compare --epoch %d --network %d --expect-id %s --source <independent-mirror-1> --source <independent-mirror-2> --confirmation-out %s", epoch, entry.NetworkID, entryID, p.confirmation)
+	if p.maxPinAge > 0 && (!valid || age > p.maxPinAge) {
+		return errors.New(message)
+	}
+	fmt.Fprintln(w, "warning:", message)
+	return nil
 }
 
 func seedPublishCmd() *cobra.Command {
@@ -96,10 +181,11 @@ func seedPublishCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				got, err := seed.PublishCheckpoint(ctx, in, opt, height, out, keep, func(ctx context.Context, height uint64, path string) error {
+				got, err := seed.PublishCheckpoint(ctx, in, opt, height, out, keep, func(ctx context.Context, height uint64, path string, lock *os.File) error {
 					exporter := exec.CommandContext(ctx, ureth, "checkpoint-export", "--chain", chain, "--datadir", datadir,
 						"--block", strconv.FormatUint(height, 10), "--output", path)
 					exporter.Stdout, exporter.Stderr = cmd.OutOrStdout(), cmd.ErrOrStderr()
+					exporter.ExtraFiles = []*os.File{lock}
 					if err := exporter.Run(); err != nil {
 						return fmt.Errorf("execution checkpoint export at block %d: %w", height, err)
 					}

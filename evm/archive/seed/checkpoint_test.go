@@ -3,6 +3,8 @@ package seed
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -110,6 +112,7 @@ func TestCheckpointFetchResumesTheVerifiedSelection(t *testing.T) {
 	require.NoError(t, err)
 
 	var changed atomic.Bool
+	var retired atomic.Bool
 	var stateManifestReads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/"+checkpointIndexName {
@@ -121,6 +124,10 @@ func TestCheckpointFetchResumesTheVerifiedSelection(t *testing.T) {
 			return
 		}
 		generation, path, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		if retired.Load() && generation == id {
+			http.NotFound(w, r)
+			return
+		}
 		payload := files
 		if generation == oldID {
 			payload = oldFiles
@@ -141,16 +148,33 @@ func TestCheckpointFetchResumesTheVerifiedSelection(t *testing.T) {
 	_, err = FetchCheckpoint(context.Background(), server.URL, out, bad)
 	require.ErrorContains(t, err, "pinned genesis")
 	require.NoDirExists(t, out+".download")
+	denied := opt
+	denied.CheckSelection = func(v *VerifiedCheckpoint) error {
+		require.Equal(t, id, v.ManifestDigest)
+		return errors.New("operator pin age policy")
+	}
+	_, err = FetchCheckpoint(context.Background(), server.URL, out, denied)
+	require.ErrorContains(t, err, "operator pin age policy")
+	require.Zero(t, stateManifestReads.Load())
 	_, err = FetchCheckpoint(context.Background(), server.URL, out, opt)
 	require.ErrorContains(t, err, "size and digest")
 	require.NoDirExists(t, out)
 	require.FileExists(t, filepath.Join(out+".download", "state", ManifestName))
 	require.EqualValues(t, 1, stateManifestReads.Load())
+	other := filepath.Join(t.TempDir(), "resume-after-retirement")
+	_, err = FetchCheckpoint(context.Background(), server.URL, other, opt)
+	require.ErrorContains(t, err, "size and digest")
 	changed.Store(true)
 	v, err := FetchCheckpoint(context.Background(), server.URL, out, opt)
 	require.NoError(t, err)
 	require.Equal(t, id, v.ManifestDigest)
-	require.EqualValues(t, 1, stateManifestReads.Load(), "verified files are reused")
+	require.EqualValues(t, 2, stateManifestReads.Load(), "verified files are reused")
+	retired.Store(true)
+	opt.Retired = func(digest string) { require.Equal(t, id, digest) }
+	replacement, err := FetchCheckpoint(context.Background(), server.URL, other, opt)
+	require.NoError(t, err)
+	require.Equal(t, oldID, replacement.ManifestDigest)
+	require.NoDirExists(t, other+".download")
 	server.Close()
 	v, err = FetchCheckpoint(context.Background(), server.URL, out, opt)
 	require.NoError(t, err)
@@ -162,9 +186,38 @@ func TestCheckpointFetchResumesTheVerifiedSelection(t *testing.T) {
 	require.ErrorContains(t, err, "size and digest")
 }
 
+func TestCheckpointHTTPOnlyTimesOutWhileIdle(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		if r.URL.Path == "/stall" {
+			<-r.Context().Done()
+			return
+		}
+		for i := 0; i < 6; i++ {
+			_, _ = w.Write([]byte("x"))
+			w.(http.Flusher).Flush()
+			time.Sleep(90 * time.Millisecond)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := checkpointClient(350 * time.Millisecond)
+	t.Cleanup(c.CloseIdleConnections)
+	slow, err := get(ctx, c, srv.URL, "slow", 6)
+	require.NoError(t, err)
+	require.Equal(t, "xxxxxx", string(slow))
+	resp, err := c.Get(srv.URL + "/stall")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	_, err = io.ReadAll(resp.Body)
+	require.ErrorContains(t, err, "transfer stalled")
+}
+
 func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {
 	ctx := context.Background()
 	first, files, opt := checkpointFixture(t, 2)
+	opt.MaxBytes = 1 << 20
 	archiveDir := filepath.Join(t.TempDir(), "archive")
 	store, err := archive.Open(archiveDir)
 	require.NoError(t, err)
@@ -186,7 +239,7 @@ func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {
 			return &UrethRef{HeadNumber: height, HeadHash: hash}, nil
 		}}
 	exports := 0
-	export := func(_ context.Context, _ uint64, path string) error {
+	export := func(_ context.Context, _ uint64, path string, _ *os.File) error {
 		exports++
 		require.NoError(t, os.Mkdir(path, 0o700))
 		return os.WriteFile(filepath.Join(path, ManifestName), []byte("opaque"), 0o600)
@@ -201,7 +254,44 @@ func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {
 	latest, err := PublishCheckpoint(ctx, in, opt, 3, out, 1, export)
 	require.NoError(t, err)
 	require.NotEqual(t, v.ManifestDigest, latest.ManifestDigest)
-	require.NoDirExists(t, filepath.Join(out, v.ManifestDigest))
+	retired := filepath.Join(out, v.ManifestDigest)
+	require.DirExists(t, retired, "in-flight downloads can still finish")
+	require.FileExists(t, filepath.Join(retired, publisherRetired))
+	// Simulate a kill after the index rewrite, before retirement was recorded.
+	require.NoError(t, os.Remove(filepath.Join(retired, publisherRetired)))
+	work := filepath.Join(out, publisherWork)
+	// Also leave a marked publisher's stage and an interrupted recursive deletion.
+	for _, name := range []string{publisherStage, publisherTrash} {
+		require.NoError(t, os.Mkdir(filepath.Join(work, name), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(work, name, "leftover"), []byte("state"), 0o600))
+	}
+	// Model a kill after the generation rename, before the index rewrite.
+	var orphanManifest Manifest
+	require.NoError(t, json.Unmarshal(latest.ManifestRaw, &orphanManifest))
+	orphanManifest.Created = "2000-01-01T00:00:00Z"
+	orphanRaw, err := orphanManifest.Encode()
+	require.NoError(t, err)
+	orphan := filepath.Join(out, ManifestDigest(orphanRaw))
+	require.NoError(t, os.Mkdir(orphan, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(orphan, ManifestName), orphanRaw, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(orphan, publisherOwned), []byte(publisherOwned), 0o600))
+	foreign := filepath.Join(out, "0x"+strings.Repeat("d", 64))
+	require.NoError(t, os.Mkdir(foreign, 0o755))
+	_, err = PublishCheckpoint(ctx, in, opt, 3, out, 1, export)
+	require.NoError(t, err)
+	require.Equal(t, 2, exports, "recovery runs even when no export is due")
+	for _, path := range []string{retired, orphan} {
+		mark := filepath.Join(path, publisherRetired)
+		require.FileExists(t, mark)
+		past := time.Now().Add(-checkpointReaderGrace - time.Minute)
+		require.NoError(t, os.Chtimes(mark, past, past))
+	}
+	_, err = PublishCheckpoint(ctx, in, opt, 3, out, 1, export)
+	require.NoError(t, err)
+	for _, path := range []string{retired, orphan, filepath.Join(work, publisherStage), filepath.Join(work, publisherTrash)} {
+		require.NoDirExists(t, path)
+	}
+	require.DirExists(t, foreign, "unmarked directories are outside publisher ownership")
 	server := httptest.NewServer(http.FileServer(http.Dir(out)))
 	t.Cleanup(server.Close)
 	got, err := FetchCheckpoint(ctx, server.URL, filepath.Join(t.TempDir(), "seed"), opt)

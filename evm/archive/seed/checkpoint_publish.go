@@ -10,15 +10,26 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"time"
 
 	"github.com/unicitynetwork/bft-core/core/archive"
+)
+
+const (
+	publisherWork         = ".checkpoint-publisher-work"
+	publisherStage        = "stage"
+	publisherTrash        = "retiring"
+	publisherOwned        = ".checkpoint-publisher-owned"
+	publisherRetired      = ".checkpoint-retired"
+	checkpointReaderGrace = 6 * time.Hour
 )
 
 // PublishCheckpoint builds an immutable generation for a static HTTP directory. maxHeight
 // is the caller's bound for persisted finality. export must create the supplied state path
 // with the execution client's read-only exporter and refuses if it cannot export that height.
 func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOptions, maxHeight uint64, out string, keep int,
-	export func(ctx context.Context, height uint64, path string) error,
+	export func(ctx context.Context, height uint64, path string, lock *os.File) error,
 ) (*VerifiedCheckpoint, error) {
 	if keep < 1 || keep > maxCheckpointVersions {
 		return nil, refuse("keep must be within 1..%d", maxCheckpointVersions)
@@ -29,11 +40,11 @@ func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOption
 	if err := mkdirCheckpoint(out, 0o755); err != nil {
 		return nil, err
 	}
-	unlock, err := lockCheckpoint(filepath.Join(out, ".publish.lock"))
+	lock, err := lockCheckpoint(filepath.Join(out, ".publish.lock"))
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer lock.Close()
 	index := checkpointIndex{Format: checkpointIndexFormat}
 	if raw, err := ReadFileBounded(filepath.Join(out, checkpointIndexName), maxCheckpointIndex); err == nil {
 		index, err = decodeCheckpointIndex(raw)
@@ -41,6 +52,14 @@ func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOption
 			return nil, err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	work := filepath.Join(out, publisherWork)
+	if err := preparePublisherWork(work); err != nil {
+		return nil, err
+	}
+	stage := filepath.Join(work, publisherStage)
+	if err := reconcilePublisher(out, work, index, time.Now()); err != nil {
 		return nil, err
 	}
 	checkpoint, err := buildPublishEvidence(in, opt, maxHeight)
@@ -58,13 +77,24 @@ func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOption
 		}
 	}
 
-	stage, err := os.MkdirTemp(out, ".checkpoint-publish-")
-	if err != nil {
+	if err := checkCheckpointSpace(out, opt.byteLimit()); err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(stage, 0o700); err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(stage)
+	if err := writeNew(filepath.Join(stage, publisherOwned), []byte(publisherOwned)); err != nil {
+		return nil, err
+	}
+	if err := syncDirectory(stage); err != nil {
+		return nil, err
+	}
+	if err := syncDirectory(work); err != nil {
+		return nil, err
+	}
 	state := filepath.Join(stage, CheckpointState)
-	if err := export(ctx, checkpoint.Manifest.ExecutionCheckpoint.Height, state); err != nil {
+	if err := export(ctx, checkpoint.Manifest.ExecutionCheckpoint.Height, state, lock); err != nil {
 		return nil, err
 	}
 	if err := finishCheckpointPublication(ctx, stage, checkpoint, opt.byteLimit()); err != nil {
@@ -88,10 +118,8 @@ func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOption
 	if err := syncDirectory(out); err != nil {
 		return nil, err
 	}
-	for _, retired := range versions[len(index.Checkpoints):] {
-		if err := removePublishedCheckpoint(out, retired, opt); err != nil {
-			return checkpoint, fmt.Errorf("checkpoint published but retention failed: %w", err)
-		}
+	if err := reconcilePublisher(out, work, index, time.Now()); err != nil {
+		return checkpoint, fmt.Errorf("checkpoint published but retention failed: %w", err)
 	}
 	return checkpoint, syncDirectory(out)
 }
@@ -232,17 +260,104 @@ func finishCheckpointPublication(ctx context.Context, dir string, v *VerifiedChe
 	return nil
 }
 
-func removePublishedCheckpoint(out, digest string, opt CheckpointOptions) error {
-	path := filepath.Join(out, digest)
-	v, err := ReadCheckpointPin(path, opt)
-	if errors.Is(err, os.ErrNotExist) {
+// The lock is also inherited by the exporter. Even if its parent is killed, another
+// publisher cannot reclaim the stage while that exporter is still writing it.
+func preparePublisherWork(path string) error {
+	if err := mkdirCheckpoint(path, 0o700); err != nil {
+		return err
+	}
+	d, err := openSeedDir(path)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if !markedPublisherDir(d) {
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return err
+		}
+		// A kill before the marker is complete can leave only its temporary file.
+		if len(entries) > 1 || (len(entries) == 1 && entries[0].Name() != ".partial-"+publisherOwned) {
+			return refuse("publisher work directory %s is already in use", path)
+		}
+		if err := writeCheckpointFile(filepath.Join(path, publisherOwned), func(w io.Writer) error {
+			_, err := io.WriteString(w, publisherOwned)
+			return err
+		}); err != nil {
+			return err
+		}
+		if err := syncDirectory(filepath.Dir(path)); err != nil {
+			return err
+		}
+	}
+	for _, name := range []string{publisherStage, publisherTrash} {
+		if err := os.RemoveAll(filepath.Join(path, name)); err != nil {
+			return err
+		}
+	}
+	return syncDirectory(path)
+}
+
+func markedPublisherDir(d *seedDir) bool {
+	mark, err := d.read(publisherOwned, int64(len(publisherOwned)))
+	return err == nil && string(mark) == publisherOwned
+}
+
+func reconcilePublisher(out, work string, index checkpointIndex, now time.Time) error {
+	entries, err := os.ReadDir(out)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		digest := entry.Name()
+		if !entry.IsDir() || !validCheckpointDigest(digest) || slices.Contains(index.Checkpoints, digest) {
+			continue
+		}
+		path := filepath.Join(out, digest)
+		if err := retireCheckpoint(path, filepath.Join(work, publisherTrash), digest, now); err != nil {
+			return err
+		}
+	}
+	return syncDirectory(out)
+}
+
+func retireCheckpoint(path, trash, digest string, now time.Time) error {
+	d, err := openSeedDir(path)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if !markedPublisherDir(d) {
 		return nil
+	}
+	raw, err := d.read(ManifestName, MaxManifestBytes)
+	if err != nil || ManifestDigest(raw) != digest {
+		return refuse("unindexed publisher directory %s does not match its manifest", path)
+	}
+	f, stat, err := d.openRegular(publisherRetired, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := writeNew(filepath.Join(path, publisherRetired), nil); err != nil {
+			return err
+		}
+		return syncDirectory(path)
 	}
 	if err != nil {
 		return err
 	}
-	if v.ManifestDigest != digest {
-		return refuse("retired directory %s does not hold its named checkpoint", path)
+	f.Close()
+	if now.Sub(stat.ModTime()) < checkpointReaderGrace {
+		return nil
 	}
-	return os.RemoveAll(path)
+	// Rename before removing anything. A kill during recursive removal leaves
+	// only the marked work directory's trash, which is safe to remove on retry.
+	if err := os.Rename(path, trash); err != nil {
+		return err
+	}
+	if err := syncDirectory(filepath.Dir(path)); err != nil {
+		return err
+	}
+	if err := syncDirectory(filepath.Dir(trash)); err != nil {
+		return err
+	}
+	return os.RemoveAll(trash)
 }

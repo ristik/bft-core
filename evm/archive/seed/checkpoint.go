@@ -18,12 +18,15 @@ const (
 	CheckpointHeader = "checkpoint-header.rlp"
 	CheckpointState  = "state"
 
-	maxCheckpointHeaderBytes       = 64 << 10
-	maxActivationBytes             = 4 << 20 // the restore command's per-bundle limit
-	maxActivationsTotal            = 256 << 20
-	maxCheckpointFileBytes         = 128 << 20
-	maxCheckpointBytes       int64 = 64 << 30
-	maxCheckpointFiles             = 8192
+	maxCheckpointHeaderBytes = 64 << 10
+	maxActivationBytes       = 4 << 20 // the restore command's per-bundle limit
+	// Week-scale epochs and activation bundles of tens of KiB fit many years
+	// of history in these bounds on evidence loaded before authentication.
+	maxCheckpointUTBBytes        = 8 << 20
+	maxActivationsTotal          = 32 << 20
+	maxCheckpointFileBytes       = 128 << 20
+	maxCheckpointBytes     int64 = 64 << 30
+	maxCheckpointFiles           = 8192
 )
 
 // ExecutionCheckpoint describes the EVM export. The block hash and state root are in the
@@ -69,6 +72,9 @@ func decodeCheckpointManifest(raw []byte, limit int64) (*Manifest, error) {
 				return nil, refuse("manifest file %d is %q, want %q", i, f.Name, want)
 			}
 			max = fileLimits[want]
+			if want == UTBFile {
+				max = maxCheckpointUTBBytes
+			}
 		case i == len(PayloadFiles):
 			if f.Name != CheckpointHeader {
 				return nil, refuse("missing %s", CheckpointHeader)
