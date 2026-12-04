@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -798,8 +799,9 @@ func (r *ExecutionRecovery) admitFetched(ctx context.Context, after shardnode.Bl
 		ref := shardnode.BlockRef{Number: b.Number, Hash: b.Hash, StateRoot: b.StateRoot}
 		if b.Number <= f.Number {
 			known, _, headerErr := r.Executor.Header(ctx, b.Hash)
-			if headerErr != nil && ctx.Err() != nil {
-				// the call ended during the read: that proves nothing about the block (bft-core#1481)
+			if headerErr != nil && (ctx.Err() != nil || readTimedOut(headerErr)) {
+				// a read that ended with the call, or timed out (the executor client's own deadline), proves nothing about the block: only a
+				// successful read that contradicts is a conflict (bft-core#1481). A header the client does not have stays as it was.
 				return fmt.Errorf("%w: reading the header of fetched block %d/%x: %w", ErrRecoveryUnavailable, b.Number, b.Hash, headerErr)
 			}
 			if headerErr != nil || !equalRef(known, ref) {
@@ -896,16 +898,10 @@ func (r *ExecutionRecovery) commit(ctx context.Context, target shardnode.BlockRe
 	}
 	head, readErr := r.Executor.Head(ctx)
 	f, finalErr := r.Executor.Finalized(ctx)
-	if readErr == nil && finalErr == nil && equalRef(head, target) && equalRef(f, target) {
-		return nil
+	if verdict := readBackVerdict("Commit", err, head, readErr, target, f, finalErr, target); verdict != errReadBackMatches {
+		return verdict
 	}
-	if err != nil {
-		return err
-	}
-	if cause := errors.Join(readErr, finalErr); cause != nil && ctx.Err() != nil {
-		return fmt.Errorf("%w: the call ended while reading head and finality after Commit: %w", ErrRecoveryUnavailable, cause) // not a proven mismatch (bft-core#1481)
-	}
-	return fmt.Errorf("%w: Commit returned VALID but head is %d/%x and finalized is %d/%x (read errors %v, %v), target %d/%x", ErrRecoveryIdentity, head.Number, head.Hash, f.Number, f.Hash, readErr, finalErr, target.Number, target.Hash)
+	return nil
 }
 
 func (r *ExecutionRecovery) move(ctx context.Context, target, finalized shardnode.BlockRef, commit bool) (shardnode.BlockRef, error) {
@@ -928,16 +924,38 @@ func (r *ExecutionRecovery) move(ctx context.Context, target, finalized shardnod
 	}
 	head, readErr := r.Executor.Head(ctx)
 	f, finalErr := r.Executor.Finalized(ctx)
-	if readErr == nil && finalErr == nil && equalRef(head, target) && equalRef(f, finalized) {
-		return head, nil
+	if verdict := readBackVerdict("forkchoice", err, head, readErr, target, f, finalErr, finalized); verdict != errReadBackMatches {
+		return head, verdict
 	}
-	if err != nil {
-		return head, err
+	return head, nil
+}
+
+// errReadBackMatches is readBackVerdict's answer when both reads succeeded and show the expected identities.
+var errReadBackMatches = errors.New("read-back matches")
+
+// readBackVerdict judges the head and finality read back after an executor operation (Commit, forkchoice), the same for both. statusErr is what
+// the operation itself ended with (nil for VALID). In this order (bft-core#1481): both reads succeeded and match, errReadBackMatches; the
+// operation did not end VALID, its error; a read that succeeded and shows another identity is a proven mismatch, ErrRecoveryIdentity, whatever
+// became of the other read; otherwise a read failed (the call ended, the client timed out, any other error), which proves nothing:
+// ErrRecoveryUnavailable carrying the cause.
+func readBackVerdict(op string, statusErr error, head shardnode.BlockRef, readErr error, wantHead, finalized shardnode.BlockRef, finalErr error, wantFinalized shardnode.BlockRef) error {
+	if readErr == nil && finalErr == nil && equalRef(head, wantHead) && equalRef(finalized, wantFinalized) {
+		return errReadBackMatches
 	}
-	if cause := errors.Join(readErr, finalErr); cause != nil && ctx.Err() != nil {
-		return head, fmt.Errorf("%w: the call ended while reading head and finality after forkchoice: %w", ErrRecoveryUnavailable, cause) // not a proven mismatch (bft-core#1481)
+	if statusErr != nil {
+		return statusErr
 	}
-	return head, fmt.Errorf("%w: forkchoice returned VALID but head is %d/%x and finalized is %d/%x, target %d/%x: %v, %v", ErrRecoveryIdentity, head.Number, head.Hash, f.Number, f.Hash, target.Number, target.Hash, readErr, finalErr)
+	if readErr == nil && !equalRef(head, wantHead) || finalErr == nil && !equalRef(finalized, wantFinalized) {
+		return fmt.Errorf("%w: %s returned VALID but head is %d/%x (read error %v) and finalized is %d/%x (read error %v), expected head %d/%x finalized %d/%x",
+			ErrRecoveryIdentity, op, head.Number, head.Hash, readErr, finalized.Number, finalized.Hash, finalErr, wantHead.Number, wantHead.Hash, wantFinalized.Number, wantFinalized.Hash)
+	}
+	return fmt.Errorf("%w: reading head and finality after %s: %w", ErrRecoveryUnavailable, op, errors.Join(readErr, finalErr))
+}
+
+// readTimedOut is whether a read failed by its context ending or by a timeout, wherever in the chain it happened.
+func readTimedOut(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout()
 }
 
 type recoveryTicket struct {

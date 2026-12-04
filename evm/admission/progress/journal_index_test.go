@@ -444,7 +444,10 @@ func TestJournalIndexRebuildEnforcesTheHardLimitsBeforeDecoding(t *testing.T) {
 	}
 }
 
-// the combined raw size is a limit too, judged before the record that crosses it is decoded
+// the combined raw size is a limit too, judged before the record that crosses it is decoded. The journal is filled with candidate records that are
+// each valid and within their own bound (4 MiB of body), up to a single byte below the combined limit, and a small malformed observation is the
+// first record beyond it: the rebuild gives ErrBounds, which only the cumulative check can; with it removed the malformed record's decode
+// error comes out instead.
 func TestJournalIndexRebuildEnforcesTheByteLimitBeforeDecoding(t *testing.T) {
 	f := newFixture(t, 0)
 	limits := JournalLimits{Candidates: 8, Observations: 16, Bytes: 16 << 20}
@@ -452,18 +455,53 @@ func TestJournalIndexRebuildEnforcesTheByteLimitBeforeDecoding(t *testing.T) {
 	s, _ := openJournal(t, f, limits)
 	defer s.Close()
 	admitJournal(t, s, f, chain.obs[0])
+	require.NoError(t, chain.admit(context.Background(), s, limits, 1))
+	rebuild := func() error {
+		return s.db.Update(func(tx *bolt.Tx) error {
+			_, err := s.journalTx(tx, tx.Bucket(bucketName))
+			return err
+		})
+	}
 	require.NoError(t, s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketName)
-		for i := 0; i < 3; i++ { // each of them under the per-record bound, together over the journal's bytes
-			if err := b.Put(append(bytes.Clone(journalObservationPrefix), 'y', byte(i)), make([]byte, MaxJournalBytes/3)); err != nil {
-				return err
+		var total int64
+		var valid []byte
+		for _, prefix := range [][]byte{journalCandidatePrefix, journalObservationPrefix} {
+			c := b.Cursor()
+			for k, v := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, v = c.Next() {
+				total += int64(len(k) + len(v))
+				if valid == nil && bytes.Equal(prefix, journalCandidatePrefix) {
+					valid = bytes.Clone(v)
+				}
 			}
 		}
-		return nil
+		require.NotNil(t, valid)
+		w, err := decodeCandidate(valid)
+		require.NoError(t, err)
+		// fillers of 4 MiB, then smaller ones, each valid on its own, until less than one small record fits below the limit
+		n := 0
+		for _, size := range []int{4 << 20, 64 << 10, 1 << 10, 0} {
+			w.Raw = make([]byte, size)
+			filler, err := encodeCandidate(w)
+			require.NoError(t, err)
+			_, err = decodeCandidate(filler)
+			require.NoError(t, err, "each filler record is valid on its own")
+			for {
+				key := append(bytes.Clone(journalCandidatePrefix), 'z', byte(n>>8), byte(n))
+				if total+int64(len(key)+len(filler)) > MaxJournalBytes-64 {
+					break
+				}
+				require.NoError(t, b.Put(key, filler))
+				total += int64(len(key) + len(filler))
+				n++
+			}
+		}
+		// a malformed observation, small, that is the first record to take the total past the limit (it sorts after every candidate)
+		key := append(bytes.Clone(journalObservationPrefix), 'z', 0xff)
+		require.GreaterOrEqual(t, MaxJournalBytes-total-int64(len(key))+1, int64(0))
+		junk := make([]byte, MaxJournalBytes-total-int64(len(key))+1)
+		require.Less(t, len(junk), 1<<10, "the excess record is small next to the fillers")
+		return b.Put(key, junk)
 	}))
-	err := s.db.Update(func(tx *bolt.Tx) error {
-		_, err := s.journalTx(tx, tx.Bucket(bucketName))
-		return err
-	})
-	require.ErrorIs(t, err, ErrBounds)
+	require.ErrorIs(t, rebuild(), ErrBounds)
 }

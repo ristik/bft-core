@@ -191,6 +191,8 @@ type pageFixture struct {
 	refs    []shardnode.BlockRef
 	known   map[string]bool
 	entries []shardnode.JournalFetchEntry
+	uc      []*types.UnicityCertificate
+	tr      []*certification.TechnicalRecord
 }
 
 func newPageFixture(t *testing.T) *pageFixture {
@@ -226,7 +228,7 @@ func newPageFixture(t *testing.T) *pageFixture {
 			admitPeerObservation(t, returning, journalCtx, uc[i], tr[i])
 		}
 	}
-	fx := &pageFixture{store: returning, jc: journalCtx, limits: limits, refs: make([]shardnode.BlockRef, 4), known: map[string]bool{}}
+	fx := &pageFixture{uc: uc, tr: tr, store: returning, jc: journalCtx, limits: limits, refs: make([]shardnode.BlockRef, 4), known: map[string]bool{}}
 	for i, b := range chain.Blocks {
 		fx.refs[i] = shardnode.BlockRef{Number: b.Number, Hash: b.Hash.Bytes(), StateRoot: b.StateRoot.Bytes()}
 		if i <= 1 {
@@ -382,9 +384,37 @@ type readExec struct {
 	cancelOnHeader        context.CancelFunc // the call ends while a header is read
 	headerErr             error              // a header read that fails with the call live
 	wrongHead             *shardnode.BlockRef
+	headMode, finalMode   readMode // what the two read-backs answer (zero: as the wrapped executor)
+	other                 shardnode.BlockRef
+}
+
+// readMode is what one read answers: its expected identity, another identity, the call's own cancellation, a timeout of the client's own.
+type readMode int
+
+const (
+	readDefault readMode = iota
+	readMatch
+	readMismatch
+	readCancelled
+	readTimeout
+)
+
+func (m readMode) answer(match, other shardnode.BlockRef) (shardnode.BlockRef, error) {
+	switch m {
+	case readMismatch:
+		return other, nil
+	case readCancelled:
+		return shardnode.BlockRef{}, fmt.Errorf("rpc: %w", context.Canceled)
+	case readTimeout:
+		return shardnode.BlockRef{}, fmt.Errorf("rpc: %w", context.DeadlineExceeded)
+	}
+	return match, nil
 }
 
 func (e *readExec) Head(ctx context.Context) (shardnode.BlockRef, error) {
+	if e.headMode != readDefault {
+		return e.headMode.answer(e.replayExecutor.head, e.other)
+	}
 	if err := ctx.Err(); err != nil {
 		return shardnode.BlockRef{}, err
 	}
@@ -395,6 +425,9 @@ func (e *readExec) Head(ctx context.Context) (shardnode.BlockRef, error) {
 }
 
 func (e *readExec) Finalized(ctx context.Context) (shardnode.BlockRef, error) {
+	if e.finalMode != readDefault {
+		return e.finalMode.answer(e.replayExecutor.finalized, e.other)
+	}
 	if err := ctx.Err(); err != nil {
 		return shardnode.BlockRef{}, err
 	}
@@ -461,14 +494,206 @@ func TestCatchUpACanceledReadIsNotAProvenMismatch(t *testing.T) {
 		require.False(t, r.Terminal(err))
 		require.Zero(t, cu.dropped)
 	})
-	t.Run("a header that cannot be read with the call live is still a conflict", func(t *testing.T) {
+	t.Run("a header read that times out with the call live is unavailable, and drops the plan", func(t *testing.T) {
 		fx := newPageFixture(t)
 		cu := &planOnce{entries: fx.entries}
-		exec := &readExec{replayExecutor: fx.executor(), headerErr: errors.New("unknown header")}
+		exec := &readExec{replayExecutor: fx.executor(), headerErr: fmt.Errorf("engineapi: reading header: %w", context.DeadlineExceeded)}
+		exec.finalized = fx.refs[3]
+		r := fx.recovery(cu, exec)
+		err := r.catchUpPage(context.Background(), fx.refs[1], fx.refs[3].Hash, nil, false)
+		require.ErrorIs(t, err, ErrRecoveryUnavailable)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.NotErrorIs(t, err, ErrRecoveryConflict)
+		require.False(t, r.Terminal(err))
+		require.Equal(t, 1, cu.dropped, "the caller is live: an inner timeout is not the call running out of time")
+	})
+	t.Run("a header the client does not have stays a conflict", func(t *testing.T) {
+		fx := newPageFixture(t)
+		cu := &planOnce{entries: fx.entries}
+		exec := &readExec{replayExecutor: fx.executor(), headerErr: fmt.Errorf("engineapi: reading header: %w", errors.New("no such block"))}
 		exec.finalized = fx.refs[3]
 		r := fx.recovery(cu, exec)
 		err := r.catchUpPage(context.Background(), fx.refs[1], fx.refs[3].Hash, nil, false)
 		require.ErrorIs(t, err, ErrRecoveryConflict)
 		require.Equal(t, 1, cu.dropped)
 	})
+	t.Run("a successful header that contradicts is a conflict", func(t *testing.T) {
+		fx := newPageFixture(t)
+		cu := &planOnce{entries: fx.entries}
+		exec := &readExec{replayExecutor: fx.executor(), cancelOnHeader: nil}
+		exec.finalized = fx.refs[3]
+		exec.forks = map[string]struct {
+			ref    shardnode.BlockRef
+			parent shardnode.Hash
+		}{string(fx.refs[2].Hash): {ref: fx.refs[0], parent: fx.refs[0].Hash}}
+		r := fx.recovery(cu, exec)
+		err := r.catchUpPage(context.Background(), fx.refs[1], fx.refs[3].Hash, nil, false)
+		require.ErrorIs(t, err, ErrRecoveryConflict)
+		require.Equal(t, 1, cu.dropped)
+	})
+}
+
+// bft-core#1481 round 5: the two read-backs after VALID (forkchoice and Commit judge them by one predicate) in every combination of match,
+// mismatch, the call's cancellation and the client's own timeout. A read that succeeded and shows another identity is a proven mismatch whatever
+// became of the other one; otherwise a failed read is unavailable with its cause, and the plan stays only for the call's own cancellation.
+func TestReadBacksAfterValidAreJudgedForMismatchBeforeTheirSiblingsFailure(t *testing.T) {
+	modes := map[string]readMode{"match": readMatch, "mismatch": readMismatch, "cancelled": readCancelled, "timeout": readTimeout}
+	for _, op := range []string{"forkchoice", "Commit"} {
+		for hn, hm := range modes {
+			for fn, fm := range modes {
+				t.Run(op+"/head "+hn+"/finalized "+fn, func(t *testing.T) {
+					fx := newPageFixture(t)
+					exec := &readExec{replayExecutor: fx.executor(), headMode: hm, finalMode: fm, other: fx.refs[0]}
+					exec.known[string(fx.refs[2].Hash)] = true
+					r := fx.recovery(&planOnce{}, exec)
+					target, finalized := fx.refs[2], fx.refs[1]
+					if op == "Commit" {
+						finalized = target
+					}
+					var err error
+					if op == "Commit" {
+						_, err = r.move(context.Background(), target, finalized, true) // the executor's Commit makes head and finalized the target
+					} else {
+						_, err = r.move(context.Background(), target, finalized, false) // its forkchoice makes the head the target, finality stays
+					}
+					cancelled := func() context.Context { c, cancel := context.WithCancel(context.Background()); cancel(); return c }()
+					switch {
+					case hm == readMatch && fm == readMatch:
+						require.NoError(t, err)
+					case hm == readMismatch || fm == readMismatch:
+						require.ErrorIs(t, err, ErrRecoveryIdentity)
+						require.True(t, !keepsPlan(cancelled, err), "a proven mismatch drops the plan even when the call has ended")
+					default:
+						require.ErrorIs(t, err, ErrRecoveryUnavailable)
+						require.NotErrorIs(t, err, ErrRecoveryIdentity)
+						require.NotErrorIs(t, err, ErrRecoveryConflict)
+						require.False(t, r.Terminal(err))
+						if hm == readCancelled || fm == readCancelled {
+							require.ErrorIs(t, err, context.Canceled)
+						}
+						if hm == readTimeout || fm == readTimeout {
+							require.ErrorIs(t, err, context.DeadlineExceeded)
+						}
+						require.False(t, keepsPlan(context.Background(), err), "a live caller: the plan is not kept")
+						require.True(t, keepsPlan(cancelled, err), "the call ended: the plan is kept")
+					}
+				})
+			}
+		}
+	}
+}
+
+var errConnRefused = errors.New("connection refused")
+
+// failingReads answers the executor's reads as told, for the reads outside the read-back after VALID.
+type failingReads struct {
+	*replayExecutor
+	headErr, finalErr, headerErr error
+	finalized                    *shardnode.BlockRef // a successful finality read of another identity
+	headerRef                    *shardnode.BlockRef // a successful header read of another identity
+}
+
+func (e *failingReads) Head(ctx context.Context) (shardnode.BlockRef, error) {
+	if e.headErr != nil {
+		return shardnode.BlockRef{}, e.headErr
+	}
+	return e.replayExecutor.Head(ctx)
+}
+
+func (e *failingReads) Finalized(ctx context.Context) (shardnode.BlockRef, error) {
+	if e.finalErr != nil {
+		return shardnode.BlockRef{}, e.finalErr
+	}
+	if e.finalized != nil {
+		return *e.finalized, nil
+	}
+	return e.replayExecutor.Finalized(ctx)
+}
+
+func (e *failingReads) Header(ctx context.Context, h shardnode.Hash) (shardnode.BlockRef, shardnode.Hash, error) {
+	if e.headerErr != nil {
+		return shardnode.BlockRef{}, nil, e.headerErr
+	}
+	ref, parent, err := e.replayExecutor.Header(ctx, h)
+	if e.headerRef != nil && err == nil {
+		return *e.headerRef, parent, nil
+	}
+	return ref, parent, err
+}
+
+// bft-core#1481 round 5: every executor read of recoverChain (head, finality, the ancestry's two headers) gives, for each way it can end, the class
+// the report lists: a failed read (the call's cancellation, the client's own timeout, any other error) is unavailable with its cause and proves
+// nothing; only a successful read that contradicts is a conflict or an identity mismatch.
+func TestEveryRecoverChainReadClassifiesItsFailure(t *testing.T) {
+	failures := map[string]error{"own cancellation": fmt.Errorf("rpc: %w", context.Canceled), "inner timeout": fmt.Errorf("rpc: %w", context.DeadlineExceeded), "other error": fmt.Errorf("rpc: %w", errConnRefused)}
+	chainOf := func(t *testing.T, fx *pageFixture, exec RecoveryExecutor) (*ExecutionRecovery, recoveryChain) {
+		r := fx.recovery(&planOnce{}, exec)
+		image, err := fx.store.LoadJournal(context.Background(), fx.jc, fx.limits)
+		require.NoError(t, err)
+		c, ok := r.retainedChain(image)
+		require.True(t, ok)
+		return r, c
+	}
+	for name, cause := range failures {
+		t.Run("head read, "+name, func(t *testing.T) {
+			fx := newPageFixture(t)
+			r, c := chainOf(t, fx, &failingReads{replayExecutor: fx.executor(), headErr: cause})
+			_, err := r.recoverChain(context.Background(), c, false)
+			require.ErrorIs(t, err, ErrRecoveryUnavailable)
+			require.ErrorIs(t, err, errors.Unwrap(cause))
+			require.False(t, r.Terminal(err))
+		})
+		t.Run("finality read, "+name, func(t *testing.T) {
+			fx := newPageFixture(t)
+			r, c := chainOf(t, fx, &failingReads{replayExecutor: fx.executor(), finalErr: cause})
+			_, err := r.recoverChain(context.Background(), c, false)
+			require.ErrorIs(t, err, ErrRecoveryUnavailable)
+			require.ErrorIs(t, err, errors.Unwrap(cause))
+			require.False(t, r.Terminal(err))
+		})
+		t.Run("ancestry header read, "+name, func(t *testing.T) {
+			fx := newPageFixture(t)
+			exec := &failingReads{replayExecutor: fx.executor(), headerErr: cause}
+			exec.head = fx.refs[3] // not on the retained chain: the ancestry walks headers
+			r, c := chainOf(t, fx, exec)
+			_, err := r.recoverChain(context.Background(), c, false)
+			require.ErrorIs(t, err, ErrRecoveryUnavailable)
+			require.ErrorIs(t, err, errors.Unwrap(cause))
+			require.NotErrorIs(t, err, ErrRecoveryConflict)
+			require.False(t, r.Terminal(err))
+		})
+	}
+	t.Run("a successful finality read outside the certified chain is a conflict", func(t *testing.T) {
+		fx := newPageFixture(t)
+		other := shardnode.BlockRef{Number: 1, Hash: bytes.Repeat([]byte{9}, 32), StateRoot: fx.refs[1].StateRoot}
+		r, c := chainOf(t, fx, &failingReads{replayExecutor: fx.executor(), finalized: &other})
+		_, err := r.recoverChain(context.Background(), c, false)
+		require.ErrorIs(t, err, ErrRecoveryConflict)
+	})
+	t.Run("a successful ancestry header read of another identity is an identity mismatch", func(t *testing.T) {
+		fx := newPageFixture(t)
+		other := fx.refs[0]
+		exec := &failingReads{replayExecutor: fx.executor(), headerRef: &other}
+		exec.head = fx.refs[3]
+		r, c := chainOf(t, fx, exec)
+		_, err := r.recoverChain(context.Background(), c, false)
+		require.ErrorIs(t, err, ErrRecoveryIdentity)
+	})
+}
+
+// The finality read that opens an acquisition (AcquireForCertificate and acquireMissing read it before they fetch anything) fails as unavailable
+// with its cause, never as a conflict or an identity mismatch, and never stops the node.
+func TestAcquisitionFinalityReadFailureIsUnavailable(t *testing.T) {
+	for name, cause := range map[string]error{"own cancellation": fmt.Errorf("rpc: %w", context.Canceled), "inner timeout": fmt.Errorf("rpc: %w", context.DeadlineExceeded), "other error": fmt.Errorf("rpc: %w", errConnRefused)} {
+		t.Run(name, func(t *testing.T) {
+			fx := newPageFixture(t)
+			r := fx.recovery(&planOnce{entries: fx.entries}, &failingReads{replayExecutor: fx.executor(), finalErr: cause})
+			err := r.AcquireForCertificate(context.Background(), fx.uc[3], fx.tr[3])
+			require.ErrorIs(t, err, ErrRecoveryUnavailable)
+			require.ErrorIs(t, err, errors.Unwrap(cause))
+			require.NotErrorIs(t, err, ErrRecoveryConflict)
+			require.NotErrorIs(t, err, ErrRecoveryIdentity)
+			require.False(t, r.Terminal(err))
+		})
+	}
 }
