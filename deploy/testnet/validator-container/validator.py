@@ -533,6 +533,10 @@ def shard_command(n, pins, k):
     roots, shards = peers('root'), peers('shard')
     conf = RELEASE/'full-shard-conf.json'
     params = (read(conf).get('partitionParams') or {}) if conf.is_file() else {}
+    manifest = read(RELEASE/'manifest.json')
+    interval = manifest.get('evm_block', {}).get('interval_ms', 10000)
+    if type(interval) is not int or not 0 <= interval <= 60000:
+        raise ValueError('invalid EVM block interval in the release manifest')
     args = ['--home', evm, *p2p(n, 'shard', 1), '--bootnodes', ','.join(roots + shards),
             '--rpc-server-address', '127.0.0.1:29352', '--trust-base', RELEASE/'trust-base.json',
             '--full-shard-conf', RELEASE/'full-shard-conf.json', '--executor', 'engine-api',
@@ -544,7 +548,7 @@ def shard_command(n, pins, k):
             '--archive-replica', shards[1].rsplit('/',1)[1], '--trust-history-profile-2', '--q3-lane',
             '--journal-candidates', 4096, '--journal-observations', 8192, '--journal-bytes', 134217728,
             '--signing-authority-socket', d/'client.sock', '--signing-authority-credential', d/'client.cred',
-            '--target-block-interval', '10000ms', *UTB, '--utb-genesis-id', pins['utb_genesis_id']]
+            '--target-block-interval', f'{interval}ms', *UTB, '--utb-genesis-id', pins['utb_genesis_id']]
     if 'min_certified_block_interval' in params:
         flag = command('handoff-ubft', 'shard-conf', 'certified-block-interval-flag', conf, output=True).stdout.strip()
         if flag:

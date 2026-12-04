@@ -68,6 +68,7 @@ def verify_archive(path, image_id, platform):
         legacy = read_json('manifest.json')
         if len(legacy) != 1 or legacy[0]['Config'] != config_name or legacy[0]['Layers'] != layers:
             raise ValueError('Docker archive manifest differs from the pinned OCI image')
+        return image['config']['digest']
 
 
 def verified_bundle(bundle, expected_checksums):
@@ -87,14 +88,19 @@ def verified_bundle(bundle, expected_checksums):
     path = bundle/ARCHIVE
     if manifest['archive'] != ARCHIVE or digest(path) != manifest['archiveSha256'] or pinned[ARCHIVE] != manifest['archiveSha256']:
         raise ValueError('archive checksum differs from the authenticated bundle manifest')
-    verify_archive(path, manifest['imageId'], manifest['platform'])
-    return path, manifest['imageId']
+    config_id = verify_archive(path, manifest['imageId'], manifest['platform'])
+    return path, manifest['imageId'], config_id
 
 
 def load_bundle(bundle, expected_checksums):
-    archive, image_id = verified_bundle(bundle, expected_checksums)
+    archive, manifest_id, config_id = verified_bundle(bundle, expected_checksums)
     subprocess.run(['docker', 'load', '-i', str(archive)], check=True, stdout=sys.stderr)
-    return image_id
+    for image_id in (manifest_id, config_id):
+        image = subprocess.run(['docker', 'image', 'inspect', '--format', '{{.Id}}', image_id],
+                               capture_output=True, text=True)
+        if image.returncode == 0 and image.stdout.strip() == image_id:
+            return image_id
+    raise ValueError('Docker loaded the archive but cannot resolve its verified manifest or configuration ID')
 
 
 def main():
@@ -105,7 +111,7 @@ def main():
     args = cli.parse_args()
     try:
         if args.verify_only:
-            _, image_id = verified_bundle(args.bundle, args.checksums)
+            _, image_id, _ = verified_bundle(args.bundle, args.checksums)
         else:
             image_id = load_bundle(args.bundle, args.checksums)
         print(image_id)
