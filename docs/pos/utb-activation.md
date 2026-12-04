@@ -16,6 +16,21 @@ Design §11. The profile is one fresh-deployment choice made at genesis; nothing
   too; with `--q3-lane` the verified history (`q3active.Config.UTBGenesis`) answers the same for the genesis epoch and plans only the UTB tuple (`ProtocolConfig`), which
   `WithV3` demands of every activation. Production calls no `ActivateSigning`.
 
+## Selecting the endorsement rule
+
+A UTB deployment endorses with the committing vote (vote codec 3) unless its pinned protocol tuple says otherwise. To build a network of the final-handoff rule (codec 4,
+`utb-vote-endorsement.md`), generate the manifest with `ubft trust-base utb-manifest --final-handoff-endorsement` and give its `protocolConfigId` to every node:
+
+| Process | Flag |
+|---|---|
+| `root-node run`, `shard-node run`, `seed restore-pin` | `--utb-protocol-config-id 0x…` |
+| signing authority | `--lineage-protocol-config-id 0x…` |
+
+A pin that is neither tuple of this genesis is a start-up error, and without a pin the rule is codec 3. A root does not start on a database whose certificates are of the other
+rule (`ErrEndorsementRule`), because a root that returned under codec 3 by a missing flag would sign too early. **The rule is fixed at genesis**: a running network cannot change it.
+
+`deploy/testnet` does not set these flags yet. They have to be added with the generation that activates the rule.
+
 ## Start-up refusals (`utbprofile.Check`)
 
 Named, all reported together, before any key or database is touched: a pin without a genesis entry or the reverse; a root without profile 2; a missing or empty genesis
