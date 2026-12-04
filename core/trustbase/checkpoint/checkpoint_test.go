@@ -3,6 +3,7 @@ package checkpoint_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"fmt"
 	"math"
 	"testing"
 
@@ -99,23 +100,48 @@ func TestNewRefusesAStateWithoutADescriptor(t *testing.T) {
 }
 
 func TestVerifyFromTheEntryToTheBlock(t *testing.T) {
-	f := newFixture(t)
-	v, err := checkpoint.Verify(f.trust(), f.evidence)
-	require.NoError(t, err)
-	require.Equal(t, checkpoint.Verified{Descriptor: f.desc, EntryID: entryID(t, f.entry), CommitSealRound: orderedRound, BlockNumber: blockNumber, BlockTime: blockTime}, v)
+	for name, o := range map[string]options{"scheme 1": {}, "scheme 2": {scheme2: true}, "a shard path with a step": {scheme2: true, sharded: true}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixtureOf(t, o)
+			v, err := checkpoint.Verify(f.trust(), f.evidence)
+			require.NoError(t, err)
+			require.Equal(t, checkpoint.Verified{Descriptor: f.desc, EntryID: entryID(t, f.entry), CommitSealRound: f.ordered, BlockNumber: blockNumber, BlockTime: blockTime}, v)
 
-	// another valid proof of the same H: sealed by a later round of the empty suffix, at a later time, by another quorum
-	other := f.evidence
-	other.Commit.CommitQC = f.commitQC(t, f.entry, orderedRound+5, certifiedAt+30, f.members[1:]...)
-	entry := *f.entry
-	entry.Signatures = nil
-	trust := f.trust()
-	trust.Entry = sign(t, &entry, f.members[1:]...)
-	w, err := checkpoint.Verify(trust, other)
-	require.NoError(t, err)
-	require.Equal(t, v.Descriptor, w.Descriptor)
-	require.Equal(t, v.EntryID, w.EntryID)
-	require.EqualValues(t, orderedRound+5, w.CommitSealRound)
+			// another valid proof of the same H: sealed by a later round of the empty suffix, at a later time, by another quorum
+			other := f.evidence
+			other.Commit.CommitQC = f.commitQC(t, f.entry, f.ordered+5, certifiedAt+30, f.members[1:]...)
+			entry := *f.entry
+			entry.Signatures = nil
+			trust := f.trust()
+			trust.Entry = sign(t, &entry, f.members[1:]...)
+			w, err := checkpoint.Verify(trust, other)
+			require.NoError(t, err)
+			require.Equal(t, v.Descriptor, w.Descriptor)
+			require.Equal(t, v.EntryID, w.EntryID)
+			require.EqualValues(t, f.ordered+5, w.CommitSealRound)
+		})
+	}
+}
+
+// Nothing missing from the evidence makes the verifier panic or accept.
+func TestVerifyRefusesMissingParts(t *testing.T) {
+	for name, remove := range map[string]func(*checkpoint.Evidence){
+		"everything":         func(e *checkpoint.Evidence) { *e = checkpoint.Evidence{Descriptor: e.Descriptor} },
+		"certificate fields": func(e *checkpoint.Evidence) { e.Commit.CommitQC = &rctypes.QuorumCert{} },
+		"control path":       func(e *checkpoint.Evidence) { e.Commit.ControlPath = nil },
+		"endorsement":        func(e *checkpoint.Evidence) { e.Commit.CommitQC.UTB = nil },
+		"shard path":         func(e *checkpoint.Evidence) { e.ShardTree = types.ShardTreeCertificate{} },
+		"technical record":   func(e *checkpoint.Evidence) { e.TRHash = nil },
+		"a validator":        func(e *checkpoint.Evidence) { e.Config.Validators = []*types.NodeInfo{nil} },
+		"header":             func(e *checkpoint.Evidence) { e.Header = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			remove(&f.evidence)
+			_, err := checkpoint.Verify(f.trust(), f.evidence)
+			require.ErrorIs(t, err, checkpoint.ErrEvidence)
+		})
+	}
 }
 
 func TestVerifyRefuses(t *testing.T) {
@@ -137,13 +163,13 @@ func TestVerifyRefuses(t *testing.T) {
 		}, checkpoint.ErrEvidence},
 		"a quorum of the entry but no committing certificate": {func(_ *testing.T, _ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) { e.Commit.CommitQC = nil }, checkpoint.ErrEvidence},
 		"a committing certificate below the quorum": {func(t *testing.T, f *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
-			e.Commit.CommitQC = f.commitQC(t, f.entry, orderedRound, certifiedAt+7, f.members[:2]...)
+			e.Commit.CommitQC = f.commitQC(t, f.entry, f.ordered, certifiedAt+7, f.members[:2]...)
 		}, checkpoint.ErrEvidence},
 		"a certificate that endorses another entry": {func(t *testing.T, f *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
-			e.Commit.CommitQC = f.commitQC(t, build(t, f.genesis, facts(f.members, 2, activation, rep(9))), orderedRound, certifiedAt+7, f.members[:3]...)
+			e.Commit.CommitQC = f.commitQC(t, build(t, f.previous, facts(f.members, f.epoch+1, f.active, rep(9))), f.ordered, certifiedAt+7, f.members[:3]...)
 		}, checkpoint.ErrEvidence},
 		"a certificate of a round before H": {func(t *testing.T, f *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
-			e.Commit.CommitQC = f.commitQC(t, f.entry, orderedRound-1, certifiedAt+7, f.members[:3]...)
+			e.Commit.CommitQC = f.commitQC(t, f.entry, f.ordered-1, certifiedAt+7, f.members[:3]...)
 		}, checkpoint.ErrEvidence},
 		"another handoff record": {func(_ *testing.T, _ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) { e.Commit.Record.Attempt++ }, checkpoint.ErrEvidence},
 		"another frozen block in the control state": {func(_ *testing.T, _ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
@@ -179,13 +205,15 @@ func TestVerifyRefuses(t *testing.T) {
 			e.Header = header(rep(0x37), blockNumber+1, blockTime)
 		}, checkpoint.ErrEvidence},
 	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFixture(t)
-			trust, evidence := f.trust(), f.evidence
-			c.mutate(t, f, &trust, &evidence)
-			_, err := checkpoint.Verify(trust, evidence)
-			require.ErrorIs(t, err, c.want)
-		})
+		for _, scheme2 := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, scheme 2 %v", name, scheme2), func(t *testing.T) {
+				f := newFixtureOf(t, options{scheme2: scheme2})
+				trust, evidence := f.trust(), f.evidence
+				c.mutate(t, f, &trust, &evidence)
+				_, err := checkpoint.Verify(trust, evidence)
+				require.ErrorIs(t, err, c.want)
+			})
+		}
 	}
 }
 
@@ -196,9 +224,9 @@ func (f *fixture) resign(t *testing.T, change func(*checkpoint.Descriptor)) (che
 	raw, err := f.desc.Encode()
 	require.NoError(t, err)
 	hash := sha256.Sum256(raw)
-	f.entry = sign(t, build(t, f.genesis, facts(f.members, 2, activation, hash[:])), f.members[:3]...)
+	f.entry = sign(t, build(t, f.previous, facts(f.members, f.epoch+1, f.active, hash[:])), f.members[:3]...)
 	f.evidence.Descriptor = raw
-	f.evidence.Commit.CommitQC = f.commitQC(t, f.entry, orderedRound, certifiedAt+7, f.members[:3]...)
+	f.evidence.Commit.CommitQC = f.commitQC(t, f.entry, f.ordered, certifiedAt+7, f.members[:3]...)
 	return f.trust(), f.evidence
 }
 

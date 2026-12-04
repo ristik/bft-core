@@ -1,11 +1,14 @@
 package checkpoint_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
+	"math"
+	"math/big"
 	"os"
 	"os/exec"
 	"strconv"
@@ -14,8 +17,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/encoding/canonicalcbor"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/core/trustbase/checkpoint"
+	"github.com/unicitynetwork/bft-core/internal/testutils/utbchain"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -30,7 +36,7 @@ var update = flag.Bool("update", false, "rewrite the shared vectors")
 
 // reasons are the names the vectors give the refusals.
 var reasons = map[string]error{"encoding": checkpoint.ErrEncoding, "domain": checkpoint.ErrDomain, "version": checkpoint.ErrVersion, "length": checkpoint.ErrLength,
-	"value": checkpoint.ErrValue, "profile": checkpoint.ErrProfile, "entry": checkpoint.ErrEntry}
+	"value": checkpoint.ErrValue, "profile": checkpoint.ErrProfile, "entry": checkpoint.ErrEntry, "evidence": checkpoint.ErrEvidence}
 
 var profiles = map[string]checkpoint.Profile{"intent-summary": checkpoint.IntentSummary, "checkpoint": checkpoint.Checkpoint}
 
@@ -98,22 +104,37 @@ type (
 		Attempt           string `json:"attempt"`
 		Reason            string `json:"reason,omitempty"`
 	}
+	// vecSigning is the signing configuration of the outgoing epoch, which the verifier knows from its own history.
+	vecSigning struct {
+		Scheme  string `json:"scheme"`
+		Network string `json:"network"`
+		Genesis string `json:"genesis,omitempty"` // scheme 2
+	}
 	vecEvidence struct {
-		Name           string `json:"name"`
-		Entry          string `json:"entry"`
-		Descriptor     string `json:"descriptor"`
-		Record         string `json:"record"`
-		Control        string `json:"control"`
-		ControlPath    string `json:"controlPath"`
-		ShardConf      string `json:"shardConf"`
-		InputRecord    string `json:"inputRecord"`
-		TRHash         string `json:"trHash"`
-		ShardTree      string `json:"shardTreeCertificate"`
-		UnicityTree    string `json:"unicityTreeCertificate"`
-		Header         string `json:"header"`
-		CommitProof    string `json:"commitProof"`
-		BlockNumber    string `json:"blockNumber"`
-		BlockTimestamp string `json:"blockTimestamp"`
+		Name           string     `json:"name"`
+		Signing        vecSigning `json:"signing"`
+		Predecessor    string     `json:"predecessor"`
+		Entry          string     `json:"entry"`
+		Descriptor     string     `json:"descriptor"`
+		Record         string     `json:"record"`
+		Control        string     `json:"control"`
+		ControlPath    string     `json:"controlPath"`
+		ShardConf      string     `json:"shardConf"`
+		InputRecord    string     `json:"inputRecord"`
+		TRHash         string     `json:"trHash"`
+		ShardTree      string     `json:"shardTreeCertificate"`
+		UnicityTree    string     `json:"unicityTreeCertificate"`
+		Header         string     `json:"header"`
+		CommitProof    string     `json:"commitProof"`
+		BlockNumber    string     `json:"blockNumber"`
+		BlockTimestamp string     `json:"blockTimestamp"`
+	}
+	// vecRefusal is the evidence case named of with some of its values replaced.
+	vecRefusal struct {
+		Name    string                     `json:"name"`
+		Of      string                     `json:"of"`
+		Replace map[string]json.RawMessage `json:"replace"`
+		Reason  string                     `json:"reason"`
 	}
 	vectors struct {
 		Description      []string        `json:"description"`
@@ -125,6 +146,7 @@ type (
 		OpenRejections   []vecOpen       `json:"openRejections"`
 		IntentSummaries  []vecSummary    `json:"intentSummaries"`
 		Evidence         []vecEvidence   `json:"evidence"`
+		EvidenceRefusals []vecRefusal    `json:"evidenceRejections"`
 	}
 )
 
@@ -267,6 +289,13 @@ func buildVectors(t *testing.T) vectors {
 	reject("the control partition", "value", with(10, canonicalcbor.Uint(0xffffffff)))
 	reject("the leader partition", "value", with(10, canonicalcbor.Uint(0xfffffffe)))
 	reject("partition above 32 bits", "value", with(10, canonicalcbor.Uint(1<<32)))
+	reject("old epoch 2^64-1 and next epoch 0", "value", splice2(items(f.desc), 4, math.MaxUint64, 0))
+	reject("activation one round after the last but one round, where H's round plus three wraps", "value", splice2(items(f.desc), 6, math.MaxUint64-1, math.MaxUint64))
+	tooLong := longest()
+	tooLongItems := items(tooLong)
+	tooLongItems[11] = canonicalcbor.Bytes(append(append(rep(0xff), 0xff), 0x80))
+	require.Len(t, canonicalcbor.Marshal(tooLongItems), checkpoint.MaxBytes+1)
+	reject("327 bytes: the size is checked first", "encoding", canonicalcbor.Marshal(tooLongItems))
 	reject("shard round 0", "value", with(13, canonicalcbor.Uint(0)))
 	reject("timestamp 0", "value", with(16, canonicalcbor.Uint(0)))
 
@@ -330,13 +359,164 @@ func buildVectors(t *testing.T) vectors {
 		out.IntentSummaries = append(out.IntentSummaries, vecSummary{c.name, c.profile, hx(unsignedOf(c.e)), hx(rep(0x61)), dec(c.attempt), c.reason})
 	}
 
-	ev := f.evidence
-	cb := func(v any) string { return hx(raw(types.Cbor.Marshal(v))) }
-	out.Evidence = []vecEvidence{{Name: "a handoff of an EVM shard next to a two-shard partition", Entry: hx(raw(f.entry.MarshalCBOR())), Descriptor: hx(good),
-		Record: hx(f.record.Bytes()), Control: hx(f.control.Bytes()), ControlPath: cb(ev.Commit.ControlPath), ShardConf: cb(ev.Config), InputRecord: cb(ev.InputRecord),
-		TRHash: hx(ev.TRHash), ShardTree: cb(ev.ShardTree), UnicityTree: cb(ev.UnicityTree), Header: hx(ev.Header), CommitProof: cb(ev.Commit),
-		BlockNumber: dec(blockNumber), BlockTimestamp: dec(blockTime)}}
+	out.Evidence, out.EvidenceRefusals = evidenceVectors(t)
 	return out
+}
+
+// splice2 is the descriptor with two neighbouring integers replaced.
+func splice2(a canonicalcbor.Array, at int, first, second uint64) []byte {
+	a[at], a[at+1] = canonicalcbor.Uint(first), canonicalcbor.Uint(second)
+	return canonicalcbor.Marshal(a)
+}
+
+func vecOfEvidence(t *testing.T, name string, trust checkpoint.Trust, ev checkpoint.Evidence) vecEvidence {
+	t.Helper()
+	raw := must[[]byte](t)
+	cb := func(v any) string { return hx(raw(types.Cbor.Marshal(v))) }
+	signing := vecSigning{Scheme: dec(trust.Signing.Scheme), Network: dec(trust.Signing.Network)}
+	if trust.Signing.Scheme == votesig.SchemeDomainBound {
+		signing.Genesis = hx(trust.Signing.Genesis[:])
+	}
+	return vecEvidence{Name: name, Signing: signing, Predecessor: hx(raw(trust.Previous.MarshalCBOR())), Entry: hx(raw(trust.Entry.MarshalCBOR())),
+		Descriptor: hx(ev.Descriptor), Record: hx(ev.Commit.Record.Bytes()), Control: hx(ev.Commit.Control.Bytes()), ControlPath: cb(ev.Commit.ControlPath),
+		ShardConf: cb(ev.Config), InputRecord: cb(ev.InputRecord), TRHash: hx(ev.TRHash), ShardTree: cb(ev.ShardTree), UnicityTree: cb(ev.UnicityTree),
+		Header: hx(ev.Header), CommitProof: cb(ev.Commit), BlockNumber: dec(blockNumber), BlockTimestamp: dec(blockTime)}
+}
+
+// malleate is the other valid ECDSA signature of the same message and key, with the high S.
+func malleate(sig []byte) []byte {
+	order, _ := new(big.Int).SetString("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141", 16)
+	out := bytes.Clone(sig)
+	new(big.Int).Sub(order, new(big.Int).SetBytes(sig[32:64])).FillBytes(out[32:64])
+	out[64] ^= 1
+	return out
+}
+
+func evidenceVectors(t *testing.T) (accepted []vecEvidence, refused []vecRefusal) {
+	const one, two, stepped = "scheme 1: out of the genesis epoch, an EVM shard next to a two-shard partition", "scheme 2: out of epoch 2",
+		"scheme 2: a frozen shard with a step in its shard path, which no handoff of today has"
+	cases := map[string]options{one: {}, two: {scheme2: true}, stepped: {scheme2: true, sharded: true}}
+	base := map[string]vecEvidence{}
+	for _, name := range []string{one, two, stepped} {
+		f := newFixtureOf(t, cases[name])
+		base[name] = vecOfEvidence(t, name, f.trust(), f.evidence)
+		accepted = append(accepted, base[name])
+	}
+	f := newFixtureOf(t, cases[two])
+	f.evidence.Commit.CommitQC = f.commitQC(t, f.entry, f.ordered+5, certifiedAt+30, f.members[1:]...)
+	later := vecOfEvidence(t, "scheme 2: the same handoff sealed five rounds later by another quorum", f.trust(), f.evidence)
+	accepted = append(accepted, later)
+	f.tweak = func(v *rctypes.RoundInfo, _ *types.UnicitySeal) { v.Timestamp = 0 }
+	f.evidence.Commit.CommitQC = f.commitQC(t, f.entry, f.ordered, certifiedAt+7, f.members[:3]...)
+	accepted = append(accepted, vecOfEvidence(t, "scheme 2: the older form of the vote information, without a timestamp", f.trust(), f.evidence))
+
+	refuse := func(of, name string, change func(*fixture, *checkpoint.Trust, *checkpoint.Evidence)) {
+		t.Helper()
+		f := newFixtureOf(t, cases[of])
+		trust, ev := f.trust(), f.evidence
+		change(f, &trust, &ev)
+		_, err := checkpoint.Verify(trust, ev)
+		require.ErrorIs(t, err, checkpoint.ErrEvidence, name)
+		before, after := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+		for to, v := range map[*map[string]json.RawMessage]vecEvidence{&before: base[of], &after: vecOfEvidence(t, of, trust, ev)} {
+			b, err := json.Marshal(v)
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(b, to))
+		}
+		for k, v := range after {
+			if bytes.Equal(v, before[k]) {
+				delete(after, k)
+			}
+		}
+		require.NotEmpty(t, after, name)
+		refused = append(refused, vecRefusal{name, of, after, "evidence"})
+	}
+	type change = func(*fixture, *checkpoint.Trust, *checkpoint.Evidence)
+	for _, of := range []string{one, two} {
+		scheme := of[:len("scheme 1")]
+		certificate := func(sealed func(*fixture) uint64, signers func(*fixture) []utbchain.Member, tweak func(*rctypes.RoundInfo, *types.UnicitySeal)) change {
+			return func(f *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
+				f.tweak = tweak
+				e.Commit.CommitQC = f.commitQC(t, f.entry, sealed(f), certifiedAt+7, signers(f)...)
+			}
+		}
+		atH := func(f *fixture) uint64 { return f.ordered }
+		quorum := func(f *fixture) []utbchain.Member { return f.members[:3] }
+		for _, c := range []struct {
+			name   string
+			change change
+		}{
+			{"a certificate below the quorum", certificate(atH, func(f *fixture) []utbchain.Member { return f.members[:2] }, nil)},
+			{"a certificate that seals the round before H", certificate(func(f *fixture) uint64 { return f.ordered - 1 }, quorum, nil)},
+			{"a vote two rounds after the sealed one", certificate(atH, quorum, func(v *rctypes.RoundInfo, _ *types.UnicitySeal) { v.RoundNumber++ })},
+			{"a vote for another root than the sealed one", certificate(atH, quorum, func(v *rctypes.RoundInfo, _ *types.UnicitySeal) { v.CurrentRootHash = rep(9) })},
+			{"a seal of another root", certificate(atH, quorum, func(v *rctypes.RoundInfo, s *types.UnicitySeal) { v.CurrentRootHash, s.Hash = rep(9), rep(9) })},
+			{"a seal of another epoch", certificate(atH, quorum, func(_ *rctypes.RoundInfo, s *types.UnicitySeal) { s.Epoch-- })},
+			{"a seal of another network", certificate(atH, quorum, func(_ *rctypes.RoundInfo, s *types.UnicitySeal) { s.NetworkID++ })},
+			{"an endorsement of another entry", func(f *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
+				e.Commit.CommitQC = f.commitQC(t, build(t, f.previous, facts(f.members, f.epoch+1, f.active, rep(9))), f.ordered, certifiedAt+7, f.members[:3]...)
+			}},
+			{"no endorsement", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) { e.Commit.CommitQC.UTB = nil }},
+			{"endorsed by other members than voted", func(f *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
+				e.Commit.CommitQC.UTB.Signatures = signatures(t, e.Commit.CommitQC.UTB.Unsigned, f.members[1:]...)
+			}},
+			{"an invalid vote signature next to a quorum", func(f *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
+				e.Commit.CommitQC = f.commitQC(t, f.entry, f.ordered, certifiedAt+7, f.members...)
+				e.Commit.CommitQC.Signatures[f.members[3].ID] = bytes.Clone(e.Commit.CommitQC.Signatures[f.members[2].ID])
+			}},
+			{"a vote signature with the high S", func(f *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
+				e.Commit.CommitQC.Signatures[f.members[0].ID] = malleate(e.Commit.CommitQC.Signatures[f.members[0].ID])
+			}},
+			{"an entry signature with the high S", func(f *fixture, tr *checkpoint.Trust, _ *checkpoint.Evidence) {
+				tr.Entry.Signatures[f.members[0].ID] = malleate(tr.Entry.Signatures[f.members[0].ID])
+			}},
+			{"an entry below the quorum", func(f *fixture, tr *checkpoint.Trust, _ *checkpoint.Evidence) {
+				delete(tr.Entry.Signatures, f.members[0].ID)
+			}},
+		} {
+			refuse(of, scheme+": "+c.name, c.change)
+		}
+	}
+	refuse(one, "scheme 1: a seal later than the vote", func(f *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
+		f.tweak = func(_ *rctypes.RoundInfo, s *types.UnicitySeal) { s.Timestamp++ }
+		e.Commit.CommitQC = f.commitQC(t, f.entry, f.ordered, certifiedAt+7, f.members[:3]...)
+	})
+	refuse(one, "a scheme 1 certificate of a scheme 2 epoch", func(_ *fixture, tr *checkpoint.Trust, _ *checkpoint.Evidence) {
+		tr.Signing.Scheme, tr.Signing.Genesis = votesig.SchemeDomainBound, rootGenesis
+	})
+	refuse(two, "a scheme 2 certificate of a scheme 1 epoch", func(_ *fixture, tr *checkpoint.Trust, _ *checkpoint.Evidence) {
+		tr.Signing.Scheme, tr.Signing.Genesis = votesig.SchemeLegacy, [32]byte{}
+	})
+	refuse(two, "scheme 2: signed for another root genesis", func(_ *fixture, tr *checkpoint.Trust, _ *checkpoint.Evidence) { tr.Signing.Genesis = rep32(9) })
+	refuse(two, "scheme 2: no seal signatures", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) { e.Commit.CommitQC.SealSignatures = nil })
+	refuse(two, "scheme 2: the seal signed by other members than the vote", func(f *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
+		message, err := e.Commit.CommitQC.LedgerCommitInfo.SigBytes()
+		require.NoError(t, err)
+		e.Commit.CommitQC.SealSignatures = signatures(t, message, f.members[1:]...)
+	})
+
+	refuse(one, "another handoff record", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) { e.Commit.Record.Attempt++ })
+	refuse(one, "another control state", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
+		e.Commit.Control.PreviousDigest = rep(9)
+	})
+	refuse(one, "another step in the control path", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
+		e.Commit.ControlPath.HashSteps[0].Hash = rep(9)
+	})
+	refuse(one, "another step in the partition path", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
+		e.UnicityTree.HashSteps[0].Hash = rep(9)
+	})
+	refuse(stepped, "another step in the shard path", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) { e.ShardTree.SiblingHashes[0] = rep(9) })
+	refuse(stepped, "a shard path without its step", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) { e.ShardTree.SiblingHashes = [][]byte{} })
+	refuse(one, "another shard configuration", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) { e.Config.Epoch++ })
+	refuse(one, "another input record", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) { e.InputRecord.PreviousHash = rep(9) })
+	refuse(one, "another technical record", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) { e.TRHash = rep(9) })
+	refuse(one, "the header of another block", func(_ *fixture, _ *checkpoint.Trust, e *checkpoint.Evidence) {
+		e.Header = header(rep(0x37), blockNumber+1, blockTime)
+	})
+	refuse(one, "an entry and descriptor of another time, signed by the quorum", func(f *fixture, tr *checkpoint.Trust, e *checkpoint.Evidence) {
+		*tr, *e = f.resign(t, func(d *checkpoint.Descriptor) { d.Timestamp++ })
+	})
+	return accepted, refused
 }
 
 func TestVectors(t *testing.T) {
@@ -419,10 +599,15 @@ func TestVectorsReplay(t *testing.T) {
 		require.NoError(t, err)
 		refused(t, c.Name, c.Reason, checkpoint.CheckIntentSummary(profiles[c.Profile], entryOf(c.Entry), [32]byte(unhx(t, c.PredecessorBodyID)), attempt))
 	}
-	require.Len(t, v.Evidence, 1)
-	for _, c := range v.Evidence {
-		trust := newFixture(t).trust()
-		trust.Previous, trust.Entry = signedOf(v.Genesis[0].Entry), signedOf(c.Entry)
+	verify := func(c vecEvidence) (checkpoint.Verified, error) {
+		num := func(s string) uint64 {
+			n, err := strconv.ParseUint(s, 10, 64)
+			require.NoError(t, err)
+			return n
+		}
+		trust := checkpoint.Trust{Profile: checkpoint.Checkpoint, Previous: signedOf(c.Predecessor), Entry: signedOf(c.Entry),
+			Signing: votesig.Config{Scheme: num(c.Signing.Scheme), Network: num(c.Signing.Network), UTB: true}}
+		copy(trust.Signing.Genesis[:], unhx(t, c.Signing.Genesis))
 		e := checkpoint.Evidence{Descriptor: unhx(t, c.Descriptor), TRHash: unhx(t, c.TRHash), Header: unhx(t, c.Header), ShardTree: types.NewShardTreeCertificate(),
 			UnicityTree: types.NewUnicityTreeCertificate()}
 		require.NoError(t, types.Cbor.Unmarshal(unhx(t, c.CommitProof), &e.Commit))
@@ -430,10 +615,29 @@ func TestVectorsReplay(t *testing.T) {
 		require.NoError(t, types.Cbor.Unmarshal(unhx(t, c.InputRecord), &e.InputRecord))
 		require.NoError(t, types.Cbor.Unmarshal(unhx(t, c.ShardTree), &e.ShardTree))
 		require.NoError(t, types.Cbor.Unmarshal(unhx(t, c.UnicityTree), e.UnicityTree))
-		got, err := checkpoint.Verify(trust, e)
+		require.Equal(t, c.Record, hx(e.Commit.Record.Bytes()), c.Name)
+		require.Equal(t, c.Control, hx(e.Commit.Control.Bytes()), c.Name)
+		return checkpoint.Verify(trust, e)
+	}
+	byName := map[string]vecEvidence{}
+	for _, c := range v.Evidence {
+		byName[c.Name] = c
+		got, err := verify(c)
 		require.NoError(t, err, c.Name)
 		require.Equal(t, c.BlockNumber, dec(got.BlockNumber))
 		require.Equal(t, c.BlockTimestamp, dec(got.BlockTime))
+	}
+	for _, c := range v.EvidenceRefusals {
+		changed, ok := byName[c.Of]
+		require.True(t, ok, c.Name)
+		replace, err := json.Marshal(c.Replace)
+		require.NoError(t, err)
+		if _, ok := c.Replace["signing"]; ok {
+			changed.Signing = vecSigning{}
+		}
+		require.NoError(t, json.Unmarshal(replace, &changed))
+		_, err = verify(changed)
+		refused(t, c.Name, c.Reason, err)
 	}
 }
 

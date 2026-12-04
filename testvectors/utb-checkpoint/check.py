@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Second implementation of the UTB checkpoint profile: checks vectors.json with the standard library alone.
 
-Written from docs/design/utb-checkpoint.md. It shares no code with the Go package: its own strict CBOR reader and writer, Keccak-256, secp256k1
-verification, RLP reader and Merkle paths. Run it without arguments; it prints what it checked or fails on the first difference.
+It uses what docs/design/utb-checkpoint.md states or refers to, and the section numbers below are of that document. It shares no code with the Go
+package: its own strict CBOR reader and writer, Keccak-256, secp256k1 verification, RLP reader and Merkle paths. Run it without arguments; it prints what
+it checked or fails on the first difference.
 """
+import functools
 import hashlib
 import json
 import pathlib
@@ -13,10 +15,17 @@ NAMES = ["networkId", "previousEntryId", "oldEpoch", "nextEpoch", "orderedRound"
          "shardConfHash", "shardRound", "blockHash", "stateRoot", "timestamp"]
 BYTE_FIELDS = {"previousEntryId", "recordId", "handoffRoot", "shardId", "shardConfHash", "blockHash", "stateRoot"}
 ZERO = bytes(32)
+MAX_DESCRIPTOR = 326
+GENESIS_TIME = 1681971084
 
 
 class Refused(Exception):
     """args[0] is the reason the vectors name."""
+
+
+def need(ok, what, reason="evidence"):
+    if not ok:
+        raise Refused(reason, what)
 
 
 def sha(b):
@@ -113,7 +122,8 @@ def dec(b):
 GENESIS_STATE_HASH_PREIMAGE = enc(["UNICITY_UTB_STATE_HASH_PROFILE", 1, DOMAIN, 1])
 
 
-def decode_descriptor(raw):
+def decode_descriptor(raw):  # section 1
+    need(len(raw) <= MAX_DESCRIPTOR, "size", "encoding")
     a = dec(raw)
     if not isinstance(a, list) or len(a) < 2 or not isinstance(a[0], str):
         raise Refused("encoding")
@@ -140,18 +150,30 @@ def decode_descriptor(raw):
     return d
 
 
-def decode_entry(raw):
+def decode_entry(raw):  # 10.2, without the signatures' validity
     t = dec(raw)
-    assert isinstance(t, Tag) and t.number == 39000 and len(t.value) == 10 and t.value[0] == 2
+    need(isinstance(t, Tag) and t.number == 39000 and isinstance(t.value, list) and len(t.value) == 10 and t.value[0] == 2, "entry")
     names = ["version", "network", "epoch", "epochStart", "members", "threshold", "stateHash", "changeRecordHash", "previousEntryId", "signatures"]
     e = dict(zip(names, t.value))
-    assert e["threshold"] == sum(m[2] for m in e["members"]) * 2 // 3 + 1
+    need(1 <= e["network"] <= 0xffff and e["epoch"] >= 1 and 1 <= len(e["members"]) <= 256, "entry values")
+    ids = [m[0].encode() for m in e["members"]]
+    need(ids == sorted(set(ids)) and all(1 <= len(i) <= 128 for i in ids), "member ids")
+    need(len({m[1] for m in e["members"]}) == len(ids) and all(len(m[1]) == 33 and m[1][0] in (2, 3) for m in e["members"]), "member keys")
+    need(all(1 <= m[2] <= 2**40 for m in e["members"]), "member weights")
+    need(e["threshold"] == sum(m[2] for m in e["members"]) * 2 // 3 + 1, "threshold")
+    need(all(h is None or len(h) == 32 for h in (e["stateHash"], e["changeRecordHash"])) and len(e["previousEntryId"]) == 32, "entry hashes")
     e["unsigned"] = enc(Tag(39000, t.value[:9] + [None]))
     e["id"] = sha(e["unsigned"])
     return e
 
 
-def profile_of_genesis(e):
+def check_successor(prev, e):  # 10.2
+    need(e["previousEntryId"] == prev["id"] and (e["network"], e["epoch"]) == (prev["network"], prev["epoch"] + 1), "the link to the predecessor")
+    need(e["epochStart"] > prev["epochStart"], "start round")
+    quorum(prev, e["unsigned"], e["signatures"])
+
+
+def profile_of_genesis(e):  # section 4
     if e["previousEntryId"] != ZERO or e["signatures"] is not None:
         raise Refused("profile")
     if e["stateHash"] is None:
@@ -174,7 +196,7 @@ def open_descriptor(profile, e, raw):
     return d
 
 
-def check_intent_summary(profile, e, predecessor_body, attempt):
+def check_intent_summary(profile, e, predecessor_body, attempt):  # 10.3
     if profile != "intent-summary":
         raise Refused("profile")
     if e["stateHash"] != sha(enc(["UNICITY_HANDOFF_PREFREEZE_STATE", 1, e["network"], predecessor_body, attempt, 0, ZERO, ZERO])):
@@ -211,28 +233,34 @@ def mul(k, p):
 
 
 def lift(x, odd):
+    """The point with this x and this parity of y, or None."""
     y = pow(x**3 + 7, (P + 1) // 4, P)
-    assert y * y % P == (x**3 + 7) % P
+    if x >= P or y * y % P != (x**3 + 7) % P:
+        return None
     return x, (y if y & 1 == odd else P - y)
 
 
-def signed_by(key, message, sig):
-    """65 bytes R || S || V over SHA-256 of the message, low S, and V recovers the key."""
+@functools.lru_cache(maxsize=None)
+def signed_by(key, message, sig):  # 10.1
+    if not isinstance(sig, bytes) or len(sig) != 65:
+        return False
     r, s, v = int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:64], "big"), sig[64]
-    if len(sig) != 65 or not 0 < r < N or not 0 < s <= N // 2 or v > 1:
+    if not 0 < r < N or not 0 < s <= N // 2 or v > 3:
+        return False
+    point = lift(r + N * (v >> 1), v & 1)
+    if point is None:
         return False
     z, back = int.from_bytes(sha(message), "big"), pow(r, -1, N)
-    got = add(mul(s * back % N, lift(r, v)), mul(-z * back % N, G))
-    return got == lift(int.from_bytes(key[1:], "big"), key[0] - 2)
+    got = add(mul(s * back % N, point), mul(-z * back % N, G))
+    return got is not None and got == lift(int.from_bytes(key[1:], "big"), key[0] - 2)
 
 
-def quorum(prev, message, signatures):
-    weight = 0
+def quorum(prev, message, signatures):  # 10.1
     members = {m[0]: m for m in prev["members"]}
-    for node, sig in signatures.items():
-        assert signed_by(members[node][1], message, sig), node
-        weight += members[node][2]
-    return weight >= prev["threshold"]
+    need(isinstance(signatures, dict), "signatures")
+    for node_id, sig in signatures.items():
+        need(node_id in members and signed_by(members[node_id][1], message, sig), "signature")
+    need(sum(members[i][2] for i in signatures) >= prev["threshold"], "quorum")
 
 
 # --- Keccak-256 and RLP ------------------------------------------------------------------------------------------------------------------------------
@@ -278,84 +306,136 @@ def rlp_list(raw):
         if n > 55:
             w = n - 55
             n, b = int.from_bytes(b[:w], "big"), b[w:]
-        assert n <= len(b)
+        need(n <= len(b), "RLP")
         return b[:n], b[n:]
-    assert raw[0] >= 0xc0
+    need(raw[:1] >= b"\xc0", "RLP")
     payload, rest = item(raw)
-    assert not rest
+    need(not rest, "RLP")
     out = []
     while payload:
-        assert payload[0] < 0xc0
+        need(payload[0] < 0xc0, "RLP")
         v, payload = item(payload)
         out.append(v)
     return out
 
 
-# --- the Unicity tree --------------------------------------------------------------------------------------------------------------------------------
+# --- the evidence, section 10 ------------------------------------------------------------------------------------------------------------------------
 
 def node(*values):
+    """H of 10.1"""
     return sha(b"".join(map(enc, values)))
 
 
-def partition_root(certificate, partition, shard_root):
-    t = dec(certificate)
-    assert t.number == 39004 and t.value[:2] == [1, partition]
+def tagged(raw, number, length):
+    t = dec(raw) if isinstance(raw, bytes) else raw
+    need(isinstance(t, Tag) and t.number == number and len(t.value) >= length and t.value[0] == 1, f"tag {number}")
+    return t.value
+
+
+def partition_root(path, partition, value):  # 10.6
+    _, named, steps = tagged(path, 39004, 3)
+    need(named == partition, "partition")
     key = partition.to_bytes(4, "big")
-    h = node(b"\x01", key, node(shard_root))
-    for k, sibling in t.value[2]:
+    h = node(b"\x01", key, node(value))
+    for k, other in steps:
+        need(partition != 0xffffffff or k != partition, "control key in a step")
         step = k.to_bytes(4, "big")
-        h = node(b"\x00", step, sibling, h) if key > step else node(b"\x00", step, h, sibling)
+        h = node(b"\x00", step, other, h) if key > step else node(b"\x00", step, h, other)
     return h
 
 
-def shard_root(certificate, shard_id, input_record, tr_hash, conf_hash):
-    t = dec(certificate)
-    assert t.number == 39003 and t.value[:2] == [1, shard_id]
-    bits = bin(int.from_bytes(shard_id, "big"))[2:].zfill(8 * len(shard_id)).rstrip("0")[:-1]
-    assert len(bits) == len(t.value[2])
-    h = sha(input_record + enc(tr_hash) + enc(conf_hash))
-    for bit, sibling in zip(reversed(bits), t.value[2]):
-        h = node(sibling, h) if bit == "1" else node(h, sibling)
+def shard_root(path, shard_id, input_record, tr_hash, conf_hash):  # 10.7
+    _, named, siblings = tagged(path, 39003, 3)
+    need(named == shard_id, "shard")
+    bits = "".join(f"{b:08b}" for b in shard_id).rstrip("0")[:-1]
+    need(len(bits) == len(siblings), "length of the shard path")
+    h = node(input_record, tr_hash, conf_hash)
+    for bit, other in zip(reversed(bits), siblings):
+        h = node(h, other) if bit == "0" else node(other, h)
     return h
 
 
-def check_evidence(c, genesis):
-    raw = {k: bytes.fromhex(v) for k, v in c.items() if k not in ("name", "blockNumber", "blockTimestamp")}
-    e = decode_entry(raw["entry"])
-    d = open_descriptor(profile_of_genesis(genesis), e, raw["descriptor"])
+def record_bytes(m):  # 10.4
+    return enc(["UNICITY_ORDERED_HANDOFF_RECORD", 1, m["Network"], m["Epoch"], m["PredecessorBodyID"], m["Attempt"], m["Kind"], m["OrderedRound"],
+                [m["FrozenID"], m["NextBodyID"], m["ActivationRound"], m["SuccessorTRHash"]]])
+
+
+def control_bytes(m):  # 10.5 and 10.10
+    tail = [m.get(k) or b"" for k in ("FrozenParent", "Pos", "UnackedParent", "VR", "PrimaryResult", "CandidateDigest")]
+    counters = [m.get(k, 0) for k in ("CommitDeadlineRounds", "CommitExpiryRound", "ProtectedBlocks")]
+    if any(counters):
+        tail.append([1] + counters)
+    while tail and tail[-1] == b"":
+        tail.pop()
+    return enc(["UNICITY_ROOT_HANDOFF_STATE", 1, m["Network"], m["Epoch"], m["PredecessorBodyID"], m["Attempt"], m["Phase"], m["OrderedRound"],
+                m["RecordBytes"], m["PreviousDigest"]] + tail)
+
+
+def check_certificate(certificate, signing, prev, e, d):  # 10.9
+    need(len(certificate) == 3 and certificate[0] == 3 and certificate[2] is not None, "envelope")
+    inner, (endorsed, endorsements) = certificate[1], certificate[2]
+    if signing["scheme"] == 1:
+        need(len(inner) == 3 and isinstance(inner[0], Tag), "scheme")
+        vote, seal, votes = inner
+        _, voted, vote_epoch, vote_time, parent, vote_root = tagged(vote, 39007, 6)
+        vote_hash = sha(enc(vote))
+    else:
+        need(len(inner) == 2 and inner[0] == 2, "scheme")
+        info, seal, votes, seals = inner[1]
+        need(len(info) == 4 or len(info) == 5 and info[4] != 0, "vote information")
+        vote_epoch, voted, parent, vote_root = info[:4]
+        domain = "root-vote/" + signing["genesis"].hex()
+        vote_hash = sha(enc([signing["network"], domain] + info))
+    _, network, sealed, seal_epoch, seal_time, previous_hash, seal_root, _ = tagged(seal, 39005, 8)
+    need(parent == sealed and voted == sealed + 1 and d["orderedRound"] <= sealed < 2**64 - 1, "rounds")
+    need(vote_epoch == seal_epoch == d["oldEpoch"] and network == d["networkId"], "epoch or network")
+    need(vote_root == seal_root == d["handoffRoot"] and previous_hash == vote_hash and seal_time >= GENESIS_TIME, "statement")
+    seal_message = enc(Tag(39005, seal.value[:7] + [None]))
+    if signing["scheme"] == 1:
+        need(vote_time >= seal_time, "seal later than the vote")
+        quorum(prev, seal_message, votes)
+    else:
+        need(isinstance(seals, dict) and seals.keys() == votes.keys(), "signers of the seal")
+        quorum(prev, enc(["UNICITY_POS_VOTE", signing["network"], domain, vote_hash, seal_root, sealed]), votes)
+        quorum(prev, seal_message, seals)
+    need(endorsed == e["unsigned"] and endorsements.keys() == votes.keys(), "endorsement")
+    quorum(prev, endorsed, endorsements)
+
+
+def check_evidence(c):
+    raw = {k: bytes.fromhex(v) for k, v in c.items() if k not in ("name", "signing", "blockNumber", "blockTimestamp")}
+    signing = {"scheme": int(c["signing"]["scheme"]), "network": int(c["signing"]["network"]), "genesis": bytes.fromhex(c["signing"].get("genesis", ""))}
+    prev, e = decode_entry(raw["predecessor"]), decode_entry(raw["entry"])
+    check_successor(prev, e)
+    d = open_descriptor("checkpoint", e, raw["descriptor"])
 
     # H, the control state that holds it, and the root that commits both
-    record, control = dec(raw["record"]), dec(raw["control"])
-    assert sha(raw["record"]) == d["recordId"]
-    assert record[:4] == ["UNICITY_ORDERED_HANDOFF_RECORD", 1, d["networkId"], d["oldEpoch"]]
-    assert (record[6], record[7], record[8][2]) == ("commit", d["orderedRound"], d["activationRound"])
-    assert control[:4] == ["UNICITY_ROOT_HANDOFF_STATE", 1, d["networkId"], d["oldEpoch"]]
-    assert (control[6], control[7], control[8], control[10]) == ("committed", d["orderedRound"], raw["record"], d["blockHash"])
-    assert partition_root(raw["controlPath"], 0xffffffff, sha(raw["control"])) == d["handoffRoot"]
+    proof = dec(raw["commitProof"])
+    need(len(proof) == 6 and proof[0] == 2 and proof[5] is None, "commit proof")
+    r, m = proof[1], proof[2]
+    record, control = record_bytes(r), control_bytes(m)
+    assert (record, control, enc(proof[3])) == (raw["record"], raw["control"], raw["controlPath"]), "intermediate values"
+    need(sha(record) == d["recordId"] and r["Kind"] == "commit", "record")
+    need((r["Network"], r["Epoch"], r["OrderedRound"], r["ActivationRound"]) == (d["networkId"], d["oldEpoch"], d["orderedRound"], d["activationRound"]), "record")
+    need(all(len(r[k]) == 32 and r[k] != ZERO for k in ("FrozenID", "NextBodyID", "SuccessorTRHash")) and len(r["PredecessorBodyID"]) == 32, "record hashes")
+    need(all(m[k] == r[k] for k in ("Network", "Epoch", "Attempt", "OrderedRound", "PredecessorBodyID")), "control state of another record")
+    need(m["Phase"] == "committed" and m["RecordBytes"] == record and len(m["PreviousDigest"]) == 32 and m["FrozenParent"] == d["blockHash"], "control state")
+    need(partition_root(proof[3], 0xffffffff, sha(control)) == d["handoffRoot"], "control path")
+    check_certificate(proof[4], signing, prev, e, d)
 
     # the frozen EVM shard's leaf under the same root
-    conf, ir = dec(raw["shardConf"]), dec(raw["inputRecord"])
-    assert conf.number == 39008 and conf.value[1:5] == [d["networkId"], d["partitionId"], d["shardId"], 8]
-    assert sha(raw["shardConf"]) == d["shardConfHash"]
-    assert ir.number == 39002 and (ir.value[1], ir.value[4], ir.value[6], ir.value[7]) == (d["shardRound"], d["stateRoot"], d["timestamp"], d["blockHash"])
-    leaf = shard_root(raw["shardTreeCertificate"], d["shardId"], raw["inputRecord"], raw["trHash"], d["shardConfHash"])
-    assert partition_root(raw["unicityTreeCertificate"], d["partitionId"], leaf) == d["handoffRoot"]
+    conf, ir = tagged(raw["shardConf"], 39008, 5), tagged(raw["inputRecord"], 39002, 10)
+    need(sha(raw["shardConf"]) == d["shardConfHash"] and conf[1:5] == [d["networkId"], d["partitionId"], d["shardId"], 8], "configuration")
+    need((ir[1], ir[4], ir[6], ir[7]) == (d["shardRound"], d["stateRoot"], d["timestamp"], d["blockHash"]) and ir[3] != ir[4] and ir[5] is not None, "input record")
+    leaf = shard_root(raw["shardTreeCertificate"], d["shardId"], dec(raw["inputRecord"]), raw["trHash"], d["shardConfHash"])
+    need(partition_root(raw["unicityTreeCertificate"], d["partitionId"], leaf) == d["handoffRoot"], "shard path")
 
-    # the header of block N
+    # 10.8, the header of block N
+    need(keccak(raw["header"]) == d["blockHash"], "header")
     header = rlp_list(raw["header"])
-    assert keccak(raw["header"]) == d["blockHash"] and header[3] == d["stateRoot"]
-    assert (int.from_bytes(header[8], "big"), int.from_bytes(header[11], "big")) == (int(c["blockNumber"]), int(c["blockTimestamp"]))
-
-    # the outgoing quorum's certificate of one round: a vote of the round after the sealed one, the seal, and the endorsement of this entry
-    proof = dec(raw["commitProof"])
-    version, (vote, seal, votes), (endorsed, endorsements) = proof[4]
-    assert version == 3 and vote.number == 39007 and seal.number == 39005
-    _, voted, vote_epoch, _, parent, _ = vote.value
-    _, seal_network, sealed, seal_epoch, _, previous_hash, seal_root, none = seal.value
-    assert (seal_network, seal_epoch, vote_epoch, seal_root, none) == (d["networkId"], d["oldEpoch"], d["oldEpoch"], d["handoffRoot"], None)
-    assert parent == sealed and voted == sealed + 1 and sealed >= d["orderedRound"] and previous_hash == sha(enc(vote))
-    assert endorsed == e["unsigned"] and votes.keys() == endorsements.keys()
-    assert quorum(genesis, enc(seal), votes) and quorum(genesis, endorsed, endorsements)
+    need(len(header) > 11 and header[3] == d["stateRoot"], "header")
+    need(all(len(header[i]) <= 8 and header[i][:1] != b"\x00" for i in (8, 11)), "header integers")
+    return int.from_bytes(header[8], "big"), int.from_bytes(header[11], "big")
 
 
 # --- the vectors -------------------------------------------------------------------------------------------------------------------------------------
@@ -388,19 +468,21 @@ def main():
     for c in v["entries"]:
         prev, e = decode_entry(hx(c["predecessor"])), decode_entry(hx(c["unsigned"]))
         open_descriptor("checkpoint", e, hx(c["descriptor"]))
-        assert e["id"] == hx(c["entryId"]) and e["previousEntryId"] == prev["id"], c["name"]
-        assert (e["network"], e["epoch"]) == (prev["network"], prev["epoch"] + 1) and e["epochStart"] > prev["epochStart"], c["name"]
+        assert e["id"] == hx(c["entryId"]), c["name"]
         for s in c["signed"]:
             signed = decode_entry(hx(s))
-            assert signed["id"] == e["id"] and quorum(prev, e["unsigned"], signed["signatures"]), c["name"]
+            assert signed["id"] == e["id"], c["name"]
+            check_successor(prev, signed)
         assert len(set(c["signed"])) == 2
     for c in v["openRejections"]:
         expect(c, lambda: open_descriptor(c["profile"], decode_entry(hx(c["entry"])), hx(c["descriptor"])))
     for c in v["intentSummaries"]:
         expect(c, lambda: check_intent_summary(c["profile"], decode_entry(hx(c["entry"])), hx(c["predecessorBodyId"]), int(c["attempt"])))
-    genesis = decode_entry(hx(v["genesis"][0]["entry"]))
+    evidence = {c["name"]: c for c in v["evidence"]}
     for c in v["evidence"]:
-        check_evidence(c, genesis)
+        assert expect(c, lambda: check_evidence(c)) == (int(c["blockNumber"]), int(c["blockTimestamp"])), c["name"]
+    for c in v["evidenceRejections"]:
+        expect(c, lambda: check_evidence({**evidence[c["of"]], **c["replace"]}))
     print("utb-checkpoint vectors agree: " + ", ".join(f"{len(x)} {k}" for k, x in v.items() if isinstance(x, list) and k != "description"))
 
 

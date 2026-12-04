@@ -3,6 +3,7 @@ package checkpoint_test
 import (
 	"bytes"
 	"crypto"
+	"crypto/sha256"
 	"testing"
 	"time"
 
@@ -41,6 +42,11 @@ func rep32(b byte) (out [32]byte) {
 type fixture struct {
 	members  []utbchain.Member
 	genesis  *types.RootTrustBaseV2
+	previous *types.RootTrustBaseV2 // of the outgoing epoch: the genesis, or the entry of epoch 2
+	signing  votesig.Config         // of the outgoing epoch
+	epoch    uint64                 // the outgoing epoch
+	ordered  uint64                 // H's round
+	active   uint64                 // H's activation round
 	entry    *types.RootTrustBaseV2 // signed by the first three members
 	record   handoffstate.OrderedHandoffRecord
 	control  handoffstate.ControlState
@@ -48,10 +54,11 @@ type fixture struct {
 	root     []byte
 	evidence checkpoint.Evidence
 	desc     checkpoint.Descriptor
+	tweak    func(*rctypes.RoundInfo, *types.UnicitySeal) // changes the statement commitQC signs
 }
 
 func (f *fixture) trust() checkpoint.Trust {
-	return checkpoint.Trust{Profile: checkpoint.Checkpoint, Previous: f.genesis, Entry: f.entry, Signing: votesig.Config{Scheme: votesig.SchemeLegacy, Network: network, UTB: true}}
+	return checkpoint.Trust{Profile: checkpoint.Checkpoint, Previous: f.previous, Entry: f.entry, Signing: f.signing}
 }
 
 func facts(members []utbchain.Member, epoch, start uint64, stateHash []byte) utb.SuccessorFacts {
@@ -106,7 +113,12 @@ type options struct {
 	control    func(*handoffstate.ControlState)
 	aggregator byte // changes another shard's state, and with it the root
 	activation uint64
+	scheme2    bool // the handoff out of epoch 2, whose certificates use signing scheme 2
+	sharded    bool // the frozen shard is the half 1 of its partition, so its shard path has a step. No handoff of today has such a shard.
 }
+
+// rootGenesis is the identity scheme 2 signatures are bound to.
+var rootGenesis = sha256.Sum256([]byte("utb-checkpoint test genesis"))
 
 func newFixtureOf(t *testing.T, o options) *fixture {
 	t.Helper()
@@ -117,6 +129,12 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 	marker := checkpoint.GenesisStateHash()
 	f := &fixture{members: utbchain.Committee(t)}
 	f.genesis = build(t, nil, facts(f.members, 1, 1, marker[:]))
+	f.previous, f.epoch, f.ordered, f.active = f.genesis, 1, orderedRound, activation
+	f.signing = votesig.Config{Scheme: votesig.SchemeLegacy, Network: network, UTB: true}
+	if o.scheme2 {
+		f.previous, f.epoch, f.ordered, f.active = newFixture(t).entry, 2, orderedRound+400, activation+400
+		f.signing.Scheme, f.signing.Genesis = votesig.SchemeDomainBound, rootGenesis
+	}
 
 	frozen := word.Keccak(header)
 	conf := shardConf(f.members, evmPartition, types.ShardID{}, checkpoint.EVMPartitionType)
@@ -125,6 +143,10 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 	}
 	left, right := types.ShardID{}.Split()
 	confs := []*types.PartitionDescriptionRecord{conf, shardConf(f.members, 3, left, 7), shardConf(f.members, 3, right, 7)}
+	if o.sharded {
+		conf.ShardID = right
+		confs = append(confs, shardConf(f.members, evmPartition, left, 7))
+	}
 
 	f.states = storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{}, Changed: storage.ShardSet{}}
 	var evm *storage.ShardInfo
@@ -141,9 +163,9 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 	}
 	trHash, err := evm.TR.Hash()
 	require.NoError(t, err)
-	f.record = handoffstate.OrderedHandoffRecord{Network: network, Epoch: 1, Attempt: 2, OrderedRound: orderedRound, ActivationRound: activation,
+	f.record = handoffstate.OrderedHandoffRecord{Network: network, Epoch: f.epoch, Attempt: 2, OrderedRound: f.ordered, ActivationRound: f.active,
 		PredecessorBodyID: rep(0x61), FrozenID: rep(0x62), NextBodyID: rep(0x63), SuccessorTRHash: trHash, Kind: "commit"}
-	f.control = handoffstate.ControlState{Network: network, Epoch: 1, Attempt: 2, OrderedRound: orderedRound, PredecessorBodyID: rep(0x61), Phase: "committed",
+	f.control = handoffstate.ControlState{Network: network, Epoch: f.epoch, Attempt: 2, OrderedRound: f.ordered, PredecessorBodyID: rep(0x61), Phase: "committed",
 		RecordBytes: f.record.Bytes(), PreviousDigest: rep(0x64), FrozenParent: bytes.Clone(frozen[:])}
 	if o.control != nil {
 		o.control(&f.control)
@@ -153,49 +175,72 @@ func newFixtureOf(t *testing.T, o options) *fixture {
 	require.NoError(t, err)
 	f.root = tree.RootHash()
 
-	f.desc, err = checkpoint.New(entryID(t, f.genesis), f.record, f.root, conf.PartitionID, types.ShardID{}, evm.ShardConfHash, evm.IR)
+	f.desc, err = checkpoint.New(entryID(t, f.previous), f.record, f.root, conf.PartitionID, conf.ShardID, evm.ShardConfHash, evm.IR)
 	require.NoError(t, err)
 	if o.activation != 0 { // the entry and its descriptor, but not H
 		f.desc.ActivationRound = o.activation
 	}
 	hash, err := f.desc.Hash()
 	require.NoError(t, err)
-	f.entry = sign(t, build(t, f.genesis, facts(f.members, 2, f.desc.ActivationRound, hash[:])), f.members[:3]...)
+	f.entry = sign(t, build(t, f.previous, facts(f.members, f.epoch+1, f.desc.ActivationRound, hash[:])), f.members[:3]...)
 
 	controlPath, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
 	partitionPath, err := tree.Certificate(evmPartition)
 	require.NoError(t, err)
-	shardPath, err := shardTrees[evmPartition].Certificate(types.ShardID{})
+	shardPath, err := shardTrees[evmPartition].Certificate(conf.ShardID)
 	require.NoError(t, err)
 	raw, err := f.desc.Encode()
 	require.NoError(t, err)
 	f.evidence = checkpoint.Evidence{Descriptor: raw, Config: conf, InputRecord: evm.IR, TRHash: trHash, ShardTree: shardPath, UnicityTree: partitionPath, Header: header,
 		Commit: handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: f.record, Control: f.control, ControlPath: controlPath,
-			CommitQC: f.commitQC(t, f.entry, orderedRound, certifiedAt+7, f.members[:3]...)}}
+			CommitQC: f.commitQC(t, f.entry, f.ordered, certifiedAt+7, f.members[:3]...)}}
 	return f
 }
 
 // commitQC is the old quorum's certificate of the round after sealed, which commits sealed, with the endorsement of entry by the same signers.
 func (f *fixture) commitQC(t *testing.T, entry *types.RootTrustBaseV2, sealed, stamp uint64, signers ...utbchain.Member) *rctypes.QuorumCert {
 	t.Helper()
-	vote := &rctypes.RoundInfo{Version: 1, RoundNumber: sealed + 1, ParentRoundNumber: sealed, Epoch: 1, Timestamp: stamp, CurrentRootHash: f.root}
+	vote := &rctypes.RoundInfo{Version: 1, RoundNumber: sealed + 1, ParentRoundNumber: sealed, Epoch: f.epoch, Timestamp: stamp, CurrentRootHash: f.root}
+	seal := &types.UnicitySeal{Version: 1, NetworkID: network, RootChainRoundNumber: sealed, Epoch: f.epoch, Timestamp: stamp, Hash: f.root}
+	if f.tweak != nil {
+		f.tweak(vote, seal)
+	}
 	voteHash, err := vote.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	seal := &types.UnicitySeal{Version: 1, NetworkID: network, RootChainRoundNumber: sealed, Epoch: 1, Timestamp: stamp, Hash: f.root, PreviousHash: voteHash}
-	message, err := seal.SigBytes()
-	require.NoError(t, err)
+	seal.PreviousHash = voteHash
 	unsigned, err := entry.SigBytes()
 	require.NoError(t, err)
-	qc := &rctypes.QuorumCert{VoteInfo: vote, LedgerCommitInfo: seal, Signatures: map[string]hex.Bytes{}, Envelope: votesig.EnvelopeUTB,
-		UTB: &rctypes.UTBCertificate{Unsigned: unsigned, Signatures: map[string]hex.Bytes{}}}
-	for _, m := range signers {
-		qc.Signatures[m.ID], err = m.Signer.SignBytes(message)
+	qc := &rctypes.QuorumCert{VoteInfo: vote, LedgerCommitInfo: seal, Envelope: votesig.EnvelopeUTB, UTB: &rctypes.UTBCertificate{Unsigned: unsigned}}
+	var preimage []byte
+	if f.signing.Scheme == votesig.SchemeDomainBound {
+		info := votesig.VoteInfo{Epoch: vote.Epoch, Round: vote.RoundNumber, Parent: vote.ParentRoundNumber, Exec: [32]byte(vote.CurrentRootHash), Timestamp: vote.Timestamp}
+		h, err := f.signing.VoteInfoHash(info)
 		require.NoError(t, err)
-		qc.UTB.Signatures[m.ID], err = m.Signer.SignBytes(unsigned)
+		seal.PreviousHash, qc.Scheme = h[:], votesig.SchemeDomainBound
+		preimage, err = f.signing.VotePreimage(info, votesig.Commit{Hash: seal.Hash, Round: seal.RootChainRoundNumber})
 		require.NoError(t, err)
 	}
+	message, err := seal.SigBytes()
+	require.NoError(t, err)
+	qc.UTB.Signatures = signatures(t, unsigned, signers...)
+	if preimage != nil {
+		qc.Signatures, qc.SealSignatures = signatures(t, preimage, signers...), signatures(t, message, signers...)
+	} else {
+		qc.Signatures = signatures(t, message, signers...)
+	}
 	return qc
+}
+
+func signatures(t *testing.T, message []byte, signers ...utbchain.Member) map[string]hex.Bytes {
+	t.Helper()
+	out := map[string]hex.Bytes{}
+	for _, m := range signers {
+		sig, err := m.Signer.SignBytes(message)
+		require.NoError(t, err)
+		out[m.ID] = sig
+	}
+	return out
 }
 
 func rlpHead(short, long byte, n int) []byte {

@@ -13,11 +13,16 @@ Shared vectors for the checkpoint descriptor that a signed trust-base entry name
 | `entries` | get `entryId` from `unsigned`, open `descriptor` against it, and verify both `signed` forms against `predecessor` with the same `entryId` |
 | `openRejections` | refuse the pair of `entry` (unsigned) and `descriptor` under `profile`; each descriptor decodes |
 | `intentSummaries` | check the old meaning of the field under `profile`, accepting it only where there is no `reason` |
-| `evidence` | verify from the entry to block number and time, as in section 5 of the specification |
+| `evidence` | verify from the entry to block number and time, as in sections 5 and 10 of the specification. `signing` and `predecessor` are what the verifier has authenticated itself |
+| `evidenceRejections` | refuse the case `of` after its values are replaced by those in `replace` |
 
-A refusal is what counts. `reason` says which rule the case breaks, and each case breaks one: `encoding`, `domain`, `version`, `length`, `value`, `profile`, `entry`.
+A refusal is what counts. `reason` says which rule the case breaks, and each case breaks one: `encoding`, `domain`, `version`, `length`, `value`, `profile`, `entry`, `evidence`.
 
-`evidence` has the parts of a proof as separate values: `record` and `control` are the preimages of the record ID and of the control leaf, and `commitProof` is the CBOR of bft-core's `OldCommitProof`. The outgoing epoch is the genesis epoch, whose certificates use signing scheme 1.
+The JSON names of the descriptor's fields are the names in the specification, with two exceptions: `shardRound` is `IR.roundNumber` and `stateRoot` is `IR.hash`. `partitionId` and `shardId` are `evmPartitionID` and `shardIDBytes`, `blockHash` and `timestamp` are those of IR.
+
+In `evidence`, `commitProof` is the value of section 10.10. `record`, `control` and `controlPath` are contained in it and are there to compare intermediate results.
+
+The endorsement in the certificate has today's form. [#1493](https://github.com/ristik/bft-core/issues/1493) will change it, and with it `commitProof`. The descriptors, entries, EntryIDs and tree paths stay.
 
 ```sh
 python3 testvectors/utb-checkpoint/check.py                                        # second implementation, standard library only

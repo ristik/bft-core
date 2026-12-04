@@ -29,7 +29,7 @@ const (
 
 	fieldCount      = 17
 	hashLen         = sha256.Size
-	maxShardIDBytes = 33 // 256 bits and the end marker
+	maxShardIDBytes = 33 // the bits, a one bit as the end marker, and zeros to the byte: at most 263 bits
 )
 
 // The reasons a descriptor is refused, in the order they are looked for.
