@@ -68,6 +68,10 @@ cleanup() {
     fi
     sudo -n rm -f -- "$work/captcha-fixture" || status=1
     printf '%s\n' "$status" > "$evidence/exit-status"
+    if ! (cd "$evidence" && sudo -n find . -type f ! -name SHA256SUMS -print0 | sort -z | sudo -n xargs -0 sha256sum > SHA256SUMS); then
+        status=1
+        printf '%s\n' "$status" > "$evidence/exit-status"
+    fi
     exit "$status"
 }
 trap cleanup EXIT

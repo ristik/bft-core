@@ -18,7 +18,7 @@ import time
 from handoff_ops import Wrapper, plan_identity
 from rehearse import Rehearsal
 from vr_recover import Recovery
-from vr_reject import OUT_CLOSED, decode_output, decode_record
+from vr_reject import OUT_CLOSED, OUT_PUBLISHED, decode_output, decode_record
 
 nodes = range(1, 5)
 abort_round_slack = 8
@@ -393,7 +393,12 @@ def fresh_primary(rec, freeze, abort):
         save("fresh-primary/session-closed.json", until("the aborted result's SessionClosed in finalized EVM state", closed, 180))
         _, successor = until("the new primary's committed Freeze", lambda: captured(cap, "freeze"), 740)
         assert successor["stagedResult"] != result and int(successor["stagedResult"], 16), successor
-        assert successor["nextBodyId"] != freeze["nextBodyId"] and successor["stagedBody"] != freeze["stagedBody"], successor
+        assert successor["nextBodyId"] != freeze["nextBodyId"] and successor["assignmentId"] != freeze["assignmentId"], successor
+        calldata = rehearsal.cast_run("calldata", "output(bytes32)", successor["stagedResult"])
+        parent = {"blockHash": "0x" + successor["frozenParent"], "requireCanonical": True}
+        output = decode_output(rpc(1, "eth_call", {"to": registry, "data": calldata}, parent))
+        assert output["state"] == OUT_PUBLISHED, output
+        save("fresh-primary/published.json", output)
         gate.unlink()
         event("commit-gate-released", attempt=attempt)
         _, commit = until("the fresh primary's independently verified Commit", lambda: captured(cap, "commit"), 45)
@@ -405,7 +410,8 @@ def fresh_primary(rec, freeze, abort):
 
         verify_utb(commit, "fresh-primary")
         payment("fresh-primary")
-        event("fresh-primary-pass", closed=result, fresh=successor["stagedResult"], entry=commit["utbEntryId"])
+        event("fresh-primary-pass", closed=result, fresh=successor["stagedResult"], assignment=successor["assignmentId"],
+              entry=commit["utbEntryId"])
     finally:
         cap.close()
         save("fresh-primary/capture-errors.json", {str(key): value for key, value in cap.errors.items()})
@@ -492,6 +498,7 @@ def exact_recovery(rec, committee_available):
             candidate = successor["candidate"]
             authorization = primary["candidate"]["Authorization"]
             assert candidate["Identities"] == authorization["k"] and candidate["Authorization"] == authorization, candidate
+            assert base64.b64decode(candidate["ReplacedAssignment"]) == bytes.fromhex(primary["assignmentId"][2:]), candidate
             assert successor["orderedRound"] > protected["committedRound"], (successor, protected)
             gate.unlink()
             _, commit = until("the next exact recovery's verified Commit", lambda: captured(retry, "commit"), 45)

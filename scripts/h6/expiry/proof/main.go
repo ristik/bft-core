@@ -224,7 +224,12 @@ func capture(snapshot, trust, kind string, attempt uint64, output string) error 
 		if err != nil {
 			return fmt.Errorf("decode the Freeze's authenticated candidate: %w", err)
 		}
+		assignmentID, err := c.AssignmentID()
+		if err != nil {
+			return fmt.Errorf("derive the Freeze's assignment: %w", err)
+		}
 		out["candidate"] = c
+		out["assignmentId"] = fmt.Sprintf("0x%x", assignmentID)
 	}
 	closed := []string{}
 	for _, record := range records {
