@@ -149,7 +149,7 @@ func (w *FrontierWorker) migrate(ctx context.Context) error {
 				stopped = fmt.Errorf("height %d: %w", r.Height, err)
 				break
 			}
-			if n := reader.ensureCopies(ctx, availability, down, r, rec, false); n < replicaCopies {
+			if n := reader.ensureCopies(ctx, availability, down, r, rec); n < replicaCopies {
 				stopped = fmt.Errorf("%w: height %d: %d of %d current replicas hold a verified copy, two required", frontier.ErrAcknowledgment, r.Height, n, len(w.Replicas))
 				break
 			}

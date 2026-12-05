@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 )
 
@@ -58,11 +60,11 @@ func TestArchiveAuditResumesDurableCursorAndAge(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 2, sweep.Through)
 	require.EqualValues(t, 4, sweep.End, "new coverage does not move the end of a started sweep")
-	status, err := archiveAuditStatus(reopened, f, now)
+	status, err := archiveAuditStatus(ctx, reopened, f, x.f.context, x.f.limits, now)
 	require.NoError(t, err)
 	require.Equal(t, &ArchiveAuditStatus{OldestUncheckedHeight: 3, TrackingAgeSeconds: 18}, status)
 	require.NoError(t, reopened.SaveArchiveAudit(sweep, 4, now))
-	status, err = archiveAuditStatus(reopened, f, now)
+	status, err = archiveAuditStatus(ctx, reopened, f, x.f.context, x.f.limits, now)
 	require.NoError(t, err)
 	age := uint64(18)
 	require.Equal(t, &ArchiveAuditStatus{OldestUncheckedHeight: 1, OldestUncheckedAgeSeconds: &age, TrackingAgeSeconds: 18}, status)
@@ -71,6 +73,76 @@ func TestArchiveAuditResumesDurableCursorAndAge(t *testing.T) {
 	x.worker.Log = slog.New(slog.NewTextHandler(&log, nil))
 	x.worker.runAudit(ctx, replicaReader{}) // log the durable state without reading more replicas
 	require.Regexp(t, `oldestUncheckedHeight=1 oldestUncheckedAgeSeconds=[0-9]+ `, log.String())
+}
+
+type slowAuditReplica struct {
+	shardnode.EvidenceHost
+	id peer.ID
+}
+
+func (h slowAuditReplica) CreateStream(ctx context.Context, id peer.ID, protocol string) (libp2pnetwork.Stream, error) {
+	if id == h.id {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return h.EvidenceHost.CreateStream(ctx, id, protocol)
+}
+
+func TestArchiveAuditOneRecordProgressesWithStalledAcknowledger(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		loseLocal bool
+	}{{name: "local copy"}, {name: "recover local copy", loseLocal: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newTwoOfThree(t, 1, [3]bool{true, true, true}, [3]bool{})
+			require.NoError(t, x.worker.Advance(t.Context(), 1))
+			anchor := x.anchor(t)
+			slow, err := peer.Decode(anchor.Acks[0].Replica)
+			require.NoError(t, err)
+			r := x.worker.replicaReader()
+			r.host = slowAuditReplica{EvidenceHost: x.sender, id: slow}
+			if tc.loseLocal {
+				forget(t, x.local, anchor.Subject)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), archiveAuditBudget)
+			defer cancel()
+			require.NoError(t, x.worker.audit(ctx, r, new(ReadBackCache)))
+			status, err := x.worker.archiveAuditStatus(t.Context(), time.Now())
+			require.NoError(t, err)
+			require.NotNil(t, status.OldestUncheckedAgeSeconds, "the one-record sweep completed")
+			_, err = x.local.GetExact(anchor.Subject, anchor.Acks[0].ManifestDigest)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestArchiveAuditDetectsSidecarAheadOfRestoredJournal(t *testing.T) {
+	ctx := t.Context()
+	x := newTwoOfThree(t, 4, [3]bool{true, true, true}, [3]bool{})
+	require.NoError(t, x.worker.Advance(ctx, 2))
+	stale, err := x.f.store.LoadFrontier(ctx, x.f.context, x.f.limits)
+	require.NoError(t, err)
+	backup, err := os.ReadFile(x.f.path)
+	require.NoError(t, err)
+	require.NoError(t, x.worker.Advance(ctx, 2))
+	require.NoError(t, x.worker.audit(ctx, x.worker.replicaReader(), new(ReadBackCache)))
+	status, err := archiveAuditStatus(ctx, x.f.store, stale, x.f.context, x.f.limits, time.Now())
+	require.NoError(t, err, "a stale frontier read resolves on reload")
+	require.NotNil(t, status.OldestUncheckedAgeSeconds)
+
+	require.NoError(t, x.f.store.Close())
+	require.NoError(t, os.WriteFile(x.f.path, backup, 0o600))
+	reopened, err := configuredprogress.OpenConfiguredV2(x.f.path, configuredprogress.Settings{Retain: 16})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reopened.Close() })
+	require.NoError(t, reopened.EnableJournal(ctx, x.f.context, x.f.limits))
+	x.f.store = reopened
+	x.enable(t, x.sender, []int{0, 1, 2}, testPolicyDigest)
+	require.ErrorIs(t, x.worker.audit(ctx, x.worker.replicaReader(), new(ReadBackCache)), configuredprogress.ErrArchiveAuditAhead)
+	op, err := ReadOperatorStatus(ctx, reopened, x.f.context, x.f.limits, x.local, x.f.subject, x.peers, 0, nil, nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, op.ArchiveAudit)
+	require.Contains(t, op.ArchiveAudit.Error, "sweep ends at 4, verified frontier is 2")
 }
 
 type waitingAuditHost struct {

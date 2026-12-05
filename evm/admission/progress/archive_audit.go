@@ -3,6 +3,7 @@ package configuredprogress
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -13,6 +14,9 @@ import (
 
 var archiveAuditBucket = []byte("archive-audit")
 var archiveAuditCursorKey = []byte("cursor")
+
+// ErrArchiveAuditAhead reports a sweep whose end is above the journal's verified frontier.
+var ErrArchiveAuditAhead = errors.New("archive audit sidecar is ahead of the execution journal")
 
 // An audit fsync must not hold the journal's write lock while new coverage is committed.
 type archiveAuditStorage struct {
@@ -70,12 +74,19 @@ type ArchiveAuditProgress struct {
 // ReadArchiveAudit reads the cursor and the last audit time of the next promise.
 // The supplied snapshot is a verified frontier read. A concurrent audit may be ahead of it.
 func (s *Store) ReadArchiveAudit(f FrontierSnapshot, now time.Time) (ArchiveAuditProgress, error) {
-	if f.Anchor == nil || f.CoverageBase == nil || f.Anchor.Height <= f.CoverageBase.Height {
-		return ArchiveAuditProgress{}, nil
+	path := s.db.Path() + ".archive-audit"
+	var base, tip uint64
+	if f.Anchor != nil {
+		tip = f.Anchor.Height
 	}
-	base, tip := f.CoverageBase.Height, f.Anchor.Height
-	out := ArchiveAuditProgress{Through: base, End: tip, TrackingSince: now, base: *f.CoverageBase, needsSave: true}
-	db, err := s.audit.open(s.db.Path() + ".archive-audit")
+	var out ArchiveAuditProgress
+	if f.CoverageBase != nil && tip > f.CoverageBase.Height {
+		base = f.CoverageBase.Height
+		out = ArchiveAuditProgress{Through: base, End: tip, TrackingSince: now, base: *f.CoverageBase, needsSave: true}
+	} else if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	db, err := s.audit.open(path)
 	if err != nil {
 		return out, err
 	}
@@ -89,6 +100,12 @@ func (s *Store) ReadArchiveAudit(f FrontierSnapshot, now time.Time) (ArchiveAudi
 			return ErrUntrusted
 		}
 		through, end := binary.BigEndian.Uint64(raw[:8]), binary.BigEndian.Uint64(raw[8:16])
+		if end > tip {
+			return fmt.Errorf("%w: sweep ends at %d, verified frontier is %d", ErrArchiveAuditAhead, end, tip)
+		}
+		if out.End == 0 {
+			return nil
+		}
 		coverHeight := binary.BigEndian.Uint64(raw[24:32])
 		if coverHeight != out.base.Height || [32]byte(raw[32:]) != out.base.Hash {
 			out.reset = true
@@ -96,10 +113,6 @@ func (s *Store) ReadArchiveAudit(f FrontierSnapshot, now time.Time) (ArchiveAudi
 		}
 		if through < base || through > end {
 			return ErrUntrusted
-		}
-		if end > tip {
-			out = ArchiveAuditProgress{} // this caller saw an older frontier snapshot
-			return nil
 		}
 		out.TrackingSince = time.Unix(int64(binary.BigEndian.Uint64(raw[16:])), 0)
 		if through < end {

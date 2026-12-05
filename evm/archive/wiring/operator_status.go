@@ -148,15 +148,19 @@ func ReadOperatorStatus(ctx context.Context, journal *configuredprogress.Store, 
 	out.Journal = JournalUsage{CandidatesUsed: len(image.Candidates), CandidatesCap: limits.Candidates,
 		ObservationsUsed: len(image.Observations), ObservationsCap: limits.Observations,
 		BytesUsed: image.Bytes, BytesCap: limits.Bytes}
+	var auditFrontier configuredprogress.FrontierSnapshot
+	if image.Frontier != nil {
+		auditFrontier = *image.Frontier
+	}
+	out.ArchiveAudit, err = archiveAuditStatus(ctx, journal, auditFrontier, journalContext, limits, time.Now())
+	if err != nil {
+		out.ArchiveAudit = &ArchiveAuditStatus{Error: err.Error()}
+	}
 	if image.Frontier != nil && image.Frontier.Anchor != nil {
 		a := image.Frontier.Anchor
 		out.PruneFrontier = &BlockPin{Height: a.Height, Hash: fmt.Sprintf("0x%x", a.Subject.BlockHash),
 			StateRoot: fmt.Sprintf("0x%x", a.StateRoot), RootEpoch: a.Epoch, RootRound: a.Round}
 		out.CertifiedTip = cloneHigherPin(out.CertifiedTip, out.PruneFrontier)
-		out.ArchiveAudit, err = archiveAuditStatus(journal, *image.Frontier, time.Now())
-		if err != nil {
-			out.ArchiveAudit = &ArchiveAuditStatus{Error: err.Error()}
-		}
 	}
 	if image.RestoreBase != nil {
 		a := image.RestoreBase

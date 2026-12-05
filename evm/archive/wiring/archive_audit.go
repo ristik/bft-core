@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/archive/frontier"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 )
@@ -15,6 +16,8 @@ const (
 	archiveAuditBudget = 500 * time.Millisecond
 	archiveAuditBatch  = 8
 	archiveAuditLimit  = 64 // bound local reads as well as network time
+	archiveAuditRead   = archiveAuditBudget / 4
+	archiveAuditExtra  = archiveAuditBudget / 2
 )
 
 func (w *FrontierWorker) runAudit(parent context.Context, replicas replicaReader) {
@@ -24,14 +27,14 @@ func (w *FrontierWorker) runAudit(parent context.Context, replicas replicaReader
 	if w.Log == nil || parent.Err() != nil {
 		return
 	}
-	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
-		w.Log.WarnContext(parent, "archive audit waiting", "err", err)
-	}
 	now := time.Now()
 	if now.Sub(w.lastAuditLog) < time.Minute {
 		return
 	}
 	w.lastAuditLog = now
+	if err != nil {
+		w.Log.WarnContext(parent, "archive audit waiting", "err", err)
+	}
 	statusCtx, stopStatus := context.WithTimeout(parent, 100*time.Millisecond)
 	defer stopStatus()
 	status, err := w.archiveAuditStatus(statusCtx, now)
@@ -53,29 +56,33 @@ func (w *FrontierWorker) audit(ctx context.Context, reader replicaReader, readBa
 	if err != nil {
 		return err
 	}
-	state, err := w.Journal.ReadArchiveAudit(f, time.Now())
+	state, err := readArchiveAuditFresh(ctx, w.Journal, f, w.Context, w.Limits, time.Now())
 	if err != nil || state.End == 0 {
 		return err
 	}
-	checked, checkErr := w.auditRecords(ctx, reader, readBacks, state)
+	checked, repairs, checkErr := w.auditRecords(ctx, reader, readBacks, state)
 	// Make the verified prefix durable even if the remaining checks ran out of time.
-	return errors.Join(checkErr, w.Journal.SaveArchiveAudit(state, checked, time.Now()))
+	saveErr := w.Journal.SaveArchiveAudit(state, checked, time.Now())
+	if saveErr == nil {
+		reader.repairExtraCopies(ctx, repairs)
+	}
+	return errors.Join(checkErr, saveErr)
 }
 
 func (w *FrontierWorker) auditRecords(ctx context.Context, reader replicaReader, readBacks *ReadBackCache,
-	state configuredprogress.ArchiveAuditProgress) (uint64, error) {
+	state configuredprogress.ArchiveAuditProgress) (uint64, []auditRepair, error) {
 	readable := reader.readable()
-	availability := ReplicaAvailability{Context: ctx, Host: reader.host, Replicas: readable, Limits: reader.limits, ReadBacks: readBacks}
 	binding := CertifiedBinding{Context: w.Context, Subject: w.Subject}
 	down := make(map[peer.ID]bool)
+	var repairs []auditRepair
 	checked, end := state.Through, state.Through+min(state.End-state.Through, archiveAuditLimit)
 	for checked < end {
 		if err := ctx.Err(); err != nil {
-			return checked, err
+			return checked, repairs, err
 		}
 		page, err := w.Journal.LoadCoverage(ctx, w.Context, w.Limits, checked, int(min(end-checked, archiveAuditBatch)))
 		if err != nil || len(page) == 0 {
-			return checked, err
+			return checked, repairs, err
 		}
 		if readBacks != nil && len(page) > 1 {
 			// Use part of the audit budget for prefetch. A slow or old peer and a
@@ -85,24 +92,138 @@ func (w *FrontierWorker) auditRecords(ctx context.Context, reader replicaReader,
 			for _, r := range page {
 				blocks = append(blocks, r.Subject.BlockHash)
 			}
-			readBackRun(batchCtx, readBacks, reader.host, readable, w.Subject, blocks, [32]byte{}, reader.limits)
+			var available []peer.ID
+			for _, id := range readable {
+				if !down[id] {
+					available = append(available, id)
+				}
+			}
+			readBackRun(batchCtx, readBacks, reader.host, available, w.Subject, blocks, [32]byte{}, reader.limits)
 			cancel()
 		}
 		for _, r := range page {
 			if err := ctx.Err(); err != nil {
-				return checked, err
+				return checked, repairs, err
 			}
-			rec, err := reader.promisedMaterial(ctx, binding, r)
+			extra, err := reader.auditCopies(ctx, binding, r, readable, down, readBacks)
 			if err != nil {
-				return checked, fmt.Errorf("checking archive height %d: %w", r.Height, errors.Join(err, ctx.Err()))
+				return checked, repairs, fmt.Errorf("checking archive height %d: %w", r.Height, errors.Join(err, ctx.Err()))
 			}
-			if reader.ensureCopies(ctx, availability, down, r, rec, true) < replicaCopies {
-				return checked, fmt.Errorf("checking archive height %d: %w", r.Height, errors.Join(frontier.ErrUnavailable, ctx.Err()))
-			}
+			repairs = append(repairs, extra...)
 			checked = r.Height
+			if deadline, ok := ctx.Deadline(); ok && len(repairs) > 0 && time.Until(deadline) <= archiveAuditExtra {
+				return checked, repairs, nil // save the verified prefix before using the tail for backfill
+			}
 		}
 	}
-	return checked, nil
+	return checked, repairs, nil
+}
+
+type auditRepair struct {
+	replica peer.ID
+	promise frontier.Record
+}
+
+// auditCopies reads the holders in parallel so a stalled acknowledger cannot monopolize
+// the pass. It repairs up to two copies now and returns optional repairs for later.
+func (rdr replicaReader) auditCopies(ctx context.Context, binding CertifiedBinding, r frontier.Record,
+	readable []peer.ID, down map[peer.ID]bool, cache *ReadBackCache) ([]auditRepair, error) {
+	want := r.Acks[0].ManifestDigest
+	rec, _ := rdr.store.GetExact(r.Subject, want)
+	restoreLocal := rec == nil
+	type readResult struct {
+		id      peer.ID
+		record  *archive.Record
+		timeout bool
+	}
+	results := make(chan readResult, len(readable))
+	var copies, pending int
+	held := make(map[peer.ID]bool, len(readable))
+	if !restoreLocal {
+		for _, id := range readable {
+			if cache.holds(id, r.Subject, want) {
+				held[id] = true
+				copies++
+			}
+		}
+	}
+	for _, id := range readable {
+		if down[id] || held[id] || copies >= replicaCopies {
+			continue
+		}
+		pending++
+		go func() {
+			attempt, cancel := context.WithTimeout(ctx, archiveAuditRead)
+			defer cancel()
+			got, _ := readReplica(attempt, rdr.host, id, r.Subject, want, rdr.limits)
+			results <- readResult{id: id, record: got, timeout: errors.Is(attempt.Err(), context.DeadlineExceeded)}
+		}()
+	}
+	for range pending {
+		got := <-results
+		if got.record != nil {
+			held[got.id] = true
+			copies++
+			if rec == nil {
+				rec = got.record
+			}
+		} else if got.timeout {
+			down[got.id] = true
+		}
+	}
+	if rec == nil {
+		return nil, frontier.ErrUnavailable
+	}
+	digest, err := archive.ManifestDigest(r.Subject, rec)
+	if err != nil || digest != want || binding.VerifyCertified(r, rec) != nil {
+		return nil, frontier.ErrInvalid
+	}
+	if restoreLocal {
+		if err := putExact(rdr.store, r.Subject, rec); err != nil {
+			return nil, err
+		}
+	}
+	var extra []auditRepair
+	for _, id := range rdr.replicas {
+		if held[id] || down[id] {
+			continue
+		}
+		if copies >= replicaCopies {
+			extra = append(extra, auditRepair{id, r})
+			continue
+		}
+		attempt, cancel := context.WithTimeout(ctx, archiveAuditBudget/2)
+		err := PutAndReadBack(attempt, rdr.host, id, r.Subject, rec, rdr.limits)
+		cancel()
+		if err == nil {
+			copies++
+		} else {
+			down[id] = true
+		}
+	}
+	if copies < replicaCopies {
+		return nil, frontier.ErrUnavailable
+	}
+	return extra, nil
+}
+
+func (rdr replicaReader) repairExtraCopies(ctx context.Context, repairs []auditRepair) {
+	down := make(map[peer.ID]bool)
+	for _, repair := range repairs {
+		if ctx.Err() != nil {
+			return
+		}
+		if down[repair.replica] {
+			continue
+		}
+		r := repair.promise
+		rec, err := rdr.store.GetExact(r.Subject, r.Acks[0].ManifestDigest)
+		if err != nil {
+			continue
+		}
+		err = PutAndReadBack(ctx, rdr.host, repair.replica, r.Subject, rec, rdr.limits)
+		down[repair.replica] = err != nil
+	}
 }
 
 type ArchiveAuditStatus struct {
@@ -112,8 +233,22 @@ type ArchiveAuditStatus struct {
 	Error                     string  `json:"error,omitempty"`
 }
 
-func archiveAuditStatus(journal *configuredprogress.Store, f configuredprogress.FrontierSnapshot, now time.Time) (*ArchiveAuditStatus, error) {
+func readArchiveAuditFresh(ctx context.Context, journal *configuredprogress.Store, f configuredprogress.FrontierSnapshot,
+	journalContext configuredprogress.Context, limits configuredprogress.JournalLimits, now time.Time) (configuredprogress.ArchiveAuditProgress, error) {
 	state, err := journal.ReadArchiveAudit(f, now)
+	if !errors.Is(err, configuredprogress.ErrArchiveAuditAhead) {
+		return state, err
+	}
+	fresh, loadErr := journal.LoadFrontier(ctx, journalContext, limits)
+	if loadErr != nil {
+		return state, errors.Join(err, loadErr)
+	}
+	return journal.ReadArchiveAudit(fresh, now)
+}
+
+func archiveAuditStatus(ctx context.Context, journal *configuredprogress.Store, f configuredprogress.FrontierSnapshot,
+	journalContext configuredprogress.Context, limits configuredprogress.JournalLimits, now time.Time) (*ArchiveAuditStatus, error) {
+	state, err := readArchiveAuditFresh(ctx, journal, f, journalContext, limits, now)
 	if err != nil || state.End == 0 {
 		return nil, err
 	}
@@ -131,5 +266,5 @@ func (w *FrontierWorker) archiveAuditStatus(ctx context.Context, now time.Time) 
 	if err != nil {
 		return nil, err
 	}
-	return archiveAuditStatus(w.Journal, f, now)
+	return archiveAuditStatus(ctx, w.Journal, f, w.Context, w.Limits, now)
 }

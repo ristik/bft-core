@@ -545,13 +545,9 @@ func (rdr replicaReader) readable() []peer.ID {
 	return out
 }
 
-// ensureCopies counts the configured replicas holding a verified copy of the position after repairing what it can. It keeps going past two:
-// the acknowledgers come first, so the two copies pruning needs are restored before the optional third, and a replica that returns after
-// pruning is backfilled by the same bounded sweep. Callers need only replicaCopies. A failed replica is rewritten from the local record;
-// down collects the replicas that failed both the read and the rewrite, for the rest of the pass. A retired replica (dropped, or outside
-// the configured set) is neither verified nor repaired. With retained set, a retained holder of an earlier policy that still serves the
-// exact copy counts as well (it is read, never written): the promise keeps two copies across a switch until the current replicas hold them.
-func (rdr replicaReader) ensureCopies(ctx context.Context, availability ReplicaAvailability, down map[peer.ID]bool, r frontier.Record, rec *archive.Record, retained bool) int {
+// ensureCopies verifies or repairs copies for policy migration. Only the current replicas count toward transferring the promise.
+// Acknowledgers go first and down tracks replicas that failed both the read and repair for the rest of the pass.
+func (rdr replicaReader) ensureCopies(ctx context.Context, availability ReplicaAvailability, down map[peer.ID]bool, r frontier.Record, rec *archive.Record) int {
 	ackers := make(map[peer.ID]bool, len(r.Acks))
 	var order []peer.ID
 	for _, ack := range r.Acks {
@@ -578,21 +574,6 @@ func (rdr replicaReader) ensureCopies(ctx context.Context, availability ReplicaA
 			continue
 		}
 		copies++
-	}
-	if retained {
-		for _, id := range rdr.retained {
-			if copies >= replicaCopies {
-				break
-			}
-			if down[id] || slices.Contains(rdr.replicas, id) {
-				continue
-			}
-			if availability.VerifyAvailable(id.String(), r.Subject, r.Acks[0].ManifestDigest) != nil {
-				down[id] = true
-				continue
-			}
-			copies++
-		}
 	}
 	return copies
 }
