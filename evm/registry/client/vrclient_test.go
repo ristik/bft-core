@@ -93,12 +93,12 @@ func TestFrozenRegistrationVectors(t *testing.T) {
 			pass++
 		}
 	}
-	require.Equal(t, 7, pass, "2 digest vectors and 5 shape vectors")
+	require.Equal(t, 9, pass, "2 digest vectors and 7 shape vectors")
 }
 
 func TestDecodeCallAndRevert(t *testing.T) {
 	root, evm := schemaKey(t, 2), schemaKey(t, 3)
-	root.NodeID, evm.NodeID = "root-node", "evm-node"
+	root.NodeID, evm.NodeID = "16Uiu2HAkwYXk5sSdmUgDjQysk68XVFXj6tRTAt5VMAPfK1ctxoNQ", "16Uiu2HAmEkEEXAbhdmDpNxDcuJGgGsvD67igxrxYsQbJFFN8KaKi"
 	r, err := NewRegistration(root, evm, ethcommon.HexToAddress("0x9a00000000000000000000000000000000000001"), 0)
 	require.NoError(t, err)
 	s, err := Sign(Domain{ChainID: big.NewInt(3), Registry: DefaultRegistry}, ethcommon.HexToAddress("0xc000000000000000000000000000000000000003"), false, 0, r, root, evm)
@@ -110,7 +110,7 @@ func TestDecodeCallAndRevert(t *testing.T) {
 	require.Equal(t, "ValidatorRegistry", c.Contract)
 	require.Equal(t, "register", c.Method)
 	out := c.String()
-	require.Contains(t, out, `RootNodeID: "root-node"`)
+	require.Contains(t, out, `RootNodeID: "16Uiu2HAkwYXk5sSdmUgDjQysk68XVFXj6tRTAt5VMAPfK1ctxoNQ"`)
 	require.Contains(t, out, "rootPoP: 0x")
 	require.Contains(t, out, "(65 bytes)")
 

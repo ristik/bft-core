@@ -2,8 +2,10 @@
 package vrregistration
 
 import (
+	"bytes"
 	"fmt"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 )
 
@@ -32,8 +34,8 @@ type Registration struct {
 	Nonce      uint64   `json:"nonce"`
 }
 
-// ValidShape is the structural check of design section 3.1: node ids 1..128 bytes, 33-byte keys that differ, a nonzero payee. (Curve
-// membership is checked by KeyLib at registration.)
+// ValidShape is VR's shape check (VRShared._shape) in its order: node ids 1..128 bytes, 33-byte keys that differ, a nonzero payee, and
+// node ids that are canonical peer IDs of secp256k1 keys (ValidNodeID). (Curve membership is checked by KeyLib at registration.)
 func (r Registration) ValidShape() error {
 	switch {
 	case len(r.RootNodeID) < 1 || len(r.RootNodeID) > 128, len(r.EVMNodeID) < 1 || len(r.EVMNodeID) > 128:
@@ -44,6 +46,40 @@ func (r Registration) ValidShape() error {
 		return fmt.Errorf("%w: rootKey == evmKey", vrword.ErrRange)
 	case r.Payee == [20]byte{}:
 		return fmt.Errorf("%w: zero payee", vrword.ErrRange)
+	}
+	if err := ValidNodeID(r.RootNodeID); err != nil {
+		return fmt.Errorf("root %w", err)
+	}
+	if err := ValidNodeID(r.EVMNodeID); err != nil {
+		return fmt.Errorf("EVM %w", err)
+	}
+	return nil
+}
+
+// NodeIDLength is the length of the text of every node ID VR accepts.
+const NodeIDLength = 53
+
+// secp256k1PeerID is how the 39-byte peer ID of a compressed secp256k1 key starts: the identity multihash of length 37 (00 25) over the
+// protobuf public key of type secp256k1 (08 02) with 33 data bytes (12 21).
+var secp256k1PeerID = []byte{0x00, 0x25, 0x08, 0x02, 0x12, 0x21}
+
+// ValidNodeID is VR's node ID rule (NodeId.valid in unicity-pos-contracts): the text is the canonical base58 peer ID of a compressed
+// secp256k1 key, the only form the nodes use. Like VR it doesn't check that the key is a point of the curve: such an ID installs, nobody can
+// connect to it.
+func ValidNodeID(text string) error {
+	if len(text) != NodeIDLength {
+		return fmt.Errorf("%w: node id %q is not a peer ID of a secp256k1 key (%d characters, want %d)", vrword.ErrRange, text, len(text), NodeIDLength)
+	}
+	id, err := peer.Decode(text)
+	if err != nil {
+		return fmt.Errorf("%w: node id %q is not a peer ID: %v", vrword.ErrRange, text, err)
+	}
+	raw := []byte(id)
+	if len(raw) != 39 || !bytes.HasPrefix(raw, secp256k1PeerID) || (raw[6] != 2 && raw[6] != 3) {
+		return fmt.Errorf("%w: node id %q is not a peer ID of a compressed secp256k1 key", vrword.ErrRange, text)
+	}
+	if id.String() != text {
+		return fmt.Errorf("%w: node id %q is not in its canonical form %q", vrword.ErrRange, text, id.String())
 	}
 	return nil
 }

@@ -27,9 +27,9 @@ func newRegFixture(t *testing.T, policy bool) *regFixture {
 	rk := rootKey.PubKey().SerializeCompressed()
 	owner, payee := [20]byte{0xaa, 1}, [20]byte{0xbb, 2}
 	depl := RegistrationDeployment{Network: vrword.Keccak([]byte("net")), ChainID: vrword.U64(3), Registry: [20]byte{0: 0xff, 19: 3}}
-	x := RegistrationAuthorization{Domain: vrregistration.RegisterDomainText, Owner: owner, RootNodeID: "root-1", RootKey: rk, Payee: payee}
+	x := RegistrationAuthorization{Domain: vrregistration.RegisterDomainText, Owner: owner, RootNodeID: "16Uiu2HAkwYXk5sSdmUgDjQysk68XVFXj6tRTAt5VMAPfK1ctxoNQ", RootKey: rk, Payee: payee}
 	p := RegistrationPolicy{Deployment: depl, Authorized: []RegistrationAuthorization{x,
-		{Domain: vrregistration.BindingDomainText, Owner: owner, ID: 7, RootNodeID: "root-1", RootKey: rk, Payee: payee}}}
+		{Domain: vrregistration.BindingDomainText, Owner: owner, ID: 7, RootNodeID: "16Uiu2HAkwYXk5sSdmUgDjQysk68XVFXj6tRTAt5VMAPfK1ctxoNQ", RootKey: rk, Payee: payee}}}
 	var opts []Option
 	if policy {
 		opts = append(opts, WithRegistrationPolicy(p))
@@ -39,7 +39,7 @@ func newRegFixture(t *testing.T, policy bool) *regFixture {
 	t.Cleanup(a.Close)
 	pub, err := a.SigningPublicKey()
 	require.NoError(t, err)
-	req := RegistrationRequest{Domain: vrregistration.RegisterDomainText, Owner: owner, Registration: vrregistration.Registration{RootNodeID: "root-1", RootKey: rk,
+	req := RegistrationRequest{Domain: vrregistration.RegisterDomainText, Owner: owner, Registration: vrregistration.Registration{RootNodeID: "16Uiu2HAkwYXk5sSdmUgDjQysk68XVFXj6tRTAt5VMAPfK1ctxoNQ", RootKey: rk,
 		EVMNodeID: testNodeID, EVMKey: pub, Payee: payee, Nonce: 4}}
 	return &regFixture{a: a, pub: pub, depl: depl, req: req, policy: p}
 }
@@ -84,12 +84,14 @@ func TestRegistrationRefusals(t *testing.T) {
 		mutate func(*RegistrationRequest)
 		err    error
 	}{
-		"the PoP domain":              {func(r *RegistrationRequest) { r.Domain = "UNICITY_H3_EVM_ASSIGNMENT_POP" }, ErrRegistrationDomain},
-		"an unknown domain":           {func(r *RegistrationRequest) { r.Domain = "unicity.vr.exit" }, ErrRegistrationDomain},
-		"register with an id":         {func(r *RegistrationRequest) { r.ID = 7 }, ErrRegistrationDomain},
-		"binding without an id":       {func(r *RegistrationRequest) { r.Domain = vrregistration.BindingDomainText }, ErrRegistrationDomain},
-		"another EVM key":             {func(r *RegistrationRequest) { r.Registration.EVMKey = otherPub }, ErrContextMismatch},
-		"an unenrolled EVM node":      {func(r *RegistrationRequest) { r.Registration.EVMNodeID = "node-2" }, ErrContextMismatch},
+		"the PoP domain":        {func(r *RegistrationRequest) { r.Domain = "UNICITY_H3_EVM_ASSIGNMENT_POP" }, ErrRegistrationDomain},
+		"an unknown domain":     {func(r *RegistrationRequest) { r.Domain = "unicity.vr.exit" }, ErrRegistrationDomain},
+		"register with an id":   {func(r *RegistrationRequest) { r.ID = 7 }, ErrRegistrationDomain},
+		"binding without an id": {func(r *RegistrationRequest) { r.Domain = vrregistration.BindingDomainText }, ErrRegistrationDomain},
+		"another EVM key":       {func(r *RegistrationRequest) { r.Registration.EVMKey = otherPub }, ErrContextMismatch},
+		"an unenrolled EVM node": {func(r *RegistrationRequest) {
+			r.Registration.EVMNodeID = "16Uiu2HAkuu73o5uUd4euEixc7rfcx7ZvRwxcEGyF47xNKpAdwjJv"
+		}, ErrContextMismatch},
 		"a short key":                 {func(r *RegistrationRequest) { r.Registration.RootKey = r.Registration.RootKey[:20] }, ErrContextMismatch},
 		"an off-curve root key":       {func(r *RegistrationRequest) { r.Registration.RootKey = offCurve }, ErrContextMismatch},
 		"the root key as the EVM key": {func(r *RegistrationRequest) { r.Registration.RootKey = r.Registration.EVMKey }, ErrContextMismatch},
@@ -97,9 +99,11 @@ func TestRegistrationRefusals(t *testing.T) {
 		"an empty node id":            {func(r *RegistrationRequest) { r.Registration.RootNodeID = "" }, ErrContextMismatch},
 		"another owner":               {func(r *RegistrationRequest) { r.Owner[0] ^= 1 }, ErrRegistrationUnauthorized},
 		"another payee":               {func(r *RegistrationRequest) { r.Registration.Payee[0] ^= 1 }, ErrRegistrationUnauthorized},
-		"another root node":           {func(r *RegistrationRequest) { r.Registration.RootNodeID = "root-2" }, ErrRegistrationUnauthorized},
-		"another root key":            {func(r *RegistrationRequest) { r.Registration.RootKey = otherPub }, ErrRegistrationUnauthorized},
-		"another identity":            {func(r *RegistrationRequest) { r.Domain, r.ID = vrregistration.BindingDomainText, 8 }, ErrRegistrationUnauthorized},
+		"another root node": {func(r *RegistrationRequest) {
+			r.Registration.RootNodeID = "16Uiu2HAmEkEEXAbhdmDpNxDcuJGgGsvD67igxrxYsQbJFFN8KaKi"
+		}, ErrRegistrationUnauthorized},
+		"another root key": {func(r *RegistrationRequest) { r.Registration.RootKey = otherPub }, ErrRegistrationUnauthorized},
+		"another identity": {func(r *RegistrationRequest) { r.Domain, r.ID = vrregistration.BindingDomainText, 8 }, ErrRegistrationUnauthorized},
 	} {
 		req := f.req
 		req.Registration.RootKey = append([]byte(nil), req.Registration.RootKey...)
@@ -210,12 +214,12 @@ func TestAPendingAuthoritySignsARegistration(t *testing.T) {
 	owner, payee := [20]byte{1}, [20]byte{2}
 	depl := RegistrationDeployment{Network: vrword.Keccak([]byte("n")), ChainID: vrword.U64(3), Registry: [20]byte{0: 0xff, 19: 3}}
 	a, err := New(enroll, trustStub{tb: f.tb}, WithRegistrationPolicy(RegistrationPolicy{Deployment: depl, Authorized: []RegistrationAuthorization{
-		{Domain: vrregistration.RegisterDomainText, Owner: owner, RootNodeID: "r", RootKey: rkb, Payee: payee}}}))
+		{Domain: vrregistration.RegisterDomainText, Owner: owner, RootNodeID: "16Uiu2HAkwYXk5sSdmUgDjQysk68XVFXj6tRTAt5VMAPfK1ctxoNQ", RootKey: rkb, Payee: payee}}}))
 	require.NoError(t, err)
 	t.Cleanup(a.Close)
 	pub, err := a.SigningPublicKey()
 	require.NoError(t, err)
 	_, err = a.SignRegistration(RegistrationRequest{Domain: vrregistration.RegisterDomainText, Owner: owner,
-		Registration: vrregistration.Registration{RootNodeID: "r", RootKey: rkb, EVMNodeID: testNodeID, EVMKey: pub, Payee: payee}})
+		Registration: vrregistration.Registration{RootNodeID: "16Uiu2HAkwYXk5sSdmUgDjQysk68XVFXj6tRTAt5VMAPfK1ctxoNQ", RootKey: rkb, EVMNodeID: testNodeID, EVMKey: pub, Payee: payee}})
 	require.NoError(t, err)
 }

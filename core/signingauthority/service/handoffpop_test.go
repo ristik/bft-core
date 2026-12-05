@@ -19,8 +19,8 @@ func (f *fixture) popRequest(t *testing.T) signingauthority.HandoffPoPRequest {
 	_, key, err := f.operator.Enrollment(context.Background())
 	require.NoError(t, err)
 	succ := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: testPartitionID, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256,
-		T2Timeout: 2500000000, Epoch: 1, Validators: []*types.NodeInfo{{NodeID: "node-1", SigKey: key, Stake: 1}}}
-	return signingauthority.HandoffPoPRequest{Domain: assignment.PoPDomain, NodeID: "node-1", Successor: succ,
+		T2Timeout: 2500000000, Epoch: 1, Validators: []*types.NodeInfo{{NodeID: "16Uiu2HAmJA5YimrqVkzGRt7oLPzzaFTUQfU1GoGoaWCucQqhpLgv", SigKey: key, Stake: 1}}}
+	return signingauthority.HandoffPoPRequest{Domain: assignment.PoPDomain, NodeID: "16Uiu2HAmJA5YimrqVkzGRt7oLPzzaFTUQfU1GoGoaWCucQqhpLgv", Successor: succ,
 		Context: assignment.PoPContext{Network: 5, Attempt: 3, Predecessor: [32]byte{1}}}
 }
 
@@ -67,7 +67,9 @@ func TestTheHandoffPoPRefusalsKeepTheirNamesAcrossTheWire(t *testing.T) {
 	require.ErrorIs(t, err, signingauthority.ErrPoPDomain)
 
 	for name, mutate := range map[string]func(*signingauthority.HandoffPoPRequest){
-		"another node":      func(r *signingauthority.HandoffPoPRequest) { r.NodeID = "node-2" },
+		"another node": func(r *signingauthority.HandoffPoPRequest) {
+			r.NodeID = "16Uiu2HAkuu73o5uUd4euEixc7rfcx7ZvRwxcEGyF47xNKpAdwjJv"
+		},
 		"another network":   func(r *signingauthority.HandoffPoPRequest) { r.Context.Network = 6 },
 		"another partition": func(r *signingauthority.HandoffPoPRequest) { r.Successor.PartitionID++ },
 		"beyond the span":   func(r *signingauthority.HandoffPoPRequest) { r.Successor.Epoch = 1_000 },
@@ -122,7 +124,7 @@ func TestASignedHandoffPoPIsLoggedAndARefusalIsNot(t *testing.T) {
 	require.NoError(t, err)
 	line := sink.String()
 	require.Contains(t, line, "signed a handoff possession proof")
-	require.Contains(t, line, "node=node-1")
+	require.Contains(t, line, "node=16Uiu2HAmJA5YimrqVkzGRt7oLPzzaFTUQfU1GoGoaWCucQqhpLgv")
 	require.Contains(t, line, "attempt=3")
 	require.Contains(t, line, "successorEpoch=")
 	require.Contains(t, line, "predecessor=01")
