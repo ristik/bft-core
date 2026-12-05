@@ -10,6 +10,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/monitoring"
 )
@@ -55,6 +56,20 @@ func registerRootObservationMonitoring(mon *monitoring.Registry, store storage.B
 		}
 		return max(0, time.Since(time.Unix(int64(entries[0].RootUCTime), 0)).Seconds())
 	})
+}
+
+func registerRootEvidenceMonitoring(mon *monitoring.Registry, journal *rootevidence.Journal) {
+	mon.GaugeFunc("unicity_root_evidence_journal_bytes", "Encoded bytes held in the local root vote evidence journal.", func() float64 {
+		used, err := journal.Used()
+		if err != nil {
+			return math.NaN()
+		}
+		return float64(used)
+	})
+	mon.GaugeFunc("unicity_root_evidence_journal_budget_bytes", "Effective encoded-byte cap for the local root vote evidence journal.",
+		func() float64 { return float64(journal.Budget()) })
+	mon.CounterFunc("unicity_root_evidence_journal_budget_refusals_total", "Durable count of observations refused by the evidence journal budget.",
+		func() float64 { return float64(journal.BudgetRefusals()) })
 }
 
 // registerShardMonitoring registers the shard node's unicity_* metrics: its health snapshot, the execution client's head, the disk of its

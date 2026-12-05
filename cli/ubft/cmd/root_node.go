@@ -51,6 +51,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/evm/pos/witness"
+	"github.com/unicitynetwork/bft-core/monitoring"
 )
 
 const (
@@ -480,6 +481,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if dbErr != nil {
 			return fmt.Errorf("evidence journal: %w", dbErr)
 		}
+		registerRootEvidenceMonitoring(monitoring.New(flags.observe.PrometheusRegisterer()), journal)
 		observer := rootevidence.NewObserver(journal, trustBaseStore, log, 0)
 		go observer.Run(ctx)
 		go observer.LogStats(ctx, 15*time.Second)

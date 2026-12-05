@@ -162,6 +162,15 @@ groups:
           summary: 'Less than 3 percent of the disk is free, or it cannot be read.'
           description: 'Volume {{ $labels.volume }} of {{ $labels.job }} on validator {{ $labels.validator }} is nearly full: the node will fail to write its state.'
           runbook: docs/operations/monitoring/runbooks.md#unicitydiskcritical
+      - alert: UnicityRootEvidenceJournalNearCap
+        expr: unicity_root_evidence_journal_bytes / unicity_root_evidence_journal_budget_bytes >= 0.80
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The root evidence journal is at least 80 percent full.'
+          description: 'The encoded evidence journal on validator {{ $labels.validator }} has used {{ $value | humanizePercentage }} of its budget.'
+          runbook: docs/operations/monitoring/runbooks.md#unicityrootevidencejournalnearcap
       - alert: UnicityRootObservationBacklog
         expr: unicity_root_observation_backlog_age_seconds > 300
         for: 2m
@@ -178,7 +187,7 @@ groups:
           severity: warning
         annotations:
           summary: 'Some archive replicas lack a verified publication read-back.'
-          description: 'Validator {{ $labels.validator }} has {{ $value }} configured replicas without a successful recent publication check.'
+          description: 'Validator {{ $labels.validator }} has {{ $value }} configured replicas without a successful latest publication check.'
           runbook: docs/operations/monitoring/runbooks.md#unicityarchivereplicasunverified
       - alert: UnicityAuthorityFaulted
         expr: unicity_authority_faulted == 1 or unicity_authority_key_lost == 1

@@ -215,6 +215,16 @@ Severity: critical.
 
 **Escalate when.** Escalate immediately if space cannot be freed in minutes.
 
+## UnicityRootEvidenceJournalNearCap
+
+Severity: warning.
+
+**What it means.** The root evidence journal has used at least 80 percent of its encoded-byte cap for two minutes.
+
+**Confirm.** Compare `unicity_root_evidence_journal_bytes` with `unicity_root_evidence_journal_budget_bytes`. Check the evidence volume's actual free space and the observer's estimate of time left. If `unicity_root_evidence_journal_budget_refusals_total` has increased, coverage is incomplete.
+
+**Fix.** Provision disk for the allocated size, including any actionable prior epochs, then raise `--evidence-journal-budget-bytes` on restart. Preserve the journal and the original signed evidence. An earlier refusal remains visible after raising the cap. [Disk space for long epochs](../validator-handbook.md#disk-space-for-long-epochs)
+
 ## UnicityRootObservationBacklog
 
 Severity: warning.
