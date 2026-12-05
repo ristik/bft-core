@@ -120,7 +120,7 @@ func TestB1BuildSealsTheLocallyDerivedUpdate(t *testing.T) {
 		require.Equal(t, shardnode.StatusValid, status)
 	}
 	require.Equal(t, 2, imported)
-	for _, mutation := range []string{"update", "input", "header", "gas"} {
+	for _, mutation := range []string{"update", "input", "records", "header", "gas"} {
 		t.Run(mutation, func(t *testing.T) {
 			comp := *envelope.SealCompanion
 			comp.B1Update = bytes.Clone(comp.B1Update)
@@ -132,6 +132,9 @@ func TestB1BuildSealsTheLocallyDerivedUpdate(t *testing.T) {
 				comp.B1Update[len(comp.B1Update)-1] ^= 1
 			case "input":
 				comp.RootInput[len(comp.RootInput)-1] ^= 1
+			case "records":
+				comp.RootRecords = bytes.Clone(comp.RootRecords)
+				comp.RootRecords[len(comp.RootRecords)-1] ^= 1
 			case "header":
 				payload.ExtraData = bytes.Repeat([]byte{9}, 32)
 				wantErr = ErrCompanionCommitment
@@ -141,7 +144,8 @@ func TestB1BuildSealsTheLocallyDerivedUpdate(t *testing.T) {
 			}
 			forged, err := EncodeBlockWithSealCompanion(payload, &comp)
 			require.NoError(t, err)
-			_, err = a.Verify(context.Background(), forged, p)
+			status, err := a.Verify(context.Background(), forged, p)
+			require.Equal(t, shardnode.StatusInvalid, status)
 			require.ErrorIs(t, err, wantErr)
 			bindingErr := ErrCompanionBinding
 			if mutation == "gas" {
@@ -149,6 +153,7 @@ func TestB1BuildSealsTheLocallyDerivedUpdate(t *testing.T) {
 			}
 			err = a.CheckBlockBinding(context.Background(), forged, p)
 			require.ErrorIs(t, err, bindingErr)
+			require.NotErrorIs(t, err, shardnode.ErrBlockBindingUnavailable)
 			require.Equal(t, 2, imported)
 		})
 	}
@@ -164,7 +169,9 @@ func TestB1BuildSealsTheLocallyDerivedUpdate(t *testing.T) {
 		status, err := a.Verify(verifyCtx, block, p)
 		require.Equal(t, shardnode.StatusSyncing, status, "historical %t", replay)
 		require.ErrorIs(t, err, recordsfeed.ErrUnavailable)
-		require.ErrorIs(t, a.CheckBlockBinding(verifyCtx, block, p), shardnode.ErrBlockBindingUnavailable)
+		binding := a.CheckBlockBinding(verifyCtx, block, p)
+		require.ErrorIs(t, binding, shardnode.ErrBlockBindingUnavailable)
+		require.ErrorIs(t, binding, recordsfeed.ErrUnavailable)
 		_, verifyErr, bindingErr := a.VerifyFetched(verifyCtx, block, p)
 		require.NoError(t, verifyErr)
 		require.ErrorIs(t, bindingErr, shardnode.ErrBlockBindingUnavailable)
