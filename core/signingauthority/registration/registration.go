@@ -50,22 +50,30 @@ var (
 func (r Registration) ValidShape() error {
 	switch {
 	case len(r.RootNodeID) < 1 || len(r.RootNodeID) > 128, len(r.EVMNodeID) < 1 || len(r.EVMNodeID) > 128:
-		return fmt.Errorf("%w: %w: node id length", ErrShapeNodeID, vrword.ErrLength)
+		return shapeError(ErrShapeNodeID, fmt.Errorf("%w: node id length", vrword.ErrLength))
 	case len(r.RootKey) != 33 || len(r.EVMKey) != 33 || (r.RootKey[0] != 2 && r.RootKey[0] != 3) || (r.EVMKey[0] != 2 && r.EVMKey[0] != 3):
-		return fmt.Errorf("%w: %w: key", ErrShapeKey, vrword.ErrLength)
+		return shapeError(ErrShapeKey, fmt.Errorf("%w: key", vrword.ErrLength))
 	case string(r.RootKey) == string(r.EVMKey):
-		return fmt.Errorf("%w: %w: rootKey == evmKey", ErrShapeEqualKeys, vrword.ErrRange)
+		return shapeError(ErrShapeEqualKeys, fmt.Errorf("%w: rootKey == evmKey", vrword.ErrRange))
 	case r.Payee == [20]byte{}:
-		return fmt.Errorf("%w: %w: zero payee", ErrShapeZeroPayee, vrword.ErrRange)
+		return shapeError(ErrShapeZeroPayee, fmt.Errorf("%w: zero payee", vrword.ErrRange))
 	}
 	if err := ValidNodeID(r.RootNodeID); err != nil {
-		return fmt.Errorf("%w: root %w", ErrShapeNodeID, err)
+		return shapeError(ErrShapeNodeID, fmt.Errorf("root %w", err))
 	}
 	if err := ValidNodeID(r.EVMNodeID); err != nil {
-		return fmt.Errorf("%w: EVM %w", ErrShapeNodeID, err)
+		return shapeError(ErrShapeNodeID, fmt.Errorf("EVM %w", err))
 	}
 	return nil
 }
+
+// reasonError carries a shape refusal's reason for errors.Is without changing its text, which the shared vectors record (expect.error).
+type reasonError struct{ reason, err error }
+
+func (e reasonError) Error() string   { return e.err.Error() }
+func (e reasonError) Unwrap() []error { return []error{e.reason, e.err} }
+
+func shapeError(reason, err error) error { return reasonError{reason: reason, err: err} }
 
 // ShapeCode is VR's refusal code for an error of ValidShape: 0 for nil, 1 to 4 for the reasons above.
 func ShapeCode(err error) uint8 {
