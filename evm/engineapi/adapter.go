@@ -769,6 +769,9 @@ func (a *Adapter) buildDerived(ctx context.Context, p shardnode.RoundParams, der
 		return "", fmt.Errorf("engineapi: pair binding for the build: %w", err)
 	}
 	resp, err := a.engine.ForkchoiceUpdatedWithSealV1(ctx, state, &sealAttrs, buildInput)
+	if err == nil && resp.PayloadStatus.Status == PayloadStatusSyncing && a.readmitRoundParent(ctx, p.Parent) {
+		resp, err = a.engine.ForkchoiceUpdatedWithSealV1(ctx, state, &sealAttrs, buildInput)
+	}
 	if err != nil {
 		return "", fmt.Errorf("engineapi: forkchoiceUpdatedWithSealV1 (build): %w", err)
 	}
@@ -1159,6 +1162,9 @@ func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 		return shardnode.StatusInvalid, fmt.Errorf("engineapi: pair binding for the import: %w", err)
 	}
 	status, err := a.engine.NewPayloadWithSealV1(ctx, envelope.ExecutionPayload, envelope.ExpectedBlobVersionedHashes, attrs.ParentBeaconBlockRoot, own)
+	if err == nil && status.Status == PayloadStatusSyncing && a.readmitRoundParent(ctx, p.Parent) {
+		status, err = a.engine.NewPayloadWithSealV1(ctx, envelope.ExecutionPayload, envelope.ExpectedBlobVersionedHashes, attrs.ParentBeaconBlockRoot, own)
+	}
 	if err != nil {
 		return shardnode.StatusSyncing, fmt.Errorf("engineapi: newPayloadWithSealV1: %w", err)
 	}
