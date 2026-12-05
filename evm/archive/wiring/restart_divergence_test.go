@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
@@ -237,7 +238,7 @@ func newAuditHarness(t *testing.T, blocks int) *auditHarness {
 	return h
 }
 
-// worker is a fresh worker (a restarted node: the audit cursor is back at the coverage base) bounded by the execution finality the test has set.
+// worker is a fresh worker (a restarted node: it uses the durable audit cursor) bounded by the execution finality the test has set.
 func (h *auditHarness) worker() *FrontierWorker {
 	o := h.twoOfThree.worker
 	return &FrontierWorker{Journal: o.Journal, Context: o.Context, Limits: o.Limits, Archive: o.Archive, Subject: o.Subject, Replicas: o.Replicas, PolicyDigest: o.PolicyDigest,
@@ -273,7 +274,7 @@ func (h *auditHarness) height(t *testing.T) uint64 {
 	return img.Frontier.Anchor.Height
 }
 
-func TestRestartAuditOldPromiseBlocksNewFrontier(t *testing.T) {
+func TestRestartAuditOldPromiseRetriesWhileNewCoverageAdvances(t *testing.T) {
 	t.Parallel()
 	h := newAuditHarness(t, 8)
 	ctx := context.Background()
@@ -298,18 +299,18 @@ func TestRestartAuditOldPromiseBlocksNewFrontier(t *testing.T) {
 	h.reject.Store(true)
 	h.finalized.Store(8)
 
-	// after the restart the audit visits promise 2 first, restores the local record from the one surviving replica, finds one copy and no way to the second:
-	// the same old hash blocks every pass, and the new blocks do not move the frontier
-	for i := 0; i < 3; i++ {
-		err := h.worker().Pass(ctx)
-		require.ErrorIs(t, err, frontier.ErrUnavailable, "pass %d", i)
-		require.EqualValues(t, 4, h.height(t), "pass %d: the frontier does not advance behind the old promise", i)
-	}
-	// ... and not because the new blocks are missing: restoring the second exact copy lets the very next pass advance
+	w := h.worker()
+	require.NoError(t, w.Pass(ctx))
+	require.EqualValues(t, 8, h.height(t), "new coverage has two verified copies")
+	require.ErrorIs(t, w.audit(ctx, w.replicaReader(), nil), frontier.ErrUnavailable)
+	status, err := w.archiveAuditStatus(ctx, time.Now())
+	require.NoError(t, err)
+	require.EqualValues(t, 2, status.OldestUncheckedHeight, "the incomplete check is retried")
+	// Restore the second exact copy and let a fresh worker resume the pending check.
 	_, rec2 := h.f.record(t, h.f.indexOf(t, 2))
 	require.NoError(t, h.stores[1].Put(q2, rec2))
-	require.NoError(t, h.worker().Pass(ctx))
-	require.EqualValues(t, 8, h.height(t), "restoring the second copy of the old promise releases the frontier at once")
+	w = h.worker()
+	require.NoError(t, w.audit(ctx, w.replicaReader(), nil))
 }
 
 // The control: one acknowledger of the old promise down but two eligible copies intact (and the replicas refusing every repair) does not block anything.

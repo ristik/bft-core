@@ -731,6 +731,14 @@ With `root-node run --evidence-journal FILE`, set `--evidence-journal-budget-byt
 
 Plan for full vote retention. For one four-week epoch, start with a 6 GiB encoded cap (`6442450944` bytes) and about 17 GiB of evidence disk per observer with four root validators. With 21 root validators, start with a 30 GiB cap (`32212254720` bytes) and about 85 GiB of evidence disk per observer. These rounded starting figures use the measured allocation ratio and the vote rates in the table. Include still-actionable earlier epochs and use the 84-day rows when provisioning a threefold margin.
 
+### Check archive audit progress
+
+`ubft shard-node status` reports the oldest unchecked height in the current archive sweep. Its age is the time since that position's last successful audit. An older position without a recorded audit shows “no prior audit.” The periodic `archive audit progress` log reports the same fields. The audit resumes its cursor on restart from the `.archive-audit` database beside the execution journal.
+
+New coverage goes first and still requires two verified replica copies. The background audit has a 500 ms budget each pass. It retries an older promise if it cannot verify two copies and logs an audit warning while new coverage can continue through its own checks. Investigate an unchecked height that stays fixed, a growing verification age, or recurring audit warnings. [Archive recovery runbook](monitoring/runbooks.md#unicityshardexecutioncatchup)
+
+If status reports that the audit sidecar is ahead of the restored execution journal, stop the shard node and remove the `.archive-audit` sidecar for that journal to begin a fresh audit at its verified coverage base. The sidecar holds audit progress only.
+
 ### Native bridge
 
 **Bridge receipt limit.** The current public testnet enforces `bridge-receipt-limit-v2` (manifest `bridge_receipts.rule`) from genesis. Block producers and validators enforce a 4,083-byte limit on the entire canonical receipt when it contains a protected event from a vault or recovery emitter in the genesis table at `0xff000000000000000000000000000000000000e1`. Extra logs anywhere in the receipt count toward the limit. [Genesis activation](https://github.com/ristik/bft-core/pull/1391) · [Execution enforcement](https://github.com/ristik/ureth/pull/125)
