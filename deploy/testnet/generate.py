@@ -94,6 +94,7 @@ FOLLOWER_AWAIT_CAP_MS = 5000   # shardnode.DefaultAwaitTimeout, the cap of a fol
 # published ports stay clear of the lane ports (scripts/lib/lane-slot.sh).
 HOST_PORTS = {'rpc': 8545, 'faucet': 8088, 'prometheus': 9090}
 P2P_PORTS = {'root': (8000, 26662), 'shard': (9000, 28111)}
+STORAGE_ALERTS = 'validator-storage-alerts.yml'
 
 
 def check_port_offset(value):
@@ -247,6 +248,22 @@ def immutable(compose):
 
 def write(path, obj):
     path.write_text(json.dumps(obj, indent=2) + '\n')
+
+
+def write_monitoring(out, validators):
+    monitoring = out/'monitoring'
+    monitoring.mkdir()
+    shutil.copyfile(HERE/'monitoring'/STORAGE_ALERTS, monitoring/STORAGE_ALERTS)
+    # The relay serves the root and shard metrics without exposing their loopback operator listeners.
+    targets = [{'targets':[f'pod{i}:9102'],'labels':{'validator':str(i)}} for i in range(1, validators+1)]
+    jobs = [{'job_name':job,'metrics_path':f'/{job}/metrics','static_configs':targets} for job in ('root','shard')]
+    jobs.append({'job_name':'rpc','static_configs':[{'targets':['rpc:9090']}]})
+    write(monitoring/'prometheus.json', {'global':{'scrape_interval':'15s'},
+        'rule_files':['/etc/prometheus/alerts.json',f'/etc/prometheus/{STORAGE_ALERTS}'],'scrape_configs':jobs})
+    write(monitoring/'alerts.json', {'groups':[{'name':'testnet','rules':[
+        {'alert':'TestnetTargetDown','expr':'up == 0','for':'1m','labels':{'severity':'page'},'annotations':{'summary':'Testnet target unavailable; contact duty operator'}},
+        {'alert':'TestnetRPCFailures','expr':'increase(tn_rpc_upstream_errors_total[5m]) > 0','labels':{'severity':'warning'},'annotations':{'summary':'RPC identity or upstream failures'}}]}]})
+
 
 UTB_GENESIS_FILE = '/network/utb-genesis.cbor'   # the mounted genesis entry; the pin below is passed separately, never read from it at runtime
 UTB_ENTRIES_DB = '/state/utb-entries.db'
@@ -446,7 +463,8 @@ def topology(out, n, ids, images, captcha, ureth_flags=(), max_gas=30000000, wit
         memory='128m',networks=['faucet'],ports=[f"127.0.0.1:{HOST_PORTS['faucet']+port_offset}:8080"],depends_on=['signer'])
     service('prometheus','prom/prometheus:v3.2.1@sha256:6927e0919a144aa7616fd0137d4816816d42f6b816de3af269ab065250859a62',
         ['/bin/prometheus','--config.file=/etc/prometheus/prometheus.json','--storage.tsdb.path=/prometheus','--storage.tsdb.retention.time=7d','--storage.tsdb.retention.size=1GB'],
-        ['./monitoring/prometheus.json:/etc/prometheus/prometheus.json:ro','./monitoring/alerts.json:/etc/prometheus/alerts.json:ro','./metrics:/prometheus'],
+        ['./monitoring/prometheus.json:/etc/prometheus/prometheus.json:ro','./monitoring/alerts.json:/etc/prometheus/alerts.json:ro',
+         f'./monitoring/{STORAGE_ALERTS}:/etc/prometheus/{STORAGE_ALERTS}:ro','./metrics:/prometheus'],
         memory='256m',networks=['validators','faucet'],user='10001:10001',ports=[f"127.0.0.1:{HOST_PORTS['prometheus']+port_offset}:9090"])
     return {'name':out.name,'services':services,
         'networks':{**({'p2p':{}} if public_p2p_ip else {}), 'validators':{'internal':True},'aggregator':{'internal':True},'faucet':{'ipam':{'config':[dict(subnets['faucet'])]}},'edge':{'ipam':{'config':[dict(subnets['edge'])]}}},
@@ -882,16 +900,7 @@ def main():
         (out/'claims').mkdir()
         (out/'mongo').mkdir()
         (out/'metrics').mkdir()
-        (out/'monitoring').mkdir()
-        write(out/'monitoring/prometheus.json', {'global':{'scrape_interval':'15s'},'rule_files':['/etc/prometheus/alerts.json'],
-            # the operator listeners are loopback-only: the pod's metrics relay serves the two metrics documents (exact paths, GET) on 9102
-            'scrape_configs':[{'job_name':'root','metrics_path':'/root/metrics',
-                'static_configs':[{'targets':[f'pod{i}:9102' for i in range(1,a.validators+1)]}]},
-                {'job_name':'shard','metrics_path':'/shard/metrics','static_configs':[{'targets':[f'pod{i}:9102' for i in range(1,a.validators+1)]}]},
-                {'job_name':'rpc','static_configs':[{'targets':['rpc:9090']}]}]})
-        write(out/'monitoring/alerts.json', {'groups':[{'name':'testnet','rules':[
-            {'alert':'TestnetTargetDown','expr':'up == 0','for':'1m','labels':{'severity':'page'},'annotations':{'summary':'Testnet target unavailable; contact duty operator'}},
-            {'alert':'TestnetRPCFailures','expr':'increase(tn_rpc_upstream_errors_total[5m]) > 0','labels':{'severity':'warning'},'annotations':{'summary':'RPC identity or upstream failures'}}]}]})
+        write_monitoring(out, a.validators)
         network=json.loads((HERE/'faucet/network.example.json').read_text())
         network.update(chain_id=a.chain_id,genesis_hash='0x'+block,funding_address=faucet_address,
             validator_rpc_urls=[f'http://ureth{i}:8545' for i in range(1,a.validators+1)],captcha_sitekey=a.captcha_sitekey,

@@ -13,10 +13,12 @@ import (
 )
 
 func TestShardNodeStatusCommandReadsJSONAndPrintsSummary(t *testing.T) {
+	age := uint64(42)
 	want := archivewiring.OperatorStatus{CurrentRootEpoch: 3,
-		Journal:   archivewiring.JournalUsage{CandidatesUsed: 2, CandidatesCap: 16, ObservationsUsed: 4, ObservationsCap: 32, BytesUsed: 99, BytesCap: 1024},
-		Replicas:  []archivewiring.ReplicaReport{{Replica: "replica-a", LastAcknowledgedHeight: 9}},
-		Authority: &archivewiring.AuthorityReport{Reachable: true, RootEpoch: 3, ReservedRound: 14}}
+		Journal:      archivewiring.JournalUsage{CandidatesUsed: 2, CandidatesCap: 16, ObservationsUsed: 4, ObservationsCap: 32, BytesUsed: 99, BytesCap: 1024},
+		Replicas:     []archivewiring.ReplicaReport{{Replica: "replica-a", LastAcknowledgedHeight: 9}},
+		Authority:    &archivewiring.AuthorityReport{Reachable: true, RootEpoch: 3, ReservedRound: 14},
+		ArchiveAudit: &archivewiring.ArchiveAuditStatus{OldestUncheckedHeight: 4, OldestUncheckedAgeSeconds: &age}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/operator/status" {
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
@@ -43,6 +45,10 @@ func TestShardNodeStatusCommandReadsJSONAndPrintsSummary(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "root epoch 3") || !strings.Contains(stderr.String(), "authority epoch=3 high-water=14") {
 		t.Fatalf("short summary missing from stderr: %q", stderr.String())
+	}
+	if got.ArchiveAudit == nil || got.ArchiveAudit.OldestUncheckedAgeSeconds == nil ||
+		*got.ArchiveAudit.OldestUncheckedAgeSeconds != age || !strings.Contains(stderr.String(), "archive audit oldest unchecked h=4 age=42s") {
+		t.Fatalf("archive audit missing from status: %q", stderr.String())
 	}
 }
 

@@ -18,8 +18,9 @@ import (
 const (
 	MaxPageRecords = 64
 	MaxPageBytes   = 256 << 10
-	// DefaultBudget is the journal's local size budget (the sum of its record encodings).
-	DefaultBudget = 1 << 30
+	// DefaultBudget covers a four-week epoch of 21 authors at the sampled rate
+	// in the validator handbook. It bounds encoded bytes rather than disk allocation.
+	DefaultBudget uint64 = 32 << 30
 )
 
 // ErrBudget is returned when a new record would exceed the journal's budget. The journal then stops accepting new slots and reports
@@ -103,6 +104,9 @@ func NewJournal(db keyvaluedb.KeyValueDB, budget uint64) (*Journal, error) {
 
 // BudgetRefusals is the cumulative number of budget refusals durably recorded by this journal.
 func (j *Journal) BudgetRefusals() uint64 { return j.budgetRefusals.Load() }
+
+// Budget is the effective cap on encoded bytes, including when a caller selects the default.
+func (j *Journal) Budget() uint64 { return j.budget }
 
 func slotKey(s Slot) []byte {
 	k := make([]byte, 0, 18+len(s.Author))

@@ -701,7 +701,7 @@ ubft validator exporter --custody "$CUSTODY" --root-metrics http://127.0.0.1:258
   --listen 127.0.0.1:9180 --disk-path "execution=$UBFT_HOME/ureth"
 ```
 
-For PoA, omit `--custody`. In JSON, check `member`, `rootEpoch`, `health`, `sync`, `recordCursor` and `findings`. With `--exit-code`, 0 is OK, 1 warning, 2 critical and 3 unknown. An unavailable head may be null. Monitor the local root, shard, ureth and authority as well as the exporter. Import the [Grafana dashboard](../../deploy/testnet/monitoring/grafana-validator.json) and use the [metrics catalogue](monitoring/metrics-catalogue.md), [alert rules](../../deploy/testnet/monitoring/validator-alerts.yml), [event names](monitoring/events.md) and [runbooks](monitoring/runbooks.md).
+For PoA, omit `--custody`. In JSON, check `member`, `rootEpoch`, `health`, `sync`, `recordCursor` and `findings`. With `--exit-code`, 0 is OK, 1 warning, 2 critical and 3 unknown. An unavailable head may be null. Monitor the local root, shard, ureth and authority as well as the exporter. Import the [Grafana dashboard](../../deploy/testnet/monitoring/grafana-validator.json) and use the [metrics catalogue](monitoring/metrics-catalogue.md), [validator alerts](../../deploy/testnet/monitoring/validator-alerts.yml), [storage alerts](../../deploy/testnet/monitoring/validator-storage-alerts.yml), [event names](monitoring/events.md) and [runbooks](monitoring/runbooks.md).
 
 With a VT-07 activation-capable release, check the schedule and the named release before the activation epoch. These commands require the VT-07 binary. Older release builds expose schedule observations in validator status and the exporter.
 
@@ -729,9 +729,21 @@ The table gives additional GiB per node for one epoch. Root storage assumes 1.05
 
 Use the 84-day rows for three times the 28-day volume. Add any still-retained prior epochs, timeout decisions, other root storage and the separate execution database. Adjust the projections using the measured arrival rate and disk growth of your node. The 21-validator rows model native root storage. Check the release's committee limits before planning a deployment of that size.
 
-With `root-node run --evidence-journal FILE`, set `--evidence-journal-budget-bytes` to the encoded-byte budget. If omitted, the limit is 1 GiB. At 80% usage the observer warns with the encoded space left and its estimated time to exhaustion at the latest observed growth rate. When it cannot calculate a rate yet, the warning says so. Provision the larger allocated-disk amount separately. The journal remembers refusals at capacity across restarts. The observer reports `budgetRefusals` and incomplete coverage, and `ubft evidence scan` includes the count from the journals it reads. Raising the cap restores recording capacity while the existing gap remains visible.
+Plan for full vote retention. Enable the observer with `root-node run --evidence-journal FILE`. The default budget is 32 GiB encoded, enough for the measured 28-day, 21-validator case with room for growth. For a four-validator deployment at the measured rate, 6 GiB (`--evidence-journal-budget-bytes 6442450944`) covers the same span. Provision about 91 GiB or 17 GiB of evidence disk respectively, using the observed allocation ratio. Add space and encoded budget for any prior epoch that remains actionable. The journal allocates disk as records arrive. Short testnets can explicitly select the former 1 GiB cap (`1073741824`).
 
-Plan for full vote retention. For one four-week epoch, start with a 6 GiB encoded cap (`6442450944` bytes) and about 17 GiB of evidence disk per observer with four root validators. With 21 root validators, start with a 30 GiB cap (`32212254720` bytes) and about 85 GiB of evidence disk per observer. These rounded starting figures use the measured allocation ratio and the vote rates in the table. Include still-actionable earlier epochs and use the 84-day rows when provisioning a threefold margin.
+At 80% usage the observer warns with the encoded space left and estimates time to exhaustion at the latest observed growth rate. The warning says when it cannot estimate a rate. With `--metrics prometheus`, the shipped rules also alert on the cap, actual disk space, the age of queued registry observations, and replicas without a verified publication read-back. The journal remembers refusals across restarts. The observer reports `budgetRefusals` and incomplete coverage, and `ubft evidence scan` includes the count from the journals it reads. Raising the cap restores recording capacity while the existing gap remains visible. Retain the original signed evidence and the signing authority's durable decision replies.
+
+The shipped validator's hot shard journal allows 4,096 candidates, 8,192 observations and 128 MiB (`--journal-candidates`, `--journal-observations`, `--journal-bytes`). Size it for the working set while publication and pruning catch up. Keep two verified remote copies so weeks of history can move out of the hot journal. The alert fires at 25 percent headroom on any logical limit. An existing journal requires its original limits on reopen. Budget separately for the archive, execution state and overlapping snapshots against the [outage target](#recover-from-an-archive-gap-above-the-catch-up-limit).
+
+For four-week epochs, use an execution build containing ureth #132 (merge `acb4578104`) for the 64 GiB companion map and retain companions indefinitely on proof sources. The older 4 GiB build reaches its ceiling in about 11.5 days at one finalized block per second and the sampled record mix. As an early warning, check the apparent size of the MDBX data file under the chain datadir's `unicity/companions/` directory and investigate at 75 percent of the relevant ceiling. File size measures the allocated map, which can include reusable pages. [Companion store ceiling](https://github.com/ristik/ureth/pull/132)
+
+### Check archive audit progress
+
+`ubft shard-node status` reports the oldest unchecked height in the current archive sweep. Its age is the time since that position's last successful audit. An older position without a recorded audit shows “no prior audit.” The periodic `archive audit progress` log reports the same fields. The audit resumes its cursor on restart from the `.archive-audit` database beside the execution journal.
+
+New coverage goes first and still requires two verified replica copies. The background audit has a 500 ms budget each pass. It retries an older promise if it cannot verify two copies and logs an audit warning while new coverage can continue through its own checks. Investigate an unchecked height that stays fixed, a growing verification age, or recurring audit warnings. [Archive recovery runbook](monitoring/runbooks.md#unicityshardexecutioncatchup)
+
+If status reports that the audit sidecar is ahead of the restored execution journal, stop the shard node and remove the `.archive-audit` sidecar for that journal to begin a fresh audit at its verified coverage base. The sidecar holds audit progress only.
 
 ### Native bridge
 
@@ -765,6 +777,79 @@ stage_hotfix
 After staging succeeds, use the service supervisor to stop the affected root and start it with `"$HOTFIX_BINARY" root-node run`, the existing `ROOT_ARGS` and the same home. Keep the shard, execution client and signing authority running, and keep the proof profile for this generation. Check that the root has caught up and is voting if it remains a committee member. If startup fails, contact the Foundation. Use a verified rollback release only if it enforces the current signing state, including any durable proposal fence and reservations. Keep the same root database and trust history. If a compatible executable is unavailable, keep the root signer stopped. [First adoption of durable root proposal signing](foundation-handbook.md#first-adoption-of-durable-root-proposal-signing)
 
 An operator already excluded can complete the PoS exit using the public RPC and wallet after the incumbent roots produce the retirement record.
+
+## Replacing validators during a long epoch
+
+Start with the latest verified committee and certified root and EVM progress.
+Check that the remaining healthy root weight meets the installed root quorum
+and that the EVM shard can still certify blocks. Four equal-weight roots need
+three. For unequal weights, use the installed weights and thresholds. Staging
+a join, exit or key change leaves the incumbent assignment in force until a
+certified handoff. Follow the [root progress runbook](monitoring/runbooks.md#unicityrootstalled)
+if a local view cannot establish whether the chain is still advancing.
+
+### While the chain still certifies
+
+- **Join or planned exit.** Apply and fund the [join](#4-apply-stake-and-join)
+  before the next certified election cutoff. A retiring operator requests
+  [exit](#6-exit-and-retire) and keeps serving until the verified successor
+  excludes the identity and the handoff is acknowledged. Check successor
+  root certification, shard acknowledgement and the custody gates before
+  claiming. A result already reserved keeps the members and bindings it froze.
+- **Key change or loss.** On the PoS adapter, `ubft validator rotate` stages
+  a live authority's replacement EVM binding and matching delegation. If the
+  authority has died, use [Authority loss](#authority-loss) and its
+  `validator recover` path for an eligible bonded identity with an intact root
+  key and operator wallet. Fence the old instance, retain its volume and
+  marker, and use the fresh authority and shard home specified there. New keys
+  become eligible to sign once the verified assignment installs and the new
+  authority is enrolled. Replacing a shard client session fences that client
+  credential only. Treat suspected key compromise as an incident and isolate
+  the affected signer. A copied key remains a risk until certified exclusion
+  or rotation. For root-key loss or compromise, the PoS adapter offers exit and
+  fresh admission when the operator wallet is available. Preserve the root's
+  safety store and keep any old copy fenced. [Root and shard fencing](h6/authority-loss.md)
+- **Dead or unreachable operator.** With no operator wallet, the owner commands
+  above are unavailable. Escalate with the installed assignment, the latest
+  certified rounds, and the election and registry status. A regular election
+  can replace a seat only through an eligible result within the configured
+  continuity limits. Missed leader turns or missing signatures do not remove
+  a seat or trigger downtime slashing. A reserved result can wait for missing
+  possession proofs and expire with the incumbent still in force.
+
+For a healthy PoS election module, `thresholds()` reports both the certified
+progress and UC-time floors. Governance policy proposals leave that cadence
+fixed. The PoA governance flow can schedule `ForceRemove` for an unavailable
+member through `ubft governance propose force-remove` and the multisig's
+approval and execution steps. After both governance delays, scheduled work
+can make a PoA election due once the minimum certified progress gap has
+passed. The proposed committee still has to pass continuity checks. Verify
+the removal in the certified successor assignment and the registry's applied
+boundary. The registry also has a repair path when its election module is
+faulted or stalled. It needs scheduled work and an eligible boundary, and it
+carries forward existing bindings. In the current PoS adapter, that native
+boundary breaks custody continuity. Escalate rather than using `ForceRemove`
+as routine early PoS replacement.
+
+### If the installed quorum stops certifying
+
+Preserve the latest verified root history, handoff proof if available, shard
+UC/TR, execution head and signing records. Coordinate with the Foundation
+and the incumbent operators to restore a healthy quorum on the current
+assignment and current signing state. Run at most one instance per root key.
+If the complete authorized activation proof and state were already available,
+the successor can install them through the ordinary verification path.
+
+Before a certified handoff is available, governance transactions, a local
+configuration edit and the exact recovery committee `K` cannot supply the
+missing root quorum. `K` is a certified supersession of an unacknowledged
+assignment. It still needs a quorum of the committee then in force.
+[Approved restore pins](bootstrap-trust-pin.md) authenticate existing
+certified history. If the active quorum cannot be restored, a decision to
+restart under a different trust base requires an explicit external recovery
+decision and independently authenticated trust distribution. Preserve the
+last certified state and keep uncertain signing instances fenced while that
+decision is pending.
 
 ## 6. Exit and retire
 
@@ -926,6 +1011,10 @@ A node stops at the start with `the stored activation package is refused` when i
 - **Shard node with a local key, or whose authority is lost:** `shard-node restore` refuses it. Follow the key replacement in [authority loss](h6/authority-loss.md), section 1, and for a lost authority container [Authority loss](#authority-loss) above.
 
 ### Recover from an archive gap above the catch-up limit
+
+**Outage target.** At the mainnet planning cadence of 0.1 finalized EVM blocks per second, plan for a voting validator to rejoin from its existing data after up to 28 days offline (241,920 missed finalized blocks), with continuous verified archive coverage and the needed activation proofs. One catch-up plan can walk at most 262,144 blocks, about 30.34 days at that cadence. The difference is margin for new blocks finalized during recovery. Use the actual finalized height gap, especially on faster testnets. Keep enough overlapping verified snapshots and certified archive history to cover this window independently of the epoch boundary.
+
+Beyond that target, check the actual gap and available verified history before restarting. If it exceeds the catch-up limit, use a verified restore.
 
 The seed exporter's archive index is trusted local operator data. Hand edits can advertise unavailable history. Seed consumers authenticate the checkpoint, and archive peers need the stored record bytes to serve them. See [Sync from a seed](sync-seed.md).
 

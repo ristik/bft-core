@@ -2,6 +2,7 @@
 # threshold-boundary, retired and reset series staying quiet. Run: promtool test rules validator-alerts.test.yml
 rule_files:
   - validator-alerts.yml
+  - validator-storage-alerts.yml
 evaluation_interval: 5s
 tests:
   - interval: 15s
@@ -788,3 +789,94 @@ tests:
       - eval_time: 2m30s
         alertname: UnicityAuthoritySigningStalled
         exp_alerts: []
+  - interval: 15s
+    input_series:
+      - series: 'unicity_root_observation_backlog_age_seconds{job="root",instance="a",validator="1"}'
+        values: '300x12 360x9'
+      - series: 'unicity_archive_unverified_replicas{job="shard",instance="b",validator="2"}'
+        values: '0x12 1x21'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: UnicityRootObservationBacklog
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: UnicityRootObservationBacklog
+        exp_alerts: []
+      - eval_time: 5m15s
+        alertname: UnicityRootObservationBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: root
+              instance: a
+              validator: '1'
+            exp_annotations:
+              summary: 'A registry observation has waited more than five minutes.'
+              description: 'The oldest unacknowledged observation on validator 1 is 6m 0s old.'
+              runbook: docs/operations/monitoring/runbooks.md#unicityrootobservationbacklog
+      - eval_time: 3m
+        alertname: UnicityArchiveReplicasUnverified
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: UnicityArchiveReplicasUnverified
+        exp_alerts: []
+      - eval_time: 8m15s
+        alertname: UnicityArchiveReplicasUnverified
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: shard
+              instance: b
+              validator: '2'
+            exp_annotations:
+              summary: 'Some archive replicas lack a verified publication read-back.'
+              description: 'Validator 2 reports an unverified archive replica count of 1.'
+              runbook: docs/operations/monitoring/runbooks.md#unicityarchivereplicasunverified
+  - interval: 15s
+    input_series:
+      - series: 'unicity_root_evidence_journal_bytes{job="root",instance="a",validator="1"}'
+        values: '79x12 80x10'
+      - series: 'unicity_root_evidence_journal_budget_bytes{job="root",instance="a",validator="1"}'
+        values: '100x23'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: UnicityRootEvidenceJournalNearCap
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: UnicityRootEvidenceJournalNearCap
+        exp_alerts: []
+      - eval_time: 5m15s
+        alertname: UnicityRootEvidenceJournalNearCap
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: root
+              instance: a
+              validator: '1'
+            exp_annotations:
+              summary: 'The root evidence journal is at least 80 percent full.'
+              description: 'The encoded evidence journal on validator 1 has used 80% of its budget.'
+              runbook: docs/operations/monitoring/runbooks.md#unicityrootevidencejournalnearcap
+  - interval: 15s
+    input_series:
+      - series: 'unicity_shard_journal_headroom_ratio{job="shard",instance="b",validator="2",resource="candidates"}'
+        values: '0.26x12 0.25 0.20 0.14 0.08 0.02 0'
+      - series: 'unicity_shard_journal_headroom_ratio{job="shard",instance="b",validator="2",resource="bytes"}'
+        values: '0.50x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: UnicityShardJournalLowHeadroom
+        exp_alerts: []
+      - eval_time: 3m15s
+        alertname: UnicityShardJournalLowHeadroom
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: shard
+              instance: b
+              validator: '2'
+              resource: candidates
+            exp_annotations:
+              summary: 'The hot shard journal has at most 25 percent headroom.'
+              description: 'Validator 2 has 25% of its journal candidates limit left.'
+              runbook: docs/operations/monitoring/runbooks.md#unicityshardjournallowheadroom

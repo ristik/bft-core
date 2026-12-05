@@ -242,7 +242,7 @@ func TestMetricsCatalogue(t *testing.T) {
 	for n := range inDoc {
 		require.True(t, inCode[n], "%s is in the catalogue but not in the code", n)
 	}
-	for _, rel := range []string{"deploy/testnet/monitoring/validator-alerts.yml", "deploy/testnet/monitoring/grafana-validator.json"} {
+	for _, rel := range []string{"deploy/testnet/monitoring/validator-alerts.yml", "deploy/testnet/monitoring/validator-storage-alerts.yml", "deploy/testnet/monitoring/grafana-validator.json"} {
 		for _, n := range name.FindAllString(read(t, rel), -1) {
 			if strings.HasPrefix(n, "unicity_alert") {
 				continue
@@ -254,7 +254,7 @@ func TestMetricsCatalogue(t *testing.T) {
 
 // TestAlertRunbooks: every alert of the pack has a severity, a for-duration and a runbook section, and every runbook section has an alert.
 func TestAlertRunbooks(t *testing.T) {
-	rules := read(t, "deploy/testnet/monitoring/validator-alerts.yml")
+	rules := read(t, "deploy/testnet/monitoring/validator-alerts.yml") + "\n" + read(t, "deploy/testnet/monitoring/validator-storage-alerts.yml")
 	books := read(t, "docs/operations/monitoring/runbooks.md")
 	alerts := regexp.MustCompile(`(?m)^\s+- alert: (\w+)$`).FindAllStringSubmatch(rules, -1)
 	require.NotEmpty(t, alerts)
@@ -263,6 +263,7 @@ func TestAlertRunbooks(t *testing.T) {
 	require.Equal(t, len(alerts), strings.Count(rules, "          runbook: "), "every alert has a runbook annotation")
 	have := map[string]bool{}
 	for _, m := range alerts {
+		require.False(t, have[m[1]], "alert %s is defined twice", m[1])
 		have[m[1]] = true
 		require.Contains(t, books, "\n## "+m[1]+"\n", "alert %s has no runbook section", m[1])
 		require.Contains(t, rules, "runbooks.md#"+strings.ToLower(m[1]))

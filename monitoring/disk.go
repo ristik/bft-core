@@ -11,7 +11,7 @@ import (
 type Volume struct{ Name, Path string }
 
 // DiskLowRatio is the free fraction below which the node logs the node.disk.low event (once per crossing); the alert rules use the
-// same threshold (deploy/testnet/monitoring/validator-alerts.yml, UnicityDiskLow).
+// same threshold (deploy/testnet/monitoring/validator-storage-alerts.yml, UnicityDiskLow).
 const DiskLowRatio = 0.10
 
 // RegisterDisk registers unicity_disk_free_bytes, unicity_disk_total_bytes and unicity_disk_free_ratio per volume, read at scrape time,

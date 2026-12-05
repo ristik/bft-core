@@ -144,24 +144,6 @@ groups:
           summary: 'The EVM block cadence is below plan.'
           description: 'Fewer than 3 blocks per minute over 5 minutes (plan: about 6 at a 10 s interval).'
           runbook: docs/operations/monitoring/runbooks.md#unicityblockcadencelow
-      - alert: UnicityDiskLow
-        expr: unicity_disk_free_ratio < 0.10
-        for: 2m
-        labels:
-          severity: warning
-        annotations:
-          summary: 'Less than 10 percent of the disk is free.'
-          description: 'Volume {{ $labels.volume }} of {{ $labels.job }} on validator {{ $labels.validator }} has {{ $value | humanizePercentage }} free.'
-          runbook: docs/operations/monitoring/runbooks.md#unicitydisklow
-      - alert: UnicityDiskCritical
-        expr: unicity_disk_free_ratio < 0.03 or unicity_disk_stat_error == 1
-        for: 1m
-        labels:
-          severity: critical
-        annotations:
-          summary: 'Less than 3 percent of the disk is free, or it cannot be read.'
-          description: 'Volume {{ $labels.volume }} of {{ $labels.job }} on validator {{ $labels.validator }} is nearly full: the node will fail to write its state.'
-          runbook: docs/operations/monitoring/runbooks.md#unicitydiskcritical
       - alert: UnicityAuthorityFaulted
         expr: unicity_authority_faulted == 1 or unicity_authority_key_lost == 1
         for: 0m

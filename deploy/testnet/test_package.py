@@ -1532,9 +1532,29 @@ class EntityNamespace(unittest.TestCase):
             text=(here/name).read_text()
             for literal in ("'127.0.0.1:8002'","'127.0.0.1:9101'","http://127.0.0.1:8002","http://127.0.0.1:9101","0.0.0.0:8002","0.0.0.0:9101"):
                 self.assertNotIn(literal,text,f'{name} hardcodes {literal}')
-    def test_prometheus_scrapes_the_relay_not_the_loopback_listeners(self):
-        source=Path(generate.__file__).read_text()
-        self.assertIn("'/root/metrics'",source);self.assertIn("'/shard/metrics'",source);self.assertNotIn("f'root{i}:8002'",source);self.assertNotIn("f'shard{i}:9101'",source)
+    def test_generated_prometheus_loads_storage_alerts_and_scrapes_the_relay(self):
+        cfg,out=self.cfg(3)
+        generate.write_monitoring(out,3)
+        monitoring=out/'monitoring'
+        config=json.loads((monitoring/'prometheus.json').read_text())
+        self.assertEqual(config['rule_files'],['/etc/prometheus/alerts.json','/etc/prometheus/validator-storage-alerts.yml'])
+        mounts=cfg['services']['prometheus']['volumes']
+        for path in config['rule_files']:
+            name=Path(path).name
+            self.assertIn(f'./monitoring/{name}:{path}:ro',mounts)
+            self.assertTrue((monitoring/name).is_file())
+        alerts=json.loads((monitoring/'alerts.json').read_text())['groups'][0]['rules']
+        self.assertEqual([rule['alert'] for rule in alerts],['TestnetTargetDown','TestnetRPCFailures'])
+        rules=(monitoring/'validator-storage-alerts.yml').read_text()
+        self.assertEqual(rules,(generate.HERE/'monitoring'/'validator-storage-alerts.yml').read_text())
+        for alert in ('UnicityRootEvidenceJournalNearCap','UnicityRootObservationBacklog',
+                      'UnicityArchiveReplicasUnverified','UnicityShardJournalLowHeadroom'):
+            self.assertIn(f'- alert: {alert}\n',rules)
+        jobs={job['job_name']:job for job in config['scrape_configs']}
+        for name in ('root','shard'):
+            self.assertEqual(jobs[name]['metrics_path'],f'/{name}/metrics')
+            self.assertEqual(jobs[name]['static_configs'],[
+                {'targets':[f'pod{i}:9102'],'labels':{'validator':str(i)}} for i in range(1,4)])
     def test_compose_accepts_the_namespace_topology(self):
         if shutil.which('docker') is None: self.skipTest('no docker CLI')
         cfg,out=self.cfg(3);generate.write(out/'compose.yaml',cfg)
