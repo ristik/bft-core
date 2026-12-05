@@ -23,6 +23,14 @@ func openSeedDir(dir string) (*seedDir, error) {
 
 func (d *seedDir) Close() { _ = unix.Close(d.fd) }
 
+func (d *seedDir) openState() (*seedDir, error) {
+	fd, err := unix.Openat(d.fd, CheckpointState, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: CheckpointState, Err: err}
+	}
+	return &seedDir{fd: fd}, nil
+}
+
 // openRegular opens name (a single path element) relative to the directory: no symlink followed, no blocking on a FIFO or device (O_NONBLOCK), and the
 // OPENED descriptor must be a regular file of at most max bytes.
 func (d *seedDir) openRegular(name string, max int64) (*os.File, os.FileInfo, error) {
