@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/unicitynetwork/bft-core/core/rootrecords/feed"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -104,10 +105,8 @@ func (r *ExecutionRecovery) catchUpPage(ctx context.Context, after shardnode.Blo
 		prefetch.PrefetchPage(ctx, shardnode.BlockRef{Number: last.Number, Hash: last.Hash, StateRoot: last.StateRoot}, page)
 	}
 	if err := r.admitFetched(ctx, after, last.Hash, entries, advance, "archive_catchup"); err != nil {
-		// Out of time (bft-core#1480): the blocks this page admitted are durable and the next call continues from the new anchor. The plan is
-		// what the archive walk cost (a third of a call, thousands of blocks): dropping it made every later call walk again and leave less time
-		// for the page. Only this call's own context ending keeps it (bft-core#1481): a timeout of something inside the call (the executor's
-		// own client) with the caller still live, or any refusal of the data, drops it.
+		// Any admitted prefix is durable. Keeping the plan avoids walking the archive again when the call ends or when verification is
+		// waiting for the root log. A refusal of the data still drops the plan.
 		if !keepsPlan(ctx, err) {
 			catchUp.Drop()
 		}
@@ -148,13 +147,12 @@ func (r *ExecutionRecovery) catchUpPage(ctx context.Context, after shardnode.Blo
 	return fmt.Errorf("%w: catching up from the archive: at height %d, %d planned blocks above", ErrRecoveryUnavailable, last.Number, left)
 }
 
-// keepsPlan is whether a page that failed with err leaves the walk plan in place: the call's own context has ended, and the failure is not
-// a refusal of the data, which has priority over a timeout in the same chain.
+// keepsPlan retains the archive walk when the call ends or the authenticated root log is unavailable. A proven refusal takes precedence.
 func keepsPlan(ctx context.Context, err error) bool {
-	if ctx.Err() == nil {
+	if errors.Is(err, ErrRecoveryInvalid) || errors.Is(err, ErrRecoveryConflict) || errors.Is(err, ErrRecoveryIdentity) {
 		return false
 	}
-	return !errors.Is(err, ErrRecoveryInvalid) && !errors.Is(err, ErrRecoveryConflict) && !errors.Is(err, ErrRecoveryIdentity)
+	return ctx.Err() != nil || (errors.Is(err, ErrRecoveryUnavailable) && errors.Is(err, recordsfeed.ErrUnavailable))
 }
 
 // catchUpTop is the block the archive walk starts from (rev2 R1): the newest blocks are in the peers' hot journals and not archived yet,
