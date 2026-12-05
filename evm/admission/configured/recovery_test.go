@@ -105,13 +105,16 @@ type replayExecutor struct {
 		ref    shardnode.BlockRef
 		parent shardnode.Hash
 	}
-	known            map[string]bool
-	verify           []uint64
-	forkchoice       []uint64
-	invalid          uint64
-	lostReply        uint64
-	witnessErr       error
-	bindingErr       error
+	known      map[string]bool
+	verify     []uint64
+	forkchoice []uint64
+	invalid    uint64
+	lostReply  uint64
+	witnessErr error
+	bindingErr error
+	// retain, when set, is the real client's rule (ureth ACCOUNTING_WINDOW): an import answers SYNCING (no error, "parent accounting token is not
+	// retained") unless its parent is the client's head or one of the retain-1 blocks below it.
+	retain           int
 	headErr          error
 	beforeForkchoice func(shardnode.Hash)
 }
@@ -191,6 +194,9 @@ func (e *replayExecutor) Seal(context.Context, shardnode.BuildID) (shardnode.Blo
 }
 func (e *replayExecutor) Verify(_ context.Context, b shardnode.Block, p shardnode.RoundParams) (shardnode.Status, error) {
 	e.verify = append(e.verify, b.Number)
+	if e.retain > 0 && (e.head.Number < b.Number-1 || e.head.Number-(b.Number-1) >= uint64(e.retain)) {
+		return shardnode.StatusSyncing, nil
+	}
 	if b.Number == e.invalid {
 		return shardnode.StatusInvalid, nil
 	}
