@@ -187,7 +187,7 @@ func TestJournalBudget(t *testing.T) {
 	require.ErrorIs(t, err, ErrBudget)
 	rec, err := j.Get(Slot{Author: "2", Epoch: 2, Round: 12})
 	require.NoError(t, err)
-	require.Nil(t, rec, "a refused observation leaves no trace")
+	require.Nil(t, rec, "the refused statement is not stored")
 	next, _ := j.NextSeq()
 	require.EqualValues(t, 1, next)
 	// the held record is untouched and a pruned one frees its room
@@ -196,6 +196,71 @@ func TestJournalBudget(t *testing.T) {
 	require.Zero(t, used)
 	_, err = j.Record(f.Observe(t, "2", 2, 12, true, 0x01))
 	require.NoError(t, err)
+}
+
+func TestBudgetRefusalSurvivesRestartInStatusExportAndCollection(t *testing.T) {
+	f := newFixture(t)
+	path := filepath.Join(t.TempDir(), "evidence.db")
+	open := func(budget uint64) (*boltdb.BoltDB, *Journal) {
+		db, err := boltdb.New(path)
+		require.NoError(t, err)
+		j, err := NewJournal(db, budget)
+		require.NoError(t, err)
+		return db, j
+	}
+	db, j := open(0)
+	for round := uint64(10); round < 10+MaxPageRecords; round++ {
+		_, err := j.Record(f.Observe(t, "1", 2, round, true, 1))
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.Close())
+
+	db, j = open(1) // reopening below the recorded usage must not evict any evidence
+	duplicate, err := j.Record(f.Observe(t, "1", 2, 10, true, 1))
+	require.NoError(t, err)
+	require.Equal(t, Duplicate, duplicate)
+	o := NewObserver(j, f.Store, nil, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); o.Run(ctx) }()
+	refused := f.Vote(t, "2", 2, 12, true, 1)
+	o.Offer(refused)
+	marked := func() bool { return j.BudgetRefusals() == 1 }
+	require.Eventually(t, marked, time.Second, time.Millisecond)
+	cancel()
+	<-done
+	require.EqualValues(t, 1, o.Gaps(), "one refusal counts once while the original observer is alive")
+	require.NoError(t, db.Close())
+
+	db, j = open(0)
+	defer db.Close()
+	lines := make(chan map[string]any, 16)
+	o = NewObserver(j, f.Store, slog.New(captureHandler{lines}), 1)
+	require.EqualValues(t, 1, o.Gaps())
+	require.False(t, o.Healthy())
+	status, stop := context.WithCancel(t.Context())
+	stop()
+	o.LogStats(status, time.Hour)
+	line := <-lines
+	require.Equal(t, false, line["healthy"])
+	require.EqualValues(t, 1, line["budgetRefusals"])
+	end, err := j.Export(MaxPageRecords, 0)
+	require.NoError(t, err)
+	require.Empty(t, end.Records)
+	require.True(t, end.Gap, "a refusal is visible even on an empty tail")
+	require.EqualValues(t, 1, end.BudgetRefusals)
+	require.EqualValues(t, MaxPageRecords, end.NextSeq)
+
+	observation, err := Observe(refused, f.Store)
+	require.NoError(t, err)
+	res, err := j.Record(observation)
+	require.NoError(t, err)
+	require.Equal(t, Stored, res)
+	col, err := Collect(j)
+	require.NoError(t, err)
+	require.Len(t, col.Slots, MaxPageRecords+1)
+	require.Equal(t, 1, col.Gaps, "two export pages still count one budget coverage gap")
+	require.EqualValues(t, 1, col.BudgetRefusals)
 }
 
 func TestExportPagesAndGaps(t *testing.T) {
@@ -423,4 +488,52 @@ func TestObserverLogsItsCounters(t *testing.T) {
 	}
 	require.NotNil(t, last, "a final line is logged when the context ends")
 	require.EqualValues(t, 1, last["dropped"])
+}
+
+func TestObserverWarnsWhenEvidenceBudgetReachesEightyPercent(t *testing.T) {
+	f := newFixture(t)
+	first := f.Observe(t, "1", 2, 12, true, 1)
+	second := f.Observe(t, "2", 2, 12, true, 1)
+	probe := evidencefixture.NewJournal(t, 0)
+	_, err := probe.Record(first)
+	require.NoError(t, err)
+	size, err := probe.Used()
+	require.NoError(t, err)
+	budget := size * 5 / 2
+	journal := evidencefixture.NewJournal(t, budget)
+	_, err = journal.Record(first)
+	require.NoError(t, err)
+	lines := make(chan map[string]any, 16)
+	o := NewObserver(journal, f.Store, slog.New(captureHandler{lines}), 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { o.LogStats(ctx, 10*time.Millisecond); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	require.Eventually(t, func() bool {
+		select {
+		case line := <-lines:
+			return line["msg"] == "evidence observer stats"
+		default:
+			return false
+		}
+	}, time.Second, time.Millisecond)
+	// Let the first sampling call finish checking the below-threshold value.
+	// Its usage was already read by the time the stats message was emitted.
+	_, err = journal.Record(second)
+	require.NoError(t, err)
+	var warning map[string]any
+	require.Eventually(t, func() bool {
+		select {
+		case line := <-lines:
+			if line["msg"] == "evidence journal at or above 80% of its budget" {
+				warning = line
+			}
+		default:
+		}
+		return warning != nil
+	}, time.Second, time.Millisecond)
+	require.Equal(t, budget, warning["budgetBytes"])
+	require.Equal(t, size*2, warning["usedBytes"])
+	require.Equal(t, budget-size*2, warning["remainingBytes"])
+	require.Positive(t, warning["estimatedSecondsRemaining"])
 }
