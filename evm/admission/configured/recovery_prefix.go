@@ -15,6 +15,9 @@ import (
 // the blocks in between are certified history in the archive, and recovery replays them (replayPrefix, bft-core#843).
 var errBehindBase = errors.New("execution recovery: executor finalized block is below the retained base")
 
+// errPrefixPaused marks a replay that stopped on the limits of one call after making progress.
+var errPrefixPaused = errors.New("execution recovery: prefix replay paused at its call limit")
+
 // replayPrefix brings an execution client whose finalized block f lies below the base of the journal chain c up to that base, from the
 // archive: the certified blocks above f are fetched (the surviving finalized block is the join point, so a finalized block that the certified
 // chain does not contain is proven by the walk and is a conflict), verified exactly as a fetched suffix is (verifyFetched: historical
@@ -152,7 +155,7 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 			cur = last
 		}
 		if stop != "" {
-			return fmt.Errorf("%w: replaying archived history from %s: at height %d of %d (%s)", ErrRecoveryUnavailable, source, cur.Number, c.base.Number, stop)
+			return fmt.Errorf("%w: %w: replaying archived history from %s: at height %d of %d (%s)", ErrRecoveryUnavailable, errPrefixPaused, source, cur.Number, c.base.Number, stop)
 		}
 		if cur.Number == before.Number {
 			// a source that returns nothing above where this iteration started would make the loop spin
@@ -324,6 +327,9 @@ const prefixDiagEvery = 30 * time.Second
 // observation. The error class is unchanged (%w); a terminal error keeps its text, so that the stop counter, which tells causes apart by text,
 // does not count one cause twice. The log line is rate limited.
 func (r *ExecutionRecovery) prefixRefused(ctx context.Context, c recoveryChain, head, f shardnode.BlockRef, err error) error {
+	if errors.Is(err, errPrefixPaused) {
+		return err // a page that ended on the call's limits, with progress made: not a refusal
+	}
 	distance := "n/a"
 	outside := false
 	if head.Number >= f.Number {
