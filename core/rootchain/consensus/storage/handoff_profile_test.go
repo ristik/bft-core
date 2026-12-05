@@ -952,6 +952,54 @@ func TestHandoffIsolatedGuards(t *testing.T) {
 	})
 }
 
+// In protocol revision 4 the block time stands still from the final handoff record on: whichever block of the suffix a root installs the next epoch from,
+// it takes over the same time. Every way a block is executed refuses another time, in any later block of the suffix. Older revisions keep their rule.
+func TestTheSuffixKeepsTheTimeOfTheFinalHandoffRecord(t *testing.T) {
+	const committed = 1_000
+	zero := make([]byte, 32)
+	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), testFrozenTR(t) // a root-only H commits the unchanged record
+	block := func(parent *ExecutedBlock, time uint64, records ...[]byte) *rctypes.BlockData {
+		round := parent.GetRound()
+		return &rctypes.BlockData{Version: 3, Round: round + 1, Epoch: 1, Timestamp: time, Payload: &rctypes.Payload{Version: 3, HandoffRecords: records},
+			Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round, Epoch: 1, CurrentRootHash: parent.RootHash}}}
+	}
+	for name, derived := range map[string]bool{"revision 4": true, "older revisions": false} {
+		t.Run(name, func(t *testing.T) {
+			s := profileStore(t)
+			installTestFrozenShard(t, s, bytes.Repeat([]byte{0x42}, 32))
+			addProfileBlock(t, s, 2, [][]byte{record("prepare", 2, 7, zero, body, zero)})
+			freeze := addProfileBlock(t, s, 3, [][]byte{record("freeze", 3, 7, frozen, body, zero)})
+			_, err := s.Add(block(freeze, committed, record("commit", 4, 7, frozen, body, tr)), nil)
+			require.NoError(t, err)
+			h, err := s.Block(4)
+			require.NoError(t, err)
+			s.handoffAuth = &v1HandoffAuthority{v3: &fakeV3{derived: derived}}
+			require.Equal(t, derived, s.DerivedRules())
+			parent := h
+			for range 3 {
+				for _, time := range []uint64{committed + 1, committed + 14*24*3600, committed - 1, 0} {
+					stepped := block(parent, time)
+					err := s.TrialExecute(stepped, nil)
+					if !derived {
+						require.NoError(t, err)
+						continue
+					}
+					require.ErrorIs(t, err, ErrHandoffSuffixTime)
+					_, err = s.Add(stepped, nil)
+					require.ErrorIs(t, err, ErrHandoffSuffixTime)
+				}
+				same := block(parent, committed)
+				require.NoError(t, s.TrialExecute(same, nil))
+				_, err := s.Add(same, nil)
+				require.NoError(t, err)
+				parent, err = s.Block(same.Round)
+				require.NoError(t, err)
+				require.Equal(t, h.RootHash, parent.RootHash)
+			}
+		})
+	}
+}
+
 // The accumulator commitments of a switched shard are those of its new accumulators, in either profile: one transition operation, no
 // deferred announcement that a handoff profile would have to recompute.
 func TestProfileHandoffAuthenticatesTheSwitchedShardEpochAccumulators(t *testing.T) {

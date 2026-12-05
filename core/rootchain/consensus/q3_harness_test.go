@@ -190,6 +190,9 @@ func (r *q3Replica) open(withQ3 bool) error {
 		require.NoError(t, err)
 		manager.storeRef.Store(newStore)
 		manager.blockStore().SetLeaderInputs(inputs)
+		if withQ3 {
+			require.NoError(t, configureHandoffAuthorities(newStore, manager.trustBase.Load(), nil, manager.q3, history))
+		}
 		if r.f.UTBFinal { // the collaborators NewConsensusManager gives its own store
 			newStore.SetUTBBinding(utbBindingFor(trust.SigningConfig, newStore, manager.utbStore.Entry))
 			newStore.SetUTBRetention(utbRetentionFor(trust.SigningConfig, trust, newStore, manager.utbStore, obs.Logger()))

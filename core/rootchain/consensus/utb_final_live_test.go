@@ -107,10 +107,13 @@ func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
 	for name, tc := range map[string]struct {
 		weights []uint64
 		timeout uint64 // the old epoch has timed out through this round when the roots start
-	}{"weights 6,1,1,1": {}, "weights 3,2,2,2": {weights: []uint64{3, 2, 2, 2}}, "endorsed in rounds after the successor's start": {timeout: 40}} {
+		derived bool   // protocol revision 4
+		age     uint64 // seconds since the final handoff
+	}{"weights 6,1,1,1": {}, "weights 3,2,2,2": {weights: []uint64{3, 2, 2, 2}}, "endorsed in rounds after the successor's start": {timeout: 40},
+		"revision 4": {derived: true}, "revision 4, three weeks after the handoff": {derived: true, age: 21 * 24 * 3600}, "revision 4, endorsed in rounds after the successor's start": {derived: true, timeout: 40}} {
 		t.Run(name, func(t *testing.T) {
 			fetch := &peerFetch{replicas: map[peer.ID]*q3Replica{}}
-			c := newQ3LiveWith(t, q3fixture.Options{UTBFinal: true, Weights: tc.weights}, func(_ int, r *q3Replica) {
+			c := newQ3LiveWith(t, q3fixture.Options{UTBFinal: true, Derived: tc.derived, Weights: tc.weights, Age: tc.age}, func(_ int, r *q3Replica) {
 				r.tune = func(p *Parameters) { p.LocalTimeout = time.Second }
 				r.switchFor = func(r *q3Replica) EpochSwitch {
 					return &Q3EpochSwitch{Runtime: r.rt, Bundle: liveEvidence(r), Fetch: fetch.fetch}
@@ -151,7 +154,7 @@ func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
 				require.ErrorIs(t, err, handoff.ErrNotEndorsed)
 			}
 			var mu sync.Mutex
-			entries, switched := map[string]map[string]bool{}, map[string]bool{}
+			entries, switched, suffix := map[string]map[string]bool{}, map[string]bool{}, 0
 			tap := func(_ peer.ID, msg any) {
 				epoch, author, ok := futureEpochOf(msg)
 				if !ok {
@@ -159,6 +162,12 @@ func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
 				}
 				mu.Lock()
 				defer mu.Unlock()
+				if p, ok := msg.(*abdrc.ProposalMsg); ok && epoch == 1 {
+					suffix++
+					if tc.derived && p.Block.Timestamp != c.f.Snapshot.Block.Timestamp {
+						t.Errorf("the suffix block of round %d has the time %d, the final handoff %d", p.Block.Round, p.Block.Timestamp, c.f.Snapshot.Block.Timestamp)
+					}
+				}
 				if epoch == 2 {
 					// the rule for when the last old root may leave: whoever signs in the successor epoch holds the complete package durably, so a certificate
 					// of that epoch proves that a quorum of the successor does
@@ -190,8 +199,9 @@ func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
 			c.replicas = all
 			require.Eventually(t, func() bool { return leaver.manager.SwitchState().Phase == SwitchFollowing }, 10*time.Second, 5*time.Millisecond)
 			mu.Lock()
-			signed := len(entries)
+			signed, proposed := len(entries), suffix
 			mu.Unlock()
+			require.NotZero(t, proposed, "the old epoch goes on after the final handoff")
 			require.Equal(t, 1, signed, "one entry, signed with votes of the old epoch")
 			for _, r := range c.replicas {
 				requireSwitched(t, r)
@@ -199,6 +209,9 @@ func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, ok)
 				require.NoError(t, r.rt.Authenticate(b), "each root can serve the complete package now")
+				if tc.derived {
+					require.Equal(t, c.f.Snapshot.Block.Timestamp, b.Snapshot.Block.Timestamp, "the checkpoint of round %d has the time of the final handoff", b.Snapshot.Block.Round)
+				}
 			}
 
 			// every old member is gone, with its disk: a root that starts from the genesis installs from the one member that never was in the old committee

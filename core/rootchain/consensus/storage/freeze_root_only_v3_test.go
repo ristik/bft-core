@@ -16,6 +16,7 @@ import (
 // rootOnlyRules is a V3FreezeRules that reports a fixed committee for any body.
 type rootOnlyRules struct{ members []trust.RootMember }
 
+func (rootOnlyRules) Derived() bool { return false }
 func (r rootOnlyRules) VerifyBody([]byte) (V3Body, error) {
 	return V3Body{Members: r.members, Operator: [32]byte(bytes.Repeat([]byte{5}, 32))}, nil // the companion's candidate below
 }

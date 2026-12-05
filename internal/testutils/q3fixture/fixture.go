@@ -56,6 +56,7 @@ type Options struct {
 	// Derived is UTBFinal with protocol revision 4 (q3format.Q3ConfigDerived).
 	Derived         bool
 	Weights         []uint64 // successor weights in member order; four members or more
+	Age             uint64   // how long ago the old committee committed the handoff, in seconds
 	WeightsByNodeID bool     // assign Weights in canonical NodeID order instead of fixture order
 	CommitSealRound uint64   // the old committee's commit round (>= the ordered round 4)
 	SignedBy        int      // how many old members sign; defaults to three or the same-size genesis's unit threshold
@@ -468,7 +469,7 @@ func New(t *testing.T, o Options) *Fixture {
 	require.NoError(t, err)
 	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
-	stamp := types.NewTimestamp()
+	stamp := types.NewTimestamp() - o.Age
 	qc := f.certify(t, oldCfg, oldEpoch, o.CommitSealRound+1, o.SignedBy, stamp, tree.RootHash())
 	f.Proof = handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: control, ControlPath: path, CommitQC: qc}
 	if f.UTB { // the old committee endorses the successor entry the committed handoff implies, with the same signers as the certificate

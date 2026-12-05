@@ -2151,6 +2151,9 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		return
 	}
 	timestamp := proposalTimestamp(types.NewTimestamp(), parent.BlockData.Timestamp)
+	if oldSuffix && x.blockStore().DerivedRules() { // the time stands still from the final handoff record on (storage.ErrHandoffSuffixTime)
+		timestamp = parent.BlockData.Timestamp
+	}
 	block := &drctypes.BlockData{
 		Version:   types.Version(profile),
 		Author:    x.id.String(),

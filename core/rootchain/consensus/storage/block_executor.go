@@ -224,6 +224,11 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 		if newBlock.Payload == nil || !newBlock.Payload.IsEmpty() || newBlock.Payload.Version != rctypes.VersionHandoff {
 			return nil, ErrHandoffSuffix
 		}
+		// Honest roots can install the next epoch from different blocks of this suffix, or from H itself. With one time for all of them, the time every
+		// root takes over is the one H was committed with, and each block's own commit certificate proves it.
+		if derivedRules(authority) && newBlock.Timestamp != x.BlockData.Timestamp {
+			return nil, fmt.Errorf("%w: block %d has the time %d, its parent %d", ErrHandoffSuffixTime, newBlock.Round, newBlock.Timestamp, x.BlockData.Timestamp)
+		}
 		unchanged := ShardStates{States: make(map[types.PartitionShardID]*ShardInfo, len(x.ShardState.States)), Changed: ShardSet{}}
 		control := *x.ShardState.Control
 		control.PredecessorBodyID = bytes.Clone(control.PredecessorBodyID)

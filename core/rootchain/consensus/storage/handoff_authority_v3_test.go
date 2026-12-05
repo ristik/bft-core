@@ -26,11 +26,14 @@ import (
 type fakeV3 struct {
 	bodies      map[string]V3Body
 	receiptsErr error
+	derived     bool
 	asked       []struct {
 		body, receipts, candidate []byte
 		attempt                   uint64
 	}
 }
+
+func (f *fakeV3) Derived() bool { return f.derived }
 
 func (f *fakeV3) VerifyBody(raw []byte) (V3Body, error) {
 	b, ok := f.bodies[string(raw)]

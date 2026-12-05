@@ -68,6 +68,8 @@ type V3Body struct {
 
 // V3FreezeRules is the V3 rule set the old committee applies at Freeze.
 type V3FreezeRules interface {
+	// Derived reports whether the chain runs the rules of protocol revision 4 (q3format.ConfigRevisionDerived), from its genesis on.
+	Derived() bool
 	// VerifyBody decodes one canonical V3 body and validates it in full (tuple, weights, threshold, members).
 	VerifyBody(raw []byte) (V3Body, error)
 	// Prior is the predecessor hash a successor body of the epoch after (network, epoch) carries when that epoch's body has the given
@@ -176,6 +178,15 @@ func (x *BlockStore) VerifyFreezeCompanion(record handoffstate.OrderedHandoffRec
 	}
 	return x.handoffAuth.VerifyFreeze(record, companion)
 }
+
+// derivedRules reports whether the committee's chain runs the rules of protocol revision 4.
+func derivedRules(a handoffAuthority) bool {
+	v3 := v3RulesOf(a)
+	return v3 != nil && v3.Derived()
+}
+
+// DerivedRules reports whether this store's chain runs the rules of protocol revision 4 (V3FreezeRules.Derived).
+func (x *BlockStore) DerivedRules() bool { return derivedRules(x.handoffAuth) }
 
 // V3FreezeEnabled reports whether this store verifies V3 freeze handoff records (the genesis committee's authority with Q3 rules).
 func (x *BlockStore) V3FreezeEnabled() bool {

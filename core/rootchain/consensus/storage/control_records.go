@@ -15,7 +15,9 @@ var (
 	ErrHandoffRecord = errors.New("invalid root handoff record")
 	ErrAbortAfterH   = errors.New("root handoff Abort follows committed H")
 	ErrHandoffSuffix = errors.New("nonempty old-epoch handoff suffix")
-	ErrHandoffFrozen = errors.New("EVM certification frozen by root handoff")
+	// ErrHandoffSuffixTime is a block after the final handoff record that does not keep its parent's time (protocol revision 4).
+	ErrHandoffSuffixTime = errors.New("old-epoch handoff suffix changes the block time")
+	ErrHandoffFrozen     = errors.New("EVM certification frozen by root handoff")
 	// ErrFreezeBeforePrepare refuses a Freeze when no Prepare of this attempt is ordered: the root binds the frozen EVM parent at
 	// the Prepare record, so the endorsements a Freeze carries can only follow it.
 	ErrFreezeBeforePrepare = errors.New("root handoff Freeze without an ordered Prepare")
