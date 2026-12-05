@@ -93,6 +93,9 @@ func Verify(bundle Bundle, old *types.RootTrustBaseV1, partition types.Partition
 // wire form the configuration requires. Verify is VerifySigning in the legacy scheme, for the verifiers (shard-side history stores) that
 // hold no signing configuration of their own.
 func VerifySigning(bundle Bundle, old *types.RootTrustBaseV1, cfg votesig.Config, partition types.PartitionID, shard types.ShardID, shardConfHash []byte) (Verified, error) {
+	if cfg.UTBFinal { // the V3 history installs such an epoch; a V2 bundle never does
+		return Verified{}, fmt.Errorf("%w: %w", ErrBundle, handoff.ErrFinalNeedsV3)
+	}
 	v, err := handoff.VerifyOldCommitProofSigning(bundle.Proof, old, cfg)
 	if err != nil {
 		return Verified{}, fmt.Errorf("%w: old commit: %v", ErrBundle, err)

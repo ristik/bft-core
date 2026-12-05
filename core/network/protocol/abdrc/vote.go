@@ -31,13 +31,14 @@ type VoteMsg struct {
 	// UnicitySeal.SigBytes(), so that a certificate built from the votes keeps its native seal authentication. Absent on a
 	// non-committing vote and in the legacy form, whose single signature is over the seal bytes.
 	SealSignature hex.Bytes `cbor:"-" json:"sealSignature,omitempty"`
-	// Envelope is 0 for the historical wire forms and votesig.EnvelopeUTB for the envelope [3, inner, utb] of an epoch configured with
-	// Config.UTB. UTB is the voter's endorsement of the unsigned successor entry, present exactly on a vote that commits the outgoing handoff.
+	// Envelope is 0 for the historical wire forms and the version of the envelope [version, inner, utb] of an epoch configured with Config.UTB
+	// (votesig.EnvelopeUTB, or EnvelopeUTBFinal with Config.UTBFinal). UTB is the voter's endorsement of the unsigned successor entry: in version 3
+	// present exactly on a vote that commits the outgoing handoff, in version 4 on a vote whose justification proves that handoff final.
 	Envelope uint64            `cbor:"-" json:"-"`
 	UTB      *drctypes.UTBVote `cbor:"-" json:"utb,omitempty"`
 }
 
-// voteV3Wire is the version 3 envelope: [3, inner, utb|null], inner being the unchanged scheme 1 or 2 encoding of the same vote.
+// voteV3Wire is the endorsement envelope: [version, inner, utb|null], version 3 or 4, inner being the unchanged scheme 1 or 2 encoding of the same vote.
 type voteV3Wire struct {
 	_       struct{} `cbor:",toarray"`
 	Version uint64
@@ -86,14 +87,14 @@ type voteAnchorWire struct {
 }
 
 func (x *VoteMsg) MarshalCBOR() ([]byte, error) {
-	if x.Envelope == votesig.EnvelopeUTB {
+	if votesig.IsEnvelopeUTB(x.Envelope) {
 		inner := *x
 		inner.Envelope, inner.UTB = 0, nil
 		ib, err := inner.MarshalCBOR()
 		if err != nil {
 			return nil, err
 		}
-		return types.Cbor.Marshal(voteV3Wire{Version: votesig.EnvelopeUTB, Inner: ib, UTB: x.UTB})
+		return types.Cbor.Marshal(voteV3Wire{Version: x.Envelope, Inner: ib, UTB: x.UTB})
 	}
 	if x.UTB != nil || x.Envelope != 0 {
 		return nil, fmt.Errorf("%w: envelope %d", votesig.ErrEnvelope, x.Envelope)
@@ -116,19 +117,19 @@ func (x *VoteMsg) MarshalCBOR() ([]byte, error) {
 }
 
 func (x *VoteMsg) UnmarshalCBOR(data []byte) error {
-	if votesig.PeekEnvelopeUTB(data) {
+	if version := votesig.PeekEnvelopeUTB(data); version != 0 {
 		var w voteV3Wire
 		if err := types.Cbor.Unmarshal(data, &w); err != nil {
 			return err
 		}
-		if w.Version != votesig.EnvelopeUTB || votesig.PeekEnvelopeUTB(w.Inner) {
+		if w.Version != version || votesig.PeekEnvelopeUTB(w.Inner) != 0 {
 			return votesig.ErrEnvelope
 		}
 		var inner VoteMsg
 		if err := inner.UnmarshalCBOR(w.Inner); err != nil {
 			return err
 		}
-		inner.Envelope, inner.UTB = votesig.EnvelopeUTB, w.UTB
+		inner.Envelope, inner.UTB = version, w.UTB
 		*x = inner
 		return nil
 	}
@@ -259,11 +260,11 @@ func (x *VoteMsg) Verify(tbs *trustbase.TrustBaseStore) error {
 		cfg, err := tbs.SigningConfig(x.VoteInfo.Epoch)
 		switch {
 		case err == nil:
-			if cfg.UTB != (x.Envelope == votesig.EnvelopeUTB) {
-				return fmt.Errorf("%w: vote from '%s' envelope %d, epoch %d UTB=%v", votesig.ErrEnvelope, x.Author, x.Envelope, x.VoteInfo.Epoch, cfg.UTB)
+			if cfg.Envelope() != x.Envelope {
+				return fmt.Errorf("%w: vote from '%s' envelope %d, epoch %d requires %d", votesig.ErrEnvelope, x.Author, x.Envelope, x.VoteInfo.Epoch, cfg.Envelope())
 			}
-		case x.Envelope == votesig.EnvelopeUTB:
-			// the envelope is chosen by the epoch's authenticated configuration only: without it a version 3 vote is not accepted on the
+		case votesig.IsEnvelopeUTB(x.Envelope):
+			// the envelope is chosen by the epoch's authenticated configuration only: without it an enveloped vote is not accepted on the
 			// strength of whatever the signature checks that follow make of it
 			return fmt.Errorf("%w: vote from '%s': no signing configuration for epoch %d: %w", votesig.ErrEnvelope, x.Author, x.VoteInfo.Epoch, err)
 		}
@@ -274,8 +275,9 @@ func (x *VoteMsg) Verify(tbs *trustbase.TrustBaseStore) error {
 	return x.verifyUTB(tbs)
 }
 
-// verifyUTB checks the endorsement a vote carries: a committing vote of the epoch before the entry's, for the configured network, signed by the
-// voter over exactly the unsigned entry bytes. That the entry is the one the committed state implies is checked where the executed block is known.
+// verifyUTB checks the endorsement a vote carries: a vote of the epoch before the entry's, for the configured network, signed by the voter over exactly the
+// unsigned entry bytes. In a version 3 epoch the vote itself commits the handoff; in a version 4 epoch the handoff is final already, so the vote may
+// follow a round gap and commit nothing. That the entry is the one the committed state implies is checked where the executed block is known.
 func (x *VoteMsg) verifyUTB(tbs *trustbase.TrustBaseStore) error {
 	if x.UTB == nil {
 		return nil
@@ -287,10 +289,10 @@ func (x *VoteMsg) verifyUTB(tbs *trustbase.TrustBaseStore) error {
 	if err != nil {
 		return err
 	}
-	if !cfg.UTB || x.Envelope != votesig.EnvelopeUTB {
+	if !cfg.UTB || x.Envelope != cfg.Envelope() {
 		return bad("outside a UTB epoch")
 	}
-	if x.LedgerCommitInfo.RootChainRoundNumber == 0 { // the one committing predicate: a commit round
+	if !cfg.UTBFinal && x.LedgerCommitInfo.RootChainRoundNumber == 0 { // the one committing predicate: a commit round
 		return bad("a non-committing vote carries one")
 	}
 	entry, err := utbentry.Decode(x.UTB.Unsigned)
@@ -454,9 +456,13 @@ func (x *VoteMsg) VerifyStatement(tbs *trustbase.TrustBaseStore) (*SignedStateme
 	return &SignedStatement{PV: pv, SealBytes: sealBytes, Committing: committing, Key: key}, nil
 }
 
-// SignUTB endorses the unsigned successor entry with the voter's key and puts the vote in the version 3 envelope. It does not touch the vote's own
+// SignUTB endorses the unsigned successor entry with the voter's key and puts the vote in the given version of the endorsement
+// envelope (the epoch's, Config.Envelope). It does not touch the vote's own
 // signatures, which are over their own statements.
-func (x *VoteMsg) SignUTB(signer crypto.Signer, unsigned []byte) error {
+func (x *VoteMsg) SignUTB(signer crypto.Signer, unsigned []byte, envelope uint64) error {
+	if !votesig.IsEnvelopeUTB(envelope) {
+		return fmt.Errorf("%w: envelope %d", votesig.ErrEnvelope, envelope)
+	}
 	if signer == nil {
 		return errSignerIsNil
 	}
@@ -464,6 +470,6 @@ func (x *VoteMsg) SignUTB(signer crypto.Signer, unsigned []byte) error {
 	if err != nil {
 		return fmt.Errorf("failed to sign the trust-base entry: %w", err)
 	}
-	x.Envelope, x.UTB = votesig.EnvelopeUTB, &drctypes.UTBVote{Unsigned: bytes.Clone(unsigned), Signature: sig}
+	x.Envelope, x.UTB = envelope, &drctypes.UTBVote{Unsigned: bytes.Clone(unsigned), Signature: sig}
 	return nil
 }

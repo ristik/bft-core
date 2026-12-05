@@ -12,7 +12,9 @@ import (
 	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -66,6 +68,9 @@ type Entry struct {
 	// preimage is the canonical candidate preimage the committed digest names (empty for a root-only entry). The next link's recovery
 	// exemption chains to it: a recovery replaces exactly this primary.
 	preimage []byte
+	// utbEntry is the unsigned signed-trust-base entry of this epoch, derived once when the entry is minted on a chain of the final-handoff endorsement
+	// rule and nil on any other: what the old committee must have endorsed, and the predecessor of the next one.
+	utbEntry *types.RootTrustBaseV2
 }
 
 // RootOnly reports whether the committed record binds exactly the root-only operator candidate of this entry's members. It is
@@ -155,6 +160,8 @@ type History struct {
 	// utbGenesis says the genesis epoch itself is a UTB epoch (a fresh deployment whose genesis configuration enables the signed trust-base
 	// endorsement from its first epoch): the first handoff is then endorsed too, which a Q3 activation's own tuple cannot arrange for the epoch before it.
 	utbGenesis bool
+	// utbFinal says the genesis epoch of that deployment endorses only a final handoff (votesig.Config.UTBFinal); set only with utbGenesis.
+	utbFinal bool
 	// tail is claimed by the one extension that may append into the spare capacity after entries (see extend). It is shared by the copies
 	// of a history that share its entries (WithUTBGenesis), and nil for a history that must always be copied to extend.
 	tail *atomic.Bool
@@ -166,7 +173,18 @@ func (h *History) UTB() bool { return h.utbGenesis }
 // WithUTBGenesis returns the history with its genesis epoch a UTB epoch: the genesis epoch signs with scheme 1 and the version 3 envelope.
 func (h *History) WithUTBGenesis() *History {
 	c := *h
-	c.utbGenesis = true
+	c.utbGenesis, c.utbFinal = true, false
+	return &c
+}
+
+// UTBFinal reports whether the chain's epochs endorse the successor entry only once the handoff is final (votesig.Config.UTBFinal).
+func (h *History) UTBFinal() bool { return h.utbFinal }
+
+// WithUTBFinalGenesis is WithUTBGenesis for a chain of the final-handoff endorsement rule (#1493): the genesis epoch uses envelope version 4, and every
+// activation must carry the tuple of vote codec 4.
+func (h *History) WithUTBFinalGenesis() *History {
+	c := *h
+	c.utbGenesis, c.utbFinal = true, true
 	return &c
 }
 
@@ -245,9 +263,10 @@ func (h *History) Signing(epoch uint64) (votesig.Config, error) {
 		return votesig.Config{}, err
 	}
 	if e.config == nil {
-		return votesig.Config{Scheme: votesig.SchemeLegacy, Network: h.network, UTB: h.utbGenesis && e.epoch == h.entries[0].epoch}, nil
+		return votesig.Config{Scheme: votesig.SchemeLegacy, Network: h.network, UTB: h.utbGenesis && e.epoch == h.entries[0].epoch,
+			UTBFinal: h.utbFinal && e.epoch == h.entries[0].epoch}, nil
 	}
-	return votesig.Config{Scheme: e.config.SigningScheme, Network: e.config.Network, Genesis: e.config.Genesis, UTB: e.config.UTB()}, nil
+	return e.config.Signing(), nil
 }
 
 // LeaderPolicy is the leader selection policy of an epoch's rounds: "legacy" for a verified legacy epoch, the tuple's policy for a
@@ -299,7 +318,7 @@ func (h *History) extend(e Entry) *History {
 	if len(entries) == cap(entries) || h.tail == nil || !h.tail.CompareAndSwap(false, true) {
 		entries = append(make([]Entry, 0, 2*len(h.entries)+1), h.entries...)
 	}
-	return &History{network: h.network, genesis: h.genesis, entries: append(entries, e), utbGenesis: h.utbGenesis, tail: new(atomic.Bool)}
+	return &History{network: h.network, genesis: h.genesis, entries: append(entries, e), utbGenesis: h.utbGenesis, utbFinal: h.utbFinal, tail: new(atomic.Bool)}
 }
 
 // Evidence is the frozen-state input the committed record binds: the pre-freeze summary, the frozen EVM parent and the
@@ -344,16 +363,37 @@ func projection(members trust.WeightSet, network, epoch, start, threshold uint64
 
 // verifyCommit verifies the commit proof of an activation of the epoch after prior under prior's own rule: its committee, weights
 // and threshold from the verified entry, and its signing scheme from the history's explicit record of that epoch (scheme 1 for the
-// genesis epoch, the tuple's scheme for an activated one). An epoch whose scheme has no verifier is ErrScheme, never scheme 1.
-func (h *History) verifyCommit(prior Entry, p handoff.OldCommitProof) (handoff.VerifiedRecord, error) {
+// genesis epoch, the tuple's scheme for an activated one), with the endorsement of the successor trust-base entry where that rule demands it. An epoch whose scheme has no verifier is ErrScheme, never scheme 1.
+func (h *History) verifyCommit(prior Entry, p handoff.OldCommitProof) (handoff.VerifiedRecord, *rctypes.UTBCertificate, error) {
 	cfg, err := h.Signing(prior.epoch)
 	if err != nil {
-		return handoff.VerifiedRecord{}, err
+		return handoff.VerifiedRecord{}, nil, err
 	}
 	if cfg.Scheme != votesig.SchemeLegacy && cfg.Scheme != votesig.SchemeDomainBound {
-		return handoff.VerifiedRecord{}, fmt.Errorf("%w: scheme %d", ErrScheme, cfg.Scheme)
+		return handoff.VerifiedRecord{}, nil, fmt.Errorf("%w: scheme %d", ErrScheme, cfg.Scheme)
 	}
-	return handoff.VerifyOldCommitProofSigning(p, prior.tb, cfg)
+	return handoff.VerifyActivationProof(p, prior.tb, cfg)
+}
+
+// endorsed derives the unsigned trust-base entry of the epoch tb describes from its predecessor in this history and requires the old committee's endorsement to
+// be of exactly it. It is the rule of a chain that endorses final handoffs (UTBFinal), where no certificate of the commit carries the entry: this check is the
+// one every consumer of the history passes, a root's install, a staged journal and a signing authority alike. On any other chain it derives nothing.
+func (h *History) endorsed(prior Entry, tb *types.RootTrustBaseV1, endorsement *rctypes.UTBCertificate) (*types.RootTrustBaseV2, error) {
+	if !h.utbFinal {
+		return nil, nil
+	}
+	prev := prior.utbEntry
+	if prev == nil { // the genesis entry: nothing endorses it, its identity is the deployment's pin
+		var err error
+		if prev, err = utb.BuildUnsigned(nil, utb.FromProjection(prior.tb)); err != nil {
+			return nil, fmt.Errorf("trust-base entry of epoch %d: %w", prior.epoch, err)
+		}
+	}
+	entry, err := utb.BuildUnsigned(prev, utb.FromProjection(tb))
+	if err != nil {
+		return nil, fmt.Errorf("trust-base entry of epoch %d: %w", tb.Epoch, err)
+	}
+	return entry, handoff.CheckEndorsedEntry(endorsement, entry)
 }
 
 // WithV3 appends one V3 epoch. An activation is minted only from a record the previous epoch's committee committed: the
@@ -371,9 +411,9 @@ func (h *History) WithV3(l Link) (*History, error) {
 	if b.Config.Genesis != h.genesis {
 		return nil, ErrGenesis
 	}
-	// the envelope is one choice for the whole chain: a UTB epoch endorses the entry of its successor, so an epoch that is not UTB would leave that
+	// the envelope version is one choice for the whole chain, so no activation can downgrade (or upgrade) the endorsement rule: a UTB epoch endorses the entry of its successor, so an epoch that is not UTB would leave that
 	// entry unendorsed, and a UTB epoch after a non-UTB one would start a chain no pinned genesis entry reaches
-	if tipCfg, err := h.Signing(tip.epoch); err != nil || tipCfg.UTB != b.Config.UTB() {
+	if tipCfg, err := h.Signing(tip.epoch); err != nil || tipCfg.Envelope() != b.Config.Signing().Envelope() {
 		return nil, fmt.Errorf("%w: the UTB envelope of the body's tuple differs from its predecessor epoch's", ErrConfig)
 	}
 	switch {
@@ -390,7 +430,7 @@ func (h *History) WithV3(l Link) (*History, error) {
 	if err != nil {
 		return nil, err
 	}
-	v, err := h.verifyCommit(tip, p)
+	v, endorsement, err := h.verifyCommit(tip, p)
 	if err != nil {
 		return nil, errors.Join(ErrActivation, err)
 	}
@@ -421,13 +461,17 @@ func (h *History) WithV3(l Link) (*History, error) {
 		return nil, errors.Join(ErrBody, err)
 	}
 	tb.StateHash, tb.ChangeRecordHash = bytes.Clone(b.StateSummary), bytes.Clone(b.ChangeRecordHash)
+	entry, err := h.endorsed(tip, tb, endorsement)
+	if err != nil {
+		return nil, errors.Join(ErrActivation, err)
+	}
 	cfg := b.Config
 	anchor := handoffstate.EpochGenesis{Network: b.Network, Epoch: b.Epoch, Start: r.ActivationRound, OrderedRound: r.OrderedRound, NextBodyID: id[:],
 		RecordID: v.RecordID[:], Root: v.StateRoot[:], ControlDigest: v.ControlDigest[:], FrozenID: r.FrozenID, SuccessorTRHash: r.SuccessorTRHash}
 	verified := handoffmodel.VerifiedHandoff{RecordID: bytes.Clone(v.RecordID[:]), Root: bytes.Clone(v.StateRoot[:]), ControlDigest: bytes.Clone(v.ControlDigest[:]),
 		OrderRound: v.OrderRound, CommitSealRound: v.CommitSealRound, Epoch: v.SignerEpoch, Record: r}
 	e := Entry{epoch: b.Epoch, start: r.ActivationRound, earliest: b.EarliestActivation, version: BodyVersion, scheme: cfg.SigningScheme, priorVersion: tip.version, priorID: tip.bodyID,
-		config: &cfg, bodyID: id, commitID: v.RecordID, tb: tb, handoff: &verified, genesis: &anchor, rootOnly: rootOnly, body: b.Encode(), preimage: bytes.Clone(l.Preimage)}
+		config: &cfg, bodyID: id, commitID: v.RecordID, tb: tb, handoff: &verified, genesis: &anchor, rootOnly: rootOnly, body: b.Encode(), preimage: bytes.Clone(l.Preimage), utbEntry: entry}
 	copy(e.anchorID[:], anchor.ID())
 	return h.extend(e), nil
 }

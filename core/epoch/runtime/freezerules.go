@@ -73,6 +73,9 @@ func (r *Runtime) ProtocolConfig() (q3format.ProtocolConfig, error) {
 		return q3format.ProtocolConfig{}, ErrFreeze
 	}
 	if h.UTB() { // a UTB chain plans only the UTB tuple, so every successor body keeps the endorsement on (WithV3 refuses any other)
+		if h.UTBFinal() {
+			return q3format.Q3ConfigUTBFinal(h.Network(), h.Genesis()), nil
+		}
 		return q3format.Q3ConfigUTB(h.Network(), h.Genesis()), nil
 	}
 	return q3format.Q3Config(h.Network(), h.Genesis()), nil

@@ -118,6 +118,7 @@ type signingAuthorityRunFlags struct {
 	// the lineage pin of the proof-verified advance (#1085)
 	LineageGenesis   string
 	LineageUTB       bool
+	LineageConfigID  string
 	UncheckedAdvance bool
 }
 
@@ -167,6 +168,7 @@ complete-enrollment states the shard configuration that names its key. A fresh j
 	cmd.Flags().StringVar(&flags.LineageGenesis, "lineage-genesis-trust-base", "", "the deployment's genesis root trust base (epoch 1): the pin this "+
 		"authority verifies every activation from (advance-with-proof). Without it the authority advances only by the operator-trusted advance-epoch")
 	cmd.Flags().BoolVar(&flags.LineageUTB, "lineage-utb-genesis", false, "with --lineage-genesis-trust-base: the chain is a UTB chain (its genesis epoch endorses the signed trust-base entry)")
+	cmd.Flags().StringVar(&flags.LineageConfigID, "lineage-protocol-config-id", "", "with --lineage-utb-genesis: "+utbProtocolPinUsage)
 	cmd.Flags().BoolVar(&flags.UncheckedAdvance, "recovery-unchecked-advance", false, "with --lineage-genesis-trust-base: also admit the operator-trusted "+
 		"advance-epoch, a recovery policy (it installs the operator's trust and configuration with structural checks only)")
 	for _, name := range []string{"client-socket", "operator-socket", "operator-credential", "authority-id", "node-id", "network-id", "partition-id", "shard-epoch", "root-epoch", "trust-base"} {
@@ -470,8 +472,8 @@ func (flags *signingAuthorityRunFlags) lineageOptions(log interface {
 	Warn(string, ...any)
 }) ([]signingauthority.Option, error) {
 	if flags.LineageGenesis == "" {
-		if flags.LineageUTB || flags.UncheckedAdvance {
-			return nil, errors.New("--lineage-utb-genesis and --recovery-unchecked-advance need --lineage-genesis-trust-base")
+		if flags.LineageUTB || flags.LineageConfigID != "" || flags.UncheckedAdvance {
+			return nil, errors.New("--lineage-utb-genesis, --lineage-protocol-config-id and --recovery-unchecked-advance need --lineage-genesis-trust-base")
 		}
 		log.Warn("signing authority without a lineage pin: it advances only by the operator-trusted advance-epoch (pass --lineage-genesis-trust-base)")
 		return nil, nil
@@ -486,7 +488,14 @@ func (flags *signingAuthorityRunFlags) lineageOptions(log interface {
 	}
 	// what the lineage starts from, stated at start: a UTB chain's first activation extends only a lineage pinned with --lineage-utb-genesis (#1091)
 	log.Info("signing authority lineage pinned", "genesis", hex.EncodeToString(id), "network", genesis.NetworkID, "utbGenesis", flags.LineageUTB)
+	final, err := utbFinalRule(genesis, flags.LineageUTB, true, flags.LineageConfigID)
+	if err != nil {
+		return nil, err
+	}
 	opts := []signingauthority.Option{signingauthority.WithLineage(genesis, flags.LineageUTB)}
+	if final {
+		opts = []signingauthority.Option{signingauthority.WithUTBFinalLineage(genesis)}
+	}
 	if flags.UncheckedAdvance {
 		log.Warn("signing authority admits the operator-trusted advance-epoch (--recovery-unchecked-advance): a recovery policy")
 		opts = append(opts, signingauthority.WithUncheckedAdvance())

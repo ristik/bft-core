@@ -337,6 +337,7 @@ type shardNodeRunFlags struct {
 	UTBGenesisFile       string // enables the signed trust-base entry (UTB) profile: the canonical genesis entry (trust-base utb-genesis)
 	UTBGenesisID         string // its EntryID, the pin
 	UTBEntriesDBFile     string
+	UTBProtocolConfigID  string      // the pinned identity of the deployment's protocol tuple (utbFinalRule)
 	UTBPin               utbPinFlags // start the UTB history from a pinned recent entry (shard nodes and followers only)
 	PairedActivationRPC  string
 	Q3Lane               bool // the Q3 acceptance lane: this node's own verified V3 runtime from the pinned genesis
@@ -507,6 +508,7 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 	cmd.Flags().StringVar(&flags.UTBGenesisFile, "utb-genesis", "", "enable the signed trust-base entry (UTB) profile: the canonical genesis entry file (see: trust-base utb-genesis); requires --utb-genesis-id")
 	cmd.Flags().StringVar(&flags.UTBGenesisID, "utb-genesis-id", "", "the EntryID of the UTB genesis entry (0x-prefixed SHA-256): the pin the genesis file must match")
 	cmd.Flags().StringVar(&flags.UTBEntriesDBFile, "utb-entries-db", "", fmt.Sprintf("UTB finalized entries database (default: %s)", filepath.Join("$UBFT_HOME", shardUTBEntriesDBFileName)))
+	cmd.Flags().StringVar(&flags.UTBProtocolConfigID, "utb-protocol-config-id", "", utbProtocolPinUsage)
 	flags.UTBPin.add(cmd)
 	cmd.Flags().IntVar(&flags.HandshakeNodes, "handshake-nodes", shardnode.DefaultBFTClientOptions.HandshakeNodes, "number of root nodes to handshake with")
 	cmd.Flags().IntVar(&flags.CertNodes, "cert-nodes", shardnode.DefaultBFTClientOptions.CertNodes, "number of root nodes to submit each certification request to")
@@ -815,6 +817,10 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if err != nil {
 		return fmt.Errorf("creating trust base store: %w", err)
 	}
+	utbFinal, err := utbFinalRule(trustBases[0], flags.UTBGenesisFile != "", flags.Q3Lane, flags.UTBProtocolConfigID)
+	if err != nil {
+		return err
+	}
 	utbEntries, closeUTB, err := openShardUTBStore(flags, trustBases[0], operatorLog)
 	if err != nil {
 		return err
@@ -1115,7 +1121,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if closer, ok := journalDB.(io.Closer); ok {
 				defer closer.Close()
 			}
-			if q3rt, jErr = q3active.New(q3active.Config{DB: journalDB, Genesis: trustBases[0], UTBGenesis: flags.UTBGenesisFile != "", MemberCeiling: q3MemberCeiling(flags)}); jErr != nil {
+			if q3rt, jErr = q3active.New(q3active.Config{DB: journalDB, Genesis: trustBases[0], UTBGenesis: flags.UTBGenesisFile != "", UTBFinal: utbFinal, MemberCeiling: q3MemberCeiling(flags)}); jErr != nil {
 				return fmt.Errorf("q3 runtime: %w", jErr)
 			}
 			if activationGate != nil {

@@ -393,6 +393,7 @@ func seedRestorePinCmd() *cobra.Command {
 	var dir, trustBase, outPrefix string
 	var bundles []string
 	var noUTB, checkpoint, asJSON bool
+	var configID string
 	var pf seedPinFlags
 	var af baseAdmissionFlags
 	cmd := &cobra.Command{Use: "restore-pin", Short: "Verify a seed against this node's shard configuration and stage the restore pin (tip UC, TR and trust BodyID) without touching any validator state",
@@ -442,7 +443,11 @@ func seedRestorePinCmd() *cobra.Command {
 					}
 					raws = append(raws, raw)
 				}
-				rp, err = seed.ResolveRestorePin(v, genesis, !noUTB, raws, pins.ShardConf)
+				final, err := utbFinalRule(genesis, !noUTB, true, configID)
+				if err != nil {
+					return err
+				}
+				rp, err = seed.ResolveRestorePin(v, genesis, !noUTB, final, raws, pins.ShardConf)
 				if err != nil {
 					return err
 				}
@@ -507,6 +512,7 @@ func seedRestorePinCmd() *cobra.Command {
 	cmd.Flags().StringArrayVar(&bundles, "bundle", nil, "a root activation bundle file (q3/bundle encoding), repeated in epoch order: epochs 2 through the checkpoint's")
 	cmd.Flags().StringVar(&outPrefix, "out", "", "prefix of the staged files: <out>.uc.cbor and <out>.tr.cbor, and <out>.admission.json with --base-evidence (created exclusively)")
 	cmd.Flags().BoolVar(&noUTB, "no-utb", false, "the deployment is not a UTB one")
+	cmd.Flags().StringVar(&configID, "utb-protocol-config-id", "", utbProtocolPinUsage)
 	cmd.Flags().BoolVar(&checkpoint, "checkpoint", false, "verify the format 2 pin and activation bundles from the checkpoint seed")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the verified format 2 pin as JSON")
 	_ = cmd.MarkFlagRequired("trust-base")

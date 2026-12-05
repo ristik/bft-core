@@ -13,9 +13,11 @@ import (
 
 var (
 	ErrHandoffRecord = errors.New("invalid root handoff record")
-	ErrAbortAfterH   = errors.New("root handoff Abort follows committed H")
-	ErrHandoffSuffix = errors.New("nonempty old-epoch handoff suffix")
-	ErrHandoffFrozen = errors.New("EVM certification frozen by root handoff")
+	// ErrNoHandoffCheckpoint is the ErrHandoffRecord of a root that has committed no handoff, or holds no checkpoint of it: nothing it stored is wrong.
+	ErrNoHandoffCheckpoint = fmt.Errorf("%w: no committed checkpoint", ErrHandoffRecord)
+	ErrAbortAfterH         = errors.New("root handoff Abort follows committed H")
+	ErrHandoffSuffix       = errors.New("nonempty old-epoch handoff suffix")
+	ErrHandoffFrozen       = errors.New("EVM certification frozen by root handoff")
 	// ErrFreezeBeforePrepare refuses a Freeze when no Prepare of this attempt is ordered: the root binds the frozen EVM parent at
 	// the Prepare record, so the endorsements a Freeze carries can only follow it.
 	ErrFreezeBeforePrepare = errors.New("root handoff Freeze without an ordered Prepare")

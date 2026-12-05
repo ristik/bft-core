@@ -1413,8 +1413,9 @@ class LeavingValidator(unittest.TestCase):
             return rc
         for rc in (0, 1, 'timeout'):
             with tempfile.TemporaryDirectory() as d, patch.object(validator, 'HOME', Path(d)), patch.object(validator, 'lock', lock), \
-                    patch.object(validator, 'stream', side_effect=stream) as streamed, patch('builtins.print') as printed:
-                a = SimpleNamespace(yes=True, claim=True)
+                    patch.object(validator, 'stream', side_effect=stream) as streamed, patch('builtins.print') as printed, \
+                    patch.object(validator.subprocess, 'run', return_value=SimpleNamespace(returncode=0)):
+                a = SimpleNamespace(yes=True, claim=True, check_stop=False)
                 if rc:
                     with self.assertRaises(RuntimeError) as raised:
                         validator.leave(a, {})
@@ -1429,6 +1430,28 @@ class LeavingValidator(unittest.TestCase):
                 stop = any(validator.STOP_CONTAINERS in str(c.args[0]) for c in printed.call_args_list if c.args)
                 self.assertEqual(stop, rc == 0, 'only a successful claim says the containers can be stopped')
         self.assertIn(('.tx.lock', True, True), locks, 'the claim waits for an election transaction in flight, and says so')
+
+    def test_the_containers_can_stop_only_when_the_check_succeeds(self):
+        """#1493: after the claim and on its own; a failed check says to keep them running, and the claim itself stands."""
+        @validator.contextlib.contextmanager
+        def lock(name, wait=False, waiting=None):
+            yield
+        for claim in (True, False):
+            for rc in (0, 1):
+                with self.subTest(claim=claim, rc=rc), tempfile.TemporaryDirectory() as d, patch.object(validator, 'HOME', Path(d)), \
+                        patch.object(validator, 'lock', lock), patch.object(validator, 'stream', return_value=0) as streamed, \
+                        patch.object(validator.subprocess, 'run', return_value=SimpleNamespace(returncode=rc)) as run, patch('builtins.print') as printed:
+                    a = SimpleNamespace(yes=claim, claim=claim, check_stop=not claim)
+                    if rc:
+                        with self.assertRaisesRegex(RuntimeError, 'keep the node and authority containers running'):
+                            validator.leave(a, {})
+                    else:
+                        validator.leave(a, {})
+                    self.assertEqual(run.call_args.args[0], ['ubft', 'validator', 'exit', '--check-stop', '--root-rpc', validator.ROOT,
+                                                             '--execution', validator.EXECUTION])
+                    self.assertEqual(streamed.called, claim, 'the check alone sends no transaction')
+                    stop = any(validator.STOP_CONTAINERS in str(c.args[0]) for c in printed.call_args_list if c.args)
+                    self.assertEqual(stop, rc == 0)
 
     def test_the_claim_output_streams_into_its_log_and_a_timeout_is_logged(self):
         """#1323: each line is printed and logged as it comes; a timeout kills the run and still leaves the log, ending rc=timeout."""

@@ -62,13 +62,30 @@ func Q3ConfigUTB(network uint64, genesis [32]byte) ProtocolConfig {
 	return c
 }
 
-// UTB reports whether the tuple is the envelope-version-3 one.
-func (c ProtocolConfig) UTB() bool {
-	return c.Revision == ConfigRevisionUTB && c.VoteCodec == votesig.EnvelopeUTB
+// Q3ConfigUTBFinal is the UTB tuple with vote codec 4 (#1493): the successor entry is signed only once the handoff is final (envelope version 4). It
+// differs from Q3ConfigUTB only in the vote codec, which is the version gate of the endorsement rule: the revision does not change with it, so a later
+// revision combines with either codec.
+func Q3ConfigUTBFinal(network uint64, genesis [32]byte) ProtocolConfig {
+	c := Q3ConfigUTB(network, genesis)
+	c.VoteCodec = votesig.EnvelopeUTBFinal
+	return c
 }
 
-// Validate refuses a tuple that differs from Q3Config (revision 2) or Q3ConfigUTB (revision 3) in any field, naming the first field that differs; the
-// revision selects which of the two it is compared with, so a mixture of them is invalid.
+// UTB reports whether the tuple's epochs use the envelope that carries the signed trust-base endorsement, by either rule.
+func (c ProtocolConfig) UTB() bool {
+	return c.Revision == ConfigRevisionUTB && votesig.IsEnvelopeUTB(c.VoteCodec)
+}
+
+// UTBFinal reports whether the tuple's epochs endorse the successor entry only once the handoff is final (votesig.Config.UTBFinal).
+func (c ProtocolConfig) UTBFinal() bool { return c.UTB() && c.VoteCodec == votesig.EnvelopeUTBFinal }
+
+// Signing is the signing configuration of an epoch of this tuple.
+func (c ProtocolConfig) Signing() votesig.Config {
+	return votesig.Config{Scheme: c.SigningScheme, Network: c.Network, Genesis: c.Genesis, UTB: c.UTB(), UTBFinal: c.UTBFinal()}
+}
+
+// Validate refuses a tuple that differs from Q3Config (revision 2) or, for revision 3, Q3ConfigUTB (vote codec 3) or Q3ConfigUTBFinal (vote
+// codec 4) in any field, naming the first field that differs; a mixture of them is invalid.
 func (c ProtocolConfig) Validate() error {
 	if c.Network == 0 || c.Genesis == ([32]byte{}) {
 		return fmt.Errorf("%w: network and genesis are required", ErrConfig)
@@ -76,6 +93,9 @@ func (c ProtocolConfig) Validate() error {
 	w := Q3Config(c.Network, c.Genesis)
 	if c.Revision == ConfigRevisionUTB {
 		w = Q3ConfigUTB(c.Network, c.Genesis)
+		if c.VoteCodec == votesig.EnvelopeUTBFinal {
+			w = Q3ConfigUTBFinal(c.Network, c.Genesis)
+		}
 	}
 	for _, f := range []struct {
 		name      string

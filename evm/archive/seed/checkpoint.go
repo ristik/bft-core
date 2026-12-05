@@ -151,7 +151,7 @@ func verifyCheckpointEvidence(raw []byte, m *Manifest, files map[string][]byte, 
 		!bytes.Equal(header.Hash().Bytes(), v.UC.InputRecord.BlockHash) || !bytes.Equal(header.Root.Bytes(), v.UC.InputRecord.Hash) {
 		return nil, nil, refuse("the checkpoint header does not match the certified block and manifest height")
 	}
-	pin, err := ResolveRestorePin(v, genesis, true, checkpointActivations(v), pins.ShardConf)
+	pin, err := ResolveRestorePin(v, genesis, true, false, checkpointActivations(v), pins.ShardConf)
 	if err != nil {
 		return nil, nil, err
 	}

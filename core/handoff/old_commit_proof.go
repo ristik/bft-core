@@ -17,6 +17,10 @@ import (
 
 // OldCommitProof authenticates the control leaf under a commit-capable old QC.
 // Its trust base must come from an independently verified old-epoch lineage.
+//
+// In an epoch of the final-handoff endorsement rule (votesig.Config.UTBFinal, #1493) it holds two separate proofs: CommitQC proves the handoff final,
+// and Endorsement, a later certificate of the old epoch's empty suffix, carries the old committee's signatures of the successor trust-base entry. A proof
+// without the second one proves the handoff and installs nothing (VerifyActivationProof). Both are validator evidence: neither is in the signed entry.
 type OldCommitProof struct {
 	_           struct{} `cbor:",toarray"`
 	Profile     uint64
@@ -25,6 +29,7 @@ type OldCommitProof struct {
 	ControlPath *types.UnicityTreeCertificate
 	CommitQC    *rctypes.QuorumCert
 	OptionalQC  *rctypes.QuorumCert
+	Endorsement *rctypes.QuorumCert // nil outside an epoch of the final-handoff endorsement rule: the encoding is then the six-item one (endorsement.go)
 }
 
 // ControlRoot is the unicity tree root the control leaf of this control state and its path lead to: the root a certificate or a commit
@@ -54,14 +59,16 @@ func ControlRoot(control *handoffstate.ControlState, certificate *types.UnicityT
 }
 
 // verifyOldQC verifies a commit QC of the old epoch by that epoch's own rule: cfg is the old epoch's signing configuration, and the
-// certificate must be in the wire form it requires. A zero configuration is the legacy one.
+// certificate must be in the wire form it requires. A zero configuration is the legacy one. The time of the commit seal is checked when the certificate
+// commits: the endorsement certificate of a handoff may follow a round gap and commit nothing.
 func verifyOldQC(qc *rctypes.QuorumCert, tb *types.RootTrustBaseV1, cfg votesig.Config) error {
 	if qc == nil || qc.VoteInfo == nil || qc.LedgerCommitInfo == nil || qc.GetRound() <= rctypes.GenesisRootRound || len(qc.Signatures) == 0 {
 		return ErrProof
 	}
+	sealTimeMissing := qc.LedgerCommitInfo.RootChainRoundNumber != 0 && qc.LedgerCommitInfo.Timestamp < types.GenesisTime
 	if cfg.Scheme == votesig.SchemeDomainBound {
 		// a scheme 2 certificate has no vote info timestamp; its seal still carries one, and both signature maps are verified, strictly
-		if qc.LedgerCommitInfo.GetVersion() != 1 || qc.LedgerCommitInfo.Timestamp < types.GenesisTime {
+		if qc.LedgerCommitInfo.GetVersion() != 1 || sealTimeMissing {
 			return ErrProof
 		}
 		if err := qc.VerifyScheme(tb, cfg); err != nil {
@@ -72,7 +79,7 @@ func verifyOldQC(qc *rctypes.QuorumCert, tb *types.RootTrustBaseV1, cfg votesig.
 	if qc.Scheme != 0 && qc.Scheme != votesig.SchemeLegacy {
 		return fmt.Errorf("%w: %w: certificate is scheme %d, its epoch requires scheme 1", ErrProof, votesig.ErrScheme, qc.Scheme)
 	}
-	if qc.VoteInfo.GetVersion() != 1 || qc.LedgerCommitInfo.GetVersion() != 1 || qc.VoteInfo.Timestamp < types.GenesisTime || qc.LedgerCommitInfo.Timestamp < types.GenesisTime {
+	if qc.VoteInfo.GetVersion() != 1 || qc.LedgerCommitInfo.GetVersion() != 1 || qc.VoteInfo.Timestamp < types.GenesisTime || sealTimeMissing {
 		return ErrProof
 	}
 	if err := qc.IsValid(); err != nil {
@@ -102,7 +109,8 @@ func VerifyOldCommitProof(p OldCommitProof, tb *types.RootTrustBaseV1, expected 
 }
 
 // VerifyOldCommitProofSigning is VerifyOldCommitProof by the rule of the old epoch: cfg is that epoch's signing configuration, and its
-// commit QC (and the optional one) must be in the wire form the configuration requires.
+// commit QC (and the optional one) must be in the wire form the configuration requires. It says that the handoff is final, and in an epoch of the final-handoff
+// endorsement rule no more than that: an epoch is installed only from what VerifyActivationProof accepts.
 func VerifyOldCommitProofSigning(p OldCommitProof, tb *types.RootTrustBaseV1, cfg votesig.Config, expected ...Context) (VerifiedRecord, error) {
 	domainBound := cfg.Scheme == votesig.SchemeDomainBound
 	if len(expected) > 1 {
@@ -139,8 +147,16 @@ func VerifyOldCommitProofSigning(p OldCommitProof, tb *types.RootTrustBaseV1, cf
 	}
 	// the commit of a handoff in a UTB epoch is endorsed: the certificate that commits the control record carries the old committee's endorsement of
 	// the successor trust-base entry. That it is the entry the record's body implies is checked by the installer, which has the body.
-	if cfg.UTB && qc.UTB == nil {
+	if cfg.UTB && !cfg.UTBFinal && qc.UTB == nil {
 		return VerifiedRecord{}, fmt.Errorf("%w: %w: the committing certificate carries no endorsement", ErrProof, votesig.ErrUTB)
+	}
+	// with the final rule the two proofs stay apart: the certificate that first commits the handoff carries no endorsement, and no other epoch's proof
+	// carries a second certificate
+	if cfg.UTBFinal && qc.UTB != nil {
+		return VerifiedRecord{}, fmt.Errorf("%w: %w: the certificate that commits the handoff carries the endorsement", ErrProof, votesig.ErrUTB)
+	}
+	if !cfg.UTBFinal && p.Endorsement != nil {
+		return VerifiedRecord{}, fmt.Errorf("%w: %w: an endorsement certificate in an epoch without the final-handoff rule", ErrProof, votesig.ErrUTB)
 	}
 	if p.OptionalQC != nil {
 		if p.OptionalQC.VoteInfo == nil || p.OptionalQC.GetRound() != c || p.OptionalQC.VoteInfo.Epoch != p.Record.Epoch || (!domainBound && p.OptionalQC.VoteInfo.Timestamp != qc.LedgerCommitInfo.Timestamp) || !bytes.Equal(p.OptionalQC.VoteInfo.CurrentRootHash, root) {
@@ -148,6 +164,9 @@ func VerifyOldCommitProofSigning(p OldCommitProof, tb *types.RootTrustBaseV1, cf
 		}
 		if err := verifyOldQC(p.OptionalQC, tb, cfg); err != nil {
 			return VerifiedRecord{}, err
+		}
+		if p.OptionalQC.LedgerCommitInfo.Timestamp < types.GenesisTime {
+			return VerifiedRecord{}, ErrProof
 		}
 	}
 	var out VerifiedRecord

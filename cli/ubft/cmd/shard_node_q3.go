@@ -185,7 +185,7 @@ func (i *shardQ3Installer) check(ctx context.Context, entry q3format.Entry, proo
 	if err != nil {
 		return checkedShardEpoch{}, err
 	}
-	rec, err := handoff.VerifyOldCommitProofSigning(proof, old, oldSigning)
+	rec, _, err := handoff.VerifyActivationProof(proof, old, oldSigning)
 	if err != nil || !bytes.Equal(rec.RecordID[:], verifiedRecord.RecordID) {
 		return checkedShardEpoch{}, fmt.Errorf("%w: the proof is not the one that activated epoch %d", ErrQ3ShardEpoch, newEpoch)
 	}

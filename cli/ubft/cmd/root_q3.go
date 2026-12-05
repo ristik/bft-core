@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/epoch/delivery"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	"github.com/unicitynetwork/bft-core/core/handoff"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
@@ -27,8 +29,8 @@ import (
 const q3JournalDBFileName = "q3-journal.db"
 
 // newRootQ3Runtime opens the install journal and rebuilds the verified history from the pinned genesis trust base and every staged bundle.
-func newRootQ3Runtime(journal keyvaluedb.KeyValueDB, genesis *types.RootTrustBaseV1, utbGenesis, b1Registry bool) (*q3active.Runtime, error) {
-	cfg := q3active.Config{DB: journal, Genesis: genesis, UTBGenesis: utbGenesis}
+func newRootQ3Runtime(journal keyvaluedb.KeyValueDB, genesis *types.RootTrustBaseV1, utbGenesis, utbFinal, b1Registry bool) (*q3active.Runtime, error) {
+	cfg := q3active.Config{DB: journal, Genesis: genesis, UTBGenesis: utbGenesis, UTBFinal: utbFinal}
 	if b1Registry {
 		cfg.MemberCeiling = assignment.B1MaxValidators // the installed registry imports at most 16 members per epoch
 	}
@@ -86,25 +88,67 @@ func (p q3BundleProvider) Q3Bundle(ctx context.Context, epoch uint64) (q3active.
 // it against the history and every participant has installed it.
 //
 // A root that does not hold the committed checkpoint itself waits for a peer that does (#1080): see awaitFromRootPeers.
-func installQ3Epochs(ctx context.Context, log *slog.Logger, host handoffdelivery.Host, peers []peer.AddrInfo, rt *q3active.Runtime, cm *consensus.ConsensusManager, target uint64, retry installRetry) error {
+//
+// A voter of an epoch that endorses final handoffs (#1493) does not wait here: every old member that waits is a vote less for the endorsement, or for the
+// certificate that makes the handoff final, and all of them may have been restarted with the same target. It asks its peers once, and with the in-process
+// switch it then starts in the installed epoch, installs when it has the package itself or a peer serves it, and goes on to the target. A root that does not
+// vote in the installed epoch waits, and so does one whose own stored evidence is damaged.
+func installQ3Epochs(ctx context.Context, log *slog.Logger, host handoffdelivery.Host, peers []peer.AddrInfo, rt *q3active.Runtime, cm *consensus.ConsensusManager, target uint64, retry installRetry, inProcessSwitch bool) error {
 	provider := q3BundleProvider{cm: cm, rt: rt}
 	for epoch := cm.InstalledRootEpoch() + 1; epoch <= target; epoch++ {
-		bundle, err := provider.Q3Bundle(ctx, epoch)
-		if err != nil {
-			var fetchErr error
+		bundle, wait, err := q3InstallBundle(ctx, log, epoch, provider.Q3Bundle, retry, cm.EndorsesNextEpoch(), inProcessSwitch, func(ctx context.Context, retry installRetry) (q3active.Bundle, error) {
 			// each answer is authenticated against this root's history and install checks before it is chosen (Authenticate stages
 			// nothing), so one peer serving an invalid bundle cannot mask a later honest one; Activate then re-verifies the chosen one
-			if bundle, fetchErr = awaitFromRootPeers(ctx, retry, peers, func(ctx context.Context, id peer.ID) (q3active.Bundle, error) {
+			return awaitFromRootPeers(ctx, retry, peers, func(ctx context.Context, id peer.ID) (q3active.Bundle, error) {
 				return q3delivery.Request(ctx, host, id, epoch)
-			}, rt.Authenticate, installWaitLogger(log, "activation", epoch)); fetchErr != nil {
-				return fmt.Errorf("no root peer served verified activation of epoch %d: %w", epoch, errors.Join(fetchErr, errNoQ3Bundle))
-			}
+			}, rt.Authenticate, installWaitLogger(log, "activation", epoch))
+		})
+		if err != nil {
+			return err
+		}
+		if wait {
+			cm.AwaitEpoch(target)
+			return nil
 		}
 		if err := rt.Activate(ctx, bundle); err != nil {
 			return fmt.Errorf("install activation of epoch %d: %w", epoch, err)
 		}
 	}
 	return nil
+}
+
+// neededVoterFetch bounds the one time a voter of the installed epoch asks its peers before it starts, so that slow peers do not keep its votes back.
+const neededVoterFetch = 10 * time.Second
+
+// q3InstallBundle is the bundle a start installs epoch from: this root's own, else a peer's. wait is true when there is none yet and this root is a voter of
+// the installed epoch that the next one may need (ConsensusManager.EndorsesNextEpoch): it then starts in the installed epoch and the in-process switch installs
+// the next one. Any other root asks its peers for as long as it was told to. Without the in-process switch, only a voter that lacks nothing but the endorsement
+// does not wait: it must run in the old epoch.
+func q3InstallBundle(ctx context.Context, log *slog.Logger, epoch uint64, own func(context.Context, uint64) (q3active.Bundle, error), retry installRetry, voter, inProcessSwitch bool,
+	fromPeers func(context.Context, installRetry) (q3active.Bundle, error)) (bundle q3active.Bundle, wait bool, err error) {
+	bundle, err = own(ctx, epoch)
+	if err == nil {
+		return bundle, false, nil
+	}
+	needed := voter && (errors.Is(err, handoff.ErrNotEndorsed) || inProcessSwitch && errors.Is(err, consensus.ErrQ3EvidenceAbsent))
+	fetch := ctx
+	if needed {
+		var done context.CancelFunc
+		fetch, done = context.WithTimeout(ctx, neededVoterFetch)
+		defer done()
+		retry.wait = 0
+	}
+	bundle, fetchErr := fromPeers(fetch, retry)
+	switch {
+	case fetchErr == nil:
+		return bundle, false, nil
+	case needed && inProcessSwitch && ctx.Err() == nil:
+		log.Warn("no complete activation is available yet: starting in the installed epoch, which needs this root's votes; the switch follows in process", "target", epoch, "error", errors.Join(err, fetchErr))
+		return q3active.Bundle{}, true, nil
+	case needed:
+		fetchErr = errors.Join(fetchErr, fmt.Errorf("this root must run in the old epoch until the endorsement exists (start it without --install-handoff-epoch): %w", err))
+	}
+	return q3active.Bundle{}, false, fmt.Errorf("no root peer served verified activation of epoch %d: %w", epoch, errors.Join(fetchErr, errNoQ3Bundle))
 }
 
 var errNoQ3Bundle = errors.New("activation bundle unavailable")

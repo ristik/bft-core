@@ -351,7 +351,7 @@ func TestResolveRestorePinEpoch1(t *testing.T) {
 	_ = p
 	// the fixture's own trust base is the genesis of its history: epoch 1 needs no bundles
 	tb := ucfixture2TrustBase(t)
-	rp, err := ResolveRestorePin(v, tb, false, nil, nil)
+	rp, err := ResolveRestorePin(v, tb, false, false, nil, nil)
 	require.NoError(t, err)
 	want, _ := tb.Hash(crypto.SHA256)
 	require.Equal(t, want, rp.BodyID[:])
@@ -359,11 +359,11 @@ func TestResolveRestorePinEpoch1(t *testing.T) {
 	// a genesis trust base that is not the pinned entry's origin is refused
 	other := *tb
 	other.NetworkID++
-	_, err = ResolveRestorePin(v, &other, false, nil, nil)
+	_, err = ResolveRestorePin(v, &other, false, false, nil, nil)
 	require.ErrorIs(t, err, ErrSeed)
 	// a later epoch with no activation bundles is refused, never assumed
 	v.UC.UnicitySeal.Epoch = 2
-	_, err = ResolveRestorePin(v, tb, false, nil, nil)
+	_, err = ResolveRestorePin(v, tb, false, false, nil, nil)
 	require.ErrorIs(t, err, ErrSeed) // (the fixture genesis is unsigned, so no lineage starts; the epoch-2 path runs live)
 }
 

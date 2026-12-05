@@ -85,6 +85,7 @@ type (
 		UTBGenesisFile           string // the canonical genesis entry of the signed trust-base chain (utb-genesis); enables the UTB profile
 		UTBGenesisID             string // its EntryID, the pin
 		UTBEntriesDBFile         string
+		UTBProtocolConfigID      string // the pinned identity of the deployment's protocol tuple (utbFinalRule)
 		EvidenceJournalFile      string // the root vote evidence journal (S3); empty disables the observer
 		EvidenceJournalBudget    uint64
 		UTBCaptureUCResp         string // lane diagnostics: write each distinct version 2 certification response that carries entries here, before it is sent
@@ -190,7 +191,8 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&flags.HandoffProfile, "profile-3", false, "run the version-3 root handoff network profile (the execution rule with root-applied shard-configuration transitions; a store or peer of profile 2 is refused)")
 	cmd.Flags().Uint64Var(&flags.InstallHandoffEpoch, "install-handoff-epoch", 0, "fetch and verify this successor epoch before starting profile-2 consensus")
 	cmd.Flags().DurationVar(&flags.InstallHandoffWait, "install-handoff-wait", installWaitDefault, "with --install-handoff-epoch: how long to keep asking the root peers "+
-		"for an epoch this root has not committed itself (a peer serves it once it has committed it); 0 asks once")
+		"for an epoch this root has not committed itself (a peer serves it once it has committed it); 0 asks once. "+
+		"With trust-base entries signed after the final handoff, a voter of the installed epoch asks once and goes on in that epoch")
 	cmd.Flags().DurationVar(&flags.CommitteeWarmup, "committee-warmup", committeeWarmupDefault, "how long a member of the installed root committee waits, "+
 		"before its first round, for every other member to be connected (it dials them itself and keeps them connected; a member down costs at most this, once)")
 	cmd.Flags().BoolVar(&flags.InProcessSwitch, "in-process-epoch-switch", true, "with --q3-lane: a running root switches into a committed activation inside its process instead of waiting for an install restart: "+
@@ -204,6 +206,7 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&flags.B1Registry, "b1-registry", false, "the deployment carries the B1 registry: refuse a handoff whose committee is above the registry's 16 members (a gas bound); a no-EVM deployment leaves it off (requires --q3-lane)")
 	cmd.Flags().StringVar(&flags.UTBGenesisFile, "utb-genesis", "", "enable the signed trust-base entry (UTB) profile: the canonical genesis entry file (see: trust-base utb-genesis); requires --utb-genesis-id and profile 2")
 	cmd.Flags().StringVar(&flags.UTBGenesisID, "utb-genesis-id", "", "the EntryID of the UTB genesis entry (0x-prefixed SHA-256): the pin the genesis file must match")
+	cmd.Flags().StringVar(&flags.UTBProtocolConfigID, "utb-protocol-config-id", "", utbProtocolPinUsage)
 	cmd.Flags().StringVar(&flags.UTBBundleAddress, "utb-bundle-address", "",
 		"with --utb-genesis: serve the complete signed trust-base history (GET /api/v1/utb/bundle, nothing else) read-only on this separate listener, for `ubft seed export`. "+
 			"The result is built once per trust-base tip and reused, with bounded concurrency; bind loopback or put a cache in front. Never the operator RPC address")
@@ -378,8 +381,12 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if flags.B1Registry && !flags.Q3Lane {
 		return errors.New("b1-registry requires q3-lane")
 	}
-	if flags.UTBGenesisFile != "" {
-		trustBaseStore.EnableUTBProfile() // the first voting epoch is a UTB epoch whether or not a verified Q3 history later takes over the answers
+	utbFinal, err := utbFinalRule(trustBase, flags.UTBGenesisFile != "", flags.Q3Lane, flags.UTBProtocolConfigID)
+	if err != nil {
+		return err
+	}
+	if flags.UTBGenesisFile != "" { // the first voting epoch is a UTB epoch whether or not a verified Q3 history later takes over the answers
+		trustBaseStore.EnableUTBProfile()
 	}
 	var q3rt *q3active.Runtime
 	if flags.Q3Lane {
@@ -390,7 +397,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if closer, ok := journalDB.(io.Closer); ok {
 			defer closer.Close()
 		}
-		if q3rt, err = newRootQ3Runtime(journalDB, trustBase, flags.UTBGenesisFile != "", flags.B1Registry); err != nil {
+		if q3rt, err = newRootQ3Runtime(journalDB, trustBase, flags.UTBGenesisFile != "", utbFinal, flags.B1Registry); err != nil {
 			return err
 		}
 		// the first trust base is the pinned genesis the verified history is rooted in; the store accepts a V3 epoch's projection only
@@ -621,7 +628,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		}
 		retry := defaultInstallRetry(flags.InstallHandoffWait)
 		if q3rt != nil {
-			if err := installQ3Epochs(ctx, log, host, peers, q3rt, cm, flags.InstallHandoffEpoch, retry); err != nil {
+			if err := installQ3Epochs(ctx, log, host, peers, q3rt, cm, flags.InstallHandoffEpoch, retry, flags.InProcessSwitch); err != nil {
 				return err
 			}
 		}
@@ -738,6 +745,10 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 					Trust: func(epoch uint64) (*types.RootTrustBaseV1, error) { return trustBaseStore.GetByEpoch(epoch) },
 					ShardConfig: func(partition types.PartitionID, shard types.ShardID, epoch uint64) (*types.PartitionDescriptionRecord, error) {
 						return orchestration.ShardConfigByEpoch(partition, shard, epoch)
+					}}.register(mux)
+				leaveCheck{self: host.ID(), genesisEpoch: trustBase.GetEpoch(), installed: cm.InstalledRootEpoch, trust: trustBaseStore.GetByEpoch, verify: q3rt.Authenticate,
+					fetch: func(ctx context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
+						return q3delivery.Request(ctx, host, from, epoch)
 					}}.register(mux)
 			}
 			if flags.PosDeploymentFile != "" || flags.VRDeploymentFile != "" {

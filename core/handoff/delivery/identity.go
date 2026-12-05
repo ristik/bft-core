@@ -41,6 +41,7 @@ func stripSignatures(proof *handoff.OldCommitProof, s *abdrc.CommittedBlock) {
 	}
 	strip(proof.CommitQC)
 	strip(proof.OptionalQC)
+	proof.Endorsement = nil // which later certificate carries the endorsement is each root's own; the entry it endorses is derived from the handoff
 	if s != nil {
 		strip(s.Qc)
 		strip(s.CommitQc)

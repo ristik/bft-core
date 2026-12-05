@@ -30,6 +30,8 @@ var _ interface {
 	HandoffVRCandidate([]byte) ([]byte, error)
 	StoreHandoffCheckpoint(uint64, []byte) error
 	HandoffCheckpoint(uint64) ([]byte, error)
+	StoreHandoffEndorsement(uint64, []byte) error
+	HandoffEndorsement(uint64) ([]byte, error)
 	handoffBundleArchive
 	epochAnchorSafetyStore
 	InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor) error
@@ -224,6 +226,25 @@ func (s *frontierPersistentStore) SetNetworkProfile(profile uint64) error {
 		return store.SetNetworkProfile(profile)
 	}
 	return storage.ErrProfilePinUnsupported
+}
+
+// StoreHandoffEndorsement has no fallback either: an epoch that endorses final handoffs installs nothing without the certificate.
+func (s *frontierPersistentStore) StoreHandoffEndorsement(epoch uint64, data []byte) error {
+	if store, ok := s.PersistentStore.(interface {
+		StoreHandoffEndorsement(uint64, []byte) error
+	}); ok {
+		return store.StoreHandoffEndorsement(epoch, data)
+	}
+	return storage.ErrHandoffRecord
+}
+
+func (s *frontierPersistentStore) HandoffEndorsement(epoch uint64) ([]byte, error) {
+	if store, ok := s.PersistentStore.(interface {
+		HandoffEndorsement(uint64) ([]byte, error)
+	}); ok {
+		return store.HandoffEndorsement(epoch)
+	}
+	return nil, nil
 }
 
 func (s *frontierPersistentStore) StoreHandoffBody(id, body []byte) error {

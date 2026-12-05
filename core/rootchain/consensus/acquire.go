@@ -2,7 +2,10 @@ package consensus
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -22,14 +25,18 @@ import (
 //   - a proposal, vote or timeout of an epoch above the installed one, authenticated by the transport as sent by its author, a root of the
 //     installed committee or of the staged successor: the successor has started, and this root is behind. A member of E waits
 //     laggardGrace first, since its own commit (and its own evidence) is normally only milliseconds behind;
-//   - a handoff this root committed itself but holds no own evidence of (checkEpochSwitch);
+//   - a handoff this root committed itself but holds no own evidence of (checkEpochSwitch). When only the endorsement of the successor's trust-base
+//     entry is missing it waits laggardGrace first: the next certificates of the old epoch normally bring it. Roots that have it switch and stop voting,
+//     so a root that missed it may never see it in a certificate, and takes the complete package from one of them;
+//   - the epoch this root was started to install (AwaitEpoch), until it is installed;
 //   - a joiner (not a member of E) whose staged candidate names it for E+1: it asks every stagedPoll, so that it switches even when no
 //     successor message reaches it first, as when it leads the successor's first round itself (nobody sends anything before that proposal).
 //
 // One fetch runs at a time, for the epoch after the installed one: a root several epochs behind installs the lineage one epoch at a
 // time, each one a switch, because each bundle authenticates only against a history that holds its predecessor. The peers are asked in
-// turn (the senders first, then the installed committee), each within acquireRequestTimeout; a round that finds nothing is retried after
-// a doubling delay (acquireRetry to acquireRetryMax), and a peer whose bundle did not authenticate is not asked again for that epoch.
+// turn (the senders first, then the staged successor's and the installed committee's roots alternately), each within acquireRequestTimeout; a round that
+// finds nothing is retried after a doubling delay (acquireRetry to acquireRetryMax), and a peer whose bundle did not authenticate is not asked again for that
+// epoch. One fetch asks at most acquirePeers of them and the next one goes on behind them, so every peer gets its turn.
 
 const (
 	laggardGrace          = time.Second
@@ -49,6 +56,11 @@ type acquisition struct {
 	last      time.Time // the last such message
 	senders   []peer.ID // their authenticated senders, the most recent first
 	committed uint64    // an activation this root committed without its own evidence
+	// unendorsed is the activation this root committed and holds no endorsement of yet, and unendorsedSince when it first saw that
+	unendorsed      uint64
+	unendorsedSince time.Time
+
+	awaited uint64 // the epoch this root was started to install (AwaitEpoch)
 
 	target   uint64 // the epoch being fetched; zero while no fetch runs
 	gen      uint64 // the context generation the fetch started under
@@ -75,7 +87,31 @@ func (a *acquisition) resetAttempts() {
 	if a.cancel != nil {
 		a.cancel()
 	}
-	a.target, a.cancel, a.failures, a.next, a.committed = 0, nil, 0, time.Time{}, 0
+	a.target, a.cancel, a.failures, a.next, a.committed, a.unendorsed = 0, nil, 0, time.Time{}, 0, 0
+}
+
+// AwaitEpoch has the running root acquire every epoch up to this one from its peers, also when no message tells it that one exists. It is for a root that was
+// started to install the epoch and had to start in an earlier one (#1493), and is called before Run.
+func (x *ConsensusManager) AwaitEpoch(epoch uint64) { x.acq.awaited = epoch }
+
+// EndorsesNextEpoch reports whether this root is a voter of the epoch it has installed, and that epoch signs the next trust-base entry once its handoff is
+// final (#1493). The next epoch then needs the votes of such a root until the entry has its quorum.
+func (x *ConsensusManager) EndorsesNextEpoch() bool {
+	installed := x.InstalledRootEpoch()
+	cfg, err := x.trustBaseStore.SigningConfig(installed)
+	return err == nil && cfg.UTBFinal && x.safety.member(installed) == nil
+}
+
+// awaitEndorsement is the wait of a root that committed the handoff and holds no endorsement yet: after laggardGrace it also asks the root peers.
+func (x *ConsensusManager) awaitEndorsement(ctx context.Context, target uint64, now time.Time) {
+	a := &x.acq
+	if a.unendorsed != target {
+		a.unendorsed, a.unendorsedSince = target, now
+		x.log.InfoContext(ctx, "the epoch's handoff is final and its trust-base entry is not endorsed yet: this root goes on in the epoch", "target", target)
+	}
+	if x.acquirer() != nil && now.Sub(a.unendorsedSince) >= laggardGrace {
+		a.committed = target
+	}
 }
 
 // note records an authenticated sender of a message of a later epoch.
@@ -121,12 +157,12 @@ func (x *ConsensusManager) acquireWanted(installed uint64, now time.Time) (due, 
 	target := installed + 1
 	hinted := a.ahead > installed && now.Sub(a.last) <= futureMessageTTL
 	staged := x.IsStagedRoot(x.id.String())
-	if a.committed != target && !hinted && !staged {
+	if a.committed != target && a.awaited < target && !hinted && !staged {
 		return false, false
 	}
 	member := x.safety.member(installed) == nil
 	switch {
-	case a.committed == target:
+	case a.committed == target, a.awaited >= target:
 		return true, false
 	case hinted && (!member || now.Sub(a.seen) >= laggardGrace):
 		return true, false
@@ -193,13 +229,14 @@ func (x *ConsensusManager) checkAcquire(ctx context.Context, now time.Time) {
 	}()
 }
 
-// acquirePeersFor are the peers a fetch of target asks, in turn: the authenticated senders of later epochs, then the installed committee,
-// then the staged successor's roots; never this root, and never a peer whose bundle of target did not authenticate.
+// acquirePeersFor are the at most acquirePeers peers the next fetch of target asks, in turn: the authenticated senders of later epochs, then the staged
+// successor's and the installed committee's roots alternately, so that a joiner reaches a successor while the old roots are gone; never this root, and never
+// a peer whose bundle of target did not authenticate. When there are more, each fetch starts where the last one stopped.
 func (x *ConsensusManager) acquirePeersFor(target uint64) []peer.ID {
 	seen := map[peer.ID]bool{x.id: true}
 	var out []peer.ID
 	add := func(p peer.ID) {
-		if p == "" || seen[p] || x.acq.refused[p] == target || len(out) >= acquirePeers {
+		if p == "" || seen[p] || x.acq.refused[p] == target {
 			return
 		}
 		seen[p] = true
@@ -208,19 +245,30 @@ func (x *ConsensusManager) acquirePeersFor(target uint64) []peer.ID {
 	for _, p := range x.acq.senders {
 		add(p)
 	}
+	var installed, successor []peer.ID
 	if tb := x.trustBase.Load(); tb != nil {
-		for _, p := range toIDSlice(tb.RootNodes, x.log) {
-			add(p)
-		}
+		installed = toIDSlice(tb.RootNodes, x.log)
 	}
 	if staged := x.pendingStaged(); staged != nil {
-		for id := range staged.roots {
+		for _, id := range slices.Sorted(maps.Keys(staged.roots)) {
 			if p, err := peer.Decode(id); err == nil {
-				add(p)
+				successor = append(successor, p)
 			}
 		}
 	}
-	return out
+	for i := range max(len(installed), len(successor)) {
+		if i < len(successor) {
+			add(successor[i])
+		}
+		if i < len(installed) {
+			add(installed[i])
+		}
+	}
+	if len(out) <= acquirePeers {
+		return out
+	}
+	first := int(x.acq.attempts * acquirePeers % uint64(len(out)))
+	return slices.Concat(out[first:], out[:first])[:acquirePeers]
 }
 
 // acquiredResults is the channel the loop receives fetched bundles on; nil (never ready) for a manager that does not acquire.
@@ -270,6 +318,11 @@ func (x *ConsensusManager) onAcquired(ctx context.Context, res acquiredActivatio
 		return nil
 	}
 	captured, err := acq.AdoptActivation(ctx, res.raw, res.target)
+	if err != nil && !errors.Is(err, ErrNoPeerActivation) {
+		x.log.ErrorContext(ctx, "the activation a root peer served is not adopted, the next attempt follows", "peer", res.from, "target", res.target, logger.Error(err))
+		a.fail(now, 0)
+		return nil
+	}
 	if err != nil {
 		x.log.WarnContext(ctx, "a root peer served an activation that does not authenticate: not asked again for it", "peer", res.from,
 			"target", res.target, logger.Error(err))
