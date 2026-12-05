@@ -24,6 +24,7 @@ SHA-256 of the request and of the plan and of every attempt (`handoff/log.jsonl`
 import argparse
 import base64
 import concurrent.futures
+from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -190,8 +191,9 @@ class Wrapper:
             raise HandoffLapsed(f'validator {entity}: {text.strip()}')
         raise HandoffError(f'validator {entity} refused the plan: {status} {text}')
 
-    def attempt(self, request, number):
-        plan = self.plan(request, number)
+    def attempt(self, request, number, plan=None):
+        if plan is None:
+            plan = self.plan(request, number)
         try:
             planned, next_body_id = plan_identity(plan)
         except (ValueError, KeyError, TypeError):   # an opaque plan (a fake transport's): the rows say nothing about its identity, and pos-too-late then refuses to run
@@ -212,10 +214,11 @@ class Wrapper:
             raise HandoffError(f'only {accepted}/{len(results)} validators endorsed: ' + '; '.join(refusals))
         return accepted
 
-    def hold(self, request):
+    def hold(self, request, plan=None):
         """A rehearsal of Abort: the plan and every intent as `attempt` does, then the endorsement of the FIRST entity only (its weight is below the quorum, so no Freeze
         follows). Returns the plan; the Prepare has been ordered when this returns, and lapses by itself after PrepareFreezeLapseRounds."""
-        plan = self.plan(request, 1)
+        if plan is None:
+            plan = self.plan(request, 1)
         self.record(event='plan', attempt=1, request_sha256=sha(request), plan_sha256=sha(plan), entity=self.entities[0])
         for entity in self.entities[1:]:
             self.intent(entity, plan, 1)
@@ -225,10 +228,10 @@ class Wrapper:
             raise HandoffError(refusal)
         return plan
 
-    def propose(self, request):
+    def propose(self, request, first_plan=None):
         for number in range(1, self.max_attempts + 1):
             try:
-                return self.attempt(request, number)
+                return self.attempt(request, number, first_plan if number == 1 else None)
             except HandoffLapsed as lapse:
                 self.record(event='lapsed', attempt=number)
                 if number >= self.max_attempts:
@@ -278,6 +281,34 @@ def build_request(ubft, out, next_trust_base, assignment=None, receipts=None, q3
     return Path(out).read_bytes().rstrip(b'\n')
 
 
+def proposal_transport(generation, committee=None):
+    import remote_entity   # an entity on another machine is reached through its agent
+    transport = DockerTransport(generation)
+    if remote := remote_entity.load(generation):
+        transport = remote_entity.EntityTransport(transport, remote)
+    if committee is not None:
+        transport.entities = sorted(committee)
+    return transport
+
+
+@contextmanager
+def logged_wrapper(generation, transport, output=None, *, readiness_grace=False, prepare_timeout=60.0, **options):
+    work = generation / 'handoff'
+    work.mkdir(mode=0o700, exist_ok=True)
+    if readiness_grace:
+        # A sufficient subset can wait up to LongEpochReadinessGrace before the root orders Prepare.
+        prepare_timeout += 120
+    with (work / 'log.jsonl').open('a') as log:
+        def record(row):
+            line = json.dumps(row, sort_keys=True)
+            log.write(line + '\n')
+            log.flush()
+            if output is not None:
+                output(line)
+
+        yield Wrapper(transport, transport.entities, record, prepare_timeout=prepare_timeout, **options)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest='action', required=True)
@@ -305,15 +336,8 @@ def main():
     r.add_argument('generation', type=Path)
     r.add_argument('flags', nargs=argparse.REMAINDER)
     a = p.parse_args()
-    transport = DockerTransport(a.generation)
-    if a.action != 'abort':
-        import remote_entity   # an entity on another machine (remote_entity.py register): its root is reached through that machine's agent
-        remote = remote_entity.load(a.generation)
-        if remote:
-            transport = remote_entity.EntityTransport(transport, remote)
-    if getattr(a, 'committee', None):
-        transport.entities = sorted(int(x) for x in a.committee.split(','))
     if a.action == 'abort':
+        transport = DockerTransport(a.generation)
         # all at once: each command waits for the COMMITTED Abort, which needs the approvals of a quorum, so one after another the first would wait out its timeout
         commands = abort_commands(a.generation, transport.entities, [f for f in a.flags if f != '--'])
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(commands)) as pool:
@@ -322,20 +346,20 @@ def main():
         for i, result in done.items():
             print(f'entity {i}: exit {result.returncode}\n{result.stdout}{result.stderr}')
         raise SystemExit(1 if any(result.returncode for result in done.values()) else 0)
+    committee = getattr(a, 'committee', None)
+    transport = proposal_transport(a.generation, map(int, committee.split(',')) if committee else None)
     work = a.generation / 'handoff'
     work.mkdir(mode=0o700, exist_ok=True)
     request = build_request(a.ubft, work / f'plan-request-{int(time.time())}.json', a.next_trust_base, a.next_evm_assignment, a.readiness_receipts, a.q3)
     if a.action == 'hold':
         old_epoch = json.loads((a.old_trust_base or Path(a.generation, 'network', 'trust-base.json')).read_text())['epoch']
-        with (work / 'log.jsonl').open('a') as log:
-            wrapper = Wrapper(transport, transport.entities, lambda row: (log.write(json.dumps(row, sort_keys=True) + '\n'), log.flush()), a.prepare_timeout)
+        with logged_wrapper(a.generation, transport, prepare_timeout=a.prepare_timeout) as wrapper:
             context = abort_context(transport, transport.entities[0])
             plan = wrapper.hold(request)
         print(json.dumps(abort_target(context, plan, old_epoch), sort_keys=True))
         return
-    with (work / 'log.jsonl').open('a') as log:
-        wrapper = Wrapper(transport, transport.entities, lambda row: (log.write(json.dumps(row, sort_keys=True) + '\n'), log.flush(), print(json.dumps(row, sort_keys=True))),
-                          a.prepare_timeout, a.max_attempts, intent_delay=a.intent_delay)
+    with logged_wrapper(a.generation, transport, print, prepare_timeout=a.prepare_timeout,
+                        max_attempts=a.max_attempts, intent_delay=a.intent_delay) as wrapper:
         accepted = wrapper.propose(request)
     print(f'submitted {accepted} root endorsements')
 

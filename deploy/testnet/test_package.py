@@ -4650,6 +4650,81 @@ class RootCpus(unittest.TestCase):
 
 
 
+class PosReadiness(unittest.TestCase):
+    def test_revision4_submits_a_verified_quorum_while_one_member_is_silent(self):
+        import rehearse
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
+            run.gen = Path(tmp)
+            run.evidence = run.gen / 'evidence'
+            run.evidence.mkdir()
+            run.n, run.target, run.joiners = 4, 2, set()
+            run.ubft = run.gen / 'ubft'
+            run.manifest = {'utb': {'protocol_revision': 4, 'protocol_config_id': 'selected'}}
+            messages = []
+            run.say = messages.append
+            run.keep_redacted = lambda path, text: path.write_text(text)
+            network = run.gen / 'network'
+            work = network / 'handoff'
+            work.mkdir(parents=True)
+            for name in ('trust-base-epoch2.json', 'published-assignment.json'):
+                (work / name).write_text('{}')
+            (network / 'genesis.json').write_text(json.dumps({'alloc': {run.REGISTRY: {'code': '0x00'}}}))
+            silent = threading.Event()
+            submitted = threading.Event()
+            checked = []
+            intents = []
+            plan = b'{"Attempt":1,"Body":"YQ=="}'
+
+            def execute(service, *args, **options):
+                if 'q3-readiness' in args:
+                    if service == 'root4':
+                        silent.set()
+                        if not submitted.wait(10):
+                            raise rehearse.Failure('silent member was waited on')
+                        raise rehearse.Failure('silent member produced no receipt')
+                    return json.dumps({'nodeId': service})
+                if args[0] == 'cat':
+                    return b'{"signingScheme":2}' if args[-1].endswith('/config.json') else b'candidate'
+
+            class Transport:
+                entities = [1, 2, 3, 4]
+
+                def post(self, i, path, body):
+                    if path.endswith('/context'):
+                        return 200, b'{"network":3,"predecessor":"00","attempt":1}'
+                    if path.endswith('/plan'):
+                        ready = set(json.loads(body))
+                        checked.append(ready)
+                        # The root accepts only once the collected receipts also meet the shard threshold.
+                        if ready == {'root1', 'root2', 'root3'}:
+                            return 200, plan
+                        return 422, b'q3format: readiness quorum not reached'
+                    if path.endswith('/intent'):
+                        intents.append(body)
+                        submitted.set()
+                    return 200, b'{}'
+
+            def request(_ubft, _out, _trust, _assignment, receipts):
+                return json.dumps([json.loads(Path(p).read_text())['nodeId'] for p in receipts.split(',')]).encode()
+
+            try:
+                with patch.object(run, 'exec_in', side_effect=execute), patch.object(run, 'call', return_value={'hash': '0x01'}), \
+                        patch.object(handoff_ops, 'load_compose'), patch.object(operator_rpc, 'common_urls', return_value=('root', 'shard')), \
+                        patch.object(handoff_ops, 'proposal_transport', return_value=Transport()), patch.object(handoff_ops, 'build_request', side_effect=request), \
+                        patch.object(handoff_ops, 'Wrapper', wraps=handoff_ops.Wrapper) as wrapper:
+                    run.pos_propose()
+            finally:
+                submitted.set()
+            self.assertTrue(silent.is_set())
+            self.assertEqual(wrapper.call_args.kwargs['prepare_timeout'], 180)
+            self.assertEqual(list(map(len, checked)), [1, 2, 3])
+            self.assertEqual(intents, [plan] * 3)
+            self.assertTrue(any('Missing: root4' in line for line in messages))
+            self.assertEqual(sorted(p.name for p in run.evh().glob('receipt-*.json')), ['receipt-1.json', 'receipt-2.json', 'receipt-3.json'])
+
+
 class PosInstallAfterAnInProcessSwitch(unittest.TestCase):
     """bft-core#1086: the rehearsal's pos-install restarts only the roots that did not switch into the epoch in process, after the check that each of those holds
     no certificate of the epoch; a switched root (q3/status: the switch published Running or Following in it) is installed and is neither checked nor restarted."""

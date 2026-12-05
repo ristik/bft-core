@@ -353,6 +353,10 @@ and checkpoint commands as shown in the [validator handbook](../../docs/operatio
 one, and derives a new pin from the replacement's genesis. Existing revision 3
 ceremonies use `--final-handoff-endorsement` for vote codec 4.
 
+For `pos-propose` on revision 4, the rehearsal submits the handoff once the root
+verifies that the readiness receipts meet both the root and coupled shard
+thresholds. It lists the entities whose receipts were still missing at submission.
+
 Keep the original root database and tuple pin on restart. The first start marks
 the root database with the selected protocol. Run `validator exit --check-stop`
 before stopping a departing node.
