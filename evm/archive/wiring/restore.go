@@ -834,7 +834,8 @@ func (r *ArchiveRestore) fetchCheckedOnce(ctx context.Context, hash [32]byte) (a
 			lastFetch = err
 			continue
 		}
-		if !archive.HasReceiptList(rec) {
+		enriched := !archive.HasReceiptList(rec)
+		if enriched {
 			source, ok := r.Adapter.(ReceiptSource)
 			if !ok {
 				continue
@@ -847,8 +848,18 @@ func (r *ArchiveRestore) fetchCheckedOnce(ctx context.Context, hash [32]byte) (a
 			if captureErr != nil {
 				continue
 			}
+		}
+		uc, tr, header, err := r.checkRecord(q, rec)
+		if err != nil {
+			if errors.Is(err, configuredprogress.ErrBaseRounds) {
+				lastFetch = err // another source may hold the block with other certificates; if none does, this is the reason
+			}
+			continue
+		}
+		if enriched && r.Base == nil { // a base's record stays here until it is known to be ordinary history (BaseServing); the publisher sends it then
 			// Backfill publishes to both independent copies and requires complete
-			// read-backs before the record can serve as pruning coverage.
+			// read-backs before the record can serve as pruning coverage. Only a
+			// checked record gets here: a write on a replica cannot be undone.
 			complete := true
 			for _, replica := range r.Replicas {
 				if putErr := PutAndReadBack(ctx, r.Host, replica, q, rec, r.Limits); putErr != nil {
@@ -862,13 +873,7 @@ func (r *ArchiveRestore) fetchCheckedOnce(ctx context.Context, hash [32]byte) (a
 				continue
 			}
 		}
-		uc, tr, header, err := r.checkRecord(q, rec)
-		if err == nil {
-			return q, rec, uc, tr, header, false, nil
-		}
-		if errors.Is(err, configuredprogress.ErrBaseRounds) {
-			lastFetch = err // another source may hold the block with other certificates; if none does, this is the reason
-		}
+		return q, rec, uc, tr, header, false, nil
 	}
 	return archive.Request{}, nil, nil, nil, nil, transient, unavailableBecause(lastFetch)
 }

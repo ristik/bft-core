@@ -12,7 +12,8 @@ import (
 // BaseServing decides when the archive of a node that started from a certified base serves the base block's record. The base is usually taken in
 // a running epoch, whose end nobody knows yet. If the epoch had in fact ended and the sources kept silent about it, the record's certificate may
 // be one of the old committee's last rounds after the handoff: it names the right block and state, but it is handoff evidence and no ordinary
-// history. The record therefore stays here until this node can tell.
+// history. The record therefore stays here until this node can tell: the archive server does not serve it, and the publisher does not offer it
+// to the replicas.
 type BaseServing struct {
 	Journal *configuredprogress.Store
 	Context configuredprogress.Context

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
@@ -19,9 +21,14 @@ import (
 // handoff (vrShardDuty).
 //
 // The note lies next to the endpoint of the validator's signing authority. Every shard node of this validator signs through that one authority,
-// whichever home, journal or archive it has, and a certified base cannot be requested without it. So there is one note for a validator. It
-// speaks of the journal that was started last: each start with a full journal writes it anew, and a certified base withdraws it, durably, before
-// its request is written and at every start.
+// whichever home, journal or archive it has, and a certified base cannot be requested without it. So there is one note for a validator. Every
+// start withdraws it, durably, before it opens a journal, and only a full node writes it again, once its start and a requested replay have
+// succeeded (publishShardReplayed). A start that fails or is interrupted leaves none.
+//
+// Limit: nothing ties the note to the authority's active session. The authority knows sessions and signing rounds but no journal, and the root's
+// credential there only asks for possession proofs. So an authority directory that is restored from a backup or copied can bring an old note
+// back, until the shard node's next start. A wrong note cannot make a node from a base sign (followCertifiedBase does not read it). It can only
+// let a seat count that stays silent.
 type shardReplayed struct {
 	Format    string            `json:"format"`
 	Node      string            `json:"node"` // the EVM validator's node ID
@@ -76,19 +83,29 @@ func noteShardReplayed(authoritySocket string, note shardReplayed) error {
 	return syncDir(filepath.Dir(path))
 }
 
-// publishShardReplayed is called at every start, once the journal has said how it began and before the node acts. A full node that cannot write the
-// note goes on: then only its own answer speaks for it, and the log says so.
-func publishShardReplayed(authoritySocket string, followOnly bool, note shardReplayed, log *slog.Logger) error {
+// publishShardReplayed writes a full node's note once its start has succeeded: ready says that the journal and the execution client agree and
+// nothing certified is waiting, and complete that the journal holds no unfinished restore. It returns then, or when ctx ends. A node that cannot
+// write the note goes on: only its own answer speaks for it, and the log says so.
+func publishShardReplayed(ctx context.Context, authoritySocket string, note shardReplayed, ready func() bool, complete func() error, every time.Duration, log *slog.Logger) {
 	if authoritySocket == "" {
-		return nil // the local key has no place that the root and every home of this validator share
+		return // the local key has no place that the root and every home of this validator share
 	}
-	if followOnly {
-		return withdrawShardReplayed(authoritySocket)
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for !ready() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+	if err := complete(); err != nil {
+		log.Error("the execution journal is not complete, so the root node is not told that this shard node can vote", "error", err)
+		return
 	}
 	if err := noteShardReplayed(authoritySocket, note); err != nil {
 		log.Warn("the root node cannot be told that this shard node can vote: while this process does not answer, the root gives no handoff proof and no readiness", "error", err)
 	}
-	return nil
 }
 
 // withdrawShardReplayed removes the note, durably, wherever it lies. A note that cannot be removed is an error: it would speak for a journal that
@@ -99,11 +116,16 @@ func withdrawShardReplayed(authoritySocket string) error {
 	}
 	main, popOnly := shardReplayedPaths(authoritySocket)
 	for _, path := range []string{main, popOnly} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("withdrawing the note that this validator's shard node can vote: %w", err)
+		removed := os.Remove(path)
+		if removed != nil && !errors.Is(removed, fs.ErrNotExist) {
+			return fmt.Errorf("withdrawing the note that this validator's shard node can vote: %w", removed)
 		}
 		// also when it was gone already: an earlier run may have removed it and not got to the sync
-		if err := syncDir(filepath.Dir(path)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		err := syncDir(filepath.Dir(path))
+		if removed != nil && errors.Is(err, fs.ErrPermission) {
+			continue // no note, in a directory this user may only pass through to reach the socket: none of its runs wrote or removed one
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("withdrawing the note that this validator's shard node can vote: %w", err)
 		}
 	}

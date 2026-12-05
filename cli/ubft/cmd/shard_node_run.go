@@ -667,6 +667,10 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	var restoreUC *types.UnicityCertificate
 	var restoreTR *certification.TechnicalRecord
 	var readOperatorStatus func(context.Context) (archivewiring.OperatorStatus, error)
+	// Before any journal is opened: until this start has succeeded, nothing on disk says that this validator's shard node can vote.
+	if err := withdrawShardReplayed(flags.SigningAuthoritySocket); err != nil {
+		return err
+	}
 	if flags.Restore {
 		start, err := restoreStart(flags)
 		if err != nil {
@@ -1241,6 +1245,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		// local key it stays non-voting (#105 step 4).
 		node.SetCertificationSigner(signing.authority)
 	}
+	var qualify func(context.Context) // leaves a full node's note for the root once the start has succeeded
 	if flags.ExecutionJournal != "" {
 		limits := configuredprogress.JournalLimits{Candidates: flags.JournalCandidates, Observations: flags.JournalObservations, Bytes: flags.JournalBytes}
 		journalPath := flags.ExecutionJournal
@@ -1265,8 +1270,11 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		if err != nil {
 			return err
 		}
-		if err := publishShardReplayed(flags.SigningAuthoritySocket, followOnly, shardReplayedOf(shardConf, confHash, peer.ID().String(), flags.ExecutionJournal), flags.observe.Logger()); err != nil {
-			return err
+		if !followOnly {
+			qualify = func(ctx context.Context) {
+				publishShardReplayed(ctx, flags.SigningAuthoritySocket, shardReplayedOf(shardConf, confHash, peer.ID().String(), flags.ExecutionJournal),
+					func() bool { return node.Health().Snapshot().ExecutionRecovery == "ready" }, journalStore.CheckArchiveRestoreComplete, time.Second, flags.observe.Logger())
+			}
 		}
 		journalCtx.Observation.ConfForEpoch = node.ShardConfForEpoch
 		journalCtx.Observation.TrustBases = trustBaseStore
@@ -1287,6 +1295,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		var archivePolicyLive atomic.Bool
 		var archiveAllowed []libp2ppeer.ID
 		var publisher *archivewiring.Publisher
+		var serves func(archive.Request, *archive.Record) bool // a base's record, until it is known to be ordinary history
 		archiveTransportLimits := archivewiring.DefaultLimits()
 		if flags.ArchiveStore != "" {
 			adapter, ok := executor.(*engineapi.Adapter)
@@ -1348,7 +1357,8 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				serving := &archivewiring.BaseServing{Journal: journalStore, Context: journalCtx,
 					Ended:    func(epoch uint64) bool { _, err := q3rt.History().ForEpoch(epoch + 1); return err == nil },
 					Ordinary: func(epoch, round uint64) error { return q3rt.History().Ordinary(epoch, round) }}
-				archiveServer.SetServes(func(q archive.Request, rec *archive.Record) bool { return serving.Serves(ctx, q, rec) })
+				serves = func(q archive.Request, rec *archive.Record) bool { return serving.Serves(ctx, q, rec) }
+				archiveServer.SetServes(serves)
 			}
 			if flags.TrustHistoryProfile2 {
 				archiveServer.SetBundleVerifier(archivewiring.BundleAdmission(historicalTrust, node.ShardConfForEpoch))
@@ -1932,7 +1942,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if e != nil {
 				return e
 			}
-			publisher = &archivewiring.Publisher{Journal: journalStore, Context: journalCtx, JournalLimits: limits, Archive: archiveLocal, Subject: archiveSubject, Host: archiveHost, Replicas: archiveReplicas, Policy: replicaPolicy, Limits: archiveTransportLimits, Log: flags.observe.Logger(), Metrics: metrics, ReceiptSource: executor.(*engineapi.Adapter)}
+			publisher = &archivewiring.Publisher{Journal: journalStore, Context: journalCtx, JournalLimits: limits, Archive: archiveLocal, Subject: archiveSubject, Host: archiveHost, Replicas: archiveReplicas, Policy: replicaPolicy, Limits: archiveTransportLimits, Log: flags.observe.Logger(), Metrics: metrics, ReceiptSource: executor.(*engineapi.Adapter), Serves: serves}
 			if flags.TrustHistoryProfile2 {
 				publisher.BundleVerifier = archivewiring.BundleAdmission(historicalTrust, node.ShardConfForEpoch)
 			}
@@ -2071,6 +2081,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return node.Run(gctx) })
+	if qualify != nil {
+		g.Go(func() error { qualify(gctx); return nil })
+	}
 	var laneEndpoints []func(*http.ServeMux)
 	laneEndpoints = append(laneEndpoints, vrStagedEndpoint{stage: activePeers.StageGeneration}.register) // the paired root's staged VR successor (VT-09b)
 	if q3rt != nil {

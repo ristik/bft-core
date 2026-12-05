@@ -120,12 +120,21 @@ round it should lead would wait for the leader timeout. So the tools of its oper
 | `ubft validator doctor` | `FAIL` |
 
 **A full shard node that is down costs no seat.** At a handoff's cutoff, a member without a possession proof is certified as missing and loses
-its next two terms. So a full shard node leaves a note, `shard-replayed.json`, at each start. The note lies beside the signing authority's
-sockets, or in the `pop` directory there if one exists, because that is the part a root in a container sees. The root reads it beside
-`--vr-evm-authority-socket`. It names the EVM node, the shard configuration of the chain, and the journal that was started last. Every shard
-node of a validator signs through the same authority, so there is only one note. `restore --certified-base` withdraws it durably before it
-writes its request, and a node from a base withdraws it again at every start. If the note can't be withdrawn, the base is refused. A validator
-whose root or shard node uses a local key instead of an authority has no note, and only the shard node's own answer counts.
+its next two terms. So a full shard node leaves a note, `shard-replayed.json`, for its root node:
+
+- **Every start withdraws the note**, durably, before it opens a journal. If the note can't be withdrawn, the node doesn't start.
+- **Only a full node writes it again**, once its start and a requested replay have succeeded: the journal holds no unfinished restore, journal
+  and execution client agree (`executionRecovery: "ready"` in health), and no certified block is waiting. A failed or interrupted start leaves
+  no note. `restore --certified-base` never writes one, and checks once more that it is gone before it writes its request.
+- **It lies beside the signing authority's sockets**, or in the `pop` directory there if one exists, because that is the part a root in a
+  container sees. The root reads it beside `--vr-evm-authority-socket`. Every shard node of a validator signs through the same authority, so there
+  is only one note. It names the EVM node, the shard configuration of the chain, and the journal that was started last.
+- **Without access there is no note.** With a local key instead of an authority, or with the sockets in separate directories for separate
+  accounts, only the shard node's own answer counts.
+
+Nothing ties the note to the authority's active session, because the authority knows no journal. An authority directory that is restored from a
+backup or copied can therefore bring an old note back. **After restoring a backup, start the shard node once before the root.** A wrong note can't
+make a node from a base sign. It can only let a seat count that then stays silent.
 
 The refusal says what to do: restore the shard node by a replay (no `--certified-base`) with a new execution journal, archive store and
 client data directory, then repeat the step. Until then the node can go on following.
@@ -190,7 +199,8 @@ round from its activation on is good. Both passes ask the sources once for the a
 a boundary and install nothing. If no source has it, the epoch counts as running. Sources that hide a finished epoch could therefore get a
 suffix certificate accepted. It still certifies the same frozen block and state, so the node follows from the right place.
 
-**The base is provisional until that is settled** (`BaseServing`). Until then the node's archive answers "unavailable" for N. Two things settle it:
+**The base is provisional until that is settled** (`BaseServing`). Until then the record stays on this node: its archive answers
+"unavailable" for N, and the publisher doesn't offer N to the archive replicas. Two things settle it:
 
 - A later state of the same epoch is certified, usually the next block. The old committee certifies no new state after its handoff, so N came before it.
 - The node has verified the next activation, which says where the epoch ended. If N's certificate is from after that, the record stays
@@ -210,7 +220,7 @@ N is the pinned block. The table lists each place that assumed genesis or an emp
 | Pin | Complete check before the request is durable | A pin of another shard, network, configuration, epoch, block or BodyID; too few signatures | `archivewiring.PinHistory`, `CheckBasePin` | `TestBasePinOfARealGeneration`, `TestBasePinRefusals`, `TestPinHistoryActivation`, `TestARefusedBasePinLeavesNothingBehind` |
 | Limits of this binary and deployment | The runtime's own checks of committee ceiling and upgrades, shared, before the request | A pin whose history the node could not follow | `PinLimits`, `q3active.CheckMemberCeiling`, `CheckSchedule` | `TestPinHistoryKeepsTheRuntimesLimits`, `TestAPinTheRuntimeWouldRefuseLeavesNothingBehind` |
 | Root rounds | Pin, authorizing and resulting certificate are each inside their epoch's verified interval | A certificate of the old committee's suffix, or from before the activation | `RootIntervals`, `rootIntervals`, `CheckBaseRounds` | `TestRootIntervalsOfARealGeneration`, `TestBasePinMustBeOfAnOrdinaryRound`, `TestRootIntervalsLearnTheEndOfThePinsEpoch`, `TestCertifiedBaseNeedsCertificatesOfOrdinaryRounds`, `TestCertifiedBasePassesOverARecordWithALaterCertificate` |
-| Unknown end of the pin's epoch | N is not served until a later state or the verified handoff shows that it is ordinary history | A suffix certificate as ordinary history for other nodes | `BaseServing`, `Server.SetServes` | `TestTheBasesRecordIsServedOnceItIsKnownToBeOrdinary` |
+| Unknown end of the pin's epoch | N is neither served nor given to a replica until a later state or the verified handoff shows that it is ordinary history. A record completed with receipts is checked before any replica gets it | A suffix certificate as ordinary history for other nodes | `BaseServing`, `Server.SetServes`, `Publisher.Serves`, `fetchCheckedOnce` | `TestTheBasesRecordIsServedOnceItIsKnownToBeOrdinary`, `TestARefusedRecordReachesNoReplica` |
 | Client start | Head **and** finality are exactly N, read before the request, before the checks and before the write; before the request also by the header of N and its parent | N+1, N-1, another block, height or state, a client at genesis; a replay beside an imported client | `CheckBaseClient`, `clientAt` | `TestBaseClientMustBeExactlyAtThePin`, `TestCertifiedBaseRefusals` |
 | What the client holds beside N | The retained root input and certificate pair are verified and the client's head is admitted before the request. For the import, the binding and the pair come from this node's own verification | Another activation in the binding, missing, garbage or another genuine pair, a client of another network | `AdmitBaseClient`, `BaseAdmission`, `rootinput.CertifiedInput` | `TestAnImportWithAnotherCompanionLeavesNothingBehind`, `TestTheImportsAdmissionIsTheExportersOwn` |
 | Record of N | The same record checks as in a replay; hash and state root are the pin's. Durable before the base, also when found locally | A base without its full record; another block's record; a record whose directory could not be synced | `installBase` (`fetchChecked`, `putExact`) | `TestCertifiedBaseRefusals`, `TestCertifiedBaseWaitsForADurableRecord` |

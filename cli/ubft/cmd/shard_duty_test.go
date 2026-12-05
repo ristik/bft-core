@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
@@ -77,6 +78,8 @@ func TestAShardNodesNoteSpeaksForItWhileItIsDown(t *testing.T) {
 	require.NoError(t, err)
 	note := func(journal string) shardReplayed { return shardReplayedOf(conf, hash, "evm-1", journal) }
 	log := slog.New(slog.DiscardHandler)
+	started := func() bool { return true }
+	complete := func() error { return nil }
 	for name, popDir := range map[string]string{"one directory": "", "the root sees only the possession-proof directory": "pop"} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -88,9 +91,14 @@ func TestAShardNodesNoteSpeaksForItWhileItIsDown(t *testing.T) {
 				return vrShardDuty(ctx, rpc, pop, shardReplayedOf(conf, hash, "", ""))("evm-1")
 			}
 
+			start := func(journal string) { // a full node's start that succeeds
+				require.NoError(t, withdrawShardReplayed(client))
+				publishShardReplayed(ctx, client, note(journal), started, complete, time.Millisecond, log)
+			}
+
 			// the root first: it waits for the shard node's first start
 			require.ErrorIs(t, duty(down), ErrShardDutyUnknown)
-			require.NoError(t, publishShardReplayed(client, false, note("journal-1"), log))
+			start("journal-1")
 			require.NoError(t, duty(shard.URL))
 			require.NoError(t, duty(down), "an outage is no reason, however long")
 			require.NoError(t, duty(""), "nor is a root that was not given the shard node's address")
@@ -122,26 +130,43 @@ func TestAShardNodesNoteSpeaksForItWhileItIsDown(t *testing.T) {
 			require.ErrorContains(t, request(nil), "withdrawing the note")
 			require.NoFileExists(t, base, "no request while the note could still speak")
 			require.NoError(t, os.RemoveAll(stuck))
-			require.NoError(t, publishShardReplayed(client, false, note("journal-1"), log))
+			start("journal-1")
 			require.NoError(t, request(nil))
 			require.FileExists(t, base)
 			require.ErrorIs(t, duty(down), ErrShardDutyUnknown, "the earlier answers of the full node count no more")
 
-			// a note that an operator puts back goes at the base's next start; a full journal's start writes it again
-			require.NoError(t, publishShardReplayed(client, false, note("journal-1"), log))
+			// a note that comes back with a backup goes at the next start, of whatever kind
+			start("journal-1")
 			require.NoError(t, duty(down))
-			require.NoError(t, publishShardReplayed(client, true, note("base"), log))
+			require.NoError(t, withdrawShardReplayed(client))
 			require.ErrorIs(t, duty(down), ErrShardDutyUnknown)
-			require.NoError(t, publishShardReplayed(client, true, note("base"), log), "repeated")
-			require.NoError(t, publishShardReplayed(client, false, note("journal-2"), log))
+			require.NoError(t, withdrawShardReplayed(client), "repeated")
+
+			// a start that does not succeed leaves none
+			stopped, stop := context.WithCancel(ctx)
+			polls := 0
+			publishShardReplayed(stopped, client, note("journal-2"), func() bool {
+				if polls++; polls == 3 {
+					stop()
+				}
+				return polls > 3 // ready only after the node has stopped
+			}, complete, time.Millisecond, log)
+			require.GreaterOrEqual(t, polls, 3)
+			require.ErrorIs(t, duty(down), ErrShardDutyUnknown, "interrupted before the node was ready")
+			publishShardReplayed(ctx, client, note("journal-2"), started, func() error { return errors.New("the restore is unfinished") }, time.Millisecond, log)
+			require.ErrorIs(t, duty(down), ErrShardDutyUnknown, "the journal holds an unfinished restore")
+			start("journal-2")
 			require.NoError(t, duty(down))
 			raw, err := os.ReadFile(filepath.Join(dir, popDir, shardReplayedFile))
 			require.NoError(t, err)
 			require.Contains(t, string(raw), "journal-2")
 		})
 	}
-	require.NoError(t, publishShardReplayed("", false, note("journal"), log), "a node with the local key has no note")
-	require.NoError(t, publishShardReplayed(filepath.Join(t.TempDir(), "gone", "client.sock"), false, note("journal"), log), "a full node runs without one")
+	publishShardReplayed(ctx, "", note("journal"), func() bool { panic("a node with the local key has no note") }, complete, time.Millisecond, log)
+	require.NoError(t, withdrawShardReplayed(""))
+	gone := filepath.Join(t.TempDir(), "gone", "client.sock")
+	require.NoError(t, withdrawShardReplayed(gone))
+	publishShardReplayed(ctx, gone, note("journal"), started, complete, time.Millisecond, log) // a full node runs without one
 }
 
 // Manual readiness: the entity's shard node must have the candidate staged. A node that started from a base takes no candidate that makes it
@@ -239,4 +264,21 @@ func TestValidatorDoctorReportsAFollowOnlyShardNode(t *testing.T) {
 	ok, _, fix = run(gone.URL)
 	require.True(t, ok)
 	require.NotEmpty(t, fix, "a warning")
+}
+
+// With separate accounts the shard node may only pass through the socket's directory: it can neither write a note there nor have written one, and
+// it starts.
+func TestAShardNodeWithoutAccessToTheAuthoritysDirectoryStarts(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root passes every permission check")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o100))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	require.NoError(t, withdrawShardReplayed(filepath.Join(dir, "client.sock")))
+
+	require.NoError(t, os.Chmod(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, shardReplayedFile), []byte("{}"), 0o600))
+	require.NoError(t, os.Chmod(dir, 0o100))
+	require.ErrorContains(t, withdrawShardReplayed(filepath.Join(dir, "client.sock")), "withdrawing the note", "a note that stays would speak for this start")
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -452,6 +453,106 @@ func TestCertifiedBasePassesOverARecordWithALaterCertificate(t *testing.T) {
 	}
 }
 
+// countedReplicas replaces the fixture's replicas by two whose stores hold the chain up to N, with receipt lists or without, and counts the records that
+// are offered to them.
+func (f *baseFixture) countedReplicas(t *testing.T, receipts bool) ([]*archive.Store, *atomic.Int64) {
+	t.Helper()
+	ctx := context.Background()
+	stores, offered := make([]*archive.Store, 2), new(atomic.Int64)
+	for i := range stores {
+		var err error
+		stores[i], err = archive.Open(t.TempDir())
+		require.NoError(t, err)
+		for _, e := range f.chain.entries {
+			if e.Candidate.Number > f.n {
+				continue
+			}
+			q, rec, err := FromJournal(ctx, f.chain.context, f.chain.subject, nil, e)
+			require.NoError(t, err)
+			if !receipts {
+				rec = withoutReceipts(rec)
+			}
+			require.NoError(t, stores[i].Put(q, rec))
+		}
+		server, err := NewServer(stores[i], f.chain.subject, func(context.Context, archive.Request, *archive.Record) error { offered.Add(1); return nil }, []peer.ID{f.senderID}, DefaultLimits())
+		require.NoError(t, err)
+		replica := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
+		server.Register(ctx, replica)
+		f.host.EvidenceHost.(*network.Peer).Network().Peerstore().AddAddrs(replica.ID(), replica.MultiAddresses(), peerstore.PermanentAddrTTL)
+		f.restore.Replicas[i] = replica.ID()
+	}
+	return stores, offered
+}
+
+// receiptExecutor is an execution client that answers for the receipts of the fixture's empty blocks.
+type receiptExecutor struct{ baseExecutorFixture }
+
+func (receiptExecutor) GetBlockReceipts(context.Context, [32]byte) ([][]byte, error) {
+	return [][]byte{}, nil
+}
+
+// A record without its receipt list is completed here. It reaches the replicas only after it was checked, and a base's not at all: a replica
+// would serve it without this node's rule.
+func TestARefusedRecordReachesNoReplica(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, tt := range map[string]struct{ receipts, replay, refused bool }{
+		"base, complete record, refused":       {receipts: true, refused: true},
+		"base, completed here, refused":        {refused: true},
+		"base, complete record, accepted":      {receipts: true},
+		"base, completed here, accepted":       {},
+		"replay, complete record, refused":     {receipts: true, replay: true, refused: true},
+		"replay, completed here, refused":      {replay: true, refused: true},
+		"replay, completed here, backfills it": {replay: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newBaseFixture(t, 5, nil)
+			stores, offered := f.countedReplicas(t, tt.receipts)
+			f.restore.Adapter = receiptExecutor{baseExecutorFixture{f.executor, f}}
+			q := archive.Request{Context: f.restore.Subject, BlockHash: [32]byte(f.base.Hash)}
+			if tt.replay {
+				f.restore.Base = nil
+				if tt.refused {
+					for _, e := range f.chain.entries {
+						if e.Candidate.Number == 1 {
+							f.restore.TipUC = e.ResultingUC // the record is of a later epoch than this pin
+						}
+					}
+				}
+				_, rec, _, _, _, _, err := f.restore.fetchCheckedOnce(ctx, q.BlockHash)
+				if tt.refused {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err)
+					require.True(t, archive.HasReceiptList(rec))
+				}
+			} else {
+				if tt.refused {
+					f.starts[3] = f.restore.TipUC.GetRootRoundNumber()
+				}
+				err := f.restore.Restore(ctx)
+				if tt.refused {
+					require.ErrorIs(t, err, q3format.ErrOutsideInterval)
+					f.unfinished(t)
+				} else {
+					require.NoError(t, err)
+					_, err = f.local.GetReceiptComplete(q)
+					require.NoError(t, err)
+				}
+			}
+			backfilled := tt.replay && !tt.refused
+			if !backfilled {
+				require.Zero(t, offered.Load())
+			}
+			for _, store := range stores {
+				_, err := store.GetReceiptComplete(q)
+				require.Equal(t, tt.receipts || backfilled, err == nil)
+			}
+		})
+	}
+}
+
 // While the base's epoch runs, as far as the node knows, its record may still turn out to be handoff evidence. It is served once a later state of
 // the same epoch or the authenticated handoff shows that it is ordinary history, and never if the handoff shows the opposite.
 func TestTheBasesRecordIsServedOnceItIsKnownToBeOrdinary(t *testing.T) {
@@ -497,6 +598,24 @@ func TestTheBasesRecordIsServedOnceItIsKnownToBeOrdinary(t *testing.T) {
 	f.starts[3] = start + 1
 	require.True(t, serving().Serves(ctx, q, rec), "the certificate's round is inside its ended epoch")
 	require.Equal(t, []bool{true, true, true}, reads())
+	delete(f.starts, 3)
+
+	// the publisher follows the same rule: what it gives to a replica is served there
+	_, offered := f.countedReplicas(t, true)
+	publisher := &Publisher{Journal: f.journal, Context: f.restore.Context, JournalLimits: f.restore.JournalLimits, Archive: f.local, Subject: f.restore.Subject,
+		Host: f.host, Replicas: f.restore.Replicas, Limits: DefaultLimits(), ack: make(map[[32]byte]ackSet),
+		Serves: func(q archive.Request, rec *archive.Record) bool { return s.Serves(ctx, q, rec) }}
+	publish := func() int64 {
+		for i := range publisher.Replicas {
+			require.NoError(t, publisher.replicaPass(ctx, i))
+		}
+		return offered.Load()
+	}
+	require.Zero(t, publish(), "the base is provisional")
+	f.starts[3] = start
+	require.Zero(t, publish(), "the certificate is of the suffix")
+	f.starts[3] = start + 1
+	require.EqualValues(t, 2, publish())
 	delete(f.starts, 3)
 
 	observe := func(ir *types.InputRecord, assigned, round uint64) {

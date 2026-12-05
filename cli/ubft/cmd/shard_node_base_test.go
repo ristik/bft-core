@@ -450,9 +450,10 @@ func TestShardNodeRunMarksAFollowOnlyNodesArchiveFirst(t *testing.T) {
 	raw, err := os.ReadFile("shard_node_run.go")
 	require.NoError(t, err)
 	src, last := string(raw), 0
-	for _, step := range []string{"requestCertifiedBase(ctx, flags.ExecutionJournal, flags.SigningAuthoritySocket,",
-		"followOnly, err := followCertifiedBase(", "publishShardReplayed(flags.SigningAuthoritySocket, followOnly,", "archiveLocal, e = archive.Open(flags.ArchiveStore)", "if followOnly {\n\t\t\t\tif e = archiveLocal.MarkPartialHistory()",
-		"archivewiring.NewServer(archiveLocal", "archiveServer.SetServes(", "archiveServer.Register(", "restorer.Base = &archivewiring.CertifiedBase{"} {
+	for _, step := range []string{"withdrawShardReplayed(flags.SigningAuthoritySocket)", "restoreStart(flags)", "requestCertifiedBase(ctx, flags.ExecutionJournal, flags.SigningAuthoritySocket,",
+		"followOnly, err := followCertifiedBase(", "if !followOnly {\n\t\t\tqualify = func(ctx context.Context) {\n\t\t\t\tpublishShardReplayed(ctx, flags.SigningAuthoritySocket,", "archiveLocal, e = archive.Open(flags.ArchiveStore)", "if followOnly {\n\t\t\t\tif e = archiveLocal.MarkPartialHistory()",
+		"archivewiring.NewServer(archiveLocal", "archiveServer.SetServes(serves)", "archiveServer.Register(", "restorer.Base = &archivewiring.CertifiedBase{",
+		"runProfile2ArchiveRestore(ctx,", "Serves: serves}", "node.Run(gctx)", "qualify(gctx)"} {
 		require.Equal(t, 1, strings.Count(src, step), step)
 		at := strings.Index(src, step)
 		require.Greater(t, at, last, step)
