@@ -22,17 +22,17 @@ func (f *fixture) electionRequest(t *testing.T) signingauthority.ElectionPoPRequ
 	require.NoError(t, err)
 	c, deployment := signingfixture.Election()
 	pdr := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: testPartitionID, PartitionTypeID: 8, TypeIDLen: 8, UnitIDLen: 256,
-		T2Timeout: 2500000000, Epoch: 1, Validators: []*types.NodeInfo{{NodeID: "node-1", SigKey: key, Stake: 1}}}
+		T2Timeout: 2500000000, Epoch: 1, Validators: []*types.NodeInfo{{NodeID: "16Uiu2HAmJA5YimrqVkzGRt7oLPzzaFTUQfU1GoGoaWCucQqhpLgv", SigKey: key, Stake: 1}}}
 	c.Assignment, err = types.Cbor.Marshal(pdr)
 	require.NoError(t, err)
 	c.Network, c.Predecessor = 5, make([]byte, 32)
 	c.Predecessor[0] = 1
 	c.Identities = append([]assignment.Identity(nil), c.Identities...)
-	c.Identities[0].EVMKey, c.Identities[0].EVMNodeID = key, "node-1"
+	c.Identities[0].EVMKey, c.Identities[0].EVMNodeID = key, "16Uiu2HAmJA5YimrqVkzGRt7oLPzzaFTUQfU1GoGoaWCucQqhpLgv"
 	// a primary candidate carries one handoff possession proof per successor validator: the authority gives its own
 	ctx, err := c.PoPContext()
 	require.NoError(t, err)
-	pop, err := f.operator.SignHandoffPoP(context.Background(), signingauthority.HandoffPoPRequest{Domain: assignment.PoPDomain, NodeID: "node-1", Successor: pdr, Context: ctx})
+	pop, err := f.operator.SignHandoffPoP(context.Background(), signingauthority.HandoffPoPRequest{Domain: assignment.PoPDomain, NodeID: "16Uiu2HAmJA5YimrqVkzGRt7oLPzzaFTUQfU1GoGoaWCucQqhpLgv", Successor: pdr, Context: ctx})
 	require.NoError(t, err)
 	c.PoPs = []assignment.PoP{pop}
 	return signingauthority.ElectionPoPRequest{Candidate: c, Deployment: deployment, Attempt: 3}
@@ -42,7 +42,7 @@ func (f *fixture) delegationRequest(t *testing.T) signingauthority.DelegationPos
 	t.Helper()
 	_, key, err := f.operator.Enrollment(context.Background())
 	require.NoError(t, err)
-	node, err := possign.NodeIDWord("node-1")
+	node, err := possign.NodeIDWord("16Uiu2HAmJA5YimrqVkzGRt7oLPzzaFTUQfU1GoGoaWCucQqhpLgv")
 	require.NoError(t, err)
 	root, err := possign.NodeIDWord("r-joiner")
 	require.NoError(t, err)
@@ -70,7 +70,7 @@ func TestTheOperatorChannelSignsTheEVMPossessions(t *testing.T) {
 	er := f.electionRequest(t)
 	pop, err := f.operator.SignElectionPoP(context.Background(), er)
 	require.NoError(t, err)
-	digest, id, err := possign.ElectionPoPDigest(er.Candidate, er.Deployment, er.Attempt, key, "node-1")
+	digest, id, err := possign.ElectionPoPDigest(er.Candidate, er.Deployment, er.Attempt, key, "16Uiu2HAmJA5YimrqVkzGRt7oLPzzaFTUQfU1GoGoaWCucQqhpLgv")
 	require.NoError(t, err)
 	require.Equal(t, id, pop.ID)
 	require.Equal(t, key, pop.EVMKey)
@@ -104,8 +104,10 @@ func TestTheClientChannelRefusesTheEVMPossessions(t *testing.T) {
 func TestTheEVMPossessionRefusalsKeepTheirNamesAcrossTheWire(t *testing.T) {
 	f := newFixture(t)
 	for name, mutate := range map[string]func(*signingauthority.ElectionPoPRequest){
-		"another network":   func(r *signingauthority.ElectionPoPRequest) { r.Candidate.Network = 6 },
-		"another validator": func(r *signingauthority.ElectionPoPRequest) { r.Candidate.Identities[0].EVMNodeID = "node-2" },
+		"another network": func(r *signingauthority.ElectionPoPRequest) { r.Candidate.Network = 6 },
+		"another validator": func(r *signingauthority.ElectionPoPRequest) {
+			r.Candidate.Identities[0].EVMNodeID = "16Uiu2HAkuu73o5uUd4euEixc7rfcx7ZvRwxcEGyF47xNKpAdwjJv"
+		},
 		"the key is not a member's": func(r *signingauthority.ElectionPoPRequest) {
 			r.Candidate.Identities[0].EVMKey = append([]byte{2}, make([]byte, 32)...)
 		},

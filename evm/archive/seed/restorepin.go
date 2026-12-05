@@ -6,6 +6,7 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/proof"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
@@ -17,28 +18,70 @@ type RestorePin struct {
 	UC, TR    []byte
 	RootEpoch uint64
 	BodyID    [32]byte
+	// Protocol is the deployment's protocol tuple the pin was verified under (HistoryProtocol).
+	Protocol q3format.ProtocolConfig
+}
+
+// HistoryProtocol is the protocol tuple to verify a seed's activation bundles under: the deployment's, provisioned independently of the evidence,
+// as a root selects it (#1511 final review B4). pinned is the tuple the operator pins (--utb-protocol-config-id); zero selects the same default a
+// root started without a pin takes, the genesis's UTB tuple (the committing-vote rule). The genesis trust base does not commit the tuple, so the
+// bundles never select it: every activation body carries the chain's tuple (q3format.BodyV3.Config), and the newest one must be the selected
+// tuple, or the seed is refused. A deployment of any other profile (the final-handoff rule, protocol revision 4) must pin it.
+func HistoryProtocol(genesis *types.RootTrustBaseV1, pinned q3format.ProtocolConfig, bundles [][]byte) (q3format.ProtocolConfig, error) {
+	var none q3format.ProtocolConfig
+	if genesis == nil {
+		return none, refuse("the genesis trust base (epoch 1) is required")
+	}
+	protocol := pinned
+	if protocol == none {
+		def, err := q3format.ConfigOf(genesis, q3format.Q3ConfigUTB)
+		if err != nil {
+			return none, err
+		}
+		protocol = def
+	}
+	if len(bundles) == 0 {
+		return protocol, nil // no activation is verified: every UTB tuple checks the genesis entry alike
+	}
+	_, env, err := activationproof.DecodeBundle(bundles[0])
+	if err != nil {
+		return none, refuse("activation bundle 1: %v", err)
+	}
+	if named := env.Links[len(env.Links)-1].Body.Config; named != protocol {
+		how := "the deployment pins"
+		if pinned == none {
+			how = "pin the deployment's tuple with --utb-protocol-config-id; without a pin it is the default"
+		}
+		return none, refuse("the activation history is of protocol tuple %x (revision %d, vote codec %d), %s %x (revision %d, vote codec %d)",
+			named.Identity(), named.Revision, named.VoteCodec, how, protocol.Identity(), protocol.Revision, protocol.VoteCodec)
+	}
+	return protocol, nil
 }
 
 // ResolveRestorePin resolves the restore pin of a verified seed BEFORE any validator state is touched. The BodyID of the checkpoint's root epoch is
 // derived from authenticated history, never from a file the seed carries and never assumed to be epoch 1's:
 //
 //   - epoch 1: the hash of the genesis trust base (the node's own V1 pin rule), after checking that the genesis trust base is the one the pinned UTB
-//     genesis entry was built from (utb is true for a UTB deployment);
+//     genesis entry was built from, if the pinned protocol tuple is one of a UTB deployment;
 //   - a later epoch: the activation bundles (the roots' q3/bundle encoding, untrusted bytes) are verified from the genesis trust base by the same
 //     lineage a signing authority builds, and the epoch's entry BodyID is that lineage's. The lineage's trust base for the epoch must also be the
 //     one the seed's UTB history names (same members and weights), so the two authenticated histories agree.
 //
-// bundles must cover epochs 2..RootEpoch in order.
-func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, utbDeployment bool, bundles [][]byte, shardConf *types.PartitionDescriptionRecord) (*RestorePin, error) {
+// bundles must cover epochs 2..RootEpoch in order. protocol is the deployment's pinned tuple, or zero for the default (HistoryProtocol).
+func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, protocol q3format.ProtocolConfig, bundles [][]byte, shardConf *types.PartitionDescriptionRecord) (*RestorePin, error) {
 	epoch := v.UC.GetRootEpoch()
 	if genesis == nil || genesis.Epoch != 1 {
 		return nil, refuse("the genesis trust base (epoch 1) is required")
+	}
+	protocol, err := HistoryProtocol(genesis, protocol, bundles)
+	if err != nil {
+		return nil, err
 	}
 	if uint64(genesis.NetworkID) != uint64(v.Bundle.Network) {
 		return nil, refuse("the genesis trust base is of network %d, the seed's is %d", genesis.NetworkID, v.Bundle.Network)
 	}
 	// in a UTB deployment the genesis trust base must be the one the pinned UTB genesis entry was built from
-	if utbDeployment {
+	if protocol.UTB() {
 		want, err := utb.BuildUnsigned(nil, utb.FromProjection(genesis))
 		if err != nil {
 			return nil, refuse("the genesis trust base does not build a UTB genesis entry: %v", err)
@@ -59,7 +102,7 @@ func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, utbDeploymen
 	if shardConf != nil && trEpoch > shardConf.Epoch && epoch == 1 {
 		return nil, refuse("supply the configuration for shard epoch %d: the checkpoint is of root epoch 1, so no activation can lead from epoch %d to it", trEpoch, shardConf.Epoch)
 	}
-	pin := &RestorePin{UC: bytes.Clone(v.Files[TipUCFile]), TR: bytes.Clone(v.Files[TipTRFile]), RootEpoch: epoch}
+	pin := &RestorePin{UC: bytes.Clone(v.Files[TipUCFile]), TR: bytes.Clone(v.Files[TipTRFile]), RootEpoch: epoch, Protocol: protocol}
 	if epoch == 1 {
 		// whatever the deployment's profile, the checkpoint must verify against the supplied native genesis trust base itself
 		if err := v.UC.Verify(quorumweight.Checked(genesis), crypto.SHA256, v.UC.GetPartitionID(), v.UC.GetShardID(), v.UC.ShardConfHash); err != nil {
@@ -72,7 +115,7 @@ func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, utbDeploymen
 		copy(pin.BodyID[:], raw)
 		return pin, nil
 	}
-	lin, err := activationproof.NewLineage(genesis, utbDeployment)
+	lin, err := activationproof.NewPinnedLineage(genesis, protocol)
 	if err != nil {
 		return nil, refuse("starting the history from the genesis trust base: %v", err)
 	}

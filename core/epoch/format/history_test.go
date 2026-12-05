@@ -515,6 +515,6 @@ func TestAnUnverifiableSchemeIsRefusedNotDefaulted(t *testing.T) {
 	cfg.SigningScheme = 3
 	odd.config = &cfg
 	odds := &History{network: w.h.network, genesis: w.h.genesis, entries: []Entry{w.h.entries[0], odd}}
-	_, err = odds.verifyCommit(odd, handoff.OldCommitProof{})
+	_, _, err = odds.verifyCommit(odd, handoff.OldCommitProof{})
 	require.ErrorIs(t, err, ErrScheme)
 }

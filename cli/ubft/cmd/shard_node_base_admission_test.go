@@ -186,7 +186,7 @@ func TestTheImportsAdmissionIsTheExportersOwn(t *testing.T) {
 	ctx := context.Background()
 	check, _ := realEpochTwoPin(t)
 	c := check()
-	history, err := archivewiring.NewPinHistory(c.Genesis, true, c.Shard, archivewiring.PinLimits{})
+	history, err := archivewiring.NewPinHistory(c.Genesis, c.Protocol, c.Shard, archivewiring.PinLimits{})
 	require.NoError(t, err)
 	activation, err := c.Fetch(ctx, "", 2)
 	require.NoError(t, err)

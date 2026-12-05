@@ -81,9 +81,12 @@ the results. After the maturity conditions in section 6 hold, run
 `docker exec unicity-node ubft-validator exit --claim --yes`. A claim waits
 for an election transaction the node has in flight and says so. It prints
 its progress as it runs, and each run keeps its output in `/data/exit-logs/`,
-including a run that timed out (`rc=timeout`) or was interrupted. After a successful claim the command says that
-the node and authority containers can be stopped. Keep the volume while you
-still want its keys and logs.
+including a run that timed out (`rc=timeout`) or was interrupted. After a successful claim the command checks that
+the next committee no longer needs your node, and says that the node and
+authority containers can be stopped. If the check fails, the claim still
+stands: keep both containers running and repeat
+`docker exec unicity-node ubft-validator exit --check-stop` later. Keep the
+volume while you still want its keys and logs.
 
 The manual procedure below is the reference for incident recovery and
 for validating the resulting committee and certification evidence.
@@ -396,7 +399,7 @@ backup_validator() (
 backup_validator
 ```
 
-The check decrypts into a pipe and compares the archive's entry list before publishing the encrypted backup. Keep the JWT and authority credentials private. Start only one instance per identity. Always pass the same `--p2p-secret-key` to ureth so its enode survives a datadir rebuild.
+The backup holds no databases on purpose. Never restore a root database from a copy: an older one does not know what the key has signed since, and the software recognizes only a copy from an earlier epoch. The check decrypts into a pipe and compares the archive's entry list before publishing the encrypted backup. Keep the JWT and authority credentials private. Start only one instance per identity. Always pass the same `--p2p-secret-key` to ureth so its enode survives a datadir rebuild.
 
 **After restoring a backup, start the shard node once before the root.** A shard node that can vote leaves the note `shard-replayed.json` beside the authority's sockets, and the root relies on it while the shard node is down. A restored or copied directory can hold an old note. Each start of the shard node removes it, and writes a new one only after the start has succeeded. Wait until its health shows `executionRecovery: "ready"`, then start the root. This does not change the rule that an authority itself is never restored from a backup. [Details](../single-epoch-archive-restore.md#start-from-a-certified-block)
 
@@ -422,7 +425,23 @@ ROOT_EXEC_RPC=$RPC_URL
 
 For other pre-VT-07 deployments, set `ROOT_EXEC_RPC` to the deployment's designated execution endpoint.
 
-The following preflight is for an epoch-1 checkpoint. For a later checkpoint, fetch the published activation bundles in epoch order and pass each to `seed restore-pin` with `--bundle`. See [Sync from a seed](sync-seed.md) for mirror agreement, history verification and retention.
+### Start a follower from a certified checkpoint
+
+A node started from a certified checkpoint follows and stays out of voting. Use a recent format 2 checkpoint catalog from the release. Independently confirm the checkpoint's UTB EntryID and compare it with two independently operated mirrors at the same epoch. Use their direct URLs. The comparison counts each normalized scheme, host and port once and does not follow redirects. Save the successful comparison locally.
+
+```bash
+ubft trust-base utb-compare --epoch "$PIN_EPOCH" --network "$NETWORK_ID" \
+  --expect-id "$INDEPENDENT_ENTRY_ID" --source "$MIRROR_1" --source "$MIRROR_2" \
+  --confirmation-out pin-confirmation.json
+```
+
+Fetch the seed with `ubft seed fetch --checkpoint` and stage its pin with `ubft seed restore-pin --checkpoint`. For admission, pass the seed's `checkpoint-evidence.cbor` through `--base-evidence` and supply the release genesis and B1 profile when required. Import the execution state at that block and start with `ubft shard-node restore --certified-base`, using the matching UC, TR and BodyID files. [Certified-base restore procedure](../single-epoch-archive-restore.md#steps) · [Checkpoint catalog](sync-seed.md)
+
+All three checkpoint commands accept `--pin-confirmation pin-confirmation.json`. When adopting a checkpoint, they warn by default if the pin's independent confirmation is unknown or more than seven days old. Set `--max-pin-age` to require a matching confirmation within your chosen duration.
+
+### Start with full replay
+
+The following preflight is for a seed taken in root epoch 1. For a later seed, fetch the published activation bundles in epoch order and pass each to `seed restore-pin` with `--bundle`. [Sync from a seed](sync-seed.md)
 
 ```bash
 ubft seed fetch --from "$SEED_URL" --utb-genesis-id "$GENESIS_PIN" \
@@ -763,6 +782,14 @@ ubft validator status --custody "$CUSTODY" --json --exit-code
 
 On PoS, exit requests custody retirement. Keep serving until the committee has excluded your identity through an acknowledged handoff. Wait for closure, the HolderRetirement record and custody's maturity gates. With the default withdrawal address, the operator account can then mature and claim. A different withdrawal address must claim its own credit through custody.
 
+Before you stop the nodes, let the software check that the next committee no longer needs them:
+
+```bash
+ubft validator exit --check-stop --root-rpc http://127.0.0.1:25852 --execution http://127.0.0.1:8545
+```
+
+Both endpoints are your own validator's, and `validator exit` without `--check-stop` would send a transaction. The check fetches the installation package of the epoch that dropped your root from a root of the next committee, verifies it, and looks for a verified certificate of that epoch or a later one. It asks the roots of the next committees in random order, several at a time, so repeat it when many of them do not answer. It fails with the reason while your nodes have to keep running. Then repeat it later.
+
 Custody also refuses `mature` with `TermAnchorPending` while a closed term of your lots has no report anchors ([D5 §2.1](../design/d5-accountability-retirement-inbox.md#21-post-term-seal-offence-1297)). Anyone can capture them with `custody.anchorTerm(assignmentID, hRecordID, terminalRoot)`, using the words of the term's Closure record. There is no keeper. `validator claim` first sends one `anchorTerm` for each such term, then matures and claims. If the dry run shows `SuccessorNotInstalled`, the successor epoch is not installed yet: run the claim again later. The floors then count from the anchor.
 
 ```bash
@@ -905,6 +932,8 @@ A node stops at the start with `the stored activation package is refused` when i
 - **Shard node with a local key, or whose authority is lost:** `shard-node restore` refuses it. Follow the key replacement in [authority loss](h6/authority-loss.md), section 1, and for a lost authority container [Authority loss](#authority-loss) above.
 
 ### Recover from an archive gap above the catch-up limit
+
+The seed exporter's archive index is trusted local operator data. Hand edits can advertise unavailable history. Seed consumers authenticate the checkpoint, and archive peers need the stored record bytes to serve them. See [Sync from a seed](sync-seed.md).
 
 For a voting validator, stop the old shard process and preserve its signing authority and durable signing state. Run `ubft shard-node restore` with full archive replay from genesis into fresh BFT and execution paths. Use a current UC/TR and trust BodyID from the approved pin process. Keep signing fenced until verified replay and the normal readiness checks have succeeded. If the archive or independent pin is unavailable, keep the shard fenced. If the authority is lost, follow the authority-loss procedure before resuming signing. [Full archive restore](../single-epoch-archive-restore.md) · [Approved restore pins](bootstrap-trust-pin.md) · [Authority loss](#authority-loss)
 

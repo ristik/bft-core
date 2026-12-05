@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -35,7 +37,13 @@ func newRegistryExecutorFixture(t *testing.T) *registryExecutorFixture {
 
 func newRegistryExecutorFixtureWithLimits(t *testing.T, limits *vrschema.CommitteeLimits) *registryExecutorFixture {
 	t.Helper()
+	return newRegistryExecutorFixtureOf(t, limits, q3format.Q3Config)
+}
+
+func newRegistryExecutorFixtureOf(t *testing.T, limits *vrschema.CommitteeLimits, tuple func(uint64, [32]byte) q3format.ProtocolConfig) *registryExecutorFixture {
+	t.Helper()
 	f := vrhandofffix.New(t)
+	f.BC.Config = tuple(vrhandofffix.Network, f.RC.Genesis)
 	pins := vrstate.Pins{Registry: f.Dep.Registry, RegistryCode: f.Dep.RegistryCode, NetworkWord: f.Dep.NetworkWord,
 		SealRegistry: vrschema.SealRegistry, SealRegistryCode: vrschema.Keccak([]byte("seal code"))}
 	state := f.Out.State
@@ -83,8 +91,16 @@ func (f *registryExecutorFixture) add(t *testing.T, b *rctypes.BlockData) *stora
 	return built
 }
 
+// The same plan runs under both kinds of rules. In protocol revision 4 its Prepare carries the whole successor with the registry's proof, and every
+// voter checks it before the EVM is paused.
 func TestRegistryPlannerOrdersARealWitnessThroughTheRootExecutor(t *testing.T) {
-	f := newRegistryExecutorFixture(t)
+	t.Run("revision 2", func(t *testing.T) { testRegistryPlanner(t, q3format.Q3Config) })
+	t.Run("revision 4", func(t *testing.T) { testRegistryPlanner(t, q3format.Q3ConfigDerived) })
+}
+
+func testRegistryPlanner(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig) {
+	f := newRegistryExecutorFixtureOf(t, nil, tuple)
+	derived := f.BC.Config.Derived()
 	g := f.parent
 	d := f.derive(t, g)
 	require.EqualValues(t, 5, d.AnchorRound)
@@ -115,8 +131,41 @@ func TestRegistryPlannerOrdersARealWitnessThroughTheRootExecutor(t *testing.T) {
 	step, err = LeaderRecords(plan, g, 11, f.shard, witness, crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, "prepare", step.Kind)
+	bare := [][]byte{step.Records[0]}
+	if derived {
+		require.Len(t, step.Records, 2)
+		require.ErrorIs(t, f.store.TrialExecute(vrhandofffix.Child(g, 1_010, bare), nil), storage.ErrPrepareCompanion, "the successor is mandatory")
+		change := func(edit func(*handoffview.FreezeV5)) [][]byte {
+			c, err := handoffview.DecodeFreezeV5(step.Records[1])
+			require.NoError(t, err)
+			edit(&c)
+			raw, err := c.Encode()
+			require.NoError(t, err)
+			return [][]byte{step.Records[0], raw}
+		}
+		for name, records := range map[string][][]byte{
+			"the registry's proof is of another state": change(func(c *handoffview.FreezeV5) { c.Witness[0] ^= 1 }),
+			"a member isn't ready": change(func(c *handoffview.FreezeV5) {
+				c.Certificate.Readiness[0].EnvelopeSig[0] ^= 1
+			}),
+			"the assembly isn't signed by its assembler": change(func(c *handoffview.FreezeV5) { c.Certificate.Assembly.Sig[0] ^= 1 }),
+		} {
+			err := f.store.TrialExecute(vrhandofffix.Child(g, 1_010, records), nil)
+			require.ErrorIs(t, err, storage.ErrVRFreeze, name)
+			require.ErrorIs(t, err, storage.ErrPrepareSuccessor, name)
+		}
+	} else {
+		require.Len(t, step.Records, 1)
+		w, err := witness([32]byte(f.Src.EVMBlockHash), f.world.Root())
+		require.NoError(t, err)
+		raw, err := plan.companion(w)
+		require.NoError(t, err)
+		require.ErrorIs(t, f.store.TrialExecute(vrhandofffix.Child(g, 1_010, [][]byte{step.Records[0], raw}), nil), storage.ErrPrepareCompanion,
+			"the older rules know no companion of a Prepare")
+	}
+	witnessCalls = 0
 	prepared := f.add(t, vrhandofffix.Child(g, 1_010, step.Records))
-	require.Zero(t, witnessCalls)
+	require.Empty(t, rootStateOf(t, prepared).StagedBody, "a Prepare stages nothing")
 	wrong := plan
 	wrong.Body.EarliestActivation++
 	step, err = LeaderRecords(wrong, prepared, 12, f.shard, witness, crypto.SHA256)
@@ -150,4 +199,76 @@ func TestRegistryPlannerOrdersARealWitnessThroughTheRootExecutor(t *testing.T) {
 	step, err = LeaderRecords(plan, h, 14, f.shard, witness, crypto.SHA256)
 	require.NoError(t, err)
 	require.Empty(t, step.Kind)
+}
+
+func rootStateOf(t *testing.T, b *storage.ExecutedBlock) rootregistry.RootState {
+	t.Helper()
+	s, err := rootregistry.DecodeRootState(b.ShardState.Control.VR)
+	require.NoError(t, err)
+	return s
+}
+
+// #1511, ruling 5: the final check refuses a block that orders H when the successor it names cannot start, although the Prepare and the
+// Freeze passed. Here the EVM shard got its next configuration after the Freeze (nothing on an honest chain installs one before the
+// handoff), so the configuration the candidate derives no longer installs at A*. Nothing can be aborted after H, so the block is
+// refused before any root votes for it, and the old epoch goes on.
+func TestTheFinalCheckRefusesAnHWhoseSuccessorCannotStart(t *testing.T) {
+	f := newRegistryExecutorFixtureOf(t, nil, q3format.Q3ConfigDerived)
+	g := f.parent
+	d := f.derive(t, g)
+	f.BC = d.Body
+	assembly := f.Assembly(d.Intent, d.Digest, 0, f.PoPs(d.Intent))
+	cert, _, _ := f.Certificate(d.Intent, assembly)
+	keys, _ := f.Incumbents()
+	plan, err := VerifyPlan(d, keys, 0, cert)
+	require.NoError(t, err)
+	witness := func(block, root [32]byte) ([]byte, error) {
+		w, _, err := vrstate.BuildOutputWitness(context.Background(), f.world, f.pins, f.R)
+		return w, err
+	}
+	step, err := LeaderRecords(plan, g, 11, f.shard, witness, crypto.SHA256)
+	require.NoError(t, err)
+	prepared := f.add(t, vrhandofffix.Child(g, 1_010, step.Records))
+	step, err = LeaderRecords(plan, prepared, 12, f.shard, witness, crypto.SHA256)
+	require.NoError(t, err)
+	require.Equal(t, "freeze", step.Kind)
+	endorsed := f.add(t, vrhandofffix.Child(prepared, 1_020, step.Records))
+	require.Equal(t, "endorsed", endorsed.ShardState.Control.Phase)
+	step, err = LeaderRecords(plan, endorsed, 13, f.shard, witness, crypto.SHA256)
+	require.NoError(t, err)
+	require.Equal(t, "commit", step.Kind)
+	h := vrhandofffix.Child(endorsed, 1_030, step.Records)
+
+	// the control: this H is valid
+	require.NoError(t, f.store.TrialExecute(h, nil))
+	// a root that cannot derive the successor's request authority does not vote for H (#1511 final review B2)
+	requests := f.store.SuccessorRequestHistory()
+	f.store.SetSuccessorRequestHistory(nil)
+	err = f.store.TrialExecute(h, nil)
+	require.ErrorIs(t, err, storage.ErrSuccessorBoundary)
+	require.ErrorIs(t, err, storage.ErrAssignmentHistory)
+	f.store.SetSuccessorRequestHistory(requests)
+
+	installed, err := f.Orchestration.ShardConfig(f.RC.Installed.PartitionID, f.RC.Installed.ShardID, 13)
+	require.NoError(t, err)
+	next := *installed
+	next.Epoch, next.EpochStart = installed.Epoch+1, 14
+	id := plan.Body.Identity()
+	preimage, err := f.store.HandoffCandidate(id[:])
+	require.NoError(t, err)
+	c, err := assignment.DecodeCandidate(preimage)
+	require.NoError(t, err)
+	digest := sha256.Sum256(preimage)
+	provenance, err := assignment.Provenance{RecordID: bytes.Repeat([]byte{1}, 32), CandidateDigest: digest[:], RootEpoch: 2, Kind: c.Kind,
+		Preimage: preimage}.Bytes()
+	require.NoError(t, err)
+	require.NoError(t, f.Orchestration.InstallDerivedShardConfig(&next, provenance))
+
+	err = f.store.TrialExecute(h, nil)
+	require.ErrorIs(t, err, storage.ErrSuccessorBoundary)
+	require.ErrorIs(t, err, storage.ErrHandoffRecord)
+	_, err = f.store.Add(h, nil)
+	require.ErrorIs(t, err, storage.ErrSuccessorBoundary)
+	_, err = f.store.Block(13)
+	require.Error(t, err, "the refused H is not in the tree")
 }

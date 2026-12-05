@@ -14,6 +14,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -32,10 +33,16 @@ type authorizedFixture struct {
 
 func newAuthorizedFixture(t *testing.T) authorizedFixture {
 	t.Helper()
+	return newAuthorizedFixtureWith(t, "")
+}
+
+// newAuthorizedFixtureWith is the fixture whose next committee has the given node ID, or the first old member's when it is empty.
+func newAuthorizedFixtureWith(t *testing.T, next string) authorizedFixture {
+	t.Helper()
 	s := profileStore(t)
 	installTestFrozenShard(t, s, bytes.Repeat([]byte{5}, 32))
 	signers := make(map[string]abcrypto.Signer)
-	for _, id := range []string{"old-a", "old-b", "old-c", "old-d"} {
+	for _, id := range []string{nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"), nodeid.Named("old-d")} {
 		signer, err := abcrypto.NewInMemorySecp256K1Signer()
 		require.NoError(t, err)
 		signers[id] = signer
@@ -47,6 +54,9 @@ func newAuthorizedFixture(t *testing.T) authorizedFixture {
 	link, err := trust.FirstV2PredecessorHash(trust.V1Anchor{Version: 1, NetworkID: 5, Epoch: 1, HashIncludingSigs: predecessor})
 	require.NoError(t, err)
 	members := trust.WeightSet{{StakingID: "next-stake", NodeID: tb.RootNodes[0].NodeID, ConsensusKey: tb.RootNodes[0].SigKey, Weight: 1}}
+	if next != "" {
+		members[0].NodeID = next
+	}
 	operator, err := handoffstate.D4OperatorCandidateDigest(members)
 	require.NoError(t, err)
 	body := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 2, EarliestActivation: profileActivationRound, Members: members, RootThreshold: 1,
@@ -57,6 +67,19 @@ func newAuthorizedFixture(t *testing.T) authorizedFixture {
 	trHash, err := s.tree().Root().ShardState.States[types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}].TR.Hash()
 	require.NoError(t, err)
 	return authorizedFixture{store: s, signers: signers, body: body, predecessor: predecessor, frozen: frozen, operator: operator[:], trHash: trHash}
+}
+
+// A version 2 body is never of protocol revision 4, whose Freeze requires canonical node IDs (#1498): a complete and endorsed version 2 Freeze keeps
+// the older chains' rule, a node ID of at most 64 bytes (#1511 final review B1).
+func TestAV2FreezeKeepsTheOlderNodeIDRule(t *testing.T) {
+	for name, next := range map[string]string{"a peer ID": nodeid.Named("new-a"), "no peer ID": "n1"} {
+		t.Run(name, func(t *testing.T) {
+			f := newAuthorizedFixtureWith(t, next)
+			freeze := f.record("freeze", 3, 0)
+			_, err := f.store.handoffAuth.VerifyFreeze(freeze, f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")))
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestFreezeCompanionSizeBounds(t *testing.T) {
@@ -115,7 +138,7 @@ func TestAuthorizedFirstV2HandoffDerivesEpochGenesis(t *testing.T) {
 	f := newAuthorizedFixture(t)
 	addProfileBlock(t, f.store, 2, [][]byte{f.record("prepare", 2, 0).Bytes()})
 	freeze := f.record("freeze", 3, 0)
-	addProfileBlock(t, f.store, 3, [][]byte{freeze.Bytes(), f.companion(t, freeze, "old-a", "old-b", "old-c")})
+	addProfileBlock(t, f.store, 3, [][]byte{freeze.Bytes(), f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))})
 	retained, err := f.store.HandoffBody(freeze.NextBodyID)
 	require.NoError(t, err)
 	require.Equal(t, f.body.Encode(), retained)
@@ -140,13 +163,13 @@ func TestAbortBlockRejectedAfterCertifiedH(t *testing.T) {
 	f := newAuthorizedFixture(t)
 	addProfileBlock(t, f.store, 2, [][]byte{f.record("prepare", 2, 0).Bytes()})
 	freeze := f.record("freeze", 3, 0)
-	addProfileBlock(t, f.store, 3, [][]byte{freeze.Bytes(), f.companion(t, freeze, "old-a", "old-b", "old-c")})
+	addProfileBlock(t, f.store, 3, [][]byte{freeze.Bytes(), f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))})
 	commit := f.record("commit", 4, 0)
 	committed := addProfileBlock(t, f.store, 4, [][]byte{commit.Bytes()})
 	require.Equal(t, "committed", committed.ShardState.Control.Phase)
 
 	abort := f.record("abort", 5, 0)
-	companion := f.abortCompanion(t, abort, "old-a", "old-b", "old-c")
+	companion := f.abortCompanion(t, abort, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))
 	block := &rctypes.BlockData{Version: 3, Round: 5, Epoch: 1, Payload: &rctypes.Payload{Version: 3,
 		HandoffRecords: [][]byte{abort.Bytes(), companion}}}
 	_, err := applyHandoffRecord(committed.ShardState.Control, block.Payload.HandoffRecords[0], 5, 1, block.Round,
@@ -211,7 +234,7 @@ func TestHandoffAuthorizationRejectsUnauthorizedCommit(t *testing.T) {
 		f := newAuthorizedFixture(t)
 		addProfileBlock(t, f.store, 2, [][]byte{f.record("prepare", 2, 0).Bytes()})
 		freeze := f.record("freeze", 3, 0)
-		addProfileBlock(t, f.store, 3, [][]byte{freeze.Bytes(), f.companion(t, freeze, "old-a", "old-b", "old-c")})
+		addProfileBlock(t, f.store, 3, [][]byte{freeze.Bytes(), f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))})
 		h := addProfileBlock(t, f.store, 4, [][]byte{f.record("commit", 4, 0).Bytes()})
 		require.Equal(t, "committed", h.ShardState.Control.Phase)
 	})
@@ -222,7 +245,7 @@ func TestHandoffAuthorizationRejectsUnauthorizedCommit(t *testing.T) {
 		parent, err := f.store.Block(2)
 		require.NoError(t, err)
 		block := &rctypes.BlockData{Version: 3, Round: 3, Epoch: 1, Payload: &rctypes.Payload{Version: 3,
-			HandoffRecords: [][]byte{freeze.Bytes(), f.companion(t, freeze, "old-a")}},
+			HandoffRecords: [][]byte{freeze.Bytes(), f.companion(t, freeze, nodeid.Named("old-a"))}},
 			Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 2, Epoch: 1, CurrentRootHash: parent.RootHash}}}
 		_, err = f.store.Add(block, nil)
 		require.ErrorIs(t, err, ErrHandoffRecord)
@@ -235,7 +258,7 @@ func TestHandoffAuthorizationRejectsUnauthorizedCommit(t *testing.T) {
 		parent, err := f.store.Block(2)
 		require.NoError(t, err)
 		block := &rctypes.BlockData{Version: 3, Round: 3, Epoch: 1, Payload: &rctypes.Payload{Version: 3,
-			HandoffRecords: [][]byte{freeze.Bytes(), f.companion(t, freeze, "old-a", "old-b", "old-c")}},
+			HandoffRecords: [][]byte{freeze.Bytes(), f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))}},
 			Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 2, Epoch: 1, CurrentRootHash: parent.RootHash}}}
 		_, err = f.store.Add(block, nil)
 		require.ErrorIs(t, err, ErrHandoffRecord)
@@ -249,7 +272,7 @@ func TestHandoffAuthorizationRejectsUnauthorizedCommit(t *testing.T) {
 		parent, err := f.store.Block(2)
 		require.NoError(t, err)
 		block := &rctypes.BlockData{Version: 3, Round: 3, Epoch: 1, Payload: &rctypes.Payload{Version: 3,
-			HandoffRecords: [][]byte{freeze.Bytes(), f.companion(t, freeze, "old-a", "old-b", "old-c")}},
+			HandoffRecords: [][]byte{freeze.Bytes(), f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))}},
 			Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 2, Epoch: 1, CurrentRootHash: parent.RootHash}}}
 		_, err = f.store.Add(block, nil)
 		require.ErrorIs(t, err, ErrHandoffRecord)
@@ -262,7 +285,7 @@ func TestHandoffAuthorizationRejectsUnauthorizedCommit(t *testing.T) {
 		parent, err := f.store.Block(2)
 		require.NoError(t, err)
 		block := &rctypes.BlockData{Version: 3, Round: 3, Epoch: 1, Payload: &rctypes.Payload{Version: 3,
-			HandoffRecords: [][]byte{freeze.Bytes(), f.companion(t, freeze, "old-a", "old-b", "old-c")}},
+			HandoffRecords: [][]byte{freeze.Bytes(), f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))}},
 			Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 2, Epoch: 1, CurrentRootHash: parent.RootHash}}}
 		_, err = f.store.Add(block, nil)
 		require.ErrorIs(t, err, ErrHandoffRecord)
@@ -272,8 +295,8 @@ func TestHandoffAuthorizationRejectsUnauthorizedCommit(t *testing.T) {
 		addProfileBlock(t, f.store, 2, [][]byte{f.record("prepare", 2, 0).Bytes()})
 		freeze := f.record("freeze", 3, 0)
 		var companion FreezeAuthorization
-		require.NoError(t, types.Cbor.Unmarshal(f.companion(t, freeze, "old-a", "old-b", "old-c", "old-d"), &companion))
-		companion.Signatures["old-a"][0] ^= 1
+		require.NoError(t, types.Cbor.Unmarshal(f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"), nodeid.Named("old-d")), &companion))
+		companion.Signatures[nodeid.Named("old-a")][0] ^= 1
 		bad, err := companion.Bytes()
 		require.NoError(t, err)
 		parent, err := f.store.Block(2)
@@ -307,7 +330,7 @@ func TestHandoffAuthorizationRejectsUnauthorizedCommit(t *testing.T) {
 			parent, err := f.store.Block(2)
 			require.NoError(t, err)
 			block := &rctypes.BlockData{Version: 3, Round: 3, Epoch: 1, Payload: &rctypes.Payload{Version: 3,
-				HandoffRecords: [][]byte{freeze.Bytes(), f.companion(t, freeze, "old-a", "old-b", "old-c")}},
+				HandoffRecords: [][]byte{freeze.Bytes(), f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))}},
 				Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 2, Epoch: 1, CurrentRootHash: parent.RootHash}}}
 			_, err = f.store.Add(block, nil)
 			require.ErrorIs(t, err, ErrHandoffRecord)
@@ -347,7 +370,7 @@ func TestHandoffAuthorizationRejectsUnauthorizedCommit(t *testing.T) {
 		_, err = f.store.Add(invalidAbort, nil)
 		require.ErrorIs(t, err, ErrHandoffRecord)
 		abort := f.record("abort", 3, 0)
-		addProfileBlock(t, f.store, 3, [][]byte{abort.Bytes(), f.abortCompanion(t, abort, "old-a", "old-b", "old-c")})
+		addProfileBlock(t, f.store, 3, [][]byte{abort.Bytes(), f.abortCompanion(t, abort, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))})
 		parent, err := f.store.Block(3)
 		require.NoError(t, err)
 		skipped := &rctypes.BlockData{Version: 3, Round: 4, Epoch: 1,
@@ -368,7 +391,7 @@ func TestHandoffAuthorizationRejectsUnauthorizedCommit(t *testing.T) {
 		parent, err := f.store.Block(2)
 		require.NoError(t, err)
 		block := &rctypes.BlockData{Version: 3, Round: 3, Epoch: 1,
-			Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{abort.Bytes(), f.abortCompanion(t, abort, "old-a")}},
+			Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{abort.Bytes(), f.abortCompanion(t, abort, nodeid.Named("old-a"))}},
 			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 2, Epoch: 1, CurrentRootHash: parent.RootHash}}}
 		_, err = f.store.Add(block, nil)
 		require.ErrorIs(t, err, ErrHandoffRecord)
@@ -382,7 +405,7 @@ func TestHandoffAuthorizationRejectsUnauthorizedCommit(t *testing.T) {
 		parent, err := f.store.Block(2)
 		require.NoError(t, err)
 		block := &rctypes.BlockData{Version: 3, Round: 3, Epoch: 1,
-			Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{abort.Bytes(), f.abortCompanion(t, wrongAttempt, "old-a", "old-b", "old-c")}},
+			Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{abort.Bytes(), f.abortCompanion(t, wrongAttempt, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))}},
 			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 2, Epoch: 1, CurrentRootHash: parent.RootHash}}}
 		_, err = f.store.Add(block, nil)
 		require.ErrorIs(t, err, ErrHandoffRecord)
@@ -397,7 +420,7 @@ func TestHandoffAuthorizationRejectsUnauthorizedCommit(t *testing.T) {
 		parent, err := f.store.Block(2)
 		require.NoError(t, err)
 		block := &rctypes.BlockData{Version: 3, Round: 3, Epoch: 1,
-			Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{abort.Bytes(), f.abortCompanion(t, wrongPredecessor, "old-a", "old-b", "old-c")}},
+			Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{abort.Bytes(), f.abortCompanion(t, wrongPredecessor, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))}},
 			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 2, Epoch: 1, CurrentRootHash: parent.RootHash}}}
 		_, err = f.store.Add(block, nil)
 		require.ErrorIs(t, err, ErrHandoffRecord)

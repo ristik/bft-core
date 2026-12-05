@@ -16,13 +16,15 @@ import (
 // rootOnlyRules is a V3FreezeRules that reports a fixed committee for any body.
 type rootOnlyRules struct{ members []trust.RootMember }
 
+func (rootOnlyRules) Derived() bool { return false }
 func (r rootOnlyRules) VerifyBody([]byte) (V3Body, error) {
 	return V3Body{Members: r.members, Operator: [32]byte(bytes.Repeat([]byte{5}, 32))}, nil // the companion's candidate below
 }
 func (rootOnlyRules) Prior(uint64, uint64, uint64, []byte) ([]byte, error) {
 	return nil, errors.New("not used")
 }
-func (rootOnlyRules) VerifyReceipts([]byte, []byte, uint64, []byte) error { return nil }
+func (rootOnlyRules) VerifyCandidate([]byte, []byte, uint64, []byte) error { return nil }
+func (rootOnlyRules) VerifyReceipts([]byte, []byte, uint64, []byte) error  { return nil }
 
 // A root-only handoff through the Q3 flow (no EVM assignment, an empty candidate preimage) carries a VERSION-3 body. On a chain that requires coupling the
 // freeze admission must read that body's committee as a V3 body: the same committee passes, a changed committee is an uncoupled change.

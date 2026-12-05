@@ -42,7 +42,7 @@ func TestThePoPEndpointSignsTheHandoffPoPForTheMember(t *testing.T) {
 	require.NoError(t, assignment.VerifyPoPs(req.Context, req.Successor, []assignment.PoP{pop}))
 	// the authority's own checks apply on this channel too
 	bad := f.popRequest(t)
-	bad.NodeID = "node-2"
+	bad.NodeID = "16Uiu2HAkuu73o5uUd4euEixc7rfcx7ZvRwxcEGyF47xNKpAdwjJv"
 	_, err = c.SignHandoffPoP(context.Background(), bad)
 	require.ErrorIs(t, err, signingauthority.ErrContextMismatch)
 	bad = f.popRequest(t)

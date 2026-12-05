@@ -356,3 +356,7 @@ func TestSingleEpochArchiveRestoreReplaysBeyondJournalCapWithReplicaFailover(t *
 	require.NotNil(t, image.Frontier)
 	require.EqualValues(t, 7, image.Frontier.Anchor.Height)
 }
+
+func (e *restoreExecutorFixture) CheckHeldBlock(ctx context.Context, b shardnode.Block, p shardnode.RoundParams) error {
+	return e.CheckBlockBinding(ctx, b, p)
+}

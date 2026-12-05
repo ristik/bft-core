@@ -2,8 +2,14 @@ package vrschema
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"fmt"
+	"slices"
+	"strings"
+
+	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/peer"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
@@ -249,7 +255,9 @@ func genEncoding() ([]Vector, error) {
 		f    func(*vrregistration.Registration)
 	}{{"empty root node id", func(r *vrregistration.Registration) { r.RootNodeID = "" }}, {"129-byte evm node id", func(r *vrregistration.Registration) { r.EVMNodeID = string(make([]byte, 129)) }},
 		{"32-byte key", func(r *vrregistration.Registration) { r.RootKey = r.RootKey[:32] }}, {"equal keys", func(r *vrregistration.Registration) { r.EVMKey = r.RootKey }},
-		{"zero payee", func(r *vrregistration.Registration) { r.Payee = [20]byte{} }}} {
+		{"zero payee", func(r *vrregistration.Registration) { r.Payee = [20]byte{} }},
+		{"root node id that is not a peer ID", func(r *vrregistration.Registration) { r.RootNodeID = "n1" }},
+		{"evm node id of an Ed25519 key", func(r *vrregistration.Registration) { r.EVMNodeID = nodeIDTexts()[1].text }}} {
 		r := fxRegistration(1, 0)
 		bad.f(&r)
 		err := r.ValidShape()
@@ -257,6 +265,12 @@ func genEncoding() ([]Vector, error) {
 			b.fail("registration %s accepted", bad.name)
 		}
 		b.add("registration "+bad.name, "digest.registrationShape", regJSON(r), map[string]any{"error": err.Error()})
+	}
+	for _, c := range nodeIDTexts() {
+		if got := vrregistration.ValidNodeID(c.text) == nil; got != c.valid {
+			b.fail("node id %s: valid %v, want %v", c.name, got, c.valid)
+		}
+		b.add("node id "+c.name, "nodeId.text", map[string]any{"text": c.text}, map[string]any{"valid": c.valid})
 	}
 	b.add("PoA exposure", "digest.poaExposure", map[string]any{"network": Hexw(fxNetwork), "chainId": Hexw(fxChainID), "registry": hexa(ValidatorRegistry),
 		"resultId": Hexw(rid), "id": 3}, map[string]any{"exposureDigest": Hexw(PoaExposureDigest(fxNetwork, fxChainID, ValidatorRegistry, rid, 3))})
@@ -842,4 +856,69 @@ func rcJSON(rc []rootregistry.RegistryChange) []any {
 		out = append(out, map[string]any{"id": c.ID, "kind": c.Kind, "payload": Hexb(c.Payload), "verdict": c.Verdict})
 	}
 	return out
+}
+
+type nodeIDText struct {
+	name  string
+	text  string
+	valid bool
+}
+
+// nodeIDTexts are the node ID vectors (VR's NodeId.valid): peer IDs as go-libp2p writes them, and texts VR refuses.
+func nodeIDTexts() []nodeIDText {
+	seed := vrword.Keccak([]byte("unicity.vr.schema.ed25519"))
+	ed := ed25519.NewKeyFromSeed(seed[:])
+	edPub, err := libp2pcrypto.UnmarshalEd25519PublicKey(ed.Public().(ed25519.PublicKey))
+	if err != nil {
+		panic(err)
+	}
+	edID, err := peer.IDFromPublicKey(edPub)
+	if err != nil {
+		panic(err)
+	}
+	valid := fxNodeID(1)
+	id, err := peer.Decode(valid)
+	if err != nil {
+		panic(err)
+	}
+	raw := []byte(id)
+	encode := func(b []byte) string { return peer.ID(b).String() }
+	uncompressedType := slices.Clone(raw)
+	uncompressedType[6] = 4
+	otherType := slices.Clone(raw)
+	otherType[3] = 3
+	shortKey := append(slices.Clone(raw[:5]), 0x20)
+	shortKey[1] = 0x24
+	shortKey = append(shortKey, raw[7:]...)
+	changed := []byte(valid)
+	changed[3] = map[bool]byte{true: 'A', false: 'B'}[changed[3] != 'A']
+	return []nodeIDText{
+		{"secp256k1 (02)", peerIDOf(genKey(2000)), true},
+		{"Ed25519", edID.String(), false},
+		{"secp256k1 (03)", firstWithPrefix(3), true},
+		{"secp256k1 (02) second", firstWithPrefix(2), true},
+		{"fixture", valid, true},
+		{"CIDv1 text of a secp256k1 peer ID", peer.ToCid(id).String(), false},
+		{"key prefix 04", encode(uncompressedType), false},
+		{"key type 3", encode(otherType), false},
+		{"32-byte key", encode(shortKey), false},
+		{"one character of the key type changed", string(changed), false},
+		{"one character more", valid + "1", false},
+		{"one character less", valid[:52], false},
+		{"0 is not base58", valid[:52] + "0", false},
+		{"two leading zero bytes", "1" + valid[:52], false},
+		{"name", "n1", false},
+		{"empty", "", false},
+		{"largest value", strings.Repeat("z", 53), false},
+		{"smallest value", strings.Repeat("1", 53), false},
+	}
+}
+
+// firstWithPrefix is the peer ID of the first fixture network key from 3000 on whose compressed key starts with prefix.
+func firstWithPrefix(prefix byte) string {
+	for i := 3000; ; i++ {
+		if k := genKey(i); pubOf(k)[0] == prefix {
+			return peerIDOf(k)
+		}
+	}
 }

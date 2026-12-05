@@ -93,6 +93,9 @@ func Verify(bundle Bundle, old *types.RootTrustBaseV1, partition types.Partition
 // wire form the configuration requires. Verify is VerifySigning in the legacy scheme, for the verifiers (shard-side history stores) that
 // hold no signing configuration of their own.
 func VerifySigning(bundle Bundle, old *types.RootTrustBaseV1, cfg votesig.Config, partition types.PartitionID, shard types.ShardID, shardConfHash []byte) (Verified, error) {
+	if cfg.UTBFinal { // the V3 history installs such an epoch; a V2 bundle never does
+		return Verified{}, fmt.Errorf("%w: %w", ErrBundle, handoff.ErrFinalNeedsV3)
+	}
 	v, err := handoff.VerifyOldCommitProofSigning(bundle.Proof, old, cfg)
 	if err != nil {
 		return Verified{}, fmt.Errorf("%w: old commit: %v", ErrBundle, err)
@@ -153,12 +156,36 @@ func VerifySnapshot(proof handoff.OldCommitProof, v handoff.VerifiedRecord, s *a
 	if err != nil || !bytes.Equal(proofQC, snapshotQC) {
 		return abdrc.ShardInfo{}, ErrBundle
 	}
+	if err := CheckSnapshotSeal(s, proof); err != nil {
+		return abdrc.ShardInfo{}, err
+	}
 	root, target, err := snapshotRoot(s, partition, shard)
 	if err != nil || !bytes.Equal(root, v.StateRoot[:]) || target == nil ||
 		!bytes.Equal(target.ShardConfHash, shardConfHash) {
 		return abdrc.ShardInfo{}, ErrBundle
 	}
 	return *target, nil
+}
+
+// CheckSnapshotSeal requires the block of a checkpoint to carry the time, epoch and round of the commit seal the old committee's proof verified,
+// the rule root recovery has for a committed head (abdrc.StateMsg). The committed state root does not cover the block's time, and the epoch anchor
+// takes it over: the first block of the new epoch must not be earlier (ruling 1 of #1511). Roots and shards check it before they store a package.
+func CheckSnapshotSeal(s *abdrc.CommittedBlock, proof handoff.OldCommitProof) error {
+	if s == nil || s.Block == nil || proof.CommitQC == nil || proof.CommitQC.LedgerCommitInfo == nil || s.CommitQc == nil || s.CommitQc.LedgerCommitInfo == nil {
+		return fmt.Errorf("%w: the checkpoint has no commit seal", ErrBundle)
+	}
+	verified := proof.CommitQC.LedgerCommitInfo
+	if block, sealed := s.Block.Timestamp, verified.Timestamp; block != sealed {
+		return fmt.Errorf("%w: the checkpoint block's time is %d, the verified commit seal's %d", ErrBundle, block, sealed)
+	}
+	if sealed := s.CommitQc.LedgerCommitInfo.Timestamp; sealed != verified.Timestamp {
+		return fmt.Errorf("%w: the checkpoint's commit certificate has time %d, the verified commit seal %d", ErrBundle, sealed, verified.Timestamp)
+	}
+	if s.Block.Epoch != verified.Epoch || s.Block.Round != verified.RootChainRoundNumber {
+		return fmt.Errorf("%w: the checkpoint block is %d/%d, the verified commit seal names %d/%d", ErrBundle, s.Block.Epoch, s.Block.Round,
+			verified.Epoch, verified.RootChainRoundNumber)
+	}
+	return nil
 }
 
 func snapshotRoot(s *abdrc.CommittedBlock, partition types.PartitionID, shard types.ShardID) ([]byte, *abdrc.ShardInfo, error) {

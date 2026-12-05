@@ -310,6 +310,14 @@ func (v *Coordinator) memberRun(ctx context.Context) {
 	}
 }
 
+// prepared is the service's prepared plan; a coordinator that has not started has none.
+func (v *Coordinator) prepared() (vrschedule.PreparePlan, bool) {
+	if v.svc == nil {
+		return vrschedule.PreparePlan{}, false
+	}
+	return v.svc.Prepared()
+}
+
 // onExecuted queues VR's output at an executed block's certified EVM state for prefetching (never blocking consensus).
 func (v *Coordinator) onExecuted(b *storage.ExecutedBlock) {
 	if b == nil || b.BlockData == nil {
@@ -318,6 +326,10 @@ func (v *Coordinator) onExecuted(b *storage.ExecutedBlock) {
 	si := b.ShardState.States[v.cfg.EVM]
 	if si == nil || si.IR == nil || len(si.IR.BlockHash) != 32 || len(si.IR.Hash) != 32 {
 		return
+	}
+	if p, ok := v.prepared(); ok && p.Body.Config.Derived() {
+		// a leader orders the Prepare with the witness at its parent's certified EVM state, so the witness is fetched as soon as that state is known
+		go v.fetchWitness(context.Background(), [32]byte(si.IR.BlockHash), [32]byte(si.IR.Hash), p)
 	}
 	if _, ok := v.cfg.Intents.Outputs.At([32]byte(si.IR.Hash)); ok {
 		return
@@ -857,7 +869,7 @@ func (v *Coordinator) vrCandidateCheck(parentRound, round uint64, plan vrschedul
 	return store.VRCandidateCheck(parentRound, round, plan.Certificate.Assembly.Candidate, plan.Body, plan.Attempt, plan.Predecessor)
 }
 
-// witnessAt is the Freeze witness at the frozen parent, from the cache only: the proposal path never waits on the execution client. A miss
+// witnessAt is the witness of a Freeze at the frozen parent, or of a Prepare (revision 4) at the state it binds, from the cache only: the proposal path never waits on the execution client. A miss
 // starts the fetch in the background (normally it is already done: refresh fetches it once the Prepare commits).
 func (v *Coordinator) witnessAt(p, root [32]byte, h vrschedule.PreparePlan) ([]byte, error) {
 	v.wmu.Lock()

@@ -67,15 +67,17 @@ type Chain struct {
 	Identities map[uint64]*Identity
 	RegNonce   map[ethcommon.Address]uint64
 	KeyOwner   map[[32]byte]uint64
-	Poa        map[uint64][2]uint64 // state, since
-	Committee  []uint64
-	Config     vrclient.ConfigView
-	Health     uint8
-	Changes    map[uint64]vrclient.ChangeView
-	Pending    []uint64
-	Open       [32]byte
-	Outputs    map[[32]byte]vrclient.OutputView
-	Pair       [32]byte
+	// NodeOwner holds VR's owners of node ids (id << 8 | role, root 3, EVM 4); see nodesFree.
+	NodeOwner map[[32]byte]uint64
+	Poa       map[uint64][2]uint64 // state, since
+	Committee []uint64
+	Config    vrclient.ConfigView
+	Health    uint8
+	Changes   map[uint64]vrclient.ChangeView
+	Pending   []uint64
+	Open      [32]byte
+	Outputs   map[[32]byte]vrclient.OutputView
+	Pair      [32]byte
 
 	Progress, UcTime, RecordCount, RecordCursor uint64
 
@@ -208,7 +210,7 @@ func New() *Chain {
 	c := &Chain{ChainID: big.NewInt(3), Network: vrschema.DomainWord("vrfake.network"), Registry: vrclient.DefaultRegistry,
 		Module: ethcommon.HexToAddress("0xff00000000000000000000000000000000000007"), Seal: vrclient.DefaultSealRegistry,
 		Tag: vrclient.ModuleTagPoA, Identities: map[uint64]*Identity{}, RegNonce: map[ethcommon.Address]uint64{}, KeyOwner: map[[32]byte]uint64{},
-		Poa: map[uint64][2]uint64{}, Changes: map[uint64]vrclient.ChangeView{}, Outputs: map[[32]byte]vrclient.OutputView{},
+		NodeOwner: map[[32]byte]uint64{}, Poa: map[uint64][2]uint64{}, Changes: map[uint64]vrclient.ChangeView{}, Outputs: map[[32]byte]vrclient.OutputView{},
 		Head: 100, HeadTime: 1_700_000_000, BaseFee: big.NewInt(1_000_000), Nonces: map[ethcommon.Address]uint64{},
 		Balances: map[ethcommon.Address]*big.Int{}, Receipts: map[ethcommon.Hash]map[string]any{}, Progress: 5000, UcTime: 1_700_000_000}
 	c.Governor = ethcommon.HexToAddress("0xff00000000000000000000000000000000000009")
@@ -218,14 +220,30 @@ func New() *Chain {
 	return c
 }
 
-// AddMember registers a genesis member: an identity owned by owner, Active, in the committee.
+// AddMember registers a genesis member: an identity owned by owner, Active, in the committee. Like VR's genesis it refuses a node id another
+// member, or this member in its other role, already holds (BadGenesis(9)), before it changes anything: it panics, as a deployment reverts.
 func (c *Chain) AddMember(owner ethcommon.Address, r vrclient.Registration) uint64 {
 	c.Mu.Lock()
 	defer c.Mu.Unlock()
+	if id := uint64(len(c.Identities) + 1); !c.nodesFree(id, r) {
+		panic(fmt.Sprintf("vrfake: BadGenesis(9): member %d names node id %q or %q, which another member or role holds", id, r.RootNodeID, r.EvmNodeID))
+	}
+	return c.addMember(owner, r)
+}
+
+// AddMemberUnchecked is AddMember without the node id check, for a test that needs a committee VR could not have elected.
+func (c *Chain) AddMemberUnchecked(owner ethcommon.Address, r vrclient.Registration) uint64 {
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	return c.addMember(owner, r)
+}
+
+func (c *Chain) addMember(owner ethcommon.Address, r vrclient.Registration) uint64 {
 	id := uint64(len(c.Identities) + 1)
 	c.Identities[id] = &Identity{Owner: owner, Generation: 1, Current: r}
 	c.KeyOwner[ethcrypto.Keccak256Hash(r.RootKey)] = id
 	c.KeyOwner[ethcrypto.Keccak256Hash(r.EvmKey)] = id
+	c.claimNodes(id, r)
 	c.Poa[id] = [2]uint64{uint64(vrclient.PoaActive), 0}
 	c.Committee = append(c.Committee, id)
 	return id
@@ -897,20 +915,30 @@ func (c *Chain) digest(binding bool, sender ethcommon.Address, id uint64, r vrcl
 		RootKey: r.RootKey, EVMNodeID: r.EvmNodeID, EVMKey: r.EvmKey, Payee: r.Payee, Nonce: r.Nonce})
 }
 
+// nodesFree is VR's _claim of node ids: each belongs for good to the first identity that names it, in the role it named it in (root 3,
+// EVM 4).
+func (c *Chain) nodesFree(id uint64, r vrclient.Registration) bool {
+	for _, n := range []struct {
+		word ethcommon.Hash
+		role uint64
+	}{{ethcrypto.Keccak256Hash([]byte(r.RootNodeID)), 3}, {ethcrypto.Keccak256Hash([]byte(r.EvmNodeID)), 4}} {
+		if o, ok := c.NodeOwner[n.word]; ok && o != id<<8|n.role {
+			return false
+		}
+	}
+	// one text in both roles of one identity: VR claims the root role first and refuses the EVM one
+	return r.RootNodeID != r.EvmNodeID
+}
+
+func (c *Chain) claimNodes(id uint64, r vrclient.Registration) {
+	c.NodeOwner[ethcrypto.Keccak256Hash([]byte(r.RootNodeID))] = id<<8 | 3
+	c.NodeOwner[ethcrypto.Keccak256Hash([]byte(r.EvmNodeID))] = id<<8 | 4
+}
+
+// shape is VR's refusal code for the first shape check a registration fails (vrregistration.ValidShape, in VR's order), 0 when none.
 func shape(r vrclient.Registration) uint8 {
 	s := vrregistration.Registration{RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EvmNodeID, EVMKey: r.EvmKey, Payee: r.Payee}
-	if err := s.ValidShape(); err != nil {
-		switch {
-		case len(r.RootNodeID) < 1 || len(r.RootNodeID) > 128 || len(r.EvmNodeID) < 1 || len(r.EvmNodeID) > 128:
-			return 1
-		case bytes.Equal(r.RootKey, r.EvmKey):
-			return 3
-		case r.Payee == (ethcommon.Address{}):
-			return 4
-		}
-		return 2
-	}
-	return 0
+	return vrregistration.ShapeCode(s.ValidShape())
 }
 
 func (c *Chain) log(event string, topics []ethcommon.Hash, data []byte) {
@@ -978,6 +1006,9 @@ func (c *Chain) vr(from ethcommon.Address, method string, in []any, write bool) 
 		if c.KeyOwner[ethcrypto.Keccak256Hash(r.RootKey)] != 0 || c.KeyOwner[ethcrypto.Keccak256Hash(r.EvmKey)] != 0 {
 			return nil, revert(a, "RegistrationRefused", uint8(6))
 		}
+		if !c.nodesFree(uint64(len(c.Identities)+1), r) {
+			return nil, revert(a, "RegistrationRefused", uint8(9))
+		}
 		d := c.digest(false, from, 0, r)
 		if !verifyPoP(r.RootKey, d, in[1].([]byte)) || !verifyPoP(r.EvmKey, d, in[2].([]byte)) {
 			return nil, revert(a, "RegistrationRefused", uint8(7))
@@ -988,6 +1019,7 @@ func (c *Chain) vr(from ethcommon.Address, method string, in []any, write bool) 
 			c.Identities[id] = &Identity{Owner: from, Generation: 1, Current: r}
 			c.KeyOwner[ethcrypto.Keccak256Hash(r.RootKey)] = id
 			c.KeyOwner[ethcrypto.Keccak256Hash(r.EvmKey)] = id
+			c.claimNodes(id, r)
 			rf := ref(r)
 			c.log("Registered", []ethcommon.Hash{idTopic(id), ethcommon.BytesToHash(from.Bytes())}, rf[:])
 		}
@@ -1011,6 +1043,9 @@ func (c *Chain) vr(from ethcommon.Address, method string, in []any, write bool) 
 		if o := c.KeyOwner[ethcrypto.Keccak256Hash(r.EvmKey)]; o != 0 && o != id {
 			return nil, revert(a, "RegistrationRefused", uint8(6))
 		}
+		if !c.nodesFree(id, r) {
+			return nil, revert(a, "RegistrationRefused", uint8(9))
+		}
 		if ref(r) == ref(idn.Current) {
 			return nil, revert(a, "RegistrationRefused", uint8(8))
 		}
@@ -1023,6 +1058,7 @@ func (c *Chain) vr(from ethcommon.Address, method string, in []any, write bool) 
 			idn.Staged = &r
 			c.KeyOwner[ethcrypto.Keccak256Hash(r.RootKey)] = id
 			c.KeyOwner[ethcrypto.Keccak256Hash(r.EvmKey)] = id
+			c.claimNodes(id, r)
 			c.log("BindingProposed", []ethcommon.Hash{idTopic(id)}, nil)
 		}
 		return nil, nil

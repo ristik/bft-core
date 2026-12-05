@@ -55,6 +55,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/evm/admission/configured"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
+	"github.com/unicitynetwork/bft-core/evm/archive"
 	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
 	"github.com/unicitynetwork/bft-core/evm/assignment/bundle"
 	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
@@ -336,6 +337,7 @@ type shardNodeRunFlags struct {
 	UTBGenesisFile       string // enables the signed trust-base entry (UTB) profile: the canonical genesis entry (trust-base utb-genesis)
 	UTBGenesisID         string // its EntryID, the pin
 	UTBEntriesDBFile     string
+	UTBProtocolConfigID  string      // the pinned identity of the deployment's protocol tuple (pinnedProtocol)
 	UTBPin               utbPinFlags // start the UTB history from a pinned recent entry (shard nodes and followers only)
 	PairedActivationRPC  string
 	Q3Lane               bool // the Q3 acceptance lane: this node's own verified V3 runtime from the pinned genesis
@@ -345,6 +347,7 @@ type shardNodeRunFlags struct {
 	RestoreTipTR         string
 	RestoreTrustBodyID   string
 	CertifiedBase        bool
+	RestorePinPolicy     checkpointFetchPolicy
 
 	RequireCertifiedBlockIntervalV1 bool
 
@@ -415,6 +418,7 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 		cmd.Flags().StringVar(&flags.RestoreTrustBodyID, "trust-body-id", "", "0x-prefixed BodyID of the pinned current trust base")
 		cmd.Flags().BoolVar(&flags.CertifiedBase, "certified-base", false, "start at the pinned block instead of replaying from genesis: the execution client must "+
 			"hold the imported state of exactly that block as its head and finality. The node then has no history below the block, and it only follows: it never votes, also after a restart")
+		flags.RestorePinPolicy.addPinFlags(cmd)
 	}
 
 	flags.addKeyConfFlags(cmd, false)
@@ -506,6 +510,7 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 	cmd.Flags().StringVar(&flags.UTBGenesisFile, "utb-genesis", "", "enable the signed trust-base entry (UTB) profile: the canonical genesis entry file (see: trust-base utb-genesis); requires --utb-genesis-id")
 	cmd.Flags().StringVar(&flags.UTBGenesisID, "utb-genesis-id", "", "the EntryID of the UTB genesis entry (0x-prefixed SHA-256): the pin the genesis file must match")
 	cmd.Flags().StringVar(&flags.UTBEntriesDBFile, "utb-entries-db", "", fmt.Sprintf("UTB finalized entries database (default: %s)", filepath.Join("$UBFT_HOME", shardUTBEntriesDBFileName)))
+	cmd.Flags().StringVar(&flags.UTBProtocolConfigID, "utb-protocol-config-id", "", utbProtocolPinUsage)
 	flags.UTBPin.add(cmd)
 	cmd.Flags().IntVar(&flags.HandshakeNodes, "handshake-nodes", shardnode.DefaultBFTClientOptions.HandshakeNodes, "number of root nodes to handshake with")
 	cmd.Flags().IntVar(&flags.CertNodes, "cert-nodes", shardnode.DefaultBFTClientOptions.CertNodes, "number of root nodes to submit each certification request to")
@@ -814,6 +819,10 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if err != nil {
 		return fmt.Errorf("creating trust base store: %w", err)
 	}
+	protocol, err := pinnedProtocol(trustBases[0], flags.UTBGenesisFile != "", flags.Q3Lane, flags.UTBProtocolConfigID)
+	if err != nil {
+		return err
+	}
 	utbEntries, closeUTB, err := openShardUTBStore(flags, trustBases[0], operatorLog)
 	if err != nil {
 		return err
@@ -1041,9 +1050,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					if err != nil {
 						return err
 					}
-					return checkCertifiedBasePin(ctx, basePinCheck{Genesis: trustBases[0], UTB: flags.UTBGenesisFile != "", Shard: shard, UC: restoreUC, TR: restoreTR,
+					return checkCertifiedBasePin(ctx, basePinCheck{Genesis: trustBases[0], Protocol: protocol, Shard: shard, UC: restoreUC, TR: restoreTR,
 						BodyID: flags.RestoreTrustBodyID, Limits: archivewiring.PinLimits{MemberCeiling: q3MemberCeiling(flags), Fence: gateCheckpoint(activationGate)}, Client: adapter, Origin: [32]byte(origin.BlockHash()),
-						Self: peer.ID(), Boot: bootNodes, Sources: baseHistorySources(followSources, flags.ArchiveReplicas),
+						Self: peer.ID(), Boot: bootNodes, Sources: baseHistorySources(followSources, flags.ArchiveReplicas), PinPolicy: flags.RestorePinPolicy,
 						Fetch: func(ctx context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {
 							return q3delivery.Request(ctx, peer, id, epoch)
 						}, Log: flags.observe.Logger()})
@@ -1089,7 +1098,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if closer, ok := b1Journal.(io.Closer); ok {
 				defer closer.Close()
 			}
-			b1rt, jErr := q3active.New(q3active.Config{DB: b1Journal, Genesis: trustBases[0], UTBGenesis: flags.UTBGenesisFile != "", MemberCeiling: assignment.B1MaxValidators})
+			b1rt, jErr := q3active.New(q3active.Config{DB: b1Journal, Genesis: trustBases[0], Protocol: protocol, MemberCeiling: assignment.B1MaxValidators})
 			if jErr != nil {
 				return fmt.Errorf("b1 authority runtime: %w", jErr)
 			}
@@ -1114,7 +1123,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if closer, ok := journalDB.(io.Closer); ok {
 				defer closer.Close()
 			}
-			if q3rt, jErr = q3active.New(q3active.Config{DB: journalDB, Genesis: trustBases[0], UTBGenesis: flags.UTBGenesisFile != "", MemberCeiling: q3MemberCeiling(flags)}); jErr != nil {
+			if q3rt, jErr = q3active.New(q3active.Config{DB: journalDB, Genesis: trustBases[0], Protocol: protocol, MemberCeiling: q3MemberCeiling(flags)}); jErr != nil {
 				return fmt.Errorf("q3 runtime: %w", jErr)
 			}
 			if activationGate != nil {
@@ -1339,7 +1348,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if e != nil {
 				return fmt.Errorf("checking archive subject: %w", e)
 			}
-			archiveLocal, e = archive.Open(flags.ArchiveStore)
+			archiveLocal, e = archive.OpenWithCoverage(flags.ArchiveStore, evmarchive.Coverage())
 			if e != nil {
 				return fmt.Errorf("opening archive: %w", e)
 			}

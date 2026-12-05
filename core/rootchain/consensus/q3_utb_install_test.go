@@ -25,7 +25,12 @@ type utbWorld struct {
 
 func newUTBWorld(t *testing.T) *utbWorld {
 	t.Helper()
-	f := q3fixture.New(t, q3fixture.Options{UTB: true})
+	return newUTBWorldOf(t, q3fixture.Options{UTB: true})
+}
+
+func newUTBWorldOf(t *testing.T, o q3fixture.Options) *utbWorld {
+	t.Helper()
+	f := q3fixture.New(t, o)
 	h, err := f.NewHistory(t).VerifyEnvelope(f.Envelope)
 	require.NoError(t, err)
 	return &utbWorld{f: f, history: h, entry: h.Tip()}

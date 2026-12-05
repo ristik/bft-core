@@ -28,6 +28,14 @@ type TestVRAuthority struct {
 	FreezeCalls  int
 	// Quorum is the trust base's own commit threshold the authority reports (0: none)
 	Quorum uint64
+	// Rules are the committee's V3 rules, nil without them; PrepareErr is the answer to an operator's Prepare companion.
+	Rules      V3FreezeRules
+	PrepareErr error
+}
+
+func (a *TestVRAuthority) v3Rules() V3FreezeRules { return a.Rules }
+func (a *TestVRAuthority) VerifyPrepare(handoffstate.OrderedHandoffRecord, []byte) error {
+	return a.PrepareErr
 }
 
 func (a *TestVRAuthority) CurrentQuorumThreshold() uint64 { return a.Quorum }
@@ -39,6 +47,7 @@ func (a *TestVRAuthority) VerifyFreeze(handoffstate.OrderedHandoffRecord, []byte
 }
 func (a *TestVRAuthority) VerifyAbort(handoffstate.OrderedHandoffRecord, []byte) error { return nil }
 func (a *TestVRAuthority) CurrentRoot() []trust.RootMember                             { return a.Root }
+func (a *TestVRAuthority) vrInstallable([]byte, []byte, uint64, []byte) error          { return nil }
 func (a *TestVRAuthority) vrSuccessorLink(uint64, uint64) ([]byte, error)              { return a.Link, nil }
 
 // ExtendForTest executes block on parent through the real block executor with the given authority, retained candidates and services.

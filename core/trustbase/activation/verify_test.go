@@ -13,7 +13,9 @@ import (
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
@@ -141,4 +143,14 @@ func TestVerifierRejectsInvalidPredecessorProjection(t *testing.T) {
 	err := (trustactivation.Verifier{}).VerifyActivation(context.Background(), prior, interval, proof)
 	require.ErrorIs(t, err, trusthistorystore.ErrProof)
 	require.ErrorContains(t, err, trusthistorystore.ErrHistory.Error())
+}
+
+// The durable V2 history holds no epoch of the final-handoff endorsement rule: the V3 history does, which checks the endorsed entry itself.
+func TestTheV2HistoryRefusesTheFinalHandoffRule(t *testing.T) {
+	old, interval, proof := activationFixture(t)
+	s, err := trusthistorystore.Open(context.Background(), memorydb.New(), old, sha256.Sum256([]byte("execution")), trustactivation.Verifier{Signing: func(uint64) (votesig.Config, error) {
+		return votesig.Config{Scheme: votesig.SchemeLegacy, Network: uint64(old.NetworkID), UTB: true, UTBFinal: true}, nil
+	}})
+	require.NoError(t, err)
+	require.ErrorIs(t, s.AppendVerified(context.Background(), interval, proof), handoff.ErrFinalNeedsV3)
 }

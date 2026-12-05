@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/logger"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/monitoring"
@@ -285,6 +286,10 @@ func (x *ConsensusManager) operator(fn func() error) error {
 // context is Running(N) for a member of N and Following(N) for a root N does not name (a leaver, a follower), decided by the installed
 // committee after the install. A root that committed the handoff without its own evidence acquires it from a root peer, else it stays in
 // its epoch, to be installed across a restart.
+//
+// Out of an epoch that endorses final handoffs the commit alone is not enough: while this root holds no endorsement of the successor's trust-base entry it
+// goes on in the old epoch, voting as a member of it, and looks again after every event, because the endorsement can arrive in a certificate that commits
+// nothing and so leaves the committed root where it was.
 func (x *ConsensusManager) checkEpochSwitch(ctx context.Context) error {
 	if x.switcher == nil || x.q3 == nil {
 		return nil
@@ -301,6 +306,11 @@ func (x *ConsensusManager) checkEpochSwitch(ctx context.Context) error {
 	target := installed + 1
 	x.reconsiderSwitch(target)
 	captured, err := x.switcher.Capture(ctx, target)
+	if errors.Is(err, handoff.ErrNotEndorsed) {
+		x.switchCheckedRound = 0
+		x.awaitEndorsement(ctx, target, time.Now())
+		return nil
+	}
 	if err != nil {
 		if x.acquirer() != nil {
 			x.log.WarnContext(ctx, "the epoch's handoff is committed but this root holds no evidence of its own: acquiring the activation from a root peer",

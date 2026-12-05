@@ -32,11 +32,14 @@ type prefixNet struct {
 	journalCx configuredprogress.Context
 }
 
-func newPrefixNet(t *testing.T, n, base int) *prefixNet {
+func newPrefixNet(t *testing.T, n, base int) *prefixNet { return newPrefixNetCap(t, n, base, 32) }
+
+// newPrefixNetCap is newPrefixNet with a journal that holds up to capacity candidates and observations.
+func newPrefixNetCap(t *testing.T, n, base, capacity int) *prefixNet {
 	t.Helper()
 	chain, _, journalCtx, _ := adapterFixtureBlocks(t, n)
-	limits := configuredprogress.JournalLimits{Candidates: 32, Observations: 32, Bytes: 16 << 20}
-	s, err := configuredprogress.OpenConfiguredV2(t.TempDir()+"/archive.db", configuredprogress.Settings{Retain: 32})
+	limits := configuredprogress.JournalLimits{Candidates: capacity, Observations: capacity, Bytes: 16 << 20}
+	s, err := configuredprogress.OpenConfiguredV2(t.TempDir()+"/archive.db", configuredprogress.Settings{Retain: capacity})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	_, _, err = s.Initialize(context.Background(), journalCtx)

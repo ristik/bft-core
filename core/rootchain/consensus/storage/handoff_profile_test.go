@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -48,6 +50,9 @@ func (a testRecordAuthority) VerifyFreeze(handoffstate.OrderedHandoffRecord, []b
 	return bytes.Repeat([]byte{0x42}, 32), nil
 }
 func (testRecordAuthority) VerifyAbort(handoffstate.OrderedHandoffRecord, []byte) error { return nil }
+func (testRecordAuthority) VerifyPrepare(handoffstate.OrderedHandoffRecord, []byte) error {
+	return nil
+}
 
 func profileStore(t *testing.T) *BlockStore {
 	t.Helper()
@@ -730,7 +735,7 @@ func TestCommittedAbortReplayRetainsPhaseAndResumesEVMRequests(t *testing.T) {
 	abort := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: 0,
 		OrderedRound: 3, ActivationRound: profileActivationRound, PredecessorBodyID: zero,
 		NextBodyID: body, FrozenID: zero, SuccessorTRHash: zero, Kind: "abort"}
-	proof, err := (AbortAuthorization{Version: 1, Signatures: map[string]abhex.Bytes{"old-a": {1}}}).Bytes()
+	proof, err := (AbortAuthorization{Version: 1, Signatures: map[string]abhex.Bytes{nodeid.Named("old-a"): {1}}}).Bytes()
 	require.NoError(t, err)
 	parent, err := s.Block(2)
 	require.NoError(t, err)
@@ -952,6 +957,54 @@ func TestHandoffIsolatedGuards(t *testing.T) {
 	})
 }
 
+// In protocol revision 4 the block time stands still from the final handoff record on: whichever block of the suffix a root installs the next epoch from,
+// it takes over the same time. Every way a block is executed refuses another time, in any later block of the suffix. Older revisions keep their rule.
+func TestTheSuffixKeepsTheTimeOfTheFinalHandoffRecord(t *testing.T) {
+	const committed = 1_000
+	zero := make([]byte, 32)
+	body, frozen, tr := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), testFrozenTR(t) // a root-only H commits the unchanged record
+	block := func(parent *ExecutedBlock, time uint64, records ...[]byte) *rctypes.BlockData {
+		round := parent.GetRound()
+		return &rctypes.BlockData{Version: 3, Round: round + 1, Epoch: 1, Timestamp: time, Payload: &rctypes.Payload{Version: 3, HandoffRecords: records},
+			Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round, Epoch: 1, CurrentRootHash: parent.RootHash}}}
+	}
+	for name, derived := range map[string]bool{"revision 4": true, "older revisions": false} {
+		t.Run(name, func(t *testing.T) {
+			s := profileStore(t)
+			installTestFrozenShard(t, s, bytes.Repeat([]byte{0x42}, 32))
+			addProfileBlock(t, s, 2, [][]byte{record("prepare", 2, profileActivationRound, zero, body, zero)})
+			freeze := addProfileBlock(t, s, 3, [][]byte{record("freeze", 3, profileActivationRound, frozen, body, zero)})
+			_, err := s.Add(block(freeze, committed, record("commit", 4, profileActivationRound, frozen, body, tr)), nil)
+			require.NoError(t, err)
+			h, err := s.Block(4)
+			require.NoError(t, err)
+			s.handoffAuth = &v1HandoffAuthority{v3: &fakeV3{derived: derived}}
+			require.Equal(t, derived, s.DerivedRules())
+			parent := h
+			for range 3 {
+				for _, time := range []uint64{committed + 1, committed + 14*24*3600, committed - 1, 0} {
+					stepped := block(parent, time)
+					err := s.TrialExecute(stepped, nil)
+					if !derived {
+						require.NoError(t, err)
+						continue
+					}
+					require.ErrorIs(t, err, ErrHandoffSuffixTime)
+					_, err = s.Add(stepped, nil)
+					require.ErrorIs(t, err, ErrHandoffSuffixTime)
+				}
+				same := block(parent, committed)
+				require.NoError(t, s.TrialExecute(same, nil))
+				_, err := s.Add(same, nil)
+				require.NoError(t, err)
+				parent, err = s.Block(same.Round)
+				require.NoError(t, err)
+				require.Equal(t, h.RootHash, parent.RootHash)
+			}
+		})
+	}
+}
+
 // The accumulator commitments of a switched shard are those of its new accumulators, in either profile: one transition operation, no
 // deferred announcement that a handoff profile would have to recompute.
 func TestProfileHandoffAuthenticatesTheSwitchedShardEpochAccumulators(t *testing.T) {
@@ -1057,6 +1110,9 @@ type movingParentAuthority struct{ parent *[]byte }
 func (movingParentAuthority) Predecessor() []byte                                         { return make([]byte, 32) }
 func (movingParentAuthority) CurrentRoot() []trust.RootMember                             { return []trust.RootMember{} }
 func (movingParentAuthority) VerifyAbort(handoffstate.OrderedHandoffRecord, []byte) error { return nil }
+func (movingParentAuthority) VerifyPrepare(handoffstate.OrderedHandoffRecord, []byte) error {
+	return nil
+}
 func (a movingParentAuthority) VerifyFreeze(handoffstate.OrderedHandoffRecord, []byte) ([]byte, error) {
 	return bytes.Clone(*a.parent), nil
 }
@@ -1338,13 +1394,20 @@ func TestLapsedPrepareIsReportedOnceAsAnOutcome(t *testing.T) {
 	require.Equal(t, 1, count(), "a Freeze that came in time is no lapse")
 }
 
-// The activation floor is a block-validation rule, not only the leader's choice.
-func TestPrepareActivationFloorIsEnforcedByBlockValidation(t *testing.T) {
+// The Prepare's activation round is a block-validation rule, not its leader's choice (protocol revision 4; an older chain keeps its floor).
+func TestPrepareActivationRoundIsFixedByBlockValidation(t *testing.T) {
 	zero := make([]byte, 32)
 	body := bytes.Repeat([]byte{1}, 32)
 	const round = uint64(3)
+	var prepareOn func(t *testing.T, derived bool, activation uint64) error
 	prepareWith := func(t *testing.T, activation uint64) error {
+		return prepareOn(t, true, activation)
+	}
+	prepareOn = func(t *testing.T, derived bool, activation uint64) error {
 		s := profileStore(t)
+		if derived {
+			s.handoffAuth = derivedAuthority{s.handoffAuth}
+		}
 		installTestFrozenShard(t, s, bytes.Repeat([]byte{0x40}, 32))
 		addProfileBlock(t, s, 2, nil)
 		rec := (handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: round, PredecessorBodyID: zero, FrozenID: zero,
@@ -1356,7 +1419,69 @@ func TestPrepareActivationFloorIsEnforcedByBlockValidation(t *testing.T) {
 			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}, nil)
 		return err
 	}
-	require.ErrorIs(t, prepareWith(t, round+PrepareActivationFloorRounds-1), ErrPrepareActivationFloor)
-	require.ErrorIs(t, prepareWith(t, round+8), ErrPrepareActivationFloor, "the old +8 margin is no longer enough")
-	require.NoError(t, prepareWith(t, round+PrepareActivationFloorRounds))
+	// the exact round passes the rule and goes on to the successor check, which this record without a companion fails
+	err := prepareWith(t, round+PrepareActivationFloorRounds)
+	require.ErrorIs(t, err, ErrPrepareSuccessor)
+	require.NotErrorIs(t, err, ErrActivationRound)
+	for _, activation := range []uint64{0, round, round + 8, round + PrepareActivationFloorRounds - 1, round + PrepareActivationFloorRounds + 1, 1 << 62, math.MaxUint64} {
+		require.ErrorIs(t, prepareWith(t, activation), ErrActivationRound, "activation %d", activation)
+	}
+	// an older chain: the floor, and any later round
+	for _, activation := range []uint64{round + PrepareActivationFloorRounds, round + PrepareActivationFloorRounds + 1, 1 << 62, math.MaxUint64} {
+		require.NoError(t, prepareOn(t, false, activation), "activation %d", activation)
+	}
+	for _, activation := range []uint64{round, round + 8, round + PrepareActivationFloorRounds - 1} {
+		require.ErrorIs(t, prepareOn(t, false, activation), ErrPrepareActivationFloor, "activation %d", activation)
+	}
+}
+
+// A whole attempt with the production activation rounds on a chain before protocol revision 4: every block is stored, a restart loads it, and
+// another root that executes the same blocks gets the same roots, while it refuses the same block with an activation round that chain's rules
+// refuse (the floor of the Prepare, the Prepare's at the Freeze, not before it at the Commit).
+func TestHandoffWithExactActivationRoundsRestartsAndReplays(t *testing.T) {
+	zero := make([]byte, 32)
+	newStore := func() *BlockStore {
+		s := profileStore(t)
+		installTestFrozenShard(t, s, bytes.Repeat([]byte{0x42}, 32))
+		return s
+	}
+	s, replayed := newStore(), newStore()
+	tr := testFrozenTR(t)
+	block := func(s *BlockStore, round uint64, kind string, activation uint64) *rctypes.BlockData {
+		record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: round, PredecessorBodyID: zero, NextBodyID: bytes.Repeat([]byte{1}, 32),
+			FrozenID: bytes.Repeat([]byte{3}, 32), ActivationRound: activation, SuccessorTRHash: zero, Kind: kind}
+		switch kind {
+		case "prepare":
+			record.FrozenID = zero
+		case "commit":
+			record.SuccessorTRHash = tr
+		}
+		parent := mustBlock(t, s, round-1)
+		return &rctypes.BlockData{Version: 3, Epoch: 1, Round: round, Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{record.Bytes()}},
+			Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}
+	}
+	const activation = 2 + PrepareActivationFloorRounds
+	for i, kind := range []string{"prepare", "freeze", "commit"} {
+		round := uint64(2 + i)
+		_, err := s.Add(block(s, round, kind, activation), nil)
+		require.NoError(t, err, kind)
+		want := mustBlock(t, s, round)
+
+		s, err = New(crypto.SHA256, s.storage, s.orchestration, logger.New(t), GenesisPins{}, ProfileHandoff)
+		require.NoError(t, err, kind)
+		s.handoffAuth = testRecordAuthority{}
+		loaded := mustBlock(t, s, round)
+		require.Equal(t, want.RootHash, loaded.RootHash)
+		require.Equal(t, want.ShardState.Control, loaded.ShardState.Control)
+
+		refused := map[string][]uint64{"prepare": {activation - 1, 2}, "freeze": {activation - 1, activation + 1, math.MaxUint64}, "commit": {activation - 1, 2}}
+		for _, other := range refused[kind] {
+			_, err = replayed.Add(block(replayed, round, kind, other), nil)
+			require.ErrorIs(t, err, ErrHandoffRecord, "%s with activation round %d", kind, other)
+		}
+		_, err = replayed.Add(loaded.BlockData, nil)
+		require.NoError(t, err, kind)
+		require.Equal(t, want.RootHash, mustBlock(t, replayed, round).RootHash)
+	}
+	require.Equal(t, "committed", mustBlock(t, replayed, 4).ShardState.Control.Phase)
 }
