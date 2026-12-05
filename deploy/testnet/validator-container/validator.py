@@ -630,10 +630,13 @@ def registry_root_epoch():
     return json.loads(result.stdout).get('rootEpoch') if result.stdout else None
 
 
-def joiner_root_catchup_epoch():
-    progress = HOME/'join.json'
-    if not progress.exists() or read(progress)['phase'] not in ('applying', 'electing', 'activation') or recovering():
+def follower_root_catchup_epoch(enrolled):
+    if recovering():
         return None
+    if not enrolled:
+        progress = HOME/'join.json'
+        if not progress.exists() or read(progress)['phase'] not in ('applying', 'electing', 'activation'):
+            return None
     view = root_status()
     if not view or not view.get('follower', False):
         return None
@@ -982,11 +985,11 @@ def node(a, pins):
                             view = root_status()
                             if view and view['activeEpoch'] >= hinted_install:
                                 hinted_install = None
-                        elif enrolled is None:
-                            target = joiner_root_catchup_epoch()
+                        else:
+                            target = follower_root_catchup_epoch(enrolled is not None)
                     except (OSError, ValueError, subprocess.SubprocessError):
                         pass
-                    if target is not None and not active.exists():
+                    if target is not None and (enrolled is not None or not active.exists()):
                         # Request one verified installation from peers on the current database.
                         print(f'validator: catching up the follower root to epoch {target}', flush=True)
                         stop('root')
