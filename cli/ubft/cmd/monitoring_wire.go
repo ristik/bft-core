@@ -13,7 +13,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
-	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/monitoring"
 )
 
@@ -47,16 +46,17 @@ func registerRootMonitoring(ctx context.Context, flags *rootNodeRunFlags, log *s
 	go peers.Watch(ctx, peersWatchEvery, peersWatchGrace)
 }
 
-func registerJournalMonitoring(mon *monitoring.Registry, limits configuredprogress.JournalLimits, read func() (int, int, int64, error)) {
-	mon.Collector(&journalHeadroomCollector{limits: limits, read: read,
+func registerJournalMonitoring(mon *monitoring.Registry, candidateLimit, observationLimit int, byteLimit int64, read func() (int, int, int64, error)) {
+	mon.Collector(&journalHeadroomCollector{candidateLimit: candidateLimit, observationLimit: observationLimit, byteLimit: byteLimit, read: read,
 		desc: prometheus.NewDesc("unicity_shard_journal_headroom_ratio",
 			"Fraction remaining before the hot execution journal's logical limit for each resource.", []string{"resource"}, nil)})
 }
 
 type journalHeadroomCollector struct {
-	limits configuredprogress.JournalLimits
-	read   func() (int, int, int64, error)
-	desc   *prometheus.Desc
+	candidateLimit, observationLimit int
+	byteLimit                        int64
+	read                             func() (int, int, int64, error)
+	desc                             *prometheus.Desc
 }
 
 func (c *journalHeadroomCollector) Describe(ch chan<- *prometheus.Desc) { ch <- c.desc }
@@ -67,9 +67,9 @@ func (c *journalHeadroomCollector) Collect(ch chan<- prometheus.Metric) {
 		name        string
 		used, limit int64
 	}{
-		{"candidates", int64(candidates), int64(c.limits.Candidates)},
-		{"observations", int64(observations), int64(c.limits.Observations)},
-		{"bytes", size, c.limits.Bytes},
+		{"candidates", int64(candidates), int64(c.candidateLimit)},
+		{"observations", int64(observations), int64(c.observationLimit)},
+		{"bytes", size, c.byteLimit},
 	} {
 		ratio := math.NaN()
 		if err == nil && resource.limit > 0 {

@@ -592,10 +592,29 @@ type restoreStartup struct {
 	completed  bool
 }
 
+// certifiedBaseWithoutSigner opts out only for a fresh verified base request or a
+// persisted certified base. A replay still requires its surviving authority.
+func certifiedBaseWithoutSigner(flags *shardNodeRunFlags, checkpoint configuredprogress.RestoreCheckpoint) (bool, error) {
+	if flags.SigningAuthoritySocket != "" || flags.SigningAuthorityCredential != "" || flags.SigningAuthorityTimeout != 0 || !flags.Q3Lane {
+		return false, nil
+	}
+	if flags.Restore {
+		return flags.CertifiedBase, nil
+	}
+	if !checkpoint.CertifiedBase && flags.ExecutionJournal != "" {
+		var err error
+		checkpoint, _, err = configuredprogress.ReadArchiveRestoreState(flags.ExecutionJournal)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("checking the journal before configuring signing: %w", err)
+		}
+	}
+	return checkpoint.CertifiedBase, nil
+}
+
 func restoreStart(flags *shardNodeRunFlags) (restoreStartup, error) {
 	out := restoreStartup{flags: flags}
 	if flags.Executor != "engine-api" || flags.ExecutionJournal == "" || flags.ArchiveStore == "" || !flags.ArchivePrune ||
-		flags.SigningAuthoritySocket == "" || flags.RestoreTipUC == "" || flags.RestoreTipTR == "" || flags.RestoreTrustBodyID == "" {
+		(!flags.CertifiedBase && flags.SigningAuthoritySocket == "") || flags.RestoreTipUC == "" || flags.RestoreTipTR == "" || flags.RestoreTrustBodyID == "" {
 		return out, errors.New("restore requires --executor engine-api, --execution-journal, --archive-store, --archive-prune, a surviving --signing-authority-socket, --tip-uc, --tip-tr and --trust-body-id; local-key restore is refused")
 	}
 	if flags.CertifiedBase && !flags.Q3Lane {
@@ -753,12 +772,19 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	// How certification requests are signed is decided once, here, before anything is built: with the
 	// key configuration's signing key as before, or through a signing authority when one is configured
 	// (#105). In the second case no local signer is kept or passed to the round.
-	signing, err := buildCertificationSigning(&flags.shardNodeSigningFlags, keyConf, shardConf, flags.Restore || flags.TrustHistoryProfile2)
+	withoutSigner, err := certifiedBaseWithoutSigner(flags, restoreCheckpoint)
+	if err != nil {
+		return err
+	}
+	signing := &certificationSigning{followOnly: true, close: func() {}, describe: "certified-base follower without a signer"}
+	if !withoutSigner {
+		signing, err = buildCertificationSigning(&flags.shardNodeSigningFlags, keyConf, shardConf, flags.Restore || flags.TrustHistoryProfile2)
+	}
 	if err != nil {
 		return fmt.Errorf("configuring certification signing: %w", err)
 	}
 	defer signing.close()
-	if flags.Restore {
+	if flags.Restore && !withoutSigner {
 		guard, ok := signing.authority.(interface {
 			RestoreReadiness(context.Context, uint64) error
 		})
@@ -1270,6 +1296,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		if err != nil {
 			return err
 		}
+		if withoutSigner && !followOnly {
+			return errors.New("the execution journal has no certified base for the signerless follower")
+		}
 		if !followOnly {
 			qualify = func(ctx context.Context) {
 				publishShardReplayed(ctx, flags.SigningAuthoritySocket, shardReplayedOf(shardConf, confHash, peer.ID().String(), flags.ExecutionJournal),
@@ -1553,21 +1582,33 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			for _, root := range bootNodes {
 				currentRoots = append(currentRoots, root.ID)
 			}
+			// authenticateTerminal verifies the terminal certificate of a handoff and stores nothing. The certificate belongs to the epoch this handoff
+			// ends: it is verified from the history, not from what the journal has admitted.
+			authenticateTerminal := func(ctx context.Context, verified handoffdelivery.Verified) (configuredprogress.Context, rootinput.VerifiedObservationV2, error) {
+				var terminal rootinput.VerifiedObservationV2
+				terminalCtx, err := configuredprogress.TerminalContext(journalCtx, verified.Shard.ShardConfHash, verified.Shard.TR.Epoch)
+				if err != nil {
+					return terminalCtx, terminal, fmt.Errorf("handoff terminal certificate context: %w", err)
+				}
+				terminalCtx.Observation.TrustBases = q3Trust.Verified()
+				terminalCtx.Record.TrustBases = q3Trust.Verified()
+				if terminal, err = rootinput.AuthenticateObservationV2(ctx, terminalCtx.Observation, verified.Shard.UC, verified.Shard.TR); err != nil {
+					return terminalCtx, terminal, fmt.Errorf("authenticating handoff terminal certificate: %w", err)
+				}
+				return terminalCtx, terminal, nil
+			}
 			installer := &shardQ3Installer{
 				Partition: shardConf.PartitionID, Shard: shardConf.ShardID, AnchorEpoch: trustBases[0].GetEpoch(), AnchorConf: confHash,
 				Trust:   q3Trust.Verified().GetByEpoch,
 				Signing: q3rt.Signing,
+				CheckTerminal: func(ctx context.Context, verified handoffdelivery.Verified) error {
+					_, _, err := authenticateTerminal(ctx, verified)
+					return err
+				},
 				Terminal: func(ctx context.Context, verified handoffdelivery.Verified) error {
-					terminalCtx, err := configuredprogress.TerminalContext(journalCtx, verified.Shard.ShardConfHash, verified.Shard.TR.Epoch)
+					terminalCtx, terminal, err := authenticateTerminal(ctx, verified)
 					if err != nil {
-						return fmt.Errorf("handoff terminal certificate context: %w", err)
-					}
-					// the terminal certificate belongs to the epoch this handoff ends: verified from the history, not from what the journal has admitted
-					terminalCtx.Observation.TrustBases = q3Trust.Verified()
-					terminalCtx.Record.TrustBases = q3Trust.Verified()
-					terminal, err := rootinput.AuthenticateObservationV2(ctx, terminalCtx.Observation, verified.Shard.UC, verified.Shard.TR)
-					if err != nil {
-						return fmt.Errorf("authenticating handoff terminal certificate: %w", err)
+						return err
 					}
 					if restoringHandoffHistory {
 						uc, tr := *verified.Shard.UC, *verified.Shard.TR
@@ -1617,7 +1658,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				},
 			}
 			apply := installer.Apply
-			sink := &shardQ3Sink{verify: apply, holds: func(epoch uint64) bool {
+			sink := &shardQ3Sink{check: installer.Check, verify: apply, holds: func(epoch uint64) bool {
 				current, ok := q3Trust.CurrentRootEpoch()
 				return ok && current >= epoch
 			}}
@@ -1646,7 +1687,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			// the journal admission opens
 			restoreLineage = func(ctx context.Context) error {
 				if err := q3rt.Recover(ctx); err != nil {
-					return fmt.Errorf("q3 runtime recovery: %w", err)
+					return fmt.Errorf("q3 runtime recovery: %w", storedPackageAdvice(err, flags.PathWithDefault(flags.Q3JournalDB, q3JournalDBFileName)))
 				}
 				if !flags.Restore {
 					restoringHandoffHistory = false
@@ -1833,7 +1874,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		if loadErr != nil {
 			return fmt.Errorf("verifying execution journal: %w", loadErr)
 		}
-		registerJournalMonitoring(monitoring.New(flags.observe.PrometheusRegisterer()), limits, journalStore.JournalUsage)
+		registerJournalMonitoring(monitoring.New(flags.observe.PrometheusRegisterer()), limits.Candidates, limits.Observations, limits.Bytes, journalStore.JournalUsage)
 		progress, _, loadErr := journalStore.Load(ctx, journalCtx)
 		if loadErr != nil {
 			return fmt.Errorf("loading execution progress: %w", loadErr)

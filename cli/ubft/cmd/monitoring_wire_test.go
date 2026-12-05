@@ -11,7 +11,6 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
-	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	evidencefixture "github.com/unicitynetwork/bft-core/internal/testutils/evidence"
 	"github.com/unicitynetwork/bft-core/monitoring"
 )
@@ -47,8 +46,7 @@ func TestRootObservationBacklogMetric(t *testing.T) {
 func TestShardJournalHeadroomMetric(t *testing.T) {
 	registry := prometheus.NewRegistry()
 	reads := 0
-	registerJournalMonitoring(monitoring.New(registry),
-		configuredprogress.JournalLimits{Candidates: 256, Observations: 512, Bytes: 64 << 20},
+	registerJournalMonitoring(monitoring.New(registry), 256, 512, 64<<20,
 		func() (int, int, int64, error) {
 			reads++
 			return 192, 256, 8 << 20, nil

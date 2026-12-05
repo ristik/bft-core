@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -81,6 +82,8 @@ type CheckpointOptions struct {
 	MaxBytes int64 // zero uses the format's limit
 	// NewCheckpoint explicitly discards the current selection before choosing again.
 	NewCheckpoint bool
+	// Exclude lists manifest digests refused by the execution importer.
+	Exclude []string
 	// CheckSelection applies local operator policy before any state is transferred.
 	CheckSelection func(*VerifiedCheckpoint, uint64) error // previous height, if known on explicit replacement
 	Progress       func(cached, transferred, total int64)
@@ -151,6 +154,14 @@ func readCheckpointEvidence(raw []byte, opt CheckpointOptions, read func(File) (
 // its files. Once selected, retries use that same manifest, even if the index has moved.
 // The output directory appears only after every file has been checked.
 func FetchCheckpoint(ctx context.Context, source, out string, opt CheckpointOptions) (*VerifiedCheckpoint, error) {
+	if len(opt.Exclude) > maxCheckpointVersions {
+		return nil, refuse("at most %d refused checkpoint digests can be excluded", maxCheckpointVersions)
+	}
+	for _, digest := range opt.Exclude {
+		if !validCheckpointDigest(digest) {
+			return nil, refuse("invalid excluded checkpoint digest %q", digest)
+		}
+	}
 	if _, err := normalize(source); err != nil {
 		return nil, err
 	}
@@ -361,6 +372,9 @@ func newestCheckpoint(ctx context.Context, c *http.Client, source string, opt Ch
 	var candidates []candidate
 	var rejected []error
 	for _, digest := range index.Checkpoints {
+		if slices.Contains(opt.Exclude, digest) {
+			continue
+		}
 		base := source + "/" + digest
 		raw, err := get(ctx, c, base, ManifestName, MaxManifestBytes)
 		if err != nil {
@@ -389,6 +403,9 @@ func newestCheckpoint(ctx context.Context, c *http.Client, source string, opt Ch
 			return v, nil
 		}
 		rejected = append(rejected, fmt.Errorf("checkpoint %s: %w", entry.digest, err))
+	}
+	if len(rejected) == 0 {
+		return nil, refuse("this catalog only offers previously refused checkpoints; use another --seed-url (--from for seed fetch)")
 	}
 	return nil, refuse("no checkpoint in the index verified: %w", errors.Join(rejected...))
 }
