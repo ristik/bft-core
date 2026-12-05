@@ -950,6 +950,9 @@ class VRRecoverStage(unittest.TestCase):
                  '6c46726f7a656e506172656e745820' + parent[2:] + 'f6f6f6')
         activation = {'epoch': 3, 'commit': {'proof': proof}}
         self.assertEqual(vr_recover.certified_freeze_parent(activation, 3), parent)
+        endorsed_proof = '87' + proof[2:] + '80'
+        endorsed = {'epoch': 3, 'commit': {'proof': endorsed_proof}}
+        self.assertEqual(vr_recover.certified_freeze_parent(endorsed, 3), parent)
         with self.assertRaisesRegex(ValueError, 'lacks a committed Freeze parent'):
             vr_recover.certified_freeze_parent(activation, 4)
 
