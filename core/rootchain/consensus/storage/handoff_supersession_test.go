@@ -33,6 +33,9 @@ func (a fixedParentAuthority) VerifyFreeze(handoffstate.OrderedHandoffRecord, []
 }
 func (a fixedParentAuthority) CurrentRoot() []trust.RootMember                           { return a.root }
 func (fixedParentAuthority) VerifyAbort(handoffstate.OrderedHandoffRecord, []byte) error { return nil }
+func (fixedParentAuthority) VerifyPrepare(handoffstate.OrderedHandoffRecord, []byte) error {
+	return nil
+}
 
 type pendingAssignment struct {
 	f         *assignmentFixture

@@ -113,58 +113,16 @@ func (x *BlockStore) EnableV3Freeze(rules V3FreezeRules) error {
 	return nil
 }
 
-// verifyFreezeV3 is VerifyFreeze for a version-3 companion: the same chain record <- body <- change-record hash <- candidate <- preimage,
-// under the weighted rules, with the readiness receipts of every successor member required.
+// verifyFreezeV3 is VerifyFreeze for a version-3 companion: the successor, the frozen identity over the bound parent, and the old committee's
+// endorsement of it.
 func (a *v1HandoffAuthority) verifyFreezeV3(r handoffstate.OrderedHandoffRecord, proof FreezeCompanion) ([]byte, error) {
-	if a.v3 == nil {
-		return nil, freezeV3Refused(ErrFreezeV3Disabled, nil)
-	}
-	if r.Epoch == math.MaxUint64 {
-		return nil, freezeV3Refused(ErrFreezeV3Body, nil)
-	}
-	body, err := a.v3.VerifyBody(proof.Body)
+	body, err := a.verifySuccessorV3(r, proof)
 	if err != nil {
-		return nil, freezeV3Refused(ErrFreezeV3Body, err)
+		return nil, err
 	}
-	if body.Network != r.Network || body.Epoch != r.Epoch+1 || body.EarliestActivation == 0 || body.EarliestActivation > r.ActivationRound {
-		return nil, freezeV3Refused(ErrFreezeV3Body, nil)
-	}
-	link, err := a.v3.Prior(r.Network, r.Epoch, a.priorVersion, a.predecessor)
-	if err != nil || !bytes.Equal(body.PredecessorHash, link) {
-		return nil, freezeV3Refused(ErrFreezeV3Predecessor, err)
-	}
-	if len(proof.Parent) != 32 || bytes.Equal(proof.Parent, make([]byte, 32)) || len(proof.Candidate) != 32 ||
-		!bytes.Equal(body.ChangeRecordHash, handoffstate.D4CandidateContextHash(r.Network, r.PredecessorBodyID, r.Attempt, proof.Candidate, body.EarliestActivation)) ||
-		!bytes.Equal(r.FrozenID, handoffstate.D4FrozenID(r.NextBodyID, body.StateSummary, proof.Parent, proof.Candidate, r.Attempt, r.PredecessorBodyID)) ||
-		!bytes.Equal(body.ID[:], r.NextBodyID) {
+	if len(proof.Parent) != 32 || bytes.Equal(proof.Parent, make([]byte, 32)) ||
+		!bytes.Equal(r.FrozenID, handoffstate.D4FrozenID(r.NextBodyID, body.StateSummary, proof.Parent, proof.Candidate, r.Attempt, r.PredecessorBodyID)) {
 		return nil, freezeV3Refused(ErrFreezeV3Context, nil)
-	}
-	if err := a.v3.VerifyCandidate(proof.Body, proof.Preimage, r.Attempt, proof.Candidate); err != nil {
-		return nil, freezeV3Refused(ErrFreezeV3Binding, err)
-	}
-	exactRecovery := false
-	if len(proof.Preimage) != 0 {
-		ctx := assignment.BindingContext{Digest: proof.Candidate, ControlPartition: handoffstate.D4ControlPartition,
-			PoPContext: assignment.PoPContext{Network: r.Network, Attempt: r.Attempt}, Rules: weightvalidation.EVMRules(weightvalidation.ModeWeighted)}
-		copy(ctx.Predecessor[:], r.PredecessorBodyID)
-		ctx.SuccessorRoot = append(ctx.SuccessorRoot, body.Members...)
-		cand, _, err := assignment.VerifyBinding(proof.Preimage, ctx)
-		if err != nil {
-			return nil, freezeV3Refused(ErrFreezeV3Binding, err)
-		}
-		// The exemption of an exact recovery K: the verified binding has already established the kind (no fresh proofs, the replaced
-		// assignment, exactly the authorized K) and that the body names exactly its root members. Readiness is an accountable declaration,
-		// not a safety input, and collecting a new all-member certificate would give the unavailable minority a veto, so a recovery carries
-		// none; the lifecycle rules (incumbent, lineage, one-shot allowance) are checked at the same admission. A primary, or a companion
-		// without a preimage, needs the full receipt set.
-		exactRecovery = cand.Kind == assignment.KindRecovery
-	}
-	if exactRecovery {
-		if len(proof.Receipts) != 0 {
-			return nil, freezeV3Refused(ErrFreezeV3Receipts, errors.New("an exact recovery carries no readiness receipts"))
-		}
-	} else if err := a.v3.VerifyReceipts(proof.Body, proof.Receipts, r.Attempt, proof.Candidate); err != nil {
-		return nil, freezeV3Refused(ErrFreezeV3Receipts, err)
 	}
 	message, err := EndorsementBytes(r)
 	if err != nil {
@@ -176,6 +134,61 @@ func (a *v1HandoffAuthority) verifyFreezeV3(r handoffstate.OrderedHandoffRecord,
 	return bytes.Clone(proof.Parent), nil
 }
 
+// verifySuccessorV3 checks the successor a record names, at its Prepare (revision 4) and at its Freeze: the chain record <- body <- change-record
+// hash <- candidate <- preimage under the weighted rules, and the readiness receipts its members have to give.
+func (a *v1HandoffAuthority) verifySuccessorV3(r handoffstate.OrderedHandoffRecord, proof FreezeCompanion) (V3Body, error) {
+	refuse := func(cause, detail error) (V3Body, error) { return V3Body{}, freezeV3Refused(cause, detail) }
+	if a.v3 == nil {
+		return refuse(ErrFreezeV3Disabled, nil)
+	}
+	if r.Epoch == math.MaxUint64 {
+		return refuse(ErrFreezeV3Body, nil)
+	}
+	body, err := a.v3.VerifyBody(proof.Body)
+	if err != nil {
+		return refuse(ErrFreezeV3Body, err)
+	}
+	if body.Network != r.Network || body.Epoch != r.Epoch+1 || body.EarliestActivation == 0 || body.EarliestActivation > r.ActivationRound {
+		return refuse(ErrFreezeV3Body, nil)
+	}
+	link, err := a.v3.Prior(r.Network, r.Epoch, a.priorVersion, a.predecessor)
+	if err != nil || !bytes.Equal(body.PredecessorHash, link) {
+		return refuse(ErrFreezeV3Predecessor, err)
+	}
+	if len(proof.Candidate) != 32 || !bytes.Equal(body.ID[:], r.NextBodyID) ||
+		!bytes.Equal(body.ChangeRecordHash, handoffstate.D4CandidateContextHash(r.Network, r.PredecessorBodyID, r.Attempt, proof.Candidate, body.EarliestActivation)) {
+		return refuse(ErrFreezeV3Context, nil)
+	}
+	if err := a.v3.VerifyCandidate(proof.Body, proof.Preimage, r.Attempt, proof.Candidate); err != nil {
+		return refuse(ErrFreezeV3Binding, err)
+	}
+	exactRecovery := false
+	if len(proof.Preimage) != 0 {
+		ctx := assignment.BindingContext{Digest: proof.Candidate, ControlPartition: handoffstate.D4ControlPartition,
+			PoPContext: assignment.PoPContext{Network: r.Network, Attempt: r.Attempt}, Rules: weightvalidation.EVMRules(weightvalidation.ModeWeighted)}
+		copy(ctx.Predecessor[:], r.PredecessorBodyID)
+		ctx.SuccessorRoot = append(ctx.SuccessorRoot, body.Members...)
+		cand, _, err := assignment.VerifyBinding(proof.Preimage, ctx)
+		if err != nil {
+			return refuse(ErrFreezeV3Binding, err)
+		}
+		// The exemption of an exact recovery K: the verified binding has already established the kind (no fresh proofs, the replaced
+		// assignment, exactly the authorized K) and that the body names exactly its root members. Readiness is an accountable declaration,
+		// not a safety input, and collecting a new all-member certificate would give the unavailable minority a veto, so a recovery carries
+		// none; the lifecycle rules (incumbent, lineage, one-shot allowance) are checked at the same admission. A primary, or a companion
+		// without a preimage, needs the full receipt set.
+		exactRecovery = cand.Kind == assignment.KindRecovery
+	}
+	if exactRecovery {
+		if len(proof.Receipts) != 0 {
+			return refuse(ErrFreezeV3Receipts, errors.New("an exact recovery carries no readiness receipts"))
+		}
+	} else if err := a.v3.VerifyReceipts(proof.Body, proof.Receipts, r.Attempt, proof.Candidate); err != nil {
+		return refuse(ErrFreezeV3Receipts, err)
+	}
+	return body, nil
+}
+
 // VerifyFreezeCompanion runs the configured handoff authority's Freeze verification over an ordered record and its companion, exactly as
 // block admission does, and returns the frozen parent it vouches for. It changes nothing: it is how a leader or a test confirms a
 // companion it built is one the old committee's rules accept.
@@ -185,6 +198,8 @@ func (x *BlockStore) VerifyFreezeCompanion(record handoffstate.OrderedHandoffRec
 	}
 	return x.handoffAuth.VerifyFreeze(record, companion)
 }
+
+func (a *v1HandoffAuthority) v3Rules() V3FreezeRules { return a.v3 }
 
 // derivedRules reports whether the committee's chain runs the rules of protocol revision 4.
 func derivedRules(a handoffAuthority) bool {

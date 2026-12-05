@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -35,7 +36,13 @@ func newRegistryExecutorFixture(t *testing.T) *registryExecutorFixture {
 
 func newRegistryExecutorFixtureWithLimits(t *testing.T, limits *vrschema.CommitteeLimits) *registryExecutorFixture {
 	t.Helper()
+	return newRegistryExecutorFixtureOf(t, limits, q3format.Q3Config)
+}
+
+func newRegistryExecutorFixtureOf(t *testing.T, limits *vrschema.CommitteeLimits, tuple func(uint64, [32]byte) q3format.ProtocolConfig) *registryExecutorFixture {
+	t.Helper()
 	f := vrhandofffix.New(t)
+	f.BC.Config = tuple(vrhandofffix.Network, f.RC.Genesis)
 	pins := vrstate.Pins{Registry: f.Dep.Registry, RegistryCode: f.Dep.RegistryCode, NetworkWord: f.Dep.NetworkWord,
 		SealRegistry: vrschema.SealRegistry, SealRegistryCode: vrschema.Keccak([]byte("seal code"))}
 	state := f.Out.State
@@ -83,8 +90,16 @@ func (f *registryExecutorFixture) add(t *testing.T, b *rctypes.BlockData) *stora
 	return built
 }
 
+// The same plan runs under both kinds of rules. In protocol revision 4 its Prepare carries the whole successor with the registry's proof, and every
+// voter checks it before the EVM is paused.
 func TestRegistryPlannerOrdersARealWitnessThroughTheRootExecutor(t *testing.T) {
-	f := newRegistryExecutorFixture(t)
+	t.Run("revision 2", func(t *testing.T) { testRegistryPlanner(t, q3format.Q3Config) })
+	t.Run("revision 4", func(t *testing.T) { testRegistryPlanner(t, q3format.Q3ConfigDerived) })
+}
+
+func testRegistryPlanner(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig) {
+	f := newRegistryExecutorFixtureOf(t, nil, tuple)
+	derived := f.BC.Config.Derived()
 	g := f.parent
 	d := f.derive(t, g)
 	require.EqualValues(t, 5, d.AnchorRound)
@@ -115,8 +130,39 @@ func TestRegistryPlannerOrdersARealWitnessThroughTheRootExecutor(t *testing.T) {
 	step, err = LeaderRecords(plan, g, 11, f.shard, witness, crypto.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, "prepare", step.Kind)
+	bare := [][]byte{step.Records[0]}
+	if derived {
+		require.Len(t, step.Records, 2)
+		require.ErrorIs(t, f.store.TrialExecute(vrhandofffix.Child(g, 1_010, bare), nil), storage.ErrPrepareCompanion, "the successor is mandatory")
+		change := func(edit func(*handoffview.FreezeV5)) [][]byte {
+			c, err := handoffview.DecodeFreezeV5(step.Records[1])
+			require.NoError(t, err)
+			edit(&c)
+			raw, err := c.Encode()
+			require.NoError(t, err)
+			return [][]byte{step.Records[0], raw}
+		}
+		for name, records := range map[string][][]byte{
+			"the registry's proof is of another state": change(func(c *handoffview.FreezeV5) { c.Witness[0] ^= 1 }),
+			"a member isn't ready": change(func(c *handoffview.FreezeV5) {
+				c.Certificate.Readiness[0].EnvelopeSig[0] ^= 1
+			}),
+			"the assembly isn't signed by its assembler": change(func(c *handoffview.FreezeV5) { c.Certificate.Assembly.Sig[0] ^= 1 }),
+		} {
+			require.ErrorIs(t, f.store.TrialExecute(vrhandofffix.Child(g, 1_010, records), nil), storage.ErrVRFreeze, name)
+		}
+	} else {
+		require.Len(t, step.Records, 1)
+		w, err := witness([32]byte(f.Src.EVMBlockHash), f.world.Root())
+		require.NoError(t, err)
+		raw, err := plan.companion(w)
+		require.NoError(t, err)
+		require.ErrorIs(t, f.store.TrialExecute(vrhandofffix.Child(g, 1_010, [][]byte{step.Records[0], raw}), nil), storage.ErrPrepareCompanion,
+			"the older rules know no companion of a Prepare")
+	}
+	witnessCalls = 0
 	prepared := f.add(t, vrhandofffix.Child(g, 1_010, step.Records))
-	require.Zero(t, witnessCalls)
+	require.Empty(t, rootStateOf(t, prepared).StagedBody, "a Prepare stages nothing")
 	wrong := plan
 	wrong.Body.EarliestActivation++
 	step, err = LeaderRecords(wrong, prepared, 12, f.shard, witness, crypto.SHA256)
@@ -150,4 +196,11 @@ func TestRegistryPlannerOrdersARealWitnessThroughTheRootExecutor(t *testing.T) {
 	step, err = LeaderRecords(plan, h, 14, f.shard, witness, crypto.SHA256)
 	require.NoError(t, err)
 	require.Empty(t, step.Kind)
+}
+
+func rootStateOf(t *testing.T, b *storage.ExecutedBlock) rootregistry.RootState {
+	t.Helper()
+	s, err := rootregistry.DecodeRootState(b.ShardState.Control.VR)
+	require.NoError(t, err)
+	return s
 }

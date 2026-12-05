@@ -1565,7 +1565,15 @@ func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, con
 	record := handoffstate.OrderedHandoffRecord{Network: body.network, Epoch: control.Epoch, Attempt: intent.Attempt, OrderedRound: round,
 		ActivationRound: activation, PredecessorBodyID: predecessor, NextBodyID: id[:], Kind: "prepare",
 		FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}
-	return [][]byte{record.Bytes()}, nil
+	if !x.blockStore().DerivedRules() {
+		return [][]byte{record.Bytes()}, nil
+	}
+	companion, err := storage.PrepareCompanion(intent.Body, intent.Candidate, intent.CandidatePreimage, intent.Receipts)
+	if err != nil {
+		x.log.Warn("handoff: the accepted plan is not ordered, its Prepare companion can't be built", "round", round, "attempt", intent.Attempt, "error", err)
+		return nil, nil
+	}
+	return [][]byte{record.Bytes(), companion}, nil
 }
 
 func abortHandoffRecords(round uint64, previous handoffstate.OrderedHandoffRecord, signatures map[string]hex.Bytes) ([][]byte, error) {

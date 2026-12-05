@@ -51,6 +51,11 @@ func PrepareRecord(p PreparePlan, control *handoffstate.ControlState, round uint
 	return r.Bytes(), nil
 }
 
+// companion is the Freeze v5 of the plan with the witness over VR at the EVM state it takes effect over.
+func (p PreparePlan) companion(witness []byte) ([]byte, error) {
+	return handoffview.FreezeV5{Candidate: p.Certificate.Assembly.Candidate, Certificate: p.Certificate, RuleSupport: p.RuleSupport, Witness: witness}.Encode()
+}
+
 // FreezeRecord is the Freeze of the prepared plan at round with its Freeze v5 companion (the certificate, the rule-support evidence and the
 // witness over VR at the frozen parent).
 func FreezeRecord(p PreparePlan, control *handoffstate.ControlState, round uint64, witness []byte) ([][]byte, error) {
@@ -66,7 +71,7 @@ func FreezeRecord(p PreparePlan, control *handoffstate.ControlState, round uint6
 	r := previous
 	r.Kind, r.OrderedRound, r.SuccessorTRHash = "freeze", round, make([]byte, 32)
 	r.FrozenID = handoffstate.D4FrozenID(id[:], p.Body.StateSummary, control.FrozenParent, cd[:], p.Attempt, control.PredecessorBodyID)
-	companion, err := handoffview.FreezeV5{Candidate: p.Certificate.Assembly.Candidate, Certificate: p.Certificate, RuleSupport: p.RuleSupport, Witness: witness}.Encode()
+	companion, err := p.companion(witness)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +172,23 @@ func LeaderRecords(p PreparePlan, parent *storage.ExecutedBlock, round uint64, e
 		if err != nil {
 			return LeaderStep{}, err
 		}
-		return LeaderStep{Kind: "prepare", Records: [][]byte{raw}}, nil
+		if !p.Body.Config.Derived() {
+			return LeaderStep{Kind: "prepare", Records: [][]byte{raw}}, nil
+		}
+		// revision 4: the Prepare carries what its Freeze will carry, over the EVM state the parent block certified and the Prepare binds
+		si := parent.ShardState.States[evm]
+		if si == nil || si.IR == nil || len(si.IR.BlockHash) != 32 || len(si.IR.Hash) != 32 {
+			return LeaderStep{Reason: "the EVM shard has no certified state"}, nil
+		}
+		w, err := witness([32]byte(si.IR.BlockHash), [32]byte(si.IR.Hash))
+		if err != nil {
+			return LeaderStep{}, fmt.Errorf("the Prepare witness at the certified EVM state: %w", err)
+		}
+		companion, err := p.companion(w)
+		if err != nil {
+			return LeaderStep{}, err
+		}
+		return LeaderStep{Kind: "prepare", Records: [][]byte{raw, companion}}, nil
 	case control.Phase == "prepared", control.Phase == "endorsed":
 		previous, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
 		if err != nil {

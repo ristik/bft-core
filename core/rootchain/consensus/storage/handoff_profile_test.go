@@ -50,6 +50,9 @@ func (a testRecordAuthority) VerifyFreeze(handoffstate.OrderedHandoffRecord, []b
 	return bytes.Repeat([]byte{0x42}, 32), nil
 }
 func (testRecordAuthority) VerifyAbort(handoffstate.OrderedHandoffRecord, []byte) error { return nil }
+func (testRecordAuthority) VerifyPrepare(handoffstate.OrderedHandoffRecord, []byte) error {
+	return nil
+}
 
 func profileStore(t *testing.T) *BlockStore {
 	t.Helper()
@@ -1105,6 +1108,9 @@ type movingParentAuthority struct{ parent *[]byte }
 func (movingParentAuthority) Predecessor() []byte                                         { return make([]byte, 32) }
 func (movingParentAuthority) CurrentRoot() []trust.RootMember                             { return []trust.RootMember{} }
 func (movingParentAuthority) VerifyAbort(handoffstate.OrderedHandoffRecord, []byte) error { return nil }
+func (movingParentAuthority) VerifyPrepare(handoffstate.OrderedHandoffRecord, []byte) error {
+	return nil
+}
 func (a movingParentAuthority) VerifyFreeze(handoffstate.OrderedHandoffRecord, []byte) ([]byte, error) {
 	return bytes.Clone(*a.parent), nil
 }

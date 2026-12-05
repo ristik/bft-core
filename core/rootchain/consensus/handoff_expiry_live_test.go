@@ -157,6 +157,8 @@ func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcry
 	tree, shardTrees, err := state.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
 	ts := types.NewTimestamp()
+	cfg, err := cm.trustBaseStore.SigningConfig(1)
+	require.NoError(t, err)
 	sign := func(vote *rctypes.RoundInfo, commit []byte, committedRound uint64) *rctypes.QuorumCert {
 		h, err := vote.Hash(crypto.SHA256)
 		require.NoError(t, err)
@@ -166,7 +168,7 @@ func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcry
 		}
 		msg, err := seal.SigBytes()
 		require.NoError(t, err)
-		qc := &rctypes.QuorumCert{VoteInfo: vote, LedgerCommitInfo: seal, Signatures: map[string]hex.Bytes{}}
+		qc := &rctypes.QuorumCert{VoteInfo: vote, LedgerCommitInfo: seal, Signatures: map[string]hex.Bytes{}, Envelope: cfg.Envelope()}
 		for id, s := range signers {
 			sig, err := s.SignBytes(msg)
 			require.NoError(t, err)

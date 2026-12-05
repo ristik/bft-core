@@ -375,6 +375,11 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 					return nil, fmt.Errorf("%w: the previous root-only handoff has no EVM block after its frozen parent yet", ErrAssignmentAckPending)
 				}
 				control.FrozenParent = bytes.Clone(nextShardState.States[key].IR.BlockHash)
+				if derivedRules(authority) {
+					if err := x.admitPrepare(&vr, &pos, services, newBlock, companion, key, nextShardState.States, shardConfs, orchestration, authority); err != nil {
+						return nil, errors.Join(ErrHandoffRecord, ErrPrepareSuccessor, err)
+					}
+				}
 			}
 			if control.Phase == "endorsed" || control.Phase == "committed" {
 				frozen, err := frozenShard(nextShardState, shardConfs, control.FrozenParent)
@@ -398,8 +403,10 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 					if err := verifyFreezeAssignment(companion, nextShardState.States[frozen], shardConfs[frozen], orchestration, authority.CurrentRoot(), nextShardState.States, shardConfs, services, v3RulesOf(authority)); err != nil {
 						return nil, err
 					}
-					if err := pos.refuseResolved(companion); err != nil {
-						return nil, err
+					if fc, err := ParseFreezeCompanion(companion); err == nil { // judged by the freeze admission itself otherwise
+						if err := pos.refuseResolved(fc.Preimage); err != nil {
+							return nil, err
+						}
 					}
 					// the primary result the Freeze retains enters the authenticated endorsed state: a later Abort closes it from there
 					if fc, err := ParseFreezeCompanion(companion); err == nil && pos.on {
@@ -643,7 +650,20 @@ func freezeAssignmentRules(version uint64) trust.Rules {
 func verifyFreezeAssignment(companion []byte, si *ShardInfo, installed *types.PartitionDescriptionRecord, orchestration Orchestration, currentRoot []trust.RootMember,
 	states map[types.PartitionShardID]*ShardInfo, shardConfs map[types.PartitionShardID]*types.PartitionDescriptionRecord, services *PosServices, v3 V3FreezeRules) error {
 	fc, err := ParseFreezeCompanion(companion)
-	if err != nil || si == nil || installed == nil {
+	if err != nil {
+		return ErrHandoffRecord
+	}
+	return verifySuccessorState(fc, si, installed, orchestration, currentRoot, states, shardConfs, v3,
+		func(c assignment.Candidate) error { return verifyPrimaryProof(fc, c, si, services) })
+}
+
+// verifySuccessorState checks a successor against the state it takes over from: the Prepare (revision 4) and the Freeze of an operator's plan both
+// run it over the frozen parent. primaryProof judges the EVM proof of a primary candidate; it is nil at the Prepare, whose proof only exists once
+// the Prepare has bound the parent.
+func verifySuccessorState(fc FreezeCompanion, si *ShardInfo, installed *types.PartitionDescriptionRecord, orchestration Orchestration, currentRoot []trust.RootMember,
+	states map[types.PartitionShardID]*ShardInfo, shardConfs map[types.PartitionShardID]*types.PartitionDescriptionRecord, v3 V3FreezeRules,
+	primaryProof func(assignment.Candidate) error) error {
+	if si == nil || installed == nil {
 		return ErrHandoffRecord
 	}
 	// An installed assignment whose acknowledgement is not certified is exactly
@@ -697,8 +717,10 @@ func verifyFreezeAssignment(companion []byte, si *ShardInfo, installed *types.Pa
 			return err
 		}
 	}
-	if err := verifyPrimaryProof(fc, candidate, si, services); err != nil {
-		return err
+	if primaryProof != nil {
+		if err := primaryProof(candidate); err != nil {
+			return err
+		}
 	}
 	// The kind rules run over the committed history the supersession evidence was just checked against.
 	lctx, err := LifecycleFor(orchestration, si.PartitionID, si.ShardID, si.IR.Epoch, installed)
@@ -782,8 +804,11 @@ func withUnackedParent(prior, replaced *handoffstate.ControlState) *handoffstate
 
 // v3RulesOf is the V3 rule set a handoff authority applies at Freeze, nil where it has none.
 func v3RulesOf(a handoffAuthority) V3FreezeRules {
-	if v1, ok := a.(*v1HandoffAuthority); ok {
-		return v1.v3
+	if v, ok := a.(*vrFreezeAuthority); ok { // a registry chain's authority for one block, over the committee's own
+		a = v.handoffAuthority
+	}
+	if h, ok := a.(interface{ v3Rules() V3FreezeRules }); ok {
+		return h.v3Rules()
 	}
 	return nil
 }

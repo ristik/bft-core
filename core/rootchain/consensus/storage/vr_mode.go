@@ -380,64 +380,121 @@ func (a *vrFreezeAuthority) VerifyFreeze(r handoffstate.OrderedHandoffRecord, co
 }
 
 func (a *vrFreezeAuthority) verifyV5(r handoffstate.OrderedHandoffRecord, fv handoffview.FreezeV5) ([]byte, error) {
-	if a.svc == nil || a.svc.Intents == nil {
-		return nil, fmt.Errorf("%w: no intent derivation", ErrVRMode)
-	}
-	if len(a.parent) != 32 || r.Epoch == ^uint64(0) {
+	if len(a.parent) != 32 {
 		return nil, fmt.Errorf("%w: no frozen parent bound", ErrVRFreeze)
+	}
+	if err := a.deriveV5(r, fv); err != nil {
+		return nil, err
+	}
+	cd := sha256.Sum256(fv.Candidate)
+	if !bytes.Equal(r.FrozenID, handoffstate.D4FrozenID(r.NextBodyID, a.vr.intent.Body.StateSummary, a.parent, cd[:], r.Attempt, r.PredecessorBodyID)) {
+		a.vr.intent, a.vr.fv5 = nil, nil
+		return nil, fmt.Errorf("%w: the frozen commitment", ErrVRFreeze)
+	}
+	return bytes.Clone(a.parent), nil
+}
+
+// deriveV5 derives the intent of a Freeze v5 companion and matches its successor to the record, at the Prepare (revision 4) and at the Freeze.
+func (a *vrFreezeAuthority) deriveV5(r handoffstate.OrderedHandoffRecord, fv handoffview.FreezeV5) error {
+	if a.svc == nil || a.svc.Intents == nil {
+		return fmt.Errorf("%w: no intent derivation", ErrVRMode)
+	}
+	if r.Epoch == ^uint64(0) {
+		return fmt.Errorf("%w: the last epoch", ErrVRFreeze)
 	}
 	q := a.query
 	q.Candidate, q.Witness = fv.Candidate, fv.Witness
 	in, ok, err := a.svc.Intents.Intent(q)
 	if err != nil {
-		return nil, errors.Join(ErrVRUnavailable, err)
+		return errors.Join(ErrVRUnavailable, err)
 	}
 	if !ok {
-		return nil, fmt.Errorf("%w: no intent is derivable for the attempt", ErrVRFreeze)
+		return fmt.Errorf("%w: no intent is derivable for the attempt", ErrVRFreeze)
 	}
 	body := in.Body
 	if err := body.Validate(); err != nil {
-		return nil, errors.Join(ErrVRFreeze, err)
+		return errors.Join(ErrVRFreeze, err)
 	}
 	cd := sha256.Sum256(fv.Candidate)
 	id := body.Identity()
 	switch {
 	case body.Network != r.Network || body.Epoch != r.Epoch+1 || body.EarliestActivation > r.ActivationRound:
-		return nil, fmt.Errorf("%w: the derived body is not the successor of this epoch at this activation", ErrVRFreeze)
+		return fmt.Errorf("%w: the derived body is not the successor of this epoch at this activation", ErrVRFreeze)
 	case !bytes.Equal(id[:], r.NextBodyID):
-		return nil, fmt.Errorf("%w: the record names another successor body than the derived one", ErrVRFreeze)
+		return fmt.Errorf("%w: the record names another successor body than the derived one", ErrVRFreeze)
 	case !bytes.Equal(body.ChangeRecordHash, handoffstate.D4CandidateContextHash(r.Network, r.PredecessorBodyID, r.Attempt, cd[:], body.EarliestActivation)):
-		return nil, fmt.Errorf("%w: the body does not commit to the certified candidate", ErrVRFreeze)
-	case !bytes.Equal(r.FrozenID, handoffstate.D4FrozenID(r.NextBodyID, body.StateSummary, a.parent, cd[:], r.Attempt, r.PredecessorBodyID)):
-		return nil, fmt.Errorf("%w: the frozen commitment", ErrVRFreeze)
+		return fmt.Errorf("%w: the body does not commit to the certified candidate", ErrVRFreeze)
 	}
 	linker, ok := a.handoffAuthority.(vrBodyLinker)
 	if !ok {
-		return nil, fmt.Errorf("%w: the authority cannot link a successor body", ErrVRFreeze)
+		return fmt.Errorf("%w: the authority cannot link a successor body", ErrVRFreeze)
 	}
 	if err := linker.vrInstallable(body.Encode(), fv.Candidate, r.Attempt, cd[:]); err != nil {
-		return nil, errors.Join(ErrVRFreeze, err)
+		return errors.Join(ErrVRFreeze, err)
 	}
 	link, err := linker.vrSuccessorLink(r.Network, r.Epoch)
 	if err != nil || !bytes.Equal(body.PredecessorHash, link) {
-		return nil, errors.Join(ErrVRFreeze, errors.New("the derived body does not link to the current epoch"), err)
+		return errors.Join(ErrVRFreeze, errors.New("the derived body does not link to the current epoch"), err)
 	}
 	a.vr.intent, a.vr.fv5 = &in, &fv
-	return bytes.Clone(a.parent), nil
+	return nil
 }
 
-// admitV5 is the executor half of a primary Freeze v5 in its own block (design section 5.2): VR proven at the frozen parent, the committed
-// root state at the Freeze block, and the certificate the authority already matched to the derived intent. It runs the FZ transition and
-// stages the Boundary.
+// admitPrepare judges the successor of a Prepare against the block's state, before the Prepare pauses the EVM: the state rules of its Freeze, over
+// the parent it has just bound. It changes nothing.
+func (x *ExecutedBlock) admitPrepare(v *vrStep, pos *posStep, services *PosServices, block *rctypes.BlockData, companion []byte, evm types.PartitionShardID,
+	states map[types.PartitionShardID]*ShardInfo, confs map[types.PartitionShardID]*types.PartitionDescriptionRecord, orchestration Orchestration,
+	authority handoffAuthority) error {
+	if v.fv5 != nil {
+		record, err := decodeOrderedRecord(block.Payload.HandoffRecords[0])
+		if err != nil {
+			return err
+		}
+		_, _, err = x.judgeV5(v, pos, services.Registry, record, block, states[evm], confs[evm], states, confs, orchestration, authority, evm)
+		return err
+	}
+	p, err := parsePrepareCompanion(companion)
+	if err != nil {
+		return err
+	}
+	if err := verifySuccessorState(p.freezeCompanion(), states[evm], confs[evm], orchestration, authority.CurrentRoot(), states, confs, v3RulesOf(authority), nil); err != nil {
+		return err
+	}
+	return pos.refuseResolved(p.Preimage)
+}
+
+// admitV5 is the executor half of a primary Freeze v5 in its own block (design section 5.2): it takes over what judgeV5 allows, the FZ transition
+// and the staged Boundary, and retains the successor.
 func (x *ExecutedBlock) admitV5(v *vrStep, pos *posStep, svc *VRServices, r handoffstate.OrderedHandoffRecord, block *rctypes.BlockData, frozen *ShardInfo,
 	installed *types.PartitionDescriptionRecord, states map[types.PartitionShardID]*ShardInfo, confs map[types.PartitionShardID]*types.PartitionDescriptionRecord,
 	orchestration Orchestration, authority handoffAuthority, epochKey types.PartitionShardID) error {
+	next, verified, err := x.judgeV5(v, pos, svc, r, block, frozen, installed, states, confs, orchestration, authority, epochKey)
+	if err != nil {
+		return err
+	}
+	v.set(next)
+	if verified.RetentionError != nil {
+		return errors.Join(ErrHandoffRecord, verified.RetentionError)
+	}
+	v.frozen = &vrRetention{Body: v.intent.Body.Encode(), Receipts: verified.Receipts, V5: verified.V5, V6: bytes.Clone(v.fv5.Candidate)}
+	return nil
+}
+
+// judgeV5 judges a Freeze v5 companion over the block's state: VR proven at the frozen parent, the committed root state, and the certificate the
+// authority already matched to the derived intent. It returns the root state after the Freeze and changes nothing, so the Prepare (revision 4) runs
+// it too.
+func (x *ExecutedBlock) judgeV5(v *vrStep, pos *posStep, svc *VRServices, r handoffstate.OrderedHandoffRecord, block *rctypes.BlockData, frozen *ShardInfo,
+	installed *types.PartitionDescriptionRecord, states map[types.PartitionShardID]*ShardInfo, confs map[types.PartitionShardID]*types.PartitionDescriptionRecord,
+	orchestration Orchestration, authority handoffAuthority, epochKey types.PartitionShardID) (rootregistry.RootState, VerifiedVRFreeze, error) {
 	fv, in := v.fv5, v.intent
+	refuse := func(err error) (rootregistry.RootState, VerifiedVRFreeze, error) {
+		return rootregistry.RootState{}, VerifiedVRFreeze{}, err
+	}
 	if fv == nil || in == nil {
-		return fmt.Errorf("%w: the Freeze v5 was not derived", ErrVRFreeze)
+		return refuse(fmt.Errorf("%w: the Freeze v5 was not derived", ErrVRFreeze))
 	}
 	if frozen == nil || frozen.IR == nil || len(frozen.IR.Hash) != 32 || installed == nil || svc.State == nil {
-		return errors.Join(ErrHandoffRecord, ErrVRMode)
+		return refuse(errors.Join(ErrHandoffRecord, ErrVRMode))
 	}
 	var root [32]byte
 	copy(root[:], frozen.IR.Hash)
@@ -473,31 +530,26 @@ func (x *ExecutedBlock) admitV5(v *vrStep, pos *posStep, svc *VRServices, r hand
 		}, nil
 	})
 	if err != nil {
-		return err
+		return refuse(err)
 	}
 	if verified.Supersedes != nil {
 		if err := verifySupersession(verified.Supersedes, frozen, orchestration); err != nil {
-			return err
+			return refuse(err)
 		}
 	}
 	// FZ, at the certificate's view (section 5.5.2), and the staged Boundary of this result
 	next, err := v.state.ApplyFreeze(block.Epoch, r.Attempt, fv.Certificate.Assembly.Slot)
 	if err != nil {
-		return errors.Join(ErrHandoffRecord, ErrVRMode, err)
+		return refuse(errors.Join(ErrHandoffRecord, ErrVRMode, err))
 	}
 	if verified.StageError != nil {
-		return errors.Join(ErrHandoffRecord, ErrVRFreeze, verified.StageError)
+		return refuse(errors.Join(ErrHandoffRecord, ErrVRFreeze, verified.StageError))
 	}
 	copy(next.StagedBody[:], r.NextBodyID)
 	next.StagedResult, next.StagedBitmap, next.StagedSupport = verified.Result, verified.RejectedBitmap, verified.Support
 	next.StagedKSupport = verified.KSupport
 	next.StagedSchedule = verified.Schedule
-	v.set(next)
-	if verified.RetentionError != nil {
-		return errors.Join(ErrHandoffRecord, verified.RetentionError)
-	}
-	v.frozen = &vrRetention{Body: in.Body.Encode(), Receipts: verified.Receipts, V5: verified.V5, V6: bytes.Clone(fv.Candidate)}
-	return nil
+	return next, verified, nil
 }
 
 // vrH3Context is the H3 context of registry-mode admission item (5) for a candidate of the attempt over the successor body: its PoP

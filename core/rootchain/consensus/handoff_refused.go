@@ -192,9 +192,13 @@ func (x *ConsensusManager) HandoffRefusals() []HandoffRefused {
 // acknowledgement gate (the other shards keep certifying) and the activation gates (the committed support table and its evidence). An error
 // of no known kind is local too: it costs one trial a round, never a memory. Every V3, Commit and Abort refusal is therefore local, so
 // neither escape hatch of a frozen EVM (H, the old-set Abort) is ever held back by the memory.
+//
+// A Prepare that the trial refuses (revision 4 judges the whole successor there) is local as well: the EVM still runs, so the next parent can give
+// another answer.
 func handoffRefusalClass(err error) string {
 	switch {
-	case errors.Is(err, storage.ErrVRUnavailable), errors.Is(err, storage.ErrWitnessUnavailable), errors.Is(err, storage.ErrNoWitnessStore),
+	case errors.Is(err, storage.ErrPrepareSuccessor), errors.Is(err, storage.ErrPrepareCompanion),
+		errors.Is(err, storage.ErrVRUnavailable), errors.Is(err, storage.ErrWitnessUnavailable), errors.Is(err, storage.ErrNoWitnessStore),
 		errors.Is(err, storage.ErrAssignmentAckPending), errors.Is(err, rootregistry.ErrAckGate), errors.Is(err, rootregistry.ErrActivation):
 		return handoffRefusedLocal
 	case errors.Is(err, rootregistry.ErrAdmission), errors.Is(err, storage.ErrVRFreeze):

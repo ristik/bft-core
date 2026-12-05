@@ -60,6 +60,8 @@ func CheckSupersessionChainLength(committed int) error {
 type handoffAuthority interface {
 	Predecessor() []byte
 	VerifyFreeze(handoffstate.OrderedHandoffRecord, []byte) ([]byte, error)
+	// VerifyPrepare checks the companion a Prepare carries in protocol revision 4, as far as it needs no block state.
+	VerifyPrepare(handoffstate.OrderedHandoffRecord, []byte) error
 	VerifyAbort(handoffstate.OrderedHandoffRecord, []byte) error
 	// CurrentRoot is the old root committee, which a coupled candidate is checked against (no EVM-only change).
 	CurrentRoot() []trust.RootMember
@@ -267,8 +269,9 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 		if previous.ProtectedBlocks != 0 {
 			return nil, errors.Join(ErrHandoffRecord, ErrHandoffProtected)
 		}
-		if len(companion) != 0 {
-			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "a Prepare carries no companion")
+		derived := derivedRules(authority)
+		if !derived && len(companion) != 0 {
+			return nil, fmt.Errorf("%w: %w: %s", ErrHandoffRecord, ErrPrepareCompanion, "a Prepare carries no companion")
 		}
 		if (previous.Phase == "idle" && r.Attempt != 0) ||
 			(previous.Phase != "idle" && (previous.Attempt == ^uint64(0) || r.Attempt != previous.Attempt+1)) {
@@ -280,6 +283,11 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 		want, ok := PrepareActivationRound(round)
 		if err := requireActivationRound(r, want, ok); err != nil {
 			return nil, err
+		}
+		if derived {
+			if err := authority.VerifyPrepare(r, companion); err != nil {
+				return nil, errors.Join(ErrHandoffRecord, err)
+			}
 		}
 		budget, err := commitDeadlineAtPrepare(previous)
 		if err != nil {

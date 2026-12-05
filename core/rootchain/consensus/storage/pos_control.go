@@ -677,15 +677,11 @@ func handoffInFlight(p posStep, c *handoffstate.ControlState) bool {
 
 // refuseResolved refuses a primary Freeze whose Election result the log has already resolved: its Abort would project a second
 // SessionClosed and its commit a second Ack, and custody refuses both.
-func (p *posStep) refuseResolved(companion []byte) error {
-	if !p.on || len(companion) == 0 {
+func (p *posStep) refuseResolved(preimage []byte) error {
+	if !p.on || len(preimage) == 0 {
 		return nil
 	}
-	fc, err := ParseFreezeCompanion(companion)
-	if err != nil || len(fc.Preimage) == 0 {
-		return nil // judged by the freeze admission itself
-	}
-	c, err := assignment.DecodeCandidate(fc.Preimage)
+	c, err := assignment.DecodeCandidate(preimage)
 	if err != nil || c.Kind != assignment.KindPrimary {
 		return nil
 	}

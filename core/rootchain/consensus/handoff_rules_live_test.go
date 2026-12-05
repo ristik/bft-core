@@ -36,6 +36,7 @@ type rulesRoot struct {
 	db                            storage.BoltDB
 	orch                          *partitions.Orchestration
 	trustDB, historyDB, journalDB *memorydb.MemoryDB
+	utbDB                         *memorydb.MemoryDB
 	cm                            *ConsensusManager
 	rt                            *q3active.Runtime
 	stop                          func()
@@ -47,6 +48,7 @@ type rulesCluster struct {
 	t     *testing.T
 	net   *skewedNet
 	old   *types.RootTrustBaseV1
+	tuple q3format.ProtocolConfig // the chain's protocol, pinned at the genesis
 	roots []*rulesRoot
 	fault atomic.Pointer[leaderFault]
 }
@@ -56,8 +58,10 @@ type rulesCluster struct {
 type leaderFault struct {
 	kind   string
 	change func(*handoffstate.OrderedHandoffRecord)
-	by     atomic.Pointer[peer.ID]
-	round  atomic.Uint64
+	// companion replaces the record's companion (no companion when it returns nil); nil leaves it as it is
+	companion func([]byte) []byte
+	by        atomic.Pointer[peer.ID]
+	round     atomic.Uint64
 }
 
 // leaderNet is a root's network with the cluster's fault: the changed proposal is signed with the leader's own key, as a faulty root does.
@@ -87,7 +91,15 @@ func (n *leaderNet) Send(ctx context.Context, msg any, to ...peer.ID) error {
 	}
 	f.change(&record)
 	f.round.Store(changed.Block.Round)
-	changed.Block.Payload.HandoffRecords[0] = record.Bytes()
+	records := changed.Block.Payload.HandoffRecords
+	records[0] = record.Bytes()
+	if f.companion != nil {
+		records = records[:1]
+		if c := f.companion(p.Block.Payload.HandoffRecords[len(p.Block.Payload.HandoffRecords)-1]); c != nil {
+			records = append(records, c)
+		}
+		changed.Block.Payload.HandoffRecords = records
+	}
 	if err := changed.Sign(n.signer); err != nil {
 		return err
 	}
@@ -95,6 +107,11 @@ func (n *leaderNet) Send(ctx context.Context, msg any, to ...peer.ID) error {
 }
 
 func newRulesCluster(t *testing.T) *rulesCluster {
+	t.Helper()
+	return newRulesClusterOf(t, q3format.Q3Config)
+}
+
+func newRulesClusterOf(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig) *rulesCluster {
 	t.Helper()
 	nodes, infos := testutils.CreateTestNodes(t, 4)
 	signers := make(map[string]abcrypto.Signer, len(nodes))
@@ -108,9 +125,11 @@ func newRulesCluster(t *testing.T) *rulesCluster {
 	}
 	_, shardNodes := testutils.CreateTestNodes(t, 1)
 	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old}
+	c.tuple, err = q3format.ConfigOf(old, tuple)
+	require.NoError(t, err)
 	for _, n := range nodes {
 		dir := t.TempDir()
-		r := &rulesRoot{node: n, trustDB: memorydb.New(), historyDB: memorydb.New(), journalDB: memorydb.New()}
+		r := &rulesRoot{node: n, trustDB: memorydb.New(), historyDB: memorydb.New(), journalDB: memorydb.New(), utbDB: memorydb.New()}
 		r.db, err = storage.NewBoltStorage(filepath.Join(dir, "root.db"), storage.WithNoSync())
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = r.db.Close() })
@@ -128,6 +147,10 @@ func newRulesCluster(t *testing.T) *rulesCluster {
 		require.NoError(t, err)
 		require.NoError(t, configureHandoffAuthorities(s, old, nil, r.rt, nil))
 		s.SetLeaderInputs(r.cm.blockStore().LeaderInputs())
+		if c.tuple.UTB() { // the collaborators NewConsensusManager gives its own store
+			s.SetUTBBinding(utbBindingFor(r.cm.trustBaseStore.SigningConfig, s, r.cm.utbStore.Entry))
+			s.SetUTBRetention(utbRetentionFor(r.cm.trustBaseStore.SigningConfig, r.cm.trustBaseStore, s, r.cm.utbStore, r.cm.log))
+		}
 		r.cm.storeRef.Store(s)
 	}
 	t.Cleanup(c.stop)
@@ -146,7 +169,7 @@ func (c *rulesCluster) open(r *rulesRoot) {
 	}
 	history, err := trusthistorystore.Open(context.Background(), r.historyDB, c.old, sha256.Sum256([]byte("handoff-rules-live")), trustactivation.Verifier{})
 	require.NoError(t, err)
-	r.rt, err = q3active.New(q3active.Config{DB: r.journalDB, Genesis: c.old})
+	r.rt, err = q3active.New(q3active.Config{DB: r.journalDB, Genesis: c.old, Protocol: c.tuple})
 	require.NoError(t, err)
 	require.NoError(t, trust.BindSigningAuthority(r.rt))
 	params := *NewConsensusParams()
@@ -162,8 +185,11 @@ func (c *rulesCluster) open(r *rulesRoot) {
 		return r.rt.BundleFor(link, head, candidate)
 	}
 	link := &leaderNet{skewedConn: c.net.connect(r.node.PeerConf.ID), c: c, signer: r.node.Signer}
-	r.cm, err = NewConsensusManager(r.node.PeerConf.ID, trust, r.orch, link, r.node.Signer, r.db, obs, storage.GenesisPins{}, WithConsensusParams(params),
-		WithRecoveryProfile2(history), WithQ3(r.rt), WithEpochSwitch(&Q3EpochSwitch{Runtime: r.rt, Bundle: own}))
+	opts := []Option{WithConsensusParams(params), WithRecoveryProfile2(history), WithQ3(r.rt), WithEpochSwitch(&Q3EpochSwitch{Runtime: r.rt, Bundle: own})}
+	if c.tuple.UTB() {
+		opts = append(opts, WithUTBStore(openGenesisUTBStore(t, r.utbDB, c.old)))
+	}
+	r.cm, err = NewConsensusManager(r.node.PeerConf.ID, trust, r.orch, link, r.node.Signer, r.db, obs, storage.GenesisPins{}, opts...)
 	require.NoError(t, err)
 	require.NoError(t, r.rt.Attach(q3active.Participants{Root: r.cm, Safety: r.cm.safety, Shard: r.rt.Trust(nil), Authority: r.rt.Trust(nil)}))
 	require.NoError(t, r.rt.Recover(context.Background()))
@@ -327,11 +353,67 @@ func (c *rulesCluster) planV2() abdrc.HandoffApprovalMsg {
 
 // The control case: the epoch change with no fault.
 func TestLiveEpochChange(t *testing.T) {
-	c := newRulesCluster(t)
-	c.run()
-	require.NoError(t, c.handoff(c.plan(nil)))
-	c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
-	require.True(t, c.commits(2, 3, 30*time.Second))
+	for name, tuple := range map[string]func(uint64, [32]byte) q3format.ProtocolConfig{"revision 2": q3format.Q3Config, "revision 4": q3format.Q3ConfigDerived} {
+		t.Run(name, func(t *testing.T) {
+			c := newRulesClusterOf(t, tuple)
+			c.run()
+			require.NoError(t, c.handoff(c.plan(nil)))
+			c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+			require.True(t, c.commits(2, 3, 30*time.Second))
+		})
+	}
+}
+
+// In protocol revision 4 one faulty leader can't even pause the EVM for a successor that the epoch change couldn't complete with. Every honest
+// root refuses its Prepare, so the EVM isn't paused, the next leader orders the good one with the same attempt, and the epoch change completes.
+func TestLiveOneLeaderCannotPrepareASuccessorNoRootInstalls(t *testing.T) {
+	encode := func(p abdrc.HandoffApprovalMsg) []byte {
+		raw, err := storage.PrepareCompanion(p.Body, p.Candidate, p.CandidatePreimage, p.Receipts)
+		require.NoError(t, err)
+		return raw
+	}
+	for name, bad := range map[string]func(*rulesCluster) *abdrc.HandoffApprovalMsg{
+		"no successor": func(*rulesCluster) *abdrc.HandoffApprovalMsg { return nil },
+		"another protocol tuple": func(c *rulesCluster) *abdrc.HandoffApprovalMsg {
+			p := c.plan(func(b *q3format.BodyV3) { b.Config = q3format.Q3ConfigUTBFinal(b.Network, b.Config.Genesis) })
+			return &p
+		},
+		"a member that isn't ready": func(c *rulesCluster) *abdrc.HandoffApprovalMsg {
+			p, other := c.plan(nil), c.plan(func(b *q3format.BodyV3) { b.EarliestActivation++ })
+			p.Receipts = other.Receipts
+			return &p
+		},
+		"a candidate the body doesn't commit to": func(c *rulesCluster) *abdrc.HandoffApprovalMsg {
+			p := c.plan(nil)
+			p.Candidate = bytes.Repeat([]byte{7}, 32)
+			return &p
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
+			good, plan := c.plan(nil), bad(c)
+			fault := &leaderFault{kind: "prepare", change: func(*handoffstate.OrderedHandoffRecord) {}, companion: func([]byte) []byte { return nil }}
+			if plan != nil {
+				id, raw := c.bodyID(*plan), encode(*plan)
+				fault.change = func(r *handoffstate.OrderedHandoffRecord) { r.NextBodyID = id }
+				fault.companion = func([]byte) []byte { return raw }
+			}
+			c.fault.Store(fault)
+			c.run()
+			require.NoError(t, c.handoff(good))
+			require.NotNil(t, fault.by.Load(), "the faulty proposal was sent")
+			c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+			require.True(t, c.commits(2, 3, 30*time.Second))
+			for _, r := range c.roots {
+				entry, ok := r.rt.Activated(2)
+				require.True(t, ok)
+				v, _, ok := entry.Handoff()
+				require.True(t, ok)
+				require.Zero(t, v.Record.Attempt, "the bad Prepare used up no attempt")
+				require.Equal(t, c.bodyID(good), []byte(v.Record.NextBodyID))
+			}
+		})
+	}
 }
 
 func activationFault(kind string, activation uint64) *leaderFault {
