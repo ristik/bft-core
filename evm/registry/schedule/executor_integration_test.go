@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -205,4 +206,62 @@ func rootStateOf(t *testing.T, b *storage.ExecutedBlock) rootregistry.RootState 
 	s, err := rootregistry.DecodeRootState(b.ShardState.Control.VR)
 	require.NoError(t, err)
 	return s
+}
+
+// #1511, ruling 5: the final check refuses a block that orders H when the successor it names cannot start, although the Prepare and the
+// Freeze passed. Here the EVM shard got its next configuration after the Freeze (nothing on an honest chain installs one before the
+// handoff), so the configuration the candidate derives no longer installs at A*. Nothing can be aborted after H, so the block is
+// refused before any root votes for it, and the old epoch goes on.
+func TestTheFinalCheckRefusesAnHWhoseSuccessorCannotStart(t *testing.T) {
+	f := newRegistryExecutorFixtureOf(t, nil, q3format.Q3ConfigDerived)
+	g := f.parent
+	d := f.derive(t, g)
+	f.BC = d.Body
+	assembly := f.Assembly(d.Intent, d.Digest, 0, f.PoPs(d.Intent))
+	cert, _, _ := f.Certificate(d.Intent, assembly)
+	keys, _ := f.Incumbents()
+	plan, err := VerifyPlan(d, keys, 0, cert)
+	require.NoError(t, err)
+	witness := func(block, root [32]byte) ([]byte, error) {
+		w, _, err := vrstate.BuildOutputWitness(context.Background(), f.world, f.pins, f.R)
+		return w, err
+	}
+	step, err := LeaderRecords(plan, g, 11, f.shard, witness, crypto.SHA256)
+	require.NoError(t, err)
+	prepared := f.add(t, vrhandofffix.Child(g, 1_010, step.Records))
+	step, err = LeaderRecords(plan, prepared, 12, f.shard, witness, crypto.SHA256)
+	require.NoError(t, err)
+	require.Equal(t, "freeze", step.Kind)
+	endorsed := f.add(t, vrhandofffix.Child(prepared, 1_020, step.Records))
+	require.Equal(t, "endorsed", endorsed.ShardState.Control.Phase)
+	step, err = LeaderRecords(plan, endorsed, 13, f.shard, witness, crypto.SHA256)
+	require.NoError(t, err)
+	require.Equal(t, "commit", step.Kind)
+	h := vrhandofffix.Child(endorsed, 1_030, step.Records)
+
+	// the control: this H is valid
+	require.NoError(t, f.store.TrialExecute(h, nil))
+
+	installed, err := f.Orchestration.ShardConfig(f.RC.Installed.PartitionID, f.RC.Installed.ShardID, 13)
+	require.NoError(t, err)
+	next := *installed
+	next.Epoch, next.EpochStart = installed.Epoch+1, 14
+	id := plan.Body.Identity()
+	preimage, err := f.store.HandoffCandidate(id[:])
+	require.NoError(t, err)
+	c, err := assignment.DecodeCandidate(preimage)
+	require.NoError(t, err)
+	digest := sha256.Sum256(preimage)
+	provenance, err := assignment.Provenance{RecordID: bytes.Repeat([]byte{1}, 32), CandidateDigest: digest[:], RootEpoch: 2, Kind: c.Kind,
+		Preimage: preimage}.Bytes()
+	require.NoError(t, err)
+	require.NoError(t, f.Orchestration.InstallDerivedShardConfig(&next, provenance))
+
+	err = f.store.TrialExecute(h, nil)
+	require.ErrorIs(t, err, storage.ErrSuccessorBoundary)
+	require.ErrorIs(t, err, storage.ErrHandoffRecord)
+	_, err = f.store.Add(h, nil)
+	require.ErrorIs(t, err, storage.ErrSuccessorBoundary)
+	_, err = f.store.Block(13)
+	require.Error(t, err, "the refused H is not in the tree")
 }

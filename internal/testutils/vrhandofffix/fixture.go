@@ -5,6 +5,7 @@ package vrhandofffix
 import (
 	"bytes"
 	"crypto/sha256"
+	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"sort"
 	"testing"
 	"time"
@@ -77,6 +78,8 @@ type Fixture struct {
 	Src     vrhandoff.Source
 	BC      vrhandoff.BodyContext
 	R       vrword.Word
+	// Orchestration is the configuration store of the last root Executor opened.
+	Orchestration *partitions.Orchestration
 }
 
 func StakingID(id uint64) []byte { w := vrword.U64(id); return w[:] }

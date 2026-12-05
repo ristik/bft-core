@@ -88,7 +88,12 @@ func checkSuccessorBoundary(h *ExecutedBlock, orchestration Orchestration, hashA
 	}
 	var confs []*types.PartitionDescriptionRecord
 	var provenance []byte
-	if len(preimage) != 0 {
+	if len(preimage) == 0 {
+		// root-only, as the installation judges it; an H that changes the shard's record names a candidate this root must fetch first
+		if err := rootOnlySuccessor(h.ShardState.States[key], record); err != nil {
+			return nil, errors.Join(fmt.Errorf("%w: the coupled successor's candidate is not retained", ErrAssignmentEvidence), err)
+		}
+	} else {
 		retained, err := decodeRetainedBody(raw)
 		if err != nil {
 			return nil, err

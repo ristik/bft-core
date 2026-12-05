@@ -113,6 +113,7 @@ func (f *Fixture) Executor(stateRoot [32]byte, prepare func(*storage.ExecutedBlo
 	t := f.T
 	t.Helper()
 	r := f.Root(stateRoot, 950, prepare)
+	f.Orchestration = r.Orchestration
 	store, err := storage.New(crypto.SHA256, r.DB, r.Orchestration, logger.New(t), r.Pins, storage.ProfileHandoff)
 	require.NoError(t, err)
 	require.NoError(t, store.ConfigureHandoffAuthority(r.Trust))
