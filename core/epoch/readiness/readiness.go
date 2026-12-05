@@ -19,8 +19,6 @@ import (
 var (
 	// ErrNotReady is returned when a component of an entity does not support the candidate; no receipt is signed.
 	ErrNotReady = errors.New("q3ready: entity is not ready for the candidate")
-	// ErrReadinessRefused is returned when a candidate may not be proposed: some successor member has no valid receipt.
-	ErrReadinessRefused = errors.New("q3ready: readiness refused")
 	// ErrComponent is returned when a component's report names another chain or candidate than the one attested.
 	ErrComponent = errors.New("q3ready: component report does not match the candidate")
 	// ErrProbe is returned when a component cannot be asked at all.
@@ -151,16 +149,6 @@ func checkService(r ServiceReport, rc q3format.ReceiptContext) error {
 		return fmt.Errorf("%w: staged attempt %d, want %d", ErrComponent, r.StagedAttempt, rc.Attempt)
 	case r.StagedConfig != rc.Config:
 		return fmt.Errorf("%w: staged protocol configuration %x, want %x", ErrComponent, r.StagedConfig, rc.Config)
-	}
-	return nil
-}
-
-// RequireReadiness is the gate before the activating Commit is proposed (and the deterministic check old validators repeat
-// when executing it): rc must be the context of b and every successor member must have exactly one valid receipt under its
-// root key. A missing receipt refuses the candidate; the membership or threshold is never lowered to proceed.
-func RequireReadiness(b q3format.BodyV3, rc q3format.ReceiptContext, receipts []q3format.Receipt) error {
-	if err := q3format.VerifyReceipts(b, rc, receipts); err != nil {
-		return fmt.Errorf("%w: %w", ErrReadinessRefused, err)
 	}
 	return nil
 }

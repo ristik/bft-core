@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -63,8 +64,13 @@ func freezeEvidenceRef(block *ExecutedBlock) (FreezeEvidenceRef, bool, error) {
 }
 
 func (r FreezeEvidenceRef) stageKey() []byte {
-	key := handoffMetadataKey(keyStagedFreeze, r.Block[:])
+	key := append(stagedFreezePrefix(r.Epoch, r.Attempt), r.Block[:]...)
 	return append(key, r.Companion[:]...)
+}
+
+func stagedFreezePrefix(epoch, attempt uint64) []byte {
+	key := binary.BigEndian.AppendUint64(bytes.Clone(keyStagedFreeze), epoch)
+	return binary.BigEndian.AppendUint64(key, attempt)
 }
 
 func (e FreezeEvidence) encode() ([]byte, error) {
@@ -98,6 +104,17 @@ func (db BoltDB) StageFreezeEvidence(e FreezeEvidence) error {
 		if meta == nil {
 			return ErrHandoffRecord
 		}
+		if previous, err := finalizedFreeze(meta, e.Ref.Body[:]); err != nil {
+			return err
+		} else if previous != nil && previous.Ref == e.Ref {
+			held, err := previous.encode()
+			if err != nil || !bytes.Equal(held, data) {
+				return errors.Join(ErrHandoffRecord, err)
+			}
+			return nil
+		} else if previous != nil {
+			return fmt.Errorf("%w: a different Freeze is finalized for this body", ErrHandoffRecord)
+		}
 		return putExactFreeze(meta, e.Ref.stageKey(), data)
 	})
 }
@@ -113,6 +130,14 @@ func putExactFreeze(meta *bbolt.Bucket, key, data []byte) error {
 }
 
 func finalizeFreezeTx(meta *bbolt.Bucket, ref FreezeEvidenceRef) error {
+	if previous, err := finalizedFreeze(meta, ref.Body[:]); err != nil {
+		return err
+	} else if previous != nil {
+		if previous.Ref != ref {
+			return fmt.Errorf("%w: a different Freeze is finalized for this body", ErrHandoffRecord)
+		}
+		return nil
+	}
 	data := meta.Get(ref.stageKey())
 	var evidence FreezeEvidence
 	if data == nil || types.Cbor.Unmarshal(data, &evidence) != nil || evidence.Ref != ref {
@@ -121,7 +146,33 @@ func finalizeFreezeTx(meta *bbolt.Bucket, ref FreezeEvidenceRef) error {
 	if err := putExactFreeze(meta, witnessKey(ref.Companion), evidence.Companion); err != nil {
 		return err
 	}
-	return putExactFreeze(meta, handoffMetadataKey(keyFinalizedFreeze, ref.Body[:]), data)
+	// The witness store owns the companion bytes. The index retains its
+	// digest, the exact receipts and the committed support state.
+	evidence.Companion = nil
+	index, err := types.Cbor.Marshal(evidence)
+	if err != nil {
+		return err
+	}
+	if err := putExactFreeze(meta, handoffMetadataKey(keyFinalizedFreeze, ref.Body[:]), index); err != nil {
+		return err
+	}
+	return pruneStagedFreezes(meta, ref.Epoch, ref.Attempt, true)
+}
+
+// Prune abandoned attempts and, when closed, the current attempt. The
+// finalized index and its witness were written in the same transaction.
+func pruneStagedFreezes(meta *bbolt.Bucket, epoch, attempt uint64, closed bool) error {
+	limit := stagedFreezePrefix(epoch, attempt)
+	c := meta.Cursor()
+	for k, _ := c.Seek(keyStagedFreeze); bytes.HasPrefix(k, keyStagedFreeze); k, _ = c.Seek(keyStagedFreeze) {
+		if bytes.Compare(k, limit) >= 0 && (!closed || !bytes.HasPrefix(k, limit)) {
+			break
+		}
+		if err := c.Delete(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CommittedFreezeReceipts follows the authenticated checkpoint to its exact
@@ -199,6 +250,13 @@ func finalizedFreeze(meta *bbolt.Bucket, body []byte) (*FreezeEvidence, error) {
 	var evidence FreezeEvidence
 	if err := types.Cbor.Unmarshal(data, &evidence); err != nil || !bytes.Equal(evidence.Ref.Body[:], body) {
 		return nil, errors.Join(ErrHandoffRecord, err)
+	}
+	if evidence.Companion == nil {
+		evidence.Companion = bytes.Clone(meta.Get(witnessKey(evidence.Ref.Companion)))
+	}
+	if !validFreezeCompanionSize(len(evidence.Companion)) || sha256.Sum256(evidence.Companion) != evidence.Ref.Companion ||
+		sha256.Sum256(evidence.VR) != evidence.Ref.Support {
+		return nil, ErrHandoffRecord
 	}
 	return &evidence, nil
 }

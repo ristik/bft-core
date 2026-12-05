@@ -222,6 +222,12 @@ func (db BoltDB) CommitBlockWithFreezes(block *ExecutedBlock, recs []rootrecords
 				return err
 			}
 		}
+		if c := block.ShardState.Control; c != nil {
+			closed := c.Phase == "aborted" || c.Phase == "committed" || PrepareLapsed(c, block.GetRound())
+			if err := pruneStagedFreezes(meta, c.Epoch, c.Attempt, closed); err != nil {
+				return err
+			}
+		}
 		return writeBlockTx(tx, block, data, true)
 	})
 }

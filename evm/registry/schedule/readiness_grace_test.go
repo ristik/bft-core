@@ -10,8 +10,10 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -24,6 +26,54 @@ func (w *world) readinessRoster(_ q3format.BodyV3, _ q3format.ReceiptContext, _ 
 		})
 	}
 	return &q3format.ReadinessRoster{Shards: []q3format.ReadinessShard{shard}}, nil
+}
+
+func TestCommittedPrepareCertificateReplacesLocalCollectionOnEveryRoot(t *testing.T) {
+	w := newWorld(t)
+	assembly := w.Assembly(w.in, w.d, 0, w.PoPs(w.in))
+	body, err := vrhandoff.DeriveBody(w.in, w.RC.RootEpoch, sha256.Sum256(assembly.Candidate), w.BC)
+	require.NoError(t, err)
+	rs := w.readiness(assembly)
+	delete(rs, w.J[0].RootNodeID)
+	cert, err := vrhandoff.CertificateSubset(assembly, w.J, rs, body.Identity())
+	require.NoError(t, err)
+	committed := w.committed(0)
+	committed.Prepared, committed.PreparedBody = true, body.Identity()
+	committed.PreparedStage = &CertifiedStage{Certificate: cert}
+	for _, root := range w.ids {
+		t.Run(root, func(t *testing.T) {
+			s := NewService(ServiceConfig{Self: root, ProjectReadiness: w.readinessRoster})
+			s.Update(w.committed(0))
+			// A collector restored from another local selection in the same
+			// view must follow the committed certificate's body.
+			s.mu.Lock()
+			local := s.cur.viewOf(0)
+			local.assembly = &vrhandoff.Assembly{IntentDigest: w.d[:], Candidate: []byte("previous local collection")}
+			local.assemblyAt = []byte("previous assembly evidence")
+			local.readiness[w.J[0].RootNodeID] = vrhandoff.Readiness{}
+			s.mu.Unlock()
+			s.Update(committed)
+			plan, ok := s.Prepared()
+			require.True(t, ok)
+			require.Equal(t, cert, plan.Certificate)
+			require.Len(t, s.Evidence(), 1)
+			p, err := PrepareRecord(plan, &handoffstate.ControlState{Network: w.in.Network, Epoch: w.RC.RootEpoch}, 10)
+			require.NoError(t, err)
+			freeze, err := FreezeRecord(plan, &handoffstate.ControlState{Phase: "prepared", RecordBytes: p,
+				FrozenParent: bytes.Repeat([]byte{9}, 32), PredecessorBodyID: plan.Predecessor}, 11, []byte{1})
+			require.NoError(t, err)
+			record, err := storage.DecodeOrderedHandoffRecord(freeze[0])
+			require.NoError(t, err)
+			require.Equal(t, committed.PreparedBody[:], record.NextBodyID)
+			evidence, err := handoffview.DecodeFreezeV5(freeze[1])
+			require.NoError(t, err)
+			want, err := cert.Encode()
+			require.NoError(t, err)
+			got, err := evidence.Certificate.Encode()
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+		})
+	}
 }
 
 func TestAUsableLaterQuorumCanReplaceOneStillWaitingForKSupport(t *testing.T) {

@@ -46,3 +46,22 @@ func TestControlDigestCommitsTheCommitExpiry(t *testing.T) {
 		seen[d] = true
 	}
 }
+
+func TestControlDigestCommitsTheExactFreezeCompanion(t *testing.T) {
+	s := handoffstate.ControlState{Network: 5, Epoch: 1, Phase: "endorsed", OrderedRound: 12, FrozenParent: []byte{3}}
+	head := canonicalcbor.Array{canonicalcbor.Text("UNICITY_ROOT_HANDOFF_STATE"), canonicalcbor.Uint(1),
+		canonicalcbor.Uint(5), canonicalcbor.Uint(1), canonicalcbor.Bytes(nil), canonicalcbor.Uint(0),
+		canonicalcbor.Text("endorsed"), canonicalcbor.Uint(12), canonicalcbor.Bytes(nil), canonicalcbor.Bytes(nil)}
+	legacy := canonicalcbor.Marshal(append(canonicalcbor.Array{}, append(head, canonicalcbor.Bytes([]byte{3}))...))
+	require.Equal(t, legacy, s.Bytes())
+	legacyDigest := s.Digest()
+	s.FreezeCompanionHash = bytes.Repeat([]byte{0xb3}, 32)
+	tail := canonicalcbor.Array{canonicalcbor.Bytes([]byte{3}), canonicalcbor.Bytes(nil), canonicalcbor.Bytes(nil),
+		canonicalcbor.Bytes(nil), canonicalcbor.Bytes(nil), canonicalcbor.Bytes(nil),
+		canonicalcbor.Array{canonicalcbor.Uint(1), canonicalcbor.Uint(0), canonicalcbor.Uint(0), canonicalcbor.Uint(0)},
+		canonicalcbor.Bytes(s.FreezeCompanionHash)}
+	require.Equal(t, canonicalcbor.Marshal(append(head, tail...)), s.Bytes())
+	require.NotEqual(t, legacyDigest, s.Digest())
+	s.FreezeCompanionHash = nil
+	require.Equal(t, legacy, s.Bytes())
+}

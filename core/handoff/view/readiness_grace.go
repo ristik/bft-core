@@ -28,8 +28,9 @@ type ReadinessGrace struct {
 }
 
 // MayPropose records the first verified sufficient set and reports whether a
-// proposal may proceed under local policy. Call it only after evidence and
-// support have been verified against the current branch.
+// proposal may proceed under local policy. Call it after signature, readiness
+// quorum and successor support verification. The separate K support gate
+// still has to pass when proposing.
 func (g *ReadinessGrace) MayPropose(ctx q3format.ReceiptContext, at time.Time, wait time.Duration, weights q3format.ReadinessResult) bool {
 	if weights.Root.Threshold == 0 || weights.Root.Signed < weights.Root.Threshold {
 		return false

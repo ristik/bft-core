@@ -13,6 +13,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-go-base/types"
+	"go.etcd.io/bbolt"
 )
 
 func TestFreezeFinalityRetainsTheSelectedSubsetAcrossRestart(t *testing.T) {
@@ -47,6 +48,13 @@ func TestFreezeFinalityRetainsTheSelectedSubsetAcrossRestart(t *testing.T) {
 	require.Nil(t, final, "the index and root block commit atomically")
 	block.CommitQc = &rctypes.QuorumCert{}
 	require.NoError(t, db.CommitBlockWithFreezes(block, nil, nil, nil, []FreezeEvidenceRef{b.Ref}))
+	require.NoError(t, db.db.View(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		require.Nil(t, meta.Get(a.Ref.stageKey()))
+		require.Nil(t, meta.Get(b.Ref.stageKey()))
+		require.Equal(t, b.Companion, meta.Get(witnessKey(b.Ref.Companion)))
+		return nil
+	}))
 	require.NoError(t, db.Close())
 
 	db, err = NewBoltStorage(path)
@@ -63,6 +71,29 @@ func TestFreezeFinalityRetainsTheSelectedSubsetAcrossRestart(t *testing.T) {
 	got, err = db.HandoffReceipts(a.Ref.Body[:])
 	require.NoError(t, err)
 	require.Equal(t, b.Receipts, got)
+}
+
+func TestCommittedAbortPrunesOnlyClosedFreezeAttempts(t *testing.T) {
+	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "root.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	stage := func(attempt uint64) FreezeEvidenceRef {
+		t.Helper()
+		exact := []byte{byte(attempt)}
+		r := FreezeEvidenceRef{Epoch: 1, Attempt: attempt, Companion: sha256.Sum256(exact), Support: sha256.Sum256(nil)}
+		require.NoError(t, db.StageFreezeEvidence(FreezeEvidence{Ref: r, Companion: exact}))
+		return r
+	}
+	aborted, live := stage(0), stage(1)
+	block := &ExecutedBlock{BlockData: &rctypes.BlockData{Round: 11}, CommitQc: &rctypes.QuorumCert{},
+		ShardState: ShardStates{Control: &handoffstate.ControlState{Epoch: 1, Attempt: 0, Phase: "aborted"}}}
+	require.NoError(t, db.CommitBlock(block, nil, nil, nil))
+	require.NoError(t, db.db.View(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		require.Nil(t, meta.Get(aborted.stageKey()))
+		require.NotNil(t, meta.Get(live.stageKey()))
+		return nil
+	}))
 }
 
 type quorumFreezeRules struct {

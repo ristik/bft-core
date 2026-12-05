@@ -202,6 +202,20 @@ func VerifyRuleSupport(in SupportInput) error {
 		if a.State == epochrules.ActLatched {
 			continue
 		}
+		if in.Included == nil {
+			// Replay of legacy entries uses the original K tally and threshold.
+			var have, total uint64
+			for _, m := range in.K {
+				total += m.Weight
+				if covers(pool, m, a.RuleID, in.Network) {
+					have += m.Weight
+				}
+			}
+			if total == 0 || 3*have <= 2*total {
+				return fmt.Errorf("%w: K support %d of %d for rule %x", ErrSupportWait, have, total, a.RuleID)
+			}
+			continue
+		}
 		var have, total quorumweight.Tally
 		for _, m := range in.K {
 			if m.Weight == 0 {

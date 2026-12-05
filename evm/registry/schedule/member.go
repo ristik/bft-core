@@ -392,14 +392,19 @@ type stateToken struct {
 	st       *intentState
 	view     uint64
 	basisVer uint64
+	body     [32]byte
 }
 
 func (s *Service) tokenLocked() stateToken {
-	return stateToken{st: s.cur, view: s.cur.view, basisVer: s.cur.basisVer}
+	t := stateToken{st: s.cur, view: s.cur.view, basisVer: s.cur.basisVer}
+	if vs := s.cur.views[t.view]; s.cfg.ProjectReadiness != nil && vs != nil {
+		t.body = vs.bodyID
+	}
+	return t
 }
 
 func (s *Service) tokenValidLocked(t stateToken) bool {
-	return t.st != nil && s.cur == t.st && t.st.view == t.view && !t.st.prepared && t.st.basisVer == t.basisVer
+	return t.st != nil && s.cur == t.st && !t.st.prepared && s.tokenLocked() == t
 }
 
 func (s *Service) tokenValid(t stateToken) bool {

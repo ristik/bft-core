@@ -594,7 +594,6 @@ func (v *Coordinator) pullFrom(ctx context.Context, peers []peer.ID, intent [32]
 			if set.Certified != nil {
 				if err := v.svc.AdmitStageCertificate(*set.Certified); err != nil {
 					v.cfg.Log.Debug("VR handoff: a peer's stage certificate was refused", "peer", p.String(), "error", err)
-					return
 				}
 			}
 			for _, m := range set.Offers() {

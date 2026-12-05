@@ -34,13 +34,13 @@ func (x *ConsensusManager) fetchCheckpointFreeze(ctx context.Context, head *abdr
 		return nil, storage.ErrWitnessUnavailable
 	}
 	budget := 5 * time.Second
-	if x.params.LocalTimeout > 0 {
+	if x.params != nil && x.params.LocalTimeout > 0 {
 		budget = x.params.LocalTimeout / 2
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	raw, err := x.witnesses(ctx, hash, x.witnessPeers(head.Block), storage.MaxEVMWitnessBytes)
-	if err != nil || len(raw) == 0 || len(raw) > storage.MaxEVMWitnessBytes || sha256.Sum256(raw) != hash {
+	raw, err := x.fetchFromPeers(ctx, hash, x.witnessPeers(head.Block))
+	if err != nil || len(raw) == 0 || len(raw) > storage.MaxCandidateBytes || sha256.Sum256(raw) != hash {
 		return nil, errors.Join(storage.ErrWitnessUnavailable, err)
 	}
 	return raw, nil

@@ -46,15 +46,21 @@ func (s *Service) AdmitStageCertificate(c CertifiedStage) error {
 
 	slot, id := c.Certificate.Assembly.Slot, p.Body.Identity()
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer func() {
+		s.mu.Unlock()
+		s.refreshLeaderPlan()
+	}()
 	if s.cur != st || st.basisVer != basis || !st.matchesPreparedBody(id) {
 		return fmt.Errorf("%w: the certificate's committed basis changed", ErrRecord)
 	}
 	vs := st.views[slot]
-	if vs != nil && vs.assembly != nil && !bytes.Equal(vs.assembly.Candidate, c.Certificate.Assembly.Candidate) {
-		return fmt.Errorf("%w: another assembly is held for view %d", ErrRecord, slot)
-	}
+	differentAssembly := vs != nil && vs.assembly != nil && !bytes.Equal(vs.assembly.Candidate, c.Certificate.Assembly.Candidate)
 	keep := s.preferCertificateLocked(st, p, supportErr == nil)
+	if differentAssembly && !keep {
+		// If another complete plan is preferred, keep its collector intact.
+		// A later committed Prepare can select this certificate by body ID.
+		return nil
+	}
 	if !keep && !s.holdsQuorumView(st, slot) {
 		return nil
 	}
@@ -63,10 +69,9 @@ func (s *Service) AdmitStageCertificate(c CertifiedStage) error {
 		return err
 	}
 	vs.tried = false
+	st.supportVer++
 	if keep {
 		s.retainPlanLocked(st, p)
-	} else {
-		s.publishLeaderPlanLocked()
 	}
 	return nil
 }
@@ -78,7 +83,14 @@ func (s *Service) keepCertifiedView(st *intentState, p PreparePlan, k []handoffv
 		return nil, err
 	}
 	vs := st.viewOf(a.Slot)
-	if vs.assembly != nil {
+	if vs.assembly != nil && !bytes.Equal(vs.assembly.Candidate, a.Candidate) {
+		s.equivocated(vs, handoffview.Assembler(st.order, a.Slot), a.Slot, vs.assemblyAt, at)
+		// These envelopes bind the displaced body. Keep the conflict evidence
+		// and intake limits, and start this collector with the certified set.
+		clear(vs.readiness)
+		clear(vs.kready)
+		clear(vs.encodings)
+	} else if vs.assembly != nil {
 		// The receipt context names the same candidate and view. Keep the
 		// already recorded assembly and its equivocation bytes.
 		at, a = vs.assemblyAt, *vs.assembly
