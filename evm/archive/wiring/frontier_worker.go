@@ -48,7 +48,8 @@ type FrontierWorker struct {
 	// Policy's when nil. Without either, every block is read back singly.
 	ReadBacks          *ReadBackCache
 	adoptAt            map[[32]byte]time.Time // when the replicas were last probed for another representation of a blocked block (bft-core#876)
-	auditCursor        uint64
+	auditing           sync.Mutex
+	lastAuditLog       time.Time // guarded by auditing
 	lastCapacityWarn   time.Time
 	lastNoProgressWarn time.Time
 	// PageLockWait is how long a catch-up page's advance waits for a pass in progress; zero is five seconds.
@@ -71,16 +72,27 @@ type FrontierWorker struct {
 const (
 	passCoverage     = 4
 	busyPassCoverage = 16
+	frontierInterval = 2 * time.Second
 )
 
 func (w *FrontierWorker) Run(ctx context.Context) error {
 	if w.Log == nil {
 		w.Log = slog.New(slog.DiscardHandler)
 	}
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(frontierInterval)
 	defer ticker.Stop()
+	var audit sync.WaitGroup
+	defer audit.Wait()
 	for {
-		if err := w.Pass(ctx); err != nil && ctx.Err() == nil {
+		if err := w.pass(ctx, func(replicas replicaReader) {
+			if !w.auditing.TryLock() {
+				return
+			}
+			audit.Go(func() {
+				defer w.auditing.Unlock()
+				w.runAudit(ctx, replicas)
+			})
+		}); err != nil && ctx.Err() == nil {
 			w.Log.WarnContext(ctx, "certified frontier waiting", "err", err)
 		}
 		select {
@@ -93,6 +105,15 @@ func (w *FrontierWorker) Run(ctx context.Context) error {
 
 // Pass runs one pass and, at debug level, logs how long each step took (bft-core#728 trace: whether failing passes keep the journal store busy).
 func (w *FrontierWorker) Pass(ctx context.Context) error {
+	return w.pass(ctx, func(replicas replicaReader) {
+		if w.auditing.TryLock() {
+			defer w.auditing.Unlock()
+			w.runAudit(ctx, replicas)
+		}
+	})
+}
+
+func (w *FrontierWorker) pass(ctx context.Context, scheduleAudit func(replicaReader)) error {
 	start, last := time.Now(), time.Now()
 	var steps []slog.Attr
 	mark := func(name string) {
@@ -100,7 +121,10 @@ func (w *FrontierWorker) Pass(ctx context.Context) error {
 		steps = append(steps, slog.Duration(name, now.Sub(last)))
 		last = now
 	}
-	err := w.pass(ctx, mark)
+	replicas, err := w.coveragePass(ctx, mark)
+	if replicas.host != nil && ctx.Err() == nil {
+		scheduleAudit(replicas)
+	}
 	if w.Log != nil {
 		attrs := append([]slog.Attr{slog.Duration("total", time.Since(start))}, steps...)
 		if err != nil {
@@ -123,26 +147,22 @@ func (w *FrontierWorker) configValid() bool {
 	return w.Journal != nil && w.Archive != nil && validReplicas(w.Replicas) && (w.PolicyDigest != ([32]byte{}) || len(w.Replicas) == 2)
 }
 
-func (w *FrontierWorker) pass(ctx context.Context, mark func(string)) error {
+func (w *FrontierWorker) coveragePass(ctx context.Context, mark func(string)) (replicaReader, error) {
 	w.advancing.Lock()
 	defer w.advancing.Unlock()
 	if err := w.syncPolicy(ctx); err != nil {
-		return err
+		return replicaReader{}, err
 	}
 	mark("policy")
 	if !w.configValid() {
-		return ErrConfig
+		return replicaReader{}, ErrConfig
 	}
+	err := w.advance(ctx, mark, passCoverage, true)
 	if err := w.migrate(ctx); err != nil && w.Log != nil && ctx.Err() == nil {
 		w.Log.WarnContext(ctx, "archive policy migration waiting: retained replicas stay required holders", "err", err)
 	}
 	mark("migrate")
-	err := w.audit(ctx)
-	mark("audit")
-	if err != nil {
-		return err
-	}
-	return w.advance(ctx, mark, passCoverage, true)
+	return w.replicaReader(), err
 }
 
 // ErrFrontierBusy is what AdvancePage returns when the worker holds the advance lock: the page's optional advance does not wait for it.
@@ -192,7 +212,7 @@ func (w *FrontierWorker) AdvancePage(ctx context.Context, max int) error {
 	return w.advanceLocked(ctx, max)
 }
 
-// Advance covers and prunes up to max consecutive certified blocks above the frontier, as a pass does after its audit, under the same
+// Advance covers and prunes up to max consecutive certified blocks above the frontier, as a pass does, under the same
 // rules: each block at or below local execution finality, retained receipt-complete in the local archive, and read back verified from
 // two replicas. A long catch-up (#769) calls it after each admitted page so that the journal stays inside its limits. It does not
 // advance past a block it cannot cover; that is not an error unless no block is covered and the first one is missing.
@@ -473,74 +493,28 @@ func (w *FrontierWorker) holders(availability ReplicaAvailability, q archive.Req
 	return [2]int{}, fmt.Errorf("%w: %d of %d archive replicas hold a verified copy, two required", frontier.ErrAcknowledgment, len(found), len(w.Replicas))
 }
 
-// One bounded page per pass audits every committed promise within minutes at
-// the default cadence. A surviving verified copy repairs a missing local or
-// replica copy before further frontier advancement.
-func (w *FrontierWorker) audit(ctx context.Context) error {
-	if w.Host == nil {
-		return nil
-	} // tests inject the journal's availability adapter
-	current, err := w.Journal.LoadFrontier(ctx, w.Context, w.Limits)
-	if err != nil {
-		return err
-	}
-	if current.Anchor == nil {
-		return nil
-	}
-	if current.CoverageBase == nil {
-		return configuredprogress.ErrUntrusted
-	}
-	baseHeight := current.CoverageBase.Height
-	if w.auditCursor < baseHeight {
-		w.auditCursor = baseHeight
-	}
-	// At a two-second cadence there are 43,200 passes per day. Scale the
-	// bounded page count with promised history so a full sweep stays within
-	// that interval as the chain grows.
-	quota := int((current.Anchor.Height + 43199) / 43200)
-	if quota < 4 {
-		quota = 4
-	}
-	availability := ReplicaAvailability{Context: ctx, Host: w.Host, Replicas: w.readable(), Limits: w.TransportLimits}
-	binding := CertifiedBinding{Context: w.Context, Subject: w.Subject}
-	down := make(map[peer.ID]bool)
-	for quota > 0 {
-		pageLimit := quota
-		if pageLimit > 64 {
-			pageLimit = 64
-		}
-		page, err := w.Journal.LoadCoverage(ctx, w.Context, w.Limits, w.auditCursor, pageLimit)
-		if err != nil {
-			return err
-		}
-		if len(page) == 0 {
-			w.auditCursor = baseHeight
-			return nil
-		}
-		for _, r := range page {
-			// the promise names an exact manifest: the local copy is that representation, which may be a variant object (bft-core#876)
-			rec, err := w.promisedMaterial(ctx, binding, r)
-			if err != nil {
-				return err
-			}
-			if w.ensureCopies(ctx, availability, down, r, rec, true) < replicaCopies {
-				return frontier.ErrUnavailable
-			}
-			w.auditCursor = r.Height
-		}
-		quota -= len(page)
-	}
-	return nil
+// replicaReader is a snapshot of the replica sets under the advance lock. Audit reads and
+// repairs existing promises outside that lock, while coverage can adopt another policy.
+type replicaReader struct {
+	store              *archive.Store
+	host               shardnode.EvidenceHost
+	limits             Limits
+	replicas, retained []peer.ID
+}
+
+func (w *FrontierWorker) replicaReader() replicaReader {
+	return replicaReader{store: w.Archive, host: w.Host, limits: w.TransportLimits,
+		replicas: slices.Clone(w.Replicas), retained: slices.Clone(w.retained)}
 }
 
 // promisedMaterial is the exact representation a promise names: the local copy, else one read back from a current or retained replica
 // and verified against the certified binding, which then restores the local copy.
-func (w *FrontierWorker) promisedMaterial(ctx context.Context, binding CertifiedBinding, r frontier.Record) (*archive.Record, error) {
-	rec, err := w.Archive.GetExact(r.Subject, r.Acks[0].ManifestDigest)
+func (rdr replicaReader) promisedMaterial(ctx context.Context, binding CertifiedBinding, r frontier.Record) (*archive.Record, error) {
+	rec, err := rdr.store.GetExact(r.Subject, r.Acks[0].ManifestDigest)
 	if err != nil {
 		verified := false
-		for _, id := range w.readable() {
-			rec, err = readReplica(ctx, w.Host, id, r.Subject, r.Acks[0].ManifestDigest, w.TransportLimits)
+		for _, id := range rdr.readable() {
+			rec, err = readReplica(ctx, rdr.host, id, r.Subject, r.Acks[0].ManifestDigest, rdr.limits)
 			if err == nil && binding.VerifyCertified(r, rec) == nil {
 				verified = true
 				break
@@ -549,7 +523,7 @@ func (w *FrontierWorker) promisedMaterial(ctx context.Context, binding Certified
 		if !verified {
 			return nil, frontier.ErrUnavailable
 		}
-		if err := putExact(w.Archive, r.Subject, rec); err != nil {
+		if err := putExact(rdr.store, r.Subject, rec); err != nil {
 			return nil, err
 		}
 	}
@@ -561,9 +535,9 @@ func (w *FrontierWorker) promisedMaterial(ctx context.Context, binding Certified
 }
 
 // readable is the current replicas, then the retained holders of earlier policies.
-func (w *FrontierWorker) readable() []peer.ID {
-	out := slices.Clone(w.Replicas)
-	for _, id := range w.retained {
+func (rdr replicaReader) readable() []peer.ID {
+	out := slices.Clone(rdr.replicas)
+	for _, id := range rdr.retained {
 		if !slices.Contains(out, id) {
 			out = append(out, id)
 		}
@@ -577,18 +551,18 @@ func (w *FrontierWorker) readable() []peer.ID {
 // down collects the replicas that failed both the read and the rewrite, for the rest of the pass. A retired replica (dropped, or outside
 // the configured set) is neither verified nor repaired. With retained set, a retained holder of an earlier policy that still serves the
 // exact copy counts as well (it is read, never written): the promise keeps two copies across a switch until the current replicas hold them.
-func (w *FrontierWorker) ensureCopies(ctx context.Context, availability ReplicaAvailability, down map[peer.ID]bool, r frontier.Record, rec *archive.Record, retained bool) int {
+func (rdr replicaReader) ensureCopies(ctx context.Context, availability ReplicaAvailability, down map[peer.ID]bool, r frontier.Record, rec *archive.Record, retained bool) int {
 	ackers := make(map[peer.ID]bool, len(r.Acks))
 	var order []peer.ID
 	for _, ack := range r.Acks {
-		for _, configured := range w.Replicas {
+		for _, configured := range rdr.replicas {
 			if !ack.Dropped() && configured.String() == ack.Replica {
 				ackers[configured] = true
 				order = append(order, configured)
 			}
 		}
 	}
-	for _, configured := range w.Replicas {
+	for _, configured := range rdr.replicas {
 		if !ackers[configured] {
 			order = append(order, configured)
 		}
@@ -599,18 +573,18 @@ func (w *FrontierWorker) ensureCopies(ctx context.Context, availability ReplicaA
 			continue
 		}
 		if availability.VerifyAvailable(id.String(), r.Subject, r.Acks[0].ManifestDigest) != nil &&
-			PutAndReadBack(ctx, w.Host, id, r.Subject, rec, w.TransportLimits) != nil {
+			PutAndReadBack(ctx, rdr.host, id, r.Subject, rec, rdr.limits) != nil {
 			down[id] = true // neither a read nor a rewrite worked: a stopped peer costs one dial per pass, not one per position
 			continue
 		}
 		copies++
 	}
 	if retained {
-		for _, id := range w.retained {
+		for _, id := range rdr.retained {
 			if copies >= replicaCopies {
 				break
 			}
-			if down[id] || slices.Contains(w.Replicas, id) {
+			if down[id] || slices.Contains(rdr.replicas, id) {
 				continue
 			}
 			if availability.VerifyAvailable(id.String(), r.Subject, r.Acks[0].ManifestDigest) != nil {

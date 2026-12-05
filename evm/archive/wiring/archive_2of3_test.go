@@ -154,10 +154,9 @@ func TestFrontierAuditMakesUpForAStoppedAcknowledger(t *testing.T) {
 	require.NoError(t, one.worker.Pass(context.Background()))
 	require.NotNil(t, one.anchor(t))
 	one.stop(t, 1)
-	require.NoError(t, one.worker.audit(context.Background()), "one stopped replica: the other two still hold a verified copy")
+	require.NoError(t, one.worker.audit(context.Background(), one.worker.replicaReader(), nil), "one stopped replica: the other two still hold a verified copy")
 	one.stop(t, 2)
-	one.worker.auditCursor = 0 // the previous audit swept the whole short history
-	require.ErrorIs(t, one.worker.audit(context.Background()), frontier.ErrUnavailable)
+	require.ErrorIs(t, one.worker.audit(context.Background(), one.worker.replicaReader(), nil), frontier.ErrUnavailable)
 }
 
 func TestValidReplicas(t *testing.T) {

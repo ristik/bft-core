@@ -15,7 +15,7 @@ import (
 )
 
 // migrationPage is how many promised positions one pass verifies on the current replicas after a policy switch (bft-core#1030). The
-// regular audit sweeps the whole history once a day; a migration releases a retired machine, so it runs as fast as one bounded page
+// regular audit sweeps the whole history within its time budget; a migration releases a retired machine, so it runs as fast as one bounded page
 // per pass allows (32 positions a second at the two-second cadence).
 const migrationPage = 64
 
@@ -136,19 +136,20 @@ func (w *FrontierWorker) migrate(ctx context.Context) error {
 			through = m.Since // nothing is promised above the verified height (or the coverage base) up to the switch
 		}
 		binding := CertifiedBinding{Context: w.Context, Subject: w.Subject}
-		availability := ReplicaAvailability{Context: ctx, Host: w.Host, Replicas: w.readable(), Limits: w.TransportLimits}
+		reader := w.replicaReader()
+		availability := ReplicaAvailability{Context: ctx, Host: w.Host, Replicas: reader.readable(), Limits: w.TransportLimits}
 		down := make(map[peer.ID]bool)
 		for _, r := range page {
 			if r.Height > m.Since {
 				through = m.Since
 				break
 			}
-			rec, err := w.promisedMaterial(ctx, binding, r)
+			rec, err := reader.promisedMaterial(ctx, binding, r)
 			if err != nil {
 				stopped = fmt.Errorf("height %d: %w", r.Height, err)
 				break
 			}
-			if n := w.ensureCopies(ctx, availability, down, r, rec, false); n < replicaCopies {
+			if n := reader.ensureCopies(ctx, availability, down, r, rec, false); n < replicaCopies {
 				stopped = fmt.Errorf("%w: height %d: %d of %d current replicas hold a verified copy, two required", frontier.ErrAcknowledgment, r.Height, n, len(w.Replicas))
 				break
 			}

@@ -113,6 +113,7 @@ type Store struct {
 	vm         verifyMemo   // successful certificate verifications of the loads, see verifymemo.go
 	jc         journalCache // the last full journal load and its sampler, see journal_cache.go
 	jix        journalIndex // derived data of the journal records, see journal_index.go
+	audit      archiveAuditStorage
 }
 
 // frontierP is the frontier policy in force, nil until EnableFrontier. Every operation reads it once, so a policy switch never mixes two
@@ -178,7 +179,7 @@ func OpenConfiguredV2(path string, s Settings) (*Store, error) {
 func (s *Store) Close() error {
 	s.jc.disabled.Store(true) // no new sampler, and wait for the one that may be running before the database goes away
 	s.jc.wg.Wait()
-	return s.db.Close()
+	return errors.Join(s.audit.close(), s.db.Close())
 }
 
 // SetFaultHook installs a hook called at the named points of durable operations (crash-cut tests): an error from it fails the operation there. Not for production use.

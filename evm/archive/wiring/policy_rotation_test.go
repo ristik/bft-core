@@ -258,7 +258,7 @@ func TestRetainedHolderCoversThePromiseUntilTheReplacementCatchesUp(t *testing.T
 	snap := x.frontier(t)
 	require.Equal(t, uint64(4), snap.Anchor.Height, "nothing is covered by fewer than two copies")
 	require.True(t, snap.Anchor.Migrated(), "the anchor is historical evidence of the old policy")
-	require.NoError(t, x.worker.audit(context.Background()), "the promised history keeps two copies: the staying replica and the retained one")
+	require.NoError(t, x.worker.audit(context.Background(), x.worker.replicaReader(), nil), "the promised history keeps two copies: the staying replica and the retained one")
 	m := x.migration(t)
 	require.False(t, m.Complete())
 	require.Equal(t, []string{x.peers[1].String()}, m.Retained)
@@ -270,7 +270,6 @@ func TestRetainedHolderCoversThePromiseUntilTheReplacementCatchesUp(t *testing.T
 	x.passUntil(t, "the migration completes", x.complete(t))
 	require.False(t, x.policy.Holder(x.peers[1]))
 	x.stop(t, 1) // the retired machine is powered off
-	x.worker.auditCursor = 0
 	require.NoError(t, x.worker.Pass(context.Background()), "the promise no longer depends on the retired replica")
 }
 
@@ -353,7 +352,6 @@ func TestRestartWithOldPolicyRecordsAndZeroOverlap(t *testing.T) {
 	x.passUntil(t, "the history moves to the new replicas", x.complete(t))
 	x.stop(t, 0)
 	x.stop(t, 1)
-	x.worker.auditCursor = 0
 	require.NoError(t, x.worker.Pass(ctx))
 }
 

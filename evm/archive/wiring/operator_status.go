@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"time"
 
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rlp"
@@ -77,17 +78,18 @@ type AuthorityReport struct {
 }
 
 type OperatorStatus struct {
-	CurrentRootEpoch  uint64           `json:"currentRootEpoch"`
-	ActivatedHandoffs []uint64         `json:"activatedHandoffs"`
-	Journal           JournalUsage     `json:"journal"`
-	CertifiedTip      *BlockPin        `json:"certifiedTip,omitempty"`
-	PruneFrontier     *BlockPin        `json:"pruneFrontier,omitempty"`
-	RestoreBase       *BlockPin        `json:"restoreBase,omitempty"`
-	LatestLocalV2     *BlockPin        `json:"latestLocalV2Archive,omitempty"`
-	Replicas          []ReplicaReport  `json:"replicas"`
-	Archive           ArchiveHealth    `json:"archive"`
-	Authority         *AuthorityReport `json:"authority,omitempty"`
-	Policy            *PolicyReport    `json:"archivePolicy,omitempty"`
+	CurrentRootEpoch  uint64              `json:"currentRootEpoch"`
+	ActivatedHandoffs []uint64            `json:"activatedHandoffs"`
+	Journal           JournalUsage        `json:"journal"`
+	CertifiedTip      *BlockPin           `json:"certifiedTip,omitempty"`
+	PruneFrontier     *BlockPin           `json:"pruneFrontier,omitempty"`
+	RestoreBase       *BlockPin           `json:"restoreBase,omitempty"`
+	LatestLocalV2     *BlockPin           `json:"latestLocalV2Archive,omitempty"`
+	Replicas          []ReplicaReport     `json:"replicas"`
+	Archive           ArchiveHealth       `json:"archive"`
+	Authority         *AuthorityReport    `json:"authority,omitempty"`
+	Policy            *PolicyReport       `json:"archivePolicy,omitempty"`
+	ArchiveAudit      *ArchiveAuditStatus `json:"archiveAudit,omitempty"`
 }
 
 // PolicyReport is the archive replica policy in force and its migration (bft-core#1030). A retired machine that is a retained holder
@@ -151,6 +153,10 @@ func ReadOperatorStatus(ctx context.Context, journal *configuredprogress.Store, 
 		out.PruneFrontier = &BlockPin{Height: a.Height, Hash: fmt.Sprintf("0x%x", a.Subject.BlockHash),
 			StateRoot: fmt.Sprintf("0x%x", a.StateRoot), RootEpoch: a.Epoch, RootRound: a.Round}
 		out.CertifiedTip = cloneHigherPin(out.CertifiedTip, out.PruneFrontier)
+		out.ArchiveAudit, err = archiveAuditStatus(journal, *image.Frontier, time.Now())
+		if err != nil {
+			out.ArchiveAudit = &ArchiveAuditStatus{Error: err.Error()}
+		}
 	}
 	if image.RestoreBase != nil {
 		a := image.RestoreBase

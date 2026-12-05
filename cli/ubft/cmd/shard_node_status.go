@@ -172,6 +172,17 @@ func operatorStatusSummary(s archivewiring.OperatorStatus) string {
 			fmt.Fprintf(&b, "; JOURNAL AT %d%% OF ITS LIMIT", a.JournalPercent)
 		}
 	}
+	if audit := s.ArchiveAudit; audit != nil {
+		if audit.Error != "" {
+			fmt.Fprintf(&b, "; archive audit unavailable (%s)", audit.Error)
+		} else {
+			age := "no prior audit"
+			if audit.OldestUncheckedAgeSeconds != nil {
+				age = fmt.Sprintf("%ds", *audit.OldestUncheckedAgeSeconds)
+			}
+			fmt.Fprintf(&b, "; archive audit oldest unchecked h=%d age=%s", audit.OldestUncheckedHeight, age)
+		}
+	}
 	if s.Authority != nil {
 		if s.Authority.Reachable {
 			if s.Authority.RootEpoch == 0 {
