@@ -396,6 +396,7 @@ class ValidatorContainer(unittest.TestCase):
         without it fetches the same authenticated file on its next start; a release without the list still bootstraps."""
         def release(with_list):
             files = {name: f'{name} bytes'.encode() for name in validator.FILES}
+            files['manifest.json'] = b'{"utb":{"genesis_id":"0xpin"}}'
             files['seed/manifest.json'] = b'{}'
             if with_list:
                 files['retired-root-keys.json'] = b'{"format":"unicity-retired-root-keys/1","keyHashes":[]}'
