@@ -262,6 +262,10 @@ def write_monitoring(out, validators):
     monitoring = out/'monitoring'
     monitoring.mkdir()
     shutil.copyfile(HERE/'monitoring'/STORAGE_ALERTS, monitoring/STORAGE_ALERTS)
+    liveness = monitoring/'liveness'
+    liveness.mkdir()
+    for name in ('liveness_watch.py', 'handoff_ops.py', 'operator_rpc.py', 'utb_protocol.py'):
+        shutil.copyfile(HERE/name, liveness/name)
     # The relay serves the root and shard metrics without exposing their loopback operator listeners.
     targets = [{'targets':[f'pod{i}:9102'],'labels':{'validator':str(i)}} for i in range(1, validators+1)]
     jobs = [{'job_name':job,'metrics_path':f'/{job}/metrics','static_configs':targets} for job in ('root','shard')]

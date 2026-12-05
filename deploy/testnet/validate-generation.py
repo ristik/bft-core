@@ -45,6 +45,12 @@ def flags_ok(generation):
     utb_protocol.check_compose(compose, pin, manifest['validators'])
     errors=ubft_flags.check(a.ubft.resolve(),[compose])
     assert not errors,'; '.join(errors)
+
+def liveness_ok(generation):
+    directory = generation/'monitoring/liveness'
+    subprocess.run([sys.executable, '-E', '-B', 'liveness_watch.py', '--help'],
+                   cwd=directory, check=True, stdout=subprocess.DEVNULL, timeout=10)
+
 if a.generation:
     import importlib.util
     g = a.generation.resolve()
@@ -58,6 +64,8 @@ if a.generation:
     for name, digest in manifest['config_sha256'].items():
         assert hashlib.sha256((g / 'network' / name).read_bytes()).hexdigest() == digest, name
     flags_ok(g)
+    if (g/'monitoring/liveness').exists():  # older generations shipped the watcher via the operator checkout only
+        liveness_ok(g)
     print(json.dumps(probe.validate_vr(g, a.ubft.resolve(), manifest), indent=2))
     sys.exit()
 with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
@@ -75,6 +83,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
             '--offline-validation','--first-generation','--captcha-sitekey','fixture','--captcha-secret-file',str(base/'captcha'),'--block-interval-ms','0',utb_flag],check=True,stdout=subprocess.DEVNULL)
         subprocess.run(['docker','compose','-f',str(generation/'compose.yaml'),'--profile','OFFLINE-VALIDATION-DO-NOT-START','config','--quiet'],check=True)
         flags_ok(generation)
+        liveness_ok(generation)
         if utb_flag == '--utb':
             utb_protocol.check_manifest(a.ubft.resolve(), generation/'network')
         if a.check_prometheus:
@@ -140,6 +149,7 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
             check=True,stdout=subprocess.DEVNULL)
         subprocess.run(['docker','compose','-f',str(generation/'compose.yaml'),'--profile','OFFLINE-VALIDATION-DO-NOT-START','config','--quiet'],check=True)
         flags_ok(generation)
+        liveness_ok(generation)
         spec=importlib.util.spec_from_file_location('pos_probe',HERE/'validate-pos.py')
         probe=importlib.util.module_from_spec(spec);spec.loader.exec_module(probe)
         print(json.dumps(probe.validate(generation,a.ubft.resolve(),a.keygen.resolve()),indent=2))
