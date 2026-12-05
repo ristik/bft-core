@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"fmt"
 	"io"
 	"maps"
@@ -21,6 +22,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -137,6 +139,48 @@ func TestValidatorProgressOpensRootSnapshotsReadOnly(t *testing.T) {
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
+}
+
+func TestValidatorProgressReadsRootCutAfterTimeout(t *testing.T) {
+	const network, epoch = 5, 2
+	control := &handoffstate.ControlState{Network: network, Epoch: epoch, Phase: "idle", PredecessorBodyID: make([]byte, 32)}
+	tree, _, err := (storage.ShardStates{Control: control}).UnicityTree(crypto.SHA256)
+	require.NoError(t, err)
+	path, err := tree.Certificate(handoffstate.D4ControlPartition)
+	require.NoError(t, err)
+	root := tree.RootHash()
+	cfg := votesig.Config{Scheme: votesig.SchemeDomainBound, Network: network, Genesis: [32]byte{1}}
+	qcFor := func(round, parent uint64, stateRoot []byte, seal *types.UnicitySeal) *rctypes.QuorumCert {
+		t.Helper()
+		info := &rctypes.RoundInfo{Version: 1, Epoch: epoch, RoundNumber: round, ParentRoundNumber: parent,
+			Timestamp: round, CurrentRootHash: stateRoot}
+		hash, err := cfg.VoteInfoHash(votesig.VoteInfo{Epoch: epoch, Round: round, Parent: parent, Timestamp: round, Exec: [32]byte(stateRoot)})
+		require.NoError(t, err)
+		seal.PreviousHash = hash[:]
+		_, _, commits, err := rctypes.DomainBoundStatement(cfg, info, seal, false)
+		require.NoError(t, err)
+		require.Equal(t, round == 13, commits)
+		return &rctypes.QuorumCert{Scheme: cfg.Scheme, VoteInfo: info, LedgerCommitInfo: seal}
+	}
+	// Round 11 timed out. The round-12 QC votes on a child of round 10 and
+	// carries no commit. The round-13 QC is the one that commits round 12.
+	cut := storage.CutEntry{Key: storage.CutKey{Network: network, Epoch: epoch, Round: 12, TreeRoot: [32]byte(root)},
+		Cut: storage.DurableCut{Control: control, Path: path,
+			Qc: qcFor(12, 10, root, &types.UnicitySeal{Version: 1}),
+			CommitQc: qcFor(13, 12, bytes.Repeat([]byte{2}, 32), &types.UnicitySeal{Version: 1, NetworkID: network,
+				Epoch: epoch, RootChainRoundNumber: 12, Timestamp: 12, Hash: root})}}
+	snapshot := filepath.Join(t.TempDir(), "root.db")
+	db, err := storage.NewBoltStorage(snapshot)
+	require.NoError(t, err)
+	writeErr := db.PutCut(cut)
+	require.NoError(t, db.Close())
+	require.NoError(t, writeErr)
+
+	trust := &types.RootTrustBaseV2{NetworkID: network, Epoch: epoch, EpochStart: 10}
+	report := validatorProgressReport{Epochs: []progressEpoch{{Epoch: epoch, Start: trust.EpochStart}}}
+	require.NoError(t, report.readRoot(t.Context(), snapshot, []*types.RootTrustBaseV2{trust}))
+	cut.Cut.CommitQc.LedgerCommitInfo.NetworkID = 0
+	require.Error(t, verifyProgressCut(cut, trust), "the seal committing the cut must name its network")
 }
 
 type progressClosedWriter struct{}

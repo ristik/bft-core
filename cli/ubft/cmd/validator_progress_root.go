@@ -88,7 +88,7 @@ func progressRootLeaderHead(ctx context.Context, db storage.BoltDB, root *storag
 }
 
 func verifyProgressRootState(round uint64, qc *rctypes.QuorumCert, state storage.ShardStates, e *types.RootTrustBaseV2) error {
-	if err := checkProgressQC(qc, e); err != nil {
+	if err := checkProgressQC(qc, e, true); err != nil {
 		return err
 	}
 	tree, _, err := state.UnicityTree(crypto.SHA256)
@@ -103,8 +103,9 @@ func verifyProgressRootState(round uint64, qc *rctypes.QuorumCert, state storage
 
 // The offline database is trusted. Check the structure and links used by the
 // scan without trying to infer a certificate's signing rules from its wire data.
-func checkProgressQC(qc *rctypes.QuorumCert, e *types.RootTrustBaseV2) error {
-	if qc == nil || qc.VoteInfo == nil || qc.LedgerCommitInfo == nil || qc.VoteInfo.Epoch != e.Epoch || qc.LedgerCommitInfo.NetworkID != e.NetworkID {
+func checkProgressQC(qc *rctypes.QuorumCert, e *types.RootTrustBaseV2, committingSeal bool) error {
+	if qc == nil || qc.VoteInfo == nil || qc.LedgerCommitInfo == nil || qc.VoteInfo.Epoch != e.Epoch ||
+		(committingSeal && qc.LedgerCommitInfo.NetworkID != e.NetworkID) {
 		return fmt.Errorf("missing or out-of-epoch root certificate for epoch %d", e.Epoch)
 	}
 	return nil
@@ -115,10 +116,11 @@ func verifyProgressCut(c storage.CutEntry, e *types.RootTrustBaseV2) error {
 		return err
 	}
 	q, commit := c.Cut.Qc, c.Cut.CommitQc
-	if err := checkProgressQC(commit, e); err != nil {
+	if err := checkProgressQC(commit, e, true); err != nil {
 		return err
 	}
-	if err := checkProgressQC(q, e); err != nil {
+	// The cut's own QC can carry a non-committing seal with network ID zero.
+	if err := checkProgressQC(q, e, false); err != nil {
 		return err
 	}
 	if q.GetRound() != c.Key.Round || commit.GetParentRound() != c.Key.Round ||
