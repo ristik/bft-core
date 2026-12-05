@@ -64,6 +64,17 @@ func TestFrontierProxyKeepsTheHandoffStoreCapabilities(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte{5, 5}, checkpoint)
 
+	// the output of a final handoff record, staged by branch
+	outputs, ok := proxy.(interface {
+		StageHandoffOutput(uint64, []byte, []byte) error
+		HandoffOutput(uint64) ([]byte, error)
+	})
+	require.True(t, ok)
+	require.NoError(t, outputs.StageHandoffOutput(3, bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)))
+	output, err := outputs.HandoffOutput(3)
+	require.NoError(t, err)
+	require.Nil(t, output, "staged, not promoted")
+
 	_, ok = proxy.(interface {
 		InstallEpochAnchorRoot(*storage.ExecutedBlock, *drctypes.EpochAnchor) error
 	})
