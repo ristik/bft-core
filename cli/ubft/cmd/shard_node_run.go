@@ -1883,6 +1883,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		if loadErr != nil {
 			return fmt.Errorf("verifying execution journal: %w", loadErr)
 		}
+		registerJournalMonitoring(monitoring.New(flags.observe.PrometheusRegisterer()), limits.Candidates, limits.Observations, limits.Bytes, journalStore.JournalUsage)
 		progress, _, loadErr := journalStore.Load(ctx, journalCtx)
 		if loadErr != nil {
 			return fmt.Errorf("loading execution progress: %w", loadErr)
@@ -2000,6 +2001,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				_ = metrics.Close()
 				return e
 			}
+			monitoring.New(flags.observe.PrometheusRegisterer()).GaugeFunc("unicity_archive_unverified_replicas",
+				"Configured replicas with no verified publication read-back since startup or a failed latest publication attempt.",
+				func() float64 { return float64(publisher.UnverifiedReplicas()) })
 			archiveCtx, cancelArchive := context.WithCancel(ctx)
 			archiveDone := make(chan struct{})
 			go func() { defer close(archiveDone); _ = publisher.Run(archiveCtx) }()
