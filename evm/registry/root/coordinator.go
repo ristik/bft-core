@@ -308,6 +308,14 @@ func (v *Coordinator) memberRun(ctx context.Context) {
 	}
 }
 
+// prepared is the service's prepared plan; a coordinator that has not started has none.
+func (v *Coordinator) prepared() (vrschedule.PreparePlan, bool) {
+	if v.svc == nil {
+		return vrschedule.PreparePlan{}, false
+	}
+	return v.svc.Prepared()
+}
+
 // onExecuted queues VR's output at an executed block's certified EVM state for prefetching (never blocking consensus).
 func (v *Coordinator) onExecuted(b *storage.ExecutedBlock) {
 	if b == nil || b.BlockData == nil {
@@ -317,7 +325,7 @@ func (v *Coordinator) onExecuted(b *storage.ExecutedBlock) {
 	if si == nil || si.IR == nil || len(si.IR.BlockHash) != 32 || len(si.IR.Hash) != 32 {
 		return
 	}
-	if p, ok := v.svc.Prepared(); ok && p.Body.Config.Derived() {
+	if p, ok := v.prepared(); ok && p.Body.Config.Derived() {
 		// a leader orders the Prepare with the witness at its parent's certified EVM state, so the witness is fetched as soon as that state is known
 		go v.fetchWitness(context.Background(), [32]byte(si.IR.BlockHash), [32]byte(si.IR.Hash), p)
 	}
