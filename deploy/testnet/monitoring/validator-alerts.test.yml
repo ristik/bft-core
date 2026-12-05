@@ -2,6 +2,7 @@
 # threshold-boundary, retired and reset series staying quiet. Run: promtool test rules validator-alerts.test.yml
 rule_files:
   - validator-alerts.yml
+  - validator-storage-alerts.yml
 evaluation_interval: 5s
 tests:
   - interval: 15s
@@ -856,3 +857,26 @@ tests:
               summary: 'The root evidence journal is at least 80 percent full.'
               description: 'The encoded evidence journal on validator 1 has used 80% of its budget.'
               runbook: docs/operations/monitoring/runbooks.md#unicityrootevidencejournalnearcap
+  - interval: 15s
+    input_series:
+      - series: 'unicity_shard_journal_headroom_ratio{job="shard",instance="b",validator="2",resource="candidates"}'
+        values: '0.26x12 0.25 0.20 0.14 0.08 0.02 0'
+      - series: 'unicity_shard_journal_headroom_ratio{job="shard",instance="b",validator="2",resource="bytes"}'
+        values: '0.50x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: UnicityShardJournalLowHeadroom
+        exp_alerts: []
+      - eval_time: 3m15s
+        alertname: UnicityShardJournalLowHeadroom
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: shard
+              instance: b
+              validator: '2'
+              resource: candidates
+            exp_annotations:
+              summary: 'The hot shard journal has at most 25 percent headroom.'
+              description: 'Validator 2 has 25% of its journal candidates limit left.'
+              runbook: docs/operations/monitoring/runbooks.md#unicityshardjournallowheadroom

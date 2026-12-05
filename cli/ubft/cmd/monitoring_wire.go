@@ -7,11 +7,13 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	"github.com/unicitynetwork/bft-core/monitoring"
 )
 
@@ -43,6 +45,38 @@ func registerRootMonitoring(ctx context.Context, flags *rootNodeRunFlags, log *s
 	}
 	peers := monitoring.RegisterPeers(mon, log, host.Network(), host.ID(), monitoring.PeerSet{Network: "root", Expected: func() []peer.ID { return cm.Validators() }})
 	go peers.Watch(ctx, peersWatchEvery, peersWatchGrace)
+}
+
+func registerJournalMonitoring(mon *monitoring.Registry, limits configuredprogress.JournalLimits, read func() (int, int, int64, error)) {
+	mon.Collector(&journalHeadroomCollector{limits: limits, read: read,
+		desc: prometheus.NewDesc("unicity_shard_journal_headroom_ratio",
+			"Fraction remaining before the hot execution journal's logical limit for each resource.", []string{"resource"}, nil)})
+}
+
+type journalHeadroomCollector struct {
+	limits configuredprogress.JournalLimits
+	read   func() (int, int, int64, error)
+	desc   *prometheus.Desc
+}
+
+func (c *journalHeadroomCollector) Describe(ch chan<- *prometheus.Desc) { ch <- c.desc }
+
+func (c *journalHeadroomCollector) Collect(ch chan<- prometheus.Metric) {
+	candidates, observations, size, err := c.read()
+	for _, resource := range []struct {
+		name        string
+		used, limit int64
+	}{
+		{"candidates", int64(candidates), int64(c.limits.Candidates)},
+		{"observations", int64(observations), int64(c.limits.Observations)},
+		{"bytes", size, c.limits.Bytes},
+	} {
+		ratio := math.NaN()
+		if err == nil && resource.limit > 0 {
+			ratio = float64(max(0, resource.limit-resource.used)) / float64(resource.limit)
+		}
+		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, ratio, resource.name)
+	}
 }
 
 func registerRootObservationMonitoring(mon *monitoring.Registry, store storage.BoltDB) {

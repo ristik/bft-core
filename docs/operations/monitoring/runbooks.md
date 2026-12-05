@@ -1,6 +1,6 @@
 # Validator runbooks (handbook draft)
 
-Status: VT-12 (bft-core#1152), a draft for the validator handbook (VT-13). One section per alert of `deploy/testnet/monitoring/validator-alerts.yml`; the alert's `runbook` annotation links here. `TestAlertRunbooks` fails when an alert has no section.
+Status for VT-12 (bft-core#1152). The `runbook` annotations in `deploy/testnet/monitoring/validator-alerts.yml` and `validator-storage-alerts.yml` link to the sections below. `TestAlertRunbooks` fails when an alert has no section.
 
 Common first steps, for every alert:
 
@@ -243,7 +243,17 @@ Severity: warning.
 
 **Confirm.** Check the shard's operator status for the replica ID and transfer error. Check the prune frontier and the replica's archive logs and disk space. Two verified copies of the exact record are required for pruning.
 
-**Fix.** Restore replica connectivity or archive storage and watch read-backs recover. If coverage stops, grow the journal volume before its limits are reached and preserve the verified copies while repairing replicas.
+**Fix.** Restore replica connectivity or archive storage and watch read-backs recover. Preserve the verified copies while repairing replicas. If coverage stops, check the hot journal's logical headroom and follow [the journal runbook](#unicityshardjournallowheadroom).
+
+## UnicityShardJournalLowHeadroom
+
+Severity: warning.
+
+**What it means.** The hot execution journal has at most 25 percent left against its candidate, observation or encoded byte limit. The alert is evaluated every 15 seconds. At one retained candidate per second, the compact 256-candidate journal has about 64 seconds of headroom at the threshold.
+
+**Confirm.** Read the alert's `resource` label and check `unicity_shard_journal_headroom_ratio`. Compare operator status with the prune frontier and the replica read-backs. Physical disk space is a separate limit.
+
+**Fix.** Restore archive publication and two verified replica copies so the frontier can advance and prune the hot journal. Preserve the journal and signing state. The logical limits are fixed when the journal is initialized. Growing its volume only adds disk space. To change limits, use the supported restore procedure into a fresh journal with the desired settings. [Archive recovery](../validator-handbook.md#recover-from-an-archive-gap-above-the-catch-up-limit)
 
 ## UnicityAuthorityFaulted
 

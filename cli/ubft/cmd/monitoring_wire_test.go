@@ -11,6 +11,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
+	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 	evidencefixture "github.com/unicitynetwork/bft-core/internal/testutils/evidence"
 	"github.com/unicitynetwork/bft-core/monitoring"
 )
@@ -41,6 +42,29 @@ func TestRootObservationBacklogMetric(t *testing.T) {
 	require.InDelta(t, time.Since(time.Unix(int64(newer.RootUCTime), 0)).Seconds(), age(), 1)
 	require.NoError(t, db.AckObservation(newer.ID(), [32]byte{}))
 	require.Zero(t, age())
+}
+
+func TestShardJournalHeadroomMetric(t *testing.T) {
+	registry := prometheus.NewRegistry()
+	reads := 0
+	registerJournalMonitoring(monitoring.New(registry),
+		configuredprogress.JournalLimits{Candidates: 256, Observations: 512, Bytes: 64 << 20},
+		func() (int, int, int64, error) {
+			reads++
+			return 192, 256, 8 << 20, nil
+		})
+	families, err := registry.Gather()
+	require.NoError(t, err)
+	require.Equal(t, 1, reads, "all three limits report one committed journal view")
+	require.Len(t, families, 1)
+	require.Equal(t, "unicity_shard_journal_headroom_ratio", families[0].GetName())
+	values := make(map[string]float64)
+	for _, metric := range families[0].Metric {
+		require.Len(t, metric.Label, 1)
+		require.Equal(t, "resource", metric.Label[0].GetName())
+		values[metric.Label[0].GetValue()] = metric.GetGauge().GetValue()
+	}
+	require.Equal(t, map[string]float64{"candidates": 0.25, "observations": 0.5, "bytes": 0.875}, values)
 }
 
 func TestRootEvidenceJournalMonitoring(t *testing.T) {
