@@ -845,6 +845,7 @@ class Rehearsal:
         if abort_quorum:
             needed = {'ureth1', *(f'authority{i}' for i in range(1, self.n + 1))}
         else:
+            # The rehearsal harness requires every root to be healthy before the initial proposal.
             needed = {f'{role}{i}' for i in range(1, self.n + 1) for role in ('pod', 'root', 'shard', 'authority', 'ureth')}
         self.expect(needed <= running, 'the services needed to prepare the proposal are running', str(sorted(needed - running)))
         root = 'root1'
