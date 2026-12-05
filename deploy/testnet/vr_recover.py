@@ -92,8 +92,8 @@ def certified_freeze_parent(activation, epoch):
             raise ValueError('expected an activation commit proof field map')
         return {scalar(): scalar() for _ in range(n)}
 
-    # OldCommitProof: [profile, ordered record, control state, path, commit QC, optional QC].
-    if head() != (4, 6) or scalar() != 2:
+    # The final-handoff rule adds the endorsement certificate after the six existing fields.
+    if head() not in ((4, 6), (4, 7)) or scalar() != 2:
         raise ValueError('unexpected activation commit proof profile')
     record, control = fields(), fields()
     parent = control.get('FrozenParent')
