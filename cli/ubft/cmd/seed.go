@@ -264,7 +264,7 @@ func seedFetchCmd() *cobra.Command {
 				ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt)
 				defer cancel()
 				opt.CheckSelection = func(v *seed.VerifiedCheckpoint, previousHeight uint64) error {
-					return policy.check(ctx, cmd.ErrOrStderr(), v, previousHeight)
+					return policy.check(ctx, cmd.ErrOrStderr(), v, previousHeight, time.Now())
 				}
 				got, err := seed.FetchCheckpoint(ctx, from[0], out, opt)
 				if err != nil {
