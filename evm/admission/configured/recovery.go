@@ -56,6 +56,7 @@ func DefaultRecoveryLimits() RecoveryLimits {
 type ExecutionRecovery struct {
 	mu            sync.Mutex
 	holder        atomic.Pointer[recoveryHolder] // the call holding mu, for the timing trace
+	prefixDiagAt  atomic.Int64                   // unix nanoseconds of the last logged refusal of a prefix replay
 	Store         *configuredprogress.Store
 	Context       configuredprogress.Context
 	JournalLimits configuredprogress.JournalLimits
@@ -377,7 +378,7 @@ func (r *ExecutionRecovery) recoverChain(ctx context.Context, c recoveryChain, c
 	f, err := r.finality(ctx, c)
 	if errors.Is(err, errBehindBase) {
 		if err = r.replayPrefix(ctx, c, head, f); err != nil {
-			return head, err
+			return head, r.prefixRefused(ctx, c, head, f, err)
 		}
 		if head, err = r.Executor.Head(ctx); err != nil {
 			return head, fmt.Errorf("%w: executor head RPC: %w", ErrRecoveryUnavailable, err)
@@ -831,6 +832,18 @@ func checkEntryBounds(e shardnode.JournalFetchEntry) error {
 // historical context, the certificate/body association, the block binding and the execution client's Verify. Replaying the archived prefix
 // below the journal's base shares it with admission (#843); admission then writes the entry, the prefix replay does not.
 func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.BlockRef, e shardnode.JournalFetchEntry) (shardnode.Block, shardnode.RoundParams, error) {
+	return r.checkFetched(ctx, parent, e, false)
+}
+
+// verifyHeld is verifyFetched for a block the execution client already holds in its canonical chain: every check of the archive entry and the
+// local block binding (header hash recomputed from the body, the witnessed companion against the authorization and the derived root input)
+// is made, and only the import is left out, because there is nothing to execute (bft-core#1502).
+func (r *ExecutionRecovery) verifyHeld(ctx context.Context, parent shardnode.BlockRef, e shardnode.JournalFetchEntry) error {
+	_, _, err := r.checkFetched(ctx, parent, e, true)
+	return err
+}
+
+func (r *ExecutionRecovery) checkFetched(ctx context.Context, parent shardnode.BlockRef, e shardnode.JournalFetchEntry, held bool) (shardnode.Block, shardnode.RoundParams, error) {
 	b := e.Block
 	none := func(err error) (shardnode.Block, shardnode.RoundParams, error) {
 		return shardnode.Block{}, shardnode.RoundParams{}, err
@@ -865,6 +878,12 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 	}); ok {
 		bindingCtx = historical.HistoricalContext(ctx)
 	}
+	if held {
+		if err := shardnode.RetryBlockBinding(bindingCtx, func(ctx context.Context) error { return r.Executor.CheckBlockBinding(ctx, b, p) }); err != nil {
+			return none(r.bindingFailure(ctx, b, err))
+		}
+		return b, p, nil
+	}
 	verify := func() (shardnode.Status, error) { return r.Executor.Verify(bindingCtx, b, p) }
 	importBlock := verify
 	bind := func(ctx context.Context) error { return r.Executor.CheckBlockBinding(ctx, b, p) }
@@ -884,13 +903,7 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 	}
 	err = shardnode.RetryBlockBinding(bindingCtx, bind)
 	if err != nil {
-		if errors.Is(err, shardnode.ErrBlockBindingUnavailable) {
-			if r.Log != nil {
-				r.Log.WarnContext(ctx, "execution recovery deferred while local block binding is unavailable", "block", fmt.Sprintf("%x", b.Hash), "error", err)
-			}
-			return none(fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryUnavailable, b.Hash, err))
-		}
-		return none(fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryInvalid, b.Hash, err))
+		return none(r.bindingFailure(ctx, b, err))
 	}
 	// A client that restarted alone answers SYNCING, with no error, to this import until its head is admitted again from this node's own
 	// verification, and the shard node, which keeps running, did that only at its own start and in the replays above (bft-core#1491, #843).
@@ -1165,4 +1178,16 @@ func (t *recoveryTrace) log(ctx context.Context, l *slog.Logger, uc *types.Unici
 		}
 	}
 	l.LogAttrs(ctx, slog.LevelDebug, "recovery: call timing", attrs...)
+}
+
+// bindingFailure classes the failure of a block binding: a binding that cannot be checked yet (a source is missing) is retried later, one that
+// is checked and wrong is invalid.
+func (r *ExecutionRecovery) bindingFailure(ctx context.Context, b shardnode.Block, err error) error {
+	if errors.Is(err, shardnode.ErrBlockBindingUnavailable) {
+		if r.Log != nil {
+			r.Log.WarnContext(ctx, "execution recovery deferred while local block binding is unavailable", "block", fmt.Sprintf("%x", b.Hash), "error", err)
+		}
+		return fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryUnavailable, b.Hash, err)
+	}
+	return fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryInvalid, b.Hash, err)
 }

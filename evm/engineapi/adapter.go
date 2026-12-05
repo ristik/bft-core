@@ -1168,6 +1168,7 @@ func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 			slog.String("snapshotID", shardnode.CurrentProofEvidence(ctx).SnapshotID),
 			slog.String("blockHash", fmt.Sprintf("%x", envelope.ExecutionPayload.BlockHash)),
 			slog.String("status", string(status.Status)),
+			slog.String("validationError", errString(status.ValidationError)),
 			slog.String("rootInput", fmt.Sprintf("%x", derived.Encoded)),
 			slog.String("commitment", fmt.Sprintf("%x", derived.Commitment)))
 	}

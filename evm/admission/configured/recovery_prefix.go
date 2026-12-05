@@ -30,14 +30,28 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 	if err := r.admitHead(ctx, head); err != nil {
 		return err
 	}
+	if now, err := r.Executor.Head(ctx); err != nil {
+		return fmt.Errorf("%w: executor head RPC after admission: %w", ErrRecoveryUnavailable, err)
+	} else if !equalRef(now, head) {
+		// the admission covers the client's latest block: it has to be the head this replay was planned from
+		return fmt.Errorf("%w: the execution client's head changed from %d/%x to %d/%x during its admission", ErrRecoveryUnavailable, head.Number, head.Hash, now.Number, now.Hash)
+	}
 	started := time.Now()
 	if r.Log != nil {
 		r.Log.InfoContext(ctx, "recovery: execution is below the retained base, replaying archived history",
 			slog.Uint64("head", head.Number), slog.String("headHash", fmt.Sprintf("%x", head.Hash)), slog.Uint64("finalized", f.Number), slog.String("finalizedHash", fmt.Sprintf("%x", f.Hash)),
-			slog.Uint64("base", c.base.Number), slog.String("baseHash", fmt.Sprintf("%x", c.base.Hash)), slog.Uint64("target", c.anchor.Number), slog.String("targetHash", fmt.Sprintf("%x", c.anchor.Hash)))
+			slog.Uint64("base", c.base.Number), slog.String("baseHash", fmt.Sprintf("%x", c.base.Hash)), slog.Uint64("target", c.anchor.Number), slog.String("targetHash", fmt.Sprintf("%x", c.anchor.Hash)),
+			slog.Uint64("replayStart", f.Number), slog.Int64("finalizedBelowHead", int64(head.Number)-int64(f.Number)), slog.Uint64("clientAccountingWindowHint", ClientAccountingWindowHint))
+	}
+	// What the client already holds above its finalized block: its canonical chain from the head down to f. A replay that starts at f needs the
+	// parent accounting of f, which the client no longer has when the head is more than its window above f (bft-core#1502), but it needs only
+	// the accounting of the head to import the block above the head. So the blocks the client holds are checked and not executed again.
+	held, err := r.heldAbove(ctx, head, f)
+	if err != nil {
+		return err
 	}
 	l := r.limits()
-	blocks, used := 0, int64(0)
+	blocks, used, skipped := 0, int64(0), 0
 	cur := f
 	var releasePrefetch func()
 	defer func() {
@@ -61,6 +75,7 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 			releasePrefetch = r.Prefetch(ctx, entries)
 		}
 		fin, last := cur, cur
+		pageHeld, pageImported := 0, false
 		stop := ""
 		for _, e := range entries {
 			if err := ctx.Err(); err != nil {
@@ -78,6 +93,24 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 				stop = fmt.Sprintf("%d bytes replayed in one call", used)
 				break
 			}
+			if ref, ok := held[e.Block.Number]; ok {
+				if !equalRef(ref, shardnode.BlockRef{Number: e.Block.Number, Hash: e.Block.Hash, StateRoot: e.Block.StateRoot}) {
+					// The client's canonical block at this height is not the certified one: its head is on a branch that the certification did not
+					// take. Nothing more is skipped; the blocks above are imported as before from the last block that agrees.
+					r.logSkipEnd(ctx, e.Block.Number, ref, e.Block)
+					held = nil
+				} else {
+					if err := r.verifyHeld(ctx, last, e); err != nil {
+						return err
+					}
+					last = ref
+					skipped++
+					pageHeld++
+					blocks++
+					used += int64(len(e.Block.Raw))
+					continue
+				}
+			}
 			b, _, err := r.verifyFetched(ctx, last, e)
 			if err != nil {
 				return err
@@ -86,13 +119,19 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 			if _, err := r.move(ctx, next, fin, false); err != nil {
 				return err
 			}
+			pageImported = true
 			last = next
 			blocks++
 			used += int64(len(b.Raw))
 		}
 		if last.Number > cur.Number {
 			// certified and covered by the archive, below the base: finality advances to the page's end and never retreats
-			if err := r.commit(ctx, last); err != nil {
+			if pageHeld > 0 && !pageImported {
+				// Commit would also make the older block the head: the head stays where the client has it, only its finality advances.
+				if _, err := r.move(ctx, head, last, false); err != nil {
+					return err
+				}
+			} else if err := r.commit(ctx, last); err != nil {
 				return err
 			}
 			cur = last
@@ -112,7 +151,7 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 		r.ArchiveCatchUp.Drop()
 	}
 	if r.Log != nil {
-		r.Log.InfoContext(ctx, "recovery: archived history replayed", slog.Uint64("finalized", cur.Number), slog.Int("blocks", blocks), slog.Duration("took", time.Since(started)))
+		r.Log.InfoContext(ctx, "recovery: archived history replayed", slog.Uint64("finalized", cur.Number), slog.Int("blocks", blocks), slog.Int("heldNotExecuted", skipped), slog.Duration("took", time.Since(started)))
 	}
 	return nil
 }
@@ -180,7 +219,88 @@ func (r *ExecutionRecovery) admitHead(ctx context.Context, head shardnode.BlockR
 		return fmt.Errorf("%w: restart admission of the execution client's head %d/%x: %w", ErrRecoveryUnavailable, head.Number, head.Hash, err)
 	}
 	if r.Log != nil {
-		r.Log.InfoContext(ctx, "recovery: execution client's head admitted", slog.Uint64("head", head.Number), slog.String("headHash", fmt.Sprintf("%x", head.Hash)))
+		// The adapter admits the client's latest block, whatever the argument is: log both, because the argument is where the replay stands
+		// (bft-core#1502: "head admitted 3465" while the client's head, and the block that was admitted, was 3505).
+		attrs := []any{slog.Uint64("head", head.Number), slog.String("headHash", fmt.Sprintf("%x", head.Hash))}
+		if cur, err := r.Executor.Head(ctx); err == nil {
+			attrs = append(attrs, slog.Uint64("clientLatest", cur.Number), slog.String("clientLatestHash", fmt.Sprintf("%x", cur.Hash)), slog.Bool("admittedIsArgument", equalRef(cur, head)))
+		}
+		r.Log.InfoContext(ctx, "recovery: execution client's head admitted", attrs...)
 	}
 	return nil
+}
+
+// heldAbove returns the client's canonical blocks above its finalized block f, by height, walked from its head by parent links (bounded by the
+// walk limit). It is empty when the head is not above f. The finalized block must be on the walk: the client's finalized block is always an
+// ancestor of its head, and a client that says otherwise is not recovered from here (ErrRecoveryIdentity).
+func (r *ExecutionRecovery) heldAbove(ctx context.Context, head, f shardnode.BlockRef) (map[uint64]shardnode.BlockRef, error) {
+	held := make(map[uint64]shardnode.BlockRef)
+	if head.Number <= f.Number {
+		return held, nil
+	}
+	if head.Number-f.Number > uint64(r.walkLimit()) {
+		return nil, nil // too far to walk: the replay starts at f as before
+	}
+	cur := head
+	for cur.Number > f.Number {
+		held[cur.Number] = cur
+		ref, parent, err := r.Executor.Header(ctx, cur.Hash)
+		if err != nil {
+			return nil, fmt.Errorf("%w: missing executor header %x: %w", ErrRecoveryUnavailable, cur.Hash, err)
+		}
+		if !equalRef(ref, cur) {
+			return nil, fmt.Errorf("%w: executor header identity changed at %x", ErrRecoveryIdentity, cur.Hash)
+		}
+		if cur, _, err = r.Executor.Header(ctx, parent); err != nil {
+			return nil, fmt.Errorf("%w: missing executor parent header %x: %w", ErrRecoveryUnavailable, parent, err)
+		}
+	}
+	if !equalRef(cur, f) {
+		return nil, fmt.Errorf("%w: the executor's finalized block %d/%x is not an ancestor of its head %d/%x", ErrRecoveryIdentity, f.Number, f.Hash, head.Number, head.Hash)
+	}
+	return held, nil
+}
+
+func (r *ExecutionRecovery) logSkipEnd(ctx context.Context, number uint64, held shardnode.BlockRef, certified shardnode.Block) {
+	if r.Log != nil {
+		r.Log.WarnContext(ctx, "recovery: the execution client's canonical block is not the certified one, replaying from the last agreeing block",
+			slog.Uint64("height", number), slog.String("clientHash", fmt.Sprintf("%x", held.Hash)), slog.String("certifiedHash", fmt.Sprintf("%x", certified.Hash)))
+	}
+}
+
+// ClientAccountingWindowHint is how many blocks the execution client nominally keeps parent accounting for: its head and the 15 blocks below
+// it (ureth ACCOUNTING_WINDOW, crates/unicity/payload/src/recovery.rs). It is a hint: which parent tokens are usable is the client's own
+// business, and a genesis parent needs none.
+const ClientAccountingWindowHint = 16
+
+// prefixDiagEvery is the least time between two logged refusals of a prefix replay: the node loop retries every second.
+const prefixDiagEvery = 30 * time.Second
+
+// prefixRefused adds the numbers of a refused prefix replay to its error, so that the operator status (the recovery detail) and the log show
+// where it started and why it did not go on. The heights are those sampled when the replay began: a refusal can come after the replay moved
+// the client's head and finality, and then they are old. The window is a hint, the recovery target is what the journal certifies, not the latest
+// observation. The error class is unchanged (%w); a terminal error keeps its text, so that the stop counter, which tells causes apart by text,
+// does not count one cause twice. The log line is rate limited.
+func (r *ExecutionRecovery) prefixRefused(ctx context.Context, c recoveryChain, head, f shardnode.BlockRef, err error) error {
+	distance := "n/a"
+	outside := false
+	if head.Number >= f.Number {
+		below := head.Number - f.Number
+		distance = fmt.Sprintf("%d", below)
+		outside = below >= ClientAccountingWindowHint
+	}
+	if r.Log != nil {
+		now := time.Now().UnixNano()
+		if last := r.prefixDiagAt.Load(); now-last >= int64(prefixDiagEvery) && r.prefixDiagAt.CompareAndSwap(last, now) {
+			r.Log.WarnContext(ctx, "recovery: the replay of archived history was refused",
+				slog.Uint64("headAtStart", head.Number), slog.Uint64("finalizedAtStart", f.Number), slog.String("finalizedBelowHeadAtStart", distance),
+				slog.Uint64("clientAccountingWindowHint", ClientAccountingWindowHint), slog.Bool("startOutsideWindowHint", outside),
+				slog.Uint64("journalBase", c.base.Number), slog.Uint64("recoveryTarget", c.anchor.Number), slog.Any("error", err))
+		}
+	}
+	if r.Terminal(err) {
+		return err
+	}
+	return fmt.Errorf("%w (sampled at the start of the replay: client head %d, finalized %d, %s below the head, window hint %d; journal base %d, recovery target %d)",
+		err, head.Number, f.Number, distance, ClientAccountingWindowHint, c.base.Number, c.anchor.Number)
 }
