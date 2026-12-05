@@ -131,7 +131,7 @@ func (w *FrontierWorker) auditRecords(ctx context.Context, reader replicaReader,
 type auditRepair struct {
 	replica peer.ID
 	promise frontier.Record
-	check   bool // the exact read had not completed when the required copies were verified
+	check   bool // a read or repair was still outstanding when the required copies were verified
 }
 
 // auditCopies reads the holders in parallel so a stalled acknowledger cannot monopolize
@@ -223,10 +223,11 @@ func (rdr replicaReader) auditCopies(ctx context.Context, binding CertifiedBindi
 	if len(held) < replicaCopies {
 		return nil, frontier.ErrUnavailable
 	}
+	cancel()
 	var extra []auditRepair
 	for _, id := range rdr.replicas {
-		if !held[id] && !down[id] && !repairing[id] {
-			extra = append(extra, auditRepair{id, r, reading[id]})
+		if !held[id] && !down[id] {
+			extra = append(extra, auditRepair{id, r, reading[id] || repairing[id]})
 		}
 	}
 	return extra, nil

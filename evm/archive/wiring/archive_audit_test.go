@@ -166,6 +166,47 @@ func TestArchiveAuditRepairsMissingCopyWithStalledReplica(t *testing.T) {
 	}
 }
 
+type interruptedAuditRepair struct {
+	shardnode.EvidenceHost
+	missing    peer.ID
+	repair     chan struct{}
+	operations atomic.Int64
+}
+
+func (h *interruptedAuditRepair) CreateStream(ctx context.Context, id peer.ID, protocol string) (libp2pnetwork.Stream, error) {
+	if id == h.missing {
+		if h.operations.Add(1) == 2 { // stall the first write after the missing read
+			close(h.repair)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+	} else {
+		select {
+		case <-h.repair:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return h.EvidenceHost.CreateStream(ctx, id, protocol)
+}
+
+func TestArchiveAuditBackfillsAfterTwoReadsCancelRepair(t *testing.T) {
+	x := newTwoOfThree(t, 1, [3]bool{true, true, true}, [3]bool{})
+	require.NoError(t, x.worker.Advance(t.Context(), 1))
+	anchor := x.anchor(t)
+	forget(t, x.stores[2], anchor.Subject)
+	r := x.worker.replicaReader()
+	r.host = &interruptedAuditRepair{EvidenceHost: x.sender, missing: x.peers[2], repair: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(t.Context(), archiveAuditBudget)
+	defer cancel()
+	require.NoError(t, x.worker.audit(ctx, r, new(ReadBackCache)))
+	status, err := x.worker.archiveAuditStatus(t.Context(), time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, status.OldestUncheckedAgeSeconds, "the two reads completed the sweep")
+	_, err = x.stores[2].GetExact(anchor.Subject, anchor.Acks[0].ManifestDigest)
+	require.NoError(t, err, "the optional backfill retried the interrupted repair")
+}
+
 func TestArchiveAuditRetriesOldestWithoutPrefetch(t *testing.T) {
 	x := newTwoOfThree(t, 3, [3]bool{true, true, true}, [3]bool{})
 	require.NoError(t, x.worker.Advance(t.Context(), 3))
