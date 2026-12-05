@@ -71,6 +71,23 @@ func (FreezeRules) Prior(network, epoch, version uint64, identity []byte) ([]byt
 	return h, nil
 }
 
+func (r FreezeRules) VerifyCandidate(body, preimage []byte, attempt uint64, candidate []byte) error {
+	if !r.Derived() {
+		return nil
+	}
+	b, err := q3format.DecodeBody(body)
+	if err != nil {
+		return errors.Join(ErrFreeze, err)
+	}
+	if len(candidate) != 32 {
+		return fmt.Errorf("%w: candidate digest of %d bytes", ErrFreeze, len(candidate))
+	}
+	if _, err := q3format.SuccessorRoster(b, attempt, [32]byte(candidate), preimage); err != nil {
+		return errors.Join(ErrFreeze, err)
+	}
+	return nil
+}
+
 func (FreezeRules) VerifyReceipts(body, receipts []byte, attempt uint64, candidate []byte) error {
 	b, err := q3format.DecodeBody(body)
 	if err != nil {

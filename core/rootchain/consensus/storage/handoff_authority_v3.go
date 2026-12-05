@@ -75,6 +75,10 @@ type V3FreezeRules interface {
 	// Prior is the predecessor hash a successor body of the epoch after (network, epoch) carries when that epoch's body has the given
 	// version and identity.
 	Prior(network, epoch, version uint64, identity []byte) ([]byte, error)
+	// VerifyCandidate checks the successor the encoded body and the committed candidate describe together, in protocol revision 4
+	// (q3format.SuccessorRoster). preimage is the canonical candidate, empty for a change of the root committee alone. Other revisions have no
+	// such check.
+	VerifyCandidate(body, preimage []byte, attempt uint64, candidate []byte) error
 	// VerifyReceipts checks that receipts is the canonical, complete set of valid readiness receipts of the body's members for the
 	// attempt and candidate digest.
 	VerifyReceipts(body, receipts []byte, attempt uint64, candidate []byte) error
@@ -134,6 +138,9 @@ func (a *v1HandoffAuthority) verifyFreezeV3(r handoffstate.OrderedHandoffRecord,
 		!bytes.Equal(r.FrozenID, handoffstate.D4FrozenID(r.NextBodyID, body.StateSummary, proof.Parent, proof.Candidate, r.Attempt, r.PredecessorBodyID)) ||
 		!bytes.Equal(body.ID[:], r.NextBodyID) {
 		return nil, freezeV3Refused(ErrFreezeV3Context, nil)
+	}
+	if err := a.v3.VerifyCandidate(proof.Body, proof.Preimage, r.Attempt, proof.Candidate); err != nil {
+		return nil, freezeV3Refused(ErrFreezeV3Binding, err)
 	}
 	exactRecovery := false
 	if len(proof.Preimage) != 0 {

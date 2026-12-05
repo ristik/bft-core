@@ -343,8 +343,9 @@ type vrFreezeAuthority struct {
 // vrBodyLinker is the predecessor hash a successor body of the epoch carries (v1HandoffAuthority with V3 rules implements it).
 type vrBodyLinker interface {
 	vrSuccessorLink(network, epoch uint64) ([]byte, error)
-	// vrInstallable is the rule set of an operator's V3 Freeze for the derived body: only a body that every root can install is committed.
-	vrInstallable(body []byte) error
+	// vrInstallable is the rule set of an operator's V3 Freeze for the derived body and its candidate: only a successor that every root can install
+	// is committed.
+	vrInstallable(body, candidate []byte, attempt uint64, digest []byte) error
 }
 
 func (a *v1HandoffAuthority) vrSuccessorLink(network, epoch uint64) ([]byte, error) {
@@ -354,12 +355,14 @@ func (a *v1HandoffAuthority) vrSuccessorLink(network, epoch uint64) ([]byte, err
 	return a.v3.Prior(network, epoch, a.priorVersion, a.predecessor)
 }
 
-func (a *v1HandoffAuthority) vrInstallable(body []byte) error {
+func (a *v1HandoffAuthority) vrInstallable(body, candidate []byte, attempt uint64, digest []byte) error {
 	if a.v3 == nil {
 		return ErrFreezeV3Disabled
 	}
-	_, err := a.v3.VerifyBody(body)
-	return err
+	if _, err := a.v3.VerifyBody(body); err != nil {
+		return err
+	}
+	return a.v3.VerifyCandidate(body, candidate, attempt, digest)
 }
 
 func (a *vrFreezeAuthority) VerifyFreeze(r handoffstate.OrderedHandoffRecord, companion []byte) ([]byte, error) {
@@ -412,7 +415,7 @@ func (a *vrFreezeAuthority) verifyV5(r handoffstate.OrderedHandoffRecord, fv han
 	if !ok {
 		return nil, fmt.Errorf("%w: the authority cannot link a successor body", ErrVRFreeze)
 	}
-	if err := linker.vrInstallable(body.Encode()); err != nil {
+	if err := linker.vrInstallable(body.Encode(), fv.Candidate, r.Attempt, cd[:]); err != nil {
 		return nil, errors.Join(ErrVRFreeze, err)
 	}
 	link, err := linker.vrSuccessorLink(r.Network, r.Epoch)

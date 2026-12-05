@@ -522,7 +522,7 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	sort.Slice(f.Receipts, func(a, b int) bool { return f.Receipts[a].NodeID < f.Receipts[b].NodeID }) // the envelope orders them by node id
 	f.Link = q3format.Link{Body: body, Evidence: f.Evidence, Preimage: bytes.Clone(f.Candidate), Proof: f.ProofBytes, Receipts: f.Receipts}
-	if o.Registry != nil {
+	if o.Registry != nil && !f.Derived { // a successor of revision 4 always comes with its candidate
 		f.Link.Preimage = nil // a primary's link needs no preimage; the history's readiness check decodes the evmassign candidate only
 	}
 	threshold := oldTB.QuorumThreshold
@@ -534,7 +534,8 @@ func New(t *testing.T, o Options) *Fixture {
 			}
 		}
 	}
-	if signed < threshold || (o.Recovery && o.MutateCandidate != nil) { // a mutated recovery is a negative fixture: the layer under test, not this builder, refuses it
+	mutated := o.MutateCandidate != nil || o.CandidateRootWeights != nil || o.EVMWeights != nil
+	if signed < threshold || ((o.Recovery || f.Derived) && mutated) { // a negative fixture: the layer under test, not this builder, refuses it
 		// a commit below the old threshold authenticates nothing: the claim is what an honest history would derive for the record
 		f.Claim = q3format.Claim{Epoch: bodyEpoch, Start: activate, BodyID: bodyID, PriorVersion: oldVersion}
 		copy(f.Claim.CommitID[:], record.ID())

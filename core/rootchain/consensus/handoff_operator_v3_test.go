@@ -126,6 +126,32 @@ func TestConcurrentV3IntentAndEndorseDuringFirstPrepare(t *testing.T) {
 	require.Equal(t, "prepare", record.Kind)
 }
 
+// candidateGate answers the successor check with err and records the last question.
+type candidateGate struct {
+	Q3Authority
+	err   error
+	asked candidateQuestion
+}
+
+type candidateQuestion struct {
+	body, preimage, digest string
+	attempt                uint64
+}
+
+type gatedRules struct {
+	storage.V3FreezeRules
+	gate *candidateGate
+}
+
+func (g *candidateGate) FreezeRules() storage.V3FreezeRules {
+	return gatedRules{V3FreezeRules: g.Q3Authority.FreezeRules(), gate: g}
+}
+
+func (r gatedRules) VerifyCandidate(body, preimage []byte, attempt uint64, digest []byte) error {
+	r.gate.asked = candidateQuestion{body: string(body), preimage: string(preimage), attempt: attempt, digest: string(digest)}
+	return r.gate.err
+}
+
 // A V3 plan is the next committee with its exact weights and the readiness receipts of every member: each refusal below differs from the
 // control in one thing.
 func TestV3PlanCarriesExactWeightsAndRequiresEveryMembersReadiness(t *testing.T) {
@@ -183,6 +209,17 @@ func TestV3PlanCarriesExactWeightsAndRequiresEveryMembersReadiness(t *testing.T)
 	skewed.Attempt = 1
 	_, _, err = f.cm.checkPlanBody(&skewed)
 	require.ErrorIs(t, err, ErrHandoffApproval, "a plan whose attempt is not the body's")
+
+	// the successor check of protocol revision 4 is asked about exactly this plan, and its refusal is the plan's
+	gate := &candidateGate{Q3Authority: f.cm.q3, err: q3format.ErrDirectShardChange}
+	f.cm.q3 = gate
+	_, _, err = f.cm.checkPlanBody(&plan)
+	refusedAs("the successor check refuses the candidate", err, q3format.ErrDirectShardChange)
+	_, err = f.cm.buildHandoffPlanV3FromState(&next, state, nil, receipts)
+	refusedAs("and no plan is built with it", err, q3format.ErrDirectShardChange)
+	require.ErrorIs(t, f.cm.AcceptHandoffIntent(plan), q3format.ErrDirectShardChange, "a peer's plan is not accepted, so no Prepare can follow from it")
+	require.Equal(t, candidateQuestion{body: string(plan.Body), preimage: string(plan.CandidatePreimage), attempt: plan.Attempt, digest: string(plan.Candidate)}, gate.asked)
+	f.cm.q3 = gate.Q3Authority
 
 	// a manager that is not wired to a verified Q3 history has no V3 plans at all
 	plain := newPlanFixture(t)

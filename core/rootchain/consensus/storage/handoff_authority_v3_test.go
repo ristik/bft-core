@@ -24,10 +24,11 @@ import (
 // fakeV3 is a V3FreezeRules over opaque body bytes, so the storage rules are tested apart from the q3format codec (whose own tests build on
 // this package). It records what the receipt gate was asked.
 type fakeV3 struct {
-	bodies      map[string]V3Body
-	receiptsErr error
-	derived     bool
-	asked       []struct {
+	bodies       map[string]V3Body
+	receiptsErr  error
+	derived      bool
+	candidateErr error
+	asked        []struct {
 		body, receipts, candidate []byte
 		attempt                   uint64
 	}
@@ -47,6 +48,8 @@ func (f *fakeV3) Prior(network, epoch, version uint64, identity []byte) ([]byte,
 	h := sha256.Sum256(append([]byte{byte(network), byte(epoch), byte(version)}, identity...))
 	return h[:], nil
 }
+
+func (f *fakeV3) VerifyCandidate([]byte, []byte, uint64, []byte) error { return f.candidateErr }
 
 func (f *fakeV3) VerifyReceipts(body, receipts []byte, attempt uint64, candidate []byte) error {
 	f.asked = append(f.asked, struct {
@@ -148,6 +151,10 @@ func TestV3FreezeIsAdmittedUnderTheWeightedRulesAndEveryRefusalIsItsOwn(t *testi
 	}
 	refused("rules not enabled", ErrFreezeV3Disabled, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		g.auth.v3 = nil
+		return good(g, rec)
+	})
+	refused("the candidate is no installable successor", ErrFreezeV3Binding, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
+		g.rules.candidateErr = errors.New("refused")
 		return good(g, rec)
 	})
 	refused("body does not decode", ErrFreezeV3Body, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {

@@ -453,6 +453,11 @@ func (h *History) WithV3(l Link) (*History, error) {
 	if err := bindCandidate(b, r, l.Evidence); err != nil {
 		return nil, err
 	}
+	if b.Config.Derived() {
+		if _, err := SuccessorRoster(b, r.Attempt, [32]byte(l.Evidence.CandidateDigest), l.Preimage); err != nil {
+			return nil, err
+		}
+	}
 	if err := readiness(b, r.Attempt, l.Evidence, l.Preimage, tip.preimage, l.Receipts); err != nil {
 		return nil, err
 	}

@@ -935,6 +935,9 @@ func (x *ConsensusManager) checkPlanBody(msg *abdrc.HandoffApprovalMsg) (planBod
 	}
 	// V3 readiness: every successor member declared itself ready for exactly this body, attempt and candidate; a V2 plan carries none
 	if body.version == 3 {
+		if err := x.q3.FreezeRules().VerifyCandidate(msg.Body, msg.CandidatePreimage, msg.Attempt, msg.Candidate); err != nil {
+			return body, nil, errors.Join(ErrHandoffApproval, err)
+		}
 		if err := x.verifyPlanReceipts(msg.Body, msg.Receipts, msg.Attempt, msg.Candidate, len(msg.CandidatePreimage) != 0 && cand.Kind == assignment.KindRecovery); err != nil {
 			return body, nil, err
 		}

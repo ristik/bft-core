@@ -355,6 +355,9 @@ func (x *ConsensusManager) v3CandidateFromState(next *types.RootTrustBaseV1, sta
 	if err := body.Validate(); err != nil {
 		return none, errors.Join(ErrHandoffApproval, err)
 	}
+	if err := x.q3.FreezeRules().VerifyCandidate(body.Encode(), preimage, attempt, candidate[:]); err != nil { // before anyone is asked for its readiness
+		return none, errors.Join(ErrHandoffApproval, err)
+	}
 	return V3Candidate{Body: body, Candidate: candidate, CandidatePreimage: preimage, Attempt: attempt, ActivationRound: aMin}, nil
 }
 
@@ -422,6 +425,9 @@ func (x *ConsensusManager) opStageV3Candidate(body []byte, candidate [32]byte, a
 			return err
 		}
 		staged = verified
+	}
+	if err := x.q3.FreezeRules().VerifyCandidate(body, preimage, attempt, candidate[:]); err != nil {
+		return errors.Join(ErrHandoffApproval, err)
 	}
 	x.storeStagedEVM(b.Epoch, staged, b.Members)
 	x.q3Staged.Store(&Q3Staged{CandidateDigest: candidate, BodyID: b.Identity(), Attempt: attempt, Config: b.Config.Identity()})

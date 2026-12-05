@@ -400,6 +400,11 @@ func (s *shardQ3Staging) checkStaged(body q3format.BodyV3, digest [32]byte, req 
 			return fmt.Errorf("%w: the successor assignment does not name this node (%s)", ErrQ3StageBody, s.self)
 		}
 	}
+	if body.Config.Derived() {
+		if _, err := q3format.SuccessorRoster(body, req.Attempt, digest, req.Preimage); err != nil {
+			return errors.Join(ErrQ3StageBody, err)
+		}
+	}
 	return nil
 }
 

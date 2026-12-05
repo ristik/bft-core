@@ -39,7 +39,7 @@ func (a *TestVRAuthority) VerifyFreeze(handoffstate.OrderedHandoffRecord, []byte
 }
 func (a *TestVRAuthority) VerifyAbort(handoffstate.OrderedHandoffRecord, []byte) error { return nil }
 func (a *TestVRAuthority) CurrentRoot() []trust.RootMember                             { return a.Root }
-func (a *TestVRAuthority) vrInstallable([]byte) error                                  { return nil }
+func (a *TestVRAuthority) vrInstallable([]byte, []byte, uint64, []byte) error          { return nil }
 func (a *TestVRAuthority) vrSuccessorLink(uint64, uint64) ([]byte, error)              { return a.Link, nil }
 
 // ExtendForTest executes block on parent through the real block executor with the given authority, retained candidates and services.

@@ -298,6 +298,16 @@ func VerifyBinding(data []byte, v BindingContext) (Candidate, *types.PartitionDe
 	if !bytes.Equal(digest[:], v.Digest) {
 		return Candidate{}, nil, fmt.Errorf("%w: candidate digest", handoffstate.ErrCandidateContext)
 	}
+	succ, err := VerifyCandidateBinding(c, v)
+	if err != nil {
+		return Candidate{}, nil, err
+	}
+	return c, succ, nil
+}
+
+// VerifyCandidateBinding is VerifyBinding for a candidate the caller has decoded and compared with the committed digest: the view of a committed
+// candidate of either generation (DecodeCommittedCandidate).
+func VerifyCandidateBinding(c Candidate, v BindingContext) (*types.PartitionDescriptionRecord, error) {
 	for _, check := range []struct {
 		ok   bool
 		what string
@@ -307,38 +317,38 @@ func VerifyBinding(data []byte, v BindingContext) (Candidate, *types.PartitionDe
 		{c.Attempt == v.Attempt, "attempt"},
 	} {
 		if !check.ok {
-			return Candidate{}, nil, fmt.Errorf("%w: %s", handoffstate.ErrCandidateContext, check.what)
+			return nil, fmt.Errorf("%w: %s", handoffstate.ErrCandidateContext, check.what)
 		}
 	}
 	if !sameRoot(c.RootMembers, v.SuccessorRoot) {
-		return Candidate{}, nil, fmt.Errorf("%w: successor root members", handoffstate.ErrCandidateContext)
+		return nil, fmt.Errorf("%w: successor root members", handoffstate.ErrCandidateContext)
 	}
 	succ, err := c.Successor()
 	if err != nil {
-		return Candidate{}, nil, err
+		return nil, err
 	}
 	if err := ValidateAssignmentWith(v.rules(), succ); err != nil {
-		return Candidate{}, nil, err
+		return nil, err
 	}
 	if err := epochtrust.CheckNodeIDs(c.RootMembers, succ); err != nil {
-		return Candidate{}, nil, err
+		return nil, err
 	}
 	if err := epochtrust.ValidateCoupling(c.RootMembers, succ, c.Bindings); err != nil {
-		return Candidate{}, nil, err
+		return nil, err
 	}
 	if err := VerifyKind(c, succ); err != nil {
-		return Candidate{}, nil, err
+		return nil, err
 	}
 	if _, err := ValidateChanges(c.Changes, c.SourceRef, v.PoPContext, v.ControlPartition); err != nil {
-		return Candidate{}, nil, err
+		return nil, err
 	}
 	if s := c.Supersedes; s != nil {
 		if len(s.SupersededH) != 32 || len(s.BaseActiveHash) != 32 || len(s.ChainCommitment) != 32 ||
 			s.ChainLen == 0 || s.BaseRootEpoch == 0 || s.BaseShardEpoch >= succ.Epoch-1 {
-			return Candidate{}, nil, fmt.Errorf("%w: supersession shape", handoffstate.ErrCandidateContext)
+			return nil, fmt.Errorf("%w: supersession shape", handoffstate.ErrCandidateContext)
 		}
 	}
-	return c, succ, nil
+	return succ, nil
 }
 
 // RebindingOnly reports whether the successor EVM set differs from the installed one only by binding replacements of retained root
