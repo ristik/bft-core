@@ -168,8 +168,9 @@ def main():
         context.mkdir()
         checkout_revision(a.handoff_revision, source)
         build_handoff(source, context/'handoff-ubft')
-        # A generation release uses the current packaging scripts with its pinned binaries.
-        package = HERE if a.release_url else source/'deploy/testnet/validator-container'
+        # A final-handoff release needs the packaging that understands its lock, including in a private rehearsal.
+        # The handoff executable still comes from the independently pinned source above.
+        package = HERE if a.release_url or pin is not None else source/'deploy/testnet/validator-container'
         for name in ('ubft','unicity-reth'):
             shutil.copyfile(release/name, context/name)
             if sha(context/name) != entries[name]:
