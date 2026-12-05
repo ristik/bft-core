@@ -9,6 +9,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"slices"
 	"testing"
 
@@ -342,7 +343,7 @@ func TestTheShardNodeStoresOnlyAnActivationItWouldInstall(t *testing.T) {
 	require.Equal(t, installerOrder, x.calls)
 }
 
-// A journal can hold a refused copy from a version that checked after storing. The start is refused with an error that names the file and the way out, and
+// A journal can hold a refused copy from a version that checked after storing. The start is refused with an error that names the file and the handbook, and
 // nothing is installed.
 func TestAShardNodeRefusesToStartWithAStoredActivationItRefuses(t *testing.T) {
 	ctx := context.Background()
@@ -354,17 +355,20 @@ func TestAShardNodeRefusesToStartWithAStoredActivationItRefuses(t *testing.T) {
 		x.calls = nil
 		for range 2 {
 			rt := x.process(t, db)
-			err := storedPackageAdvice(rt.Recover(ctx), "/data/q3-journal.db", shardFreshStart)
+			err := storedPackageAdvice(rt.Recover(ctx), "/data/q3-journal.db")
 			require.ErrorIs(t, err, q3active.ErrStoredRefused, name)
 			require.ErrorContains(t, err, "/data/q3-journal.db", name)
-			require.ErrorContains(t, err, "shard-node restore", name)
+			require.ErrorContains(t, err, "docs/operations/validator-handbook.md", name)
 			require.Zero(t, rt.ActiveEpoch(), name)
 			require.Empty(t, x.calls, name)
 		}
 	}
+	handbook, err := os.ReadFile("../../../docs/operations/validator-handbook.md")
+	require.NoError(t, err)
+	require.Contains(t, string(handbook), "\n### Refused activation package\n", "the section the error names")
 	other := errors.New("another failure")
-	require.Equal(t, other, storedPackageAdvice(other, "/data/q3-journal.db", rootFreshStart))
-	require.NoError(t, storedPackageAdvice(nil, "/data/q3-journal.db", rootFreshStart))
+	require.Equal(t, other, storedPackageAdvice(other, "/data/q3-journal.db"))
+	require.NoError(t, storedPackageAdvice(nil, "/data/q3-journal.db"))
 }
 
 type fakeAdmitter struct {

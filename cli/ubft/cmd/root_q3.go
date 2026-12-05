@@ -47,25 +47,18 @@ func attachRootQ3(ctx context.Context, rt *q3active.Runtime, cm *consensus.Conse
 		return fmt.Errorf("q3 runtime: %w", err)
 	}
 	if err := rt.Recover(ctx); err != nil {
-		return fmt.Errorf("q3 runtime recovery: %w", storedPackageAdvice(err, journal, rootFreshStart))
+		return fmt.Errorf("q3 runtime recovery: %w", storedPackageAdvice(err, journal))
 	}
 	return nil
 }
 
-const (
-	// A root's own database is the only record of what it has signed: with the same key and an empty one it can sign a second, conflicting vote
-	// (docs/operations/h6/authority-loss.md).
-	rootFreshStart = "join again with a fresh data directory and a new root signing key, never with the old key"
-	// A shard node's data directory holds no signing state: that is in its signing authority.
-	shardFreshStart = "run `shard-node restore` with a fresh data directory, and leave the signing authority running"
-)
-
-// storedPackageAdvice adds to the refusal of a stored activation package the file it is in and the way out. Every other error stays as it is.
-func storedPackageAdvice(err error, journal, freshStart string) error {
+// storedPackageAdvice adds to the refusal of a stored activation package the file it is in and where the handbook says what to do: that depends on the
+// role and on where the node's signing key is. Every other error stays as it is.
+func storedPackageAdvice(err error, journal string) error {
 	if !errors.Is(err, q3active.ErrStoredRefused) {
 		return err
 	}
-	return fmt.Errorf("%w. The package is in %s and the node does not start with it. Keep the file for the analysis. If the cause is not a setting or the disk of this host, %s", err, journal, freshStart)
+	return fmt.Errorf("%w. The package is in %s and the node does not start with it. Keep the data directory and see \"Refused activation package\" in docs/operations/validator-handbook.md", err, journal)
 }
 
 // q3BundleProvider serves the activation bundle of a successor epoch from this node's own committed old tip, or as the journal staged it.

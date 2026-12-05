@@ -1598,7 +1598,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			// the journal admission opens
 			restoreLineage = func(ctx context.Context) error {
 				if err := q3rt.Recover(ctx); err != nil {
-					return fmt.Errorf("q3 runtime recovery: %w", storedPackageAdvice(err, flags.PathWithDefault(flags.Q3JournalDB, q3JournalDBFileName), shardFreshStart))
+					return fmt.Errorf("q3 runtime recovery: %w", storedPackageAdvice(err, flags.PathWithDefault(flags.Q3JournalDB, q3JournalDBFileName)))
 				}
 				if !flags.Restore {
 					restoringHandoffHistory = false
