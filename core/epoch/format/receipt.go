@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 )
 
@@ -70,29 +71,9 @@ func SignReceipt(c ReceiptContext, nodeID string, signer abcrypto.Signer) (Recei
 // VerifyReceipts requires c to be the context of b, then exactly one valid receipt from every successor member: a missing,
 // duplicate or unknown signer, or a signature by another key, is refused.
 func VerifyReceipts(b BodyV3, c ReceiptContext, receipts []Receipt) error {
-	if err := b.Validate(); err != nil {
+	_, seen, err := verifyReceiptSigners(b, c, receipts, false)
+	if err != nil {
 		return err
-	}
-	if c != ContextFor(b, c.Attempt, c.CandidateDigest) {
-		return ErrReceiptContext
-	}
-	members := make(map[string][]byte, len(b.Members))
-	for _, m := range b.Members {
-		members[m.NodeID] = m.ConsensusKey
-	}
-	seen := make(map[string]struct{}, len(receipts))
-	for _, r := range receipts {
-		key, ok := members[r.NodeID]
-		if !ok {
-			return fmt.Errorf("%w: %q", ErrReceiptUnknown, r.NodeID)
-		}
-		if _, dup := seen[r.NodeID]; dup {
-			return fmt.Errorf("%w: %q", ErrReceiptDuplicate, r.NodeID)
-		}
-		seen[r.NodeID] = struct{}{}
-		if !validSignature(key, c.Message(r.NodeID), r.Signature) {
-			return fmt.Errorf("%w: %q", ErrReceiptSignature, r.NodeID)
-		}
 	}
 	for _, m := range b.Members {
 		if _, ok := seen[m.NodeID]; !ok {
@@ -100,6 +81,37 @@ func VerifyReceipts(b BodyV3, c ReceiptContext, receipts []Receipt) error {
 		}
 	}
 	return nil
+}
+
+func verifyReceiptSigners(b BodyV3, c ReceiptContext, receipts []Receipt, ordered bool) (map[string]trust.Member, map[string]struct{}, error) {
+	if err := b.Validate(); err != nil {
+		return nil, nil, err
+	}
+	if c != ContextFor(b, c.Attempt, c.CandidateDigest) {
+		return nil, nil, ErrReceiptContext
+	}
+	members := make(map[string]trust.Member, len(b.Members))
+	for _, m := range b.Members {
+		members[m.NodeID] = m
+	}
+	seen := make(map[string]struct{}, len(receipts))
+	for i, r := range receipts {
+		m, ok := members[r.NodeID]
+		if !ok {
+			return nil, nil, fmt.Errorf("%w: %q", ErrReceiptUnknown, r.NodeID)
+		}
+		if _, dup := seen[r.NodeID]; dup {
+			return nil, nil, fmt.Errorf("%w: %q", ErrReceiptDuplicate, r.NodeID)
+		}
+		if ordered && i > 0 && receipts[i-1].NodeID > r.NodeID {
+			return nil, nil, fmt.Errorf("%w: receipts are not strictly ordered by node id", ErrFormat)
+		}
+		if !validSignature(m.ConsensusKey, c.Message(r.NodeID), r.Signature) {
+			return nil, nil, fmt.Errorf("%w: %q", ErrReceiptSignature, r.NodeID)
+		}
+		seen[r.NodeID] = struct{}{}
+	}
+	return members, seen, nil
 }
 
 func validSignature(key, msg, sig []byte) bool {
