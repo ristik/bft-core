@@ -377,6 +377,9 @@ func (e *restartedExecutor) AdmitHead(context.Context) error {
 }
 func (e *restartedExecutor) Verify(ctx context.Context, b shardnode.Block, p shardnode.RoundParams) (shardnode.Status, error) {
 	e.events = append(e.events, fmt.Sprintf("verify %d", b.Number))
+	return e.verifyImport(ctx, b, p)
+}
+func (e *restartedExecutor) verifyImport(ctx context.Context, b shardnode.Block, p shardnode.RoundParams) (shardnode.Status, error) {
 	if e.pair && !e.admitted {
 		// as the adapter does for an unadmitted client: the engine's SYNCING, no error (ureth logs "parent accounting token is not retained")
 		return shardnode.StatusSyncing, e.syncingErr
