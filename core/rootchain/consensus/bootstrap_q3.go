@@ -104,6 +104,9 @@ func (x *ConsensusManager) checkVerifiedEpoch(entry q3format.Entry, proof handof
 	if _, err := handoffdelivery.VerifySnapshot(proof, verified, head, first.Partition, first.Shard, first.ShardConfHash); err != nil {
 		return checkedQ3Epoch{}, err
 	}
+	if err := checkCheckpointTime(head); err != nil {
+		return checkedQ3Epoch{}, err
+	}
 	if err := checkLastResponses(head); err != nil {
 		return checkedQ3Epoch{}, err
 	}
