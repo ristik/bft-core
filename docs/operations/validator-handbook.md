@@ -776,6 +776,79 @@ After staging succeeds, use the service supervisor to stop the affected root and
 
 An operator already excluded can complete the PoS exit using the public RPC and wallet after the incumbent roots produce the retirement record.
 
+## Replacing validators during a long epoch
+
+Start with the latest verified committee and certified root and EVM progress.
+Check that the remaining healthy root weight meets the installed root quorum
+and that the EVM shard can still certify blocks. Four equal-weight roots need
+three. For unequal weights, use the installed weights and thresholds. Staging
+a join, exit or key change leaves the incumbent assignment in force until a
+certified handoff. Follow the [root progress runbook](monitoring/runbooks.md#unicityrootstalled)
+if a local view cannot establish whether the chain is still advancing.
+
+### While the chain still certifies
+
+- **Join or planned exit.** Apply and fund the [join](#4-apply-stake-and-join)
+  before the next certified election cutoff. A retiring operator requests
+  [exit](#6-exit-and-retire) and keeps serving until the verified successor
+  excludes the identity and the handoff is acknowledged. Check successor
+  root certification, shard acknowledgement and the custody gates before
+  claiming. A result already reserved keeps the members and bindings it froze.
+- **Key change or loss.** On the PoS adapter, `ubft validator rotate` stages
+  a live authority's replacement EVM binding and matching delegation. If the
+  authority has died, use [Authority loss](#authority-loss) and its
+  `validator recover` path for an eligible bonded identity with an intact root
+  key and operator wallet. Fence the old instance, retain its volume and
+  marker, and use the fresh authority and shard home specified there. New keys
+  become eligible to sign once the verified assignment installs and the new
+  authority is enrolled. Replacing a shard client session fences that client
+  credential only. Treat suspected key compromise as an incident and isolate
+  the affected signer. A copied key remains a risk until certified exclusion
+  or rotation. For root-key loss or compromise, the PoS adapter offers exit and
+  fresh admission when the operator wallet is available. Preserve the root's
+  safety store and keep any old copy fenced. [Root and shard fencing](h6/authority-loss.md)
+- **Dead or unreachable operator.** With no operator wallet, the owner commands
+  above are unavailable. Escalate with the installed assignment, the latest
+  certified rounds, and the election and registry status. A regular election
+  can replace a seat only through an eligible result within the configured
+  continuity limits. Missed leader turns or missing signatures do not remove
+  a seat or trigger downtime slashing. A reserved result can wait for missing
+  possession proofs and expire with the incumbent still in force.
+
+For a healthy PoS election module, `thresholds()` reports both the certified
+progress and UC-time floors. Governance policy proposals leave that cadence
+fixed. The PoA governance flow can schedule `ForceRemove` for an unavailable
+member through `ubft governance propose force-remove` and the multisig's
+approval and execution steps. After both governance delays, scheduled work
+can make a PoA election due once the minimum certified progress gap has
+passed. The proposed committee still has to pass continuity checks. Verify
+the removal in the certified successor assignment and the registry's applied
+boundary. The registry also has a repair path when its election module is
+faulted or stalled. It needs scheduled work and an eligible boundary, and it
+carries forward existing bindings. In the current PoS adapter, that native
+boundary breaks custody continuity. Escalate rather than using `ForceRemove`
+as routine early PoS replacement.
+
+### If the installed quorum stops certifying
+
+Preserve the latest verified root history, handoff proof if available, shard
+UC/TR, execution head and signing records. Coordinate with the Foundation
+and the incumbent operators to restore a healthy quorum on the current
+assignment and current signing state. Run at most one instance per root key.
+If the complete authorized activation proof and state were already available,
+the successor can install them through the ordinary verification path.
+
+Before a certified handoff is available, governance transactions, a local
+configuration edit and the exact recovery committee `K` cannot supply the
+missing root quorum. `K` is a certified supersession of an unacknowledged
+assignment. It still needs a quorum of the committee then in force.
+[Approved restore pins](bootstrap-trust-pin.md) authenticate existing
+certified history. If the active quorum cannot be restored, a decision to
+restart under a different trust base requires an explicit external recovery
+decision and independently authenticated trust distribution. Preserve the
+last certified state and keep uncertain signing instances fenced while that
+decision is pending.
+
 ## 6. Exit and retire
 
 ```bash
