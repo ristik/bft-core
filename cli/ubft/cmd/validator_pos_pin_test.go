@@ -166,7 +166,7 @@ func TestFreshValidatorApplyPinsAndBondsThroughTheAuthority(t *testing.T) {
 			id := readConfig(t, home).ID
 			require.EqualValues(t, 5, id)
 			require.Contains(t, out, "pinned the signing authority's P85 scope to identity 5")
-			require.Equal(t, "e2e-evm-auth", chain.Identity(id).Current.EvmNodeID)
+			require.Equal(t, "16Uiu2HAmEkEEXAbhdmDpNxDcuJGgGsvD67igxrxYsQbJFFN8KaKi", chain.Identity(id).Current.EvmNodeID)
 			chain.With(func(c *vrfake.Chain) {
 				require.Len(t, c.Sent, 4)
 				require.Equal(t, vrclient.VRABI.Methods["register"].ID, selector(c.Sent[0]))

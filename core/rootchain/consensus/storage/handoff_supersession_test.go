@@ -14,6 +14,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -32,6 +33,9 @@ func (a fixedParentAuthority) VerifyFreeze(handoffstate.OrderedHandoffRecord, []
 }
 func (a fixedParentAuthority) CurrentRoot() []trust.RootMember                           { return a.root }
 func (fixedParentAuthority) VerifyAbort(handoffstate.OrderedHandoffRecord, []byte) error { return nil }
+func (fixedParentAuthority) VerifyPrepare(handoffstate.OrderedHandoffRecord, []byte) error {
+	return nil
+}
 
 type pendingAssignment struct {
 	f         *assignmentFixture
@@ -53,7 +57,7 @@ func installPendingAssignment(t *testing.T) pendingAssignment {
 	require.NoError(t, err)
 	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	f.addSuccessorBlock(t, s, 7, anchor)
+	f.addSuccessorBlock(t, s, h.genesis.Start, anchor)
 	f.store = s
 	return pendingAssignment{f: f, first: h, store: s, installed: h.activated, body1: h.commit.NextBodyID}
 }
@@ -69,7 +73,7 @@ type supersession struct {
 
 func (p pendingAssignment) chain(t *testing.T) assignment.Chain {
 	t.Helper()
-	pending := mustBlock(t, p.store, 7).ShardState.States[p.f.shard]
+	pending := mustBlock(t, p.store, p.first.genesis.Start).ShardState.States[p.f.shard]
 	chain, err := CommittedChain(p.f.orch, 8, types.ShardID{}, pending.IR.Epoch)
 	require.NoError(t, err)
 	require.Len(t, chain.Steps, 1)
@@ -83,7 +87,7 @@ func (p pendingAssignment) supersede(t *testing.T, mutate func(*assignment.Super
 	if mutate != nil {
 		mutate(binding)
 	}
-	return p.supersedeWith(t, binding, 8)
+	return p.supersedeWith(t, binding, p.first.genesis.Start+1)
 }
 
 func (p pendingAssignment) supersedeWith(t *testing.T, binding *assignment.Supersession, base uint64) supersession {
@@ -135,43 +139,43 @@ func (s *supersession) admit(t *testing.T) error {
 	t.Helper()
 	store := s.p.store
 	store.handoffAuth = fixedParentAuthority{predecessor: s.p.body1, parent: s.p.f.parent, root: s.p.f.baseCommittee}
-	if _, err := s.addEpoch2(t, store, 8, s.built.prepare.Bytes()); err != nil {
+	if _, err := s.addEpoch2(t, store, s.built.prepare.OrderedRound, s.built.prepare.Bytes()); err != nil {
 		return err
 	}
-	_, err := s.addEpoch2(t, store, 9, s.built.freeze.Bytes(), s.built.companion)
+	_, err := s.addEpoch2(t, store, s.built.freeze.OrderedRound, s.built.freeze.Bytes(), s.built.companion)
 	return err
 }
 
 func TestSupersessionReplacesAnUnacknowledgedAssignmentOnTheSameParent(t *testing.T) {
 	p := installPendingAssignment(t)
-	pending := mustBlock(t, p.store, 7).ShardState.States[p.f.shard]
+	pending := mustBlock(t, p.store, p.first.genesis.Start).ShardState.States[p.f.shard]
 	require.EqualValues(t, 1, pending.TR.Epoch)
 	require.EqualValues(t, 0, pending.IR.Epoch)
 	sup := p.supersede(t, nil)
 	require.NoError(t, sup.admit(t), "a replacement of the pending assignment is admitted without any s=1 signature")
 
-	frozen := mustBlock(t, p.store, 9).ShardState.States[p.f.shard]
+	frozen := mustBlock(t, p.store, sup.built.freeze.OrderedRound).ShardState.States[p.f.shard]
 	activated, err := trust.Activate(p.f.succ, sup.built.freeze.ActivationRound)
 	require.NoError(t, err)
 	tr, err := successorTechnicalRecord(frozen, activated, crypto.SHA256)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, tr.Epoch, "each replacement advances the installed shard epoch exactly once")
 	commit := sup.built.freeze
-	commit.Kind, commit.OrderedRound, commit.SuccessorTRHash = "commit", 10, mustTRHash2(t, &tr)
-	_, err = sup.addEpoch2(t, p.store, 10, commit.Bytes())
+	commit.Kind, commit.OrderedRound, commit.SuccessorTRHash = "commit", sup.built.freeze.OrderedRound+1, mustTRHash2(t, &tr)
+	_, err = sup.addEpoch2(t, p.store, commit.OrderedRound, commit.Bytes())
 	require.NoError(t, err)
-	suffix, err := sup.addEpoch2(t, p.store, 11)
+	suffix, err := sup.addEpoch2(t, p.store, commit.OrderedRound+1)
 	require.NoError(t, err)
-	_, err = p.store.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 11, ParentRoundNumber: 10, Epoch: 2},
-		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: 10, Epoch: 2, Hash: mustBlock(t, p.store, 10).RootHash}})
+	_, err = p.store.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: suffix.GetRound(), ParentRoundNumber: commit.OrderedRound, Epoch: 2},
+		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: commit.OrderedRound, Epoch: 2, Hash: mustBlock(t, p.store, commit.OrderedRound).RootHash}})
 	require.NoError(t, err)
 	head := &abdrc.CommittedBlock{Block: suffix.BlockData, Control: suffix.ShardState.Control,
 		CommitQc: &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{Hash: suffix.RootHash}}}
 	head.ShardInfo, err = toRecoveryShardInfo(suffix)
 	require.NoError(t, err)
 	v := handoffmodel.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
-		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: 10, CommitSealRound: 11, Epoch: 2}
-	g := handoffstate.EpochGenesis{Network: 5, Epoch: 3, Start: commit.ActivationRound, OrderedRound: 10, NextBodyID: commit.NextBodyID,
+		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: commit.OrderedRound, CommitSealRound: suffix.GetRound(), Epoch: 2}
+	g := handoffstate.EpochGenesis{Network: 5, Epoch: 3, Start: commit.ActivationRound, OrderedRound: commit.OrderedRound, NextBodyID: commit.NextBodyID,
 		RecordID: commit.ID(), Root: suffix.RootHash, ControlDigest: v.ControlDigest, FrozenID: commit.FrozenID, SuccessorTRHash: commit.SuccessorTRHash}
 	anchor, err := p.store.InstallEpochAnchor(head, v, g)
 	require.NoError(t, err)
@@ -193,8 +197,8 @@ func TestSupersessionReplacesAnUnacknowledgedAssignmentOnTheSameParent(t *testin
 	require.EqualValues(t, 2, si.TR.Epoch)
 	require.EqualValues(t, 0, si.IR.Epoch, "P's acknowledged state is untouched")
 	require.Equal(t, bytes.Repeat([]byte{5}, 32), []byte(si.IR.BlockHash), "same frozen parent")
-	require.Contains(t, si.nodeIDs, "ev-d", "the recovery installs exactly K")
-	for _, superseded := range []string{"ev-e"} {
+	require.Contains(t, si.nodeIDs, nodeid.Named("ev-d"), "the recovery installs exactly K")
+	for _, superseded := range []string{nodeid.Named("ev-e")} {
 		require.NotContains(t, si.nodeIDs, superseded, "the superseded set cannot certify a late acknowledgement")
 		err := si.ValidRequest(&certification.BlockCertificationRequest{PartitionID: 8, NodeID: superseded,
 			InputRecord: &types.InputRecord{Version: 1, Epoch: si.TR.Epoch}})
@@ -202,7 +206,7 @@ func TestSupersessionReplacesAnUnacknowledgedAssignmentOnTheSameParent(t *testin
 	}
 	// Control: a member of the replacement set sending the same stale-shaped request is not refused for membership,
 	// so the refusal above is the membership check and not some other validity rule that also fires.
-	err = si.ValidRequest(&certification.BlockCertificationRequest{PartitionID: 8, NodeID: "ev-d",
+	err = si.ValidRequest(&certification.BlockCertificationRequest{PartitionID: 8, NodeID: nodeid.Named("ev-d"),
 		InputRecord: &types.InputRecord{Version: 1, Epoch: si.TR.Epoch}})
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrNodeNotInTrustBase, "an active member is refused for another reason")
@@ -237,22 +241,22 @@ func TestSupersessionEvidenceIsolatedMutations(t *testing.T) {
 		require.NoError(t, err)
 		// Acknowledge the pending assignment first: IR now carries the shard epoch
 		// and names the acknowledgement block as the certified parent.
-		prior := mustBlock(t, p.store, 7)
+		prior := mustBlock(t, p.store, p.first.genesis.Start)
 		pending := prior.ShardState.States[p.f.shard]
 		ackBlock := bytes.Repeat([]byte{0x77}, 32)
 		ack := &types.InputRecord{Version: 1, RoundNumber: pending.TR.Round, Epoch: pending.TR.Epoch,
 			BlockHash: ackBlock, Hash: bytes.Repeat([]byte{0x78}, 32)}
-		_, err = p.store.Add(&rctypes.BlockData{Version: 3, Round: 8, Epoch: 2, Timestamp: 1_000,
+		_, err = p.store.Add(&rctypes.BlockData{Version: 3, Round: prior.GetRound() + 1, Epoch: 2, Timestamp: 1_000,
 			Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8}}},
-			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 7, Epoch: 2, CurrentRootHash: prior.RootHash}}},
+			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: prior.GetRound(), Epoch: 2, CurrentRootHash: prior.RootHash}}},
 			mockIRVerifier{verify: func(uint64, *rctypes.IRChangeReq) (*types.InputRecord, error) { return ack, nil }})
 		require.NoError(t, err)
 		p.f.parent = ackBlock
-		sup := p.supersedeWith(t, stale, 9)
+		sup := p.supersedeWith(t, stale, prior.GetRound()+2)
 		p.store.handoffAuth = fixedParentAuthority{predecessor: p.body1, parent: ackBlock, root: p.f.baseCommittee}
-		_, err = sup.addEpoch2(t, p.store, 9, sup.built.prepare.Bytes())
+		_, err = sup.addEpoch2(t, p.store, sup.built.prepare.OrderedRound, sup.built.prepare.Bytes())
 		require.NoError(t, err)
-		_, err = sup.addEpoch2(t, p.store, 10, sup.built.freeze.Bytes(), sup.built.companion)
+		_, err = sup.addEpoch2(t, p.store, sup.built.freeze.OrderedRound, sup.built.freeze.Bytes(), sup.built.companion)
 		require.ErrorIs(t, err, ErrHandoffRecord)
 		require.ErrorIs(t, err, ErrSupersessionInvalid)
 		require.ErrorIs(t, err, ErrNothingToSupersede, "S3: the acknowledged state is refused by its own guard, not by the empty chain")

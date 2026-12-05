@@ -17,6 +17,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -59,6 +60,8 @@ type assignmentFixture struct {
 	// replacedRoot is the old root entity the replacing one takes the place of (the last member by default).
 	replacedRoot string
 	nextRootKey  evmKey // the root entity that replaces the last committee member in the successor committee
+	// joined are root entities that the successor committee has in addition ("join-x", with the EVM validator "ev-x").
+	joined []trust.RootMember
 	// baseCommittee, when set, is the committee being replaced (a later handoff): the previous successor.
 	baseCommittee []trust.RootMember
 	// changes are aggregator validator replacements the candidate carries (see addAggregator).
@@ -87,7 +90,7 @@ func newAssignmentFixture(t *testing.T) *assignmentFixture {
 	t.Helper()
 	s := profileStore(t)
 	f := &assignmentFixture{store: s, parent: bytes.Repeat([]byte{5}, 32), signers: map[string]abcrypto.Signer{}}
-	for _, id := range []string{"old-a", "old-b", "old-c", "old-d"} {
+	for _, id := range []string{nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"), nodeid.Named("old-d")} {
 		signer, err := abcrypto.NewInMemorySecp256K1Signer()
 		require.NoError(t, err)
 		f.signers[id] = signer
@@ -98,7 +101,7 @@ func newAssignmentFixture(t *testing.T) *assignmentFixture {
 	f.predecessor, err = f.tb.Hash(crypto.SHA256)
 	require.NoError(t, err)
 
-	f.oldKeys = []evmKey{newEVMKey(t, "ev-a"), newEVMKey(t, "ev-b"), newEVMKey(t, "ev-c"), newEVMKey(t, "ev-d")}
+	f.oldKeys = []evmKey{newEVMKey(t, nodeid.Named("ev-a")), newEVMKey(t, nodeid.Named("ev-b")), newEVMKey(t, nodeid.Named("ev-c")), newEVMKey(t, nodeid.Named("ev-d"))}
 	infos := make([]*types.NodeInfo, 0, 4)
 	for _, k := range f.oldKeys {
 		infos = append(infos, k.info)
@@ -111,15 +114,15 @@ func newAssignmentFixture(t *testing.T) *assignmentFixture {
 	f.installShard(t, f.current, func(si *ShardInfo) { si.IR.BlockHash = bytes.Clone(f.parent) })
 
 	// Keep one old key and add three new ones: retained keys prove possession too.
-	f.nextKeys = []evmKey{f.oldKeys[0], f.oldKeys[1], f.oldKeys[2], newEVMKey(t, "ev-e")}
+	f.nextKeys = []evmKey{f.oldKeys[0], f.oldKeys[1], f.oldKeys[2], newEVMKey(t, nodeid.Named("ev-e"))}
 	next := make([]*types.NodeInfo, 0, 4)
 	for _, k := range f.nextKeys {
 		next = append(next, k.info)
 	}
 	f.succ, err = trust.NewSuccessor(f.current, next)
 	require.NoError(t, err)
-	f.nextRootKey = newEVMKey(t, "new-e")
-	f.replacementEVM = "ev-e"
+	f.nextRootKey = newEVMKey(t, nodeid.Named("new-e"))
+	f.replacementEVM = nodeid.Named("ev-e")
 	f.pop = assignment.PoPContext{Network: 5, Attempt: 0}
 	copy(f.pop.Predecessor[:], f.predecessor)
 	return f
@@ -177,8 +180,15 @@ func (f *assignmentFixture) successorRoot() []trust.RootMember {
 		}
 	}
 	out[at] = trust.RootMember{NodeID: f.nextRootKey.id, Key: f.nextRootKey.info.SigKey, Weight: 1}
+	out = append(out, f.joined...)
 	sort.Slice(out, func(i, j int) bool { return out[i].NodeID < out[j].NodeID })
 	return out
+}
+
+// lastLetter is the letter that a root entity and its delegated EVM validator share ("old-x", "ev-x").
+func lastLetter(id string) string {
+	name := nodeid.Name(id)
+	return name[len(name)-1:]
 }
 
 // bindings pairs each successor root entity with a delegated EVM validator of the successor set, in order.
@@ -190,7 +200,7 @@ func (f *assignmentFixture) bindings() []trust.Binding {
 	out := make([]trust.Binding, len(root))
 	for i, m := range root {
 		// every entity keeps its delegated EVM validator ("old-x" -> "ev-x"); the replacing entity takes the new one
-		out[i] = trust.Binding{RootNodeID: m.NodeID, EVMNodeID: "ev-" + m.NodeID[len(m.NodeID)-1:]}
+		out[i] = trust.Binding{RootNodeID: m.NodeID, EVMNodeID: nodeid.Named("ev-" + lastLetter(m.NodeID))}
 		if m.NodeID == f.nextRootKey.id || (f.rebind && i == len(root)-1) {
 			out[i].EVMNodeID = f.replacementEVM
 		}
@@ -210,7 +220,7 @@ func (f *assignmentFixture) incumbent() ([]assignment.Identity, [32]byte) {
 	}
 	bindings := make([]trust.Binding, len(root))
 	for i, m := range root {
-		bindings[i] = trust.Binding{RootNodeID: m.NodeID, EVMNodeID: "ev-" + m.NodeID[len(m.NodeID)-1:]}
+		bindings[i] = trust.Binding{RootNodeID: m.NodeID, EVMNodeID: nodeid.Named("ev-" + lastLetter(m.NodeID))}
 	}
 	ids := identityfix.Identities(root, installed, bindings)
 	d, err := assignment.IdentitiesDigest(ids)
@@ -295,7 +305,7 @@ func (f *assignmentFixture) rootOnlyCommitting(t *testing.T, committee []trust.R
 	body.Members = rootOnlyMembers(committee)
 	auth := FreezeAuthorization{Version: 1, Parent: bytes.Clone(f.parent), Candidate: bytes.Clone(candidate)}
 	body.RootThreshold = trust.RootQuorumThreshold(uint64(len(body.Members)))
-	body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, f.predecessor, 0, auth.Candidate, 7)
+	body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, f.predecessor, 0, auth.Candidate, legacy.freeze.ActivationRound)
 	require.NoError(t, body.Validate())
 	auth.Body = body.Encode()
 	id := body.Identity()
@@ -307,7 +317,7 @@ func (f *assignmentFixture) rootOnlyCommitting(t *testing.T, committee []trust.R
 	message, err := EndorsementBytes(freeze)
 	require.NoError(t, err)
 	auth.Signatures = map[string]hex.Bytes{}
-	for _, name := range []string{"old-a", "old-b", "old-c"} {
+	for _, name := range []string{nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")} {
 		sig, err := f.signers[name].SignBytes(message)
 		require.NoError(t, err)
 		auth.Signatures[name] = sig
@@ -369,7 +379,7 @@ func (f *assignmentFixture) build(t *testing.T, c assignment.Candidate, mutate .
 	message, err := EndorsementBytes(freeze)
 	require.NoError(t, err)
 	auth.Signatures = map[string]hex.Bytes{}
-	for _, name := range []string{"old-a", "old-b", "old-c"} {
+	for _, name := range []string{nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")} {
 		sig, err := f.signers[name].SignBytes(message)
 		require.NoError(t, err)
 		auth.Signatures[name] = sig
@@ -385,7 +395,7 @@ func (f *assignmentFixture) activation() uint64 {
 	if base == 0 {
 		base = 2
 	}
-	return 7 + base - 2
+	return base + PrepareActivationFloorRounds
 }
 
 func (f *assignmentFixture) admit(t *testing.T, b builtFreeze) error {
@@ -442,10 +452,10 @@ func TestFreezeAssignmentBindingIsolatedMutations(t *testing.T) {
 			c.RootMembers = c.RootMembers[:3]
 		}, handoffstate.ErrCandidateContext, "successor root members"},
 		{"a root entity without its EVM binding", func(t *testing.T, f *assignmentFixture, c *assignment.Candidate, extra *[]func(*FreezeAssignmentAuthorization, *trust.TrustBaseBodyV2)) {
-			grown := append(append([]trust.RootMember(nil), c.RootMembers...), trust.RootMember{NodeID: "zz-new", Key: f.nextKeys[1].info.SigKey, Weight: 1})
+			grown := append(append([]trust.RootMember(nil), c.RootMembers...), trust.RootMember{NodeID: nodeid.Named("zz-new"), Key: f.nextKeys[1].info.SigKey, Weight: 1})
 			c.RootMembers = grown
 			*extra = append(*extra, func(_ *FreezeAssignmentAuthorization, body *trust.TrustBaseBodyV2) {
-				body.Members = append(append(trust.WeightSet(nil), body.Members...), trust.Member{StakingID: "zz-new", NodeID: "zz-new",
+				body.Members = append(append(trust.WeightSet(nil), body.Members...), trust.Member{StakingID: nodeid.Named("zz-new"), NodeID: nodeid.Named("zz-new"),
 					ConsensusKey: f.nextKeys[1].info.SigKey, Weight: 1})
 				body.RootThreshold = trust.RootQuorumThreshold(uint64(len(body.Members)))
 			})
@@ -462,7 +472,7 @@ func TestFreezeAssignmentBindingIsolatedMutations(t *testing.T) {
 			} else {
 				extra = append(extra, func(a *FreezeAssignmentAuthorization, body *trust.TrustBaseBodyV2) {
 					a.Candidate = bytes.Repeat([]byte{8}, 32)
-					body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, f.predecessor, 0, a.Candidate, 7)
+					body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, f.predecessor, 0, a.Candidate, body.EarliestActivation)
 				})
 			}
 			err := f.admit(t, f.build(t, c, extra...))
@@ -519,6 +529,37 @@ func TestFreezeAssignmentInstalledStateIsolatedMutations(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The registry's member ceiling follows from the installed configuration, which every root has from the chain: no root has a setting for it (#1495).
+// It is a rule of protocol revision 4, and a V2 Freeze, of an older chain, does not hold it.
+func TestAV2FreezeHoldsNoMemberCeiling(t *testing.T) {
+	admit := func(t *testing.T, members int, coupling string) error {
+		f := newAssignmentFixture(t)
+		f.current.PartitionParams[trust.CouplingParam] = coupling
+		f.installShard(t, f.current, func(si *ShardInfo) { si.IR.BlockHash = bytes.Clone(f.parent) })
+		var infos []*types.NodeInfo
+		for i := len(f.nextKeys); i < members; i++ {
+			letter := string(rune('b' + i)) // the fixture has up to the letter e
+			root := newEVMKey(t, nodeid.Named("join-"+letter))
+			f.joined = append(f.joined, trust.RootMember{NodeID: root.id, Key: root.info.SigKey, Weight: 1})
+			f.nextKeys = append(f.nextKeys, newEVMKey(t, nodeid.Named("ev-"+letter)))
+		}
+		for _, k := range f.nextKeys {
+			infos = append(infos, k.info)
+		}
+		var err error
+		f.succ, err = trust.NewSuccessor(f.current, infos)
+		require.NoError(t, err)
+		c := f.candidate(t)
+		require.Len(t, c.RootMembers, members)
+		return f.admit(t, f.build(t, c))
+	}
+	// a V2 body is never of protocol revision 4, whose Freeze holds the ceiling (assignment.CheckMemberCeiling): an older chain keeps its rule,
+	// so all three pass the ceiling and fail the next rule, as a change from four members to so many is not continuous (#1511 final review B1)
+	require.ErrorIs(t, admit(t, assignment.B1MaxValidators+1, "true"), continuity.ErrMembership)
+	require.ErrorIs(t, admit(t, assignment.B1MaxValidators, "true"), continuity.ErrMembership)
+	require.ErrorIs(t, admit(t, assignment.B1MaxValidators+1, "false"), continuity.ErrMembership)
 }
 
 func TestPendingAssignmentAckRefusesEveryOtherHandoff(t *testing.T) {

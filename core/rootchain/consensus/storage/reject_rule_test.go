@@ -12,6 +12,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 )
 
 // RejectResult tests at the control executor. Counter regressions with real
@@ -223,12 +224,12 @@ func TestRejectedResultIsFencedForGood(t *testing.T) {
 
 	// a primary Freeze of the result, under a fresh root attempt, with the publication's old evidence: refused before admission
 	step := posStep{on: true, state: restored}
-	require.ErrorIs(t, step.refuseResolved(built.companion), ErrResolvedResult)
-	require.NoError(t, (&posStep{on: true, state: rootrecords.NewState(1, 1)}).refuseResolved(built.companion),
+	require.ErrorIs(t, step.refuseResolved(built.preimage), ErrResolvedResult)
+	require.NoError(t, (&posStep{on: true, state: rootrecords.NewState(1, 1)}).refuseResolved(built.preimage),
 		"the control: an unresolved result is admission's to judge")
 }
 
-// Test 7, rev2's note: refuseResolved leaves a Freeze whose companion has no readable candidate to the admission itself. With the result
+// Test 7, rev2's note: a Freeze whose companion has no readable candidate reaches no refuseResolved; the admission judges it. With the result
 // resolved in the store (here by the Abort of its primary; a RejectResult resolves it in the same State.Resolved), a retry of its Freeze is
 // refused with the valid companion by the fence, and with an empty or malformed companion by admission; none changes the control state.
 func TestAFreezeOfAResolvedResultIsRefusedWhateverItsCompanion(t *testing.T) {
@@ -319,7 +320,7 @@ func (f *assignmentFixture) seedEVMState(t *testing.T) {
 	f.installShard(t, f.current, func(si *ShardInfo) {
 		si.IR.BlockHash = bytes.Clone(f.parent)
 		si.IR.Hash = bytes.Repeat([]byte{0xe2}, 32)
-		si.Fees["ev-a"] = 7
+		si.Fees[nodeid.Named("ev-a")] = 7
 		var err error
 		si.TR.FeeHash, err = si.feeHash(crypto.SHA256)
 		require.NoError(t, err)
@@ -332,28 +333,29 @@ func (f *assignmentFixture) seedEVMState(t *testing.T) {
 func TestTheChainProceedsAfterARejection(t *testing.T) {
 	result := [32]byte{0xe5}
 	evm := &fakeEVM{reject: dueReject(result)}
-	s, svc, b8 := ackedEpochTwo(t, evm, 8)
-	ctl := b8.ShardState.Control
+	s, svc, parent := ackedEpochTwo(t, evm, profileActivationRound+1)
+	rejectionRound := parent.GetRound() + 1
+	ctl := parent.ShardState.Control
 	require.Equal(t, "idle", ctl.Phase, "premise: the rejection is taken from an idle root")
-	c := rctypes.PosControl{Network: 5, ChainID: svc.Deployment.ChainID, Custody: svc.Deployment.Custody, OrderingEpoch: 2, OrderingRound: 9,
+	c := rctypes.PosControl{Network: 5, ChainID: svc.Deployment.ChainID, Custody: svc.Deployment.Custody, OrderingEpoch: 2, OrderingRound: rejectionRound,
 		Op: rctypes.OpRejectResult, Data: result[:], WitnessHash: sha256.Sum256([]byte("accounts")),
 		Reject: &rctypes.RejectContext{PredecessorBodyID: [32]byte(ctl.PredecessorBodyID), EVMBlockHash: [32]byte(bytes.Repeat([]byte{0x77}, 32)),
 			EVMStateRoot: [32]byte(bytes.Repeat([]byte{0x78}, 32))}}
-	_, err := s.Add(&rctypes.BlockData{Version: 3, Round: 9, Epoch: 2, Timestamp: 1_001,
+	_, err := s.Add(&rctypes.BlockData{Version: 3, Round: rejectionRound, Epoch: 2, Timestamp: 1_001,
 		Payload: &rctypes.Payload{Version: 3, PosControls: []rctypes.PosControl{c}},
-		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 8, Epoch: 2, CurrentRootHash: b8.RootHash}}}, nil)
+		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: parent.GetRound(), Epoch: 2, CurrentRootHash: parent.RootHash}}}, nil)
 	require.NoError(t, err)
-	b9 := mustBlock(t, s, 9)
-	require.Equal(t, "aborted", b9.ShardState.Control.Phase)
-	require.Len(t, b9.ShardState.Records, 1)
-	require.Equal(t, rootrecords.KindSessionClosed, b9.ShardState.Records[0].Kind)
+	rejected := mustBlock(t, s, rejectionRound)
+	require.Equal(t, "aborted", rejected.ShardState.Control.Phase)
+	require.Len(t, rejected.ShardState.Records, 1)
+	require.Equal(t, rootrecords.KindSessionClosed, rejected.ShardState.Records[0].Kind)
 
-	_, err = s.SuffixParent(9, 2)
+	_, err = s.SuffixParent(rejectionRound, 2)
 	require.NoError(t, err, "the next proposal can be built on the rejection")
-	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: 10, Epoch: 2, Timestamp: 1_002, Payload: &rctypes.Payload{Version: 3},
-		Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 9, Epoch: 2, CurrentRootHash: b9.RootHash}}}, nil)
+	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: rejectionRound + 1, Epoch: 2, Timestamp: 1_002, Payload: &rctypes.Payload{Version: 3},
+		Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: rejectionRound, Epoch: 2, CurrentRootHash: rejected.RootHash}}}, nil)
 	require.NoError(t, err)
-	require.Equal(t, "aborted", mustBlock(t, s, 10).ShardState.Control.Phase)
+	require.Equal(t, "aborted", mustBlock(t, s, rejectionRound+1).ShardState.Control.Phase)
 }
 
 // Every state a rejection leaves (from idle, after an ordered Abort, after a dead Prepare) is a valid control checkpoint; a recordless

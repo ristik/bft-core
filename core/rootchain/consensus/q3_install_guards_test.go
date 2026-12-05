@@ -93,11 +93,12 @@ func TestInstallVerifiedEpochIsolatedRefusals(t *testing.T) {
 	})
 	t.Run("another record's epoch anchor is already durable", func(t *testing.T) {
 		r := w.replica(t)
+		_, other, ok := w.otherEntry.Handoff()
+		require.True(t, ok)
+		require.NoError(t, r.db.InstallEpochAnchorSafety(&rctypes.EpochAnchor{Epoch: 2, Slot: other.Start - 1, GenesisID: other.ID(), StateRoot: bytes.Clone(other.Root)}))
 		_, err := r.manager.InstallVerifiedEpoch(w.activated, w.f.Proof, w.f.Snapshot, nil)
-		require.NoError(t, err)
-		require.NoError(t, r.trust.BindSigningAuthority(w.verifiedBoth), "the same authority again")
-		_, err = r.manager.InstallVerifiedEpoch(w.otherEntry, w.other.Proof, w.other.Snapshot, nil)
 		require.ErrorIs(t, err, rctypes.ErrEpochAnchor, "epoch 2 is anchored by the other activation")
+		require.NoError(t, r.trust.BindSigningAuthority(w.verifiedBoth), "the same authority again")
 	})
 }
 

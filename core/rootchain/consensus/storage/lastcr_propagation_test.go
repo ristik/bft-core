@@ -43,7 +43,7 @@ func committedRepeatUCScenario(t *testing.T, withSibling bool) {
 	require.NoError(t, err)
 	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	f.addSuccessorBlock(t, s, 7, anchorBlock)
+	f.addSuccessorBlock(t, s, h.genesis.Start, anchorBlock)
 
 	genesisAnchor, err := NewRequestAnchor(f.current, crypto.SHA256, 1, f.predecessor, fxVersion)
 	require.NoError(t, err)
@@ -62,19 +62,20 @@ func committedRepeatUCScenario(t *testing.T, withSibling bool) {
 	}
 	timeout := &rctypes.IRChangeReq{Partition: f.current.PartitionID, CertReason: rctypes.T2Timeout}
 
-	b8 := add(8, 7, timeout)
-	b9 := add(9, 8)
-	b10 := add(10, 9)
+	start := h.genesis.Start
+	b8 := add(start+1, start, timeout)
+	b9 := add(start+2, start+1)
+	b10 := add(start+3, start+2)
 	var sibling *ExecutedBlock
 	if withSibling {
-		sibling = add(11, 7)
+		sibling = add(start+4, start)
 	}
 	old := b10.ShardState.States[f.shard].LastCR
 	require.EqualValues(t, 1, old.UC.UnicitySeal.RootChainRoundNumber, "premise: the tip executed on the predecessor's record")
 
-	rootsBefore := map[uint64][]byte{8: bytes.Clone(b8.RootHash), 9: bytes.Clone(b9.RootHash), 10: bytes.Clone(b10.RootHash)}
+	rootsBefore := map[uint64][]byte{start + 1: bytes.Clone(b8.RootHash), start + 2: bytes.Clone(b9.RootHash), start + 3: bytes.Clone(b10.RootHash)}
 	idsBefore := map[uint64][]byte{}
-	for round, b := range map[uint64]*ExecutedBlock{9: b9, 10: b10} {
+	for round, b := range map[uint64]*ExecutedBlock{start + 2: b9, start + 3: b10} {
 		id, err := b.BlockData.Hash(crypto.SHA256)
 		require.NoError(t, err)
 		idsBefore[round] = id
@@ -89,13 +90,13 @@ func committedRepeatUCScenario(t *testing.T, withSibling bool) {
 	}
 	viewBefore := resolve(b10)
 
-	_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 9, ParentRoundNumber: 8, Epoch: 2},
-		LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: 5, RootChainRoundNumber: 8, Epoch: 2, Timestamp: 1_008, Hash: b8.RootHash}})
+	_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: start + 2, ParentRoundNumber: start + 1, Epoch: 2},
+		LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: 5, RootChainRoundNumber: start + 1, Epoch: 2, Timestamp: 1_000 + b8.GetRound(), Hash: b8.RootHash}})
 	require.NoError(t, err)
 
 	fresh := b8.ShardState.States[f.shard].LastCR
 	require.NotSame(t, old, fresh)
-	require.EqualValues(t, 8, fresh.UC.UnicitySeal.RootChainRoundNumber, "the committed block generated the repeat UC")
+	require.EqualValues(t, start+1, fresh.UC.UnicitySeal.RootChainRoundNumber, "the committed block generated the repeat UC")
 	for _, b := range []*ExecutedBlock{b9, b10} {
 		require.Same(t, fresh, b.ShardState.States[f.shard].LastCR, "round %d", b.GetRound())
 	}
@@ -105,9 +106,9 @@ func committedRepeatUCScenario(t *testing.T, withSibling bool) {
 	}
 
 	// nothing else about a descendant moves
-	require.Equal(t, rootsBefore[9], []byte(b9.RootHash))
-	require.Equal(t, rootsBefore[10], []byte(b10.RootHash))
-	for round, b := range map[uint64]*ExecutedBlock{9: b9, 10: b10} {
+	require.Equal(t, rootsBefore[start+2], []byte(b9.RootHash))
+	require.Equal(t, rootsBefore[start+3], []byte(b10.RootHash))
+	for round, b := range map[uint64]*ExecutedBlock{start + 2: b9, start + 3: b10} {
 		id, err := b.BlockData.Hash(crypto.SHA256)
 		require.NoError(t, err)
 		require.Equal(t, idsBefore[round], id)
@@ -119,19 +120,19 @@ func committedRepeatUCScenario(t *testing.T, withSibling bool) {
 	viewAfter := resolve(b10)
 	require.NotEqual(t, viewBefore.ViewKey(), viewAfter.ViewKey())
 	require.EqualValues(t, 1, viewBefore.prevUC.UnicitySeal.RootChainRoundNumber)
-	require.EqualValues(t, 8, viewAfter.prevUC.UnicitySeal.RootChainRoundNumber)
-	require.Equal(t, viewAfter.prevUC.UnicitySeal.Timestamp, resolve(mustBlock(t, s, 8)).prevUC.UnicitySeal.Timestamp,
+	require.EqualValues(t, start+1, viewAfter.prevUC.UnicitySeal.RootChainRoundNumber)
+	require.Equal(t, viewAfter.prevUC.UnicitySeal.Timestamp, resolve(mustBlock(t, s, start+1)).prevUC.UnicitySeal.Timestamp,
 		"the descendants and the committed root agree on the previous UC")
 
 	// a store reopened after the commit, whose persisted pending blocks still hold the old pair, normalises them from the persisted root
 	reopened, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	for _, round := range []uint64{9, 10} {
-		require.EqualValues(t, 8, mustBlock(t, reopened, round).ShardState.States[f.shard].LastCR.UC.UnicitySeal.RootChainRoundNumber, "round %d", round)
+	for _, round := range []uint64{start + 2, start + 3} {
+		require.EqualValues(t, start+1, mustBlock(t, reopened, round).ShardState.States[f.shard].LastCR.UC.UnicitySeal.RootChainRoundNumber, "round %d", round)
 	}
 	if withSibling {
-		// the sibling 11 (parent 7, below the committed 8) is persisted but belongs to a pruned fork: the reopen starts without it
-		_, err := reopened.tree().FindBlock(11)
+		// the sibling is persisted but belongs to a pruned fork: the reopen starts without it
+		_, err := reopened.tree().FindBlock(start + 4)
 		require.Error(t, err, "the abandoned fork is not part of the reopened tree")
 	}
 }

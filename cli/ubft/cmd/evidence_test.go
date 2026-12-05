@@ -30,6 +30,12 @@ func TestEvidenceScanMergesTheHalvesOfSeparateRoots(t *testing.T) {
 		require.NoError(t, err)
 		_, err = j.Record(evidenceObservation(exec))
 		require.NoError(t, err)
+		if i == 0 {
+			j, err = rootevidence.NewJournal(db, 1)
+			require.NoError(t, err)
+			_, err = j.Record(evidenceObservation(3))
+			require.ErrorIs(t, err, rootevidence.ErrBudget)
+		}
 		require.NoError(t, db.Close())
 		files = append(files, p)
 	}
@@ -38,7 +44,8 @@ func TestEvidenceScanMergesTheHalvesOfSeparateRoots(t *testing.T) {
 			Author       string
 			Epoch, Round uint64
 		}
-		Slots int
+		Slots, Gaps    int
+		BudgetRefusals uint64
 	}) {
 		cmd := newEvidenceCmd()
 		var buf bytes.Buffer
@@ -58,6 +65,8 @@ func TestEvidenceScanMergesTheHalvesOfSeparateRoots(t *testing.T) {
 	require.Len(t, both.Pairs, 1)
 	require.Equal(t, "1", both.Pairs[0].Author)
 	require.EqualValues(t, 12, both.Pairs[0].Round)
+	require.Equal(t, 1, both.Gaps)
+	require.EqualValues(t, 1, both.BudgetRefusals)
 }
 
 // The submitter reads the case and the settlement cursor after its own transactions: the reader must not be pinned to a block taken before them.

@@ -23,7 +23,7 @@ func (b badProver) Prove(_ context.Context, req ProofRequest) ([]byte, error) {
 func TestSignWithVerifiesTheProversProof(t *testing.T) {
 	rk, _ := ethcrypto.GenerateKey()
 	ek, _ := ethcrypto.GenerateKey()
-	root, evm := NodeKeys{NodeID: "r", Key: rk}, NodeKeys{NodeID: "e", Key: ek}
+	root, evm := NodeKeys{NodeID: "16Uiu2HAkwYXk5sSdmUgDjQysk68XVFXj6tRTAt5VMAPfK1ctxoNQ", Key: rk}, NodeKeys{NodeID: "16Uiu2HAmEkEEXAbhdmDpNxDcuJGgGsvD67igxrxYsQbJFFN8KaKi", Key: ek}
 	r, err := NewRegistration(root, evm, ethcommon.Address{1}, 3)
 	require.NoError(t, err)
 	d := Domain{ChainID: big.NewInt(3), Registry: ethcommon.Address{9}}

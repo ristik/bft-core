@@ -535,7 +535,7 @@ func validatorExitPoS(cmd *cobra.Command, f *txFlags, v *loadedValidator, ch *va
 		return err
 	}
 	if !f.DryRun {
-		fmt.Fprintf(w, "retirement requested: keep the nodes running until the closure; then `ubft validator claim`.\n")
+		fmt.Fprintf(w, "retirement requested: keep the nodes running until the closure; then `ubft validator claim`, and stop them when `ubft validator exit --check-stop` succeeds.\n")
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ package vrhandofffix
 import (
 	"bytes"
 	"crypto/sha256"
+	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"sort"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
@@ -52,6 +54,20 @@ type Member struct {
 	RK, EK    Key
 }
 
+// NewMember is a member whose node IDs are the peer IDs of its two keys.
+func NewMember(t testing.TB, root, evm byte) Member {
+	m := Member{RK: MkKey(t, root), EK: MkKey(t, evm)}
+	for _, n := range []struct {
+		id  *string
+		pub []byte
+	}{{&m.Root, m.RK.Pub}, {&m.EVM, m.EK.Pub}} {
+		id, err := network.NodeIDFromPublicKeyBytes(n.pub)
+		require.NoError(t, err)
+		*n.id = id.String()
+	}
+	return m
+}
+
 type Fixture struct {
 	T       *testing.T
 	Dep     rootregistry.Deployment
@@ -62,6 +78,8 @@ type Fixture struct {
 	Src     vrhandoff.Source
 	BC      vrhandoff.BodyContext
 	R       vrword.Word
+	// Orchestration is the configuration store of the last root Executor opened.
+	Orchestration *partitions.Orchestration
 }
 
 func StakingID(id uint64) []byte { w := vrword.U64(id); return w[:] }
@@ -80,7 +98,7 @@ func New(t *testing.T) *Fixture {
 	f.Dep = rootregistry.Deployment{RootNetwork: Network, NetworkWord: vrschema.Keccak([]byte("net")), ChainID: vrword.U64(3), Registry: vrschema.ValidatorRegistry,
 		RegistryCode: vrschema.Keccak([]byte("vr code"))}
 	for i := uint64(1); i <= 5; i++ {
-		f.Members[i] = Member{Root: "root-" + string(rune('0'+i)), EVM: "evm-" + string(rune('0'+i)), RK: MkKey(t, byte(i)), EK: MkKey(t, byte(20+i))}
+		f.Members[i] = NewMember(t, byte(i), byte(20+i))
 	}
 	var infos []*types.NodeInfo
 	for i := uint64(1); i <= 4; i++ {

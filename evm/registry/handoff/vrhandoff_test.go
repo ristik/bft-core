@@ -127,6 +127,23 @@ func TestTheIntentRefusesWhatVRDidNotCommit(t *testing.T) {
 	refused("an unacknowledged assignment", func(f *fixture) { f.rc.Lifecycle.Pending = 1 })
 	refused("another deployment", func(f *fixture) { f.rc.Deployment.NetworkWord = vrword.Word{9} })
 	refused("a source of another output commit", func(f *fixture) { f.src.OutputCommit = make([]byte, 32) })
+	for name, change := range map[string]func(*member){"a root node ID no node can install": func(m *member) { m.root = "n1" },
+		"an EVM node ID no node can install": func(m *member) { m.evm = "n1" }} {
+		f := newFixture(t)
+		m := f.members[5]
+		change(&m)
+		f.members[5] = m
+		f.j[3] = f.identity(5)
+		f.out = f.output(f.j, f.out.Changes)
+		f.src.OutputCommit = bytes.Clone(f.out.State.Output.OutputCommit[:])
+		// a chain of an older tuple keeps its rule (#1511 final review B1): only protocol revision 4 requires canonical node IDs (#1498)
+		_, _, err := vrhandoff.NewIntent(f.rc, f.src, f.out)
+		require.NoError(t, err, "%s: before revision 4", name)
+		f.rc.Derived = true
+		_, _, err = vrhandoff.NewIntent(f.rc, f.src, f.out)
+		require.ErrorIs(t, err, vrhandoff.ErrIntent, name)
+		require.ErrorIs(t, err, epochtrust.ErrNodeID, name)
+	}
 	refused("a tampered output commit", func(f *fixture) { f.out.State.Output.OutputCommit = vrword.Word{7} })
 }
 

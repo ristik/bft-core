@@ -11,6 +11,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/evm/archive/seed"
@@ -36,7 +38,7 @@ const seedHTTPTimeout = 30 * time.Second
 
 func newSeedCmd(base *baseFlags) *cobra.Command {
 	cmd := &cobra.Command{Use: "seed", Short: "Export, serve, fetch and import the public sync seed of a validator network"}
-	cmd.AddCommand(seedExportCmd(), seedServeCmd(), seedFetchCmd(), seedImportCmd(base), seedRestorePinCmd())
+	cmd.AddCommand(seedExportCmd(), seedServeCmd(), seedFetchCmd(), seedImportCmd(base), seedRestorePinCmd(), seedPublishCmd())
 	return cmd
 }
 
@@ -64,7 +66,7 @@ func httpGetBounded(ctx context.Context, rawURL string, max int64) ([]byte, erro
 }
 
 func seedExportCmd() *cobra.Command {
-	var bundleURL, utbFile, genesisID, archiveDir, shardStatus, ethRPC, out string
+	var bundleURL, utbFile, genesisID, archiveDir, shardStatus, ethRPC, out, baseEvidence string
 	var replace bool
 	cmd := &cobra.Command{
 		Use:   "export",
@@ -81,7 +83,7 @@ func seedExportCmd() *cobra.Command {
 			if (bundleURL == "") == (utbFile == "") {
 				return errors.New("give exactly one of --bundle-url and --utb-bundle")
 			}
-			in := seed.ExportInput{GenesisID: pin, ArchiveDir: archiveDir, Now: time.Now()}
+			in := seed.ExportInput{GenesisID: pin, ArchiveDir: archiveDir, Now: time.Now(), BaseEvidence: baseEvidence}
 			if utbFile != "" {
 				if in.UTBBundle, err = seed.ReadFileBounded(utbFile, seed.MaxUTBBytes); err != nil {
 					return err
@@ -113,6 +115,7 @@ func seedExportCmd() *cobra.Command {
 	cmd.Flags().StringVar(&shardStatus, "shard-status", "", "the shard node's status server base URL (adds the archive frontier pins)")
 	cmd.Flags().StringVar(&ethRPC, "eth-rpc", "", "the execution client's RPC (records its head, and refuses an export when it lacks the archive tip's block)")
 	cmd.Flags().StringVar(&out, "out", "seed", "the seed directory to write")
+	cmd.Flags().StringVar(&baseEvidence, "base-evidence", "", "also write the evidence of the seed's block to this new file, for a start at that block (`seed restore-pin --base-evidence`)")
 	_ = cmd.MarkFlagRequired("utb-genesis-id")
 	_ = cmd.MarkFlagRequired("archive")
 	return cmd
@@ -226,9 +229,12 @@ func (f *seedPinFlags) pins() (seed.Pins, error) {
 
 func seedFetchCmd() *cobra.Command {
 	var from []string
-	var out string
+	var out, trustBase, configID string
 	var minSources int
-	var fetchReplace bool
+	var maxCheckpointBytes int64
+	var excluded []string
+	var policy checkpointFetchPolicy
+	var fetchReplace, checkpoint, newCheckpoint bool
 	var pf seedPinFlags
 	cmd := &cobra.Command{
 		Use:   "fetch",
@@ -240,6 +246,33 @@ func seedFetchCmd() *cobra.Command {
 			}
 			if len(from) == 0 {
 				return errors.New("--from is required")
+			}
+			if newCheckpoint && !checkpoint {
+				return errors.New("--new-checkpoint requires --checkpoint")
+			}
+			if checkpoint {
+				if len(from) != 1 || minSources != 1 || fetchReplace {
+					return errors.New("--checkpoint needs one catalog URL and a stable destination without --replace")
+				}
+				opt, err := checkpointOptions(pins, trustBase, maxCheckpointBytes, configID)
+				if err != nil {
+					return err
+				}
+				opt.Progress = checkpointDownloadProgress(cmd.ErrOrStderr())
+				opt.NewCheckpoint = newCheckpoint
+				opt.Exclude = excluded
+				ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt)
+				defer cancel()
+				opt.CheckSelection = func(v *seed.VerifiedCheckpoint, previousHeight uint64) error {
+					return policy.check(ctx, cmd.ErrOrStderr(), v, previousHeight, time.Now())
+				}
+				got, err := seed.FetchCheckpoint(ctx, from[0], out, opt)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintln(cmd.OutOrStdout(), got.Summary())
+				fmt.Fprintf(cmd.OutOrStdout(), "verified checkpoint block %d in %s\n", got.Manifest.ExecutionCheckpoint.Height, out)
+				return nil
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Minute)
 			defer cancel()
@@ -262,6 +295,13 @@ func seedFetchCmd() *cobra.Command {
 	cmd.Flags().StringVar(&out, "out", "seed", "the directory to write the verified seed to")
 	cmd.Flags().IntVar(&minSources, "min-sources", 1, "how many sources must answer with the same manifest (equivalent URL spellings count once; choose mirrors that are independent of each other: two names of one machine are not two sources)")
 	cmd.Flags().BoolVar(&fetchReplace, "replace", false, "replace an existing --out directory (an atomic exchange on Linux; elsewhere the replacement is refused and nothing is changed: remove the directory first)")
+	cmd.Flags().BoolVar(&checkpoint, "checkpoint", false, "select a certified execution checkpoint from a static catalog and resume verified files")
+	cmd.Flags().StringVar(&trustBase, "trust-base", "", "local genesis trust base (required with --checkpoint)")
+	cmd.Flags().StringVar(&configID, "utb-protocol-config-id", "", "with --checkpoint: "+checkpointProtocolPinUsage)
+	cmd.Flags().Int64Var(&maxCheckpointBytes, "max-checkpoint-bytes", 0, "maximum checkpoint download bytes (default 64 GiB)")
+	cmd.Flags().BoolVar(&newCheckpoint, "new-checkpoint", false, "discard the seed at --out and its partial download, then choose the newest verified checkpoint")
+	cmd.Flags().StringArrayVar(&excluded, "exclude-checkpoint", nil, "skip a refused checkpoint manifest digest when selecting from the catalog (repeat for more)")
+	policy.add(cmd)
 	pf.add(cmd)
 	return cmd
 }
@@ -354,8 +394,10 @@ func seedImportCmd(base *baseFlags) *cobra.Command {
 func seedRestorePinCmd() *cobra.Command {
 	var dir, trustBase, outPrefix string
 	var bundles []string
-	var noUTB bool
+	var noUTB, checkpoint, asJSON bool
+	var configID string
 	var pf seedPinFlags
+	var af baseAdmissionFlags
 	cmd := &cobra.Command{Use: "restore-pin", Short: "Verify a seed against this node's shard configuration and stage the restore pin (tip UC, TR and trust BodyID) without touching any validator state",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if pf.shardConf == "" {
@@ -365,28 +407,63 @@ func seedRestorePinCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			v, err := seed.VerifyDir(dir, pins)
-			if err != nil {
-				return err
-			}
-			genesis, err := util.ReadJsonFile(trustBase, &types.RootTrustBaseV1{})
-			if err != nil {
-				return fmt.Errorf("reading --trust-base: %w", err)
-			}
+			var rp *seed.RestorePin
+			var v *seed.Verified
+			var genesis *types.RootTrustBaseV1
 			var raws [][]byte
-			for _, b := range bundles {
-				raw, err := seed.ReadFileBounded(b, 4<<20)
+			var verified *seed.VerifiedCheckpoint
+			if asJSON && !checkpoint {
+				return errors.New("--json is supported with --checkpoint")
+			}
+			if checkpoint {
+				if noUTB || len(bundles) != 0 {
+					return errors.New("--checkpoint uses the seed's own verified activation bundles and requires UTB")
+				}
+				opt, err := checkpointOptions(pins, trustBase, 0, configID)
 				if err != nil {
 					return err
 				}
-				raws = append(raws, raw)
-			}
-			rp, err := seed.ResolveRestorePin(v, genesis, !noUTB, raws, pins.ShardConf)
-			if err != nil {
-				return err
+				verified, err = seed.ReadCheckpointPin(dir, opt)
+				if err != nil {
+					return err
+				}
+				rp = verified.Pin
+				v, genesis, raws = verified.Verified, opt.Genesis, verified.ActivationBundles()
+			} else {
+				v, err = seed.VerifyDir(dir, pins)
+				if err != nil {
+					return err
+				}
+				genesis, err = util.ReadJsonFile(trustBase, &types.RootTrustBaseV1{})
+				if err != nil {
+					return fmt.Errorf("reading --trust-base: %w", err)
+				}
+				for _, b := range bundles {
+					raw, err := seed.ReadFileBounded(b, 4<<20)
+					if err != nil {
+						return err
+					}
+					raws = append(raws, raw)
+				}
+				var protocol q3format.ProtocolConfig // a UTB deployment without a pin: the activation bundles name the tuple
+				if noUTB || configID != "" {
+					if protocol, err = pinnedProtocol(genesis, !noUTB, true, configID); err != nil {
+						return err
+					}
+				}
+				rp, err = seed.ResolveRestorePin(v, genesis, protocol, raws, pins.ShardConf)
+				if err != nil {
+					return err
+				}
 			}
 			ucPath, trPath := outPrefix+".uc.cbor", outPrefix+".tr.cbor"
-			for path, data := range map[string][]byte{ucPath: rp.UC, trPath: rp.TR} {
+			staged := map[string][]byte{ucPath: rp.UC, trPath: rp.TR}
+			if af.evidence != "" { // checked before any file is written
+				if staged[outPrefix+".admission.json"], err = af.admission(cmd.Context(), rp, v.UC, genesis, raws, pins.ShardConf); err != nil {
+					return err
+				}
+			}
+			for path, data := range staged {
 				f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 				if err != nil {
 					return err
@@ -407,15 +484,41 @@ func seedRestorePinCmd() *cobra.Command {
 			if uc.GetRootEpoch() != rp.RootEpoch {
 				return errors.New("the staged pin is of another epoch than the verified checkpoint")
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "epoch=%d bodyID=0x%x\n", rp.RootEpoch, rp.BodyID)
+			if asJSON {
+				for _, entry := range verified.Bundle.Entries {
+					if entry.Epoch == rp.RootEpoch {
+						id, err := entry.EntryID()
+						if err != nil {
+							return err
+						}
+						return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
+							Network     types.NetworkID `json:"network"`
+							Epoch       uint64          `json:"epoch"`
+							EntryID     string          `json:"entryId"`
+							Height      uint64          `json:"height"`
+							CertifiedAt uint64          `json:"certifiedAt"`
+							BlockHash   string          `json:"blockHash"`
+							StateRoot   string          `json:"stateRoot"`
+							BodyID      string          `json:"bodyId"`
+						}{entry.NetworkID, rp.RootEpoch, fmt.Sprintf("0x%x", id), verified.Manifest.ExecutionCheckpoint.Height, uc.InputRecord.Timestamp,
+							fmt.Sprintf("0x%x", uc.InputRecord.BlockHash), fmt.Sprintf("0x%x", uc.InputRecord.Hash), fmt.Sprintf("0x%x", rp.BodyID)})
+					}
+				}
+				return errors.New("the verified history is missing the checkpoint's epoch")
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "epoch=%d blockHash=0x%x bodyID=0x%x\n", rp.RootEpoch, uc.InputRecord.BlockHash, rp.BodyID) // bodyID last: documented commands take the rest of the line
 			return nil
 		}}
 	cmd.Flags().StringVar(&dir, "dir", "seed", "the seed directory")
 	pf.add(cmd)
+	af.add(cmd)
 	cmd.Flags().StringVar(&trustBase, "trust-base", "", "the genesis (epoch 1) trust base file")
 	cmd.Flags().StringArrayVar(&bundles, "bundle", nil, "a root activation bundle file (q3/bundle encoding), repeated in epoch order: epochs 2 through the checkpoint's")
-	cmd.Flags().StringVar(&outPrefix, "out", "", "prefix of the staged files: <out>.uc.cbor and <out>.tr.cbor (created exclusively)")
+	cmd.Flags().StringVar(&outPrefix, "out", "", "prefix of the staged files: <out>.uc.cbor and <out>.tr.cbor, and <out>.admission.json with --base-evidence (created exclusively)")
 	cmd.Flags().BoolVar(&noUTB, "no-utb", false, "the deployment is not a UTB one")
+	cmd.Flags().StringVar(&configID, "utb-protocol-config-id", "", utbProtocolPinUsage)
+	cmd.Flags().BoolVar(&checkpoint, "checkpoint", false, "verify the format 2 pin and activation bundles from the checkpoint seed")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the verified format 2 pin as JSON")
 	_ = cmd.MarkFlagRequired("trust-base")
 	_ = cmd.MarkFlagRequired("out")
 	return cmd

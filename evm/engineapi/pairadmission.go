@@ -10,11 +10,93 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/evm/rootinput"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
+
+// ImportAdmission is what an execution client retains for an imported block beyond what the block's hash covers, and what the restart admission
+// compares: the import binding and the two witnesses. Its JSON is the input of ureth's `checkpoint-import --admission`.
+type ImportAdmission struct {
+	PairBinding data   `json:"pairBinding"`
+	Witnesses   []data `json:"witnesses"`
+}
+
+// ImportAdmission derives both for a block from its certified root input (rootinput.CertifiedInput), as AdmitHead and an ordinary import do.
+func (c *PairConfig) ImportAdmission(derived rootinput.ResultV2, parentHash [32]byte, parentNumber uint64, block [32]byte) (ImportAdmission, error) {
+	b, err := c.newPairBinding(derived, pairParent{Hash: parentHash, Number: parentNumber}, PairImport, block)
+	if err != nil {
+		return ImportAdmission{}, err
+	}
+	raw, err := b.Encode()
+	if err != nil {
+		return ImportAdmission{}, err
+	}
+	witnesses, err := encodeSealCompanionWitnesses(derived.Observation.Certificate(), derived.Observation.TechnicalRecord())
+	if err != nil {
+		return ImportAdmission{}, err
+	}
+	return ImportAdmission{PairBinding: raw, Witnesses: witnesses}, nil
+}
+
+// RetainedBlock is what the execution client holds for a block: the header fields that decide its root input, and the retained companion's root
+// input and witnesses. Only the header fields are covered by the block's hash.
+type RetainedBlock struct {
+	Number          uint64
+	ParentHash      [32]byte
+	Extra           []byte
+	RootInput       []byte
+	Certificate     *types.UnicityCertificate
+	TechnicalRecord *certification.TechnicalRecord
+}
+
+// Retained reads it. ErrPairCompanion and ErrCompanionWitnesses mean that the client holds no usable companion of the block.
+func (a *Adapter) Retained(ctx context.Context, block [32]byte) (RetainedBlock, error) {
+	name := "0x" + hex.EncodeToString(block[:])
+	h, err := a.eth.headerByHash(ctx, name)
+	if err != nil {
+		return RetainedBlock{}, err
+	}
+	var r RetainedBlock
+	if r.Number, err = hexUint(h.Number); err != nil {
+		return RetainedBlock{}, err
+	}
+	parent, err := hexBytes(h.ParentHash, 32)
+	if err != nil {
+		return RetainedBlock{}, err
+	}
+	r.ParentHash = [32]byte(parent)
+	if r.Extra, err = hexBytes(h.ExtraData, -1); err != nil {
+		return RetainedBlock{}, err
+	}
+	rootInput, _, witnesses, err := a.eth.companionWithWitnesses(ctx, name)
+	if err != nil {
+		return RetainedBlock{}, err
+	}
+	r.RootInput = rootInput
+	if r.Certificate, r.TechnicalRecord, err = decodeSealCompanionWitnesses(witnesses); err != nil {
+		return RetainedBlock{}, err
+	}
+	return r, nil
+}
+
+// AdmitImported presents the binding of the client's head to it, before EnablePair: c is the configuration that the node will run with. The client
+// answers from what it retained, and the call can be repeated. ErrAdmissionRefused is the client's own refusal.
+func (a *Adapter) AdmitImported(ctx context.Context, c *PairConfig, admission ImportAdmission) error {
+	var got sealConfigWire
+	if err := a.engine.call(ctx, "engine_sealConfigV1", []any{}, &got); err != nil {
+		return fmt.Errorf("%w: %v", ErrSealConfigUnavailable, err)
+	}
+	if err := c.checkPins(got.pairConfigWire); err != nil {
+		return err
+	}
+	return a.admitParent(ctx, admission.PairBinding)
+}
 
 type pairHeader struct {
 	Number                string            `json:"number"`
@@ -225,6 +307,54 @@ func (a *Adapter) AdmitHead(ctx context.Context) error {
 	if number == 0 {
 		return nil
 	}
+	return a.admitHead(ctx, head, number)
+}
+
+// buildParentAdmission lets the round reauthenticate the parent outside its finality gate.
+type buildParentAdmission struct {
+	error
+	adapter *Adapter
+	parent  shardnode.BlockRef
+}
+
+func (e *buildParentAdmission) Unwrap() error { return e.error }
+
+func (e *buildParentAdmission) ReadmitBuildParent(ctx context.Context) bool {
+	return e.adapter.readmitRoundParent(ctx, e.parent)
+}
+
+// readmitRoundParent handles an execution-only restart at an already certified head.
+// No journal replay runs at that head, so a live SYNCING reply is the first indication
+// that accounting may need to be restored. Historical recovery has its own admission.
+func (a *Adapter) readmitRoundParent(ctx context.Context, parent shardnode.BlockRef) bool {
+	historical, _ := ctx.Value(historicalReplayKey{}).(bool)
+	if a.pair == nil || a.verifier == nil || historical || parent.Number == 0 {
+		return false
+	}
+	head, err := a.eth.header(ctx, "latest")
+	if err != nil {
+		return false
+	}
+	number, err := hexUint(head.Number)
+	if err != nil || number != parent.Number || !strings.EqualFold(head.Hash, "0x"+hex.EncodeToString(parent.Hash)) ||
+		!strings.EqualFold(head.StateRoot, "0x"+hex.EncodeToString(parent.StateRoot)) {
+		return false
+	}
+	// Give historical derivation its own proof telemetry so the caller still
+	// reports the witness used for the current round.
+	if err := a.admitHead(shardnode.WithProofEvidence(ctx), head, number); err != nil {
+		if a.log != nil {
+			a.log.WarnContext(ctx, "execution client could not readmit the live round parent", slog.Uint64("head", parent.Number), slog.String("error", err.Error()))
+		}
+		return false
+	}
+	if a.log != nil {
+		a.log.InfoContext(ctx, "execution client readmitted the live round parent", slog.Uint64("head", parent.Number), slog.String("headHash", head.Hash))
+	}
+	return true
+}
+
+func (a *Adapter) admitHead(ctx context.Context, head pairHeader, number uint64) error {
 	rootInput, _, witnesses, err := a.eth.companionWithWitnesses(ctx, head.Hash)
 	if err != nil {
 		return err
@@ -258,8 +388,5 @@ func (a *Adapter) AdmitHead(ctx context.Context) error {
 	if !bytes.Equal(derived.Encoded, rootInput) {
 		return fmt.Errorf("%w: block %d", ErrAdmissionInput, number)
 	}
-	var p, h [32]byte
-	copy(p[:], parentHash)
-	copy(h[:], headHash)
-	return a.AdmitRecoveredHead(ctx, derived, p, number-1, h)
+	return a.AdmitRecoveredHead(ctx, derived, [32]byte(parentHash), number-1, [32]byte(headHash))
 }

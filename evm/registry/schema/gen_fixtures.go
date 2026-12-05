@@ -1,7 +1,13 @@
 package vrschema
 
 import (
+	"crypto/ecdsa"
 	"fmt"
+	"math/big"
+
+	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/peer"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"time"
 
@@ -22,7 +28,31 @@ var (
 	fxSender      = [20]byte{0xc0, 19: 0x03}
 )
 
-func fxNodeID(i int) string { return fmt.Sprintf("vr-test-node-%02d", i) }
+// fxNodeID is the node ID of fixture node i: the canonical peer ID of a network key, the only form VR accepts. The key's x coordinate
+// starts with i, so the IDs sort as their indices do (configurations list their validators in node ID order).
+func fxNodeID(i int) string {
+	x := new(big.Int).Lsh(big.NewInt(int64(i)+1), 200)
+	for ; ; x.Add(x, big.NewInt(1)) {
+		key := append([]byte{2}, math32(x)...)
+		if _, err := ethcrypto.DecompressPubkey(key); err == nil {
+			return peerIDOfKey(key)
+		}
+	}
+}
+
+func peerIDOf(k *ecdsa.PrivateKey) string { return peerIDOfKey(pubOf(k)) }
+
+func peerIDOfKey(compressed []byte) string {
+	pub, err := libp2pcrypto.UnmarshalSecp256k1PublicKey(compressed)
+	if err != nil {
+		panic(err)
+	}
+	id, err := peer.IDFromPublicKey(pub)
+	if err != nil {
+		panic(err)
+	}
+	return id.String()
+}
 
 func fxRegistration(i int, nonce uint64) vrregistration.Registration {
 	var payee [20]byte

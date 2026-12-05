@@ -69,6 +69,8 @@ type RootContext struct {
 	Installed        *types.PartitionDescriptionRecord
 	Lifecycle        assignment.LifecycleContext
 	Fold             rootregistry.FoldInput
+	// Derived says the chain runs protocol revision 4, whose node IDs must be canonical peer IDs (#1498); an older chain keeps its rules.
+	Derived bool
 }
 
 // Output is VR's output R at one certified EVM block: State is proven against that block's state root (rootchain/vrstate), Members and
@@ -211,7 +213,11 @@ func UnsignedCandidate(rc RootContext, o Output) (rootregistry.CandidateV6, erro
 		return c, errors.Join(ErrIntent, err)
 	}
 	rules := weightvalidation.EVMRules(weightvalidation.ModeWeighted)
-	if err := errors.Join(assignment.ValidateSuccessorWith(rules, rc.Installed, succ), epochtrust.ValidateCoupling(root, succ, bindings),
+	var nodeIDs error
+	if rc.Derived {
+		nodeIDs = epochtrust.CheckNodeIDs(root, succ)
+	}
+	if err := errors.Join(assignment.ValidateSuccessorWith(rules, rc.Installed, succ), nodeIDs, epochtrust.ValidateCoupling(root, succ, bindings),
 		assignment.ValidateIdentities(j, root, succ, bindings)); err != nil {
 		return c, errors.Join(ErrIntent, err)
 	}

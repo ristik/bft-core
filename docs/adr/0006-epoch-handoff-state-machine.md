@@ -71,9 +71,16 @@ apply a terminal repeat as a timeout or reject a subsequent new UC.
    and a faulty leader in the rotation adds at most one skipped round per
    faulty leader before the next honest one; 24 keeps a margin of about three
    times and no new constant was needed. The Prepare's activation round is
-   `max(A_min, prepareRound + 24 + 8)`, so a Freeze ordered at the very end of
-   the window still commits before activation; block validation enforces that
-   floor (`ErrPrepareActivationFloor`), not only the leader. The lapse is a function of the
+   exactly `prepareRound + 24 + 8`, so a Freeze ordered at the very end of
+   the window still commits before activation. The Freeze repeats it and is
+   refused if the body's `A_min` is later, and the Commit's is exactly
+   `max(prepareRound + 24 + 8, commitRound + 8)`. Block validation enforces these
+   values (`ErrActivationRound`), not only the leader: the Prepare and the
+   Commit carry no signature besides the leader's, so a free value would let one
+   faulty leader start the next epoch at a round no chain reaches (#1495).
+   With the V3 rules a Freeze is also refused unless its body is a V3 body with
+   exactly the chain's own protocol tuple, from the first handoff on, because no
+   root installs another one and a committed handoff cannot be aborted. The lapse is a function of the
    Prepare's ordered round and the
    executing block's round, so every root agrees; the EVM certifies again, the
    lapsed attempt is dead (a Freeze or an endorsement for it is refused) and the next Prepare
@@ -218,3 +225,29 @@ generations latch the rule at genesis
 Implemented in bft-core#1398 (design note revision 2, reviewed before the
 owner decision). Operator view: [root-handoff-abort.md](../operations/root-handoff-abort.md#endorsed-expiry).
 
+
+## Amendment: only a committee that every root can install (#1495)
+
+Nothing can be aborted after H, so everything that the installation of the
+next epoch requires of the successor body is checked before H: by each root
+before it accepts or endorses a plan, and by block validation of the Freeze.
+
+- On a chain with the V3 rules the body is version 3 and carries exactly the
+  chain's protocol tuple. A chain that has already done a version 2 handoff
+  therefore can't do another one after its roots enable the V3 rules
+  (`--q3-lane`). Such a chain has to be regenerated.
+- Every node ID, of a root member and of an EVM validator, is the canonical
+  text of a peer ID.
+- On a chain with the registry the committee has at most 16 members, which
+  is what the registry can import. The rule applies where the installed EVM
+  shard configuration has `validator_coupling=true`, as every chain with the
+  registry does. The root state commits to that configuration and no epoch
+  change alters the parameter, so all roots decide alike. The root flag
+  `--b1-registry`, which set the ceiling before, has no effect.
+- With a validator registry the same rules apply to the output that the roots
+  derive. No intent exists for an output that fails them, so no honest root
+  certifies or prepares it, and a Freeze of it is refused. The epoch doesn't
+  change until the registry publishes an output that passes. The election
+  would pick the same validator again, so the registry itself has to refuse
+  such a node ID when a validator registers or rebinds. That is a change of
+  the contract, and takes effect with the next generation.

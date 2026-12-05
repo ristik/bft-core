@@ -33,7 +33,7 @@ func handoffExpiryVectors(t *testing.T) map[string]any {
 	vrBytes, err := vr.Encode()
 	require.NoError(t, err)
 	idle := &handoffstate.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: make([]byte, 32), Phase: "idle", VR: vrBytes}
-	prepare := handoffstate.OrderedHandoffRecord{Network: network, Epoch: epoch, Kind: "prepare", OrderedRound: p, ActivationRound: p + 40,
+	prepare := handoffstate.OrderedHandoffRecord{Network: network, Epoch: epoch, Kind: "prepare", OrderedRound: p, ActivationRound: p + PrepareActivationFloorRounds,
 		PredecessorBodyID: make([]byte, 32), NextBodyID: rep(0x02), FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}
 	frozenParent := rep(0x05)
 	auth := movingParentAuthority{parent: &frozenParent}

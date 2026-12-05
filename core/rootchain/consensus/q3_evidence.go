@@ -11,6 +11,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
 )
@@ -18,6 +19,10 @@ import (
 // ErrNoQ3Evidence is returned when this validator holds no committed V3 activation for the epoch: no Q3 history, no committed
 // checkpoint of the handoff into it, or a retained body or receipt set that is not the V3 one.
 var ErrNoQ3Evidence = errors.New("no committed Q3 activation evidence for the epoch")
+
+// ErrQ3EvidenceAbsent is the ErrNoQ3Evidence of a validator that has nothing for the epoch, or not all of it yet: no committed handoff, no endorsement, or no
+// artifacts of a handoff it learnt by state recovery. A stored artifact that cannot be read or is not the committed one is never this.
+var ErrQ3EvidenceAbsent = fmt.Errorf("%w: it is not retained", ErrNoQ3Evidence)
 
 // Q3ActivationEvidence assembles, from this validator's own committed old tip and the artifacts it retained when it admitted the
 // Freeze, everything the activation of the successor epoch needs beyond the verified history: the link (V3 body, the evidence its
@@ -27,11 +32,14 @@ var ErrNoQ3Evidence = errors.New("no committed Q3 activation evidence for the ep
 // Nothing here is trusted by the receiver: the link's claim is left empty, the history derives it, and the checkpoint is
 // re-authenticated against the verified entry. The evidence is the leader's and every endorser's identical retained copy, so any root
 // peer can serve it.
+//
+// Out of an epoch that endorses final handoffs there is no evidence until this validator also holds the endorsement certificate: handoff.ErrNotEndorsed then
+// says that it does hold the committed handoff. ErrQ3EvidenceAbsent says that nothing this validator has stored is wrong.
 func (x *ConsensusManager) Q3ActivationEvidence(epoch uint64) (q3format.Link, *abdrc.CommittedBlock, []byte, error) {
 	if x.q3 == nil || x.params.NetworkProfileVersion != storage.ProfileHandoff || epoch < 2 {
 		return q3format.Link{}, nil, nil, fmt.Errorf("%w: epoch %d", ErrNoQ3Evidence, epoch)
 	}
-	return q3ActivationEvidence(x.blockStore(), epoch)
+	return q3ActivationEvidence(x.blockStore(), epoch, x.handoffEndorsement)
 }
 
 // q3EvidenceSource is what the evidence is assembled from: the committed checkpoint of the handoff and the artifacts retained when the
@@ -44,15 +52,34 @@ type q3EvidenceSource interface {
 	HandoffCommittedPreimage(id []byte) ([]byte, error)
 }
 
-func q3ActivationEvidence(src q3EvidenceSource, epoch uint64) (q3format.Link, *abdrc.CommittedBlock, []byte, error) {
+// endorse gives the two certificates of the package (ConsensusManager.handoffEndorsement) and is asked once the committed handoff is there; nil takes the
+// checkpoint's own and no endorsement.
+func q3ActivationEvidence(src q3EvidenceSource, epoch uint64, endorse func(handoffstate.OrderedHandoffRecord, *drctypes.QuorumCert) (commit, endorsement *drctypes.QuorumCert, err error)) (q3format.Link, *abdrc.CommittedBlock, []byte, error) {
 	none := q3format.Link{}
 	head, path, record, err := src.HandoffCheckpoint()
-	if err != nil || head == nil || head.Control == nil || head.CommitQc == nil || record.Epoch+1 != epoch {
-		return none, nil, nil, fmt.Errorf("%w: no committed checkpoint into epoch %d", ErrNoQ3Evidence, epoch)
+	switch {
+	case errors.Is(err, storage.ErrNoHandoffCheckpoint), err == nil && record.Epoch+1 < epoch: // the handoff into the installed epoch is still the committed one
+		return none, nil, nil, fmt.Errorf("%w: no committed checkpoint into epoch %d", ErrQ3EvidenceAbsent, epoch)
+	case err != nil || head == nil || head.Control == nil || head.CommitQc == nil || record.Epoch+1 != epoch:
+		return none, nil, nil, errors.Join(fmt.Errorf("%w: no committed checkpoint into epoch %d", ErrNoQ3Evidence, epoch), err)
+	}
+	var endorsement *drctypes.QuorumCert
+	if endorse != nil {
+		strict := *head
+		if strict.CommitQc, endorsement, err = endorse(record, head.CommitQc); err != nil {
+			if errors.Is(err, handoff.ErrNotEndorsed) {
+				return none, nil, nil, fmt.Errorf("%w: epoch %d: %w", ErrQ3EvidenceAbsent, epoch, err)
+			}
+			return none, nil, nil, fmt.Errorf("%w: epoch %d: %w", ErrNoQ3Evidence, epoch, err)
+		}
+		head = &strict
 	}
 	rawBody, err := src.HandoffBody(record.NextBodyID)
-	if err != nil || len(rawBody) == 0 {
-		return none, nil, nil, fmt.Errorf("%w: no retained body", ErrNoQ3Evidence)
+	if err != nil {
+		return none, nil, nil, errors.Join(ErrNoQ3Evidence, err)
+	}
+	if len(rawBody) == 0 {
+		return none, nil, nil, fmt.Errorf("%w: no retained body", ErrQ3EvidenceAbsent)
 	}
 	body, err := q3format.DecodeBody(rawBody)
 	if err != nil {
@@ -63,7 +90,7 @@ func q3ActivationEvidence(src q3EvidenceSource, epoch uint64) (q3format.Link, *a
 	}
 	rawReceipts, err := src.HandoffReceipts(record.NextBodyID)
 	if err != nil {
-		return none, nil, nil, fmt.Errorf("%w: no retained readiness receipts", ErrNoQ3Evidence)
+		return none, nil, nil, errors.Join(ErrNoQ3Evidence, err)
 	}
 	candidate, err := src.HandoffCommittedPreimage(record.NextBodyID)
 	if err != nil {
@@ -77,7 +104,7 @@ func q3ActivationEvidence(src q3EvidenceSource, epoch uint64) (q3format.Link, *a
 			return none, nil, nil, errors.Join(ErrNoQ3Evidence, err)
 		}
 	} else if len(candidate) == 0 {
-		return none, nil, nil, fmt.Errorf("%w: no retained readiness receipts", ErrNoQ3Evidence)
+		return none, nil, nil, fmt.Errorf("%w: no retained readiness receipts", ErrQ3EvidenceAbsent)
 	}
 	var digest []byte
 	if len(candidate) != 0 {
@@ -95,7 +122,8 @@ func q3ActivationEvidence(src q3EvidenceSource, epoch uint64) (q3format.Link, *a
 	if !bytes.Equal(body.ChangeRecordHash, handoffstate.D4CandidateContextHash(record.Network, record.PredecessorBodyID, record.Attempt, digest, body.EarliestActivation)) {
 		return none, nil, nil, fmt.Errorf("%w: the retained candidate is not the one the committed body binds", ErrNoQ3Evidence)
 	}
-	proof, err := basetypes.Cbor.Marshal(handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: *head.Control, ControlPath: path, CommitQC: head.CommitQc})
+	proof, err := basetypes.Cbor.Marshal(handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: *head.Control, ControlPath: path, CommitQC: head.CommitQc,
+		Endorsement: endorsement})
 	if err != nil {
 		return none, nil, nil, err
 	}

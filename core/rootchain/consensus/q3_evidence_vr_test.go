@@ -27,7 +27,7 @@ func TestVRActivationEvidenceCarriesTheCandidateV6(t *testing.T) {
 	require.NoError(t, err)
 
 	// H: the evidence from the committed tip is the link the history verifies (the bootstrap of epoch 2)
-	link, _, candidate, err := q3ActivationEvidence(sourceOf(t, f), f.Claim.Epoch)
+	link, _, candidate, err := q3ActivationEvidence(sourceOf(t, f), f.Claim.Epoch, nil)
 	require.NoError(t, err)
 	require.Equal(t, f.Candidate, candidate, "the v6 bytes, not the retained v5 view")
 	sum := sha256.Sum256(f.Candidate)
@@ -66,7 +66,7 @@ func TestVRActivationEvidenceCarriesTheCandidateV6(t *testing.T) {
 	// the defect #1177 recorded: evidence over the retained v5 view is never assembled (and a history would refuse it)
 	stale := sourceOf(t, f)
 	stale.candidate = view
-	_, _, _, err = q3ActivationEvidence(stale, f.Claim.Epoch)
+	_, _, _, err = q3ActivationEvidence(stale, f.Claim.Epoch, nil)
 	require.ErrorIs(t, err, ErrNoQ3Evidence, "the v5 view is not the candidate the committed body binds")
 	staleLink := link
 	staleLink.Preimage = view
