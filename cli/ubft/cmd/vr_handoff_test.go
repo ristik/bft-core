@@ -168,6 +168,27 @@ func TestTheVRHandoffDriveProtocolMode(t *testing.T) {
 	}
 }
 
+func TestVRDriveCollectsAvailableKeysOnlyForTheQuorumProfile(t *testing.T) {
+	f := vrhandofffix.New(t)
+	in, digest := f.Intent()
+	a := f.Assembly(in, digest, 0, f.PoPs(in))
+	b, err := vrhandoff.DeriveBody(in, f.RC.RootEpoch, sha256.Sum256(a.Candidate), f.BC)
+	require.NoError(t, err)
+	_, signBytes, err := vrhandoff.TrustBase(in, f.RC.RootEpoch)
+	require.NoError(t, err)
+	keys := map[string]abcrypto.Signer{}
+	for _, m := range f.J[1:] {
+		keys[m.RootNodeID] = f.ByStaking(m.StakingID).RK.Signer
+	}
+	_, err = driveReadiness(in, a, b, f.J, signBytes, keys)
+	require.ErrorIs(t, err, ErrVRHandoffCmd)
+	b.Config.Revision, b.Config.VoteCodec = 4, 4
+	rs, err := driveReadiness(in, a, b, f.J, signBytes, keys)
+	require.NoError(t, err)
+	require.Len(t, rs, len(f.J)-1)
+	require.NotContains(t, rs, f.J[0].RootNodeID)
+}
+
 type pinlessAuthority struct{ storage.VRStateAuthority }
 
 // The VR handoff wiring of root-node run (review #1188 r2 N1, N2): a root outside VR mode is unchanged; a VR-mode root needs --pos-evm-rpc

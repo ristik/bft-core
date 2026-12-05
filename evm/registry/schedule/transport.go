@@ -71,6 +71,14 @@ type wireStage struct {
 	Readiness  []vrhandoff.Readiness
 }
 
+type wireCertifiedStage struct {
+	_          struct{} `cbor:",toarray"`
+	PoPs       []vrhandoff.PoPOffer
+	Assemblies []vrhandoff.Assembly
+	Readiness  []vrhandoff.Readiness
+	Certified  *CertifiedStage
+}
+
 func encodeMessage(m Message) ([]byte, error) {
 	w := wireMessage{PoP: m.PoP, Assembly: m.Assembly, Readiness: m.Readiness}
 	switch {
@@ -225,7 +233,7 @@ func (s *Server) Serve(from peer.ID, st Stream) {
 			return
 		}
 		set, _ := s.svc.Stage([32]byte(w.Intent), w.FromView)
-		b, err := types.Cbor.Marshal(wireStage{PoPs: set.PoPs, Assemblies: set.Assemblies, Readiness: set.Readiness})
+		b, err := encodeStage(set)
 		if err != nil || len(b) > MaxStageBytes {
 			_ = st.Reset()
 			return
@@ -330,11 +338,30 @@ func GetStage(ctx context.Context, opener Opener, p peer.ID, intent [32]byte, fr
 	if err != nil {
 		return StageSet{}, err
 	}
+	return decodeStage(raw)
+}
+
+func encodeStage(set StageSet) ([]byte, error) {
+	if set.Certified == nil {
+		return types.Cbor.Marshal(wireStage{PoPs: set.PoPs, Assemblies: set.Assemblies, Readiness: set.Readiness})
+	}
+	return types.Cbor.Marshal(wireCertifiedStage{PoPs: set.PoPs, Assemblies: set.Assemblies, Readiness: set.Readiness, Certified: set.Certified})
+}
+
+func decodeStage(raw []byte) (StageSet, error) {
 	var w wireStage
-	if err := types.Cbor.Unmarshal(raw, &w); err != nil {
+	if err := types.Cbor.Unmarshal(raw, &w); err == nil {
+		return StageSet{PoPs: w.PoPs, Assemblies: w.Assemblies, Readiness: w.Readiness}, nil
+	}
+	var certified wireCertifiedStage
+	if err := types.Cbor.Unmarshal(raw, &certified); err != nil || certified.Certified == nil {
 		return StageSet{}, errors.Join(ErrWire, err)
 	}
-	return StageSet{PoPs: w.PoPs, Assemblies: w.Assemblies, Readiness: w.Readiness}, nil
+	canonical, err := types.Cbor.Marshal(certified)
+	if err != nil || !bytes.Equal(raw, canonical) {
+		return StageSet{}, errors.Join(ErrWire, err)
+	}
+	return StageSet{PoPs: certified.PoPs, Assemblies: certified.Assemblies, Readiness: certified.Readiness, Certified: certified.Certified}, nil
 }
 
 // Offers are the messages of a stage set, in the order a service judges them (proofs, assemblies, readiness).

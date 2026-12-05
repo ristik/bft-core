@@ -193,6 +193,7 @@ type (
 		handoffPlans map[[32]byte]*pendingHandoff
 		// handoffIntent is the operator plan this validator holds for the leader to order a Prepare for: unsigned, naming no parent.
 		handoffIntent *abdrc.HandoffApprovalMsg
+		handoffReady  operatorReadiness
 		// handoffIntentGen counts the registrations of an intent (setHandoffIntent): a later cleanup of an intent it judged drops only that registration
 		handoffIntentGen uint64
 		handoffAborts    map[handoffAbortKey]*pendingHandoffAbort
@@ -2391,6 +2392,10 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if err := stage(rsp, target.qc); err != nil {
 		return fmt.Errorf("recovery state validation failed: %w", err)
 	}
+	companion, err := x.fetchCheckpointFreeze(ctx, rsp.CommittedHead)
+	if err != nil {
+		return fmt.Errorf("recovery: committed Freeze companion: %w", err)
+	}
 	recoveryWriteStarted := true
 	defer func() {
 		if recoveryWriteStarted && rErr != nil && x.frontier != nil {
@@ -2398,7 +2403,6 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		}
 	}()
 	var blockStore *storage.BlockStore
-	var err error
 	// The head commits a source log this root may not retain in full (the records committed while it was away): complete it from the
 	// other roots before the head replaces the root, while the store is still untouched, or the first record past the head finds a gap.
 	if rsp.CommittedHead.Anchor == nil {
@@ -2412,6 +2416,12 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if err := x.promoteRecoveryEvidence(evidence); err != nil {
 		recoveryWriteStarted = false
 		return err
+	}
+	if len(companion) != 0 {
+		if err := x.blockStore().StoreWitness(companion); err != nil {
+			recoveryWriteStarted = false
+			return fmt.Errorf("recovery: retaining the committed Freeze companion: %w", err)
+		}
 	}
 	if x.recoveryProfile2 && rsp.CommittedHead.Anchor != nil {
 		blockStore, err = x.blockStore().NewFromAnchorState(rsp.CommittedHead)

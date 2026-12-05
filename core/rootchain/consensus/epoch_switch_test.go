@@ -727,7 +727,7 @@ func TestInProcessSwitchAccountsForEveryManagerField(t *testing.T) {
 		"switchPublished", "rules", "upgrades", "log", "tracer", "deferredReady", "admitted", "vr", "vrRecordsForRound",
 		"mon", "votesMissed", "proposals", "roundTimeout", "handoffRefusedCnt", "handoffStallCnt", "stallNotes", "handoffTrial", "handoffSource", "memberOverride", "leaderCnt", "execMsgCnt", "execMsgDur", "voteCnt", "proposedCR", "qcSize", "qcVoters", "susVotes", "recoveryReq", "frontierFault", "addBlockDur"}
 	reset := []string{"pacemaker", "voteBuffer", "recovery", "irReqBuffer", "retained", "leaderCheckedRound", "switchCheckedRound", "posQueue", "refused",
-		"missedRun", "lastTimeoutRound", "primaryCache", "v3Planned", "q3Staged", "q3StagedEVM", "residence", "deferred", "proposers"}
+		"missedRun", "lastTimeoutRound", "primaryCache", "v3Planned", "q3Staged", "q3StagedEVM", "residence", "deferred", "proposers", "handoffReady"}
 	installed := []string{"leaderSelector", "trustBase", "irReqVerifier", "t2Timeouts", "epochAnchor", "handoffPlans", "handoffIntent", "handoffAborts"}
 	known := map[string]bool{}
 	for _, set := range [][]string{kept, reset, installed} {

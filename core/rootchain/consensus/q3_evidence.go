@@ -88,7 +88,18 @@ func q3ActivationEvidence(src q3EvidenceSource, epoch uint64, endorse func(hando
 	if id := body.Identity(); string(id[:]) != string(record.NextBodyID) {
 		return none, nil, nil, fmt.Errorf("%w: the retained body is not the committed one", ErrNoQ3Evidence)
 	}
-	rawReceipts, err := src.HandoffReceipts(record.NextBodyID)
+	var rawReceipts []byte
+	if body.Config.UsesQuorumReadiness() || len(head.Control.FreezeCompanionHash) != 0 {
+		archive, ok := src.(interface {
+			CommittedFreezeReceipts(*handoffstate.ControlState, handoffstate.OrderedHandoffRecord) ([]byte, error)
+		})
+		if !ok {
+			return none, nil, nil, ErrNoQ3Evidence
+		}
+		rawReceipts, err = archive.CommittedFreezeReceipts(head.Control, record)
+	} else {
+		rawReceipts, err = src.HandoffReceipts(record.NextBodyID)
+	}
 	if err != nil {
 		return none, nil, nil, errors.Join(ErrNoQ3Evidence, err)
 	}

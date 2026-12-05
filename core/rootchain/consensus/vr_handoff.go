@@ -81,6 +81,21 @@ func (x *ConsensusManager) VRRecovering() bool                      { return x.r
 func (x *ConsensusManager) VRTrustBase() *types.RootTrustBaseV1     { return x.trustBase.Load() }
 func (x *ConsensusManager) VRTrustStore() *trustbase.TrustBaseStore { return x.trustBaseStore }
 func (x *ConsensusManager) VRProtocol() Q3Authority                 { return x.q3 }
+
+// VRReadinessProjection exposes the genesis-selected roster view to the registry collector.
+func (x *ConsensusManager) VRReadinessProjection() func(q3format.BodyV3, q3format.ReceiptContext, []byte) (*q3format.ReadinessRoster, error) {
+	if x.q3 == nil {
+		return nil
+	}
+	rules, ok := x.q3.FreezeRules().(interface {
+		QuorumReadiness() bool
+		ProjectHandoffReadiness(q3format.BodyV3, q3format.ReceiptContext, []byte) (*q3format.ReadinessRoster, error)
+	})
+	if !ok || !rules.QuorumReadiness() {
+		return nil
+	}
+	return rules.ProjectHandoffReadiness
+}
 func (x *ConsensusManager) VRObserveSchedule(a []rules.Activation, epoch uint64) {
 	x.noteSchedule(a, epoch)
 }

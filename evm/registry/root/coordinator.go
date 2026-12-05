@@ -189,7 +189,8 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 		observer: &vrschedule.Observer{Reader: cfg.Reader, Sources: cfg.Intents.Sources, Outputs: cfg.Intents.Outputs, Log: cfg.Log,
 			OnPending: func(a []rules.Activation) { x.VRObservePending(a, x.InstalledRootEpoch()) }}}
 	v.svc = vrschedule.NewService(vrschedule.ServiceConfig{Self: x.VRNodeID().String(), Signer: cfg.Signer, Log: cfg.Log, Send: func(m vrschedule.Message) { v.send(ctx, m) },
-		SendMiss: func(ms []vrschedule.MissMessage) { v.sendMisses(ctx, ms) }, LeaderState: leaderState})
+		SendMiss: func(ms []vrschedule.MissMessage) { v.sendMisses(ctx, ms) }, LeaderState: leaderState,
+		ProjectReadiness: x.VRReadinessProjection(), ReadinessGrace: x.ReadinessGraceDuration()})
 	v.queue = vrschedule.NewQueue(v.svc, cfg.PiMax)
 	v.kick = make(chan struct{}, 1)
 	v.queue.Delivered = func(o vrschedule.Outcome, _ []vrschedule.Message, err error) {
@@ -590,6 +591,12 @@ func (v *Coordinator) pullFrom(ctx context.Context, peers []peer.ID, intent [32]
 				return
 			}
 			answered.Store(true)
+			if set.Certified != nil {
+				if err := v.svc.AdmitStageCertificate(*set.Certified); err != nil {
+					v.cfg.Log.Debug("VR handoff: a peer's stage certificate was refused", "peer", p.String(), "error", err)
+					return
+				}
+			}
 			for _, m := range set.Offers() {
 				if o, _, _ := v.svc.Offer(p.String(), m); o == vrschedule.Refused {
 					v.cfg.Log.Debug("VR handoff: a peer's stage set holds a refused message", "peer", p.String())
@@ -643,6 +650,13 @@ func (v *Coordinator) vrCommitted() (vrschedule.Committed, error) {
 		c.CommittedView = s.Backoff.LastView
 	}
 	c.Prepared = s.Backoff.Prepared
+	if c.Prepared && v.root.VRReadinessProjection() != nil {
+		r, err := storage.DecodeOrderedHandoffRecord(q.Control.RecordBytes)
+		if err != nil || len(r.NextBodyID) != len(c.PreparedBody) {
+			return c, fmt.Errorf("%w: no body for the committed Prepare", consensus.ErrVRHandoff)
+		}
+		c.PreparedBody = [32]byte(r.NextBodyID)
+	}
 	if c.Prepared && len(q.Control.FrozenParent) == 32 && q.LatestEVMOK && bytes.Equal(q.LatestEVMBlock, q.Control.FrozenParent) {
 		c.FrozenParent, c.FrozenRoot = [32]byte(q.Control.FrozenParent), q.LatestEVMRoot
 	}
@@ -782,6 +796,9 @@ func (v *Coordinator) VRStage(fromView uint64) (vrschedule.StageSet, [32]byte, e
 func (v *Coordinator) SubmitVRCertificate(c handoffview.ViewCertificate) error {
 	if v == nil {
 		return fmt.Errorf("%w: not enabled", consensus.ErrVRHandoff)
+	}
+	if v.root.VRReadinessProjection() != nil {
+		return v.svc.AdmitStageCertificate(vrschedule.CertifiedStage{Certificate: c})
 	}
 	a := c.Assembly
 	if o, _, err := v.svc.Offer(vrOperator, vrschedule.Message{Assembly: &a}); o != vrschedule.Retained && o != vrschedule.Duplicate {

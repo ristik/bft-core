@@ -391,8 +391,7 @@ func (x *ConsensusManager) opPlanHandoff(next *types.RootTrustBaseV1, proposal *
 	if err != nil {
 		return abdrc.HandoffApprovalMsg{}, err
 	}
-	x.setHandoffIntent(plan)
-	return plan, nil
+	return plan, x.setHandoffIntent(plan)
 }
 
 // AcceptHandoffIntent registers a plan another validator's operator endpoint built, after checking everything about it that needs
@@ -449,8 +448,7 @@ func (x *ConsensusManager) acceptHandoffIntentAtState(plan abdrc.HandoffApproval
 	if _, _, err := x.checkPlanBody(&plan); err != nil {
 		return err
 	}
-	x.setHandoffIntent(plan)
-	return nil
+	return x.setHandoffIntent(plan)
 }
 
 func controlPhase(c *handoffstate.ControlState) string {
@@ -460,9 +458,25 @@ func controlPhase(c *handoffstate.ControlState) string {
 	return c.Phase
 }
 
-func (x *ConsensusManager) setHandoffIntent(plan abdrc.HandoffApprovalMsg) {
+func (x *ConsensusManager) setHandoffIntent(plan abdrc.HandoffApprovalMsg) error {
+	receiptContext, result, err := x.operatorReadinessTally(plan)
+	if err != nil {
+		return err
+	}
 	x.handoffMu.Lock()
 	defer x.handoffMu.Unlock()
+	if x.handoffReady.hasQuorum && x.handoffReady.context.Attempt != plan.Attempt {
+		x.handoffReady = operatorReadiness{}
+	}
+	if result.Root.Threshold != 0 {
+		if x.handoffReady.hasQuorum && x.handoffReady.context == receiptContext && x.handoffReady.result.Root.Signed > result.Root.Signed {
+			return nil
+		}
+		x.handoffReady.context, x.handoffReady.result, x.handoffReady.hasQuorum = receiptContext, result, true
+		x.handoffReady.mayPropose(x.ReadinessGraceDuration())
+	} else {
+		x.handoffReady.hasQuorum = false
+	}
 	cloned := plan
 	cloned.Body, cloned.Candidate = bytes.Clone(plan.Body), bytes.Clone(plan.Candidate)
 	cloned.CandidatePreimage = bytes.Clone(plan.CandidatePreimage)
@@ -471,6 +485,7 @@ func (x *ConsensusManager) setHandoffIntent(plan abdrc.HandoffApprovalMsg) {
 	x.handoffIntent = &cloned
 	x.handoffIntentGen++
 	x.prefetchFactsForPlan(plan.CandidatePreimage)
+	return nil
 }
 
 // retireIntent forgets the held intent once its attempt is spent: a Prepare (or an Abort) of that attempt or a later one is in the
@@ -484,6 +499,7 @@ func (x *ConsensusManager) retireIntent(control *handoffstate.ControlState) {
 	defer x.handoffMu.Unlock()
 	if x.handoffIntent != nil && x.handoffIntent.Attempt <= control.Attempt {
 		x.handoffIntent = nil
+		x.handoffReady = operatorReadiness{}
 	}
 }
 
@@ -1379,7 +1395,7 @@ func (x *ConsensusManager) handoffRecordsForRoundCtx(ctx context.Context, round 
 		// or the endorsers do afterwards can race the EVM. It is ordered for the operator's intent: unsigned (a Prepare carries no
 		// signatures; PrepareFreezeLapseRounds bounds what a faulty leader can do with one) and naming no parent. The
 		// endorsements follow, after this validator's committed state shows the Prepare.
-		intent := x.pendingIntent(expectedAttempt)
+		intent := x.proposableOperatorIntent(expectedAttempt)
 		if intent == nil {
 			return nil, nil
 		}

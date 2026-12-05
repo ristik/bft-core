@@ -566,7 +566,7 @@ func vrDrive(c vrClient, roots []string, rootKeys, evmKeys map[string]abcrypto.S
 	if err != nil {
 		return err
 	}
-	// stage 4: the body and trust base the root derives for this candidate, and every successor's readiness over them
+	// Stage 4: readiness over the body and trust base the root derives.
 	var br vrBodyResponse
 	if err := c.do(http.MethodPost, roots[0]+"/api/v1/vr/body", vrBodyRequest{Candidate: raw}, &br); err != nil {
 		return err
@@ -575,19 +575,15 @@ func vrDrive(c vrClient, roots []string, rootKeys, evmKeys map[string]abcrypto.S
 	if err != nil {
 		return err
 	}
-	rs := map[string]vrhandoff.Readiness{}
-	for _, m := range cand.Identities {
-		s, ok := rootKeys[m.RootNodeID]
-		if !ok {
-			return fmt.Errorf("%w: no root key of successor %s", ErrVRHandoffCmd, m.RootNodeID)
-		}
-		r, err := vrhandoff.SignReadiness(in, a, body, m.RootNodeID, br.TrustBase, nil, s)
-		if err != nil {
-			return err
-		}
-		rs[m.RootNodeID] = r
+	rs, err := driveReadiness(in, a, body, cand.Identities, br.TrustBase, rootKeys)
+	if err != nil {
+		return err
 	}
-	cert, err := vrhandoff.Certificate(a, cand.Identities, rs, body.Identity())
+	makeCertificate := vrhandoff.Certificate
+	if body.Config.UsesQuorumReadiness() {
+		makeCertificate = vrhandoff.CertificateSubset
+	}
+	cert, err := makeCertificate(a, cand.Identities, rs, body.Identity())
 	if err != nil {
 		return err
 	}
@@ -610,8 +606,7 @@ func vrDrive(c vrClient, roots []string, rootKeys, evmKeys map[string]abcrypto.S
 }
 
 // vrDriveProtocol plays the successor members on a development generation whose keys it holds, through the staged protocol: every
-// member's possession proof to every root; the committed view's assembler root assembles; then every member's readiness over that assembly
-// to every root, whose leaders order the Prepare, the Freeze v5 and H once a complete verified certificate is held.
+// member's possession proof to every root; the committed view's assembler root assembles; then readiness over that assembly to every root.
 func vrDriveProtocol(c vrClient, roots []string, rootKeys, evmKeys map[string]abcrypto.Signer, wait time.Duration, out io.Writer) error {
 	if len(roots) == 0 {
 		return fmt.Errorf("%w: no root", ErrVRHandoffCmd)
@@ -679,14 +674,14 @@ func vrDriveProtocol(c vrClient, roots []string, rootKeys, evmKeys map[string]ab
 	if err != nil {
 		return err
 	}
+	rs, err := driveReadiness(in, *a, body, cand.Identities, br.TrustBase, rootKeys)
+	if err != nil {
+		return err
+	}
 	for _, m := range cand.Identities {
-		s, ok := rootKeys[m.RootNodeID]
+		r, ok := rs[m.RootNodeID]
 		if !ok {
-			return fmt.Errorf("%w: no root key of successor %s", ErrVRHandoffCmd, m.RootNodeID)
-		}
-		r, err := vrhandoff.SignReadiness(in, *a, body, m.RootNodeID, br.TrustBase, nil, s)
-		if err != nil {
-			return err
+			continue
 		}
 		raw, err := r.Encode()
 		if err != nil {
@@ -706,6 +701,25 @@ func vrDriveProtocol(c vrClient, roots []string, rootKeys, evmKeys map[string]ab
 		"successors": successorNames(cand.Identities), "earliestActivation": body.EarliestActivation, "roots": len(roots), "mode": "protocol"})
 }
 
+func driveReadiness(in vrhandoff.Intent, a vrhandoff.Assembly, body q3format.BodyV3, members []assignment.Identity, trustBase []byte, keys map[string]abcrypto.Signer) (map[string]vrhandoff.Readiness, error) {
+	rs := make(map[string]vrhandoff.Readiness, len(members))
+	for _, member := range members {
+		signer, ok := keys[member.RootNodeID]
+		if !ok {
+			if body.Config.UsesQuorumReadiness() {
+				continue
+			}
+			return nil, fmt.Errorf("%w: no root key of successor %s", ErrVRHandoffCmd, member.RootNodeID)
+		}
+		r, err := vrhandoff.SignReadiness(in, a, body, member.RootNodeID, trustBase, nil, signer)
+		if err != nil {
+			return nil, err
+		}
+		rs[member.RootNodeID] = r
+	}
+	return rs, nil
+}
+
 func successorNames(ids []assignment.Identity) []string {
 	out := make([]string, len(ids))
 	for i, m := range ids {
@@ -721,9 +735,9 @@ func newVRHandoffDriveCmd() *cobra.Command {
 	var wait time.Duration
 	cmd := &cobra.Command{Use: "drive",
 		Short: "Play the successor members of the current intent with the generation's keys (development harness)",
-		Long: "Reads the intent a root derives over its committed state (GET /api/v1/vr/intent), signs every successor's possession proof with its EVM key, " +
-			"the assembly with the view's assembler's root key, every successor's readiness over the body and trust base the root derives (POST /api/v1/vr/body), " +
-			"and delivers the certificate to every root (POST /api/v1/vr/certificate); their leaders then order the Prepare, the Freeze v5 and H. " +
+		Long: "Signs every successor's possession proof with its EVM key and collects readiness over the root-derived body and trust base. " +
+			"The genesis profile determines whether readiness needs all successor root keys or a quorum. " +
+			"With --certificate, the driver signs the assembly with the view's assembler key and submits the certificate to each root. " +
 			"Development generations only: it reads keys.json from every home it is given.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			rk, err := homeKeys(rootHomes)
@@ -741,7 +755,7 @@ func newVRHandoffDriveCmd() *cobra.Command {
 			return vrDriveProtocol(c, roots, rk, ek, wait, cmd.OutOrStdout())
 		}}
 	cmd.Flags().StringSliceVar(&roots, "root-rpc", nil, "the roots' RPC base URLs (loopback), the first one serves the intent and the body")
-	cmd.Flags().StringSliceVar(&rootHomes, "root-home", nil, "root node homes (keys.json): the assembler and every successor")
+	cmd.Flags().StringSliceVar(&rootHomes, "root-home", nil, "root node homes with the required successor readiness keys and the assembler key for --certificate")
 	cmd.Flags().StringSliceVar(&evmHomes, "evm-home", nil, "EVM shard node homes (keys.json): every successor")
 	cmd.Flags().Uint64Var(&view, "view", 0, "with --certificate: the committed view the certificate is for")
 	cmd.Flags().BoolVar(&certificate, "certificate", false, "make the whole certificate here (the assembler's key from --root-home) and submit it, instead of playing the members through the protocol")

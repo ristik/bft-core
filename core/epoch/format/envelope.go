@@ -172,6 +172,9 @@ func (h *History) retained(e, prior Entry, l Link) error {
 	if err != nil {
 		return err
 	}
+	if err := requireFreezeCompanionHash(l.Body, p.Control); err != nil {
+		return errors.Join(ErrConflict, err)
+	}
 	v, endorsement, err := h.verifyCommit(prior, p)
 	if err != nil {
 		return errors.Join(ErrConflict, ErrActivation, err)

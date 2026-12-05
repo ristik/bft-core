@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"go.etcd.io/bbolt"
 )
@@ -51,7 +54,11 @@ func freezeEvidenceRef(block *ExecutedBlock) (FreezeEvidenceRef, bool, error) {
 	if err != nil {
 		return FreezeEvidenceRef{}, false, err
 	}
-	return FreezeEvidenceRef{Block: [32]byte(id), Companion: sha256.Sum256(payload[1]), Body: [32]byte(r.NextBodyID),
+	companion := sha256.Sum256(payload[1])
+	if !bytes.Equal(control.FreezeCompanionHash, companion[:]) {
+		return FreezeEvidenceRef{}, false, ErrHandoffRecord
+	}
+	return FreezeEvidenceRef{Block: [32]byte(id), Companion: companion, Body: [32]byte(r.NextBodyID),
 		Support: sha256.Sum256(control.VR), Epoch: r.Epoch, Attempt: r.Attempt}, true, nil
 }
 
@@ -111,7 +118,61 @@ func finalizeFreezeTx(meta *bbolt.Bucket, ref FreezeEvidenceRef) error {
 	if data == nil || types.Cbor.Unmarshal(data, &evidence) != nil || evidence.Ref != ref {
 		return fmt.Errorf("%w: no matching evidence for the committed Freeze", ErrHandoffRecord)
 	}
+	if err := putExactFreeze(meta, witnessKey(ref.Companion), evidence.Companion); err != nil {
+		return err
+	}
 	return putExactFreeze(meta, handoffMetadataKey(keyFinalizedFreeze, ref.Body[:]), data)
+}
+
+// CommittedFreezeReceipts follows the authenticated checkpoint to its exact
+// Freeze companion. A recovered old-epoch checkpoint can hold the named
+// companion as a witness even when this node never executed the Freeze itself.
+func (x *BlockStore) CommittedFreezeReceipts(control *handoffstate.ControlState, r handoffstate.OrderedHandoffRecord) ([]byte, error) {
+	if control == nil || len(control.FreezeCompanionHash) != sha256.Size || len(r.NextBodyID) != sha256.Size ||
+		control.Epoch != r.Epoch || control.Attempt != r.Attempt {
+		return nil, ErrHandoffRecord
+	}
+	hash := [32]byte(control.FreezeCompanionHash)
+	if archive, ok := x.storage.(interface {
+		FinalizedFreeze([]byte) (*FreezeEvidence, error)
+	}); ok {
+		e, err := archive.FinalizedFreeze(r.NextBodyID)
+		if err != nil {
+			return nil, err
+		}
+		if e != nil {
+			if e.Ref.Epoch != r.Epoch || e.Ref.Attempt != r.Attempt || e.Ref.Companion != hash || sha256.Sum256(e.Companion) != hash {
+				return nil, ErrHandoffRecord
+			}
+			return e.Receipts, nil
+		}
+	}
+	companion, err := x.Witness(hash)
+	if err != nil {
+		return nil, err
+	}
+	if !validFreezeCompanionSize(len(companion)) || sha256.Sum256(companion) != hash {
+		return nil, ErrHandoffRecord
+	}
+	if frozen, err := ParseFreezeCompanion(companion); err == nil {
+		if frozen.Version < freezeV3Version {
+			return nil, ErrHandoffRecord
+		}
+		return frozen.Receipts, nil
+	}
+	frozen, err := handoffview.DecodeFreezeV5(companion)
+	if err != nil {
+		return nil, err
+	}
+	rs := make([]q3format.Receipt, 0, len(frozen.Certificate.Readiness))
+	for _, envelope := range frozen.Certificate.Readiness {
+		receipt, err := handoffview.DecodeReadinessReceipt(envelope.Receipt)
+		if err != nil {
+			return nil, err
+		}
+		rs = append(rs, receipt)
+	}
+	return q3format.EncodeReceipts(rs)
 }
 
 // FinalizedFreeze reads only the Freeze selected by the commit transaction.

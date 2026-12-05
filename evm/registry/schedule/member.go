@@ -767,11 +767,17 @@ func (s *Service) ExchangeOpen() bool {
 		return false
 	}
 	prepared, held := st.prepared, st.iret != nil
+	quorum := held && st.iret.readiness != nil
+	collecting := quorum && len(st.iret.Certificate.Readiness) < len(st.successors)
 	s.mu.Unlock()
 	if prepared {
+		if quorum {
+			_, eligible := s.Prepared()
+			return !eligible
+		}
 		return !held
 	}
-	if !held {
+	if !held || collecting {
 		return true
 	}
 	_, ready := s.Plan()
@@ -786,8 +792,7 @@ func (m *Member) exchangePending(st memberState) bool {
 	if st.supportOnly || !st.complete {
 		return true
 	}
-	_, ready := m.svc.Plan()
-	return !ready
+	return m.svc.ExchangeOpen()
 }
 
 // verifyOwn verifies a readiness as every root will judge it under the committed state of the snapshot: the envelope, receipt and

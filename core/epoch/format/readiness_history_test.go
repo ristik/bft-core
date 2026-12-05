@@ -6,7 +6,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
+	"github.com/unicitynetwork/bft-core/core/trustbase/query"
+	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -42,12 +45,14 @@ func TestHistoryVerifiesEachDetachedQuorumForTheSameCommittedHandoff(t *testing.
 	require.NoError(t, err)
 	want, err := types.Cbor.Marshal(oldEntries)
 	require.NoError(t, err)
+	wantSigned := signedUTBEncodings(t, f, oldEntries)
 	for _, h := range []*q3format.History{active, live, retained} {
 		entries, err := h.UTBUnsigned()
 		require.NoError(t, err)
 		got, err := types.Cbor.Marshal(entries)
 		require.NoError(t, err)
 		require.Equal(t, want, got, "receipt subsets leave the unsigned UTB bytes unchanged")
+		require.Equal(t, wantSigned, signedUTBEncodings(t, f, entries), "the SDK signed entry, paginated response and history bundle bytes match")
 	}
 
 	ref.Links[0].Receipts = second.Receipts[:2]
@@ -58,6 +63,46 @@ func TestHistoryVerifiesEachDetachedQuorumForTheSameCommittedHandoff(t *testing.
 	ref.Links[0].Receipts[3].Signature = f.Link.Receipts[2].Signature
 	_, err = active.VerifyEnvelope(ref)
 	require.ErrorIs(t, err, q3format.ErrReceiptSignature)
+}
+
+type sdkUTBEncodings struct {
+	entry  []byte
+	pages  [][]byte
+	bundle []byte
+}
+
+func signedUTBEncodings(t *testing.T, f *q3fixture.Fixture, entries []*types.RootTrustBaseV2) sdkUTBEncodings {
+	t.Helper()
+	require.Len(t, entries, 2)
+	g, next := entries[0], entries[1]
+	pin, err := g.EntryID()
+	require.NoError(t, err)
+	s, err := utbstore.Open(memorydb.New(), g, pin)
+	require.NoError(t, err)
+	for _, n := range f.OldNodes {
+		require.NoError(t, next.Sign(n.PeerConf.ID.String(), n.Signer))
+	}
+	entry, err := next.MarshalCBOR()
+	require.NoError(t, err)
+	_, err = s.Append(entry)
+	require.NoError(t, err)
+	q, err := gettrustbase.NewServer(s, gettrustbase.Config{MaxEntries: 1})
+	require.NoError(t, err)
+	var pages [][]byte
+	for from := g.Epoch; from <= next.Epoch; from++ {
+		r := q.Respond(&gettrustbase.Request{Version: gettrustbase.Version, Network: g.NetworkID,
+			FromEpoch: from, MaxEntries: 1, MaxBytes: types.DefaultTrustBaseMaxResponse})
+		require.Equal(t, types.TrustBaseStatusOK, r.Status)
+		page, err := r.Encode()
+		require.NoError(t, err)
+		_, decoded, err := types.DecodeTrustBaseResponse(page, types.TrustBasePageLimits)
+		require.NoError(t, err)
+		require.Len(t, decoded, 1)
+		pages = append(pages, page)
+	}
+	bundle, err := gettrustbase.ExportStore(s)
+	require.NoError(t, err)
+	return sdkUTBEncodings{entry: entry, pages: pages, bundle: bundle}
 }
 
 func TestQuorumHistoryNeedsTheAuthenticatedCoupledProjection(t *testing.T) {

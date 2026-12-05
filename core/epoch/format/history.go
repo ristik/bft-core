@@ -451,6 +451,9 @@ func (h *History) WithV3(l Link) (*History, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := requireFreezeCompanionHash(b, p.Control); err != nil {
+		return nil, err
+	}
 	v, endorsement, err := h.verifyCommit(tip, p)
 	if err != nil {
 		return nil, errors.Join(ErrActivation, err)

@@ -1,5 +1,19 @@
 package q3format
 
+import (
+	"crypto/sha256"
+	"fmt"
+
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+)
+
+func requireFreezeCompanionHash(b BodyV3, c handoffstate.ControlState) error {
+	if b.Config.Derived() && len(c.FreezeCompanionHash) != sha256.Size {
+		return fmt.Errorf("%w: committed Freeze companion hash missing", ErrBinding)
+	}
+	return nil
+}
+
 // VerifyHandoffReadiness checks an ordinary handoff with the genesis-pinned
 // protocol. The caller authenticates the enclosing intent and deals with exact-K recovery.
 func VerifyHandoffReadiness(cfg ProtocolConfig, b BodyV3, c ReceiptContext, preimage []byte, receipts []Receipt) error {

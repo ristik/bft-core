@@ -1,12 +1,18 @@
 package storage
 
 import (
+	"crypto"
 	"crypto/sha256"
+	"fmt"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 func TestFreezeFinalityRetainsTheSelectedSubsetAcrossRestart(t *testing.T) {
@@ -57,4 +63,120 @@ func TestFreezeFinalityRetainsTheSelectedSubsetAcrossRestart(t *testing.T) {
 	got, err = db.HandoffReceipts(a.Ref.Body[:])
 	require.NoError(t, err)
 	require.Equal(t, b.Receipts, got)
+}
+
+type quorumFreezeRules struct {
+	*fakeV3
+	body q3format.BodyV3
+}
+
+func (quorumFreezeRules) QuorumReadiness() bool { return true }
+
+func (q quorumFreezeRules) VerifyReceipts(_, _ []byte, raw []byte, attempt uint64, candidate []byte) error {
+	rs, err := q3format.DecodeReceipts(raw)
+	if err != nil {
+		return err
+	}
+	_, err = q3format.VerifyReadinessQuorum(q.body, q3format.ContextFor(q.body, attempt, [32]byte(candidate)), rs,
+		q3format.ReadinessRoster{RootOnly: true})
+	return err
+}
+
+func TestCompetingSignedFreezeSubsetsFollowTheCommittedBlockPath(t *testing.T) {
+	f := newV3Freeze(t)
+	var members epochtrust.WeightSet
+	for _, m := range f.tb.RootNodes {
+		members = append(members, epochtrust.Member{StakingID: m.NodeID, NodeID: m.NodeID, ConsensusKey: m.SigKey, Weight: m.Stake})
+	}
+	operator, err := handoffstate.D4OperatorCandidateDigest(members)
+	require.NoError(t, err)
+	f.candidate, f.body.Operator = operator[:], operator
+	f.body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, f.predec, 0, f.candidate, 7)
+	body := q3format.BodyV3{Network: 5, Epoch: 2, EarliestActivation: 7, Members: members, RootThreshold: 3,
+		StateSummary: f.body.StateSummary, ChangeRecordHash: f.body.ChangeRecordHash, PredecessorHash: f.body.PredecessorHash,
+		Config: q3format.Q3Config(5, [32]byte(f.predec))}
+	f.rawBody, f.body.ID = body.Encode(), body.Identity()
+	f.rules.bodies[string(f.rawBody)] = f.body
+	f.auth.v3 = quorumFreezeRules{fakeV3: f.rules, body: body}
+	s := profileStore(t)
+	installTestFrozenShard(t, s, f.parent)
+	s.handoffAuth = f.auth
+	prepare := f.record()
+	prepare.Kind, prepare.FrozenID, prepare.OrderedRound = "prepare", make([]byte, 32), 2
+	parent := addProfileBlock(t, s, 2, [][]byte{prepare.Bytes()})
+
+	addFreeze := func(round uint64, names ...string) (*ExecutedBlock, []byte, []byte) {
+		t.Helper()
+		freeze := f.record()
+		freeze.OrderedRound = round
+		co, err := ParseFreezeCompanion(f.companion(t, freeze, "old-a", "old-b", "old-c"))
+		require.NoError(t, err)
+		ctx := q3format.ContextFor(body, freeze.Attempt, operator)
+		var subset []q3format.Receipt
+		for _, name := range names {
+			r, err := q3format.SignReceipt(ctx, name, f.signers[name])
+			require.NoError(t, err)
+			subset = append(subset, r)
+		}
+		raw, err := q3format.EncodeReceipts(subset)
+		require.NoError(t, err)
+		companion, err := (FreezeV3Authorization{Version: freezeV3Version, Body: f.rawBody, Parent: f.parent, Candidate: f.candidate,
+			Receipts: raw, Signatures: co.Signatures}).Bytes()
+		require.NoError(t, err)
+		b := &rctypes.BlockData{Version: 3, Author: fmt.Sprint("proposer-", round), Round: round, Epoch: 1,
+			Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{freeze.Bytes(), companion}},
+			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: parent.GetRound(), Epoch: 1, CurrentRootHash: parent.RootHash}}}
+		_, err = s.Add(b, nil)
+		require.NoError(t, err)
+		executed, err := s.Block(round)
+		require.NoError(t, err)
+		return executed, companion, raw
+	}
+	first, _, firstReceipts := addFreeze(3, "old-a", "old-b", "old-c")
+	second, companion, receipts := addFreeze(4, "old-b", "old-c", "old-d")
+	require.NotEqual(t, firstReceipts, receipts)
+	require.NotEqual(t, first.ShardState.Control.FreezeCompanionHash, second.ShardState.Control.FreezeCompanionHash)
+	none, err := s.HandoffReceipts(f.body.ID[:])
+	require.ErrorIs(t, err, ErrHandoffRecord)
+	require.Empty(t, none)
+
+	qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 5, ParentRoundNumber: second.GetRound(), Epoch: 1},
+		LedgerCommitInfo: &types.UnicitySeal{RootChainRoundNumber: second.GetRound(), Hash: second.RootHash}}
+	_, err = s.tree().commit(qc, true)
+	require.NoError(t, err)
+	_, err = s.Block(first.GetRound())
+	require.Error(t, err, "the abandoned proposal was pruned")
+	h := f.record()
+	h.Kind, h.OrderedRound, h.ActivationRound, h.SuccessorTRHash = "commit", 5, 13, testFrozenTR(t)
+	terminal := addProfileBlock(t, s, 5, [][]byte{h.Bytes()})
+	require.Equal(t, second.ShardState.Control.FreezeCompanionHash, terminal.ShardState.Control.FreezeCompanionHash)
+	got, err := s.HandoffReceipts(f.body.ID[:])
+	require.NoError(t, err)
+	require.Equal(t, receipts, got)
+	db := s.storage.(BoltDB)
+	path := db.db.Path()
+	require.NoError(t, db.Close())
+	reopened, err := NewBoltStorage(path, WithNoSync())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	e, err := reopened.FinalizedFreeze(f.body.ID[:])
+	require.NoError(t, err)
+	require.NotNil(t, e)
+	hash, err := second.BlockData.Hash(crypto.SHA256)
+	require.NoError(t, err)
+	require.Equal(t, [32]byte(hash), e.Ref.Block)
+	require.Equal(t, companion, e.Companion)
+	require.Equal(t, e.Ref.Companion[:], second.ShardState.Control.FreezeCompanionHash)
+	got, err = reopened.HandoffReceipts(f.body.ID[:])
+	require.NoError(t, err)
+	require.Equal(t, receipts, got)
+	retained, err := reopened.Witness(e.Ref.Companion)
+	require.NoError(t, err)
+	require.Equal(t, companion, retained)
+
+	recovered := profileStore(t)
+	require.NoError(t, recovered.StoreWitness(retained))
+	got, err = recovered.CommittedFreezeReceipts(second.ShardState.Control, f.record())
+	require.NoError(t, err)
+	require.Equal(t, receipts, got, "a checkpoint can authenticate the exact witness without a local Freeze index")
 }
