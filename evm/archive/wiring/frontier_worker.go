@@ -50,6 +50,7 @@ type FrontierWorker struct {
 	adoptAt            map[[32]byte]time.Time // when the replicas were last probed for another representation of a blocked block (bft-core#876)
 	auditing           sync.Mutex
 	lastAuditLog       time.Time // guarded by auditing
+	auditRetryHeight   uint64    // guarded by auditing
 	lastCapacityWarn   time.Time
 	lastNoProgressWarn time.Time
 	// PageLockWait is how long a catch-up page's advance waits for a pass in progress; zero is five seconds.

@@ -30,7 +30,10 @@ func TestArchiveAuditBatchesVerifiedReadback(t *testing.T) {
 	batchStart := time.Now()
 	require.NoError(t, x.worker.audit(ctx, r, new(ReadBackCache)))
 	batchTime, batchCount := time.Since(batchStart), exchanges.Load()
-	require.EqualValues(t, 36, singleCount)
+	// Each height needs two exact reads. The third may open before cancellation,
+	// and a canceled read can be checked once during the optional phase.
+	require.GreaterOrEqual(t, singleCount, int64(24))
+	require.LessOrEqual(t, singleCount, int64(48))
 	require.EqualValues(t, 6, batchCount)
 	t.Logf("12 records at 20 ms RTT: single reads %s (%d exchanges), batches %s (%d exchanges)", singleTime, singleCount, batchTime, batchCount)
 }
@@ -114,6 +117,39 @@ func TestArchiveAuditOneRecordProgressesWithStalledAcknowledger(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestArchiveAuditAllowsSlowerHealthyReplicas(t *testing.T) {
+	x := newTwoOfThree(t, 1, [3]bool{true, true, true}, [3]bool{})
+	require.NoError(t, x.worker.Advance(t.Context(), 1))
+	r := x.worker.replicaReader()
+	r.host = latencyHost{EvidenceHost: x.sender, rtt: 80 * time.Millisecond}
+	forget(t, x.local, x.anchor(t).Subject)
+	ctx, cancel := context.WithTimeout(t.Context(), archiveAuditBudget)
+	defer cancel()
+	require.NoError(t, x.worker.audit(ctx, r, new(ReadBackCache)))
+	status, err := x.worker.archiveAuditStatus(t.Context(), time.Now())
+	require.NoError(t, err)
+	require.NotNil(t, status.OldestUncheckedAgeSeconds, "both necessary readbacks fit in the pass even with the two RTTs per exchange")
+}
+
+func TestArchiveAuditRetriesOldestWithoutPrefetch(t *testing.T) {
+	x := newTwoOfThree(t, 3, [3]bool{true, true, true}, [3]bool{})
+	require.NoError(t, x.worker.Advance(t.Context(), 3))
+	r := x.worker.replicaReader()
+	r.host = latencyHost{EvidenceHost: x.sender, rtt: 180 * time.Millisecond}
+	run := func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), archiveAuditBudget)
+		defer cancel()
+		return x.worker.audit(ctx, r, new(ReadBackCache))
+	}
+	// A two-RTT read fits in the pass, but cannot finish once prefetch used its share.
+	require.Error(t, run())
+	require.EqualValues(t, 1, x.worker.auditRetryHeight)
+	_ = run() // the next position may time out after the verified prefix
+	status, err := x.worker.archiveAuditStatus(t.Context(), time.Now())
+	require.NoError(t, err)
+	require.EqualValues(t, 2, status.OldestUncheckedHeight, "the oldest position received the full pass budget")
 }
 
 func TestArchiveAuditDetectsSidecarAheadOfRestoredJournal(t *testing.T) {

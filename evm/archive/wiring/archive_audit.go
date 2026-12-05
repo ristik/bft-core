@@ -16,7 +16,6 @@ const (
 	archiveAuditBudget = 500 * time.Millisecond
 	archiveAuditBatch  = 8
 	archiveAuditLimit  = 64 // bound local reads as well as network time
-	archiveAuditRead   = archiveAuditBudget / 4
 	archiveAuditExtra  = archiveAuditBudget / 2
 )
 
@@ -61,6 +60,10 @@ func (w *FrontierWorker) audit(ctx context.Context, reader replicaReader, readBa
 		return err
 	}
 	checked, repairs, checkErr := w.auditRecords(ctx, reader, readBacks, state)
+	w.auditRetryHeight = 0
+	if checked < state.End && checkErr != nil {
+		w.auditRetryHeight = checked + 1
+	}
 	// Make the verified prefix durable even if the remaining checks ran out of time.
 	saveErr := w.Journal.SaveArchiveAudit(state, checked, time.Now())
 	if saveErr == nil {
@@ -80,7 +83,12 @@ func (w *FrontierWorker) auditRecords(ctx context.Context, reader replicaReader,
 		if err := ctx.Err(); err != nil {
 			return checked, repairs, err
 		}
-		page, err := w.Journal.LoadCoverage(ctx, w.Context, w.Limits, checked, int(min(end-checked, archiveAuditBatch)))
+		pageSize := int(min(end-checked, archiveAuditBatch))
+		if checked+1 == w.auditRetryHeight {
+			// An incomplete position gets the full remaining budget on its next pass.
+			pageSize = 1
+		}
+		page, err := w.Journal.LoadCoverage(ctx, w.Context, w.Limits, checked, pageSize)
 		if err != nil || len(page) == 0 {
 			return checked, repairs, err
 		}
@@ -122,6 +130,7 @@ func (w *FrontierWorker) auditRecords(ctx context.Context, reader replicaReader,
 type auditRepair struct {
 	replica peer.ID
 	promise frontier.Record
+	check   bool // the exact read was canceled after two other holders answered
 }
 
 // auditCopies reads the holders in parallel so a stalled acknowledger cannot monopolize
@@ -132,13 +141,16 @@ func (rdr replicaReader) auditCopies(ctx context.Context, binding CertifiedBindi
 	rec, _ := rdr.store.GetExact(r.Subject, want)
 	restoreLocal := rec == nil
 	type readResult struct {
-		id      peer.ID
-		record  *archive.Record
-		timeout bool
+		id       peer.ID
+		record   *archive.Record
+		canceled bool
 	}
+	readCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	results := make(chan readResult, len(readable))
 	var copies, pending int
 	held := make(map[peer.ID]bool, len(readable))
+	canceled := make(map[peer.ID]bool)
 	if !restoreLocal {
 		for _, id := range readable {
 			if cache.holds(id, r.Subject, want) {
@@ -153,10 +165,8 @@ func (rdr replicaReader) auditCopies(ctx context.Context, binding CertifiedBindi
 		}
 		pending++
 		go func() {
-			attempt, cancel := context.WithTimeout(ctx, archiveAuditRead)
-			defer cancel()
-			got, _ := readReplica(attempt, rdr.host, id, r.Subject, want, rdr.limits)
-			results <- readResult{id: id, record: got, timeout: errors.Is(attempt.Err(), context.DeadlineExceeded)}
+			got, _ := readReplica(readCtx, rdr.host, id, r.Subject, want, rdr.limits)
+			results <- readResult{id: id, record: got, canceled: errors.Is(readCtx.Err(), context.Canceled)}
 		}()
 	}
 	for range pending {
@@ -167,8 +177,11 @@ func (rdr replicaReader) auditCopies(ctx context.Context, binding CertifiedBindi
 			if rec == nil {
 				rec = got.record
 			}
-		} else if got.timeout {
-			down[got.id] = true
+			if copies == replicaCopies {
+				cancel() // the two exact readbacks are sufficient
+			}
+		} else if got.canceled {
+			canceled[got.id] = true
 		}
 	}
 	if rec == nil {
@@ -189,7 +202,7 @@ func (rdr replicaReader) auditCopies(ctx context.Context, binding CertifiedBindi
 			continue
 		}
 		if copies >= replicaCopies {
-			extra = append(extra, auditRepair{id, r})
+			extra = append(extra, auditRepair{id, r, canceled[id]})
 			continue
 		}
 		attempt, cancel := context.WithTimeout(ctx, archiveAuditBudget/2)
@@ -217,6 +230,14 @@ func (rdr replicaReader) repairExtraCopies(ctx context.Context, repairs []auditR
 			continue
 		}
 		r := repair.promise
+		if repair.check {
+			if _, err := readReplica(ctx, rdr.host, repair.replica, r.Subject, r.Acks[0].ManifestDigest, rdr.limits); err == nil {
+				continue
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
 		rec, err := rdr.store.GetExact(r.Subject, r.Acks[0].ManifestDigest)
 		if err != nil {
 			continue
