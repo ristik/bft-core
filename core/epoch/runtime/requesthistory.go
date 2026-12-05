@@ -136,6 +136,12 @@ func (h *RequestHistory) Chain(partition types.PartitionID, shard types.ShardID)
 // immutable and covers every epoch of the verified history; an epoch that cannot be served is the same error Chain returns, and the
 // epochs before it stay derived.
 func (h *RequestHistory) RequestChain(partition types.PartitionID, shard types.ShardID) (*storage.RequestChain, error) {
+	return h.requestChain(partition, shard, ^uint64(0))
+}
+
+// requestChain is RequestChain derived through root epoch through at most: the later epochs of the history are not derived for it, so one that
+// cannot be served yet does not stop it. The chain returned may cover later epochs already derived.
+func (h *RequestHistory) requestChain(partition types.PartitionID, shard types.ShardID, through uint64) (*storage.RequestChain, error) {
 	key := types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -156,7 +162,7 @@ func (h *RequestHistory) RequestChain(partition types.PartitionID, shard types.S
 	}
 	sc.hist = hist
 	// the missing epochs are derived in turn and appended in one Extend: a cold derivation copies the chain once, not once per epoch
-	tip := hist.Tip().Epoch()
+	tip := min(hist.Tip().Epoch(), through)
 	var (
 		next   []*storage.RequestActivation
 		claims []q3format.Claim
@@ -309,12 +315,9 @@ func (h *RequestHistory) derive(hist *q3format.History, last *storage.RequestAct
 // history serves changes only once the epoch is verified and installed.
 func (h *RequestHistory) ProjectedRequestChain(partition types.PartitionID, shard types.ShardID, tip storage.ProjectedEpoch) (*storage.RequestChain, error) {
 	hist := h.rt.History()
-	chain, err := h.RequestChain(partition, shard)
-	if err != nil {
-		return nil, err
-	}
 	if verified := hist.Tip().Epoch(); tip.Epoch() <= verified {
-		// a root that executes H again after the history verified its epoch (a catch-up): the verified epoch must be the projected one
+		// a root that executes H again after the history verified its epoch (a catch-up): the verified epoch must be the projected one, and
+		// the chain is the one through it, whatever later epoch the history holds and this root may not derive yet (#1511 final review round 2)
 		e, err := hist.ForEpoch(tip.Epoch())
 		if err != nil {
 			return nil, errors.Join(ErrRequestHistory, err)
@@ -322,9 +325,17 @@ func (h *RequestHistory) ProjectedRequestChain(partition types.PartitionID, shar
 		if e.BodyID() != tip.BodyID() || e.ActivationCommitID() != tip.ActivationCommitID() || e.Start() != tip.Start() {
 			return nil, fmt.Errorf("%w: the history verified another epoch %d than the projected one", ErrRequestHistory, tip.Epoch())
 		}
-		return chain, nil
+		chain, err := h.requestChain(partition, shard, tip.Epoch())
+		if err != nil {
+			return nil, err
+		}
+		return chain.Through(tip.Epoch()), nil
 	} else if tip.Epoch() != verified+1 {
 		return nil, fmt.Errorf("%w: the projected epoch %d does not follow the verified history (epoch %d is next)", ErrRequestHistory, tip.Epoch(), verified+1)
+	}
+	chain, err := h.RequestChain(partition, shard)
+	if err != nil {
+		return nil, err
 	}
 	act, err := h.step(chain.Tip(), tip, tip.Record(), tip.Preimage(), tip.Derived(), partition, shard)
 	if err != nil {

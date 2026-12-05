@@ -158,3 +158,48 @@ func TestTheProjectedSuccessorIsTheEpochTheHistoryDerives(t *testing.T) {
 		})
 	}
 }
+
+// An H executed again while the history already holds a later epoch that this root cannot derive yet (its assignment's candidate is not
+// retained here) is judged under the chain through H's own epoch: the later epoch is not derived for it (#1511 final review round 2).
+func TestAnEarlierHExecutedAgainNeedsNoLaterEpoch(t *testing.T) {
+	coupled := q3fixture.New(t, q3fixture.Options{Assignment: true})
+	later := q3fixture.New(t, q3fixture.Options{After: coupled, Assignment: true})
+	p := newProcess(t, coupled)
+	rt := p.start()
+	require.NoError(t, rt.Recover(ctx))
+	require.NoError(t, rt.Activate(ctx, p.bundle()))
+	id := coupled.Body.Identity()
+	config := q3active.RequestHistoryConfig{Candidates: retainedCandidates{string(id[:]): coupled.Candidate}, HashAlg: crypto.SHA256,
+		Network: q3fixture.Network, Version: 1, Anchor: anchorOf(coupled.ShardConf)}
+	before, err := rt.RequestHistory(config)
+	require.NoError(t, err)
+	want, err := before.Chain(q3fixture.PartitionID, types.ShardID{})
+	require.NoError(t, err, "the chain while epoch 2 is the newest")
+	require.Len(t, want, 2, "the anchor and epoch 2")
+	l, _ := evidenceOf(later)
+	b, err := rt.BundleFor(l, later.Snapshot, nil)
+	require.NoError(t, err)
+	require.NoError(t, rt.Activate(ctx, b))
+	hist, err := rt.RequestHistory(config)
+	require.NoError(t, err)
+	_, err = hist.Chain(q3fixture.PartitionID, types.ShardID{})
+	require.ErrorIs(t, err, q3active.ErrRequestHistory, "the control: epoch 3 is not derivable on this root")
+
+	e, err := coupled.History.ForEpoch(coupled.Body.Epoch)
+	require.NoError(t, err)
+	v, _, ok := e.Handoff()
+	require.True(t, ok)
+	tip, err := storage.ProjectEpoch(coupled.Body, v.Record, v.Root, v.ControlDigest, coupled.Candidate)
+	require.NoError(t, err)
+	again, err := hist.ProjectedRequestChain(q3fixture.PartitionID, types.ShardID{}, tip)
+	require.NoError(t, err, "H of epoch 2 executed again")
+	require.Equal(t, want, again.Activations(), "the chain through epoch 2")
+
+	lt, err := later.History.ForEpoch(later.Body.Epoch)
+	require.NoError(t, err)
+	lv, _, _ := lt.Handoff()
+	tip3, err := storage.ProjectEpoch(later.Body, lv.Record, lv.Root, lv.ControlDigest, later.Candidate)
+	require.NoError(t, err)
+	_, err = hist.ProjectedRequestChain(q3fixture.PartitionID, types.ShardID{}, tip3)
+	require.ErrorIs(t, err, q3active.ErrRequestHistory, "H of epoch 3 needs epoch 3's candidate on this root")
+}
