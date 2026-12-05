@@ -41,6 +41,9 @@ type (
 		log           *slog.Logger
 		utbBinding    UTBBinding   // nil unless the deployment has a UTB epoch; checked before a certificate is applied
 		utbRetain     UTBRetention // likewise; makes the endorsed entry durable before the certificate is applied
+		// successorRequests judges the successor's request authority at H (SetSuccessorRequestHistory); without it a root of protocol
+		// revision 4 refuses every H
+		successorRequests atomic.Pointer[successorRequestsRef]
 		// the attempt whose lapse was last reported (reported once)
 		lapseLogged                          bool
 		lapseLoggedEpoch, lapseLoggedAttempt uint64
@@ -754,6 +757,16 @@ func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier)
 	x.lock.RUnlock()
 	if executed != nil {
 		executed(exeBlock)
+	}
+	if exeBlock.successorOutput != nil {
+		// the output of H, staged under this branch's state root and promoted with the checkpoint once H is final
+		if stager, ok := x.storage.(interface {
+			StageHandoffOutput(uint64, []byte, []byte) error
+		}); ok {
+			if err := stager.StageHandoffOutput(exeBlock.BlockData.Epoch+1, exeBlock.RootHash, exeBlock.successorOutput); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if exeBlock.vrFrozen != nil {
 		// a Freeze v5: the derived body, the merged readiness receipts and the v5 view of the candidate, as for a V3 companion, and the

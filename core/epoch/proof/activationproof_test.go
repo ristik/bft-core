@@ -93,5 +93,5 @@ func TestARealUTBGenerationsFirstActivationExtendsOnlyAUTBLineage(t *testing.T) 
 	require.NoError(t, err)
 	_, _, err = plain.Extend(raw)
 	require.ErrorIs(t, err, activationproof.ErrLineage)
-	require.ErrorContains(t, err, "UTB envelope of the body's tuple differs from its predecessor epoch's", "the staging refusal, reproduced")
+	require.ErrorContains(t, err, "the body's tuple (revision 3, vote codec 3) is not the chain's", "the staging refusal, reproduced")
 }

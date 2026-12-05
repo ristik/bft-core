@@ -34,7 +34,7 @@ type planBody struct {
 }
 
 // decodePlanBody reads a plan body. A version-3 body is accepted only by a manager wired to a verified Q3 history; the history's rule set
-// validates it in full. Anything else is a version-2 body, as before.
+// validates it in full, its protocol tuple included, and no other body is accepted. Without a Q3 history the body is a version-2 one.
 func (x *ConsensusManager) decodePlanBody(raw []byte) (planBody, error) {
 	if len(raw) == 0 || len(raw) > 1<<20 {
 		return planBody{}, ErrHandoffApproval
@@ -49,6 +49,9 @@ func (x *ConsensusManager) decodePlanBody(raw []byte) (planBody, error) {
 		}
 		return planBody{version: 3, id: b.ID, network: b.Network, epoch: b.Epoch, earliest: b.EarliestActivation, members: b.Members,
 			stateSummary: b.StateSummary, changeRecordHash: b.ChangeRecordHash, predecessorHash: b.PredecessorHash, weightedAssignment: true}, nil
+	}
+	if x.q3 != nil && x.blockStore().DerivedRules() { // revision 4: its successors are V3 from the first handoff on, and the Freeze of a V2 body is refused
+		return planBody{}, fmt.Errorf("%w: a V2 body on a chain with a Q3 history", ErrHandoffApproval)
 	}
 	body, err := storage.DecodeHandoffBody(raw)
 	if err != nil {
@@ -352,6 +355,9 @@ func (x *ConsensusManager) v3CandidateFromState(next *types.RootTrustBaseV1, sta
 	if err := body.Validate(); err != nil {
 		return none, errors.Join(ErrHandoffApproval, err)
 	}
+	if err := x.q3.FreezeRules().VerifyCandidate(body.Encode(), preimage, attempt, candidate[:]); err != nil { // before anyone is asked for its readiness
+		return none, errors.Join(ErrHandoffApproval, err)
+	}
 	return V3Candidate{Body: body, Candidate: candidate, CandidatePreimage: preimage, Attempt: attempt, ActivationRound: aMin}, nil
 }
 
@@ -419,6 +425,9 @@ func (x *ConsensusManager) opStageV3Candidate(body []byte, candidate [32]byte, a
 			return err
 		}
 		staged = verified
+	}
+	if err := x.q3.FreezeRules().VerifyCandidate(body, preimage, attempt, candidate[:]); err != nil {
+		return errors.Join(ErrHandoffApproval, err)
 	}
 	x.storeStagedEVM(b.Epoch, staged, b.Members)
 	x.q3Staged.Store(&Q3Staged{CandidateDigest: candidate, BodyID: b.Identity(), Attempt: attempt, Config: b.Config.Identity()})

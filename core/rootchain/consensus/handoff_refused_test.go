@@ -205,6 +205,8 @@ func TestHandoffRefusalClass(t *testing.T) {
 		// the admission items that read state ordinary blocks change (review of #1307, P2-1)
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, fmt.Errorf("%w: entry 2", rootregistry.ErrAckGate)), handoffRefusedLocal},
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, rootregistry.ErrActivation), handoffRefusedLocal},
+		// the same refusals of a Prepare: the EVM isn't frozen yet, and its next state can give another answer
+		{errors.Join(storage.ErrHandoffRecord, storage.ErrPrepareSuccessor, storage.ErrVRFreeze, rootregistry.ErrAdmission), handoffRefusedLocal},
 		// the items the Prepare fixes stay deterministic
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, fmt.Errorf("%w: (3) output commitment", rootregistry.ErrAdmission)), handoffRefusedDeterministic},
 		{errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, fmt.Errorf("%w: (6) verdicts", rootregistry.ErrAdmission)), handoffRefusedDeterministic},

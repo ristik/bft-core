@@ -331,38 +331,55 @@ func (j *Journal) check(d *stageDisk, committed q3format.Claim) error {
 func (j *Journal) Install(ctx context.Context, committed q3format.Claim, bundle []byte) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	st, err := j.stage(committed, bundle)
+	if err != nil {
+		return err
+	}
+	return j.finish(ctx, st)
+}
+
+// Stage is the first half of Install: it makes the committed record and its bundle durable and runs no step. Install with the same bundle goes on from it, and
+// so does Recover at the next start.
+func (j *Journal) Stage(committed q3format.Claim, bundle []byte) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	_, err := j.stage(committed, bundle)
+	return err
+}
+
+func (j *Journal) stage(committed q3format.Claim, bundle []byte) (*state, error) {
 	if len(bundle) == 0 || len(bundle) > MaxBundle {
-		return fmt.Errorf("%w: bundle of %d bytes", ErrBundle, len(bundle))
+		return nil, fmt.Errorf("%w: bundle of %d bytes", ErrBundle, len(bundle))
 	}
 	if err := j.cfg.Bundles(bytes.Clone(bundle), committed); err != nil {
-		return errors.Join(ErrBundle, err)
+		return nil, errors.Join(ErrBundle, err)
 	}
 	states, err := j.load()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	id := ActivationID(committed, bundle)
 	if st := states[committed.Epoch]; st != nil {
 		if !bytes.Equal(st.stage.ID, id[:]) {
-			return fmt.Errorf("%w: epoch %d is journaled with another record or bundle", ErrRecordMismatch, committed.Epoch)
+			return nil, fmt.Errorf("%w: epoch %d is journaled with another record or bundle", ErrRecordMismatch, committed.Epoch)
 		}
-		return j.finish(ctx, st)
+		return st, nil
 	}
 	for _, st := range states {
 		if !st.done {
-			return fmt.Errorf("%w: epoch %d", ErrBusy, st.stage.Epoch)
+			return nil, fmt.Errorf("%w: epoch %d", ErrBusy, st.stage.Epoch)
 		}
 	}
 	d := stageDisk{Epoch: committed.Epoch, Start: committed.Start, BodyID: committed.BodyID[:], CommitID: committed.CommitID[:],
 		PriorVersion: committed.PriorVersion, PriorID: committed.PriorID[:], ID: id[:], Bundle: bytes.Clone(bundle)}
 	raw, err := bfttypes.Cbor.Marshal(d)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := j.cfg.DB.Write(key(committed.Epoch, "stage"), raw); err != nil {
-		return err
+		return nil, err
 	}
-	return j.finish(ctx, &state{stage: &d})
+	return &state{stage: &d}, nil
 }
 
 // finish runs the steps not yet marked, in order, then verifies every store and writes the completion marker. A step is marked

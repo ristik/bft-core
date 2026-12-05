@@ -71,10 +71,16 @@ func (p *ArchivePlan) Remaining(from []byte) (int, bool) {
 // fetched from a replica in the local archive before it returns. A record that is unavailable from every copy ends the call with
 // ErrArchiveRecoveryUnavailable; a chain that passes the anchor's height without reaching it ends it with ErrArchiveRecoveryInvalid.
 // Both keep what was walked, and the next call resumes there.
-func (s *RecoverySource) Extend(ctx context.Context, p *ArchivePlan, until time.Time) (err error) {
+func (s *RecoverySource) Extend(ctx context.Context, p *ArchivePlan, until time.Time) error {
 	if s == nil || s.Local == nil || p == nil || !s.Limits.valid() {
 		return ErrArchiveRecoveryUnavailable
 	}
+	return s.extend(ctx, p, until, s.fetchVerifiedChain)
+}
+
+func (s *RecoverySource) extend(ctx context.Context, p *ArchivePlan, until time.Time,
+	fetch func(context.Context, archive.Request, [32]byte, int) ([]verifiedRecord, error),
+) (err error) {
 	var pendingQ []archive.Request
 	var pendingRec []*archive.Record
 	flush := func() error {
@@ -114,7 +120,7 @@ func (s *RecoverySource) Extend(ctx context.Context, p *ArchivePlan, until time.
 			want = int(min(uint64(want), p.heights[n-1]-p.After.Number-1))
 		}
 		// one exchange brings a run of records (bft-core#1066); each is verified and checked below exactly as a single read was
-		got, err := s.fetchVerifiedChain(ctx, q, [32]byte(p.After.Hash), want)
+		got, err := fetch(ctx, q, [32]byte(p.After.Hash), want)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr // the walk's time budget, spent mid-read: what was walked is kept and the next call resumes

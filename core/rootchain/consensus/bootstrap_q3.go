@@ -24,6 +24,8 @@ var (
 	// ErrNotVerifiedEpoch is returned when an epoch is installed from an entry that is not a verified V3 activation: a legacy entry,
 	// a zero entry, or one whose activation record the history did not mint.
 	ErrNotVerifiedEpoch = errors.New("epoch is not a verified Q3 activation")
+	// ErrStaleRootDatabase is returned when the root's safety record is behind an installation the journal holds as finished.
+	ErrStaleRootDatabase = errors.New("the root database is older than the installed epoch")
 	// ErrNotStopped is returned when an epoch is installed into a manager that is not the stopped profile-2 consensus the install
 	// requires.
 	ErrNotStopped = errors.New("epoch genesis requires stopped profile-2 consensus")
@@ -46,7 +48,7 @@ type checkedQ3Epoch struct {
 }
 
 // CheckVerifiedEpoch runs InstallVerifiedEpoch's checks of the bundle itself, and writes nothing: the candidate against the committed
-// record, the old epoch's commit proof under its own keys and scheme, the snapshot against the proof, and a coupled assignment against this
+// record, the old epoch's commit proof under its own keys and scheme, the snapshot against the proof and this root's shard configurations, and a coupled assignment against this
 // store's committed history. The checks of this root's own durable state (the epoch-anchor safety record, the trust store's binding)
 // stay in the install. An install that fetches its bundle from a root peer runs it on each answer (with the history's
 // authentication, q3active.Runtime.Authenticate), so a peer serving an invalid bundle is passed over for the next one instead of failing the
@@ -93,18 +95,23 @@ func (x *ConsensusManager) checkVerifiedEpoch(entry q3format.Entry, proof handof
 	if err != nil {
 		return checkedQ3Epoch{}, fmt.Errorf("old root trust lineage: %w", err)
 	}
-	verified, err := handoff.VerifyOldCommitProofSigning(proof, old, oldSigning)
+	verified, _, err := handoff.VerifyActivationProof(proof, old, oldSigning)
 	if err != nil {
 		return checkedQ3Epoch{}, fmt.Errorf("old handoff commit proof: %w", err)
 	}
 	if !bytes.Equal(verified.RecordID[:], v.RecordID) { // the record commits to its body, boundary and control state, and the proof's QC to its root
 		return checkedQ3Epoch{}, fmt.Errorf("%w: the proof is not the one that activated the epoch", ErrNotVerifiedEpoch)
 	}
+	if oldSigning.UTBFinal {
+		if err := x.checkInstalledUTB(v.Epoch, oldSigning, proof, utb.FromProjection(entry.Projection())); err != nil {
+			return checkedQ3Epoch{}, fmt.Errorf("signed trust-base entry: %w", err)
+		}
+	}
 	first := head.ShardInfo[0]
 	if _, err := handoffdelivery.VerifySnapshot(proof, verified, head, first.Partition, first.Shard, first.ShardConfHash); err != nil {
 		return checkedQ3Epoch{}, err
 	}
-	if err := checkCheckpointTime(head); err != nil {
+	if err := CheckHandoffCheckpoint(proof, verified, head, x.orchestration, x.trustBaseStore.GetByEpoch); err != nil {
 		return checkedQ3Epoch{}, err
 	}
 	if len(candidate) != 0 {
@@ -149,7 +156,7 @@ func (x *ConsensusManager) InstallVerifiedEpoch(entry q3format.Entry, proof hand
 	}
 	projected := entry.Projection()
 	projected.PreviousEntryHash = oldID
-	signing := votesig.Config{Scheme: cfg.SigningScheme, Network: cfg.Network, Genesis: cfg.Genesis, UTB: cfg.UTB()}
+	signing := cfg.Signing()
 	safetyStore, ok := x.blockStore().GetDB().(epochAnchorSafetyStore)
 	if !ok {
 		return nil, errors.New("durable epoch anchor safety store unavailable")
@@ -216,9 +223,39 @@ func (x *ConsensusManager) InstallVerifiedEpoch(entry q3format.Entry, proof hand
 	return a, nil
 }
 
+// RestoreVerifiedEpoch makes the signed trust-base entry of a finished installation durable again when this root's entry database does not hold it: the
+// entry is in the package the journal keeps, and is verified like at the installation. The journal restores the epochs in order at a start, so a database
+// restored from an older copy gets every missing entry from its own predecessor. Nothing else of a root is volatile, and a chain without the final-handoff
+// rule has nothing to restore here.
+func (x *ConsensusManager) RestoreVerifiedEpoch(entry q3format.Entry, proof handoff.OldCommitProof, _ *abdrc.CommittedBlock, _ []byte) error {
+	v, _, ok := entry.Handoff()
+	if !ok {
+		return ErrNotVerifiedEpoch
+	}
+	oldSigning, err := x.trustBaseStore.SigningConfig(v.Epoch)
+	if err != nil || !oldSigning.UTBFinal {
+		return err
+	}
+	old, err := x.trustBaseStore.GetByEpoch(v.Epoch)
+	if err != nil {
+		return err
+	}
+	if _, _, err := handoff.VerifyActivationProof(proof, old, oldSigning); err != nil {
+		return err
+	}
+	if err := x.retainInstalledUTB(v.Epoch, oldSigning, proof, utb.FromProjection(entry.Projection())); err != nil {
+		return fmt.Errorf("signed trust-base entry of epoch %d: %w", entry.Epoch(), err)
+	}
+	return nil
+}
+
 // HoldsVerifiedEpoch reports whether the manager's durable state is exactly the verified entry's installation: the trust-base
 // store holds the entry's projection (members, exact weights, threshold, start) and the durable epoch-anchor record is that epoch's
-// anchor, or the epoch's has since been succeeded. The install journal calls it to check, never to install.
+// anchor, or a later epoch's, with a signing record that is not below it. A chain of the final-handoff rule also holds the epoch's signed entry. The install journal calls it to check, never to install.
+//
+// A database that is older than the journal's finished installation is refused, and is not brought forward by installing the epoch again: it does not know
+// what the key has signed since it was written. An older copy of the same epoch cannot be told from the current one; only never restoring a root database
+// protects against that.
 func (x *ConsensusManager) HoldsVerifiedEpoch(entry q3format.Entry) error {
 	_, g, ok := entry.Handoff()
 	if !ok {
@@ -239,8 +276,24 @@ func (x *ConsensusManager) HoldsVerifiedEpoch(entry q3format.Entry) error {
 	if err != nil {
 		return err
 	}
-	if anchor == nil || (anchor.Epoch == g.Epoch && !bytes.Equal(anchor.GenesisID, g.ID())) {
+	switch {
+	case anchor == nil || (anchor.Epoch == g.Epoch && !bytes.Equal(anchor.GenesisID, g.ID())):
 		return fmt.Errorf("%w: the durable epoch anchor is not epoch %d's", ErrNotVerifiedEpoch, entry.Epoch())
+	case anchor.Epoch < g.Epoch:
+		return fmt.Errorf("%w: the root database is of epoch %d and the installation of epoch %d is finished, the database is an older copy", ErrStaleRootDatabase, anchor.Epoch, g.Epoch)
+	}
+	if voted := x.safety.storage.GetHighestVotedRound(); voted < anchor.Slot {
+		return fmt.Errorf("%w: the highest voted round %d is below the anchor of epoch %d at %d", ErrStaleRootDatabase, voted, anchor.Epoch, anchor.Slot)
+	}
+	if signing, err := x.trustBaseStore.SigningConfig(g.Epoch - 1); err != nil {
+		return err
+	} else if signing.UTBFinal { // the entry was published with the installation (InstallVerifiedEpoch, RestoreVerifiedEpoch), and the next endorsement builds on it
+		if x.utbStore == nil {
+			return ErrUTBStoreMissing
+		}
+		if _, err := x.utbStore.Entry(g.Epoch); err != nil {
+			return fmt.Errorf("the signed trust-base entry of epoch %d: %w", g.Epoch, err)
+		}
 	}
 	return nil
 }
@@ -283,7 +336,7 @@ func configureV3Authority(bs *storage.BlockStore, q3 Q3Authority, tb *basetypes.
 }
 
 // configureHandoffAuthorities gives a profile-3 block store the authority that orders its handoffs, from the committee it runs in: the
-// genesis committee (no installed anchor) orders V2 handoffs and, when Q3 is configured, the first V3 activation; the first epoch of a Q3
+// genesis committee (no installed anchor) orders V2 handoffs or, when Q3 is configured, only the first V3 activation; the first epoch of a Q3
 // activation orders V3 successors only; any other anchored epoch takes the verified lineage's V2 authority. Startup and the replacement
 // store of a state-import recovery both use it, so a recovered root cannot lose a rule the started one has.
 func configureHandoffAuthorities(bs *storage.BlockStore, tb *basetypes.RootTrustBaseV1, anchor *rctypes.EpochAnchor, q3 Q3Authority, history *trusthistorystore.Store) error {
@@ -292,7 +345,7 @@ func configureHandoffAuthorities(bs *storage.BlockStore, tb *basetypes.RootTrust
 		if err := bs.ConfigureHandoffAuthority(tb); err != nil {
 			return fmt.Errorf("handoff authority: %w", err)
 		}
-		if q3 != nil { // the genesis committee may order the first V3 activation
+		if q3 != nil { // the genesis committee orders the first V3 activation, and no V2 handoff
 			if err := bs.EnableV3Freeze(q3.FreezeRules()); err != nil {
 				return fmt.Errorf("handoff authority: %w", err)
 			}

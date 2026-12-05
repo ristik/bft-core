@@ -66,6 +66,10 @@ func (x *BlockStore) InstallEpochAnchor(head *abdrc.CommittedBlock, v handoffmod
 	if err := x.installCommittedAssignment(oldRoot, v, g); err != nil {
 		return nil, err
 	}
+	// what the installation derived must be what this root voted for at H, when it executed H
+	if err := x.checkInstalledOutput(a.GenesisID, g.Epoch, g.Start, v.Root); err != nil {
+		return nil, err
+	}
 	oldRoot.BlockData = &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: a.Epoch, Round: a.Slot,
 		// Preserve the old committed time across the synthetic epoch anchor.
 		Timestamp: head.Block.Timestamp, Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}, Anchor: a}
@@ -406,12 +410,7 @@ func installCommittedAssignmentFrom(db PersistentStore, orchestration Orchestrat
 		return errors.Join(ErrAssignmentHistory, err)
 	}
 	if len(preimage) == 0 {
-		digest, err := si.TR.Hash()
-		if err != nil || !bytes.Equal(digest, record.SuccessorTRHash) {
-			return fmt.Errorf("%w: the committed successor technical record is neither the shard's own nor derived from a retained assignment",
-				ErrAssignmentHistory)
-		}
-		return nil
+		return rootOnlySuccessor(si, record)
 	}
 	rawBody, err := readHandoffArtifact(db, "body", record.NextBodyID)
 	if err != nil || len(rawBody) == 0 {
@@ -426,6 +425,20 @@ func installCommittedAssignmentFrom(db PersistentStore, orchestration Orchestrat
 		return err
 	}
 	return InstallDerived(orchestration, confs, provenance)
+}
+
+// rootOnlySuccessor is the rule for an H with no retained candidate: it must commit the frozen shard's own technical record. An H that
+// commits another one names an assignment whose candidate this root does not hold.
+func rootOnlySuccessor(si *ShardInfo, record handoffstate.OrderedHandoffRecord) error {
+	if si == nil {
+		return ErrAssignmentHistory
+	}
+	digest, err := si.TR.Hash()
+	if err != nil || !bytes.Equal(digest, record.SuccessorTRHash) {
+		return fmt.Errorf("%w: the committed successor technical record is neither the shard's own nor derived from a retained assignment",
+			ErrAssignmentHistory)
+	}
+	return nil
 }
 
 // ValidateCommittedAssignment checks a candidate against the authenticated old checkpoint
@@ -567,6 +580,11 @@ func validateCommittedAssignment(orchestration Orchestration, hashAlg crypto.Has
 	}
 	if err := assignment.VerifyInstalledWith(weightvalidation.EVMRules(body.mode), c, succ, configs[key], nil); err != nil {
 		return nil, nil, errors.Join(ErrAssignmentHistory, err)
+	}
+	if body.derived {
+		if err := assignment.CheckMemberCeiling(c, configs[key]); err != nil {
+			return nil, nil, errors.Join(ErrAssignmentHistory, err)
+		}
 	}
 	// The same state-dependent kind rules freeze admission runs: exact incumbent K, continuity, lineage and the recovery allowance.
 	history, ok := orchestration.(identityHistory)

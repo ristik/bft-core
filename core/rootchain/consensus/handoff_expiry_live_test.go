@@ -99,60 +99,21 @@ func newExpiryCluster(t *testing.T, head, roundsToExpiry uint64, rootOnly bool) 
 	}
 
 	// The endorsed state, built over the genesis state of the first root (every root has the same genesis).
-	// A seed block executed over the genesis picks up the configured shard (as the leader fixtures do); its state is the base.
-	seedStore := c.managers[0].blockStore()
-	_, err = seedStore.Add(&rctypes.BlockData{Version: 3, Round: 2, Epoch: 1, Timestamp: types.NewTimestamp(), Qc: seedStore.GetHighQc(),
-		Payload: &rctypes.Payload{Version: 3}}, nil)
-	require.NoError(t, err)
-	seed, err := seedStore.Block(2)
-	require.NoError(t, err)
-	state := seed.ShardState
-	key := types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}
-	shard := *state.States[key]
-	ir := *shard.IR
-	ir.BlockHash, ir.Hash = bytes.Repeat([]byte{5}, 32), bytes.Repeat([]byte{0x37}, 32)
-	shard.IR, shard.RootHash = &ir, bytes.Clone(ir.Hash)
-	state.States = map[types.PartitionShardID]*storage.ShardInfo{key: &shard}
-	pred, err := c.managers[0].handoffPredecessor()
-	require.NoError(t, err)
-	f := c.expiry - vrrules.FreezeCommitExpiryRounds - 1
-	c.freeze = handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", OrderedRound: f, ActivationRound: c.expiry + 100,
-		PredecessorBodyID: pred, FrozenID: bytes.Repeat([]byte{2}, 32), NextBodyID: bytes.Repeat([]byte{3}, 32), SuccessorTRHash: make([]byte, 32)}
-	state.Control = &handoffstate.ControlState{Network: 5, Epoch: 1, Phase: "endorsed", OrderedRound: f, PredecessorBodyID: pred,
-		RecordBytes: c.freeze.Bytes(), PreviousDigest: bytes.Repeat([]byte{1}, 32), FrozenParent: bytes.Clone(ir.BlockHash),
-		CommitDeadlineRounds: vrrules.FreezeCommitExpiryRounds, CommitExpiryRound: c.expiry}
-	if !rootOnly {
-		state.Control.CandidateDigest = bytes.Repeat([]byte{4}, 32) // assignment-bearing: H needs a candidate no root holds
-	}
-	tree, _, err := state.UnicityTree(crypto.SHA256)
-	require.NoError(t, err)
-	ts := types.NewTimestamp()
-	sign := func(vote *rctypes.RoundInfo, commit []byte, committedRound uint64) *rctypes.QuorumCert {
-		h, err := vote.Hash(crypto.SHA256)
+	checkpoint, shard := liveCheckpoint(t, c.managers[0], signers, head, func(shard *storage.ShardInfo) *handoffstate.ControlState {
+		pred, err := c.managers[0].handoffPredecessor()
 		require.NoError(t, err)
-		seal := &types.UnicitySeal{Version: 1, NetworkID: 5, PreviousHash: h, Hash: commit}
-		if commit != nil {
-			seal.RootChainRoundNumber, seal.Epoch, seal.Timestamp = committedRound, 1, vote.Timestamp
+		f := c.expiry - vrrules.FreezeCommitExpiryRounds - 1
+		c.freeze = handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", OrderedRound: f, ActivationRound: c.expiry + 100,
+			PredecessorBodyID: pred, FrozenID: bytes.Repeat([]byte{2}, 32), NextBodyID: bytes.Repeat([]byte{3}, 32), SuccessorTRHash: make([]byte, 32)}
+		control := &handoffstate.ControlState{Network: 5, Epoch: 1, Phase: "endorsed", OrderedRound: f, PredecessorBodyID: pred,
+			RecordBytes: c.freeze.Bytes(), PreviousDigest: bytes.Repeat([]byte{1}, 32), FrozenParent: bytes.Clone(shard.IR.BlockHash),
+			CommitDeadlineRounds: vrrules.FreezeCommitExpiryRounds, CommitExpiryRound: c.expiry}
+		if !rootOnly {
+			control.CandidateDigest = bytes.Repeat([]byte{4}, 32) // assignment-bearing: H needs a candidate no root holds
 		}
-		msg, err := seal.SigBytes()
-		require.NoError(t, err)
-		qc := &rctypes.QuorumCert{VoteInfo: vote, LedgerCommitInfo: seal, Signatures: map[string]hex.Bytes{}}
-		for id, s := range signers {
-			sig, err := s.SignBytes(msg)
-			require.NoError(t, err)
-			qc.Signatures[id] = sig
-		}
-		return qc
-	}
-	parentQC := sign(&rctypes.RoundInfo{RoundNumber: head - 1, ParentRoundNumber: head - 2, Epoch: 1, Timestamp: ts,
-		CurrentRootHash: bytes.Repeat([]byte{9}, 32)}, nil, 0)
-	block := &rctypes.BlockData{Version: 3, Round: head, Epoch: 1, Timestamp: ts, Qc: parentQC, Payload: &rctypes.Payload{Version: 3}}
-	qc := sign(&rctypes.RoundInfo{RoundNumber: head, ParentRoundNumber: head - 1, Epoch: 1, Timestamp: ts, CurrentRootHash: tree.RootHash()}, nil, 0)
-	commitQC := sign(qc.VoteInfo, tree.RootHash(), head)
-	checkpoint := &abdrc.CommittedBlock{Block: block, Qc: qc, CommitQc: commitQC, Control: state.Control,
-		ShardInfo: []abdrc.ShardInfo{{Partition: 8, T2Timeout: shard.T2Timeout, RootHash: shard.RootHash, PrevEpochStat: shard.PrevEpochStat,
-			Stat: shard.Stat, PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash}}}
-	c.dbs, c.shard = dbs, &shard
+		return control
+	})
+	c.dbs, c.shard = dbs, shard
 	for i, cm := range c.managers {
 		s, err := storage.NewFromCheckpoint(crypto.SHA256, checkpoint, dbs[i], orchs[i], cm.log, storage.GenesisPins{}, storage.ProfileHandoff)
 		require.NoError(t, err)
@@ -169,6 +130,70 @@ func newExpiryCluster(t *testing.T, head, roundsToExpiry uint64, rootOnly bool) 
 		})
 	}
 	return c
+}
+
+// liveCheckpoint is the committed checkpoint at round head of epoch 1 that live roots are restored from, signed by the given roots: a
+// certified shard over the genesis state of cm, and the control state the caller gives (nil keeps the genesis one).
+func liveCheckpoint(t *testing.T, cm *ConsensusManager, signers map[string]abcrypto.Signer, head uint64,
+	control func(*storage.ShardInfo) *handoffstate.ControlState) (*abdrc.CommittedBlock, *storage.ShardInfo) {
+	t.Helper()
+	// A seed block executed over the genesis picks up the configured shard (as the leader fixtures do); its state is the base.
+	seedStore := cm.blockStore()
+	_, err := seedStore.Add(&rctypes.BlockData{Version: 3, Round: 2, Epoch: 1, Timestamp: types.NewTimestamp(), Qc: seedStore.GetHighQc(),
+		Payload: &rctypes.Payload{Version: 3}}, nil)
+	require.NoError(t, err)
+	seed, err := seedStore.Block(2)
+	require.NoError(t, err)
+	state := seed.ShardState
+	key := types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}
+	shard := *state.States[key]
+	ir := *shard.IR
+	ir.BlockHash, ir.Hash = bytes.Repeat([]byte{5}, 32), bytes.Repeat([]byte{0x37}, 32)
+	shard.IR, shard.RootHash = &ir, bytes.Clone(ir.Hash)
+	state.States = map[types.PartitionShardID]*storage.ShardInfo{key: &shard}
+	if control != nil {
+		state.Control = control(&shard)
+	}
+	tree, shardTrees, err := state.UnicityTree(crypto.SHA256)
+	require.NoError(t, err)
+	ts := types.NewTimestamp()
+	cfg, err := cm.trustBaseStore.SigningConfig(1)
+	require.NoError(t, err)
+	sign := func(vote *rctypes.RoundInfo, commit []byte, committedRound uint64) *rctypes.QuorumCert {
+		h, err := vote.Hash(crypto.SHA256)
+		require.NoError(t, err)
+		seal := &types.UnicitySeal{Version: 1, NetworkID: 5, PreviousHash: h, Hash: commit}
+		if commit != nil {
+			seal.RootChainRoundNumber, seal.Epoch, seal.Timestamp = committedRound, 1, vote.Timestamp
+		}
+		msg, err := seal.SigBytes()
+		require.NoError(t, err)
+		qc := &rctypes.QuorumCert{VoteInfo: vote, LedgerCommitInfo: seal, Signatures: map[string]hex.Bytes{}, Envelope: cfg.Envelope()}
+		for id, s := range signers {
+			sig, err := s.SignBytes(msg)
+			require.NoError(t, err)
+			qc.Signatures[id] = sig
+		}
+		return qc
+	}
+	parentQC := sign(&rctypes.RoundInfo{RoundNumber: head - 1, ParentRoundNumber: head - 2, Epoch: 1, Timestamp: ts,
+		CurrentRootHash: bytes.Repeat([]byte{9}, 32)}, nil, 0)
+	block := &rctypes.BlockData{Version: 3, Round: head, Epoch: 1, Timestamp: ts, Qc: parentQC, Payload: &rctypes.Payload{Version: 3}}
+	qc := sign(&rctypes.RoundInfo{RoundNumber: head, ParentRoundNumber: head - 1, Epoch: 1, Timestamp: ts, CurrentRootHash: tree.RootHash()}, nil, 0)
+	commitQC := sign(qc.VoteInfo, tree.RootHash(), head)
+	// the shard's certificate of the head: without it a root that falls behind cannot recover from the others
+	uc := &types.UnicityCertificate{Version: 1, InputRecord: shard.IR, ShardConfHash: shard.ShardConfHash, UnicitySeal: commitQC.LedgerCommitInfo}
+	uc.TRHash, err = shard.TR.Hash()
+	require.NoError(t, err)
+	uc.ShardTreeCertificate, err = shardTrees[8].Certificate(shard.ShardID)
+	require.NoError(t, err)
+	uc.UnicityTreeCertificate, err = tree.Certificate(8)
+	require.NoError(t, err)
+	uc.UnicitySeal.Signatures = commitQC.Signatures
+	checkpoint := &abdrc.CommittedBlock{Block: block, Qc: qc, CommitQc: commitQC, Control: state.Control,
+		ShardInfo: []abdrc.ShardInfo{{Partition: 8, T2Timeout: shard.T2Timeout, RootHash: shard.RootHash, PrevEpochStat: shard.PrevEpochStat,
+			Stat: shard.Stat, PrevEpochFees: shard.PrevEpochFees, Fees: shard.Fees, UC: uc, TR: &shard.TR, IR: shard.IR, IRTR: shard.TR, ShardConfHash: shard.ShardConfHash}}}
+	return checkpoint, &shard
 }
 
 func (c *expiryCluster) leaderOf(round uint64) int {

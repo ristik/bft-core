@@ -28,7 +28,7 @@ const (
 	// 16, which a B1-enabled deployment enforces separately at admission (evmassign.B1MaxValidators).
 	MaxMembers = 256
 	maxBodyLen = 64 << 10
-	maxText    = 64
+	maxText    = trust.MaxNodeIDLen
 	maxField   = 64
 )
 

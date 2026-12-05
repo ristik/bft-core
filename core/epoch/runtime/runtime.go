@@ -72,12 +72,12 @@ type Consumer interface {
 type Config struct {
 	DB      keyvaluedb.KeyValueDB
 	Genesis *types.RootTrustBaseV1
-	// UTBGenesis makes the genesis epoch a UTB epoch: the deployment endorses the signed trust-base entry from its first handoff, and every activation
-	// must carry the UTB protocol tuple.
-	UTBGenesis bool
-	// MemberCeiling, when positive, refuses at admission a handoff whose committee has more members (ErrMemberCeiling). Zero is the native
-	// bound only. A deployment that carries the B1 registry sets evmassign.B1MaxValidators (the registry's gas-priced 16): a larger committee
-	// could not be imported by the installed registry, so it must not be admitted. A no-EVM deployment leaves it zero.
+	// Protocol is the deployment's pinned protocol tuple. It holds from the genesis epoch on, and every activation must carry it. The zero value is
+	// q3format.Q3Config.
+	Protocol q3format.ProtocolConfig
+	// MemberCeiling, when positive, refuses the activation of an epoch with more members (ErrMemberCeiling). A shard node with the B1 registry
+	// sets assignment.B1MaxValidators, which its registry imports at most. A root leaves it zero: it refuses such a committee at the Freeze, by the
+	// chain's own configuration (assignment.VerifyInstalledWith), and after the commit record a local setting may not refuse it any more (#1495).
 	MemberCeiling int
 }
 
@@ -109,6 +109,10 @@ type Runtime struct {
 // ErrNotAttached is returned when an activation or recovery is asked before the participants were attached.
 var ErrNotAttached = errors.New("q3active: participants are not attached")
 
+// ErrStoredRefused is the recovery's refusal of a package that is in the install journal and that the root sink does not accept (RootChecker). The
+// package is not replaced: the epoch change it belongs to is certified, so the process must not go on as if it had not happened.
+var ErrStoredRefused = errors.New("q3active: the stored activation package is refused")
+
 // New opens the journal, then rebuilds the verified history from the genesis and every staged bundle, each
 // authenticated in turn. A staged bundle the history does not authenticate refuses the start. After Attach, Recover must run
 // before anything is admitted: until then no activated epoch is usable.
@@ -132,8 +136,10 @@ func New(cfg Config) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.UTBGenesis {
-		h = h.WithUTBGenesis()
+	if cfg.Protocol != (q3format.ProtocolConfig{}) {
+		if h, err = h.WithProtocol(cfg.Protocol); err != nil {
+			return nil, err
+		}
 	}
 	staged, err := j.Staged()
 	if err != nil {
@@ -424,6 +430,21 @@ func (r *Runtime) Authenticate(b Bundle) error {
 // carries every participant to completion in the section 4 order. It returns nil only after the completion marker is durable and
 // the epoch is admitted.
 func (r *Runtime) Activate(ctx context.Context, b Bundle) error {
+	return r.admitBundle(b, func(claim q3format.Claim, raw []byte) error {
+		if err := r.journal.Install(ctx, claim, raw); err != nil {
+			return err
+		}
+		r.complete(claim.Epoch)
+		return nil
+	})
+}
+
+// Stage makes the bundle durable in the journal after the checks of Activate, and installs nothing. Activate with the same bundle goes on from it, and after a
+// crash Recover does.
+func (r *Runtime) Stage(b Bundle) error { return r.admitBundle(b, r.journal.Stage) }
+
+// admitBundle runs next on an authenticated bundle the activation schedule's fence admits, with the runtime's activations held back.
+func (r *Runtime) admitBundle(b Bundle, next func(claim q3format.Claim, raw []byte) error) error {
 	if _, err := r.participants(); err != nil {
 		return err
 	}
@@ -438,11 +459,16 @@ func (r *Runtime) Activate(ctx context.Context, b Bundle) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	claim := env.Links[len(env.Links)-1].Claim
-	// the fence of the checkpoint the bundle carries, after its authentication and before the journal stages (or retains) anything
-	if f, ok := r.parts.Load().Root.(RootFencer); ok {
+	// a root sink that can check a bundle does so before the journal stages (or retains) anything: a staged bundle is what every restart installs
+	root := r.parts.Load().Root
+	_, checks := root.(RootChecker)
+	f, fences := root.(RootFencer)
+	if checks || fences {
 		if err := r.Authenticate(b); err != nil {
 			return err
 		}
+	}
+	if fences { // the fence of the checkpoint the bundle carries, after its authentication
 		if err := f.FenceEpoch(claim.Epoch, b.Snapshot); err != nil {
 			return err
 		}
@@ -452,11 +478,7 @@ func (r *Runtime) Activate(ctx context.Context, b Bundle) error {
 	if err := r.fenceBundle(b, claim.Epoch); err != nil {
 		return err
 	}
-	if err := r.journal.Install(ctx, claim, raw); err != nil {
-		return err
-	}
-	r.complete(claim.Epoch)
-	return nil
+	return next(claim, raw)
 }
 
 // SetFence installs the activation-schedule fence (vrrules.Gate.CheckCheckpoint): Activate and Recover refuse an epoch it refuses, deciding
@@ -615,6 +637,14 @@ func (c *rootComponent) Install(_ context.Context, a q3install.Activation) error
 		return err
 	}
 	_, err = p.Root.InstallVerifiedEpoch(e, proof, b.Snapshot, b.Candidate)
+	return refusal(p.Root, err, e, proof, b)
+}
+
+// refusal names a failed install or restore of a package the root sink's own check refuses (ErrStoredRefused). Any other failure stays as it is.
+func refusal(root RootSink, err error, e q3format.Entry, proof handoff.OldCommitProof, b Bundle) error {
+	if checker, ok := root.(RootChecker); err != nil && ok && checker.CheckVerifiedEpoch(e, proof, b.Snapshot, b.Candidate) != nil {
+		return fmt.Errorf("%w: epoch %d: %w", ErrStoredRefused, e.Epoch(), err)
+	}
 	return err
 }
 
@@ -632,7 +662,7 @@ func (c *rootComponent) Restore(_ context.Context, a q3install.Activation) error
 	if err != nil {
 		return err
 	}
-	return restorer.RestoreVerifiedEpoch(e, proof, b.Snapshot, b.Candidate)
+	return refusal(p.Root, restorer.RestoreVerifiedEpoch(e, proof, b.Snapshot, b.Candidate), e, proof, b)
 }
 
 func (c *rootComponent) Verify(_ context.Context, a q3install.Activation) error {

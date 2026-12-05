@@ -35,7 +35,7 @@ func (f *shardNodeSigningFlags) addSigningAuthorityFlags(cmd *cobra.Command) {
 }
 
 // certificationSigning is how this node signs certification requests. Exactly one of local and
-// authority is set.
+// authority is set on a signing node. A signerless certified-base follower holds neither.
 type certificationSigning struct {
 	// local is the key configuration's signer. It is nil when an authority signs: that node neither
 	// keeps nor passes on a local signer, so the round has none to fall back to. (localSigningKey

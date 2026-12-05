@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,8 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
+	"github.com/unicitynetwork/bft-core/internal/testutils/utbchain"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // PR 2 of #1086: a root that does not hold the commit itself (a joiner, a follower, a member that lagged) acquires the activation from a
@@ -386,6 +389,63 @@ func TestInProcessSwitchAcquisitionTrigger(t *testing.T) {
 	m.acq.refused = map[peer.ID]uint64{member: 2}
 	require.NotContains(t, m.acquirePeersFor(2), member, "a peer whose bundle did not authenticate is not asked again for the epoch")
 	require.Contains(t, m.acquirePeersFor(3), member)
+}
+
+// There are more roots than one fetch asks, and the old ones are gone: the joiner reaches the one successor that serves the package, wherever it is in the
+// order, because a successor is asked before most old roots and every fetch goes on behind the last one.
+func TestInProcessSwitchAcquisitionReachesEveryPeer(t *testing.T) {
+	const others = acquirePeers + 4
+	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
+	var alive atomic.Pointer[peer.ID]
+	fetch := &peerFetch{serve: func(from peer.ID, _ uint64) (q3active.Bundle, error) {
+		if p := alive.Load(); p == nil || from != *p {
+			return q3active.Bundle{}, errors.New("unreachable")
+		}
+		return q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot}, nil
+	}}
+	r := openAlone(t, f, joinerIndex, func(r *q3Replica) { r.noCheckpoint, r.switchFor = true, acquiringSwitch(fetch) })
+	m := r.manager
+	old, staged := *f.Old, &stagedEVMMembers{epoch: 2, roots: map[string]struct{}{r.id().String(): {}}}
+	old.RootNodes = slices.Clone(old.RootNodes)
+	for i := range others {
+		old.RootNodes = append(old.RootNodes, &types.NodeInfo{NodeID: utbchain.Committee(t, 100+i)[0].ID, Stake: 1})
+		staged.roots[utbchain.Committee(t, 200+i)[0].ID] = struct{}{}
+	}
+	m.trustBase.Store(&old)
+	m.q3StagedEVM.Store(staged)
+
+	want := map[peer.ID]bool{}
+	for _, n := range old.RootNodes {
+		id, err := peer.Decode(n.NodeID)
+		require.NoError(t, err)
+		want[id] = true
+	}
+	last := peer.ID("")
+	for id := range staged.roots {
+		p, err := peer.Decode(id)
+		require.NoError(t, err)
+		want[p] = p != r.id()
+		if id > last.String() && p != r.id() || last == "" {
+			last = p
+		}
+	}
+	delete(want, r.id())
+	first := m.acquirePeersFor(2)
+	require.Len(t, first, acquirePeers)
+	require.Contains(t, staged.roots, first[0].String(), "a successor before the old roots")
+	require.NotContains(t, first, last, "premise: one fetch does not reach this one")
+	for range (len(want) + acquirePeers - 1) / acquirePeers {
+		for _, p := range m.acquirePeersFor(2) {
+			delete(want, p)
+		}
+		m.acq.attempts++
+	}
+	require.Empty(t, want, "every peer had its turn")
+
+	m.acq.attempts = 0
+	alive.Store(&last)
+	runAlone(t, r)
+	require.Eventually(t, func() bool { return m.SwitchState().Epoch == 2 }, 20*time.Second, 10*time.Millisecond)
 }
 
 // A leaver that stays reachable switches at its own commit into Following(2): it signs nothing of either epoch from then on, serves the

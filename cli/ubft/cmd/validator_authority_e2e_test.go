@@ -29,7 +29,7 @@ func (s staticTrustBases) GetByEpoch(context.Context, uint64) (*types.RootTrustB
 	return s.tb, nil
 }
 
-// startAuthority runs an authority in this process (enrolled as node "e2e-evm-auth") with a registration policy, and returns its operator
+// startAuthority runs an authority in this process (enrolled as node "16Uiu2HAmEkEEXAbhdmDpNxDcuJGgGsvD67igxrxYsQbJFFN8KaKi") with a registration policy, and returns its operator
 // socket, its operator credential file and its node info file.
 func startAuthority(t *testing.T, policy signingauthority.RegistrationPolicy, opts ...signingauthority.Option) (socket, credFile, infoFile string) {
 	t.Helper()
@@ -40,7 +40,7 @@ func startAuthority(t *testing.T, policy signingauthority.RegistrationPolicy, op
 	pdr := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8}
 	confHash, err := pdr.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	a, err := signingauthority.New(signingauthority.Enrollment{AuthorityID: "e2e", NodeID: "e2e-evm-auth", NetworkID: 5, PartitionID: 8, ShardID: types.ShardID{},
+	a, err := signingauthority.New(signingauthority.Enrollment{AuthorityID: "e2e", NodeID: "16Uiu2HAmEkEEXAbhdmDpNxDcuJGgGsvD67igxrxYsQbJFFN8KaKi", NetworkID: 5, PartitionID: 8, ShardID: types.ShardID{},
 		RootEpoch: signingauthority.PinRootEpoch(1), ShardConfHash: confHash, Profile: signingauthority.ProfileLegacyBCRv1},
 		staticTrustBases{tb}, append([]signingauthority.Option{signingauthority.WithRegistrationPolicy(policy)}, opts...)...)
 	require.NoError(t, err)
@@ -63,7 +63,7 @@ func startAuthority(t *testing.T, policy signingauthority.RegistrationPolicy, op
 	pub, err := a.SigningPublicKey()
 	require.NoError(t, err)
 	infoFile = filepath.Join(dir, "node-info.json")
-	b, err := json.Marshal(&types.NodeInfo{NodeID: "e2e-evm-auth", SigKey: pub, Stake: 1})
+	b, err := json.Marshal(&types.NodeInfo{NodeID: "16Uiu2HAmEkEEXAbhdmDpNxDcuJGgGsvD67igxrxYsQbJFFN8KaKi", SigKey: pub, Stake: 1})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(infoFile, b, 0o600))
 	return socket, credFile, infoFile
@@ -120,7 +120,7 @@ func TestValidatorE2EAuthority(t *testing.T) {
 	idn, err := a.vr.Identity(ctx, 5)
 	require.NoError(t, err)
 	require.Equal(t, k.EVMAuth.pub, idn.Current.EvmKey, "VR's KeyLib accepted the authority's registration proof; the binding names its key")
-	require.Equal(t, "e2e-evm-auth", idn.Current.EvmNodeID)
+	require.Equal(t, "16Uiu2HAmEkEEXAbhdmDpNxDcuJGgGsvD67igxrxYsQbJFFN8KaKi", idn.Current.EvmNodeID)
 
 	// before the rotation is authorized the authority refuses it, by name
 	out, err = runValidator(t, home, "rotate", "--new-payee", newPayee.Hex())

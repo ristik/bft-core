@@ -66,17 +66,17 @@ func PinShardOf(conf *types.PartitionDescriptionRecord) (PinShard, error) {
 	return PinShard{Network: conf.NetworkID, Partition: conf.PartitionID, Shard: conf.ShardID, Epoch: conf.Epoch, ConfHash: hash, Validators: conf.Validators}, err
 }
 
-// NewPinHistory starts at the node's own pins: the genesis root trust base, whether the deployment is a UTB one, and the genesis shard.
-func NewPinHistory(genesis *types.RootTrustBaseV1, utb bool, s PinShard, limits PinLimits) (*PinHistory, error) {
+// NewPinHistory starts at the node's own pins: the genesis root trust base, the deployment's protocol tuple, and the genesis shard.
+func NewPinHistory(genesis *types.RootTrustBaseV1, protocol q3format.ProtocolConfig, s PinShard, limits PinLimits) (*PinHistory, error) {
 	h := &PinHistory{limits: limits, network: s.Network, partition: s.Partition, shard: s.Shard, active: s.ConfHash, confs: map[uint64][]byte{s.Epoch: s.ConfHash}, validators: s.Validators}
-	if err := h.start(genesis, utb); err != nil {
+	if err := h.start(genesis, protocol); err != nil {
 		return nil, err
 	}
 	return h, nil
 }
 
-func (h *PinHistory) start(genesis *types.RootTrustBaseV1, utb bool) error {
-	lineage, err := activationproof.NewLineage(genesis, utb)
+func (h *PinHistory) start(genesis *types.RootTrustBaseV1, protocol q3format.ProtocolConfig) error {
+	lineage, err := activationproof.NewPinnedLineage(genesis, protocol)
 	if err != nil {
 		return err
 	}

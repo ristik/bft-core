@@ -13,6 +13,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/archive"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 )
 
 const (
@@ -132,7 +133,9 @@ func checkpointStateFile(path string) (string, bool) {
 	return name, true
 }
 
-func verifyCheckpointEvidence(raw []byte, m *Manifest, files map[string][]byte, pins Pins, genesis *types.RootTrustBaseV1) (*Verified, *RestorePin, error) {
+// verifyCheckpointEvidence checks the evidence of a checkpoint under the deployment's protocol tuple: the pinned one, or with the zero tuple the
+// default a root without a pin takes (HistoryProtocol). The evidence never selects it.
+func verifyCheckpointEvidence(raw []byte, m *Manifest, files map[string][]byte, pins Pins, genesis *types.RootTrustBaseV1, protocol q3format.ProtocolConfig) (*Verified, *RestorePin, error) {
 	v, err := verifyEvidence(raw, m, m.Files[:m.evidenceCount()], files, pins)
 	if err != nil {
 		return nil, nil, err
@@ -151,7 +154,7 @@ func verifyCheckpointEvidence(raw []byte, m *Manifest, files map[string][]byte, 
 		!bytes.Equal(header.Hash().Bytes(), v.UC.InputRecord.BlockHash) || !bytes.Equal(header.Root.Bytes(), v.UC.InputRecord.Hash) {
 		return nil, nil, refuse("the checkpoint header does not match the certified block and manifest height")
 	}
-	pin, err := ResolveRestorePin(v, genesis, true, checkpointActivations(v), pins.ShardConf)
+	pin, err := ResolveRestorePin(v, genesis, protocol, checkpointActivations(v), pins.ShardConf)
 	if err != nil {
 		return nil, nil, err
 	}

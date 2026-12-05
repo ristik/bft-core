@@ -64,7 +64,9 @@ func loadPinGeneration(t *testing.T) *pinGeneration {
 // history is the one a node of the EVM shard starts from its own pins.
 func (g *pinGeneration) history(t *testing.T) *PinHistory {
 	t.Helper()
-	h, err := NewPinHistory(g.genesis, true, PinShard{Network: g.shardNetwork, Partition: pinEVMPartition, ConfHash: g.conf}, PinLimits{})
+	protocol, err := q3format.ConfigOf(g.genesis, q3format.Q3ConfigUTB)
+	require.NoError(t, err)
+	h, err := NewPinHistory(g.genesis, protocol, PinShard{Network: g.shardNetwork, Partition: pinEVMPartition, ConfHash: g.conf}, PinLimits{})
 	require.NoError(t, err)
 	return h
 }
@@ -180,7 +182,9 @@ func TestPinHistoryActivation(t *testing.T) {
 
 	for name, refused := range map[string]func(*PinHistory) q3active.Bundle{
 		"not a UTB genesis": func(h *PinHistory) q3active.Bundle {
-			require.NoError(t, h.start(g.genesis, false))
+			plain, err := q3format.ConfigOf(g.genesis, q3format.Q3Config)
+			require.NoError(t, err)
+			require.NoError(t, h.start(g.genesis, plain))
 			return g.activation
 		},
 		"another shard configuration": func(h *PinHistory) q3active.Bundle { h.active = g.other; return g.activation },

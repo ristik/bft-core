@@ -240,7 +240,7 @@ func revertReason(poa bool, name string, vals []any) string {
 func RegistrationRefusal(code int) string {
 	switch code {
 	case 1:
-		return "a node id is empty or longer than 128 bytes"
+		return "a node id is not the canonical peer ID of a secp256k1 key (53 base58 characters)"
 	case 2:
 		return "a key is not a 33-byte compressed secp256k1 point"
 	case 3:
@@ -255,6 +255,8 @@ func RegistrationRefusal(code int) string {
 		return "a proof of possession does not verify"
 	case 8:
 		return "the proposed binding is the current one"
+	case 9:
+		return "a node id belongs to another validator, or to this validator in its other role (node ids are owned for good)"
 	}
 	return fmt.Sprintf("code %d", code)
 }

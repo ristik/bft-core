@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+
+	"github.com/unicitynetwork/bft-core/core/handoff"
 )
 
 var (
@@ -170,9 +172,14 @@ func (h *History) retained(e, prior Entry, l Link) error {
 	if err != nil {
 		return err
 	}
-	v, err := h.verifyCommit(prior, p)
+	v, endorsement, err := h.verifyCommit(prior, p)
 	if err != nil {
 		return errors.Join(ErrConflict, ErrActivation, err)
+	}
+	if e.utbEntry != nil {
+		if err := handoff.CheckEndorsedEntry(endorsement, e.utbEntry); err != nil {
+			return errors.Join(ErrConflict, ErrActivation, err)
+		}
 	}
 	if v.RecordID != e.commitID || !bytes.Equal(p.Record.ID(), e.commitID[:]) { // the record id commits to its body, boundary, attempt and rounds
 		return conflict("committed record")

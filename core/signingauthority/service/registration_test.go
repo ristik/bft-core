@@ -22,12 +22,12 @@ func registrationFixture(t *testing.T) (*fixture, signingauthority.RegistrationR
 	depl := signingauthority.RegistrationDeployment{Network: vrword.Keccak([]byte("n")), ChainID: vrword.U64(3), Registry: [20]byte{0: 0xff, 19: 3}}
 	f := newFixtureWith(t, nil, func(*types.RootTrustBaseV1) []signingauthority.Option {
 		return []signingauthority.Option{signingauthority.WithRegistrationPolicy(signingauthority.RegistrationPolicy{Deployment: depl,
-			Authorized: []signingauthority.RegistrationAuthorization{{Domain: vrregistration.RegisterDomainText, Owner: owner, RootNodeID: "r", RootKey: rootKey, Payee: payee}}})}
+			Authorized: []signingauthority.RegistrationAuthorization{{Domain: vrregistration.RegisterDomainText, Owner: owner, RootNodeID: "16Uiu2HAkwYXk5sSdmUgDjQysk68XVFXj6tRTAt5VMAPfK1ctxoNQ", RootKey: rootKey, Payee: payee}}})}
 	})
 	_, pub, err := f.operator.Enrollment(context.Background())
 	require.NoError(t, err)
 	return f, signingauthority.RegistrationRequest{Domain: vrregistration.RegisterDomainText, Owner: owner,
-		Registration: vrregistration.Registration{RootNodeID: "r", RootKey: rootKey, EVMNodeID: "node-1", EVMKey: pub, Payee: payee, Nonce: 2}}, depl
+		Registration: vrregistration.Registration{RootNodeID: "16Uiu2HAkwYXk5sSdmUgDjQysk68XVFXj6tRTAt5VMAPfK1ctxoNQ", RootKey: rootKey, EVMNodeID: "16Uiu2HAmJA5YimrqVkzGRt7oLPzzaFTUQfU1GoGoaWCucQqhpLgv", EVMKey: pub, Payee: payee, Nonce: 2}}, depl
 }
 
 // The operator channel signs the registration digest the authority computed, and its refusals keep their names across the wire.
@@ -45,7 +45,7 @@ func TestTheOperatorChannelSignsARegistrationAndRefusesByName(t *testing.T) {
 	_, err = f.operator.SignRegistration(context.Background(), bad)
 	require.ErrorIs(t, err, signingauthority.ErrRegistrationDomain)
 	bad = req
-	bad.Registration.EVMNodeID = "node-2"
+	bad.Registration.EVMNodeID = "16Uiu2HAkuu73o5uUd4euEixc7rfcx7ZvRwxcEGyF47xNKpAdwjJv"
 	_, err = f.operator.SignRegistration(context.Background(), bad)
 	require.ErrorIs(t, err, signingauthority.ErrContextMismatch)
 	bad = req

@@ -548,7 +548,7 @@ func TestSigningAuthorityStatusShowsPosPolicy(t *testing.T) {
 		require.NoError(t, app.Execute(ctx))
 		var status signingAuthorityStatus
 		require.NoError(t, json.Unmarshal(out.Bytes(), &status))
-		require.Equal(t, "e2e-evm-auth", status.NodeID)
+		require.Equal(t, "16Uiu2HAmEkEEXAbhdmDpNxDcuJGgGsvD67igxrxYsQbJFFN8KaKi", status.NodeID)
 		return status
 	}
 	require.Equal(t, signingAuthorityPosPin{State: "none"}, run().PosPolicy)

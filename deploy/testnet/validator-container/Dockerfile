@@ -7,7 +7,7 @@ RUN apt-get update && xargs -r apt-get install -y --no-install-recommends < /opt
     && install -d -m 0700 -o 10001 -g 10001 /data
 COPY --chmod=755 ubft unicity-reth cast handoff-ubft /usr/local/bin/
 COPY --chmod=755 validator.py /usr/local/bin/ubft-validator
-COPY --chmod=644 recovery_election.py /usr/local/bin/
+COPY --chmod=644 recovery_election.py ureth_key.py /usr/local/bin/
 COPY --chmod=644 release-lock.json validator_rpc.py gateway.py public_relay.py evm_keys.py /opt/validator/
 COPY --chmod=644 faucet/gateway.py /opt/validator/faucet/
 USER 10001:10001

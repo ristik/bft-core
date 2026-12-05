@@ -23,11 +23,12 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/archive"
 	utb "github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/evm/archive"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 )
 
 func checkpointHeader(height uint64) *gethtypes.Header {
-	h := &gethtypes.Header{Number: new(big.Int).SetUint64(height), Root: common.Hash{7}, Difficulty: big.NewInt(0)}
+	h := &gethtypes.Header{Number: new(big.Int).SetUint64(height), ParentHash: common.Hash{5}, Root: common.Hash{7}, Difficulty: big.NewInt(0)}
 	if height > 1 {
 		h.ParentHash = checkpointHeader(height - 1).Hash()
 	}
@@ -82,10 +83,10 @@ func TestCheckpointManifestLimitsAndPin(t *testing.T) {
 	require.NoError(t, err)
 	_, err = DecodeManifest(raw)
 	require.Error(t, err, "legacy seed tools must not drop execution state")
-	_, _, err = verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis)
+	_, _, err = verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis, opt.Protocol)
 	require.NoError(t, err)
 	m.ExecutionCheckpoint.Height++
-	_, _, err = verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis)
+	_, _, err = verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis, opt.Protocol)
 	require.ErrorContains(t, err, "checkpoint header")
 	m.Checkpoint.RootEpoch++
 	raw, err = m.Encode()
@@ -103,6 +104,52 @@ func TestCheckpointManifestLimitsAndPin(t *testing.T) {
 	require.NoError(t, err)
 	_, err = decodeCheckpointManifest(raw, 4)
 	require.ErrorContains(t, err, "byte limit")
+}
+
+func TestCheckpointFetchExcludesPreviouslyRefusedManifests(t *testing.T) {
+	dir := t.TempDir()
+	var digests []string
+	var opt CheckpointOptions
+	for _, height := range []uint64{3, 2} {
+		manifest, files, options := checkpointFixture(t, height)
+		opt = options
+		raw, err := manifest.Encode()
+		require.NoError(t, err)
+		digest := ManifestDigest(raw)
+		digests = append(digests, digest)
+		files[ManifestName] = raw
+		for name, data := range files {
+			path := filepath.Join(dir, digest, name)
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+			require.NoError(t, os.WriteFile(path, data, 0600))
+		}
+	}
+	index, err := json.Marshal(checkpointIndex{Format: checkpointIndexFormat, Checkpoints: digests})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, checkpointIndexName), index, 0600))
+	var refusedRequests atomic.Int32
+	files := http.FileServer(http.Dir(dir))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/"+digests[0]+"/") {
+			refusedRequests.Add(1)
+		}
+		files.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	opt.Exclude = digests[:1]
+	out := filepath.Join(t.TempDir(), "seed")
+	v, err := FetchCheckpoint(context.Background(), server.URL, out, opt)
+	require.NoError(t, err)
+	require.Equal(t, digests[1], v.ManifestDigest)
+	require.EqualValues(t, 2, v.Manifest.ExecutionCheckpoint.Height)
+	require.Zero(t, refusedRequests.Load())
+
+	opt.Exclude = digests
+	out = filepath.Join(t.TempDir(), "seed")
+	_, err = FetchCheckpoint(context.Background(), server.URL, out, opt)
+	require.ErrorContains(t, err, "only offers previously refused checkpoints")
+	require.NoDirExists(t, out+".download")
 }
 
 func TestCheckpointFetchResumesTheVerifiedSelection(t *testing.T) {
@@ -268,7 +315,7 @@ func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {
 	first, files, opt := checkpointFixture(t, 2)
 	opt.MaxBytes = 1 << 20
 	archiveDir := filepath.Join(t.TempDir(), "archive")
-	store, err := archive.Open(archiveDir)
+	store, err := archive.OpenWithCoverage(archiveDir, evmarchive.Coverage())
 	require.NoError(t, err)
 	put := func(m *Manifest, files map[string][]byte) {
 		q := archive.Request{Context: archive.Context{
@@ -307,6 +354,10 @@ func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {
 	require.Equal(t, 1, exports)
 	next, nextFiles, _ := checkpointFixture(t, 3)
 	put(next, nextFiles)
+	held, err := PublishCheckpoint(ctx, in, opt, 2, out, 1, export)
+	require.NoError(t, err)
+	require.Equal(t, v.ManifestDigest, held.ManifestDigest, "the newer archive tip exceeds the requested height bound")
+	require.Equal(t, 1, exports)
 	latest, err := PublishCheckpoint(ctx, in, opt, 3, out, 1, export)
 	require.NoError(t, err)
 	require.NotEqual(t, v.ManifestDigest, latest.ManifestDigest)
