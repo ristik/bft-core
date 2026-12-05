@@ -12,6 +12,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 )
 
 // RejectResult tests at the control executor. Counter regressions with real
@@ -223,12 +224,12 @@ func TestRejectedResultIsFencedForGood(t *testing.T) {
 
 	// a primary Freeze of the result, under a fresh root attempt, with the publication's old evidence: refused before admission
 	step := posStep{on: true, state: restored}
-	require.ErrorIs(t, step.refuseResolved(built.companion), ErrResolvedResult)
-	require.NoError(t, (&posStep{on: true, state: rootrecords.NewState(1, 1)}).refuseResolved(built.companion),
+	require.ErrorIs(t, step.refuseResolved(built.preimage), ErrResolvedResult)
+	require.NoError(t, (&posStep{on: true, state: rootrecords.NewState(1, 1)}).refuseResolved(built.preimage),
 		"the control: an unresolved result is admission's to judge")
 }
 
-// Test 7, rev2's note: refuseResolved leaves a Freeze whose companion has no readable candidate to the admission itself. With the result
+// Test 7, rev2's note: a Freeze whose companion has no readable candidate reaches no refuseResolved; the admission judges it. With the result
 // resolved in the store (here by the Abort of its primary; a RejectResult resolves it in the same State.Resolved), a retry of its Freeze is
 // refused with the valid companion by the fence, and with an empty or malformed companion by admission; none changes the control state.
 func TestAFreezeOfAResolvedResultIsRefusedWhateverItsCompanion(t *testing.T) {
@@ -319,7 +320,7 @@ func (f *assignmentFixture) seedEVMState(t *testing.T) {
 	f.installShard(t, f.current, func(si *ShardInfo) {
 		si.IR.BlockHash = bytes.Clone(f.parent)
 		si.IR.Hash = bytes.Repeat([]byte{0xe2}, 32)
-		si.Fees["ev-a"] = 7
+		si.Fees[nodeid.Named("ev-a")] = 7
 		var err error
 		si.TR.FeeHash, err = si.feeHash(crypto.SHA256)
 		require.NoError(t, err)

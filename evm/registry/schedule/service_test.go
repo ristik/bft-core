@@ -12,6 +12,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
 )
 
@@ -325,7 +326,7 @@ func TestPoAExpiryBitmapUsesComposerSlotOrder(t *testing.T) {
 	w := newWorld(t)
 	// The joiner's node IDs sort first. Only its staking ID puts it last in the composer output.
 	joiner := w.Members[5]
-	joiner.Root, joiner.EVM = "root-0", "evm-0"
+	joiner.Root, joiner.EVM = nodeid.Named("root-0"), nodeid.Named("evm-0")
 	w.Members[5] = joiner
 	w.J[3] = w.Identity(5)
 	w.Out = w.Output(w.J, w.Out.Changes)

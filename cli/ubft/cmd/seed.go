@@ -28,6 +28,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/evm/archive/seed"
@@ -228,7 +229,7 @@ func (f *seedPinFlags) pins() (seed.Pins, error) {
 
 func seedFetchCmd() *cobra.Command {
 	var from []string
-	var out, trustBase string
+	var out, trustBase, configID string
 	var minSources int
 	var maxCheckpointBytes int64
 	var excluded []string
@@ -253,7 +254,7 @@ func seedFetchCmd() *cobra.Command {
 				if len(from) != 1 || minSources != 1 || fetchReplace {
 					return errors.New("--checkpoint needs one catalog URL and a stable destination without --replace")
 				}
-				opt, err := checkpointOptions(pins, trustBase, maxCheckpointBytes)
+				opt, err := checkpointOptions(pins, trustBase, maxCheckpointBytes, configID)
 				if err != nil {
 					return err
 				}
@@ -296,6 +297,7 @@ func seedFetchCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&fetchReplace, "replace", false, "replace an existing --out directory (an atomic exchange on Linux; elsewhere the replacement is refused and nothing is changed: remove the directory first)")
 	cmd.Flags().BoolVar(&checkpoint, "checkpoint", false, "select a certified execution checkpoint from a static catalog and resume verified files")
 	cmd.Flags().StringVar(&trustBase, "trust-base", "", "local genesis trust base (required with --checkpoint)")
+	cmd.Flags().StringVar(&configID, "utb-protocol-config-id", "", "with --checkpoint: "+checkpointProtocolPinUsage)
 	cmd.Flags().Int64Var(&maxCheckpointBytes, "max-checkpoint-bytes", 0, "maximum checkpoint download bytes (default 64 GiB)")
 	cmd.Flags().BoolVar(&newCheckpoint, "new-checkpoint", false, "discard the seed at --out and its partial download, then choose the newest verified checkpoint")
 	cmd.Flags().StringArrayVar(&excluded, "exclude-checkpoint", nil, "skip a refused checkpoint manifest digest when selecting from the catalog (repeat for more)")
@@ -417,7 +419,7 @@ func seedRestorePinCmd() *cobra.Command {
 				if noUTB || len(bundles) != 0 {
 					return errors.New("--checkpoint uses the seed's own verified activation bundles and requires UTB")
 				}
-				opt, err := checkpointOptions(pins, trustBase, 0)
+				opt, err := checkpointOptions(pins, trustBase, 0, configID)
 				if err != nil {
 					return err
 				}
@@ -443,11 +445,13 @@ func seedRestorePinCmd() *cobra.Command {
 					}
 					raws = append(raws, raw)
 				}
-				final, err := utbFinalRule(genesis, !noUTB, true, configID)
-				if err != nil {
-					return err
+				var protocol q3format.ProtocolConfig // a UTB deployment without a pin: the activation bundles name the tuple
+				if noUTB || configID != "" {
+					if protocol, err = pinnedProtocol(genesis, !noUTB, true, configID); err != nil {
+						return err
+					}
 				}
-				rp, err = seed.ResolveRestorePin(v, genesis, !noUTB, final, raws, pins.ShardConf)
+				rp, err = seed.ResolveRestorePin(v, genesis, protocol, raws, pins.ShardConf)
 				if err != nil {
 					return err
 				}
@@ -455,7 +459,7 @@ func seedRestorePinCmd() *cobra.Command {
 			ucPath, trPath := outPrefix+".uc.cbor", outPrefix+".tr.cbor"
 			staged := map[string][]byte{ucPath: rp.UC, trPath: rp.TR}
 			if af.evidence != "" { // checked before any file is written
-				if staged[outPrefix+".admission.json"], err = af.admission(cmd.Context(), rp, v.UC, genesis, !noUTB, raws, pins.ShardConf); err != nil {
+				if staged[outPrefix+".admission.json"], err = af.admission(cmd.Context(), rp, v.UC, genesis, raws, pins.ShardConf); err != nil {
 					return err
 				}
 			}

@@ -40,6 +40,14 @@ func (c headerAt) Header(ctx context.Context, hash shardnode.Hash) (shardnode.Bl
 
 // realPin is a genuine epoch-1 pin of the EVM shard of a recorded UTB generation and the activation after it. The epoch
 // still runs: no source has the activation that ends it.
+// utbTuple is the protocol tuple of a deployment of the committing-vote rule over the genesis tb, the one the recorded generations run.
+func utbTuple(t *testing.T, tb *types.RootTrustBaseV1) q3format.ProtocolConfig {
+	t.Helper()
+	cfg, err := q3format.ConfigOf(tb, q3format.Q3ConfigUTB)
+	require.NoError(t, err)
+	return cfg
+}
+
 func realPin(t *testing.T) (basePinCheck, q3active.Bundle) {
 	t.Helper()
 	const dir = "../../../core/epoch/proof/testdata/"
@@ -51,7 +59,7 @@ func realPin(t *testing.T) (basePinCheck, q3active.Bundle) {
 	require.NoError(t, err)
 	body, err := tb.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	c := basePinCheck{Genesis: tb, UTB: true, BodyID: fmt.Sprintf("0x%x", body), Self: rootTestID(t), Sources: []libp2ppeer.ID{rootTestID(t)},
+	c := basePinCheck{Genesis: tb, Protocol: utbTuple(t, tb), BodyID: fmt.Sprintf("0x%x", body), Self: rootTestID(t), Sources: []libp2ppeer.ID{rootTestID(t)},
 		Fetch: func(_ context.Context, _ libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {
 			if epoch != 2 {
 				t.Errorf("a pin of the genesis epoch asks at most what ends that epoch, not for epoch %d", epoch)
@@ -221,7 +229,7 @@ func realEpochTwoPin(t *testing.T) (check func() basePinCheck, served *int) {
 
 	served = new(int)
 	return func() basePinCheck {
-		return basePinCheck{Genesis: tb, UTB: true, Shard: shard, UC: uc, TR: tr, BodyID: info.Body, Self: rootTestID(t), Boot: []libp2ppeer.AddrInfo{{ID: rootTestID(t)}},
+		return basePinCheck{Genesis: tb, Protocol: utbTuple(t, tb), Shard: shard, UC: uc, TR: tr, BodyID: info.Body, Self: rootTestID(t), Boot: []libp2ppeer.AddrInfo{{ID: rootTestID(t)}},
 			Client: client, Origin: [32]byte(origin),
 			Fetch: func(_ context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {
 				if epoch != 2 {
@@ -254,7 +262,9 @@ func TestARealEpochTwoPinIsAccepted(t *testing.T) {
 	require.ErrorIs(t, checkCertifiedBasePin(context.Background(), c), archivewiring.ErrPin)
 	// a history without the signed trust-base entries the release demands
 	c = check()
-	c.UTB = false
+	plain, err := q3format.ConfigOf(c.Genesis, q3format.Q3Config)
+	require.NoError(t, err)
+	c.Protocol = plain
 	require.ErrorIs(t, checkCertifiedBasePin(context.Background(), c), archivewiring.ErrPin)
 }
 
@@ -295,7 +305,7 @@ func TestAPinTheRuntimeWouldRefuseLeavesNothingBehind(t *testing.T) {
 func TestRootIntervalsLearnTheEndOfThePinsEpoch(t *testing.T) {
 	ctx := context.Background()
 	c, activation := realPin(t)
-	history, err := archivewiring.NewPinHistory(c.Genesis, true, c.Shard, archivewiring.PinLimits{})
+	history, err := archivewiring.NewPinHistory(c.Genesis, c.Protocol, c.Shard, archivewiring.PinLimits{})
 	require.NoError(t, err)
 	asked := 0
 	follower := func(serves bool) func(q3shard.Q3Activator) *q3shard.Q3Follower {

@@ -111,10 +111,7 @@ func (x *ConsensusManager) checkVerifiedEpoch(entry q3format.Entry, proof handof
 	if _, err := handoffdelivery.VerifySnapshot(proof, verified, head, first.Partition, first.Shard, first.ShardConfHash); err != nil {
 		return checkedQ3Epoch{}, err
 	}
-	if err := CheckHandoffCheckpoint(proof, verified, head, x.orchestration); err != nil {
-		return checkedQ3Epoch{}, err
-	}
-	if err := checkLastResponses(head); err != nil {
+	if err := CheckHandoffCheckpoint(proof, verified, head, x.orchestration, x.trustBaseStore.GetByEpoch); err != nil {
 		return checkedQ3Epoch{}, err
 	}
 	if len(candidate) != 0 {
@@ -339,7 +336,7 @@ func configureV3Authority(bs *storage.BlockStore, q3 Q3Authority, tb *basetypes.
 }
 
 // configureHandoffAuthorities gives a profile-3 block store the authority that orders its handoffs, from the committee it runs in: the
-// genesis committee (no installed anchor) orders V2 handoffs and, when Q3 is configured, the first V3 activation; the first epoch of a Q3
+// genesis committee (no installed anchor) orders V2 handoffs or, when Q3 is configured, only the first V3 activation; the first epoch of a Q3
 // activation orders V3 successors only; any other anchored epoch takes the verified lineage's V2 authority. Startup and the replacement
 // store of a state-import recovery both use it, so a recovered root cannot lose a rule the started one has.
 func configureHandoffAuthorities(bs *storage.BlockStore, tb *basetypes.RootTrustBaseV1, anchor *rctypes.EpochAnchor, q3 Q3Authority, history *trusthistorystore.Store) error {
@@ -348,7 +345,7 @@ func configureHandoffAuthorities(bs *storage.BlockStore, tb *basetypes.RootTrust
 		if err := bs.ConfigureHandoffAuthority(tb); err != nil {
 			return fmt.Errorf("handoff authority: %w", err)
 		}
-		if q3 != nil { // the genesis committee may order the first V3 activation
+		if q3 != nil { // the genesis committee orders the first V3 activation, and no V2 handoff
 			if err := bs.EnableV3Freeze(q3.FreezeRules()); err != nil {
 				return fmt.Errorf("handoff authority: %w", err)
 			}

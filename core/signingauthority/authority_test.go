@@ -34,7 +34,7 @@ import (
 const (
 	testNetworkID   types.NetworkID   = 5
 	testPartitionID types.PartitionID = 8
-	testNodeID                        = "validator-A"
+	testNodeID                        = "16Uiu2HAmJA5YimrqVkzGRt7oLPzzaFTUQfU1GoGoaWCucQqhpLgv" // a peer ID: VR accepts no other node ID
 	certifiedRound                    = 4
 	assignedRound                     = 5
 	shardEpoch                        = 1

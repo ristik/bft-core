@@ -24,6 +24,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	"github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -163,7 +164,7 @@ func newVXFixture(t *testing.T) *vxFixture {
 		RegistryCode: vxVRCode}
 	f.r = vrword.Keccak([]byte("result R"))
 	for i := uint64(1); i <= 5; i++ {
-		f.members[i] = vxMember{root: "r" + string(rune('0'+i)), evm: string(rune('a' + i - 1)), rk: vxMkKey(t, byte(i)), ek: vxMkKey(t, byte(20+i))}
+		f.members[i] = vxMember{root: nodeid.Named("r" + string(rune('0'+i))), evm: nodeid.Named(string(rune('a' + i - 1))), rk: vxMkKey(t, byte(i)), ek: vxMkKey(t, byte(20+i))}
 	}
 	var infos []*types.NodeInfo
 	for i := uint64(1); i <= 4; i++ {

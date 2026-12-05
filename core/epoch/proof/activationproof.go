@@ -52,8 +52,21 @@ type Lineage struct {
 	parent   *Lineage          // the lineage this one extends; nil at the genesis
 }
 
-// NewLineage starts a lineage at the deployment's genesis root trust base (epoch 1). utb says the chain is a UTB chain.
+// NewLineage starts a lineage at the deployment's genesis root trust base (epoch 1). utb says the chain is a UTB chain, one of q3format.Q3ConfigUTB.
 func NewLineage(genesis *types.RootTrustBaseV1, utb bool) (*Lineage, error) {
+	tuple := q3format.Q3Config
+	if utb {
+		tuple = q3format.Q3ConfigUTB
+	}
+	cfg, err := q3format.ConfigOf(genesis, tuple)
+	if err != nil {
+		return nil, errors.Join(ErrLineage, err)
+	}
+	return NewPinnedLineage(genesis, cfg)
+}
+
+// NewPinnedLineage starts a lineage at the deployment's genesis root trust base and its pinned protocol tuple.
+func NewPinnedLineage(genesis *types.RootTrustBaseV1, cfg q3format.ProtocolConfig) (*Lineage, error) {
 	if genesis == nil {
 		return nil, fmt.Errorf("%w: no genesis pin", ErrLineage)
 	}
@@ -61,26 +74,16 @@ func NewLineage(genesis *types.RootTrustBaseV1, utb bool) (*Lineage, error) {
 	if err != nil {
 		return nil, errors.Join(ErrLineage, err)
 	}
-	if utb {
-		h = h.WithUTBGenesis()
+	if h, err = h.WithProtocol(cfg); err != nil {
+		return nil, errors.Join(ErrLineage, err)
 	}
 	return &Lineage{hist: h, prevHash: bytes.Clone(genesis.PreviousEntryHash)}, nil
-}
-
-// NewUTBFinalLineage is NewLineage for a UTB chain whose epochs endorse the successor entry only once the handoff is final (vote codec 4, #1493).
-func NewUTBFinalLineage(genesis *types.RootTrustBaseV1) (*Lineage, error) {
-	l, err := NewLineage(genesis, true)
-	if err != nil {
-		return nil, err
-	}
-	l.hist = l.hist.WithUTBFinalGenesis()
-	return l, nil
 }
 
 // Tip is the last epoch the lineage holds.
 func (l *Lineage) Tip() uint64 { return l.hist.Tip().Epoch() }
 
-// UTBFinal says that the pinned chain endorses the successor entry only once the handoff is final (NewUTBFinalLineage).
+// UTBFinal says that the pinned chain endorses the successor entry only once the handoff is final (vote codec 4, #1493).
 func (l *Lineage) UTBFinal() bool { return l.hist.UTBFinal() }
 
 // History is the verified history through the lineage's tip. It is immutable.

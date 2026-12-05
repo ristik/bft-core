@@ -17,13 +17,20 @@ var (
 	ErrNoHandoffCheckpoint = fmt.Errorf("%w: no committed checkpoint", ErrHandoffRecord)
 	ErrAbortAfterH         = errors.New("root handoff Abort follows committed H")
 	ErrHandoffSuffix       = errors.New("nonempty old-epoch handoff suffix")
-	ErrHandoffFrozen       = errors.New("EVM certification frozen by root handoff")
+	// ErrHandoffSuffixTime is a block after the final handoff record that does not keep its parent's time (protocol revision 4).
+	ErrHandoffSuffixTime = errors.New("old-epoch handoff suffix changes the block time")
+	ErrHandoffFrozen     = errors.New("EVM certification frozen by root handoff")
 	// ErrFreezeBeforePrepare refuses a Freeze when no Prepare of this attempt is ordered: the root binds the frozen EVM parent at
 	// the Prepare record, so the endorsements a Freeze carries can only follow it.
 	ErrFreezeBeforePrepare = errors.New("root handoff Freeze without an ordered Prepare")
 	// ErrFreezeParentUnbound refuses a Freeze whose frozen parent is not the parent the Prepare bound.
 	ErrFreezeParentUnbound = errors.New("root handoff Freeze names a frozen parent other than the one bound at Prepare")
-	// ErrPrepareActivationFloor refuses a Prepare whose activation round leaves less than PrepareActivationFloorRounds after it.
+	// ErrActivationRound refuses a Prepare or a Commit of a chain of protocol revision 4 whose activation round is not the one its ordered
+	// round determines (PrepareActivationRound, CommitActivationRound): neither record carries a signature besides its leader's, so nothing
+	// in it may be that leader's choice. Older chains keep their floors (ErrPrepareActivationFloor).
+	ErrActivationRound = errors.New("root handoff record names another activation round than its ordered round determines")
+	// ErrPrepareActivationFloor refuses a Prepare of a chain before protocol revision 4 whose activation round leaves less than
+	// PrepareActivationFloorRounds after it.
 	ErrPrepareActivationFloor = errors.New("root handoff Prepare activation is closer than the endorsement window allows")
 	// ErrPrepareNoEVMParent refuses a Prepare when the designated EVM shard has no certified input record to bind.
 	ErrPrepareNoEVMParent = errors.New("root handoff Prepare without a certified EVM parent to bind")
@@ -58,6 +65,8 @@ func CheckSupersessionChainLength(committed int) error {
 type handoffAuthority interface {
 	Predecessor() []byte
 	VerifyFreeze(handoffstate.OrderedHandoffRecord, []byte) ([]byte, error)
+	// VerifyPrepare checks the companion a Prepare carries in protocol revision 4, as far as it needs no block state.
+	VerifyPrepare(handoffstate.OrderedHandoffRecord, []byte) error
 	VerifyAbort(handoffstate.OrderedHandoffRecord, []byte) error
 	// CurrentRoot is the old root committee, which a coupled candidate is checked against (no EVM-only change).
 	CurrentRoot() []trust.RootMember
@@ -151,9 +160,9 @@ func DecodeOrderedHandoffRecord(data []byte) (handoffstate.OrderedHandoffRecord,
 // so a Freeze ordered at the very end of the window still commits before activation) and in the leader's Commit adjustment
 // (CommitActivationRound: the activation is never nearer than this many rounds after the Commit is ordered).
 //
-// PrepareActivationFloorRounds is the least distance from a Prepare to its activation round: the whole lapse window plus
-// HandoffActivationMarginRounds, so a Freeze ordered at the very end of the window still commits before activation. It is enforced here, by
-// block validation, not only by the leader that picks the activation round.
+// PrepareActivationFloorRounds is the distance from a Prepare to its activation round (PrepareActivationRound): the whole lapse window plus
+// HandoffActivationMarginRounds, so a Freeze ordered at the very end of the window still commits before activation. Only a Commit ordered
+// near or after that round moves the activation further (CommitActivationRound).
 //
 // PrepareCooldownRounds is the pause before that fresh Prepare may be ordered. It bounds what a faulty leader can do by repeating the
 // attack: the EVM is frozen at most PrepareFreezeLapseRounds in every PrepareFreezeLapseRounds+PrepareCooldownRounds (50%), where
@@ -165,6 +174,26 @@ const (
 	HandoffActivationMarginRounds = 8
 	PrepareActivationFloorRounds  = PrepareFreezeLapseRounds + HandoffActivationMarginRounds
 )
+
+// requireActivationRound refuses a record whose activation round is not exactly the one that PrepareActivationRound or
+// CommitActivationRound gives. It is a rule of protocol revision 4 only: a chain of an older tuple keeps the floors its binaries have always
+// applied (prepareBelowActivationFloor, and a Commit's activation not before its Prepare's), so a later activation one of them ordered stays
+// valid on replay and in a network that runs both binaries (#1511 final review B1).
+func requireActivationRound(r handoffstate.OrderedHandoffRecord, want uint64, ok bool) error {
+	if ok && r.ActivationRound == want {
+		return nil
+	}
+	return errors.Join(ErrHandoffRecord, ErrActivationRound)
+}
+
+// prepareBelowActivationFloor is the activation floor of a Prepare on a chain before protocol revision 4: the wrapping comparison for a
+// legacy attempt; checked arithmetic once the Freeze/Commit expiry rule is selected for this Prepare (bft-core#1398, astra r4).
+func prepareBelowActivationFloor(r handoffstate.OrderedHandoffRecord, ruleSelected bool) bool {
+	if !ruleSelected {
+		return r.ActivationRound < r.OrderedRound+PrepareActivationFloorRounds
+	}
+	return r.ActivationRound-r.OrderedRound < PrepareActivationFloorRounds
+}
 
 // PrepareLapsed reports whether a prepared control state's freeze has lapsed at the given block round: no Freeze followed within
 // PrepareFreezeLapseRounds of the Prepare.
@@ -180,15 +209,6 @@ func PrepareLapsed(c *handoffstate.ControlState, round uint64) bool {
 		return round > c.OrderedRound+PrepareFreezeLapseRounds
 	}
 	return round > c.OrderedRound && round-c.OrderedRound > PrepareFreezeLapseRounds
-}
-
-// prepareBelowActivationFloor is the Prepare's activation floor: the previous, wrapping comparison for a legacy attempt; checked
-// arithmetic once the Freeze/Commit expiry rule is selected for this Prepare (bft-core#1398, astra r4).
-func prepareBelowActivationFloor(r handoffstate.OrderedHandoffRecord, ruleSelected bool) bool {
-	if !ruleSelected {
-		return r.ActivationRound < r.OrderedRound+PrepareActivationFloorRounds
-	}
-	return r.ActivationRound-r.OrderedRound < PrepareActivationFloorRounds
 }
 
 // PrepareMayFollowLapse reports whether a fresh Prepare (next attempt) may be ordered over a lapsed Prepare at this round.
@@ -261,8 +281,9 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 		if previous.ProtectedBlocks != 0 {
 			return nil, errors.Join(ErrHandoffRecord, ErrHandoffProtected)
 		}
-		if len(companion) != 0 {
-			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "a Prepare carries no companion")
+		derived := derivedRules(authority)
+		if !derived && len(companion) != 0 {
+			return nil, fmt.Errorf("%w: %w: %s", ErrHandoffRecord, ErrPrepareCompanion, "a Prepare carries no companion")
 		}
 		if (previous.Phase == "idle" && r.Attempt != 0) ||
 			(previous.Phase != "idle" && (previous.Attempt == ^uint64(0) || r.Attempt != previous.Attempt+1)) {
@@ -271,7 +292,15 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 		if bytes.Equal(r.NextBodyID, make([]byte, 32)) {
 			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "the Prepare names no next body")
 		}
-		if r.ActivationRound < r.OrderedRound {
+		if derived {
+			want, ok := PrepareActivationRound(round)
+			if err := requireActivationRound(r, want, ok); err != nil {
+				return nil, err
+			}
+			if err := authority.VerifyPrepare(r, companion); err != nil {
+				return nil, errors.Join(ErrHandoffRecord, ErrPrepareSuccessor, err)
+			}
+		} else if r.ActivationRound < r.OrderedRound {
 			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, "the Prepare's activation round is below its ordered round")
 		}
 		// the rule selection comes first: it decides which floor arithmetic applies (and is carried in the control state for replay)
@@ -279,7 +308,7 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 		if err != nil {
 			return nil, errors.Join(ErrHandoffRecord, err)
 		}
-		if prepareBelowActivationFloor(r, budget != 0) {
+		if !derived && prepareBelowActivationFloor(r, budget != 0) {
 			return nil, errors.Join(ErrHandoffRecord, ErrPrepareActivationFloor)
 		}
 		return &handoffstate.ControlState{Network: network, Epoch: epoch, PredecessorBodyID: bytes.Clone(r.PredecessorBodyID), Attempt: r.Attempt, Phase: "prepared", OrderedRound: round, RecordBytes: bytes.Clone(data), PreviousDigest: previous.Digest(), CommitDeadlineRounds: budget}, nil
@@ -318,7 +347,15 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 		}
 		phase = "endorsed"
 	case "commit":
-		if len(companion) != 0 || previous.Phase != "endorsed" || len(frozenParent) != 32 || !r.Valid() || !bytes.Equal(r.FrozenID, old.FrozenID) || !bytes.Equal(r.NextBodyID, old.NextBodyID) || r.ActivationRound < old.ActivationRound || bytes.Equal(r.SuccessorTRHash, make([]byte, 32)) {
+		if len(companion) != 0 || previous.Phase != "endorsed" || len(frozenParent) != 32 || !r.Valid() || !bytes.Equal(r.FrozenID, old.FrozenID) || !bytes.Equal(r.NextBodyID, old.NextBodyID) || bytes.Equal(r.SuccessorTRHash, make([]byte, 32)) {
+			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, fmt.Sprintf("the Commit does not match its Freeze (phase %s)", previous.Phase))
+		}
+		if derivedRules(authority) {
+			want, ok := CommitActivationRound(old.ActivationRound, round)
+			if err := requireActivationRound(r, want, ok); err != nil {
+				return nil, err
+			}
+		} else if r.ActivationRound < old.ActivationRound {
 			return nil, fmt.Errorf("%w: %s", ErrHandoffRecord, fmt.Sprintf("the Commit does not match its Freeze (phase %s)", previous.Phase))
 		}
 		phase = "committed"
@@ -346,7 +383,17 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 		CommitDeadlineRounds: budget, CommitExpiryRound: expiry, ProtectedBlocks: protected}, nil
 }
 
-// CommitActivationRound is the activation round of a Commit ordered at `round` for a handoff whose Prepare asked for `previous`: the
+// PrepareActivationRound is the activation round of a Prepare ordered at `round`. The successor body is not known when the Prepare is
+// executed, so it has no say here: its earliest activation is checked against this round at the Freeze. An honest plan's is always earlier,
+// because it is 16 rounds after a round that was committed before the Prepare. ok is false when the round is so large that it would overflow.
+func PrepareActivationRound(round uint64) (activation uint64, ok bool) {
+	if round > ^uint64(0)-PrepareActivationFloorRounds {
+		return 0, false
+	}
+	return round + PrepareActivationFloorRounds, true
+}
+
+// CommitActivationRound is the activation round of a Commit ordered at `round` for a handoff whose Prepare named `previous`: the
 // Prepare's, unless that is nearer than HandoffActivationMarginRounds after the Commit, in which case the margin. ok is false when the
 // round is so large that the margin would overflow.
 func CommitActivationRound(previous, round uint64) (activation uint64, ok bool) {

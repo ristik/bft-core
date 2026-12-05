@@ -13,6 +13,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/rules/fence"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -81,7 +82,7 @@ func TestHandoffExpiryAuthorityAndVectors(t *testing.T) {
 	_, err = applyHandoffRecord(parent, early.Bytes(), network, epoch, early.OrderedRound, auth, proof)
 	require.ErrorIs(t, err, ErrHandoffRecord, "expiry proof cannot replace early old-set signatures")
 	early.FrozenID = make([]byte, 32)
-	signatures := f.abortCompanion(t, early, "old-a", "old-b", "old-c")
+	signatures := f.abortCompanion(t, early, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))
 	signed, err := applyHandoffRecord(parent, early.Bytes(), network, epoch, early.OrderedRound, auth, signatures)
 	require.NoError(t, err)
 	require.Equal(t, "signed_abort", HandoffTerminalOutcome(signed))
@@ -147,7 +148,7 @@ func TestLegacyEndorsedRefusesExpiryCompanion(t *testing.T) {
 	committed, err := applyHandoffRecord(parent, commit.Bytes(), network, epoch, late, f.store.handoffAuth, nil)
 	require.NoError(t, err, "a legacy H may be ordered past F+24")
 	require.Equal(t, "commit", HandoffTerminalOutcome(committed))
-	signed, err := applyHandoffRecord(parent, abort.Bytes(), network, epoch, late, f.store.handoffAuth, f.abortCompanion(t, abort, "old-a", "old-b", "old-c"))
+	signed, err := applyHandoffRecord(parent, abort.Bytes(), network, epoch, late, f.store.handoffAuth, f.abortCompanion(t, abort, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")))
 	require.NoError(t, err)
 	require.Equal(t, "signed_abort", HandoffTerminalOutcome(signed))
 	require.Zero(t, signed.ProtectedBlocks)
@@ -193,7 +194,8 @@ func TestExpiryAbortYieldsNoSuccessorEntry(t *testing.T) {
 // bft-core#1398 (astra r4, P1): before activation a Prepare's activation floor and its freeze lapse are integration's predicates bit for
 // bit, uint64 wraparound near the maximum round included (a certified handoff can start a successor at any round). The Prepare selects the
 // rule from the authenticated schedule of its parent, starting from a control with no deadline set; only an attempt that selected it uses
-// checked arithmetic, and the selection is carried in the authenticated control state through replay.
+// checked arithmetic, and the selection is carried in the authenticated control state through replay. It stays so on every chain before
+// protocol revision 4 (#1511 final review B1), whose Prepare has the exact activation round instead (TestPrepareActivationRoundIsFixedByBlockValidation).
 func TestLegacyPrepareArithmeticIsIntegrationsAtTheMaximumRound(t *testing.T) {
 	// integration 6580e00bc, written out
 	legacyFloorRefuses := func(activation, ordered uint64) bool { return activation < ordered+PrepareActivationFloorRounds }

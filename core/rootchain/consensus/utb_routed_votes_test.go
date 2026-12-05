@@ -359,7 +359,13 @@ func (r *utbRoot4) open(o utbWorldOptions) {
 	if r.q3DB == nil {
 		r.q3DB = memorydb.New()
 	}
-	rt, err := q3active.New(q3active.Config{DB: r.q3DB, Genesis: w.pinned, UTBGenesis: true, UTBFinal: o.final})
+	tuple := q3format.Q3ConfigUTB
+	if o.final {
+		tuple = q3format.Q3ConfigUTBFinal
+	}
+	protocol, err := q3format.ConfigOf(w.pinned, tuple)
+	require.NoError(t, err)
+	rt, err := q3active.New(q3active.Config{DB: r.q3DB, Genesis: w.pinned, Protocol: protocol})
 	require.NoError(t, err)
 	authority := utbAuthority{Runtime: rt, genesis: o.signing}
 	require.NoError(t, r.trust.BindSigningAuthority(authority))

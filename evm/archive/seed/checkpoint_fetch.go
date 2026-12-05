@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"golang.org/x/sys/unix"
 )
@@ -77,8 +78,11 @@ func checkCheckpointSpace(path string, needed int64) error {
 
 // CheckpointOptions contains the local trust inputs and download budget.
 type CheckpointOptions struct {
-	Pins     Pins
-	Genesis  *types.RootTrustBaseV1
+	Pins    Pins
+	Genesis *types.RootTrustBaseV1
+	// Protocol is the deployment's pinned protocol tuple. The zero value selects the default a root without a pin takes (HistoryProtocol);
+	// a history of another tuple is refused.
+	Protocol q3format.ProtocolConfig
 	MaxBytes int64 // zero uses the format's limit
 	// NewCheckpoint explicitly discards the current selection before choosing again.
 	NewCheckpoint bool
@@ -143,7 +147,7 @@ func readCheckpointEvidence(raw []byte, opt CheckpointOptions, read func(File) (
 		}
 		files[f.Name] = b
 	}
-	v, pin, err := verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis)
+	v, pin, err := verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis, opt.Protocol)
 	if err != nil {
 		return nil, err
 	}

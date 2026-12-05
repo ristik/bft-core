@@ -9,11 +9,13 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -23,18 +25,28 @@ import (
 // fakeV3 is a V3FreezeRules over opaque body bytes, so the storage rules are tested apart from the q3format codec (whose own tests build on
 // this package). It records what the receipt gate was asked.
 type fakeV3 struct {
-	bodies      map[string]V3Body
-	receiptsErr error
-	asked       []struct {
+	bodies       map[string]V3Body
+	receiptsErr  error
+	derived      bool
+	gate         func() error // the version gate of the production rules (q3format.FreezeBodyRule), if the test has one
+	candidateErr error
+	asked        []struct {
 		body, receipts, candidate []byte
 		attempt                   uint64
 	}
 }
 
+func (f *fakeV3) Derived() bool { return f.derived }
+
 func (f *fakeV3) VerifyBody(raw []byte) (V3Body, error) {
 	b, ok := f.bodies[string(raw)]
 	if !ok {
 		return V3Body{}, errors.New("unknown body")
+	}
+	if f.gate != nil {
+		if err := f.gate(); err != nil {
+			return V3Body{}, err
+		}
 	}
 	return b, nil
 }
@@ -43,6 +55,8 @@ func (f *fakeV3) Prior(network, epoch, version uint64, identity []byte) ([]byte,
 	h := sha256.Sum256(append([]byte{byte(network), byte(epoch), byte(version)}, identity...))
 	return h[:], nil
 }
+
+func (f *fakeV3) VerifyCandidate([]byte, []byte, uint64, []byte) error { return f.candidateErr }
 
 func (f *fakeV3) VerifyReceipts(body, receipts []byte, attempt uint64, candidate []byte) error {
 	f.asked = append(f.asked, struct {
@@ -67,7 +81,7 @@ type v3Freeze struct {
 func newV3Freeze(t *testing.T) *v3Freeze {
 	t.Helper()
 	signers := map[string]abcrypto.Signer{}
-	for _, id := range []string{"old-a", "old-b", "old-c", "old-d"} {
+	for _, id := range []string{nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"), nodeid.Named("old-d")} {
 		s, err := abcrypto.NewInMemorySecp256K1Signer()
 		require.NoError(t, err)
 		signers[id] = s
@@ -116,7 +130,7 @@ func (f *v3Freeze) verify(t *testing.T, r handoffstate.OrderedHandoffRecord, com
 func TestV3FreezeIsAdmittedUnderTheWeightedRulesAndEveryRefusalIsItsOwn(t *testing.T) {
 	f := newV3Freeze(t)
 	r := f.record()
-	parent, err := f.verify(t, r, f.companion(t, r, "old-a", "old-b", "old-c"))
+	parent, err := f.verify(t, r, f.companion(t, r, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")))
 	require.NoError(t, err, "the control: one valid V3 freeze")
 	require.Equal(t, f.parent, parent)
 	require.Len(t, f.rules.asked, 1)
@@ -140,10 +154,14 @@ func TestV3FreezeIsAdmittedUnderTheWeightedRulesAndEveryRefusalIsItsOwn(t *testi
 		}
 	}
 	good := func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
-		return g.companion(t, *rec, "old-a", "old-b", "old-c")
+		return g.companion(t, *rec, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))
 	}
 	refused("rules not enabled", ErrFreezeV3Disabled, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		g.auth.v3 = nil
+		return good(g, rec)
+	})
+	refused("the candidate is no installable successor", ErrFreezeV3Binding, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
+		g.rules.candidateErr = errors.New("refused")
 		return good(g, rec)
 	})
 	refused("body does not decode", ErrFreezeV3Body, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
@@ -190,12 +208,12 @@ func TestV3FreezeIsAdmittedUnderTheWeightedRulesAndEveryRefusalIsItsOwn(t *testi
 		return good(g, rec)
 	})
 	refused("below the weighted quorum", ErrFreezeV3Quorum, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
-		return g.companion(t, *rec, "old-a", "old-b")
+		return g.companion(t, *rec, nodeid.Named("old-a"), nodeid.Named("old-b"))
 	})
 	refused("a signature over another record", ErrFreezeV3Quorum, func(g *v3Freeze, rec *handoffstate.OrderedHandoffRecord) []byte {
 		other := *rec
 		other.Attempt = 1
-		return g.companion(t, other, "old-a", "old-b", "old-c")
+		return g.companion(t, other, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))
 	})
 }
 
@@ -207,26 +225,47 @@ func TestAV3EpochsCommitteeOrdersV3SuccessorsOnly(t *testing.T) {
 	f.body.PredecessorHash = link
 	f.rules.bodies[string(f.rawBody)] = f.body
 	r := f.record()
-	_, err = f.auth.VerifyFreeze(r, f.companion(t, r, "old-a", "old-b", "old-c"))
+	_, err = f.auth.VerifyFreeze(r, f.companion(t, r, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")))
 	require.NoError(t, err, "control: a V3 successor of a V3 epoch")
 
-	v2, err := (FreezeAuthorization{Version: 1, Body: []byte("v2"), Parent: f.parent, Candidate: f.candidate, Signatures: map[string]hex.Bytes{"old-a": {1}}}).Bytes()
+	v2, err := (FreezeAuthorization{Version: 1, Body: []byte("v2"), Parent: f.parent, Candidate: f.candidate, Signatures: map[string]hex.Bytes{nodeid.Named("old-a"): {1}}}).Bytes()
 	require.NoError(t, err)
 	_, err = f.auth.VerifyFreeze(r, v2)
 	require.ErrorIs(t, err, ErrHandoffRecord, "a V2 successor body of a V3 epoch is refused")
 }
 
+// With the V3 rules on, the genesis committee orders V3 successors only, too (#1495): the Freeze of a V2 body is refused although the whole
+// quorum endorsed it, because the history that installs the successor holds no V2 epoch. Without the rules the same Freeze is admitted.
+// Under protocol revision 4 the genesis committee orders V3 successors only; on a chain of an older tuple it keeps its V2 handoffs (#1511 final
+// review B1).
+func TestAGenesisCommitteeWithTheV3RulesOrdersV3SuccessorsOnly(t *testing.T) {
+	for _, derived := range []bool{false, true} {
+		f := newAuthorizedFixture(t)
+		freeze := f.record("freeze", 3, 0)
+		companion := f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"), nodeid.Named("old-d"))
+		_, err := f.store.VerifyFreezeCompanion(freeze, companion)
+		require.NoError(t, err, "control: a chain without the V3 rules")
+		require.NoError(t, f.store.EnableV3Freeze(&fakeV3{bodies: map[string]V3Body{}, derived: derived}))
+		_, err = f.store.VerifyFreezeCompanion(freeze, companion)
+		if derived {
+			require.ErrorIs(t, err, ErrHandoffRecord)
+		} else {
+			require.NoError(t, err, "an older chain")
+		}
+	}
+}
+
 func TestV3FreezeCompanionIsCanonicalAndCarriesReceipts(t *testing.T) {
 	f := newV3Freeze(t)
 	r := f.record()
-	raw := f.companion(t, r, "old-a", "old-b", "old-c")
+	raw := f.companion(t, r, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))
 	parsed, err := ParseFreezeCompanion(raw)
 	require.NoError(t, err)
 	require.EqualValues(t, freezeV3Version, parsed.Version)
 	require.Equal(t, []byte("receipts"), parsed.Receipts)
 
 	noReceipts, err := (FreezeV3Authorization{Version: freezeV3Version, Body: f.rawBody, Parent: f.parent, Candidate: f.candidate,
-		Signatures: map[string]hex.Bytes{"old-a": {1}}}).Bytes()
+		Signatures: map[string]hex.Bytes{nodeid.Named("old-a"): {1}}}).Bytes()
 	require.NoError(t, err)
 	_, err = ParseFreezeCompanion(noReceipts)
 	require.ErrorIs(t, err, ErrHandoffRecord, "a V3 companion without receipts")
@@ -245,7 +284,7 @@ func TestAdmittedV3FreezeRetainsBodyAndReceipts(t *testing.T) {
 	prepare.Kind, prepare.FrozenID, prepare.OrderedRound = "prepare", make([]byte, 32), 2
 	addProfileBlock(t, s, 2, [][]byte{prepare.Bytes()})
 	freeze := f.record()
-	addProfileBlock(t, s, 3, [][]byte{freeze.Bytes(), f.companion(t, freeze, "old-a", "old-b", "old-c")})
+	addProfileBlock(t, s, 3, [][]byte{freeze.Bytes(), f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))})
 
 	body, err := s.HandoffBody(freeze.NextBodyID)
 	require.NoError(t, err)
@@ -263,12 +302,56 @@ func TestAdmittedV3FreezeRetainsBodyAndReceipts(t *testing.T) {
 	prepare2, freeze2 := g.record(), g.record()
 	prepare2.Kind, prepare2.FrozenID, prepare2.OrderedRound = "prepare", make([]byte, 32), 2
 	addProfileBlock(t, s2, 2, [][]byte{prepare2.Bytes()})
-	block := freezeBlock(t, s2, 3, [][]byte{freeze2.Bytes(), g.companion(t, freeze2, "old-a", "old-b", "old-c")})
+	block := freezeBlock(t, s2, 3, [][]byte{freeze2.Bytes(), g.companion(t, freeze2, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))})
 	_, err = s2.Add(block, nil)
 	require.ErrorIs(t, err, ErrFreezeV3Receipts)
 	none, err := s2.HandoffReceipts(freeze2.NextBodyID)
 	require.NoError(t, err)
 	require.Empty(t, none)
+}
+
+// Replay of a Freeze is block execution: a voter that replays the leader's block and a root that catches up add it through the same admission
+// as the leader's trial. On a chain of an older tuple the version gate (q3format.FreezeBodyRule, which the production rules apply in VerifyBody
+// before either receipt route) admits a body of either vote codec of revision 3 and of revision 2, and refuses one of revision 4, at that
+// admission (#1511 final review B1, A2). The chain of revision 4 is consensus's TestTheFreezeOfAnOlderChainIsTheOlderDecodersDomain.
+func TestTheVersionGateJudgesTheFreezeBlockOnReplay(t *testing.T) {
+	genesis := [32]byte{1}
+	for _, c := range []struct {
+		name      string
+		pin, body func(uint64, [32]byte) q3format.ProtocolConfig
+		admitted  bool
+	}{
+		{"revision 3 codec 3, body of codec 4", q3format.Q3ConfigUTB, q3format.Q3ConfigUTBFinal, true},
+		{"revision 3 codec 4, body of codec 3", q3format.Q3ConfigUTBFinal, q3format.Q3ConfigUTB, true},
+		{"revision 2, body of revision 3", q3format.Q3Config, q3format.Q3ConfigUTB, true},
+		{"revision 3 codec 3, body of revision 2", q3format.Q3ConfigUTB, q3format.Q3Config, true},
+		{"revision 3 codec 3, body of revision 4", q3format.Q3ConfigUTB, q3format.Q3ConfigDerived, false},
+		{"revision 3 codec 4, body of revision 4", q3format.Q3ConfigUTBFinal, q3format.Q3ConfigDerived, false},
+		{"revision 2, body of revision 4", q3format.Q3Config, q3format.Q3ConfigDerived, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newV3Freeze(t)
+			pin, body := c.pin(5, genesis), c.body(5, genesis)
+			f.rules.gate = func() error { _, err := q3format.FreezeBodyRule(pin, body); return err }
+			s := profileStore(t)
+			installTestFrozenShard(t, s, f.parent)
+			s.handoffAuth = f.auth
+			prepare := f.record()
+			prepare.Kind, prepare.FrozenID, prepare.OrderedRound = "prepare", make([]byte, 32), 2
+			addProfileBlock(t, s, 2, [][]byte{prepare.Bytes()})
+			freeze := f.record()
+			_, err := s.Add(freezeBlock(t, s, 3, [][]byte{freeze.Bytes(), f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))}), nil)
+			if c.admitted {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrFreezeV3Body)
+			require.ErrorIs(t, err, q3format.ErrConfig)
+			none, err := s.HandoffBody(freeze.NextBodyID)
+			require.NoError(t, err)
+			require.Empty(t, none, "a refused Freeze retains nothing")
+		})
+	}
 }
 
 // freezeBlock is addProfileBlock without the admission: the caller adds it and inspects the refusal.

@@ -32,7 +32,7 @@ func TestAPendingAuthorityIsCompletedThroughTheOperatorEndpoint(t *testing.T) {
 	require.True(t, ok)
 
 	authority, err := signingauthority.New(signingauthority.Enrollment{
-		AuthorityID: "authority-1", NodeID: "node-1", NetworkID: 5, PartitionID: testPartitionID,
+		AuthorityID: "authority-1", NodeID: "16Uiu2HAmJA5YimrqVkzGRt7oLPzzaFTUQfU1GoGoaWCucQqhpLgv", NetworkID: 5, PartitionID: testPartitionID,
 		ShardID: types.ShardID{}, ShardEpoch: 0, RootEpoch: signingauthority.PinRootEpoch(1),
 		Profile: signingauthority.ProfileLegacyBCRv1,
 	}, staticTrust{tb: tb})
@@ -68,7 +68,7 @@ func TestAPendingAuthorityIsCompletedThroughTheOperatorEndpoint(t *testing.T) {
 	conf := &types.PartitionDescriptionRecord{
 		Version: 1, NetworkID: 5, PartitionID: testPartitionID, PartitionTypeID: 1,
 		ShardID: types.ShardID{}, Epoch: 0, TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 2500 * time.Millisecond,
-		Validators: []*types.NodeInfo{{NodeID: "node-1", SigKey: publicKey, Stake: 1}},
+		Validators: []*types.NodeInfo{{NodeID: "16Uiu2HAmJA5YimrqVkzGRt7oLPzzaFTUQfU1GoGoaWCucQqhpLgv", SigKey: publicKey, Stake: 1}},
 	}
 
 	t.Run("the client endpoint does not complete an enrollment", func(t *testing.T) {
@@ -88,7 +88,7 @@ func TestAPendingAuthorityIsCompletedThroughTheOperatorEndpoint(t *testing.T) {
 	})
 
 	other := *conf
-	other.Validators = []*types.NodeInfo{{NodeID: "node-1", SigKey: bytes.Clone(tb.RootNodes[0].SigKey), Stake: 1}}
+	other.Validators = []*types.NodeInfo{{NodeID: "16Uiu2HAmJA5YimrqVkzGRt7oLPzzaFTUQfU1GoGoaWCucQqhpLgv", SigKey: bytes.Clone(tb.RootNodes[0].SigKey), Stake: 1}}
 	require.ErrorIs(t, operator.CompleteEnrollment(ctx, &other), signingauthority.ErrContextMismatch,
 		"a configuration naming the node with another key is refused by the authority")
 
@@ -102,7 +102,7 @@ func TestAPendingAuthorityIsCompletedThroughTheOperatorEndpoint(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 
 	zero := make([]byte, 32)
-	tr := &certification.TechnicalRecord{Round: 6, Epoch: 0, Leader: "node-1", StatHash: zero, FeeHash: zero}
+	tr := &certification.TechnicalRecord{Round: 6, Epoch: 0, Leader: "16Uiu2HAmJA5YimrqVkzGRt7oLPzzaFTUQfU1GoGoaWCucQqhpLgv", StatHash: zero, FeeHash: zero}
 	trHash, err := tr.Hash()
 	require.NoError(t, err)
 	stateRoot := bytes.Repeat([]byte{0xa1}, 32)
@@ -111,7 +111,7 @@ func TestAPendingAuthorityIsCompletedThroughTheOperatorEndpoint(t *testing.T) {
 		BlockHash: bytes.Repeat([]byte{0xb1}, 32), SummaryValue: []byte{}, Timestamp: 1,
 	}, conf, 41, zero, trHash)
 	proposed := &certification.BlockCertificationRequest{
-		PartitionID: testPartitionID, ShardID: types.ShardID{}, NodeID: "node-1",
+		PartitionID: testPartitionID, ShardID: types.ShardID{}, NodeID: "16Uiu2HAmJA5YimrqVkzGRt7oLPzzaFTUQfU1GoGoaWCucQqhpLgv",
 		InputRecord: &types.InputRecord{
 			Version: 1, RoundNumber: 6, Epoch: 0, PreviousHash: stateRoot,
 			Hash: bytes.Repeat([]byte{0xc1}, 32), BlockHash: bytes.Repeat([]byte{0xc2}, 32),

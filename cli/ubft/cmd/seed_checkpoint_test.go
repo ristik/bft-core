@@ -12,12 +12,35 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/util"
 
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/evm/archive/seed"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	"github.com/unicitynetwork/bft-core/internal/testutils/epochclock"
+	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 )
+
+// The checkpoint commands take the tuple from the checkpoint's history unless --utb-protocol-config-id pins one, which must be of this genesis.
+func TestCheckpointOptionsPinTheTupleOnlyWhenAsked(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{})
+	tbPath := filepath.Join(t.TempDir(), "trust-base.json")
+	require.NoError(t, util.WriteJsonFile(tbPath, f.Old))
+	pins := seed.Pins{ShardConf: f.ShardConf}
+	opt, err := checkpointOptions(pins, tbPath, 0, "")
+	require.NoError(t, err)
+	require.Zero(t, opt.Protocol, "no pin: the history names the tuple")
+	derived, err := q3format.ConfigOf(f.Old, q3format.Q3ConfigDerived)
+	require.NoError(t, err)
+	id := derived.Identity()
+	opt, err = checkpointOptions(pins, tbPath, 0, fmt.Sprintf("0x%x", id))
+	require.NoError(t, err)
+	require.Equal(t, derived, opt.Protocol)
+	id[0] ^= 1
+	_, err = checkpointOptions(pins, tbPath, 0, fmt.Sprintf("0x%x", id))
+	require.ErrorContains(t, err, "of no tuple this binary knows")
+}
 
 func TestCheckpointSnapshotAgePolicyUsesCertifiedTime(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)

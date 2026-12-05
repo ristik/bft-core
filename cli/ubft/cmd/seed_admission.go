@@ -28,7 +28,7 @@ func (f *baseAdmissionFlags) add(cmd *cobra.Command) {
 }
 
 // admission is the file's content for a verified pin: the binding and witnesses for the pinned block, from this node's own verification.
-func (f *baseAdmissionFlags) admission(ctx context.Context, rp *seed.RestorePin, uc *types.UnicityCertificate, genesis *types.RootTrustBaseV1, utb bool, bundles [][]byte,
+func (f *baseAdmissionFlags) admission(ctx context.Context, rp *seed.RestorePin, uc *types.UnicityCertificate, genesis *types.RootTrustBaseV1, bundles [][]byte,
 	conf *types.PartitionDescriptionRecord) ([]byte, error) {
 	if f.genesis == "" {
 		return nil, errors.New("--base-evidence needs --genesis: the binding names the node's own execution genesis")
@@ -49,7 +49,7 @@ func (f *baseAdmissionFlags) admission(ctx context.Context, rp *seed.RestorePin,
 	if err != nil {
 		return nil, err
 	}
-	history, err := archivewiring.NewPinHistory(genesis, utb, shard, archivewiring.PinLimits{})
+	history, err := archivewiring.NewPinHistory(genesis, rp.Protocol, shard, archivewiring.PinLimits{})
 	if err != nil {
 		return nil, err
 	}

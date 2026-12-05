@@ -31,6 +31,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -51,8 +52,11 @@ type Options struct {
 	// UTB makes the activation's protocol tuple the envelope-version-3 one (q3format.Q3ConfigUTB).
 	UTB bool
 	// UTBFinal is UTB with the final-handoff endorsement rule (q3format.Q3ConfigUTBFinal): the proof carries the endorsement in a second certificate.
-	UTBFinal        bool
+	UTBFinal bool
+	// Derived is UTBFinal with protocol revision 4 (q3format.Q3ConfigDerived).
+	Derived         bool
 	Weights         []uint64 // successor weights in member order; four members or more
+	Age             uint64   // how long ago the old committee committed the handoff, in seconds
 	WeightsByNodeID bool     // assign Weights in canonical NodeID order instead of fixture order
 	CommitSealRound uint64   // the old committee's commit round (>= the ordered round 4)
 	SignedBy        int      // how many old members sign; defaults to three or the same-size genesis's unit threshold
@@ -137,7 +141,9 @@ type Fixture struct {
 	// UTB says the chain is a UTB chain: its genesis epoch is a UTB epoch, every activation carries the UTB tuple and every old commit proof is endorsed.
 	UTB bool
 	// UTBFinal says it is a chain of the final-handoff endorsement rule (with UTB).
-	UTBFinal        bool
+	UTBFinal bool
+	// Derived is UTBFinal with protocol revision 4 (q3format.Q3ConfigDerived).
+	Derived         bool
 	Old             *types.RootTrustBaseV1
 	Genesis         [32]byte
 	OldNodes        []*testutils.TestNode
@@ -185,13 +191,22 @@ func (f *Fixture) NewHistory(t *testing.T) *q3format.History {
 	t.Helper()
 	h, err := q3format.NewHistory(f.Old)
 	require.NoError(t, err)
-	switch {
-	case f.UTBFinal:
-		h = h.WithUTBFinalGenesis()
-	case f.UTB:
-		h = h.WithUTBGenesis()
-	}
+	h, err = h.WithProtocol(f.Protocol())
+	require.NoError(t, err)
 	return h
+}
+
+// Protocol is the chain's pinned protocol tuple.
+func (f *Fixture) Protocol() q3format.ProtocolConfig {
+	switch {
+	case f.Derived:
+		return q3format.Q3ConfigDerived(Network, f.Genesis)
+	case f.UTBFinal:
+		return q3format.Q3ConfigUTBFinal(Network, f.Genesis)
+	case f.UTB:
+		return q3format.Q3ConfigUTB(Network, f.Genesis)
+	}
+	return q3format.Q3Config(Network, f.Genesis)
 }
 
 // certify is the old committee's certificate of an empty block of the handoff's state in the round, which commits the round before it.
@@ -262,7 +277,8 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	require.GreaterOrEqual(t, len(o.Weights), 4)
 	f := &Fixture{FrozenParent: bytes.Clone(o.Frozen), CommitSealRound: o.CommitSealRound}
-	f.UTBFinal = o.UTBFinal || (o.After != nil && o.After.UTBFinal) || (o.Chain != nil && o.Chain.UTBFinal)
+	f.Derived = o.Derived || (o.After != nil && o.After.Derived) || (o.Chain != nil && o.Chain.Derived)
+	f.UTBFinal = f.Derived || o.UTBFinal || (o.After != nil && o.After.UTBFinal) || (o.Chain != nil && o.Chain.UTBFinal)
 	f.UTB = f.UTBFinal || o.UTB || (o.After != nil && o.After.UTB) || (o.Chain != nil && o.Chain.UTB)
 	o.UTB = f.UTB
 	switch {
@@ -355,13 +371,7 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	prior, err := q3format.Prior{Network: Network, Epoch: oldEpoch, BodyVersion: oldVersion, Identity: oldID}.Hash()
 	require.NoError(t, err)
-	cfg := q3format.Q3Config(Network, f.Genesis)
-	if o.UTB {
-		cfg = q3format.Q3ConfigUTB(Network, f.Genesis)
-	}
-	if f.UTBFinal {
-		cfg = q3format.Q3ConfigUTBFinal(Network, f.Genesis)
-	}
+	cfg := f.Protocol()
 	body := q3format.BodyV3{Network: Network, Epoch: bodyEpoch, EarliestActivation: aMin, Members: f.Members, RootThreshold: total*2/3 + 1,
 		StateSummary: bytes.Repeat([]byte{0x22}, 32), PredecessorHash: prior, Config: cfg}
 	operator, err := handoffstate.D4OperatorCandidateDigest(f.Members)
@@ -459,7 +469,7 @@ func New(t *testing.T, o Options) *Fixture {
 	require.NoError(t, err)
 	path, err := tree.Certificate(handoffstate.D4ControlPartition)
 	require.NoError(t, err)
-	stamp := types.NewTimestamp()
+	stamp := types.NewTimestamp() - o.Age
 	qc := f.certify(t, oldCfg, oldEpoch, o.CommitSealRound+1, o.SignedBy, stamp, tree.RootHash())
 	f.Proof = handoff.OldCommitProof{Profile: handoffstate.D4Profile, Record: record, Control: control, ControlPath: path, CommitQC: qc}
 	if f.UTB { // the old committee endorses the successor entry the committed handoff implies, with the same signers as the certificate
@@ -512,7 +522,7 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	sort.Slice(f.Receipts, func(a, b int) bool { return f.Receipts[a].NodeID < f.Receipts[b].NodeID }) // the envelope orders them by node id
 	f.Link = q3format.Link{Body: body, Evidence: f.Evidence, Preimage: bytes.Clone(f.Candidate), Proof: f.ProofBytes, Receipts: f.Receipts}
-	if o.Registry != nil {
+	if o.Registry != nil && !f.Derived { // a successor of revision 4 always comes with its candidate
 		f.Link.Preimage = nil // a primary's link needs no preimage; the history's readiness check decodes the evmassign candidate only
 	}
 	threshold := oldTB.QuorumThreshold
@@ -524,7 +534,8 @@ func New(t *testing.T, o Options) *Fixture {
 			}
 		}
 	}
-	if signed < threshold || (o.Recovery && o.MutateCandidate != nil) { // a mutated recovery is a negative fixture: the layer under test, not this builder, refuses it
+	mutated := o.MutateCandidate != nil || o.CandidateRootWeights != nil || o.EVMWeights != nil
+	if signed < threshold || ((o.Recovery || f.Derived) && mutated) { // a negative fixture: the layer under test, not this builder, refuses it
 		// a commit below the old threshold authenticates nothing: the claim is what an honest history would derive for the record
 		f.Claim = q3format.Claim{Epoch: bodyEpoch, Start: activate, BodyID: bodyID, PriorVersion: oldVersion}
 		copy(f.Claim.CommitID[:], record.ID())
@@ -611,7 +622,7 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 		require.NoError(t, err)
 		pub, err := verifier.MarshalPublicKey()
 		require.NoError(t, err)
-		keys[i] = evmKey{signer, &types.NodeInfo{NodeID: fmt.Sprintf("evm-%d", i), SigKey: pub, Stake: weight}}
+		keys[i] = evmKey{signer, &types.NodeInfo{NodeID: nodeid.Named(fmt.Sprintf("evm-%d", i)), SigKey: pub, Stake: weight}}
 		validators[i] = keys[i].info
 		f.EVMSigners[keys[i].info.NodeID] = signer
 	}
@@ -720,4 +731,48 @@ func (f *Fixture) recoveryAssignment(t *testing.T, o Options, oldID []byte) [32]
 	f.Candidate, err = c.Encode()
 	require.NoError(t, err)
 	return sha256.Sum256(f.Candidate)
+}
+
+// SealedLater is the same handoff as held by a root whose certificate of it is from a later block of the old epoch's empty suffix, rounds
+// after this fixture's: the checkpoint block is that later block (the same state, and in revision 4 the same time), and the old committee
+// certified it, with the endorsement in the block after, as it did the first. It is for the first activation of a chain only.
+func (f *Fixture) SealedLater(t *testing.T, rounds uint64) *Fixture {
+	t.Helper()
+	require.Nil(t, f.Prev, "the first activation of a chain only")
+	require.NotNil(t, f.History, "a valid activation only")
+	require.NotZero(t, rounds)
+	g := *f
+	g.CommitSealRound = f.CommitSealRound + rounds
+	first := f.Proof.CommitQC
+	stamp, root, signedBy := f.Snapshot.Block.Timestamp, first.LedgerCommitInfo.Hash, len(first.Signatures)
+	qc := f.certify(t, votesig.Config{}, 1, g.CommitSealRound+1, signedBy, stamp, root)
+	qc.Envelope = first.Envelope
+	g.Proof.CommitQC = qc
+	if f.Proof.Endorsement != nil {
+		endorsed := f.certify(t, votesig.Config{}, 1, g.CommitSealRound+2, signedBy, stamp, root)
+		endorsed.Envelope = f.Proof.Endorsement.Envelope
+		utbCert := *f.Proof.Endorsement.UTB
+		endorsed.UTB = &utbCert
+		g.Proof.Endorsement = endorsed
+	} else if first.UTB != nil {
+		utbCert := *first.UTB
+		qc.UTB = &utbCert
+	}
+	var err error
+	g.ProofBytes, err = types.Cbor.Marshal(g.Proof)
+	require.NoError(t, err)
+	snapshot, block := *f.Snapshot, *f.Snapshot.Block
+	block.Round = g.CommitSealRound
+	snapshot.Block, snapshot.CommitQc = &block, qc
+	g.Snapshot = &snapshot
+	g.Link = f.Link
+	g.Link.Proof = g.ProofBytes
+	next, err := f.NewHistory(t).WithV3(g.Link)
+	require.NoError(t, err, "the later certificate must authenticate the same activation")
+	g.History, g.Claim = next, next.Tip().Claim()
+	g.Link.Claim = g.Claim
+	g.Envelope = q3format.Envelope{RootInput: bytes.Clone(f.Envelope.RootInput), TargetParent: bytes.Clone(f.Envelope.TargetParent), Links: []q3format.Link{g.Link}}
+	g.EnvelopeBytes, err = g.Envelope.Encode()
+	require.NoError(t, err)
+	return &g
 }

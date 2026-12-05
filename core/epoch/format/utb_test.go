@@ -89,9 +89,20 @@ func TestUTBTupleIsTheOnlyOtherValidProtocolConfig(t *testing.T) {
 	mixed = final
 	mixed.Revision = q3format.ConfigRevision
 	require.ErrorIs(t, mixed.Validate(), q3format.ErrConfig, "revision 2 with vote codec 4")
-	mixed = plain
-	mixed.Revision = 4
-	require.ErrorIs(t, mixed.Validate(), q3format.ErrConfig)
+	derived := q3format.Q3ConfigDerived(5, g)
+	require.NoError(t, derived.Validate())
+	require.True(t, derived.UTBFinal())
+	require.True(t, derived.Derived())
+	require.False(t, final.Derived())
+	require.Equal(t, final.Signing(), derived.Signing(), "the revision changes no message")
+	require.NotEqual(t, final.Identity(), derived.Identity())
+	for _, c := range []q3format.ProtocolConfig{plain, utb} {
+		c.Revision = q3format.ConfigRevisionDerived
+		require.ErrorIs(t, c.Validate(), q3format.ErrConfig, "revision 4 with vote codec %d", c.VoteCodec)
+	}
+	unknown := final
+	unknown.Revision = 5
+	require.ErrorIs(t, unknown.Validate(), q3format.ErrConfig)
 }
 
 // A history whose activation carries the UTB tuple signs that epoch (and only that epoch) with the version 3 envelope.
@@ -127,10 +138,57 @@ func TestUTBEnvelopeCannotChangeMidChain(t *testing.T) {
 	require.ErrorIs(t, err, q3format.ErrConfig, "a UTB epoch after a non-UTB one")
 
 	plain := q3fixture.New(t, q3fixture.Options{})
-	_, err = plain.NewHistory(t).WithUTBGenesis().VerifyEnvelope(plain.Envelope)
+	_, err = pinned(t, plain.Old, q3format.Q3ConfigUTB).VerifyEnvelope(plain.Envelope)
 	require.ErrorIs(t, err, q3format.ErrConfig, "a non-UTB epoch after a UTB one")
-	_, err = f.NewHistory(t).WithUTBFinalGenesis().VerifyEnvelope(f.Envelope)
+	_, err = pinned(t, f.Old, q3format.Q3ConfigUTBFinal).VerifyEnvelope(f.Envelope)
 	require.ErrorIs(t, err, q3format.ErrConfig, "a downgrade of the endorsement rule: vote codec 3 after an epoch of vote codec 4")
+}
+
+// pinned is the history of a genesis trust base with a pinned tuple.
+func pinned(t *testing.T, genesis *types.RootTrustBaseV1, tuple func(uint64, [32]byte) q3format.ProtocolConfig) *q3format.History {
+	t.Helper()
+	h, err := q3format.NewHistory(genesis)
+	require.NoError(t, err)
+	cfg, err := q3format.ConfigOf(genesis, tuple)
+	require.NoError(t, err)
+	h, err = h.WithProtocol(cfg)
+	require.NoError(t, err)
+	return h
+}
+
+// Revisions 3 and 4 with vote codec 4 sign the same messages, so the envelope does not tell them apart. The pinned tuple does, from the first activation on:
+// an activation of the one is refused on a chain of the other, in both directions.
+func TestTheRevisionCannotChangeMidChain(t *testing.T) {
+	for name, o := range map[string]q3fixture.Options{"revision 3": {UTBFinal: true}, "revision 4": {Derived: true}} {
+		other := q3format.Q3ConfigDerived
+		if o.Derived {
+			other = q3format.Q3ConfigUTBFinal
+		}
+		f := q3fixture.New(t, o)
+		_, err := pinned(t, f.Old, other).VerifyEnvelope(f.Envelope)
+		require.ErrorIs(t, err, q3format.ErrConfig, "%s: the first activation", name)
+		h, err := f.NewHistory(t).VerifyEnvelope(f.Envelope)
+		require.NoError(t, err, name)
+		second := q3fixture.New(t, q3fixture.Options{After: f})
+		changed := second.Envelope
+		changed.Links = append([]q3format.Link(nil), changed.Links...)
+		changed.Links[len(changed.Links)-1].Body.Config = other(h.Network(), h.Genesis())
+		_, err = h.VerifyEnvelope(changed)
+		require.ErrorIs(t, err, q3format.ErrConfig, "%s: a later activation", name)
+		next, err := h.VerifyEnvelope(second.Envelope)
+		require.NoError(t, err, name)
+		require.Equal(t, h.Protocol(), next.Protocol(), name)
+	}
+
+	f := q3fixture.New(t, q3fixture.Options{Derived: true})
+	h, err := f.NewHistory(t).VerifyEnvelope(f.Envelope)
+	require.NoError(t, err)
+	_, err = h.WithProtocol(f.Protocol())
+	require.ErrorIs(t, err, q3format.ErrConfig, "the tuple is pinned at the genesis only")
+	foreign := f.Protocol()
+	foreign.Genesis[0]++
+	_, err = f.NewHistory(t).WithProtocol(foreign)
+	require.ErrorIs(t, err, q3format.ErrConfig, "a tuple of another genesis")
 }
 
 // The genesis epoch of a chain of the final-handoff endorsement rule signs with the version 4 envelope; the other chains' configurations do not change.
@@ -141,13 +199,13 @@ func TestUTBFinalGenesisSigningConfig(t *testing.T) {
 	for name, tc := range map[string]struct {
 		h        *q3format.History
 		envelope uint64
-	}{"plain": {h, 0}, "committing-vote rule": {h.WithUTBGenesis(), 3}, "final rule": {h.WithUTBFinalGenesis(), 4}} {
+	}{"plain": {h, 0}, "committing-vote rule": {pinned(t, f.Old, q3format.Q3ConfigUTB), 3}, "final rule": {pinned(t, f.Old, q3format.Q3ConfigUTBFinal), 4},
+		"revision 4": {pinned(t, f.Old, q3format.Q3ConfigDerived), 4}} {
 		cfg, err := tc.h.Signing(1)
 		require.NoError(t, err, name)
 		require.NoError(t, cfg.Validate(), name)
 		require.Equal(t, tc.envelope, cfg.Envelope(), name)
 	}
-	require.False(t, h.WithUTBFinalGenesis().WithUTBGenesis().UTBFinal(), "the two genesis forms exclude each other")
 }
 
 // A UTB chain's old commit proofs are endorsed and the endorsement is the entry the history derives.

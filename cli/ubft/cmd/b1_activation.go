@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/zkverifier"
 	"github.com/unicitynetwork/bft-core/core/rootrecords/feed"
 	"github.com/unicitynetwork/bft-core/evm/registry/artifact"
@@ -846,7 +847,11 @@ func loadB1GenesisOrigin(full *types.PartitionDescriptionRecord, p b1state.Profi
 }
 
 // loadB1Deployment reads the profile and binds it to the node's own pinned trust base and full shard configuration.
+// The configuration must require coupling: the roots hold the registry's member ceiling on exactly those chains (assignment.VerifyInstalledWith).
 func loadB1Deployment(path string, tb *types.RootTrustBaseV1, conf *types.PartitionDescriptionRecord) (b1state.Profile, *q3format.History, error) {
+	if !epochtrust.CouplingRequired(conf) {
+		return b1state.Profile{}, nil, fmt.Errorf("%w: the shard configuration of a chain with the registry needs %s=true", ErrB1Profile, epochtrust.CouplingParam)
+	}
 	p, err := readB1Profile(path)
 	if err != nil {
 		return b1state.Profile{}, nil, err

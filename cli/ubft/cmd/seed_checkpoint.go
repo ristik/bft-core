@@ -23,7 +23,14 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/archive/seed"
 )
 
-func checkpointOptions(pins seed.Pins, trustBase string, limit int64) (seed.CheckpointOptions, error) {
+// checkpointProtocolPinUsage is the usage of --utb-protocol-config-id on the commands that verify a checkpoint.
+const checkpointProtocolPinUsage = "the identity of the deployment's protocol tuple (protocolConfigId of its utb-manifest, 0x-prefixed SHA-256). " +
+	"Without it the tuple is the default a root without a pin takes (the committing-vote rule); a deployment of another profile must give it. " +
+	"A checkpoint whose activation history is of another tuple is refused"
+
+// checkpointOptions reads the genesis trust base and, if configID is given, the deployment's pinned protocol tuple; without one the default a
+// root without a pin takes is selected (seed.HistoryProtocol), never the evidence's own.
+func checkpointOptions(pins seed.Pins, trustBase string, limit int64, configID string) (seed.CheckpointOptions, error) {
 	if pins.ShardConf == nil || trustBase == "" {
 		return seed.CheckpointOptions{}, errors.New("checkpoints require a local --trust-base and --full-shard-conf")
 	}
@@ -31,7 +38,13 @@ func checkpointOptions(pins seed.Pins, trustBase string, limit int64) (seed.Chec
 	if err != nil {
 		return seed.CheckpointOptions{}, fmt.Errorf("reading --trust-base: %w", err)
 	}
-	return seed.CheckpointOptions{Pins: pins, Genesis: genesis, MaxBytes: limit}, nil
+	opt := seed.CheckpointOptions{Pins: pins, Genesis: genesis, MaxBytes: limit}
+	if configID != "" {
+		if opt.Protocol, err = pinnedProtocol(genesis, true, true, configID); err != nil {
+			return seed.CheckpointOptions{}, err
+		}
+	}
+	return opt, nil
 }
 
 func checkpointDownloadProgress(w io.Writer) func(int64, int64, int64) {
@@ -141,7 +154,7 @@ func (p checkpointFetchPolicy) checkPinConfirmation(w io.Writer, v *seed.Verifie
 
 func seedPublishCmd() *cobra.Command {
 	var pf seedPinFlags
-	var trustBase, bundleURL, bundleFile, archiveDir, ethRPC, chain, datadir, ureth, out string
+	var trustBase, bundleURL, bundleFile, archiveDir, ethRPC, chain, datadir, ureth, out, configID string
 	var lag uint64
 	var keep int
 	var maxBytes int64
@@ -156,7 +169,7 @@ func seedPublishCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			opt, err := checkpointOptions(pins, trustBase, maxBytes)
+			opt, err := checkpointOptions(pins, trustBase, maxBytes, configID)
 			if err != nil {
 				return err
 			}
@@ -221,6 +234,7 @@ func seedPublishCmd() *cobra.Command {
 	pf.add(cmd)
 	f := cmd.Flags()
 	f.StringVar(&trustBase, "trust-base", "", "local genesis trust base")
+	f.StringVar(&configID, "utb-protocol-config-id", "", checkpointProtocolPinUsage)
 	f.StringVar(&bundleURL, "bundle-url", "", "root's read-only UTB bundle listener")
 	f.StringVar(&bundleFile, "utb-bundle", "", "locally maintained signed UTB bundle file in place of --bundle-url")
 	f.StringVar(&archiveDir, "archive", "", "full-history shard replica's archive directory")

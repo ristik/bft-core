@@ -12,6 +12,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/epoch/delivery"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
@@ -29,12 +30,8 @@ import (
 const q3JournalDBFileName = "q3-journal.db"
 
 // newRootQ3Runtime opens the install journal and rebuilds the verified history from the pinned genesis trust base and every staged bundle.
-func newRootQ3Runtime(journal keyvaluedb.KeyValueDB, genesis *types.RootTrustBaseV1, utbGenesis, utbFinal, b1Registry bool) (*q3active.Runtime, error) {
-	cfg := q3active.Config{DB: journal, Genesis: genesis, UTBGenesis: utbGenesis, UTBFinal: utbFinal}
-	if b1Registry {
-		cfg.MemberCeiling = assignment.B1MaxValidators // the installed registry imports at most 16 members per epoch
-	}
-	rt, err := q3active.New(cfg)
+func newRootQ3Runtime(journal keyvaluedb.KeyValueDB, genesis *types.RootTrustBaseV1, protocol q3format.ProtocolConfig) (*q3active.Runtime, error) {
+	rt, err := q3active.New(q3active.Config{DB: journal, Genesis: genesis, Protocol: protocol})
 	if err != nil {
 		return nil, fmt.Errorf("q3 runtime: %w", err)
 	}
@@ -241,16 +238,19 @@ func rootQ3StageHandler(operator interface {
 // Only a root whose verified history holds an activation selects it. Until then every shard is unit-weighted and the committed ShardInfo
 // is the right (and only) context; the view-aware branch needs a certified parent state, which a shard does not have before its first
 // certificate, so selecting it at genesis would refuse the very first blocks.
+//
+// The same history judges the request authority of a successor at H from the start, the first H included (SetSuccessorRequestHistory).
 func selectRootQ3RequestHistory(rt *q3active.Runtime, cm *consensus.ConsensusManager, orchestration *partitions.Orchestration, network uint64) error {
-	if !rootQ3HasActivation(rt) {
-		return nil
-	}
 	h, err := rt.RequestHistory(q3active.RequestHistoryConfig{Candidates: cm,
 		Anchor: func(p types.PartitionID, s types.ShardID) (*types.PartitionDescriptionRecord, error) {
 			return orchestration.ShardConfigByEpoch(p, s, 0)
 		}, HashAlg: crypto.SHA256, Network: network, Version: q3RequestProtocolVersion})
 	if err != nil {
 		return fmt.Errorf("q3 request history: %w", err)
+	}
+	cm.SetSuccessorRequestHistory(h)
+	if !rootQ3HasActivation(rt) {
+		return nil
 	}
 	return cm.SelectRequestHistory(h)
 }

@@ -171,7 +171,7 @@ func buildPublishEvidence(ctx context.Context, in ExportInput, opt CheckpointOpt
 	if err != nil {
 		return nil, err
 	}
-	v, pin, err := verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis)
+	v, pin, err := verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis, opt.Protocol)
 	if err != nil {
 		return nil, err
 	}

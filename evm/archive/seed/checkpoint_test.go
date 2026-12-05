@@ -83,10 +83,10 @@ func TestCheckpointManifestLimitsAndPin(t *testing.T) {
 	require.NoError(t, err)
 	_, err = DecodeManifest(raw)
 	require.Error(t, err, "legacy seed tools must not drop execution state")
-	_, _, err = verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis)
+	_, _, err = verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis, opt.Protocol)
 	require.NoError(t, err)
 	m.ExecutionCheckpoint.Height++
-	_, _, err = verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis)
+	_, _, err = verifyCheckpointEvidence(raw, m, files, opt.Pins, opt.Genesis, opt.Protocol)
 	require.ErrorContains(t, err, "checkpoint header")
 	m.Checkpoint.RootEpoch++
 	raw, err = m.Encode()
