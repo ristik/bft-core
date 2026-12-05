@@ -349,6 +349,9 @@ For a fresh deployment using endorsements after handoff finality, add
 and signing authority. Keep that pin with the digested release and pass it to
 `seed restore-pin` as shown in the [validator handbook](../../docs/operations/validator-handbook.md).
 The endorsement rule is a genesis choice.
+Keep the original root database and tuple pin on restart. The first start under
+this rule marks the root database, and older binaries will refuse it. Run the
+validator's `exit --check-stop` before stopping a departing node.
 
 For the public profile pass `--vr-pos --validators 4 --utb`, a clean
 `--pos-contracts` checkout at `pins.json`'s `vr-contracts` commit, and

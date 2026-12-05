@@ -12,7 +12,7 @@ def require_binary(ubft):
     commands = ((('trust-base', 'utb-manifest'), '--final-handoff-endorsement'),
                 (('root-node', 'run'), NODE_FLAG), (('shard-node', 'run'), NODE_FLAG),
                 (('shard-node', 'restore'), NODE_FLAG), (('seed', 'restore-pin'), NODE_FLAG),
-                (('signing-authority', 'run'), AUTHORITY_FLAG))
+                (('signing-authority', 'run'), AUTHORITY_FLAG), (('validator', 'exit'), '--check-stop'))
     for path, required in commands:
         if required not in subprocess.check_output([ubft, *path, '--help'], text=True, timeout=30):
             raise ValueError(f'the pinned ubft lacks {" ".join(path)} {required}')

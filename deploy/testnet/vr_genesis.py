@@ -263,7 +263,7 @@ def pos_measurement(a, out, module_hash, name):
 
 # The Compose ceremony already has a trust base and pending authorities. Use
 # those exact node keys in the same two-pass plan and verifier as the CLI.
-def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, funded, flags, bridge=None):
+def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root_genesis, funded, flags, bridge=None):
     trust = home / 'trust-base.json'
     conf = home / f'shard-conf-{PARTITION}_0.json'
     profile = home / 'b1-profile.json'
@@ -278,7 +278,6 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, fund
     bindings = [{'rootNodeId': root, 'evmNodeId': evm} for root, evm in zip(roots, evms, strict=True)]
     (network / 'genesis-bindings.json').write_text(json.dumps(bindings) + '\n')
     (network / 'funded-accounts.json').write_text(json.dumps(balances) + '\n')
-    root_genesis = json.loads((network / 'utb-manifest.json').read_bytes())['derived']['rootGenesisId']
 
     def write_plan(assignment):
         run(ubft, 'vr-genesis', 'plan', '--trust-base', trust, '--shard-conf', conf,
