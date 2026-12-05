@@ -207,6 +207,13 @@ def image_sources_error(records, variant):
         return 'image source pins differ'+(' (build-images.py --aggregator-variant upstream for the upstream-facing aggregator)' if variant == 'upstream' else '')
     return None
 
+
+def require_pinned_bft_tools(ubft, b1genesis):
+    for tool in (ubft, b1genesis):
+        version = subprocess.check_output(['go', 'version', '-m', str(tool)], text=True, timeout=30)
+        if 'vcs.revision='+PINS['bft'] not in version or 'vcs.modified=true' in version:
+            raise ValueError(f'{Path(tool).name} must be built from clean pinned BFT source')
+
 def aggregator_environment(root_boot, rpc_bind, utb=None, utb_aggregator='integration'):
     """aggregator-go reads its configuration from the environment. One full-range shard runs SHARDING_MODE=standalone with BFT (aggregator-go refuses
     bft-shard mode for the empty shard ID, scripts/lib/agg-lib.sh). Its signing key is the shard-node key file; BFT_RPC_ADDRESS is root 1's operator
@@ -504,8 +511,7 @@ def main():
     p.add_argument('--pos-cadence-rounds',type=int,default=pos.CADENCE_ROUNDS,help='election cadence: ordinary root rounds after the last acknowledged rotation')
     p.add_argument('--pos-cadence-seconds',type=int,default=pos.CADENCE_SECONDS,help='election cadence: UC seconds after the last acknowledged rotation')
     p.add_argument('--utb',action=argparse.BooleanOptionalAction,default=True,help='the signed trust-base entry (UTB) profile, ON by default: the roots produce and serve the signed history, shard nodes and the aggregator verify it from the genesis entry pinned in the manifest. --no-utb is the escape hatch for the package without it (old tests)')
-    p.add_argument('--final-handoff-endorsement', action='store_true',
-                   help='select UTB endorsements after handoff finality for this new genesis')
+    utb_protocol.add_rule_args(p)
     p.add_argument('--utb-aggregator',choices=UTB_AGGREGATORS,default='integration',help='with --utb: which aggregator the images carry (build-images.py --aggregator-variant): the integration aggregator (genesis entry file, own store) or the upstream-facing one (one-entry bundle, expected network, history in its MongoDB)')
     p.add_argument('--port-offset',type=int,default=0,help='added to every host-published port (RPC 8545, faucet 8088, Prometheus 9090) so a second generation can run on the same host; default 0: unchanged. Lane slot N uses 1000*N (scripts/lane-slot.sh); tooling then needs TN_PUBLIC_RPC and TN_FAUCET set to the shifted ports')
     p.add_argument('--prior-generation',action='append',default=[],type=Path,metavar='PATH',
@@ -609,8 +615,8 @@ def main():
         p.error(f'--prior-generation: {error}')
     records=json.loads(a.images.read_text())
     if a.utb_aggregator != 'integration' and not a.utb: p.error('--utb-aggregator needs --utb')
-    if a.final_handoff_endorsement and not a.utb:
-        p.error('--final-handoff-endorsement needs --utb')
+    if a.utb_rule and not a.utb:
+        p.error(f'{a.utb_rule} needs --utb')
     if image_sources_error(records, a.utb_aggregator): p.error(image_sources_error(records, a.utb_aggregator))
     if any(not re.fullmatch(r'sha256:[0-9a-f]{64}',records['images'].get(k,'')) for k in ('node','guard','signer','rpc')):
         p.error('images must be immutable local image IDs from build-images.py')
@@ -620,15 +626,12 @@ def main():
         if participant_runtime.returncode:
             p.error('the node image has no participant runtime: rebuild it with build-images.py')
     ubft=str(a.ubft.resolve())
-    for tool in (ubft,str(a.b1genesis.resolve())):
-        version=subprocess.check_output(['go','version','-m',tool],text=True)
-        if 'vcs.revision='+PINS['bft'] not in version or 'vcs.modified=true' in version:
-            p.error(f'{Path(tool).name} must be built from clean pinned BFT source')
-    if a.final_handoff_endorsement:
-        try:
-            utb_protocol.require_binary(ubft)
-        except (ValueError, OSError, subprocess.SubprocessError) as err:
-            p.error(str(err))
+    try:
+        require_pinned_bft_tools(ubft, a.b1genesis.resolve())
+        if a.utb_rule:
+            utb_protocol.require_binary(ubft, a.utb_rule)
+    except (ValueError, OSError, subprocess.SubprocessError) as err:
+        p.error(str(err))
     if a.block_interval_ms and '--target-block-interval' not in subprocess.run([ubft,'shard-node','run','--help'],capture_output=True,text=True).stdout:
         p.error('the pinned ubft has no shard-node run --target-block-interval (bft-core#1167): bump pins.json past it, or pass --block-interval-ms 0')
     try:
@@ -687,20 +690,17 @@ def main():
             if a.utb:
                 # The pin is the EntryID of the genesis entry derived from THIS trust base at generation time, recorded in the manifest and passed to every process as its own
                 # argument; no process derives its trust from the file it validates. The tool's --check recomputes the manifest from the files.
-                utb_dir = out/'network' if a.final_handoff_endorsement else home/'utb'
-                manifest_flags = ['--final-handoff-endorsement', '--relative-paths'] if a.final_handoff_endorsement else []
-                trust_base = out/'network/trust-base.json' if a.final_handoff_endorsement else home/'trust-base.json'
+                utb_dir = out/'network' if a.utb_rule else home/'utb'
+                manifest_flags = [a.utb_rule, '--relative-paths'] if a.utb_rule else []
+                trust_base = out/'network/trust-base.json' if a.utb_rule else home/'trust-base.json'
                 text=cli('trust-base','utb-manifest','--trust-base',trust_base,'--out-dir',utb_dir,*manifest_flags)
                 found=re.search(r'^utb genesis id +(0x[0-9a-f]{64})$',text,re.M)
                 if not found: raise RuntimeError('the manifest tool printed no UTB genesis id:\n'+text)
                 utb_pin=found.group(1)
                 cli('trust-base','utb-manifest','--check',utb_dir/utb_protocol.MANIFEST)
                 root_genesis = json.loads((utb_dir/utb_protocol.MANIFEST).read_bytes())['derived']['rootGenesisId']
-                if a.final_handoff_endorsement:
-                    protocol_pin = utb_protocol.manifest_pin(utb_dir/utb_protocol.MANIFEST, utb_pin)
-                    if protocol_pin is None:
-                        raise ValueError('the generated UTB manifest did not select final handoff endorsement')
-                else:
+                protocol_pin = utb_protocol.manifest_pin(utb_dir/utb_protocol.MANIFEST, utb_pin, a.utb_rule)
+                if not a.utb_rule:
                     shutil.copy2(utb_dir/'utb-genesis.cbor',out/'network/utb-genesis.cbor')
                 (out/'network/utb-genesis.id').write_text(utb_pin+'\n')
                 if a.utb_aggregator == 'upstream':
@@ -950,7 +950,8 @@ def main():
             'evm_block':{'interval_ms':a.block_interval_ms,'t2_ms':t2_for_block_interval(a.block_interval_ms)},
             'utb':({'genesis_id':utb_pin,'genesis_sha256':hashlib.sha256((out/'network/utb-genesis.cbor').read_bytes()).hexdigest(),'genesis_file':'network/utb-genesis.cbor',
                     'aggregator':a.utb_aggregator,
-                    **({'protocol_config_id':protocol_pin} if protocol_pin is not None else {}),
+                    **({'protocol_config_id':protocol_pin, 'protocol_revision':utb_protocol.TUPLES[a.utb_rule][0]}
+                       if protocol_pin is not None else {}),
                     **({'bundle_file':'network/utb-bundle.cbor','bundle_sha256':hashlib.sha256((out/'network/utb-bundle.cbor').read_bytes()).hexdigest(),'expected_network':TRUST_BASE_NETWORK_ID}
                        if a.utb_aggregator == 'upstream' else {'aggregator_store':'aggregator-utb'})} if utb_pin else None),
             'pos':vr_info or ({'genesis_assignment':genesis.assignment,'first_pass_assignment':genesis.first,'custody':genesis.deployment['custody'],'election':genesis.deployment['election'],

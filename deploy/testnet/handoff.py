@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import utb_protocol
+import handoff_ops
 
 FLAG = '--install-handoff-epoch'
 
@@ -154,7 +155,7 @@ def main():
     p.add_argument('generation', type=Path)
     p.add_argument('epoch', type=int)
     a = p.parse_args()
-    compose = json.loads((a.generation / 'compose.yaml').read_text())
+    compose = handoff_ops.load_compose(a.generation)
     manifest = json.loads((a.generation / 'manifest.json').read_text())
     pin = utb_protocol.generation_pin(a.generation / 'network', manifest.get('utb'))
     utb_protocol.check_compose(compose, pin, manifest['validators'])

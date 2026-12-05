@@ -326,12 +326,18 @@ NODE_UTB_PROTOCOL=()
 AUTHORITY_UTB_PROTOCOL=()
 if [[ -f release/utb-manifest.json ]] || [[ -n "$PROTOCOL_PIN" ]]; then
   ubft trust-base utb-manifest --check release/utb-manifest.json || exit 1
-  if jq -e '.derived.voteCodec == 4' release/utb-manifest.json >/dev/null; then
-    [[ "$PROTOCOL_PIN" == "$(jq -er '.derived.protocolConfigId' release/utb-manifest.json)" && -n "$PROTOCOL_PIN" ]] || exit 1
+  if [[ -n "$PROTOCOL_PIN" ]]; then
+    PROTOCOL_REVISION=$(jq -er '.utb.protocol_revision // 3' release/manifest.json) || exit 1
+    RELEASE_UTB_GENESIS=$(jq -er '.utb.genesis_id' release/manifest.json) || exit 1
+    jq -e --arg pin "$PROTOCOL_PIN" --arg genesis "$RELEASE_UTB_GENESIS" --argjson rev "$PROTOCOL_REVISION" '
+      .derived | ($rev == 3 or $rev == 4) and .protocolRevision == $rev and
+      .voteCodec == 4 and .signingScheme == 2 and .protocolConfigId == $pin and .utbGenesisEntryId == $genesis
+    ' release/utb-manifest.json >/dev/null || exit 1
     NODE_UTB_PROTOCOL=(--utb-protocol-config-id "$PROTOCOL_PIN")
     AUTHORITY_UTB_PROTOCOL=(--lineage-protocol-config-id "$PROTOCOL_PIN")
   else
-    [[ -z "$PROTOCOL_PIN" ]] || exit 1
+    jq -e '.derived | .protocolRevision == 3 and .voteCodec == 3 and .signingScheme == 2' \
+      release/utb-manifest.json >/dev/null || exit 1
   fi
 fi
 NETWORK_WORD=$(jq -er '.networkWord' release/vr-deployment.json)

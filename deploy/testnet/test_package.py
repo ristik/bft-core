@@ -380,17 +380,114 @@ class UtbProfile(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             network = Path(tmp)
             manifest = network / utb_protocol.MANIFEST
-            manifest.write_text(json.dumps({'derived': {'protocolRevision': 3, 'voteCodec': 4,
+            manifest.write_text(json.dumps({'derived': {'protocolRevision': 3, 'voteCodec': 4, 'signingScheme': 2,
                 'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
             meta = {'genesis_id': self.PIN, 'protocol_config_id': pin}
             self.assertEqual(utb_protocol.generation_pin(network, meta), pin)
             with self.assertRaisesRegex(ValueError, 'this genesis'):
                 utb_protocol.generation_pin(network, {**meta, 'genesis_id': pin})
-            with self.assertRaisesRegex(ValueError, 'differs from its UTB manifest'):
+            with self.assertRaisesRegex(ValueError, 'differs from the selected tuple'):
                 utb_protocol.generation_pin(network, {'genesis_id': self.PIN})
             manifest.unlink()
             with self.assertRaisesRegex(ValueError, 'differs from its UTB manifest'):
                 utb_protocol.generation_pin(network, meta)
+
+    def test_revision4_rehearsal_refuses_a_mixed_pin_before_compose(self):
+        import rehearse
+
+        pin = '0x' + 'ef' * 32
+        utb = {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}
+        derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2,
+                   'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'tn-fixture'
+            network = path/'network'
+            network.mkdir(parents=True)
+            ids = {'root': ['r1', 'r2'], 'evm': ['s1', 's2']}
+            compose = generate.topology(path, 2, ids, self.images, 'captcha', utb=self.PIN, utb_protocol_pin=pin)
+            manifest = network/utb_protocol.MANIFEST
+            manifest.write_text(json.dumps({'derived': derived}))
+            self.assertEqual(utb_protocol.generation_pin(network, utb), pin)
+            utb_protocol.check_compose(compose, pin, 2)
+
+            r = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
+            r.gen, r.manifest, r.n = path, {'utb': utb}, 2
+            with patch.object(r, 'compose') as launch:
+                for key, wrong in [('protocolRevision', 3), ('voteCodec', 3), ('signingScheme', 1)]:
+                    with self.subTest(field=key):
+                        manifest.write_text(json.dumps({'derived': {**derived, key: wrong}}))
+                        with self.assertRaisesRegex(ValueError, 'differs from the selected tuple'):
+                            r.up()
+                manifest.write_text(json.dumps({'derived': derived}))
+                entry = compose['services']['authority2']['entrypoint']
+                index = entry.index(utb_protocol.AUTHORITY_FLAG) + 1
+                entry[index] = self.PIN
+                (path/'compose.yaml').write_text(json.dumps(compose))
+                with self.assertRaisesRegex(ValueError, 'authority2: mixed or missing'):
+                    r.up()
+                entry[index] = pin
+                compose['services']['root1']['command'] = [utb_protocol.NODE_FLAG, self.PIN]
+                (path/'compose.yaml').write_text(json.dumps(compose))
+                with self.assertRaisesRegex(ValueError, 'root1: .*command override'):
+                    r.up()
+                del compose['services']['root1']['command']
+                (path/'compose.yaml').write_text(json.dumps(compose))
+                old_entry = list(entry)
+                old_entry[index] = self.PIN
+                (path/'compose.recover.json').write_text(json.dumps({'services': {'authority2': {'entrypoint': old_entry}}}))
+                with self.assertRaisesRegex(ValueError, 'authority2: mixed or missing'):
+                    r.up()
+                (path/'compose.recover.json').unlink()
+                manifest.write_text(json.dumps({'inputs': {'trustBaseFile': 'trust-base.json'},
+                    'derived': {**derived, 'utbGenesisFile': 'utb-genesis.cbor'}}))
+                r.ubft = path/'ubft'
+                native = [str(r.ubft), 'trust-base', 'utb-manifest', '--check', str(manifest)]
+                with patch.object(utb_protocol.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, native)) as verify:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        r.up()
+                    verify.assert_called_once_with(native, check=True, stdin=subprocess.DEVNULL, timeout=30)
+                launch.assert_not_called()
+
+    def test_reset_retains_revision4_and_refuses_an_older_binary_before_teardown(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            old = base/'tn-old'
+            network = old/'network'
+            network.mkdir(parents=True)
+            pin = '0x' + 'ef' * 32
+            old_utb = {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}
+            (old/'manifest.json').write_text(json.dumps({'genesis_hash': '0x1', 'utb': old_utb}))
+            (old/'compose.yaml').write_text('{}')
+            (network/utb_protocol.MANIFEST).write_text(json.dumps({'derived': {
+                'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2,
+                'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
+            ubft = base/'ubft'
+            ubft.write_text('#!/bin/sh\nprintf "  --final-handoff-endorsement  legacy\n"\n')
+            ubft.chmod(0o755)
+            docker = base/'docker'
+            docker.write_text('#!/bin/sh\ntouch "$(dirname "$0")/docker-called"\nexit 1\n')
+            docker.chmod(0o755)
+            def reset():
+                return subprocess.run([sys.executable, '-B', str(Path(generate.__file__).with_name('reset.py')),
+                    '--old', str(old), '--lose-all-assets', '--', '--out', str(base/'tn-new'), '--ubft', str(ubft)],
+                    env={**os.environ, 'PATH': str(base) + os.pathsep + os.environ['PATH']},
+                    text=True, capture_output=True, timeout=15)
+
+            old_binary = reset()
+            self.assertEqual(old_binary.returncode, 2, old_binary.stderr)
+            self.assertIn('lacks trust-base utb-manifest --successor-derivation', old_binary.stderr)
+            ubft.write_text('#!/bin/sh\ncat <<EOF\n  --successor-derivation\n  --utb-protocol-config-id\n'
+                            '  --lineage-protocol-config-id\n  --check-stop\nEOF\n')
+            go = base/'go'
+            go.write_text('#!/bin/sh\nprintf "\\tvcs.revision=unpublished\\n\\tvcs.modified=false\\n"\n')
+            go.chmod(0o755)
+            wrong_build = reset()
+            self.assertEqual(wrong_build.returncode, 2, wrong_build.stderr)
+            self.assertIn('ubft must be built from clean pinned BFT source', wrong_build.stderr)
+            self.assertFalse((base/'docker-called').exists())
+            self.assertTrue(old.is_dir())
     def test_the_authorities_are_started_with_the_entrypoints_of_the_final_compose(self):
         # bft-core#1091: the authorities were started from a first compose written without the UTB pin and never recreated
         generate.check_authorities_unchanged(self.boot(4,self.PIN),self.topo(4,self.PIN),4)
@@ -412,6 +509,8 @@ class UtbProfile(unittest.TestCase):
         class R: pass
         for manifest,want in (({},['--no-utb']),({'utb':{'aggregator':'integration'}},['--utb','--utb-aggregator','integration']),
                               ({'utb':{'aggregator':'upstream'}},['--utb','--utb-aggregator','upstream']),
+                              ({'utb':{'protocol_config_id':self.PIN,'protocol_revision':4}},
+                               ['--utb','--utb-aggregator','integration','--successor-derivation']),
                               ({'utb':{'protocol_config_id':self.PIN}},['--utb','--utb-aggregator','integration','--final-handoff-endorsement'])):
             r=R(); r.manifest=manifest
             self.assertEqual(rehearse.Rehearsal.reset_utb_args(r),want)

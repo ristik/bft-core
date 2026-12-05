@@ -234,8 +234,8 @@ class Rehearsal:
         if not utb:
             return ['--no-utb']
         args = ['--utb', '--utb-aggregator', utb.get('aggregator', 'integration')]
-        if utb.get('protocol_config_id') is not None:
-            args.append('--final-handoff-endorsement')
+        if rule := utb_protocol.generation_rule(utb):
+            args.append(rule)
         return args
 
     def block_interval_s(self):
@@ -314,7 +314,19 @@ class Rehearsal:
         self.results.append((name, 'PASS', ''))
 
     # --- docker and RPC --------------------------------------------------------------------------------------------------------
+    def check_compose_protocol(self):
+        utb = self.manifest.get('utb') or {}
+        network = self.gen / 'network'
+        pin = utb_protocol.generation_pin(network, utb)
+        utb_protocol.check_compose(handoff_ops.load_compose(self.gen), pin, self.n)
+        if utb_protocol.generation_rule(utb) == utb_protocol.SUCCESSOR_DERIVATION:
+            if self.ubft is None:
+                raise ValueError('revision 4 rehearsal startup needs --ubft to verify the UTB manifest')
+            utb_protocol.check_manifest(self.ubft, network)
+
     def compose(self, *args, check=True):
+        if args and args[0] in ('up', 'start', 'restart'):
+            self.check_compose_protocol()
         return subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), *args],
                               stdin=subprocess.DEVNULL, check=check, text=True, capture_output=True).stdout
 
@@ -383,8 +395,7 @@ class Rehearsal:
 
     # --- stages ----------------------------------------------------------------------------------------------------------------
     def up(self):
-        pin = utb_protocol.generation_pin(self.gen / 'network', self.manifest.get('utb'))
-        utb_protocol.check_compose(json.loads((self.gen / 'compose.yaml').read_bytes()), pin, self.n)
+        self.check_compose_protocol()
         self.compose('config', '--quiet')
         # every service except the signing authorities (live since generation, never restarted) and the faucet signer (it verifies hCaptcha itself and
         # is the only service that talks to a third party: the host starts it, the rehearsal does not); the faucet guard has no dependency on it

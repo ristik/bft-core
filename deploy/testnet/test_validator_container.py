@@ -299,18 +299,24 @@ class ValidatorContainer(unittest.TestCase):
                 validator.bootstrap(settings, {'sha256sums':hashlib.sha256(b'expected').hexdigest()})
             tool.assert_not_called()
 
-    def test_final_handoff_release_must_match_the_validator_image_lock(self):
+    def test_revision4_release_must_match_the_validator_image_lock(self):
         genesis, config = '0x' + 'ab'*32, '0x' + 'ef'*32
         with tempfile.TemporaryDirectory() as tmp:
             release = Path(tmp)
             (release/'utb-genesis.id').write_text(genesis + '\n')
-            (release/'manifest.json').write_text(json.dumps({'utb': {'genesis_id': genesis, 'protocol_config_id': config}}))
-            (release/utb_protocol.MANIFEST).write_text(json.dumps({'derived': {'protocolRevision': 3, 'voteCodec': 4,
-                'protocolConfigId': config, 'utbGenesisEntryId': genesis}}))
+            (release/'manifest.json').write_text(json.dumps({'utb': {'genesis_id': genesis, 'protocol_config_id': config,
+                'protocol_revision': 4}}))
+            manifest = release/utb_protocol.MANIFEST
+            derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2,
+                       'protocolConfigId': config, 'utbGenesisEntryId': genesis}
+            manifest.write_text(json.dumps({'derived': derived}))
             pins = {'utb_genesis_id': genesis, 'utb_protocol_config_id': config}
             validator.check_release_pins(release, pins)
             with self.assertRaisesRegex(ValueError, 'UTB protocol config differs from the image pin'):
-                validator.check_release_pins(release, {'utb_genesis_id': genesis})
+                validator.check_release_pins(release, {**pins, 'utb_protocol_config_id': genesis})
+            manifest.write_text(json.dumps({'derived': {**derived, 'protocolRevision': 3}}))
+            with self.assertRaisesRegex(ValueError, 'differs from the selected tuple'):
+                validator.check_release_pins(release, pins)
 
     def test_root_launcher_refuses_swapped_binaries_and_reopens_a_pinned_store(self):
         class RootStarted(Exception):

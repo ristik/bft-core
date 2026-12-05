@@ -163,10 +163,12 @@ Also not available with a pinned database: exports, bundles and seeds need the c
 
 For networks that ship `checkpoint-export` in `unicity-reth` and certified-base restore in `ubft`, run the publisher on a dedicated, full-history following replica. Give the static web server read access to the catalog directory and serve `index.json` and the digest-named subdirectories. Disable directory listings and access to dotfiles. Allow the index to revalidate on each request. The digest directories are immutable.
 
-```sh
+For a release with a protocol config ID, use the same `NODE_UTB_PROTOCOL` arguments verified in the [validator handbook](validator-handbook.md#2-create-the-operator-identity-and-start-the-authority) for `seed publish`, `seed fetch --checkpoint`, `seed restore-pin` and `shard-node restore`. The ID comes from the authenticated release.
+
+```bash
 nice -n 10 ubft seed publish --watch \
   --bundle-url http://127.0.0.1:8001 --eth-rpc http://127.0.0.1:8545 \
-  --utb-genesis-id "$PIN" --trust-base ./trust-base.json \
+  --utb-genesis-id "$PIN" "${NODE_UTB_PROTOCOL[@]}" --trust-base ./trust-base.json \
   --full-shard-conf ./full-shard-conf.json --archive ./replica-archive \
   --chain ./genesis.json --datadir ./replica-execution --out ./checkpoint-catalog
 ```
