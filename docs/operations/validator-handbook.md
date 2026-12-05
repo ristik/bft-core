@@ -305,7 +305,7 @@ NETWORK_WORD=$(jq -er '.networkWord' release/vr-deployment.json)
 ELECTION=$(jq -er '.election' release/deployment.json)
 CUSTODY=$(jq -er '.custody' release/deployment.json)
 REGISTRY=0xff00000000000000000000000000000000000003
-ubft validator init --rpc "$RPC_URL" --chain-id "$CHAIN_ID" --ports 26652,28152,30303
+ubft validator init --rpc "$RPC_URL" --chain-id "$CHAIN_ID" --shard-rpc http://127.0.0.1:28352 --ports 26652,28152,30303
 OPERATOR=$(jq -er '.payee' validator.json)
 ROOT_EPOCH=$(ubft validator status --sample 0 --json | jq -er '.rootEpoch | select(. >= 1)')
 read -rp 'Confirmed successor shard epoch: ' NEXT_SHARD_EPOCH
@@ -343,12 +343,14 @@ AUTHORITY_PID=$!
 
 The authority verifies root activations from the release's genesis trust base and reads VR from the local ureth instance started in Section 3. It verifies VR against the release's B1 profile and execution genesis hash. The authority starts with the observed successor shard epoch. Verified activations can refresh that target until the authority gives a shard-bound possession proof. Save the confirmed cutoff and epochs with your service configuration.
 
+`--shard-rpc` is where your shard node will serve its RPC (`--rpc-server-address`). `validator apply` and `rejoin` ask it whether it can vote, so it must be running by then. A node that started at a certified block (`shard-node restore --certified-base`) only follows and is refused: [what it can and cannot do](../single-epoch-archive-restore.md#start-from-a-certified-block).
+
 VR assigns the identity id at application, so the authority's P85 pin (the ids its key may sign possession proofs for) is installed then, on the operator channel. The authority verifies it before it signs anything P85: it derives the network word and the election from its execution client (VR's network word and active PoS module, under the execution genesis hash and the b1 profile's VR code hash), requires the client's chain id to be the b1 profile's (the enrolled shard configuration's once enrollment is complete), and requires every id to be a VR identity bound to this node and key. A wrong field in the pin file is refused. With a provisioned identity, give the pin at startup with `--pos-policy`; it is verified the same way. Wait for `signing authority running` in `logs/authority.log`, then select the authority in the validator config.
 
 ```bash
 AUTH=(--operator-socket "$UBFT_HOME/authority/operator.sock" --operator-credential "$UBFT_HOME/authority/operator.cred")
 "$HANDOFF_UBFT" signing-authority node-info "${AUTH[@]}" --out authority/node-info.json
-ubft validator init --force --rpc "$RPC_URL" --chain-id "$CHAIN_ID" --ports 26652,28152,30303 \
+ubft validator init --force --rpc "$RPC_URL" --chain-id "$CHAIN_ID" --shard-rpc http://127.0.0.1:28352 --ports 26652,28152,30303 \
   --evm-authority-socket authority/operator.sock --evm-authority-credential authority/operator.cred \
   --evm-authority-node-info authority/node-info.json
 ubft validator doctor
@@ -378,6 +380,8 @@ backup_validator
 ```
 
 The check decrypts into a pipe and compares the archive's entry list before publishing the encrypted backup. Keep the JWT and authority credentials private. Start only one instance per identity. Always pass the same `--p2p-secret-key` to ureth so its enode survives a datadir rebuild.
+
+**After restoring a backup, start the shard node once before the root.** A shard node that can vote leaves the note `shard-replayed.json` beside the authority's sockets, and the root relies on it while the shard node is down. A restored or copied directory can hold an old note. Each start of the shard node removes it, and writes a new one only after the start has succeeded. Wait until its health shows `executionRecovery: "ready"`, then start the root. This does not change the rule that an authority itself is never restored from a backup. [Details](../single-epoch-archive-restore.md#start-from-a-certified-block)
 
 ## 3. Verify the seed and start as a follower
 
@@ -845,6 +849,12 @@ If PoS registration already committed, keep the authority running. While it runs
 - A joined validator's rounds as leader time out and its shard log shows `payload job rejected: next-block gas_limit mismatch`. Its ureth runs without `--builder.gaslimit`. Releases made from bft-core#1321 on ship it in `ureth-flags.txt`, from the same source as the genesis validators' flags. An older release has only `--unicity.max-gas`. On the host path, append `--builder.gaslimit "$(sed -n 's/.*--unicity.max-gas=\([0-9]*\).*/\1/p' release/ureth-flags.txt)"` to the `unicity-reth node` command and restart only ureth. For the container, see [Older releases without the builder gas limit](#older-releases-without-the-builder-gas-limit).
 - A claim preview says `REFUSED`. The decoded custody error names the gate. `TimeGateNotMet`, `RoundGateNotMet` and `EvidenceGateNotMet` mean maturity is not reached yet. `RecordsPending` means custody has root records to apply or an election is pending: try again a block later. `TermAnchorPending` means `validator claim` should anchor the term first.
 - The signing authority is unavailable or faulted. Stop the signing client and follow the [authority runbook](monitoring/runbooks.md#unicityauthorityfaulted). Preserve all signing and node state. Never duplicate an active signing identity.
+
+### Recover from an archive gap above the catch-up limit
+
+For a voting validator, stop the old shard process and preserve its signing authority and durable signing state. Run `ubft shard-node restore` with full archive replay from genesis into fresh BFT and execution paths. Use a current UC/TR and trust BodyID from the approved pin process. Keep signing fenced until verified replay and the normal readiness checks have succeeded. If the archive or independent pin is unavailable, keep the shard fenced. If the authority is lost, follow the authority-loss procedure before resuming signing. [Full archive restore](../single-epoch-archive-restore.md) · [Approved restore pins](bootstrap-trust-pin.md) · [Authority loss](#authority-loss)
+
+A follow-only node can use a recent verified snapshot when the deployed release supports it. A shard started from a certified checkpoint stays follow-only. [Sync from a seed](sync-seed.md)
 
 ### Older releases without the builder gas limit
 

@@ -170,9 +170,13 @@ func (f stageFunc) StageV3Candidate(body []byte, candidate [32]byte, attempt uin
 	return f(body, candidate, attempt, preimage)
 }
 
+func newShardStaging(cfg q3format.ProtocolConfig) *shardQ3Staging {
+	return &shardQ3Staging{cfg: func() (q3format.ProtocolConfig, error) { return cfg, nil }}
+}
+
 // newShardStagingServer is a shard node's staging endpoints for the given chain; reportAs edits the staged record the node reports.
 func newShardStagingServer(cfg q3format.ProtocolConfig, reportAs func(*q3StagedResponse)) *httptest.Server {
-	st := &shardQ3Staging{cfg: func() (q3format.ProtocolConfig, error) { return cfg, nil }}
+	st := newShardStaging(cfg)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/q3/status", q3Endpoint(func(context.Context, json.RawMessage) (any, error) {
 		out, err := st.status()

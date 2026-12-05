@@ -353,3 +353,48 @@ func TestStatementsOfAnotherRequestAreDropped(t *testing.T) {
 	o, _ = s.OfferMiss(w.Members[2].Root, MissMessage{Request: od, StakingID: 5, Sig: sig})
 	require.Equal(t, Dropped, o, "another request than the committed one")
 }
+
+// What the duty check answers for an incumbent whose shard node is down until the cutoff decides about its next seat: with a yes its proof is at
+// the other roots in time and nobody states a miss, with a no the miss is certified.
+func TestTheDutyAnswerDecidesWhetherAnIncumbentIsMissed(t *testing.T) {
+	for name, duty := range map[string]error{"a full shard node that is down": nil, "nothing shows that it can vote": errors.New("unknown")} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			s := w.swarm(t, nil)
+			incumbent, judge := w.Members[1], w.Members[2]
+			s.members[incumbent.Root].cfg.ShardDuty = func(string) error { return duty }
+			r := w.request(testDeadline)
+			for _, svc := range s.svcs {
+				svc.Update(w.committedAt(r, 10))
+			}
+			for progress := uint64(10); progress <= testDeadline; progress += possession.PoPWindow / 8 {
+				for _, m := range s.members {
+					if err := m.Step(); m == s.members[incumbent.Root] {
+						require.ErrorIs(t, err, duty)
+					} else {
+						require.NoError(t, err)
+					}
+				}
+				bus := s.bus
+				s.bus = nil
+				for _, b := range bus {
+					for id, svc := range s.svcs {
+						if id != b.from {
+							_, _, _ = svc.Offer(b.from, b.m)
+						}
+					}
+				}
+				for _, svc := range s.svcs {
+					svc.Update(w.committedAt(r, progress))
+				}
+			}
+			s.svcs[judge.Root].Update(w.committedAt(r, testDeadline))
+			missed := false
+			for _, c := range s.svcs[judge.Root].MissCertificates(*r) {
+				require.EqualValues(t, 1, c.StakingID, "the others gave their proofs")
+				missed = true
+			}
+			require.Equal(t, duty != nil, missed)
+		})
+	}
+}
