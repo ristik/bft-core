@@ -240,6 +240,9 @@ func (x *ConsensusManager) checkEpochBundle(incoming handoffdelivery.Bundle) (ch
 	if err := CheckHandoffCheckpoint(proof, verified, head, x.orchestration); err != nil {
 		return checkedEpochBundle{}, err
 	}
+	if err := checkLastResponses(head); err != nil {
+		return checkedEpochBundle{}, err
+	}
 	return checkedEpochBundle{old: old, oldSigning: oldSigning, v: v, g: g, projected: projected, bodyID: bodyID,
 		interval: interval, bundle: bundle}, nil
 }
@@ -250,6 +253,22 @@ func (x *ConsensusManager) checkEpochBundle(incoming handoffdelivery.Bundle) (ch
 func checkCheckpointTime(head *abdrc.CommittedBlock) error {
 	if block, sealed := head.Block.Timestamp, head.CommitQc.LedgerCommitInfo.Timestamp; block != sealed {
 		return fmt.Errorf("%w: the checkpoint block's time is %d, its commit certificate's %d", handoffdelivery.ErrBundle, block, sealed)
+	}
+	return nil
+}
+
+// checkLastResponses requires the last response of every shard of a checkpoint: a well-formed certificate together with its technical record. Every shard of a
+// committed head has one (storage.validateLastResponse). The root takes the responses over with the checkpoint and reads them without further checks, and the
+// state root, which the old committee's commit proves, does not cover them.
+func checkLastResponses(head *abdrc.CommittedBlock) error {
+	for i := range head.ShardInfo {
+		si := &head.ShardInfo[i]
+		if si.UC == nil || si.TR == nil {
+			return fmt.Errorf("%w: shard %s - %s has no complete last response", handoffdelivery.ErrBundle, si.Partition, si.Shard)
+		}
+		if err := si.LastResponseIsValid(); err != nil {
+			return fmt.Errorf("%w: last response of shard %s - %s: %w", handoffdelivery.ErrBundle, si.Partition, si.Shard, err)
+		}
 	}
 	return nil
 }

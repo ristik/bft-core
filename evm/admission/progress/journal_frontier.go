@@ -701,6 +701,9 @@ func (s *Store) PruneFrontier(ctx context.Context, c Context, limits JournalLimi
 	if err != nil {
 		return err
 	}
+	// Reuse signature checks from journal loads while rechecking the live
+	// obligations and coverage in this transaction.
+	c = s.memoContext(c)
 	return s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketName)
 		if !imageMatches(b, state.i) {

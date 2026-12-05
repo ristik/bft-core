@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -397,6 +398,30 @@ func (db BoltDB) LoadBlocks() (blocks []*ExecutedBlock, err error) {
 		}
 		return nil
 	})
+}
+
+// ReadCommittedRoot reads the first retained block. Block commits prune
+// all earlier entries, leaving this root followed by uncommitted descendants.
+func (db BoltDB) ReadCommittedRoot(ctx context.Context) (root *ExecutedBlock, err error) {
+	err = db.db.View(func(tx *bbolt.Tx) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		b := tx.Bucket(bucketBlocks)
+		if b == nil {
+			return errNoBlocksBucket
+		}
+		_, raw := b.Cursor().First()
+		if raw == nil {
+			return nil
+		}
+		root = new(ExecutedBlock)
+		if err := types.Cbor.Unmarshal(raw, root); err != nil {
+			return fmt.Errorf("load committed root: %w", err)
+		}
+		return ctx.Err()
+	})
+	return root, err
 }
 
 /*
@@ -1015,4 +1040,49 @@ func (db BoltDB) HandoffVRCandidate(id []byte) ([]byte, error) {
 		return nil
 	})
 	return data, err
+}
+
+// OpenBoltStorageReadOnly opens an existing offline root database for inspection.
+// It never initializes the schema or takes a writer lock.
+func OpenBoltStorageReadOnly(file string) (BoltDB, error) {
+	return OpenBoltStorageReadOnlyContext(context.Background(), file)
+}
+
+// OpenBoltStorageReadOnlyContext limits lock acquisition by the scan deadline.
+func OpenBoltStorageReadOnlyContext(ctx context.Context, file string) (BoltDB, error) {
+	if err := ctx.Err(); err != nil {
+		return BoltDB{}, err
+	}
+	wait := 3 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(deadline))
+		if wait <= 0 {
+			return BoltDB{}, context.DeadlineExceeded
+		}
+	}
+	raw, err := bbolt.Open(file, 0400, &bbolt.Options{ReadOnly: true, Timeout: wait})
+	if err != nil {
+		return BoltDB{}, err
+	}
+	db := BoltDB{db: raw, lastTC: &lastTCMemo{}}
+	version, err := db.getVersion()
+	if err != nil || version != currentDBVersion {
+		_ = raw.Close()
+		return BoltDB{}, errors.Join(fmt.Errorf("unsupported root database version %d", version), err)
+	}
+	if err := ctx.Err(); err != nil {
+		_ = raw.Close()
+		return BoltDB{}, err
+	}
+	return db, nil
+}
+
+// DecodeHandoffCheckpoint decodes the bytes returned by HandoffCheckpoint.
+// The caller authenticates its commit and state root before using it.
+func DecodeHandoffCheckpoint(raw []byte) (*abdrc.CommittedBlock, error) {
+	var cp canonicalCheckpoint
+	if err := types.Cbor.Unmarshal(raw, &cp); err != nil {
+		return nil, err
+	}
+	return cp.Block, nil
 }

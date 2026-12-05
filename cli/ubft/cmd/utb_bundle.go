@@ -205,31 +205,9 @@ func fetchUTBHistory(ctx context.Context, base, forwardedFor string, from uint64
 		if pages > 1<<16 {
 			return nil, fmt.Errorf("the served history did not end")
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/api/v1/trustbases?"+query, nil)
+		page, _, _, err := readUTBHistoryPage(ctx, base, forwardedFor, query, types.DefaultTrustBaseMaxResponse)
 		if err != nil {
 			return nil, err
-		}
-		if forwardedFor != "" {
-			req.Header.Set("X-Forwarded-For", forwardedFor)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, int64(types.DefaultTrustBaseMaxResponse)+1))
-		_ = resp.Body.Close()
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("GET trustbases: HTTP %d", resp.StatusCode)
-		}
-		page, _, err := types.DecodeTrustBaseResponse(body, types.TrustBasePageLimits)
-		if err != nil {
-			return nil, err
-		}
-		if page.Status != types.TrustBaseStatusOK {
-			return nil, fmt.Errorf("GET trustbases: status %s", page.Status)
 		}
 		for _, e := range page.Entries {
 			raw = append(raw, e)
@@ -239,6 +217,39 @@ func fetchUTBHistory(ctx context.Context, base, forwardedFor string, from uint64
 		}
 		query = fmt.Sprintf("from=%d&maxEntries=%d&snapshotEnd=%d&snapshotEntryId=0x%x", *page.NextEpoch, types.DefaultTrustBaseMaxEntries, page.EffectiveEnd, page.EndEntryID)
 	}
+}
+
+func readUTBHistoryPage(ctx context.Context, base, forwardedFor, query string, limit int) (*types.TrustBaseResponse, []*types.RootTrustBaseV2, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(base, "/")+"/api/v1/trustbases?"+query, nil)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if forwardedFor != "" {
+		req.Header.Set("X-Forwarded-For", forwardedFor)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil, 0, fmt.Errorf("GET trustbases: HTTP %d", resp.StatusCode)
+	}
+	if len(body) > limit {
+		return nil, nil, 0, fmt.Errorf("GET trustbases: response exceeds the %d byte limit", limit)
+	}
+	page, entries, err := types.DecodeTrustBaseResponse(body, types.TrustBasePageLimits)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if page.Status != types.TrustBaseStatusOK {
+		return nil, nil, 0, fmt.Errorf("GET trustbases: status %s", page.Status)
+	}
+	return page, entries, len(body), nil
 }
 
 func readBundle(path string) (*types.TrustBaseBundle, error) {
