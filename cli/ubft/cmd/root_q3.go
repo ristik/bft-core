@@ -238,16 +238,19 @@ func rootQ3StageHandler(operator interface {
 // Only a root whose verified history holds an activation selects it. Until then every shard is unit-weighted and the committed ShardInfo
 // is the right (and only) context; the view-aware branch needs a certified parent state, which a shard does not have before its first
 // certificate, so selecting it at genesis would refuse the very first blocks.
+//
+// The same history judges the request authority of a successor at H from the start, the first H included (SetSuccessorRequestHistory).
 func selectRootQ3RequestHistory(rt *q3active.Runtime, cm *consensus.ConsensusManager, orchestration *partitions.Orchestration, network uint64) error {
-	if !rootQ3HasActivation(rt) {
-		return nil
-	}
 	h, err := rt.RequestHistory(q3active.RequestHistoryConfig{Candidates: cm,
 		Anchor: func(p types.PartitionID, s types.ShardID) (*types.PartitionDescriptionRecord, error) {
 			return orchestration.ShardConfigByEpoch(p, s, 0)
 		}, HashAlg: crypto.SHA256, Network: network, Version: q3RequestProtocolVersion})
 	if err != nil {
 		return fmt.Errorf("q3 request history: %w", err)
+	}
+	cm.SetSuccessorRequestHistory(h)
+	if !rootQ3HasActivation(rt) {
+		return nil
 	}
 	return cm.SelectRequestHistory(h)
 }

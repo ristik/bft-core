@@ -148,6 +148,7 @@ func newRulesClusterOf(t *testing.T, tuple func(uint64, [32]byte) q3format.Proto
 		require.NoError(t, err)
 		require.NoError(t, configureHandoffAuthorities(s, old, nil, r.rt, nil))
 		s.SetLeaderInputs(r.cm.blockStore().LeaderInputs())
+		s.SetSuccessorRequestHistory(r.cm.blockStore().SuccessorRequestHistory())
 		if c.tuple.UTB() { // the collaborators NewConsensusManager gives its own store
 			s.SetUTBBinding(utbBindingFor(r.cm.trustBaseStore.SigningConfig, s, r.cm.utbStore.Entry))
 			s.SetUTBRetention(utbRetentionFor(r.cm.trustBaseStore.SigningConfig, r.cm.trustBaseStore, s, r.cm.utbStore, r.cm.log))
@@ -194,6 +195,13 @@ func (c *rulesCluster) open(r *rulesRoot) {
 	require.NoError(t, err)
 	require.NoError(t, r.rt.Attach(q3active.Participants{Root: r.cm, Safety: r.cm.safety, Shard: r.rt.Trust(nil), Authority: r.rt.Trust(nil)}))
 	require.NoError(t, r.rt.Recover(context.Background()))
+	// the request history the successor's request authority is judged with at H, as the root node sets it at startup
+	requests, err := r.rt.RequestHistory(q3active.RequestHistoryConfig{Candidates: r.cm, HashAlg: crypto.SHA256, Network: uint64(c.old.NetworkID), Version: 1,
+		Anchor: func(p types.PartitionID, s types.ShardID) (*types.PartitionDescriptionRecord, error) {
+			return r.orch.ShardConfigByEpoch(p, s, 0)
+		}})
+	require.NoError(t, err)
+	r.cm.SetSuccessorRequestHistory(requests)
 }
 
 func (c *rulesCluster) run() {

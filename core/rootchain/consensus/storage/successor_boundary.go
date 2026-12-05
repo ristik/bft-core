@@ -11,8 +11,6 @@ import (
 
 	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
-	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
-	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -106,14 +104,10 @@ func checkSuccessorBoundary(h *ExecutedBlock, orchestration Orchestration, hashA
 	if err != nil {
 		return nil, err
 	}
-	// the request authority of the coupled shard, as the installation builds it (bootstrap_q3 checkVerifiedEpoch): the weighted request
-	// context over the successor's committee and coupling. The unit authorities of the other shards are built by the first block below.
-	if len(preimage) != 0 {
-		entry := boundaryEntry{epoch: genesis.Epoch, start: record.ActivationRound, earliest: body.EarliestActivation, bodyID: body.Identity(),
-			commitID: [32]byte(record.ID()), tb: tb}
-		if _, err := ActivationFromVerifiedV3(entry, record, preimage, hashAlg, 1); err != nil {
-			return nil, fmt.Errorf("the request authority of the coupled shard: %w", err)
-		}
+	// the successor epoch as the request authority of every shard reads it, checked after the first block below
+	tip, err := ProjectEpoch(body, record, h.RootHash, control.Digest(), preimage)
+	if err != nil {
+		return nil, err
 	}
 
 	// the anchor, as InstallEpochAnchor writes it, and the first block on it
@@ -140,6 +134,15 @@ func checkSuccessorBoundary(h *ExecutedBlock, orchestration Orchestration, hashA
 		hashAlg, log, successor, candidates, services, successorLeaders)
 	if err != nil {
 		return nil, fmt.Errorf("the first block of epoch %d: %w", anchor.Epoch, err)
+	}
+	// the request authority of every shard, as the requests of the epoch are judged: the production chain through the verified history and
+	// the projected epoch, and the view bound to the shard's actual parent (#1511 final review B2)
+	var requests SuccessorRequestHistory
+	if src, ok := candidates.(successorRequestSource); ok {
+		requests = src.successorRequestHistory()
+	}
+	if err := checkSuccessorRequests(requests, tip, h, executed, hashAlg); err != nil {
+		return nil, fmt.Errorf("the request authority of epoch %d: %w", anchor.Epoch, err)
 	}
 	output, err := SuccessorOutput(anchor.GenesisID, at, hashAlg)
 	if err != nil {
@@ -241,21 +244,3 @@ func (l boundaryLeaders) LeaderCommittee(epoch uint64) ([]string, bool, error) {
 	slices.Sort(committee)
 	return committee, true, nil
 }
-
-// boundaryEntry is the successor's history entry as far as the request authority reads it, derived from H's committed bytes before the
-// entry exists: the record's id, the body's identity and A_min, and the projected trust base.
-type boundaryEntry struct {
-	epoch, start, earliest uint64
-	bodyID, commitID       [32]byte
-	tb                     *types.RootTrustBaseV1
-}
-
-func (e boundaryEntry) Handoff() (handoffmodel.VerifiedHandoff, handoffstate.EpochGenesis, bool) {
-	return handoffmodel.VerifiedHandoff{}, handoffstate.EpochGenesis{}, false
-}
-func (e boundaryEntry) Epoch() uint64                      { return e.epoch }
-func (e boundaryEntry) Start() uint64                      { return e.start }
-func (e boundaryEntry) EarliestActivation() uint64         { return e.earliest }
-func (e boundaryEntry) BodyID() [32]byte                   { return e.bodyID }
-func (e boundaryEntry) ActivationCommitID() [32]byte       { return e.commitID }
-func (e boundaryEntry) Projection() *types.RootTrustBaseV1 { return e.tb }

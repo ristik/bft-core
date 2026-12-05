@@ -6,10 +6,12 @@ import (
 	"path/filepath"
 
 	"github.com/stretchr/testify/require"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
@@ -118,6 +120,21 @@ func (f *Fixture) Executor(stateRoot [32]byte, prepare func(*storage.ExecutedBlo
 	require.NoError(t, err)
 	require.NoError(t, store.ConfigureHandoffAuthority(r.Trust))
 	require.NoError(t, store.EnableV3Freeze(q3active.FreezeRules{Config: f.BC.Config}))
+	// the request history a root judges the successor's request authority at H with, as a root node sets it at startup
+	protocol, err := q3format.ConfigOf(r.Trust, func(network uint64, genesis [32]byte) q3format.ProtocolConfig {
+		c := f.BC.Config // the fixture's tuple, over this root's genesis
+		c.Network, c.Genesis = network, genesis
+		return c
+	})
+	require.NoError(t, err)
+	rt, err := q3active.New(q3active.Config{DB: memorydb.New(), Genesis: r.Trust, Protocol: protocol})
+	require.NoError(t, err)
+	requests, err := rt.RequestHistory(q3active.RequestHistoryConfig{Candidates: store, HashAlg: crypto.SHA256, Network: Network, Version: 1,
+		Anchor: func(p types.PartitionID, s types.ShardID) (*types.PartitionDescriptionRecord, error) {
+			return r.Orchestration.ShardConfigByEpoch(p, s, 0)
+		}})
+	require.NoError(t, err)
+	store.SetSuccessorRequestHistory(requests)
 	parent, err := store.Block(10)
 	require.NoError(t, err)
 	return store, parent

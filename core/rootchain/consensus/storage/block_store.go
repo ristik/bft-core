@@ -41,6 +41,9 @@ type (
 		log           *slog.Logger
 		utbBinding    UTBBinding   // nil unless the deployment has a UTB epoch; checked before a certificate is applied
 		utbRetain     UTBRetention // likewise; makes the endorsed entry durable before the certificate is applied
+		// successorRequests judges the successor's request authority at H (SetSuccessorRequestHistory); without it a root of protocol
+		// revision 4 refuses every H
+		successorRequests atomic.Pointer[successorRequestsRef]
 		// the attempt whose lapse was last reported (reported once)
 		lapseLogged                          bool
 		lapseLoggedEpoch, lapseLoggedAttempt uint64

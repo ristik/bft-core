@@ -241,6 +241,13 @@ func TestTheFinalCheckRefusesAnHWhoseSuccessorCannotStart(t *testing.T) {
 
 	// the control: this H is valid
 	require.NoError(t, f.store.TrialExecute(h, nil))
+	// a root that cannot derive the successor's request authority does not vote for H (#1511 final review B2)
+	requests := f.store.SuccessorRequestHistory()
+	f.store.SetSuccessorRequestHistory(nil)
+	err = f.store.TrialExecute(h, nil)
+	require.ErrorIs(t, err, storage.ErrSuccessorBoundary)
+	require.ErrorIs(t, err, storage.ErrAssignmentHistory)
+	f.store.SetSuccessorRequestHistory(requests)
 
 	installed, err := f.Orchestration.ShardConfig(f.RC.Installed.PartitionID, f.RC.Installed.ShardID, 13)
 	require.NoError(t, err)
