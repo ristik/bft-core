@@ -89,6 +89,9 @@ type Publisher struct {
 	// acknowledgements of replicas that stay are kept, and loops for the new set start. Retained holders of earlier policies are not
 	// published to.
 	Policy *ReplicaPolicy
+	// Serves, when set, withholds a record from the replicas as the node's archive server withholds it from readers (BaseServing): a copy on
+	// a replica would be served there without this node's rule. The record is offered again in every pass.
+	Serves func(archive.Request, *archive.Record) bool
 
 	mu              sync.Mutex
 	ack             map[[32]byte]ackSet
@@ -718,6 +721,9 @@ func (p *Publisher) replicaPass(ctx context.Context, index int) error {
 		if errors.Is(err, archive.ErrUnavailable) {
 			// Not a replica failure: this node's own record is not built yet and the local publisher will reconstruct it. Recording it
 			// against the replica made every replica look failed at once, which the operator status reads as a frozen frontier.
+			continue
+		}
+		if err == nil && p.Serves != nil && !p.Serves(q, rec) {
 			continue
 		}
 		if err == nil {

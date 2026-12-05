@@ -109,6 +109,10 @@ type Runtime struct {
 // ErrNotAttached is returned when an activation or recovery is asked before the participants were attached.
 var ErrNotAttached = errors.New("q3active: participants are not attached")
 
+// ErrStoredRefused is the recovery's refusal of a package that is in the install journal and that the root sink does not accept (RootChecker). The
+// package is not replaced: the epoch change it belongs to is certified, so the process must not go on as if it had not happened.
+var ErrStoredRefused = errors.New("q3active: the stored activation package is refused")
+
 // New opens the journal, then rebuilds the verified history from the genesis and every staged bundle, each
 // authenticated in turn. A staged bundle the history does not authenticate refuses the start. After Attach, Recover must run
 // before anything is admitted: until then no activated epoch is usable.
@@ -298,8 +302,34 @@ func (r *Runtime) verify(raw []byte, committed q3format.Claim) error {
 	if err != nil || e.Claim() != committed {
 		return fmt.Errorf("%w: the verified history derives another record for epoch %d", ErrBundle, committed.Epoch)
 	}
-	if r.memberCeiling > 0 && e.MemberCount() > r.memberCeiling {
-		return fmt.Errorf("%w: epoch %d has %d members, the ceiling is %d", ErrMemberCeiling, committed.Epoch, e.MemberCount(), r.memberCeiling)
+	return CheckMemberCeiling(e, r.memberCeiling)
+}
+
+// CheckMemberCeiling refuses an epoch whose committee is above the deployment's ceiling; zero is no ceiling. It reads only.
+func CheckMemberCeiling(e q3format.Entry, ceiling int) error {
+	if ceiling > 0 && e.MemberCount() > ceiling {
+		return fmt.Errorf("%w: epoch %d has %d members, the ceiling is %d", ErrMemberCeiling, e.Epoch(), e.MemberCount(), ceiling)
+	}
+	return nil
+}
+
+// CheckSchedule applies an activation-schedule fence (SetFence) to a verified entry: the checkpoint's control state must be the one the entry
+// commits to, and then its schedule decides. Nil fences nothing. It reads only, so a caller can ask before it makes anything durable what
+// Activate would refuse.
+func CheckSchedule(e q3format.Entry, checkpoint *abdrc.CommittedBlock, fence func(epoch uint64, schedule []rules.Activation) error) error {
+	if fence == nil {
+		return nil
+	}
+	v, _, ok := e.Handoff()
+	if !ok || checkpoint == nil {
+		return fmt.Errorf("%w: epoch %d has no verified checkpoint", ErrBundle, e.Epoch())
+	}
+	sched, err := rootregistry.AuthenticatedSchedule(checkpoint.Control, v.ControlDigest)
+	if err != nil {
+		return errors.Join(ErrBundle, err)
+	}
+	if err := fence(e.Epoch(), sched); err != nil {
+		return fmt.Errorf("epoch %d: %w", e.Epoch(), err)
 	}
 	return nil
 }
@@ -412,11 +442,16 @@ func (r *Runtime) Activate(ctx context.Context, b Bundle) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	claim := env.Links[len(env.Links)-1].Claim
-	// the fence of the checkpoint the bundle carries, after its authentication and before the journal stages (or retains) anything
-	if f, ok := r.parts.Load().Root.(RootFencer); ok {
+	// a root sink that can check a bundle does so before the journal stages (or retains) anything: a staged bundle is what every restart installs
+	root := r.parts.Load().Root
+	_, checks := root.(RootChecker)
+	f, fences := root.(RootFencer)
+	if checks || fences {
 		if err := r.Authenticate(b); err != nil {
 			return err
 		}
+	}
+	if fences { // the fence of the checkpoint the bundle carries, after its authentication
 		if err := f.FenceEpoch(claim.Epoch, b.Snapshot); err != nil {
 			return err
 		}
@@ -468,18 +503,7 @@ func (r *Runtime) fenceBundle(b Bundle, epoch uint64) error {
 	if err != nil {
 		return errors.Join(ErrBundle, err)
 	}
-	v, _, ok := e.Handoff()
-	if !ok || b.Snapshot == nil {
-		return fmt.Errorf("%w: epoch %d has no verified checkpoint", ErrBundle, epoch)
-	}
-	sched, err := rootregistry.AuthenticatedSchedule(b.Snapshot.Control, v.ControlDigest)
-	if err != nil {
-		return errors.Join(ErrBundle, err)
-	}
-	if err := r.fence(epoch, sched); err != nil {
-		return fmt.Errorf("epoch %d: %w", epoch, err)
-	}
-	return nil
+	return CheckSchedule(e, b.Snapshot, r.fence)
 }
 
 // Recover is the startup pass: the journal completes any unfinished installation and checks every finished one against every
@@ -600,6 +624,14 @@ func (c *rootComponent) Install(_ context.Context, a q3install.Activation) error
 		return err
 	}
 	_, err = p.Root.InstallVerifiedEpoch(e, proof, b.Snapshot, b.Candidate)
+	return refusal(p.Root, err, e, proof, b)
+}
+
+// refusal names a failed install or restore of a package the root sink's own check refuses (ErrStoredRefused). Any other failure stays as it is.
+func refusal(root RootSink, err error, e q3format.Entry, proof handoff.OldCommitProof, b Bundle) error {
+	if checker, ok := root.(RootChecker); err != nil && ok && checker.CheckVerifiedEpoch(e, proof, b.Snapshot, b.Candidate) != nil {
+		return fmt.Errorf("%w: epoch %d: %w", ErrStoredRefused, e.Epoch(), err)
+	}
 	return err
 }
 
@@ -617,7 +649,7 @@ func (c *rootComponent) Restore(_ context.Context, a q3install.Activation) error
 	if err != nil {
 		return err
 	}
-	return restorer.RestoreVerifiedEpoch(e, proof, b.Snapshot, b.Candidate)
+	return refusal(p.Root, restorer.RestoreVerifiedEpoch(e, proof, b.Snapshot, b.Candidate), e, proof, b)
 }
 
 func (c *rootComponent) Verify(_ context.Context, a q3install.Activation) error {

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"encoding/binary"
 	"errors"
@@ -221,9 +222,17 @@ const MaxCutPage = 64
 
 // CutPage returns up to max (at most MaxCutPage) retained cuts in key order, strictly after the given key (from the first when nil):
 // the bounded export of the immutable cut history for backup, recovery and archive publication.
-func (db BoltDB) CutPage(after *CutKey, max int) (out []CutEntry, err error) {
+func (db BoltDB) CutPage(after *CutKey, max int) ([]CutEntry, error) {
+	return db.CutPageContext(context.Background(), after, max)
+}
+
+// CutPageContext checks cancellation before decoding each retained cut.
+func (db BoltDB) CutPageContext(ctx context.Context, after *CutKey, max int) (out []CutEntry, err error) {
 	max = min(max, MaxCutPage)
 	err = db.db.View(func(tx *bbolt.Tx) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		b := tx.Bucket(bucketMetadata)
 		if b == nil {
 			return errors.New("metadata bucket not found")
@@ -237,6 +246,9 @@ func (db BoltDB) CutPage(after *CutKey, max int) (out []CutEntry, err error) {
 			}
 		}
 		for ; k != nil && bytes.HasPrefix(k, keyCut) && len(out) < max; k, v = c.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			key, err := parseCutKey(k)
 			if err != nil {
 				return err
@@ -247,7 +259,7 @@ func (db BoltDB) CutPage(after *CutKey, max int) (out []CutEntry, err error) {
 			}
 			out = append(out, CutEntry{Key: key, Cut: cut})
 		}
-		return nil
+		return ctx.Err()
 	})
 	return out, err
 }

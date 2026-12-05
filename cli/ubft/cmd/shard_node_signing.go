@@ -35,7 +35,7 @@ func (f *shardNodeSigningFlags) addSigningAuthorityFlags(cmd *cobra.Command) {
 }
 
 // certificationSigning is how this node signs certification requests. Exactly one of local and
-// authority is set.
+// authority is set on a signing node. A signerless certified-base follower holds neither.
 type certificationSigning struct {
 	// local is the key configuration's signer. It is nil when an authority signs: that node neither
 	// keeps nor passes on a local signer, so the round has none to fall back to. (localSigningKey
@@ -48,6 +48,8 @@ type certificationSigning struct {
 	deferred *shardnode.DeferredAuthoritySigner
 	// stagingOnly is true while a deferred signer has no installed step naming this node: it follows and stages, and signs nothing.
 	stagingOnly bool
+	// followOnly is set for a node that started from a certified base: no key is ever bound (followCertifiedBase).
+	followOnly bool
 	// replayed is true once the verified installed steps of the start (or the restore's catch-up) have all been replayed and
 	// finishJoinerKey has run: from then on an install is a live one, and a step that names this node binds its key at once.
 	replayed bool

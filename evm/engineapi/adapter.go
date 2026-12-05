@@ -705,7 +705,11 @@ func (a *Adapter) Build(ctx context.Context, p shardnode.RoundParams) (shardnode
 	if err != nil {
 		return "", err
 	}
-	return prepared(ctx)
+	id, err := prepared(ctx)
+	if admission, ok := err.(*buildParentAdmission); ok && admission.ReadmitBuildParent(ctx) {
+		return prepared(ctx)
+	}
+	return id, err
 }
 
 // PrepareBuild performs certificate authentication and bounded proof RPC before Round acquires
@@ -773,8 +777,12 @@ func (a *Adapter) buildDerived(ctx context.Context, p shardnode.RoundParams, der
 		return "", fmt.Errorf("engineapi: forkchoiceUpdatedWithSealV1 (build): %w", err)
 	}
 	if resp.PayloadStatus.Status != PayloadStatusValid {
-		return "", fmt.Errorf("%w: forkchoiceUpdatedWithSealV1 refused a build on the trusted parent (status %s): %s",
+		refusal := fmt.Errorf("%w: forkchoiceUpdatedWithSealV1 refused a build on the trusted parent (status %s): %s",
 			shardnode.ErrBuildUnavailable, resp.PayloadStatus.Status, errString(resp.PayloadStatus.ValidationError))
+		if resp.PayloadStatus.Status == PayloadStatusSyncing && a.pair != nil && p.Parent.Number > 0 {
+			return "", &buildParentAdmission{error: refusal, adapter: a, parent: p.Parent}
+		}
+		return "", refusal
 	}
 	if resp.PayloadID == nil {
 		return "", errors.New("engineapi: forkchoiceUpdatedWithSealV1 accepted payloadAttributes but returned no payload id")
@@ -1159,6 +1167,9 @@ func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 		return shardnode.StatusInvalid, fmt.Errorf("engineapi: pair binding for the import: %w", err)
 	}
 	status, err := a.engine.NewPayloadWithSealV1(ctx, envelope.ExecutionPayload, envelope.ExpectedBlobVersionedHashes, attrs.ParentBeaconBlockRoot, own)
+	if err == nil && status.Status == PayloadStatusSyncing && a.readmitRoundParent(ctx, p.Parent) {
+		status, err = a.engine.NewPayloadWithSealV1(ctx, envelope.ExecutionPayload, envelope.ExpectedBlobVersionedHashes, attrs.ParentBeaconBlockRoot, own)
+	}
 	if err != nil {
 		return shardnode.StatusSyncing, fmt.Errorf("engineapi: newPayloadWithSealV1: %w", err)
 	}
