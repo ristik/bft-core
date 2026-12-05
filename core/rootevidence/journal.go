@@ -75,6 +75,8 @@ type Journal struct {
 	budget         uint64
 	m              sync.Mutex
 	budgetRefusals atomic.Uint64
+	cutReaders     []CutReader
+	compacting     bool
 }
 
 var (
@@ -195,11 +197,11 @@ func (j *Journal) commitBudgetRefusal(tx keyvaluedb.DBTransaction) error {
 
 func (j *Journal) record(tx keyvaluedb.DBTransaction, o *Observation, size uint64) (Result, error) {
 	key := slotKey(o.Slot())
-	var rec SlotRecord
-	found, err := tx.Read(key, &rec)
+	rec, charged, err := j.readRecord(tx, key)
 	if err != nil {
 		return 0, err
 	}
+	found := rec != nil
 	seq, err := readCounter(tx, keySeq)
 	if err != nil {
 		return 0, err
@@ -219,6 +221,9 @@ func (j *Journal) record(tx keyvaluedb.DBTransaction, o *Observation, size uint6
 		if rec.Second != nil {
 			return AlreadyPaired, nil
 		}
+		if charged != 0 {
+			used = used - min(used, charged) + recordSize(rec)
+		}
 	}
 	if used+size > j.budget {
 		return 0, ErrBudget
@@ -228,12 +233,12 @@ func (j *Journal) record(tx keyvaluedb.DBTransaction, o *Observation, size uint6
 		st := o.S
 		rec.Second, rec.PairSeq = &st, seq
 	} else {
-		rec = SlotRecord{Author: o.Author, Key: o.Key, Epoch: o.Epoch, Round: o.Round, First: o.S, FirstSeq: seq}
+		rec = &SlotRecord{Author: o.Author, Key: o.Key, Epoch: o.Epoch, Round: o.Round, First: o.S, FirstSeq: seq}
 	}
 	for _, w := range []struct {
 		k []byte
 		v any
-	}{{key, &rec}, {seqKey(seq), key}, {keySeq, seq}, {keyBytes, used + size}} {
+	}{{key, rec}, {seqKey(seq), key}, {keySeq, seq}, {keyBytes, used + size}} {
 		if err := tx.Write(w.k, w.v); err != nil {
 			return 0, err
 		}
@@ -246,12 +251,8 @@ func (j *Journal) record(tx keyvaluedb.DBTransaction, o *Observation, size uint6
 
 // Get returns the record of a slot.
 func (j *Journal) Get(s Slot) (*SlotRecord, error) {
-	var rec SlotRecord
-	found, err := j.db.Read(slotKey(s), &rec)
-	if err != nil || !found {
-		return nil, err
-	}
-	return &rec, nil
+	rec, _, err := j.readRecord(j.db, slotKey(s))
+	return rec, err
 }
 
 // Export returns the records of the events after afterSeq, at most limit of them (clamped to MaxPageRecords) and MaxPageBytes. A slot appears
@@ -289,13 +290,13 @@ func (j *Journal) Export(afterSeq uint64, limit int) (*Page, error) {
 		if err := it.Value(&sk); err != nil {
 			return nil, err
 		}
-		var rec SlotRecord
-		if found, err := j.db.Read(sk, &rec); err != nil {
+		rec, _, err := j.readRecord(j.db, sk)
+		if err != nil {
 			return nil, err
-		} else if !found {
+		} else if rec == nil {
 			continue
 		}
-		raw, err := types.Cbor.Marshal(&rec)
+		raw, err := types.Cbor.Marshal(rec)
 		if err != nil {
 			return nil, err
 		}
@@ -304,7 +305,7 @@ func (j *Journal) Export(afterSeq uint64, limit int) (*Page, error) {
 			break
 		}
 		size += len(raw)
-		page.Records = append(page.Records, &rec)
+		page.Records = append(page.Records, rec)
 		page.NextSeq = seq
 	}
 	if first {
@@ -353,9 +354,8 @@ func (j *Journal) Delete(s Slot) error {
 	if err != nil {
 		return err
 	}
-	var rec SlotRecord
-	found, err := tx.Read(slotKey(s), &rec)
-	if err != nil || !found {
+	rec, size, err := j.readRecord(tx, slotKey(s))
+	if err != nil || rec == nil {
 		_ = tx.Rollback()
 		return err
 	}
@@ -364,7 +364,9 @@ func (j *Journal) Delete(s Slot) error {
 		_ = tx.Rollback()
 		return err
 	}
-	size := recordSize(&rec)
+	if size == 0 {
+		size = recordSize(rec)
+	}
 	for _, seq := range []uint64{rec.FirstSeq, rec.PairSeq} {
 		if seq != 0 {
 			if err := tx.Delete(seqKey(seq)); err != nil {

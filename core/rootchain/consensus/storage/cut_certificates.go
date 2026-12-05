@@ -35,6 +35,12 @@ type CutCertificateEvent struct {
 	Cut CutEntry
 }
 
+// CutCertificateRef names a retained certificate inside an immutable cut.
+type CutCertificateRef struct {
+	Cut   CutKey
+	Index uint8
+}
+
 func voteCutKey(epoch, round uint64) []byte {
 	return binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(bytes.Clone(cutVotePrefix), epoch), round)
 }
@@ -178,6 +184,13 @@ func (db BoltDB) CutCertificateEvents(after uint64, limit int) (out []CutCertifi
 // An empty author visits all certificates at those coordinates.
 // The callback runs under a read transaction and must not call back into the cut database.
 func (db BoltDB) VisitCutCertificates(epoch, round uint64, author string, visit func(*types.QuorumCert) bool) error {
+	return db.VisitCutCertificateRefs(epoch, round, author, func(_ CutCertificateRef, qc *types.QuorumCert) bool {
+		return visit(qc)
+	})
+}
+
+// VisitCutCertificateRefs also provides the immutable cut position of each result.
+func (db BoltDB) VisitCutCertificateRefs(epoch, round uint64, author string, visit func(CutCertificateRef, *types.QuorumCert) bool) error {
 	prefix := voteCutKey(epoch, round)
 	return db.db.View(func(tx *bbolt.Tx) error {
 		meta := tx.Bucket(bucketMetadata)
@@ -194,7 +207,8 @@ func (db BoltDB) VisitCutCertificates(epoch, round uint64, author string, visit 
 			if qc == nil || qc.VoteInfo == nil || qc.VoteInfo.Epoch != epoch || qc.VoteInfo.RoundNumber != round {
 				return errCutIndex
 			}
-			if (author == "" || len(qc.Signatures[author]) > 0) && !visit(qc) {
+			ref := CutCertificateRef{Cut: e.Key, Index: key[len(key)-1]}
+			if (author == "" || len(qc.Signatures[author]) > 0) && !visit(ref, qc) {
 				break
 			}
 		}

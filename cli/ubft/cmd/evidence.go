@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/rootevidence"
 	"github.com/unicitynetwork/bft-core/evm/pos/relayer"
 )
@@ -29,7 +30,8 @@ var ErrEvidence = errors.New("evidence")
 func newEvidenceCmd() *cobra.Command {
 	root := &cobra.Command{Use: "evidence", Short: "root vote evidence: scan observer journals, submit and settle offences"}
 
-	var journals []string
+	var journals, cutPaths []string
+	root.PersistentFlags().StringArrayVar(&cutPaths, "cut-db", nil, "snapshot containing certificates used by compacted journal records (repeatable)")
 	var ethRPC, evidenceHex, senderKey, offenderKey string
 	var assignments []string
 	var settle bool
@@ -38,7 +40,7 @@ func newEvidenceCmd() *cobra.Command {
 		Use:   "scan",
 		Short: "merge the observer journals and list the offences (slots with two different signed statements)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			col, closeAll, err := collectJournals(journals)
+			col, closeAll, err := collectJournals(journals, cutPaths)
 			if err != nil {
 				return err
 			}
@@ -68,7 +70,7 @@ func newEvidenceCmd() *cobra.Command {
 		Use:   "submit",
 		Short: "submit every offence found in the journals through Evidence.submitEvidence, once, and optionally settle the cases",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			col, closeAll, err := collectJournals(journals)
+			col, closeAll, err := collectJournals(journals, cutPaths)
 			if err != nil {
 				return err
 			}
@@ -154,7 +156,29 @@ func newEvidenceCmd() *cobra.Command {
 	for _, f := range []string{"journal", "eth-rpc", "evidence", "assignment", "sender-key"} {
 		_ = submit.MarkFlagRequired(f)
 	}
-	root.AddCommand(scan, submit)
+	materialize := &cobra.Command{
+		Use:   "materialize",
+		Short: "restore full signed votes to stopped observer journals before retiring their cut copies",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			js, closeAll, err := openEvidenceJournals(journals, cutPaths)
+			if err != nil {
+				return err
+			}
+			defer closeAll()
+			count := 0
+			for _, j := range js {
+				n, err := j.Materialize(cmd.Context())
+				count += n
+				if err != nil {
+					return fmt.Errorf("materialized %d votes before stopping: %w", count, err)
+				}
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(struct{ Materialized int }{count})
+		},
+	}
+	materialize.Flags().StringArrayVar(&journals, "journal", nil, "an observer journal file (repeatable)")
+	_ = materialize.MarkFlagRequired("journal")
+	root.AddCommand(scan, submit, materialize)
 	return root
 }
 
@@ -192,13 +216,23 @@ func parseAddress20(s string) ([20]byte, error) {
 	return [20]byte(b), nil
 }
 
-func collectJournals(paths []string) (*rootevidence.Collection, func(), error) {
+func openEvidenceJournals(paths, cutPaths []string) ([]*rootevidence.Journal, func(), error) {
 	var js []*rootevidence.Journal
 	var closers []func()
 	closeAll := func() {
 		for _, c := range closers {
 			c()
 		}
+	}
+	var readers []rootevidence.CutReader
+	for _, p := range cutPaths {
+		cut, err := storage.OpenCutSnapshot(p)
+		if err != nil {
+			closeAll()
+			return nil, nil, fmt.Errorf("opening cut snapshot %q: %w", p, err)
+		}
+		closers = append(closers, func() { _ = cut.Close() })
+		readers = append(readers, cut)
 	}
 	for _, p := range paths {
 		db, err := boltdb.New(p)
@@ -212,7 +246,15 @@ func collectJournals(paths []string) (*rootevidence.Collection, func(), error) {
 			closeAll()
 			return nil, nil, err
 		}
-		js = append(js, j)
+		js = append(js, j.WithCutReaders(readers...))
+	}
+	return js, closeAll, nil
+}
+
+func collectJournals(paths, cuts []string) (*rootevidence.Collection, func(), error) {
+	js, closeAll, err := openEvidenceJournals(paths, cuts)
+	if err != nil {
+		return nil, nil, err
 	}
 	col, err := rootevidence.Collect(js...)
 	if err != nil {

@@ -74,6 +74,29 @@ func TestEvidenceReaderReadsTheHead(t *testing.T) {
 	require.Empty(t, evidenceReader(nil).Block)
 }
 
+func TestEvidenceMaterializeLeavesFullJournalUsable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "evidence.db")
+	db, err := boltdb.New(path)
+	require.NoError(t, err)
+	j, err := rootevidence.NewJournal(db, 0)
+	require.NoError(t, err)
+	v := evidenceObservation(1)
+	_, err = j.Record(v)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	cmd := newEvidenceCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"materialize", "--journal", path})
+	require.NoError(t, cmd.Execute())
+	require.JSONEq(t, `{"Materialized":0}`, out.String())
+	col, closeAll, err := collectJournals([]string{path}, nil)
+	require.NoError(t, err)
+	defer closeAll()
+	require.Equal(t, v.S, col.Slots[v.Slot()].First)
+}
+
 // A lane with two offenders in the same journals submits for the one it names (X4 B4's second offence); a key which matches nothing is an error.
 func TestPairsOfOffender(t *testing.T) {
 	a := &rootevidence.SlotRecord{Key: bytes.Repeat([]byte{2}, 33), Round: 541}

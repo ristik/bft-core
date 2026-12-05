@@ -93,17 +93,23 @@ func (o *Observer) process(ctx context.Context, v *abdrc.VoteMsg) {
 			o.log.ErrorContext(ctx, "checking indexed evidence: coverage is incomplete", "error", err)
 		}
 	}
-	switch res, err := o.journal.recordWithCertificate(obs, other, true); {
-	case err != nil:
-		if err != ErrBudget { // the bare sentinel means the journal committed the refusal mark
+	res, recordErr := o.journal.recordWithCertificate(obs, other, true)
+	switch {
+	case recordErr != nil:
+		if recordErr != ErrBudget { // the bare sentinel means the journal committed the refusal mark
 			o.failed.Add(1)
 		}
-		o.log.ErrorContext(ctx, "evidence journal write failed: coverage is incomplete", "error", err, "budget", errors.Is(err, ErrBudget))
+		o.log.ErrorContext(ctx, "evidence journal write failed: coverage is incomplete", "error", recordErr, "budget", errors.Is(recordErr, ErrBudget))
 	case res == Paired:
 		o.kept.Add(1)
 		o.log.WarnContext(ctx, "two different signed statements of one slot", "author", obs.Author, "epoch", obs.Epoch, "round", obs.Round)
 	case res == Stored:
 		o.kept.Add(1)
+	}
+	if o.cuts != nil && o.journal.compacting && other == nil && err == nil && recordErr == nil {
+		if err := o.compactReceived(obs); err != nil {
+			o.log.WarnContext(ctx, "evidence compaction deferred", "error", err)
+		}
 	}
 }
 

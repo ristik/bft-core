@@ -19,6 +19,7 @@ type CertificateSource interface {
 	BackfillCutCertificates() (bool, error)
 	CutCertificateEvents(uint64, int) ([]storage.CutCertificateEvent, error)
 	VisitCutCertificates(uint64, uint64, string, func(*types.QuorumCert) bool) error
+	VisitCutCertificateRefs(uint64, uint64, string, func(storage.CutCertificateRef, *types.QuorumCert) bool) error
 }
 
 // WithCertificates enables certificate evidence before the observer is started.
@@ -53,9 +54,11 @@ func (o *Observer) conflictingCertificate(v *Observation) (other *Observation, e
 }
 
 type certificateScan struct {
-	cursorKey []byte
-	after     uint64
-	backfill  bool
+	cursorKey    []byte
+	after        uint64
+	backfill     bool
+	compactAfter uint64
+	compactDone  bool
 }
 
 func (o *Observer) scanCertificates(ctx context.Context, scan *certificateScan) error {
@@ -86,8 +89,8 @@ func (o *Observer) scanCertificates(ctx context.Context, scan *certificateScan) 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		for _, qc := range event.Cut.Cut.Certificates() {
-			if err := o.checkCertificate(ctx, qc); err != nil {
+		for i, qc := range event.Cut.Cut.Certificates() {
+			if err := o.checkCertificate(ctx, qc, storage.CutCertificateRef{Cut: event.Cut.Key, Index: uint8(i)}); err != nil {
 				return fmt.Errorf("checking certificates at cut sequence %d: %w", event.Seq, err)
 			}
 		}
@@ -96,10 +99,33 @@ func (o *Observer) scanCertificates(ctx context.Context, scan *certificateScan) 
 		}
 		scan.after = event.Seq
 	}
+	if o.journal.compacting && !scan.backfill && !scan.compactDone {
+		return o.compactPrevious(ctx, scan)
+	}
 	return nil
 }
 
-func (o *Observer) checkCertificate(ctx context.Context, qc *types.QuorumCert) error {
+func (o *Observer) compactPrevious(ctx context.Context, scan *certificateScan) error {
+	page, err := o.journal.Export(scan.compactAfter, 16)
+	if err != nil {
+		return err
+	}
+	for _, record := range page.Records {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !record.Paired() {
+			v := &Observation{Author: record.Author, Key: record.Key, Epoch: record.Epoch, Round: record.Round, S: record.First}
+			if err := o.compactReceived(v); err != nil {
+				return err
+			}
+		}
+	}
+	scan.compactAfter, scan.compactDone = page.NextSeq, !page.More
+	return nil
+}
+
+func (o *Observer) checkCertificate(ctx context.Context, qc *types.QuorumCert, ref storage.CutCertificateRef) error {
 	if qc == nil || qc.Scheme != votesig.SchemeDomainBound {
 		return nil
 	}
@@ -135,7 +161,35 @@ func (o *Observer) checkCertificate(ctx context.Context, qc *types.QuorumCert) e
 			if res == Paired {
 				o.log.WarnContext(ctx, "two different signed statements of one slot", "author", author, "epoch", v.Epoch, "round", v.Round)
 			}
+		} else if held != nil && o.journal.compacting {
+			if err := o.compactAt(v, ref); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+func (o *Observer) compactAt(v *Observation, ref storage.CutCertificateRef) error {
+	cfg, err := o.tbs.SigningConfig(v.Epoch)
+	if err != nil {
+		return err
+	}
+	return o.journal.compact(v, ref, cfg)
+}
+
+func (o *Observer) compactReceived(v *Observation) error {
+	var ref storage.CutCertificateRef
+	var exact bool
+	err := o.cuts.VisitCutCertificateRefs(v.Epoch, v.Round, v.Author, func(candidate storage.CutCertificateRef, qc *types.QuorumCert) bool {
+		rebuilt, err := Reconstruct(qc, v.Author, o.tbs)
+		if err == nil && v.SameEvidence(rebuilt) {
+			ref, exact = candidate, true
+		}
+		return !exact
+	})
+	if err != nil || !exact {
+		return err
+	}
+	return o.compactAt(v, ref)
 }

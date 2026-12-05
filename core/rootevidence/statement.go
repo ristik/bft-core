@@ -78,6 +78,10 @@ func Observe(v *abdrc.VoteMsg, tbs *trustbase.TrustBaseStore) (*Observation, err
 	if err != nil {
 		return nil, err
 	}
+	return normalize(v, st)
+}
+
+func normalize(v *abdrc.VoteMsg, st *abdrc.SignedStatement) (*Observation, error) {
 	seal := v.LedgerCommitInfo
 	o := &Observation{Author: v.Author, Key: st.Key, Epoch: v.VoteInfo.Epoch, Round: v.VoteInfo.RoundNumber, S: Statement{
 		Parent: v.VoteInfo.ParentRoundNumber, Exec: bytes.Clone(v.VoteInfo.CurrentRootHash), Timestamp: v.VoteInfo.Timestamp,
@@ -98,9 +102,17 @@ func Observe(v *abdrc.VoteMsg, tbs *trustbase.TrustBaseStore) (*Observation, err
 // Reconstruct verifies and normalizes one author's original scheme 2 signatures
 // from a retained certificate using the same verifier as an incoming vote.
 func Reconstruct(qc *rctypes.QuorumCert, author string, tbs *trustbase.TrustBaseStore) (*Observation, error) {
+	v, err := certificateVote(qc, author)
+	if err != nil {
+		return nil, err
+	}
+	return Observe(v, tbs)
+}
+
+func certificateVote(qc *rctypes.QuorumCert, author string) (*abdrc.VoteMsg, error) {
 	if qc == nil || qc.Scheme != votesig.SchemeDomainBound || len(qc.Signatures[author]) == 0 {
 		return nil, ErrUnsupported
 	}
-	return Observe(&abdrc.VoteMsg{VoteInfo: qc.VoteInfo, LedgerCommitInfo: qc.LedgerCommitInfo,
-		Author: author, Scheme: qc.Scheme, Signature: qc.Signatures[author], SealSignature: qc.SealSignatures[author]}, tbs)
+	return &abdrc.VoteMsg{VoteInfo: qc.VoteInfo, LedgerCommitInfo: qc.LedgerCommitInfo,
+		Author: author, Scheme: qc.Scheme, Signature: qc.Signatures[author], SealSignature: qc.SealSignatures[author]}, nil
 }

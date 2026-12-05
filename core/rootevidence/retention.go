@@ -65,12 +65,16 @@ func (j *Journal) Prune(decide func(*SlotRecord) (bool, error)) (int, error) {
 		if !bytes.HasPrefix(k, []byte("s/")) {
 			break
 		}
-		var rec SlotRecord
-		if err := it.Value(&rec); err != nil {
+		var row diskSlot
+		if err := it.Value(&row); err != nil {
 			_ = it.Close()
 			return 0, err
 		}
-		slots = append(slots, Slot{rec.Author, rec.Epoch, rec.Round})
+		if row.ref != nil {
+			slots = append(slots, row.ref.slot())
+		} else {
+			slots = append(slots, Slot{row.full.Author, row.full.Epoch, row.full.Round})
+		}
 	}
 	if err := it.Close(); err != nil {
 		return 0, err
