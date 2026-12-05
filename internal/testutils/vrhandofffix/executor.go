@@ -60,6 +60,7 @@ func (f *Fixture) Root(stateRoot [32]byte, timestamp uint64, prepare func(*stora
 	si.RootHash = root[:]
 	shard := types.PartitionShardID{PartitionID: pdr.PartitionID, ShardID: pdr.ShardID.Key()}
 	parent.ShardState.States[shard] = si
+	parent.ShardState.Changed = storage.ShardSet{shard: struct{}{}} // the shard is activated in this block, so its commit certifies it
 	var nodes []*types.NodeInfo
 	for _, id := range f.K {
 		nodes = append(nodes, &types.NodeInfo{NodeID: id.RootNodeID, SigKey: id.RootKey, Stake: id.Weight})
@@ -81,6 +82,9 @@ func (f *Fixture) Root(stateRoot [32]byte, timestamp uint64, prepare func(*stora
 	vote.RoundNumber, vote.ParentRoundNumber, vote.Timestamp, vote.CurrentRootHash = parent.GetRound(), parent.GetRound()-1, timestamp, parent.RootHash
 	seal.RootChainRoundNumber, seal.Timestamp, seal.Hash = parent.GetRound(), timestamp, parent.RootHash
 	f.sign(parent.CommitQc)
+	// the commit gives the shard its first certificate, as every activation block's commit does: a committed head never has a shard without one
+	_, err = parent.GenerateCertificates(parent.CommitQc)
+	require.NoError(t, err)
 	parent.BlockData.Qc = &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{Version: 1, RoundNumber: parent.GetRound() - 1, ParentRoundNumber: parent.GetRound() - 2,
 		Epoch: vote.Epoch, Timestamp: timestamp, CurrentRootHash: parent.RootHash}, LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: pdr.NetworkID}}
 	f.sign(parent.BlockData.Qc)

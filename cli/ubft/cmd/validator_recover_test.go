@@ -404,7 +404,7 @@ func TestValidatorRecoverOntoAFreshAuthorityPinsAfterTheBinding(t *testing.T) {
 	require.Equal(t, []bool{false, true}, f.src.seen, "refused before VR's binding, verified after it")
 	ib, ip, id := strings.Index(out, "confirmed: VR stages"), strings.Index(out, "pinned the new signing authority"), strings.Index(out, "confirmed: identity")
 	require.True(t, ib >= 0 && ip > ib && id > ip, "binding, pin, delegation: %s", out)
-	require.Equal(t, "e2e-evm-auth", f.chain.Identity(f.id).Staged.EvmNodeID)
+	require.Equal(t, "16Uiu2HAmEkEEXAbhdmDpNxDcuJGgGsvD67igxrxYsQbJFFN8KaKi", f.chain.Identity(f.id).Staged.EvmNodeID)
 
 	out, err = runValidator(t, f.home, f.args...)
 	require.NoError(t, err, out)
