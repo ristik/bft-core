@@ -762,8 +762,7 @@ func (s *Service) SuccessorState(self string) (intent [32]byte, view uint64, suc
 }
 
 // ExchangeOpen is whether this root's readiness exchange is still open, so that it keeps pulling stage sets: while no certificate is held, or
-// one is held but the Prepare plan still waits for K support. After a committed Prepare it is open only for a root that does not hold the
-// certificate (it needs recovery), never for one that does.
+// one is held but the Prepare plan still waits for K support. After a committed Prepare, a root missing its certificate or proof keeps pulling.
 func (s *Service) ExchangeOpen() bool {
 	s.mu.Lock()
 	st := s.cur
@@ -773,12 +772,13 @@ func (s *Service) ExchangeOpen() bool {
 	}
 	prepared, held := st.prepared, st.iret != nil
 	quorum := held && st.iret.readiness != nil
+	missingProof := quorum && st.frozenParent != ([32]byte{}) && st.iret.PreparedWitnessAt(st.frozenParent, st.frozenRoot) == nil
 	collecting := quorum && len(st.iret.Certificate.Readiness) < len(st.successors)
 	s.mu.Unlock()
 	if prepared {
 		if quorum {
 			_, eligible := s.Prepared()
-			return !eligible
+			return missingProof || !eligible
 		}
 		return !held
 	}

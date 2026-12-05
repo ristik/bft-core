@@ -10,6 +10,7 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -32,8 +33,23 @@ type PreparePlan struct {
 	Certificate handoffview.ViewCertificate
 	RuleSupport handoffview.RuleSupportEvidence
 	readiness   *vradmit.VerifiedReadiness
+	prepared    *prepareMaterial
 	// ExpiresAtProgress is status metadata from the certified output.
 	ExpiresAtProgress uint64
+}
+
+type prepareMaterial struct {
+	parent, root [32]byte
+	fresh        []rulesupport.SupportCommitment
+	witness      []byte
+}
+
+// PreparedWitnessAt returns retained Prepare evidence only for the same certified EVM parent and state.
+func (p PreparePlan) PreparedWitnessAt(parent, root [32]byte) []byte {
+	if p.prepared == nil || p.prepared.parent != parent || p.prepared.root != root {
+		return nil
+	}
+	return p.prepared.witness
 }
 
 // ErrRecord reports a record the plan cannot make at this control state.
@@ -238,9 +254,13 @@ func LeaderRecords(p PreparePlan, parent *storage.ExecutedBlock, round uint64, e
 			}
 			return LeaderStep{Kind: "commit", Records: [][]byte{raw}}, nil
 		}
-		w, err := witness([32]byte(control.FrozenParent), [32]byte(si.IR.Hash))
-		if err != nil {
-			return LeaderStep{}, fmt.Errorf("the Freeze witness at the frozen parent: %w", err)
+		pHash, root := [32]byte(control.FrozenParent), [32]byte(si.IR.Hash)
+		w := p.PreparedWitnessAt(pHash, root)
+		if w == nil {
+			w, err = witness(pHash, root)
+			if err != nil {
+				return LeaderStep{}, fmt.Errorf("the Freeze witness at the frozen parent: %w", err)
+			}
 		}
 		records, err := FreezeRecord(p, control, round, w)
 		if err != nil {

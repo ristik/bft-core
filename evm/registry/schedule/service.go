@@ -154,6 +154,8 @@ type CertifiedStage struct {
 	_           struct{} `cbor:",toarray"`
 	Certificate handoffview.ViewCertificate
 	KReadiness  []handoffview.Readiness
+	Fresh       []rulesupport.SupportCommitment
+	Witness     []byte
 }
 
 // ServiceConfig is one root's protocol participation.
@@ -168,8 +170,10 @@ type ServiceConfig struct {
 	LeaderState *handoffview.LeaderState
 	// ProjectReadiness is installed only for the authenticated quorum profile.
 	ProjectReadiness func(q3format.BodyV3, q3format.ReceiptContext, []byte) (*q3format.ReadinessRoster, error)
-	ReadinessGrace   time.Duration
-	now              func() time.Time
+	// VerifyPrepareWitness authenticates a retained VR proof against the committed frozen state.
+	VerifyPrepareWitness func([]byte, [32]byte, vrword.Word) error
+	ReadinessGrace       time.Duration
+	now                  func() time.Time
 }
 
 type readinessKey struct {
@@ -210,6 +214,8 @@ type intentState struct {
 	view          uint64
 	prepared      bool
 	preparedBody  [32]byte
+	frozenParent  [32]byte
+	frozenRoot    [32]byte
 	views         map[uint64]*viewState
 	iret          *PreparePlan
 	supportVer    uint64
@@ -418,7 +424,9 @@ func (s *Service) updateLocked(c Committed) (f followUp) {
 	st := s.cur
 	st.prepared = c.Prepared
 	st.preparedBody = c.PreparedBody
-	if st.iret != nil && !st.matchesPreparedBody(st.iret.Body.Identity()) {
+	st.frozenParent, st.frozenRoot = c.FrozenParent, c.FrozenRoot
+	if st.iret != nil && (!st.matchesPreparedBody(st.iret.Body.Identity()) ||
+		st.iret.prepared != nil && (!st.prepared || st.iret.PreparedWitnessAt(st.frozenParent, st.frozenRoot) == nil)) {
 		st.iret = nil
 		for _, vs := range st.views {
 			vs.tried = false
@@ -1377,6 +1385,9 @@ func planWithSupport(h planInput) (PreparePlan, error) {
 	p := h.plan
 	p.RuleSupport = supportEvidence(h.sch, h.st.d.RootEpoch+1, h.tab, h.k)
 	p.RuleSupport.KReadiness = h.kr
+	if p.prepared != nil {
+		p.RuleSupport.Fresh = p.prepared.fresh
+	}
 	st := h.st
 	in := vradmit.SupportInput{Network: st.d.Intent.Network, SuccessorEpoch: st.d.RootEpoch + 1, Schedule: h.sch, Table: h.tab,
 		Evidence: p.RuleSupport, Readiness: p.Certificate.Readiness, IntentDigest: st.digest[:], J: st.successors, K: h.k}
@@ -1454,6 +1465,9 @@ func (s *Service) Stage(intent [32]byte, fromView uint64) (StageSet, bool) {
 	var out StageSet
 	if st.iret != nil && st.iret.readiness != nil {
 		out.Certified = &CertifiedStage{Certificate: st.iret.Certificate, KReadiness: s.kReadinessLocked(st, st.iret)}
+		if p := st.iret.prepared; st.prepared && p != nil && p.parent == st.frozenParent && p.root == st.frozenRoot {
+			out.Certified.Fresh, out.Certified.Witness = p.fresh, p.witness
+		}
 	}
 	for _, p := range st.pops {
 		out.PoPs = append(out.PoPs, p)

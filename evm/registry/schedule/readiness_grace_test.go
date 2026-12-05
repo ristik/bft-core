@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/sha256"
+	"errors"
 	"testing"
 	"time"
 
@@ -12,8 +13,13 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
+	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
+	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
@@ -62,6 +68,7 @@ func TestCommittedPrepareCertificateReplacesLocalCollectionOnEveryRoot(t *testin
 	require.NoError(t, err)
 	committed := initial
 	committed.Prepared, committed.PreparedBody = true, [32]byte(prepare.NextBodyID)
+	committed.FrozenParent, committed.FrozenRoot = [32]byte(prepared.ShardState.Control.FrozenParent), f.world.Root()
 	committed.PreparedStage = RegistryPrepareStage(prepared.BlockData.Payload.HandoffRecords[1])
 	require.NotNil(t, committed.PreparedStage)
 	for _, root := range w.ids {
@@ -70,6 +77,9 @@ func TestCommittedPrepareCertificateReplacesLocalCollectionOnEveryRoot(t *testin
 			s := NewService(ServiceConfig{Self: root, ProjectReadiness: func(body q3format.BodyV3, ctx q3format.ReceiptContext, preimage []byte) (*q3format.ReadinessRoster, error) {
 				checks++
 				return quorumRoster(body, ctx, preimage)
+			}, VerifyPrepareWitness: func(raw []byte, root [32]byte, result vrword.Word) error {
+				_, err := vrstate.VerifyOutput(raw, root, f.pins, result)
+				return err
 			}})
 			s.Update(initial)
 			// A collector restored from another local selection in the same
@@ -100,6 +110,127 @@ func TestCommittedPrepareCertificateReplacesLocalCollectionOnEveryRoot(t *testin
 			require.Equal(t, want, got)
 		})
 	}
+}
+
+func TestRegistryPrepareSurvivesLeaderRestartWithFreshKSupportAndNoWitnessRPC(t *testing.T) {
+	f := newRegistryExecutorFixtureOf(t, nil, q3format.Q3ConfigDerived)
+	rule := rules.Activation{RuleID: vrword.Word{1}, ReleaseDigest: vrword.Word{2}, RootEpoch: 2, State: rules.ActActive, ChangeID: 1}
+	f.store, f.parent = f.Fixture.Executor(f.world.Root(), func(b *storage.ExecutedBlock, _ []byte) {
+		state, err := rootregistry.DecodeRootState(b.ShardState.Control.VR)
+		require.NoError(t, err)
+		state.Schedule = []rules.Activation{rule}
+		b.ShardState.Control.VR, err = state.Encode()
+		require.NoError(t, err)
+	})
+	services := f.Services(f.pins, f.store)
+	services.Registry.Intents = f.intents
+	f.store.SetPosServices(services)
+	d := f.derive(t, f.parent)
+	f.BC = d.Body
+	keys, ids := f.Incumbents()
+	w := &world{Fixture: f.Fixture, in: d.Intent, d: d.Digest, ids: ids}
+	a := w.Assembly(w.in, w.d, 0, w.PoPs(w.in))
+	body, err := vrhandoff.DeriveBody(w.in, d.RootEpoch, sha256.Sum256(a.Candidate), w.BC)
+	require.NoError(t, err)
+	_, tb, err := vrhandoff.TrustBase(w.in, d.RootEpoch)
+	require.NoError(t, err)
+	commitment := func(m assignment.Identity) rulesupport.SupportCommitment {
+		c, err := vrhandoff.SignCommitment(w.in.Network, m, rule.RuleID, rule.ReleaseDigest, w.ByStaking(m.StakingID).RK.Signer)
+		require.NoError(t, err)
+		return c
+	}
+	readiness := make(map[string]handoffview.Readiness)
+	for i, m := range w.J {
+		// Select two incumbent bindings and the joiner. An outgoing K
+		// member's standalone commitment is the third vote for the rule.
+		if i == 2 {
+			continue
+		}
+		r, err := vrhandoff.SignReadiness(w.in, a, body, m.RootNodeID, tb, []rulesupport.SupportCommitment{commitment(m)}, w.ByStaking(m.StakingID).RK.Signer)
+		require.NoError(t, err)
+		readiness[m.RootNodeID] = r
+	}
+	cert, err := vrhandoff.CertificateSubset(a, w.J, readiness, body.Identity())
+	require.NoError(t, err)
+	plan, err := verifyPlan(d, keys, 0, cert, quorumRoster)
+	require.NoError(t, err)
+	var outgoing assignment.Identity
+	for _, k := range w.K {
+		if _, ok := rulesupport.MemberByID(w.J, k.StakingID); !ok {
+			outgoing = k
+			break
+		}
+	}
+	require.NotEmpty(t, outgoing.StakingID)
+	witness, _, err := vrstate.BuildOutputWitness(t.Context(), f.world, f.pins, f.R)
+	require.NoError(t, err)
+	step, err := LeaderRecords(plan, f.parent, 11, f.shard, func([32]byte, [32]byte) ([]byte, error) { return witness, nil }, crypto.SHA256)
+	require.NoError(t, err)
+	prepareBlock := func(step LeaderStep) *rctypes.BlockData { return vrhandofffix.Child(f.parent, 1_010, step.Records) }
+	require.ErrorIs(t, f.store.TrialExecute(prepareBlock(step), nil), vradmit.ErrSupportWait)
+	fresh := commitment(outgoing)
+	plan.RuleSupport.Fresh = []rulesupport.SupportCommitment{fresh}
+	step.Records[1], err = plan.companion(witness)
+	require.NoError(t, err)
+	prepared := f.add(t, prepareBlock(step))
+
+	c := w.committed(0)
+	c.Derived, c.Schedule = d, []rules.Activation{rule}
+	c.Prepared, c.PreparedBody = true, body.Identity()
+	c.FrozenParent, c.FrozenRoot = [32]byte(prepared.ShardState.Control.FrozenParent), f.world.Root()
+	c.PreparedStage = RegistryPrepareStage(step.Records[1])
+	q, ok, err := f.store.VRQueryAt(prepared)
+	require.NoError(t, err)
+	require.True(t, ok)
+	q.Candidate, q.Witness = c.PreparedStage.Certificate.Assembly.Candidate, c.PreparedStage.Witness
+	cold := *f.intents
+	cold.Outputs, cold.Fetch = NewOutputs(), func([32]byte, [32]byte) (*vrhandoff.Output, error) {
+		t.Fatal("the restarted collector must derive from the retained proof")
+		return nil, nil
+	}
+	c.Derived, c.Derivable, err = cold.Derive(q)
+	require.NoError(t, err)
+	require.True(t, c.Derivable)
+	require.Equal(t, d.Digest, c.Derived.Digest)
+	cfg := ServiceConfig{ProjectReadiness: quorumRoster, VerifyPrepareWitness: func(raw []byte, root [32]byte, result vrword.Word) error {
+		_, err := vrstate.VerifyOutput(raw, root, f.pins, result)
+		return err
+	}}
+	// The new collector starts with the executed Prepare alone. No original
+	// proposer, live readiness messages or witness RPC are available.
+	restarted := NewService(cfg)
+	restarted.Update(c)
+	checkFreeze := func(receiver *Service) {
+		t.Helper()
+		p, ok := receiver.Prepared()
+		require.True(t, ok)
+		require.Equal(t, []rulesupport.SupportCommitment{fresh}, p.RuleSupport.Fresh)
+		require.Nil(t, p.PreparedWitnessAt(c.FrozenParent, [32]byte{0xff}))
+		step, err := LeaderRecords(p, prepared, 12, f.shard, func([32]byte, [32]byte) ([]byte, error) {
+			return nil, errors.New("execution RPC unavailable")
+		}, crypto.SHA256)
+		require.NoError(t, err)
+		require.Equal(t, "freeze", step.Kind)
+		require.NoError(t, f.store.TrialExecute(vrhandofffix.Child(prepared, 1_020, step.Records), nil))
+	}
+	checkFreeze(restarted)
+
+	stage, ok := restarted.Stage(d.Digest, 0)
+	require.True(t, ok)
+	encoded, err := encodeStage(stage)
+	require.NoError(t, err)
+	relayed, err := decodeStage(encoded)
+	require.NoError(t, err)
+	late := NewService(cfg)
+	c.PreparedStage = nil
+	late.Update(c)
+	require.NoError(t, late.AdmitStageCertificate(*relayed.Certified))
+	checkFreeze(late)
+
+	c.Schedule = append(c.Schedule, rules.Activation{RuleID: vrword.Word{3}, ReleaseDigest: vrword.Word{4}, RootEpoch: 2, State: rules.ActActive, ChangeID: 2})
+	late.Update(c)
+	_, ok = late.Prepared()
+	require.False(t, ok, "a proof cannot carry the plan past a new support requirement")
 }
 
 func TestAUsableLaterQuorumCanReplaceOneStillWaitingForKSupport(t *testing.T) {

@@ -32,6 +32,12 @@ func (s *Service) admitStageCertificate(c CertifiedStage, fromPrepare bool) erro
 	if project == nil {
 		return ErrRecord
 	}
+	if len(c.Witness) > maxPrepareCompanionSize || len(c.Fresh) > 0 && len(c.Witness) == 0 {
+		return ErrRecord
+	}
+	if err := (handoffview.RuleSupportEvidence{Fresh: c.Fresh, KReadiness: c.KReadiness}).Check(); err != nil {
+		return err
+	}
 	var digest [32]byte
 	if fromPrepare {
 		raw, err := types.Cbor.Marshal(c)
@@ -43,6 +49,11 @@ func (s *Service) admitStageCertificate(c CertifiedStage, fromPrepare bool) erro
 	s.mu.Lock()
 	st := s.cur
 	if st == nil || !bytes.Equal(c.Certificate.Assembly.IntentDigest, st.digest[:]) || len(c.KReadiness) > len(s.k) {
+		s.mu.Unlock()
+		return ErrRecord
+	}
+	parent, root, preparedBody := st.frozenParent, st.frozenRoot, st.preparedBody
+	if len(c.Witness) != 0 && (!st.prepared || parent == ([32]byte{}) || root == ([32]byte{}) || preparedBody == ([32]byte{})) {
 		s.mu.Unlock()
 		return ErrRecord
 	}
@@ -58,6 +69,15 @@ func (s *Service) admitStageCertificate(c CertifiedStage, fromPrepare bool) erro
 	p, err := verifyPlan(st.d, st.incumbents, view, c.Certificate, project)
 	if err != nil {
 		return err
+	}
+	if len(c.Witness) != 0 {
+		if p.Body.Identity() != preparedBody || s.cfg.VerifyPrepareWitness == nil {
+			return ErrRecord
+		}
+		if err := s.cfg.VerifyPrepareWitness(c.Witness, root, p.Result); err != nil {
+			return err
+		}
+		p.prepared = &prepareMaterial{parent: parent, root: root, fresh: c.Fresh, witness: c.Witness}
 	}
 	for i, m := range p.readiness.Members {
 		if err := vradmit.VerifySuccessorSupport(h.sch, st.d.RootEpoch+1, st.d.Intent.Network, h.tab, m, c.Certificate.Readiness[i].Commitments); err != nil {
@@ -76,12 +96,14 @@ func (s *Service) admitStageCertificate(c CertifiedStage, fromPrepare bool) erro
 		s.mu.Unlock()
 		s.refreshLeaderPlan()
 	}()
-	if s.cur != st || st.basisVer != basis || !st.matchesPreparedBody(id) {
+	if s.cur != st || st.basisVer != basis || !st.matchesPreparedBody(id) ||
+		p.prepared != nil && (!st.prepared || st.frozenParent != parent || st.frozenRoot != root || st.preparedBody != preparedBody) {
 		return fmt.Errorf("%w: the certificate's committed basis changed", ErrRecord)
 	}
 	vs := st.views[slot]
 	differentAssembly := vs != nil && vs.assembly != nil && !bytes.Equal(vs.assembly.Candidate, c.Certificate.Assembly.Candidate)
-	keep := s.preferCertificateLocked(st, p, supportErr == nil)
+	withPrepare := supportErr == nil && p.prepared != nil && (fromPrepare || st.iret == nil || st.iret.prepared == nil)
+	keep := withPrepare || s.preferCertificateLocked(st, p, supportErr == nil)
 	if differentAssembly && !keep {
 		// If another complete plan is preferred, keep its collector intact.
 		// A later committed Prepare can select this certificate by body ID.
@@ -151,12 +173,17 @@ func (s *Service) keepCertifiedView(st *intentState, p PreparePlan, k []handoffv
 	return vs, nil
 }
 
-// RegistryPrepareStage projects the certificate and K evidence from an executed
-// registry Prepare. Operator recovery companions have no registry certificate.
+const maxPrepareCompanionSize = 1 << 20 // the executor's limit on an inline Prepare companion
+
+// RegistryPrepareStage extracts the certificate, support and proof from an executed registry Prepare.
+// Operator recovery companions have no registry certificate.
 func RegistryPrepareStage(raw []byte) *CertifiedStage {
+	if len(raw) == 0 || len(raw) > maxPrepareCompanionSize {
+		return nil
+	}
 	f, err := handoffview.DecodeFreezeV5(raw)
 	if err != nil {
 		return nil
 	}
-	return &CertifiedStage{Certificate: f.Certificate, KReadiness: f.RuleSupport.KReadiness}
+	return &CertifiedStage{Certificate: f.Certificate, KReadiness: f.RuleSupport.KReadiness, Fresh: f.RuleSupport.Fresh, Witness: f.Witness}
 }
