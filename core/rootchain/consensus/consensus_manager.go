@@ -265,11 +265,6 @@ func NewConsensusManager(
 		return nil, errors.New("profile 2 recovery requires verified trust history")
 	}
 
-	// before anything reads or writes the database: every start, also one that installs or recovers an epoch, comes through here
-	if err := bindSigningRule(rcDB, trustBaseStore, optional.Q3); err != nil {
-		return nil, err
-	}
-
 	cParams := optional.Params
 	minRoundLen := cParams.BlockRate / 2
 	if target := optional.TargetBlockInterval; optional.TargetBlockIntervalSet {
@@ -283,6 +278,11 @@ func NewConsensusManager(
 		return nil, fmt.Errorf("creating Pacemaker: %w", err)
 	}
 	log := observe.RoundLogger(pm.GetCurrentRound)
+
+	// before anything reads or writes the database: every start, also one that installs or recovers an epoch, comes through here
+	if err := bindSigningRule(rcDB, trustBaseStore, optional.Q3); err != nil {
+		return nil, err
+	}
 
 	// The EVM shard's configuration is derived from committed handoff history.
 	// Reconcile it before the block tree rebuilds trust bases, before the frontier
