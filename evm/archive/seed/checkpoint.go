@@ -133,15 +133,9 @@ func checkpointStateFile(path string) (string, bool) {
 	return name, true
 }
 
-// verifyCheckpointEvidence checks the evidence of a checkpoint against the deployment's pinned protocol tuple; the zero tuple is the
-// UTB tuple of the genesis (q3format.Q3ConfigUTB), as for a deployment that pins none.
+// verifyCheckpointEvidence checks the evidence of a checkpoint under the deployment's protocol tuple: the pinned one, or with the zero tuple the
+// one the checkpoint's activation history names (HistoryProtocol).
 func verifyCheckpointEvidence(raw []byte, m *Manifest, files map[string][]byte, pins Pins, genesis *types.RootTrustBaseV1, protocol q3format.ProtocolConfig) (*Verified, *RestorePin, error) {
-	if protocol == (q3format.ProtocolConfig{}) {
-		var err error
-		if protocol, err = q3format.ConfigOf(genesis, q3format.Q3ConfigUTB); err != nil {
-			return nil, nil, err
-		}
-	}
 	v, err := verifyEvidence(raw, m, m.Files[:m.evidenceCount()], files, pins)
 	if err != nil {
 		return nil, nil, err

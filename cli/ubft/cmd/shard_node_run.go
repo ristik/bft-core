@@ -1021,7 +1021,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					if err != nil {
 						return err
 					}
-					return checkCertifiedBasePin(ctx, basePinCheck{Genesis: trustBases[0], UTB: flags.UTBGenesisFile != "", Shard: shard, UC: restoreUC, TR: restoreTR,
+					return checkCertifiedBasePin(ctx, basePinCheck{Genesis: trustBases[0], Protocol: protocol, Shard: shard, UC: restoreUC, TR: restoreTR,
 						BodyID: flags.RestoreTrustBodyID, Limits: archivewiring.PinLimits{MemberCeiling: q3MemberCeiling(flags), Fence: gateCheckpoint(activationGate)}, Client: adapter, Origin: [32]byte(origin.BlockHash()),
 						Self: peer.ID(), Boot: bootNodes, Sources: baseHistorySources(followSources, flags.ArchiveReplicas),
 						Fetch: func(ctx context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {

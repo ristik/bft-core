@@ -31,19 +31,20 @@ func restoreRequestMismatch(flags *shardNodeRunFlags, checkpoint configuredprogr
 // basePinCheck is everything the pin of a fresh certified base is checked with before the request is written.
 type basePinCheck struct {
 	Genesis *types.RootTrustBaseV1
-	UTB     bool
-	Shard   archivewiring.PinShard
-	UC      *types.UnicityCertificate
-	TR      *certification.TechnicalRecord
-	BodyID  string // --trust-body-id
-	Limits  archivewiring.PinLimits
-	Client  baseCheckClient
-	Origin  [32]byte // the execution genesis block
-	Self    libp2ppeer.ID
-	Boot    []libp2ppeer.AddrInfo
-	Sources []libp2ppeer.ID // follow sources and archive replicas, beside the verified shard validators
-	Fetch   func(ctx context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error)
-	Log     *slog.Logger
+	// Protocol is the deployment's protocol tuple, the one the node runs with (pinnedProtocol).
+	Protocol q3format.ProtocolConfig
+	Shard    archivewiring.PinShard
+	UC       *types.UnicityCertificate
+	TR       *certification.TechnicalRecord
+	BodyID   string // --trust-body-id
+	Limits   archivewiring.PinLimits
+	Client   baseCheckClient
+	Origin   [32]byte // the execution genesis block
+	Self     libp2ppeer.ID
+	Boot     []libp2ppeer.AddrInfo
+	Sources  []libp2ppeer.ID // follow sources and archive replicas, beside the verified shard validators
+	Fetch    func(ctx context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error)
+	Log      *slog.Logger
 }
 
 // baseCheckClient is what the check of a pin asks the execution client. Production supplies *engineapi.Adapter.
@@ -81,7 +82,7 @@ func checkCertifiedBasePin(ctx context.Context, c basePinCheck) error {
 	if err != nil {
 		return fmt.Errorf("--trust-body-id: %w", err)
 	}
-	history, err := archivewiring.NewPinHistory(c.Genesis, c.UTB, c.Shard, c.Limits)
+	history, err := archivewiring.NewPinHistory(c.Genesis, c.Protocol, c.Shard, c.Limits)
 	if err != nil {
 		return fmt.Errorf("certified base history: %w", err)
 	}

@@ -1,0 +1,268 @@
+package seed
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-go-base/types"
+
+	"github.com/unicitynetwork/bft-core/core/archive"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
+	q3active "github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	utb "github.com/unicitynetwork/bft-core/core/trustbase"
+	testcertificates "github.com/unicitynetwork/bft-core/internal/testutils/certificates"
+	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
+	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
+)
+
+// activatedChain is a UTB deployment one activation in: its genesis, the signed trust-base history through epoch 2 and the activation bundle of
+// epoch 2. newRevisionFourChain is one of protocol revision 4 (q3format.Q3ConfigDerived), newLegacyChain one of the committing-vote rule
+// (q3format.Q3ConfigUTB), the tuple of a deployment that pins none.
+type activatedChain struct {
+	f          *q3fixture.Fixture
+	utbRaw     []byte
+	bundle     *types.TrustBaseBundle
+	genesisID  [types.TrustBaseV2IDLen]byte
+	tipID      [types.TrustBaseV2IDLen]byte
+	activation []byte
+}
+
+func newRevisionFourChain(t *testing.T) *activatedChain {
+	t.Helper()
+	c := newActivatedChain(t, q3fixture.Options{Derived: true})
+	require.True(t, c.f.Protocol().Derived())
+	return c
+}
+
+func newLegacyChain(t *testing.T) *activatedChain {
+	t.Helper()
+	c := newActivatedChain(t, q3fixture.Options{UTB: true})
+	require.Equal(t, c.tuple(t, q3format.Q3ConfigUTB), c.f.Protocol())
+	return c
+}
+
+func newActivatedChain(t *testing.T, o q3fixture.Options) *activatedChain {
+	t.Helper()
+	f := q3fixture.New(t, o)
+	genesis, err := utb.BuildUnsigned(nil, utb.FromProjection(f.Old))
+	require.NoError(t, err)
+	genesisRaw, err := genesis.MarshalCBOR()
+	require.NoError(t, err)
+	endorsed := f.Proof.CommitQC.UTB
+	if f.Proof.Endorsement != nil { // the final rule endorses in the certificate after the commit
+		endorsed = f.Proof.Endorsement.UTB
+	}
+	successorRaw, err := utb.Signed(endorsed.Unsigned, endorsed.Signatures)
+	require.NoError(t, err)
+	utbRaw, err := types.EncodeTrustBaseBundle([][]byte{genesisRaw, successorRaw})
+	require.NoError(t, err)
+	bundle, err := types.DecodeTrustBaseBundle(utbRaw, types.TrustBaseLimits{MaxBytes: len(utbRaw), MaxEntries: 8})
+	require.NoError(t, err)
+	activation, err := q3active.EncodeBundle(q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot, Candidate: f.Candidate})
+	require.NoError(t, err)
+	c := &activatedChain{f: f, utbRaw: utbRaw, bundle: bundle, activation: activation}
+	c.genesisID, err = genesis.EntryID()
+	require.NoError(t, err)
+	c.tipID, err = bundle.Tip().EntryID()
+	require.NoError(t, err)
+	return c
+}
+
+// checkpoint is the EVM shard's block `height`, certified in root epoch 2 by the successor committee.
+func (c *activatedChain) checkpoint(t *testing.T, height uint64) (*Manifest, map[string][]byte) {
+	t.Helper()
+	header := checkpointHeader(height)
+	raw, err := rlp.EncodeToBytes(header)
+	require.NoError(t, err)
+	conf := c.f.ShardConf
+	ir := &types.InputRecord{Version: 1, RoundNumber: height, Epoch: conf.Epoch, PreviousHash: bytes.Repeat([]byte{3}, 32), Hash: header.Root.Bytes(),
+		BlockHash: header.Hash().Bytes(), SummaryValue: []byte{}, Timestamp: testcertificates.SealTimestamp}
+	tr := certifiedchain.Technical(height)
+	tr.Epoch = conf.Epoch
+	trHash, err := tr.Hash()
+	require.NoError(t, err)
+	uc := testcertificates.CreateUnicityCertificate(t, c.f.NewNodes[0].Signer, ir, conf, 20+height, bytes.Repeat([]byte{0xb0}, 32), trHash)
+	uc.UnicitySeal.Epoch, uc.UnicitySeal.NetworkID, uc.UnicitySeal.Signatures = 2, conf.NetworkID, nil
+	for _, n := range c.f.NewNodes {
+		require.NoError(t, uc.UnicitySeal.Sign(n.PeerConf.ID.String(), n.Signer))
+	}
+	ucRaw, err := types.Cbor.Marshal(uc)
+	require.NoError(t, err)
+	trRaw, err := types.Cbor.Marshal(tr)
+	require.NoError(t, err)
+	evidence, err := (archive.BaseEvidence{Header: raw, RootInput: []byte("root input"), UC: ucRaw, TR: trRaw}).Encode()
+	require.NoError(t, err)
+	m, files := assemble(c.bundle, c.tipID, c.utbRaw, ucRaw, trRaw, uc, c.genesisID, time.Unix(1, 0))
+	m.Format = CheckpointFormat
+	m.ExecutionCheckpoint = &ExecutionCheckpoint{Height: height}
+	for _, f := range []struct {
+		name string
+		data []byte
+	}{
+		{CheckpointEvidence, evidence}, {activationName(2), c.activation},
+		{"state/manifest.json", []byte("opaque execution manifest")}, {"state/state-00000000.bin", []byte("opaque state")},
+	} {
+		m.Files = append(m.Files, File{Name: f.name, Size: int64(len(f.data)), SHA256: sum(f.data)})
+		files[f.name] = f.data
+	}
+	return m, files
+}
+
+func (c *activatedChain) options() CheckpointOptions {
+	return CheckpointOptions{Pins: Pins{GenesisID: c.genesisID, ShardConf: c.f.ShardConf}, Genesis: c.f.Old}
+}
+
+func (c *activatedChain) tuple(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig) q3format.ProtocolConfig {
+	t.Helper()
+	cfg, err := q3format.ConfigOf(c.f.Old, tuple)
+	require.NoError(t, err)
+	return cfg
+}
+
+// A checkpoint of a revision-4 deployment verifies under the tuple its activation history names, without a pin and with the right one; a pin of
+// another tuple is refused, never replaced.
+func TestARevisionFourCheckpointIsVerifiedUnderTheTupleItsHistoryNames(t *testing.T) {
+	c := newRevisionFourChain(t)
+	m, files := c.checkpoint(t, 3)
+	raw, err := m.Encode()
+	require.NoError(t, err)
+	derived := c.f.Protocol()
+	for name, pinned := range map[string]q3format.ProtocolConfig{"no pin": {}, "the deployment's pin": derived} {
+		_, pin, err := verifyCheckpointEvidence(raw, m, files, c.options().Pins, c.f.Old, pinned)
+		require.NoError(t, err, name)
+		require.Equal(t, derived, pin.Protocol, name)
+		require.EqualValues(t, 2, pin.RootEpoch, name)
+		require.Equal(t, c.f.History.Tip().BodyID(), pin.BodyID, name)
+	}
+	for name, tuple := range map[string]func(uint64, [32]byte) q3format.ProtocolConfig{
+		"the committing-vote rule": q3format.Q3ConfigUTB, "the final rule of revision 3": q3format.Q3ConfigUTBFinal,
+	} {
+		_, _, err := verifyCheckpointEvidence(raw, m, files, c.options().Pins, c.f.Old, c.tuple(t, tuple))
+		require.ErrorContains(t, err, "the deployment pins", name)
+	}
+	// an epoch-1 checkpoint has no history to name a tuple, and verifies as before
+	m1, files1, opt1 := checkpointFixture(t, 3)
+	raw1, err := m1.Encode()
+	require.NoError(t, err)
+	_, pin, err := verifyCheckpointEvidence(raw1, m1, files1, opt1.Pins, opt1.Genesis, opt1.Protocol)
+	require.NoError(t, err)
+	require.True(t, pin.Protocol.UTB())
+}
+
+// The tuple a history names must be one this binary knows for the genesis.
+func TestHistoryProtocolRefusesAnUnknownTuple(t *testing.T) {
+	c := newRevisionFourChain(t)
+	got, err := HistoryProtocol(c.f.Old, q3format.ProtocolConfig{}, [][]byte{c.activation})
+	require.NoError(t, err)
+	require.Equal(t, c.f.Protocol(), got)
+	env := c.f.Envelope
+	env.Links = append([]q3format.Link(nil), env.Links...)
+	env.Links[len(env.Links)-1].Body.Config = c.tuple(t, q3format.Q3Config)
+	envRaw, err := env.Encode()
+	require.NoError(t, err)
+	changed, err := q3active.EncodeBundle(q3active.Bundle{Envelope: envRaw, Snapshot: c.f.Snapshot})
+	require.NoError(t, err)
+	_, err = HistoryProtocol(c.f.Old, q3format.ProtocolConfig{}, [][]byte{changed})
+	require.ErrorContains(t, err, "no UTB tuple this binary knows")
+}
+
+// The checkpoint path of a deployment after its first activation: `seed publish` from a replica's archive, `seed fetch --checkpoint` from the
+// published catalog and `seed restore-pin --checkpoint` of the fetched directory. Each step verifies without a pin and with the deployment's own,
+// and refuses the pin of another tuple before it writes anything: for revision 4 and for the committing-vote rule a deployment that pins none runs.
+func TestACheckpointAfterTheFirstActivationIsPublishedFetchedAndRestored(t *testing.T) {
+	for name, c := range map[string]*activatedChain{"revision 4": newRevisionFourChain(t), "committing-vote rule": newLegacyChain(t)} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			wrong := c.tuple(t, q3format.Q3ConfigUTBFinal)
+			opt := c.options()
+			opt.MaxBytes = 1 << 20
+			pinned := opt
+			pinned.Protocol = c.f.Protocol()
+			misPinned := opt
+			misPinned.Protocol = wrong
+
+			// publish
+			in, export, exports := c.replica(t)
+			out := filepath.Join(t.TempDir(), "catalog")
+			_, err := PublishCheckpoint(ctx, in, misPinned, 2, out, 1, export)
+			require.ErrorContains(t, err, "the deployment pins")
+			require.Zero(t, *exports, "a refused pin exports nothing")
+			published, err := PublishCheckpoint(ctx, in, opt, 2, out, 1, export)
+			require.NoError(t, err)
+			require.Equal(t, c.f.Protocol(), published.Pin.Protocol)
+			require.EqualValues(t, 2, published.Manifest.Checkpoint.RootEpoch)
+			_, err = PublishCheckpoint(ctx, in, pinned, 2, out, 1, export)
+			require.NoError(t, err)
+
+			// fetch
+			server := httptest.NewServer(http.FileServer(http.Dir(out)))
+			t.Cleanup(server.Close)
+			_, err = FetchCheckpoint(ctx, server.URL, filepath.Join(t.TempDir(), "seed"), misPinned)
+			require.ErrorContains(t, err, "the deployment pins")
+			dir := filepath.Join(t.TempDir(), "seed")
+			fetched, err := FetchCheckpoint(ctx, server.URL, dir, pinned)
+			require.NoError(t, err)
+			require.Equal(t, published.ManifestDigest, fetched.ManifestDigest)
+			_, err = FetchCheckpoint(ctx, server.URL, filepath.Join(t.TempDir(), "seed"), opt)
+			require.NoError(t, err)
+
+			// restore
+			_, err = ReadCheckpointPin(dir, misPinned)
+			require.ErrorContains(t, err, "the deployment pins")
+			for _, o := range []CheckpointOptions{opt, pinned} {
+				restored, err := ReadCheckpointPin(dir, o)
+				require.NoError(t, err)
+				require.Equal(t, c.f.Protocol(), restored.Pin.Protocol)
+				require.EqualValues(t, 2, restored.Pin.RootEpoch)
+				require.Equal(t, c.f.History.Tip().BodyID(), restored.Pin.BodyID)
+				require.Equal(t, published.Pin.UC, restored.Pin.UC)
+			}
+		})
+	}
+}
+
+// replica is the archive of a following replica that holds blocks 1 and 2, certified in epoch 2, and the activation bundle of epoch 2, with the
+// export input and an export that counts its calls.
+func (c *activatedChain) replica(t *testing.T) (ExportInput, func(context.Context, uint64, string, *os.File) error, *int) {
+	t.Helper()
+	archiveDir := filepath.Join(t.TempDir(), "archive")
+	store, err := archive.Open(archiveDir)
+	require.NoError(t, err)
+	var context0 archive.Context
+	for height := uint64(1); height <= 2; height++ {
+		m, files := c.checkpoint(t, height)
+		q := archive.Request{Context: archive.Context{
+			NetworkID: types.NetworkID(m.Network.NetworkID), PartitionID: types.PartitionID(m.Checkpoint.PartitionID),
+			RootEpoch: m.Checkpoint.RootEpoch, ExecutionIdentity: []byte("fixture"),
+			FullShardConfHash: [32]byte{1}, RegistryAddress: [20]byte{2}, RegistryCodeHash: [32]byte{3},
+			GenesisCommitment: [32]byte{4}, EVMGenesisHash: [32]byte{5},
+		}, BlockHash: common.HexToHash(m.Checkpoint.BlockHash)}
+		evidence, err := archive.DecodeBaseEvidence(files[CheckpointEvidence])
+		require.NoError(t, err)
+		require.NoError(t, store.Put(q, &archive.Record{Header: evidence.Header, Body: []byte("b"), CanonicalRootInput: evidence.RootInput,
+			OriginalUC: evidence.UC, OriginalTR: evidence.TR, ResultingUC: files[TipUCFile], ResultingTR: files[TipTRFile], Companion: []byte("c")}))
+		context0 = q.Context
+	}
+	_, err = store.PutBundle(archive.BundleRequest{Context: context0, Epoch: 2}, c.activation, nil)
+	require.NoError(t, err)
+	in := ExportInput{GenesisID: c.genesisID, UTBBundle: c.utbRaw, ArchiveDir: archiveDir, Now: time.Unix(1, 0),
+		Ureth: func(height uint64, hash string) (*UrethRef, error) {
+			return &UrethRef{HeadNumber: height, HeadHash: hash}, nil
+		}}
+	exports := new(int)
+	export := func(_ context.Context, _ uint64, path string, _ *os.File) error {
+		*exports++
+		require.NoError(t, os.Mkdir(path, 0o700))
+		return os.WriteFile(filepath.Join(path, ManifestName), []byte("opaque"), 0o600)
+	}
+	return in, export, exports
+}
