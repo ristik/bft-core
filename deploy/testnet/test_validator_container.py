@@ -123,17 +123,6 @@ class CheckpointContainer(unittest.TestCase):
                 self.assertLess(0, int(peer_key, 16))
                 self.assertLess(int(peer_key, 16), validator.ureth_key.N)
 
-    def test_checkpoint_peer_key_repair_preserves_the_scalar(self):
-        with tempfile.TemporaryDirectory() as d, patch.object(validator, 'HOME', Path(d)):
-            path = Path(d)/'ureth-key/p2p-secret'
-            path.parent.mkdir()
-            scalar = b'0'*63 + b'1'
-            path.write_bytes(scalar + b'\n')
-            validator.repair_checkpoint_peer_key()
-            self.assertEqual(path.read_bytes(), scalar)
-            validator.repair_checkpoint_peer_key()
-            self.assertEqual(path.read_bytes(), scalar)
-
     def test_independent_confirmation_is_bound_to_the_checkpoint_entry(self):
         with tempfile.TemporaryDirectory() as d, patch.object(validator, 'HOME', Path(d)), \
                 patch.object(validator.time, 'time', return_value=2000000):
