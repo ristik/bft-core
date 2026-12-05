@@ -20,6 +20,7 @@ import (
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -234,17 +235,11 @@ func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
 func TestAnInstallRestartOfAllVotersStillInstalls(t *testing.T) {
 	fetch := &peerFetch{replicas: map[peer.ID]*q3Replica{}}
 	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true, Weights: []uint64{1, 1, 1, 1}})
-	certified, commit := headCertificate(t, f), f.Snapshot.CommitQc
-	// the head as a root that executed it holds it, which another one can recover from
-	f.Snapshot.Qc, f.Snapshot.Block.Author, f.Snapshot.Block.Timestamp = certified, f.OldNodes[0].PeerConf.ID.String(), commit.LedgerCommitInfo.Timestamp
-	f.Snapshot.Block.Qc = oldCertificate(t, f, f.CommitSealRound-1, bytes.Repeat([]byte{9}, 32))
-	const holder = 0
-	c := newQ3LiveFrom(t, f, func(i int, r *q3Replica) {
+	c := committedWithoutEndorsement(t, f, func(i int, r *q3Replica) {
 		r.tune = func(p *Parameters) { p.LocalTimeout = time.Second }
 		r.switchFor = func(r *q3Replica) EpochSwitch {
 			return &Q3EpochSwitch{Runtime: r.rt, Bundle: liveEvidence(r), Fetch: fetch.fetch}
 		}
-		r.noCheckpoint = i != holder
 		fetch.replicas[r.id()] = r
 	})
 	old := slices.DeleteFunc([]int{0, 1, 2, 3}, func(i int) bool { return i == joinerIndex })
@@ -253,19 +248,13 @@ func TestAnInstallRestartOfAllVotersStillInstalls(t *testing.T) {
 	c.offline.Store(f.OldNodes[gone].PeerConf.ID, struct{}{})
 	ctx := context.Background()
 	id := f.Body.Identity()
-	h := c.replicas[holder]
-	_, err := h.manager.blockStore().Add(&drctypes.BlockData{Version: 3, Author: h.id().String(), Round: commit.GetRound(), Epoch: 1, Timestamp: commit.VoteInfo.Timestamp,
-		Qc: certified, Payload: &drctypes.Payload{Version: 3}}, nil)
-	require.NoError(t, err)
-	_, err = h.manager.blockStore().ProcessQc(commit)
-	require.NoError(t, err)
 	for _, i := range old {
 		r := c.replicas[i]
 		require.NoError(t, r.db.StoreHandoffBody(id[:], f.Body.Encode())) // the Freeze it executed retained it
 		require.NoError(t, r.rt.Recover(ctx))
 		_, _, _, err := r.manager.Q3ActivationEvidence(2)
 		require.ErrorIs(t, err, ErrQ3EvidenceAbsent)
-		require.Equal(t, i == holder, errors.Is(err, handoff.ErrNotEndorsed))
+		require.Equal(t, i == committedHolder, errors.Is(err, handoff.ErrNotEndorsed))
 		require.True(t, r.manager.EndorsesNextEpoch(), "so the start resumes the old epoch")
 		r.manager.AwaitEpoch(2)
 	}
@@ -275,5 +264,70 @@ func TestAnInstallRestartOfAllVotersStillInstalls(t *testing.T) {
 	}
 	for _, i := range old {
 		requireSwitched(t, c.replicas[i])
+	}
+}
+
+// committedHolder is the root of committedWithoutEndorsement that has received the certificate that commits the handoff.
+const committedHolder = 0
+
+// committedWithoutEndorsement is a live cluster of the fixture's old roots, not started, in which only committedHolder has committed the handoff, with no
+// endorsement yet. The others have no checkpoint.
+func committedWithoutEndorsement(t *testing.T, f *q3fixture.Fixture, configure func(int, *q3Replica)) *q3Live {
+	t.Helper()
+	certified, commit := headCertificate(t, f), f.Snapshot.CommitQc
+	// the head as a root that executed it holds it, which another one can recover from
+	f.Snapshot.Qc, f.Snapshot.Block.Author, f.Snapshot.Block.Timestamp = certified, f.OldNodes[0].PeerConf.ID.String(), commit.LedgerCommitInfo.Timestamp
+	f.Snapshot.Block.Qc = oldCertificate(t, f, f.CommitSealRound-1, bytes.Repeat([]byte{9}, 32))
+	c := newQ3LiveFrom(t, f, func(i int, r *q3Replica) {
+		r.noCheckpoint = i != committedHolder
+		configure(i, r)
+	})
+	h := c.replicas[committedHolder]
+	_, err := h.manager.blockStore().Add(&drctypes.BlockData{Version: 3, Author: h.id().String(), Round: commit.GetRound(), Epoch: 1, Timestamp: commit.VoteInfo.Timestamp,
+		Qc: certified, Payload: &drctypes.Payload{Version: 3}}, nil)
+	require.NoError(t, err)
+	_, err = h.manager.blockStore().ProcessQc(commit)
+	require.NoError(t, err)
+	return c
+}
+
+// unreadableEndorsement is a root store whose retained endorsement cannot be read.
+type unreadableEndorsement struct{ storage.BoltDB }
+
+func (unreadableEndorsement) HandoffEndorsement(uint64) ([]byte, error) {
+	return nil, errors.New("disk read failed")
+}
+
+// A voter whose own endorsement certificate cannot be read is not a voter that lacks one: its store is at fault, so its start does not go on in the old
+// epoch, it waits for a peer's package and then stops. An absent one still lets it go on, and so does one that is read and does not verify.
+func TestAnUnreadableEndorsementIsNotAMissingOne(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		wrap   func(storage.BoltDB) PersistentStore
+		stored []byte
+		absent bool
+	}{
+		"absent":                             {absent: true},
+		"a read that fails":                  {wrap: func(db storage.BoltDB) PersistentStore { return unreadableEndorsement{db} }},
+		"a certificate that does not decode": {stored: []byte("not a certificate")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := q3fixture.New(t, q3fixture.Options{UTBFinal: true, Weights: []uint64{1, 1, 1, 1}})
+			c := committedWithoutEndorsement(t, f, func(i int, r *q3Replica) {
+				if i == committedHolder && tc.wrap != nil {
+					r.wrapStore = tc.wrap
+				}
+			})
+			r := c.replicas[committedHolder]
+			if tc.stored != nil {
+				require.NoError(t, r.db.StoreHandoffEndorsement(2, tc.stored))
+			}
+			require.NoError(t, r.rt.Recover(ctx))
+			require.True(t, r.manager.EndorsesNextEpoch(), "premise: a voter of the installed epoch")
+			_, _, _, err := r.manager.Q3ActivationEvidence(2)
+			require.ErrorIs(t, err, ErrNoQ3Evidence)
+			require.Equal(t, tc.absent, errors.Is(err, handoff.ErrNotEndorsed), "%v", err)
+			require.Equal(t, tc.absent, errors.Is(err, ErrQ3EvidenceAbsent), "%v", err)
+		})
 	}
 }
