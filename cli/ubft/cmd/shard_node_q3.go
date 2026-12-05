@@ -56,15 +56,23 @@ func authenticateQ3Candidate(entry q3format.Entry, r handoffstate.OrderedHandoff
 // epoch" is installing everything the shard needs from it (the shard configuration of the activated assignment, the execution transition,
 // the terminal certificate, the current root epoch), each derived only from what this node's runtime has verified. Its state is volatile,
 // so it is also the journal's restorer: after a restart every finished activation is applied again, in epoch order, before it is checked.
+//
+// check is the part of verify that only looks at the activation. The runtime runs it before the journal stores the activation, so one that this
+// node would refuse is never stored, and the next source is asked.
 type shardQ3Sink struct {
-	verify func(ctx context.Context, entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) error
-	holds  func(epoch uint64) bool
+	check, verify func(ctx context.Context, entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) error
+	holds         func(epoch uint64) bool
 }
 
 var (
 	_ q3active.RootSink     = (*shardQ3Sink)(nil)
 	_ q3active.RootRestorer = (*shardQ3Sink)(nil)
+	_ q3active.RootChecker  = (*shardQ3Sink)(nil)
 )
+
+func (s *shardQ3Sink) CheckVerifiedEpoch(entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) error {
+	return s.check(context.Background(), entry, proof, head, candidate)
+}
 
 func (s *shardQ3Sink) InstallVerifiedEpoch(entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) (*rctypes.EpochAnchor, error) {
 	if err := s.verify(context.Background(), entry, proof, head, candidate); err != nil {
@@ -124,6 +132,8 @@ type shardQ3Installer struct {
 	Trust   func(ctx context.Context, epoch uint64) (*types.RootTrustBaseV1, error)
 	Signing func(epoch uint64) (votesig.Config, error)
 
+	// CheckTerminal authenticates the terminal certificate and stores nothing; Terminal authenticates it again and keeps it.
+	CheckTerminal        func(ctx context.Context, verified handoffdelivery.Verified) error
 	Terminal             func(ctx context.Context, verified handoffdelivery.Verified) error
 	Transition           func(view handoffdelivery.Bundle, verified handoffdelivery.Verified, newEpoch uint64) error
 	InstallAssignment    func(view handoffdelivery.Bundle, step handoff.AssignmentStep) error
@@ -136,11 +146,26 @@ type shardQ3Installer struct {
 	confByEpoch map[uint64][]byte
 }
 
-// Apply installs one verified activation.
-func (i *shardQ3Installer) Apply(ctx context.Context, entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) error {
+// checkedShardEpoch is what check established and Apply installs from.
+type checkedShardEpoch struct {
+	newEpoch   uint64
+	nextConf   []byte
+	verified   handoffdelivery.Verified
+	view       handoffdelivery.Bundle
+	step       handoff.AssignmentStep
+	transition []byte
+}
+
+// Check runs every check of Apply that needs only the activation and what this node has installed before it. It changes nothing.
+func (i *shardQ3Installer) Check(ctx context.Context, entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) error {
+	_, err := i.check(ctx, entry, proof, head, candidate)
+	return err
+}
+
+func (i *shardQ3Installer) check(ctx context.Context, entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) (checkedShardEpoch, error) {
 	verifiedRecord, g, ok := entry.Handoff()
 	if !ok || entry.Epoch() == 0 {
-		return ErrQ3ShardEpoch
+		return checkedShardEpoch{}, ErrQ3ShardEpoch
 	}
 	if i.confByEpoch == nil {
 		i.confByEpoch = map[uint64][]byte{i.AnchorEpoch: bytes.Clone(i.AnchorConf)}
@@ -148,79 +173,91 @@ func (i *shardQ3Installer) Apply(ctx context.Context, entry q3format.Entry, proo
 	newEpoch, oldEpoch := entry.Epoch(), entry.Epoch()-1
 	activeConf, ok := i.confByEpoch[oldEpoch]
 	if !ok {
-		return fmt.Errorf("%w: no configuration is known for epoch %d", ErrQ3ShardEpoch, oldEpoch)
+		return checkedShardEpoch{}, fmt.Errorf("%w: no configuration is known for epoch %d", ErrQ3ShardEpoch, oldEpoch)
 	}
 	// the old committee's commit is verified once more under its own epoch's keys, weights and scheme, and the checkpoint against it: the
 	// installer depends on nothing another component checked
 	old, err := i.Trust(ctx, oldEpoch)
 	if err != nil {
-		return err
+		return checkedShardEpoch{}, err
 	}
 	oldSigning, err := i.Signing(oldEpoch)
 	if err != nil {
-		return err
+		return checkedShardEpoch{}, err
 	}
-	rec, err := handoff.VerifyOldCommitProofSigning(proof, old, oldSigning)
+	rec, _, err := handoff.VerifyActivationProof(proof, old, oldSigning)
 	if err != nil || !bytes.Equal(rec.RecordID[:], verifiedRecord.RecordID) {
-		return fmt.Errorf("%w: the proof is not the one that activated epoch %d", ErrQ3ShardEpoch, newEpoch)
+		return checkedShardEpoch{}, fmt.Errorf("%w: the proof is not the one that activated epoch %d", ErrQ3ShardEpoch, newEpoch)
 	}
 	target, err := handoffdelivery.VerifySnapshot(proof, rec, head, i.Partition, i.Shard, activeConf)
 	if err != nil {
-		return err
+		return checkedShardEpoch{}, err
 	}
 	if err := authenticateQ3Candidate(entry, proof.Record, candidate); err != nil {
-		return err
+		return checkedShardEpoch{}, err
 	}
 	nextConf, err := q3NextConf(activeConf, proof, candidate)
 	if err != nil {
-		return err
+		return checkedShardEpoch{}, err
 	}
 	if have, seen := i.confByEpoch[newEpoch]; seen && !bytes.Equal(have, nextConf) {
-		return fmt.Errorf("%w: epoch %d was installed with another configuration", ErrQ3ShardEpoch, newEpoch)
+		return checkedShardEpoch{}, fmt.Errorf("%w: epoch %d was installed with another configuration", ErrQ3ShardEpoch, newEpoch)
 	}
 	verified := handoffdelivery.Verified{Genesis: g, Record: rec, Shard: target, NextConfHash: nextConf}
 	view := handoffdelivery.Bundle{Proof: proof, Snapshot: head, Candidate: candidate}
 	if err := checkTerminalCertificate(view, verified); err != nil {
-		return err
+		return checkedShardEpoch{}, err
 	}
-	if i.Begin != nil {
-		if err := i.Begin(newEpoch); err != nil {
-			return err
-		}
-	}
-	if err := i.Terminal(ctx, verified); err != nil {
-		return err
-	}
-	if err := i.Transition(view, verified, newEpoch); err != nil {
-		return err
+	if err := i.CheckTerminal(ctx, verified); err != nil {
+		return checkedShardEpoch{}, err
 	}
 	step, err := assignmentbundle.AssignmentStepOf(view, verified)
 	if err != nil {
-		return err
-	}
-	if err := i.InstallAssignment(view, step); err != nil {
-		return err
-	}
-	if err := i.NoteJoiner(view, step); err != nil {
-		return err
+		return checkedShardEpoch{}, err
 	}
 	transition, err := handoff.BuildTransition(proof.Record, proof.Control.FrozenParent, g.Epoch, g.ID(), verified.Shard.IRTR, step)
 	if err != nil {
-		return err
+		return checkedShardEpoch{}, err
 	}
 	raw, err := transition.Encode()
 	if err != nil {
+		return checkedShardEpoch{}, err
+	}
+	return checkedShardEpoch{newEpoch: newEpoch, nextConf: nextConf, verified: verified, view: view, step: step, transition: raw}, nil
+}
+
+// Apply installs one verified activation.
+func (i *shardQ3Installer) Apply(ctx context.Context, entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) error {
+	c, err := i.check(ctx, entry, proof, head, candidate)
+	if err != nil {
 		return err
 	}
-	if err := i.InstallEVMTransition(raw); err != nil {
+	if i.Begin != nil {
+		if err := i.Begin(c.newEpoch); err != nil {
+			return err
+		}
+	}
+	if err := i.Terminal(ctx, c.verified); err != nil {
 		return err
 	}
-	i.confByEpoch[newEpoch] = nextConf
-	if err := i.Activate(newEpoch); err != nil {
+	if err := i.Transition(c.view, c.verified, c.newEpoch); err != nil {
+		return err
+	}
+	if err := i.InstallAssignment(c.view, c.step); err != nil {
+		return err
+	}
+	if err := i.NoteJoiner(c.view, c.step); err != nil {
+		return err
+	}
+	if err := i.InstallEVMTransition(c.transition); err != nil {
+		return err
+	}
+	i.confByEpoch[c.newEpoch] = c.nextConf
+	if err := i.Activate(c.newEpoch); err != nil {
 		return err
 	}
 	if i.Log != nil {
-		i.Log(newEpoch)
+		i.Log(c.newEpoch)
 	}
 	return nil
 }

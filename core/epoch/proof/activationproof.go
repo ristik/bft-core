@@ -67,8 +67,21 @@ func NewLineage(genesis *types.RootTrustBaseV1, utb bool) (*Lineage, error) {
 	return &Lineage{hist: h, prevHash: bytes.Clone(genesis.PreviousEntryHash)}, nil
 }
 
+// NewUTBFinalLineage is NewLineage for a UTB chain whose epochs endorse the successor entry only once the handoff is final (vote codec 4, #1493).
+func NewUTBFinalLineage(genesis *types.RootTrustBaseV1) (*Lineage, error) {
+	l, err := NewLineage(genesis, true)
+	if err != nil {
+		return nil, err
+	}
+	l.hist = l.hist.WithUTBFinalGenesis()
+	return l, nil
+}
+
 // Tip is the last epoch the lineage holds.
 func (l *Lineage) Tip() uint64 { return l.hist.Tip().Epoch() }
+
+// UTBFinal says that the pinned chain endorses the successor entry only once the handoff is final (NewUTBFinalLineage).
+func (l *Lineage) UTBFinal() bool { return l.hist.UTBFinal() }
 
 // History is the verified history through the lineage's tip. It is immutable.
 func (l *Lineage) History() *q3format.History { return l.hist }
@@ -207,7 +220,7 @@ func ShardTransition(prev *Lineage, step Step, partition types.PartitionID, shar
 	if err != nil {
 		return Transition{}, errors.Join(ErrLineage, err)
 	}
-	rec, err := handoff.VerifyOldCommitProofSigning(step.Proof, old, oldSigning)
+	rec, _, err := handoff.VerifyActivationProof(step.Proof, old, oldSigning)
 	if err != nil || !bytes.Equal(rec.RecordID[:], verified.RecordID) {
 		return Transition{}, fmt.Errorf("%w: the proof is not the one that activated epoch %d", ErrLineage, step.Epoch)
 	}

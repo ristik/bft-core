@@ -201,8 +201,19 @@ func WithPendingJoinChainID(chainID uint64) Option {
 // WithLineage pins the authority's root lineage to the deployment's genesis root trust base (utb: the chain is a UTB chain). The
 // authority then advances by AdvanceWithProof, verifying every activation itself from this pin.
 func WithLineage(genesis *types.RootTrustBaseV1, utb bool) Option {
+	return withLineage(func() (*activationproof.Lineage, error) { return activationproof.NewLineage(genesis, utb) })
+}
+
+// WithUTBFinalLineage is WithLineage for a UTB chain that endorses final handoffs (#1493). Such an authority moves to another epoch only by AdvanceWithProof,
+// which checks both proofs of the activation: it has no operator-trusted advance, not even as a recovery policy, and it signs in an epoch only once its own
+// lineage holds that epoch.
+func WithUTBFinalLineage(genesis *types.RootTrustBaseV1) Option {
+	return withLineage(func() (*activationproof.Lineage, error) { return activationproof.NewUTBFinalLineage(genesis) })
+}
+
+func withLineage(start func() (*activationproof.Lineage, error)) Option {
 	return func(a *Authority) error {
-		l, err := activationproof.NewLineage(genesis, utb)
+		l, err := start()
 		if err != nil {
 			return err
 		}
@@ -215,7 +226,7 @@ func WithLineage(genesis *types.RootTrustBaseV1, utb bool) Option {
 }
 
 // WithUncheckedAdvance admits the operator-trusted AdvanceEpoch on an authority with a lineage pin: a recovery policy, stated
-// explicitly when the authority is started, never a default.
+// explicitly when the authority is started, never a default. An authority with WithUTBFinalLineage refuses it.
 func WithUncheckedAdvance() Option {
 	return func(a *Authority) error {
 		a.uncheckedAdvance = true
@@ -305,6 +316,9 @@ func New(enroll Enrollment, trust TrustBases, opts ...Option) (*Authority, error
 		if err := opt(a); err != nil {
 			return nil, fmt.Errorf("signingauthority: %w", err)
 		}
+	}
+	if a.uncheckedAdvance && a.lineage != nil && a.lineage.UTBFinal() {
+		return nil, fmt.Errorf("signingauthority: %w: a chain that endorses final handoffs has no operator-trusted advance", ErrLineageUnverified)
 	}
 	if a.pendingJoinScope && (a.lineage == nil || a.uncheckedAdvance) {
 		return nil, errors.New("pending join scope requires a lineage pin and proof-verified advance")
@@ -797,6 +811,10 @@ func (a *Authority) Authenticate(ctx context.Context, req Request) (*Authorizati
 	enroll, trust, hasKey, scopeVersion := a.enroll.clone(), a.trust, a.signer != nil, a.scopeVersion
 	irBase, irBaseKnown, irAckSeen := a.irBase, a.irBaseKnown, a.irAckSeen
 	retired := a.retired
+	finalTip, final := uint64(0), a.lineage != nil && a.lineage.UTBFinal()
+	if final {
+		finalTip = a.lineage.Tip() // under the lock, because an advance extends the lineage
+	}
 	a.mu.Unlock()
 
 	if !hasKey {
@@ -866,6 +884,13 @@ func (a *Authority) Authenticate(ctx context.Context, req Request) (*Authorizati
 	// where a forgery is reported as one.
 	if own.UC.GetRootEpoch() != *enroll.RootEpoch {
 		return nil, fmt.Errorf("%w: certificate claims root epoch %d, this authority is enrolled for %d; refused before authentication, so the claim is not established", ErrContextMismatch, own.UC.GetRootEpoch(), *enroll.RootEpoch)
+	}
+
+	// The root trust of a later epoch is the operator's until the authority's own lineage reaches it. On a chain that endorses final handoffs that is not enough
+	// to sign: the lineage must have verified the activation of the epoch, with both its proofs.
+	if final && finalTip < own.UC.GetRootEpoch() {
+		return nil, fmt.Errorf("%w: this authority's lineage holds epoch %d, the certificate is of %d: hand it the activation bundles up to that epoch (advance-with-proof)",
+			ErrLineageUnverified, finalTip, own.UC.GetRootEpoch())
 	}
 
 	// Authentication against the authority's own trust, for the root epoch the certificate names.

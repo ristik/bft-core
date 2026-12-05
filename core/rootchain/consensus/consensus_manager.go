@@ -279,6 +279,11 @@ func NewConsensusManager(
 	}
 	log := observe.RoundLogger(pm.GetCurrentRound)
 
+	// before anything reads or writes the database: every start, also one that installs or recovers an epoch, comes through here
+	if err := bindSigningRule(rcDB, trustBaseStore, optional.Q3); err != nil {
+		return nil, err
+	}
+
 	// The EVM shard's configuration is derived from committed handoff history.
 	// Reconcile it before the block tree rebuilds trust bases, before the frontier
 	// service starts and before this node can vote.
@@ -433,11 +438,11 @@ func NewConsensusManager(
 		// the successor entry of a committing vote comes from the manager's CURRENT block store, like the executed block above
 		safetyOptions = append(safetyOptions, WithUTB(func(committed *drctypes.RoundInfo, epoch uint64) ([]byte, error) {
 			return UTBSuccessor{State: manager.blockStore(), Previous: optional.UTBPrevious}.Entry(committed, epoch)
+		}), WithUTBFinal(func(block *drctypes.BlockData) ([]byte, error) {
+			return UTBSuccessor{State: manager.blockStore(), Previous: optional.UTBPrevious}.FinalEntry(block)
 		}))
 		bStore.SetUTBBinding(utbBindingFor(trustBaseStore.SigningConfig, bStore, optional.UTBPrevious))
-		if optional.UTBStore != nil {
-			bStore.SetUTBRetention(utbRetentionFor(optional.UTBStore))
-		}
+		bStore.SetUTBRetention(utbRetentionFor(trustBaseStore.SigningConfig, trustBaseStore, bStore, optional.UTBStore, log))
 	}
 	// the in-process epoch switch's fence is in front of every signature (#1086); without a switch it never refuses
 	safetyOptions = append(safetyOptions, WithSigningFence(func(epoch uint64) error { return manager.signingFence(epoch) }))
@@ -2425,9 +2430,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	blockStore.SetLeaderInputs(x.blockStore().LeaderInputs())
 	if x.utbPrevious != nil {
 		blockStore.SetUTBBinding(utbBindingFor(x.utbSigningConfig(), blockStore, x.utbPrevious))
-		if x.utbStore != nil {
-			blockStore.SetUTBRetention(utbRetentionFor(x.utbStore))
-		}
+		blockStore.SetUTBRetention(utbRetentionFor(x.utbSigningConfig(), x.trustBaseStore, blockStore, x.utbStore, x.log))
 	}
 	recoveryRound := blockStore.GetHighQc().GetRound()
 	if a := blockStore.RootAnchor(); a != nil && recoveryRound < a.Slot {

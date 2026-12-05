@@ -111,7 +111,7 @@ func TestCommittingVoteOfAUTBEpochCarriesTheEndorsement(t *testing.T) {
 			// the wire form is the version 3 envelope and round-trips
 			raw, err := types.Cbor.Marshal(v)
 			require.NoError(t, err)
-			require.True(t, votesig.PeekEnvelopeUTB(raw))
+			require.Equal(t, votesig.EnvelopeUTB, votesig.PeekEnvelopeUTB(raw))
 			var back = *v
 			back.Envelope, back.UTB = 0, nil
 			require.NoError(t, types.Cbor.Unmarshal(raw, &back))
@@ -254,5 +254,5 @@ func TestVotesOutsideAUTBEpochAreUnchanged(t *testing.T) {
 	require.Nil(t, v.UTB)
 	require.Zero(t, calls)
 	raw, _ := types.Cbor.Marshal(v)
-	require.False(t, votesig.PeekEnvelopeUTB(raw))
+	require.Zero(t, votesig.PeekEnvelopeUTB(raw))
 }

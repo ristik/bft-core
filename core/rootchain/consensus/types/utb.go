@@ -53,7 +53,7 @@ func (c *UTBCertificate) UnmarshalCBOR(data []byte) error {
 	return nil
 }
 
-// qcV3Wire is the version 3 envelope of a certificate: [3, inner, utb|null].
+// qcV3Wire is the endorsement envelope of a certificate: [version, inner, utb|null], version 3 or 4.
 type qcV3Wire struct {
 	_       struct{} `cbor:",toarray"`
 	Version uint64
@@ -63,23 +63,23 @@ type qcV3Wire struct {
 
 // ErrEnvelope helpers ----------------------------------------------------------------------------------------------------------------------------
 
-// checkEnvelope is the epoch rule: a version 3 envelope exactly in a UTB epoch. The genesis certificate is fixed by the software and exempt.
+// checkEnvelope is the epoch rule: exactly the envelope version the epoch's configuration requires. The genesis certificate is fixed by the software and exempt.
 func (x *QuorumCert) checkEnvelope(cfg votesig.Config) error {
 	if x.GetRound() == GenesisRootRound {
 		return nil
 	}
-	if cfg.UTB != (x.Envelope == votesig.EnvelopeUTB) {
-		return fmt.Errorf("%w: certificate envelope %d, epoch UTB=%v", votesig.ErrEnvelope, x.Envelope, cfg.UTB)
+	if cfg.Envelope() != x.Envelope {
+		return fmt.Errorf("%w: certificate envelope %d, the epoch requires %d", votesig.ErrEnvelope, x.Envelope, cfg.Envelope())
 	}
-	if x.Envelope != votesig.EnvelopeUTB && x.UTB != nil {
-		return fmt.Errorf("%w: endorsement outside the version 3 envelope", votesig.ErrEnvelope)
+	if !votesig.IsEnvelopeUTB(x.Envelope) && x.UTB != nil {
+		return fmt.Errorf("%w: endorsement outside the endorsement envelope", votesig.ErrEnvelope)
 	}
 	return nil
 }
 
 // verifyUTB checks the certificate's endorsement, if it has one. It is structural and cryptographic only: that the entry is the one the committed
 // state implies is the contextual binding the committer checks (the executed block is needed for it). The endorsement is bound to the certificate:
-// it is of a committing certificate, of the epoch after the certificate's, of the configured network, signed by exactly the certificate's voters
+// it is of a committing certificate (only in a version 3 epoch: in a version 4 epoch the handoff is final before it), of the epoch after the certificate's, of the configured network, signed by exactly the certificate's voters
 // (strictly, every signature valid, no unknown signer) and its weight reaches the voting committee's threshold.
 func (x *QuorumCert) verifyUTB(tb types.RootTrustBase, cfg votesig.Config) error {
 	if x.UTB == nil {
@@ -91,7 +91,7 @@ func (x *QuorumCert) verifyUTB(tb types.RootTrustBase, cfg votesig.Config) error
 	if x.GetRound() == GenesisRootRound {
 		return bad("the genesis certificate carries none")
 	}
-	if x.LedgerCommitInfo.RootChainRoundNumber == 0 { // the one committing predicate (ProcessQc, the binding and the vote use it): a commit round
+	if !cfg.UTBFinal && x.LedgerCommitInfo.RootChainRoundNumber == 0 { // the one committing predicate (ProcessQc, the binding and the vote use it): a commit round
 		return bad("a non-committing certificate carries one")
 	}
 	entry, err := utbentry.Decode(x.UTB.Unsigned)

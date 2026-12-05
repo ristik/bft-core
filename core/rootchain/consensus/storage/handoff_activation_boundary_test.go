@@ -18,20 +18,21 @@ import (
 // out before it (a restarting committee, a faulty leader) move that block past the start. Every root derives the same activation from
 // the committed record, so the EVM and the aggregator replacement activate whatever the first block's round is.
 func TestActivationHoldsWhenTheFirstNewEpochRoundsTimeOut(t *testing.T) {
-	for _, first := range []uint64{7, 8, 10} { // the epoch starts at 7: no timeout, one timed-out round, three
-		t.Run(fmt.Sprintf("first block at round %d (start 7)", first), func(t *testing.T) {
+	for _, delay := range []uint64{0, 1, 3} {
+		t.Run(fmt.Sprintf("first block after %d timed-out rounds", delay), func(t *testing.T) {
 			f := newAssignmentFixture(t)
 			f.useRealOrchestration(t)
 			f.seedFees(t)
 			a := f.addAggregator(t)
 			f.changes = []assignment.Change{f.replace(t, a, a.conf, nil)}
 			h := f.commitAssignment(t)
+			first := h.genesis.Start + delay
 			anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 			require.NoError(t, err)
-			require.EqualValues(t, 6, anchor.Slot, "the anchor is the round before the epoch start")
+			require.Equal(t, h.genesis.Start-1, anchor.Slot, "the anchor is the round before the epoch start")
 			confs, err := f.orch.ShardConfigs(first)
 			require.NoError(t, err)
-			require.EqualValues(t, 7, confs[f.shard].EpochStart)
+			require.Equal(t, h.genesis.Start, confs[f.shard].EpochStart)
 
 			s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 			require.NoError(t, err)
@@ -64,7 +65,7 @@ func TestActivationRefusesAConfigurationThatDoesNotStartAtTheCommittedActivation
 	_, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
 	root := f.store.tree().Root()
-	configs, err := f.orch.ShardConfigs(7)
+	configs, err := f.orch.ShardConfigs(h.genesis.Start)
 	require.NoError(t, err)
 	record := h.commit
 	_, err = activateEVMAssignment(root.ShardState.States, configs, record, record.ActivationRound, crypto.SHA256, nil)
@@ -91,12 +92,12 @@ func TestFirstBlockOfAnEpochWithAnAnchorOffTheCommittedActivationIsRefused(t *te
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
 	root := f.store.tree().Root()
-	require.EqualValues(t, 6, root.GetRound())
+	require.Equal(t, h.genesis.Start-1, root.GetRound())
 
 	shifted := *root
 	data := *root.BlockData
 	shiftedAnchor := *anchor
-	shiftedAnchor.Slot = anchor.Slot + 1 // an anchor one round late: its first child would start at 8, the record says 7
+	shiftedAnchor.Slot = anchor.Slot + 1 // the first child would start one round after the recorded activation
 	data.Round, data.Anchor = shiftedAnchor.Slot, &shiftedAnchor
 	shifted.BlockData = &data
 	require.True(t, isEpochAnchorRoot(&shifted))
@@ -106,15 +107,14 @@ func TestFirstBlockOfAnEpochWithAnAnchorOffTheCommittedActivationIsRefused(t *te
 	require.ErrorIs(t, err, ErrControlCheckpoint)
 
 	// the real anchor, with the first block anywhere from the start on, is accepted by the same call
-	for _, round := range []uint64{7, 9} {
+	for _, round := range []uint64{h.genesis.Start, h.genesis.Start + 2} {
 		ok := &rctypes.BlockData{Version: 3, Round: round, Epoch: root.BlockData.Epoch, Anchor: anchor, Payload: &rctypes.Payload{Version: 3}}
 		_, err = root.Extend(ok, nil, f.orch, crypto.SHA256, logger.New(t))
 		require.NoError(t, err, "first block at round %d", round)
 	}
 }
 
-// Two competing first blocks of the epoch, both children of the epoch anchor (the epoch starts at 7: one at 7, one at 8 after a timed-out
-// round, as a fork), activate exactly the same state: the activation derives from the committed record and the anchor, never from the
+// Two competing first blocks of the epoch, both children of the epoch anchor (one at the start, one after a timed-out round), activate exactly the same state: the activation derives from the committed record and the anchor, never from the
 // round the proposer happened to reach, so honest roots that voted for different forks still agree on what the epoch installs.
 func TestTwoChildrenOfTheAnchorActivateIdentically(t *testing.T) {
 	f := newAssignmentFixture(t)
@@ -125,12 +125,12 @@ func TestTwoChildrenOfTheAnchorActivateIdentically(t *testing.T) {
 	h := f.commitAssignment(t)
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	require.EqualValues(t, 6, anchor.Slot)
+	require.Equal(t, h.genesis.Start-1, anchor.Slot)
 
 	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	atStart := f.addSuccessorBlock(t, s, 7, anchor)
-	afterTimeout := f.addSuccessorBlock(t, s, 8, anchor)
+	atStart := f.addSuccessorBlock(t, s, h.genesis.Start, anchor)
+	afterTimeout := f.addSuccessorBlock(t, s, h.genesis.Start+1, anchor)
 	require.NotEqual(t, atStart.BlockData.Round, afterTimeout.BlockData.Round, "two distinct blocks of a fork")
 	require.Equal(t, atStart.RootHash, afterTimeout.RootHash, "the root hash is the activated shard states' hash, so it does not depend on the round")
 
@@ -169,7 +169,7 @@ func TestFirstBlockOfAnEpochAfterARestartReloadsTheAnchorFromTheDatabase(t *test
 	// Reference: the store that installed the anchor.
 	live, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	want := f.addSuccessorBlock(t, live, 8, anchor)
+	want := f.addSuccessorBlock(t, live, h.genesis.Start+1, anchor)
 
 	// A restart: a fresh store over the same database. The anchor is the persisted root, loaded rather than passed in memory.
 	restarted, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
@@ -177,7 +177,7 @@ func TestFirstBlockOfAnEpochAfterARestartReloadsTheAnchorFromTheDatabase(t *test
 	root := restarted.tree().Root()
 	require.EqualValues(t, anchor.Slot, root.GetRound(), "the anchor is reloaded as the root")
 	require.True(t, isEpochAnchorRoot(root), "and it is still recognized as an epoch anchor")
-	got := f.addSuccessorBlock(t, restarted, 8, root.BlockData.Anchor)
+	got := f.addSuccessorBlock(t, restarted, h.genesis.Start+1, root.BlockData.Anchor)
 	evmHash, err := epochtrust.PDRHash(h.activated)
 	require.NoError(t, err)
 	require.Equal(t, evmHash[:], []byte(got.ShardState.States[f.shard].ShardConfHash), "the reloaded anchor activates the committed assignment")

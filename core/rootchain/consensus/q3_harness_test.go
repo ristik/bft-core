@@ -19,8 +19,10 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
+	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
+	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
@@ -47,6 +49,7 @@ type q3Replica struct {
 
 	// the stores that survive a restart: bolt files in dir, and key-value databases that stand for durable ones
 	trustDB, journalDB, historyDB *memorydb.MemoryDB
+	utbDB                         *memorydb.MemoryDB // the finalized trust-base entries, of a chain that endorses final handoffs
 
 	db            *storage.BoltDB
 	orchestration *partitions.Orchestration
@@ -83,7 +86,19 @@ type q3Replica struct {
 
 func newQ3Replica(t *testing.T, f *q3fixture.Fixture, node *testutils.TestNode) *q3Replica {
 	t.Helper()
-	return &q3Replica{t: t, f: f, node: node, dir: t.TempDir(), trustDB: memorydb.New(), journalDB: memorydb.New(), historyDB: memorydb.New()}
+	return &q3Replica{t: t, f: f, node: node, dir: t.TempDir(), trustDB: memorydb.New(), journalDB: memorydb.New(), historyDB: memorydb.New(), utbDB: memorydb.New()}
+}
+
+// openGenesisUTBStore opens an entry store rooted in the entry the genesis trust base builds.
+func openGenesisUTBStore(t *testing.T, db *memorydb.MemoryDB, genesis *types.RootTrustBaseV1) *utbstore.Store {
+	t.Helper()
+	entry, err := utb.BuildUnsigned(nil, utb.FromProjection(genesis))
+	require.NoError(t, err)
+	id, err := entry.EntryID()
+	require.NoError(t, err)
+	s, err := utbstore.Open(db, entry, id)
+	require.NoError(t, err)
+	return s
 }
 
 func (r *q3Replica) id() peer.ID { return r.node.PeerConf.ID }
@@ -130,7 +145,7 @@ func (r *q3Replica) open(withQ3 bool) error {
 	require.NoError(t, err)
 	r.history = history
 	r.net = testnetwork.NewRootMockNetwork()
-	rt, err := q3active.New(q3active.Config{DB: r.journalDB, Genesis: r.f.Old})
+	rt, err := q3active.New(q3active.Config{DB: r.journalDB, Genesis: r.f.Old, UTBGenesis: r.f.UTBFinal, UTBFinal: r.f.UTBFinal})
 	require.NoError(t, err)
 	r.rt = rt
 	params := *NewConsensusParams()
@@ -142,6 +157,9 @@ func (r *q3Replica) open(withQ3 bool) error {
 	if withQ3 {
 		require.NoError(t, trust.BindSigningAuthority(rt))
 		opts = append(opts, WithQ3(rt))
+		if r.f.UTBFinal {
+			opts = append(opts, WithUTBStore(openGenesisUTBStore(t, r.utbDB, r.f.Old)))
+		}
 		if r.switchFor != nil {
 			opts = append(opts, WithEpochSwitch(r.switchFor(r)))
 		}
@@ -168,10 +186,14 @@ func (r *q3Replica) open(withQ3 bool) error {
 		// the first start holds the old epoch's committed checkpoint, as the stopped old committee leaves it
 		inputs := manager.blockStore().LeaderInputs()
 		var newStore *storage.BlockStore
-		newStore, err = storage.NewFromCheckpoint(crypto.SHA256, r.f.Snapshot, db, orchestration, obs.Logger(), storage.GenesisPins{}, storage.ProfileHandoff)
+		newStore, err = storage.NewFromCheckpoint(crypto.SHA256, r.f.Snapshot, store, orchestration, obs.Logger(), storage.GenesisPins{}, storage.ProfileHandoff)
 		require.NoError(t, err)
 		manager.storeRef.Store(newStore)
 		manager.blockStore().SetLeaderInputs(inputs)
+		if r.f.UTBFinal { // the collaborators NewConsensusManager gives its own store
+			newStore.SetUTBBinding(utbBindingFor(trust.SigningConfig, newStore, manager.utbStore.Entry))
+			newStore.SetUTBRetention(utbRetentionFor(trust.SigningConfig, trust, newStore, manager.utbStore, obs.Logger()))
+		}
 	}
 	r.opened++
 	r.shard = rt.Trust(nil)

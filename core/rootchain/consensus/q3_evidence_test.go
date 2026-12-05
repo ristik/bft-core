@@ -10,6 +10,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3process"
 	basetypes "github.com/unicitynetwork/bft-go-base/types"
@@ -45,7 +46,7 @@ func sourceOf(t *testing.T, f *q3fixture.Fixture) fixtureSource {
 func TestTheActivationEvidenceOfACommittedHandoffIsTheLinkTheHistoryAuthenticates(t *testing.T) {
 	for name, opts := range map[string]q3fixture.Options{"root-only": {}, "coupled": {Assignment: true}} {
 		f := q3fixture.New(t, opts)
-		link, head, candidate, err := q3ActivationEvidence(sourceOf(t, f), f.Claim.Epoch)
+		link, head, candidate, err := q3ActivationEvidence(sourceOf(t, f), f.Claim.Epoch, nil)
 		require.NoError(t, err, name)
 		require.Equal(t, f.Evidence, link.Evidence, name)
 		require.Equal(t, f.ProofBytes, link.Proof, name+": the commit proof is the retained record, control state, path and QC")
@@ -75,31 +76,42 @@ func TestTheActivationEvidenceOfACommittedHandoffIsTheLinkTheHistoryAuthenticate
 func TestTheActivationEvidenceRefusesWhatIsNotTheCommittedV3Handoff(t *testing.T) {
 	f := q3fixture.New(t, q3fixture.Options{})
 	good := sourceOf(t, f)
-	refused := func(name string, mutate func(*fixtureSource), epoch uint64) {
+	// absent: nothing it stored is wrong, so a voter may go on without the package (a start with an install target)
+	check := func(name string, absent bool, mutate func(*fixtureSource), epoch uint64) {
 		t.Helper()
 		s := good
 		mutate(&s)
-		_, _, _, err := q3ActivationEvidence(s, epoch)
+		_, _, _, err := q3ActivationEvidence(s, epoch, nil)
 		require.ErrorIs(t, err, ErrNoQ3Evidence, name)
+		require.Equal(t, absent, errors.Is(err, ErrQ3EvidenceAbsent), "%s: %v", name, err)
 	}
-	refused("another successor epoch than the checkpoint's", func(*fixtureSource) {}, f.Claim.Epoch+1)
-	refused("no committed checkpoint", func(s *fixtureSource) { s.checkpoint = errors.New("none") }, f.Claim.Epoch)
+	refused := func(name string, mutate func(*fixtureSource), epoch uint64) {
+		t.Helper()
+		check(name, false, mutate, epoch)
+	}
+	absent := func(name string, mutate func(*fixtureSource), epoch uint64) {
+		t.Helper()
+		check(name, true, mutate, epoch)
+	}
+	absent("the checkpoint of the handoff into the installed epoch", func(*fixtureSource) {}, f.Claim.Epoch+1)
+	absent("no committed checkpoint", func(s *fixtureSource) { s.checkpoint = storage.ErrNoHandoffCheckpoint }, f.Claim.Epoch)
+	refused("a checkpoint that cannot be read", func(s *fixtureSource) { s.checkpoint = storage.ErrHandoffRecord }, f.Claim.Epoch)
 	refused("a checkpoint without its control state", func(s *fixtureSource) {
 		head := *s.head
 		head.Control = nil
 		s.head = &head
 	}, f.Claim.Epoch)
-	refused("no retained body", func(s *fixtureSource) { s.body = nil }, f.Claim.Epoch)
+	absent("no retained body", func(s *fixtureSource) { s.body = nil }, f.Claim.Epoch)
 	refused("a body that is not canonical V3", func(s *fixtureSource) { s.body = []byte("v2 body") }, f.Claim.Epoch)
 	refused("a body that is not the committed one", func(s *fixtureSource) {
 		other := f.Body
 		other.EarliestActivation++
 		s.body = other.Encode()
 	}, f.Claim.Epoch)
-	refused("no retained readiness receipts", func(s *fixtureSource) { s.receipts = nil }, f.Claim.Epoch)
+	absent("no retained readiness receipts", func(s *fixtureSource) { s.receipts = nil }, f.Claim.Epoch)
 	refused("receipts that are not a canonical set", func(s *fixtureSource) { s.receipts = []byte{0x80} }, f.Claim.Epoch)
 
-	_, _, _, err := q3ActivationEvidence(good, f.Claim.Epoch)
+	_, _, _, err := q3ActivationEvidence(good, f.Claim.Epoch, nil)
 	require.NoError(t, err, "the control")
 
 	// a manager that is not wired to a verified Q3 history has no evidence to give
@@ -110,5 +122,5 @@ func TestTheActivationEvidenceRefusesWhatIsNotTheCommittedV3Handoff(t *testing.T
 	_, _, _, err = wired.cm.Q3ActivationEvidence(1)
 	require.ErrorIs(t, err, ErrNoQ3Evidence, "epoch 1 is not a successor")
 	_, _, _, err = wired.cm.Q3ActivationEvidence(2)
-	require.ErrorIs(t, err, ErrNoQ3Evidence, "no committed handoff yet")
+	require.ErrorIs(t, err, ErrQ3EvidenceAbsent, "no committed handoff yet")
 }

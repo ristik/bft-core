@@ -31,7 +31,7 @@ func newLastCRPipeline(t *testing.T) *lastCRPipeline {
 	require.NoError(t, err)
 	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	f.addSuccessorBlock(t, s, 7, anchorBlock)
+	f.addSuccessorBlock(t, s, h.genesis.Start, anchorBlock)
 	genesisAnchor, err := NewRequestAnchor(f.current, crypto.SHA256, 1, f.predecessor, fxVersion)
 	require.NoError(t, err)
 	body := bytes.Clone(h.commit.NextBodyID)
@@ -116,7 +116,7 @@ func (p *lastCRPipeline) members() []evmKey {
 func TestFreshRequestExecutesOnThePreexistingTipAfterEveryRepeatCommit(t *testing.T) {
 	p := newLastCRPipeline(t)
 	s := p.s
-	parent := uint64(7)
+	parent := p.f.activation()
 	var lastIR []byte
 	for cycle := 0; cycle < 3; cycle++ {
 		base := parent + 10 // the timeout is older than T2 against the latest certified root round
@@ -156,20 +156,21 @@ func TestFreshRequestExecutesOnThePreexistingTipAfterEveryRepeatCommit(t *testin
 func TestStaleRequestsAfterANewerRepeatCommit(t *testing.T) {
 	p := newLastCRPipeline(t)
 	s := p.s
-	_, err := p.add(s, 8, 7, p.timeout())
+	start := p.f.activation()
+	_, err := p.add(s, start+1, start, p.timeout())
 	require.NoError(t, err)
-	_, err = p.add(s, 9, 8)
+	_, err = p.add(s, start+2, start+1)
 	require.NoError(t, err)
-	tip, err := p.add(s, 10, 9)
+	tip, err := p.add(s, start+3, start+2)
 	require.NoError(t, err)
 	oldSeal := tip.ShardState.States[p.f.shard].LastCR.UC.UnicitySeal.Timestamp
-	p.commit(s, 8)
+	p.commit(s, start+1)
 	cr := tip.ShardState.States[p.f.shard].LastCR
 	require.NotEqual(t, oldSeal, cr.UC.UnicitySeal.Timestamp, "premise: the seal moved")
 
 	parentID, err := tip.BlockData.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	view, err := ResolveParentView(p.hist, nil, tip.ShardState.States[p.f.shard], parentID, 11, crypto.SHA256, PurposeExecute, nil)
+	view, err := ResolveParentView(p.hist, nil, tip.ShardState.States[p.f.shard], parentID, start+4, crypto.SHA256, PurposeExecute, nil)
 	require.NoError(t, err)
 
 	okOpts := reqOpts{}
@@ -196,7 +197,7 @@ func TestStaleRequestsAfterANewerRepeatCommit(t *testing.T) {
 			require.ErrorIs(t, err, tc.want)
 			// at execution the ineligible request is ignored: nothing changes
 			next++
-			child, err := p.add(s, next, 10, proof)
+			child, err := p.add(s, next, start+3, proof)
 			if err == nil {
 				require.NotContains(t, child.ShardState.Changed, p.f.shard)
 				require.Equal(t, cur.IR.Hash, child.ShardState.States[p.f.shard].IR.Hash)
@@ -217,42 +218,43 @@ func TestStaleRequestsAfterANewerRepeatCommit(t *testing.T) {
 func TestQuorumNotPossibleRepeatAndAnEmptyCommitKeepThePair(t *testing.T) {
 	p := newLastCRPipeline(t)
 	s := p.s
+	start := p.f.activation()
 	// the first repeat commits (the successor epoch's record becomes the certified one), then a state-changing certification, so that a stale
 	// pair would revert the IR on a later repeat
-	_, err := p.add(s, 8, 7, p.timeout())
+	_, err := p.add(s, start+1, start, p.timeout())
 	require.NoError(t, err)
-	_, err = p.add(s, 9, 8)
+	_, err = p.add(s, start+2, start+1)
 	require.NoError(t, err)
-	p.commit(s, 8)
-	tip, err := p.add(s, 10, 9, p.proof(mustBlock(t, s, 9), reqOpts{}, p.members()...))
+	p.commit(s, start+1)
+	tip, err := p.add(s, start+3, start+2, p.proof(mustBlock(t, s, start+2), reqOpts{}, p.members()...))
 	require.NoError(t, err)
 	require.Contains(t, tip.ShardState.Changed, p.f.shard)
 	certified := bytes.Clone(tip.ShardState.States[p.f.shard].IR.Hash)
 	require.Equal(t, bytes.Repeat([]byte{0x78}, 32), certified, "premise: the state-changing certification executed")
-	p.commit(s, 10)
-	afterCert := mustBlock(t, s, 10).ShardState.States[p.f.shard].LastCR
+	p.commit(s, start+3)
+	afterCert := mustBlock(t, s, start+3).ShardState.States[p.f.shard].LastCR
 
 	// every installed member certifies another state: no quorum is possible
-	np := p.proof(mustBlock(t, s, 10), reqOpts{reason: rctypes.QuorumNotPossible}, p.f.nextKeys[0], p.f.nextKeys[1], p.f.nextKeys[2], p.f.nextKeys[3])
-	b11, err := p.add(s, 11, 10, np)
+	np := p.proof(mustBlock(t, s, start+3), reqOpts{reason: rctypes.QuorumNotPossible}, p.f.nextKeys[0], p.f.nextKeys[1], p.f.nextKeys[2], p.f.nextKeys[3])
+	b11, err := p.add(s, start+4, start+3, np)
 	require.NoError(t, err)
-	_, err = p.add(s, 12, 11)
+	_, err = p.add(s, start+5, start+4)
 	require.NoError(t, err)
 	require.Contains(t, b11.ShardState.Changed, p.f.shard)
 	require.Equal(t, certified, []byte(b11.ShardState.States[p.f.shard].IR.Hash), "the repeat IR is the latest certified one")
-	p.commit(s, 11)
-	repeated := mustBlock(t, s, 11).ShardState.States[p.f.shard].LastCR
+	p.commit(s, start+4)
+	repeated := mustBlock(t, s, start+4).ShardState.States[p.f.shard].LastCR
 	require.NotSame(t, afterCert, repeated, "the repeat replaces the pair")
 	require.Equal(t, afterCert.UC.InputRecord.RoundNumber, repeated.UC.InputRecord.RoundNumber, "although the IR round repeats")
 	require.Less(t, afterCert.UC.UnicitySeal.RootChainRoundNumber, repeated.UC.UnicitySeal.RootChainRoundNumber)
-	require.Same(t, repeated, mustBlock(t, s, 12).ShardState.States[p.f.shard].LastCR)
+	require.Same(t, repeated, mustBlock(t, s, start+5).ShardState.States[p.f.shard].LastCR)
 
 	// a commit that generates no response invents none
-	p.commit(s, 12)
-	require.Same(t, repeated, mustBlock(t, s, 12).ShardState.States[p.f.shard].LastCR)
-	require.Equal(t, repeated.UC.UnicitySeal.Timestamp, mustBlock(t, s, 12).ShardState.States[p.f.shard].LastCR.UC.UnicitySeal.Timestamp)
+	p.commit(s, start+5)
+	require.Same(t, repeated, mustBlock(t, s, start+5).ShardState.States[p.f.shard].LastCR)
+	require.Equal(t, repeated.UC.UnicitySeal.Timestamp, mustBlock(t, s, start+5).ShardState.States[p.f.shard].LastCR.UC.UnicitySeal.Timestamp)
 	// and a timeout after the repeat still derives from the certified state
-	b20, err := p.add(s, 20, 12, p.timeout())
+	b20, err := p.add(s, start+13, start+5, p.timeout())
 	require.NoError(t, err)
 	require.Equal(t, certified, []byte(b20.ShardState.States[p.f.shard].IR.Hash))
 }
@@ -263,20 +265,21 @@ func TestQuorumNotPossibleRepeatAndAnEmptyCommitKeepThePair(t *testing.T) {
 func TestReopenedStoreCertifiesFromTheOldTipLikeTheUninterruptedOne(t *testing.T) {
 	p := newLastCRPipeline(t)
 	s := p.s
-	_, err := p.add(s, 8, 7, p.timeout())
+	start := p.f.activation()
+	_, err := p.add(s, start+1, start, p.timeout())
 	require.NoError(t, err)
-	_, err = p.add(s, 9, 8)
+	_, err = p.add(s, start+2, start+1)
 	require.NoError(t, err)
-	tip, err := p.add(s, 10, 9)
+	tip, err := p.add(s, start+3, start+2)
 	require.NoError(t, err)
-	p.commit(s, 8)
+	p.commit(s, start+1)
 	proof := p.proof(tip, reqOpts{}, p.members()...)
 
 	reopened, err := New(crypto.SHA256, p.f.store.storage, p.f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	got, err := p.add(reopened, 11, 10, proof)
+	got, err := p.add(reopened, start+4, start+3, proof)
 	require.NoError(t, err, "the reopened store accepts the request built on the committed pair")
-	want, err := p.add(s, 11, 10, proof)
+	want, err := p.add(s, start+4, start+3, proof)
 	require.NoError(t, err)
 	a, b := got.ShardState.States[p.f.shard], want.ShardState.States[p.f.shard]
 	require.Equal(t, b.TR, a.TR)
@@ -286,7 +289,7 @@ func TestReopenedStoreCertifiesFromTheOldTipLikeTheUninterruptedOne(t *testing.T
 
 	// a stale request is refused by the reopened store as well
 	stale := p.proof(tip, reqOpts{timestamp: fxTimestamp}, p.members()...)
-	ignored, err := p.add(reopened, 13, 10, stale)
+	ignored, err := p.add(reopened, start+6, start+3, stale)
 	require.NoError(t, err)
 	require.NotContains(t, ignored.ShardState.Changed, p.f.shard)
 }

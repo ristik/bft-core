@@ -2,6 +2,9 @@
 
 Continues `utb-vote-endorsement.md`. Enabled by `--utb-genesis`/`--utb-genesis-id` on the root (or `consensus.WithUTBStore`); without it nothing changes.
 
+This page describes vote codec 3. Under the final-handoff rule (codec 4) the endorsement certificate is retained separately and the entry is published by the
+installation: see the last section of `utb-vote-endorsement.md`.
+
 ## Deployment
 
 - `ubft trust-base utb-genesis --trust-base <genesis trust-base.json> --out utb-genesis.cbor` builds the genesis entry (the one builder, zero predecessor, no
