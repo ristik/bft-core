@@ -2,6 +2,7 @@ package archive
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -17,8 +18,10 @@ import (
 )
 
 const (
-	coverageVersion = 2
+	coverageVersion = 3
 	coverageRowSize = 32 + 8 + 32 + 1 // parent hash, height, record location hash and format
+	tipRankSize     = 1 + 8 + 8       // record format, root epoch and root round
+	tipValueSize    = 8 + 32 + 32     // height, parent hash and resulting UC digest
 )
 
 var ErrHistoryUnknown = errors.New("archive history unknown")
@@ -26,6 +29,7 @@ var ErrHistoryUnknown = errors.New("archive history unknown")
 var (
 	coverageMeta   = []byte("coverage-meta")
 	coverageBlocks = []byte("coverage-blocks")
+	coverageTips   = []byte("coverage-tips")
 	coverageState  = []byte("state")
 	coverageDirty  = []byte("dirty")
 )
@@ -100,13 +104,93 @@ func describeCoverageRecord(q Request, rec *Record) (coverageTip, error) {
 		Height: h.Number.Uint64(), Epoch: uc.GetRootEpoch(), Round: uc.GetRootRoundNumber(), V2: HasReceiptList(rec)}, err
 }
 
-func indexCoverageRecord(blocks *bolt.Bucket, q Request, rec *Record) (coverageTip, error) {
+func indexCoverageRecord(tx *bolt.Tx, q Request, rec *Record) (coverageTip, error) {
 	tip, err := describeCoverageRecord(q, rec)
 	if err != nil || len(tip.Request) == 0 {
 		return tip, err
 	}
 	key := coverageBlockKey(tip.Deploy, q.BlockHash)
-	return tip, blocks.Put(key[:], coverageRow(tip.Parent, tip.Height, tip.Request, tip.V2))
+	if err := tx.Bucket(coverageBlocks).Put(key[:], coverageRow(tip.Parent, tip.Height, tip.Request, tip.V2)); err != nil {
+		return coverageTip{}, err
+	}
+	var value [tipValueSize]byte
+	binary.BigEndian.PutUint64(value[:8], tip.Height)
+	copy(value[8:40], tip.Parent[:])
+	copy(value[40:], tip.Seal[:])
+	return tip, tx.Bucket(coverageTips).Put(tip.rankKey(), value[:])
+}
+
+// rankKey sorts in the same order as newerThan. A bounded publisher can skip
+// records above its height limit without opening them or scanning old heights.
+func (tip coverageTip) rankKey() []byte {
+	key := make([]byte, tipRankSize, tipRankSize+len(tip.Request))
+	if !tip.V2 {
+		key[0] = 1
+	}
+	binary.BigEndian.PutUint64(key[1:9], ^tip.Epoch)
+	binary.BigEndian.PutUint64(key[9:17], ^tip.Round)
+	return append(key, tip.Request...)
+}
+
+func bestTipInRange(ctx context.Context, tips *bolt.Bucket, minHeight, maxHeight uint64) (coverageTip, error) {
+	cursor := tips.Cursor()
+	for key, value := cursor.First(); key != nil; key, value = cursor.Next() {
+		if err := ctx.Err(); err != nil {
+			return coverageTip{}, err
+		}
+		if len(key) <= tipRankSize || key[0] > 1 || len(value) != tipValueSize {
+			return coverageTip{}, ErrHistoryUnknown
+		}
+		height := binary.BigEndian.Uint64(value[:8])
+		if height < minHeight || height > maxHeight {
+			continue
+		}
+		return coverageTip{
+			Request: bytes.Clone(key[tipRankSize:]), Height: height,
+			Parent: [32]byte(value[8:40]), Seal: [32]byte(value[40:]),
+			V2: key[0] == 0, Epoch: ^binary.BigEndian.Uint64(key[1:9]), Round: ^binary.BigEndian.Uint64(key[9:17]),
+		}, nil
+	}
+	return coverageTip{}, ErrUnavailable
+}
+
+func (s *coverageSummary) selectTip(ctx context.Context, tx *bolt.Tx, minHeight, maxHeight uint64) error {
+	if len(s.Tip.Request) == 0 || minHeight > maxHeight {
+		return ErrUnavailable
+	}
+	if s.Tip.Height >= minHeight && s.Tip.Height <= maxHeight {
+		return nil
+	}
+	tip, err := bestTipInRange(ctx, tx.Bucket(coverageTips), minHeight, maxHeight)
+	if err != nil {
+		return err
+	}
+	q, err := DecodeRequest(tip.Request)
+	if err != nil {
+		return ErrHistoryUnknown
+	}
+	tip.Deploy = deploymentKey(q)
+	blocks := tx.Bucket(coverageBlocks)
+	if tip.Deploy == s.Tip.Deploy && tip.Height < s.Tip.Height && tip.Height > s.Missing {
+		// If the selected tip is an ancestor above the summary's first gap,
+		// inherit that coverage after walking back only to the selected height.
+		hash := s.Tip.Parent
+		for height := s.Tip.Height - 1; height > tip.Height; height-- {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			hash, _ = indexedParent(blocks, tip.Deploy, hash, height)
+			if hash == ([32]byte{}) {
+				break
+			}
+		}
+		if hash == q.BlockHash {
+			s.Tip = tip
+			return nil
+		}
+	}
+	s.Tip = tip
+	return s.extendCoverage(ctx, blocks, q, q.BlockHash, tip.Height, coverageSummary{})
 }
 
 func coverageRow(parent [32]byte, height uint64, request []byte, v2 bool) []byte {
@@ -155,32 +239,44 @@ func (tip coverageTip) newerThan(other coverageTip) bool {
 	}
 }
 
+func indexedParent(blocks *bolt.Bucket, deploy, hash [32]byte, height uint64) ([32]byte, bool) {
+	key := coverageBlockKey(deploy, hash)
+	row := blocks.Get(key[:])
+	if len(row) != coverageRowSize || binary.BigEndian.Uint64(row[32:40]) != height {
+		return [32]byte{}, false
+	}
+	return [32]byte(row[:32]), true
+}
+
 // extendCoverage follows only index rows. The usual append carries forward the
 // previous tip's result. Filling a gap starts the lookup at that gap.
-func (s *coverageSummary) extendCoverage(blocks *bolt.Bucket, q Request, hash [32]byte, height uint64, previous coverageSummary) {
+func (s *coverageSummary) extendCoverage(ctx context.Context, blocks *bolt.Bucket, q Request, hash [32]byte, height uint64, previous coverageSummary) error {
 	for height > 0 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if height == previous.Tip.Height && previous.Tip.Deploy == s.Tip.Deploy && len(previous.Tip.Request) >= len(hash) &&
 			bytes.Equal(previous.Tip.Request[len(previous.Tip.Request)-len(hash):], hash[:]) {
 			if previous.Missing == 0 || previous.Gap == ([32]byte{}) {
 				s.Gap, s.Missing = previous.Gap, previous.Missing
-				return
+				return nil
 			}
 			hash, height = previous.Gap, previous.Missing
 		}
-		key := coverageBlockKey(s.Tip.Deploy, hash)
-		row := blocks.Get(key[:])
-		if len(row) != coverageRowSize || binary.BigEndian.Uint64(row[32:40]) != height {
+		parent, ok := indexedParent(blocks, s.Tip.Deploy, hash, height)
+		if !ok {
 			s.Gap, s.Missing = hash, height
-			return
+			return nil
 		}
-		copy(hash[:], row[:32])
+		hash = parent
 		height--
 	}
 	if hash != q.Context.EVMGenesisHash {
 		s.Gap, s.Missing = [32]byte{}, 1
-		return
+		return nil
 	}
 	s.Gap, s.Missing = [32]byte{}, 0
+	return nil
 }
 
 func updateCoverage(tx *bolt.Tx, s *coverageSummary, items []staged) error {
@@ -191,7 +287,7 @@ func updateCoverage(tx *bolt.Tx, s *coverageSummary, items []staged) error {
 		if !it.index {
 			continue
 		}
-		candidate, err := indexCoverageRecord(blocks, it.q, it.rec)
+		candidate, err := indexCoverageRecord(tx, it.q, it.rec)
 		if err != nil {
 			return err
 		}
@@ -207,25 +303,26 @@ func updateCoverage(tx *bolt.Tx, s *coverageSummary, items []staged) error {
 		return err
 	}
 	if tipHash != ([32]byte{}) {
-		s.extendCoverage(blocks, q, tipHash, s.Tip.Height, previous)
+		return s.extendCoverage(context.Background(), blocks, q, tipHash, s.Tip.Height, previous)
 	} else if s.Missing != 0 && s.Gap != ([32]byte{}) {
-		s.extendCoverage(blocks, q, s.Gap, s.Missing, coverageSummary{})
+		return s.extendCoverage(context.Background(), blocks, q, s.Gap, s.Missing, coverageSummary{})
 	}
 	return nil
 }
 
 func makeCoverageBuckets(tx *bolt.Tx) error {
-	if _, err := tx.CreateBucketIfNotExists(coverageMeta); err != nil {
-		return err
+	for _, name := range [][]byte{coverageMeta, coverageBlocks, coverageTips} {
+		if _, err := tx.CreateBucketIfNotExists(name); err != nil {
+			return err
+		}
 	}
-	_, err := tx.CreateBucketIfNotExists(coverageBlocks)
-	return err
+	return nil
 }
 
 func readCoverageSummary(tx *bolt.Tx) (coverageSummary, error) {
 	var s coverageSummary
 	m := tx.Bucket(coverageMeta)
-	if m == nil || m.Get(coverageDirty) != nil || tx.Bucket(coverageBlocks) == nil {
+	if m == nil || m.Get(coverageDirty) != nil || tx.Bucket(coverageBlocks) == nil || tx.Bucket(coverageTips) == nil {
 		return s, ErrHistoryUnknown
 	}
 	data := m.Get(coverageState)
@@ -250,7 +347,7 @@ func writeCoverageSummary(tx *bolt.Tx, s coverageSummary) error {
 func verifyIndexedTip(s coverageSummary, q Request, rec *Record) error {
 	tip, err := describeCoverageRecord(q, rec)
 	if err != nil || tip.Height != s.Tip.Height || tip.Parent != s.Tip.Parent || tip.Deploy != s.Tip.Deploy || tip.Seal != s.Tip.Seal ||
-		tip.V2 != s.Tip.V2 || s.Missing > s.Tip.Height {
+		tip.V2 != s.Tip.V2 || tip.Epoch != s.Tip.Epoch || tip.Round != s.Tip.Round || s.Missing > s.Tip.Height {
 		return fmt.Errorf("%w: indexed tip does not match the stored record", ErrHistoryUnknown)
 	}
 	return nil

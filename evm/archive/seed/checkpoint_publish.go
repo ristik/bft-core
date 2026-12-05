@@ -62,7 +62,7 @@ func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOption
 	if err := reconcilePublisher(out, work, index, time.Now()); err != nil {
 		return nil, err
 	}
-	checkpoint, err := buildPublishEvidence(in, opt, maxHeight)
+	checkpoint, err := buildPublishEvidence(ctx, in, opt, maxHeight)
 	if err != nil {
 		return nil, err
 	}
@@ -124,10 +124,8 @@ func PublishCheckpoint(ctx context.Context, in ExportInput, opt CheckpointOption
 	return checkpoint, syncDirectory(out)
 }
 
-func buildPublishEvidence(in ExportInput, opt CheckpointOptions, maxHeight uint64) (*VerifiedCheckpoint, error) {
-	tip, err := seedArchiveTip(in.ArchiveDir, func(height uint64) bool {
-		return height >= 2 && height <= maxHeight
-	})
+func buildPublishEvidence(ctx context.Context, in ExportInput, opt CheckpointOptions, maxHeight uint64) (*VerifiedCheckpoint, error) {
+	tip, err := seedArchiveTip(ctx, in.ArchiveDir, 2, maxHeight)
 	if err != nil {
 		return nil, err
 	}

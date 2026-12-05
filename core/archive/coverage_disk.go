@@ -1,10 +1,12 @@
 package archive
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -24,6 +26,13 @@ func coveragePath(dir string) string { return filepath.Join(dir, coverageDir, co
 // The directory inode is the lock, so opening a read-only archive needs no
 // writable lock file. The lock covers publication, maintenance and indexed reads.
 func lockCoverage(dir string, exclusive bool) (func(), error) {
+	return lockCoverageContext(context.Background(), dir, exclusive)
+}
+
+func lockCoverageContext(ctx context.Context, dir string, exclusive bool) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(dir)
 	if err != nil {
 		return nil, err
@@ -32,11 +41,26 @@ func lockCoverage(dir string, exclusive bool) (func(), error) {
 	if exclusive {
 		mode = unix.LOCK_EX
 	}
+	if ctx.Done() != nil {
+		mode |= unix.LOCK_NB
+	}
 	for {
 		err = unix.Flock(int(f.Fd()), mode)
-		if !errors.Is(err, unix.EINTR) {
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if !errors.Is(err, unix.EWOULDBLOCK) || ctx.Done() == nil {
 			break
 		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if err == nil {
+		err = ctx.Err()
 	}
 	if err != nil {
 		_ = f.Close()
@@ -54,10 +78,13 @@ type archiveStamp struct {
 // immutable records. Packed records change their fan-out directory on removal.
 // A legacy record's manifest and chunks live one level below the root, so those
 // directories must also contribute to the stamp until packed migration removes them.
-func coverageStamp(dir string, checkLegacy bool) (archiveStamp, error) {
+func coverageStamp(ctx context.Context, dir string, checkLegacy bool) (archiveStamp, error) {
 	var stamp archiveStamp
 	h := sha256.New()
 	add := func(path string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var st unix.Stat_t
 		err := unix.Stat(path, &st)
 		if os.IsNotExist(err) {
@@ -99,6 +126,9 @@ func coverageStamp(dir string, checkLegacy bool) (archiveStamp, error) {
 			return stamp, err
 		}
 		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return stamp, err
+			}
 			if !entry.IsDir() || !recordName(entry.Name(), false) {
 				continue
 			}
@@ -132,7 +162,7 @@ func (w *coverageWrite) finish(dir string, items []staged) error {
 	if w == nil {
 		return nil
 	}
-	stamp, err := coverageStamp(dir, false)
+	stamp, err := coverageStamp(context.Background(), dir, false)
 	if err != nil {
 		return err
 	}
@@ -170,7 +200,7 @@ func (s *Store) beginCoverageWrite() (*coverageWrite, error) {
 		if err != nil {
 			return nil, err
 		}
-		stamp, err := coverageStamp(s.dir, false)
+		stamp, err := coverageStamp(context.Background(), s.dir, false)
 		if err != nil {
 			_ = db.Close()
 			return nil, err
@@ -209,7 +239,7 @@ func (s *Store) beginCoverageWrite() (*coverageWrite, error) {
 		if w.summary.Legacy {
 			return ErrHistoryUnknown
 		}
-		stamp, err := coverageStamp(s.dir, false)
+		stamp, err := coverageStamp(context.Background(), s.dir, false)
 		if err != nil {
 			return err
 		}
@@ -234,12 +264,18 @@ func (s *Store) beginCoverageWrite() (*coverageWrite, error) {
 // trusted local operator data: hand edits can advertise unavailable history.
 // Seed consumers independently authenticate the checkpoint.
 func ReadCoverage(dir string) (CoverageView, error) {
-	return readCoverage(dir, readNamed)
+	return ReadCoverageInRange(context.Background(), dir, 1, math.MaxUint64)
 }
 
-func readCoverage(dir string, readRecord func(string, Request, bool, string) (*Record, error)) (CoverageView, error) {
+// ReadCoverageInRange uses the same checked view as ReadCoverage and selects
+// the highest-ranked certified record in the inclusive height range.
+func ReadCoverageInRange(ctx context.Context, dir string, minHeight, maxHeight uint64) (CoverageView, error) {
+	return readCoverage(ctx, dir, minHeight, maxHeight, readNamed)
+}
+
+func readCoverage(ctx context.Context, dir string, minHeight, maxHeight uint64, readRecord func(string, Request, bool, string) (*Record, error)) (CoverageView, error) {
 	var view CoverageView
-	unlock, err := lockCoverage(dir, false)
+	unlock, err := lockCoverageContext(ctx, dir, false)
 	if err != nil {
 		return view, err
 	}
@@ -252,16 +288,28 @@ func readCoverage(dir string, readRecord func(string, Request, bool, string) (*R
 		return view, fmt.Errorf("%w: %v", ErrHistoryUnknown, err)
 	}
 	defer db.Close()
-	return indexedCoverageView(dir, db, readRecord)
+	return indexedCoverageView(ctx, dir, db, minHeight, maxHeight, readRecord)
 }
 
-func indexedCoverageView(dir string, db *bolt.DB, readRecord func(string, Request, bool, string) (*Record, error)) (CoverageView, error) {
+func indexedCoverageView(ctx context.Context, dir string, db *bolt.DB, minHeight, maxHeight uint64,
+	readRecord func(string, Request, bool, string) (*Record, error)) (CoverageView, error) {
 	var view CoverageView
 	var s coverageSummary
+	var stamp archiveStamp
 	var parent string
 	if err := db.View(func(tx *bolt.Tx) error {
 		var err error
 		if s, err = readCoverageSummary(tx); err != nil {
+			return err
+		}
+		stamp, err = coverageStamp(ctx, dir, s.Legacy)
+		if err != nil {
+			return err
+		}
+		if stamp.hash != s.Stamp {
+			return ErrHistoryUnknown
+		}
+		if err := s.selectTip(ctx, tx, minHeight, maxHeight); err != nil {
 			return err
 		}
 		parent, err = parentLocation(tx, s)
@@ -269,15 +317,8 @@ func indexedCoverageView(dir string, db *bolt.DB, readRecord func(string, Reques
 	}); err != nil {
 		return view, err
 	}
-	stamp, err := coverageStamp(dir, s.Legacy)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return view, err
-	}
-	if stamp.hash != s.Stamp {
-		return view, ErrHistoryUnknown
-	}
-	if len(s.Tip.Request) == 0 {
-		return view, ErrUnavailable
 	}
 	q, err := DecodeRequest(s.Tip.Request)
 	if err != nil {
@@ -294,12 +335,15 @@ func indexedCoverageView(dir string, db *bolt.DB, readRecord func(string, Reques
 	if err := verifyIndexedTip(s, q, rec); err != nil {
 		return view, err
 	}
+	if err := ctx.Err(); err != nil {
+		return view, err
+	}
 	if parent != "" {
 		if err := checkCoverageParent(dir, s.Tip, parent, readRecord); err != nil {
 			return view, err
 		}
 	}
-	after, err := coverageStamp(dir, s.Legacy)
+	after, err := coverageStamp(ctx, dir, s.Legacy)
 	if err != nil {
 		return view, err
 	}
@@ -347,26 +391,35 @@ func coverageReadError(which string, err error) error {
 // during the scan. Publication takes the lock and refuses a changed source, so
 // a slow migration cannot block archive writers or qualify a mixed snapshot.
 func RebuildCoverage(dir string) error {
-	return rebuildCoverage(dir, ReadStored)
+	return RebuildCoverageContext(context.Background(), dir)
 }
 
-func rebuildCoverage(dir string, readStored func(string, string) (Request, *Record, error)) error {
-	stamp, err := startCoverageRebuild(dir)
+// RebuildCoverageContext allows a publication attempt to cancel the rebuild.
+func RebuildCoverageContext(ctx context.Context, dir string) error {
+	return rebuildCoverage(ctx, dir, ReadStored)
+}
+
+func rebuildCoverage(ctx context.Context, dir string, readStored func(string, string) (Request, *Record, error)) error {
+	stamp, err := startCoverageRebuild(ctx, dir)
 	if err != nil {
 		return err
 	}
 	path := coveragePath(dir)
-	tmpPath, err := buildCoverageFile(dir, filepath.Dir(path), stamp, readStored, nil)
+	tmpPath, err := buildCoverageFile(ctx, dir, filepath.Dir(path), stamp, readStored)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmpPath)
-	unlock, err := lockCoverage(dir, true)
+	unlock, err := lockCoverageContext(ctx, dir, true)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if now, err := coverageStamp(dir, true); err != nil || now != stamp {
+	now, err := coverageStamp(ctx, dir, true)
+	if err != nil {
+		return err
+	}
+	if now != stamp {
 		return fmt.Errorf("%w: archive changed during coverage rebuild", ErrHistoryUnknown)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
@@ -375,12 +428,16 @@ func rebuildCoverage(dir string, readStored func(string, string) (Request, *Reco
 	return syncDir(filepath.Dir(path))
 }
 
-// ScanCoverage verifies a stable archive view with a private temporary index
-// outside the archive. A non-nil includeHeight restricts tip selection only,
-// so every candidate still has its entire ancestry checked.
-func ScanCoverage(dir string, includeHeight func(uint64) bool) (CoverageView, error) {
+// ScanCoverage verifies an unclassified read-only archive with a private
+// temporary index and selects the highest-ranked tip in the height range.
+func ScanCoverage(ctx context.Context, dir string, minHeight, maxHeight uint64) (CoverageView, error) {
+	return scanCoverage(ctx, dir, minHeight, maxHeight, ReadStored)
+}
+
+func scanCoverage(ctx context.Context, dir string, minHeight, maxHeight uint64,
+	readStored func(string, string) (Request, *Record, error)) (CoverageView, error) {
 	var view CoverageView
-	unlock, err := lockCoverage(dir, false)
+	unlock, err := lockCoverageContext(ctx, dir, false)
 	if err != nil {
 		return view, err
 	}
@@ -388,11 +445,11 @@ func ScanCoverage(dir string, includeHeight func(uint64) bool) (CoverageView, er
 	if view.Partial, err = PartialHistory(dir); err != nil || view.Partial {
 		return view, err
 	}
-	stamp, err := coverageStamp(dir, true)
+	stamp, err := coverageStamp(ctx, dir, true)
 	if err != nil {
 		return view, err
 	}
-	path, err := buildCoverageFile(dir, "", stamp, ReadStored, includeHeight)
+	path, err := buildCoverageFile(ctx, dir, "", stamp, readStored)
 	if err != nil {
 		return view, err
 	}
@@ -402,17 +459,17 @@ func ScanCoverage(dir string, includeHeight func(uint64) bool) (CoverageView, er
 		return view, err
 	}
 	defer db.Close()
-	return indexedCoverageView(dir, db, readNamed)
+	return indexedCoverageView(ctx, dir, db, minHeight, maxHeight, readNamed)
 }
 
-func buildCoverageFile(dir, tempDir string, stamp archiveStamp, readStored func(string, string) (Request, *Record, error), includeHeight func(uint64) bool) (string, error) {
+func buildCoverageFile(ctx context.Context, dir, tempDir string, stamp archiveStamp, readStored func(string, string) (Request, *Record, error)) (string, error) {
 	tmp, err := os.CreateTemp(tempDir, "archive-coverage-*")
 	if err != nil {
 		return "", err
 	}
 	path := tmp.Name()
 	if err = tmp.Close(); err == nil {
-		err = buildCoverage(dir, path, stamp, readStored, includeHeight)
+		err = buildCoverage(ctx, dir, path, stamp, readStored)
 	}
 	if err != nil {
 		_ = os.Remove(path)
@@ -421,8 +478,8 @@ func buildCoverageFile(dir, tempDir string, stamp archiveStamp, readStored func(
 	return path, nil
 }
 
-func startCoverageRebuild(dir string) (archiveStamp, error) {
-	unlock, err := lockCoverage(dir, true)
+func startCoverageRebuild(ctx context.Context, dir string) (archiveStamp, error) {
+	unlock, err := lockCoverageContext(ctx, dir, true)
 	if err != nil {
 		return archiveStamp{}, err
 	}
@@ -433,10 +490,10 @@ func startCoverageRebuild(dir string) (archiveStamp, error) {
 	if err := syncDir(dir); err != nil {
 		return archiveStamp{}, err
 	}
-	return coverageStamp(dir, true)
+	return coverageStamp(ctx, dir, true)
 }
 
-func buildCoverage(dir, path string, stamp archiveStamp, readStored func(string, string) (Request, *Record, error), includeHeight func(uint64) bool) (err error) {
+func buildCoverage(ctx context.Context, dir, path string, stamp archiveStamp, readStored func(string, string) (Request, *Record, error)) (err error) {
 	db, err := openCoverage(path, false)
 	if err != nil {
 		return err
@@ -448,10 +505,12 @@ func buildCoverage(dir, path string, stamp archiveStamp, readStored func(string,
 		return err
 	}
 	s := coverageSummary{Version: coverageVersion, Stamp: stamp.hash, Legacy: stamp.legacy}
-	err = StoredNames(dir, 1024, func(names []string) error {
+	err = storedNames(ctx, dir, 1024, func(names []string) error {
 		return db.Update(func(tx *bolt.Tx) error {
-			blocks := tx.Bucket(coverageBlocks)
 			for _, name := range names {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				q, rec, err := readStored(dir, name)
 				if err != nil {
 					if missingOrMalformed(err) {
@@ -459,11 +518,11 @@ func buildCoverage(dir, path string, stamp archiveStamp, readStored func(string,
 					}
 					return fmt.Errorf("reading archive record %s: %w", name, err)
 				}
-				tip, err := indexCoverageRecord(blocks, q, rec)
+				tip, err := indexCoverageRecord(tx, q, rec)
 				if err != nil {
 					return err
 				}
-				if tip.newerThan(s.Tip) && (includeHeight == nil || includeHeight(tip.Height)) {
+				if tip.newerThan(s.Tip) {
 					s.Tip = tip
 				}
 			}
@@ -474,12 +533,17 @@ func buildCoverage(dir, path string, stamp archiveStamp, readStored func(string,
 		return err
 	}
 	if err := db.Update(func(tx *bolt.Tx) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if len(s.Tip.Request) != 0 {
 			q, err := DecodeRequest(s.Tip.Request)
 			if err != nil {
 				return err
 			}
-			s.extendCoverage(tx.Bucket(coverageBlocks), q, q.BlockHash, s.Tip.Height, coverageSummary{})
+			if err := s.extendCoverage(ctx, tx.Bucket(coverageBlocks), q, q.BlockHash, s.Tip.Height, coverageSummary{}); err != nil {
+				return err
+			}
 		}
 		return writeCoverageSummary(tx, s)
 	}); err != nil {

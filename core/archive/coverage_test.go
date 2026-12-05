@@ -1,12 +1,15 @@
 package archive
 
 import (
+	"context"
 	"encoding/binary"
+	"math"
 	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -61,7 +64,7 @@ func writePackedCoverageFixture(t *testing.T, dir string, q Request, rec *Record
 func requireIndexedTip(t *testing.T, dir string, tip Request, missing uint64) {
 	t.Helper()
 	reads := 0
-	view, err := readCoverage(dir, func(dir string, q Request, v2 bool, name string) (*Record, error) {
+	view, err := readCoverage(context.Background(), dir, 1, math.MaxUint64, func(dir string, q Request, v2 bool, name string) (*Record, error) {
 		reads++
 		return readNamed(dir, q, v2, name)
 	})
@@ -175,17 +178,131 @@ func TestCoverageRebuildsCopiesAndRefusesPrunedHistory(t *testing.T) {
 
 func TestCoverageIndexedReadOfLargeArchive(t *testing.T) {
 	const blocks = 4096
+	const bound = blocks - 128
 	dir := t.TempDir()
+	store, err := Open(dir)
+	require.NoError(t, err)
+	require.NoError(t, store.prepareRecordDirs())
 	base, _ := fixture()
 	parent := base.Context.EVMGenesisHash
-	var tip Request
+	var tip, bounded Request
 	for n := uint64(1); n <= blocks; n++ {
 		q, rec := coverageFixture(t, n, parent)
 		writePackedCoverageFixture(t, dir, q, rec)
 		tip, parent = q, q.BlockHash
+		if n == bound {
+			bounded = q
+		}
 	}
 	require.NoError(t, RebuildCoverage(dir))
 	requireIndexedTip(t, dir, tip, 0)
+
+	next, rec := coverageFixture(t, blocks+1, tip.BlockHash)
+	writerStarted := make(chan struct{})
+	written := make(chan error, 1)
+	var once sync.Once
+	store.Fault = func(point string) error {
+		if point == "after-chunk" {
+			once.Do(func() { close(writerStarted) })
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	reads := 0
+	view, err := readCoverage(ctx, dir, 2, bound, func(dir string, q Request, v2 bool, name string) (*Record, error) {
+		reads++
+		if reads == 1 {
+			go func() { written <- store.Put(next, rec) }()
+			select {
+			case <-writerStarted:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return readNamed(dir, q, v2, name)
+	})
+	require.NoError(t, err)
+	require.Equal(t, bounded, view.Request)
+	require.Zero(t, view.Missing)
+	require.Equal(t, 2, reads, "the bounded lookup opens only the eligible tip and its parent")
+	select {
+	case err := <-written:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal("record publication did not finish after the bounded read")
+	}
+	requireIndexedTip(t, dir, next, 0)
+}
+
+func TestCoverageRangeHonorsRecordRankAndRefusesAGap(t *testing.T) {
+	dir := t.TempDir()
+	store, err := Open(dir)
+	require.NoError(t, err)
+	base, _ := fixture()
+	one, r1 := coverageFixture(t, 1, base.Context.EVMGenesisHash)
+	two, r2 := coverageFixture(t, 2, one.BlockHash)
+	three, r3 := coverageFixture(t, 3, two.BlockHash)
+	four, r4 := coverageFixture(t, 4, three.BlockHash)
+	r2.Extensions[ReceiptListKey] = []byte{0xc0}
+	r4.Extensions[ReceiptListKey] = []byte{0xc0}
+	require.NoError(t, store.PutBatch([]Request{one, two, three, four}, []*Record{r1, r2, r3, r4}))
+
+	ctx := context.Background()
+	view, err := ReadCoverageInRange(ctx, dir, 2, 3)
+	require.NoError(t, err)
+	require.Equal(t, two, view.Request, "receipt-complete records retain priority over higher v1 heights")
+	require.Zero(t, view.Missing)
+	view, err = ReadCoverageInRange(ctx, dir, 3, 3)
+	require.NoError(t, err)
+	require.Equal(t, three, view.Request)
+	require.Zero(t, view.Missing)
+
+	fork, broken := coverageFixture(t, 3, [32]byte{0xdd})
+	broken.Extensions[ReceiptListKey] = []byte{0xc0}
+	require.NoError(t, store.Put(fork, broken))
+	view, err = ReadCoverageInRange(ctx, dir, 2, 3)
+	require.NoError(t, err)
+	require.Equal(t, fork, view.Request, "the better-ranked eligible tip is selected even if its coverage is incomplete")
+	require.EqualValues(t, 2, view.Missing)
+
+	require.NoError(t, store.MarkPartialHistory())
+	view, err = ReadCoverageInRange(ctx, dir, 2, 3)
+	require.NoError(t, err)
+	require.True(t, view.Partial)
+	require.Nil(t, view.Record)
+}
+
+func TestCoverageScanCancellationReleasesTheArchive(t *testing.T) {
+	dir := t.TempDir()
+	base, _ := fixture()
+	one, r1 := coverageFixture(t, 1, base.Context.EVMGenesisHash)
+	two, r2 := coverageFixture(t, 2, one.BlockHash)
+	writePackedCoverageFixture(t, dir, one, r1)
+	writePackedCoverageFixture(t, dir, two, r2)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reads := 0
+	_, err := scanCoverage(ctx, dir, 1, 2, func(dir, name string) (Request, *Record, error) {
+		reads++
+		cancel()
+		return ReadStored(dir, name)
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, reads)
+	require.NoFileExists(t, coveragePath(dir))
+
+	writerCtx, stopWriter := context.WithTimeout(context.Background(), time.Second)
+	defer stopWriter()
+	unlock, err := lockCoverageContext(writerCtx, dir, true)
+	require.NoError(t, err)
+	defer unlock()
+
+	readerCtx, stopReader := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer stopReader()
+	_, err = ReadCoverageInRange(readerCtx, dir, 1, 2)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 func TestCoverageSamplesAnAncestorEvenWhenTheStampMatches(t *testing.T) {
@@ -196,12 +313,12 @@ func TestCoverageSamplesAnAncestorEvenWhenTheStampMatches(t *testing.T) {
 	writePackedCoverageFixture(t, dir, one, r1)
 	writePackedCoverageFixture(t, dir, two, r2)
 	require.NoError(t, RebuildCoverage(dir))
-	before, err := coverageStamp(dir, false)
+	before, err := coverageStamp(context.Background(), dir, false)
 	require.NoError(t, err)
 	name, err := location(one, HasReceiptList(r1))
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(packedPath(dir, name), []byte("damaged in place"), 0600))
-	after, err := coverageStamp(dir, false)
+	after, err := coverageStamp(context.Background(), dir, false)
 	require.NoError(t, err)
 	require.Equal(t, before, after, "the stamp only covers directory changes")
 	_, err = ReadCoverage(dir)
@@ -220,7 +337,7 @@ func TestCoverageRebuildRetriesAnIOErrorWithoutPublishing(t *testing.T) {
 			writePackedCoverageFixture(t, dir, one, r1)
 			writePackedCoverageFixture(t, dir, two, r2)
 			failing := map[uint64]Request{1: one, 2: two}[failedHeight]
-			err := rebuildCoverage(dir, func(dir, name string) (Request, *Record, error) {
+			err := rebuildCoverage(context.Background(), dir, func(dir, name string) (Request, *Record, error) {
 				q, rec, err := ReadStored(dir, name)
 				if q.BlockHash == failing.BlockHash && err == nil {
 					return q, nil, &os.PathError{Op: "read", Path: name, Err: syscall.EIO}
@@ -299,7 +416,7 @@ func TestCoverageMainnetIndexReadCount(t *testing.T) {
 	writePackedCoverageFixture(t, dir, sample, sampleRecord)
 	tip, rec := coverageFixture(t, n, sample.BlockHash)
 	writePackedCoverageFixture(t, dir, tip, rec)
-	stamp, err := startCoverageRebuild(dir)
+	stamp, err := startCoverageRebuild(context.Background(), dir)
 	require.NoError(t, err)
 	db, err := openCoverage(coveragePath(dir), false)
 	require.NoError(t, err)
@@ -328,14 +445,16 @@ func TestCoverageMainnetIndexReadCount(t *testing.T) {
 		s := coverageSummary{Version: coverageVersion, Stamp: stamp.hash}
 		var err error
 		b := tx.Bucket(coverageBlocks)
-		if _, err := indexCoverageRecord(b, sample, sampleRecord); err != nil {
+		if _, err := indexCoverageRecord(tx, sample, sampleRecord); err != nil {
 			return err
 		}
-		s.Tip, err = indexCoverageRecord(b, tip, rec)
+		s.Tip, err = indexCoverageRecord(tx, tip, rec)
 		if err != nil {
 			return err
 		}
-		s.extendCoverage(b, tip, tip.BlockHash, n, coverageSummary{})
+		if err := s.extendCoverage(context.Background(), b, tip, tip.BlockHash, n, coverageSummary{}); err != nil {
+			return err
+		}
 		return writeCoverageSummary(tx, s)
 	}))
 	require.NoError(t, db.Close())

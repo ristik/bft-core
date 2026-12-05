@@ -2,6 +2,7 @@ package archive
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -298,12 +299,19 @@ func recordReadError(err error) error {
 // directory-layout record by its directory name ("<hex>" or "v2-<hex>"), a packed record by its path relative to dir
 // ("records/<hh>/<name>"). Variant objects, temporaries and bundles are not listed. chunk bounds how many names one call holds.
 func StoredNames(dir string, chunk int, each func([]string) error) error {
+	return storedNames(context.Background(), dir, chunk, each)
+}
+
+func storedNames(ctx context.Context, dir string, chunk int, each func([]string) error) error {
 	if chunk <= 0 {
 		chunk = 1024
 	}
 	if err := listNames(dir, chunk, func(names []string) error {
 		var out []string
 		for _, n := range names {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			// a record held in both layouts (a migration between its two steps, or a tool on a live archive) is listed once, packed, as a
 			// read prefers it
 			if recordName(n, false) && !fileExists(packedPath(dir, n)) {
@@ -325,6 +333,9 @@ func StoredNames(dir string, chunk int, each func([]string) error) error {
 		return err
 	}
 	for _, sh := range shards {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !sh.IsDir() || len(sh.Name()) != 2 || !isHex(sh.Name()) {
 			continue
 		}
@@ -332,6 +343,9 @@ func StoredNames(dir string, chunk int, each func([]string) error) error {
 		err := listNames(filepath.Join(dir, recordDir, sh.Name()), chunk, func(names []string) error {
 			var out []string
 			for _, n := range names {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				if recordName(n, false) && shardOf(n) == sh.Name() {
 					out = append(out, prefix+n)
 				}

@@ -79,6 +79,7 @@ same archive view. It also opens the tip's immediate ancestor when the index rep
 interrupted index write, export checks the stored records and follows the certified tip's parent hashes to the deployment's genesis. It saves
 the rebuilt index on writable archives. On a read-only archive it verifies the records using temporary storage outside the source. A gap or
 an inconsistent view returns `history unknown`. A copy that is still receiving changes may need a quiet window for the rebuild to complete.
+Checkpoint publication also uses the index to select the best certified block within its configured height bound.
 
 The index is trusted local operator data, like the archive files. Hand edits can make a seed advertise history the source cannot serve.
 Consumers independently verify the seed's checkpoint, and serving a record still requires its bytes. Coordinate archive maintenance with

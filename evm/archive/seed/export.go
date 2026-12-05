@@ -1,10 +1,12 @@
 package seed
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -57,23 +59,25 @@ type ArchiveTip struct {
 // checked archive view. The selected record is authenticated by Verify before
 // a seed leaves. An old or copied index requires a verified scan.
 func ScanArchiveTip(dir string) (*ArchiveTip, error) {
-	return scanArchiveTip(dir, nil)
+	return scanArchiveTip(context.Background(), dir, 1, math.MaxUint64)
 }
 
-func scanArchiveTip(dir string, includeHeight func(uint64) bool) (*ArchiveTip, error) {
-	view, err := archive.ReadCoverage(dir)
+func scanArchiveTip(ctx context.Context, dir string, minHeight, maxHeight uint64) (*ArchiveTip, error) {
+	view, err := archive.ReadCoverageInRange(ctx, dir, minHeight, maxHeight)
 	if errors.Is(err, archive.ErrHistoryUnknown) {
-		switch rebuildErr := archive.RebuildCoverage(dir); {
+		switch rebuildErr := archive.RebuildCoverageContext(ctx, dir); {
 		case rebuildErr == nil:
-			view, err = archive.ReadCoverage(dir)
+			view, err = archive.ReadCoverageInRange(ctx, dir, minHeight, maxHeight)
 		case errors.Is(rebuildErr, syscall.EROFS), errors.Is(rebuildErr, os.ErrPermission):
-			view, err = archive.ScanCoverage(dir, includeHeight)
+			view, err = archive.ScanCoverage(ctx, dir, minHeight, maxHeight)
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
 		default:
 			return nil, refuse("history unknown: rebuilding archive coverage: %v", rebuildErr)
 		}
 	}
-	if err == nil && !view.Partial && includeHeight != nil && !includeHeight(view.Height) {
-		view, err = archive.ScanCoverage(dir, includeHeight)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	if errors.Is(err, archive.ErrUnavailable) {
 		return nil, refuse("the archive holds no certified record")
@@ -162,7 +166,7 @@ func readNodeStatus(raw []byte) (nodeStatus, error) {
 
 // Export writes a seed directory and verifies it before returning: an exporter never publishes a seed its own checks refuse.
 func Export(in ExportInput, outDir string, replace bool) (*Verified, error) {
-	tip, err := seedArchiveTip(in.ArchiveDir, nil)
+	tip, err := seedArchiveTip(context.Background(), in.ArchiveDir, 1, math.MaxUint64)
 	if err != nil {
 		return nil, err
 	}
@@ -184,8 +188,8 @@ func Export(in ExportInput, outDir string, replace bool) (*Verified, error) {
 	return v, nil
 }
 
-func seedArchiveTip(dir string, includeHeight func(uint64) bool) (*ArchiveTip, error) {
-	tip, err := scanArchiveTip(dir, includeHeight)
+func seedArchiveTip(ctx context.Context, dir string, minHeight, maxHeight uint64) (*ArchiveTip, error) {
+	tip, err := scanArchiveTip(ctx, dir, minHeight, maxHeight)
 	if err != nil {
 		return nil, err
 	}
