@@ -456,7 +456,7 @@ ubft trust-base utb-compare --epoch "$PIN_EPOCH" --network "$NETWORK_ID" \
 
 Fetch the seed with `ubft seed fetch --checkpoint` and stage its pin with `ubft seed restore-pin --checkpoint`. For admission, pass the seed's `checkpoint-evidence.cbor` through `--base-evidence` and supply the release genesis and B1 profile when required. Import the execution state at that block and start with `ubft shard-node restore --certified-base`, using the matching UC, TR and BodyID files. [Certified-base restore procedure](../single-epoch-archive-restore.md#steps) · [Checkpoint catalog](sync-seed.md)
 
-All three checkpoint commands accept `--pin-confirmation pin-confirmation.json`. When adopting a checkpoint, they warn by default if the pin's independent confirmation is unknown or more than seven days old. Set `--max-pin-age` to require a matching confirmation within your chosen duration.
+Pass the same `"${NODE_UTB_PROTOCOL[@]}"` arguments verified above to all three checkpoint commands. They also accept `--pin-confirmation pin-confirmation.json`. When adopting a checkpoint, they warn by default if the pin's independent confirmation is unknown or more than seven days old. Set `--max-pin-age` to require a matching confirmation within your chosen duration.
 
 ### Start with full replay
 
