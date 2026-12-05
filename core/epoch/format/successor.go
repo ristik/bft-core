@@ -106,5 +106,85 @@ func SuccessorRoster(b BodyV3, attempt uint64, digest [32]byte, preimage []byte)
 	for _, l := range c.Bindings {
 		shard.Bindings = append(shard.Bindings, ReadinessBinding{RootID: l.RootNodeID, Validator: nodes[l.EVMNodeID]})
 	}
+	if err := feasible(b.Members, shard); err != nil {
+		return ReadinessRoster{}, err
+	}
 	return ReadinessRoster{Shards: []ReadinessShard{shard}}, nil
+}
+
+// ErrRosterInfeasible is a successor whose coupled shard can lose its request majority to root members that the root quorum tolerates as
+// faulty: their silence would stop the shard while the root goes on.
+var ErrRosterInfeasible = errors.New("q3format: root members the root quorum tolerates as faulty can block a coupled shard's majority")
+
+// feasible is the election feasibility rule of #1511: for root weight W with quorum Q = floor(2W/3)+1 the root tolerates faulty weight F = W-Q,
+// and no members of root weight at most F may together hold enough shard weight to block the shard's majority floor(S/2)+1 of its total S. It is
+// exact: the least root weight that blocks the majority (removes shard weight at least S-floor(S/2)) is found by a knapsack over shard weight,
+// at most 256 members times 2^15 weights. Under the mirrored EVM policy each validator weighs what its root member does, which always passes;
+// the rule stands for any other weighting.
+func feasible(members trust.WeightSet, shard ReadinessShard) error {
+	root := make(map[string]uint64, len(members))
+	var w uint64
+	for _, m := range members {
+		root[m.NodeID] = m.Weight
+		var err error
+		if w, err = quorumweight.Add(w, m.Weight); err != nil {
+			return errors.Join(ErrSuccessor, err)
+		}
+	}
+	f, err := quorumweight.FaultyBound(w)
+	if err != nil {
+		return errors.Join(ErrSuccessor, err)
+	}
+	type item struct{ root, shard uint64 }
+	items := make([]item, 0, len(shard.Bindings))
+	var s uint64
+	for _, b := range shard.Bindings {
+		rw, ok := root[b.RootID]
+		if !ok || b.Validator == nil {
+			return fmt.Errorf("%w: binding of %q", ErrSuccessor, b.RootID)
+		}
+		sw := uint64(1)
+		if shard.Policy == quorumweight.PolicyEVMWeighted {
+			sw = b.Validator.Stake
+		}
+		if sw == 0 || sw > quorumweight.MaxTotalWeight {
+			return fmt.Errorf("%w: shard weight %d of %q", ErrSuccessor, sw, b.RootID)
+		}
+		if s, err = quorumweight.Add(s, sw); err != nil || s > quorumweight.MaxTotalWeight {
+			return errors.Join(fmt.Errorf("%w: shard weight total", ErrSuccessor), err)
+		}
+		items = append(items, item{rw, sw})
+	}
+	majority, err := quorumweight.MajorityThreshold(s)
+	if err != nil {
+		return errors.Join(ErrSuccessor, err)
+	}
+	block := s - majority + 1 // removing this much shard weight leaves less than the majority
+	// least[x] is the least root weight of members holding shard weight at least x (capped at block)
+	const unreachable = ^uint64(0)
+	least := make([]uint64, block+1)
+	for x := range least {
+		least[x] = unreachable
+	}
+	least[0] = 0
+	for _, it := range items {
+		for x := block; ; x-- {
+			from := uint64(0)
+			if x > it.shard {
+				from = x - it.shard
+			}
+			if least[from] != unreachable {
+				if c := least[from] + it.root; c < least[x] && c >= least[from] {
+					least[x] = c
+				}
+			}
+			if x == 0 {
+				break
+			}
+		}
+	}
+	if least[block] <= f {
+		return fmt.Errorf("%w: root weight %d of %d blocks shard %s's majority %d of %d (F = %d)", ErrRosterInfeasible, least[block], w, shard.ID, majority, s, f)
+	}
+	return nil
 }
