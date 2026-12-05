@@ -6,6 +6,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
+	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 )
@@ -17,7 +18,8 @@ var ErrFreeze = errors.New("q3active: V3 freeze refused")
 // q3format, must carry exactly Config and must be one that every root can install, and the receipts are checked against the body they name.
 // The zero value judges a body as the older binaries did (q3format.FreezeBodyRule).
 type FreezeRules struct {
-	Config q3format.ProtocolConfig
+	Config  q3format.ProtocolConfig
+	history func() *q3format.History
 }
 
 var _ storage.V3FreezeRules = FreezeRules{}
@@ -29,7 +31,7 @@ func (r *Runtime) FreezeRules() storage.V3FreezeRules {
 	if err != nil {
 		return FreezeRules{}
 	}
-	return FreezeRules{Config: cfg}
+	return FreezeRules{Config: cfg, history: r.History}
 }
 
 // Derived reports whether the chain's pinned tuple is of protocol revision 4.
@@ -88,8 +90,27 @@ func (r FreezeRules) VerifyCandidate(body, preimage []byte, attempt uint64, cand
 	if len(candidate) != 32 {
 		return fmt.Errorf("%w: candidate digest of %d bytes", ErrFreeze, len(candidate))
 	}
-	if _, err := q3format.SuccessorRoster(b, attempt, [32]byte(candidate), preimage); err != nil {
+	if b.Config != r.Config {
+		return errors.Join(ErrFreeze, q3format.ErrConfig)
+	}
+	roster, err := q3format.SuccessorRoster(b, attempt, [32]byte(candidate), preimage)
+	if err != nil {
 		return errors.Join(ErrFreeze, err)
+	}
+	if roster.RootOnly {
+		return nil
+	}
+	c, err := assignment.DecodeCommittedCandidate(preimage)
+	if err != nil {
+		return errors.Join(ErrFreeze, err)
+	}
+	if c.Kind == assignment.KindRecovery {
+		if r.history == nil {
+			return errors.Join(ErrFreeze, q3format.ErrRecoveryExemption, q3format.ErrMissingHistory)
+		}
+		if err := r.history().VerifyRecoveryCandidate(b, c); err != nil {
+			return errors.Join(ErrFreeze, err)
+		}
 	}
 	return nil
 }

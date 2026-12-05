@@ -158,6 +158,9 @@ func (a *v1HandoffAuthority) verifySuccessorV3(r handoffstate.OrderedHandoffReco
 		!bytes.Equal(body.ChangeRecordHash, handoffstate.D4CandidateContextHash(r.Network, r.PredecessorBodyID, r.Attempt, proof.Candidate, body.EarliestActivation)) {
 		return refuse(ErrFreezeV3Context, nil)
 	}
+	if a.v3.Derived() && len(proof.Preimage) == 0 && !bytes.Equal(proof.Candidate, body.Operator[:]) {
+		return refuse(ErrFreezeV3Binding, ErrRootOnlyCommitment)
+	}
 	if err := a.v3.VerifyCandidate(proof.Body, proof.Preimage, r.Attempt, proof.Candidate); err != nil {
 		return refuse(ErrFreezeV3Binding, err)
 	}

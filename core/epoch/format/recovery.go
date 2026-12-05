@@ -9,6 +9,8 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/core/weightvalidation"
 )
 
 // ErrRecoveryExemption is returned when a link claims the readiness exemption of an exact recovery K and does not earn it.
@@ -30,34 +32,106 @@ const maxPreimage = 1 << 20
 // recovery allowance is unspent (evmassign.VerifyLifecycle at the old committee's Freeze admission and at replay).
 // The old-quorum proof also authenticates the committed rule-support effects.
 // A detached quorum verifies its own receipts, with no authority to alter those effects.
-func (h *History) verifyLinkReadiness(b BodyV3, attempt uint64, ev Evidence, preimage, priorPreimage []byte, receipts []Receipt) error {
-	ctx := ContextFor(b, attempt, [32]byte(ev.CandidateDigest))
+func (h *History) verifyLinkReadiness(b BodyV3, r handoffstate.OrderedHandoffRecord, control handoffstate.ControlState, ev Evidence, preimage []byte, prior Entry, receipts []Receipt) (bool, error) {
+	ctx := ContextFor(b, r.Attempt, [32]byte(ev.CandidateDigest))
 	roster, err := ProjectHandoffReadiness(h.Protocol(), b, ctx, preimage)
 	if err != nil {
-		return err
+		return false, err
+	}
+	var rootOnly bool
+	if roster != nil {
+		rootOnly = roster.RootOnly
+		if !bytes.Equal(ev.Summary, b.StateSummary) || len(control.FrozenParent) != sha256.Size || !bytes.Equal(ev.FrozenParent, control.FrozenParent) {
+			return false, fmt.Errorf("%w: evidence differs from the certified frozen parent or body summary", ErrBinding)
+		}
+		if rootOnly && len(control.CandidateDigest) != 0 || !rootOnly && !bytes.Equal(ev.CandidateDigest, control.CandidateDigest) {
+			return false, fmt.Errorf("%w: evidence differs from the certified assignment commitment", ErrBinding)
+		}
+	} else {
+		// Older histories classify by the operator digest and may omit an assignment's preimage.
+		operator, err := handoffstate.D4OperatorCandidateDigest(b.Members)
+		if err != nil {
+			return false, errors.Join(ErrBody, err)
+		}
+		rootOnly = ctx.CandidateDigest == operator
 	}
 	if len(preimage) != 0 {
 		if len(preimage) > maxPreimage {
-			return fmt.Errorf("%w: preimage of %d bytes", ErrTooLarge, len(preimage))
+			return false, fmt.Errorf("%w: preimage of %d bytes", ErrTooLarge, len(preimage))
 		}
-		if sum := sha256.Sum256(preimage); !bytes.Equal(sum[:], ev.CandidateDigest) {
-			return fmt.Errorf("%w: the preimage is not the committed candidate", ErrBinding)
+		if sum := sha256.Sum256(preimage); sum != ctx.CandidateDigest {
+			return false, fmt.Errorf("%w: the preimage is not the committed candidate", ErrBinding)
 		}
 		c, err := assignment.DecodeCommittedCandidate(preimage)
 		if err != nil {
-			return errors.Join(ErrBinding, err)
+			return false, errors.Join(ErrBinding, err)
 		}
 		if c.Kind == assignment.KindRecovery {
 			if len(receipts) != 0 {
-				return fmt.Errorf("%w: a recovery carries no readiness receipts", ErrRecoveryExemption)
+				return false, fmt.Errorf("%w: a recovery carries no readiness receipts", ErrRecoveryExemption)
 			}
-			if err := recoveryHolds(b, c, priorPreimage); err != nil {
-				return errors.Join(ErrRecoveryExemption, err)
+			if roster == nil {
+				if err := recoveryHolds(b, c, prior.preimage); err != nil {
+					return false, errors.Join(ErrRecoveryExemption, err)
+				}
+				return false, nil
 			}
-			return nil
+			if err := prior.verifyExactRecovery(b, c); err != nil {
+				return false, errors.Join(ErrRecoveryExemption, err)
+			}
+			if prior.frozenParent != [32]byte(control.FrozenParent) {
+				return false, errors.Join(ErrRecoveryExemption, fmt.Errorf("%w: the primary and recovery have different frozen parents", assignment.ErrRecoveryLineage))
+			}
+			return false, nil
 		}
 	}
-	return verifyProjectedReadiness(b, ctx, receipts, roster)
+	return rootOnly, verifyProjectedReadiness(b, ctx, receipts, roster)
+}
+
+// VerifyRecoveryCandidate binds a revision-4 recovery to the immediate primary
+// in verified history. The caller separately verifies the candidate's digest
+// and receipt context. Live execution checks acknowledgement and the allowance.
+func (h *History) VerifyRecoveryCandidate(b BodyV3, c assignment.Candidate) error {
+	if h == nil || !h.Protocol().Derived() || b.Config != h.Protocol() || b.Epoch < 2 {
+		return errors.Join(ErrRecoveryExemption, ErrMissingHistory)
+	}
+	prior, err := h.ForEpoch(b.Epoch - 1)
+	if err != nil {
+		return errors.Join(ErrRecoveryExemption, ErrMissingHistory, err)
+	}
+	if err := prior.verifyExactRecovery(b, c); err != nil {
+		return errors.Join(ErrRecoveryExemption, err)
+	}
+	return nil
+}
+
+func (prior Entry) verifyExactRecovery(b BodyV3, c assignment.Candidate) error {
+	if prior.handoff == nil || prior.rootOnly || c.Kind != assignment.KindRecovery || !bytes.Equal(c.Predecessor, prior.bodyID[:]) {
+		return fmt.Errorf("%w: the recovery must follow its committed primary", assignment.ErrRecoveryLineage)
+	}
+	if err := recoveryHolds(b, c, prior.preimage); err != nil {
+		return err
+	}
+	primary, installed, err := assignment.ActivatedFromPreimage(prior.preimage, prior.start)
+	if err != nil {
+		return errors.Join(assignment.ErrRecoveryLineage, err)
+	}
+	if primary.Supersedes != nil || !bytes.Equal(primary.Authorization.BaseRootBodyID, primary.Predecessor) {
+		return fmt.Errorf("%w: the primary does not extend its acknowledged base", assignment.ErrRecoveryLineage)
+	}
+	chain := assignment.Chain{BaseRootEpoch: prior.epoch - 1, BaseShardEpoch: primary.OldShardEpoch, BaseActiveHash: primary.OldActiveHash,
+		Steps: []assignment.ChainStep{{RecordID: prior.commitID[:]}}}
+	if err := assignment.VerifyChain(c.Supersedes, chain); err != nil {
+		return errors.Join(assignment.ErrRecoveryLineage, err)
+	}
+	succ, err := c.Successor()
+	if err != nil {
+		return err
+	}
+	if err := assignment.VerifyInstalledWith(weightvalidation.EVMRules(weightvalidation.ModeWeighted), c, succ, installed, primary.RootMembers); err != nil {
+		return errors.Join(assignment.ErrRecoveryLineage, err)
+	}
+	return nil
 }
 
 // recoveryHolds is the static half of the exemption: the candidate is a well formed recovery of exactly the body's members that replaces the

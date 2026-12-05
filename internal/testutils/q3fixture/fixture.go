@@ -468,6 +468,9 @@ func New(t *testing.T, o Options) *Fixture {
 	control := handoffstate.ControlState{Network: Network, Epoch: oldEpoch, Attempt: attempt, OrderedRound: ordered, PredecessorBodyID: oldID, Phase: "committed",
 		RecordBytes: record.Bytes(), PreviousDigest: bytes.Repeat([]byte{4}, 32), FrozenParent: bytes.Clone(o.Frozen), Pos: bytes.Clone(o.SourceState), VR: bytes.Clone(o.ControlVR)}
 	if body.Config.Derived() {
+		if len(f.Candidate) != 0 {
+			control.CandidateDigest = bytes.Clone(f.Evidence.CandidateDigest)
+		}
 		freeze := record
 		freeze.Kind, freeze.OrderedRound, freeze.SuccessorTRHash = "freeze", ordered-1, make([]byte, sha256.Size)
 		message, err := storage.EndorsementBytes(freeze)
@@ -731,7 +734,7 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 // candidate is exactly K with no fresh proofs, naming the assignment it replaces.
 func (f *Fixture) recoveryAssignment(t *testing.T, o Options, oldID []byte) [32]byte {
 	t.Helper()
-	first, err := assignment.DecodeCandidate(o.After.Candidate)
+	first, err := assignment.DecodeCommittedCandidate(o.After.Candidate)
 	require.NoError(t, err)
 	lc, succ, root, bindings, err := assignment.DeriveRecovery(assignment.Head{Candidate: first, Successor: o.After.Successor}, o.Installed)
 	require.NoError(t, err)
@@ -747,6 +750,19 @@ func (f *Fixture) recoveryAssignment(t *testing.T, o Options, oldID []byte) [32]
 	c := assignment.Candidate{Version: assignment.CandidateVersion, Kind: assignment.KindRecovery, Network: Network, Predecessor: bytes.Clone(oldID), Attempt: attempt,
 		RootMembers: root, OldShardEpoch: f.ShardConf.Epoch, OldActiveHash: old[:], Assignment: raw, Bindings: bindings, Identities: lc.Identities,
 		Authorization: lc.Authorization, ReplacedAssignment: lc.ReplacedAssignment}
+	if f.Derived {
+		prior := o.After.History.Tip()
+		record := prior.ActivationCommitID()
+		chain := assignment.Chain{BaseRootEpoch: prior.Epoch() - 1, BaseShardEpoch: first.OldShardEpoch, BaseActiveHash: first.OldActiveHash,
+			Steps: []assignment.ChainStep{{RecordID: record[:]}}}
+		c.Supersedes, err = chain.Supersession()
+		require.NoError(t, err)
+		_, installed, err := assignment.ActivatedFromPreimage(o.After.Candidate, prior.Start())
+		require.NoError(t, err)
+		hash, err := epochtrust.PDRHash(installed)
+		require.NoError(t, err)
+		c.OldShardEpoch, c.OldActiveHash = installed.Epoch, hash[:]
+	}
 	if o.MutateCandidate != nil {
 		o.MutateCandidate(&c)
 	}

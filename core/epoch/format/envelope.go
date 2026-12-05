@@ -193,7 +193,7 @@ func (h *History) retained(e, prior Entry, l Link) error {
 	if !bytes.Equal(l.Preimage, e.preimage) {
 		return conflict("candidate preimage")
 	}
-	if err := h.verifyLinkReadiness(l.Body, p.Record.Attempt, l.Evidence, l.Preimage, prior.preimage, l.Receipts); err != nil {
+	if _, err := h.verifyLinkReadiness(l.Body, p.Record, p.Control, l.Evidence, l.Preimage, prior, l.Receipts); err != nil {
 		return errors.Join(ErrConflict, err)
 	}
 	return nil

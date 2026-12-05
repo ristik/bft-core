@@ -63,6 +63,8 @@ type Entry struct {
 	// rootOnly is true when the candidate digest the committed record binds is the operator candidate recomputed from the body's own
 	// members: no EVM assignment preimage is committed, so none can be omitted.
 	rootOnly bool
+	// frozenParent is the revision-4 parent authenticated by the terminal control state.
+	frozenParent [32]byte
 	// body is the canonical encoding of the V3 body the committed record names: SHA-256 of it is the committed NextBodyID.
 	body []byte
 	// preimage is the canonical candidate preimage the committed digest names (empty for a root-only entry). The next link's recovery
@@ -472,14 +474,10 @@ func (h *History) WithV3(l Link) (*History, error) {
 	if err := bindCandidate(b, r, l.Evidence); err != nil {
 		return nil, err
 	}
-	if err := h.verifyLinkReadiness(b, r.Attempt, l.Evidence, l.Preimage, tip.preimage, l.Receipts); err != nil {
+	rootOnly, err := h.verifyLinkReadiness(b, r, p.Control, l.Evidence, l.Preimage, tip, l.Receipts)
+	if err != nil {
 		return nil, err
 	}
-	operator, err := handoffstate.D4OperatorCandidateDigest(b.Members)
-	if err != nil {
-		return nil, errors.Join(ErrBody, err)
-	}
-	rootOnly := bytes.Equal(l.Evidence.CandidateDigest, operator[:]) // bound into the committed FrozenID and the body's change-record hash above
 	tb, anchor, err := SuccessorProjection(b, r, v.StateRoot[:], v.ControlDigest[:])
 	if err != nil {
 		return nil, err
@@ -494,6 +492,7 @@ func (h *History) WithV3(l Link) (*History, error) {
 	e := Entry{epoch: b.Epoch, start: r.ActivationRound, earliest: b.EarliestActivation, version: BodyVersion, scheme: cfg.SigningScheme, priorVersion: tip.version, priorID: tip.bodyID,
 		config: &cfg, bodyID: id, commitID: v.RecordID, tb: tb, handoff: &verified, genesis: &anchor, rootOnly: rootOnly, body: b.Encode(), preimage: bytes.Clone(l.Preimage), utbEntry: entry}
 	copy(e.anchorID[:], anchor.ID())
+	copy(e.frozenParent[:], p.Control.FrozenParent)
 	return h.extend(e), nil
 }
 

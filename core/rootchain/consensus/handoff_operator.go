@@ -1080,6 +1080,12 @@ func (x *ConsensusManager) endorseHandoffAtState(ctx context.Context, plan abdrc
 	} else if err := x.refuseRootChangeWhileAckPending(state, plan.FrozenParent); err != nil {
 		return err
 	}
+	if x.blockStore().DerivedRules() {
+		// Check the pinned lineage and receipts before calling the signer.
+		if _, _, err := x.checkPlanBody(&plan); err != nil {
+			return err
+		}
+	}
 	// The domain is independent of the record's eventual ordering round.
 	predecessor, err := x.handoffPredecessor()
 	if err != nil {
@@ -1164,8 +1170,30 @@ func (x *ConsensusManager) verifyEndorsedAssignmentInstalled(plan abdrc.HandoffA
 		if err := assignment.CheckMemberCeiling(c, installed); err != nil {
 			return errors.Join(ErrHandoffApproval, err)
 		}
+		if c.Kind == assignment.KindRecovery {
+			if err := x.checkEndorsedRecovery(c, shard, installed); err != nil {
+				return errors.Join(ErrHandoffApproval, err)
+			}
+		}
 	}
 	return nil
+}
+
+// checkEndorsedRecovery uses the actual EVM acknowledgement and the same
+// committed supersession chain that Prepare and Freeze execution use.
+func (x *ConsensusManager) checkEndorsedRecovery(c assignment.Candidate, shard abdrc.ShardInfo, installed *types.PartitionDescriptionRecord) error {
+	chain, err := storage.CommittedChain(x.orchestration, shard.Partition, shard.Shard, shard.IR.Epoch)
+	if err != nil {
+		return err
+	}
+	if err := assignment.VerifyChain(c.Supersedes, chain); err != nil {
+		return err
+	}
+	ctx, err := storage.LifecycleFor(x.orchestration, shard.Partition, shard.Shard, shard.IR.Epoch, installed)
+	if err != nil {
+		return err
+	}
+	return recoveryEligible(c, ctx, installed)
 }
 
 // boundPrepare is the frozen parent and activation round of the Prepare of the given attempt in this validator's committed state,
