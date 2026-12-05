@@ -31,7 +31,8 @@ var _ interface {
 	StoreHandoffCheckpoint(uint64, []byte) error
 	HandoffCheckpoint(uint64) ([]byte, error)
 	StageHandoffOutput(uint64, []byte, []byte) error
-	HandoffOutput(uint64) ([]byte, error)
+	HandoffOutput(uint64) ([]byte, []byte, error)
+	StagedHandoffOutput(uint64, []byte) ([]byte, error)
 	StoreHandoffEndorsement(uint64, []byte) error
 	HandoffEndorsement(uint64) ([]byte, error)
 	handoffBundleArchive
@@ -321,7 +322,8 @@ func (s *frontierPersistentStore) HandoffCheckpoint(epoch uint64) ([]byte, error
 	return nil, storage.ErrHandoffRecord
 }
 
-// StageHandoffOutput and HandoffOutput forward the output of a final handoff record, staged by branch and promoted with the checkpoint.
+// StageHandoffOutput, HandoffOutput and StagedHandoffOutput forward the output of a final handoff record, staged by branch and promoted with the
+// checkpoint.
 func (s *frontierPersistentStore) StageHandoffOutput(epoch uint64, root, output []byte) error {
 	if store, ok := s.PersistentStore.(interface {
 		StageHandoffOutput(uint64, []byte, []byte) error
@@ -331,9 +333,20 @@ func (s *frontierPersistentStore) StageHandoffOutput(epoch uint64, root, output 
 	return storage.ErrHandoffRecord
 }
 
-func (s *frontierPersistentStore) HandoffOutput(epoch uint64) ([]byte, error) {
-	if store, ok := s.PersistentStore.(interface{ HandoffOutput(uint64) ([]byte, error) }); ok {
+func (s *frontierPersistentStore) HandoffOutput(epoch uint64) ([]byte, []byte, error) {
+	if store, ok := s.PersistentStore.(interface {
+		HandoffOutput(uint64) ([]byte, []byte, error)
+	}); ok {
 		return store.HandoffOutput(epoch)
+	}
+	return nil, nil, storage.ErrHandoffRecord
+}
+
+func (s *frontierPersistentStore) StagedHandoffOutput(epoch uint64, root []byte) ([]byte, error) {
+	if store, ok := s.PersistentStore.(interface {
+		StagedHandoffOutput(uint64, []byte) ([]byte, error)
+	}); ok {
+		return store.StagedHandoffOutput(epoch, root)
 	}
 	return nil, storage.ErrHandoffRecord
 }

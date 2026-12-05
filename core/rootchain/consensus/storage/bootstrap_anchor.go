@@ -67,7 +67,7 @@ func (x *BlockStore) InstallEpochAnchor(head *abdrc.CommittedBlock, v handoffmod
 		return nil, err
 	}
 	// what the installation derived must be what this root voted for at H, when it executed H
-	if err := x.checkInstalledOutput(a.GenesisID, g.Epoch, g.Start); err != nil {
+	if err := x.checkInstalledOutput(a.GenesisID, g.Epoch, g.Start, v.Root); err != nil {
 		return nil, err
 	}
 	oldRoot.BlockData = &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: a.Epoch, Round: a.Slot,

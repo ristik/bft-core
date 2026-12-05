@@ -141,7 +141,7 @@ func checkSuccessorBoundary(h *ExecutedBlock, orchestration Orchestration, hashA
 	if err != nil {
 		return nil, fmt.Errorf("the first block of epoch %d: %w", anchor.Epoch, err)
 	}
-	output, err := successorOutput(anchor.GenesisID, at, hashAlg)
+	output, err := SuccessorOutput(anchor.GenesisID, at, hashAlg)
 	if err != nil {
 		return nil, err
 	}

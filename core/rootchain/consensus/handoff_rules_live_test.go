@@ -364,9 +364,12 @@ func TestLiveEpochChange(t *testing.T) {
 			// ruling 5: in revision 4 each root staged what the final check derived for H and promoted it with the checkpoint, and its
 			// installation derived the same (a difference refuses the install)
 			for _, r := range c.roots {
-				output, err := r.db.HandoffOutput(2)
+				root, output, err := r.db.HandoffOutput(2)
 				require.NoError(t, err)
 				require.Equal(t, name == "revision 4", output != nil, r.node.PeerConf.ID.String())
+				if output != nil {
+					require.Equal(t, []byte(r.cm.epochAnchor.StateRoot), root, "promoted with the H the root installed")
+				}
 			}
 		})
 	}
