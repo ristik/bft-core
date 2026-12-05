@@ -125,6 +125,46 @@ func readCounter(tx keyvaluedb.DBTransaction, key []byte) (uint64, error) {
 // Record commits the observation. The slot's first statement, the pair, the event index and the size account are written in one transaction;
 // replaying an observation is idempotent.
 func (j *Journal) Record(o *Observation) (Result, error) {
+	return j.recordWithCertificate(o, nil, true)
+}
+
+// recordWithCertificate commits both halves together. A received vote still has
+// priority when only it fits. A pair derived entirely from certificates is atomic.
+func (j *Journal) recordWithCertificate(o, other *Observation, received bool) (Result, error) {
+	j.m.Lock()
+	defer j.m.Unlock()
+	tx, err := j.db.StartTx()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck // also releases the transaction on error
+	res, err := j.recordObservation(tx, o)
+	if received && errors.Is(err, ErrBudget) {
+		return res, j.commitBudgetRefusal(tx)
+	}
+	if err != nil {
+		return res, err
+	}
+	if other == nil || res == Paired || res == AlreadyPaired {
+		if res == Duplicate || res == AlreadyPaired {
+			return res, nil
+		}
+		return res, tx.Commit()
+	}
+	pair, err := j.recordObservation(tx, other)
+	if err != nil {
+		if received && errors.Is(err, ErrBudget) {
+			return res, j.commitBudgetRefusal(tx)
+		}
+		return 0, err
+	}
+	if res == Duplicate && pair == Duplicate {
+		return res, nil
+	}
+	return pair, tx.Commit()
+}
+
+func (j *Journal) recordObservation(tx keyvaluedb.DBTransaction, o *Observation) (Result, error) {
 	raw, err := types.Cbor.Marshal(o)
 	if err != nil {
 		return 0, err
@@ -132,27 +172,12 @@ func (j *Journal) Record(o *Observation) (Result, error) {
 	if len(raw) > MaxStatementBytes {
 		return 0, ErrTooLarge
 	}
-	j.m.Lock()
-	defer j.m.Unlock()
-	tx, err := j.db.StartTx()
-	if err != nil {
-		return 0, err
-	}
-	res, err := j.record(tx, o, uint64(len(raw)))
-	if errors.Is(err, ErrBudget) {
-		return res, j.commitBudgetRefusal(tx)
-	}
-	if err != nil || res == Duplicate || res == AlreadyPaired {
-		_ = tx.Rollback()
-		return res, err
-	}
-	return res, tx.Commit()
+	return j.record(tx, o, uint64(len(raw)))
 }
 
 // commitBudgetRefusal records just the coverage loss. It neither consumes
 // evidence space nor changes the event sequence of the refused observation.
 func (j *Journal) commitBudgetRefusal(tx keyvaluedb.DBTransaction) error {
-	defer tx.Rollback() //nolint:errcheck // also releases the transaction on error
 	n, err := readCounter(tx, keyBudgetRefusals)
 	if err != nil {
 		return errors.Join(ErrBudget, err)

@@ -145,7 +145,13 @@ func putCutTx(meta *bbolt.Bucket, e CutEntry) error {
 		}
 		return nil
 	}
-	return meta.Put(e.Key.bytes(), enc)
+	if err = meta.Put(e.Key.bytes(), enc); err != nil {
+		return err
+	}
+	if meta.Get(cutSourceID) != nil {
+		return indexCutCertificates(meta, e.Key.bytes(), e.Cut)
+	}
+	return nil
 }
 
 // PutCut retains a cut.

@@ -13,6 +13,8 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 )
 
 // MaxStatementBytes bounds the encoding of one normalized statement; a larger one is refused before it is stored.
@@ -91,4 +93,14 @@ func Observe(v *abdrc.VoteMsg, tbs *trustbase.TrustBaseStore) (*Observation, err
 		return nil, fmt.Errorf("%w: %d bytes", ErrTooLarge, len(raw))
 	}
 	return o, nil
+}
+
+// Reconstruct verifies and normalizes one author's original scheme 2 signatures
+// from a retained certificate using the same verifier as an incoming vote.
+func Reconstruct(qc *rctypes.QuorumCert, author string, tbs *trustbase.TrustBaseStore) (*Observation, error) {
+	if qc == nil || qc.Scheme != votesig.SchemeDomainBound || len(qc.Signatures[author]) == 0 {
+		return nil, ErrUnsupported
+	}
+	return Observe(&abdrc.VoteMsg{VoteInfo: qc.VoteInfo, LedgerCommitInfo: qc.LedgerCommitInfo,
+		Author: author, Scheme: qc.Scheme, Signature: qc.Signatures[author], SealSignature: qc.SealSignatures[author]}, tbs)
 }
