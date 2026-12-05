@@ -6,6 +6,7 @@ import (
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/proof"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
@@ -23,13 +24,13 @@ type RestorePin struct {
 // derived from authenticated history, never from a file the seed carries and never assumed to be epoch 1's:
 //
 //   - epoch 1: the hash of the genesis trust base (the node's own V1 pin rule), after checking that the genesis trust base is the one the pinned UTB
-//     genesis entry was built from (utb is true for a UTB deployment);
+//     genesis entry was built from, if the pinned protocol tuple is one of a UTB deployment;
 //   - a later epoch: the activation bundles (the roots' q3/bundle encoding, untrusted bytes) are verified from the genesis trust base by the same
 //     lineage a signing authority builds, and the epoch's entry BodyID is that lineage's. The lineage's trust base for the epoch must also be the
 //     one the seed's UTB history names (same members and weights), so the two authenticated histories agree.
 //
 // bundles must cover epochs 2..RootEpoch in order.
-func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, utbDeployment, utbFinal bool, bundles [][]byte, shardConf *types.PartitionDescriptionRecord) (*RestorePin, error) {
+func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, protocol q3format.ProtocolConfig, bundles [][]byte, shardConf *types.PartitionDescriptionRecord) (*RestorePin, error) {
 	epoch := v.UC.GetRootEpoch()
 	if genesis == nil || genesis.Epoch != 1 {
 		return nil, refuse("the genesis trust base (epoch 1) is required")
@@ -38,7 +39,7 @@ func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, utbDeploymen
 		return nil, refuse("the genesis trust base is of network %d, the seed's is %d", genesis.NetworkID, v.Bundle.Network)
 	}
 	// in a UTB deployment the genesis trust base must be the one the pinned UTB genesis entry was built from
-	if utbDeployment {
+	if protocol.UTB() {
 		want, err := utb.BuildUnsigned(nil, utb.FromProjection(genesis))
 		if err != nil {
 			return nil, refuse("the genesis trust base does not build a UTB genesis entry: %v", err)
@@ -72,10 +73,7 @@ func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, utbDeploymen
 		copy(pin.BodyID[:], raw)
 		return pin, nil
 	}
-	lin, err := activationproof.NewLineage(genesis, utbDeployment)
-	if utbFinal {
-		lin, err = activationproof.NewUTBFinalLineage(genesis)
-	}
+	lin, err := activationproof.NewPinnedLineage(genesis, protocol)
 	if err != nil {
 		return nil, refuse("starting the history from the genesis trust base: %v", err)
 	}

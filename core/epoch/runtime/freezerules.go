@@ -86,17 +86,11 @@ func (FreezeRules) VerifyReceipts(body, receipts []byte, attempt uint64, candida
 	return nil
 }
 
-// ProtocolConfig is the tuple of a V3 body planned on this history: the fixed Q3 rule set over its network and root genesis.
+// ProtocolConfig is the tuple of a V3 body planned on this history: the deployment's pinned one, which no epoch changes (WithV3).
 func (r *Runtime) ProtocolConfig() (q3format.ProtocolConfig, error) {
 	h := r.History()
 	if h == nil {
 		return q3format.ProtocolConfig{}, ErrFreeze
 	}
-	if h.UTB() { // a UTB chain plans only the UTB tuple, so every successor body keeps the endorsement on (WithV3 refuses any other)
-		if h.UTBFinal() {
-			return q3format.Q3ConfigUTBFinal(h.Network(), h.Genesis()), nil
-		}
-		return q3format.Q3ConfigUTB(h.Network(), h.Genesis()), nil
-	}
-	return q3format.Q3Config(h.Network(), h.Genesis()), nil
+	return h.Protocol(), nil
 }

@@ -336,7 +336,7 @@ type shardNodeRunFlags struct {
 	UTBGenesisFile       string // enables the signed trust-base entry (UTB) profile: the canonical genesis entry (trust-base utb-genesis)
 	UTBGenesisID         string // its EntryID, the pin
 	UTBEntriesDBFile     string
-	UTBProtocolConfigID  string      // the pinned identity of the deployment's protocol tuple (utbFinalRule)
+	UTBProtocolConfigID  string      // the pinned identity of the deployment's protocol tuple (pinnedProtocol)
 	UTBPin               utbPinFlags // start the UTB history from a pinned recent entry (shard nodes and followers only)
 	PairedActivationRPC  string
 	Q3Lane               bool // the Q3 acceptance lane: this node's own verified V3 runtime from the pinned genesis
@@ -777,7 +777,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	if err != nil {
 		return fmt.Errorf("creating trust base store: %w", err)
 	}
-	utbFinal, err := utbFinalRule(trustBases[0], flags.UTBGenesisFile != "", flags.Q3Lane, flags.UTBProtocolConfigID)
+	protocol, err := pinnedProtocol(trustBases[0], flags.UTBGenesisFile != "", flags.Q3Lane, flags.UTBProtocolConfigID)
 	if err != nil {
 		return err
 	}
@@ -1034,7 +1034,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if closer, ok := b1Journal.(io.Closer); ok {
 				defer closer.Close()
 			}
-			b1rt, jErr := q3active.New(q3active.Config{DB: b1Journal, Genesis: trustBases[0], UTBGenesis: flags.UTBGenesisFile != "", MemberCeiling: assignment.B1MaxValidators})
+			b1rt, jErr := q3active.New(q3active.Config{DB: b1Journal, Genesis: trustBases[0], Protocol: protocol, MemberCeiling: assignment.B1MaxValidators})
 			if jErr != nil {
 				return fmt.Errorf("b1 authority runtime: %w", jErr)
 			}
@@ -1063,7 +1063,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if flags.B1Profile != "" {
 				q3Ceiling = assignment.B1MaxValidators
 			}
-			if q3rt, jErr = q3active.New(q3active.Config{DB: journalDB, Genesis: trustBases[0], UTBGenesis: flags.UTBGenesisFile != "", UTBFinal: utbFinal, MemberCeiling: q3Ceiling}); jErr != nil {
+			if q3rt, jErr = q3active.New(q3active.Config{DB: journalDB, Genesis: trustBases[0], Protocol: protocol, MemberCeiling: q3Ceiling}); jErr != nil {
 				return fmt.Errorf("q3 runtime: %w", jErr)
 			}
 			if activationGate != nil {

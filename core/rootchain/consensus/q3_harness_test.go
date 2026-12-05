@@ -145,7 +145,7 @@ func (r *q3Replica) open(withQ3 bool) error {
 	require.NoError(t, err)
 	r.history = history
 	r.net = testnetwork.NewRootMockNetwork()
-	rt, err := q3active.New(q3active.Config{DB: r.journalDB, Genesis: r.f.Old, UTBGenesis: r.f.UTBFinal, UTBFinal: r.f.UTBFinal})
+	rt, err := q3active.New(q3active.Config{DB: r.journalDB, Genesis: r.f.Old, Protocol: r.f.Protocol()})
 	require.NoError(t, err)
 	r.rt = rt
 	params := *NewConsensusParams()

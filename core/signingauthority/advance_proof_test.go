@@ -588,7 +588,7 @@ func TestAUTBChainAdvancesOnlyAUTBPinnedAuthority(t *testing.T) {
 	require.NoError(t, b.CompleteEnrollment(conf))
 	_, err = b.AdvanceWithProof(context.Background(), bundleOf(t, f))
 	require.ErrorIs(t, err, ErrLineageUnverified)
-	require.ErrorContains(t, err, "UTB envelope")
+	require.ErrorContains(t, err, "is not the chain's")
 	require.EqualValues(t, 1, b.Status().RootEpoch)
 }
 

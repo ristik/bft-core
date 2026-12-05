@@ -85,7 +85,7 @@ type (
 		UTBGenesisFile           string // the canonical genesis entry of the signed trust-base chain (utb-genesis); enables the UTB profile
 		UTBGenesisID             string // its EntryID, the pin
 		UTBEntriesDBFile         string
-		UTBProtocolConfigID      string // the pinned identity of the deployment's protocol tuple (utbFinalRule)
+		UTBProtocolConfigID      string // the pinned identity of the deployment's protocol tuple (pinnedProtocol)
 		EvidenceJournalFile      string // the root vote evidence journal (S3); empty disables the observer
 		UTBCaptureUCResp         string // lane diagnostics: write each distinct version 2 certification response that carries entries here, before it is sent
 		HandoffProfile           bool
@@ -375,7 +375,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if flags.Q3Lane && !flags.HandoffProfile {
 		return errors.New("q3-lane requires profile 3")
 	}
-	utbFinal, err := utbFinalRule(trustBase, flags.UTBGenesisFile != "", flags.Q3Lane, flags.UTBProtocolConfigID)
+	protocol, err := pinnedProtocol(trustBase, flags.UTBGenesisFile != "", flags.Q3Lane, flags.UTBProtocolConfigID)
 	if err != nil {
 		return err
 	}
@@ -391,7 +391,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if closer, ok := journalDB.(io.Closer); ok {
 			defer closer.Close()
 		}
-		if q3rt, err = newRootQ3Runtime(journalDB, trustBase, flags.UTBGenesisFile != "", utbFinal); err != nil {
+		if q3rt, err = newRootQ3Runtime(journalDB, trustBase, protocol); err != nil {
 			return err
 		}
 		// the first trust base is the pinned genesis the verified history is rooted in; the store accepts a V3 epoch's projection only

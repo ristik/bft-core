@@ -72,12 +72,9 @@ type Consumer interface {
 type Config struct {
 	DB      keyvaluedb.KeyValueDB
 	Genesis *types.RootTrustBaseV1
-	// UTBGenesis makes the genesis epoch a UTB epoch: the deployment endorses the signed trust-base entry from its first handoff, and every activation
-	// must carry the UTB protocol tuple.
-	UTBGenesis bool
-	// UTBFinal, valid only with UTBGenesis, makes every epoch endorse the entry only once the handoff is final (vote codec 4, #1493). It is one choice
-	// for the deployment, taken from its pinned protocol tuple.
-	UTBFinal bool
+	// Protocol is the deployment's pinned protocol tuple. It holds from the genesis epoch on, and every activation must carry it. The zero value is
+	// q3format.Q3Config.
+	Protocol q3format.ProtocolConfig
 	// MemberCeiling, when positive, refuses the activation of an epoch with more members (ErrMemberCeiling). A shard node with the B1 registry
 	// sets assignment.B1MaxValidators, which its registry imports at most. A root leaves it zero: it refuses such a committee at the Freeze, by the
 	// chain's own configuration (assignment.VerifyInstalledWith), and after the commit record a local setting may not refuse it any more (#1495).
@@ -135,13 +132,10 @@ func New(cfg Config) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case cfg.UTBFinal && !cfg.UTBGenesis:
-		return nil, fmt.Errorf("%w: the final-handoff endorsement rule needs a UTB genesis", q3format.ErrConfig)
-	case cfg.UTBFinal:
-		h = h.WithUTBFinalGenesis()
-	case cfg.UTBGenesis:
-		h = h.WithUTBGenesis()
+	if cfg.Protocol != (q3format.ProtocolConfig{}) {
+		if h, err = h.WithProtocol(cfg.Protocol); err != nil {
+			return nil, err
+		}
 	}
 	staged, err := j.Staged()
 	if err != nil {

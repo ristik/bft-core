@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/proof"
 	"math"
 	"sync"
@@ -204,11 +205,11 @@ func WithLineage(genesis *types.RootTrustBaseV1, utb bool) Option {
 	return withLineage(func() (*activationproof.Lineage, error) { return activationproof.NewLineage(genesis, utb) })
 }
 
-// WithUTBFinalLineage is WithLineage for a UTB chain that endorses final handoffs (#1493). Such an authority moves to another epoch only by AdvanceWithProof,
-// which checks both proofs of the activation: it has no operator-trusted advance, not even as a recovery policy, and it signs in an epoch only once its own
-// lineage holds that epoch.
-func WithUTBFinalLineage(genesis *types.RootTrustBaseV1) Option {
-	return withLineage(func() (*activationproof.Lineage, error) { return activationproof.NewUTBFinalLineage(genesis) })
+// WithPinnedLineage is WithLineage with the deployment's pinned protocol tuple. With one that endorses final handoffs (vote codec 4, #1493) the authority moves
+// to another epoch only by AdvanceWithProof, which checks both proofs of the activation: it has no operator-trusted advance, not even as a recovery policy,
+// and it signs in an epoch only once its own lineage holds that epoch.
+func WithPinnedLineage(genesis *types.RootTrustBaseV1, cfg q3format.ProtocolConfig) Option {
+	return withLineage(func() (*activationproof.Lineage, error) { return activationproof.NewPinnedLineage(genesis, cfg) })
 }
 
 func withLineage(start func() (*activationproof.Lineage, error)) Option {
@@ -226,7 +227,7 @@ func withLineage(start func() (*activationproof.Lineage, error)) Option {
 }
 
 // WithUncheckedAdvance admits the operator-trusted AdvanceEpoch on an authority with a lineage pin: a recovery policy, stated
-// explicitly when the authority is started, never a default. An authority with WithUTBFinalLineage refuses it.
+// explicitly when the authority is started, never a default. An authority whose lineage endorses final handoffs refuses it.
 func WithUncheckedAdvance() Option {
 	return func(a *Authority) error {
 		a.uncheckedAdvance = true

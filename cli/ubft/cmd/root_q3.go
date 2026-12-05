@@ -11,6 +11,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/epoch/delivery"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
@@ -28,8 +29,8 @@ import (
 const q3JournalDBFileName = "q3-journal.db"
 
 // newRootQ3Runtime opens the install journal and rebuilds the verified history from the pinned genesis trust base and every staged bundle.
-func newRootQ3Runtime(journal keyvaluedb.KeyValueDB, genesis *types.RootTrustBaseV1, utbGenesis, utbFinal bool) (*q3active.Runtime, error) {
-	rt, err := q3active.New(q3active.Config{DB: journal, Genesis: genesis, UTBGenesis: utbGenesis, UTBFinal: utbFinal})
+func newRootQ3Runtime(journal keyvaluedb.KeyValueDB, genesis *types.RootTrustBaseV1, protocol q3format.ProtocolConfig) (*q3active.Runtime, error) {
+	rt, err := q3active.New(q3active.Config{DB: journal, Genesis: genesis, Protocol: protocol})
 	if err != nil {
 		return nil, fmt.Errorf("q3 runtime: %w", err)
 	}

@@ -382,11 +382,11 @@ func seedRestorePinCmd() *cobra.Command {
 				}
 				raws = append(raws, raw)
 			}
-			final, err := utbFinalRule(genesis, !noUTB, true, configID)
+			protocol, err := pinnedProtocol(genesis, !noUTB, true, configID)
 			if err != nil {
 				return err
 			}
-			rp, err := seed.ResolveRestorePin(v, genesis, !noUTB, final, raws, pins.ShardConf)
+			rp, err := seed.ResolveRestorePin(v, genesis, protocol, raws, pins.ShardConf)
 			if err != nil {
 				return err
 			}

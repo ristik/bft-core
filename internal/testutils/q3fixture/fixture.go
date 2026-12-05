@@ -52,7 +52,9 @@ type Options struct {
 	// UTB makes the activation's protocol tuple the envelope-version-3 one (q3format.Q3ConfigUTB).
 	UTB bool
 	// UTBFinal is UTB with the final-handoff endorsement rule (q3format.Q3ConfigUTBFinal): the proof carries the endorsement in a second certificate.
-	UTBFinal        bool
+	UTBFinal bool
+	// Derived is UTBFinal with protocol revision 4 (q3format.Q3ConfigDerived).
+	Derived         bool
 	Weights         []uint64 // successor weights in member order; four members or more
 	WeightsByNodeID bool     // assign Weights in canonical NodeID order instead of fixture order
 	CommitSealRound uint64   // the old committee's commit round (>= the ordered round 4)
@@ -138,7 +140,9 @@ type Fixture struct {
 	// UTB says the chain is a UTB chain: its genesis epoch is a UTB epoch, every activation carries the UTB tuple and every old commit proof is endorsed.
 	UTB bool
 	// UTBFinal says it is a chain of the final-handoff endorsement rule (with UTB).
-	UTBFinal        bool
+	UTBFinal bool
+	// Derived is UTBFinal with protocol revision 4 (q3format.Q3ConfigDerived).
+	Derived         bool
 	Old             *types.RootTrustBaseV1
 	Genesis         [32]byte
 	OldNodes        []*testutils.TestNode
@@ -186,13 +190,22 @@ func (f *Fixture) NewHistory(t *testing.T) *q3format.History {
 	t.Helper()
 	h, err := q3format.NewHistory(f.Old)
 	require.NoError(t, err)
-	switch {
-	case f.UTBFinal:
-		h = h.WithUTBFinalGenesis()
-	case f.UTB:
-		h = h.WithUTBGenesis()
-	}
+	h, err = h.WithProtocol(f.Protocol())
+	require.NoError(t, err)
 	return h
+}
+
+// Protocol is the chain's pinned protocol tuple.
+func (f *Fixture) Protocol() q3format.ProtocolConfig {
+	switch {
+	case f.Derived:
+		return q3format.Q3ConfigDerived(Network, f.Genesis)
+	case f.UTBFinal:
+		return q3format.Q3ConfigUTBFinal(Network, f.Genesis)
+	case f.UTB:
+		return q3format.Q3ConfigUTB(Network, f.Genesis)
+	}
+	return q3format.Q3Config(Network, f.Genesis)
 }
 
 // certify is the old committee's certificate of an empty block of the handoff's state in the round, which commits the round before it.
@@ -263,7 +276,8 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	require.GreaterOrEqual(t, len(o.Weights), 4)
 	f := &Fixture{FrozenParent: bytes.Clone(o.Frozen), CommitSealRound: o.CommitSealRound}
-	f.UTBFinal = o.UTBFinal || (o.After != nil && o.After.UTBFinal) || (o.Chain != nil && o.Chain.UTBFinal)
+	f.Derived = o.Derived || (o.After != nil && o.After.Derived) || (o.Chain != nil && o.Chain.Derived)
+	f.UTBFinal = f.Derived || o.UTBFinal || (o.After != nil && o.After.UTBFinal) || (o.Chain != nil && o.Chain.UTBFinal)
 	f.UTB = f.UTBFinal || o.UTB || (o.After != nil && o.After.UTB) || (o.Chain != nil && o.Chain.UTB)
 	o.UTB = f.UTB
 	switch {
@@ -356,13 +370,7 @@ func New(t *testing.T, o Options) *Fixture {
 	}
 	prior, err := q3format.Prior{Network: Network, Epoch: oldEpoch, BodyVersion: oldVersion, Identity: oldID}.Hash()
 	require.NoError(t, err)
-	cfg := q3format.Q3Config(Network, f.Genesis)
-	if o.UTB {
-		cfg = q3format.Q3ConfigUTB(Network, f.Genesis)
-	}
-	if f.UTBFinal {
-		cfg = q3format.Q3ConfigUTBFinal(Network, f.Genesis)
-	}
+	cfg := f.Protocol()
 	body := q3format.BodyV3{Network: Network, Epoch: bodyEpoch, EarliestActivation: aMin, Members: f.Members, RootThreshold: total*2/3 + 1,
 		StateSummary: bytes.Repeat([]byte{0x22}, 32), PredecessorHash: prior, Config: cfg}
 	operator, err := handoffstate.D4OperatorCandidateDigest(f.Members)

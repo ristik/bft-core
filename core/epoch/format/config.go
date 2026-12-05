@@ -1,11 +1,13 @@
 package q3format
 
 import (
+	"crypto"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // ErrConfig is returned for a protocol tuple that is not exactly the one Q3 tuple.
@@ -20,6 +22,10 @@ const (
 	// the envelope and a vote that commits the outgoing handoff carries the signed trust-base endorsement. It differs from revision 2 only in
 	// the revision and the vote codec.
 	ConfigRevisionUTB = 3
+	// ConfigRevisionDerived is the revision of a chain whose old committee derives everything a successor epoch is installed with before it commits
+	// the handoff, and whose successor is admitted by a quorum of readiness receipts (#1511). It exists only with vote codec 4: the one value selects
+	// all these rules together, from the genesis on.
+	ConfigRevisionDerived = 4
 )
 
 // LeaderPolicyLegacy is the leader selection of every epoch that has no Q3 tuple.
@@ -71,10 +77,32 @@ func Q3ConfigUTBFinal(network uint64, genesis [32]byte) ProtocolConfig {
 	return c
 }
 
+// Q3ConfigDerived is the tuple of ConfigRevisionDerived. It differs from Q3ConfigUTBFinal only in the revision.
+func Q3ConfigDerived(network uint64, genesis [32]byte) ProtocolConfig {
+	c := Q3ConfigUTBFinal(network, genesis)
+	c.Revision = ConfigRevisionDerived
+	return c
+}
+
+// ConfigOf is the tuple (Q3Config, Q3ConfigUTB, Q3ConfigUTBFinal or Q3ConfigDerived) of the chain that starts at a genesis trust base.
+func ConfigOf(genesis *types.RootTrustBaseV1, tuple func(network uint64, genesis [32]byte) ProtocolConfig) (ProtocolConfig, error) {
+	if genesis == nil {
+		return ProtocolConfig{}, fmt.Errorf("%w: no genesis trust base", ErrConfig)
+	}
+	id, err := genesis.Hash(crypto.SHA256)
+	if err != nil {
+		return ProtocolConfig{}, errors.Join(ErrConfig, err)
+	}
+	return tuple(uint64(genesis.NetworkID), [32]byte(id)), nil
+}
+
 // UTB reports whether the tuple's epochs use the envelope that carries the signed trust-base endorsement, by either rule.
 func (c ProtocolConfig) UTB() bool {
-	return c.Revision == ConfigRevisionUTB && votesig.IsEnvelopeUTB(c.VoteCodec)
+	return (c.Revision == ConfigRevisionUTB || c.Revision == ConfigRevisionDerived) && votesig.IsEnvelopeUTB(c.VoteCodec)
 }
+
+// Derived reports whether the chain runs the rules of ConfigRevisionDerived.
+func (c ProtocolConfig) Derived() bool { return c.Revision == ConfigRevisionDerived }
 
 // UTBFinal reports whether the tuple's epochs endorse the successor entry only once the handoff is final (votesig.Config.UTBFinal).
 func (c ProtocolConfig) UTBFinal() bool { return c.UTB() && c.VoteCodec == votesig.EnvelopeUTBFinal }
@@ -85,17 +113,19 @@ func (c ProtocolConfig) Signing() votesig.Config {
 }
 
 // Validate refuses a tuple that differs from Q3Config (revision 2) or, for revision 3, Q3ConfigUTB (vote codec 3) or Q3ConfigUTBFinal (vote
-// codec 4) in any field, naming the first field that differs; a mixture of them is invalid.
+// codec 4) or, for revision 4, Q3ConfigDerived in any field, naming the first field that differs; a mixture of them is invalid.
 func (c ProtocolConfig) Validate() error {
 	if c.Network == 0 || c.Genesis == ([32]byte{}) {
 		return fmt.Errorf("%w: network and genesis are required", ErrConfig)
 	}
 	w := Q3Config(c.Network, c.Genesis)
-	if c.Revision == ConfigRevisionUTB {
+	switch {
+	case c.Revision == ConfigRevisionUTB && c.VoteCodec == votesig.EnvelopeUTBFinal:
+		w = Q3ConfigUTBFinal(c.Network, c.Genesis)
+	case c.Revision == ConfigRevisionUTB:
 		w = Q3ConfigUTB(c.Network, c.Genesis)
-		if c.VoteCodec == votesig.EnvelopeUTBFinal {
-			w = Q3ConfigUTBFinal(c.Network, c.Genesis)
-		}
+	case c.Revision == ConfigRevisionDerived:
+		w = Q3ConfigDerived(c.Network, c.Genesis)
 	}
 	for _, f := range []struct {
 		name      string

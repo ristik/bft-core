@@ -11,12 +11,13 @@ import (
 // An authority whose chain endorses final handoffs (#1493) moves only by an activation it has verified with both proofs, so it has no operator-trusted advance.
 func TestAFinalLineageHasNoUncheckedAdvance(t *testing.T) {
 	f := newFixture(t, 1)
-	genesis := q3fixture.New(t, q3fixture.Options{UTBFinal: true}).Old
+	chain := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
+	genesis, protocol := chain.Old, chain.Protocol()
 	enroll := f.enroll
 	enroll.ShardConfHash = nil
-	_, err := New(enroll, trustStub{tb: f.tb}, WithUTBFinalLineage(genesis), WithUncheckedAdvance())
+	_, err := New(enroll, trustStub{tb: f.tb}, WithPinnedLineage(genesis, protocol), WithUncheckedAdvance())
 	require.ErrorIs(t, err, ErrLineageUnverified)
-	_, err = New(enroll, trustStub{tb: f.tb}, WithUncheckedAdvance(), WithUTBFinalLineage(genesis))
+	_, err = New(enroll, trustStub{tb: f.tb}, WithUncheckedAdvance(), WithPinnedLineage(genesis, protocol))
 	require.ErrorIs(t, err, ErrLineageUnverified, "in either order")
 
 	a, err := New(enroll, trustStub{tb: f.tb}, WithLineage(genesis, true), WithUncheckedAdvance())
@@ -28,12 +29,13 @@ func TestAFinalLineageHasNoUncheckedAdvance(t *testing.T) {
 // lineage has verified the activations up to it; on any other chain it signs as before.
 func TestAFinalLineageSignsOnlyInAnEpochItHasVerified(t *testing.T) {
 	const later = 2
-	genesis := q3fixture.New(t, q3fixture.Options{UTBFinal: true}).Old
+	chain := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
+	genesis, protocol := chain.Old, chain.Protocol()
 	for name, tc := range map[string]struct {
 		lineage Option
 		signs   bool
 	}{
-		"final rule":             {WithUTBFinalLineage(genesis), false},
+		"final rule":             {WithPinnedLineage(genesis, protocol), false},
 		"committing-vote rule":   {WithLineage(genesis, true), true},
 		"without signed entries": {WithLineage(genesis, false), true},
 	} {
