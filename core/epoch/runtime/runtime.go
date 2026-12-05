@@ -298,8 +298,34 @@ func (r *Runtime) verify(raw []byte, committed q3format.Claim) error {
 	if err != nil || e.Claim() != committed {
 		return fmt.Errorf("%w: the verified history derives another record for epoch %d", ErrBundle, committed.Epoch)
 	}
-	if r.memberCeiling > 0 && e.MemberCount() > r.memberCeiling {
-		return fmt.Errorf("%w: epoch %d has %d members, the ceiling is %d", ErrMemberCeiling, committed.Epoch, e.MemberCount(), r.memberCeiling)
+	return CheckMemberCeiling(e, r.memberCeiling)
+}
+
+// CheckMemberCeiling refuses an epoch whose committee is above the deployment's ceiling; zero is no ceiling. It reads only.
+func CheckMemberCeiling(e q3format.Entry, ceiling int) error {
+	if ceiling > 0 && e.MemberCount() > ceiling {
+		return fmt.Errorf("%w: epoch %d has %d members, the ceiling is %d", ErrMemberCeiling, e.Epoch(), e.MemberCount(), ceiling)
+	}
+	return nil
+}
+
+// CheckSchedule applies an activation-schedule fence (SetFence) to a verified entry: the checkpoint's control state must be the one the entry
+// commits to, and then its schedule decides. Nil fences nothing. It reads only, so a caller can ask before it makes anything durable what
+// Activate would refuse.
+func CheckSchedule(e q3format.Entry, checkpoint *abdrc.CommittedBlock, fence func(epoch uint64, schedule []rules.Activation) error) error {
+	if fence == nil {
+		return nil
+	}
+	v, _, ok := e.Handoff()
+	if !ok || checkpoint == nil {
+		return fmt.Errorf("%w: epoch %d has no verified checkpoint", ErrBundle, e.Epoch())
+	}
+	sched, err := rootregistry.AuthenticatedSchedule(checkpoint.Control, v.ControlDigest)
+	if err != nil {
+		return errors.Join(ErrBundle, err)
+	}
+	if err := fence(e.Epoch(), sched); err != nil {
+		return fmt.Errorf("epoch %d: %w", e.Epoch(), err)
 	}
 	return nil
 }
@@ -468,18 +494,7 @@ func (r *Runtime) fenceBundle(b Bundle, epoch uint64) error {
 	if err != nil {
 		return errors.Join(ErrBundle, err)
 	}
-	v, _, ok := e.Handoff()
-	if !ok || b.Snapshot == nil {
-		return fmt.Errorf("%w: epoch %d has no verified checkpoint", ErrBundle, epoch)
-	}
-	sched, err := rootregistry.AuthenticatedSchedule(b.Snapshot.Control, v.ControlDigest)
-	if err != nil {
-		return errors.Join(ErrBundle, err)
-	}
-	if err := r.fence(epoch, sched); err != nil {
-		return fmt.Errorf("epoch %d: %w", epoch, err)
-	}
-	return nil
+	return CheckSchedule(e, b.Snapshot, r.fence)
 }
 
 // Recover is the startup pass: the journal completes any unfinished installation and checks every finished one against every

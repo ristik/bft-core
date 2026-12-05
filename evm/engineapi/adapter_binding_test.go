@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"math/big"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -13,12 +14,34 @@ import (
 	"github.com/ethereum/go-ethereum/trie"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/archive"
+	"github.com/unicitynetwork/bft-core/core/epoch/observation"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
+
+type countingBindingTrust struct {
+	observation.TrustBases
+	reads int
+}
+
+func (c *countingBindingTrust) GetByEpoch(ctx context.Context, epoch uint64) (*types.RootTrustBaseV1, error) {
+	c.reads++
+	return c.TrustBases.GetByEpoch(ctx, epoch)
+}
 
 func TestCheckBlockBindingRecomputesRawHeaderBeforeRetention(t *testing.T) {
 	verifier, params, want := bootstrapAdapterFixture(t)
+	trust := &countingBindingTrust{TrustBases: verifier.TrustBases}
+	verifier.TrustBases = trust
 	engine := newMockReth(t, Secret{})
+	var imports atomic.Int32
+	engine.on("engine_newPayloadWithSealV1", func(json.RawMessage) (any, *rpcError) {
+		status := PayloadStatusValid
+		if imports.Add(1) == 2 {
+			status = PayloadStatusInvalid
+		}
+		return PayloadStatusV1{Status: status}, nil
+	})
 	eth := newMockReth(t, Secret{})
 	eth.on("eth_getBlockByHash", func(json.RawMessage) (any, *rpcError) {
 		return blockHeaderJSON{Number: 0, Hash: data32(verifier.GenesisOrigin.BlockHash()), Timestamp: 0}, nil
@@ -50,6 +73,19 @@ func TestCheckBlockBindingRecomputesRawHeaderBeforeRetention(t *testing.T) {
 	block, err := EncodeBlockWithSealCompanion(payload, &SealCompanion{RootInput: want.Encoded, Witnesses: witnesses, Provenance: "build"})
 	require.NoError(t, err)
 	require.NoError(t, a.CheckBlockBinding(context.Background(), block, params))
+	replayCtx := a.HistoricalContext(t.Context())
+	before := trust.reads
+	status, verifyErr, bindingErr := a.VerifyFetched(replayCtx, block, params)
+	require.NoError(t, bindingErr)
+	require.NoError(t, verifyErr)
+	require.Equal(t, shardnode.StatusValid, status)
+	require.Equal(t, before+1, trust.reads, "the fetched block authenticates its witness once")
+	require.EqualValues(t, 1, imports.Load())
+	status, verifyErr, bindingErr = a.VerifyFetched(replayCtx, block, params)
+	require.NoError(t, bindingErr)
+	require.NoError(t, verifyErr)
+	require.Equal(t, shardnode.StatusInvalid, status, "the engine still rejects an inconsistent import")
+	require.Equal(t, before+2, trust.reads, "a later call derives again")
 	archivedHeader, archivedBody, archivedInput, archivedCompanion, err := ArchiveParts(block, params.AuthorizingCertificate.GetRootRoundNumber(), params.Round)
 	require.NoError(t, err)
 	var decodedHeader gethtypes.Header
@@ -86,6 +122,10 @@ func TestCheckBlockBindingRecomputesRawHeaderBeforeRetention(t *testing.T) {
 	require.Equal(t, block.Hash, forged.Hash)
 	require.Equal(t, block.ParentHash, forged.ParentHash)
 	require.ErrorContains(t, a.CheckBlockBinding(context.Background(), forged, params), "computed header hash")
+	_, verifyErr, bindingErr = a.VerifyFetched(replayCtx, forged, params)
+	require.NoError(t, verifyErr)
+	require.ErrorContains(t, bindingErr, "computed header hash")
+	require.EqualValues(t, 2, imports.Load(), "a forged block never reaches the engine")
 	_, _, _, _, err = ArchiveParts(forged, params.AuthorizingCertificate.GetRootRoundNumber(), params.Round)
 	require.Error(t, err)
 	var binder interface {

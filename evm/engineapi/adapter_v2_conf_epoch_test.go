@@ -242,8 +242,13 @@ func TestAdapterV2ImportWorkDoesNotGrowWithSkippedRoundsOrInstalledHistory(t *te
 		require.NoError(t, err)
 		require.Equal(t, shardnode.StatusValid, status)
 		m.trustLookups, m.confLookups, m.rpcCalls = trust.calls, resolver.calls, g.rpcCalls.Load()-before
-		m.allocs = testing.AllocsPerRun(20, func() { _, _ = a.Verify(context.Background(), block, params) })
-		require.Equal(t, 2+21, *sealCalls, "every import reached the execution client once (warm-up, counted, and AllocsPerRun's 21 runs)")
+		wantSealCalls := 2 // warm-up and counted import
+		// Race instrumentation perturbs allocation counts. Check the work counts in both builds.
+		if !raceEnabled {
+			m.allocs = testing.AllocsPerRun(20, func() { _, _ = a.Verify(context.Background(), block, params) })
+			wantSealCalls += 21 // AllocsPerRun includes its own warm-up
+		}
+		require.Equal(t, wantSealCalls, *sealCalls, "every import reached the execution client once")
 		return m
 	}
 
@@ -265,7 +270,9 @@ func TestAdapterV2ImportWorkDoesNotGrowWithSkippedRoundsOrInstalledHistory(t *te
 			require.Equal(t, base.trustLookups, got.trustLookups)
 			require.Equal(t, base.confLookups, got.confLookups)
 			require.Equal(t, base.rpcCalls, got.rpcCalls)
-			require.InDelta(t, base.allocs, got.allocs, tc.slack, "allocations per import must not depend on history or the gap")
+			if !raceEnabled {
+				require.InDelta(t, base.allocs, got.allocs, tc.slack, "allocations per import must not depend on history or the gap")
+			}
 		})
 	}
 }

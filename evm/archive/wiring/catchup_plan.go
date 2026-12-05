@@ -198,6 +198,10 @@ func (p *ArchivePlan) truncate(n int) {
 // again, and the entries' parent states are chained from from's state root. A from that is not on the plan is
 // ErrArchiveRecoveryUnavailable: the caller drops the plan and starts another.
 func (s *RecoverySource) Page(ctx context.Context, p *ArchivePlan, from shardnode.BlockRef, max int) ([]shardnode.JournalFetchEntry, error) {
+	return s.page(ctx, p, from, max, nil)
+}
+
+func (s *RecoverySource) page(ctx context.Context, p *ArchivePlan, from shardnode.BlockRef, max int, prefetched map[[32]byte]*archive.Record) ([]shardnode.JournalFetchEntry, error) {
 	if s == nil || p == nil || !p.joined || max <= 0 || len(from.StateRoot) != 32 {
 		return nil, ErrArchiveRecoveryUnavailable
 	}
@@ -212,7 +216,15 @@ func (s *RecoverySource) Page(ctx context.Context, p *ArchivePlan, from shardnod
 	parentHash, parentNumber, parentState := from.Hash, from.Number, bytes.Clone(from.StateRoot)
 	for i := above - 1; i >= 0 && len(out) < max; i-- {
 		q := archive.Request{Context: s.Subject, BlockHash: p.walked[i]}
-		entry, _, _, err := s.fetchVerifiedRecord(ctx, q)
+		var entry shardnode.JournalFetchEntry
+		var err error
+		record := prefetched[q.BlockHash]
+		if record != nil {
+			entry, err = s.decodeEntry(ctx, q, record)
+		}
+		if record == nil || err != nil {
+			entry, _, _, err = s.fetchVerifiedRecord(ctx, q)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("%w: %x: %v", ErrArchiveRecoveryUnavailable, q.BlockHash, err)
 		}
@@ -231,9 +243,10 @@ func (s *RecoverySource) Page(ctx context.Context, p *ArchivePlan, from shardnod
 // a time, walked with Source, and the frontier advanced by Frontier, which the node may set after the coordinator is built. Calls
 // come serialized by the coordinator.
 type CatchUp struct {
-	Source   *RecoverySource
-	Frontier *FrontierWorker
-	plan     *ArchivePlan
+	Source     *RecoverySource
+	Frontier   *FrontierWorker
+	plan       *ArchivePlan
+	prefetched *prefetchedArchivePage
 }
 
 // Walk continues the plan when after is its anchor, or a block on it once joined; otherwise it starts one from after up to top. A
@@ -242,7 +255,7 @@ type CatchUp struct {
 func (c *CatchUp) Walk(ctx context.Context, after shardnode.BlockRef, top []byte, until time.Time) (bool, int, error) {
 	if c.plan != nil {
 		if _, on := c.plan.Remaining(after.Hash); !on || !c.plan.joined && !bytes.Equal(after.Hash, c.plan.After.Hash) {
-			c.plan = nil
+			c.Drop()
 		}
 	}
 	if c.plan == nil {
@@ -264,7 +277,7 @@ func (c *CatchUp) Walk(ctx context.Context, after shardnode.BlockRef, top []byte
 	}
 	walked, joined := c.plan.Walked(), c.plan.Joined()
 	if err != nil && (walked == 0 || errors.Is(err, ErrArchiveRecoveryInvalid)) {
-		c.plan = nil
+		c.Drop()
 	}
 	return joined, walked, err
 }
@@ -286,11 +299,22 @@ func (c *CatchUp) Page(ctx context.Context, from shardnode.BlockRef, max int) ([
 		return nil, 0, ErrArchiveRecoveryUnavailable
 	}
 	above, _ := c.plan.Remaining(from.Hash)
-	entries, err := c.Source.Page(ctx, c.plan, from, max)
+	entries, err := c.Source.page(ctx, c.plan, from, max, c.takePrefetched(from))
 	return entries, above, err
 }
 
-func (c *CatchUp) Drop() { c.plan = nil }
+func (c *CatchUp) Drop() {
+	c.plan = nil
+	if page := c.prefetched; page != nil {
+		page.cancel()
+		page.plan = nil
+		select {
+		case <-page.done:
+			c.prefetched = nil
+		default:
+		}
+	}
+}
 
 func (c *CatchUp) AdvanceFrontier(ctx context.Context, max int) error {
 	if c.Frontier == nil {

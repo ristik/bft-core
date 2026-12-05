@@ -27,6 +27,8 @@ type Health struct {
 	// the shard, and reconciles its executor, while contributing nothing to quorum.
 	voting          bool
 	nonVotingReason string
+	// followOnly, when set, is the reason this process never votes (Node.SetFollowOnly). It overrides voting and nonVotingReason.
+	followOnly string
 
 	// certifiedRecord is what the last reload of the certified-block record established (#14), empty when
 	// the node runs without a record store. It is a status, not an authorization: it changes no vote.
@@ -107,6 +109,8 @@ type Snapshot struct {
 	IsLeader           bool   `json:"isLeader"`
 	Voting             bool   `json:"voting"`
 	NonVotingReason    string `json:"nonVotingReason,omitempty"`
+	// FollowOnly says that this process never votes, also when an activation names the node; NonVotingReason says why.
+	FollowOnly bool `json:"followOnly,omitempty"`
 	// CertifiedRecord names the outcome of the last certified-record reload, and is empty without a
 	// record store.
 	CertifiedRecord       string `json:"certifiedRecord,omitempty"`
@@ -316,9 +320,12 @@ func (h *Health) Snapshot() Snapshot {
 		live.History = append([]HistoryEntry(nil), live.History...)
 		s.Binding = live
 	}
+	if h.followOnly != "" {
+		s.Voting, s.NonVotingReason, s.FollowOnly = false, h.followOnly, true
+	}
 	if roleSource != nil {
 		s.Role, s.RoleEpoch = "follower", liveEpoch
-		if liveActive {
+		if liveActive && h.followOnly == "" {
 			s.Role = "active"
 		}
 	}
