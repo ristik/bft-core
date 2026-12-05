@@ -30,11 +30,8 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 	if err := r.admitHead(ctx, head); err != nil {
 		return err
 	}
-	if now, err := r.Executor.Head(ctx); err != nil {
-		return fmt.Errorf("%w: executor head RPC after admission: %w", ErrRecoveryUnavailable, err)
-	} else if !equalRef(now, head) {
-		// the admission covers the client's latest block: it has to be the head this replay was planned from
-		return fmt.Errorf("%w: the execution client's head changed from %d/%x to %d/%x during its admission", ErrRecoveryUnavailable, head.Number, head.Hash, now.Number, now.Hash)
+	if err := r.headIs(ctx, head); err != nil {
+		return err
 	}
 	started := time.Now()
 	if r.Log != nil {
@@ -53,6 +50,7 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 	l := r.limits()
 	blocks, used, skipped := 0, int64(0), 0
 	cur := f
+	expHead, expFin := head, f // the pair the client has, as this replay left it
 	var releasePrefetch func()
 	defer func() {
 		if releasePrefetch != nil {
@@ -93,13 +91,9 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 				stop = fmt.Sprintf("%d bytes replayed in one call", used)
 				break
 			}
-			if ref, ok := held[e.Block.Number]; ok {
-				if !equalRef(ref, shardnode.BlockRef{Number: e.Block.Number, Hash: e.Block.Hash, StateRoot: e.Block.StateRoot}) {
-					// The client's canonical block at this height is not the certified one: its head is on a branch that the certification did not
-					// take. Nothing more is skipped; the blocks above are imported as before from the last block that agrees.
-					r.logSkipEnd(ctx, e.Block.Number, ref, e.Block)
-					held = nil
-				} else {
+			if held != nil {
+				ref, ok := held[e.Block.Number]
+				if ok && equalRef(ref, shardnode.BlockRef{Number: e.Block.Number, Hash: e.Block.Hash, StateRoot: e.Block.StateRoot}) {
 					if err := r.verifyHeld(ctx, last, e); err != nil {
 						return err
 					}
@@ -110,15 +104,32 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 					used += int64(len(e.Block.Raw))
 					continue
 				}
+				if ok {
+					// The client's canonical block at this height is not the certified one: its head is on a branch the certification did not take.
+					// Nothing more is skipped. The parent of this block, certified and held by the client at or above its finality, becomes its
+					// head (read back exactly), and the head admitted is that parent, so that the import has its accounting.
+					r.logSkipEnd(ctx, e.Block.Number, ref, e.Block)
+					held = nil
+					if !equalRef(expHead, last) {
+						if err := r.pairWrite(ctx, expHead, expFin, last, expFin, false); err != nil {
+							return fmt.Errorf("%w: the client's head %d/%x is on a branch the certification did not take and cannot be moved back to the common block %d/%x automatically: %w", ErrRecoveryUnavailable, expHead.Number, expHead.Hash, last.Number, last.Hash, err)
+						}
+						expHead = last
+						if err := r.admitExact(ctx, last); err != nil {
+							return err
+						}
+					}
+				}
 			}
 			b, _, err := r.verifyFetched(ctx, last, e)
 			if err != nil {
 				return err
 			}
 			next := shardnode.BlockRef{Number: b.Number, Hash: b.Hash, StateRoot: b.StateRoot}
-			if _, err := r.move(ctx, next, fin, false); err != nil {
+			if err := r.pairWrite(ctx, expHead, expFin, next, fin, false); err != nil {
 				return err
 			}
+			expHead, expFin = next, fin
 			pageImported = true
 			last = next
 			blocks++
@@ -128,11 +139,15 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 			// certified and covered by the archive, below the base: finality advances to the page's end and never retreats
 			if pageHeld > 0 && !pageImported {
 				// Commit would also make the older block the head: the head stays where the client has it, only its finality advances.
-				if _, err := r.move(ctx, head, last, false); err != nil {
+				if err := r.pairWrite(ctx, expHead, expFin, expHead, last, false); err != nil {
 					return err
 				}
-			} else if err := r.commit(ctx, last); err != nil {
-				return err
+				expFin = last
+			} else {
+				if err := r.pairWrite(ctx, expHead, expFin, last, last, true); err != nil {
+					return err
+				}
+				expHead, expFin = last, last
 			}
 			cur = last
 		}
@@ -230,35 +245,62 @@ func (r *ExecutionRecovery) admitHead(ctx context.Context, head shardnode.BlockR
 	return nil
 }
 
-// heldAbove returns the client's canonical blocks above its finalized block f, by height, walked from its head by parent links (bounded by the
-// walk limit). It is empty when the head is not above f. The finalized block must be on the walk: the client's finalized block is always an
-// ancestor of its head, and a client that says otherwise is not recovered from here (ErrRecoveryIdentity).
+// heldWalkPerCall bounds the header reads of one recovery call; heldWalkMax bounds the distance that is walked at all. A walk that does not
+// finish in one call is kept (r.walk) and goes on in the next one, as long as the head and the finalized block are the same: bounded work with
+// durable progress, instead of silently starting the replay at the finalized block, which is where the client cannot import (bft-core#1502).
+const (
+	heldWalkPerCall = 2048
+	heldWalkMax     = 1 << 20
+)
+
+type heldWalk struct {
+	head, f shardnode.BlockRef
+	cur     shardnode.BlockRef
+	refs    map[uint64]shardnode.BlockRef
+}
+
+// heldAbove returns the client's canonical blocks above its finalized block f, by height, walked from its head by parent links. It is empty
+// when the head is not above f. The finalized block must be on the walk: the client's finalized block is always an ancestor of its head, and a
+// client that says otherwise is not recovered from here (ErrRecoveryIdentity).
 func (r *ExecutionRecovery) heldAbove(ctx context.Context, head, f shardnode.BlockRef) (map[uint64]shardnode.BlockRef, error) {
-	held := make(map[uint64]shardnode.BlockRef)
 	if head.Number <= f.Number {
-		return held, nil
+		return map[uint64]shardnode.BlockRef{}, nil
 	}
-	if head.Number-f.Number > uint64(r.walkLimit()) {
-		return nil, nil // too far to walk: the replay starts at f as before
+	if head.Number-f.Number > heldWalkMax {
+		return nil, fmt.Errorf("%w: the execution client's head %d is %d blocks above its finalized block %d: too far to check automatically, its state has to be restored or resynchronized", ErrRecoveryUnavailable, head.Number, head.Number-f.Number, f.Number)
 	}
-	cur := head
-	for cur.Number > f.Number {
-		held[cur.Number] = cur
-		ref, parent, err := r.Executor.Header(ctx, cur.Hash)
+	r.walkMu.Lock()
+	defer r.walkMu.Unlock()
+	w := r.walk
+	if w == nil || !equalRef(w.head, head) || !equalRef(w.f, f) {
+		w = &heldWalk{head: head, f: f, cur: head, refs: make(map[uint64]shardnode.BlockRef)}
+		r.walk = w
+	}
+	for steps := 0; w.cur.Number > f.Number; steps++ {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("%w: walking the execution client's chain: %w", ErrRecoveryUnavailable, err)
+		}
+		if steps >= r.perCallWalk() {
+			return nil, fmt.Errorf("%w: walking the execution client's chain from its head %d down to its finalized block %d: at %d, continuing in the next call", ErrRecoveryUnavailable, head.Number, f.Number, w.cur.Number)
+		}
+		w.refs[w.cur.Number] = w.cur
+		ref, parent, err := r.Executor.Header(ctx, w.cur.Hash)
 		if err != nil {
-			return nil, fmt.Errorf("%w: missing executor header %x: %w", ErrRecoveryUnavailable, cur.Hash, err)
+			return nil, fmt.Errorf("%w: missing executor header %x: %w", ErrRecoveryUnavailable, w.cur.Hash, err)
 		}
-		if !equalRef(ref, cur) {
-			return nil, fmt.Errorf("%w: executor header identity changed at %x", ErrRecoveryIdentity, cur.Hash)
+		if !equalRef(ref, w.cur) {
+			r.walk = nil
+			return nil, fmt.Errorf("%w: executor header identity changed at %x", ErrRecoveryIdentity, w.cur.Hash)
 		}
-		if cur, _, err = r.Executor.Header(ctx, parent); err != nil {
+		if w.cur, _, err = r.Executor.Header(ctx, parent); err != nil {
 			return nil, fmt.Errorf("%w: missing executor parent header %x: %w", ErrRecoveryUnavailable, parent, err)
 		}
 	}
-	if !equalRef(cur, f) {
+	r.walk = nil
+	if !equalRef(w.cur, f) {
 		return nil, fmt.Errorf("%w: the executor's finalized block %d/%x is not an ancestor of its head %d/%x", ErrRecoveryIdentity, f.Number, f.Hash, head.Number, head.Hash)
 	}
-	return held, nil
+	return w.refs, nil
 }
 
 func (r *ExecutionRecovery) logSkipEnd(ctx context.Context, number uint64, held shardnode.BlockRef, certified shardnode.Block) {
@@ -303,4 +345,32 @@ func (r *ExecutionRecovery) prefixRefused(ctx context.Context, c recoveryChain, 
 	}
 	return fmt.Errorf("%w (sampled at the start of the replay: client head %d, finalized %d, %s below the head, window hint %d; journal base %d, recovery target %d)",
 		err, head.Number, f.Number, distance, ClientAccountingWindowHint, c.base.Number, c.anchor.Number)
+}
+
+// headIs reads the client's head back after an admission, which covers the client's latest block whatever the argument was: it has to be the
+// block the replay was planned from.
+func (r *ExecutionRecovery) headIs(ctx context.Context, want shardnode.BlockRef) error {
+	now, err := r.Executor.Head(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: executor head RPC after admission: %w", ErrRecoveryUnavailable, err)
+	}
+	if !equalRef(now, want) {
+		return fmt.Errorf("%w: the execution client's head changed from %d/%x to %d/%x during its admission", ErrRecoveryUnavailable, want.Number, want.Hash, now.Number, now.Hash)
+	}
+	return nil
+}
+
+// admitExact admits the client's head, which must be ref.
+func (r *ExecutionRecovery) admitExact(ctx context.Context, ref shardnode.BlockRef) error {
+	if err := r.admitHead(ctx, ref); err != nil {
+		return err
+	}
+	return r.headIs(ctx, ref)
+}
+
+func (r *ExecutionRecovery) perCallWalk() int {
+	if r.walkLimitForTest > 0 {
+		return r.walkLimitForTest
+	}
+	return heldWalkPerCall
 }

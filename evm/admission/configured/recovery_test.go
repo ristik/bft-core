@@ -117,6 +117,13 @@ type replayExecutor struct {
 	retain           int
 	headErr          error
 	beforeForkchoice func(shardnode.Hash)
+	// lenient is ureth's rule: a forkchoice with the head the client already has may carry a lower finalized block, and the client takes it
+	lenient bool
+	// lostForkchoice applies that many forkchoice writes and then answers with an error, as a lost reply
+	lostForkchoice int
+	witnessAt      map[uint64]error
+	onWitness      func()
+	forkchoices    int
 }
 
 func (e *replayExecutor) Head(context.Context) (shardnode.BlockRef, error) {
@@ -168,7 +175,7 @@ func (e *replayExecutor) RecoveryForkchoice(_ context.Context, h, finalized shar
 	// finality only advances, and only to a block the client holds
 	var fin *shardnode.BlockRef
 	for i, ref := range e.refs {
-		if bytes.Equal(ref.Hash, finalized) && e.known[string(finalized)] && ref.Number >= e.finalized.Number {
+		if bytes.Equal(ref.Hash, finalized) && e.known[string(finalized)] && (e.lenient || ref.Number >= e.finalized.Number) {
 			fin = &e.refs[i]
 		}
 	}
@@ -183,12 +190,23 @@ func (e *replayExecutor) RecoveryForkchoice(_ context.Context, h, finalized shar
 			e.head = ref
 			e.finalized = *fin
 			e.forkchoice = append(e.forkchoice, ref.Number)
+			e.forkchoices++
+			if e.lostForkchoice > 0 {
+				e.lostForkchoice--
+				return shardnode.StatusSyncing, errors.New("lost Engine reply")
+			}
 			return shardnode.StatusValid, nil
 		}
 	}
 	return shardnode.StatusInvalid, nil
 }
-func (e *replayExecutor) CheckParentWitness(context.Context, shardnode.BlockRef) error {
+func (e *replayExecutor) CheckParentWitness(_ context.Context, ref shardnode.BlockRef) error {
+	if e.onWitness != nil {
+		e.onWitness()
+	}
+	if err, ok := e.witnessAt[ref.Number]; ok {
+		return err
+	}
 	return e.witnessErr
 }
 func (e *replayExecutor) CheckBlockBinding(context.Context, shardnode.Block, shardnode.RoundParams) error {

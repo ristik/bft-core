@@ -54,17 +54,20 @@ func DefaultRecoveryLimits() RecoveryLimits {
 // ExecutionRecovery selects authority only from the independently verified
 // journal. It never promotes a candidate or an executor head into authority.
 type ExecutionRecovery struct {
-	mu            sync.Mutex
-	holder        atomic.Pointer[recoveryHolder] // the call holding mu, for the timing trace
-	prefixDiagAt  atomic.Int64                   // unix nanoseconds of the last logged refusal of a prefix replay
-	Store         *configuredprogress.Store
-	Context       configuredprogress.Context
-	JournalLimits configuredprogress.JournalLimits
-	Executor      RecoveryExecutor
-	Gate          *shardnode.FinalityGate
-	Log           *slog.Logger
-	Genesis       shardnode.BlockRef
-	Limits        RecoveryLimits
+	mu               sync.Mutex
+	holder           atomic.Pointer[recoveryHolder] // the call holding mu, for the timing trace
+	prefixDiagAt     atomic.Int64                   // unix nanoseconds of the last logged refusal of a prefix replay
+	walkMu           sync.Mutex
+	walkLimitForTest int
+	walk             *heldWalk // a walk of the client's chain that goes on across calls (recovery_prefix.go)
+	Store            *configuredprogress.Store
+	Context          configuredprogress.Context
+	JournalLimits    configuredprogress.JournalLimits
+	Executor         RecoveryExecutor
+	Gate             *shardnode.FinalityGate
+	Log              *slog.Logger
+	Genesis          shardnode.BlockRef
+	Limits           RecoveryLimits
 	// Freshness gates bootstrap readiness on a live root-quorum receipt (#350). Nil disables the
 	// gate, as in fixtures with no root network.
 	Freshness *Freshness
@@ -839,8 +842,70 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 // local block binding (header hash recomputed from the body, the witnessed companion against the authorization and the derived root input)
 // is made, and only the import is left out, because there is nothing to execute (bft-core#1502).
 func (r *ExecutionRecovery) verifyHeld(ctx context.Context, parent shardnode.BlockRef, e shardnode.JournalFetchEntry) error {
-	_, _, err := r.checkFetched(ctx, parent, e, true)
-	return err
+	b, _, err := r.checkFetched(ctx, parent, e, true)
+	if err != nil {
+		return err
+	}
+	// The companion the client stored for this block is not the archive's: the witness it holds has to verify against the certified state root
+	// (a local build can have the same hash and no witness). If it does not, recovery stays unavailable before it passes the block; a block
+	// the client cannot prove cannot be repaired by an import either, its parent accounting being out of reach.
+	ref := shardnode.BlockRef{Number: b.Number, Hash: b.Hash, StateRoot: b.StateRoot}
+	if err := r.Executor.CheckParentWitness(ctx, ref); err != nil {
+		return fmt.Errorf("%w: the witness the client holds for skipped block %d/%x: %w", ErrRecoveryUnavailable, ref.Number, ref.Hash, err)
+	}
+	return nil
+}
+
+// pairWrite is the one write of the prefix replay to the client's head and finality. Under the shared gate it reads the live pair first:
+// a pair that is neither the one the plan expects nor the result of this very write means that something else moved the client since it was
+// sampled, and the plan is dropped (ErrRecoveryUnavailable; the next recovery samples again), because Ureth accepts a lower finalized block on
+// a forkchoice with the same head. Before each retry the live pair is compared with the wanted one again, so a reply that was lost is
+// recognized as applied and not sent twice. commit selects Commit (head and finality both the target) over RecoveryForkchoice.
+func (r *ExecutionRecovery) pairWrite(ctx context.Context, expHead, expFin, wantHead, wantFin shardnode.BlockRef, commit bool) error {
+	release, err := r.Gate.Hold(ctx, "journal-recovery-prefix-write")
+	if err != nil {
+		return err
+	}
+	defer release()
+	if commit {
+		wantFin = wantHead
+	}
+	var drift error
+	err = r.status(ctx, fmt.Sprintf("prefix write head %x finalized %x", wantHead.Hash, wantFin.Hash), func() (shardnode.Status, error) {
+		head, he := r.Executor.Head(ctx)
+		fin, fe := r.Executor.Finalized(ctx)
+		if he != nil || fe != nil {
+			return shardnode.StatusSyncing, errors.Join(he, fe)
+		}
+		if equalRef(head, wantHead) && equalRef(fin, wantFin) {
+			return shardnode.StatusValid, nil // already applied
+		}
+		if !equalRef(head, expHead) || !equalRef(fin, expFin) {
+			drift = fmt.Errorf("%w: the client's head and finality are %d/%x and %d/%x, the plan expected %d/%x and %d/%x: the plan is abandoned and sampled again",
+				ErrRecoveryUnavailable, head.Number, head.Hash, fin.Number, fin.Hash, expHead.Number, expHead.Hash, expFin.Number, expFin.Hash)
+			return shardnode.StatusValid, nil
+		}
+		if commit {
+			return r.Executor.Commit(ctx, wantHead.Hash)
+		}
+		return r.Executor.RecoveryForkchoice(ctx, wantHead.Hash, wantFin.Hash)
+	})
+	if drift != nil {
+		return drift
+	}
+	if err != nil && !errors.Is(err, ErrRecoveryUnavailable) {
+		return err
+	}
+	head, readErr := r.Executor.Head(ctx)
+	f, finalErr := r.Executor.Finalized(ctx)
+	if verdict := readBackVerdict("prefix write", err, head, readErr, wantHead, f, finalErr, wantFin); verdict != errReadBackMatches {
+		return verdict
+	}
+	if r.Log != nil && wantFin.Number != expFin.Number {
+		r.Log.InfoContext(ctx, "recovery: prefix replay wrote the client's head and finality",
+			slog.Uint64("head", wantHead.Number), slog.Uint64("finalized", wantFin.Number), slog.Uint64("headBefore", expHead.Number), slog.Uint64("finalizedBefore", expFin.Number))
+	}
+	return nil
 }
 
 func (r *ExecutionRecovery) checkFetched(ctx context.Context, parent shardnode.BlockRef, e shardnode.JournalFetchEntry, held bool) (shardnode.Block, shardnode.RoundParams, error) {
