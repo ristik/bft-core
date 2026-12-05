@@ -33,6 +33,7 @@ type Store struct {
 	migrateSkip     map[string]bool // directory-layout records MigrateLegacy leaves as they are; under mu
 	unsynced        map[string]bool // fan-out directories whose sync after a publication failed: synced again by the next put; under mu
 	durable         map[string]bool // packed records published or synced by this process (ensureDurableLocked); under mu
+	coverage        Coverage        // configured at open
 	coverageLegacy  bool            // pre-existing archive without an index, checked under mu
 }
 
@@ -51,6 +52,20 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	return &Store{dir: dir}, nil
+}
+
+// OpenWithCoverage opens an archive whose durable publications maintain its
+// ancestry index. Readers and writers use the same header decoder.
+func OpenWithCoverage(dir string, coverage Coverage) (*Store, error) {
+	if coverage.DecodeHeader == nil {
+		return nil, ErrInvalid
+	}
+	s, err := Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	s.coverage = coverage
+	return s, nil
 }
 
 func reserved(k string) bool {

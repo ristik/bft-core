@@ -148,8 +148,9 @@ func openCoverage(path string, readOnly bool) (*bolt.DB, error) {
 }
 
 type coverageWrite struct {
-	db      *bolt.DB
-	summary coverageSummary
+	db       *bolt.DB
+	summary  coverageSummary
+	coverage Coverage
 }
 
 func (w *coverageWrite) close() {
@@ -168,7 +169,7 @@ func (w *coverageWrite) finish(dir string, items []staged) error {
 	}
 	w.summary.Stamp = stamp.hash
 	return w.db.Update(func(tx *bolt.Tx) error {
-		if err := updateCoverage(tx, &w.summary, items); err != nil {
+		if err := w.coverage.update(tx, &w.summary, items); err != nil {
 			return err
 		}
 		return writeCoverageSummary(tx, w.summary)
@@ -179,6 +180,9 @@ func (w *coverageWrite) finish(dir string, items []staged) error {
 // dirty bit is durable before changing a record name. A crash or failed sync
 // leaves the index unusable until rebuilt, never clean with an unindexed write.
 func (s *Store) beginCoverageWrite() (*coverageWrite, error) {
+	if s.coverage.DecodeHeader == nil {
+		return nil, nil
+	}
 	path := coveragePath(s.dir)
 	_, err := os.Stat(path)
 	switch {
@@ -227,7 +231,7 @@ func (s *Store) beginCoverageWrite() (*coverageWrite, error) {
 		}
 		return nil, err
 	}
-	w := &coverageWrite{db: db}
+	w := &coverageWrite{db: db, coverage: s.coverage}
 	err = db.Update(func(tx *bolt.Tx) error {
 		var err error
 		w.summary, err = readCoverageSummary(tx)
@@ -258,23 +262,26 @@ func (s *Store) beginCoverageWrite() (*coverageWrite, error) {
 	return w, nil
 }
 
-// ReadCoverage reads the index, positive partial-history mark and exact tip
+// Read reads the index, positive partial-history mark and exact tip
 // record under the same directory lock. Missing, stale or copied index state is
 // unknown until the archive is checked at its current location. The index is
 // trusted local operator data: hand edits can advertise unavailable history.
 // Seed consumers independently authenticate the checkpoint.
-func ReadCoverage(dir string) (CoverageView, error) {
-	return ReadCoverageInRange(context.Background(), dir, 1, math.MaxUint64)
+func (c Coverage) Read(dir string) (CoverageView, error) {
+	return c.ReadRange(context.Background(), dir, 1, math.MaxUint64)
 }
 
-// ReadCoverageInRange uses the same checked view as ReadCoverage and selects
+// ReadRange uses the same checked view as Read and selects
 // the highest-ranked certified record in the inclusive height range.
-func ReadCoverageInRange(ctx context.Context, dir string, minHeight, maxHeight uint64) (CoverageView, error) {
-	return readCoverage(ctx, dir, minHeight, maxHeight, readNamed)
+func (c Coverage) ReadRange(ctx context.Context, dir string, minHeight, maxHeight uint64) (CoverageView, error) {
+	return c.read(ctx, dir, minHeight, maxHeight, readNamed)
 }
 
-func readCoverage(ctx context.Context, dir string, minHeight, maxHeight uint64, readRecord func(string, Request, bool, string) (*Record, error)) (CoverageView, error) {
+func (c Coverage) read(ctx context.Context, dir string, minHeight, maxHeight uint64, readRecord func(string, Request, bool, string) (*Record, error)) (CoverageView, error) {
 	var view CoverageView
+	if c.DecodeHeader == nil {
+		return view, ErrInvalid
+	}
 	unlock, err := lockCoverageContext(ctx, dir, false)
 	if err != nil {
 		return view, err
@@ -288,10 +295,10 @@ func readCoverage(ctx context.Context, dir string, minHeight, maxHeight uint64, 
 		return view, fmt.Errorf("%w: %v", ErrHistoryUnknown, err)
 	}
 	defer db.Close()
-	return indexedCoverageView(ctx, dir, db, minHeight, maxHeight, readRecord)
+	return c.indexedView(ctx, dir, db, minHeight, maxHeight, readRecord)
 }
 
-func indexedCoverageView(ctx context.Context, dir string, db *bolt.DB, minHeight, maxHeight uint64,
+func (c Coverage) indexedView(ctx context.Context, dir string, db *bolt.DB, minHeight, maxHeight uint64,
 	readRecord func(string, Request, bool, string) (*Record, error)) (CoverageView, error) {
 	var view CoverageView
 	var s coverageSummary
@@ -332,14 +339,14 @@ func indexedCoverageView(ctx context.Context, dir string, db *bolt.DB, minHeight
 	if err != nil {
 		return view, coverageReadError("tip", err)
 	}
-	if err := verifyIndexedTip(s, q, rec); err != nil {
+	if err := c.verifyIndexedTip(s, q, rec); err != nil {
 		return view, err
 	}
 	if err := ctx.Err(); err != nil {
 		return view, err
 	}
 	if parent != "" {
-		if err := checkCoverageParent(dir, s.Tip, parent, readRecord); err != nil {
+		if err := c.checkParent(dir, s.Tip, parent, readRecord); err != nil {
 			return view, err
 		}
 	}
@@ -355,7 +362,7 @@ func indexedCoverageView(ctx context.Context, dir string, db *bolt.DB, minHeight
 
 // Sample the immediate ancestor of a complete indexed tip. It costs one whole
 // record read and catches damage in place even when the directory stamp holds.
-func checkCoverageParent(dir string, tip coverageTip, name string, readRecord func(string, Request, bool, string) (*Record, error)) error {
+func (c Coverage) checkParent(dir string, tip coverageTip, name string, readRecord func(string, Request, bool, string) (*Record, error)) error {
 	q, v2, packedErr := StoredRequest(dir, filepath.Join(recordDir, shardOf(name), name))
 	if packedErr != nil {
 		var legacyErr error
@@ -371,7 +378,7 @@ func checkCoverageParent(dir string, tip coverageTip, name string, readRecord fu
 	if err != nil {
 		return coverageReadError("parent", err)
 	}
-	parent, err := describeCoverageRecord(q, rec)
+	parent, err := c.describeRecord(q, rec)
 	if err != nil || q.BlockHash != tip.Parent || parent.Height != tip.Height-1 || parent.Deploy != tip.Deploy {
 		return fmt.Errorf("%w: indexed parent does not match the stored record", ErrHistoryUnknown)
 	}
@@ -387,25 +394,28 @@ func coverageReadError(which string, err error) error {
 	return fmt.Errorf("reading the indexed %s: %w", which, err)
 }
 
-// RebuildCoverage verifies the immutable records once. It does not hold a lock
+// Rebuild verifies the immutable records once. It does not hold a lock
 // during the scan. Publication takes the lock and refuses a changed source, so
 // a slow migration cannot block archive writers or qualify a mixed snapshot.
-func RebuildCoverage(dir string) error {
-	return RebuildCoverageContext(context.Background(), dir)
+func (c Coverage) Rebuild(dir string) error {
+	return c.RebuildContext(context.Background(), dir)
 }
 
-// RebuildCoverageContext allows a publication attempt to cancel the rebuild.
-func RebuildCoverageContext(ctx context.Context, dir string) error {
-	return rebuildCoverage(ctx, dir, ReadStored)
+// RebuildContext allows a publication attempt to cancel the rebuild.
+func (c Coverage) RebuildContext(ctx context.Context, dir string) error {
+	return c.rebuild(ctx, dir, ReadStored)
 }
 
-func rebuildCoverage(ctx context.Context, dir string, readStored func(string, string) (Request, *Record, error)) error {
+func (c Coverage) rebuild(ctx context.Context, dir string, readStored func(string, string) (Request, *Record, error)) error {
+	if c.DecodeHeader == nil {
+		return ErrInvalid
+	}
 	stamp, err := startCoverageRebuild(ctx, dir)
 	if err != nil {
 		return err
 	}
 	path := coveragePath(dir)
-	tmpPath, err := buildCoverageFile(ctx, dir, filepath.Dir(path), stamp, readStored)
+	tmpPath, err := c.buildFile(ctx, dir, filepath.Dir(path), stamp, readStored)
 	if err != nil {
 		return err
 	}
@@ -428,15 +438,18 @@ func rebuildCoverage(ctx context.Context, dir string, readStored func(string, st
 	return syncDir(filepath.Dir(path))
 }
 
-// ScanCoverage verifies an unclassified read-only archive with a private
+// Scan verifies an unclassified read-only archive with a private
 // temporary index and selects the highest-ranked tip in the height range.
-func ScanCoverage(ctx context.Context, dir string, minHeight, maxHeight uint64) (CoverageView, error) {
-	return scanCoverage(ctx, dir, minHeight, maxHeight, ReadStored)
+func (c Coverage) Scan(ctx context.Context, dir string, minHeight, maxHeight uint64) (CoverageView, error) {
+	return c.scan(ctx, dir, minHeight, maxHeight, ReadStored)
 }
 
-func scanCoverage(ctx context.Context, dir string, minHeight, maxHeight uint64,
+func (c Coverage) scan(ctx context.Context, dir string, minHeight, maxHeight uint64,
 	readStored func(string, string) (Request, *Record, error)) (CoverageView, error) {
 	var view CoverageView
+	if c.DecodeHeader == nil {
+		return view, ErrInvalid
+	}
 	unlock, err := lockCoverageContext(ctx, dir, false)
 	if err != nil {
 		return view, err
@@ -449,7 +462,7 @@ func scanCoverage(ctx context.Context, dir string, minHeight, maxHeight uint64,
 	if err != nil {
 		return view, err
 	}
-	path, err := buildCoverageFile(ctx, dir, "", stamp, readStored)
+	path, err := c.buildFile(ctx, dir, "", stamp, readStored)
 	if err != nil {
 		return view, err
 	}
@@ -459,17 +472,17 @@ func scanCoverage(ctx context.Context, dir string, minHeight, maxHeight uint64,
 		return view, err
 	}
 	defer db.Close()
-	return indexedCoverageView(ctx, dir, db, minHeight, maxHeight, readNamed)
+	return c.indexedView(ctx, dir, db, minHeight, maxHeight, readNamed)
 }
 
-func buildCoverageFile(ctx context.Context, dir, tempDir string, stamp archiveStamp, readStored func(string, string) (Request, *Record, error)) (string, error) {
+func (c Coverage) buildFile(ctx context.Context, dir, tempDir string, stamp archiveStamp, readStored func(string, string) (Request, *Record, error)) (string, error) {
 	tmp, err := os.CreateTemp(tempDir, "archive-coverage-*")
 	if err != nil {
 		return "", err
 	}
 	path := tmp.Name()
 	if err = tmp.Close(); err == nil {
-		err = buildCoverage(ctx, dir, path, stamp, readStored)
+		err = c.build(ctx, dir, path, stamp, readStored)
 	}
 	if err != nil {
 		_ = os.Remove(path)
@@ -493,7 +506,7 @@ func startCoverageRebuild(ctx context.Context, dir string) (archiveStamp, error)
 	return coverageStamp(ctx, dir, true)
 }
 
-func buildCoverage(ctx context.Context, dir, path string, stamp archiveStamp, readStored func(string, string) (Request, *Record, error)) (err error) {
+func (c Coverage) build(ctx context.Context, dir, path string, stamp archiveStamp, readStored func(string, string) (Request, *Record, error)) (err error) {
 	db, err := openCoverage(path, false)
 	if err != nil {
 		return err
@@ -518,7 +531,7 @@ func buildCoverage(ctx context.Context, dir, path string, stamp archiveStamp, re
 					}
 					return fmt.Errorf("reading archive record %s: %w", name, err)
 				}
-				tip, err := indexCoverageRecord(tx, q, rec)
+				tip, err := c.indexRecord(tx, q, rec)
 				if err != nil {
 					return err
 				}

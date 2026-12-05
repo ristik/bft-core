@@ -24,6 +24,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/evm/archive"
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils/ucfixture"
 )
@@ -627,7 +628,7 @@ func TestScanArchiveTipSkipsAMalformedNewerRecord(t *testing.T) {
 	var uc types.UnicityCertificate
 	require.NoError(t, types.Cbor.Unmarshal(f.files[TipUCFile], &uc))
 	dir := filepath.Join(t.TempDir(), "archive")
-	st, err := archive.Open(dir)
+	st, err := archive.OpenWithCoverage(dir, evmarchive.Coverage())
 	require.NoError(t, err)
 	put := func(height int64, u types.UnicityCertificate, tr []byte) archive.Request {
 		header := &gethtypes.Header{Number: big.NewInt(height), Difficulty: new(big.Int)}

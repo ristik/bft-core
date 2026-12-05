@@ -55,6 +55,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/evm/admission/configured"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
+	"github.com/unicitynetwork/bft-core/evm/archive"
 	"github.com/unicitynetwork/bft-core/evm/archive/wiring"
 	"github.com/unicitynetwork/bft-core/evm/assignment/bundle"
 	"github.com/unicitynetwork/bft-core/evm/bridge/receipts"
@@ -1310,7 +1311,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			if e != nil {
 				return fmt.Errorf("checking archive subject: %w", e)
 			}
-			archiveLocal, e = archive.Open(flags.ArchiveStore)
+			archiveLocal, e = archive.OpenWithCoverage(flags.ArchiveStore, evmarchive.Coverage())
 			if e != nil {
 				return fmt.Errorf("opening archive: %w", e)
 			}

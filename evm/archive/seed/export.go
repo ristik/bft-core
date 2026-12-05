@@ -20,6 +20,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/archive"
+	"github.com/unicitynetwork/bft-core/evm/archive"
 )
 
 // ExportInput is what a synced validator supplies.
@@ -63,13 +64,14 @@ func ScanArchiveTip(dir string) (*ArchiveTip, error) {
 }
 
 func scanArchiveTip(ctx context.Context, dir string, minHeight, maxHeight uint64) (*ArchiveTip, error) {
-	view, err := archive.ReadCoverageInRange(ctx, dir, minHeight, maxHeight)
+	coverage := evmarchive.Coverage()
+	view, err := coverage.ReadRange(ctx, dir, minHeight, maxHeight)
 	if errors.Is(err, archive.ErrHistoryUnknown) {
-		switch rebuildErr := archive.RebuildCoverageContext(ctx, dir); {
+		switch rebuildErr := coverage.RebuildContext(ctx, dir); {
 		case rebuildErr == nil:
-			view, err = archive.ReadCoverageInRange(ctx, dir, minHeight, maxHeight)
+			view, err = coverage.ReadRange(ctx, dir, minHeight, maxHeight)
 		case errors.Is(rebuildErr, syscall.EROFS), errors.Is(rebuildErr, os.ErrPermission):
-			view, err = archive.ScanCoverage(ctx, dir, minHeight, maxHeight)
+			view, err = coverage.Scan(ctx, dir, minHeight, maxHeight)
 		case ctx.Err() != nil:
 			return nil, ctx.Err()
 		default:

@@ -16,6 +16,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/archive/archivetest"
 	utb "github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/evm/archive"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 )
 
@@ -32,7 +33,7 @@ type exportFixture struct {
 // put stores a record of a header as an archive holds it.
 func (f *exportFixture) put(t *testing.T, h *gethtypes.Header) {
 	t.Helper()
-	store, err := archive.Open(f.in.ArchiveDir)
+	store, err := archive.OpenWithCoverage(f.in.ArchiveDir, evmarchive.Coverage())
 	require.NoError(t, err)
 	q, rec := f.request, *f.record
 	q.BlockHash = h.Hash()
@@ -87,7 +88,7 @@ func newExportFixture(t *testing.T) *exportFixture {
 
 	f.header = headerRaw
 	f.in = ExportInput{UTBBundle: history, GenesisID: pin, ArchiveDir: filepath.Join(f.dir, "archive"), Now: time.Unix(1, 0)}
-	store, err := archive.Open(f.in.ArchiveDir)
+	store, err := archive.OpenWithCoverage(f.in.ArchiveDir, evmarchive.Coverage())
 	require.NoError(t, err)
 	f.record = &archive.Record{Header: headerRaw, Body: []byte("b"), CanonicalRootInput: []byte("root input"), OriginalUC: []byte("uc"), OriginalTR: []byte("tr"),
 		ResultingUC: ucRaw, ResultingTR: trRaw, Companion: []byte("c")}
@@ -118,7 +119,7 @@ func TestExportNeedsEveryBlockOfAnUnmarkedArchive(t *testing.T) {
 	_, err := Export(f.in, out, false)
 	require.NoError(t, err)
 
-	store, err := archive.Open(f.in.ArchiveDir)
+	store, err := archive.OpenWithCoverage(f.in.ArchiveDir, evmarchive.Coverage())
 	require.NoError(t, err)
 	require.NoError(t, store.MarkPartialHistory())
 	_, err = Export(f.in, filepath.Join(f.dir, "another"), false)
@@ -130,7 +131,7 @@ func fullLegacyArchive(t *testing.T) (*exportFixture, ExportInput, string) {
 	f := newExportFixture(t)
 	first := f.first()
 	f.put(t, first)
-	store, err := archive.Open(f.in.ArchiveDir)
+	store, err := archive.OpenWithCoverage(f.in.ArchiveDir, evmarchive.Coverage())
 	require.NoError(t, err)
 	q := f.request
 	q.BlockHash = first.Hash()
@@ -147,11 +148,11 @@ func fullLegacyArchive(t *testing.T) (*exportFixture, ExportInput, string) {
 
 func TestExportRebuildsAFullLegacyArchive(t *testing.T) {
 	f, in, first := fullLegacyArchive(t)
-	_, err := archive.ReadCoverage(in.ArchiveDir)
+	_, err := evmarchive.Coverage().Read(in.ArchiveDir)
 	require.ErrorIs(t, err, archive.ErrHistoryUnknown)
 	_, err = Export(in, filepath.Join(f.dir, "legacy-seed"), false)
 	require.NoError(t, err)
-	view, err := archive.ReadCoverage(in.ArchiveDir)
+	view, err := evmarchive.Coverage().Read(in.ArchiveDir)
 	require.NoError(t, err)
 	require.Equal(t, f.request, view.Request)
 	require.Zero(t, view.Missing)
@@ -160,7 +161,7 @@ func TestExportRebuildsAFullLegacyArchive(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, chunks)
 	require.NoError(t, os.Remove(chunks[0]))
-	_, err = archive.ReadCoverage(in.ArchiveDir)
+	_, err = evmarchive.Coverage().Read(in.ArchiveDir)
 	require.ErrorIs(t, err, archive.ErrHistoryUnknown, "a legacy record directory participates in the stamp")
 	out := filepath.Join(f.dir, "after-chunk-loss")
 	_, err = Export(in, out, false)

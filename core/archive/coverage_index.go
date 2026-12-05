@@ -10,8 +10,6 @@ import (
 	"errors"
 	"fmt"
 
-	gethtypes "github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-go-base/types"
 	bolt "go.etcd.io/bbolt"
@@ -33,6 +31,12 @@ var (
 	coverageState  = []byte("state")
 	coverageDirty  = []byte("dirty")
 )
+
+// Coverage maintains and reads the archive's ancestry index. The caller
+// supplies the decoder for the execution header format carried by the records.
+type Coverage struct {
+	DecodeHeader func([]byte) (height uint64, parent [32]byte, err error)
+}
 
 // CoverageView holds the selected immutable record and the coverage of its EVM
 // ancestry from the same observation of the archive and its provenance.
@@ -81,12 +85,12 @@ func coverageBlockKey(deploy, hash [32]byte) [64]byte {
 	return key
 }
 
-// describeCoverageRecord requires the stored result to name this header and
+// describeRecord requires the stored result to name this header and
 // its technical record. The seed then authenticates the selected tip and its
 // linked header ancestry independently of the order the files arrived in.
-func describeCoverageRecord(q Request, rec *Record) (coverageTip, error) {
-	var h gethtypes.Header
-	if rlp.DecodeBytes(rec.Header, &h) != nil || h.Number == nil || !h.Number.IsUint64() || h.Number.Sign() == 0 {
+func (c Coverage) describeRecord(q Request, rec *Record) (coverageTip, error) {
+	height, parent, err := c.DecodeHeader(rec.Header)
+	if err != nil || height == 0 {
 		return coverageTip{}, nil
 	}
 	var uc types.UnicityCertificate
@@ -100,12 +104,12 @@ func describeCoverageRecord(q Request, rec *Record) (coverageTip, error) {
 		return coverageTip{}, nil
 	}
 	raw, err := EncodeRequest(q)
-	return coverageTip{Request: raw, Deploy: deploymentKey(q), Parent: h.ParentHash, Seal: sha256.Sum256(rec.ResultingUC),
-		Height: h.Number.Uint64(), Epoch: uc.GetRootEpoch(), Round: uc.GetRootRoundNumber(), V2: HasReceiptList(rec)}, err
+	return coverageTip{Request: raw, Deploy: deploymentKey(q), Parent: parent, Seal: sha256.Sum256(rec.ResultingUC),
+		Height: height, Epoch: uc.GetRootEpoch(), Round: uc.GetRootRoundNumber(), V2: HasReceiptList(rec)}, err
 }
 
-func indexCoverageRecord(tx *bolt.Tx, q Request, rec *Record) (coverageTip, error) {
-	tip, err := describeCoverageRecord(q, rec)
+func (c Coverage) indexRecord(tx *bolt.Tx, q Request, rec *Record) (coverageTip, error) {
+	tip, err := c.describeRecord(q, rec)
 	if err != nil || len(tip.Request) == 0 {
 		return tip, err
 	}
@@ -279,7 +283,7 @@ func (s *coverageSummary) extendCoverage(ctx context.Context, blocks *bolt.Bucke
 	return nil
 }
 
-func updateCoverage(tx *bolt.Tx, s *coverageSummary, items []staged) error {
+func (c Coverage) update(tx *bolt.Tx, s *coverageSummary, items []staged) error {
 	previous := *s
 	blocks := tx.Bucket(coverageBlocks)
 	var tipHash [32]byte
@@ -287,7 +291,7 @@ func updateCoverage(tx *bolt.Tx, s *coverageSummary, items []staged) error {
 		if !it.index {
 			continue
 		}
-		candidate, err := indexCoverageRecord(tx, it.q, it.rec)
+		candidate, err := c.indexRecord(tx, it.q, it.rec)
 		if err != nil {
 			return err
 		}
@@ -344,8 +348,8 @@ func writeCoverageSummary(tx *bolt.Tx, s coverageSummary) error {
 	return m.Delete(coverageDirty)
 }
 
-func verifyIndexedTip(s coverageSummary, q Request, rec *Record) error {
-	tip, err := describeCoverageRecord(q, rec)
+func (c Coverage) verifyIndexedTip(s coverageSummary, q Request, rec *Record) error {
+	tip, err := c.describeRecord(q, rec)
 	if err != nil || tip.Height != s.Tip.Height || tip.Parent != s.Tip.Parent || tip.Deploy != s.Tip.Deploy || tip.Seal != s.Tip.Seal ||
 		tip.V2 != s.Tip.V2 || tip.Epoch != s.Tip.Epoch || tip.Round != s.Tip.Round || s.Missing > s.Tip.Height {
 		return fmt.Errorf("%w: indexed tip does not match the stored record", ErrHistoryUnknown)

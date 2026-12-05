@@ -23,6 +23,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/archive"
 	utb "github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/evm/archive"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 )
 
@@ -268,7 +269,7 @@ func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {
 	first, files, opt := checkpointFixture(t, 2)
 	opt.MaxBytes = 1 << 20
 	archiveDir := filepath.Join(t.TempDir(), "archive")
-	store, err := archive.Open(archiveDir)
+	store, err := archive.OpenWithCoverage(archiveDir, evmarchive.Coverage())
 	require.NoError(t, err)
 	put := func(m *Manifest, files map[string][]byte) {
 		q := archive.Request{Context: archive.Context{
