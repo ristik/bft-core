@@ -1040,13 +1040,9 @@ func OpenBoltStorageReadOnlyContext(ctx context.Context, file string) (BoltDB, e
 	return db, nil
 }
 
-// ReadHandoffCheckpoint decodes the retained checkpoint into the given epoch.
+// DecodeHandoffCheckpoint decodes the bytes returned by HandoffCheckpoint.
 // The caller authenticates its commit and state root before using it.
-func (db BoltDB) ReadHandoffCheckpoint(epoch uint64) (*abdrc.CommittedBlock, error) {
-	raw, err := db.HandoffCheckpoint(epoch)
-	if err != nil || len(raw) == 0 {
-		return nil, err
-	}
+func DecodeHandoffCheckpoint(raw []byte) (*abdrc.CommittedBlock, error) {
 	var cp canonicalCheckpoint
 	if err := types.Cbor.Unmarshal(raw, &cp); err != nil {
 		return nil, err

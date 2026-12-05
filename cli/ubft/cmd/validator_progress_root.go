@@ -63,7 +63,14 @@ func progressRootLeaderHead(ctx context.Context, db storage.BoltDB, root *storag
 		}
 		return leader.LeaderHead{Round: root.GetRound(), State: root.ShardState.Leader, Sealed: root.ShardState.Control.Phase == "committed"}, ctx.Err()
 	}
-	b, err := db.ReadHandoffCheckpoint(e.Epoch + 1)
+	raw, err := db.HandoffCheckpoint(e.Epoch + 1)
+	if err != nil {
+		return head, err
+	}
+	if len(raw) == 0 {
+		return head, ctx.Err()
+	}
+	b, err := storage.DecodeHandoffCheckpoint(raw)
 	if err != nil {
 		return head, err
 	}
