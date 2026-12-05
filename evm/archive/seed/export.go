@@ -57,16 +57,23 @@ type ArchiveTip struct {
 // checked archive view. The selected record is authenticated by Verify before
 // a seed leaves. An old or copied index requires a verified scan.
 func ScanArchiveTip(dir string) (*ArchiveTip, error) {
+	return scanArchiveTip(dir, nil)
+}
+
+func scanArchiveTip(dir string, includeHeight func(uint64) bool) (*ArchiveTip, error) {
 	view, err := archive.ReadCoverage(dir)
 	if errors.Is(err, archive.ErrHistoryUnknown) {
 		switch rebuildErr := archive.RebuildCoverage(dir); {
 		case rebuildErr == nil:
 			view, err = archive.ReadCoverage(dir)
 		case errors.Is(rebuildErr, syscall.EROFS), errors.Is(rebuildErr, os.ErrPermission):
-			view, err = archive.ScanCoverage(dir)
+			view, err = archive.ScanCoverage(dir, includeHeight)
 		default:
 			return nil, refuse("history unknown: rebuilding archive coverage: %v", rebuildErr)
 		}
+	}
+	if err == nil && !view.Partial && includeHeight != nil && !includeHeight(view.Height) {
+		view, err = archive.ScanCoverage(dir, includeHeight)
 	}
 	if errors.Is(err, archive.ErrUnavailable) {
 		return nil, refuse("the archive holds no certified record")
@@ -155,14 +162,41 @@ func readNodeStatus(raw []byte) (nodeStatus, error) {
 
 // Export writes a seed directory and verifies it before returning: an exporter never publishes a seed its own checks refuse.
 func Export(in ExportInput, outDir string, replace bool) (*Verified, error) {
-	tip, err := ScanArchiveTip(in.ArchiveDir)
+	tip, err := seedArchiveTip(in.ArchiveDir, nil)
 	if err != nil {
 		return nil, err
 	}
-	if tip.Missing != 0 {
-		return nil, refuse("history unknown: the archive holds no valid record of block %d, an ancestor of its newest certified block. Export the seed from a node whose "+
+	v, err := exportEvidence(in, tip)
+	if err != nil {
+		return nil, err
+	}
+	if in.BaseEvidence != "" {
+		if err := writeNew(in.BaseEvidence, tip.Evidence); err != nil {
+			return nil, err
+		}
+	}
+	if err := WriteDir(outDir, v.Files, v.ManifestRaw, replace); err != nil {
+		if in.BaseEvidence != "" {
+			_ = os.Remove(in.BaseEvidence) // this call created it: the repeated export writes it again
+		}
+		return nil, err
+	}
+	return v, nil
+}
+
+func seedArchiveTip(dir string, includeHeight func(uint64) bool) (*ArchiveTip, error) {
+	tip, err := scanArchiveTip(dir, includeHeight)
+	if err != nil {
+		return nil, err
+	}
+	if tip.Missing != 0 { // an unmarked copy of a partial archive must also be refused
+		return nil, refuse("history unknown: the archive holds no valid record of block %d, an ancestor of the selected certified block. Export the seed from a node whose "+
 			"archive reaches down to block 1", tip.Missing)
 	}
+	return tip, nil
+}
+
+func exportEvidence(in ExportInput, tip *ArchiveTip) (*Verified, error) {
 	bundle, err := types.DecodeTrustBaseBundle(in.UTBBundle, types.TrustBaseLimits{MaxBytes: len(in.UTBBundle), MaxEntries: len(in.UTBBundle)/16 + 1})
 	if err != nil {
 		return nil, refuse("the node's trust-base history: %v", err)
@@ -207,17 +241,6 @@ func Export(in ExportInput, outDir string, replace bool) (*Verified, error) {
 	v, err := Verify(manifest, payload, Pins{GenesisID: in.GenesisID})
 	if err != nil {
 		return nil, fmt.Errorf("the node's own seed does not verify, nothing exported: %w", err)
-	}
-	if in.BaseEvidence != "" {
-		if err := writeNew(in.BaseEvidence, tip.Evidence); err != nil {
-			return nil, err
-		}
-	}
-	if err := WriteDir(outDir, payload, manifest, replace); err != nil {
-		if in.BaseEvidence != "" {
-			_ = os.Remove(in.BaseEvidence) // this call created it: the repeated export writes it again
-		}
-		return nil, err
 	}
 	return v, nil
 }

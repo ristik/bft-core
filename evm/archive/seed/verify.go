@@ -82,18 +82,22 @@ func VerifyDir(dir string, p Pins) (*Verified, error) {
 // Verify checks a seed given as bytes. Order: manifest shape, file hashes, the trust-base history against the pinned genesis, the manifest's
 // network claims against that history, the checkpoint certificate against the trust base of its own root epoch, the manifest's checkpoint
 // claims against the certificate.
-func Verify(manifestRaw []byte, files map[string][]byte, p Pins) (v *Verified, err error) {
+func Verify(manifestRaw []byte, files map[string][]byte, p Pins) (*Verified, error) {
+	m, err := DecodeManifest(manifestRaw)
+	if err != nil {
+		return nil, err
+	}
+	return verifyEvidence(manifestRaw, m, m.Files, files, p)
+}
+
+func verifyEvidence(manifestRaw []byte, m *Manifest, evidence []File, files map[string][]byte, p Pins) (v *Verified, err error) {
 	// the decoders and verifiers are fed untrusted bytes: whatever they might still trip over becomes a refusal of the seed
 	defer func() {
 		if r := recover(); r != nil {
 			v, err = nil, refuse("the seed could not be verified (malformed certificate: %v)", r)
 		}
 	}()
-	m, err := DecodeManifest(manifestRaw)
-	if err != nil {
-		return nil, err
-	}
-	for _, f := range m.Files {
+	for _, f := range evidence {
 		b, ok := files[f.Name]
 		switch {
 		case !ok:

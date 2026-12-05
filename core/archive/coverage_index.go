@@ -35,6 +35,7 @@ var (
 type CoverageView struct {
 	Request Request
 	Record  *Record
+	Height  uint64
 	Missing uint64 // first missing height below or at the tip, zero for full coverage
 	Partial bool   // positively marked as a certified-base archive
 }

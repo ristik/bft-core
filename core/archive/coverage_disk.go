@@ -306,7 +306,7 @@ func indexedCoverageView(dir string, db *bolt.DB, readRecord func(string, Reques
 	if after != stamp {
 		return view, fmt.Errorf("%w: archive changed during the read", ErrHistoryUnknown)
 	}
-	return CoverageView{Request: q, Record: rec, Missing: s.Missing}, nil
+	return CoverageView{Request: q, Record: rec, Height: s.Tip.Height, Missing: s.Missing}, nil
 }
 
 // Sample the immediate ancestor of a complete indexed tip. It costs one whole
@@ -356,7 +356,7 @@ func rebuildCoverage(dir string, readStored func(string, string) (Request, *Reco
 		return err
 	}
 	path := coveragePath(dir)
-	tmpPath, err := buildCoverageFile(dir, filepath.Dir(path), stamp, readStored)
+	tmpPath, err := buildCoverageFile(dir, filepath.Dir(path), stamp, readStored, nil)
 	if err != nil {
 		return err
 	}
@@ -376,8 +376,9 @@ func rebuildCoverage(dir string, readStored func(string, string) (Request, *Reco
 }
 
 // ScanCoverage verifies a stable archive view with a private temporary index
-// outside the archive. It is the fallback when the source cannot be written.
-func ScanCoverage(dir string) (CoverageView, error) {
+// outside the archive. A non-nil includeHeight restricts tip selection only,
+// so every candidate still has its entire ancestry checked.
+func ScanCoverage(dir string, includeHeight func(uint64) bool) (CoverageView, error) {
 	var view CoverageView
 	unlock, err := lockCoverage(dir, false)
 	if err != nil {
@@ -391,7 +392,7 @@ func ScanCoverage(dir string) (CoverageView, error) {
 	if err != nil {
 		return view, err
 	}
-	path, err := buildCoverageFile(dir, "", stamp, ReadStored)
+	path, err := buildCoverageFile(dir, "", stamp, ReadStored, includeHeight)
 	if err != nil {
 		return view, err
 	}
@@ -404,14 +405,14 @@ func ScanCoverage(dir string) (CoverageView, error) {
 	return indexedCoverageView(dir, db, readNamed)
 }
 
-func buildCoverageFile(dir, tempDir string, stamp archiveStamp, readStored func(string, string) (Request, *Record, error)) (string, error) {
+func buildCoverageFile(dir, tempDir string, stamp archiveStamp, readStored func(string, string) (Request, *Record, error), includeHeight func(uint64) bool) (string, error) {
 	tmp, err := os.CreateTemp(tempDir, "archive-coverage-*")
 	if err != nil {
 		return "", err
 	}
 	path := tmp.Name()
 	if err = tmp.Close(); err == nil {
-		err = buildCoverage(dir, path, stamp, readStored)
+		err = buildCoverage(dir, path, stamp, readStored, includeHeight)
 	}
 	if err != nil {
 		_ = os.Remove(path)
@@ -435,7 +436,7 @@ func startCoverageRebuild(dir string) (archiveStamp, error) {
 	return coverageStamp(dir, true)
 }
 
-func buildCoverage(dir, path string, stamp archiveStamp, readStored func(string, string) (Request, *Record, error)) (err error) {
+func buildCoverage(dir, path string, stamp archiveStamp, readStored func(string, string) (Request, *Record, error), includeHeight func(uint64) bool) (err error) {
 	db, err := openCoverage(path, false)
 	if err != nil {
 		return err
@@ -462,7 +463,7 @@ func buildCoverage(dir, path string, stamp archiveStamp, readStored func(string,
 				if err != nil {
 					return err
 				}
-				if tip.newerThan(s.Tip) {
+				if tip.newerThan(s.Tip) && (includeHeight == nil || includeHeight(tip.Height)) {
 					s.Tip = tip
 				}
 			}
