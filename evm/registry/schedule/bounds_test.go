@@ -364,10 +364,10 @@ func TestASupportUpdateKeepsTheLiveIntent(t *testing.T) {
 	for _, rel := range []vrword.Word{release, {0x53}} {
 		cm, err := vrhandoff.SignCommitment(w.in.Network, member, rule, rel, signer)
 		require.NoError(t, err)
-		before := supportBasis(sch, c.Table)
+		before := supportBasis(sch, c.Table, c.K)
 		c.Table, err = rulesupport.ApplyRuleSupport(c.Table, w.in.Network, []rulesupport.SupportCommitment{cm}, w.K, sch)
 		require.NoError(t, err, "a valid op-4 support update for a future rule")
-		require.NotEqual(t, before, supportBasis(sch, c.Table))
+		require.NotEqual(t, before, supportBasis(sch, c.Table, c.K))
 		for _, s := range roots {
 			s.Update(c)
 			digest, view, complete, ok := s.Current()

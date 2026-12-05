@@ -49,7 +49,7 @@ type q3Replica struct {
 
 	// the stores that survive a restart: bolt files in dir, and key-value databases that stand for durable ones
 	trustDB, journalDB, historyDB *memorydb.MemoryDB
-	utbDB                         *memorydb.MemoryDB // the finalized trust-base entries, of a chain that endorses final handoffs
+	utbDB                         *memorydb.MemoryDB // the endorsed trust-base entries of a UTB chain
 
 	db            *storage.BoltDB
 	orchestration *partitions.Orchestration
@@ -157,7 +157,7 @@ func (r *q3Replica) open(withQ3 bool) error {
 	if withQ3 {
 		require.NoError(t, trust.BindSigningAuthority(rt))
 		opts = append(opts, WithQ3(rt))
-		if r.f.UTBFinal {
+		if r.f.UTB {
 			opts = append(opts, WithUTBStore(openGenesisUTBStore(t, r.utbDB, r.f.Old)))
 		}
 		if r.switchFor != nil {
@@ -193,7 +193,7 @@ func (r *q3Replica) open(withQ3 bool) error {
 		if withQ3 {
 			require.NoError(t, configureHandoffAuthorities(newStore, manager.trustBase.Load(), nil, manager.q3, history))
 		}
-		if r.f.UTBFinal { // the collaborators NewConsensusManager gives its own store
+		if withQ3 && r.f.UTB { // the collaborators NewConsensusManager gives its own store
 			newStore.SetUTBBinding(utbBindingFor(trust.SigningConfig, newStore, manager.utbStore.Entry))
 			newStore.SetUTBRetention(utbRetentionFor(trust.SigningConfig, trust, newStore, manager.utbStore, obs.Logger()))
 		}

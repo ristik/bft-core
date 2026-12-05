@@ -2577,7 +2577,7 @@
     "mutation": "readiness of another body"
    },
    "expect": {
-    "error": "vrschema: invalid handoff message: readiness 1 does not match the assembly context",
+    "error": "readiness 1: vrschema: invalid handoff message: readiness does not match the assembly context",
     "ok": false
    }
   },
@@ -2588,7 +2588,7 @@
     "mutation": "readiness of another slot"
    },
    "expect": {
-    "error": "vrschema: invalid handoff message: readiness 1 does not match the assembly context",
+    "error": "readiness 1: vrschema: invalid handoff message: readiness does not match the assembly context",
     "ok": false
    }
   },
@@ -2610,7 +2610,7 @@
     "mutation": "receipt set of two"
    },
    "expect": {
-    "error": "readiness 0: vrschema: invalid handoff message: readiness receipt is not the singleton of \"16Uiu2HAkuRfynyeQV4uLqLQSz2fjntFToNHQKbaoBTfBnbrJiAxo\"",
+    "error": "readiness 0: vrschema: invalid handoff message: readiness receipt must name one root member",
     "ok": false
    }
   },
@@ -2621,7 +2621,7 @@
     "mutation": "rule support digest wrong"
    },
    "expect": {
-    "error": "vrschema: invalid handoff message: readiness 2 rule-support digest",
+    "error": "readiness 2: vrschema: invalid handoff message: readiness rule-support digest",
     "ok": false
    }
   },

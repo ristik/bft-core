@@ -41,7 +41,8 @@ func (a Authority) VerifyOutput(fv handoffview.FreezeV5, stateRoot [32]byte, evm
 		Verify: facts.Verify, Lifecycle: facts.Lifecycle, Fold: facts.Fold, Acked: facts.Acked, EVMAcked: facts.EVMAcked,
 		PrepareUCTime: facts.PrepareUCTime, Support: vradmit.SupportInput{Table: facts.Support, Evidence: fv.RuleSupport},
 		Certificate: vradmit.CertificateInput{Certificate: fv.Certificate, IntentDigest: facts.Intent.Digest, CommittedView: facts.CommittedView,
-			Incumbents: facts.Incumbents, Successors: cand.Identities, Body: facts.Intent.Body, Attempt: facts.Verify.PoPContext.Attempt, TrustBaseBytes: facts.Intent.TrustBase},
+			Incumbents: facts.Incumbents, Successors: cand.Identities, Body: facts.Intent.Body, Attempt: facts.Verify.PoPContext.Attempt,
+			TrustBaseBytes: facts.Intent.TrustBase, Roster: facts.Readiness},
 	})
 	if err != nil {
 		return out, errors.Join(storage.ErrHandoffRecord, storage.ErrVRFreeze, err)
@@ -61,16 +62,7 @@ func (a Authority) VerifyOutput(fv handoffview.FreezeV5, stateRoot [32]byte, evm
 		return out, nil
 	}
 
-	receipts := make([]q3format.Receipt, 0, len(fv.Certificate.Readiness))
-	for i, rd := range fv.Certificate.Readiness {
-		rc, err := handoffview.ReadinessReceipt(rd.Receipt, cand.Identities[i].RootNodeID)
-		if err != nil {
-			out.RetentionError = err
-			return out, nil
-		}
-		receipts = append(receipts, rc)
-	}
-	out.Receipts, out.RetentionError = q3format.EncodeReceipts(receipts)
+	out.Receipts, out.RetentionError = q3format.EncodeReceipts(verified.Readiness.Receipts)
 	if out.RetentionError == nil {
 		out.V5, out.RetentionError = verified.V5.Encode()
 	}

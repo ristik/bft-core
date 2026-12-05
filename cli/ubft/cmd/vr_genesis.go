@@ -143,14 +143,15 @@ type vrOwner struct {
 
 // vrRootDeployment is the roots' --vr-deployment: the generation's vradmit.Deployment and the SealRegistry pins of its witnesses.
 type vrRootDeployment struct {
-	Format           string `json:"format"`
-	RootNetwork      uint64 `json:"rootNetwork"`
-	NetworkWord      string `json:"networkWord"`
-	ChainID          uint64 `json:"chainId"`
-	Registry         string `json:"registry"`
-	RegistryCodeHash string `json:"registryCodeHash"`
-	SealRegistry     string `json:"sealRegistry"`
-	SealRegistryCode string `json:"sealRegistryCodeHash"`
+	Format                string `json:"format"`
+	RootNetwork           uint64 `json:"rootNetwork"`
+	NetworkWord           string `json:"networkWord"`
+	ChainID               uint64 `json:"chainId"`
+	Registry              string `json:"registry"`
+	RegistryCodeHash      string `json:"registryCodeHash"`
+	SealRegistry          string `json:"sealRegistry"`
+	SealRegistryCode      string `json:"sealRegistryCodeHash"`
+	GenesisCadenceSeconds uint64 `json:"genesisCadenceSeconds,omitempty"`
 }
 
 // vrStrictJSON decodes a plan file exactly: no unknown, duplicate or case-variant key (Go's decoder takes the last of duplicates and
@@ -1177,9 +1178,13 @@ func vrVerify(v vrVerifyInput) (vrRootDeployment, error) {
 	}
 
 	vrCode := hashes["registry"]
+	var cadence uint64
+	if in.Pos != nil {
+		cadence = in.Pos.CadenceSeconds
+	}
 	return vrRootDeployment{Format: vrRootDeployFormat, RootNetwork: uint64(v.tb.NetworkID), NetworkWord: strings.ToLower(in.Network), ChainID: in.ChainID,
 		Registry: lowerHex(vrschema.ValidatorRegistry[:]), RegistryCodeHash: lowerHex(vrCode[:]), SealRegistry: lowerHex(vrschema.SealRegistry[:]),
-		SealRegistryCode: lowerHex(sealCode)}, nil
+		SealRegistryCode: lowerHex(sealCode), GenesisCadenceSeconds: cadence}, nil
 }
 
 // vrCheckBridgeTable holds the genesis emitter table account to the pinned digest: the immutable table code, no balance or nonce, exactly
@@ -1278,7 +1283,7 @@ func loadVRRootDeployment(path string, rootNetwork uint64, shardConfs []*types.P
 		return dep, pins, fmt.Errorf("%w: the SealRegistry is at %x", ErrVRGenesis, seal)
 	}
 	dep = rootregistry.Deployment{RootNetwork: rootNetwork, NetworkWord: vrword.Word(word), ChainID: vrword.U64(f.ChainID), Registry: [20]byte(reg),
-		RegistryCode: [32]byte(code)}
+		RegistryCode: [32]byte(code), GenesisCadenceSeconds: f.GenesisCadenceSeconds}
 	pins = vrstate.Pins{Registry: [20]byte(reg), RegistryCode: [32]byte(code), NetworkWord: vrword.Word(word), SealRegistry: [20]byte(seal),
 		SealRegistryCode: [32]byte(sealCode)}
 	return dep, pins, nil

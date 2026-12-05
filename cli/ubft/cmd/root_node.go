@@ -51,6 +51,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/evm/pos/witness"
+	"github.com/unicitynetwork/bft-core/monitoring"
 )
 
 const (
@@ -485,6 +486,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if dbErr != nil {
 			return fmt.Errorf("evidence journal: %w", dbErr)
 		}
+		registerRootEvidenceMonitoring(monitoring.New(flags.observe.PrometheusRegisterer()), journal)
 		observer := rootevidence.NewObserver(journal, trustBaseStore, log, 0).WithCertificates(rootStore)
 		evidenceCtx, stopEvidence := context.WithCancel(ctx)
 		evidenceDone := make(chan struct{})
@@ -528,7 +530,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 	if err != nil {
 		return fmt.Errorf("failed initiate distributed consensus manager: %w", err)
 	}
-	registerRootMonitoring(ctx, flags, log, host, cm)
+	registerRootMonitoring(ctx, flags, log, host, cm, rootStore)
 	// received proposals are admitted from, and prioritized for, the roots the manager names (#1113); the manager sets this itself on an
 	// unwrapped network, a wrapped one (q4shim) is set here
 	libp2pNet.SetRootConsensusGate(cm)

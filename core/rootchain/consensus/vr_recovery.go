@@ -309,8 +309,7 @@ func (x *ConsensusManager) planVRRecoveryAt(state *abdrc.StateMsg) (abdrc.Handof
 	if err := recoveryEligible(c, lctx, installed); err != nil {
 		return abdrc.HandoffApprovalMsg{}, errors.Join(ErrVRHandoff, err)
 	}
-	x.setHandoffIntent(plan)
-	return plan, nil
+	return plan, x.setHandoffIntent(plan)
 }
 
 // committedRecoveryPreimage is the retained candidate of the committed Freeze's body when it is an exact recovery, else nil: what lets a root that

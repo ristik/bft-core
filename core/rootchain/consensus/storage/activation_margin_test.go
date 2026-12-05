@@ -64,7 +64,9 @@ func (derivedTestRules) Prior(uint64, uint64, uint64, []byte) ([]byte, error) {
 func (derivedTestRules) VerifyCandidate([]byte, []byte, uint64, []byte) error {
 	return ErrHandoffRecord
 }
-func (derivedTestRules) VerifyReceipts([]byte, []byte, uint64, []byte) error { return ErrHandoffRecord }
+func (derivedTestRules) VerifyReceipts([]byte, []byte, []byte, uint64, []byte) error {
+	return ErrHandoffRecord
+}
 
 // derivedAuthority is a test authority on a chain of protocol revision 4.
 type derivedAuthority struct{ handoffAuthority }

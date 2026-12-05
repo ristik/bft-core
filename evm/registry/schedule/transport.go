@@ -41,6 +41,8 @@ const (
 	// kindMiss is one handoff-PoP miss statement (#1319): Intent carries the request digest, FromView the member's staking id and Result the
 	// 65-byte signature; the signer is the stream's authenticated peer, so the frame keeps its seven elements.
 	kindMiss = 6
+	// The exact committed Prepare record keys this request, including at view zero before backoff binds the intent digest.
+	kindGetPrepare = 7
 )
 
 // ErrWire reports a malformed exchange.
@@ -54,7 +56,7 @@ type wireMessage struct {
 	Readiness *vrhandoff.Readiness
 	Intent    []byte
 	FromView  uint64
-	Result    []byte // kindGetSource: the result id whose committed source is asked for; kindMiss: the statement's signature
+	Result    []byte // result ID for GetSource, signature for Miss, ordered record for GetPrepare
 }
 
 // wireSource answers a GetSource: the committed source of the result when this root observed it.
@@ -69,6 +71,14 @@ type wireStage struct {
 	PoPs       []vrhandoff.PoPOffer
 	Assemblies []vrhandoff.Assembly
 	Readiness  []vrhandoff.Readiness
+}
+
+type wireCertifiedStage struct {
+	_          struct{} `cbor:",toarray"`
+	PoPs       []vrhandoff.PoPOffer
+	Assemblies []vrhandoff.Assembly
+	Readiness  []vrhandoff.Readiness
+	Certified  *CertifiedStage
 }
 
 func encodeMessage(m Message) ([]byte, error) {
@@ -146,6 +156,7 @@ type Server struct {
 	allowed func(peer.ID) bool
 	// sources answers GetSource (nil: not served)
 	sources *Sources
+	prepare func([]byte) ([]byte, error) // answers only for the current committed Prepare
 	now     func() time.Time
 
 	mu     sync.Mutex
@@ -160,6 +171,12 @@ func NewServer(svc *Service, queue *Queue, allowed func(peer.ID) bool) *Server {
 // WithSources makes the server answer GetSource from the root's observed sources.
 func (s *Server) WithSources(src *Sources) *Server {
 	s.sources = src
+	return s
+}
+
+// WithPrepare serves the retained companion of an exact committed Prepare record.
+func (s *Server) WithPrepare(get func([]byte) ([]byte, error)) *Server {
+	s.prepare = get
 	return s
 }
 
@@ -225,7 +242,7 @@ func (s *Server) Serve(from peer.ID, st Stream) {
 			return
 		}
 		set, _ := s.svc.Stage([32]byte(w.Intent), w.FromView)
-		b, err := types.Cbor.Marshal(wireStage{PoPs: set.PoPs, Assemblies: set.Assemblies, Readiness: set.Readiness})
+		b, err := encodeStage(set)
 		if err != nil || len(b) > MaxStageBytes {
 			_ = st.Reset()
 			return
@@ -249,6 +266,17 @@ func (s *Server) Serve(from peer.ID, st Stream) {
 			return
 		}
 		_ = writeFrame(st, b)
+	case kindGetPrepare:
+		if s.prepare == nil || len(w.Result) == 0 || !s.stageDue(from) {
+			_ = st.Reset()
+			return
+		}
+		raw, err := s.prepare(w.Result)
+		if err != nil || len(raw) > maxPrepareCompanionSize {
+			_ = st.Reset()
+			return
+		}
+		_ = writeFrame(st, raw)
 	default:
 		_ = st.Reset()
 	}
@@ -307,34 +335,62 @@ func pushOne(ctx context.Context, opener Opener, p peer.ID, b []byte) error {
 
 // GetStage asks one peer for the stage set of intent from fromView: what a restarted root rebuilds its view state from.
 func GetStage(ctx context.Context, opener Opener, p peer.ID, intent [32]byte, fromView uint64) (StageSet, error) {
+	raw, err := pullRecord(ctx, opener, p, wireMessage{Kind: kindGetStage, Intent: intent[:], FromView: fromView}, MaxStageBytes)
+	if err != nil {
+		return StageSet{}, err
+	}
+	return decodeStage(raw)
+}
+
+// GetPrepare asks for the bounded companion of a committed Prepare. The caller verifies the reply against its own committed state.
+func GetPrepare(ctx context.Context, opener Opener, p peer.ID, record []byte) ([]byte, error) {
+	return pullRecord(ctx, opener, p, wireMessage{Kind: kindGetPrepare, Result: record}, maxPrepareCompanionSize)
+}
+
+func pullRecord(ctx context.Context, opener Opener, p peer.ID, request wireMessage, maxBytes int) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, StreamDeadline)
 	defer cancel()
 	st, err := opener.CreateStream(ctx, p, ProtocolID)
 	if err != nil {
-		return StageSet{}, err
+		return nil, err
 	}
 	defer func() { _ = st.Close() }()
 	_ = st.SetDeadline(time.Now().Add(StreamDeadline))
-	b, err := types.Cbor.Marshal(wireMessage{Kind: kindGetStage, Intent: intent[:], FromView: fromView})
+	b, err := types.Cbor.Marshal(request)
 	if err != nil {
-		return StageSet{}, err
+		return nil, err
 	}
 	if err := writeFrame(st, b); err != nil {
 		_ = st.Reset()
-		return StageSet{}, err
+		return nil, err
 	}
 	if err := st.CloseWrite(); err != nil {
-		return StageSet{}, err
+		return nil, err
 	}
-	raw, err := readFrame(st, MaxStageBytes)
-	if err != nil {
-		return StageSet{}, err
+	return readFrame(st, maxBytes)
+}
+
+func encodeStage(set StageSet) ([]byte, error) {
+	if set.Certified == nil {
+		return types.Cbor.Marshal(wireStage{PoPs: set.PoPs, Assemblies: set.Assemblies, Readiness: set.Readiness})
 	}
+	return types.Cbor.Marshal(wireCertifiedStage{PoPs: set.PoPs, Assemblies: set.Assemblies, Readiness: set.Readiness, Certified: set.Certified})
+}
+
+func decodeStage(raw []byte) (StageSet, error) {
 	var w wireStage
-	if err := types.Cbor.Unmarshal(raw, &w); err != nil {
+	if err := types.Cbor.Unmarshal(raw, &w); err == nil {
+		return StageSet{PoPs: w.PoPs, Assemblies: w.Assemblies, Readiness: w.Readiness}, nil
+	}
+	var certified wireCertifiedStage
+	if err := types.Cbor.Unmarshal(raw, &certified); err != nil || certified.Certified == nil {
 		return StageSet{}, errors.Join(ErrWire, err)
 	}
-	return StageSet{PoPs: w.PoPs, Assemblies: w.Assemblies, Readiness: w.Readiness}, nil
+	canonical, err := types.Cbor.Marshal(certified)
+	if err != nil || !bytes.Equal(raw, canonical) {
+		return StageSet{}, errors.Join(ErrWire, err)
+	}
+	return StageSet{PoPs: certified.PoPs, Assemblies: certified.Assemblies, Readiness: certified.Readiness, Certified: certified.Certified}, nil
 }
 
 // Offers are the messages of a stage set, in the order a service judges them (proofs, assemblies, readiness).

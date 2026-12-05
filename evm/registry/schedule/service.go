@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"sort"
 	"sync"
+	"time"
 
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
@@ -98,6 +99,10 @@ type Committed struct {
 	Derivable     bool
 	CommittedView uint64
 	Prepared      bool
+	PreparedBody  [32]byte
+	// PreparedStage is the certificate and K evidence carried by the
+	// authenticated committed Prepare companion, when available.
+	PreparedStage *CertifiedStage
 	Incumbents    map[string][]byte
 	K             []assignment.Identity
 	Table         rulesupport.SupportTable
@@ -140,6 +145,17 @@ type StageSet struct {
 	PoPs       []vrhandoff.PoPOffer
 	Assemblies []vrhandoff.Assembly
 	Readiness  []vrhandoff.Readiness
+	Certified  *CertifiedStage
+}
+
+// CertifiedStage carries one assembly's verified subset and separate K support.
+// Its committed view may be older than the ordinary message window.
+type CertifiedStage struct {
+	_           struct{} `cbor:",toarray"`
+	Certificate handoffview.ViewCertificate
+	KReadiness  []handoffview.Readiness
+	Fresh       []rulesupport.SupportCommitment
+	Witness     []byte
 }
 
 // ServiceConfig is one root's protocol participation.
@@ -152,6 +168,12 @@ type ServiceConfig struct {
 	SendMiss    func([]MissMessage)
 	Log         *slog.Logger
 	LeaderState *handoffview.LeaderState
+	// ProjectReadiness is installed only for the authenticated quorum profile.
+	ProjectReadiness func(q3format.BodyV3, q3format.ReceiptContext, []byte) (*q3format.ReadinessRoster, error)
+	// VerifyPrepareWitness authenticates a retained VR proof against the committed frozen state.
+	VerifyPrepareWitness func([]byte, [32]byte, vrword.Word) error
+	ReadinessGrace       time.Duration
+	now                  func() time.Time
 }
 
 type readinessKey struct {
@@ -191,8 +213,16 @@ type intentState struct {
 	popRefused    map[string]int // failed proofs by sender and successor
 	view          uint64
 	prepared      bool
+	preparedBody  [32]byte
+	frozenParent  [32]byte
+	frozenRoot    [32]byte
 	views         map[uint64]*viewState
 	iret          *PreparePlan
+	supportVer    uint64
+	planSupport   planSupportVerdict
+	preparedStage admittedPrepareStage
+	certifiedView *uint64
+	grace         handoffview.ReadinessGrace
 	assembled     map[uint64]bool
 	basis         [32]byte // the committed schedule and support table the intent's verdicts were judged under
 	basisVer      uint64   // counts the basis changes under the intent: a support verdict is of the version it was judged under
@@ -308,11 +338,8 @@ func (f followUp) empty() bool { return len(f.pend) == 0 && f.asm == nil && f.ce
 // view prunes the retention window and re-judges the buffered messages. It returns the messages this root sends (its assembly).
 func (s *Service) Update(c Committed) []Message {
 	s.mu.Lock()
-	before, request, missRevision := s.leaderPlanVersionLocked(), s.request, s.missRevision
+	request, missRevision := s.request, s.missRevision
 	f := s.updateLocked(c)
-	if s.leaderPlanVersionLocked() != before {
-		s.publishLeaderPlanLocked()
-	}
 	if s.request != ([32]byte{}) && s.request != request {
 		s.leaderRequest = c.Request
 	}
@@ -320,6 +347,11 @@ func (s *Service) Update(c Committed) []Message {
 		s.publishLeaderMissesLocked()
 	}
 	s.mu.Unlock()
+	if c.Prepared && c.PreparedStage != nil {
+		if err := s.admitStageCertificate(*c.PreparedStage, true); err != nil {
+			s.log().Debug("VR handoff: committed Prepare certificate is not available on the current basis", "error", err)
+		}
+	}
 	return s.finish(f)
 }
 
@@ -362,7 +394,7 @@ func (s *Service) updateLocked(c Committed) (f followUp) {
 		s.cur = nil
 		return followUp{}
 	}
-	basis := supportBasis(c.Schedule, c.Table)
+	basis := supportBasis(c.Schedule, c.Table, c.K)
 	if s.cur != nil && s.cur.digest == c.Derived.Digest && s.cur.basis != basis {
 		s.rebaseLocked(s.cur, basis)
 	}
@@ -391,15 +423,36 @@ func (s *Service) updateLocked(c Committed) (f followUp) {
 	}
 	st := s.cur
 	st.prepared = c.Prepared
+	st.preparedBody = c.PreparedBody
+	st.frozenParent, st.frozenRoot = c.FrozenParent, c.FrozenRoot
+	if st.iret != nil && (!st.matchesPreparedBody(st.iret.Body.Identity()) ||
+		st.iret.prepared != nil && (!st.prepared || st.iret.PreparedWitnessAt(st.frozenParent, st.frozenRoot) == nil)) {
+		st.iret = nil
+		for _, vs := range st.views {
+			vs.tried = false
+		}
+	}
 	if c.CommittedView > st.view {
 		st.view = c.CommittedView
 	}
 	for v := range st.views {
-		if v+RetainedViews <= st.view {
+		if s.expiredView(st, v) {
 			delete(st.views, v)
 		}
 	}
 	return s.followLocked()
+}
+
+func (st *intentState) matchesPreparedBody(body [32]byte) bool {
+	return !st.prepared || st.preparedBody == ([32]byte{}) || st.preparedBody == body
+}
+
+func (s *Service) holdsQuorumView(st *intentState, view uint64) bool {
+	return st.certifiedView != nil && *st.certifiedView == view
+}
+
+func (s *Service) expiredView(st *intentState, view uint64) bool {
+	return st.view >= RetainedViews && view <= st.view-RetainedViews && !s.holdsQuorumView(st, view)
 }
 
 // pruneBuffered drops buffered messages of dead intents, and those for an intent not derived here that have waited PendingExpiry updates
@@ -440,7 +493,11 @@ func (s *Service) rebaseLocked(st *intentState, basis [32]byte) {
 		if i >= len(st.successors) {
 			break
 		}
-		if err := vradmit.VerifySuccessorSupport(s.sch, st.d.RootEpoch+1, st.d.Intent.Network, s.tab, st.successors[i], r.Commitments); err != nil {
+		member := st.successors[i]
+		if st.iret.readiness != nil {
+			member = st.iret.readiness.Members[i]
+		}
+		if err := vradmit.VerifySuccessorSupport(s.sch, st.d.RootEpoch+1, st.d.Intent.Network, s.tab, member, r.Commitments); err != nil {
 			s.log().Warn("VR handoff: the held certificate lacks support the changed basis requires; a later complete set may replace it",
 				"intent", fmt.Sprintf("%x", st.digest[:8]), "error", err)
 			st.iret = nil
@@ -450,8 +507,8 @@ func (s *Service) rebaseLocked(st *intentState, basis [32]byte) {
 }
 
 // supportBasis is the digest of the committed schedule and support table.
-func supportBasis(sch []rules.Activation, tab rulesupport.SupportTable) [32]byte {
-	b, err := types.Cbor.Marshal([]any{sch, tab.Entries})
+func supportBasis(sch []rules.Activation, tab rulesupport.SupportTable, k []assignment.Identity) [32]byte {
+	b, err := types.Cbor.Marshal([]any{sch, tab.Entries, k})
 	if err != nil {
 		return [32]byte{0xff} // the verdicts are judged again
 	}
@@ -557,7 +614,7 @@ func (s *Service) prepareLocked(sender string, m Message) Job {
 	}
 	j.st = st
 	if v, ok := m.view(); ok {
-		if v > st.view+BufferAhead || v+RetainedViews <= st.view {
+		if (v > st.view && v-st.view > BufferAhead) || s.expiredView(st, v) {
 			j.Outcome = Dropped
 			return j
 		}
@@ -720,9 +777,6 @@ func (s *Service) apply(j Job, verr error) (Outcome, error, followUp) {
 	var f followUp
 	if o == Retained {
 		f = s.followLocked()
-		if j.msg.Readiness != nil {
-			s.publishLeaderPlanLocked()
-		}
 		if p := j.msg.PoP; p != nil && j.sender != s.cfg.Self && s.cur != nil && !s.cur.relayed[p.EVMNodeID] {
 			// a proof a member sent to this root reaches every honest root: relayed once (#1319)
 			s.cur.relayed[p.EVMNodeID] = true
@@ -739,7 +793,7 @@ func (s *Service) applyLocked(j Job, verr error) (Outcome, error) {
 		return Dropped, nil
 	}
 	m := j.msg
-	if v, ok := m.view(); ok && v+RetainedViews <= st.view {
+	if v, ok := m.view(); ok && s.expiredView(st, v) {
 		return Dropped, nil
 	}
 	switch {
@@ -780,6 +834,9 @@ func (s *Service) applyLocked(j Job, verr error) (Outcome, error) {
 	case m.Readiness != nil:
 		r := *m.Readiness
 		vs := st.viewOf(r.Slot)
+		if !bytes.Equal(r.CandidateDigest, vs.candidate[:]) || !bytes.Equal(r.BodyID, vs.bodyID[:]) {
+			return Dropped, nil // the verified job was for a view before its assembly was replaced
+		}
 		if verr != nil {
 			return s.refuse(vs, j.sender, verr)
 		}
@@ -802,6 +859,10 @@ func (s *Service) applyLocked(j Job, verr error) (Outcome, error) {
 		} else {
 			vs.readiness[j.readyKey.root] = r
 		}
+		if s.cfg.ProjectReadiness != nil {
+			vs.tried = false
+		}
+		st.supportVer++
 		return Retained, nil
 	}
 	return Dropped, nil
@@ -887,9 +948,15 @@ func (s *Service) finish(f followUp) []Message {
 	for !f.empty() {
 		switch {
 		case f.cert != nil:
+			s.refreshLeaderPlan()
 			t := f.cert
 			f.cert = nil
 			s.runCertificate(t)
+			if s.cfg.ProjectReadiness != nil {
+				s.mu.Lock()
+				f.cert = s.completeLocked()
+				s.mu.Unlock()
+			}
 		case f.asm != nil:
 			t := f.asm
 			f.asm = nil
@@ -912,6 +979,7 @@ func (s *Service) finish(f followUp) []Message {
 			f.merge(more)
 		}
 	}
+	s.refreshLeaderPlan()
 	out, misses = append(out, f.out...), append(misses, f.misses...)
 	s.send(out)
 	s.sendMisses(misses)
@@ -946,7 +1014,7 @@ func (s *Service) judgeableLocked() []queued {
 		q := s.buffered[sender]
 		kept := q[:0]
 		for _, it := range q {
-			if st.judgeable(it.m) {
+			if s.judgeable(st, it.m) {
 				out = append(out, queued{sender: sender, msg: it.m})
 			} else {
 				kept = append(kept, it)
@@ -959,7 +1027,7 @@ func (s *Service) judgeableLocked() []queued {
 	return out
 }
 
-func (st *intentState) judgeable(m Message) bool {
+func (s *Service) judgeable(st *intentState, m Message) bool {
 	if !bytes.Equal(m.intentDigest(), st.digest[:]) {
 		return false
 	}
@@ -967,7 +1035,7 @@ func (st *intentState) judgeable(m Message) bool {
 	if !ok {
 		return true
 	}
-	if v+RetainedViews <= st.view {
+	if s.expiredView(st, v) {
 		return true // stale: dropped when judged
 	}
 	if v > st.view {
@@ -1031,11 +1099,16 @@ type certTask struct {
 	plan     PreparePlan
 }
 
-// completeLocked is a complete set of a retained view to check as a certificate while no certificate is held: every successor's readiness
-// for the view's assembly, each carrying the support the gate needs for it under the committed schedule.
+// completeLocked finds a new set of readiness envelopes for one assembly.
+// An eligible certificate stays usable while a full set is being collected.
 func (s *Service) completeLocked() *certTask {
 	st := s.cur
-	if st == nil || st.iret != nil {
+	quorum := s.cfg.ProjectReadiness != nil
+	if st == nil || (st.iret != nil && !quorum) {
+		return nil
+	}
+	haveUsable := s.eligibleCertificateLocked(st)
+	if haveUsable && (st.prepared || len(st.iret.Certificate.Readiness) == len(st.successors)) {
 		return nil
 	}
 	views := make([]uint64, 0, len(st.views))
@@ -1045,23 +1118,36 @@ func (s *Service) completeLocked() *certTask {
 	sort.Slice(views, func(i, j int) bool { return views[i] < views[j] })
 	for _, view := range views {
 		vs := st.views[view]
-		if vs.tried || vs.assembly == nil || len(vs.readiness) != len(st.successors) {
+		if vs.tried || vs.assembly == nil || len(vs.readiness) == 0 || (!quorum && len(vs.readiness) != len(st.successors)) {
 			continue
 		}
 		vs.tried = true
+		if !st.matchesPreparedBody(vs.bodyID) {
+			continue
+		}
 		rs := map[string]vrhandoff.Readiness{}
 		supported := true
 		for k, v := range vs.readiness {
-			rs[k] = v
 			if err := vradmit.VerifySuccessorSupport(s.sch, st.d.RootEpoch+1, st.d.Intent.Network, s.tab, st.byRoot[k], v.Commitments); err != nil {
 				supported = false
+				continue
 			}
+			rs[k] = v
 		}
-		if !supported {
+		if !supported && !quorum {
 			s.log().Info("VR handoff: a complete set lacks the support the gate needs; a later view may complete", "view", view)
 			continue
 		}
-		cert, err := vrhandoff.Certificate(*vs.assembly, st.successors, rs, vs.body.Identity())
+		var cert handoffview.ViewCertificate
+		var err error
+		if quorum {
+			if len(rs) == 0 || (haveUsable && len(rs) != len(st.successors)) {
+				continue
+			}
+			cert, err = vrhandoff.CertificateSubset(*vs.assembly, st.successors, rs, vs.body.Identity())
+		} else {
+			cert, err = vrhandoff.Certificate(*vs.assembly, st.successors, rs, vs.body.Identity())
+		}
 		if err != nil {
 			continue
 		}
@@ -1078,32 +1164,99 @@ func (s *Service) completeLocked() *certTask {
 	return nil
 }
 
-// runCertificate verifies a complete set outside the lock as Freeze validity will judge it and retains it in I-RET when the intent still
-// holds none: the first complete certificate of the intent is kept.
+// runCertificate verifies a set outside the lock as Freeze validity judges it.
 func (s *Service) runCertificate(t *certTask) {
-	if err := vradmit.VerifyCertificate(t.in); err != nil {
+	verified, err := verifyReadiness(t.in, s.cfg.ProjectReadiness)
+	if errors.Is(err, q3format.ErrReadinessQuorum) {
+		return
+	}
+	if err != nil {
 		s.log().Warn("VR handoff: a complete set does not verify as a certificate", "view", t.view, "error", err)
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	st := s.cur
-	if st == nil || st != t.st || st.iret != nil || st.basisVer != t.basisVer {
+	if !s.matchesCertificateTaskLocked(t) {
+		s.mu.Unlock()
 		return // a changed basis has the retained views' complete sets checked again
 	}
 	plan := t.plan
+	plan.readiness = verified
+	if st.iret == nil {
+		s.retainPlanLocked(st, plan)
+		s.mu.Unlock()
+		return
+	}
+	if verified == nil {
+		s.mu.Unlock()
+		return
+	}
+	h := s.planInputLocked(st, plan)
+	s.mu.Unlock()
+	_, eligible := eligiblePrepare(h)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.matchesCertificateTaskLocked(t) {
+		return
+	}
+	if s.leaderPlanVersionLocked() != h.version || st.planSupport.version != h.version {
+		st.views[t.view].tried = false
+		return
+	}
+	if s.preferCertificateLocked(st, plan, eligible) {
+		s.retainPlanLocked(st, plan)
+	}
+}
+
+func (s *Service) matchesCertificateTaskLocked(t *certTask) bool {
+	st := s.cur
+	if st == nil || st != t.st || st.basisVer != t.basisVer || !st.matchesPreparedBody(t.plan.Body.Identity()) {
+		return false
+	}
+	vs := st.views[t.view]
+	return vs != nil && vs.assembly != nil && bytes.Equal(t.plan.Certificate.Assembly.Candidate, vs.assembly.Candidate)
+}
+
+func (s *Service) eligibleCertificateLocked(st *intentState) bool {
+	return st.iret != nil && st.planSupport.version == s.leaderPlanVersionLocked() && st.planSupport.eligible
+}
+
+func (s *Service) preferCertificateLocked(st *intentState, p PreparePlan, eligible bool) bool {
+	if st.iret == nil {
+		return true
+	}
+	if !eligible {
+		return false
+	}
+	// A stale verdict means the held certificate is still being checked.
+	if st.planSupport.version != s.leaderPlanVersionLocked() {
+		return false
+	}
+	if !st.planSupport.eligible {
+		return true
+	}
+	return !st.prepared && len(p.Certificate.Readiness) == len(st.successors) && len(st.iret.Certificate.Readiness) < len(st.successors)
+}
+
+func (s *Service) retainPlanLocked(st *intentState, plan PreparePlan) {
 	st.iret = &plan
-	s.publishLeaderPlanLocked()
-	s.log().Info("VR handoff: a complete verified certificate is held (I-RET)", "intent", fmt.Sprintf("%x", st.digest[:8]), "view", t.view, monitoring.Event(monitoring.EvVRHandoffCertified))
+	if plan.readiness != nil && !st.prepared {
+		s.proposerReadyLocked(st, plan)
+	}
+	if plan.readiness != nil {
+		st.certifiedView = &plan.Certificate.Assembly.Slot
+	}
+	s.log().Info("VR handoff: a complete verified certificate is held (I-RET)", "intent", fmt.Sprintf("%x", st.digest[:8]), "view", plan.Certificate.Assembly.Slot, monitoring.Event(monitoring.EvVRHandoffCertified))
 }
 
 type planInput struct {
-	plan PreparePlan
-	sch  []rules.Activation
-	tab  rulesupport.SupportTable
-	k    []assignment.Identity
-	kr   []handoffview.Readiness // this intent's K-member readiness (support evidence)
-	st   *intentState
+	plan    PreparePlan
+	sch     []rules.Activation
+	tab     rulesupport.SupportTable
+	k       []assignment.Identity
+	kr      []handoffview.Readiness // this intent's K-member readiness (support evidence)
+	st      *intentState
+	version leaderPlanVersion
 }
 
 func (s *Service) held(planning bool) (planInput, bool) {
@@ -1117,14 +1270,24 @@ func (s *Service) heldLocked(planning bool) (planInput, bool) {
 	if st == nil || st.iret == nil || (planning && st.prepared) {
 		return planInput{}, false
 	}
-	return planInput{plan: *st.iret, sch: s.sch, tab: s.tab, k: s.k, kr: s.kReadinessLocked(st), st: st}, true
+	return s.planInputLocked(st, *st.iret), true
+}
+
+func (s *Service) planInputLocked(st *intentState, p PreparePlan) planInput {
+	return planInput{plan: p, sch: s.sch, tab: s.tab, k: s.k, kr: s.kReadinessLocked(st, &p), st: st,
+		version: s.leaderPlanVersionLocked()}
 }
 
 type leaderPlanVersion struct {
-	intent      *intentState
-	plan        *PreparePlan
-	basis, view uint64
-	prepared    bool
+	intent               *intentState
+	plan                 *PreparePlan
+	basis, view, support uint64
+	prepared             bool
+}
+
+type planSupportVerdict struct {
+	version  leaderPlanVersion
+	eligible bool
 }
 
 func (s *Service) leaderPlanVersionLocked() leaderPlanVersion {
@@ -1132,23 +1295,43 @@ func (s *Service) leaderPlanVersionLocked() leaderPlanVersion {
 	if st == nil || st.iret == nil {
 		return leaderPlanVersion{}
 	}
-	return leaderPlanVersion{st, st.iret, st.basisVer, st.view, st.prepared}
+	return leaderPlanVersion{st, st.iret, st.basisVer, st.view, st.supportVer, st.prepared}
 }
 
-func (s *Service) publishLeaderPlanLocked() {
+// refreshLeaderPlan verifies support after releasing the service lock. Only
+// the same certificate, committed basis and retained support can use the result.
+func (s *Service) refreshLeaderPlan() {
+	s.mu.Lock()
+	h, ok := s.heldLocked(false)
+	if !ok {
+		if s.cfg.LeaderState != nil {
+			s.cfg.LeaderState.SetPlan(false, nil)
+		}
+		s.mu.Unlock()
+		return
+	}
+	if h.st.planSupport.version == h.version {
+		s.publishLeaderPlanLocked(h.st)
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	_, eligible := eligiblePrepare(h)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.leaderPlanVersionLocked() != h.version {
+		return
+	}
+	h.st.planSupport = planSupportVerdict{version: h.version, eligible: eligible}
+	s.publishLeaderPlanLocked(h.st)
+}
+
+func (s *Service) publishLeaderPlanLocked(st *intentState) {
 	if s.cfg.LeaderState == nil {
 		return
 	}
-	h, ok := s.heldLocked(false)
-	if !ok {
-		s.cfg.LeaderState.SetPlan(false, nil)
-		return
-	}
-	p := h.plan
-	canPrepare := false
-	if !h.st.prepared {
-		_, canPrepare = eligiblePrepare(h)
-	}
+	p := *st.iret
+	canPrepare := !st.prepared && s.eligibleCertificateLocked(st) && s.proposerReadyLocked(st, p)
 	s.cfg.LeaderState.SetPlan(canPrepare, &handoffview.PreparedPlan{Intent: p.Intent, Result: p.Result, Body: p.Body.Identity(),
 		Attempt: p.Attempt, ExpiresAtProgress: p.ExpiresAtProgress})
 }
@@ -1161,19 +1344,57 @@ func (s *Service) Plan() (PreparePlan, bool) {
 	if !ok {
 		return PreparePlan{}, false
 	}
-	return eligiblePrepare(h)
+	p, ok := eligiblePrepare(h)
+	if !ok || p.readiness == nil {
+		return p, ok
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.leaderPlanVersionLocked() != h.version || !s.proposerReadyLocked(h.st, p) {
+		return PreparePlan{}, false
+	}
+	if s.cfg.LeaderState != nil {
+		s.cfg.LeaderState.SetPlan(true, &handoffview.PreparedPlan{Intent: p.Intent, Result: p.Result, Body: p.Body.Identity(),
+			Attempt: p.Attempt, ExpiresAtProgress: p.ExpiresAtProgress})
+	}
+	return p, true
+}
+
+func (s *Service) proposerReadyLocked(st *intentState, p PreparePlan) bool {
+	if p.readiness == nil {
+		return true
+	}
+	now := time.Now
+	if s.cfg.now != nil {
+		now = s.cfg.now
+	}
+	wait := s.cfg.ReadinessGrace
+	if wait <= 0 {
+		wait = handoffview.TestnetReadinessGrace
+	}
+	ctx := q3format.ContextFor(p.Body, p.Attempt, sha256.Sum256(p.Certificate.Assembly.Candidate))
+	return st.grace.MayPropose(ctx, now(), wait, p.readiness.Weight)
 }
 
 func eligiblePrepare(h planInput) (PreparePlan, bool) {
+	p, err := planWithSupport(h)
+	return p, err == nil
+}
+
+func planWithSupport(h planInput) (PreparePlan, error) {
 	p := h.plan
 	p.RuleSupport = supportEvidence(h.sch, h.st.d.RootEpoch+1, h.tab, h.k)
 	p.RuleSupport.KReadiness = h.kr
-	st := h.st
-	if err := vradmit.VerifyRuleSupport(vradmit.SupportInput{Network: st.d.Intent.Network, SuccessorEpoch: st.d.RootEpoch + 1, Schedule: h.sch, Table: h.tab,
-		Evidence: p.RuleSupport, Readiness: p.Certificate.Readiness, IntentDigest: st.digest[:], J: st.successors, K: h.k}); err != nil {
-		return PreparePlan{}, false
+	if p.prepared != nil {
+		p.RuleSupport.Fresh = p.prepared.fresh
 	}
-	return p, true
+	st := h.st
+	in := vradmit.SupportInput{Network: st.d.Intent.Network, SuccessorEpoch: st.d.RootEpoch + 1, Schedule: h.sch, Table: h.tab,
+		Evidence: p.RuleSupport, Readiness: p.Certificate.Readiness, IntentDigest: st.digest[:], J: st.successors, K: h.k}
+	if p.readiness != nil {
+		in.Included, in.Assembly, in.BodyID = p.readiness.Members, &p.Certificate.Assembly, p.Body.Identity()
+	}
+	return p, vradmit.VerifyRuleSupport(in)
 }
 
 // Prepared is the retained certificate of the current intent once its attempt is prepared: the Freeze v5 it carries, with the rule-support
@@ -1182,6 +1403,18 @@ func (s *Service) Prepared() (PreparePlan, bool) {
 	h, ok := s.held(false)
 	if !ok {
 		return PreparePlan{}, false
+	}
+	if h.plan.readiness != nil {
+		p, ok := eligiblePrepare(h)
+		if !ok {
+			return PreparePlan{}, false
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.leaderPlanVersionLocked() != h.version {
+			return PreparePlan{}, false
+		}
+		return p, true
 	}
 	p := h.plan
 	p.RuleSupport = supportEvidence(h.sch, h.st.d.RootEpoch+1, h.tab, h.k)
@@ -1230,6 +1463,12 @@ func (s *Service) Stage(intent [32]byte, fromView uint64) (StageSet, bool) {
 		return StageSet{}, false
 	}
 	var out StageSet
+	if st.iret != nil && st.iret.readiness != nil {
+		out.Certified = &CertifiedStage{Certificate: st.iret.Certificate, KReadiness: s.kReadinessLocked(st, st.iret)}
+		if p := st.iret.prepared; st.prepared && p != nil && p.parent == st.frozenParent && p.root == st.frozenRoot {
+			out.Certified.Fresh, out.Certified.Witness = p.fresh, p.witness
+		}
+	}
 	for _, p := range st.pops {
 		out.PoPs = append(out.PoPs, p)
 	}
@@ -1339,7 +1578,7 @@ func encodeAssembly(a vrhandoff.Assembly) ([]byte, error) {
 // kReadinessLocked is this intent's K-member readiness, the evidence of K's rule support in a Freeze v5 (design 5.1, 7.3): for each K member
 // at most one verified readiness that carries a commitment, ascending by staking ID. Successor readiness can count for K when its
 // commitments bind the same incumbent identity. A root can also send separate readiness for its incumbent binding.
-func (s *Service) kReadinessLocked(st *intentState) []handoffview.Readiness {
+func (s *Service) kReadinessLocked(st *intentState, plan *PreparePlan) []handoffview.Readiness {
 	required := vradmit.RequiredRules(s.sch, st.d.RootEpoch+1)
 	covers := func(r handoffview.Readiness) bool {
 		for _, a := range required {
@@ -1362,6 +1601,9 @@ func (s *Service) kReadinessLocked(st *intentState) []handoffview.Readiness {
 	}
 	views := make([]uint64, 0, len(st.views))
 	for v := range st.views {
+		if plan.readiness != nil && v != plan.Certificate.Assembly.Slot {
+			continue
+		}
 		views = append(views, v)
 	}
 	sort.Slice(views, func(i, j int) bool { return views[i] > views[j] }) // newest first

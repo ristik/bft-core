@@ -1,14 +1,17 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
@@ -266,6 +269,41 @@ func TestARealEpochTwoPinIsAccepted(t *testing.T) {
 	require.NoError(t, err)
 	c.Protocol = plain
 	require.ErrorIs(t, checkCertifiedBasePin(context.Background(), c), archivewiring.ErrPin)
+}
+
+func TestDirectCertifiedBaseChecksConfirmationForVerifiedEpochTwoEntry(t *testing.T) {
+	ctx := context.Background()
+	check, _ := realEpochTwoPin(t)
+	c := check()
+	history, err := archivewiring.NewPinHistory(c.Genesis, c.Protocol, c.Shard, c.Limits)
+	require.NoError(t, err)
+	activation, err := c.Fetch(ctx, "", 2)
+	require.NoError(t, err)
+	require.NoError(t, history.Activate(ctx, activation))
+	entries, err := history.Verified().UTBUnsigned()
+	require.NoError(t, err)
+	entry := entries[1]
+	id, err := entry.EntryID()
+	require.NoError(t, err)
+	require.NotEqual(t, c.BodyID, hex0x(id[:]))
+
+	const warning = "checkpoint pin has no recent independent confirmation"
+	var log bytes.Buffer
+	c.Log = slog.New(slog.NewTextHandler(&log, nil))
+	require.NoError(t, checkCertifiedBasePin(ctx, c))
+	require.Contains(t, log.String(), warning)
+	require.Contains(t, log.String(), "--expect-id "+hex0x(id[:]))
+
+	c.PinPolicy = checkpointFetchPolicy{maxPinAge: 7 * 24 * time.Hour, confirmation: filepath.Join(t.TempDir(), "pin.json")}
+	genesisID, err := entries[0].EntryID()
+	require.NoError(t, err)
+	require.NoError(t, writeUTBConfirmation(c.PinPolicy.confirmation, entry.NetworkID, entries[0].Epoch, genesisID))
+	require.ErrorContains(t, checkCertifiedBasePin(ctx, c), warning)
+
+	require.NoError(t, writeUTBConfirmation(c.PinPolicy.confirmation, entry.NetworkID, entry.Epoch, id))
+	log.Reset()
+	require.NoError(t, checkCertifiedBasePin(ctx, c))
+	require.NotContains(t, log.String(), warning)
 }
 
 // A genuine pin whose history this binary or this deployment cannot follow is refused before the request takes the journal's place.

@@ -152,6 +152,7 @@ type Fixture struct {
 	Body            q3format.BodyV3
 	Evidence        q3format.Evidence
 	Receipts        []q3format.Receipt
+	FreezeCompanion []byte // the witness named by a revision-4 checkpoint
 	Proof           handoff.OldCommitProof
 	ProofBytes      []byte
 	Link            q3format.Link
@@ -454,8 +455,42 @@ func New(t *testing.T, o Options) *Fixture {
 	record := handoffstate.OrderedHandoffRecord{Network: Network, Epoch: oldEpoch, Attempt: attempt, OrderedRound: ordered, ActivationRound: activate,
 		PredecessorBodyID: oldID, NextBodyID: bodyID[:], SuccessorTRHash: trHash, Kind: "commit",
 		FrozenID: handoffstate.D4FrozenID(bodyID[:], f.Evidence.Summary, f.Evidence.FrozenParent, f.Evidence.CandidateDigest, attempt, oldID)}
+	ctx := q3format.ContextFor(body, attempt, [32]byte(f.Evidence.CandidateDigest))
+	for i, m := range f.Members {
+		if o.Recovery && !o.WithRecoveryReceipts {
+			break // an exact recovery K needs no readiness receipts and carries none
+		}
+		r, err := q3format.SignReceipt(ctx, m.NodeID, f.NewNodes[i].Signer)
+		require.NoError(t, err)
+		f.Receipts = append(f.Receipts, r)
+	}
+	sort.Slice(f.Receipts, func(a, b int) bool { return f.Receipts[a].NodeID < f.Receipts[b].NodeID }) // the envelope orders them by node id
 	control := handoffstate.ControlState{Network: Network, Epoch: oldEpoch, Attempt: attempt, OrderedRound: ordered, PredecessorBodyID: oldID, Phase: "committed",
 		RecordBytes: record.Bytes(), PreviousDigest: bytes.Repeat([]byte{4}, 32), FrozenParent: bytes.Clone(o.Frozen), Pos: bytes.Clone(o.SourceState), VR: bytes.Clone(o.ControlVR)}
+	if body.Config.Derived() {
+		if len(f.Candidate) != 0 {
+			control.CandidateDigest = bytes.Clone(f.Evidence.CandidateDigest)
+		}
+		freeze := record
+		freeze.Kind, freeze.OrderedRound, freeze.SuccessorTRHash = "freeze", ordered-1, make([]byte, sha256.Size)
+		message, err := storage.EndorsementBytes(freeze)
+		require.NoError(t, err)
+		signatures := make(map[string]hex.Bytes, o.SignedBy)
+		for _, n := range f.OldNodes[:o.SignedBy] {
+			signatures[n.PeerConf.ID.String()], err = n.Signer.SignBytes(message)
+			require.NoError(t, err)
+		}
+		var rawReceipts []byte
+		if len(f.Receipts) != 0 {
+			rawReceipts, err = q3format.EncodeReceipts(f.Receipts)
+			require.NoError(t, err)
+		}
+		f.FreezeCompanion, err = (storage.FreezeV3Authorization{Version: 3, Body: body.Encode(), Parent: f.Evidence.FrozenParent,
+			Candidate: f.Evidence.CandidateDigest, Preimage: f.Candidate, Receipts: rawReceipts, Signatures: signatures}).Bytes()
+		require.NoError(t, err)
+		digest := sha256.Sum256(f.FreezeCompanion)
+		control.FreezeCompanionHash = digest[:]
+	}
 	key := types.PartitionShardID{PartitionID: PartitionID, ShardID: types.ShardID{}.Key()}
 	states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: state}, Changed: storage.ShardSet{key: {}}, Control: &control}
 	for _, conf := range f.ExtraConfs {
@@ -511,16 +546,6 @@ func New(t *testing.T, o Options) *Fixture {
 			ShardConfHash: si.ShardConfHash, UC: &si.LastCR.UC, TR: &si.LastCR.Technical})
 	}
 
-	ctx := q3format.ContextFor(body, attempt, [32]byte(f.Evidence.CandidateDigest))
-	for i, m := range f.Members {
-		if o.Recovery && !o.WithRecoveryReceipts {
-			break // an exact recovery K needs no readiness receipts and carries none
-		}
-		r, err := q3format.SignReceipt(ctx, m.NodeID, f.NewNodes[i].Signer)
-		require.NoError(t, err)
-		f.Receipts = append(f.Receipts, r)
-	}
-	sort.Slice(f.Receipts, func(a, b int) bool { return f.Receipts[a].NodeID < f.Receipts[b].NodeID }) // the envelope orders them by node id
 	f.Link = q3format.Link{Body: body, Evidence: f.Evidence, Preimage: bytes.Clone(f.Candidate), Proof: f.ProofBytes, Receipts: f.Receipts}
 	if o.Registry != nil && !f.Derived { // a successor of revision 4 always comes with its candidate
 		f.Link.Preimage = nil // a primary's link needs no preimage; the history's readiness check decodes the evmassign candidate only
@@ -709,7 +734,7 @@ func (f *Fixture) assignment(t *testing.T, o Options, oldID []byte) [32]byte {
 // candidate is exactly K with no fresh proofs, naming the assignment it replaces.
 func (f *Fixture) recoveryAssignment(t *testing.T, o Options, oldID []byte) [32]byte {
 	t.Helper()
-	first, err := assignment.DecodeCandidate(o.After.Candidate)
+	first, err := assignment.DecodeCommittedCandidate(o.After.Candidate)
 	require.NoError(t, err)
 	lc, succ, root, bindings, err := assignment.DeriveRecovery(assignment.Head{Candidate: first, Successor: o.After.Successor}, o.Installed)
 	require.NoError(t, err)
@@ -725,6 +750,19 @@ func (f *Fixture) recoveryAssignment(t *testing.T, o Options, oldID []byte) [32]
 	c := assignment.Candidate{Version: assignment.CandidateVersion, Kind: assignment.KindRecovery, Network: Network, Predecessor: bytes.Clone(oldID), Attempt: attempt,
 		RootMembers: root, OldShardEpoch: f.ShardConf.Epoch, OldActiveHash: old[:], Assignment: raw, Bindings: bindings, Identities: lc.Identities,
 		Authorization: lc.Authorization, ReplacedAssignment: lc.ReplacedAssignment}
+	if f.Derived {
+		prior := o.After.History.Tip()
+		record := prior.ActivationCommitID()
+		chain := assignment.Chain{BaseRootEpoch: prior.Epoch() - 1, BaseShardEpoch: first.OldShardEpoch, BaseActiveHash: first.OldActiveHash,
+			Steps: []assignment.ChainStep{{RecordID: record[:]}}}
+		c.Supersedes, err = chain.Supersession()
+		require.NoError(t, err)
+		_, installed, err := assignment.ActivatedFromPreimage(o.After.Candidate, prior.Start())
+		require.NoError(t, err)
+		hash, err := epochtrust.PDRHash(installed)
+		require.NoError(t, err)
+		c.OldShardEpoch, c.OldActiveHash = installed.Epoch, hash[:]
+	}
 	if o.MutateCandidate != nil {
 		o.MutateCandidate(&c)
 	}

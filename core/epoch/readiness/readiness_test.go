@@ -154,7 +154,7 @@ func TestExecutionPinNeedsLocalPins(t *testing.T) {
 	}
 }
 
-func TestRequireReadiness(t *testing.T) {
+func TestLegacyReceiptVerification(t *testing.T) {
 	b, signers := testBody(t)
 	rc := q3format.ContextFor(b, 3, fill(0x44))
 	sign := func(c q3format.ReceiptContext, ids ...string) (out []q3format.Receipt) {
@@ -166,7 +166,7 @@ func TestRequireReadiness(t *testing.T) {
 		return
 	}
 	all := sign(rc, "n1", "n2", "n3", "n4")
-	require.NoError(t, RequireReadiness(b, rc, all), "acceptance control")
+	require.NoError(t, q3format.VerifyReceipts(b, rc, all), "acceptance control")
 
 	elsewhere := rc
 	elsewhere.Attempt++
@@ -195,8 +195,7 @@ func TestRequireReadiness(t *testing.T) {
 		{"context of another body", func() q3format.ReceiptContext { c := rc; c.BodyID = fill(0x46); return c }(), all, q3format.ErrReceiptContext},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			err := RequireReadiness(b, c.rc, c.rs)
-			require.ErrorIs(t, err, ErrReadinessRefused)
+			err := q3format.VerifyReceipts(b, c.rc, c.rs)
 			require.ErrorIs(t, err, c.want)
 		})
 	}

@@ -1,6 +1,6 @@
 # Validator runbooks (handbook draft)
 
-Status: VT-12 (bft-core#1152), a draft for the validator handbook (VT-13). One section per alert of `deploy/testnet/monitoring/validator-alerts.yml`; the alert's `runbook` annotation links here. `TestAlertRunbooks` fails when an alert has no section.
+Status for VT-12 (bft-core#1152). The `runbook` annotations in `deploy/testnet/monitoring/validator-alerts.yml` and `validator-storage-alerts.yml` link to the sections below. `TestAlertRunbooks` fails when an alert has no section.
 
 Common first steps, for every alert:
 
@@ -199,7 +199,7 @@ Severity: warning.
 
 **Confirm.** `unicity_disk_free_ratio` by `volume`; `df -h` on the host; `event=node.disk.low`.
 
-**Fix.** Free space: rotate or delete old logs and evidence, prune the archive within its policy, grow the volume. Do NOT delete node databases, the safety store or `vr-member.json`.
+**Fix.** Rotate old logs or grow the volume. Prune only through the supported archive and evidence policies. Preserve actionable original evidence, signer decisions, node databases, the safety store and `vr-member.json`.
 
 **Escalate when.** Escalate when you cannot free space within a day, or the ratio falls below 3 percent (UnicityDiskCritical).
 
@@ -214,6 +214,46 @@ Severity: critical.
 **Fix.** Free space now (logs first). If a node already refused to sign because it could not store its vote, restart it after freeing space; it re-sends what it persisted.
 
 **Escalate when.** Escalate immediately if space cannot be freed in minutes.
+
+## UnicityRootEvidenceJournalNearCap
+
+Severity: warning.
+
+**What it means.** The root evidence journal has used at least 80 percent of its encoded-byte cap for two minutes.
+
+**Confirm.** Compare `unicity_root_evidence_journal_bytes` with `unicity_root_evidence_journal_budget_bytes`. Check the evidence volume's actual free space and the observer's estimate of time left. If `unicity_root_evidence_journal_budget_refusals_total` has increased, coverage is incomplete.
+
+**Fix.** Provision disk for the allocated size, including any actionable prior epochs, then raise `--evidence-journal-budget-bytes` on restart. Preserve the journal and the original signed evidence. An earlier refusal remains visible after raising the cap. [Disk space for long epochs](../validator-handbook.md#disk-space-for-long-epochs)
+
+## UnicityRootObservationBacklog
+
+Severity: warning.
+
+**What it means.** For two minutes the oldest unacknowledged registry observation has been more than five minutes old.
+
+**Confirm.** Check the root logs for observer retries and check the private execution proof source at the block hash the root is requesting.
+
+**Fix.** Restore access to the matching archived execution state and let the observer drain its durable queue in order. Preserve the queue on restart.
+
+## UnicityArchiveReplicasUnverified
+
+Severity: warning.
+
+**What it means.** At least one configured replica has lacked a successful publication read-back since startup or failed its latest check for five minutes.
+
+**Confirm.** Check the shard's operator status for the replica ID and transfer error. Check the prune frontier and the replica's archive logs and disk space. Two verified copies of the exact record are required for pruning.
+
+**Fix.** Restore replica connectivity or archive storage and watch read-backs recover. Preserve the verified copies while repairing replicas. If coverage stops, check the hot journal's logical headroom and follow [the journal runbook](#unicityshardjournallowheadroom).
+
+## UnicityShardJournalLowHeadroom
+
+Severity: warning.
+
+**What it means.** The hot execution journal has at most 25 percent left against its candidate, observation or encoded byte limit. The alert is evaluated every 15 seconds. At one retained candidate per second, the compact 256-candidate journal has about 64 seconds of headroom at the threshold.
+
+**Confirm.** Read the alert's `resource` label and check `unicity_shard_journal_headroom_ratio`. Compare operator status with the prune frontier and the replica read-backs. Physical disk space is a separate limit.
+
+**Fix.** Restore archive publication and two verified replica copies so the frontier can advance and prune the hot journal. Preserve the journal and signing state. The logical limits are fixed when the journal is initialized. Growing its volume only adds disk space. To change limits, use the supported restore procedure into a fresh journal with the desired settings. [Archive recovery](../validator-handbook.md#recover-from-an-archive-gap-above-the-catch-up-limit)
 
 ## UnicityAuthorityFaulted
 

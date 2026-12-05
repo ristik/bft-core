@@ -347,6 +347,7 @@ type shardNodeRunFlags struct {
 	RestoreTipTR         string
 	RestoreTrustBodyID   string
 	CertifiedBase        bool
+	RestorePinPolicy     checkpointFetchPolicy
 
 	RequireCertifiedBlockIntervalV1 bool
 
@@ -417,6 +418,7 @@ protocol and docs/engine-api-adapter-plan.md for how this command's pieces fit t
 		cmd.Flags().StringVar(&flags.RestoreTrustBodyID, "trust-body-id", "", "0x-prefixed BodyID of the pinned current trust base")
 		cmd.Flags().BoolVar(&flags.CertifiedBase, "certified-base", false, "start at the pinned block instead of replaying from genesis: the execution client must "+
 			"hold the imported state of exactly that block as its head and finality. The node then has no history below the block, and it only follows: it never votes, also after a restart")
+		flags.RestorePinPolicy.addPinFlags(cmd)
 	}
 
 	flags.addKeyConfFlags(cmd, false)
@@ -1050,7 +1052,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 					}
 					return checkCertifiedBasePin(ctx, basePinCheck{Genesis: trustBases[0], Protocol: protocol, Shard: shard, UC: restoreUC, TR: restoreTR,
 						BodyID: flags.RestoreTrustBodyID, Limits: archivewiring.PinLimits{MemberCeiling: q3MemberCeiling(flags), Fence: gateCheckpoint(activationGate)}, Client: adapter, Origin: [32]byte(origin.BlockHash()),
-						Self: peer.ID(), Boot: bootNodes, Sources: baseHistorySources(followSources, flags.ArchiveReplicas),
+						Self: peer.ID(), Boot: bootNodes, Sources: baseHistorySources(followSources, flags.ArchiveReplicas), PinPolicy: flags.RestorePinPolicy,
 						Fetch: func(ctx context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {
 							return q3delivery.Request(ctx, peer, id, epoch)
 						}, Log: flags.observe.Logger()})
@@ -1881,6 +1883,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		if loadErr != nil {
 			return fmt.Errorf("verifying execution journal: %w", loadErr)
 		}
+		registerJournalMonitoring(monitoring.New(flags.observe.PrometheusRegisterer()), limits.Candidates, limits.Observations, limits.Bytes, journalStore.JournalUsage)
 		progress, _, loadErr := journalStore.Load(ctx, journalCtx)
 		if loadErr != nil {
 			return fmt.Errorf("loading execution progress: %w", loadErr)
@@ -1998,6 +2001,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				_ = metrics.Close()
 				return e
 			}
+			monitoring.New(flags.observe.PrometheusRegisterer()).GaugeFunc("unicity_archive_unverified_replicas",
+				"Configured replicas with no verified publication read-back since startup or a failed latest publication attempt.",
+				func() float64 { return float64(publisher.UnverifiedReplicas()) })
 			archiveCtx, cancelArchive := context.WithCancel(ctx)
 			archiveDone := make(chan struct{})
 			go func() { defer close(archiveDone); _ = publisher.Run(archiveCtx) }()

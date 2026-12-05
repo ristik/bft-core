@@ -113,6 +113,21 @@ func TestRuleSupportGate(t *testing.T) {
 	})
 }
 
+func TestLegacyRuleSupportReplayKeepsTheOriginalIncumbentTally(t *testing.T) {
+	w := newWorld(t)
+	rule := epochrules.Activation{RuleID: vrschema.RuleID("legacy-replay"), RootEpoch: 3, State: epochrules.ActActive, ChangeID: 1}
+	k := []assignment.Identity{w.identity(1), w.identity(2), w.identity(3), w.identity(4)}
+	in := supportCase(t, w, rule, k, k[:3])
+	require.NoError(t, VerifyRuleSupport(in))
+	// Legacy replay counted the authenticated weights exactly as stored.
+	// These rows exercise the historical arithmetic independently of how
+	// current assignment validation constructs K.
+	zero := w.identity(5)
+	zero.Weight = 0
+	in.K = append(in.K, zero, in.K[0])
+	require.NoError(t, VerifyRuleSupport(in))
+}
+
 func TestRuleSupportControl(t *testing.T) {
 	w := newWorld(t)
 	rule := vrschema.RuleID("fork-a")

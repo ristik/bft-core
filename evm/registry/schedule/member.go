@@ -392,14 +392,19 @@ type stateToken struct {
 	st       *intentState
 	view     uint64
 	basisVer uint64
+	body     [32]byte
 }
 
 func (s *Service) tokenLocked() stateToken {
-	return stateToken{st: s.cur, view: s.cur.view, basisVer: s.cur.basisVer}
+	t := stateToken{st: s.cur, view: s.cur.view, basisVer: s.cur.basisVer}
+	if vs := s.cur.views[t.view]; s.cfg.ProjectReadiness != nil && vs != nil {
+		t.body = vs.bodyID
+	}
+	return t
 }
 
 func (s *Service) tokenValidLocked(t stateToken) bool {
-	return t.st != nil && s.cur == t.st && t.st.view == t.view && !t.st.prepared && t.st.basisVer == t.basisVer
+	return t.st != nil && s.cur == t.st && !t.st.prepared && s.tokenLocked() == t
 }
 
 func (s *Service) tokenValid(t stateToken) bool {
@@ -757,8 +762,7 @@ func (s *Service) SuccessorState(self string) (intent [32]byte, view uint64, suc
 }
 
 // ExchangeOpen is whether this root's readiness exchange is still open, so that it keeps pulling stage sets: while no certificate is held, or
-// one is held but the Prepare plan still waits for K support. After a committed Prepare it is open only for a root that does not hold the
-// certificate (it needs recovery), never for one that does.
+// one is held but the Prepare plan still waits for K support. After a committed Prepare, a root missing its certificate or proof keeps pulling.
 func (s *Service) ExchangeOpen() bool {
 	s.mu.Lock()
 	st := s.cur
@@ -767,11 +771,18 @@ func (s *Service) ExchangeOpen() bool {
 		return false
 	}
 	prepared, held := st.prepared, st.iret != nil
+	quorum := held && st.iret.readiness != nil
+	missingProof := quorum && st.frozenParent != ([32]byte{}) && st.iret.PreparedWitnessAt(st.frozenParent, st.frozenRoot) == nil
+	collecting := quorum && len(st.iret.Certificate.Readiness) < len(st.successors)
 	s.mu.Unlock()
 	if prepared {
+		if quorum {
+			_, eligible := s.Prepared()
+			return missingProof || !eligible
+		}
 		return !held
 	}
-	if !held {
+	if !held || collecting {
 		return true
 	}
 	_, ready := s.Plan()
@@ -786,8 +797,7 @@ func (m *Member) exchangePending(st memberState) bool {
 	if st.supportOnly || !st.complete {
 		return true
 	}
-	_, ready := m.svc.Plan()
-	return !ready
+	return m.svc.ExchangeOpen()
 }
 
 // verifyOwn verifies a readiness as every root will judge it under the committed state of the snapshot: the envelope, receipt and

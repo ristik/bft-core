@@ -172,6 +172,9 @@ func (h *History) retained(e, prior Entry, l Link) error {
 	if err != nil {
 		return err
 	}
+	if err := requireFreezeCompanionHash(l.Body, p.Control); err != nil {
+		return errors.Join(ErrConflict, err)
+	}
 	v, endorsement, err := h.verifyCommit(prior, p)
 	if err != nil {
 		return errors.Join(ErrConflict, ErrActivation, err)
@@ -190,7 +193,7 @@ func (h *History) retained(e, prior Entry, l Link) error {
 	if !bytes.Equal(l.Preimage, e.preimage) {
 		return conflict("candidate preimage")
 	}
-	if err := readiness(l.Body, p.Record.Attempt, l.Evidence, l.Preimage, prior.preimage, l.Receipts); err != nil {
+	if _, err := h.verifyLinkReadiness(l.Body, p.Record, p.Control, l.Evidence, l.Preimage, prior, l.Receipts); err != nil {
 		return errors.Join(ErrConflict, err)
 	}
 	return nil
