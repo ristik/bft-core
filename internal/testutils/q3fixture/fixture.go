@@ -732,3 +732,47 @@ func (f *Fixture) recoveryAssignment(t *testing.T, o Options, oldID []byte) [32]
 	require.NoError(t, err)
 	return sha256.Sum256(f.Candidate)
 }
+
+// SealedLater is the same handoff as held by a root whose certificate of it is from a later block of the old epoch's empty suffix, rounds
+// after this fixture's: the checkpoint block is that later block (the same state, and in revision 4 the same time), and the old committee
+// certified it, with the endorsement in the block after, as it did the first. It is for the first activation of a chain only.
+func (f *Fixture) SealedLater(t *testing.T, rounds uint64) *Fixture {
+	t.Helper()
+	require.Nil(t, f.Prev, "the first activation of a chain only")
+	require.NotNil(t, f.History, "a valid activation only")
+	require.NotZero(t, rounds)
+	g := *f
+	g.CommitSealRound = f.CommitSealRound + rounds
+	first := f.Proof.CommitQC
+	stamp, root, signedBy := f.Snapshot.Block.Timestamp, first.LedgerCommitInfo.Hash, len(first.Signatures)
+	qc := f.certify(t, votesig.Config{}, 1, g.CommitSealRound+1, signedBy, stamp, root)
+	qc.Envelope = first.Envelope
+	g.Proof.CommitQC = qc
+	if f.Proof.Endorsement != nil {
+		endorsed := f.certify(t, votesig.Config{}, 1, g.CommitSealRound+2, signedBy, stamp, root)
+		endorsed.Envelope = f.Proof.Endorsement.Envelope
+		utbCert := *f.Proof.Endorsement.UTB
+		endorsed.UTB = &utbCert
+		g.Proof.Endorsement = endorsed
+	} else if first.UTB != nil {
+		utbCert := *first.UTB
+		qc.UTB = &utbCert
+	}
+	var err error
+	g.ProofBytes, err = types.Cbor.Marshal(g.Proof)
+	require.NoError(t, err)
+	snapshot, block := *f.Snapshot, *f.Snapshot.Block
+	block.Round = g.CommitSealRound
+	snapshot.Block, snapshot.CommitQc = &block, qc
+	g.Snapshot = &snapshot
+	g.Link = f.Link
+	g.Link.Proof = g.ProofBytes
+	next, err := f.NewHistory(t).WithV3(g.Link)
+	require.NoError(t, err, "the later certificate must authenticate the same activation")
+	g.History, g.Claim = next, next.Tip().Claim()
+	g.Link.Claim = g.Claim
+	g.Envelope = q3format.Envelope{RootInput: bytes.Clone(f.Envelope.RootInput), TargetParent: bytes.Clone(f.Envelope.TargetParent), Links: []q3format.Link{g.Link}}
+	g.EnvelopeBytes, err = g.Envelope.Encode()
+	require.NoError(t, err)
+	return &g
+}
