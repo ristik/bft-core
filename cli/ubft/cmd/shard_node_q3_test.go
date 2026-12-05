@@ -9,14 +9,19 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/evm/engineapi"
@@ -102,6 +107,8 @@ type installerFixture struct {
 	raw     []byte
 	epochs  []uint64
 	failure error
+	// terminal is the node's verdict on the authenticity of the terminal certificate
+	terminal error
 }
 
 func newInstallerFixture(t *testing.T, o q3fixture.Options) *installerFixture {
@@ -135,7 +142,8 @@ func newInstallerFixture(t *testing.T, o q3fixture.Options) *installerFixture {
 			require.EqualValues(t, 1, epoch)
 			return f.Old, nil
 		},
-		Signing: func(epoch uint64) (votesig.Config, error) { return votesig.Config{Scheme: votesig.SchemeLegacy}, nil },
+		Signing:       func(epoch uint64) (votesig.Config, error) { return votesig.Config{Scheme: votesig.SchemeLegacy}, nil },
+		CheckTerminal: func(context.Context, handoffdelivery.Verified) error { return x.terminal },
 		Terminal: func(_ context.Context, v handoffdelivery.Verified) error {
 			require.NotNil(t, v.Shard.UC)
 			return step("terminal")
@@ -274,6 +282,93 @@ func TestTheShardInstallerRefusesACandidateThatIsNotTheOneTheBodyBinds(t *testin
 	coupled := q3fixture.New(t, q3fixture.Options{Chain: root.f, Assignment: true})
 	require.ErrorIs(t, root.apply(coupled.Candidate), ErrQ3Candidate)
 	require.Empty(t, root.calls)
+}
+
+// shardProcess is one run of a shard node's runtime over the journal db with the real sink and installer of the fixture; a new run of the same
+// fixture is a restart.
+func (x *installerFixture) process(t *testing.T, db keyvaluedb.KeyValueDB) *q3active.Runtime {
+	t.Helper()
+	x.in.confByEpoch, x.epochs = nil, nil
+	rt, err := q3active.New(q3active.Config{DB: db, Genesis: x.f.Old})
+	require.NoError(t, err)
+	sink := &shardQ3Sink{check: x.in.Check, verify: x.in.Apply, holds: func(epoch uint64) bool { return slices.Contains(x.epochs, epoch) }}
+	require.NoError(t, rt.Attach(q3active.Participants{Root: sink, Safety: rt.Trust(nil), Shard: rt.Trust(nil), Authority: rt.Trust(nil)}))
+	return rt
+}
+
+// refusedShardBundles are bundles of the fixture's activation that its envelope does not show to be wrong.
+func refusedShardBundles(x *installerFixture) (good q3active.Bundle, bad map[string]q3active.Bundle) {
+	good = q3active.Bundle{Envelope: x.f.EnvelopeBytes, Snapshot: x.head, Candidate: x.f.Candidate}
+	changed := func(edit func(si *abdrc.ShardInfo)) q3active.Bundle {
+		b, head := good, *good.Snapshot
+		head.ShardInfo = append([]abdrc.ShardInfo(nil), head.ShardInfo...)
+		edit(&head.ShardInfo[0])
+		b.Snapshot = &head
+		return b
+	}
+	other := good
+	other.Candidate = nil
+	return good, map[string]q3active.Bundle{
+		"another checkpoint state":       changed(func(si *abdrc.ShardInfo) { si.IRTR.Round++ }),
+		"no closing certificate":         changed(func(si *abdrc.ShardInfo) { si.UC = nil }),
+		"no technical record":            changed(func(si *abdrc.ShardInfo) { si.TR = nil }),
+		"the candidate is not the bound": other,
+	}
+}
+
+// A shard node checks an activation before its journal stores it, so a refused copy leaves nothing behind and the next source's is installed.
+func TestTheShardNodeStoresOnlyAnActivationItWouldInstall(t *testing.T) {
+	ctx := context.Background()
+	x := newInstallerFixture(t, q3fixture.Options{Assignment: true})
+	db := memorydb.New()
+	rt := x.process(t, db)
+	require.NoError(t, rt.Recover(ctx))
+	good, bad := refusedShardBundles(x)
+	refused := func(name string, b q3active.Bundle) {
+		t.Helper()
+		require.Error(t, rt.Activate(ctx, b), name)
+		_, ok, err := rt.StagedBundleAt(ctx, x.f.Claim.Epoch)
+		require.NoError(t, err)
+		require.False(t, ok, name)
+		require.Empty(t, x.calls, name)
+	}
+	for name, b := range bad {
+		refused(name, b)
+	}
+	x.terminal = errors.New("the certificate is not authentic")
+	refused("a closing certificate that does not authenticate", good)
+	x.terminal = nil
+	require.NoError(t, rt.Activate(ctx, good))
+	require.Equal(t, x.f.Claim.Epoch, rt.ActiveEpoch())
+	require.Equal(t, installerOrder, x.calls)
+}
+
+// A journal can hold a refused copy from a version that checked after storing. The start is refused with an error that names the file and the handbook, and
+// nothing is installed.
+func TestAShardNodeRefusesToStartWithAStoredActivationItRefuses(t *testing.T) {
+	ctx := context.Background()
+	x := newInstallerFixture(t, q3fixture.Options{Assignment: true})
+	_, bad := refusedShardBundles(x)
+	for name, b := range bad {
+		db := memorydb.New()
+		q3process.StoreStage(t, db, x.f.Claim, b)
+		x.calls = nil
+		for range 2 {
+			rt := x.process(t, db)
+			err := storedPackageAdvice(rt.Recover(ctx), "/data/q3-journal.db")
+			require.ErrorIs(t, err, q3active.ErrStoredRefused, name)
+			require.ErrorContains(t, err, "/data/q3-journal.db", name)
+			require.ErrorContains(t, err, "docs/operations/validator-handbook.md", name)
+			require.Zero(t, rt.ActiveEpoch(), name)
+			require.Empty(t, x.calls, name)
+		}
+	}
+	handbook, err := os.ReadFile("../../../docs/operations/validator-handbook.md")
+	require.NoError(t, err)
+	require.Contains(t, string(handbook), "\n### Refused activation package\n", "the section the error names")
+	other := errors.New("another failure")
+	require.Equal(t, other, storedPackageAdvice(other, "/data/q3-journal.db"))
+	require.NoError(t, storedPackageAdvice(nil, "/data/q3-journal.db"))
 }
 
 type fakeAdmitter struct {

@@ -507,11 +507,11 @@ func TestClosureIsMandatoryInTheSuccessorsFirstOrdinaryBlock(t *testing.T) {
 
 	// the proposer sees the duty on the suffix's state: the first ordinary round of epoch 2 awaits epoch 1's closure
 	f.store.SetPosServices(svc)
-	cs, err := f.store.ClosureControls(5, 2, 7)
+	cs, err := f.store.ClosureControls(5, 2, h.genesis.Start)
 	require.NoError(t, err)
 	require.Len(t, cs, 1)
 	require.EqualValues(t, 1, cs[0].Close.ClosedEpoch)
-	require.EqualValues(t, 7, cs[0].OrderingRound)
+	require.Equal(t, h.genesis.Start, cs[0].OrderingRound)
 	none, err := f.store.ClosureControls(5, 1, 6)
 	require.NoError(t, err)
 	require.Empty(t, none, "a suffix round of the old epoch needs none")
@@ -523,17 +523,17 @@ func TestClosureIsMandatoryInTheSuccessorsFirstOrdinaryBlock(t *testing.T) {
 	proposer.build = func(uint64, uint64, uint64) (rctypes.PosControl, error) {
 		return rctypes.PosControl{}, errors.New("no bundle")
 	}
-	_, err = f.store.ClosureControls(5, 2, 7)
+	_, err = f.store.ClosureControls(5, 2, h.genesis.Start)
 	require.ErrorIs(t, err, ErrWitnessUnavailable)
 	proposer.build = control
 	f.store.SetPosServices(&PosServices{Deployment: dep, Authority: svc.Authority, Witnesses: svc.Witnesses})
-	_, err = f.store.ClosureControls(5, 2, 7)
+	_, err = f.store.ClosureControls(5, 2, h.genesis.Start)
 	require.ErrorIs(t, err, ErrWitnessUnavailable, "the duty without anyone to build the closure")
 	none, err = f.store.ClosureControls(5, 1, 6)
 	require.NoError(t, err, "no duty at this round, so no proposer is needed")
 	require.Empty(t, none)
 	f.store.SetPosServices(nil)
-	none, err = f.store.ClosureControls(5, 2, 7)
+	none, err = f.store.ClosureControls(5, 2, h.genesis.Start)
 	require.NoError(t, err)
 	require.Empty(t, none, "no services, no duty")
 
@@ -542,16 +542,16 @@ func TestClosureIsMandatoryInTheSuccessorsFirstOrdinaryBlock(t *testing.T) {
 	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	s.SetPosServices(svc)
-	bare := &rctypes.BlockData{Version: 3, Round: 7, Epoch: 2, Timestamp: 1_000, Payload: &rctypes.Payload{Version: 3}, Anchor: anchor}
+	bare := &rctypes.BlockData{Version: 3, Round: h.genesis.Start, Epoch: 2, Timestamp: 1_000, Payload: &rctypes.Payload{Version: 3}, Anchor: anchor}
 	_, err = s.Add(bare, nil)
 	require.ErrorIs(t, err, ErrClosureMissing)
 
-	c, err := control(1, 2, 7)
+	c, err := control(1, 2, h.genesis.Start)
 	require.NoError(t, err)
-	with := &rctypes.BlockData{Version: 3, Round: 7, Epoch: 2, Timestamp: 1_000, Payload: &rctypes.Payload{Version: 3, PosControls: []rctypes.PosControl{c}}, Anchor: anchor}
+	with := &rctypes.BlockData{Version: 3, Round: h.genesis.Start, Epoch: 2, Timestamp: 1_000, Payload: &rctypes.Payload{Version: 3, PosControls: []rctypes.PosControl{c}}, Anchor: anchor}
 	_, err = s.Add(with, nil)
 	require.NoError(t, err)
-	b7 := mustBlock(t, s, 7)
+	b7 := mustBlock(t, s, h.genesis.Start)
 	require.Len(t, b7.ShardState.Records, 1)
 	require.Equal(t, rootrecords.KindClosure, b7.ShardState.Records[0].Kind)
 	require.Equal(t, data, b7.ShardState.Records[0].Data)
@@ -559,8 +559,8 @@ func TestClosureIsMandatoryInTheSuccessorsFirstOrdinaryBlock(t *testing.T) {
 
 	// afterwards an empty block is fine: the duty is discharged
 	prior := b7
-	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: 8, Epoch: 2, Timestamp: 1_001, Payload: &rctypes.Payload{Version: 3},
-		Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 7, Epoch: 2, CurrentRootHash: prior.RootHash}}}, nil)
+	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: h.genesis.Start + 1, Epoch: 2, Timestamp: 1_001, Payload: &rctypes.Payload{Version: 3},
+		Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: h.genesis.Start, Epoch: 2, CurrentRootHash: prior.RootHash}}}, nil)
 	require.NoError(t, err)
 }
 
@@ -590,7 +590,7 @@ func TestAnAwaitingClosureMakesAControlFreeBlockInvalidOnlyWhereTheDutyIsEnforce
 // ---- the executor's P wiring, through the real store ----------------------------------------------------------------------------------
 
 // ackedEpochTwo drives the real store through a committed assignment handoff, the successor's first block (with its mandatory closure) and
-// the EVM's certified acknowledgement in round 8, with the EVM authority fake installed from round 7. It returns the store, the
+// the EVM's certified acknowledgement after activation, with the EVM authority fake installed from activation. It returns the store, the
 // services and the acknowledgement block.
 func ackedEpochTwo(t *testing.T, evm *fakeEVM, stop uint64) (*BlockStore, *PosServices, *ExecutedBlock) {
 	t.Helper()
@@ -615,24 +615,24 @@ func ackedEpochTwo(t *testing.T, evm *fakeEVM, stop uint64) (*BlockStore, *PosSe
 	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
 	s.SetPosServices(svc)
-	closure := rctypes.PosControl{Network: 5, ChainID: dep.ChainID, Custody: dep.Custody, OrderingEpoch: 2, OrderingRound: 7, Op: rctypes.OpCloseLiability,
+	closure := rctypes.PosControl{Network: 5, ChainID: dep.ChainID, Custody: dep.Custody, OrderingEpoch: 2, OrderingRound: h.genesis.Start, Op: rctypes.OpCloseLiability,
 		Close: &rctypes.CloseContext{ClosedEpoch: 1, BundleSemanticID: facts.BundleID}, Data: data, WitnessHash: sha256.Sum256(bundle)}
-	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: 7, Epoch: 2, Timestamp: 1_000, Anchor: anchor,
+	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: h.genesis.Start, Epoch: 2, Timestamp: 1_000, Anchor: anchor,
 		Payload: &rctypes.Payload{Version: 3, PosControls: []rctypes.PosControl{closure}}}, nil)
 	require.NoError(t, err)
-	b7 := mustBlock(t, s, 7)
-	if stop == 7 {
+	b7 := mustBlock(t, s, h.genesis.Start)
+	if stop == h.genesis.Start {
 		return s, svc, b7
 	}
 	pending := b7.ShardState.States[f.shard]
 	ack := &types.InputRecord{Version: 1, RoundNumber: pending.TR.Round, Epoch: pending.TR.Epoch,
 		BlockHash: bytes.Repeat([]byte{0x77}, 32), PreviousHash: pending.IR.Hash, Hash: bytes.Repeat([]byte{0x78}, 32)}
-	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: 8, Epoch: 2, Timestamp: 1_000,
+	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: h.genesis.Start + 1, Epoch: 2, Timestamp: 1_000,
 		Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8}}},
-		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 7, Epoch: 2, CurrentRootHash: b7.RootHash}}},
+		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: h.genesis.Start, Epoch: 2, CurrentRootHash: b7.RootHash}}},
 		mockIRVerifier{verify: func(uint64, *rctypes.IRChangeReq) (*types.InputRecord, error) { return ack, nil }})
 	require.NoError(t, err)
-	return s, svc, mustBlock(t, s, 8)
+	return s, svc, mustBlock(t, s, h.genesis.Start+1)
 }
 
 func retirementAt(svc *PosServices, parent *ExecutedBlock, round uint64, blockHash, root []byte) *rctypes.BlockData {
@@ -656,10 +656,10 @@ func TestRetirementIsJudgedAgainstTheParentsCertifiedEVMState(t *testing.T) {
 	good := bytes.Repeat([]byte{0x77}, 32)
 	root := bytes.Repeat([]byte{0x78}, 32)
 	evm := &fakeEVM{retire: retirable()}
-	s, svc, b8 := ackedEpochTwo(t, evm, 8)
-	_, err := s.Add(retirementAt(svc, b8, 9, good, root), nil)
+	s, svc, b8 := ackedEpochTwo(t, evm, profileActivationRound+1)
+	_, err := s.Add(retirementAt(svc, b8, b8.GetRound()+1, good, root), nil)
 	require.NoError(t, err, "P is the EVM state the acknowledgement certified")
-	b9 := mustBlock(t, s, 9)
+	b9 := mustBlock(t, s, b8.GetRound()+1)
 	require.Len(t, b9.ShardState.Records, 1)
 	require.Equal(t, rootrecords.KindRetirement, b9.ShardState.Records[0].Kind)
 	require.EqualValues(t, 1_001, b9.ShardState.Records[0].UCTime)
@@ -672,8 +672,8 @@ func TestRetirementIsJudgedAgainstTheParentsCertifiedEVMState(t *testing.T) {
 		"the state before":   {bytes.Repeat([]byte{0}, 32), bytes.Repeat([]byte{0}, 32)},
 	} {
 		evm := &fakeEVM{retire: retirable()}
-		s, svc, b8 := ackedEpochTwo(t, evm, 8)
-		_, err := s.Add(retirementAt(svc, b8, 9, c.block, c.root), nil)
+		s, svc, b8 := ackedEpochTwo(t, evm, profileActivationRound+1)
+		_, err := s.Add(retirementAt(svc, b8, b8.GetRound()+1, c.block, c.root), nil)
 		require.ErrorIs(t, err, ErrNotLatestEVM, name)
 		require.NotErrorIs(t, err, ErrHandoffInFlight, name)
 	}
@@ -681,9 +681,9 @@ func TestRetirementIsJudgedAgainstTheParentsCertifiedEVMState(t *testing.T) {
 
 func TestRetirementIsRefusedWhileAnAcknowledgementIsOwed(t *testing.T) {
 	evm := &fakeEVM{retire: retirable()}
-	s, svc, b7 := ackedEpochTwo(t, evm, 7)
+	s, svc, b7 := ackedEpochTwo(t, evm, profileActivationRound)
 	// the successor's first block has run; the EVM has not yet acknowledged it
-	_, err := s.Add(retirementAt(svc, b7, 8, make([]byte, 32), make([]byte, 32)), nil)
+	_, err := s.Add(retirementAt(svc, b7, b7.GetRound()+1, make([]byte, 32), make([]byte, 32)), nil)
 	require.ErrorIs(t, err, ErrHandoffInFlight)
 	require.NotErrorIs(t, err, ErrNotLatestEVM)
 	require.Empty(t, evm.seen, "refused before any witness was judged")
@@ -813,7 +813,7 @@ func TestRejectResultKeepsTheUnacknowledgedRootOnlyParent(t *testing.T) {
 
 	// and the Prepare that opens the next attempt carries it on
 	prepare := handoffstate.OrderedHandoffRecord{Network: 7, Epoch: 1, Attempt: 1, OrderedRound: 60, PredecessorBodyID: bytes32(0x77), NextBodyID: bytes32(0x99),
-		FrozenID: make([]byte, 32), ActivationRound: 60 + prepareActivationFloor, SuccessorTRHash: make([]byte, 32), Kind: "prepare"}
+		FrozenID: make([]byte, 32), ActivationRound: 60 + PrepareActivationFloorRounds, SuccessorTRHash: make([]byte, 32), Kind: "prepare"}
 	next, err := applyHandoffRecord(replaced, prepare.Bytes(), 7, 1, 60, testRecordAuthority{predecessor: bytes32(0x77)}, nil)
 	require.NoError(t, err)
 	require.Equal(t, "prepared", next.Phase)

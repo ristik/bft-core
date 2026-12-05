@@ -133,9 +133,9 @@ func TestLeaderRingIsFrozenInTheSuffix(t *testing.T) {
 		require.NoError(t, err)
 		return mustBlock(t, s, round)
 	}
-	add(2, [][]byte{record("prepare", 2, 7, zero, body, zero)})
-	add(3, [][]byte{record("freeze", 3, 7, frozen, body, zero)})
-	closing := add(4, [][]byte{record("commit", 4, 7, frozen, body, tr)})
+	add(2, [][]byte{record("prepare", 2, profileActivationRound, zero, body, zero)})
+	add(3, [][]byte{record("freeze", 3, profileActivationRound, frozen, body, zero)})
+	closing := add(4, [][]byte{record("commit", 4, profileActivationRound, frozen, body, tr)})
 	require.Equal(t, "committed", closing.ShardState.Control.Phase)
 	require.EqualValues(t, 4, closing.ShardState.Leader.Records[len(closing.ShardState.Leader.Records)-1].Round, "the closing carrier appended normally")
 	want, err := closing.ShardState.Leader.Digest()
@@ -261,9 +261,9 @@ func TestLeaderRingTravelsWithWhatTheStoreProduces(t *testing.T) {
 		require.NoError(t, err)
 		return mustBlock(t, s, round)
 	}
-	add(2, record("prepare", 2, 7, zero, body, zero))
-	add(3, record("freeze", 3, 7, frozen, body, zero))
-	closing := add(4, record("commit", 4, 7, frozen, body, tr))
+	add(2, record("prepare", 2, profileActivationRound, zero, body, zero))
+	add(3, record("freeze", 3, profileActivationRound, frozen, body, zero))
+	closing := add(4, record("commit", 4, profileActivationRound, frozen, body, tr))
 	closing.CommitQc = &rctypes.QuorumCert{LedgerCommitInfo: &types.UnicitySeal{Hash: closing.RootHash}}
 	head, _, err := checkpointOf(closing)
 	require.NoError(t, err)

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -262,6 +263,54 @@ func (a *Adapter) AdmitHead(ctx context.Context) error {
 	if number == 0 {
 		return nil
 	}
+	return a.admitHead(ctx, head, number)
+}
+
+// buildParentAdmission lets the round reauthenticate the parent outside its finality gate.
+type buildParentAdmission struct {
+	error
+	adapter *Adapter
+	parent  shardnode.BlockRef
+}
+
+func (e *buildParentAdmission) Unwrap() error { return e.error }
+
+func (e *buildParentAdmission) ReadmitBuildParent(ctx context.Context) bool {
+	return e.adapter.readmitRoundParent(ctx, e.parent)
+}
+
+// readmitRoundParent handles an execution-only restart at an already certified head.
+// No journal replay runs at that head, so a live SYNCING reply is the first indication
+// that accounting may need to be restored. Historical recovery has its own admission.
+func (a *Adapter) readmitRoundParent(ctx context.Context, parent shardnode.BlockRef) bool {
+	historical, _ := ctx.Value(historicalReplayKey{}).(bool)
+	if a.pair == nil || a.verifier == nil || historical || parent.Number == 0 {
+		return false
+	}
+	head, err := a.eth.header(ctx, "latest")
+	if err != nil {
+		return false
+	}
+	number, err := hexUint(head.Number)
+	if err != nil || number != parent.Number || !strings.EqualFold(head.Hash, "0x"+hex.EncodeToString(parent.Hash)) ||
+		!strings.EqualFold(head.StateRoot, "0x"+hex.EncodeToString(parent.StateRoot)) {
+		return false
+	}
+	// Give historical derivation its own proof telemetry so the caller still
+	// reports the witness used for the current round.
+	if err := a.admitHead(shardnode.WithProofEvidence(ctx), head, number); err != nil {
+		if a.log != nil {
+			a.log.WarnContext(ctx, "execution client could not readmit the live round parent", slog.Uint64("head", parent.Number), slog.String("error", err.Error()))
+		}
+		return false
+	}
+	if a.log != nil {
+		a.log.InfoContext(ctx, "execution client readmitted the live round parent", slog.Uint64("head", parent.Number), slog.String("headHash", head.Hash))
+	}
+	return true
+}
+
+func (a *Adapter) admitHead(ctx context.Context, head pairHeader, number uint64) error {
 	rootInput, _, witnesses, err := a.eth.companionWithWitnesses(ctx, head.Hash)
 	if err != nil {
 		return err
@@ -295,8 +344,5 @@ func (a *Adapter) AdmitHead(ctx context.Context) error {
 	if !bytes.Equal(derived.Encoded, rootInput) {
 		return fmt.Errorf("%w: block %d", ErrAdmissionInput, number)
 	}
-	var p, h [32]byte
-	copy(p[:], parentHash)
-	copy(h[:], headHash)
-	return a.AdmitRecoveredHead(ctx, derived, p, number-1, h)
+	return a.AdmitRecoveredHead(ctx, derived, [32]byte(parentHash), number-1, [32]byte(headHash))
 }

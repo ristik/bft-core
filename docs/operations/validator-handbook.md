@@ -88,6 +88,23 @@ still want its keys and logs.
 The manual procedure below is the reference for incident recovery and
 for validating the resulting committee and certification evidence.
 
+## Start from a snapshot
+
+Use this on a generation that publishes a checkpoint catalog and a validator image that supports `follow`. With the verified image from the quick start, start on a fresh volume using the independently obtained UTB genesis EntryID. Give `--seed-url` if the catalog is outside the release’s `checkpoints` directory.
+
+```bash
+docker run --rm --name unicity-follower --network host \
+  -v unicity-follower:/data "$IMAGE" follow --utb-genesis-id "$PIN"
+```
+
+The command selects the highest published checkpoint that verifies. It checks the trust-base history and block certificate from your pin, checks the downloaded files against the manifest, and verifies the imported execution state against the certified block. The log shows download progress, import time, and time to the head once catch-up has a measurable rate. After an interruption, use the same volume, which holds the selected checkpoint and completed downloads. `init` with `--seed-url` and `run` are also available as separate stages.
+
+A checkpoint follower runs without a signing authority and can serve its local execution RPC. Validator registration and voting require full replay on a fresh volume. To choose replay, use `init --full-replay` and the `authority` and `run` commands in the quick start. Existing replay volumes keep that path.
+
+If the selected checkpoint becomes unavailable, `follow` keeps the download. Repeat on the same volume with `--seed-url` pointing to a mirror that still has it. Before the execution import completes or a BFT journal exists, `--new-checkpoint` discards the selection and chooses the newest verified checkpoint, skipping recently refused snapshots. If all the listed snapshots were refused, use another `--seed-url`. When the previous height is still verifiable and the replacement is older, the command shows both heights and the new snapshot’s age. Omit `--new-checkpoint` on retries to resume the new selection.
+
+Before transferring state, the command shows the certified snapshot’s age and the number of blocks remaining when the reference RPC is available. It warns for snapshots older than a day. Use `--max-snapshot-age HOURS` to refuse older snapshots. The independent confirmation is a separate local check on the checkpoint’s trust-base EntryID. If the confirmation is missing or older than seven days, `follow` prints the `ubft trust-base utb-compare` command for that epoch. Compare an independently obtained EntryID across two independent mirrors and use `--confirmation-out /data/utb-confirmation.json`. The command can be run with `docker run --rm --entrypoint ubft -v unicity-follower:/data "$IMAGE" trust-base utb-compare ...`. Add `--max-pin-age DAYS` to require a recent confirmation before the download.
+
 ## Authority loss
 
 Keep the authority volume and its fail-stop marker intact. The marker is
@@ -576,6 +593,8 @@ Wait for a P85 election to reserve a result naming your identity. With the relea
 
 Keep one election participant running for every outside validator. The `ubft-validator run` supervisor includes the publication loop for a validator that joined through the container. When running the components directly, supervise [`vr_participant.py`](../../deploy/testnet/vr_participant.py) with a restart policy in the same network namespace as your root and ureth. Verify the exported release against `SHA256SUMS`, mount that directory read-only at `/network`, and mount its `manifest.json` at `/generation.json`. The export includes `vr-participant.py`. Set `UBFT_HOME=/participant`, put your decimal staking ID in `/participant/member`, and mount only your own authority at `/participant/authority` read-only. Use a funded, dedicated gas key at `/participant/operator/payer.key`, mode `0600`, in the private participant directory. Run `python3 -u /network/vr-participant.py 127.0.0.1:8002` with the release-pinned `ubft` on `PATH`. The helper checks the chain ID, execution genesis and root network before submitting the proof for a finalized open result. The participant retries a saved transaction at its certified nonce and caps fee replacements at 10 gwei per gas. When a result is still open three cadence periods after its certified reservation, check the frozen members' proof count, their participant logs and gas balances.
 
+Keep the shard node running around an election. If it stops, its paired execution client can fall behind and leave the root unable to read the certified election witness it needs for the handoff.
+
 **Parking after an expired result (PoS, #1303).** When the roots reject an expired result, ElectionPolicy parks the elected joiners that did not prove. For a published result, these are the joiners whose bit in the ordered ready bitmap is clear: the roots did not hold their handoff possession proof. For an unpublished result, these are the joiners without an on-chain assignment proof. The incumbents, the members of the committee in force, are never parked. A parked identity is skipped by elections for `2 × LIFETIME` (32,768 rounds of root progress, about 4.5 hours at the testnet's pace) from the rejection record, and is eligible again when that period ends. Nothing else changes: the identity stays bonded and delegated, and it can still request retirement and claim. There is no `rejoin` on PoS and no override. Fix the node and wait. Read `parkedUntil` and compare it with the SealRegistry's progress:
 
 ```bash
@@ -673,6 +692,25 @@ ubft validator upgrade --rpc "$RPC_URL" --json --exit-code
 Stage a verified, compatible release before the scheduled root epoch, and coordinate the restart of the affected services and authorities with the Foundation. An unsupported rule fences the component at activation. Follow the release instructions for the authority process and its in-memory key.
 
 `validator status` reports previous and current base fee floor, change denominator and collector, and the effective EVM block. Fee changes come from certified registry state at the parent. Leave the startup collector at the release value. Watch the live fee and committee limit changes in `ubft governance list --rpc "$RPC_URL"` and verify the effective values through status.
+
+### Disk space for long epochs
+
+The table gives additional GiB per node for one epoch. Root storage assumes 1.055 root rounds per second on both networks, one committing evidence observation per validator per round, one local ordinary signing decision per round and one control cut per round. Execution sizing uses one finalized block every 10 seconds on mainnet and every second on the faster testnet. Companion sizes include their witnesses and indexes.
+
+| Epoch | Root validators | Evidence budget, GiB encoded | Evidence disk, GiB allocated | Signing decisions, GiB allocated | Control cuts, GiB allocated | Mainnet companions, GiB allocated | Testnet companions, GiB allocated |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 7 days | 4 | 1.38 | 3.89 | 1.24 | 2.49 | 0.24 | 2.43 |
+| 7 days | 21 | 7.23 | 20.41 | 3.67 | 4.92 | 0.24 | 2.43 |
+| 28 days | 4 | 5.51 | 15.55 | 4.95 | 9.94 | 0.97 | 9.72 |
+| 28 days | 21 | 28.91 | 81.64 | 14.69 | 19.68 | 0.97 | 9.72 |
+| 84 days | 4 | 16.52 | 46.65 | 14.85 | 29.83 | 2.92 | 29.16 |
+| 84 days | 21 | 86.73 | 244.91 | 44.07 | 59.04 | 2.92 | 29.16 |
+
+Use the 84-day rows for three times the 28-day volume. Add any still-retained prior epochs, timeout decisions, other root storage and the separate execution database. Adjust the projections using the measured arrival rate and disk growth of your node. The 21-validator rows model native root storage. Check the release's committee limits before planning a deployment of that size.
+
+With `root-node run --evidence-journal FILE`, set `--evidence-journal-budget-bytes` to the encoded-byte budget. If omitted, the limit is 1 GiB. At 80% usage the observer warns with the encoded space left and its estimated time to exhaustion at the latest observed growth rate. When it cannot calculate a rate yet, the warning says so. Provision the larger allocated-disk amount separately. The journal remembers refusals at capacity across restarts. The observer reports `budgetRefusals` and incomplete coverage, and `ubft evidence scan` includes the count from the journals it reads. Raising the cap restores recording capacity while the existing gap remains visible.
+
+Plan for full vote retention. For one four-week epoch, start with a 6 GiB encoded cap (`6442450944` bytes) and about 17 GiB of evidence disk per observer with four root validators. With 21 root validators, start with a 30 GiB cap (`32212254720` bytes) and about 85 GiB of evidence disk per observer. These rounded starting figures use the measured allocation ratio and the vote rates in the table. Include still-actionable earlier epochs and use the 84-day rows when provisioning a threefold margin.
 
 ### Native bridge
 
@@ -849,6 +887,14 @@ If PoS registration already committed, keep the authority running. While it runs
 - A joined validator's rounds as leader time out and its shard log shows `payload job rejected: next-block gas_limit mismatch`. Its ureth runs without `--builder.gaslimit`. Releases made from bft-core#1321 on ship it in `ureth-flags.txt`, from the same source as the genesis validators' flags. An older release has only `--unicity.max-gas`. On the host path, append `--builder.gaslimit "$(sed -n 's/.*--unicity.max-gas=\([0-9]*\).*/\1/p' release/ureth-flags.txt)"` to the `unicity-reth node` command and restart only ureth. For the container, see [Older releases without the builder gas limit](#older-releases-without-the-builder-gas-limit).
 - A claim preview says `REFUSED`. The decoded custody error names the gate. `TimeGateNotMet`, `RoundGateNotMet` and `EvidenceGateNotMet` mean maturity is not reached yet. `RecordsPending` means custody has root records to apply or an election is pending: try again a block later. `TermAnchorPending` means `validator claim` should anchor the term first.
 - The signing authority is unavailable or faulted. Stop the signing client and follow the [authority runbook](monitoring/runbooks.md#unicityauthorityfaulted). Preserve all signing and node state. Never duplicate an active signing identity.
+
+### Refused activation package
+
+A node stops at the start with `the stored activation package is refused` when its install journal holds a package for a new epoch that it can't accept. The error names the journal file. First rule out a wrong setting or a disk fault on this host. Keep the data directory in every case; don't delete or edit the journal.
+
+- **Root:** never start the old root key on an empty, restored or copied data directory. The root's own database is the only record of what that key has signed. Join with a fresh data directory and a new root key. The new key may vote only after a certified membership change has admitted it. See [authority loss](h6/authority-loss.md), section 2.
+- **Shard node whose signing authority is still running:** leave the authority running and use `shard-node restore` with a fresh data directory, as in [section 3](#3-verify-the-seed-and-start-as-a-follower).
+- **Shard node with a local key, or whose authority is lost:** `shard-node restore` refuses it. Follow the key replacement in [authority loss](h6/authority-loss.md), section 1, and for a lost authority container [Authority loss](#authority-loss) above.
 
 ### Recover from an archive gap above the catch-up limit
 

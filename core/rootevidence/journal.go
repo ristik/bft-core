@@ -5,7 +5,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
+	"sync/atomic"
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
@@ -54,28 +56,32 @@ type SlotRecord struct {
 // Paired reports whether the slot holds two different statements.
 func (r *SlotRecord) Paired() bool { return r.Second != nil }
 
-// Page is one bounded page of the export. NextSeq is the cursor to pass back; More says the page stopped at a limit. Gap says that the
-// requested range contains events that were pruned: an empty or short page is not proof that nothing happened there. (Votes the observer
-// never captured are reported by Observer.Gaps, not here.)
+// Page is one bounded export. NextSeq is the cursor to pass back and More says the page stopped at a limit.
+// Gap marks pruned events in the requested range or any budget refusal in the journal's history.
+// A refused vote has no event sequence, so BudgetRefusals applies to every cursor.
 type Page struct {
-	OldestSeq uint64
-	NextSeq   uint64
-	Records   []*SlotRecord
-	More      bool
-	Gap       bool
+	OldestSeq      uint64
+	NextSeq        uint64
+	Records        []*SlotRecord
+	More           bool
+	Gap            bool
+	BudgetRefusals uint64 // cumulative for this journal, independent of the export cursor
+	prunedGap      bool
 }
 
 // Journal is the durable observer journal. Every accepted observation and pair transition is committed before Record returns.
 type Journal struct {
-	db     keyvaluedb.KeyValueDB
-	budget uint64
-	m      sync.Mutex
+	db             keyvaluedb.KeyValueDB
+	budget         uint64
+	m              sync.Mutex
+	budgetRefusals atomic.Uint64
 }
 
 var (
-	keySeq   = []byte("m/seq")
-	keyBytes = []byte("m/bytes")
-	keyFloor = []byte("m/floor") // the highest event sequence ever pruned
+	keySeq            = []byte("m/seq")
+	keyBytes          = []byte("m/bytes")
+	keyFloor          = []byte("m/floor") // the highest event sequence ever pruned
+	keyBudgetRefusals = []byte("m/budget-refusals")
 )
 
 // NewJournal opens the journal on db. budget is the local size budget in bytes (0 selects DefaultBudget).
@@ -86,8 +92,17 @@ func NewJournal(db keyvaluedb.KeyValueDB, budget uint64) (*Journal, error) {
 	if budget == 0 {
 		budget = DefaultBudget
 	}
-	return &Journal{db: db, budget: budget}, nil
+	var refusals uint64
+	if _, err := db.Read(keyBudgetRefusals, &refusals); err != nil {
+		return nil, fmt.Errorf("reading evidence budget refusals: %w", err)
+	}
+	j := &Journal{db: db, budget: budget}
+	j.budgetRefusals.Store(refusals)
+	return j, nil
 }
+
+// BudgetRefusals is the cumulative number of budget refusals durably recorded by this journal.
+func (j *Journal) BudgetRefusals() uint64 { return j.budgetRefusals.Load() }
 
 func slotKey(s Slot) []byte {
 	k := make([]byte, 0, 18+len(s.Author))
@@ -110,6 +125,46 @@ func readCounter(tx keyvaluedb.DBTransaction, key []byte) (uint64, error) {
 // Record commits the observation. The slot's first statement, the pair, the event index and the size account are written in one transaction;
 // replaying an observation is idempotent.
 func (j *Journal) Record(o *Observation) (Result, error) {
+	return j.recordWithCertificate(o, nil, true)
+}
+
+// recordWithCertificate commits both halves together. A received vote still has
+// priority when only it fits. A pair derived entirely from certificates is atomic.
+func (j *Journal) recordWithCertificate(o, other *Observation, received bool) (Result, error) {
+	j.m.Lock()
+	defer j.m.Unlock()
+	tx, err := j.db.StartTx()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback() //nolint:errcheck // also releases the transaction on error
+	res, err := j.recordObservation(tx, o)
+	if received && errors.Is(err, ErrBudget) {
+		return res, j.commitBudgetRefusal(tx)
+	}
+	if err != nil {
+		return res, err
+	}
+	if other == nil || res == Paired || res == AlreadyPaired {
+		if res == Duplicate || res == AlreadyPaired {
+			return res, nil
+		}
+		return res, tx.Commit()
+	}
+	pair, err := j.recordObservation(tx, other)
+	if err != nil {
+		if received && errors.Is(err, ErrBudget) {
+			return res, j.commitBudgetRefusal(tx)
+		}
+		return 0, err
+	}
+	if res == Duplicate && pair == Duplicate {
+		return res, nil
+	}
+	return pair, tx.Commit()
+}
+
+func (j *Journal) recordObservation(tx keyvaluedb.DBTransaction, o *Observation) (Result, error) {
 	raw, err := types.Cbor.Marshal(o)
 	if err != nil {
 		return 0, err
@@ -117,18 +172,47 @@ func (j *Journal) Record(o *Observation) (Result, error) {
 	if len(raw) > MaxStatementBytes {
 		return 0, ErrTooLarge
 	}
+	return j.record(tx, o, uint64(len(raw)))
+}
+
+// commitBudgetRefusal records just the coverage loss. It neither consumes
+// evidence space nor changes the event sequence of the refused observation.
+func (j *Journal) commitBudgetRefusal(tx keyvaluedb.DBTransaction) error {
+	n, err := readCounter(tx, keyBudgetRefusals)
+	if err != nil {
+		return errors.Join(ErrBudget, err)
+	}
+	n += min(1, math.MaxUint64-n)
+	if err := tx.Write(keyBudgetRefusals, n); err != nil {
+		return errors.Join(ErrBudget, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return errors.Join(ErrBudget, err)
+	}
+	j.budgetRefusals.Store(n)
+	return ErrBudget
+}
+
+// deferCertificateEvent saves the outstanding check, advances the new-event
+// cursor, and records the existing budget coverage marker in one transaction.
+func (j *Journal) deferCertificateEvent(cursor, pending []byte, seq uint64) error {
 	j.m.Lock()
 	defer j.m.Unlock()
 	tx, err := j.db.StartTx()
 	if err != nil {
-		return 0, err
+		return err
 	}
-	res, err := j.record(tx, o, uint64(len(raw)))
-	if err != nil || res == Duplicate || res == AlreadyPaired {
-		_ = tx.Rollback()
-		return res, err
+	defer func() { _ = tx.Rollback() }()
+	if err := tx.Write(pending, true); err != nil {
+		return err
 	}
-	return res, tx.Commit()
+	if err := tx.Write(cursor, seq); err != nil {
+		return err
+	}
+	if err := j.commitBudgetRefusal(tx); err != ErrBudget {
+		return err
+	}
+	return nil
 }
 
 func (j *Journal) record(tx keyvaluedb.DBTransaction, o *Observation, size uint64) (Result, error) {
@@ -252,11 +336,13 @@ func (j *Journal) Export(afterSeq uint64, limit int) (*Page, error) {
 	if _, err := j.db.Read(keyFloor, &floor); err != nil {
 		return nil, err
 	}
-	page.Gap = afterSeq < floor
-	if page.Gap {
+	page.prunedGap = afterSeq < floor
+	page.BudgetRefusals = j.BudgetRefusals()
+	page.Gap = page.prunedGap || page.BudgetRefusals != 0
+	if page.prunedGap {
 		page.NextSeq = max(page.NextSeq, page.OldestSeq-1)
 	}
-	if !page.More && !page.Gap {
+	if !page.More && !page.prunedGap {
 		page.NextSeq = max(page.NextSeq, next)
 	}
 	return page, nil

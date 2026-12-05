@@ -1591,24 +1591,32 @@ func (r *Round) buildFinal(ctx context.Context, params RoundParams, held *types.
 			return "", err
 		}
 	}
-	// Build sets head, safe and finalized on the parent before any payload exists, so it changes
-	// finality even though it reads as "start a block". The record gate's mutable-state check runs
-	// inside this hold and before the Build: a ticket revoked here must not reach an Engine call that
-	// finalizes a parent the record no longer supports.
-	if r.finality != nil {
-		release, err := r.finality.acquire(ctx, "build")
-		if err != nil {
+	attempt := func() (BuildID, error) {
+		// Build sets head, safe and finalized on the parent before any payload exists, so it changes
+		// finality even though it reads as "start a block". Recheck mutable readiness under this hold.
+		if r.finality != nil {
+			release, err := r.finality.acquire(ctx, "build")
+			if err != nil {
+				return "", err
+			}
+			defer release()
+		}
+		if err := r.revalidateChildReadiness(ctx, ticket, held); err != nil {
 			return "", err
 		}
-		defer release()
+		if r.leaseLost() { // after the slow preparation and the gate, immediately before the Engine call
+			return "", ErrFollower
+		}
+		return build(ctx)
 	}
-	if err := r.revalidateChildReadiness(ctx, ticket, held); err != nil {
-		return "", err
+	id, err := attempt()
+	// Admission can include proof acquisition. Run it outside the gate and then
+	// check readiness and the lease again before a single retry of forkchoice.
+	var admission interface{ ReadmitBuildParent(context.Context) bool }
+	if errors.As(err, &admission) && admission.ReadmitBuildParent(ctx) {
+		return attempt()
 	}
-	if r.leaseLost() { // after the slow preparation and the gate, immediately before the Engine call
-		return "", ErrFollower
-	}
-	return build(ctx)
+	return id, err
 }
 
 func sameBlockRef(a, b BlockRef) bool {
