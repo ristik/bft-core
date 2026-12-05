@@ -3,6 +3,7 @@ package configuredadmission
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -37,6 +38,30 @@ func TestFetchedBlocksReadmitTheHeadOfARestartedClient(t *testing.T) {
 		require.NoError(t, r.fetchFromPeers(context.Background(), p.refs[3], p.refs[5].Hash, false, nil))
 		require.Equal(t, []string{"verify 4", "admit", "verify 4", "verify 5"}, e.events)
 		require.Equal(t, p.refs[5], e.head)
+	})
+	t.Run("combined import readmits the parent before fresh verification", func(t *testing.T) {
+		p, r, e := setup(t)
+		combined := &combinedRestartedExecutor{restartedExecutor: e}
+		r.Executor = combined
+		require.NoError(t, r.fetchFromPeers(t.Context(), p.refs[3], p.refs[5].Hash, false, nil))
+		require.Equal(t, []string{"verify fetched 4", "admit", "verify 4", "verify fetched 5"}, e.events)
+		require.Equal(t, []shardnode.BlockRef{p.refs[3]}, combined.admittedHeads)
+		require.Equal(t, p.refs[5], e.head)
+	})
+	t.Run("combined import retains the admission failure during retries", func(t *testing.T) {
+		p, r, e := setup(t)
+		combined := &combinedRestartedExecutor{restartedExecutor: e}
+		r.Executor = combined
+		r.Limits.Retries = DefaultRecoveryLimits().Retries
+		e.admitErr = errMismatchForRestart
+		e.syncingErr = errors.New("connection reset during ordinary Verify")
+		err := r.fetchFromPeers(t.Context(), p.refs[3], p.refs[5].Hash, false, nil)
+		require.ErrorIs(t, err, ErrRecoveryUnavailable)
+		require.ErrorContains(t, err, errMismatchForRestart.Error())
+		require.ErrorContains(t, err, e.syncingErr.Error())
+		require.Equal(t, []string{"verify fetched 4", "admit", "verify 4", "verify 4", "verify 4"}, e.events)
+		require.Equal(t, []shardnode.BlockRef{p.refs[3]}, combined.admittedHeads)
+		require.Empty(t, e.forkchoice)
 	})
 	t.Run("a client that was not restarted is not asked", func(t *testing.T) {
 		p, r, e := setup(t)
@@ -97,6 +122,25 @@ func TestFetchedBlocksReadmitTheHeadOfARestartedClient(t *testing.T) {
 		require.GreaterOrEqual(t, e.admitCall, 1)
 		require.Equal(t, p.refs[7], e.head)
 	})
+}
+
+type combinedRestartedExecutor struct {
+	*restartedExecutor
+	admittedHeads []shardnode.BlockRef
+}
+
+func (e *combinedRestartedExecutor) VerifyFetched(ctx context.Context, b shardnode.Block, p shardnode.RoundParams) (shardnode.Status, error, error) {
+	e.events = append(e.events, fmt.Sprintf("verify fetched %d", b.Number))
+	if e.pair && !e.admitted {
+		return shardnode.StatusSyncing, nil, nil
+	}
+	status, err := e.verifyImport(ctx, b, p)
+	return status, err, nil
+}
+
+func (e *combinedRestartedExecutor) AdmitHead(ctx context.Context) error {
+	e.admittedHeads = append(e.admittedHeads, e.head)
+	return e.restartedExecutor.AdmitHead(ctx)
 }
 
 var errMismatchForRestart = errorString("the retained root input is not this node's derivation")
