@@ -1355,16 +1355,24 @@ class JoinInOneRun(unittest.TestCase):
         with patch.object(validator, 'root_status') as root, patch.object(validator, 'registry_root_epoch') as registry:
             root.return_value = {'activeEpoch': 3, 'follower': True}
             registry.return_value = 5
-            self.assertEqual(validator.joiner_root_catchup_epoch(), 4)
+            self.assertEqual(validator.follower_root_catchup_epoch(False), 4)
             registry.return_value = 3
-            self.assertIsNone(validator.joiner_root_catchup_epoch())
+            self.assertIsNone(validator.follower_root_catchup_epoch(False))
             registry.reset_mock()
             root.return_value = {'activeEpoch': 3, 'follower': False}
-            self.assertIsNone(validator.joiner_root_catchup_epoch())
+            self.assertIsNone(validator.follower_root_catchup_epoch(False))
             registry.assert_not_called()
             root.side_effect = [{'activeEpoch': 3, 'follower': True}, {'activeEpoch': 4, 'follower': False}]
             registry.return_value = 4
-            self.assertIsNone(validator.joiner_root_catchup_epoch())
+            self.assertIsNone(validator.follower_root_catchup_epoch(False))
+
+    def test_a_departed_root_can_catch_up_after_its_own_validator_was_enrolled(self):
+        (self.home/'join.json').write_text(json.dumps({'phase': 'active', 'id': 5}))
+        with patch.object(validator, 'root_status') as root, patch.object(validator, 'registry_root_epoch', return_value=6):
+            root.return_value = {'activeEpoch': 4, 'follower': True}
+            self.assertEqual(validator.follower_root_catchup_epoch(True), 5)
+            root.return_value = {'activeEpoch': 4}
+            self.assertIsNone(validator.follower_root_catchup_epoch(True))
 
     def test_unavailable_hinted_activation_backs_off_without_stopping_other_services(self):
         self.check_hinted_activation_exit(delay_exit=False)
@@ -1372,9 +1380,14 @@ class JoinInOneRun(unittest.TestCase):
     def test_hinted_root_exits_between_former_recovery_and_child_exit_polls(self):
         self.check_hinted_activation_exit(delay_exit=True)
 
-    def check_hinted_activation_exit(self, *, delay_exit):
+    def test_the_supervisor_installs_a_missed_epoch_for_a_departed_root(self):
+        self.check_hinted_activation_exit(delay_exit=False, enrolled=True)
+
+    def check_hinted_activation_exit(self, *, delay_exit, enrolled=False):
         (self.home/'network.json').write_text(json.dumps({'rpc': 'http://127.0.0.1:8545'}))
         (self.home/'authority/fingerprint').touch()
+        if enrolled:
+            (self.home/'shard-active.json').write_text('{}')
         launched = []
         now = [0]
         recovery_time = 2 if delay_exit else 1
@@ -1440,9 +1453,10 @@ class JoinInOneRun(unittest.TestCase):
                 patch.object(validator.threading, 'Thread'), patch.object(validator.signal, 'signal'), \
                 patch.object(validator.time, 'monotonic', side_effect=lambda: now[0]), \
                 patch.object(validator.subprocess, 'Popen', side_effect=popen), \
-                patch.object(validator, 'joiner_root_catchup_epoch', return_value=4):
+                patch.object(validator, 'follower_root_catchup_epoch', return_value=4) as catchup:
             with self.assertRaises(EndOfTest):
                 validator.node(None, {})
+        catchup.assert_called_with(enrolled)
 
     def test_handbook_enrolls_at_root_epoch_two(self):
         handbook = (Path(__file__).resolve().parents[2]/'docs/operations/validator-handbook.md').read_text()
