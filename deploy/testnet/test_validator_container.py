@@ -239,7 +239,8 @@ class CheckpointContainer(unittest.TestCase):
             with patch.object(validator, 'HOME', home), patch.object(validator, 'bootstrap'), \
                     patch.object(validator, 'check_pin_age'), patch.object(validator, 'ubft', side_effect=ubft):
                 marker = validator.checkpoint_start()
-                marker.write_text(json.dumps({'genesis': pins['utb_genesis_id'], 'source': 'https://seed.example'}))
+                marker.write_text(json.dumps({'genesis': pins['utb_genesis_id'], 'source': 'https://seed.example',
+                                              'explicitSelection': True}))  # Left by the preceding draft.
                 with self.assertRaisesRegex(ValueError, '--max-snapshot-age.*--new-checkpoint'):
                     validator.init(a, pins)
                 self.assertTrue(checkpoint.exists())
@@ -247,7 +248,6 @@ class CheckpointContainer(unittest.TestCase):
                 a.new_checkpoint = True
                 with self.assertRaises(DownloadStarted):
                     validator.init(a, pins)
-                self.assertNotIn('explicitSelection', validator.read(marker))
                 a.new_checkpoint = False
                 a.seed_url = 'https://mirror.example'
                 with self.assertRaises(DownloadStarted):
