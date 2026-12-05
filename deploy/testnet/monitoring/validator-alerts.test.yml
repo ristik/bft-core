@@ -829,7 +829,7 @@ tests:
               validator: '2'
             exp_annotations:
               summary: 'Some archive replicas lack a verified publication read-back.'
-              description: 'Validator 2 has 1 configured replicas without a successful latest publication check.'
+              description: 'Validator 2 reports an unverified archive replica count of 1.'
               runbook: docs/operations/monitoring/runbooks.md#unicityarchivereplicasunverified
   - interval: 15s
     input_series:
