@@ -203,21 +203,11 @@ func resetCheckpointSelection(out, stage string, opt CheckpointOptions) (uint64,
 		if err != nil {
 			return 0, err
 		}
-		if path == out {
-			// A damaged checkpoint could be missing its evidence or its state.
-			// Require at least one of those paths before discarding --out.
-			state, stateErr := d.openState()
-			if stateErr == nil {
-				state.Close()
-			} else if evidence, _, err := d.openRegular(CheckpointEvidence, maxCheckpointFileBytes); err == nil {
-				evidence.Close()
-			} else {
-				d.Close()
-				return 0, refuse("cannot identify %s as a checkpoint directory", out)
-			}
-		}
 		if v, err := readCheckpointPin(d, opt); err == nil {
 			height = v.Manifest.ExecutionCheckpoint.Height
+		} else if path == out && !checkpointOutput(d) {
+			d.Close()
+			return 0, refuse("cannot identify %s as a checkpoint directory", out)
 		}
 		d.Close()
 		complete = path == out
@@ -236,6 +226,21 @@ func resetCheckpointSelection(out, stage string, opt CheckpointOptions) (uint64,
 		}
 	}
 	return height, nil
+}
+
+func checkpointOutput(d *seedDir) bool {
+	// An explicit reset may discard damaged local evidence. Require a
+	// checkpoint-specific file or format before removing an existing --out.
+	if evidence, _, err := d.openRegular(CheckpointEvidence, maxCheckpointFileBytes); err == nil {
+		evidence.Close()
+		return true
+	}
+	raw, err := d.read(ManifestName, MaxManifestBytes)
+	if err != nil {
+		return false
+	}
+	m, err := decodeManifest(raw)
+	return err == nil && m.Format == CheckpointFormat
 }
 
 func dropCheckpointStage(stage string) error {

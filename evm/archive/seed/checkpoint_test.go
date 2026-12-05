@@ -255,6 +255,7 @@ func TestCheckpointExplicitResetCanDiscardAnUncommittedStage(t *testing.T) {
 	require.NoDirExists(t, out)
 
 	require.NoError(t, os.Mkdir(out, 0o700))
+	require.NoError(t, os.Mkdir(filepath.Join(out, "state"), 0o700))
 	unrelated := filepath.Join(out, "unexpected.txt")
 	require.NoError(t, os.WriteFile(unrelated, []byte("keep"), 0o600))
 	_, err = resetCheckpointSelection(out, stage, CheckpointOptions{})
