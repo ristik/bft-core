@@ -27,7 +27,7 @@ import (
 // against the checkpoint's state (storage.ValidateCheckpointResponses), before anything of it is taken over (#1511, astra's rulings 2 and 3).
 func CheckHandoffCheckpoint(proof handoff.OldCommitProof, v handoff.VerifiedRecord, head *abdrc.CommittedBlock, orchestration storage.Orchestration,
 	trust func(epoch uint64) (*basetypes.RootTrustBaseV1, error)) error {
-	if err := checkCheckpointTime(head); err != nil {
+	if err := checkCheckpointTime(head, proof); err != nil {
 		return err
 	}
 	for i := range head.ShardInfo {

@@ -22,6 +22,18 @@ func checkpointAt(head *abdrc.CommittedBlock, timestamp uint64) *abdrc.Committed
 	return &changed
 }
 
+// checkpointSealedAt is the checkpoint with another block time and a commit certificate whose seal carries the same time. The certificate
+// travels beside the commit proof and nothing verifies it, so only the verified proof's seal can tell (#1511, ruling 1).
+func checkpointSealedAt(head *abdrc.CommittedBlock, timestamp uint64) *abdrc.CommittedBlock {
+	changed := checkpointAt(head, timestamp)
+	qc := *head.CommitQc
+	seal := *qc.LedgerCommitInfo
+	seal.Timestamp = timestamp
+	qc.LedgerCommitInfo = &seal
+	changed.CommitQc = &qc
+	return changed
+}
+
 // otherCheckpointTimes are block times that differ from the time the commit certificate's seal carries.
 func otherCheckpointTimes(head *abdrc.CommittedBlock) map[string]uint64 {
 	sealed := head.CommitQc.LedgerCommitInfo.Timestamp
@@ -54,6 +66,10 @@ func TestActivationRequiresTheCheckpointTimeTheCertificateSeals(t *testing.T) {
 		b := honest
 		b.Snapshot = checkpointAt(honest.Snapshot, timestamp)
 		require.ErrorIs(t, receiver.rt.Authenticate(b), handoffdelivery.ErrBundle, name)
+		sealed := honest
+		sealed.Snapshot = checkpointSealedAt(honest.Snapshot, timestamp)
+		require.ErrorIs(t, receiver.rt.Authenticate(sealed), handoffdelivery.ErrBundle, name+", with a certificate of the same time")
+		require.ErrorIs(t, receiver.rt.Activate(ctx, sealed), handoffdelivery.ErrBundle, name+", with a certificate of the same time")
 		require.ErrorIs(t, receiver.rt.Activate(ctx, b), handoffdelivery.ErrBundle, name)
 		_, staged, err := receiver.rt.StagedBundleAt(ctx, 2)
 		require.NoError(t, err)
@@ -77,6 +93,8 @@ func TestInstallVerifiedEpochRequiresTheCheckpointTimeTheCertificateSeals(t *tes
 	for name, timestamp := range otherCheckpointTimes(w.f.Snapshot) {
 		head := checkpointAt(w.f.Snapshot, timestamp)
 		require.ErrorIs(t, r.manager.CheckVerifiedEpoch(w.activated, w.f.Proof, head, nil), handoffdelivery.ErrBundle, name)
+		sealed := checkpointSealedAt(w.f.Snapshot, timestamp)
+		require.ErrorIs(t, r.manager.CheckVerifiedEpoch(w.activated, w.f.Proof, sealed, nil), handoffdelivery.ErrBundle, name+", with a certificate of the same time")
 		_, err := r.manager.InstallVerifiedEpoch(w.activated, w.f.Proof, head, nil)
 		require.ErrorIs(t, err, handoffdelivery.ErrBundle, name)
 		_, err = r.trust.GetByEpoch(2)
