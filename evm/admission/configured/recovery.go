@@ -841,11 +841,8 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 	if e.AuthorizingUC == nil || e.AuthorizingTR == nil || e.ResultingUC == nil || e.ResultingTR == nil {
 		return none(fmt.Errorf("%w: missing original or resulting UC/TR for %x", ErrRecoveryUnavailable, b.Hash))
 	}
-	if _, err := rootinput.AuthenticateHistoricalObservationV2(ctx, r.Context.Observation, e.AuthorizingUC, e.AuthorizingTR); err != nil {
-		return none(fmt.Errorf("%w: original authorization for %x: %w", ErrRecoveryConflict, b.Hash, err))
-	}
-	if _, err := rootinput.AuthenticateHistoricalObservationV2(ctx, r.Context.Observation, e.ResultingUC, e.ResultingTR); err != nil {
-		return none(fmt.Errorf("%w: resulting certificate for %x: %w", ErrRecoveryConflict, b.Hash, err))
+	if err := r.authenticateFetchedCertificates(ctx, e); err != nil {
+		return none(err)
 	}
 	if rootinput.CheckEpochCertificates(e.AuthorizingUC, e.ResultingUC) != nil || !rootPositionAfter(e.ResultingUC.GetRootEpoch(), e.ResultingUC.GetRootRoundNumber(), e.AuthorizingUC.GetRootEpoch(), e.AuthorizingUC.GetRootRoundNumber()) {
 		return none(fmt.Errorf("%w: authorizing and resulting certificates for %x do not share a forward root history", ErrRecoveryConflict, b.Hash))
@@ -868,9 +865,24 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 	}); ok {
 		bindingCtx = historical.HistoricalContext(ctx)
 	}
-	err = shardnode.RetryBlockBinding(bindingCtx, func(ctx context.Context) error {
-		return r.Executor.CheckBlockBinding(ctx, b, p)
-	})
+	verify := func() (shardnode.Status, error) { return r.Executor.Verify(bindingCtx, b, p) }
+	importBlock := verify
+	bind := func(ctx context.Context) error { return r.Executor.CheckBlockBinding(ctx, b, p) }
+	if executor, ok := r.Executor.(interface {
+		VerifyFetched(context.Context, shardnode.Block, shardnode.RoundParams) (shardnode.Status, error, error)
+	}); ok {
+		bind = func(ctx context.Context) error {
+			status, verifyErr, bindingErr := executor.VerifyFetched(ctx, b, p)
+			if bindingErr == nil {
+				importBlock = func() (shardnode.Status, error) {
+					importBlock = verify
+					return status, verifyErr
+				}
+			}
+			return bindingErr
+		}
+	}
+	err = shardnode.RetryBlockBinding(bindingCtx, bind)
 	if err != nil {
 		if errors.Is(err, shardnode.ErrBlockBindingUnavailable) {
 			if r.Log != nil {
@@ -887,13 +899,13 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 	// is the cause of every later answer of this import, also when status retries (production: Retries 3): the plain SYNCING says nothing.
 	var admitErr error
 	admitted := false
-	verify := func() (shardnode.Status, error) {
-		s, err := r.Executor.Verify(bindingCtx, b, p)
-		if s != shardnode.StatusSyncing || err != nil {
-			return s, err
+	verifyWithReadmission := func() (shardnode.Status, error) {
+		s, err := importBlock()
+		if admitErr != nil && (s != shardnode.StatusValid || err != nil) {
+			return s, errors.Join(admitErr, err)
 		}
-		if admitted {
-			return s, admitErr
+		if s != shardnode.StatusSyncing || err != nil || admitted {
+			return s, err
 		}
 		if a, ok := r.Executor.(HeadAdmitter); !ok || !a.PairEnabled() {
 			return s, err
@@ -902,12 +914,36 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 		if admitErr = r.admitHead(ctx, parent); admitErr != nil {
 			return s, admitErr
 		}
-		return r.Executor.Verify(bindingCtx, b, p)
+		return verify()
 	}
-	if err := r.status(ctx, fmt.Sprintf("fetched Verify %d/%x", b.Number, b.Hash), verify); err != nil {
+	if err := r.status(ctx, fmt.Sprintf("fetched Verify %d/%x", b.Number, b.Hash), verifyWithReadmission); err != nil {
 		return none(err)
 	}
 	return b, p, nil
+}
+
+// authenticateFetchedCertificates overlaps the two independent historical
+// authentications with one worker. The authorizing failure keeps precedence.
+func (r *ExecutionRecovery) authenticateFetchedCertificates(ctx context.Context, e shardnode.JournalFetchEntry) error {
+	checkCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var checks sync.WaitGroup
+	var resultErr error
+	checks.Go(func() {
+		_, resultErr = rootinput.AuthenticateHistoricalObservationV2(checkCtx, r.Context.Observation, e.ResultingUC, e.ResultingTR)
+	})
+	_, authErr := rootinput.AuthenticateHistoricalObservationV2(checkCtx, r.Context.Observation, e.AuthorizingUC, e.AuthorizingTR)
+	if authErr != nil {
+		cancel()
+	}
+	checks.Wait()
+	if authErr != nil {
+		return fmt.Errorf("%w: original authorization for %x: %w", ErrRecoveryConflict, e.Block.Hash, authErr)
+	}
+	if resultErr != nil {
+		return fmt.Errorf("%w: resulting certificate for %x: %w", ErrRecoveryConflict, e.Block.Hash, resultErr)
+	}
+	return nil
 }
 
 func (r *ExecutionRecovery) commit(ctx context.Context, target shardnode.BlockRef) error {
