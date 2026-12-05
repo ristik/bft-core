@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"time"
@@ -21,9 +22,10 @@ import (
 
 const (
 	leavePath = "/api/v1/q3/leave-check"
-	// leaveCheckTimeout bounds the fetch of the package from the successors; leavePeerTimeout is for one of them.
+	// leaveCheckTimeout bounds the fetch of the package from the successors, leavePeerTimeout is for one of them, and leaveParallel are asked at a time.
 	leaveCheckTimeout = 40 * time.Second
 	leavePeerTimeout  = 10 * time.Second
+	leaveParallel     = 8
 )
 
 // errNotLeft is returned while this root must go on running.
@@ -45,7 +47,7 @@ type leaveCheck struct {
 	verify       func(q3active.Bundle) error
 }
 
-// leftAt is the last epoch that dropped this root, and the roots that installed it or a later one, the epoch's own first.
+// leftAt is the last epoch that dropped this root, and the roots of that epoch and the later ones, each once.
 func (c leaveCheck) leftAt() (epoch uint64, successors []peer.ID, err error) {
 	for e := c.installed(); e >= c.genesisEpoch; e-- {
 		tb, err := c.trust(e)
@@ -67,36 +69,56 @@ func (c leaveCheck) leftAt() (epoch uint64, successors []peer.ID, err error) {
 		if epoch == 0 {
 			return 0, nil, fmt.Errorf("%w: it is a member of epoch %d, the last one it has installed", errNotLeft, e)
 		}
-		return epoch, successors, nil
+		slices.Sort(successors)
+		return epoch, slices.Compact(successors), nil
 	}
 	return 0, nil, errors.New("this root was not a member of any epoch")
 }
 
+// run asks the successors in random order, some at a time, so that slow ones cannot hide one that has the package: the time is enough for 32 that do not
+// answer, and the next call begins with others. The packages are verified one after the other.
 func (c leaveCheck) run(ctx context.Context) (leaveResponse, error) {
 	epoch, successors, err := c.leftAt()
 	if err != nil {
 		return leaveResponse{}, err
 	}
+	rand.Shuffle(len(successors), func(i, j int) { successors[i], successors[j] = successors[j], successors[i] })
 	ctx, cancel := context.WithTimeout(ctx, leaveCheckTimeout)
-	defer cancel()
-	var errs []error
-	asked := map[peer.ID]bool{}
+	defer cancel() // the first verified package ends the other requests
+	type answer struct {
+		from   peer.ID
+		bundle q3active.Bundle
+		err    error
+	}
+	next, answers := make(chan peer.ID, len(successors)), make(chan answer, len(successors))
 	for _, id := range successors {
-		if asked[id] || ctx.Err() != nil {
-			continue
+		next <- id
+	}
+	close(next)
+	for range min(leaveParallel, len(successors)) {
+		go func() {
+			for id := range next {
+				a := answer{from: id, err: ctx.Err()}
+				if a.err == nil {
+					// the transport authenticates the peer, so the package comes from this member and not from another old root
+					one, done := context.WithTimeout(ctx, leavePeerTimeout)
+					a.bundle, a.err = c.fetch(one, id, epoch)
+					done()
+				}
+				answers <- a
+			}
+		}()
+	}
+	var errs []error
+	for range successors {
+		a := <-answers
+		if a.err == nil {
+			a.err = c.verify(a.bundle)
 		}
-		asked[id] = true
-		// the transport authenticates the peer, so the package comes from this member and not from another old root
-		one, done := context.WithTimeout(ctx, leavePeerTimeout)
-		b, err := c.fetch(one, id, epoch)
-		done()
-		if err == nil {
-			err = c.verify(b)
+		if a.err == nil {
+			return leaveResponse{NodeID: c.self.String(), Epoch: epoch, Server: a.from.String()}, nil
 		}
-		if err == nil {
-			return leaveResponse{NodeID: c.self.String(), Epoch: epoch, Server: id.String()}, nil
-		}
-		errs = append(errs, fmt.Errorf("root %s: %w", id, err))
+		errs = append(errs, fmt.Errorf("root %s: %w", a.from, a.err))
 	}
 	return leaveResponse{}, fmt.Errorf("%w: no root of the successor committee serves the verified package of epoch %d yet: %w", errNotLeft, epoch, errors.Join(errs...))
 }

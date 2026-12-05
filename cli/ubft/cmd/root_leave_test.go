@@ -7,7 +7,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -59,10 +62,15 @@ func TestARootMayStopOnceASuccessorServesItsPackage(t *testing.T) {
 
 	c, id := leaveWorld(t, []int{0, 1, 2}, []int{2, 3}, []int{3, 4}) // it left in epoch 2
 	serves := map[peer.ID]q3active.Bundle{id(0): complete, id(1): complete}
+	var mu sync.Mutex
 	var asked []peer.ID
 	c.fetch = func(_ context.Context, from peer.ID, epoch uint64) (q3active.Bundle, error) {
-		require.EqualValues(t, 2, epoch)
+		mu.Lock()
+		defer mu.Unlock()
 		asked = append(asked, from)
+		if epoch != 2 {
+			return q3active.Bundle{}, errors.New("another epoch")
+		}
 		b, ok := serves[from]
 		if !ok {
 			return b, errors.New("not served")
@@ -71,7 +79,7 @@ func TestARootMayStopOnceASuccessorServesItsPackage(t *testing.T) {
 	}
 	_, err = c.run(ctx)
 	require.ErrorIs(t, err, errNotLeft, "its own copy and that of another old root do not count")
-	require.Equal(t, []peer.ID{id(2), id(3), id(4)}, asked, "the successors, each once")
+	require.ElementsMatch(t, []peer.ID{id(2), id(3), id(4)}, asked, "the successors, each once")
 	serves[id(2)] = bare
 	_, err = c.run(ctx)
 	require.ErrorIs(t, err, errNotLeft)
@@ -80,6 +88,62 @@ func TestARootMayStopOnceASuccessorServesItsPackage(t *testing.T) {
 	got, err := c.run(ctx)
 	require.NoError(t, err)
 	require.Equal(t, leaveResponse{NodeID: id(0).String(), Epoch: 2, Server: id(4).String()}, got)
+}
+
+// Successors that take a request and never answer do not hide the one that has the package.
+func TestSlowSuccessorsDoNotHideTheOneThatServes(t *testing.T) {
+	world := func(successors int) (c leaveCheck, holder peer.ID, running, most *atomic.Int32) {
+		committee := make([]int, successors)
+		for i := range committee {
+			committee[i] = i + 1
+		}
+		c, id := leaveWorld(t, []int{0, 1}, committee)
+		for _, key := range committee {
+			holder = max(holder, id(key)) // the last one of every fixed order
+		}
+		running, most = new(atomic.Int32), new(atomic.Int32)
+		c.fetch = func(ctx context.Context, from peer.ID, _ uint64) (q3active.Bundle, error) {
+			n := running.Add(1)
+			defer running.Add(-1)
+			for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+			}
+			if from == holder {
+				return q3active.Bundle{Candidate: []byte("complete")}, nil
+			}
+			<-ctx.Done()
+			return q3active.Bundle{}, ctx.Err()
+		}
+		return c, holder, running, most
+	}
+	// one after the other, the first four would use up the whole time
+	few, fewHolder, running, most := world(16)
+	synctest.Test(t, func(t *testing.T) {
+		for range 20 {
+			start := time.Now()
+			got, err := few.run(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, fewHolder.String(), got.Server)
+			require.LessOrEqual(t, time.Since(start), leavePeerTimeout, "the second group at the latest")
+			synctest.Wait()
+			require.Zero(t, running.Load(), "no request outlives the check")
+		}
+		require.LessOrEqual(t, most.Load(), int32(leaveParallel))
+	})
+	// more silent ones than one check has time for: another check begins elsewhere
+	many, manyHolder, _, _ := world(64)
+	synctest.Test(t, func(t *testing.T) {
+		for range 100 { // each finds it with a probability of one half
+			start := time.Now()
+			got, err := many.run(t.Context())
+			require.LessOrEqual(t, time.Since(start), leaveCheckTimeout)
+			if err == nil {
+				require.Equal(t, manyHolder.String(), got.Server)
+				return
+			}
+			require.ErrorIs(t, err, errNotLeft)
+		}
+		t.Fatal("the successor that serves the package is never asked")
+	})
 }
 
 // The operator server ends a request after a few seconds, and the fetch of a package may take longer.
