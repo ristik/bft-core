@@ -337,7 +337,13 @@ func refusedShardBundles(x *installerFixture) (good q3active.Bundle, bad map[str
 	}
 	other := good
 	other.Candidate = nil
+	// the header alone: its time is not the verified commit seal's, which a root refuses too (checkCheckpointTime)
+	retimed := good
+	head, block := *good.Snapshot, *good.Snapshot.Block
+	block.Timestamp++
+	head.Block, retimed.Snapshot = &block, &head
 	return good, map[string]q3active.Bundle{
+		"another header time":            retimed,
 		"another checkpoint state":       changed(func(si *abdrc.ShardInfo) { si.IRTR.Round++ }),
 		"no closing certificate":         changed(func(si *abdrc.ShardInfo) { si.UC = nil }),
 		"no technical record":            changed(func(si *abdrc.ShardInfo) { si.TR = nil }),

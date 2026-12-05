@@ -244,28 +244,11 @@ func (x *ConsensusManager) checkEpochBundle(incoming handoffdelivery.Bundle) (ch
 		interval: interval, bundle: bundle}, nil
 }
 
-// checkCheckpointTime requires the block of a verified checkpoint to carry the time its commit certificate's seal does, the rule root recovery
-// has for a committed head (abdrc.StateMsg). The committed state root does not cover the block's time, and the epoch anchor takes it over: the
-// first block of the new epoch must not be earlier.
-//
-// The seal is the one the old committee's commit proof verified (ruling 1 of #1511): the checkpoint's own certificate travels beside the
-// proof, and nothing else authenticates its time. Its epoch and round are bound to the proof by the snapshot check.
+// checkCheckpointTime requires the block of a verified checkpoint to carry the time, epoch and round of the commit seal the old committee's proof
+// verified (ruling 1 of #1511): the checkpoint's own certificate travels beside the proof, and nothing else authenticates its time. It is the rule
+// every reader of a handoff snapshot applies (handoffdelivery.CheckSnapshotSeal, also in VerifySnapshot): a root and a shard refuse the same package.
 func checkCheckpointTime(head *abdrc.CommittedBlock, proof handoff.OldCommitProof) error {
-	if head == nil || head.Block == nil || proof.CommitQC == nil || proof.CommitQC.LedgerCommitInfo == nil || head.CommitQc == nil || head.CommitQc.LedgerCommitInfo == nil {
-		return fmt.Errorf("%w: the checkpoint has no commit seal", handoffdelivery.ErrBundle)
-	}
-	verified := proof.CommitQC.LedgerCommitInfo
-	if block, sealed := head.Block.Timestamp, verified.Timestamp; block != sealed {
-		return fmt.Errorf("%w: the checkpoint block's time is %d, the verified commit seal's %d", handoffdelivery.ErrBundle, block, sealed)
-	}
-	if sealed := head.CommitQc.LedgerCommitInfo.Timestamp; sealed != verified.Timestamp {
-		return fmt.Errorf("%w: the checkpoint's commit certificate has time %d, the verified commit seal %d", handoffdelivery.ErrBundle, sealed, verified.Timestamp)
-	}
-	if head.Block.Epoch != verified.Epoch || head.Block.Round != verified.RootChainRoundNumber {
-		return fmt.Errorf("%w: the checkpoint block is %d/%d, the verified commit seal names %d/%d", handoffdelivery.ErrBundle, head.Block.Epoch,
-			head.Block.Round, verified.Epoch, verified.RootChainRoundNumber)
-	}
-	return nil
+	return handoffdelivery.CheckSnapshotSeal(head, proof)
 }
 
 // checkLastResponses requires the last response of every shard of a checkpoint: a well-formed certificate together with its technical record. Every shard of a
