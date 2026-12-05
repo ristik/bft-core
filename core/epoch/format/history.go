@@ -357,6 +357,22 @@ func decodeProof(proof []byte) (p handoff.OldCommitProof, err error) {
 	return p, nil
 }
 
+// SuccessorProjection is what a committed handoff record r installs from its body b: the successor root trust base, which starts at the record's
+// activation round, and the epoch genesis that names the old checkpoint (its state root and control digest). The history mints its activation
+// entries with it, and the old committee's executor runs the same function over the final state of the block that orders r, before any root
+// votes for it, so both derive the same bytes. The body is the one r names; the caller has checked that.
+func SuccessorProjection(b BodyV3, r handoffstate.OrderedHandoffRecord, root, control []byte) (*types.RootTrustBaseV1, handoffstate.EpochGenesis, error) {
+	tb, err := projection(b.Members, b.Network, b.Epoch, r.ActivationRound, b.RootThreshold)
+	if err != nil {
+		return nil, handoffstate.EpochGenesis{}, errors.Join(ErrBody, err)
+	}
+	tb.StateHash, tb.ChangeRecordHash = bytes.Clone(b.StateSummary), bytes.Clone(b.ChangeRecordHash)
+	id := b.Identity()
+	return tb, handoffstate.EpochGenesis{Network: b.Network, Epoch: b.Epoch, Start: r.ActivationRound, OrderedRound: r.OrderedRound, NextBodyID: id[:],
+		RecordID: r.ID(), Root: bytes.Clone(root), ControlDigest: bytes.Clone(control), FrozenID: bytes.Clone(r.FrozenID),
+		SuccessorTRHash: bytes.Clone(r.SuccessorTRHash)}, nil
+}
+
 func projection(members trust.WeightSet, network, epoch, start, threshold uint64) (*types.RootTrustBaseV1, error) {
 	nodes := make([]*types.NodeInfo, len(members))
 	for i, m := range members {
@@ -466,18 +482,15 @@ func (h *History) WithV3(l Link) (*History, error) {
 		return nil, errors.Join(ErrBody, err)
 	}
 	rootOnly := bytes.Equal(l.Evidence.CandidateDigest, operator[:]) // bound into the committed FrozenID and the body's change-record hash above
-	tb, err := projection(b.Members, b.Network, b.Epoch, r.ActivationRound, b.RootThreshold)
+	tb, anchor, err := SuccessorProjection(b, r, v.StateRoot[:], v.ControlDigest[:])
 	if err != nil {
-		return nil, errors.Join(ErrBody, err)
+		return nil, err
 	}
-	tb.StateHash, tb.ChangeRecordHash = bytes.Clone(b.StateSummary), bytes.Clone(b.ChangeRecordHash)
 	entry, err := h.endorsed(tip, tb, endorsement)
 	if err != nil {
 		return nil, errors.Join(ErrActivation, err)
 	}
 	cfg := b.Config
-	anchor := handoffstate.EpochGenesis{Network: b.Network, Epoch: b.Epoch, Start: r.ActivationRound, OrderedRound: r.OrderedRound, NextBodyID: id[:],
-		RecordID: v.RecordID[:], Root: v.StateRoot[:], ControlDigest: v.ControlDigest[:], FrozenID: r.FrozenID, SuccessorTRHash: r.SuccessorTRHash}
 	verified := handoffmodel.VerifiedHandoff{RecordID: bytes.Clone(v.RecordID[:]), Root: bytes.Clone(v.StateRoot[:]), ControlDigest: bytes.Clone(v.ControlDigest[:]),
 		OrderRound: v.OrderRound, CommitSealRound: v.CommitSealRound, Epoch: v.SignerEpoch, Record: r}
 	e := Entry{epoch: b.Epoch, start: r.ActivationRound, earliest: b.EarliestActivation, version: BodyVersion, scheme: cfg.SigningScheme, priorVersion: tip.version, priorID: tip.bodyID,

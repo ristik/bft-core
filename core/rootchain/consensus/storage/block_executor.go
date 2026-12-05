@@ -624,13 +624,22 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 	if err != nil {
 		return nil, fmt.Errorf("creating UnicityTree: %w", err)
 	}
-	return &ExecutedBlock{
+	executed := &ExecutedBlock{
 		BlockData:  newBlock,
 		HashAlgo:   hash,
 		RootHash:   ut.RootHash(),
 		ShardState: nextShardState,
 		vrFrozen:   vr.frozen,
-	}, nil
+	}
+	// Ruling 5 (#1511): the block that orders H is judged once more at its end, over its final state, by installing the successor epoch
+	// without writing and executing its first block. Nothing can be aborted after H, so an epoch that cannot start is refused here.
+	if derivedRules(authority) && !bootstrapChild && x.ShardState.Control != nil && x.ShardState.Control.Phase == "endorsed" &&
+		nextShardState.Control != nil && nextShardState.Control.Phase == "committed" {
+		if _, err := checkSuccessorBoundary(executed, orchestration, hash, log, authority, candidates, services, leaders); err != nil {
+			return nil, errors.Join(ErrHandoffRecord, ErrSuccessorBoundary, err)
+		}
+	}
+	return executed, nil
 }
 
 // freezeAssignmentRules are the validator weight rules the successor assignment of a Freeze companion is judged under: the unit rules for

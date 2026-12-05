@@ -130,9 +130,22 @@ func (o *Orchestration) ShardConfig(partitionID types.PartitionID, shardID types
 ShardConfigs returns shard confs active in the given root round.
 */
 func (o *Orchestration) ShardConfigs(rootRound uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
-	shardConfs := make(map[types.PartitionShardID]*types.PartitionDescriptionRecord)
-
+	var shardConfs map[types.PartitionShardID]*types.PartitionDescriptionRecord
 	err := o.db.View(func(tx *bolt.Tx) error {
+		var err error
+		shardConfs, err = shardConfigsTx(tx, rootRound)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to read shard confs: %w", err)
+	}
+	return shardConfs, nil
+}
+
+// shardConfigsTx is ShardConfigs in a transaction.
+func shardConfigsTx(tx *bolt.Tx, rootRound uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
+	shardConfs := make(map[types.PartitionShardID]*types.PartitionDescriptionRecord)
+	err := func() error {
 		rootBucket := tx.Bucket(rootBucketName)
 		if rootBucket == nil {
 			return fmt.Errorf("bucket %q does not exist", rootBucketName)
@@ -170,11 +183,10 @@ func (o *Orchestration) ShardConfigs(rootRound uint64) (map[types.PartitionShard
 				return nil
 			})
 		})
-	})
+	}()
 	if err != nil {
-		return nil, fmt.Errorf("failed to read shard confs: %w", err)
+		return nil, err
 	}
-
 	return shardConfs, nil
 }
 
@@ -361,6 +373,41 @@ func (o *Orchestration) InstallDerivedShardConfig(conf *types.PartitionDescripti
 // first configuration of a partition a committed AddPartition adds (VT-06d): an epoch-0 configuration of a non-EVM, non-reserved
 // partition with no stored shard, starting at the activation round.
 func (o *Orchestration) InstallDerivedShardConfigs(confs []*types.PartitionDescriptionRecord, provenance []byte) error {
+	if err := o.checkDerived(confs, provenance); err != nil {
+		return err
+	}
+	return o.db.Update(func(tx *bolt.Tx) error { return installDerivedTx(tx, confs, provenance) })
+}
+
+// errPreview rolls back the transaction of a preview.
+var errPreview = errors.New("orchestration: preview")
+
+// PreviewDerivedShardConfigs is the set of configurations in effect at round once confs are installed, with every check of
+// InstallDerivedShardConfigs, and nothing written: the installation runs in a transaction that is rolled back. The executor calls it over the
+// final state of the block that orders a handoff, before any root votes for it (storage.DerivedPreview, #1511 ruling 5).
+func (o *Orchestration) PreviewDerivedShardConfigs(confs []*types.PartitionDescriptionRecord, provenance []byte, round uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
+	if err := o.checkDerived(confs, provenance); err != nil {
+		return nil, err
+	}
+	var out map[types.PartitionShardID]*types.PartitionDescriptionRecord
+	err := o.db.Update(func(tx *bolt.Tx) error {
+		if err := installDerivedTx(tx, confs, provenance); err != nil {
+			return err
+		}
+		var err error
+		if out, err = shardConfigsTx(tx, round); err != nil {
+			return err
+		}
+		return errPreview
+	})
+	if !errors.Is(err, errPreview) {
+		return nil, err
+	}
+	return out, nil
+}
+
+// checkDerived is the part of an installation that needs no stored state.
+func (o *Orchestration) checkDerived(confs []*types.PartitionDescriptionRecord, provenance []byte) error {
 	if len(confs) == 0 {
 		return ErrDerivedConflict
 	}
@@ -378,18 +425,20 @@ func (o *Orchestration) InstallDerivedShardConfigs(confs []*types.PartitionDescr
 			return err
 		}
 	}
-	return o.db.Update(func(tx *bolt.Tx) error {
-		derived := tx.Bucket(derivedBucketName)
-		if derived == nil {
-			return fmt.Errorf("bucket %q does not exist", derivedBucketName)
+	return nil
+}
+
+func installDerivedTx(tx *bolt.Tx, confs []*types.PartitionDescriptionRecord, provenance []byte) error {
+	derived := tx.Bucket(derivedBucketName)
+	if derived == nil {
+		return fmt.Errorf("bucket %q does not exist", derivedBucketName)
+	}
+	for _, conf := range confs {
+		if err := installDerived(tx, derived, conf, provenance); err != nil {
+			return err
 		}
-		for _, conf := range confs {
-			if err := installDerived(tx, derived, conf, provenance); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // validDerived is the validity of a configuration a committed handoff derived. An aggregator configuration is the unit rule, as
