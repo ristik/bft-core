@@ -979,3 +979,33 @@ func (db BoltDB) HandoffVRCandidate(id []byte) ([]byte, error) {
 	})
 	return data, err
 }
+
+// OpenBoltStorageReadOnly opens an existing offline root database for inspection.
+// It never initializes the schema or takes a writer lock.
+func OpenBoltStorageReadOnly(file string) (BoltDB, error) {
+	raw, err := bbolt.Open(file, 0400, &bbolt.Options{ReadOnly: true, Timeout: 3 * time.Second})
+	if err != nil {
+		return BoltDB{}, err
+	}
+	db := BoltDB{db: raw, lastTC: &lastTCMemo{}}
+	version, err := db.getVersion()
+	if err != nil || version != currentDBVersion {
+		_ = raw.Close()
+		return BoltDB{}, errors.Join(fmt.Errorf("unsupported root database version %d", version), err)
+	}
+	return db, nil
+}
+
+// ReadHandoffCheckpoint decodes the retained checkpoint into the given epoch.
+// The caller authenticates its commit and state root before using it.
+func (db BoltDB) ReadHandoffCheckpoint(epoch uint64) (*abdrc.CommittedBlock, error) {
+	raw, err := db.HandoffCheckpoint(epoch)
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	var cp canonicalCheckpoint
+	if err := types.Cbor.Unmarshal(raw, &cp); err != nil {
+		return nil, err
+	}
+	return cp.Block, nil
+}
