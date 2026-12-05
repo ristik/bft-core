@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
@@ -93,14 +94,13 @@ func TestInstallEpochBundleRefusesACheckpointWithAMalformedResponse(t *testing.T
 	require.NoError(t, err)
 }
 
-// A root whose journal holds such a package, stored by a version that did not check it, starts. That version stored the successor's trust base too before
-// it stopped in the middle of the installation, so the root has it in the one case and not in the other. It runs in the old epoch, does not serve the
-// package, installs an honest one, and later starts find only that one.
-func TestARootReplacesAStoredActivationWithAMalformedResponse(t *testing.T) {
+// A journal can hold such a package from a version that did not check it, with or without the successor's trust base it stored before it stopped. The start
+// is refused with a named error, every time, and nothing is installed or replaced.
+func TestARootRefusesToStartWithAStoredMalformedResponse(t *testing.T) {
 	ctx := context.Background()
 	f := q3fixture.New(t, q3fixture.Options{})
 	for name, head := range malformedResponses(f.Snapshot, 0) {
-		for _, partlyInstalled := range []bool{false, true} {
+		for _, trustStored := range []bool{false, true} {
 			r := newQ3Replica(t, f, f.NewNodes[0])
 			r.mustOpen(true)
 			t.Cleanup(r.close)
@@ -110,47 +110,27 @@ func TestARootReplacesAStoredActivationWithAMalformedResponse(t *testing.T) {
 			q3process.StoreStage(t, r.journalDB, f.Claim, bad)
 			r.close()
 
-			r.mustOpen(true)
-			if partlyInstalled {
-				e, ok := r.rt.Activated(f.Claim.Epoch)
-				require.True(t, ok)
-				cfg, _ := e.Config()
-				projected := e.Projection()
-				oldID, err := f.Old.Hash(r.manager.params.HashAlgorithm)
-				require.NoError(t, err)
-				projected.PreviousEntryHash = oldID
-				_, err = r.trust.InstallVerified(projected, votesig.Config{Scheme: cfg.SigningScheme, Network: cfg.Network, Genesis: cfg.Genesis, UTB: cfg.UTB()})
-				require.NoError(t, err)
-				r.close()
+			for start := range 2 {
 				r.mustOpen(true)
-			}
-			for range 2 { // a restart before an honest package arrived changes nothing
-				require.NoError(t, r.rt.Recover(ctx), name)
-				epoch, cause := r.rt.SetAside()
-				require.Equal(t, f.Claim.Epoch, epoch, name)
-				require.ErrorIs(t, cause, handoffdelivery.ErrBundle, name)
+				if start == 0 && trustStored {
+					e, ok := r.rt.Activated(f.Claim.Epoch)
+					require.True(t, ok)
+					cfg, _ := e.Config()
+					projected := e.Projection()
+					oldID, err := f.Old.Hash(r.manager.params.HashAlgorithm)
+					require.NoError(t, err)
+					projected.PreviousEntryHash = oldID
+					_, err = r.trust.InstallVerified(projected, votesig.Config{Scheme: cfg.SigningScheme, Network: cfg.Network, Genesis: cfg.Genesis, UTB: cfg.UTB()})
+					require.NoError(t, err)
+				}
+				err := r.rt.Recover(ctx)
+				require.ErrorIs(t, err, q3active.ErrStoredRefused, name)
+				require.ErrorIs(t, err, handoffdelivery.ErrBundle, name)
 				require.Zero(t, r.rt.ActiveEpoch(), name)
 				require.Nil(t, r.manager.epochAnchor, name)
-				require.EqualValues(t, 1, r.manager.InstalledRootEpoch(), name)
-				_, staged, err := r.rt.StagedBundleAt(ctx, f.Claim.Epoch)
-				require.NoError(t, err)
-				require.False(t, staged, name)
-				require.ErrorIs(t, r.rt.Activate(ctx, bad), handoffdelivery.ErrBundle, name)
+				require.Error(t, r.rt.Activate(ctx, r.bundle()), "%s: another package does not take its place", name)
 				r.close()
-				r.mustOpen(true)
 			}
-			require.NoError(t, r.rt.Recover(ctx), name)
-			require.NoError(t, r.rt.Activate(ctx, r.bundle()), name)
-			require.Equal(t, f.Claim.Epoch, r.rt.ActiveEpoch(), name)
-			r.startConsensus()
-			r.close()
-
-			r.mustOpen(true)
-			require.NoError(t, r.rt.Recover(ctx), name)
-			require.Equal(t, f.Claim.Epoch, r.rt.ActiveEpoch(), name)
-			epoch, _ := r.rt.SetAside()
-			require.Zero(t, epoch, name)
-			r.close()
 		}
 	}
 }

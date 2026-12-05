@@ -231,49 +231,6 @@ func TestHandoffFollowerTriesAnotherRootAndRestoresSavedBundle(t *testing.T) {
 	require.ErrorIs(t, follower.Restore(context.Background()), handoffdelivery.ErrBundle)
 }
 
-// A bundle that verifies but that the installation callback would refuse is passed over for the next source, and is never saved.
-func TestHandoffFollowerChecksABundleBeforeItSavesIt(t *testing.T) {
-	shardPeer := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
-	good := handoffdelivery.Bundle{Proof: handoff.OldCommitProof{Record: handoffstate.OrderedHandoffRecord{Epoch: 1}},
-		Body: trust.TrustBaseBodyV2{Epoch: 2, StateSummary: []byte{0xaa}}}
-	refused := good
-	refused.Candidate = []byte{1}
-	old := &types.RootTrustBaseV1{}
-	for _, b := range []handoffdelivery.Bundle{refused, good} {
-		root := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
-		shardPeer.Network().Peerstore().AddAddrs(root.ID(), root.MultiAddresses(), peerstore.PermanentAddrTTL)
-		server, err := handoffdelivery.NewServer(followerProvider{bundle: b})
-		require.NoError(t, err)
-		server.Register(root)
-		old.RootNodes = append(old.RootNodes, &types.NodeInfo{NodeID: root.ID().String()})
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	checked := 0
-	var installed []handoffdelivery.Bundle
-	follower := &HandoffFollower{Host: shardPeer, History: &followerHistory{old: old}, Partition: 8,
-		ConfHash: bytes.Repeat([]byte{5}, 32), AnchorEpoch: 1, Directory: t.TempDir(),
-		Check: func(_ context.Context, b handoffdelivery.Bundle, _ handoffdelivery.Verified) error {
-			checked++
-			if len(b.Candidate) != 0 {
-				return errors.New("refused")
-			}
-			return nil
-		},
-		OnInstalled: func(_ context.Context, b handoffdelivery.Bundle, _ handoffdelivery.Verified) error {
-			installed = append(installed, b)
-			cancel()
-			return nil
-		}}
-	require.NoError(t, follower.Run(ctx))
-	require.Equal(t, 2, checked)
-	require.Len(t, installed, 1)
-	require.Empty(t, installed[0].Candidate)
-	saved, err := follower.load(2)
-	require.NoError(t, err)
-	require.Empty(t, saved.Candidate)
-}
-
 func TestHandoffFollowerCrashAfterSaveReplaysInstallationCallbackOnRestart(t *testing.T) {
 	root := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))
 	shardPeer := testpeer.CreatePeer(t, testpeer.CreatePeerConfiguration(t))

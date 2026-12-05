@@ -50,16 +50,13 @@ var DefaultBundleRetry = BundleRetry{Initial: 200 * time.Millisecond, Max: 5 * t
 // Old peers are chosen from verified trust history;
 // every response is checked before entering local lineage or snapshot storage.
 type HandoffFollower struct {
-	Host        handoffdelivery.Host
-	History     HandoffHistory
-	Partition   types.PartitionID
-	Shard       types.ShardID
-	ConfHash    []byte
-	AnchorEpoch uint64
-	Directory   string
-	// Check, when set, is what OnInstalled would refuse a bundle for, without its effects. It decides whether a fetched bundle is taken, so one that
-	// OnInstalled refuses is never saved and the next source is asked.
-	Check           func(context.Context, handoffdelivery.Bundle, handoffdelivery.Verified) error
+	Host            handoffdelivery.Host
+	History         HandoffHistory
+	Partition       types.PartitionID
+	Shard           types.ShardID
+	ConfHash        []byte
+	AnchorEpoch     uint64
+	Directory       string
 	OnInstalled     func(context.Context, handoffdelivery.Bundle, handoffdelivery.Verified) error
 	CurrentRoots    []peer.ID
 	ArchiveReplicas []peer.ID
@@ -220,11 +217,7 @@ func (f *HandoffFollower) fetch(ctx context.Context, epoch uint64) (handoffdeliv
 			notReady = true
 		}
 		if err == nil && bundle.Body.Epoch == epoch && bundle.Proof.Record.Epoch+1 == epoch {
-			var verified handoffdelivery.Verified
-			verified, err = f.History.InstallHandoff(ctx, bundle, f.Partition, f.Shard, f.expected())
-			if err == nil && f.Check != nil {
-				err = f.Check(ctx, bundle, verified)
-			}
+			_, err = f.History.InstallHandoff(ctx, bundle, f.Partition, f.Shard, f.expected())
 		} else {
 			return handoffdelivery.Bundle{}, false
 		}

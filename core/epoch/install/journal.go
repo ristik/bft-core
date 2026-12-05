@@ -3,10 +3,9 @@
 // participant installs. Root and shard runtimes resume the same installation
 // after a crash, and signers can use the epoch only after it completes.
 //
-// A journal never erases anything: it appends a staged record, one marker per finished step and a completion
+// A journal never erases or rewrites anything: it appends a staged record, one marker per finished step and a completion
 // marker. It performs no Delete, so no safety decision, history entry or high-water mark can be cleared to repair an
-// interrupted install. The one thing it rewrites is a staged record no step was finished of and whose bundle the participants refuse
-// (Config.Unusable): a verified bundle of the same committed record takes its place.
+// interrupted install.
 package q3install
 
 import (
@@ -108,10 +107,6 @@ type Config struct {
 	DB         keyvaluedb.KeyValueDB
 	Components map[Step]Component
 	Bundles    BundleVerifier
-	// Unusable, when set, reports whether the participants refuse a staged activation for the contents of its bundle that the committed record
-	// does not cover. It is asked only about an activation no step of which is finished, and writes nothing. Recover does not carry such an
-	// activation on, and Install may replace its bundle. Nil holds every staged bundle for usable.
-	Unusable func(context.Context, Activation) bool
 }
 
 // MaxBundle bounds a staged bundle, as the proof envelope is bounded.
@@ -123,7 +118,7 @@ const (
 	epochWidth = 16
 )
 
-// stageDisk is the single record that makes an activation durable. It is written atomically, before any install step.
+// stageDisk is the single record that makes an activation durable. It is written once, atomically, before any install step.
 type stageDisk struct {
 	Epoch, Start     uint64
 	BodyID, CommitID []byte
@@ -148,11 +143,6 @@ type state struct {
 	stage *stageDisk
 	steps [numSteps]bool
 	done  bool
-}
-
-// unusable reports whether the stage is one a verified bundle of the same record may replace.
-func (j *Journal) unusable(ctx context.Context, st *state) bool {
-	return j.cfg.Unusable != nil && !st.done && st.steps == [numSteps]bool{} && j.cfg.Unusable(ctx, st.stage.activation())
 }
 
 // Journal is the durable installation journal. It is safe for concurrent use.
@@ -337,7 +327,7 @@ func (j *Journal) check(d *stageDisk, committed q3format.Claim) error {
 
 // Install stages the committed record durably (once) and then carries every step through to the completion marker. It is the
 // only way an activation begins. Calling it again for the same record and bundle resumes; for any other bundle or record of an
-// epoch already journaled it refuses, unless the journaled bundle is unusable and this one is of the same record. The returned error is nil only after the completion marker is durable.
+// epoch already journaled it refuses. The returned error is nil only after the completion marker is durable.
 func (j *Journal) Install(ctx context.Context, committed q3format.Claim, bundle []byte) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -353,13 +343,10 @@ func (j *Journal) Install(ctx context.Context, committed q3format.Claim, bundle 
 	}
 	id := ActivationID(committed, bundle)
 	if st := states[committed.Epoch]; st != nil {
-		if bytes.Equal(st.stage.ID, id[:]) {
-			return j.finish(ctx, st)
-		}
-		if st.stage.claim() != committed || !j.unusable(ctx, st) {
+		if !bytes.Equal(st.stage.ID, id[:]) {
 			return fmt.Errorf("%w: epoch %d is journaled with another record or bundle", ErrRecordMismatch, committed.Epoch)
 		}
-		delete(states, committed.Epoch) // the write below replaces its stage, in one atomic write as the first one
+		return j.finish(ctx, st)
 	}
 	for _, st := range states {
 		if !st.done {
@@ -439,8 +426,8 @@ func (j *Journal) Staged() ([]Activation, error) {
 }
 
 // StagedEpoch reads the one staged activation of an epoch directly by its key: a single bounded read, independent of how many epochs
-// the journal holds, without the journal's mutex (a stage record is written atomically before any install step, and is replaced, as
-// atomically, only while no step is finished: see Config.Unusable). The record is checked as load checks it (canonical, its own epoch, its identity the hash of its claim and bundle). ok is
+// the journal holds, without the journal's mutex (a stage record is written once, atomically, before any install step, and never
+// changed). The record is checked as load checks it (canonical, its own epoch, its identity the hash of its claim and bundle). ok is
 // false when the epoch has no stage. It serves untrusted readers (the activation mirror): what it returns is evidence the reader
 // verifies again from its own pin.
 func (j *Journal) StagedEpoch(ctx context.Context, epoch uint64) (a Activation, ok bool, err error) {
@@ -470,8 +457,7 @@ func (j *Journal) StagedEpoch(ctx context.Context, epoch uint64) (a Activation, 
 
 // Recover is the startup pass. committed returns the verified history's record for an epoch. Every journaled epoch must be
 // one the history holds with exactly the journaled record and a bundle that still authenticates; an unfinished installation is
-// completed, a finished one must agree with every store. Any other outcome refuses startup. Nothing is erased on refusal. An activation
-// whose bundle is unusable stays as it is, for Install to replace: the process starts in the epoch before it.
+// completed, a finished one must agree with every store. Any other outcome refuses startup. Nothing is erased on refusal.
 func (j *Journal) Recover(ctx context.Context, committed func(epoch uint64) (q3format.Claim, bool)) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -486,9 +472,6 @@ func (j *Journal) Recover(ctx context.Context, committed func(epoch uint64) (q3f
 	sort.Slice(epochs, func(a, b int) bool { return epochs[a] < epochs[b] })
 	for _, e := range epochs {
 		st := states[e]
-		if j.unusable(ctx, st) {
-			continue
-		}
 		c, ok := committed(e)
 		if !ok {
 			return fmt.Errorf("%w: epoch %d is not in the committed history", ErrRecordMismatch, e)

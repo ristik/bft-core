@@ -1,7 +1,6 @@
 package q3install
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -206,64 +205,6 @@ func TestRecordMismatchRefused(t *testing.T) {
 		s := stagedAndCrashed(t, c)
 		require.NoError(t, s.mustOpen(t).Recover(ctx, lookup(c)))
 	})
-}
-
-// A staged bundle the participants refuse is left alone by the recovery, and only a bundle of the same record may take its place, and only while no
-// step is finished.
-func TestAnUnusableStageIsReplacedByAnotherBundleOfTheSameRecord(t *testing.T) {
-	c := claim(5)
-	bad, good := append(bundleFor(c), 'x'), bundleFor(c)
-	accept := func([]byte, q3format.Claim) error { return nil }
-	open := func(s *stores, cr *crasher) *Journal {
-		comps := map[Step]Component{}
-		for _, k := range Steps {
-			comps[k] = fakeComponent{s, cr, k}
-		}
-		j, err := Open(Config{DB: crashDB{s.db, cr, &s.deletes}, Components: comps, Bundles: accept,
-			Unusable: func(_ context.Context, a Activation) bool { return bytes.Equal(a.Bundle, bad) }})
-		require.NoError(t, err)
-		return j
-	}
-	staged := func(events int) *stores {
-		s := newStores()
-		require.ErrorIs(t, open(s, &crasher{n: events}).Install(ctx, c, bad), errCrash)
-		return s
-	}
-
-	s := staged(1) // the stage is durable and nothing else
-	keys := s.keys(t)
-	require.Len(t, keys, 1)
-	j := open(s, &crasher{n: -1})
-	require.NoError(t, j.Recover(ctx, lookup(c)))
-	require.Empty(t, s.installs, "nothing is installed from it")
-	require.Equal(t, keys, s.keys(t))
-	require.ErrorIs(t, j.Gate(ctx, c), ErrIncomplete)
-	other := c
-	other.Start++
-	require.ErrorIs(t, j.Install(ctx, other, good), ErrRecordMismatch, "another record of the epoch")
-	later := claim(6)
-	require.ErrorIs(t, j.Install(ctx, later, bundleFor(later)), ErrBusy, "the epoch is still to be installed")
-	require.Empty(t, s.installs)
-
-	require.ErrorIs(t, open(s, &crasher{n: 0}).Install(ctx, c, good), errCrash, "the process dies before the write")
-	a, ok, err := j.StagedEpoch(ctx, c.Epoch)
-	require.NoError(t, err)
-	require.True(t, ok)
-	require.Equal(t, bad, a.Bundle, "the old stage is whole")
-	require.ErrorIs(t, open(s, &crasher{n: 1}).Install(ctx, c, good), errCrash, "and after it")
-	require.NoError(t, open(s, &crasher{n: -1}).Recover(ctx, lookup(c)), "the recovery installs the new one")
-	require.NoError(t, j.Gate(ctx, c))
-	a, _, err = j.StagedEpoch(ctx, c.Epoch)
-	require.NoError(t, err)
-	require.Equal(t, good, a.Bundle)
-	require.ErrorIs(t, j.Install(ctx, c, bad), ErrRecordMismatch, "an installed activation is never replaced")
-	require.Zero(t, s.deletes)
-
-	s = staged(4) // the root step is finished, so the bundle is in use
-	j = open(s, &crasher{n: -1})
-	require.ErrorIs(t, j.Install(ctx, c, good), ErrRecordMismatch)
-	require.NoError(t, j.Recover(ctx, lookup(c)), "the installation goes on with the bundle it began with")
-	require.NoError(t, j.Gate(ctx, c))
 }
 
 func TestBundleMustAuthenticate(t *testing.T) {

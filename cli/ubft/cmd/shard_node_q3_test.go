@@ -342,37 +342,29 @@ func TestTheShardNodeStoresOnlyAnActivationItWouldInstall(t *testing.T) {
 	require.Equal(t, installerOrder, x.calls)
 }
 
-// A shard node whose journal holds a refused copy, stored by a version that checked after storing, starts in the epoch before it, does not serve the
-// copy, and installs the next one it gets. Later starts find only that one.
-func TestAShardNodeReplacesAStoredActivationItRefuses(t *testing.T) {
+// A journal can hold a refused copy from a version that checked after storing. The start is refused with an error that names the file and the way out, and
+// nothing is installed.
+func TestAShardNodeRefusesToStartWithAStoredActivationItRefuses(t *testing.T) {
 	ctx := context.Background()
 	x := newInstallerFixture(t, q3fixture.Options{Assignment: true})
-	good, bad := refusedShardBundles(x)
+	_, bad := refusedShardBundles(x)
 	for name, b := range bad {
 		db := memorydb.New()
 		q3process.StoreStage(t, db, x.f.Claim, b)
 		x.calls = nil
-		rt := x.process(t, db)
-		require.NoError(t, rt.Recover(ctx), name)
-		epoch, cause := rt.SetAside()
-		require.Equal(t, x.f.Claim.Epoch, epoch, name)
-		require.Error(t, cause, name)
-		require.Zero(t, rt.ActiveEpoch(), name)
-		require.Empty(t, x.calls, name)
-		_, ok, err := rt.StagedBundleAt(ctx, x.f.Claim.Epoch)
-		require.NoError(t, err)
-		require.False(t, ok, "%s: it is not served to others", name)
-		require.Error(t, rt.Activate(ctx, b), "%s: the same copy again", name)
-
-		require.NoError(t, rt.Activate(ctx, good), name)
-		require.Equal(t, x.f.Claim.Epoch, rt.ActiveEpoch(), name)
-		epoch, _ = rt.SetAside()
-		require.Zero(t, epoch, name)
-
-		rt = x.process(t, db)
-		require.NoError(t, rt.Recover(ctx), name)
-		require.Equal(t, x.f.Claim.Epoch, rt.ActiveEpoch(), name)
+		for range 2 {
+			rt := x.process(t, db)
+			err := storedPackageAdvice(rt.Recover(ctx), "/data/q3-journal.db", shardFreshStart)
+			require.ErrorIs(t, err, q3active.ErrStoredRefused, name)
+			require.ErrorContains(t, err, "/data/q3-journal.db", name)
+			require.ErrorContains(t, err, "shard-node restore", name)
+			require.Zero(t, rt.ActiveEpoch(), name)
+			require.Empty(t, x.calls, name)
+		}
 	}
+	other := errors.New("another failure")
+	require.Equal(t, other, storedPackageAdvice(other, "/data/q3-journal.db", rootFreshStart))
+	require.NoError(t, storedPackageAdvice(nil, "/data/q3-journal.db", rootFreshStart))
 }
 
 type fakeAdmitter struct {
