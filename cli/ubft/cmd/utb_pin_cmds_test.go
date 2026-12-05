@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -222,9 +223,15 @@ func TestUTBCompareWritesConfirmationOnlyAfterIndependentAgreement(t *testing.T)
 		require.ErrorContains(t, compare("--source", redirect(), "--source", redirect(), "--expect-id", id), "at least 2")
 		require.NoFileExists(t, path)
 	})
+	fullWidth := strings.Replace(a, "127.0.0.1", "１２７．０．０．１", 1)
+	t.Run("ordinary and full-width spellings of one loopback origin", func(t *testing.T) {
+		require.NotEqual(t, a, fullWidth, "the fixture must listen on IPv4 loopback")
+		require.ErrorContains(t, compare("--source", fullWidth, "--source", a, "--expect-id", id), "1 agreeing source(s)")
+		require.NoFileExists(t, path)
+	})
 
 	before := time.Now().Unix()
-	require.NoError(t, compare("--source", a, "--source", b, "--expect-id", id))
+	require.NoError(t, compare("--source", fullWidth, "--source", b, "--expect-id", id))
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
 	var saved struct {
@@ -446,6 +453,7 @@ func TestCompareCountsASourceOnce(t *testing.T) {
 func TestUTBSourceOriginNormalizesSchemeHostAndPort(t *testing.T) {
 	for _, test := range []struct{ source, want string }{
 		{"http://EXAMPLE.org:080/one", "http://example.org:80"},
+		{"http://Mirror_Internal.example/one", "http://mirror_internal.example:80"},
 		{"https://example.ORG./two", "https://example.org:443"},
 		{"https://example.org:444", "https://example.org:444"},
 		{"https://[2001:0db8::1]:443/api", "https://[2001:db8::1]:443"},

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -99,11 +100,14 @@ func utbSourceOrigin(source string) (string, error) {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		host = ip.Unmap().String()
 	} else {
-		host, err = idna.ToASCII(strings.ToLower(host))
-		if err != nil {
-			return "", fmt.Errorf("invalid source hostname: %w", err)
+		// Match net/http's IDNA lookup for Unicode hostnames and its ASCII fast path.
+		if strings.IndexFunc(host, func(r rune) bool { return r > unicode.MaxASCII }) >= 0 {
+			host, err = idna.Lookup.ToASCII(host)
+			if err != nil {
+				return "", fmt.Errorf("invalid source hostname: %w", err)
+			}
 		}
-		host = strings.TrimSuffix(host, ".")
+		host = strings.TrimSuffix(strings.ToLower(host), ".")
 	}
 	port := u.Port()
 	if port == "" {
