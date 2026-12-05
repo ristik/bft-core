@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +16,10 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-const coverageVersion = 1
+const (
+	coverageVersion = 2
+	coverageRowSize = 32 + 8 + 32 + 1 // parent hash, height, record location hash and format
+)
 
 var ErrHistoryUnknown = errors.New("archive history unknown")
 
@@ -49,6 +53,7 @@ type coverageTip struct {
 type coverageSummary struct {
 	Version int
 	Stamp   [32]byte
+	Legacy  bool
 	Tip     coverageTip
 	Gap     [32]byte
 	Missing uint64
@@ -100,7 +105,35 @@ func indexCoverageRecord(blocks *bolt.Bucket, q Request, rec *Record) (coverageT
 		return tip, err
 	}
 	key := coverageBlockKey(tip.Deploy, q.BlockHash)
-	return tip, blocks.Put(key[:], binary.BigEndian.AppendUint64(tip.Parent[:], tip.Height))
+	return tip, blocks.Put(key[:], coverageRow(tip.Parent, tip.Height, tip.Request, tip.V2))
+}
+
+func coverageRow(parent [32]byte, height uint64, request []byte, v2 bool) []byte {
+	row := make([]byte, coverageRowSize)
+	copy(row, parent[:])
+	binary.BigEndian.PutUint64(row[32:40], height)
+	location := sha256.Sum256(request)
+	copy(row[40:], location[:])
+	if v2 {
+		row[coverageRowSize-1] = 1
+	}
+	return row
+}
+
+func parentLocation(tx *bolt.Tx, s coverageSummary) (string, error) {
+	if s.Missing != 0 || s.Tip.Height <= 1 {
+		return "", nil
+	}
+	key := coverageBlockKey(s.Tip.Deploy, s.Tip.Parent)
+	row := tx.Bucket(coverageBlocks).Get(key[:])
+	if len(row) != coverageRowSize || binary.BigEndian.Uint64(row[32:40]) != s.Tip.Height-1 {
+		return "", ErrHistoryUnknown
+	}
+	name := hex.EncodeToString(row[40 : coverageRowSize-1])
+	if row[coverageRowSize-1] == 1 {
+		name = "v2-" + name
+	}
+	return name, nil
 }
 
 func (tip coverageTip) newerThan(other coverageTip) bool {
@@ -135,7 +168,7 @@ func (s *coverageSummary) extendCoverage(blocks *bolt.Bucket, q Request, hash [3
 		}
 		key := coverageBlockKey(s.Tip.Deploy, hash)
 		row := blocks.Get(key[:])
-		if len(row) != 40 || binary.BigEndian.Uint64(row[32:]) != height {
+		if len(row) != coverageRowSize || binary.BigEndian.Uint64(row[32:40]) != height {
 			s.Gap, s.Missing = hash, height
 			return
 		}
@@ -188,14 +221,14 @@ func makeCoverageBuckets(tx *bolt.Tx) error {
 	return err
 }
 
-func readCoverageSummary(tx *bolt.Tx, stamp [32]byte) (coverageSummary, error) {
+func readCoverageSummary(tx *bolt.Tx) (coverageSummary, error) {
 	var s coverageSummary
 	m := tx.Bucket(coverageMeta)
 	if m == nil || m.Get(coverageDirty) != nil || tx.Bucket(coverageBlocks) == nil {
 		return s, ErrHistoryUnknown
 	}
 	data := m.Get(coverageState)
-	if len(data) > 2*MaxRequestBytes || json.Unmarshal(data, &s) != nil || s.Version != coverageVersion || s.Stamp != stamp {
+	if len(data) > 2*MaxRequestBytes || json.Unmarshal(data, &s) != nil || s.Version != coverageVersion {
 		return coverageSummary{}, ErrHistoryUnknown
 	}
 	return s, nil

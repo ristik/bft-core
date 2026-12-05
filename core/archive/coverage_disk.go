@@ -45,11 +45,17 @@ func lockCoverage(dir string, exclusive bool) (func(), error) {
 	return func() { _ = f.Close() }, nil
 }
 
+type archiveStamp struct {
+	hash   [32]byte
+	legacy bool
+}
+
 // coverageStamp detects a copied archive or an unindexed change to the set of
-// immutable records (including removal by a retention tool). Only the root and
-// fixed fan-out are checked; staging and index changes are below their own dirs.
-func coverageStamp(dir string) ([32]byte, error) {
-	var zero [32]byte
+// immutable records. Packed records change their fan-out directory on removal.
+// A legacy record's manifest and chunks live one level below the root, so those
+// directories must also contribute to the stamp until packed migration removes them.
+func coverageStamp(dir string, checkLegacy bool) (archiveStamp, error) {
+	var stamp archiveStamp
 	h := sha256.New()
 	add := func(path string) error {
 		var st unix.Stat_t
@@ -76,18 +82,35 @@ func coverageStamp(dir string) ([32]byte, error) {
 		return nil
 	}
 	if err := add(dir); err != nil {
-		return zero, err
+		return stamp, err
 	}
 	root := filepath.Join(dir, recordDir)
 	if err := add(root); err != nil {
-		return zero, err
+		return stamp, err
 	}
 	for i := 0; i < 256; i++ {
 		if err := add(filepath.Join(root, fmt.Sprintf("%02x", i))); err != nil {
-			return zero, err
+			return stamp, err
 		}
 	}
-	return [32]byte(h.Sum(nil)), nil
+	if checkLegacy {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return stamp, err
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() || !recordName(entry.Name(), false) {
+				continue
+			}
+			stamp.legacy = true
+			_, _ = h.Write([]byte(entry.Name()))
+			if err := add(filepath.Join(dir, entry.Name())); err != nil {
+				return stamp, err
+			}
+		}
+	}
+	stamp.hash = [32]byte(h.Sum(nil))
+	return stamp, nil
 }
 
 func openCoverage(path string, readOnly bool) (*bolt.DB, error) {
@@ -109,11 +132,11 @@ func (w *coverageWrite) finish(dir string, items []staged) error {
 	if w == nil {
 		return nil
 	}
-	stamp, err := coverageStamp(dir)
+	stamp, err := coverageStamp(dir, false)
 	if err != nil {
 		return err
 	}
-	w.summary.Stamp = stamp
+	w.summary.Stamp = stamp.hash
 	return w.db.Update(func(tx *bolt.Tx) error {
 		if err := updateCoverage(tx, &w.summary, items); err != nil {
 			return err
@@ -147,7 +170,7 @@ func (s *Store) beginCoverageWrite() (*coverageWrite, error) {
 		if err != nil {
 			return nil, err
 		}
-		stamp, err := coverageStamp(s.dir)
+		stamp, err := coverageStamp(s.dir, false)
 		if err != nil {
 			_ = db.Close()
 			return nil, err
@@ -156,7 +179,7 @@ func (s *Store) beginCoverageWrite() (*coverageWrite, error) {
 			if err := makeCoverageBuckets(tx); err != nil {
 				return err
 			}
-			return writeCoverageSummary(tx, coverageSummary{Version: coverageVersion, Stamp: stamp})
+			return writeCoverageSummary(tx, coverageSummary{Version: coverageVersion, Stamp: stamp.hash})
 		})
 		if err := errors.Join(writeErr, db.Close()); err != nil {
 			return nil, err
@@ -165,10 +188,6 @@ func (s *Store) beginCoverageWrite() (*coverageWrite, error) {
 			return nil, err
 		}
 	default:
-		return nil, err
-	}
-	stamp, err := coverageStamp(s.dir)
-	if err != nil {
 		return nil, err
 	}
 	db, err := openCoverage(path, false)
@@ -181,9 +200,21 @@ func (s *Store) beginCoverageWrite() (*coverageWrite, error) {
 	w := &coverageWrite{db: db}
 	err = db.Update(func(tx *bolt.Tx) error {
 		var err error
-		w.summary, err = readCoverageSummary(tx, stamp)
+		w.summary, err = readCoverageSummary(tx)
 		if err != nil {
 			return err
+		}
+		// During legacy migration, let changes invalidate the index. Only
+		// export traverses the old directories, never a record publication.
+		if w.summary.Legacy {
+			return ErrHistoryUnknown
+		}
+		stamp, err := coverageStamp(s.dir, false)
+		if err != nil {
+			return err
+		}
+		if stamp.hash != w.summary.Stamp {
+			return ErrHistoryUnknown
 		}
 		return tx.Bucket(coverageMeta).Put(coverageDirty, []byte{1})
 	})
@@ -199,7 +230,9 @@ func (s *Store) beginCoverageWrite() (*coverageWrite, error) {
 
 // ReadCoverage reads the index, positive partial-history mark and exact tip
 // record under the same directory lock. Missing, stale or copied index state is
-// unknown until RebuildCoverage verifies the archive at its current location.
+// unknown until the archive is checked at its current location. The index is
+// trusted local operator data: hand edits can advertise unavailable history.
+// Seed consumers independently authenticate the checkpoint.
 func ReadCoverage(dir string) (CoverageView, error) {
 	return readCoverage(dir, readNamed)
 }
@@ -219,17 +252,29 @@ func readCoverage(dir string, readRecord func(string, Request, bool, string) (*R
 		return view, fmt.Errorf("%w: %v", ErrHistoryUnknown, err)
 	}
 	defer db.Close()
-	stamp, err := coverageStamp(dir)
-	if err != nil {
-		return view, err
-	}
+	return indexedCoverageView(dir, db, readRecord)
+}
+
+func indexedCoverageView(dir string, db *bolt.DB, readRecord func(string, Request, bool, string) (*Record, error)) (CoverageView, error) {
+	var view CoverageView
 	var s coverageSummary
+	var parent string
 	if err := db.View(func(tx *bolt.Tx) error {
 		var err error
-		s, err = readCoverageSummary(tx, stamp)
+		if s, err = readCoverageSummary(tx); err != nil {
+			return err
+		}
+		parent, err = parentLocation(tx, s)
 		return err
 	}); err != nil {
 		return view, err
+	}
+	stamp, err := coverageStamp(dir, s.Legacy)
+	if err != nil {
+		return view, err
+	}
+	if stamp.hash != s.Stamp {
+		return view, ErrHistoryUnknown
 	}
 	if len(s.Tip.Request) == 0 {
 		return view, ErrUnavailable
@@ -244,44 +289,84 @@ func readCoverage(dir string, readRecord func(string, Request, bool, string) (*R
 	}
 	rec, err := readRecord(dir, q, s.Tip.V2, name)
 	if err != nil {
-		return view, fmt.Errorf("%w: reading the indexed tip: %v", ErrHistoryUnknown, err)
+		return view, coverageReadError("tip", err)
 	}
 	if err := verifyIndexedTip(s, q, rec); err != nil {
 		return view, err
 	}
-	if after, err := coverageStamp(dir); err != nil || after != stamp {
+	if parent != "" {
+		if err := checkCoverageParent(dir, s.Tip, parent, readRecord); err != nil {
+			return view, err
+		}
+	}
+	after, err := coverageStamp(dir, s.Legacy)
+	if err != nil {
+		return view, err
+	}
+	if after != stamp {
 		return view, fmt.Errorf("%w: archive changed during the read", ErrHistoryUnknown)
 	}
 	return CoverageView{Request: q, Record: rec, Missing: s.Missing}, nil
+}
+
+// Sample the immediate ancestor of a complete indexed tip. It costs one whole
+// record read and catches damage in place even when the directory stamp holds.
+func checkCoverageParent(dir string, tip coverageTip, name string, readRecord func(string, Request, bool, string) (*Record, error)) error {
+	q, v2, packedErr := StoredRequest(dir, filepath.Join(recordDir, shardOf(name), name))
+	if packedErr != nil {
+		var legacyErr error
+		q, v2, legacyErr = StoredRequest(dir, name)
+		if legacyErr != nil {
+			if !missingOrMalformed(packedErr) {
+				return coverageReadError("parent", packedErr)
+			}
+			return coverageReadError("parent", legacyErr)
+		}
+	}
+	rec, err := readRecord(dir, q, v2, name)
+	if err != nil {
+		return coverageReadError("parent", err)
+	}
+	parent, err := describeCoverageRecord(q, rec)
+	if err != nil || q.BlockHash != tip.Parent || parent.Height != tip.Height-1 || parent.Deploy != tip.Deploy {
+		return fmt.Errorf("%w: indexed parent does not match the stored record", ErrHistoryUnknown)
+	}
+	return nil
+}
+
+func coverageReadError(which string, err error) error {
+	// A visibly absent or malformed record can be reclassified. An I/O error
+	// leaves the on-disk classification unchanged so the next read can retry.
+	if missingOrMalformed(err) {
+		return fmt.Errorf("%w: reading the indexed %s: %v", ErrHistoryUnknown, which, err)
+	}
+	return fmt.Errorf("reading the indexed %s: %w", which, err)
 }
 
 // RebuildCoverage verifies the immutable records once. It does not hold a lock
 // during the scan. Publication takes the lock and refuses a changed source, so
 // a slow migration cannot block archive writers or qualify a mixed snapshot.
 func RebuildCoverage(dir string) error {
+	return rebuildCoverage(dir, ReadStored)
+}
+
+func rebuildCoverage(dir string, readStored func(string, string) (Request, *Record, error)) error {
 	stamp, err := startCoverageRebuild(dir)
 	if err != nil {
 		return err
 	}
 	path := coveragePath(dir)
-	tmp, err := os.CreateTemp(filepath.Dir(path), "rebuild-*")
+	tmpPath, err := buildCoverageFile(dir, filepath.Dir(path), stamp, readStored)
 	if err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := buildCoverage(dir, tmpPath, stamp); err != nil {
-		return err
-	}
 	unlock, err := lockCoverage(dir, true)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if now, err := coverageStamp(dir); err != nil || now != stamp {
+	if now, err := coverageStamp(dir, true); err != nil || now != stamp {
 		return fmt.Errorf("%w: archive changed during coverage rebuild", ErrHistoryUnknown)
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
@@ -290,22 +375,67 @@ func RebuildCoverage(dir string) error {
 	return syncDir(filepath.Dir(path))
 }
 
-func startCoverageRebuild(dir string) ([32]byte, error) {
+// ScanCoverage verifies a stable archive view with a private temporary index
+// outside the archive. It is the fallback when the source cannot be written.
+func ScanCoverage(dir string) (CoverageView, error) {
+	var view CoverageView
+	unlock, err := lockCoverage(dir, false)
+	if err != nil {
+		return view, err
+	}
+	defer unlock()
+	if view.Partial, err = PartialHistory(dir); err != nil || view.Partial {
+		return view, err
+	}
+	stamp, err := coverageStamp(dir, true)
+	if err != nil {
+		return view, err
+	}
+	path, err := buildCoverageFile(dir, "", stamp, ReadStored)
+	if err != nil {
+		return view, err
+	}
+	defer os.Remove(path)
+	db, err := openCoverage(path, true)
+	if err != nil {
+		return view, err
+	}
+	defer db.Close()
+	return indexedCoverageView(dir, db, readNamed)
+}
+
+func buildCoverageFile(dir, tempDir string, stamp archiveStamp, readStored func(string, string) (Request, *Record, error)) (string, error) {
+	tmp, err := os.CreateTemp(tempDir, "archive-coverage-*")
+	if err != nil {
+		return "", err
+	}
+	path := tmp.Name()
+	if err = tmp.Close(); err == nil {
+		err = buildCoverage(dir, path, stamp, readStored)
+	}
+	if err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+func startCoverageRebuild(dir string) (archiveStamp, error) {
 	unlock, err := lockCoverage(dir, true)
 	if err != nil {
-		return [32]byte{}, err
+		return archiveStamp{}, err
 	}
 	defer unlock()
 	if err := os.MkdirAll(filepath.Dir(coveragePath(dir)), 0700); err != nil {
-		return [32]byte{}, err
+		return archiveStamp{}, err
 	}
 	if err := syncDir(dir); err != nil {
-		return [32]byte{}, err
+		return archiveStamp{}, err
 	}
-	return coverageStamp(dir)
+	return coverageStamp(dir, true)
 }
 
-func buildCoverage(dir, path string, stamp [32]byte) (err error) {
+func buildCoverage(dir, path string, stamp archiveStamp, readStored func(string, string) (Request, *Record, error)) (err error) {
 	db, err := openCoverage(path, false)
 	if err != nil {
 		return err
@@ -316,14 +446,17 @@ func buildCoverage(dir, path string, stamp [32]byte) (err error) {
 	if err := db.Update(makeCoverageBuckets); err != nil {
 		return err
 	}
-	s := coverageSummary{Version: coverageVersion, Stamp: stamp}
+	s := coverageSummary{Version: coverageVersion, Stamp: stamp.hash, Legacy: stamp.legacy}
 	err = StoredNames(dir, 1024, func(names []string) error {
 		return db.Update(func(tx *bolt.Tx) error {
 			blocks := tx.Bucket(coverageBlocks)
 			for _, name := range names {
-				q, rec, err := ReadStored(dir, name)
+				q, rec, err := readStored(dir, name)
 				if err != nil {
-					continue
+					if missingOrMalformed(err) {
+						continue
+					}
+					return fmt.Errorf("reading archive record %s: %w", name, err)
 				}
 				tip, err := indexCoverageRecord(blocks, q, rec)
 				if err != nil {

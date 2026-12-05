@@ -75,9 +75,14 @@ ubft seed import --dir ./seed --home $UBFT_HOME --utb-genesis utb-genesis.cbor -
 ```
 
 The archive must hold every block from 1 to its newest certified one. `seed export` reads the coverage index and the exact tip record from the
-same archive view. For an older archive, a copy, or an interrupted index write, export rebuilds the index once by checking the stored records
-and following the certified tip's parent hashes to the deployment's genesis. A gap or a rebuild that could not obtain a consistent view
-returns `history unknown`. A copy that is still receiving changes may need a quiet window for the rebuild to complete.
+same archive view. It also opens the tip's immediate ancestor when the index reports complete history. For an older archive, a copy, or an
+interrupted index write, export checks the stored records and follows the certified tip's parent hashes to the deployment's genesis. It saves
+the rebuilt index on writable archives. On a read-only archive it verifies the records using temporary storage outside the source. A gap or
+an inconsistent view returns `history unknown`. A copy that is still receiving changes may need a quiet window for the rebuild to complete.
+
+The index is trusted local operator data, like the archive files. Hand edits can make a seed advertise history the source cannot serve.
+Consumers independently verify the seed's checkpoint, and serving a record still requires its bytes. Coordinate archive maintenance with
+the node's locking protocol, or stop writers and rebuild the index after external changes.
 
 `seed export` takes the history from the root's **isolated bundle listener**: start the root with `--utb-bundle-address 127.0.0.1:PORT` (with
 `--utb-genesis`; off by default). It serves one read-only route, `GET /api/v1/utb/bundle`, never the operator RPC (which stays private): the encoded history

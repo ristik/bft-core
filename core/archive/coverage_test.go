@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -67,7 +68,13 @@ func requireIndexedTip(t *testing.T, dir string, tip Request, missing uint64) {
 	require.NoError(t, err)
 	require.Equal(t, tip, view.Request)
 	require.Equal(t, missing, view.Missing)
-	require.Equal(t, 1, reads, "the exporter opens only the indexed tip")
+	var header gethtypes.Header
+	require.NoError(t, rlp.DecodeBytes(view.Record.Header, &header))
+	want := 1
+	if missing == 0 && header.Number.Uint64() > 1 {
+		want++
+	}
+	require.Equal(t, want, reads, "the exporter opens only the tip and, for full history, its immediate parent")
 }
 
 func TestCoverageTracksGapsAndInterruptedPublication(t *testing.T) {
@@ -181,8 +188,72 @@ func TestCoverageIndexedReadOfLargeArchive(t *testing.T) {
 	requireIndexedTip(t, dir, tip, 0)
 }
 
+func TestCoverageSamplesAnAncestorEvenWhenTheStampMatches(t *testing.T) {
+	dir := t.TempDir()
+	base, _ := fixture()
+	one, r1 := coverageFixture(t, 1, base.Context.EVMGenesisHash)
+	two, r2 := coverageFixture(t, 2, one.BlockHash)
+	writePackedCoverageFixture(t, dir, one, r1)
+	writePackedCoverageFixture(t, dir, two, r2)
+	require.NoError(t, RebuildCoverage(dir))
+	before, err := coverageStamp(dir, false)
+	require.NoError(t, err)
+	name, err := location(one, HasReceiptList(r1))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(packedPath(dir, name), []byte("damaged in place"), 0600))
+	after, err := coverageStamp(dir, false)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "the stamp only covers directory changes")
+	_, err = ReadCoverage(dir)
+	require.ErrorIs(t, err, ErrHistoryUnknown)
+	require.NoError(t, RebuildCoverage(dir))
+	requireIndexedTip(t, dir, two, 1)
+}
+
+func TestCoverageRebuildRetriesAnIOErrorWithoutPublishing(t *testing.T) {
+	for _, failedHeight := range []uint64{1, 2} {
+		t.Run(strconv.FormatUint(failedHeight, 10), func(t *testing.T) {
+			dir := t.TempDir()
+			base, _ := fixture()
+			one, r1 := coverageFixture(t, 1, base.Context.EVMGenesisHash)
+			two, r2 := coverageFixture(t, 2, one.BlockHash)
+			writePackedCoverageFixture(t, dir, one, r1)
+			writePackedCoverageFixture(t, dir, two, r2)
+			failing := map[uint64]Request{1: one, 2: two}[failedHeight]
+			err := rebuildCoverage(dir, func(dir, name string) (Request, *Record, error) {
+				q, rec, err := ReadStored(dir, name)
+				if q.BlockHash == failing.BlockHash && err == nil {
+					return q, nil, &os.PathError{Op: "read", Path: name, Err: syscall.EIO}
+				}
+				return q, rec, err
+			})
+			require.ErrorIs(t, err, syscall.EIO)
+			require.NoFileExists(t, coveragePath(dir))
+			require.NoError(t, RebuildCoverage(dir))
+			requireIndexedTip(t, dir, two, 0)
+		})
+	}
+}
+
+func TestStoredReaderPreservesIOErrors(t *testing.T) {
+	dir := t.TempDir()
+	base, _ := fixture()
+	q, rec := coverageFixture(t, 1, base.Context.EVMGenesisHash)
+	writePackedCoverageFixture(t, dir, q, rec)
+	name, err := location(q, HasReceiptList(rec))
+	require.NoError(t, err)
+	path := packedPath(dir, name)
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Symlink(name, path))
+	_, _, err = ReadStored(dir, filepath.Join(recordDir, shardOf(name), name))
+	require.ErrorIs(t, err, syscall.ELOOP)
+	_, err = readNamed(dir, q, HasReceiptList(rec), name)
+	require.ErrorIs(t, err, syscall.ELOOP)
+	require.ErrorIs(t, RebuildCoverage(dir), syscall.ELOOP)
+}
+
 // ARCHIVE_COVERAGE_INDEX_ROWS profiles indexed lookup at mainnet scale without
-// materializing millions of record bodies. The ordinary regression above creates
+// materializing millions of record bodies. Only its tip and sampled parent are physical. The ordinary regression above creates
 // actual archive files and rebuilds the index from them.
 func TestCoverageMainnetIndexReadCount(t *testing.T) {
 	n, _ := strconv.ParseUint(os.Getenv("ARCHIVE_COVERAGE_INDEX_ROWS"), 10, 64)
@@ -194,7 +265,14 @@ func TestCoverageMainnetIndexReadCount(t *testing.T) {
 		binary.BigEndian.PutUint64(hash[24:], height)
 		return hash
 	}
-	tip, rec := coverageFixture(t, n, blockHash(n-1))
+	base, _ := fixture()
+	parentOfSample := blockHash(n - 2)
+	if n == 2 {
+		parentOfSample = base.Context.EVMGenesisHash
+	}
+	sample, sampleRecord := coverageFixture(t, n-1, parentOfSample)
+	writePackedCoverageFixture(t, dir, sample, sampleRecord)
+	tip, rec := coverageFixture(t, n, sample.BlockHash)
 	writePackedCoverageFixture(t, dir, tip, rec)
 	stamp, err := startCoverageRebuild(dir)
 	require.NoError(t, err)
@@ -203,8 +281,8 @@ func TestCoverageMainnetIndexReadCount(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	require.NoError(t, db.Update(makeCoverageBuckets))
 	deploy := deploymentKey(tip)
-	for low := uint64(1); low < n; low += 16384 {
-		high := min(low+16384, n)
+	for low := uint64(1); low < n-1; low += 16384 {
+		high := min(low+16384, n-1)
 		require.NoError(t, db.Update(func(tx *bolt.Tx) error {
 			b := tx.Bucket(coverageBlocks)
 			b.FillPercent = 0.9
@@ -214,7 +292,7 @@ func TestCoverageMainnetIndexReadCount(t *testing.T) {
 					parent = tip.Context.EVMGenesisHash
 				}
 				key := coverageBlockKey(deploy, blockHash(i))
-				if err := b.Put(key[:], binary.BigEndian.AppendUint64(parent[:], i)); err != nil {
+				if err := b.Put(key[:], coverageRow(parent, i, nil, false)); err != nil {
 					return err
 				}
 			}
@@ -222,9 +300,12 @@ func TestCoverageMainnetIndexReadCount(t *testing.T) {
 		}))
 	}
 	require.NoError(t, db.Update(func(tx *bolt.Tx) error {
-		s := coverageSummary{Version: coverageVersion, Stamp: stamp}
+		s := coverageSummary{Version: coverageVersion, Stamp: stamp.hash}
 		var err error
 		b := tx.Bucket(coverageBlocks)
+		if _, err := indexCoverageRecord(b, sample, sampleRecord); err != nil {
+			return err
+		}
 		s.Tip, err = indexCoverageRecord(b, tip, rec)
 		if err != nil {
 			return err
@@ -235,5 +316,5 @@ func TestCoverageMainnetIndexReadCount(t *testing.T) {
 	require.NoError(t, db.Close())
 	begin := time.Now()
 	requireIndexedTip(t, dir, tip, 0)
-	t.Logf("%d index rows, one archive record read in %s", n, time.Since(begin))
+	t.Logf("%d index rows, two archive records read in %s", n, time.Since(begin))
 }

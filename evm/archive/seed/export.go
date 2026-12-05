@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
@@ -54,14 +55,18 @@ type ArchiveTip struct {
 
 // ScanArchiveTip reads the newest certified record and its coverage from one
 // checked archive view. The selected record is authenticated by Verify before
-// a seed leaves. An old or copied index must be rebuilt before it can qualify.
+// a seed leaves. An old or copied index requires a verified scan.
 func ScanArchiveTip(dir string) (*ArchiveTip, error) {
 	view, err := archive.ReadCoverage(dir)
 	if errors.Is(err, archive.ErrHistoryUnknown) {
-		if err := archive.RebuildCoverage(dir); err != nil {
-			return nil, refuse("history unknown: rebuilding archive coverage: %v", err)
+		switch rebuildErr := archive.RebuildCoverage(dir); {
+		case rebuildErr == nil:
+			view, err = archive.ReadCoverage(dir)
+		case errors.Is(rebuildErr, syscall.EROFS), errors.Is(rebuildErr, os.ErrPermission):
+			view, err = archive.ScanCoverage(dir)
+		default:
+			return nil, refuse("history unknown: rebuilding archive coverage: %v", rebuildErr)
 		}
-		view, err = archive.ReadCoverage(dir)
 	}
 	if errors.Is(err, archive.ErrUnavailable) {
 		return nil, refuse("the archive holds no certified record")

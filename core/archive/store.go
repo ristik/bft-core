@@ -247,7 +247,10 @@ func readBounded(path string, limit int64) ([]byte, error) {
 		return nil, ErrCorrupt
 	}
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || int64(len(b)) > limit {
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
 		return nil, ErrCorrupt
 	}
 	return b, nil

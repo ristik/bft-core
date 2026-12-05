@@ -125,7 +125,8 @@ func TestExportNeedsEveryBlockOfAnUnmarkedArchive(t *testing.T) {
 	require.ErrorContains(t, err, "started from a certified base", "a marked archive exports nothing, whatever it holds")
 }
 
-func TestExportRebuildsAFullLegacyArchive(t *testing.T) {
+func fullLegacyArchive(t *testing.T) (*exportFixture, ExportInput, string) {
+	t.Helper()
 	f := newExportFixture(t)
 	first := f.first()
 	f.put(t, first)
@@ -137,11 +138,16 @@ func TestExportRebuildsAFullLegacyArchive(t *testing.T) {
 	require.NoError(t, err)
 	in := f.in
 	in.ArchiveDir = t.TempDir()
-	_, err = archivetest.WriteDirectoryLayout(in.ArchiveDir, q, previous, false)
+	name, err := archivetest.WriteDirectoryLayout(in.ArchiveDir, q, previous, false)
 	require.NoError(t, err)
 	_, err = archivetest.WriteDirectoryLayout(in.ArchiveDir, f.request, f.record, false)
 	require.NoError(t, err)
-	_, err = archive.ReadCoverage(in.ArchiveDir)
+	return f, in, filepath.Join(in.ArchiveDir, name)
+}
+
+func TestExportRebuildsAFullLegacyArchive(t *testing.T) {
+	f, in, first := fullLegacyArchive(t)
+	_, err := archive.ReadCoverage(in.ArchiveDir)
 	require.ErrorIs(t, err, archive.ErrHistoryUnknown)
 	_, err = Export(in, filepath.Join(f.dir, "legacy-seed"), false)
 	require.NoError(t, err)
@@ -149,6 +155,31 @@ func TestExportRebuildsAFullLegacyArchive(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, f.request, view.Request)
 	require.Zero(t, view.Missing)
+
+	chunks, err := filepath.Glob(filepath.Join(first, "*.chunk"))
+	require.NoError(t, err)
+	require.NotEmpty(t, chunks)
+	require.NoError(t, os.Remove(chunks[0]))
+	_, err = archive.ReadCoverage(in.ArchiveDir)
+	require.ErrorIs(t, err, archive.ErrHistoryUnknown, "a legacy record directory participates in the stamp")
+	out := filepath.Join(f.dir, "after-chunk-loss")
+	_, err = Export(in, out, false)
+	require.ErrorContains(t, err, "no valid record of block 1")
+	require.NoDirExists(t, out)
+}
+
+func TestExportFromAReadOnlyLegacyArchive(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires an unprivileged user to verify read-only archive access")
+	}
+	f, in, _ := fullLegacyArchive(t)
+	require.NoError(t, os.Chmod(in.ArchiveDir, 0500))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(in.ArchiveDir, 0700)) })
+	out := filepath.Join(f.dir, "read-only-seed")
+	_, err := Export(in, out, false)
+	require.NoError(t, err)
+	require.DirExists(t, out)
+	require.NoDirExists(t, filepath.Join(in.ArchiveDir, ".coverage"))
 }
 
 // The evidence for a start at the seed's block comes from the same archive record as the seed, and an export that fails leaves no evidence behind.
