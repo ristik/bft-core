@@ -315,6 +315,12 @@ func (h *RequestHistory) derive(hist *q3format.History, last *storage.RequestAct
 	if err != nil {
 		return e, nil, errors.Join(ErrRequestHistory, err)
 	}
+	// ruling 4 of #1511: in protocol revision 4 a candidate never replaces another shard's validators itself (q3format.SuccessorRoster refuses it
+	// at the plan, the Prepare, the Freeze and the history, so a verified history never reaches this); a registry handoff's kind 6 and 8 changes are
+	// derived on their own path below
+	if cfg, ok := e.Config(); ok && cfg.Derived() && len(c.Changes) != 0 {
+		return e, nil, fmt.Errorf("%w: epoch %d: %w", ErrRequestHistory, epoch, q3format.ErrDirectShardChange)
+	}
 	for _, ch := range c.Changes {
 		if ch.Kind != assignment.ChangeReplaceShardValidators {
 			return e, nil, errors.Join(ErrRequestHistory, assignment.ErrUnsupportedChange)
