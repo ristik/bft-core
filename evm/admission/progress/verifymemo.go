@@ -61,8 +61,8 @@ func (m *verifyMemo) gen() uint64 {
 // may call it too. (Correctness does not depend on that: the memo key contains the trust base's content and the configuration hash, so a changed one misses.)
 func (s *Store) ResetVerificationMemo() { s.vm.reset() }
 
-// memoContext is c with the store's memo attached: used only by the progress and journal loads. Every other verification, including every one a writer
-// makes before it signs or commits, runs without it.
+// memoContext is c with the store's memo attached for progress and journal loads and frontier pruning.
+// Verifications before signing or admitting new records run without it.
 func (s *Store) memoContext(c Context) Context {
 	c.Observation.VerifyMemo = &s.vm
 	return c
