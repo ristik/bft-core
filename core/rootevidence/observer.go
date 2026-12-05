@@ -108,9 +108,29 @@ func (o *Observer) LogStats(ctx context.Context, interval time.Duration) {
 	if o == nil {
 		return
 	}
+	var previous budgetSample
+	if used, err := o.journal.Used(); err == nil {
+		previous = budgetSample{used: used, at: time.Now()}
+	}
+	var warnedAt time.Time
 	emit := func() {
+		logCtx := context.WithoutCancel(ctx)
 		s := o.Stats()
-		o.log.InfoContext(context.WithoutCancel(ctx), "evidence observer stats", "kept", s.Kept, "rejected", s.Rejected, "dropped", s.Dropped, "failed", s.Failed, "healthy", o.Healthy())
+		used, err := o.journal.Used()
+		o.log.InfoContext(logCtx, "evidence observer stats", "kept", s.Kept, "rejected", s.Rejected, "dropped", s.Dropped, "failed", s.Failed, "healthy", o.Healthy())
+		if err != nil {
+			o.log.WarnContext(logCtx, "evidence journal usage unavailable", "err", err)
+			return
+		}
+		current := budgetSample{used: used, at: time.Now()}
+		budget := o.journal.budget
+		if used < budget-budget/5 {
+			warnedAt = time.Time{}
+		} else if warnedAt.IsZero() || current.at.Sub(warnedAt) >= time.Minute {
+			o.warnBudget(logCtx, previous, current)
+			warnedAt = current.at
+		}
+		previous = current
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -123,4 +143,23 @@ func (o *Observer) LogStats(ctx context.Context, interval time.Duration) {
 			emit()
 		}
 	}
+}
+
+type budgetSample struct {
+	used uint64
+	at   time.Time
+}
+
+func (o *Observer) warnBudget(ctx context.Context, previous, current budgetSample) {
+	budget := o.journal.budget
+	remaining := budget - min(current.used, budget)
+	fields := []any{"usedBytes", current.used, "budgetBytes", budget, "remainingBytes", remaining}
+	if remaining == 0 {
+		fields = append(fields, "estimatedSecondsRemaining", float64(0))
+	} else if elapsed := current.at.Sub(previous.at); !previous.at.IsZero() && elapsed > 0 && current.used > previous.used {
+		fields = append(fields, "estimatedSecondsRemaining", elapsed.Seconds()*float64(remaining)/float64(current.used-previous.used))
+	} else {
+		fields = append(fields, "estimate", "unknown until usage grows between samples")
+	}
+	o.log.WarnContext(ctx, "evidence journal at or above 80% of its budget", fields...)
 }

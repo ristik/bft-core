@@ -86,6 +86,7 @@ type (
 		UTBGenesisID             string // its EntryID, the pin
 		UTBEntriesDBFile         string
 		EvidenceJournalFile      string // the root vote evidence journal (S3); empty disables the observer
+		EvidenceJournalBudget    uint64
 		UTBCaptureUCResp         string // lane diagnostics: write each distinct version 2 certification response that carries entries here, before it is sent
 		HandoffProfile           bool
 		InstallHandoffEpoch      uint64
@@ -212,6 +213,8 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 		fmt.Sprintf("UTB finalized entries database (default: %s)", filepath.Join("$UBFT_HOME", rootUTBEntriesDBFileName)))
 	cmd.Flags().StringVar(&flags.EvidenceJournalFile, "evidence-journal", "",
 		"enable the root vote evidence observer (S3): the journal database file; it observes signed votes before the consensus filters and never affects consensus")
+	cmd.Flags().Uint64Var(&flags.EvidenceJournalBudget, "evidence-journal-budget-bytes", rootevidence.DefaultBudget,
+		"maximum encoded observation bytes for --evidence-journal (zero selects the default)")
 	cmd.Flags().StringVar(&flags.TrustHistoryDBFile, "trust-history-db", "",
 		fmt.Sprintf("profile-2 trust history database (default: %s)", filepath.Join("$UBFT_HOME", rootTrustHistoryDBFileName)))
 
@@ -473,7 +476,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 			return fmt.Errorf("evidence journal: %w", dbErr)
 		}
 		defer evidenceDB.Close()
-		journal, dbErr := rootevidence.NewJournal(evidenceDB, 0)
+		journal, dbErr := rootevidence.NewJournal(evidenceDB, flags.EvidenceJournalBudget)
 		if dbErr != nil {
 			return fmt.Errorf("evidence journal: %w", dbErr)
 		}
