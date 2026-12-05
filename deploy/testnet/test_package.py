@@ -448,6 +448,39 @@ class UtbProfile(unittest.TestCase):
                     verify.assert_called_once_with(native, check=True, stdin=subprocess.DEVNULL, timeout=30)
                 launch.assert_not_called()
 
+    def test_revision4_install_validates_a_reused_override_before_the_first_stop(self):
+        import rehearse
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'tn-fixture'
+            work = path / 'network' / 'handoff'
+            work.mkdir(parents=True)
+            (work / 'v3-body-id.txt').write_text('ab' * 32)
+            pin = '0x' + '7' * 64
+            manifest = {'utb': {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}}
+            (path / 'network' / utb_protocol.MANIFEST).write_text(json.dumps({'derived': {
+                'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
+            ids = {'root': ['r1', 'r2'], 'evm': ['s1', 's2']}
+            compose = generate.topology(path, 2, ids, self.images, 'captcha', utb=self.PIN, utb_protocol_pin=pin)
+            (path / 'compose.yaml').write_text(json.dumps(compose))
+            stale = path / 'compose.install-epoch-2.json'
+            install = handoff.install_override(compose, 2)
+            entry = install['services']['root2']['entrypoint']
+            entry[entry.index(utb_protocol.NODE_FLAG) + 1] = self.PIN
+            stale.write_text(json.dumps(install))
+            for name, spec in json.loads(stale.read_text())['services'].items():
+                compose['services'][name].update(spec)
+
+            r = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
+            r.gen, r.manifest, r.n, r.target, r.joiners = path, manifest, 2, 2, set()
+            r.say = lambda _: None
+            with patch.object(r, 'switched_roots', return_value=set()), patch.object(r, 'root_epoch', return_value=1), \
+                    patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps(compose))) as launch:
+                with self.assertRaisesRegex(ValueError, 'root2: mixed or missing'):
+                    r.pos_install()
+            launch.assert_called_once_with(['docker', 'compose', '-f', str(path / 'compose.yaml'), '-f', str(stale),
+                                            'config', '--format', 'json'], check=True, stdin=subprocess.DEVNULL, text=True, capture_output=True)
+
     def test_reset_retains_revision4_and_refuses_an_older_binary_before_teardown(self):
         import os
 
@@ -4750,6 +4783,7 @@ class PosInstallAfterAnInProcessSwitch(unittest.TestCase):
         class Fake(rehearse.Rehearsal):
             def __init__(self):
                 self.n, self.gen, self.target, self.joiners = len(statuses), gen, 2, set()
+                self.manifest = {}
             def say(self, *a): pass
             def expect(self, ok, what, detail=''):
                 if not ok: raise rehearse.Failure(what)
@@ -4758,7 +4792,8 @@ class PosInstallAfterAnInProcessSwitch(unittest.TestCase):
             if 'stop' in cmd:
                 restarted.append(cmd[-1])
                 raise self.Stop()   # the restarts are not under test
-            return unittest.mock.Mock(returncode=0, stderr='', stdout='')
+            services = {f'root{i}': {'entrypoint': ['ubft', 'root-node', 'run', handoff.FLAG, '2']} for i in statuses}
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({'services': services}))
         with unittest.mock.patch.object(handoff_ops, 'DockerTransport', lambda gen: Transport()), \
                 unittest.mock.patch.object(handoff_ops, 'load_compose', return_value={'services': {}}), \
                 unittest.mock.patch.object(handoff_ops, 'compose_files', return_value=[]), \

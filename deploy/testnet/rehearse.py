@@ -314,11 +314,13 @@ class Rehearsal:
         self.results.append((name, 'PASS', ''))
 
     # --- docker and RPC --------------------------------------------------------------------------------------------------------
-    def check_compose_protocol(self):
+    def check_compose_protocol(self, compose=None):
         utb = self.manifest.get('utb') or {}
         network = self.gen / 'network'
         pin = utb_protocol.generation_pin(network, utb)
-        utb_protocol.check_compose(handoff_ops.load_compose(self.gen), pin, self.n)
+        if compose is None:
+            compose = handoff_ops.load_compose(self.gen)
+        utb_protocol.check_compose(compose, pin, self.n)
         if utb_protocol.generation_rule(utb) == utb_protocol.SUCCESSOR_DERIVATION:
             if self.ubft is None:
                 raise ValueError('revision 4 rehearsal startup needs --ubft to verify the UTB manifest')
@@ -1285,9 +1287,19 @@ class Rehearsal:
             override.write_text(json.dumps(handoff.install_override(compose, self.target), indent=1) + '\n')
         base = handoff_ops.compose_files(self.gen)
         files = base + ['-f', str(override)]
-        for i in range(1, self.n + 1):
-            if i in switched:
-                continue
+        restart = [i for i in range(1, self.n + 1) if i not in switched]
+        if restart:
+            rendered = subprocess.run(['docker', 'compose', *files, 'config', '--format', 'json'], check=True,
+                                      stdin=subprocess.DEVNULL, text=True, capture_output=True)
+            effective = json.loads(rendered.stdout)
+            self.check_compose_protocol(effective)
+            for i in restart:
+                root = effective['services'].get(f'root{i}', {})
+                entry = root.get('entrypoint')
+                if (not isinstance(entry, list) or entry[:3] != ['ubft', 'root-node', 'run'] or root.get('command') or
+                        utb_protocol.flag_values(entry, handoff.FLAG) != [str(self.target)]):
+                    raise ValueError(f'root{i}: expected an install entrypoint for epoch {self.target}')
+        for i in restart:
             self.say(f'  installing epoch {self.target} in root {i}')
             subprocess.run(['docker', 'compose', *base, 'stop', f'root{i}'], check=True, capture_output=True)
             state = self.gen / f'validator{i}' / 'root'
