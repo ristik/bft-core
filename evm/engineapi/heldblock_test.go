@@ -68,12 +68,22 @@ func TestCheckHeldBlockReadsTheCompanionTheClientRetains(t *testing.T) {
 		return out
 	}
 	flip := func(b []byte) []byte { c := append([]byte(nil), b...); c[len(c)-1] ^= 1; return c }
+	lookups := 0
 	serve := func(status string, rootInput, binding []byte, ws []string) {
-		eth.on("unicity_getSealCompanionV1", func(json.RawMessage) (any, *rpcError) {
+		eth.on("unicity_getSealCompanionV1", func(raw json.RawMessage) (any, *rpcError) {
+			var args []string
+			require.NoError(t, json.Unmarshal(raw, &args))
+			require.Equal(t, []string{"0x" + hexString(block.Hash)}, args, "the lookup names the skipped block's exact hash")
+			lookups++
 			return map[string]any{"status": status, "companion": map[string]any{"rootInput": "0x" + hexString(rootInput), "pairBinding": "0x" + hexString(binding), "witnesses": ws, "provenance": "build"}}, nil
 		})
 	}
-	check := func() error { return a.CheckHeldBlock(context.Background(), block, params) }
+	check := func() error {
+		lookups = 0
+		err := a.CheckHeldBlock(context.Background(), block, params)
+		require.Equal(t, 1, lookups, "exactly one lookup of the skipped hash")
+		return err
+	}
 
 	serve("found", want.Encoded, importBinding, hexed(witnesses))
 	require.NoError(t, check(), "an imported block's companion")

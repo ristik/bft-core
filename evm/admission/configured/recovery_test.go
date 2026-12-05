@@ -127,7 +127,9 @@ type replayExecutor struct {
 	// keepHeadOnAncestor is ureth's default: a forkchoice for an ancestor of the head is answered VALID and the head stays
 	keepHeadOnAncestor bool
 	headerCalls        int
-	headerFailAt       int // the nth Header call fails once (1-based)
+	verifyErr          error // an Engine transport error on every import
+	bindingUnavailable bool  // every binding check fails with an unavailable source
+	headerFailAt       int   // the nth Header call fails once (1-based)
 	forkchoices        int
 }
 
@@ -222,6 +224,9 @@ func (e *replayExecutor) CheckParentWitness(_ context.Context, ref shardnode.Blo
 	return e.witnessErr
 }
 func (e *replayExecutor) CheckBlockBinding(context.Context, shardnode.Block, shardnode.RoundParams) error {
+	if e.bindingUnavailable {
+		return fmt.Errorf("%w: parent header unavailable", shardnode.ErrBlockBindingUnavailable)
+	}
 	return e.bindingErr
 }
 func (e *replayExecutor) CheckHeldBlock(ctx context.Context, b shardnode.Block, p shardnode.RoundParams) error {
@@ -238,6 +243,9 @@ func (e *replayExecutor) Seal(context.Context, shardnode.BuildID) (shardnode.Blo
 }
 func (e *replayExecutor) Verify(_ context.Context, b shardnode.Block, p shardnode.RoundParams) (shardnode.Status, error) {
 	e.verify = append(e.verify, b.Number)
+	if e.verifyErr != nil {
+		return shardnode.StatusSyncing, e.verifyErr
+	}
 	if e.retain > 0 && (e.head.Number < b.Number-1 || e.head.Number-(b.Number-1) >= uint64(e.retain)) {
 		return shardnode.StatusSyncing, nil
 	}

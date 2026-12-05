@@ -997,7 +997,18 @@ func (r *ExecutionRecovery) checkFetched(ctx context.Context, parent shardnode.B
 		}
 		return verify()
 	}
-	if err := r.status(ctx, fmt.Sprintf("fetched Verify %d/%x", b.Number, b.Hash), verifyWithReadmission); err != nil {
+	lastPlain := false
+	counted := func() (shardnode.Status, error) {
+		s, err := verifyWithReadmission()
+		lastPlain = s == shardnode.StatusSyncing && err == nil && admitErr == nil
+		return s, err
+	}
+	if err := r.status(ctx, fmt.Sprintf("fetched Verify %d/%x", b.Number, b.Hash), counted); err != nil {
+		if lastPlain && errors.Is(err, ErrRecoveryUnavailable) {
+			// the Engine import itself answered SYNCING, without an error, to its last attempt: the client refused the import for want of its
+			// parent (accounting). A binding failure before the import, a transport error or a failed admission never carries this.
+			err = fmt.Errorf("%w: %w", err, errParentAccountingRefused)
+		}
 		return none(err)
 	}
 	return b, p, nil
@@ -1259,3 +1270,8 @@ func (r *ExecutionRecovery) bindingFailure(ctx context.Context, b shardnode.Bloc
 	}
 	return fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryInvalid, b.Hash, err)
 }
+
+// errParentAccountingRefused marks a fetched block whose Engine import was answered SYNCING, with no error, on every attempt: the evidence on
+// which a forked head may be moved back to the common block (bft-core#1502). It is not set by a binding that could not be checked, an RPC error,
+// or a failed admission.
+var errParentAccountingRefused = errors.New("execution recovery: the client refused the import for want of the parent's accounting")

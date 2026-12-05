@@ -120,7 +120,7 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 				}
 			}
 			b, _, err := r.verifyFetched(ctx, last, e)
-			if err != nil && forked && errors.Is(err, ErrRecoveryUnavailable) {
+			if err != nil && forked && errors.Is(err, errParentAccountingRefused) {
 				if err := r.rewindForkedHead(ctx, expHead, expFin, last); err != nil {
 					return err
 				}
@@ -394,7 +394,11 @@ func (r *ExecutionRecovery) rewindForkedHead(ctx context.Context, expHead, expFi
 		return fmt.Errorf("%w: the client's head %d/%x is on a branch the certification did not take and its common block %d is below its finalized block %d: the client has to be restored", ErrRecoveryConflict, expHead.Number, expHead.Hash, common.Number, expFin.Number)
 	}
 	if err := r.pairWrite(ctx, expHead, expFin, common, expFin, false); err != nil {
-		return fmt.Errorf("%w: the client's head %d/%x is on a branch the certification did not take, its common block %d/%x has no accounting for an import and the client did not rewind to it verifiably (the client has to be restored): %w", ErrRecoveryUnavailable, expHead.Number, expHead.Hash, common.Number, common.Hash, err)
+		if errors.Is(err, ErrRecoveryIdentity) {
+			// the client answered VALID for the ancestor and kept (or changed) its head, verified by the read-back: it cannot rewind
+			return fmt.Errorf("%w: the client's head %d/%x is on a branch the certification did not take, its common block %d/%x has no accounting for an import and the client does not rewind to it (the client has to be restored): %w", ErrRecoveryUnavailable, expHead.Number, expHead.Hash, common.Number, common.Hash, err)
+		}
+		return err // drift, transport or read-back uncertainty: the plan is sampled again
 	}
 	return r.admitExact(ctx, common)
 }

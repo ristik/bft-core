@@ -104,6 +104,27 @@ func TestPrefixReplayImportsOnTheCommonBlockOfAShallowFork(t *testing.T) {
 	require.NotContains(t, e.forkchoice, uint64(40), "no rewind to the common block")
 }
 
+// astra, #1526 round 3: a transient binding failure or an Engine transport error on a healthy shallow fork moves nothing: no forkchoice write and
+// no advice to restore the client.
+func TestPrefixReplayDoesNotRewindOnInconclusiveFailures(t *testing.T) {
+	for name, set := range map[string]func(*replayExecutor){
+		"binding": func(e *replayExecutor) { e.bindingUnavailable = true },
+		"engine":  func(e *replayExecutor) { e.verifyErr = errors.New("engine transport error") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, r, e := replayWindowCase(t, 5)
+			forkClientAt(e, p, 20) // a deep fork, which the client could not import on: the evidence is missing, so nothing is moved
+			set(e)
+			before := e.forkchoices
+			_, err := r.Recover(context.Background(), nil)
+			require.ErrorIs(t, err, ErrRecoveryUnavailable)
+			require.NotContains(t, err.Error(), "has to be restored")
+			require.Equal(t, before, e.forkchoices, "no forkchoice write")
+			require.NotContains(t, e.forkchoice, uint64(19), "no rewind")
+		})
+	}
+}
+
 // astra, #1526 round 2: a client that answers VALID for the ancestor and keeps its head cannot be rewound: with the accounting gone the replay
 // says that the client has to be restored, and writes nothing else. A shallow fork still works on such a client.
 func TestPrefixReplayReportsAClientThatCannotRewind(t *testing.T) {
