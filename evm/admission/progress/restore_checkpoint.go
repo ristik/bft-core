@@ -13,7 +13,12 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-const restoreCheckpointKind uint64 = 13
+const (
+	restoreCheckpointKind uint64 = 13
+	// A certified base's request has its own kind at the same key. A binary that knows only replayed restores therefore refuses the journal
+	// (ErrVersion) before it opens it for anything, whether the base is finished or not.
+	certifiedBaseCheckpointKind uint64 = 14
+)
 
 var (
 	restoreCheckpointKey    = []byte("archive-restore-checkpoint/v1")
@@ -35,12 +40,15 @@ type RestoreCheckpoint struct {
 	UC, TR     string
 	Scope      [32]byte
 	Descriptor [32]byte
+	// CertifiedBase says that the journal starts at the pinned block itself, next to an execution client that imported its state
+	// (InstallCertifiedBase). Nothing up to that block was replayed. Always in the cross-epoch form.
+	CertifiedBase bool
 }
 
 func (c RestoreCheckpoint) CrossEpoch() bool { return c.UC != "" }
 
 func (c RestoreCheckpoint) MatchesRequest(request RestoreCheckpoint) bool {
-	return c.Pin == request.Pin && c.Scope == request.Scope && c.UC == request.UC && c.TR == request.TR
+	return c.CertifiedBase == request.CertifiedBase && c.Pin == request.Pin && c.Scope == request.Scope && c.UC == request.UC && c.TR == request.TR
 }
 
 // CheckDescriptor verifies the intent against independently checked startup
@@ -57,7 +65,7 @@ func (c RestoreCheckpoint) CheckDescriptor(context Context) error {
 }
 
 func (c RestoreCheckpoint) names(anchor RestoreAnchor) bool {
-	return c.Pin != ([32]byte{}) && c.Finalizing && c.Target == anchor.Hash && c.VerifiedHeight == anchor.Height
+	return c.CertifiedBase == anchor.CertifiedBase && c.Pin != ([32]byte{}) && c.Finalizing && c.Target == anchor.Hash && c.VerifiedHeight == anchor.Height
 }
 
 type crossEpochCheckpointWire struct {
@@ -72,7 +80,8 @@ func (c RestoreCheckpoint) validCrossEpoch() bool {
 		len(c.UC) > 0 && len(c.TR) > 0 && len(c.UC)+len(c.TR) <= MaxPairBytes &&
 		(c.VerifiedHeight == 0) == (c.VerifiedPrefix == ([32]byte{})) &&
 		(c.VerifiedHeight == 0 || c.Target != ([32]byte{})) &&
-		(!c.Finalizing || c.VerifiedHeight != 0)
+		(!c.Finalizing || c.VerifiedHeight != 0) &&
+		(!c.CertifiedBase || c.Finalizing == (c.Target != ([32]byte{}))) // a base is only requested or finished; it has no progress in between
 }
 
 func readRestoreCheckpoint(b *bolt.Bucket) (RestoreCheckpoint, error) {
@@ -111,7 +120,7 @@ func readRestoreCheckpoint(b *bolt.Bucket) (RestoreCheckpoint, error) {
 
 func readCrossEpochCheckpoint(b *bolt.Bucket, raw []byte) (RestoreCheckpoint, error) {
 	var c RestoreCheckpoint
-	payload, err := decodeEnvelope(raw, restoreCheckpointKind, maxCrossEpochCheckpointBytes)
+	payload, certified, err := decodeReplayedOrCertified(raw, restoreCheckpointKind, certifiedBaseCheckpointKind, maxCrossEpochCheckpointBytes)
 	if err != nil {
 		return c, err
 	}
@@ -127,7 +136,7 @@ func readCrossEpochCheckpoint(b *bolt.Bucket, raw []byte) (RestoreCheckpoint, er
 	c = RestoreCheckpoint{
 		Pin: [32]byte(w.Pin), UC: string(w.UC), TR: string(w.TR), Scope: [32]byte(w.Scope),
 		Descriptor: [32]byte(w.Descriptor), Target: [32]byte(w.Target), VerifiedPrefix: [32]byte(w.Prefix),
-		VerifiedHeight: w.Height, Finalizing: w.Finalizing,
+		VerifiedHeight: w.Height, Finalizing: w.Finalizing, CertifiedBase: certified,
 	}
 	if !c.validCrossEpoch() {
 		return RestoreCheckpoint{}, ErrUntrusted
@@ -179,8 +188,10 @@ func ReadArchiveRestoreState(path string) (RestoreCheckpoint, *RestoreAnchor, er
 		if b == nil {
 			return nil
 		}
-		anchor, err = decodeRestoreAnchor(b.Get(restoreAnchorKey))
-		return err
+		if anchor, err = decodeRestoreAnchor(b.Get(restoreAnchorKey)); err != nil {
+			return err
+		}
+		return checkBaseKinds(c, anchor)
 	})
 	if err != nil {
 		return RestoreCheckpoint{}, nil, err
@@ -194,18 +205,14 @@ func decodeRestoreAnchor(raw []byte) (*RestoreAnchor, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	payload, err := decodeEnvelope(raw, restoreAnchorKind, 4096)
+	w, certified, err := decodeRestoreAnchorWire(raw)
 	if err != nil {
-		return nil, err
-	}
-	var w restoreAnchorWire
-	if err := decodePayload(payload, &w); err != nil {
 		return nil, err
 	}
 	if w.Version != journalVersion || w.Height == 0 || w.RootRound == 0 || len(w.Hash) != 32 || len(w.StateRoot) != 32 {
 		return nil, fmt.Errorf("%w: malformed restore anchor", ErrUntrusted)
 	}
-	out := &RestoreAnchor{Height: w.Height, RootRound: w.RootRound}
+	out := &RestoreAnchor{Height: w.Height, RootRound: w.RootRound, CertifiedBase: certified}
 	copy(out.Hash[:], w.Hash)
 	copy(out.StateRoot[:], w.StateRoot)
 	return out, nil
@@ -260,7 +267,7 @@ func CreateCrossEpochRestore(ctx context.Context, path string, settings Settings
 // The caller must have authenticated the pin and checked the fresh EL state.
 func (s *Store) BeginArchiveRestore(ctx context.Context, c Context, limits JournalLimits, checkpoint RestoreCheckpoint) error {
 	if !s.journal || checkpoint.Pin == ([32]byte{}) || checkpoint.Target == ([32]byte{}) ||
-		checkpoint.VerifiedHeight != 0 || checkpoint.VerifiedPrefix != ([32]byte{}) || checkpoint.Finalizing {
+		checkpoint.VerifiedHeight != 0 || checkpoint.VerifiedPrefix != ([32]byte{}) || checkpoint.Finalizing || checkpoint.CertifiedBase {
 		return ErrSettings
 	}
 	state, _, err := s.Load(ctx, c)
@@ -374,6 +381,9 @@ func (s *Store) AuthorizeRestoreFinality(before RestoreCheckpoint) (RestoreCheck
 }
 
 func (s *Store) updateRestoreCheckpoint(before, next RestoreCheckpoint, manifest *restoreManifest) (RestoreCheckpoint, error) {
+	if before.CertifiedBase || next.CertifiedBase {
+		return before, fmt.Errorf("%w: a certified base has no replay to record", ErrSettings)
+	}
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketName)
 		current, err := readRestoreCheckpoint(b)
@@ -401,6 +411,9 @@ func (s *Store) updateRestoreCheckpoint(before, next RestoreCheckpoint, manifest
 }
 
 func writeRestoreCheckpoint(b *bolt.Bucket, checkpoint RestoreCheckpoint) error {
+	if checkpoint.CertifiedBase && !checkpoint.CrossEpoch() {
+		return ErrSettings
+	}
 	if checkpoint.CrossEpoch() {
 		if !checkpoint.validCrossEpoch() {
 			return ErrSettings
@@ -414,7 +427,11 @@ func writeRestoreCheckpoint(b *bolt.Bucket, checkpoint RestoreCheckpoint) error 
 		if err != nil {
 			return err
 		}
-		raw, err := encodeEnvelope(restoreCheckpointKind, payload, maxCrossEpochCheckpointBytes)
+		kind := restoreCheckpointKind
+		if checkpoint.CertifiedBase {
+			kind = certifiedBaseCheckpointKind
+		}
+		raw, err := encodeEnvelope(kind, payload, maxCrossEpochCheckpointBytes)
 		if err != nil {
 			return err
 		}
@@ -444,17 +461,24 @@ func (s *Store) CheckArchiveRestoreComplete() error {
 		if err != nil {
 			return err
 		}
-		if checkpoint != (RestoreCheckpoint{}) && b.Get(restoreAnchorKey) == nil {
+		if b == nil {
+			return nil
+		}
+		anchor, err := decodeRestoreAnchor(b.Get(restoreAnchorKey))
+		if err != nil {
+			return err
+		}
+		if err := checkBaseKinds(checkpoint, anchor); err != nil {
+			return err
+		}
+		if checkpoint.CertifiedBase && anchor == nil {
+			return fmt.Errorf("%w: certified base not finished; repeat shard-node restore --certified-base with the same pin and paths", ErrUnavailable)
+		}
+		if checkpoint != (RestoreCheckpoint{}) && anchor == nil {
 			return fmt.Errorf("%w: archive restore interrupted; repeat shard-node restore with the same pin and paths", ErrUnavailable)
 		}
-		if checkpoint.CrossEpoch() {
-			anchor, err := decodeRestoreAnchor(b.Get(restoreAnchorKey))
-			if err != nil {
-				return err
-			}
-			if !checkpoint.names(*anchor) {
-				return ErrConflict
-			}
+		if checkpoint.CrossEpoch() && !checkpoint.names(*anchor) {
+			return ErrConflict
 		}
 		return nil
 	})

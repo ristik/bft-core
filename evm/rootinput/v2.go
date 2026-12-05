@@ -258,6 +258,49 @@ type ResultV2 struct {
 	Observation   VerifiedObservationV2
 }
 
+// input is the part of the root input that the pair and the parent alone decide. The round is the technical record's (DeriveV2 refuses any other).
+func (o VerifiedObservationV2) input(parent []byte) evmroot.RootInputV2 {
+	return evmroot.RootInputV2{Version: observation.ProfileVersionV2, NetworkID: uint64(o.network), PartitionID: uint64(o.partition), ShardID: bytes.Clone(o.shard), Round: o.tr.Round, CertifiedEpoch: o.origin.IR.Epoch, AuthorizedEpoch: o.tr.Epoch, ParentHash: parent, Origin: cloneOriginV2(o.origin), TE: observation.TechnicalRecord{Round: o.tr.Round, Epoch: o.tr.Epoch, Leader: o.tr.Leader, StatHash: bytes.Clone(o.tr.StatHash), FeeHash: bytes.Clone(o.tr.FeeHash)}}
+}
+
+// CertifiedInput reads the canonical root input of a block that this pair authorized on parent. Of the input only what the pair doesn't decide is
+// taken from raw: the transition and the two companion hashes. Everything else must be exactly what the pair decides, so another genuine pair, of
+// another round or with another technical record, is refused.
+//
+// It derives nothing from the parent's registry. The caller has raw from a block whose certified hash covers it: then a quorum has accepted it.
+func (o VerifiedObservationV2) CertifiedInput(parent [32]byte, raw []byte) (ResultV2, error) {
+	if !o.Valid() {
+		return ResultV2{}, fmt.Errorf("%w: an authenticated observation is required", observation.ErrV2Context)
+	}
+	var fields []any
+	if err := types.Cbor.Unmarshal(raw, &fields); err != nil || len(fields) != 11 && len(fields) != 13 {
+		return ResultV2{}, fmt.Errorf("%w: not a root input", ErrV2Shape)
+	}
+	ri := o.input(parent[:])
+	transitions, ok := fields[10].([]any)
+	for _, t := range transitions {
+		b, isBytes := t.([]byte)
+		ok = ok && isBytes
+		ri.Transitions = append(ri.Transitions, b)
+	}
+	if len(fields) == 13 {
+		var update, records bool
+		ri.B1UpdateHash, update = fields[11].([]byte)
+		ri.RootRecordsHash, records = fields[12].([]byte)
+		ok = ok && update && records
+	}
+	if !ok {
+		return ResultV2{}, fmt.Errorf("%w: not a root input", ErrV2Shape)
+	}
+	if err := ri.Validate(); err != nil {
+		return ResultV2{}, fmt.Errorf("%w: %v", ErrV2Shape, err)
+	}
+	if !bytes.Equal(ri.Encode(), raw) {
+		return ResultV2{}, fmt.Errorf("%w: the root input is not of this certificate, technical record and parent", ErrNotPinned)
+	}
+	return ResultV2{Input: ri, Encoded: bytes.Clone(raw), Commitment: ri.ExtraData(), Observation: o.clone()}, nil
+}
+
 func DeriveV2(c ContextV2, o VerifiedObservationV2) (ResultV2, error) {
 	if !o.Valid() || !c.Genesis.Valid() || !c.Parent.Valid() {
 		return ResultV2{}, fmt.Errorf("%w: observation, genesis origin, and snapshot are required", observation.ErrV2Context)
@@ -365,7 +408,7 @@ func DeriveV2(c ContextV2, o VerifiedObservationV2) (ResultV2, error) {
 	default:
 		return ResultV2{}, fmt.Errorf("%w: invalid class", ErrV2Shape)
 	}
-	ri := evmroot.RootInputV2{Version: observation.ProfileVersionV2, NetworkID: uint64(o.network), PartitionID: uint64(o.partition), ShardID: bytes.Clone(o.shard), Round: c.Round, CertifiedEpoch: o.origin.IR.Epoch, AuthorizedEpoch: o.tr.Epoch, ParentHash: parent, Origin: cloneOriginV2(o.origin), TE: observation.TechnicalRecord{Round: o.tr.Round, Epoch: o.tr.Epoch, Leader: o.tr.Leader, StatHash: bytes.Clone(o.tr.StatHash), FeeHash: bytes.Clone(o.tr.FeeHash)}}
+	ri := o.input(parent)
 	if c.TransitionsPending {
 		ri.Transitions = [][]byte{boundTransition}
 	}

@@ -47,12 +47,14 @@ func TestOnlyJournalWiringImportsConfiguredProgress(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{
+		filepath.Join("cli", "ubft", "cmd", "shard_node_base.go"),
 		filepath.Join("cli", "ubft", "cmd", "shard_node_run.go"),
 		filepath.Join("evm", "admission", "configured", "freshness.go"),
 		filepath.Join("evm", "admission", "configured", "journal.go"),
 		filepath.Join("evm", "admission", "configured", "journal_provider.go"),
 		filepath.Join("evm", "admission", "configured", "recovery.go"),
 		filepath.Join("evm", "archive", "wiring", "adoption.go"),
+		filepath.Join("evm", "archive", "wiring", "base_serving.go"),
 		filepath.Join("evm", "archive", "wiring", "frontier.go"),
 		filepath.Join("evm", "archive", "wiring", "frontier_worker.go"),
 		filepath.Join("evm", "archive", "wiring", "operator_status.go"),
@@ -62,6 +64,7 @@ func TestOnlyJournalWiringImportsConfiguredProgress(t *testing.T) {
 		filepath.Join("evm", "archive", "wiring", "recovery.go"),
 		filepath.Join("evm", "archive", "wiring", "replica_policy.go"),
 		filepath.Join("evm", "archive", "wiring", "restore.go"),
+		filepath.Join("evm", "archive", "wiring", "restore_base.go"),
 	}, importers,
 		"configured progress is activated only through explicit journal wiring")
 }

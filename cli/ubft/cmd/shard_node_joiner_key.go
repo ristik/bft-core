@@ -34,6 +34,10 @@ func finishJoinerKey(signing *certificationSigning) error {
 		return nil
 	}
 	signing.replayed = true
+	if signing.followOnly {
+		signing.stagingOnly = true
+		return nil // a node that started from a certified base: no installed step makes it a signer (followCertifiedBase)
+	}
 	if signing.joinerKey == nil {
 		signing.stagingOnly = true
 		return nil

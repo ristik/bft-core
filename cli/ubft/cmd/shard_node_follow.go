@@ -169,6 +169,7 @@ type shardRole struct {
 	completedEpoch  uint64
 	completedMember bool
 	revoked         bool
+	followOnly      bool // never active, whatever activation names this node (setFollowOnly)
 	// activeEpoch is the runtime's completed activation epoch (q3active.Runtime.ActiveEpoch); nil when there is no V3 runtime.
 	activeEpoch func() uint64
 	onChange    []func()
@@ -181,7 +182,7 @@ func newShardRole(anchor uint64, member bool, activeEpoch func() uint64) *shardR
 // Lease implements shardnode.RoleLease.
 func (r *shardRole) Lease() (uint64, bool) {
 	r.mu.Lock()
-	epoch, member, revoked := r.completedEpoch, r.completedMember, r.revoked
+	epoch, member, revoked := r.completedEpoch, r.completedMember && !r.followOnly, r.revoked
 	r.mu.Unlock()
 	active := member && !revoked && (epoch <= r.anchor || r.activeEpoch == nil || r.activeEpoch() >= epoch)
 	token := epoch << 1
@@ -193,6 +194,14 @@ func (r *shardRole) Lease() (uint64, bool) {
 
 // active is the lease's active bit.
 func (r *shardRole) active() bool { _, a := r.Lease(); return a }
+
+// setFollowOnly keeps the role non-active for the life of the process: a node that started from a certified base (followCertifiedBase).
+func (r *shardRole) setFollowOnly() {
+	r.mu.Lock()
+	r.followOnly = true
+	r.mu.Unlock()
+	r.notify()
+}
 
 // assignmentInstalled is called when a verified assignment step is installed, before the rest of its activation: an assignment without
 // this node revokes the role at once; one with it changes nothing until the activation completes.

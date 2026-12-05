@@ -104,6 +104,9 @@ func (x *ConsensusManager) checkVerifiedEpoch(entry q3format.Entry, proof handof
 	if _, err := handoffdelivery.VerifySnapshot(proof, verified, head, first.Partition, first.Shard, first.ShardConfHash); err != nil {
 		return checkedQ3Epoch{}, err
 	}
+	if err := checkCheckpointTime(head); err != nil {
+		return checkedQ3Epoch{}, err
+	}
 	if len(candidate) != 0 {
 		if err := x.blockStore().ValidateCommittedAssignment(head, v.Record, entry.BodyEncoding(), candidate,
 			func(epoch uint64) (storage.VerifiedActivation, bool) {
