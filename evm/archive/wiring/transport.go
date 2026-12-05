@@ -81,6 +81,8 @@ type Server struct {
 	// defaultDigest names the representation of a block the default read (op 2) serves when this node adopted another valid representation of it (bft-core#876); the block's
 	// own record otherwise.
 	defaultDigest func(archive.Request) ([32]byte, bool)
+	// serves, when set, can withhold a stored record from every read (BaseServing): it is then answered as unavailable.
+	serves func(archive.Request, *archive.Record) bool
 	// public, when set, admits read-only operations from peers this node does not authorize (non-active followers), under their own
 	// budget: they never use the validators' slots and never write.
 	public        *Limits
@@ -201,6 +203,13 @@ func (s *Server) handlePublic(stream libp2pnetwork.Stream, id peer.ID) {
 // SetDefaultRepresentation routes the default read through the journal's archive selection. Call before Register.
 func (s *Server) SetDefaultRepresentation(f func(archive.Request) ([32]byte, bool)) {
 	s.defaultDigest = f
+}
+
+// SetServes installs the rule that can withhold a stored record (BaseServing). Call before Register.
+func (s *Server) SetServes(f func(archive.Request, *archive.Record) bool) { s.serves = f }
+
+func (s *Server) withheld(q archive.Request, rec *archive.Record) bool {
+	return s.serves != nil && !s.serves(q, rec)
 }
 
 func (s *Server) SetBundleVerifier(v BundleVerifier) { s.bundleVerify = v }
@@ -424,7 +433,7 @@ func (s *Server) serveFrame(ctx context.Context, rw io.ReadWriter, frame []byte,
 		if record != nil {
 			meter.charge(recordBytes(record))
 		}
-		if err != nil {
+		if err != nil || s.withheld(found, record) {
 			return writeFrame(rw, []byte{byte(archive.Unavailable)})
 		}
 		encoded, err := archive.EncodeResponse(archive.Response{Request: found, Outcome: archive.OK, Record: record})
@@ -456,7 +465,7 @@ func (s *Server) serveFrame(ctx context.Context, rw io.ReadWriter, frame []byte,
 			return errBudget
 		}
 		answer := archive.Response{Request: eq, Outcome: archive.Unavailable}
-		if rec, err := s.store.GetExact(eq, digest); err == nil {
+		if rec, err := s.store.GetExact(eq, digest); err == nil && !s.withheld(eq, rec) {
 			answer = archive.Response{Request: eq, Outcome: archive.OK, Record: rec}
 		}
 		encoded, err := archive.EncodeResponse(answer)
@@ -532,13 +541,17 @@ func (s *Server) serveDefault(q archive.Request) archive.Response {
 	if s.defaultDigest != nil {
 		if digest, selected := s.defaultDigest(q); selected {
 			answer := archive.Response{Request: q, Outcome: archive.Unavailable}
-			if rec, err := s.store.GetExact(q, digest); err == nil {
+			if rec, err := s.store.GetExact(q, digest); err == nil && !s.withheld(q, rec) {
 				answer = archive.Response{Request: q, Outcome: archive.OK, Record: rec}
 			}
 			return answer
 		}
 	}
-	return s.store.Serve(q)
+	answer := s.store.Serve(q)
+	if answer.Outcome == archive.OK && s.withheld(q, answer.Record) {
+		return archive.Response{Request: q, Outcome: archive.Unavailable}
+	}
+	return answer
 }
 
 // serveChain answers a chain read (opChain). A request outside this replica's subject is answered Invalid, as op 2 does.

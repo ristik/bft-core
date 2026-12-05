@@ -114,6 +114,38 @@ type txFlags struct {
 	RetiredRootKeys   string
 	NoRetiredRootKeys bool
 	enrollsRootKey    bool
+	// ShardRPC overrides the config's shardRpc (see checkEnrollment). takesShardDuty (apply, rejoin) makes openTx ask before anything is sent.
+	ShardRPC       string
+	takesShardDuty bool
+}
+
+// addShardRPC is the flag of the commands that give this validator's shard node duty.
+func (f *txFlags) addShardRPC(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.ShardRPC, "shard-rpc", "", "the shard node that will validate (its --rpc-server-address as an http URL; overrides the config's shardRpc). A node that started from a certified base is refused: it cannot vote")
+}
+
+// checkEnrollment refuses to enroll a validator whose shard node cannot vote (checkShardDuty). With mustAnswer a configured node that does not
+// answer is refused as well; without it, for a key change whose new node may not run yet, that is only reported. Without an address nothing is
+// asked. Neither gives the node weight: the root asks its paired shard node again, and needs the answer, before the possession proof and the
+// readiness that do (vrShardDuty).
+func (f *txFlags) checkEnrollment(ctx context.Context, w io.Writer, v *loadedValidator, mustAnswer bool) error {
+	base := f.ShardRPC
+	if base == "" {
+		base = v.cfg.ShardRPC
+	}
+	if base == "" {
+		fmt.Fprintln(w, "note: no shard node address (shardRpc in the config, or --shard-rpc): whether it can vote is checked only by the root node, before its readiness")
+		return nil
+	}
+	err := checkShardDuty(ctx, base)
+	if err == nil {
+		return nil
+	}
+	if !mustAnswer && !errors.Is(err, ErrShardFollowOnly) {
+		fmt.Fprintf(w, "note: %v; the root node asks again before its readiness\n", err)
+		return nil
+	}
+	return fmt.Errorf("%w: nothing was sent: %w", ErrValidator, err)
 }
 
 func (f *txFlags) add(cmd *cobra.Command) {
@@ -198,6 +230,11 @@ func openTx(cmd *cobra.Command, f *txFlags) (*loadedValidator, *validatorKeys, *
 	keys, err := v.keys()
 	if err != nil {
 		return nil, nil, nil, vrclient.Sender{}, err
+	}
+	if f.takesShardDuty {
+		if err := f.checkEnrollment(cmd.Context(), cmd.ErrOrStderr(), v, true); err != nil {
+			return nil, nil, nil, vrclient.Sender{}, err
+		}
 	}
 	// enrollment and rotation use the configured root key: never one of an earlier root history
 	if list := f.retiredRootKeys(v); list != "" {
@@ -335,7 +372,7 @@ func rememberRegistration(ctx context.Context, v *loadedValidator, s vrclient.Se
 // ---- apply ---------------------------------------------------------------------------------------------------------------------------
 
 func validatorApplyCmd(base *baseFlags) *cobra.Command {
-	f := &txFlags{validatorFlags: validatorFlags{baseFlags: base}, enrollsRootKey: true}
+	f := &txFlags{validatorFlags: validatorFlags{baseFlags: base}, enrollsRootKey: true, takesShardDuty: true}
 	pf := &posFlags{}
 	cmd := &cobra.Command{
 		Use:   "apply",
@@ -347,6 +384,7 @@ multisig admits the validator (ModuleAction Admit), and it joins at a later boun
 		RunE: func(cmd *cobra.Command, _ []string) error { return validatorApply(cmd, f, pf) },
 	}
 	f.add(cmd)
+	f.addShardRPC(cmd)
 	pf.add(cmd)
 	return cmd
 }
@@ -583,7 +621,7 @@ withdrawn instead. Other states cannot be left by the owner: an Admitted, Joinin
 }
 
 func validatorRejoinCmd(base *baseFlags) *cobra.Command {
-	f := &txFlags{validatorFlags: validatorFlags{baseFlags: base}}
+	f := &txFlags{validatorFlags: validatorFlags{baseFlags: base}, takesShardDuty: true}
 	cmd := &cobra.Command{
 		Use:   "rejoin",
 		Short: "Return a parked joiner to Admitted now (PoaElection.rejoin)",
@@ -599,6 +637,7 @@ itself after PARK_PERIOD; rejoin returns it at once, for the next election. Make
 		},
 	}
 	f.add(cmd)
+	f.addShardRPC(cmd)
 	return cmd
 }
 
@@ -637,6 +676,7 @@ froze is not replaced, and a root-key change is refused (exit path). After an au
 		RunE: func(cmd *cobra.Command, _ []string) error { return validatorRotate(cmd, f) },
 	}
 	f.txFlags.add(cmd)
+	f.addShardRPC(cmd)
 	cmd.Flags().StringVar(&f.RootKeys, "new-root-keys", "", "the root node's new key file")
 	cmd.Flags().StringVar(&f.EVMKeys, "new-evm-keys", "", "the EVM shard node's new key file")
 	cmd.Flags().StringVar(&f.EVMAuthoritySocket, "new-evm-authority-socket", "", "the new EVM key is held by a signing authority: its operator socket, relative to the validator home (instead of --new-evm-keys; needs --new-evm-authority-credential and --new-evm-node-info)")
@@ -654,6 +694,15 @@ func validatorRotate(cmd *cobra.Command, f *rotateFlags) error {
 	}
 	if newAuth && f.EVMKeys != "" {
 		return fmt.Errorf("%w: --new-evm-keys and --new-evm-authority-* are two holders of the new EVM key: give one", ErrValidator)
+	}
+	if newAuth || f.EVMKeys != "" { // the new key is a new shard node identity; a new payee or root key leaves the shard node as it is
+		v, err := f.load()
+		if err != nil {
+			return err
+		}
+		if err := f.checkEnrollment(cmd.Context(), cmd.ErrOrStderr(), v, false); err != nil {
+			return err
+		}
 	}
 	ctx := cmd.Context()
 	w := cmd.OutOrStdout()

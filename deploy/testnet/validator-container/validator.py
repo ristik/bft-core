@@ -277,7 +277,7 @@ def init(a, pins):
     with lock('.init.lock'):
         bootstrap(a, pins)
         if not CONFIG.exists():
-            ubft('validator', 'init', '--rpc', a.rpc_url, '--local-rpc', EXECUTION,
+            ubft('validator', 'init', '--rpc', a.rpc_url, '--local-rpc', EXECUTION, '--shard-rpc', SHARD,
                  '--chain-id', read(RELEASE/'manifest.json')['chain_id'], '--ports', ','.join(map(str, a.ports)))
         if not (HOME/'network.json').exists():
             write(HOME/'network.json', json.dumps({
@@ -486,7 +486,7 @@ def configure_authority(k):
     n = read(HOME/'network.json')
     cfg = read(CONFIG) if CONFIG.exists() else {}
     ident = ['--id', cfg['id']] if cfg.get('id') else []
-    ubft('validator', 'init', '--force', '--rpc', RPC, '--local-rpc', EXECUTION,
+    ubft('validator', 'init', '--force', '--rpc', RPC, '--local-rpc', EXECUTION, '--shard-rpc', SHARD,
          '--chain-id', read(RELEASE/'manifest.json')['chain_id'], '--ports', ','.join(map(str, n['ports'])), *ident,
          '--evm-authority-socket', f'{d.name}/operator.sock', '--evm-authority-credential', f'{d.name}/operator.cred',
          '--evm-authority-node-info', f'{d.name}/node-info.json')

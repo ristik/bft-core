@@ -83,6 +83,9 @@ func (l *Lineage) Tip() uint64 { return l.hist.Tip().Epoch() }
 // UTBFinal says that the pinned chain endorses the successor entry only once the handoff is final (NewUTBFinalLineage).
 func (l *Lineage) UTBFinal() bool { return l.hist.UTBFinal() }
 
+// History is the verified history through the lineage's tip. It is immutable.
+func (l *Lineage) History() *q3format.History { return l.hist }
+
 // Network is the pinned network.
 func (l *Lineage) Network() types.NetworkID { return types.NetworkID(l.hist.Network()) }
 
