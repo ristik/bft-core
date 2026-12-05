@@ -674,7 +674,7 @@ Stage a verified, compatible release before the scheduled root epoch, and coordi
 
 `ubft shard-node status` reports the oldest unchecked height in the current archive sweep. Its age is the time since that position's last successful audit. An older position without a recorded audit shows “no prior audit.” The periodic `archive audit progress` log reports the same fields. The audit resumes its cursor on restart from the `.archive-audit` database beside the execution journal.
 
-New coverage goes first and still requires two verified replica copies. The background audit has a 500 ms budget each pass. It retries an older promise if it cannot verify two copies and logs an audit warning while new coverage can continue through its own checks. Investigate an unchecked height that stays fixed, a growing verification age, or recurring audit warnings. [Archive availability runbook](monitoring/runbooks.md#unicityarchivereplicaquorum)
+New coverage goes first and still requires two verified replica copies. The background audit has a 500 ms budget each pass. It retries an older promise if it cannot verify two copies and logs an audit warning while new coverage can continue through its own checks. Investigate an unchecked height that stays fixed, a growing verification age, or recurring audit warnings. [Archive recovery runbook](monitoring/runbooks.md#unicityshardexecutioncatchup)
 
 ### Native bridge
 
