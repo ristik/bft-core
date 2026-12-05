@@ -323,7 +323,9 @@ func (s *frontierPersistentStore) HandoffCheckpoint(epoch uint64) ([]byte, error
 
 // StageHandoffOutput and HandoffOutput forward the output of a final handoff record, staged by branch and promoted with the checkpoint.
 func (s *frontierPersistentStore) StageHandoffOutput(epoch uint64, root, output []byte) error {
-	if store, ok := s.PersistentStore.(interface{ StageHandoffOutput(uint64, []byte, []byte) error }); ok {
+	if store, ok := s.PersistentStore.(interface {
+		StageHandoffOutput(uint64, []byte, []byte) error
+	}); ok {
 		return store.StageHandoffOutput(epoch, root, output)
 	}
 	return storage.ErrHandoffRecord

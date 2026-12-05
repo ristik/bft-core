@@ -757,7 +757,9 @@ func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier)
 	}
 	if exeBlock.successorOutput != nil {
 		// the output of H, staged under this branch's state root and promoted with the checkpoint once H is final
-		if stager, ok := x.storage.(interface{ StageHandoffOutput(uint64, []byte, []byte) error }); ok {
+		if stager, ok := x.storage.(interface {
+			StageHandoffOutput(uint64, []byte, []byte) error
+		}); ok {
 			if err := stager.StageHandoffOutput(exeBlock.BlockData.Epoch+1, exeBlock.RootHash, exeBlock.successorOutput); err != nil {
 				return nil, err
 			}
