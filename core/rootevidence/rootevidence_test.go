@@ -187,7 +187,7 @@ func TestJournalBudget(t *testing.T) {
 	require.ErrorIs(t, err, ErrBudget)
 	rec, err := j.Get(Slot{Author: "2", Epoch: 2, Round: 12})
 	require.NoError(t, err)
-	require.Nil(t, rec, "a refused observation leaves no trace")
+	require.Nil(t, rec, "the refused statement is not stored")
 	next, _ := j.NextSeq()
 	require.EqualValues(t, 1, next)
 	// the held record is untouched and a pruned one frees its room
@@ -196,6 +196,71 @@ func TestJournalBudget(t *testing.T) {
 	require.Zero(t, used)
 	_, err = j.Record(f.Observe(t, "2", 2, 12, true, 0x01))
 	require.NoError(t, err)
+}
+
+func TestBudgetRefusalSurvivesRestartInStatusExportAndCollection(t *testing.T) {
+	f := newFixture(t)
+	path := filepath.Join(t.TempDir(), "evidence.db")
+	open := func(budget uint64) (*boltdb.BoltDB, *Journal) {
+		db, err := boltdb.New(path)
+		require.NoError(t, err)
+		j, err := NewJournal(db, budget)
+		require.NoError(t, err)
+		return db, j
+	}
+	db, j := open(0)
+	for round := uint64(10); round < 10+MaxPageRecords; round++ {
+		_, err := j.Record(f.Observe(t, "1", 2, round, true, 1))
+		require.NoError(t, err)
+	}
+	require.NoError(t, db.Close())
+
+	db, j = open(1) // reopening below the recorded usage must not evict any evidence
+	duplicate, err := j.Record(f.Observe(t, "1", 2, 10, true, 1))
+	require.NoError(t, err)
+	require.Equal(t, Duplicate, duplicate)
+	o := NewObserver(j, f.Store, nil, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); o.Run(ctx) }()
+	refused := f.Vote(t, "2", 2, 12, true, 1)
+	o.Offer(refused)
+	marked := func() bool { return j.BudgetRefusals() == 1 }
+	require.Eventually(t, marked, time.Second, time.Millisecond)
+	cancel()
+	<-done
+	require.EqualValues(t, 1, o.Gaps(), "one refusal counts once while the original observer is alive")
+	require.NoError(t, db.Close())
+
+	db, j = open(0)
+	defer db.Close()
+	lines := make(chan map[string]any, 16)
+	o = NewObserver(j, f.Store, slog.New(captureHandler{lines}), 1)
+	require.EqualValues(t, 1, o.Gaps())
+	require.False(t, o.Healthy())
+	status, stop := context.WithCancel(t.Context())
+	stop()
+	o.LogStats(status, time.Hour)
+	line := <-lines
+	require.Equal(t, false, line["healthy"])
+	require.EqualValues(t, 1, line["budgetRefusals"])
+	end, err := j.Export(MaxPageRecords, 0)
+	require.NoError(t, err)
+	require.Empty(t, end.Records)
+	require.True(t, end.Gap, "a refusal is visible even on an empty tail")
+	require.EqualValues(t, 1, end.BudgetRefusals)
+	require.EqualValues(t, MaxPageRecords, end.NextSeq)
+
+	observation, err := Observe(refused, f.Store)
+	require.NoError(t, err)
+	res, err := j.Record(observation)
+	require.NoError(t, err)
+	require.Equal(t, Stored, res)
+	col, err := Collect(j)
+	require.NoError(t, err)
+	require.Len(t, col.Slots, MaxPageRecords+1)
+	require.Equal(t, 1, col.Gaps, "two export pages still count one budget coverage gap")
+	require.EqualValues(t, 1, col.BudgetRefusals)
 }
 
 func TestExportPagesAndGaps(t *testing.T) {
