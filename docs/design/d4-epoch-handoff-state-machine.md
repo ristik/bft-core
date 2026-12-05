@@ -121,6 +121,17 @@ decremented by each ordinary child. A legacy attempt has no such array. The
 vectors are `rootchain/consensus/storage/testdata/handoff-expiry-vectors.json`
 and `evmroot/d4_commit_expiry_test.go`.
 
+The revision-4 successor profile appends the 32-byte
+`freezeCompanionHash` after that array at Freeze. When the expiry rule is
+disabled, the six byte-string slots and `[1, 0, 0, 0]` precede the hash.
+H and its old-epoch suffix retain the hash. Abort, expiry and the new epoch
+clear it. The hash identifies the exact companion, including the readiness
+subset and rule-support evidence committed on that branch. The finalized
+index and witness are stored atomically with the commit. Old-epoch
+checkpoint recovery can fetch the named witness by hash. A detached history
+link may carry another valid readiness subset for the same handoff.
+Legacy control states keep their previous encoding.
+
 `unackedParent` is the frozen parent of a committed handoff that installed no
 EVM assignment (a root-only step), kept until the designated EVM shard has
 certified a block after it. A root-only step changes no shard epoch, so

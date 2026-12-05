@@ -598,11 +598,24 @@ func SignCommitment(network uint64, m assignment.Identity, rule, release vrword.
 // Certificate is the view certificate of an assembly: exactly one readiness per successor member, in the candidate's identity order
 // (ascending StakingID). Readiness of other members, of another view or of another body is not taken.
 func Certificate(a Assembly, successors []assignment.Identity, readiness map[string]Readiness, bodyID [32]byte) (ViewCertificate, error) {
+	return certificate(a, successors, readiness, bodyID, false)
+}
+
+// CertificateSubset assembles the matching envelopes of one view in staking ID order.
+// The caller verifies the resulting certificate and its support before using it.
+func CertificateSubset(a Assembly, successors []assignment.Identity, readiness map[string]Readiness, bodyID [32]byte) (ViewCertificate, error) {
+	return certificate(a, successors, readiness, bodyID, true)
+}
+
+func certificate(a Assembly, successors []assignment.Identity, readiness map[string]Readiness, bodyID [32]byte, subset bool) (ViewCertificate, error) {
 	cd := sha256.Sum256(a.Candidate)
 	c := ViewCertificate{Assembly: a, Readiness: make([]Readiness, 0, len(successors))}
 	for _, m := range successors {
 		r, ok := readiness[m.RootNodeID]
 		if !ok || r.Slot != a.Slot || !bytes.Equal(r.IntentDigest, a.IntentDigest) || !bytes.Equal(r.CandidateDigest, cd[:]) || !bytes.Equal(r.BodyID, bodyID[:]) {
+			if subset {
+				continue
+			}
 			return c, fmt.Errorf("%w: no readiness of %s for this assembly", ErrReadiness, m.RootNodeID)
 		}
 		c.Readiness = append(c.Readiness, r)

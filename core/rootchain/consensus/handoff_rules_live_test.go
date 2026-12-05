@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -206,23 +207,27 @@ func (c *rulesCluster) open(r *rulesRoot) {
 
 func (c *rulesCluster) run() {
 	for _, r := range c.roots {
-		ctx, cancel := context.WithCancel(context.Background())
-		var wg sync.WaitGroup
-		wg.Add(2)
-		cm := r.cm
-		go func() { defer wg.Done(); _ = cm.Run(ctx) }()
-		go func() { // nobody consumes the certificates otherwise
-			defer wg.Done()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-cm.certResultCh:
-				}
-			}
-		}()
-		r.stop = func() { cancel(); wg.Wait() }
+		c.runRoot(r)
 	}
+}
+
+func (c *rulesCluster) runRoot(r *rulesRoot) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(2)
+	cm := r.cm
+	go func() { defer wg.Done(); _ = cm.Run(ctx) }()
+	go func() { // nobody consumes the certificates otherwise
+		defer wg.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-cm.certResultCh:
+			}
+		}
+	}()
+	r.stop = func() { cancel(); wg.Wait() }
 }
 
 func (c *rulesCluster) stop() {
@@ -381,6 +386,68 @@ func TestLiveEpochChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A root that missed the inline Prepare recovers through the normal state
+// response path after the committed head has advanced past that block.
+func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
+	c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
+	lagging, holder := c.roots[3], c.roots[0]
+	id := lagging.node.PeerConf.ID
+	var online atomic.Bool
+	c.net.filter = func(_, to peer.ID, _ any) bool { return to == id && !online.Load() }
+	plan := c.plan(nil)
+	body, err := q3format.DecodeBody(plan.Body)
+	require.NoError(t, err)
+	receipts, err := q3format.DecodeReceipts(plan.Receipts)
+	require.NoError(t, err)
+	for _, m := range body.Members {
+		if m.Weight == 1 {
+			receipts = slices.DeleteFunc(receipts, func(r q3format.Receipt) bool { return r.NodeID == m.NodeID })
+			break
+		}
+	}
+	require.Len(t, receipts, 3)
+	plan.Receipts, err = q3format.EncodeReceipts(receipts)
+	require.NoError(t, err)
+	for _, r := range c.roots[:3] {
+		require.NoError(t, r.cm.AcceptHandoffIntent(plan))
+		c.runRoot(r)
+	}
+	var state *abdrc.StateMsg
+	require.Eventually(t, func() bool {
+		candidate, err := holder.cm.blockStore().GetState()
+		if err != nil || candidate.CommittedHead == nil || candidate.CommittedHead.Control == nil {
+			return false
+		}
+		head, control := candidate.CommittedHead, candidate.CommittedHead.Control
+		if control.Phase != "prepared" || head.Block.Round <= control.OrderedRound || storage.PrepareLapsed(control, head.Block.Round) {
+			return false
+		}
+		state = candidate
+		return true
+	}, 25*time.Second, 20*time.Millisecond, "the quorum commits an ordinary checkpoint after Prepare")
+	require.Empty(t, state.CommittedHead.Block.Payload.HandoffRecords, "this checkpoint does not carry the inline companion")
+	target := state.CommittedHead.Qc
+	for _, p := range state.Pending {
+		if p.Qc.GetRound() > target.GetRound() {
+			target = p.Qc
+		}
+	}
+	_, err = lagging.cm.recovery.Set(target)
+	require.NoError(t, err)
+	online.Store(true)
+	require.NoError(t, holder.cm.net.Send(t.Context(), state, id))
+	c.runRoot(lagging)
+	require.Eventually(t, func() bool {
+		_, round, control := lagging.head()
+		return round >= state.CommittedHead.GetRound() && control.Phase == "prepared" && bytes.Equal(control.RecordBytes, state.CommittedHead.Control.RecordBytes)
+	}, 15*time.Second, 20*time.Millisecond, "the lagging root installs the peer's post-Prepare checkpoint")
+	for _, r := range c.roots {
+		require.NoError(t, r.cm.EndorseHandoff(t.Context(), plan))
+	}
+	c.all(25*time.Second, "each root switches to the successor", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+	require.True(t, c.commits(2, 1, 15*time.Second), "the successor commits an ordinary block")
 }
 
 // The Prepare's successor is also checked against the state it would take over from. Here the EVM hasn't acknowledged its last assignment yet, so

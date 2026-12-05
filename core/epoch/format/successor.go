@@ -27,27 +27,6 @@ var (
 	ErrDirectShardChange = errors.New("q3format: the candidate itself replaces the validators of another shard")
 )
 
-// ReadinessRoster is derived from the validated candidate and authenticated assignments.
-// The caller must distinguish root-only changes from a missing coupled shard projection.
-type ReadinessRoster struct {
-	RootOnly bool
-	Shards   []ReadinessShard
-}
-
-// ReadinessShard projects the installed policy and the complete roster of a coupled shard.
-// Independent shards are outside this projection and keep their own authorization rules.
-type ReadinessShard struct {
-	ID       types.PartitionShardID
-	Policy   quorumweight.RequestPolicy
-	Bindings []ReadinessBinding
-}
-
-// ReadinessBinding binds a member of the root body to one installed shard validator.
-type ReadinessBinding struct {
-	RootID    string
-	Validator *types.NodeInfo
-}
-
 // SuccessorRoster checks a successor of protocol revision 4 without any state and returns its committee as the root and the coupled shards see it. It is the
 // one rule for every place that plans, orders, commits, replays or installs an epoch change: the plan and its endorsements, the Prepare, the
 // Freeze, and the verified history that every install passes.

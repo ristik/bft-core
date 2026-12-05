@@ -2,6 +2,8 @@ package storage
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 
@@ -9,6 +11,7 @@ import (
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-go-base/types"
+	"go.etcd.io/bbolt"
 )
 
 // A Prepare pauses the EVM shard. In protocol revision 4 it therefore carries the whole successor it is ordered for, and every voter checks the
@@ -107,4 +110,78 @@ func (a *vrFreezeAuthority) VerifyPrepare(r handoffstate.OrderedHandoffRecord, c
 		return fmt.Errorf("%w: an operator's Prepare on a VR chain is an exact recovery only", ErrVRFreeze)
 	}
 	return a.handoffAuthority.VerifyPrepare(r, companion)
+}
+
+var keyCommittedPrepare = []byte("handoff/committed-prepare-companion")
+
+// retainCommittedPrepare keeps the active Prepare's companion across local
+// pruning. The root commit and this cache update are atomic.
+func retainCommittedPrepare(tx *bbolt.Tx, meta *bbolt.Bucket, head *ExecutedBlock) error {
+	c := head.ShardState.Control
+	if c == nil || c.Phase != "prepared" || PrepareLapsed(c, head.GetRound()) {
+		return meta.Delete(keyCommittedPrepare)
+	}
+	id := sha256.Sum256(c.RecordBytes)
+	if raw := meta.Get(keyCommittedPrepare); len(raw) > sha256.Size && bytes.Equal(raw[:sha256.Size], id[:]) {
+		return nil
+	}
+	prepare := head
+	if c.OrderedRound != head.GetRound() {
+		blocks := tx.Bucket(bucketBlocks)
+		if blocks == nil {
+			return errNoBlocksBucket
+		}
+		raw := blocks.Get(binary.BigEndian.AppendUint64(nil, c.OrderedRound))
+		if raw == nil { // the store may begin at a checkpoint past the Prepare
+			return meta.Delete(keyCommittedPrepare)
+		}
+		prepare = new(ExecutedBlock)
+		if err := types.Cbor.Unmarshal(raw, prepare); err != nil {
+			return err
+		}
+	}
+	if raw := prepareCompanionOf(prepare, c.RecordBytes); raw != nil {
+		return meta.Put(keyCommittedPrepare, append(id[:], raw...))
+	}
+	return meta.Delete(keyCommittedPrepare)
+}
+
+func prepareCompanionOf(block *ExecutedBlock, record []byte) []byte {
+	if block == nil || block.BlockData == nil || block.BlockData.Payload == nil {
+		return nil
+	}
+	records := block.BlockData.Payload.HandoffRecords
+	if len(records) != 2 || !bytes.Equal(records[0], record) || !validFreezeCompanionSize(len(records[1])) {
+		return nil
+	}
+	return records[1]
+}
+
+func (db BoltDB) CommittedPrepareCompanion(record []byte) (raw []byte, err error) {
+	id := sha256.Sum256(record)
+	err = db.db.View(func(tx *bbolt.Tx) error {
+		if meta := tx.Bucket(bucketMetadata); meta != nil {
+			if v := meta.Get(keyCommittedPrepare); len(v) > sha256.Size && bytes.Equal(v[:sha256.Size], id[:]) {
+				raw = bytes.Clone(v[sha256.Size:])
+			}
+		}
+		return nil
+	})
+	return raw, err
+}
+
+// CommittedPrepareCompanion reads evidence for the given committed Prepare.
+// A recovered head can itself contain the companion before there is a cache.
+func (x *BlockStore) CommittedPrepareCompanion(record []byte) ([]byte, error) {
+	head := x.tree().Root()
+	if c := head.ShardState.Control; c == nil || c.Phase != "prepared" || !bytes.Equal(c.RecordBytes, record) {
+		return nil, nil
+	}
+	if raw := prepareCompanionOf(head, record); raw != nil {
+		return bytes.Clone(raw), nil
+	}
+	if store, ok := x.storage.(interface{ CommittedPrepareCompanion([]byte) ([]byte, error) }); ok {
+		return store.CommittedPrepareCompanion(record)
+	}
+	return nil, nil
 }

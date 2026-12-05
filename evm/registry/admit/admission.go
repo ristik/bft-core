@@ -159,6 +159,7 @@ type Verified struct {
 	V5        assignment.Candidate
 	Successor []byte
 	Verdicts  []uint8
+	Readiness VerifiedReadiness
 	// KSupport is K's own rule support this Freeze's evidence verified (by K's exact bindings), retained with the primary and promoted on
 	// a recovery acknowledgement (design section 7.3).
 	KSupport rulesupport.SupportTable
@@ -247,7 +248,8 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 		return out, errors.Join(ErrCertificate, err)
 	}
 	a.Certificate.CandidateBytes = cb
-	if err := VerifyCertificate(a.Certificate); err != nil {
+	readiness, err := VerifyCertificateReadiness(a.Certificate)
+	if err != nil {
 		return out, errors.Join(ErrCertificate, err)
 	}
 	// (7)
@@ -258,6 +260,11 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 	sup := a.Support // the gate reads the same committed schedule, successor epoch, committees and certificate as everything else
 	sup.Network, sup.SuccessorEpoch, sup.Schedule = a.Deployment.RootNetwork, a.Fold.SuccessorRootEpoch, a.Fold.Schedule
 	sup.J, sup.K, sup.Readiness, sup.IntentDigest = c.Identities, auth.K, a.Certificate.Certificate.Readiness, a.Certificate.IntentDigest[:]
+	if a.Certificate.Roster != nil {
+		sup.Included = readiness.Members
+		sup.Assembly = &a.Certificate.Certificate.Assembly
+		sup.BodyID = a.Certificate.Body.Identity()
+	}
 	if err := VerifyRuleSupport(sup); err != nil {
 		return out, errors.Join(rootregistry.ErrActivation, err)
 	}
@@ -269,5 +276,5 @@ func VerifyRegistryOutput(a Admission) (Verified, error) {
 	if s.Status.Health == vrschema.HealthInconsistent {
 		return out, ErrInconsistent
 	}
-	return Verified{V5: v5, Successor: c.Assignment, Verdicts: verdicts, KSupport: kSupport}, nil
+	return Verified{V5: v5, Successor: c.Assignment, Verdicts: verdicts, KSupport: kSupport, Readiness: readiness}, nil
 }

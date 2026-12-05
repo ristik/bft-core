@@ -26,7 +26,7 @@ var ErrQ3EvidenceAbsent = fmt.Errorf("%w: it is not retained", ErrNoQ3Evidence)
 
 // Q3ActivationEvidence assembles, from this validator's own committed old tip and the artifacts it retained when it admitted the
 // Freeze, everything the activation of the successor epoch needs beyond the verified history: the link (V3 body, the evidence its
-// candidate rests on, the old committee's commit proof and the readiness receipts of every member), the committed checkpoint the
+// candidate rests on, the old committee's commit proof and the selected readiness set), the committed checkpoint the
 // successor's root anchor is installed from, and the candidate preimage of a coupled change (nil for a root-only one).
 //
 // Nothing here is trusted by the receiver: the link's claim is left empty, the history derives it, and the checkpoint is
@@ -88,7 +88,18 @@ func q3ActivationEvidence(src q3EvidenceSource, epoch uint64, endorse func(hando
 	if id := body.Identity(); string(id[:]) != string(record.NextBodyID) {
 		return none, nil, nil, fmt.Errorf("%w: the retained body is not the committed one", ErrNoQ3Evidence)
 	}
-	rawReceipts, err := src.HandoffReceipts(record.NextBodyID)
+	var rawReceipts []byte
+	if body.Config.Derived() || len(head.Control.FreezeCompanionHash) != 0 {
+		archive, ok := src.(interface {
+			CommittedFreezeReceipts(*handoffstate.ControlState, handoffstate.OrderedHandoffRecord) ([]byte, error)
+		})
+		if !ok {
+			return none, nil, nil, ErrNoQ3Evidence
+		}
+		rawReceipts, err = archive.CommittedFreezeReceipts(head.Control, record)
+	} else {
+		rawReceipts, err = src.HandoffReceipts(record.NextBodyID)
+	}
 	if err != nil {
 		return none, nil, nil, errors.Join(ErrNoQ3Evidence, err)
 	}

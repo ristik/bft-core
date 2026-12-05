@@ -17,6 +17,8 @@ type Deployment struct {
 	ChainID      vrword.Word
 	Registry     [20]byte
 	RegistryCode [32]byte
+	// GenesisCadenceSeconds is the proposer policy input projected by genesis verification.
+	GenesisCadenceSeconds uint64
 }
 
 // ShardKey names one installed shard: the partition and the shard id bytes (bft-go-base ShardID.Bytes()).

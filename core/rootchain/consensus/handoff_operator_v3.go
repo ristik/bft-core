@@ -207,9 +207,8 @@ func (x *ConsensusManager) Q3Status() (Q3Status, error) {
 // more: the attempt it was derived for is over.
 var ErrV3CandidateSuperseded = errors.New("consensus: the V3 candidate was derived for another attempt")
 
-// PlanHandoffV3 builds the plan of a coupled V3 handoff from the candidate PlanV3Candidate derived and the readiness receipts of every
-// successor member, and registers it as this validator's intent exactly as PlanHandoff does. The receipts are checked against the body and
-// attempt this validator derived itself, so no Prepare is ever built for a candidate a member did not declare itself ready for.
+// PlanHandoffV3 verifies the readiness receipts against the candidate, body and attempt
+// this validator derives under the pinned protocol, then registers the intent.
 func (x *ConsensusManager) PlanHandoffV3(next *types.RootTrustBaseV1, proposal *assignment.Proposal, receipts []byte) (abdrc.HandoffApprovalMsg, error) {
 	// an operator entry point runs in one published consensus context, never during an in-process epoch switch (#1086)
 	var out abdrc.HandoffApprovalMsg
@@ -232,8 +231,7 @@ func (x *ConsensusManager) opPlanHandoffV3(next *types.RootTrustBaseV1, proposal
 	if err != nil {
 		return abdrc.HandoffApprovalMsg{}, err
 	}
-	x.setHandoffIntent(plan)
-	return plan, nil
+	return plan, x.setHandoffIntent(plan)
 }
 
 func (x *ConsensusManager) buildHandoffPlanV3FromState(next *types.RootTrustBaseV1, state *abdrc.StateMsg, proposal *assignment.Proposal, receipts []byte) (abdrc.HandoffApprovalMsg, error) {
@@ -259,7 +257,7 @@ func (x *ConsensusManager) buildHandoffPlanV3FromState(next *types.RootTrustBase
 		}
 		exactRecovery = cand.Kind == assignment.KindRecovery
 	}
-	if err := x.verifyPlanReceipts(raw, receipts, c.Attempt, c.Candidate[:], exactRecovery); err != nil {
+	if err := x.verifyPlanReceipts(raw, c.CandidatePreimage, receipts, c.Attempt, c.Candidate[:], exactRecovery); err != nil {
 		return abdrc.HandoffApprovalMsg{}, err
 	}
 	plan := abdrc.HandoffApprovalMsg{Body: raw, Candidate: c.Candidate[:], ActivationRound: c.ActivationRound, Attempt: c.Attempt,

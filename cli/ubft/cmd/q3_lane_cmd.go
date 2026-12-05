@@ -32,7 +32,7 @@ import (
 
 const q3CandidateDomain = "UNICITY_Q3_CANDIDATE"
 
-// q3CandidateFile is the candidate every successor member declares itself ready for: the V3 body, the candidate digest it binds, the
+// q3CandidateFile is the candidate the successors attest readiness for: the V3 body, the candidate digest it binds, the
 // coupled assignment's preimage (empty for a root-only change), and the attempt and activation round the plan is for.
 type q3CandidateFile struct {
 	Body            []byte
@@ -164,7 +164,7 @@ func newQ3CandidateCmd() *cobra.Command {
 	var nextFile, nextEVM, rootRPCs, outDir string
 	cmd := &cobra.Command{Use: "q3-candidate", Short: "Derive the V3 candidate of a coupled handoff for the members to declare readiness for",
 		Long: "Asks one root for the V3 body (the next committee with its exact weights) and candidate of the handoff it would plan, and writes\n" +
-			"candidate.cbor (what every successor member attests readiness for), config.json (the protocol tuple), v3-body-id.txt and the\n" +
+			"candidate.cbor (what the successors attest readiness for), config.json (the protocol tuple), v3-body-id.txt and the\n" +
 			"root and EVM weights. The root also stages the candidate: it is what its readiness report will name. Nothing is planned or ordered.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			raw, err := os.ReadFile(nextFile) // #nosec G304 -- operator supplied local file
