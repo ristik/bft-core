@@ -2,7 +2,7 @@
 
 A new validator starts as a follower from a **public seed** and catches up from peers. No access to our servers is needed: the seed is untrusted data
 that the importer verifies from two things it holds itself, the **pinned UTB genesis EntryID** and (optionally) its own shard configuration.
-Any synced validator can export and serve a seed; we also publish snapshots (owner input 11).
+Any synced validator can export and serve a seed (not a node that started from a certified base: it has no history below it); we also publish snapshots (owner input 11).
 
 ## How a node syncs today, and what each piece trusts
 
@@ -74,6 +74,9 @@ ubft seed import --dir ./seed --home $UBFT_HOME --utb-genesis utb-genesis.cbor -
   --root-utb-db root/root-utb-entries.db --shard-utb-db evm/shard-utb-entries.db --source https://a.example/seed
 ```
 
+The archive must hold every block from 1 to its newest certified one. `seed export` reads all its records and follows the parent hashes down; if
+one is missing it exports nothing (`history unknown`), whatever the shard node's status says.
+
 `seed export` takes the history from the root's **isolated bundle listener**: start the root with `--utb-bundle-address 127.0.0.1:PORT` (with
 `--utb-genesis`; off by default). It serves one read-only route, `GET /api/v1/utb/bundle`, never the operator RPC (which stays private): the encoded history
 is built once per trust-base tip and reused, with at most four requests in service and an aggregate size budget of 256 MiB. That budget is also the **seed
@@ -97,6 +100,8 @@ genesis trust base plus the activation bundles of epochs 2 to the checkpoint's, 
 signing authority uses, and checked against the seed's own history for the same committee), stages the exact `PREFIX.uc.cbor` and `PREFIX.tr.cbor`, and loads
 them back with the restore's loader. It touches no validator state; run it **before** stopping the node or clearing its journal, archive or execution
 client, and restore only if it succeeds: `shard-node restore --tip-uc PREFIX.uc.cbor --tip-tr PREFIX.tr.cbor --trust-body-id 0x...` (signing authority, as always).
+To start at the checkpoint's block instead of replaying to it, also export and pass `--base-evidence`:
+[start from a certified block](../single-epoch-archive-restore.md#start-from-a-certified-block).
 Then start the root and the execution client, and follow `ubft validator status`:
 
 ```
@@ -145,3 +150,19 @@ Sources for `utb-compare` and `utb-sync` are HTTP bases that serve the signed tr
 - A root: it refuses a pinned database (it starts from the genesis round and its handoffs read entries from the genesis epoch). A root start from a checkpoint is plan step 6.
 
 Also not available with a pinned database: exports, bundles and seeds need the complete history and refuse until older entries were fetched by hash links (`Store.Backfill`, from the pin down to the genesis entry; no operator command yet). Certificates and entries of epochs below the pin are not verified from this store: entries below the base are skipped by the ingest, and a pinned store does not serve them.
+
+## Publishing execution checkpoints
+
+For networks that ship `checkpoint-export` in `unicity-reth` and certified-base restore in `ubft`, run the publisher on a dedicated, full-history following replica. Give the static web server read access to the catalog directory and serve `index.json` and the digest-named subdirectories. Disable directory listings and access to dotfiles. Allow the index to revalidate on each request. The digest directories are immutable.
+
+```sh
+nice -n 10 ubft seed publish --watch \
+  --bundle-url http://127.0.0.1:8001 --eth-rpc http://127.0.0.1:8545 \
+  --utb-genesis-id "$PIN" --trust-base ./trust-base.json \
+  --full-shard-conf ./full-shard-conf.json --archive ./replica-archive \
+  --chain ./genesis.json --datadir ./replica-execution --out ./checkpoint-catalog
+```
+
+The job exports every six hours and indexes the latest three generations by default. `--interval` and `--keep` change those settings. Allow another six hours of storage for generations already removed from the index so downloads can finish. The next publication attempt also reclaims publisher-owned staging and retired data left by an interrupted attempt. Omit `--watch` for one run from an existing scheduler. The publisher reads replica data with the checkpoint exporter’s read-only access. It defaults to a 128-block margin behind the replica’s reported finality for persistence. Adjust `--lag-blocks` for the replica’s persistence settings. A refused export leaves the catalog on its last published generation.
+
+Set `--max-checkpoint-bytes` to the intended snapshot budget. Publication checks that much free space before export, then checks the completed export against the budget. Use a dedicated filesystem or quota to enforce a hard limit on the execution exporter’s writes. The catalog is untrusted. A downloader checks its remaining disk requirement and reuses previously verified files. If the selected generation becomes unavailable, retry with `--from` pointing to a mirror that still has it. Use `--new-checkpoint` to discard the current seed and choose the newest verified checkpoint from the catalog. If that checkpoint is older, the command shows both heights and the new snapshot’s age.

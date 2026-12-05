@@ -50,6 +50,9 @@ type ArchiveRestore struct {
 	// ResumeScope binds a command's checkpoint to its independently supplied
 	// local paths and trust pin. Library callers can leave it zero.
 	ResumeScope [32]byte
+	// Base, when set, takes the pinned block as the journal's base from an execution client that already holds its imported state,
+	// instead of replaying the archive from genesis (restore_base.go).
+	Base *CertifiedBase
 }
 
 // restorePutBatch is how many authenticated records the restore retains with one shared set of device flushes.
@@ -149,6 +152,9 @@ func (r *ArchiveRestore) Restore(ctx context.Context) error {
 	tipObservation, err := rootinput.AuthenticateObservationV2(ctx, r.Context.Observation, r.TipUC, r.TipTR)
 	if err != nil {
 		return fmt.Errorf("%w: tip pin: %v", ErrRestore, err)
+	}
+	if r.Base != nil {
+		return r.installBase(ctx)
 	}
 	image, err := r.Journal.LoadJournal(ctx, r.Context, r.JournalLimits)
 	if err != nil {
@@ -760,9 +766,11 @@ func (r *ArchiveRestore) fetchChecked(ctx context.Context, hash [32]byte, resumi
 		rec, err := r.readRestoreRecord(q, want, exact)
 		if err == nil {
 			uc, _, header, err := r.checkRecord(q, rec)
-			return q, rec, uc, header, true, err
-		}
-		if !errors.Is(err, archive.ErrUnavailable) {
+			if !errors.Is(err, configuredprogress.ErrBaseRounds) {
+				return q, rec, uc, header, true, err
+			}
+			// retained by an earlier run that did not know the epoch's end yet: a source may have the block with other certificates
+		} else if !errors.Is(err, archive.ErrUnavailable) {
 			return archive.Request{}, nil, nil, nil, false, err
 		}
 	}
@@ -826,7 +834,8 @@ func (r *ArchiveRestore) fetchCheckedOnce(ctx context.Context, hash [32]byte) (a
 			lastFetch = err
 			continue
 		}
-		if !archive.HasReceiptList(rec) {
+		enriched := !archive.HasReceiptList(rec)
+		if enriched {
 			source, ok := r.Adapter.(ReceiptSource)
 			if !ok {
 				continue
@@ -839,8 +848,18 @@ func (r *ArchiveRestore) fetchCheckedOnce(ctx context.Context, hash [32]byte) (a
 			if captureErr != nil {
 				continue
 			}
+		}
+		uc, tr, header, err := r.checkRecord(q, rec)
+		if err != nil {
+			if errors.Is(err, configuredprogress.ErrBaseRounds) {
+				lastFetch = err // another source may hold the block with other certificates; if none does, this is the reason
+			}
+			continue
+		}
+		if enriched && r.Base == nil { // a base's record stays here until it is known to be ordinary history (BaseServing); the publisher sends it then
 			// Backfill publishes to both independent copies and requires complete
-			// read-backs before the record can serve as pruning coverage.
+			// read-backs before the record can serve as pruning coverage. Only a
+			// checked record gets here: a write on a replica cannot be undone.
 			complete := true
 			for _, replica := range r.Replicas {
 				if putErr := PutAndReadBack(ctx, r.Host, replica, q, rec, r.Limits); putErr != nil {
@@ -854,18 +873,20 @@ func (r *ArchiveRestore) fetchCheckedOnce(ctx context.Context, hash [32]byte) (a
 				continue
 			}
 		}
-		uc, tr, header, err := r.checkRecord(q, rec)
-		if err == nil {
-			return q, rec, uc, tr, header, false, nil
-		}
+		return q, rec, uc, tr, header, false, nil
 	}
 	return archive.Request{}, nil, nil, nil, nil, transient, unavailableBecause(lastFetch)
 }
 
 func (r *ArchiveRestore) checkRecord(q archive.Request, rec *archive.Record) (*types.UnicityCertificate, *certification.TechnicalRecord, *gethtypes.Header, error) {
-	_, _, result, tr, err := decodeRestorePairs(rec)
+	original, _, result, tr, err := decodeRestorePairs(rec)
 	if err != nil || result.GetRootEpoch() > r.TipUC.GetRootEpoch() {
 		return nil, nil, nil, ErrRestore
+	}
+	if r.Base != nil { // before the record can be retained
+		if err := configuredprogress.CheckBaseRounds(r.Base.Ordinary, original, result, r.TipUC); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	var header gethtypes.Header
 	if rlp.DecodeBytes(rec.Header, &header) != nil || header.Number == nil {

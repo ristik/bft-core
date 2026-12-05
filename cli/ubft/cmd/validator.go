@@ -56,6 +56,9 @@ type validatorConfig struct {
 	RPC string `json:"rpc"`
 	// LocalRPC is this validator's own ureth (sync state only).
 	LocalRPC string `json:"localRpc,omitempty"`
+	// ShardRPC is the status address of this validator's own shard node (its --rpc-server-address). The commands that enroll the validator ask
+	// it whether it can vote: a shard node that started from a certified base cannot.
+	ShardRPC string `json:"shardRpc,omitempty"`
 	Registry string `json:"registry"`
 	ChainID  uint64 `json:"chainId,omitempty"`
 
@@ -596,6 +599,7 @@ func evmKeyCount(auth *evmAuthorityConfig) int {
 type validatorInitFlags struct {
 	validatorFlags
 	LocalRPC    string
+	ShardRPC    string
 	ChainID     uint64
 	Payee       string
 	RootKeys    string
@@ -627,6 +631,7 @@ The payee (where rewards and withdrawals go) is a plain EVM address; it defaults
 	}
 	f.validatorFlags.add(cmd)
 	cmd.Flags().StringVar(&f.LocalRPC, "local-rpc", "http://127.0.0.1:8545", "this validator's own ureth JSON-RPC (sync state)")
+	cmd.Flags().StringVar(&f.ShardRPC, "shard-rpc", "", "this validator's own shard node (its --rpc-server-address as an http URL): apply, rejoin, rotate, recover and doctor ask it whether it can vote")
 	cmd.Flags().Uint64Var(&f.ChainID, "chain-id", 0, "expected EVM chain id (checked against the RPC; 0 = take the RPC's)")
 	cmd.Flags().StringVar(&f.Payee, "payee", "", "payee address (default: the operator account)")
 	cmd.Flags().StringVar(&f.RootKeys, "root-keys", "root/"+keyConfFileName, "root node key file")
@@ -679,7 +684,7 @@ func validatorInit(cmd *cobra.Command, f *validatorInitFlags) error {
 	if f.RPC == "" {
 		return fmt.Errorf("%w: --rpc (the public JSON-RPC endpoint) is required", ErrValidator)
 	}
-	v := &loadedValidator{path: path, home: home, cfg: validatorConfig{Format: validatorConfigFormat, RPC: f.RPC, LocalRPC: f.LocalRPC,
+	v := &loadedValidator{path: path, home: home, cfg: validatorConfig{Format: validatorConfigFormat, RPC: f.RPC, LocalRPC: f.LocalRPC, ShardRPC: f.ShardRPC,
 		Registry: f.Registry, ChainID: f.ChainID, RootKeys: f.RootKeys, EVMKeys: f.EVMKeys, UrethKey: f.UrethKey, JWT: f.JWT,
 		OperatorKey: f.OperatorKey, ID: f.ID, DataDir: f.DataDir, Ports: f.Ports}}
 	if auth != nil {
@@ -804,6 +809,6 @@ Reads and transactions go to a public JSON-RPC endpoint only. Every transaction 
 --dry-run stops there.`,
 	}
 	cmd.AddCommand(validatorInitCmd(base), validatorDoctorCmd(base), validatorStatusCmd(base), validatorExporterCmd(base), validatorApplyCmd(base),
-		validatorUpgradeCmd(base), validatorExitCmd(base), validatorRejoinCmd(base), validatorRotateCmd(base), validatorRecoverCmd(base), validatorClaimCmd(base), validatorPosPublishCmd(base), validatorTxCmd(base), validatorLastUCCmd())
+		validatorUpgradeCmd(base), validatorExitCmd(base), validatorRejoinCmd(base), validatorRotateCmd(base), validatorRecoverCmd(base), validatorClaimCmd(base), validatorPosPublishCmd(base), validatorTxCmd(base), validatorLastUCCmd(), validatorProgressCmd())
 	return cmd
 }

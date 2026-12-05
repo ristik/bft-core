@@ -86,6 +86,7 @@ type (
 		UTBGenesisID             string // its EntryID, the pin
 		UTBEntriesDBFile         string
 		EvidenceJournalFile      string // the root vote evidence journal (S3); empty disables the observer
+		EvidenceJournalBudget    uint64
 		UTBCaptureUCResp         string // lane diagnostics: write each distinct version 2 certification response that carries entries here, before it is sent
 		HandoffProfile           bool
 		InstallHandoffEpoch      uint64
@@ -181,7 +182,7 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().StringVar(&flags.VRMemberEVMKeys, "vr-evm-keys", "", "VR mode: the keys.json of this node's EVM shard node: its EVM key signs the possession proof this node sends when an intent names it a successor member (VT-09). The root process then holds the EVM validator key too. vr-member.json in the home is a safety store: preserve it")
 	cmd.Flags().StringVar(&flags.VRMemberAuthority.Socket, "vr-evm-authority-socket", "", "VR mode: the possession-proof socket of this node's EVM signing authority (`signing-authority run --pop-socket`), instead of --vr-evm-keys: the EVM key stays in the authority, which signs only the structured handoff proof and keeps its enrollment checks. With --vr-evm-authority-credential")
 	cmd.Flags().StringVar(&flags.VRMemberAuthority.Credential, "vr-evm-authority-credential", "", "VR mode: the member's credential for --vr-evm-authority-socket (the authority's --pop-credential): it reaches the possession proof and nothing else")
-	cmd.Flags().StringVar(&flags.VRShardRPC, "vr-shard-rpc", "", "VR mode: the local operator RPC (loopback http URL) of this node's paired EVM shard node: the root tells it the EVM validators of the derived handoff intent's successor, which it then serves as staged peers so a joiner's shard node can catch its EVM chain up (VT-09b)")
+	cmd.Flags().StringVar(&flags.VRShardRPC, "vr-shard-rpc", "", "VR mode: the local operator RPC (loopback http URL) of this node's paired EVM shard node: the root tells it the EVM validators of the derived handoff intent's successor, which it then serves as staged peers so a joiner's shard node can catch its EVM chain up (VT-09b). The root also asks it whether it can vote before it gives this node's possession proof or readiness as a successor member. If it does not answer, the note that a full shard node leaves beside --vr-evm-authority-socket decides; without either the root gives neither")
 	cmd.Flags().StringVar(&flags.PosEVMRPC, "pos-evm-rpc", "",
 		"proof-of-stake: JSON-RPC URL of the execution client that serves eth_getProof and custody's logs; required when the deployment pins an election (the root then builds the storage-proof witness of a primary candidate's Freeze). With it every root also builds the Retirement controls of the identities whose owner requested one (the request cursor and pending set persist in "+posRetirementStateFileName+")")
 	cmd.Flags().StringVar(&flags.OrchestrationDBFile, "orchestration-db", "",
@@ -212,6 +213,8 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 		fmt.Sprintf("UTB finalized entries database (default: %s)", filepath.Join("$UBFT_HOME", rootUTBEntriesDBFileName)))
 	cmd.Flags().StringVar(&flags.EvidenceJournalFile, "evidence-journal", "",
 		"enable the root vote evidence observer (S3): the journal database file; it observes signed votes before the consensus filters and never affects consensus")
+	cmd.Flags().Uint64Var(&flags.EvidenceJournalBudget, "evidence-journal-budget-bytes", rootevidence.DefaultBudget,
+		"maximum encoded observation bytes for --evidence-journal (zero selects the default)")
 	cmd.Flags().StringVar(&flags.TrustHistoryDBFile, "trust-history-db", "",
 		fmt.Sprintf("profile-2 trust history database (default: %s)", filepath.Join("$UBFT_HOME", rootTrustHistoryDBFileName)))
 
@@ -473,7 +476,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 			return fmt.Errorf("evidence journal: %w", dbErr)
 		}
 		defer evidenceDB.Close()
-		journal, dbErr := rootevidence.NewJournal(evidenceDB, 0)
+		journal, dbErr := rootevidence.NewJournal(evidenceDB, flags.EvidenceJournalBudget)
 		if dbErr != nil {
 			return fmt.Errorf("evidence journal: %w", dbErr)
 		}

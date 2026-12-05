@@ -62,7 +62,11 @@ func restoreResumeScope(flags *shardNodeRunFlags) ([32]byte, error) {
 	if err != nil {
 		return [32]byte{}, err
 	}
-	raw, err := types.Cbor.Marshal([]any{"shard-node-restore-scope/v1", journal, archive, []byte(bodyID), flags.TrustHistoryProfile2})
+	domain := "shard-node-restore-scope/v1"
+	if flags.CertifiedBase { // a replay and a base can never resume each other
+		domain = "shard-node-base-scope/v1"
+	}
+	raw, err := types.Cbor.Marshal([]any{domain, journal, archive, []byte(bodyID), flags.TrustHistoryProfile2})
 	if err != nil {
 		return [32]byte{}, err
 	}

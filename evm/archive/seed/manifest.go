@@ -81,6 +81,9 @@ type Manifest struct {
 
 	Files []File `json:"files"`
 
+	// ExecutionCheckpoint is present only in format 2. The header authenticates the height through the certified block hash.
+	ExecutionCheckpoint *ExecutionCheckpoint `json:"executionCheckpoint,omitempty"`
+
 	// Checkpoint is the certified shard tip the seed was taken at. UC and TR are the canonical files (the restore pin's format).
 	Checkpoint struct {
 		PartitionID uint32 `json:"partitionId"`
@@ -128,6 +131,28 @@ func (m *Manifest) Encode() ([]byte, error) {
 
 // DecodeManifest strictly decodes a manifest: bounded, no unknown fields, nothing after the object, the format tag.
 func DecodeManifest(raw []byte) (*Manifest, error) {
+	m, err := decodeManifest(raw)
+	if err != nil {
+		return nil, err
+	}
+	if m.Format != Format || m.ExecutionCheckpoint != nil {
+		return nil, refuse("manifest format %q, want %q without an execution checkpoint", m.Format, Format)
+	}
+	if len(m.Files) != len(PayloadFiles) {
+		return nil, refuse("the manifest lists %d files, want %d", len(m.Files), len(PayloadFiles))
+	}
+	for i, f := range m.Files {
+		if f.Name != PayloadFiles[i] {
+			return nil, refuse("manifest file %d is %q, want %q", i, f.Name, PayloadFiles[i])
+		}
+		if err := checkFile(f, fileLimits[f.Name]); err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func decodeManifest(raw []byte) (*Manifest, error) {
 	if len(raw) == 0 || len(raw) > MaxManifestBytes {
 		return nil, refuse("the manifest is %d bytes (limit %d)", len(raw), MaxManifestBytes)
 	}
@@ -140,24 +165,17 @@ func DecodeManifest(raw []byte) (*Manifest, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, refuse("the manifest has trailing data")
 	}
-	if m.Format != Format {
-		return nil, refuse("manifest format %q, want %q", m.Format, Format)
-	}
-	if len(m.Files) != len(PayloadFiles) {
-		return nil, refuse("the manifest lists %d files, want %d", len(m.Files), len(PayloadFiles))
-	}
-	for i, f := range m.Files {
-		if f.Name != PayloadFiles[i] {
-			return nil, refuse("manifest file %d is %q, want %q", i, f.Name, PayloadFiles[i])
-		}
-		if f.Size <= 0 || f.Size > fileLimits[f.Name] {
-			return nil, refuse("file %s: size %d outside 1..%d", f.Name, f.Size, fileLimits[f.Name])
-		}
-		if b, err := hex.DecodeString(f.SHA256); err != nil || len(b) != sha256.Size {
-			return nil, refuse("file %s: sha256 is not 64 hex digits", f.Name)
-		}
-	}
 	return &m, nil
+}
+
+func checkFile(f File, max int64) error {
+	if f.Size <= 0 || f.Size > max {
+		return refuse("file %s: size %d outside 1..%d", f.Name, f.Size, max)
+	}
+	if b, err := hex.DecodeString(f.SHA256); err != nil || len(b) != sha256.Size {
+		return refuse("file %s: sha256 is not 64 hex digits", f.Name)
+	}
+	return nil
 }
 
 // ManifestDigest is the identity of a seed: the SHA-256 of the exact manifest bytes (which commit to every file's hash).

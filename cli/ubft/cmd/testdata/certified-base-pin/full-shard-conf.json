@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "networkId": 3,
+  "partitionId": 8,
+  "shardId": "0x80",
+  "partitionTypeId": 8,
+  "typeIdLength": 8,
+  "unitIdLength": 256,
+  "summaryTrustBase": "",
+  "t2timeout": 5000000000,
+  "feeCreditBill": null,
+  "partitionParams": {
+    "bridge_emitter_digest": "0x4d1211bdb4d739208b1c8ebc81497e0965bd36ddef9fc353f1a80f82c78d9b67",
+    "bridge_receipt_not_before": "0",
+    "bridge_receipt_release": "0x4b8be75b4beaad7bbb6a4be0eadd58e3405aa3456066e2f1edd361035a439075",
+    "chain_id": "1737987775",
+    "continuity_max_distance": "1/2",
+    "genesis_freeze_commit_expiry_release_digest": "0xb478bef06caf34dda56766875bb060752bc91e9dc764557289db763ec5b128ff",
+    "min_certified_block_interval": "1s",
+    "proof_type": "exec",
+    "seal_registry_genesis": "1e30751af3a0f7fe30678a918057cdadc09e0f8e31df8ee8afa5033f42312154",
+    "validator_coupling": "true",
+    "validator_registry": "0xff00000000000000000000000000000000000003",
+    "validator_registry_code_hash": "0xe1a8cc6bae5801ef7b2d9f87154fbe65094a428961cf1e082134dd12ec78f39a"
+  },
+  "epoch": 0,
+  "epochStart": 1,
+  "validators": [
+    {
+      "nodeId": "16Uiu2HAmH3GcQ6FztE4zn9pg1FHhBhQpJ4j8QKCz5Bf1XCSwird5",
+      "sigKey": "0x03db7e3199898bad4aea39905e4578ab88d079201ca2314d354f5a3ea7e000f4f1",
+      "stake": 1
+    },
+    {
+      "nodeId": "16Uiu2HAmSjEbt88GUASQ6hQUhKXBde7zpdqDznkDLnCe3Q8Lnh3q",
+      "sigKey": "0x0326859caeabfbfe09a5c4cf94c08cd22dce833509bb1949e9b039832cc938c524",
+      "stake": 1
+    },
+    {
+      "nodeId": "16Uiu2HAmAwYB3L4KniErtXpeuA2Rwq2u2VQJ1ef6LK9o4LKh7mF7",
+      "sigKey": "0x033395acc0a5f8a7d19ab351759e86f6f1c46084d0f020421a4b0c3e25ab81ffaa",
+      "stake": 1
+    },
+    {
+      "nodeId": "16Uiu2HAkuWcQyku9U5HoweoGTrHNWsnPN1ZC8egv3v2ds1vp85w8",
+      "sigKey": "0x03678e870f1e8ed733d6a0d22d75538999991a1e64bfcd36a493af9567423b2d3d",
+      "stake": 1
+    }
+  ]
+}
