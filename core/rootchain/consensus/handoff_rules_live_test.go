@@ -20,6 +20,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
 	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
@@ -362,6 +363,36 @@ func TestLiveEpochChange(t *testing.T) {
 			require.True(t, c.commits(2, 3, 30*time.Second))
 		})
 	}
+}
+
+// The Prepare's successor is also checked against the state it would take over from. Here the EVM hasn't acknowledged its last assignment yet, so
+// the Freeze of any new successor would be refused: the EVM isn't paused for one.
+func TestAPrepareIsJudgedOverItsParentState(t *testing.T) {
+	c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
+	cm := c.roots[0].cm
+	plan := c.plan(nil)
+	predecessor, err := cm.handoffPredecessor()
+	require.NoError(t, err)
+	qc := cm.blockStore().GetHighQc()
+	parent, err := cm.blockStore().Block(qc.GetRound())
+	require.NoError(t, err)
+	round := parent.GetRound() + 1
+	activation, ok := storage.PrepareActivationRound(round)
+	require.True(t, ok)
+	record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "prepare", OrderedRound: round, ActivationRound: activation, PredecessorBodyID: predecessor,
+		NextBodyID: c.bodyID(plan), FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}
+	companion, err := storage.PrepareCompanion(plan.Body, plan.Candidate, plan.CandidatePreimage, plan.Receipts)
+	require.NoError(t, err)
+	block := &rctypes.BlockData{Version: 3, Round: round, Epoch: 1, Timestamp: types.NewTimestamp(), Qc: qc,
+		Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{record.Bytes(), companion}}}
+	require.NoError(t, cm.blockStore().TrialExecute(block, nil), "the control")
+
+	evm := parent.ShardState.States[types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}]
+	evm.TR.Epoch++
+	err = cm.blockStore().TrialExecute(block, nil)
+	require.ErrorIs(t, err, storage.ErrPrepareSuccessor)
+	require.ErrorIs(t, err, storage.ErrAssignmentAckPending)
+	require.Equal(t, handoffRefusedLocal, handoffRefusalClass(err), "the EVM still runs, so the next parent can give another answer")
 }
 
 // In protocol revision 4 one faulty leader can't even pause the EVM for a successor that the epoch change couldn't complete with. Every honest

@@ -149,7 +149,9 @@ func testRegistryPlanner(t *testing.T, tuple func(uint64, [32]byte) q3format.Pro
 			}),
 			"the assembly isn't signed by its assembler": change(func(c *handoffview.FreezeV5) { c.Certificate.Assembly.Sig[0] ^= 1 }),
 		} {
-			require.ErrorIs(t, f.store.TrialExecute(vrhandofffix.Child(g, 1_010, records), nil), storage.ErrVRFreeze, name)
+			err := f.store.TrialExecute(vrhandofffix.Child(g, 1_010, records), nil)
+			require.ErrorIs(t, err, storage.ErrVRFreeze, name)
+			require.ErrorIs(t, err, storage.ErrPrepareSuccessor, name)
 		}
 	} else {
 		require.Len(t, step.Records, 1)

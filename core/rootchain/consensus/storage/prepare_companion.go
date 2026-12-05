@@ -86,10 +86,8 @@ func (a *v1HandoffAuthority) VerifyPrepare(r handoffstate.OrderedHandoffRecord, 
 	if err != nil {
 		return err
 	}
-	if _, err := a.verifySuccessorV3(r, p.freezeCompanion()); err != nil {
-		return errors.Join(ErrPrepareSuccessor, err)
-	}
-	return nil
+	_, err = a.verifySuccessorV3(r, p.freezeCompanion())
+	return err
 }
 
 // VerifyPrepare of a registry chain takes the same two companions as its VerifyFreeze: the Freeze v5 over the EVM state the Prepare binds, and an

@@ -286,7 +286,7 @@ func applyHandoffRecordStep(previous *handoffstate.ControlState, data []byte, ne
 		}
 		if derived {
 			if err := authority.VerifyPrepare(r, companion); err != nil {
-				return nil, errors.Join(ErrHandoffRecord, err)
+				return nil, errors.Join(ErrHandoffRecord, ErrPrepareSuccessor, err)
 			}
 		}
 		budget, err := commitDeadlineAtPrepare(previous)
