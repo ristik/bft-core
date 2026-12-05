@@ -23,6 +23,7 @@ import urllib.request
 
 import recovery_election
 import ureth_key
+import utb_protocol
 
 HOME = Path('/data')
 RELEASE = HOME / 'release'
@@ -50,7 +51,7 @@ FILES = frozenset({
 # #1297/#1309: shipped by a release made after the retired-root-key list existed (vr_release.py, root_keys.FILE). `ubft validator apply` and
 # `rotate` read release/retired-root-keys.json under the validator home (/data) by default, as the host package's do; a release without it
 # checks nothing.
-OPTIONAL_FILES = frozenset({'retired-root-keys.json'})
+OPTIONAL_FILES = frozenset({'retired-root-keys.json', utb_protocol.MANIFEST})
 # Root startup and bootstrap invoke the same ubft path that bootstrap hashes.
 BINARIES = {'ubft': '/usr/local/bin/ubft', 'unicity-reth': '/usr/local/bin/unicity-reth'}
 
@@ -177,6 +178,14 @@ def download(url, limit):
     return data
 
 
+def check_release_pins(release, pins):
+    if (release/'utb-genesis.id').read_text().strip() != pins['utb_genesis_id']:
+        raise ValueError('UTB genesis EntryID differs from the image pin')
+    pin = utb_protocol.generation_pin(release, read(release/'manifest.json').get('utb'))
+    if pin != pins.get('utb_protocol_config_id'):
+        raise ValueError('UTB protocol config differs from the image pin')
+
+
 def bootstrap(a, pins):
     sums = download(a.release_url + '/SHA256SUMS', 1 << 16)
     if digest(sums) != pins['sha256sums']:
@@ -215,13 +224,11 @@ def bootstrap(a, pins):
                 if digest(data) != entries[name]:
                     raise ValueError(f'release checksum mismatch: {name}')
                 write(stage/name, data)
-            if (stage/'utb-genesis.id').read_text().strip() != pins['utb_genesis_id']:
-                raise ValueError('UTB genesis EntryID differs from the image pin')
+            check_release_pins(stage, pins)
             stage.rename(RELEASE)
             with directory(HOME) as parent:
                 os.fsync(parent)
-    if (RELEASE/'utb-genesis.id').read_text().strip() != pins['utb_genesis_id']:
-        raise ValueError('UTB genesis EntryID differs from the image pin')
+    check_release_pins(RELEASE, pins)
     if 'public_peers' in pins:
         output = HOME/'public-peers'
         output.mkdir(mode=0o700, exist_ok=True)
@@ -242,6 +249,7 @@ def bootstrap(a, pins):
         with tempfile.TemporaryDirectory(prefix='.pin-', dir=HOME) as temp:
             prefix = Path(temp)/'seed-pin'
             restored = ubft('seed', 'restore-pin', *args, '--trust-base', RELEASE/'trust-base.json',
+                            *utb_protocol.flag(pins.get('utb_protocol_config_id')),
                             '--out', prefix, output=True).stdout
             body = re.search(r'bodyID=(0x[0-9a-f]{64})', restored)
             if body is None:
@@ -388,6 +396,13 @@ def remove_checkpoint_dirs(*paths):
             shutil.rmtree(path)
 
 
+def check_checkpoint_release(selection, pins):
+    if selection['genesis'] != pins['utb_genesis_id']:
+        raise ValueError('this volume belongs to a different UTB genesis')
+    if selection.get('protocolConfigId') != pins.get('utb_protocol_config_id'):
+        raise ValueError('this checkpoint volume belongs to a different UTB protocol config')
+
+
 def init_checkpoint(a, pins):
     marker = checkpoint_start()
     if marker.exists():
@@ -395,9 +410,10 @@ def init_checkpoint(a, pins):
     else:
         source = getattr(a, 'seed_url', None) or a.release_url.rstrip('/') + '/checkpoints'
         selection = {'source': source, 'genesis': pins['utb_genesis_id']}
+        if 'utb_protocol_config_id' in pins:
+            selection['protocolConfigId'] = pins['utb_protocol_config_id']
         write(marker, json.dumps(selection).encode())
-    if selection['genesis'] != pins['utb_genesis_id']:
-        raise ValueError('this volume belongs to a different UTB genesis')
+    check_checkpoint_release(selection, pins)
     new_checkpoint = getattr(a, 'new_checkpoint', False)
     if new_checkpoint and ('pin' in selection or imported_checkpoint_exists()):
         raise ValueError('this volume already has an execution checkpoint or BFT journal; use a fresh volume to choose another snapshot')
@@ -421,7 +437,7 @@ def init_checkpoint(a, pins):
             selection.update(maxBytes=limit, source=source)
             write(marker, json.dumps(selection).encode())
         flags = ['--utb-genesis-id', pins['utb_genesis_id'], '--full-shard-conf', RELEASE/'full-shard-conf.json',
-                 '--trust-base', RELEASE/'trust-base.json']
+                 '--trust-base', RELEASE/'trust-base.json', *utb_protocol.flag(pins.get('utb_protocol_config_id'))]
         downloading = new_checkpoint or not checkpoint.exists()
         if downloading:
             started = time.monotonic()
@@ -554,6 +570,8 @@ def authority_process(a, pins):
                          lambda: read(HOME/'authority-scope.json'), limit=360)
         else:
             n = rec['scope']
+        if pins.get('utb_protocol_config_id') is not None:
+            check_release_pins(RELEASE, pins)
         d.mkdir(mode=0o700, exist_ok=True)
         for name in ('operator.cred', 'pop.cred'):
             if not (d/name).exists():
@@ -584,6 +602,7 @@ def authority_process(a, pins):
                 '--pop-socket', d/'pop.sock', '--pop-credential', d/'pop.cred',
                 '--registration-policy', d/'registration.json', '--require-pos-policy',
                 '--lineage-genesis-trust-base', RELEASE/'trust-base.json', '--lineage-utb-genesis',
+                *utb_protocol.flag(pins.get('utb_protocol_config_id'), utb_protocol.AUTHORITY_FLAG),
                 '--b1-profile', RELEASE/'b1-profile.json', '--activation-source-url', EXECUTION,
                 '--execution-genesis-hash', read(RELEASE/'manifest.json')['genesis_hash']]
         if rec is None:
@@ -619,10 +638,13 @@ def registry_root_epoch():
     return json.loads(result.stdout).get('rootEpoch') if result.stdout else None
 
 
-def joiner_root_catchup_epoch():
-    progress = HOME/'join.json'
-    if not progress.exists() or read(progress)['phase'] not in ('applying', 'electing', 'activation') or recovering():
+def follower_root_catchup_epoch(enrolled):
+    if recovering():
         return None
+    if not enrolled:
+        progress = HOME/'join.json'
+        if not progress.exists() or read(progress)['phase'] not in ('applying', 'electing', 'activation'):
+            return None
     view = root_status()
     if not view or not view.get('follower', False):
         return None
@@ -733,7 +755,7 @@ def ureth_command(n, k):
 
 def root_command(n, pins, k):
     d = auth_dir(k)
-    utb = [*UTB, '--utb-genesis-id', pins['utb_genesis_id']]
+    utb = [*UTB, '--utb-genesis-id', pins['utb_genesis_id'], *utb_protocol.flag(pins.get('utb_protocol_config_id'))]
     return [BINARIES['ubft'], 'root-node', 'run', '--home', HOME/'root', *p2p(n, 'root', 0), '--bootnodes', ','.join(peers('root')),
             '--rpc-server-address', '127.0.0.1:26852', '--trust-base', RELEASE/'trust-base.json',
             '--shard-conf', RELEASE/'full-shard-conf.json', '--shard-conf', RELEASE/'aggregator-conf.json',
@@ -764,7 +786,8 @@ def shard_command(n, pins, k):
             '--archive-replica', shards[1].rsplit('/',1)[1], '--trust-history-profile-2', '--q3-lane',
             '--journal-candidates', 4096, '--journal-observations', 8192, '--journal-bytes', 134217728,
             *([] if certified else ['--signing-authority-socket', d/'client.sock', '--signing-authority-credential', d/'client.cred']),
-            '--target-block-interval', f'{interval}ms', *UTB, '--utb-genesis-id', pins['utb_genesis_id']]
+            '--target-block-interval', f'{interval}ms', *UTB, '--utb-genesis-id', pins['utb_genesis_id'],
+            *utb_protocol.flag(pins.get('utb_protocol_config_id'))]
     if 'min_certified_block_interval' in params:
         flag = command('handoff-ubft', 'shard-conf', 'certified-block-interval-flag', conf, output=True).stdout.strip()
         if flag:
@@ -855,7 +878,8 @@ def node(a, pins):
     certified = checkpoint_start().exists()
     if certified:
         state = read(checkpoint_start())
-        if state['genesis'] != pins['utb_genesis_id'] or 'pin' not in state or not (HOME/'network.json').exists():
+        check_checkpoint_release(state, pins)
+        if 'pin' not in state or not (HOME/'network.json').exists():
             raise ValueError('checkpoint initialization is incomplete; repeat the same init or follow command')
         if not getattr(a, 'checkpoint_pin_checked', False):
             check_pin_age(a, state['pin'])
@@ -970,11 +994,11 @@ def node(a, pins):
                             view = root_status()
                             if view and view['activeEpoch'] >= hinted_install:
                                 hinted_install = None
-                        elif enrolled is None:
-                            target = joiner_root_catchup_epoch()
+                        else:
+                            target = follower_root_catchup_epoch(enrolled is not None)
                     except (OSError, ValueError, subprocess.SubprocessError):
                         pass
-                    if target is not None and not active.exists():
+                    if target is not None and (enrolled is not None or not active.exists()):
                         # Request one verified installation from peers on the current database.
                         print(f'validator: catching up the follower root to epoch {target}', flush=True)
                         stop('root')

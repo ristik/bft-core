@@ -27,12 +27,29 @@ if '--out' not in args: p.error('supply generator --out for a new generation')
 # generate.py would refuse them only after the teardown. The variant choices are the generator's own.
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import generate
+import utb_protocol
 q=argparse.ArgumentParser(add_help=False)
 q.add_argument('--images',type=Path,default=generate.HERE/'artifacts/images.json')
 q.add_argument('--utb',action=argparse.BooleanOptionalAction,default=True)
 q.add_argument('--utb-aggregator',choices=generate.UTB_AGGREGATORS,default='integration')
+utb_protocol.add_rule_args(q)
+q.add_argument('--ubft', type=Path)
+q.add_argument('--b1genesis', type=Path, default=generate.REPO/'build/b1genesis')
 known,_=q.parse_known_args(args)
 if not known.utb and known.utb_aggregator!='integration': p.error('--utb-aggregator needs --utb')
+try:
+    old_utb = manifest.get('utb') or {}
+    utb_protocol.generation_pin(old/'network', old_utb)
+    if known.utb and known.utb_rule is None and (rule := utb_protocol.generation_rule(old_utb)):
+        args = [*args, rule]
+        known.utb_rule = rule
+    if known.utb_rule:
+        if not known.utb or known.ubft is None:
+            p.error(f'{known.utb_rule} needs --utb and --ubft')
+        utb_protocol.require_binary(known.ubft.resolve(), known.utb_rule)
+        generate.require_pinned_bft_tools(known.ubft.resolve(), known.b1genesis.resolve())
+except (ValueError, OSError, KeyError, subprocess.SubprocessError) as err:
+    p.error(str(err))
 if not known.images.is_file(): p.error(f'image records {known.images} not found')
 err=generate.image_sources_error(json.loads(known.images.read_text()),known.utb_aggregator if known.utb else 'integration')
 if err: p.error(err)

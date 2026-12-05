@@ -263,7 +263,7 @@ def pos_measurement(a, out, module_hash, name):
 
 # The Compose ceremony already has a trust base and pending authorities. Use
 # those exact node keys in the same two-pass plan and verifier as the CLI.
-def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, funded, flags, bridge=None):
+def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, root_genesis, funded, flags, bridge=None):
     trust = home / 'trust-base.json'
     conf = home / f'shard-conf-{PARTITION}_0.json'
     profile = home / 'b1-profile.json'
@@ -278,10 +278,6 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, fund
     bindings = [{'rootNodeId': root, 'evmNodeId': evm} for root, evm in zip(roots, evms, strict=True)]
     (network / 'genesis-bindings.json').write_text(json.dumps(bindings) + '\n')
     (network / 'funded-accounts.json').write_text(json.dumps(balances) + '\n')
-    root_genesis = re.search(r'^root genesis id +(0x[0-9a-f]{64})$',
-        run(ubft, 'trust-base', 'utb-manifest', '--trust-base', trust, '--out-dir', home / 'utb'), re.M)
-    if root_genesis is None:
-        raise VRGenesisError('the manifest tool printed no root genesis id')
 
     def write_plan(assignment):
         run(ubft, 'vr-genesis', 'plan', '--trust-base', trust, '--shard-conf', conf,
@@ -291,7 +287,7 @@ def compose_pos_genesis(a, *, ubft, home, network, generation, roots, evms, fund
             '--fee-collector', FEE_COLLECTOR, '--out-input', network / 'vr-input.json',
             '--out-identities', home / 'genesis-identities.json', '--utb-genesis', home / 'vr-utb.cbor',
             '--utb-genesis-id', home / 'vr-utb.id', '--pos', '--pos-bond-unit', POS_BOND_UNIT,
-            '--pos-treasury', POS_TREASURY, '--pos-root-genesis', root_genesis[1], '--pos-assignment-id', assignment,
+            '--pos-treasury', POS_TREASURY, '--pos-root-genesis', root_genesis, '--pos-assignment-id', assignment,
             '--pos-reward-funding', POS_REWARD_FUNDING, '--pos-reward-rate', POS_REWARD_RATE,
             '--pos-cadence-rounds', a.pos_cadence_rounds, '--pos-cadence-seconds', a.pos_cadence_seconds)
 

@@ -13,6 +13,9 @@ import json
 import time
 from pathlib import Path
 
+import utb_protocol
+import handoff_ops
+
 FLAG = '--install-handoff-epoch'
 
 # bft-core#1086: how long the drive waits for a staying root that switches in process to report the successor before it installs it by the restart. The
@@ -152,7 +155,10 @@ def main():
     p.add_argument('generation', type=Path)
     p.add_argument('epoch', type=int)
     a = p.parse_args()
-    compose = json.loads((a.generation / 'compose.yaml').read_text())
+    compose = handoff_ops.load_compose(a.generation)
+    manifest = json.loads((a.generation / 'manifest.json').read_text())
+    pin = utb_protocol.generation_pin(a.generation / 'network', manifest.get('utb'))
+    utb_protocol.check_compose(compose, pin, manifest['validators'])
     path = a.generation / f'compose.install-epoch-{a.epoch}.json'
     if path.exists():
         p.error(f'{path} exists')

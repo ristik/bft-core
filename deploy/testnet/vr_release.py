@@ -18,6 +18,7 @@ import handoff_ops
 import root_keys
 import operator_rpc
 from public_routes import release_file
+import utb_protocol
 
 NETWORK_FILES = (
     'deployment.json', 'vr-deployment.json', 'genesis.json', 'genesis-identities.json',
@@ -64,6 +65,7 @@ def stage_wallet_files(source, stage, manifest):
 
 def stage_network_files(source, stage, manifest):
     utb = manifest['utb']
+    protocol_pin = utb_protocol.generation_pin(source, utb)
     config_digests = manifest.get('config_sha256', {})
     missing = [name for name in ('ureth-flags.txt', 'fee-collector.txt') if not config_digests.get(name)]
     if missing:
@@ -74,6 +76,8 @@ def stage_network_files(source, stage, manifest):
         )
     # Older generations have neither a pinned participant helper nor a pinned retired-key list.
     optional = tuple(name for name in ('vr-participant.py', root_keys.FILE) if config_digests.get(name))
+    if protocol_pin is not None:
+        optional += (utb_protocol.MANIFEST,)
     for name in NETWORK_FILES + optional:
         target = stage / name
         copy_regular(source, name, target)
@@ -84,6 +88,7 @@ def stage_network_files(source, stage, manifest):
             matches = digest(target) == expected
         if not matches:
             raise ValueError(f'{name}: differs from the generation manifest')
+    utb_protocol.generation_pin(stage, utb)
 
 
 def copy_bootstrap_seed(source, seed):
@@ -129,9 +134,11 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
     if manifest.get('offline_validation_only') or (manifest.get('pos') or {}).get('profile') != 'vr-pos16':
         raise ValueError('a running VR/P85 generation is required')
     compose = handoff_ops.load_compose(generation)
+    net = generation / 'network'
+    protocol_pin = utb_protocol.generation_pin(net, manifest['utb'])
+    utb_protocol.check_compose(compose, protocol_pin, manifest['validators'])
     transport = handoff_ops.DockerTransport(generation)
     cmd = ['docker', 'compose', *transport.files]
-    net = generation / 'network'
     pin = manifest['utb']['genesis_id']
     with tempfile.TemporaryDirectory(prefix='.vr-release-', dir=out.parent) as tmp:
         stage = Path(tmp) / 'release'
@@ -143,6 +150,8 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
             shutil.copyfile(source, artifact)
             if digest(artifact) != manifest['artifacts']['binary_sha256'][name]:
                 raise ValueError(f'{name}: differs from the deployed binary digest')
+        if protocol_pin is not None:
+            utb_protocol.check_manifest(ubft, stage)
         root_peers, shard_peers = [], []
         for i in range(1, manifest['validators'] + 1):
             holder = transport.holder(i)
@@ -191,6 +200,7 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
         if checkpoint['rootEpoch'] != 1:
             raise ValueError('the release requires an epoch-one seed; pass the verified --bootstrap-seed for later exports')
         subprocess.run([str(ubft), 'seed', 'restore-pin', '--dir', str(stage / 'seed'), '--utb-genesis-id', pin,
+            *utb_protocol.flag(protocol_pin),
             '--full-shard-conf', str(stage / 'full-shard-conf.json'), '--trust-base', str(stage / 'trust-base.json'),
             '--out', str(Path(tmp) / 'restore-pin')], check=True)
         files = sorted(file for file in stage.rglob('*') if file.is_file())

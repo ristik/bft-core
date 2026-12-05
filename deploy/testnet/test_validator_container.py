@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 import generate
 import handoff_ops
 import recovery_election
+import utb_protocol
 import vr_recover
 import vr_release
 
@@ -70,6 +71,38 @@ class ValidatorImageBuild(unittest.TestCase):
 class CheckpointContainer(unittest.TestCase):
     pin = {'network': 5, 'epoch': 2, 'height': 777, 'blockHash': '0x' + '1'*64,
            'bodyId': '0x' + '2'*64, 'entryId': '0x' + '3'*64, 'stateRoot': '0x' + '4'*64}
+
+    def test_checkpoint_seed_commands_and_resume_use_the_locked_protocol(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            release = home/'release'
+            settings = SimpleNamespace(seed_url='https://seed.example', release_url='https://release.example',
+                                       rpc_url='https://rpc.example')
+            protocol = '0x' + '6'*64
+            pins = {'utb_genesis_id': '0x' + '5'*64, 'utb_protocol_config_id': protocol}
+            commands = []
+
+            def ubft(*args, **_):
+                commands.append(args[:2])
+                self.assertEqual(utb_protocol.flag_values(list(map(str, args)), utb_protocol.NODE_FLAG), [protocol])
+                if args[:2] == ('seed', 'fetch'):
+                    (home/'checkpoint-seed').mkdir()
+                    return
+                raise subprocess.CalledProcessError(-15, 'seed restore-pin')
+
+            with patch.object(validator, 'HOME', home), patch.object(validator, 'RELEASE', release), \
+                    patch.object(validator, 'bootstrap') as bootstrap, patch.object(validator, 'ubft', side_effect=ubft):
+                with self.assertRaisesRegex(ValueError, 'use --new-checkpoint'):
+                    validator.init_checkpoint(settings, pins)
+                self.assertEqual(commands, [('seed', 'fetch'), ('seed', 'restore-pin')])
+                self.assertEqual(validator.read(validator.checkpoint_start())['protocolConfigId'], protocol)
+                wrong = {**pins, 'utb_protocol_config_id': '0x' + '7'*64}
+                with self.assertRaisesRegex(ValueError, 'different UTB protocol config'):
+                    validator.init_checkpoint(settings, wrong)
+                with self.assertRaisesRegex(ValueError, 'different UTB protocol config'):
+                    validator.node(settings, wrong)
+                bootstrap.assert_called_once()
+                self.assertEqual(commands, [('seed', 'fetch'), ('seed', 'restore-pin')])
 
     def test_import_retry_uses_the_same_checkpoint_and_the_certified_hash(self):
         with tempfile.TemporaryDirectory() as d:
@@ -298,6 +331,25 @@ class ValidatorContainer(unittest.TestCase):
                 validator.bootstrap(settings, {'sha256sums':hashlib.sha256(b'expected').hexdigest()})
             tool.assert_not_called()
 
+    def test_revision4_release_must_match_the_validator_image_lock(self):
+        genesis, config = '0x' + 'ab'*32, '0x' + 'ef'*32
+        with tempfile.TemporaryDirectory() as tmp:
+            release = Path(tmp)
+            (release/'utb-genesis.id').write_text(genesis + '\n')
+            (release/'manifest.json').write_text(json.dumps({'utb': {'genesis_id': genesis, 'protocol_config_id': config,
+                'protocol_revision': 4}}))
+            manifest = release/utb_protocol.MANIFEST
+            derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2,
+                       'protocolConfigId': config, 'utbGenesisEntryId': genesis}
+            manifest.write_text(json.dumps({'derived': derived}))
+            pins = {'utb_genesis_id': genesis, 'utb_protocol_config_id': config}
+            validator.check_release_pins(release, pins)
+            with self.assertRaisesRegex(ValueError, 'UTB protocol config differs from the image pin'):
+                validator.check_release_pins(release, {**pins, 'utb_protocol_config_id': genesis})
+            manifest.write_text(json.dumps({'derived': {**derived, 'protocolRevision': 3}}))
+            with self.assertRaisesRegex(ValueError, 'differs from the selected tuple'):
+                validator.check_release_pins(release, pins)
+
     def test_root_launcher_refuses_swapped_binaries_and_reopens_a_pinned_store(self):
         class RootStarted(Exception):
             pass
@@ -316,7 +368,7 @@ class ValidatorContainer(unittest.TestCase):
                 reth_path = home/'reth'
                 reth_path.write_bytes(b'reth')
                 files = {name: b'fixture' for name in validator.FILES}
-                files.update({'seed/manifest.json': b'{}', 'utb-genesis.id': b'0xpin\n'})
+                files.update({'manifest.json': b'{}', 'seed/manifest.json': b'{}', 'utb-genesis.id': b'0xpin\n'})
                 sums = ''.join(f'{hashlib.sha256(data).hexdigest()}  {name}\n' for name, data in
                                sorted({**files, 'ubft': generation.encode(), 'unicity-reth': b'reth'}.items())).encode()
                 pins = {'sha256sums': hashlib.sha256(sums).hexdigest(), 'utb_genesis_id': '0xpin'}
@@ -382,6 +434,7 @@ class ValidatorContainer(unittest.TestCase):
         without it fetches the same authenticated file on its next start; a release without the list still bootstraps."""
         def release(with_list):
             files = {name: f'{name} bytes'.encode() for name in validator.FILES}
+            files['manifest.json'] = b'{"utb":{"genesis_id":"0xpin"}}'
             files['seed/manifest.json'] = b'{}'
             if with_list:
                 files['retired-root-keys.json'] = b'{"format":"unicity-retired-root-keys/1","keyHashes":[]}'
@@ -637,8 +690,14 @@ class ValidatorContainer(unittest.TestCase):
                                 validator.active_file(2).touch()
                             else:
                                 validator.active_file(2).unlink(missing_ok=True)
-                            shard = validator.shard_command({'ports':[1, 2, 3], 'announce':None}, {'utb_genesis_id':'0x01'}, 2)
+                            pins = {'utb_genesis_id':'0x01', 'utb_protocol_config_id':'0x' + 'ab'*32}
+                            node = {'ports':[1, 2, 3], 'announce':None}
+                            shard = validator.shard_command(node, pins, 2)
+                            root = validator.root_command(node, pins, 2)
                             self.assertEqual(shard[:3], ['ubft', 'shard-node', mode])
+                            for entry in (shard, root):
+                                start = entry.index(utb_protocol.NODE_FLAG)
+                                self.assertEqual(entry[start + 1], pins['utb_protocol_config_id'])
                             self.assertEqual(shard[shard.index('--target-block-interval') + 1], '1000ms')
                             self.assertEqual(flag in shard, bool(expected))
                             query.assert_called_once_with('handoff-ubft', *query_args, output=True)
@@ -930,6 +989,9 @@ class VRRecoverStage(unittest.TestCase):
                  '6c46726f7a656e506172656e745820' + parent[2:] + 'f6f6f6')
         activation = {'epoch': 3, 'commit': {'proof': proof}}
         self.assertEqual(vr_recover.certified_freeze_parent(activation, 3), parent)
+        endorsed_proof = '87' + proof[2:] + '80'
+        endorsed = {'epoch': 3, 'commit': {'proof': endorsed_proof}}
+        self.assertEqual(vr_recover.certified_freeze_parent(endorsed, 3), parent)
         with self.assertRaisesRegex(ValueError, 'lacks a committed Freeze parent'):
             vr_recover.certified_freeze_parent(activation, 4)
 
@@ -1542,16 +1604,24 @@ class JoinInOneRun(unittest.TestCase):
         with patch.object(validator, 'root_status') as root, patch.object(validator, 'registry_root_epoch') as registry:
             root.return_value = {'activeEpoch': 3, 'follower': True}
             registry.return_value = 5
-            self.assertEqual(validator.joiner_root_catchup_epoch(), 4)
+            self.assertEqual(validator.follower_root_catchup_epoch(False), 4)
             registry.return_value = 3
-            self.assertIsNone(validator.joiner_root_catchup_epoch())
+            self.assertIsNone(validator.follower_root_catchup_epoch(False))
             registry.reset_mock()
             root.return_value = {'activeEpoch': 3, 'follower': False}
-            self.assertIsNone(validator.joiner_root_catchup_epoch())
+            self.assertIsNone(validator.follower_root_catchup_epoch(False))
             registry.assert_not_called()
             root.side_effect = [{'activeEpoch': 3, 'follower': True}, {'activeEpoch': 4, 'follower': False}]
             registry.return_value = 4
-            self.assertIsNone(validator.joiner_root_catchup_epoch())
+            self.assertIsNone(validator.follower_root_catchup_epoch(False))
+
+    def test_a_departed_root_can_catch_up_after_its_own_validator_was_enrolled(self):
+        (self.home/'join.json').write_text(json.dumps({'phase': 'active', 'id': 5}))
+        with patch.object(validator, 'root_status') as root, patch.object(validator, 'registry_root_epoch', return_value=6):
+            root.return_value = {'activeEpoch': 4, 'follower': True}
+            self.assertEqual(validator.follower_root_catchup_epoch(True), 5)
+            root.return_value = {'activeEpoch': 4}
+            self.assertIsNone(validator.follower_root_catchup_epoch(True))
 
     def test_unavailable_hinted_activation_backs_off_without_stopping_other_services(self):
         self.check_hinted_activation_exit(delay_exit=False)
@@ -1559,9 +1629,14 @@ class JoinInOneRun(unittest.TestCase):
     def test_hinted_root_exits_between_former_recovery_and_child_exit_polls(self):
         self.check_hinted_activation_exit(delay_exit=True)
 
-    def check_hinted_activation_exit(self, *, delay_exit):
+    def test_the_supervisor_installs_a_missed_epoch_for_a_departed_root(self):
+        self.check_hinted_activation_exit(delay_exit=False, enrolled=True)
+
+    def check_hinted_activation_exit(self, *, delay_exit, enrolled=False):
         (self.home/'network.json').write_text(json.dumps({'rpc': 'http://127.0.0.1:8545'}))
         (self.home/'authority/fingerprint').touch()
+        if enrolled:
+            (self.home/'shard-active.json').write_text('{}')
         launched = []
         now = [0]
         recovery_time = 2 if delay_exit else 1
@@ -1627,9 +1702,10 @@ class JoinInOneRun(unittest.TestCase):
                 patch.object(validator.threading, 'Thread'), patch.object(validator.signal, 'signal'), \
                 patch.object(validator.time, 'monotonic', side_effect=lambda: now[0]), \
                 patch.object(validator.subprocess, 'Popen', side_effect=popen), \
-                patch.object(validator, 'joiner_root_catchup_epoch', return_value=4):
+                patch.object(validator, 'follower_root_catchup_epoch', return_value=4) as catchup:
             with self.assertRaises(EndOfTest):
                 validator.node(None, {})
+        catchup.assert_called_with(enrolled)
 
     def test_handbook_enrolls_at_root_epoch_two(self):
         handbook = (Path(__file__).resolve().parents[2]/'docs/operations/validator-handbook.md').read_text()

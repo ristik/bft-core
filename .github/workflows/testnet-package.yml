@@ -83,3 +83,4 @@ jobs:
           FOUNDRY_THREADS: '4'
       - run: docker build -f deploy/testnet/Dockerfile.rpc deploy/testnet -t testnet-rpc:test
       - run: docker run --rm --entrypoint python3 testnet-rpc:test -c 'import gateway; assert "eth_sign" not in gateway.PUBLIC'
+      - run: docker run --rm --entrypoint python3 testnet-rpc:test -B /app/liveness_watch.py --help

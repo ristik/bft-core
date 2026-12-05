@@ -343,6 +343,26 @@ sudo ss -ltnp
 
 ### VR proof-of-stake package
 
+For a fresh revision 4 deployment, add `--successor-derivation` with a supporting
+pinned `ubft`. It selects revision 4, vote codec 4 and signing scheme 2, including
+endorsements after handoff finality. Generation checks `network/utb-manifest.json`
+and uses its protocol config ID for every root, shard node and signing authority.
+The release and validator image lock carry the same pin. Pass it to seed restore
+and checkpoint commands as shown in the [validator handbook](../../docs/operations/validator-handbook.md).
+`reset.py` retains the generation's selected rule unless the replacement specifies
+one, and derives a new pin from the replacement's genesis. Existing revision 3
+ceremonies use `--final-handoff-endorsement` for vote codec 4.
+
+For `pos-propose` on revision 4, the rehearsal submits the handoff once the root
+verifies that the readiness receipts meet both the root and coupled shard
+thresholds. It lists the entities whose receipts were still missing at submission.
+Intent and endorsement delivery use the full incumbent trust base's voting
+threshold. The rehearsal reports incumbents that do not answer either call.
+
+Keep the original root database and tuple pin on restart. The first start marks
+the root database with the selected protocol. Run `validator exit --check-stop`
+before stopping a departing node.
+
 For the public profile pass `--vr-pos --validators 4 --utb`, a clean
 `--pos-contracts` checkout at `pins.json`'s `vr-contracts` commit, and
 `--vr-fresh-measurement` from the independent

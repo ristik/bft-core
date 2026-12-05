@@ -1,5 +1,7 @@
 import concurrent.futures
+from contextlib import redirect_stdout
 import hashlib
+import io
 import re
 import http.client
 import http.server
@@ -19,6 +21,7 @@ from unittest.mock import patch
 import gateway
 import operator_rpc
 import generate
+import utb_protocol
 import pos
 import metrics_relay
 import handoff_ops
@@ -351,6 +354,194 @@ class UtbProfile(unittest.TestCase):
             self.assertIn('--lineage-utb-genesis',entry,'bft-core#1091: a UTB chain\'s authority verifies the first activation only with the UTB genesis')
             plain=self.topo(4,None)['services']['authority%d'%i]['entrypoint']
             self.assertNotIn('--lineage-utb-genesis',plain)
+
+    def test_final_handoff_pin_reaches_every_role_and_rejects_mixed_compose(self):
+        from copy import deepcopy
+        pin = '0x' + 'ef' * 32
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'tn-fixture'
+            ids = {'root': ['r1', 'r2'], 'evm': ['s1', 's2']}
+            compose = generate.topology(path, 2, ids, self.images, 'captcha', utb=self.PIN, utb_protocol_pin=pin)
+        utb_protocol.check_compose(compose, pin, 2)
+        for service, flag in (('root1', utb_protocol.NODE_FLAG), ('shard2', utb_protocol.NODE_FLAG),
+                              ('authority2', utb_protocol.AUTHORITY_FLAG)):
+            mixed = deepcopy(compose)
+            entry = mixed['services'][service]['entrypoint']
+            index = entry.index(flag)
+            self.assertEqual(entry[index + 1], pin)
+            for args in ([], [flag, self.PIN], [flag, pin, flag + '=' + pin]):
+                candidate = deepcopy(mixed)
+                candidate['services'][service]['entrypoint'][index:index+2] = args
+                with self.assertRaisesRegex(ValueError, service + ': mixed or missing'):
+                    utb_protocol.check_compose(candidate, pin, 2)
+        with self.assertRaisesRegex(ValueError, 'mixed or missing'):
+            utb_protocol.check_compose(compose, None, 2)
+
+    def test_final_handoff_pin_must_match_the_manifest_and_its_genesis(self):
+        pin = '0x' + 'ef' * 32
+        with tempfile.TemporaryDirectory() as tmp:
+            network = Path(tmp)
+            manifest = network / utb_protocol.MANIFEST
+            manifest.write_text(json.dumps({'derived': {'protocolRevision': 3, 'voteCodec': 4, 'signingScheme': 2,
+                'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
+            meta = {'genesis_id': self.PIN, 'protocol_config_id': pin}
+            self.assertEqual(utb_protocol.generation_pin(network, meta), pin)
+            with self.assertRaisesRegex(ValueError, 'this genesis'):
+                utb_protocol.generation_pin(network, {**meta, 'genesis_id': pin})
+            with self.assertRaisesRegex(ValueError, 'differs from the selected tuple'):
+                utb_protocol.generation_pin(network, {'genesis_id': self.PIN})
+            manifest.unlink()
+            with self.assertRaisesRegex(ValueError, 'differs from its UTB manifest'):
+                utb_protocol.generation_pin(network, meta)
+
+    def test_package_validation_requires_the_default_utb_manifest_and_its_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            network = Path(tmp)
+            path = network / utb_protocol.MANIFEST
+            utb = {'genesis_id': self.PIN}
+            path.write_text(json.dumps({'derived': {'protocolRevision': 3, 'voteCodec': 3, 'signingScheme': 2,
+                'protocolConfigId': '0x' + 'ef' * 32, 'utbGenesisEntryId': self.PIN}}))
+            digest = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()}
+            self.assertIsNone(utb_protocol.generation_pin(network, utb, config_sha256=digest))
+            with self.assertRaisesRegex(ValueError, 'differs from config_sha256'):
+                utb_protocol.generation_pin(network, utb, config_sha256={})
+            path.write_text(path.read_text() + '\n')
+            with self.assertRaisesRegex(ValueError, 'differs from config_sha256'):
+                utb_protocol.generation_pin(network, utb, config_sha256=digest)
+            path.unlink()
+            with self.assertRaisesRegex(ValueError, 'utb-manifest.json is missing'):
+                utb_protocol.generation_pin(network, utb, config_sha256=digest)
+            self.assertIsNone(utb_protocol.generation_pin(network, None, config_sha256={}))
+
+    def test_revision4_rehearsal_refuses_a_mixed_pin_before_compose(self):
+        import rehearse
+
+        pin = '0x' + 'ef' * 32
+        utb = {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}
+        derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2,
+                   'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'tn-fixture'
+            network = path/'network'
+            network.mkdir(parents=True)
+            ids = {'root': ['r1', 'r2'], 'evm': ['s1', 's2']}
+            compose = generate.topology(path, 2, ids, self.images, 'captcha', utb=self.PIN, utb_protocol_pin=pin)
+            manifest = network/utb_protocol.MANIFEST
+            manifest.write_text(json.dumps({'derived': derived}))
+            self.assertEqual(utb_protocol.generation_pin(network, utb), pin)
+            utb_protocol.check_compose(compose, pin, 2)
+
+            r = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
+            r.gen, r.manifest, r.n = path, {'utb': utb}, 2
+            with patch.object(r, 'compose') as launch:
+                for key, wrong in [('protocolRevision', 3), ('voteCodec', 3), ('signingScheme', 1)]:
+                    with self.subTest(field=key):
+                        manifest.write_text(json.dumps({'derived': {**derived, key: wrong}}))
+                        with self.assertRaisesRegex(ValueError, 'differs from the selected tuple'):
+                            r.up()
+                manifest.write_text(json.dumps({'derived': derived}))
+                entry = compose['services']['authority2']['entrypoint']
+                index = entry.index(utb_protocol.AUTHORITY_FLAG) + 1
+                entry[index] = self.PIN
+                (path/'compose.yaml').write_text(json.dumps(compose))
+                with self.assertRaisesRegex(ValueError, 'authority2: mixed or missing'):
+                    r.up()
+                entry[index] = pin
+                compose['services']['root1']['command'] = [utb_protocol.NODE_FLAG, self.PIN]
+                (path/'compose.yaml').write_text(json.dumps(compose))
+                with self.assertRaisesRegex(ValueError, 'root1: .*command override'):
+                    r.up()
+                del compose['services']['root1']['command']
+                (path/'compose.yaml').write_text(json.dumps(compose))
+                old_entry = list(entry)
+                old_entry[index] = self.PIN
+                (path/'compose.recover.json').write_text(json.dumps({'services': {'authority2': {'entrypoint': old_entry}}}))
+                with self.assertRaisesRegex(ValueError, 'authority2: mixed or missing'):
+                    r.up()
+                (path/'compose.recover.json').unlink()
+                manifest.write_text(json.dumps({'inputs': {'trustBaseFile': 'trust-base.json'},
+                    'derived': {**derived, 'utbGenesisFile': 'utb-genesis.cbor'}}))
+                r.ubft = path/'ubft'
+                native = [str(r.ubft), 'trust-base', 'utb-manifest', '--check', str(manifest)]
+                with patch.object(utb_protocol.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, native)) as verify:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        r.up()
+                    verify.assert_called_once_with(native, check=True, stdin=subprocess.DEVNULL, timeout=30)
+                launch.assert_not_called()
+
+    def test_revision4_install_validates_a_reused_override_before_the_first_stop(self):
+        import rehearse
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'tn-fixture'
+            work = path / 'network' / 'handoff'
+            work.mkdir(parents=True)
+            (work / 'v3-body-id.txt').write_text('ab' * 32)
+            pin = '0x' + '7' * 64
+            manifest = {'utb': {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}}
+            (path / 'network' / utb_protocol.MANIFEST).write_text(json.dumps({'derived': {
+                'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2, 'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
+            ids = {'root': ['r1', 'r2'], 'evm': ['s1', 's2']}
+            compose = generate.topology(path, 2, ids, self.images, 'captcha', utb=self.PIN, utb_protocol_pin=pin)
+            (path / 'compose.yaml').write_text(json.dumps(compose))
+            stale = path / 'compose.install-epoch-2.json'
+            install = handoff.install_override(compose, 2)
+            entry = install['services']['root2']['entrypoint']
+            entry[entry.index(utb_protocol.NODE_FLAG) + 1] = self.PIN
+            stale.write_text(json.dumps(install))
+            for name, spec in json.loads(stale.read_text())['services'].items():
+                compose['services'][name].update(spec)
+
+            r = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
+            r.gen, r.manifest, r.n, r.target, r.joiners = path, manifest, 2, 2, set()
+            r.say = lambda _: None
+            with patch.object(r, 'switched_roots', return_value=set()), patch.object(r, 'root_epoch', return_value=1), \
+                    patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps(compose))) as launch:
+                with self.assertRaisesRegex(ValueError, 'root2: mixed or missing'):
+                    r.pos_install()
+            launch.assert_called_once_with(['docker', 'compose', '-f', str(path / 'compose.yaml'), '-f', str(stale),
+                                            'config', '--format', 'json'], check=True, stdin=subprocess.DEVNULL, text=True, capture_output=True)
+
+    def test_reset_retains_revision4_and_refuses_an_older_binary_before_teardown(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            old = base/'tn-old'
+            network = old/'network'
+            network.mkdir(parents=True)
+            pin = '0x' + 'ef' * 32
+            old_utb = {'genesis_id': self.PIN, 'protocol_config_id': pin, 'protocol_revision': 4}
+            (old/'manifest.json').write_text(json.dumps({'genesis_hash': '0x1', 'utb': old_utb}))
+            (old/'compose.yaml').write_text('{}')
+            (network/utb_protocol.MANIFEST).write_text(json.dumps({'derived': {
+                'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2,
+                'protocolConfigId': pin, 'utbGenesisEntryId': self.PIN}}))
+            ubft = base/'ubft'
+            ubft.write_text('#!/bin/sh\nprintf "  --final-handoff-endorsement  legacy\n"\n')
+            ubft.chmod(0o755)
+            docker = base/'docker'
+            docker.write_text('#!/bin/sh\ntouch "$(dirname "$0")/docker-called"\nexit 1\n')
+            docker.chmod(0o755)
+            def reset():
+                return subprocess.run([sys.executable, '-B', str(Path(generate.__file__).with_name('reset.py')),
+                    '--old', str(old), '--lose-all-assets', '--', '--out', str(base/'tn-new'), '--ubft', str(ubft)],
+                    env={**os.environ, 'PATH': str(base) + os.pathsep + os.environ['PATH']},
+                    text=True, capture_output=True, timeout=15)
+
+            old_binary = reset()
+            self.assertEqual(old_binary.returncode, 2, old_binary.stderr)
+            self.assertIn('lacks trust-base utb-manifest --successor-derivation', old_binary.stderr)
+            ubft.write_text('#!/bin/sh\ncat <<EOF\n  --successor-derivation\n  --utb-protocol-config-id\n'
+                            '  --lineage-protocol-config-id\n  --check-stop\nEOF\n')
+            go = base/'go'
+            go.write_text('#!/bin/sh\nprintf "\\tvcs.revision=unpublished\\n\\tvcs.modified=false\\n"\n')
+            go.chmod(0o755)
+            wrong_build = reset()
+            self.assertEqual(wrong_build.returncode, 2, wrong_build.stderr)
+            self.assertIn('ubft must be built from clean pinned BFT source', wrong_build.stderr)
+            self.assertFalse((base/'docker-called').exists())
+            self.assertTrue(old.is_dir())
     def test_the_authorities_are_started_with_the_entrypoints_of_the_final_compose(self):
         # bft-core#1091: the authorities were started from a first compose written without the UTB pin and never recreated
         generate.check_authorities_unchanged(self.boot(4,self.PIN),self.topo(4,self.PIN),4)
@@ -371,7 +562,10 @@ class UtbProfile(unittest.TestCase):
         import rehearse
         class R: pass
         for manifest,want in (({},['--no-utb']),({'utb':{'aggregator':'integration'}},['--utb','--utb-aggregator','integration']),
-                              ({'utb':{'aggregator':'upstream'}},['--utb','--utb-aggregator','upstream'])):
+                              ({'utb':{'aggregator':'upstream'}},['--utb','--utb-aggregator','upstream']),
+                              ({'utb':{'protocol_config_id':self.PIN,'protocol_revision':4}},
+                               ['--utb','--utb-aggregator','integration','--successor-derivation']),
+                              ({'utb':{'protocol_config_id':self.PIN}},['--utb','--utb-aggregator','integration','--final-handoff-endorsement'])):
             r=R(); r.manifest=manifest
             self.assertEqual(rehearse.Rehearsal.reset_utb_args(r),want)
         self.assertIn('*self.reset_utb_args()',(Path(generate.__file__).with_name('rehearse.py')).read_text(),'the reset stage passes them to reset.py')
@@ -1600,6 +1794,8 @@ class HandoffWrapper(unittest.TestCase):
         """A transport that records every call. `endorse_script[entity]` is the list of (status, body) the entity answers, last one repeating."""
         def __init__(self,entities,plans=None,endorse_script=None):
             self.calls=[];self.entities=entities;self.plans=list(plans or [b'PLAN-1']);self.script=endorse_script or {}
+        def root_node_id(self, entity):
+            return f'root{entity}'
         def post(self,entity,path,body,timeout=10):
             self.calls.append((entity,path,body))
             if path.endswith('/plan'): return 200,self.plans.pop(0) if len(self.plans)>1 else self.plans[0]
@@ -1610,6 +1806,79 @@ class HandoffWrapper(unittest.TestCase):
         clock=[0.0]
         def sleep(s): clock[0]+=s
         return handoff_ops.Wrapper(fake,[1,2,3,4],rows.append,sleep=sleep,now=lambda:clock[0],**kw)
+
+    def incumbent_base(self, tmp, weights, threshold):
+        base = Path(tmp) / 'trust-base.json'
+        base.write_text(json.dumps({'rootNodes': [{'nodeId': f'root{i}', 'stake': weight} for i, weight in enumerate(weights, 1)],
+                                    'quorumThreshold': threshold}))
+        return base
+
+    def test_revision4_selects_the_preceding_trust_base_for_the_wrapper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            generation = Path(tmp)
+            (generation / 'manifest.json').write_text(json.dumps({'utb': {'protocol_revision': 4, 'protocol_config_id': 'selected'}}))
+            network = generation / 'network'
+            (network / 'handoff').mkdir(parents=True)
+            old = network / 'handoff' / 'trust-base-epoch2.json'
+            old.write_text('{"epoch":2}')
+            next_base = network / 'handoff' / 'trust-base-epoch3.json'
+            next_base.write_text('{"epoch":3}')
+            self.assertEqual(handoff_ops.revision4_incumbent_base(generation, next_base, None), old)
+            with self.assertRaisesRegex(handoff_ops.HandoffError, 'does not name incumbent epoch 2'):
+                handoff_ops.revision4_incumbent_base(generation, next_base, next_base)
+
+    def test_revision4_intents_must_cover_the_full_incumbent_weight_threshold(self):
+        fake = self.Fake([1, 2, 3, 4])
+        original = fake.post
+
+        def post(entity, path, body, timeout=10):
+            if entity == 4 and path.endswith('/intent'):
+                return 503, b'root offline'
+            return original(entity, path, body, timeout)
+
+        fake.post = post
+        rows = []
+        with tempfile.TemporaryDirectory() as tmp:
+            base = self.incumbent_base(tmp, [1, 1, 1, 6], 7)
+            with self.assertRaisesRegex(handoff_ops.HandoffError, 'weight 3, need 7'):
+                self.wrapper(fake, rows, incumbent_trust_base=base).propose(b'REQUEST')
+        self.assertEqual(list(rows[-1]['unavailable']), [4])
+        self.assertFalse(any(path.endswith('/endorse') for _, path, _ in fake.calls))
+
+    def test_revision4_counts_endorsement_weight_when_an_incumbent_stops_answering(self):
+        fake = self.Fake([1, 2, 3, 4], endorse_script={3: [(422, b'endorsement refused')]})
+        original = fake.post
+
+        def post(entity, path, body, timeout=10):
+            if entity == 4 and path.endswith('/endorse'):
+                raise subprocess.TimeoutExpired('endorse', timeout)
+            return original(entity, path, body, timeout)
+
+        fake.post = post
+        rows = []
+        with tempfile.TemporaryDirectory() as tmp:
+            base = self.incumbent_base(tmp, [4, 3, 1, 1], 7)
+            self.assertEqual(self.wrapper(fake, rows, incumbent_trust_base=base).propose(b'REQUEST'), 2)
+        self.assertEqual((rows[-1]['weight'], rows[-1]['threshold']), (7, 7))
+        self.assertEqual(list(rows[-1]['unavailable']), [4])
+        self.assertEqual(rows[-1]['refusals'], ['entity 3: 422 endorsement refused'])
+
+    def test_revision4_hold_distributes_to_an_incumbent_quorum_and_only_one_endorses(self):
+        fake = self.Fake([1, 2, 3, 4])
+        original = fake.post
+
+        def post(entity, path, body, timeout=10):
+            if entity == 4 and path.endswith('/intent'):
+                raise handoff_ops.HandoffError('root4 is down')
+            return original(entity, path, body, timeout)
+
+        fake.post = post
+        rows = []
+        with tempfile.TemporaryDirectory() as tmp:
+            base = self.incumbent_base(tmp, [1, 1, 1, 1], 3)
+            self.assertEqual(self.wrapper(fake, rows, incumbent_trust_base=base).hold(b'REQUEST'), b'PLAN-1')
+        self.assertEqual([entity for entity, path, _ in fake.calls if path.endswith('/endorse')], [1])
+        self.assertEqual(list(rows[-1]['unavailable']), [4])
     def test_one_plan_from_the_first_entity_the_same_bytes_as_every_intent_then_endorsements_of_that_plan(self):
         fake=self.Fake([1,2,3,4]);rows=[]
         self.assertEqual(self.wrapper(fake,rows).propose(b'REQUEST'),4)
@@ -1627,7 +1896,7 @@ class HandoffWrapper(unittest.TestCase):
         self.assertEqual(self.wrapper(fake,rows).hold(b'R'),plan)
         self.assertEqual([c[0] for c in fake.calls if c[1].endswith('/endorse')],[1],'one endorsement, below the quorum: no Freeze follows')
         self.assertEqual(sorted(c[0] for c in fake.calls if c[1].endswith('/intent')),[2,3,4])
-        self.assertEqual([r['event'] for r in rows],['plan','hold'])
+        self.assertEqual([r['event'] for r in rows],['plan','intent','hold'])
         class Context(self.Fake):
             def post(self,entity,path,body,timeout=10):
                 return (200,json.dumps({'network':7,'attempt':3,'predecessor':'0x'+'ab'*32}).encode()) if path.endswith('/evm-assignment/context') else (422,b'invalid operator approval')
@@ -4510,6 +4779,95 @@ class RootCpus(unittest.TestCase):
 
 
 
+class PosReadiness(unittest.TestCase):
+    def test_revision4_submits_a_verified_quorum_while_one_member_is_silent(self):
+        import rehearse
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
+            run.gen = Path(tmp)
+            run.evidence = run.gen / 'evidence'
+            run.evidence.mkdir()
+            run.n, run.target, run.joiners = 4, 2, set()
+            run.ubft = run.gen / 'ubft'
+            run.manifest = {'utb': {'protocol_revision': 4, 'protocol_config_id': 'selected'}}
+            messages = []
+            run.say = messages.append
+            run.keep_redacted = lambda path, text: path.write_text(text)
+            network = run.gen / 'network'
+            work = network / 'handoff'
+            work.mkdir(parents=True)
+            for name in ('trust-base-epoch2.json', 'published-assignment.json'):
+                (work / name).write_text('{}')
+            (network / 'trust-base.json').write_text(json.dumps({'rootNodes': [
+                {'nodeId': f'root{i}', 'stake': 1} for i in range(1, 5)], 'quorumThreshold': 3}))
+            (network / 'genesis.json').write_text(json.dumps({'alloc': {run.REGISTRY: {'code': '0x00'}}}))
+            silent = threading.Event()
+            submitted = threading.Event()
+            checked = []
+            intents = []
+            endorsements = []
+            plan = b'{"Attempt":1,"Body":"YQ=="}'
+
+            def execute(service, *args, **options):
+                if 'q3-readiness' in args:
+                    if service == 'root4':
+                        silent.set()
+                        if not submitted.wait(10):
+                            raise rehearse.Failure('silent member was waited on')
+                        raise rehearse.Failure('silent member produced no receipt')
+                    return json.dumps({'nodeId': service})
+                if args[0] == 'cat':
+                    return b'{"signingScheme":2}' if args[-1].endswith('/config.json') else b'candidate'
+
+            class Transport:
+                entities = [1, 2, 3, 4]
+
+                def root_node_id(self, i):
+                    return f'root{i}'
+
+                def post(self, i, path, body):
+                    if i == 4:
+                        if path.endswith('/endorse'):
+                            raise AssertionError('the wrapper tried to endorse from the unavailable incumbent')
+                        raise handoff_ops.HandoffError('root4 is down')
+                    if path.endswith('/context'):
+                        return 200, b'{"network":3,"predecessor":"00","attempt":1}'
+                    if path.endswith('/plan'):
+                        ready = set(json.loads(body))
+                        checked.append(ready)
+                        # The root accepts only once the collected receipts also meet the shard threshold.
+                        if ready == {'root1', 'root2', 'root3'}:
+                            return 200, plan
+                        return 422, b'q3format: readiness quorum not reached'
+                    if path.endswith('/intent'):
+                        intents.append(body)
+                        submitted.set()
+                    if path.endswith('/endorse'):
+                        endorsements.append((i, body))
+                    return 200, b'{}'
+
+            def request(_ubft, _out, _trust, _assignment, receipts):
+                return json.dumps([json.loads(Path(p).read_text())['nodeId'] for p in receipts.split(',')]).encode()
+
+            try:
+                with patch.object(run, 'exec_in', side_effect=execute), patch.object(run, 'call', return_value={'hash': '0x01'}), \
+                        patch.object(handoff_ops, 'load_compose'), patch.object(operator_rpc, 'common_urls', return_value=('root', 'shard')), \
+                        patch.object(handoff_ops, 'proposal_transport', return_value=Transport()), patch.object(handoff_ops, 'build_request', side_effect=request), \
+                        patch.object(handoff_ops, 'Wrapper', wraps=handoff_ops.Wrapper) as wrapper:
+                    run.pos_propose()
+            finally:
+                submitted.set()
+            self.assertTrue(silent.is_set())
+            self.assertEqual(wrapper.call_args.kwargs['prepare_timeout'], 180)
+            self.assertEqual(list(map(len, checked)), [1, 2, 3])
+            self.assertEqual(intents, [plan] * 2)
+            self.assertEqual(sorted(endorsements), [(i, plan) for i in (1, 2, 3)])
+            self.assertTrue(any('Missing: root4' in line for line in messages))
+            self.assertIn('  incumbents that did not answer: root4', messages)
+            self.assertEqual(sorted(p.name for p in run.evh().glob('receipt-*.json')), ['receipt-1.json', 'receipt-2.json', 'receipt-3.json'])
+
+
 class PosInstallAfterAnInProcessSwitch(unittest.TestCase):
     """bft-core#1086: the rehearsal's pos-install restarts only the roots that did not switch into the epoch in process, after the check that each of those holds
     no certificate of the epoch; a switched root (q3/status: the switch published Running or Following in it) is installed and is neither checked nor restarted."""
@@ -4535,6 +4893,7 @@ class PosInstallAfterAnInProcessSwitch(unittest.TestCase):
         class Fake(rehearse.Rehearsal):
             def __init__(self):
                 self.n, self.gen, self.target, self.joiners = len(statuses), gen, 2, set()
+                self.manifest = {}
             def say(self, *a): pass
             def expect(self, ok, what, detail=''):
                 if not ok: raise rehearse.Failure(what)
@@ -4543,7 +4902,8 @@ class PosInstallAfterAnInProcessSwitch(unittest.TestCase):
             if 'stop' in cmd:
                 restarted.append(cmd[-1])
                 raise self.Stop()   # the restarts are not under test
-            return unittest.mock.Mock(returncode=0, stderr='', stdout='')
+            services = {f'root{i}': {'entrypoint': ['ubft', 'root-node', 'run', handoff.FLAG, '2']} for i in statuses}
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({'services': services}))
         with unittest.mock.patch.object(handoff_ops, 'DockerTransport', lambda gen: Transport()), \
                 unittest.mock.patch.object(handoff_ops, 'load_compose', return_value={'services': {}}), \
                 unittest.mock.patch.object(handoff_ops, 'compose_files', return_value=[]), \
@@ -4571,6 +4931,158 @@ class PosInstallAfterAnInProcessSwitch(unittest.TestCase):
         with self.assertRaises(rehearse.Failure):
             self.run_install({1: {'activeEpoch': 1}}, {1: 2})   # a certificate of the epoch before the restart: the barrier fails
 
+
+
+class PosAbort(unittest.TestCase):
+    record = '0x' + 'ab' * 32
+
+    def setUp(self):
+        self.gen = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.manifest = {'utb': {'protocol_revision': 4, 'protocol_config_id': 'selected'}, 'pos': {'owner_keys': 'unused'}}
+        generate.write(self.gen / 'manifest.json', self.manifest)
+        network = self.gen / 'network'
+        network.mkdir()
+        generate.write(network / 'trust-base.json', {'epoch': 1, 'rootNodes': [
+            {'nodeId': f'id{i}', 'stake': weight} for i, weight in enumerate((3, 2, 2, 1), 1)], 'quorumThreshold': 6})
+        generate.write(network / 'pos-deployment.json', {'election': 'fixture'})
+        services = {'rpc': {'image': 'fixture'}}
+        for i in range(1, 5):
+            root = self.gen / f'validator{i}' / 'root'
+            root.mkdir(parents=True)
+            generate.write(root / 'node-info.json', {'nodeId': f'id{i}'})
+            (root.parent / 'auth').mkdir()
+            services[f'pod{i}'] = {}
+            for role, port in (('root', operator_rpc.ROOT_PORT), ('shard', operator_rpc.SHARD_PORT)):
+                services[f'{role}{i}'] = {'entrypoint': ['--rpc-server-address', operator_rpc.listen(operator_rpc.DEFAULT_BIND, port)]}
+        generate.write(self.gen / 'compose.yaml', {'name': 'abort-fixture', 'services': services})
+        self.commands = []
+        self.transport = handoff_ops.DockerTransport(self.gen)
+
+    def abort_response(self, command, **kwargs):
+        i = int(command[command.index('-T') + 1].removeprefix('root'))
+        self.commands.append(i)
+        self.assertIn('abort', command)
+        if i == 4:
+            return subprocess.CompletedProcess(command, 1, '', 'root4 is not running\n')
+        prefix = 'Abort already committed: record' if i == 1 else 'committed Abort record'
+        return subprocess.CompletedProcess(command, 0, f'{prefix} {self.record} ordered at round 12; committed root block xyz at round 13\n', '')
+
+    def stub_abort_exec(self, response):
+        def launch(command, **kwargs):
+            done = response(command)
+            return unittest.mock.Mock(returncode=done.returncode, communicate=unittest.mock.Mock(return_value=(done.stdout, done.stderr)))
+        return launch
+
+    def test_abort_cli_needs_a_matching_weighted_quorum(self):
+        def conflicting_response(command, **kwargs):
+            done = self.abort_response(command, **kwargs)
+            if 'root3' in command:
+                done.stdout = done.stdout.replace(self.record, '0x' + 'cd' * 32)
+            if 'root4' in command:
+                # Even making that record appear in stdout does not count a failed command.
+                done.stdout = f'committed Abort record {self.record} ordered at round 12;\n'
+            return done
+
+        args = ['handoff_ops.py', 'abort', str(self.gen), '--', '--old-epoch=1']
+        for response, code in ((self.abort_response, 0), (conflicting_response, 1)):
+            output = io.StringIO()
+            with self.subTest(code=code), patch.object(sys, 'argv', args), patch('subprocess.Popen', side_effect=self.stub_abort_exec(response)), \
+                    patch.object(handoff_ops, 'kill_abort_exec'), redirect_stdout(output):
+                with self.assertRaises(SystemExit) as stopped:
+                    handoff_ops.main()
+                self.assertEqual(stopped.exception.code, code)
+                self.assertEqual(sorted(self.commands), [1, 2, 3, 4])
+                self.commands.clear()
+                if code == 0:
+                    self.assertIn('roots without a matching Abort confirmation: root4', output.getvalue())
+
+    def test_abort_takes_ready_results_before_a_straggler(self):
+        output = []
+        slow = [sys.executable, '-c', 'import time; time.sleep(20)']
+        ready = [sys.executable, '-c', f'print("committed Abort record {self.record} ordered at round 12;")']
+        with patch.object(handoff_ops, 'abort_commands', return_value={1: slow, 2: ready, 3: ready}):
+            record, roots = handoff_ops.run_abort(self.gen, [], {1: 1, 2: 2, 3: 2}, 4, output.append, exec_timeout=5)
+        self.assertEqual((record, roots), (self.record, [2, 3]))
+        self.assertIn('root1: stopped waiting for Abort confirmation', output)
+        self.assertFalse(any('timed out' in line for line in output))
+
+    def test_abort_exec_deadline_applies_without_a_quorum(self):
+        slow = [sys.executable, '-c', 'import time; time.sleep(20)']
+        output = []
+        with patch.object(handoff_ops, 'abort_commands', return_value={1: slow}):
+            self.assertEqual(handoff_ops.run_abort(self.gen, [], {1: 1}, 1, output.append, exec_timeout=0.1), (None, []))
+        self.assertIn('entity 1 (root1): Docker exec timed out after 0.1 s', output)
+
+    def test_pos_abort_prepares_the_next_attempt_with_root_four_offline(self):
+        import rehearse
+
+        run = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
+        run.gen, run.manifest = self.gen, self.manifest
+        run.n, run.target, run.joiners = 4, 2, set()
+        run.evidence = self.gen / 'evidence'
+        run.evidence.mkdir()
+        messages, assembled, signed, probed = [], [], [], []
+        run.say = messages.append
+        run.keep_redacted = lambda path, text: path.write_text(text)
+        plan = b'{"Attempt":1,"Body":"YQ=="}'
+        run.pos_candidate = lambda transport: (None, None, b'request', plan)
+
+        def post(i, path, body, **kwargs):
+            if i == 4:
+                self.assertTrue(path.endswith('/intent'), path)
+                raise handoff_ops.HandoffError('root4 is offline')
+            if path.endswith('/evm-assignment/context'):
+                return 200, json.dumps({'network': 3, 'attempt': 1, 'predecessor': '01' * 32}).encode()
+            if path.endswith('/signers'):
+                return 200, b'{"epoch":1,"quorum":true}'
+            self.assertTrue(path.endswith(('/intent', '/endorse')), path)
+            return 204, b''
+
+        rpc = {'eth_blockNumber': iter(('0x1', '0x1', '0x2')), 'eth_getTransactionCount': iter(('0x0',)), 'eth_gasPrice': iter(('0x1',)),
+               'eth_sendRawTransaction': iter(('tx',)), 'eth_getTransactionReceipt': iter((None, {'status': '0x1'}))}
+        run.call = lambda method, *args: next(rpc[method])
+        run.funder_address = lambda: 'sender'
+        run.raw_tx = lambda *args: 'raw-tx'
+        run.compose = lambda *args: 'root1 root2 root3 ureth1 authority1 authority2 authority3 authority4'
+        run.view_text = lambda *args: 'reserved-result'
+        run.entity_ids = lambda: [(f'id{i}', f'evm{i}') for i in range(1, 5)]
+        run.next_trust_base = lambda: (self.gen / 'network/handoff/trust-base-epoch2.json').write_text('{}')
+
+        def build_assignment(tag, work, result, ids, reserved, evm_pops=None, *, root):
+            self.assertEqual(root, 'root1')
+            proposal = work / f'{tag}-proposal'
+            proposal.mkdir()
+            (proposal / 'attempt.txt').write_text('2')
+            assignment = work / f'{tag}-assignment.json'
+            assignment.write_text('{}')
+            return assignment, proposal, work / 'context.json'
+
+        def host_ubft(*args):
+            args[args.index('--out') + 1].write_text('{}')
+            if args[1] == 'assemble':
+                assembled.append(args[args.index('--attempt') + 1])
+
+        def exec_in(service, *args):
+            if 'sign-pop' in args:
+                signed.append((service, args[args.index('--attempt') + 1]))
+                (self.gen / f'validator{service[-1]}/auth/evmpop.json').write_text('{}')
+            elif 'q3-candidate' in args:
+                probed.append(service)
+                self.assertTrue((self.gen / 'network/handoff/published-assignment.json').is_file())
+            elif args[0] == 'ls':
+                return 'candidate.cbor'
+
+        run.build_assignment, run.host_ubft, run.exec_in = build_assignment, host_ubft, exec_in
+        self.transport.post = post
+        with patch.object(handoff_ops, 'proposal_transport', return_value=self.transport), \
+                patch('subprocess.Popen', side_effect=self.stub_abort_exec(self.abort_response)), patch.object(handoff_ops, 'kill_abort_exec'), \
+                patch.object(rehearse.time, 'sleep'), patch.object(rehearse.os, 'chown'):
+            run.pos_abort()
+        self.assertEqual(sorted(self.commands), [1, 2, 3, 4])
+        self.assertEqual(signed, [(f'authority{i}', '2') for i in range(1, 5)])
+        self.assertEqual(assembled, ['2'])
+        self.assertEqual(probed, ['root1'])
+        self.assertIn('  roots without a matching Abort confirmation: root4', messages)
 
 
 class PosTooLateAfterAnInProcessSwitch(unittest.TestCase):

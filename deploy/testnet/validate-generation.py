@@ -10,6 +10,7 @@ import tempfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import ubft_flags   # noqa: E402  every flag a generated compose file passes ubft must be one the pinned ubft accepts (bft-core#1075)
+import utb_protocol  # noqa: E402
 
 HERE=Path(__file__).resolve().parent
 p=argparse.ArgumentParser(description=__doc__)
@@ -21,9 +22,12 @@ p.add_argument('--pos-contracts',type=Path,help='a clean unicity-pos-contracts c
 p.add_argument('--vr-fresh-measurement',type=Path,help='independently recorded sixteen-seat hook measurement')
 p.add_argument('--aggregator',type=Path,help='CI native nonempty-batch certification probe')
 p.add_argument('--generation',type=Path,help='check the shipped files and Compose of an existing VR generation')
+utb_protocol.add_rule_args(p)
 a=p.parse_args()
 if (a.pos_contracts is None) != (a.vr_fresh_measurement is None):
     p.error('--pos-contracts and --vr-fresh-measurement are required together')
+if a.utb_rule and (not a.pos_contracts or a.generation):
+    p.error(f'{a.utb_rule} requires the offline VR fixture inputs')
 
 def paced(manifest, block):
     """A new generation at a pinned ubft with the certified block interval v1 enforces 1 s and paces its NB2 vaults at 11 blocks."""
@@ -35,8 +39,18 @@ def paced(manifest, block):
     assert manifest['nb2'] == {'seal_spacing_blocks': 11}
 
 def flags_ok(generation):
-    errors=ubft_flags.check(a.ubft.resolve(),[json.loads((generation/'compose.yaml').read_text())])
+    compose = json.loads((generation/'compose.yaml').read_text())
+    manifest = json.loads((generation/'manifest.json').read_text())
+    pin = utb_protocol.generation_pin(generation/'network', manifest.get('utb'), config_sha256=manifest['config_sha256'])
+    utb_protocol.check_compose(compose, pin, manifest['validators'])
+    errors=ubft_flags.check(a.ubft.resolve(),[compose])
     assert not errors,'; '.join(errors)
+
+def liveness_ok(generation):
+    directory = generation/'monitoring/liveness'
+    subprocess.run([sys.executable, '-E', '-B', 'liveness_watch.py', '--help'],
+                   cwd=directory, check=True, stdout=subprocess.DEVNULL, timeout=10)
+
 if a.generation:
     import importlib.util
     g = a.generation.resolve()
@@ -50,6 +64,8 @@ if a.generation:
     for name, digest in manifest['config_sha256'].items():
         assert hashlib.sha256((g / 'network' / name).read_bytes()).hexdigest() == digest, name
     flags_ok(g)
+    if (g/'monitoring/liveness').exists():  # older generations shipped the watcher via the operator checkout only
+        liveness_ok(g)
     print(json.dumps(probe.validate_vr(g, a.ubft.resolve(), manifest), indent=2))
     sys.exit()
 with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
@@ -60,13 +76,16 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
     (base/'captcha').write_text('offline-fixture')
     generations=[]
     # --block-interval-ms 0: the CI lanes' fast cadence, and a command line the pinned ubft accepts whether or not it has --block-interval (bft-core#1167)
-    for i in range(2):
+    for i, utb_flag in enumerate(('--no-utb', '--utb')):
         generation=base/f'tn-ceremony-{i}'
         subprocess.run([sys.executable,str(HERE/'generate.py'),'--out',str(generation),'--validators','3',
             '--ubft',str(a.ubft.resolve()),'--keygen',str(a.keygen.resolve()),'--b1genesis',str(a.b1genesis.resolve()),'--images',str(images),
-            '--offline-validation','--first-generation','--captcha-sitekey','fixture','--captcha-secret-file',str(base/'captcha'),'--block-interval-ms','0','--no-utb'],check=True,stdout=subprocess.DEVNULL)
+            '--offline-validation','--first-generation','--captcha-sitekey','fixture','--captcha-secret-file',str(base/'captcha'),'--block-interval-ms','0',utb_flag],check=True,stdout=subprocess.DEVNULL)
         subprocess.run(['docker','compose','-f',str(generation/'compose.yaml'),'--profile','OFFLINE-VALIDATION-DO-NOT-START','config','--quiet'],check=True)
         flags_ok(generation)
+        liveness_ok(generation)
+        if utb_flag == '--utb':
+            utb_protocol.check_manifest(a.ubft.resolve(), generation/'network')
         if a.check_prometheus:
             subprocess.run(['docker','run','--rm','--user','0','--entrypoint','/bin/promtool',
                 '-v',str(generation/'monitoring')+':/etc/prometheus:ro',
@@ -122,13 +141,15 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
     if a.pos_contracts:
         import importlib.util
         generation=base/'tn-ceremony-pos'
+        utb_flags = [a.utb_rule] if a.utb_rule else []
         subprocess.run([sys.executable,str(HERE/'generate.py'),'--out',str(generation),'--validators','4',
             '--ubft',str(a.ubft.resolve()),'--keygen',str(a.keygen.resolve()),'--b1genesis',str(a.b1genesis.resolve()),'--images',str(images),
             '--offline-validation','--first-generation','--captcha-sitekey','fixture','--captcha-secret-file',str(base/'captcha'),
-            '--vr-pos','--utb','--pos-contracts',str(a.pos_contracts.resolve()),'--vr-fresh-measurement',str(a.vr_fresh_measurement.resolve())],
+            '--vr-pos','--utb','--pos-contracts',str(a.pos_contracts.resolve()),'--vr-fresh-measurement',str(a.vr_fresh_measurement.resolve()),*utb_flags],
             check=True,stdout=subprocess.DEVNULL)
         subprocess.run(['docker','compose','-f',str(generation/'compose.yaml'),'--profile','OFFLINE-VALIDATION-DO-NOT-START','config','--quiet'],check=True)
         flags_ok(generation)
+        liveness_ok(generation)
         spec=importlib.util.spec_from_file_location('pos_probe',HERE/'validate-pos.py')
         probe=importlib.util.module_from_spec(spec);spec.loader.exec_module(probe)
         print(json.dumps(probe.validate(generation,a.ubft.resolve(),a.keygen.resolve()),indent=2))
@@ -146,7 +167,13 @@ with tempfile.TemporaryDirectory(prefix='tnops-validation-',dir='/tmp') as tmp:
         paced(document,{'interval_ms':10000, 't2_ms':20000})
         vr_release.stage_network_files(generation/'network', release, document)
         # A fresh generation pins the participant helper and the retired root key list (empty for --first-generation).
-        assert set(file.name for file in release.iterdir()) == {*vr_release.NETWORK_FILES, vr_release.root_keys.FILE, 'vr-participant.py'}
+        expected = {*vr_release.NETWORK_FILES, vr_release.root_keys.FILE, 'vr-participant.py'}
+        if a.utb_rule:
+            expected.add(utb_protocol.MANIFEST)
+            pin = document['utb']['protocol_config_id']
+            assert utb_protocol.generation_pin(release, document['utb']) == pin
+            subprocess.run([str(a.ubft.resolve()), 'trust-base', 'utb-manifest', '--check', str(release/utb_protocol.MANIFEST)], check=True)
+        assert {file.name for file in release.iterdir()} == expected
         print(json.dumps({'vr_release_genesis_files':'PASS', 'utb_genesis_id':document['utb']['genesis_id']}))
     assert generations[0]['genesis_hash']!=generations[1]['genesis_hash']
     assert generations[0]['faucet_address']!=generations[1]['faucet_address']

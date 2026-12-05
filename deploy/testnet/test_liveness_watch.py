@@ -428,9 +428,9 @@ class LivenessWatchTest(unittest.TestCase):
 
     def test_host_and_container_invocations_disable_bytecode_writes(self):
         with temporary_tree() as directory:
-            for name in ('liveness_watch.py', 'handoff_ops.py', 'operator_rpc.py'):
+            for name in ('liveness_watch.py', 'handoff_ops.py', 'operator_rpc.py', 'utb_protocol.py'):
                 shutil.copy(Path(watch.__file__).with_name(name), directory)
-            subprocess.run([sys.executable, '-B', str(directory / 'liveness_watch.py'), '--help'],
+            subprocess.run([sys.executable, '-E', '-B', str(directory / 'liveness_watch.py'), '--help'],
                            capture_output=True, check=True, timeout=10)
             self.assertFalse((directory / '__pycache__').exists())
 

@@ -9,11 +9,15 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import utb_protocol  # noqa: E402
+
 REPO = HERE.parents[2]
 PUBLIC = {
     'release_url': 'https://pos.staging.unicity.network/release',
@@ -29,6 +33,8 @@ def load_rehearsal_lock(path):
     if not isinstance(metadata, dict) or any(not isinstance(metadata.get(key), str) for key in REHEARSAL_LOCK_FIELDS):
         raise ValueError('the rehearsal lock must provide string values for ' + ', '.join(REHEARSAL_LOCK_FIELDS))
     lock = {key: metadata[key] for key in REHEARSAL_LOCK_FIELDS}
+    if 'utb_protocol_config_id' in metadata:
+        lock['utb_protocol_config_id'] = metadata['utb_protocol_config_id']
     for key in ('release_url', 'rpc_url'):
         try:
             endpoint = urlsplit(lock[key])
@@ -58,6 +64,9 @@ def publication_lock(release, url):
         raise ValueError('release RPC URL differs from the publication origin or chain')
     lock = {'release_url': url.rstrip('/'), 'rpc_url': rpc,
             'utb_genesis_id': manifest['utb']['genesis_id'], 'sha256sums': sha(release/'SHA256SUMS')}
+    pin = utb_protocol.generation_pin(release, manifest['utb'])
+    if pin is not None:
+        lock['utb_protocol_config_id'] = pin
     if endpoint.scheme == 'http':
         lock['private_rehearsal'] = True
     return lock
@@ -121,6 +130,20 @@ def main():
     pin_path = release/'utb-genesis.id'
     if sha(pin_path) != entries['utb-genesis.id'] or pin_path.read_text().strip() != lock['utb_genesis_id']:
         cli.error('release UTB pin differs')
+    try:
+        network = release/'manifest.json'
+        if sha(network) != entries['manifest.json']:
+            raise ValueError('release manifest differs from its checksum')
+        manifest = json.loads(network.read_bytes())
+        pin = utb_protocol.generation_pin(release, manifest.get('utb'))
+        if pin != lock.get('utb_protocol_config_id'):
+            raise ValueError('release UTB protocol pin differs from the image lock')
+        if pin is not None and sha(release/utb_protocol.MANIFEST) != entries[utb_protocol.MANIFEST]:
+            raise ValueError('release UTB manifest differs from its checksum')
+        if pin is not None and a.handoff_revision != manifest['artifacts']['sources']['bft']:
+            raise ValueError('final-handoff UTB requires the release BFT revision for handoff-ubft')
+    except (KeyError, OSError, ValueError) as err:
+        cli.error(str(err))
     peers = a.public_peers or (release if a.release_url else None)
     if peers:
         peer_digests = {}
@@ -145,8 +168,9 @@ def main():
         context.mkdir()
         checkout_revision(a.handoff_revision, source)
         build_handoff(source, context/'handoff-ubft')
-        # A generation release uses the current packaging scripts with its pinned binaries.
-        package = HERE if a.release_url else source/'deploy/testnet/validator-container'
+        # A final-handoff release needs the packaging that understands its lock, including in a private rehearsal.
+        # The handoff executable still comes from the independently pinned source above.
+        package = HERE if a.release_url or pin is not None else source/'deploy/testnet/validator-container'
         for name in ('ubft','unicity-reth'):
             shutil.copyfile(release/name, context/name)
             if sha(context/name) != entries[name]:
@@ -155,6 +179,10 @@ def main():
                      package.parent/'gateway.py', package.parent/'public_relay.py', package.parent/'evm_keys.py',
                      package.parent/'recovery_election.py', package.parent/'ureth_key.py'):
             shutil.copyfile(path, context/path.name)
+        if (package.parent/'utb_protocol.py').is_file():
+            shutil.copyfile(package.parent/'utb_protocol.py', context/'utb_protocol.py')
+        elif pin is not None:
+            cli.error('validator packaging revision cannot configure final-handoff UTB')
         (context/'faucet').mkdir()
         shutil.copyfile(package.parent/'faucet/gateway.py', context/'faucet/gateway.py')
         with tarfile.open(a.foundry_archive) as archive:

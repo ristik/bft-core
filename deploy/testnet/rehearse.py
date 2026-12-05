@@ -37,6 +37,7 @@ import pos_join
 import pos_owner
 import pos_reject
 import pos_sample
+import utb_protocol
 
 PUBLIC_RPC = os.environ.get('TN_PUBLIC_RPC', '127.0.0.1:8545')   # a generation co-hosted beside another publishes its gateway elsewhere (its compose.yaml ports)
 
@@ -228,9 +229,14 @@ class Rehearsal:
         return [], ['--prior-generation', str(keys)]
 
     def reset_utb_args(self):
-        """The signed-history profile of the old generation, for the replacement: --no-utb, or --utb with the aggregator variant its manifest records."""
+        """Keep the old generation's profile while deriving the replacement's own pin."""
         utb = self.manifest.get('utb')
-        return ['--utb', '--utb-aggregator', utb.get('aggregator', 'integration')] if utb else ['--no-utb']
+        if not utb:
+            return ['--no-utb']
+        args = ['--utb', '--utb-aggregator', utb.get('aggregator', 'integration')]
+        if rule := utb_protocol.generation_rule(utb):
+            args.append(rule)
+        return args
 
     def block_interval_s(self):
         """The generation's EVM block interval in seconds (generate.py --block-interval-ms, bft-core#1167); 0 for a fast package or one from before it."""
@@ -308,7 +314,21 @@ class Rehearsal:
         self.results.append((name, 'PASS', ''))
 
     # --- docker and RPC --------------------------------------------------------------------------------------------------------
+    def check_compose_protocol(self, compose=None):
+        utb = self.manifest.get('utb') or {}
+        network = self.gen / 'network'
+        pin = utb_protocol.generation_pin(network, utb)
+        if compose is None:
+            compose = handoff_ops.load_compose(self.gen)
+        utb_protocol.check_compose(compose, pin, self.n)
+        if utb_protocol.generation_rule(utb) == utb_protocol.SUCCESSOR_DERIVATION:
+            if self.ubft is None:
+                raise ValueError('revision 4 rehearsal startup needs --ubft to verify the UTB manifest')
+            utb_protocol.check_manifest(self.ubft, network)
+
     def compose(self, *args, check=True):
+        if args and args[0] in ('up', 'start', 'restart'):
+            self.check_compose_protocol()
         return subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), *args],
                               stdin=subprocess.DEVNULL, check=check, text=True, capture_output=True).stdout
 
@@ -377,6 +397,7 @@ class Rehearsal:
 
     # --- stages ----------------------------------------------------------------------------------------------------------------
     def up(self):
+        self.check_compose_protocol()
         self.compose('config', '--quiet')
         # every service except the signing authorities (live since generation, never restarted) and the faucet signer (it verifies hCaptcha itself and
         # is the only service that talks to a third party: the host starts it, the rehearsal does not); the faucet guard has no dependency on it
@@ -737,9 +758,9 @@ class Rehearsal:
             raise Failure(f'ubft {" ".join(map(str, args[:4]))}: exit {run.returncode}: {run.stderr.strip()[-500:]}')
         return run.stdout
 
-    def exec_in(self, service, *command, binary=False):
+    def exec_in(self, service, *command, binary=False, timeout=None):
         run = subprocess.run(['docker', 'compose', *handoff_ops.compose_files(self.gen), 'exec', '-T', service, *command],
-                             stdin=subprocess.DEVNULL, text=not binary, capture_output=True)
+                             stdin=subprocess.DEVNULL, text=not binary, capture_output=True, timeout=timeout)
         if run.returncode:
             stderr = run.stderr if isinstance(run.stderr, str) else run.stderr.decode(errors='replace')
             raise Failure(f'{service}: {" ".join(command[:5])}: exit {run.returncode}: {stderr.strip()[-500:]}')
@@ -755,14 +776,14 @@ class Rehearsal:
             ids.append((root, command[command.index('--node-id') + 1]))
         return ids
 
-    def build_assignment(self, tag, work, result, ids, reserved, evm_pops=None):
+    def build_assignment(self, tag, work, result, ids, reserved, evm_pops=None, *, root='root1'):
         """p85_build_assignment: the EVM context, the election's proposal for the result (`reserved` before the proofs exist, with the stored proofs after), every
         member's possession proof made INSIDE its signing authority's namespace (the inputs are copied to the entity's auth directory, which only its authority and
         shard mount), and the assembled EVM assignment. Returns (assignment file, proposal directory name, context file)."""
         net, root_rpc = self.gen / 'network', operator_rpc.common_urls(handoff_ops.load_compose(self.gen))[0]
-        self.exec_in('root1', 'ubft', 'root', 'handoff', 'evm-context', '--root-rpc', root_rpc, '--out', '/tmp/context.json')
+        self.exec_in(root, 'ubft', 'root', 'handoff', 'evm-context', '--root-rpc', root_rpc, '--out', '/tmp/context.json')
         context = work / f'{tag}-context.json'
-        context.write_text(self.exec_in('root1', 'cat', '/tmp/context.json'))
+        context.write_text(self.exec_in(root, 'cat', '/tmp/context.json'))
         os.chown(work, 10001, 10001)
         node_ids = ','.join(f'{r},{e}' for r, e in ids)
         args = ['pos-relayer', 'proposal', *(['--reserved'] if reserved else []), '--eth-rpc', 'http://ureth1:8545', '--pos-deployment', '/deployment.json',
@@ -807,30 +828,37 @@ class Rehearsal:
         installed = max([json.loads((self.gen / 'network' / 'full-shard-conf.json').read_text())['epoch']] + [json.loads(f.read_text())['epoch'] for f in work.glob('shard-conf-*.json')])
         return installed + 1
 
-    def pos_proposal(self, resubmit=True):
+    def pos_proposal(self, *, abort_quorum=None):
         """5b steps 0-4 on the election's reserved result: the preflight, the next root trust base (epoch 2, the same four members and weights, signed by each
         root's key), the EVM possession proofs made by the signing authorities over the candidate, their submission to the election and its finalization (sent by
         the relayer container with a funded owner key), and the assignment rebuilt with the stored proofs. Stops before the candidate, readiness and the proposal.
-        `resubmit=False` is the next attempt after an Abort before H: the proofs are made again for it (they bind the attempt) but the election already holds its
-        published result, which an Abort before the Freeze does not close, so nothing is submitted or finalized again."""
+        After Abort, `abort_quorum` gives the confirming incumbents' weights and the full threshold. The proofs are made again for the next attempt, using a
+        responding root, and the election's published result is reused."""
         pos = self.manifest.get('pos')
         self.expect(bool(pos), 'the manifest carries a pos block (this generation was made with --pos)')
-        compose = handoff_ops.load_compose(self.gen)
         net, work = self.gen / 'network', self.gen / 'network' / 'handoff'
         deployment = json.loads((net / 'pos-deployment.json').read_text())
         election = deployment['election']
         work.mkdir(exist_ok=True)
-        # 0 preflight: every entity running, every root at epoch 1, the election has a reserved result
+        # 0 preflight: the services needed to prepare the assignment, old-epoch certificates, and an open election result
         running = set(self.compose('ps', '--services', '--status', 'running').split())
-        needed = {f'{role}{i}' for i in range(1, self.n + 1) for role in ('pod', 'root', 'shard', 'authority', 'ureth')}
-        self.expect(needed <= running, 'every entity service is running', str(sorted(needed - running)))
-        root_rpc = operator_rpc.common_urls(compose)[0]
-        transport = handoff_ops.DockerTransport(self.gen)   # one-shot python sidecar in the entity's namespace (the operator listener is loopback there)
-        for i in self.members():
-            # `ubft q3 signers --out` writes only the signer list, no epoch (the first run of this stage found 5b's step 0 wrong): ask the endpoint it wraps
-            status, body = transport.post(i, '/api/v1/q3/signers', b'{}')
-            signers = json.loads(body) if status == 200 else {}
-            self.expect(status == 200 and signers.get('epoch') == self.target - 1 and signers.get('quorum'), f'root {i} certifies at epoch {self.target - 1} with a quorum', f'{status} {body[:200]!r}')
+        if abort_quorum:
+            needed = {'ureth1', *(f'authority{i}' for i in range(1, self.n + 1))}
+        else:
+            # The rehearsal harness requires every root to be healthy before the initial proposal.
+            needed = {f'{role}{i}' for i in range(1, self.n + 1) for role in ('pod', 'root', 'shard', 'authority', 'ureth')}
+        self.expect(needed <= running, 'the services needed to prepare the proposal are running', str(sorted(needed - running)))
+        root = 'root1'
+        if abort_quorum:
+            transport, weights, threshold = abort_quorum
+            certified = [i for i in weights if f'root{i}' in running and self.root_certifies(transport, i)]
+            self.expect(sum(weights[i] for i in certified) >= threshold,
+                        f'an Abort-confirming quorum still certifies at epoch {self.target - 1}', f'roots {certified}')
+            root = f'root{certified[0]}'
+        else:
+            transport = handoff_ops.DockerTransport(self.gen)
+            for i in self.members():
+                self.expect(self.root_certifies(transport, i), f'root {i} certifies at epoch {self.target - 1} with a quorum')
         zero = '0x' + '00' * 32
         result = self.view_text(election, 'openResult()(bytes32)').strip()
         self.expect(result != zero, 'the election has a reserved result (run pos-election first)')
@@ -847,7 +875,7 @@ class Rehearsal:
         else:
             self.next_trust_base()
         # 2-3 the assignment with its reserved proofs, the candidate, every authority's proof over it
-        assignment, proposal, context = self.build_assignment('reserved', work, result, ids, True)
+        assignment, proposal, context = self.build_assignment('reserved', work, result, ids, True, root=root)
         attempt = (proposal / 'attempt.txt').read_text().strip()
         self.host_ubft('pos-relayer', 'candidate', '--context', context, '--assignment', assignment, '--next-trust-base', work / f'trust-base-epoch{self.target}.json', '--out', work / 'candidate.hex')
         collected = []
@@ -862,7 +890,7 @@ class Rehearsal:
             collected += ['--pop', work / f'evmpop-{i}.json']
         self.host_ubft('pos-relayer', 'assemble', '--candidate', work / 'candidate.hex', '--pos-deployment', net / 'pos-deployment.json', '--attempt', attempt, *collected,
                        '--out', work / 'evm-pops-collected.json')
-        if resubmit:
+        if abort_quorum is None:
             # 3 submit the proofs and finalize the result: the funded owner key of a genesis identity pays
             identity = json.loads((net / 'pos-plan.json').read_text())['identities'][0]
             if self.balance(identity['owner']) < 10 ** 17:
@@ -875,7 +903,7 @@ class Rehearsal:
             raw = self.call('eth_call', [{'to': election, 'data': self.cast_run('calldata', 'publication(bytes32)', result)}, 'latest'])
             self.expect(int(raw[2 + 64 * 10:2 + 64 * 11], 16) == 1, 'the result is published (the election holds the proofs)')
         # 4 the assignment again, with the stored proofs
-        assignment, proposal, _ = self.build_assignment('published', work, result, ids, False, 'evm-pops-collected.json')
+        assignment, proposal, _ = self.build_assignment('published', work, result, ids, False, 'evm-pops-collected.json', root=root)
         self.expect(assignment.stat().st_size > 0, 'the published assignment is written', str(assignment))
         kept = self.evh()
         kept.mkdir(exist_ok=True)
@@ -888,10 +916,19 @@ class Rehearsal:
                 shutil.copy(path, target)
         (kept / 'sha256.txt').write_text('\n'.join(lines) + '\n')
         self.say(f'  {len(lines)} handoff artifacts recorded (sha256.txt)')
+        return root
 
-    def pos_candidate(self):
-        """5b steps 5 and 6: the roots' candidate for the epoch-2 trust base and the published assignment (one root derives it) and the readiness receipt of EVERY entity,
-        each made by its own root (see pos_propose). Returns the handoff directory and the receipt files."""
+    def root_certifies(self, transport, i):
+        # The signers command writes only the signer list to its file; the endpoint also gives us the epoch and quorum.
+        try:
+            status, body = transport.post(i, '/api/v1/q3/signers', b'{}')
+            signers = json.loads(body) if status == 200 else {}
+            return isinstance(signers, dict) and signers.get('epoch') == self.target - 1 and bool(signers.get('quorum'))
+        except (handoff_ops.HandoffError, subprocess.TimeoutExpired, ValueError):
+            return False
+
+    def pos_candidate(self, transport):
+        """Derive the candidate and collect readiness under the generation's pinned rule."""
         compose = handoff_ops.load_compose(self.gen)
         work = self.gen / 'network' / 'handoff'
         for name in (f'trust-base-epoch{self.target}.json', 'published-assignment.json'):
@@ -918,50 +955,97 @@ class Rehearsal:
         subprocess.run(['chmod', '-R', 'a+rX', str(work)], check=True)
         config = json.loads((work / 'config.json').read_text())
         self.expect(config.get('signingScheme') == 2, 'the candidate selects signing scheme 2', str(config)[:200])
-        # 6 the readiness receipt of every entity, in its own root
+        # 6 each entity checks readiness in its own namespace
         genesis = self.call('eth_getBlockByNumber', ['0x0', False])['hash']
         spec = json.loads((self.gen / 'network' / 'genesis.json').read_text())['alloc']
         registry = self.REGISTRY.lower().removeprefix('0x')
         code = {k.lower().removeprefix('0x'): v for k, v in spec.items()}[registry]['code']
         code_hash = hashlib.sha256(bytes.fromhex(code.removeprefix('0x'))).hexdigest()
         self.say(f'  pins: execution genesis {genesis}, registry code sha256 {code_hash}')
-        receipts = []
-        for i in range(1, self.n + 1):
-            self.exec_in(f'root{i}', 'ubft', 'root', 'handoff', 'q3-readiness', '--candidate', '/network/handoff/candidate.cbor', '--key-conf', '/state/keys.json',
-                         '--root-rpc', root_rpc, '--shard-rpc', shard_rpc, '--eth-url', f'http://ureth{i}:8545', '--engine-url', f'http://ureth{i}:8551',
-                         '--jwt-secret', '/jwt/jwt.hex', '--execution-genesis-hash', genesis, '--execution-code-hash', code_hash, '--out', '/tmp/receipt.json')
-            (work / f'receipt-{i}.json').write_text(self.exec_in(f'root{i}', 'cat', '/tmp/receipt.json'))
-            receipts.append(str(work / f'receipt-{i}.json'))
-        self.expect(len(receipts) == self.n, 'one readiness receipt per entity')
-        return work, receipts
+        def attest(i):
+            return self.exec_in(f'root{i}', 'ubft', 'root', 'handoff', 'q3-readiness', '--candidate', '/network/handoff/candidate.cbor',
+                                '--key-conf', '/state/keys.json', '--root-rpc', root_rpc, '--shard-rpc', shard_rpc,
+                                '--eth-url', f'http://ureth{i}:8545', '--engine-url', f'http://ureth{i}:8551', '--jwt-secret', '/jwt/jwt.hex',
+                                '--execution-genesis-hash', genesis, '--execution-code-hash', code_hash, '--out', '/dev/stdout', timeout=90)
+
+        def request_for(receipts):
+            with tempfile.TemporaryDirectory() as tmp:
+                return handoff_ops.build_request(self.ubft, Path(tmp) / 'request.json', work / f'trust-base-epoch{self.target}.json',
+                                                 work / 'published-assignment.json', ','.join(map(str, receipts)))
+
+        def save_receipt(i, receipt):
+            path = work / f'receipt-{i}.json'
+            path.write_text(receipt)
+            return path
+
+        entities = range(1, self.n + 1)
+        if utb_protocol.generation_rule(self.manifest.get('utb') or {}) != utb_protocol.SUCCESSOR_DERIVATION:
+            receipts = [save_receipt(i, attest(i)) for i in entities]
+            return work, receipts, request_for(receipts), None
+
+        # The root verifies signatures and the full root and shard rosters. A successful plan also registers the intent, so reuse it.
+        receipts = {}
+        pending = concurrent.futures.ThreadPoolExecutor(max_workers=self.n)
+        try:
+            tasks = {pending.submit(attest, i): i for i in entities}
+            for task in concurrent.futures.as_completed(tasks):
+                i = tasks[task]
+                try:
+                    receipt = task.result()
+                except (Failure, subprocess.TimeoutExpired) as error:
+                    self.say(f'  root {i} readiness unavailable: {error}')
+                    continue
+                receipts[i] = save_receipt(i, receipt)
+                files = [receipts[i] for i in sorted(receipts)]
+                request = request_for(files)
+                status, plan = transport.post(transport.entities[0], '/api/v1/handoff/plan', request)
+                if 200 <= status < 300:
+                    missing = ', '.join(f'root{i}' for i in entities if i not in receipts)
+                    self.say(f'  readiness quorum verified by the root with receipts from {len(receipts)} entities. Missing: {missing or "none"}')
+                    return work, files, request, plan
+                refusal = plan.decode(errors='replace').strip()
+                if status != 422 or 'q3format: readiness quorum not reached' not in refusal:
+                    raise Failure(f'root refused the revision 4 handoff plan: {status} {refusal}')
+        finally:
+            # Late probes write only to their own stdout, and each command has a deadline.
+            pending.shutdown(wait=False, cancel_futures=True)
+        missing = ', '.join(f'root{i}' for i in entities if i not in receipts)
+        raise Failure(f'revision 4 readiness quorum not reached. Missing: {missing or "none"}')
 
     def pos_propose(self):
         """5b steps 5-7 on the files pos-proposal wrote: the roots' candidate for the epoch-2 trust base and the published assignment (one root derives it), the
-        readiness receipt of EVERY entity made by its own root (its key file, its shard's loopback RPC, its execution client and its Engine JWT, with the operator's own
-        pins of the execution genesis hash and the registry code), then the proposal of that ONE plan to every root by the host wrapper (plan, intent, endorse).
+        required readiness receipts made by their own roots (their shard's loopback RPC, execution client and Engine JWT, with the operator's own
+        pins of the execution genesis hash and the registry code), then the proposal of that ONE plan through an incumbent quorum (plan, intent, endorse).
         The pins are not read from the node under test: the registry code hash comes from the shipped genesis; the genesis block hash is entity 1's, taken once here
         (as the lane takes it at its start). Stops with the handoff committed at epoch 1; the install is the next stage."""
-        work, receipts = self.pos_candidate()
         # 7 propose, as ONE plan, by the host wrapper
-        transport = handoff_ops.DockerTransport(self.gen)
+        transport = handoff_ops.proposal_transport(self.gen, self.members() if self.joiners else None)
         wrapper_log = self.gen / 'handoff' / 'log.jsonl'
         earlier = len(wrapper_log.read_text().splitlines()) if wrapper_log.exists() else 0   # rows of a rehearsed Abort or of the first handoff are not this proposal's
         try:   # the Abort target needs the context, which the root answers only while idle: read before the plan (pos-too-late names the committed handoff with it)
-            context = handoff_ops.abort_context(transport, 1)
+            context = handoff_ops.abort_context(transport, transport.entities[0])
         except handoff_ops.HandoffError as error:
             context = None
             self.say(f'  no evm-assignment context before the proposal: {error}')
-        run = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / 'handoff_ops.py'), 'propose', str(self.gen), '--ubft', str(self.ubft),
-                              '--next-trust-base', str(work / f'trust-base-epoch{self.target}.json'), '--next-evm-assignment', str(work / 'published-assignment.json'),
-                              '--readiness-receipts', ','.join(receipts), '--intent-delay', '1.5',
-                              *(['--committee', ','.join(map(str, self.members()))] if self.joiners else [])], text=True, capture_output=True)
-        self.evh()
-        self.keep_redacted(self.evh() / 'propose.log', run.stdout + run.stderr)
-        if run.returncode:   # the root's refusal is one line for many causes: report what each root holds, so the refusal can be located
+        revision4 = utb_protocol.generation_rule(self.manifest.get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION
+        output = []
+        try:
+            with handoff_ops.logged_wrapper(self.gen, transport, output.append, intent_delay=1.5,
+                                            readiness_grace=revision4,
+                                            incumbent_trust_base=self.previous_trust_base() if revision4 else None) as wrapper:
+                work, receipts, request, first_plan = self.pos_candidate(transport)
+                accepted = wrapper.propose(request, first_plan)
+            output.append(f'submitted {accepted} root endorsements')
+        except (handoff_ops.HandoffError, subprocess.TimeoutExpired) as error:
+            output.append(str(error))
             for i in range(1, self.n + 1):
                 for path in ('/api/v1/q3/status', '/api/v1/q3/signers'):
-                    status, body = transport.post(i, path, b'{}')
-                    self.say(f'  root {i} {path}: {status} {body[:400].decode(errors="replace")}')
+                    try:
+                        status, body = transport.post(i, path, b'{}')
+                    except (handoff_ops.HandoffError, subprocess.TimeoutExpired) as unavailable:
+                        self.say(f'  root {i} {path} unavailable: {unavailable}')
+                    else:
+                        self.say(f'  root {i} {path}: {status} {body[:400].decode(errors="replace")}')
             # the root reads the election's stored proofs from ITS OWN execution client: ask every client the same question
             election = json.loads((self.gen / 'network' / 'pos-deployment.json').read_text())['election']
             result = self.view_text(election, 'openResult()(bytes32)').strip()
@@ -969,10 +1053,14 @@ class Rehearsal:
             for i in range(1, self.n + 1):
                 raw = self.ureth(i, 'eth_call', call)
                 self.say(f'  ureth {i}: block {int(self.ureth(i, "eth_blockNumber"), 16)}, published word {int(raw[2 + 64 * 10:2 + 64 * 11], 16)}, openResult {self.ureth(i, "eth_call", [{"to": election, "data": self.cast_run("calldata", "openResult()")}, "latest"])[:12]}')
-        self.expect(run.returncode == 0, 'handoff_ops.py propose', (run.stdout + run.stderr).strip()[-600:])
-        accepted = int(run.stdout.strip().splitlines()[-1].split()[1])
-        self.expect(accepted >= len(self.members()) * 2 // 3 + 1, f'a quorum of the {len(self.members())} roots of the committee endorsed the one plan', run.stdout.strip().splitlines()[-1])
+            raise Failure(f'handoff proposal failed: {error}') from error
+        finally:
+            self.keep_redacted(self.evh() / 'propose.log', '\n'.join(output) + '\n')
         log = [json.loads(line) for line in wrapper_log.read_text().splitlines()][earlier:]
+        endorsed = [row for row in log if row['event'] == 'endorse'][-1]
+        self.say(f"  {accepted} incumbents endorsed with weight {endorsed['weight']} (threshold {endorsed['threshold']})")
+        if missing := sorted(map(int, endorsed['unavailable'])):
+            self.say('  incumbents that did not answer: ' + ', '.join(f'root{i}' for i in missing))
         self.expect(len({row['plan_sha256'] for row in log if row['event'] in ('plan', 'intent', 'endorse')}) == 1, 'every phase of the attempt carries the same plan hash')
         planned = [row for row in log if row['event'] == 'plan'][-1]
         self.committed_target = None if context is None or planned['plan_attempt'] != context['attempt'] else {
@@ -981,23 +1069,31 @@ class Rehearsal:
         # the intents were handed over 1.5 s apart (plus the sidecar's second each): the later validators got theirs after the leader had ordered the Prepare, which the
         # root refused before #795. Neither a refusal nor a lapse may appear.
         self.expect(not [row for row in log if row['event'] in ('intent-refused', 'lapsed')], 'slow intent delivery (1.5 s apart) is accepted: no refusal, no lapse', str(log)[-300:])
-        for path in sorted(work.glob('receipt-*.json')) + [work / 'candidate.cbor', work / 'config.json', work / 'v3-body-id.txt']:
+        for path in receipts + [work / 'candidate.cbor', work / 'config.json', work / 'v3-body-id.txt']:
             self.say(f'  sha256 {hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}')
             shutil.copy(path, self.evh() / path.name)
         shutil.copy(self.gen / 'handoff' / 'log.jsonl', self.evh() / 'log.jsonl')
 
     def pos_abort(self):
-        """5b step 14, before the handoff is committed: the candidate and the receipts as for the proposal, then the plan, every intent and the endorsement of ONE root (below
-        the quorum, so no Freeze follows), then `handoff_ops.py abort` with the exact target on all four roots at once. Expects the committed Abort record from every root, the
-        epoch unchanged at 1 and the EVM certifying again (a paid transaction through the gateway). Then the proposal's steps 0-4 again for the next attempt (new possession proofs) and the root's candidate for it."""
-        work, receipts = self.pos_candidate()
-        ops = str(Path(__file__).resolve().parent / 'handoff_ops.py')
-        held = subprocess.run([sys.executable, ops, 'hold', str(self.gen), '--ubft', str(self.ubft), '--old-trust-base', str(self.previous_trust_base()), '--next-trust-base', str(work / f'trust-base-epoch{self.target}.json'),
-                               '--next-evm-assignment', str(work / 'published-assignment.json'), '--readiness-receipts', ','.join(receipts)], text=True, capture_output=True)
-        self.evh()
-        self.keep_redacted(self.evh() / 'abort-hold.log', held.stdout + held.stderr)
-        self.expect(held.returncode == 0, 'one root endorsed the plan, the others hold its intent (the handoff is prepared, not frozen)', (held.stdout + held.stderr).strip()[-500:])
-        target = json.loads(held.stdout.strip().splitlines()[-1])
+        """5b step 14, before the handoff is committed: the candidate and the receipts as for the proposal, then the plan, the intents and the endorsement of ONE root (below
+        the quorum, so no Freeze follows), then Abort with the exact target on all incumbents at once. A quorum must confirm the same committed record, the old
+        epoch must still certify, and the EVM must mine the held transaction. Then prepare the next attempt and derive its candidate."""
+        transport = handoff_ops.proposal_transport(self.gen, self.members() if self.joiners else None)
+        context = handoff_ops.abort_context(transport, transport.entities[0])
+        revision4 = utb_protocol.generation_rule(self.manifest.get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION
+        try:
+            with handoff_ops.logged_wrapper(self.gen, transport, readiness_grace=revision4,
+                                            incumbent_trust_base=self.previous_trust_base() if revision4 else None) as wrapper:
+                _, _, request, first_plan = self.pos_candidate(transport)
+                plan = wrapper.hold(request, first_plan)
+                weights, threshold = wrapper.weights, wrapper.threshold
+            old_epoch = json.loads(self.previous_trust_base().read_text())['epoch']
+            target = handoff_ops.abort_target(context, plan, old_epoch)
+        except (handoff_ops.HandoffError, subprocess.TimeoutExpired) as error:
+            self.keep_redacted(self.evh() / 'abort-hold.log', str(error) + '\n')
+            raise Failure(f'could not hold the handoff with one endorsement: {error}') from error
+        self.keep_redacted(self.evh() / 'abort-hold.log', json.dumps(target, sort_keys=True) + '\n')
+        self.say('  one root endorsed the plan after an incumbent quorum received its intent')
         (self.evh() / 'abort-target.json').write_text(json.dumps(target, indent=1, sort_keys=True) + '\n')
         self.say(f'  target: attempt {target["attempt"]}, old epoch {target["oldEpoch"]}, successor body {target["nextBodyId"]}')
         # the EVM is frozen from the Prepare: a transaction sent now is not mined (a few seconds, well inside the 24 rounds before the freeze lapses) ...
@@ -1009,26 +1105,26 @@ class Rehearsal:
         self.expect(self.call('eth_getTransactionReceipt', [sent]) is None, 'a transaction sent while the handoff is prepared is not mined (the EVM is frozen)', sent)
         before = int(self.call('eth_blockNumber'), 16)
         self.expect(before == frozen_at, 'the execution chain did not advance across the 4 s frozen window', f'{frozen_at} -> {before}')
-        aborted = subprocess.run([sys.executable, ops, 'abort', str(self.gen), '--', '--network', str(target['network']), '--old-epoch', str(target['oldEpoch']),
-                                  '--predecessor-body-id', target['predecessorBodyId'], '--attempt', str(target['attempt']), '--next-body-id', target['nextBodyId'],
-                                  '--timeout', '90s'], text=True, capture_output=True)
-        self.keep_redacted(self.evh() / 'abort.log', aborted.stdout + aborted.stderr)
-        committed = [line for line in aborted.stdout.splitlines() if 'committed Abort record' in line]
-        self.expect(aborted.returncode == 0 and len(committed) == self.n, f'all {self.n} roots report the committed Abort record', (aborted.stdout + aborted.stderr).strip()[-500:])
-        self.expect(len({line.split('record ')[1].split()[0] for line in committed}) == 1, 'they name one Abort record', committed[0])
-        self.expect(all(self.root_epoch(i) == 1 for i in range(1, self.n + 1)), 'every root is still at epoch 1')
+        flags = ['--network', str(target['network']), '--old-epoch', str(target['oldEpoch']), '--predecessor-body-id', target['predecessorBodyId'],
+                 '--attempt', str(target['attempt']), '--next-body-id', target['nextBodyId'], '--timeout', '90s']
+        output = []
+        record, confirmed = handoff_ops.run_abort(self.gen, flags, weights, threshold, output.append)
+        self.keep_redacted(self.evh() / 'abort.log', '\n'.join(output) + '\n')
+        self.expect(record, 'an incumbent quorum reports one committed Abort record', output[-1] if not record else record)
+        if missing := sorted(weights.keys() - set(confirmed)):
+            self.say('  roots without a matching Abort confirmation: ' + ', '.join(f'root{i}' for i in missing))
         # ... and it is mined once the Abort has unfrozen the EVM
         receipt = self.wait('the transaction held by the freeze is mined after the Abort', lambda: self.call('eth_getTransactionReceipt', [sent]), 120)
         self.expect(receipt['status'] == '0x1', 'it is mined after the Abort', sent)
         self.expect(int(self.call('eth_blockNumber'), 16) > before, 'the execution chain advanced after the Abort')
         # the next attempt needs new approvals: the possession proofs bind the attempt (popContext), so the assignment made for the Aborted attempt is refused by the
         # root ("invalid proof of possession", run 39962014299). Steps 0-4 again, now at the attempt the root plans (the chain's context names it), then the candidate.
-        self.pos_proposal(resubmit=False)
+        root = self.pos_proposal(abort_quorum=(transport, {i: weights[i] for i in confirmed}, threshold))
         root_rpc = operator_rpc.common_urls(handoff_ops.load_compose(self.gen))[0]
-        self.exec_in('root1', 'rm', '-rf', '/tmp/candidate-probe')
-        self.exec_in('root1', 'ubft', 'root', 'handoff', 'q3-candidate', '--next-trust-base', f'/network/handoff/trust-base-epoch{self.target}.json',
+        self.exec_in(root, 'rm', '-rf', '/tmp/candidate-probe')
+        self.exec_in(root, 'ubft', 'root', 'handoff', 'q3-candidate', '--next-trust-base', f'/network/handoff/trust-base-epoch{self.target}.json',
                      '--next-evm-assignment', '/network/handoff/published-assignment.json', '--root-rpc', root_rpc, '--out-dir', '/tmp/candidate-probe')
-        self.expect('candidate.cbor' in self.exec_in('root1', 'ls', '/tmp/candidate-probe'), 'the root derives the next attempt\'s candidate from the assignment made for it')
+        self.expect('candidate.cbor' in self.exec_in(root, 'ls', '/tmp/candidate-probe'), 'the root derives the next attempt\'s candidate from the assignment made for it')
 
     def pos_too_late(self):
         """5b step 14 after H: the handoff proposed by pos-propose is committed (the roots still certify at the old epoch, the install has not run). An Abort naming that
@@ -1219,9 +1315,19 @@ class Rehearsal:
             override.write_text(json.dumps(handoff.install_override(compose, self.target), indent=1) + '\n')
         base = handoff_ops.compose_files(self.gen)
         files = base + ['-f', str(override)]
-        for i in range(1, self.n + 1):
-            if i in switched:
-                continue
+        restart = [i for i in range(1, self.n + 1) if i not in switched]
+        if restart:
+            rendered = subprocess.run(['docker', 'compose', *files, 'config', '--format', 'json'], check=True,
+                                      stdin=subprocess.DEVNULL, text=True, capture_output=True)
+            effective = json.loads(rendered.stdout)
+            self.check_compose_protocol(effective)
+            for i in restart:
+                root = effective['services'].get(f'root{i}', {})
+                entry = root.get('entrypoint')
+                if (not isinstance(entry, list) or entry[:3] != ['ubft', 'root-node', 'run'] or root.get('command') or
+                        utb_protocol.flag_values(entry, handoff.FLAG) != [str(self.target)]):
+                    raise ValueError(f'root{i}: expected an install entrypoint for epoch {self.target}')
+        for i in restart:
             self.say(f'  installing epoch {self.target} in root {i}')
             subprocess.run(['docker', 'compose', *base, 'stop', f'root{i}'], check=True, capture_output=True)
             state = self.gen / f'validator{i}' / 'root'

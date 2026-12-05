@@ -321,6 +321,25 @@ Before creating the authority, get the confirmed successor shard epoch from the 
 
 ```bash
 CHAIN_ID=$(jq -er '.config.chainId' release/genesis.json)
+PROTOCOL_PIN=$(jq -r '.utb.protocol_config_id // empty' release/manifest.json)
+NODE_UTB_PROTOCOL=()
+AUTHORITY_UTB_PROTOCOL=()
+if [[ -f release/utb-manifest.json ]] || [[ -n "$PROTOCOL_PIN" ]]; then
+  ubft trust-base utb-manifest --check release/utb-manifest.json || exit 1
+  if [[ -n "$PROTOCOL_PIN" ]]; then
+    PROTOCOL_REVISION=$(jq -er '.utb.protocol_revision // 3' release/manifest.json) || exit 1
+    RELEASE_UTB_GENESIS=$(jq -er '.utb.genesis_id' release/manifest.json) || exit 1
+    jq -e --arg pin "$PROTOCOL_PIN" --arg genesis "$RELEASE_UTB_GENESIS" --argjson rev "$PROTOCOL_REVISION" '
+      .derived | ($rev == 3 or $rev == 4) and .protocolRevision == $rev and
+      .voteCodec == 4 and .signingScheme == 2 and .protocolConfigId == $pin and .utbGenesisEntryId == $genesis
+    ' release/utb-manifest.json >/dev/null || exit 1
+    NODE_UTB_PROTOCOL=(--utb-protocol-config-id "$PROTOCOL_PIN")
+    AUTHORITY_UTB_PROTOCOL=(--lineage-protocol-config-id "$PROTOCOL_PIN")
+  else
+    jq -e '.derived | .protocolRevision == 3 and .voteCodec == 3 and .signingScheme == 2' \
+      release/utb-manifest.json >/dev/null || exit 1
+  fi
+fi
 NETWORK_WORD=$(jq -er '.networkWord' release/vr-deployment.json)
 ELECTION=$(jq -er '.election' release/deployment.json)
 CUSTODY=$(jq -er '.custody' release/deployment.json)
@@ -352,7 +371,7 @@ start_pending_authority() (
   --operator-socket "$UBFT_HOME/authority/operator.sock" --operator-credential "$UBFT_HOME/authority/operator.cred" \
   --pop-socket "$UBFT_HOME/authority/pop.sock" --pop-credential "$UBFT_HOME/authority/pop.cred" \
   --registration-policy "$UBFT_HOME/authority/registration.json" --require-pos-policy \
-  --pending-join-scope --lineage-genesis-trust-base "$UBFT_HOME/release/trust-base.json" --lineage-utb-genesis \
+  --pending-join-scope --lineage-genesis-trust-base "$UBFT_HOME/release/trust-base.json" --lineage-utb-genesis "${AUTHORITY_UTB_PROTOCOL[@]}" \
   --b1-profile "$UBFT_HOME/release/b1-profile.json" --activation-source-url http://127.0.0.1:8545 \
   --execution-genesis-hash "$(jq -er '.genesis_hash' release/manifest.json)" \
   --metrics-address 127.0.0.1:29352
@@ -437,7 +456,7 @@ ubft trust-base utb-compare --epoch "$PIN_EPOCH" --network "$NETWORK_ID" \
 
 Fetch the seed with `ubft seed fetch --checkpoint` and stage its pin with `ubft seed restore-pin --checkpoint`. For admission, pass the seed's `checkpoint-evidence.cbor` through `--base-evidence` and supply the release genesis and B1 profile when required. Import the execution state at that block and start with `ubft shard-node restore --certified-base`, using the matching UC, TR and BodyID files. [Certified-base restore procedure](../single-epoch-archive-restore.md#steps) · [Checkpoint catalog](sync-seed.md)
 
-All three checkpoint commands accept `--pin-confirmation pin-confirmation.json`. When adopting a checkpoint, they warn by default if the pin's independent confirmation is unknown or more than seven days old. Set `--max-pin-age` to require a matching confirmation within your chosen duration.
+Pass the same `"${NODE_UTB_PROTOCOL[@]}"` arguments verified above to all three checkpoint commands. They also accept `--pin-confirmation pin-confirmation.json`. When adopting a checkpoint, they warn by default if the pin's independent confirmation is unknown or more than seven days old. Set `--max-pin-age` to require a matching confirmation within your chosen duration.
 
 ### Start with full replay
 
@@ -451,7 +470,7 @@ ubft seed import --dir downloaded-seed --home "$UBFT_HOME" --source "$SEED_URL" 
   --full-shard-conf release/full-shard-conf.json --root-utb-db root/root-utb-entries.db \
   --shard-utb-db evm/shard-utb-entries.db
 PIN_RESULT=$(ubft seed restore-pin --dir downloaded-seed --utb-genesis-id "$GENESIS_PIN" \
-  --full-shard-conf release/full-shard-conf.json --trust-base release/trust-base.json --out seed-pin)
+  "${NODE_UTB_PROTOCOL[@]}" --full-shard-conf release/full-shard-conf.json --trust-base release/trust-base.json --out seed-pin)
 TRUST_BODY_ID=${PIN_RESULT##*bodyID=}
 ```
 
@@ -479,7 +498,7 @@ ROOT_INSTALL=()
 if (( ROOT_EPOCH > 1 )); then
   ROOT_INSTALL=(--install-handoff-epoch "$ROOT_EPOCH")
 fi
-UTB=(--utb-genesis "$UBFT_HOME/release/utb-genesis.cbor" --utb-genesis-id "$GENESIS_PIN")
+UTB=(--utb-genesis "$UBFT_HOME/release/utb-genesis.cbor" --utb-genesis-id "$GENESIS_PIN" "${NODE_UTB_PROTOCOL[@]}")
 unicity-reth node --chain "$UBFT_HOME/release/genesis.json" --datadir "$UBFT_HOME/ureth" \
   --p2p-secret-key "$UBFT_HOME/ureth-key/p2p-secret" --disable-discovery \
   --port 30303 --ipcdisable --http --http.addr 127.0.0.1 --http.port 8545 --http.api eth,net,debug \
