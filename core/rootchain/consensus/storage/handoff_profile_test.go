@@ -1396,7 +1396,6 @@ func TestLapsedPrepareIsReportedOnceAsAnOutcome(t *testing.T) {
 
 // The Prepare's activation round is a block-validation rule, not its leader's choice (protocol revision 4; an older chain keeps its floor).
 func TestPrepareActivationRoundIsFixedByBlockValidation(t *testing.T) {
-	exactActivationRounds(t)
 	zero := make([]byte, 32)
 	body := bytes.Repeat([]byte{1}, 32)
 	const round = uint64(3)
@@ -1440,7 +1439,6 @@ func TestPrepareActivationRoundIsFixedByBlockValidation(t *testing.T) {
 // another root that executes the same blocks gets the same roots, while it refuses the same block with an activation round that chain's rules
 // refuse (the floor of the Prepare, the Prepare's at the Freeze, not before it at the Commit).
 func TestHandoffWithExactActivationRoundsRestartsAndReplays(t *testing.T) {
-	exactActivationRounds(t)
 	zero := make([]byte, 32)
 	newStore := func() *BlockStore {
 		s := profileStore(t)

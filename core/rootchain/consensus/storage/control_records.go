@@ -175,16 +175,12 @@ const (
 	PrepareActivationFloorRounds  = PrepareFreezeLapseRounds + HandoffActivationMarginRounds
 )
 
-// compressedTimelines is set only by the storage tests, whose fixtures start the next epoch within a few rounds of the Prepare. It turns
-// requireActivationRound off. Production never sets it, and the tests of the rule clear it.
-var compressedTimelines bool
-
 // requireActivationRound refuses a record whose activation round is not exactly the one that PrepareActivationRound or
 // CommitActivationRound gives. It is a rule of protocol revision 4 only: a chain of an older tuple keeps the floors its binaries have always
 // applied (prepareBelowActivationFloor, and a Commit's activation not before its Prepare's), so a later activation one of them ordered stays
 // valid on replay and in a network that runs both binaries (#1511 final review B1).
 func requireActivationRound(r handoffstate.OrderedHandoffRecord, want uint64, ok bool) error {
-	if compressedTimelines || ok && r.ActivationRound == want {
+	if ok && r.ActivationRound == want {
 		return nil
 	}
 	return errors.Join(ErrHandoffRecord, ErrActivationRound)

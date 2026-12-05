@@ -75,7 +75,6 @@ func (derivedAuthority) v3Rules() V3FreezeRules { return derivedTestRules{} }
 // applied, so a later activation that one of its leaders ordered, legal there, is accepted on replay by this binary too, and refused under
 // revision 4 (#1511 final review B1).
 func TestALaterActivationIsLegalBeforeRevisionFourOnly(t *testing.T) {
-	exactActivationRounds(t)
 	zero, body, frozen, tr, parent := make([]byte, 32), bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32), bytes.Repeat([]byte{4}, 32)
 	legacy := movingParentAuthority{parent: &parent}
 	derived := derivedAuthority{legacy}
@@ -132,7 +131,6 @@ func TestALaterActivationIsLegalBeforeRevisionFourOnly(t *testing.T) {
 // leads it, and it is at most PrepareActivationFloorRounds after the Prepare or HandoffActivationMarginRounds after the Commit (protocol
 // revision 4).
 func TestCommitActivationRoundIsFixedByBlockValidation(t *testing.T) {
-	exactActivationRounds(t)
 	zero, body, frozen, tr, parent := make([]byte, 32), bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{3}, 32), bytes.Repeat([]byte{4}, 32)
 	auth := derivedAuthority{movingParentAuthority{parent: &parent}}
 	const prepared, freeze = uint64(100), uint64(101)

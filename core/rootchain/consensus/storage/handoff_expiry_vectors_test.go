@@ -25,7 +25,6 @@ const handoffExpiryVectorsPath = "testdata/handoff-expiry-vectors.json"
 // the rule selection (N), the companion, the expiry round and the protected count, and the control digests that commit them.
 func handoffExpiryVectors(t *testing.T) map[string]any {
 	t.Helper()
-	exactActivationRounds(t)
 	const network, epoch, p, f = 5, 1, 11, 12
 	rep := func(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
 	vr := rootregistry.GenesisRootState(1, 4)
