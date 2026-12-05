@@ -480,9 +480,18 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if dbErr != nil {
 			return fmt.Errorf("evidence journal: %w", dbErr)
 		}
-		observer := rootevidence.NewObserver(journal, trustBaseStore, log, 0)
-		go observer.Run(ctx)
-		go observer.LogStats(ctx, 15*time.Second)
+		observer := rootevidence.NewObserver(journal, trustBaseStore, log, 0).WithCertificates(rootStore)
+		evidenceCtx, stopEvidence := context.WithCancel(ctx)
+		evidenceDone := make(chan struct{})
+		go func() {
+			defer close(evidenceDone)
+			observer.Run(evidenceCtx)
+		}()
+		defer func() {
+			stopEvidence()
+			<-evidenceDone
+		}()
+		go observer.LogStats(evidenceCtx, 15*time.Second)
 		options = append(options, consensus.WithEvidenceObserver(observer))
 	}
 	genesisPins := storage.GenesisPins{}
@@ -569,7 +578,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		return err
 	}
 	if q3rt != nil {
-		if err = attachRootQ3(ctx, q3rt, cm); err != nil {
+		if err = attachRootQ3(ctx, q3rt, cm, flags.PathWithDefault(flags.Q3JournalDBFile, q3JournalDBFileName)); err != nil {
 			return err
 		}
 		server, srvErr := q3delivery.NewServer(q3BundleProvider{cm: cm, rt: q3rt})

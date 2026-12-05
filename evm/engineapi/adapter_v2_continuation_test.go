@@ -19,6 +19,140 @@ import (
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 )
 
+func TestPairedClientRestartsAtCertifiedHead(t *testing.T) {
+	verifier, genesisParams, headInput := bootstrapAdapterFixture(t)
+	c := certifiedchain.New(t, verifier.NetworkID, 1)
+	genesis, head := c.Blocks[0], c.Blocks[1]
+	uc, tr := c.Certificate(1)
+	uc.UnicitySeal.NetworkID = verifier.NetworkID
+	uc.UnicitySeal.Signatures = nil
+	v, err := c.Signer.Verifier()
+	require.NoError(t, err)
+	pk, err := v.MarshalPublicKey()
+	require.NoError(t, err)
+	id, err := network.NodeIDFromPublicKeyBytes(pk)
+	require.NoError(t, err)
+	require.NoError(t, uc.UnicitySeal.Sign(id.String(), c.Signer))
+	params := shardnode.RoundParams{Round: tr.Round, Parent: shardnode.BlockRef{Number: 1, Hash: head.Hash.Bytes(), StateRoot: head.StateRoot.Bytes()}, AuthorizingCertificate: uc, AuthorizingTechnicalRecord: tr}
+	s, _ := sourceServer(t, head.Hash, head.Evidence, nil)
+	defer s.Close()
+	source, err := NewParentWitnessSource(t.Context(), ParentWitnessPins{NetworkID: verifier.NetworkID, PartitionID: verifier.PartitionID, ShardID: verifier.ShardID, FullShardConfHash: verifier.GenesisOrigin.FullShardConfHash(), Registry: verifier.GenesisOrigin.ProofContext()}, registrywitness.NewHTTPCaller(s.URL, time.Second), DefaultParentWitnessBudget())
+	require.NoError(t, err)
+	defer source.Close()
+	headWitnesses, err := encodeSealCompanionWitnesses(genesisParams.AuthorizingCertificate, genesisParams.AuthorizingTechnicalRecord)
+	require.NoError(t, err)
+	for _, operation := range []string{"build", "verify"} {
+		for _, scenario := range []string{"restored head", "different canonical head", "invalid retained data", "healthy"} {
+			t.Run(operation+"/"+scenario, func(t *testing.T) {
+				eth, engine := newMockReth(t, Secret{}), newMockReth(t, Secret{})
+				cfg := pairTestConfig(verifier.GenesisOrigin.BlockHash())
+				engine.on("engine_sealConfigV1", pairSealConfigHandler(3, cfg.Pins.RootGenesisID))
+				header := blockHeaderJSON{Number: 1, Hash: data32(head.Hash), StateRoot: data32(head.StateRoot), ParentHash: data32(genesis.Hash)}
+				eth.on("eth_getBlockByHash", func(raw json.RawMessage) (any, *rpcError) {
+					var args []json.RawMessage
+					require.NoError(t, json.Unmarshal(raw, &args))
+					var hash data32
+					require.NoError(t, json.Unmarshal(args[0], &hash))
+					if hash == data32(genesis.Hash) {
+						return blockHeaderJSON{Hash: hash, StateRoot: data32(genesis.StateRoot)}, nil
+					}
+					require.Equal(t, header.Hash, hash)
+					return header, nil
+				})
+				latestReads, companionReads, admissions := 0, 0, 0
+				eth.on("eth_getBlockByNumber", func(json.RawMessage) (any, *rpcError) {
+					latestReads++
+					latest := header
+					if scenario == "different canonical head" {
+						latest.Hash = data32(word(0x55))
+					}
+					return latest, nil
+				})
+				eth.on("unicity_getSealCompanionV1", func(json.RawMessage) (any, *rpcError) {
+					companionReads++
+					input := bytes.Clone(headInput.Encoded)
+					if scenario == "invalid retained data" {
+						input[0] ^= 1
+					}
+					return map[string]any{"status": "found", "companion": SealCompanion{RootInput: input, Witnesses: headWitnesses}}, nil
+				})
+				admitted := scenario == "healthy"
+				engine.on("engine_admitParentV1", func(raw json.RawMessage) (any, *rpcError) {
+					var args []data
+					require.NoError(t, json.Unmarshal(raw, &args))
+					b, err := DecodePairBinding(args[0])
+					require.NoError(t, err)
+					require.Equal(t, PairImport, b.Kind)
+					require.Equal(t, [32]byte(head.Hash), b.SubjectID)
+					require.Equal(t, [32]byte(genesis.Hash), b.ParentHash)
+					require.Equal(t, [32]byte(headInput.Commitment), b.RootInputHash)
+					admissions++
+					admitted = true
+					return nil, nil
+				})
+				var requests []json.RawMessage
+				status := func(raw json.RawMessage) PayloadStatusV1 {
+					requests = append(requests, raw)
+					if admitted {
+						return PayloadStatusV1{Status: PayloadStatusValid}
+					}
+					return PayloadStatusV1{Status: PayloadStatusSyncing}
+				}
+				engine.on("engine_forkchoiceUpdatedWithSealV1", func(raw json.RawMessage) (any, *rpcError) {
+					pid := data{1, 2, 3, 4, 5, 6, 7, 8}
+					return ForkchoiceUpdatedResponse{PayloadStatus: status(raw), PayloadID: &pid}, nil
+				})
+				engine.on("engine_newPayloadWithSealV1", func(raw json.RawMessage) (any, *rpcError) { return status(raw), nil })
+				a, closeFn := newTestAdapterWithVerifier(t, engine, eth, verifier)
+				defer closeFn()
+				a.pair, a.parentWitness = cfg, source
+				success := scenario == "restored head" || scenario == "healthy"
+				if operation == "build" {
+					_, err := a.Build(t.Context(), params)
+					if success {
+						require.NoError(t, err)
+					} else {
+						require.ErrorIs(t, err, shardnode.ErrBuildUnavailable)
+					}
+				} else {
+					input, err := a.deriveV2(t.Context(), params, uc, tr)
+					require.NoError(t, err)
+					attrs := DeriveAttributesV2(input.Input, ParentHeader{}, a.feeCollector)
+					payload := samplePayload()
+					payload.ParentHash, payload.BlockNumber = data32(head.Hash), 2
+					payload.Timestamp, payload.PrevRandao, payload.FeeRecipient = attrs.Timestamp, attrs.PrevRandao, attrs.SuggestedFeeRecipient
+					payload.ExtraData, payload.Withdrawals = input.Commitment[:], attrs.Withdrawals
+					witnesses, err := encodeSealCompanionWitnesses(uc, tr)
+					require.NoError(t, err)
+					block, err := EncodeBlockWithSealCompanion(payload, &SealCompanion{RootInput: input.Encoded, Witnesses: witnesses})
+					require.NoError(t, err)
+					got, err := a.Verify(t.Context(), block, params)
+					require.NoError(t, err)
+					if success {
+						require.Equal(t, shardnode.StatusValid, got)
+					} else {
+						require.Equal(t, shardnode.StatusSyncing, got)
+					}
+				}
+				if scenario == "restored head" {
+					require.Equal(t, 1, admissions)
+					require.Len(t, requests, 2)
+					require.JSONEq(t, string(requests[0]), string(requests[1]))
+				} else {
+					require.Zero(t, admissions)
+					require.Len(t, requests, 1)
+				}
+				if scenario == "healthy" {
+					require.Zero(t, latestReads)
+				}
+				if scenario == "different canonical head" {
+					require.Zero(t, companionReads)
+				}
+			})
+		}
+	}
+}
+
 func TestAdapterV2ContinuesThroughCertifiedParents(t *testing.T) {
 	verifier, _, _ := bootstrapAdapterFixture(t)
 	c := certifiedchain.New(t, 3, 3)
