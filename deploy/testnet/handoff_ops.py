@@ -19,7 +19,7 @@ SHA-256 of the request and of the plan and of every attempt (`handoff/log.jsonl`
 
     handoff_ops.py propose <generation> --ubft UBFT --next-trust-base F [--next-evm-assignment F] [--readiness-receipts F,F] [--q3]
     handoff_ops.py hold    <generation> --ubft UBFT --next-trust-base F [--old-trust-base F] [...the propose options]   (rehearsal: plan, intents, ONE endorsement; prints the abort target)
-    handoff_ops.py abort   <generation> -- <the `ubft root handoff abort` flags except --root-rpc>
+    handoff_ops.py abort   [--committee N,N] [--old-trust-base F] <generation> -- <the `ubft root handoff abort` flags except --root-rpc>
 """
 import argparse
 import base64
@@ -28,6 +28,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import time
 
@@ -153,8 +154,10 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def incumbent_quorum(transport, entities, trust_base):
+def incumbent_quorum(transport, entities, trust_base=None):
     """Associate the targets with the complete incumbent roster before any operator call."""
+    if trust_base is None:
+        return dict.fromkeys(entities, 1), len(entities) * 2 // 3 + 1
     trust = json.loads(trust_base.read_text())
     nodes = trust['rootNodes']
     weights = {node['nodeId']: node['stake'] for node in nodes}
@@ -164,7 +167,7 @@ def incumbent_quorum(transport, entities, trust_base):
     threshold = trust['quorumThreshold']
     if (any(type(weight) is not int or weight <= 0 for weight in weights.values()) or
             type(threshold) is not int or not 0 < threshold <= sum(weights.values())):
-        raise HandoffError('invalid endorsement weights or quorum in the incumbent trust base')
+        raise HandoffError('invalid weights or quorum in the incumbent trust base')
     return {i: weights[node] for i, node in ids.items()}, threshold
 
 
@@ -175,10 +178,7 @@ class Wrapper:
         self.prepare_timeout, self.max_attempts, self.sleep, self.now = prepare_timeout, max_attempts, sleep, now
         self.intent_delay = intent_delay   # a pause before each intent: slow delivery on purpose (the rehearsal reproduces #795 with it)
         self.allow_unavailable = incumbent_trust_base is not None
-        if self.allow_unavailable:
-            self.weights, self.threshold = incumbent_quorum(transport, self.entities, incumbent_trust_base)
-        else:
-            self.weights, self.threshold = dict.fromkeys(self.entities, 1), len(self.entities) * 2 // 3 + 1
+        self.weights, self.threshold = incumbent_quorum(transport, self.entities, incumbent_trust_base)
 
     def record(self, **row):
         self.log(dict(row, time=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())))
@@ -320,6 +320,31 @@ def abort_commands(generation, entities, flags):
     return {i: compose + ['exec', '-T', f'root{i}', 'ubft', 'root', 'handoff', 'abort', *flags, '--root-rpc', root_rpc] for i in entities}
 
 
+ABORT_COMMITTED = re.compile(r'^(?:committed Abort record |Abort already committed: record )(0x[0-9a-f]{64}) ordered at round \d+;', re.M)
+
+
+def run_abort(generation, flags, weights, threshold, output=print):
+    """Submit in parallel and require a quorum to report the same committed record for this target."""
+    commands = abort_commands(generation, weights, flags)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(commands)) as pool:
+        results = pool.map(lambda command: subprocess.run(command, stdin=subprocess.DEVNULL, text=True, capture_output=True), commands.values())
+        records = {}
+        for i, done in zip(commands, results):
+            output(f'entity {i}: exit {done.returncode}\n{done.stdout}{done.stderr}')
+            matched = set(ABORT_COMMITTED.findall(done.stdout)) if done.returncode == 0 else set()
+            if len(matched) == 1:
+                records.setdefault(matched.pop(), []).append(i)
+    quorums = [(record, roots) for record, roots in records.items() if sum(weights[i] for i in roots) >= threshold]
+    if len(quorums) != 1:
+        output(f'Abort has no unique matching quorum (threshold {threshold})')
+        return None, []
+    record, roots = quorums[0]
+    output(f'Abort quorum confirmed record {record} with weight {sum(weights[i] for i in roots)} (threshold {threshold})')
+    if missing := sorted(weights.keys() - set(roots)):
+        output('roots without a matching Abort confirmation: ' + ', '.join(f'root{i}' for i in missing))
+    return record, roots
+
+
 def abort_context(transport, entity):
     """The root's context (network, predecessor, the attempt it plans). Read BEFORE the plan: the root answers only while idle, a committed Prepare makes it refuse."""
     status, body = transport.post(entity, '/api/v1/handoff/evm-assignment/context', b'{}')
@@ -365,16 +390,24 @@ def proposal_transport(generation, committee=None):
     return transport
 
 
-def revision4_incumbent_base(generation, next_trust_base, old_trust_base):
+def revision4_generation(generation):
     manifest_path = generation / 'manifest.json'
     manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {}
-    if utb_protocol.generation_rule(manifest.get('utb') or {}) != utb_protocol.SUCCESSOR_DERIVATION:
-        return None
-    epoch = json.loads(next_trust_base.read_text())['epoch'] - 1
+    return utb_protocol.generation_rule(manifest.get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION
+
+
+def incumbent_base(generation, epoch, old_trust_base):
     path = old_trust_base or generation / 'network' / ('trust-base.json' if epoch == 1 else f'handoff/trust-base-epoch{epoch}.json')
     if json.loads(path.read_text())['epoch'] != epoch:
         raise HandoffError(f'{path} does not name incumbent epoch {epoch}')
     return path
+
+
+def revision4_incumbent_base(generation, next_trust_base, old_trust_base):
+    if not revision4_generation(generation):
+        return None
+    epoch = json.loads(next_trust_base.read_text())['epoch'] - 1
+    return incumbent_base(generation, epoch, old_trust_base)
 
 
 @contextmanager
@@ -420,19 +453,30 @@ def main():
     h.add_argument('--q3', action='store_true')
     h.add_argument('--prepare-timeout', type=float, default=60)
     r = sub.add_parser('abort')
+    r.add_argument('--committee', help='comma separated incumbent entities (default: all entities of the generation)')
+    r.add_argument('--old-trust-base', type=Path, help='incumbent trust base (default: the generation’s trust base for --old-epoch)')
     r.add_argument('generation', type=Path)
     r.add_argument('flags', nargs=argparse.REMAINDER)
     a = p.parse_args()
     if a.action == 'abort':
         transport = DockerTransport(a.generation)
-        # all at once: each command waits for the COMMITTED Abort, which needs the approvals of a quorum, so one after another the first would wait out its timeout
-        commands = abort_commands(a.generation, transport.entities, [f for f in a.flags if f != '--'])
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(commands)) as pool:
-            done = dict(zip(commands, pool.map(lambda c: subprocess.run(c, stdin=subprocess.DEVNULL, text=True, capture_output=True),
-                                               commands.values())))
-        for i, result in done.items():
-            print(f'entity {i}: exit {result.returncode}\n{result.stdout}{result.stderr}')
-        raise SystemExit(1 if any(result.returncode for result in done.values()) else 0)
+        flags = a.flags[1:] if a.flags[:1] == ['--'] else a.flags
+        if '--' in flags or utb_protocol.flag_values(flags, '--root-rpc'):
+            r.error('Abort uses each entity’s own --root-rpc')
+        epochs = utb_protocol.flag_values(flags, '--old-epoch')
+        if len(epochs) != 1 or not epochs[0] or not epochs[0].isdecimal() or int(epochs[0]) < 1:
+            r.error('Abort requires one positive --old-epoch')
+        try:
+            entities = sorted(map(int, a.committee.split(','))) if a.committee else transport.entities
+            if len(set(entities)) != len(entities) or not entities or not set(entities) <= set(transport.entities):
+                raise HandoffError('Abort requires distinct incumbent entities in the generation')
+            incumbent = (incumbent_base(a.generation, int(epochs[0]), a.old_trust_base)
+                         if a.committee or a.old_trust_base or revision4_generation(a.generation) else None)
+            weights, threshold = incumbent_quorum(transport, entities, incumbent)
+        except (HandoffError, OSError, ValueError, KeyError) as error:
+            r.error(str(error))
+        record, _ = run_abort(a.generation, flags, weights, threshold)
+        raise SystemExit(0 if record else 1)
     committee = getattr(a, 'committee', None)
     transport = proposal_transport(a.generation, map(int, committee.split(',')) if committee else None)
     incumbent = revision4_incumbent_base(a.generation, a.next_trust_base, a.old_trust_base)

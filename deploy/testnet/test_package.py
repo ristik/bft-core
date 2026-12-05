@@ -1,5 +1,7 @@
 import concurrent.futures
+from contextlib import redirect_stdout
 import hashlib
+import io
 import re
 import http.client
 import http.server
@@ -4929,6 +4931,133 @@ class PosInstallAfterAnInProcessSwitch(unittest.TestCase):
         with self.assertRaises(rehearse.Failure):
             self.run_install({1: {'activeEpoch': 1}}, {1: 2})   # a certificate of the epoch before the restart: the barrier fails
 
+
+
+class PosAbort(unittest.TestCase):
+    record = '0x' + 'ab' * 32
+
+    def setUp(self):
+        self.gen = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.manifest = {'utb': {'protocol_revision': 4, 'protocol_config_id': 'selected'}, 'pos': {'owner_keys': 'unused'}}
+        generate.write(self.gen / 'manifest.json', self.manifest)
+        network = self.gen / 'network'
+        network.mkdir()
+        generate.write(network / 'trust-base.json', {'epoch': 1, 'rootNodes': [
+            {'nodeId': f'id{i}', 'stake': weight} for i, weight in enumerate((3, 2, 2, 1), 1)], 'quorumThreshold': 6})
+        generate.write(network / 'pos-deployment.json', {'election': 'fixture'})
+        services = {'rpc': {'image': 'fixture'}}
+        for i in range(1, 5):
+            root = self.gen / f'validator{i}' / 'root'
+            root.mkdir(parents=True)
+            generate.write(root / 'node-info.json', {'nodeId': f'id{i}'})
+            (root.parent / 'auth').mkdir()
+            services[f'pod{i}'] = {}
+            for role, port in (('root', operator_rpc.ROOT_PORT), ('shard', operator_rpc.SHARD_PORT)):
+                services[f'{role}{i}'] = {'entrypoint': ['--rpc-server-address', operator_rpc.listen(operator_rpc.DEFAULT_BIND, port)]}
+        generate.write(self.gen / 'compose.yaml', {'name': 'abort-fixture', 'services': services})
+        self.commands = []
+        self.transport = handoff_ops.DockerTransport(self.gen)
+
+    def abort_response(self, command, **kwargs):
+        i = int(command[command.index('-T') + 1].removeprefix('root'))
+        self.commands.append(i)
+        self.assertIn('abort', command)
+        if i == 4:
+            return subprocess.CompletedProcess(command, 1, '', 'root4 is not running\n')
+        prefix = 'Abort already committed: record' if i == 1 else 'committed Abort record'
+        return subprocess.CompletedProcess(command, 0, f'{prefix} {self.record} ordered at round 12; committed root block xyz at round 13\n', '')
+
+    def test_abort_cli_needs_a_matching_weighted_quorum(self):
+        def conflicting_response(command, **kwargs):
+            done = self.abort_response(command, **kwargs)
+            if 'root3' in command:
+                done.stdout = done.stdout.replace(self.record, '0x' + 'cd' * 32)
+            if 'root4' in command:
+                # Even making that record appear in stdout does not count a failed command.
+                done.stdout = f'committed Abort record {self.record} ordered at round 12;\n'
+            return done
+
+        args = ['handoff_ops.py', 'abort', str(self.gen), '--', '--old-epoch=1']
+        for response, code in ((self.abort_response, 0), (conflicting_response, 1)):
+            output = io.StringIO()
+            with self.subTest(code=code), patch.object(sys, 'argv', args), patch('subprocess.run', side_effect=response), redirect_stdout(output):
+                with self.assertRaises(SystemExit) as stopped:
+                    handoff_ops.main()
+                self.assertEqual(stopped.exception.code, code)
+                self.assertEqual(sorted(self.commands), [1, 2, 3, 4])
+                self.commands.clear()
+                if code == 0:
+                    self.assertIn('roots without a matching Abort confirmation: root4', output.getvalue())
+
+    def test_pos_abort_prepares_the_next_attempt_with_root_four_offline(self):
+        import rehearse
+
+        run = rehearse.Rehearsal.__new__(rehearse.Rehearsal)
+        run.gen, run.manifest = self.gen, self.manifest
+        run.n, run.target, run.joiners = 4, 2, set()
+        run.evidence = self.gen / 'evidence'
+        run.evidence.mkdir()
+        messages, assembled, signed, probed = [], [], [], []
+        run.say = messages.append
+        run.keep_redacted = lambda path, text: path.write_text(text)
+        plan = b'{"Attempt":1,"Body":"YQ=="}'
+        run.pos_candidate = lambda transport: (None, None, b'request', plan)
+
+        def post(i, path, body, **kwargs):
+            if i == 4:
+                self.assertTrue(path.endswith('/intent'), path)
+                raise handoff_ops.HandoffError('root4 is offline')
+            if path.endswith('/evm-assignment/context'):
+                return 200, json.dumps({'network': 3, 'attempt': 1, 'predecessor': '01' * 32}).encode()
+            if path.endswith('/signers'):
+                return 200, b'{"epoch":1,"quorum":true}'
+            self.assertTrue(path.endswith(('/intent', '/endorse')), path)
+            return 204, b''
+
+        rpc = {'eth_blockNumber': iter(('0x1', '0x1', '0x2')), 'eth_getTransactionCount': iter(('0x0',)), 'eth_gasPrice': iter(('0x1',)),
+               'eth_sendRawTransaction': iter(('tx',)), 'eth_getTransactionReceipt': iter((None, {'status': '0x1'}))}
+        run.call = lambda method, *args: next(rpc[method])
+        run.funder_address = lambda: 'sender'
+        run.raw_tx = lambda *args: 'raw-tx'
+        run.compose = lambda *args: 'root1 root2 root3 ureth1 authority1 authority2 authority3 authority4'
+        run.view_text = lambda *args: 'reserved-result'
+        run.entity_ids = lambda: [(f'id{i}', f'evm{i}') for i in range(1, 5)]
+        run.next_trust_base = lambda: (self.gen / 'network/handoff/trust-base-epoch2.json').write_text('{}')
+
+        def build_assignment(tag, work, result, ids, reserved, evm_pops=None, *, root):
+            self.assertEqual(root, 'root1')
+            proposal = work / f'{tag}-proposal'
+            proposal.mkdir()
+            (proposal / 'attempt.txt').write_text('2')
+            assignment = work / f'{tag}-assignment.json'
+            assignment.write_text('{}')
+            return assignment, proposal, work / 'context.json'
+
+        def host_ubft(*args):
+            args[args.index('--out') + 1].write_text('{}')
+            if args[1] == 'assemble':
+                assembled.append(args[args.index('--attempt') + 1])
+
+        def exec_in(service, *args):
+            if 'sign-pop' in args:
+                signed.append((service, args[args.index('--attempt') + 1]))
+                (self.gen / f'validator{service[-1]}/auth/evmpop.json').write_text('{}')
+            elif 'q3-candidate' in args:
+                probed.append(service)
+                self.assertTrue((self.gen / 'network/handoff/published-assignment.json').is_file())
+            elif args[0] == 'ls':
+                return 'candidate.cbor'
+
+        run.build_assignment, run.host_ubft, run.exec_in = build_assignment, host_ubft, exec_in
+        self.transport.post = post
+        with patch.object(handoff_ops, 'proposal_transport', return_value=self.transport), patch('subprocess.run', side_effect=self.abort_response), \
+                patch.object(rehearse.time, 'sleep'), patch.object(rehearse.os, 'chown'):
+            run.pos_abort()
+        self.assertEqual(sorted(self.commands), [1, 2, 3, 4])
+        self.assertEqual(signed, [(f'authority{i}', '2') for i in range(1, 5)])
+        self.assertEqual(assembled, ['2'])
+        self.assertEqual(probed, ['root1'])
+        self.assertIn('  roots without a matching Abort confirmation: root4', messages)
 
 
 class PosTooLateAfterAnInProcessSwitch(unittest.TestCase):
