@@ -72,6 +72,38 @@ class CheckpointContainer(unittest.TestCase):
     pin = {'network': 5, 'epoch': 2, 'height': 777, 'blockHash': '0x' + '1'*64,
            'bodyId': '0x' + '2'*64, 'entryId': '0x' + '3'*64, 'stateRoot': '0x' + '4'*64}
 
+    def test_checkpoint_seed_commands_and_resume_use_the_locked_protocol(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            release = home/'release'
+            settings = SimpleNamespace(seed_url='https://seed.example', release_url='https://release.example',
+                                       rpc_url='https://rpc.example')
+            protocol = '0x' + '6'*64
+            pins = {'utb_genesis_id': '0x' + '5'*64, 'utb_protocol_config_id': protocol}
+            commands = []
+
+            def ubft(*args, **_):
+                commands.append(args[:2])
+                self.assertEqual(utb_protocol.flag_values(list(map(str, args)), utb_protocol.NODE_FLAG), [protocol])
+                if args[:2] == ('seed', 'fetch'):
+                    (home/'checkpoint-seed').mkdir()
+                    return
+                raise subprocess.CalledProcessError(-15, 'seed restore-pin')
+
+            with patch.object(validator, 'HOME', home), patch.object(validator, 'RELEASE', release), \
+                    patch.object(validator, 'bootstrap') as bootstrap, patch.object(validator, 'ubft', side_effect=ubft):
+                with self.assertRaisesRegex(ValueError, 'use --new-checkpoint'):
+                    validator.init_checkpoint(settings, pins)
+                self.assertEqual(commands, [('seed', 'fetch'), ('seed', 'restore-pin')])
+                self.assertEqual(validator.read(validator.checkpoint_start())['protocolConfigId'], protocol)
+                wrong = {**pins, 'utb_protocol_config_id': '0x' + '7'*64}
+                with self.assertRaisesRegex(ValueError, 'different UTB protocol config'):
+                    validator.init_checkpoint(settings, wrong)
+                with self.assertRaisesRegex(ValueError, 'different UTB protocol config'):
+                    validator.node(settings, wrong)
+                bootstrap.assert_called_once()
+                self.assertEqual(commands, [('seed', 'fetch'), ('seed', 'restore-pin')])
+
     def test_import_retry_uses_the_same_checkpoint_and_the_certified_hash(self):
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)

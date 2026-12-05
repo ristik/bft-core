@@ -396,6 +396,13 @@ def remove_checkpoint_dirs(*paths):
             shutil.rmtree(path)
 
 
+def check_checkpoint_release(selection, pins):
+    if selection['genesis'] != pins['utb_genesis_id']:
+        raise ValueError('this volume belongs to a different UTB genesis')
+    if selection.get('protocolConfigId') != pins.get('utb_protocol_config_id'):
+        raise ValueError('this checkpoint volume belongs to a different UTB protocol config')
+
+
 def init_checkpoint(a, pins):
     marker = checkpoint_start()
     if marker.exists():
@@ -403,9 +410,10 @@ def init_checkpoint(a, pins):
     else:
         source = getattr(a, 'seed_url', None) or a.release_url.rstrip('/') + '/checkpoints'
         selection = {'source': source, 'genesis': pins['utb_genesis_id']}
+        if 'utb_protocol_config_id' in pins:
+            selection['protocolConfigId'] = pins['utb_protocol_config_id']
         write(marker, json.dumps(selection).encode())
-    if selection['genesis'] != pins['utb_genesis_id']:
-        raise ValueError('this volume belongs to a different UTB genesis')
+    check_checkpoint_release(selection, pins)
     new_checkpoint = getattr(a, 'new_checkpoint', False)
     if new_checkpoint and ('pin' in selection or imported_checkpoint_exists()):
         raise ValueError('this volume already has an execution checkpoint or BFT journal; use a fresh volume to choose another snapshot')
@@ -429,7 +437,7 @@ def init_checkpoint(a, pins):
             selection.update(maxBytes=limit, source=source)
             write(marker, json.dumps(selection).encode())
         flags = ['--utb-genesis-id', pins['utb_genesis_id'], '--full-shard-conf', RELEASE/'full-shard-conf.json',
-                 '--trust-base', RELEASE/'trust-base.json']
+                 '--trust-base', RELEASE/'trust-base.json', *utb_protocol.flag(pins.get('utb_protocol_config_id'))]
         downloading = new_checkpoint or not checkpoint.exists()
         if downloading:
             started = time.monotonic()
@@ -870,7 +878,8 @@ def node(a, pins):
     certified = checkpoint_start().exists()
     if certified:
         state = read(checkpoint_start())
-        if state['genesis'] != pins['utb_genesis_id'] or 'pin' not in state or not (HOME/'network.json').exists():
+        check_checkpoint_release(state, pins)
+        if 'pin' not in state or not (HOME/'network.json').exists():
             raise ValueError('checkpoint initialization is incomplete; repeat the same init or follow command')
         if not getattr(a, 'checkpoint_pin_checked', False):
             check_pin_age(a, state['pin'])
