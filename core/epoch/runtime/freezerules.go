@@ -94,10 +94,7 @@ func (r FreezeRules) VerifyCandidate(body, preimage []byte, attempt uint64, cand
 	return nil
 }
 
-// VerifyReceipts checks the readiness receipts of a body, after the version gate (q3format.FreezeBodyRule) that every Freeze route passes:
-// the plan check, block admission and replay alike. In the older decoder's domain (legacy) the receipts are verified as the older binaries
-// verify them, over the full member set in the context of the body its members signed; revision 4 verifies them the same way today.
-func (r FreezeRules) VerifyReceipts(body, receipts []byte, attempt uint64, candidate []byte) error {
+func (r FreezeRules) VerifyReceipts(body, preimage, receipts []byte, attempt uint64, candidate []byte) error {
 	b, err := q3format.DecodeBody(body)
 	if err != nil {
 		return errors.Join(ErrFreeze, err)
@@ -112,7 +109,9 @@ func (r FreezeRules) VerifyReceipts(body, receipts []byte, attempt uint64, candi
 	if err != nil {
 		return errors.Join(ErrFreeze, err)
 	}
-	if err := q3format.VerifyReceipts(b, q3format.ContextFor(b, attempt, [32]byte(candidate)), rs); err != nil {
+	ctx := q3format.ContextFor(b, attempt, [32]byte(candidate))
+	err = q3format.VerifyHandoffReadiness(r.Config, b, ctx, preimage, rs)
+	if err != nil {
 		return errors.Join(ErrFreeze, err)
 	}
 	return nil

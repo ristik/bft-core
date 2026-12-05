@@ -889,15 +889,15 @@ func (x *ConsensusManager) verifyApprovalAssignment(msg *abdrc.HandoffApprovalMs
 
 // verifyPlanReceipts checks the readiness evidence of a V3 plan. An exact recovery K (the verified binding of its candidate preimage has
 // established the kind and exactly K) carries no receipts: collecting a new all-member certificate would give the unavailable minority a
-// veto. Every other plan needs the full receipt set.
-func (x *ConsensusManager) verifyPlanReceipts(body, receipts []byte, attempt uint64, candidate []byte, exactRecovery bool) error {
+// veto. Other plans use the deployment's pinned readiness rule.
+func (x *ConsensusManager) verifyPlanReceipts(body, preimage, receipts []byte, attempt uint64, candidate []byte, exactRecovery bool) error {
 	if exactRecovery {
 		if len(receipts) != 0 {
 			return errors.Join(ErrHandoffApproval, errors.New("an exact recovery carries no readiness receipts"))
 		}
 		return nil
 	}
-	if err := x.q3.FreezeRules().VerifyReceipts(body, receipts, attempt, candidate); err != nil {
+	if err := x.q3.FreezeRules().VerifyReceipts(body, preimage, receipts, attempt, candidate); err != nil {
 		return errors.Join(ErrHandoffApproval, err)
 	}
 	return nil
@@ -939,12 +939,12 @@ func (x *ConsensusManager) checkPlanBody(msg *abdrc.HandoffApprovalMsg) (planBod
 		!bytes.Equal(body.changeRecordHash, handoffstate.D4CandidateContextHash(body.network, predecessor, msg.Attempt, msg.Candidate, body.earliest)) {
 		return body, nil, fmt.Errorf("%w: the plan's predecessor link, state summary or change record is not the one this validator derives", ErrHandoffApproval)
 	}
-	// V3 readiness: every successor member declared itself ready for exactly this body, attempt and candidate; a V2 plan carries none
+	// V3 readiness is checked against this body, attempt and candidate; a V2 plan carries none.
 	if body.version == 3 {
 		if err := x.q3.FreezeRules().VerifyCandidate(msg.Body, msg.CandidatePreimage, msg.Attempt, msg.Candidate); err != nil {
 			return body, nil, errors.Join(ErrHandoffApproval, err)
 		}
-		if err := x.verifyPlanReceipts(msg.Body, msg.Receipts, msg.Attempt, msg.Candidate, len(msg.CandidatePreimage) != 0 && cand.Kind == assignment.KindRecovery); err != nil {
+		if err := x.verifyPlanReceipts(msg.Body, msg.CandidatePreimage, msg.Receipts, msg.Attempt, msg.Candidate, len(msg.CandidatePreimage) != 0 && cand.Kind == assignment.KindRecovery); err != nil {
 			return body, nil, err
 		}
 	} else if len(msg.Receipts) != 0 {

@@ -333,7 +333,7 @@ type Evidence struct {
 
 // Link is everything one V3 activation needs beyond the history: the body, the evidence its candidate rests on, the canonical
 // candidate preimage (empty for a root-only change; it selects the readiness evidence, see readiness), the old committee's commit
-// proof (canonical OldCommitProof bytes), the readiness receipts of every successor member (none for a verified exact recovery),
+// proof (canonical OldCommitProof bytes), the successor readiness receipts (none for a verified exact recovery),
 // and the claim the sender makes about the result.
 type Link struct {
 	Body     BodyV3
@@ -474,7 +474,7 @@ func (h *History) WithV3(l Link) (*History, error) {
 			return nil, err
 		}
 	}
-	if err := readiness(b, r.Attempt, l.Evidence, l.Preimage, tip.preimage, l.Receipts); err != nil {
+	if err := h.verifyLinkReadiness(b, r.Attempt, l.Evidence, l.Preimage, tip.preimage, l.Receipts); err != nil {
 		return nil, err
 	}
 	operator, err := handoffstate.D4OperatorCandidateDigest(b.Members)

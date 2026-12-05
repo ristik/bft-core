@@ -17,18 +17,18 @@ var ErrRecoveryExemption = errors.New("q3format: the readiness exemption of an e
 // maxPreimage bounds the candidate preimage a link carries.
 const maxPreimage = 1 << 20
 
-// readiness decides which readiness evidence a link's body needs and checks it.
+// verifyLinkReadiness decides which readiness evidence a link's body needs and checks it.
 //
 // The selector is deterministic and never a flag or "the receipts are empty": the link carries the canonical candidate preimage, which
 // must hash to the committed candidate digest. A preimage that decodes as a KindRecovery candidate, passes its static kind rules
 // (evmassign.VerifyKind: no fresh proofs, the replaced assignment, exactly K), names exactly the body's members, and whose authorization
 // and replaced assignment chain to the immediately preceding link's primary preimage, needs no receipts and carries none. Every other
-// link (a primary, a root-only change, a link without a preimage) needs exactly one valid receipt from every successor member.
+// link needs a valid readiness set under the rule pinned at genesis.
 //
 // What the exemption deliberately does not re-check here, because the committing quorum's commit proof already vouches for it under
 // the same trust the history places in that proof everywhere: the incumbent K is the last acknowledged committee and the one-shot
 // recovery allowance is unspent (evmassign.VerifyLifecycle at the old committee's Freeze admission and at replay).
-func readiness(b BodyV3, attempt uint64, ev Evidence, preimage, priorPreimage []byte, receipts []Receipt) error {
+func (h *History) verifyLinkReadiness(b BodyV3, attempt uint64, ev Evidence, preimage, priorPreimage []byte, receipts []Receipt) error {
 	if len(preimage) != 0 {
 		if len(preimage) > maxPreimage {
 			return fmt.Errorf("%w: preimage of %d bytes", ErrTooLarge, len(preimage))
@@ -50,7 +50,7 @@ func readiness(b BodyV3, attempt uint64, ev Evidence, preimage, priorPreimage []
 			return nil
 		}
 	}
-	return VerifyReceipts(b, ContextFor(b, attempt, [32]byte(ev.CandidateDigest)), receipts)
+	return VerifyHandoffReadiness(h.Protocol(), b, ContextFor(b, attempt, [32]byte(ev.CandidateDigest)), preimage, receipts)
 }
 
 // recoveryHolds is the static half of the exemption: the candidate is a well formed recovery of exactly the body's members that replaces the

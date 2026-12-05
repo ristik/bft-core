@@ -32,7 +32,7 @@ func freezeV3Refused(cause error, detail error) error {
 }
 
 // freezeV3Version is the Freeze companion of a V3 (weighted, coupled) successor body. It carries what the V2 companion carries and
-// the readiness receipts of every successor member, so each voter checks them before the old committee's endorsement is accepted
+// the successor readiness receipts, so each voter checks them before the old committee's endorsement is accepted
 // and the retained handoff evidence holds them for the activation.
 const freezeV3Version = 3
 
@@ -45,7 +45,7 @@ type FreezeV3Authorization struct {
 	Parent     []byte
 	Candidate  []byte
 	Preimage   []byte
-	Receipts   []byte // canonical readiness receipts of every successor member
+	Receipts   []byte // canonical successor readiness receipts
 	Signatures map[string]hex.Bytes
 }
 
@@ -79,9 +79,8 @@ type V3FreezeRules interface {
 	// (q3format.SuccessorRoster). preimage is the canonical candidate, empty for a change of the root committee alone. Other revisions have no
 	// such check.
 	VerifyCandidate(body, preimage []byte, attempt uint64, candidate []byte) error
-	// VerifyReceipts checks that receipts is the canonical, complete set of valid readiness receipts of the body's members for the
-	// attempt and candidate digest.
-	VerifyReceipts(body, receipts []byte, attempt uint64, candidate []byte) error
+	// VerifyReceipts checks the canonical readiness set under the deployment's rule. The preimage binds the coupled roster.
+	VerifyReceipts(body, preimage, receipts []byte, attempt uint64, candidate []byte) error
 }
 
 // ConfigureHandoffV3Authority makes the epoch of a verified V3 activation the old committee of a further handoff: its signature view
@@ -184,7 +183,7 @@ func (a *v1HandoffAuthority) verifySuccessorV3(r handoffstate.OrderedHandoffReco
 		if len(proof.Receipts) != 0 {
 			return refuse(ErrFreezeV3Receipts, errors.New("an exact recovery carries no readiness receipts"))
 		}
-	} else if err := a.v3.VerifyReceipts(proof.Body, proof.Receipts, r.Attempt, proof.Candidate); err != nil {
+	} else if err := a.v3.VerifyReceipts(proof.Body, proof.Preimage, proof.Receipts, r.Attempt, proof.Candidate); err != nil {
 		return refuse(ErrFreezeV3Receipts, err)
 	}
 	return body, nil

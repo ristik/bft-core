@@ -259,7 +259,7 @@ func (x *ConsensusManager) buildHandoffPlanV3FromState(next *types.RootTrustBase
 		}
 		exactRecovery = cand.Kind == assignment.KindRecovery
 	}
-	if err := x.verifyPlanReceipts(raw, receipts, c.Attempt, c.Candidate[:], exactRecovery); err != nil {
+	if err := x.verifyPlanReceipts(raw, c.CandidatePreimage, receipts, c.Attempt, c.Candidate[:], exactRecovery); err != nil {
 		return abdrc.HandoffApprovalMsg{}, err
 	}
 	plan := abdrc.HandoffApprovalMsg{Body: raw, Candidate: c.Candidate[:], ActivationRound: c.ActivationRound, Attempt: c.Attempt,

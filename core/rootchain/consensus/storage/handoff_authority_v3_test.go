@@ -58,7 +58,7 @@ func (f *fakeV3) Prior(network, epoch, version uint64, identity []byte) ([]byte,
 
 func (f *fakeV3) VerifyCandidate([]byte, []byte, uint64, []byte) error { return f.candidateErr }
 
-func (f *fakeV3) VerifyReceipts(body, receipts []byte, attempt uint64, candidate []byte) error {
+func (f *fakeV3) VerifyReceipts(body, _, receipts []byte, attempt uint64, candidate []byte) error {
 	f.asked = append(f.asked, struct {
 		body, receipts, candidate []byte
 		attempt                   uint64
