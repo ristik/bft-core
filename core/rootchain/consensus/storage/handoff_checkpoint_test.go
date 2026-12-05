@@ -123,6 +123,7 @@ func TestAStoredCheckpointOfAnotherRecordOrGarbageIsRefused(t *testing.T) {
 			h := newCommittedHandoff(t, 1, func(db BoltDB) { require.NoError(t, db.StoreHandoffCheckpoint(2, stored)) })
 			_, _, _, err := h.s.HandoffCheckpoint()
 			require.ErrorIs(t, err, ErrHandoffRecord)
+			require.NotErrorIs(t, err, ErrNoHandoffCheckpoint, "damage is not absence")
 		})
 	}
 }
@@ -237,7 +238,7 @@ func TestARootRecoveredPastTheCarrierRefusesToServeTheCheckpoint(t *testing.T) {
 	recovered := recoverFrom(t, donor)
 	require.EqualValues(t, 6, recovered.tree().Root().GetRound())
 	_, _, _, err := recovered.HandoffCheckpoint()
-	require.ErrorIs(t, err, ErrHandoffRecord)
+	require.ErrorIs(t, err, ErrNoHandoffCheckpoint)
 	// while a root that committed it serves it
 	require.NotEmpty(t, checkpointBytes(t, donor.s))
 }

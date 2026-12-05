@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -18,6 +19,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 )
 
 // The manifest names the tuple, the pin selects the rule on every node, and without a pin everything is as before.
@@ -85,8 +87,8 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 	require.Error(t, err)
 }
 
-// A start with --install-handoff-epoch that holds the final handoff and no endorsement asks its peers once and then goes on in the old epoch: waiting there
-// would keep an old member from the vote the endorsement needs.
+// A voter of an epoch that endorses final handoffs, started with --install-handoff-epoch, asks its peers once and then goes on in that epoch: waiting would
+// keep back a vote that the endorsement needs, or the certificate that makes the handoff final.
 func TestAStartThatAwaitsTheEndorsementDoesNotWaitForItsPeers(t *testing.T) {
 	own := func(err error) func(context.Context, uint64) (q3active.Bundle, error) {
 		return func(context.Context, uint64) (q3active.Bundle, error) {
@@ -128,8 +130,39 @@ func TestAStartThatAwaitsTheEndorsementDoesNotWaitForItsPeers(t *testing.T) {
 	require.False(t, wait, "a root that does not vote in the old epoch helps nobody by starting in it")
 	require.Equal(t, time.Hour, asked.wait, "it asks for as long as it was told to")
 
-	_, wait, err = q3InstallBundle(ctx, log, 2, own(none), long, true, true, peers(none))
-	require.ErrorIs(t, err, errNoQ3Bundle)
-	require.False(t, wait, "any other missing evidence is as before")
-	require.Equal(t, time.Hour, asked.wait)
+	// it has voted, and no certificate that commits the handoff has reached it: the old epoch may need its vote again
+	_, wait, err = q3InstallBundle(ctx, log, 2, own(consensus.ErrQ3EvidenceAbsent), long, true, true, peers(none))
+	require.NoError(t, err)
+	require.True(t, wait)
+	require.Zero(t, asked.wait)
+	for name, tc := range map[string]struct {
+		own             error
+		voter, inSwitch bool
+	}{
+		"a joiner":                      {consensus.ErrQ3EvidenceAbsent, false, true},
+		"without the in-process switch": {consensus.ErrQ3EvidenceAbsent, true, false},
+		"damaged evidence":              {consensus.ErrNoQ3Evidence, true, true},
+		"a journal that cannot be read": {none, true, true},
+	} {
+		_, wait, err = q3InstallBundle(ctx, log, 2, own(tc.own), long, tc.voter, tc.inSwitch, peers(none))
+		require.ErrorIs(t, err, errNoQ3Bundle, name)
+		require.False(t, wait, name)
+		require.Equal(t, time.Hour, asked.wait, "%s: it asks for as long as it was told to", name)
+	}
+
+	// peers that do not answer cost the start a bounded time, and the end of the process is no reason to go on
+	synctest.Test(t, func(t *testing.T) {
+		silent := func(ctx context.Context, _ installRetry) (q3active.Bundle, error) {
+			<-ctx.Done()
+			return q3active.Bundle{}, ctx.Err()
+		}
+		_, wait, err := q3InstallBundle(t.Context(), log, 2, own(consensus.ErrQ3EvidenceAbsent), long, true, true, silent)
+		require.NoError(t, err)
+		require.True(t, wait)
+		stopped, stop := context.WithTimeout(t.Context(), time.Second)
+		defer stop()
+		_, wait, err = q3InstallBundle(stopped, log, 2, own(consensus.ErrQ3EvidenceAbsent), long, true, true, silent)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.False(t, wait)
+	})
 }

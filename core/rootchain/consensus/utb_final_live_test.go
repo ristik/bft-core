@@ -1,8 +1,10 @@
 package consensus
 
 import (
+	"bytes"
 	"context"
 	"crypto"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -59,10 +61,16 @@ func mustPeer(t *testing.T, id string) peer.ID {
 func headCertificate(t *testing.T, f *q3fixture.Fixture) *drctypes.QuorumCert {
 	t.Helper()
 	seal := f.Snapshot.CommitQc.LedgerCommitInfo
+	return oldCertificate(t, f, seal.RootChainRoundNumber, seal.Hash)
+}
+
+// oldCertificate is the old committee's certificate of a block that commits nothing.
+func oldCertificate(t *testing.T, f *q3fixture.Fixture, round uint64, root []byte) *drctypes.QuorumCert {
+	t.Helper()
 	register := NewVoteRegister()
 	for _, n := range f.OldNodes {
-		info := &drctypes.RoundInfo{Version: 1, RoundNumber: seal.RootChainRoundNumber, ParentRoundNumber: seal.RootChainRoundNumber - 1, Epoch: 1, Timestamp: seal.Timestamp,
-			CurrentRootHash: seal.Hash}
+		info := &drctypes.RoundInfo{Version: 1, RoundNumber: round, ParentRoundNumber: round - 1, Epoch: 1, Timestamp: f.Snapshot.CommitQc.LedgerCommitInfo.Timestamp,
+			CurrentRootHash: root}
 		h, err := info.Hash(crypto.SHA256)
 		require.NoError(t, err)
 		v := &abdrc.VoteMsg{VoteInfo: info, Author: n.PeerConf.ID.String(), LedgerCommitInfo: &types.UnicitySeal{Version: 1, PreviousHash: h}}
@@ -218,5 +226,54 @@ func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
 			require.EqualValues(t, 2, late.manager.InstalledRootEpoch())
 			require.EqualValues(t, 2, late.manager.utbStore.Tip().Epoch)
 		})
+	}
+}
+
+// Four old roots with a quorum of three: one is gone, and one of the three others has received the certificate that commits the handoff. All three are started
+// to install the next epoch, and none has the package. They go on in the old epoch, make the entry's quorum there, and install.
+func TestAnInstallRestartOfAllVotersStillInstalls(t *testing.T) {
+	fetch := &peerFetch{replicas: map[peer.ID]*q3Replica{}}
+	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true, Weights: []uint64{1, 1, 1, 1}})
+	certified, commit := headCertificate(t, f), f.Snapshot.CommitQc
+	// the head as a root that executed it holds it, which another one can recover from
+	f.Snapshot.Qc, f.Snapshot.Block.Author, f.Snapshot.Block.Timestamp = certified, f.OldNodes[0].PeerConf.ID.String(), commit.LedgerCommitInfo.Timestamp
+	f.Snapshot.Block.Qc = oldCertificate(t, f, f.CommitSealRound-1, bytes.Repeat([]byte{9}, 32))
+	const holder = 0
+	c := newQ3LiveFrom(t, f, func(i int, r *q3Replica) {
+		r.tune = func(p *Parameters) { p.LocalTimeout = time.Second }
+		r.switchFor = func(r *q3Replica) EpochSwitch {
+			return &Q3EpochSwitch{Runtime: r.rt, Bundle: liveEvidence(r), Fetch: fetch.fetch}
+		}
+		r.noCheckpoint = i != holder
+		fetch.replicas[r.id()] = r
+	})
+	old := slices.DeleteFunc([]int{0, 1, 2, 3}, func(i int) bool { return i == joinerIndex })
+	gone := slices.IndexFunc(f.OldNodes, func(n *testutils.TestNode) bool { return !slices.Contains(f.NewNodes, n) })
+	c.net.connect(f.OldNodes[gone].PeerConf.ID) // it has an address and never answers
+	c.offline.Store(f.OldNodes[gone].PeerConf.ID, struct{}{})
+	ctx := context.Background()
+	id := f.Body.Identity()
+	h := c.replicas[holder]
+	_, err := h.manager.blockStore().Add(&drctypes.BlockData{Version: 3, Author: h.id().String(), Round: commit.GetRound(), Epoch: 1, Timestamp: commit.VoteInfo.Timestamp,
+		Qc: certified, Payload: &drctypes.Payload{Version: 3}}, nil)
+	require.NoError(t, err)
+	_, err = h.manager.blockStore().ProcessQc(commit)
+	require.NoError(t, err)
+	for _, i := range old {
+		r := c.replicas[i]
+		require.NoError(t, r.db.StoreHandoffBody(id[:], f.Body.Encode())) // the Freeze it executed retained it
+		require.NoError(t, r.rt.Recover(ctx))
+		_, _, _, err := r.manager.Q3ActivationEvidence(2)
+		require.ErrorIs(t, err, ErrQ3EvidenceAbsent)
+		require.Equal(t, i == holder, errors.Is(err, handoff.ErrNotEndorsed))
+		require.True(t, r.manager.EndorsesNextEpoch(), "so the start resumes the old epoch")
+		r.manager.AwaitEpoch(2)
+	}
+	require.False(t, c.replicas[joinerIndex].manager.EndorsesNextEpoch())
+	for _, i := range old {
+		c.start(i)
+	}
+	for _, i := range old {
+		requireSwitched(t, c.replicas[i])
 	}
 }

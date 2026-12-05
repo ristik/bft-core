@@ -190,7 +190,8 @@ func rootNodeRunCmd(baseFlags *baseFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&flags.HandoffProfile, "profile-3", false, "run the version-3 root handoff network profile (the execution rule with root-applied shard-configuration transitions; a store or peer of profile 2 is refused)")
 	cmd.Flags().Uint64Var(&flags.InstallHandoffEpoch, "install-handoff-epoch", 0, "fetch and verify this successor epoch before starting profile-2 consensus")
 	cmd.Flags().DurationVar(&flags.InstallHandoffWait, "install-handoff-wait", installWaitDefault, "with --install-handoff-epoch: how long to keep asking the root peers "+
-		"for an epoch this root has not committed itself (a peer serves it once it has committed it); 0 asks once")
+		"for an epoch this root has not committed itself (a peer serves it once it has committed it); 0 asks once. "+
+		"With trust-base entries signed after the final handoff, a voter of the installed epoch asks once and goes on in that epoch")
 	cmd.Flags().DurationVar(&flags.CommitteeWarmup, "committee-warmup", committeeWarmupDefault, "how long a member of the installed root committee waits, "+
 		"before its first round, for every other member to be connected (it dials them itself and keeps them connected; a member down costs at most this, once)")
 	cmd.Flags().BoolVar(&flags.InProcessSwitch, "in-process-epoch-switch", true, "with --q3-lane: a running root switches into a committed activation inside its process instead of waiting for an install restart: "+
