@@ -898,6 +898,8 @@ A node stops at the start with `the stored activation package is refused` when i
 
 ### Recover from an archive gap above the catch-up limit
 
+The seed exporter's archive index is trusted local operator data. Hand edits can advertise unavailable history. Seed consumers authenticate the checkpoint, and archive peers need the stored record bytes to serve them. See [Sync from a seed](sync-seed.md).
+
 For a voting validator, stop the old shard process and preserve its signing authority and durable signing state. Run `ubft shard-node restore` with full archive replay from genesis into fresh BFT and execution paths. Use a current UC/TR and trust BodyID from the approved pin process. Keep signing fenced until verified replay and the normal readiness checks have succeeded. If the archive or independent pin is unavailable, keep the shard fenced. If the authority is lost, follow the authority-loss procedure before resuming signing. [Full archive restore](../single-epoch-archive-restore.md) · [Approved restore pins](bootstrap-trust-pin.md) · [Authority loss](#authority-loss)
 
 A follow-only node can use a recent verified snapshot when the deployed release supports it. A shard started from a certified checkpoint stays follow-only. [Sync from a seed](sync-seed.md)

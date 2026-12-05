@@ -17,6 +17,11 @@ const partialHistoryText = "This archive belongs to a shard node that started at
 // MarkPartialHistory makes the mark durable. It is written before the first record of such an archive, so that no copy of the directory holds
 // records without it; repeating it is harmless.
 func (s *Store) MarkPartialHistory() error {
+	unlock, err := lockCoverage(s.dir, true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := os.OpenFile(filepath.Join(s.dir, partialHistoryFile), os.O_CREATE|os.O_WRONLY, 0o600)

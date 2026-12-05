@@ -23,11 +23,12 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/archive"
 	utb "github.com/unicitynetwork/bft-core/core/trustbase"
+	"github.com/unicitynetwork/bft-core/evm/archive"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 )
 
 func checkpointHeader(height uint64) *gethtypes.Header {
-	h := &gethtypes.Header{Number: new(big.Int).SetUint64(height), Root: common.Hash{7}, Difficulty: big.NewInt(0)}
+	h := &gethtypes.Header{Number: new(big.Int).SetUint64(height), ParentHash: common.Hash{5}, Root: common.Hash{7}, Difficulty: big.NewInt(0)}
 	if height > 1 {
 		h.ParentHash = checkpointHeader(height - 1).Hash()
 	}
@@ -314,7 +315,7 @@ func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {
 	first, files, opt := checkpointFixture(t, 2)
 	opt.MaxBytes = 1 << 20
 	archiveDir := filepath.Join(t.TempDir(), "archive")
-	store, err := archive.Open(archiveDir)
+	store, err := archive.OpenWithCoverage(archiveDir, evmarchive.Coverage())
 	require.NoError(t, err)
 	put := func(m *Manifest, files map[string][]byte) {
 		q := archive.Request{Context: archive.Context{
@@ -353,6 +354,10 @@ func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {
 	require.Equal(t, 1, exports)
 	next, nextFiles, _ := checkpointFixture(t, 3)
 	put(next, nextFiles)
+	held, err := PublishCheckpoint(ctx, in, opt, 2, out, 1, export)
+	require.NoError(t, err)
+	require.Equal(t, v.ManifestDigest, held.ManifestDigest, "the newer archive tip exceeds the requested height bound")
+	require.Equal(t, 1, exports)
 	latest, err := PublishCheckpoint(ctx, in, opt, 3, out, 1, export)
 	require.NoError(t, err)
 	require.NotEqual(t, v.ManifestDigest, latest.ManifestDigest)

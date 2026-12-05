@@ -216,8 +216,8 @@ func TestShardNodeRunValidatesArchiveReplicasAfterReplayAndBeforeRelease(t *test
 	require.Less(t, intent, calls["boltdb.New"][0].pos, "the intent precedes the historical trust store")
 	require.Len(t, calls["configuredprogress.OpenConfiguredV2"], 1)
 	require.Less(t, intent, calls["configuredprogress.OpenConfiguredV2"][0].pos, "the intent is published before opening the live journal")
-	require.Len(t, calls["archive.Open"], 1)
-	require.Less(t, intent, calls["archive.Open"][0].pos, "the intent precedes the archive")
+	require.Len(t, calls["archive.OpenWithCoverage"], 1)
+	require.Less(t, intent, calls["archive.OpenWithCoverage"][0].pos, "the intent precedes the archive")
 
 	// Structural parsing is early: before the follower that fetches from the replicas is built, and before any replay.
 	require.Len(t, calls["archiveReplicaSet"], 1)
