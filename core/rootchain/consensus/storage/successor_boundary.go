@@ -44,8 +44,9 @@ type SuccessorBoundary struct {
 //
 // The boundary is the same at every later round a first block can have: nothing installs another configuration before the next handoff, the
 // anchor's state does not change in the suffix (ruling 1 keeps its time too), and the first block of the epoch derives its leader ring from
-// the anchor whatever its round. Requests and votes are the only inputs of a real first block that this empty one does not have; they are
-// judged as in any block.
+// the anchor whatever its round. Requests, votes and the mandatory closures of the ended epoch (built from the terminal bundle, which exists
+// only after H) are the only inputs of a real first block that this empty one does not have; they are judged as in any block, and the
+// closure duty is waived for this execution only.
 //
 // Nothing is written. A missing successor body is ErrAssignmentEvidence: the root fetches it and judges the block again.
 func checkSuccessorBoundary(h *ExecutedBlock, orchestration Orchestration, hashAlg crypto.Hash, log *slog.Logger, authority handoffAuthority,
@@ -111,6 +112,11 @@ func checkSuccessorBoundary(h *ExecutedBlock, orchestration Orchestration, hashA
 	var successorLeaders LeaderInputs
 	if leaders != nil {
 		successorLeaders = boundaryLeaders{LeaderInputs: leaders, epoch: tb.Epoch, body: body}
+	}
+	if services != nil {
+		boundary := *services
+		boundary.boundary = true
+		services = &boundary
 	}
 	executed, err := root.extendWithAuthority(first, nil, previewOrchestration{Orchestration: orchestration, from: record.ActivationRound, configs: at},
 		hashAlg, log, successor, candidates, services, successorLeaders)
