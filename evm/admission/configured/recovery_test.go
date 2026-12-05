@@ -131,12 +131,24 @@ type replayExecutor struct {
 	verifyScript       []error // the error of the next imports, one per call (SYNCING with that error); consumed first
 	afterForkchoice    func()  // runs after a forkchoice that took effect or was ignored
 	finalizedErr       error
+	// revertOnSecondRead: after a lost forkchoice reply that took effect, the second read of the head (the final read-back, after the retry's own
+	// read) finds the old pair again, as after a restart that lost the unsaved write
+	revertOnSecondRead bool
+	watching           int
+	oldHead, oldFin    shardnode.BlockRef
 	bindingUnavailable bool // every binding check fails with an unavailable source
 	headerFailAt       int  // the nth Header call fails once (1-based)
 	forkchoices        int
 }
 
 func (e *replayExecutor) Head(context.Context) (shardnode.BlockRef, error) {
+	if e.watching > 0 {
+		e.watching++
+		if e.watching == 3 { // the first read after the lost reply is the retry's, the second the final read-back
+			e.watching = 0
+			e.head, e.finalized = e.oldHead, e.oldFin
+		}
+	}
 	if e.headErr != nil {
 		return shardnode.BlockRef{}, e.headErr
 	}
@@ -210,12 +222,16 @@ func (e *replayExecutor) RecoveryForkchoice(_ context.Context, h, finalized shar
 				}
 				return shardnode.StatusValid, nil
 			}
+			oldHead, oldFin := e.head, e.finalized
 			e.head = ref
 			e.finalized = *fin
 			e.forkchoice = append(e.forkchoice, ref.Number)
 			e.forkchoices++
 			if e.lostForkchoice > 0 {
 				e.lostForkchoice--
+				if e.revertOnSecondRead {
+					e.watching, e.oldHead, e.oldFin = 1, oldHead, oldFin
+				}
 				return shardnode.StatusSyncing, errors.New("lost Engine reply")
 			}
 			return shardnode.StatusValid, nil

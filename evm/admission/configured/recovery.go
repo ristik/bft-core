@@ -874,6 +874,7 @@ func (r *ExecutionRecovery) pairWrite(ctx context.Context, expHead, expFin, want
 		wantFin = wantHead
 	}
 	var drift error
+	rpcValid := false // the write RPC itself answered VALID with no error (not a state that was found already applied)
 	err = r.status(ctx, fmt.Sprintf("prefix write head %x finalized %x", wantHead.Hash, wantFin.Hash), func() (shardnode.Status, error) {
 		head, he := r.Executor.Head(ctx)
 		fin, fe := r.Executor.Finalized(ctx)
@@ -888,10 +889,15 @@ func (r *ExecutionRecovery) pairWrite(ctx context.Context, expHead, expFin, want
 				ErrRecoveryUnavailable, head.Number, head.Hash, fin.Number, fin.Hash, expHead.Number, expHead.Hash, expFin.Number, expFin.Hash)
 			return shardnode.StatusValid, nil
 		}
+		var st shardnode.Status
+		var werr error
 		if commit {
-			return r.Executor.Commit(ctx, wantHead.Hash)
+			st, werr = r.Executor.Commit(ctx, wantHead.Hash)
+		} else {
+			st, werr = r.Executor.RecoveryForkchoice(ctx, wantHead.Hash, wantFin.Hash)
 		}
-		return r.Executor.RecoveryForkchoice(ctx, wantHead.Hash, wantFin.Hash)
+		rpcValid = st == shardnode.StatusValid && werr == nil
+		return st, werr
 	})
 	if drift != nil {
 		return drift
@@ -902,8 +908,9 @@ func (r *ExecutionRecovery) pairWrite(ctx context.Context, expHead, expFin, want
 	head, readErr := r.Executor.Head(ctx)
 	f, finalErr := r.Executor.Finalized(ctx)
 	if verdict := readBackVerdict("prefix write", err, head, readErr, wantHead, f, finalErr, wantFin); verdict != errReadBackMatches {
-		if err == nil && readErr == nil && finalErr == nil && equalRef(head, expHead) && equalRef(f, expFin) {
-			// accepted (VALID) and a complete read-back shows exactly the old pair: the client did not apply the write
+		if rpcValid && err == nil && readErr == nil && finalErr == nil && equalRef(head, expHead) && equalRef(f, expFin) {
+			// this write RPC answered VALID and a complete read-back shows exactly the old pair: the client did not apply the write. A pair found
+			// applied on a retry after a lost reply is not this evidence (the first attempt may have applied and then been lost with a restart)
 			return fmt.Errorf("%w: %w", errWriteIgnored, verdict)
 		}
 		return verdict
@@ -1009,8 +1016,8 @@ func (r *ExecutionRecovery) checkFetched(ctx context.Context, parent shardnode.B
 	}
 	if err := r.status(ctx, fmt.Sprintf("fetched Verify %d/%x", b.Number, b.Hash), counted); err != nil {
 		if lastPlain && errors.Is(err, ErrRecoveryUnavailable) {
-			// the Engine import itself answered SYNCING, without an error, to its last attempt: the client refused the import for want of its
-			// parent (accounting). A binding failure before the import, a transport error or a failed admission never carries this.
+			// the Engine import itself answered SYNCING, without an error, to its last attempt (a retry signal: the parent's accounting may be
+			// missing, or the parent unknown, or the client syncing). A binding failure before the import, a transport error or a failed admission never carries this.
 			err = fmt.Errorf("%w: %w", err, errParentAccountingRefused)
 		}
 		return none(err)
@@ -1280,7 +1287,7 @@ func (r *ExecutionRecovery) bindingFailure(ctx context.Context, b shardnode.Bloc
 // parent or an ordinary sync answer the same); it is the condition on which a forked head is tried back on the common block (bft-core#1502),
 // whose result is then read back. It is not set by a binding that could not be checked, an RPC error on the last attempt, or a failed admission:
 // those defer the rewind to a later clean pass.
-var errParentAccountingRefused = errors.New("execution recovery: the client refused the import for want of the parent's accounting")
+var errParentAccountingRefused = errors.New("execution recovery: the Engine import was answered SYNCING")
 
-// errWriteIgnored marks a prefix write that the client accepted (VALID) and whose complete read-back shows exactly the pair it had before.
+// errWriteIgnored marks a prefix write whose own RPC answered VALID with no error and whose complete read-back shows exactly the pair it had before.
 var errWriteIgnored = errors.New("execution recovery: the client accepted the write and kept its head and finality")

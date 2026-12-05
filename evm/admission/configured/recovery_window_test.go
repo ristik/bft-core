@@ -133,6 +133,23 @@ func TestPrefixReplayGivesRestoreAdviceOnlyForAVerifiedIgnoredWrite(t *testing.T
 	}
 }
 
+// astra, #1526 round 5: the rewind is applied and its reply is lost; the retry finds the requested pair already applied (no Engine VALID), and
+// a restart then shows the old pair at the final read-back. That is two different pairs and no evidence that the client accepted a write and
+// kept its head: no restore advice, the plan is resampled.
+func TestPrefixReplayGivesNoRestoreAdviceAfterALostReplyAndARestart(t *testing.T) {
+	p, r, e := replayWindowCase(t, 5)
+	forkClientAt(e, p, 20)
+	r.Limits.Retries = 2
+	e.lostForkchoice, e.revertOnSecondRead = 1, true
+	_, err := r.Recover(context.Background(), nil)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "has to be restored")
+	require.False(t, r.Terminal(err))
+	head, err := r.Recover(context.Background(), nil)
+	require.NoError(t, err, "the next pass rewinds and goes through")
+	require.Equal(t, p.refs[72], head)
+}
+
 // astra, #1526 round 4: a clean SYNCING followed by a transport failure on the last attempt defers the rewind (no write); the next clean pass
 // rewinds and goes through.
 func TestPrefixReplayDefersTheRewindOnAMixedOutcomeAndDoesItOnTheNextCleanPass(t *testing.T) {

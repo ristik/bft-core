@@ -115,7 +115,7 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 					r.logSkipEnd(ctx, e.Block.Number, ref, e.Block)
 					held = nil
 					// If the common block still has accounting at the client (a shallow fork) the certified child is imported on it directly and
-					// then selected with finality fixed, as before. Only when that import is refused for want of accounting is the head moved back.
+					// then selected with finality fixed, as before. Only when that import is answered SYNCING (and the binding was checked) is the head moved back.
 					forked = !equalRef(expHead, last)
 				}
 			}
@@ -388,7 +388,8 @@ func (r *ExecutionRecovery) perCallWalk() int {
 
 // rewindForkedHead moves the client's head from a branch the certification did not take back to the common certified block, which has to be at or
 // above its finality, and admits it. The client may answer VALID for an ancestor and keep its head: the read-back then fails and recovery says that
-// the client has to be restored, instead of trying the same again.
+// the client has to be restored, instead of trying the same again. The advice is a report: the caller retries on its next call, and an ignored
+// write may be tried again then.
 func (r *ExecutionRecovery) rewindForkedHead(ctx context.Context, expHead, expFin, common shardnode.BlockRef) error {
 	if common.Number < expFin.Number {
 		return fmt.Errorf("%w: the client's head %d/%x is on a branch the certification did not take and its common block %d is below its finalized block %d: the client has to be restored", ErrRecoveryConflict, expHead.Number, expHead.Hash, common.Number, expFin.Number)
