@@ -998,7 +998,7 @@ class Rehearsal:
     def pos_propose(self):
         """5b steps 5-7 on the files pos-proposal wrote: the roots' candidate for the epoch-2 trust base and the published assignment (one root derives it), the
         required readiness receipts made by their own roots (their shard's loopback RPC, execution client and Engine JWT, with the operator's own
-        pins of the execution genesis hash and the registry code), then the proposal of that ONE plan to every root by the host wrapper (plan, intent, endorse).
+        pins of the execution genesis hash and the registry code), then the proposal of that ONE plan through an incumbent quorum (plan, intent, endorse).
         The pins are not read from the node under test: the registry code hash comes from the shipped genesis; the genesis block hash is entity 1's, taken once here
         (as the lane takes it at its start). Stops with the handoff committed at epoch 1; the install is the next stage."""
         # 7 propose, as ONE plan, by the host wrapper
@@ -1010,19 +1010,25 @@ class Rehearsal:
         except handoff_ops.HandoffError as error:
             context = None
             self.say(f'  no evm-assignment context before the proposal: {error}')
-        work, receipts, request, first_plan = self.pos_candidate(transport)
+        revision4 = utb_protocol.generation_rule(self.manifest.get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION
         output = []
         try:
             with handoff_ops.logged_wrapper(self.gen, transport, output.append, intent_delay=1.5,
-                                            readiness_grace=first_plan is not None) as wrapper:
+                                            readiness_grace=revision4,
+                                            incumbent_trust_base=self.previous_trust_base() if revision4 else None) as wrapper:
+                work, receipts, request, first_plan = self.pos_candidate(transport)
                 accepted = wrapper.propose(request, first_plan)
             output.append(f'submitted {accepted} root endorsements')
         except (handoff_ops.HandoffError, subprocess.TimeoutExpired) as error:
             output.append(str(error))
             for i in range(1, self.n + 1):
                 for path in ('/api/v1/q3/status', '/api/v1/q3/signers'):
-                    status, body = transport.post(i, path, b'{}')
-                    self.say(f'  root {i} {path}: {status} {body[:400].decode(errors="replace")}')
+                    try:
+                        status, body = transport.post(i, path, b'{}')
+                    except (handoff_ops.HandoffError, subprocess.TimeoutExpired) as unavailable:
+                        self.say(f'  root {i} {path} unavailable: {unavailable}')
+                    else:
+                        self.say(f'  root {i} {path}: {status} {body[:400].decode(errors="replace")}')
             # the root reads the election's stored proofs from ITS OWN execution client: ask every client the same question
             election = json.loads((self.gen / 'network' / 'pos-deployment.json').read_text())['election']
             result = self.view_text(election, 'openResult()(bytes32)').strip()
@@ -1033,8 +1039,11 @@ class Rehearsal:
             raise Failure(f'handoff proposal failed: {error}') from error
         finally:
             self.keep_redacted(self.evh() / 'propose.log', '\n'.join(output) + '\n')
-        self.expect(accepted >= len(self.members()) * 2 // 3 + 1, f'a quorum of the {len(self.members())} roots of the committee endorsed the one plan', output[-1])
         log = [json.loads(line) for line in wrapper_log.read_text().splitlines()][earlier:]
+        endorsed = [row for row in log if row['event'] == 'endorse'][-1]
+        self.say(f"  {accepted} incumbents endorsed with weight {endorsed['weight']} (threshold {endorsed['threshold']})")
+        if missing := sorted(map(int, endorsed['unavailable'])):
+            self.say('  incumbents that did not answer: ' + ', '.join(f'root{i}' for i in missing))
         self.expect(len({row['plan_sha256'] for row in log if row['event'] in ('plan', 'intent', 'endorse')}) == 1, 'every phase of the attempt carries the same plan hash')
         planned = [row for row in log if row['event'] == 'plan'][-1]
         self.committed_target = None if context is None or planned['plan_attempt'] != context['attempt'] else {
@@ -1049,15 +1058,17 @@ class Rehearsal:
         shutil.copy(self.gen / 'handoff' / 'log.jsonl', self.evh() / 'log.jsonl')
 
     def pos_abort(self):
-        """5b step 14, before the handoff is committed: the candidate and the receipts as for the proposal, then the plan, every intent and the endorsement of ONE root (below
+        """5b step 14, before the handoff is committed: the candidate and the receipts as for the proposal, then the plan, the intents and the endorsement of ONE root (below
         the quorum, so no Freeze follows), then `handoff_ops.py abort` with the exact target on all four roots at once. Expects the committed Abort record from every root, the
         epoch unchanged at 1 and the EVM certifying again (a paid transaction through the gateway). Then the proposal's steps 0-4 again for the next attempt (new possession proofs) and the root's candidate for it."""
-        transport = handoff_ops.proposal_transport(self.gen)
+        transport = handoff_ops.proposal_transport(self.gen, self.members() if self.joiners else None)
         context = handoff_ops.abort_context(transport, transport.entities[0])
-        _, _, request, first_plan = self.pos_candidate(transport)
         ops = str(Path(__file__).resolve().parent / 'handoff_ops.py')
+        revision4 = utb_protocol.generation_rule(self.manifest.get('utb') or {}) == utb_protocol.SUCCESSOR_DERIVATION
         try:
-            with handoff_ops.logged_wrapper(self.gen, transport, readiness_grace=first_plan is not None) as wrapper:
+            with handoff_ops.logged_wrapper(self.gen, transport, readiness_grace=revision4,
+                                            incumbent_trust_base=self.previous_trust_base() if revision4 else None) as wrapper:
+                _, _, request, first_plan = self.pos_candidate(transport)
                 plan = wrapper.hold(request, first_plan)
             old_epoch = json.loads(self.previous_trust_base().read_text())['epoch']
             target = handoff_ops.abort_target(context, plan, old_epoch)
@@ -1065,7 +1076,7 @@ class Rehearsal:
             self.keep_redacted(self.evh() / 'abort-hold.log', str(error) + '\n')
             raise Failure(f'could not hold the handoff with one endorsement: {error}') from error
         self.keep_redacted(self.evh() / 'abort-hold.log', json.dumps(target, sort_keys=True) + '\n')
-        self.say('  one root endorsed the plan and the others hold its intent')
+        self.say('  one root endorsed the plan after an incumbent quorum received its intent')
         (self.evh() / 'abort-target.json').write_text(json.dumps(target, indent=1, sort_keys=True) + '\n')
         self.say(f'  target: attempt {target["attempt"]}, old epoch {target["oldEpoch"]}, successor body {target["nextBodyId"]}')
         # the EVM is frozen from the Prepare: a transaction sent now is not mined (a few seconds, well inside the 24 rounds before the freeze lapses) ...

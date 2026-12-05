@@ -356,6 +356,8 @@ ceremonies use `--final-handoff-endorsement` for vote codec 4.
 For `pos-propose` on revision 4, the rehearsal submits the handoff once the root
 verifies that the readiness receipts meet both the root and coupled shard
 thresholds. It lists the entities whose receipts were still missing at submission.
+Intent and endorsement delivery use the full incumbent trust base's voting
+threshold. The rehearsal reports incumbents that do not answer either call.
 
 Keep the original root database and tuple pin on restart. The first start marks
 the root database with the selected protocol. Run `validator exit --check-stop`

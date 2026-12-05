@@ -1792,6 +1792,8 @@ class HandoffWrapper(unittest.TestCase):
         """A transport that records every call. `endorse_script[entity]` is the list of (status, body) the entity answers, last one repeating."""
         def __init__(self,entities,plans=None,endorse_script=None):
             self.calls=[];self.entities=entities;self.plans=list(plans or [b'PLAN-1']);self.script=endorse_script or {}
+        def root_node_id(self, entity):
+            return f'root{entity}'
         def post(self,entity,path,body,timeout=10):
             self.calls.append((entity,path,body))
             if path.endswith('/plan'): return 200,self.plans.pop(0) if len(self.plans)>1 else self.plans[0]
@@ -1802,6 +1804,79 @@ class HandoffWrapper(unittest.TestCase):
         clock=[0.0]
         def sleep(s): clock[0]+=s
         return handoff_ops.Wrapper(fake,[1,2,3,4],rows.append,sleep=sleep,now=lambda:clock[0],**kw)
+
+    def incumbent_base(self, tmp, weights, threshold):
+        base = Path(tmp) / 'trust-base.json'
+        base.write_text(json.dumps({'rootNodes': [{'nodeId': f'root{i}', 'stake': weight} for i, weight in enumerate(weights, 1)],
+                                    'quorumThreshold': threshold}))
+        return base
+
+    def test_revision4_selects_the_preceding_trust_base_for_the_wrapper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            generation = Path(tmp)
+            (generation / 'manifest.json').write_text(json.dumps({'utb': {'protocol_revision': 4, 'protocol_config_id': 'selected'}}))
+            network = generation / 'network'
+            (network / 'handoff').mkdir(parents=True)
+            old = network / 'handoff' / 'trust-base-epoch2.json'
+            old.write_text('{"epoch":2}')
+            next_base = network / 'handoff' / 'trust-base-epoch3.json'
+            next_base.write_text('{"epoch":3}')
+            self.assertEqual(handoff_ops.revision4_incumbent_base(generation, next_base, None), old)
+            with self.assertRaisesRegex(handoff_ops.HandoffError, 'does not name incumbent epoch 2'):
+                handoff_ops.revision4_incumbent_base(generation, next_base, next_base)
+
+    def test_revision4_intents_must_cover_the_full_incumbent_weight_threshold(self):
+        fake = self.Fake([1, 2, 3, 4])
+        original = fake.post
+
+        def post(entity, path, body, timeout=10):
+            if entity == 4 and path.endswith('/intent'):
+                return 503, b'root offline'
+            return original(entity, path, body, timeout)
+
+        fake.post = post
+        rows = []
+        with tempfile.TemporaryDirectory() as tmp:
+            base = self.incumbent_base(tmp, [1, 1, 1, 6], 7)
+            with self.assertRaisesRegex(handoff_ops.HandoffError, 'weight 3, need 7'):
+                self.wrapper(fake, rows, incumbent_trust_base=base).propose(b'REQUEST')
+        self.assertEqual(list(rows[-1]['unavailable']), [4])
+        self.assertFalse(any(path.endswith('/endorse') for _, path, _ in fake.calls))
+
+    def test_revision4_counts_endorsement_weight_when_an_incumbent_stops_answering(self):
+        fake = self.Fake([1, 2, 3, 4], endorse_script={3: [(422, b'endorsement refused')]})
+        original = fake.post
+
+        def post(entity, path, body, timeout=10):
+            if entity == 4 and path.endswith('/endorse'):
+                raise subprocess.TimeoutExpired('endorse', timeout)
+            return original(entity, path, body, timeout)
+
+        fake.post = post
+        rows = []
+        with tempfile.TemporaryDirectory() as tmp:
+            base = self.incumbent_base(tmp, [4, 3, 1, 1], 7)
+            self.assertEqual(self.wrapper(fake, rows, incumbent_trust_base=base).propose(b'REQUEST'), 2)
+        self.assertEqual((rows[-1]['weight'], rows[-1]['threshold']), (7, 7))
+        self.assertEqual(list(rows[-1]['unavailable']), [4])
+        self.assertEqual(rows[-1]['refusals'], ['entity 3: 422 endorsement refused'])
+
+    def test_revision4_hold_distributes_to_an_incumbent_quorum_and_only_one_endorses(self):
+        fake = self.Fake([1, 2, 3, 4])
+        original = fake.post
+
+        def post(entity, path, body, timeout=10):
+            if entity == 4 and path.endswith('/intent'):
+                raise handoff_ops.HandoffError('root4 is down')
+            return original(entity, path, body, timeout)
+
+        fake.post = post
+        rows = []
+        with tempfile.TemporaryDirectory() as tmp:
+            base = self.incumbent_base(tmp, [1, 1, 1, 1], 3)
+            self.assertEqual(self.wrapper(fake, rows, incumbent_trust_base=base).hold(b'REQUEST'), b'PLAN-1')
+        self.assertEqual([entity for entity, path, _ in fake.calls if path.endswith('/endorse')], [1])
+        self.assertEqual(list(rows[-1]['unavailable']), [4])
     def test_one_plan_from_the_first_entity_the_same_bytes_as_every_intent_then_endorsements_of_that_plan(self):
         fake=self.Fake([1,2,3,4]);rows=[]
         self.assertEqual(self.wrapper(fake,rows).propose(b'REQUEST'),4)
@@ -1819,7 +1894,7 @@ class HandoffWrapper(unittest.TestCase):
         self.assertEqual(self.wrapper(fake,rows).hold(b'R'),plan)
         self.assertEqual([c[0] for c in fake.calls if c[1].endswith('/endorse')],[1],'one endorsement, below the quorum: no Freeze follows')
         self.assertEqual(sorted(c[0] for c in fake.calls if c[1].endswith('/intent')),[2,3,4])
-        self.assertEqual([r['event'] for r in rows],['plan','hold'])
+        self.assertEqual([r['event'] for r in rows],['plan','intent','hold'])
         class Context(self.Fake):
             def post(self,entity,path,body,timeout=10):
                 return (200,json.dumps({'network':7,'attempt':3,'predecessor':'0x'+'ab'*32}).encode()) if path.endswith('/evm-assignment/context') else (422,b'invalid operator approval')
@@ -4722,11 +4797,14 @@ class PosReadiness(unittest.TestCase):
             work.mkdir(parents=True)
             for name in ('trust-base-epoch2.json', 'published-assignment.json'):
                 (work / name).write_text('{}')
+            (network / 'trust-base.json').write_text(json.dumps({'rootNodes': [
+                {'nodeId': f'root{i}', 'stake': 1} for i in range(1, 5)], 'quorumThreshold': 3}))
             (network / 'genesis.json').write_text(json.dumps({'alloc': {run.REGISTRY: {'code': '0x00'}}}))
             silent = threading.Event()
             submitted = threading.Event()
             checked = []
             intents = []
+            endorsements = []
             plan = b'{"Attempt":1,"Body":"YQ=="}'
 
             def execute(service, *args, **options):
@@ -4743,7 +4821,14 @@ class PosReadiness(unittest.TestCase):
             class Transport:
                 entities = [1, 2, 3, 4]
 
+                def root_node_id(self, i):
+                    return f'root{i}'
+
                 def post(self, i, path, body):
+                    if i == 4:
+                        if path.endswith('/endorse'):
+                            raise AssertionError('the wrapper tried to endorse from the unavailable incumbent')
+                        raise handoff_ops.HandoffError('root4 is down')
                     if path.endswith('/context'):
                         return 200, b'{"network":3,"predecessor":"00","attempt":1}'
                     if path.endswith('/plan'):
@@ -4756,6 +4841,8 @@ class PosReadiness(unittest.TestCase):
                     if path.endswith('/intent'):
                         intents.append(body)
                         submitted.set()
+                    if path.endswith('/endorse'):
+                        endorsements.append((i, body))
                     return 200, b'{}'
 
             def request(_ubft, _out, _trust, _assignment, receipts):
@@ -4772,8 +4859,10 @@ class PosReadiness(unittest.TestCase):
             self.assertTrue(silent.is_set())
             self.assertEqual(wrapper.call_args.kwargs['prepare_timeout'], 180)
             self.assertEqual(list(map(len, checked)), [1, 2, 3])
-            self.assertEqual(intents, [plan] * 3)
+            self.assertEqual(intents, [plan] * 2)
+            self.assertEqual(sorted(endorsements), [(i, plan) for i in (1, 2, 3)])
             self.assertTrue(any('Missing: root4' in line for line in messages))
+            self.assertIn('  incumbents that did not answer: root4', messages)
             self.assertEqual(sorted(p.name for p in run.evh().glob('receipt-*.json')), ['receipt-1.json', 'receipt-2.json', 'receipt-3.json'])
 
 

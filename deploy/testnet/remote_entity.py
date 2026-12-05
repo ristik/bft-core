@@ -386,6 +386,11 @@ class EntityTransport:
             return self.remote[i].post(path, body, timeout)
         return self.docker.post(i, path, body, timeout)
 
+    def root_node_id(self, i):
+        if i in self.remote:
+            return self.remote[i].root_node_id
+        return self.docker.root_node_id(i)
+
 
 # --- the registry of remote entities in the generation --------------------------------------------------------------------------
 def info_dir(generation):
