@@ -288,3 +288,24 @@ func (x *ConsensusManager) checkInstalledUTB(oldEpoch uint64, oldSigning votesig
 	}
 	return nil
 }
+
+// checkSuccessorEntry is ruling 3 of #1511 before a vote for a block of protocol revision 4 that orders the final handoff record H or follows it
+// in the suffix: the unsigned successor entry the old committee will endorse once H is final is derived now, from the retained body and the
+// real entry of this root's own epoch, with the function the endorsement uses (UTBSuccessor). This root made its own epoch's entry durable
+// before the epoch started (InstallVerifiedEpoch, RestoreVerifiedEpoch, and the genesis entry at the first start), so a missing predecessor is
+// a root that cannot endorse: it does not vote either. A missing body is fetched before the block is executed (ensureBlockEvidence).
+func (x *ConsensusManager) checkSuccessorEntry(block *drctypes.BlockData, rootHash []byte) error {
+	store := x.blockStore()
+	if !store.DerivedRules() {
+		return nil
+	}
+	record, ok, err := store.HandoffCommittedAt(block.Round, block.Epoch, rootHash)
+	if err != nil || !ok || record.Epoch != block.Epoch {
+		return err
+	}
+	if x.utbStore == nil {
+		return ErrUTBStoreMissing
+	}
+	_, err = UTBSuccessor{State: store, Previous: x.utbStore.Entry}.entryOf(record)
+	return err
+}

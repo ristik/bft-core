@@ -1667,6 +1667,10 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	// the block is the candidate parent of the next proposal: collect the Retirement proofs against the EVM state it certified
 	x.prepareRetirements(ctx, proposal.Block)
 	x.prepareRejection(ctx, proposal.Block)
+	// the block that orders H in protocol revision 4: the successor's signed trust-base entry must be derivable before the vote (#1511 ruling 3)
+	if err := x.checkSuccessorEntry(proposal.Block, execStateId); err != nil {
+		return fmt.Errorf("vote withheld: %w", err)
+	}
 	// a HandoffView of a validator-registry chain waits for the live-vote residence rule: a deferred vote, never an invalid block
 	if deferred, err := x.residenceDefers(proposal.Block, execStateId); deferred || err != nil {
 		if err != nil {
