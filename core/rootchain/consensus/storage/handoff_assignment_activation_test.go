@@ -108,7 +108,7 @@ func (f *assignmentFixture) commitAssignment(t *testing.T) committedAssignment {
 	require.NoError(t, err)
 	v := handoffmodel.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
 		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: 4, CommitSealRound: 5, Epoch: 1}
-	g := handoffstate.EpochGenesis{Network: 5, Epoch: 2, Start: 7, OrderedRound: 4, NextBodyID: commit.NextBodyID,
+	g := handoffstate.EpochGenesis{Network: 5, Epoch: 2, Start: commit.ActivationRound, OrderedRound: 4, NextBodyID: commit.NextBodyID,
 		RecordID: commit.ID(), Root: suffix.RootHash, ControlDigest: v.ControlDigest, FrozenID: commit.FrozenID, SuccessorTRHash: trHash}
 	return committedAssignment{built: b, commit: commit, candidate: c, activated: activated, successorT: trHash, head: head, verified: v, genesis: g}
 }
@@ -177,19 +177,19 @@ func TestEVMAssignmentActivatesOnceFromCommittedHistoryAndSurvivesRestart(t *tes
 	f.useRealOrchestration(t)
 	f.seedFees(t)
 	h := f.commitAssignment(t)
-	oldConf, err := f.orch.ShardConfigs(7)
+	oldConf, err := f.orch.ShardConfigs(h.genesis.Start)
 	require.NoError(t, err)
 	require.EqualValues(t, 0, oldConf[f.shard].Epoch, "nothing is installed from an uncommitted candidate")
 
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
-	before, err := f.orch.ShardConfigs(6)
+	before, err := f.orch.ShardConfigs(h.genesis.Start - 1)
 	require.NoError(t, err)
 	require.EqualValues(t, 0, before[f.shard].Epoch, "the retired set stays authoritative before the activation round")
-	after, err := f.orch.ShardConfigs(7)
+	after, err := f.orch.ShardConfigs(h.genesis.Start)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, after[f.shard].Epoch)
-	require.EqualValues(t, 7, after[f.shard].EpochStart)
+	require.Equal(t, h.genesis.Start, after[f.shard].EpochStart)
 	require.Equal(t, h.activated.Validators[1].NodeID, after[f.shard].Validators[1].NodeID)
 	// Installing again is a no-op.
 	_, err = f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
@@ -201,7 +201,7 @@ func TestEVMAssignmentActivatesOnceFromCommittedHistoryAndSurvivesRestart(t *tes
 		return s
 	}
 	s := restart()
-	first := f.addSuccessorBlock(t, s, 7, anchor)
+	first := f.addSuccessorBlock(t, s, h.genesis.Start, anchor)
 	newConfHash, err := epochtrust.PDRHash(h.activated)
 	require.NoError(t, err)
 	check := func(block *ExecutedBlock, rounds string) {
@@ -223,14 +223,14 @@ func TestEVMAssignmentActivatesOnceFromCommittedHistoryAndSurvivesRestart(t *tes
 		require.Zero(t, si.Fees["ev-a"], rounds)
 	}
 	check(first, "activation block")
-	for round := uint64(8); round <= 10; round++ {
+	for round := h.genesis.Start + 1; round <= h.genesis.Start+3; round++ {
 		check(f.addSuccessorBlock(t, s, round, nil), "later block")
 	}
 	// A restart reloads the new set, never the retired one.
 	s = restart()
-	check(mustBlock(t, s, 10), "after restart")
+	check(mustBlock(t, s, h.genesis.Start+3), "after restart")
 	for _, retired := range []string{"ev-d"} {
-		require.NotContains(t, mustBlock(t, s, 10).ShardState.States[f.shard].nodeIDs, retired)
+		require.NotContains(t, mustBlock(t, s, h.genesis.Start+3).ShardState.States[f.shard].nodeIDs, retired)
 	}
 }
 
@@ -257,12 +257,12 @@ func TestCrashBetweenAnchorAndDerivedEntryIsRepairedFromCommittedData(t *testing
 	// The anchor is durable but the derived index was lost: a fresh orchestration
 	// holds only the genesis configuration.
 	lost := freshOrchestration(t, f)
-	before, err := lost.ShardConfigs(7)
+	before, err := lost.ShardConfigs(h.genesis.Start)
 	require.NoError(t, err)
 	require.EqualValues(t, 0, before[f.shard].Epoch)
 	s, err := New(crypto.SHA256, f.store.storage, lost, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	repaired, err := lost.ShardConfigs(7)
+	repaired, err := lost.ShardConfigs(h.genesis.Start)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, repaired[f.shard].Epoch)
 	repairedHash, err := epochtrust.PDRHash(repaired[f.shard])
@@ -270,7 +270,7 @@ func TestCrashBetweenAnchorAndDerivedEntryIsRepairedFromCommittedData(t *testing
 	activatedHash, err := epochtrust.PDRHash(h.activated)
 	require.NoError(t, err)
 	require.Equal(t, activatedHash, repairedHash, "the repaired entry is the identical derived configuration")
-	first := f.addSuccessorBlock(t, s, 7, anchor)
+	first := f.addSuccessorBlock(t, s, h.genesis.Start, anchor)
 	require.Equal(t, h.successorT, mustTRHash(t, first.ShardState.States[f.shard]))
 	// Repairing again is idempotent.
 	_, err = New(crypto.SHA256, f.store.storage, lost, logger.New(t), GenesisPins{}, ProfileHandoff)
@@ -294,7 +294,7 @@ func TestConflictingDerivedEntryRefusesStartup(t *testing.T) {
 	conflicting := freshOrchestration(t, f)
 	other, err := epochtrust.NewSuccessor(f.current, []*types.NodeInfo{f.nextKeys[1].info})
 	require.NoError(t, err)
-	rogue, err := epochtrust.Activate(other, 7)
+	rogue, err := epochtrust.Activate(other, h.genesis.Start)
 	require.NoError(t, err)
 	rogueProvenance, err := testRogueProvenance(t).Bytes()
 	require.NoError(t, err)
@@ -326,7 +326,7 @@ func TestMissingCandidateRefusesActivationAndStartup(t *testing.T) {
 	require.NoError(t, err)
 	_, err = blind.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.ErrorIs(t, err, ErrAssignmentHistory)
-	after, err := lost.ShardConfigs(7)
+	after, err := lost.ShardConfigs(h.genesis.Start)
 	require.NoError(t, err)
 	require.EqualValues(t, 0, after[f.shard].Epoch, "nothing is installed from missing history")
 }
@@ -340,7 +340,7 @@ func TestInitBlockRefusesAConfigurationThatIsNotTheStoredOne(t *testing.T) {
 	require.NoError(t, err)
 	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	block := f.addSuccessorBlock(t, s, 7, anchor)
+	block := f.addSuccessorBlock(t, s, h.genesis.Start, anchor)
 	old := mockOrchestration{shardConfigs: func(uint64) (map[types.PartitionShardID]*types.PartitionDescriptionRecord, error) {
 		return map[types.PartitionShardID]*types.PartitionDescriptionRecord{f.shard: f.current}, nil
 	}}
@@ -484,34 +484,34 @@ func TestAcknowledgementEndsThePendingStateAndRetiredKeysStayRefused(t *testing.
 	require.NoError(t, err)
 	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	f.addSuccessorBlock(t, s, 7, anchor)
-	pending := mustBlock(t, s, 7).ShardState.States[f.shard]
+	f.addSuccessorBlock(t, s, h.genesis.Start, anchor)
+	pending := mustBlock(t, s, h.genesis.Start).ShardState.States[f.shard]
 	require.NotEqual(t, pending.TR.Epoch, pending.IR.Epoch, "installed but not acknowledged")
 	require.True(t, pending.TR.Epoch != pending.IR.Epoch)
 
 	// The successor set certifies its acknowledgement: IR now carries the new
 	// shard epoch and the same configuration stays installed.
-	prior := mustBlock(t, s, 7)
+	prior := mustBlock(t, s, h.genesis.Start)
 	ack := &types.InputRecord{Version: 1, RoundNumber: pending.TR.Round, Epoch: pending.TR.Epoch,
 		BlockHash: bytes.Repeat([]byte{0x77}, 32), PreviousHash: pending.IR.Hash, Hash: bytes.Repeat([]byte{0x78}, 32)}
-	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: 8, Epoch: 2, Timestamp: 1_000,
+	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: h.genesis.Start + 1, Epoch: 2, Timestamp: 1_000,
 		Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8}}},
-		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 7, Epoch: 2, CurrentRootHash: prior.RootHash}}},
+		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: h.genesis.Start, Epoch: 2, CurrentRootHash: prior.RootHash}}},
 		mockIRVerifier{verify: func(uint64, *rctypes.IRChangeReq) (*types.InputRecord, error) { return ack, nil }})
 	require.NoError(t, err)
-	acked := mustBlock(t, s, 8).ShardState.States[f.shard]
+	acked := mustBlock(t, s, h.genesis.Start+1).ShardState.States[f.shard]
 	require.Equal(t, acked.TR.Epoch, acked.IR.Epoch, "no assignment acknowledgement is pending any more")
 	require.Equal(t, pending.ShardConfHash, acked.ShardConfHash)
 	var prev map[string]uint64
 	require.NoError(t, types.Cbor.Unmarshal(acked.PrevEpochFees, &prev))
 	require.EqualValues(t, 7, prev["ev-a"], "certifying the ack does not run the epoch switch again")
-	f.addSuccessorBlock(t, s, 9, nil)
+	f.addSuccessorBlock(t, s, h.genesis.Start+2, nil)
 
 	// After a restart the retired keys are still outside the trust base, so a
 	// request signed by them with the new epoch field cannot be admitted.
 	s, err = New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	si := mustBlock(t, s, 9).ShardState.States[f.shard]
+	si := mustBlock(t, s, h.genesis.Start+2).ShardState.States[f.shard]
 	for _, retired := range []string{"ev-d"} {
 		err = si.ValidRequest(&certification.BlockCertificationRequest{PartitionID: 8, NodeID: retired,
 			InputRecord: &types.InputRecord{Version: 1, Epoch: si.TR.Epoch}})
@@ -527,17 +527,17 @@ func TestActivationRefusesACheckpointWhoseCommittedRecordIsNotTheDerivedOne(t *t
 	_, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
 	root := f.store.tree().Root()
-	configs, err := f.orch.ShardConfigs(7)
+	configs, err := f.orch.ShardConfigs(h.genesis.Start)
 	require.NoError(t, err)
 	record := h.commit
-	_, err = activateEVMAssignment(root.ShardState.States, configs, record, 7, crypto.SHA256, nil)
+	_, err = activateEVMAssignment(root.ShardState.States, configs, record, h.genesis.Start, crypto.SHA256, nil)
 	require.NoError(t, err)
 	wrong := record
 	wrong.SuccessorTRHash = bytes.Repeat([]byte{0x99}, 32)
-	_, err = activateEVMAssignment(root.ShardState.States, configs, wrong, 7, crypto.SHA256, nil)
+	_, err = activateEVMAssignment(root.ShardState.States, configs, wrong, h.genesis.Start, crypto.SHA256, nil)
 	require.ErrorIs(t, err, ErrControlCheckpoint)
 	require.ErrorContains(t, err, "differs from the derived assignment")
-	_, err = activateEVMAssignment(root.ShardState.States, configs, record, 8, crypto.SHA256, nil)
+	_, err = activateEVMAssignment(root.ShardState.States, configs, record, h.genesis.Start+1, crypto.SHA256, nil)
 	require.ErrorIs(t, err, ErrControlCheckpoint, "the derived configuration activates only at its own boundary")
 }
 

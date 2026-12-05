@@ -25,7 +25,7 @@ func installPendingRebinding(t *testing.T) pendingAssignment {
 	require.NoError(t, err)
 	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	f.addSuccessorBlock(t, s, 7, anchor)
+	f.addSuccessorBlock(t, s, h.genesis.Start, anchor)
 	f.store = s
 	return pendingAssignment{f: f, first: h, store: s, installed: h.activated, body1: h.commit.NextBodyID}
 }
@@ -58,7 +58,7 @@ func TestTheRecoveryOfARebindingPrimaryIsAdmittedAtBlockValidation(t *testing.T)
 // it signs is refused and carries no weight, while the fresh key (ev-e) is a member.
 func TestTheRetiredEVMKeyOfARebindingCountsNothingInTheNextShardEpoch(t *testing.T) {
 	p := installPendingRebinding(t)
-	si := mustBlock(t, p.store, 7).ShardState.States[p.f.shard]
+	si := mustBlock(t, p.store, p.first.genesis.Start).ShardState.States[p.f.shard]
 	require.NotEqual(t, si.TR.Epoch, si.IR.Epoch, "J is installed and not acknowledged")
 	err := si.ValidRequest(&certification.BlockCertificationRequest{PartitionID: 8, NodeID: "ev-d",
 		InputRecord: &types.InputRecord{Version: 1, Epoch: si.TR.Epoch}})
@@ -73,6 +73,6 @@ func TestTheRetiredEVMKeyOfARebindingCountsNothingInTheNextShardEpoch(t *testing
 	// and after a restart (derived from committed history) the same holds
 	s, err := New(crypto.SHA256, p.f.store.storage, p.f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	si = mustBlock(t, s, 7).ShardState.States[p.f.shard]
+	si = mustBlock(t, s, p.first.genesis.Start).ShardState.States[p.f.shard]
 	require.False(t, si.IsMember("ev-d"))
 }

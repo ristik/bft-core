@@ -24,7 +24,7 @@ func v3FreezeFor(t *testing.T, predecessor, preimage []byte) (*v3Freeze, assignm
 	f.auth.predecessor = predecessor
 	f.rules.receiptsErr = errors.New("incomplete receipt set")
 	f.body.Members = c.RootMembers
-	f.body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, predecessor, c.Attempt, digest[:], 7)
+	f.body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, predecessor, c.Attempt, digest[:], f.body.EarliestActivation)
 	link, err := f.rules.Prior(5, 1, 1, predecessor)
 	require.NoError(t, err)
 	f.body.PredecessorHash = link
