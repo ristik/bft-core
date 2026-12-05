@@ -1,14 +1,17 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	libp2ppeer "github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
@@ -40,6 +43,14 @@ func (c headerAt) Header(ctx context.Context, hash shardnode.Hash) (shardnode.Bl
 
 // realPin is a genuine epoch-1 pin of the EVM shard of a recorded UTB generation and the activation after it. The epoch
 // still runs: no source has the activation that ends it.
+// utbTuple is the protocol tuple of a deployment of the committing-vote rule over the genesis tb, the one the recorded generations run.
+func utbTuple(t *testing.T, tb *types.RootTrustBaseV1) q3format.ProtocolConfig {
+	t.Helper()
+	cfg, err := q3format.ConfigOf(tb, q3format.Q3ConfigUTB)
+	require.NoError(t, err)
+	return cfg
+}
+
 func realPin(t *testing.T) (basePinCheck, q3active.Bundle) {
 	t.Helper()
 	const dir = "../../../core/epoch/proof/testdata/"
@@ -51,7 +62,7 @@ func realPin(t *testing.T) (basePinCheck, q3active.Bundle) {
 	require.NoError(t, err)
 	body, err := tb.Hash(crypto.SHA256)
 	require.NoError(t, err)
-	c := basePinCheck{Genesis: tb, UTB: true, BodyID: fmt.Sprintf("0x%x", body), Self: rootTestID(t), Sources: []libp2ppeer.ID{rootTestID(t)},
+	c := basePinCheck{Genesis: tb, Protocol: utbTuple(t, tb), BodyID: fmt.Sprintf("0x%x", body), Self: rootTestID(t), Sources: []libp2ppeer.ID{rootTestID(t)},
 		Fetch: func(_ context.Context, _ libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {
 			if epoch != 2 {
 				t.Errorf("a pin of the genesis epoch asks at most what ends that epoch, not for epoch %d", epoch)
@@ -221,7 +232,7 @@ func realEpochTwoPin(t *testing.T) (check func() basePinCheck, served *int) {
 
 	served = new(int)
 	return func() basePinCheck {
-		return basePinCheck{Genesis: tb, UTB: true, Shard: shard, UC: uc, TR: tr, BodyID: info.Body, Self: rootTestID(t), Boot: []libp2ppeer.AddrInfo{{ID: rootTestID(t)}},
+		return basePinCheck{Genesis: tb, Protocol: utbTuple(t, tb), Shard: shard, UC: uc, TR: tr, BodyID: info.Body, Self: rootTestID(t), Boot: []libp2ppeer.AddrInfo{{ID: rootTestID(t)}},
 			Client: client, Origin: [32]byte(origin),
 			Fetch: func(_ context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error) {
 				if epoch != 2 {
@@ -254,8 +265,45 @@ func TestARealEpochTwoPinIsAccepted(t *testing.T) {
 	require.ErrorIs(t, checkCertifiedBasePin(context.Background(), c), archivewiring.ErrPin)
 	// a history without the signed trust-base entries the release demands
 	c = check()
-	c.UTB = false
+	plain, err := q3format.ConfigOf(c.Genesis, q3format.Q3Config)
+	require.NoError(t, err)
+	c.Protocol = plain
 	require.ErrorIs(t, checkCertifiedBasePin(context.Background(), c), archivewiring.ErrPin)
+}
+
+func TestDirectCertifiedBaseChecksConfirmationForVerifiedEpochTwoEntry(t *testing.T) {
+	ctx := context.Background()
+	check, _ := realEpochTwoPin(t)
+	c := check()
+	history, err := archivewiring.NewPinHistory(c.Genesis, c.Protocol, c.Shard, c.Limits)
+	require.NoError(t, err)
+	activation, err := c.Fetch(ctx, "", 2)
+	require.NoError(t, err)
+	require.NoError(t, history.Activate(ctx, activation))
+	entries, err := history.Verified().UTBUnsigned()
+	require.NoError(t, err)
+	entry := entries[1]
+	id, err := entry.EntryID()
+	require.NoError(t, err)
+	require.NotEqual(t, c.BodyID, hex0x(id[:]))
+
+	const warning = "checkpoint pin has no recent independent confirmation"
+	var log bytes.Buffer
+	c.Log = slog.New(slog.NewTextHandler(&log, nil))
+	require.NoError(t, checkCertifiedBasePin(ctx, c))
+	require.Contains(t, log.String(), warning)
+	require.Contains(t, log.String(), "--expect-id "+hex0x(id[:]))
+
+	c.PinPolicy = checkpointFetchPolicy{maxPinAge: 7 * 24 * time.Hour, confirmation: filepath.Join(t.TempDir(), "pin.json")}
+	genesisID, err := entries[0].EntryID()
+	require.NoError(t, err)
+	require.NoError(t, writeUTBConfirmation(c.PinPolicy.confirmation, entry.NetworkID, entries[0].Epoch, genesisID))
+	require.ErrorContains(t, checkCertifiedBasePin(ctx, c), warning)
+
+	require.NoError(t, writeUTBConfirmation(c.PinPolicy.confirmation, entry.NetworkID, entry.Epoch, id))
+	log.Reset()
+	require.NoError(t, checkCertifiedBasePin(ctx, c))
+	require.NotContains(t, log.String(), warning)
 }
 
 // A genuine pin whose history this binary or this deployment cannot follow is refused before the request takes the journal's place.
@@ -295,7 +343,7 @@ func TestAPinTheRuntimeWouldRefuseLeavesNothingBehind(t *testing.T) {
 func TestRootIntervalsLearnTheEndOfThePinsEpoch(t *testing.T) {
 	ctx := context.Background()
 	c, activation := realPin(t)
-	history, err := archivewiring.NewPinHistory(c.Genesis, true, c.Shard, archivewiring.PinLimits{})
+	history, err := archivewiring.NewPinHistory(c.Genesis, c.Protocol, c.Shard, archivewiring.PinLimits{})
 	require.NoError(t, err)
 	asked := 0
 	follower := func(serves bool) func(q3shard.Q3Activator) *q3shard.Q3Follower {
@@ -479,7 +527,7 @@ func TestShardNodeRunMarksAFollowOnlyNodesArchiveFirst(t *testing.T) {
 	require.NoError(t, err)
 	src, last := string(raw), 0
 	for _, step := range []string{"withdrawShardReplayed(flags.SigningAuthoritySocket)", "restoreStart(flags)", "requestCertifiedBase(ctx, flags.ExecutionJournal, flags.SigningAuthoritySocket,",
-		"followOnly, err := followCertifiedBase(", "if !followOnly {\n\t\t\tqualify = func(ctx context.Context) {\n\t\t\t\tpublishShardReplayed(ctx, flags.SigningAuthoritySocket,", "archiveLocal, e = archive.Open(flags.ArchiveStore)", "if followOnly {\n\t\t\t\tif e = archiveLocal.MarkPartialHistory()",
+		"followOnly, err := followCertifiedBase(", "if !followOnly {\n\t\t\tqualify = func(ctx context.Context) {\n\t\t\t\tpublishShardReplayed(ctx, flags.SigningAuthoritySocket,", "archiveLocal, e = archive.OpenWithCoverage(flags.ArchiveStore, evmarchive.Coverage())", "if followOnly {\n\t\t\t\tif e = archiveLocal.MarkPartialHistory()",
 		"archivewiring.NewServer(archiveLocal", "archiveServer.SetServes(serves)", "archiveServer.Register(", "restorer.Base = &archivewiring.CertifiedBase{",
 		"runProfile2ArchiveRestore(ctx,", "Serves: serves}", "node.Run(gctx)", "qualify(gctx)"} {
 		require.Equal(t, 1, strings.Count(src, step), step)

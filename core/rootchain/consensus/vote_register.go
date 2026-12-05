@@ -97,11 +97,11 @@ func (v *VoteRegister) InsertVote(vote *abdrc.VoteMsg, quorumInfo QuorumInfo) (*
 		}
 	}
 
-	if vote.Envelope == votesig.EnvelopeUTB {
-		// a version 3 group never mixes with a version 1/2 one, and votes endorsing different entries (or one endorsing and one not) are different
+	if votesig.IsEnvelopeUTB(vote.Envelope) {
+		// a group of one envelope version never mixes with another one, and votes endorsing different entries (or one endorsing and one not) are different
 		// statements: the group key carries the envelope and the endorsed entry, so they are never counted together and a voter who changes its
 		// endorsement is an equivocator
-		mark := []byte{byte(votesig.EnvelopeUTB)}
+		mark := []byte{byte(vote.Envelope)}
 		if vote.UTB != nil {
 			id := vote.UTB.EntryID()
 			mark = append(append(mark, 1), id[:]...)
@@ -110,7 +110,7 @@ func (v *VoteRegister) InsertVote(vote *abdrc.VoteMsg, quorumInfo QuorumInfo) (*
 		}
 		commitInfoHash = sha256.Sum256(append(append([]byte("utb-envelope"), mark...), commitInfoHash[:]...))
 	} else if vote.UTB != nil {
-		return nil, fmt.Errorf("%w: endorsement outside the version 3 envelope from %q", votesig.ErrEnvelope, vote.Author)
+		return nil, fmt.Errorf("%w: endorsement outside the endorsement envelope from %q", votesig.ErrEnvelope, vote.Author)
 	}
 
 	// has the author already voted in this round?
@@ -132,9 +132,9 @@ func (v *VoteRegister) InsertVote(vote *abdrc.VoteMsg, quorumInfo QuorumInfo) (*
 			voteInfo:   vote.VoteInfo,
 			signatures: make(map[string]hex.Bytes),
 		}
-		if vote.Envelope == votesig.EnvelopeUTB {
+		if votesig.IsEnvelopeUTB(vote.Envelope) {
 			g := v.hashToSignatures[commitInfoHash]
-			g.envelope = votesig.EnvelopeUTB
+			g.envelope = vote.Envelope
 			if vote.UTB != nil {
 				g.utbUnsigned, g.utbSignature = bytes.Clone(vote.UTB.Unsigned), make(map[string]hex.Bytes)
 			}
@@ -166,8 +166,8 @@ func (v *VoteRegister) InsertVote(vote *abdrc.VoteMsg, quorumInfo QuorumInfo) (*
 			// the certificate is made of the two signature maps of the one set of voters; the seal map is the only one a UC takes
 			qc.Scheme, qc.SealSignatures = votesig.SchemeDomainBound, quorum.sealSignatures
 		}
-		if quorum.envelope == votesig.EnvelopeUTB {
-			qc.Envelope = votesig.EnvelopeUTB
+		if votesig.IsEnvelopeUTB(quorum.envelope) {
+			qc.Envelope = quorum.envelope
 			if quorum.utbSignature != nil {
 				qc.UTB = &drctypes.UTBCertificate{Unsigned: bytes.Clone(quorum.utbUnsigned), Signatures: quorum.utbSignature}
 			}

@@ -10,6 +10,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -49,7 +50,7 @@ func checkPendingAcknowledgement(t *testing.T, rebind bool) {
 	f.useRealOrchestration(t)
 	f.installShard(t, f.current, func(si *ShardInfo) {
 		si.IR.BlockHash = bytes.Clone(f.parent)
-		si.Fees["ev-a"] = 7
+		si.Fees[nodeid.Named("ev-a")] = 7
 		var err error
 		si.TR.FeeHash, err = si.feeHash(crypto.SHA256)
 		require.NoError(t, err)
@@ -68,7 +69,7 @@ func checkPendingAcknowledgement(t *testing.T, rebind bool) {
 	require.NoError(t, err)
 	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	f.addSuccessorBlock(t, s, 7, anchorBlock)
+	f.addSuccessorBlock(t, s, h.genesis.Start, anchorBlock)
 
 	genesisAnchor, err := NewRequestAnchor(f.current, crypto.SHA256, 1, f.predecessor, fxVersion)
 	require.NoError(t, err)
@@ -100,14 +101,14 @@ func checkPendingAcknowledgement(t *testing.T, rebind bool) {
 		require.NoError(t, err)
 	}
 
-	e := mustBlock(t, s, 7)
+	e := mustBlock(t, s, h.genesis.Start)
 	pending := e.ShardState.States[f.shard]
 	require.NotEqual(t, pending.TR.Epoch, pending.IR.Epoch, "installed by block execution, acknowledgement withheld")
 	require.EqualValues(t, 0, pending.LastCR.Technical.Epoch, "the parent's last certified record is the predecessor epoch's")
 
 	// 1. timeouts while the predecessor's record is the last certified one: each is another round of the same installed assignment
 	var seen [][]byte
-	for round := uint64(8); round <= 9; round++ {
+	for round := h.genesis.Start + 1; round <= h.genesis.Start+2; round++ {
 		child, err := add(e, timeout(e, round))
 		require.NoError(t, err, "round %d", round)
 		si := child.ShardState.States[f.shard]
@@ -121,7 +122,7 @@ func checkPendingAcknowledgement(t *testing.T, rebind bool) {
 	// 2. a generated repeat UC leaves the successor epoch's record: the next timeout resolves through the certified-record branch
 	commitAndCertify(e)
 	require.EqualValues(t, pending.TR.Epoch, e.ShardState.States[f.shard].LastCR.Technical.Epoch)
-	e2, err := add(e, timeout(e, 20))
+	e2, err := add(e, timeout(e, h.genesis.Start+13))
 	require.NoError(t, err)
 	require.Contains(t, e2.ShardState.Changed, f.shard)
 
@@ -165,8 +166,8 @@ func checkPendingAcknowledgement(t *testing.T, rebind bool) {
 	// 4. follower: a reopened store executes the same blocks to the same roots
 	reopened, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	r7 := mustBlock(t, reopened, 7)
-	again, err := r7.Extend(timeout(r7, 8), verifier(), f.orch, crypto.SHA256, logger.New(t))
+	r7 := mustBlock(t, reopened, h.genesis.Start)
+	again, err := r7.Extend(timeout(r7, h.genesis.Start+1), verifier(), f.orch, crypto.SHA256, logger.New(t))
 	require.NoError(t, err)
 	require.Equal(t, seen[0], []byte(again.RootHash))
 }

@@ -29,3 +29,13 @@ func TestRootNodeRunChecksTheTargetBlockIntervalAtEntry(t *testing.T) {
 	}
 	require.Equal(t, "450ms", rootNodeRunCmd(&baseFlags{}).Flags().Lookup("target-block-interval").DefValue)
 }
+
+// TestTheB1RegistryFlagIsAcceptedAndHasNoEffect: deployments still pass it. The registry's member ceiling follows from the chain's EVM shard
+// configuration (#1495), so a root with the flag and one without it judge every block alike; it needs no other flag either.
+func TestTheB1RegistryFlagIsAcceptedAndHasNoEffect(t *testing.T) {
+	cmd := rootNodeRunCmd(&baseFlags{})
+	require.NotEmpty(t, cmd.Flags().Lookup("b1-registry").Deprecated)
+	cmd.SetArgs([]string{"--b1-registry", "--operator-allowed-sources=banana"})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	require.ErrorContains(t, cmd.Execute(), "operator-allowed-sources", "the flag passed")
+}

@@ -1397,11 +1397,23 @@ def check_activated_conf(conf, info):
                                               '`ubft-validator recover --yes` again to prepare another slot.') from error
 
 
-STOP_CONTAINERS = ('The bond is claimed and this identity has left: its node and authority containers can be stopped now '
+STOP_CONTAINERS = ('This identity has left and the next committee no longer needs its node: its node and authority containers can be stopped now '
                    '(`docker stop <node> <authority>`). Keep the volume while you still want its keys and logs.')
 
 
+def check_stop():
+    """Say that the containers can be stopped, when the next committee has installed and serves the package it installed from (#1493)."""
+    if subprocess.run(['ubft', 'validator', 'exit', '--check-stop', '--root-rpc', ROOT, '--execution', EXECUTION], cwd=HOME, stdin=subprocess.DEVNULL,
+                      timeout=120, check=False).returncode != 0:
+        raise RuntimeError('keep the node and authority containers running, and repeat `ubft-validator exit --check-stop` later')
+    print(STOP_CONTAINERS, flush=True)
+
+
 def leave(a, _pins):
+    if a.check_stop:
+        if a.claim:
+            raise ValueError('exit --claim runs the check of exit --check-stop itself')
+        return check_stop()
     if not a.yes:
         raise ValueError('confirm retirement with exit --yes, or claim after maturity with exit --claim --yes')
     action = 'claim' if a.claim else 'exit'
@@ -1418,7 +1430,8 @@ def leave(a, _pins):
         raise RuntimeError(f'ubft validator {action} ' + ('timed out' if rc == 'timeout' else f'exited with status {rc}') +
                            f'; its output is in {path}')
     if a.claim:
-        print(STOP_CONTAINERS, flush=True)
+        print('The bond is claimed.', flush=True)
+        check_stop()
 
 
 LEAVE_TIMEOUT = 1800
@@ -1475,6 +1488,7 @@ def main():
     p.add_argument('--shard-epoch', type=int, help='override the successor shard epoch hint')
     p.add_argument('--yes', action='store_true')
     p.add_argument('--claim', action='store_true')
+    p.add_argument('--check-stop', action='store_true', help='with exit: only check that the containers can be stopped')
     p.add_argument('--member-id', type=int)
     a = p.parse_args()
     pins = read(LOCK)

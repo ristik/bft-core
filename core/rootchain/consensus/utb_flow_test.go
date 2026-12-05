@@ -16,6 +16,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
+	"github.com/unicitynetwork/bft-core/core/trustbase/entry"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 )
 
@@ -86,6 +87,22 @@ func TestHandoffCommittingRoundEndToEnd(t *testing.T) {
 
 	binding := storage.NewUTBBinding(store.SigningConfig, func(*drctypes.RoundInfo, uint64) ([]byte, error) { return entry, nil })
 	require.NoError(t, binding(qc))
+
+	// Audit all issued shares, including the fourth vote outside the QC.
+	committedEntry, err := utbentry.Decode(qc.UTB.Unsigned)
+	require.NoError(t, err)
+	predecessor := [32]byte(committedEntry.PreviousEntryID)
+	committed := utbEndorsementClaim{predecessor: predecessor, entry: qc.UTB.EntryID()}
+	issued := make([]utbEndorsementObservation, 0, len(votes))
+	for _, vote := range votes {
+		_, err := q.VerifySignature(vote.UTB.Unsigned, vote.UTB.Signature, vote.Author)
+		require.NoError(t, err)
+		endorsed, err := utbentry.Decode(vote.UTB.Unsigned)
+		require.NoError(t, err)
+		claim := utbEndorsementClaim{predecessor: [32]byte(endorsed.PreviousEntryID), entry: vote.UTB.EntryID()}
+		issued = append(issued, utbEndorsementObservation{claim: claim, author: vote.Author})
+	}
+	require.NoError(t, checkUTBEndorsementHistory(map[[32]byte][]*types.NodeInfo{predecessor: q.GetRootNodes()}, issued, map[utbEndorsementClaim]struct{}{committed: {}}))
 
 	t.Run("another entry than the executed state implies", func(t *testing.T) {
 		other := storage.NewUTBBinding(store.SigningConfig, func(*drctypes.RoundInfo, uint64) ([]byte, error) { return unsignedEntry(t, 0x44), nil })

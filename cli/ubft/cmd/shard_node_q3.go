@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
@@ -185,12 +187,15 @@ func (i *shardQ3Installer) check(ctx context.Context, entry q3format.Entry, proo
 	if err != nil {
 		return checkedShardEpoch{}, err
 	}
-	rec, err := handoff.VerifyOldCommitProofSigning(proof, old, oldSigning)
+	rec, _, err := handoff.VerifyActivationProof(proof, old, oldSigning)
 	if err != nil || !bytes.Equal(rec.RecordID[:], verifiedRecord.RecordID) {
 		return checkedShardEpoch{}, fmt.Errorf("%w: the proof is not the one that activated epoch %d", ErrQ3ShardEpoch, newEpoch)
 	}
 	target, err := handoffdelivery.VerifySnapshot(proof, rec, head, i.Partition, i.Shard, activeConf)
 	if err != nil {
+		return checkedShardEpoch{}, err
+	}
+	if err := i.checkShardCertificate(ctx, target, oldEpoch); err != nil {
 		return checkedShardEpoch{}, err
 	}
 	if err := authenticateQ3Candidate(entry, proof.Record, candidate); err != nil {
@@ -433,6 +438,11 @@ func (s *shardQ3Staging) checkStaged(body q3format.BodyV3, digest [32]byte, req 
 			return fmt.Errorf("%w: the successor assignment does not name this node (%s)", ErrQ3StageBody, s.self)
 		}
 	}
+	if body.Config.Derived() {
+		if _, err := q3format.SuccessorRoster(body, req.Attempt, digest, req.Preimage); err != nil {
+			return errors.Join(ErrQ3StageBody, err)
+		}
+	}
 	return nil
 }
 
@@ -464,4 +474,51 @@ func (s *shardQ3Staging) register(mux *http.ServeMux) {
 		}
 		return struct{}{}, nil
 	}))
+}
+
+// checkShardCertificate is #1511's rule on a shard node for its own shard's last certificate in a checkpoint, which the node finalizes its
+// frozen block with (Terminal): it certifies the input record the checkpoint holds, names the technical record the checkpoint holds, is of this
+// shard under one of the configurations the node has installed, and is signed by the root epoch that issued it, at the latest the checkpoint's.
+// The state root the old committee signed covers none of it.
+func (i *shardQ3Installer) checkShardCertificate(ctx context.Context, target abdrc.ShardInfo, epoch uint64) error {
+	refuse := func(why string, err error) error {
+		return errors.Join(fmt.Errorf("%w: the shard's last certificate in the checkpoint %s", handoffdelivery.ErrBundle, why), err)
+	}
+	uc, tr := target.UC, target.TR
+	if uc == nil || tr == nil || uc.UnicitySeal == nil || uc.UnicityTreeCertificate == nil || target.IR == nil {
+		return refuse("is incomplete", ErrHandoffTerminalCertificate)
+	}
+	if uc.UnicityTreeCertificate.Partition != i.Partition || !uc.ShardTreeCertificate.Shard.Equal(i.Shard) {
+		return refuse("is of another shard", nil)
+	}
+	known := false
+	for _, conf := range i.confByEpoch {
+		known = known || bytes.Equal(conf, uc.ShardConfHash)
+	}
+	if !known {
+		return refuse("names a configuration this node has not installed", nil)
+	}
+	trHash, err := tr.Hash()
+	if err != nil || !bytes.Equal(trHash, uc.TRHash) {
+		return refuse("does not name its technical record", err)
+	}
+	if eq, err := types.EqualIR(uc.InputRecord, target.IR); err != nil || !eq {
+		return refuse("certifies another input record", err)
+	}
+	if tr.Round != target.IRTR.Round || tr.Epoch != target.IRTR.Epoch || tr.Leader != target.IRTR.Leader ||
+		!bytes.Equal(tr.StatHash, target.IRTR.StatHash) || !bytes.Equal(tr.FeeHash, target.IRTR.FeeHash) {
+		return refuse("carries another technical record than the checkpoint", nil)
+	}
+	issued := uc.GetRootEpoch()
+	if issued > epoch {
+		return refuse(fmt.Sprintf("is of epoch %d, the checkpoint of %d", issued, epoch), nil)
+	}
+	tb, err := i.Trust(ctx, issued)
+	if err != nil {
+		return refuse(fmt.Sprintf("is of epoch %d, whose trust base is unavailable", issued), err)
+	}
+	if err := uc.Verify(quorumweight.Checked(tb), crypto.SHA256, i.Partition, i.Shard, uc.ShardConfHash); err != nil {
+		return refuse("does not verify", err)
+	}
+	return nil
 }

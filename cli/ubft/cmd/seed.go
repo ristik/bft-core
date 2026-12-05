@@ -28,6 +28,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/evm/archive/seed"
@@ -228,7 +229,7 @@ func (f *seedPinFlags) pins() (seed.Pins, error) {
 
 func seedFetchCmd() *cobra.Command {
 	var from []string
-	var out, trustBase string
+	var out, trustBase, configID string
 	var minSources int
 	var maxCheckpointBytes int64
 	var excluded []string
@@ -253,7 +254,7 @@ func seedFetchCmd() *cobra.Command {
 				if len(from) != 1 || minSources != 1 || fetchReplace {
 					return errors.New("--checkpoint needs one catalog URL and a stable destination without --replace")
 				}
-				opt, err := checkpointOptions(pins, trustBase, maxCheckpointBytes)
+				opt, err := checkpointOptions(pins, trustBase, maxCheckpointBytes, configID)
 				if err != nil {
 					return err
 				}
@@ -263,7 +264,7 @@ func seedFetchCmd() *cobra.Command {
 				ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt)
 				defer cancel()
 				opt.CheckSelection = func(v *seed.VerifiedCheckpoint, previousHeight uint64) error {
-					return policy.check(ctx, cmd.ErrOrStderr(), v, previousHeight)
+					return policy.check(ctx, cmd.ErrOrStderr(), v, previousHeight, time.Now())
 				}
 				got, err := seed.FetchCheckpoint(ctx, from[0], out, opt)
 				if err != nil {
@@ -296,6 +297,7 @@ func seedFetchCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&fetchReplace, "replace", false, "replace an existing --out directory (an atomic exchange on Linux; elsewhere the replacement is refused and nothing is changed: remove the directory first)")
 	cmd.Flags().BoolVar(&checkpoint, "checkpoint", false, "select a certified execution checkpoint from a static catalog and resume verified files")
 	cmd.Flags().StringVar(&trustBase, "trust-base", "", "local genesis trust base (required with --checkpoint)")
+	cmd.Flags().StringVar(&configID, "utb-protocol-config-id", "", "with --checkpoint: "+checkpointProtocolPinUsage)
 	cmd.Flags().Int64Var(&maxCheckpointBytes, "max-checkpoint-bytes", 0, "maximum checkpoint download bytes (default 64 GiB)")
 	cmd.Flags().BoolVar(&newCheckpoint, "new-checkpoint", false, "discard the seed at --out and its partial download, then choose the newest verified checkpoint")
 	cmd.Flags().StringArrayVar(&excluded, "exclude-checkpoint", nil, "skip a refused checkpoint manifest digest when selecting from the catalog (repeat for more)")
@@ -393,8 +395,10 @@ func seedRestorePinCmd() *cobra.Command {
 	var dir, trustBase, outPrefix string
 	var bundles []string
 	var noUTB, checkpoint, asJSON bool
+	var configID string
 	var pf seedPinFlags
 	var af baseAdmissionFlags
+	var pinPolicy checkpointFetchPolicy
 	cmd := &cobra.Command{Use: "restore-pin", Short: "Verify a seed against this node's shard configuration and stage the restore pin (tip UC, TR and trust BodyID) without touching any validator state",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if pf.shardConf == "" {
@@ -416,12 +420,15 @@ func seedRestorePinCmd() *cobra.Command {
 				if noUTB || len(bundles) != 0 {
 					return errors.New("--checkpoint uses the seed's own verified activation bundles and requires UTB")
 				}
-				opt, err := checkpointOptions(pins, trustBase, 0)
+				opt, err := checkpointOptions(pins, trustBase, 0, configID)
 				if err != nil {
 					return err
 				}
 				verified, err = seed.ReadCheckpointPin(dir, opt)
 				if err != nil {
+					return err
+				}
+				if err := pinPolicy.checkSeedPinConfirmation(cmd.ErrOrStderr(), verified, time.Now()); err != nil {
 					return err
 				}
 				rp = verified.Pin
@@ -442,7 +449,13 @@ func seedRestorePinCmd() *cobra.Command {
 					}
 					raws = append(raws, raw)
 				}
-				rp, err = seed.ResolveRestorePin(v, genesis, !noUTB, raws, pins.ShardConf)
+				var protocol q3format.ProtocolConfig // a UTB deployment without a pin: the activation bundles name the tuple
+				if noUTB || configID != "" {
+					if protocol, err = pinnedProtocol(genesis, !noUTB, true, configID); err != nil {
+						return err
+					}
+				}
+				rp, err = seed.ResolveRestorePin(v, genesis, protocol, raws, pins.ShardConf)
 				if err != nil {
 					return err
 				}
@@ -450,7 +463,7 @@ func seedRestorePinCmd() *cobra.Command {
 			ucPath, trPath := outPrefix+".uc.cbor", outPrefix+".tr.cbor"
 			staged := map[string][]byte{ucPath: rp.UC, trPath: rp.TR}
 			if af.evidence != "" { // checked before any file is written
-				if staged[outPrefix+".admission.json"], err = af.admission(cmd.Context(), rp, v.UC, genesis, !noUTB, raws, pins.ShardConf); err != nil {
+				if staged[outPrefix+".admission.json"], err = af.admission(cmd.Context(), rp, v.UC, genesis, raws, pins.ShardConf); err != nil {
 					return err
 				}
 			}
@@ -503,10 +516,12 @@ func seedRestorePinCmd() *cobra.Command {
 	cmd.Flags().StringVar(&dir, "dir", "seed", "the seed directory")
 	pf.add(cmd)
 	af.add(cmd)
+	pinPolicy.addPinFlags(cmd)
 	cmd.Flags().StringVar(&trustBase, "trust-base", "", "the genesis (epoch 1) trust base file")
 	cmd.Flags().StringArrayVar(&bundles, "bundle", nil, "a root activation bundle file (q3/bundle encoding), repeated in epoch order: epochs 2 through the checkpoint's")
 	cmd.Flags().StringVar(&outPrefix, "out", "", "prefix of the staged files: <out>.uc.cbor and <out>.tr.cbor, and <out>.admission.json with --base-evidence (created exclusively)")
 	cmd.Flags().BoolVar(&noUTB, "no-utb", false, "the deployment is not a UTB one")
+	cmd.Flags().StringVar(&configID, "utb-protocol-config-id", "", utbProtocolPinUsage)
 	cmd.Flags().BoolVar(&checkpoint, "checkpoint", false, "verify the format 2 pin and activation bundles from the checkpoint seed")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the verified format 2 pin as JSON")
 	_ = cmd.MarkFlagRequired("trust-base")

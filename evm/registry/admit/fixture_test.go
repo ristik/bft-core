@@ -19,6 +19,7 @@ import (
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -105,7 +106,7 @@ func newWorld(t *testing.T) *world {
 	w.r = vrschema.Keccak([]byte("result R"))
 	w.snap, w.pol = vrschema.Keccak([]byte("snapshot")), vrschema.Keccak([]byte("policy"))
 	for i := uint64(1); i <= 5; i++ {
-		w.members[i] = member{id: i, root: "r" + string(rune('0'+i)), evm: string(rune('a' + i - 1)), rk: mkKey(t, byte(i)), ek: mkKey(t, byte(20+i))}
+		w.members[i] = member{id: i, root: nodeid.Named("r" + string(rune('0'+i))), evm: nodeid.Named(string(rune('a' + i - 1))), rk: mkKey(t, byte(i)), ek: mkKey(t, byte(20+i))}
 	}
 	var infos []*types.NodeInfo
 	for i := uint64(1); i <= 4; i++ {

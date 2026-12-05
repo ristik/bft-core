@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"time"
 
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rlp"
@@ -87,19 +88,20 @@ type OperatorStatus struct {
 	CurrentRootEpoch uint64 `json:"currentRootEpoch"`
 	// StartedFrom is how this node's history began, from its durable journal. HistoryFrom is the first block it holds a certified record
 	// of; FollowOnly says that it never votes, also when the shard configuration names it.
-	StartedFrom       string           `json:"startedFrom"`
-	HistoryFrom       uint64           `json:"historyFrom"`
-	FollowOnly        bool             `json:"followOnly"`
-	ActivatedHandoffs []uint64         `json:"activatedHandoffs"`
-	Journal           JournalUsage     `json:"journal"`
-	CertifiedTip      *BlockPin        `json:"certifiedTip,omitempty"`
-	PruneFrontier     *BlockPin        `json:"pruneFrontier,omitempty"`
-	RestoreBase       *BlockPin        `json:"restoreBase,omitempty"`
-	LatestLocalV2     *BlockPin        `json:"latestLocalV2Archive,omitempty"`
-	Replicas          []ReplicaReport  `json:"replicas"`
-	Archive           ArchiveHealth    `json:"archive"`
-	Authority         *AuthorityReport `json:"authority,omitempty"`
-	Policy            *PolicyReport    `json:"archivePolicy,omitempty"`
+	StartedFrom       string              `json:"startedFrom"`
+	HistoryFrom       uint64              `json:"historyFrom"`
+	FollowOnly        bool                `json:"followOnly"`
+	ActivatedHandoffs []uint64            `json:"activatedHandoffs"`
+	Journal           JournalUsage        `json:"journal"`
+	CertifiedTip      *BlockPin           `json:"certifiedTip,omitempty"`
+	PruneFrontier     *BlockPin           `json:"pruneFrontier,omitempty"`
+	RestoreBase       *BlockPin           `json:"restoreBase,omitempty"`
+	LatestLocalV2     *BlockPin           `json:"latestLocalV2Archive,omitempty"`
+	Replicas          []ReplicaReport     `json:"replicas"`
+	Archive           ArchiveHealth       `json:"archive"`
+	Authority         *AuthorityReport    `json:"authority,omitempty"`
+	Policy            *PolicyReport       `json:"archivePolicy,omitempty"`
+	ArchiveAudit      *ArchiveAuditStatus `json:"archiveAudit,omitempty"`
 }
 
 // PolicyReport is the archive replica policy in force and its migration (bft-core#1030). A retired machine that is a retained holder
@@ -165,6 +167,14 @@ func ReadOperatorStatus(ctx context.Context, journal *configuredprogress.Store, 
 	out.Journal = JournalUsage{CandidatesUsed: len(image.Candidates), CandidatesCap: limits.Candidates,
 		ObservationsUsed: len(image.Observations), ObservationsCap: limits.Observations,
 		BytesUsed: image.Bytes, BytesCap: limits.Bytes}
+	var auditFrontier configuredprogress.FrontierSnapshot
+	if image.Frontier != nil {
+		auditFrontier = *image.Frontier
+	}
+	out.ArchiveAudit, err = archiveAuditStatus(ctx, journal, auditFrontier, journalContext, limits, time.Now())
+	if err != nil {
+		out.ArchiveAudit = &ArchiveAuditStatus{Error: err.Error()}
+	}
 	if image.Frontier != nil && image.Frontier.Anchor != nil {
 		a := image.Frontier.Anchor
 		out.PruneFrontier = &BlockPin{Height: a.Height, Hash: fmt.Sprintf("0x%x", a.Subject.BlockHash),

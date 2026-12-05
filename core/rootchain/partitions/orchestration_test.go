@@ -583,3 +583,48 @@ func TestShardConfigByHashResolvesTheWholeHistory(t *testing.T) {
 	_, err = o.ShardConfigByHash(1, types.ShardID{}, h512, crypto.SHA256)
 	require.Error(t, err, "a hash under another algorithm names nothing")
 }
+
+// #1511 ruling 5: the executor previews a handoff's installation over the block that orders it. The preview has every check of the
+// installation and writes nothing.
+func TestPreviewDerivedShardConfigsWritesNothing(t *testing.T) {
+	o, err := NewOrchestration(5, filepath.Join(t.TempDir(), "orchestration.db"), logger.New(t))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = o.Close() })
+	o.EnableHandoffProfile()
+	evm := createShardConf(t, 8, types.ShardID{}, 1)
+	evm.PartitionTypeID = epochtrust.EVMPartitionTypeID
+	agg := createShardConf(t, 9, types.ShardID{}, 1)
+	require.NoError(t, o.InitGenesisShardConfigs(evm, agg))
+	provenance, err := testProvenance(t).Bytes()
+	require.NoError(t, err)
+	evmNext := *evm
+	evmNext.Epoch, evmNext.EpochStart = 1, 7
+	evmNext.Validators = createShardConf(t, 8, types.ShardID{}, 7).Validators
+	key := types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}
+
+	at, err := o.PreviewDerivedShardConfigs([]*types.PartitionDescriptionRecord{&evmNext}, provenance, 7)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, at[key].Epoch, "the previewed set has the derived configuration")
+	require.EqualValues(t, 0, at[types.PartitionShardID{PartitionID: 9, ShardID: types.ShardID{}.Key()}].Epoch)
+	before, err := o.PreviewDerivedShardConfigs([]*types.PartitionDescriptionRecord{&evmNext}, provenance, 6)
+	require.NoError(t, err)
+	require.EqualValues(t, 0, before[key].Epoch, "not before its activation round")
+	now, err := o.ShardConfigs(7)
+	require.NoError(t, err)
+	require.EqualValues(t, 0, now[key].Epoch, "nothing was written")
+	chain, err := o.DerivedChain(8, types.ShardID{}, 0)
+	require.NoError(t, err)
+	require.Empty(t, chain, "nothing was indexed")
+
+	gap := evmNext
+	gap.Epoch = 5
+	_, err = o.PreviewDerivedShardConfigs([]*types.PartitionDescriptionRecord{&gap}, provenance, 7)
+	require.ErrorIs(t, err, ErrDerivedConflict, "what the installation refuses")
+	_, err = o.PreviewDerivedShardConfigs([]*types.PartitionDescriptionRecord{&evmNext}, nil, 7)
+	require.ErrorIs(t, err, ErrDerivedConflict, "a configuration without provenance")
+
+	require.NoError(t, o.InstallDerivedShardConfigs([]*types.PartitionDescriptionRecord{&evmNext}, provenance))
+	again, err := o.PreviewDerivedShardConfigs([]*types.PartitionDescriptionRecord{&evmNext}, provenance, 7)
+	require.NoError(t, err, "a replay after the installation")
+	require.EqualValues(t, 1, again[key].Epoch)
+}

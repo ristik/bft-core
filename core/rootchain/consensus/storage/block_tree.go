@@ -761,7 +761,7 @@ func (bt *BlockTree) HandoffCheckpoint() (*rcnet.CommittedBlock, *basetypes.Unic
 	root := bt.root.data
 	record, ok := committedRecord(root)
 	if !ok {
-		return nil, nil, handoffstate.OrderedHandoffRecord{}, ErrHandoffRecord
+		return nil, nil, handoffstate.OrderedHandoffRecord{}, ErrNoHandoffCheckpoint
 	}
 	// An installed epoch anchor is a synthetic root without a commit certificate (the install clears it): the stored canonical checkpoint is
 	// still the handoff's, and is what a root serves after its own install restart. Only the fallback below needs the root's certificate.
@@ -781,7 +781,7 @@ func (bt *BlockTree) HandoffCheckpoint() (*rcnet.CommittedBlock, *basetypes.Unic
 			}
 			return stored.Block, stored.Path, record, nil
 		}
-		return nil, nil, handoffstate.OrderedHandoffRecord{}, fmt.Errorf("%w: this root holds no canonical checkpoint for the handoff into epoch %d", ErrHandoffRecord, record.Epoch+1)
+		return nil, nil, handoffstate.OrderedHandoffRecord{}, fmt.Errorf("%w: this root holds no canonical checkpoint for the handoff into epoch %d", ErrNoHandoffCheckpoint, record.Epoch+1)
 	}
 	if root.CommitQc == nil {
 		return nil, nil, handoffstate.OrderedHandoffRecord{}, ErrHandoffRecord

@@ -580,14 +580,20 @@ func ownerAction(cmd *cobra.Command, f *txFlags, choose func(id uint64, state ui
 
 func validatorExitCmd(base *baseFlags) *cobra.Command {
 	f := &txFlags{validatorFlags: validatorFlags{baseFlags: base}}
+	var check bool
+	var root, execution string
 	cmd := &cobra.Command{
 		Use:   "exit",
 		Short: "Leave the committee (PoaElection.requestExit), or withdraw an application not yet admitted (withdrawApplication)",
 		Long: `The voluntary exit: an Active validator requests its exit; the Foundation multisig confirms it (ModuleAction ConfirmExit), and the
-validator leaves at a later boundary. Keep the nodes running until status shows Exited. An application that is not admitted yet is
+validator leaves at a later boundary. Keep the nodes running until status shows Exited and exit --check-stop succeeds: the next committee
+may still need this root's package. The check sends no transaction. An application that is not admitted yet is
 withdrawn instead. Other states cannot be left by the owner: an Admitted, Joining or Parked validator leaves through the Foundation
 (ModuleAction Remove).`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if check {
+				return checkStop(cmd, strings.TrimRight(root, "/"), execution)
+			}
 			return ownerAction(cmd, f, func(id uint64, state uint8) (string, string, error) {
 				switch state {
 				case vrclient.PoaActive:
@@ -608,6 +614,9 @@ withdrawn instead. Other states cannot be left by the owner: an Admitted, Joinin
 		},
 	}
 	f.add(cmd)
+	cmd.Flags().BoolVar(&check, "check-stop", false, "send nothing: check that this validator has left and the next committee no longer needs its nodes; needs --root-rpc and --execution")
+	cmd.Flags().StringVar(&root, "root-rpc", "", "with --check-stop: this validator's own root RPC")
+	cmd.Flags().StringVar(&execution, "execution", "", "with --check-stop: this validator's own execution RPC")
 	return cmd
 }
 

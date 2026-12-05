@@ -31,6 +31,10 @@ func (f *fakeHandoffState) HandoffCommittedAt(round, epoch uint64, rootHash []by
 	return f.record, f.ok, f.err
 }
 
+func (f *fakeHandoffState) FinalHandoff(*drctypes.BlockData) (handoffstate.OrderedHandoffRecord, bool, error) {
+	return f.record, f.ok, f.err
+}
+
 func (f *fakeHandoffState) HandoffBody(id []byte) ([]byte, error) {
 	b, ok := f.bodies[string(id)]
 	if !ok {
@@ -105,6 +109,15 @@ func TestUTBSuccessorDerivesTheSameEntryFromV2AndQ3Bodies(t *testing.T) {
 	require.EqualValues(t, activation, e.EpochStart, "the record's actual activation round")
 	gid, _ := genesis.EntryID()
 	require.Equal(t, gid[:], []byte(e.PreviousEntryID))
+
+	final, err := UTBSuccessor{State: mk(id3, v3.Encode()), Previous: prev}.FinalEntry(&drctypes.BlockData{Round: 9, Epoch: 1})
+	require.NoError(t, err)
+	require.Equal(t, a, final, "the two endorsement rules sign the same entry: it holds nothing of the round that endorses it")
+	none, err := UTBSuccessor{State: &fakeHandoffState{}, Previous: prev}.FinalEntry(&drctypes.BlockData{Round: 9, Epoch: 1})
+	require.NoError(t, err)
+	require.Nil(t, none)
+	_, err = UTBSuccessor{State: &fakeHandoffState{err: errors.New("no such block")}, Previous: prev}.FinalEntry(&drctypes.BlockData{Round: 9, Epoch: 1})
+	require.Error(t, err)
 
 	t.Run("no outgoing handoff of this epoch", func(t *testing.T) {
 		none := &fakeHandoffState{ok: false}

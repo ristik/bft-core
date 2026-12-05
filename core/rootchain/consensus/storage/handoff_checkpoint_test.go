@@ -52,9 +52,9 @@ func newCommittedHandoff(t *testing.T, later int, beforeCommit ...func(BoltDB)) 
 	body, frozen := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
 	tr, err := s.tree().Root().ShardState.States[types.PartitionShardID{PartitionID: 8, ShardID: (types.ShardID{}).Key()}].TR.Hash()
 	require.NoError(t, err)
-	addProfileBlock(t, s, 2, [][]byte{record("prepare", 2, 7, zero, body, zero)})
-	addProfileBlock(t, s, 3, [][]byte{record("freeze", 3, 7, frozen, body, zero)})
-	addProfileBlock(t, s, 4, [][]byte{record("commit", 4, 7, frozen, body, tr)})
+	addProfileBlock(t, s, 2, [][]byte{record("prepare", 2, profileActivationRound, zero, body, zero)})
+	addProfileBlock(t, s, 3, [][]byte{record("freeze", 3, profileActivationRound, frozen, body, zero)})
+	addProfileBlock(t, s, 4, [][]byte{record("commit", 4, profileActivationRound, frozen, body, tr)})
 	for r := uint64(5); r < uint64(5+later); r++ {
 		addProfileBlock(t, s, r, nil)
 	}
@@ -123,6 +123,7 @@ func TestAStoredCheckpointOfAnotherRecordOrGarbageIsRefused(t *testing.T) {
 			h := newCommittedHandoff(t, 1, func(db BoltDB) { require.NoError(t, db.StoreHandoffCheckpoint(2, stored)) })
 			_, _, _, err := h.s.HandoffCheckpoint()
 			require.ErrorIs(t, err, ErrHandoffRecord)
+			require.NotErrorIs(t, err, ErrNoHandoffCheckpoint, "damage is not absence")
 		})
 	}
 }
@@ -142,9 +143,9 @@ func TestWithoutAStoredCheckpointTheCurrentCommittedRootIsServed(t *testing.T) {
 	body, frozen := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
 	tr, err := s.tree().Root().ShardState.States[types.PartitionShardID{PartitionID: 8, ShardID: (types.ShardID{}).Key()}].TR.Hash()
 	require.NoError(t, err)
-	addProfileBlock(t, s, 2, [][]byte{record("prepare", 2, 7, zero, body, zero)})
-	addProfileBlock(t, s, 3, [][]byte{record("freeze", 3, 7, frozen, body, zero)})
-	addProfileBlock(t, s, 4, [][]byte{record("commit", 4, 7, frozen, body, tr)})
+	addProfileBlock(t, s, 2, [][]byte{record("prepare", 2, profileActivationRound, zero, body, zero)})
+	addProfileBlock(t, s, 3, [][]byte{record("freeze", 3, profileActivationRound, frozen, body, zero)})
+	addProfileBlock(t, s, 4, [][]byte{record("commit", 4, profileActivationRound, frozen, body, tr)})
 	addProfileBlock(t, s, 5, nil)
 	commitRound(t, s, 4)
 	commitRound(t, s, 5)
@@ -237,7 +238,7 @@ func TestARootRecoveredPastTheCarrierRefusesToServeTheCheckpoint(t *testing.T) {
 	recovered := recoverFrom(t, donor)
 	require.EqualValues(t, 6, recovered.tree().Root().GetRound())
 	_, _, _, err := recovered.HandoffCheckpoint()
-	require.ErrorIs(t, err, ErrHandoffRecord)
+	require.ErrorIs(t, err, ErrNoHandoffCheckpoint)
 	// while a root that committed it serves it
 	require.NotEmpty(t, checkpointBytes(t, donor.s))
 }

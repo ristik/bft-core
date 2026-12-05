@@ -196,6 +196,9 @@ func (x *ConsensusManager) checkEpochBundle(incoming handoffdelivery.Bundle) (ch
 	if err != nil {
 		return checkedEpochBundle{}, fmt.Errorf("old root trust lineage: %w", err)
 	}
+	if oldSigning.UTBFinal {
+		return checkedEpochBundle{}, fmt.Errorf("old handoff commit proof: %w", handoff.ErrFinalNeedsV3)
+	}
 	verified, err := handoff.VerifyOldCommitProofSigning(proof, old, oldSigning)
 	if err != nil {
 		return checkedEpochBundle{}, fmt.Errorf("old handoff commit proof: %w", err)
@@ -234,29 +237,24 @@ func (x *ConsensusManager) checkEpochBundle(incoming handoffdelivery.Bundle) (ch
 	if _, err := verifyHandoffBundle(x.trustBaseStore, bundle, old, first.Partition, first.Shard, first.ShardConfHash); err != nil {
 		return checkedEpochBundle{}, err
 	}
-	if err := checkCheckpointTime(head); err != nil {
-		return checkedEpochBundle{}, err
-	}
-	if err := checkLastResponses(head); err != nil {
+	if err := CheckHandoffCheckpoint(proof, verified, head, x.orchestration, x.trustBaseStore.GetByEpoch); err != nil {
 		return checkedEpochBundle{}, err
 	}
 	return checkedEpochBundle{old: old, oldSigning: oldSigning, v: v, g: g, projected: projected, bodyID: bodyID,
 		interval: interval, bundle: bundle}, nil
 }
 
-// checkCheckpointTime requires the block of a verified checkpoint to carry the time its commit certificate's seal does, the rule root recovery
-// has for a committed head (abdrc.StateMsg). The committed state root does not cover the block's time, and the epoch anchor takes it over: the
-// first block of the new epoch must not be earlier.
-func checkCheckpointTime(head *abdrc.CommittedBlock) error {
-	if block, sealed := head.Block.Timestamp, head.CommitQc.LedgerCommitInfo.Timestamp; block != sealed {
-		return fmt.Errorf("%w: the checkpoint block's time is %d, its commit certificate's %d", handoffdelivery.ErrBundle, block, sealed)
-	}
-	return nil
+// checkCheckpointTime requires the block of a verified checkpoint to carry the time, epoch and round of the commit seal the old committee's proof
+// verified (ruling 1 of #1511): the checkpoint's own certificate travels beside the proof, and nothing else authenticates its time. It is the rule
+// every reader of a handoff snapshot applies (handoffdelivery.CheckSnapshotSeal, also in VerifySnapshot): a root and a shard refuse the same package.
+func checkCheckpointTime(head *abdrc.CommittedBlock, proof handoff.OldCommitProof) error {
+	return handoffdelivery.CheckSnapshotSeal(head, proof)
 }
 
 // checkLastResponses requires the last response of every shard of a checkpoint: a well-formed certificate together with its technical record. Every shard of a
-// committed head has one (storage.validateLastResponse). The root takes the responses over with the checkpoint and reads them without further checks, and the
-// state root, which the old committee's commit proves, does not cover them.
+// committed head has one (storage.validateLastResponse). The root takes the responses over with the checkpoint, and the state root, which the old committee's
+// commit proves, does not cover them. It is the first check of CheckHandoffCheckpoint on the shard entries; the rest binds each response to the checkpoint
+// state and verifies its seal.
 func checkLastResponses(head *abdrc.CommittedBlock) error {
 	for i := range head.ShardInfo {
 		si := &head.ShardInfo[i]
@@ -426,6 +424,7 @@ func (x *ConsensusManager) ClosureWitness(ctx context.Context, epoch uint64) ([]
 	if err := basetypes.Cbor.Unmarshal(link.Proof, &proof); err != nil {
 		return nil, fmt.Errorf("retained commit proof: %w", err)
 	}
+	proof.Endorsement = nil // it authorises the activation; the closure is the final handoff itself
 	return handoffdelivery.EncodeWitnessV3(handoffdelivery.WitnessV3{Proof: proof, Body: link.Body.Encode(), Snapshot: head, Candidate: candidate})
 }
 

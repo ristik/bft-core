@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
 	drctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/trustbase"
@@ -20,6 +22,7 @@ import (
 // Freeze retained on every root.
 type UTBHandoffState interface {
 	HandoffCommittedAt(round, epoch uint64, rootHash []byte) (handoffstate.OrderedHandoffRecord, bool, error)
+	FinalHandoff(block *drctypes.BlockData) (handoffstate.OrderedHandoffRecord, bool, error)
 	HandoffBody(id []byte) ([]byte, error)
 }
 
@@ -43,6 +46,23 @@ func (s UTBSuccessor) Entry(committed *drctypes.RoundInfo, epoch uint64) ([]byte
 	if !ok || record.Epoch != epoch {
 		return nil, nil
 	}
+	return s.entryOf(record)
+}
+
+// FinalEntry is the entry a vote for block endorses in an epoch configured with Config.UTBFinal: the same derivation, once the block's own justification
+// proves the handoff final (storage.FinalHandoff), and nil before. It matches SafetyModule's UTBFinalSource and the storage binding's entry source, so
+// live voting, recovery and the check of a certificate decide with one function.
+func (s UTBSuccessor) FinalEntry(block *drctypes.BlockData) ([]byte, error) {
+	record, ok, err := s.State.FinalHandoff(block)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return s.entryOf(record)
+}
+
+// entryOf derives the unsigned entry from the ordered handoff record alone: nothing of the round, the certificate or the signers that commit or endorse
+// it is in the entry.
+func (s UTBSuccessor) entryOf(record handoffstate.OrderedHandoffRecord) ([]byte, error) {
 	raw, err := s.State.HandoffBody(record.NextBodyID)
 	if err != nil || len(raw) == 0 {
 		return nil, fmt.Errorf("%w: successor body of the committed record: %w", ErrUTBSuccessor, errors.Join(err, errors.New("not retained")))
@@ -61,9 +81,9 @@ func (s UTBSuccessor) Entry(committed *drctypes.RoundInfo, epoch uint64) ([]byte
 	} else {
 		return nil, fmt.Errorf("%w: the retained body decodes as neither version: %w", ErrUTBSuccessor, errors.Join(err2, err3))
 	}
-	prev, err := s.Previous(epoch)
+	prev, err := s.Previous(record.Epoch)
 	if err != nil {
-		return nil, fmt.Errorf("%w: finalized entry of epoch %d: %w", ErrUTBSuccessor, epoch, err)
+		return nil, fmt.Errorf("%w: finalized entry of epoch %d: %w", ErrUTBSuccessor, record.Epoch, err)
 	}
 	entry, err := utb.BuildUnsigned(prev, facts)
 	if err != nil {
@@ -72,23 +92,147 @@ func (s UTBSuccessor) Entry(committed *drctypes.RoundInfo, epoch uint64) ([]byte
 	return entry.SigBytes()
 }
 
-// utbBindingFor is the contextual check of a block store's certificates: in a UTB epoch a committing certificate carries exactly the entry the store's own
-// executed state implies, derived like the endorsement a vote makes.
+// utbBindingFor is the contextual check of a block store's certificates: in a UTB epoch the certificate that must carry the endorsement (by the epoch's rule,
+// the one that commits the handoff or one of a block whose justification proves it final) carries exactly the entry the store's own executed state implies,
+// derived like the endorsement a vote makes.
 func utbBindingFor(cfgOf func(uint64) (votesig.Config, error), blocks *storage.BlockStore, previous func(uint64) (*types.RootTrustBaseV2, error)) storage.UTBBinding {
-	return storage.NewUTBBinding(cfgOf, UTBSuccessor{State: blocks, Previous: previous}.Entry)
+	source := UTBSuccessor{State: blocks, Previous: previous}
+	committing, final := storage.NewUTBBinding(cfgOf, source.Entry), storage.NewUTBFinalBinding(blocks.Block, source.FinalEntry)
+	return func(qc *drctypes.QuorumCert) error {
+		if qc != nil && qc.VoteInfo != nil {
+			if cfg, err := cfgOf(qc.VoteInfo.Epoch); err == nil && cfg.UTBFinal {
+				return final(qc)
+			}
+		}
+		return committing(qc) // it reports a configuration error itself
+	}
 }
 
-// utbRetentionFor appends the signed entry a committing certificate carries to the permanent store. The store verifies it strictly from its own
-// predecessor, so an entry that does not extend the finalized chain is refused here and the certificate is not applied.
-func utbRetentionFor(store *utbstore.Store) storage.UTBRetention {
+// utbRetentionFor is what a block store does with a certificate that carries an endorsement before it applies it. By the committing-vote rule the
+// certificate commits the handoff, and its entry is appended to the permanent store at once. By the final rule the certificate itself is kept, as the
+// second proof of the activation: the entry is published by the installation, when both proofs are durable (retainInstalledUTB).
+func utbRetentionFor(cfgOf func(uint64) (votesig.Config, error), trust *trustbase.TrustBaseStore, blocks *storage.BlockStore, store *utbstore.Store, log *slog.Logger) storage.UTBRetention {
 	return func(qc *drctypes.QuorumCert) error {
-		signed, err := utb.Signed(qc.UTB.Unsigned, qc.UTB.Signatures)
-		if err != nil {
+		cfg, err := cfgOf(qc.VoteInfo.Epoch)
+		switch {
+		case err != nil:
 			return err
+		case cfg.UTBFinal:
+			return retainEndorsement(trust, cfg, blocks, qc, log)
+		case store == nil:
+			return nil
 		}
-		_, err = store.Append(signed)
+		return appendUTB(store, qc.UTB)
+	}
+}
+
+// retainEndorsement makes the certificate durable as the second proof of the activation, if an installation would accept it: it is verified with the same
+// function, against the handoff the certified block's own justification proves final. The first usable one is kept. A certificate that is valid in consensus
+// and not for an installation is not stored and not refused either, because the chain goes on and a later certificate endorses the same entry.
+func retainEndorsement(trust *trustbase.TrustBaseStore, cfg votesig.Config, blocks *storage.BlockStore, qc *drctypes.QuorumCert, log *slog.Logger) error {
+	block, err := blocks.Block(qc.GetRound())
+	if err != nil {
 		return err
 	}
+	record, final, err := blocks.FinalHandoff(block.BlockData)
+	if err != nil || !final {
+		return errors.Join(fmt.Errorf("%w: no final handoff precedes the endorsement", storage.ErrUTBBinding), err)
+	}
+	tb, err := trust.GetByEpoch(record.Epoch)
+	if err != nil {
+		return err
+	}
+	qc = handoff.StrictCertificate(qc, tb, cfg)
+	if err := handoff.VerifyEndorsement(qc, record, block.RootHash, tb, cfg); err != nil {
+		log.Warn("an endorsement certificate is not usable for an installation, a later one is awaited", "round", qc.GetRound(), "error", err)
+		return nil
+	}
+	if have, err := usableEndorsement(blocks, record, block.RootHash, tb, cfg); err == nil && have != nil {
+		return nil
+	}
+	return blocks.StoreHandoffEndorsement(qc)
+}
+
+// usableEndorsement is the retained endorsement certificate of the handoff if an installation accepts it, nil when there is none, and an error when the
+// stored copy is not usable.
+func usableEndorsement(blocks *storage.BlockStore, record handoffstate.OrderedHandoffRecord, root []byte, tb *types.RootTrustBaseV1, cfg votesig.Config) (*drctypes.QuorumCert, error) {
+	qc, err := blocks.HandoffEndorsement(record.Epoch + 1)
+	if err != nil || qc == nil {
+		return nil, err
+	}
+	return qc, handoff.VerifyEndorsement(qc, record, root, tb, cfg)
+}
+
+// appendUTB appends the signed entry of an endorsement to the permanent store. The store verifies it strictly from its own predecessor, so an entry that
+// does not extend the finalized chain is refused here.
+func appendUTB(store *utbstore.Store, endorsement *drctypes.UTBCertificate) error {
+	signed, err := utb.Signed(endorsement.Unsigned, endorsement.Signatures)
+	if err != nil {
+		return err
+	}
+	_, err = store.Append(signed)
+	return err
+}
+
+// handoffEndorsement is the endorsement certificate a package for the activation of the handoff carries: the retained one when the old epoch endorses final
+// handoffs, handoff.ErrNotEndorsed while there is none or the retained one is not usable (nothing is served or installed then), and nil for any other epoch.
+// A retained certificate that cannot be read is not ErrNotEndorsed: this root's own store is then at fault, and it must not go on as if it only lagged. The
+// commit certificate is the one the package carries, which such an epoch's package needs in its strict form too.
+func (x *ConsensusManager) handoffEndorsement(record handoffstate.OrderedHandoffRecord, commit *drctypes.QuorumCert) (strict, endorsement *drctypes.QuorumCert, err error) {
+	cfg, err := x.trustBaseStore.SigningConfig(record.Epoch)
+	if err != nil || !cfg.UTBFinal {
+		return commit, nil, err
+	}
+	tb, err := x.trustBaseStore.GetByEpoch(record.Epoch)
+	if err != nil {
+		return nil, nil, err
+	}
+	endorsement, err = x.blockStore().HandoffEndorsement(record.Epoch + 1)
+	switch {
+	case err != nil:
+		return nil, nil, fmt.Errorf("the retained endorsement certificate: %w", err)
+	case endorsement == nil:
+		return nil, nil, handoff.ErrNotEndorsed
+	}
+	if err := handoff.VerifyEndorsement(endorsement, record, commit.LedgerCommitInfo.Hash, tb, cfg); err != nil { // the next certificate of the suffix replaces it
+		return nil, nil, errors.Join(handoff.ErrNotEndorsed, err)
+	}
+	return handoff.StrictCertificate(commit, tb, cfg), endorsement, nil
+}
+
+// signingRuleStore is the durable store of a root that can bind its signing state to a rule (storage.BoltDB).
+type signingRuleStore interface{ BindSigningRule(rule []byte) error }
+
+// bindSigningRule binds the root's signing state to the rule of the chain before the first signature, and checks it at every start. Under the final-handoff
+// endorsement rule (#1493) it is named by the identity of the chain's protocol tuple, which names the network and the genesis too. A root that came back
+// under the committing-vote rule by a missing flag would endorse an entry with the vote that commits the handoff, which the rule exists to prevent. A chain
+// without the rule has no mark and gets none.
+func bindSigningRule(db PersistentStore, trust *trustbase.TrustBaseStore, q3 Q3Authority) error {
+	genesis, err := trust.LoadFirst()
+	if err != nil {
+		return err
+	}
+	cfg, err := trust.SigningConfig(genesis.Epoch)
+	if err != nil {
+		return fmt.Errorf("the signing rule of the genesis epoch: %w", err)
+	}
+	store, ok := db.(signingRuleStore)
+	switch {
+	case !cfg.UTBFinal && ok:
+		return store.BindSigningRule(nil)
+	case !cfg.UTBFinal:
+		return nil
+	case q3 == nil:
+		return fmt.Errorf("epoch %d: %w", genesis.Epoch, handoff.ErrFinalNeedsV3)
+	case !ok:
+		return fmt.Errorf("%w: the root database cannot be bound to one", storage.ErrSigningRule)
+	}
+	tuple, err := q3.ProtocolConfig()
+	if err != nil {
+		return err
+	}
+	id := tuple.Identity()
+	return store.BindSigningRule(id[:])
 }
 
 var (
@@ -101,16 +245,38 @@ var (
 // retainInstalledUTB is the installer's side of the endorsement: when the old epoch is a UTB epoch, the verified old commit proof must carry the old
 // committee's endorsement of exactly the entry the installed epoch implies (derived from the verified body or history entry and the finalized entry of
 // the old epoch), and that entry is made durable in the permanent store before the epoch is installed. The proof was already verified, strictly, by
-// handoff.VerifyOldCommitProofSigning; the store verifies the entry again from its own predecessor.
+// handoff.VerifyActivationProof; the store verifies the entry again from its own predecessor.
 func (x *ConsensusManager) retainInstalledUTB(oldEpoch uint64, oldSigning votesig.Config, proof handoff.OldCommitProof, facts utb.SuccessorFacts) error {
 	if !oldSigning.UTB {
 		return nil
 	}
+	if err := x.checkInstalledUTB(oldEpoch, oldSigning, proof, facts); err != nil {
+		return err
+	}
+	return appendUTB(x.utbStore, endorsementOf(oldSigning, proof))
+}
+
+// endorsementOf is the endorsement a proof carries, by the rule of the old epoch.
+func endorsementOf(oldSigning votesig.Config, proof handoff.OldCommitProof) *drctypes.UTBCertificate {
+	qc := proof.CommitQC
+	if oldSigning.UTBFinal {
+		qc = proof.Endorsement
+	}
+	if qc == nil {
+		return nil
+	}
+	return qc.UTB
+}
+
+// checkInstalledUTB is the read-only half of retainInstalledUTB: the endorsement is of the entry the handoff implies. An epoch that endorses final handoffs
+// runs it in the check of a package too, before anything of the old epoch stops.
+func (x *ConsensusManager) checkInstalledUTB(oldEpoch uint64, oldSigning votesig.Config, proof handoff.OldCommitProof, facts utb.SuccessorFacts) error {
 	if x.utbStore == nil {
 		return ErrUTBStoreMissing
 	}
-	if proof.CommitQC == nil || proof.CommitQC.UTB == nil {
-		return fmt.Errorf("%w: the commit certificate carries no endorsement", ErrUTBMismatch)
+	endorsement := endorsementOf(oldSigning, proof)
+	if endorsement == nil {
+		return fmt.Errorf("%w: the proof carries no endorsement", ErrUTBMismatch)
 	}
 	prev, err := x.utbStore.Entry(oldEpoch)
 	if err != nil {
@@ -124,8 +290,29 @@ func (x *ConsensusManager) retainInstalledUTB(oldEpoch uint64, oldSigning votesi
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(want, proof.CommitQC.UTB.Unsigned) {
+	if !bytes.Equal(want, endorsement.Unsigned) {
 		return ErrUTBMismatch
 	}
-	return utbRetentionFor(x.utbStore)(proof.CommitQC)
+	return nil
+}
+
+// checkSuccessorEntry is ruling 3 of #1511 before a vote for a block of protocol revision 4 that orders the final handoff record H or follows it
+// in the suffix: the unsigned successor entry the old committee will endorse once H is final is derived now, from the retained body and the
+// real entry of this root's own epoch, with the function the endorsement uses (UTBSuccessor). This root made its own epoch's entry durable
+// before the epoch started (InstallVerifiedEpoch, RestoreVerifiedEpoch, and the genesis entry at the first start), so a missing predecessor is
+// a root that cannot endorse: it does not vote either. A missing body is fetched before the block is executed (ensureBlockEvidence).
+func (x *ConsensusManager) checkSuccessorEntry(block *drctypes.BlockData, rootHash []byte) error {
+	store := x.blockStore()
+	if !store.DerivedRules() {
+		return nil
+	}
+	record, ok, err := store.HandoffCommittedAt(block.Round, block.Epoch, rootHash)
+	if err != nil || !ok || record.Epoch != block.Epoch {
+		return err
+	}
+	if x.utbStore == nil {
+		return ErrUTBStoreMissing
+	}
+	_, err = UTBSuccessor{State: store, Previous: x.utbStore.Entry}.entryOf(record)
+	return err
 }

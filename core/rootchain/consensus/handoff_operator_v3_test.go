@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -126,6 +127,32 @@ func TestConcurrentV3IntentAndEndorseDuringFirstPrepare(t *testing.T) {
 	require.Equal(t, "prepare", record.Kind)
 }
 
+// candidateGate answers the successor check with err and records the last question.
+type candidateGate struct {
+	Q3Authority
+	err   error
+	asked candidateQuestion
+}
+
+type candidateQuestion struct {
+	body, preimage, digest string
+	attempt                uint64
+}
+
+type gatedRules struct {
+	storage.V3FreezeRules
+	gate *candidateGate
+}
+
+func (g *candidateGate) FreezeRules() storage.V3FreezeRules {
+	return gatedRules{V3FreezeRules: g.Q3Authority.FreezeRules(), gate: g}
+}
+
+func (r gatedRules) VerifyCandidate(body, preimage []byte, attempt uint64, digest []byte) error {
+	r.gate.asked = candidateQuestion{body: string(body), preimage: string(preimage), attempt: attempt, digest: string(digest)}
+	return r.gate.err
+}
+
 // A V3 plan is the next committee with its exact weights and the readiness receipts of every member: each refusal below differs from the
 // control in one thing.
 func TestV3PlanCarriesExactWeightsAndRequiresEveryMembersReadiness(t *testing.T) {
@@ -183,6 +210,17 @@ func TestV3PlanCarriesExactWeightsAndRequiresEveryMembersReadiness(t *testing.T)
 	skewed.Attempt = 1
 	_, _, err = f.cm.checkPlanBody(&skewed)
 	require.ErrorIs(t, err, ErrHandoffApproval, "a plan whose attempt is not the body's")
+
+	// the successor check of protocol revision 4 is asked about exactly this plan, and its refusal is the plan's
+	gate := &candidateGate{Q3Authority: f.cm.q3, err: q3format.ErrDirectShardChange}
+	f.cm.q3 = gate
+	_, _, err = f.cm.checkPlanBody(&plan)
+	refusedAs("the successor check refuses the candidate", err, q3format.ErrDirectShardChange)
+	_, err = f.cm.buildHandoffPlanV3FromState(&next, state, nil, receipts)
+	refusedAs("and no plan is built with it", err, q3format.ErrDirectShardChange)
+	require.ErrorIs(t, f.cm.AcceptHandoffIntent(plan), q3format.ErrDirectShardChange, "a peer's plan is not accepted, so no Prepare can follow from it")
+	require.Equal(t, candidateQuestion{body: string(plan.Body), preimage: string(plan.CandidatePreimage), attempt: plan.Attempt, digest: string(plan.Candidate)}, gate.asked)
+	f.cm.q3 = gate.Q3Authority
 
 	// a manager that is not wired to a verified Q3 history has no V3 plans at all
 	plain := newPlanFixture(t)
@@ -374,6 +412,17 @@ func TestAV2PlanInAV3EpochIsRefusedByName(t *testing.T) {
 		_, err = f.cm.PlanHandoff(&next, nil)
 		require.ErrorIs(t, err, ErrHandoffNeedsV3Plan, "the operator entry point refuses before it registers any intent")
 		require.Nil(t, f.cm.pendingIntent(0))
+	})
+
+	t.Run("so does the genesis epoch of a chain of protocol revision 4, and only of one", func(t *testing.T) {
+		f.cm.q3 = activeV3Epoch{}
+		defer func() { f.cm.q3 = nil }()
+		require.EqualValues(t, 1, f.cm.trustBase.Load().Epoch)
+		_, err := f.cm.PlanHandoff(&next, nil)
+		require.NotErrorIs(t, err, ErrHandoffNeedsV3Plan, "an older chain plans out of its genesis epoch as its binaries did (#1511 final review B1)")
+		require.NoError(t, f.cm.blockStore().EnableV3Freeze(q3active.FreezeRules{Config: q3format.Q3ConfigDerived(5, [32]byte{1})}))
+		_, err = f.cm.PlanHandoff(&next, nil)
+		require.ErrorIs(t, err, ErrHandoffNeedsV3Plan)
 	})
 }
 

@@ -38,6 +38,10 @@ var (
 	// commit record, with its commit certificate and everything a bundle needs. The block itself is pruned from the block store once a
 	// later block commits, so this is the only durable copy.
 	keyHandoffCheckpoint = []byte("handoff/checkpoint/")
+	// keyHandoffEndorsement retains, per successor epoch, the certificate of the old epoch's suffix that carries the endorsement of the successor
+	// trust-base entry (votesig.Config.UTBFinal, #1493). It is the second proof an activation needs and is kept apart from the checkpoint, which
+	// holds the first.
+	keyHandoffEndorsement = []byte("handoff/endorsement/")
 	// keyHandoffCandidate retains the verified H3 assignment candidate by the
 	// successor body it authorizes; it is committed-history input for the
 	// derived EVM configuration, never a local schedule.
@@ -179,7 +183,21 @@ func (db BoltDB) StoreHandoffCheckpoint(epoch uint64, data []byte) error {
 			return ErrHandoffRecord
 		}
 		key := handoffMetadataKey(keyHandoffCheckpoint, number[:])
-		if existing := b.Get(key); existing != nil {
+		existing := b.Get(key)
+		checkpoint := data
+		if existing != nil {
+			checkpoint = existing // the first copy stays; a repeat only promotes what is still staged for it
+		}
+		// the checkpoint is stored once H is final: the output its branch staged is promoted with it (successor_output.go). A checkpoint
+		// that does not decode promotes nothing; whoever reads it refuses it (BlockTree.HandoffCheckpoint).
+		var stored canonicalCheckpoint
+		if err := types.Cbor.Unmarshal(checkpoint, &stored); err == nil && stored.Block != nil && stored.Block.CommitQc != nil &&
+			stored.Block.CommitQc.LedgerCommitInfo != nil {
+			if err := promoteHandoffOutput(b, epoch, stored.Block.CommitQc.LedgerCommitInfo.Hash); err != nil {
+				return err
+			}
+		}
+		if existing != nil {
 			return nil
 		}
 		return b.Put(key, data)
@@ -197,6 +215,39 @@ func (db BoltDB) HandoffCheckpoint(epoch uint64) ([]byte, error) {
 			return ErrHandoffRecord
 		}
 		data = bytes.Clone(b.Get(handoffMetadataKey(keyHandoffCheckpoint, number[:])))
+		return nil
+	})
+	return data, err
+}
+
+// StoreHandoffEndorsement retains the endorsement certificate of the handoff into successor epoch `epoch`, in place of the one it holds. The caller has
+// verified it, and keeps the first usable one (retainEndorsement): every later certificate of the suffix endorses the same entry.
+func (db BoltDB) StoreHandoffEndorsement(epoch uint64, data []byte) error {
+	if epoch < 2 || !validHandoffBundleSize(len(data)) {
+		return ErrHandoffRecord
+	}
+	var number [8]byte
+	binary.BigEndian.PutUint64(number[:], epoch)
+	return db.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket(bucketMetadata)
+		if b == nil {
+			return ErrHandoffRecord
+		}
+		return b.Put(handoffMetadataKey(keyHandoffEndorsement, number[:]), data)
+	})
+}
+
+// HandoffEndorsement returns the retained endorsement certificate of the successor epoch, or nil when there is none yet.
+func (db BoltDB) HandoffEndorsement(epoch uint64) ([]byte, error) {
+	var number [8]byte
+	binary.BigEndian.PutUint64(number[:], epoch)
+	var data []byte
+	err := db.db.View(func(tx *bbolt.Tx) error {
+		b := tx.Bucket(bucketMetadata)
+		if b == nil {
+			return ErrHandoffRecord
+		}
+		data = bytes.Clone(b.Get(handoffMetadataKey(keyHandoffEndorsement, number[:])))
 		return nil
 	})
 	return data, err
@@ -299,7 +350,7 @@ func NewBoltStorage(file string, opts ...BoltOption) (db BoltDB, err error) {
 	if err != nil {
 		return db, fmt.Errorf("reading database version: %w", err)
 	}
-	if ver != currentDBVersion {
+	if ver != currentDBVersion && ver != boundDBVersion {
 		return db, fmt.Errorf("unsupported database version %d, expected %d", ver, currentDBVersion)
 	}
 	return db, nil

@@ -56,10 +56,29 @@ type Config struct {
 	// round. It is part of the authenticated epoch configuration, never inferred from a message's shape: in a UTB epoch a version 1/2 vote or
 	// certificate is refused, and outside one a version 3 envelope is.
 	UTB bool
+	// UTBFinal, valid only with UTB, is the endorsement rule of a UTB epoch (#1493): the votes and certificates use envelope version 4, the vote that
+	// first commits the outgoing handoff carries no endorsement, and the successor entry is endorsed only by a vote for an empty block of the suffix
+	// whose own justification proves the handoff final. Without it the endorsement is in the committing vote (envelope version 3). Like UTB it is
+	// part of the authenticated epoch configuration, and one choice for the whole chain.
+	UTBFinal bool
 }
 
-// Validate refuses an unknown scheme and, for scheme 2, an empty genesis identity.
+// Envelope is the version of the vote and certificate envelope the epoch requires: 0 (the historical wire forms), EnvelopeUTB or EnvelopeUTBFinal.
+func (c Config) Envelope() uint64 {
+	switch {
+	case !c.UTB:
+		return 0
+	case c.UTBFinal:
+		return EnvelopeUTBFinal
+	}
+	return EnvelopeUTB
+}
+
+// Validate refuses an unknown scheme, the endorsement rule outside a UTB epoch and, for scheme 2, an empty genesis identity.
 func (c Config) Validate() error {
+	if c.UTBFinal && !c.UTB {
+		return fmt.Errorf("%w: the final-handoff endorsement rule needs a UTB epoch", ErrConfig)
+	}
 	switch c.Scheme {
 	case SchemeLegacy:
 		return nil

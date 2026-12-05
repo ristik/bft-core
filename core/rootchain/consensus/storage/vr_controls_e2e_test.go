@@ -16,6 +16,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootrecords"
 	recordcodec "github.com/unicitynetwork/bft-core/core/rootrecords/recordcodec"
 
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
@@ -153,7 +154,7 @@ func TestVRFreezeCompanionFilter(t *testing.T) {
 		pre, err := c.Encode()
 		require.NoError(t, err)
 		raw, err := storage.FreezeV3Authorization{Version: 3, Body: []byte{1}, Parent: f.parentEV, Candidate: make([]byte, 32), Preimage: pre,
-			Signatures: map[string]hex.Bytes{"r1": {1}}}.Bytes()
+			Signatures: map[string]hex.Bytes{nodeid.Named("r1"): {1}}}.Bytes()
 		require.NoError(t, err)
 		return raw
 	}

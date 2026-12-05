@@ -9,6 +9,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"slices"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/evm/engineapi"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
@@ -121,11 +123,9 @@ func newInstallerFixture(t *testing.T, o q3fixture.Options) *installerFixture {
 	entry, err := h.ForEpoch(f.Claim.Epoch)
 	require.NoError(t, err)
 
-	// the closing certificate of the shard, as the root's checkpoint carries it for the frozen parent
+	// the closing certificate of the shard, as the root's checkpoint carries it for the frozen parent: the old committee's own
 	head := *f.Snapshot
 	head.ShardInfo = append([]abdrc.ShardInfo(nil), f.Snapshot.ShardInfo...)
-	ir := *head.ShardInfo[0].IR
-	head.ShardInfo[0].UC = &types.UnicityCertificate{InputRecord: &ir}
 
 	conf, err := f.ShardConf.Hash(crypto.SHA256)
 	require.NoError(t, err)
@@ -222,6 +222,35 @@ func TestTheShardInstallerRefusesWhatTheOldCommitteesCommitDoesNotAuthenticate(t
 	require.ErrorIs(t, x.apply(x.f.Candidate), ErrHandoffTerminalCertificate)
 	noneCalled(t, x)
 
+	// #1511: the closing certificate is the old committee's, of this shard, for the checkpoint's input and technical records
+	for name, change := range map[string]func(uc *types.UnicityCertificate, tr *certification.TechnicalRecord){
+		"a forged seal signature": func(uc *types.UnicityCertificate, _ *certification.TechnicalRecord) {
+			for k, sig := range uc.UnicitySeal.Signatures {
+				sig = bytes.Clone(sig)
+				sig[len(sig)/2] ^= 1
+				uc.UnicitySeal.Signatures[k] = sig
+				break
+			}
+		},
+		"no seal signatures":                              func(uc *types.UnicityCertificate, _ *certification.TechnicalRecord) { uc.UnicitySeal.Signatures = nil },
+		"a technical record the certificate doesn't name": func(_ *types.UnicityCertificate, tr *certification.TechnicalRecord) { tr.Round++ },
+		"a configuration this node never installed": func(uc *types.UnicityCertificate, _ *certification.TechnicalRecord) {
+			uc.ShardConfHash = bytes.Repeat([]byte{7}, 32)
+		},
+		"a certificate of a later epoch": func(uc *types.UnicityCertificate, _ *certification.TechnicalRecord) { uc.UnicitySeal.Epoch += 3 },
+	} {
+		x = newInstallerFixture(t, q3fixture.Options{Assignment: true})
+		d := &x.head.ShardInfo[0]
+		uc, tr := *d.UC, *d.TR
+		seal := *uc.UnicitySeal
+		seal.Signatures = maps.Clone(seal.Signatures)
+		uc.UnicitySeal = &seal
+		change(&uc, &tr)
+		d.UC, d.TR = &uc, &tr
+		require.ErrorIs(t, x.apply(x.f.Candidate), handoffdelivery.ErrBundle, name)
+		noneCalled(t, x)
+	}
+
 	x = newInstallerFixture(t, q3fixture.Options{Assignment: true})
 	unknownEpoch := errors.New("epoch unknown")
 	x.in.Trust = func(context.Context, uint64) (*types.RootTrustBaseV1, error) { return nil, unknownEpoch }
@@ -308,7 +337,13 @@ func refusedShardBundles(x *installerFixture) (good q3active.Bundle, bad map[str
 	}
 	other := good
 	other.Candidate = nil
+	// the header alone: its time is not the verified commit seal's, which a root refuses too (checkCheckpointTime)
+	retimed := good
+	head, block := *good.Snapshot, *good.Snapshot.Block
+	block.Timestamp++
+	head.Block, retimed.Snapshot = &block, &head
 	return good, map[string]q3active.Bundle{
+		"another header time":            retimed,
 		"another checkpoint state":       changed(func(si *abdrc.ShardInfo) { si.IRTR.Round++ }),
 		"no closing certificate":         changed(func(si *abdrc.ShardInfo) { si.UC = nil }),
 		"no technical record":            changed(func(si *abdrc.ShardInfo) { si.TR = nil }),

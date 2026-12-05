@@ -23,7 +23,14 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/archive/seed"
 )
 
-func checkpointOptions(pins seed.Pins, trustBase string, limit int64) (seed.CheckpointOptions, error) {
+// checkpointProtocolPinUsage is the usage of --utb-protocol-config-id on the commands that verify a checkpoint.
+const checkpointProtocolPinUsage = "the identity of the deployment's protocol tuple (protocolConfigId of its utb-manifest, 0x-prefixed SHA-256). " +
+	"Without it the tuple is the default a root without a pin takes (the committing-vote rule); a deployment of another profile must give it. " +
+	"A checkpoint whose activation history is of another tuple is refused"
+
+// checkpointOptions reads the genesis trust base and, if configID is given, the deployment's pinned protocol tuple; without one the default a
+// root without a pin takes is selected (seed.HistoryProtocol), never the evidence's own.
+func checkpointOptions(pins seed.Pins, trustBase string, limit int64, configID string) (seed.CheckpointOptions, error) {
 	if pins.ShardConf == nil || trustBase == "" {
 		return seed.CheckpointOptions{}, errors.New("checkpoints require a local --trust-base and --full-shard-conf")
 	}
@@ -31,7 +38,13 @@ func checkpointOptions(pins seed.Pins, trustBase string, limit int64) (seed.Chec
 	if err != nil {
 		return seed.CheckpointOptions{}, fmt.Errorf("reading --trust-base: %w", err)
 	}
-	return seed.CheckpointOptions{Pins: pins, Genesis: genesis, MaxBytes: limit}, nil
+	opt := seed.CheckpointOptions{Pins: pins, Genesis: genesis, MaxBytes: limit}
+	if configID != "" {
+		if opt.Protocol, err = pinnedProtocol(genesis, true, true, configID); err != nil {
+			return seed.CheckpointOptions{}, err
+		}
+	}
+	return opt, nil
 }
 
 func checkpointDownloadProgress(w io.Writer) func(int64, int64, int64) {
@@ -63,19 +76,23 @@ type checkpointFetchPolicy struct {
 	maxPinAge, maxSnapshotAge time.Duration
 }
 
-func (p *checkpointFetchPolicy) add(cmd *cobra.Command) {
+func (p *checkpointFetchPolicy) addPinFlags(cmd *cobra.Command) {
 	f := cmd.Flags()
-	f.StringVar(&p.confirmation, "pin-confirmation", "", "local timestamped confirmation written by trust-base utb-compare")
-	f.StringVar(&p.headRPC, "checkpoint-head-rpc", "", "execution RPC used to report the finalized blocks remaining")
+	f.StringVar(&p.confirmation, "pin-confirmation", "", "local timestamped confirmation written by trust-base utb-compare --confirmation-out (checkpoint only)")
 	f.DurationVar(&p.maxPinAge, "max-pin-age", 0, "require independent confirmation within this duration (checkpoint only)")
+}
+
+func (p *checkpointFetchPolicy) add(cmd *cobra.Command) {
+	p.addPinFlags(cmd)
+	f := cmd.Flags()
+	f.StringVar(&p.headRPC, "checkpoint-head-rpc", "", "execution RPC used to report the finalized blocks remaining")
 	f.DurationVar(&p.maxSnapshotAge, "max-snapshot-age", 0, "refuse a snapshot older than this duration (checkpoint only)")
 }
 
-func (p checkpointFetchPolicy) check(ctx context.Context, w io.Writer, v *seed.VerifiedCheckpoint, previousHeight uint64) error {
+func (p checkpointFetchPolicy) check(ctx context.Context, w io.Writer, v *seed.VerifiedCheckpoint, previousHeight uint64, now time.Time) error {
 	if p.maxPinAge < 0 || p.maxSnapshotAge < 0 {
 		return errors.New("checkpoint age limits must be positive durations")
 	}
-	now := time.Now()
 	stamp := v.UC.InputRecord.Timestamp
 	height := v.Manifest.ExecutionCheckpoint.Height
 	if height < previousHeight {
@@ -96,10 +113,8 @@ func (p checkpointFetchPolicy) check(ctx context.Context, w io.Writer, v *seed.V
 			fmt.Fprintln(w, "warning: the certified snapshot is older than one day")
 		}
 	}
-	if p.confirmation != "" || p.maxPinAge > 0 {
-		if err := p.checkPinConfirmation(w, v, now); err != nil {
-			return err
-		}
+	if err := p.checkSeedPinConfirmation(w, v, now); err != nil {
+		return err
 	}
 	if p.headRPC != "" {
 		if head, err := finalizedHeight(ctx, p.headRPC, 0); err == nil {
@@ -111,9 +126,25 @@ func (p checkpointFetchPolicy) check(ctx context.Context, w io.Writer, v *seed.V
 	return nil
 }
 
-func (p checkpointFetchPolicy) checkPinConfirmation(w io.Writer, v *seed.VerifiedCheckpoint, now time.Time) error {
-	epoch := v.Pin.RootEpoch
-	entry := v.Bundle.Entries[epoch-1]
+func (p checkpointFetchPolicy) checkSeedPinConfirmation(w io.Writer, v *seed.VerifiedCheckpoint, now time.Time) error {
+	return p.checkPinConfirmation(v.Bundle.Entries[v.Pin.RootEpoch-1], now, func(message string) {
+		fmt.Fprintln(w, "warning:", message)
+	})
+}
+
+func (p checkpointFetchPolicy) checkPinConfirmation(entry *types.RootTrustBaseV2, now time.Time, warn func(string)) error {
+	if p.maxPinAge < 0 {
+		return errors.New("--max-pin-age must be a positive duration")
+	}
+	const unconfirmed = "checkpoint pin has no recent independent confirmation"
+	if entry == nil {
+		message := unconfirmed + "; no verified UTB EntryID is available for this checkpoint"
+		if p.maxPinAge > 0 {
+			return errors.New(message)
+		}
+		warn(message)
+		return nil
+	}
 	id, err := entry.EntryID()
 	if err != nil {
 		return err
@@ -125,24 +156,27 @@ func (p checkpointFetchPolicy) checkPinConfirmation(w io.Writer, v *seed.Verifie
 		EntryID     string          `json:"entryId"`
 		ConfirmedAt int64           `json:"confirmedAt"`
 	}
-	raw, err := seed.ReadFileBounded(p.confirmation, 4096)
-	valid := err == nil && json.Unmarshal(raw, &record) == nil && record.Network == entry.NetworkID &&
-		record.Epoch == epoch && record.EntryID == entryID && record.ConfirmedAt > 0 && record.ConfirmedAt <= now.Unix()
+	valid := false
+	if p.confirmation != "" {
+		raw, err := seed.ReadFileBounded(p.confirmation, 4096)
+		valid = err == nil && json.Unmarshal(raw, &record) == nil && record.Network == entry.NetworkID &&
+			record.Epoch == entry.Epoch && record.EntryID == entryID && record.ConfirmedAt > 0 && record.ConfirmedAt <= now.Unix()
+	}
 	age := now.Sub(time.Unix(record.ConfirmedAt, 0))
 	if valid && age <= 7*24*time.Hour && (p.maxPinAge == 0 || age <= p.maxPinAge) {
 		return nil
 	}
-	message := fmt.Sprintf("checkpoint pin has no recent independent confirmation; confirm the independent EntryID with: ubft trust-base utb-compare --epoch %d --network %d --expect-id %s --source <independent-mirror-1> --source <independent-mirror-2> --confirmation-out %s", epoch, entry.NetworkID, entryID, p.confirmation)
+	message := fmt.Sprintf("%s; compare the EntryID with independent sources using: ubft trust-base utb-compare --epoch %d --network %d --expect-id %s --source <independent-mirror-1> --source <independent-mirror-2> --confirmation-out <confirmation-file>", unconfirmed, entry.Epoch, entry.NetworkID, entryID)
 	if p.maxPinAge > 0 && (!valid || age > p.maxPinAge) {
 		return errors.New(message)
 	}
-	fmt.Fprintln(w, "warning:", message)
+	warn(message)
 	return nil
 }
 
 func seedPublishCmd() *cobra.Command {
 	var pf seedPinFlags
-	var trustBase, bundleURL, bundleFile, archiveDir, ethRPC, chain, datadir, ureth, out string
+	var trustBase, bundleURL, bundleFile, archiveDir, ethRPC, chain, datadir, ureth, out, configID string
 	var lag uint64
 	var keep int
 	var maxBytes int64
@@ -157,7 +191,7 @@ func seedPublishCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			opt, err := checkpointOptions(pins, trustBase, maxBytes)
+			opt, err := checkpointOptions(pins, trustBase, maxBytes, configID)
 			if err != nil {
 				return err
 			}
@@ -222,6 +256,7 @@ func seedPublishCmd() *cobra.Command {
 	pf.add(cmd)
 	f := cmd.Flags()
 	f.StringVar(&trustBase, "trust-base", "", "local genesis trust base")
+	f.StringVar(&configID, "utb-protocol-config-id", "", checkpointProtocolPinUsage)
 	f.StringVar(&bundleURL, "bundle-url", "", "root's read-only UTB bundle listener")
 	f.StringVar(&bundleFile, "utb-bundle", "", "locally maintained signed UTB bundle file in place of --bundle-url")
 	f.StringVar(&archiveDir, "archive", "", "full-history shard replica's archive directory")
