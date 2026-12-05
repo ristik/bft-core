@@ -424,3 +424,51 @@ func TestObserverLogsItsCounters(t *testing.T) {
 	require.NotNil(t, last, "a final line is logged when the context ends")
 	require.EqualValues(t, 1, last["dropped"])
 }
+
+func TestObserverWarnsWhenEvidenceBudgetReachesEightyPercent(t *testing.T) {
+	f := newFixture(t)
+	first := f.Observe(t, "1", 2, 12, true, 1)
+	second := f.Observe(t, "2", 2, 12, true, 1)
+	probe := evidencefixture.NewJournal(t, 0)
+	_, err := probe.Record(first)
+	require.NoError(t, err)
+	size, err := probe.Used()
+	require.NoError(t, err)
+	budget := size * 5 / 2
+	journal := evidencefixture.NewJournal(t, budget)
+	_, err = journal.Record(first)
+	require.NoError(t, err)
+	lines := make(chan map[string]any, 16)
+	o := NewObserver(journal, f.Store, slog.New(captureHandler{lines}), 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { o.LogStats(ctx, 10*time.Millisecond); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	require.Eventually(t, func() bool {
+		select {
+		case line := <-lines:
+			return line["msg"] == "evidence observer stats"
+		default:
+			return false
+		}
+	}, time.Second, time.Millisecond)
+	// Let the first sampling call finish checking the below-threshold value.
+	// Its usage was already read by the time the stats message was emitted.
+	_, err = journal.Record(second)
+	require.NoError(t, err)
+	var warning map[string]any
+	require.Eventually(t, func() bool {
+		select {
+		case line := <-lines:
+			if line["msg"] == "evidence journal at or above 80% of its budget" {
+				warning = line
+			}
+		default:
+		}
+		return warning != nil
+	}, time.Second, time.Millisecond)
+	require.Equal(t, budget, warning["budgetBytes"])
+	require.Equal(t, size*2, warning["usedBytes"])
+	require.Equal(t, budget-size*2, warning["remainingBytes"])
+	require.Positive(t, warning["estimatedSecondsRemaining"])
+}
