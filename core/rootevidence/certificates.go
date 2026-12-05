@@ -3,9 +3,11 @@ package rootevidence
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -53,9 +55,17 @@ func (o *Observer) conflictingCertificate(v *Observation) (other *Observation, e
 }
 
 type certificateScan struct {
-	cursorKey []byte
-	after     uint64
-	backfill  bool
+	cursorKey     []byte
+	pendingPrefix []byte
+	after         uint64
+	retryAfter    uint64
+	backfill      bool
+}
+
+const cutBatch = 8
+
+func (s *certificateScan) pendingKey(seq uint64) []byte {
+	return binary.BigEndian.AppendUint64(bytes.Clone(s.pendingPrefix), seq)
 }
 
 func (o *Observer) scanCertificates(ctx context.Context, scan *certificateScan) error {
@@ -69,6 +79,7 @@ func (o *Observer) scanCertificates(ctx context.Context, scan *certificateScan) 
 			return err
 		}
 		scan.cursorKey = key
+		scan.pendingPrefix = append([]byte("cert/pending/"), id[:]...)
 	}
 	if scan.backfill {
 		more, err := o.cuts.BackfillCutCertificates()
@@ -77,7 +88,6 @@ func (o *Observer) scanCertificates(ctx context.Context, scan *certificateScan) 
 		}
 		scan.backfill = more
 	}
-	const cutBatch = 8
 	events, err := o.cuts.CutCertificateEvents(scan.after, cutBatch)
 	if err != nil {
 		return err
@@ -86,23 +96,99 @@ func (o *Observer) scanCertificates(ctx context.Context, scan *certificateScan) 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		for _, qc := range event.Cut.Cut.Certificates() {
-			if err := o.checkCertificate(ctx, qc); err != nil {
-				return fmt.Errorf("checking certificates at cut sequence %d: %w", event.Seq, err)
+		switch err := o.checkCertificateEvent(ctx, event); {
+		case err == ErrBudget:
+			if err := o.journal.deferCertificateEvent(scan.cursorKey, scan.pendingKey(event.Seq), event.Seq); err != nil {
+				return err
 			}
-		}
-		if err := o.journal.db.Write(scan.cursorKey, event.Seq); err != nil {
-			return err
+			o.log.WarnContext(ctx, "evidence certificate event deferred at journal budget: coverage is incomplete", "sequence", event.Seq)
+		case err != nil:
+			return fmt.Errorf("checking certificates at cut sequence %d: %w", event.Seq, err)
+		default:
+			if err := o.journal.db.Write(scan.cursorKey, event.Seq); err != nil {
+				return err
+			}
 		}
 		scan.after = event.Seq
 	}
+	return o.retryCertificateEvents(ctx, scan)
+}
+
+// Retry a bounded, rotating page of deferred events after the new events. One
+// oversized event cannot block another, either during the initial scan or retry.
+func (o *Observer) retryCertificateEvents(ctx context.Context, scan *certificateScan) error {
+	if scan.retryAfter == math.MaxUint64 {
+		scan.retryAfter = 0
+	}
+	it := o.journal.db.Find(scan.pendingKey(scan.retryAfter + 1))
+	var seqs []uint64
+	for ; it.Valid() && len(seqs) < cutBatch; it.Next() {
+		key := it.Key()
+		if !bytes.HasPrefix(key, scan.pendingPrefix) {
+			break
+		}
+		if len(key) != len(scan.pendingPrefix)+8 {
+			_ = it.Close()
+			return errors.New("invalid pending evidence certificate event key")
+		}
+		seq := binary.BigEndian.Uint64(key[len(scan.pendingPrefix):])
+		if seq == 0 {
+			_ = it.Close()
+			return errors.New("invalid pending evidence certificate event sequence")
+		}
+		seqs = append(seqs, seq)
+	}
+	if err := it.Close(); err != nil {
+		return err
+	}
+	if len(seqs) == 0 {
+		scan.retryAfter = 0
+		return nil
+	}
+	for _, seq := range seqs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		scan.retryAfter = seq
+		events, err := o.cuts.CutCertificateEvents(seq-1, 1)
+		if err != nil {
+			return err
+		}
+		if len(events) == 0 || events[0].Seq != seq {
+			return fmt.Errorf("pending evidence certificate event %d is unavailable", seq)
+		}
+		switch err := o.checkCertificateEvent(ctx, events[0]); {
+		case err == ErrBudget:
+			// The original refusal is already durable. Leave this event queued.
+		case err != nil:
+			return err
+		default:
+			if err := o.journal.db.Delete(scan.pendingKey(seq)); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
+}
+
+func (o *Observer) checkCertificateEvent(ctx context.Context, event storage.CutCertificateEvent) error {
+	var deferred error
+	for _, qc := range event.Cut.Cut.Certificates() {
+		switch err := o.checkCertificate(ctx, qc); {
+		case err == ErrBudget:
+			deferred = err
+		case err != nil:
+			return err
+		}
+	}
+	return deferred
 }
 
 func (o *Observer) checkCertificate(ctx context.Context, qc *types.QuorumCert) error {
 	if qc == nil || qc.Scheme != votesig.SchemeDomainBound {
 		return nil
 	}
+	var deferred error
 	for _, author := range slices.Sorted(maps.Keys(qc.Signatures)) {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -129,6 +215,10 @@ func (o *Observer) checkCertificate(ctx context.Context, qc *types.QuorumCert) e
 		}
 		if other != nil {
 			res, err := o.journal.recordWithCertificate(other, v, false)
+			if err == ErrBudget {
+				deferred = err
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -137,5 +227,5 @@ func (o *Observer) checkCertificate(ctx context.Context, qc *types.QuorumCert) e
 			}
 		}
 	}
-	return nil
+	return deferred
 }

@@ -193,6 +193,28 @@ func (j *Journal) commitBudgetRefusal(tx keyvaluedb.DBTransaction) error {
 	return ErrBudget
 }
 
+// deferCertificateEvent saves the outstanding check, advances the new-event
+// cursor, and records the existing budget coverage marker in one transaction.
+func (j *Journal) deferCertificateEvent(cursor, pending []byte, seq uint64) error {
+	j.m.Lock()
+	defer j.m.Unlock()
+	tx, err := j.db.StartTx()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := tx.Write(pending, true); err != nil {
+		return err
+	}
+	if err := tx.Write(cursor, seq); err != nil {
+		return err
+	}
+	if err := j.commitBudgetRefusal(tx); err != ErrBudget {
+		return err
+	}
+	return nil
+}
+
 func (j *Journal) record(tx keyvaluedb.DBTransaction, o *Observation, size uint64) (Result, error) {
 	key := slotKey(o.Slot())
 	var rec SlotRecord

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
@@ -126,4 +127,87 @@ func TestCertificateConflictEitherOrderAcrossRestart(t *testing.T) {
 			require.Greater(t, stored.PairSeq, stored.FirstSeq)
 		})
 	}
+}
+
+func TestCertificateBudgetRefusalDefersOnlyTheConflictsThatDoNotFit(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	rootPath, journalPath := filepath.Join(dir, "root.db"), filepath.Join(dir, "evidence.db")
+	first := f.Observe(t, "1", 2, 12, false, 1)
+	second := f.Observe(t, "1", 2, 13, false, 1)
+	large := f.Vote(t, "1", 2, 12, true, 2)
+	small := f.Vote(t, "1", 2, 13, false, 2)
+	largeHalf, err := Observe(large, f.Store)
+	require.NoError(t, err)
+	smallHalf, err := Observe(small, f.Store)
+	require.NoError(t, err)
+	size := func(v *Observation) uint64 {
+		raw, err := types.Cbor.Marshal(v)
+		require.NoError(t, err)
+		return uint64(len(raw))
+	}
+	require.Greater(t, size(largeHalf), size(smallHalf))
+	budget := size(first) + size(second) + size(smallHalf)
+
+	open := func(budget uint64) (storage.BoltDB, *boltdb.BoltDB, *Journal) {
+		root, err := storage.NewBoltStorage(rootPath)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = root.Close() })
+		db, err := boltdb.New(journalPath)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		j, err := NewJournal(db, budget)
+		require.NoError(t, err)
+		return root, db, j
+	}
+	paired := func(j *Journal, s Slot) bool {
+		r, err := j.Get(s)
+		return err == nil && r != nil && r.Paired()
+	}
+	start := func(root storage.BoltDB, j *Journal) (*Observer, func()) {
+		o := NewObserver(j, f.Store, nil, 0).WithCertificates(root)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { defer close(done); o.Run(ctx) }()
+		stop := func() { cancel(); <-done }
+		t.Cleanup(stop)
+		return o, stop
+	}
+
+	root, db, j := open(budget)
+	_, err = j.Record(first)
+	require.NoError(t, err)
+	_, err = j.Record(second)
+	require.NoError(t, err)
+	_, err = root.CutCertificateSource()
+	require.NoError(t, err)
+	require.NoError(t, root.PutCut(evidenceCut(t, 11, certificateFor(large))))
+	require.NoError(t, root.PutCut(evidenceCut(t, 12, certificateFor(small))))
+	o, stop := start(root, j)
+	require.Eventually(t, func() bool { return paired(j, second.Slot()) }, 3*time.Second, time.Millisecond)
+	stop()
+	require.False(t, paired(j, first.Slot()))
+	require.False(t, o.Healthy())
+	require.EqualValues(t, 1, o.Gaps())
+	page, err := j.Export(0, 0)
+	require.NoError(t, err)
+	require.True(t, page.Gap)
+	require.EqualValues(t, 1, page.BudgetRefusals)
+	require.NoError(t, db.Close())
+	require.NoError(t, root.Close())
+
+	root, db, j = open(0)
+	defer root.Close()
+	defer db.Close()
+	page, err = j.Export(0, 0)
+	require.NoError(t, err)
+	require.True(t, page.Gap, "coverage survives the restart before the pending event is retried")
+	o, stop = start(root, j)
+	defer stop()
+	require.False(t, o.Healthy())
+	require.Eventually(t, func() bool { return paired(j, first.Slot()) }, 3*time.Second, time.Millisecond)
+	col, err := Collect(j)
+	require.NoError(t, err)
+	require.Len(t, col.Pairs(), 2)
+	require.EqualValues(t, 1, col.BudgetRefusals, "retries do not count as additional refusals")
 }
