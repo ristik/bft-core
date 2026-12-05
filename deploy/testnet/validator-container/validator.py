@@ -22,6 +22,7 @@ import urllib.error
 import urllib.request
 
 import recovery_election
+import ureth_key
 
 HOME = Path('/data')
 RELEASE = HOME / 'release'
@@ -478,10 +479,14 @@ def init_checkpoint(a, pins):
                 staged.rename(evm)
                 with directory(HOME) as parent:
                     os.fsync(parent)
-        for key in (HOME/'ureth-key/p2p-secret', HOME/'jwt/jwt.hex'):
-            if not key.exists():
-                key.parent.mkdir(mode=0o700, exist_ok=True)
-                write(key, (secrets.token_hex(32) + '\n').encode())
+        peer_key = HOME/ureth_key.DIR/ureth_key.FILE
+        if not peer_key.exists():
+            peer_key.parent.mkdir(mode=0o700, exist_ok=True)
+            write(peer_key, ureth_key.new_secret().encode())
+        jwt = HOME/'jwt/jwt.hex'
+        if not jwt.exists():
+            jwt.parent.mkdir(mode=0o700, exist_ok=True)
+            write(jwt, (secrets.token_hex(32) + '\n').encode())
         ubft('trust-base', 'utb-import', '--bundle', checkpoint/'utb-bundle.cbor', *UTB,
              '--utb-genesis-id', pins['utb_genesis_id'], '--utb-entries-db', evm/'shard-utb-entries.db')
         selection['pin'] = pin
@@ -726,6 +731,15 @@ def ureth_command(n, k):
             *(RELEASE/'ureth-flags.txt').read_text().split()]
 
 
+def repair_checkpoint_peer_key():
+    # Earlier checkpoint builds wrote one newline after the key. Keep the same identity.
+    key = HOME/ureth_key.DIR/ureth_key.FILE
+    if not key.is_symlink() and key.stat().st_size == 65:
+        raw = key.read_bytes()
+        if re.fullmatch(rb'[0-9a-f]{64}\n', raw) and 0 < int(raw, 16) < ureth_key.N:
+            write(key, raw[:-1])
+
+
 def root_command(n, pins, k):
     d = auth_dir(k)
     utb = [*UTB, '--utb-genesis-id', pins['utb_genesis_id']]
@@ -879,6 +893,7 @@ def node(a, pins):
     signal.signal(signal.SIGINT, shutdown)
     try:
         if certified:
+            repair_checkpoint_peer_key()
             start('ureth', ureth_command(n, k))
             wait_for('execution', lambda: rpc(EXECUTION, 'eth_chainId', []), limit=50)
             start('shard', shard_command(n, pins, k))
