@@ -11,6 +11,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -231,6 +232,7 @@ func seedFetchCmd() *cobra.Command {
 	var out, trustBase, configID string
 	var minSources int
 	var maxCheckpointBytes int64
+	var excluded []string
 	var policy checkpointFetchPolicy
 	var fetchReplace, checkpoint, newCheckpoint bool
 	var pf seedPinFlags
@@ -258,6 +260,7 @@ func seedFetchCmd() *cobra.Command {
 				}
 				opt.Progress = checkpointDownloadProgress(cmd.ErrOrStderr())
 				opt.NewCheckpoint = newCheckpoint
+				opt.Exclude = excluded
 				ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt)
 				defer cancel()
 				opt.CheckSelection = func(v *seed.VerifiedCheckpoint, previousHeight uint64) error {
@@ -297,6 +300,7 @@ func seedFetchCmd() *cobra.Command {
 	cmd.Flags().StringVar(&configID, "utb-protocol-config-id", "", "with --checkpoint: "+checkpointProtocolPinUsage)
 	cmd.Flags().Int64Var(&maxCheckpointBytes, "max-checkpoint-bytes", 0, "maximum checkpoint download bytes (default 64 GiB)")
 	cmd.Flags().BoolVar(&newCheckpoint, "new-checkpoint", false, "discard the seed at --out and its partial download, then choose the newest verified checkpoint")
+	cmd.Flags().StringArrayVar(&excluded, "exclude-checkpoint", nil, "skip a refused checkpoint manifest digest when selecting from the catalog (repeat for more)")
 	policy.add(cmd)
 	pf.add(cmd)
 	return cmd
@@ -390,7 +394,7 @@ func seedImportCmd(base *baseFlags) *cobra.Command {
 func seedRestorePinCmd() *cobra.Command {
 	var dir, trustBase, outPrefix string
 	var bundles []string
-	var noUTB, checkpoint bool
+	var noUTB, checkpoint, asJSON bool
 	var configID string
 	var pf seedPinFlags
 	var af baseAdmissionFlags
@@ -407,6 +411,10 @@ func seedRestorePinCmd() *cobra.Command {
 			var v *seed.Verified
 			var genesis *types.RootTrustBaseV1
 			var raws [][]byte
+			var verified *seed.VerifiedCheckpoint
+			if asJSON && !checkpoint {
+				return errors.New("--json is supported with --checkpoint")
+			}
 			if checkpoint {
 				if noUTB || len(bundles) != 0 {
 					return errors.New("--checkpoint uses the seed's own verified activation bundles and requires UTB")
@@ -415,7 +423,7 @@ func seedRestorePinCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				verified, err := seed.ReadCheckpointPin(dir, opt)
+				verified, err = seed.ReadCheckpointPin(dir, opt)
 				if err != nil {
 					return err
 				}
@@ -476,6 +484,28 @@ func seedRestorePinCmd() *cobra.Command {
 			if uc.GetRootEpoch() != rp.RootEpoch {
 				return errors.New("the staged pin is of another epoch than the verified checkpoint")
 			}
+			if asJSON {
+				for _, entry := range verified.Bundle.Entries {
+					if entry.Epoch == rp.RootEpoch {
+						id, err := entry.EntryID()
+						if err != nil {
+							return err
+						}
+						return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
+							Network     types.NetworkID `json:"network"`
+							Epoch       uint64          `json:"epoch"`
+							EntryID     string          `json:"entryId"`
+							Height      uint64          `json:"height"`
+							CertifiedAt uint64          `json:"certifiedAt"`
+							BlockHash   string          `json:"blockHash"`
+							StateRoot   string          `json:"stateRoot"`
+							BodyID      string          `json:"bodyId"`
+						}{entry.NetworkID, rp.RootEpoch, fmt.Sprintf("0x%x", id), verified.Manifest.ExecutionCheckpoint.Height, uc.InputRecord.Timestamp,
+							fmt.Sprintf("0x%x", uc.InputRecord.BlockHash), fmt.Sprintf("0x%x", uc.InputRecord.Hash), fmt.Sprintf("0x%x", rp.BodyID)})
+					}
+				}
+				return errors.New("the verified history is missing the checkpoint's epoch")
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "epoch=%d blockHash=0x%x bodyID=0x%x\n", rp.RootEpoch, uc.InputRecord.BlockHash, rp.BodyID) // bodyID last: documented commands take the rest of the line
 			return nil
 		}}
@@ -488,6 +518,7 @@ func seedRestorePinCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&noUTB, "no-utb", false, "the deployment is not a UTB one")
 	cmd.Flags().StringVar(&configID, "utb-protocol-config-id", "", utbProtocolPinUsage)
 	cmd.Flags().BoolVar(&checkpoint, "checkpoint", false, "verify the format 2 pin and activation bundles from the checkpoint seed")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the verified format 2 pin as JSON")
 	_ = cmd.MarkFlagRequired("trust-base")
 	_ = cmd.MarkFlagRequired("out")
 	return cmd

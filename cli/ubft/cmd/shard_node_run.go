@@ -594,10 +594,29 @@ type restoreStartup struct {
 	completed  bool
 }
 
+// certifiedBaseWithoutSigner opts out only for a fresh verified base request or a
+// persisted certified base. A replay still requires its surviving authority.
+func certifiedBaseWithoutSigner(flags *shardNodeRunFlags, checkpoint configuredprogress.RestoreCheckpoint) (bool, error) {
+	if flags.SigningAuthoritySocket != "" || flags.SigningAuthorityCredential != "" || flags.SigningAuthorityTimeout != 0 || !flags.Q3Lane {
+		return false, nil
+	}
+	if flags.Restore {
+		return flags.CertifiedBase, nil
+	}
+	if !checkpoint.CertifiedBase && flags.ExecutionJournal != "" {
+		var err error
+		checkpoint, _, err = configuredprogress.ReadArchiveRestoreState(flags.ExecutionJournal)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("checking the journal before configuring signing: %w", err)
+		}
+	}
+	return checkpoint.CertifiedBase, nil
+}
+
 func restoreStart(flags *shardNodeRunFlags) (restoreStartup, error) {
 	out := restoreStartup{flags: flags}
 	if flags.Executor != "engine-api" || flags.ExecutionJournal == "" || flags.ArchiveStore == "" || !flags.ArchivePrune ||
-		flags.SigningAuthoritySocket == "" || flags.RestoreTipUC == "" || flags.RestoreTipTR == "" || flags.RestoreTrustBodyID == "" {
+		(!flags.CertifiedBase && flags.SigningAuthoritySocket == "") || flags.RestoreTipUC == "" || flags.RestoreTipTR == "" || flags.RestoreTrustBodyID == "" {
 		return out, errors.New("restore requires --executor engine-api, --execution-journal, --archive-store, --archive-prune, a surviving --signing-authority-socket, --tip-uc, --tip-tr and --trust-body-id; local-key restore is refused")
 	}
 	if flags.CertifiedBase && !flags.Q3Lane {
@@ -755,12 +774,19 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 	// How certification requests are signed is decided once, here, before anything is built: with the
 	// key configuration's signing key as before, or through a signing authority when one is configured
 	// (#105). In the second case no local signer is kept or passed to the round.
-	signing, err := buildCertificationSigning(&flags.shardNodeSigningFlags, keyConf, shardConf, flags.Restore || flags.TrustHistoryProfile2)
+	withoutSigner, err := certifiedBaseWithoutSigner(flags, restoreCheckpoint)
+	if err != nil {
+		return err
+	}
+	signing := &certificationSigning{followOnly: true, close: func() {}, describe: "certified-base follower without a signer"}
+	if !withoutSigner {
+		signing, err = buildCertificationSigning(&flags.shardNodeSigningFlags, keyConf, shardConf, flags.Restore || flags.TrustHistoryProfile2)
+	}
 	if err != nil {
 		return fmt.Errorf("configuring certification signing: %w", err)
 	}
 	defer signing.close()
-	if flags.Restore {
+	if flags.Restore && !withoutSigner {
 		guard, ok := signing.authority.(interface {
 			RestoreReadiness(context.Context, uint64) error
 		})
@@ -1275,6 +1301,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 		followOnly, err := followCertifiedBase(journalStore, q3rt != nil, role, signing, node, flags.observe.Logger())
 		if err != nil {
 			return err
+		}
+		if withoutSigner && !followOnly {
+			return errors.New("the execution journal has no certified base for the signerless follower")
 		}
 		if !followOnly {
 			qualify = func(ctx context.Context) {

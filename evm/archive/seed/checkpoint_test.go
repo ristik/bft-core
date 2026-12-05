@@ -105,6 +105,52 @@ func TestCheckpointManifestLimitsAndPin(t *testing.T) {
 	require.ErrorContains(t, err, "byte limit")
 }
 
+func TestCheckpointFetchExcludesPreviouslyRefusedManifests(t *testing.T) {
+	dir := t.TempDir()
+	var digests []string
+	var opt CheckpointOptions
+	for _, height := range []uint64{3, 2} {
+		manifest, files, options := checkpointFixture(t, height)
+		opt = options
+		raw, err := manifest.Encode()
+		require.NoError(t, err)
+		digest := ManifestDigest(raw)
+		digests = append(digests, digest)
+		files[ManifestName] = raw
+		for name, data := range files {
+			path := filepath.Join(dir, digest, name)
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+			require.NoError(t, os.WriteFile(path, data, 0600))
+		}
+	}
+	index, err := json.Marshal(checkpointIndex{Format: checkpointIndexFormat, Checkpoints: digests})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, checkpointIndexName), index, 0600))
+	var refusedRequests atomic.Int32
+	files := http.FileServer(http.Dir(dir))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/"+digests[0]+"/") {
+			refusedRequests.Add(1)
+		}
+		files.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	opt.Exclude = digests[:1]
+	out := filepath.Join(t.TempDir(), "seed")
+	v, err := FetchCheckpoint(context.Background(), server.URL, out, opt)
+	require.NoError(t, err)
+	require.Equal(t, digests[1], v.ManifestDigest)
+	require.EqualValues(t, 2, v.Manifest.ExecutionCheckpoint.Height)
+	require.Zero(t, refusedRequests.Load())
+
+	opt.Exclude = digests
+	out = filepath.Join(t.TempDir(), "seed")
+	_, err = FetchCheckpoint(context.Background(), server.URL, out, opt)
+	require.ErrorContains(t, err, "only offers previously refused checkpoints")
+	require.NoDirExists(t, out+".download")
+}
+
 func TestCheckpointFetchResumesTheVerifiedSelection(t *testing.T) {
 	old, oldFiles, _ := checkpointFixture(t, 2)
 	m, files, opt := checkpointFixture(t, 3)
