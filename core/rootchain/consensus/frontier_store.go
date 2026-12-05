@@ -41,6 +41,8 @@ var _ interface {
 	storage.RecordStore
 	storage.CutStore
 	storage.BlockCommitter
+	storage.FreezeCommitter
+	storage.FreezeEvidenceStore
 	storage.LastTCRounder
 } = (*frontierPersistentStore)(nil)
 
@@ -150,6 +152,33 @@ func (s *frontierPersistentStore) CommitBlock(block *storage.ExecutedBlock, recs
 		}
 	}
 	return s.WriteBlock(block, true)
+}
+
+func (s *frontierPersistentStore) CommitBlockWithFreezes(block *storage.ExecutedBlock, recs []rootrecords.Record, cut *storage.CutEntry,
+	obs []storage.ObservationInput, freezes []storage.FreezeEvidenceRef) error {
+	store, ok := s.PersistentStore.(storage.FreezeCommitter)
+	if !ok {
+		return s.fault(storage.ErrHandoffRecord)
+	}
+	return s.fault(store.CommitBlockWithFreezes(block, recs, cut, obs, freezes))
+}
+
+func (s *frontierPersistentStore) StageFreezeEvidence(e storage.FreezeEvidence) error {
+	store, ok := s.PersistentStore.(storage.FreezeEvidenceStore)
+	if !ok {
+		return s.fault(storage.ErrHandoffRecord)
+	}
+	return s.fault(store.StageFreezeEvidence(e))
+}
+
+func (s *frontierPersistentStore) FinalizedFreeze(body []byte) (*storage.FreezeEvidence, error) {
+	store, ok := s.PersistentStore.(interface {
+		FinalizedFreeze([]byte) (*storage.FreezeEvidence, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	return store.FinalizedFreeze(body)
 }
 
 // The control witnesses are immutable evidence retained by hash; the proxy forwards them with the same fault latch.

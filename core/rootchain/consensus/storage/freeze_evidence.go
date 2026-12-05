@@ -1,0 +1,143 @@
+package storage
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+
+	"github.com/unicitynetwork/bft-go-base/types"
+	"go.etcd.io/bbolt"
+)
+
+var (
+	keyStagedFreeze    = []byte("handoff/staged-freeze/")
+	keyFinalizedFreeze = []byte("handoff/finalized-freeze/")
+)
+
+// FreezeEvidenceRef identifies one executed Freeze, including the exact
+// companion and the registry support state produced on that branch.
+type FreezeEvidenceRef struct {
+	Block, Companion, Body, Support [32]byte
+	Epoch, Attempt                  uint64
+}
+
+// FreezeEvidence is validator storage. Its companion contains precisely the
+// envelopes, witness and rule evidence that the branch executed.
+type FreezeEvidence struct {
+	Ref                     FreezeEvidenceRef
+	Companion, Receipts, VR []byte
+}
+
+type FreezeEvidenceStore interface {
+	StageFreezeEvidence(FreezeEvidence) error
+}
+
+func freezeEvidenceRef(block *ExecutedBlock) (FreezeEvidenceRef, bool, error) {
+	if block == nil || block.BlockData == nil || block.BlockData.Payload == nil || len(block.BlockData.Payload.HandoffRecords) != 2 {
+		return FreezeEvidenceRef{}, false, nil
+	}
+	payload := block.BlockData.Payload.HandoffRecords
+	r, err := decodeOrderedRecord(payload[0])
+	if err != nil || r.Kind != "freeze" {
+		return FreezeEvidenceRef{}, false, err
+	}
+	control := block.ShardState.Control
+	if control == nil || control.Phase != "endorsed" || len(r.NextBodyID) != 32 || !validFreezeCompanionSize(len(payload[1])) {
+		return FreezeEvidenceRef{}, false, ErrHandoffRecord
+	}
+	id, err := block.BlockData.Hash(crypto.SHA256)
+	if err != nil {
+		return FreezeEvidenceRef{}, false, err
+	}
+	return FreezeEvidenceRef{Block: [32]byte(id), Companion: sha256.Sum256(payload[1]), Body: [32]byte(r.NextBodyID),
+		Support: sha256.Sum256(control.VR), Epoch: r.Epoch, Attempt: r.Attempt}, true, nil
+}
+
+func (r FreezeEvidenceRef) stageKey() []byte {
+	key := handoffMetadataKey(keyStagedFreeze, r.Block[:])
+	return append(key, r.Companion[:]...)
+}
+
+func (e FreezeEvidence) encode() ([]byte, error) {
+	if e.Ref.Epoch == 0 || !validFreezeCompanionSize(len(e.Companion)) ||
+		e.Ref.Companion != sha256.Sum256(e.Companion) || e.Ref.Support != sha256.Sum256(e.VR) {
+		return nil, ErrHandoffRecord
+	}
+	return types.Cbor.Marshal(e)
+}
+
+func (x *BlockStore) stageFreezeEvidence(block *ExecutedBlock, receipts []byte) error {
+	store, ok := x.storage.(FreezeEvidenceStore)
+	if !ok {
+		return fmt.Errorf("%w: branch-specific Freeze storage is unavailable", ErrHandoffRecord)
+	}
+	ref, found, err := freezeEvidenceRef(block)
+	if err != nil || !found {
+		return errors.Join(ErrHandoffRecord, err)
+	}
+	return store.StageFreezeEvidence(FreezeEvidence{Ref: ref, Companion: block.BlockData.Payload.HandoffRecords[1],
+		Receipts: receipts, VR: block.ShardState.Control.VR})
+}
+
+func (db BoltDB) StageFreezeEvidence(e FreezeEvidence) error {
+	data, err := e.encode()
+	if err != nil {
+		return err
+	}
+	return db.db.Update(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		if meta == nil {
+			return ErrHandoffRecord
+		}
+		return putExactFreeze(meta, e.Ref.stageKey(), data)
+	})
+}
+
+func putExactFreeze(meta *bbolt.Bucket, key, data []byte) error {
+	if previous := meta.Get(key); previous != nil {
+		if !bytes.Equal(previous, data) {
+			return fmt.Errorf("%w: different bytes for the same Freeze evidence", ErrHandoffRecord)
+		}
+		return nil
+	}
+	return meta.Put(key, data)
+}
+
+func finalizeFreezeTx(meta *bbolt.Bucket, ref FreezeEvidenceRef) error {
+	data := meta.Get(ref.stageKey())
+	var evidence FreezeEvidence
+	if data == nil || types.Cbor.Unmarshal(data, &evidence) != nil || evidence.Ref != ref {
+		return fmt.Errorf("%w: no matching evidence for the committed Freeze", ErrHandoffRecord)
+	}
+	return putExactFreeze(meta, handoffMetadataKey(keyFinalizedFreeze, ref.Body[:]), data)
+}
+
+// FinalizedFreeze reads only the Freeze selected by the commit transaction.
+func (db BoltDB) FinalizedFreeze(body []byte) (evidence *FreezeEvidence, err error) {
+	if len(body) != 32 {
+		return nil, ErrHandoffRecord
+	}
+	err = db.db.View(func(tx *bbolt.Tx) error {
+		var err error
+		evidence, err = finalizedFreeze(tx.Bucket(bucketMetadata), body)
+		return err
+	})
+	return evidence, err
+}
+
+func finalizedFreeze(meta *bbolt.Bucket, body []byte) (*FreezeEvidence, error) {
+	if meta == nil {
+		return nil, ErrHandoffRecord
+	}
+	data := meta.Get(handoffMetadataKey(keyFinalizedFreeze, body))
+	if data == nil {
+		return nil, nil
+	}
+	var evidence FreezeEvidence
+	if err := types.Cbor.Unmarshal(data, &evidence); err != nil || !bytes.Equal(evidence.Ref.Body[:], body) {
+		return nil, errors.Join(ErrHandoffRecord, err)
+	}
+	return &evidence, nil
+}

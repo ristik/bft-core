@@ -159,8 +159,13 @@ func (db BoltDB) HandoffReceipts(id []byte) ([]byte, error) {
 	var data []byte
 	err := db.db.View(func(tx *bbolt.Tx) error {
 		b := tx.Bucket(bucketMetadata)
-		if b == nil {
-			return ErrHandoffRecord
+		final, err := finalizedFreeze(b, id)
+		if err != nil {
+			return err
+		}
+		if final != nil {
+			data = final.Receipts
+			return nil
 		}
 		data = bytes.Clone(b.Get(handoffMetadataKey(keyHandoffReceipts, id)))
 		return nil

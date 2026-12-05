@@ -28,6 +28,8 @@ const maxPreimage = 1 << 20
 // What the exemption deliberately does not re-check here, because the committing quorum's commit proof already vouches for it under
 // the same trust the history places in that proof everywhere: the incumbent K is the last acknowledged committee and the one-shot
 // recovery allowance is unspent (evmassign.VerifyLifecycle at the old committee's Freeze admission and at replay).
+// The old-quorum proof also authenticates the committed rule-support effects.
+// A detached quorum verifies its own receipts, with no authority to alter those effects.
 func (h *History) verifyLinkReadiness(b BodyV3, attempt uint64, ev Evidence, preimage, priorPreimage []byte, receipts []Receipt) error {
 	if len(preimage) != 0 {
 		if len(preimage) > maxPreimage {

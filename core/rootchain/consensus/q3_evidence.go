@@ -26,7 +26,7 @@ var ErrQ3EvidenceAbsent = fmt.Errorf("%w: it is not retained", ErrNoQ3Evidence)
 
 // Q3ActivationEvidence assembles, from this validator's own committed old tip and the artifacts it retained when it admitted the
 // Freeze, everything the activation of the successor epoch needs beyond the verified history: the link (V3 body, the evidence its
-// candidate rests on, the old committee's commit proof and the readiness receipts of every member), the committed checkpoint the
+// candidate rests on, the old committee's commit proof and the selected readiness set), the committed checkpoint the
 // successor's root anchor is installed from, and the candidate preimage of a coupled change (nil for a root-only one).
 //
 // Nothing here is trusted by the receiver: the link's claim is left empty, the history derives it, and the checkpoint is

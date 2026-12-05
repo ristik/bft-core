@@ -140,8 +140,8 @@ func (r Readiness) EnvelopeBytes() ([]byte, error) {
 	return types.Cbor.Marshal([]any{ReadinessDomain, uint64(1), r.IntentDigest, r.Slot, r.CandidateDigest, r.BodyID, r.RuleSupportDigest, tb[:]})
 }
 
-// ViewCertificate is what Freeze v5 carries: the assembly and exactly one readiness per successor member, in the order of the
-// candidate's identities (ascending StakingID), every one naming the assembly's (intentDigest, slot, candidateDigest, bodyID).
+// ViewCertificate is what Freeze v5 carries: the assembly and the successor readiness
+// envelopes in ascending staking ID order, each naming the assembly's context.
 type ViewCertificate struct {
 	_         struct{}    `cbor:",toarray"`
 	Assembly  Assembly    `json:"assembly"`
@@ -157,17 +157,25 @@ func (c ViewCertificate) CheckShape(successors []string, bodyID []byte) error {
 	}
 	cd := sha256.Sum256(c.Assembly.Candidate)
 	for i, r := range c.Readiness {
-		if !bytes.Equal(r.IntentDigest, c.Assembly.IntentDigest) || r.Slot != c.Assembly.Slot || !bytes.Equal(r.CandidateDigest, cd[:]) ||
-			!bytes.Equal(r.BodyID, bodyID) {
-			return fmt.Errorf("%w: readiness %d does not match the assembly context", rulesupport.ErrHandoff, i)
-		}
-		rs, err := RuleSupportDigest(r.Commitments)
-		if err != nil || !bytes.Equal(rs[:], r.RuleSupportDigest) {
-			return fmt.Errorf("%w: readiness %d rule-support digest", rulesupport.ErrHandoff, i)
+		if err := CheckReadinessContext(c.Assembly, cd, bodyID, r); err != nil {
+			return fmt.Errorf("readiness %d: %w", i, err)
 		}
 		if _, err := ReadinessReceipt(r.Receipt, successors[i]); err != nil {
 			return fmt.Errorf("readiness %d: %w", i, err)
 		}
+	}
+	return nil
+}
+
+// CheckReadinessContext matches an envelope to one assembly and checks its commitment list.
+func CheckReadinessContext(a Assembly, candidate [32]byte, bodyID []byte, r Readiness) error {
+	if !bytes.Equal(r.IntentDigest, a.IntentDigest) || r.Slot != a.Slot || !bytes.Equal(r.CandidateDigest, candidate[:]) ||
+		!bytes.Equal(r.BodyID, bodyID) {
+		return fmt.Errorf("%w: readiness does not match the assembly context", rulesupport.ErrHandoff)
+	}
+	rs, err := RuleSupportDigest(r.Commitments)
+	if err != nil || !bytes.Equal(rs[:], r.RuleSupportDigest) {
+		return fmt.Errorf("%w: readiness rule-support digest", rulesupport.ErrHandoff)
 	}
 	return nil
 }
@@ -421,12 +429,24 @@ func EncodeReadinessReceipt(r q3format.Receipt) ([]byte, error) {
 
 // ReadinessReceipt decodes Readiness.Receipt and requires exactly one receipt, named for nodeID.
 func ReadinessReceipt(raw []byte, nodeID string) (q3format.Receipt, error) {
+	r, err := DecodeReadinessReceipt(raw)
+	if err != nil {
+		return q3format.Receipt{}, err
+	}
+	if r.NodeID != nodeID {
+		return q3format.Receipt{}, fmt.Errorf("%w: readiness receipt is not the singleton of %q", rulesupport.ErrHandoff, nodeID)
+	}
+	return r, nil
+}
+
+// DecodeReadinessReceipt accepts one canonical receipt and returns its root node ID.
+func DecodeReadinessReceipt(raw []byte) (q3format.Receipt, error) {
 	rs, err := q3format.DecodeReceipts(raw)
 	if err != nil {
 		return q3format.Receipt{}, err
 	}
-	if len(rs) != 1 || rs[0].NodeID != nodeID {
-		return q3format.Receipt{}, fmt.Errorf("%w: readiness receipt is not the singleton of %q", rulesupport.ErrHandoff, nodeID)
+	if len(rs) != 1 {
+		return q3format.Receipt{}, fmt.Errorf("%w: readiness receipt must name one root member", rulesupport.ErrHandoff)
 	}
 	return rs[0], nil
 }

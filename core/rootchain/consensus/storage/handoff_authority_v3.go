@@ -83,6 +83,11 @@ type V3FreezeRules interface {
 	VerifyReceipts(body, preimage, receipts []byte, attempt uint64, candidate []byte) error
 }
 
+func hasQuorumReadiness(authority handoffAuthority) bool {
+	rules := v3RulesOf(authority)
+	return rules != nil && rules.Derived()
+}
+
 // ConfigureHandoffV3Authority makes the epoch of a verified V3 activation the old committee of a further handoff: its signature view
 // is the history's exact-weight projection and its predecessor identity is the activation's body identity.
 func (x *BlockStore) ConfigureHandoffV3Authority(tb *types.RootTrustBaseV1, bodyID []byte, rules V3FreezeRules) error {

@@ -73,6 +73,11 @@ type BlockCommitter interface {
 	CommitBlock(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput) error
 }
 
+// FreezeCommitter also finalizes the exact Freeze evidence on the committed path.
+type FreezeCommitter interface {
+	CommitBlockWithFreezes(*ExecutedBlock, []rootrecords.Record, *CutEntry, []ObservationInput, []FreezeEvidenceRef) error
+}
+
 // cutEntryOf is the cut of a committed block that carries a source state, nil for one that does not. The key's coordinates come from the
 // committed block itself (its epoch and round) and from the tree its control leaf belongs to, never from the possibly inherited epoch of
 // the control state.
@@ -188,6 +193,10 @@ func (db BoltDB) GetCut(key CutKey) (cut DurableCut, err error) {
 // CommitBlock persists a committed block together with the records it projected and its cut in one transaction. A crash leaves the prior
 // state or the complete new one; a repeat after a crash is idempotent.
 func (db BoltDB) CommitBlock(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput) error {
+	return db.CommitBlockWithFreezes(block, recs, cut, obs, nil)
+}
+
+func (db BoltDB) CommitBlockWithFreezes(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef) error {
 	data, err := basetypes.Cbor.Marshal(block)
 	if err != nil {
 		return fmt.Errorf("serializing block: %w", err)
@@ -208,13 +217,19 @@ func (db BoltDB) CommitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 		if err := appendObservationsTx(meta, obs); err != nil {
 			return err
 		}
+		for _, ref := range freezes {
+			if err := finalizeFreezeTx(meta, ref); err != nil {
+				return err
+			}
+		}
 		return writeBlockTx(tx, block, data, true)
 	})
 }
 
 var (
-	_ CutStore       = BoltDB{}
-	_ BlockCommitter = BoltDB{}
+	_ CutStore        = BoltDB{}
+	_ BlockCommitter  = BoltDB{}
+	_ FreezeCommitter = BoltDB{}
 )
 
 // MaxCutPage bounds a page of exported cuts.

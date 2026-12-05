@@ -69,6 +69,7 @@ type VRFreezeFacts struct {
 	Intent        VRIntent
 	CommittedView uint64
 	Incumbents    map[string][]byte
+	Readiness     *q3format.ReadinessRoster
 }
 
 // VerifiedVRFreeze contains the stage and retention data the root applies after
@@ -523,13 +524,23 @@ func (x *ExecutedBlock) judgeV5(v *vrStep, pos *posStep, svc *VRServices, r hand
 			committedView = b.LastView
 		}
 		vc := vrH3Context(r.Network, r.Attempt, r.PredecessorBodyID, in.Body, installed, current)
+		var roster *q3format.ReadinessRoster
+		if rules, ok := v3RulesOf(authority).(interface {
+			ProjectHandoffReadiness(q3format.BodyV3, q3format.ReceiptContext, []byte) (*q3format.ReadinessRoster, error)
+		}); ok {
+			ctx := q3format.ContextFor(in.Body, r.Attempt, sha256.Sum256(fv.Candidate))
+			roster, err = rules.ProjectHandoffReadiness(in.Body, ctx, fv.Candidate)
+			if err != nil {
+				return VRFreezeFacts{}, errors.Join(ErrHandoffRecord, err)
+			}
+		}
 		return VRFreezeFacts{
 			Deployment: svc.Deployment, Acknowledged: v.state.Acknowledged, Resolved: pos.state.IsResolved(result),
 			Verify: vc, Lifecycle: lctx,
 			Fold: rootregistry.FoldContext{Network: r.Network, SuccessorRootEpoch: r.Epoch + 1, Installed: confs, EVMPartition: epochKey.PartitionID,
 				ControlPartition: handoffstate.D4ControlPartition, Schedule: schedule}.Input(),
 			Acked: acked, EVMAcked: frozen.TR.Epoch == frozen.IR.Epoch, PrepareUCTime: v.state.PrepareUCTime,
-			Support: v.state.Support, Intent: *in, CommittedView: committedView, Incumbents: incumbents,
+			Support: v.state.Support, Intent: *in, CommittedView: committedView, Incumbents: incumbents, Readiness: roster,
 		}, nil
 	})
 	if err != nil {
@@ -725,6 +736,10 @@ func vrCommittee(state ShardStates, confs map[types.PartitionShardID]*types.Part
 // retainVRFreeze retains what an admitted Freeze v5 leaves for the successor's delivery and for the later blocks of this handoff: the body
 // and receipts (as a V3 companion's), the v5 view under the candidate key and the v6 bytes under their own.
 func (x *BlockStore) retainVRFreeze(block *rctypes.BlockData, f *vrRetention) error {
+	return x.retainVRFreezeWithReceipts(block, f, true)
+}
+
+func (x *BlockStore) retainVRFreezeWithReceipts(block *rctypes.BlockData, f *vrRetention, legacyReceipts bool) error {
 	record, err := decodeOrderedRecord(block.Payload.HandoffRecords[0])
 	if err != nil || record.Kind != "freeze" {
 		return ErrHandoffRecord
@@ -738,7 +753,12 @@ func (x *BlockStore) retainVRFreeze(block *rctypes.BlockData, f *vrRetention) er
 	if !ok {
 		return fmt.Errorf("%w: Freeze v5 retention unavailable", ErrHandoffRecord)
 	}
-	if err := errors.Join(archive.StoreHandoffBody(record.NextBodyID, f.Body), archive.StoreHandoffReceipts(record.NextBodyID, f.Receipts),
+	if legacyReceipts {
+		if err := archive.StoreHandoffReceipts(record.NextBodyID, f.Receipts); err != nil {
+			return fmt.Errorf("retaining admitted Freeze v5 receipts: %w", err)
+		}
+	}
+	if err := errors.Join(archive.StoreHandoffBody(record.NextBodyID, f.Body),
 		archive.StoreHandoffCandidate(record.NextBodyID, f.V5), archive.StoreHandoffVRCandidate(record.NextBodyID, f.V6)); err != nil {
 		return fmt.Errorf("retaining the admitted Freeze v5: %w", err)
 	}
