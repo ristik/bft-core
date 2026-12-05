@@ -28,8 +28,9 @@ import (
 // chose itself (its own pacemaker round, a constant) needs no evidence. A round a message supplies must be justified by
 // authenticated evidence BEFORE the lookup, because the weighted selector's cost grows with the distance to the round it is asked for.
 type q4Site struct {
+	File      string // defaults to core/rootchain/consensus/consensus_manager.go
 	Func, Arg string
-	// Source of the round: local (the node's own pacemaker or a constant) or message.
+	// Source of the round: local (the node's own pacemaker or a constant), message, or snapshot.
 	Source string
 	// Prerequisite and the tests that show it; empty for local sites.
 	Prerequisite string
@@ -58,6 +59,10 @@ var q4LookupSites = []q4Site{
 	{Func: "onProposalMsg", Arg: "proposal.Block.Round", Source: "message",
 		Prerequisite: "ProposalMsg.IsValid binds the round to the carried certificate's round + 1 (abdrc.ErrRoundEvidence) before any signature check or lookup",
 		Evidence:     []string{"TestMessageRoundsAreEvidencedBeforeTheSelectorIsAsked", "TestQ4AdmissionAudit"}},
+	{File: "cli/ubft/cmd/validator_progress_root.go", Func: "countRootEdge", Arg: "round", Source: "snapshot",
+		Prerequisite: "A read-only diagnostic uses the operator's committed snapshot. Each missed round lies on a parent-linked edge of at most 2^20 rounds between cuts of the same network and epoch or from that epoch's start anchor. " +
+			"The selector uses that epoch's start and committee. Terminal suffixes are excluded from attribution. Unavailable history leaves the leader unknown. No vote or proposal uses the result.",
+		Evidence: []string{"TestValidatorProgressReadsRootCutAfterTimeout", "TestValidatorProgressClassifiesRootHandoffsAndRecovery", "TestEpochReputationARingOfAnotherEpochIsNotHistory"}},
 }
 
 func q4ParseCalls(t *testing.T, path string) (out []q4Site) {
@@ -85,8 +90,8 @@ func q4ParseCalls(t *testing.T, path string) (out []q4Site) {
 }
 
 // TestQ4LookupCallSites is the audit of the #399 admission-order gate over the whole production tree: every call of the selector's
-// GetLeaderForRound outside the selector's own package is in the table above, with the source of its round and, for a round a message
-// supplies, the evidence-before-lookup prerequisite and the tests that exercise it. A new caller, or a changed argument, fails here until
+// GetLeaderForRound outside the selector's own package is in the table above, with the source of its round and, for a round supplied by
+// a message or snapshot, the prerequisite and the tests that exercise it. A new caller, or a changed argument, fails here until
 // it is audited. Together with TestQ4AdmissionAudit (far-future messages reach the selector with distance 0) and the #489 evidence
 // tests it is the "authenticate before the expensive lookup" gate; startup and restored-epoch installation build a selector at
 // a known start and ask no distance (TestQ3ActivationRestartRebuildsTheScheduleFromAStar).
@@ -120,7 +125,11 @@ func TestQ4LookupCallSites(t *testing.T) {
 	}))
 	var want []string
 	for _, s := range q4LookupSites {
-		want = append(want, "core/rootchain/consensus/consensus_manager.go:"+s.Func+"("+s.Arg+")")
+		file := s.File
+		if file == "" {
+			file = "core/rootchain/consensus/consensus_manager.go"
+		}
+		want = append(want, filepath.FromSlash(file)+":"+s.Func+"("+s.Arg+")")
 	}
 	var got []string
 	for _, s := range found {
@@ -130,7 +139,7 @@ func TestQ4LookupCallSites(t *testing.T) {
 	slices.Sort(got)
 	require.Equal(t, want, got, "every production lookup is audited; add the new call to q4LookupSites with its prerequisite and evidence")
 
-	// every message-supplied site names evidence tests that exist in the tree
+	// Every message or snapshot lookup names evidence tests that exist in the tree.
 	tests := map[string]bool{}
 	require.NoError(t, filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, "_test.go") {
@@ -151,13 +160,18 @@ func TestQ4LookupCallSites(t *testing.T) {
 	for _, s := range q4LookupSites {
 		if s.Source == "message" {
 			messageSites++
+		}
+		switch s.Source {
+		case "message", "snapshot":
 			require.NotEmpty(t, s.Prerequisite, s.Func)
 			require.NotEmpty(t, s.Evidence, s.Func)
 			for _, e := range s.Evidence {
 				require.True(t, tests[e], "%s: evidence test %s exists", s.Func, e)
 			}
-		} else {
+		case "local":
 			require.Empty(t, s.Evidence, s.Func)
+		default:
+			t.Fatalf("%s: unknown lookup round source %q", s.Func, s.Source)
 		}
 	}
 	require.Equal(t, 3, messageSites, "premise: a vote, a proposal and the proposal that triggered a recovery are the only routes where a message supplies the lookup round")
