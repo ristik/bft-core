@@ -30,6 +30,9 @@ type RecoveryExecutor interface {
 	RecoveryForkchoice(context.Context, shardnode.Hash, shardnode.Hash) (shardnode.Status, error)
 	CheckParentWitness(context.Context, shardnode.BlockRef) error
 	CheckBlockBinding(context.Context, shardnode.Block, shardnode.RoundParams) error
+	// CheckHeldBlock is CheckBlockBinding and then the check of the companion the client retains under the block's hash, for a block recovery does
+	// not import because the client holds it
+	CheckHeldBlock(context.Context, shardnode.Block, shardnode.RoundParams) error
 }
 
 // HeadAdmitter is the execution client's restart admission (engineapi.Adapter): after the client restarts, the tokens it restored from disk are
@@ -944,7 +947,7 @@ func (r *ExecutionRecovery) checkFetched(ctx context.Context, parent shardnode.B
 		bindingCtx = historical.HistoricalContext(ctx)
 	}
 	if held {
-		if err := shardnode.RetryBlockBinding(bindingCtx, func(ctx context.Context) error { return r.Executor.CheckBlockBinding(ctx, b, p) }); err != nil {
+		if err := shardnode.RetryBlockBinding(bindingCtx, func(ctx context.Context) error { return r.Executor.CheckHeldBlock(ctx, b, p) }); err != nil {
 			return none(r.bindingFailure(ctx, b, err))
 		}
 		return b, p, nil

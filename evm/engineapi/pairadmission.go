@@ -106,6 +106,23 @@ func (c *EthClient) retainedBuild(ctx context.Context, hash string) (retainedBui
 	return r, nil
 }
 
+// storedCompanionRecord is everything the client retains under a block's exact hash.
+type storedCompanionRecord struct {
+	RootInput, Binding, B1Update, Records []byte
+	Witnesses                             []data
+}
+
+func (c *EthClient) storedCompanion(ctx context.Context, hash string) (storedCompanionRecord, error) {
+	var out storedCompanionRecord
+	b, err := c.retainedBuild(ctx, hash)
+	if err != nil {
+		return out, err
+	}
+	out.RootInput, out.Binding, out.B1Update, out.Records = b.RootInput, b.Binding, b.B1Update, b.Records
+	_, _, out.Witnesses, err = c.companionWithWitnesses(ctx, hash)
+	return out, err
+}
+
 func (c *EthClient) companionWithWitnesses(ctx context.Context, hash string) (rootInput, binding []byte, witnesses []data, err error) {
 	var l pairCompanionLookup
 	if err := c.call(ctx, "unicity_getSealCompanionV1", []any{hash}, &l); err != nil {

@@ -3,6 +3,7 @@ package configuredadmission
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"testing"
 
@@ -58,11 +59,8 @@ func TestPrefixReplayKeepsTheClientHeadWhileFinalityAdvances(t *testing.T) {
 	require.Equal(t, uint64(46), e.verify[0])
 }
 
-// A client head on a branch the certification did not take (it differs from height 20 up): the replay does not skip from there. The head goes back
-// to the common block 19, read back, the admitted head is 19, and the certified blocks are imported on it.
-func TestPrefixReplayMovesAForkedHeadBackToTheCommonBlock(t *testing.T) {
-	p, r, e := replayWindowCase(t, 5)
-	forkAt := 20
+// forkClientAt puts the client's head on a branch the certification did not take: it differs from height forkAt up to its head 45.
+func forkClientAt(e *replayExecutor, p *prefixNet, forkAt int) {
 	e.refs = append([]shardnode.BlockRef(nil), e.refs...)
 	canonical := append([]shardnode.BlockRef(nil), e.refs...)
 	e.forks = map[string]struct {
@@ -80,10 +78,79 @@ func TestPrefixReplayMovesAForkedHeadBackToTheCommonBlock(t *testing.T) {
 		prev, tip = ref, ref
 	}
 	e.head = tip
+	e.known[string(tip.Hash)] = true
+}
+
+// A deep fork (the common block is far below the head, outside the client's accounting): the head goes back to the common block 19, read back,
+// the admitted head is 19, and the certified blocks are imported on it.
+func TestPrefixReplayMovesADeepForkedHeadBackToTheCommonBlock(t *testing.T) {
+	p, r, e := replayWindowCase(t, 5)
+	forkClientAt(e, p, 20)
 	head, err := r.Recover(context.Background(), nil)
 	require.NoError(t, err)
 	require.Equal(t, p.refs[72], head)
-	require.Equal(t, uint64(forkAt), e.verify[0], "the first import is the certified block above the common one")
+	require.Contains(t, e.forkchoice, uint64(19), "rewound to the common block")
+}
+
+// astra, #1526 round 2: a shallow fork (the common block is within the client's accounting) is not rewound: the certified child is imported on the
+// common block directly and selected with finality fixed, as before.
+func TestPrefixReplayImportsOnTheCommonBlockOfAShallowFork(t *testing.T) {
+	p, r, e := replayWindowCase(t, 5)
+	forkClientAt(e, p, 41)
+	head, err := r.Recover(context.Background(), nil)
+	require.NoError(t, err)
+	require.Equal(t, p.refs[72], head)
+	require.Equal(t, uint64(41), e.verify[0])
+	require.NotContains(t, e.forkchoice, uint64(40), "no rewind to the common block")
+}
+
+// astra, #1526 round 2: a client that answers VALID for the ancestor and keeps its head cannot be rewound: with the accounting gone the replay
+// says that the client has to be restored, and writes nothing else. A shallow fork still works on such a client.
+func TestPrefixReplayReportsAClientThatCannotRewind(t *testing.T) {
+	p, r, e := replayWindowCase(t, 5)
+	e.keepHeadOnAncestor = true
+	forkClientAt(e, p, 20)
+	_, err := r.Recover(context.Background(), nil)
+	require.ErrorIs(t, err, ErrRecoveryUnavailable)
+	require.ErrorContains(t, err, "has to be restored")
+
+	p, r, e = replayWindowCase(t, 5)
+	e.keepHeadOnAncestor = true
+	forkClientAt(e, p, 41)
+	head, err := r.Recover(context.Background(), nil)
+	require.NoError(t, err)
+	require.Equal(t, p.refs[72], head)
+}
+
+// astra, #1526 round 2: one failed read of a parent header after a completed batch does not discard the walk.
+func TestPrefixReplayWalkSurvivesATransientHeaderFailure(t *testing.T) {
+	p, r, e := replayWindowCase(t, 5)
+	r.walkLimitForTest = 10
+	e.headerFailAt = 22 // two reads a step: the failure falls into the second batch, after 10 steps are done
+	var err error
+	sawIdentity := false
+	for i := 0; i < 40; i++ {
+		if _, err = r.Recover(context.Background(), nil); err == nil {
+			break
+		}
+		if errors.Is(err, ErrRecoveryIdentity) {
+			sawIdentity = true
+		}
+		require.ErrorIs(t, err, ErrRecoveryUnavailable)
+	}
+	require.NoError(t, err)
+	require.False(t, sawIdentity, "no false finalized-ancestry mismatch")
+	require.Equal(t, p.refs[72], e.finalized)
+}
+
+// astra, #1526 round 2: a held block whose retained companion does not check is not passed.
+func TestPrefixReplayDoesNotPassAHeldBlockWithAnUnverifiedCompanion(t *testing.T) {
+	_, r, e := replayWindowCase(t, 5)
+	e.heldErr = map[uint64]error{20: fmt.Errorf("%w: stored binding differs", shardnode.ErrBlockBindingUnavailable)}
+	_, err := r.Recover(context.Background(), nil)
+	require.ErrorIs(t, err, ErrRecoveryUnavailable)
+	require.Empty(t, e.verify)
+	require.Zero(t, e.forkchoices)
 }
 
 // P1 (astra, #1526): between the sample and the write something else moved the client's finality up. Ureth takes a lower finalized block on a

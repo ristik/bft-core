@@ -123,7 +123,12 @@ type replayExecutor struct {
 	lostForkchoice int
 	witnessAt      map[uint64]error
 	onWitness      func()
-	forkchoices    int
+	heldErr        map[uint64]error // the retained companion of a held block, by number
+	// keepHeadOnAncestor is ureth's default: a forkchoice for an ancestor of the head is answered VALID and the head stays
+	keepHeadOnAncestor bool
+	headerCalls        int
+	headerFailAt       int // the nth Header call fails once (1-based)
+	forkchoices        int
 }
 
 func (e *replayExecutor) Head(context.Context) (shardnode.BlockRef, error) {
@@ -139,6 +144,10 @@ func (e *replayExecutor) Finalized(context.Context) (shardnode.BlockRef, error) 
 	return e.finalized, nil
 }
 func (e *replayExecutor) Header(_ context.Context, h shardnode.Hash) (shardnode.BlockRef, shardnode.Hash, error) {
+	e.headerCalls++
+	if e.headerFailAt > 0 && e.headerCalls == e.headerFailAt {
+		return shardnode.BlockRef{}, nil, errors.New("transient header failure")
+	}
 	if f, ok := e.forks[string(h)]; ok {
 		return f.ref, f.parent, nil
 	}
@@ -187,6 +196,9 @@ func (e *replayExecutor) RecoveryForkchoice(_ context.Context, h, finalized shar
 	}
 	for _, ref := range e.refs {
 		if bytes.Equal(ref.Hash, h) {
+			if e.keepHeadOnAncestor && e.isAncestorOfHead(ref) {
+				return shardnode.StatusValid, nil
+			}
 			e.head = ref
 			e.finalized = *fin
 			e.forkchoice = append(e.forkchoice, ref.Number)
@@ -211,6 +223,12 @@ func (e *replayExecutor) CheckParentWitness(_ context.Context, ref shardnode.Blo
 }
 func (e *replayExecutor) CheckBlockBinding(context.Context, shardnode.Block, shardnode.RoundParams) error {
 	return e.bindingErr
+}
+func (e *replayExecutor) CheckHeldBlock(ctx context.Context, b shardnode.Block, p shardnode.RoundParams) error {
+	if err := e.CheckBlockBinding(ctx, b, p); err != nil {
+		return err
+	}
+	return e.heldErr[b.Number]
 }
 func (e *replayExecutor) Build(context.Context, shardnode.RoundParams) (shardnode.BuildID, error) {
 	panic("Build before readiness")
@@ -473,4 +491,29 @@ func TestCertifiedRecoveryRetriesAndSurvivesLocalFeeProofFaults(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, underlying.refs[5], head)
 	require.Equal(t, []uint64{1, 2, 3, 4, 5}, underlying.verify)
+}
+
+// isAncestorOfHead walks the client's chain from its head.
+func (e *replayExecutor) isAncestorOfHead(ref shardnode.BlockRef) bool {
+	cur := e.head
+	for cur.Number > ref.Number {
+		next, _, err := e.headerNoCount(cur.Hash)
+		if err != nil {
+			return false
+		}
+		cur = next
+	}
+	return equalRef(cur, ref)
+}
+
+func (e *replayExecutor) headerNoCount(h shardnode.Hash) (shardnode.BlockRef, shardnode.Hash, error) {
+	n, fail := e.headerCalls, e.headerFailAt
+	e.headerFailAt = 0
+	defer func() { e.headerCalls, e.headerFailAt = n, fail }()
+	_, parent, err := e.Header(context.Background(), h)
+	if err != nil {
+		return shardnode.BlockRef{}, nil, err
+	}
+	ref, _, err := e.Header(context.Background(), parent)
+	return ref, parent, err
 }

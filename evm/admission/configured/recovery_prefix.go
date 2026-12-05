@@ -54,6 +54,7 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 	blocks, used, skipped := 0, int64(0), 0
 	cur := f
 	expHead, expFin := head, f // the pair the client has, as this replay left it
+	forked := false            // the client's head is on a branch the certification did not take, above the common block `last`
 	var releasePrefetch func()
 	defer func() {
 		if releasePrefetch != nil {
@@ -113,21 +114,23 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 					// head (read back exactly), and the head admitted is that parent, so that the import has its accounting.
 					r.logSkipEnd(ctx, e.Block.Number, ref, e.Block)
 					held = nil
-					if !equalRef(expHead, last) {
-						if err := r.pairWrite(ctx, expHead, expFin, last, expFin, false); err != nil {
-							return fmt.Errorf("%w: the client's head %d/%x is on a branch the certification did not take and cannot be moved back to the common block %d/%x automatically: %w", ErrRecoveryUnavailable, expHead.Number, expHead.Hash, last.Number, last.Hash, err)
-						}
-						expHead = last
-						if err := r.admitExact(ctx, last); err != nil {
-							return err
-						}
-					}
+					// If the common block still has accounting at the client (a shallow fork) the certified child is imported on it directly and
+					// then selected with finality fixed, as before. Only when that import is refused for want of accounting is the head moved back.
+					forked = !equalRef(expHead, last)
 				}
 			}
 			b, _, err := r.verifyFetched(ctx, last, e)
+			if err != nil && forked && errors.Is(err, ErrRecoveryUnavailable) {
+				if err := r.rewindForkedHead(ctx, expHead, expFin, last); err != nil {
+					return err
+				}
+				expHead = last
+				b, _, err = r.verifyFetched(ctx, last, e)
+			}
 			if err != nil {
 				return err
 			}
+			forked = false
 			next := shardnode.BlockRef{Number: b.Number, Hash: b.Hash, StateRoot: b.StateRoot}
 			if err := r.pairWrite(ctx, expHead, expFin, next, fin, false); err != nil {
 				return err
@@ -295,9 +298,11 @@ func (r *ExecutionRecovery) heldAbove(ctx context.Context, head, f shardnode.Blo
 			r.walk = nil
 			return nil, fmt.Errorf("%w: executor header identity changed at %x", ErrRecoveryIdentity, w.cur.Hash)
 		}
-		if w.cur, _, err = r.Executor.Header(ctx, parent); err != nil {
+		next, _, err := r.Executor.Header(ctx, parent)
+		if err != nil {
 			return nil, fmt.Errorf("%w: missing executor parent header %x: %w", ErrRecoveryUnavailable, parent, err)
 		}
+		w.cur = next // the cursor moves only on success: a failed read leaves the walk where it was verified
 	}
 	r.walk = nil
 	if !equalRef(w.cur, f) {
@@ -379,4 +384,17 @@ func (r *ExecutionRecovery) perCallWalk() int {
 		return r.walkLimitForTest
 	}
 	return heldWalkPerCall
+}
+
+// rewindForkedHead moves the client's head from a branch the certification did not take back to the common certified block, which has to be at or
+// above its finality, and admits it. The client may answer VALID for an ancestor and keep its head: the read-back then fails and recovery says that
+// the client has to be restored, instead of trying the same again.
+func (r *ExecutionRecovery) rewindForkedHead(ctx context.Context, expHead, expFin, common shardnode.BlockRef) error {
+	if common.Number < expFin.Number {
+		return fmt.Errorf("%w: the client's head %d/%x is on a branch the certification did not take and its common block %d is below its finalized block %d: the client has to be restored", ErrRecoveryConflict, expHead.Number, expHead.Hash, common.Number, expFin.Number)
+	}
+	if err := r.pairWrite(ctx, expHead, expFin, common, expFin, false); err != nil {
+		return fmt.Errorf("%w: the client's head %d/%x is on a branch the certification did not take, its common block %d/%x has no accounting for an import and the client did not rewind to it verifiably (the client has to be restored): %w", ErrRecoveryUnavailable, expHead.Number, expHead.Hash, common.Number, common.Hash, err)
+	}
+	return r.admitExact(ctx, common)
 }
