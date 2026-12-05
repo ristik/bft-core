@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/boltdb"
@@ -45,6 +46,16 @@ func TestRetainedCertificateCoverageOnPrivateRootNetwork(t *testing.T) {
 	transport.up(c, all...)
 	c.start(all...)
 	c.warm(32, all...)
+	// Round numbers can skip, so the committed round alone does not determine how many cuts exist.
+	const minCuts = 30
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		for _, n := range c.nodes {
+			cuts, err := n.r.db.CutPageContext(t.Context(), nil, minCuts)
+			if assert.NoError(collect, err, "%s durable cuts", n.name) {
+				assert.Len(collect, cuts, minCuts, "%s durable cuts", n.name)
+			}
+		}
+	}, q4bDeadline, 100*time.Millisecond)
 	c.stopAll()
 	end := uint64(math.MaxUint64)
 	for _, name := range all {
@@ -54,10 +65,7 @@ func TestRetainedCertificateCoverageOnPrivateRootNetwork(t *testing.T) {
 		require.Zero(t, obs.Gaps())
 	}
 	for _, n := range c.nodes {
-		cuts, err := n.r.db.CutPage(nil, 64)
-		require.NoError(t, err)
-		require.GreaterOrEqual(t, len(cuts), 30)
-		_, err = n.r.db.BackfillCutCertificates()
+		_, err := n.r.db.BackfillCutCertificates()
 		require.NoError(t, err)
 	}
 	col, err := rootevidence.Collect(journals...)
