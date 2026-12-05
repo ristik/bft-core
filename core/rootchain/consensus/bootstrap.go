@@ -240,6 +240,9 @@ func (x *ConsensusManager) checkEpochBundle(incoming handoffdelivery.Bundle) (ch
 	if err := checkCheckpointTime(head); err != nil {
 		return checkedEpochBundle{}, err
 	}
+	if err := CheckHandoffCheckpoint(proof, verified, head, x.orchestration); err != nil {
+		return checkedEpochBundle{}, err
+	}
 	return checkedEpochBundle{old: old, oldSigning: oldSigning, v: v, g: g, projected: projected, bodyID: bodyID,
 		interval: interval, bundle: bundle}, nil
 }
