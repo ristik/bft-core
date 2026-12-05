@@ -192,6 +192,11 @@ func (s *Store) soundPacked(n string) bool {
 
 // removeLegacy removes the directories of records held packed and syncs the store directory, under the store's lock.
 func (s *Store) removeLegacy(names []string) error {
+	unlock, err := lockCoverage(s.dir, true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.fault("migrate-before-remove"); err != nil {
@@ -204,10 +209,18 @@ func (s *Store) removeLegacy(names []string) error {
 			return err
 		}
 	}
+	coverage, err := s.beginCoverageWrite()
+	if err != nil {
+		return err
+	}
+	defer coverage.close()
 	for _, n := range names {
 		if err := os.RemoveAll(filepath.Join(s.dir, n)); err != nil {
 			return err
 		}
 	}
-	return s.ops().syncDir(s.dir)
+	if err := s.ops().syncDir(s.dir); err != nil {
+		return err
+	}
+	return coverage.finish(s.dir, nil)
 }

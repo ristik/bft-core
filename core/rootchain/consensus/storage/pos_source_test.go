@@ -65,7 +65,7 @@ func TestRootSourceProjectsTheAcknowledgementOfACommittedAssignment(t *testing.T
 	require.NoError(t, err)
 	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	b7 := f.addSuccessorBlock(t, s, 7, anchor)
+	b7 := f.addSuccessorBlock(t, s, h.genesis.Start, anchor)
 	started := posOfBlock(t, b7)
 	require.False(t, started.Frozen, "the first successor block at the activation round ends the freeze")
 	require.EqualValues(t, 2, started.Epoch)
@@ -74,16 +74,16 @@ func TestRootSourceProjectsTheAcknowledgementOfACommittedAssignment(t *testing.T
 	require.Equal(t, frozen.Pending, started.Pending, "the pending acknowledgement survives")
 	require.Empty(t, b7.ShardState.Records)
 
-	// the EVM certifies its acknowledgement in round 8
+	// the EVM certifies its acknowledgement after activation
 	pending := b7.ShardState.States[f.shard]
 	ack := &types.InputRecord{Version: 1, RoundNumber: pending.TR.Round, Epoch: pending.TR.Epoch,
 		BlockHash: bytes.Repeat([]byte{0x77}, 32), PreviousHash: pending.IR.Hash, Hash: bytes.Repeat([]byte{0x78}, 32)}
-	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: 8, Epoch: 2, Timestamp: 1_000,
+	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: h.genesis.Start + 1, Epoch: 2, Timestamp: 1_000,
 		Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8}}},
-		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 7, Epoch: 2, CurrentRootHash: b7.RootHash}}},
+		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: h.genesis.Start, Epoch: 2, CurrentRootHash: b7.RootHash}}},
 		mockIRVerifier{verify: func(uint64, *rctypes.IRChangeReq) (*types.InputRecord, error) { return ack, nil }})
 	require.NoError(t, err)
-	b8 := mustBlock(t, s, 8)
+	b8 := mustBlock(t, s, h.genesis.Start+1)
 	require.Len(t, b8.ShardState.Records, 1)
 	rec := b8.ShardState.Records[0]
 	require.Equal(t, rootrecords.KindAck, rec.Kind)
@@ -92,7 +92,7 @@ func TestRootSourceProjectsTheAcknowledgementOfACommittedAssignment(t *testing.T
 	require.EqualValues(t, 4, word32(rec.Data, 1), "the replaced H round")
 	require.EqualValues(t, pend.Offset, word32(rec.Data, 2), "the offset fixed when H was ordered, read again here")
 	require.EqualValues(t, pend.First, word32(rec.Data, 3))
-	require.EqualValues(t, pend.Offset+(8-pend.First), rec.Progress, "progress of the acknowledging block")
+	require.EqualValues(t, pend.Offset+(b8.GetRound()-pend.First), rec.Progress, "progress of the acknowledging block")
 	require.EqualValues(t, 1_000, rec.UCTime, "the committed timestamp of the acknowledging block")
 	require.NoError(t, rootrecords.Verify(b8.ShardState.Records))
 
@@ -103,7 +103,7 @@ func TestRootSourceProjectsTheAcknowledgementOfACommittedAssignment(t *testing.T
 	require.NotEqual(t, b7.ShardState.Control.Digest(), b8.ShardState.Control.Digest())
 
 	// an empty block leaves the committed digest, and with it the control leaf, alone
-	b9 := f.addSuccessorBlock(t, s, 9, nil)
+	b9 := f.addSuccessorBlock(t, s, h.genesis.Start+2, nil)
 	require.Equal(t, b8.ShardState.Control.Digest(), b9.ShardState.Control.Digest())
 	require.Empty(t, b9.ShardState.Records)
 }
@@ -172,26 +172,26 @@ func TestCommitRetainsTheProjectedRecords(t *testing.T) {
 	require.NoError(t, err)
 	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	b7 := f.addSuccessorBlock(t, s, 7, anchor)
+	b7 := f.addSuccessorBlock(t, s, h.genesis.Start, anchor)
 	pending := b7.ShardState.States[f.shard]
 	ack := &types.InputRecord{Version: 1, RoundNumber: pending.TR.Round, Epoch: pending.TR.Epoch,
 		BlockHash: bytes.Repeat([]byte{0x77}, 32), PreviousHash: pending.IR.Hash, Hash: bytes.Repeat([]byte{0x78}, 32)}
-	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: 8, Epoch: 2, Timestamp: 1_000,
+	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: h.genesis.Start + 1, Epoch: 2, Timestamp: 1_000,
 		Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8}}},
-		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 7, Epoch: 2, CurrentRootHash: b7.RootHash}}},
+		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: h.genesis.Start, Epoch: 2, CurrentRootHash: b7.RootHash}}},
 		mockIRVerifier{verify: func(uint64, *rctypes.IRChangeReq) (*types.InputRecord, error) { return ack, nil }})
 	require.NoError(t, err)
-	b8 := mustBlock(t, s, 8)
-	f.addSuccessorBlock(t, s, 9, nil)
+	b8 := mustBlock(t, s, h.genesis.Start+1)
+	f.addSuccessorBlock(t, s, h.genesis.Start+2, nil)
 
 	db := f.store.storage.(BoltDB)
 	n, err := db.RecordCount()
 	require.NoError(t, err)
 	require.Zero(t, n, "an uncommitted block's records are not retained")
 
-	// commit block 9 (its parent path covers rounds 8 and 9)
-	_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 10, ParentRoundNumber: 9, Epoch: 2},
-		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: 9, Epoch: 2, Hash: mustBlock(t, s, 9).RootHash}})
+	// commit the child of the acknowledgement block
+	_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: h.genesis.Start + 3, ParentRoundNumber: h.genesis.Start + 2, Epoch: 2},
+		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: h.genesis.Start + 2, Epoch: 2, Hash: mustBlock(t, s, h.genesis.Start+2).RootHash}})
 	require.NoError(t, err)
 	n, err = db.RecordCount()
 	require.NoError(t, err)
@@ -292,21 +292,21 @@ func TestCommitRefusesToDropProjectedRecords(t *testing.T) {
 	require.NoError(t, err)
 	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	b7 := f.addSuccessorBlock(t, s, 7, anchor)
+	b7 := f.addSuccessorBlock(t, s, h.genesis.Start, anchor)
 	pending := b7.ShardState.States[f.shard]
 	ack := &types.InputRecord{Version: 1, RoundNumber: pending.TR.Round, Epoch: pending.TR.Epoch,
 		BlockHash: bytes.Repeat([]byte{0x77}, 32), PreviousHash: pending.IR.Hash, Hash: bytes.Repeat([]byte{0x78}, 32)}
-	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: 8, Epoch: 2, Timestamp: 1_000,
+	_, err = s.Add(&rctypes.BlockData{Version: 3, Round: h.genesis.Start + 1, Epoch: 2, Timestamp: 1_000,
 		Payload: &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{{Partition: 8}}},
-		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 7, Epoch: 2, CurrentRootHash: b7.RootHash}}},
+		Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: h.genesis.Start, Epoch: 2, CurrentRootHash: b7.RootHash}}},
 		mockIRVerifier{verify: func(uint64, *rctypes.IRChangeReq) (*types.InputRecord, error) { return ack, nil }})
 	require.NoError(t, err)
 	rootBefore := s.tree().Root().GetRound()
 
 	db := f.store.storage.(BoltDB)
 	s.tree().blocksDB = hiddenRecords{PersistentStore: db}
-	qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 9, ParentRoundNumber: 8, Epoch: 2},
-		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: 8, Epoch: 2, Hash: mustBlock(t, s, 8).RootHash}}
+	qc := &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: h.genesis.Start + 2, ParentRoundNumber: h.genesis.Start + 1, Epoch: 2},
+		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: h.genesis.Start + 1, Epoch: 2, Hash: mustBlock(t, s, h.genesis.Start+1).RootHash}}
 	_, err = s.tree().Commit(qc)
 	require.ErrorIs(t, err, ErrNoRecordStore)
 	require.Equal(t, rootBefore, s.tree().Root().GetRound(), "the block did not become the root")

@@ -30,6 +30,9 @@ type RecoveryExecutor interface {
 	RecoveryForkchoice(context.Context, shardnode.Hash, shardnode.Hash) (shardnode.Status, error)
 	CheckParentWitness(context.Context, shardnode.BlockRef) error
 	CheckBlockBinding(context.Context, shardnode.Block, shardnode.RoundParams) error
+	// CheckHeldBlock is CheckBlockBinding and then the check of the companion the client retains under the block's hash, for a block recovery does
+	// not import because the client holds it
+	CheckHeldBlock(context.Context, shardnode.Block, shardnode.RoundParams) error
 }
 
 // HeadAdmitter is the execution client's restart admission (engineapi.Adapter): after the client restarts, the tokens it restored from disk are
@@ -54,16 +57,20 @@ func DefaultRecoveryLimits() RecoveryLimits {
 // ExecutionRecovery selects authority only from the independently verified
 // journal. It never promotes a candidate or an executor head into authority.
 type ExecutionRecovery struct {
-	mu            sync.Mutex
-	holder        atomic.Pointer[recoveryHolder] // the call holding mu, for the timing trace
-	Store         *configuredprogress.Store
-	Context       configuredprogress.Context
-	JournalLimits configuredprogress.JournalLimits
-	Executor      RecoveryExecutor
-	Gate          *shardnode.FinalityGate
-	Log           *slog.Logger
-	Genesis       shardnode.BlockRef
-	Limits        RecoveryLimits
+	mu               sync.Mutex
+	holder           atomic.Pointer[recoveryHolder] // the call holding mu, for the timing trace
+	prefixDiagAt     atomic.Int64                   // unix nanoseconds of the last logged refusal of a prefix replay
+	walkMu           sync.Mutex
+	walkLimitForTest int
+	walk             *heldWalk // a walk of the client's chain that goes on across calls (recovery_prefix.go)
+	Store            *configuredprogress.Store
+	Context          configuredprogress.Context
+	JournalLimits    configuredprogress.JournalLimits
+	Executor         RecoveryExecutor
+	Gate             *shardnode.FinalityGate
+	Log              *slog.Logger
+	Genesis          shardnode.BlockRef
+	Limits           RecoveryLimits
 	// Freshness gates bootstrap readiness on a live root-quorum receipt (#350). Nil disables the
 	// gate, as in fixtures with no root network.
 	Freshness *Freshness
@@ -377,7 +384,7 @@ func (r *ExecutionRecovery) recoverChain(ctx context.Context, c recoveryChain, c
 	f, err := r.finality(ctx, c)
 	if errors.Is(err, errBehindBase) {
 		if err = r.replayPrefix(ctx, c, head, f); err != nil {
-			return head, err
+			return head, r.prefixRefused(ctx, c, head, f, err)
 		}
 		if head, err = r.Executor.Head(ctx); err != nil {
 			return head, fmt.Errorf("%w: executor head RPC: %w", ErrRecoveryUnavailable, err)
@@ -831,6 +838,91 @@ func checkEntryBounds(e shardnode.JournalFetchEntry) error {
 // historical context, the certificate/body association, the block binding and the execution client's Verify. Replaying the archived prefix
 // below the journal's base shares it with admission (#843); admission then writes the entry, the prefix replay does not.
 func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.BlockRef, e shardnode.JournalFetchEntry) (shardnode.Block, shardnode.RoundParams, error) {
+	return r.checkFetched(ctx, parent, e, false)
+}
+
+// verifyHeld is verifyFetched for a block the execution client already holds in its canonical chain: every check of the archive entry and the
+// local block binding (header hash recomputed from the body, the witnessed companion against the authorization and the derived root input)
+// is made, and only the import is left out, because there is nothing to execute (bft-core#1502).
+func (r *ExecutionRecovery) verifyHeld(ctx context.Context, parent shardnode.BlockRef, e shardnode.JournalFetchEntry) error {
+	b, _, err := r.checkFetched(ctx, parent, e, true)
+	if err != nil {
+		return err
+	}
+	// The companion the client stored for this block is not the archive's: the witness it holds has to verify against the certified state root
+	// (a local build can have the same hash and no witness). If it does not, recovery stays unavailable before it passes the block; a block
+	// the client cannot prove cannot be repaired by an import either, its parent accounting being out of reach.
+	ref := shardnode.BlockRef{Number: b.Number, Hash: b.Hash, StateRoot: b.StateRoot}
+	if err := r.Executor.CheckParentWitness(ctx, ref); err != nil {
+		return fmt.Errorf("%w: the witness the client holds for skipped block %d/%x: %w", ErrRecoveryUnavailable, ref.Number, ref.Hash, err)
+	}
+	return nil
+}
+
+// pairWrite is the one write of the prefix replay to the client's head and finality. Under the shared gate it reads the live pair first:
+// a pair that is neither the one the plan expects nor the result of this very write means that something else moved the client since it was
+// sampled, and the plan is dropped (ErrRecoveryUnavailable; the next recovery samples again), because Ureth accepts a lower finalized block on
+// a forkchoice with the same head. Before each retry the live pair is compared with the wanted one again, so a reply that was lost is
+// recognized as applied and not sent twice. commit selects Commit (head and finality both the target) over RecoveryForkchoice.
+func (r *ExecutionRecovery) pairWrite(ctx context.Context, expHead, expFin, wantHead, wantFin shardnode.BlockRef, commit bool) error {
+	release, err := r.Gate.Hold(ctx, "journal-recovery-prefix-write")
+	if err != nil {
+		return err
+	}
+	defer release()
+	if commit {
+		wantFin = wantHead
+	}
+	var drift error
+	rpcValid := false // the write RPC itself answered VALID with no error (not a state that was found already applied)
+	err = r.status(ctx, fmt.Sprintf("prefix write head %x finalized %x", wantHead.Hash, wantFin.Hash), func() (shardnode.Status, error) {
+		head, he := r.Executor.Head(ctx)
+		fin, fe := r.Executor.Finalized(ctx)
+		if he != nil || fe != nil {
+			return shardnode.StatusSyncing, errors.Join(he, fe)
+		}
+		if equalRef(head, wantHead) && equalRef(fin, wantFin) {
+			return shardnode.StatusValid, nil // already applied
+		}
+		if !equalRef(head, expHead) || !equalRef(fin, expFin) {
+			drift = fmt.Errorf("%w: the client's head and finality are %d/%x and %d/%x, the plan expected %d/%x and %d/%x: the plan is abandoned and sampled again",
+				ErrRecoveryUnavailable, head.Number, head.Hash, fin.Number, fin.Hash, expHead.Number, expHead.Hash, expFin.Number, expFin.Hash)
+			return shardnode.StatusValid, nil
+		}
+		var st shardnode.Status
+		var werr error
+		if commit {
+			st, werr = r.Executor.Commit(ctx, wantHead.Hash)
+		} else {
+			st, werr = r.Executor.RecoveryForkchoice(ctx, wantHead.Hash, wantFin.Hash)
+		}
+		rpcValid = st == shardnode.StatusValid && werr == nil
+		return st, werr
+	})
+	if drift != nil {
+		return drift
+	}
+	if err != nil && !errors.Is(err, ErrRecoveryUnavailable) {
+		return err
+	}
+	head, readErr := r.Executor.Head(ctx)
+	f, finalErr := r.Executor.Finalized(ctx)
+	if verdict := readBackVerdict("prefix write", err, head, readErr, wantHead, f, finalErr, wantFin); verdict != errReadBackMatches {
+		if rpcValid && err == nil && readErr == nil && finalErr == nil && equalRef(head, expHead) && equalRef(f, expFin) {
+			// this write RPC answered VALID and a complete read-back shows exactly the old pair: the client did not apply the write. A pair found
+			// applied on a retry after a lost reply is not this evidence (the first attempt may have applied and then been lost with a restart)
+			return fmt.Errorf("%w: %w", errWriteIgnored, verdict)
+		}
+		return verdict
+	}
+	if r.Log != nil && wantFin.Number != expFin.Number {
+		r.Log.InfoContext(ctx, "recovery: prefix replay wrote the client's head and finality",
+			slog.Uint64("head", wantHead.Number), slog.Uint64("finalized", wantFin.Number), slog.Uint64("headBefore", expHead.Number), slog.Uint64("finalizedBefore", expFin.Number))
+	}
+	return nil
+}
+
+func (r *ExecutionRecovery) checkFetched(ctx context.Context, parent shardnode.BlockRef, e shardnode.JournalFetchEntry, held bool) (shardnode.Block, shardnode.RoundParams, error) {
 	b := e.Block
 	none := func(err error) (shardnode.Block, shardnode.RoundParams, error) {
 		return shardnode.Block{}, shardnode.RoundParams{}, err
@@ -865,6 +957,12 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 	}); ok {
 		bindingCtx = historical.HistoricalContext(ctx)
 	}
+	if held {
+		if err := shardnode.RetryBlockBinding(bindingCtx, func(ctx context.Context) error { return r.Executor.CheckHeldBlock(ctx, b, p) }); err != nil {
+			return none(r.bindingFailure(ctx, b, err))
+		}
+		return b, p, nil
+	}
 	verify := func() (shardnode.Status, error) { return r.Executor.Verify(bindingCtx, b, p) }
 	importBlock := verify
 	bind := func(ctx context.Context) error { return r.Executor.CheckBlockBinding(ctx, b, p) }
@@ -884,13 +982,7 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 	}
 	err = shardnode.RetryBlockBinding(bindingCtx, bind)
 	if err != nil {
-		if errors.Is(err, shardnode.ErrBlockBindingUnavailable) {
-			if r.Log != nil {
-				r.Log.WarnContext(ctx, "execution recovery deferred while local block binding is unavailable", "block", fmt.Sprintf("%x", b.Hash), "error", err)
-			}
-			return none(fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryUnavailable, b.Hash, err))
-		}
-		return none(fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryInvalid, b.Hash, err))
+		return none(r.bindingFailure(ctx, b, err))
 	}
 	// A client that restarted alone answers SYNCING, with no error, to this import until its head is admitted again from this node's own
 	// verification, and the shard node, which keeps running, did that only at its own start and in the replays above (bft-core#1491, #843).
@@ -916,7 +1008,18 @@ func (r *ExecutionRecovery) verifyFetched(ctx context.Context, parent shardnode.
 		}
 		return verify()
 	}
-	if err := r.status(ctx, fmt.Sprintf("fetched Verify %d/%x", b.Number, b.Hash), verifyWithReadmission); err != nil {
+	lastPlain := false
+	counted := func() (shardnode.Status, error) {
+		s, err := verifyWithReadmission()
+		lastPlain = s == shardnode.StatusSyncing && err == nil && admitErr == nil
+		return s, err
+	}
+	if err := r.status(ctx, fmt.Sprintf("fetched Verify %d/%x", b.Number, b.Hash), counted); err != nil {
+		if lastPlain && errors.Is(err, ErrRecoveryUnavailable) {
+			// the Engine import itself answered SYNCING, without an error, to its last attempt (a retry signal: the parent's accounting may be
+			// missing, or the parent unknown, or the client syncing). A binding failure before the import, a transport error or a failed admission never carries this.
+			err = fmt.Errorf("%w: %w", err, errParentAccountingRefused)
+		}
 		return none(err)
 	}
 	return b, p, nil
@@ -1166,3 +1269,25 @@ func (t *recoveryTrace) log(ctx context.Context, l *slog.Logger, uc *types.Unici
 	}
 	l.LogAttrs(ctx, slog.LevelDebug, "recovery: call timing", attrs...)
 }
+
+// bindingFailure classes the failure of a block binding: a binding that cannot be checked yet (a source is missing) is retried later, one that
+// is checked and wrong is invalid.
+func (r *ExecutionRecovery) bindingFailure(ctx context.Context, b shardnode.Block, err error) error {
+	if errors.Is(err, shardnode.ErrBlockBindingUnavailable) {
+		if r.Log != nil {
+			r.Log.WarnContext(ctx, "execution recovery deferred while local block binding is unavailable", "block", fmt.Sprintf("%x", b.Hash), "error", err)
+		}
+		return fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryUnavailable, b.Hash, err)
+	}
+	return fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryInvalid, b.Hash, err)
+}
+
+// errParentAccountingRefused marks a fetched block whose last Engine import attempt was answered SYNCING with no error, after the binding was
+// checked and the admission, if one was needed, succeeded. A bare SYNCING is a retry signal and not proof of missing accounting (an unknown
+// parent or an ordinary sync answer the same); it is the condition on which a forked head is tried back on the common block (bft-core#1502),
+// whose result is then read back. It is not set by a binding that could not be checked, an RPC error on the last attempt, or a failed admission:
+// those defer the rewind to a later clean pass.
+var errParentAccountingRefused = errors.New("execution recovery: the Engine import was answered SYNCING")
+
+// errWriteIgnored marks a prefix write whose own RPC answered VALID with no error and whose complete read-back shows exactly the pair it had before.
+var errWriteIgnored = errors.New("execution recovery: the client accepted the write and kept its head and finality")

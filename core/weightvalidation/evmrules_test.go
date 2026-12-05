@@ -12,6 +12,7 @@ import (
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -46,7 +47,7 @@ func newCoupledWorld(t *testing.T, weights ...uint64) *coupledWorld {
 	signers := map[string]abcrypto.Signer{}
 	for i := 0; i < 4; i++ {
 		s, pub := key()
-		id := string(rune('a' + i))
+		id := nodeid.Named(string(rune('a' + i)))
 		infos = append(infos, &types.NodeInfo{NodeID: id, SigKey: pub, Stake: 1})
 		signers[id] = s
 	}
@@ -56,11 +57,12 @@ func newCoupledWorld(t *testing.T, weights ...uint64) *coupledWorld {
 	var next []*types.NodeInfo
 	for i, weight := range weights {
 		s, pub := key()
-		id := string(rune('w' + i))
+		name := string(rune('w' + i))
+		id := nodeid.Named(name)
 		next = append(next, &types.NodeInfo{NodeID: id, SigKey: pub, Stake: weight})
 		signers[id] = s
-		w.root = append(w.root, trust.RootMember{NodeID: "r" + id, Key: bytes.Repeat([]byte{byte(40 + i)}, 33), Weight: weight})
-		w.bindings = append(w.bindings, trust.Binding{RootNodeID: "r" + id, EVMNodeID: id})
+		w.root = append(w.root, trust.RootMember{NodeID: nodeid.Named("r" + name), Key: bytes.Repeat([]byte{byte(40 + i)}, 33), Weight: weight})
+		w.bindings = append(w.bindings, trust.Binding{RootNodeID: nodeid.Named("r" + name), EVMNodeID: id})
 	}
 	sort.Slice(w.bindings, func(i, j int) bool { return w.bindings[i].RootNodeID < w.bindings[j].RootNodeID })
 	succ, err := trust.NewSuccessor(current, next)
@@ -73,8 +75,8 @@ func newCoupledWorld(t *testing.T, weights ...uint64) *coupledWorld {
 	var oldRoot []trust.RootMember
 	var oldBindings []trust.Binding
 	for i, v := range current.Validators {
-		oldRoot = append(oldRoot, trust.RootMember{NodeID: "o" + v.NodeID, Key: bytes.Repeat([]byte{byte(80 + i)}, 33), Weight: 1})
-		oldBindings = append(oldBindings, trust.Binding{RootNodeID: "o" + v.NodeID, EVMNodeID: v.NodeID})
+		oldRoot = append(oldRoot, trust.RootMember{NodeID: nodeid.Named("o" + nodeid.Name(v.NodeID)), Key: bytes.Repeat([]byte{byte(80 + i)}, 33), Weight: 1})
+		oldBindings = append(oldBindings, trust.Binding{RootNodeID: nodeid.Named("o" + nodeid.Name(v.NodeID)), EVMNodeID: v.NodeID})
 	}
 	incumbent := identityfix.Identities(oldRoot, current, oldBindings)
 	incDigest, err := assignment.IdentitiesDigest(incumbent)

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -37,6 +38,10 @@ var (
 	// commit record, with its commit certificate and everything a bundle needs. The block itself is pruned from the block store once a
 	// later block commits, so this is the only durable copy.
 	keyHandoffCheckpoint = []byte("handoff/checkpoint/")
+	// keyHandoffEndorsement retains, per successor epoch, the certificate of the old epoch's suffix that carries the endorsement of the successor
+	// trust-base entry (votesig.Config.UTBFinal, #1493). It is the second proof an activation needs and is kept apart from the checkpoint, which
+	// holds the first.
+	keyHandoffEndorsement = []byte("handoff/endorsement/")
 	// keyHandoffCandidate retains the verified H3 assignment candidate by the
 	// successor body it authorizes; it is committed-history input for the
 	// derived EVM configuration, never a local schedule.
@@ -178,7 +183,21 @@ func (db BoltDB) StoreHandoffCheckpoint(epoch uint64, data []byte) error {
 			return ErrHandoffRecord
 		}
 		key := handoffMetadataKey(keyHandoffCheckpoint, number[:])
-		if existing := b.Get(key); existing != nil {
+		existing := b.Get(key)
+		checkpoint := data
+		if existing != nil {
+			checkpoint = existing // the first copy stays; a repeat only promotes what is still staged for it
+		}
+		// the checkpoint is stored once H is final: the output its branch staged is promoted with it (successor_output.go). A checkpoint
+		// that does not decode promotes nothing; whoever reads it refuses it (BlockTree.HandoffCheckpoint).
+		var stored canonicalCheckpoint
+		if err := types.Cbor.Unmarshal(checkpoint, &stored); err == nil && stored.Block != nil && stored.Block.CommitQc != nil &&
+			stored.Block.CommitQc.LedgerCommitInfo != nil {
+			if err := promoteHandoffOutput(b, epoch, stored.Block.CommitQc.LedgerCommitInfo.Hash); err != nil {
+				return err
+			}
+		}
+		if existing != nil {
 			return nil
 		}
 		return b.Put(key, data)
@@ -196,6 +215,39 @@ func (db BoltDB) HandoffCheckpoint(epoch uint64) ([]byte, error) {
 			return ErrHandoffRecord
 		}
 		data = bytes.Clone(b.Get(handoffMetadataKey(keyHandoffCheckpoint, number[:])))
+		return nil
+	})
+	return data, err
+}
+
+// StoreHandoffEndorsement retains the endorsement certificate of the handoff into successor epoch `epoch`, in place of the one it holds. The caller has
+// verified it, and keeps the first usable one (retainEndorsement): every later certificate of the suffix endorses the same entry.
+func (db BoltDB) StoreHandoffEndorsement(epoch uint64, data []byte) error {
+	if epoch < 2 || !validHandoffBundleSize(len(data)) {
+		return ErrHandoffRecord
+	}
+	var number [8]byte
+	binary.BigEndian.PutUint64(number[:], epoch)
+	return db.db.Update(func(tx *bbolt.Tx) error {
+		b := tx.Bucket(bucketMetadata)
+		if b == nil {
+			return ErrHandoffRecord
+		}
+		return b.Put(handoffMetadataKey(keyHandoffEndorsement, number[:]), data)
+	})
+}
+
+// HandoffEndorsement returns the retained endorsement certificate of the successor epoch, or nil when there is none yet.
+func (db BoltDB) HandoffEndorsement(epoch uint64) ([]byte, error) {
+	var number [8]byte
+	binary.BigEndian.PutUint64(number[:], epoch)
+	var data []byte
+	err := db.db.View(func(tx *bbolt.Tx) error {
+		b := tx.Bucket(bucketMetadata)
+		if b == nil {
+			return ErrHandoffRecord
+		}
+		data = bytes.Clone(b.Get(handoffMetadataKey(keyHandoffEndorsement, number[:])))
 		return nil
 	})
 	return data, err
@@ -298,7 +350,7 @@ func NewBoltStorage(file string, opts ...BoltOption) (db BoltDB, err error) {
 	if err != nil {
 		return db, fmt.Errorf("reading database version: %w", err)
 	}
-	if ver != currentDBVersion {
+	if ver != currentDBVersion && ver != boundDBVersion {
 		return db, fmt.Errorf("unsupported database version %d, expected %d", ver, currentDBVersion)
 	}
 	return db, nil
@@ -360,6 +412,30 @@ func (db BoltDB) LoadBlocks() (blocks []*ExecutedBlock, err error) {
 		}
 		return nil
 	})
+}
+
+// ReadCommittedRoot reads the first retained block. Block commits prune
+// all earlier entries, leaving this root followed by uncommitted descendants.
+func (db BoltDB) ReadCommittedRoot(ctx context.Context) (root *ExecutedBlock, err error) {
+	err = db.db.View(func(tx *bbolt.Tx) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		b := tx.Bucket(bucketBlocks)
+		if b == nil {
+			return errNoBlocksBucket
+		}
+		_, raw := b.Cursor().First()
+		if raw == nil {
+			return nil
+		}
+		root = new(ExecutedBlock)
+		if err := types.Cbor.Unmarshal(raw, root); err != nil {
+			return fmt.Errorf("load committed root: %w", err)
+		}
+		return ctx.Err()
+	})
+	return root, err
 }
 
 /*
@@ -978,4 +1054,49 @@ func (db BoltDB) HandoffVRCandidate(id []byte) ([]byte, error) {
 		return nil
 	})
 	return data, err
+}
+
+// OpenBoltStorageReadOnly opens an existing offline root database for inspection.
+// It never initializes the schema or takes a writer lock.
+func OpenBoltStorageReadOnly(file string) (BoltDB, error) {
+	return OpenBoltStorageReadOnlyContext(context.Background(), file)
+}
+
+// OpenBoltStorageReadOnlyContext limits lock acquisition by the scan deadline.
+func OpenBoltStorageReadOnlyContext(ctx context.Context, file string) (BoltDB, error) {
+	if err := ctx.Err(); err != nil {
+		return BoltDB{}, err
+	}
+	wait := 3 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		wait = min(wait, time.Until(deadline))
+		if wait <= 0 {
+			return BoltDB{}, context.DeadlineExceeded
+		}
+	}
+	raw, err := bbolt.Open(file, 0400, &bbolt.Options{ReadOnly: true, Timeout: wait})
+	if err != nil {
+		return BoltDB{}, err
+	}
+	db := BoltDB{db: raw, lastTC: &lastTCMemo{}}
+	version, err := db.getVersion()
+	if err != nil || version != currentDBVersion {
+		_ = raw.Close()
+		return BoltDB{}, errors.Join(fmt.Errorf("unsupported root database version %d", version), err)
+	}
+	if err := ctx.Err(); err != nil {
+		_ = raw.Close()
+		return BoltDB{}, err
+	}
+	return db, nil
+}
+
+// DecodeHandoffCheckpoint decodes the bytes returned by HandoffCheckpoint.
+// The caller authenticates its commit and state root before using it.
+func DecodeHandoffCheckpoint(raw []byte) (*abdrc.CommittedBlock, error) {
+	var cp canonicalCheckpoint
+	if err := types.Cbor.Unmarshal(raw, &cp); err != nil {
+		return nil, err
+	}
+	return cp.Block, nil
 }

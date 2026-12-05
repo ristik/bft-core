@@ -23,6 +23,7 @@ GRAFANA_IMAGE=${MON_GRAFANA_IMAGE:-grafana/grafana:11.4.0}
 RENDERER_IMAGE=${MON_RENDERER_IMAGE:-grafana/grafana-image-renderer:3.11.6}
 NAME=${MON_NAME:-vt12-$(basename "$PWD" | tr -c 'a-zA-Z0-9\n' '-')}
 RULES=${MON_RULES:-deploy/testnet/monitoring/validator-alerts.yml}
+STORAGE_RULES=${MON_STORAGE_RULES:-deploy/testnet/monitoring/validator-storage-alerts.yml}
 DASH=${MON_DASH:-deploy/testnet/monitoring/grafana-validator.json}
 VR=${MON_VR:-0xff00000000000000000000000000000000000003}
 
@@ -110,6 +111,7 @@ scrapes() {
 render_prometheus() {
   mkdir -p "$MON/prom"; chmod 777 "$MON/prom"
   cp "$RULES" "$MON/validator-alerts.yml"
+  cp "$STORAGE_RULES" "$MON/validator-storage-alerts.yml"
   python3 - "$MON" <<'PY'
 import sys,subprocess,os
 mon=sys.argv[1]
@@ -127,6 +129,7 @@ case "${1:-}" in
     docker rm -f "$NAME-prom" >/dev/null 2>&1 || true
     docker run -d --name "$NAME-prom" --network host --user 65534 \
       -v "$PWD/$MON/prometheus.yml:/etc/prometheus/prometheus.yml:ro" -v "$PWD/$MON/validator-alerts.yml:/etc/prometheus/validator-alerts.yml:ro" \
+      -v "$PWD/$MON/validator-storage-alerts.yml:/etc/prometheus/validator-storage-alerts.yml:ro" \
       -v "$PWD/$MON/prom:/prometheus" "$PROM_IMAGE" --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus \
       --web.listen-address="127.0.0.1:$PROM_PORT" --web.enable-lifecycle >/dev/null
     if [ "${MON_GRAFANA:-0}" = 1 ]; then

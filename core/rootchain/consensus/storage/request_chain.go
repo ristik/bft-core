@@ -103,6 +103,16 @@ func (c *RequestChain) extend(next ...*RequestActivation) (*RequestChain, error)
 	return out, nil
 }
 
+// Through is the prefix of the chain whose entries root epochs up to epoch issued: the chain as it stood while that epoch was the newest. The
+// anchor is always kept, and the receiver is unchanged.
+func (c *RequestChain) Through(epoch uint64) *RequestChain {
+	n := max(sort.Search(len(c.acts), func(i int) bool { return c.acts[i].rootEpoch > epoch }), 1)
+	if n >= len(c.acts) {
+		return c
+	}
+	return &RequestChain{network: c.network, partition: c.partition, shard: c.shard, acts: slices.Clip(c.acts[:n]), base: slices.Clip(c.base[:n])}
+}
+
 // Len is the number of entries of the chain, the anchor included.
 func (c *RequestChain) Len() int { return len(c.acts) }
 

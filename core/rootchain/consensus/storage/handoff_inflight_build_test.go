@@ -176,7 +176,7 @@ func TestMembershipChangeDuringPayloadConstructionCannotCertifyTheProposalAndThe
 	events.add("assignment-installed")
 	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	activation := addBlockWithRequests(t, s, 7, anchor)
+	activation := addBlockWithRequests(t, s, h.genesis.Start, anchor)
 	si := activation.ShardState.States[f.shard]
 	require.EqualValues(t, 1, si.TR.Epoch, "the successor set is active")
 	events.add("assignment-activated")
@@ -210,7 +210,7 @@ func TestMembershipChangeDuringPayloadConstructionCannotCertifyTheProposalAndThe
 
 	// The next authorization starts a new build on the certified parent.
 	engine.AddEntries(second)
-	ucNew, trNew := certFor(9)
+	ucNew, trNew := certFor(h.genesis.Start + 2)
 	require.NoError(t, round.HandleCertificate(ctx, ucNew, trNew))
 	starts = engine.starts
 	require.Len(t, starts, 2, "the successor built again")

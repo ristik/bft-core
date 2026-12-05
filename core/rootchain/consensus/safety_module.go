@@ -61,6 +61,7 @@ type (
 		parentTime func(uint64) (uint64, error)
 		now        func() uint64
 		utb        UTBSource
+		utbFinal   UTBFinalSource
 		// fence refuses every signature while the manager switches epoch in process, and every signature of an epoch below the one it
 		// switched into (#1086); nil signs as before
 		fence func(epoch uint64) error
@@ -110,6 +111,10 @@ type (
 	// means no vote.
 	UTBSource func(committed *drctypes.RoundInfo, epoch uint64) ([]byte, error)
 
+	// UTBFinalSource is the source of an epoch configured with Config.UTBFinal: the unsigned successor entry a vote for block endorses because the block's
+	// own justification proves the outgoing handoff final, or nil when it does not (the vote that first commits the handoff included). An error means no vote.
+	UTBFinalSource func(block *drctypes.BlockData) ([]byte, error)
+
 	SafetyOption func(*SafetyModule)
 
 	Signable interface {
@@ -147,9 +152,23 @@ func WithDomainBoundSigning(r SigningResolver, committed CommittedLookup) Safety
 // WithUTB gives the module the source of the successor entry it endorses in a committing vote of an epoch configured with Config.UTB.
 func WithUTB(src UTBSource) SafetyOption { return func(s *SafetyModule) { s.utb = src } }
 
-// utbEntry is the unsigned successor entry a vote for block must endorse: nil when the vote is not committing or the committed state holds no
-// outgoing handoff. It is called only in an epoch configured with Config.UTB.
-func (s *SafetyModule) utbEntry(block *drctypes.BlockData) ([]byte, error) {
+// WithUTBFinal gives the module the source of the successor entry it endorses in an epoch configured with Config.UTBFinal (#1493).
+func WithUTBFinal(src UTBFinalSource) SafetyOption { return func(s *SafetyModule) { s.utbFinal = src } }
+
+// utbEntry is the unsigned successor entry a vote for block must endorse, by the rule of the epoch: with Config.UTBFinal the entry of the handoff the
+// block's justification proves final, otherwise the entry of the handoff the vote itself commits; nil when there is none. It is called only in an epoch
+// configured with Config.UTB, and it is the one decision of the live and the recovery path.
+func (s *SafetyModule) utbEntry(cfg votesig.Config, block *drctypes.BlockData) ([]byte, error) {
+	if cfg.UTBFinal {
+		if s.utbFinal == nil {
+			return nil, ErrNoUTBSource
+		}
+		unsigned, err := s.utbFinal(block)
+		if err != nil {
+			return nil, fmt.Errorf("%w: round %d: %w", ErrNotSafeToVote, block.Round, err)
+		}
+		return unsigned, nil
+	}
 	committed := s.isCommitCandidate(block)
 	if committed == nil {
 		return nil, nil
@@ -165,8 +184,8 @@ func (s *SafetyModule) utbEntry(block *drctypes.BlockData) ([]byte, error) {
 }
 
 // CommittingEntryReady reports whether a vote for block could be made as far as its successor trust-base entry goes: in a UTB epoch, a
-// committing vote's entry must be derivable from the executed state (the successor body retained, #1381). It reads only; a vote that is
-// not committing, or an epoch without UTB, is ready.
+// vote that endorses the entry needs it derivable from the executed state (the successor body retained, #1381). It reads only; a vote that
+// endorses nothing, or an epoch without UTB, is ready.
 func (s *SafetyModule) CommittingEntryReady(block *drctypes.BlockData) error {
 	if block == nil || (block.Qc == nil && block.Anchor == nil) {
 		return nil // the vote refuses it itself
@@ -175,7 +194,7 @@ func (s *SafetyModule) CommittingEntryReady(block *drctypes.BlockData) error {
 	if err != nil || !cfg.UTB {
 		return nil // the vote reports a configuration error itself
 	}
-	_, err = s.utbEntry(block)
+	_, err = s.utbEntry(cfg, block)
 	return err
 }
 
@@ -373,7 +392,7 @@ func (s *SafetyModule) MakeVote(block *drctypes.BlockData, execStateID []byte, h
 	}
 	var unsigned []byte
 	if cfg.UTB {
-		if unsigned, err = s.utbEntry(block); err != nil {
+		if unsigned, err = s.utbEntry(cfg, block); err != nil {
 			return nil, err
 		}
 	}
@@ -381,7 +400,7 @@ func (s *SafetyModule) MakeVote(block *drctypes.BlockData, execStateID []byte, h
 		return s.makeVoteDomainBound(cfg, block, execStateID, highQC, lastRoundTC, unsigned)
 	}
 	if cfg.UTB {
-		return s.makeVoteLegacyUTB(block, execStateID, highQC, lastRoundTC, unsigned)
+		return s.makeVoteLegacyUTB(cfg, block, execStateID, highQC, lastRoundTC, unsigned)
 	}
 	if err := s.isSafeToVote(block, lastRoundTC); err != nil {
 		return nil, fmt.Errorf("%w, %w", ErrNotSafeToVote, err)
@@ -614,7 +633,7 @@ func (s *SafetyModule) makeVoteDomainBound(cfg votesig.Config, block *drctypes.B
 	return voteMsg, nil
 }
 
-// endorse puts the vote of a UTB epoch in the version 3 envelope and, when the committed state holds the outgoing handoff, adds the voter's own
+// endorse puts the vote of a UTB epoch in the epoch's envelope and, when the vote endorses the successor entry (unsigned is not nil), adds the voter's own
 // signature over the unsigned successor entry (scheme 1: a second signature next to the one over the seal bytes; scheme 2: a third, independent of
 // the vote and seal signatures, over the same bytes).
 func (s *SafetyModule) endorse(v *abdrc.VoteMsg, cfg votesig.Config, unsigned []byte) error {
@@ -622,16 +641,16 @@ func (s *SafetyModule) endorse(v *abdrc.VoteMsg, cfg votesig.Config, unsigned []
 		return nil
 	}
 	if unsigned == nil {
-		v.Envelope = votesig.EnvelopeUTB
+		v.Envelope = cfg.Envelope()
 		return nil
 	}
-	return v.SignUTB(s.signer, unsigned)
+	return v.SignUTB(s.signer, unsigned, cfg.Envelope())
 }
 
 // makeVoteLegacyUTB is the scheme 1 vote of an epoch configured with Config.UTB. Its statement (the native seal bytes and the endorsed entry) is
 // recorded durably with the complete signed vote before the vote is returned, exactly as a scheme 2 vote is, so a restart returns the recorded
 // message and a different endorsement for the same (epoch, round) is refused. Scheme 1 votes of other epochs keep their unchanged path.
-func (s *SafetyModule) makeVoteLegacyUTB(block *drctypes.BlockData, execStateID []byte, highQC *drctypes.QuorumCert, lastRoundTC *drctypes.TimeoutCert, unsigned []byte) (*abdrc.VoteMsg, error) {
+func (s *SafetyModule) makeVoteLegacyUTB(cfg votesig.Config, block *drctypes.BlockData, execStateID []byte, highQC *drctypes.QuorumCert, lastRoundTC *drctypes.TimeoutCert, unsigned []byte) (*abdrc.VoteMsg, error) {
 	decisions, err := s.decisions()
 	if err != nil {
 		return nil, err
@@ -678,7 +697,7 @@ func (s *SafetyModule) makeVoteLegacyUTB(block *drctypes.BlockData, execStateID 
 	if err := voteMsg.Sign(s.signer); err != nil {
 		return nil, err
 	}
-	if err := s.endorse(voteMsg, votesig.Config{UTB: true}, unsigned); err != nil {
+	if err := s.endorse(voteMsg, cfg, unsigned); err != nil {
 		return nil, err
 	}
 	message, err := types.Cbor.Marshal(voteMsg)

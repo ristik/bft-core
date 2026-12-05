@@ -13,17 +13,29 @@ import (
 // ErrFreeze is returned by the V3 freeze rules for a body, predecessor or receipt set the old committee must not endorse.
 var ErrFreeze = errors.New("q3active: V3 freeze refused")
 
-// FreezeRules is storage.V3FreezeRules over the q3format body and receipt formats. It holds no state: a V3 body is validated in full
-// by q3format, and the receipts are checked against the body they name.
-type FreezeRules struct{}
+// FreezeRules is storage.V3FreezeRules over the q3format body and receipt formats, for one chain: a V3 body is validated in full by
+// q3format, must carry exactly Config and must be one that every root can install, and the receipts are checked against the body they name.
+// The zero value judges a body as the older binaries did (q3format.FreezeBodyRule).
+type FreezeRules struct {
+	Config q3format.ProtocolConfig
+}
 
 var _ storage.V3FreezeRules = FreezeRules{}
 
-// FreezeRules is the V3 rule set the old committee applies at Freeze. The runtime is the Q3 authority a manager is wired to, and the
-// rules are not a property of one runtime, so this is a plain accessor.
-func (*Runtime) FreezeRules() storage.V3FreezeRules { return FreezeRules{} }
+// FreezeRules is the V3 rule set the old committee applies at Freeze: the tuple is the one this chain's own plans carry, which no epoch
+// changes. Without a verified history no body is accepted.
+func (r *Runtime) FreezeRules() storage.V3FreezeRules {
+	cfg, err := r.ProtocolConfig()
+	if err != nil {
+		return FreezeRules{}
+	}
+	return FreezeRules{Config: cfg}
+}
 
-func (FreezeRules) VerifyBody(raw []byte) (storage.V3Body, error) {
+// Derived reports whether the chain's pinned tuple is of protocol revision 4.
+func (r FreezeRules) Derived() bool { return r.Config.Derived() }
+
+func (r FreezeRules) VerifyBody(raw []byte) (storage.V3Body, error) {
 	b, err := q3format.DecodeBody(raw)
 	if err != nil {
 		return storage.V3Body{}, errors.Join(ErrFreeze, err)
@@ -31,6 +43,23 @@ func (FreezeRules) VerifyBody(raw []byte) (storage.V3Body, error) {
 	members := make([]trust.RootMember, len(b.Members))
 	for i, m := range b.Members {
 		members[i] = trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight}
+	}
+	// The version gate every Freeze route passes (q3format.FreezeBodyRule): on a chain of protocol revision 4 the body carries exactly its tuple;
+	// on an older chain the older decoder's domain, which refuses revision 4 and admits the bodies it always did.
+	legacy, err := q3format.FreezeBodyRule(r.Config, b.Config)
+	if err != nil {
+		return storage.V3Body{}, errors.Join(ErrFreeze, err)
+	}
+	// Checked here, before the body is endorsed or ordered, on a chain of protocol revision 4: a committed epoch change cannot be aborted, and
+	// no root installs a summary that is no hash or a node ID that is no canonical peer ID. A chain of an older tuple keeps the checks its
+	// binaries have always applied at Freeze (#1511 final review B1).
+	if !legacy {
+		if len(b.StateSummary) != 32 { // the history and the trust base entry of the epoch carry it as a hash
+			return storage.V3Body{}, fmt.Errorf("%w: state summary of %d bytes", ErrFreeze, len(b.StateSummary))
+		}
+		if err := trust.CheckNodeIDs(members, nil); err != nil {
+			return storage.V3Body{}, errors.Join(ErrFreeze, err)
+		}
 	}
 	operator, err := handoffstate.D4OperatorCandidateDigest(b.Members)
 	if err != nil {
@@ -48,9 +77,32 @@ func (FreezeRules) Prior(network, epoch, version uint64, identity []byte) ([]byt
 	return h, nil
 }
 
-func (FreezeRules) VerifyReceipts(body, receipts []byte, attempt uint64, candidate []byte) error {
+func (r FreezeRules) VerifyCandidate(body, preimage []byte, attempt uint64, candidate []byte) error {
+	if !r.Derived() {
+		return nil
+	}
 	b, err := q3format.DecodeBody(body)
 	if err != nil {
+		return errors.Join(ErrFreeze, err)
+	}
+	if len(candidate) != 32 {
+		return fmt.Errorf("%w: candidate digest of %d bytes", ErrFreeze, len(candidate))
+	}
+	if _, err := q3format.SuccessorRoster(b, attempt, [32]byte(candidate), preimage); err != nil {
+		return errors.Join(ErrFreeze, err)
+	}
+	return nil
+}
+
+// VerifyReceipts checks the readiness receipts of a body, after the version gate (q3format.FreezeBodyRule) that every Freeze route passes:
+// the plan check, block admission and replay alike. In the older decoder's domain (legacy) the receipts are verified as the older binaries
+// verify them, over the full member set in the context of the body its members signed; revision 4 verifies them the same way today.
+func (r FreezeRules) VerifyReceipts(body, receipts []byte, attempt uint64, candidate []byte) error {
+	b, err := q3format.DecodeBody(body)
+	if err != nil {
+		return errors.Join(ErrFreeze, err)
+	}
+	if _, err := q3format.FreezeBodyRule(r.Config, b.Config); err != nil {
 		return errors.Join(ErrFreeze, err)
 	}
 	if len(candidate) != 32 {
@@ -66,14 +118,11 @@ func (FreezeRules) VerifyReceipts(body, receipts []byte, attempt uint64, candida
 	return nil
 }
 
-// ProtocolConfig is the tuple of a V3 body planned on this history: the fixed Q3 rule set over its network and root genesis.
+// ProtocolConfig is the tuple of a V3 body planned on this history: the deployment's pinned one, which no epoch changes (WithV3).
 func (r *Runtime) ProtocolConfig() (q3format.ProtocolConfig, error) {
 	h := r.History()
 	if h == nil {
 		return q3format.ProtocolConfig{}, ErrFreeze
 	}
-	if h.UTB() { // a UTB chain plans only the UTB tuple, so every successor body keeps the endorsement on (WithV3 refuses any other)
-		return q3format.Q3ConfigUTB(h.Network(), h.Genesis()), nil
-	}
-	return q3format.Q3Config(h.Network(), h.Genesis()), nil
+	return h.Protocol(), nil
 }

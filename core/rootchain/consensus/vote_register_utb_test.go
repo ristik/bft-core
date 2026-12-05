@@ -73,6 +73,16 @@ func TestRegisterNeverCombinesDifferentEndorsements(t *testing.T) {
 			require.Nil(t, qc)
 		}
 	})
+	t.Run("version 3 and version 4 votes", func(t *testing.T) {
+		r := NewVoteRegister()
+		other := utbVote(t, "n2", []byte("A"))
+		other.Envelope = votesig.EnvelopeUTBFinal
+		for _, v := range []*abdrc.VoteMsg{utbVote(t, "n1", []byte("A")), other, utbVote(t, "n3", []byte("A"))} {
+			qc, err := r.InsertVote(v, q)
+			require.NoError(t, err)
+			require.Nil(t, qc, "the same statement and entry under the two endorsement rules")
+		}
+	})
 	t.Run("a voter who changes its endorsement is an equivocator", func(t *testing.T) {
 		r := NewVoteRegister()
 		_, err := r.InsertVote(utbVote(t, "n1", []byte("A")), q)

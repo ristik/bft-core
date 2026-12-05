@@ -72,7 +72,7 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 	require.NoError(t, err)
 	record := func(kind string, round uint64) handoffstate.OrderedHandoffRecord {
 		r := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: round, PredecessorBodyID: predecessor, NextBodyID: body,
-			FrozenID: bytes.Repeat([]byte{3}, 32), ActivationRound: 7, SuccessorTRHash: tr, Kind: kind}
+			FrozenID: bytes.Repeat([]byte{3}, 32), ActivationRound: profileActivationRound, SuccessorTRHash: tr, Kind: kind}
 		switch kind {
 		case "prepare":
 			r.FrozenID, r.SuccessorTRHash = zero, zero
@@ -82,7 +82,7 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 		return r
 	}
 
-	// the root-only handoff of epoch 1: Prepare (2), Freeze (3), Commit (4), activation at round 7
+	// the root-only handoff of epoch 1: Prepare (2), Freeze (3), Commit (4)
 	add(1, 2, record("prepare", 2))
 	add(1, 3, record("freeze", 3))
 	commit := record("commit", 4)
@@ -99,7 +99,7 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 	require.NoError(t, err)
 	handoff := handoffmodel.VerifiedHandoff{RecordID: commit.ID(), Record: commit, Root: suffix.RootHash,
 		ControlDigest: suffix.ShardState.Control.Digest(), OrderRound: 4, CommitSealRound: 5, Epoch: 1}
-	genesis := handoffstate.EpochGenesis{Network: 5, Epoch: 2, Start: 7, OrderedRound: 4, NextBodyID: body, RecordID: commit.ID(), Root: suffix.RootHash,
+	genesis := handoffstate.EpochGenesis{Network: 5, Epoch: 2, Start: commit.ActivationRound, OrderedRound: 4, NextBodyID: body, RecordID: commit.ID(), Root: suffix.RootHash,
 		ControlDigest: handoff.ControlDigest, FrozenID: commit.FrozenID, SuccessorTRHash: tr}
 	anchor, err := s.InstallEpochAnchor(checkpoint, handoff, genesis)
 	require.NoError(t, err)
@@ -118,17 +118,17 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 	}
 	old := request(si)
 
-	_, err = s.Add(block(2, 7, &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{old}}, anchor), countingVerifier(&verified))
+	_, err = s.Add(block(2, genesis.Start, &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{old}}, anchor), countingVerifier(&verified))
 	require.ErrorIs(t, err, ErrRequestBeforeActivation, "the first ordinary successor block may not certify it")
 	require.ErrorIs(t, err, ErrStaleRequestContext)
 	require.Zero(t, verified, "refused before any verifier judges it")
 
 	// the first ordinary block without it recertifies the shard; until that is committed, the old request is refused in its children too
-	_, err = s.Add(block(2, 7, &rctypes.Payload{Version: 3}, anchor), countingVerifier(&verified))
+	_, err = s.Add(block(2, genesis.Start, &rctypes.Payload{Version: 3}, anchor), countingVerifier(&verified))
 	require.NoError(t, err)
-	first := mustBlock(t, s, 7)
+	first := mustBlock(t, s, genesis.Start)
 	target, _ := consistentHeadQCs(t, first)
-	withOldRequest := block(2, 8, &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{old}}, nil)
+	withOldRequest := block(2, genesis.Start+1, &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{old}}, nil)
 	withOldRequest.Qc = target
 	_, err = s.Add(withOldRequest, countingVerifier(&verified))
 	require.ErrorIs(t, err, ErrRequestBeforeActivation)
@@ -163,15 +163,15 @@ func TestARequestOfTheClosedEpochIsNotCertifiedAfterARootOnlyActivation(t *testi
 		require.Zero(t, checks, "both recovery paths refuse before invoking the verifier")
 	})
 
-	add(2, 8, handoffstate.OrderedHandoffRecord{})
-	_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 8, ParentRoundNumber: 7, Epoch: 2},
-		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: 7, Epoch: 2, Hash: first.RootHash}})
+	add(2, genesis.Start+1, handoffstate.OrderedHandoffRecord{})
+	_, err = s.tree().Commit(&rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: genesis.Start + 1, ParentRoundNumber: genesis.Start, Epoch: 2},
+		LedgerCommitInfo: &types.UnicitySeal{Version: 1, RootChainRoundNumber: genesis.Start, Epoch: 2, Hash: first.RootHash}})
 	require.NoError(t, err)
 	recertified := s.tree().Root().ShardState.States[evm]
 	require.EqualValues(t, 2, recertified.LastCR.UC.GetRootEpoch(), "the first ordinary block recertified the shard in epoch 2")
 
 	// a request built on the recertification is certified
-	_, err = s.Add(block(2, 9, &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{request(recertified)}}, nil), countingVerifier(&verified))
+	_, err = s.Add(block(2, genesis.Start+2, &rctypes.Payload{Version: 3, Requests: []*rctypes.IRChangeReq{request(recertified)}}, nil), countingVerifier(&verified))
 	require.NoError(t, err)
 	require.Equal(t, 1, verified)
 }

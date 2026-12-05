@@ -9,6 +9,7 @@ import (
 
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -135,6 +136,12 @@ func (h *RequestHistory) Chain(partition types.PartitionID, shard types.ShardID)
 // immutable and covers every epoch of the verified history; an epoch that cannot be served is the same error Chain returns, and the
 // epochs before it stay derived.
 func (h *RequestHistory) RequestChain(partition types.PartitionID, shard types.ShardID) (*storage.RequestChain, error) {
+	return h.requestChain(partition, shard, ^uint64(0))
+}
+
+// requestChain is RequestChain derived through root epoch through at most: the later epochs of the history are not derived for it, so one that
+// cannot be served yet does not stop it. The chain returned may cover later epochs already derived.
+func (h *RequestHistory) requestChain(partition types.PartitionID, shard types.ShardID, through uint64) (*storage.RequestChain, error) {
 	key := types.PartitionShardID{PartitionID: partition, ShardID: shard.Key()}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -155,7 +162,7 @@ func (h *RequestHistory) RequestChain(partition types.PartitionID, shard types.S
 	}
 	sc.hist = hist
 	// the missing epochs are derived in turn and appended in one Extend: a cold derivation copies the chain once, not once per epoch
-	tip := hist.Tip().Epoch()
+	tip := min(hist.Tip().Epoch(), through)
 	var (
 		next   []*storage.RequestActivation
 		claims []q3format.Claim
@@ -288,69 +295,128 @@ func (h *RequestHistory) derive(hist *q3format.History, last *storage.RequestAct
 	if !ok {
 		return e, nil, fmt.Errorf("%w: epoch %d is not an activation", ErrRequestHistory, epoch)
 	}
-	bodyID := e.BodyID()
+	var preimage []byte
+	if !e.RootOnly() {
+		bodyID := e.BodyID()
+		if preimage, err = committedPreimage(h.cfg.Candidates, bodyID[:]); err != nil {
+			return e, nil, errors.Join(ErrRequestHistory, err)
+		}
+		if len(preimage) == 0 {
+			return e, nil, fmt.Errorf("%w: epoch %d committed an assignment whose candidate is not retained", ErrRequestHistory, epoch)
+		}
+	}
+	cfg, ok := e.Config()
+	act, err := h.step(last, e, v.Record, preimage, ok && cfg.Derived(), partition, shard)
+	return e, act, err
+}
+
+// ProjectedRequestChain is RequestChain with the successor epoch that a final handoff record commits appended (storage.ProjectedEpoch),
+// derived by the same step as an epoch of the verified history (#1511 final review B2). Nothing of the projection is kept: the chain this
+// history serves changes only once the epoch is verified and installed.
+func (h *RequestHistory) ProjectedRequestChain(partition types.PartitionID, shard types.ShardID, tip storage.ProjectedEpoch) (*storage.RequestChain, error) {
+	hist := h.rt.History()
+	if verified := hist.Tip().Epoch(); tip.Epoch() <= verified {
+		// a root that executes H again after the history verified its epoch (a catch-up): the verified epoch must be the projected one, and
+		// the chain is the one through it, whatever later epoch the history holds and this root may not derive yet (#1511 final review round 2)
+		e, err := hist.ForEpoch(tip.Epoch())
+		if err != nil {
+			return nil, errors.Join(ErrRequestHistory, err)
+		}
+		if e.BodyID() != tip.BodyID() || e.ActivationCommitID() != tip.ActivationCommitID() || e.Start() != tip.Start() {
+			return nil, fmt.Errorf("%w: the history verified another epoch %d than the projected one", ErrRequestHistory, tip.Epoch())
+		}
+		chain, err := h.requestChain(partition, shard, tip.Epoch())
+		if err != nil {
+			return nil, err
+		}
+		return chain.Through(tip.Epoch()), nil
+	} else if tip.Epoch() != verified+1 {
+		return nil, fmt.Errorf("%w: the projected epoch %d does not follow the verified history (epoch %d is next)", ErrRequestHistory, tip.Epoch(), verified+1)
+	}
+	chain, err := h.RequestChain(partition, shard)
+	if err != nil {
+		return nil, err
+	}
+	act, err := h.step(chain.Tip(), tip, tip.Record(), tip.Preimage(), tip.Derived(), partition, shard)
+	if err != nil {
+		return nil, err
+	}
+	projected, err := chain.Extend(act)
+	if err != nil {
+		return nil, errors.Join(ErrRequestHistory, err)
+	}
+	return projected, nil
+}
+
+// step is the entry of the shard's chain for one epoch after last: a continuation for a root-only epoch, else from the committed record and
+// candidate, the real activation of the shard's assignment or registry change, or a continuation when the epoch leaves the shard unchanged.
+func (h *RequestHistory) step(last *storage.RequestActivation, e storage.VerifiedContinuation, record handoffstate.OrderedHandoffRecord, preimage []byte,
+	derived bool, partition types.PartitionID, shard types.ShardID) (*storage.RequestActivation, error) {
+	epoch := e.Epoch()
 	if e.RootOnly() {
 		cont, err := storage.RequestContinuationFromVerifiedV3(last, e, nil, h.cfg.HashAlg, h.cfg.Version)
 		if err != nil {
-			return e, nil, errors.Join(ErrRequestHistory, err)
+			return nil, errors.Join(ErrRequestHistory, err)
 		}
-		return e, cont, nil
-	}
-	preimage, err := committedPreimage(h.cfg.Candidates, bodyID[:])
-	if err != nil {
-		return e, nil, errors.Join(ErrRequestHistory, err)
+		return cont, nil
 	}
 	if len(preimage) == 0 {
-		return e, nil, fmt.Errorf("%w: epoch %d committed an assignment whose candidate is not retained", ErrRequestHistory, epoch)
+		return nil, fmt.Errorf("%w: epoch %d committed an assignment whose candidate is not retained", ErrRequestHistory, epoch)
 	}
 	view, _, err := storage.ResolveCommittedCandidate(preimage) // the v5 view of a candidate v6; the bound bytes stay the preimage
 	if err != nil {
-		return e, nil, errors.Join(ErrRequestHistory, err)
+		return nil, errors.Join(ErrRequestHistory, err)
 	}
 	c, err := assignment.DecodeCandidate(view)
 	if err != nil {
-		return e, nil, errors.Join(ErrRequestHistory, err)
+		return nil, errors.Join(ErrRequestHistory, err)
 	}
 	evm, err := c.Successor()
 	if err != nil {
-		return e, nil, errors.Join(ErrRequestHistory, err)
+		return nil, errors.Join(ErrRequestHistory, err)
+	}
+	// ruling 4 of #1511: in protocol revision 4 a candidate never replaces another shard's validators itself (q3format.SuccessorRoster refuses it
+	// at the plan, the Prepare, the Freeze and the history, so a verified history never reaches this); a registry handoff's kind 6 and 8 changes are
+	// derived on their own path below
+	if derived && len(c.Changes) != 0 {
+		return nil, fmt.Errorf("%w: epoch %d: %w", ErrRequestHistory, epoch, q3format.ErrDirectShardChange)
 	}
 	for _, ch := range c.Changes {
 		if ch.Kind != assignment.ChangeReplaceShardValidators {
-			return e, nil, errors.Join(ErrRequestHistory, assignment.ErrUnsupportedChange)
+			return nil, errors.Join(ErrRequestHistory, assignment.ErrUnsupportedChange)
 		}
 		_, succ, err := assignment.DecodeReplaceShardValidators(ch.Payload)
 		if err != nil {
-			return e, nil, errors.Join(ErrRequestHistory, err)
+			return nil, errors.Join(ErrRequestHistory, err)
 		}
 		if succ.PartitionID == partition && succ.ShardID.Equal(shard) {
-			return e, nil, fmt.Errorf("%w: epoch %d replaces the validators of this shard", ErrRequestHistory, epoch)
+			return nil, fmt.Errorf("%w: epoch %d replaces the validators of this shard", ErrRequestHistory, epoch)
 		}
 	}
 	if evm.PartitionID != partition || !evm.ShardID.Equal(shard) {
 		// a VR handoff's Accepted kind 6 or 8 change of this shard is its real activation
-		if act, ok, err := storage.RegistryActivationFromVerifiedV3(last, e, v.Record, preimage, h.cfg.HashAlg, h.cfg.Version); err != nil {
-			return e, nil, errors.Join(ErrRequestHistory, err)
+		if act, ok, err := storage.RegistryActivationFromVerifiedV3(last, e, record, preimage, h.cfg.HashAlg, h.cfg.Version); err != nil {
+			return nil, errors.Join(ErrRequestHistory, err)
 		} else if ok {
-			if !bytes.Equal(v.Record.PredecessorBodyID, last.RootBody()) {
-				return e, nil, fmt.Errorf("%w: epoch %d does not follow the previous root interval", ErrRequestHistory, epoch)
+			if !bytes.Equal(record.PredecessorBodyID, last.RootBody()) {
+				return nil, fmt.Errorf("%w: epoch %d does not follow the previous root interval", ErrRequestHistory, epoch)
 			}
-			return e, act, nil
+			return act, nil
 		}
 		// the assignment of the designated EVM shard is not this shard's: its history continues under this root interval
 		cont, err := storage.RequestContinuationFromVerifiedV3(last, e, preimage, h.cfg.HashAlg, h.cfg.Version)
 		if err != nil {
-			return e, nil, errors.Join(ErrRequestHistory, err)
+			return nil, errors.Join(ErrRequestHistory, err)
 		}
-		return e, cont, nil
+		return cont, nil
 	}
 	// defense in depth behind the verified q3format history (contiguous and predecessor-linked): unreachable from a verified runtime
-	if !bytes.Equal(v.Record.PredecessorBodyID, last.RootBody()) {
-		return e, nil, fmt.Errorf("%w: epoch %d does not follow the previous root interval", ErrRequestHistory, epoch)
+	if !bytes.Equal(record.PredecessorBodyID, last.RootBody()) {
+		return nil, fmt.Errorf("%w: epoch %d does not follow the previous root interval", ErrRequestHistory, epoch)
 	}
-	act, err := storage.ActivationFromVerifiedV3(e, v.Record, preimage, h.cfg.HashAlg, h.cfg.Version)
+	act, err := storage.ActivationFromVerifiedV3(e, record, preimage, h.cfg.HashAlg, h.cfg.Version)
 	if err != nil {
-		return e, nil, errors.Join(ErrRequestHistory, err)
+		return nil, errors.Join(ErrRequestHistory, err)
 	}
-	return e, act, nil
+	return act, nil
 }

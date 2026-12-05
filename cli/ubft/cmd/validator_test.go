@@ -397,6 +397,21 @@ func TestValidatorRefusalsAreDecoded(t *testing.T) {
 	require.Contains(t, err.Error(), "RegistrationRefused(6): a key is already registered")
 	require.Zero(t, chain.Sends())
 
+	// another validator, with other keys, already named this validator's root node: VR refuses with the node ID code
+	home3 := initHome(t, url)
+	_, keys3 := loadHome(t, home3)
+	root3, err := nodeKeys(keys3.Root)
+	require.NoError(t, err)
+	rk, _ := ethcrypto.GenerateKey()
+	ek3, _ := ethcrypto.GenerateKey()
+	chain.AddMember(ethcommon.HexToAddress("0x2222222222222222222222222222222222222222"), vrclient.Registration{RootNodeID: root3.NodeID,
+		RootKey: ethcrypto.CompressPubkey(&rk.PublicKey), EvmNodeID: "z", EvmKey: ethcrypto.CompressPubkey(&ek3.PublicKey), Payee: ethcommon.HexToAddress("0x02")})
+	out, err = runValidator(t, home3, "apply")
+	require.Error(t, err)
+	require.Contains(t, out, "simulation: REFUSED")
+	require.Contains(t, err.Error(), "RegistrationRefused(9): a node id belongs to another validator")
+	require.Zero(t, chain.Sends())
+
 	// an endpoint that refuses log queries: the operator is asked for --id
 	chain.With(func(c *vrfake.Chain) { c.NoLogs = true })
 	_, err = runValidator(t, home, "exit")

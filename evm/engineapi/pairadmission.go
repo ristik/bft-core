@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -187,6 +188,50 @@ func (c *EthClient) retainedBuild(ctx context.Context, hash string) (retainedBui
 	return r, nil
 }
 
+// storedCompanionRecord is everything the client retains under a block's exact hash.
+type storedCompanionRecord struct {
+	RootInput, Binding, B1Update, Records []byte
+	Witnesses                             []data
+}
+
+// storedCompanion reads the companion retained under the exact hash in ONE lookup and decodes every field from that single response: the client may
+// replace the record under a hash between two lookups, and the checks of a held block must see one record (bft-core#1502).
+func (c *EthClient) storedCompanion(ctx context.Context, hash string) (storedCompanionRecord, error) {
+	var out storedCompanionRecord
+	var l pairCompanionLookup
+	if err := c.call(ctx, "unicity_getSealCompanionV1", []any{hash}, &l); err != nil {
+		return out, err
+	}
+	if l.Status != "found" {
+		return out, fmt.Errorf("%w: %s (%s)", ErrPairCompanion, hash, l.Status)
+	}
+	var err error
+	if out.RootInput, err = hexBytes(l.Companion.RootInput, -1); err != nil {
+		return out, err
+	}
+	if out.Binding, err = hexBytes(l.Companion.PairBinding, -1); err != nil {
+		return out, err
+	}
+	if l.Companion.B1Update != "" {
+		if out.B1Update, err = hexBytes(l.Companion.B1Update, -1); err != nil {
+			return out, err
+		}
+	}
+	if l.Companion.Records != "" {
+		if out.Records, err = hexBytes(l.Companion.Records, -1); err != nil {
+			return out, err
+		}
+	}
+	for _, w := range l.Companion.Witnesses {
+		raw, err := hexBytes(w, -1)
+		if err != nil {
+			return out, err
+		}
+		out.Witnesses = append(out.Witnesses, data(raw))
+	}
+	return out, nil
+}
+
 func (c *EthClient) companionWithWitnesses(ctx context.Context, hash string) (rootInput, binding []byte, witnesses []data, err error) {
 	var l pairCompanionLookup
 	if err := c.call(ctx, "unicity_getSealCompanionV1", []any{hash}, &l); err != nil {
@@ -262,6 +307,54 @@ func (a *Adapter) AdmitHead(ctx context.Context) error {
 	if number == 0 {
 		return nil
 	}
+	return a.admitHead(ctx, head, number)
+}
+
+// buildParentAdmission lets the round reauthenticate the parent outside its finality gate.
+type buildParentAdmission struct {
+	error
+	adapter *Adapter
+	parent  shardnode.BlockRef
+}
+
+func (e *buildParentAdmission) Unwrap() error { return e.error }
+
+func (e *buildParentAdmission) ReadmitBuildParent(ctx context.Context) bool {
+	return e.adapter.readmitRoundParent(ctx, e.parent)
+}
+
+// readmitRoundParent handles an execution-only restart at an already certified head.
+// No journal replay runs at that head, so a live SYNCING reply is the first indication
+// that accounting may need to be restored. Historical recovery has its own admission.
+func (a *Adapter) readmitRoundParent(ctx context.Context, parent shardnode.BlockRef) bool {
+	historical, _ := ctx.Value(historicalReplayKey{}).(bool)
+	if a.pair == nil || a.verifier == nil || historical || parent.Number == 0 {
+		return false
+	}
+	head, err := a.eth.header(ctx, "latest")
+	if err != nil {
+		return false
+	}
+	number, err := hexUint(head.Number)
+	if err != nil || number != parent.Number || !strings.EqualFold(head.Hash, "0x"+hex.EncodeToString(parent.Hash)) ||
+		!strings.EqualFold(head.StateRoot, "0x"+hex.EncodeToString(parent.StateRoot)) {
+		return false
+	}
+	// Give historical derivation its own proof telemetry so the caller still
+	// reports the witness used for the current round.
+	if err := a.admitHead(shardnode.WithProofEvidence(ctx), head, number); err != nil {
+		if a.log != nil {
+			a.log.WarnContext(ctx, "execution client could not readmit the live round parent", slog.Uint64("head", parent.Number), slog.String("error", err.Error()))
+		}
+		return false
+	}
+	if a.log != nil {
+		a.log.InfoContext(ctx, "execution client readmitted the live round parent", slog.Uint64("head", parent.Number), slog.String("headHash", head.Hash))
+	}
+	return true
+}
+
+func (a *Adapter) admitHead(ctx context.Context, head pairHeader, number uint64) error {
 	rootInput, _, witnesses, err := a.eth.companionWithWitnesses(ctx, head.Hash)
 	if err != nil {
 		return err
@@ -295,8 +388,5 @@ func (a *Adapter) AdmitHead(ctx context.Context) error {
 	if !bytes.Equal(derived.Encoded, rootInput) {
 		return fmt.Errorf("%w: block %d", ErrAdmissionInput, number)
 	}
-	var p, h [32]byte
-	copy(p[:], parentHash)
-	copy(h[:], headHash)
-	return a.AdmitRecoveredHead(ctx, derived, p, number-1, h)
+	return a.AdmitRecoveredHead(ctx, derived, [32]byte(parentHash), number-1, [32]byte(headHash))
 }

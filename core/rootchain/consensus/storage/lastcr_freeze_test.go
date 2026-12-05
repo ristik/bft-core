@@ -25,46 +25,47 @@ func (p *lastCRPipeline) commitUCs(s *BlockStore, round uint64) ([]*certificatio
 func TestCommittedControlSuppressesTheResponseAndKeepsThePair(t *testing.T) {
 	p := newLastCRPipeline(t)
 	s := p.s
+	start := p.f.activation()
 	// the suppression below is imposed on epoch 2 blocks and so suppresses the epoch's recertification too; the pair it keeps is taken to be
 	// a certificate of epoch 2, as a request is certified in epoch 2 only on one (#1036)
 	s.tree().root.data.ShardState.States[p.f.shard].LastCR.UC.UnicitySeal.Epoch = 2
 	committed := func() *handoffstate.ControlState {
-		return &handoffstate.ControlState{Network: 5, Epoch: 1, Phase: "committed", OrderedRound: 7, PredecessorBodyID: bytes.Repeat([]byte{1}, 32)}
+		return &handoffstate.ControlState{Network: 5, Epoch: 1, Phase: "committed", OrderedRound: start, PredecessorBodyID: bytes.Repeat([]byte{1}, 32)}
 	}
-	_, err := p.add(s, 8, 7, p.timeout())
+	_, err := p.add(s, start+1, start, p.timeout())
 	require.NoError(t, err)
-	b9, err := p.add(s, 9, 8)
+	child, err := p.add(s, start+2, start+1)
 	require.NoError(t, err)
-	b10, err := p.add(s, 10, 9)
+	tip, err := p.add(s, start+3, start+2)
 	require.NoError(t, err)
-	require.Contains(t, mustBlock(t, s, 8).ShardState.Changed, p.f.shard, "premise: without the control record the timeout would certify")
+	repeat := mustBlock(t, s, start+1)
+	require.Contains(t, repeat.ShardState.Changed, p.f.shard, "premise: without the control record the timeout would certify")
 
 	s.tree().root.data.ShardState.Control = committed()
-	b8 := mustBlock(t, s, 8)
-	b8.ShardState.Control = committed()
-	tree, _, err := b8.ShardState.UnicityTree(crypto.SHA256) // the control leaf is part of the block's state root
+	repeat.ShardState.Control = committed()
+	tree, _, err := repeat.ShardState.UnicityTree(crypto.SHA256) // the control leaf is part of the block's state root
 	require.NoError(t, err)
-	b8.RootHash = tree.RootHash()
+	repeat.RootHash = tree.RootHash()
 	before := s.tree().root.data.ShardState.States[p.f.shard].LastCR
-	ucs, err := p.commitUCs(s, 8)
+	ucs, err := p.commitUCs(s, repeat.GetRound())
 	require.NoError(t, err)
 
 	require.Empty(t, ucs, "no response is generated under a committed control record of the same epoch")
-	require.Empty(t, mustBlock(t, s, 8).ShardState.Changed)
-	for _, b := range []*ExecutedBlock{mustBlock(t, s, 8), b9, b10} {
+	require.Empty(t, repeat.ShardState.Changed)
+	for _, b := range []*ExecutedBlock{repeat, child, tip} {
 		require.Same(t, before, b.ShardState.States[p.f.shard].LastCR, "round %d keeps the root's pair", b.GetRound())
 	}
 	require.EqualValues(t, 1, before.UC.UnicitySeal.RootChainRoundNumber, "the seal time and identity of the pair are unchanged")
 
 	// a certification after the suppression (a block that no longer carries the same-epoch committed record) propagates normally
-	tr := b10.ShardState.States[p.f.shard].TR // the executed repeat moved the technical record; the pair itself did not
-	b11, err := p.add(s, 11, 10, p.proof(b10, reqOpts{round: tr.Round, epoch: tr.Epoch}, p.members()...))
+	tr := tip.ShardState.States[p.f.shard].TR // the executed repeat moved the technical record; the pair itself did not
+	certifying, err := p.add(s, tip.GetRound()+1, tip.GetRound(), p.proof(tip, reqOpts{round: tr.Round, epoch: tr.Epoch}, p.members()...))
 	require.NoError(t, err)
-	require.Contains(t, b11.ShardState.Changed, p.f.shard)
-	ucs, err = p.commitUCs(s, 11)
+	require.Contains(t, certifying.ShardState.Changed, p.f.shard)
+	ucs, err = p.commitUCs(s, certifying.GetRound())
 	require.NoError(t, err)
 	require.NotEmpty(t, ucs)
-	fresh := b11.ShardState.States[p.f.shard].LastCR
+	fresh := certifying.ShardState.States[p.f.shard].LastCR
 	require.NotSame(t, before, fresh)
-	require.EqualValues(t, 11, fresh.UC.UnicitySeal.RootChainRoundNumber)
+	require.Equal(t, certifying.GetRound(), fresh.UC.UnicitySeal.RootChainRoundNumber)
 }

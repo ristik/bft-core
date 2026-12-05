@@ -210,6 +210,10 @@ type BindingContext struct {
 	ControlPartition types.PartitionID
 	// Rules are the validator weight rules of the successor assignment; nil is UnitRules. Only a verified Q3 activation sets them.
 	Rules epochtrust.Rules
+	// Derived says the chain runs protocol revision 4: every node ID must be a canonical peer ID (#1498) and a coupled shard's root committee
+	// stays within the registry's ceiling (CheckMemberCeiling). A chain of an older tuple keeps the rules its binaries have always applied to
+	// what it ordered (#1511 final review B1).
+	Derived bool
 }
 
 func (b BindingContext) rules() epochtrust.Rules {
@@ -298,6 +302,16 @@ func VerifyBinding(data []byte, v BindingContext) (Candidate, *types.PartitionDe
 	if !bytes.Equal(digest[:], v.Digest) {
 		return Candidate{}, nil, fmt.Errorf("%w: candidate digest", handoffstate.ErrCandidateContext)
 	}
+	succ, err := VerifyCandidateBinding(c, v)
+	if err != nil {
+		return Candidate{}, nil, err
+	}
+	return c, succ, nil
+}
+
+// VerifyCandidateBinding is VerifyBinding for a candidate the caller has decoded and compared with the committed digest: the view of a committed
+// candidate of either generation (DecodeCommittedCandidate).
+func VerifyCandidateBinding(c Candidate, v BindingContext) (*types.PartitionDescriptionRecord, error) {
 	for _, check := range []struct {
 		ok   bool
 		what string
@@ -307,35 +321,40 @@ func VerifyBinding(data []byte, v BindingContext) (Candidate, *types.PartitionDe
 		{c.Attempt == v.Attempt, "attempt"},
 	} {
 		if !check.ok {
-			return Candidate{}, nil, fmt.Errorf("%w: %s", handoffstate.ErrCandidateContext, check.what)
+			return nil, fmt.Errorf("%w: %s", handoffstate.ErrCandidateContext, check.what)
 		}
 	}
 	if !sameRoot(c.RootMembers, v.SuccessorRoot) {
-		return Candidate{}, nil, fmt.Errorf("%w: successor root members", handoffstate.ErrCandidateContext)
+		return nil, fmt.Errorf("%w: successor root members", handoffstate.ErrCandidateContext)
 	}
 	succ, err := c.Successor()
 	if err != nil {
-		return Candidate{}, nil, err
+		return nil, err
 	}
 	if err := ValidateAssignmentWith(v.rules(), succ); err != nil {
-		return Candidate{}, nil, err
+		return nil, err
+	}
+	if v.Derived {
+		if err := epochtrust.CheckNodeIDs(c.RootMembers, succ); err != nil {
+			return nil, err
+		}
 	}
 	if err := epochtrust.ValidateCoupling(c.RootMembers, succ, c.Bindings); err != nil {
-		return Candidate{}, nil, err
+		return nil, err
 	}
 	if err := VerifyKind(c, succ); err != nil {
-		return Candidate{}, nil, err
+		return nil, err
 	}
 	if _, err := ValidateChanges(c.Changes, c.SourceRef, v.PoPContext, v.ControlPartition); err != nil {
-		return Candidate{}, nil, err
+		return nil, err
 	}
 	if s := c.Supersedes; s != nil {
 		if len(s.SupersededH) != 32 || len(s.BaseActiveHash) != 32 || len(s.ChainCommitment) != 32 ||
 			s.ChainLen == 0 || s.BaseRootEpoch == 0 || s.BaseShardEpoch >= succ.Epoch-1 {
-			return Candidate{}, nil, fmt.Errorf("%w: supersession shape", handoffstate.ErrCandidateContext)
+			return nil, fmt.Errorf("%w: supersession shape", handoffstate.ErrCandidateContext)
 		}
 	}
-	return c, succ, nil
+	return succ, nil
 }
 
 // RebindingOnly reports whether the successor EVM set differs from the installed one only by binding replacements of retained root
@@ -482,6 +501,16 @@ func swapsAuthorizedBindings(c Candidate) bool {
 	return false
 }
 
+// CheckMemberCeiling holds the registry's member ceiling over a candidate on a chain of protocol revision 4. Whether the ceiling applies is read
+// from the installed configuration, which the root state commits to, and not from a setting of the node: every root has the same answer for the
+// same block (#1495).
+func CheckMemberCeiling(c Candidate, current *types.PartitionDescriptionRecord) error {
+	if epochtrust.CouplingRequired(current) && len(c.RootMembers) > B1MaxValidators {
+		return fmt.Errorf("%w: %d members, the registry imports at most %d", ErrMemberCeiling, len(c.RootMembers), B1MaxValidators)
+	}
+	return nil
+}
+
 // VerifyInstalledWith is VerifyInstalled under the rules r.
 func VerifyInstalledWith(r epochtrust.Rules, c Candidate, succ, current *types.PartitionDescriptionRecord, currentRoot []epochtrust.RootMember) error {
 	if err := ValidateSuccessorWith(r, current, succ); err != nil {
@@ -517,6 +546,11 @@ func Verify(data []byte, v VerifyContext) (Candidate, *types.PartitionDescriptio
 	}
 	if err := VerifyInstalledWith(v.rules(), c, succ, v.Current, v.CurrentRoot); err != nil {
 		return Candidate{}, nil, err
+	}
+	if v.Derived {
+		if err := CheckMemberCeiling(c, v.Current); err != nil {
+			return Candidate{}, nil, err
+		}
 	}
 	return c, succ, nil
 }

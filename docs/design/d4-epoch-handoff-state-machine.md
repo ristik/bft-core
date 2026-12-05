@@ -53,7 +53,9 @@ binds the later `A*` or successor TR. The D3 body contains `A_min` and uses the
 non-circular pre-freeze and candidate-context hashes specified in D3; `A*`
 lives in H. H fixes network, old epoch, predecessor BodyID, attempt, FrozenID,
 next BodyID, `A*`, successor TR hash and its original ordered round `o`.
-`A* >= max(A_min,o+3)` is only a scheduling margin.
+`A*` is no leader's choice: it is exactly `max(p+32,o+8)` for a Prepare ordered at
+round `p`, every root refuses another value, and `A_min <= p+32` is checked at the
+Freeze (ADR 0006).
 
 Before an old voter signs, it executes or validates the proposal's certified
 parent chain and reads that branch's authenticated control state. If the parent

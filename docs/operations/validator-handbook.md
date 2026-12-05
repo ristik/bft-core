@@ -81,12 +81,32 @@ the results. After the maturity conditions in section 6 hold, run
 `docker exec unicity-node ubft-validator exit --claim --yes`. A claim waits
 for an election transaction the node has in flight and says so. It prints
 its progress as it runs, and each run keeps its output in `/data/exit-logs/`,
-including a run that timed out (`rc=timeout`) or was interrupted. After a successful claim the command says that
-the node and authority containers can be stopped. Keep the volume while you
-still want its keys and logs.
+including a run that timed out (`rc=timeout`) or was interrupted. After a successful claim the command checks that
+the next committee no longer needs your node, and says that the node and
+authority containers can be stopped. If the check fails, the claim still
+stands: keep both containers running and repeat
+`docker exec unicity-node ubft-validator exit --check-stop` later. Keep the
+volume while you still want its keys and logs.
 
 The manual procedure below is the reference for incident recovery and
 for validating the resulting committee and certification evidence.
+
+## Start from a snapshot
+
+Use this on a generation that publishes a checkpoint catalog and a validator image that supports `follow`. With the verified image from the quick start, start on a fresh volume using the independently obtained UTB genesis EntryID. Give `--seed-url` if the catalog is outside the release’s `checkpoints` directory.
+
+```bash
+docker run --rm --name unicity-follower --network host \
+  -v unicity-follower:/data "$IMAGE" follow --utb-genesis-id "$PIN"
+```
+
+The command selects the highest published checkpoint that verifies. It checks the trust-base history and block certificate from your pin, checks the downloaded files against the manifest, and verifies the imported execution state against the certified block. The log shows download progress, import time, and time to the head once catch-up has a measurable rate. After an interruption, use the same volume, which holds the selected checkpoint and completed downloads. `init` with `--seed-url` and `run` are also available as separate stages.
+
+A checkpoint follower runs without a signing authority and can serve its local execution RPC. Validator registration and voting require full replay on a fresh volume. To choose replay, use `init --full-replay` and the `authority` and `run` commands in the quick start. Existing replay volumes keep that path.
+
+If the selected checkpoint becomes unavailable, `follow` keeps the download. Repeat on the same volume with `--seed-url` pointing to a mirror that still has it. Before the execution import completes or a BFT journal exists, `--new-checkpoint` discards the selection and chooses the newest verified checkpoint, skipping recently refused snapshots. If all the listed snapshots were refused, use another `--seed-url`. When the previous height is still verifiable and the replacement is older, the command shows both heights and the new snapshot’s age. Omit `--new-checkpoint` on retries to resume the new selection.
+
+Before transferring state, the command shows the certified snapshot’s age and the number of blocks remaining when the reference RPC is available. It warns for snapshots older than a day. Use `--max-snapshot-age HOURS` to refuse older snapshots. The independent confirmation is a separate local check on the checkpoint’s trust-base EntryID. If the confirmation is missing or older than seven days, `follow` prints the `ubft trust-base utb-compare` command for that epoch. Compare an independently obtained EntryID across two independent mirrors and use `--confirmation-out /data/utb-confirmation.json`. The command can be run with `docker run --rm --entrypoint ubft -v unicity-follower:/data "$IMAGE" trust-base utb-compare ...`. Add `--max-pin-age DAYS` to require a recent confirmation before the download.
 
 ## Authority loss
 
@@ -379,7 +399,7 @@ backup_validator() (
 backup_validator
 ```
 
-The check decrypts into a pipe and compares the archive's entry list before publishing the encrypted backup. Keep the JWT and authority credentials private. Start only one instance per identity. Always pass the same `--p2p-secret-key` to ureth so its enode survives a datadir rebuild.
+The backup holds no databases on purpose. Never restore a root database from a copy: an older one does not know what the key has signed since, and the software recognizes only a copy from an earlier epoch. The check decrypts into a pipe and compares the archive's entry list before publishing the encrypted backup. Keep the JWT and authority credentials private. Start only one instance per identity. Always pass the same `--p2p-secret-key` to ureth so its enode survives a datadir rebuild.
 
 **After restoring a backup, start the shard node once before the root.** A shard node that can vote leaves the note `shard-replayed.json` beside the authority's sockets, and the root relies on it while the shard node is down. A restored or copied directory can hold an old note. Each start of the shard node removes it, and writes a new one only after the start has succeeded. Wait until its health shows `executionRecovery: "ready"`, then start the root. This does not change the rule that an authority itself is never restored from a backup. [Details](../single-epoch-archive-restore.md#start-from-a-certified-block)
 
@@ -405,7 +425,23 @@ ROOT_EXEC_RPC=$RPC_URL
 
 For other pre-VT-07 deployments, set `ROOT_EXEC_RPC` to the deployment's designated execution endpoint.
 
-The following preflight is for an epoch-1 checkpoint. For a later checkpoint, fetch the published activation bundles in epoch order and pass each to `seed restore-pin` with `--bundle`. See [Sync from a seed](sync-seed.md) for mirror agreement, history verification and retention.
+### Start a follower from a certified checkpoint
+
+A node started from a certified checkpoint follows and stays out of voting. Use a recent format 2 checkpoint catalog from the release. Independently confirm the checkpoint's UTB EntryID and compare it with two independently operated mirrors at the same epoch. Use their direct URLs. The comparison counts each normalized scheme, host and port once and does not follow redirects. Save the successful comparison locally.
+
+```bash
+ubft trust-base utb-compare --epoch "$PIN_EPOCH" --network "$NETWORK_ID" \
+  --expect-id "$INDEPENDENT_ENTRY_ID" --source "$MIRROR_1" --source "$MIRROR_2" \
+  --confirmation-out pin-confirmation.json
+```
+
+Fetch the seed with `ubft seed fetch --checkpoint` and stage its pin with `ubft seed restore-pin --checkpoint`. For admission, pass the seed's `checkpoint-evidence.cbor` through `--base-evidence` and supply the release genesis and B1 profile when required. Import the execution state at that block and start with `ubft shard-node restore --certified-base`, using the matching UC, TR and BodyID files. [Certified-base restore procedure](../single-epoch-archive-restore.md#steps) · [Checkpoint catalog](sync-seed.md)
+
+All three checkpoint commands accept `--pin-confirmation pin-confirmation.json`. When adopting a checkpoint, they warn by default if the pin's independent confirmation is unknown or more than seven days old. Set `--max-pin-age` to require a matching confirmation within your chosen duration.
+
+### Start with full replay
+
+The following preflight is for a seed taken in root epoch 1. For a later seed, fetch the published activation bundles in epoch order and pass each to `seed restore-pin` with `--bundle`. [Sync from a seed](sync-seed.md)
 
 ```bash
 ubft seed fetch --from "$SEED_URL" --utb-genesis-id "$GENESIS_PIN" \
@@ -576,6 +612,8 @@ Wait for a P85 election to reserve a result naming your identity. With the relea
 
 Keep one election participant running for every outside validator. The `ubft-validator run` supervisor includes the publication loop for a validator that joined through the container. When running the components directly, supervise [`vr_participant.py`](../../deploy/testnet/vr_participant.py) with a restart policy in the same network namespace as your root and ureth. Verify the exported release against `SHA256SUMS`, mount that directory read-only at `/network`, and mount its `manifest.json` at `/generation.json`. The export includes `vr-participant.py`. Set `UBFT_HOME=/participant`, put your decimal staking ID in `/participant/member`, and mount only your own authority at `/participant/authority` read-only. Use a funded, dedicated gas key at `/participant/operator/payer.key`, mode `0600`, in the private participant directory. Run `python3 -u /network/vr-participant.py 127.0.0.1:8002` with the release-pinned `ubft` on `PATH`. The helper checks the chain ID, execution genesis and root network before submitting the proof for a finalized open result. The participant retries a saved transaction at its certified nonce and caps fee replacements at 10 gwei per gas. When a result is still open three cadence periods after its certified reservation, check the frozen members' proof count, their participant logs and gas balances.
 
+Keep the shard node running around an election. If it stops, its paired execution client can fall behind and leave the root unable to read the certified election witness it needs for the handoff.
+
 **Parking after an expired result (PoS, #1303).** When the roots reject an expired result, ElectionPolicy parks the elected joiners that did not prove. For a published result, these are the joiners whose bit in the ordered ready bitmap is clear: the roots did not hold their handoff possession proof. For an unpublished result, these are the joiners without an on-chain assignment proof. The incumbents, the members of the committee in force, are never parked. A parked identity is skipped by elections for `2 × LIFETIME` (32,768 rounds of root progress, about 4.5 hours at the testnet's pace) from the rejection record, and is eligible again when that period ends. Nothing else changes: the identity stays bonded and delegated, and it can still request retirement and claim. There is no `rejoin` on PoS and no override. Fix the node and wait. Read `parkedUntil` and compare it with the SealRegistry's progress:
 
 ```bash
@@ -661,7 +699,7 @@ ubft validator exporter --custody "$CUSTODY" --root-metrics http://127.0.0.1:258
   --listen 127.0.0.1:9180 --disk-path "execution=$UBFT_HOME/ureth"
 ```
 
-For PoA, omit `--custody`. In JSON, check `member`, `rootEpoch`, `health`, `sync`, `recordCursor` and `findings`. With `--exit-code`, 0 is OK, 1 warning, 2 critical and 3 unknown. An unavailable head may be null. Monitor the local root, shard, ureth and authority as well as the exporter. Import the [Grafana dashboard](../../deploy/testnet/monitoring/grafana-validator.json) and use the [metrics catalogue](monitoring/metrics-catalogue.md), [alert rules](../../deploy/testnet/monitoring/validator-alerts.yml), [event names](monitoring/events.md) and [runbooks](monitoring/runbooks.md).
+For PoA, omit `--custody`. In JSON, check `member`, `rootEpoch`, `health`, `sync`, `recordCursor` and `findings`. With `--exit-code`, 0 is OK, 1 warning, 2 critical and 3 unknown. An unavailable head may be null. Monitor the local root, shard, ureth and authority as well as the exporter. Import the [Grafana dashboard](../../deploy/testnet/monitoring/grafana-validator.json) and use the [metrics catalogue](monitoring/metrics-catalogue.md), [validator alerts](../../deploy/testnet/monitoring/validator-alerts.yml), [storage alerts](../../deploy/testnet/monitoring/validator-storage-alerts.yml), [event names](monitoring/events.md) and [runbooks](monitoring/runbooks.md).
 
 With a VT-07 activation-capable release, check the schedule and the named release before the activation epoch. These commands require the VT-07 binary. Older release builds expose schedule observations in validator status and the exporter.
 
@@ -673,6 +711,37 @@ ubft validator upgrade --rpc "$RPC_URL" --json --exit-code
 Stage a verified, compatible release before the scheduled root epoch, and coordinate the restart of the affected services and authorities with the Foundation. An unsupported rule fences the component at activation. Follow the release instructions for the authority process and its in-memory key.
 
 `validator status` reports previous and current base fee floor, change denominator and collector, and the effective EVM block. Fee changes come from certified registry state at the parent. Leave the startup collector at the release value. Watch the live fee and committee limit changes in `ubft governance list --rpc "$RPC_URL"` and verify the effective values through status.
+
+### Disk space for long epochs
+
+The table gives additional GiB per node for one epoch. Root storage assumes 1.055 root rounds per second on both networks, one committing evidence observation per validator per round, one local ordinary signing decision per round and one control cut per round. Execution sizing uses one finalized block every 10 seconds on mainnet and every second on the faster testnet. Companion sizes include their witnesses and indexes.
+
+| Epoch | Root validators | Evidence budget, GiB encoded | Evidence disk, GiB allocated | Signing decisions, GiB allocated | Control cuts, GiB allocated | Mainnet companions, GiB allocated | Testnet companions, GiB allocated |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 7 days | 4 | 1.38 | 3.89 | 1.24 | 2.49 | 0.24 | 2.43 |
+| 7 days | 21 | 7.23 | 20.41 | 3.67 | 4.92 | 0.24 | 2.43 |
+| 28 days | 4 | 5.51 | 15.55 | 4.95 | 9.94 | 0.97 | 9.72 |
+| 28 days | 21 | 28.91 | 81.64 | 14.69 | 19.68 | 0.97 | 9.72 |
+| 84 days | 4 | 16.52 | 46.65 | 14.85 | 29.83 | 2.92 | 29.16 |
+| 84 days | 21 | 86.73 | 244.91 | 44.07 | 59.04 | 2.92 | 29.16 |
+
+Use the 84-day rows for three times the 28-day volume. Add any still-retained prior epochs, timeout decisions, other root storage and the separate execution database. Adjust the projections using the measured arrival rate and disk growth of your node. The 21-validator rows model native root storage. Check the release's committee limits before planning a deployment of that size.
+
+Plan for full vote retention. Enable the observer with `root-node run --evidence-journal FILE`. The default budget is 32 GiB encoded, enough for the measured 28-day, 21-validator case with room for growth. For a four-validator deployment at the measured rate, 6 GiB (`--evidence-journal-budget-bytes 6442450944`) covers the same span. Provision about 91 GiB or 17 GiB of evidence disk respectively, using the observed allocation ratio. Add space and encoded budget for any prior epoch that remains actionable. The journal allocates disk as records arrive. Short testnets can explicitly select the former 1 GiB cap (`1073741824`).
+
+At 80% usage the observer warns with the encoded space left and estimates time to exhaustion at the latest observed growth rate. The warning says when it cannot estimate a rate. With `--metrics prometheus`, the shipped rules also alert on the cap, actual disk space, the age of queued registry observations, and replicas without a verified publication read-back. The journal remembers refusals across restarts. The observer reports `budgetRefusals` and incomplete coverage, and `ubft evidence scan` includes the count from the journals it reads. Raising the cap restores recording capacity while the existing gap remains visible. Retain the original signed evidence and the signing authority's durable decision replies.
+
+The shipped validator's hot shard journal allows 4,096 candidates, 8,192 observations and 128 MiB (`--journal-candidates`, `--journal-observations`, `--journal-bytes`). Size it for the working set while publication and pruning catch up. Keep two verified remote copies so weeks of history can move out of the hot journal. The alert fires at 25 percent headroom on any logical limit. An existing journal requires its original limits on reopen. Budget separately for the archive, execution state and overlapping snapshots against the [outage target](#recover-from-an-archive-gap-above-the-catch-up-limit).
+
+For four-week epochs, use an execution build containing ureth #132 (merge `acb4578104`) for the 64 GiB companion map and retain companions indefinitely on proof sources. The older 4 GiB build reaches its ceiling in about 11.5 days at one finalized block per second and the sampled record mix. As an early warning, check the apparent size of the MDBX data file under the chain datadir's `unicity/companions/` directory and investigate at 75 percent of the relevant ceiling. File size measures the allocated map, which can include reusable pages. [Companion store ceiling](https://github.com/ristik/ureth/pull/132)
+
+### Check archive audit progress
+
+`ubft shard-node status` reports the oldest unchecked height in the current archive sweep. Its age is the time since that position's last successful audit. An older position without a recorded audit shows “no prior audit.” The periodic `archive audit progress` log reports the same fields. The audit resumes its cursor on restart from the `.archive-audit` database beside the execution journal.
+
+New coverage goes first and still requires two verified replica copies. The background audit has a 500 ms budget each pass. It retries an older promise if it cannot verify two copies and logs an audit warning while new coverage can continue through its own checks. Investigate an unchecked height that stays fixed, a growing verification age, or recurring audit warnings. [Archive recovery runbook](monitoring/runbooks.md#unicityshardexecutioncatchup)
+
+If status reports that the audit sidecar is ahead of the restored execution journal, stop the shard node and remove the `.archive-audit` sidecar for that journal to begin a fresh audit at its verified coverage base. The sidecar holds audit progress only.
 
 ### Native bridge
 
@@ -789,6 +858,14 @@ ubft validator status --custody "$CUSTODY" --json --exit-code
 ```
 
 On PoS, exit requests custody retirement. Keep serving until the committee has excluded your identity through an acknowledged handoff. Wait for closure, the HolderRetirement record and custody's maturity gates. With the default withdrawal address, the operator account can then mature and claim. A different withdrawal address must claim its own credit through custody.
+
+Before you stop the nodes, let the software check that the next committee no longer needs them:
+
+```bash
+ubft validator exit --check-stop --root-rpc http://127.0.0.1:25852 --execution http://127.0.0.1:8545
+```
+
+Both endpoints are your own validator's, and `validator exit` without `--check-stop` would send a transaction. The check fetches the installation package of the epoch that dropped your root from a root of the next committee, verifies it, and looks for a verified certificate of that epoch or a later one. It asks the roots of the next committees in random order, several at a time, so repeat it when many of them do not answer. It fails with the reason while your nodes have to keep running. Then repeat it later.
 
 Custody also refuses `mature` with `TermAnchorPending` while a closed term of your lots has no report anchors ([D5 §2.1](../design/d5-accountability-retirement-inbox.md#21-post-term-seal-offence-1297)). Anyone can capture them with `custody.anchorTerm(assignmentID, hRecordID, terminalRoot)`, using the words of the term's Closure record. There is no keeper. `validator claim` first sends one `anchorTerm` for each such term, then matures and claims. If the dry run shows `SuccessorNotInstalled`, the successor epoch is not installed yet: run the claim again later. The floors then count from the anchor.
 
@@ -923,7 +1000,21 @@ If PoS registration already committed, keep the authority running. While it runs
 - A claim preview says `REFUSED`. The decoded custody error names the gate. `TimeGateNotMet`, `RoundGateNotMet` and `EvidenceGateNotMet` mean maturity is not reached yet. `RecordsPending` means custody has root records to apply or an election is pending: try again a block later. `TermAnchorPending` means `validator claim` should anchor the term first.
 - The signing authority is unavailable or faulted. Stop the signing client and follow the [authority runbook](monitoring/runbooks.md#unicityauthorityfaulted). Preserve all signing and node state. Never duplicate an active signing identity.
 
+### Refused activation package
+
+A node stops at the start with `the stored activation package is refused` when its install journal holds a package for a new epoch that it can't accept. The error names the journal file. First rule out a wrong setting or a disk fault on this host. Keep the data directory in every case; don't delete or edit the journal.
+
+- **Root:** never start the old root key on an empty, restored or copied data directory. The root's own database is the only record of what that key has signed. Join with a fresh data directory and a new root key. The new key may vote only after a certified membership change has admitted it. See [authority loss](h6/authority-loss.md), section 2.
+- **Shard node whose signing authority is still running:** leave the authority running and use `shard-node restore` with a fresh data directory, as in [section 3](#3-verify-the-seed-and-start-as-a-follower).
+- **Shard node with a local key, or whose authority is lost:** `shard-node restore` refuses it. Follow the key replacement in [authority loss](h6/authority-loss.md), section 1, and for a lost authority container [Authority loss](#authority-loss) above.
+
 ### Recover from an archive gap above the catch-up limit
+
+**Outage target.** At the mainnet planning cadence of 0.1 finalized EVM blocks per second, plan for a voting validator to rejoin from its existing data after up to 28 days offline (241,920 missed finalized blocks), with continuous verified archive coverage and the needed activation proofs. One catch-up plan can walk at most 262,144 blocks, about 30.34 days at that cadence. The difference is margin for new blocks finalized during recovery. Use the actual finalized height gap, especially on faster testnets. Keep enough overlapping verified snapshots and certified archive history to cover this window independently of the epoch boundary.
+
+Beyond that target, check the actual gap and available verified history before restarting. If it exceeds the catch-up limit, use a verified restore.
+
+The seed exporter's archive index is trusted local operator data. Hand edits can advertise unavailable history. Seed consumers authenticate the checkpoint, and archive peers need the stored record bytes to serve them. See [Sync from a seed](sync-seed.md).
 
 For a voting validator, stop the old shard process and preserve its signing authority and durable signing state. Run `ubft shard-node restore` with full archive replay from genesis into fresh BFT and execution paths. Use a current UC/TR and trust BodyID from the approved pin process. Keep signing fenced until verified replay and the normal readiness checks have succeeded. If the archive or independent pin is unavailable, keep the shard fenced. If the authority is lost, follow the authority-loss procedure before resuming signing. [Full archive restore](../single-epoch-archive-restore.md) · [Approved restore pins](bootstrap-trust-pin.md) · [Authority loss](#authority-loss)
 

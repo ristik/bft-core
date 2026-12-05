@@ -63,7 +63,7 @@ func TestCutsOfEveryOriginSurviveTheEpochInstallRestartsAndTheCacheBound(t *test
 	}
 	s := restart()
 	served(s, "after a restart in the new epoch")
-	f.addSuccessorBlock(t, s, 7, anchor)
+	f.addSuccessorBlock(t, s, h.genesis.Start, anchor)
 
 	// the cache bound limits memory, not availability
 	for i := uint64(0); i < MaxRetainedCuts+10; i++ {

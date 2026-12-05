@@ -6,27 +6,37 @@ import (
 	"path/filepath"
 
 	"github.com/stretchr/testify/require"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	"github.com/unicitynetwork/bft-core/core/handoff/assignment"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
 	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	"github.com/unicitynetwork/bft-core/internal/testutils/logger"
 	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
-// Executor opens a real block store over the authenticated input the fixture certifies.
-func (f *Fixture) Executor(stateRoot [32]byte, prepare func(*storage.ExecutedBlock, []byte)) (*storage.BlockStore, *storage.ExecutedBlock) {
+// Root is one root's stores at the fixture's checkpoint: the block of round 10 that certified the registry's output, and the committee K.
+type Root struct {
+	Orchestration *partitions.Orchestration
+	DB            storage.BoltDB
+	Pins          storage.GenesisPins
+	Trust         *types.RootTrustBaseV1
+}
+
+// Root writes the stores of a root whose newest committed block has the given timestamp. The certificates of the block carry K's signatures.
+func (f *Fixture) Root(stateRoot [32]byte, timestamp uint64, prepare func(*storage.ExecutedBlock, []byte)) Root {
 	t := f.T
 	t.Helper()
 	pdr := *f.RC.Installed
 	pdr.Epoch, pdr.EpochStart = 0, 1
 	pdr.PartitionParams[epochtrust.CouplingParam] = "true"
-	log := logger.New(t)
-	orch, err := partitions.NewOrchestration(pdr.NetworkID, filepath.Join(t.TempDir(), "orch.db"), log, partitions.WithNoSync())
+	orch, err := partitions.NewOrchestration(pdr.NetworkID, filepath.Join(t.TempDir(), "orch.db"), logger.New(t), partitions.WithNoSync())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, orch.Close()) })
 	orch.EnableHandoffProfile()
@@ -43,14 +53,16 @@ func (f *Fixture) Executor(stateRoot [32]byte, prepare func(*storage.ExecutedBlo
 	genesisPins := storage.GenesisPins{Registry: registry}
 	parent, err := storage.NewGenesisBlock(orch.NetworkID(), crypto.SHA256, genesisPins, storage.ProfileHandoff)
 	require.NoError(t, err)
-	parent.BlockData.Round, parent.BlockData.Timestamp = 10, 950
+	parent.BlockData.Round, parent.BlockData.Timestamp = 10, timestamp
 	si, err := storage.NewShardInfo(&pdr, crypto.SHA256)
 	require.NoError(t, err)
 	root := stateRoot
 	si.IR = &types.InputRecord{Version: 1, RoundNumber: si.TR.Round - 1, Epoch: si.TR.Epoch, Hash: root[:],
-		BlockHash: bytes.Clone(f.Src.EVMBlockHash), Timestamp: 950}
+		BlockHash: bytes.Clone(f.Src.EVMBlockHash), Timestamp: timestamp}
+	si.RootHash = root[:]
 	shard := types.PartitionShardID{PartitionID: pdr.PartitionID, ShardID: pdr.ShardID.Key()}
 	parent.ShardState.States[shard] = si
+	parent.ShardState.Changed = storage.ShardSet{shard: struct{}{}} // the shard is activated in this block, so its commit certifies it
 	var nodes []*types.NodeInfo
 	for _, id := range f.K {
 		nodes = append(nodes, &types.NodeInfo{NodeID: id.RootNodeID, SigKey: id.RootKey, Stake: id.Weight})
@@ -68,17 +80,62 @@ func (f *Fixture) Executor(stateRoot [32]byte, prepare func(*storage.ExecutedBlo
 	tree, _, err := parent.ShardState.UnicityTree(crypto.SHA256)
 	require.NoError(t, err)
 	parent.RootHash = tree.RootHash()
-	parent.CommitQc.VoteInfo.RoundNumber = parent.GetRound()
-	parent.CommitQc.VoteInfo.CurrentRootHash = parent.RootHash
-	parent.CommitQc.LedgerCommitInfo.RootChainRoundNumber = parent.GetRound()
-	parent.CommitQc.LedgerCommitInfo.Hash = parent.RootHash
-	require.NoError(t, db.WriteBlock(parent, true))
-
-	store, err := storage.New(crypto.SHA256, db, orch, log, genesisPins, storage.ProfileHandoff)
+	vote, seal := parent.CommitQc.VoteInfo, parent.CommitQc.LedgerCommitInfo
+	vote.RoundNumber, vote.ParentRoundNumber, vote.Timestamp, vote.CurrentRootHash = parent.GetRound(), parent.GetRound()-1, timestamp, parent.RootHash
+	seal.RootChainRoundNumber, seal.Timestamp, seal.Hash = parent.GetRound(), timestamp, parent.RootHash
+	f.sign(parent.CommitQc)
+	// the commit gives the shard its first certificate, as every activation block's commit does: a committed head never has a shard without one
+	_, err = parent.GenerateCertificates(parent.CommitQc)
 	require.NoError(t, err)
-	require.NoError(t, store.ConfigureHandoffAuthority(tb))
-	require.NoError(t, store.EnableV3Freeze(q3active.FreezeRules{}))
-	parent, err = store.Block(10)
+	parent.BlockData.Qc = &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{Version: 1, RoundNumber: parent.GetRound() - 1, ParentRoundNumber: parent.GetRound() - 2,
+		Epoch: vote.Epoch, Timestamp: timestamp, CurrentRootHash: parent.RootHash}, LedgerCommitInfo: &types.UnicitySeal{Version: 1, NetworkID: pdr.NetworkID}}
+	f.sign(parent.BlockData.Qc)
+	require.NoError(t, db.WriteBlock(parent, true))
+	return Root{Orchestration: orch, DB: db, Pins: genesisPins, Trust: tb}
+}
+
+// sign puts the signatures of K on a certificate.
+func (f *Fixture) sign(qc *rctypes.QuorumCert) {
+	t := f.T
+	t.Helper()
+	var err error
+	qc.LedgerCommitInfo.PreviousHash, err = qc.VoteInfo.Hash(crypto.SHA256)
+	require.NoError(t, err)
+	message, err := qc.LedgerCommitInfo.SigBytes()
+	require.NoError(t, err)
+	qc.Signatures = map[string]hex.Bytes{}
+	for _, id := range f.K {
+		qc.Signatures[id.RootNodeID], err = f.ByStaking(id.StakingID).RK.Signer.SignBytes(message)
+		require.NoError(t, err)
+	}
+}
+
+// Executor opens a real block store over the authenticated input the fixture certifies.
+func (f *Fixture) Executor(stateRoot [32]byte, prepare func(*storage.ExecutedBlock, []byte)) (*storage.BlockStore, *storage.ExecutedBlock) {
+	t := f.T
+	t.Helper()
+	r := f.Root(stateRoot, 950, prepare)
+	f.Orchestration = r.Orchestration
+	store, err := storage.New(crypto.SHA256, r.DB, r.Orchestration, logger.New(t), r.Pins, storage.ProfileHandoff)
+	require.NoError(t, err)
+	require.NoError(t, store.ConfigureHandoffAuthority(r.Trust))
+	require.NoError(t, store.EnableV3Freeze(q3active.FreezeRules{Config: f.BC.Config}))
+	// the request history a root judges the successor's request authority at H with, as a root node sets it at startup
+	protocol, err := q3format.ConfigOf(r.Trust, func(network uint64, genesis [32]byte) q3format.ProtocolConfig {
+		c := f.BC.Config // the fixture's tuple, over this root's genesis
+		c.Network, c.Genesis = network, genesis
+		return c
+	})
+	require.NoError(t, err)
+	rt, err := q3active.New(q3active.Config{DB: memorydb.New(), Genesis: r.Trust, Protocol: protocol})
+	require.NoError(t, err)
+	requests, err := rt.RequestHistory(q3active.RequestHistoryConfig{Candidates: store, HashAlg: crypto.SHA256, Network: Network, Version: 1,
+		Anchor: func(p types.PartitionID, s types.ShardID) (*types.PartitionDescriptionRecord, error) {
+			return r.Orchestration.ShardConfigByEpoch(p, s, 0)
+		}})
+	require.NoError(t, err)
+	store.SetSuccessorRequestHistory(requests)
+	parent, err := store.Block(10)
 	require.NoError(t, err)
 	return store, parent
 }
