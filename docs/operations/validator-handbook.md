@@ -867,6 +867,14 @@ If PoS registration already committed, keep the authority running. While it runs
 - A claim preview says `REFUSED`. The decoded custody error names the gate. `TimeGateNotMet`, `RoundGateNotMet` and `EvidenceGateNotMet` mean maturity is not reached yet. `RecordsPending` means custody has root records to apply or an election is pending: try again a block later. `TermAnchorPending` means `validator claim` should anchor the term first.
 - The signing authority is unavailable or faulted. Stop the signing client and follow the [authority runbook](monitoring/runbooks.md#unicityauthorityfaulted). Preserve all signing and node state. Never duplicate an active signing identity.
 
+### Refused activation package
+
+A node stops at the start with `the stored activation package is refused` when its install journal holds a package for a new epoch that it can't accept. The error names the journal file. First rule out a wrong setting or a disk fault on this host. Keep the data directory in every case; don't delete or edit the journal.
+
+- **Root:** never start the old root key on an empty, restored or copied data directory. The root's own database is the only record of what that key has signed. Join with a fresh data directory and a new root key. The new key may vote only after a certified membership change has admitted it. See [authority loss](h6/authority-loss.md), section 2.
+- **Shard node whose signing authority is still running:** leave the authority running and use `shard-node restore` with a fresh data directory, as in [section 3](#3-verify-the-seed-and-start-as-a-follower).
+- **Shard node with a local key, or whose authority is lost:** `shard-node restore` refuses it. Follow the key replacement in [authority loss](h6/authority-loss.md), section 1, and for a lost authority container [Authority loss](#authority-loss) above.
+
 ### Recover from an archive gap above the catch-up limit
 
 For a voting validator, stop the old shard process and preserve its signing authority and durable signing state. Run `ubft shard-node restore` with full archive replay from genesis into fresh BFT and execution paths. Use a current UC/TR and trust BodyID from the approved pin process. Keep signing fenced until verified replay and the normal readiness checks have succeeded. If the archive or independent pin is unavailable, keep the shard fenced. If the authority is lost, follow the authority-loss procedure before resuming signing. [Full archive restore](../single-epoch-archive-restore.md) · [Approved restore pins](bootstrap-trust-pin.md) · [Authority loss](#authority-loss)

@@ -569,7 +569,7 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		return err
 	}
 	if q3rt != nil {
-		if err = attachRootQ3(ctx, q3rt, cm); err != nil {
+		if err = attachRootQ3(ctx, q3rt, cm, flags.PathWithDefault(flags.Q3JournalDBFile, q3JournalDBFileName)); err != nil {
 			return err
 		}
 		server, srvErr := q3delivery.NewServer(q3BundleProvider{cm: cm, rt: q3rt})
