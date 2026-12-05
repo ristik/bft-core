@@ -123,27 +123,27 @@ func TestCompetingSignedFreezeSubsetsFollowTheCommittedBlockPath(t *testing.T) {
 	operator, err := handoffstate.D4OperatorCandidateDigest(members)
 	require.NoError(t, err)
 	f.candidate, f.body.Operator = operator[:], operator
-	f.body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, f.predec, 0, f.candidate, 7)
-	body := q3format.BodyV3{Network: 5, Epoch: 2, EarliestActivation: 7, Members: members, RootThreshold: 3,
+	f.body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, f.predec, 0, f.candidate, f.body.EarliestActivation)
+	body := q3format.BodyV3{Network: 5, Epoch: 2, EarliestActivation: f.body.EarliestActivation, Members: members, RootThreshold: 3,
 		StateSummary: f.body.StateSummary, ChangeRecordHash: f.body.ChangeRecordHash, PredecessorHash: f.body.PredecessorHash,
-		Config: q3format.Q3Config(5, [32]byte(f.predec))}
+		Config: q3format.Q3ConfigDerived(5, [32]byte(f.predec))}
 	f.rawBody, f.body.ID = body.Encode(), body.Identity()
 	f.rules.bodies[string(f.rawBody)] = f.body
 	f.auth.v3 = quorumFreezeRules{fakeV3: f.rules, body: body}
 	s := profileStore(t)
 	installTestFrozenShard(t, s, f.parent)
+	shard := types.PartitionShardID{PartitionID: 8, ShardID: (types.ShardID{}).Key()}
+	s.tree().Root().ShardState.States[shard].LastCR.UC.UnicitySeal.NetworkID = f.tb.NetworkID
 	s.handoffAuth = f.auth
 	prepare := f.record()
 	prepare.Kind, prepare.FrozenID, prepare.OrderedRound = "prepare", make([]byte, 32), 2
-	parent := addProfileBlock(t, s, 2, [][]byte{prepare.Bytes()})
+	activation, ok := PrepareActivationRound(prepare.OrderedRound)
+	require.True(t, ok)
+	prepare.ActivationRound = activation
 
-	addFreeze := func(round uint64, names ...string) (*ExecutedBlock, []byte, []byte) {
+	signReceipts := func(names ...string) []byte {
 		t.Helper()
-		freeze := f.record()
-		freeze.OrderedRound = round
-		co, err := ParseFreezeCompanion(f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")))
-		require.NoError(t, err)
-		ctx := q3format.ContextFor(body, freeze.Attempt, operator)
+		ctx := q3format.ContextFor(body, prepare.Attempt, operator)
 		var subset []q3format.Receipt
 		for _, name := range names {
 			r, err := q3format.SignReceipt(ctx, name, f.signers[name])
@@ -152,6 +152,20 @@ func TestCompetingSignedFreezeSubsetsFollowTheCommittedBlockPath(t *testing.T) {
 		}
 		raw, err := q3format.EncodeReceipts(subset)
 		require.NoError(t, err)
+		return raw
+	}
+	firstSigners := []string{nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")}
+	prepareProof, err := PrepareCompanion(f.rawBody, f.candidate, nil, signReceipts(firstSigners...))
+	require.NoError(t, err)
+	parent := addProfileBlock(t, s, prepare.OrderedRound, [][]byte{prepare.Bytes(), prepareProof})
+
+	addFreeze := func(round uint64, names ...string) (*ExecutedBlock, []byte, []byte) {
+		t.Helper()
+		freeze := f.record()
+		freeze.OrderedRound, freeze.ActivationRound = round, prepare.ActivationRound
+		co, err := ParseFreezeCompanion(f.companion(t, freeze, firstSigners...))
+		require.NoError(t, err)
+		raw := signReceipts(names...)
 		companion, err := (FreezeV3Authorization{Version: freezeV3Version, Body: f.rawBody, Parent: f.parent, Candidate: f.candidate,
 			Receipts: raw, Signatures: co.Signatures}).Bytes()
 		require.NoError(t, err)
@@ -164,7 +178,7 @@ func TestCompetingSignedFreezeSubsetsFollowTheCommittedBlockPath(t *testing.T) {
 		require.NoError(t, err)
 		return executed, companion, raw
 	}
-	first, _, firstReceipts := addFreeze(3, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))
+	first, _, firstReceipts := addFreeze(3, firstSigners...)
 	second, companion, receipts := addFreeze(4, nodeid.Named("old-b"), nodeid.Named("old-c"), nodeid.Named("old-d"))
 	require.NotEqual(t, firstReceipts, receipts)
 	require.NotEqual(t, first.ShardState.Control.FreezeCompanionHash, second.ShardState.Control.FreezeCompanionHash)
@@ -179,7 +193,18 @@ func TestCompetingSignedFreezeSubsetsFollowTheCommittedBlockPath(t *testing.T) {
 	_, err = s.Block(first.GetRound())
 	require.Error(t, err, "the abandoned proposal was pruned")
 	h := f.record()
-	h.Kind, h.OrderedRound, h.ActivationRound, h.SuccessorTRHash = "commit", 5, 13, testFrozenTR(t)
+	h.Kind, h.OrderedRound, h.SuccessorTRHash = "commit", 5, testFrozenTR(t)
+	h.ActivationRound, ok = CommitActivationRound(prepare.ActivationRound, h.OrderedRound)
+	require.True(t, ok)
+	// The successor keeps the shard's assignment under a new root interval.
+	configs, err := s.orchestration.ShardConfigs(h.OrderedRound)
+	require.NoError(t, err)
+	anchor, err := NewRequestAnchor(configs[shard], crypto.SHA256, h.Epoch, h.PredecessorBodyID, fxVersion)
+	require.NoError(t, err)
+	continuation := continuationOf(t, anchor, body.Epoch, h.NextBodyID, h.ActivationRound)
+	chain, err := NewRequestChain(h.Network, anchor, continuation)
+	require.NoError(t, err)
+	s.SetSuccessorRequestHistory(&fakeSuccessorRequests{network: h.Network, chain: chain})
 	terminal := addProfileBlock(t, s, 5, [][]byte{h.Bytes()})
 	require.Equal(t, second.ShardState.Control.FreezeCompanionHash, terminal.ShardState.Control.FreezeCompanionHash)
 	got, err := s.HandoffReceipts(f.body.ID[:])
