@@ -3,28 +3,101 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
+	"github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/evm/archive/seed"
+	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
+	"github.com/unicitynetwork/bft-core/internal/testutils/epochclock"
 )
 
 func TestCheckpointSnapshotAgePolicyUsesCertifiedTime(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
 	v := &seed.VerifiedCheckpoint{Verified: &seed.Verified{
 		Manifest: &seed.Manifest{ExecutionCheckpoint: &seed.ExecutionCheckpoint{Height: 40}},
 		UC: &types.UnicityCertificate{
-			InputRecord: &types.InputRecord{Timestamp: uint64(time.Now().Add(-49 * time.Hour).Unix())},
-			UnicitySeal: &types.UnicitySeal{Timestamp: uint64(time.Now().Unix())},
+			InputRecord: &types.InputRecord{Timestamp: uint64(now.Add(-49 * time.Hour).Unix())},
+			UnicitySeal: &types.UnicitySeal{Timestamp: uint64(now.Unix())},
 		},
 	}}
 	var output bytes.Buffer
-	require.NoError(t, (checkpointFetchPolicy{}).check(context.Background(), &output, v, 41))
+	require.NoError(t, (checkpointFetchPolicy{}).check(context.Background(), &output, v, 41, now))
 	require.Contains(t, output.String(), "replacing checkpoint block 41 with older block 40")
 	require.Contains(t, output.String(), "certified snapshot block 40, age ")
 	require.Contains(t, output.String(), "older than one day")
-	err := (checkpointFetchPolicy{maxSnapshotAge: 48 * time.Hour}).check(context.Background(), &output, v, 41)
+	err := (checkpointFetchPolicy{maxSnapshotAge: 48 * time.Hour}).check(context.Background(), &output, v, 41, now)
 	require.ErrorContains(t, err, "exceeds --max-snapshot-age")
+}
+
+func TestFourWeekCheckpointPinWarnsAfterSevenDaysUntilIndependentlyReconfirmed(t *testing.T) {
+	ctx := context.Background()
+	start := time.Unix(1_800_000_000, 0)
+	const reminder = 7 * 24 * time.Hour
+	chain := certifiedchain.New(t, 5, 0)
+	entry, err := utb.BuildUnsigned(nil, utb.FromProjection(chain.TrustBase))
+	require.NoError(t, err)
+	id, err := entry.EntryID()
+	require.NoError(t, err)
+	entryID := fmt.Sprintf("0x%x", id)
+	v := &seed.VerifiedCheckpoint{
+		Verified: &seed.Verified{
+			Manifest: &seed.Manifest{ExecutionCheckpoint: &seed.ExecutionCheckpoint{Height: epochclock.Blocks}},
+			Bundle:   &types.TrustBaseBundle{Entries: []*types.RootTrustBaseV2{entry}},
+			UC:       &types.UnicityCertificate{InputRecord: &types.InputRecord{}, UnicitySeal: &types.UnicitySeal{}},
+		},
+		Pin: &seed.RestorePin{RootEpoch: entry.Epoch},
+	}
+	path := filepath.Join(t.TempDir(), "pin-confirmation.json")
+	policy := checkpointFetchPolicy{confirmation: path}
+	reconfirm := func(at time.Time, id string) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{
+			"network": entry.NetworkID, "epoch": entry.Epoch, "entryId": id, "confirmedAt": at.Unix(),
+		})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, raw, 0600))
+	}
+	check := func(p checkpointFetchPolicy, elapsed time.Duration) (string, error) {
+		now := start.Add(elapsed)
+		// Even a snapshot freshly certified by the peer is not independent confirmation of the pin.
+		v.UC.InputRecord.Timestamp = uint64(now.Unix())
+		v.UC.UnicitySeal.Timestamp = uint64(now.Unix())
+		var output bytes.Buffer
+		err := p.check(ctx, &output, v, epochclock.Blocks, now)
+		return output.String(), err
+	}
+
+	const warning = "checkpoint pin has no recent independent confirmation"
+	out, err := check(policy, 0)
+	require.NoError(t, err)
+	require.Contains(t, out, warning, "a missing configured confirmation warns immediately")
+	reconfirm(start, entryID)
+	out, err = check(policy, reminder)
+	require.NoError(t, err)
+	require.NotContains(t, out, warning, "the seven-day boundary is inclusive")
+	for _, elapsed := range []time.Duration{reminder + time.Second, epochclock.Duration} {
+		out, err = check(policy, elapsed)
+		require.NoError(t, err, "the default warning is advisory")
+		require.Contains(t, out, warning)
+		require.Contains(t, out, "--expect-id "+entryID)
+	}
+
+	strict := checkpointFetchPolicy{confirmation: path, maxPinAge: reminder}
+	_, err = check(strict, epochclock.Duration)
+	require.ErrorContains(t, err, warning)
+	reconfirm(start.Add(epochclock.Duration), fmt.Sprintf("0x%064x", 0))
+	_, err = check(strict, epochclock.Duration)
+	require.ErrorContains(t, err, warning, "a fresh confirmation of another EntryID cannot renew this pin")
+	reconfirm(start.Add(epochclock.Duration), entryID)
+	out, err = check(strict, epochclock.Duration)
+	require.NoError(t, err)
+	require.NotContains(t, out, warning)
 }
