@@ -71,11 +71,10 @@ func (p *checkpointFetchPolicy) add(cmd *cobra.Command) {
 	f.DurationVar(&p.maxSnapshotAge, "max-snapshot-age", 0, "refuse a snapshot older than this duration (checkpoint only)")
 }
 
-func (p checkpointFetchPolicy) check(ctx context.Context, w io.Writer, v *seed.VerifiedCheckpoint, previousHeight uint64) error {
+func (p checkpointFetchPolicy) check(ctx context.Context, w io.Writer, v *seed.VerifiedCheckpoint, previousHeight uint64, now time.Time) error {
 	if p.maxPinAge < 0 || p.maxSnapshotAge < 0 {
 		return errors.New("checkpoint age limits must be positive durations")
 	}
-	now := time.Now()
 	stamp := v.UC.InputRecord.Timestamp
 	height := v.Manifest.ExecutionCheckpoint.Height
 	if height < previousHeight {
