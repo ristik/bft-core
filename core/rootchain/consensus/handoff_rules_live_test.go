@@ -503,9 +503,8 @@ func TestLiveOneLeaderCannotChooseTheActivationRound(t *testing.T) {
 
 // In protocol revision 4 no honest root accepts or endorses a plan for a successor body that no root can install: another protocol tuple than
 // the chain's, a version 2 body, a member whose node ID isn't a canonical peer ID, a state summary that is no hash. No root admits its Freeze,
-// even with the endorsements of the whole committee (#1495). A leader can still order a Prepare for it, because a Prepare is unsigned: it
-// lapses, and the next attempt completes. A chain of an older tuple keeps the Freeze its binaries ordered
-// (TestTheFreezeOfAnOlderChainIsTheOlderDecodersDomain).
+// even with the endorsements of the whole committee (#1495), and the epoch change completes with the chain's own plan. A chain of an older
+// tuple keeps the Freeze its binaries ordered (TestTheFreezeOfAnOlderChainIsTheOlderDecodersDomain).
 func TestLiveRootsRefuseABodyNoRootInstalls(t *testing.T) {
 	fifth := func(id func(peer.ID) string) func(*rulesCluster) abdrc.HandoffApprovalMsg {
 		return func(c *rulesCluster) abdrc.HandoffApprovalMsg {
@@ -535,36 +534,16 @@ func TestLiveRootsRefuseABodyNoRootInstalls(t *testing.T) {
 				require.NoError(t, c.verifyFreeze(r, good), "the control: the same Freeze with the chain's own tuple")
 				require.ErrorIs(t, c.verifyFreeze(r, bad), storage.ErrHandoffRecord)
 			}
-			// the faulty leader orders the Prepare of the bad body in place of the good one's
-			id := c.bodyID(bad)
-			c.fault.Store(&leaderFault{kind: "prepare", change: func(r *handoffstate.OrderedHandoffRecord) { r.NextBodyID = id }})
+			// a faulty leader's Prepare of the bad body is refused by every honest root in revision 4
+			// (TestLiveOneLeaderCannotPrepareASuccessorNoRootInstalls): the good plan is prepared, and no root endorses the bad one
 			c.run()
 			for _, r := range c.roots {
 				require.NoError(t, r.cm.AcceptHandoffIntent(good))
 			}
 			c.awaitPhase("prepared")
 			for _, r := range c.roots {
-				_, _, control := r.head()
-				record, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
-				require.NoError(t, err)
-				require.Equal(t, id, record.NextBodyID)
 				require.ErrorIs(t, r.cm.EndorseHandoff(context.Background(), bad), ErrHandoffApproval)
-			}
-			c.all(30*time.Second, "the Prepare lapses and its cooldown passes", func(r *rulesRoot) bool {
-				_, round, control := r.head()
-				return storage.PrepareMayFollowLapse(&control, round)
-			})
-			next := c.plan(nil)
-			require.EqualValues(t, 1, next.Attempt)
-			for _, r := range c.roots {
-				require.NoError(t, r.cm.AcceptHandoffIntent(next))
-			}
-			c.all(30*time.Second, "the next attempt is prepared", func(r *rulesRoot) bool {
-				_, _, control := r.head()
-				return control.Phase == "prepared" && control.Attempt == 1
-			})
-			for _, r := range c.roots {
-				require.NoError(t, r.cm.EndorseHandoff(context.Background(), next))
+				require.NoError(t, r.cm.EndorseHandoff(context.Background(), good))
 			}
 			c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 			require.True(t, c.commits(2, 3, 30*time.Second))
