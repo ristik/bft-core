@@ -3,6 +3,7 @@ package vrregistration
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -34,26 +35,53 @@ type Registration struct {
 	Nonce      uint64   `json:"nonce"`
 }
 
+// The reasons ValidShape refuses a registration for, by VR's refusal code: ErrShapeNodeID is code 1 (REG_NODE_ID: a node id's length or
+// its text), ErrShapeKey 2 (REG_KEY_SHAPE), ErrShapeEqualKeys 3 (REG_EQUAL_KEYS), ErrShapeZeroPayee 4 (REG_ZERO_PAYEE).
+var (
+	ErrShapeNodeID    = errors.New("node id shape")
+	ErrShapeKey       = errors.New("key shape")
+	ErrShapeEqualKeys = errors.New("equal keys")
+	ErrShapeZeroPayee = errors.New("zero payee")
+)
+
 // ValidShape is VR's shape check (VRShared._shape) in its order: node ids 1..128 bytes, 33-byte keys that differ, a nonzero payee, and
-// node ids that are canonical peer IDs of secp256k1 keys (ValidNodeID). (Curve membership is checked by KeyLib at registration.)
+// node ids that are canonical peer IDs of secp256k1 keys (ValidNodeID). (Curve membership is checked by KeyLib at registration.) The error
+// names the first check that fails; ShapeCode is VR's code for it.
 func (r Registration) ValidShape() error {
 	switch {
 	case len(r.RootNodeID) < 1 || len(r.RootNodeID) > 128, len(r.EVMNodeID) < 1 || len(r.EVMNodeID) > 128:
-		return fmt.Errorf("%w: node id length", vrword.ErrLength)
+		return fmt.Errorf("%w: %w: node id length", ErrShapeNodeID, vrword.ErrLength)
 	case len(r.RootKey) != 33 || len(r.EVMKey) != 33 || (r.RootKey[0] != 2 && r.RootKey[0] != 3) || (r.EVMKey[0] != 2 && r.EVMKey[0] != 3):
-		return fmt.Errorf("%w: key", vrword.ErrLength)
+		return fmt.Errorf("%w: %w: key", ErrShapeKey, vrword.ErrLength)
 	case string(r.RootKey) == string(r.EVMKey):
-		return fmt.Errorf("%w: rootKey == evmKey", vrword.ErrRange)
+		return fmt.Errorf("%w: %w: rootKey == evmKey", ErrShapeEqualKeys, vrword.ErrRange)
 	case r.Payee == [20]byte{}:
-		return fmt.Errorf("%w: zero payee", vrword.ErrRange)
+		return fmt.Errorf("%w: %w: zero payee", ErrShapeZeroPayee, vrword.ErrRange)
 	}
 	if err := ValidNodeID(r.RootNodeID); err != nil {
-		return fmt.Errorf("root %w", err)
+		return fmt.Errorf("%w: root %w", ErrShapeNodeID, err)
 	}
 	if err := ValidNodeID(r.EVMNodeID); err != nil {
-		return fmt.Errorf("EVM %w", err)
+		return fmt.Errorf("%w: EVM %w", ErrShapeNodeID, err)
 	}
 	return nil
+}
+
+// ShapeCode is VR's refusal code for an error of ValidShape: 0 for nil, 1 to 4 for the reasons above.
+func ShapeCode(err error) uint8 {
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, ErrShapeNodeID):
+		return 1
+	case errors.Is(err, ErrShapeKey):
+		return 2
+	case errors.Is(err, ErrShapeEqualKeys):
+		return 3
+	case errors.Is(err, ErrShapeZeroPayee):
+		return 4
+	}
+	return 2
 }
 
 // NodeIDLength is the length of the text of every node ID VR accepts.

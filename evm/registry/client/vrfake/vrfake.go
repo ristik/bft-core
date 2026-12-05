@@ -220,10 +220,25 @@ func New() *Chain {
 	return c
 }
 
-// AddMember registers a genesis member: an identity owned by owner, Active, in the committee.
+// AddMember registers a genesis member: an identity owned by owner, Active, in the committee. Like VR's genesis it refuses a node id another
+// member, or this member in its other role, already holds (BadGenesis(9)), before it changes anything: it panics, as a deployment reverts.
 func (c *Chain) AddMember(owner ethcommon.Address, r vrclient.Registration) uint64 {
 	c.Mu.Lock()
 	defer c.Mu.Unlock()
+	if id := uint64(len(c.Identities) + 1); !c.nodesFree(id, r) {
+		panic(fmt.Sprintf("vrfake: BadGenesis(9): member %d names node id %q or %q, which another member or role holds", id, r.RootNodeID, r.EvmNodeID))
+	}
+	return c.addMember(owner, r)
+}
+
+// AddMemberUnchecked is AddMember without the node id check, for a test that needs a committee VR could not have elected.
+func (c *Chain) AddMemberUnchecked(owner ethcommon.Address, r vrclient.Registration) uint64 {
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	return c.addMember(owner, r)
+}
+
+func (c *Chain) addMember(owner ethcommon.Address, r vrclient.Registration) uint64 {
 	id := uint64(len(c.Identities) + 1)
 	c.Identities[id] = &Identity{Owner: owner, Generation: 1, Current: r}
 	c.KeyOwner[ethcrypto.Keccak256Hash(r.RootKey)] = id
@@ -920,21 +935,10 @@ func (c *Chain) claimNodes(id uint64, r vrclient.Registration) {
 	c.NodeOwner[ethcrypto.Keccak256Hash([]byte(r.EvmNodeID))] = id<<8 | 4
 }
 
+// shape is VR's refusal code for the first shape check a registration fails (vrregistration.ValidShape, in VR's order), 0 when none.
 func shape(r vrclient.Registration) uint8 {
 	s := vrregistration.Registration{RootNodeID: r.RootNodeID, RootKey: r.RootKey, EVMNodeID: r.EvmNodeID, EVMKey: r.EvmKey, Payee: r.Payee}
-	if err := s.ValidShape(); err != nil {
-		switch {
-		case len(r.RootNodeID) < 1 || len(r.RootNodeID) > 128 || len(r.EvmNodeID) < 1 || len(r.EvmNodeID) > 128,
-			strings.Contains(err.Error(), "node id"):
-			return 1
-		case bytes.Equal(r.RootKey, r.EvmKey):
-			return 3
-		case r.Payee == (ethcommon.Address{}):
-			return 4
-		}
-		return 2
-	}
-	return 0
+	return vrregistration.ShapeCode(s.ValidShape())
 }
 
 func (c *Chain) log(event string, topics []ethcommon.Hash, data []byte) {
