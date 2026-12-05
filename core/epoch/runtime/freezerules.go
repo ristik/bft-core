@@ -117,10 +117,6 @@ func (r FreezeRules) VerifyReceipts(body, preimage, receipts []byte, attempt uin
 	return nil
 }
 
-func (r FreezeRules) ProjectHandoffReadiness(body q3format.BodyV3, ctx q3format.ReceiptContext, preimage []byte) (*q3format.ReadinessRoster, error) {
-	return q3format.ProjectHandoffReadiness(r.Config, body, ctx, preimage)
-}
-
 // ProtocolConfig is the tuple of a V3 body planned on this history: the deployment's pinned one, which no epoch changes (WithV3).
 func (r *Runtime) ProtocolConfig() (q3format.ProtocolConfig, error) {
 	h := r.History()

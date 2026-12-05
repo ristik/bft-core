@@ -13,6 +13,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	possign "github.com/unicitynetwork/bft-core/core/signingauthority/possession"
 	"github.com/unicitynetwork/bft-core/evm/registry/schema"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -40,7 +41,9 @@ func TestRegistryAdmissionVerifiesAnOrderedQuorumSubset(t *testing.T) {
 	a.Certificate.CommittedView = 1
 	verified, err := VerifyRegistryOutput(a)
 	require.NoError(t, err, "an independently verified certificate for an earlier committed view is valid")
-	require.Equal(t, []string{"r1", "r3", "r5"}, verified.Readiness.Weight.Signers)
+	wantSigners := []string{nodeid.Named("r1"), nodeid.Named("r3"), nodeid.Named("r5")}
+	slices.Sort(wantSigners)
+	require.Equal(t, wantSigners, verified.Readiness.Weight.Signers)
 	require.Len(t, verified.Readiness.Receipts, 3)
 	require.Equal(t, q3format.ReadinessWeight{Signed: 3, Total: 4, Threshold: 3}, verified.Readiness.Weight.Root)
 

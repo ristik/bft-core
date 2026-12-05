@@ -152,6 +152,7 @@ type Fixture struct {
 	Body            q3format.BodyV3
 	Evidence        q3format.Evidence
 	Receipts        []q3format.Receipt
+	FreezeCompanion []byte // the witness named by a revision-4 checkpoint
 	Proof           handoff.OldCommitProof
 	ProofBytes      []byte
 	Link            q3format.Link
@@ -454,8 +455,39 @@ func New(t *testing.T, o Options) *Fixture {
 	record := handoffstate.OrderedHandoffRecord{Network: Network, Epoch: oldEpoch, Attempt: attempt, OrderedRound: ordered, ActivationRound: activate,
 		PredecessorBodyID: oldID, NextBodyID: bodyID[:], SuccessorTRHash: trHash, Kind: "commit",
 		FrozenID: handoffstate.D4FrozenID(bodyID[:], f.Evidence.Summary, f.Evidence.FrozenParent, f.Evidence.CandidateDigest, attempt, oldID)}
+	ctx := q3format.ContextFor(body, attempt, [32]byte(f.Evidence.CandidateDigest))
+	for i, m := range f.Members {
+		if o.Recovery && !o.WithRecoveryReceipts {
+			break // an exact recovery K needs no readiness receipts and carries none
+		}
+		r, err := q3format.SignReceipt(ctx, m.NodeID, f.NewNodes[i].Signer)
+		require.NoError(t, err)
+		f.Receipts = append(f.Receipts, r)
+	}
+	sort.Slice(f.Receipts, func(a, b int) bool { return f.Receipts[a].NodeID < f.Receipts[b].NodeID }) // the envelope orders them by node id
 	control := handoffstate.ControlState{Network: Network, Epoch: oldEpoch, Attempt: attempt, OrderedRound: ordered, PredecessorBodyID: oldID, Phase: "committed",
 		RecordBytes: record.Bytes(), PreviousDigest: bytes.Repeat([]byte{4}, 32), FrozenParent: bytes.Clone(o.Frozen), Pos: bytes.Clone(o.SourceState), VR: bytes.Clone(o.ControlVR)}
+	if body.Config.Derived() {
+		freeze := record
+		freeze.Kind, freeze.OrderedRound, freeze.SuccessorTRHash = "freeze", ordered-1, make([]byte, sha256.Size)
+		message, err := storage.EndorsementBytes(freeze)
+		require.NoError(t, err)
+		signatures := make(map[string]hex.Bytes, o.SignedBy)
+		for _, n := range f.OldNodes[:o.SignedBy] {
+			signatures[n.PeerConf.ID.String()], err = n.Signer.SignBytes(message)
+			require.NoError(t, err)
+		}
+		var rawReceipts []byte
+		if len(f.Receipts) != 0 {
+			rawReceipts, err = q3format.EncodeReceipts(f.Receipts)
+			require.NoError(t, err)
+		}
+		f.FreezeCompanion, err = (storage.FreezeV3Authorization{Version: 3, Body: body.Encode(), Parent: f.Evidence.FrozenParent,
+			Candidate: f.Evidence.CandidateDigest, Preimage: f.Candidate, Receipts: rawReceipts, Signatures: signatures}).Bytes()
+		require.NoError(t, err)
+		digest := sha256.Sum256(f.FreezeCompanion)
+		control.FreezeCompanionHash = digest[:]
+	}
 	key := types.PartitionShardID{PartitionID: PartitionID, ShardID: types.ShardID{}.Key()}
 	states := storage.ShardStates{States: map[types.PartitionShardID]*storage.ShardInfo{key: state}, Changed: storage.ShardSet{key: {}}, Control: &control}
 	for _, conf := range f.ExtraConfs {
@@ -511,16 +543,6 @@ func New(t *testing.T, o Options) *Fixture {
 			ShardConfHash: si.ShardConfHash, UC: &si.LastCR.UC, TR: &si.LastCR.Technical})
 	}
 
-	ctx := q3format.ContextFor(body, attempt, [32]byte(f.Evidence.CandidateDigest))
-	for i, m := range f.Members {
-		if o.Recovery && !o.WithRecoveryReceipts {
-			break // an exact recovery K needs no readiness receipts and carries none
-		}
-		r, err := q3format.SignReceipt(ctx, m.NodeID, f.NewNodes[i].Signer)
-		require.NoError(t, err)
-		f.Receipts = append(f.Receipts, r)
-	}
-	sort.Slice(f.Receipts, func(a, b int) bool { return f.Receipts[a].NodeID < f.Receipts[b].NodeID }) // the envelope orders them by node id
 	f.Link = q3format.Link{Body: body, Evidence: f.Evidence, Preimage: bytes.Clone(f.Candidate), Proof: f.ProofBytes, Receipts: f.Receipts}
 	if o.Registry != nil && !f.Derived { // a successor of revision 4 always comes with its candidate
 		f.Link.Preimage = nil // a primary's link needs no preimage; the history's readiness check decodes the evmassign candidate only

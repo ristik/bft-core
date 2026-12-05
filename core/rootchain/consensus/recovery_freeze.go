@@ -18,7 +18,7 @@ func (x *ConsensusManager) fetchCheckpointFreeze(ctx context.Context, head *abdr
 	}
 	digest := head.Control.FreezeCompanionHash
 	if len(digest) == 0 {
-		if x.VRReadinessProjection() != nil && (head.Control.Phase == "endorsed" || head.Control.Phase == "committed") {
+		if x.blockStore().DerivedRules() && (head.Control.Phase == "endorsed" || head.Control.Phase == "committed") {
 			return nil, storage.ErrHandoffRecord
 		}
 		return nil, nil

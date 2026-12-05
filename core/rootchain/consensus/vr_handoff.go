@@ -87,14 +87,13 @@ func (x *ConsensusManager) VRReadinessProjection() func(q3format.BodyV3, q3forma
 	if x.q3 == nil {
 		return nil
 	}
-	rules, ok := x.q3.FreezeRules().(interface {
-		QuorumReadiness() bool
-		ProjectHandoffReadiness(q3format.BodyV3, q3format.ReceiptContext, []byte) (*q3format.ReadinessRoster, error)
-	})
-	if !ok || !rules.QuorumReadiness() {
+	cfg, err := x.q3.ProtocolConfig()
+	if err != nil || !cfg.Derived() {
 		return nil
 	}
-	return rules.ProjectHandoffReadiness
+	return func(b q3format.BodyV3, ctx q3format.ReceiptContext, preimage []byte) (*q3format.ReadinessRoster, error) {
+		return q3format.ProjectHandoffReadiness(cfg, b, ctx, preimage)
+	}
 }
 func (x *ConsensusManager) VRObserveSchedule(a []rules.Activation, epoch uint64) {
 	x.noteSchedule(a, epoch)

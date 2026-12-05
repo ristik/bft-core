@@ -31,6 +31,11 @@ const maxPreimage = 1 << 20
 // The old-quorum proof also authenticates the committed rule-support effects.
 // A detached quorum verifies its own receipts, with no authority to alter those effects.
 func (h *History) verifyLinkReadiness(b BodyV3, attempt uint64, ev Evidence, preimage, priorPreimage []byte, receipts []Receipt) error {
+	ctx := ContextFor(b, attempt, [32]byte(ev.CandidateDigest))
+	roster, err := ProjectHandoffReadiness(h.Protocol(), b, ctx, preimage)
+	if err != nil {
+		return err
+	}
 	if len(preimage) != 0 {
 		if len(preimage) > maxPreimage {
 			return fmt.Errorf("%w: preimage of %d bytes", ErrTooLarge, len(preimage))
@@ -52,7 +57,7 @@ func (h *History) verifyLinkReadiness(b BodyV3, attempt uint64, ev Evidence, pre
 			return nil
 		}
 	}
-	return VerifyHandoffReadiness(h.Protocol(), b, ContextFor(b, attempt, [32]byte(ev.CandidateDigest)), preimage, receipts)
+	return verifyProjectedReadiness(b, ctx, receipts, roster)
 }
 
 // recoveryHolds is the static half of the exemption: the candidate is a well formed recovery of exactly the body's members that replaces the

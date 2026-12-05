@@ -580,7 +580,7 @@ func vrDrive(c vrClient, roots []string, rootKeys, evmKeys map[string]abcrypto.S
 		return err
 	}
 	makeCertificate := vrhandoff.Certificate
-	if body.Config.UsesQuorumReadiness() {
+	if body.Config.Derived() {
 		makeCertificate = vrhandoff.CertificateSubset
 	}
 	cert, err := makeCertificate(a, cand.Identities, rs, body.Identity())
@@ -706,7 +706,7 @@ func driveReadiness(in vrhandoff.Intent, a vrhandoff.Assembly, body q3format.Bod
 	for _, member := range members {
 		signer, ok := keys[member.RootNodeID]
 		if !ok {
-			if body.Config.UsesQuorumReadiness() {
+			if body.Config.Derived() {
 				continue
 			}
 			return nil, fmt.Errorf("%w: no root key of successor %s", ErrVRHandoffCmd, member.RootNodeID)

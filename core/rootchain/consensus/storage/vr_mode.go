@@ -525,11 +525,10 @@ func (x *ExecutedBlock) judgeV5(v *vrStep, pos *posStep, svc *VRServices, r hand
 		}
 		vc := vrH3Context(r.Network, r.Attempt, r.PredecessorBodyID, in.Body, installed, current)
 		var roster *q3format.ReadinessRoster
-		if rules, ok := v3RulesOf(authority).(interface {
-			ProjectHandoffReadiness(q3format.BodyV3, q3format.ReceiptContext, []byte) (*q3format.ReadinessRoster, error)
-		}); ok {
+		if derivedRules(authority) {
+			// verifyV5 has already checked that the body carries the pinned tuple.
 			ctx := q3format.ContextFor(in.Body, r.Attempt, sha256.Sum256(fv.Candidate))
-			roster, err = rules.ProjectHandoffReadiness(in.Body, ctx, fv.Candidate)
+			roster, err = q3format.ProjectHandoffReadiness(in.Body.Config, in.Body, ctx, fv.Candidate)
 			if err != nil {
 				return VRFreezeFacts{}, errors.Join(ErrHandoffRecord, err)
 			}

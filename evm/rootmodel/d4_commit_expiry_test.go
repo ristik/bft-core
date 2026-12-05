@@ -52,7 +52,7 @@ func TestControlDigestCommitsTheExactFreezeCompanion(t *testing.T) {
 	head := canonicalcbor.Array{canonicalcbor.Text("UNICITY_ROOT_HANDOFF_STATE"), canonicalcbor.Uint(1),
 		canonicalcbor.Uint(5), canonicalcbor.Uint(1), canonicalcbor.Bytes(nil), canonicalcbor.Uint(0),
 		canonicalcbor.Text("endorsed"), canonicalcbor.Uint(12), canonicalcbor.Bytes(nil), canonicalcbor.Bytes(nil)}
-	legacy := canonicalcbor.Marshal(append(canonicalcbor.Array{}, append(head, canonicalcbor.Bytes([]byte{3}))...))
+	legacy := canonicalcbor.Marshal(append(head, canonicalcbor.Bytes([]byte{3})))
 	require.Equal(t, legacy, s.Bytes())
 	legacyDigest := s.Digest()
 	s.FreezeCompanionHash = bytes.Repeat([]byte{0xb3}, 32)

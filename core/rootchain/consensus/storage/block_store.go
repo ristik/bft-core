@@ -604,7 +604,7 @@ func (x *BlockStore) ProcessQc(qc *rctypes.QuorumCert) ([]*certification.Certifi
 	}
 	// If the QC commits a state committed block becomes the new root
 	committed := x.tree().CommitPath(qc)
-	ucs, err := x.tree().commit(qc, hasQuorumReadiness(x.handoffAuth), x.log)
+	ucs, err := x.tree().commit(qc, derivedRules(x.handoffAuth), x.log)
 	if err != nil {
 		return nil, fmt.Errorf("committing new root block: %w", err)
 	}
@@ -771,7 +771,7 @@ func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier)
 	if exeBlock.vrFrozen != nil {
 		// a Freeze v5: the derived body, the merged readiness receipts and the v5 view of the candidate, as for a V3 companion, and the
 		// canonical v6 bytes the readiness signed
-		quorum := hasQuorumReadiness(x.handoffAuth)
+		quorum := derivedRules(x.handoffAuth)
 		if quorum {
 			if err := x.stageFreezeEvidence(exeBlock, exeBlock.vrFrozen.Receipts); err != nil {
 				return nil, err
@@ -795,7 +795,7 @@ func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier)
 				return nil, fmt.Errorf("retaining verified successor body: %w", err)
 			}
 		}
-		if hasQuorumReadiness(x.handoffAuth) {
+		if derivedRules(x.handoffAuth) {
 			if err := x.stageFreezeEvidence(exeBlock, companion.Receipts); err != nil {
 				return nil, err
 			}
@@ -967,7 +967,7 @@ func (x *BlockStore) HandoffBody(id []byte) ([]byte, error) {
 
 // HandoffReceipts returns the retained readiness receipts of a V3 successor body, or nil.
 func (x *BlockStore) HandoffReceipts(id []byte) ([]byte, error) {
-	if hasQuorumReadiness(x.handoffAuth) {
+	if derivedRules(x.handoffAuth) {
 		archive, ok := x.storage.(interface {
 			FinalizedFreeze([]byte) (*FreezeEvidence, error)
 		})

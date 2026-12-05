@@ -2,6 +2,8 @@ package vrschedule
 
 import (
 	"bytes"
+	"context"
+	"crypto"
 	"crypto/sha256"
 	"testing"
 	"time"
@@ -10,40 +12,59 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
-	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
-	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
-	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-core/evm/registry/state"
+	"github.com/unicitynetwork/bft-core/internal/testutils/vrhandofffix"
 )
 
-func (w *world) readinessRoster(_ q3format.BodyV3, _ q3format.ReceiptContext, _ []byte) (*q3format.ReadinessRoster, error) {
-	shard := q3format.ReadinessShard{ID: types.PartitionShardID{PartitionID: 8}, Policy: quorumweight.PolicyUnit}
-	for _, m := range w.J {
-		shard.Bindings = append(shard.Bindings, q3format.ReadinessBinding{
-			RootID: m.RootNodeID, Validator: &types.NodeInfo{NodeID: m.EVMNodeID, SigKey: m.EVMKey, Stake: 1},
-		})
-	}
-	return &q3format.ReadinessRoster{Shards: []q3format.ReadinessShard{shard}}, nil
+func newQuorumWorld(t *testing.T) *world {
+	w := newWorld(t)
+	w.BC.Config = q3format.Q3ConfigDerived(w.BC.Config.Network, w.BC.Config.Genesis)
+	return w
+}
+
+func quorumRoster(body q3format.BodyV3, ctx q3format.ReceiptContext, preimage []byte) (*q3format.ReadinessRoster, error) {
+	return q3format.ProjectHandoffReadiness(body.Config, body, ctx, preimage)
 }
 
 func TestCommittedPrepareCertificateReplacesLocalCollectionOnEveryRoot(t *testing.T) {
-	w := newWorld(t)
+	f := newRegistryExecutorFixtureOf(t, nil, q3format.Q3ConfigDerived)
+	d := f.derive(t, f.parent)
+	f.BC = d.Body
+	_, ids := f.Incumbents()
+	w := &world{Fixture: f.Fixture, in: d.Intent, d: d.Digest, ids: ids}
 	assembly := w.Assembly(w.in, w.d, 0, w.PoPs(w.in))
-	body, err := vrhandoff.DeriveBody(w.in, w.RC.RootEpoch, sha256.Sum256(assembly.Candidate), w.BC)
+	body, err := vrhandoff.DeriveBody(w.in, d.RootEpoch, sha256.Sum256(assembly.Candidate), w.BC)
 	require.NoError(t, err)
 	rs := w.readiness(assembly)
 	delete(rs, w.J[0].RootNodeID)
 	cert, err := vrhandoff.CertificateSubset(assembly, w.J, rs, body.Identity())
 	require.NoError(t, err)
-	committed := w.committed(0)
-	committed.Prepared, committed.PreparedBody = true, body.Identity()
+	initial := w.committed(0)
+	initial.Derived = d
+	plan, err := verifyPlan(d, initial.Incumbents, 0, cert, quorumRoster)
+	require.NoError(t, err)
+	record, err := PrepareRecord(plan, f.parent.ShardState.Control, 11)
+	require.NoError(t, err)
+	prepared := f.add(t, vrhandofffix.Child(f.parent, 1_010, [][]byte{record}))
+	require.Equal(t, "prepared", prepared.ShardState.Control.Phase)
+	prepare, err := storage.DecodeOrderedHandoffRecord(prepared.ShardState.Control.RecordBytes)
+	require.NoError(t, err)
+	committed := initial
+	committed.Prepared, committed.PreparedBody = true, [32]byte(prepare.NextBodyID)
 	committed.PreparedStage = &CertifiedStage{Certificate: cert}
+	witness := func(block, root [32]byte) ([]byte, error) {
+		require.Equal(t, [32]byte(f.Src.EVMBlockHash), block)
+		require.Equal(t, f.world.Root(), root)
+		raw, _, err := vrstate.BuildOutputWitness(context.Background(), f.world, f.pins, f.R)
+		return raw, err
+	}
 	for _, root := range w.ids {
 		t.Run(root, func(t *testing.T) {
-			s := NewService(ServiceConfig{Self: root, ProjectReadiness: w.readinessRoster})
-			s.Update(w.committed(0))
+			s := NewService(ServiceConfig{Self: root, ProjectReadiness: quorumRoster})
+			s.Update(initial)
 			// A collector restored from another local selection in the same
 			// view must follow the committed certificate's body.
 			s.mu.Lock()
@@ -57,15 +78,11 @@ func TestCommittedPrepareCertificateReplacesLocalCollectionOnEveryRoot(t *testin
 			require.True(t, ok)
 			require.Equal(t, cert, plan.Certificate)
 			require.Len(t, s.Evidence(), 1)
-			p, err := PrepareRecord(plan, &handoffstate.ControlState{Network: w.in.Network, Epoch: w.RC.RootEpoch}, 10)
+			step, err := LeaderRecords(plan, prepared, 12, f.shard, witness, crypto.SHA256)
 			require.NoError(t, err)
-			freeze, err := FreezeRecord(plan, &handoffstate.ControlState{Phase: "prepared", RecordBytes: p,
-				FrozenParent: bytes.Repeat([]byte{9}, 32), PredecessorBodyID: plan.Predecessor}, 11, []byte{1})
-			require.NoError(t, err)
-			record, err := storage.DecodeOrderedHandoffRecord(freeze[0])
-			require.NoError(t, err)
-			require.Equal(t, committed.PreparedBody[:], record.NextBodyID)
-			evidence, err := handoffview.DecodeFreezeV5(freeze[1])
+			require.Equal(t, "freeze", step.Kind)
+			require.NoError(t, f.store.TrialExecute(vrhandofffix.Child(prepared, 1_020, step.Records), nil))
+			evidence, err := handoffview.DecodeFreezeV5(step.Records[1])
 			require.NoError(t, err)
 			want, err := cert.Encode()
 			require.NoError(t, err)
@@ -77,7 +94,7 @@ func TestCommittedPrepareCertificateReplacesLocalCollectionOnEveryRoot(t *testin
 }
 
 func TestAUsableLaterQuorumCanReplaceOneStillWaitingForKSupport(t *testing.T) {
-	w := newWorld(t)
+	w := newQuorumWorld(t)
 	inK := func(stakingID []byte) bool {
 		for _, member := range w.K {
 			if bytes.Equal(member.StakingID, stakingID) {
@@ -98,7 +115,7 @@ func TestAUsableLaterQuorumCanReplaceOneStillWaitingForKSupport(t *testing.T) {
 	require.Len(t, joining, 1)
 	start := time.Now()
 	clock := start
-	s := NewService(ServiceConfig{Self: "x", ProjectReadiness: w.readinessRoster, now: func() time.Time { return clock }})
+	s := NewService(ServiceConfig{Self: "x", ProjectReadiness: quorumRoster, now: func() time.Time { return clock }})
 	rule := rules.Activation{RuleID: vrword.Word{1}, ReleaseDigest: vrword.Word{2}, RootEpoch: w.RC.RootEpoch + 1, State: rules.ActActive, ChangeID: 1}
 	offer := func(view uint64, rootIDs ...string) {
 		t.Helper()
@@ -143,11 +160,11 @@ func TestAUsableLaterQuorumCanReplaceOneStillWaitingForKSupport(t *testing.T) {
 }
 
 func TestQuorumGraceSurvivesAViewChangeAndKeepsTheExactCertificate(t *testing.T) {
-	w := newWorld(t)
+	w := newQuorumWorld(t)
 	require.Len(t, w.J, 4)
 	clock := time.Now()
 	start := clock
-	s := NewService(ServiceConfig{Self: "x", ProjectReadiness: w.readinessRoster, now: func() time.Time { return clock }})
+	s := NewService(ServiceConfig{Self: "x", ProjectReadiness: quorumRoster, now: func() time.Time { return clock }})
 	s.Update(w.committed(0))
 	a := w.Assembly(w.in, w.d, 0, w.PoPs(w.in))
 	_, _, err := s.Offer(w.assembler(0), Message{Assembly: &a})
@@ -180,7 +197,7 @@ func TestQuorumGraceSurvivesAViewChangeAndKeepsTheExactCertificate(t *testing.T)
 	stage, err = decodeStage(wire)
 	require.NoError(t, err)
 
-	fresh := NewService(ServiceConfig{Self: "x", ProjectReadiness: w.readinessRoster, now: func() time.Time { return clock }})
+	fresh := NewService(ServiceConfig{Self: "x", ProjectReadiness: quorumRoster, now: func() time.Time { return clock }})
 	fresh.Update(w.committed(RetainedViews))
 	invalid := *stage.Certified
 	invalid.Certificate.Readiness = invalid.Certificate.Readiness[:2]
@@ -207,10 +224,10 @@ func TestQuorumGraceSurvivesAViewChangeAndKeepsTheExactCertificate(t *testing.T)
 }
 
 func TestQuorumGraceProposesWithTheFullSetBeforeTheDeadline(t *testing.T) {
-	w := newWorld(t)
+	w := newQuorumWorld(t)
 	require.Len(t, w.J, 4)
 	clock := time.Now()
-	s := NewService(ServiceConfig{Self: "x", ProjectReadiness: w.readinessRoster, now: func() time.Time { return clock }})
+	s := NewService(ServiceConfig{Self: "x", ProjectReadiness: quorumRoster, now: func() time.Time { return clock }})
 	s.Update(w.committed(0))
 	a := w.Assembly(w.in, w.d, 0, w.PoPs(w.in))
 	_, _, err := s.Offer(w.assembler(0), Message{Assembly: &a})

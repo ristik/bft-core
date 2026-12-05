@@ -21,10 +21,14 @@ func VerifyHandoffReadiness(cfg ProtocolConfig, b BodyV3, c ReceiptContext, prei
 	if err != nil {
 		return err
 	}
+	return verifyProjectedReadiness(b, c, receipts, roster)
+}
+
+func verifyProjectedReadiness(b BodyV3, c ReceiptContext, receipts []Receipt, roster *ReadinessRoster) error {
 	if roster == nil {
 		return VerifyReceipts(b, c, receipts)
 	}
-	_, err = VerifyReadinessQuorum(b, c, receipts, *roster)
+	_, err := VerifyReadinessQuorum(b, c, receipts, *roster)
 	return err
 }
 

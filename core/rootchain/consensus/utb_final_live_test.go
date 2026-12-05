@@ -148,6 +148,9 @@ func TestRunningRootsEndorseTheFinalHandoffAndThenSwitch(t *testing.T) {
 				require.NoError(t, r.db.StoreHandoffBody(id[:], c.f.Body.Encode()))
 				commit := c.f.Snapshot.CommitQc
 				store := r.manager.blockStore()
+				if c.f.Derived {
+					require.NoError(t, store.StoreWitness(c.f.FreezeCompanion))
+				}
 				_, err := store.Add(&drctypes.BlockData{Version: 3, Author: leaver.id().String(), Round: commit.GetRound(), Epoch: 1, Timestamp: commit.VoteInfo.Timestamp,
 					Qc: certified, Payload: &drctypes.Payload{Version: 3}}, nil)
 				require.NoError(t, err)

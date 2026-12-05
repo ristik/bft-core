@@ -12,6 +12,7 @@ import (
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"go.etcd.io/bbolt"
 )
@@ -101,7 +102,7 @@ type quorumFreezeRules struct {
 	body q3format.BodyV3
 }
 
-func (quorumFreezeRules) QuorumReadiness() bool { return true }
+func (quorumFreezeRules) Derived() bool { return true }
 
 func (q quorumFreezeRules) VerifyReceipts(_, _ []byte, raw []byte, attempt uint64, candidate []byte) error {
 	rs, err := q3format.DecodeReceipts(raw)
@@ -140,7 +141,7 @@ func TestCompetingSignedFreezeSubsetsFollowTheCommittedBlockPath(t *testing.T) {
 		t.Helper()
 		freeze := f.record()
 		freeze.OrderedRound = round
-		co, err := ParseFreezeCompanion(f.companion(t, freeze, "old-a", "old-b", "old-c"))
+		co, err := ParseFreezeCompanion(f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")))
 		require.NoError(t, err)
 		ctx := q3format.ContextFor(body, freeze.Attempt, operator)
 		var subset []q3format.Receipt
@@ -163,8 +164,8 @@ func TestCompetingSignedFreezeSubsetsFollowTheCommittedBlockPath(t *testing.T) {
 		require.NoError(t, err)
 		return executed, companion, raw
 	}
-	first, _, firstReceipts := addFreeze(3, "old-a", "old-b", "old-c")
-	second, companion, receipts := addFreeze(4, "old-b", "old-c", "old-d")
+	first, _, firstReceipts := addFreeze(3, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))
+	second, companion, receipts := addFreeze(4, nodeid.Named("old-b"), nodeid.Named("old-c"), nodeid.Named("old-d"))
 	require.NotEqual(t, firstReceipts, receipts)
 	require.NotEqual(t, first.ShardState.Control.FreezeCompanionHash, second.ShardState.Control.FreezeCompanionHash)
 	none, err := s.HandoffReceipts(f.body.ID[:])

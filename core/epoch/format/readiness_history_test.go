@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
-	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-core/core/trustbase/query"
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
@@ -15,18 +14,16 @@ import (
 )
 
 func TestHistoryVerifiesEachDetachedQuorumForTheSameCommittedHandoff(t *testing.T) {
-	f := q3fixture.New(t, q3fixture.Options{Weights: []uint64{1, 1, 1, 1}})
-	legacy := f.NewHistory(t)
-	genesis, err := legacy.WithQuorumReadiness(func(_ q3format.BodyV3, _ q3format.ReceiptContext, preimage []byte) (q3format.ReadinessRoster, error) {
-		require.Empty(t, preimage)
-		return q3format.ReadinessRoster{RootOnly: true}, nil
-	})
-	require.NoError(t, err)
+	legacy := q3fixture.New(t, q3fixture.Options{Weights: []uint64{1, 1, 1, 1}})
+	incomplete := legacy.Link
+	incomplete.Receipts = incomplete.Receipts[:3]
+	_, err := legacy.NewHistory(t).WithV3(incomplete)
+	require.ErrorIs(t, err, q3format.ErrReceiptMissing)
 
+	f := q3fixture.New(t, q3fixture.Options{Derived: true, Weights: []uint64{1, 1, 1, 1}})
+	genesis := f.NewHistory(t)
 	first := f.Link
 	first.Receipts = first.Receipts[:3]
-	_, err = legacy.WithV3(first)
-	require.ErrorIs(t, err, q3format.ErrReceiptMissing)
 	active, err := genesis.WithV3(first)
 	require.NoError(t, err)
 
@@ -39,13 +36,13 @@ func TestHistoryVerifiesEachDetachedQuorumForTheSameCommittedHandoff(t *testing.
 	live, err := genesis.VerifyEnvelope(ref)
 	require.NoError(t, err)
 
-	oldFull, err := legacy.WithV3(f.Link)
+	full, err := genesis.WithV3(f.Link)
 	require.NoError(t, err)
-	oldEntries, err := oldFull.UTBUnsigned()
+	fullEntries, err := full.UTBUnsigned()
 	require.NoError(t, err)
-	want, err := types.Cbor.Marshal(oldEntries)
+	want, err := types.Cbor.Marshal(fullEntries)
 	require.NoError(t, err)
-	wantSigned := signedUTBEncodings(t, f, oldEntries)
+	wantSigned := signedUTBEncodings(t, f, fullEntries)
 	for _, h := range []*q3format.History{active, live, retained} {
 		entries, err := h.UTBUnsigned()
 		require.NoError(t, err)
@@ -106,29 +103,13 @@ func signedUTBEncodings(t *testing.T, f *q3fixture.Fixture, entries []*types.Roo
 }
 
 func TestQuorumHistoryNeedsTheAuthenticatedCoupledProjection(t *testing.T) {
-	f := q3fixture.New(t, q3fixture.Options{Assignment: true, Weights: []uint64{1, 1, 1, 1}})
-	shard := q3format.ReadinessShard{
-		ID:     types.PartitionShardID{PartitionID: f.Successor.PartitionID, ShardID: f.Successor.ShardID.Key()},
-		Policy: quorumweight.PolicyEVMWeighted,
-	}
-	for _, identity := range f.Identities {
-		for _, v := range f.Successor.Validators {
-			if v.NodeID == identity.EVMNodeID {
-				shard.Bindings = append(shard.Bindings, q3format.ReadinessBinding{RootID: identity.RootNodeID, Validator: v})
-			}
-		}
-	}
-	require.Len(t, shard.Bindings, 4)
-	genesis, err := f.NewHistory(t).WithQuorumReadiness(func(_ q3format.BodyV3, _ q3format.ReceiptContext, preimage []byte) (q3format.ReadinessRoster, error) {
-		require.Equal(t, f.Link.Preimage, preimage)
-		return q3format.ReadinessRoster{Shards: []q3format.ReadinessShard{shard}}, nil
-	})
-	require.NoError(t, err)
+	f := q3fixture.New(t, q3fixture.Options{Derived: true, Assignment: true, Weights: []uint64{1, 1, 1, 1}})
+	genesis := f.NewHistory(t)
 	l := f.Link
 	l.Receipts = l.Receipts[:3]
-	_, err = genesis.WithV3(l)
+	_, err := genesis.WithV3(l)
 	require.NoError(t, err)
 	l.Preimage = nil
 	_, err = genesis.WithV3(l)
-	require.ErrorIs(t, err, q3format.ErrBinding)
+	require.ErrorIs(t, err, q3format.ErrCandidateMissing)
 }

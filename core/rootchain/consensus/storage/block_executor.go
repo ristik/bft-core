@@ -385,7 +385,7 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 				}
 			}
 			if control.Phase == "endorsed" || control.Phase == "committed" {
-				if hasQuorumReadiness(authority) {
+				if derivedRules(authority) {
 					if control.Phase == "endorsed" {
 						digest := sha256.Sum256(companion)
 						control.FreezeCompanionHash = digest[:]

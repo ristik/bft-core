@@ -1389,7 +1389,16 @@ func (s *Service) Prepared() (PreparePlan, bool) {
 		return PreparePlan{}, false
 	}
 	if h.plan.readiness != nil {
-		return eligiblePrepare(h)
+		p, ok := eligiblePrepare(h)
+		if !ok {
+			return PreparePlan{}, false
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.leaderPlanVersionLocked() != h.version {
+			return PreparePlan{}, false
+		}
+		return p, true
 	}
 	p := h.plan
 	p.RuleSupport = supportEvidence(h.sch, h.st.d.RootEpoch+1, h.tab, h.k)

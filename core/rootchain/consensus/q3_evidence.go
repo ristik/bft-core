@@ -89,7 +89,7 @@ func q3ActivationEvidence(src q3EvidenceSource, epoch uint64, endorse func(hando
 		return none, nil, nil, fmt.Errorf("%w: the retained body is not the committed one", ErrNoQ3Evidence)
 	}
 	var rawReceipts []byte
-	if body.Config.UsesQuorumReadiness() || len(head.Control.FreezeCompanionHash) != 0 {
+	if body.Config.Derived() || len(head.Control.FreezeCompanionHash) != 0 {
 		archive, ok := src.(interface {
 			CommittedFreezeReceipts(*handoffstate.ControlState, handoffstate.OrderedHandoffRecord) ([]byte, error)
 		})
