@@ -22,47 +22,40 @@ type RestorePin struct {
 	Protocol q3format.ProtocolConfig
 }
 
-// HistoryProtocol is the protocol tuple to verify a seed's activation bundles under. The tuple is one choice for the whole chain, and every
-// activation body carries it (q3format.BodyV3.Config), so the history names it: the tuple of the first bundle, which must be a UTB tuple this binary
-// knows for the genesis. The lineage then verifies every bundle under it, and the genesis committee's commit of the first activation authenticates it.
-//
-// pinned is the deployment's pinned tuple, if the caller has one; zero for a UTB deployment that pins none. A pin the history contradicts is refused,
-// never replaced. With no bundle (a seed of root epoch 1) the pinned tuple stands, or else the genesis's UTB tuple: no activation is verified then,
-// and every UTB tuple checks the genesis entry alike.
+// HistoryProtocol is the protocol tuple to verify a seed's activation bundles under: the deployment's, provisioned independently of the evidence,
+// as a root selects it (#1511 final review B4). pinned is the tuple the operator pins (--utb-protocol-config-id); zero selects the same default a
+// root started without a pin takes, the genesis's UTB tuple (the committing-vote rule). The genesis trust base does not commit the tuple, so the
+// bundles never select it: every activation body carries the chain's tuple (q3format.BodyV3.Config), and the newest one must be the selected
+// tuple, or the seed is refused. A deployment of any other profile (the final-handoff rule, protocol revision 4) must pin it.
 func HistoryProtocol(genesis *types.RootTrustBaseV1, pinned q3format.ProtocolConfig, bundles [][]byte) (q3format.ProtocolConfig, error) {
 	var none q3format.ProtocolConfig
 	if genesis == nil {
 		return none, refuse("the genesis trust base (epoch 1) is required")
 	}
-	if len(bundles) == 0 {
-		if pinned != none {
-			return pinned, nil
+	protocol := pinned
+	if protocol == none {
+		def, err := q3format.ConfigOf(genesis, q3format.Q3ConfigUTB)
+		if err != nil {
+			return none, err
 		}
-		return q3format.ConfigOf(genesis, q3format.Q3ConfigUTB)
+		protocol = def
+	}
+	if len(bundles) == 0 {
+		return protocol, nil // no activation is verified: every UTB tuple checks the genesis entry alike
 	}
 	_, env, err := activationproof.DecodeBundle(bundles[0])
 	if err != nil {
 		return none, refuse("activation bundle 1: %v", err)
 	}
-	named := env.Links[len(env.Links)-1].Body.Config
-	if pinned != none {
-		if named != pinned {
-			return none, refuse("the activation history is of protocol tuple %x (revision %d, vote codec %d), the deployment pins %x (revision %d, vote codec %d)",
-				named.Identity(), named.Revision, named.VoteCodec, pinned.Identity(), pinned.Revision, pinned.VoteCodec)
+	if named := env.Links[len(env.Links)-1].Body.Config; named != protocol {
+		how := "the deployment pins"
+		if pinned == none {
+			how = "pin the deployment's tuple with --utb-protocol-config-id; without a pin it is the default"
 		}
-		return pinned, nil
+		return none, refuse("the activation history is of protocol tuple %x (revision %d, vote codec %d), %s %x (revision %d, vote codec %d)",
+			named.Identity(), named.Revision, named.VoteCodec, how, protocol.Identity(), protocol.Revision, protocol.VoteCodec)
 	}
-	for _, tuple := range []func(uint64, [32]byte) q3format.ProtocolConfig{q3format.Q3ConfigUTB, q3format.Q3ConfigUTBFinal, q3format.Q3ConfigDerived} {
-		known, err := q3format.ConfigOf(genesis, tuple)
-		if err != nil {
-			return none, err
-		}
-		if known == named {
-			return known, nil
-		}
-	}
-	return none, refuse("the activation history is of protocol tuple %x (revision %d, vote codec %d), which is no UTB tuple this binary knows for the genesis",
-		named.Identity(), named.Revision, named.VoteCodec)
+	return protocol, nil
 }
 
 // ResolveRestorePin resolves the restore pin of a verified seed BEFORE any validator state is touched. The BodyID of the checkpoint's root epoch is
@@ -74,8 +67,7 @@ func HistoryProtocol(genesis *types.RootTrustBaseV1, pinned q3format.ProtocolCon
 //     lineage a signing authority builds, and the epoch's entry BodyID is that lineage's. The lineage's trust base for the epoch must also be the
 //     one the seed's UTB history names (same members and weights), so the two authenticated histories agree.
 //
-// bundles must cover epochs 2..RootEpoch in order. protocol is the deployment's pinned tuple, or zero for a UTB deployment that pins none: the
-// bundles then name it (HistoryProtocol).
+// bundles must cover epochs 2..RootEpoch in order. protocol is the deployment's pinned tuple, or zero for the default (HistoryProtocol).
 func ResolveRestorePin(v *Verified, genesis *types.RootTrustBaseV1, protocol q3format.ProtocolConfig, bundles [][]byte, shardConf *types.PartitionDescriptionRecord) (*RestorePin, error) {
 	epoch := v.UC.GetRootEpoch()
 	if genesis == nil || genesis.Epoch != 1 {

@@ -128,21 +128,22 @@ func (c *activatedChain) tuple(t *testing.T, tuple func(uint64, [32]byte) q3form
 	return cfg
 }
 
-// A checkpoint of a revision-4 deployment verifies under the tuple its activation history names, without a pin and with the right one; a pin of
-// another tuple is refused, never replaced.
-func TestARevisionFourCheckpointIsVerifiedUnderTheTupleItsHistoryNames(t *testing.T) {
+// A checkpoint of a revision-4 deployment verifies under the deployment's pin only. The evidence never selects the rule it is verified under: without
+// a pin the default (the committing-vote rule, as a root without a pin) is selected and the revision-4 history refused, and a pin of another tuple
+// is refused, never replaced (#1511 final review B4).
+func TestARevisionFourCheckpointIsVerifiedUnderTheDeploymentsPinOnly(t *testing.T) {
 	c := newRevisionFourChain(t)
 	m, files := c.checkpoint(t, 3)
 	raw, err := m.Encode()
 	require.NoError(t, err)
 	derived := c.f.Protocol()
-	for name, pinned := range map[string]q3format.ProtocolConfig{"no pin": {}, "the deployment's pin": derived} {
-		_, pin, err := verifyCheckpointEvidence(raw, m, files, c.options().Pins, c.f.Old, pinned)
-		require.NoError(t, err, name)
-		require.Equal(t, derived, pin.Protocol, name)
-		require.EqualValues(t, 2, pin.RootEpoch, name)
-		require.Equal(t, c.f.History.Tip().BodyID(), pin.BodyID, name)
-	}
+	_, pin, err := verifyCheckpointEvidence(raw, m, files, c.options().Pins, c.f.Old, derived)
+	require.NoError(t, err)
+	require.Equal(t, derived, pin.Protocol)
+	require.EqualValues(t, 2, pin.RootEpoch)
+	require.Equal(t, c.f.History.Tip().BodyID(), pin.BodyID)
+	_, _, err = verifyCheckpointEvidence(raw, m, files, c.options().Pins, c.f.Old, q3format.ProtocolConfig{})
+	require.ErrorContains(t, err, "pin the deployment's tuple", "no pin selects the default")
 	for name, tuple := range map[string]func(uint64, [32]byte) q3format.ProtocolConfig{
 		"the committing-vote rule": q3format.Q3ConfigUTB, "the final rule of revision 3": q3format.Q3ConfigUTBFinal,
 	} {
@@ -153,15 +154,26 @@ func TestARevisionFourCheckpointIsVerifiedUnderTheTupleItsHistoryNames(t *testin
 	m1, files1, opt1 := checkpointFixture(t, 3)
 	raw1, err := m1.Encode()
 	require.NoError(t, err)
-	_, pin, err := verifyCheckpointEvidence(raw1, m1, files1, opt1.Pins, opt1.Genesis, opt1.Protocol)
+	_, pin, err = verifyCheckpointEvidence(raw1, m1, files1, opt1.Pins, opt1.Genesis, opt1.Protocol)
 	require.NoError(t, err)
 	require.True(t, pin.Protocol.UTB())
 }
 
-// The tuple a history names must be one this binary knows for the genesis.
-func TestHistoryProtocolRefusesAnUnknownTuple(t *testing.T) {
+// The tuple is selected before the evidence is read: the pin, or else the default a root without a pin takes. The history's tuple is compared with
+// it and never adopted.
+func TestHistoryProtocolSelectsTheTupleIndependentlyOfTheEvidence(t *testing.T) {
+	legacy := newLegacyChain(t)
+	got, err := HistoryProtocol(legacy.f.Old, q3format.ProtocolConfig{}, [][]byte{legacy.activation})
+	require.NoError(t, err, "the default is the committing-vote rule")
+	require.Equal(t, legacy.tuple(t, q3format.Q3ConfigUTB), got)
+	got, err = HistoryProtocol(legacy.f.Old, q3format.ProtocolConfig{}, nil)
+	require.NoError(t, err)
+	require.Equal(t, legacy.tuple(t, q3format.Q3ConfigUTB), got, "no history: the default stands")
+
 	c := newRevisionFourChain(t)
-	got, err := HistoryProtocol(c.f.Old, q3format.ProtocolConfig{}, [][]byte{c.activation})
+	_, err = HistoryProtocol(c.f.Old, q3format.ProtocolConfig{}, [][]byte{c.activation})
+	require.ErrorContains(t, err, "pin the deployment's tuple")
+	got, err = HistoryProtocol(c.f.Old, c.f.Protocol(), [][]byte{c.activation})
 	require.NoError(t, err)
 	require.Equal(t, c.f.Protocol(), got)
 	env := c.f.Envelope
@@ -171,17 +183,18 @@ func TestHistoryProtocolRefusesAnUnknownTuple(t *testing.T) {
 	require.NoError(t, err)
 	changed, err := q3active.EncodeBundle(q3active.Bundle{Envelope: envRaw, Snapshot: c.f.Snapshot})
 	require.NoError(t, err)
-	_, err = HistoryProtocol(c.f.Old, q3format.ProtocolConfig{}, [][]byte{changed})
-	require.ErrorContains(t, err, "no UTB tuple this binary knows")
+	_, err = HistoryProtocol(c.f.Old, c.f.Protocol(), [][]byte{changed})
+	require.ErrorContains(t, err, "the deployment pins")
 }
 
 // The checkpoint path of a deployment after its first activation: `seed publish` from a replica's archive, `seed fetch --checkpoint` from the
-// published catalog and `seed restore-pin --checkpoint` of the fetched directory. Each step verifies without a pin and with the deployment's own,
-// and refuses the pin of another tuple before it writes anything: for revision 4 and for the committing-vote rule a deployment that pins none runs.
+// published catalog and `seed restore-pin --checkpoint` of the fetched directory. Each step verifies with the deployment's own pin and refuses the
+// pin of another tuple before it writes anything. Without a pin, the committing-vote rule (the default) verifies and revision 4 is refused.
 func TestACheckpointAfterTheFirstActivationIsPublishedFetchedAndRestored(t *testing.T) {
 	for name, c := range map[string]*activatedChain{"revision 4": newRevisionFourChain(t), "committing-vote rule": newLegacyChain(t)} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
+			derived := c.f.Protocol().Derived()
 			wrong := c.tuple(t, q3format.Q3ConfigUTBFinal)
 			opt := c.options()
 			opt.MaxBytes = 1 << 20
@@ -196,12 +209,16 @@ func TestACheckpointAfterTheFirstActivationIsPublishedFetchedAndRestored(t *test
 			_, err := PublishCheckpoint(ctx, in, misPinned, 2, out, 1, export)
 			require.ErrorContains(t, err, "the deployment pins")
 			require.Zero(t, *exports, "a refused pin exports nothing")
-			published, err := PublishCheckpoint(ctx, in, opt, 2, out, 1, export)
+			_, err = PublishCheckpoint(ctx, in, opt, 2, out, 1, export)
+			if derived {
+				require.ErrorContains(t, err, "pin the deployment's tuple", "without a pin revision 4 is refused")
+			} else {
+				require.NoError(t, err)
+			}
+			published, err := PublishCheckpoint(ctx, in, pinned, 2, out, 1, export)
 			require.NoError(t, err)
 			require.Equal(t, c.f.Protocol(), published.Pin.Protocol)
 			require.EqualValues(t, 2, published.Manifest.Checkpoint.RootEpoch)
-			_, err = PublishCheckpoint(ctx, in, pinned, 2, out, 1, export)
-			require.NoError(t, err)
 
 			// fetch
 			server := httptest.NewServer(http.FileServer(http.Dir(out)))
@@ -213,12 +230,23 @@ func TestACheckpointAfterTheFirstActivationIsPublishedFetchedAndRestored(t *test
 			require.NoError(t, err)
 			require.Equal(t, published.ManifestDigest, fetched.ManifestDigest)
 			_, err = FetchCheckpoint(ctx, server.URL, filepath.Join(t.TempDir(), "seed"), opt)
-			require.NoError(t, err)
+			if derived {
+				require.ErrorContains(t, err, "pin the deployment's tuple")
+			} else {
+				require.NoError(t, err)
+			}
 
 			// restore
 			_, err = ReadCheckpointPin(dir, misPinned)
 			require.ErrorContains(t, err, "the deployment pins")
-			for _, o := range []CheckpointOptions{opt, pinned} {
+			restoring := []CheckpointOptions{pinned}
+			if derived {
+				_, err = ReadCheckpointPin(dir, opt)
+				require.ErrorContains(t, err, "pin the deployment's tuple")
+			} else {
+				restoring = append(restoring, opt)
+			}
+			for _, o := range restoring {
 				restored, err := ReadCheckpointPin(dir, o)
 				require.NoError(t, err)
 				require.Equal(t, c.f.Protocol(), restored.Pin.Protocol)

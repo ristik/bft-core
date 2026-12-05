@@ -134,7 +134,7 @@ func checkpointStateFile(path string) (string, bool) {
 }
 
 // verifyCheckpointEvidence checks the evidence of a checkpoint under the deployment's protocol tuple: the pinned one, or with the zero tuple the
-// one the checkpoint's activation history names (HistoryProtocol).
+// default a root without a pin takes (HistoryProtocol). The evidence never selects it.
 func verifyCheckpointEvidence(raw []byte, m *Manifest, files map[string][]byte, pins Pins, genesis *types.RootTrustBaseV1, protocol q3format.ProtocolConfig) (*Verified, *RestorePin, error) {
 	v, err := verifyEvidence(raw, m, m.Files[:m.evidenceCount()], files, pins)
 	if err != nil {

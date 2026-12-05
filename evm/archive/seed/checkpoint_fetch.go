@@ -79,8 +79,8 @@ func checkCheckpointSpace(path string, needed int64) error {
 type CheckpointOptions struct {
 	Pins    Pins
 	Genesis *types.RootTrustBaseV1
-	// Protocol is the deployment's pinned protocol tuple. The zero value takes the one the checkpoint's activation history names
-	// (HistoryProtocol); a pin the history contradicts is refused.
+	// Protocol is the deployment's pinned protocol tuple. The zero value selects the default a root without a pin takes (HistoryProtocol);
+	// a history of another tuple is refused.
 	Protocol q3format.ProtocolConfig
 	MaxBytes int64 // zero uses the format's limit
 	// NewCheckpoint explicitly discards the current selection before choosing again.
