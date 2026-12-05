@@ -79,7 +79,7 @@ func newExportFixture(t *testing.T) *exportFixture {
 		ResultingUC: ucRaw, ResultingTR: trRaw, Companion: []byte("c")}
 	f.request = archive.Request{Context: archive.Context{NetworkID: types.NetworkID(chain.TrustBase.NetworkID), PartitionID: uc.GetPartitionID(),
 		RootEpoch: uc.GetRootEpoch(), ExecutionIdentity: []byte("fixture"), FullShardConfHash: [32]byte{1}, RegistryAddress: [20]byte{2}, RegistryCodeHash: [32]byte{3},
-		GenesisCommitment: [32]byte{4}, EVMGenesisHash: [32]byte{5}}, BlockHash: header.Hash()}
+		GenesisCommitment: [32]byte{4}, EVMGenesisHash: f.genesis}, BlockHash: header.Hash()}
 	require.NoError(t, store.Put(f.request, f.record))
 	return f
 }

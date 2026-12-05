@@ -1,0 +1,220 @@
+package archive
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	gethtypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/rlp"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-go-base/types"
+	bolt "go.etcd.io/bbolt"
+)
+
+const coverageVersion = 1
+
+var ErrHistoryUnknown = errors.New("archive history unknown")
+
+var (
+	coverageMeta   = []byte("coverage-meta")
+	coverageBlocks = []byte("coverage-blocks")
+	coverageState  = []byte("state")
+	coverageDirty  = []byte("dirty")
+)
+
+// CoverageView holds the selected immutable record and the coverage of its EVM
+// ancestry from the same observation of the archive and its provenance.
+type CoverageView struct {
+	Request Request
+	Record  *Record
+	Missing uint64 // first missing height below or at the tip, zero for full coverage
+	Partial bool   // positively marked as a certified-base archive
+}
+
+type coverageTip struct {
+	Request []byte // canonical archived request, including the block hash
+	Deploy  [32]byte
+	Parent  [32]byte
+	Height  uint64
+	Epoch   uint64
+	Round   uint64
+	V2      bool
+}
+
+type coverageSummary struct {
+	Version int
+	Stamp   [32]byte
+	Tip     coverageTip
+	Gap     [32]byte
+	Missing uint64
+}
+
+// deploymentKey keeps coverage scoped across handoffs without mixing records
+// from different deployments. The two epochs and shard configuration can rotate.
+func deploymentKey(q Request) [32]byte {
+	q.Context.RootEpoch, q.Context.ShardEpoch = 0, 0
+	q.Context.FullShardConfHash = [32]byte{1}
+	q.BlockHash = [32]byte{1}
+	b, _ := EncodeRequest(q) // only called with a validated archive request
+	return sha256.Sum256(b)
+}
+
+func coverageBlockKey(deploy, hash [32]byte) [64]byte {
+	var key [64]byte
+	copy(key[:32], deploy[:])
+	copy(key[32:], hash[:])
+	return key
+}
+
+// indexCoverageRecord indexes a complete stored record's header. Header hashes
+// are checked by archive storage; linking those hashes back from a certified tip
+// authenticates the ancestry independently of the order the files arrived in.
+func indexCoverageRecord(blocks *bolt.Bucket, q Request, rec *Record) (coverageTip, [32]byte, error) {
+	var h gethtypes.Header
+	if rlp.DecodeBytes(rec.Header, &h) != nil || h.Number == nil || !h.Number.IsUint64() || h.Number.Sign() == 0 {
+		return coverageTip{}, [32]byte{}, nil
+	}
+	deploy := deploymentKey(q)
+	key := coverageBlockKey(deploy, q.BlockHash)
+	row := binary.BigEndian.AppendUint64(h.ParentHash.Bytes(), h.Number.Uint64())
+	if err := blocks.Put(key[:], row); err != nil {
+		return coverageTip{}, [32]byte{}, err
+	}
+	var uc types.UnicityCertificate
+	var tr certification.TechnicalRecord
+	if types.Cbor.Unmarshal(rec.ResultingUC, &uc) != nil || uc.InputRecord == nil || uc.UnicitySeal == nil ||
+		uc.UnicityTreeCertificate == nil || !bytes.Equal(uc.InputRecord.BlockHash, q.BlockHash[:]) ||
+		len(uc.TRHash) != 32 || len(uc.ShardConfHash) != 32 ||
+		uc.UnicitySeal.NetworkID != q.Context.NetworkID || uc.GetPartitionID() != q.Context.PartitionID ||
+		!bytes.Equal(uc.GetShardID().Bytes(), q.Context.ShardID.Bytes()) ||
+		types.Cbor.Unmarshal(rec.ResultingTR, &tr) != nil || tr.IsValid() != nil || tr.HashMatches(uc.TRHash) != nil {
+		return coverageTip{}, q.BlockHash, nil
+	}
+	raw, err := EncodeRequest(q)
+	return coverageTip{Request: raw, Deploy: deploy, Parent: h.ParentHash, Height: h.Number.Uint64(),
+		Epoch: uc.GetRootEpoch(), Round: uc.GetRootRoundNumber(), V2: HasReceiptList(rec)}, q.BlockHash, err
+}
+
+func (tip coverageTip) newerThan(other coverageTip) bool {
+	switch {
+	case len(tip.Request) == 0:
+		return false
+	case len(other.Request) == 0:
+		return true
+	case tip.V2 != other.V2:
+		return tip.V2
+	case tip.Epoch != other.Epoch:
+		return tip.Epoch > other.Epoch
+	case tip.Round != other.Round:
+		return tip.Round > other.Round
+	default:
+		// Prefer a stable representation when rank ties.
+		return bytes.Compare(tip.Request, other.Request) < 0
+	}
+}
+
+// extendCoverage follows only index rows. The usual append carries forward the
+// previous tip's result. Filling a gap starts the lookup at that gap.
+func (s *coverageSummary) extendCoverage(blocks *bolt.Bucket, q Request, hash [32]byte, height uint64, previous coverageSummary) {
+	for height > 0 {
+		if height == previous.Tip.Height && previous.Tip.Deploy == s.Tip.Deploy && len(previous.Tip.Request) >= len(hash) &&
+			bytes.Equal(previous.Tip.Request[len(previous.Tip.Request)-len(hash):], hash[:]) {
+			if previous.Missing == 0 || previous.Gap == ([32]byte{}) {
+				s.Gap, s.Missing = previous.Gap, previous.Missing
+				return
+			}
+			hash, height = previous.Gap, previous.Missing
+		}
+		key := coverageBlockKey(s.Tip.Deploy, hash)
+		row := blocks.Get(key[:])
+		if len(row) != 40 || binary.BigEndian.Uint64(row[32:]) != height {
+			s.Gap, s.Missing = hash, height
+			return
+		}
+		copy(hash[:], row[:32])
+		height--
+	}
+	if hash != q.Context.EVMGenesisHash {
+		s.Gap, s.Missing = [32]byte{}, 1
+		return
+	}
+	s.Gap, s.Missing = [32]byte{}, 0
+}
+
+func updateCoverage(tx *bolt.Tx, s *coverageSummary, items []staged) error {
+	previous := *s
+	blocks := tx.Bucket(coverageBlocks)
+	var tipHash [32]byte
+	for _, it := range items {
+		if !it.index {
+			continue
+		}
+		candidate, hash, err := indexCoverageRecord(blocks, it.q, it.rec)
+		if err != nil {
+			return err
+		}
+		if candidate.newerThan(s.Tip) {
+			s.Tip, tipHash = candidate, hash
+		}
+	}
+	if len(s.Tip.Request) == 0 {
+		return nil
+	}
+	q, err := DecodeRequest(s.Tip.Request)
+	if err != nil {
+		return err
+	}
+	if tipHash != ([32]byte{}) {
+		s.extendCoverage(blocks, q, tipHash, s.Tip.Height, previous)
+	} else if s.Missing != 0 && s.Gap != ([32]byte{}) {
+		s.extendCoverage(blocks, q, s.Gap, s.Missing, coverageSummary{})
+	}
+	return nil
+}
+
+func makeCoverageBuckets(tx *bolt.Tx) error {
+	if _, err := tx.CreateBucketIfNotExists(coverageMeta); err != nil {
+		return err
+	}
+	_, err := tx.CreateBucketIfNotExists(coverageBlocks)
+	return err
+}
+
+func readCoverageSummary(tx *bolt.Tx, stamp [32]byte) (coverageSummary, error) {
+	var s coverageSummary
+	m := tx.Bucket(coverageMeta)
+	if m == nil || m.Get(coverageDirty) != nil || tx.Bucket(coverageBlocks) == nil {
+		return s, ErrHistoryUnknown
+	}
+	data := m.Get(coverageState)
+	if len(data) > 2*MaxRequestBytes || json.Unmarshal(data, &s) != nil || s.Version != coverageVersion || s.Stamp != stamp {
+		return coverageSummary{}, ErrHistoryUnknown
+	}
+	return s, nil
+}
+
+func writeCoverageSummary(tx *bolt.Tx, s coverageSummary) error {
+	data, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	m := tx.Bucket(coverageMeta)
+	if err := m.Put(coverageState, data); err != nil {
+		return err
+	}
+	return m.Delete(coverageDirty)
+}
+
+func verifyIndexedTip(s coverageSummary, q Request, rec *Record) error {
+	var h gethtypes.Header
+	if rlp.DecodeBytes(rec.Header, &h) != nil || h.Number == nil || !h.Number.IsUint64() ||
+		h.Number.Uint64() != s.Tip.Height || [32]byte(h.ParentHash) != s.Tip.Parent || deploymentKey(q) != s.Tip.Deploy ||
+		s.Tip.V2 != HasReceiptList(rec) || s.Missing > s.Tip.Height {
+		return fmt.Errorf("%w: indexed tip does not match the stored record", ErrHistoryUnknown)
+	}
+	return nil
+}

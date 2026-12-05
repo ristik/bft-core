@@ -3,6 +3,7 @@ package seed
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,13 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ethereum/go-ethereum/common"
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/archive"
-	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 )
 
 // ExportInput is what a synced validator supplies.
@@ -47,83 +46,46 @@ type ArchiveTip struct {
 	Header           []byte
 	RootEpoch, Round uint64
 	// Missing is the number of the first ancestor, going down from the tip, that the same scan found no record of; 0 when the records reach
-	// down to block 1. The headers are linked by their hashes from the certified tip, so this is verified and needs no mark or status.
+	// block 1 and the deployment's genesis. Coverage follows the certified tip's linked headers.
 	Missing uint64
 	// Evidence is the block's encoded archive.BaseEvidence: what a node needs of the record to start at this block. It is untrusted like the rest.
 	Evidence []byte
 }
 
-// ScanArchiveTip finds the archive's newest certified record by root epoch and root round (shard rounds restart at a handoff, so the shard round
-// alone cannot order records), preferring version 2 records, which keep the complete proof material. The result is availability data: Verify
-// authenticates it against the trust-base history before a seed leaves.
+// ScanArchiveTip reads the newest certified record and its coverage from one
+// checked archive view. The selected record is authenticated by Verify before
+// a seed leaves. An old or copied index must be rebuilt before it can qualify.
 func ScanArchiveTip(dir string) (*ArchiveTip, error) {
-	var tip *ArchiveTip
-	for range 3 { // the node may write while its archive is read: a parent can land in a directory already listed, its child in a later one
-		var err error
-		if tip, err = scanArchive(dir); err != nil || tip.Missing == 0 {
-			return tip, err
+	view, err := archive.ReadCoverage(dir)
+	if errors.Is(err, archive.ErrHistoryUnknown) {
+		if err := archive.RebuildCoverage(dir); err != nil {
+			return nil, refuse("history unknown: rebuilding archive coverage: %v", err)
 		}
+		view, err = archive.ReadCoverage(dir)
 	}
-	return tip, nil
-}
-
-// scanArchive reads every record once: it picks the tip and follows its ancestors through the headers of the same pass.
-func scanArchive(dir string) (*ArchiveTip, error) {
-	parents := map[common.Hash]common.Hash{}
-	var best *ArchiveTip
-	var bestRec *archive.Record
-	var bestV2 bool
-	err := archive.StoredNames(dir, 1024, func(names []string) error {
-		for _, name := range names {
-			q, rec, err := archive.ReadStored(dir, name)
-			if err != nil || rec == nil {
-				continue
-			}
-			var header gethtypes.Header
-			if rlp.DecodeBytes(rec.Header, &header) == nil {
-				parents[header.Hash()] = header.ParentHash
-			}
-			var uc types.UnicityCertificate
-			// the same structural check the verifier applies, and the TR must be the one the UC commits to: a malformed newer record cannot win and break
-			// the export while an older valid one exists
-			var tr certification.TechnicalRecord
-			if types.Cbor.Unmarshal(rec.ResultingUC, &uc) != nil || checkUCShape(&uc) != nil || len(rec.ResultingTR) == 0 ||
-				types.Cbor.Unmarshal(rec.ResultingTR, &tr) != nil || tr.IsValid() != nil || tr.HashMatches(uc.TRHash) != nil {
-				continue
-			}
-			v2 := archive.HasReceiptList(rec)
-			e, r := uc.GetRootEpoch(), uc.GetRootRoundNumber()
-			better := best == nil || v2 != bestV2 && v2 || v2 == bestV2 && (e > best.RootEpoch || e == best.RootEpoch && r > best.Round)
-			if better {
-				best, bestV2 = &ArchiveTip{Request: q, UC: rec.ResultingUC, TR: rec.ResultingTR, Header: rec.Header, RootEpoch: e, Round: r}, v2
-				bestRec = rec
-			}
-		}
-		return nil
-	})
+	if errors.Is(err, archive.ErrUnavailable) {
+		return nil, refuse("the archive holds no certified record")
+	}
+	if errors.Is(err, archive.ErrHistoryUnknown) {
+		return nil, refuse("history unknown: reading archive coverage: %v", err)
+	}
 	if err != nil {
 		return nil, refuse("reading the archive: %v", err)
 	}
-	if best == nil {
-		return nil, refuse("the archive holds no certified record")
+	if view.Partial {
+		return nil, errPartialHistory()
 	}
-	if best.Evidence, err = archive.BaseEvidenceOf(bestRec).Encode(); err != nil {
+	rec := view.Record
+	var uc types.UnicityCertificate
+	if err := types.Cbor.Unmarshal(rec.ResultingUC, &uc); err != nil {
+		return nil, refuse("the archive tip UC: %v", err)
+	}
+	evidence, err := archive.BaseEvidenceOf(rec).Encode()
+	if err != nil {
 		return nil, refuse("the archive tip's evidence: %v", err)
 	}
-	var header gethtypes.Header
-	if rlp.DecodeBytes(best.Header, &header) != nil || header.Number == nil || !header.Number.IsUint64() {
-		return best, nil // Export refuses such a tip (checkHeaderMatches)
-	}
-	hash := header.Hash()
-	for n := header.Number.Uint64(); n > 0; n-- {
-		parent, ok := parents[hash]
-		if !ok {
-			best.Missing = n
-			break
-		}
-		hash = parent
-	}
-	return best, nil
+	return &ArchiveTip{Request: view.Request, UC: rec.ResultingUC, TR: rec.ResultingTR, Header: rec.Header,
+		RootEpoch: uc.GetRootEpoch(), Round: uc.GetRootRoundNumber(), Missing: view.Missing, Evidence: evidence}, nil
 }
 
 // Height is the EVM block number of the archive tip.
@@ -188,18 +150,11 @@ func readNodeStatus(raw []byte) (nodeStatus, error) {
 
 // Export writes a seed directory and verifies it before returning: an exporter never publishes a seed its own checks refuse.
 func Export(in ExportInput, outDir string, replace bool) (*Verified, error) {
-	partial, err := archive.PartialHistory(in.ArchiveDir)
-	if err != nil {
-		return nil, err
-	}
-	if partial { // the archive says so itself: no status and no running node are needed
-		return nil, errPartialHistory()
-	}
 	tip, err := ScanArchiveTip(in.ArchiveDir)
 	if err != nil {
 		return nil, err
 	}
-	if tip.Missing != 0 { // an unmarked archive may still be a base's (an older one, or a copy of the records alone): only the records show the full history
+	if tip.Missing != 0 {
 		return nil, refuse("history unknown: the archive holds no valid record of block %d, an ancestor of its newest certified block. Export the seed from a node whose "+
 			"archive reaches down to block 1", tip.Missing)
 	}
