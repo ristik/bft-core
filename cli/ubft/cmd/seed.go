@@ -391,6 +391,7 @@ func seedRestorePinCmd() *cobra.Command {
 	var noUTB, checkpoint bool
 	var pf seedPinFlags
 	var af baseAdmissionFlags
+	var pinPolicy checkpointFetchPolicy
 	cmd := &cobra.Command{Use: "restore-pin", Short: "Verify a seed against this node's shard configuration and stage the restore pin (tip UC, TR and trust BodyID) without touching any validator state",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if pf.shardConf == "" {
@@ -414,6 +415,9 @@ func seedRestorePinCmd() *cobra.Command {
 				}
 				verified, err := seed.ReadCheckpointPin(dir, opt)
 				if err != nil {
+					return err
+				}
+				if err := pinPolicy.checkSeedPinConfirmation(cmd.ErrOrStderr(), verified, time.Now()); err != nil {
 					return err
 				}
 				rp = verified.Pin
@@ -473,6 +477,7 @@ func seedRestorePinCmd() *cobra.Command {
 	cmd.Flags().StringVar(&dir, "dir", "seed", "the seed directory")
 	pf.add(cmd)
 	af.add(cmd)
+	pinPolicy.addPinFlags(cmd)
 	cmd.Flags().StringVar(&trustBase, "trust-base", "", "the genesis (epoch 1) trust base file")
 	cmd.Flags().StringArrayVar(&bundles, "bundle", nil, "a root activation bundle file (q3/bundle encoding), repeated in epoch order: epochs 2 through the checkpoint's")
 	cmd.Flags().StringVar(&outPrefix, "out", "", "prefix of the staged files: <out>.uc.cbor and <out>.tr.cbor, and <out>.admission.json with --base-evidence (created exclusively)")

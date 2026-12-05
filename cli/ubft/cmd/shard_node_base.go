@@ -44,6 +44,8 @@ type basePinCheck struct {
 	Sources []libp2ppeer.ID // follow sources and archive replicas, beside the verified shard validators
 	Fetch   func(ctx context.Context, id libp2ppeer.ID, epoch uint64) (q3active.Bundle, error)
 	Log     *slog.Logger
+
+	PinPolicy checkpointFetchPolicy
 }
 
 // baseCheckClient is what the check of a pin asks the execution client. Production supplies *engineapi.Adapter.
@@ -98,7 +100,8 @@ func checkCertifiedBasePin(ctx context.Context, c basePinCheck) error {
 	if err := follower(history).CatchUp(ctx, c.UC.GetRootEpoch()); err != nil {
 		return fmt.Errorf("%w: verifying the activations up to the pin's root epoch %d: %w", archivewiring.ErrPin, c.UC.GetRootEpoch(), err)
 	}
-	ordinary := rootIntervals(ctx, history.Verified(), c.UC.GetRootEpoch(), follower, c.Log).Ordinary
+	verified := history.Verified()
+	ordinary := rootIntervals(ctx, verified, c.UC.GetRootEpoch(), follower, c.Log).Ordinary
 	hash, state, err := history.CheckBasePin(ctx, c.UC, c.TR, [32]byte(bodyID), ordinary)
 	if err != nil {
 		return err
@@ -107,6 +110,23 @@ func checkCertifiedBasePin(ctx context.Context, c basePinCheck) error {
 		return err
 	}
 	if err := history.AdmitBaseClient(ctx, c.Client, hash, c.Origin, ordinary); err != nil {
+		return err
+	}
+	var entry *types.RootTrustBaseV2
+	if c.UTB {
+		entries, err := verified.UTBUnsigned()
+		if err == nil {
+			// CheckBasePin has verified that the checkpoint is at the history's tip epoch.
+			entry = entries[len(entries)-1]
+		} else if c.Log != nil {
+			c.Log.Debug("cannot derive checkpoint UTB EntryID", "detail", err)
+		}
+	}
+	if err := c.PinPolicy.checkPinConfirmation(entry, time.Now(), func(message string) {
+		if c.Log != nil {
+			c.Log.Warn(message)
+		}
+	}); err != nil {
 		return err
 	}
 	if c.Log != nil {

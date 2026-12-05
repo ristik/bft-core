@@ -405,9 +405,23 @@ ROOT_EXEC_RPC=$RPC_URL
 
 For other pre-VT-07 deployments, set `ROOT_EXEC_RPC` to the deployment's designated execution endpoint.
 
-The following preflight is for an epoch-1 checkpoint. For a later checkpoint, fetch the published activation bundles in epoch order and pass each to `seed restore-pin` with `--bundle`. See [Sync from a seed](sync-seed.md) for mirror agreement, history verification and retention.
+### Start a follower from a certified checkpoint
 
-When you use `ubft seed fetch --checkpoint`, it warns if the pin's independent confirmation is unknown or more than seven days old. Supply the local confirmation record with `--pin-confirmation` and set `--max-pin-age` only when you want missing or stale confirmation to stop the fetch.
+A node started from a certified checkpoint follows and stays out of voting. Use a recent format 2 checkpoint catalog from the release. Independently confirm the checkpoint's UTB EntryID and compare it with two independently operated mirrors at the same epoch. Save the successful comparison locally.
+
+```bash
+ubft trust-base utb-compare --epoch "$PIN_EPOCH" --network "$NETWORK_ID" \
+  --expect-id "$INDEPENDENT_ENTRY_ID" --source "$MIRROR_1" --source "$MIRROR_2" \
+  --confirmation-out pin-confirmation.json
+```
+
+Fetch the seed with `ubft seed fetch --checkpoint` and stage its pin with `ubft seed restore-pin --checkpoint`. For admission, pass the seed's `checkpoint-evidence.cbor` through `--base-evidence` and supply the release genesis and B1 profile when required. Import the execution state at that block and start with `ubft shard-node restore --certified-base`, using the matching UC, TR and BodyID files. [Certified-base restore procedure](../single-epoch-archive-restore.md#steps) · [Checkpoint catalog](sync-seed.md)
+
+All three checkpoint commands accept `--pin-confirmation pin-confirmation.json`. When adopting a checkpoint, they warn by default if the pin's independent confirmation is unknown or more than seven days old. Set `--max-pin-age` to require a matching confirmation within your chosen duration.
+
+### Start with full replay
+
+The following preflight is for a seed taken in root epoch 1. For a later seed, fetch the published activation bundles in epoch order and pass each to `seed restore-pin` with `--bundle`. [Sync from a seed](sync-seed.md)
 
 ```bash
 ubft seed fetch --from "$SEED_URL" --utb-genesis-id "$GENESIS_PIN" \
