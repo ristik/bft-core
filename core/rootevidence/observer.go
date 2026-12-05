@@ -18,13 +18,14 @@ const DefaultQueue = 1024
 // and never fails the caller: the vote is queued for a single worker that verifies the signed statement and commits it to the journal. A full
 // queue or a failed journal write is an explicit coverage gap (Gaps, Healthy), never an error of consensus and never a silent success.
 type Observer struct {
-	journal *Journal
-	tbs     *trustbase.TrustBaseStore
-	log     *slog.Logger
-	queue   chan *abdrc.VoteMsg
+	journal         *Journal
+	tbs             *trustbase.TrustBaseStore
+	log             *slog.Logger
+	queue           chan *abdrc.VoteMsg
+	initialRefusals uint64
 
 	dropped  atomic.Uint64 // votes lost because the queue was full
-	failed   atomic.Uint64 // statements that verified but could not be committed
+	failed   atomic.Uint64 // failed writes without a durably recorded refusal
 	rejected atomic.Uint64 // votes without a verifying statement
 	kept     atomic.Uint64
 }
@@ -37,7 +38,7 @@ func NewObserver(j *Journal, tbs *trustbase.TrustBaseStore, log *slog.Logger, qu
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Observer{journal: j, tbs: tbs, log: log, queue: make(chan *abdrc.VoteMsg, queue)}
+	return &Observer{journal: j, tbs: tbs, log: log, queue: make(chan *abdrc.VoteMsg, queue), initialRefusals: j.BudgetRefusals()}
 }
 
 // Offer queues a vote for observation. A nil observer ignores it, so the tap can stay in the consensus path unconditionally.
@@ -73,7 +74,9 @@ func (o *Observer) process(ctx context.Context, v *abdrc.VoteMsg) {
 	}
 	switch res, err := o.journal.Record(obs); {
 	case err != nil:
-		o.failed.Add(1)
+		if err != ErrBudget { // the bare sentinel means the journal committed the refusal mark
+			o.failed.Add(1)
+		}
 		o.log.ErrorContext(ctx, "evidence journal write failed: coverage is incomplete", "error", err, "budget", errors.Is(err, ErrBudget))
 	case res == Paired:
 		o.kept.Add(1)
@@ -84,11 +87,13 @@ func (o *Observer) process(ctx context.Context, v *abdrc.VoteMsg) {
 }
 
 // Stats are the observer's counters.
-type Stats struct{ Kept, Rejected, Dropped, Failed uint64 }
+type Stats struct{ Kept, Rejected, Dropped, Failed, BudgetRefusals uint64 }
 
 // Stats returns the counters.
 func (o *Observer) Stats() Stats {
-	return Stats{Kept: o.kept.Load(), Rejected: o.rejected.Load(), Dropped: o.dropped.Load(), Failed: o.failed.Load()}
+	refused := o.journal.BudgetRefusals()
+	return Stats{Kept: o.kept.Load(), Rejected: o.rejected.Load(), Dropped: o.dropped.Load(),
+		Failed: o.failed.Load() + refused - o.initialRefusals, BudgetRefusals: refused}
 }
 
 // Gaps is the number of votes the observer knows it did not capture: queue overflow and failed journal writes.
@@ -96,7 +101,7 @@ func (o *Observer) Gaps() uint64 {
 	if o == nil {
 		return 0
 	}
-	return o.dropped.Load() + o.failed.Load()
+	return o.dropped.Load() + o.failed.Load() + o.journal.BudgetRefusals()
 }
 
 // Healthy is false once a gap exists; the export advertises it.
@@ -117,7 +122,8 @@ func (o *Observer) LogStats(ctx context.Context, interval time.Duration) {
 		logCtx := context.WithoutCancel(ctx)
 		s := o.Stats()
 		used, err := o.journal.Used()
-		o.log.InfoContext(logCtx, "evidence observer stats", "kept", s.Kept, "rejected", s.Rejected, "dropped", s.Dropped, "failed", s.Failed, "healthy", o.Healthy())
+		o.log.InfoContext(logCtx, "evidence observer stats", "kept", s.Kept, "rejected", s.Rejected, "dropped", s.Dropped, "failed", s.Failed,
+			"budgetRefusals", s.BudgetRefusals, "healthy", o.Healthy())
 		if err != nil {
 			o.log.WarnContext(logCtx, "evidence journal usage unavailable", "err", err)
 			return

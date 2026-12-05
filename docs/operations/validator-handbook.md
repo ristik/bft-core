@@ -689,7 +689,7 @@ The table gives additional GiB per node for one epoch. Root storage assumes 1.05
 
 Use the 84-day rows for three times the 28-day volume. Add any still-retained prior epochs, timeout decisions, other root storage and the separate execution database. Adjust the projections using the measured arrival rate and disk growth of your node. The 21-validator rows model native root storage. Check the release's committee limits before planning a deployment of that size.
 
-With `root-node run --evidence-journal FILE`, set `--evidence-journal-budget-bytes` to the encoded-byte budget. If omitted, the limit is 1 GiB. At 80% usage the observer warns with the encoded space left and its estimated time to exhaustion at the latest observed growth rate. When it cannot calculate a rate yet, the warning says so. Provision the larger allocated-disk amount separately. The observer reports a coverage gap if it refuses a write at capacity.
+With `root-node run --evidence-journal FILE`, set `--evidence-journal-budget-bytes` to the encoded-byte budget. If omitted, the limit is 1 GiB. At 80% usage the observer warns with the encoded space left and its estimated time to exhaustion at the latest observed growth rate. When it cannot calculate a rate yet, the warning says so. Provision the larger allocated-disk amount separately. The journal remembers refusals at capacity across restarts. The observer reports `budgetRefusals` and incomplete coverage, and `ubft evidence scan` includes the count from the journals it reads. Raising the cap restores recording capacity while the existing gap remains visible.
 
 ### Native bridge
 

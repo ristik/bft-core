@@ -5,7 +5,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
+	"sync/atomic"
 
 	"github.com/unicitynetwork/bft-go-base/types"
 
@@ -54,28 +56,32 @@ type SlotRecord struct {
 // Paired reports whether the slot holds two different statements.
 func (r *SlotRecord) Paired() bool { return r.Second != nil }
 
-// Page is one bounded page of the export. NextSeq is the cursor to pass back; More says the page stopped at a limit. Gap says that the
-// requested range contains events that were pruned: an empty or short page is not proof that nothing happened there. (Votes the observer
-// never captured are reported by Observer.Gaps, not here.)
+// Page is one bounded export. NextSeq is the cursor to pass back and More says the page stopped at a limit.
+// Gap marks pruned events in the requested range or any budget refusal in the journal's history.
+// A refused vote has no event sequence, so BudgetRefusals applies to every cursor.
 type Page struct {
-	OldestSeq uint64
-	NextSeq   uint64
-	Records   []*SlotRecord
-	More      bool
-	Gap       bool
+	OldestSeq      uint64
+	NextSeq        uint64
+	Records        []*SlotRecord
+	More           bool
+	Gap            bool
+	BudgetRefusals uint64 // cumulative for this journal, independent of the export cursor
+	prunedGap      bool
 }
 
 // Journal is the durable observer journal. Every accepted observation and pair transition is committed before Record returns.
 type Journal struct {
-	db     keyvaluedb.KeyValueDB
-	budget uint64
-	m      sync.Mutex
+	db             keyvaluedb.KeyValueDB
+	budget         uint64
+	m              sync.Mutex
+	budgetRefusals atomic.Uint64
 }
 
 var (
-	keySeq   = []byte("m/seq")
-	keyBytes = []byte("m/bytes")
-	keyFloor = []byte("m/floor") // the highest event sequence ever pruned
+	keySeq            = []byte("m/seq")
+	keyBytes          = []byte("m/bytes")
+	keyFloor          = []byte("m/floor") // the highest event sequence ever pruned
+	keyBudgetRefusals = []byte("m/budget-refusals")
 )
 
 // NewJournal opens the journal on db. budget is the local size budget in bytes (0 selects DefaultBudget).
@@ -86,8 +92,17 @@ func NewJournal(db keyvaluedb.KeyValueDB, budget uint64) (*Journal, error) {
 	if budget == 0 {
 		budget = DefaultBudget
 	}
-	return &Journal{db: db, budget: budget}, nil
+	var refusals uint64
+	if _, err := db.Read(keyBudgetRefusals, &refusals); err != nil {
+		return nil, fmt.Errorf("reading evidence budget refusals: %w", err)
+	}
+	j := &Journal{db: db, budget: budget}
+	j.budgetRefusals.Store(refusals)
+	return j, nil
 }
+
+// BudgetRefusals is the cumulative number of budget refusals durably recorded by this journal.
+func (j *Journal) BudgetRefusals() uint64 { return j.budgetRefusals.Load() }
 
 func slotKey(s Slot) []byte {
 	k := make([]byte, 0, 18+len(s.Author))
@@ -124,11 +139,33 @@ func (j *Journal) Record(o *Observation) (Result, error) {
 		return 0, err
 	}
 	res, err := j.record(tx, o, uint64(len(raw)))
+	if errors.Is(err, ErrBudget) {
+		return res, j.commitBudgetRefusal(tx)
+	}
 	if err != nil || res == Duplicate || res == AlreadyPaired {
 		_ = tx.Rollback()
 		return res, err
 	}
 	return res, tx.Commit()
+}
+
+// commitBudgetRefusal records just the coverage loss. It neither consumes
+// evidence space nor changes the event sequence of the refused observation.
+func (j *Journal) commitBudgetRefusal(tx keyvaluedb.DBTransaction) error {
+	defer tx.Rollback() //nolint:errcheck // also releases the transaction on error
+	n, err := readCounter(tx, keyBudgetRefusals)
+	if err != nil {
+		return errors.Join(ErrBudget, err)
+	}
+	n += min(1, math.MaxUint64-n)
+	if err := tx.Write(keyBudgetRefusals, n); err != nil {
+		return errors.Join(ErrBudget, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return errors.Join(ErrBudget, err)
+	}
+	j.budgetRefusals.Store(n)
+	return ErrBudget
 }
 
 func (j *Journal) record(tx keyvaluedb.DBTransaction, o *Observation, size uint64) (Result, error) {
@@ -252,11 +289,13 @@ func (j *Journal) Export(afterSeq uint64, limit int) (*Page, error) {
 	if _, err := j.db.Read(keyFloor, &floor); err != nil {
 		return nil, err
 	}
-	page.Gap = afterSeq < floor
-	if page.Gap {
+	page.prunedGap = afterSeq < floor
+	page.BudgetRefusals = j.BudgetRefusals()
+	page.Gap = page.prunedGap || page.BudgetRefusals != 0
+	if page.prunedGap {
 		page.NextSeq = max(page.NextSeq, page.OldestSeq-1)
 	}
-	if !page.More && !page.Gap {
+	if !page.More && !page.prunedGap {
 		page.NextSeq = max(page.NextSeq, next)
 	}
 	return page, nil
