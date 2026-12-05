@@ -231,6 +231,7 @@ func seedFetchCmd() *cobra.Command {
 	var out, trustBase string
 	var minSources int
 	var maxCheckpointBytes int64
+	var excluded []string
 	var policy checkpointFetchPolicy
 	var fetchReplace, checkpoint, newCheckpoint bool
 	var pf seedPinFlags
@@ -258,6 +259,7 @@ func seedFetchCmd() *cobra.Command {
 				}
 				opt.Progress = checkpointDownloadProgress(cmd.ErrOrStderr())
 				opt.NewCheckpoint = newCheckpoint
+				opt.Exclude = excluded
 				ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt)
 				defer cancel()
 				opt.CheckSelection = func(v *seed.VerifiedCheckpoint, previousHeight uint64) error {
@@ -296,6 +298,7 @@ func seedFetchCmd() *cobra.Command {
 	cmd.Flags().StringVar(&trustBase, "trust-base", "", "local genesis trust base (required with --checkpoint)")
 	cmd.Flags().Int64Var(&maxCheckpointBytes, "max-checkpoint-bytes", 0, "maximum checkpoint download bytes (default 64 GiB)")
 	cmd.Flags().BoolVar(&newCheckpoint, "new-checkpoint", false, "discard the seed at --out and its partial download, then choose the newest verified checkpoint")
+	cmd.Flags().StringArrayVar(&excluded, "exclude-checkpoint", nil, "skip a refused checkpoint manifest digest when selecting from the catalog (repeat for more)")
 	policy.add(cmd)
 	pf.add(cmd)
 	return cmd

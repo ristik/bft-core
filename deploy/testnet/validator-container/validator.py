@@ -411,6 +411,7 @@ def init_checkpoint(a, pins):
             discard_checkpoint(checkpoint)  # finish cleanup if the previous invocation was interrupted
             if not new_checkpoint:
                 raise ValueError(f'checkpoint {refused} was refused; use --new-checkpoint and, if needed, another --seed-url')
+            remember_refused_checkpoint(selection, refused)
             del selection['refused']
             write(marker, json.dumps(selection).encode())
         source = getattr(a, 'seed_url', None) or selection['source']
@@ -430,6 +431,8 @@ def init_checkpoint(a, pins):
                 policy.extend(('--max-snapshot-age', f'{hours}h'))
             if new_checkpoint:
                 policy.append('--new-checkpoint')
+            for digest in selection.get('refusedDigests', []):
+                policy.extend(('--exclude-checkpoint', digest))
             ubft('seed', 'fetch', '--checkpoint', '--from', source, '--out', checkpoint,
                  '--max-checkpoint-bytes', limit, *flags, *policy, timeout=None)
             print(f'checkpoint download completed in {time.monotonic() - started:.1f} s', flush=True)
@@ -462,6 +465,7 @@ def init_checkpoint(a, pins):
             manifest = checkpoint/'manifest.json'
             refused = '0x' + file_digest(manifest)
             selection['refused'] = refused
+            remember_refused_checkpoint(selection, refused)
             write(marker, json.dumps(selection).encode())
             print(f'execution client refused checkpoint {refused}', file=sys.stderr, flush=True)
             discard_checkpoint(checkpoint)
@@ -487,6 +491,11 @@ def init_checkpoint(a, pins):
                                                'announce': a.announce_addresses}).encode())
     a.checkpoint_pin_checked = True
     print('Certified-checkpoint node is follow-only. Validator registration requires full replay in a new volume.', flush=True)
+
+
+def remember_refused_checkpoint(selection, digest):
+    recent = [item for item in selection.get('refusedDigests', []) if item != digest]
+    selection['refusedDigests'] = [*recent, digest][-8:]
 
 
 def authority(*args, home=None, binary='ubft', **options):

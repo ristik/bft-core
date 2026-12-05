@@ -141,9 +141,10 @@ class CheckpointContainer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)
             checkpoint = home/'checkpoint-seed'
-            payload = b'opaque snapshot manifest'
+            payload = b'newest snapshot manifest'
+            older_payload = b'older snapshot manifest'
             refused = '0x' + hashlib.sha256(payload).hexdigest()
-            a = SimpleNamespace(action='follow', seed_url='https://first.example', release_url='https://release.example',
+            a = SimpleNamespace(action='follow', seed_url='https://seed.example', release_url='https://release.example',
                                 rpc_url='https://rpc.example', ports=[27652, 29252, 31452], announce_addresses=None,
                                 max_pin_age=7, max_snapshot_age=12)
             pins = {'utb_genesis_id': '0x' + '5'*64}
@@ -157,8 +158,13 @@ class CheckpointContainer(unittest.TestCase):
                     self.assertIn('12h', args)
                     if len(calls) == 2:
                         self.assertIn('--new-checkpoint', args)
+                        self.assertEqual(args[args.index('--exclude-checkpoint') + 1], refused)
+                        raise subprocess.CalledProcessError(-15, 'seed fetch')
+                    if len(calls) == 3:
+                        self.assertNotIn('--new-checkpoint', args)
+                        self.assertEqual(args[args.index('--exclude-checkpoint') + 1], refused)
                     checkpoint.mkdir()
-                    (checkpoint/'manifest.json').write_bytes(payload)
+                    (checkpoint/'manifest.json').write_bytes(payload if len(calls) == 1 else older_payload)
                 elif args[:2] == ('seed', 'restore-pin'):
                     dest = args[args.index('--out') + 1]
                     for extension in ('.uc.cbor', '.tr.cbor', '.admission.json'):
@@ -174,12 +180,16 @@ class CheckpointContainer(unittest.TestCase):
                     validator.init(a, pins)
                 self.assertIn(refused, stderr.getvalue())
                 self.assertFalse(checkpoint.exists())
-                a.seed_url = 'https://other.example'
                 with self.assertRaisesRegex(ValueError, 'use --new-checkpoint'):
                     validator.init(a, pins)
                 a.new_checkpoint = True
+                with self.assertRaises(subprocess.CalledProcessError):
+                    validator.init(a, pins)
+                a.new_checkpoint = False
                 validator.init(a, pins)
-                self.assertEqual(calls, ['https://first.example', 'https://other.example'])
+                self.assertEqual(calls, [a.seed_url]*3)
+                self.assertEqual((checkpoint/'manifest.json').read_bytes(), older_payload)
+                a.new_checkpoint = True
                 with self.assertRaisesRegex(ValueError, 'fresh volume'):
                     validator.init(a, pins)
                 self.assertTrue(checkpoint.exists())
