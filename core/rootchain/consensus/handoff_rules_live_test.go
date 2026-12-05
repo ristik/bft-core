@@ -361,6 +361,13 @@ func TestLiveEpochChange(t *testing.T) {
 			require.NoError(t, c.handoff(c.plan(nil)))
 			c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 			require.True(t, c.commits(2, 3, 30*time.Second))
+			// ruling 5: in revision 4 each root staged what the final check derived for H and promoted it with the checkpoint, and its
+			// installation derived the same (a difference refuses the install)
+			for _, r := range c.roots {
+				output, err := r.db.HandoffOutput(2)
+				require.NoError(t, err)
+				require.Equal(t, name == "revision 4", output != nil, r.node.PeerConf.ID.String())
+			}
 		})
 	}
 }

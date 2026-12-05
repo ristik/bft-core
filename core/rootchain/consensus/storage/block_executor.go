@@ -43,6 +43,9 @@ type (
 		// vrFrozen is what the store retains for a Freeze v5 this block admitted (never serialized: the store retains it when the block
 		// is added, as it retains a V3 companion's body, receipts and candidate).
 		vrFrozen *vrRetention
+		// successorOutput is the output the final check derived for a block that orders H (never serialized: the store stages it when the
+		// block is added, successor_output.go)
+		successorOutput []byte
 	}
 
 	IRChangeReqVerifier interface {
@@ -635,9 +638,11 @@ func (x *ExecutedBlock) extendWithAuthority(newBlock *rctypes.BlockData, verifie
 	// without writing and executing its first block. Nothing can be aborted after H, so an epoch that cannot start is refused here.
 	if derivedRules(authority) && !bootstrapChild && x.ShardState.Control != nil && x.ShardState.Control.Phase == "endorsed" &&
 		nextShardState.Control != nil && nextShardState.Control.Phase == "committed" {
-		if _, err := checkSuccessorBoundary(executed, orchestration, hash, log, authority, candidates, services, leaders); err != nil {
+		boundary, err := checkSuccessorBoundary(executed, orchestration, hash, log, authority, candidates, services, leaders)
+		if err != nil {
 			return nil, errors.Join(ErrHandoffRecord, ErrSuccessorBoundary, err)
 		}
+		executed.successorOutput = boundary.Output
 	}
 	return executed, nil
 }

@@ -36,6 +36,8 @@ type SuccessorBoundary struct {
 	Configs map[types.PartitionShardID]*types.PartitionDescriptionRecord
 	// First is the first block of the successor epoch at the activation round, executed on the anchor and the configurations, empty.
 	First *ExecutedBlock
+	// Output is the digest the root stages for H's branch and the installation must derive again (successorOutput).
+	Output []byte
 }
 
 // checkSuccessorBoundary is the final check of ruling 5 (#1511) on a block that orders the final handoff record H in protocol revision 4: it runs
@@ -50,7 +52,7 @@ type SuccessorBoundary struct {
 // only after H) are the only inputs of a real first block that this empty one does not have; they are judged as in any block, and the
 // closure duty is waived for this execution only.
 //
-// Nothing is written. A missing successor body is ErrAssignmentEvidence: the root fetches it and judges the block again.
+// Nothing is written here; the store stages the output by branch (successor_output.go). A missing successor body is ErrAssignmentEvidence: the root fetches it and judges the block again.
 func checkSuccessorBoundary(h *ExecutedBlock, orchestration Orchestration, hashAlg crypto.Hash, log *slog.Logger, authority handoffAuthority,
 	candidates candidateSource, services *PosServices, leaders LeaderInputs) (*SuccessorBoundary, error) {
 	control := h.ShardState.Control
@@ -134,7 +136,11 @@ func checkSuccessorBoundary(h *ExecutedBlock, orchestration Orchestration, hashA
 	if err != nil {
 		return nil, fmt.Errorf("the first block of epoch %d: %w", anchor.Epoch, err)
 	}
-	return &SuccessorBoundary{Trust: tb, Configs: at, First: executed}, nil
+	output, err := successorOutput(anchor.GenesisID, at, hashAlg)
+	if err != nil {
+		return nil, err
+	}
+	return &SuccessorBoundary{Trust: tb, Configs: at, First: executed, Output: output}, nil
 }
 
 // previewConfigs is the set of configurations in effect at round once confs are installed. An orchestration that can preview runs its

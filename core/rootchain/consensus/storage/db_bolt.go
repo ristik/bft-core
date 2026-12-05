@@ -182,7 +182,21 @@ func (db BoltDB) StoreHandoffCheckpoint(epoch uint64, data []byte) error {
 			return ErrHandoffRecord
 		}
 		key := handoffMetadataKey(keyHandoffCheckpoint, number[:])
-		if existing := b.Get(key); existing != nil {
+		existing := b.Get(key)
+		checkpoint := data
+		if existing != nil {
+			checkpoint = existing // the first copy stays; a repeat only promotes what is still staged for it
+		}
+		// the checkpoint is stored once H is final: the output its branch staged is promoted with it (successor_output.go)
+		var stored canonicalCheckpoint
+		if err := types.Cbor.Unmarshal(checkpoint, &stored); err != nil || stored.Block == nil || stored.Block.CommitQc == nil ||
+			stored.Block.CommitQc.LedgerCommitInfo == nil {
+			return ErrHandoffRecord
+		}
+		if err := promoteHandoffOutput(b, epoch, stored.Block.CommitQc.LedgerCommitInfo.Hash); err != nil {
+			return err
+		}
+		if existing != nil {
 			return nil
 		}
 		return b.Put(key, data)
