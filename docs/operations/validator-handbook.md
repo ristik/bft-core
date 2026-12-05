@@ -722,7 +722,7 @@ Before you stop the nodes, let the software check that the next committee no lon
 ubft validator exit --check-stop --root-rpc http://127.0.0.1:25852 --execution http://127.0.0.1:8545
 ```
 
-Both endpoints are your own validator's, and `validator exit` without `--check-stop` would send a transaction. The check fetches the installation package of the epoch that dropped your root from a root of the next committee, verifies it, and looks for a verified certificate of that epoch or a later one. It fails with the reason while your nodes have to keep running. Then repeat it later.
+Both endpoints are your own validator's, and `validator exit` without `--check-stop` would send a transaction. The check fetches the installation package of the epoch that dropped your root from a root of the next committee, verifies it, and looks for a verified certificate of that epoch or a later one. It asks the roots of the next committees in random order, several at a time, so repeat it when many of them do not answer. It fails with the reason while your nodes have to keep running. Then repeat it later.
 
 Custody also refuses `mature` with `TermAnchorPending` while a closed term of your lots has no report anchors ([D5 §2.1](../design/d5-accountability-retirement-inbox.md#21-post-term-seal-offence-1297)). Anyone can capture them with `custody.anchorTerm(assignmentID, hRecordID, terminalRoot)`, using the words of the term's Closure record. There is no keeper. `validator claim` first sends one `anchorTerm` for each such term, then matures and claims. If the dry run shows `SuccessorNotInstalled`, the successor epoch is not installed yet: run the claim again later. The floors then count from the anchor.
 

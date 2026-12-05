@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/epoch/delivery"
@@ -76,13 +77,14 @@ func (p q3BundleProvider) Q3Bundle(ctx context.Context, epoch uint64) (q3active.
 //
 // A root that does not hold the committed checkpoint itself waits for a peer that does (#1080): see awaitFromRootPeers.
 //
-// A voter of the old epoch that holds the final handoff and no endorsement of the next trust-base entry (#1493) does not wait here: every old member that
-// waits is a vote less for the endorsement. It asks its peers once, and with the in-process switch it then starts in the old epoch, installs when the
-// endorsement arrives or a peer has the package, and goes on to the target.
+// A voter of an epoch that endorses final handoffs (#1493) does not wait here: every old member that waits is a vote less for the endorsement, or for the
+// certificate that makes the handoff final, and all of them may have been restarted with the same target. It asks its peers once, and with the in-process
+// switch it then starts in the installed epoch, installs when it has the package itself or a peer serves it, and goes on to the target. A root that does not
+// vote in the installed epoch waits, and so does one whose own stored evidence is damaged.
 func installQ3Epochs(ctx context.Context, log *slog.Logger, host handoffdelivery.Host, peers []peer.AddrInfo, rt *q3active.Runtime, cm *consensus.ConsensusManager, target uint64, retry installRetry, inProcessSwitch bool) error {
 	provider := q3BundleProvider{cm: cm, rt: rt}
 	for epoch := cm.InstalledRootEpoch() + 1; epoch <= target; epoch++ {
-		bundle, wait, err := q3InstallBundle(ctx, log, epoch, provider.Q3Bundle, retry, cm.VotesInInstalledEpoch(), inProcessSwitch, func(ctx context.Context, retry installRetry) (q3active.Bundle, error) {
+		bundle, wait, err := q3InstallBundle(ctx, log, epoch, provider.Q3Bundle, retry, cm.EndorsesNextEpoch(), inProcessSwitch, func(ctx context.Context, retry installRetry) (q3active.Bundle, error) {
 			// each answer is authenticated against this root's history and install checks before it is chosen (Authenticate stages
 			// nothing), so one peer serving an invalid bundle cannot mask a later honest one; Activate then re-verifies the chosen one
 			return awaitFromRootPeers(ctx, retry, peers, func(ctx context.Context, id peer.ID) (q3active.Bundle, error) {
@@ -103,27 +105,35 @@ func installQ3Epochs(ctx context.Context, log *slog.Logger, host handoffdelivery
 	return nil
 }
 
-// q3InstallBundle is the bundle a start installs epoch from: this root's own, else a peer's. wait is true when there is none because the old committee has not
-// endorsed the next trust-base entry yet and this root is one of its voters: it then starts in the old epoch and the in-process switch installs the next one.
-// Any other root, also one that holds neither the handoff nor the endorsement, asks its peers for as long as it was told to.
+// neededVoterFetch bounds the one time a voter of the installed epoch asks its peers before it starts, so that slow peers do not keep its votes back.
+const neededVoterFetch = 10 * time.Second
+
+// q3InstallBundle is the bundle a start installs epoch from: this root's own, else a peer's. wait is true when there is none yet and this root is a voter of
+// the installed epoch that the next one may need (ConsensusManager.EndorsesNextEpoch): it then starts in the installed epoch and the in-process switch installs
+// the next one. Any other root asks its peers for as long as it was told to. Without the in-process switch, only a voter that lacks nothing but the endorsement
+// does not wait: it must run in the old epoch.
 func q3InstallBundle(ctx context.Context, log *slog.Logger, epoch uint64, own func(context.Context, uint64) (q3active.Bundle, error), retry installRetry, voter, inProcessSwitch bool,
 	fromPeers func(context.Context, installRetry) (q3active.Bundle, error)) (bundle q3active.Bundle, wait bool, err error) {
 	bundle, err = own(ctx, epoch)
 	if err == nil {
 		return bundle, false, nil
 	}
-	unendorsed := voter && errors.Is(err, handoff.ErrNotEndorsed)
-	if unendorsed {
+	needed := voter && (errors.Is(err, handoff.ErrNotEndorsed) || inProcessSwitch && errors.Is(err, consensus.ErrQ3EvidenceAbsent))
+	fetch := ctx
+	if needed {
+		var done context.CancelFunc
+		fetch, done = context.WithTimeout(ctx, neededVoterFetch)
+		defer done()
 		retry.wait = 0
 	}
-	bundle, fetchErr := fromPeers(ctx, retry)
+	bundle, fetchErr := fromPeers(fetch, retry)
 	switch {
 	case fetchErr == nil:
 		return bundle, false, nil
-	case unendorsed && inProcessSwitch && ctx.Err() == nil:
-		log.Warn("the handoff is final and its trust-base entry is not endorsed yet: starting in the old epoch, the switch follows in process", "target", epoch)
+	case needed && inProcessSwitch && ctx.Err() == nil:
+		log.Warn("no complete activation is available yet: starting in the installed epoch, which needs this root's votes; the switch follows in process", "target", epoch, "error", errors.Join(err, fetchErr))
 		return q3active.Bundle{}, true, nil
-	case unendorsed:
+	case needed:
 		fetchErr = errors.Join(fetchErr, fmt.Errorf("this root must run in the old epoch until the endorsement exists (start it without --install-handoff-epoch): %w", err))
 	}
 	return q3active.Bundle{}, false, fmt.Errorf("no root peer served verified activation of epoch %d: %w", epoch, errors.Join(fetchErr, errNoQ3Bundle))

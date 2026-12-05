@@ -92,7 +92,12 @@ switch from own evidence, a package from a peer, start-up and offline installs, 
 
 A voter that holds H and no E stays in the old epoch, keeps voting and looks again after every event. After one second it also asks its peers for the complete package: the staged
 successor's and the installed committee's roots alternately, at most sixteen per attempt, the next attempt behind the last one. A package from a peer is durable in the journal
-before the switch ends the old epoch's signatures. A root started with `--install-handoff-epoch` keeps that target until it is installed.
+before the switch ends the old epoch's signatures.
+
+A voter of the installed epoch that is started with `--install-handoff-epoch` and finds no package asks its peers once, for at most ten seconds, goes on in the installed epoch
+and keeps the target until it is installed. That holds for a voter without the certificate that commits H too: all voters may have been restarted with the same target, and only
+their votes make E. The in-process switch must be on. A root without a vote in the installed epoch waits for `--install-handoff-wait` and then stops, and so does one whose own
+stored evidence is damaged.
 
 **The signing state.** A root marks its database with the identity of the chain's protocol tuple when it starts with a fresh one, before its first signature, and checks the mark at
 every start (`storage.ErrSigningRule`). An older executable refuses a marked database. A finished installation is refused with a root database of an earlier epoch

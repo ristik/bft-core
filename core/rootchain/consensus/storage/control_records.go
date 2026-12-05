@@ -13,8 +13,10 @@ import (
 
 var (
 	ErrHandoffRecord = errors.New("invalid root handoff record")
-	ErrAbortAfterH   = errors.New("root handoff Abort follows committed H")
-	ErrHandoffSuffix = errors.New("nonempty old-epoch handoff suffix")
+	// ErrNoHandoffCheckpoint is the ErrHandoffRecord of a root that has committed no handoff, or holds no checkpoint of it: nothing it stored is wrong.
+	ErrNoHandoffCheckpoint = fmt.Errorf("%w: no committed checkpoint", ErrHandoffRecord)
+	ErrAbortAfterH         = errors.New("root handoff Abort follows committed H")
+	ErrHandoffSuffix       = errors.New("nonempty old-epoch handoff suffix")
 	// ErrHandoffSuffixTime is a block after the final handoff record that does not keep its parent's time (protocol revision 4).
 	ErrHandoffSuffixTime = errors.New("old-epoch handoff suffix changes the block time")
 	ErrHandoffFrozen     = errors.New("EVM certification frozen by root handoff")

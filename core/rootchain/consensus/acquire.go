@@ -94,9 +94,12 @@ func (a *acquisition) resetAttempts() {
 // started to install the epoch and had to start in an earlier one (#1493), and is called before Run.
 func (x *ConsensusManager) AwaitEpoch(epoch uint64) { x.acq.awaited = epoch }
 
-// VotesInInstalledEpoch reports whether this root is a voter of the epoch it has installed.
-func (x *ConsensusManager) VotesInInstalledEpoch() bool {
-	return x.safety.member(x.InstalledRootEpoch()) == nil
+// EndorsesNextEpoch reports whether this root is a voter of the epoch it has installed, and that epoch signs the next trust-base entry once its handoff is
+// final (#1493). The next epoch then needs the votes of such a root until the entry has its quorum.
+func (x *ConsensusManager) EndorsesNextEpoch() bool {
+	installed := x.InstalledRootEpoch()
+	cfg, err := x.trustBaseStore.SigningConfig(installed)
+	return err == nil && cfg.UTBFinal && x.safety.member(installed) == nil
 }
 
 // awaitEndorsement is the wait of a root that committed the handoff and holds no endorsement yet: after laggardGrace it also asks the root peers.
