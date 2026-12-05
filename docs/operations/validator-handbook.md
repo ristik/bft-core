@@ -846,6 +846,12 @@ If PoS registration already committed, keep the authority running. While it runs
 - A claim preview says `REFUSED`. The decoded custody error names the gate. `TimeGateNotMet`, `RoundGateNotMet` and `EvidenceGateNotMet` mean maturity is not reached yet. `RecordsPending` means custody has root records to apply or an election is pending: try again a block later. `TermAnchorPending` means `validator claim` should anchor the term first.
 - The signing authority is unavailable or faulted. Stop the signing client and follow the [authority runbook](monitoring/runbooks.md#unicityauthorityfaulted). Preserve all signing and node state. Never duplicate an active signing identity.
 
+### Recover from an archive gap above the catch-up limit
+
+For a voting validator, stop the old shard process and preserve its signing authority and durable signing state. Run `ubft shard-node restore` with full archive replay from genesis into fresh BFT and execution paths. Use a current UC/TR and trust BodyID from the approved pin process. Keep signing fenced until verified replay and the normal readiness checks have succeeded. If the archive or independent pin is unavailable, keep the shard fenced. If the authority is lost, follow the authority-loss procedure before resuming signing. [Full archive restore](../single-epoch-archive-restore.md) · [Approved restore pins](bootstrap-trust-pin.md) · [Authority loss](#authority-loss)
+
+A follow-only node can use a recent verified snapshot when the deployed release supports it. A shard started from a certified checkpoint stays follow-only. [Sync from a seed](sync-seed.md)
+
 ### Older releases without the builder gas limit
 
 The validator container runs `unicity-reth` from its `PATH` and checks the

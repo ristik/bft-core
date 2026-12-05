@@ -85,7 +85,7 @@ func heights(entries []shardnode.JournalFetchEntry) []uint64 {
 	return out
 }
 
-func TestArchivePlanLimitAdvisesVerifiedSnapshot(t *testing.T) {
+func TestArchivePlanLimitDistinguishesVotingAndFollowOnlyRecovery(t *testing.T) {
 	local, err := archive.Open(t.TempDir())
 	require.NoError(t, err)
 	source := &RecoverySource{Local: local, Limits: DefaultLimits()}
@@ -93,8 +93,10 @@ func TestArchivePlanLimitAdvisesVerifiedSnapshot(t *testing.T) {
 	plan := &ArchivePlan{walked: make([][32]byte, MaxPlanBlocks)}
 	err = source.Extend(context.Background(), plan, far())
 	require.ErrorIs(t, err, ErrArchiveRecoveryUnavailable)
-	require.ErrorContains(t, err, "restore from a recent verified snapshot")
-	require.ErrorContains(t, err, "validator signing recovery procedure")
+	require.ErrorContains(t, err, "Voting validators must use `ubft shard-node restore` for full archive replay into fresh paths")
+	require.ErrorContains(t, err, "Keep the signing authority and its state")
+	require.ErrorContains(t, err, "Resume signing only after replay and the normal readiness checks")
+	require.ErrorContains(t, err, "Follow-only nodes can restore from a recent verified snapshot where supported")
 	require.Equal(t, MaxPlanBlocks, plan.Walked())
 }
 

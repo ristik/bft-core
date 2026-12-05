@@ -16,7 +16,10 @@ import (
 // some 40 MB at this bound, which is days of outage at testnet block rates. A longer outage is an operator restore.
 const MaxPlanBlocks = 1 << 18
 
-var errArchivePlanLimit = fmt.Errorf("%w: catch-up gap exceeds %d blocks; restore from a recent verified snapshot and follow the validator signing recovery procedure", ErrArchiveRecoveryUnavailable, MaxPlanBlocks)
+var errArchivePlanLimit = fmt.Errorf("%w: catch-up gap exceeds %d blocks. Voting validators must use `ubft shard-node restore` for full archive replay into fresh paths. "+
+	"Keep the signing authority and its state. Resume signing only after replay and the normal readiness checks. "+
+	"Follow-only nodes can restore from a recent verified snapshot where supported. See the validator handbook.",
+	ErrArchiveRecoveryUnavailable, MaxPlanBlocks)
 
 // planPutBatch is how many walked replica records are retained with one shared set of device flushes (as restorePutBatch).
 const planPutBatch = 16
