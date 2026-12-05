@@ -9,14 +9,24 @@ import (
 )
 
 type operatorReadiness struct {
-	grace     handoffview.ReadinessGrace
-	context   q3format.ReceiptContext
-	result    q3format.ReadinessResult
-	hasQuorum bool
+	grace   handoffview.ReadinessGrace
+	context q3format.ReceiptContext
+	result  q3format.ReadinessResult
 }
 
-func (r *operatorReadiness) mayPropose(wait time.Duration) bool {
-	return !r.hasQuorum || r.grace.MayPropose(r.context, time.Now(), wait, r.result)
+func (r *operatorReadiness) remember(attempt uint64, ctx q3format.ReceiptContext, result q3format.ReadinessResult, at time.Time, wait time.Duration) {
+	if r.result.Root.Threshold != 0 && r.context.Attempt != attempt {
+		*r = operatorReadiness{}
+	}
+	if result.Root.Threshold == 0 {
+		return // an admitted receipt-free recovery leaves the other body's clock intact
+	}
+	r.context, r.result = ctx, result
+	r.grace.MayPropose(ctx, at, wait, result)
+}
+
+func (r *operatorReadiness) mayPropose(plan abdrc.HandoffApprovalMsg, at time.Time, wait time.Duration) bool {
+	return len(plan.Receipts) == 0 || r.result.Root.Threshold == 0 || r.grace.MayPropose(r.context, at, wait, r.result)
 }
 
 // operatorReadinessTally records timing only for an already admitted plan.
@@ -58,14 +68,15 @@ func (x *ConsensusManager) operatorReadinessTally(plan abdrc.HandoffApprovalMsg)
 func (x *ConsensusManager) proposableOperatorIntent(attempt uint64) *abdrc.HandoffApprovalMsg {
 	x.handoffMu.Lock()
 	defer x.handoffMu.Unlock()
-	if x.handoffIntent == nil || x.handoffIntent.Attempt != attempt || !x.handoffReady.mayPropose(x.ReadinessGraceDuration()) {
+	if x.handoffIntent == nil || x.handoffIntent.Attempt != attempt || !x.handoffReady.mayPropose(*x.handoffIntent, time.Now(), x.ReadinessGraceDuration()) {
 		return nil
 	}
 	plan := *x.handoffIntent
 	return &plan
 }
 
-// ReadinessGraceDuration is the local proposer delay of the genesis profile.
+// ReadinessGraceDuration uses the root deployment's projection of the genesis election cadence.
+// A deployment without that election profile uses the short preset.
 func (x *ConsensusManager) ReadinessGraceDuration() time.Duration {
 	if x.blockStore() != nil {
 		if registry := x.VRServices(); registry != nil {

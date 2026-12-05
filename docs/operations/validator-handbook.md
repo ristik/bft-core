@@ -518,7 +518,7 @@ ubft shard-node restore "${SHARD_ARGS[@]}" --tip-uc seed-pin.uc.cbor --tip-tr se
   --trust-body-id "$TRUST_BODY_ID" >logs/shard.log 2>&1 &
 ```
 
-`genesisCadenceSeconds` in `vr-deployment.json` is a local, unauthenticated hint for proposer grace. Keep the release's value consistent on the roots. Preserve the original file for a running generation while any root uses a binary that predates the field, because the strict reader rejects regenerated files containing it.
+`vr-genesis verify` copies the genesis PoS election cadence into the roots' `vr-deployment.json` as `genesisCadenceSeconds`. A cadence of at least one day selects 120 seconds of proposer grace. Other deployments, including those without a genesis election cadence, use 10 seconds. This is a local policy hint. Keep the release's value consistent on the roots. Preserve the original file for a running generation while any root uses a binary that predates the field, because the strict reader rejects regenerated files containing it.
 
 If the initial shard restore exited at the Engine dial with connection refused, leave the healthy root running. After ureth's readiness check succeeds, repeat just `shard-node restore` when the journal and archive are still fresh. If a same-epoch restore recorded a checkpoint and then stopped, repeat the restore with the same pin, journal, archive and execution datadir. See [archive restore](../single-epoch-archive-restore.md) for the retry checks.
 

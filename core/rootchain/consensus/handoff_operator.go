@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
@@ -465,18 +466,11 @@ func (x *ConsensusManager) setHandoffIntent(plan abdrc.HandoffApprovalMsg) error
 	}
 	x.handoffMu.Lock()
 	defer x.handoffMu.Unlock()
-	if x.handoffReady.hasQuorum && x.handoffReady.context.Attempt != plan.Attempt {
-		x.handoffReady = operatorReadiness{}
+	if result.Root.Threshold != 0 && x.handoffIntent != nil && len(x.handoffIntent.Receipts) != 0 &&
+		x.handoffReady.context == receiptContext && x.handoffReady.result.Root.Signed > result.Root.Signed {
+		return nil
 	}
-	if result.Root.Threshold != 0 {
-		if x.handoffReady.hasQuorum && x.handoffReady.context == receiptContext && x.handoffReady.result.Root.Signed > result.Root.Signed {
-			return nil
-		}
-		x.handoffReady.context, x.handoffReady.result, x.handoffReady.hasQuorum = receiptContext, result, true
-		x.handoffReady.mayPropose(x.ReadinessGraceDuration())
-	} else {
-		x.handoffReady.hasQuorum = false
-	}
+	x.handoffReady.remember(plan.Attempt, receiptContext, result, time.Now(), x.ReadinessGraceDuration())
 	cloned := plan
 	cloned.Body, cloned.Candidate = bytes.Clone(plan.Body), bytes.Clone(plan.Candidate)
 	cloned.CandidatePreimage = bytes.Clone(plan.CandidatePreimage)
