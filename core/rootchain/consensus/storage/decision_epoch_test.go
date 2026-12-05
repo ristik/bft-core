@@ -41,6 +41,7 @@ func TestFourWeekSigningDecisionsAccumulateAndReplayAtRound2419200(t *testing.T)
 	require.NoError(t, db.Close())
 	db, err = NewBoltStorage(path)
 	require.NoError(t, err)
+	require.EqualValues(t, 2_419_199, db.GetHighestQcRound())
 	require.EqualValues(t, 2_419_200, db.GetHighestVotedRound())
 	for _, round := range rounds {
 		statement, reply, err := db.SignedDecision(DecisionVote, epoch, round)
