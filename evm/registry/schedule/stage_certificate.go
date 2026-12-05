@@ -8,6 +8,7 @@ import (
 
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -19,6 +20,29 @@ func (s *Service) AdmitStageCertificate(c CertifiedStage) error {
 	return s.admitStageCertificate(c, false)
 }
 
+// VerifyPreparedStage checks recovered evidence without changing the collector. The caller has already derived the intent from the
+// companion at the certified frozen parent. Update checks the evidence again against the current committed support basis on adoption.
+func (s *Service) VerifyPreparedStage(c Committed, stage CertifiedStage) error {
+	if !c.Prepared || !c.Derivable || c.FrozenParent == ([32]byte{}) || c.FrozenRoot == ([32]byte{}) ||
+		c.PreparedBody == ([32]byte{}) || len(stage.Witness) == 0 || len(stage.KReadiness) > len(c.K) {
+		return ErrRecord
+	}
+	if err := stage.checkEvidence(); err != nil {
+		return err
+	}
+	st, err := newIntentState(c)
+	if err != nil {
+		return err
+	}
+	h := planInput{st: st, sch: c.Schedule, tab: c.Table, k: c.K, kr: stage.KReadiness}
+	h.plan, err = s.verifyStagePlan(stage, h, c.CommittedView, c.FrozenParent, c.FrozenRoot, c.PreparedBody)
+	if err != nil {
+		return err
+	}
+	_, err = planWithSupport(h)
+	return err
+}
+
 // admittedPrepareStage remembers exactly the committed evidence already admitted
 // for a held plan on the same support basis.
 type admittedPrepareStage struct {
@@ -28,14 +52,7 @@ type admittedPrepareStage struct {
 }
 
 func (s *Service) admitStageCertificate(c CertifiedStage, fromPrepare bool) error {
-	project := s.cfg.ProjectReadiness
-	if project == nil {
-		return ErrRecord
-	}
-	if len(c.Witness) > maxPrepareCompanionSize || len(c.Fresh) > 0 && len(c.Witness) == 0 {
-		return ErrRecord
-	}
-	if err := (handoffview.RuleSupportEvidence{Fresh: c.Fresh, KReadiness: c.KReadiness}).Check(); err != nil {
+	if err := c.checkEvidence(); err != nil {
 		return err
 	}
 	var digest [32]byte
@@ -66,23 +83,9 @@ func (s *Service) admitStageCertificate(c CertifiedStage, fromPrepare bool) erro
 	h := planInput{st: st, sch: s.sch, tab: s.tab, k: s.k, kr: c.KReadiness}
 	s.mu.Unlock()
 
-	p, err := verifyPlan(st.d, st.incumbents, view, c.Certificate, project)
+	p, err := s.verifyStagePlan(c, h, view, parent, root, preparedBody)
 	if err != nil {
 		return err
-	}
-	if len(c.Witness) != 0 {
-		if p.Body.Identity() != preparedBody || s.cfg.VerifyPrepareWitness == nil {
-			return ErrRecord
-		}
-		if err := s.cfg.VerifyPrepareWitness(c.Witness, root, p.Result); err != nil {
-			return err
-		}
-		p.prepared = &prepareMaterial{parent: parent, root: root, fresh: c.Fresh, witness: c.Witness}
-	}
-	for i, m := range p.readiness.Members {
-		if err := vradmit.VerifySuccessorSupport(h.sch, st.d.RootEpoch+1, st.d.Intent.Network, h.tab, m, c.Certificate.Readiness[i].Commitments); err != nil {
-			return err
-		}
 	}
 	h.plan = p
 	_, supportErr := planWithSupport(h)
@@ -125,6 +128,39 @@ func (s *Service) admitStageCertificate(c CertifiedStage, fromPrepare bool) erro
 		st.preparedStage = admittedPrepareStage{digest: digest, basis: basis, held: st.iret}
 	}
 	return nil
+}
+
+func (c CertifiedStage) checkEvidence() error {
+	if len(c.Witness) > maxPrepareCompanionSize || len(c.Fresh) > 0 && len(c.Witness) == 0 {
+		return ErrRecord
+	}
+	return (handoffview.RuleSupportEvidence{Fresh: c.Fresh, KReadiness: c.KReadiness}).Check()
+}
+
+func (s *Service) verifyStagePlan(c CertifiedStage, h planInput, view uint64, parent, root, preparedBody [32]byte) (PreparePlan, error) {
+	if s.cfg.ProjectReadiness == nil {
+		return PreparePlan{}, ErrRecord
+	}
+	st := h.st
+	p, err := verifyPlan(st.d, st.incumbents, view, c.Certificate, s.cfg.ProjectReadiness)
+	if err != nil {
+		return PreparePlan{}, err
+	}
+	if len(c.Witness) != 0 {
+		if p.Body.Identity() != preparedBody || s.cfg.VerifyPrepareWitness == nil {
+			return PreparePlan{}, ErrRecord
+		}
+		if err := s.cfg.VerifyPrepareWitness(c.Witness, root, p.Result); err != nil {
+			return PreparePlan{}, err
+		}
+		p.prepared = &prepareMaterial{parent: parent, root: root, fresh: c.Fresh, witness: c.Witness}
+	}
+	for i, m := range p.readiness.Members {
+		if err := vradmit.VerifySuccessorSupport(h.sch, st.d.RootEpoch+1, st.d.Intent.Network, h.tab, m, c.Certificate.Readiness[i].Commitments); err != nil {
+			return PreparePlan{}, err
+		}
+	}
+	return p, nil
 }
 
 func (s *Service) keepCertifiedView(st *intentState, p PreparePlan, k []handoffview.Readiness) (*viewState, error) {
@@ -173,7 +209,7 @@ func (s *Service) keepCertifiedView(st *intentState, p PreparePlan, k []handoffv
 	return vs, nil
 }
 
-const maxPrepareCompanionSize = 1 << 20 // the executor's limit on an inline Prepare companion
+const maxPrepareCompanionSize = storage.MaxCandidateBytes
 
 // RegistryPrepareStage extracts the certificate, support and proof from an executed registry Prepare.
 // Operator recovery companions have no registry certificate.

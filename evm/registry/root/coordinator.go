@@ -143,12 +143,13 @@ type Coordinator struct {
 	// the stage pull (GetStage): a (re)started root rebuilds its view state from its peers until one answers; while the current intent
 	// holds no complete certificate it pulls again from one peer at a time every PullInterval, the re-send path for messages its queue or
 	// buffer dropped
-	pmu      sync.Mutex
-	restored bool
-	pulling  bool
-	lastPull time.Time
-	pullNext int
-	now      func() time.Time
+	pmu         sync.Mutex
+	restored    bool
+	pulling     bool
+	lastPull    time.Time
+	pullNext    int
+	now         func() time.Time
+	preparePull preparePullState // guarded by pmu, independent retry clock for a committed Prepare
 
 	// the committed state and leader inputs the manager's VR paths read (the block store's, the executor's intents; replaced in tests)
 	opening func() (storage.VROpening, bool, error)
@@ -249,7 +250,7 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 		return out, total
 	}
 	cfg.Intents.MissingSource = func(r vrword.Word) { v.fetchSource(ctx, [32]byte(r)) }
-	v.update = v.vrCommitted
+	v.update = func() (vrschedule.Committed, error) { return v.vrCommitted(ctx) }
 	v.now = time.Now
 	// through the accessor at each call: the manager replaces its block store (recovery, an epoch switch)
 	v.opening = func() (storage.VROpening, bool, error) { return x.VRStore().CommittedVROpening() }
@@ -620,9 +621,10 @@ func (v *Coordinator) pullFrom(ctx context.Context, peers []peer.ID, intent [32]
 
 // vrCommitted is what the protocol learns from the committed root block: the derived intent, its committed view, a committed Prepare of its
 // attempt, the incumbents, K, the committed support table and schedule.
-func (v *Coordinator) vrCommitted() (vrschedule.Committed, error) {
+func (v *Coordinator) vrCommitted(ctx context.Context) (vrschedule.Committed, error) {
 	var c vrschedule.Committed
-	q, on, err := v.root.VRStore().CommittedVRQuery()
+	blocks := v.root.VRStore()
+	q, on, err := blocks.CommittedVRQuery()
 	if err != nil || !on {
 		return c, errors.Join(consensus.ErrVRHandoff, errors.New("no committed VR state"), err)
 	}
@@ -645,23 +647,28 @@ func (v *Coordinator) vrCommitted() (vrschedule.Committed, error) {
 	v.root.VRObserveSchedule(c.Schedule, q.Epoch) // the warning and the gauge, from the moment the committed schedule holds an entry this binary lacks
 	c.Table = s.Support
 	c.Request = s.Request
-	c.Progress, c.ProgressOK = v.root.VRStore().CommittedRootProgress()
+	c.Progress, c.ProgressOK = blocks.CommittedRootProgress()
 	c.Prepared = s.Backoff.Prepared
 	if c.Prepared && len(q.Control.FrozenParent) == 32 && q.LatestEVMOK && bytes.Equal(q.LatestEVMBlock, q.Control.FrozenParent) {
 		c.FrozenParent, c.FrozenRoot = [32]byte(q.Control.FrozenParent), q.LatestEVMRoot
 	}
-	if c.Prepared && v.root.VRStore().DerivedRules() {
+	var pullPrepare bool
+	if c.Prepared && blocks.DerivedRules() {
 		r, err := storage.DecodeOrderedHandoffRecord(q.Control.RecordBytes)
 		if err != nil || len(r.NextBodyID) != len(c.PreparedBody) {
 			return c, fmt.Errorf("%w: no body for the committed Prepare", consensus.ErrVRHandoff)
 		}
 		c.PreparedBody = [32]byte(r.NextBodyID)
-		if q.Control.Phase == "prepared" {
-			raw, err := v.root.VRStore().CommittedPrepareCompanion(q.Control.RecordBytes)
+		if q.Control.Phase == "prepared" && !storage.PrepareLapsed(q.Control, q.Round) {
+			raw, err := blocks.CommittedPrepareCompanion(q.Control.RecordBytes)
 			if err != nil {
 				return c, err
 			}
 			c.PreparedStage = vrschedule.RegistryPrepareStage(raw)
+			if len(raw) == 0 && c.FrozenParent != ([32]byte{}) && c.FrozenRoot != ([32]byte{}) {
+				c.PreparedStage = v.recoveredPrepare(q, c)
+				pullPrepare = c.PreparedStage == nil
+			}
 			if c.PreparedStage != nil && c.FrozenParent != ([32]byte{}) {
 				// Use the same proof-based derivation as Freeze replay. On restart
 				// the observer may have no output cached and the RPC may be down.
@@ -670,6 +677,9 @@ func (v *Coordinator) vrCommitted() (vrschedule.Committed, error) {
 		}
 	}
 	d, ok, err := v.cfg.Intents.Derive(q)
+	if pullPrepare && (!ok && err == nil || errors.Is(err, vrschedule.ErrUnavailable)) {
+		v.pullPreparedCompanion(ctx, q, c)
+	}
 	v.noteDerive(err)
 	if err != nil {
 		return c, err

@@ -252,9 +252,10 @@ func (f readerFunc) OpenOutput(_ context.Context, _, root [32]byte) (*vrhandoff.
 
 // stageOpener serves GetStage from a set of services by peer, failing for the peers it has none of.
 type stageOpener struct {
-	mu    sync.Mutex
-	peers map[peer.ID]*vrschedule.Service
-	asked []peer.ID
+	mu      sync.Mutex
+	peers   map[peer.ID]*vrschedule.Service
+	prepare map[peer.ID]func([]byte) ([]byte, error)
+	asked   []peer.ID
 }
 
 func (o *stageOpener) CreateStream(_ context.Context, to peer.ID, _ string) (vrschedule.Stream, error) {
@@ -267,6 +268,7 @@ func (o *stageOpener) CreateStream(_ context.Context, to peer.ID, _ string) (vrs
 	}
 	a, b := newPipe()
 	srv := vrschedule.NewServer(s, vrschedule.NewQueue(s, 0), func(peer.ID) bool { return true })
+	srv.WithPrepare(o.prepare[to])
 	go srv.Serve("self", b)
 	return a, nil
 }
