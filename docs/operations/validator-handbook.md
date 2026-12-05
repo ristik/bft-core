@@ -713,6 +713,8 @@ Use the 84-day rows for three times the 28-day volume. Add any still-retained pr
 
 With `root-node run --evidence-journal FILE`, set `--evidence-journal-budget-bytes` to the encoded-byte budget. If omitted, the limit is 1 GiB. At 80% usage the observer warns with the encoded space left and its estimated time to exhaustion at the latest observed growth rate. When it cannot calculate a rate yet, the warning says so. Provision the larger allocated-disk amount separately. The journal remembers refusals at capacity across restarts. The observer reports `budgetRefusals` and incomplete coverage, and `ubft evidence scan` includes the count from the journals it reads. Raising the cap restores recording capacity while the existing gap remains visible.
 
+Plan for full vote retention. For one four-week epoch, start with a 6 GiB encoded cap (`6442450944` bytes) and about 17 GiB of evidence disk per observer with four root validators. With 21 root validators, start with a 30 GiB cap (`32212254720` bytes) and about 85 GiB of evidence disk per observer. These rounded starting figures use the measured allocation ratio and the vote rates in the table. Include still-actionable earlier epochs and use the 84-day rows when provisioning a threefold margin.
+
 ### Native bridge
 
 **Bridge receipt limit.** The current public testnet enforces `bridge-receipt-limit-v2` (manifest `bridge_receipts.rule`) from genesis. Block producers and validators enforce a 4,083-byte limit on the entire canonical receipt when it contains a protected event from a vault or recovery emitter in the genesis table at `0xff000000000000000000000000000000000000e1`. Extra logs anywhere in the receipt count toward the limit. [Genesis activation](https://github.com/ristik/bft-core/pull/1391) · [Execution enforcement](https://github.com/ristik/ureth/pull/125)
@@ -906,6 +908,8 @@ A node stops at the start with `the stored activation package is refused` when i
 - **Shard node with a local key, or whose authority is lost:** `shard-node restore` refuses it. Follow the key replacement in [authority loss](h6/authority-loss.md), section 1, and for a lost authority container [Authority loss](#authority-loss) above.
 
 ### Recover from an archive gap above the catch-up limit
+
+The seed exporter's archive index is trusted local operator data. Hand edits can advertise unavailable history. Seed consumers authenticate the checkpoint, and archive peers need the stored record bytes to serve them. See [Sync from a seed](sync-seed.md).
 
 For a voting validator, stop the old shard process and preserve its signing authority and durable signing state. Run `ubft shard-node restore` with full archive replay from genesis into fresh BFT and execution paths. Use a current UC/TR and trust BodyID from the approved pin process. Keep signing fenced until verified replay and the normal readiness checks have succeeded. If the archive or independent pin is unavailable, keep the shard fenced. If the authority is lost, follow the authority-loss procedure before resuming signing. [Full archive restore](../single-epoch-archive-restore.md) · [Approved restore pins](bootstrap-trust-pin.md) · [Authority loss](#authority-loss)
 

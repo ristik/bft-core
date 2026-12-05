@@ -25,8 +25,8 @@ func TestProductionInstalledParentResolvesAcrossTimeoutsAndReopen(t *testing.T) 
 	require.NoError(t, err)
 	s, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	f.addSuccessorBlock(t, s, 7, anchorEpoch)
-	for round := uint64(8); round <= 10; round++ {
+	f.addSuccessorBlock(t, s, h.genesis.Start, anchorEpoch)
+	for round := h.genesis.Start + 1; round <= h.genesis.Start+3; round++ {
 		f.addSuccessorBlock(t, s, round, nil)
 	}
 
@@ -52,7 +52,7 @@ func TestProductionInstalledParentResolvesAcrossTimeoutsAndReopen(t *testing.T) 
 			RootBodyID: body, Version: fxVersion, ParentID: parentID, PrevUCDigest: snap.parent.ucDigest, Purpose: PurposeExecute}, snap)
 	}
 
-	installed := mustBlock(t, s, 10).ShardState.States[f.shard]
+	installed := mustBlock(t, s, h.genesis.Start+3).ShardState.States[f.shard]
 	require.NotEqual(t, installed.TR.Epoch, installed.IR.Epoch, "installed, acknowledgement pending")
 	var keys [][]byte
 	for repeats := 0; repeats <= 4; repeats++ {
@@ -89,7 +89,7 @@ func TestProductionInstalledParentResolvesAcrossTimeoutsAndReopen(t *testing.T) 
 	require.NoError(t, err)
 	reopened, err := New(crypto.SHA256, f.store.storage, f.orch, logger.New(t), GenesisPins{}, ProfileHandoff)
 	require.NoError(t, err)
-	again, err := resolve(mustBlock(t, reopened, 10).ShardState.States[f.shard], NewRequestViewCache())
+	again, err := resolve(mustBlock(t, reopened, h.genesis.Start+3).ShardState.States[f.shard], NewRequestViewCache())
 	require.NoError(t, err)
 	require.Equal(t, before.ViewKey(), again.ViewKey())
 	require.Equal(t, before.ExpectedTR(), again.ExpectedTR())

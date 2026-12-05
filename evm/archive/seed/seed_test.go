@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,12 +17,14 @@ import (
 	"testing"
 	"time"
 
-	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	gethtypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/evm/archive"
 
 	"github.com/unicitynetwork/bft-core/core/rootchain/testutils/ucfixture"
 )
@@ -625,33 +628,37 @@ func TestScanArchiveTipSkipsAMalformedNewerRecord(t *testing.T) {
 	var uc types.UnicityCertificate
 	require.NoError(t, types.Cbor.Unmarshal(f.files[TipUCFile], &uc))
 	dir := filepath.Join(t.TempDir(), "archive")
-	st, err := archive.Open(dir)
+	st, err := archive.OpenWithCoverage(dir, evmarchive.Coverage())
 	require.NoError(t, err)
-	put := func(header string, u types.UnicityCertificate, tr []byte) archive.Request {
+	put := func(height int64, u types.UnicityCertificate, tr []byte) archive.Request {
+		header := &gethtypes.Header{Number: big.NewInt(height), Difficulty: new(big.Int)}
+		headerRaw, err := rlp.EncodeToBytes(header)
+		require.NoError(t, err)
+		ir := *u.InputRecord
+		ir.BlockHash = header.Hash().Bytes()
+		u.InputRecord = &ir
 		raw, err := types.Cbor.Marshal(&u)
 		require.NoError(t, err)
-		rec := &archive.Record{Header: []byte(header), Body: []byte("b"), CanonicalRootInput: []byte("i"), OriginalUC: []byte("o"), OriginalTR: []byte("o"),
+		rec := &archive.Record{Header: headerRaw, Body: []byte("b"), CanonicalRootInput: []byte("i"), OriginalUC: []byte("o"), OriginalTR: []byte("o"),
 			ResultingUC: raw, ResultingTR: tr, Companion: []byte("c")}
-		var shard types.ShardID
-		require.NoError(t, shard.UnmarshalText([]byte("0x010203040580")))
-		q := archive.Request{Context: archive.Context{NetworkID: 1, PartitionID: 2, ShardID: shard, ShardEpoch: 4, RootEpoch: 5, ExecutionIdentity: []byte("identity-v1")}}
+		q := archive.Request{Context: archive.Context{NetworkID: uc.UnicitySeal.NetworkID, PartitionID: uc.GetPartitionID(), ShardID: uc.GetShardID(),
+			ShardEpoch: 4, RootEpoch: 5, ExecutionIdentity: []byte("identity-v1")}, BlockHash: header.Hash()}
 		q.Context.FullShardConfHash[0] = 6
 		q.Context.RegistryAddress[0] = 7
 		q.Context.RegistryCodeHash[0] = 8
 		q.Context.GenesisCommitment[0] = 9
 		q.Context.EVMGenesisHash[0] = 10
-		copy(q.BlockHash[:], ethcrypto.Keccak256(rec.Header))
 		require.NoError(t, st.Put(q, rec))
 		return q
 	}
-	good := put(string([]byte{0xc1, 0x80}), uc, f.files[TipTRFile])
+	good := put(1, uc, f.files[TipTRFile])
 	// a NEWER root round whose certificate has no unicity tree certificate: it must not win, and must not break the scan
 	bad := uc
 	seal := *uc.UnicitySeal
 	seal.RootChainRoundNumber += 100
 	bad.UnicitySeal = &seal
 	bad.UnicityTreeCertificate = nil
-	put(string([]byte{0xc2, 0x80, 0x01}), bad, f.files[TipTRFile])
+	put(2, bad, f.files[TipTRFile])
 	// ... nor one whose TR does not match its UC
 	wrongTR := uc
 	seal2 := *uc.UnicitySeal
@@ -663,7 +670,7 @@ func TestScanArchiveTipSkipsAMalformedNewerRecord(t *testing.T) {
 	otherTRRaw, err := types.Cbor.Marshal(&otherTR)
 	require.NoError(t, err)
 	require.NotEqual(t, f.files[TipTRFile], otherTRRaw)
-	put(string([]byte{0xc2, 0x80, 0x02}), wrongTR, otherTRRaw)
+	put(3, wrongTR, otherTRRaw)
 	tip, err := ScanArchiveTip(dir)
 	require.NoError(t, err)
 	require.Equal(t, good.BlockHash, tip.Request.BlockHash)

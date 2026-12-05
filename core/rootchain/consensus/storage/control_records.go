@@ -166,10 +166,6 @@ const (
 	PrepareActivationFloorRounds  = PrepareFreezeLapseRounds + HandoffActivationMarginRounds
 )
 
-// prepareActivationFloor is PrepareActivationFloorRounds; it is a variable only so that the storage tests, whose compressed timelines
-// activate within a few rounds of the Prepare, can lower it. Production never changes it.
-var prepareActivationFloor uint64 = PrepareActivationFloorRounds
-
 // PrepareLapsed reports whether a prepared control state's freeze has lapsed at the given block round: no Freeze followed within
 // PrepareFreezeLapseRounds of the Prepare.
 //
@@ -190,9 +186,9 @@ func PrepareLapsed(c *handoffstate.ControlState, round uint64) bool {
 // arithmetic once the Freeze/Commit expiry rule is selected for this Prepare (bft-core#1398, astra r4).
 func prepareBelowActivationFloor(r handoffstate.OrderedHandoffRecord, ruleSelected bool) bool {
 	if !ruleSelected {
-		return r.ActivationRound < r.OrderedRound+prepareActivationFloor
+		return r.ActivationRound < r.OrderedRound+PrepareActivationFloorRounds
 	}
-	return r.ActivationRound-r.OrderedRound < prepareActivationFloor
+	return r.ActivationRound-r.OrderedRound < PrepareActivationFloorRounds
 }
 
 // PrepareMayFollowLapse reports whether a fresh Prepare (next attempt) may be ordered over a lapsed Prepare at this round.

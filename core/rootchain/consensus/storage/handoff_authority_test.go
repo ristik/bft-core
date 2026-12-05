@@ -49,8 +49,8 @@ func newAuthorizedFixture(t *testing.T) authorizedFixture {
 	members := trust.WeightSet{{StakingID: "next-stake", NodeID: tb.RootNodes[0].NodeID, ConsensusKey: tb.RootNodes[0].SigKey, Weight: 1}}
 	operator, err := handoffstate.D4OperatorCandidateDigest(members)
 	require.NoError(t, err)
-	body := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 2, EarliestActivation: 7, Members: members, RootThreshold: 1,
-		StateSummary: bytes.Repeat([]byte{3}, 32), ChangeRecordHash: handoffstate.D4CandidateContextHash(5, predecessor, 0, operator[:], 7), PredecessorHash: link}
+	body := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 2, EarliestActivation: profileActivationRound, Members: members, RootThreshold: 1,
+		StateSummary: bytes.Repeat([]byte{3}, 32), ChangeRecordHash: handoffstate.D4CandidateContextHash(5, predecessor, 0, operator[:], profileActivationRound), PredecessorHash: link}
 	require.NoError(t, body.Validate())
 	id := body.Identity()
 	frozen := handoffstate.D4FrozenID(id[:], body.StateSummary, bytes.Repeat([]byte{5}, 32), operator[:], 0, predecessor)
@@ -77,7 +77,7 @@ func (f authorizedFixture) record(kind string, round, attempt uint64) handoffsta
 		frozen = f.frozen
 	}
 	return handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Attempt: attempt, OrderedRound: round,
-		ActivationRound: 7, PredecessorBodyID: f.predecessor, NextBodyID: id[:], FrozenID: frozen,
+		ActivationRound: profileActivationRound, PredecessorBodyID: f.predecessor, NextBodyID: id[:], FrozenID: frozen,
 		SuccessorTRHash: tr, Kind: kind}
 }
 
@@ -125,7 +125,7 @@ func TestAuthorizedFirstV2HandoffDerivesEpochGenesis(t *testing.T) {
 		ControlDigest: h.ShardState.Control.Digest(), Epoch: 1, OrderRound: 4, CommitSealRound: 4}
 	g, err := handoffmodel.DeriveEpochGenesis(v, f.body)
 	require.NoError(t, err)
-	require.EqualValues(t, 7, g.Start)
+	require.Equal(t, commit.ActivationRound, g.Start)
 	require.EqualValues(t, 2, g.Epoch)
 	bad := f.body
 	bad.PredecessorHash = bytes.Clone(f.predecessor)
@@ -168,7 +168,7 @@ func TestConfigureHandoffAuthorityRequiresAuthenticCurrentBase(t *testing.T) {
 func TestVerifiedV2AuthorityUsesBodyIDForNextFreeze(t *testing.T) {
 	f := newAuthorizedFixture(t)
 	priorID := f.body.Identity()
-	prior := trusthistorystore.Record{Epoch: 2, Start: 7, V2: &f.body, BodyID: priorID}
+	prior := trusthistorystore.Record{Epoch: 2, Start: f.body.EarliestActivation, V2: &f.body, BodyID: priorID}
 	projected, err := trustactivation.Project(prior)
 	require.NoError(t, err)
 	require.NoError(t, f.store.ConfigureHandoffV2Authority(projected, prior))
@@ -176,14 +176,16 @@ func TestVerifiedV2AuthorityUsesBodyIDForNextFreeze(t *testing.T) {
 
 	candidate := bytes.Repeat([]byte{7}, 32)
 	parent := bytes.Repeat([]byte{8}, 32)
-	next := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 3, EarliestActivation: 12,
+	prepareRound := prior.Start + 1
+	activation := prepareRound + PrepareActivationFloorRounds
+	next := trust.TrustBaseBodyV2{Version: 2, NetworkID: 5, Epoch: 3, EarliestActivation: activation,
 		Members: f.body.Members, RootThreshold: f.body.RootThreshold,
 		StateSummary: bytes.Repeat([]byte{6}, 32), PredecessorHash: priorID[:],
-		ChangeRecordHash: handoffstate.D4CandidateContextHash(5, priorID[:], 0, candidate, 12)}
+		ChangeRecordHash: handoffstate.D4CandidateContextHash(5, priorID[:], 0, candidate, activation)}
 	require.NoError(t, next.Validate())
 	nextID := next.Identity()
-	r := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 2, Attempt: 0, Kind: "freeze", OrderedRound: 9,
-		ActivationRound: 12, PredecessorBodyID: priorID[:], NextBodyID: nextID[:],
+	r := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 2, Attempt: 0, Kind: "freeze", OrderedRound: prepareRound + 1,
+		ActivationRound: activation, PredecessorBodyID: priorID[:], NextBodyID: nextID[:],
 		FrozenID:        handoffstate.D4FrozenID(nextID[:], next.StateSummary, parent, candidate, 0, priorID[:]),
 		SuccessorTRHash: make([]byte, 32)}
 	message, err := EndorsementBytes(r)
@@ -287,7 +289,7 @@ func TestHandoffAuthorizationRejectsUnauthorizedCommit(t *testing.T) {
 		change func(*authorizedFixture)
 	}{
 		{"wrong body identity", nil},
-		{"body activation after record", func(f *authorizedFixture) { f.body.EarliestActivation = 8 }},
+		{"body activation after record", func(f *authorizedFixture) { f.body.EarliestActivation = profileActivationRound + 1 }},
 		{"wrong body epoch", func(f *authorizedFixture) { f.body.Epoch = 3 }},
 		{"wrong body network", func(f *authorizedFixture) { f.body.NetworkID = 6 }},
 	} {
@@ -353,7 +355,9 @@ func TestHandoffAuthorizationRejectsUnauthorizedCommit(t *testing.T) {
 			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: 3, Epoch: 1, CurrentRootHash: parent.RootHash}}}
 		_, err = f.store.Add(skipped, nil)
 		require.ErrorIs(t, err, ErrHandoffRecord)
-		prepared := addProfileBlock(t, f.store, 4, [][]byte{f.record("prepare", 4, 1).Bytes()})
+		retry := f.record("prepare", 4, 1)
+		retry.ActivationRound = retry.OrderedRound + PrepareActivationFloorRounds
+		prepared := addProfileBlock(t, f.store, 4, [][]byte{retry.Bytes()})
 		require.Equal(t, "prepared", prepared.ShardState.Control.Phase)
 		require.Equal(t, uint64(1), prepared.ShardState.Control.Attempt)
 	})
