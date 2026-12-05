@@ -637,11 +637,19 @@ func TestReadyRotatesAmongRequests(t *testing.T) {
 		require.Len(t, got, 1)
 		order = append(order, got[0].ID)
 	}
-	require.Equal(t, []uint64{1, 2, 3, 4, 1, 2, 3, 4}, order)
-	all := svc.Ready(p, 10)
-	for i := 1; i < len(all); i++ {
-		require.Less(t, all[i-1].ID, all[i].ID, "ascending by (id, generation), the order a payload accepts")
+	// waitReady polls Ready while the requests become ready, so where the rotation starts depends on timing; its order does not.
+	first := order[0]
+	require.Contains(t, []uint64{1, 2, 3, 4}, first)
+	for i, id := range order {
+		require.Equal(t, (first-1+uint64(i))%4+1, id, "proposal %d serves the next request in turn: %v", i, order)
 	}
+	// When all fit, every request is served once. The order is the rotation's: the proposer inserts each control in key order.
+	all := svc.Ready(p, 10)
+	ids := make([]uint64, 0, len(all))
+	for _, r := range all {
+		ids = append(ids, r.ID)
+	}
+	require.ElementsMatch(t, []uint64{1, 2, 3, 4}, ids)
 }
 
 // Two roots (a leader rotation) discover the same requests from the same log, each with its own file.
