@@ -252,6 +252,31 @@ func TestStoredReaderPreservesIOErrors(t *testing.T) {
 	require.ErrorIs(t, RebuildCoverage(dir), syscall.ELOOP)
 }
 
+func TestCoverageRebuildSkipsDirectoriesAtPackedRecordPaths(t *testing.T) {
+	dir := t.TempDir()
+	base, _ := fixture()
+	one, r1 := coverageFixture(t, 1, base.Context.EVMGenesisHash)
+	two, r2 := coverageFixture(t, 2, one.BlockHash)
+	three, r3 := coverageFixture(t, 3, two.BlockHash)
+	writePackedCoverageFixture(t, dir, one, r1)
+	writePackedCoverageFixture(t, dir, two, r2)
+	name, err := location(three, HasReceiptList(r3))
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(packedPath(dir, name), 0700))
+	_, _, err = ReadStored(dir, filepath.Join(recordDir, shardOf(name), name))
+	require.ErrorIs(t, err, ErrCorrupt)
+	require.NoError(t, RebuildCoverage(dir))
+	requireIndexedTip(t, dir, two, 0)
+
+	name, err = location(one, HasReceiptList(r1))
+	require.NoError(t, err)
+	path := packedPath(dir, name)
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Mkdir(path, 0700))
+	require.NoError(t, RebuildCoverage(dir))
+	requireIndexedTip(t, dir, two, 1)
+}
+
 // ARCHIVE_COVERAGE_INDEX_ROWS profiles indexed lookup at mainnet scale without
 // materializing millions of record bodies. Only its tip and sampled parent are physical. The ordinary regression above creates
 // actual archive files and rebuilds the index from them.

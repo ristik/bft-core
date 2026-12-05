@@ -423,6 +423,13 @@ func readPackedManifest(path string) ([]byte, error) {
 		return nil, recordReadError(err)
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, recordReadError(err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, ErrCorrupt
+	}
 	head := make([]byte, len(packedMagic)+4)
 	if _, err := io.ReadFull(f, head); err != nil {
 		return nil, recordReadError(err)
