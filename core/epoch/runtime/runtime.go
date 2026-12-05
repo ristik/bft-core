@@ -95,15 +95,25 @@ type Runtime struct {
 	memberCeiling int
 	mu            sync.Mutex // serialises activation and recovery
 	// fence, when set (SetFence), refuses installing an epoch of a rule this binary lacks (design 7.4); guarded by mu.
-	fence             func(epoch uint64, schedule []rules.Activation) error
-	journal           *q3install.Journal
-	hist              atomic.Pointer[q3format.History]
-	snap              atomic.Pointer[Snapshot] // the installer's provisional snapshot: private until its epoch is journaled complete
-	active            atomic.Pointer[Snapshot] // the published active context: the provisional one once its epoch is complete
-	parts             atomic.Pointer[Participants]
-	completed         sync.Map // epoch -> struct{}: journaled complete in this process
+	fence     func(epoch uint64, schedule []rules.Activation) error
+	journal   *q3install.Journal
+	hist      atomic.Pointer[q3format.History]
+	snap      atomic.Pointer[Snapshot] // the installer's provisional snapshot: private until its epoch is journaled complete
+	active    atomic.Pointer[Snapshot] // the published active context: the provisional one once its epoch is complete
+	parts     atomic.Pointer[Participants]
+	completed sync.Map // epoch -> struct{}: journaled complete in this process
+	// aside is the staged activation this process does not install because the root sink refuses its bundle, until another bundle of the same
+	// record replaces it; nil when there is none.
+	aside             atomic.Pointer[setAside]
 	publicationMu     sync.Mutex
 	activationChanged chan struct{}
+}
+
+// setAside names a staged activation whose bundle the root sink refuses.
+type setAside struct {
+	id    [32]byte // the journal's identity of the record and the bundle
+	epoch uint64
+	cause error
 }
 
 // ErrNotAttached is returned when an activation or recovery is asked before the participants were attached.
@@ -117,7 +127,7 @@ func New(cfg Config) (*Runtime, error) {
 		return nil, q3install.ErrComponents
 	}
 	r := &Runtime{memberCeiling: cfg.MemberCeiling, activationChanged: make(chan struct{})}
-	j, err := q3install.Open(q3install.Config{DB: cfg.DB, Bundles: r.verify, Components: map[q3install.Step]q3install.Component{
+	j, err := q3install.Open(q3install.Config{DB: cfg.DB, Bundles: r.verify, Unusable: r.unusable, Components: map[q3install.Step]q3install.Component{
 		q3install.StepRoot:      &rootComponent{r: r},
 		q3install.StepSafety:    &consumerComponent{r: r, name: "safety", pick: func(p *Participants) Consumer { return p.Safety }},
 		q3install.StepShard:     &consumerComponent{r: r, name: "shard", pick: func(p *Participants) Consumer { return p.Shard }},
@@ -314,6 +324,7 @@ func (r *Runtime) adopt(env q3format.Envelope) error {
 			return err
 		}
 		if r.hist.CompareAndSwap(cur, next) {
+			r.aside.Store(nil) // whatever was set aside has been replaced: only one activation is unfinished, and this one is it
 			return nil
 		}
 	}
@@ -334,6 +345,51 @@ func (r *Runtime) resolve(a q3install.Activation) (q3format.Entry, handoff.OldCo
 	}
 	p, err := activatingProof(env)
 	return e, p, b, err
+}
+
+// unusable is the journal's question whether a staged activation, no step of which is finished, carries a bundle the root sink refuses
+// (RootChecker). Such a bundle was stored by a version that checked less before it stored. The committed record and the history say nothing
+// about what is wrong with it, so another bundle of the same record can be good. The activation is then set aside: the history ends before it, as
+// if it had never been staged, and the process goes on in the epoch before. A sink that already holds the epoch keeps the activation, and so does
+// a check that failed because its context ended.
+func (r *Runtime) unusable(ctx context.Context, a q3install.Activation) bool {
+	if s := r.aside.Load(); s != nil && s.id == a.ID {
+		return true
+	}
+	p := r.parts.Load()
+	if p == nil {
+		return false
+	}
+	checker, ok := p.Root.(RootChecker)
+	if !ok {
+		return false
+	}
+	e, proof, b, err := r.resolve(a)
+	if err != nil {
+		return false
+	}
+	cause := checker.CheckVerifiedEpoch(e, proof, b.Snapshot, b.Candidate)
+	if cause == nil || ctx.Err() != nil || p.Root.HoldsVerifiedEpoch(e) == nil {
+		return false
+	}
+	r.aside.Store(&setAside{id: a.ID, epoch: a.Claim.Epoch, cause: cause})
+	r.hist.Store(r.History().Before(a.Claim.Epoch))
+	return true
+}
+
+// SetAside is the staged activation this process did not install because its bundle is refused, and why. An activation of the same record with a
+// verified bundle replaces it. The epoch is 0 when there is none.
+func (r *Runtime) SetAside() (epoch uint64, cause error) {
+	if s := r.aside.Load(); s != nil {
+		return s.epoch, s.cause
+	}
+	return 0, nil
+}
+
+// refused reports whether a staged activation is the one set aside: it is neither served nor reported.
+func (r *Runtime) refused(a q3install.Activation) bool {
+	s := r.aside.Load()
+	return s != nil && s.id == a.ID
 }
 
 // RootChecker is implemented by a root sink that can run its install checks of a bundle without installing anything
@@ -412,11 +468,16 @@ func (r *Runtime) Activate(ctx context.Context, b Bundle) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	claim := env.Links[len(env.Links)-1].Claim
-	// the fence of the checkpoint the bundle carries, after its authentication and before the journal stages (or retains) anything
-	if f, ok := r.parts.Load().Root.(RootFencer); ok {
+	// a root sink that can check a bundle does so before the journal stages (or retains) anything: a staged bundle is what every restart installs
+	root := r.parts.Load().Root
+	_, checks := root.(RootChecker)
+	f, fences := root.(RootFencer)
+	if checks || fences {
 		if err := r.Authenticate(b); err != nil {
 			return err
 		}
+	}
+	if fences { // the fence of the checkpoint the bundle carries, after its authentication
 		if err := f.FenceEpoch(claim.Epoch, b.Snapshot); err != nil {
 			return err
 		}
@@ -536,8 +597,10 @@ func (r *Runtime) Recover(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, a := range staged { // Recover finished or checked every one of them against every store
-		r.complete(a.Claim.Epoch)
+	for _, a := range staged { // Recover finished or checked every one of them against every store, except one it set aside
+		if !r.refused(a) {
+			r.complete(a.Claim.Epoch)
+		}
 	}
 	return nil
 }

@@ -302,6 +302,17 @@ func (h *History) extend(e Entry) *History {
 	return &History{network: h.network, genesis: h.genesis, entries: append(entries, e), utbGenesis: h.utbGenesis, tail: new(atomic.Bool)}
 }
 
+// Before is the history of the epochs below the given one, which must be above the first. It shares the verified entries and leaves h untouched.
+func (h *History) Before(epoch uint64) *History {
+	n := 0
+	for n < len(h.entries) && h.entries[n].epoch < epoch {
+		n++
+	}
+	out := *h
+	out.entries, out.tail = h.entries[:n:n], new(atomic.Bool)
+	return &out
+}
+
 // Evidence is the frozen-state input the committed record binds: the pre-freeze summary, the frozen EVM parent and the
 // candidate digest.
 type Evidence struct {

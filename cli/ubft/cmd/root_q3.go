@@ -52,6 +52,14 @@ func attachRootQ3(ctx context.Context, rt *q3active.Runtime, cm *consensus.Conse
 	return nil
 }
 
+// warnSetAside tells the operator that the recovery left out a stored activation because its bundle is refused: the node runs in the epoch before it
+// until it gets another bundle of the same activation.
+func warnSetAside(log *slog.Logger, rt *q3active.Runtime) {
+	if epoch, cause := rt.SetAside(); epoch != 0 {
+		log.Warn("the stored activation is unusable and is not installed, another copy of it replaces it", "epoch", epoch, "error", cause)
+	}
+}
+
 // q3BundleProvider serves the activation bundle of a successor epoch from this node's own committed old tip, or as the journal staged it.
 type q3BundleProvider struct {
 	cm *consensus.ConsensusManager

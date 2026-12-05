@@ -48,7 +48,7 @@ func (r *Runtime) ActivationRecord(epoch uint64) (ActivationRecord, error) {
 		return out, err
 	}
 	for _, a := range staged {
-		if a.Claim.Epoch != epoch {
+		if a.Claim.Epoch != epoch || r.refused(a) {
 			continue
 		}
 		_, env, err := DecodeBundle(a.Bundle)

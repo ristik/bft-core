@@ -1383,6 +1383,25 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			refreshArchivePolicy()
 			return nil
 		}
+		// authenticateTerminal verifies the terminal certificate of a handoff and stores nothing. The certificate belongs to the epoch this handoff
+		// ends, whose configuration is the one the verified snapshot carries (checked against the followed assignment), not the genesis
+		// configuration. The store stays bound to the genesis origin; the per-epoch resolver adds the certificate's own shard epoch to the installed
+		// set (the store's other durable state sits at other epochs) and refuses a conflict with an installed configuration.
+		authenticateTerminal := func(ctx context.Context, verified handoffdelivery.Verified) (configuredprogress.Context, rootinput.VerifiedObservationV2, error) {
+			terminalCtx, err := configuredprogress.TerminalContext(journalCtx, verified.Shard.ShardConfHash, verified.Shard.TR.Epoch)
+			if err != nil {
+				return terminalCtx, rootinput.VerifiedObservationV2{}, fmt.Errorf("handoff terminal certificate context: %w", err)
+			}
+			if q3rt != nil { // from the verified history, not from what the journal has admitted
+				terminalCtx.Observation.TrustBases = q3Trust.Verified()
+				terminalCtx.Record.TrustBases = q3Trust.Verified()
+			}
+			terminal, err := rootinput.AuthenticateObservationV2(ctx, terminalCtx.Observation, verified.Shard.UC, verified.Shard.TR)
+			if err != nil {
+				return terminalCtx, terminal, fmt.Errorf("authenticating handoff terminal certificate: %w", err)
+			}
+			return terminalCtx, terminal, nil
+		}
 		restoringHandoffHistory := flags.TrustHistoryProfile2
 		var restoredHandoffTerminals []handoffTerminalCertificate
 		if flags.TrustHistoryProfile2 && q3rt == nil {
@@ -1393,21 +1412,20 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 			handoffFollower = &shardnode.HandoffFollower{Host: peer, History: historicalTrust, Partition: shardConf.PartitionID, Shard: shardConf.ShardID,
 				ConfHash: confHash, AnchorEpoch: trustBases[0].GetEpoch(), Directory: flags.ExecutionJournal + ".handoffs", CurrentRoots: currentRoots,
 				ArchiveReplicas: archiveReplicas[:],
+				Check: func(ctx context.Context, bundle handoffdelivery.Bundle, verified handoffdelivery.Verified) error {
+					if err := checkTerminalCertificate(bundle, verified); err != nil {
+						return err
+					}
+					_, _, err := authenticateTerminal(ctx, verified)
+					return err
+				},
 				OnInstalled: func(ctx context.Context, bundle handoffdelivery.Bundle, verified handoffdelivery.Verified) error {
 					if err := checkTerminalCertificate(bundle, verified); err != nil {
 						return err
 					}
-					// The terminal certificate belongs to the epoch this handoff ends, whose configuration is the one the
-					// verified snapshot carries (checked against the followed assignment), not the genesis configuration. The store
-					// stays bound to the genesis origin; the per-epoch resolver adds the certificate's own shard epoch to the installed set
-					// (the store's other durable state sits at other epochs) and refuses a conflict with an installed configuration.
-					terminalCtx, err := configuredprogress.TerminalContext(journalCtx, verified.Shard.ShardConfHash, verified.Shard.TR.Epoch)
+					terminalCtx, terminal, err := authenticateTerminal(ctx, verified)
 					if err != nil {
-						return fmt.Errorf("handoff terminal certificate context: %w", err)
-					}
-					terminal, err := rootinput.AuthenticateObservationV2(ctx, terminalCtx.Observation, verified.Shard.UC, verified.Shard.TR)
-					if err != nil {
-						return fmt.Errorf("authenticating handoff terminal certificate: %w", err)
+						return err
 					}
 					if restoringHandoffHistory {
 						uc := *verified.Shard.UC
@@ -1501,17 +1519,14 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				Partition: shardConf.PartitionID, Shard: shardConf.ShardID, AnchorEpoch: trustBases[0].GetEpoch(), AnchorConf: confHash,
 				Trust:   q3Trust.Verified().GetByEpoch,
 				Signing: q3rt.Signing,
+				CheckTerminal: func(ctx context.Context, verified handoffdelivery.Verified) error {
+					_, _, err := authenticateTerminal(ctx, verified)
+					return err
+				},
 				Terminal: func(ctx context.Context, verified handoffdelivery.Verified) error {
-					terminalCtx, err := configuredprogress.TerminalContext(journalCtx, verified.Shard.ShardConfHash, verified.Shard.TR.Epoch)
+					terminalCtx, terminal, err := authenticateTerminal(ctx, verified)
 					if err != nil {
-						return fmt.Errorf("handoff terminal certificate context: %w", err)
-					}
-					// the terminal certificate belongs to the epoch this handoff ends: verified from the history, not from what the journal has admitted
-					terminalCtx.Observation.TrustBases = q3Trust.Verified()
-					terminalCtx.Record.TrustBases = q3Trust.Verified()
-					terminal, err := rootinput.AuthenticateObservationV2(ctx, terminalCtx.Observation, verified.Shard.UC, verified.Shard.TR)
-					if err != nil {
-						return fmt.Errorf("authenticating handoff terminal certificate: %w", err)
+						return err
 					}
 					if restoringHandoffHistory {
 						uc, tr := *verified.Shard.UC, *verified.Shard.TR
@@ -1557,7 +1572,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				},
 			}
 			apply := installer.Apply
-			sink := &shardQ3Sink{verify: apply, holds: func(epoch uint64) bool {
+			sink := &shardQ3Sink{check: installer.Check, verify: apply, holds: func(epoch uint64) bool {
 				current, ok := q3Trust.CurrentRootEpoch()
 				return ok && current >= epoch
 			}}
@@ -1588,6 +1603,7 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				if err := q3rt.Recover(ctx); err != nil {
 					return fmt.Errorf("q3 runtime recovery: %w", err)
 				}
+				warnSetAside(flags.observe.Logger(), q3rt)
 				if !flags.Restore {
 					restoringHandoffHistory = false
 				}

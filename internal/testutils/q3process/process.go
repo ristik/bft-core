@@ -4,14 +4,17 @@
 package q3process
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/install"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -55,6 +58,27 @@ func (f *Root) HoldsVerifiedEpoch(e q3format.Entry) error {
 	}
 	return nil
 }
+
+// StoreStage writes a bundle into the journal db as a process that stores it and dies before the first install step: no check but the record's identity.
+func StoreStage(t *testing.T, db keyvaluedb.KeyValueDB, claim q3format.Claim, b q3active.Bundle) {
+	t.Helper()
+	raw, err := q3active.EncodeBundle(b)
+	require.NoError(t, err)
+	components := map[q3install.Step]q3install.Component{}
+	for _, s := range q3install.Steps {
+		components[s] = diesAtInstall{}
+	}
+	j, err := q3install.Open(q3install.Config{DB: db, Components: components, Bundles: func([]byte, q3format.Claim) error { return nil }})
+	require.NoError(t, err)
+	require.ErrorIs(t, j.Install(context.Background(), claim, raw), errDied)
+}
+
+var errDied = errors.New("the process died")
+
+type diesAtInstall struct{}
+
+func (diesAtInstall) Install(context.Context, q3install.Activation) error { return errDied }
+func (diesAtInstall) Verify(context.Context, q3install.Activation) error  { return errDied }
 
 // Consumer is a safety module, shard lookup or authority: bound to whatever runtime it is told.
 type Consumer struct {

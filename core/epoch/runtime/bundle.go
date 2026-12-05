@@ -87,7 +87,7 @@ func (r *Runtime) StagedBundle(epoch uint64) (b Bundle, ok bool, err error) {
 		return Bundle{}, false, err
 	}
 	for _, a := range staged {
-		if a.Claim.Epoch != epoch {
+		if a.Claim.Epoch != epoch || r.refused(a) {
 			continue
 		}
 		b, _, err := DecodeBundle(a.Bundle)
@@ -100,7 +100,7 @@ func (r *Runtime) StagedBundle(epoch uint64) (b Bundle, ok bool, err error) {
 // work whatever the history's length, and no journal lock held, so an untrusted reader cannot contend with activation or recovery.
 func (r *Runtime) StagedBundleAt(ctx context.Context, epoch uint64) (b Bundle, ok bool, err error) {
 	a, ok, err := r.journal.StagedEpoch(ctx, epoch)
-	if err != nil || !ok {
+	if err != nil || !ok || r.refused(a) {
 		return Bundle{}, false, err
 	}
 	b, _, err = DecodeBundle(a.Bundle)
@@ -114,7 +114,7 @@ func (r *Runtime) StagedBundleAt(ctx context.Context, epoch uint64) (b Bundle, o
 // activation the journal already holds is returned as the journal staged it. Nothing the caller passes is trusted: a link the history does
 // not authenticate is an error.
 func (r *Runtime) BundleFor(l q3format.Link, head *abdrc.CommittedBlock, candidate []byte) (Bundle, error) {
-	if a, ok, err := r.journal.StagedEpoch(context.Background(), l.Body.Epoch); err != nil || ok { // one indexed read, never a journal scan
+	if a, ok, err := r.journal.StagedEpoch(context.Background(), l.Body.Epoch); err != nil || ok && !r.refused(a) { // one indexed read, never a journal scan
 		if err != nil {
 			return Bundle{}, err
 		}
