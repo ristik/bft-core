@@ -87,6 +87,13 @@ type MemberConfig struct {
 	EVMNodeID string
 	// Stage stages a verified candidate for the pre-connection and the in-process switch; its error is logged, never fatal.
 	Stage func(Staged) error
+	// ShardDuty, asked with the EVM node ID the intent names before every possession proof and readiness of a successor member (a saved one
+	// that is re-offered included), says why the paired shard node cannot vote, or that nothing shows that it can; the member then gives
+	// neither. A full shard node that is only down is no reason: the certified miss at the cutoff would cost an honest incumbent its next seat.
+	// The successor's weight counts from the activation on, so a node whose shard node only follows must not declare itself. Withholding the
+	// proof, and not only the readiness, lets the result expire with a certified miss, so the next election does without this member. It is not
+	// asked for an incumbent's separate support of a rule, which adds no weight. Nil asks nobody (tests); root-node run always sets it.
+	ShardDuty func(evmNodeID string) error
 	// Hold, when set and true, makes the member hold back its readiness (the possession proof goes out): a development test hook that lets a
 	// lane restart a member between its proof and its readiness. Production nodes leave it nil.
 	Hold func() bool
@@ -385,14 +392,19 @@ type stateToken struct {
 	st       *intentState
 	view     uint64
 	basisVer uint64
+	body     [32]byte
 }
 
 func (s *Service) tokenLocked() stateToken {
-	return stateToken{st: s.cur, view: s.cur.view, basisVer: s.cur.basisVer}
+	t := stateToken{st: s.cur, view: s.cur.view, basisVer: s.cur.basisVer}
+	if vs := s.cur.views[t.view]; s.cfg.ProjectReadiness != nil && vs != nil {
+		t.body = vs.bodyID
+	}
+	return t
 }
 
 func (s *Service) tokenValidLocked(t stateToken) bool {
-	return t.st != nil && s.cur == t.st && t.st.view == t.view && !t.st.prepared && t.st.basisVer == t.basisVer
+	return t.st != nil && s.cur == t.st && !t.st.prepared && s.tokenLocked() == t
 }
 
 func (s *Service) tokenValid(t stateToken) bool {
@@ -438,6 +450,12 @@ func (m *Member) Step() error {
 	st, ok := m.svc.memberState(m.cfg.Self)
 	if !ok || !(st.successor || st.supportOnly) {
 		return nil
+	}
+	if st.successor && !st.prepared && m.cfg.ShardDuty != nil {
+		// asked outside the lock; what follows is released only over the state st was taken from
+		if err := m.cfg.ShardDuty(st.self.EVMNodeID); err != nil {
+			return fmt.Errorf("%w: no possession proof and no readiness are given: %w", ErrMember, err)
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -744,8 +762,7 @@ func (s *Service) SuccessorState(self string) (intent [32]byte, view uint64, suc
 }
 
 // ExchangeOpen is whether this root's readiness exchange is still open, so that it keeps pulling stage sets: while no certificate is held, or
-// one is held but the Prepare plan still waits for K support. After a committed Prepare it is open only for a root that does not hold the
-// certificate (it needs recovery), never for one that does.
+// one is held but the Prepare plan still waits for K support. After a committed Prepare, a root missing its certificate or proof keeps pulling.
 func (s *Service) ExchangeOpen() bool {
 	s.mu.Lock()
 	st := s.cur
@@ -754,11 +771,18 @@ func (s *Service) ExchangeOpen() bool {
 		return false
 	}
 	prepared, held := st.prepared, st.iret != nil
+	quorum := held && st.iret.readiness != nil
+	missingProof := quorum && st.frozenParent != ([32]byte{}) && st.iret.PreparedWitnessAt(st.frozenParent, st.frozenRoot) == nil
+	collecting := quorum && len(st.iret.Certificate.Readiness) < len(st.successors)
 	s.mu.Unlock()
 	if prepared {
+		if quorum {
+			_, eligible := s.Prepared()
+			return missingProof || !eligible
+		}
 		return !held
 	}
-	if !held {
+	if !held || collecting {
 		return true
 	}
 	_, ready := s.Plan()
@@ -773,8 +797,7 @@ func (m *Member) exchangePending(st memberState) bool {
 	if st.supportOnly || !st.complete {
 		return true
 	}
-	_, ready := m.svc.Plan()
-	return !ready
+	return m.svc.ExchangeOpen()
 }
 
 // verifyOwn verifies a readiness as every root will judge it under the committed state of the snapshot: the envelope, receipt and

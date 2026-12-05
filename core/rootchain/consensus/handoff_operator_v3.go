@@ -34,7 +34,7 @@ type planBody struct {
 }
 
 // decodePlanBody reads a plan body. A version-3 body is accepted only by a manager wired to a verified Q3 history; the history's rule set
-// validates it in full. Anything else is a version-2 body, as before.
+// validates it in full, its protocol tuple included, and no other body is accepted. Without a Q3 history the body is a version-2 one.
 func (x *ConsensusManager) decodePlanBody(raw []byte) (planBody, error) {
 	if len(raw) == 0 || len(raw) > 1<<20 {
 		return planBody{}, ErrHandoffApproval
@@ -49,6 +49,9 @@ func (x *ConsensusManager) decodePlanBody(raw []byte) (planBody, error) {
 		}
 		return planBody{version: 3, id: b.ID, network: b.Network, epoch: b.Epoch, earliest: b.EarliestActivation, members: b.Members,
 			stateSummary: b.StateSummary, changeRecordHash: b.ChangeRecordHash, predecessorHash: b.PredecessorHash, weightedAssignment: true}, nil
+	}
+	if x.q3 != nil && x.blockStore().DerivedRules() { // revision 4: its successors are V3 from the first handoff on, and the Freeze of a V2 body is refused
+		return planBody{}, fmt.Errorf("%w: a V2 body on a chain with a Q3 history", ErrHandoffApproval)
 	}
 	body, err := storage.DecodeHandoffBody(raw)
 	if err != nil {
@@ -204,9 +207,8 @@ func (x *ConsensusManager) Q3Status() (Q3Status, error) {
 // more: the attempt it was derived for is over.
 var ErrV3CandidateSuperseded = errors.New("consensus: the V3 candidate was derived for another attempt")
 
-// PlanHandoffV3 builds the plan of a coupled V3 handoff from the candidate PlanV3Candidate derived and the readiness receipts of every
-// successor member, and registers it as this validator's intent exactly as PlanHandoff does. The receipts are checked against the body and
-// attempt this validator derived itself, so no Prepare is ever built for a candidate a member did not declare itself ready for.
+// PlanHandoffV3 verifies the readiness receipts against the candidate, body and attempt
+// this validator derives under the pinned protocol, then registers the intent.
 func (x *ConsensusManager) PlanHandoffV3(next *types.RootTrustBaseV1, proposal *assignment.Proposal, receipts []byte) (abdrc.HandoffApprovalMsg, error) {
 	// an operator entry point runs in one published consensus context, never during an in-process epoch switch (#1086)
 	var out abdrc.HandoffApprovalMsg
@@ -229,8 +231,7 @@ func (x *ConsensusManager) opPlanHandoffV3(next *types.RootTrustBaseV1, proposal
 	if err != nil {
 		return abdrc.HandoffApprovalMsg{}, err
 	}
-	x.setHandoffIntent(plan)
-	return plan, nil
+	return plan, x.setHandoffIntent(plan)
 }
 
 func (x *ConsensusManager) buildHandoffPlanV3FromState(next *types.RootTrustBaseV1, state *abdrc.StateMsg, proposal *assignment.Proposal, receipts []byte) (abdrc.HandoffApprovalMsg, error) {
@@ -256,7 +257,7 @@ func (x *ConsensusManager) buildHandoffPlanV3FromState(next *types.RootTrustBase
 		}
 		exactRecovery = cand.Kind == assignment.KindRecovery
 	}
-	if err := x.verifyPlanReceipts(raw, receipts, c.Attempt, c.Candidate[:], exactRecovery); err != nil {
+	if err := x.verifyPlanReceipts(raw, c.CandidatePreimage, receipts, c.Attempt, c.Candidate[:], exactRecovery); err != nil {
 		return abdrc.HandoffApprovalMsg{}, err
 	}
 	plan := abdrc.HandoffApprovalMsg{Body: raw, Candidate: c.Candidate[:], ActivationRound: c.ActivationRound, Attempt: c.Attempt,
@@ -352,6 +353,9 @@ func (x *ConsensusManager) v3CandidateFromState(next *types.RootTrustBaseV1, sta
 	if err := body.Validate(); err != nil {
 		return none, errors.Join(ErrHandoffApproval, err)
 	}
+	if err := x.q3.FreezeRules().VerifyCandidate(body.Encode(), preimage, attempt, candidate[:]); err != nil { // before anyone is asked for its readiness
+		return none, errors.Join(ErrHandoffApproval, err)
+	}
 	return V3Candidate{Body: body, Candidate: candidate, CandidatePreimage: preimage, Attempt: attempt, ActivationRound: aMin}, nil
 }
 
@@ -419,6 +423,9 @@ func (x *ConsensusManager) opStageV3Candidate(body []byte, candidate [32]byte, a
 			return err
 		}
 		staged = verified
+	}
+	if err := x.q3.FreezeRules().VerifyCandidate(body, preimage, attempt, candidate[:]); err != nil {
+		return errors.Join(ErrHandoffApproval, err)
 	}
 	x.storeStagedEVM(b.Epoch, staged, b.Members)
 	x.q3Staged.Store(&Q3Staged{CandidateDigest: candidate, BodyID: b.Identity(), Attempt: attempt, Config: b.Config.Identity()})

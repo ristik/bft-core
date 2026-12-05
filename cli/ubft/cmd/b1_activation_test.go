@@ -140,6 +140,12 @@ func TestB1Genesis_ExportsTheCouplingParameter(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, a, b, "the full configuration hash commits to the parameter")
 
+	_, _, err = loadB1Deployment(d.profPath, d.tb, full)
+	require.NoError(t, err)
+	_, _, err = loadB1Deployment(d.profPath, d.tb, &without)
+	require.ErrorIs(t, err, ErrB1Profile, "a shard node does not run the registry without the rule")
+	require.ErrorContains(t, err, "needs validator_coupling=true")
+
 	t.Run("naming it explicitly changes nothing", func(t *testing.T) {
 		d := newB1Deployment(t)
 		d.conf.PartitionParams[epochtrust.CouplingParam] = "true"

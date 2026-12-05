@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"encoding/binary"
 	"errors"
@@ -70,6 +71,11 @@ type CutStore interface {
 // BlockCommitter is a store that makes the commit of a block atomic with its records and its cut: either all three are retained or none.
 type BlockCommitter interface {
 	CommitBlock(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput) error
+}
+
+// FreezeCommitter also finalizes the exact Freeze evidence on the committed path.
+type FreezeCommitter interface {
+	CommitBlockWithFreezes(*ExecutedBlock, []rootrecords.Record, *CutEntry, []ObservationInput, []FreezeEvidenceRef) error
 }
 
 // cutEntryOf is the cut of a committed block that carries a source state, nil for one that does not. The key's coordinates come from the
@@ -145,7 +151,13 @@ func putCutTx(meta *bbolt.Bucket, e CutEntry) error {
 		}
 		return nil
 	}
-	return meta.Put(e.Key.bytes(), enc)
+	if err = meta.Put(e.Key.bytes(), enc); err != nil {
+		return err
+	}
+	if meta.Get(cutSourceID) != nil {
+		return indexCutCertificates(meta, e.Key.bytes(), e.Cut)
+	}
+	return nil
 }
 
 // PutCut retains a cut.
@@ -181,6 +193,10 @@ func (db BoltDB) GetCut(key CutKey) (cut DurableCut, err error) {
 // CommitBlock persists a committed block together with the records it projected and its cut in one transaction. A crash leaves the prior
 // state or the complete new one; a repeat after a crash is idempotent.
 func (db BoltDB) CommitBlock(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput) error {
+	return db.CommitBlockWithFreezes(block, recs, cut, obs, nil)
+}
+
+func (db BoltDB) CommitBlockWithFreezes(block *ExecutedBlock, recs []rootrecords.Record, cut *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef) error {
 	data, err := basetypes.Cbor.Marshal(block)
 	if err != nil {
 		return fmt.Errorf("serializing block: %w", err)
@@ -201,13 +217,38 @@ func (db BoltDB) CommitBlock(block *ExecutedBlock, recs []rootrecords.Record, cu
 		if err := appendObservationsTx(meta, obs); err != nil {
 			return err
 		}
+		var pruneEpoch, pruneAttempt uint64
+		var closed bool
+		if c := block.ShardState.Control; c != nil {
+			pruneEpoch, pruneAttempt = c.Epoch, c.Attempt
+			closed = c.Phase == "aborted" || c.Phase == "committed" || PrepareLapsed(c, block.GetRound())
+		}
+		// The commit path may be newest first. Finalize every reference before
+		// pruning the staging area shared by all attempts in the transaction.
+		for _, ref := range freezes {
+			if err := finalizeFreezeTx(meta, ref); err != nil {
+				return err
+			}
+			if ref.Epoch > pruneEpoch || ref.Epoch == pruneEpoch && ref.Attempt >= pruneAttempt {
+				pruneEpoch, pruneAttempt, closed = ref.Epoch, ref.Attempt, true
+			}
+		}
+		if pruneEpoch != 0 {
+			if err := pruneStagedFreezes(meta, pruneEpoch, pruneAttempt, closed); err != nil {
+				return err
+			}
+		}
+		if err := retainCommittedPrepare(tx, meta, block); err != nil {
+			return err
+		}
 		return writeBlockTx(tx, block, data, true)
 	})
 }
 
 var (
-	_ CutStore       = BoltDB{}
-	_ BlockCommitter = BoltDB{}
+	_ CutStore        = BoltDB{}
+	_ BlockCommitter  = BoltDB{}
+	_ FreezeCommitter = BoltDB{}
 )
 
 // MaxCutPage bounds a page of exported cuts.
@@ -215,9 +256,17 @@ const MaxCutPage = 64
 
 // CutPage returns up to max (at most MaxCutPage) retained cuts in key order, strictly after the given key (from the first when nil):
 // the bounded export of the immutable cut history for backup, recovery and archive publication.
-func (db BoltDB) CutPage(after *CutKey, max int) (out []CutEntry, err error) {
+func (db BoltDB) CutPage(after *CutKey, max int) ([]CutEntry, error) {
+	return db.CutPageContext(context.Background(), after, max)
+}
+
+// CutPageContext checks cancellation before decoding each retained cut.
+func (db BoltDB) CutPageContext(ctx context.Context, after *CutKey, max int) (out []CutEntry, err error) {
 	max = min(max, MaxCutPage)
 	err = db.db.View(func(tx *bbolt.Tx) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		b := tx.Bucket(bucketMetadata)
 		if b == nil {
 			return errors.New("metadata bucket not found")
@@ -231,6 +280,9 @@ func (db BoltDB) CutPage(after *CutKey, max int) (out []CutEntry, err error) {
 			}
 		}
 		for ; k != nil && bytes.HasPrefix(k, keyCut) && len(out) < max; k, v = c.Next() {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			key, err := parseCutKey(k)
 			if err != nil {
 				return err
@@ -241,7 +293,7 @@ func (db BoltDB) CutPage(after *CutKey, max int) (out []CutEntry, err error) {
 			}
 			out = append(out, CutEntry{Key: key, Cut: cut})
 		}
-		return nil
+		return ctx.Err()
 	})
 	return out, err
 }

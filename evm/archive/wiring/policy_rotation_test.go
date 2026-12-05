@@ -258,7 +258,7 @@ func TestRetainedHolderCoversThePromiseUntilTheReplacementCatchesUp(t *testing.T
 	snap := x.frontier(t)
 	require.Equal(t, uint64(4), snap.Anchor.Height, "nothing is covered by fewer than two copies")
 	require.True(t, snap.Anchor.Migrated(), "the anchor is historical evidence of the old policy")
-	require.NoError(t, x.worker.audit(context.Background()), "the promised history keeps two copies: the staying replica and the retained one")
+	require.NoError(t, x.worker.audit(context.Background(), x.worker.replicaReader(), nil), "the promised history keeps two copies: the staying replica and the retained one")
 	m := x.migration(t)
 	require.False(t, m.Complete())
 	require.Equal(t, []string{x.peers[1].String()}, m.Retained)
@@ -270,7 +270,6 @@ func TestRetainedHolderCoversThePromiseUntilTheReplacementCatchesUp(t *testing.T
 	x.passUntil(t, "the migration completes", x.complete(t))
 	require.False(t, x.policy.Holder(x.peers[1]))
 	x.stop(t, 1) // the retired machine is powered off
-	x.worker.auditCursor = 0
 	require.NoError(t, x.worker.Pass(context.Background()), "the promise no longer depends on the retired replica")
 }
 
@@ -353,7 +352,6 @@ func TestRestartWithOldPolicyRecordsAndZeroOverlap(t *testing.T) {
 	x.passUntil(t, "the history moves to the new replicas", x.complete(t))
 	x.stop(t, 0)
 	x.stop(t, 1)
-	x.worker.auditCursor = 0
 	require.NoError(t, x.worker.Pass(ctx))
 }
 
@@ -363,6 +361,9 @@ func TestRestartWithOldPolicyRecordsAndZeroOverlap(t *testing.T) {
 func TestCrashInterruptedMigrationResumes(t *testing.T) {
 	ctx := context.Background()
 	x := newRotationNet(t, 7, 4, []bool{true, true, false, false})
+	// The replacements are lagging from the start, so the first audit cannot backfill the old policy's promises to them.
+	x.accept[2].Store(false)
+	x.accept[3].Store(false)
 	x.start(t, []int{0, 1, 2}, "p0")
 	require.NoError(t, x.worker.Pass(ctx))
 
@@ -375,8 +376,6 @@ func TestCrashInterruptedMigrationResumes(t *testing.T) {
 			return nil
 		})
 	}
-	x.accept[2].Store(false)
-	x.accept[3].Store(false)
 	x.switchTo(t, []int{0, 2, 3}, "p1", 2)
 	crash("before-archive-policy-commit", 1)
 	require.ErrorContains(t, x.worker.Pass(ctx), "crash")

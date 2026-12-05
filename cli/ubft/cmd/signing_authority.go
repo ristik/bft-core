@@ -488,14 +488,11 @@ func (flags *signingAuthorityRunFlags) lineageOptions(log interface {
 	}
 	// what the lineage starts from, stated at start: a UTB chain's first activation extends only a lineage pinned with --lineage-utb-genesis (#1091)
 	log.Info("signing authority lineage pinned", "genesis", hex.EncodeToString(id), "network", genesis.NetworkID, "utbGenesis", flags.LineageUTB)
-	final, err := utbFinalRule(genesis, flags.LineageUTB, true, flags.LineageConfigID)
+	protocol, err := pinnedProtocol(genesis, flags.LineageUTB, true, flags.LineageConfigID)
 	if err != nil {
 		return nil, err
 	}
-	opts := []signingauthority.Option{signingauthority.WithLineage(genesis, flags.LineageUTB)}
-	if final {
-		opts = []signingauthority.Option{signingauthority.WithUTBFinalLineage(genesis)}
-	}
+	opts := []signingauthority.Option{signingauthority.WithPinnedLineage(genesis, protocol)}
 	if flags.UncheckedAdvance {
 		log.Warn("signing authority admits the operator-trusted advance-epoch (--recovery-unchecked-advance): a recovery policy")
 		opts = append(opts, signingauthority.WithUncheckedAdvance())

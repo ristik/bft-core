@@ -79,14 +79,15 @@ q3_derive_candidate() { # the root's derivation of the V3 candidate for the curr
   cp "$Q3_DIR/candidate${suf}.d/evm-weights.json" "$Q3_DIR/evm-weights${suf}.json"
 }
 
-q3_receipts() { # exactly one receipt per successor entity, from its root key
-  local i suf=${Q3_SUFFIX:-} n=0
-  for i in ${Q3_ENTITIES:-1 2 3 4}; do
+# The evidence lane may exercise a quorum with Q3_READY_ENTITIES. Election and
+# possession proofs still use the full Q3_ENTITIES roster.
+q3_receipts() {
+  local i suf=${Q3_SUFFIX:-}
+  for i in ${Q3_READY_ENTITIES:-${Q3_ENTITIES:-1 2 3 4}}; do
     # a lane hook runs before an entity's turn (H3: a joiner that is behind restores from the archive once the incumbents before it have staged)
     [ -z "${Q3_BEFORE_READINESS:-}" ] || "$Q3_BEFORE_READINESS" "$i" || return 1
-    q3_readiness "$i" "$Q3_DIR/receipt${suf}-$i.json" || return 1; n=$((n + 1))
+    q3_readiness "$i" "$Q3_DIR/receipt${suf}-$i.json" || return 1
   done
-  [ "$(ls "$Q3_DIR"/receipt${suf}-*.json | wc -l | tr -d ' ')" = "$n" ]
 }
 
 q3_attempt() { # a retry rebuilds the proofs of possession, the candidate and the receipts for the new attempt number
@@ -100,7 +101,7 @@ q3_attempt() { # a retry rebuilds the proofs of possession, the candidate and th
   # an exact recovery (Q3_RECOVERY=1) carries no receipts (the product refuses a recovery that has them) and asks for the V3 plan with --q3
   if [ -z "${Q3_RECOVERY:-}" ]; then
     q3_receipts || return 1
-    for i in ${Q3_ENTITIES:-1 2 3 4}; do receipts+="${receipts:+,}$Q3_DIR/receipt${suf}-$i.json"; done
+    for i in ${Q3_READY_ENTITIES:-${Q3_ENTITIES:-1 2 3 4}}; do receipts+="${receipts:+,}$Q3_DIR/receipt${suf}-$i.json"; done
     assign+=(--readiness-receipts "$receipts")
   fi
   # a lane hook sees the complete plan inputs (the receipts exist) before the real proposal: the P85 proof controls mutate it here

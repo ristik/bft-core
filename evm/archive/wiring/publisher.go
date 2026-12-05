@@ -89,6 +89,9 @@ type Publisher struct {
 	// acknowledgements of replicas that stay are kept, and loops for the new set start. Retained holders of earlier policies are not
 	// published to.
 	Policy *ReplicaPolicy
+	// Serves, when set, withholds a record from the replicas as the node's archive server withholds it from readers (BaseServing): a copy on
+	// a replica would be served there without this node's rule. The record is offered again in every pass.
+	Serves func(archive.Request, *archive.Record) bool
 
 	mu              sync.Mutex
 	ack             map[[32]byte]ackSet
@@ -99,6 +102,7 @@ type Publisher struct {
 	replicaCursor   []int                 // one per replica, sized in Run
 	status          Status
 	replicaProgress []ReplicaProgress
+	hasArchiveWork  bool
 	warned          map[string]time.Time // last WARN per message and error, see warnThrottled
 }
 
@@ -228,6 +232,24 @@ func (p *Publisher) ReplicaProgress() []ReplicaProgress {
 	defer p.mu.Unlock()
 	p.sizeState()
 	return append([]ReplicaProgress(nil), p.replicaProgress...)
+}
+
+// UnverifiedReplicas counts current-policy replicas without a successful publication read-back in this process, or with a
+// subsequent failure. It is zero before the publisher sees any certified history. The frontier independently verifies pruning.
+func (p *Publisher) UnverifiedReplicas() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.hasArchiveWork {
+		return 0
+	}
+	p.sizeState()
+	count := 0
+	for _, progress := range p.replicaProgress {
+		if progress.LastAcknowledgedHeight == 0 || progress.Error != "" {
+			count++
+		}
+	}
+	return count
 }
 
 // Validate checks the complete static policy before the node starts.
@@ -535,6 +557,7 @@ func (p *Publisher) pass(ctx context.Context) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.hasArchiveWork = p.hasArchiveWork || len(entries) > 0 || image.Frontier != nil && image.Frontier.Anchor != nil
 	live := make(map[[32]byte]struct{}, len(entries))
 	var status Status
 	for _, e := range entries {
@@ -718,6 +741,9 @@ func (p *Publisher) replicaPass(ctx context.Context, index int) error {
 		if errors.Is(err, archive.ErrUnavailable) {
 			// Not a replica failure: this node's own record is not built yet and the local publisher will reconstruct it. Recording it
 			// against the replica made every replica look failed at once, which the operator status reads as a frozen frontier.
+			continue
+		}
+		if err == nil && p.Serves != nil && !p.Serves(q, rec) {
 			continue
 		}
 		if err == nil {

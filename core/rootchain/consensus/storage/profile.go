@@ -90,6 +90,9 @@ func validateControl(c *handoffstate.ControlState) error {
 	if len(c.CandidateDigest) != 0 && (len(c.CandidateDigest) != 32 || c.Phase != "endorsed") {
 		return ErrControlCheckpoint // only an endorsed assignment-bearing Freeze records its candidate digest (#1381)
 	}
+	if len(c.FreezeCompanionHash) != 0 && (len(c.FreezeCompanionHash) != 32 || (c.Phase != "endorsed" && c.Phase != "committed")) {
+		return ErrControlCheckpoint
+	}
 	if c.Phase == "idle" {
 		if c.Attempt != 0 || c.OrderedRound != 0 || len(c.RecordBytes) != 0 || len(c.PreviousDigest) != 0 || len(c.FrozenParent) != 0 {
 			return ErrControlCheckpoint

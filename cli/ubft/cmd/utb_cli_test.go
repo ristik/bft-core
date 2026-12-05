@@ -159,13 +159,12 @@ func TestEveryRuntimeAShardOrRootBuildsTakesTheProfileFlag(t *testing.T) {
 	shard, err := os.ReadFile("shard_node_run.go")
 	require.NoError(t, err)
 	require.Equal(t, 2, bytes.Count(shard, []byte("q3active.Config{")), "premise: two Q3 runtimes in the shard node")
-	require.Equal(t, 2, bytes.Count(shard, []byte(`UTBGenesis: flags.UTBGenesisFile != ""`)))
+	require.Equal(t, 2, bytes.Count(shard, []byte("Protocol: protocol, MemberCeiling")))
 	require.Contains(t, string(shard), "shardnode.WithUTBProfile()")
 	require.NotContains(t, string(shard), "historical.EnableUTBProfile()", "the profile is an option of the constructor: the opening verifies the stored handoffs")
 	root, err := os.ReadFile("root_q3.go")
 	require.NoError(t, err)
-	require.Contains(t, string(root), "UTBGenesis: utbGenesis, UTBFinal: utbFinal")
-	require.Equal(t, 1, bytes.Count(shard, []byte("UTBFinal: utbFinal, MemberCeiling")), "only the V3 lane runs the final-handoff rule")
+	require.Contains(t, string(root), "Protocol: protocol}")
 }
 
 // The bootstrap frontier requester verifies the QCs by the signing configuration of the root epoch: a UTB shard without the Q3 runtime (profile 2 only) must not fall back to the

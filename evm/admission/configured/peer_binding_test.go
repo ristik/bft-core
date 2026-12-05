@@ -97,3 +97,7 @@ func TestPeerEntryWithLinkedParentButForgedRawHashUsesRealBinding(t *testing.T) 
 	require.Equal(t, 2, attempts)
 
 }
+
+func (e *realBindingExecutor) CheckHeldBlock(ctx context.Context, b shardnode.Block, p shardnode.RoundParams) error {
+	return e.CheckBlockBinding(ctx, b, p)
+}

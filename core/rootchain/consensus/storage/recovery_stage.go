@@ -322,7 +322,78 @@ func (s *memoryStore) StoreHandoffReceipts(id, receipts []byte) error {
 	return s.storeArtifact("receipts", id, receipts, s.localReceipts(id))
 }
 func (s *memoryStore) HandoffReceipts(id []byte) ([]byte, error) {
+	if finalized, err := s.FinalizedFreeze(id); err != nil || finalized != nil {
+		if err != nil {
+			return nil, err
+		}
+		return finalized.Receipts, nil
+	}
 	return s.artifact("receipts", id, s.localReceipts(id))
+}
+
+func (s *memoryStore) StageFreezeEvidence(e FreezeEvidence) error {
+	data, err := e.encode()
+	if err != nil {
+		return err
+	}
+	return s.storeArtifact("freeze", e.Ref.stageKey(), data, nil)
+}
+
+func (s *memoryStore) FinalizedFreeze(body []byte) (*FreezeEvidence, error) {
+	data, err := s.artifact("finalized-freeze", body, nil)
+	if err != nil || data != nil {
+		var e FreezeEvidence
+		if err != nil {
+			return nil, err
+		}
+		return &e, types.Cbor.Unmarshal(data, &e)
+	}
+	if local, ok := s.local.(interface {
+		FinalizedFreeze([]byte) (*FreezeEvidence, error)
+	}); ok {
+		return local.FinalizedFreeze(body)
+	}
+	return nil, nil
+}
+
+func (s *memoryStore) CommitBlockWithFreezes(block *ExecutedBlock, _ []rootrecords.Record, _ *CutEntry, obs []ObservationInput, freezes []FreezeEvidenceRef) error {
+	if len(obs) > 0 {
+		return ErrNoAtomicObservationCommit
+	}
+	s.m.Lock()
+	defer s.m.Unlock()
+	updates := make(map[string][]byte, len(freezes))
+	for _, ref := range freezes {
+		data := s.artifacts["freeze"+string(ref.stageKey())]
+		var e FreezeEvidence
+		if data == nil || types.Cbor.Unmarshal(data, &e) != nil || e.Ref != ref {
+			return fmt.Errorf("%w: no matching staged evidence for the committed Freeze", ErrHandoffRecord)
+		}
+		key := "finalized-freeze" + string(ref.Body[:])
+		if prior := s.artifacts[key]; prior != nil && !bytes.Equal(prior, data) {
+			return fmt.Errorf("%w: conflicting finalized Freeze evidence", ErrHandoffRecord)
+		}
+		if prior := updates[key]; prior != nil && !bytes.Equal(prior, data) {
+			return fmt.Errorf("%w: more than one Freeze for the committed body", ErrHandoffRecord)
+		}
+		if local, ok := s.local.(interface {
+			FinalizedFreeze([]byte) (*FreezeEvidence, error)
+		}); ok {
+			held, err := local.FinalizedFreeze(ref.Body[:])
+			if err != nil {
+				return err
+			}
+			if held != nil && held.Ref != ref {
+				return fmt.Errorf("%w: local finality names another Freeze", ErrHandoffRecord)
+			}
+		}
+		updates[key] = data
+	}
+	for key, data := range updates {
+		s.artifacts[key] = data
+	}
+	s.writeBlockLocked(block, true)
+	return nil
 }
 func (s *memoryStore) StoreHandoffCandidate(id, candidate []byte) error {
 	return s.storeArtifact("candidate", id, candidate, s.localCandidate(id))
@@ -351,6 +422,11 @@ func (s *memoryStore) LoadBlocks() ([]*ExecutedBlock, error) {
 func (s *memoryStore) WriteBlock(block *ExecutedBlock, root bool) error {
 	s.m.Lock()
 	defer s.m.Unlock()
+	s.writeBlockLocked(block, root)
+	return nil
+}
+
+func (s *memoryStore) writeBlockLocked(block *ExecutedBlock, root bool) {
 	if root {
 		for r := range s.blocks {
 			if r < block.GetRound() {
@@ -359,7 +435,6 @@ func (s *memoryStore) WriteBlock(block *ExecutedBlock, root bool) error {
 		}
 	}
 	s.blocks[block.GetRound()] = block
-	return nil
 }
 
 func (s *memoryStore) WriteVote(vote any) error { s.vote = vote; return nil }

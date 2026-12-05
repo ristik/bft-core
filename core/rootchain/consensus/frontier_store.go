@@ -30,6 +30,9 @@ var _ interface {
 	HandoffVRCandidate([]byte) ([]byte, error)
 	StoreHandoffCheckpoint(uint64, []byte) error
 	HandoffCheckpoint(uint64) ([]byte, error)
+	StageHandoffOutput(uint64, []byte, []byte) error
+	HandoffOutput(uint64) ([]byte, []byte, error)
+	StagedHandoffOutput(uint64, []byte) ([]byte, error)
 	StoreHandoffEndorsement(uint64, []byte) error
 	HandoffEndorsement(uint64) ([]byte, error)
 	handoffBundleArchive
@@ -38,6 +41,8 @@ var _ interface {
 	storage.RecordStore
 	storage.CutStore
 	storage.BlockCommitter
+	storage.FreezeCommitter
+	storage.FreezeEvidenceStore
 	storage.LastTCRounder
 } = (*frontierPersistentStore)(nil)
 
@@ -147,6 +152,33 @@ func (s *frontierPersistentStore) CommitBlock(block *storage.ExecutedBlock, recs
 		}
 	}
 	return s.WriteBlock(block, true)
+}
+
+func (s *frontierPersistentStore) CommitBlockWithFreezes(block *storage.ExecutedBlock, recs []rootrecords.Record, cut *storage.CutEntry,
+	obs []storage.ObservationInput, freezes []storage.FreezeEvidenceRef) error {
+	store, ok := s.PersistentStore.(storage.FreezeCommitter)
+	if !ok {
+		return s.fault(storage.ErrHandoffRecord)
+	}
+	return s.fault(store.CommitBlockWithFreezes(block, recs, cut, obs, freezes))
+}
+
+func (s *frontierPersistentStore) StageFreezeEvidence(e storage.FreezeEvidence) error {
+	store, ok := s.PersistentStore.(storage.FreezeEvidenceStore)
+	if !ok {
+		return s.fault(storage.ErrHandoffRecord)
+	}
+	return s.fault(store.StageFreezeEvidence(e))
+}
+
+func (s *frontierPersistentStore) FinalizedFreeze(body []byte) (*storage.FreezeEvidence, error) {
+	store, ok := s.PersistentStore.(interface {
+		FinalizedFreeze([]byte) (*storage.FreezeEvidence, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	return store.FinalizedFreeze(body)
 }
 
 // The control witnesses are immutable evidence retained by hash; the proxy forwards them with the same fault latch.
@@ -268,6 +300,13 @@ func (s *frontierPersistentStore) StoreHandoffReceipts(id, receipts []byte) erro
 	return storage.ErrHandoffRecord
 }
 
+func (s *frontierPersistentStore) CommittedPrepareCompanion(record []byte) ([]byte, error) {
+	if store, ok := s.PersistentStore.(interface{ CommittedPrepareCompanion([]byte) ([]byte, error) }); ok {
+		return store.CommittedPrepareCompanion(record)
+	}
+	return nil, nil
+}
+
 func (s *frontierPersistentStore) HandoffReceipts(id []byte) ([]byte, error) {
 	if store, ok := s.PersistentStore.(interface{ HandoffReceipts([]byte) ([]byte, error) }); ok {
 		return store.HandoffReceipts(id)
@@ -315,6 +354,35 @@ func (s *frontierPersistentStore) StoreHandoffCheckpoint(epoch uint64, data []by
 func (s *frontierPersistentStore) HandoffCheckpoint(epoch uint64) ([]byte, error) {
 	if store, ok := s.PersistentStore.(interface{ HandoffCheckpoint(uint64) ([]byte, error) }); ok {
 		return store.HandoffCheckpoint(epoch)
+	}
+	return nil, storage.ErrHandoffRecord
+}
+
+// StageHandoffOutput, HandoffOutput and StagedHandoffOutput forward the output of a final handoff record, staged by branch and promoted with the
+// checkpoint.
+func (s *frontierPersistentStore) StageHandoffOutput(epoch uint64, root, output []byte) error {
+	if store, ok := s.PersistentStore.(interface {
+		StageHandoffOutput(uint64, []byte, []byte) error
+	}); ok {
+		return store.StageHandoffOutput(epoch, root, output)
+	}
+	return storage.ErrHandoffRecord
+}
+
+func (s *frontierPersistentStore) HandoffOutput(epoch uint64) ([]byte, []byte, error) {
+	if store, ok := s.PersistentStore.(interface {
+		HandoffOutput(uint64) ([]byte, []byte, error)
+	}); ok {
+		return store.HandoffOutput(epoch)
+	}
+	return nil, nil, storage.ErrHandoffRecord
+}
+
+func (s *frontierPersistentStore) StagedHandoffOutput(epoch uint64, root []byte) ([]byte, error) {
+	if store, ok := s.PersistentStore.(interface {
+		StagedHandoffOutput(uint64, []byte) ([]byte, error)
+	}); ok {
+		return store.StagedHandoffOutput(epoch, root)
 	}
 	return nil, storage.ErrHandoffRecord
 }

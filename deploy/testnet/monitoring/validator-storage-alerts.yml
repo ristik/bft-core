@@ -1,0 +1,59 @@
+# Shared by the standalone validator and generated testnet Prometheus configurations.
+groups:
+  - name: unicity-validator-storage
+    interval: 15s
+    rules:
+      - alert: UnicityDiskLow
+        expr: unicity_disk_free_ratio < 0.10
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Less than 10 percent of the disk is free.'
+          description: 'Volume {{ $labels.volume }} of {{ $labels.job }} on validator {{ $labels.validator }} has {{ $value | humanizePercentage }} free.'
+          runbook: docs/operations/monitoring/runbooks.md#unicitydisklow
+      - alert: UnicityDiskCritical
+        expr: unicity_disk_free_ratio < 0.03 or unicity_disk_stat_error == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Less than 3 percent of the disk is free, or it cannot be read.'
+          description: 'Volume {{ $labels.volume }} of {{ $labels.job }} on validator {{ $labels.validator }} is nearly full: the node will fail to write its state.'
+          runbook: docs/operations/monitoring/runbooks.md#unicitydiskcritical
+      - alert: UnicityRootEvidenceJournalNearCap
+        expr: unicity_root_evidence_journal_bytes / unicity_root_evidence_journal_budget_bytes >= 0.80
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The root evidence journal is at least 80 percent full.'
+          description: 'The encoded evidence journal on validator {{ $labels.validator }} has used {{ $value | humanizePercentage }} of its budget.'
+          runbook: docs/operations/monitoring/runbooks.md#unicityrootevidencejournalnearcap
+      - alert: UnicityRootObservationBacklog
+        expr: unicity_root_observation_backlog_age_seconds > 300
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'A registry observation has waited more than five minutes.'
+          description: 'The oldest unacknowledged observation on validator {{ $labels.validator }} is {{ $value | humanizeDuration }} old.'
+          runbook: docs/operations/monitoring/runbooks.md#unicityrootobservationbacklog
+      - alert: UnicityArchiveReplicasUnverified
+        expr: unicity_archive_unverified_replicas > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Some archive replicas lack a verified publication read-back.'
+          description: 'Validator {{ $labels.validator }} reports an unverified archive replica count of {{ $value }}.'
+          runbook: docs/operations/monitoring/runbooks.md#unicityarchivereplicasunverified
+      - alert: UnicityShardJournalLowHeadroom
+        expr: unicity_shard_journal_headroom_ratio <= 0.25
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The hot shard journal has at most 25 percent headroom.'
+          description: 'Validator {{ $labels.validator }} has {{ $value | humanizePercentage }} of its journal {{ $labels.resource }} limit left.'
+          runbook: docs/operations/monitoring/runbooks.md#unicityshardjournallowheadroom

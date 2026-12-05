@@ -33,9 +33,13 @@ Labels `instance`, `job` and `validator` come from Prometheus' scrape configurat
 | `unicity_root_handoff_commit_expiry_round` | gauge | | first root round at which the committed head's endorsed handoff must be aborted (Freeze round + N + 1); 0 when the committed head has no open opted-in endorsed attempt; compare with `unicity_root_round`; also in the q3 status `Handoff` |
 | `unicity_root_round_timeouts_total` | counter | | rounds in which the local round timer fired, counted once per round; a follower root times out every round |
 | `unicity_root_records_projected` | gauge | | records the committed root chain has projected (the root target of the catch-up counters); absent while the record store cannot be read |
+| `unicity_root_observation_backlog_age_seconds` | gauge | | age of the oldest durable VR observation awaiting acknowledgement; 0 for an empty queue, NaN on a read error |
+| `unicity_root_evidence_journal_bytes` | gauge | | sum of encoded evidence record sizes, or NaN on a read error. Evidence metrics appear when the journal is enabled. |
+| `unicity_root_evidence_journal_budget_bytes` | gauge | | effective encoded-byte cap of the root evidence journal |
+| `unicity_root_evidence_journal_budget_refusals_total` | counter | | observations durably refused by the evidence budget, including across restart |
 | `unicity_peers_connected` | gauge | `network` | connected peers of the network (`root`, `shard`), this node excluded |
 | `unicity_peers_expected` | gauge | `network` | peers the node should be connected to (the committee, the shard's validators) |
-| `unicity_disk_free_bytes` | gauge | `volume` | bytes available on the volume's filesystem: `home` (the node's home) from the nodes, any `--disk-path name=path` (for example `ureth`, the execution client's data directory) from the VR exporter |
+| `unicity_disk_free_bytes` | gauge | `volume` | bytes available on the volume's filesystem. Nodes report `home` and configured store paths (`root_db`, `evidence`, `execution_journal`, `archive`). The VR exporter reports each `--disk-path name=path`, including an independently mounted execution datadir. |
 | `unicity_disk_total_bytes` | gauge | `volume` | filesystem size |
 | `unicity_disk_free_ratio` | gauge | `volume` | free fraction, 0..1; the node logs `node.disk.low` below 0.10 |
 | `unicity_disk_stat_error` | gauge | `volume` | 1 when the filesystem could not be read |
@@ -64,6 +68,8 @@ exporter namespace). The alert pack watches both.
 | `unicity_evm_unfinalized_blocks` | gauge | | head minus finalized |
 | `unicity_evm_head_stuck_seconds` | gauge | | seconds the head has not advanced (seen at scrapes) |
 | `unicity_evm_unreachable` | gauge | | 1 when the execution client's head could not be read |
+| `unicity_archive_unverified_replicas` | gauge | | current archive replicas lacking a verified publication read-back since startup or whose latest attempt failed. Zero before there is certified history to publish. The frontier verifies coverage independently. |
+| `unicity_shard_journal_headroom_ratio` | gauge | `resource` | fraction remaining against the committed execution journal's logical limit for `candidates`, `observations` or `bytes` (encoded keys and values). Zero at capacity, NaN on a read error. |
 
 The node-level metrics of the root (`unicity_peers_*`, `unicity_disk_*`, `unicity_build_info`) are registered by the shard node
 as well (`network="shard"` for the peers: the validators of the installed assignment).
@@ -161,7 +167,7 @@ Not covered here: the aggregator (a separate repository outside ristik/*; its `/
 
 - Nodes: start the root and shard node with `--metrics prometheus --rpc-server-address 127.0.0.1:PORT`, the authority with `--metrics-address 127.0.0.1:PORT`.
 - Exporter (one per validator, next to its nodes): `ubft validator exporter --validator-config validator.json --listen 127.0.0.1:9180 --root-metrics http://127.0.0.1:PORT/api/v1/metrics [--custody 0x..] [--disk-path ureth=/data/ureth]`. The config needs `rpc` (the public endpoint), `localRpc` (this validator's own ureth, for the lag) and `id`.
-- Prometheus: `deploy/testnet/monitoring/prometheus-validator.yml.tmpl` shows the scrape jobs and the `validator` label; `deploy/testnet/monitoring/validator-alerts.yml` is the alert pack (`promtool check rules`, `promtool test rules validator-alerts.test.yml`); `grafana-validator.json` is the one-validator dashboard.
+- Prometheus uses `deploy/testnet/monitoring/prometheus-validator.yml.tmpl` for the standalone scrape jobs and the `validator` label. The alert pack spans `validator-alerts.yml` and `validator-storage-alerts.yml`. Generated testnets load the shared storage rules alongside their own alerts. Run `promtool check rules validator-alerts.yml validator-storage-alerts.yml` and `promtool test rules validator-alerts.test.yml` from that directory. `grafana-validator.json` is the one-validator dashboard.
 - On a slot 0 development lane with authority signing and a certified VR genesis, start the lane with `MONITORING=1`. Run `MON_GRAFANA=1 scripts/vt12-monitoring.sh start`, then run `scripts/vt12-acceptance.sh` from the lane checkout. For the EVM-stop check, set `MON_VR_ROOT1_RPC` on the lane launcher to reth2's loopback RPC so root 1 can keep reading VR when reth1 stops. Shard 1 and exporter 1 still use reth1 for local execution and lag. The monitoring launcher builds each exporter config from the corresponding root's genesis identity. The acceptance script stores scrape outputs, firing alerts and a dashboard PNG in `$EVID` (default `~/evidence/vt12/live`).
 - To check the pending-upgrade alert against an active VT-07 development lane on the same host, set `VT12_VT07_PORT` to its metrics port and `VT12_VT07_VALIDATOR` to its validator label (default `4`). The acceptance script temporarily scrapes only its `ab_unicity_upgrade_required` samples. With no port supplied, the acceptance script serves a local fixture for the upgrade rules.
 - Scripts and alerting: `ubft validator status --json --exit-code` (exit 0 ok, 1 warning, 2 critical, 3 unknown).

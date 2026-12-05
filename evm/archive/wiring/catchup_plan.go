@@ -16,6 +16,11 @@ import (
 // some 40 MB at this bound, which is days of outage at testnet block rates. A longer outage is an operator restore.
 const MaxPlanBlocks = 1 << 18
 
+var errArchivePlanLimit = fmt.Errorf("%w: catch-up gap exceeds %d blocks. Voting validators must use `ubft shard-node restore` for full archive replay into fresh paths. "+
+	"Keep the signing authority and its state. Resume signing only after replay and the normal readiness checks. "+
+	"Follow-only nodes can restore from a recent verified snapshot where supported. See the validator handbook.",
+	ErrArchiveRecoveryUnavailable, MaxPlanBlocks)
+
 // planPutBatch is how many walked replica records are retained with one shared set of device flushes (as restorePutBatch).
 const planPutBatch = 16
 
@@ -66,10 +71,16 @@ func (p *ArchivePlan) Remaining(from []byte) (int, bool) {
 // fetched from a replica in the local archive before it returns. A record that is unavailable from every copy ends the call with
 // ErrArchiveRecoveryUnavailable; a chain that passes the anchor's height without reaching it ends it with ErrArchiveRecoveryInvalid.
 // Both keep what was walked, and the next call resumes there.
-func (s *RecoverySource) Extend(ctx context.Context, p *ArchivePlan, until time.Time) (err error) {
+func (s *RecoverySource) Extend(ctx context.Context, p *ArchivePlan, until time.Time) error {
 	if s == nil || s.Local == nil || p == nil || !s.Limits.valid() {
 		return ErrArchiveRecoveryUnavailable
 	}
+	return s.extend(ctx, p, until, s.fetchVerifiedChain)
+}
+
+func (s *RecoverySource) extend(ctx context.Context, p *ArchivePlan, until time.Time,
+	fetch func(context.Context, archive.Request, [32]byte, int) ([]verifiedRecord, error),
+) (err error) {
 	var pendingQ []archive.Request
 	var pendingRec []*archive.Record
 	flush := func() error {
@@ -101,7 +112,7 @@ func (s *RecoverySource) Extend(ctx context.Context, p *ArchivePlan, until time.
 			return nil
 		}
 		if len(p.walked) >= MaxPlanBlocks {
-			return fmt.Errorf("%w: catch-up gap exceeds %d blocks; restore the validator", ErrArchiveRecoveryUnavailable, MaxPlanBlocks)
+			return errArchivePlanLimit
 		}
 		q := archive.Request{Context: s.Subject, BlockHash: p.next}
 		want := MaxChainRecords
@@ -109,7 +120,7 @@ func (s *RecoverySource) Extend(ctx context.Context, p *ArchivePlan, until time.
 			want = int(min(uint64(want), p.heights[n-1]-p.After.Number-1))
 		}
 		// one exchange brings a run of records (bft-core#1066); each is verified and checked below exactly as a single read was
-		got, err := s.fetchVerifiedChain(ctx, q, [32]byte(p.After.Hash), want)
+		got, err := fetch(ctx, q, [32]byte(p.After.Hash), want)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return ctxErr // the walk's time budget, spent mid-read: what was walked is kept and the next call resumes
@@ -121,7 +132,7 @@ func (s *RecoverySource) Extend(ctx context.Context, p *ArchivePlan, until time.
 				break
 			}
 			if len(p.walked) >= MaxPlanBlocks {
-				return fmt.Errorf("%w: catch-up gap exceeds %d blocks; restore the validator", ErrArchiveRecoveryUnavailable, MaxPlanBlocks)
+				return errArchivePlanLimit
 			}
 			if err := s.acceptWalked(p, v, &pendingQ, &pendingRec); err != nil {
 				return err

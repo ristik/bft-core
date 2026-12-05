@@ -242,6 +242,8 @@ type BFTClient struct {
 	// follower, when set and true, makes this client a non-active follower: it sends nothing to the roots (no handshake, no request) and
 	// takes certificates only from FollowCertificate. Read on every use, so a promotion takes effect at the next one.
 	role atomic.Pointer[roleHolder]
+	// followOnly: no role installed here is ever active (Node.SetFollowOnly).
+	followOnly atomic.Bool
 	// followed carries certificates from a non-root follow source into Run, where they are handled exactly as a root's response.
 	followed chan *certification.CertificationResponse
 	// wasFollower is Run's memory of the last role it saw: a promotion handshakes at once (RoleChanged, else the next heartbeat).
@@ -288,7 +290,7 @@ var ErrFollower = errors.New("shardnode: non-active follower: no root traffic")
 func (c *BFTClient) SetFollowerRole(nonActive func() bool) { c.SetRole(funcRole{nonActive}) }
 
 // SetRole installs the published role lease. Call before Run.
-func (c *BFTClient) SetRole(l RoleLease) { c.role.Store(&roleHolder{lease: l}) }
+func (c *BFTClient) SetRole(l RoleLease) { c.role.Store(followOnlyRole(c.followOnly.Load(), l)) }
 
 func (c *BFTClient) isFollower() bool {
 	_, active := c.role.Load().current()

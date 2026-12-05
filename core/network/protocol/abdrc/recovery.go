@@ -518,6 +518,12 @@ func (si *ShardInfo) IsValid() error {
 		return errors.New("shard conf hash not set")
 	}
 
+	return si.LastResponseIsValid()
+}
+
+// LastResponseIsValid checks the form of the shard's retained last response: there is none, or it is a well-formed certificate together with its
+// technical record. The state root does not cover the response, so whoever takes a shard info from a peer needs this check besides the root's.
+func (si *ShardInfo) LastResponseIsValid() error {
 	if si.UC != nil {
 		// The retained UC is the last response of the shard: when the info has moved on to the next epoch before
 		// the shard certified in it, the UC still carries the configuration hash of the epoch it was issued in, so

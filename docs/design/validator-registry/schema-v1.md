@@ -292,8 +292,13 @@ All EVM-side digests are `keccak256` over `abi.encode` of static words (a concat
 5. **Native result id** `= keccak256(VR_RESULT_DOMAIN, network, chainid, VR, lastAcked, attempt, origin)`.
 6. **Registration digest** `= keccak256(DOMAIN, network, chainid, VR, msg.sender, id_or_0, keccak(rootNodeID), keccak(rootKey),
    keccak(evmNodeID), keccak(evmKey), payee, nonce)`, `DOMAIN = keccak256("unicity.vr.register")` (register, id 0) or
-   `keccak256("unicity.vr.binding")` (proposeBinding). Both keys sign it (§0). Shape: node ids 1–128 bytes, 33-byte compressed keys
-   (prefix 02/03) that differ, nonzero payee.
+   `keccak256("unicity.vr.binding")` (proposeBinding). Both keys sign it (§0). Shape, in VR's order, refused with the code of the first
+   check that fails: node ids 1–128 bytes (code 1, `REG_NODE_ID`); 33-byte compressed keys with prefix 02/03 (code 2, `REG_KEY_SHAPE`);
+   keys that differ (code 3, `REG_EQUAL_KEYS`); a nonzero payee (code 4, `REG_ZERO_PAYEE`); node ids that are canonical base58 peer IDs
+   of compressed secp256k1 keys (53 characters, the only form the nodes use; `NodeId.valid`, `vrregistration.ValidNodeID`, vectors
+   `nodeId.text`; code 1, `REG_NODE_ID`). Each
+   node id belongs for good to the first identity that names it, in that role (root or EVM): another identity, or the other role, is
+   refused with code 9 (`REG_NODE_IN_USE`).
 7. **PoA `exposureDigest`** = the custody exposure formula `evmassign.ExposureID` in the VR deployment domain:
    `keccak256(keccak256("unicity.p85.exposure"), network, chainid, VR, resultId, uint256(id))` (§16 FD-6).
 8. **`ruleId`** `= keccak256(utf8("unicity.rule/" + name))`.

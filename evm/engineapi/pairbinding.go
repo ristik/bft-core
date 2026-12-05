@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -54,7 +55,27 @@ type PairConfig struct {
 	// ActivationID, when set, names the verified activation of a root epoch (the history's ActivationCommitID). It is used only for an input
 	// that carries no transition, where the Rust gate carries the field without comparing it; with a transition the acknowledged
 	// transition's commit id is used and this is not consulted.
+	//
+	// The restart admission compares the field with the retained one, so every node must get the same value for an epoch. It does, because a
+	// node's activation history starts at the genesis: the genesis epoch has no activation and takes the fallback everywhere, and a later epoch
+	// is never authenticated without its activation. A history that starts at a later epoch must bring that epoch's commit id with it.
 	ActivationID func(rootEpoch uint64) ([32]byte, bool)
+}
+
+// NewPairConfig is the configuration of a node with a verified history: rootGenesis is the history's own, and activated its entry of an epoch
+// after the genesis.
+func NewPairConfig(network uint64, rootGenesis, executionGenesis [32]byte, activated func(rootEpoch uint64) (q3format.Entry, bool)) *PairConfig {
+	return &PairConfig{
+		Pins:             PairPins{NetworkID: network, RootGenesisID: rootGenesis},
+		ExecutionGenesis: executionGenesis,
+		ActivationID: func(epoch uint64) ([32]byte, bool) {
+			e, ok := activated(epoch)
+			if !ok {
+				return [32]byte{}, false
+			}
+			return e.ActivationCommitID(), true
+		},
+	}
 }
 
 // PairSubjectKind names what a binding is about.
@@ -377,8 +398,23 @@ func (a *Adapter) AdmitRecoveredHead(ctx context.Context, derived rootinput.Resu
 	if err != nil {
 		return err
 	}
-	if err := a.engine.call(ctx, "engine_admitParentV1", []any{data(raw)}, nil); err != nil {
+	if err := a.admitParent(ctx, raw); err != nil {
 		return fmt.Errorf("engineapi: recovery admission refused: %w", err)
 	}
 	return nil
+}
+
+// admissionRefusedCode is the execution client's answer to a binding that isn't that of its head (ureth ADMISSION_REFUSED_CODE).
+const admissionRefusedCode = -39002
+
+// ErrAdmissionRefused is wrapped when the execution client itself refuses the binding of its head, unlike a call that did not get an answer.
+var ErrAdmissionRefused = errors.New("engineapi: the execution client refuses the binding of its head")
+
+func (a *Adapter) admitParent(ctx context.Context, binding []byte) error {
+	err := a.engine.call(ctx, "engine_admitParentV1", []any{data(binding)}, nil)
+	var answer *rpcError
+	if errors.As(err, &answer) && answer.Code == admissionRefusedCode {
+		return fmt.Errorf("%w: %w", ErrAdmissionRefused, err)
+	}
+	return err
 }

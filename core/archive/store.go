@@ -33,6 +33,8 @@ type Store struct {
 	migrateSkip     map[string]bool // directory-layout records MigrateLegacy leaves as they are; under mu
 	unsynced        map[string]bool // fan-out directories whose sync after a publication failed: synced again by the next put; under mu
 	durable         map[string]bool // packed records published or synced by this process (ensureDurableLocked); under mu
+	coverage        Coverage        // configured at open
+	coverageLegacy  bool            // pre-existing archive without an index, checked under mu
 }
 
 func Open(dir string) (*Store, error) {
@@ -50,6 +52,20 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	return &Store{dir: dir}, nil
+}
+
+// OpenWithCoverage opens an archive whose durable publications maintain its
+// ancestry index. Readers and writers use the same header decoder.
+func OpenWithCoverage(dir string, coverage Coverage) (*Store, error) {
+	if coverage.DecodeHeader == nil {
+		return nil, ErrInvalid
+	}
+	s, err := Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	s.coverage = coverage
+	return s, nil
 }
 
 func reserved(k string) bool {
@@ -137,8 +153,7 @@ func archiveMagic(v2 bool) string {
 	return "ARCHIVE1"
 }
 
-// fault calls the Fault hook, if one is set, at a named point of a put: "after-chunk" (each chunk written) and "before-publish"
-// (before each record's publication). An error from the hook fails the put there.
+// fault calls the Fault hook, if one is set, at a named point of a put. An error from the hook fails the put there.
 func (s *Store) fault(point string) error {
 	if s.Fault == nil {
 		return nil
@@ -247,7 +262,10 @@ func readBounded(path string, limit int64) ([]byte, error) {
 		return nil, ErrCorrupt
 	}
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || int64(len(b)) > limit {
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
 		return nil, ErrCorrupt
 	}
 	return b, nil
@@ -424,7 +442,7 @@ func (s *Store) publishPacked(items []staged, packed [][]byte, exists func(Reque
 		}
 	}()
 	for i := range items {
-		h, err := os.CreateTemp(filepath.Dir(items[i].final), ".writing-*")
+		h, err := os.CreateTemp(filepath.Join(s.dir, recordDir, stagingDir), ".writing-*")
 		if err != nil {
 			return nil, err
 		}
@@ -439,8 +457,18 @@ func (s *Store) publishPacked(items []staged, packed [][]byte, exists func(Reque
 	if err := s.syncAndCloseAll(synced); err != nil {
 		return nil, err
 	}
+	unlock, err := lockCoverage(s.dir, true)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	coverage, err := s.beginCoverageWrite()
+	if err != nil {
+		return nil, err
+	}
+	defer coverage.close()
 	var publishErr error
 	var published []staged
 	dirs := map[string]bool{}
@@ -473,7 +501,7 @@ func (s *Store) publishPacked(items []staged, packed [][]byte, exists func(Reque
 		dirs[filepath.Dir(it.final)] = true
 	}
 	if len(published) == 0 {
-		return nil, publishErr
+		return nil, errors.Join(publishErr, coverage.finish(s.dir, nil))
 	}
 	// the publications are durable once their directories are
 	syncs := make([]string, 0, len(dirs))
@@ -496,7 +524,12 @@ func (s *Store) publishPacked(items []staged, packed [][]byte, exists func(Reque
 			s.indexRecord(it.q, it.rec)
 		}
 	}
-	return published, publishErr
+	if coverage != nil {
+		if err := s.fault("after-record-before-coverage"); err != nil {
+			return published, errors.Join(publishErr, err)
+		}
+	}
+	return published, errors.Join(publishErr, coverage.finish(s.dir, published))
 }
 
 // prepareRecordDirs makes the packed layout's directories once per process: records/ and its 256 fan-out directories, each parent synced
@@ -510,6 +543,9 @@ func (s *Store) prepareRecordDirs() error {
 	}
 	root := filepath.Join(s.dir, recordDir)
 	if err := os.Mkdir(root, 0700); err != nil && !os.IsExist(err) {
+		return err
+	}
+	if err := os.Mkdir(filepath.Join(root, stagingDir), 0700); err != nil && !os.IsExist(err) {
 		return err
 	}
 	for i := 0; i < 256; i++ {

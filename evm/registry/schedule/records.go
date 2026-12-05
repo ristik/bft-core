@@ -10,6 +10,7 @@ import (
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
@@ -31,24 +32,50 @@ type PreparePlan struct {
 	Body        q3format.BodyV3
 	Certificate handoffview.ViewCertificate
 	RuleSupport handoffview.RuleSupportEvidence
+	readiness   *vradmit.VerifiedReadiness
+	prepared    *prepareMaterial
 	// ExpiresAtProgress is status metadata from the certified output.
 	ExpiresAtProgress uint64
+}
+
+type prepareMaterial struct {
+	parent, root [32]byte
+	fresh        []rulesupport.SupportCommitment
+	witness      []byte
+}
+
+// PreparedWitnessAt returns retained Prepare evidence only for the same certified EVM parent and state.
+func (p PreparePlan) PreparedWitnessAt(parent, root [32]byte) []byte {
+	if p.prepared == nil || p.prepared.parent != parent || p.prepared.root != root {
+		return nil
+	}
+	return p.prepared.witness
 }
 
 // ErrRecord reports a record the plan cannot make at this control state.
 var ErrRecord = errors.New("vrschedule: no handoff record for this control state")
 
-// PrepareRecord is the Prepare of the plan at round: its body's identity and an activation round at the floor or the body's earliest
-// activation, whichever is later.
+// PrepareRecord is the Prepare of the plan at round: its body's identity and the activation round every root requires at that round, on a
+// chain of protocol revision 4. On a chain of an older tuple (the body carries the chain's tuple) it is the floor or the body's earliest
+// activation, whichever is later, as that chain's proposers have always made it (#1511 final review B1).
 func PrepareRecord(p PreparePlan, control *handoffstate.ControlState, round uint64) ([]byte, error) {
-	if control == nil || round > ^uint64(0)-storage.PrepareActivationFloorRounds {
+	activation, ok := storage.PrepareActivationRound(round)
+	if ok && !p.Body.Config.Derived() {
+		activation = max(activation, p.Body.EarliestActivation)
+	}
+	if control == nil || !ok || p.Body.EarliestActivation > activation {
 		return nil, ErrRecord
 	}
 	id := p.Body.Identity()
 	r := handoffstate.OrderedHandoffRecord{Network: control.Network, Epoch: control.Epoch, Attempt: p.Attempt, OrderedRound: round,
-		ActivationRound: max(p.Body.EarliestActivation, round+storage.PrepareActivationFloorRounds), PredecessorBodyID: bytes.Clone(p.Predecessor),
+		ActivationRound: activation, PredecessorBodyID: bytes.Clone(p.Predecessor),
 		NextBodyID: id[:], Kind: "prepare", FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}
 	return r.Bytes(), nil
+}
+
+// companion is the Freeze v5 of the plan with the witness over VR at the EVM state it takes effect over.
+func (p PreparePlan) companion(witness []byte) ([]byte, error) {
+	return handoffview.FreezeV5{Candidate: p.Certificate.Assembly.Candidate, Certificate: p.Certificate, RuleSupport: p.RuleSupport, Witness: witness}.Encode()
 }
 
 // FreezeRecord is the Freeze of the prepared plan at round with its Freeze v5 companion (the certificate, the rule-support evidence and the
@@ -66,7 +93,7 @@ func FreezeRecord(p PreparePlan, control *handoffstate.ControlState, round uint6
 	r := previous
 	r.Kind, r.OrderedRound, r.SuccessorTRHash = "freeze", round, make([]byte, 32)
 	r.FrozenID = handoffstate.D4FrozenID(id[:], p.Body.StateSummary, control.FrozenParent, cd[:], p.Attempt, control.PredecessorBodyID)
-	companion, err := handoffview.FreezeV5{Candidate: p.Certificate.Assembly.Candidate, Certificate: p.Certificate, RuleSupport: p.RuleSupport, Witness: witness}.Encode()
+	companion, err := p.companion(witness)
 	if err != nil {
 		return nil, err
 	}
@@ -101,6 +128,11 @@ func CommitRecord(p PreparePlan, control *handoffstate.ControlState, round uint6
 // 5.3.5): the assembly is the intent's candidate with valid PoPs, signed by its view's assembler among the incumbents, the view is
 // committed, and every successor's readiness is valid over the derived body and trust base. It returns the plan the leader orders.
 func VerifyPlan(d Derived, incumbents map[string][]byte, committedView uint64, c handoffview.ViewCertificate) (PreparePlan, error) {
+	return verifyPlan(d, incumbents, committedView, c, nil)
+}
+
+func verifyPlan(d Derived, incumbents map[string][]byte, committedView uint64, c handoffview.ViewCertificate,
+	project func(q3format.BodyV3, q3format.ReceiptContext, []byte) (*q3format.ReadinessRoster, error)) (PreparePlan, error) {
 	cand, err := vrhandoff.VerifyAssembly(d.Intent, c.Assembly)
 	if err != nil {
 		return PreparePlan{}, err
@@ -113,12 +145,31 @@ func VerifyPlan(d Derived, incumbents map[string][]byte, committedView uint64, c
 	if err != nil {
 		return PreparePlan{}, err
 	}
-	if err := vradmit.VerifyCertificate(vradmit.CertificateInput{Certificate: c, IntentDigest: d.Digest, CommittedView: committedView, Incumbents: incumbents,
-		CandidateBytes: c.Assembly.Candidate, Successors: cand.Identities, Body: body, Attempt: d.Intent.Attempt, TrustBaseBytes: tb}); err != nil {
+	in := vradmit.CertificateInput{Certificate: c, IntentDigest: d.Digest, CommittedView: committedView, Incumbents: incumbents,
+		CandidateBytes: c.Assembly.Candidate, Successors: cand.Identities, Body: body, Attempt: d.Intent.Attempt, TrustBaseBytes: tb}
+	verified, err := verifyReadiness(in, project)
+	if err != nil {
 		return PreparePlan{}, err
 	}
 	return PreparePlan{Intent: d.Digest, Epoch: d.RootEpoch, Attempt: d.Intent.Attempt, Predecessor: bytes.Clone(d.Intent.PredecessorBodyID),
-		Result: vrword.Word(cand.SourceRef), Body: body, Certificate: c, ExpiresAtProgress: d.ExpiresAtProgress}, nil
+		Result: vrword.Word(cand.SourceRef), Body: body, Certificate: c, readiness: verified, ExpiresAtProgress: d.ExpiresAtProgress}, nil
+}
+
+func verifyReadiness(in vradmit.CertificateInput, project func(q3format.BodyV3, q3format.ReceiptContext, []byte) (*q3format.ReadinessRoster, error)) (*vradmit.VerifiedReadiness, error) {
+	if project == nil {
+		return nil, vradmit.VerifyCertificate(in)
+	}
+	ctx := q3format.ContextFor(in.Body, in.Attempt, sha256.Sum256(in.CandidateBytes))
+	roster, err := project(in.Body, ctx, in.CandidateBytes)
+	if err != nil {
+		return nil, err
+	}
+	if roster == nil {
+		return nil, q3format.ErrReadinessRoster
+	}
+	in.Roster = roster
+	verified, err := vradmit.VerifyCertificateReadiness(in)
+	return &verified, err
 }
 
 // ReasonOtherBody is the LeaderStep reason when the committed Prepare is of another attempt or body than the plan's.
@@ -167,7 +218,23 @@ func LeaderRecords(p PreparePlan, parent *storage.ExecutedBlock, round uint64, e
 		if err != nil {
 			return LeaderStep{}, err
 		}
-		return LeaderStep{Kind: "prepare", Records: [][]byte{raw}}, nil
+		if !p.Body.Config.Derived() {
+			return LeaderStep{Kind: "prepare", Records: [][]byte{raw}}, nil
+		}
+		// revision 4: the Prepare carries what its Freeze will carry, over the EVM state the parent block certified and the Prepare binds
+		si := parent.ShardState.States[evm]
+		if si == nil || si.IR == nil || len(si.IR.BlockHash) != 32 || len(si.IR.Hash) != 32 {
+			return LeaderStep{Reason: "the EVM shard has no certified state"}, nil
+		}
+		w, err := witness([32]byte(si.IR.BlockHash), [32]byte(si.IR.Hash))
+		if err != nil {
+			return LeaderStep{}, fmt.Errorf("the Prepare witness at the certified EVM state: %w", err)
+		}
+		companion, err := p.companion(w)
+		if err != nil {
+			return LeaderStep{}, err
+		}
+		return LeaderStep{Kind: "prepare", Records: [][]byte{raw, companion}}, nil
 	case control.Phase == "prepared", control.Phase == "endorsed":
 		previous, err := storage.DecodeOrderedHandoffRecord(control.RecordBytes)
 		if err != nil {
@@ -187,9 +254,13 @@ func LeaderRecords(p PreparePlan, parent *storage.ExecutedBlock, round uint64, e
 			}
 			return LeaderStep{Kind: "commit", Records: [][]byte{raw}}, nil
 		}
-		w, err := witness([32]byte(control.FrozenParent), [32]byte(si.IR.Hash))
-		if err != nil {
-			return LeaderStep{}, fmt.Errorf("the Freeze witness at the frozen parent: %w", err)
+		pHash, root := [32]byte(control.FrozenParent), [32]byte(si.IR.Hash)
+		w := p.PreparedWitnessAt(pHash, root)
+		if w == nil {
+			w, err = witness(pHash, root)
+			if err != nil {
+				return LeaderStep{}, fmt.Errorf("the Freeze witness at the frozen parent: %w", err)
+			}
 		}
 		records, err := FreezeRecord(p, control, round, w)
 		if err != nil {

@@ -150,6 +150,8 @@ def export_release(generation, out, ubft, ureth, wallet_dir=None, bootstrap_seed
             shutil.copyfile(source, artifact)
             if digest(artifact) != manifest['artifacts']['binary_sha256'][name]:
                 raise ValueError(f'{name}: differs from the deployed binary digest')
+        if protocol_pin is not None:
+            utb_protocol.check_manifest(ubft, stage)
         root_peers, shard_peers = [], []
         for i in range(1, manifest['validators'] + 1):
             holder = transport.holder(i)

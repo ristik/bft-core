@@ -2,6 +2,7 @@ package shardnode
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -229,6 +230,74 @@ func TestRound_TakesTheFinalityGateForBuild(t *testing.T) {
 
 	_, err = r.buildFinal(context.Background(), RoundParams{}, nil, nil)
 	require.ErrorContains(t, err, "not a leader in this test", "the gate was free and Build was reached")
+}
+
+type buildAdmissionExecutor struct {
+	*trackingExecutor
+	build func() (BuildID, error)
+}
+
+func (e *buildAdmissionExecutor) Build(context.Context, RoundParams) (BuildID, error) {
+	return e.build()
+}
+
+type pendingBuildAdmission func(context.Context) bool
+
+func (pendingBuildAdmission) Error() string { return "execution client is syncing" }
+
+func (a pendingBuildAdmission) ReadmitBuildParent(ctx context.Context) bool { return a(ctx) }
+
+type buildAdmissionTicket struct{ revoked bool }
+
+func (t *buildAdmissionTicket) Valid() bool { return !t.revoked }
+
+type buildAdmissionReadiness struct{ internalReadiness }
+
+func (buildAdmissionReadiness) Revalidate(_ context.Context, ticket ReadinessTicket, _ *types.UnicityCertificate) error {
+	if !ticket.Valid() {
+		return errors.New("test ticket revoked")
+	}
+	return nil
+}
+
+func TestRound_ReadmitsBuildParentOutsideTheFinalityGate(t *testing.T) {
+	for name, revoke := range map[string]bool{"retry while ready": false, "deny retry after revocation": true} {
+		t.Run(name, func(t *testing.T) {
+			gate := NewFinalityGate()
+			ticket := &buildAdmissionTicket{}
+			builds, admissions := 0, 0
+			exec := &buildAdmissionExecutor{trackingExecutor: newTrackingExecutor(BlockRef{}, BlockRef{})}
+			exec.build = func() (BuildID, error) {
+				who, _, held := gate.Holder()
+				require.True(t, held)
+				require.Equal(t, "build", who)
+				builds++
+				if builds == 1 {
+					return "", pendingBuildAdmission(func(context.Context) bool {
+						admissions++
+						release, err := gate.tryAcquire("recovery-apply")
+						require.NoError(t, err, "readmission must leave the gate available")
+						defer release()
+						ticket.revoked = revoke
+						return true
+					})
+				}
+				return "payload", nil
+			}
+			r := NewRound("gated", evidencePartitionID, types.ShardID{}, exec, NewLoopbackDisseminator(), nil, nil, nil)
+			r.finality, r.childReadiness = gate, buildAdmissionReadiness{}
+			id, err := r.buildFinal(t.Context(), RoundParams{}, nil, ticket)
+			require.Equal(t, 1, admissions)
+			if revoke {
+				require.ErrorIs(t, err, errReadinessRevoked)
+				require.Equal(t, 1, builds)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, BuildID("payload"), id)
+			require.Equal(t, 2, builds)
+		})
+	}
 }
 
 // Defence in depth: an anchor with no block hash would make Commit(nil) reachable, which every other

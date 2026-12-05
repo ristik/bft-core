@@ -258,8 +258,8 @@ func newRootCmd() *cobra.Command {
 	propose.Flags().BoolVar(&vrRecovery, "vr-recovery", false, vrRecoveryFlagHelp)
 	_ = propose.MarkFlagRequired("root-rpc")
 	propose.Flags().StringVar(&readinessReceipts, "readiness-receipts", "",
-		"comma-separated readiness receipt files of every successor member (`handoff q3-readiness`): the plan is then a V3 plan, and the root refuses it unless every member declared itself ready for exactly this candidate")
-	propose.Flags().BoolVar(&q3Plan, "q3", false, "plan as a V3 handoff without readiness receipts: only the exact recovery K takes none; the root refuses any other candidate without every member's receipt")
+		"comma-separated V3 readiness receipt files for this candidate (`handoff q3-readiness`). The pinned protocol requires either unanimity or a quorum")
+	propose.Flags().BoolVar(&q3Plan, "q3", false, "plan an exact-K recovery as a V3 handoff without readiness receipts")
 	handoff.AddCommand(propose, newPlanRequestCmd())
 	handoff.AddCommand(newQ3CandidateCmd(), newQ3ReadinessCmd(), newQ3ActivationCmd())
 	handoff.AddCommand(newEVMContextCmd(), newEVMAuthorizationCmd(), newEVMPoPCmd(), newEVMAssembleCmd(), newShardAssembleCmd())

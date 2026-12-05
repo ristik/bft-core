@@ -48,7 +48,7 @@ type checkedQ3Epoch struct {
 }
 
 // CheckVerifiedEpoch runs InstallVerifiedEpoch's checks of the bundle itself, and writes nothing: the candidate against the committed
-// record, the old epoch's commit proof under its own keys and scheme, the snapshot against the proof, and a coupled assignment against this
+// record, the old epoch's commit proof under its own keys and scheme, the snapshot against the proof and this root's shard configurations, and a coupled assignment against this
 // store's committed history. The checks of this root's own durable state (the epoch-anchor safety record, the trust store's binding)
 // stay in the install. An install that fetches its bundle from a root peer runs it on each answer (with the history's
 // authentication, q3active.Runtime.Authenticate), so a peer serving an invalid bundle is passed over for the next one instead of failing the
@@ -109,6 +109,9 @@ func (x *ConsensusManager) checkVerifiedEpoch(entry q3format.Entry, proof handof
 	}
 	first := head.ShardInfo[0]
 	if _, err := handoffdelivery.VerifySnapshot(proof, verified, head, first.Partition, first.Shard, first.ShardConfHash); err != nil {
+		return checkedQ3Epoch{}, err
+	}
+	if err := CheckHandoffCheckpoint(proof, verified, head, x.orchestration, x.trustBaseStore.GetByEpoch); err != nil {
 		return checkedQ3Epoch{}, err
 	}
 	if len(candidate) != 0 {
@@ -322,38 +325,58 @@ func sameCommittee(a, b *basetypes.RootTrustBaseV1) bool {
 	return true
 }
 
-// configureV3Authority makes the epoch of a verified Q3 activation the old committee of a further handoff, from the verified history.
-func configureV3Authority(bs *storage.BlockStore, q3 Q3Authority, tb *basetypes.RootTrustBaseV1, epoch uint64) error {
-	entry, ok := q3.Activated(epoch)
-	if !ok {
-		return ErrNotVerifiedEpoch
+// pinnedFreezeRules checks that storage and the history select the same protocol.
+func pinnedFreezeRules(q3 Q3Authority) (q3format.ProtocolConfig, storage.V3FreezeRules, error) {
+	cfg, err := q3.ProtocolConfig()
+	if err != nil {
+		return cfg, nil, fmt.Errorf("load pinned handoff protocol: %w", err)
 	}
-	bodyID := entry.BodyID()
-	return bs.ConfigureHandoffV3Authority(tb, bodyID[:], q3.FreezeRules())
+	rules := q3.FreezeRules()
+	if rules == nil || rules.Derived() != cfg.Derived() {
+		return cfg, nil, fmt.Errorf("%w: Freeze authority does not implement pinned revision %d", storage.ErrFreezeV3Disabled, cfg.Revision)
+	}
+	return cfg, rules, nil
 }
 
 // configureHandoffAuthorities gives a profile-3 block store the authority that orders its handoffs, from the committee it runs in: the
-// genesis committee (no installed anchor) orders V2 handoffs and, when Q3 is configured, the first V3 activation; the first epoch of a Q3
+// genesis committee (no installed anchor) orders V2 handoffs or, when Q3 is configured, only the first V3 activation; the first epoch of a Q3
 // activation orders V3 successors only; any other anchored epoch takes the verified lineage's V2 authority. Startup and the replacement
 // store of a state-import recovery both use it, so a recovered root cannot lose a rule the started one has.
 func configureHandoffAuthorities(bs *storage.BlockStore, tb *basetypes.RootTrustBaseV1, anchor *rctypes.EpochAnchor, q3 Q3Authority, history *trusthistorystore.Store) error {
+	var cfg q3format.ProtocolConfig
+	var freeze storage.V3FreezeRules
+	if q3 != nil {
+		var err error
+		cfg, freeze, err = pinnedFreezeRules(q3)
+		if err != nil {
+			return err
+		}
+	}
 	switch {
 	case anchor == nil:
 		if err := bs.ConfigureHandoffAuthority(tb); err != nil {
 			return fmt.Errorf("handoff authority: %w", err)
 		}
-		if q3 != nil { // the genesis committee may order the first V3 activation
-			if err := bs.EnableV3Freeze(q3.FreezeRules()); err != nil {
+		if q3 != nil { // the genesis committee orders the first V3 activation, and no V2 handoff
+			if err := bs.EnableV3Freeze(freeze); err != nil {
 				return fmt.Errorf("handoff authority: %w", err)
 			}
 		}
 	case q3Activated(q3, anchor):
 		// The anchor is the first epoch of a Q3 activation: its lineage is the verified history, and the V2 handoff authority has no
 		// body to be built from. Its authority is the verified entry's: the activated epoch orders V3 successors only.
-		if err := configureV3Authority(bs, q3, tb, anchor.Epoch); err != nil {
+		entry, ok := q3.Activated(anchor.Epoch)
+		if !ok {
+			return ErrNotVerifiedEpoch
+		}
+		bodyID := entry.BodyID()
+		if err := bs.ConfigureHandoffV3Authority(tb, bodyID[:], freeze); err != nil {
 			return fmt.Errorf("handoff authority: %w", err)
 		}
 	default:
+		if cfg.Derived() {
+			return fmt.Errorf("%w: installed anchor is outside the revision-4 history", ErrNotVerifiedEpoch)
+		}
 		if history == nil {
 			return fmt.Errorf("handoff authority lineage: %w", abdrc.ErrHistoricalTrustBase)
 		}

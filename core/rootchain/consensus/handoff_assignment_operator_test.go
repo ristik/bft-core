@@ -24,6 +24,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/trustbase/history"
 	"github.com/unicitynetwork/bft-core/internal/testutils/identityfix"
 	testnetwork "github.com/unicitynetwork/bft-core/internal/testutils/network"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
 	testtrustbase "github.com/unicitynetwork/bft-core/internal/testutils/trustbase"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
@@ -76,7 +77,7 @@ func newOperatorAssignmentFixture(t *testing.T, extra ...*types.PartitionDescrip
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, orchestration.Close()) })
 
-	f.oldKeys = []evmSigner{newEVMSigner(t, "ev-a"), newEVMSigner(t, "ev-b"), newEVMSigner(t, "ev-c"), newEVMSigner(t, "ev-d")}
+	f.oldKeys = []evmSigner{newEVMSigner(t, nodeid.Named("ev-a")), newEVMSigner(t, nodeid.Named("ev-b")), newEVMSigner(t, nodeid.Named("ev-c")), newEVMSigner(t, nodeid.Named("ev-d"))}
 	infos := make([]*types.NodeInfo, 0, 4)
 	for _, k := range f.oldKeys {
 		infos = append(infos, k.info)
@@ -126,7 +127,7 @@ func newOperatorAssignmentFixture(t *testing.T, extra ...*types.PartitionDescrip
 	f.predecessor, err = f.cm.handoffPredecessor()
 	require.NoError(t, err)
 
-	f.nextKeys = []evmSigner{f.oldKeys[0], f.oldKeys[1], f.oldKeys[2], newEVMSigner(t, "ev-e")}
+	f.nextKeys = []evmSigner{f.oldKeys[0], f.oldKeys[1], f.oldKeys[2], newEVMSigner(t, nodeid.Named("ev-e"))}
 	// The incumbent baseline (K): the old root committee, in sorted order, bound to the installed validators ev-a..ev-d.
 	incumbent, _ := f.incumbent()
 	require.NoError(t, orchestration.SetGenesisIdentities(f.current.PartitionID, f.current.ShardID, incumbent))
@@ -182,7 +183,7 @@ func (f *operatorAssignmentFixture) bindings(succ *types.PartitionDescriptionRec
 	for i, id := range ids {
 		evm, ok := evmOf[id]
 		if !ok {
-			evm = "ev-e" // the replacing entity
+			evm = nodeid.Named("ev-e") // the replacing entity
 		}
 		out[i] = trust.Binding{RootNodeID: id, EVMNodeID: evm}
 	}
@@ -315,12 +316,12 @@ func TestOperatorRefusesBadAssignmentProposalsBeforeAnyEndorsement(t *testing.T)
 			p := f.proposalFor(t, f.sameRoot, func(b []trust.Binding) {
 				for i := range b {
 					switch b[i].EVMNodeID {
-					case "ev-d":
-						b[i].EVMNodeID = "ev-e"
-					case "ev-a":
-						b[i].EVMNodeID = "ev-b"
-					case "ev-b":
-						b[i].EVMNodeID = "ev-a"
+					case nodeid.Named("ev-d"):
+						b[i].EVMNodeID = nodeid.Named("ev-e")
+					case nodeid.Named("ev-a"):
+						b[i].EVMNodeID = nodeid.Named("ev-b")
+					case nodeid.Named("ev-b"):
+						b[i].EVMNodeID = nodeid.Named("ev-a")
 					}
 				}
 			})
@@ -347,7 +348,7 @@ func TestOperatorRefusesBadAssignmentProposalsBeforeAnyEndorsement(t *testing.T)
 		}, ErrHandoffApproval},
 		{"successor repeats an installed key", func(t *testing.T, f *operatorAssignmentFixture) (*types.RootTrustBaseV1, *abdrc.StateMsg, *assignment.Proposal) {
 			p := f.proposal(t)
-			p.Validators = append(p.Validators, &types.NodeInfo{NodeID: "ev-z", SigKey: f.nextKeys[1].info.SigKey, Stake: 1})
+			p.Validators = append(p.Validators, &types.NodeInfo{NodeID: nodeid.Named("ev-z"), SigKey: f.nextKeys[1].info.SigKey, Stake: 1})
 			return f.next, f.state, p
 		}, trust.ErrValidators},
 	}

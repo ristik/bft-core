@@ -49,7 +49,7 @@ type q3Replica struct {
 
 	// the stores that survive a restart: bolt files in dir, and key-value databases that stand for durable ones
 	trustDB, journalDB, historyDB *memorydb.MemoryDB
-	utbDB                         *memorydb.MemoryDB // the finalized trust-base entries, of a chain that endorses final handoffs
+	utbDB                         *memorydb.MemoryDB // the endorsed trust-base entries of a UTB chain
 
 	db            *storage.BoltDB
 	orchestration *partitions.Orchestration
@@ -145,7 +145,7 @@ func (r *q3Replica) open(withQ3 bool) error {
 	require.NoError(t, err)
 	r.history = history
 	r.net = testnetwork.NewRootMockNetwork()
-	rt, err := q3active.New(q3active.Config{DB: r.journalDB, Genesis: r.f.Old, UTBGenesis: r.f.UTBFinal, UTBFinal: r.f.UTBFinal})
+	rt, err := q3active.New(q3active.Config{DB: r.journalDB, Genesis: r.f.Old, Protocol: r.f.Protocol()})
 	require.NoError(t, err)
 	r.rt = rt
 	params := *NewConsensusParams()
@@ -157,7 +157,7 @@ func (r *q3Replica) open(withQ3 bool) error {
 	if withQ3 {
 		require.NoError(t, trust.BindSigningAuthority(rt))
 		opts = append(opts, WithQ3(rt))
-		if r.f.UTBFinal {
+		if r.f.UTB {
 			opts = append(opts, WithUTBStore(openGenesisUTBStore(t, r.utbDB, r.f.Old)))
 		}
 		if r.switchFor != nil {
@@ -186,11 +186,14 @@ func (r *q3Replica) open(withQ3 bool) error {
 		// the first start holds the old epoch's committed checkpoint, as the stopped old committee leaves it
 		inputs := manager.blockStore().LeaderInputs()
 		var newStore *storage.BlockStore
-		newStore, err = storage.NewFromCheckpoint(crypto.SHA256, r.f.Snapshot, db, orchestration, obs.Logger(), storage.GenesisPins{}, storage.ProfileHandoff)
+		newStore, err = storage.NewFromCheckpoint(crypto.SHA256, r.f.Snapshot, store, orchestration, obs.Logger(), storage.GenesisPins{}, storage.ProfileHandoff)
 		require.NoError(t, err)
 		manager.storeRef.Store(newStore)
 		manager.blockStore().SetLeaderInputs(inputs)
-		if r.f.UTBFinal { // the collaborators NewConsensusManager gives its own store
+		if withQ3 {
+			require.NoError(t, configureHandoffAuthorities(newStore, manager.trustBase.Load(), nil, manager.q3, history))
+		}
+		if withQ3 && r.f.UTB { // the collaborators NewConsensusManager gives its own store
 			newStore.SetUTBBinding(utbBindingFor(trust.SigningConfig, newStore, manager.utbStore.Entry))
 			newStore.SetUTBRetention(utbRetentionFor(trust.SigningConfig, trust, newStore, manager.utbStore, obs.Logger()))
 		}

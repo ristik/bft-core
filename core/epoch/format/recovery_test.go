@@ -121,3 +121,39 @@ func TestAnExactRecoveryNeedsNoReceiptsAndNothingElseDoes(t *testing.T) {
 		require.ErrorIs(t, err, assignment.ErrRecoveryLineage)
 	})
 }
+
+func TestRevision4RecoveryLinksToTheAuthenticatedPrimary(t *testing.T) {
+	primary := q3fixture.New(t, q3fixture.Options{Derived: true, Assignment: true, V6: true, Weights: []uint64{1, 1, 1, 1}})
+	recovery := q3fixture.New(t, q3fixture.Options{After: primary, Assignment: true, Recovery: true, Installed: primary.Successor, SignedBy: 3})
+	h, err := primary.NewHistory(t).VerifyEnvelope(primary.Envelope)
+	require.NoError(t, err)
+	active, err := h.WithV3(recovery.Link)
+	require.NoError(t, err)
+	require.False(t, active.Tip().RootOnly())
+	require.Empty(t, recovery.Link.Receipts)
+	_, err = active.VerifyEnvelope(recovery.Envelope)
+	require.NoError(t, err)
+
+	c, err := assignment.DecodeCommittedCandidate(recovery.Candidate)
+	require.NoError(t, err)
+	require.NoError(t, h.VerifyRecoveryCandidate(recovery.Body, c))
+	t.Run("requires the verified predecessor", func(t *testing.T) {
+		require.ErrorIs(t, primary.NewHistory(t).VerifyRecoveryCandidate(recovery.Body, c), q3format.ErrMissingHistory)
+	})
+	t.Run("requires the exact pending handoff reference", func(t *testing.T) {
+		missing := c
+		missing.Supersedes = nil
+		require.ErrorIs(t, h.VerifyRecoveryCandidate(recovery.Body, missing), assignment.ErrRecoveryLineage)
+	})
+	t.Run("requires the installed primary configuration", func(t *testing.T) {
+		unmatched := c
+		unmatched.OldActiveHash = make([]byte, 32)
+		require.ErrorIs(t, h.VerifyRecoveryCandidate(recovery.Body, unmatched), assignment.ErrRecoveryLineage)
+	})
+	t.Run("requires the exact coupled preimage", func(t *testing.T) {
+		missing := recovery.Link
+		missing.Preimage = nil
+		_, err := h.WithV3(missing)
+		require.ErrorIs(t, err, q3format.ErrCandidateMissing)
+	})
+}

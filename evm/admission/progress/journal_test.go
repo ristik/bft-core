@@ -113,6 +113,11 @@ func TestJournalUCBeforePayloadAndFullHistoryCapacity(t *testing.T) {
 	image, err = s.LoadJournal(context.Background(), f.ctx, limits)
 	require.NoError(t, err)
 	require.Len(t, image.Candidates, 1)
+	candidates, observations, size, err := s.JournalUsage()
+	require.NoError(t, err)
+	require.Equal(t, len(image.Candidates), candidates)
+	require.Equal(t, len(image.Observations), observations)
+	require.Equal(t, image.Bytes, size, "a refusal does not consume any budget")
 }
 
 func TestJournalKeepsSameHeightBranchesAndQuietTail(t *testing.T) {

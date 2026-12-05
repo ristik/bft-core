@@ -53,7 +53,9 @@ binds the later `A*` or successor TR. The D3 body contains `A_min` and uses the
 non-circular pre-freeze and candidate-context hashes specified in D3; `A*`
 lives in H. H fixes network, old epoch, predecessor BodyID, attempt, FrozenID,
 next BodyID, `A*`, successor TR hash and its original ordered round `o`.
-`A* >= max(A_min,o+3)` is only a scheduling margin.
+`A*` is no leader's choice: it is exactly `max(p+32,o+8)` for a Prepare ordered at
+round `p`, every root refuses another value, and `A_min <= p+32` is checked at the
+Freeze (ADR 0006).
 
 Before an old voter signs, it executes or validates the proposal's certified
 parent chain and reads that branch's authenticated control state. If the parent
@@ -118,6 +120,17 @@ Freeze whose expiry is unrepresentable or the maximum round is refused), and
 decremented by each ordinary child. A legacy attempt has no such array. The
 vectors are `rootchain/consensus/storage/testdata/handoff-expiry-vectors.json`
 and `evmroot/d4_commit_expiry_test.go`.
+
+The revision-4 successor profile appends the 32-byte
+`freezeCompanionHash` after that array at Freeze. When the expiry rule is
+disabled, the six byte-string slots and `[1, 0, 0, 0]` precede the hash.
+H and its old-epoch suffix retain the hash. Abort, expiry and the new epoch
+clear it. The hash identifies the exact companion, including the readiness
+subset and rule-support evidence committed on that branch. The finalized
+index and witness are stored atomically with the commit. Old-epoch
+checkpoint recovery can fetch the named witness by hash. A detached history
+link may carry another valid readiness subset for the same handoff.
+Legacy control states keep their previous encoding.
 
 `unackedParent` is the frozen parent of a committed handoff that installed no
 EVM assignment (a root-only step), kept until the designated EVM shard has

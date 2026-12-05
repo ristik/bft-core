@@ -343,15 +343,19 @@ sudo ss -ltnp
 
 ### VR proof-of-stake package
 
-For a fresh deployment using endorsements after handoff finality, add
-`--final-handoff-endorsement` with a supporting pinned `ubft`. The checked
-`network/utb-manifest.json` supplies the tuple pin for every root, shard node
-and signing authority. Keep that pin with the digested release and pass it to
-`seed restore-pin` as shown in the [validator handbook](../../docs/operations/validator-handbook.md).
-The endorsement rule is a genesis choice.
-Keep the original root database and tuple pin on restart. The first start under
-this rule marks the root database, and older binaries will refuse it. Run the
-validator's `exit --check-stop` before stopping a departing node.
+For a fresh revision 4 deployment, add `--successor-derivation` with a supporting
+pinned `ubft`. It selects revision 4, vote codec 4 and signing scheme 2, including
+endorsements after handoff finality. Generation checks `network/utb-manifest.json`
+and uses its protocol config ID for every root, shard node and signing authority.
+The release and validator image lock carry the same pin. Pass it to seed restore
+and checkpoint commands as shown in the [validator handbook](../../docs/operations/validator-handbook.md).
+`reset.py` retains the generation's selected rule unless the replacement specifies
+one, and derives a new pin from the replacement's genesis. Existing revision 3
+ceremonies use `--final-handoff-endorsement` for vote codec 4.
+
+Keep the original root database and tuple pin on restart. The first start marks
+the root database with the selected protocol. Run `validator exit --check-stop`
+before stopping a departing node.
 
 For the public profile pass `--vr-pos --validators 4 --utb`, a clean
 `--pos-contracts` checkout at `pins.json`'s `vr-contracts` commit, and

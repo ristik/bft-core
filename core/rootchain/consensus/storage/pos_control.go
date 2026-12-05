@@ -246,6 +246,10 @@ type PosServices struct {
 	// Registry, when set, holds the validator-registry mode collaborators; a VR-mode chain (one whose control state carries the VR root
 	// state) refuses every control, Freeze v5 and acknowledgement without them.
 	Registry *VRServices
+
+	// boundary marks the copy checkSuccessorBoundary executes the successor's first block with: that block, built only from H's state,
+	// cannot carry the closures it must carry, because the terminal bundle they are built from exists only after H. Every other rule holds.
+	boundary bool
 }
 
 // RequiresPrimaryProof reports whether Freeze admission demands the EVM proof of a primary candidate on this chain.
@@ -329,7 +333,7 @@ func (p *posStep) controls(block *rctypes.BlockData, svc *PosServices, env posEn
 // and every VR-mode chain (the duty is always on in VR mode, PoA included: design section 5.6). The closures come first in the payload,
 // so by the end of the controls every awaiting epoch is closed or the block is invalid.
 func (p *posStep) closuresDone(svc *PosServices, env posEnv) error {
-	if p.on && (svc.mandatory() || env.vrOn()) && len(p.state.Awaiting) > 0 {
+	if p.on && (svc.mandatory() || env.vrOn()) && len(p.state.Awaiting) > 0 && (svc == nil || !svc.boundary) {
 		return fmt.Errorf("%w: epoch %d", ErrClosureMissing, p.state.Awaiting[0].Epoch)
 	}
 	return nil
@@ -677,15 +681,11 @@ func handoffInFlight(p posStep, c *handoffstate.ControlState) bool {
 
 // refuseResolved refuses a primary Freeze whose Election result the log has already resolved: its Abort would project a second
 // SessionClosed and its commit a second Ack, and custody refuses both.
-func (p *posStep) refuseResolved(companion []byte) error {
-	if !p.on || len(companion) == 0 {
+func (p *posStep) refuseResolved(preimage []byte) error {
+	if !p.on || len(preimage) == 0 {
 		return nil
 	}
-	fc, err := ParseFreezeCompanion(companion)
-	if err != nil || len(fc.Preimage) == 0 {
-		return nil // judged by the freeze admission itself
-	}
-	c, err := assignment.DecodeCandidate(fc.Preimage)
+	c, err := assignment.DecodeCandidate(preimage)
 	if err != nil || c.Kind != assignment.KindPrimary {
 		return nil
 	}

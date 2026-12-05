@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	"github.com/unicitynetwork/bft-go-base/types/hex"
 )
 
@@ -24,7 +25,7 @@ func v3FreezeFor(t *testing.T, predecessor, preimage []byte) (*v3Freeze, assignm
 	f.auth.predecessor = predecessor
 	f.rules.receiptsErr = errors.New("incomplete receipt set")
 	f.body.Members = c.RootMembers
-	f.body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, predecessor, c.Attempt, digest[:], 7)
+	f.body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, predecessor, c.Attempt, digest[:], f.body.EarliestActivation)
 	link, err := f.rules.Prior(5, 1, 1, predecessor)
 	require.NoError(t, err)
 	f.body.PredecessorHash = link
@@ -37,7 +38,7 @@ func (f *v3Freeze) companionWith(t *testing.T, r handoffstate.OrderedHandoffReco
 	message, err := EndorsementBytes(r)
 	require.NoError(t, err)
 	sigs := map[string]hex.Bytes{}
-	for _, name := range []string{"old-a", "old-b", "old-c"} {
+	for _, name := range []string{nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")} {
 		sig, err := f.signers[name].SignBytes(message)
 		require.NoError(t, err)
 		sigs[name] = sig

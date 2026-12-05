@@ -26,6 +26,7 @@ import (
 	"github.com/unicitynetwork/bft-core/evm/registry/pairedadmission"
 	"github.com/unicitynetwork/bft-core/evm/registry/proof"
 	"github.com/unicitynetwork/bft-core/evm/rootinput"
+	"github.com/unicitynetwork/bft-core/evm/rootmodel"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -705,7 +706,11 @@ func (a *Adapter) Build(ctx context.Context, p shardnode.RoundParams) (shardnode
 	if err != nil {
 		return "", err
 	}
-	return prepared(ctx)
+	id, err := prepared(ctx)
+	if admission, ok := err.(*buildParentAdmission); ok && admission.ReadmitBuildParent(ctx) {
+		return prepared(ctx)
+	}
+	return id, err
 }
 
 // PrepareBuild performs certificate authentication and bounded proof RPC before Round acquires
@@ -773,8 +778,12 @@ func (a *Adapter) buildDerived(ctx context.Context, p shardnode.RoundParams, der
 		return "", fmt.Errorf("engineapi: forkchoiceUpdatedWithSealV1 (build): %w", err)
 	}
 	if resp.PayloadStatus.Status != PayloadStatusValid {
-		return "", fmt.Errorf("%w: forkchoiceUpdatedWithSealV1 refused a build on the trusted parent (status %s): %s",
+		refusal := fmt.Errorf("%w: forkchoiceUpdatedWithSealV1 refused a build on the trusted parent (status %s): %s",
 			shardnode.ErrBuildUnavailable, resp.PayloadStatus.Status, errString(resp.PayloadStatus.ValidationError))
+		if resp.PayloadStatus.Status == PayloadStatusSyncing && a.pair != nil && p.Parent.Number > 0 {
+			return "", &buildParentAdmission{error: refusal, adapter: a, parent: p.Parent}
+		}
+		return "", refusal
 	}
 	if resp.PayloadID == nil {
 		return "", errors.New("engineapi: forkchoiceUpdatedWithSealV1 accepted payloadAttributes but returned no payload id")
@@ -956,6 +965,11 @@ func (a *Adapter) checkBlockBinding(ctx context.Context, b shardnode.Block, p sh
 	if a.resolveCollector != nil && payload.FeeRecipient != attrs.SuggestedFeeRecipient {
 		return fmt.Errorf("%w: recovered payload has wrong VR fee collector", ErrCompanionBinding)
 	}
+	// the same comparison of the committed fields with the local derivation as the import makes (bft-core#1502: a block that is skipped
+	// because the client holds it is judged by the same rules as one that is imported)
+	if err := verifyEnvelopePayloadFields(input.Input, uint64(parentHeader.Timestamp), collector, envelope); err != nil {
+		return fmt.Errorf("%w: %w", ErrCompanionBinding, err)
+	}
 	if a.verifier.B1 != nil && uint64(payload.GasLimit) != a.verifier.B1.Profile.MaxGas {
 		return b1paired.ErrAdmission
 	}
@@ -1130,13 +1144,7 @@ func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 	if err != nil {
 		return shardnode.StatusInvalid, fmt.Errorf("engineapi: parent header timestamp: %w", err)
 	}
-	claimed := PayloadFields{
-		Timestamp:             envelope.ExecutionPayload.Timestamp,
-		PrevRandao:            envelope.ExecutionPayload.PrevRandao,
-		SuggestedFeeRecipient: envelope.ExecutionPayload.FeeRecipient,
-		Withdrawals:           envelope.ExecutionPayload.Withdrawals,
-	}
-	if err := VerifyPayloadFieldsV2(derived.Input, ParentHeader{Timestamp: uint64(parentHeader.Timestamp)}, collector, claimed); err != nil {
+	if err := verifyEnvelopePayloadFields(derived.Input, uint64(parentHeader.Timestamp), collector, envelope); err != nil {
 		if a.log != nil {
 			a.log.WarnContext(ctx, "rejecting round before execution: attributes diverge from local derivation",
 				slog.String("status", "INVALID"), slog.String("err", err.Error()))
@@ -1159,6 +1167,9 @@ func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 		return shardnode.StatusInvalid, fmt.Errorf("engineapi: pair binding for the import: %w", err)
 	}
 	status, err := a.engine.NewPayloadWithSealV1(ctx, envelope.ExecutionPayload, envelope.ExpectedBlobVersionedHashes, attrs.ParentBeaconBlockRoot, own)
+	if err == nil && status.Status == PayloadStatusSyncing && a.readmitRoundParent(ctx, p.Parent) {
+		status, err = a.engine.NewPayloadWithSealV1(ctx, envelope.ExecutionPayload, envelope.ExpectedBlobVersionedHashes, attrs.ParentBeaconBlockRoot, own)
+	}
 	if err != nil {
 		return shardnode.StatusSyncing, fmt.Errorf("engineapi: newPayloadWithSealV1: %w", err)
 	}
@@ -1168,6 +1179,7 @@ func (a *Adapter) verify(ctx context.Context, b shardnode.Block, p shardnode.Rou
 			slog.String("snapshotID", shardnode.CurrentProofEvidence(ctx).SnapshotID),
 			slog.String("blockHash", fmt.Sprintf("%x", envelope.ExecutionPayload.BlockHash)),
 			slog.String("status", string(status.Status)),
+			slog.String("validationError", errString(status.ValidationError)),
 			slog.String("rootInput", fmt.Sprintf("%x", derived.Encoded)),
 			slog.String("commitment", fmt.Sprintf("%x", derived.Commitment)))
 	}
@@ -1206,3 +1218,15 @@ func errString(s *string) string {
 }
 
 var _ shardnode.Executor = (*Adapter)(nil)
+
+// verifyEnvelopePayloadFields compares the timestamp, randomness, fee recipient and withdrawals the payload commits to with what the
+// authenticated input derives locally. Import (Verify) and the binding check that a skipped block gets both use it.
+func verifyEnvelopePayloadFields(input evmroot.RootInputV2, parentTimestamp uint64, collector [20]byte, envelope ProposalEnvelope) error {
+	claimed := PayloadFields{
+		Timestamp:             envelope.ExecutionPayload.Timestamp,
+		PrevRandao:            envelope.ExecutionPayload.PrevRandao,
+		SuggestedFeeRecipient: envelope.ExecutionPayload.FeeRecipient,
+		Withdrawals:           envelope.ExecutionPayload.Withdrawals,
+	}
+	return VerifyPayloadFieldsV2(input, ParentHeader{Timestamp: parentTimestamp}, collector, claimed)
+}

@@ -9,7 +9,7 @@ installation: see the last section of `utb-vote-endorsement.md`.
 
 - `ubft trust-base utb-genesis --trust-base <genesis trust-base.json> --out utb-genesis.cbor` builds the genesis entry (the one builder, zero predecessor, no
   signatures) and prints its EntryID. A root is started with `--utb-genesis utb-genesis.cbor --utb-genesis-id 0x…`: the entry is authenticated by the pin
-  alone. Profile 2 is required. The Q3 history of such a root has a UTB genesis epoch (`q3active.Config.UTBGenesis`), so the first handoff is endorsed too,
+  alone. Profile 2 is required. The Q3 history of such a root has a UTB genesis epoch (from the pinned protocol tuple, `q3active.Config.Protocol`), so the first handoff is endorsed too,
   and every activation must carry the UTB tuple (the envelope is one choice for the whole chain: `q3format.WithV3` refuses a change).
 - `utbstore` (default `<home>/root-utb-entries.db`) is the permanent store of finalized entries; `Open` re-verifies the whole stored chain from the pin.
 

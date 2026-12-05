@@ -124,6 +124,11 @@ func (x *ConsensusManager) vrRecoveryEligibleAt(parent *storage.ExecutedBlock, c
 	if err := assignment.VerifyInstalledWith(weightvalidation.EVMRules(weightvalidation.ModeWeighted), c, succ, installed, currentRoot); err != nil {
 		return errors.Join(ErrVRRecoveryIneligible, err)
 	}
+	if x.blockStore().DerivedRules() {
+		if err := assignment.CheckMemberCeiling(c, installed); err != nil {
+			return errors.Join(ErrVRRecoveryIneligible, err)
+		}
+	}
 	if len(c.Changes) != 0 {
 		return fmt.Errorf("%w: a recovery carries no changes", ErrVRRecoveryIneligible)
 	}
@@ -304,8 +309,7 @@ func (x *ConsensusManager) planVRRecoveryAt(state *abdrc.StateMsg) (abdrc.Handof
 	if err := recoveryEligible(c, lctx, installed); err != nil {
 		return abdrc.HandoffApprovalMsg{}, errors.Join(ErrVRHandoff, err)
 	}
-	x.setHandoffIntent(plan)
-	return plan, nil
+	return plan, x.setHandoffIntent(plan)
 }
 
 // committedRecoveryPreimage is the retained candidate of the committed Freeze's body when it is an exact recovery, else nil: what lets a root that

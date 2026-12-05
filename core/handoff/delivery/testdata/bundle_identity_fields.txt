@@ -40,6 +40,7 @@ Bundle.Proof.Control.CandidateDigest hashed
 Bundle.Proof.Control.CommitDeadlineRounds hashed
 Bundle.Proof.Control.CommitExpiryRound hashed
 Bundle.Proof.Control.Epoch hashed
+Bundle.Proof.Control.FreezeCompanionHash hashed
 Bundle.Proof.Control.FrozenParent hashed
 Bundle.Proof.Control.Network hashed
 Bundle.Proof.Control.OrderedRound hashed
@@ -234,6 +235,7 @@ Bundle.Snapshot.Control.CandidateDigest hashed
 Bundle.Snapshot.Control.CommitDeadlineRounds hashed
 Bundle.Snapshot.Control.CommitExpiryRound hashed
 Bundle.Snapshot.Control.Epoch hashed
+Bundle.Snapshot.Control.FreezeCompanionHash hashed
 Bundle.Snapshot.Control.FrozenParent hashed
 Bundle.Snapshot.Control.Network hashed
 Bundle.Snapshot.Control.OrderedRound hashed

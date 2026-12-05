@@ -51,7 +51,17 @@ The candidate includes an earliest activation bound, not a prediction of the act
  Until a successor handoff is committed, the incumbent set remains authoritative. Extension does not make its collateral withdrawable. A timeout never installs a successor or unlocks stake by local decision.
 \end{ruledef*}
 
-An extension alert is operational information, not a promised upper bound on finality. Under loss of the root quorum, neither governance execution nor forced inclusion can guarantee recovery. Recovery then follows the disclosed checkpoint/emergency procedure, without pretending that a stalled chain can slash itself into progress.
+An extension alert reports an operational condition. It gives no upper bound on finality.
+
+\subsection{Replacement during long epochs}\label{sec:gov-long-epoch-replacement}
+
+The deployed PoS election is due only after both certified ordinary-progress and UC-time thresholds have been reached. The thresholds are anchored to the last acknowledged ordinary rotation and to the last attempt. The policy governance interface leaves cadence fixed. A registration, retirement request or staged binding is input to a future election. It leaves the installed keys and weights in effect until a certified handoff. If an open result has already frozen its members and keys, the change must wait for an eligible later result. Regular replacement remains subject to selection, continuity and possession requirements.
+
+An owner with a live PoS signing authority can stage a new EVM binding and matching custody delegation. An eligible bonded identity that has lost its EVM authority can use the same staged binding and delegation path with a fresh authority while retaining its root identity and lots. Enrollment and signing under the new key follow the verified assignment. Root-key replacement on this adapter takes the retirement and fresh-admission path. Inactivity or omission from a quorum certificate triggers no stake penalty or automatic seat removal.
+
+The VR \texttt{ForceRemove} governance change can schedule exclusion at a PoA election within its continuity bounds. After both governance delays, scheduled work can make a PoA election due once the minimum certified progress gap has passed. With a faulted or stalled module, VR can produce a native repair output when scheduled work and the certified progress gate permit it. This output carries forward existing bindings and can make feasible removals. The current PoS adapter's custody continuity breaks at a native boundary. A healthy PoS committee continues on the configured election cadence.
+
+If the committee then in force cannot certify, the same history can resume when its quorum is restored with current signing state, or the successor can install from complete verified handoff proof and state produced before the loss. Neither forced inclusion nor an exact-$K$ recovery can manufacture a missing root quorum. Exact-$K$ supersession has its own certified handoff and applies to an unacknowledged assignment. A restore checkpoint authenticates prior state under the existing trust chain. A restart under a different trust base requires an explicitly authorized external recovery and independent trust distribution.
 
 \section{Trust Base Derivation}\label{sec:gov-trust-base}
 

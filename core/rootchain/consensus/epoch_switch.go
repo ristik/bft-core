@@ -452,6 +452,9 @@ func (x *ConsensusManager) resetVolatile() {
 	x.refused.reset() // the refusals of the old epoch's intents (#1306)
 	x.primaryCache.dropParked()
 	x.v3Planned.Store(nil)
+	x.handoffMu.Lock()
+	x.handoffReady = operatorReadiness{}
+	x.handoffMu.Unlock()
 	x.q3Staged.Store(nil)
 	x.q3StagedEVM.Store(nil)
 	// the old epoch's leaders lose the proposal ingress priority; the successor's first round publishes its own

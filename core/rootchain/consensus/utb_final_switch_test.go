@@ -3,6 +3,7 @@ package consensus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -10,7 +11,6 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 
-	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	handoffdelivery "github.com/unicitynetwork/bft-core/core/handoff/delivery"
@@ -44,10 +44,16 @@ func withoutEndorsement(t *testing.T, f *q3fixture.Fixture) q3active.Bundle {
 	t.Helper()
 	p := f.Proof
 	p.Endorsement = nil
+	return withProof(t, f, p)
+}
+
+// withProof is the fixture's bundle with another proof of the handoff.
+func withProof(t *testing.T, f *q3fixture.Fixture, p handoff.OldCommitProof) q3active.Bundle {
+	t.Helper()
 	raw, err := types.Cbor.Marshal(p)
 	require.NoError(t, err)
 	env := f.Envelope
-	env.Links = append([]q3format.Link(nil), env.Links...)
+	env.Links = slices.Clone(env.Links)
 	env.Links[len(env.Links)-1].Proof = raw
 	enc, err := env.Encode()
 	require.NoError(t, err)
@@ -183,6 +189,54 @@ func TestAPackageFromAPeerIsDurableBeforeTheBarrier(t *testing.T) {
 			require.NoError(t, r.rt.Recover(ctx))
 			require.Equal(t, map[bool]uint64{true: 2, false: 1}[final], r.manager.InstalledRootEpoch())
 		})
+	}
+}
+
+// badCheckpoint is the bundle with a checkpoint the old committee's signature does cover as far as it goes: a shard's timeout is not in the state root.
+func badCheckpoint(b q3active.Bundle) q3active.Bundle {
+	head := *b.Snapshot
+	head.ShardInfo = slices.Clone(head.ShardInfo)
+	head.ShardInfo[0].T2Timeout++
+	b.Snapshot = &head
+	return b
+}
+
+// A package whose checkpoint does not install is refused before it is stored and before the barrier, also when only the root committee changes. The journal
+// would take no other one afterwards. The next peer's package is then installed, in the same process and after a restart.
+func TestAPackageThatDoesNotInstallLeavesRoomForAnHonestOne(t *testing.T) {
+	ctx := context.Background()
+	for name, o := range map[string]q3fixture.Options{"root change": {UTBFinal: true}, "with an EVM assignment": {UTBFinal: true, Assignment: true}, "no signed entries": {}} {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, restart %t", name, restart), func(t *testing.T) {
+				f := q3fixture.New(t, o)
+				honest := q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot, Candidate: f.Candidate}
+				liar := f.OldNodes[1].PeerConf.ID
+				fetch := &peerFetch{serve: func(from peer.ID, _ uint64) (q3active.Bundle, error) {
+					if from == liar {
+						return badCheckpoint(honest), nil
+					}
+					return honest, nil
+				}}
+				r := openAlone(t, f, 0, func(r *q3Replica) { r.noCheckpoint, r.switchFor = true, acquiringSwitch(fetch) })
+				_, err := r.manager.acquirer().AdoptActivation(ctx, mustEncodeBundle(t, badCheckpoint(honest)), 2)
+				require.ErrorIs(t, err, ErrNoPeerActivation)
+				require.ErrorIs(t, err, handoffdelivery.ErrBundle)
+				require.ErrorIs(t, r.rt.Activate(ctx, badCheckpoint(honest)), handoffdelivery.ErrBundle, "nor does an install restart store it")
+				_, staged, err := r.rt.StagedBundleAt(ctx, 2)
+				require.NoError(t, err)
+				require.False(t, staged)
+				require.NoError(t, r.manager.signingFence(1), "the old epoch still signs")
+				if restart {
+					r.close()
+					r.mustOpen(true)
+					require.NoError(t, r.rt.Recover(ctx))
+				}
+				r.manager.AwaitEpoch(2)
+				r.manager.acq.note(2, 1, liar, time.Now()) // it is asked first
+				runAlone(t, r)
+				require.Eventually(t, func() bool { return r.manager.SwitchState().Epoch == 2 }, 10*time.Second, 5*time.Millisecond)
+			})
+		}
 	}
 }
 
@@ -325,17 +379,25 @@ func TestARootThatLeftVerifiesASuccessorsPackage(t *testing.T) {
 
 			b := r.bundle()
 			require.NoError(t, r.rt.Authenticate(b))
-			proof := f.Proof
-			proof.Endorsement = nil
-			bare := f.Envelope
-			bare.Links = slices.Clone(bare.Links)
-			var err error
-			last := &bare.Links[len(bare.Links)-1]
-			last.Proof, err = types.Cbor.Marshal(proof)
-			require.NoError(t, err)
-			b.Envelope, err = bare.Encode()
-			require.NoError(t, err)
-			require.Error(t, r.rt.Authenticate(b), "a package without the endorsement")
+			require.ErrorIs(t, r.rt.Authenticate(badCheckpoint(b)), handoffdelivery.ErrBundle, "a package that does not install")
+			bare, info := *f.Snapshot, slices.Clone(f.Snapshot.ShardInfo)
+			require.NotNil(t, info[0].UC)
+			info[0].TR, bare.ShardInfo = nil, info
+			require.ErrorIs(t, r.rt.Authenticate(q3active.Bundle{Envelope: b.Envelope, Snapshot: &bare, Candidate: b.Candidate}), handoffdelivery.ErrBundle, "a certificate without its technical record")
+			// a successor may have committed the handoff with the certificate of a later empty block; this root's own one is of the first
+			again := f.Proof
+			commit := *f.Proof.Endorsement
+			commit.UTB = nil
+			again.CommitQC = &commit
+			require.Greater(t, commit.LedgerCommitInfo.RootChainRoundNumber, f.Proof.CommitQC.LedgerCommitInfo.RootChainRoundNumber)
+			head := *f.Snapshot
+			block := *head.Block
+			block.Round, block.Timestamp = commit.LedgerCommitInfo.RootChainRoundNumber, commit.LedgerCommitInfo.Timestamp
+			head.Block, head.CommitQc = &block, again.CommitQC
+			later := withProof(t, f, again)
+			later.Snapshot = &head
+			require.NoError(t, r.rt.Authenticate(later))
+			require.Error(t, r.rt.Authenticate(withoutEndorsement(t, f)), "a package without the endorsement")
 		})
 	}
 }

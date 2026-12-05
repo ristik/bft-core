@@ -149,7 +149,7 @@ func newFixture(t *testing.T, preimage []byte, shardEpoch uint64, ring *rctypes.
 		ControlPath: path, CommitQC: qc}
 	_, err = handoff.VerifyOldCommitProof(proof, old)
 	require.NoError(t, err)
-	snapshot := &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: 1, Round: 4,
+	snapshot := &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: 1, Round: 4, Timestamp: stamp,
 		Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}}, Control: &control, Leader: ring, CommitQc: qc,
 		ShardInfo: []abdrc.ShardInfo{{Partition: partition, Shard: shard, T2Timeout: state.T2Timeout,
 			RootHash: state.RootHash, PrevEpochStat: state.PrevEpochStat, Stat: state.Stat,
@@ -218,7 +218,7 @@ func Next(t *testing.T, first Fixture, old *types.RootTrustBaseV1) Fixture {
 		ControlPath: path, CommitQC: qc}
 	_, err = handoff.VerifyOldCommitProof(proof, old)
 	require.NoError(t, err)
-	snapshot := &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: 2, Round: 8,
+	snapshot := &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: 2, Round: 8, Timestamp: stamp,
 		Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}}, Control: &control, CommitQc: qc,
 		ShardInfo: []abdrc.ShardInfo{{Partition: first.Partition, Shard: first.Shard, T2Timeout: state.T2Timeout,
 			RootHash: state.RootHash, PrevEpochStat: state.PrevEpochStat, Stat: state.Stat,

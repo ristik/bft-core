@@ -193,6 +193,7 @@ type (
 		handoffPlans map[[32]byte]*pendingHandoff
 		// handoffIntent is the operator plan this validator holds for the leader to order a Prepare for: unsigned, naming no parent.
 		handoffIntent *abdrc.HandoffApprovalMsg
+		handoffReady  operatorReadiness
 		// handoffIntentGen counts the registrations of an intent (setHandoffIntent): a later cleanup of an intent it judged drops only that registration
 		handoffIntentGen uint64
 		handoffAborts    map[handoffAbortKey]*pendingHandoffAbort
@@ -1171,6 +1172,13 @@ func (x *ConsensusManager) SelectRequestHistory(h storage.RequestHistory) error 
 	return nil
 }
 
+// SetSuccessorRequestHistory sets the request history a block that orders the final handoff record H is judged with: the successor's request
+// authority of every shard is derived through it, read-only, before any root votes for H (#1511 final review B2). A root of protocol revision 4
+// sets it at startup, before any activation; without it every H is refused.
+func (x *ConsensusManager) SetSuccessorRequestHistory(h storage.SuccessorRequestHistory) {
+	x.blockStore().SetSuccessorRequestHistory(h)
+}
+
 // ErrChangeOfAnotherRootEpoch refuses a certification request whose collector counted it under another root epoch than the installed one.
 var ErrChangeOfAnotherRootEpoch = errors.New("certification request of another root epoch")
 
@@ -1667,6 +1675,10 @@ func (x *ConsensusManager) onProposalMsg(ctx context.Context, proposal *abdrc.Pr
 	// the block is the candidate parent of the next proposal: collect the Retirement proofs against the EVM state it certified
 	x.prepareRetirements(ctx, proposal.Block)
 	x.prepareRejection(ctx, proposal.Block)
+	// the block that orders H in protocol revision 4: the successor's signed trust-base entry must be derivable before the vote (#1511 ruling 3)
+	if err := x.checkSuccessorEntry(proposal.Block, execStateId); err != nil {
+		return fmt.Errorf("vote withheld: %w", err)
+	}
 	// a HandoffView of a validator-registry chain waits for the live-vote residence rule: a deferred vote, never an invalid block
 	if deferred, err := x.residenceDefers(proposal.Block, execStateId); deferred || err != nil {
 		if err != nil {
@@ -2151,6 +2163,9 @@ func (x *ConsensusManager) processNewRoundEvent(ctx context.Context) {
 		return
 	}
 	timestamp := proposalTimestamp(types.NewTimestamp(), parent.BlockData.Timestamp)
+	if oldSuffix && x.blockStore().DerivedRules() { // the time stands still from the final handoff record on (storage.ErrHandoffSuffixTime)
+		timestamp = parent.BlockData.Timestamp
+	}
 	block := &drctypes.BlockData{
 		Version:   types.Version(profile),
 		Author:    x.id.String(),
@@ -2377,6 +2392,10 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if err := stage(rsp, target.qc); err != nil {
 		return fmt.Errorf("recovery state validation failed: %w", err)
 	}
+	companion, err := x.fetchCheckpointFreeze(ctx, rsp.CommittedHead)
+	if err != nil {
+		return fmt.Errorf("recovery: committed Freeze companion: %w", err)
+	}
 	recoveryWriteStarted := true
 	defer func() {
 		if recoveryWriteStarted && rErr != nil && x.frontier != nil {
@@ -2384,7 +2403,6 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		}
 	}()
 	var blockStore *storage.BlockStore
-	var err error
 	// The head commits a source log this root may not retain in full (the records committed while it was away): complete it from the
 	// other roots before the head replaces the root, while the store is still untouched, or the first record past the head finds a gap.
 	if rsp.CommittedHead.Anchor == nil {
@@ -2398,6 +2416,12 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 	if err := x.promoteRecoveryEvidence(evidence); err != nil {
 		recoveryWriteStarted = false
 		return err
+	}
+	if len(companion) != 0 {
+		if err := x.blockStore().StoreWitness(companion); err != nil {
+			recoveryWriteStarted = false
+			return fmt.Errorf("recovery: retaining the committed Freeze companion: %w", err)
+		}
 	}
 	if x.recoveryProfile2 && rsp.CommittedHead.Anchor != nil {
 		blockStore, err = x.blockStore().NewFromAnchorState(rsp.CommittedHead)
@@ -2428,6 +2452,7 @@ func (x *ConsensusManager) onStateResponse(ctx context.Context, rsp *abdrc.State
 		blockStore.CopyObserversFrom(x.blockStore())
 	}
 	blockStore.SetLeaderInputs(x.blockStore().LeaderInputs())
+	blockStore.SetSuccessorRequestHistory(x.blockStore().SuccessorRequestHistory())
 	if x.utbPrevious != nil {
 		blockStore.SetUTBBinding(utbBindingFor(x.utbSigningConfig(), blockStore, x.utbPrevious))
 		blockStore.SetUTBRetention(utbRetentionFor(x.utbSigningConfig(), x.trustBaseStore, blockStore, x.utbStore, x.log))
@@ -3052,6 +3077,7 @@ func (x *ConsensusManager) validateRecoveryState(rsp *abdrc.StateMsg, target *dr
 			}
 			bs.SetPosServices(x.blockStore().PosServices())
 			bs.SetLeaderInputs(x.blockStore().LeaderInputs())
+			bs.SetSuccessorRequestHistory(x.blockStore().SuccessorRequestHistory())
 			if x.utbPrevious != nil {
 				bs.SetUTBBinding(utbBindingFor(x.utbSigningConfig(), bs, x.utbPrevious))
 			}

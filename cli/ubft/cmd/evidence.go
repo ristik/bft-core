@@ -54,10 +54,11 @@ func newEvidenceCmd() *cobra.Command {
 				rows = append(rows, row{p.Author, hex.EncodeToString(p.Key), p.Epoch, p.Round, hex.EncodeToString(a[:]), hex.EncodeToString(b[:])})
 			}
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
-				Pairs []row
-				Slots int
-				Gaps  int
-			}{rows, len(col.Slots), col.Gaps})
+				Pairs          []row
+				Slots          int
+				Gaps           int
+				BudgetRefusals uint64
+			}{rows, len(col.Slots), col.Gaps, col.BudgetRefusals})
 		},
 	}
 	scan.Flags().StringArrayVar(&journals, "journal", nil, "an observer journal file (repeat for several roots)")

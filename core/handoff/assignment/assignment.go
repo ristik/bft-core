@@ -27,6 +27,8 @@ var (
 
 	ErrPoP       = errors.New("evmassign: invalid proof of possession")
 	ErrCandidate = errors.New("evmassign: invalid candidate")
+	// ErrMemberCeiling refuses a committee that the registry of a coupled chain cannot import.
+	ErrMemberCeiling = errors.New("the committee is above the registry's member ceiling")
 	// ErrEVMOnly refuses an EVM validator-set change while the root committee is unchanged. A configuration-only boundary
 	// that keeps both halves identical stays valid, and so does a successor that only replaces the EVM bindings of retained root
 	// members (RebindingOnly, #1286).
@@ -37,9 +39,9 @@ var (
 func SameCommittee(a, b []epochtrust.RootMember) bool { return sameCommittee(a, b) }
 
 const (
-	// B1MaxValidators is the member ceiling of the B1 registry entry (b1state.MaxMembers; keep, it prices gas). A root handoff in a B1-enabled
-	// deployment above it could not be imported by the installed registry, so it is refused at admission (see q3active.Config.MemberCeiling);
-	// a no-EVM root does not inherit it.
+	// B1MaxValidators is the member ceiling of the B1 registry entry (b1state.MaxMembers; keep, it prices gas). The registry could not import a
+	// larger committee, so VerifyInstalledWith refuses one on a chain that requires coupling, which every chain with the registry does; other
+	// chains have only the native bound.
 	B1MaxValidators  = 16
 	assignmentDomain = "UNICITY_H3_EVM_ASSIGNMENT"
 	popDomain        = "UNICITY_H3_EVM_ASSIGNMENT_POP"

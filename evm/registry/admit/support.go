@@ -2,6 +2,7 @@ package vradmit
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	possession "github.com/unicitynetwork/bft-core/core/handoff/possession"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 )
 
 // Rule support (design section 7.3, schema section 10.4). A commitment is signed by one binding's root key; it counts only for that exact
@@ -33,11 +35,14 @@ type SupportInput struct {
 	Schedule []epochrules.Activation
 	Table    rulesupport.SupportTable
 	Evidence handoffview.RuleSupportEvidence
-	// Readiness is the certificate's readiness, one per successor in identity order; J the successor identities, K the acknowledged
-	// committee with its exact current bindings and committed weights.
+	// Readiness is in certificate order. J and K are the full successor and acknowledged committees.
 	Readiness    []handoffview.Readiness
 	IntentDigest []byte
 	J, K         []assignment.Identity
+	// Included names the verified subset in certificate order. Nil selects legacy unanimity.
+	Included []assignment.Identity
+	Assembly *handoffview.Assembly
+	BodyID   [32]byte
 }
 
 // RequiredRules are the rules a successor readiness must support for a successor at root epoch e: the effective ones (latched included)
@@ -60,7 +65,7 @@ func requiredRules(schedule []epochrules.Activation, e uint64) []epochrules.Acti
 
 // VerifyRuleSupport is the gate, for every effective rule with E <= e_J + 1:
 //
-//	(a) fresh support from every member of J, in its readiness; a latched rule may instead be covered by that member's committed
+//	(a) fresh support from every included member of J, in its readiness; a latched rule may instead be covered by that member's committed
 //	    table entry (a latched rule needs no new commitment);
 //	(b) for every rule not yet latched, committed support by K members' exact current bindings over strictly more than 2/3 of K's
 //	    committed weight, from referenced table entries, fresh commitments or this intent's K-member readiness. A latched rule is
@@ -70,13 +75,30 @@ func requiredRules(schedule []epochrules.Activation, e uint64) []epochrules.Acti
 func VerifyRuleSupport(in SupportInput) error {
 	rules := requiredRules(in.Schedule, in.SuccessorEpoch)
 	eff := epochrules.Effective(in.Schedule)
-	if len(in.Readiness) != len(in.J) {
-		return fmt.Errorf("%w: %d readiness for %d successors", rulesupport.ErrSupport, len(in.Readiness), len(in.J))
+	included := in.J
+	if in.Included != nil {
+		included = in.Included
+		if in.Assembly == nil || !bytes.Equal(in.Assembly.IntentDigest, in.IntentDigest) {
+			return fmt.Errorf("%w: no matching readiness assembly", rulesupport.ErrSupport)
+		}
+	}
+	if len(in.Readiness) != len(included) {
+		return fmt.Errorf("%w: %d readiness for %d signers", rulesupport.ErrSupport, len(in.Readiness), len(included))
 	}
 	// Every commitment the certificate and the evidence carry is in scope (the root network, a rule of the committed schedule), whether
 	// or not a gate is due now, and J's commitments materialize into a valid bounded table: admission and the committed transition agree
 	// (review #1172, astra 2).
 	for i, r := range in.Readiness {
+		if in.Included != nil {
+			m := included[i]
+			current, ok := rulesupport.MemberByID(in.J, m.StakingID)
+			if !ok || rulesupport.BindingRef(current) != rulesupport.BindingRef(m) {
+				return fmt.Errorf("%w: readiness %d names an obsolete successor binding", rulesupport.ErrSupport, i)
+			}
+			if _, err := handoffview.ReadinessReceipt(r.Receipt, current.RootNodeID); err != nil {
+				return errors.Join(rulesupport.ErrSupport, err)
+			}
+		}
 		for j, c := range r.Commitments {
 			if err := commitmentInScope(c, in.Network, eff); err != nil {
 				return fmt.Errorf("readiness %d commitment %d: %w", i, j, err)
@@ -101,6 +123,11 @@ func VerifyRuleSupport(in SupportInput) error {
 	ev := in.Evidence
 	// every evidence item must verify, whether or not it is needed
 	var pool []rulesupport.SupportCommitment
+	if in.Included != nil {
+		for _, r := range in.Readiness {
+			pool = append(pool, r.Commitments...)
+		}
+	}
 	for _, ref := range ev.Refs {
 		c, ok := in.Table.Find(ref)
 		if !ok {
@@ -127,6 +154,12 @@ func VerifyRuleSupport(in SupportInput) error {
 	for i, r := range ev.KReadiness {
 		if !bytes.Equal(r.IntentDigest, in.IntentDigest) {
 			return fmt.Errorf("%w: K readiness %d is for another intent", rulesupport.ErrSupport, i)
+		}
+		if in.Included != nil {
+			cd := sha256.Sum256(in.Assembly.Candidate)
+			if err := handoffview.CheckReadinessContext(*in.Assembly, cd, in.BodyID[:], r); err != nil {
+				return errors.Join(rulesupport.ErrSupport, err)
+			}
 		}
 		id, err := handoffview.KReadinessStakingID(r)
 		if err != nil {
@@ -160,7 +193,7 @@ func VerifyRuleSupport(in SupportInput) error {
 	}
 	for _, a := range rules {
 		// (a)
-		for i, m := range in.J {
+		for i, m := range included {
 			if err := successorCovers(a, in.Network, in.Table, m, in.Readiness[i].Commitments); err != nil {
 				return err
 			}
@@ -169,15 +202,44 @@ func VerifyRuleSupport(in SupportInput) error {
 		if a.State == epochrules.ActLatched {
 			continue
 		}
-		var have, total uint64
+		if in.Included == nil {
+			// Replay of legacy entries uses the original K tally and threshold.
+			var have, total uint64
+			for _, m := range in.K {
+				total += m.Weight
+				if covers(pool, m, a.RuleID, in.Network) {
+					have += m.Weight
+				}
+			}
+			if total == 0 || 3*have <= 2*total {
+				return fmt.Errorf("%w: K support %d of %d for rule %x", ErrSupportWait, have, total, a.RuleID)
+			}
+			continue
+		}
+		var have, total quorumweight.Tally
 		for _, m := range in.K {
-			total += m.Weight
+			if m.Weight == 0 {
+				return fmt.Errorf("%w: K member %x has zero weight", rulesupport.ErrSupport, m.StakingID)
+			}
+			id := string(m.StakingID)
+			if err := total.Add(id, m.Weight); err != nil {
+				return errors.Join(rulesupport.ErrSupport, err)
+			}
 			if covers(pool, m, a.RuleID, in.Network) {
-				have += m.Weight
+				if err := have.Add(id, m.Weight); err != nil {
+					return errors.Join(rulesupport.ErrSupport, err)
+				}
 			}
 		}
-		if total == 0 || !(3*have > 2*total) {
-			return fmt.Errorf("%w: K support %d of %d for rule %x", ErrSupportWait, have, total, a.RuleID)
+		if total.Weight() == 0 {
+			return fmt.Errorf("%w: K is empty for rule %x", ErrSupportWait, a.RuleID)
+		}
+		threshold, err := quorumweight.Threshold(total.Weight())
+		if err != nil {
+			return errors.Join(rulesupport.ErrSupport, err)
+		}
+		if !have.Reached(threshold) {
+			return fmt.Errorf("%w: K support %d of %d for rule %x", ErrSupportWait, have.Weight(), total.Weight(), a.RuleID)
 		}
 	}
 	return nil
@@ -282,6 +344,15 @@ func KEvidenceSupport(in SupportInput) (rulesupport.SupportTable, error) {
 		for _, c := range r.Commitments {
 			if exactK(c) {
 				cs = append(cs, c)
+			}
+		}
+	}
+	if in.Included != nil {
+		for _, r := range in.Readiness {
+			for _, c := range r.Commitments {
+				if exactK(c) {
+					cs = append(cs, c)
+				}
 			}
 		}
 	}

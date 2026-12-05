@@ -53,6 +53,28 @@ type journalIndex struct {
 	base *journalIndexBase
 }
 
+// JournalUsage reads the committed candidate count, observation count and
+// encoded key and value bytes charged by admission. It is for diagnostics.
+func (s *Store) JournalUsage() (candidates, observations int, size int64, err error) {
+	err = s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketName)
+		if b == nil || b.Get(journalMetaKey) == nil {
+			return ErrSettings
+		}
+		s.jix.mu.Lock()
+		if base := s.jix.base; base != nil && base.txid == tx.ID() {
+			candidates, observations, size = len(base.cands), len(base.obs), base.bytes
+			s.jix.mu.Unlock()
+			return nil
+		}
+		s.jix.mu.Unlock()
+		var countErr error
+		candidates, observations, size, countErr = journalCount(b)
+		return countErr
+	})
+	return
+}
+
 func newJournalIndexBase(txid int) *journalIndexBase {
 	return &journalIndexBase{txid: txid, cands: map[string]journalCandidateInfo{}, obs: map[string]journalObservationInfo{}, uncert: map[string]struct{}{}, local: map[string]struct{}{}, byTarget: map[string]map[string]struct{}{}}
 }

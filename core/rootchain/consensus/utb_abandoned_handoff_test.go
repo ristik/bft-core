@@ -575,3 +575,47 @@ func TestUTBEndorsementWaitsForAnOldQuorum(t *testing.T) {
 	w.requireEndorsed()
 	w.trace()
 }
+
+// One root is gone and the three others are a quorum. They have voted for the block whose certificate commits the handoff, and only one of them has that
+// certificate when all three are restarted: an install restart that finds no package anywhere. Back in the old epoch, they make the entry's quorum.
+func TestUTBEndorsementAfterARestartOfAllVoters(t *testing.T) {
+	for _, scheme := range []uint64{votesig.SchemeLegacy, votesig.SchemeDomainBound} {
+		t.Run("scheme "+strconv.FormatUint(scheme, 10), func(t *testing.T) {
+			w := suffixWorld(t, scheme)
+			w.roots[utbF].down = true
+			w.roots[utbF].stop()
+			holders := func() (n int) {
+				for _, r := range w.roots[utbA:] {
+					if _, _, held := r.cm.blockStore().CommittedHandoff(); held {
+						n++
+					}
+				}
+				return n
+			}
+			require.True(t, w.runUntil(func() bool { return holders() != 0 }))
+			require.Equal(t, 1, holders(), "premise: one root has the certificate")
+			for _, shares := range w.issued {
+				require.Len(t, shares, 1, "premise: only that root may have signed the entry, with its own next block")
+			}
+			round := w.roots[slices.IndexFunc(w.roots, func(r *utbRoot4) bool {
+				_, _, held := r.cm.blockStore().CommittedHandoff()
+				return !r.down && held
+			})].cm.blockStore().GetHighQc().GetRound()
+			w.wire = nil // what was on its way is lost with the processes
+			for _, i := range []int{utbA, utbC, utbD} {
+				r := w.roots[i]
+				statement, _, err := r.db.SignedDecision(storage.DecisionVote, 1, round)
+				require.NoError(t, err)
+				require.NotNil(t, statement, "premise: root %d has voted for the block that commits the handoff", i)
+				r.down, r.inbox = true, nil
+			}
+			for _, i := range []int{utbA, utbC, utbD} {
+				w.restart(i)
+			}
+			w.requireEndorsed()
+			w.trace()
+			require.Len(t, w.committed, 1)
+			w.requireSignedAfterTheCommit()
+		})
+	}
+}

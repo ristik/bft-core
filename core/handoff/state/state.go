@@ -73,12 +73,15 @@ type ControlState struct {
 	CommitExpiryRound    uint64 `cbor:",omitempty"`
 	// ProtectedBlocks counts the ordinary children still owed after an opted-in endorsed Abort.
 	ProtectedBlocks uint64 `cbor:",omitempty"`
+	// FreezeCompanionHash authenticates the exact readiness and support witness
+	// of a quorum-profile Freeze. H retains it for old-epoch checkpoint recovery.
+	FreezeCompanionHash []byte `cbor:",omitempty"`
 }
 
 func (s ControlState) Bytes() []byte {
 	fields := canonicalcbor.Array{canonicalcbor.Text("UNICITY_ROOT_HANDOFF_STATE"), canonicalcbor.Uint(1), canonicalcbor.Uint(s.Network), canonicalcbor.Uint(s.Epoch), canonicalcbor.Bytes(s.PredecessorBodyID), canonicalcbor.Uint(s.Attempt), canonicalcbor.Text(s.Phase), canonicalcbor.Uint(s.OrderedRound), canonicalcbor.Bytes(s.RecordBytes), canonicalcbor.Bytes(s.PreviousDigest)}
 	switch {
-	case s.CommitDeadlineRounds != 0 || s.CommitExpiryRound != 0 || s.ProtectedBlocks != 0:
+	case s.CommitDeadlineRounds != 0 || s.CommitExpiryRound != 0 || s.ProtectedBlocks != 0 || len(s.FreezeCompanionHash) != 0:
 		fields = append(fields, canonicalcbor.Bytes(s.FrozenParent), canonicalcbor.Bytes(s.Pos), canonicalcbor.Bytes(s.UnackedParent), canonicalcbor.Bytes(s.VR), canonicalcbor.Bytes(s.PrimaryResult), canonicalcbor.Bytes(s.CandidateDigest),
 			canonicalcbor.Array{canonicalcbor.Uint(1), canonicalcbor.Uint(s.CommitDeadlineRounds), canonicalcbor.Uint(s.CommitExpiryRound), canonicalcbor.Uint(s.ProtectedBlocks)})
 	case len(s.CandidateDigest) != 0:
@@ -93,6 +96,9 @@ func (s ControlState) Bytes() []byte {
 		fields = append(fields, canonicalcbor.Bytes(s.FrozenParent), canonicalcbor.Bytes(s.Pos)) // positional: the parent slot stays even when it is empty
 	case len(s.FrozenParent) != 0:
 		fields = append(fields, canonicalcbor.Bytes(s.FrozenParent))
+	}
+	if len(s.FreezeCompanionHash) != 0 {
+		fields = append(fields, canonicalcbor.Bytes(s.FreezeCompanionHash))
 	}
 	return canonicalcbor.Marshal(fields)
 }

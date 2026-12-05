@@ -30,6 +30,7 @@ import (
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/evm/registry/handoff"
 	"github.com/unicitynetwork/bft-core/evm/registry/schedule"
+	"github.com/unicitynetwork/bft-core/evm/registry/state"
 	"github.com/unicitynetwork/bft-core/monitoring"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -78,6 +79,8 @@ type VRMemberConfig struct {
 	Path      string
 	Supports  func(rules.Activation) bool
 	Hold      func() bool // development test hook: true holds the readiness back (see vrschedule.MemberConfig.Hold)
+	// ShardDuty says why the paired shard node cannot vote (see vrschedule.MemberConfig.ShardDuty)
+	ShardDuty func(evmNodeID string) error
 }
 
 type Coordinator struct {
@@ -96,6 +99,7 @@ type Coordinator struct {
 	wmu      sync.Mutex
 	witness  struct {
 		at      [32]byte
+		root    [32]byte
 		intent  [32]byte
 		payload []byte
 	}
@@ -139,12 +143,13 @@ type Coordinator struct {
 	// the stage pull (GetStage): a (re)started root rebuilds its view state from its peers until one answers; while the current intent
 	// holds no complete certificate it pulls again from one peer at a time every PullInterval, the re-send path for messages its queue or
 	// buffer dropped
-	pmu      sync.Mutex
-	restored bool
-	pulling  bool
-	lastPull time.Time
-	pullNext int
-	now      func() time.Time
+	pmu         sync.Mutex
+	restored    bool
+	pulling     bool
+	lastPull    time.Time
+	pullNext    int
+	now         func() time.Time
+	preparePull preparePullState // guarded by pmu, independent retry clock for a committed Prepare
 
 	// the committed state and leader inputs the manager's VR paths read (the block store's, the executor's intents; replaced in tests)
 	opening func() (storage.VROpening, bool, error)
@@ -175,6 +180,10 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 	if x.VRProtocol() == nil {
 		return nil, fmt.Errorf("%w: a VR handoff needs the verified Q3 history", consensus.ErrVRHandoff)
 	}
+	project, err := x.VRReadinessProjection()
+	if err != nil {
+		return nil, errors.Join(consensus.ErrVRHandoff, err)
+	}
 	if cfg.Intents.Outputs == nil {
 		cfg.Intents.Outputs = vrschedule.NewOutputs()
 	}
@@ -187,7 +196,12 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 		observer: &vrschedule.Observer{Reader: cfg.Reader, Sources: cfg.Intents.Sources, Outputs: cfg.Intents.Outputs, Log: cfg.Log,
 			OnPending: func(a []rules.Activation) { x.VRObservePending(a, x.InstalledRootEpoch()) }}}
 	v.svc = vrschedule.NewService(vrschedule.ServiceConfig{Self: x.VRNodeID().String(), Signer: cfg.Signer, Log: cfg.Log, Send: func(m vrschedule.Message) { v.send(ctx, m) },
-		SendMiss: func(ms []vrschedule.MissMessage) { v.sendMisses(ctx, ms) }, LeaderState: leaderState})
+		SendMiss: func(ms []vrschedule.MissMessage) { v.sendMisses(ctx, ms) }, LeaderState: leaderState,
+		VerifyPrepareWitness: func(raw []byte, root [32]byte, result vrword.Word) error {
+			_, err := vrstate.VerifyOutput(raw, root, cfg.Intents.Pins, result)
+			return err
+		},
+		ProjectReadiness: project, ReadinessGrace: x.ReadinessGraceDuration()})
 	v.queue = vrschedule.NewQueue(v.svc, cfg.PiMax)
 	v.kick = make(chan struct{}, 1)
 	v.queue.Delivered = func(o vrschedule.Outcome, _ []vrschedule.Message, err error) {
@@ -200,7 +214,7 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 	}
 	if cfg.Member != nil {
 		m, err := vrschedule.NewMember(v.svc, vrschedule.MemberConfig{Self: x.VRNodeID().String(), RootSigner: cfg.Signer, EVMSigner: cfg.Member.EVMSigner, EVMPoP: cfg.Member.EVMPoP,
-			Path: cfg.Member.Path, Send: func(m vrschedule.Message) { v.send(ctx, m) }, Supports: cfg.Member.Supports, Hold: cfg.Member.Hold, EVMNodeID: cfg.Member.EVMNodeID, Stage: v.stageVRCandidate, Log: cfg.Log})
+			Path: cfg.Member.Path, Send: func(m vrschedule.Message) { v.send(ctx, m) }, Supports: cfg.Member.Supports, Hold: cfg.Member.Hold, ShardDuty: cfg.Member.ShardDuty, EVMNodeID: cfg.Member.EVMNodeID, Stage: v.stageVRCandidate, Log: cfg.Log})
 		if err != nil {
 			return nil, err
 		}
@@ -236,7 +250,7 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 		return out, total
 	}
 	cfg.Intents.MissingSource = func(r vrword.Word) { v.fetchSource(ctx, [32]byte(r)) }
-	v.update = v.vrCommitted
+	v.update = func() (vrschedule.Committed, error) { return v.vrCommitted(ctx) }
 	v.now = time.Now
 	// through the accessor at each call: the manager replaces its block store (recovery, an epoch switch)
 	v.opening = func() (storage.VROpening, bool, error) { return x.VRStore().CommittedVROpening() }
@@ -308,6 +322,14 @@ func (v *Coordinator) memberRun(ctx context.Context) {
 	}
 }
 
+// prepared is the service's prepared plan; a coordinator that has not started has none.
+func (v *Coordinator) prepared() (vrschedule.PreparePlan, bool) {
+	if v.svc == nil {
+		return vrschedule.PreparePlan{}, false
+	}
+	return v.svc.Prepared()
+}
+
 // onExecuted queues VR's output at an executed block's certified EVM state for prefetching (never blocking consensus).
 func (v *Coordinator) onExecuted(b *storage.ExecutedBlock) {
 	if b == nil || b.BlockData == nil {
@@ -316,6 +338,10 @@ func (v *Coordinator) onExecuted(b *storage.ExecutedBlock) {
 	si := b.ShardState.States[v.cfg.EVM]
 	if si == nil || si.IR == nil || len(si.IR.BlockHash) != 32 || len(si.IR.Hash) != 32 {
 		return
+	}
+	if p, ok := v.prepared(); ok && p.Body.Config.Derived() {
+		// a leader orders the Prepare with the witness at its parent's certified EVM state, so the witness is fetched as soon as that state is known
+		go v.fetchWitness(context.Background(), [32]byte(si.IR.BlockHash), [32]byte(si.IR.Hash), p)
 	}
 	if _, ok := v.cfg.Intents.Outputs.At([32]byte(si.IR.Hash)); ok {
 		return
@@ -505,7 +531,7 @@ func (v *Coordinator) refresh(ctx context.Context) {
 	v.stagedMembers(c)
 	v.wake()
 	if c.Prepared && c.FrozenParent != ([32]byte{}) {
-		if p, ok := v.svc.Prepared(); ok {
+		if p, ok := v.svc.Prepared(); ok && p.PreparedWitnessAt(c.FrozenParent, c.FrozenRoot) == nil {
 			// in the background: the commit worker never waits on the execution client (review #1188 B8); fetchWitness de-duplicates
 			go v.fetchWitness(ctx, c.FrozenParent, c.FrozenRoot, p)
 		}
@@ -576,6 +602,11 @@ func (v *Coordinator) pullFrom(ctx context.Context, peers []peer.ID, intent [32]
 				return
 			}
 			answered.Store(true)
+			if set.Certified != nil {
+				if err := v.svc.AdmitStageCertificate(*set.Certified); err != nil {
+					v.cfg.Log.Debug("VR handoff: a peer's stage certificate was refused", "peer", p.String(), "error", err)
+				}
+			}
 			for _, m := range set.Offers() {
 				if o, _, _ := v.svc.Offer(p.String(), m); o == vrschedule.Refused {
 					v.cfg.Log.Debug("VR handoff: a peer's stage set holds a refused message", "peer", p.String())
@@ -590,18 +621,14 @@ func (v *Coordinator) pullFrom(ctx context.Context, peers []peer.ID, intent [32]
 
 // vrCommitted is what the protocol learns from the committed root block: the derived intent, its committed view, a committed Prepare of its
 // attempt, the incumbents, K, the committed support table and schedule.
-func (v *Coordinator) vrCommitted() (vrschedule.Committed, error) {
+func (v *Coordinator) vrCommitted(ctx context.Context) (vrschedule.Committed, error) {
 	var c vrschedule.Committed
-	q, on, err := v.root.VRStore().CommittedVRQuery()
+	blocks := v.root.VRStore()
+	q, on, err := blocks.CommittedVRQuery()
 	if err != nil || !on {
 		return c, errors.Join(consensus.ErrVRHandoff, errors.New("no committed VR state"), err)
 	}
 	s, err := rootregistry.DecodeRootState(q.Control.VR)
-	if err != nil {
-		return c, err
-	}
-	d, ok, err := v.cfg.Intents.Derive(q)
-	v.noteDerive(err)
 	if err != nil {
 		return c, err
 	}
@@ -620,17 +647,46 @@ func (v *Coordinator) vrCommitted() (vrschedule.Committed, error) {
 	v.root.VRObserveSchedule(c.Schedule, q.Epoch) // the warning and the gauge, from the moment the committed schedule holds an entry this binary lacks
 	c.Table = s.Support
 	c.Request = s.Request
-	c.Progress, c.ProgressOK = v.root.VRStore().CommittedRootProgress()
-	c.Derived, c.Derivable = d, ok
-	if !ok {
-		return c, nil
-	}
-	if bytes.Equal(s.Backoff.Intent, d.Digest[:]) {
-		c.CommittedView = s.Backoff.LastView
-	}
+	c.Progress, c.ProgressOK = blocks.CommittedRootProgress()
 	c.Prepared = s.Backoff.Prepared
 	if c.Prepared && len(q.Control.FrozenParent) == 32 && q.LatestEVMOK && bytes.Equal(q.LatestEVMBlock, q.Control.FrozenParent) {
 		c.FrozenParent, c.FrozenRoot = [32]byte(q.Control.FrozenParent), q.LatestEVMRoot
+	}
+	var pullPrepare bool
+	if c.Prepared && blocks.DerivedRules() {
+		r, err := storage.DecodeOrderedHandoffRecord(q.Control.RecordBytes)
+		if err != nil || len(r.NextBodyID) != len(c.PreparedBody) {
+			return c, fmt.Errorf("%w: no body for the committed Prepare", consensus.ErrVRHandoff)
+		}
+		c.PreparedBody = [32]byte(r.NextBodyID)
+		if q.Control.Phase == "prepared" && !storage.PrepareLapsed(q.Control, q.Round) {
+			raw, err := blocks.CommittedPrepareCompanion(q.Control.RecordBytes)
+			if err != nil {
+				return c, err
+			}
+			c.PreparedStage = vrschedule.RegistryPrepareStage(raw)
+			if len(raw) == 0 && c.FrozenParent != ([32]byte{}) && c.FrozenRoot != ([32]byte{}) {
+				c.PreparedStage = v.recoveredPrepare(q, c)
+				pullPrepare = c.PreparedStage == nil
+			}
+			if c.PreparedStage != nil && c.FrozenParent != ([32]byte{}) {
+				// Use the same proof-based derivation as Freeze replay. On restart
+				// the observer may have no output cached and the RPC may be down.
+				q.Candidate, q.Witness = c.PreparedStage.Certificate.Assembly.Candidate, c.PreparedStage.Witness
+			}
+		}
+	}
+	d, ok, err := v.cfg.Intents.Derive(q)
+	if pullPrepare && (!ok && err == nil || errors.Is(err, vrschedule.ErrUnavailable)) {
+		v.pullPreparedCompanion(ctx, q, c)
+	}
+	v.noteDerive(err)
+	if err != nil {
+		return c, err
+	}
+	c.Derived, c.Derivable = d, ok
+	if ok && bytes.Equal(s.Backoff.Intent, d.Digest[:]) {
+		c.CommittedView = s.Backoff.LastView
 	}
 	return c, nil
 }
@@ -769,6 +825,9 @@ func (v *Coordinator) SubmitVRCertificate(c handoffview.ViewCertificate) error {
 	if v == nil {
 		return fmt.Errorf("%w: not enabled", consensus.ErrVRHandoff)
 	}
+	if v.root.VRStore().DerivedRules() {
+		return v.svc.AdmitStageCertificate(vrschedule.CertifiedStage{Certificate: c})
+	}
 	a := c.Assembly
 	if o, _, err := v.svc.Offer(vrOperator, vrschedule.Message{Assembly: &a}); o != vrschedule.Retained && o != vrschedule.Duplicate {
 		return errors.Join(fmt.Errorf("%w: the assembly is %s", consensus.ErrVRHandoff, o.String()), err)
@@ -855,11 +914,11 @@ func (v *Coordinator) vrCandidateCheck(parentRound, round uint64, plan vrschedul
 	return store.VRCandidateCheck(parentRound, round, plan.Certificate.Assembly.Candidate, plan.Body, plan.Attempt, plan.Predecessor)
 }
 
-// witnessAt is the Freeze witness at the frozen parent, from the cache only: the proposal path never waits on the execution client. A miss
+// witnessAt is the witness of a Freeze at the frozen parent, or of a Prepare (revision 4) at the state it binds, from the cache only: the proposal path never waits on the execution client. A miss
 // starts the fetch in the background (normally it is already done: refresh fetches it once the Prepare commits).
 func (v *Coordinator) witnessAt(p, root [32]byte, h vrschedule.PreparePlan) ([]byte, error) {
 	v.wmu.Lock()
-	if v.witness.payload != nil && v.witness.at == p && v.witness.intent == h.Intent {
+	if v.witness.payload != nil && v.witness.at == p && v.witness.root == root && v.witness.intent == h.Intent {
 		w := v.witness.payload
 		v.wmu.Unlock()
 		return w, nil
@@ -872,7 +931,7 @@ func (v *Coordinator) witnessAt(p, root [32]byte, h vrschedule.PreparePlan) ([]b
 // fetchWitness reads the Freeze witness at the frozen parent once (concurrent calls do not repeat it) and caches it.
 func (v *Coordinator) fetchWitness(ctx context.Context, p, root [32]byte, h vrschedule.PreparePlan) {
 	v.wmu.Lock()
-	if v.fetching || (v.witness.payload != nil && v.witness.at == p && v.witness.intent == h.Intent) {
+	if v.fetching || (v.witness.payload != nil && v.witness.at == p && v.witness.root == root && v.witness.intent == h.Intent) {
 		v.wmu.Unlock()
 		return
 	}
@@ -891,7 +950,7 @@ func (v *Coordinator) fetchWitness(ctx context.Context, p, root [32]byte, h vrsc
 		return
 	}
 	v.wmu.Lock()
-	v.witness.at, v.witness.intent, v.witness.payload = p, h.Intent, w
+	v.witness.at, v.witness.root, v.witness.intent, v.witness.payload = p, root, h.Intent, w
 	v.wmu.Unlock()
 }
 

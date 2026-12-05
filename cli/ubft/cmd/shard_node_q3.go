@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/handoff/delivery"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
@@ -56,15 +58,23 @@ func authenticateQ3Candidate(entry q3format.Entry, r handoffstate.OrderedHandoff
 // epoch" is installing everything the shard needs from it (the shard configuration of the activated assignment, the execution transition,
 // the terminal certificate, the current root epoch), each derived only from what this node's runtime has verified. Its state is volatile,
 // so it is also the journal's restorer: after a restart every finished activation is applied again, in epoch order, before it is checked.
+//
+// check is the part of verify that only looks at the activation. The runtime runs it before the journal stores the activation, so one that this
+// node would refuse is never stored, and the next source is asked.
 type shardQ3Sink struct {
-	verify func(ctx context.Context, entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) error
-	holds  func(epoch uint64) bool
+	check, verify func(ctx context.Context, entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) error
+	holds         func(epoch uint64) bool
 }
 
 var (
 	_ q3active.RootSink     = (*shardQ3Sink)(nil)
 	_ q3active.RootRestorer = (*shardQ3Sink)(nil)
+	_ q3active.RootChecker  = (*shardQ3Sink)(nil)
 )
+
+func (s *shardQ3Sink) CheckVerifiedEpoch(entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) error {
+	return s.check(context.Background(), entry, proof, head, candidate)
+}
 
 func (s *shardQ3Sink) InstallVerifiedEpoch(entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) (*rctypes.EpochAnchor, error) {
 	if err := s.verify(context.Background(), entry, proof, head, candidate); err != nil {
@@ -124,6 +134,8 @@ type shardQ3Installer struct {
 	Trust   func(ctx context.Context, epoch uint64) (*types.RootTrustBaseV1, error)
 	Signing func(epoch uint64) (votesig.Config, error)
 
+	// CheckTerminal authenticates the terminal certificate and stores nothing; Terminal authenticates it again and keeps it.
+	CheckTerminal        func(ctx context.Context, verified handoffdelivery.Verified) error
 	Terminal             func(ctx context.Context, verified handoffdelivery.Verified) error
 	Transition           func(view handoffdelivery.Bundle, verified handoffdelivery.Verified, newEpoch uint64) error
 	InstallAssignment    func(view handoffdelivery.Bundle, step handoff.AssignmentStep) error
@@ -136,11 +148,26 @@ type shardQ3Installer struct {
 	confByEpoch map[uint64][]byte
 }
 
-// Apply installs one verified activation.
-func (i *shardQ3Installer) Apply(ctx context.Context, entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) error {
+// checkedShardEpoch is what check established and Apply installs from.
+type checkedShardEpoch struct {
+	newEpoch   uint64
+	nextConf   []byte
+	verified   handoffdelivery.Verified
+	view       handoffdelivery.Bundle
+	step       handoff.AssignmentStep
+	transition []byte
+}
+
+// Check runs every check of Apply that needs only the activation and what this node has installed before it. It changes nothing.
+func (i *shardQ3Installer) Check(ctx context.Context, entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) error {
+	_, err := i.check(ctx, entry, proof, head, candidate)
+	return err
+}
+
+func (i *shardQ3Installer) check(ctx context.Context, entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) (checkedShardEpoch, error) {
 	verifiedRecord, g, ok := entry.Handoff()
 	if !ok || entry.Epoch() == 0 {
-		return ErrQ3ShardEpoch
+		return checkedShardEpoch{}, ErrQ3ShardEpoch
 	}
 	if i.confByEpoch == nil {
 		i.confByEpoch = map[uint64][]byte{i.AnchorEpoch: bytes.Clone(i.AnchorConf)}
@@ -148,79 +175,94 @@ func (i *shardQ3Installer) Apply(ctx context.Context, entry q3format.Entry, proo
 	newEpoch, oldEpoch := entry.Epoch(), entry.Epoch()-1
 	activeConf, ok := i.confByEpoch[oldEpoch]
 	if !ok {
-		return fmt.Errorf("%w: no configuration is known for epoch %d", ErrQ3ShardEpoch, oldEpoch)
+		return checkedShardEpoch{}, fmt.Errorf("%w: no configuration is known for epoch %d", ErrQ3ShardEpoch, oldEpoch)
 	}
 	// the old committee's commit is verified once more under its own epoch's keys, weights and scheme, and the checkpoint against it: the
 	// installer depends on nothing another component checked
 	old, err := i.Trust(ctx, oldEpoch)
 	if err != nil {
-		return err
+		return checkedShardEpoch{}, err
 	}
 	oldSigning, err := i.Signing(oldEpoch)
 	if err != nil {
-		return err
+		return checkedShardEpoch{}, err
 	}
 	rec, _, err := handoff.VerifyActivationProof(proof, old, oldSigning)
 	if err != nil || !bytes.Equal(rec.RecordID[:], verifiedRecord.RecordID) {
-		return fmt.Errorf("%w: the proof is not the one that activated epoch %d", ErrQ3ShardEpoch, newEpoch)
+		return checkedShardEpoch{}, fmt.Errorf("%w: the proof is not the one that activated epoch %d", ErrQ3ShardEpoch, newEpoch)
 	}
 	target, err := handoffdelivery.VerifySnapshot(proof, rec, head, i.Partition, i.Shard, activeConf)
 	if err != nil {
-		return err
+		return checkedShardEpoch{}, err
+	}
+	if err := i.checkShardCertificate(ctx, target, oldEpoch); err != nil {
+		return checkedShardEpoch{}, err
 	}
 	if err := authenticateQ3Candidate(entry, proof.Record, candidate); err != nil {
-		return err
+		return checkedShardEpoch{}, err
 	}
 	nextConf, err := q3NextConf(activeConf, proof, candidate)
 	if err != nil {
-		return err
+		return checkedShardEpoch{}, err
 	}
 	if have, seen := i.confByEpoch[newEpoch]; seen && !bytes.Equal(have, nextConf) {
-		return fmt.Errorf("%w: epoch %d was installed with another configuration", ErrQ3ShardEpoch, newEpoch)
+		return checkedShardEpoch{}, fmt.Errorf("%w: epoch %d was installed with another configuration", ErrQ3ShardEpoch, newEpoch)
 	}
 	verified := handoffdelivery.Verified{Genesis: g, Record: rec, Shard: target, NextConfHash: nextConf}
 	view := handoffdelivery.Bundle{Proof: proof, Snapshot: head, Candidate: candidate}
 	if err := checkTerminalCertificate(view, verified); err != nil {
-		return err
+		return checkedShardEpoch{}, err
 	}
-	if i.Begin != nil {
-		if err := i.Begin(newEpoch); err != nil {
-			return err
-		}
-	}
-	if err := i.Terminal(ctx, verified); err != nil {
-		return err
-	}
-	if err := i.Transition(view, verified, newEpoch); err != nil {
-		return err
+	if err := i.CheckTerminal(ctx, verified); err != nil {
+		return checkedShardEpoch{}, err
 	}
 	step, err := assignmentbundle.AssignmentStepOf(view, verified)
 	if err != nil {
-		return err
-	}
-	if err := i.InstallAssignment(view, step); err != nil {
-		return err
-	}
-	if err := i.NoteJoiner(view, step); err != nil {
-		return err
+		return checkedShardEpoch{}, err
 	}
 	transition, err := handoff.BuildTransition(proof.Record, proof.Control.FrozenParent, g.Epoch, g.ID(), verified.Shard.IRTR, step)
 	if err != nil {
-		return err
+		return checkedShardEpoch{}, err
 	}
 	raw, err := transition.Encode()
 	if err != nil {
+		return checkedShardEpoch{}, err
+	}
+	return checkedShardEpoch{newEpoch: newEpoch, nextConf: nextConf, verified: verified, view: view, step: step, transition: raw}, nil
+}
+
+// Apply installs one verified activation.
+func (i *shardQ3Installer) Apply(ctx context.Context, entry q3format.Entry, proof handoff.OldCommitProof, head *abdrc.CommittedBlock, candidate []byte) error {
+	c, err := i.check(ctx, entry, proof, head, candidate)
+	if err != nil {
 		return err
 	}
-	if err := i.InstallEVMTransition(raw); err != nil {
+	if i.Begin != nil {
+		if err := i.Begin(c.newEpoch); err != nil {
+			return err
+		}
+	}
+	if err := i.Terminal(ctx, c.verified); err != nil {
 		return err
 	}
-	i.confByEpoch[newEpoch] = nextConf
-	if err := i.Activate(newEpoch); err != nil {
+	if err := i.Transition(c.view, c.verified, c.newEpoch); err != nil {
+		return err
+	}
+	if err := i.InstallAssignment(c.view, c.step); err != nil {
+		return err
+	}
+	if err := i.NoteJoiner(c.view, c.step); err != nil {
+		return err
+	}
+	if err := i.InstallEVMTransition(c.transition); err != nil {
+		return err
+	}
+	i.confByEpoch[c.newEpoch] = c.nextConf
+	if err := i.Activate(c.newEpoch); err != nil {
 		return err
 	}
 	if i.Log != nil {
-		i.Log(newEpoch)
+		i.Log(c.newEpoch)
 	}
 	return nil
 }
@@ -248,17 +290,7 @@ func admitRestartedHead(ctx context.Context, a headAdmitter) error {
 // pinned to (the history's own), the execution genesis it was configured with, and the verified activation of a root epoch for an input
 // that carries no transition.
 func q3PairConfig(rt *q3active.Runtime, network uint64, executionGenesis [32]byte) *engineapi.PairConfig {
-	return &engineapi.PairConfig{
-		Pins:             engineapi.PairPins{NetworkID: network, RootGenesisID: rt.History().Genesis()},
-		ExecutionGenesis: executionGenesis,
-		ActivationID: func(epoch uint64) ([32]byte, bool) {
-			e, ok := rt.Activated(epoch)
-			if !ok {
-				return [32]byte{}, false
-			}
-			return e.ActivationCommitID(), true
-		},
-	}
+	return engineapi.NewPairConfig(network, rt.History().Genesis(), executionGenesis, rt.Activated)
 }
 
 // pairEnabler is what a lane shard node's executor must offer to carry the pair binding.
@@ -307,11 +339,14 @@ type shardQ3Staging struct {
 	// onStaged is told the EVM node IDs of the staged successor assignment after a stage is accepted (production: the archive and records
 	// authorization of the active peers, so a joiner that is behind can catch up before it gives its own readiness).
 	onStaged func(evmNodeIDs []string) error
-	mu       sync.Mutex
-	staged   *[32]byte
-	body     [32]byte
-	config   [32]byte
-	attempt  uint64
+	// followOnly is set on a node that started from a certified base. It takes no coupled candidate: the candidate makes this node a validator
+	// of the successor, and the readiness receipt of its entity needs the candidate staged here. A root-only change gives it no shard weight.
+	followOnly bool
+	mu         sync.Mutex
+	staged     *[32]byte
+	body       [32]byte
+	config     [32]byte
+	attempt    uint64
 }
 
 // Stage records the candidate if its body is a valid V3 body of this node's chain.
@@ -387,6 +422,9 @@ func (s *shardQ3Staging) checkStaged(body q3format.BodyV3, digest [32]byte, req 
 			return fmt.Errorf("%w: the body's change record is not the one the candidate and attempt determine", ErrQ3StageBody)
 		}
 	}
+	if len(req.Preimage) != 0 && s.followOnly {
+		return fmt.Errorf("%w; %s", ErrShardFollowOnly, followOnlyRemedy)
+	}
 	if len(req.Preimage) != 0 && s.self != "" {
 		c, err := assignment.DecodeCommittedCandidate(req.Preimage)
 		if err != nil {
@@ -398,6 +436,11 @@ func (s *shardQ3Staging) checkStaged(body q3format.BodyV3, digest [32]byte, req 
 		}
 		if !named {
 			return fmt.Errorf("%w: the successor assignment does not name this node (%s)", ErrQ3StageBody, s.self)
+		}
+	}
+	if body.Config.Derived() {
+		if _, err := q3format.SuccessorRoster(body, req.Attempt, digest, req.Preimage); err != nil {
+			return errors.Join(ErrQ3StageBody, err)
 		}
 	}
 	return nil
@@ -431,4 +474,51 @@ func (s *shardQ3Staging) register(mux *http.ServeMux) {
 		}
 		return struct{}{}, nil
 	}))
+}
+
+// checkShardCertificate is #1511's rule on a shard node for its own shard's last certificate in a checkpoint, which the node finalizes its
+// frozen block with (Terminal): it certifies the input record the checkpoint holds, names the technical record the checkpoint holds, is of this
+// shard under one of the configurations the node has installed, and is signed by the root epoch that issued it, at the latest the checkpoint's.
+// The state root the old committee signed covers none of it.
+func (i *shardQ3Installer) checkShardCertificate(ctx context.Context, target abdrc.ShardInfo, epoch uint64) error {
+	refuse := func(why string, err error) error {
+		return errors.Join(fmt.Errorf("%w: the shard's last certificate in the checkpoint %s", handoffdelivery.ErrBundle, why), err)
+	}
+	uc, tr := target.UC, target.TR
+	if uc == nil || tr == nil || uc.UnicitySeal == nil || uc.UnicityTreeCertificate == nil || target.IR == nil {
+		return refuse("is incomplete", ErrHandoffTerminalCertificate)
+	}
+	if uc.UnicityTreeCertificate.Partition != i.Partition || !uc.ShardTreeCertificate.Shard.Equal(i.Shard) {
+		return refuse("is of another shard", nil)
+	}
+	known := false
+	for _, conf := range i.confByEpoch {
+		known = known || bytes.Equal(conf, uc.ShardConfHash)
+	}
+	if !known {
+		return refuse("names a configuration this node has not installed", nil)
+	}
+	trHash, err := tr.Hash()
+	if err != nil || !bytes.Equal(trHash, uc.TRHash) {
+		return refuse("does not name its technical record", err)
+	}
+	if eq, err := types.EqualIR(uc.InputRecord, target.IR); err != nil || !eq {
+		return refuse("certifies another input record", err)
+	}
+	if tr.Round != target.IRTR.Round || tr.Epoch != target.IRTR.Epoch || tr.Leader != target.IRTR.Leader ||
+		!bytes.Equal(tr.StatHash, target.IRTR.StatHash) || !bytes.Equal(tr.FeeHash, target.IRTR.FeeHash) {
+		return refuse("carries another technical record than the checkpoint", nil)
+	}
+	issued := uc.GetRootEpoch()
+	if issued > epoch {
+		return refuse(fmt.Sprintf("is of epoch %d, the checkpoint of %d", issued, epoch), nil)
+	}
+	tb, err := i.Trust(ctx, issued)
+	if err != nil {
+		return refuse(fmt.Sprintf("is of epoch %d, whose trust base is unavailable", issued), err)
+	}
+	if err := uc.Verify(quorumweight.Checked(tb), crypto.SHA256, i.Partition, i.Shard, uc.ShardConfHash); err != nil {
+		return refuse("does not verify", err)
+	}
+	return nil
 }

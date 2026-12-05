@@ -145,7 +145,10 @@ func operatorStatusSummary(s archivewiring.OperatorStatus) string {
 	} else {
 		b.WriteString("; prune frontier unavailable")
 	}
-	if s.RestoreBase != nil {
+	switch {
+	case s.RestoreBase != nil && s.StartedFrom == archivewiring.StartedFromCertifiedBase:
+		fmt.Fprintf(&b, "; STARTED FROM A CERTIFIED BASE h=%d %s: follows only, no history below it", s.RestoreBase.Height, s.RestoreBase.Hash)
+	case s.RestoreBase != nil:
 		fmt.Fprintf(&b, "; restore base h=%d %s", s.RestoreBase.Height, s.RestoreBase.Hash)
 	}
 	if s.LatestLocalV2 != nil {
@@ -170,6 +173,17 @@ func operatorStatusSummary(s archivewiring.OperatorStatus) string {
 		}
 		if a.CapacityWarning {
 			fmt.Fprintf(&b, "; JOURNAL AT %d%% OF ITS LIMIT", a.JournalPercent)
+		}
+	}
+	if audit := s.ArchiveAudit; audit != nil {
+		if audit.Error != "" {
+			fmt.Fprintf(&b, "; archive audit unavailable (%s)", audit.Error)
+		} else {
+			age := "no prior audit"
+			if audit.OldestUncheckedAgeSeconds != nil {
+				age = fmt.Sprintf("%ds", *audit.OldestUncheckedAgeSeconds)
+			}
+			fmt.Fprintf(&b, "; archive audit oldest unchecked h=%d age=%s", audit.OldestUncheckedHeight, age)
 		}
 	}
 	if s.Authority != nil {

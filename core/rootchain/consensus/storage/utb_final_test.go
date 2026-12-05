@@ -23,12 +23,14 @@ type finalStore struct {
 }
 
 func newFinalStore(t *testing.T) *finalStore {
+	const prepareRound = 2
 	s := profileStore(t)
 	installTestFrozenShard(t, s, bytes.Repeat([]byte{0x42}, 32))
-	f := &finalStore{BlockStore: s, t: t, body: bytes.Repeat([]byte{1}, 32), frozen: bytes.Repeat([]byte{2}, 32), successorTR: testFrozenTR(t)}
+	f := &finalStore{BlockStore: s, t: t, body: bytes.Repeat([]byte{1}, 32), frozen: bytes.Repeat([]byte{2}, 32),
+		successorTR: testFrozenTR(t), activationBase: prepareRound + PrepareActivationFloorRounds}
 	zero := make([]byte, 32)
-	addProfileBlock(t, s, 2, [][]byte{record("prepare", 2, 7, zero, f.body, zero)})
-	addProfileBlock(t, s, 3, [][]byte{record("freeze", 3, 7, f.frozen, f.body, zero)})
+	addProfileBlock(t, s, prepareRound, [][]byte{record("prepare", prepareRound, f.activationBase, zero, f.body, zero)})
+	addProfileBlock(t, s, 3, [][]byte{record("freeze", 3, f.activationBase, f.frozen, f.body, zero)})
 	return f
 }
 
@@ -60,7 +62,7 @@ func (f *finalStore) add(round, parent uint64, records ...[]byte) *rctypes.Block
 }
 
 func (f *finalStore) commitRecord(round uint64) []byte {
-	return record("commit", round, round+3, f.frozen, f.body, f.successorTR)
+	return record("commit", round, f.activationBase, f.frozen, f.body, f.successorTR)
 }
 
 func (f *finalStore) requireFinal(b *rctypes.BlockData, ordered uint64, msg string) {
@@ -93,7 +95,7 @@ func TestFinalHandoffIsDecidedFromTheJustificationOfTheBlock(t *testing.T) {
 		f := newFinalStore(t)
 		f.add(4, 3, f.commitRecord(4))
 		f.add(5, 4)
-		f.requireFinal(f.add(25, 5), 4, "past the activation round of the record, the old epoch still endorses")
+		f.requireFinal(f.add(f.activationBase+1, 5), 4, "past the activation round of the record, the old epoch still endorses")
 	})
 	t.Run("the commit certificate is lost to the timeout certificate", func(t *testing.T) {
 		f := newFinalStore(t)

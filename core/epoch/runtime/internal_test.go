@@ -203,7 +203,7 @@ func rawBundle(t *testing.T, b Bundle) []byte {
 // A deployment whose genesis configuration enables the signed trust-base entry has a UTB genesis epoch, and activates only the UTB tuple.
 func TestUTBGenesisConfigurationMakesTheGenesisEpochAUTBEpoch(t *testing.T) {
 	f := q3fixture.New(t, q3fixture.Options{UTB: true})
-	rt, err := New(Config{DB: memorydb.New(), Genesis: f.Old, UTBGenesis: true})
+	rt, err := New(Config{DB: memorydb.New(), Genesis: f.Old, Protocol: f.Protocol()})
 	require.NoError(t, err)
 	cfg, err := rt.Signing(1)
 	require.NoError(t, err)
@@ -219,7 +219,7 @@ func TestUTBGenesisConfigurationMakesTheGenesisEpochAUTBEpoch(t *testing.T) {
 // The tuple a UTB chain plans for its next body is the UTB one, so the planned body is admitted by the chain's own history; a plain chain keeps the plain one.
 func TestProtocolConfigFollowsTheChainsEnvelope(t *testing.T) {
 	f := q3fixture.New(t, q3fixture.Options{UTB: true})
-	utbRT, err := New(Config{DB: memorydb.New(), Genesis: f.Old, UTBGenesis: true})
+	utbRT, err := New(Config{DB: memorydb.New(), Genesis: f.Old, Protocol: f.Protocol()})
 	require.NoError(t, err)
 	cfg, err := utbRT.ProtocolConfig()
 	require.NoError(t, err)

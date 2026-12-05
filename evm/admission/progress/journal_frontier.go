@@ -701,6 +701,9 @@ func (s *Store) PruneFrontier(ctx context.Context, c Context, limits JournalLimi
 	if err != nil {
 		return err
 	}
+	// Reuse signature checks from journal loads while rechecking the live
+	// obligations and coverage in this transaction.
+	c = s.memoContext(c)
 	return s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketName)
 		if !imageMatches(b, state.i) {
@@ -748,12 +751,11 @@ func (s *Store) PruneFrontier(ctx context.Context, c Context, limits JournalLimi
 		retainedAuthorizations := make(map[[3]uint64]struct{})
 		var restoredHash []byte
 		if raw := b.Get(restoreAnchorKey); raw != nil {
-			payload, e := decodeEnvelope(raw, restoreAnchorKind, 4096)
+			restored, _, e := decodeRestoreAnchorWire(raw)
 			if e != nil {
 				return e
 			}
-			var restored restoreAnchorWire
-			if e = decodePayload(payload, &restored); e != nil || len(restored.Hash) != sha256.Size {
+			if len(restored.Hash) != sha256.Size {
 				return ErrUntrusted
 			}
 			restoredHash = restored.Hash

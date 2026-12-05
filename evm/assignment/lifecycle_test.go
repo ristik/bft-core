@@ -17,6 +17,7 @@ import (
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/internal/testutils/nodeid"
 	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -67,32 +68,32 @@ func fixedKeyed(first byte) func(t *testing.T, id string) keyed {
 func newLifecycleWorldWith(t *testing.T, mk func(t *testing.T, id string) keyed) *lifecycleWorld {
 	t.Helper()
 	w := &lifecycleWorld{keys: map[string]keyed{}, policy: testPolicy, body: [32]byte{1}}
-	old := []keyed{mk(t, "a"), mk(t, "b"), mk(t, "c"), mk(t, "d")}
+	old := []keyed{mk(t, nodeid.Named("a")), mk(t, nodeid.Named("b")), mk(t, nodeid.Named("c")), mk(t, nodeid.Named("d"))}
 	infos := make([]*types.NodeInfo, len(old))
 	for i, k := range old {
 		infos[i] = k.info
 	}
 	cur := &types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
 		TypeIDLen: 8, UnitIDLen: 256, T2Timeout: 5 * time.Second, Epoch: 3, EpochStart: 11,
-		PartitionParams: map[string]string{"seal_registry_genesis": "g", "chain": "1"}, Validators: infos}
+		PartitionParams: map[string]string{"seal_registry_genesis": nodeid.Named("g"), "chain": "1"}, Validators: infos}
 	w.current = cur
 	for _, k := range old {
 		w.keys[k.id] = k
 	}
-	w.kRoot = []epochtrust.RootMember{{NodeID: "r1"}, {NodeID: "r2"}, {NodeID: "r3"}, {NodeID: "r4"}}
+	w.kRoot = []epochtrust.RootMember{{NodeID: nodeid.Named("r1")}, {NodeID: nodeid.Named("r2")}, {NodeID: nodeid.Named("r3")}, {NodeID: nodeid.Named("r4")}}
 	for i := range w.kRoot {
 		w.kRoot[i].Key, w.kRoot[i].Weight = bytes.Repeat([]byte{byte(10 + i)}, 33), 1
 	}
-	kb := []epochtrust.Binding{bind("r1", "a"), bind("r2", "b"), bind("r3", "c"), bind("r4", "d")}
+	kb := []epochtrust.Binding{bind(nodeid.Named("r1"), nodeid.Named("a")), bind(nodeid.Named("r2"), nodeid.Named("b")), bind(nodeid.Named("r3"), nodeid.Named("c")), bind(nodeid.Named("r4"), nodeid.Named("d"))}
 	w.k = identitiesFor(w.kRoot, cur, kb, "")
 	w.baseHash = mustAssignment(t, cur, w.k)
 	w.auth = authFor(5, w.body[:], w.baseHash, w.k)
 
 	// J: r5 (EVM e) takes r4's place.
-	e := mk(t, "e")
-	w.keys["e"] = e
-	w.jRoot = append(append([]epochtrust.RootMember(nil), w.kRoot[:3]...), epochtrust.RootMember{NodeID: "r5", Key: bytes.Repeat([]byte{20}, 33), Weight: 1})
-	w.jBindings = []epochtrust.Binding{bind("r1", "a"), bind("r2", "b"), bind("r3", "c"), bind("r5", "e")}
+	e := mk(t, nodeid.Named("e"))
+	w.keys[nodeid.Named("e")] = e
+	w.jRoot = append(append([]epochtrust.RootMember(nil), w.kRoot[:3]...), epochtrust.RootMember{NodeID: nodeid.Named("r5"), Key: bytes.Repeat([]byte{20}, 33), Weight: 1})
+	w.jBindings = []epochtrust.Binding{bind(nodeid.Named("r1"), nodeid.Named("a")), bind(nodeid.Named("r2"), nodeid.Named("b")), bind(nodeid.Named("r3"), nodeid.Named("c")), bind(nodeid.Named("r5"), nodeid.Named("e"))}
 	succ, err := epochtrust.NewSuccessor(cur, []*types.NodeInfo{old[0].info, old[1].info, old[2].info, e.info})
 	require.NoError(t, err)
 	w.jSucc = succ
@@ -455,7 +456,7 @@ func TestContinuityAtBothBoundaries(t *testing.T) {
 		// changed fields.
 		ids := cloneIdentities(w.k)
 		for i := range ids {
-			if ids[i].RootNodeID == "r3" {
+			if ids[i].RootNodeID == nodeid.Named("r3") {
 				ids[i].RootKey, ids[i].EVMKey = bytes.Repeat([]byte{0x77}, 33), bytes.Repeat([]byte{0x78}, 33)
 			}
 		}

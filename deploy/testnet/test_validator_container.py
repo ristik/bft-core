@@ -68,6 +68,249 @@ class ValidatorImageBuild(unittest.TestCase):
                         self.assertNotIn('dummy-password', stderr.getvalue())
 
 
+class CheckpointContainer(unittest.TestCase):
+    pin = {'network': 5, 'epoch': 2, 'height': 777, 'blockHash': '0x' + '1'*64,
+           'bodyId': '0x' + '2'*64, 'entryId': '0x' + '3'*64, 'stateRoot': '0x' + '4'*64}
+
+    def test_checkpoint_seed_commands_and_resume_use_the_locked_protocol(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            release = home/'release'
+            settings = SimpleNamespace(seed_url='https://seed.example', release_url='https://release.example',
+                                       rpc_url='https://rpc.example')
+            protocol = '0x' + '6'*64
+            pins = {'utb_genesis_id': '0x' + '5'*64, 'utb_protocol_config_id': protocol}
+            commands = []
+
+            def ubft(*args, **_):
+                commands.append(args[:2])
+                self.assertEqual(utb_protocol.flag_values(list(map(str, args)), utb_protocol.NODE_FLAG), [protocol])
+                if args[:2] == ('seed', 'fetch'):
+                    (home/'checkpoint-seed').mkdir()
+                    return
+                raise subprocess.CalledProcessError(-15, 'seed restore-pin')
+
+            with patch.object(validator, 'HOME', home), patch.object(validator, 'RELEASE', release), \
+                    patch.object(validator, 'bootstrap') as bootstrap, patch.object(validator, 'ubft', side_effect=ubft):
+                with self.assertRaisesRegex(ValueError, 'use --new-checkpoint'):
+                    validator.init_checkpoint(settings, pins)
+                self.assertEqual(commands, [('seed', 'fetch'), ('seed', 'restore-pin')])
+                self.assertEqual(validator.read(validator.checkpoint_start())['protocolConfigId'], protocol)
+                wrong = {**pins, 'utb_protocol_config_id': '0x' + '7'*64}
+                with self.assertRaisesRegex(ValueError, 'different UTB protocol config'):
+                    validator.init_checkpoint(settings, wrong)
+                with self.assertRaisesRegex(ValueError, 'different UTB protocol config'):
+                    validator.node(settings, wrong)
+                bootstrap.assert_called_once()
+                self.assertEqual(commands, [('seed', 'fetch'), ('seed', 'restore-pin')])
+
+    def test_import_retry_uses_the_same_checkpoint_and_the_certified_hash(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            release = home/'release'
+            release.mkdir()
+            (release/'ureth-flags.txt').write_text('--unicity.fee-collector=0xfe --engine.persistence-threshold=64')
+            a = SimpleNamespace(action='follow', seed_url='https://seed.example', release_url='https://release.example',
+                                rpc_url='https://rpc.example', ports=[27652, 29252, 31452], announce_addresses=None)
+            pins = {'utb_genesis_id': '0x' + '5'*64}
+
+            def ubft(*args, **_):
+                if args[:2] == ('seed', 'fetch'):
+                    (home/'checkpoint-seed').mkdir()
+                elif args[:2] == ('seed', 'restore-pin'):
+                    dest = args[args.index('--out') + 1]
+                    self.assertEqual(args[args.index('--base-evidence') + 1], home/'checkpoint-seed/checkpoint-evidence.cbor')
+                    for extension in ('.uc.cbor', '.tr.cbor', '.admission.json'):
+                        Path(str(dest) + extension).write_bytes(b'pin evidence')
+                    return SimpleNamespace(stdout=json.dumps(self.pin))
+                elif args[:2] == ('shard-node', 'init'):
+                    dest = args[args.index('--home') + 1]
+                    dest.mkdir()
+                    (dest/'node-info.json').write_text('{}')
+
+            def interrupted(*args, **_):
+                self.assertIn('--trusted-hash', args)
+                self.assertEqual(args[args.index('--trusted-hash') + 1], self.pin['blockHash'])
+                self.assertEqual(args[args.index('--admission') + 1], home/'seed-pin.admission.json')
+                self.assertIn('--unicity.fee-collector=0xfe', args)
+                self.assertNotIn('--engine.persistence-threshold=64', args)
+                args[args.index('--datadir') + 1].mkdir()  # the importer renamed its completed image
+                raise subprocess.TimeoutExpired('checkpoint-import', 10)
+
+            with patch.object(validator, 'HOME', home), patch.object(validator, 'RELEASE', release), \
+                    patch.object(validator, 'bootstrap'), patch.object(validator, 'check_pin_age'), \
+                    patch.object(validator, 'ubft', side_effect=ubft) as tool, \
+                    patch.object(validator, 'command', side_effect=interrupted) as execution:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    validator.init(a, pins)
+                self.assertNotIn('pin', validator.read(validator.checkpoint_start()))
+                validator.init(a, pins)
+                validator.init(a, pins)
+                self.assertEqual([c.args[:2] for c in tool.call_args_list].count(('seed', 'fetch')), 1)
+                execution.assert_called_once()
+                self.assertEqual(validator.read(validator.checkpoint_start())['pin'], self.pin)
+                self.assertFalse((home/'authority').exists())
+                self.assertFalse((home/'validator.json').exists())
+                peer_key = (home/'ureth-key/p2p-secret').read_bytes()
+                self.assertRegex(peer_key, rb'\A[0-9a-f]{64}\Z')
+                self.assertLess(0, int(peer_key, 16))
+                self.assertLess(int(peer_key, 16), validator.ureth_key.N)
+
+    def test_independent_confirmation_is_bound_to_the_checkpoint_entry(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(validator, 'HOME', Path(d)), \
+                patch.object(validator.time, 'time', return_value=2000000):
+            a = SimpleNamespace(max_pin_age=7)
+            timestamp = 2000000 - 6*86400
+            path = Path(d)/'utb-confirmation.json'
+            path.write_text(json.dumps({**self.pin, 'confirmedAt': timestamp}))
+            validator.check_pin_age(a, self.pin)
+            path.write_text(json.dumps({**self.pin, 'entryId': 'another entry', 'confirmedAt': timestamp}))
+            with self.assertRaisesRegex(ValueError, 'trust-base utb-compare'):
+                validator.check_pin_age(a, self.pin)
+            path.write_text(json.dumps({**self.pin, 'confirmedAt': timestamp - 2*86400}))
+            with self.assertRaisesRegex(ValueError, '8.0 days ago'):
+                validator.check_pin_age(a, self.pin)
+            with redirect_stderr(io.StringIO()) as stderr:
+                validator.check_pin_age(SimpleNamespace(max_pin_age=None), self.pin)
+                self.assertIn('--confirmation-out', stderr.getvalue())
+
+    def test_refused_execution_snapshot_can_be_reselected_in_the_same_volume(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            checkpoint = home/'checkpoint-seed'
+            payload = b'newest snapshot manifest'
+            older_payload = b'older snapshot manifest'
+            refused = '0x' + hashlib.sha256(payload).hexdigest()
+            a = SimpleNamespace(action='follow', seed_url='https://seed.example', release_url='https://release.example',
+                                rpc_url='https://rpc.example', ports=[27652, 29252, 31452], announce_addresses=None,
+                                max_pin_age=7, max_snapshot_age=12)
+            pins = {'utb_genesis_id': '0x' + '5'*64}
+            calls = []
+
+            def ubft(*args, **kwargs):
+                if args[:2] == ('seed', 'fetch'):
+                    calls.append(args[args.index('--from') + 1])
+                    self.assertIsNone(kwargs['timeout'])
+                    self.assertIn('168h', args)
+                    self.assertIn('12h', args)
+                    if len(calls) == 2:
+                        self.assertIn('--new-checkpoint', args)
+                        self.assertEqual(args[args.index('--exclude-checkpoint') + 1], refused)
+                        raise subprocess.CalledProcessError(-15, 'seed fetch')
+                    if len(calls) == 3:
+                        self.assertNotIn('--new-checkpoint', args)
+                        self.assertEqual(args[args.index('--exclude-checkpoint') + 1], refused)
+                    checkpoint.mkdir()
+                    (checkpoint/'manifest.json').write_bytes(payload if len(calls) == 1 else older_payload)
+                elif args[:2] == ('seed', 'restore-pin'):
+                    dest = args[args.index('--out') + 1]
+                    for extension in ('.uc.cbor', '.tr.cbor', '.admission.json'):
+                        Path(str(dest) + extension).write_bytes(b'pin evidence')
+                    return SimpleNamespace(stdout=json.dumps({**self.pin, 'certifiedAt': int(validator.time.time())}))
+                elif args[:2] == ('shard-node', 'init'):
+                    args[args.index('--home') + 1].mkdir()
+
+            with patch.object(validator, 'HOME', home), patch.object(validator, 'bootstrap'), \
+                    patch.object(validator, 'check_pin_age'), patch.object(validator, 'ubft', side_effect=ubft), \
+                    patch.object(validator, 'import_checkpoint', side_effect=[subprocess.CalledProcessError(1, 'checkpoint-import'), None]):
+                with redirect_stderr(io.StringIO()) as stderr, self.assertRaisesRegex(ValueError, 'use --new-checkpoint'):
+                    validator.init(a, pins)
+                self.assertIn(refused, stderr.getvalue())
+                self.assertFalse(checkpoint.exists())
+                with self.assertRaisesRegex(ValueError, 'use --new-checkpoint'):
+                    validator.init(a, pins)
+                a.new_checkpoint = True
+                with self.assertRaises(subprocess.CalledProcessError):
+                    validator.init(a, pins)
+                a.new_checkpoint = False
+                validator.init(a, pins)
+                self.assertEqual(calls, [a.seed_url]*3)
+                self.assertEqual((checkpoint/'manifest.json').read_bytes(), older_payload)
+                a.new_checkpoint = True
+                with self.assertRaisesRegex(ValueError, 'fresh volume'):
+                    validator.init(a, pins)
+                self.assertTrue(checkpoint.exists())
+
+    def test_partial_execution_import_is_retried_in_a_clean_staging_directory(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            release = home/'release'
+            release.mkdir()
+            (release/'ureth-flags.txt').write_text('--unicity.fee-collector=0xfe')
+            abandoned = home/'.checkpoint-execution/.unicity-checkpoint-staging-test'
+            abandoned.mkdir(parents=True)
+            (abandoned/'checkpoint-import-incomplete').touch()
+
+            def finish(*args, **_):
+                self.assertFalse(abandoned.exists())
+                self.assertEqual(args[args.index('--max-input-bytes') + 1], 1234)
+                dest = args[args.index('--datadir') + 1]
+                dest.mkdir()
+                (dest/'fixture').touch()
+
+            with patch.object(validator, 'HOME', home), patch.object(validator, 'RELEASE', release), \
+                    patch.object(validator, 'command', side_effect=finish) as tool:
+                validator.import_checkpoint(home/'checkpoint-seed', self.pin, 1234)
+                validator.import_checkpoint(home/'checkpoint-seed', self.pin, 1234)
+                tool.assert_called_once()
+            self.assertTrue((home/'ureth/fixture').is_file())
+
+    def test_stale_cached_selection_requires_explicit_restart_then_resumes_without_it(self):
+        class DownloadStarted(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            checkpoint = home/'checkpoint-seed'
+            checkpoint.mkdir()
+            partial_import = home/'.checkpoint-execution/.unicity-checkpoint-staging-test'
+            partial_import.mkdir(parents=True)
+            pins = {'utb_genesis_id': '0x' + '5'*64}
+            a = SimpleNamespace(action='follow', seed_url=None, new_checkpoint=False, max_snapshot_age=1,
+                                rpc_url='https://rpc.example')
+
+            def ubft(*args, **_):
+                if args[:2] == ('seed', 'restore-pin'):
+                    return SimpleNamespace(stdout=json.dumps({**self.pin, 'certifiedAt': int(validator.time.time()) - 7200}))
+                self.assertEqual(args[:2], ('seed', 'fetch'))
+                self.assertIn('1h', args)
+                self.assertEqual('--new-checkpoint' in args, a.new_checkpoint)
+                if a.new_checkpoint:
+                    self.assertTrue(checkpoint.exists(), 'the fetch command discards the old selection under its lock')
+                    self.assertFalse(partial_import.exists())
+                    checkpoint.rmdir()  # model an interrupted replacement fetch
+                else:
+                    self.assertEqual(args[args.index('--from') + 1], 'https://mirror.example')
+                raise DownloadStarted
+
+            with patch.object(validator, 'HOME', home), patch.object(validator, 'bootstrap'), \
+                    patch.object(validator, 'check_pin_age'), patch.object(validator, 'ubft', side_effect=ubft):
+                marker = validator.checkpoint_start()
+                marker.write_text(json.dumps({'genesis': pins['utb_genesis_id'], 'source': 'https://seed.example',
+                                              'explicitSelection': True}))  # Left by the preceding draft.
+                with self.assertRaisesRegex(ValueError, '--max-snapshot-age.*--new-checkpoint'):
+                    validator.init(a, pins)
+                self.assertTrue(checkpoint.exists())
+                self.assertTrue(partial_import.exists())
+                a.new_checkpoint = True
+                with self.assertRaises(DownloadStarted):
+                    validator.init(a, pins)
+                a.new_checkpoint = False
+                a.seed_url = 'https://mirror.example'
+                with self.assertRaises(DownloadStarted):
+                    validator.init(a, pins)
+
+    def test_existing_full_replay_volume_retains_its_start_mode(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(validator, 'HOME', Path(d)):
+            a = SimpleNamespace(action='follow', seed_url=None, full_replay=False)
+            self.assertTrue(validator.use_checkpoint(a), 'fresh follow defaults to a checkpoint')
+            (Path(d)/'bootstrap.json').touch()
+            self.assertFalse(validator.use_checkpoint(a))
+            a.seed_url = 'https://seed.example'
+            with self.assertRaisesRegex(ValueError, 'this volume uses full replay'):
+                validator.use_checkpoint(a)
+
+
 class ValidatorContainer(unittest.TestCase):
     def test_active_status_omits_the_follower_flag(self):
         self.assertEqual(validator.active_member_epoch({'activeEpoch':2}, 1), 2)
@@ -88,18 +331,24 @@ class ValidatorContainer(unittest.TestCase):
                 validator.bootstrap(settings, {'sha256sums':hashlib.sha256(b'expected').hexdigest()})
             tool.assert_not_called()
 
-    def test_final_handoff_release_must_match_the_validator_image_lock(self):
+    def test_revision4_release_must_match_the_validator_image_lock(self):
         genesis, config = '0x' + 'ab'*32, '0x' + 'ef'*32
         with tempfile.TemporaryDirectory() as tmp:
             release = Path(tmp)
             (release/'utb-genesis.id').write_text(genesis + '\n')
-            (release/'manifest.json').write_text(json.dumps({'utb': {'genesis_id': genesis, 'protocol_config_id': config}}))
-            (release/utb_protocol.MANIFEST).write_text(json.dumps({'derived': {'protocolRevision': 3, 'voteCodec': 4,
-                'protocolConfigId': config, 'utbGenesisEntryId': genesis}}))
+            (release/'manifest.json').write_text(json.dumps({'utb': {'genesis_id': genesis, 'protocol_config_id': config,
+                'protocol_revision': 4}}))
+            manifest = release/utb_protocol.MANIFEST
+            derived = {'protocolRevision': 4, 'voteCodec': 4, 'signingScheme': 2,
+                       'protocolConfigId': config, 'utbGenesisEntryId': genesis}
+            manifest.write_text(json.dumps({'derived': derived}))
             pins = {'utb_genesis_id': genesis, 'utb_protocol_config_id': config}
             validator.check_release_pins(release, pins)
             with self.assertRaisesRegex(ValueError, 'UTB protocol config differs from the image pin'):
-                validator.check_release_pins(release, {'utb_genesis_id': genesis})
+                validator.check_release_pins(release, {**pins, 'utb_protocol_config_id': genesis})
+            manifest.write_text(json.dumps({'derived': {**derived, 'protocolRevision': 3}}))
+            with self.assertRaisesRegex(ValueError, 'differs from the selected tuple'):
+                validator.check_release_pins(release, pins)
 
     def test_root_launcher_refuses_swapped_binaries_and_reopens_a_pinned_store(self):
         class RootStarted(Exception):

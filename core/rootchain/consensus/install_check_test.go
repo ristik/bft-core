@@ -92,6 +92,11 @@ func TestCheckEpochBundleRefusesAnInvalidAnswerAndInstallsNothing(t *testing.T) 
 	bad := good
 	bad.Snapshot = &tampered
 	require.Error(t, cm.CheckEpochBundle(bad))
+	timeout := *good.Snapshot // not covered by the state root, and the install compares it with this root's configuration
+	timeout.ShardInfo = append([]abdrc.ShardInfo(nil), good.Snapshot.ShardInfo...)
+	timeout.ShardInfo[0].T2Timeout++
+	bad.Snapshot = &timeout
+	require.ErrorIs(t, cm.CheckEpochBundle(bad), handoffdelivery.ErrBundle)
 	otherProof := good
 	otherProof.Proof.CommitQC = nil
 	require.Error(t, cm.CheckEpochBundle(otherProof))

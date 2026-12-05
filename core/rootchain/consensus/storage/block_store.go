@@ -41,6 +41,9 @@ type (
 		log           *slog.Logger
 		utbBinding    UTBBinding   // nil unless the deployment has a UTB epoch; checked before a certificate is applied
 		utbRetain     UTBRetention // likewise; makes the endorsed entry durable before the certificate is applied
+		// successorRequests judges the successor's request authority at H (SetSuccessorRequestHistory); without it a root of protocol
+		// revision 4 refuses every H
+		successorRequests atomic.Pointer[successorRequestsRef]
 		// the attempt whose lapse was last reported (reported once)
 		lapseLogged                          bool
 		lapseLoggedEpoch, lapseLoggedAttempt uint64
@@ -601,7 +604,7 @@ func (x *BlockStore) ProcessQc(qc *rctypes.QuorumCert) ([]*certification.Certifi
 	}
 	// If the QC commits a state committed block becomes the new root
 	committed := x.tree().CommitPath(qc)
-	ucs, err := x.tree().Commit(qc, x.log)
+	ucs, err := x.tree().commit(qc, derivedRules(x.handoffAuth), x.log)
 	if err != nil {
 		return nil, fmt.Errorf("committing new root block: %w", err)
 	}
@@ -755,10 +758,26 @@ func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier)
 	if executed != nil {
 		executed(exeBlock)
 	}
+	if exeBlock.successorOutput != nil {
+		// the output of H, staged under this branch's state root and promoted with the checkpoint once H is final
+		if stager, ok := x.storage.(interface {
+			StageHandoffOutput(uint64, []byte, []byte) error
+		}); ok {
+			if err := stager.StageHandoffOutput(exeBlock.BlockData.Epoch+1, exeBlock.RootHash, exeBlock.successorOutput); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if exeBlock.vrFrozen != nil {
 		// a Freeze v5: the derived body, the merged readiness receipts and the v5 view of the candidate, as for a V3 companion, and the
 		// canonical v6 bytes the readiness signed
-		if err := x.retainVRFreeze(block, exeBlock.vrFrozen); err != nil {
+		quorum := derivedRules(x.handoffAuth)
+		if quorum {
+			if err := x.stageFreezeEvidence(exeBlock, exeBlock.vrFrozen.Receipts); err != nil {
+				return nil, err
+			}
+		}
+		if err := x.retainVRFreezeWithReceipts(block, exeBlock.vrFrozen, !quorum); err != nil {
 			return nil, err
 		}
 	} else if x.profile == ProfileHandoff && len(block.Payload.HandoffRecords) == 2 &&
@@ -776,7 +795,11 @@ func (x *BlockStore) Add(block *rctypes.BlockData, verifier IRChangeReqVerifier)
 				return nil, fmt.Errorf("retaining verified successor body: %w", err)
 			}
 		}
-		if len(companion.Receipts) != 0 {
+		if derivedRules(x.handoffAuth) {
+			if err := x.stageFreezeEvidence(exeBlock, companion.Receipts); err != nil {
+				return nil, err
+			}
+		} else if len(companion.Receipts) != 0 {
 			archive, ok := x.storage.(interface{ StoreHandoffReceipts([]byte, []byte) error })
 			if !ok {
 				return nil, fmt.Errorf("%w: receipt retention unavailable", ErrHandoffRecord)
@@ -944,6 +967,19 @@ func (x *BlockStore) HandoffBody(id []byte) ([]byte, error) {
 
 // HandoffReceipts returns the retained readiness receipts of a V3 successor body, or nil.
 func (x *BlockStore) HandoffReceipts(id []byte) ([]byte, error) {
+	if derivedRules(x.handoffAuth) {
+		archive, ok := x.storage.(interface {
+			FinalizedFreeze([]byte) (*FreezeEvidence, error)
+		})
+		if !ok {
+			return nil, ErrHandoffRecord
+		}
+		evidence, err := archive.FinalizedFreeze(id)
+		if err != nil || evidence == nil {
+			return nil, errors.Join(ErrHandoffRecord, err)
+		}
+		return evidence.Receipts, nil
+	}
 	archive, ok := x.storage.(interface{ HandoffReceipts([]byte) ([]byte, error) })
 	if !ok {
 		return nil, ErrHandoffRecord

@@ -9,15 +9,18 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
 	"github.com/unicitynetwork/bft-go-base/util"
 
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	"github.com/unicitynetwork/bft-core/core/handoff"
 	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus"
 )
 
 // The manifest names the tuple, the pin selects the rule on every node, and without a pin everything is as before.
@@ -40,30 +43,44 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &m))
 		return m.Derived.ProtocolConfigID
 	}
-	committing, final := pinOf("committing"), pinOf("final", "--final-handoff-endorsement")
+	committing, final, derived := pinOf("committing"), pinOf("final", "--final-handoff-endorsement"), pinOf("derived", "--successor-derivation")
 	require.NotEqual(t, committing, final)
+	require.NotEqual(t, final, derived)
+	require.Equal(t, derived, pinOf("both", "--successor-derivation", "--final-handoff-endorsement"), "revision 4 contains the final-handoff rule")
+	plainTuple, err := q3format.ConfigOf(tb, q3format.Q3Config)
+	require.NoError(t, err)
+	utbTuple, err := q3format.ConfigOf(tb, q3format.Q3ConfigUTB)
+	require.NoError(t, err)
+	finalTuple, err := q3format.ConfigOf(tb, q3format.Q3ConfigUTBFinal)
+	require.NoError(t, err)
+	derivedTuple, err := q3format.ConfigOf(tb, q3format.Q3ConfigDerived)
+	require.NoError(t, err)
+	var none q3format.ProtocolConfig
 
 	for _, tc := range []struct {
 		name, pin string
 		utb, v3   bool
-		final, ok bool
+		want      q3format.ProtocolConfig
 	}{
-		{"no pin", "", true, true, false, true},
-		{"no pin, no profile", "", false, false, false, true},
-		{"the committing-vote tuple", committing, true, false, false, true},
-		{"the final-handoff tuple", final, true, true, true, true},
-		{"the final-handoff tuple without the V3 rules", final, true, false, false, false},
-		{"a pin without the profile", final, false, true, false, false},
-		{"a malformed pin", "0x12", true, true, false, false},
-		{"another deployment's tuple", "0x" + string(bytesHex(make([]byte, 32))), true, true, false, false},
+		{"no pin", "", true, true, utbTuple},
+		{"no pin, no profile", "", false, false, plainTuple},
+		{"the committing-vote tuple", committing, true, false, utbTuple},
+		{"the final-handoff tuple", final, true, true, finalTuple},
+		{"the tuple of revision 4", derived, true, true, derivedTuple},
+		{"the final-handoff tuple without the V3 rules", final, true, false, none},
+		{"the tuple of revision 4 without the V3 rules", derived, true, false, none},
+		{"a pin without the profile", final, false, true, none},
+		{"a malformed pin", "0x12", true, true, none},
+		{"another deployment's tuple", "0x" + string(bytesHex(make([]byte, 32))), true, true, none},
 	} {
-		got, err := utbFinalRule(tb, tc.utb, tc.v3, tc.pin)
-		require.Equal(t, tc.ok, err == nil, "%s: %v", tc.name, err)
-		require.Equal(t, tc.final, got, tc.name)
+		got, err := pinnedProtocol(tb, tc.utb, tc.v3, tc.pin)
+		require.Equal(t, tc.want != none, err == nil, "%s: %v", tc.name, err)
+		require.Equal(t, tc.want, got, tc.name)
 	}
 
-	for _, rule := range []bool{false, true} {
-		rt, err := newRootQ3Runtime(memorydb.New(), tb, true, rule, false)
+	for _, protocol := range []q3format.ProtocolConfig{utbTuple, finalTuple, derivedTuple} {
+		rule := protocol.UTBFinal()
+		rt, err := newRootQ3Runtime(memorydb.New(), tb, protocol)
 		require.NoError(t, err)
 		cfg, err := rt.Signing(1)
 		require.NoError(t, err)
@@ -85,8 +102,8 @@ func TestTheProtocolPinSelectsTheEndorsementRule(t *testing.T) {
 	require.Error(t, err)
 }
 
-// A start with --install-handoff-epoch that holds the final handoff and no endorsement asks its peers once and then goes on in the old epoch: waiting there
-// would keep an old member from the vote the endorsement needs.
+// A voter of an epoch that endorses final handoffs, started with --install-handoff-epoch, asks its peers once and then goes on in that epoch: waiting would
+// keep back a vote that the endorsement needs, or the certificate that makes the handoff final.
 func TestAStartThatAwaitsTheEndorsementDoesNotWaitForItsPeers(t *testing.T) {
 	own := func(err error) func(context.Context, uint64) (q3active.Bundle, error) {
 		return func(context.Context, uint64) (q3active.Bundle, error) {
@@ -128,8 +145,39 @@ func TestAStartThatAwaitsTheEndorsementDoesNotWaitForItsPeers(t *testing.T) {
 	require.False(t, wait, "a root that does not vote in the old epoch helps nobody by starting in it")
 	require.Equal(t, time.Hour, asked.wait, "it asks for as long as it was told to")
 
-	_, wait, err = q3InstallBundle(ctx, log, 2, own(none), long, true, true, peers(none))
-	require.ErrorIs(t, err, errNoQ3Bundle)
-	require.False(t, wait, "any other missing evidence is as before")
-	require.Equal(t, time.Hour, asked.wait)
+	// it has voted, and no certificate that commits the handoff has reached it: the old epoch may need its vote again
+	_, wait, err = q3InstallBundle(ctx, log, 2, own(consensus.ErrQ3EvidenceAbsent), long, true, true, peers(none))
+	require.NoError(t, err)
+	require.True(t, wait)
+	require.Zero(t, asked.wait)
+	for name, tc := range map[string]struct {
+		own             error
+		voter, inSwitch bool
+	}{
+		"a joiner":                      {consensus.ErrQ3EvidenceAbsent, false, true},
+		"without the in-process switch": {consensus.ErrQ3EvidenceAbsent, true, false},
+		"damaged evidence":              {consensus.ErrNoQ3Evidence, true, true},
+		"a journal that cannot be read": {none, true, true},
+	} {
+		_, wait, err = q3InstallBundle(ctx, log, 2, own(tc.own), long, tc.voter, tc.inSwitch, peers(none))
+		require.ErrorIs(t, err, errNoQ3Bundle, name)
+		require.False(t, wait, name)
+		require.Equal(t, time.Hour, asked.wait, "%s: it asks for as long as it was told to", name)
+	}
+
+	// peers that do not answer cost the start a bounded time, and the end of the process is no reason to go on
+	synctest.Test(t, func(t *testing.T) {
+		silent := func(ctx context.Context, _ installRetry) (q3active.Bundle, error) {
+			<-ctx.Done()
+			return q3active.Bundle{}, ctx.Err()
+		}
+		_, wait, err := q3InstallBundle(t.Context(), log, 2, own(consensus.ErrQ3EvidenceAbsent), long, true, true, silent)
+		require.NoError(t, err)
+		require.True(t, wait)
+		stopped, stop := context.WithTimeout(t.Context(), time.Second)
+		defer stop()
+		_, wait, err = q3InstallBundle(stopped, log, 2, own(consensus.ErrQ3EvidenceAbsent), long, true, true, silent)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.False(t, wait)
+	})
 }

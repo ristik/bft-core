@@ -1,0 +1,716 @@
+package consensus
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/sha256"
+	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	"github.com/unicitynetwork/bft-core/core/keyvaluedb/memorydb"
+	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
+	tbstore "github.com/unicitynetwork/bft-core/core/rootchain/consensus/trustbase"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/core/rootchain/partitions"
+	"github.com/unicitynetwork/bft-core/core/rootchain/testutils"
+	"github.com/unicitynetwork/bft-core/core/trustbase/activation"
+	"github.com/unicitynetwork/bft-core/core/trustbase/history"
+	testobservability "github.com/unicitynetwork/bft-core/internal/testutils/observability"
+	abcrypto "github.com/unicitynetwork/bft-go-base/crypto"
+	"github.com/unicitynetwork/bft-go-base/types"
+	"github.com/unicitynetwork/bft-go-base/types/hex"
+)
+
+// rulesRoot is one live root of epoch 1 with the V3 rules.
+type rulesRoot struct {
+	node                          *testutils.TestNode
+	db                            storage.BoltDB
+	orch                          *partitions.Orchestration
+	trustDB, historyDB, journalDB *memorydb.MemoryDB
+	utbDB                         *memorydb.MemoryDB
+	cm                            *ConsensusManager
+	rt                            *q3active.Runtime
+	stop                          func()
+}
+
+// rulesCluster is four live roots that run a whole root-only epoch change (Prepare, endorsements, Freeze, commit record, in-process switch
+// into epoch 2). Any one leader can be made faulty for one record kind.
+type rulesCluster struct {
+	t     *testing.T
+	net   *skewedNet
+	old   *types.RootTrustBaseV1
+	tuple q3format.ProtocolConfig // the chain's protocol, pinned at the genesis
+	roots []*rulesRoot
+	fault atomic.Pointer[leaderFault]
+}
+
+// leaderFault changes the record of one kind in the proposal of the first leader that orders it. Every later proposal is left alone: one
+// leader, one fault.
+type leaderFault struct {
+	kind   string
+	change func(*handoffstate.OrderedHandoffRecord)
+	// companion replaces the record's companion (no companion when it returns nil); nil leaves it as it is
+	companion func([]byte) []byte
+	by        atomic.Pointer[peer.ID]
+	round     atomic.Uint64
+}
+
+// leaderNet is a root's network with the cluster's fault: the changed proposal is signed with the leader's own key, as a faulty root does.
+type leaderNet struct {
+	*skewedConn
+	c      *rulesCluster
+	signer abcrypto.Signer
+}
+
+func (n *leaderNet) Send(ctx context.Context, msg any, to ...peer.ID) error {
+	f := n.c.fault.Load()
+	p, ok := msg.(*abdrc.ProposalMsg)
+	if f == nil || !ok || len(p.Block.Payload.HandoffRecords) == 0 {
+		return n.skewedConn.Send(ctx, msg, to...)
+	}
+	record, err := storage.DecodeOrderedHandoffRecord(p.Block.Payload.HandoffRecords[0])
+	if err != nil || record.Kind != f.kind || !f.by.CompareAndSwap(nil, &n.id) {
+		return n.skewedConn.Send(ctx, msg, to...)
+	}
+	raw, err := types.Cbor.Marshal(p)
+	if err != nil {
+		return err
+	}
+	var changed abdrc.ProposalMsg
+	if err := types.Cbor.Unmarshal(raw, &changed); err != nil {
+		return err
+	}
+	f.change(&record)
+	f.round.Store(changed.Block.Round)
+	records := changed.Block.Payload.HandoffRecords
+	records[0] = record.Bytes()
+	if f.companion != nil {
+		records = records[:1]
+		if c := f.companion(p.Block.Payload.HandoffRecords[len(p.Block.Payload.HandoffRecords)-1]); c != nil {
+			records = append(records, c)
+		}
+		changed.Block.Payload.HandoffRecords = records
+	}
+	if err := changed.Sign(n.signer); err != nil {
+		return err
+	}
+	return n.skewedConn.Send(ctx, &changed, to...)
+}
+
+func newRulesCluster(t *testing.T) *rulesCluster {
+	t.Helper()
+	return newRulesClusterOf(t, q3format.Q3Config)
+}
+
+func newRulesClusterOf(t *testing.T, tuple func(uint64, [32]byte) q3format.ProtocolConfig) *rulesCluster {
+	t.Helper()
+	nodes, infos := testutils.CreateTestNodes(t, 4)
+	signers := make(map[string]abcrypto.Signer, len(nodes))
+	for _, n := range nodes {
+		signers[n.PeerConf.ID.String()] = n.Signer
+	}
+	old, err := types.NewTrustBase(5, infos)
+	require.NoError(t, err)
+	for id, s := range signers {
+		require.NoError(t, old.Sign(id, s))
+	}
+	_, shardNodes := testutils.CreateTestNodes(t, 1)
+	c := &rulesCluster{t: t, net: newSkewedNet(t), old: old}
+	c.tuple, err = q3format.ConfigOf(old, tuple)
+	require.NoError(t, err)
+	for _, n := range nodes {
+		dir := t.TempDir()
+		r := &rulesRoot{node: n, trustDB: memorydb.New(), historyDB: memorydb.New(), journalDB: memorydb.New(), utbDB: memorydb.New()}
+		r.db, err = storage.NewBoltStorage(filepath.Join(dir, "root.db"), storage.WithNoSync())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = r.db.Close() })
+		r.orch, err = partitions.NewOrchestration(5, filepath.Join(dir, "orchestration.db"), testobservability.Default(t).Logger(), partitions.WithNoSync())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = r.orch.Close() })
+		c.roots = append(c.roots, r)
+		c.open(r)
+		require.NoError(t, r.orch.InitGenesisShardConfigs(&types.PartitionDescriptionRecord{Version: 1, NetworkID: 5, PartitionID: 8, PartitionTypeID: 8,
+			TypeIDLen: 8, UnitIDLen: 256, EpochStart: 1, T2Timeout: time.Hour, Validators: shardNodes}))
+	}
+	checkpoint, _ := liveCheckpoint(t, c.roots[0].cm, signers, 40, nil)
+	for _, r := range c.roots {
+		s, err := storage.NewFromCheckpoint(crypto.SHA256, checkpoint, r.db, r.orch, r.cm.log, storage.GenesisPins{}, storage.ProfileHandoff)
+		require.NoError(t, err)
+		require.NoError(t, configureHandoffAuthorities(s, old, nil, r.rt, nil))
+		s.SetLeaderInputs(r.cm.blockStore().LeaderInputs())
+		s.SetSuccessorRequestHistory(r.cm.blockStore().SuccessorRequestHistory())
+		if c.tuple.UTB() { // the collaborators NewConsensusManager gives its own store
+			s.SetUTBBinding(utbBindingFor(r.cm.trustBaseStore.SigningConfig, s, r.cm.utbStore.Entry))
+			s.SetUTBRetention(utbRetentionFor(r.cm.trustBaseStore.SigningConfig, r.cm.trustBaseStore, s, r.cm.utbStore, r.cm.log))
+		}
+		r.cm.storeRef.Store(s)
+	}
+	t.Cleanup(c.stop)
+	return c
+}
+
+// open builds a root's manager over its stores.
+func (c *rulesCluster) open(r *rulesRoot) {
+	t := c.t
+	t.Helper()
+	obs := testobservability.Default(t)
+	trust, err := tbstore.NewTrustBaseStore(r.trustDB, obs.Logger())
+	require.NoError(t, err)
+	if _, err := trust.GetByEpoch(1); err != nil {
+		require.NoError(t, trust.Store(c.old))
+	}
+	history, err := trusthistorystore.Open(context.Background(), r.historyDB, c.old, sha256.Sum256([]byte("handoff-rules-live")), trustactivation.Verifier{})
+	require.NoError(t, err)
+	r.rt, err = q3active.New(q3active.Config{DB: r.journalDB, Genesis: c.old, Protocol: c.tuple})
+	require.NoError(t, err)
+	require.NoError(t, trust.BindSigningAuthority(r.rt))
+	params := *NewConsensusParams()
+	params.NetworkProfileVersion = storage.ProfileHandoff
+	// longer than most stalls of a loaded machine
+	params.BlockRate, params.LocalTimeout = 60*time.Millisecond, 4*time.Second
+	// this root's own evidence of the committed activation, as the root node wires it
+	own := func(_ context.Context, epoch uint64) (q3active.Bundle, error) {
+		link, head, candidate, err := r.cm.Q3ActivationEvidence(epoch)
+		if err != nil {
+			return q3active.Bundle{}, err
+		}
+		return r.rt.BundleFor(link, head, candidate)
+	}
+	link := &leaderNet{skewedConn: c.net.connect(r.node.PeerConf.ID), c: c, signer: r.node.Signer}
+	opts := []Option{WithConsensusParams(params), WithRecoveryProfile2(history), WithQ3(r.rt), WithEpochSwitch(&Q3EpochSwitch{Runtime: r.rt, Bundle: own})}
+	if c.tuple.UTB() {
+		opts = append(opts, WithUTBStore(openGenesisUTBStore(t, r.utbDB, c.old)))
+	}
+	r.cm, err = NewConsensusManager(r.node.PeerConf.ID, trust, r.orch, link, r.node.Signer, r.db, obs, storage.GenesisPins{}, opts...)
+	require.NoError(t, err)
+	require.NoError(t, r.rt.Attach(q3active.Participants{Root: r.cm, Safety: r.cm.safety, Shard: r.rt.Trust(nil), Authority: r.rt.Trust(nil)}))
+	require.NoError(t, r.rt.Recover(context.Background()))
+	// the request history the successor's request authority is judged with at H, as the root node sets it at startup
+	requests, err := r.rt.RequestHistory(q3active.RequestHistoryConfig{Candidates: r.cm, HashAlg: crypto.SHA256, Network: uint64(c.old.NetworkID), Version: 1,
+		Anchor: func(p types.PartitionID, s types.ShardID) (*types.PartitionDescriptionRecord, error) {
+			return r.orch.ShardConfigByEpoch(p, s, 0)
+		}})
+	require.NoError(t, err)
+	r.cm.SetSuccessorRequestHistory(requests)
+}
+
+func (c *rulesCluster) run() {
+	for _, r := range c.roots {
+		c.runRoot(r)
+	}
+}
+
+func (c *rulesCluster) runRoot(r *rulesRoot) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(2)
+	cm := r.cm
+	go func() { defer wg.Done(); _ = cm.Run(ctx) }()
+	go func() { // nobody consumes the certificates otherwise
+		defer wg.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-cm.certResultCh:
+			}
+		}
+	}()
+	r.stop = func() { cancel(); wg.Wait() }
+}
+
+func (c *rulesCluster) stop() {
+	for _, r := range c.roots {
+		if r.stop != nil {
+			r.stop()
+			r.stop = nil
+		}
+	}
+}
+
+// head is a root's committed block and control state.
+func (r *rulesRoot) head() (epoch, round uint64, control handoffstate.ControlState) {
+	state, err := r.cm.blockStore().GetState()
+	if err != nil || state.CommittedHead == nil || state.CommittedHead.Block == nil || state.CommittedHead.Control == nil {
+		return 0, 0, handoffstate.ControlState{}
+	}
+	return state.CommittedHead.Block.Epoch, state.CommittedHead.Block.Round, *state.CommittedHead.Control
+}
+
+func (c *rulesCluster) all(within time.Duration, what string, cond func(*rulesRoot) bool) {
+	c.t.Helper()
+	require.Eventually(c.t, func() bool {
+		for _, r := range c.roots {
+			if !cond(r) {
+				return false
+			}
+		}
+		return true
+	}, within, 20*time.Millisecond, what)
+}
+
+func (c *rulesCluster) awaitPhase(phase string) {
+	c.t.Helper()
+	c.all(30*time.Second, "every root commits the phase "+phase, func(r *rulesRoot) bool {
+		_, _, control := r.head()
+		return control.Phase == phase
+	})
+}
+
+// commits reports whether every root commits more than n further blocks of the epoch within the time.
+func (c *rulesCluster) commits(epoch, n uint64, within time.Duration) bool {
+	from := make([]uint64, len(c.roots))
+	for i, r := range c.roots {
+		_, from[i], _ = r.head()
+	}
+	for deadline := time.Now().Add(within); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		done := true
+		for i, r := range c.roots {
+			e, round, _ := r.head()
+			done = done && e == epoch && round > from[i] && round-from[i] > n
+		}
+		if done {
+			return true
+		}
+	}
+	return false
+}
+
+// plan derives the successor (the same four keys, weights 6,1,1,1) on the first root, lets the caller change its body, and has every
+// successor member sign its readiness for exactly that body.
+func (c *rulesCluster) plan(change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
+	return c.planWith(nil, "", change)
+}
+
+// planWith is plan with a fifth member (weight 1) under the given node ID.
+func (c *rulesCluster) planWith(fifth *testutils.TestNode, id string, change func(*q3format.BodyV3)) abdrc.HandoffApprovalMsg {
+	t := c.t
+	t.Helper()
+	next := *c.old
+	next.Epoch, next.RootNodes = 2, nil
+	signers := map[string]abcrypto.Signer{}
+	for i, n := range c.old.RootNodes {
+		stake := uint64(1)
+		if i == 0 {
+			stake = 6
+		}
+		next.RootNodes = append(next.RootNodes, &types.NodeInfo{NodeID: n.NodeID, SigKey: n.SigKey, Stake: stake})
+	}
+	for _, r := range c.roots {
+		signers[r.node.PeerConf.ID.String()] = r.node.Signer
+	}
+	if fifth != nil {
+		v, err := fifth.Signer.Verifier()
+		require.NoError(t, err)
+		key, err := v.MarshalPublicKey()
+		require.NoError(t, err)
+		next.RootNodes = append(next.RootNodes, &types.NodeInfo{NodeID: id, SigKey: key, Stake: 1})
+		signers[id] = fifth.Signer
+	}
+	state, err := c.roots[0].cm.blockStore().GetState()
+	require.NoError(t, err)
+	cand, err := c.roots[0].cm.v3CandidateFromState(&next, state, nil)
+	require.NoError(t, err)
+	if change != nil {
+		change(&cand.Body)
+	}
+	var receipts []q3format.Receipt
+	for _, m := range cand.Body.Members {
+		receipt, err := q3format.SignReceipt(q3format.ContextFor(cand.Body, cand.Attempt, cand.Candidate), m.NodeID, signers[m.NodeID])
+		require.NoError(t, err)
+		receipts = append(receipts, receipt)
+	}
+	raw, err := q3format.EncodeReceipts(receipts)
+	require.NoError(t, err)
+	return abdrc.HandoffApprovalMsg{Body: cand.Body.Encode(), Candidate: bytes.Clone(cand.Candidate[:]), ActivationRound: cand.ActivationRound,
+		Attempt: cand.Attempt, Receipts: raw}
+}
+
+// handoff is the operators' part of the epoch change: every root accepts the plan, and endorses it once its Prepare is committed. It
+// returns the first error of an honest root.
+func (c *rulesCluster) handoff(plan abdrc.HandoffApprovalMsg) error {
+	for _, r := range c.roots {
+		if err := r.cm.AcceptHandoffIntent(plan); err != nil {
+			return err
+		}
+	}
+	c.awaitPhase("prepared")
+	for _, r := range c.roots {
+		if err := r.cm.EndorseHandoff(context.Background(), plan); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// planV2 is the operators' plan of a version 2 successor body: the same four keys, unit weights.
+func (c *rulesCluster) planV2() abdrc.HandoffApprovalMsg {
+	next := *c.old
+	next.Epoch = 2
+	state, err := c.roots[0].cm.blockStore().GetState()
+	require.NoError(c.t, err)
+	plan, err := c.roots[0].cm.buildHandoffPlanFromState(&next, state, nil)
+	require.NoError(c.t, err)
+	return plan
+}
+
+// The control case: the epoch change with no fault.
+func TestLiveEpochChange(t *testing.T) {
+	for name, tuple := range map[string]func(uint64, [32]byte) q3format.ProtocolConfig{"revision 2": q3format.Q3Config, "revision 4": q3format.Q3ConfigDerived} {
+		t.Run(name, func(t *testing.T) {
+			c := newRulesClusterOf(t, tuple)
+			c.run()
+			require.NoError(t, c.handoff(c.plan(nil)))
+			c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+			require.True(t, c.commits(2, 3, 30*time.Second))
+			// ruling 5: in revision 4 each root staged what the final check derived for H and promoted it with the checkpoint, and its
+			// installation derived the same (a difference refuses the install)
+			for _, r := range c.roots {
+				root, output, err := r.db.HandoffOutput(2)
+				require.NoError(t, err)
+				require.Equal(t, name == "revision 4", output != nil, r.node.PeerConf.ID.String())
+				if output != nil {
+					require.Equal(t, []byte(r.cm.epochAnchor.StateRoot), root, "promoted with the H the root installed")
+				}
+			}
+		})
+	}
+}
+
+// A root that missed the inline Prepare recovers through the normal state
+// response path after the committed head has advanced past that block.
+func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
+	c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
+	lagging, holder := c.roots[3], c.roots[0]
+	id := lagging.node.PeerConf.ID
+	var online atomic.Bool
+	c.net.filter = func(_, to peer.ID, _ any) bool { return to == id && !online.Load() }
+	plan := c.plan(nil)
+	body, err := q3format.DecodeBody(plan.Body)
+	require.NoError(t, err)
+	receipts, err := q3format.DecodeReceipts(plan.Receipts)
+	require.NoError(t, err)
+	for _, m := range body.Members {
+		if m.Weight == 1 {
+			receipts = slices.DeleteFunc(receipts, func(r q3format.Receipt) bool { return r.NodeID == m.NodeID })
+			break
+		}
+	}
+	require.Len(t, receipts, 3)
+	plan.Receipts, err = q3format.EncodeReceipts(receipts)
+	require.NoError(t, err)
+	for _, r := range c.roots[:3] {
+		require.NoError(t, r.cm.AcceptHandoffIntent(plan))
+		c.runRoot(r)
+	}
+	var state *abdrc.StateMsg
+	require.Eventually(t, func() bool {
+		candidate, err := holder.cm.blockStore().GetState()
+		if err != nil || candidate.CommittedHead == nil || candidate.CommittedHead.Control == nil {
+			return false
+		}
+		head, control := candidate.CommittedHead, candidate.CommittedHead.Control
+		if control.Phase != "prepared" || head.Block.Round <= control.OrderedRound || storage.PrepareLapsed(control, head.Block.Round) {
+			return false
+		}
+		state = candidate
+		return true
+	}, 25*time.Second, 20*time.Millisecond, "the quorum commits an ordinary checkpoint after Prepare")
+	require.Empty(t, state.CommittedHead.Block.Payload.HandoffRecords, "this checkpoint does not carry the inline companion")
+	target := state.CommittedHead.Qc
+	for _, p := range state.Pending {
+		if p.Qc.GetRound() > target.GetRound() {
+			target = p.Qc
+		}
+	}
+	_, err = lagging.cm.recovery.Set(target)
+	require.NoError(t, err)
+	online.Store(true)
+	require.NoError(t, holder.cm.net.Send(t.Context(), state, id))
+	c.runRoot(lagging)
+	require.Eventually(t, func() bool {
+		_, round, control := lagging.head()
+		return round >= state.CommittedHead.GetRound() && control.Phase == "prepared" && bytes.Equal(control.RecordBytes, state.CommittedHead.Control.RecordBytes)
+	}, 15*time.Second, 20*time.Millisecond, "the lagging root installs the peer's post-Prepare checkpoint")
+	for _, r := range c.roots {
+		require.NoError(t, r.cm.EndorseHandoff(t.Context(), plan))
+	}
+	c.all(25*time.Second, "each root switches to the successor", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+	require.True(t, c.commits(2, 1, 15*time.Second), "the successor commits an ordinary block")
+}
+
+// The Prepare's successor is also checked against the state it would take over from. Here the EVM hasn't acknowledged its last assignment yet, so
+// the Freeze of any new successor would be refused: the EVM isn't paused for one.
+func TestAPrepareIsJudgedOverItsParentState(t *testing.T) {
+	c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
+	cm := c.roots[0].cm
+	plan := c.plan(nil)
+	predecessor, err := cm.handoffPredecessor()
+	require.NoError(t, err)
+	qc := cm.blockStore().GetHighQc()
+	parent, err := cm.blockStore().Block(qc.GetRound())
+	require.NoError(t, err)
+	round := parent.GetRound() + 1
+	activation, ok := storage.PrepareActivationRound(round)
+	require.True(t, ok)
+	record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "prepare", OrderedRound: round, ActivationRound: activation, PredecessorBodyID: predecessor,
+		NextBodyID: c.bodyID(plan), FrozenID: make([]byte, 32), SuccessorTRHash: make([]byte, 32)}
+	companion, err := storage.PrepareCompanion(plan.Body, plan.Candidate, plan.CandidatePreimage, plan.Receipts)
+	require.NoError(t, err)
+	block := &rctypes.BlockData{Version: 3, Round: round, Epoch: 1, Timestamp: types.NewTimestamp(), Qc: qc,
+		Payload: &rctypes.Payload{Version: 3, HandoffRecords: [][]byte{record.Bytes(), companion}}}
+	require.NoError(t, cm.blockStore().TrialExecute(block, nil), "the control")
+
+	evm := parent.ShardState.States[types.PartitionShardID{PartitionID: 8, ShardID: types.ShardID{}.Key()}]
+	evm.TR.Epoch++
+	err = cm.blockStore().TrialExecute(block, nil)
+	require.ErrorIs(t, err, storage.ErrPrepareSuccessor)
+	require.ErrorIs(t, err, storage.ErrAssignmentAckPending)
+	require.Equal(t, handoffRefusedLocal, handoffRefusalClass(err), "the EVM still runs, so the next parent can give another answer")
+}
+
+// In protocol revision 4 one faulty leader can't even pause the EVM for a successor that the epoch change couldn't complete with. Every honest
+// root refuses its Prepare, so the EVM isn't paused, the next leader orders the good one with the same attempt, and the epoch change completes.
+func TestLiveOneLeaderCannotPrepareASuccessorNoRootInstalls(t *testing.T) {
+	encode := func(p abdrc.HandoffApprovalMsg) []byte {
+		raw, err := storage.PrepareCompanion(p.Body, p.Candidate, p.CandidatePreimage, p.Receipts)
+		require.NoError(t, err)
+		return raw
+	}
+	for name, bad := range map[string]func(*rulesCluster) *abdrc.HandoffApprovalMsg{
+		"no successor": func(*rulesCluster) *abdrc.HandoffApprovalMsg { return nil },
+		"another protocol tuple": func(c *rulesCluster) *abdrc.HandoffApprovalMsg {
+			p := c.plan(func(b *q3format.BodyV3) { b.Config = q3format.Q3ConfigUTBFinal(b.Network, b.Config.Genesis) })
+			return &p
+		},
+		"a member that isn't ready": func(c *rulesCluster) *abdrc.HandoffApprovalMsg {
+			p, other := c.plan(nil), c.plan(func(b *q3format.BodyV3) { b.EarliestActivation++ })
+			p.Receipts = other.Receipts
+			return &p
+		},
+		"a candidate the body doesn't commit to": func(c *rulesCluster) *abdrc.HandoffApprovalMsg {
+			p := c.plan(nil)
+			p.Candidate = bytes.Repeat([]byte{7}, 32)
+			return &p
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
+			good, plan := c.plan(nil), bad(c)
+			fault := &leaderFault{kind: "prepare", change: func(*handoffstate.OrderedHandoffRecord) {}, companion: func([]byte) []byte { return nil }}
+			if plan != nil {
+				id, raw := c.bodyID(*plan), encode(*plan)
+				fault.change = func(r *handoffstate.OrderedHandoffRecord) { r.NextBodyID = id }
+				fault.companion = func([]byte) []byte { return raw }
+			}
+			c.fault.Store(fault)
+			c.run()
+			require.NoError(t, c.handoff(good))
+			require.NotNil(t, fault.by.Load(), "the faulty proposal was sent")
+			c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+			require.True(t, c.commits(2, 3, 30*time.Second))
+			for _, r := range c.roots {
+				entry, ok := r.rt.Activated(2)
+				require.True(t, ok)
+				v, _, ok := entry.Handoff()
+				require.True(t, ok)
+				require.Zero(t, v.Record.Attempt, "the bad Prepare used up no attempt")
+				require.Equal(t, c.bodyID(good), []byte(v.Record.NextBodyID))
+			}
+		})
+	}
+}
+
+func activationFault(kind string, activation uint64) *leaderFault {
+	return &leaderFault{kind: kind, change: func(r *handoffstate.OrderedHandoffRecord) { r.ActivationRound = activation }}
+}
+
+// In protocol revision 4 one faulty leader can't choose the activation round (#1495). Every honest root refuses its Prepare or Commit, the
+// round times out, the next leader orders the record again, and the epoch change completes with the activation round that the ordered rounds
+// determine. A chain of an older tuple keeps its later-activation rule (#1511 final review B1; storage's
+// TestALaterActivationIsLegalBeforeRevisionFourOnly).
+func TestLiveOneLeaderCannotChooseTheActivationRound(t *testing.T) {
+	for _, kind := range []string{"prepare", "commit"} {
+		for name, activation := range map[string]uint64{"the last round": ^uint64(0), "twenty rounds before the last": ^uint64(0) - 20, "2^62": 1 << 62, "one hundred rounds on": 172} {
+			t.Run(kind+", "+name, func(t *testing.T) {
+				c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
+				fault := activationFault(kind, activation)
+				c.fault.Store(fault)
+				c.run()
+				require.NoError(t, c.handoff(c.plan(nil)))
+				c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+				require.True(t, c.commits(2, 3, 30*time.Second))
+				require.NotNil(t, fault.by.Load(), "the faulty proposal was sent")
+				for _, r := range c.roots {
+					entry, ok := r.rt.Activated(2)
+					require.True(t, ok)
+					v, _, ok := entry.Handoff()
+					require.True(t, ok)
+					if kind == "commit" {
+						require.Greater(t, v.Record.OrderedRound, fault.round.Load(), "another leader ordered it, in a later round")
+					}
+					require.NotEqual(t, activation, v.Record.ActivationRound)
+					require.LessOrEqual(t, v.Record.ActivationRound, v.Record.OrderedRound+storage.PrepareActivationFloorRounds)
+				}
+			})
+		}
+	}
+}
+
+// In protocol revision 4 no honest root accepts or endorses a plan for a successor body that no root can install: another protocol tuple than
+// the chain's, a version 2 body, a member whose node ID isn't a canonical peer ID, a state summary that is no hash. No root admits its Freeze,
+// even with the endorsements of the whole committee (#1495), and the epoch change completes with the chain's own plan. A chain of an older
+// tuple keeps the Freeze its binaries ordered (TestTheFreezeOfAnOlderChainIsTheOlderDecodersDomain).
+func TestLiveRootsRefuseABodyNoRootInstalls(t *testing.T) {
+	fifth := func(id func(peer.ID) string) func(*rulesCluster) abdrc.HandoffApprovalMsg {
+		return func(c *rulesCluster) abdrc.HandoffApprovalMsg {
+			n := c.fifthMember()
+			return c.planWith(n, id(n.PeerConf.ID), nil)
+		}
+	}
+	for name, plan := range map[string]func(*rulesCluster) abdrc.HandoffApprovalMsg{
+		"revision": func(c *rulesCluster) abdrc.HandoffApprovalMsg {
+			return c.plan(func(b *q3format.BodyV3) { b.Config = q3format.Q3ConfigUTBFinal(b.Network, b.Config.Genesis) })
+		},
+		"genesis": func(c *rulesCluster) abdrc.HandoffApprovalMsg {
+			return c.plan(func(b *q3format.BodyV3) { b.Config = q3format.Q3Config(b.Network, [32]byte{9}) })
+		},
+		"version 2 body":               (*rulesCluster).planV2,
+		"a node ID that is no peer ID": fifth(func(peer.ID) string { return "n1" }),
+		"another text of a peer ID":    fifth(otherText),
+		"a state summary that is no hash": func(c *rulesCluster) abdrc.HandoffApprovalMsg {
+			return c.plan(func(b *q3format.BodyV3) { b.StateSummary = []byte{1} })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
+			good, bad := c.plan(nil), plan(c)
+			for _, r := range c.roots {
+				require.ErrorIs(t, r.cm.AcceptHandoffIntent(bad), ErrHandoffApproval)
+				require.NoError(t, c.verifyFreeze(r, good), "the control: the same Freeze with the chain's own tuple")
+				require.ErrorIs(t, c.verifyFreeze(r, bad), storage.ErrHandoffRecord)
+			}
+			// a faulty leader's Prepare of the bad body is refused by every honest root in revision 4
+			// (TestLiveOneLeaderCannotPrepareASuccessorNoRootInstalls): the good plan is prepared, and no root endorses the bad one
+			c.run()
+			for _, r := range c.roots {
+				require.NoError(t, r.cm.AcceptHandoffIntent(good))
+			}
+			c.awaitPhase("prepared")
+			for _, r := range c.roots {
+				require.ErrorIs(t, r.cm.EndorseHandoff(context.Background(), bad), ErrHandoffApproval)
+				require.NoError(t, r.cm.EndorseHandoff(context.Background(), good))
+			}
+			c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+			require.True(t, c.commits(2, 3, 30*time.Second))
+		})
+	}
+}
+
+// The body language of the Freeze is the version gate q3format.FreezeBodyRule, which every Freeze route passes (#1511 final review B1, A2). A
+// chain of an older tuple admits, at block admission and on replay alike (VerifyFreezeCompanion is the predicate of both), the domain of the
+// older binaries' decoder: a body of revision 2 or 3, with either vote codec of revision 3, whatever its tuple is next to the chain's (the
+// installation alone requires the chain's tuple), and never a body of revision 4, which the older decoder refuses. A chain of revision 4
+// admits its own tuple only. Each plan's receipts are signed for its own body, so the tuple is the only difference.
+func TestTheFreezeOfAnOlderChainIsTheOlderDecodersDomain(t *testing.T) {
+	tuples := []struct {
+		name  string
+		tuple func(uint64, [32]byte) q3format.ProtocolConfig
+	}{
+		{"revision 2", q3format.Q3Config}, {"revision 3, vote codec 3", q3format.Q3ConfigUTB}, {"revision 3, vote codec 4", q3format.Q3ConfigUTBFinal},
+		{"revision 4", q3format.Q3ConfigDerived},
+	}
+	for _, pin := range tuples {
+		t.Run("a chain of "+pin.name, func(t *testing.T) {
+			c := newRulesClusterOf(t, pin.tuple)
+			for _, body := range tuples {
+				plan := c.plan(func(b *q3format.BodyV3) { b.Config = body.tuple(b.Network, b.Config.Genesis) })
+				admitted := c.tuple.Derived() == (body.name == "revision 4") && (!c.tuple.Derived() || body.name == pin.name)
+				for _, r := range c.roots {
+					err := c.verifyFreeze(r, plan)
+					if admitted {
+						require.NoError(t, err, "a body of %s", body.name)
+					} else {
+						require.ErrorIs(t, err, storage.ErrHandoffRecord, "a body of %s", body.name)
+						require.ErrorIs(t, err, q3format.ErrConfig, "a body of %s", body.name)
+					}
+				}
+			}
+		})
+	}
+}
+
+// bodyID is the identity of a plan's successor body, whatever its version and tuple.
+func (c *rulesCluster) bodyID(plan abdrc.HandoffApprovalMsg) []byte {
+	if b, err := q3format.DecodeBody(plan.Body); err == nil {
+		id := b.Identity()
+		return id[:]
+	}
+	b, err := storage.DecodeHandoffBody(plan.Body)
+	require.NoError(c.t, err)
+	id := b.Identity()
+	return id[:]
+}
+
+// verifyFreeze gives a root the Freeze of a plan with the endorsements of the whole committee.
+func (c *rulesCluster) verifyFreeze(r *rulesRoot, plan abdrc.HandoffApprovalMsg) error {
+	t := c.t
+	predecessor, err := r.cm.handoffPredecessor()
+	require.NoError(t, err)
+	var summary []byte
+	if b, err := q3format.DecodeBody(plan.Body); err == nil {
+		summary = b.StateSummary
+	} else {
+		b, err := storage.DecodeHandoffBody(plan.Body)
+		require.NoError(t, err)
+		summary = b.StateSummary
+	}
+	id, parent := c.bodyID(plan), bytes.Repeat([]byte{5}, 32)
+	record := handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, Kind: "freeze", Attempt: plan.Attempt, OrderedRound: 42, ActivationRound: 73, PredecessorBodyID: predecessor,
+		NextBodyID: id, FrozenID: handoffstate.D4FrozenID(id, summary, parent, plan.Candidate, plan.Attempt, predecessor), SuccessorTRHash: make([]byte, 32)}
+	message, err := storage.EndorsementBytes(record)
+	require.NoError(t, err)
+	signatures := map[string]hex.Bytes{}
+	for _, o := range c.roots {
+		signatures[o.node.PeerConf.ID.String()], err = o.node.Signer.SignBytes(message)
+		require.NoError(t, err)
+	}
+	companion, err := (storage.FreezeV3Authorization{Version: 3, Body: plan.Body, Parent: parent, Candidate: plan.Candidate, Receipts: plan.Receipts, Signatures: signatures}).Bytes()
+	if len(plan.Receipts) == 0 {
+		companion, err = (storage.FreezeAuthorization{Version: 1, Body: plan.Body, Parent: parent, Candidate: plan.Candidate, Signatures: signatures}).Bytes()
+	}
+	require.NoError(t, err)
+	_, err = r.cm.blockStore().VerifyFreezeCompanion(record, companion)
+	return err
+}
+
+// fifthMember is a joining root for the cases of a successor of five.
+func (c *rulesCluster) fifthMember() *testutils.TestNode {
+	nodes, _ := testutils.CreateTestNodes(c.t, 1)
+	c.net.connect(nodes[0].PeerConf.ID)
+	return nodes[0]
+}
+
+// otherText is a text of the peer ID that decodes to it and isn't its canonical one: the base58 CID.
+func otherText(p peer.ID) string { return "z" + peer.ID(peer.ToCid(p).Bytes()).String() }
+
+// The control of the successors with a fifth member: one that every root can install.
+func TestLiveEpochChangeWithAFifthMember(t *testing.T) {
+	c := newRulesCluster(t)
+	c.run()
+	fifth := c.fifthMember()
+	require.NoError(t, c.handoff(c.planWith(fifth, fifth.PeerConf.ID.String(), nil)))
+	c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
+	require.True(t, c.commits(2, 3, 30*time.Second))
+}

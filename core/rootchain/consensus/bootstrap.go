@@ -237,8 +237,35 @@ func (x *ConsensusManager) checkEpochBundle(incoming handoffdelivery.Bundle) (ch
 	if _, err := verifyHandoffBundle(x.trustBaseStore, bundle, old, first.Partition, first.Shard, first.ShardConfHash); err != nil {
 		return checkedEpochBundle{}, err
 	}
+	if err := CheckHandoffCheckpoint(proof, verified, head, x.orchestration, x.trustBaseStore.GetByEpoch); err != nil {
+		return checkedEpochBundle{}, err
+	}
 	return checkedEpochBundle{old: old, oldSigning: oldSigning, v: v, g: g, projected: projected, bodyID: bodyID,
 		interval: interval, bundle: bundle}, nil
+}
+
+// checkCheckpointTime requires the block of a verified checkpoint to carry the time, epoch and round of the commit seal the old committee's proof
+// verified (ruling 1 of #1511): the checkpoint's own certificate travels beside the proof, and nothing else authenticates its time. It is the rule
+// every reader of a handoff snapshot applies (handoffdelivery.CheckSnapshotSeal, also in VerifySnapshot): a root and a shard refuse the same package.
+func checkCheckpointTime(head *abdrc.CommittedBlock, proof handoff.OldCommitProof) error {
+	return handoffdelivery.CheckSnapshotSeal(head, proof)
+}
+
+// checkLastResponses requires the last response of every shard of a checkpoint: a well-formed certificate together with its technical record. Every shard of a
+// committed head has one (storage.validateLastResponse). The root takes the responses over with the checkpoint, and the state root, which the old committee's
+// commit proves, does not cover them. It is the first check of CheckHandoffCheckpoint on the shard entries; the rest binds each response to the checkpoint
+// state and verifies its seal.
+func checkLastResponses(head *abdrc.CommittedBlock) error {
+	for i := range head.ShardInfo {
+		si := &head.ShardInfo[i]
+		if si.UC == nil || si.TR == nil {
+			return fmt.Errorf("%w: shard %s - %s has no complete last response", handoffdelivery.ErrBundle, si.Partition, si.Shard)
+		}
+		if err := si.LastResponseIsValid(); err != nil {
+			return fmt.Errorf("%w: last response of shard %s - %s: %w", handoffdelivery.ErrBundle, si.Partition, si.Shard, err)
+		}
+	}
+	return nil
 }
 
 type handoffBundleArchive interface {

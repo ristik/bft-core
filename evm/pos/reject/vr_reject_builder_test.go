@@ -143,7 +143,7 @@ func TestVRRejectBuilderDueIsBuiltAndExecuted(t *testing.T) {
 	require.EqualValues(t, 1, state.Backoff.Attempt, "attempt 1 opens")
 
 	// the chain proceeds: the next attempt's Prepare is admitted over the rejection
-	record := handoffstate.OrderedHandoffRecord{Network: f.Dep.RootNetwork, Epoch: 1, Attempt: 1, OrderedRound: 12, ActivationRound: 200,
+	record := handoffstate.OrderedHandoffRecord{Network: f.Dep.RootNetwork, Epoch: 1, Attempt: 1, OrderedRound: 12, ActivationRound: 12 + storage.PrepareActivationFloorRounds,
 		PredecessorBodyID: rej.ShardState.Control.PredecessorBodyID, NextBodyID: bytes.Repeat([]byte{1}, 32), FrozenID: make([]byte, 32),
 		SuccessorTRHash: make([]byte, 32), Kind: "prepare"}
 	next := f.must(t, vrhandofffix.Child(rej, 1_011, [][]byte{record.Bytes()}))
