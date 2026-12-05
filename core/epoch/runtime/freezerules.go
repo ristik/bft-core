@@ -14,9 +14,8 @@ import (
 // ErrFreeze is returned by the V3 freeze rules for a body, predecessor or receipt set the old committee must not endorse.
 var ErrFreeze = errors.New("q3active: V3 freeze refused")
 
-// FreezeRules is storage.V3FreezeRules over the q3format body and receipt formats, for one chain: a V3 body is validated in full by
-// q3format, must carry exactly Config and must be one that every root can install, and the receipts are checked against the body they name.
-// The zero value judges a body as the older binaries did (q3format.FreezeBodyRule).
+// FreezeRules applies the body and receipt rules selected by the chain's protocol tuple. A revision-4 chain requires the pinned tuple.
+// Older chains and the zero value use the legacy body domain (q3format.FreezeBodyRule).
 type FreezeRules struct {
 	Config  q3format.ProtocolConfig
 	history func() *q3format.History
@@ -24,8 +23,7 @@ type FreezeRules struct {
 
 var _ storage.V3FreezeRules = FreezeRules{}
 
-// FreezeRules is the V3 rule set the old committee applies at Freeze: the tuple is the one this chain's own plans carry, which no epoch
-// changes. Without a verified history no body is accepted.
+// FreezeRules is the V3 rule set the old committee applies at Freeze. A verified history supplies the chain's pinned tuple.
 func (r *Runtime) FreezeRules() storage.V3FreezeRules {
 	cfg, err := r.ProtocolConfig()
 	if err != nil {
@@ -115,12 +113,10 @@ func (r FreezeRules) VerifyCandidate(body, preimage []byte, attempt uint64, cand
 	return nil
 }
 
+// VerifyReceipts applies the Freeze body gate and the corresponding readiness rule.
 func (r FreezeRules) VerifyReceipts(body, preimage, receipts []byte, attempt uint64, candidate []byte) error {
 	b, err := q3format.DecodeBody(body)
 	if err != nil {
-		return errors.Join(ErrFreeze, err)
-	}
-	if _, err := q3format.FreezeBodyRule(r.Config, b.Config); err != nil {
 		return errors.Join(ErrFreeze, err)
 	}
 	if len(candidate) != 32 {

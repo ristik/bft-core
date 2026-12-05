@@ -32,13 +32,17 @@ func verifyProjectedReadiness(b BodyV3, c ReceiptContext, receipts []Receipt, ro
 	return err
 }
 
-// ProjectHandoffReadiness returns the authenticated roster for an ordinary
-// handoff, or nil when the genesis uses legacy readiness.
+// ProjectHandoffReadiness returns the authenticated roster for a revision-4
+// handoff, or nil for a legacy body that uses all-member readiness.
 func ProjectHandoffReadiness(cfg ProtocolConfig, b BodyV3, c ReceiptContext, preimage []byte) (*ReadinessRoster, error) {
-	if b.Config != cfg || c != ContextFor(b, c.Attempt, c.CandidateDigest) || c.Network != cfg.Network || c.Genesis != cfg.Genesis {
+	legacy, err := FreezeBodyRule(cfg, b.Config)
+	if err != nil {
+		return nil, err
+	}
+	if c != ContextFor(b, c.Attempt, c.CandidateDigest) {
 		return nil, ErrReceiptContext
 	}
-	if !cfg.Derived() {
+	if legacy {
 		return nil, nil
 	}
 	roster, err := SuccessorRoster(b, c.Attempt, c.CandidateDigest, preimage)
