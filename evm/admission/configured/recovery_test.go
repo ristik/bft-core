@@ -105,18 +105,50 @@ type replayExecutor struct {
 		ref    shardnode.BlockRef
 		parent shardnode.Hash
 	}
-	known            map[string]bool
-	verify           []uint64
-	forkchoice       []uint64
-	invalid          uint64
-	lostReply        uint64
-	witnessErr       error
-	bindingErr       error
+	known      map[string]bool
+	verify     []uint64
+	forkchoice []uint64
+	invalid    uint64
+	lostReply  uint64
+	witnessErr error
+	bindingErr error
+	// retain, when set, is the real client's rule (ureth ACCOUNTING_WINDOW): an import answers SYNCING (no error, "parent accounting token is not
+	// retained") unless its parent is the client's head or one of the retain-1 blocks below it.
+	retain           int
 	headErr          error
 	beforeForkchoice func(shardnode.Hash)
+	// lenient is ureth's rule: a forkchoice with the head the client already has may carry a lower finalized block, and the client takes it
+	lenient bool
+	// lostForkchoice applies that many forkchoice writes and then answers with an error, as a lost reply
+	lostForkchoice int
+	witnessAt      map[uint64]error
+	onWitness      func()
+	heldErr        map[uint64]error // the retained companion of a held block, by number
+	// keepHeadOnAncestor is ureth's default: a forkchoice for an ancestor of the head is answered VALID and the head stays
+	keepHeadOnAncestor bool
+	headerCalls        int
+	verifyErr          error   // an Engine transport error on every import
+	verifyScript       []error // the error of the next imports, one per call (SYNCING with that error); consumed first
+	afterForkchoice    func()  // runs after a forkchoice that took effect or was ignored
+	finalizedErr       error
+	// revertOnSecondRead: after a lost forkchoice reply that took effect, the second read of the head (the final read-back, after the retry's own
+	// read) finds the old pair again, as after a restart that lost the unsaved write
+	revertOnSecondRead bool
+	watching           int
+	oldHead, oldFin    shardnode.BlockRef
+	bindingUnavailable bool // every binding check fails with an unavailable source
+	headerFailAt       int  // the nth Header call fails once (1-based)
+	forkchoices        int
 }
 
 func (e *replayExecutor) Head(context.Context) (shardnode.BlockRef, error) {
+	if e.watching > 0 {
+		e.watching++
+		if e.watching == 3 { // the first read after the lost reply is the retry's, the second the final read-back
+			e.watching = 0
+			e.head, e.finalized = e.oldHead, e.oldFin
+		}
+	}
 	if e.headErr != nil {
 		return shardnode.BlockRef{}, e.headErr
 	}
@@ -126,9 +158,16 @@ func (e *replayExecutor) GenesisBlock(context.Context) (shardnode.BlockRef, erro
 	return e.refs[0], nil
 }
 func (e *replayExecutor) Finalized(context.Context) (shardnode.BlockRef, error) {
+	if e.finalizedErr != nil {
+		return shardnode.BlockRef{}, e.finalizedErr
+	}
 	return e.finalized, nil
 }
 func (e *replayExecutor) Header(_ context.Context, h shardnode.Hash) (shardnode.BlockRef, shardnode.Hash, error) {
+	e.headerCalls++
+	if e.headerFailAt > 0 && e.headerCalls == e.headerFailAt {
+		return shardnode.BlockRef{}, nil, errors.New("transient header failure")
+	}
 	if f, ok := e.forks[string(h)]; ok {
 		return f.ref, f.parent, nil
 	}
@@ -162,7 +201,14 @@ func (e *replayExecutor) RecoveryForkchoice(_ context.Context, h, finalized shar
 	if e.beforeForkchoice != nil {
 		e.beforeForkchoice(h)
 	}
-	if !bytes.Equal(finalized, e.finalized.Hash) {
+	// finality only advances, and only to a block the client holds
+	var fin *shardnode.BlockRef
+	for i, ref := range e.refs {
+		if bytes.Equal(ref.Hash, finalized) && e.known[string(finalized)] && (e.lenient || ref.Number >= e.finalized.Number) {
+			fin = &e.refs[i]
+		}
+	}
+	if fin == nil {
 		return shardnode.StatusInvalid, nil
 	}
 	if !e.known[string(h)] {
@@ -170,18 +216,49 @@ func (e *replayExecutor) RecoveryForkchoice(_ context.Context, h, finalized shar
 	}
 	for _, ref := range e.refs {
 		if bytes.Equal(ref.Hash, h) {
+			if e.keepHeadOnAncestor && e.isAncestorOfHead(ref) {
+				if e.afterForkchoice != nil {
+					e.afterForkchoice()
+				}
+				return shardnode.StatusValid, nil
+			}
+			oldHead, oldFin := e.head, e.finalized
 			e.head = ref
+			e.finalized = *fin
 			e.forkchoice = append(e.forkchoice, ref.Number)
+			e.forkchoices++
+			if e.lostForkchoice > 0 {
+				e.lostForkchoice--
+				if e.revertOnSecondRead {
+					e.watching, e.oldHead, e.oldFin = 1, oldHead, oldFin
+				}
+				return shardnode.StatusSyncing, errors.New("lost Engine reply")
+			}
 			return shardnode.StatusValid, nil
 		}
 	}
 	return shardnode.StatusInvalid, nil
 }
-func (e *replayExecutor) CheckParentWitness(context.Context, shardnode.BlockRef) error {
+func (e *replayExecutor) CheckParentWitness(_ context.Context, ref shardnode.BlockRef) error {
+	if e.onWitness != nil {
+		e.onWitness()
+	}
+	if err, ok := e.witnessAt[ref.Number]; ok {
+		return err
+	}
 	return e.witnessErr
 }
 func (e *replayExecutor) CheckBlockBinding(context.Context, shardnode.Block, shardnode.RoundParams) error {
+	if e.bindingUnavailable {
+		return fmt.Errorf("%w: parent header unavailable", shardnode.ErrBlockBindingUnavailable)
+	}
 	return e.bindingErr
+}
+func (e *replayExecutor) CheckHeldBlock(ctx context.Context, b shardnode.Block, p shardnode.RoundParams) error {
+	if err := e.CheckBlockBinding(ctx, b, p); err != nil {
+		return err
+	}
+	return e.heldErr[b.Number]
 }
 func (e *replayExecutor) Build(context.Context, shardnode.RoundParams) (shardnode.BuildID, error) {
 	panic("Build before readiness")
@@ -191,6 +268,17 @@ func (e *replayExecutor) Seal(context.Context, shardnode.BuildID) (shardnode.Blo
 }
 func (e *replayExecutor) Verify(_ context.Context, b shardnode.Block, p shardnode.RoundParams) (shardnode.Status, error) {
 	e.verify = append(e.verify, b.Number)
+	if len(e.verifyScript) > 0 {
+		err := e.verifyScript[0]
+		e.verifyScript = e.verifyScript[1:]
+		return shardnode.StatusSyncing, err
+	}
+	if e.verifyErr != nil {
+		return shardnode.StatusSyncing, e.verifyErr
+	}
+	if e.retain > 0 && (e.head.Number < b.Number-1 || e.head.Number-(b.Number-1) >= uint64(e.retain)) {
+		return shardnode.StatusSyncing, nil
+	}
 	if b.Number == e.invalid {
 		return shardnode.StatusInvalid, nil
 	}
@@ -441,4 +529,29 @@ func TestCertifiedRecoveryRetriesAndSurvivesLocalFeeProofFaults(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, underlying.refs[5], head)
 	require.Equal(t, []uint64{1, 2, 3, 4, 5}, underlying.verify)
+}
+
+// isAncestorOfHead walks the client's chain from its head.
+func (e *replayExecutor) isAncestorOfHead(ref shardnode.BlockRef) bool {
+	cur := e.head
+	for cur.Number > ref.Number {
+		next, _, err := e.headerNoCount(cur.Hash)
+		if err != nil {
+			return false
+		}
+		cur = next
+	}
+	return equalRef(cur, ref)
+}
+
+func (e *replayExecutor) headerNoCount(h shardnode.Hash) (shardnode.BlockRef, shardnode.Hash, error) {
+	n, fail := e.headerCalls, e.headerFailAt
+	e.headerFailAt = 0
+	defer func() { e.headerCalls, e.headerFailAt = n, fail }()
+	_, parent, err := e.Header(context.Background(), h)
+	if err != nil {
+		return shardnode.BlockRef{}, nil, err
+	}
+	ref, _, err := e.Header(context.Background(), parent)
+	return ref, parent, err
 }
