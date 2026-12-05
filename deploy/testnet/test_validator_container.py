@@ -156,7 +156,7 @@ class CheckpointContainer(unittest.TestCase):
                     self.assertIn('168h', args)
                     self.assertIn('12h', args)
                     if len(calls) == 2:
-                        self.assertEqual(args[args.index('--exclude-checkpoint') + 1], refused)
+                        self.assertIn('--new-checkpoint', args)
                     checkpoint.mkdir()
                     (checkpoint/'manifest.json').write_bytes(payload)
                 elif args[:2] == ('seed', 'restore-pin'):
@@ -170,16 +170,16 @@ class CheckpointContainer(unittest.TestCase):
             with patch.object(validator, 'HOME', home), patch.object(validator, 'bootstrap'), \
                     patch.object(validator, 'check_pin_age'), patch.object(validator, 'ubft', side_effect=ubft), \
                     patch.object(validator, 'import_checkpoint', side_effect=[subprocess.CalledProcessError(1, 'checkpoint-import'), None]):
-                with redirect_stderr(io.StringIO()) as stderr, self.assertRaisesRegex(ValueError, 'another --seed-url or --new-checkpoint'):
+                with redirect_stderr(io.StringIO()) as stderr, self.assertRaisesRegex(ValueError, 'use --new-checkpoint'):
                     validator.init(a, pins)
                 self.assertIn(refused, stderr.getvalue())
                 self.assertFalse(checkpoint.exists())
-                with self.assertRaisesRegex(ValueError, 'another --seed-url or --new-checkpoint'):
-                    validator.init(a, pins)
                 a.seed_url = 'https://other.example'
+                with self.assertRaisesRegex(ValueError, 'use --new-checkpoint'):
+                    validator.init(a, pins)
+                a.new_checkpoint = True
                 validator.init(a, pins)
                 self.assertEqual(calls, ['https://first.example', 'https://other.example'])
-                a.seed_url = 'https://third.example'
                 with self.assertRaisesRegex(ValueError, 'fresh volume'):
                     validator.init(a, pins)
                 self.assertTrue(checkpoint.exists())
@@ -208,7 +208,7 @@ class CheckpointContainer(unittest.TestCase):
                 tool.assert_called_once()
             self.assertTrue((home/'ureth/fixture').is_file())
 
-    def test_explicit_reselection_can_recover_a_corrupt_replacement_cache(self):
+    def test_stale_cached_selection_requires_explicit_restart_then_resumes_without_it(self):
         class DownloadStarted(Exception):
             pass
 
@@ -216,25 +216,40 @@ class CheckpointContainer(unittest.TestCase):
             home = Path(d)
             checkpoint = home/'checkpoint-seed'
             checkpoint.mkdir()
+            partial_import = home/'.checkpoint-execution/.unicity-checkpoint-staging-test'
+            partial_import.mkdir(parents=True)
             pins = {'utb_genesis_id': '0x' + '5'*64}
-            a = SimpleNamespace(action='follow', seed_url=None, new_checkpoint=True, rpc_url='https://rpc.example')
+            a = SimpleNamespace(action='follow', seed_url=None, new_checkpoint=False, max_snapshot_age=1,
+                                rpc_url='https://rpc.example')
 
             def ubft(*args, **_):
                 if args[:2] == ('seed', 'restore-pin'):
-                    raise subprocess.CalledProcessError(1, 'restore-pin', stderr='corrupt checkpoint evidence')
+                    return SimpleNamespace(stdout=json.dumps({**self.pin, 'certifiedAt': int(validator.time.time()) - 7200}))
                 self.assertEqual(args[:2], ('seed', 'fetch'))
-                self.assertFalse(checkpoint.exists())
+                self.assertIn('1h', args)
+                self.assertEqual('--new-checkpoint' in args, a.new_checkpoint)
+                if a.new_checkpoint:
+                    self.assertTrue(checkpoint.exists(), 'the fetch command discards the old selection under its lock')
+                    self.assertFalse(partial_import.exists())
+                    checkpoint.rmdir()  # model an interrupted replacement fetch
+                else:
+                    self.assertEqual(args[args.index('--from') + 1], 'https://mirror.example')
                 raise DownloadStarted
 
             with patch.object(validator, 'HOME', home), patch.object(validator, 'bootstrap'), \
-                    patch.object(validator, 'ubft', side_effect=ubft):
+                    patch.object(validator, 'check_pin_age'), patch.object(validator, 'ubft', side_effect=ubft):
                 marker = validator.checkpoint_start()
-                marker.write_text(json.dumps({'genesis': pins['utb_genesis_id'], 'source': 'https://seed.example',
-                                              'explicitSelection': True}))
-                with self.assertRaisesRegex(ValueError, 'corrupt checkpoint evidence'):
+                marker.write_text(json.dumps({'genesis': pins['utb_genesis_id'], 'source': 'https://seed.example'}))
+                with self.assertRaisesRegex(ValueError, '--max-snapshot-age.*--new-checkpoint'):
                     validator.init(a, pins)
                 self.assertTrue(checkpoint.exists())
+                self.assertTrue(partial_import.exists())
+                a.new_checkpoint = True
+                with self.assertRaises(DownloadStarted):
+                    validator.init(a, pins)
                 self.assertNotIn('explicitSelection', validator.read(marker))
+                a.new_checkpoint = False
+                a.seed_url = 'https://mirror.example'
                 with self.assertRaises(DownloadStarted):
                     validator.init(a, pins)
 
