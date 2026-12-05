@@ -36,8 +36,12 @@ func (w *FrontierWorker) runAudit(parent context.Context, replicas replicaReader
 	defer stopStatus()
 	status, err := w.archiveAuditStatus(statusCtx, now)
 	if status != nil && err == nil {
+		var age any
+		if status.OldestUncheckedAgeSeconds != nil {
+			age = *status.OldestUncheckedAgeSeconds
+		}
 		w.Log.InfoContext(parent, "archive audit progress", "oldestUncheckedHeight", status.OldestUncheckedHeight,
-			"oldestUncheckedAgeSeconds", status.OldestUncheckedAgeSeconds, "trackingAgeSeconds", status.TrackingAgeSeconds)
+			"oldestUncheckedAgeSeconds", age, "trackingAgeSeconds", status.TrackingAgeSeconds)
 	}
 }
 

@@ -1,7 +1,9 @@
 package archivewiring
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -64,6 +66,11 @@ func TestArchiveAuditResumesDurableCursorAndAge(t *testing.T) {
 	require.NoError(t, err)
 	age := uint64(18)
 	require.Equal(t, &ArchiveAuditStatus{OldestUncheckedHeight: 1, OldestUncheckedAgeSeconds: &age, TrackingAgeSeconds: 18}, status)
+
+	var log bytes.Buffer
+	x.worker.Log = slog.New(slog.NewTextHandler(&log, nil))
+	x.worker.runAudit(ctx, replicaReader{}) // log the durable state without reading more replicas
+	require.Regexp(t, `oldestUncheckedHeight=1 oldestUncheckedAgeSeconds=[0-9]+ `, log.String())
 }
 
 type waitingAuditHost struct {
