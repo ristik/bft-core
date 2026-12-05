@@ -110,7 +110,7 @@ func readProgressPoint(ctx context.Context, rpc ethExecution, n uint64, entry ma
 	if e == nil {
 		return p, errProgressWitness
 	}
-	if seal.NetworkID != e.NetworkID || seal.RootChainRoundNumber < e.EpochStart {
+	if !progressSealInEpoch(seal, e, entry[seal.Epoch+1]) {
 		return p, fmt.Errorf("execution block %d has a seal outside epoch %d", n, seal.Epoch)
 	}
 	// The signed shard path binds the configuration hash. A supplied PDR is
@@ -129,6 +129,13 @@ func readProgressPoint(ctx context.Context, rpc ethExecution, n uint64, entry ma
 	}
 	p.epoch, p.sealed, p.stamp, p.input, p.config = seal.Epoch, seal.RootChainRoundNumber, seal.Timestamp, *uc.InputRecord, [32]byte(uc.ShardConfHash)
 	return p, nil
+}
+
+// The upper bound, when known, belongs to the seal's root epoch. The
+// certified shard input may precede that epoch during handoff recertification.
+func progressSealInEpoch(seal *types.UnicitySeal, entry, next *types.RootTrustBaseV2) bool {
+	return seal.NetworkID == entry.NetworkID && seal.RootChainRoundNumber >= entry.EpochStart &&
+		(next == nil || seal.RootChainRoundNumber < next.EpochStart)
 }
 
 func (r *validatorProgressReport) readExecution(ctx context.Context, rpc ethExecution, entries []*types.RootTrustBaseV2, partition types.PartitionID, configs map[[32]byte][]string) error {

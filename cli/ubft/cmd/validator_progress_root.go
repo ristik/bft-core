@@ -9,12 +9,11 @@ import (
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/leader"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
-	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/votesig"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
-func (r *validatorProgressReport) readRoot(ctx context.Context, path string, genesis [32]byte, entries []*types.RootTrustBaseV2) error {
-	db, err := storage.OpenBoltStorageReadOnly(path)
+func (r *validatorProgressReport) readRoot(ctx context.Context, path string, entries []*types.RootTrustBaseV2) error {
+	db, err := storage.OpenBoltStorageReadOnlyContext(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -23,14 +22,14 @@ func (r *validatorProgressReport) readRoot(ctx context.Context, path string, gen
 	for _, e := range entries {
 		trust[e.Epoch] = e
 	}
-	blocks, err := db.LoadBlocks()
+	root, err := db.ReadCommittedRoot(ctx)
 	if err != nil {
 		return err
 	}
 	for i := range r.Epochs {
 		e := &r.Epochs[i]
 		entry := trust[e.Epoch]
-		head, err := progressRootLeaderHead(db, blocks, genesis, entry)
+		head, err := progressRootLeaderHead(ctx, db, root, entry)
 		if err != nil {
 			return err
 		}
@@ -42,7 +41,7 @@ func (r *validatorProgressReport) readRoot(ctx context.Context, path string, gen
 				return err
 			}
 		}
-		stamp, err := e.countRootCuts(ctx, db, genesis, entry, selector, head)
+		stamp, err := e.countRootCuts(ctx, db, entry, selector, head)
 		if err != nil {
 			return err
 		}
@@ -53,19 +52,22 @@ func (r *validatorProgressReport) readRoot(ctx context.Context, path string, gen
 	return nil
 }
 
-func progressRootLeaderHead(db storage.BoltDB, blocks []*storage.ExecutedBlock, genesis [32]byte, e *types.RootTrustBaseV2) (leader.LeaderHead, error) {
+func progressRootLeaderHead(ctx context.Context, db storage.BoltDB, root *storage.ExecutedBlock, e *types.RootTrustBaseV2) (leader.LeaderHead, error) {
 	var head leader.LeaderHead
-	for _, b := range blocks {
-		if b.BlockData == nil || b.BlockData.Epoch != e.Epoch || b.CommitQc == nil || b.ShardState.Control == nil {
-			continue
-		}
-		if err := verifyProgressRootState(b.GetRound(), b.CommitQc, b.ShardState, genesis, e); err != nil {
+	if err := ctx.Err(); err != nil {
+		return head, err
+	}
+	if root != nil && root.BlockData != nil && root.BlockData.Epoch == e.Epoch && root.CommitQc != nil && root.ShardState.Control != nil {
+		if err := verifyProgressRootState(root.GetRound(), root.CommitQc, root.ShardState, e); err != nil {
 			return head, err
 		}
-		return leader.LeaderHead{Round: b.GetRound(), State: b.ShardState.Leader, Sealed: b.ShardState.Control.Phase == "committed"}, nil
+		return leader.LeaderHead{Round: root.GetRound(), State: root.ShardState.Leader, Sealed: root.ShardState.Control.Phase == "committed"}, ctx.Err()
 	}
 	b, err := db.ReadHandoffCheckpoint(e.Epoch + 1)
-	if err != nil || b == nil {
+	if err != nil {
+		return head, err
+	}
+	if err := ctx.Err(); err != nil || b == nil {
 		return head, err
 	}
 	if b.Control == nil || b.Control.Phase != "committed" || b.Control.Epoch != e.Epoch {
@@ -79,14 +81,14 @@ func progressRootLeaderHead(db storage.BoltDB, blocks []*storage.ExecutedBlock, 
 		}
 		state.States[key] = &storage.ShardInfo{PartitionID: s.Partition, ShardID: s.Shard, IR: s.IR, TR: *s.TR, ShardConfHash: s.ShardConfHash}
 	}
-	if err := verifyProgressRootState(b.GetRound(), b.CommitQc, state, genesis, e); err != nil {
+	if err := verifyProgressRootState(b.GetRound(), b.CommitQc, state, e); err != nil {
 		return head, err
 	}
-	return leader.LeaderHead{Round: b.GetRound(), State: b.Leader, Sealed: true}, nil
+	return leader.LeaderHead{Round: b.GetRound(), State: b.Leader, Sealed: true}, ctx.Err()
 }
 
-func verifyProgressRootState(round uint64, qc *rctypes.QuorumCert, state storage.ShardStates, genesis [32]byte, e *types.RootTrustBaseV2) error {
-	if err := verifyProgressQC(qc, genesis, e); err != nil {
+func verifyProgressRootState(round uint64, qc *rctypes.QuorumCert, state storage.ShardStates, e *types.RootTrustBaseV2) error {
+	if err := checkProgressQC(qc, e); err != nil {
 		return err
 	}
 	tree, _, err := state.UnicityTree(crypto.SHA256)
@@ -99,23 +101,24 @@ func verifyProgressRootState(round uint64, qc *rctypes.QuorumCert, state storage
 	return nil
 }
 
-func verifyProgressQC(qc *rctypes.QuorumCert, genesis [32]byte, e *types.RootTrustBaseV2) error {
-	if qc == nil || qc.VoteInfo == nil || qc.LedgerCommitInfo == nil || qc.VoteInfo.Epoch != e.Epoch {
+// The offline database is trusted. Check the structure and links used by the
+// scan without trying to infer a certificate's signing rules from its wire data.
+func checkProgressQC(qc *rctypes.QuorumCert, e *types.RootTrustBaseV2) error {
+	if qc == nil || qc.VoteInfo == nil || qc.LedgerCommitInfo == nil || qc.VoteInfo.Epoch != e.Epoch || qc.LedgerCommitInfo.NetworkID != e.NetworkID {
 		return fmt.Errorf("missing or out-of-epoch root certificate for epoch %d", e.Epoch)
 	}
-	cfg := votesig.Config{Scheme: qc.Scheme, Network: uint64(e.NetworkID), Genesis: genesis, UTB: qc.Envelope == votesig.EnvelopeUTB}
-	return qc.VerifyScheme(e, cfg)
+	return nil
 }
 
-func verifyProgressCut(c storage.CutEntry, genesis [32]byte, e *types.RootTrustBaseV2) error {
+func verifyProgressCut(c storage.CutEntry, e *types.RootTrustBaseV2) error {
 	if err := storage.VerifyDurableCut(c.Key, c.Cut); err != nil {
 		return err
 	}
 	q, commit := c.Cut.Qc, c.Cut.CommitQc
-	if err := verifyProgressQC(commit, genesis, e); err != nil {
+	if err := checkProgressQC(commit, e); err != nil {
 		return err
 	}
-	if err := verifyProgressQC(q, genesis, e); err != nil {
+	if err := checkProgressQC(q, e); err != nil {
 		return err
 	}
 	if q.GetRound() != c.Key.Round || commit.GetParentRound() != c.Key.Round ||
@@ -127,7 +130,7 @@ func verifyProgressCut(c storage.CutEntry, genesis [32]byte, e *types.RootTrustB
 
 // A cut records its own authenticated QC and immediate parent round. A gap
 // between unlinked cuts is a coverage gap, even if both cuts are finalized.
-func (e *progressEpoch) countRootCuts(ctx context.Context, db storage.BoltDB, genesis [32]byte, trust *types.RootTrustBaseV2,
+func (e *progressEpoch) countRootCuts(ctx context.Context, db storage.BoltDB, trust *types.RootTrustBaseV2,
 	selector *leader.EpochReputation, head leader.LeaderHead) (uint64, error) {
 	after := storage.CutKey{Network: uint64(trust.NetworkID), Epoch: e.Epoch}
 	var prev *storage.CutEntry
@@ -137,7 +140,7 @@ func (e *progressEpoch) countRootCuts(ctx context.Context, db storage.BoltDB, ge
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		page, err := db.CutPage(&after, storage.MaxCutPage)
+		page, err := db.CutPageContext(ctx, &after, storage.MaxCutPage)
 		if err != nil {
 			return 0, err
 		}
@@ -145,6 +148,9 @@ func (e *progressEpoch) countRootCuts(ctx context.Context, db storage.BoltDB, ge
 			break
 		}
 		for i := range page {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
 			cut := &page[i]
 			if cut.Key.Network != after.Network || cut.Key.Epoch != e.Epoch {
 				e.RootComplete = complete && selector != nil && reachesProgressHead(prev, head)
@@ -161,15 +167,19 @@ func (e *progressEpoch) countRootCuts(ctx context.Context, db storage.BoltDB, ge
 				prev = nil
 				continue
 			}
-			if err := verifyProgressCut(*cut, genesis, trust); err != nil {
+			if err := verifyProgressCut(*cut, trust); err != nil {
 				return 0, fmt.Errorf("root epoch %d round %d: %w", e.Epoch, cut.Key.Round, err)
 			}
 			parent, round := cut.Cut.Qc.GetParentRound(), cut.Key.Round
 			switch {
 			case prev != nil && parent == prev.Key.Round && round-parent <= 1<<20:
-				e.countRootEdge(prev, cut, selector, uint64(len(trust.RootNodes)))
+				if err := e.countRootEdge(ctx, prev, cut, selector, uint64(len(trust.RootNodes))); err != nil {
+					return 0, err
+				}
 			case prev == nil && parent == e.Start-1 && round >= e.Start && round-parent <= 1<<20 && selector != nil:
-				e.countRootEdge(nil, cut, selector, uint64(len(trust.RootNodes)))
+				if err := e.countRootEdge(ctx, nil, cut, selector, uint64(len(trust.RootNodes))); err != nil {
+					return 0, err
+				}
 			default:
 				complete = false
 			}
@@ -196,8 +206,14 @@ func reachesProgressHead(cut *storage.CutEntry, head leader.LeaderHead) bool {
 		(head.Sealed && cut.Key.Round >= head.Round && cut.Cut.Control.Phase == "committed")
 }
 
-func (e *progressEpoch) countRootEdge(prev, child *storage.CutEntry, selector *leader.EpochReputation, seats uint64) {
-	for round := child.Cut.Qc.GetParentRound() + 1; ; round++ {
+func (e *progressEpoch) countRootEdge(ctx context.Context, prev, child *storage.CutEntry, selector *leader.EpochReputation, seats uint64) error {
+	first := child.Cut.Qc.GetParentRound() + 1
+	for round := first; ; round++ {
+		if (round-first)%256 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
 		at := prev
 		if round == child.Key.Round {
 			at = child
@@ -234,7 +250,7 @@ func (e *progressEpoch) countRootEdge(prev, child *storage.CutEntry, selector *l
 			}
 		}
 		if round == child.Key.Round {
-			return
+			return ctx.Err()
 		}
 	}
 }

@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"maps"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,6 +21,7 @@ import (
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
+	"github.com/unicitynetwork/bft-core/internal/testutils/q3fixture"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -81,21 +86,27 @@ func TestValidatorProgressClassifiesRootHandoffsAndRecovery(t *testing.T) {
 	prev := &storage.CutEntry{Key: storage.CutKey{Round: 371}, Cut: storage.DurableCut{Control: &handoffstate.ControlState{Phase: "endorsed"}}}
 	child := &storage.CutEntry{Key: storage.CutKey{Round: 374}, Cut: storage.DurableCut{Control: &handoffstate.ControlState{Phase: "committed"},
 		Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{ParentRoundNumber: 371}}}}
-	e.countRootEdge(prev, child, nil, 4)
+	require.NoError(t, e.countRootEdge(t.Context(), prev, child, nil, 4))
 	require.Equal(t, &progressCount{Rounds: 3, Lost: 2, Unassigned: 2}, e.RootHandoff)
 	require.Nil(t, e.Root)
 }
 
 func TestValidatorProgressOutputPreservesUnknownAndIncludesCaveat(t *testing.T) {
 	r := validatorProgressReport{Caveat: progressCaveat, Epochs: []progressEpoch{{Epoch: 2, EVM: &progressCount{Rounds: 8, Lost: 1,
-		ByLeader: map[string]uint64{"leader": 1}}}}}
+		ByLeader: map[string]uint64{"leader": 1}}, EVMSourceLimited: true, RootBootstrap: &progressCount{Rounds: 3},
+		RootRecovery: &progressCount{Rounds: 4}, RootHandoff: &progressCount{Rounds: 5}}}}
 	for _, format := range []string{"text", "json", "prometheus"} {
 		var out bytes.Buffer
 		require.NoError(t, r.write(&out, format))
 		require.Contains(t, out.String(), progressCaveat)
+		require.Contains(t, out.String(), progressSources)
+		require.ErrorIs(t, r.write(progressClosedWriter{}, format), io.ErrClosedPipe)
 		switch format {
 		case "text":
 			require.Contains(t, out.String(), "unknown")
+			for _, ratio := range []string{"1/8", "0/3", "0/4", "0/5"} {
+				require.Contains(t, out.String(), ratio+" (partial)")
+			}
 		case "json":
 			require.Contains(t, out.String(), `"ordinaryRoot": null`)
 		case "prometheus":
@@ -126,4 +137,126 @@ func TestValidatorProgressOpensRootSnapshotsReadOnly(t *testing.T) {
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
+}
+
+type progressClosedWriter struct{}
+
+func (progressClosedWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestValidatorProgressSealUsesTheWholeRootEpochWindow(t *testing.T) {
+	e := &types.RootTrustBaseV2{NetworkID: 5, Epoch: 2, EpochStart: 10}
+	next := &types.RootTrustBaseV2{NetworkID: 5, Epoch: 3, EpochStart: 20}
+	seal := &types.UnicitySeal{NetworkID: 5, Epoch: 2, RootChainRoundNumber: 9}
+	require.False(t, progressSealInEpoch(seal, e, next))
+	seal.RootChainRoundNumber = 10
+	require.True(t, progressSealInEpoch(seal, e, next))
+	seal.RootChainRoundNumber = 19
+	require.True(t, progressSealInEpoch(seal, e, next))
+	seal.RootChainRoundNumber = 20
+	require.False(t, progressSealInEpoch(seal, e, next))
+	require.True(t, progressSealInEpoch(seal, e, nil))
+}
+
+func TestValidatorProgressRootReadsHonorCancellation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.db")
+	db, err := storage.NewBoltStorage(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	block := &storage.ExecutedBlock{BlockData: &rctypes.BlockData{Round: 10}, CommitQc: &rctypes.QuorumCert{}}
+	require.NoError(t, db.WriteBlock(block, true))
+	require.NoError(t, db.WriteBlock(&storage.ExecutedBlock{BlockData: &rctypes.BlockData{Round: 11}}, false))
+	root, err := db.ReadCommittedRoot(t.Context())
+	require.NoError(t, err)
+	require.EqualValues(t, 10, root.GetRound())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = storage.OpenBoltStorageReadOnlyContext(ctx, path)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = db.ReadCommittedRoot(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = db.CutPageContext(ctx, nil, 1)
+	require.ErrorIs(t, err, context.Canceled)
+	e := progressEpoch{}
+	child := &storage.CutEntry{Key: storage.CutKey{Round: 1 << 20}, Cut: storage.DurableCut{
+		Qc: &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{}}}}
+	require.ErrorIs(t, e.countRootEdge(ctx, nil, child, nil, 4), context.Canceled)
+	require.Nil(t, e.Root)
+}
+
+func TestValidatorProgressVerifiesHistoryBeforeFollowingTheCursor(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{UTB: true})
+	h, err := f.NewHistory(t).WithV3(f.Link)
+	require.NoError(t, err)
+	es, err := h.UTBUnsigned()
+	require.NoError(t, err)
+	genesis, next := es[0], es[1]
+	for _, n := range f.OldNodes {
+		require.NoError(t, next.Sign(n.PeerConf.ID.String(), n.Signer))
+	}
+	pin, err := genesis.EntryID()
+	require.NoError(t, err)
+	tip, err := next.EntryID()
+	require.NoError(t, err)
+	page := func(e *types.RootTrustBaseV2, end uint64, id [32]byte, cursor *uint64) []byte {
+		t.Helper()
+		raw, err := e.MarshalCBOR()
+		require.NoError(t, err)
+		p := types.TrustBaseResponse{Version: types.TrustBaseResponseVersion, Network: e.NetworkID, Status: types.TrustBaseStatusOK,
+			FromEpoch: e.Epoch, EffectiveEnd: end, EndEntryID: id[:], NextEpoch: cursor}
+		p.Entries = append(p.Entries, raw)
+		out, err := p.Encode()
+		require.NoError(t, err)
+		return out
+	}
+	second, third := uint64(2), uint64(3)
+	first := page(genesis, 2, tip, &second)
+	last := page(next, 2, tip, nil)
+	changed := page(next, 3, [32]byte{3}, &third)
+	weak := *next
+	weak.Signatures = maps.Clone(next.Signatures)
+	for _, n := range f.OldNodes[:2] {
+		delete(weak.Signatures, n.PeerConf.ID.String())
+	}
+	unauthenticated := page(&weak, 2, tip, nil)
+	for _, tc := range []struct {
+		name       string
+		pin        [32]byte
+		budget     int
+		secondPage []byte
+		requests   int
+		wantErr    string
+	}{
+		{"two verified pages", pin, len(first) + len(last), last, 2, ""},
+		{"wrong genesis stops before next page", [32]byte{}, len(first) + len(last), last, 1, "not the pinned identity"},
+		{"cumulative bytes", pin, len(first) + len(last) - 1, last, 2, "byte budget"},
+		{"repeated cursor", pin, len(first) * 2, first, 2, "did not advance"},
+		{"changed snapshot", pin, len(first) + len(changed), changed, 2, "snapshot changed"},
+		{"successor quorum is verified", pin, len(first) + len(unauthenticated), unauthenticated, 2, "verify trust history epoch 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := make(chan string, 3)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- r.URL.RawQuery
+				if r.URL.Query().Get("from") == "1" {
+					_, _ = w.Write(first)
+				} else {
+					_, _ = w.Write(tc.secondPage)
+				}
+			}))
+			defer srv.Close()
+			got, err := readProgressTrustHistory(t.Context(), srv.URL, tc.pin, tc.budget)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				require.Len(t, got, 2)
+			} else {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Nil(t, got)
+			}
+			require.Len(t, requests, tc.requests)
+			<-requests
+			if tc.requests == 2 {
+				require.Contains(t, <-requests, fmt.Sprintf("snapshotEnd=2&snapshotEntryId=0x%x", tip))
+			}
+		})
+	}
 }

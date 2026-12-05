@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 )
 
 const progressCaveat = "A lost turn proves no fault of a single validator."
+const progressSources = "EVM totals trust heights reported by the execution RPC. Use your own execution node. Root figures trust your offline database copy."
 
 // A nil count means the source supplies no usable coverage. Coverage is kept
 // separate from completeness so a missing archive entry cannot turn into a miss.
@@ -45,6 +47,7 @@ type progressEpoch struct {
 
 type validatorProgressReport struct {
 	Caveat              string          `json:"caveat"`
+	Sources             string          `json:"sources"`
 	ObservedAt          time.Time       `json:"observedAt"`
 	ExecutionFinalized  uint64          `json:"executionFinalizedHeight"`
 	ExecutionHash       common.Hash     `json:"executionFinalizedHash"`
@@ -54,7 +57,7 @@ type validatorProgressReport struct {
 }
 
 func validatorProgressCmd() *cobra.Command {
-	var execution, history, genesis, executionGenesis, rootDB, rootGenesis, format string
+	var execution, history, genesis, executionGenesis, rootDB, format string
 	var confs []string
 	var epochs, partition uint32
 	var timeout time.Duration
@@ -62,8 +65,8 @@ func validatorProgressCmd() *cobra.Command {
 		Use:   "progress",
 		Short: "Report lost root and EVM turns from finalized history",
 		Long: "Reports measured coverage by root epoch from public execution companions and signed trust history. " +
-			"For root gaps, supply an offline copy of a root database and its root genesis identity. " +
-			"Optional EVM shard configurations allow attribution to the scheduled EVM leader. " + progressCaveat,
+			"For root gaps, supply a trusted offline copy of your root database. " +
+			"Optional EVM shard configurations allow attribution to the scheduled EVM leader. " + progressSources + " " + progressCaveat,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if epochs == 0 || epochs > 100 || partition == 0 || timeout <= 0 {
@@ -76,25 +79,10 @@ func validatorProgressCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var rootID [32]byte
-			if rootDB != "" {
-				id, err := parsePin32("root-genesis-id", rootGenesis)
-				if err != nil {
-					return err
-				}
-				rootID = [32]byte(id)
-			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
-			raw, err := fetchUTBHistory(ctx, history, "", 1)
+			entries, err := readProgressTrustHistory(ctx, history, [32]byte(pin), progressHistoryByteBudget)
 			if err != nil {
-				return err
-			}
-			bundle, err := types.DecodeTrustBaseBundle(raw, types.TrustBaseLimits{MaxBytes: len(raw), MaxEntries: len(raw)/16 + 1})
-			if err != nil {
-				return err
-			}
-			if err := types.VerifyTrustBaseBundle(bundle, [32]byte(pin)); err != nil {
 				return err
 			}
 			pdrs, err := progressShardConfigs(confs, types.PartitionID(partition))
@@ -108,22 +96,28 @@ func validatorProgressCmd() *cobra.Command {
 					return err
 				}
 				var block signedUCBlock
-				if err := rpc.call(ctx, "eth_getBlockByNumber", []any{"0x0", false}, &block); err != nil || block.Hash != common.Hash(pin) {
-					return fmt.Errorf("execution RPC did not return the pinned genesis: %v", err)
+				if err := rpc.call(ctx, "eth_getBlockByNumber", []any{"0x0", false}, &block); err != nil {
+					return fmt.Errorf("read execution block zero: %w", err)
+				}
+				if block.Hash != common.Hash(pin) {
+					return fmt.Errorf("execution RPC did not return the pinned genesis")
 				}
 			}
-			start := len(bundle.Entries) - min(len(bundle.Entries), int(epochs))
-			report := validatorProgressReport{Caveat: progressCaveat, Epochs: make([]progressEpoch, 0, len(bundle.Entries)-start)}
-			for _, e := range bundle.Entries[start:] {
+			start := len(entries) - min(len(entries), int(epochs))
+			report := validatorProgressReport{Caveat: progressCaveat, Epochs: make([]progressEpoch, 0, len(entries)-start)}
+			for _, e := range entries[start:] {
 				report.Epochs = append(report.Epochs, progressEpoch{Epoch: e.Epoch, Start: e.EpochStart})
 			}
-			if err := report.readExecution(ctx, rpc, bundle.Entries, types.PartitionID(partition), pdrs); err != nil {
+			if err := report.readExecution(ctx, rpc, entries, types.PartitionID(partition), pdrs); err != nil {
 				return err
 			}
 			if rootDB != "" {
-				if err := report.readRoot(ctx, rootDB, rootID, bundle.Entries); err != nil {
+				if err := report.readRoot(ctx, rootDB, entries); err != nil {
 					return err
 				}
+			}
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			return report.write(cmd.OutOrStdout(), format)
 		},
@@ -132,8 +126,7 @@ func validatorProgressCmd() *cobra.Command {
 	cmd.Flags().StringVar(&history, "history", "", "base URL of the published signed trust history")
 	cmd.Flags().StringVar(&genesis, "utb-genesis", "", "independently pinned genesis trust-base EntryID")
 	cmd.Flags().StringVar(&executionGenesis, "execution-genesis", "", "expected hash of execution block zero")
-	cmd.Flags().StringVar(&rootDB, "root-db", "", "offline snapshot of the root database, opened read-only")
-	cmd.Flags().StringVar(&rootGenesis, "root-genesis-id", "", "root signing domain genesis identity for --root-db")
+	cmd.Flags().StringVar(&rootDB, "root-db", "", "trusted offline copy of your root database, opened read-only")
 	cmd.Flags().StringSliceVar(&confs, "shard-conf", nil, "EVM shard configuration JSON files, checked against certified hashes")
 	cmd.Flags().Uint32Var(&epochs, "epochs", 20, "number of latest root epochs to report")
 	cmd.Flags().Uint32Var(&partition, "partition", 8, "EVM partition ID for the unsharded execution RPC")
@@ -189,7 +182,12 @@ func (e progressEpoch) counts() []struct {
 	}{{"root_ordinary", e.Root}, {"root_bootstrap", e.RootBootstrap}, {"root_handoff", e.RootHandoff}, {"root_recovery", e.RootRecovery}, {"evm", e.EVM}}
 }
 
+func (e progressEpoch) sourceLimited(kind string, data *progressCount) bool {
+	return data == nil || data.Rounds == 0 || (kind == "evm" && e.EVMSourceLimited) || (kind != "evm" && !e.RootComplete)
+}
+
 func (r validatorProgressReport) write(w io.Writer, format string) error {
+	r.Sources = progressSources
 	if format == "json" {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
@@ -198,8 +196,10 @@ func (r validatorProgressReport) write(w io.Writer, format string) error {
 	if format == "prometheus" {
 		return r.writeMetrics(w)
 	}
-	out := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	buffer := bufio.NewWriter(w)
+	out := tabwriter.NewWriter(buffer, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(out, "%s\nRoot progress age %s, EVM progress age %s\n", r.Caveat, progressTime(r.RootProgressSeconds), progressTime(r.EVMProgressSeconds))
+	fmt.Fprintln(out, r.Sources)
 	fmt.Fprintln(out, "EVM ratios cover the shown heights. Handoff recertifications are excluded at epoch boundaries.")
 	fmt.Fprintln(out, "EPOCH\tORDINARY ROOT\tBOOTSTRAP\tHANDOFF\tRECOVERY\tEVM REPEATS\tEVM HEIGHTS")
 	for _, e := range r.Epochs {
@@ -207,12 +207,15 @@ func (r validatorProgressReport) write(w io.Writer, format string) error {
 		if e.EVM != nil {
 			heights = fmt.Sprintf("%d–%d", e.EVMFirstHeight, e.EVMLastHeight)
 		}
-		root := progressRatio(e.Root)
-		if e.Root != nil && e.Root.Rounds != 0 && !e.RootComplete {
-			root += " (partial)"
+		ratios := make([]string, 0, len(e.counts()))
+		for _, kind := range e.counts() {
+			ratio := progressRatio(kind.data)
+			if ratio != "unknown" && e.sourceLimited(kind.kind, kind.data) {
+				ratio += " (partial)"
+			}
+			ratios = append(ratios, ratio)
 		}
-		fmt.Fprintf(out, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", e.Epoch, root,
-			progressRatio(e.RootBootstrap), progressRatio(e.RootHandoff), progressRatio(e.RootRecovery), progressRatio(e.EVM), heights)
+		fmt.Fprintf(out, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", e.Epoch, ratios[0], ratios[1], ratios[2], ratios[3], ratios[4], heights)
 		for _, kind := range e.counts() {
 			if kind.data == nil || kind.data.Lost == 0 {
 				continue
@@ -230,15 +233,19 @@ func (r validatorProgressReport) write(w io.Writer, format string) error {
 			}
 		}
 	}
-	return out.Flush()
+	if err := out.Flush(); err != nil {
+		return err
+	}
+	return buffer.Flush()
 }
 
-func (r validatorProgressReport) writeMetrics(w io.Writer) error {
-	fmt.Fprintf(w, "# %s\n", r.Caveat)
+func (r validatorProgressReport) writeMetrics(out io.Writer) error {
+	w := bufio.NewWriter(out)
+	fmt.Fprintf(w, "# %s\n# %s\n", r.Caveat, r.Sources)
 	fmt.Fprintln(w, "# TYPE unicity_validator_progress_lost_rounds gauge\n# TYPE unicity_validator_progress_covered_rounds gauge\n# TYPE unicity_validator_progress_unknown_leader_rounds gauge\n# TYPE unicity_validator_progress_scheduled_leader_lost_rounds gauge\n# TYPE unicity_validator_progress_source_limited gauge\n# TYPE unicity_validator_progress_age_seconds gauge")
 	for _, e := range r.Epochs {
 		for _, kind := range e.counts() {
-			limited := kind.data == nil || kind.data.Rounds == 0 || (kind.kind != "evm" && !e.RootComplete) || (kind.kind == "evm" && e.EVMSourceLimited)
+			limited := e.sourceLimited(kind.kind, kind.data)
 			labels := fmt.Sprintf("{epoch=%q,kind=%q}", fmt.Sprint(e.Epoch), kind.kind)
 			value := 0
 			if limited {
@@ -264,5 +271,5 @@ func (r validatorProgressReport) writeMetrics(w io.Writer) error {
 			fmt.Fprintf(w, "unicity_validator_progress_age_seconds{kind=%q} %d\n", age.kind, *age.data)
 		}
 	}
-	return nil
+	return w.Flush()
 }
