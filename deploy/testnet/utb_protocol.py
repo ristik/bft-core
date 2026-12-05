@@ -1,4 +1,5 @@
 """Carry a generation's UTB protocol tuple from its checked genesis manifest."""
+import hashlib
 import json
 import re
 import subprocess
@@ -57,11 +58,14 @@ def generation_rule(utb):
     raise ValueError(f'unsupported generation UTB protocol revision {revision!r}')
 
 
-def generation_pin(network, utb):
+def generation_pin(network, utb, *, config_sha256=None):
     utb = utb or {}
     rule = generation_rule(utb)
     expected = utb.get('protocol_config_id')
     path = network / MANIFEST
+    if utb and config_sha256 is not None:
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != config_sha256.get(MANIFEST):
+            raise ValueError(f'{MANIFEST} is missing or differs from config_sha256')
     pin = manifest_pin(path, utb.get('genesis_id'), rule) if path.is_file() else None
     if expected != pin or (rule is not None and pin is None):
         raise ValueError('generation UTB protocol pin differs from its UTB manifest')

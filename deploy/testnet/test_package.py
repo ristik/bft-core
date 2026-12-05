@@ -392,6 +392,25 @@ class UtbProfile(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'differs from its UTB manifest'):
                 utb_protocol.generation_pin(network, meta)
 
+    def test_package_validation_requires_the_default_utb_manifest_and_its_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            network = Path(tmp)
+            path = network / utb_protocol.MANIFEST
+            utb = {'genesis_id': self.PIN}
+            path.write_text(json.dumps({'derived': {'protocolRevision': 3, 'voteCodec': 3, 'signingScheme': 2,
+                'protocolConfigId': '0x' + 'ef' * 32, 'utbGenesisEntryId': self.PIN}}))
+            digest = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()}
+            self.assertIsNone(utb_protocol.generation_pin(network, utb, config_sha256=digest))
+            with self.assertRaisesRegex(ValueError, 'differs from config_sha256'):
+                utb_protocol.generation_pin(network, utb, config_sha256={})
+            path.write_text(path.read_text() + '\n')
+            with self.assertRaisesRegex(ValueError, 'differs from config_sha256'):
+                utb_protocol.generation_pin(network, utb, config_sha256=digest)
+            path.unlink()
+            with self.assertRaisesRegex(ValueError, 'utb-manifest.json is missing'):
+                utb_protocol.generation_pin(network, utb, config_sha256=digest)
+            self.assertIsNone(utb_protocol.generation_pin(network, None, config_sha256={}))
+
     def test_revision4_rehearsal_refuses_a_mixed_pin_before_compose(self):
         import rehearse
 

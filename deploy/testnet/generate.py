@@ -690,18 +690,15 @@ def main():
             if a.utb:
                 # The pin is the EntryID of the genesis entry derived from THIS trust base at generation time, recorded in the manifest and passed to every process as its own
                 # argument; no process derives its trust from the file it validates. The tool's --check recomputes the manifest from the files.
-                utb_dir = out/'network' if a.utb_rule else home/'utb'
-                manifest_flags = [a.utb_rule, '--relative-paths'] if a.utb_rule else []
-                trust_base = out/'network/trust-base.json' if a.utb_rule else home/'trust-base.json'
-                text=cli('trust-base','utb-manifest','--trust-base',trust_base,'--out-dir',utb_dir,*manifest_flags)
+                utb_dir = out/'network'
+                manifest_flags = [a.utb_rule] if a.utb_rule else []
+                text=cli('trust-base','utb-manifest','--trust-base',utb_dir/'trust-base.json','--out-dir',utb_dir,'--relative-paths',*manifest_flags)
                 found=re.search(r'^utb genesis id +(0x[0-9a-f]{64})$',text,re.M)
                 if not found: raise RuntimeError('the manifest tool printed no UTB genesis id:\n'+text)
                 utb_pin=found.group(1)
                 cli('trust-base','utb-manifest','--check',utb_dir/utb_protocol.MANIFEST)
                 root_genesis = json.loads((utb_dir/utb_protocol.MANIFEST).read_bytes())['derived']['rootGenesisId']
                 protocol_pin = utb_protocol.manifest_pin(utb_dir/utb_protocol.MANIFEST, utb_pin, a.utb_rule)
-                if not a.utb_rule:
-                    shutil.copy2(utb_dir/'utb-genesis.cbor',out/'network/utb-genesis.cbor')
                 (out/'network/utb-genesis.id').write_text(utb_pin+'\n')
                 if a.utb_aggregator == 'upstream':
                     # the one-entry release bundle (the genesis, tagged and verified against the pin) from the tool that owns the format; the aggregator's history is its MongoDB
