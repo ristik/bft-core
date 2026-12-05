@@ -13,6 +13,7 @@ import (
 	libp2pnetwork "github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/archive"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
 )
@@ -131,6 +132,38 @@ func TestArchiveAuditAllowsSlowerHealthyReplicas(t *testing.T) {
 	status, err := x.worker.archiveAuditStatus(t.Context(), time.Now())
 	require.NoError(t, err)
 	require.NotNil(t, status.OldestUncheckedAgeSeconds, "both necessary readbacks fit in the pass even with the two RTTs per exchange")
+}
+
+func TestArchiveAuditRepairsMissingCopyWithStalledReplica(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		loseLocal bool
+	}{{name: "local source"}, {name: "remote source", loseLocal: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newTwoOfThree(t, 1, [3]bool{true, true, true}, [3]bool{})
+			require.NoError(t, x.worker.Advance(t.Context(), 1))
+			anchor := x.anchor(t)
+			want := anchor.Acks[0].ManifestDigest
+			forget(t, x.stores[1], anchor.Subject)
+			_, err := x.stores[1].GetExact(anchor.Subject, want)
+			require.ErrorIs(t, err, archive.ErrUnavailable)
+			if tc.loseLocal {
+				forget(t, x.local, anchor.Subject)
+			}
+			r := x.worker.replicaReader()
+			r.host = slowAuditReplica{EvidenceHost: x.sender, id: x.peers[0]}
+			ctx, cancel := context.WithTimeout(t.Context(), archiveAuditBudget)
+			defer cancel()
+			require.NoError(t, x.worker.audit(ctx, r, new(ReadBackCache)))
+			status, err := x.worker.archiveAuditStatus(t.Context(), time.Now())
+			require.NoError(t, err)
+			require.NotNil(t, status.OldestUncheckedAgeSeconds, "the one-record sweep completed")
+			_, err = x.stores[1].GetExact(anchor.Subject, want)
+			require.NoError(t, err, "the responsive empty replica received the exact record")
+			_, err = x.local.GetExact(anchor.Subject, want)
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestArchiveAuditRetriesOldestWithoutPrefetch(t *testing.T) {

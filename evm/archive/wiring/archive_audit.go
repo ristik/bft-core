@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -130,7 +131,7 @@ func (w *FrontierWorker) auditRecords(ctx context.Context, reader replicaReader,
 type auditRepair struct {
 	replica peer.ID
 	promise frontier.Record
-	check   bool // the exact read was canceled after two other holders answered
+	check   bool // the exact read had not completed when the required copies were verified
 }
 
 // auditCopies reads the holders in parallel so a stalled acknowledger cannot monopolize
@@ -139,83 +140,94 @@ func (rdr replicaReader) auditCopies(ctx context.Context, binding CertifiedBindi
 	readable []peer.ID, down map[peer.ID]bool, cache *ReadBackCache) ([]auditRepair, error) {
 	want := r.Acks[0].ManifestDigest
 	rec, _ := rdr.store.GetExact(r.Subject, want)
-	restoreLocal := rec == nil
-	type readResult struct {
-		id       peer.ID
-		record   *archive.Record
-		canceled bool
+	type result struct {
+		id     peer.ID
+		record *archive.Record // a successful read or a repair with exact readback
+		repair bool
 	}
-	readCtx, cancel := context.WithCancel(ctx)
+	workCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	results := make(chan readResult, len(readable))
-	var copies, pending int
+	// Each peer has at most one outstanding operation, so canceled senders can exit.
+	results := make(chan result, len(readable))
 	held := make(map[peer.ID]bool, len(readable))
-	canceled := make(map[peer.ID]bool)
-	if !restoreLocal {
+	reading := make(map[peer.ID]bool, len(readable))
+	repairing := make(map[peer.ID]bool)
+	if rec != nil {
 		for _, id := range readable {
 			if cache.holds(id, r.Subject, want) {
 				held[id] = true
-				copies++
 			}
 		}
 	}
 	for _, id := range readable {
-		if down[id] || held[id] || copies >= replicaCopies {
+		if down[id] || held[id] || len(held) >= replicaCopies {
 			continue
 		}
-		pending++
+		reading[id] = true
 		go func() {
-			got, _ := readReplica(readCtx, rdr.host, id, r.Subject, want, rdr.limits)
-			results <- readResult{id: id, record: got, canceled: errors.Is(readCtx.Err(), context.Canceled)}
+			got, _ := readReplica(workCtx, rdr.host, id, r.Subject, want, rdr.limits)
+			results <- result{id: id, record: got}
 		}()
 	}
-	for range pending {
-		got := <-results
-		if got.record != nil {
-			held[got.id] = true
-			copies++
-			if rec == nil {
-				rec = got.record
-			}
-			if copies == replicaCopies {
-				cancel() // the two exact readbacks are sufficient
-			}
-		} else if got.canceled {
-			canceled[got.id] = true
-		}
-	}
-	if rec == nil {
-		return nil, frontier.ErrUnavailable
-	}
-	digest, err := archive.ManifestDigest(r.Subject, rec)
-	if err != nil || digest != want || binding.VerifyCertified(r, rec) != nil {
+	// GetExact and readReplica both verify the manifest digest. Authenticate
+	// the source before any repair can publish its bytes.
+	if rec != nil && binding.VerifyCertified(r, rec) != nil {
 		return nil, frontier.ErrInvalid
 	}
-	if restoreLocal {
-		if err := putExact(rdr.store, r.Subject, rec); err != nil {
-			return nil, err
+	var missing []peer.ID
+	for len(held) < replicaCopies && len(reading)+len(repairing) > 0 {
+		var got result
+		select {
+		case got = <-results:
+		case <-ctx.Done():
+			return nil, frontier.ErrUnavailable
 		}
+		if got.repair {
+			delete(repairing, got.id)
+			if got.record == nil {
+				down[got.id] = true
+			}
+		} else {
+			delete(reading, got.id)
+			if got.record == nil && slices.Contains(rdr.replicas, got.id) {
+				missing = append(missing, got.id)
+			}
+		}
+		if got.record != nil {
+			held[got.id] = true
+			if rec == nil {
+				if binding.VerifyCertified(r, got.record) != nil {
+					return nil, frontier.ErrInvalid
+				}
+				if err := putExact(rdr.store, r.Subject, got.record); err != nil {
+					return nil, err
+				}
+				rec = got.record
+			}
+		}
+		if rec == nil || len(held) >= replicaCopies || ctx.Err() != nil {
+			continue
+		}
+		// A failed exact read can be repaired while other reads are still outstanding.
+		for _, id := range missing {
+			repairing[id] = true
+			go func(source *archive.Record) {
+				if PutAndReadBack(workCtx, rdr.host, id, r.Subject, source, rdr.limits) != nil {
+					source = nil
+				}
+				results <- result{id: id, record: source, repair: true}
+			}(rec)
+		}
+		missing = missing[:0]
+	}
+	if len(held) < replicaCopies {
+		return nil, frontier.ErrUnavailable
 	}
 	var extra []auditRepair
 	for _, id := range rdr.replicas {
-		if held[id] || down[id] {
-			continue
+		if !held[id] && !down[id] && !repairing[id] {
+			extra = append(extra, auditRepair{id, r, reading[id]})
 		}
-		if copies >= replicaCopies {
-			extra = append(extra, auditRepair{id, r, canceled[id]})
-			continue
-		}
-		attempt, cancel := context.WithTimeout(ctx, archiveAuditBudget/2)
-		err := PutAndReadBack(attempt, rdr.host, id, r.Subject, rec, rdr.limits)
-		cancel()
-		if err == nil {
-			copies++
-		} else {
-			down[id] = true
-		}
-	}
-	if copies < replicaCopies {
-		return nil, frontier.ErrUnavailable
 	}
 	return extra, nil
 }
