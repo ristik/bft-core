@@ -198,7 +198,7 @@ func (s *executionProgress) measure(ctx context.Context, r *validatorProgressRep
 // This keeps the scan independent of the total execution chain length.
 func (s *executionProgress) findOlder(ctx context.Context, tip progressPoint, first uint64) (uint64, error) {
 	height, known := uint64(tip.block.Number), uint64(tip.block.Number)
-	for step := uint64(64); ; step = min(height, step*2) {
+	for step := min(uint64(64), height); ; step += min(step, height-step) {
 		n := height - min(height-1, step)
 		p, err := s.point(ctx, n)
 		if errors.Is(err, errProgressWitness) {

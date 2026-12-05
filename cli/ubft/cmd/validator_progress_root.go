@@ -42,7 +42,7 @@ func (r *validatorProgressReport) readRoot(ctx context.Context, path string, gen
 				return err
 			}
 		}
-		stamp, err := e.countRootCuts(ctx, db, genesis, entry, selector, head.Round)
+		stamp, err := e.countRootCuts(ctx, db, genesis, entry, selector, head)
 		if err != nil {
 			return err
 		}
@@ -128,7 +128,7 @@ func verifyProgressCut(c storage.CutEntry, genesis [32]byte, e *types.RootTrustB
 // A cut records its own authenticated QC and immediate parent round. A gap
 // between unlinked cuts is a coverage gap, even if both cuts are finalized.
 func (e *progressEpoch) countRootCuts(ctx context.Context, db storage.BoltDB, genesis [32]byte, trust *types.RootTrustBaseV2,
-	selector *leader.EpochReputation, headRound uint64) (uint64, error) {
+	selector *leader.EpochReputation, head leader.LeaderHead) (uint64, error) {
 	after := storage.CutKey{Network: uint64(trust.NetworkID), Epoch: e.Epoch}
 	var prev *storage.CutEntry
 	var stamp uint64
@@ -147,7 +147,7 @@ func (e *progressEpoch) countRootCuts(ctx context.Context, db storage.BoltDB, ge
 		for i := range page {
 			cut := &page[i]
 			if cut.Key.Network != after.Network || cut.Key.Epoch != e.Epoch {
-				e.RootComplete = complete && prev != nil && prev.Key.Round == headRound && selector != nil
+				e.RootComplete = complete && selector != nil && reachesProgressHead(prev, head)
 				return stamp, nil
 			}
 			if prev != nil && cut.Key.Round == prev.Key.Round {
@@ -182,8 +182,18 @@ func (e *progressEpoch) countRootCuts(ctx context.Context, db storage.BoltDB, ge
 		}
 		after = page[len(page)-1].Key
 	}
-	e.RootComplete = complete && prev != nil && prev.Key.Round == headRound && selector != nil
+	e.RootComplete = complete && selector != nil && reachesProgressHead(prev, head)
 	return stamp, nil
+}
+
+func reachesProgressHead(cut *storage.CutEntry, head leader.LeaderHead) bool {
+	if cut == nil {
+		return false
+	}
+	// A historical checkpoint may precede additional committed suffix blocks.
+	// The suffix cannot add ordinary rounds once H is in the covered path.
+	return cut.Key.Round == head.Round ||
+		(head.Sealed && cut.Key.Round >= head.Round && cut.Cut.Control.Phase == "committed")
 }
 
 func (e *progressEpoch) countRootEdge(prev, child *storage.CutEntry, selector *leader.EpochReputation, seats uint64) {

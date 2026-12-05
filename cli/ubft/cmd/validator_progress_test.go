@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -103,4 +105,25 @@ func TestValidatorProgressOutputPreservesUnknownAndIncludesCaveat(t *testing.T) 
 	}
 	require.EqualValues(t, 15, *progressAge(time.Unix(25, 0), 10))
 	require.Nil(t, progressAge(time.Unix(25, 0), 0))
+}
+
+func TestValidatorProgressOpensRootSnapshotsReadOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.db")
+	_, err := storage.OpenBoltStorageReadOnly(path)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoFileExists(t, path)
+	db, err := storage.NewBoltStorage(path)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+	snapshot, err := storage.OpenBoltStorageReadOnly(path)
+	require.NoError(t, err)
+	cuts, err := snapshot.CutPage(nil, 1)
+	require.NoError(t, err)
+	require.Empty(t, cuts)
+	require.NoError(t, snapshot.Close())
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
 }
