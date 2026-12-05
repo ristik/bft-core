@@ -253,17 +253,7 @@ func admitRestartedHead(ctx context.Context, a headAdmitter) error {
 // pinned to (the history's own), the execution genesis it was configured with, and the verified activation of a root epoch for an input
 // that carries no transition.
 func q3PairConfig(rt *q3active.Runtime, network uint64, executionGenesis [32]byte) *engineapi.PairConfig {
-	return &engineapi.PairConfig{
-		Pins:             engineapi.PairPins{NetworkID: network, RootGenesisID: rt.History().Genesis()},
-		ExecutionGenesis: executionGenesis,
-		ActivationID: func(epoch uint64) ([32]byte, bool) {
-			e, ok := rt.Activated(epoch)
-			if !ok {
-				return [32]byte{}, false
-			}
-			return e.ActivationCommitID(), true
-		},
-	}
+	return engineapi.NewPairConfig(network, rt.History().Genesis(), executionGenesis, rt.Activated)
 }
 
 // pairEnabler is what a lane shard node's executor must offer to carry the pair binding.
@@ -312,11 +302,14 @@ type shardQ3Staging struct {
 	// onStaged is told the EVM node IDs of the staged successor assignment after a stage is accepted (production: the archive and records
 	// authorization of the active peers, so a joiner that is behind can catch up before it gives its own readiness).
 	onStaged func(evmNodeIDs []string) error
-	mu       sync.Mutex
-	staged   *[32]byte
-	body     [32]byte
-	config   [32]byte
-	attempt  uint64
+	// followOnly is set on a node that started from a certified base. It takes no coupled candidate: the candidate makes this node a validator
+	// of the successor, and the readiness receipt of its entity needs the candidate staged here. A root-only change gives it no shard weight.
+	followOnly bool
+	mu         sync.Mutex
+	staged     *[32]byte
+	body       [32]byte
+	config     [32]byte
+	attempt    uint64
 }
 
 // Stage records the candidate if its body is a valid V3 body of this node's chain.
@@ -391,6 +384,9 @@ func (s *shardQ3Staging) checkStaged(body q3format.BodyV3, digest [32]byte, req 
 		if !bytes.Equal(body.ChangeRecordHash, handoffstate.D4CandidateContextHash(body.Network, id[:], req.Attempt, digest[:], body.EarliestActivation)) {
 			return fmt.Errorf("%w: the body's change record is not the one the candidate and attempt determine", ErrQ3StageBody)
 		}
+	}
+	if len(req.Preimage) != 0 && s.followOnly {
+		return fmt.Errorf("%w; %s", ErrShardFollowOnly, followOnlyRemedy)
 	}
 	if len(req.Preimage) != 0 && s.self != "" {
 		c, err := assignment.DecodeCommittedCandidate(req.Preimage)

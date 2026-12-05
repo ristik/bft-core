@@ -186,7 +186,7 @@ func (r *q3Replica) open(withQ3 bool) error {
 		// the first start holds the old epoch's committed checkpoint, as the stopped old committee leaves it
 		inputs := manager.blockStore().LeaderInputs()
 		var newStore *storage.BlockStore
-		newStore, err = storage.NewFromCheckpoint(crypto.SHA256, r.f.Snapshot, db, orchestration, obs.Logger(), storage.GenesisPins{}, storage.ProfileHandoff)
+		newStore, err = storage.NewFromCheckpoint(crypto.SHA256, r.f.Snapshot, store, orchestration, obs.Logger(), storage.GenesisPins{}, storage.ProfileHandoff)
 		require.NoError(t, err)
 		manager.storeRef.Store(newStore)
 		manager.blockStore().SetLeaderInputs(inputs)

@@ -996,3 +996,15 @@ func TestReplacementThroughASymlinkedParentRetainsInTheRealParent(t *testing.T) 
 	require.NoError(t, err)
 	require.FileExists(t, filepath.Join(real, "home", "seed.versions", versionsMarker))
 }
+
+// A seed is a promise of the full history behind its checkpoint: a node that started from a certified base cannot make it.
+func TestExportRefusesANodeThatStartedFromACertifiedBase(t *testing.T) {
+	_, err := readNodeStatus([]byte(`{"startedFrom":"certified-base","restoreBase":{"height":104}}`))
+	require.ErrorIs(t, err, ErrSeed)
+	require.ErrorContains(t, err, "full history")
+	for _, from := range []string{`"replay"`, `"genesis"`, `""`} { // "" is an older node, which cannot have started from a base
+		st, err := readNodeStatus([]byte(`{"startedFrom":` + from + `,"restoreBase":{"height":104}}`))
+		require.NoError(t, err)
+		require.EqualValues(t, 104, st.RestoreBase.Height)
+	}
+}

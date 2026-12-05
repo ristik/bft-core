@@ -175,8 +175,9 @@ func appendUTB(store *utbstore.Store, endorsement *drctypes.UTBCertificate) erro
 }
 
 // handoffEndorsement is the endorsement certificate a package for the activation of the handoff carries: the retained one when the old epoch endorses final
-// handoffs, handoff.ErrNotEndorsed while there is no usable one (nothing is served or installed then), and nil for any other epoch. The commit certificate
-// is the one the package carries, which such an epoch's package needs in its strict form too.
+// handoffs, handoff.ErrNotEndorsed while there is none or the retained one is not usable (nothing is served or installed then), and nil for any other epoch.
+// A retained certificate that cannot be read is not ErrNotEndorsed: this root's own store is then at fault, and it must not go on as if it only lagged. The
+// commit certificate is the one the package carries, which such an epoch's package needs in its strict form too.
 func (x *ConsensusManager) handoffEndorsement(record handoffstate.OrderedHandoffRecord, commit *drctypes.QuorumCert) (strict, endorsement *drctypes.QuorumCert, err error) {
 	cfg, err := x.trustBaseStore.SigningConfig(record.Epoch)
 	if err != nil || !cfg.UTBFinal {
@@ -186,8 +187,14 @@ func (x *ConsensusManager) handoffEndorsement(record handoffstate.OrderedHandoff
 	if err != nil {
 		return nil, nil, err
 	}
-	endorsement, err = usableEndorsement(x.blockStore(), record, commit.LedgerCommitInfo.Hash, tb, cfg)
-	if err != nil || endorsement == nil { // an unusable copy is replaced by the next certificate of the suffix
+	endorsement, err = x.blockStore().HandoffEndorsement(record.Epoch + 1)
+	switch {
+	case err != nil:
+		return nil, nil, fmt.Errorf("the retained endorsement certificate: %w", err)
+	case endorsement == nil:
+		return nil, nil, handoff.ErrNotEndorsed
+	}
+	if err := handoff.VerifyEndorsement(endorsement, record, commit.LedgerCommitInfo.Hash, tb, cfg); err != nil { // the next certificate of the suffix replaces it
 		return nil, nil, errors.Join(handoff.ErrNotEndorsed, err)
 	}
 	return handoff.StrictCertificate(commit, tb, cfg), endorsement, nil

@@ -2,7 +2,7 @@
 
 A new validator starts as a follower from a **public seed** and catches up from peers. No access to our servers is needed: the seed is untrusted data
 that the importer verifies from two things it holds itself, the **pinned UTB genesis EntryID** and (optionally) its own shard configuration.
-Any synced validator can export and serve a seed; we also publish snapshots (owner input 11).
+Any synced validator can export and serve a seed (not a node that started from a certified base: it has no history below it); we also publish snapshots (owner input 11).
 
 ## How a node syncs today, and what each piece trusts
 
@@ -74,6 +74,9 @@ ubft seed import --dir ./seed --home $UBFT_HOME --utb-genesis utb-genesis.cbor -
   --root-utb-db root/root-utb-entries.db --shard-utb-db evm/shard-utb-entries.db --source https://a.example/seed
 ```
 
+The archive must hold every block from 1 to its newest certified one. `seed export` reads all its records and follows the parent hashes down; if
+one is missing it exports nothing (`history unknown`), whatever the shard node's status says.
+
 `seed export` takes the history from the root's **isolated bundle listener**: start the root with `--utb-bundle-address 127.0.0.1:PORT` (with
 `--utb-genesis`; off by default). It serves one read-only route, `GET /api/v1/utb/bundle`, never the operator RPC (which stays private): the encoded history
 is built once per trust-base tip and reused, with at most four requests in service and an aggregate size budget of 256 MiB. That budget is also the **seed
@@ -97,6 +100,8 @@ genesis trust base plus the activation bundles of epochs 2 to the checkpoint's, 
 signing authority uses, and checked against the seed's own history for the same committee), stages the exact `PREFIX.uc.cbor` and `PREFIX.tr.cbor`, and loads
 them back with the restore's loader. It touches no validator state; run it **before** stopping the node or clearing its journal, archive or execution
 client, and restore only if it succeeds: `shard-node restore --tip-uc PREFIX.uc.cbor --tip-tr PREFIX.tr.cbor --trust-body-id 0x...` (signing authority, as always).
+To start at the checkpoint's block instead of replaying to it, also export and pass `--base-evidence`:
+[start from a certified block](../single-epoch-archive-restore.md#start-from-a-certified-block).
 Then start the root and the execution client, and follow `ubft validator status`:
 
 ```
