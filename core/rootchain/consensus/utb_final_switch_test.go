@@ -186,6 +186,32 @@ func TestAPackageFromAPeerIsDurableBeforeTheBarrier(t *testing.T) {
 	}
 }
 
+// A root that cannot write the package it took stays in the old epoch and asks the same peer again: the package was good.
+func TestAFailedWriteOfAPeersPackageIsNotThePeersFault(t *testing.T) {
+	f := q3fixture.New(t, q3fixture.Options{UTBFinal: true})
+	var only peer.ID
+	fetch := &peerFetch{serve: func(from peer.ID, _ uint64) (q3active.Bundle, error) {
+		if from != only {
+			return q3active.Bundle{}, errors.New("unreachable")
+		}
+		return q3active.Bundle{Envelope: f.EnvelopeBytes, Snapshot: f.Snapshot}, nil
+	}}
+	r := openAlone(t, f, 0, func(r *q3Replica) { r.noCheckpoint, r.switchFor = true, acquiringSwitch(fetch) })
+	only = mustPeer(t, f.OldNodes[1].PeerConf.ID.String())
+	m, full, now := r.manager, errors.New("disk full"), time.Now()
+	m.AwaitEpoch(2)
+	raw := mustEncodeBundle(t, r.bundle())
+	m.acq.target, m.acq.gen = 2, m.contextGen()
+	r.journalDB.MockWriteError(full)
+	require.NoError(t, m.onAcquired(context.Background(), acquiredActivation{target: 2, gen: m.contextGen(), from: only, raw: raw}, now))
+	require.NoError(t, m.signingFence(1), "the old epoch still signs")
+	require.Contains(t, m.acquirePeersFor(2), only)
+
+	r.journalDB.MockWriteError(nil)
+	runAlone(t, r)
+	require.Eventually(t, func() bool { return m.SwitchState().Epoch == 2 }, 10*time.Second, 5*time.Millisecond)
+}
+
 // A root that was started to install an epoch and had to start in an earlier one keeps its target: it installs every epoch up to it, also when nobody sends it
 // a message of a later epoch.
 func TestARootKeepsTheEpochItWasStartedToInstall(t *testing.T) {

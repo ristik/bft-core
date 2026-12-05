@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -314,6 +315,11 @@ func (x *ConsensusManager) onAcquired(ctx context.Context, res acquiredActivatio
 		return nil
 	}
 	captured, err := acq.AdoptActivation(ctx, res.raw, res.target)
+	if err != nil && !errors.Is(err, ErrNoPeerActivation) {
+		x.log.ErrorContext(ctx, "the activation a root peer served is not adopted, the next attempt follows", "peer", res.from, "target", res.target, logger.Error(err))
+		a.fail(now, 0)
+		return nil
+	}
 	if err != nil {
 		x.log.WarnContext(ctx, "a root peer served an activation that does not authenticate: not asked again for it", "peer", res.from,
 			"target", res.target, logger.Error(err))
