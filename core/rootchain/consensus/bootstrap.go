@@ -240,9 +240,6 @@ func (x *ConsensusManager) checkEpochBundle(incoming handoffdelivery.Bundle) (ch
 	if err := CheckHandoffCheckpoint(proof, verified, head, x.orchestration, x.trustBaseStore.GetByEpoch); err != nil {
 		return checkedEpochBundle{}, err
 	}
-	if err := checkLastResponses(head); err != nil {
-		return checkedEpochBundle{}, err
-	}
 	return checkedEpochBundle{old: old, oldSigning: oldSigning, v: v, g: g, projected: projected, bodyID: bodyID,
 		interval: interval, bundle: bundle}, nil
 }
@@ -272,8 +269,9 @@ func checkCheckpointTime(head *abdrc.CommittedBlock, proof handoff.OldCommitProo
 }
 
 // checkLastResponses requires the last response of every shard of a checkpoint: a well-formed certificate together with its technical record. Every shard of a
-// committed head has one (storage.validateLastResponse). The root takes the responses over with the checkpoint and reads them without further checks, and the
-// state root, which the old committee's commit proves, does not cover them.
+// committed head has one (storage.validateLastResponse). The root takes the responses over with the checkpoint, and the state root, which the old committee's
+// commit proves, does not cover them. It is the first check of CheckHandoffCheckpoint on the shard entries; the rest binds each response to the checkpoint
+// state and verifies its seal.
 func checkLastResponses(head *abdrc.CommittedBlock) error {
 	for i := range head.ShardInfo {
 		si := &head.ShardInfo[i]

@@ -30,11 +30,9 @@ func CheckHandoffCheckpoint(proof handoff.OldCommitProof, v handoff.VerifiedReco
 	if err := checkCheckpointTime(head, proof); err != nil {
 		return err
 	}
-	for i := range head.ShardInfo {
-		// the state root does not cover a shard's last response, and what rebuilds the checkpoint reads the record of every certificate
-		if si := &head.ShardInfo[i]; si.UC != nil && si.TR == nil {
-			return fmt.Errorf("%w: the last certificate of shard %s - %s has no technical record", handoffdelivery.ErrBundle, si.Partition, si.Shard)
-		}
+	// the state root does not cover a shard's last response, and what rebuilds the checkpoint reads the record of every certificate
+	if err := checkLastResponses(head); err != nil {
+		return err
 	}
 	proven := handoffmodel.VerifiedHandoff{RecordID: bytes.Clone(v.RecordID[:]), Root: bytes.Clone(v.StateRoot[:]), ControlDigest: bytes.Clone(v.ControlDigest[:]),
 		OrderRound: v.OrderRound, CommitSealRound: v.CommitSealRound, Epoch: v.SignerEpoch, Record: proof.Record}
