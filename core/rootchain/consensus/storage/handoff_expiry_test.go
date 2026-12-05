@@ -197,7 +197,6 @@ func TestExpiryAbortYieldsNoSuccessorEntry(t *testing.T) {
 // checked arithmetic, and the selection is carried in the authenticated control state through replay. It stays so on every chain before
 // protocol revision 4 (#1511 final review B1), whose Prepare has the exact activation round instead (TestPrepareActivationRoundIsFixedByBlockValidation).
 func TestLegacyPrepareArithmeticIsIntegrationsAtTheMaximumRound(t *testing.T) {
-	exactActivationRounds(t) // the package's tests run with the floor off (main_test.go); this one needs the real 32
 	// integration 6580e00bc, written out
 	legacyFloorRefuses := func(activation, ordered uint64) bool { return activation < ordered+PrepareActivationFloorRounds }
 	legacyLapsed := func(ordered, round uint64) bool { return round > ordered+PrepareFreezeLapseRounds }

@@ -117,14 +117,14 @@ func TestFreezeAdmitsAnAggregatorKeyReplacementOnlyWhenItReplacesTheInstalledCon
 		a := p.f.addAggregator(t)
 		binding, err := p.chain(t).Supersession()
 		require.NoError(t, err)
-		_ = p.supersedeWith(t, binding, 8) // builds the supersession fixture state (committee shift, new EVM set)
+		_ = p.supersedeWith(t, binding, p.first.genesis.Start+1) // builds the supersession fixture state (committee shift, new EVM set)
 		p.f.changes = []assignment.Change{p.f.replace(t, a, a.conf, nil)}
 		built := p.f.build(t, p.f.candidate(t))
 		p.store.handoffAuth = fixedParentAuthority{predecessor: p.body1, parent: p.f.parent, root: p.f.baseCommittee}
 		s := supersession{p: p, built: built}
-		_, err = s.addEpoch2(t, p.store, 8, built.prepare.Bytes())
+		_, err = s.addEpoch2(t, p.store, built.prepare.OrderedRound, built.prepare.Bytes())
 		require.NoError(t, err)
-		_, err = s.addEpoch2(t, p.store, 9, built.freeze.Bytes(), built.companion)
+		_, err = s.addEpoch2(t, p.store, built.freeze.OrderedRound, built.freeze.Bytes(), built.companion)
 		require.ErrorIs(t, err, ErrHandoffRecord)
 		require.ErrorIs(t, err, assignment.ErrChange)
 	})
@@ -143,10 +143,10 @@ func TestAggregatorKeyReplacementActivatesAtTheBoundaryAndSurvivesRestart(t *tes
 	anchor, err := f.store.InstallEpochAnchor(h.head, h.verified, h.genesis)
 	require.NoError(t, err)
 
-	confs, err := f.orch.ShardConfigs(7)
+	confs, err := f.orch.ShardConfigs(h.genesis.Start)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, confs[a.key].Epoch)
-	require.EqualValues(t, 7, confs[a.key].EpochStart)
+	require.Equal(t, h.genesis.Start, confs[a.key].EpochStart)
 	require.Equal(t, a.nextKey.id, confs[a.key].Validators[0].NodeID)
 	before, err := f.orch.ShardConfigs(6)
 	require.NoError(t, err)
@@ -158,7 +158,7 @@ func TestAggregatorKeyReplacementActivatesAtTheBoundaryAndSurvivesRestart(t *tes
 		return s
 	}
 	s := restart()
-	first := f.addSuccessorBlock(t, s, 7, anchor)
+	first := f.addSuccessorBlock(t, s, h.genesis.Start, anchor)
 	newHash, err := epochtrust.PDRHash(confs[a.key])
 	require.NoError(t, err)
 	check := func(block *ExecutedBlock, when string) {
@@ -173,19 +173,19 @@ func TestAggregatorKeyReplacementActivatesAtTheBoundaryAndSurvivesRestart(t *tes
 		require.NoError(t, si.Verify(a.nextKey.id, func(abcrypto.Verifier) error { return nil }), when)
 	}
 	check(first, "activation block")
-	for round := uint64(8); round <= 10; round++ {
+	for round := h.genesis.Start + 1; round <= h.genesis.Start+3; round++ {
 		check(f.addSuccessorBlock(t, s, round, nil), "later block")
 	}
-	check(mustBlock(t, restart(), 10), "after restart")
+	check(mustBlock(t, restart(), h.genesis.Start+3), "after restart")
 
 	t.Run("a lost derived index is repaired from committed data, both configurations", func(t *testing.T) {
 		lost := freshOrchestration(t, f, a.conf)
-		before, err := lost.ShardConfigs(7)
+		before, err := lost.ShardConfigs(h.genesis.Start)
 		require.NoError(t, err)
 		require.EqualValues(t, 0, before[a.key].Epoch)
 		_, err = New(crypto.SHA256, f.store.storage, lost, logger.New(t), GenesisPins{}, ProfileHandoff)
 		require.NoError(t, err)
-		repaired, err := lost.ShardConfigs(7)
+		repaired, err := lost.ShardConfigs(h.genesis.Start)
 		require.NoError(t, err)
 		require.EqualValues(t, 1, repaired[f.shard].Epoch)
 		require.EqualValues(t, 1, repaired[a.key].Epoch)
@@ -195,7 +195,7 @@ func TestAggregatorKeyReplacementActivatesAtTheBoundaryAndSurvivesRestart(t *tes
 	})
 
 	t.Run("a restart verifies every shard's configuration hash, not only the EVM shard's (B2)", func(t *testing.T) {
-		block := mustBlock(t, restart(), 10)
+		block := mustBlock(t, restart(), h.genesis.Start+3)
 		require.NoError(t, initBlock(block, f.orch), "the committed configurations match")
 		tampered := func(key types.PartitionShardID) *ExecutedBlock {
 			clone := *block
@@ -287,9 +287,9 @@ func TestRetiredKeyRequestIsNotCertifiedInTheActivationBlockOrTheNext(t *testing
 	retiredEVM := f.oldKeys[1:] // three of the four retired EVM keys: a quorum of the old set
 	// the activation block switches both shards: a block that carries a request of either is refused whole, so a retired key's request
 	// cannot even be proposed there; the activation block itself carries none and re-certifies every shard under the new committee
-	err = tryBlockWithRequests(s, t, 7, anchor, signedRequest(t, a.key, a.oldKey), signedRequest(t, evm, retiredEVM...))
+	err = tryBlockWithRequests(s, t, h.genesis.Start, anchor, signedRequest(t, a.key, a.oldKey), signedRequest(t, evm, retiredEVM...))
 	require.ErrorIs(t, err, ErrShardSwitching)
-	activationBlock := addBlockWithRequests(t, s, 7, anchor)
+	activationBlock := addBlockWithRequests(t, s, h.genesis.Start, anchor)
 	activated := map[types.PartitionShardID]uint64{}
 	for name, key := range map[string]types.PartitionShardID{"aggregator": a.key, "EVM": evm} {
 		si := activationBlock.ShardState.States[key]
@@ -298,7 +298,7 @@ func TestRetiredKeyRequestIsNotCertifiedInTheActivationBlockOrTheNext(t *testing
 		activated[key] = si.TR.Round
 	}
 	// the block after it: the retired keys' requests are ignored; afterwards an ignored request changes nothing
-	block := addBlockWithRequests(t, s, 8, nil, signedRequest(t, a.key, a.oldKey), signedRequest(t, evm, retiredEVM...))
+	block := addBlockWithRequests(t, s, h.genesis.Start+1, nil, signedRequest(t, a.key, a.oldKey), signedRequest(t, evm, retiredEVM...))
 	for name, key := range map[string]types.PartitionShardID{"aggregator": a.key, "EVM": evm} {
 		si := block.ShardState.States[key]
 		require.NotContains(t, block.ShardState.Changed, key, "%s: a retired key's request is not certified", name)
@@ -308,7 +308,7 @@ func TestRetiredKeyRequestIsNotCertifiedInTheActivationBlockOrTheNext(t *testing
 		require.NotEqual(t, bytes.Repeat([]byte{0x42}, 32), []byte(si.IR.BlockHash), name)
 	}
 	t.Run("a request of the new members is still certified", func(t *testing.T) {
-		block := addBlockWithRequests(t, s, 9, nil, signedRequest(t, a.key, a.nextKey), signedRequest(t, evm, f.nextKeys[1:]...))
+		block := addBlockWithRequests(t, s, h.genesis.Start+2, nil, signedRequest(t, a.key, a.nextKey), signedRequest(t, evm, f.nextKeys[1:]...))
 		for name, key := range map[string]types.PartitionShardID{"aggregator": a.key, "EVM": evm} {
 			require.Contains(t, block.ShardState.Changed, key, "%s: the active members' request is processed", name)
 		}
@@ -341,18 +341,18 @@ func TestRotationKeepingTheNodeIDRefusesTheRetiredKey(t *testing.T) {
 	require.NoError(t, err)
 	evm := f.shard
 
-	require.ErrorIs(t, tryBlockWithRequests(s, t, 7, anchor, signedRequest(t, a.key, a.oldKey), signedRequest(t, evm, f.oldKeys[0])), ErrShardSwitching,
+	require.ErrorIs(t, tryBlockWithRequests(s, t, h.genesis.Start, anchor, signedRequest(t, a.key, a.oldKey), signedRequest(t, evm, f.oldKeys[0])), ErrShardSwitching,
 		"the activation block switches both shards: it carries no request of either")
-	addBlockWithRequests(t, s, 7, anchor)
+	addBlockWithRequests(t, s, h.genesis.Start, anchor)
 	{
-		block := addBlockWithRequests(t, s, 8, nil, signedRequest(t, a.key, a.oldKey), signedRequest(t, evm, f.oldKeys[0]))
+		block := addBlockWithRequests(t, s, h.genesis.Start+1, nil, signedRequest(t, a.key, a.oldKey), signedRequest(t, evm, f.oldKeys[0]))
 		for name, key := range map[string]types.PartitionShardID{"aggregator": a.key, "EVM": evm} {
 			si := block.ShardState.States[key]
 			require.NotEqual(t, bytes.Repeat([]byte{0x42}, 32), []byte(si.IR.BlockHash), "%s: the old key under the kept node id certified nothing", name)
 			require.EqualValues(t, 0, si.IR.Epoch, name)
 		}
 	}
-	block := addBlockWithRequests(t, s, 9, nil, signedRequest(t, a.key, rotatedAgg), signedRequest(t, evm, rotatedEVM))
+	block := addBlockWithRequests(t, s, h.genesis.Start+2, nil, signedRequest(t, a.key, rotatedAgg), signedRequest(t, evm, rotatedEVM))
 	for name, key := range map[string]types.PartitionShardID{"aggregator": a.key, "EVM": evm} {
 		require.Contains(t, block.ShardState.Changed, key, "%s: the new key under the kept node id is accepted", name)
 	}

@@ -2,6 +2,7 @@ package archive
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // The on-disk layouts of a record (bft-core#1049).
@@ -194,11 +196,8 @@ func assemble(q Request, v2 bool, f map[string][]byte) (*Record, error) {
 // readPacked reads and validates the packed record file at path for the request.
 func readPacked(q Request, v2 bool, path string) (*Record, error) {
 	b, err := readBounded(path, int64(maxPackedBytes))
-	if os.IsNotExist(err) {
-		return nil, ErrUnavailable
-	}
 	if err != nil {
-		return nil, ErrCorrupt
+		return nil, recordReadError(err)
 	}
 	if len(b) < len(packedMagic)+4 || string(b[:len(packedMagic)]) != packedMagic {
 		return nil, ErrCorrupt
@@ -239,11 +238,8 @@ func readPacked(q Request, v2 bool, path string) (*Record, error) {
 // directory is renamed into place complete, so only damage leaves one out.
 func readLegacy(q Request, v2 bool, dir string) (*Record, error) {
 	m, err := readBounded(filepath.Join(dir, "manifest"), maxManifestBytes)
-	if os.IsNotExist(err) {
-		return nil, ErrUnavailable
-	}
 	if err != nil {
-		return nil, ErrCorrupt
+		return nil, recordReadError(err)
 	}
 	entries, err := parseManifest(m, q, v2)
 	if err != nil {
@@ -253,10 +249,10 @@ func readLegacy(q Request, v2 bool, dir string) (*Record, error) {
 	total := 0
 	for _, e := range entries {
 		v, err := readBounded(filepath.Join(dir, fileName(e.key)), MaxChunkBytes)
-		if os.IsNotExist(err) {
-			return nil, ErrUnavailable
+		if err != nil {
+			return nil, recordReadError(err)
 		}
-		if err != nil || len(v) != int(e.size) || sha256.Sum256(v) != e.hash {
+		if len(v) != int(e.size) || sha256.Sum256(v) != e.hash {
 			return nil, ErrCorrupt
 		}
 		f[e.key] = v
@@ -268,7 +264,7 @@ func readLegacy(q Request, v2 bool, dir string) (*Record, error) {
 }
 
 // readNamed reads the record stored under name for the request: the packed file, else the directory. A damaged copy in one layout does not hide
-// a sound copy in the other; with neither, the error is the packed copy's unless it is absent.
+// a sound copy in the other. If both reads fail, keep an I/O error ahead of a conclusive absence or corruption.
 func readNamed(dir string, q Request, v2 bool, name string) (*Record, error) {
 	rec, packedErr := readPacked(q, v2, packedPath(dir, name))
 	if packedErr == nil {
@@ -278,22 +274,44 @@ func readNamed(dir string, q Request, v2 bool, name string) (*Record, error) {
 	if legacyErr == nil {
 		return rec, nil
 	}
-	if errors.Is(packedErr, ErrUnavailable) {
+	if errors.Is(packedErr, ErrUnavailable) || errors.Is(packedErr, ErrCorrupt) && !missingOrMalformed(legacyErr) {
 		return nil, legacyErr
 	}
 	return nil, packedErr
+}
+
+func missingOrMalformed(err error) bool {
+	return errors.Is(err, ErrUnavailable) || errors.Is(err, ErrCorrupt)
+}
+
+func recordReadError(err error) error {
+	switch {
+	case os.IsNotExist(err):
+		return ErrUnavailable
+	case errors.Is(err, syscall.ENOTDIR), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return ErrCorrupt
+	default:
+		return err
+	}
 }
 
 // StoredNames hands each chunk of the names of the base records held in an archive directory, in either layout, to each, unsorted: a
 // directory-layout record by its directory name ("<hex>" or "v2-<hex>"), a packed record by its path relative to dir
 // ("records/<hh>/<name>"). Variant objects, temporaries and bundles are not listed. chunk bounds how many names one call holds.
 func StoredNames(dir string, chunk int, each func([]string) error) error {
+	return storedNames(context.Background(), dir, chunk, each)
+}
+
+func storedNames(ctx context.Context, dir string, chunk int, each func([]string) error) error {
 	if chunk <= 0 {
 		chunk = 1024
 	}
 	if err := listNames(dir, chunk, func(names []string) error {
 		var out []string
 		for _, n := range names {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			// a record held in both layouts (a migration between its two steps, or a tool on a live archive) is listed once, packed, as a
 			// read prefers it
 			if recordName(n, false) && !fileExists(packedPath(dir, n)) {
@@ -315,6 +333,9 @@ func StoredNames(dir string, chunk int, each func([]string) error) error {
 		return err
 	}
 	for _, sh := range shards {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !sh.IsDir() || len(sh.Name()) != 2 || !isHex(sh.Name()) {
 			continue
 		}
@@ -322,6 +343,9 @@ func StoredNames(dir string, chunk int, each func([]string) error) error {
 		err := listNames(filepath.Join(dir, recordDir, sh.Name()), chunk, func(names []string) error {
 			var out []string
 			for _, n := range names {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				if recordName(n, false) && shardOf(n) == sh.Name() {
 					out = append(out, prefix+n)
 				}
@@ -388,11 +412,8 @@ func StoredManifest(dir, name string) ([]byte, error) {
 	}
 	if !packed {
 		m, err := readBounded(filepath.Join(dir, base, "manifest"), maxManifestBytes)
-		if os.IsNotExist(err) {
-			return nil, ErrUnavailable
-		}
 		if err != nil {
-			return nil, ErrCorrupt
+			return nil, recordReadError(err)
 		}
 		if _, _, _, err := checkManifest(m); err != nil {
 			return nil, err
@@ -412,15 +433,22 @@ func StoredManifest(dir, name string) ([]byte, error) {
 // readPackedManifest reads only the manifest of the packed record file at path, unchecked.
 func readPackedManifest(path string) ([]byte, error) {
 	f, err := os.Open(path)
-	if os.IsNotExist(err) {
-		return nil, ErrUnavailable
-	}
 	if err != nil {
-		return nil, ErrCorrupt
+		return nil, recordReadError(err)
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, recordReadError(err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, ErrCorrupt
+	}
 	head := make([]byte, len(packedMagic)+4)
-	if _, err := io.ReadFull(f, head); err != nil || string(head[:len(packedMagic)]) != packedMagic {
+	if _, err := io.ReadFull(f, head); err != nil {
+		return nil, recordReadError(err)
+	}
+	if string(head[:len(packedMagic)]) != packedMagic {
 		return nil, ErrCorrupt
 	}
 	n := binary.BigEndian.Uint32(head[len(packedMagic):])
@@ -429,7 +457,7 @@ func readPackedManifest(path string) ([]byte, error) {
 	}
 	m := make([]byte, n)
 	if _, err := io.ReadFull(f, m); err != nil {
-		return nil, ErrCorrupt
+		return nil, recordReadError(err)
 	}
 	return m, nil
 }
@@ -555,11 +583,8 @@ func packedManifestDigest(dir, name string) ([32]byte, error) {
 // legacyManifestDigest is the manifest digest of the directory-layout record of name; no chunk is read.
 func legacyManifestDigest(dir, name string) ([32]byte, error) {
 	m, err := readBounded(filepath.Join(dir, name, "manifest"), maxManifestBytes)
-	if os.IsNotExist(err) {
-		return [32]byte{}, ErrUnavailable
-	}
 	if err != nil {
-		return [32]byte{}, ErrCorrupt
+		return [32]byte{}, recordReadError(err)
 	}
 	return manifestDigestOf(m)
 }

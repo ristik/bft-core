@@ -485,9 +485,18 @@ func rootNodeRun(ctx context.Context, flags *rootNodeRunFlags) error {
 		if dbErr != nil {
 			return fmt.Errorf("evidence journal: %w", dbErr)
 		}
-		observer := rootevidence.NewObserver(journal, trustBaseStore, log, 0)
-		go observer.Run(ctx)
-		go observer.LogStats(ctx, 15*time.Second)
+		observer := rootevidence.NewObserver(journal, trustBaseStore, log, 0).WithCertificates(rootStore)
+		evidenceCtx, stopEvidence := context.WithCancel(ctx)
+		evidenceDone := make(chan struct{})
+		go func() {
+			defer close(evidenceDone)
+			observer.Run(evidenceCtx)
+		}()
+		defer func() {
+			stopEvidence()
+			<-evidenceDone
+		}()
+		go observer.LogStats(evidenceCtx, 15*time.Second)
 		options = append(options, consensus.WithEvidenceObserver(observer))
 	}
 	genesisPins := storage.GenesisPins{}

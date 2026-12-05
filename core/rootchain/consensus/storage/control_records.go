@@ -193,9 +193,6 @@ func requireActivationRound(r handoffstate.OrderedHandoffRecord, want uint64, ok
 // prepareBelowActivationFloor is the activation floor of a Prepare on a chain before protocol revision 4: the wrapping comparison for a
 // legacy attempt; checked arithmetic once the Freeze/Commit expiry rule is selected for this Prepare (bft-core#1398, astra r4).
 func prepareBelowActivationFloor(r handoffstate.OrderedHandoffRecord, ruleSelected bool) bool {
-	if compressedTimelines {
-		return false
-	}
 	if !ruleSelected {
 		return r.ActivationRound < r.OrderedRound+PrepareActivationFloorRounds
 	}

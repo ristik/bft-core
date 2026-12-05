@@ -305,7 +305,7 @@ func (f *assignmentFixture) rootOnlyCommitting(t *testing.T, committee []trust.R
 	body.Members = rootOnlyMembers(committee)
 	auth := FreezeAuthorization{Version: 1, Parent: bytes.Clone(f.parent), Candidate: bytes.Clone(candidate)}
 	body.RootThreshold = trust.RootQuorumThreshold(uint64(len(body.Members)))
-	body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, f.predecessor, 0, auth.Candidate, 7)
+	body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, f.predecessor, 0, auth.Candidate, legacy.freeze.ActivationRound)
 	require.NoError(t, body.Validate())
 	auth.Body = body.Encode()
 	id := body.Identity()
@@ -395,7 +395,7 @@ func (f *assignmentFixture) activation() uint64 {
 	if base == 0 {
 		base = 2
 	}
-	return 7 + base - 2
+	return base + PrepareActivationFloorRounds
 }
 
 func (f *assignmentFixture) admit(t *testing.T, b builtFreeze) error {
@@ -472,7 +472,7 @@ func TestFreezeAssignmentBindingIsolatedMutations(t *testing.T) {
 			} else {
 				extra = append(extra, func(a *FreezeAssignmentAuthorization, body *trust.TrustBaseBodyV2) {
 					a.Candidate = bytes.Repeat([]byte{8}, 32)
-					body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, f.predecessor, 0, a.Candidate, 7)
+					body.ChangeRecordHash = handoffstate.D4CandidateContextHash(5, f.predecessor, 0, a.Candidate, body.EarliestActivation)
 				})
 			}
 			err := f.admit(t, f.build(t, c, extra...))
