@@ -2,11 +2,14 @@ package consensus
 
 import (
 	"crypto"
+	"errors"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
+	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
@@ -85,4 +88,32 @@ func TestVRStartupRefusesIncompleteWiring(t *testing.T) {
 			require.Nil(t, x.vrRecordsForRound)
 		})
 	}
+}
+
+type startupQ3 struct {
+	fakeQ3
+	cfg    q3format.ProtocolConfig
+	freeze storage.V3FreezeRules
+	err    error
+}
+
+func (q startupQ3) ProtocolConfig() (q3format.ProtocolConfig, error) { return q.cfg, q.err }
+func (q startupQ3) FreezeRules() storage.V3FreezeRules               { return q.freeze }
+
+func TestRevision4AuthorityMustBeAvailableAtStartup(t *testing.T) {
+	x := newVRStartupManager(t)
+	cfg := q3format.Q3ConfigDerived(5, [32]byte{1})
+	bad := errors.New("protocol unavailable")
+	q := startupQ3{cfg: cfg, err: bad}
+	require.ErrorIs(t, configureHandoffAuthorities(x.blockStore(), nil, nil, q, nil), bad)
+	x.q3 = q
+	_, err := x.VRReadinessProjection()
+	require.ErrorIs(t, err, bad)
+	q.err = nil
+	require.ErrorIs(t, configureHandoffAuthorities(x.blockStore(), nil, nil, q, nil), storage.ErrFreezeV3Disabled)
+	q.freeze = q3active.FreezeRules{Config: q3format.Q3Config(cfg.Network, cfg.Genesis)}
+	require.ErrorIs(t, configureHandoffAuthorities(x.blockStore(), nil, nil, q, nil), storage.ErrFreezeV3Disabled)
+	x.q3 = q
+	_, err = x.VRReadinessProjection()
+	require.ErrorIs(t, err, storage.ErrFreezeV3Disabled)
 }

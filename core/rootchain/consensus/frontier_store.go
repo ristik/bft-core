@@ -300,6 +300,13 @@ func (s *frontierPersistentStore) StoreHandoffReceipts(id, receipts []byte) erro
 	return storage.ErrHandoffRecord
 }
 
+func (s *frontierPersistentStore) CommittedPrepareCompanion(record []byte) ([]byte, error) {
+	if store, ok := s.PersistentStore.(interface{ CommittedPrepareCompanion([]byte) ([]byte, error) }); ok {
+		return store.CommittedPrepareCompanion(record)
+	}
+	return nil, nil
+}
+
 func (s *frontierPersistentStore) HandoffReceipts(id []byte) ([]byte, error) {
 	if store, ok := s.PersistentStore.(interface{ HandoffReceipts([]byte) ([]byte, error) }); ok {
 		return store.HandoffReceipts(id)

@@ -659,6 +659,13 @@ func (v *Coordinator) vrCommitted() (vrschedule.Committed, error) {
 			return c, fmt.Errorf("%w: no body for the committed Prepare", consensus.ErrVRHandoff)
 		}
 		c.PreparedBody = [32]byte(r.NextBodyID)
+		if q.Control.Phase == "prepared" {
+			raw, err := v.root.VRStore().CommittedPrepareCompanion(q.Control.RecordBytes)
+			if err != nil {
+				return c, err
+			}
+			c.PreparedStage = vrschedule.RegistryPrepareStage(raw)
+		}
 	}
 	if c.Prepared && len(q.Control.FrozenParent) == 32 && q.LatestEVMOK && bytes.Equal(q.LatestEVMBlock, q.Control.FrozenParent) {
 		c.FrozenParent, c.FrozenRoot = [32]byte(q.Control.FrozenParent), q.LatestEVMRoot

@@ -150,3 +150,13 @@ func (s *Service) keepCertifiedView(st *intentState, p PreparePlan, k []handoffv
 	}
 	return vs, nil
 }
+
+// RegistryPrepareStage projects the certificate and K evidence from an executed
+// registry Prepare. Operator recovery companions have no registry certificate.
+func RegistryPrepareStage(raw []byte) *CertifiedStage {
+	f, err := handoffview.DecodeFreezeV5(raw)
+	if err != nil {
+		return nil
+	}
+	return &CertifiedStage{Certificate: f.Certificate, KReadiness: f.RuleSupport.KReadiness}
+}

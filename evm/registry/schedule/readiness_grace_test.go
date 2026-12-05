@@ -46,21 +46,24 @@ func TestCommittedPrepareCertificateReplacesLocalCollectionOnEveryRoot(t *testin
 	initial.Derived = d
 	plan, err := verifyPlan(d, initial.Incumbents, 0, cert, quorumRoster)
 	require.NoError(t, err)
-	record, err := PrepareRecord(plan, f.parent.ShardState.Control, 11)
-	require.NoError(t, err)
-	prepared := f.add(t, vrhandofffix.Child(f.parent, 1_010, [][]byte{record}))
-	require.Equal(t, "prepared", prepared.ShardState.Control.Phase)
-	prepare, err := storage.DecodeOrderedHandoffRecord(prepared.ShardState.Control.RecordBytes)
-	require.NoError(t, err)
-	committed := initial
-	committed.Prepared, committed.PreparedBody = true, [32]byte(prepare.NextBodyID)
-	committed.PreparedStage = &CertifiedStage{Certificate: cert}
 	witness := func(block, root [32]byte) ([]byte, error) {
 		require.Equal(t, [32]byte(f.Src.EVMBlockHash), block)
 		require.Equal(t, f.world.Root(), root)
 		raw, _, err := vrstate.BuildOutputWitness(context.Background(), f.world, f.pins, f.R)
 		return raw, err
 	}
+	step, err := LeaderRecords(plan, f.parent, 11, f.shard, witness, crypto.SHA256)
+	require.NoError(t, err)
+	require.Equal(t, "prepare", step.Kind)
+	require.Len(t, step.Records, 2)
+	prepared := f.add(t, vrhandofffix.Child(f.parent, 1_010, step.Records))
+	require.Equal(t, "prepared", prepared.ShardState.Control.Phase)
+	prepare, err := storage.DecodeOrderedHandoffRecord(prepared.ShardState.Control.RecordBytes)
+	require.NoError(t, err)
+	committed := initial
+	committed.Prepared, committed.PreparedBody = true, [32]byte(prepare.NextBodyID)
+	committed.PreparedStage = RegistryPrepareStage(prepared.BlockData.Payload.HandoffRecords[1])
+	require.NotNil(t, committed.PreparedStage)
 	for _, root := range w.ids {
 		t.Run(root, func(t *testing.T) {
 			checks := 0
@@ -82,7 +85,7 @@ func TestCommittedPrepareCertificateReplacesLocalCollectionOnEveryRoot(t *testin
 			require.Equal(t, 1, checks, "the already admitted committed evidence must not be rechecked")
 			plan, ok := s.Prepared()
 			require.True(t, ok)
-			require.Equal(t, cert, plan.Certificate)
+			require.Equal(t, committed.PreparedStage.Certificate, plan.Certificate)
 			require.Len(t, s.Evidence(), 1)
 			step, err := LeaderRecords(plan, prepared, 12, f.shard, witness, crypto.SHA256)
 			require.NoError(t, err)

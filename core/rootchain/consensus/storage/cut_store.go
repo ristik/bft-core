@@ -238,6 +238,9 @@ func (db BoltDB) CommitBlockWithFreezes(block *ExecutedBlock, recs []rootrecords
 				return err
 			}
 		}
+		if err := retainCommittedPrepare(tx, meta, block); err != nil {
+			return err
+		}
 		return writeBlockTx(tx, block, data, true)
 	})
 }

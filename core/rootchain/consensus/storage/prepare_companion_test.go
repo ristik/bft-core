@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
+	rctypes "github.com/unicitynetwork/bft-core/core/rootchain/consensus/types"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
 
@@ -117,4 +119,36 @@ func TestAPrepareCompanionHasOneEncoding(t *testing.T) {
 	require.ErrorIs(t, err, ErrPrepareCompanion, "neither a candidate nor readiness")
 	_, err = PrepareCompanion(body, digest[:], make([]byte, 1<<20), nil)
 	require.ErrorIs(t, err, ErrPrepareCompanion, "a plan that doesn't fit isn't ordered")
+}
+
+func TestCommittedPrepareCompanionSurvivesLocalPruning(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "root.db")
+	db, err := NewBoltStorage(path)
+	require.NoError(t, err)
+	record, companion := []byte("executed Prepare record"), []byte("verified Prepare companion")
+	c := &handoffstate.ControlState{Epoch: 1, Phase: "prepared", OrderedRound: 10, RecordBytes: record}
+	prepare := &ExecutedBlock{BlockData: &rctypes.BlockData{Version: rctypes.VersionHandoff, Round: 10,
+		Payload: &rctypes.Payload{Version: rctypes.VersionHandoff, HandoffRecords: [][]byte{record, companion}}}, ShardState: ShardStates{Control: c}}
+	require.NoError(t, db.WriteBlock(prepare, false))
+	head := &ExecutedBlock{BlockData: &rctypes.BlockData{Round: 11}, CommitQc: &rctypes.QuorumCert{}, ShardState: ShardStates{Control: c}}
+	require.NoError(t, db.CommitBlock(head, nil, nil, nil))
+	blocks, err := db.LoadBlocks()
+	require.NoError(t, err)
+	require.Len(t, blocks, 1, "the Prepare block was pruned")
+	require.NoError(t, db.Close())
+	db, err = NewBoltStorage(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	got, err := db.CommittedPrepareCompanion(record)
+	require.NoError(t, err)
+	require.Equal(t, companion, got)
+	got, err = db.CommittedPrepareCompanion([]byte("another Prepare record"))
+	require.NoError(t, err)
+	require.Empty(t, got)
+	head.BlockData.Round++
+	head.ShardState.Control = &handoffstate.ControlState{Epoch: 1, Phase: "aborted"}
+	require.NoError(t, db.CommitBlock(head, nil, nil, nil))
+	got, err = db.CommittedPrepareCompanion(record)
+	require.NoError(t, err)
+	require.Empty(t, got)
 }
