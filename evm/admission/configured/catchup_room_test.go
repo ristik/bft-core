@@ -11,8 +11,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/network"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
+	"github.com/unicitynetwork/bft-core/core/rootrecords/feed"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/evm/admission/progress"
+	"github.com/unicitynetwork/bft-core/evm/rootinput"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -323,7 +325,7 @@ func (e *slowExecutor) Verify(ctx context.Context, b shardnode.Block, p shardnod
 	return s, err
 }
 
-// bft-core#1481 review 3: the plan is kept only when this recovery call itself ran out of time or was canceled (its own context), and an
+// bft-core#1481 review 3: a timeout keeps the plan only when this recovery call itself ran out of time or was canceled (its own context). An
 // independently established data refusal has priority over a timeout in the same error chain.
 func TestCatchUpPlanRetentionFollowsTheCallsOwnContext(t *testing.T) {
 	t.Run("an inner timeout with a live caller drops the plan", func(t *testing.T) {
@@ -365,6 +367,65 @@ func TestCatchUpPlanRetentionFollowsTheCallsOwnContext(t *testing.T) {
 		require.ErrorIs(t, err, ErrRecoveryConflict)
 		require.Equal(t, 1, cu.dropped, "a conflict is not forgiven because a timeout came with it")
 	})
+}
+
+func TestCatchUpKeepsThePlanWhenTheRootLogIsUnavailable(t *testing.T) {
+	missing := errors.Join(rootinput.ErrRecordsAdmission, recordsfeed.ErrUnavailable)
+	for _, path := range []struct {
+		name         string
+		withhold     func(*replayExecutor)
+		inconsistent func(*replayExecutor, uint64)
+		refusal      error
+	}{
+		{
+			name: "block binding",
+			withhold: func(e *replayExecutor) {
+				e.bindingErr = errors.Join(shardnode.ErrBlockBindingUnavailable, missing)
+			},
+			inconsistent: func(e *replayExecutor, _ uint64) { e.bindingErr = rootinput.ErrRecordsAdmission },
+			refusal:      ErrRecoveryInvalid,
+		},
+		{
+			name:         "Verify",
+			withhold:     func(e *replayExecutor) { e.verifyErr = missing },
+			inconsistent: func(e *replayExecutor, height uint64) { e.invalid = height },
+			refusal:      ErrRecoveryConflict,
+		},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Run("retry with the same plan", func(t *testing.T) {
+				fx := newPageFixture(t)
+				cu := &planOnce{entries: fx.entries}
+				exec := fx.executor()
+				path.withhold(exec)
+				r := fx.recovery(cu, exec)
+				ctx := t.Context()
+				err := r.catchUpPage(ctx, fx.refs[1], fx.refs[3].Hash, nil, false)
+				require.ErrorIs(t, err, ErrRecoveryUnavailable)
+				require.ErrorIs(t, err, recordsfeed.ErrUnavailable)
+				require.NoError(t, ctx.Err())
+				require.Zero(t, cu.dropped)
+				require.False(t, exec.known[string(fx.refs[2].Hash)])
+
+				exec.bindingErr, exec.verifyErr = nil, nil
+				require.NoError(t, r.catchUpPage(ctx, fx.refs[1], fx.refs[3].Hash, nil, false))
+				require.Equal(t, 1, cu.walks, "the restored source lets the existing plan finish")
+				require.Equal(t, []int{2}, cu.pages)
+			})
+			t.Run("refuse an inconsistent import", func(t *testing.T) {
+				fx := newPageFixture(t)
+				cu := &planOnce{entries: fx.entries}
+				exec := fx.executor()
+				path.inconsistent(exec, fx.refs[2].Number)
+				r := fx.recovery(cu, exec)
+				err := r.catchUpPage(t.Context(), fx.refs[1], fx.refs[3].Hash, nil, false)
+				require.ErrorIs(t, err, path.refusal)
+				require.Equal(t, 1, cu.dropped)
+				require.Empty(t, cu.pages)
+				require.False(t, exec.known[string(fx.refs[2].Hash)])
+			})
+		})
+	}
 }
 
 // The last retry of an executor status keeps its cause in the chain (a deadline is not flattened by %v).
