@@ -14,6 +14,7 @@ import (
 	"github.com/unicitynetwork/bft-go-base/types"
 
 	"github.com/unicitynetwork/bft-core/core/archive"
+	"github.com/unicitynetwork/bft-core/core/archive/archivetest"
 	utb "github.com/unicitynetwork/bft-core/core/trustbase"
 	"github.com/unicitynetwork/bft-core/internal/testutils/certifiedchain"
 )
@@ -25,6 +26,7 @@ type exportFixture struct {
 	request archive.Request // of block 2, the certified one
 	record  *archive.Record
 	genesis common.Hash
+	chain   *certifiedchain.Chain
 }
 
 // put stores a record of a header as an archive holds it.
@@ -36,7 +38,10 @@ func (f *exportFixture) put(t *testing.T, h *gethtypes.Header) {
 	q.BlockHash = h.Hash()
 	rec.Header, err = rlp.EncodeToBytes(h)
 	require.NoError(t, err)
-	rec.ResultingUC, rec.ResultingTR = []byte("uc"), []byte("tr") // only the newest block's certificate is read
+	uc, tr := f.certifyHeader(t, h)
+	rec.ResultingUC, err = types.Cbor.Marshal(uc)
+	require.NoError(t, err)
+	rec.ResultingTR = tr
 	require.NoError(t, store.Put(q, &rec))
 }
 
@@ -44,23 +49,32 @@ func (f *exportFixture) first() *gethtypes.Header {
 	return &gethtypes.Header{Number: big.NewInt(1), ParentHash: f.genesis, Difficulty: big.NewInt(0)}
 }
 
+func (f *exportFixture) certifyHeader(t *testing.T, header *gethtypes.Header) (*types.UnicityCertificate, []byte) {
+	t.Helper()
+	chain := f.chain
+	height := header.Number.Uint64()
+	ir := chain.InputRecord(0)
+	ir.RoundNumber, ir.Hash, ir.BlockHash = height, header.Root.Bytes(), header.Hash().Bytes()
+	tr := certifiedchain.Technical(height)
+	uc := chain.Certify(chain.Signer, ir, tr, height+4)
+	uc.UnicitySeal.NetworkID, uc.UnicitySeal.Signatures = chain.TrustBase.NetworkID, nil
+	require.NoError(t, uc.UnicitySeal.Sign(chain.TrustBase.RootNodes[0].NodeID, chain.Signer))
+	trRaw, err := types.Cbor.Marshal(tr)
+	require.NoError(t, err)
+	return uc, trRaw
+}
+
 // newExportFixture is an exporter whose archive holds the certified block 2 alone.
 func newExportFixture(t *testing.T) *exportFixture {
 	t.Helper()
 	f := &exportFixture{dir: t.TempDir(), genesis: common.Hash{1}}
 	chain := certifiedchain.New(t, 5, 0)
+	f.chain = chain
 	header := gethtypes.Header{Number: big.NewInt(2), ParentHash: f.first().Hash(), Root: common.Hash{7}, Difficulty: big.NewInt(0)}
 	headerRaw, err := rlp.EncodeToBytes(&header)
 	require.NoError(t, err)
-	ir := chain.InputRecord(0)
-	ir.RoundNumber, ir.Hash, ir.BlockHash = 2, header.Root.Bytes(), header.Hash().Bytes()
-	tr := certifiedchain.Technical(2)
-	uc := chain.Certify(chain.Signer, ir, tr, 6)
-	uc.UnicitySeal.NetworkID, uc.UnicitySeal.Signatures = chain.TrustBase.NetworkID, nil
-	require.NoError(t, uc.UnicitySeal.Sign(chain.TrustBase.RootNodes[0].NodeID, chain.Signer))
+	uc, trRaw := f.certifyHeader(t, &header)
 	ucRaw, err := types.Cbor.Marshal(uc)
-	require.NoError(t, err)
-	trRaw, err := types.Cbor.Marshal(tr)
 	require.NoError(t, err)
 	entry, err := utb.BuildUnsigned(nil, utb.FromProjection(chain.TrustBase))
 	require.NoError(t, err)
@@ -109,6 +123,32 @@ func TestExportNeedsEveryBlockOfAnUnmarkedArchive(t *testing.T) {
 	require.NoError(t, store.MarkPartialHistory())
 	_, err = Export(f.in, filepath.Join(f.dir, "another"), false)
 	require.ErrorContains(t, err, "started from a certified base", "a marked archive exports nothing, whatever it holds")
+}
+
+func TestExportRebuildsAFullLegacyArchive(t *testing.T) {
+	f := newExportFixture(t)
+	first := f.first()
+	f.put(t, first)
+	store, err := archive.Open(f.in.ArchiveDir)
+	require.NoError(t, err)
+	q := f.request
+	q.BlockHash = first.Hash()
+	previous, err := store.Get(q)
+	require.NoError(t, err)
+	in := f.in
+	in.ArchiveDir = t.TempDir()
+	_, err = archivetest.WriteDirectoryLayout(in.ArchiveDir, q, previous, false)
+	require.NoError(t, err)
+	_, err = archivetest.WriteDirectoryLayout(in.ArchiveDir, f.request, f.record, false)
+	require.NoError(t, err)
+	_, err = archive.ReadCoverage(in.ArchiveDir)
+	require.ErrorIs(t, err, archive.ErrHistoryUnknown)
+	_, err = Export(in, filepath.Join(f.dir, "legacy-seed"), false)
+	require.NoError(t, err)
+	view, err := archive.ReadCoverage(in.ArchiveDir)
+	require.NoError(t, err)
+	require.Equal(t, f.request, view.Request)
+	require.Zero(t, view.Missing)
 }
 
 // The evidence for a start at the seed's block comes from the same archive record as the seed, and an export that fails leaves no evidence behind.

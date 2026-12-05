@@ -39,6 +39,7 @@ type coverageTip struct {
 	Request []byte // canonical archived request, including the block hash
 	Deploy  [32]byte
 	Parent  [32]byte
+	Seal    [32]byte // digest of the resulting UC, which binds the TR
 	Height  uint64
 	Epoch   uint64
 	Round   uint64
@@ -70,19 +71,13 @@ func coverageBlockKey(deploy, hash [32]byte) [64]byte {
 	return key
 }
 
-// indexCoverageRecord indexes a complete stored record's header. Header hashes
-// are checked by archive storage; linking those hashes back from a certified tip
-// authenticates the ancestry independently of the order the files arrived in.
-func indexCoverageRecord(blocks *bolt.Bucket, q Request, rec *Record) (coverageTip, [32]byte, error) {
+// describeCoverageRecord requires the stored result to name this header and
+// its technical record. The seed then authenticates the selected tip and its
+// linked header ancestry independently of the order the files arrived in.
+func describeCoverageRecord(q Request, rec *Record) (coverageTip, error) {
 	var h gethtypes.Header
 	if rlp.DecodeBytes(rec.Header, &h) != nil || h.Number == nil || !h.Number.IsUint64() || h.Number.Sign() == 0 {
-		return coverageTip{}, [32]byte{}, nil
-	}
-	deploy := deploymentKey(q)
-	key := coverageBlockKey(deploy, q.BlockHash)
-	row := binary.BigEndian.AppendUint64(h.ParentHash.Bytes(), h.Number.Uint64())
-	if err := blocks.Put(key[:], row); err != nil {
-		return coverageTip{}, [32]byte{}, err
+		return coverageTip{}, nil
 	}
 	var uc types.UnicityCertificate
 	var tr certification.TechnicalRecord
@@ -92,11 +87,20 @@ func indexCoverageRecord(blocks *bolt.Bucket, q Request, rec *Record) (coverageT
 		uc.UnicitySeal.NetworkID != q.Context.NetworkID || uc.GetPartitionID() != q.Context.PartitionID ||
 		!bytes.Equal(uc.GetShardID().Bytes(), q.Context.ShardID.Bytes()) ||
 		types.Cbor.Unmarshal(rec.ResultingTR, &tr) != nil || tr.IsValid() != nil || tr.HashMatches(uc.TRHash) != nil {
-		return coverageTip{}, q.BlockHash, nil
+		return coverageTip{}, nil
 	}
 	raw, err := EncodeRequest(q)
-	return coverageTip{Request: raw, Deploy: deploy, Parent: h.ParentHash, Height: h.Number.Uint64(),
-		Epoch: uc.GetRootEpoch(), Round: uc.GetRootRoundNumber(), V2: HasReceiptList(rec)}, q.BlockHash, err
+	return coverageTip{Request: raw, Deploy: deploymentKey(q), Parent: h.ParentHash, Seal: sha256.Sum256(rec.ResultingUC),
+		Height: h.Number.Uint64(), Epoch: uc.GetRootEpoch(), Round: uc.GetRootRoundNumber(), V2: HasReceiptList(rec)}, err
+}
+
+func indexCoverageRecord(blocks *bolt.Bucket, q Request, rec *Record) (coverageTip, error) {
+	tip, err := describeCoverageRecord(q, rec)
+	if err != nil || len(tip.Request) == 0 {
+		return tip, err
+	}
+	key := coverageBlockKey(tip.Deploy, q.BlockHash)
+	return tip, blocks.Put(key[:], binary.BigEndian.AppendUint64(tip.Parent[:], tip.Height))
 }
 
 func (tip coverageTip) newerThan(other coverageTip) bool {
@@ -153,12 +157,12 @@ func updateCoverage(tx *bolt.Tx, s *coverageSummary, items []staged) error {
 		if !it.index {
 			continue
 		}
-		candidate, hash, err := indexCoverageRecord(blocks, it.q, it.rec)
+		candidate, err := indexCoverageRecord(blocks, it.q, it.rec)
 		if err != nil {
 			return err
 		}
 		if candidate.newerThan(s.Tip) {
-			s.Tip, tipHash = candidate, hash
+			s.Tip, tipHash = candidate, it.q.BlockHash
 		}
 	}
 	if len(s.Tip.Request) == 0 {
@@ -210,10 +214,9 @@ func writeCoverageSummary(tx *bolt.Tx, s coverageSummary) error {
 }
 
 func verifyIndexedTip(s coverageSummary, q Request, rec *Record) error {
-	var h gethtypes.Header
-	if rlp.DecodeBytes(rec.Header, &h) != nil || h.Number == nil || !h.Number.IsUint64() ||
-		h.Number.Uint64() != s.Tip.Height || [32]byte(h.ParentHash) != s.Tip.Parent || deploymentKey(q) != s.Tip.Deploy ||
-		s.Tip.V2 != HasReceiptList(rec) || s.Missing > s.Tip.Height {
+	tip, err := describeCoverageRecord(q, rec)
+	if err != nil || tip.Height != s.Tip.Height || tip.Parent != s.Tip.Parent || tip.Deploy != s.Tip.Deploy || tip.Seal != s.Tip.Seal ||
+		tip.V2 != s.Tip.V2 || s.Missing > s.Tip.Height {
 		return fmt.Errorf("%w: indexed tip does not match the stored record", ErrHistoryUnknown)
 	}
 	return nil

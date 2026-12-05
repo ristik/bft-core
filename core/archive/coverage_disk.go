@@ -325,7 +325,7 @@ func buildCoverage(dir, path string, stamp [32]byte) (err error) {
 				if err != nil {
 					continue
 				}
-				tip, _, err := indexCoverageRecord(blocks, q, rec)
+				tip, err := indexCoverageRecord(blocks, q, rec)
 				if err != nil {
 					return err
 				}

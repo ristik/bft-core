@@ -151,6 +151,11 @@ func TestCoverageRebuildsCopiesAndRefusesPrunedHistory(t *testing.T) {
 	require.ErrorIs(t, err, ErrHistoryUnknown, "deleting an ancestor invalidates a previously complete index")
 	require.NoError(t, RebuildCoverage(copyDir))
 	requireIndexedTip(t, copyDir, two, 1)
+	bad := *r1
+	bad.ResultingTR = []byte("not a technical record")
+	writePackedCoverageFixture(t, copyDir, one, &bad)
+	require.NoError(t, RebuildCoverage(copyDir))
+	requireIndexedTip(t, copyDir, two, 1)
 
 	store, err := Open(dir)
 	require.NoError(t, err)
@@ -220,7 +225,7 @@ func TestCoverageMainnetIndexReadCount(t *testing.T) {
 		s := coverageSummary{Version: coverageVersion, Stamp: stamp}
 		var err error
 		b := tx.Bucket(coverageBlocks)
-		s.Tip, _, err = indexCoverageRecord(b, tip, rec)
+		s.Tip, err = indexCoverageRecord(b, tip, rec)
 		if err != nil {
 			return err
 		}
