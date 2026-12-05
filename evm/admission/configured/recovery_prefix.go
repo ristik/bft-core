@@ -34,7 +34,8 @@ func (r *ExecutionRecovery) replayPrefix(ctx context.Context, c recoveryChain, h
 	if r.Log != nil {
 		r.Log.InfoContext(ctx, "recovery: execution is below the retained base, replaying archived history",
 			slog.Uint64("head", head.Number), slog.String("headHash", fmt.Sprintf("%x", head.Hash)), slog.Uint64("finalized", f.Number), slog.String("finalizedHash", fmt.Sprintf("%x", f.Hash)),
-			slog.Uint64("base", c.base.Number), slog.String("baseHash", fmt.Sprintf("%x", c.base.Hash)), slog.Uint64("target", c.anchor.Number), slog.String("targetHash", fmt.Sprintf("%x", c.anchor.Hash)))
+			slog.Uint64("base", c.base.Number), slog.String("baseHash", fmt.Sprintf("%x", c.base.Hash)), slog.Uint64("target", c.anchor.Number), slog.String("targetHash", fmt.Sprintf("%x", c.anchor.Hash)),
+			slog.Uint64("replayStart", f.Number), slog.Int64("finalizedBelowHead", int64(head.Number)-int64(f.Number)), slog.Uint64("clientRetainedBlocks", ClientRetainedBlocks))
 	}
 	l := r.limits()
 	blocks, used := 0, int64(0)
@@ -183,4 +184,29 @@ func (r *ExecutionRecovery) admitHead(ctx context.Context, head shardnode.BlockR
 		r.Log.InfoContext(ctx, "recovery: execution client's head admitted", slog.Uint64("head", head.Number), slog.String("headHash", fmt.Sprintf("%x", head.Hash)))
 	}
 	return nil
+}
+
+// ClientRetainedBlocks is how many blocks the execution client keeps parent accounting for: its head and the 15 blocks below it (ureth
+// ACCOUNTING_WINDOW, crates/unicity/payload/src/recovery.rs). A replay that starts further below the head than this has no accounting to import on.
+const ClientRetainedBlocks = 16
+
+// prefixDiagEvery is the least time between two logged refusals of a prefix replay: the node loop retries every second.
+const prefixDiagEvery = 30 * time.Second
+
+// prefixRefused adds the numbers of the replay that was refused to its error, so that the operator status (the recovery detail) and the log
+// show where it started and why it cannot go on: the client's head and finalized block, the journal's base and latest block, the distance
+// of the replay start below the head and what the client retains. The error class is unchanged (%w). The log line is rate limited.
+func (r *ExecutionRecovery) prefixRefused(ctx context.Context, c recoveryChain, head, f shardnode.BlockRef, err error) error {
+	below := int64(head.Number) - int64(f.Number)
+	detail := fmt.Sprintf("prefix replay from finalized %d, client head %d (%d below it, the client retains %d), journal base %d, journal latest %d", f.Number, head.Number, below, ClientRetainedBlocks, c.base.Number, c.anchor.Number)
+	if r.Log != nil {
+		now := time.Now().UnixNano()
+		if last := r.prefixDiagAt.Load(); now-last >= int64(prefixDiagEvery) && r.prefixDiagAt.CompareAndSwap(last, now) {
+			r.Log.WarnContext(ctx, "recovery: the replay of archived history was refused",
+				slog.Uint64("head", head.Number), slog.Uint64("finalized", f.Number), slog.Uint64("replayStart", f.Number), slog.Int64("finalizedBelowHead", below),
+				slog.Uint64("clientRetainedBlocks", ClientRetainedBlocks), slog.Uint64("base", c.base.Number), slog.Uint64("journalLatest", c.anchor.Number),
+				slog.Bool("startOutsideClientWindow", below >= int64(ClientRetainedBlocks)), slog.Any("error", err))
+		}
+	}
+	return fmt.Errorf("%w (%s)", err, detail)
 }

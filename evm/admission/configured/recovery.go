@@ -56,6 +56,7 @@ func DefaultRecoveryLimits() RecoveryLimits {
 type ExecutionRecovery struct {
 	mu            sync.Mutex
 	holder        atomic.Pointer[recoveryHolder] // the call holding mu, for the timing trace
+	prefixDiagAt  atomic.Int64                   // unix nanoseconds of the last logged refusal of a prefix replay
 	Store         *configuredprogress.Store
 	Context       configuredprogress.Context
 	JournalLimits configuredprogress.JournalLimits
@@ -377,7 +378,7 @@ func (r *ExecutionRecovery) recoverChain(ctx context.Context, c recoveryChain, c
 	f, err := r.finality(ctx, c)
 	if errors.Is(err, errBehindBase) {
 		if err = r.replayPrefix(ctx, c, head, f); err != nil {
-			return head, err
+			return head, r.prefixRefused(ctx, c, head, f, err)
 		}
 		if head, err = r.Executor.Head(ctx); err != nil {
 			return head, fmt.Errorf("%w: executor head RPC: %w", ErrRecoveryUnavailable, err)
