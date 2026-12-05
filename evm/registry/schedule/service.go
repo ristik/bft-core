@@ -842,9 +842,9 @@ func (s *Service) applyLocked(j Job, verr error) (Outcome, error) {
 			vs.kready[j.readyKey] = r
 		} else {
 			vs.readiness[j.readyKey.root] = r
-			if s.cfg.ProjectReadiness != nil {
-				vs.tried = false
-			}
+		}
+		if s.cfg.ProjectReadiness != nil {
+			vs.tried = false
 		}
 		return Retained, nil
 	}
@@ -1080,12 +1080,16 @@ type certTask struct {
 	plan     PreparePlan
 }
 
-// completeLocked is a complete set of a retained view to check as a certificate while no certificate is held: every successor's readiness
-// for the view's assembly, each carrying the support the gate needs for it under the committed schedule.
+// completeLocked finds a new set of readiness envelopes for one assembly.
+// An eligible certificate stays usable while a full set is being collected.
 func (s *Service) completeLocked() *certTask {
 	st := s.cur
 	quorum := s.cfg.ProjectReadiness != nil
-	if st == nil || (st.iret != nil && (!quorum || st.prepared || len(st.iret.Certificate.Readiness) == len(st.successors))) {
+	if st == nil || (st.iret != nil && !quorum) {
+		return nil
+	}
+	haveUsable := st.iret != nil && s.eligibleCertificateLocked(st, *st.iret)
+	if haveUsable && (st.prepared || len(st.iret.Certificate.Readiness) == len(st.successors)) {
 		return nil
 	}
 	views := make([]uint64, 0, len(st.views))
@@ -1118,7 +1122,7 @@ func (s *Service) completeLocked() *certTask {
 		var cert handoffview.ViewCertificate
 		var err error
 		if quorum {
-			if len(rs) == 0 || (st.iret != nil && len(rs) != len(st.successors)) {
+			if len(rs) == 0 || (haveUsable && len(rs) != len(st.successors)) {
 				continue
 			}
 			cert, err = vrhandoff.CertificateSubset(*vs.assembly, st.successors, rs, vs.body.Identity())
@@ -1141,8 +1145,7 @@ func (s *Service) completeLocked() *certTask {
 	return nil
 }
 
-// runCertificate verifies a complete set outside the lock as Freeze validity will judge it and retains it in I-RET when the intent still
-// holds none: the first complete certificate of the intent is kept.
+// runCertificate verifies a set outside the lock as Freeze validity judges it.
 func (s *Service) runCertificate(t *certTask) {
 	verified, err := verifyReadiness(t.in, s.cfg.ProjectReadiness)
 	if errors.Is(err, q3format.ErrReadinessQuorum) {
@@ -1158,12 +1161,31 @@ func (s *Service) runCertificate(t *certTask) {
 	if st == nil || st != t.st || st.basisVer != t.basisVer || !st.matchesPreparedBody(t.plan.Body.Identity()) {
 		return // a changed basis has the retained views' complete sets checked again
 	}
-	if st.iret != nil && (st.prepared || len(t.plan.Certificate.Readiness) <= len(st.iret.Certificate.Readiness)) {
-		return
-	}
 	plan := t.plan
 	plan.readiness = verified
+	if st.iret != nil && (verified == nil || !s.preferCertificateLocked(st, plan, s.eligibleCertificateLocked(st, plan))) {
+		return
+	}
 	s.retainPlanLocked(st, plan)
+}
+
+func (s *Service) eligibleCertificateLocked(st *intentState, p PreparePlan) bool {
+	h := planInput{plan: p, sch: s.sch, tab: s.tab, k: s.k, kr: s.kReadinessLocked(st, &p), st: st}
+	_, ok := eligiblePrepare(h)
+	return ok
+}
+
+func (s *Service) preferCertificateLocked(st *intentState, p PreparePlan, eligible bool) bool {
+	if st.iret == nil {
+		return true
+	}
+	if !eligible {
+		return false
+	}
+	if !s.eligibleCertificateLocked(st, *st.iret) {
+		return true
+	}
+	return !st.prepared && len(p.Certificate.Readiness) == len(st.successors) && len(st.iret.Certificate.Readiness) < len(st.successors)
 }
 
 func (s *Service) retainPlanLocked(st *intentState, plan PreparePlan) {
@@ -1199,7 +1221,7 @@ func (s *Service) heldLocked(planning bool) (planInput, bool) {
 	if st == nil || st.iret == nil || (planning && st.prepared) {
 		return planInput{}, false
 	}
-	return planInput{plan: *st.iret, sch: s.sch, tab: s.tab, k: s.k, kr: s.kReadinessLocked(st), st: st,
+	return planInput{plan: *st.iret, sch: s.sch, tab: s.tab, k: s.k, kr: s.kReadinessLocked(st, st.iret), st: st,
 		version: s.leaderPlanVersionLocked()}, true
 }
 
@@ -1356,7 +1378,7 @@ func (s *Service) Stage(intent [32]byte, fromView uint64) (StageSet, bool) {
 	}
 	var out StageSet
 	if st.iret != nil && st.iret.readiness != nil {
-		out.Certified = &CertifiedStage{Certificate: st.iret.Certificate, KReadiness: s.kReadinessLocked(st)}
+		out.Certified = &CertifiedStage{Certificate: st.iret.Certificate, KReadiness: s.kReadinessLocked(st, st.iret)}
 	}
 	for _, p := range st.pops {
 		out.PoPs = append(out.PoPs, p)
@@ -1467,7 +1489,7 @@ func encodeAssembly(a vrhandoff.Assembly) ([]byte, error) {
 // kReadinessLocked is this intent's K-member readiness, the evidence of K's rule support in a Freeze v5 (design 5.1, 7.3): for each K member
 // at most one verified readiness that carries a commitment, ascending by staking ID. Successor readiness can count for K when its
 // commitments bind the same incumbent identity. A root can also send separate readiness for its incumbent binding.
-func (s *Service) kReadinessLocked(st *intentState) []handoffview.Readiness {
+func (s *Service) kReadinessLocked(st *intentState, plan *PreparePlan) []handoffview.Readiness {
 	required := vradmit.RequiredRules(s.sch, st.d.RootEpoch+1)
 	covers := func(r handoffview.Readiness) bool {
 		for _, a := range required {
@@ -1490,7 +1512,7 @@ func (s *Service) kReadinessLocked(st *intentState) []handoffview.Readiness {
 	}
 	views := make([]uint64, 0, len(st.views))
 	for v := range st.views {
-		if s.cfg.ProjectReadiness != nil && st.iret != nil && v != st.iret.Certificate.Assembly.Slot {
+		if plan.readiness != nil && v != plan.Certificate.Assembly.Slot {
 			continue
 		}
 		views = append(views, v)

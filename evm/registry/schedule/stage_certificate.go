@@ -39,8 +39,9 @@ func (s *Service) AdmitStageCertificate(c CertifiedStage) error {
 		}
 	}
 	h.plan = p
-	if _, err := planWithSupport(h); err != nil && !errors.Is(err, vradmit.ErrSupportWait) {
-		return err
+	_, supportErr := planWithSupport(h)
+	if supportErr != nil && !errors.Is(supportErr, vradmit.ErrSupportWait) {
+		return supportErr
 	}
 
 	slot, id := c.Certificate.Assembly.Slot, p.Body.Identity()
@@ -53,7 +54,7 @@ func (s *Service) AdmitStageCertificate(c CertifiedStage) error {
 	if vs != nil && vs.assembly != nil && !bytes.Equal(vs.assembly.Candidate, c.Certificate.Assembly.Candidate) {
 		return fmt.Errorf("%w: another assembly is held for view %d", ErrRecord, slot)
 	}
-	keep := st.iret == nil || (!st.prepared && len(p.Certificate.Readiness) > len(st.iret.Certificate.Readiness))
+	keep := s.preferCertificateLocked(st, p, supportErr == nil)
 	if !keep && !s.holdsQuorumView(st, slot) {
 		return nil
 	}
