@@ -41,14 +41,23 @@ func newRootQ3Runtime(journal keyvaluedb.KeyValueDB, genesis *types.RootTrustBas
 // attachRootQ3 wires the runtime's participants: the manager is the root installer and the safety module the signing gate. A root process
 // hosts no shard node and no signing authority, so those two participants are the runtime's own guarded lookups, which are bound to it by
 // construction. Recover completes any unfinished installation and checks every finished one before anything is admitted.
-func attachRootQ3(ctx context.Context, rt *q3active.Runtime, cm *consensus.ConsensusManager) error {
+func attachRootQ3(ctx context.Context, rt *q3active.Runtime, cm *consensus.ConsensusManager, journal string) error {
 	if err := rt.Attach(q3active.Participants{Root: cm, Safety: cm.SafetyModule(), Shard: rt.Trust(nil), Authority: rt.Trust(nil)}); err != nil {
 		return fmt.Errorf("q3 runtime: %w", err)
 	}
 	if err := rt.Recover(ctx); err != nil {
-		return fmt.Errorf("q3 runtime recovery: %w", err)
+		return fmt.Errorf("q3 runtime recovery: %w", storedPackageAdvice(err, journal))
 	}
 	return nil
+}
+
+// storedPackageAdvice adds to the refusal of a stored activation package the file it is in and where the handbook says what to do: that depends on the
+// role and on where the node's signing key is. Every other error stays as it is.
+func storedPackageAdvice(err error, journal string) error {
+	if !errors.Is(err, q3active.ErrStoredRefused) {
+		return err
+	}
+	return fmt.Errorf("%w. The package is in %s and the node does not start with it. Keep the data directory and see \"Refused activation package\" in docs/operations/validator-handbook.md", err, journal)
 }
 
 // q3BundleProvider serves the activation bundle of a successor epoch from this node's own committed old tip, or as the journal staged it.

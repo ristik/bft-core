@@ -109,6 +109,10 @@ type Runtime struct {
 // ErrNotAttached is returned when an activation or recovery is asked before the participants were attached.
 var ErrNotAttached = errors.New("q3active: participants are not attached")
 
+// ErrStoredRefused is the recovery's refusal of a package that is in the install journal and that the root sink does not accept (RootChecker). The
+// package is not replaced: the epoch change it belongs to is certified, so the process must not go on as if it had not happened.
+var ErrStoredRefused = errors.New("q3active: the stored activation package is refused")
+
 // New opens the journal, then rebuilds the verified history from the genesis and every staged bundle, each
 // authenticated in turn. A staged bundle the history does not authenticate refuses the start. After Attach, Recover must run
 // before anything is admitted: until then no activated epoch is usable.
@@ -455,11 +459,16 @@ func (r *Runtime) admitBundle(b Bundle, next func(claim q3format.Claim, raw []by
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	claim := env.Links[len(env.Links)-1].Claim
-	// the fence of the checkpoint the bundle carries, after its authentication and before the journal stages (or retains) anything
-	if f, ok := r.parts.Load().Root.(RootFencer); ok {
+	// a root sink that can check a bundle does so before the journal stages (or retains) anything: a staged bundle is what every restart installs
+	root := r.parts.Load().Root
+	_, checks := root.(RootChecker)
+	f, fences := root.(RootFencer)
+	if checks || fences {
 		if err := r.Authenticate(b); err != nil {
 			return err
 		}
+	}
+	if fences { // the fence of the checkpoint the bundle carries, after its authentication
 		if err := f.FenceEpoch(claim.Epoch, b.Snapshot); err != nil {
 			return err
 		}
@@ -628,6 +637,14 @@ func (c *rootComponent) Install(_ context.Context, a q3install.Activation) error
 		return err
 	}
 	_, err = p.Root.InstallVerifiedEpoch(e, proof, b.Snapshot, b.Candidate)
+	return refusal(p.Root, err, e, proof, b)
+}
+
+// refusal names a failed install or restore of a package the root sink's own check refuses (ErrStoredRefused). Any other failure stays as it is.
+func refusal(root RootSink, err error, e q3format.Entry, proof handoff.OldCommitProof, b Bundle) error {
+	if checker, ok := root.(RootChecker); err != nil && ok && checker.CheckVerifiedEpoch(e, proof, b.Snapshot, b.Candidate) != nil {
+		return fmt.Errorf("%w: epoch %d: %w", ErrStoredRefused, e.Epoch(), err)
+	}
 	return err
 }
 
@@ -645,7 +662,7 @@ func (c *rootComponent) Restore(_ context.Context, a q3install.Activation) error
 	if err != nil {
 		return err
 	}
-	return restorer.RestoreVerifiedEpoch(e, proof, b.Snapshot, b.Candidate)
+	return refusal(p.Root, restorer.RestoreVerifiedEpoch(e, proof, b.Snapshot, b.Candidate), e, proof, b)
 }
 
 func (c *rootComponent) Verify(_ context.Context, a q3install.Activation) error {
