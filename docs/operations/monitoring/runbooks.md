@@ -199,7 +199,7 @@ Severity: warning.
 
 **Confirm.** `unicity_disk_free_ratio` by `volume`; `df -h` on the host; `event=node.disk.low`.
 
-**Fix.** Free space: rotate or delete old logs and evidence, prune the archive within its policy, grow the volume. Do NOT delete node databases, the safety store or `vr-member.json`.
+**Fix.** Rotate old logs or grow the volume. Prune only through the supported archive and evidence policies. Preserve actionable original evidence, signer decisions, node databases, the safety store and `vr-member.json`.
 
 **Escalate when.** Escalate when you cannot free space within a day, or the ratio falls below 3 percent (UnicityDiskCritical).
 
@@ -214,6 +214,26 @@ Severity: critical.
 **Fix.** Free space now (logs first). If a node already refused to sign because it could not store its vote, restart it after freeing space; it re-sends what it persisted.
 
 **Escalate when.** Escalate immediately if space cannot be freed in minutes.
+
+## UnicityRootObservationBacklog
+
+Severity: warning.
+
+**What it means.** For two minutes the oldest unacknowledged registry observation has been more than five minutes old.
+
+**Confirm.** Check the root logs for observer retries and check the private execution proof source at the block hash the root is requesting.
+
+**Fix.** Restore access to the matching archived execution state and let the observer drain its durable queue in order. Preserve the queue on restart.
+
+## UnicityArchiveReplicasUnverified
+
+Severity: warning.
+
+**What it means.** At least one configured replica has lacked a successful publication read-back since startup or failed its latest check for five minutes.
+
+**Confirm.** Check the shard's operator status for the replica ID and transfer error. Check the prune frontier and the replica's archive logs and disk space. Two verified copies of the exact record are required for pruning.
+
+**Fix.** Restore replica connectivity or archive storage and watch read-backs recover. If coverage stops, grow the journal volume before its limits are reached and preserve the verified copies while repairing replicas.
 
 ## UnicityAuthorityFaulted
 

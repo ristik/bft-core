@@ -162,6 +162,24 @@ groups:
           summary: 'Less than 3 percent of the disk is free, or it cannot be read.'
           description: 'Volume {{ $labels.volume }} of {{ $labels.job }} on validator {{ $labels.validator }} is nearly full: the node will fail to write its state.'
           runbook: docs/operations/monitoring/runbooks.md#unicitydiskcritical
+      - alert: UnicityRootObservationBacklog
+        expr: unicity_root_observation_backlog_age_seconds > 300
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'A registry observation has waited more than five minutes.'
+          description: 'The oldest unacknowledged observation on validator {{ $labels.validator }} is {{ $value | humanizeDuration }} old.'
+          runbook: docs/operations/monitoring/runbooks.md#unicityrootobservationbacklog
+      - alert: UnicityArchiveReplicasUnverified
+        expr: unicity_archive_unverified_replicas > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Some archive replicas lack a verified publication read-back.'
+          description: 'Validator {{ $labels.validator }} has {{ $value }} configured replicas without a successful recent publication check.'
+          runbook: docs/operations/monitoring/runbooks.md#unicityarchivereplicasunverified
       - alert: UnicityAuthorityFaulted
         expr: unicity_authority_faulted == 1 or unicity_authority_key_lost == 1
         for: 0m

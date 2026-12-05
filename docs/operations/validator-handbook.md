@@ -852,6 +852,10 @@ If PoS registration already committed, keep the authority running. While it runs
 
 ### Recover from an archive gap above the catch-up limit
 
+**Outage target.** At the mainnet planning cadence of 0.1 finalized EVM blocks per second, plan for a voting validator to rejoin from its existing data after up to 28 days offline (241,920 missed finalized blocks), with continuous verified archive coverage and the needed activation proofs. One catch-up plan can walk at most 262,144 blocks, about 30.34 days at that cadence. The difference is margin for new blocks finalized during recovery. Use the actual finalized height gap, especially on faster testnets. Keep enough overlapping verified snapshots and certified archive history to cover this window independently of the epoch boundary.
+
+Beyond that target, check the actual gap and available verified history before restarting. If it exceeds the catch-up limit, use a verified restore.
+
 For a voting validator, stop the old shard process and preserve its signing authority and durable signing state. Run `ubft shard-node restore` with full archive replay from genesis into fresh BFT and execution paths. Use a current UC/TR and trust BodyID from the approved pin process. Keep signing fenced until verified replay and the normal readiness checks have succeeded. If the archive or independent pin is unavailable, keep the shard fenced. If the authority is lost, follow the authority-loss procedure before resuming signing. [Full archive restore](../single-epoch-archive-restore.md) · [Approved restore pins](bootstrap-trust-pin.md) · [Authority loss](#authority-loss)
 
 A follow-only node can use a recent verified snapshot when the deployed release supports it. A shard started from a certified checkpoint stays follow-only. [Sync from a seed](sync-seed.md)

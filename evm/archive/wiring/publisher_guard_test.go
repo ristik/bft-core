@@ -191,11 +191,15 @@ func TestPublisherTwoOfThreeAcknowledgesWithOneReplicaDown(t *testing.T) {
 	p := &Publisher{Journal: f.store, Context: f.context, JournalLimits: f.limits, Archive: local, Subject: f.subject, Host: sender, Replicas: ids, Limits: DefaultLimits(), ack: make(map[[32]byte]ackSet)}
 	require.NoError(t, p.Validate())
 	ctx := context.Background()
+	require.Zero(t, p.UnverifiedReplicas(), "no certified work seen yet")
+	require.NoError(t, p.pass(ctx))
+	require.Equal(t, 3, p.UnverifiedReplicas(), "a local record proves no remote copy")
 	require.NoError(t, p.replicaPass(ctx, 0))
 	require.Error(t, p.replicaPass(ctx, 1))
 	require.NoError(t, p.replicaPass(ctx, 2))
 	require.NoError(t, p.pass(ctx))
 	require.Equal(t, Status{Acknowledged: int64(len(f.entries))}, p.Snapshot(), "two verified copies are enough")
+	require.Equal(t, 1, p.UnverifiedReplicas(), "the third replica is still unverified")
 	for hash, set := range p.ack {
 		require.Equal(t, ackSet(0b101), set, "block %x", hash)
 	}
@@ -218,6 +222,10 @@ func TestPublisherTwoOfThreeAcknowledgesWithOneReplicaDown(t *testing.T) {
 	require.NoError(t, p.replicaPass(ctx, 2))
 	require.NoError(t, p.pass(ctx))
 	require.Equal(t, Status{Lagging: int64(len(f.entries))}, p.Snapshot())
+	p.setReplicaError(0, "disconnected")
+	require.Equal(t, 2, p.UnverifiedReplicas(), "a prior success does not hide a later failure")
+	p.switchReplicas([]peer.ID{ids[2], ids[0]})
+	require.Equal(t, 1, p.UnverifiedReplicas(), "only replicas in the current policy are counted")
 }
 
 func TestPublisherRefusesAnInvalidReplicaSet(t *testing.T) {

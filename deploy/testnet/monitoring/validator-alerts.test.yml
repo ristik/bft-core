@@ -788,3 +788,46 @@ tests:
       - eval_time: 2m30s
         alertname: UnicityAuthoritySigningStalled
         exp_alerts: []
+  - interval: 15s
+    input_series:
+      - series: 'unicity_root_observation_backlog_age_seconds{job="root",instance="a",validator="1"}'
+        values: '300x12 360x9'
+      - series: 'unicity_archive_unverified_replicas{job="shard",instance="b",validator="2"}'
+        values: '0x12 1x21'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: UnicityRootObservationBacklog
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: UnicityRootObservationBacklog
+        exp_alerts: []
+      - eval_time: 5m15s
+        alertname: UnicityRootObservationBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: root
+              instance: a
+              validator: '1'
+            exp_annotations:
+              summary: 'A registry observation has waited more than five minutes.'
+              description: 'The oldest unacknowledged observation on validator 1 is 6m 0s old.'
+              runbook: docs/operations/monitoring/runbooks.md#unicityrootobservationbacklog
+      - eval_time: 3m
+        alertname: UnicityArchiveReplicasUnverified
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: UnicityArchiveReplicasUnverified
+        exp_alerts: []
+      - eval_time: 8m15s
+        alertname: UnicityArchiveReplicasUnverified
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: shard
+              instance: b
+              validator: '2'
+            exp_annotations:
+              summary: 'Some archive replicas lack a verified publication read-back.'
+              description: 'Validator 2 has 1 configured replicas without a successful recent publication check.'
+              runbook: docs/operations/monitoring/runbooks.md#unicityarchivereplicasunverified

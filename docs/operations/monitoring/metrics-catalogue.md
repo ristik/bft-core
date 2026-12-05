@@ -33,9 +33,10 @@ Labels `instance`, `job` and `validator` come from Prometheus' scrape configurat
 | `unicity_root_handoff_commit_expiry_round` | gauge | | first root round at which the committed head's endorsed handoff must be aborted (Freeze round + N + 1); 0 when the committed head has no open opted-in endorsed attempt; compare with `unicity_root_round`; also in the q3 status `Handoff` |
 | `unicity_root_round_timeouts_total` | counter | | rounds in which the local round timer fired, counted once per round; a follower root times out every round |
 | `unicity_root_records_projected` | gauge | | records the committed root chain has projected (the root target of the catch-up counters); absent while the record store cannot be read |
+| `unicity_root_observation_backlog_age_seconds` | gauge | | age of the oldest durable VR observation awaiting acknowledgement; 0 for an empty queue, NaN on a read error |
 | `unicity_peers_connected` | gauge | `network` | connected peers of the network (`root`, `shard`), this node excluded |
 | `unicity_peers_expected` | gauge | `network` | peers the node should be connected to (the committee, the shard's validators) |
-| `unicity_disk_free_bytes` | gauge | `volume` | bytes available on the volume's filesystem: `home` (the node's home) from the nodes, any `--disk-path name=path` (for example `ureth`, the execution client's data directory) from the VR exporter |
+| `unicity_disk_free_bytes` | gauge | `volume` | bytes available on the volume's filesystem. Nodes report `home` and configured store paths (`root_db`, `evidence`, `execution_journal`, `archive`). The VR exporter reports each `--disk-path name=path`, including an independently mounted execution datadir. |
 | `unicity_disk_total_bytes` | gauge | `volume` | filesystem size |
 | `unicity_disk_free_ratio` | gauge | `volume` | free fraction, 0..1; the node logs `node.disk.low` below 0.10 |
 | `unicity_disk_stat_error` | gauge | `volume` | 1 when the filesystem could not be read |
@@ -64,6 +65,7 @@ exporter namespace). The alert pack watches both.
 | `unicity_evm_unfinalized_blocks` | gauge | | head minus finalized |
 | `unicity_evm_head_stuck_seconds` | gauge | | seconds the head has not advanced (seen at scrapes) |
 | `unicity_evm_unreachable` | gauge | | 1 when the execution client's head could not be read |
+| `unicity_archive_unverified_replicas` | gauge | | current archive replicas lacking a verified publication read-back since startup or whose latest attempt failed. Zero before there is certified history to publish. The frontier verifies coverage independently. |
 
 The node-level metrics of the root (`unicity_peers_*`, `unicity_disk_*`, `unicity_build_info`) are registered by the shard node
 as well (`network="shard"` for the peers: the validators of the installed assignment).

@@ -1950,6 +1950,9 @@ func shardNodeRun(ctx context.Context, flags *shardNodeRunFlags, changed func(st
 				_ = metrics.Close()
 				return e
 			}
+			monitoring.New(flags.observe.PrometheusRegisterer()).GaugeFunc("unicity_archive_unverified_replicas",
+				"Configured replicas with no verified publication read-back since startup or a failed latest publication attempt.",
+				func() float64 { return float64(publisher.UnverifiedReplicas()) })
 			archiveCtx, cancelArchive := context.WithCancel(ctx)
 			archiveDone := make(chan struct{})
 			go func() { defer close(archiveDone); _ = publisher.Run(archiveCtx) }()

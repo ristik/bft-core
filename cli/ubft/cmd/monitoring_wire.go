@@ -3,11 +3,13 @@ package cmd
 import (
 	"context"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/unicitynetwork/bft-core/core/network"
+	"github.com/unicitynetwork/bft-core/core/rootchain/consensus/storage"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
 	"github.com/unicitynetwork/bft-core/monitoring"
 )
@@ -21,14 +23,38 @@ const (
 
 // registerRootMonitoring registers the root node's node-level unicity_* metrics and starts the peers watcher. The consensus manager
 // registered its own (round, epoch, lag, votes, proposals). Without --metrics prometheus the registry is empty and nothing is read.
-func registerRootMonitoring(ctx context.Context, flags *rootNodeRunFlags, log *slog.Logger, host *network.Peer, cm interface{ Validators() peer.IDSlice }) {
+func registerRootMonitoring(ctx context.Context, flags *rootNodeRunFlags, log *slog.Logger, host *network.Peer,
+	cm interface{ Validators() peer.IDSlice }, store storage.BoltDB) {
 	mon := monitoring.New(flags.observe.PrometheusRegisterer())
 	monitoring.RegisterBuildInfo(mon, "root")
 	if flags.baseFlags != nil {
-		monitoring.RegisterDisk(mon, log, monitoring.Volume{Name: "home", Path: flags.HomeDir})
+		volumes := []monitoring.Volume{{Name: "home", Path: flags.HomeDir}}
+		if flags.RootDBFile != "" {
+			volumes = append(volumes, monitoring.Volume{Name: "root_db", Path: flags.PathWithDefault(flags.RootDBFile, rootDBFileName)})
+		}
+		if flags.EvidenceJournalFile != "" {
+			volumes = append(volumes, monitoring.Volume{Name: "evidence", Path: flags.EvidenceJournalFile})
+		}
+		monitoring.RegisterDisk(mon, log, volumes...)
+	}
+	if flags.VRDeploymentFile != "" {
+		registerRootObservationMonitoring(mon, store)
 	}
 	peers := monitoring.RegisterPeers(mon, log, host.Network(), host.ID(), monitoring.PeerSet{Network: "root", Expected: func() []peer.ID { return cm.Validators() }})
 	go peers.Watch(ctx, peersWatchEvery, peersWatchGrace)
+}
+
+func registerRootObservationMonitoring(mon *monitoring.Registry, store storage.BoltDB) {
+	mon.GaugeFunc("unicity_root_observation_backlog_age_seconds", "Age of the oldest unacknowledged registry observation, or zero when the durable queue is empty.", func() float64 {
+		entries, _, err := store.PendingObservations(1)
+		if err != nil {
+			return math.NaN()
+		}
+		if len(entries) == 0 {
+			return 0
+		}
+		return max(0, time.Since(time.Unix(int64(entries[0].RootUCTime), 0)).Seconds())
+	})
 }
 
 // registerShardMonitoring registers the shard node's unicity_* metrics: its health snapshot, the execution client's head, the disk of its
@@ -39,7 +65,14 @@ func registerShardMonitoring(ctx context.Context, flags *shardNodeRunFlags, log 
 	monitoring.RegisterBuildInfo(mon, "shard")
 	shardnode.RegisterUnicityMetrics(mon, node.Health(), exec)
 	if flags.baseFlags != nil {
-		monitoring.RegisterDisk(mon, log, monitoring.Volume{Name: "home", Path: flags.HomeDir})
+		volumes := []monitoring.Volume{{Name: "home", Path: flags.HomeDir}}
+		if flags.ExecutionJournal != "" {
+			volumes = append(volumes, monitoring.Volume{Name: "execution_journal", Path: flags.ExecutionJournal})
+		}
+		if flags.ArchiveStore != "" {
+			volumes = append(volumes, monitoring.Volume{Name: "archive", Path: flags.ArchiveStore})
+		}
+		monitoring.RegisterDisk(mon, log, volumes...)
 	}
 	sets := []monitoring.PeerSet{}
 	if shardPeers != nil {
