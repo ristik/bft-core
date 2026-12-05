@@ -3,6 +3,7 @@ package storage
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"math"
 	"testing"
 
@@ -190,13 +191,15 @@ func TestExpiryAbortYieldsNoSuccessorEntry(t *testing.T) {
 	require.NoError(t, validateControl(committed))
 }
 
-// bft-core#1398 (astra r4, P1): before activation a Prepare's freeze lapse is integration's predicate bit for bit, uint64 wraparound
-// included. The Prepare selects the rule from the authenticated schedule of its parent, starting from a control with no deadline set; only
-// an attempt that selected it uses checked arithmetic, and the selection is carried in the authenticated control state through replay. The
-// activation round is exact under both (#1495), so no Prepare is accepted so near the maximum round that the two lapses would differ.
+// bft-core#1398 (astra r4, P1): before activation a Prepare's activation floor and its freeze lapse are integration's predicates bit for
+// bit, uint64 wraparound near the maximum round included (a certified handoff can start a successor at any round). The Prepare selects the
+// rule from the authenticated schedule of its parent, starting from a control with no deadline set; only an attempt that selected it uses
+// checked arithmetic, and the selection is carried in the authenticated control state through replay. It stays so on every chain before
+// protocol revision 4 (#1511 final review B1), whose Prepare has the exact activation round instead (TestPrepareActivationRoundIsFixedByBlockValidation).
 func TestLegacyPrepareArithmeticIsIntegrationsAtTheMaximumRound(t *testing.T) {
-	exactActivationRounds(t)
+	exactActivationRounds(t) // the package's tests run with the floor off (main_test.go); this one needs the real 32
 	// integration 6580e00bc, written out
+	legacyFloorRefuses := func(activation, ordered uint64) bool { return activation < ordered+PrepareActivationFloorRounds }
 	legacyLapsed := func(ordered, round uint64) bool { return round > ordered+PrepareFreezeLapseRounds }
 
 	vr := rootregistry.GenesisRootState(1, 4)
@@ -228,10 +231,11 @@ func TestLegacyPrepareArithmeticIsIntegrationsAtTheMaximumRound(t *testing.T) {
 					continue // past the maximum round: below the ordered round, refused alike by both
 				}
 				got, err := prepareAt(epoch, p, a)
-				// the activation round is the one the ordered round determines, whichever rule governs the expiry
-				require.Equal(t, p <= max-PrepareActivationFloorRounds && d == PrepareActivationFloorRounds, err == nil, "P=%d A=%d: %v", p, a, err)
-				if err != nil {
-					require.ErrorIs(t, err, ErrActivationRound)
+				if before {
+					// before activation: exactly integration's decision
+					require.Equal(t, legacyFloorRefuses(a, p), errors.Is(err, ErrPrepareActivationFloor), "before activation: P=%d A=%d", p, a)
+				} else {
+					require.Equal(t, a-p < PrepareActivationFloorRounds, errors.Is(err, ErrPrepareActivationFloor), "after activation (checked): P=%d A=%d", p, a)
 				}
 				if err != nil {
 					continue
@@ -264,12 +268,12 @@ func TestLegacyPrepareArithmeticIsIntegrationsAtTheMaximumRound(t *testing.T) {
 			}
 		}
 	}
-	// no Prepare is ordered so near the maximum round that its activation round would wrap
+	// the wraparound cases themselves: integration accepts a Prepare one round before its activation near the top and lapses it at once
 	p := max - 10
-	for _, epoch := range []uint64{1, 2} {
-		_, err = prepareAt(epoch, p, p+1)
-		require.ErrorIs(t, err, ErrActivationRound)
-		_, err = prepareAt(epoch, p, p+PrepareActivationFloorRounds) // wraps
-		require.ErrorIs(t, err, ErrActivationRound)
-	}
+	legacy, err := prepareAt(1, p, p+1)
+	require.NoError(t, err, "before activation, as integration: P+32 wraps")
+	legacy.FrozenParent = frozen
+	require.True(t, PrepareLapsed(legacy, p+1), "before activation, as integration: P+24 wraps")
+	_, err = prepareAt(2, p, p+1)
+	require.ErrorIs(t, err, ErrPrepareActivationFloor, "after activation the floor is checked")
 }

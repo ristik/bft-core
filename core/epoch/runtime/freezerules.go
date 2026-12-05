@@ -40,20 +40,23 @@ func (r FreezeRules) VerifyBody(raw []byte) (storage.V3Body, error) {
 	if err != nil {
 		return storage.V3Body{}, errors.Join(ErrFreeze, err)
 	}
-	// Checked here, before the body is endorsed or ordered: a committed epoch change cannot be aborted, and no root installs an epoch of
-	// another tuple than its history's.
-	if b.Config != r.Config {
-		return storage.V3Body{}, fmt.Errorf("%w: the body's protocol tuple (revision %d) is not this chain's (revision %d)", ErrFreeze, b.Config.Revision, r.Config.Revision)
-	}
-	if len(b.StateSummary) != 32 { // the history and the trust base entry of the epoch carry it as a hash
-		return storage.V3Body{}, fmt.Errorf("%w: state summary of %d bytes", ErrFreeze, len(b.StateSummary))
-	}
 	members := make([]trust.RootMember, len(b.Members))
 	for i, m := range b.Members {
 		members[i] = trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight}
 	}
-	if err := trust.CheckNodeIDs(members, nil); err != nil {
-		return storage.V3Body{}, errors.Join(ErrFreeze, err)
+	// Checked here, before the body is endorsed or ordered, on a chain of protocol revision 4: a committed epoch change cannot be aborted, and
+	// no root installs an epoch of another tuple than its history's, a summary that is no hash or a node ID that is no canonical peer ID. A
+	// chain of an older tuple keeps the checks its binaries have always applied at Freeze (#1511 final review B1).
+	if r.Derived() {
+		if b.Config != r.Config {
+			return storage.V3Body{}, fmt.Errorf("%w: the body's protocol tuple (revision %d) is not this chain's (revision %d)", ErrFreeze, b.Config.Revision, r.Config.Revision)
+		}
+		if len(b.StateSummary) != 32 { // the history and the trust base entry of the epoch carry it as a hash
+			return storage.V3Body{}, fmt.Errorf("%w: state summary of %d bytes", ErrFreeze, len(b.StateSummary))
+		}
+		if err := trust.CheckNodeIDs(members, nil); err != nil {
+			return storage.V3Body{}, errors.Join(ErrFreeze, err)
+		}
 	}
 	operator, err := handoffstate.D4OperatorCandidateDigest(b.Members)
 	if err != nil {

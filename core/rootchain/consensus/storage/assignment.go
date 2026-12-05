@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffmodel "github.com/unicitynetwork/bft-core/core/handoff/model"
@@ -409,6 +410,9 @@ type retainedBody struct {
 	epoch, earliest  uint64
 	changeRecordHash []byte
 	mode             weightvalidation.Mode
+	// derived says the body carries a tuple of protocol revision 4, which every body of its chain does (q3format.History): the rules of
+	// that revision apply to what it installs.
+	derived bool
 }
 
 const retainedV3Domain = "UNICITY_TRUSTBASE_V3"
@@ -432,7 +436,12 @@ func decodeRetainedBody(raw []byte) (retainedBody, error) {
 				return retainedBody{}, ErrHandoffRecord
 			}
 			id := sha256.Sum256(raw)
-			return retainedBody{id: id[:], epoch: epoch, earliest: earliest, changeRecordHash: crh, mode: weightvalidation.ModeWeighted}, nil
+			var revision uint64
+			if config, ok := fields[9].([]any); ok && len(config) != 0 {
+				revision, _ = config[0].(uint64)
+			}
+			return retainedBody{id: id[:], epoch: epoch, earliest: earliest, changeRecordHash: crh, mode: weightvalidation.ModeWeighted,
+				derived: revision == q3format.ConfigRevisionDerived}, nil
 		}
 	}
 	body, err := DecodeHandoffBody(raw)

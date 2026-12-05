@@ -1392,14 +1392,21 @@ func TestLapsedPrepareIsReportedOnceAsAnOutcome(t *testing.T) {
 	require.Equal(t, 1, count(), "a Freeze that came in time is no lapse")
 }
 
-// The Prepare's activation round is a block-validation rule, not its leader's choice.
+// The Prepare's activation round is a block-validation rule, not its leader's choice (protocol revision 4; an older chain keeps its floor).
 func TestPrepareActivationRoundIsFixedByBlockValidation(t *testing.T) {
 	exactActivationRounds(t)
 	zero := make([]byte, 32)
 	body := bytes.Repeat([]byte{1}, 32)
 	const round = uint64(3)
+	var prepareOn func(t *testing.T, derived bool, activation uint64) error
 	prepareWith := func(t *testing.T, activation uint64) error {
+		return prepareOn(t, true, activation)
+	}
+	prepareOn = func(t *testing.T, derived bool, activation uint64) error {
 		s := profileStore(t)
+		if derived {
+			s.handoffAuth = derivedAuthority{s.handoffAuth}
+		}
 		installTestFrozenShard(t, s, bytes.Repeat([]byte{0x40}, 32))
 		addProfileBlock(t, s, 2, nil)
 		rec := (handoffstate.OrderedHandoffRecord{Network: 5, Epoch: 1, OrderedRound: round, PredecessorBodyID: zero, FrozenID: zero,
@@ -1411,14 +1418,25 @@ func TestPrepareActivationRoundIsFixedByBlockValidation(t *testing.T) {
 			Qc:      &rctypes.QuorumCert{VoteInfo: &rctypes.RoundInfo{RoundNumber: round - 1, Epoch: 1, CurrentRootHash: parent.RootHash}}}, nil)
 		return err
 	}
-	require.NoError(t, prepareWith(t, round+PrepareActivationFloorRounds))
+	// the exact round passes the rule and goes on to the successor check, which this record without a companion fails
+	err := prepareWith(t, round+PrepareActivationFloorRounds)
+	require.ErrorIs(t, err, ErrPrepareSuccessor)
+	require.NotErrorIs(t, err, ErrActivationRound)
 	for _, activation := range []uint64{0, round, round + 8, round + PrepareActivationFloorRounds - 1, round + PrepareActivationFloorRounds + 1, 1 << 62, math.MaxUint64} {
 		require.ErrorIs(t, prepareWith(t, activation), ErrActivationRound, "activation %d", activation)
 	}
+	// an older chain: the floor, and any later round
+	for _, activation := range []uint64{round + PrepareActivationFloorRounds, round + PrepareActivationFloorRounds + 1, 1 << 62, math.MaxUint64} {
+		require.NoError(t, prepareOn(t, false, activation), "activation %d", activation)
+	}
+	for _, activation := range []uint64{round, round + 8, round + PrepareActivationFloorRounds - 1} {
+		require.ErrorIs(t, prepareOn(t, false, activation), ErrPrepareActivationFloor, "activation %d", activation)
+	}
 }
 
-// A whole attempt with the production activation rounds: every block is stored, a restart loads it, and another root that executes the same
-// blocks gets the same roots, while it refuses the same block with another activation round.
+// A whole attempt with the production activation rounds on a chain before protocol revision 4: every block is stored, a restart loads it, and
+// another root that executes the same blocks gets the same roots, while it refuses the same block with an activation round that chain's rules
+// refuse (the floor of the Prepare, the Prepare's at the Freeze, not before it at the Commit).
 func TestHandoffWithExactActivationRoundsRestartsAndReplays(t *testing.T) {
 	exactActivationRounds(t)
 	zero := make([]byte, 32)
@@ -1456,7 +1474,8 @@ func TestHandoffWithExactActivationRoundsRestartsAndReplays(t *testing.T) {
 		require.Equal(t, want.RootHash, loaded.RootHash)
 		require.Equal(t, want.ShardState.Control, loaded.ShardState.Control)
 
-		for _, other := range []uint64{activation - 1, activation + 1, math.MaxUint64} {
+		refused := map[string][]uint64{"prepare": {activation - 1, 2}, "freeze": {activation - 1, activation + 1, math.MaxUint64}, "commit": {activation - 1, 2}}
+		for _, other := range refused[kind] {
 			_, err = replayed.Add(block(replayed, round, kind, other), nil)
 			require.ErrorIs(t, err, ErrHandoffRecord, "%s with activation round %d", kind, other)
 		}

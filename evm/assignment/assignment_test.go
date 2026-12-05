@@ -360,22 +360,32 @@ func TestCandidateRoundTripAndCanonical(t *testing.T) {
 	}
 }
 
-// A candidate that is correct in everything else is refused when a root member or an EVM validator has a node ID that no node can install.
+// On a chain of protocol revision 4, a candidate that is correct in everything else is refused when a root member or an EVM validator has a node
+// ID that no node can install. A chain of an older tuple keeps its rule (#1511 final review B1).
 func TestCandidateNodeIDsAreCanonicalPeerIDs(t *testing.T) {
-	verify := func(f fixture) error {
+	verify := func(f fixture, derived bool) error {
 		c, err := f.candidateErr(t)
 		if err != nil {
 			return err
 		}
 		raw, err := c.Encode()
 		require.NoError(t, err)
-		_, _, err = assignment.Verify(raw, f.verifyCtx(c))
+		ctx := f.verifyCtx(c)
+		ctx.Derived = derived
+		_, _, err = assignment.Verify(raw, ctx)
 		return err
 	}
-	require.NoError(t, verify(newFixture(t)))
-	// both texts sort last, as the fixture's do
-	require.ErrorIs(t, verify(newFixtureWith(t, "n1", nodeid.Named("g"))), epochtrust.ErrNodeID)
-	require.ErrorIs(t, verify(newFixtureWith(t, nodeid.Named("r4"), "n1")), epochtrust.ErrNodeID)
+	for _, derived := range []bool{true, false} {
+		require.NoError(t, verify(newFixture(t), derived))
+		// both texts sort last, as the fixture's do
+		for _, f := range []fixture{newFixtureWith(t, "n1", nodeid.Named("g")), newFixtureWith(t, nodeid.Named("r4"), "n1")} {
+			if derived {
+				require.ErrorIs(t, verify(f, derived), epochtrust.ErrNodeID)
+			} else {
+				require.NoError(t, verify(f, derived))
+			}
+		}
+	}
 }
 func TestCandidateVerifyContextIsolatedMutations(t *testing.T) {
 	f := newFixture(t)
@@ -514,7 +524,7 @@ func TestCandidateVerifyContextIsolatedMutations(t *testing.T) {
 	})
 }
 
-// A coupled chain has the registry, which imports at most 16 members; any other chain has only the native bound.
+// A coupled chain has the registry, which imports at most 16 members; any other chain has only the native bound. Revision 4 holds it at the Freeze.
 func TestACoupledChainHoldsTheRegistrysMemberCeiling(t *testing.T) {
 	for _, coupled := range []bool{true, false} {
 		current, _ := currentPDR(t)
@@ -532,7 +542,9 @@ func TestACoupledChainHoldsTheRegistrysMemberCeiling(t *testing.T) {
 		for _, n := range []int{assignment.B1MaxValidators, assignment.B1MaxValidators + 1} {
 			succ, err := epochtrust.NewSuccessor(current, infos[:n])
 			require.NoError(t, err)
-			err = assignment.VerifyInstalled(assignment.Candidate{RootMembers: root[:n], OldShardEpoch: current.Epoch, OldActiveHash: old[:]}, succ, current, nil)
+			c := assignment.Candidate{RootMembers: root[:n], OldShardEpoch: current.Epoch, OldActiveHash: old[:]}
+			require.NoError(t, assignment.VerifyInstalled(c, succ, current, nil))
+			err = assignment.CheckMemberCeiling(c, current)
 			if coupled && n > assignment.B1MaxValidators {
 				require.ErrorIs(t, err, assignment.ErrMemberCeiling)
 				continue

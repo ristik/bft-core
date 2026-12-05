@@ -148,7 +148,8 @@ func (p *Intents) derive(q storage.VRIntentQuery, fetch bool) (Derived, bool, er
 		return none, false, fmt.Errorf("%w: predecessor", ErrUnavailable)
 	}
 	rc := vrhandoff.RootContext{Deployment: p.Deployment, Genesis: cfg.Genesis, RootEpoch: q.Epoch, Predecessor: [32]byte(predecessor),
-		Attempt: b.Attempt, AttemptOpenRound: state.AttemptOpenRound, Installed: facts.Installed, Lifecycle: facts.Lifecycle, Fold: facts.Fold}
+		Attempt: b.Attempt, AttemptOpenRound: state.AttemptOpenRound, Installed: facts.Installed, Lifecycle: facts.Lifecycle, Fold: facts.Fold,
+		Derived: cfg.Derived()}
 	in, d, err := vrhandoff.NewIntent(rc, src.Source, out)
 	if errors.Is(err, vrhandoff.ErrIntent) {
 		return none, false, nil

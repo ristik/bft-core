@@ -38,9 +38,14 @@ type PreparePlan struct {
 // ErrRecord reports a record the plan cannot make at this control state.
 var ErrRecord = errors.New("vrschedule: no handoff record for this control state")
 
-// PrepareRecord is the Prepare of the plan at round: its body's identity and the activation round every root requires at that round.
+// PrepareRecord is the Prepare of the plan at round: its body's identity and the activation round every root requires at that round, on a
+// chain of protocol revision 4. On a chain of an older tuple (the body carries the chain's tuple) it is the floor or the body's earliest
+// activation, whichever is later, as that chain's proposers have always made it (#1511 final review B1).
 func PrepareRecord(p PreparePlan, control *handoffstate.ControlState, round uint64) ([]byte, error) {
 	activation, ok := storage.PrepareActivationRound(round)
+	if ok && !p.Body.Config.Derived() {
+		activation = max(activation, p.Body.EarliestActivation)
+	}
 	if control == nil || !ok || p.Body.EarliestActivation > activation {
 		return nil, ErrRecord
 	}

@@ -224,9 +224,9 @@ func (a *v1HandoffAuthority) VerifyFreeze(r handoffstate.OrderedHandoffRecord, c
 	if weightedCompanion(proof.Version) {
 		return a.verifyFreezeV3(r, proof)
 	}
-	// A committee with the V3 rules orders V3 successors only, the genesis committee included: the verified history that installs the
-	// successor holds no V2 epoch.
-	if a.priorVersion == freezeV3Version || a.v3 != nil {
+	// A committee with the V3 rules orders V3 successors only; under protocol revision 4 the genesis committee too, as the verified history
+	// that installs the successor holds no V2 epoch. The genesis committee of an older chain keeps its V2 handoffs (#1511 final review B1).
+	if a.priorVersion == freezeV3Version || a.v3 != nil && a.v3.Derived() {
 		return nil, ErrHandoffRecord
 	}
 	body, err := decodeD3Body(proof.Body)
@@ -240,11 +240,8 @@ func (a *v1HandoffAuthority) VerifyFreeze(r handoffstate.OrderedHandoffRecord, c
 		return nil, ErrHandoffRecord
 	}
 	for _, member := range body.Members {
-		if member.Weight != 1 {
+		if member.Weight != 1 { // a V2 body is never of protocol revision 4, so its node IDs keep the older chains' rule
 			return nil, ErrHandoffRecord
-		}
-		if err := trust.CheckNodeID(member.NodeID); err != nil {
-			return nil, errors.Join(ErrHandoffRecord, err)
 		}
 	}
 	if proof.Version == 2 {

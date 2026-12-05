@@ -165,7 +165,8 @@ func (a *v1HandoffAuthority) verifySuccessorV3(r handoffstate.OrderedHandoffReco
 	exactRecovery := false
 	if len(proof.Preimage) != 0 {
 		ctx := assignment.BindingContext{Digest: proof.Candidate, ControlPartition: handoffstate.D4ControlPartition,
-			PoPContext: assignment.PoPContext{Network: r.Network, Attempt: r.Attempt}, Rules: weightvalidation.EVMRules(weightvalidation.ModeWeighted)}
+			PoPContext: assignment.PoPContext{Network: r.Network, Attempt: r.Attempt}, Rules: weightvalidation.EVMRules(weightvalidation.ModeWeighted),
+			Derived: a.v3.Derived()}
 		copy(ctx.Predecessor[:], r.PredecessorBodyID)
 		ctx.SuccessorRoot = append(ctx.SuccessorRoot, body.Members...)
 		cand, _, err := assignment.VerifyBinding(proof.Preimage, ctx)

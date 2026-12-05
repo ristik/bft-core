@@ -532,7 +532,8 @@ func TestFreezeAssignmentInstalledStateIsolatedMutations(t *testing.T) {
 }
 
 // The registry's member ceiling follows from the installed configuration, which every root has from the chain: no root has a setting for it (#1495).
-func TestAFreezeHoldsTheRegistrysMemberCeiling(t *testing.T) {
+// It is a rule of protocol revision 4, and a V2 Freeze, of an older chain, does not hold it.
+func TestAV2FreezeHoldsNoMemberCeiling(t *testing.T) {
 	admit := func(t *testing.T, members int, coupling string) error {
 		f := newAssignmentFixture(t)
 		f.current.PartitionParams[trust.CouplingParam] = coupling
@@ -554,10 +555,9 @@ func TestAFreezeHoldsTheRegistrysMemberCeiling(t *testing.T) {
 		require.Len(t, c.RootMembers, members)
 		return f.admit(t, f.build(t, c))
 	}
-	err := admit(t, assignment.B1MaxValidators+1, "true")
-	require.ErrorIs(t, err, ErrHandoffRecord)
-	require.ErrorIs(t, err, assignment.ErrMemberCeiling)
-	// the controls pass the ceiling and fail the next rule: a change from four members to so many is not continuous
+	// a V2 body is never of protocol revision 4, whose Freeze holds the ceiling (assignment.CheckMemberCeiling): an older chain keeps its rule,
+	// so all three pass the ceiling and fail the next rule, as a change from four members to so many is not continuous (#1511 final review B1)
+	require.ErrorIs(t, admit(t, assignment.B1MaxValidators+1, "true"), continuity.ErrMembership)
 	require.ErrorIs(t, admit(t, assignment.B1MaxValidators, "true"), continuity.ErrMembership)
 	require.ErrorIs(t, admit(t, assignment.B1MaxValidators+1, "false"), continuity.ErrMembership)
 }

@@ -88,7 +88,7 @@ func SuccessorRoster(b BodyV3, attempt uint64, digest [32]byte, preimage []byte)
 	}
 	ctx := assignment.BindingContext{Digest: digest[:], ControlPartition: handoffstate.D4ControlPartition,
 		PoPContext: assignment.PoPContext{Network: b.Network, Attempt: attempt, Predecessor: [32]byte(c.Predecessor)},
-		Rules:      weightvalidation.EVMRules(weightvalidation.ModeWeighted)}
+		Rules:      weightvalidation.EVMRules(weightvalidation.ModeWeighted), Derived: true} // the roster is of revision 4 only
 	for _, m := range b.Members {
 		ctx.SuccessorRoot = append(ctx.SuccessorRoot, trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
 	}

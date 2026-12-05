@@ -229,15 +229,23 @@ func TestAV3EpochsCommitteeOrdersV3SuccessorsOnly(t *testing.T) {
 
 // With the V3 rules on, the genesis committee orders V3 successors only, too (#1495): the Freeze of a V2 body is refused although the whole
 // quorum endorsed it, because the history that installs the successor holds no V2 epoch. Without the rules the same Freeze is admitted.
+// Under protocol revision 4 the genesis committee orders V3 successors only; on a chain of an older tuple it keeps its V2 handoffs (#1511 final
+// review B1).
 func TestAGenesisCommitteeWithTheV3RulesOrdersV3SuccessorsOnly(t *testing.T) {
-	f := newAuthorizedFixture(t)
-	freeze := f.record("freeze", 3, 0)
-	companion := f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"), nodeid.Named("old-d"))
-	_, err := f.store.VerifyFreezeCompanion(freeze, companion)
-	require.NoError(t, err, "control: a chain without the V3 rules")
-	require.NoError(t, f.store.EnableV3Freeze(&fakeV3{bodies: map[string]V3Body{}}))
-	_, err = f.store.VerifyFreezeCompanion(freeze, companion)
-	require.ErrorIs(t, err, ErrHandoffRecord)
+	for _, derived := range []bool{false, true} {
+		f := newAuthorizedFixture(t)
+		freeze := f.record("freeze", 3, 0)
+		companion := f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"), nodeid.Named("old-d"))
+		_, err := f.store.VerifyFreezeCompanion(freeze, companion)
+		require.NoError(t, err, "control: a chain without the V3 rules")
+		require.NoError(t, f.store.EnableV3Freeze(&fakeV3{bodies: map[string]V3Body{}, derived: derived}))
+		_, err = f.store.VerifyFreezeCompanion(freeze, companion)
+		if derived {
+			require.ErrorIs(t, err, ErrHandoffRecord)
+		} else {
+			require.NoError(t, err, "an older chain")
+		}
+	}
 }
 
 func TestV3FreezeCompanionIsCanonicalAndCarriesReceipts(t *testing.T) {

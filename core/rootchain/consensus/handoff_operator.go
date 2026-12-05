@@ -380,8 +380,8 @@ func (x *ConsensusManager) PlanHandoff(next *types.RootTrustBaseV1, proposal *as
 }
 
 func (x *ConsensusManager) opPlanHandoff(next *types.RootTrustBaseV1, proposal *assignment.Proposal) (abdrc.HandoffApprovalMsg, error) {
-	if x.q3 != nil {
-		return abdrc.HandoffApprovalMsg{}, ErrHandoffNeedsV3Plan // from the first handoff on, also out of the genesis epoch
+	if x.q3 != nil && x.blockStore().DerivedRules() {
+		return abdrc.HandoffApprovalMsg{}, ErrHandoffNeedsV3Plan // revision 4: from the first handoff on, also out of the genesis epoch
 	}
 	state, err := x.blockStore().GetState()
 	if err != nil {
@@ -793,6 +793,11 @@ func (x *ConsensusManager) buildAssignmentCandidateWith(rules trust.Rules, old, 
 	if err := assignment.VerifyInstalledWith(rules, candidate, succ, installed, oldRoot); err != nil {
 		return nil, none, errors.Join(ErrHandoffApproval, err)
 	}
+	if x.blockStore().DerivedRules() {
+		if err := assignment.CheckMemberCeiling(candidate, installed); err != nil {
+			return nil, none, errors.Join(ErrHandoffApproval, err)
+		}
+	}
 	if _, err := assignment.ValidateChanges(candidate.Changes, candidate.SourceRef, pop, handoffstate.D4ControlPartition); err != nil {
 		return nil, none, errors.Join(ErrHandoffApproval, err)
 	}
@@ -870,7 +875,8 @@ func (x *ConsensusManager) verifyApprovalAssignment(msg *abdrc.HandoffApprovalMs
 	if err != nil {
 		return assignment.Candidate{}, err
 	}
-	ctx := assignment.BindingContext{PoPContext: pop, Digest: msg.Candidate, ControlPartition: handoffstate.D4ControlPartition, Rules: body.assignmentRules()}
+	ctx := assignment.BindingContext{PoPContext: pop, Digest: msg.Candidate, ControlPartition: handoffstate.D4ControlPartition, Rules: body.assignmentRules(),
+		Derived: x.blockStore().DerivedRules()}
 	for _, m := range body.members {
 		ctx.SuccessorRoot = append(ctx.SuccessorRoot, trust.RootMember{NodeID: m.NodeID, Key: bytes.Clone(m.Key), Weight: m.Weight})
 	}
@@ -1137,6 +1143,11 @@ func (x *ConsensusManager) verifyEndorsedAssignmentInstalled(plan abdrc.HandoffA
 	}
 	if err := assignment.VerifyInstalledWith(rules, c, succ, installed, currentRoot); err != nil {
 		return errors.Join(ErrHandoffApproval, err)
+	}
+	if x.blockStore().DerivedRules() {
+		if err := assignment.CheckMemberCeiling(c, installed); err != nil {
+			return errors.Join(ErrHandoffApproval, err)
+		}
 	}
 	return nil
 }
@@ -1541,7 +1552,8 @@ func parentHasFrozenShard(parent *storage.ExecutedBlock, frozenParent []byte) bo
 }
 
 // prepareRecordFor is the Prepare record for the held intent at the given round. Its activation round is the one every root requires
-// (storage.PrepareActivationRound). A plan whose body may not activate by then is not ordered: its Freeze would be refused.
+// (storage.PrepareActivationRound) on a chain of protocol revision 4; a plan whose body may not activate by then is not ordered, as its Freeze
+// would be refused. A chain of an older tuple keeps its proposer: the floor or the plan's activation round, whichever is later.
 func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, control *handoffstate.ControlState, round uint64) ([][]byte, error) {
 	body, err := x.decodePlanBody(intent.Body)
 	if err != nil || body.epoch != control.Epoch+1 {
@@ -1552,6 +1564,9 @@ func (x *ConsensusManager) prepareRecordFor(intent abdrc.HandoffApprovalMsg, con
 		return nil, nil
 	}
 	activation, ok := storage.PrepareActivationRound(round)
+	if ok && !x.blockStore().DerivedRules() {
+		activation = max(activation, intent.ActivationRound) // an older chain's Prepare: at the floor or the plan's activation, as before (#1511 final review B1)
+	}
 	if !ok || body.earliest > activation {
 		level := slog.LevelDebug
 		if x.stallNotes.first("prepare", handoffStallKey{control.Epoch, intent.Attempt, fmt.Sprintf("%x", body.id)}) {

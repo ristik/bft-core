@@ -210,6 +210,10 @@ type BindingContext struct {
 	ControlPartition types.PartitionID
 	// Rules are the validator weight rules of the successor assignment; nil is UnitRules. Only a verified Q3 activation sets them.
 	Rules epochtrust.Rules
+	// Derived says the chain runs protocol revision 4: every node ID must be a canonical peer ID (#1498) and a coupled shard's root committee
+	// stays within the registry's ceiling (CheckMemberCeiling). A chain of an older tuple keeps the rules its binaries have always applied to
+	// what it ordered (#1511 final review B1).
+	Derived bool
 }
 
 func (b BindingContext) rules() epochtrust.Rules {
@@ -330,8 +334,10 @@ func VerifyCandidateBinding(c Candidate, v BindingContext) (*types.PartitionDesc
 	if err := ValidateAssignmentWith(v.rules(), succ); err != nil {
 		return nil, err
 	}
-	if err := epochtrust.CheckNodeIDs(c.RootMembers, succ); err != nil {
-		return nil, err
+	if v.Derived {
+		if err := epochtrust.CheckNodeIDs(c.RootMembers, succ); err != nil {
+			return nil, err
+		}
 	}
 	if err := epochtrust.ValidateCoupling(c.RootMembers, succ, c.Bindings); err != nil {
 		return nil, err
@@ -495,16 +501,20 @@ func swapsAuthorizedBindings(c Candidate) bool {
 	return false
 }
 
+// CheckMemberCeiling holds the registry's member ceiling over a candidate on a chain of protocol revision 4. Whether the ceiling applies is read
+// from the installed configuration, which the root state commits to, and not from a setting of the node: every root has the same answer for the
+// same block (#1495).
+func CheckMemberCeiling(c Candidate, current *types.PartitionDescriptionRecord) error {
+	if epochtrust.CouplingRequired(current) && len(c.RootMembers) > B1MaxValidators {
+		return fmt.Errorf("%w: %d members, the registry imports at most %d", ErrMemberCeiling, len(c.RootMembers), B1MaxValidators)
+	}
+	return nil
+}
+
 // VerifyInstalledWith is VerifyInstalled under the rules r.
-//
-// It also holds the registry's member ceiling. Whether the ceiling applies is read from the installed configuration, which the root state commits
-// to, and not from a setting of the node: every root has the same answer for the same block (#1495).
 func VerifyInstalledWith(r epochtrust.Rules, c Candidate, succ, current *types.PartitionDescriptionRecord, currentRoot []epochtrust.RootMember) error {
 	if err := ValidateSuccessorWith(r, current, succ); err != nil {
 		return err
-	}
-	if epochtrust.CouplingRequired(current) && len(c.RootMembers) > B1MaxValidators {
-		return fmt.Errorf("%w: %d members, the registry imports at most %d", ErrMemberCeiling, len(c.RootMembers), B1MaxValidators)
 	}
 	if currentRoot != nil && sameCommittee(c.RootMembers, currentRoot) {
 		if !sameValidators(succ.Validators, current.Validators) {
@@ -536,6 +546,11 @@ func Verify(data []byte, v VerifyContext) (Candidate, *types.PartitionDescriptio
 	}
 	if err := VerifyInstalledWith(v.rules(), c, succ, v.Current, v.CurrentRoot); err != nil {
 		return Candidate{}, nil, err
+	}
+	if v.Derived {
+		if err := CheckMemberCeiling(c, v.Current); err != nil {
+			return Candidate{}, nil, err
+		}
 	}
 	return c, succ, nil
 }

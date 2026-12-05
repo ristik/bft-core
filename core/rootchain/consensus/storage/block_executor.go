@@ -723,6 +723,11 @@ func verifySuccessorState(fc FreezeCompanion, si *ShardInfo, installed *types.Pa
 	if err := assignment.VerifyInstalledWith(freezeAssignmentRules(fc.Version), candidate, succ, installed, currentRoot); err != nil {
 		return errors.Join(ErrHandoffRecord, err)
 	}
+	if v3 != nil && v3.Derived() {
+		if err := assignment.CheckMemberCeiling(candidate, installed); err != nil {
+			return errors.Join(ErrHandoffRecord, err)
+		}
+	}
 	if err := verifyShardChanges(candidate, states, shardConfs); err != nil {
 		return errors.Join(ErrHandoffRecord, err)
 	}

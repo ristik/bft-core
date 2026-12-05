@@ -359,6 +359,9 @@ func (a *v1HandoffAuthority) vrInstallable(body, candidate []byte, attempt uint6
 	if a.v3 == nil {
 		return ErrFreezeV3Disabled
 	}
+	if !a.v3.Derived() { // a chain of an older tuple keeps the Freeze its binaries have always ordered (#1511 final review B1)
+		return nil
+	}
 	if _, err := a.v3.VerifyBody(body); err != nil {
 		return err
 	}
@@ -562,7 +565,8 @@ func vrH3Context(network, attempt uint64, predecessor []byte, body q3format.Body
 		successorRoot = append(successorRoot, trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight})
 	}
 	vc := assignment.VerifyContext{BindingContext: assignment.BindingContext{ControlPartition: handoffstate.D4ControlPartition, SuccessorRoot: successorRoot,
-		PoPContext: assignment.PoPContext{Network: network, Attempt: attempt}, Rules: weightvalidation.EVMRules(weightvalidation.ModeWeighted)},
+		PoPContext: assignment.PoPContext{Network: network, Attempt: attempt}, Rules: weightvalidation.EVMRules(weightvalidation.ModeWeighted),
+		Derived: body.Config.Derived()},
 		Current: installed, CurrentRoot: current}
 	copy(vc.Predecessor[:], predecessor)
 	return vc

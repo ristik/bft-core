@@ -581,6 +581,11 @@ func validateCommittedAssignment(orchestration Orchestration, hashAlg crypto.Has
 	if err := assignment.VerifyInstalledWith(weightvalidation.EVMRules(body.mode), c, succ, configs[key], nil); err != nil {
 		return nil, nil, errors.Join(ErrAssignmentHistory, err)
 	}
+	if body.derived {
+		if err := assignment.CheckMemberCeiling(c, configs[key]); err != nil {
+			return nil, nil, errors.Join(ErrAssignmentHistory, err)
+		}
+	}
 	// The same state-dependent kind rules freeze admission runs: exact incumbent K, continuity, lineage and the recovery allowance.
 	history, ok := orchestration.(identityHistory)
 	if !ok {

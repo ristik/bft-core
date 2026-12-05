@@ -50,7 +50,7 @@ func (x *ConsensusManager) decodePlanBody(raw []byte) (planBody, error) {
 		return planBody{version: 3, id: b.ID, network: b.Network, epoch: b.Epoch, earliest: b.EarliestActivation, members: b.Members,
 			stateSummary: b.StateSummary, changeRecordHash: b.ChangeRecordHash, predecessorHash: b.PredecessorHash, weightedAssignment: true}, nil
 	}
-	if x.q3 != nil { // its successors are V3 from the first handoff on: the Freeze of a V2 body is refused
+	if x.q3 != nil && x.blockStore().DerivedRules() { // revision 4: its successors are V3 from the first handoff on, and the Freeze of a V2 body is refused
 		return planBody{}, fmt.Errorf("%w: a V2 body on a chain with a Q3 history", ErrHandoffApproval)
 	}
 	body, err := storage.DecodeHandoffBody(raw)

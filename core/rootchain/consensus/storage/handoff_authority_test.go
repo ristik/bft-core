@@ -69,18 +69,14 @@ func newAuthorizedFixtureWith(t *testing.T, next string) authorizedFixture {
 	return authorizedFixture{store: s, signers: signers, body: body, predecessor: predecessor, frozen: frozen, operator: operator[:], trHash: trHash}
 }
 
-// A complete and endorsed version 2 Freeze is refused when a member of the next committee has a node ID that no root can install.
-func TestAV2FreezeHoldsTheNodeIDRule(t *testing.T) {
+// A version 2 body is never of protocol revision 4, whose Freeze requires canonical node IDs (#1498): a complete and endorsed version 2 Freeze keeps
+// the older chains' rule, a node ID of at most 64 bytes (#1511 final review B1).
+func TestAV2FreezeKeepsTheOlderNodeIDRule(t *testing.T) {
 	for name, next := range map[string]string{"a peer ID": nodeid.Named("new-a"), "no peer ID": "n1"} {
 		t.Run(name, func(t *testing.T) {
 			f := newAuthorizedFixtureWith(t, next)
 			freeze := f.record("freeze", 3, 0)
 			_, err := f.store.handoffAuth.VerifyFreeze(freeze, f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c")))
-			if next == "n1" {
-				require.ErrorIs(t, err, trust.ErrNodeID)
-				require.ErrorIs(t, err, ErrHandoffRecord)
-				return
-			}
 			require.NoError(t, err)
 		})
 	}
