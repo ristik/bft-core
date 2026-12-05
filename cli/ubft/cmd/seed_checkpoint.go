@@ -71,13 +71,16 @@ func (p *checkpointFetchPolicy) add(cmd *cobra.Command) {
 	f.DurationVar(&p.maxSnapshotAge, "max-snapshot-age", 0, "refuse a snapshot older than this duration (checkpoint only)")
 }
 
-func (p checkpointFetchPolicy) check(ctx context.Context, w io.Writer, v *seed.VerifiedCheckpoint) error {
+func (p checkpointFetchPolicy) check(ctx context.Context, w io.Writer, v *seed.VerifiedCheckpoint, previousHeight uint64) error {
 	if p.maxPinAge < 0 || p.maxSnapshotAge < 0 {
 		return errors.New("checkpoint age limits must be positive durations")
 	}
 	now := time.Now()
 	stamp := v.UC.InputRecord.Timestamp
 	height := v.Manifest.ExecutionCheckpoint.Height
+	if height < previousHeight {
+		fmt.Fprintf(w, "warning: replacing checkpoint block %d with older block %d\n", previousHeight, height)
+	}
 	if stamp == 0 || stamp > uint64(now.Unix()) {
 		if p.maxSnapshotAge > 0 {
 			return errors.New("cannot establish snapshot age under --max-snapshot-age")
@@ -87,7 +90,7 @@ func (p checkpointFetchPolicy) check(ctx context.Context, w io.Writer, v *seed.V
 		age := now.Sub(time.Unix(int64(stamp), 0))
 		fmt.Fprintf(w, "certified snapshot block %d, age %s\n", height, age.Round(time.Second))
 		if p.maxSnapshotAge > 0 && age > p.maxSnapshotAge {
-			return fmt.Errorf("snapshot age %s exceeds --max-snapshot-age %s", age.Round(time.Second), p.maxSnapshotAge)
+			return fmt.Errorf("snapshot age %s exceeds --max-snapshot-age %s; use --new-checkpoint to choose again", age.Round(time.Second), p.maxSnapshotAge)
 		}
 		if age > 24*time.Hour {
 			fmt.Fprintln(w, "warning: the certified snapshot is older than one day")

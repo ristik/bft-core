@@ -21,9 +21,10 @@ func TestCheckpointSnapshotAgePolicyUsesCertifiedTime(t *testing.T) {
 		},
 	}}
 	var output bytes.Buffer
-	require.NoError(t, (checkpointFetchPolicy{}).check(context.Background(), &output, v))
-	require.Contains(t, output.String(), "certified snapshot block 40")
+	require.NoError(t, (checkpointFetchPolicy{}).check(context.Background(), &output, v, 41))
+	require.Contains(t, output.String(), "replacing checkpoint block 41 with older block 40")
+	require.Contains(t, output.String(), "certified snapshot block 40, age ")
 	require.Contains(t, output.String(), "older than one day")
-	err := (checkpointFetchPolicy{maxSnapshotAge: 48 * time.Hour}).check(context.Background(), &output, v)
+	err := (checkpointFetchPolicy{maxSnapshotAge: 48 * time.Hour}).check(context.Background(), &output, v, 41)
 	require.ErrorContains(t, err, "exceeds --max-snapshot-age")
 }

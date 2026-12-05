@@ -125,7 +125,8 @@ func TestCheckpointFetchResumesTheVerifiedSelection(t *testing.T) {
 	var retired atomic.Bool
 	var stateManifestReads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/"+checkpointIndexName {
+		requestPath, mirror := strings.CutPrefix(r.URL.Path, "/mirror")
+		if requestPath == "/"+checkpointIndexName {
 			if changed.Load() {
 				_, _ = w.Write(changedIndex)
 			} else {
@@ -133,8 +134,8 @@ func TestCheckpointFetchResumesTheVerifiedSelection(t *testing.T) {
 			}
 			return
 		}
-		generation, path, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-		if retired.Load() && generation == id {
+		generation, path, _ := strings.Cut(strings.TrimPrefix(requestPath, "/"), "/")
+		if retired.Load() && generation == id && !mirror {
 			http.NotFound(w, r)
 			return
 		}
@@ -159,7 +160,7 @@ func TestCheckpointFetchResumesTheVerifiedSelection(t *testing.T) {
 	require.ErrorContains(t, err, "pinned genesis")
 	require.NoDirExists(t, out+".download")
 	denied := opt
-	denied.CheckSelection = func(v *VerifiedCheckpoint) error {
+	denied.CheckSelection = func(v *VerifiedCheckpoint, _ uint64) error {
 		require.Equal(t, id, v.ManifestDigest)
 		return errors.New("operator pin age policy")
 	}
@@ -180,8 +181,27 @@ func TestCheckpointFetchResumesTheVerifiedSelection(t *testing.T) {
 	require.Equal(t, id, v.ManifestDigest)
 	require.EqualValues(t, 2, stateManifestReads.Load(), "verified files are reused")
 	retired.Store(true)
-	opt.Retired = func(digest string) { require.Equal(t, id, digest) }
-	replacement, err := FetchCheckpoint(context.Background(), server.URL, other, opt)
+	_, err = FetchCheckpoint(context.Background(), server.URL, other, opt)
+	require.ErrorContains(t, err, "another --seed-url")
+	require.ErrorContains(t, err, "--new-checkpoint")
+	require.NoDirExists(t, other)
+	require.FileExists(t, filepath.Join(other+".download", "state", ManifestName))
+	staged, err := ReadCheckpointPin(other+".download", opt)
+	require.NoError(t, err)
+	require.Equal(t, id, staged.ManifestDigest, "the older catalog entry did not replace the selection")
+	v, err = FetchCheckpoint(context.Background(), server.URL+"/mirror", other, opt)
+	require.NoError(t, err)
+	require.Equal(t, id, v.ManifestDigest)
+	require.EqualValues(t, 2, stateManifestReads.Load(), "the alternate mirror reuses the saved files")
+
+	replace := opt
+	replace.NewCheckpoint = true
+	replace.CheckSelection = func(v *VerifiedCheckpoint, previousHeight uint64) error {
+		require.EqualValues(t, 3, previousHeight)
+		require.EqualValues(t, 2, v.Manifest.ExecutionCheckpoint.Height)
+		return nil
+	}
+	replacement, err := FetchCheckpoint(context.Background(), server.URL, other, replace)
 	require.NoError(t, err)
 	require.Equal(t, oldID, replacement.ManifestDigest)
 	require.NoDirExists(t, other+".download")
@@ -222,6 +242,24 @@ func TestCheckpointHTTPOnlyTimesOutWhileIdle(t *testing.T) {
 	defer resp.Body.Close()
 	_, err = io.ReadAll(resp.Body)
 	require.ErrorContains(t, err, "transfer stalled")
+}
+
+func TestCheckpointExplicitResetCanDiscardAnUncommittedStage(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "seed")
+	stage := out + ".download"
+	require.NoError(t, os.MkdirAll(filepath.Join(stage, "state"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(stage, "state", "interrupted.bin"), []byte("partial"), 0o600))
+	_, err := resetCheckpointSelection(out, stage, CheckpointOptions{})
+	require.NoError(t, err)
+	require.NoDirExists(t, stage)
+	require.NoDirExists(t, out)
+
+	require.NoError(t, os.Mkdir(out, 0o700))
+	unrelated := filepath.Join(out, "unexpected.txt")
+	require.NoError(t, os.WriteFile(unrelated, []byte("keep"), 0o600))
+	_, err = resetCheckpointSelection(out, stage, CheckpointOptions{})
+	require.ErrorContains(t, err, "cannot identify")
+	require.FileExists(t, unrelated)
 }
 
 func TestCheckpointPublisherKeepsLastVerifiedGenerations(t *testing.T) {

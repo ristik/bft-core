@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -80,12 +79,11 @@ type CheckpointOptions struct {
 	Pins     Pins
 	Genesis  *types.RootTrustBaseV1
 	MaxBytes int64 // zero uses the format's limit
-	// Exclude lists known-refused generations that a new selection must skip.
-	Exclude []string
+	// NewCheckpoint explicitly discards the current selection before choosing again.
+	NewCheckpoint bool
 	// CheckSelection applies local operator policy before any state is transferred.
-	CheckSelection func(*VerifiedCheckpoint) error
+	CheckSelection func(*VerifiedCheckpoint, uint64) error // previous height, if known on explicit replacement
 	Progress       func(cached, transferred, total int64)
-	Retired        func(digest string)
 }
 
 func (o CheckpointOptions) byteLimit() int64 {
@@ -153,11 +151,6 @@ func readCheckpointEvidence(raw []byte, opt CheckpointOptions, read func(File) (
 // its files. Once selected, retries use that same manifest, even if the index has moved.
 // The output directory appears only after every file has been checked.
 func FetchCheckpoint(ctx context.Context, source, out string, opt CheckpointOptions) (*VerifiedCheckpoint, error) {
-	for _, digest := range opt.Exclude {
-		if !validCheckpointDigest(digest) {
-			return nil, refuse("invalid excluded checkpoint digest %q", digest)
-		}
-	}
 	if _, err := normalize(source); err != nil {
 		return nil, err
 	}
@@ -168,6 +161,14 @@ func FetchCheckpoint(ctx context.Context, source, out string, opt CheckpointOpti
 		return nil, err
 	}
 	defer lock.Close()
+	stage := out + ".download"
+	var previousHeight uint64
+	if opt.NewCheckpoint {
+		previousHeight, err = resetCheckpointSelection(out, stage, opt)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if current, err := openSeedDir(out); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
 			return nil, err
@@ -178,7 +179,7 @@ func FetchCheckpoint(ctx context.Context, source, out string, opt CheckpointOpti
 			return nil, err
 		}
 		if opt.CheckSelection != nil {
-			if err := opt.CheckSelection(v); err != nil {
+			if err := opt.CheckSelection(v, 0); err != nil {
 				return nil, err
 			}
 		}
@@ -187,45 +188,65 @@ func FetchCheckpoint(ctx context.Context, source, out string, opt CheckpointOpti
 
 	c := checkpointClient(30 * time.Second)
 	defer c.CloseIdleConnections()
-	stage := out + ".download"
-	var next *VerifiedCheckpoint
-	for {
-		v, err := fetchCheckpointStage(ctx, c, source, out, stage, opt, next)
-		var missing checkpointMissing
-		if next != nil || v == nil || !errors.As(err, &missing) {
-			return v, err
-		}
-		// A mirror missing one file may still have the generation. Abandon the
-		// stage only when the manifest is gone and the current index omits it.
-		if !checkpointRetired(ctx, c, source, v.ManifestDigest) {
-			return nil, fmt.Errorf("%w; retry against a mirror that still serves checkpoint %s, or use a new --out directory", err, v.ManifestDigest)
-		}
-		next, err = newestCheckpoint(ctx, c, source, opt)
-		if err != nil || next.ManifestDigest == v.ManifestDigest {
-			return nil, refuse("checkpoint %s retired; retry against a mirror that still serves it or select another catalog: %v", v.ManifestDigest, err)
-		}
-		if opt.CheckSelection != nil {
-			if err := opt.CheckSelection(next); err != nil {
-				return nil, err
-			}
-		}
-		if opt.Retired != nil {
-			opt.Retired(v.ManifestDigest)
-		}
-		// Clear the selection before removing its files. If interrupted during
-		// cleanup the next invocation sees an uncommitted stage and starts clean.
-		if err := os.Remove(filepath.Join(stage, ManifestName)); err != nil {
-			return nil, err
-		}
-		if err := os.RemoveAll(stage); err != nil {
-			return nil, err
-		}
-		// The replacement passed local policy before we discarded the old stage.
-		opt.CheckSelection = nil
-	}
+	return fetchCheckpointStage(ctx, c, source, out, stage, opt, previousHeight)
 }
 
-func fetchCheckpointStage(ctx context.Context, c *http.Client, source, out, stage string, opt CheckpointOptions, v *VerifiedCheckpoint) (*VerifiedCheckpoint, error) {
+func resetCheckpointSelection(out, stage string, opt CheckpointOptions) (uint64, error) {
+	var height uint64
+	var complete bool
+	opt.MaxBytes = 0 // The new download budget does not affect the old height.
+	for _, path := range []string{stage, out} {
+		d, err := openSeedDir(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if path == out {
+			// A damaged checkpoint could be missing its evidence or its state.
+			// Require at least one of those paths before discarding --out.
+			state, stateErr := d.openState()
+			if stateErr == nil {
+				state.Close()
+			} else if evidence, _, err := d.openRegular(CheckpointEvidence, maxCheckpointFileBytes); err == nil {
+				evidence.Close()
+			} else {
+				d.Close()
+				return 0, refuse("cannot identify %s as a checkpoint directory", out)
+			}
+		}
+		if v, err := readCheckpointPin(d, opt); err == nil {
+			height = v.Manifest.ExecutionCheckpoint.Height
+		}
+		d.Close()
+		complete = path == out
+	}
+	if err := dropCheckpointStage(stage); err != nil {
+		return 0, err
+	}
+	if complete {
+		// A partial deletion can leave only an uncommitted stage, never a
+		// completed output with missing files.
+		if err := os.Rename(out, stage); err != nil {
+			return 0, err
+		}
+		if err := dropCheckpointStage(stage); err != nil {
+			return 0, err
+		}
+	}
+	return height, nil
+}
+
+func dropCheckpointStage(stage string) error {
+	if err := os.Remove(filepath.Join(stage, ManifestName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.RemoveAll(stage)
+}
+
+func fetchCheckpointStage(ctx context.Context, c *http.Client, source, out, stage string, opt CheckpointOptions, previousHeight uint64) (*VerifiedCheckpoint, error) {
+	var v *VerifiedCheckpoint
 	staged, err := openSeedDir(stage)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -254,7 +275,7 @@ func fetchCheckpointStage(ctx context.Context, c *http.Client, source, out, stag
 		}
 	}
 	if opt.CheckSelection != nil {
-		if err := opt.CheckSelection(v); err != nil {
+		if err := opt.CheckSelection(v, previousHeight); err != nil {
 			return nil, err
 		}
 	}
@@ -303,7 +324,11 @@ func fetchCheckpointStage(ctx context.Context, c *http.Client, source, out, stag
 	if err := walkCheckpointState(staged, stage, v.Manifest, opt.Progress, func(f File) error {
 		return fetchCheckpointFile(ctx, c, base, filepath.Join(stage, f.Name), f)
 	}); err != nil {
-		return v, err
+		var missing checkpointMissing
+		if errors.As(err, &missing) {
+			return nil, fmt.Errorf("checkpoint %s is unavailable from this source: %w; retry with another --seed-url (--from for seed fetch) that still has it, or use --new-checkpoint to start over", v.ManifestDigest, err)
+		}
+		return nil, err
 	}
 	if err := syncDirectory(filepath.Join(stage, CheckpointState)); err != nil {
 		return nil, err
@@ -331,9 +356,6 @@ func newestCheckpoint(ctx context.Context, c *http.Client, source string, opt Ch
 	var candidates []candidate
 	var rejected []error
 	for _, digest := range index.Checkpoints {
-		if slices.Contains(opt.Exclude, digest) {
-			continue
-		}
 		base := source + "/" + digest
 		raw, err := get(ctx, c, base, ManifestName, MaxManifestBytes)
 		if err != nil {
@@ -362,9 +384,6 @@ func newestCheckpoint(ctx context.Context, c *http.Client, source string, opt Ch
 			return v, nil
 		}
 		rejected = append(rejected, fmt.Errorf("checkpoint %s: %w", entry.digest, err))
-	}
-	if len(rejected) == 0 {
-		return nil, refuse("all catalog checkpoints were already refused; use another --from catalog")
 	}
 	return nil, refuse("no checkpoint in the index verified: %w", errors.Join(rejected...))
 }
@@ -416,27 +435,6 @@ func walkCheckpointState(dir *seedDir, path string, m *Manifest, progress func(i
 type checkpointMissing string
 
 func (e checkpointMissing) Error() string { return string(e) }
-
-func checkpointRetired(ctx context.Context, c *http.Client, source, digest string) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source+"/"+digest+"/"+ManifestName, nil)
-	if err != nil {
-		return false
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return false
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusGone {
-		return false
-	}
-	raw, err := get(ctx, c, source, checkpointIndexName, maxCheckpointIndex)
-	if err != nil {
-		return false
-	}
-	index, err := decodeCheckpointIndex(raw)
-	return err == nil && !slices.Contains(index.Checkpoints, digest)
-}
 
 func fetchCheckpointFile(ctx context.Context, c *http.Client, base, out string, f File) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/"+f.Name, nil)

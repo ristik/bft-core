@@ -230,9 +230,8 @@ func seedFetchCmd() *cobra.Command {
 	var out, trustBase string
 	var minSources int
 	var maxCheckpointBytes int64
-	var excludeCheckpoints []string
 	var policy checkpointFetchPolicy
-	var fetchReplace, checkpoint bool
+	var fetchReplace, checkpoint, newCheckpoint bool
 	var pf seedPinFlags
 	cmd := &cobra.Command{
 		Use:   "fetch",
@@ -245,6 +244,9 @@ func seedFetchCmd() *cobra.Command {
 			if len(from) == 0 {
 				return errors.New("--from is required")
 			}
+			if newCheckpoint && !checkpoint {
+				return errors.New("--new-checkpoint requires --checkpoint")
+			}
 			if checkpoint {
 				if len(from) != 1 || minSources != 1 || fetchReplace {
 					return errors.New("--checkpoint needs one catalog URL and a stable destination without --replace")
@@ -254,12 +256,11 @@ func seedFetchCmd() *cobra.Command {
 					return err
 				}
 				opt.Progress = checkpointDownloadProgress(cmd.ErrOrStderr())
-				opt.Exclude = excludeCheckpoints
+				opt.NewCheckpoint = newCheckpoint
 				ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt)
 				defer cancel()
-				opt.CheckSelection = func(v *seed.VerifiedCheckpoint) error { return policy.check(ctx, cmd.ErrOrStderr(), v) }
-				opt.Retired = func(digest string) {
-					fmt.Fprintf(cmd.ErrOrStderr(), "checkpoint %s retired; selecting the newest verified replacement\n", digest)
+				opt.CheckSelection = func(v *seed.VerifiedCheckpoint, previousHeight uint64) error {
+					return policy.check(ctx, cmd.ErrOrStderr(), v, previousHeight)
 				}
 				got, err := seed.FetchCheckpoint(ctx, from[0], out, opt)
 				if err != nil {
@@ -293,7 +294,7 @@ func seedFetchCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&checkpoint, "checkpoint", false, "select a certified execution checkpoint from a static catalog and resume verified files")
 	cmd.Flags().StringVar(&trustBase, "trust-base", "", "local genesis trust base (required with --checkpoint)")
 	cmd.Flags().Int64Var(&maxCheckpointBytes, "max-checkpoint-bytes", 0, "maximum checkpoint download bytes (default 64 GiB)")
-	cmd.Flags().StringArrayVar(&excludeCheckpoints, "exclude-checkpoint", nil, "skip a refused manifest digest when choosing a checkpoint (repeat for more)")
+	cmd.Flags().BoolVar(&newCheckpoint, "new-checkpoint", false, "discard the seed at --out and its partial download, then choose the newest verified checkpoint")
 	policy.add(cmd)
 	pf.add(cmd)
 	return cmd
