@@ -57,10 +57,14 @@ type ArchiveTip struct {
 // alone cannot order records), preferring version 2 records, which keep the complete proof material. The result is availability data: Verify
 // authenticates it against the trust-base history before a seed leaves.
 func ScanArchiveTip(dir string) (*ArchiveTip, error) {
+	return scanArchiveTip(dir, nil)
+}
+
+func scanArchiveTip(dir string, include func(*ArchiveTip) bool) (*ArchiveTip, error) {
 	var tip *ArchiveTip
 	for range 3 { // the node may write while its archive is read: a parent can land in a directory already listed, its child in a later one
 		var err error
-		if tip, err = scanArchive(dir); err != nil || tip.Missing == 0 {
+		if tip, err = scanArchive(dir, include); err != nil || tip.Missing == 0 {
 			return tip, err
 		}
 	}
@@ -68,7 +72,7 @@ func ScanArchiveTip(dir string) (*ArchiveTip, error) {
 }
 
 // scanArchive reads every record once: it picks the tip and follows its ancestors through the headers of the same pass.
-func scanArchive(dir string) (*ArchiveTip, error) {
+func scanArchive(dir string, include func(*ArchiveTip) bool) (*ArchiveTip, error) {
 	parents := map[common.Hash]common.Hash{}
 	var best *ArchiveTip
 	var bestRec *archive.Record
@@ -95,8 +99,11 @@ func scanArchive(dir string) (*ArchiveTip, error) {
 			e, r := uc.GetRootEpoch(), uc.GetRootRoundNumber()
 			better := best == nil || v2 != bestV2 && v2 || v2 == bestV2 && (e > best.RootEpoch || e == best.RootEpoch && r > best.Round)
 			if better {
-				best, bestV2 = &ArchiveTip{Request: q, UC: rec.ResultingUC, TR: rec.ResultingTR, Header: rec.Header, RootEpoch: e, Round: r}, v2
-				bestRec = rec
+				candidate := &ArchiveTip{Request: q, UC: rec.ResultingUC, TR: rec.ResultingTR, Header: rec.Header, RootEpoch: e, Round: r}
+				if include == nil || include(candidate) {
+					best, bestV2 = candidate, v2
+					bestRec = rec
+				}
 			}
 		}
 		return nil
@@ -188,21 +195,48 @@ func readNodeStatus(raw []byte) (nodeStatus, error) {
 
 // Export writes a seed directory and verifies it before returning: an exporter never publishes a seed its own checks refuse.
 func Export(in ExportInput, outDir string, replace bool) (*Verified, error) {
-	partial, err := archive.PartialHistory(in.ArchiveDir)
+	tip, err := seedArchiveTip(in.ArchiveDir, nil)
+	if err != nil {
+		return nil, err
+	}
+	v, err := exportEvidence(in, tip)
+	if err != nil {
+		return nil, err
+	}
+	if in.BaseEvidence != "" {
+		if err := writeNew(in.BaseEvidence, tip.Evidence); err != nil {
+			return nil, err
+		}
+	}
+	if err := WriteDir(outDir, v.Files, v.ManifestRaw, replace); err != nil {
+		if in.BaseEvidence != "" {
+			_ = os.Remove(in.BaseEvidence) // this call created it: the repeated export writes it again
+		}
+		return nil, err
+	}
+	return v, nil
+}
+
+func seedArchiveTip(dir string, include func(*ArchiveTip) bool) (*ArchiveTip, error) {
+	partial, err := archive.PartialHistory(dir)
 	if err != nil {
 		return nil, err
 	}
 	if partial { // the archive says so itself: no status and no running node are needed
 		return nil, errPartialHistory()
 	}
-	tip, err := ScanArchiveTip(in.ArchiveDir)
+	tip, err := scanArchiveTip(dir, include)
 	if err != nil {
 		return nil, err
 	}
-	if tip.Missing != 0 { // an unmarked archive may still be a base's (an older one, or a copy of the records alone): only the records show the full history
-		return nil, refuse("history unknown: the archive holds no valid record of block %d, an ancestor of its newest certified block. Export the seed from a node whose "+
+	if tip.Missing != 0 { // an unmarked copy of a partial archive must also be refused
+		return nil, refuse("history unknown: the archive holds no valid record of block %d, an ancestor of the selected certified block. Export the seed from a node whose "+
 			"archive reaches down to block 1", tip.Missing)
 	}
+	return tip, nil
+}
+
+func exportEvidence(in ExportInput, tip *ArchiveTip) (*Verified, error) {
 	bundle, err := types.DecodeTrustBaseBundle(in.UTBBundle, types.TrustBaseLimits{MaxBytes: len(in.UTBBundle), MaxEntries: len(in.UTBBundle)/16 + 1})
 	if err != nil {
 		return nil, refuse("the node's trust-base history: %v", err)
@@ -247,17 +281,6 @@ func Export(in ExportInput, outDir string, replace bool) (*Verified, error) {
 	v, err := Verify(manifest, payload, Pins{GenesisID: in.GenesisID})
 	if err != nil {
 		return nil, fmt.Errorf("the node's own seed does not verify, nothing exported: %w", err)
-	}
-	if in.BaseEvidence != "" {
-		if err := writeNew(in.BaseEvidence, tip.Evidence); err != nil {
-			return nil, err
-		}
-	}
-	if err := WriteDir(outDir, payload, manifest, replace); err != nil {
-		if in.BaseEvidence != "" {
-			_ = os.Remove(in.BaseEvidence) // this call created it: the repeated export writes it again
-		}
-		return nil, err
 	}
 	return v, nil
 }
