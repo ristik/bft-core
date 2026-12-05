@@ -394,9 +394,9 @@ func (r *ExecutionRecovery) rewindForkedHead(ctx context.Context, expHead, expFi
 		return fmt.Errorf("%w: the client's head %d/%x is on a branch the certification did not take and its common block %d is below its finalized block %d: the client has to be restored", ErrRecoveryConflict, expHead.Number, expHead.Hash, common.Number, expFin.Number)
 	}
 	if err := r.pairWrite(ctx, expHead, expFin, common, expFin, false); err != nil {
-		if errors.Is(err, ErrRecoveryIdentity) {
-			// the client answered VALID for the ancestor and kept (or changed) its head, verified by the read-back: it cannot rewind
-			return fmt.Errorf("%w: the client's head %d/%x is on a branch the certification did not take, its common block %d/%x has no accounting for an import and the client does not rewind to it (the client has to be restored): %w", ErrRecoveryUnavailable, expHead.Number, expHead.Hash, common.Number, common.Hash, err)
+		if errors.Is(err, errWriteIgnored) {
+			// the client answered VALID for the ancestor and a complete read-back shows its old head and finality: it does not rewind
+			return fmt.Errorf("%w: the client's head %d/%x is on a branch the certification did not take, its common block %d/%x was refused the import (SYNCING) and the client does not rewind to it (the client has to be restored): %w", ErrRecoveryUnavailable, expHead.Number, expHead.Hash, common.Number, common.Hash, err)
 		}
 		return err // drift, transport or read-back uncertainty: the plan is sampled again
 	}

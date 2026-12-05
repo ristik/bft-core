@@ -104,6 +104,52 @@ func TestPrefixReplayImportsOnTheCommonBlockOfAShallowFork(t *testing.T) {
 	require.NotContains(t, e.forkchoice, uint64(40), "no rewind to the common block")
 }
 
+// astra, #1526 round 4: the restore advice needs a complete read-back that shows the old pair. A write whose read-back shows another finality
+// (the pair moved) or whose finality read failed is resampled, not diagnosed.
+func TestPrefixReplayGivesRestoreAdviceOnlyForAVerifiedIgnoredWrite(t *testing.T) {
+	for name, tc := range map[string]struct {
+		after  func(e *replayExecutor, p *prefixNet)
+		advice bool
+	}{
+		"control: the old pair is read back": {func(*replayExecutor, *prefixNet) {}, true},
+		"finality moved":                     {func(e *replayExecutor, p *prefixNet) { e.finalized = p.refs[30] }, false},
+		"finality read failed":               {func(e *replayExecutor, p *prefixNet) { e.finalizedErr = errors.New("finalized read timed out") }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, r, e := replayWindowCase(t, 5)
+			e.keepHeadOnAncestor = true
+			forkClientAt(e, p, 20)
+			e.afterForkchoice = func() { tc.after(e, p) }
+			_, err := r.Recover(context.Background(), nil)
+			require.Error(t, err)
+			if tc.advice {
+				require.ErrorIs(t, err, ErrRecoveryUnavailable)
+				require.ErrorContains(t, err, "has to be restored")
+			} else {
+				require.False(t, r.Terminal(err), "resampled, not a verdict: %v", err)
+				require.NotContains(t, err.Error(), "has to be restored")
+			}
+		})
+	}
+}
+
+// astra, #1526 round 4: a clean SYNCING followed by a transport failure on the last attempt defers the rewind (no write); the next clean pass
+// rewinds and goes through.
+func TestPrefixReplayDefersTheRewindOnAMixedOutcomeAndDoesItOnTheNextCleanPass(t *testing.T) {
+	p, r, e := replayWindowCase(t, 5)
+	forkClientAt(e, p, 20)
+	r.Limits.Retries = 1
+	e.verifyScript = []error{nil, errors.New("engine transport error")}
+	_, err := r.Recover(context.Background(), nil)
+	require.ErrorIs(t, err, ErrRecoveryUnavailable)
+	require.Zero(t, e.forkchoices, "deferred: nothing written")
+	require.NotContains(t, e.forkchoice, uint64(19))
+	head, err := r.Recover(context.Background(), nil)
+	require.NoError(t, err)
+	require.Equal(t, p.refs[72], head)
+	require.Contains(t, e.forkchoice, uint64(19), "the next clean pass rewinds")
+}
+
 // astra, #1526 round 3: a transient binding failure or an Engine transport error on a healthy shallow fork moves nothing: no forkchoice write and
 // no advice to restore the client.
 func TestPrefixReplayDoesNotRewindOnInconclusiveFailures(t *testing.T) {

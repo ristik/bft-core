@@ -902,6 +902,10 @@ func (r *ExecutionRecovery) pairWrite(ctx context.Context, expHead, expFin, want
 	head, readErr := r.Executor.Head(ctx)
 	f, finalErr := r.Executor.Finalized(ctx)
 	if verdict := readBackVerdict("prefix write", err, head, readErr, wantHead, f, finalErr, wantFin); verdict != errReadBackMatches {
+		if err == nil && readErr == nil && finalErr == nil && equalRef(head, expHead) && equalRef(f, expFin) {
+			// accepted (VALID) and a complete read-back shows exactly the old pair: the client did not apply the write
+			return fmt.Errorf("%w: %w", errWriteIgnored, verdict)
+		}
 		return verdict
 	}
 	if r.Log != nil && wantFin.Number != expFin.Number {
@@ -1271,7 +1275,12 @@ func (r *ExecutionRecovery) bindingFailure(ctx context.Context, b shardnode.Bloc
 	return fmt.Errorf("%w: fetched block binding for %x: %w", ErrRecoveryInvalid, b.Hash, err)
 }
 
-// errParentAccountingRefused marks a fetched block whose Engine import was answered SYNCING, with no error, on every attempt: the evidence on
-// which a forked head may be moved back to the common block (bft-core#1502). It is not set by a binding that could not be checked, an RPC error,
-// or a failed admission.
+// errParentAccountingRefused marks a fetched block whose last Engine import attempt was answered SYNCING with no error, after the binding was
+// checked and the admission, if one was needed, succeeded. A bare SYNCING is a retry signal and not proof of missing accounting (an unknown
+// parent or an ordinary sync answer the same); it is the condition on which a forked head is tried back on the common block (bft-core#1502),
+// whose result is then read back. It is not set by a binding that could not be checked, an RPC error on the last attempt, or a failed admission:
+// those defer the rewind to a later clean pass.
 var errParentAccountingRefused = errors.New("execution recovery: the client refused the import for want of the parent's accounting")
+
+// errWriteIgnored marks a prefix write that the client accepted (VALID) and whose complete read-back shows exactly the pair it had before.
+var errWriteIgnored = errors.New("execution recovery: the client accepted the write and kept its head and finality")

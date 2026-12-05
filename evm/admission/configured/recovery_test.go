@@ -127,9 +127,12 @@ type replayExecutor struct {
 	// keepHeadOnAncestor is ureth's default: a forkchoice for an ancestor of the head is answered VALID and the head stays
 	keepHeadOnAncestor bool
 	headerCalls        int
-	verifyErr          error // an Engine transport error on every import
-	bindingUnavailable bool  // every binding check fails with an unavailable source
-	headerFailAt       int   // the nth Header call fails once (1-based)
+	verifyErr          error   // an Engine transport error on every import
+	verifyScript       []error // the error of the next imports, one per call (SYNCING with that error); consumed first
+	afterForkchoice    func()  // runs after a forkchoice that took effect or was ignored
+	finalizedErr       error
+	bindingUnavailable bool // every binding check fails with an unavailable source
+	headerFailAt       int  // the nth Header call fails once (1-based)
 	forkchoices        int
 }
 
@@ -143,6 +146,9 @@ func (e *replayExecutor) GenesisBlock(context.Context) (shardnode.BlockRef, erro
 	return e.refs[0], nil
 }
 func (e *replayExecutor) Finalized(context.Context) (shardnode.BlockRef, error) {
+	if e.finalizedErr != nil {
+		return shardnode.BlockRef{}, e.finalizedErr
+	}
 	return e.finalized, nil
 }
 func (e *replayExecutor) Header(_ context.Context, h shardnode.Hash) (shardnode.BlockRef, shardnode.Hash, error) {
@@ -199,6 +205,9 @@ func (e *replayExecutor) RecoveryForkchoice(_ context.Context, h, finalized shar
 	for _, ref := range e.refs {
 		if bytes.Equal(ref.Hash, h) {
 			if e.keepHeadOnAncestor && e.isAncestorOfHead(ref) {
+				if e.afterForkchoice != nil {
+					e.afterForkchoice()
+				}
 				return shardnode.StatusValid, nil
 			}
 			e.head = ref
@@ -243,6 +252,11 @@ func (e *replayExecutor) Seal(context.Context, shardnode.BuildID) (shardnode.Blo
 }
 func (e *replayExecutor) Verify(_ context.Context, b shardnode.Block, p shardnode.RoundParams) (shardnode.Status, error) {
 	e.verify = append(e.verify, b.Number)
+	if len(e.verifyScript) > 0 {
+		err := e.verifyScript[0]
+		e.verifyScript = e.verifyScript[1:]
+		return shardnode.StatusSyncing, err
+	}
 	if e.verifyErr != nil {
 		return shardnode.StatusSyncing, e.verifyErr
 	}
