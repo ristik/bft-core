@@ -13,8 +13,89 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/unicitynetwork/bft-core/core/network/protocol/certification"
 	"github.com/unicitynetwork/bft-core/core/shardnode"
+	"github.com/unicitynetwork/bft-core/evm/rootinput"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
+
+// ImportAdmission is what an execution client retains for an imported block beyond what the block's hash covers, and what the restart admission
+// compares: the import binding and the two witnesses. Its JSON is the input of ureth's `checkpoint-import --admission`.
+type ImportAdmission struct {
+	PairBinding data   `json:"pairBinding"`
+	Witnesses   []data `json:"witnesses"`
+}
+
+// ImportAdmission derives both for a block from its certified root input (rootinput.CertifiedInput), as AdmitHead and an ordinary import do.
+func (c *PairConfig) ImportAdmission(derived rootinput.ResultV2, parentHash [32]byte, parentNumber uint64, block [32]byte) (ImportAdmission, error) {
+	b, err := c.newPairBinding(derived, pairParent{Hash: parentHash, Number: parentNumber}, PairImport, block)
+	if err != nil {
+		return ImportAdmission{}, err
+	}
+	raw, err := b.Encode()
+	if err != nil {
+		return ImportAdmission{}, err
+	}
+	witnesses, err := encodeSealCompanionWitnesses(derived.Observation.Certificate(), derived.Observation.TechnicalRecord())
+	if err != nil {
+		return ImportAdmission{}, err
+	}
+	return ImportAdmission{PairBinding: raw, Witnesses: witnesses}, nil
+}
+
+// RetainedBlock is what the execution client holds for a block: the header fields that decide its root input, and the retained companion's root
+// input and witnesses. Only the header fields are covered by the block's hash.
+type RetainedBlock struct {
+	Number          uint64
+	ParentHash      [32]byte
+	Extra           []byte
+	RootInput       []byte
+	Certificate     *types.UnicityCertificate
+	TechnicalRecord *certification.TechnicalRecord
+}
+
+// Retained reads it. ErrPairCompanion and ErrCompanionWitnesses mean that the client holds no usable companion of the block.
+func (a *Adapter) Retained(ctx context.Context, block [32]byte) (RetainedBlock, error) {
+	name := "0x" + hex.EncodeToString(block[:])
+	h, err := a.eth.headerByHash(ctx, name)
+	if err != nil {
+		return RetainedBlock{}, err
+	}
+	var r RetainedBlock
+	if r.Number, err = hexUint(h.Number); err != nil {
+		return RetainedBlock{}, err
+	}
+	parent, err := hexBytes(h.ParentHash, 32)
+	if err != nil {
+		return RetainedBlock{}, err
+	}
+	r.ParentHash = [32]byte(parent)
+	if r.Extra, err = hexBytes(h.ExtraData, -1); err != nil {
+		return RetainedBlock{}, err
+	}
+	rootInput, _, witnesses, err := a.eth.companionWithWitnesses(ctx, name)
+	if err != nil {
+		return RetainedBlock{}, err
+	}
+	r.RootInput = rootInput
+	if r.Certificate, r.TechnicalRecord, err = decodeSealCompanionWitnesses(witnesses); err != nil {
+		return RetainedBlock{}, err
+	}
+	return r, nil
+}
+
+// AdmitImported presents the binding of the client's head to it, before EnablePair: c is the configuration that the node will run with. The client
+// answers from what it retained, and the call can be repeated. ErrAdmissionRefused is the client's own refusal.
+func (a *Adapter) AdmitImported(ctx context.Context, c *PairConfig, admission ImportAdmission) error {
+	var got sealConfigWire
+	if err := a.engine.call(ctx, "engine_sealConfigV1", []any{}, &got); err != nil {
+		return fmt.Errorf("%w: %v", ErrSealConfigUnavailable, err)
+	}
+	if err := c.checkPins(got.pairConfigWire); err != nil {
+		return err
+	}
+	return a.admitParent(ctx, admission.PairBinding)
+}
 
 type pairHeader struct {
 	Number                string            `json:"number"`

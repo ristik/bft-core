@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -179,6 +180,7 @@ func validatorDoctor(ctx context.Context, w io.Writer, f *validatorDoctorFlags, 
 	}
 	checks := append(hardwareChecks(v, h), keyChecks(v)...)
 	checks = append(checks, rpcChecks(v, h)...)
+	checks = append(checks, shardDutyChecks(v)...)
 	failed, warned := 0, 0
 	for _, c := range checks {
 		cctx, cancel := context.WithTimeout(ctx, h.HTTPTimeout*3)
@@ -204,6 +206,23 @@ func validatorDoctor(ctx context.Context, w io.Writer, f *validatorDoctorFlags, 
 	}
 	fmt.Fprintf(w, "all %d checks passed (%d warnings)\n", len(checks), warned)
 	return nil
+}
+
+// shardDutyChecks asks the configured shard node whether it can vote. One that is not running yet is a warning: doctor runs before it exists.
+func shardDutyChecks(v *loadedValidator) []doctorCheck {
+	if v.cfg.ShardRPC == "" {
+		return nil
+	}
+	return []doctorCheck{{"shard node", func(ctx context.Context) (bool, string, string) {
+		err := checkShardDuty(ctx, v.cfg.ShardRPC)
+		switch {
+		case err == nil:
+			return true, "can take up validator duty", ""
+		case errors.Is(err, ErrShardFollowOnly):
+			return false, err.Error(), followOnlyRemedy
+		}
+		return true, err.Error(), "start the shard node before `ubft validator apply`"
+	}}}
 }
 
 func hardwareChecks(v *loadedValidator, h hostFacts) []doctorCheck {
