@@ -195,11 +195,8 @@ func TestExpiryAbortYieldsNoSuccessorEntry(t *testing.T) {
 // rule from the authenticated schedule of its parent, starting from a control with no deadline set; only an attempt that selected it uses
 // checked arithmetic, and the selection is carried in the authenticated control state through replay.
 func TestLegacyPrepareArithmeticIsIntegrationsAtTheMaximumRound(t *testing.T) {
-	restore := prepareActivationFloor // the package's tests run with the floor off (main_test.go); this one needs the real 32
-	prepareActivationFloor = PrepareActivationFloorRounds
-	t.Cleanup(func() { prepareActivationFloor = restore })
 	// integration 6580e00bc, written out
-	legacyFloorRefuses := func(activation, ordered uint64) bool { return activation < ordered+prepareActivationFloor }
+	legacyFloorRefuses := func(activation, ordered uint64) bool { return activation < ordered+PrepareActivationFloorRounds }
 	legacyLapsed := func(ordered, round uint64) bool { return round > ordered+PrepareFreezeLapseRounds }
 
 	vr := rootregistry.GenesisRootState(1, 4)
@@ -235,7 +232,7 @@ func TestLegacyPrepareArithmeticIsIntegrationsAtTheMaximumRound(t *testing.T) {
 					// before activation: exactly integration's decision
 					require.Equal(t, legacyFloorRefuses(a, p), errors.Is(err, ErrPrepareActivationFloor), "before activation: P=%d A=%d", p, a)
 				} else {
-					require.Equal(t, a-p < prepareActivationFloor, errors.Is(err, ErrPrepareActivationFloor), "after activation (checked): P=%d A=%d", p, a)
+					require.Equal(t, a-p < PrepareActivationFloorRounds, errors.Is(err, ErrPrepareActivationFloor), "after activation (checked): P=%d A=%d", p, a)
 				}
 				if err != nil {
 					continue
