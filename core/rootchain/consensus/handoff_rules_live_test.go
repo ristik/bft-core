@@ -469,14 +469,15 @@ func activationFault(kind string, activation uint64) *leaderFault {
 	return &leaderFault{kind: kind, change: func(r *handoffstate.OrderedHandoffRecord) { r.ActivationRound = activation }}
 }
 
-// One faulty leader can't choose the activation round (#1495). Every honest root refuses its Prepare or Commit, the round times out, the next
-// leader orders the record again, and the epoch change completes with the activation round that the ordered rounds determine. Without the
-// rule the chain stopped for good: the previous commit of this file shows it.
+// In protocol revision 4 one faulty leader can't choose the activation round (#1495). Every honest root refuses its Prepare or Commit, the
+// round times out, the next leader orders the record again, and the epoch change completes with the activation round that the ordered rounds
+// determine. A chain of an older tuple keeps its later-activation rule (#1511 final review B1; storage's
+// TestALaterActivationIsLegalBeforeRevisionFourOnly).
 func TestLiveOneLeaderCannotChooseTheActivationRound(t *testing.T) {
 	for _, kind := range []string{"prepare", "commit"} {
 		for name, activation := range map[string]uint64{"the last round": ^uint64(0), "twenty rounds before the last": ^uint64(0) - 20, "2^62": 1 << 62, "one hundred rounds on": 172} {
 			t.Run(kind+", "+name, func(t *testing.T) {
-				c := newRulesCluster(t)
+				c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
 				fault := activationFault(kind, activation)
 				c.fault.Store(fault)
 				c.run()
@@ -500,10 +501,11 @@ func TestLiveOneLeaderCannotChooseTheActivationRound(t *testing.T) {
 	}
 }
 
-// No honest root accepts or endorses a plan for a successor body that no root can install: another protocol tuple than the chain's, a version
-// 2 body, a member whose node ID isn't a canonical peer ID, a state summary that is no hash. No root
-// admits its Freeze, even with the endorsements of the whole committee (#1495). A leader can still order a Prepare for it, because a Prepare
-// is unsigned: it lapses, and the next attempt completes. Without the rules the chain stopped: the earlier commits of this file show it.
+// In protocol revision 4 no honest root accepts or endorses a plan for a successor body that no root can install: another protocol tuple than
+// the chain's, a version 2 body, a member whose node ID isn't a canonical peer ID, a state summary that is no hash. No root admits its Freeze,
+// even with the endorsements of the whole committee (#1495). A leader can still order a Prepare for it, because a Prepare is unsigned: it
+// lapses, and the next attempt completes. A chain of an older tuple keeps the Freeze its binaries ordered
+// (TestTheFreezeOfAnOlderChainIsTheOlderDecodersDomain).
 func TestLiveRootsRefuseABodyNoRootInstalls(t *testing.T) {
 	fifth := func(id func(peer.ID) string) func(*rulesCluster) abdrc.HandoffApprovalMsg {
 		return func(c *rulesCluster) abdrc.HandoffApprovalMsg {
@@ -513,7 +515,7 @@ func TestLiveRootsRefuseABodyNoRootInstalls(t *testing.T) {
 	}
 	for name, plan := range map[string]func(*rulesCluster) abdrc.HandoffApprovalMsg{
 		"revision": func(c *rulesCluster) abdrc.HandoffApprovalMsg {
-			return c.plan(func(b *q3format.BodyV3) { b.Config = q3format.Q3ConfigUTB(b.Network, b.Config.Genesis) })
+			return c.plan(func(b *q3format.BodyV3) { b.Config = q3format.Q3ConfigUTBFinal(b.Network, b.Config.Genesis) })
 		},
 		"genesis": func(c *rulesCluster) abdrc.HandoffApprovalMsg {
 			return c.plan(func(b *q3format.BodyV3) { b.Config = q3format.Q3Config(b.Network, [32]byte{9}) })
@@ -526,7 +528,7 @@ func TestLiveRootsRefuseABodyNoRootInstalls(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := newRulesCluster(t)
+			c := newRulesClusterOf(t, q3format.Q3ConfigDerived)
 			good, bad := c.plan(nil), plan(c)
 			for _, r := range c.roots {
 				require.ErrorIs(t, r.cm.AcceptHandoffIntent(bad), ErrHandoffApproval)
@@ -566,6 +568,39 @@ func TestLiveRootsRefuseABodyNoRootInstalls(t *testing.T) {
 			}
 			c.all(30*time.Second, "every root is in epoch 2", func(r *rulesRoot) bool { return r.cm.InstalledRootEpoch() == 2 })
 			require.True(t, c.commits(2, 3, 30*time.Second))
+		})
+	}
+}
+
+// The body language of the Freeze is the version gate q3format.FreezeBodyRule, which every Freeze route passes (#1511 final review B1, A2). A
+// chain of an older tuple admits, at block admission and on replay alike (VerifyFreezeCompanion is the predicate of both), the domain of the
+// older binaries' decoder: a body of revision 2 or 3, with either vote codec of revision 3, whatever its tuple is next to the chain's (the
+// installation alone requires the chain's tuple), and never a body of revision 4, which the older decoder refuses. A chain of revision 4
+// admits its own tuple only. Each plan's receipts are signed for its own body, so the tuple is the only difference.
+func TestTheFreezeOfAnOlderChainIsTheOlderDecodersDomain(t *testing.T) {
+	tuples := []struct {
+		name  string
+		tuple func(uint64, [32]byte) q3format.ProtocolConfig
+	}{
+		{"revision 2", q3format.Q3Config}, {"revision 3, vote codec 3", q3format.Q3ConfigUTB}, {"revision 3, vote codec 4", q3format.Q3ConfigUTBFinal},
+		{"revision 4", q3format.Q3ConfigDerived},
+	}
+	for _, pin := range tuples {
+		t.Run("a chain of "+pin.name, func(t *testing.T) {
+			c := newRulesClusterOf(t, pin.tuple)
+			for _, body := range tuples {
+				plan := c.plan(func(b *q3format.BodyV3) { b.Config = body.tuple(b.Network, b.Config.Genesis) })
+				admitted := c.tuple.Derived() == (body.name == "revision 4") && (!c.tuple.Derived() || body.name == pin.name)
+				for _, r := range c.roots {
+					err := c.verifyFreeze(r, plan)
+					if admitted {
+						require.NoError(t, err, "a body of %s", body.name)
+					} else {
+						require.ErrorIs(t, err, storage.ErrHandoffRecord, "a body of %s", body.name)
+						require.ErrorIs(t, err, q3format.ErrConfig, "a body of %s", body.name)
+					}
+				}
+			}
 		})
 	}
 }

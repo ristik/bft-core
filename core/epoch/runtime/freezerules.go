@@ -15,7 +15,7 @@ var ErrFreeze = errors.New("q3active: V3 freeze refused")
 
 // FreezeRules is storage.V3FreezeRules over the q3format body and receipt formats, for one chain: a V3 body is validated in full by
 // q3format, must carry exactly Config and must be one that every root can install, and the receipts are checked against the body they name.
-// The zero value accepts no body.
+// The zero value judges a body as the older binaries did (q3format.FreezeBodyRule).
 type FreezeRules struct {
 	Config q3format.ProtocolConfig
 }
@@ -44,13 +44,16 @@ func (r FreezeRules) VerifyBody(raw []byte) (storage.V3Body, error) {
 	for i, m := range b.Members {
 		members[i] = trust.RootMember{NodeID: m.NodeID, Key: m.ConsensusKey, Weight: m.Weight}
 	}
+	// The version gate every Freeze route passes (q3format.FreezeBodyRule): on a chain of protocol revision 4 the body carries exactly its tuple;
+	// on an older chain the older decoder's domain, which refuses revision 4 and admits the bodies it always did.
+	legacy, err := q3format.FreezeBodyRule(r.Config, b.Config)
+	if err != nil {
+		return storage.V3Body{}, errors.Join(ErrFreeze, err)
+	}
 	// Checked here, before the body is endorsed or ordered, on a chain of protocol revision 4: a committed epoch change cannot be aborted, and
-	// no root installs an epoch of another tuple than its history's, a summary that is no hash or a node ID that is no canonical peer ID. A
-	// chain of an older tuple keeps the checks its binaries have always applied at Freeze (#1511 final review B1).
-	if r.Derived() {
-		if b.Config != r.Config {
-			return storage.V3Body{}, fmt.Errorf("%w: the body's protocol tuple (revision %d) is not this chain's (revision %d)", ErrFreeze, b.Config.Revision, r.Config.Revision)
-		}
+	// no root installs a summary that is no hash or a node ID that is no canonical peer ID. A chain of an older tuple keeps the checks its
+	// binaries have always applied at Freeze (#1511 final review B1).
+	if !legacy {
 		if len(b.StateSummary) != 32 { // the history and the trust base entry of the epoch carry it as a hash
 			return storage.V3Body{}, fmt.Errorf("%w: state summary of %d bytes", ErrFreeze, len(b.StateSummary))
 		}
@@ -91,9 +94,15 @@ func (r FreezeRules) VerifyCandidate(body, preimage []byte, attempt uint64, cand
 	return nil
 }
 
-func (FreezeRules) VerifyReceipts(body, receipts []byte, attempt uint64, candidate []byte) error {
+// VerifyReceipts checks the readiness receipts of a body, after the version gate (q3format.FreezeBodyRule) that every Freeze route passes:
+// the plan check, block admission and replay alike. In the older decoder's domain (legacy) the receipts are verified as the older binaries
+// verify them, over the full member set in the context of the body its members signed; revision 4 verifies them the same way today.
+func (r FreezeRules) VerifyReceipts(body, receipts []byte, attempt uint64, candidate []byte) error {
 	b, err := q3format.DecodeBody(body)
 	if err != nil {
+		return errors.Join(ErrFreeze, err)
+	}
+	if _, err := q3format.FreezeBodyRule(r.Config, b.Config); err != nil {
 		return errors.Join(ErrFreeze, err)
 	}
 	if len(candidate) != 32 {

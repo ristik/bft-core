@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-core/core/epoch/format"
+	"github.com/unicitynetwork/bft-core/core/epoch/runtime"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/network/protocol/abdrc"
@@ -413,11 +414,14 @@ func TestAV2PlanInAV3EpochIsRefusedByName(t *testing.T) {
 		require.Nil(t, f.cm.pendingIntent(0))
 	})
 
-	t.Run("so does the genesis epoch of a chain with a Q3 history", func(t *testing.T) {
+	t.Run("so does the genesis epoch of a chain of protocol revision 4, and only of one", func(t *testing.T) {
 		f.cm.q3 = activeV3Epoch{}
 		defer func() { f.cm.q3 = nil }()
 		require.EqualValues(t, 1, f.cm.trustBase.Load().Epoch)
 		_, err := f.cm.PlanHandoff(&next, nil)
+		require.NotErrorIs(t, err, ErrHandoffNeedsV3Plan, "an older chain plans out of its genesis epoch as its binaries did (#1511 final review B1)")
+		require.NoError(t, f.cm.blockStore().EnableV3Freeze(q3active.FreezeRules{Config: q3format.Q3ConfigDerived(5, [32]byte{1})}))
+		_, err = f.cm.PlanHandoff(&next, nil)
 		require.ErrorIs(t, err, ErrHandoffNeedsV3Plan)
 	})
 }

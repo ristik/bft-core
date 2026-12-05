@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	q3format "github.com/unicitynetwork/bft-core/core/epoch/format"
 	epochtrust "github.com/unicitynetwork/bft-core/core/epoch/trust"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
 	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
@@ -27,6 +28,7 @@ type fakeV3 struct {
 	bodies       map[string]V3Body
 	receiptsErr  error
 	derived      bool
+	gate         func() error // the version gate of the production rules (q3format.FreezeBodyRule), if the test has one
 	candidateErr error
 	asked        []struct {
 		body, receipts, candidate []byte
@@ -40,6 +42,11 @@ func (f *fakeV3) VerifyBody(raw []byte) (V3Body, error) {
 	b, ok := f.bodies[string(raw)]
 	if !ok {
 		return V3Body{}, errors.New("unknown body")
+	}
+	if f.gate != nil {
+		if err := f.gate(); err != nil {
+			return V3Body{}, err
+		}
 	}
 	return b, nil
 }
@@ -301,6 +308,50 @@ func TestAdmittedV3FreezeRetainsBodyAndReceipts(t *testing.T) {
 	none, err := s2.HandoffReceipts(freeze2.NextBodyID)
 	require.NoError(t, err)
 	require.Empty(t, none)
+}
+
+// Replay of a Freeze is block execution: a voter that replays the leader's block and a root that catches up add it through the same admission
+// as the leader's trial. On a chain of an older tuple the version gate (q3format.FreezeBodyRule, which the production rules apply in VerifyBody
+// before either receipt route) admits a body of either vote codec of revision 3 and of revision 2, and refuses one of revision 4, at that
+// admission (#1511 final review B1, A2). The chain of revision 4 is consensus's TestTheFreezeOfAnOlderChainIsTheOlderDecodersDomain.
+func TestTheVersionGateJudgesTheFreezeBlockOnReplay(t *testing.T) {
+	genesis := [32]byte{1}
+	for _, c := range []struct {
+		name      string
+		pin, body func(uint64, [32]byte) q3format.ProtocolConfig
+		admitted  bool
+	}{
+		{"revision 3 codec 3, body of codec 4", q3format.Q3ConfigUTB, q3format.Q3ConfigUTBFinal, true},
+		{"revision 3 codec 4, body of codec 3", q3format.Q3ConfigUTBFinal, q3format.Q3ConfigUTB, true},
+		{"revision 2, body of revision 3", q3format.Q3Config, q3format.Q3ConfigUTB, true},
+		{"revision 3 codec 3, body of revision 2", q3format.Q3ConfigUTB, q3format.Q3Config, true},
+		{"revision 3 codec 3, body of revision 4", q3format.Q3ConfigUTB, q3format.Q3ConfigDerived, false},
+		{"revision 3 codec 4, body of revision 4", q3format.Q3ConfigUTBFinal, q3format.Q3ConfigDerived, false},
+		{"revision 2, body of revision 4", q3format.Q3Config, q3format.Q3ConfigDerived, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newV3Freeze(t)
+			pin, body := c.pin(5, genesis), c.body(5, genesis)
+			f.rules.gate = func() error { _, err := q3format.FreezeBodyRule(pin, body); return err }
+			s := profileStore(t)
+			installTestFrozenShard(t, s, f.parent)
+			s.handoffAuth = f.auth
+			prepare := f.record()
+			prepare.Kind, prepare.FrozenID, prepare.OrderedRound = "prepare", make([]byte, 32), 2
+			addProfileBlock(t, s, 2, [][]byte{prepare.Bytes()})
+			freeze := f.record()
+			_, err := s.Add(freezeBlock(t, s, 3, [][]byte{freeze.Bytes(), f.companion(t, freeze, nodeid.Named("old-a"), nodeid.Named("old-b"), nodeid.Named("old-c"))}), nil)
+			if c.admitted {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrFreezeV3Body)
+			require.ErrorIs(t, err, q3format.ErrConfig)
+			none, err := s.HandoffBody(freeze.NextBodyID)
+			require.NoError(t, err)
+			require.Empty(t, none, "a refused Freeze retains nothing")
+		})
+	}
 }
 
 // freezeBlock is addProfileBlock without the admission: the caller adds it and inspects the refusal.
