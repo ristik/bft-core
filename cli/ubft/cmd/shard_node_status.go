@@ -145,7 +145,10 @@ func operatorStatusSummary(s archivewiring.OperatorStatus) string {
 	} else {
 		b.WriteString("; prune frontier unavailable")
 	}
-	if s.RestoreBase != nil {
+	switch {
+	case s.RestoreBase != nil && s.StartedFrom == archivewiring.StartedFromCertifiedBase:
+		fmt.Fprintf(&b, "; STARTED FROM A CERTIFIED BASE h=%d %s: follows only, no history below it", s.RestoreBase.Height, s.RestoreBase.Hash)
+	case s.RestoreBase != nil:
 		fmt.Fprintf(&b, "; restore base h=%d %s", s.RestoreBase.Height, s.RestoreBase.Hash)
 	}
 	if s.LatestLocalV2 != nil {

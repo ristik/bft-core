@@ -77,8 +77,20 @@ type AuthorityReport struct {
 	Error         string `json:"error,omitempty"`
 }
 
+// How a node's journal and archive began (OperatorStatus.StartedFrom).
+const (
+	StartedFromGenesis       = "genesis"        // every block was executed and archived here
+	StartedFromReplay        = "replay"         // an archive restore replayed and archived every block up to RestoreBase
+	StartedFromCertifiedBase = "certified-base" // the execution client imported the state of RestoreBase; nothing below it is here, and the node only follows
+)
+
 type OperatorStatus struct {
-	CurrentRootEpoch  uint64              `json:"currentRootEpoch"`
+	CurrentRootEpoch uint64 `json:"currentRootEpoch"`
+	// StartedFrom is how this node's history began, from its durable journal. HistoryFrom is the first block it holds a certified record
+	// of; FollowOnly says that it never votes, also when the shard configuration names it.
+	StartedFrom       string              `json:"startedFrom"`
+	HistoryFrom       uint64              `json:"historyFrom"`
+	FollowOnly        bool                `json:"followOnly"`
 	ActivatedHandoffs []uint64            `json:"activatedHandoffs"`
 	Journal           JournalUsage        `json:"journal"`
 	CertifiedTip      *BlockPin           `json:"certifiedTip,omitempty"`
@@ -144,6 +156,13 @@ func ReadOperatorStatus(ctx context.Context, journal *configuredprogress.Store, 
 		return out, fmt.Errorf("loading verified journal status: %w", err)
 	}
 	out.CurrentRootEpoch = currentRootEpoch
+	out.StartedFrom, out.HistoryFrom = StartedFromGenesis, 1
+	if base := image.RestoreBase; base != nil {
+		out.StartedFrom = StartedFromReplay
+		if base.CertifiedBase {
+			out.StartedFrom, out.HistoryFrom, out.FollowOnly = StartedFromCertifiedBase, base.Height, true
+		}
+	}
 	out.ActivatedHandoffs = append([]uint64(nil), activated...)
 	out.Journal = JournalUsage{CandidatesUsed: len(image.Candidates), CandidatesCap: limits.Candidates,
 		ObservationsUsed: len(image.Observations), ObservationsCap: limits.Observations,

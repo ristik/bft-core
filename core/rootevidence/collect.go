@@ -3,14 +3,16 @@ package rootevidence
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"sort"
 )
 
 // Collection is the merge of what several observers hold: one half of an offence may sit in one journal and the other in another, and neither
 // observer alone has a pair. Gaps counts the export ranges that were declared incomplete: a collection with gaps is not proof that no other pair exists.
 type Collection struct {
-	Slots map[Slot]*SlotRecord
-	Gaps  int
+	Slots          map[Slot]*SlotRecord
+	Gaps           int
+	BudgetRefusals uint64
 }
 
 // Collect reads every record of the journals through the bounded export and merges them by slot. Statements are identified by the digest of
@@ -18,15 +20,16 @@ type Collection struct {
 func Collect(journals ...*Journal) (*Collection, error) {
 	c := &Collection{Slots: map[Slot]*SlotRecord{}}
 	for _, j := range journals {
-		var after uint64
+		var after, refused uint64
 		for {
 			page, err := j.Export(after, MaxPageRecords)
 			if err != nil {
 				return nil, err
 			}
-			if page.Gap {
+			if page.prunedGap {
 				c.Gaps++
 			}
+			refused = max(refused, page.BudgetRefusals)
 			for _, rec := range page.Records {
 				if err := c.add(rec); err != nil {
 					return nil, err
@@ -36,6 +39,10 @@ func Collect(journals ...*Journal) (*Collection, error) {
 				break
 			}
 			after = page.NextSeq
+		}
+		if refused != 0 {
+			c.Gaps++
+			c.BudgetRefusals += min(refused, math.MaxUint64-c.BudgetRefusals)
 		}
 	}
 	return c, nil

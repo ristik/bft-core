@@ -276,7 +276,7 @@ func newSecondHandoff(t *testing.T, source *anchorReplica, signers map[string]ab
 		PrevEpochFees: shardState.PrevEpochFees, Fees: shardState.Fees,
 		IR: shardState.IR, IRTR: shardState.TR, ShardConfHash: shardState.ShardConfHash,
 		UC: &shardState.LastCR.UC, TR: &shardState.LastCR.Technical}
-	head := &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: 3, Epoch: 2, Round: commitSealRound,
+	head := &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: 3, Epoch: 2, Round: commitSealRound, Timestamp: timestamp,
 		Payload: &rctypes.Payload{Version: 3}}, ShardInfo: []abdrc.ShardInfo{shardInfo}, Control: &control, CommitQc: qc}
 
 	obs := testobservability.Default(t)

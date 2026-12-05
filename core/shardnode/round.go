@@ -36,6 +36,7 @@ type Round struct {
 	activation     *RootActivationGate
 	lastActivation RootActivation
 	role           atomic.Pointer[roleHolder] // see SetRole
+	followOnly     atomic.Bool                // see Node.SetFollowOnly
 	// leaseToken is the role lease the current certificate's handling started under (HandleCertificate holds r.mu).
 	leaseToken  uint64
 	nodeID      string
@@ -339,7 +340,7 @@ func NewRound(nodeID string, partitionID types.PartitionID, shardID types.ShardI
 func (r *Round) SetFollowerRole(nonActive func() bool) { r.SetRole(funcRole{nonActive}) }
 
 // SetRole installs the published role lease (see RoleLease). Call before the first certificate.
-func (r *Round) SetRole(l RoleLease) { r.role.Store(&roleHolder{lease: l}) }
+func (r *Round) SetRole(l RoleLease) { r.role.Store(followOnlyRole(r.followOnly.Load(), l)) }
 
 // takeLease reads the role for one certificate's handling and reports whether this node may act in it.
 func (r *Round) takeLease() bool {
@@ -478,7 +479,7 @@ non-voting.
 func (r *Round) SetCertificationSigner(s CertificationSigner) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if s == nil {
+	if s == nil || r.followOnly.Load() {
 		return
 	}
 	r.certSigner = s

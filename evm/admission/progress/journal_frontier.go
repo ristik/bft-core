@@ -748,12 +748,11 @@ func (s *Store) PruneFrontier(ctx context.Context, c Context, limits JournalLimi
 		retainedAuthorizations := make(map[[3]uint64]struct{})
 		var restoredHash []byte
 		if raw := b.Get(restoreAnchorKey); raw != nil {
-			payload, e := decodeEnvelope(raw, restoreAnchorKind, 4096)
+			restored, _, e := decodeRestoreAnchorWire(raw)
 			if e != nil {
 				return e
 			}
-			var restored restoreAnchorWire
-			if e = decodePayload(payload, &restored); e != nil || len(restored.Hash) != sha256.Size {
+			if len(restored.Hash) != sha256.Size {
 				return ErrUntrusted
 			}
 			restoredHash = restored.Hash

@@ -361,6 +361,9 @@ func TestRestartWithOldPolicyRecordsAndZeroOverlap(t *testing.T) {
 func TestCrashInterruptedMigrationResumes(t *testing.T) {
 	ctx := context.Background()
 	x := newRotationNet(t, 7, 4, []bool{true, true, false, false})
+	// The replacements are lagging from the start, so the first audit cannot backfill the old policy's promises to them.
+	x.accept[2].Store(false)
+	x.accept[3].Store(false)
 	x.start(t, []int{0, 1, 2}, "p0")
 	require.NoError(t, x.worker.Pass(ctx))
 
@@ -373,8 +376,6 @@ func TestCrashInterruptedMigrationResumes(t *testing.T) {
 			return nil
 		})
 	}
-	x.accept[2].Store(false)
-	x.accept[3].Store(false)
 	x.switchTo(t, []int{0, 2, 3}, "p1", 2)
 	crash("before-archive-policy-commit", 1)
 	require.ErrorContains(t, x.worker.Pass(ctx), "crash")
