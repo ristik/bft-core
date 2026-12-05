@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	handoffstate "github.com/unicitynetwork/bft-core/core/handoff/state"
 	"github.com/unicitynetwork/bft-core/core/quorumweight"
 	"github.com/unicitynetwork/bft-go-base/types"
 )
@@ -124,4 +125,32 @@ func TestReadinessVerifiesEveryReceiptAndBinding(t *testing.T) {
 		_, err := VerifyReadinessQuorum(body, ctx, rs, ReadinessRoster{Shards: []ReadinessShard{shard}})
 		require.ErrorIs(t, err, ErrReadinessRoster)
 	}
+}
+
+func TestRevision4RootOnlyReadinessUsesTheCertifiedControl(t *testing.T) {
+	b, signers := signedBody(t, 1, 1, 1, 1)
+	b.Config = Q3ConfigDerived(b.Network, b.Config.Genesis)
+	operator, err := handoffstate.D4OperatorCandidateDigest(b.Members)
+	require.NoError(t, err)
+	h := &History{protocol: b.Config}
+	r := handoffstate.OrderedHandoffRecord{Attempt: 1}
+	ctx := ContextFor(b, r.Attempt, operator)
+	rs := receiptsFor(t, ctx, signers, "n1", "n2", "n3")
+	control := handoffstate.ControlState{FrozenParent: fill(8)}
+	evidence := Evidence{CandidateDigest: operator[:], Summary: b.StateSummary, FrozenParent: control.FrozenParent}
+	rootOnly, err := h.verifyLinkReadiness(b, r, control, evidence, nil, Entry{}, rs)
+	require.NoError(t, err)
+	require.True(t, rootOnly)
+
+	other := control
+	other.CandidateDigest = fill(9)
+	_, err = h.verifyLinkReadiness(b, r, other, evidence, nil, Entry{}, rs)
+	require.ErrorIs(t, err, ErrBinding, "certified control explicitly names a coupled assignment")
+	other = control
+	other.FrozenParent = fill(9)
+	_, err = h.verifyLinkReadiness(b, r, other, evidence, nil, Entry{}, rs)
+	require.ErrorIs(t, err, ErrBinding, "the evidence parent must be the same as the certified control parent")
+	evidence.CandidateDigest = fill(9)
+	_, err = h.verifyLinkReadiness(b, r, control, evidence, nil, Entry{}, rs)
+	require.ErrorIs(t, err, ErrCandidateMissing, "missing bytes do not imply a root-only change")
 }

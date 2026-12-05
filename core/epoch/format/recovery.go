@@ -109,6 +109,10 @@ func (prior Entry) verifyExactRecovery(b BodyV3, c assignment.Candidate) error {
 	if prior.handoff == nil || prior.rootOnly || c.Kind != assignment.KindRecovery || !bytes.Equal(c.Predecessor, prior.bodyID[:]) {
 		return fmt.Errorf("%w: the recovery must follow its committed primary", assignment.ErrRecoveryLineage)
 	}
+	link := Prior{Network: b.Network, Epoch: prior.epoch, BodyVersion: prior.version, Identity: prior.bodyID[:]}
+	if digest, err := link.Hash(); err != nil || !bytes.Equal(b.PredecessorHash, digest) {
+		return fmt.Errorf("%w: the recovery body has another predecessor link", assignment.ErrRecoveryLineage)
+	}
 	if err := recoveryHolds(b, c, prior.preimage); err != nil {
 		return err
 	}

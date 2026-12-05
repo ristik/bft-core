@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"crypto/sha256"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -400,9 +401,9 @@ func TestLiveRevision4RecoveryFromACheckpointPastPrepare(t *testing.T) {
 	require.NoError(t, err)
 	receipts, err := q3format.DecodeReceipts(plan.Receipts)
 	require.NoError(t, err)
-	for i, m := range body.Members {
+	for _, m := range body.Members {
 		if m.Weight == 1 {
-			receipts = append(receipts[:i:i], receipts[i+1:]...)
+			receipts = slices.DeleteFunc(receipts, func(r q3format.Receipt) bool { return r.NodeID == m.NodeID })
 			break
 		}
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/stretchr/testify/require"
 	vrword "github.com/unicitynetwork/bft-core/core/encoding/word"
+	"github.com/unicitynetwork/bft-core/core/epoch/format"
 	"github.com/unicitynetwork/bft-core/core/epoch/rules"
 	rootregistry "github.com/unicitynetwork/bft-core/core/epoch/rules/registry"
 	assignment "github.com/unicitynetwork/bft-core/core/handoff/assignment"
@@ -468,4 +469,46 @@ func TestVRRefreshKeepsTheLastGoodMembership(t *testing.T) {
 	v.refresh(context.Background())
 	after, _ := svc.Membership()
 	require.Equal(t, before, after, "kept")
+}
+
+// A registry root restored from a later checkpoint knows the committed body,
+// but has no locally retained inline companion. The real stage stream supplies it.
+func TestVRStagePullRecoversTheQuorumOfACommittedPrepare(t *testing.T) {
+	w := newVRWorld(t)
+	w.BC.Config = q3format.Q3ConfigDerived(w.BC.Config.Network, w.BC.Config.Genesis)
+	project := func(b q3format.BodyV3, ctx q3format.ReceiptContext, preimage []byte) (*q3format.ReadinessRoster, error) {
+		return q3format.ProjectHandoffReadiness(w.BC.Config, b, ctx, preimage)
+	}
+	holder := vrschedule.NewService(vrschedule.ServiceConfig{Self: "holder", ProjectReadiness: project})
+	holder.Update(w.committed(0))
+	messages := w.messages(0)
+	for _, msg := range messages[:len(messages)-1] { // three of four readiness envelopes
+		_, _, err := holder.Offer("peer", msg)
+		require.NoError(t, err)
+	}
+	stage, ok := holder.Stage(w.d, 0)
+	require.True(t, ok)
+	require.NotNil(t, stage.Certified)
+	require.Len(t, stage.Certified.Certificate.Readiness, 3)
+
+	committed := w.committed(0)
+	committed.Prepared = true
+	committed.PreparedBody = [32]byte(stage.Certified.Certificate.Readiness[0].BodyID)
+	holder.Update(committed)
+	late := vrschedule.NewService(vrschedule.ServiceConfig{Self: "late", ProjectReadiness: project})
+	late.Update(committed)
+	_, ok = late.Prepared()
+	require.False(t, ok)
+	peerID := peer.ID("holder")
+	opener := &stageOpener{peers: map[peer.ID]*vrschedule.Service{peerID: holder}}
+	v := &Coordinator{svc: late, cfg: VRHandoffConfig{Opener: opener, Log: slog.New(slog.DiscardHandler)}}
+	require.True(t, v.pullFrom(t.Context(), []peer.ID{peerID}, w.d, 0))
+	p, ok := late.Prepared()
+	require.True(t, ok)
+	require.Equal(t, committed.PreparedBody, p.Body.Identity())
+	want, err := stage.Certified.Certificate.Encode()
+	require.NoError(t, err)
+	got, err := p.Certificate.Encode()
+	require.NoError(t, err)
+	require.Equal(t, want, got)
 }
