@@ -82,45 +82,45 @@ func TestCompareSources(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("fresh sources agree", func(t *testing.T) {
-		s := newServed(t, c, map[string]uint64{"a": 10, "b": 10, "c": 8})
-		rep, err := compareSources(ctx, []string{"a", "b", "c"}, s.page, o)
+		s := newServed(t, c, map[string]uint64{"http://a": 10, "http://b": 10, "http://c": 8})
+		rep, err := compareSources(ctx, []string{"http://a", "http://b", "http://c"}, s.page, o)
 		require.NoError(t, err)
 		require.Equal(t, good, rep.Agreed.EntryID)
 		require.Equal(t, c.Entries[5], rep.Agreed.Entry)
 	})
 	t.Run("a stale source is an error unless allowed", func(t *testing.T) {
-		s := newServed(t, c, map[string]uint64{"a": 10, "b": 10, "old": 5})
-		rep, err := compareSources(ctx, []string{"a", "b", "old"}, s.page, o)
+		s := newServed(t, c, map[string]uint64{"http://a": 10, "http://b": 10, "http://old": 5})
+		rep, err := compareSources(ctx, []string{"http://a", "http://b", "http://old"}, s.page, o)
 		require.Error(t, err)
 		require.Equal(t, "behind", rep.Results[2].Status)
 		o2 := o
 		o2.AllowUnavailable = true
-		_, err = compareSources(ctx, []string{"a", "b", "old"}, s.page, o2)
+		_, err = compareSources(ctx, []string{"http://a", "http://b", "http://old"}, s.page, o2)
 		require.NoError(t, err)
 	})
 	t.Run("an unavailable source", func(t *testing.T) {
-		s := newServed(t, c, map[string]uint64{"a": 10, "b": 10})
-		s.err["down"] = errors.New("connection refused")
-		_, err := compareSources(ctx, []string{"a", "b", "down"}, s.page, o)
+		s := newServed(t, c, map[string]uint64{"http://a": 10, "http://b": 10})
+		s.err["http://down"] = errors.New("connection refused")
+		_, err := compareSources(ctx, []string{"http://a", "http://b", "http://down"}, s.page, o)
 		require.Error(t, err)
 		o2 := o
 		o2.AllowUnavailable = true
-		_, err = compareSources(ctx, []string{"a", "b", "down"}, s.page, o2)
+		_, err = compareSources(ctx, []string{"http://a", "http://b", "http://down"}, s.page, o2)
 		require.NoError(t, err)
 	})
 	t.Run("too few agreeing sources", func(t *testing.T) {
-		s := newServed(t, c, map[string]uint64{"a": 10, "old": 5})
-		_, err := compareSources(ctx, []string{"a"}, s.page, o)
+		s := newServed(t, c, map[string]uint64{"http://a": 10, "http://old": 5})
+		_, err := compareSources(ctx, []string{"http://a"}, s.page, o)
 		require.ErrorContains(t, err, "at least 2 are required by --min-sources")
-		_, err = compareSources(ctx, []string{"a", "old"}, s.page, o)
+		_, err = compareSources(ctx, []string{"http://a", "http://old"}, s.page, o)
 		require.ErrorContains(t, err, "at least 2 are required by --min-sources")
 		one := compareOptions{Epoch: 7, MinSources: 1, ExpectID: &good}
-		rep, err := compareSources(ctx, []string{"a"}, s.page, one)
+		rep, err := compareSources(ctx, []string{"http://a"}, s.page, one)
 		require.NoError(t, err)
 		require.Equal(t, good, rep.Agreed.EntryID)
 	})
 	t.Run("a divergent source is a disagreement", func(t *testing.T) {
-		s := newServed(t, c, map[string]uint64{"a": 10, "b": 10})
+		s := newServed(t, c, map[string]uint64{"http://a": 10, "http://b": 10})
 		// a different history at epoch 7 under the same genesis
 		f := utbchain.Facts(c.Members, 7, 700)
 		f.StateHash = []byte("divergent-history-state-hash!!!!")
@@ -131,42 +131,42 @@ func TestCompareSources(t *testing.T) {
 		forked := s.page
 		pf := func(ctx context.Context, src string, from, to uint64) (*types.TrustBaseResponse, [][]byte, error) {
 			resp, ents, err := forked(ctx, src, from, to)
-			if src == "b" && err == nil && len(ents) == 1 {
+			if src == "http://b" && err == nil && len(ents) == 1 {
 				ents = [][]byte{e}
 			}
 			return resp, ents, err
 		}
-		_, err = compareSources(ctx, []string{"a", "b"}, pf, o)
+		_, err = compareSources(ctx, []string{"http://a", "http://b"}, pf, o)
 		require.ErrorIs(t, err, ErrSourcesDisagree)
 	})
 	t.Run("wrong network and expected identity", func(t *testing.T) {
-		s := newServed(t, c, map[string]uint64{"a": 10, "b": 10})
+		s := newServed(t, c, map[string]uint64{"http://a": 10, "http://b": 10})
 		o2 := o
 		n := uint64(9)
 		o2.Network = &n
-		_, err := compareSources(ctx, []string{"a", "b"}, s.page, o2)
+		_, err := compareSources(ctx, []string{"http://a", "http://b"}, s.page, o2)
 		require.ErrorContains(t, err, "network")
 		o3 := o
 		other := [32]byte{1}
 		o3.ExpectID = &other
-		rep, err := compareSources(ctx, []string{"a", "b"}, s.page, o3)
+		rep, err := compareSources(ctx, []string{"http://a", "http://b"}, s.page, o3)
 		require.ErrorContains(t, err, fmt.Sprintf("entry 0x%x but --expect-id requires 0x%x", good, other))
 		require.Nil(t, rep.Agreed)
 		o4 := o
 		o4.ExpectID = &good
-		_, err = compareSources(ctx, []string{"a", "b"}, s.page, o4)
+		_, err = compareSources(ctx, []string{"http://a", "http://b"}, s.page, o4)
 		require.NoError(t, err)
 	})
 	t.Run("an invalid entry from a source", func(t *testing.T) {
-		s := newServed(t, c, map[string]uint64{"a": 10, "b": 10})
+		s := newServed(t, c, map[string]uint64{"http://a": 10, "http://b": 10})
 		pf := func(ctx context.Context, src string, from, to uint64) (*types.TrustBaseResponse, [][]byte, error) {
 			resp, ents, err := s.page(ctx, src, from, to)
-			if src == "b" && err == nil {
+			if src == "http://b" && err == nil {
 				ents = [][]byte{{1, 2, 3}}
 			}
 			return resp, ents, err
 		}
-		_, err := compareSources(ctx, []string{"a", "b"}, pf, o)
+		_, err := compareSources(ctx, []string{"http://a", "http://b"}, pf, o)
 		require.ErrorContains(t, err, "invalid entry")
 	})
 }
@@ -206,6 +206,22 @@ func TestUTBCompareWritesConfirmationOnlyAfterIndependentAgreement(t *testing.T)
 	require.ErrorContains(t, compare("--source", a, "--source", b), "requires an independent --expect-id")
 	require.ErrorContains(t, compare("--source", a, "--source", a+"/", "--expect-id", id), "at least 2")
 	require.NoFileExists(t, path)
+
+	t.Run("two paths on one origin", func(t *testing.T) {
+		require.ErrorContains(t, compare("--source", a+"/one", "--source", a+"/two", "--expect-id", id), "at least 2")
+		require.NoFileExists(t, path)
+	})
+	t.Run("two origins redirect to one responder", func(t *testing.T) {
+		redirect := func() string {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, a+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+			}))
+			t.Cleanup(server.Close)
+			return server.URL
+		}
+		require.ErrorContains(t, compare("--source", redirect(), "--source", redirect(), "--expect-id", id), "at least 2")
+		require.NoFileExists(t, path)
+	})
 
 	before := time.Now().Unix()
 	require.NoError(t, compare("--source", a, "--source", b, "--expect-id", id))
@@ -419,10 +435,27 @@ func TestSyncReportsAConflictingSourceEvenWhenAnotherAddedEntries(t *testing.T) 
 }
 
 func TestCompareCountsASourceOnce(t *testing.T) {
+	const base, explicitPort, qualifiedName = "http://a", "HTTP://A:080/path", "http://a./"
 	c := utbchain.New(t, 10)
-	s := newServed(t, c, map[string]uint64{"a": 10})
-	_, err := compareSources(context.Background(), []string{"a", "a", "a/"}, s.page, compareOptions{Epoch: 7, MinSources: 2})
+	s := newServed(t, c, map[string]uint64{base: 10, explicitPort: 10, qualifiedName: 10})
+	report, err := compareSources(context.Background(), []string{base, explicitPort, qualifiedName}, s.page, compareOptions{Epoch: 7, MinSources: 2})
 	require.ErrorContains(t, err, "at least 2")
+	require.Len(t, report.Results, 1)
+}
+
+func TestUTBSourceOriginNormalizesSchemeHostAndPort(t *testing.T) {
+	for _, test := range []struct{ source, want string }{
+		{"http://EXAMPLE.org:080/one", "http://example.org:80"},
+		{"https://example.ORG./two", "https://example.org:443"},
+		{"https://example.org:444", "https://example.org:444"},
+		{"https://[2001:0db8::1]:443/api", "https://[2001:db8::1]:443"},
+		{"http://BÜCHER.example/one", "http://xn--bcher-kva.example:80"},
+		{"http://xn--bcher-kva.example/two", "http://xn--bcher-kva.example:80"},
+	} {
+		got, err := utbSourceOrigin(test.source)
+		require.NoError(t, err, test.source)
+		require.Equal(t, test.want, got, test.source)
+	}
 }
 
 func TestPinFlagsOfTheShardNodeAreOnlyTheIDAndTheEntry(t *testing.T) {

@@ -8,14 +8,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/unicitynetwork/bft-go-base/types"
+	"golang.org/x/net/idna"
 
 	"github.com/unicitynetwork/bft-core/core/trustbase/store"
 )
@@ -84,19 +89,56 @@ type compareReport struct {
 	Agreed  *sourceResult
 }
 
-// compareSources asks every source for the entry of one epoch and checks that the sources that answered name the same network and the same EntryID.
+// utbSourceOrigin is only a comparison key. The request keeps the operator's URL and its path.
+func utbSourceOrigin(source string) (string, error) {
+	u, err := url.Parse(source)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return "", errors.New("source must be an HTTP(S) URL with a host")
+	}
+	host := u.Hostname()
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.Unmap().String()
+	} else {
+		host, err = idna.ToASCII(strings.ToLower(host))
+		if err != nil {
+			return "", fmt.Errorf("invalid source hostname: %w", err)
+		}
+		host = strings.TrimSuffix(host, ".")
+	}
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+	} else {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil {
+			return "", fmt.Errorf("invalid source port: %w", err)
+		}
+		port = strconv.FormatUint(number, 10)
+	}
+	return u.Scheme + "://" + net.JoinHostPort(host, port), nil
+}
+
+// compareSources asks one source per HTTP origin for the entry of one epoch and checks that the answers name the same network and EntryID.
+// Its HTTP caller disables redirects, so an origin that redirects cannot contribute another answer from the same responder.
 // A disagreement, or an answer that is not the strictly valid entry of the epoch, is an error and never averaged away: the pin must come from
 // sources that agree. A source that is behind or unreachable is an error too unless AllowUnavailable is set, and fewer than MinSources agreeing
 // sources is always an error.
 func compareSources(ctx context.Context, sources []string, fetch utbPageFunc, o compareOptions) (*compareReport, error) {
 	rep := &compareReport{}
-	seen := map[string]bool{}
+	seen := map[string]struct{}{}
 	for _, src := range sources {
-		if key := strings.TrimSuffix(src, "/"); seen[key] { // the same source twice is one source
+		key, err := utbSourceOrigin(src)
+		if err != nil {
+			rep.Results = append(rep.Results, sourceResult{Source: src, Status: "unavailable", Detail: err.Error()})
 			continue
-		} else {
-			seen[key] = true
 		}
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
 		r := sourceResult{Source: src}
 		resp, ents, err := fetch(ctx, src, o.Epoch, o.Epoch)
 		switch {
@@ -148,7 +190,7 @@ func compareSources(ctx context.Context, sources []string, fetch utbPageFunc, o 
 		return rep, fmt.Errorf("%d agreeing source(s) answered for epoch %d, at least %d are required by --min-sources (use 1 only together with an independently obtained --expect-id)", agree, o.Epoch, o.MinSources)
 	}
 	if bad > 0 && !o.AllowUnavailable {
-		return rep, fmt.Errorf("%d of %d sources did not serve epoch %d (use --allow-unavailable to go on with the others)", bad, len(seen), o.Epoch)
+		return rep, fmt.Errorf("%d of %d sources did not serve epoch %d (use --allow-unavailable to go on with the others)", bad, len(rep.Results), o.Epoch)
 	}
 	if o.Network != nil && uint64(first.Network) != *o.Network {
 		return rep, fmt.Errorf("the sources are on network %d, expected %d", first.Network, *o.Network)
@@ -169,8 +211,9 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 	var timeout time.Duration
 	cmd := &cobra.Command{Use: "utb-compare",
 		Short: "Compare the signed trust-base entry of one epoch across several independent sources before pinning it",
-		Long: "Asks every --source (the base URL of an aggregator's signed trust-base pages, GET /api/v1/trustbases, directly or through a gateway that forwards it unchanged; a root's own HTTP route of that name serves V1 trust bases in another format and is not a source) for the entry of --epoch and shows network, epoch, EntryID, " +
-			"start round and member count. By default, two sources must agree. Set --min-sources 1 when you have an independently obtained --expect-id and only one source. " +
+		Long: "Asks independently operated mirrors for the entry of --epoch and shows network, epoch, EntryID, start round and member count. " +
+			"Use the direct base URL of an aggregator's signed trust-base pages (GET /api/v1/trustbases) or a gateway that forwards them unchanged. A root's own route serves V1 trust bases in another format. " +
+			"The comparison counts each normalized HTTP origin once and does not follow redirects. By default, two origins must agree. Set --min-sources 1 when you have an independently obtained --expect-id and only one source. " +
 			"Sources that disagree or serve an invalid entry cause an error. Behind or unreachable sources also cause an error unless --allow-unavailable is set and enough sources agree. " +
 			"An entry carries no authenticated time, so no age is shown: take a recent epoch. --entry-out writes the " +
 			"agreed entry for --utb-pin-entry; pass the EntryID you obtained independently as --expect-id and then as --utb-pin-id.",
@@ -196,7 +239,8 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 			defer cancel()
-			rep, err := compareSources(ctx, sources, httpUTBPage(&http.Client{Timeout: timeout}), o)
+			client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			rep, err := compareSources(ctx, sources, httpUTBPage(client), o)
 			out := cmd.OutOrStdout()
 			for _, r := range rep.Results {
 				if r.Status == "ok" {
@@ -223,13 +267,13 @@ func trustBaseUTBCompareCmd() *cobra.Command {
 			}
 			return nil
 		}}
-	cmd.Flags().StringArrayVar(&sources, "source", nil, "base URL of a source of signed trust-base pages: an aggregator or a gateway forwarding its GET /api/v1/trustbases, not a root's own route (repeat for each independent source)")
+	cmd.Flags().StringArrayVar(&sources, "source", nil, "direct aggregator or gateway base URL for signed trust-base pages (repeat for each independently operated mirror)")
 	cmd.Flags().Uint64Var(&epoch, "epoch", 0, "the epoch whose entry is compared (all sources are asked for exactly this epoch)")
 	cmd.Flags().Uint64Var(&network, "network", 0, "the expected network ID")
 	cmd.Flags().StringVar(&expectID, "expect-id", "", "independently obtained EntryID (32-byte hex); a different agreed entry is an error")
 	cmd.Flags().StringVar(&entryOut, "entry-out", "", "write the agreed entry (canonical bytes) here, for --utb-pin-entry")
 	cmd.Flags().StringVar(&confirmationOut, "confirmation-out", "", "write a local timestamped confirmation of the compared EntryID")
-	cmd.Flags().IntVar(&minSources, "min-sources", 2, "minimum number of distinct agreeing sources")
+	cmd.Flags().IntVar(&minSources, "min-sources", 2, "minimum number of distinct agreeing HTTP origins")
 	cmd.Flags().BoolVar(&allowUnavailable, "allow-unavailable", false, "go on when some sources are behind or unreachable (they are still listed)")
 	cmd.Flags().DurationVar(&timeout, "timeout", 30*time.Second, "bound for the whole comparison")
 	return cmd
