@@ -23,6 +23,7 @@ type Observer struct {
 	log             *slog.Logger
 	queue           chan *abdrc.VoteMsg
 	initialRefusals uint64
+	cuts            CertificateSource
 
 	dropped  atomic.Uint64 // votes lost because the queue was full
 	failed   atomic.Uint64 // failed writes without a durably recorded refusal
@@ -55,12 +56,24 @@ func (o *Observer) Offer(v *abdrc.VoteMsg) {
 
 // Run processes the queue until the context ends.
 func (o *Observer) Run(ctx context.Context) {
+	var scan *certificateScan
+	var tick <-chan time.Time
+	if o.cuts != nil {
+		timer := time.NewTicker(250 * time.Millisecond)
+		defer timer.Stop()
+		tick = timer.C
+		scan = &certificateScan{backfill: true}
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case v := <-o.queue:
 			o.process(ctx, v)
+		case <-tick:
+			if err := o.scanCertificates(ctx, scan); err != nil && ctx.Err() == nil {
+				o.log.ErrorContext(ctx, "evidence certificate scan will retry", "error", err)
+			}
 		}
 	}
 }
@@ -72,7 +85,15 @@ func (o *Observer) process(ctx context.Context, v *abdrc.VoteMsg) {
 		o.log.DebugContext(ctx, "vote statement not kept as evidence", "error", err)
 		return
 	}
-	switch res, err := o.journal.Record(obs); {
+	var other *Observation
+	if o.cuts != nil {
+		other, err = o.conflictingCertificate(obs)
+		if err != nil {
+			o.failed.Add(1)
+			o.log.ErrorContext(ctx, "checking indexed evidence: coverage is incomplete", "error", err)
+		}
+	}
+	switch res, err := o.journal.recordWithCertificate(obs, other, true); {
 	case err != nil:
 		if err != ErrBudget { // the bare sentinel means the journal committed the refusal mark
 			o.failed.Add(1)
