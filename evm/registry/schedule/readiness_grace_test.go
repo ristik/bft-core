@@ -63,7 +63,11 @@ func TestCommittedPrepareCertificateReplacesLocalCollectionOnEveryRoot(t *testin
 	}
 	for _, root := range w.ids {
 		t.Run(root, func(t *testing.T) {
-			s := NewService(ServiceConfig{Self: root, ProjectReadiness: quorumRoster})
+			checks := 0
+			s := NewService(ServiceConfig{Self: root, ProjectReadiness: func(body q3format.BodyV3, ctx q3format.ReceiptContext, preimage []byte) (*q3format.ReadinessRoster, error) {
+				checks++
+				return quorumRoster(body, ctx, preimage)
+			}})
 			s.Update(initial)
 			// A collector restored from another local selection in the same
 			// view must follow the committed certificate's body.
@@ -74,6 +78,8 @@ func TestCommittedPrepareCertificateReplacesLocalCollectionOnEveryRoot(t *testin
 			local.readiness[w.J[0].RootNodeID] = vrhandoff.Readiness{}
 			s.mu.Unlock()
 			s.Update(committed)
+			s.Update(committed)
+			require.Equal(t, 1, checks, "the already admitted committed evidence must not be rechecked")
 			plan, ok := s.Prepared()
 			require.True(t, ok)
 			require.Equal(t, cert, plan.Certificate)
@@ -247,4 +253,40 @@ func TestQuorumGraceProposesWithTheFullSetBeforeTheDeadline(t *testing.T) {
 	p, ok := s.Plan()
 	require.True(t, ok)
 	require.Len(t, p.Certificate.Readiness, 4)
+}
+
+func TestUnknownSupportVerdictKeepsTheHeldQuorumAndItsGrace(t *testing.T) {
+	w := newQuorumWorld(t)
+	start := time.Now()
+	clock := start
+	s := NewService(ServiceConfig{Self: "x", ProjectReadiness: quorumRoster, now: func() time.Time { return clock }})
+	s.Update(w.committed(0))
+	a := w.Assembly(w.in, w.d, 0, w.PoPs(w.in))
+	body, err := vrhandoff.DeriveBody(w.in, w.RC.RootEpoch, sha256.Sum256(a.Candidate), w.BC)
+	require.NoError(t, err)
+	readiness := w.readiness(a)
+	delete(readiness, w.J[0].RootNodeID)
+	cert, err := vrhandoff.CertificateSubset(a, w.J, readiness, body.Identity())
+	require.NoError(t, err)
+	require.NoError(t, s.AdmitStageCertificate(CertifiedStage{Certificate: cert}))
+	clock = start.Add(9 * time.Second)
+	s.Update(w.committed(1))
+	_, ok := s.Plan()
+	require.False(t, ok)
+
+	s.mu.Lock()
+	st := s.cur
+	// A retained support update invalidates the verdict before the unlocked refresh.
+	st.supportVer++
+	incoming := *st.iret
+	incoming.Certificate.Assembly.Slot = 1
+	incoming.Certificate.Assembly.Candidate = []byte("another eligible candidate")
+	keepIncoming := s.preferCertificateLocked(st, incoming, true)
+	s.mu.Unlock()
+	require.False(t, keepIncoming, "an equal-sized quorum cannot replace a held quorum whose verdict is unknown")
+	s.refreshLeaderPlan()
+	clock = start.Add(handoffview.TestnetReadinessGrace)
+	plan, ok := s.Plan()
+	require.True(t, ok)
+	require.Equal(t, cert, plan.Certificate)
 }

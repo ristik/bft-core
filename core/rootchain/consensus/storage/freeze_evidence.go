@@ -156,7 +156,7 @@ func finalizeFreezeTx(meta *bbolt.Bucket, ref FreezeEvidenceRef) error {
 	if err := putExactFreeze(meta, handoffMetadataKey(keyFinalizedFreeze, ref.Body[:]), index); err != nil {
 		return err
 	}
-	return pruneStagedFreezes(meta, ref.Epoch, ref.Attempt, true)
+	return nil
 }
 
 // Prune abandoned attempts and, when closed, the current attempt. The

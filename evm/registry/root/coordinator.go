@@ -177,6 +177,10 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 	if x.VRProtocol() == nil {
 		return nil, fmt.Errorf("%w: a VR handoff needs the verified Q3 history", consensus.ErrVRHandoff)
 	}
+	project, err := x.VRReadinessProjection()
+	if err != nil {
+		return nil, errors.Join(consensus.ErrVRHandoff, err)
+	}
 	if cfg.Intents.Outputs == nil {
 		cfg.Intents.Outputs = vrschedule.NewOutputs()
 	}
@@ -190,7 +194,7 @@ func New(ctx context.Context, x *consensus.ConsensusManager, cfg VRHandoffConfig
 			OnPending: func(a []rules.Activation) { x.VRObservePending(a, x.InstalledRootEpoch()) }}}
 	v.svc = vrschedule.NewService(vrschedule.ServiceConfig{Self: x.VRNodeID().String(), Signer: cfg.Signer, Log: cfg.Log, Send: func(m vrschedule.Message) { v.send(ctx, m) },
 		SendMiss: func(ms []vrschedule.MissMessage) { v.sendMisses(ctx, ms) }, LeaderState: leaderState,
-		ProjectReadiness: x.VRReadinessProjection(), ReadinessGrace: x.ReadinessGraceDuration()})
+		ProjectReadiness: project, ReadinessGrace: x.ReadinessGraceDuration()})
 	v.queue = vrschedule.NewQueue(v.svc, cfg.PiMax)
 	v.kick = make(chan struct{}, 1)
 	v.queue.Delivered = func(o vrschedule.Outcome, _ []vrschedule.Message, err error) {
@@ -649,7 +653,7 @@ func (v *Coordinator) vrCommitted() (vrschedule.Committed, error) {
 		c.CommittedView = s.Backoff.LastView
 	}
 	c.Prepared = s.Backoff.Prepared
-	if c.Prepared && v.root.VRReadinessProjection() != nil {
+	if c.Prepared && v.root.VRStore().DerivedRules() {
 		r, err := storage.DecodeOrderedHandoffRecord(q.Control.RecordBytes)
 		if err != nil || len(r.NextBodyID) != len(c.PreparedBody) {
 			return c, fmt.Errorf("%w: no body for the committed Prepare", consensus.ErrVRHandoff)
@@ -796,7 +800,7 @@ func (v *Coordinator) SubmitVRCertificate(c handoffview.ViewCertificate) error {
 	if v == nil {
 		return fmt.Errorf("%w: not enabled", consensus.ErrVRHandoff)
 	}
-	if v.root.VRReadinessProjection() != nil {
+	if v.root.VRStore().DerivedRules() {
 		return v.svc.AdmitStageCertificate(vrschedule.CertifiedStage{Certificate: c})
 	}
 	a := c.Assembly

@@ -214,6 +214,7 @@ type intentState struct {
 	iret          *PreparePlan
 	supportVer    uint64
 	planSupport   planSupportVerdict
+	preparedStage admittedPrepareStage
 	certifiedView *uint64
 	grace         handoffview.ReadinessGrace
 	assembled     map[uint64]bool
@@ -341,7 +342,7 @@ func (s *Service) Update(c Committed) []Message {
 	}
 	s.mu.Unlock()
 	if c.Prepared && c.PreparedStage != nil {
-		if err := s.AdmitStageCertificate(*c.PreparedStage); err != nil {
+		if err := s.admitStageCertificate(*c.PreparedStage, true); err != nil {
 			s.log().Debug("VR handoff: committed Prepare certificate is not available on the current basis", "error", err)
 		}
 	}
@@ -1190,7 +1191,7 @@ func (s *Service) runCertificate(t *certTask) {
 	if !s.matchesCertificateTaskLocked(t) {
 		return
 	}
-	if s.leaderPlanVersionLocked() != h.version {
+	if s.leaderPlanVersionLocked() != h.version || st.planSupport.version != h.version {
 		st.views[t.view].tried = false
 		return
 	}
@@ -1219,7 +1220,11 @@ func (s *Service) preferCertificateLocked(st *intentState, p PreparePlan, eligib
 	if !eligible {
 		return false
 	}
-	if !s.eligibleCertificateLocked(st) {
+	// A stale verdict means the held certificate is still being checked.
+	if st.planSupport.version != s.leaderPlanVersionLocked() {
+		return false
+	}
+	if !st.planSupport.eligible {
 		return true
 	}
 	return !st.prepared && len(p.Certificate.Readiness) == len(st.successors) && len(st.iret.Certificate.Readiness) < len(st.successors)

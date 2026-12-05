@@ -217,14 +217,24 @@ func (db BoltDB) CommitBlockWithFreezes(block *ExecutedBlock, recs []rootrecords
 		if err := appendObservationsTx(meta, obs); err != nil {
 			return err
 		}
+		var pruneEpoch, pruneAttempt uint64
+		var closed bool
+		if c := block.ShardState.Control; c != nil {
+			pruneEpoch, pruneAttempt = c.Epoch, c.Attempt
+			closed = c.Phase == "aborted" || c.Phase == "committed" || PrepareLapsed(c, block.GetRound())
+		}
+		// The commit path may be newest first. Finalize every reference before
+		// pruning the staging area shared by all attempts in the transaction.
 		for _, ref := range freezes {
 			if err := finalizeFreezeTx(meta, ref); err != nil {
 				return err
 			}
+			if ref.Epoch > pruneEpoch || ref.Epoch == pruneEpoch && ref.Attempt >= pruneAttempt {
+				pruneEpoch, pruneAttempt, closed = ref.Epoch, ref.Attempt, true
+			}
 		}
-		if c := block.ShardState.Control; c != nil {
-			closed := c.Phase == "aborted" || c.Phase == "committed" || PrepareLapsed(c, block.GetRound())
-			if err := pruneStagedFreezes(meta, c.Epoch, c.Attempt, closed); err != nil {
+		if pruneEpoch != 0 {
+			if err := pruneStagedFreezes(meta, pruneEpoch, pruneAttempt, closed); err != nil {
 				return err
 			}
 		}

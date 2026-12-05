@@ -83,17 +83,23 @@ func (x *ConsensusManager) VRTrustStore() *trustbase.TrustBaseStore { return x.t
 func (x *ConsensusManager) VRProtocol() Q3Authority                 { return x.q3 }
 
 // VRReadinessProjection exposes the genesis-selected roster view to the registry collector.
-func (x *ConsensusManager) VRReadinessProjection() func(q3format.BodyV3, q3format.ReceiptContext, []byte) (*q3format.ReadinessRoster, error) {
+func (x *ConsensusManager) VRReadinessProjection() (func(q3format.BodyV3, q3format.ReceiptContext, []byte) (*q3format.ReadinessRoster, error), error) {
 	if x.q3 == nil {
-		return nil
+		return nil, nil
 	}
 	cfg, err := x.q3.ProtocolConfig()
-	if err != nil || !cfg.Derived() {
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("load pinned handoff protocol: %w", err)
+	}
+	if !cfg.Derived() {
+		return nil, nil
+	}
+	if x.blockStore() == nil || !x.blockStore().DerivedRules() {
+		return nil, fmt.Errorf("%w: revision 4 needs a revision-4 Freeze authority", storage.ErrFreezeV3Disabled)
 	}
 	return func(b q3format.BodyV3, ctx q3format.ReceiptContext, preimage []byte) (*q3format.ReadinessRoster, error) {
 		return q3format.ProjectHandoffReadiness(cfg, b, ctx, preimage)
-	}
+	}, nil
 }
 func (x *ConsensusManager) VRObserveSchedule(a []rules.Activation, epoch uint64) {
 	x.noteSchedule(a, epoch)

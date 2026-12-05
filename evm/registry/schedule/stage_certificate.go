@@ -9,21 +9,47 @@ import (
 	rulesupport "github.com/unicitynetwork/bft-core/core/epoch/rules/support"
 	handoffview "github.com/unicitynetwork/bft-core/core/handoff/view"
 	"github.com/unicitynetwork/bft-core/evm/registry/admit"
+	"github.com/unicitynetwork/bft-go-base/types"
 )
 
 // AdmitStageCertificate verifies the whole certificate before retaining any of
 // its evidence. Unlike individual messages, it can recover a committed view
 // outside the ordinary stage window. Grace is consulted only when proposing.
 func (s *Service) AdmitStageCertificate(c CertifiedStage) error {
+	return s.admitStageCertificate(c, false)
+}
+
+// admittedPrepareStage remembers exactly the committed evidence already admitted
+// for a held plan on the same support basis.
+type admittedPrepareStage struct {
+	digest [32]byte
+	basis  uint64
+	held   *PreparePlan
+}
+
+func (s *Service) admitStageCertificate(c CertifiedStage, fromPrepare bool) error {
 	project := s.cfg.ProjectReadiness
 	if project == nil {
 		return ErrRecord
+	}
+	var digest [32]byte
+	if fromPrepare {
+		raw, err := types.Cbor.Marshal(c)
+		if err != nil {
+			return err
+		}
+		digest = sha256.Sum256(raw)
 	}
 	s.mu.Lock()
 	st := s.cur
 	if st == nil || !bytes.Equal(c.Certificate.Assembly.IntentDigest, st.digest[:]) || len(c.KReadiness) > len(s.k) {
 		s.mu.Unlock()
 		return ErrRecord
+	}
+	if fromPrepare && st.prepared && st.iret != nil &&
+		st.preparedStage == (admittedPrepareStage{digest: digest, basis: st.basisVer, held: st.iret}) {
+		s.mu.Unlock()
+		return nil
 	}
 	view, basis := st.view, st.basisVer
 	h := planInput{st: st, sch: s.sch, tab: s.tab, k: s.k, kr: c.KReadiness}
@@ -72,6 +98,9 @@ func (s *Service) AdmitStageCertificate(c CertifiedStage) error {
 	st.supportVer++
 	if keep {
 		s.retainPlanLocked(st, p)
+	}
+	if fromPrepare && st.prepared {
+		st.preparedStage = admittedPrepareStage{digest: digest, basis: basis, held: st.iret}
 	}
 	return nil
 }

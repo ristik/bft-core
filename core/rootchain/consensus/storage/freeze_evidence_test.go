@@ -212,3 +212,36 @@ func TestCompetingSignedFreezeSubsetsFollowTheCommittedBlockPath(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, receipts, got, "a checkpoint can authenticate the exact witness without a local Freeze index")
 }
+
+func TestFreezeFinalityIndexesAllAttemptsBeforePruning(t *testing.T) {
+	db, err := NewBoltStorage(filepath.Join(t.TempDir(), "root.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	stage := func(attempt uint64) FreezeEvidence {
+		t.Helper()
+		companion := []byte{byte(attempt)}
+		e := FreezeEvidence{Ref: FreezeEvidenceRef{Epoch: 1, Attempt: attempt,
+			Body: sha256.Sum256([]byte{0, byte(attempt)}), Companion: sha256.Sum256(companion), Support: sha256.Sum256(nil)}, Companion: companion}
+		require.NoError(t, db.StageFreezeEvidence(e))
+		return e
+	}
+	older, newer, future := stage(2), stage(3), stage(4)
+	block := &ExecutedBlock{BlockData: &rctypes.BlockData{Round: 11}, CommitQc: &rctypes.QuorumCert{},
+		ShardState: ShardStates{Control: &handoffstate.ControlState{Epoch: 1, Attempt: 3, Phase: "endorsed"}}}
+	refs := []FreezeEvidenceRef{newer.Ref, older.Ref}
+	for range 2 {
+		require.NoError(t, db.CommitBlockWithFreezes(block, nil, nil, nil, refs))
+		for _, want := range []FreezeEvidence{older, newer} {
+			got, err := db.FinalizedFreeze(want.Ref.Body[:])
+			require.NoError(t, err)
+			require.Equal(t, &want, got)
+		}
+	}
+	require.NoError(t, db.db.View(func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(bucketMetadata)
+		require.Nil(t, meta.Get(older.Ref.stageKey()))
+		require.Nil(t, meta.Get(newer.Ref.stageKey()))
+		require.NotNil(t, meta.Get(future.Ref.stageKey()))
+		return nil
+	}))
+}

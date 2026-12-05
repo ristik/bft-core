@@ -22,8 +22,8 @@ func (r *operatorReadiness) mayPropose(wait time.Duration) bool {
 // operatorReadinessTally records timing only for an already admitted plan.
 // The exact recovery route checks its authorization before registering a plan.
 func (x *ConsensusManager) operatorReadinessTally(plan abdrc.HandoffApprovalMsg) (ctx q3format.ReceiptContext, result q3format.ReadinessResult, err error) {
-	project := x.VRReadinessProjection()
-	if project == nil {
+	project, err := x.VRReadinessProjection()
+	if err != nil || project == nil {
 		return
 	}
 	if len(plan.Receipts) == 0 {
