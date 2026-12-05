@@ -266,6 +266,19 @@ func (a *Adapter) AdmitHead(ctx context.Context) error {
 	return a.admitHead(ctx, head, number)
 }
 
+// buildParentAdmission lets the round reauthenticate the parent outside its finality gate.
+type buildParentAdmission struct {
+	error
+	adapter *Adapter
+	parent  shardnode.BlockRef
+}
+
+func (e *buildParentAdmission) Unwrap() error { return e.error }
+
+func (e *buildParentAdmission) ReadmitBuildParent(ctx context.Context) bool {
+	return e.adapter.readmitRoundParent(ctx, e.parent)
+}
+
 // readmitRoundParent handles an execution-only restart at an already certified head.
 // No journal replay runs at that head, so a live SYNCING reply is the first indication
 // that accounting may need to be restored. Historical recovery has its own admission.
