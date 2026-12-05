@@ -237,7 +237,7 @@ func (x *ConsensusManager) checkEpochBundle(incoming handoffdelivery.Bundle) (ch
 	if _, err := verifyHandoffBundle(x.trustBaseStore, bundle, old, first.Partition, first.Shard, first.ShardConfHash); err != nil {
 		return checkedEpochBundle{}, err
 	}
-	if err := CheckHandoffCheckpoint(proof, verified, head, x.orchestration); err != nil {
+	if err := CheckHandoffCheckpoint(proof, verified, head, x.orchestration, x.trustBaseStore.GetByEpoch); err != nil {
 		return checkedEpochBundle{}, err
 	}
 	return checkedEpochBundle{old: old, oldSigning: oldSigning, v: v, g: g, projected: projected, bodyID: bodyID,

@@ -111,7 +111,7 @@ func (x *ConsensusManager) checkVerifiedEpoch(entry q3format.Entry, proof handof
 	if _, err := handoffdelivery.VerifySnapshot(proof, verified, head, first.Partition, first.Shard, first.ShardConfHash); err != nil {
 		return checkedQ3Epoch{}, err
 	}
-	if err := CheckHandoffCheckpoint(proof, verified, head, x.orchestration); err != nil {
+	if err := CheckHandoffCheckpoint(proof, verified, head, x.orchestration, x.trustBaseStore.GetByEpoch); err != nil {
 		return checkedQ3Epoch{}, err
 	}
 	if len(candidate) != 0 {
