@@ -492,7 +492,7 @@ func New(t *testing.T, o Options) *Fixture {
 	shardInfo := abdrc.ShardInfo{Partition: PartitionID, Shard: types.ShardID{}, T2Timeout: state.T2Timeout, RootHash: state.RootHash,
 		PrevEpochStat: state.PrevEpochStat, Stat: state.Stat, PrevEpochFees: state.PrevEpochFees, Fees: state.Fees, IR: state.IR, IRTR: state.TR,
 		ShardConfHash: state.ShardConfHash, UC: &state.LastCR.UC, TR: &state.LastCR.Technical}
-	f.Snapshot = &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: oldEpoch, Round: o.CommitSealRound, Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}},
+	f.Snapshot = &abdrc.CommittedBlock{Block: &rctypes.BlockData{Version: rctypes.VersionHandoff, Epoch: oldEpoch, Round: o.CommitSealRound, Timestamp: stamp, Payload: &rctypes.Payload{Version: rctypes.VersionHandoff}},
 		ShardInfo: []abdrc.ShardInfo{shardInfo}, Control: &control, CommitQc: qc}
 	for _, conf := range f.ExtraConfs {
 		si := states.States[types.PartitionShardID{PartitionID: conf.PartitionID, ShardID: conf.ShardID.Key()}]

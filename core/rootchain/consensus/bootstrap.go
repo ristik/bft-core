@@ -244,6 +244,16 @@ func (x *ConsensusManager) checkEpochBundle(incoming handoffdelivery.Bundle) (ch
 		interval: interval, bundle: bundle}, nil
 }
 
+// checkCheckpointTime requires the block of a verified checkpoint to carry the time its commit certificate's seal does, the rule root recovery
+// has for a committed head (abdrc.StateMsg). The committed state root does not cover the block's time, and the epoch anchor takes it over: the
+// first block of the new epoch must not be earlier.
+func checkCheckpointTime(head *abdrc.CommittedBlock) error {
+	if block, sealed := head.Block.Timestamp, head.CommitQc.LedgerCommitInfo.Timestamp; block != sealed {
+		return fmt.Errorf("%w: the checkpoint block's time is %d, its commit certificate's %d", handoffdelivery.ErrBundle, block, sealed)
+	}
+	return nil
+}
+
 type handoffBundleArchive interface {
 	HandoffBundle(uint64) ([]byte, error)
 	StoreHandoffBundle(uint64, []byte) error

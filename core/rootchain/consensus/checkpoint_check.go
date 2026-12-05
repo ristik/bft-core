@@ -19,6 +19,9 @@ import (
 // package is what every restart installs, and the journal takes no other one for the same activation. The exit check runs it too, so that a root leaves only
 // when a successor serves a package that installs.
 func CheckHandoffCheckpoint(proof handoff.OldCommitProof, v handoff.VerifiedRecord, head *abdrc.CommittedBlock, orchestration storage.Orchestration) error {
+	if err := checkCheckpointTime(head); err != nil {
+		return err
+	}
 	proven := handoffmodel.VerifiedHandoff{RecordID: bytes.Clone(v.RecordID[:]), Root: bytes.Clone(v.StateRoot[:]), ControlDigest: bytes.Clone(v.ControlDigest[:]),
 		OrderRound: v.OrderRound, CommitSealRound: v.CommitSealRound, Epoch: v.SignerEpoch, Record: proof.Record}
 	if err := (storage.RecoveryHandoffSnapshot{Head: head, Orchestration: orchestration}).VerifyHandoffSnapshot(proven); err != nil {
