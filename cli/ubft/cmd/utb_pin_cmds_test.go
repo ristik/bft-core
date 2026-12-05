@@ -3,15 +3,20 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/unicitynetwork/bft-go-base/types"
@@ -172,6 +177,56 @@ func TestUTBCompareRejectsAnExplicitEmptyOrInvalidID(t *testing.T) {
 		cmd.SetArgs([]string{"--source", "unused", "--epoch", "7", "--expect-id", id})
 		require.ErrorContains(t, cmd.Execute(), "--expect-id must be a 32-byte hex string")
 	}
+}
+
+func TestUTBCompareWritesConfirmationOnlyAfterIndependentAgreement(t *testing.T) {
+	c := utbchain.New(t, 2)
+	to := uint64(2)
+	req := &gettrustbase.Request{Version: gettrustbase.Version, Network: 5, FromEpoch: 2, ToEpoch: &to, MaxEntries: 1, MaxBytes: uint32(types.DefaultTrustBaseMaxResponse)}
+	s := newServed(t, c, map[string]uint64{"source": 2})
+	page, err := s.srv["source"].Respond(req).Encode()
+	require.NoError(t, err)
+	serve := func() string {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(page)
+		}))
+		t.Cleanup(server.Close)
+		return server.URL
+	}
+	a, b := serve(), serve()
+	id := fmt.Sprintf("0x%x", entryID(t, c.Entries[0]))
+	path := filepath.Join(t.TempDir(), "pin-confirmation.json")
+	compare := func(sourcesAndPin ...string) error {
+		cmd := trustBaseUTBCompareCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs(append([]string{"--epoch", "2", "--network", "5", "--confirmation-out", path}, sourcesAndPin...))
+		return cmd.Execute()
+	}
+	require.ErrorContains(t, compare("--source", a, "--source", b), "requires an independent --expect-id")
+	require.ErrorContains(t, compare("--source", a, "--source", a+"/", "--expect-id", id), "at least 2")
+	require.NoFileExists(t, path)
+
+	before := time.Now().Unix()
+	require.NoError(t, compare("--source", a, "--source", b, "--expect-id", id))
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var saved struct {
+		Network     types.NetworkID `json:"network"`
+		Epoch       uint64          `json:"epoch"`
+		EntryID     string          `json:"entryId"`
+		ConfirmedAt int64           `json:"confirmedAt"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &saved))
+	require.EqualValues(t, 5, saved.Network)
+	require.EqualValues(t, 2, saved.Epoch)
+	require.Equal(t, id, saved.EntryID)
+	require.GreaterOrEqual(t, saved.ConfirmedAt, before)
+	require.LessOrEqual(t, saved.ConfirmedAt, time.Now().Unix())
+	require.ErrorContains(t, compare("--source", a, "--source", b, "--expect-id", fmt.Sprintf("0x%064x", 0)), "--expect-id requires")
+	stillSaved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, raw, stillSaved)
 }
 
 func TestSyncPinnedFromURLsIsBoundedByTheStoreNotTheSource(t *testing.T) {
